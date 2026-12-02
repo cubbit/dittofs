@@ -118,7 +118,7 @@ func granted(ctx context.Context, c *rpcclient.Client, from, host netip.Addr) er
 // for NLM version 4 over TCP, then reaches the port it names, both over TCP
 // from 127.0.0.3, and returns the host's results. A call from a node's own
 // address, a GETPORT over UDP or for another mapping, or a call sent on any
-// connection but one to the named port fails here (R8, R10, R11).
+// connection but one to the named port fails here.
 func TestACallLeavesFromTheFloatingAddressForThePortGETPORTNames(t *testing.T) {
 	l := conns(t)
 	h := startHost(t, "127.0.0.2", func(r nfsclient.Received) nfsclient.Action {
@@ -160,7 +160,7 @@ func TestACallLeavesFromTheFloatingAddressForThePortGETPORTNames(t *testing.T) {
 // A host whose service is silent, or whose port mapper is, fails the call by
 // its context's deadline as ErrUnreachable, and so does one whose port mapper
 // names no port. A call that waits past its deadline, or a failure reported
-// as anything but ErrUnreachable, fails here (R13, R14).
+// as anything but ErrUnreachable, fails here.
 func TestAHostThatDoesNotAnswerFailsByTheDeadline(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -211,7 +211,7 @@ func TestAHostThatDoesNotAnswerFailsByTheDeadline(t *testing.T) {
 // Two calls to one host in flight share one connection and one slot of
 // connection_limit, and once neither is in flight the connection closes and
 // the slot is given back. A connection per call, or one kept with nothing
-// pending, fails here (R12, R61).
+// pending, fails here.
 func TestCallsToOneHostShareOneConnectionClosedAfter(t *testing.T) {
 	l := conns(t)
 	g := &gate{release: make(chan struct{})}
@@ -254,7 +254,7 @@ func TestCallsToOneHostShareOneConnectionClosedAfter(t *testing.T) {
 // With no connection_limit slot free, a call fails as an unreachable host and
 // dials nothing, its GETPORT included; so it does with 32 calls held open to
 // 32 proven hosts. An outbound connection left uncounted, or a slot taken
-// after GETPORT, fails here (R59, R61).
+// after GETPORT, fails here.
 func TestACallWithNoSlotDialsNothing(t *testing.T) {
 	t.Run("connection_limit spent", func(t *testing.T) {
 		l := conns(t)
@@ -321,8 +321,7 @@ func TestACallWithNoSlotDialsNothing(t *testing.T) {
 
 // Hosts never seen before, each silent, hold at most 16 slots: a 17th new
 // host's call fails with nothing dialled, while a proven host's call still
-// reaches it. Never-seen hosts served from the ordinary slots fail here
-// (R61).
+// reaches it. Never-seen hosts served from the ordinary slots fail here.
 func TestHostsNotProvenHoldAtMostHalfTheSlots(t *testing.T) {
 	l := conns(t)
 	silent := func(r nfsclient.Received) nfsclient.Action {
@@ -382,7 +381,7 @@ func TestHostsNotProvenHoldAtMostHalfTheSlots(t *testing.T) {
 // 30 s on the clock, and a call refused so re-arms nothing: after one
 // failure, calls at 10 s and 20 s dial nothing and the call at 30 s dials.
 // The back-off skipped, or re-armed by a refusal, which under the service's
-// 10 s resends would never dial again, fails here (R61).
+// 10 s resends would never dial again, fails here.
 func TestAFailedHostIsBackedOffFor30sAndOnlyByItsFailure(t *testing.T) {
 	l := conns(t)
 	h := startHost(t, "127.0.0.2", func(r nfsclient.Received) nfsclient.Action {
@@ -417,7 +416,7 @@ func TestAFailedHostIsBackedOffFor30sAndOnlyByItsFailure(t *testing.T) {
 
 // 5,000 hosts failing at once keep 4,096 back-off records, and every record,
 // a proven host's too, is gone once its 30 s or 10 minutes pass on the clock.
-// Records with no expiry or no bound fail here (R61).
+// Records with no expiry or no bound fail here.
 func TestRecordsExpireAndBackOffsAreBounded(t *testing.T) {
 	l := conns(t)
 	h := startHost(t, "127.0.0.2", nil)
@@ -465,7 +464,7 @@ func TestRecordsExpireAndBackOffsAreBounded(t *testing.T) {
 // Notify sends SM_NOTIFY by UDP to the port the host's port mapper names for
 // NSM version 1 over UDP, asked over TCP, both from the floating address. A
 // notice over TCP, a GETPORT over UDP or for another mapping, or a notice
-// from a node's own address fails here (R8, R11).
+// from a node's own address fails here.
 func TestNotifyReachesTheHostByUDPFromTheFloatingAddress(t *testing.T) {
 	adaptertest.CheckLeaks(t, nil)
 	h := startHost(t, "127.0.0.2", nil)
@@ -496,7 +495,7 @@ func TestNotifyReachesTheHostByUDPFromTheFloatingAddress(t *testing.T) {
 // DialClient's nil, the dialer New and Notify fall back to, dials the network
 // it is given from the address it is given: a datagram reaches the host's NSM
 // service over UDP from 127.0.0.3, and a TCP call its NLM service from there
-// too. A default that ignores the network or the address fails here (R9).
+// too. A default that ignores the network or the address fails here.
 func TestTheDefaultDialerUsesTheNetworkAndTheAddress(t *testing.T) {
 	adaptertest.CheckLeaks(t, nil)
 	h := startHost(t, "127.0.0.2", nil)
