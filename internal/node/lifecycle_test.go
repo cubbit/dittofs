@@ -776,9 +776,8 @@ func TestStartRunsTheOperationRunner(t *testing.T) {
 	// loop — reconcile, the status writer, the sweep — reports its idle
 	// whenever its goroutine is scheduled past the advance that woke it:
 	// a single read can land inside that window on a loaded host and see
-	// the loop a fraction over the watchdog's stall, as the merge-queue
-	// run did. Liveness holds once every loop has reported, so the
-	// condition is awaited, not read once.
+	// the loop a fraction over the watchdog's stall. Liveness holds once
+	// every loop has reported, so the condition is awaited, not read once.
 	wait(t, "liveness 61 s of runner turns after Start",
 		func() bool { return get(t, api, "/health/live") == answer{http.StatusOK, "live"} })
 	if err := h.Node().Stop(t.Context()); err != nil {

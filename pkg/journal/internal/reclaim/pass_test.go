@@ -1138,13 +1138,12 @@ func (p *passFixture) requireGap(t *testing.T, when string, want int64) {
 func (p *passFixture) requireGapOf(t *testing.T, tag core.ShareTag, when string, want int64) {
 	t.Helper()
 	// The set counts a record inside the append and the share's figure takes
-	// it a moment later, so a read while the pass's own copy append is
-	// between the two sees a gap that closes on its own; the retire worker's
-	// removal of a copy's segment lowers the set before the figure in the
-	// same way. The pass and the worker run on their own goroutines, so a
-	// read from the test can land in either gap. The check
-	// polls the real condition, with one generous backstop, so a figure that
-	// really missed or over-took bytes never converges and fails here.
+	// it a moment later, so a read while the copy append is between the two
+	// sees a gap that closes on its own; a retirement lowers the set before
+	// the figure in the same way. The pass runs on its own goroutine beside
+	// the reads here, so the check polls the real condition, with one
+	// generous backstop: a figure that really missed or over-took bytes
+	// never converges and fails here.
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		got := shareGapOf(p, tag)
@@ -1590,12 +1589,12 @@ func TestPassAHandOverRefusedForAnotherRetirementFreesNothing(t *testing.T) {
 		t.Fatal("the source left the set, want a refused hand-over to keep it for the claim's holder")
 	}
 
-	// The holder lets go and the source is retired: explicitly here, or by
-	// the worker's tick inside the release-to-call gap — the hand-over's own
-	// race one leg further. ErrNotInSet, a retirement that already finished,
-	// is the one leg the pass's own tolerance answers, and the freed counter
-	// below credits either path; ErrClaimed stays fatal, for a worker that
-	// took the claim again is a wait this tail does not pin.
+	// The holder lets go and the tail retires the source itself: with the
+	// fixture's worker held off, nothing else stands in the release-to-call
+	// gap. ErrNotInSet, a retirement that already finished, is tolerated the
+	// way the pass's own hand-over tolerates it, whatever claimant finished
+	// it; ErrClaimed stays fatal, for a claim taken again is a wait this
+	// tail does not pin.
 	p.f.set.Release(seg)
 	_, rerr := p.f.core.Retirer().Retire(seg, segment.NotHeld)
 	if rerr != nil && !errors.Is(rerr, segment.ErrNotInSet) {
