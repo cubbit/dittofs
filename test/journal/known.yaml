@@ -16,14 +16,6 @@
   issue: '#3379'
   message: 'stub: Release; running fill-racing-write.txt: step 2, release s=1 f=1: stub: Release'
 
-- test: TestRFC1A_FillSetsTheBit
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs Release.'
-  issue: '#3379'
-  message: 'stub: Release'
-
 - test: TestRFC1A_LostStampIsOffered
   status: fail
   fix: planned
@@ -64,14 +56,6 @@
   issue: '#3379'
   message: 'stub: Stamp'
 
-- test: TestRFC1A_PartialReleaseKeepsRecordWhole
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on the Release stub, which its release legs reach. Needs offload, release, sealing with catalogs and recovery by catalog and by scan.'
-  issue: '#3379'
-  message: 'stub: Release'
-
 - test: TestRFC1A_Refusal
   status: fail
   fix: planned
@@ -96,14 +80,6 @@
   issue: '#3379'
   message: 'stub: Release'
 
-- test: TestRFC1A_WriteDuringOffload
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs offload and its report, and Release refusing dirty extents.'
-  issue: '#3379'
-  message: 'stub: Release'
-
 - test: TestRFC1B_BackgroundJoined
   status: fail
   fix: planned
@@ -118,7 +94,7 @@
   category: feature
   reason: 'The journal opens; the check fails on a stub call. Needs MarkOffloaded, release, and repack coalescing adjacent extents into one record.'
   issue: '#3379'
-  message: 'stub: Release'
+  message: 'stub: MarkOffloaded'
 
 - test: TestRFC1B_FreedMeansFreed
   status: fail
@@ -236,9 +212,9 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the leg''s write runs; the leg stops at the Release stub before it can take the append away from the done context.'
+  reason: 'The journal opens and the refused calls run; the leg''s closing read of the forgotten share''s file through another share is refused, a cross-share answer the row does not expect. Needs the row''s closing read reconciled with the file''s surviving ownership, or the tag-conflict recovery it rides on.'
   issue: '#3379'
-  message: 'stub: Release'
+  message: 'belongs to share tag 9, not 1'
 
 - test: TestRFC1C_FileIsItsSharesShare
   status: fail
@@ -246,7 +222,7 @@
   category: feature
   reason: 'The journal opens; every failing leg of the check fails on a stub call. Needs files owned by the share whose records built them, the cross-share refusals, tag-conflict recovery and forget.'
   issue: '#3379'
-  message: 'stub: Release'
+  message: 'stub: MarkOffloaded'
 
 - test: TestRFC1C_FileIsItsSharesShare/a_planted_second_tag_surfaces_a_conflict
   status: fail
@@ -254,55 +230,31 @@
   category: feature
   reason: 'The journal opens; the check plants a second tag and reopens, and a journal that has run cannot be reopened until recovery lands. Needs tag-conflict recovery.'
   issue: '#3379'
-  message: 'stub: Release'
-
-- test: TestRFC1C_FillBeatsOlderWrite
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs the data path keeping a filled extent over the released offloaded content it covers, across recovery.'
-  issue: '#3379'
-  message: 'stub: Release'
+  message: 'stub: MarkOffloaded'
 
 - test: TestRFC1C_HeaderOnlyRecordsReappended
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the row fails on the Release stub, whose failed-sync re-append legs it exercises.'
+  reason: 'The journal opens and the release runs; after the failed window''s re-append and a reopen, the failed segment carries a trailer the row forbids. Needs the row''s trailer rule reconciled with the reopen''s treatment of a failed segment.'
   issue: '#3379'
-  message: 'stub: Release'
-
-- test: TestRFC1C_IncrementalReport
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal seals both writes idle and the check then stops at the Release stub it reaches. Needs Offload with the incremental report, which the offload epic writes.'
-  issue: '#3379'
-  message: 'stub: Release'
+  message: 'the failed segment ends in a trailer'
 
 - test: TestRFC1C_Monotonicity
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the row reads its segments, then fails on the Release stub. Waits for Offload and the MarkOffloaded it feeds.'
+  reason: 'The journal opens and the row runs its offload and release; its closing wait demands every segment file in the directory end in a trailer, a state the pool''s ready spares - zeroed, trailer-less, and named like segments - never grant. Needs the row re-authored over the spares, or the wait scoped to the journal''s owned segments.'
   issue: '#3379'
-  message: 'stub: Release'
+  message: 'the release records'' segments were not sealed once idle'
 
 - test: TestRFC1C_ReleaseRecordLost
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs release records holding a segment from being unlinked until they sync, and the released extent staying held after the crash.'
+  reason: 'The journal opens and the release runs; the parked Sync the row crashes under never returns, because the failed window''s re-append of a header-only record is refused forever on the crashed view, so the crash''s close waits the call in flight and the row hangs. Needs the durability layer''s answer for a waiter parked on a header-only record whose window cannot resolve, or the row re-authored to abandon the parked goroutine as the repack rows do.'
   issue: '#3379'
-  message: 'stub: Release'
-
-- test: TestRFC1C_ReleaseSurvivesRestart
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs the placement index rebuilt without a released extent, with no resurrection of the older offloaded content.'
-  issue: '#3379'
-  message: 'stub: Release'
+  message: 'test timed out'
 
 - test: TestRFC1C_ReseedAfterRepack
   status: fail
@@ -319,6 +271,14 @@
   reason: 'The journal opens; its leg that staleness-tests a fill beside a write stops at the Release stub that write runs first, and its truncate leg passes. Needs the offload the write runs before it can fill over released content.'
   issue: '#3379'
   message: 'stub: Release'
+
+- test: TestRFC1C_RestampAfterLostStore
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'The journal opens; the check fails on a stub call. Needs the restamp of the format file, durable across a reopen, and its identity refusal.'
+  issue: '#3596'
+  message: 'stub: Restamp'
 
 - test: TestRFC1D_NamedInequalitiesHold
   status: fail

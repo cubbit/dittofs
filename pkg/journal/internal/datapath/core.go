@@ -332,11 +332,13 @@ type Core struct {
 	repackedBytes         atomic.Uint64
 	// offeredBytes and markedBytes are the offload counters: the bytes the
 	// offers handed the callers and the bytes the reports marked, the
-	// figures Stats carries and the pass's span names.
-	offeredBytes atomic.Uint64
-	markedBytes  atomic.Uint64
-	tracer       core.Tracer
-	accountSpy   func(index.HeldDelta)
+	// figures Stats carries and the pass's span names. releasedBytes is the
+	// release counter: the bytes the journal's releases stopped holding.
+	offeredBytes  atomic.Uint64
+	markedBytes   atomic.Uint64
+	releasedBytes atomic.Uint64
+	tracer        core.Tracer
+	accountSpy    func(index.HeldDelta)
 
 	// stepSpy is a test seam that stands between Account's counter updates, so
 	// a test can read the counters with one applied and the next not.
@@ -1226,12 +1228,14 @@ func (c *Core) Durability() *durability.Durability { return c.dur }
 // layer's own read-only check, the one the headroom's and the content
 // admission's Admit ask first.
 //
-// decision: it serves only the record calls that do not append through the
-// datapath yet — Release, MarkOffloaded, Unmark, Hold, Unhold and Stamp —
-// so each gets the refusal before its stub answers. Each of them stops
-// asking it once it appends through headroom.Admit, which asks the same
-// check, and this method goes with the last of them: two gates on one
-// append would drift apart.
+// decision: it serves only the record calls that do not yet append through
+// the datapath — MarkOffloaded, Unmark, Hold, Unhold and Stamp — so each
+// gets the refusal before its stub answers, and Release, which does append:
+// its Admit asks the same check per record, but only after the probe of the
+// offloaded bits, and a journal that cannot append must refuse the call
+// before it names what the release would have refused. Each of the stubs
+// stops asking it once its path lands, and this method goes with the last of
+// them: two gates on one append would drift apart.
 func (c *Core) ReadOnlyRefusal() error { return c.dur.Admit() }
 
 // Unread returns the set of records no read returned, which the repack
