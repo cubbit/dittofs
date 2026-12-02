@@ -110,10 +110,10 @@ func TestClientConfigMapsEveryField(t *testing.T) {
 	// The credentials are compared apart, since a configuration prints them
 	// masked.
 	if cfg.AccessKeyID != testKey {
-		t.Errorf("clientConfig: AccessKeyID differs from the credential's access key")
+		t.Errorf("clientConfig: AccessKeyID of length %d differs from the credential's access key, of length %d", len(cfg.AccessKeyID), len(testKey))
 	}
 	if cfg.SecretAccessKey != testSecret {
-		t.Errorf("clientConfig: SecretAccessKey differs from the credential's secret")
+		t.Errorf("clientConfig: SecretAccessKey of length %d differs from the credential's secret, of length %d", len(cfg.SecretAccessKey), len(testSecret))
 	}
 	got := cfg
 	got.TrustRoots, got.AccessKeyID, got.SecretAccessKey = nil, want.AccessKeyID, want.SecretAccessKey
