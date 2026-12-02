@@ -8,11 +8,14 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/remote"
+	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/transform/keys"
 	"github.com/cubbit/dittofs/pkg/transform/keystest"
 )
@@ -128,5 +131,67 @@ func TestClearAheadKeysObjectRefusesAnyOtherState(t *testing.T) {
 		if got := b.putSeqs(); len(got) != 0 || !bytes.Equal(before, after) || f.seq(t, ns) != lock {
 			t.Errorf("%s: refused clear put at %v, object changed %v, key lock %d; want no put, the object and the lock at %d unchanged", tc.name, got, !bytes.Equal(before, after), f.seq(t, ns), lock)
 		}
+	}
+}
+
+// failsReadBackOnce is a fault over a real bucket: the first GetControl
+// after a put fails transiently, and every other call passes through.
+type failsReadBackOnce struct {
+	*bucket
+	armed, fired atomic.Bool
+}
+
+func (s *failsReadBackOnce) PutControl(ctx context.Context, role remote.Role, body []byte) error {
+	err := s.bucket.PutControl(ctx, role, body)
+	if err == nil {
+		s.armed.Store(true)
+	}
+	return err
+}
+
+func (s *failsReadBackOnce) GetControl(ctx context.Context, role remote.Role) ([]byte, remote.Version, error) {
+	if s.armed.Load() && s.fired.CompareAndSwap(false, true) {
+		return nil, "", fmt.Errorf("injected read-back failure: %w", remote.ErrTransient)
+	}
+	return s.bucket.GetControl(ctx, role)
+}
+
+// A clear whose put lands but whose read-back fails once starts its pass
+// again, finds its own claim and bytes, and returns nil, the bucket cleared
+// at 2. A clear that judges the bucket again on the restart, and so refuses
+// its own success as no longer ahead, fails here.
+func TestClearAheadKeysObjectSurvivesAFailedReadBack(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	clock := sim.NewTestClock(time.Unix(0, 0))
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{After: clock.After})
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	plant(t, f, ns, 1+maxAhead+1)
+	fault := &failsReadBackOnce{bucket: f.buckets.of(ns)}
+	f.p.objects = func(context.Context, entity.NamespaceID) (ControlStore, error) { return fault, nil }
+
+	armed := clock.Armed(putBackoffMin)
+	done := make(chan error, 1)
+	go func() { done <- f.p.ClearAheadKeysObject(ctx, ns) }()
+	select {
+	case <-armed:
+	case err := <-done:
+		t.Fatalf("clear returned %v before waiting out its failed read-back", err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the clear set no backoff timer")
+	}
+	clock.Advance(putBackoffMin)
+	if err := waitDone(t, done); err != nil {
+		t.Fatalf("clear whose read-back failed once = %v, want nil", err)
+	}
+	if !fault.fired.Load() {
+		t.Fatal("the read-back fault never fired")
+	}
+	if o := f.object(t, ns); o.seq != 2 || f.seq(t, ns) != 2 {
+		t.Errorf("object at %d, key lock at %d, want both at 2", o.seq, f.seq(t, ns))
 	}
 }
