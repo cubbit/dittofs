@@ -19,6 +19,9 @@ var (
 		return Open(context.Context(nil), "", Version{}, JournalID{}, []SyncMark(nil))
 	}
 	_ = func() error { return Restamp(context.Context(nil), "", JournalID{}, InstallationID{}) }
+	_ = func() error {
+		return RebuildFormat(context.Context(nil), "", JournalID{}, InstallationID{}, uint64(0), []SegmentRange(nil))
+	}
 	_ = func(j *Journal) error { return j.Close() }
 
 	_ = func(j *Journal) (*Handle, error) { return j.Share(ShareTag(0), int64(0), Version{}) }
