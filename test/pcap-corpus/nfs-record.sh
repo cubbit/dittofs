@@ -38,11 +38,15 @@
 # `systemctl restart nfs-server`, which drops every export added by hand with
 # exportfs and puts every client of the host into a grace period, and
 # `sm-notify -f`, which tells every peer in /var/lib/nfs/sm that this host
-# rebooted, so those peers drop the NLM locks they hold on it. The script
-# refuses to start unless NFS_RECORD_THROWAWAY_HOST=1 says the host is one.
+# rebooted, so those peers drop the NLM locks they hold on it. The
+# nfs4readdir area re-exports the scratch filesystem with fsid=0, so while it
+# runs that export is the host's NFSv4 root for 127.0.0.1, in conflict with
+# any root export the host already has for it; the area exports it as the
+# other areas do when it ends. The script refuses to start unless
+# NFS_RECORD_THROWAWAY_HOST=1 says the host is one.
 #
 # Needs root, the kernel NFS server (nfs-kernel-server), tcpdump, tshark,
-# xfsprogs, attr and python3. Run by hand; no suite runs it. On exit it
+# xfsprogs, attr and python3, and setpriv for nfs4readdir. Run by hand; no suite runs it. On exit it
 # releases what it started itself: its background processes, its mount, its
 # export and its loop-mounted image, and for gss its KDC container, its
 # rpc.gssd and rpc.svcgssd and the user's credential cache.
@@ -64,6 +68,9 @@ areas=("$@")
 for t in exportfs tcpdump tshark mkfs.xfs xfs_io setfattr getfattr python3 sm-notify rpcinfo showmount; do
   command -v "$t" >/dev/null || { echo "missing: $t" >&2; exit 2; }
 done
+if [[ " ${areas[*]} " == *" nfs4readdir "* ]]; then
+  command -v setpriv >/dev/null || { echo "missing: setpriv" >&2; exit 2; }
+fi
 
 scratch="$(mktemp -d /tmp/nfs-record.XXXXXX)"
 exp="$scratch/export" mnt="$scratch/mnt" dump_pid="" holder="" exported=""
@@ -204,7 +211,6 @@ area_nfs41() { v4 1; }
 # so the mount walks no pseudo-root into it: a knfsd in a container names a
 # crossed mount from its host's root, which its mountd cannot find.
 area_nfs4readdir() {
-  command -v setpriv >/dev/null || { echo "missing: setpriv" >&2; exit 2; }
   mkdir -p "$exp/rd" "$exp/rd-list"
   local n m opts
   for n in a b c; do echo "$n" >"$exp/rd/$n"; echo "$n" >"$exp/rd-list/$n"; done
