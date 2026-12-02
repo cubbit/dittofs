@@ -451,7 +451,7 @@
           "legendFormat": "{{device}} read ops",
           "interval": "5s",
           "range": true,
-          "refId": "D"
+          "refId": "A"
         },
         {
           "datasource": {
@@ -463,7 +463,7 @@
           "legendFormat": "{{device}} write ops",
           "interval": "5s",
           "range": true,
-          "refId": "E"
+          "refId": "B"
         }
       ],
       "id": 16
@@ -518,7 +518,7 @@
           "legendFormat": "{{device}} read await",
           "interval": "5s",
           "range": true,
-          "refId": "F"
+          "refId": "A"
         },
         {
           "datasource": {
@@ -530,7 +530,7 @@
           "legendFormat": "{{device}} write await",
           "interval": "5s",
           "range": true,
-          "refId": "G"
+          "refId": "B"
         }
       ],
       "id": 17
@@ -884,7 +884,7 @@
     {
       "type": "timeseries",
       "title": "Pressure stalls (PSI)",
-      "description": "Percentage of wall-clock time tasks spent waiting on CPU, or waiting on or fully stalled by memory or I/O. A sustained value is the clearest sign the machine was saturated during a run; the PSI collector needs Linux 4.20 or newer.",
+      "description": "Percentage of wall-clock time tasks spent waiting on CPU, or waiting on or fully stalled by memory or I/O. A sustained value is the clearest sign the machine was saturated during a run; the PSI collector needs a kernel with PSI (Linux 4.20 or newer), and one that builds it disabled at boot, such as RHEL, needs psi=1 on the kernel command line.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1201,7 +1201,7 @@
     {
       "type": "timeseries",
       "title": "TCP retransmits and listener drops",
-      "description": "TCP segments retransmitted per second, plus listener-queue drops and overflows. Silent loss degrades NFS and SMB throughput without showing in the bandwidth panels.",
+      "description": "TCP segments retransmitted per second, plus listener-queue drops and overflows. The kernel counts every accept-queue overflow in the drops as well, so the overflows line is a subset of the drops line. Silent loss degrades NFS and SMB throughput without showing in the bandwidth panels.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
