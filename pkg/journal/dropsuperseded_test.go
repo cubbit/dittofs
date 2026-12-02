@@ -5,7 +5,9 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/raw"
 )
 
@@ -173,4 +175,83 @@ func TestDropSupersededHeldUpAcrossARestart(t *testing.T) {
 		t.Fatalf("the drop once Y read = %v, %v, want it done", pending, err)
 	}
 	wantDropped(t, h, "after the restart and Y's read")
+}
+
+// A drop races a repack copy: a repack of E's segment holds its durable copy
+// of E before the repoint, and DropSuperseded of E's [16,48) runs inside
+// that window. The cut waits out the copy and drops the part where the copy
+// put it, so after a crash and a restart [16,48) never reads E. The drop's
+// own pin on E's segment keeps the unit from retiring it, so the source
+// stands past the repoint and is withheld by a loss record of its own. A cut
+// that does not wait drops the source's part alone, and the copy serves it
+// again; a drop that does not withhold the source serves it from there.
+func TestDropSupersededWaitsOutARepackCopy(t *testing.T) {
+	p := plantDrop(t)
+	j, _ := p.open(t)
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	h := shareOf(t, j, 1)
+	held := make(chan struct{})
+	resume := make(chan struct{})
+	waiting := make(chan struct{}, 1)
+	j.core.SetCutHooks(func() {
+		select {
+		case waiting <- struct{}{}:
+		default:
+		}
+	}, nil, func(seg core.SegmentID) {
+		if seg == 2 {
+			close(held)
+			<-resume
+		}
+	})
+	repacked := make(chan error, 1)
+	go func() {
+		_, err := j.Repack(t.Context(), 1<<30, RepackScope{Segments: []SegmentID{2}})
+		repacked <- err
+	}()
+	select {
+	case <-held:
+	case err := <-repacked:
+		t.Fatalf("the repack of segment 2 ended (%v) before it held its copies", err)
+	case <-time.After(time.Minute): // backstop only
+		t.Fatalf("the repack of segment 2 never reached its repoint")
+	}
+	type answer struct {
+		pending []Extent
+		err     error
+	}
+	dropped := make(chan answer, 1)
+	go func() {
+		pending, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 16, Len: 32}}, Version{Counter: 5})
+		dropped <- answer{pending, err}
+	}()
+	var a answer
+	done := false
+	select {
+	case <-waiting:
+	case a = <-dropped:
+		done = true
+	case <-time.After(time.Minute): // backstop only
+		t.Fatalf("the drop neither waited on the copy nor returned")
+	}
+	close(resume)
+	if err := <-repacked; err != nil {
+		t.Fatalf("the repack of segment 2: %v", err)
+	}
+	if !done {
+		a = <-dropped
+	}
+	if a.err != nil || len(a.pending) != 0 {
+		t.Fatalf("DropSuperseded inside the repack's window = %v, %v, want it done", a.pending, a.err)
+	}
+	wantDropped(t, h, "before the crash")
+	if err := p.fixture.seam.Crash(); err != nil {
+		t.Fatalf("crash: %v", err)
+	}
+	_ = j.Close()
+	p.fs.FS = p.fixture.seam.FS()
+	_, h2 := p.open(t)
+	wantDropped(t, h2, "after a crash past the raced drop")
 }

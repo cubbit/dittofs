@@ -58,32 +58,47 @@ func (c *Core) DropSuperseded(ctx context.Context, s *Share, id core.FileID, ext
 	if ro := c.dur.Admit(); ro != nil {
 		return extents, ro
 	}
-	bySeg := c.superseded(id, extents, through)
-	segs := make([]core.SegmentID, 0, len(bySeg))
-	for seg := range bySeg {
-		segs = append(segs, seg)
-	}
-	slices.Sort(segs)
-	var pending []core.Extent
-	for i, seg := range segs {
-		if c.selector.UnreadLive(seg) {
-			for _, p := range bySeg[seg] {
-				pending = append(pending, p.Extent)
+	// The pieces are looked up again after each segment: a repack the cut
+	// waited out moves them to its copies, in a segment of their own, which
+	// a later round drops. Each round either drops a segment's pieces or
+	// sets a pinned segment aside, and a repack moves a piece only forward,
+	// so the rounds end; the bound answers a journal that keeps moving them.
+	pinned := map[core.SegmentID]bool{}
+	pendingOf := func(bySeg map[core.SegmentID][]index.Piece) []core.Extent {
+		var out []core.Extent
+		for _, ps := range bySeg {
+			for _, p := range ps {
+				out = append(out, p.Extent)
 			}
+		}
+		return sortExtents(out)
+	}
+	for round := 0; ; round++ {
+		bySeg := c.superseded(id, extents, through)
+		next, found := core.SegmentID(0), false
+		for seg := range bySeg {
+			if !pinned[seg] && (!found || seg < next) {
+				next, found = seg, true
+			}
+		}
+		if !found {
+			pending := pendingOf(bySeg)
+			c.unread.SetPending(id, len(pending) > 0)
+			return pending, nil
+		}
+		if c.selector.UnreadLive(next) {
+			pinned[next] = true
 			continue
 		}
-		if err := c.dropSegment(ctx, id, seg, extents, through); err != nil {
-			for _, rest := range segs[i:] {
-				for _, p := range bySeg[rest] {
-					pending = append(pending, p.Extent)
-				}
-			}
+		err := c.dropSegment(ctx, id, next, extents, through)
+		if err == nil && round > 4*len(bySeg)+16 {
+			err = fmt.Errorf("journal: the drop of file %x kept finding its pieces moved", id.Bytes())
+		}
+		if err != nil {
 			c.unread.SetPending(id, true)
-			return sortExtents(pending), err
+			return pendingOf(c.superseded(id, extents, through)), err
 		}
 	}
-	c.unread.SetPending(id, len(pending) > 0)
-	return sortExtents(pending), nil
 }
 
 // superseded returns the held pieces of id inside extents whose version is
@@ -130,20 +145,10 @@ func (c *Core) dropSegment(ctx context.Context, id core.FileID, seg core.Segment
 		}
 	}()
 	owner, _ := c.index.Owner(id)
-	unlock := c.domains.Lock(id)
-	// The pieces are read again under the domain: a write, a repack's
-	// repoint or another drop may have moved them since the caller's look.
-	var cut []index.Piece
-	for _, p := range c.superseded(id, extents, through)[seg] {
-		hd, _, err := c.index.LoseSuperseded(id, p.Extent, p.Version, p.Seq)
-		c.Account(hd)
-		if err != nil {
-			unlock()
-			return err
-		}
-		cut = append(cut, p)
+	cut, err := c.cutSegment(ctx, id, seg, extents, through)
+	if err != nil {
+		return err
 	}
-	unlock()
 	if len(cut) == 0 {
 		return nil
 	}
@@ -168,6 +173,58 @@ func (c *Core) dropSegment(ctx context.Context, id core.FileID, seg core.Segment
 	pinned = false
 	c.liveness.SetDeferred(seg, false)
 	return c.retireAcked(ctx, seg)
+}
+
+// cutSegment cuts, under the file's domain, the pieces of id in seg that the
+// drop takes, and answers them. A repack flight copying id's pieces out of
+// seg is waited out first (reclaim.CutGuard), the domain let go: a copy
+// appended before the cut and repointed after it would hold the dropped
+// bytes under a sequence number no loss record names. After the wait the
+// pieces sit in the copy's segment, this one holds none of them, and the
+// sources the copies left standing are withheld (withholdSources).
+func (c *Core) cutSegment(ctx context.Context, id core.FileID, seg core.SegmentID, extents []core.Extent, through core.Version) ([]index.Piece, error) {
+	unlock := c.domains.Lock(id)
+	// The pieces are read again under the domain: a write, a repack's
+	// repoint or another drop may have moved them since the caller's look.
+	pieces := c.superseded(id, extents, through)[seg]
+	var wait <-chan struct{}
+	var rels []func()
+	for _, p := range pieces {
+		w, rel := c.cutGuard.Hold(id, p.Record)
+		if w != nil {
+			wait = w
+			break
+		}
+		rels = append(rels, rel)
+	}
+	var cut []index.Piece
+	var err error
+	if wait == nil {
+		for _, p := range pieces {
+			hd, _, lerr := c.index.LoseSuperseded(id, p.Extent, p.Version, p.Seq)
+			c.Account(hd)
+			if lerr != nil {
+				err = lerr
+				break
+			}
+			cut = append(cut, p)
+		}
+	}
+	for _, rel := range rels {
+		rel()
+	}
+	unlock()
+	if wait == nil {
+		return cut, err
+	}
+	if err := c.waitFlight(ctx, wait); err != nil {
+		return nil, err
+	}
+	// The flight moved the pieces to its copies, where the next round drops
+	// them; a source it left standing here is withheld now. A piece the
+	// flight did not move — its unit abandoned — is still held here, and is
+	// the next round's to cut.
+	return nil, c.withholdSources(ctx, id, pieces, c.superseded(id, extents, through)[seg], false)
 }
 
 // copyOut repacks seg until no record of the cut pieces still backs a held
