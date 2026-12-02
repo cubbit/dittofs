@@ -115,6 +115,13 @@ type Clients interface {
 	// record when its Boot differs from state, 0 included; it never adopts a
 	// state and writes nothing for a host with no record.
 	HostRestarted(ctx context.Context, c Call, host []byte, state uint32) error
+	// NoticeCallbacks registers cb at this node for every client whose
+	// Recovery is notice, an NLM host's, that has no Callbacks of its own
+	// here: a lost shard's RevokedShardState for one goes to cb. Until one is
+	// registered, as at a node's start before its NFS adapter has started,
+	// the service holds those reports, and delivers them to cb once it is; a
+	// nil cb holds them again. The latest call's cb replaces any earlier.
+	NoticeCallbacks(ctx context.Context, cb Callbacks) error
 }
 
 // Names is the namespace. Every method also takes a pseudo-filesystem handle.
@@ -255,6 +262,7 @@ const (
 	OpTestState
 	OpReleaseLockOwner
 	OpHostRestarted
+	OpNoticeCallbacks
 
 	OpLookup
 	OpReadDir
@@ -315,8 +323,8 @@ var opNames = [...]string{
 	OpRenew: "Renew", OpDisconnect: "Disconnect",
 	OpDestroy: "Destroy", OpReclaimComplete: "ReclaimComplete",
 	OpFreeState: "FreeState", OpTestState: "TestState", OpReleaseLockOwner: "ReleaseLockOwner",
-	OpHostRestarted: "HostRestarted",
-	OpLookup:        "Lookup", OpReadDir: "ReadDir", OpCreate: "Create", OpLink: "Link", OpUnlink: "Unlink",
+	OpHostRestarted: "HostRestarted", OpNoticeCallbacks: "NoticeCallbacks",
+	OpLookup: "Lookup", OpReadDir: "ReadDir", OpCreate: "Create", OpLink: "Link", OpUnlink: "Unlink",
 	OpRmdir: "Rmdir", OpRename: "Rename",
 	OpGetAttr: "GetAttr", OpSetAttr: "SetAttr", OpGetACL: "GetACL", OpSetACL: "SetACL", OpXattrs: "Xattrs",
 	OpSetXattr: "SetXattr", OpRemoveXattr: "RemoveXattr", OpStreams: "Streams", OpAccess: "Access",
@@ -356,7 +364,7 @@ func Mutates(op Op) bool {
 	switch op {
 	case OpPropose, OpTestState, OpLookup, OpReadDir, OpGetAttr, OpGetACL, OpXattrs, OpStreams,
 		OpAccess, OpRead, OpSeek, OpTestLock, OpRoot, OpSecInfo, OpListShares, OpStatFS, OpQuota,
-		OpSnapshots, OpMoveTarget, OpRecord, OpClientByName, OpSpell:
+		OpSnapshots, OpMoveTarget, OpRecord, OpClientByName, OpSpell, OpNoticeCallbacks:
 		return false
 	}
 	return true

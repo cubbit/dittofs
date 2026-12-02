@@ -5,7 +5,9 @@
 package nfs
 
 import (
+	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -32,8 +34,41 @@ import (
 // opens nothing. Start binds two listeners on s.Port: TCP, for every program,
 // and UDP, for NLM and NSM alone, over the same tables, whose NFS and MOUNT
 // are answered nothing (RFC 21 section 2.2). At port 0 each picks its own.
-func New(d adapter.Deps, s settings.NFS) (*core.Server, error) {
+func New(d adapter.Deps, s settings.NFS) (*Server, error) {
 	return build(d, s, wiring{clock: hostClock{}, ticks: hostClock{}})
+}
+
+// Server is the NFS adapter: core's server, whose Start, once it serves,
+// registers NLM's callbacks value with the service as the node's notice
+// Callbacks, so a lost shard's report to an NLM host that has no callbacks
+// value here, as every host after a node's restart, reaches the notice table
+// and is sent.
+//
+// decision: Stop leaves the registration, so a report raised while no
+// adapter runs goes to the stopped one, whose notice table still sends it,
+// rather than being held; the next adapter's Start replaces it. A second
+// Stop, which core allows, could otherwise undo a later adapter's. Clear it
+// at Stop, the later adapter's kept, if a stopped adapter is seen failing to
+// send a notice the next one would have. An adapter disabled in its settings
+// is stopped the same way, so its notices still go out while it is disabled,
+// and the hosts' reclaims meet no listener until it is enabled again.
+type Server struct {
+	*core.Server
+	vfs     vfs.Service
+	notices vfs.Callbacks
+}
+
+// Start starts core's server, then registers the notice Callbacks, which
+// delivers the reports the service held for want of them.
+func (s *Server) Start(ctx context.Context) error {
+	if err := s.Server.Start(ctx); err != nil {
+		return err
+	}
+	if err := s.vfs.NoticeCallbacks(ctx, s.notices); err != nil {
+		// A Start that fails leaves nothing serving.
+		return errors.Join(err, s.Stop(ctx))
+	}
+	return nil
 }
 
 // wiring is what one adapter instance's NLM grants run on: the clock
@@ -54,7 +89,7 @@ type wiring struct {
 const resultsQueue = 256
 
 // build is New over w.
-func build(d adapter.Deps, s settings.NFS, w wiring) (*core.Server, error) {
+func build(d adapter.Deps, s settings.NFS, w wiring) (*Server, error) {
 	if err := s.Validate(); err != nil {
 		return nil, err
 	}
@@ -70,9 +105,9 @@ func build(d adapter.Deps, s settings.NFS, w wiring) (*core.Server, error) {
 	}
 
 	h := handlers(d)
-	t := tablesWith(d, h, w)
+	t, nh := tablesWith(d, h, w)
 
-	return core.NewServer(d, s, core.Listener{
+	srv, err := core.NewServer(d, s, core.Listener{
 		Services: []string{"nfs", "mount", "nlm", "nsm"},
 		Network:  "tcp",
 		Port:     s.Port,
@@ -111,6 +146,10 @@ func build(d adapter.Deps, s settings.NFS, w wiring) (*core.Server, error) {
 		Port:     s.Port,
 		Protocol: protocol.New(protocol.Tables{NLM: t.NLM, NSM: t.NSM}, d.Budgets, nil, hostClock{}, protocol.Datagram()),
 	})
+	if err != nil {
+		return nil, err
+	}
+	return &Server{Server: srv, vfs: d.VFS, notices: nh.Callbacks(0, vfs.ProtocolNLM)}, nil
 }
 
 // tables is the five tables RFC 20 section 4.8 names: NFSv4's and NFSv3's
@@ -125,11 +164,12 @@ func build(d adapter.Deps, s settings.NFS, w wiring) (*core.Server, error) {
 // over h's sessions, and send its grants and *_RES results through d's
 // DialClient.
 func tables(d adapter.Deps, h *v4.Handlers) protocol.Tables {
-	return tablesWith(d, h, wiring{clock: hostClock{}, ticks: hostClock{}})
+	t, _ := tablesWith(d, h, wiring{clock: hostClock{}, ticks: hostClock{}})
+	return t
 }
 
-// tablesWith is tables over w.
-func tablesWith(d adapter.Deps, h *v4.Handlers, w wiring) protocol.Tables {
+// tablesWith is tables over w, and NLM's handlers, which its NLM table holds.
+func tablesWith(d adapter.Deps, h *v4.Handlers, w wiring) (protocol.Tables, *nlm.Handlers) {
 	var conns *resources.ConnLimit
 	if d.Budgets != nil {
 		conns = d.Budgets.Conns
@@ -151,7 +191,7 @@ func tablesWith(d adapter.Deps, h *v4.Handlers, w wiring) protocol.Tables {
 		Mount: mount.Table(&mount.Handlers{VFS: d.VFS, Log: d.Logger}),
 		NLM:   nlm.Table(nh),
 		NSM:   nsm.Table(&nsm.Handlers{VFS: d.VFS}),
-	}
+	}, nh
 }
 
 // hostClock is the pending table's clock, the GSS contexts' and the notice

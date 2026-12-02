@@ -138,7 +138,7 @@ func replaying(
 }
 
 // serving is srv's nfs address over tcp.
-func serving(t *testing.T, srv *core.Server) netip.AddrPort {
+func serving(t *testing.T, srv adapter.Adapter) netip.AddrPort {
 	t.Helper()
 
 	addrs := srv.Addrs()[adapter.Socket{Service: "nfs", Network: "tcp"}]

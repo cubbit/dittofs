@@ -222,6 +222,13 @@ func (f *FaultService) HostRestarted(ctx context.Context, c vfs.Call, host []byt
 	return f.inner.HostRestarted(ctx, c, host, state)
 }
 
+func (f *FaultService) NoticeCallbacks(ctx context.Context, cb vfs.Callbacks) error {
+	if err := f.at(ctx, vfs.OpNoticeCallbacks); err != nil {
+		return err
+	}
+	return f.inner.NoticeCallbacks(ctx, cb)
+}
+
 func (f *FaultService) Lookup(ctx context.Context, c vfs.Call, dir vfs.Handle, name []byte) (vfs.Handle, vfs.File, error) {
 	if err := f.at(ctx, vfs.OpLookup); err != nil {
 		return nil, vfs.File{}, err

@@ -304,3 +304,27 @@ func TestAnAdoptedStateOutlivesARestart(t *testing.T) {
 	}
 	g.mustLock(t, again, file, LockReq{Owner: owner(again, "p"), Ranges: []LockRange{x(0, 10)}, Reclaim: true})
 }
+
+// Each raise of the restart-notice number, as consecutive restarts make, is
+// above the last and odd, NSM's parity for a monitor that is up, also from
+// an even number an earlier raise left held.
+func TestARaisedNoticeNumberIsOdd(t *testing.T) {
+	f := newFixture(t)
+	held := uint32(2)
+	if err := f.fs.Store.RaiseNSMState(ctx, held); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3 {
+		n, err := f.raiseNotice(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n <= held || n%2 == 0 {
+			t.Errorf("raise %d of the restart-notice number from %d answered %d, want an odd number above it", i, held, n)
+		}
+		if stored, _ := f.fs.Store.NSMState(ctx); stored != n {
+			t.Errorf("raise %d answered %d, the store holds %d", i, n, stored)
+		}
+		held = n
+	}
+}

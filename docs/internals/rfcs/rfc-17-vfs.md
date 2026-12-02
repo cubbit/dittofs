@@ -890,6 +890,7 @@ type Clients interface {
 	TestState(ctx context.Context, c Call, cl ClientID, s []StateRef) []error // TEST_STATEID: one answer per stateid, nothing changed
 	ReleaseLockOwner(ctx context.Context, c Call, cl ClientID, o LockOwner) error // StateError LocksHeld while it holds a lock
 	HostRestarted(ctx context.Context, c Call, host []byte, state uint32) error // NSM SM_NOTIFY, NLMPROC4_FREE_ALL: ends the host's record when its Boot differs from state, 0 included; never adopts a state and writes nothing for a host with no record (RFC 14 §4.5)
+	NoticeCallbacks(ctx context.Context, cb Callbacks) error // the node's callbacks for clients whose Recovery is notice: delivers the RevokedShardState reports held while none was registered, then each one raised; a nil cb holds them again. The NFS adapter registers its NLM callbacks at Start; changes no state
 }
 
 // Names. Every method also takes a pseudo-filesystem handle (§4.9).
@@ -1169,8 +1170,8 @@ type Callbacks interface {
 // no flag is set, since nothing could ever clear one (RFC 16 §2.3.2, RFC 14).
 // A RevokedShardState raised for a client whose Recovery is notice while no
 // Callbacks is registered for it, as at a node's start before its NFS adapter
-// has registered its NLM callbacks, is held by the service and delivered once
-// one is.
+// has registered its NLM callbacks through Clients.NoticeCallbacks, is held
+// by the service and delivered once one is.
 type Revocation struct {
 	Client ClientID
 	Share  ShareID

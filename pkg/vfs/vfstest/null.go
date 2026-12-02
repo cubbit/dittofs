@@ -79,6 +79,8 @@ func (Null) HostRestarted(ctx context.Context, c vfs.Call, host []byte, state ui
 	return nil
 }
 
+func (Null) NoticeCallbacks(ctx context.Context, cb vfs.Callbacks) error { return nil }
+
 func (Null) Lookup(ctx context.Context, c vfs.Call, dir vfs.Handle, name []byte) (vfs.Handle, vfs.File, error) {
 	return nil, vfs.File{}, nil
 }

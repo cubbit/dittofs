@@ -167,6 +167,11 @@ func (rec *Mutations) HostRestarted(ctx context.Context, c vfs.Call, host []byte
 	return rec.s.HostRestarted(ctx, c, host, state)
 }
 
+func (rec *Mutations) NoticeCallbacks(ctx context.Context, cb vfs.Callbacks) (err error) {
+	defer rec.start(Mutation{Op: vfs.OpNoticeCallbacks})(&err)
+	return rec.s.NoticeCallbacks(ctx, cb)
+}
+
 func (rec *Mutations) Lookup(ctx context.Context, c vfs.Call, dir vfs.Handle, name []byte) (_ vfs.Handle, _ vfs.File, err error) {
 	defer rec.start(Mutation{Op: vfs.OpLookup})(&err)
 	return rec.s.Lookup(ctx, c, dir, name)
