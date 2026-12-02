@@ -395,7 +395,7 @@ func (t *Table) offer(e *entry, f FileKey, who Caller, o *open, r OpenRequest, o
 	// the same mark from the same open after a restart. Every grant is
 	// offered on an open; mark one from its caller if a grant is ever minted
 	// on none, as a directory delegation would be.
-	ref, err := t.mintUnder(e, who.Client, o.sessioned(), f.Shard, StateGrant, func(StateRef) error {
+	ref, err := t.mintUnder(e, who.Client, entity.Principal{}, o.sessioned(), f.Shard, StateGrant, func(StateRef) error {
 		if !t.current(who.Client) || t.granted[who.Client] >= maxGrants {
 			return &DelayError{DelayResources} // offered none: the open stands without it
 		}
@@ -586,7 +586,7 @@ func (t *Table) lapse(ctx context.Context, e *entry, out *outbox) {
 		}
 		t.idx.Lock()
 		k := refKey{g.id.Shard, g.id.Token}
-		t.revoked[k] = revokedRef{g.client, StateGrant, RevokedGrant, t.refs[k].sessioned}
+		t.revoked[k] = revokedRef{client: g.client, typ: StateGrant, cause: RevokedGrant, sessioned: t.refs[k].sessioned}
 		t.idx.Unlock()
 		t.dropGrant(e, g)
 		out.revoked = append(out.revoked, Revocation{Client: g.client, Grant: g.id, Reason: RevokedGrant})

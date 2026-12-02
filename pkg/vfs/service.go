@@ -104,7 +104,8 @@ type Clients interface {
 	// ReclaimComplete ends only the grace instances shown, as Renew reported
 	// them.
 	ReclaimComplete(ctx context.Context, c Call, cl ClientID, shown []GraceRef) error
-	// FreeState frees a revoked reference, or a lock state holding no locks.
+	// FreeState frees a revoked reference, or a lock state holding no locks;
+	// a zero cl with c.ByHolder frees it for the reference's holder.
 	FreeState(ctx context.Context, c Call, cl ClientID, s StateRef) error
 	// TestState answers one error per reference, in order, changing nothing.
 	TestState(ctx context.Context, c Call, cl ClientID, s []StateRef) []error
@@ -154,6 +155,16 @@ type Data interface {
 	ConfirmOpen(ctx context.Context, c Call, ref OpenRef, q Seqs) (uint32, error)
 	// Close answers the parent's WCC when a delete on close ran.
 	Close(ctx context.Context, c Call, ref OpenRef, q Seqs) (*WCC, error)
+	// Refuse advances the owner a numbered request names for a refusal the
+	// adapter made before any other call, as open state's step would for
+	// cause, and creates no sequence: RefusedInvalid advances it,
+	// RefusedBadState advances nothing. ref is the reference the request
+	// presents, or for an open vfs.Anonymous of its current filehandle,
+	// which admits and routes the call by handle; o is the owner of opens an
+	// open names, else zero, ref's state naming the owner. A number out of
+	// sequence is StateError BadSeqID. A Refuse its own admission refuses
+	// answers that refusal, which moves the owner in cause's place.
+	Refuse(ctx context.Context, c Call, ref OpenRef, o LockOwner, q Seqs, cause Refusal) error
 	Read(ctx context.Context, c Call, ref OpenRef, off int64, dst []byte) (n int, eof bool, err error)
 	Write(ctx context.Context, c Call, ref OpenRef, off int64, src []byte, s Stability) (WriteResult, error)
 	Commit(ctx context.Context, c Call, ref OpenRef, off, length int64) (Verifier, error)
@@ -172,7 +183,9 @@ type Locking interface {
 	// where the protocol names none.
 	// A conflict is ErrLocked, and a *LockedError naming the holder; a
 	// request recorded as waiting is ErrBlocked, answered through
-	// Callbacks.LockWaitOver.
+	// Callbacks.LockWaitOver. r.StateOwner acts for the owner of the lock
+	// state ref names; with a reference that is not a lock state's it is
+	// StateError BadState.
 	Lock(ctx context.Context, c Call, ref OpenRef, r LockReq) (StateRef, error)
 	// CancelLock drops o's waiter for r, or reports its lock granted first.
 	CancelLock(ctx context.Context, c Call, ref OpenRef, o LockOwner, r ByteRange) (granted bool, err error)
@@ -183,8 +196,11 @@ type Locking interface {
 	TestLock(ctx context.Context, c Call, ref OpenRef, o LockOwner, r ByteRange, exclusive bool) (*Lock, error)
 	// Unlock releases o's rs in order, stopping at the first range not
 	// held with ErrRangeNotLocked, and answers the lock state's new seqid;
-	// replay is its place in its open's lock replay, as LockReq.Replay.
-	Unlock(ctx context.Context, c Call, ref OpenRef, o LockOwner, rs []ByteRange, q Seqs, replay *LockSequence) (uint32, error)
+	// replay is its place in its open's lock replay, as LockReq.Replay. A
+	// nil o acts for the owner of the lock state ref names, as an NFSv4
+	// LOCKU names none; with a reference that is not a lock state's it is
+	// StateError BadState.
+	Unlock(ctx context.Context, c Call, ref OpenRef, o *LockOwner, rs []ByteRange, q Seqs, replay *LockSequence) (uint32, error)
 	// AckRecall answers a recall of g; to GrantNone returns it.
 	AckRecall(ctx context.Context, c Call, g GrantID, to GrantKind) error
 	Watch(ctx context.Context, c Call, w WatchSpec) (WatchID, error)
@@ -262,6 +278,7 @@ const (
 	OpDowngrade
 	OpConfirmOpen
 	OpClose
+	OpRefuse
 	OpRead
 	OpWrite
 	OpCommit
@@ -303,7 +320,7 @@ var opNames = [...]string{
 	OpRmdir: "Rmdir", OpRename: "Rename",
 	OpGetAttr: "GetAttr", OpSetAttr: "SetAttr", OpGetACL: "GetACL", OpSetACL: "SetACL", OpXattrs: "Xattrs",
 	OpSetXattr: "SetXattr", OpRemoveXattr: "RemoveXattr", OpStreams: "Streams", OpAccess: "Access",
-	OpOpen: "Open", OpDowngrade: "Downgrade", OpConfirmOpen: "ConfirmOpen", OpClose: "Close", OpRead: "Read",
+	OpOpen: "Open", OpDowngrade: "Downgrade", OpConfirmOpen: "ConfirmOpen", OpClose: "Close", OpRefuse: "Refuse", OpRead: "Read",
 	OpWrite: "Write", OpCommit: "Commit", OpDeallocate: "Deallocate", OpSeek: "Seek", OpCopy: "Copy",
 	OpClone: "Clone",
 	OpLock:  "Lock", OpCancelLock: "CancelLock", OpTestLock: "TestLock", OpUnlock: "Unlock",

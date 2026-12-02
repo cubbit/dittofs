@@ -26,7 +26,7 @@ func (h *Handlers) unlock(ctx context.Context, r *core.Request, a nlm4UnlockArgs
 			return nil
 		}
 		o.Client = cl
-		_, err := h.VFS.Unlock(ctx, r.Call, vfs.Anonymous(a.Lock.FH), o, []vfs.ByteRange{rng}, vfs.Seqs{}, nil)
+		_, err := h.VFS.Unlock(ctx, r.Call, vfs.Anonymous(a.Lock.FH), &o, []vfs.ByteRange{rng}, vfs.Seqs{}, nil)
 		return err
 	})
 }

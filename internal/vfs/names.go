@@ -751,11 +751,11 @@ func (a *admitted) same(h vfs.Handle) error {
 	return nil
 }
 
-// who is the caller as open state takes it: the call's client, whether it
-// has a session and its Caps, whole, and the principal it maps to, never
-// squashed.
+// who is the caller as open state takes it: the client the call names,
+// whether it has a session or is judged by the holder, its Caps, whole, and
+// the principal it maps to, never squashed.
 func (a *admitted) who() openstate.Caller {
-	return openstate.Caller{Client: a.caller.Client, Principal: a.caller.Mapped, Sessioned: a.sessioned, Caps: a.caller.Caps}
+	return openstate.Caller{Client: a.client, Principal: a.caller.Mapped, Sessioned: a.sessioned, ByHolder: a.byHolder, Caps: a.caller.Caps}
 }
 
 // keyOf is f as open state names it.

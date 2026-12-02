@@ -201,20 +201,29 @@ const (
 // decided. The call's Client is per call, so it is never cached, and two
 // clients proving the same user never pass for each other.
 //
-// An NFSv4.0 call has no session. Its Client is the client on the state its
-// stateid resolves to or, for an operation that names an open or lock owner,
-// that owner's client, and only a client confirmed under NFSv4.0, which the
-// adapter reads from the record's Adapter bytes: a stateid of a client
-// confirmed by EXCHANGE_ID, a delegation's among them, is NotYours, and the
-// service answers state created on a session NotYours, Sessioned. The
-// address SETCLIENTID_CONFIRM recorded is where callbacks go, never a check.
-// NFSv4.0 is offered no delegation, so I/O through an open is checked against
-// the open's principal.
+// An NFSv4.0 call has no session. For an operation that names an open or
+// lock owner its Client is that owner's client, and only a client confirmed
+// under NFSv4.0, which the adapter reads from the record's Adapter bytes: a
+// stateid of a client confirmed by EXCHANGE_ID, a delegation's among them, is
+// NotYours, and the service answers state created on a session NotYours,
+// Sessioned. An operation that names only a stateid leaves Client zero and
+// sets ByHolder: the service then judges the call as the client holding the
+// state each reference it presents names, a revoked reference as the client
+// and principal its revoked entry keeps, and checks the session mark and the
+// opener's principal as for any call. The mark is never read from a zero
+// Client: a call with no session, no client and no mark presenting held
+// state is NotYours. A call with no session counts as the activity of the
+// client it names or is judged by, keeping that client's lease, unless it is
+// refused for its reference or its principal. The address
+// SETCLIENTID_CONFIRM recorded is where callbacks go, never a check. NFSv4.0
+// is offered no delegation, so I/O through an open is checked against the
+// open's principal.
 type Call struct {
 	Identity Identity
 	Caps     Caps       // the adapter's profile (SMBCaps, NFSv4Caps, ...): every rule that differs between clients reads one of its bits
-	Client   ClientID   // the client the adapter proved the call came from; zero: none, as NFSv3 has
+	Client   ClientID   // the client the adapter proved the call came from; zero: none, as NFSv3 has, and an NFSv4.0 operation naming only a stateid
 	Session  SessionRef // the SMB or NFSv4.1 session; zero: none, as NFSv4.0 and NFSv3 have
+	ByHolder bool       // with no session and a zero Client, judge the call as the holder of the state it presents; set only by an NFSv4.0 row
 	Channel  struct {
 		Seq    uint16 // the SMB channel sequence the request carried
 		Replay bool   // the request is marked a replay
@@ -397,6 +406,15 @@ const (
 	SeekHole
 )
 
+// Refusal is why an adapter refused a numbered request before any other
+// call, which Refuse passes on.
+type Refusal uint8
+
+const (
+	RefusedInvalid  Refusal = iota + 1 // its arguments do not translate: the owner's sequence advances
+	RefusedBadState                    // the reference it presents is refused as bad: nothing advances
+)
+
 // CreateKind is the type of object Create makes.
 type CreateKind uint8
 
@@ -446,13 +464,17 @@ type CopyResult struct {
 }
 
 // LockReq is one lock request: every range in one step, all or none.
+// StateOwner acts for the owner of the lock state the reference names, as an
+// NFSv4 LOCK with an existing lock owner names none, and leaves Owner unread;
+// with a reference that is not a lock state's it is StateError BadState.
 type LockReq struct {
-	Ranges  []LockRange
-	Wait    WaitKind
-	Reclaim bool
-	Owner   LockOwner
-	Replay  *LockSequence
-	Seqs    Seqs
+	Ranges     []LockRange
+	Wait       WaitKind
+	Reclaim    bool
+	Owner      LockOwner
+	StateOwner bool
+	Replay     *LockSequence
+	Seqs       Seqs
 }
 
 // WatchSpec is what a watch observes.

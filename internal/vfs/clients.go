@@ -25,13 +25,14 @@ import (
 // that moves the path here, with the cluster.
 
 // who is the openstate caller c acts as for client cl: the principal its
-// Identity maps to, never squashed, on c's session if it has one.
+// Identity maps to, never squashed, on c's session if it has one, judged by
+// the holder of the state it presents where c is marked so.
 func (fs *Filesystem) who(ctx context.Context, c vfs.Call, cl vfs.ClientID) (openstate.Caller, error) {
 	r, err := fs.identity.Resolve(ctx, c.Identity, entity.SharePolicy{}, identity.ReadOnlyNotNarrowed)
 	if err != nil {
 		return openstate.Caller{}, err
 	}
-	return openstate.Caller{Client: cl, Principal: r.Mapped, Sessioned: c.Session != (vfs.SessionRef{}), Caps: c.Caps}, nil
+	return openstate.Caller{Client: cl, Principal: r.Mapped, Sessioned: c.Session != (vfs.SessionRef{}), ByHolder: c.ByHolder, Caps: c.Caps}, nil
 }
 
 // record is the client record info proposes or connects for call c, owned
@@ -148,12 +149,20 @@ func (fs *Filesystem) ClientByName(ctx context.Context, c vfs.Call, p vfs.Protoc
 	return rec, found, same, openErr(err)
 }
 
+// Record reads the record of cl, changing nothing. A call with no session
+// naming a client counts as that client's activity (RFC 17 §3.1), so a
+// client whose request is refused after the read still keeps its lease.
 func (fs *Filesystem) Record(ctx context.Context, c vfs.Call, cl vfs.ClientID) (vfs.ClientRecord, error) {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {
 		return vfs.ClientRecord{}, err
 	}
 	defer done()
+	if c.Session == (vfs.SessionRef{}) && c.Client != 0 {
+		if err := fs.clients.Active(ctx, c.Client); err != nil {
+			return vfs.ClientRecord{}, openErr(err)
+		}
+	}
 	rec, err := fs.clients.Record(ctx, cl)
 	return rec, openErr(err)
 }
