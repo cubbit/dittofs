@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -15,6 +16,8 @@ import (
 	"github.com/cubbit/dittofs/pkg/adapter"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 // ledgerReplay records how many replies the pipeline stores and how many
@@ -571,5 +574,183 @@ func TestACompoundWhoseReplyDoesNotEncodeDropsTheMark(t *testing.T) {
 			"the compound that did not encode dropped %d marks, want the one its own lookup made",
 			drops-d0,
 		)
+	}
+}
+
+// wrapCount is a Security declared in the test that counts the replies
+// wrapped to be sent.
+type wrapCount struct {
+	core.Security
+	n *atomic.Int32
+}
+
+func (w wrapCount) Wrap(h core.Header, reply *resources.Buf) error {
+	w.n.Add(1)
+
+	return w.Security.Wrap(h, reply)
+}
+
+// placeCount is a FlowControl declared in the test that counts the places
+// admitted and not yet released.
+type placeCount struct {
+	core.FlowControl
+	held *atomic.Int32
+}
+
+func (f placeCount) Admit(ctx context.Context, h core.Header) (func(), error) {
+	release, err := f.FlowControl.Admit(ctx, h)
+	if err != nil {
+		return release, err
+	}
+
+	f.held.Add(1)
+
+	return func() {
+		f.held.Add(-1)
+		release()
+	}, nil
+}
+
+// closingEcho is a Router declared in the test that makes the Echo row
+// Cacheable and closes the connection once its handler answered, which then
+// returns end in place of its own nil.
+type closingEcho struct {
+	core.Router
+	closeConn func()
+	end       error
+	once      sync.Once
+}
+
+func (r *closingEcho) Route(
+	h core.Header, prev *core.Request,
+) (*core.OpTable, *core.Request, error) {
+	tb, req, err := r.Router.Route(h, prev)
+	if err == nil {
+		r.once.Do(func() {
+			op := tb.Ops[testproto.OpEcho]
+			op.Cacheable = true
+			decode := op.Decode
+			op.Decode = func(body []byte, v core.Version) (core.Invocation, int, error) {
+				inv, n, err := decode(body, v)
+				if err == nil {
+					call := inv.Call
+					inv.Call = func(ctx context.Context, req *core.Request) error {
+						if err := call(ctx, req); err != nil {
+							return err
+						}
+
+						r.closeConn()
+
+						return r.end
+					}
+				}
+
+				return inv, n, err
+			}
+		})
+	}
+
+	return tb, req, err
+}
+
+// A request alone on a Cacheable row whose handler answered as its connection
+// closed keeps its reply for the retransmission, wraps nothing to send and
+// sends no byte, its span ended unsent. One whose error answers nothing has no
+// reply to keep, and is dropped with no interim made in its place, though
+// version 2's table holds. Both release their flow place, which on a session
+// outliving the connection is its slot (RFC 20 §6.5, §4.7).
+func TestARequestAloneThatAnsweredAsTheCloseCameIsKeptUnsent(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		end           error
+		stores, drops int
+	}{
+		{"its own result", nil, 1, 0},
+		{"an error that answers nothing", core.ErrDraining, 0, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			budgets := &resources.Budgets{
+				Receive: resources.NewWaitBudget("receive", 64<<20),
+				Reply:   resources.NewWaitBudget("reply", 1<<20),
+			}
+			adaptertest.CheckLeaks(t, budgets)
+			synctest.Test(t, func(t *testing.T) {
+				spans := tracetest.NewSpanRecorder()
+				tracer := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)).
+					Tracer("test")
+				l := &ledgerReplay{}
+				wraps := &atomic.Int32{}
+				places := &atomic.Int32{}
+				deps := adapter.Deps{
+					Budgets:     budgets,
+					Tracer:      tracer,
+					SampleRatio: 1,
+				}
+
+				var s *seam
+
+				proto := edited{testproto.New(deps), func(st *core.Stages) {
+					l.ReplayCache = st.Replay
+					st.Replay = l
+					st.Security = wrapCount{st.Security, wraps}
+					st.Flow = placeCount{st.Flow, places}
+					st.Router = &closingEcho{
+						Router: st.Router,
+						closeConn: func() {
+							s.p.Close()
+						},
+						end: c.end,
+					}
+				}}
+				s = newSeamWith(t, proto, 0, deps)
+
+				s.serve(testproto.Msg{
+					Op:      testproto.OpEcho,
+					Version: 2,
+					ID:      5,
+					Credits: 1,
+					Payload: []byte("a"),
+				})
+				synctest.Wait()
+
+				if stores, drops := l.counts(); stores != c.stores || drops != c.drops {
+					t.Errorf("%d stored and %d dropped, want %d and %d",
+						stores, drops, c.stores, c.drops)
+				}
+
+				if n := places.Load(); n != 0 {
+					t.Errorf("%d flow places still held, want none", n)
+				}
+
+				if n := wraps.Load(); n != 0 {
+					t.Errorf("%d replies wrapped to send after the close, want none", n)
+				}
+
+				ended := false
+
+				for _, sd := range spans.Ended() {
+					if sd.Name() != "adapter."+testproto.Name+".Echo" {
+						continue
+					}
+
+					ended = true
+
+					for _, kv := range sd.Attributes() {
+						if kv.Key == "reply_bytes" || kv.Key == "status" {
+							t.Errorf("the span ended with %s %s, want it unsent",
+								kv.Key, kv.Value.String())
+						}
+					}
+				}
+
+				if !ended {
+					t.Error("the Echo's span did not end")
+				}
+
+				if !s.sentNothing() {
+					t.Error("the closed connection was answered")
+				}
+			})
+		})
 	}
 }

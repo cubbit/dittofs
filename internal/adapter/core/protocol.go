@@ -137,11 +137,12 @@ type ReplayCache interface {
 	Store(h Header, reply *resources.Buf)
 	// Drop tells the cache that a request whose Lookup returned nil, nil
 	// ended with nothing stored: refused at Route or before its handler,
-	// ended with no reply, answered with a reply Store is not handed, or its
-	// context ended. A cache that marks a looked-up call in progress, so a
-	// retransmission arriving while the first send runs is answered with no
-	// reply through Stages.Errors, clears the mark here; one that keeps no
-	// such mark does nothing.
+	// ended with no reply, answered with a reply Store is not handed, or the
+	// connection's close or the drain's deadline ended the call itself. A
+	// cache that marks a looked-up call in progress, so a retransmission
+	// arriving while the first send runs is answered with no reply through
+	// Stages.Errors, clears the mark here; one that keeps no such mark does
+	// nothing.
 	Drop(h Header)
 }
 

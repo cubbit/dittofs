@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
+	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
@@ -35,6 +37,8 @@ const (
 	opSequence   = 53
 	opGetattr    = 4
 	opDelay      = 999
+	nfs3ErrNoEnt = 2  // RFC 1813 section 2.6's NFS3ERR_NOENT
+	procRemove   = 12 // NFSv3's REMOVE, RFC 1813 section 3.3.12
 )
 
 // replayShape is what a replay test may change in the server it is given: its
@@ -174,33 +178,29 @@ func blockingRow(mem *memory.Service, started chan<- struct{}, release <-chan st
 }
 
 // abandonedRow is a cacheable mutating row that waits for its request's
-// context to end, so a test can abandon the request and watch the pipeline
-// drop it from the cache once the row returns.
+// context to end and then answers success, a call whose service had returned
+// its own result by the time its connection closed.
 func abandonedRow(mem *memory.Service, started chan<- struct{}) *core.Op {
-	row := core.Row(0, "null", core.NeedsNothing,
-		func(ctx context.Context, r *core.Request, _ void) (void, error) {
-			_, _ = mem.Create(
-				ctx,
-				r.Call,
-				mem.Store.Root,
-				[]byte("f"),
-				vfs.CreateArgs{Kind: vfs.CreateRegular},
-			)
-
-			close(started)
-			<-ctx.Done()
-
-			return void{}, nil
-		})
-	row.Cacheable = true
-	row.Versions = core.Range{First: 3, Last: 3}
-
-	return row
+	return closingRow(mem, started, func(context.Context) error {
+		return nil
+	})
 }
 
-// cancelledRow is abandonedRow whose call returns the context's own error
-// once it ends: the close's cancel as the member's answer.
+// cancelledRow is abandonedRow whose call returns the context's own error, the
+// answer of a call the connection's close cut short.
 func cancelledRow(mem *memory.Service, started chan<- struct{}) *core.Op {
+	return closingRow(mem, started, context.Context.Err)
+}
+
+// closingRow is a cacheable mutating NFSv3 row whose every call creates and
+// whose first one then announces itself on started, waits for its request's
+// context to end and answers what end returns. Later calls answer success at
+// once.
+func closingRow(
+	mem *memory.Service, started chan<- struct{}, end func(context.Context) error,
+) *core.Op {
+	var calls atomic.Int32
+
 	row := core.Row(0, "null", core.NeedsNothing,
 		func(ctx context.Context, r *core.Request, _ void) (void, error) {
 			_, _ = mem.Create(
@@ -211,10 +211,14 @@ func cancelledRow(mem *memory.Service, started chan<- struct{}) *core.Op {
 				vfs.CreateArgs{Kind: vfs.CreateRegular},
 			)
 
+			if calls.Add(1) > 1 {
+				return void{}, nil
+			}
+
 			close(started)
 			<-ctx.Done()
 
-			return void{}, ctx.Err()
+			return void{}, end(ctx)
 		})
 	row.Cacheable = true
 	row.Versions = core.Range{First: 3, Last: 3}
@@ -1007,14 +1011,18 @@ func TestARetransmissionOfARunningCompoundClosesItsConnection(t *testing.T) {
 	}
 }
 
-// A request whose context the client's close cancelled runs again when its
-// call is retransmitted: nothing is left for it in the cache, not even the
-// mark, since the pipeline drops it once its handler answers, which the gauge
-// of the requests in flight returning to its baseline names.
-func TestARetransmissionOfAnAbandonedCallRunsAgain(t *testing.T) {
+// closedThenResent sends NFSv3's NULL over the row, closes its connection
+// once the row has run its Create and waits for the request to end, then sends
+// the same call again on a new connection. It answers the service, the second
+// reply and the hits the cache counted.
+func closedThenResent(
+	t *testing.T, row func(*memory.Service, chan<- struct{}) *core.Op,
+) (*memory.Service, nfsclient.Reply, float64) {
+	t.Helper()
+
 	started := make(chan struct{})
 	mem, d, srv := replaying(t, allVersions, func(s *replayShape) {
-		s.ts.V3 = s.replace(s.ts.V3, abandonedRow(s.mem, started))
+		s.ts.V3 = s.replace(s.ts.V3, row(s.mem, started))
 	})
 	addr := serving(t, srv)
 	c1 := client(t, addr)
@@ -1040,16 +1048,158 @@ func TestARetransmissionOfAnAbandonedCallRunsAgain(t *testing.T) {
 
 	settled(t, d.Metrics, base)
 
-	c2 := client(t, addr)
-	if _, err := c2.Do(within(t), call); err != nil {
+	again, err := client(t, addr).Do(within(t), call)
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	wantCreates(t, "the abandoned call", mem, 2)
+	return mem, again, recorded(t, d.Metrics, "adapter_replay_hits_total", "nfs3") - hits
+}
 
-	if got := recorded(t, d.Metrics, "adapter_replay_hits_total", "nfs3") - hits; got != 0 {
-		t.Errorf("the cache counted %v hits, want none", got)
+// A cacheable call whose service had returned its result when its connection
+// closed keeps its reply: the retransmission is answered it and the call does
+// not run twice (RFC 20 section 6.5).
+func TestARetransmissionOfAnAbandonedCallIsAnsweredFromTheCache(t *testing.T) {
+	mem, again, hits := closedThenResent(t, abandonedRow)
+
+	wantCreates(t, "the abandoned call", mem, 1)
+
+	if again.Denied || again.Stat != 0 || len(again.Body) != 0 {
+		t.Errorf("the retransmission was answered %+v, want the row's success", again)
 	}
+
+	if hits != 1 {
+		t.Errorf("the cache counted %v hits, want one", hits)
+	}
+}
+
+// A call the close cut short, which answers the context's own error, has no
+// result: nothing is kept and the retransmission runs it again (RFC 20 section
+// 6.5).
+func TestACallTheCloseCutShortRunsAgain(t *testing.T) {
+	mem, _, hits := closedThenResent(t, cancelledRow)
+
+	wantCreates(t, "the call cut short", mem, 2)
+
+	if hits != 0 {
+		t.Errorf("the cache counted %v hits, want none", hits)
+	}
+}
+
+// heldThenResent sends the AUTH_SYS NFSv3 procedure proc over an empty
+// directory anyone may change, args naming it by its handle, holds its call of
+// op at the service, closes its connection, which lets the call through to the
+// service, and sends the same call again on a new connection. It answers the
+// operations the service served for the two sends, the second reply and the
+// hits the cache counted.
+func heldThenResent(
+	t *testing.T, op vfs.Op, proc uint32, args func(dir vfs.Handle) []byte,
+) ([]vfs.Op, nfsclient.Reply, float64) {
+	t.Helper()
+
+	d := leakChecked(t)
+	mem := d.VFS.(*memory.Service)
+	faults := vfstest.Faults(mem)
+	d.VFS = faults
+	srv := serve(t, d, nfsSettings(allVersions))
+	addr := serving(t, srv)
+	exportAs(t, mem, "none", "none", "sys")
+
+	dir, err := mem.Create(t.Context(), mem.Admin(), mem.Store.Root, []byte("d"),
+		vfs.CreateArgs{
+			Kind:  vfs.CreateDir,
+			Attrs: vfs.Attrs{}.WithMode(0o777),
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	xid := uint32(0xc10)
+	call := nfsclient.Call{
+		XID:  &xid,
+		Prog: progNFS,
+		Vers: 3,
+		Proc: proc,
+		Cred: nfsclient.AuthSys(100, 100),
+		Args: args(dir.Handle),
+	}
+
+	hits := recorded(t, d.Metrics, "adapter_replay_hits_total", "nfs3")
+	base := inFlight(t, d.Metrics)
+	setup := len(mem.Ops())
+	hold := faults.Hold(op)
+	c1 := client(t, addr)
+	first := sendAsync(within(t), t, c1, call)
+
+	select {
+	case <-hold.Reached():
+	case <-within(t).Done():
+		t.Fatal("the call never reached the service")
+	}
+
+	if err := c1.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := <-first; got.err == nil {
+		t.Errorf("the abandoned call was answered %+v, want nothing", got.reply)
+	}
+
+	settled(t, d.Metrics, base)
+
+	again, err := client(t, addr).Do(within(t), call)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return mem.Ops()[setup:], again,
+		recorded(t, d.Metrics, "adapter_replay_hits_total", "nfs3") - hits
+}
+
+// answeredOnce fails t unless the service served one op for the two sends and
+// the second, answered from the cache, carries the nfsstat3 status.
+func answeredOnce(
+	t *testing.T, op vfs.Op, status uint32, ops []vfs.Op, again nfsclient.Reply, hits float64,
+) {
+	t.Helper()
+
+	if again.Denied || again.Stat != 0 || len(again.Body) < 4 ||
+		binary.BigEndian.Uint32(again.Body) != status {
+		t.Errorf("the retransmission was answered %+v, want nfsstat3 %d", again, status)
+	}
+
+	if len(ops) != 1 || ops[0] != op {
+		t.Errorf("the service served %v, want %v once", ops, op)
+	}
+
+	if hits != 1 {
+		t.Errorf("the cache counted %v hits, want one", hits)
+	}
+}
+
+// A GUARDED CREATE the service applied as its connection closed is answered its
+// first result when the client sends it again on a new connection, never
+// NFS3ERR_EXIST (RFC 21 section 11.2), and the file is created once.
+func TestARetransmittedCreateAfterTheCloseGetsItsFirstResult(t *testing.T) {
+	ops, again, hits := heldThenResent(t, vfs.OpCreate, procCreate, func(dir vfs.Handle) []byte {
+		args := append(opaque(dir), opaque([]byte("f"))...)
+
+		// createhow3 GUARDED, then a sattr3 that sets nothing.
+		return append(args, words(1, 0, 0, 0, 0, 0, 0)...)
+	})
+
+	answeredOnce(t, vfs.OpCreate, 0, ops, again, hits)
+}
+
+// An error the service answered of its own as the connection closed is the
+// call's result too: the retransmitted REMOVE of a name that is not there is
+// answered NFS3ERR_NOENT from the cache (RFC 20 section 6.5).
+func TestACallThatReturnsItsOwnErrorAfterTheCloseIsAnsweredFromTheCache(t *testing.T) {
+	ops, again, hits := heldThenResent(t, vfs.OpUnlink, procRemove, func(dir vfs.Handle) []byte {
+		return append(opaque(dir), opaque([]byte("gone"))...)
+	})
+
+	answeredOnce(t, vfs.OpUnlink, nfs3ErrNoEnt, ops, again, hits)
 }
 
 // A call a delay or a fault answered is never answered from the cache: the
