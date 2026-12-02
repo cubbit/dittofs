@@ -689,6 +689,47 @@ func TestOneSourcesHostRecordsAreBounded(t *testing.T) {
 	}
 }
 
+// SHAREs from one source address under many caller_names each make a host
+// with a record until the source holds noticePerSource, after which a SHARE
+// from a new name is NLM4_DENIED_NOLOCKS and writes none; a host at another
+// address still shares and is recorded.
+func TestOneSourcesSharesAreBoundedPerSource(t *testing.T) {
+	g := newNLMRig(t)
+	a := g.host(t, addrA, "")
+	const names = 10000
+	granted := 0
+	for i := range names {
+		a.name = fmt.Sprintf("host%05d", i)
+		switch s := a.share(t, g.f, "oh", denyNone, accRead); s {
+		case nlmGranted:
+			granted++
+		case nlmNoLocks:
+		default:
+			t.Fatalf("SHARE under caller_name %s answered %d, want NLM4_GRANTED or NLM4_DENIED_NOLOCKS", a.name, s)
+		}
+	}
+	if granted > noticePerSource {
+		t.Errorf("%d SHAREs from one source under distinct caller_names were granted, want at most %d", granted, noticePerSource)
+	}
+	records := 0
+	for i := range names {
+		if g.recorded(t, addrA, fmt.Sprintf("host%05d", i)) {
+			records++
+		}
+	}
+	if records > noticePerSource {
+		t.Errorf("one source holds %d host records after its SHAREs, want at most %d", records, noticePerSource)
+	}
+
+	b := g.host(t, addrB, "hostB")
+	if s := b.share(t, g.g, "oh", denyNone, accRead); s != nlmGranted {
+		t.Errorf("a SHARE from another source answered %d, want NLM4_GRANTED", s)
+	}
+	if !g.recorded(t, addrB, "hostB") {
+		t.Error("the host at another source has no record after its SHARE")
+	}
+}
+
 // A host's first LOCK, on a handle whose file is gone, is refused before open
 // state and leaves the host no record.
 func TestAFirstLockOnAStaleHandleWritesNoRecord(t *testing.T) {
