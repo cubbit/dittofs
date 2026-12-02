@@ -3,10 +3,13 @@
 package conformance
 
 import (
+	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -14,12 +17,13 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
 )
 
-// The recovery benches of RFC 1 §9.6 and RFC 28 §4.3: J6 reopens a journal
-// over held bytes from catalogs and by scan at three sizes, J7 reseeds the
-// offloaded bits after a reopen — against planted bits until 9b's
-// MarkOffloaded lands, the shape-check that sets no target — and J9 runs the
-// three §2.6 workloads over the segments shape. Each is manual-tier by
-// epic 12's rule: registered here, recorded with the device's raw figures,
+// The recovery benches of RFC 1's benchmarks and RFC 28's: J6 reopens a
+// journal over held bytes from catalogs and by scan at three sizes, J7
+// reseeds the offloaded bits after a reopen — against planted bits until
+// the real marks call lands, the shape-check that sets no target — and J9
+// runs the three workloads of the section's own list over the segments
+// shape. Each is manual-tier by the plan's rule: registered here,
+// recorded with the device's raw figures,
 // the filesystem and mount options and the sync bound (the box jbPrintBox
 // prints), gating nothing.
 
@@ -126,7 +130,12 @@ func jbReopen(b *testing.B, dir string) (time.Duration, *journal.Journal) {
 // JOURNAL_BENCH_J6_BYTES (1 GiB, 100 GiB, 1 TiB) rather than one body that
 // writes every size in turn: one 1 TiB journal is already an hours-long
 // write whose reopen the row times, and the manual run on the reference
-// device chooses each size the box has room for.
+// device chooses each size the box has room for. The shape pass re-reads
+// everything it has just written, so at 1 GiB and 100 GiB the reopen
+// serves from the page cache and its figure is a cache-warm one — the
+// row's own fold note says the same of the pass; only the 1 TiB figure and
+// a box run that first evicts it or the row's own words size a cold
+// reopen's first read.
 //
 // decision: the rows run over the bench harness's own segment cap
 // (journaltest.SegmentCap, 256 MiB), not the fixture's 1 MiB, so their
@@ -255,10 +264,11 @@ func jbTornTrailers(b *testing.B, dir string) {
 }
 
 // BenchmarkJ7_ReseedPlantedBits runs the reseed's shape: after a reopen, one
-// MarkOffloaded call per held extent, 10^4 to 10^7 of them. Until 9b's
-// MarkOffloaded lands each call is refused by the stub, so the row times the
+// call per held extent, 10^4 to 10^7 of them. Until the real marks call
+// lands each call is refused by the stub, pinned, so the row times the
 // calls' own journal-side path alone — the shape-check, which sets no
-// target — and T9.18's faithful run replaces its figures once the marks do.
+// target — and a later faithful run replaces its figures once the marks
+// do.
 //
 // decision: the extent counts are the sub-benchmarks' own, one journal built
 // per count, so the ladder's every point is a whole journal's shape rather
@@ -287,13 +297,21 @@ func BenchmarkJ7_ReseedPlantedBits(b *testing.B) {
 				b.Fatalf("bench: the journal holds %d entries for a %d-extent shape; align the shape's merge before this row answers", len(es), extents)
 			}
 			b.SetBytes(held)
+			// Every call answers the stub's refusal, pinned: a landing
+			// call breaks this row loudly, and the shape-check's figures
+			// pass to the faithful run that replaces them.
+			refusals := 0
 			b.ResetTimer()
 			for range b.N {
 				for _, e := range es {
-					_ = h.MarkOffloaded(b.Context(), id, []journal.Extent{e.Extent}, journal.Version{}, journal.Version{Counter: 1 << 62})
+					if err := h.MarkOffloaded(b.Context(), id, []journal.Extent{e.Extent}, journal.Version{}, journal.Version{Counter: 1 << 62}); !errors.Is(err, journal.ErrNotImplemented) {
+						b.Fatalf("bench: MarkOffloaded answered %v, want the stub's refusal until the real call lands", err)
+					}
+					refusals++
 				}
 			}
 			b.StopTimer()
+			b.ReportMetric(float64(refusals)/float64(b.N), "refusals/iter")
 		})
 	}
 }
@@ -327,12 +345,13 @@ func jbWritenBlock(b *testing.B, sc jbScale) int {
 
 // The J9 workloads of RFC 28 §2.6, over the segments shape each: COMMIT
 // latency — one small file written then synced, the client's commit — whose
-// median and p99 the row reports; the large sequential stream, J1's own
+// median and p99 its row reports; the large sequential stream, J1's own
 // large-file row holding the §9.6 shape (BenchmarkJ1_LargeSequential, its
 // JOURNAL_BENCH_LARGE_BYTES spelling the size); and the random in-place
-// overwrite leg, whose body is the row below. Comparison with a staging-file
-// shape is the row's gate (§2.6) and has no second shape to run yet: its
-// staging-file half is a deferral row of the plan's §6.1.
+// overwrite leg over one long-lived file, the row at the foot below.
+// Comparison with a staging-file shape is the row's gate (§2.6) and has no
+// second shape to run yet: its staging-file half is a deferral row of the
+// plan's §6.1.
 
 // benchJ9FilesEnv names the count of one J9 small-file commit leg's files
 // per iteration, its small-file throughput the row reports beside the
@@ -391,3 +410,65 @@ func BenchmarkJ9_SmallFileCommit(b *testing.B) {
 	b.ReportMetric(float64(commits[len(commits)/2].Microseconds())/1e3, "median-commit-ms")
 	b.ReportMetric(float64(files)*float64(b.N)/b.Elapsed().Seconds(), "files-per-sec")
 }
+
+// BenchmarkJ9_RandomOverwrites is §2.6's third workload over the segments
+// shape: random in-place overwrites inside one large file behind one
+// long-lived handle — one writer stream of 64 KiB blocks, each drawn
+// anywhere in the file's created span, its per-overwrite latency reported
+// at the median and p99. The §2.6 wording's 30 GiB file is the full-size
+// figure the row's bytes spell (JOURNAL_BENCH_J9_OVERWRITE_BYTES, a
+// multiple of its 64 KiB block; the small scale writes its own), so the
+// manual run sizes the span the way it sizes the other rows; a span past
+// several segment caps is what exercises the roll the workload shapes.
+func BenchmarkJ9_RandomOverwrites(b *testing.B) {
+	_, _, h, _ := jbOpen(b, 16)
+
+	const block = 64 << 10
+	span := int64(jbFull.largeStream)
+	if v := os.Getenv(benchJ9SpanEnv); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n <= 0 || n%(64<<10) != 0 {
+			b.Fatalf("bench: %s=%q, want a 64 KiB-multiple byte count", benchJ9SpanEnv, v)
+		}
+		span = n
+	}
+	id := journaltest.File(0)
+
+	b.StopTimer()
+	// The created span, written and synced untimed: the timed pass
+	// rewrites it in place, the steady state §2.6 measures.
+	p := make([]byte, block)
+	for off := int64(0); off < span; off += block {
+		if _, err := h.WriteAt(b.Context(), id, off, p, 0); err != nil {
+			b.Fatalf("bench: the file's create write at %d: %v", off, err)
+		}
+	}
+	if _, err := h.Sync(b.Context(), id); err != nil {
+		b.Fatalf("bench: the file's create sync: %v", err)
+	}
+	b.StartTimer()
+
+	rng := rand.New(rand.NewPCG(0, 7))
+	b.SetBytes(span)
+	overwrites := make([]time.Duration, 0, 64*b.N)
+	b.ResetTimer()
+	for range b.N {
+		for range 64 {
+			off := int64(rng.IntN(int(span/block))) * block
+			start := time.Now()
+			if _, err := h.WriteAt(b.Context(), id, off, p, 0); err != nil {
+				b.Fatalf("bench: the overwrite at %d: %v", off, err)
+			}
+			overwrites = append(overwrites, time.Since(start))
+		}
+	}
+	b.StopTimer()
+
+	jbReportP99(b, [][]time.Duration{overwrites}, "p99-overwrite-µs")
+	slices.Sort(overwrites)
+	b.ReportMetric(float64(overwrites[len(overwrites)/2].Microseconds())/1e3, "median-overwrite-ms")
+}
+
+// benchJ9SpanEnv names the span of one J9 overwrite leg, in bytes: a 64 KiB
+// multiple. Unset is the scale's own large-stream figure.
+const benchJ9SpanEnv = "JOURNAL_BENCH_J9_OVERWRITE_BYTES"

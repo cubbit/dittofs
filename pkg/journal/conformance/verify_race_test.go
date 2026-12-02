@@ -30,16 +30,23 @@ func TestRFC1D_VerificationBesideWrites(t *testing.T) {
 	f := journaltest.New(t)
 	h := f.Share(0)
 	var stop atomic.Bool
-	var writes atomic.Int64
+	var withheld int
+	// The writer runs first, and it says when it is under way: its fourth
+	// write closes the channel, the event the loop waits on — no polling,
+	// the backstop the only timer. The writer's failure and its early
+	// stop open the same select, so the wait answers whichever came.
+	underway := make(chan struct{})
 	writeErr := make(chan error, 1)
 	var wg sync.WaitGroup
 	wg.Add(1)
+	var writes atomic.Int64
 	go func() {
 		defer wg.Done()
 		p := make([]byte, 4096)
 		for i := 0; !stop.Load(); i++ {
-			// A roll refused for want of a spare waits the pool out, as any
-			// writer does; the fixture's pool refills behind the roll.
+			// A roll refused for want of a spare waits the pool out, as
+			// any writer does; the fixture's pool refills behind the
+			// roll.
 			err := journaltest.RetrySpare(func() error {
 				_, e := h.WriteAt(t.Context(), journaltest.File(i%64), int64(i%16)*4096, p, 0)
 				return e
@@ -51,31 +58,23 @@ func TestRFC1D_VerificationBesideWrites(t *testing.T) {
 				}
 				return
 			}
-			writes.Add(1)
+			if n := writes.Add(1); n == 4 {
+				close(underway) // the workload is under way: the passes may start
+			}
 		}
 		writeErr <- nil
 	}()
-	var withheld int
-	// The writer runs first: a pass that races nothing is green for
-	// nothing, so the loop waits until the workload has at least crossed
-	// its first record before its first pass — a bounded wait whose
-	// backstop names the writer, the backstop the only way out of a
-	// writer wedged before it begun (synchronise on events, never on
-	// time, with one generous backstop).
-	var begun atomic.Bool
-	for !begun.Load() {
-		select {
-		case err := <-writeErr:
-			if err != nil {
-				t.Fatalf("the writer failed beside the pass: %v", err)
-			}
-			t.Fatalf("the writer stopped after %d writes, want it under way", writes.Load())
-		case <-time.After(30 * time.Second):
-			t.Fatalf("the writer wrote %d blocks in 30s, want it under way", writes.Load())
-		default:
+	select {
+	case <-underway:
+	case err := <-writeErr:
+		if err != nil {
+			t.Fatalf("the writer failed beside the pass: %v", err)
 		}
-		begun.Store(writes.Load() >= 4)
-		time.Sleep(time.Millisecond)
+		t.Fatalf("the writer stopped after %d writes, want it under way", writes.Load())
+	case <-time.After(30 * time.Second):
+		stop.Store(true)
+		wg.Wait()
+		t.Fatalf("the writer wrote %d blocks in 30s, want it under way", writes.Load())
 	}
 	for range 200 {
 		r, err := f.J.Inspect().Verify(t.Context())

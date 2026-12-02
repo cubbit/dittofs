@@ -394,6 +394,22 @@ type Core struct {
 	// tests, for the same reason afterAppend is.
 	afterForget func()
 
+	// testSetMoved is a test seam that answers Verify's set-moved check
+	// in place of the rows' own comparison, so a row can prove the epoch
+	// path in isolation: a forget moves the rows on its own (its record's
+	// append can roll the stream), and the two withholders overlap on
+	// the same window, so a row that pins the bump's place must hold the
+	// other withholder back. It is nil in production, where the rows'
+	// comparison answers.
+	testSetMoved func() bool
+
+	// afterVerifyListing is a test seam parked between the pass's two
+	// checkpoint reads — the epoch read and the listing both done, the
+	// comparison not begun — the one place a row can put another caller
+	// deterministically inside the window the epoch guards. It is nil
+	// outside the rows that park it.
+	afterVerifyListing func()
+
 	// afterCorrupt is a test seam that holds a read or a Since between Corrupt's answer
 	// and the read of a copy it named. It is nil outside tests, for the same
 	// reason afterAppend is.

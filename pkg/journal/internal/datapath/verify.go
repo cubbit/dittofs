@@ -151,6 +151,9 @@ func (c *Core) Verify(ctx context.Context) (VerifyReport, error) {
 	// forget, not the journal, is why the index answers thin.
 	epoch := c.forgetEpoch.Load()
 	rows := c.set.Snapshot()
+	if c.afterVerifyListing != nil {
+		c.afterVerifyListing()
+	}
 	// The rows, re-read after the comparison the same way the epoch is: a
 	// segment whose row joined the set after the listing is the shape
 	// this catches — its records arrived while the pass walked, so the
@@ -164,6 +167,9 @@ func (c *Core) Verify(ctx context.Context) (VerifyReport, error) {
 	// over-withhold it makes on a busy journal is the gate's accepted
 	// cost, the half visible by design (UnindexedWithheld).
 	setMoved := func() bool {
+		if c.testSetMoved != nil {
+			return c.testSetMoved()
+		}
 		after := c.set.Snapshot()
 		return !slices.EqualFunc(rows, after, func(a, b segment.Row) bool { return a.ID == b.ID && a.State == b.State })
 	}
@@ -193,11 +199,13 @@ func (c *Core) Verify(ctx context.Context) (VerifyReport, error) {
 		}
 		if c.unread.Suspect(row.ID) || skip[row.ID] {
 			// A segment the journal holds suspect — an unread record of
-			// its — is skipped whole (the unread rule above), and so is
-			// a damaged one (the damage report's own story); neither
-			// walk, fold, footer nor footprint row of it is drawn, for
-			// the pass has no verdict over bytes the journal already
-			// answers for.
+			// its — is skipped whole (the unread rule above), and so is a
+			// damaged one (the damage report's own story): neither its
+			// walk, its fold, nor its footer is drawn, for the pass has
+			// no verdict over bytes the journal already answers for. Its
+			// accounted size still enters the footprint sum, exactly as
+			// the set's own Check counts it — a skipped row is not an
+			// unaccounted one.
 			continue
 		}
 		sc, werr := c.verifySegment(ctx, row)
@@ -580,12 +588,18 @@ func (c *Core) verifyEntries(ctx context.Context, walks map[core.SegmentID]walk,
 			case err != nil && segmentGone(err):
 				// The entry's segment left the set: the index that moved
 				// it is the one this report reads.
-			default:
+			case err != nil:
 				// A read the bound did not clear fails the pass as
 				// itself — the uncovered place is a healthy segment's, a
 				// suspect one having left the loop above, and a device
 				// that answers nothing answers no report.
 				return err
+			default:
+				// The read answered nothing unusual and the entry no
+				// longer claims the place: whichever raced moved or dropped
+				// it between the walk and the report, the pass has nothing
+				// to name — and the answer's nil error is not the pass's,
+				// so the loop goes on to the next file.
 			}
 		}
 	}
@@ -732,19 +746,25 @@ func (c *Core) verifyUnindexed(folded *index.Index, out *VerifyReport) {
 	// charge outliving the handle — and a tag they do not is one whose
 	// records a Forget dropped between the fold's read and this one.
 	taged, over := c.set.TagFigures()
-	live := func(tag core.ShareTag) bool { return taged[tag] > 0 || over[tag] > 0 }
+	charged := func(tag core.ShareTag) bool { return taged[tag] > 0 || over[tag] > 0 }
 	for id, es := range folded.InspectAll() {
+		if len(es) == 0 {
+			continue
+		}
+		// The live entries answer once per file, not per expectation: the
+		// fold holds many placements of one file, and the read-out is a
+		// copy — the O(N²) of a per-expectation re-read buys nothing.
+		live := c.index.FileEntries(id)
 		for _, e := range es {
 			if e.Kind != index.EntryHeld {
 				continue
 			}
-			if !live(e.Tag) {
+			if !charged(e.Tag) {
 				// The share that owned the fold's record released its
 				// records: a Forget dropped them between the fold's read
 				// and this one, the agreement every call of its own is.
 				continue
 			}
-			live := c.index.FileEntries(id)
 			if coveredBy(live, e) {
 				continue
 			}
