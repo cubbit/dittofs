@@ -912,3 +912,35 @@ func TestAcknowledgeSealsTheOpenSegmentOfAnUnreadRecord(t *testing.T) {
 	p.fault.Store(false)
 	wantRetired(t, p.fixture, seg)
 }
+
+// An acknowledged unread reconciled record leaves the reconcile owed: what
+// it settled or counted cannot be read back, so the acknowledgement appends
+// a reconcile record of its own, and a reopen with every read answering
+// owes the reconcile where nothing owed it before.
+func TestAcknowledgeAnUnreadReconciledReowesTheReconcile(t *testing.T) {
+	w := rawRecordWrite(300, 1, 16, 0x22)
+	rec := raw.Record{Kind: uint8(format.KindReconciled), Seq: 400, Reconciled: &raw.ReconciledBody{}}
+	p := tailPlant(t, []raw.Record{w}, []raw.Record{rec}, 0)
+	j, h := p.open(t)
+	wantTailHeld(t, j, format.KindReconciled)
+	if j.Stats().Recovery.Owed {
+		t.Fatalf("the open over a lone unread reconciled record owes the reconcile, want nothing owed before the acknowledgement")
+	}
+	if _, err := j.Acknowledge(t.Context(), []SegmentRange{{Segment: 3, Off: 0, Len: 1 << 30}}); err != nil {
+		t.Fatalf("Acknowledge: %v", err)
+	}
+	if !j.Stats().Recovery.Owed {
+		t.Fatalf("the acknowledgement of an unread reconciled record left nothing owed, want the reconcile owed again")
+	}
+	if got, missing := readBytes(t, h, fileOf(1), 0, 16); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{0x22}, 16)) {
+		t.Fatalf("the file's write read %x missing %v, want its bytes kept: a reconciled record drops nothing", got, missing)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	p.fault.Store(false)
+	j2, _ := p.open(t)
+	if !j2.Stats().Recovery.Owed {
+		t.Fatalf("the reopen after acknowledging the unread reconciled record owes no reconcile, want the appended reconcile record to keep it owed")
+	}
+}
