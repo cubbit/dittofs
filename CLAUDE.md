@@ -365,7 +365,8 @@ with a `decision:` marker (below) rather than leaving the next reader to infer t
 ## Numbers in code
 
 A bare number in size, offset, limit or mask arithmetic is a named constant, so a reader can
-check each term against the spec it comes from. `4 + 8 + 4 + pad(name)` hides which field each
+check each term against the spec it comes from. It applies to new and changed code; older code
+is brought in line when you touch it. `4 + 8 + 4 + pad(name)` hides which field each
 width is; a change to one field then breaks the bound with nothing to show it.
 
 ```go
