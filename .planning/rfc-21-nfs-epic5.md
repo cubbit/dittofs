@@ -144,7 +144,8 @@ rows named in §3.
 - **S0**, the shared test pieces of the RFC 22 implementation plan's epic 2: `vfstest.Mutations`,
   `adaptertest/golden`, the import test's call-site rules.
 - **S2**, NFS's test foundations in CI, after E2 and S0: what this epic starts from.
-- **S4**, an NFSv4.1 session over loopback, after E3, E5 and E8.
+- **S4**, an NFSv4.1 session over loopback, after E8's T8.8, which needs E3's T3.2, E5's T5.4, T5.8
+  and T5.9, and E8's T8.6 and T8.7.
 - **S6a**, `Spell`, `Find` and resolution in the service (RFC 18's implementation plan's S2),
   which already holds on `feat/storage-v2`: `SchemeUID` and `SchemeGID` answer on `memory.New`,
   while `SchemeOwner` answers `ErrInvalid` until E7's T7.2.
@@ -1284,9 +1285,9 @@ reviewed while PR 1 is open; PR 2 merges after it, for `SECINFO_NO_NAME`'s row.
      NFSv4's tables (T3.4), for T5.9.
    - E7: a `Claimed` caller resolved (T7.1), without which `memory.New` refuses an `AUTH_SYS` call
      `ErrAccess`, for T5.4's `owner` on an `AUTH_SYS` call and all of T5.9; and `SchemeOwner` and
-     `SchemeOwnerGroup` (T7.2), for T5.4's and T5.5's `name@domain` rows. Track B reaches E7 after
-     E4, later than this track needs them; E7's §9, point 1 asks to land T7.1 and T7.2 at S2. Until
-     they land, the rows that need them wait and the rest of each subtask does not.
+     `SchemeOwnerGroup` (T7.2), for T5.4's and T5.5's `name@domain` rows. Track B
+     takes T7.1 first and this track takes T7.2 before T5.4 (the plan's D12). Until they land, the
+     rows that need them wait and the rest of each subtask does not.
    - `Spell` answers `ErrUnknownPrincipal` for a principal with no owner spelling (E7's R32), which
      D4 writes `65534`.
 4. **`ErrUnavailable` off a read stays the fault.** RFC 21 §11.5 maps `ErrUnavailable` only on a

@@ -29,8 +29,9 @@ captures cut into golden files, and S0's `vfstest.Mutations`; **E3**, the RPC la
 id in the subtask that takes it (§9, point 5); **E7**'s resolution of a `Claimed` caller (T7.1),
 without which `memory.New` refuses every `AUTH_SYS` call T4.7 and T4.10 send over loopback;
 **S2b**, amendment A3 agreed (met, #5166).
-**Blocks:** **S3**, an NFSv3 mount over loopback, with E3 and E7's T7.1, after T4.7, which E7's
-T7.6 and E11's loopback rows wait for; **E11**, whose NLM calls rely on T4.1's admission exemption;
+**Blocks:** **S3**, an NFSv3 mount over loopback, after E4's T4.7, which needs E3's T3.2, E4's T4.1,
+T4.5 and T4.6 (T4.6 needs E3's T3.4) and E7's T7.1; E7's T7.6 and E11's loopback rows wait for S3;
+**E11**, whose NLM calls rely on T4.1's admission exemption;
 **E5**, whose T5.8 reuses T4.2's `resources.Buf` reply segment, T5.5 T4.4's server-time choice and
 T4.8's access-mask table, and T5.7 T4.6's linked lists, T4.4's `ShareID` fold and T4.11's `Fit` and
 colliding-name fixture, unless E5 writes `Fit` and the fixture first (§9, point 2); **E6**, whose
@@ -126,7 +127,8 @@ over loopback where they name the wire.
   `vfstest.Mutations`, `adaptertest/golden`, the import test's call-site and file-size rules.
 - **S2**, NFS's test foundations in CI, after E2 and S0.
 - **S2b**, amendments A1 to A3 agreed (met, #5166).
-- **S3**, an NFSv3 mount over loopback, after E3 and this epic.
+- **S3**, an NFSv3 mount over loopback, after E4's T4.7, which needs E3's T3.2, E4's T4.1, T4.5 and
+  T4.6 (T4.6 needs E3's T3.4) and E7's T7.1.
 - **S6a**, `Spell`, `Find` and resolution in the service, from RFC 18's implementation plan.
 - **A3**, the amendment to RFC 17 §4.9 agreed in #5166 and restated by #5726: a call that sets
   `Call.HostCall` (RFC 17 §3.0) meets lowered minimums, by the method called: a lock call or a share

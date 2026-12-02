@@ -134,7 +134,8 @@ targets of the stateid translation, `share_access` and `share_deny`, and a `LOCK
 - **S0**, the shared test pieces of the RFC 22 implementation plan's epic 2: `vfstest.Mutations`,
   `adaptertest/golden`, the import test's call-site rules.
 - **S2**, NFS's test foundations in CI, after E2 and S0: what this epic starts from.
-- **S4**, an NFSv4.1 session over loopback, after E3, E5 and E8: what T9.11's NFSv4.1 rows need.
+- **S4**, an NFSv4.1 session over loopback, after E8's T8.8, which needs E3's T3.2, E5's T5.4, T5.8
+  and T5.9, and E8's T8.6 and T8.7: what T9.11's NFSv4.1 rows need.
 - **E15**, the integration with the node, which turns the NFS suites on.
 
 ## 2. How the general rules apply

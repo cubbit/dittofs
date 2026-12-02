@@ -312,25 +312,25 @@ the second because this plan takes over rows of two other plans' ledgers.
 
 | # | Epic | Content | Subtasks | Man-days | Track | Blocks |
 | --- | --- | --- | --- | --- | --- | --- |
-| E1 ⛔ | NFS surface | request state; `ops/v4`'s handler set, `COMPOUND` row and members' table | 3 | 3.75 | team | all |
+| E1 ⛔ | NFS surface | request state; `ops/v4`'s handler set, `COMPOUND` row and members' table | 4 | 4 | team | all |
 | E2 ⛔ | Test foundations | the shared test pieces (S0); the handler runner and NFS's harness over it; knfsd captures; the service's `NoGrace` | 6 | 13.5 | team | E3 to E14 |
 | E3 | The RPC layer | credentials to `Identity` and `Call`, `NULL`, NFS over TLS, the stages' and programs' tables, status layers, the scripted client, the `Replay` stage and its duplicate-request cache (D10) | 6 | 22 | A | E8, E13, E14; S3 and S4 |
-| E4 | NFSv3 and MOUNT | every NFSv3 procedure, `fattr3`, `sattr3` and WCC, cookies, stability, `FSINFO`, MOUNT; A3's service half after S2b | 12 | 28.25 | B | S3; E11, partly; E16 |
-| E5 | NFSv4 namespace, attributes and data | file-handle operations, the pseudo-filesystem, `SECINFO`, `fattr4` and Appendix B, `ACCESS`, name operations, `READDIR`, stateless I/O | 9 | 26.25 | C | E6, E9; E12, partly; S4 |
+| E4 | NFSv3 and MOUNT | every NFSv3 procedure, `fattr3`, `sattr3` and WCC, cookies, stability, `FSINFO`, MOUNT; A3's service half after S2b | 12 | 28.25 | B | S3; E5 and E11, partly; E16 |
+| E5 | NFSv4 namespace, attributes and data | file-handle operations, the pseudo-filesystem, `SECINFO`, `fattr4` and Appendix B, `ACCESS`, name operations, `READDIR`, stateless I/O | 9 | 27.25 | C | E6, E9; E12, partly; S4 |
 | E6 | NFSv4 ACL attributes | `translate`'s NFSv4 functions, `acl`, `dacl`, `sacl`, `aclsupport`, `who`, `mode_umask` | 5 | 18.25 | C | E16 |
-| E7 | Identity's NFS side | `AUTH_SYS` and `AUTH_NONE` resolution, uid and gid mapping and mints, owner strings, `ManageGIDs`, RFC 18 §10's NFS rows | 6 | 19.5 | B | E6, partly; E16 |
-| E8 🔀 | Clients and sessions | the callbacks value and the `Adapter` bytes first; `EXCHANGE_ID`, `SETCLIENTID`, confirms, `CREATE_SESSION`, `SEQUENCE`'s slots and reply cache, the session registry, lease and reclaim signals; A1's runner change after S2b | 10 | 31 | A | E10; E9, E11 and E12, partly; S4 |
+| E7 | Identity's NFS side | `AUTH_SYS` and `AUTH_NONE` resolution, uid and gid mapping and mints, owner strings, `ManageGIDs`, RFC 18 §10's NFS rows | 6 | 19.5 | B, T7.2 on C | E4, E5, E6, E8, E9, E11, E12 and E13, partly; E16 |
+| E8 🔀 | Clients and sessions | the callbacks value and the `Adapter` bytes first; `EXCHANGE_ID`, `SETCLIENTID`, confirms, `CREATE_SESSION`, `SEQUENCE`'s slots and reply cache, the session registry, lease and reclaim signals; A1's runner change after S2b | 10 | 31 | A | E10; E9, E11 and E12, partly; E1's T1.4; S4 |
 | E9 | Opens, stateids and locks | `OPEN` and its claims, stateid rules, NFSv4.0 owner sequences, `LOCK`, `LOCKT`, `LOCKU`, `TEST_STATEID`, `FREE_STATEID`, drain roles per request | 11 | 31.25 | C | E10 and E12, partly; E16 |
-| E10 | Delegations and the back channel | the back channel's calls, delegations offered, recalled, returned and revoked, administrator's revoke, path down with A2's service half after S2b, the drain test | 9 | 28.75 | A | E16 |
+| E10 | Delegations and the back channel | the back channel's calls, delegations offered, recalled, returned and revoked, administrator's revoke, path down with A2's service half after S2b, the drain test | 9 | 28.75 | A | E11, partly; E16 |
 | E11 🔀 | NLM, NSM and the datagram path | `core`'s datagram listener, NLM v4, NSM, grants sent, `SM_NOTIFY`, `DialClient`'s network | 12 | 36.75 | B | E16 |
-| E12 | NFSv4.2 operations | `DEALLOCATE`, `SEEK`, `READ_PLUS`, `COPY`, `CLONE`, xattrs, the hold budget | 8 | 20.5 | C | E16 |
+| E12 | NFSv4.2 operations | `DEALLOCATE`, `SEEK`, `READ_PLUS`, `COPY`, `CLONE`, xattrs, the hold budget | 8 | 20.5 | C | E14's T14.4, partly; E16 |
 | E13 🔀 | RPCSEC_GSS | `gss`'s Kerberos side (S6c); the context table as NFS's `Security` stage over it, `krb5`, `krb5i`, `krb5p` | 13 | 28 | B | E16; RFC 22's plan's epic 4 |
 | E14 🔀 | Capture diffs against knfsd | NFS scripts over `pcap-diff.sh`, the divergence entries; the two-client conflict captures, from a recording host with client namespaces, deferred in §6.6 | 4 | 11.5 | A | E16 |
 | E15 🔀 | Integration with the node | settings, the NFS suites turned on | none | planned after S7 | team | E16, partly |
 | E16 🔀 | E2E green | in-process and restart rows, cross-protocol rows, e2e, benchmarks, soak, the totality test, pins; the burn-down after E15 | 14 | 51.5 | team | none |
-| | **Total** | | **128** | **370.75** | | |
+| | **Total** | | **129** | **372.0** | | |
 
-**Plan estimate: 128 subtasks, 370.75 man-days, not counting epic 15.**
+**Plan estimate: 129 subtasks, 372.0 man-days, not counting epic 15.**
 
 Nor E16's burn-down of the four NFS and POSIX suites, which waits for E15 as E15 waits for S7 (§6.2, point
 6), nor the rows parked in §6.6's deferral ledger.
@@ -350,7 +350,7 @@ Legend: ⛔ blocks every epic after it; 🔀 waits for or opens a synchronisatio
 
 ```mermaid
 flowchart TD
-  E1["E1 NFS surface ⛔"]:::blocker --> S1(["S1 NFS surface frozen"]):::sync
+  E1["E1 NFS surface ⛔"]:::blocker -- "T1.1 to T1.3" --> S1(["S1 NFS surface frozen"]):::sync
   S1 --> E2["E2 Test foundations ⛔"]:::blocker --> S2(["S2 NFS test foundations in CI"]):::sync
   E2 --> S0(["S0 shared test pieces, built in E2: Mutations, cut script, import rules"]):::sync --> S2
   subgraph A["Track A"]
@@ -376,12 +376,17 @@ flowchart TD
   E5 -. "READ hook, attributes" .-> E12
   E9 -. "stateids" .-> E12
   E8 -. "slot count" .-> E12
+  E12 -. "T12.7" .-> E14
   E8 -. "callbacks value, Adapter bytes, Handlers fields" .-> E9 & E11
   E4 -. "A3's admission exemption" .-> E11
+  E7 -. "T7.1 AUTH_SYS resolution, T7.2 owner schemes" .-> E4 & E5 & E8 & E9 & E11 & E12 & E13
+  E4 -. "T4.1 to T4.11" .-> E5
+  E10 -. "T10.1" .-> E11
+  E8 -. "T8.3" .-> E1
   S2b(["S2b amendments A1 to A3 agreed"]):::sync -. "A1, A2, A3" .-> E8 & E10 & E4
-  E3 & E4 --> S3(["S3 an NFSv3 mount over loopback"]):::sync
+  E3 & E4 & E7 -. "T3.2, T3.4; T4.7; T7.1" .-> S3(["S3 an NFSv3 mount over loopback"]):::sync
   S3 -. "loopback rows" .-> E7 & E11
-  E3 & E5 & E8 --> S4(["S4 an NFSv4.1 session over loopback"]):::sync
+  E3 & E5 & E8 -. "T3.2; T5.4, T5.8, T5.9; T8.8" .-> S4(["S4 an NFSv4.1 session over loopback"]):::sync
   S4 -. "loopback rows" .-> E6 & E9 & E10 & E12
   S5(["S5 composed in-process node: #4050 E3's nodetest, RFC 20 E7"]):::sync -. "DittoFS side" .-> E14
   S5 -. "Tier 2 rows" .-> E7
@@ -409,8 +414,8 @@ test runs, and NFS's scaffold answers every procedure over loopback through `cor
   (§6.2, point 1). NFS's handler harness is E2's, `adaptertest/nfsharness`, a thin wrapper over the
   protocol-neutral runner E2 builds in `adaptertest`; SMB's harness, over the same runner, stays
   RFC 22's plan's epic 2. Unblocks S2, and that epic's harness and captures.
-- **S1 NFS surface frozen** (after E1). The request state and `ops/v4`'s `COMPOUND` row and
-  members' table compile, with loopback rows. Unblocks E2.
+- **S1 NFS surface frozen** (after E1's T1.1 to T1.3; T1.4 changes no export). The request state and
+  `ops/v4`'s `COMPOUND` row and members' table compile, with loopback rows. Unblocks E2.
 - **S2 NFS test foundations in CI** (after E2, S0 included). NFS's handler harness runs an NFSv3 row and
   an NFSv4 compound member on `memory.New`, golden files load from knfsd's captures, and `pkg/vfs`
   answers `NoGrace`. Unblocks every middle epic.
@@ -418,12 +423,14 @@ test runs, and NFS's scaffold answers every procedure over loopback through `cor
   Unblocks E8's runner change (A1), E10's service half of A2 and its path down, and E4's
   service half of A3, through which E4's `MNT` and `EXPORT` and E11's NLM lock calls on a
   Kerberos-only share.
-- **🔀 S3 an NFSv3 mount over loopback** (after E3 and E4). The scripted client sends `NULL`, `MNT`
-  and `GETATTR`, `READ` and `WRITE` over `AUTH_SYS` to `memory.New` through `core`. Unblocks the
-  loopback rows of E7 and E11.
-- **🔀 S4 an NFSv4.1 session over loopback** (after E3, E5 and E8). The scripted client runs
-  `EXCHANGE_ID`, `CREATE_SESSION`, `SEQUENCE`, `PUTROOTFH`, `LOOKUP` and `GETATTR`. Unblocks the
-  loopback rows of E6, E9, E10 and E12.
+- **🔀 S3 an NFSv3 mount over loopback** (after E4's T4.7, which needs E3's T3.2, E4's T4.1, T4.5 and
+  T4.6 (T4.6 needs E3's T3.4) and E7's T7.1). The scripted client sends `NULL`, `MNT` and `GETATTR`,
+  `READ` and `WRITE` over `AUTH_SYS` to `memory.New` through `core`. Unblocks the loopback rows of
+  E7 and E11.
+- **🔀 S4 an NFSv4.1 session over loopback** (after E8's T8.8, which needs E3's T3.2, E5's T5.4,
+  T5.8 and T5.9, and E8's T8.6 and T8.7). The scripted client runs `EXCHANGE_ID`, `CREATE_SESSION`,
+  `SEQUENCE`, `PUTROOTFH`, `LOOKUP` and `GETATTR`. Unblocks the loopback rows of E6, E9, E10 and
+  E12.
 - **🔀 S5 composed in-process node** (outside: #4050's epic 3 builds `internal/node/nodetest`, which
   serves NFS with RFC 20's epic 7). Unblocks E14's DittoFS side, E7's Tier 2 rows, E11's restart
   rows and E16's in-process rows.
@@ -449,13 +456,15 @@ test runs, and NFS's scaffold answers every procedure over loopback through `cor
 | S0 | S2 | the call record, cut script and import-test rules every NFS test uses |
 | ⛔ E2 | E3, E4, E5, E7, E11 and E12 through S2, and through them the rest | NFS's handler harness, knfsd's golden files, `NoGrace` |
 | E3 | E8, E13, E14; S3 and S4 | E8 extends E3's `Replay` stage; RPCSEC_GSS joins the credentials `Route` builds an `Identity` from; the scripted client every loopback row and capture script needs |
-| E4 | S3; E11, partly; E16 | an NFSv3 mount over loopback needs its procedures and MOUNT; A3's admission exemption |
+| E4 | S3; E5 and E11, partly; E16 | an NFSv3 mount over loopback needs its procedures and MOUNT; A3's admission exemption; E5's T5.5, T5.7 and T5.8 reuse T4.2, T4.4, T4.6, T4.8 and T4.11 |
 | E5 | E6, E9; E12, partly; S4 | ACL attributes ride `GETATTR` and `SETATTR`'s `fattr4`; `OPEN` resolves the current file handle; `READ_PLUS` uses the `READ` hook |
 | E6 | E16 | its rows end to end |
-| E7 | E6, partly; E16 | the owner scheme behind `who` and `owner` strings; Tier 2 rows on the composed node |
-| 🔀 E8 | E10; E9, E11 and E12, partly; S4 | the back channel is a session's; the callbacks value, the `Adapter` bytes and D13's `Handlers` fields, landed first; client IDs over loopback; the hold budget counts a session's slots |
+| E7 | E4, E5, E6, E8, E9, E11, E12 and E13, partly; E16 | T7.1's `AUTH_SYS` resolution that E4's T4.7, E5's T5.4, E8's T8.3, E9's T9.11, E11's T11.11 and E12's T12.8 need, and T7.2's owner schemes, which E5's T5.4 and E13's T13.7b need; the owner scheme behind `who` and `owner` strings; Tier 2 rows on the composed node |
+| 🔀 E8 | E10; E9, E11 and E12, partly; E1's T1.4; S4 | the back channel is a session's; the callbacks value, the `Adapter` bytes and D13's `Handlers` fields, landed first; client IDs over loopback; the hold budget counts a session's slots; T1.4's loopback case sends T8.3's `EXCHANGE_ID` |
 | E9 | E10 and E12, partly; E16 | a delegation is granted with an `OPEN`; `COPY` and `CLONE` take stateids; restart rows |
-| E10, 🔀 E11, E12, 🔀 E13, 🔀 E14 | E16 | the suites, end-to-end rows and benchmarks run every area |
+| E10 | E11, partly; E16 | E11's T11.2 needs T10.1, E10's first subtask; the suites, end-to-end rows and benchmarks run every area |
+| E12 | E14, partly; E16 | E14's T14.4 needs T12.7; the suites, end-to-end rows and benchmarks run every area |
+| 🔀 E11, 🔀 E13, 🔀 E14 | E16 | the suites, end-to-end rows and benchmarks run every area |
 | 🔀 S2b | E4, E8 and E10, partly | A1 changes `core`'s runner, A2 and A3 `pkg/vfs` |
 | 🔀 S3 | E7 and E11, partly | their loopback rows need an NFSv3 mount |
 | 🔀 S4 | E6, E9, E10 and E12, partly | their loopback rows need a session |
@@ -471,31 +480,46 @@ test runs, and NFS's scaffold answers every procedure over loopback through `cor
 Figures are man-days from S2.
 
 - **Track A: E3, E8, E10, E14.** The RPC layer, then clients and sessions, then the back channel and
-  delegations, then the capture diffs. E3 gives every other track its loopback rows (S3 with E4, S4
-  with E5 and E8, at 45). E8 lands the callbacks value and the `Adapter` bytes first, about 4
-  man-days in, at 21, before track C's E9 needs them and well before track B's E11 at 42. E10 starts
-  at 45, as track C's E9 brings `OPEN`. E14's scripts use E3's scripted client against knfsd and its
-  DittoFS side waits for S5; the track ends at 71, nine before track B, and fills with E16's
-  in-process rows as their epics allow. 93.25 man-days by its epics' rows.
+  delegations, then the capture diffs. E3 gives every other track its loopback rows (S3 at 21, after
+  T4.7; S4 at 47.25, after T8.8); its T3.4, which E4's T4.3 and T4.6 build on, goes right after
+  T3.2. E8 lands the callbacks value and the `Adapter` bytes first, 3 man-days in, at 25, before
+  track B's E11 needs them at 44.75. E10 starts at 53.25, as E8 ends, with T10.1 first for E11's
+  T11.2; its delegation rows wait for track C's `OPEN` (T9.4, done at 58.25). E14's scripts use E3's
+  scripted client against knfsd and its DittoFS side waits for S5; the track ends at 98.25, 11.25
+  before track B, with T14.4 waiting for E12's T12.7, and fills with E16's in-process rows as their
+  epics allow. 93.25 man-days by its epics' rows, 93.5 with E1's T1.4, a team subtask that this
+  track's person does after T8.3 in this schedule.
 - **Track B: E4, E7, E11, E13.** NFSv3 and MOUNT, then identity's NFS side, then NLM and NSM, then
-  RPCSEC_GSS. E4 comes first so S3 holds at 26 (D12); E7 follows, ending at 42, before track C reaches
-  E6 at 48; E13 starts at 64, builds S6c, `gss`'s Kerberos side, itself, and needs S6b for its signed-in rows,
-  which, if late, leave E13's table and refusals done and its sign-in rows waiting. 112.5 man-days.
+  RPCSEC_GSS. E7's T7.1 opens the track and E4 follows, so S3 holds at 21 (D12); the rest of E7 ends
+  at 44.75, with T7.3 done at 34.25, before track C's E6 needs it at 45. E11 starts at 44.75, and
+  its T11.2 waits for E10's T10.1 (done at 55.25), so E13's first subtasks (T13.1, T13.2, T13.9,
+  T13.10) fill the wait from 47.75. E13 builds S6c, `gss`'s Kerberos side, itself, and needs S6b for
+  its signed-in rows, which, if late, leave E13's table and refusals done and its sign-in rows
+  waiting. The track ends at 109.5. 112.5 man-days by its epics' rows, 109.5 with T7.2 on track C.
 - **Track C: E5, E9, E6, E12.** The NFSv4 namespace and data path, then opens, stateids and locks on
-  it, then ACL attributes, then NFSv4.2. E9 runs on `memory.New` from 23, after E8's callbacks value
-  at 21, and its loopback rows wait for S4 at 45; E6 starts at 48 with E7 done; E12 last, with E8's
-  slot count and E9's stateids in. 96.25 man-days.
-- **The team.** E1 and E2 before the tracks; E15 at S7; E16 after the tracks. E1, E2 and E16, 68.75
-  man-days, are the difference between the tracks' 302 and the plan's 370.75.
+  it, then ACL attributes, then NFSv4.2. T7.2, the owner schemes, runs first on this track, before
+  T5.4. E9 runs on `memory.New` from 15.75; its `OPEN` (T9.4) waits for E8's T8.10 at 53.25 and its
+  loopback rows for S4 at 47.25, so this track takes E6 from 39.75 meanwhile; E12 last, with E8's
+  slot count and E9's stateids in. The track ends at 100.25. 97.25 man-days by its epics' rows,
+  100.25 with T7.2.
+- **The team.** E1 and E2 before the tracks, S2 at 7.5 from the start of E1 (T1.2, T1.3, T2.2 in
+  series); E15 at S7; E16 after the tracks. E1, E2 and E16, 69 man-days, are the difference between
+  the tracks' 303 and the plan's 372.0. E1's T1.4 counts here by its epic; it runs after E8's T8.3.
 
-The start and end figures of the three tracks and of the first-mount paths below (at 21, 26, 42, 45, 48,
-64, 71) predate the epic breakdowns and are not moved with the sums above.
+The figures are a forward pass over every subtask's `Depends on` row, one person per track: a
+subtask starts when its track is free and every subtask it depends on has ended, and a track whose
+next listed subtask still waits on another track takes the first listed one that is ready. S2 is 0;
+S3 is the end of T4.7 and S4 the end of T8.8; S2b, S5, S6a, S6b, S7 and RFC 17's second batch are
+taken as met when needed. The tracks' ends are those run figures; their man-days above are sums of
+epic rows.
 
-**The first mount.** By D12, an NFSv3 mount over `AUTH_SYS` comes first: E1 to E4 and E7, about 87
-man-days of plan work, the critical path E1 → E2 → E4 → E7, 65 man-days in series, then S5, S7 and
-E15 for `dfs`. An NFSv4.1 mount, Linux's default, needs E1, E2, E3, E5, E7, E8 and E9, about 147.25
-man-days, E7 included since a `Claimed` caller answers `ErrAccess` on the composed node without it
-(§6.3, point 2); its critical path runs through track A to S4 at 45 and track C's E9 to 48, from S2.
+**The first mount.** By D12, an NFSv3 mount over `AUTH_SYS` comes first: E1 to E4 and E7, about
+87.25 man-days of plan work, with E3, E4 and E7 done at S2 + 44.75, 52.25 days from the start of E1,
+along track B (T7.1, E4, the rest of E7), then S5, S7 and E15 for `dfs`. An NFSv4.1 mount, Linux's
+default, needs E1, E2, E3, E5, E7, E8 and E9, about 148.5 man-days, and E4's T4.1 to T4.11 (27.25),
+which E5's T5.5, T5.7 and T5.8 need, 175.75 in all; E7 included since a `Claimed` caller answers
+`ErrAccess` on the composed node without it (§6.3, point 2). Its critical path runs through track A
+to S4 at 47.25 and E8's T8.10 at 53.25, then track C's T9.4 to T9.11, with E9 done at 76.5, from S2.
 
 ## 4. Implementation decisions
 
@@ -605,8 +629,11 @@ for body types two procedures share) are in RFC 20 §2.5 by amendment A4; §6.2,
   14 §5.5 the grant budget, RFC 14 §4.2 the grace), and RFC 20 §3.6's `connection_limit` is the
   connection cap. Prior art: knfsd exposes most of these as module parameters (from memory).
   Applied as a recorded decision closing those ledger rows (§6.4).
-- **D12. NFSv3 first on track B.** E4 before E7 makes S3, an NFSv3 mount over loopback, the plan's
-  first mount, at S2 + 26. Applied in §3.4.
+- **D12. NFSv3 first on track B.** T7.1, then E4, then the rest of E7 makes S3, an NFSv3 mount over
+  loopback, the plan's first mount, at S2 + 21: S3 is the end of T4.7 (§3.2). E4's T4.7 needs T7.1,
+  so E4 cannot run in full before E7. T7.2 runs on track C before T5.4, which needs it only for the
+  `owner` rows, and T3.4 goes right after T3.2 on track A, since E4's T4.3 and T4.6 need it. Applied
+  in §3.4.
 - **D13. The callbacks value reaches `ops/` through a `Handlers` field.** `nfs.go` imports every
   `ops/` package, so a handler calling `Connect` cannot import the root package's type; `New` sets a
   constructor field on `v4.Handlers` and `nlm.Handlers`, one implementation and so no interface (RFC
@@ -659,9 +686,9 @@ for body types two procedures share) are in RFC 20 §2.5 by amendment A4; §6.2,
 
 ### Epic 1 — NFS surface ⛔
 
-**Epic 1 estimate: 3 subtasks, 3.75 man-days.**
+**Epic 1 estimate: 4 subtasks, 4 man-days.**
 
-What epics on three tracks fill before any is built (§1.3). At the end S1 holds.
+What epics on three tracks fill before any is built (§1.3). S1 holds after T1.3.
 
 **Owns:** RFC 20 §4.7's `Request.State` and compound row for NFS; RFC 21 §11's compound paragraph.
 
@@ -751,7 +778,7 @@ over loopback being E4's.
 **Epic 4 estimate: 12 subtasks, 28.25 man-days.**
 
 Every NFSv3 procedure and MOUNT v3, on no state: an NFSv3 client mounts, lists, reads, writes and
-renames. Opens S3 with E3.
+renames. Opens S3 with T4.7.
 
 **Owns:** RFC 21 §2.3's NFSv3 sizes, §6.3, §7.1, §7.2, §7.3 for NFSv3, §9.1, §9.2's NFSv3 rules,
 §11.3's NFSv3 column and rules, Appendix D's NFSv3 and MOUNT rows; D4, D16; RFC 20 §4.10's NFS entry
@@ -784,7 +811,7 @@ N7, N8, N17's reply half, N19's NFSv3 half, N23 on `memory.New`.
 
 ### Epic 5 — NFSv4 namespace, attributes and data
 
-**Epic 5 estimate: 9 subtasks, 26.25 man-days.**
+**Epic 5 estimate: 9 subtasks, 27.25 man-days.**
 
 The NFSv4 operations that need no client state: the file handle, the pseudo-filesystem, attributes,
 names, listings and I/O under the anonymous stateids.
@@ -881,8 +908,8 @@ row allows, Tier 2 on the composed harness after S5; RFC 21 §13's "§8.1 privil
 
 Who a client is and how its requests are run once: the callbacks value and the client record's
 bytes, client IDs and their confirms, NFSv4.1 sessions with their slots and reply caches, the
-session registry, the lease and the signals a client reads on each `SEQUENCE`. Opens S4 with E3 and
-E5.
+session registry, the lease and the signals a client reads on each `SEQUENCE`. Opens S4 with T8.8,
+after E3's T3.2 and E5's T5.4, T5.8 and T5.9.
 
 **Owns:** RFC 21 §3.1 to §3.3, §3.4's registration and back-channel security, §3.5, §4.1, §5.1's
 lease and destroy, §5.2's `RECLAIM_COMPLETE`, §5.4's signals; §11.4's client table, `Adapter` bytes
@@ -1291,8 +1318,9 @@ follows the RFC as written.
 
 ### 6.3 Risks
 
-1. **Track A carries the NFSv4.1 critical path.** E3 and E8 in series, then S4 for every NFSv4
-   loopback row; E8 is the plan's largest epic and least certain.
+1. **Tracks A and C carry the NFSv4.1 critical path.** E3 and E8 in series on track A, then S4 for
+every NFSv4 loopback row, and E8's T8.10 into track C's `OPEN` (T9.4) and E9's rows; E8 is the
+plan's largest epic and least certain.
 2. **The first `MNT` on the real service waits for E7 and S6a.** Until then a `Claimed` caller
    answers `ErrAccess` on the composed node (RFC 18's plan's ledger), whatever E3 and E4 do.
 3. **Three amendments gate rows in four epics.** S2b is outside the plan; if late, E8's session

@@ -25,7 +25,7 @@ node)*" row for its `AUTH_SYS` steps. Every clause cited reads the same on `deve
 Also [RFC 19](../docs/internals/rfcs/rfc-19-authorization.md) §5.2, for the `who` spellings (R51).
 Cited, not owned: [RFC 17](../docs/internals/rfcs/rfc-17-vfs.md) §3.0's `Call` row (`Spell` acts for
 no caller) and §4.9's admission steps; RFC 8881 §5.9 for numeric owner strings.
-**Track:** B.
+**Track:** B, except T7.2, which runs on track C before E5's T5.4 (plan D12).
 **Epic 7 estimate: 6 subtasks, 19.5 man-days.**
 **Depends on:** nothing in this programme for T7.1 to T7.5. They are service code that no NFS
 package reaches except through `vfs.Service`, and they build on what RFC 18's plan landed on
@@ -601,7 +601,7 @@ docs/internals/rfcs/
 
 **Subtask T7.2 estimate: 3 man-days.**
 
-- **Track:** B. **Depends on:** none.
+- **Track:** C, before E5's T5.4 (plan D12). **Depends on:** none.
 - **Covers:** R30–R36, R43.
 - **Deliverables:**
   - `Settings.NFS4Domain` (`json:"nfs4_domain" class:"live"`) with its check; the `State`'s domain,
@@ -899,8 +899,10 @@ flowchart TD
 
 T7.1, T7.2 and T7.3 block other epics, so they go first: T7.1 blocks S3 and every `AUTH_SYS` test
 that reaches admission on `memory.New`, T7.2 blocks E5's owner strings, and T7.3 E6's `who`. T7.1
-goes before T7.2 because S3 is on the first mount's critical path. T7.4 and T7.5 follow T7.1's path,
-and T7.6 waits for S3 and S5. Checkpoints fall after T7.1, after T7.2, after T7.3, and after T7.5.
+goes before T7.2 because S3 is on the first mount's critical path: on track B it opens the track,
+before E4, since E4's T4.7 needs it, and T7.2 runs on track C before E5's T5.4 (plan D12). T7.4 and
+T7.5 follow T7.1's path, and T7.6 waits for S3 and S5. Checkpoints fall after T7.1, after T7.2,
+after T7.3, and after T7.5.
 
 ## 8. Suggested pull requests
 
@@ -917,21 +919,20 @@ RFC text of T7.2, T7.3 and T7.5 goes in one RFC pull request on `develop` (§9, 
 
 ## 9. Open points
 
-1. **S3 and E5 need T7.1 and T7.2 before track B reaches this epic.**
+1. **S3 and E5 need T7.1 and T7.2 before E4 and E5's attributes.**
    - Until T7.1 lands, `memory.New`'s identity server refuses a `Claimed` caller `ErrAccess`. So
      S3's `AUTH_SYS` rows fail before then (E4's T4.7 and T4.10's loopback row, which name T7.1 in
      their dependencies), as does E5's T5.9 over loopback, T5.4's `owner` on an `AUTH_SYS` call, and
      every test of E8, E9 and E11 whose `AUTH_SYS` call reaches admission. E3's rows that need a call
      admitted send `AUTH_NONE` until then.
-   - E5's `fattr4` owners need T7.2's schemes (E5's T5.4 and T5.5). E5 runs on track C from S2,
-     while track B starts this epic after E4. E6's T6.2 needs T7.3, which track B reaches well before
-     track C reaches E6.
-   - Neither T7.1 nor T7.2 needs anything from S2 or E4. The recommendation is that the team lands
-     both at S2, or that track B takes T7.1 before E4's loopback rows and track C takes T7.2 before
-     E5's attributes, rather than running E4 first in full as the RFC 21 implementation plan's D12
-     orders.
-   - Pending the user's answer. The epic's figure, 6 subtasks and 19.5 man-days with T7.3, also
-     differed from the plan's 5 and 16, which the plan now follows.
+   - E5's `fattr4` owners need T7.2's schemes (E5's T5.4 and T5.5). E5 runs on track C from S2, and
+     T7.2 runs there first. E6's T6.2 needs T7.3, which track B ends at 34.25, before track C's T6.2
+     at 45.
+   - Neither T7.1 nor T7.2 needs anything from S2 or E4. Settled in the plan's D12: track B takes
+     T7.1 before E4, and track C takes T7.2 before E5's T5.4, rather than running E4 first in full,
+     which stalls on T4.7's wait for T7.1 (the plan's §3.4 gives the dates). The epic's figure, 6
+     subtasks and 19.5 man-days with T7.3, also differed from the plan's 5 and 16, which the plan
+     now follows.
 2. **One RFC pull request on `develop`.** It carries:
    - D2's `SchemeOwnerGroup`, in RFC 18 §2.2 and §4.1;
    - D13's `SchemeWho` and `SchemeWhoGroup`, in RFC 18 §2.2, §4.1 and §4.5, which E6's D4 asked
