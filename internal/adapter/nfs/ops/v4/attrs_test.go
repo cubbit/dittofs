@@ -245,23 +245,14 @@ func TestNumlinks(t *testing.T) {
 	}
 }
 
-// The free and available figures are the limit less usage and 0 once usage
-// passes a lowered limit, never a count wrapped below zero, and with no limit
-// 2^63 - 1 less usage (RFC 21 Appendix B).
-func TestRoomNeverWraps(t *testing.T) {
-	for _, c := range []struct {
-		limit, usage int64
-		total, free  uint64
-	}{
-		{100, 30, 100, 70},
-		{100, 100, 100, 0},
-		{2, 3, 2, 0},
-		{0, 3, 1<<63 - 1, 1<<63 - 4},
-		{100, -5, 100, 100},
-	} {
-		if total, free := room(c.limit, c.usage); total != c.total || free != c.free {
-			t.Errorf("room(%d, %d) is %d, %d; want %d, %d", c.limit, c.usage, total, free, c.total, c.free)
-		}
+// case_preserving, maxname and time_delta are the capabilities StatFS
+// states, the granularity split into seconds and nanoseconds (RFC 21
+// Appendix B).
+func TestFilesystemAttributesFollowTheCapabilities(t *testing.T) {
+	info := vfs.FilesystemInfo{Capabilities: vfs.Capabilities{MaxNameBytes: 143, TimeGranularity: 1500 * time.Millisecond}}
+	got := encoded(t, newFattr(maskOf(17, 29, 51), 0, nil, vfs.File{}, info), 0)
+	if want := fattr4([]int{17, 29, 51}, boolean(false), words(143), append(hyper(1), words(500_000_000)...)); !bytes.Equal(got, want) {
+		t.Errorf("case_preserving, maxname and time_delta encode as %x, want %x", got, want)
 	}
 }
 

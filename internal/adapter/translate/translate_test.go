@@ -70,3 +70,23 @@ func TestSplit(t *testing.T) {
 		t.Errorf("Split of the zero ID is %#x, %#x, want 0, 0", major, minor)
 	}
 }
+
+// The free and available figures are the limit less usage and 0 once usage
+// passes a lowered limit, never a count wrapped below zero, and with no limit
+// 2^63 - 1 less usage (RFC 21 Appendix B).
+func TestRoomNeverWraps(t *testing.T) {
+	for _, c := range []struct {
+		limit, usage int64
+		total, free  uint64
+	}{
+		{100, 30, 100, 70},
+		{100, 100, 100, 0},
+		{2, 3, 2, 0},
+		{0, 3, 1<<63 - 1, 1<<63 - 4},
+		{100, -5, 100, 100},
+	} {
+		if total, free := Room(c.limit, c.usage); total != c.total || free != c.free {
+			t.Errorf("Room(%d, %d) is %d, %d; want %d, %d", c.limit, c.usage, total, free, c.total, c.free)
+		}
+	}
+}
