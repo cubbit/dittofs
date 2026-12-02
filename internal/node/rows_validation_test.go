@@ -47,15 +47,29 @@ type rowValue struct {
 	section string
 	key     string
 	node    bool
+	at      entity.ScopeKind // the seeded store's or namespace's scope, for a key of one
 	out     rowFixture
 	wrong   rowFixture
 }
 
+// validationStore and validationNamespace are the remote store and the
+// namespace on it the row seeds whole, whose keys it writes.
+var (
+	validationStore     = [16]byte{0: 'v', 15: 1}
+	validationNamespace = [16]byte{0: 'v', 15: 2}
+)
+
 // path is the API path e's key is written through: the installation's
-// settings, or the node's own for a key of its scope.
+// settings, the node's own for a key of its scope, or the seeded store's or
+// namespace's.
 func (e rowValue) path(h *nodetest.Harness) string {
-	if e.node {
+	switch {
+	case e.node:
 		return "/api/v1/nodes/" + uuid.UUID(h.NodeID()).String() + "/settings/" + e.key
+	case e.at == entity.ScopeRemote:
+		return "/api/v1/stores/" + uuid.UUID(validationStore).String() + "/settings/" + e.key
+	case e.at == entity.ScopeNamespace:
+		return "/api/v1/namespaces/" + uuid.UUID(validationNamespace).String() + "/settings/" + e.key
 	}
 
 	return "/api/v1/settings/" + e.key
@@ -63,8 +77,13 @@ func (e rowValue) path(h *nodetest.Harness) string {
 
 // scope is the scope e's key is written at.
 func (e rowValue) scope(h *nodetest.Harness) entity.SettingScope {
-	if e.node {
+	switch {
+	case e.node:
 		return entity.SettingScope{Kind: entity.ScopeNode, ID: h.NodeID()}
+	case e.at == entity.ScopeRemote:
+		return entity.SettingScope{Kind: entity.ScopeRemote, ID: validationStore}
+	case e.at == entity.ScopeNamespace:
+		return entity.SettingScope{Kind: entity.ScopeNamespace, ID: validationNamespace}
 	}
 
 	return installationScope
@@ -86,7 +105,7 @@ func under(prefix, named, value, fragment string) rowFixture {
 }
 
 // validationRows is the row's table: every key the node's table declares,
-// the seven sections of newTable (internal/node/settings.go), 44 keys. The
+// the ten sections of newTable (internal/node/settings.go), 53 keys. The
 // keytab's out-of-range value is pinned by no fragment: its refusal is the
 // secret provider's own error, and the row never pins another package's
 // wording. directory_stale_grace holds no own Validate fragment either: the
@@ -95,7 +114,15 @@ func under(prefix, named, value, fragment string) rowFixture {
 // record names the row. bind_credential holds no out-of-range entry: a reference
 // naming no secret passes the reconcile today, the password is resolved only at
 // each dial, and the API cannot build one, so the row asserts nothing the
-// develop tree fails over code this test does not own.
+// develop tree fails over code this test does not own. The remote store's
+// credential holds none either: no client holds it, so no pass reads it, and
+// the API cannot build a reference naming no secret. Its endpoint and credential
+// are refused at the API by the setting route itself, which leaves both to
+// the store's own routes, as the keytab's is.
+// Every other key of the remote store is refused by its section's Validate,
+// which names the field by its json name and never the row, so the detail is
+// asked for that name; the bucket's and the prefix's rules are judged before
+// the gates that refuse a change of a location key.
 var validationRows = []rowValue{
 	{
 		section: "api", key: "api.session_lifetime",
@@ -335,6 +362,52 @@ var validationRows = []rowValue{
 		section: "connection_limit", key: "connection_limit", node: true,
 		out: is(`0`, "must be at least 1, got 0"), wrong: is(`"1"`, "must be a number"),
 	},
+	{
+		section: "remote", key: "remote.endpoint", at: entity.ScopeRemote,
+		out:   rowFixture{value: `"http://store.invalid"`, fragment: "is not https", named: "endpoint: "},
+		wrong: is(`7`, "must be a string"),
+	},
+	{
+		section: "remote", key: "remote.region", at: entity.ScopeRemote,
+		out:   rowFixture{value: `""`, fragment: "is empty", named: "region: "},
+		wrong: is(`7`, "must be a string"),
+	},
+	{
+		section: "remote", key: "remote.trust_roots", at: entity.ScopeRemote,
+		out:   rowFixture{value: `"not-a-pem"`, fragment: "is not a PEM block", named: "trust_roots: "},
+		wrong: is(`7`, "must be a string"),
+	},
+	{
+		section: "remote", key: "remote.bucket", at: entity.ScopeRemote,
+		out:   rowFixture{value: `""`, fragment: "is empty", named: "bucket: "},
+		wrong: is(`7`, "must be a string"),
+	},
+	{
+		section: "remote", key: "remote.storage_class", at: entity.ScopeRemote,
+		out: rowFixture{value: `"GLACIER"`, fragment: "is not a class whose gets need no restore",
+			named: "storage_class: "},
+		wrong: is(`7`, "must be a string"),
+	},
+	{
+		section: "remote", key: "remote.credential", at: entity.ScopeRemote,
+		out: rowFixture{none: "a reference naming no secret passes the reconcile today " +
+			"(no client holds a store's credential, so no pass reads it, and the API cannot build one)"},
+		wrong: is(`7`, "must be a secret reference"),
+	},
+	{
+		section: "remote", key: "remote.block_target", at: entity.ScopeRemote,
+		out:   rowFixture{value: `"512KiB"`, fragment: "is outside", named: "block_target: "},
+		wrong: is(`true`, "must be a size"),
+	},
+	{
+		section: "remote.prefix", key: "remote.prefix", at: entity.ScopeNamespace,
+		out:   rowFixture{value: `"x"`, fragment: `does not end in "/"`},
+		wrong: is(`7`, "must be a string"),
+	},
+	{
+		section: "remote.block_format_version", key: "remote.block_format_version", at: entity.ScopeNamespace,
+		out: is(`0`, "is not one any codec reads"), wrong: is(`"1"`, "must be a number"),
+	},
 }
 
 // validationSeeds are the two valid rows the row needs in place first, and
@@ -347,9 +420,16 @@ var validationSeeds = map[string]string{
 }
 
 // seedValidationRows writes the seed rows through the API, where both stay
-// for the whole run until a planted refusal replaces and is erased.
-func seedValidationRows(t *testing.T, w *wired) {
+// for the whole run until a planted refusal replaces and is erased, and,
+// through the store, a remote store whole and a namespace on it with its
+// prefix and its block format version, so the remote tier's three sections
+// list their keys: the rows' IDs are the table's own, which a create through
+// the API would mint. It returns every seed row, for the write that puts a
+// replaced or erased one back.
+func seedValidationRows(t *testing.T, w *wired) []entity.Setting {
 	t.Helper()
+
+	var seeds []entity.Setting
 
 	for key, value := range validationSeeds {
 		r := w.putSetting(t, w.admin, "/api/v1/settings/"+key, value)
@@ -357,7 +437,26 @@ func seedValidationRows(t *testing.T, w *wired) {
 		if r.status != http.StatusOK {
 			t.Fatalf("seed %s %s: answered %d %s, want 200", key, value, r.status, r.body)
 		}
+
+		seeds = append(seeds, entity.Setting{Scope: installationScope, Key: key, Value: []byte(value)})
 	}
+
+	ns := entity.SettingScope{Kind: entity.ScopeNamespace, ID: validationNamespace}
+	remote := append(wholeStore(t, w.h, validationStore),
+		entity.Setting{Scope: ns, Key: "remote.prefix", Value: []byte(`"p/"`)},
+		entity.Setting{Scope: ns, Key: "remote.block_format_version", Value: []byte(`1`)},
+	)
+
+	if _, err := w.h.Store().ControlPlane().PutNamespace(t.Context(),
+		entity.Namespace{ID: validationNamespace, Store: validationStore}, 0); err != nil {
+		t.Fatalf("seed the namespace: %v", err)
+	}
+
+	for _, row := range remote {
+		putRowGen(t, w.h, row.Scope, row.Key, row.Value)
+	}
+
+	return append(seeds, remote...)
 }
 
 // refusedRecordAt is the record of key refused at scope, if any, matching the
@@ -464,7 +563,7 @@ func TestSettingsValidationFixtureRefusesEveryValue(t *testing.T) {
 // the component never reported (RFC 13 section 6: checked twice).
 func TestSettingsValidationFixtureRefusedAtReconcile(t *testing.T) {
 	w := newWired(t, true, nil)
-	seedValidationRows(t, w)
+	seeds := seedValidationRows(t, w)
 	caughtUp(t, w.h)
 
 	base := w.h.Node().Settings()
@@ -572,8 +671,8 @@ func TestSettingsValidationFixtureRefusedAtReconcile(t *testing.T) {
 			// values, they raise the generation the pass reads the erased
 			// row's absence at, and a seed the planted value replaced is
 			// back.
-			for key, seed := range validationSeeds {
-				putRowGen(t, w.h, installationScope, key, []byte(seed))
+			for _, seed := range seeds {
+				putRowGen(t, w.h, seed.Scope, seed.Key, seed.Value)
 			}
 
 			caughtUp(t, w.h)

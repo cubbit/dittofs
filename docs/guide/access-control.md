@@ -10,7 +10,7 @@ For the design behind it, see [the security model](../internals/security-model.m
 
 > **On this version:**
 >
-> - This build serves no file protocol and cannot create a share yet (see
+> - This build serves no file protocol yet (see
 >   [Getting Started](getting-started.md#5-stores-and-namespaces)). `dfsctl user`,
 >   `dfsctl group` and `dfsctl netgroup` work today; the share, grant and mount steps
 >   below are the commands to use once a share exists.

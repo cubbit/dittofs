@@ -6,6 +6,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/identity"
 	"github.com/cubbit/dittofs/internal/node/api/apisettings"
+	"github.com/cubbit/dittofs/internal/node/content"
 	asettings "github.com/cubbit/dittofs/pkg/adapter/settings"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
@@ -190,8 +191,14 @@ func checkPortsFor[T asettings.Settings](
 // component's section joins it with the component; the adapters' sections
 // carry the port rule, which judges a written port against the other
 // adapter's on the node serving the API (RFC 13 section 6).
+//
+// decision: the remote tier's sections (content.Sections) join ahead of the
+// remote store, which no node composes yet, so a store's and a namespace's
+// records can be written and judged before anything reads them; newReaches
+// says how their changes are reported meanwhile. Withdrawn when the remote
+// store is composed and its sections join with it as every other does.
 func newTable(node entity.NodeID) settings.Table {
-	return settings.Table{
+	return append(settings.Table{
 		settings.Of("api", settings.At(entity.ScopeInstallation), apisettings.Defaults(),
 			settings.WriteRole(entity.RoleAdmin)),
 		settings.Of("audit", settings.At(entity.ScopeInstallation), apisettings.AuditDefaults(),
@@ -208,7 +215,7 @@ func newTable(node entity.NodeID) settings.Table {
 			settings.CheckTx(checkPortsFor[smbSection](node))),
 		settings.Of(connectionLimitKey, settings.At(entity.ScopeNode),
 			connLimitSection{Limit: connectionLimit}, settings.SelfKey()),
-	}
+	}, content.Sections()...)
 }
 
 // reach is how the component of one declared section reaches each change of
@@ -237,6 +244,10 @@ type reach struct {
 	// by building itself anew, so none of the section waits for the node's
 	// restart.
 	rebuilds bool
+	// unheld is set when no component holds the section's secrets: the
+	// secrets pass does not read them, so no version is reported held and
+	// no older one is pruned on this node's word.
+	unheld bool
 }
 
 // usedAt is the reach of a section its component reads where it uses it.
@@ -271,6 +282,21 @@ func rebuilt() reach {
 // snapshot as they land, are its readers, and mapping it nowhere would
 // refuse every api.* change as applied by nothing while it publishes.
 // Overturned once the api section gains a component the node applies.
+//
+// decision: remote and remote.prefix are read at use, and remote's
+// credential is read by no pass and reported held by nobody, because the
+// node composes no remote store: no client exists for a change to reach,
+// and mapping the sections nowhere would report every store and namespace
+// refused for a fault no operator can mend. The write check alone holds the
+// bucket and the prefix, and a credential is judged only where it is sealed.
+// Overturned when the node composes the remote store, or a live key a
+// component must run joins remote, whichever comes first, whose change
+// replaces this reach and unheld; every key but the next-write ones then
+// needs an apply to the store's one client, a bucket or prefix changed on a
+// store holding nothing among them, and the pass reads each store's
+// credential again, refusing one that does not open for its store alone and
+// reporting the version that client resolved.
+// remote.block_format_version holds one next-write key and needs no way.
 func newReaches() map[string]reach {
 	return map[string]reach{
 		"api":       usedAt(),
@@ -279,5 +305,8 @@ func newReaches() map[string]reach {
 		adaptersSMB: rebuilt(),
 
 		connectionLimitKey: usedAt(),
+
+		"remote":        {atUse: true, unheld: true},
+		"remote.prefix": usedAt(),
 	}
 }
