@@ -153,11 +153,13 @@ func TestReappendOverAViewThatTookNoAppendAgainSettlesTheWindowLedgerOnly(t *tes
 // early return: a pass that drew one record into the unverified list — its
 // re-read did not verify while the view still answered — and then met a
 // closed view on the next record settles the refused record alone and leaves
-// the earlier-judged record parked in the window. Failing it after the
-// settle — failEntries over the dead view — would take its loss piece in the
-// directory's registry and attempt its loss record's append, the same reach
-// the carve keeps off the view, and the piece of a dead journal poisons the
-// reopened one's reports in the same process.
+// the earlier-judged record parked in the window. In production, failing it
+// after the settle — failEntries over the dead view — would take its loss
+// piece in the directory's registry and attempt its loss record's append,
+// the reach the carve keeps off the view; that registry is not observable
+// in this rig (its streams never bind, so the loss path refuses before any
+// piece is taken), and the tail row the fix was found by —
+// TestRFC28A_UnprovenTailVerifiedAtOpen — is its end-to-end check.
 func TestAClosedAnswerParksTheRecordsTheSamePassAlreadyJudged(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	// No worker runs: the unstarted rig never binds one, and the test takes
@@ -203,22 +205,20 @@ func TestAClosedAnswerParksTheRecordsTheSamePassAlreadyJudged(t *testing.T) {
 	// The refused record is settled and the window held dead; the judged
 	// record stays parked beside it, judged and unfelled.
 	st.mu.Lock()
-	ws := len(st.windows)
 	pending := 0
+	settled := false
 	for _, w := range st.windows {
 		pending += len(w.entries)
+		_, refusedLost := st.lost[b]
+		if w.deadView && len(w.entries) == 1 && refusedLost {
+			settled = true
+		}
 	}
 	st.mu.Unlock()
-	if ws != 1 {
-		t.Fatalf("%d windows after the settle, want the one held dead", ws)
+	if !settled {
+		t.Fatal("the closed refusal settled no record: want the release record lost in the ledger with its window marked deadView and held")
 	}
 	if pending == 0 {
 		t.Fatal("the record judged unverified this pass was failed, want it parked in the window")
-	}
-	if got := len(r.d.dir.pieces); got != 0 {
-		t.Fatalf("%d pieces taken in the directory's registry over the closed view, want none", got)
-	}
-	if ls := r.lossRecordsOnDisk(t); len(ls) != 0 {
-		t.Fatalf("%d loss records written over the closed view, want none", len(ls))
 	}
 }
