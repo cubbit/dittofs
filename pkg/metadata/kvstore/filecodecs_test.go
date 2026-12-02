@@ -15,6 +15,19 @@ import (
 
 var fid = entity.FileID{0: 0xF1, 15: 0x01}
 
+// oldACL is an ACL as version 1 of its record wrote it, one flags byte, the
+// access list's, and oldACLHex its bytes, pinned from before the audit list
+// had flags of its own.
+var oldACL = entity.ACL{
+	Flags:   entity.ACLProtected,
+	Entries: []entity.ACE{{Type: entity.ACEAllow, Flags: entity.ACEFileInherit, Mask: entity.ReadData, Who: entity.Everyone}},
+	Audit:   []entity.ACE{{Type: entity.ACEAudit, Flags: entity.ACEFailedAccess, Mask: entity.Delete, Who: group}},
+}
+
+const oldACLHex = "01" + "01" +
+	"01" + "01" + "00000001" + "00000001" + "03" + "00000000000000000000000000000003" +
+	"01" + "03" + "00000020" + "00010000" + "02" + "bb000000000000000000000000000002"
+
 func fileCodecCases() []codecCase {
 	t0 := time.Unix(1_800_000_000, 123).UTC()
 	old := time.Date(1601, 1, 1, 0, 0, 0, 0, time.UTC) // SMB's FILETIME zero, before 1678
@@ -27,11 +40,8 @@ func fileCodecCases() []codecCase {
 		Shard: 3, Project: 4, Number: 42,
 		CreateVerifier: []byte("verifier"), Target: []byte("/a"),
 	}
-	acl := entity.ACL{
-		Flags:   entity.ACLProtected,
-		Entries: []entity.ACE{{Type: entity.ACEAllow, Flags: entity.ACEFileInherit, Mask: entity.ReadData, Who: entity.Everyone}},
-		Audit:   []entity.ACE{{Type: entity.ACEAudit, Flags: entity.ACEFailedAccess, Mask: entity.Delete, Who: group}},
-	}
+	acl := oldACL
+	acl.AuditFlags = entity.ACLAutoInherited | entity.ACLDefaulted
 	e := entity.Entry{Parent: fid, Name: []byte("README"), Child: entity.FileID{15: 2}, Type: entity.Regular, Number: 42}
 	d := delta{Modify: t0, Change: t0, Version: entity.VersionOf(11), Cut: 1, Subdirs: -1}
 	uq := entity.Quota{Share: sid, Principal: entity.Principal{Kind: entity.PrincipalUser, ID: pid},
@@ -59,10 +69,9 @@ func fileCodecCases() []codecCase {
 		{"entry", e, encodeEntry(e),
 			"01" + "06524541444d45" + "00000000000000000000000000000002" + "01" + "000000000000002a",
 			func(b []byte) (any, error) { return decodeEntry(fid, b) }},
-		{"acl", acl, encodeACL(acl),
-			"01" + "01" +
-				"01" + "01" + "00000001" + "00000001" + "03" + "00000000000000000000000000000003" +
-				"01" + "03" + "00000020" + "00010000" + "02" + "bb000000000000000000000000000002",
+		{"acl", acl, encodeACL(acl), "02" + "01" + "06" + oldACLHex[4:],
+			func(b []byte) (any, error) { return decodeACL(b) }},
+		{"acl before the audit list's flags", oldACL, mustHex(oldACLHex), oldACLHex,
 			func(b []byte) (any, error) { return decodeACL(b) }},
 		{"xattr", entity.Xattr{File: fid, Name: []byte("user.k"), Value: []byte("v")}, encodeXattr([]byte("v")), "01" + "0176",
 			func(b []byte) (any, error) { return decodeXattr(fid, []byte("user.k"), b) }},
@@ -82,7 +91,7 @@ func TestFileCodecs(t *testing.T) {
 			if err != nil || !reflect.DeepEqual(got, c.value) {
 				t.Fatalf("round trip:\n got %+v, %v\nwant %+v", got, err, c.value)
 			}
-			if _, err := c.dec(append([]byte{2}, c.enc[1:]...)); !errors.Is(err, codec.ErrVersion) {
+			if _, err := c.dec(append([]byte{0xff}, c.enc[1:]...)); !errors.Is(err, codec.ErrVersion) {
 				t.Errorf("unknown version: %v", err)
 			}
 			if _, err := c.dec(append(c.enc, 0)); !errors.Is(err, codec.ErrTrailing) {
@@ -94,5 +103,31 @@ func TestFileCodecs(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A file whose ACL record was written at version 1 reads through the store
+// as it did, the audit list's flags none, and a set of one part rewrites the
+// record keeping every other part.
+func TestAVersion1ACLRecordReadsAndIsSetByParts(t *testing.T) {
+	f := newContentFix(t, nil)
+	ctx := t.Context()
+	file := f.file(0)
+	rows(t, f.s, aclKey(f.share, file), mustHex(oldACLHex))
+	files, h := f.s.Files(), entity.NewHandle(f.share, file)
+	id := entity.Identity{Privileged: true, Admin: true, Access: entity.AccessAdmin}
+	const whole = entity.ACLAccess | entity.ACLAudit | entity.ACLListFlags
+	got, err := files.ACL(ctx, id, h, whole)
+	if err != nil || !reflect.DeepEqual(got, oldACL) {
+		t.Fatalf("a version 1 ACL record read %+v, %v; want %+v", got, err, oldACL)
+	}
+	set := &entity.ACLSet{ACL: entity.ACL{Audit: oldACL.Audit, AuditFlags: entity.ACLDefaulted}, Parts: entity.ACLAudit | entity.ACLListFlags}
+	if _, err := files.SetAttrs(ctx, id, h, entity.Attrs{}, nil, set); err != nil {
+		t.Fatal(err)
+	}
+	want := oldACL
+	want.AuditFlags = entity.ACLDefaulted
+	if got, err := files.ACL(ctx, id, h, whole); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("the record after a set of its audit list's flags: %+v, %v; want %+v", got, err, want)
 	}
 }

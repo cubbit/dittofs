@@ -78,7 +78,10 @@ func testNamespaceCosts(t *testing.T, kvo Opener) {
 			return nil
 		}, kv.Counts{Gets: 2, Scanned: 21}},
 		// The file and its version-index entry moved.
-		{"chmod", func() error { _, err := files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithMode(0o600)); return err },
+		{"chmod", func() error {
+			_, err := files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithMode(0o600), nil, nil)
+			return err
+		},
 			kv.Counts{Gets: 3, Sets: 2, Deletes: 1}},
 		// The entry, the file and its index entry, the directory's time delta and its index entry.
 		{"link", func() error { return ns.Link(ctx, f.admin, d2, []byte("b"), h) }, kv.Counts{Gets: 4, Sets: 5, Deletes: 1}},

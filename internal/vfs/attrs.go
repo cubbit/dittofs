@@ -118,7 +118,10 @@ func later(a, b time.Time) time.Time {
 	return a
 }
 
-// SetAttr changes t's attributes as ch names them. It admits the change,
+// SetAttr changes t's attributes as ch names them, and applies the ACL set
+// ch carries with them in the store's one transaction, or neither (RFC 17
+// §3.1): the set's parts ask their own rights beside the attributes', and
+// every part it does not name is left as stored. It admits the change,
 // then, for an owner, group or mtime change, commits the file's pending existence,
 // then takes t's admission and accept locks and runs, under them, the ctime
 // guard, the rights the change asks, decided through authz, open state, for
@@ -189,6 +192,11 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	if viaOpen && (t.Open == nil || t.Open.Open == 0) {
 		return vfs.WCC{}, vfs.ErrInvalid
 	}
+	// Refused before anything is decided or recalled: the store refuses the
+	// same two, a part only a read names and a mask with no mode.
+	if ch.ACL != nil && ch.ACL.Parts&entity.ACLAuditIfHeld != 0 || ch.ModeMask != nil && !ch.Changes(entity.AttrMode) {
+		return vfs.WCC{}, vfs.ErrInvalid
+	}
 	size := ch.Changes(entity.AttrSize)
 	if size {
 		if err := content(f); err != nil {
@@ -198,7 +206,11 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 			return vfs.WCC{}, vfs.ErrInvalid
 		}
 	}
-	if want := rightsOf(a.caller.Identity, f, ch.Attrs); want != 0 {
+	want := rightsOf(a.caller.Identity, f, ch.Attrs)
+	if ch.ACL != nil {
+		want |= partRights(ch.ACL.Parts, entity.WriteACL)
+	}
+	if want != 0 {
 		if err := fs.authz.Decide(ctx, a.caller, vfs.OpSetAttr, t.H, nil, nil, want); err != nil {
 			return vfs.WCC{}, storeErr(err)
 		}
@@ -226,7 +238,7 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	// call. Judge the values first, through a read-only owner check the
 	// store exposes, once a client is seen sending both together or a
 	// recall storm is traced to refused chowns.
-	if what := changeOf(ch.Attrs); what != 0 {
+	if what := changeIn(ch); what != 0 {
 		if !onOpen {
 			what &^= openstate.ChangeTimes
 		}
@@ -294,11 +306,11 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	}
 	rest := ch.Attrs
 	rest.Mask &^= entity.AttrSize
-	if rest.Mask != 0 {
+	if rest.Mask != 0 || ch.ACL != nil {
 		if onOpen {
 			id.Privileged = true
 		}
-		if _, err := fs.meta.Files().SetAttrs(ctx, id, t.H, rest); err != nil {
+		if _, err := fs.meta.Files().SetAttrs(ctx, id, t.H, rest, ch.ModeMask, ch.ACL); err != nil {
 			return vfs.WCC{}, storeErr(err)
 		}
 		applied = true
@@ -309,8 +321,48 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 		}
 	}
 	w := fs.wcc(ctx, a, t.H, f)
-	fs.entryChanged(ctx, a, t.Open, f, changeOf(ch.Attrs))
+	fs.entryChanged(ctx, a, t.Open, f, changeIn(ch))
 	return w, nil
+}
+
+// partRights is what the parts named of an ACL ask of the chokepoint: access,
+// read or write the ACL, for the access list, and the system-security right
+// for the audit list (RFC 19 §3.5). A set of the audit list needs write the
+// ACL in the caller's share grant too, which the store asks in the set's
+// transaction, whatever the file's ACL gives the caller.
+//
+// decision: the audit list is guarded by the part a set names, not by what
+// it carries: a set naming the access list alone keeps the stored audit list
+// for every caller, an administrator included, rather than emptying it, so a
+// tool that rebuilds the access list from scratch does not turn auditing off
+// without saying so (RFC 21 §11.3). The cost, a ceiling: a protocol that
+// cannot name the audit list apart, as NFSv4.0 cannot, gives an administrator
+// no way to empty a non-empty one; it is emptied by a set naming it, as
+// NFSv4.1's sacl or an SMB descriptor makes. Overturned if an administrator
+// is shown to need to empty it over NFSv4.0.
+func partRights(parts vfs.ACLParts, access vfs.Access) vfs.Access {
+	var want vfs.Access
+	if parts&entity.ACLAccess != 0 {
+		want |= access
+	}
+	if parts&entity.ACLAudit != 0 {
+		want |= entity.SystemSecurity
+	}
+	return want
+}
+
+// changeIn is what open state judges of ch: its attributes, the mode's bits
+// outside a mask left out, and an ACL set as a change of security.
+func changeIn(ch vfs.AttrChange) openstate.ChangeMask {
+	a := ch.Attrs
+	if ch.ModeMask != nil {
+		a.Mode &= *ch.ModeMask
+	}
+	what := changeOf(a)
+	if ch.ACL != nil {
+		what |= openstate.ChangeAttrs | openstate.ChangeSecurity
+	}
+	return what
 }
 
 // moved is whom a change of f's owner or group moves its charge to, the
@@ -405,9 +457,12 @@ func changeOf(a vfs.Attrs) openstate.ChangeMask {
 	return what
 }
 
-// GetACL is h's ACL: the stored one, or the one its mode implies, its audit
-// list left out for a caller other than an admin.
-func (fs *Filesystem) GetACL(ctx context.Context, c vfs.Call, h vfs.Handle) (vfs.ACL, error) {
+// GetACL is the parts named of h's ACL, and nothing else: the stored one, or
+// the one its mode implies. The access list asks read the ACL and the audit
+// list the system-security right, which alone suffices to read it: ACLAudit
+// without it is ErrAccess, and ACLAuditIfHeld leaves the list out instead.
+// A pseudo directory holds no audit list, and no caller the right to one.
+func (fs *Filesystem) GetACL(ctx context.Context, c vfs.Call, h vfs.Handle, parts vfs.ACLParts) (vfs.ACL, error) {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {
 		return vfs.ACL{}, err
@@ -422,46 +477,46 @@ func (fs *Filesystem) GetACL(ctx context.Context, c vfs.Call, h vfs.Handle) (vfs
 		if _, err := fs.pseudoNode(ctx, h); err != nil {
 			return vfs.ACL{}, err
 		}
-		return entity.ACLFromMode(0o555, true), nil
+		var acl vfs.ACL
+		switch {
+		case parts&entity.ACLAudit != 0:
+			return vfs.ACL{}, vfs.ErrAccess
+		case parts&entity.ACLAccess != 0:
+			acl.Entries = entity.ACLFromMode(0o555, true).Entries
+		}
+		return acl, nil
 	}
-	if err := fs.authz.Decide(ctx, a.caller, vfs.OpGetACL, h, nil, nil, entity.ReadACL); err != nil {
-		return vfs.ACL{}, storeErr(err)
+	if want := partRights(parts, entity.ReadACL); want != 0 {
+		if err := fs.authz.Decide(ctx, a.caller, vfs.OpGetACL, h, nil, nil, want); err != nil {
+			return vfs.ACL{}, storeErr(err)
+		}
 	}
-	acl, err := fs.meta.Files().ACL(ctx, a.caller.Identity, h)
-	if !a.caller.Admin {
-		// Reading the audit list needs system security, which only an admin
-		// holds; another caller's read-edit-write then sets the access
-		// entries alone, which SetACL takes and which keeps the stored list.
-		acl.Audit = nil
-	}
+	acl, err := fs.meta.Files().ACL(ctx, a.caller.Identity, h, parts)
 	return acl, storeErr(err)
 }
 
-// SetACL stores acl on t's file and the mode it implies. Only an admin
-// writes the audit list: another caller's set carrying audit entries is
-// ErrAccess, and one carrying none keeps the file's.
+// SetACL stores acl whole on t's file, and the mode it implies. Only an
+// admin writes the audit list: another caller's set carrying audit entries
+// is ErrAccess, and one carrying none is a set of the access list and its
+// flags, which keeps the file's audit list as stored.
 //
-// decision: the audit list is guarded here, not by the chokepoint, which has
-// no system-security right to be asked for, so its refusal is not audited. A
-// set carrying no audit entries keeps the stored ones rather than erasing
-// them, as a set of the access list alone does over SMB. Move the guard into
-// Authorize once the store takes that right.
+// decision: this whole-ACL set guards the audit list here, by the caller's
+// admin flag, not through the chokepoint as SetAttr's ACL set does, so its
+// refusal is not audited, and an admin's set carrying no audit entries
+// empties the list. Overturned once SetACL is a set by parts with RFC 19
+// §5.1's owner, group and inheritance parts.
 func (fs *Filesystem) SetACL(ctx context.Context, c vfs.Call, t vfs.Target, acl vfs.ACL) (vfs.WCC, error) {
 	return fs.change(ctx, c, t, vfs.OpSetACL, entity.WriteACL, openstate.ChangeAttrs|openstate.ChangeSecurity,
 		func(a *admitted, _ vfs.File) error {
-			if !a.caller.Admin {
-				if len(acl.Audit) > 0 {
-					return vfs.ErrAccess
-				}
-				sys := a.caller.Identity
-				sys.Privileged = true
-				stored, err := fs.meta.Files().ACL(ctx, sys, t.H)
-				if err != nil {
-					return storeErr(err)
-				}
-				acl.Audit = stored.Audit
+			if a.caller.Admin {
+				_, err := fs.meta.Files().SetACL(ctx, a.caller.Identity, t.H, acl)
+				return storeErr(err)
 			}
-			_, err := fs.meta.Files().SetACL(ctx, a.caller.Identity, t.H, acl)
+			if len(acl.Audit) > 0 {
+				return vfs.ErrAccess
+			}
+			set := &vfs.ACLSet{ACL: acl, Parts: entity.ACLAccess | entity.ACLListFlags}
+			_, err := fs.meta.Files().SetAttrs(ctx, a.caller.Identity, t.H, entity.Attrs{}, nil, set)
 			return storeErr(err)
 		})
 }

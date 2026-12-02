@@ -125,7 +125,7 @@ func TestRFC8A_GroupCommit(t *testing.T) {
 			// alone is retried once its backoff runs out.
 			f.Clock.Advance(time.Millisecond)
 			h := files[rand.IntN(len(files))].h
-			if _, err := f.FS.Store.Files().SetAttrs(context.Background(), f.FS.Admin, h, entity.Attrs{}.WithMode(uint32(0o600+i%2))); err == nil {
+			if _, err := f.FS.Store.Files().SetAttrs(context.Background(), f.FS.Admin, h, entity.Attrs{}.WithMode(uint32(0o600+i%2)), nil, nil); err == nil {
 				chmods.Add(1)
 			}
 		}

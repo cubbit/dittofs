@@ -544,7 +544,7 @@ func TestAWriteClearsSetIDBeforeItIsStaged(t *testing.T) {
 	_, err := s.Write(ctx, proven(s.fs.Admin.Principal, inLab), vfs.Anonymous(h), 0, []byte("old"), vfs.Unstable)
 	s.must(t, err)
 	files := s.fs.Store.Files()
-	_, err = files.SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithMode(0o4666))
+	_, err = files.SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithMode(0o4666), nil, nil)
 	s.must(t, err)
 	// An open taken before the flag is set holds write data, so the flags
 	// alone refuse its write below the size; one holding append data alone
@@ -552,7 +552,7 @@ func TestAWriteClearsSetIDBeforeItIsStaged(t *testing.T) {
 	bob := s.smb(t, "bob-pc", s.bob.Principal)
 	rw := s.opener(t, bob, "log", entity.WriteData|entity.AppendData)
 	ref := s.opener(t, bob, "log", entity.AppendData)
-	_, err = files.SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithFlags(entity.FlagAppendOnly))
+	_, err = files.SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithFlags(entity.FlagAppendOnly), nil, nil)
 	s.must(t, err)
 	for _, c := range []struct {
 		ref  vfs.OpenRef
@@ -701,7 +701,7 @@ func TestAnAppendDataOpenOnlyAppends(t *testing.T) {
 	alice := proven(s.alice.Principal, inLab)
 	_, err := s.Write(ctx, alice, vfs.Anonymous(h), 0, []byte("hello"), vfs.Unstable)
 	s.must(t, err)
-	_, err = s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithMode(0o4600))
+	_, err = s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithMode(0o4600), nil, nil)
 	s.must(t, err)
 	acl := entity.ACLFromMode(0o600, false)
 	acl.Entries = append(acl.Entries, entity.ACE{Type: entity.ACEAllow, Mask: entity.ReadData | entity.AppendData, Who: s.bob.Principal})
@@ -752,7 +752,7 @@ func TestAnAnonymousAppendAsksAppendData(t *testing.T) {
 		acl.Entries = append(acl.Entries, entity.ACE{Type: entity.ACEAllow, Mask: entity.ReadData | entity.AppendData, Who: s.bob.Principal})
 		_, err = files.SetACL(ctx, s.fs.Admin, h, acl)
 		s.must(t, err)
-		_, err = files.SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithFlags(c.flags))
+		_, err = files.SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithFlags(c.flags), nil, nil)
 		s.must(t, err)
 		if _, err := s.Write(ctx, bob, vfs.Anonymous(h), 5, []byte("!"), vfs.Unstable); err != nil {
 			t.Errorf("%s: an anonymous append by a caller holding append data alone: %v", c.name, err)
@@ -848,7 +848,7 @@ func TestADelegatedWriteIsDecided(t *testing.T) {
 	if _, err := s.Write(ctx, c, ref, 0, []byte("x"), vfs.Unstable); err != nil {
 		t.Fatalf("a write through the delegation: %v", err)
 	}
-	_, err = s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithMode(0o644))
+	_, err = s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithMode(0o644), nil, nil)
 	s.must(t, err)
 	if _, err := s.Write(ctx, c, ref, 0, []byte("y"), vfs.Unstable); !errors.Is(err, vfs.ErrAccess) {
 		t.Errorf("a write through the delegation once the file is 0644: %v, want ErrAccess", err)
@@ -863,7 +863,7 @@ func TestAnImmutableFileRefusesAWriteThroughAnOpen(t *testing.T) {
 	h := s.file(t, "f", s.alice.Principal, 0o666)
 	pc := s.smb(t, "pc", s.alice.Principal)
 	ref := s.opener(t, pc, "f", entity.ReadData|entity.WriteData)
-	_, err := s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithFlags(entity.FlagImmutable))
+	_, err := s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithFlags(entity.FlagImmutable), nil, nil)
 	s.must(t, err)
 	s.on(contenttest.OpWrite, func(entity.FileID) { t.Error("a write to an immutable file was staged") })
 	if _, err := s.Write(ctx, pc, ref, 0, []byte("x"), vfs.Unstable); !errors.Is(err, vfs.ErrPerm) {

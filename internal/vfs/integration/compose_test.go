@@ -120,10 +120,10 @@ func (c *composition) owned(t *testing.T, name string, owner entity.Principal, m
 	t.Helper()
 	h, id := c.File(name)
 	files := c.FS.Store.Files()
-	if _, err := files.SetAttrs(t.Context(), c.FS.Admin, h, entity.Attrs{}.WithOwner(owner)); err != nil {
+	if _, err := files.SetAttrs(t.Context(), c.FS.Admin, h, entity.Attrs{}.WithOwner(owner), nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := files.SetAttrs(t.Context(), c.FS.Admin, h, entity.Attrs{}.WithMode(mode)); err != nil {
+	if _, err := files.SetAttrs(t.Context(), c.FS.Admin, h, entity.Attrs{}.WithMode(mode), nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	return h, id

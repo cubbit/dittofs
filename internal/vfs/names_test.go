@@ -78,7 +78,7 @@ func (n *names) list(t *testing.T, c vfs.Call, dir vfs.Handle, from vfs.Cursor, 
 // in it on its own rights.
 func (n *names) writableRoot(t *testing.T) {
 	t.Helper()
-	_, err := n.fs.Store.Files().SetAttrs(t.Context(), n.fs.Admin, n.fs.Root, entity.Attrs{}.WithMode(0o777))
+	_, err := n.fs.Store.Files().SetAttrs(t.Context(), n.fs.Admin, n.fs.Root, entity.Attrs{}.WithMode(0o777), nil, nil)
 	n.must(t, err)
 }
 

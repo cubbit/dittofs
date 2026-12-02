@@ -4,11 +4,71 @@ import "slices"
 
 // ACL is the one access-control list a file has. Audit and alarm entries
 // are kept apart from the ones that grant and deny: they never decide
-// access, they select audit events.
+// access, they select audit events. Each list has its own flags (RFC 19
+// §2.6), so a set of one list's never changes the other's.
 type ACL struct {
-	Entries []ACE
-	Flags   ACLFlags
-	Audit   []ACE
+	Entries    []ACE
+	Flags      ACLFlags // the access list's
+	Audit      []ACE
+	AuditFlags ACLFlags // the audit list's
+}
+
+// ACLParts names the parts of an ACL a read returns or a set changes (RFC 7
+// §2.6).
+type ACLParts uint8
+
+const (
+	ACLAccess      ACLParts = 1 << iota // the access list's entries
+	ACLAudit                            // the audit list's entries, which need the system-security right
+	ACLAuditIfHeld                      // a read only: the audit list's entries where the caller holds that right, left out otherwise
+	ACLListFlags                        // the flags of each list named; a set without it keeps them as stored
+)
+
+// ACLSet is a set by parts: the parts named are taken from ACL, and every
+// part not named is left as stored.
+type ACLSet struct {
+	ACL   ACL
+	Parts ACLParts
+}
+
+// Sent is the lists s names, each in the form the store keeps and with its
+// flags when s names them: what Valid and Fits judge of a set.
+func (s ACLSet) Sent() ACL {
+	var out ACL
+	if s.Parts&ACLAccess != 0 {
+		out.Entries = s.ACL.Entries
+	}
+	if s.Parts&ACLAudit != 0 {
+		out.Audit = s.ACL.Audit
+	}
+	if s.Parts&ACLListFlags != 0 {
+		if s.Parts&ACLAccess != 0 {
+			out.Flags = s.ACL.Flags
+		}
+		if s.Parts&ACLAudit != 0 {
+			out.AuditFlags = s.ACL.AuditFlags
+		}
+	}
+	return out.Stored()
+}
+
+// Over is a with the parts s names replaced by s's and every other part
+// kept: the ACL a file holding a stores once s is applied.
+func (s ACLSet) Over(a ACL) ACL {
+	sent := s.Sent()
+	if s.Parts&ACLAccess != 0 {
+		a.Entries = sent.Entries
+		if s.Parts&ACLListFlags != 0 {
+			a.Flags = sent.Flags
+		}
+	}
+	if s.Parts&ACLAudit != 0 {
+		a.Audit = sent.Audit
+		if s.Parts&ACLListFlags != 0 {
+			a.AuditFlags = sent.AuditFlags
+		}
+	}
+	return a
 }
 
 type ACE struct {
@@ -58,6 +118,7 @@ type ACLFlags uint8
 const (
 	ACLProtected ACLFlags = 1 << iota
 	ACLAutoInherited
+	ACLDefaulted // the list came from a default, not from a client
 )
 
 // AccessMask holds the rights both protocols grant: NFSv4's ACE mask bits,
@@ -241,7 +302,7 @@ func (p Principal) everyoneLike() bool {
 // caller stores the result's Mode(owner), and refuses a result that does not
 // Fit.
 func (a ACL) WithMode(mode uint32, owner Principal, dir bool) ACL {
-	out := ACL{Flags: a.Flags, Audit: slices.Clone(a.Audit)}
+	out := ACL{Flags: a.Flags, Audit: slices.Clone(a.Audit), AuditFlags: a.AuditFlags}
 	masked := false
 	for _, e := range a.Entries {
 		limited := e.Mask
@@ -401,7 +462,7 @@ func inherit(es []ACE, dir bool, owner, group Principal) []ACE {
 // and act only through inheritance, which turns them into effective entries
 // for the new file's owner or group.
 func (a ACL) Stored() ACL {
-	out := ACL{Flags: a.Flags, Entries: append([]ACE(nil), a.Entries...), Audit: append([]ACE(nil), a.Audit...)}
+	out := ACL{Flags: a.Flags, Entries: append([]ACE(nil), a.Entries...), Audit: append([]ACE(nil), a.Audit...), AuditFlags: a.AuditFlags}
 	for i, e := range out.Entries {
 		if e.Who.IsCreator() && e.Inheritable() {
 			out.Entries[i].Flags |= ACEInheritOnly
