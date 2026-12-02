@@ -166,7 +166,7 @@ cited by number and title and not copied.
 | rule 8, real dependencies for properties of those dependencies | T5.1 to T5.9 | golden files cut from knfsd's captures where E2's areas hold the operation, written by hand from RFC 8881 and RFC 7530 under epic 1's naming where they do not; real TCP over loopback through `core` |
 | rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T5.1 to T5.8 | each decision of §4 leaves the marker it names; RFC 21 §2.3's `ponytail:` on one transfer size at `maxread`'s and `maxwrite`'s constant, and its `decision:` on an unclamped `READDIR` at `READDIR`'s hook; the `ponytail:` notes on a `GetAttr` of the directory for the cookie verifier (T5.7, D9) and on one `Spell` per owner and group (T5.4, D4) |
 | rule 10, a test must be able to fail | all | each test names the break it catches; none asserts a stub's answer; a golden vector is cut from a capture or written from the RFC, never from the encoder under test |
-| rule 11, a symbol is exported only if an interface uses it | T5.1, T5.2, T5.8 | no export in `nfs/wire`: the generated code uses the runtime's existing `Bool` and arrays; exported: T5.2's two `pkg/vfs` fields and `vfserr.TypeError`, for every adapter; T5.1's `AddShare`, `Grant`, `Policy`, `Admit`, `Quiesce` and `RemoveShare` in `pkg/vfs/vfstest/memory`, for every adapter's tests, which may not import `entity` to build a share themselves; and T5.8's `Tear` on `vfstest.Faults`, for every adapter's tests. Every handler, the attribute struct and the translations stay unexported in `ops/v4` |
+| rule 11, a symbol is exported only if an interface uses it | T5.1, T5.2, T5.4, T5.8 | no export in `nfs/wire`: the generated code uses the runtime's existing `Bool` and arrays; exported: T5.2's two `pkg/vfs` fields and `vfserr.TypeError`, for every adapter; T5.4's three flag constants in `pkg/vfs`, `FlagHidden`, `FlagSystem` and `FlagArchive`, for every adapter, which may not import `entity` to name them; T5.1's `AddShare`, `Grant`, `Policy`, `Admit`, `Quiesce` and `RemoveShare` in `pkg/vfs/vfstest/memory`, for every adapter's tests, which may not import `entity` to build a share themselves; T5.4's two memory fixtures there, `AddGroup` and `MintUnnamedUser`, for every adapter's tests of owner strings, for the same reason; and T5.8's `Tear` on `vfstest.Faults`, for every adapter's tests. Every handler, the attribute struct and the translations stay unexported in `ops/v4` |
 | rule 12, each subtask creates only what it declares | all | each row lands with its handler, error rows, golden files and tests; the generator's bitmap kind with its first consumer named by id (T5.3's struct); `stateid.go` with its first consumer, `SETATTR` (T5.5); nothing for an operation another epic owns |
 | rule 13, translate, never decide | all | each handler makes the calls Appendix D names, at most one mutating, and maps their errors; no handler branches on a file's mode, owner or ACL, or on whether a handle is a pseudo directory's; what the service lacked (the mount crossing, a pseudo directory's capabilities, `SECINFO`'s two styles, `LOOKUPP` at a share's root, a type refusal naming a symbolic link) is added to the service by T5.2, not composed in a handler; `READLINK`'s refusal of a non-symlink and `VERIFY`'s comparison are the protocol's encodings, each with its `decision:` (D7, D10) |
 | rule 14, nothing deferred is lost | all | §1.2 names the owner of each part of an obligation this epic leaves out; D3's interim answer names E9 |
@@ -390,8 +390,10 @@ snapshots (§1.2).
   them with the client's `attrlist4` byte for byte, answering `NFS4ERR_NOT_SAME` or `NFS4ERR_SAME`;
   an attribute it does not serve is `NFS4ERR_ATTRNOTSUPP`, as RFC 8881 §18.31 has it (from
   memory), and a write-only attribute or `rdattr_error` in the client's mask is `NFS4ERR_INVAL`
-  before anything is compared (R70), since `GETATTR`'s encoder never writes them and an `NVERIFY`
-  would otherwise compare them unequal and let the compound run on. Prior art: knfsd's `nfsd4_verify` compares the encoded buffers (from memory). A
+  before anything is compared (R70), which the two operations check themselves: `GETATTR` refuses
+  a write-only attribute too, but answers `rdattr_error` as `NFS4_OK` wherever the attributes were
+  read (RFC 8881 §18.7.3, a `decision:` at the encoder), so a comparison of bit 11 would answer
+  `NFS4ERR_SAME` or `NFS4ERR_NOT_SAME` where the RFC asks for the refusal. Prior art: knfsd's `nfsd4_verify` compares the encoded buffers (from memory). A
   `decision:` marker: an attribute with two encodings of one value, such as an owner string, can
   compare unequal; overturned if a client is seen relying on `VERIFY` of `owner`. The two
   operations share that comparison in `verify.go`, each in its own file otherwise.
@@ -501,9 +503,13 @@ snapshots (§1.2).
   `space_total` is the share's or project's hard limit where one is set, and with none 2^63 − 1,
   `space_avail` and `space_free` that less `Usage`, floored at 0 (`max(0, limit - usage)`), and
   `files_*` likewise from the file quota, the figures E4's `FSSTAT` reports (E4's D10), so `df` reads
-  the same over both versions. The floor matters because a limit is written apart from the counted
-  usage: lowered below it, the unsigned difference would wrap and report a full share as nearly
-  empty. A
+  the same over both versions; one function in `translate` computes them for both. `quota_avail_hard`
+  and `quota_avail_soft` are what the caller's own limits leave by the same rule, the soft figure
+  never above the hard one, and with no limit of the caller's own 2^63 - 1 less its usage. The
+  ceiling: a caller with no limit of its own is told of room that a share or project limit refuses
+  earlier, which `space_avail` reports. The floor matters because a limit is written apart from
+  the counted usage: lowered below it, the unsigned difference would wrap and report a full share
+  as nearly empty. A
   `decision:` marker at the encoder, overturned when the service reports a capacity, the one RFC 17
   `FilesystemInfo` field E4's D10 names as its upgrade too.
   Prior art: knfsd answers `space_*` from the exported filesystem's `statfs` (from memory).
@@ -525,9 +531,13 @@ snapshots (§1.2).
   `Claims.UID` under `SchemeUID`, a lookup RFC 20 §4.3 leaves outside the one-call rule; at
   `ProofNone`, or when `Find` answers `ErrUnknownPrincipal`, there is none, and the three quota
   attributes are left out of the reply's mask while the rest is answered `NFS4_OK`, as for an
-  attribute not served (R37), never failing the whole `GETATTR`. A `decision:` marker names the
-  ceiling: a squashed caller is reported its own uid's quota, not the squashed identity's, since
-  squashing is the service's; overturned when RFC 17's `Quota` takes the call's own resolved
+  attribute not served (R37), never failing the whole `GETATTR`. So does a principal for which
+  `Quota` answers `ErrInvalid`, one that is no user or group, as root and the anonymous principal a
+  claimed uid can name are: the three are left out the same way rather than failing the `GETATTR`
+  with `NFS4ERR_INVAL`, a `decision:` marker overturned if `Quota` comes to answer `ErrInvalid` for
+  a cause the client should see. A `decision:` marker names the ceiling: a squashed caller is
+  reported its own uid's quota, not the squashed identity's, since squashing is the service's;
+  overturned when RFC 17's `Quota` takes the call's own resolved
   principal for a zero `p`. Prior art: knfsd answers the quota attributes from the caller's uid
   (from memory).
 - **D20. A client's empty name, `.` and `..` never reach the service's sentinels.** RFC 17 reads

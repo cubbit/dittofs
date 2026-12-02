@@ -70,9 +70,9 @@ type Expect struct {
 	// reference (NFSv4.0, SMB): its FreeState of a reference its call was
 	// answered revoked for is outside the rule.
 	FreesRevoked bool
-	// NamesPrincipal is a request that carries a SID, a principal's name, or a
-	// security descriptor or ACL naming one: its Find calls are outside the
-	// rule.
+	// NamesPrincipal is a request that carries a SID, a principal's name, a
+	// credential's claimed uid, or a security descriptor or ACL naming one:
+	// its Find calls are outside the rule.
 	NamesPrincipal bool
 }
 
