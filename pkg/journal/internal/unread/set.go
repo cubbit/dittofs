@@ -413,8 +413,8 @@ func (s *Set) mark(ref Ref) {
 }
 
 // markLocked is mark under the lock the caller holds. A re-mark of a range
-// the set already holds fills a missing file and nothing else: the entry's
-// Verified state stays as its last read left it.
+// the set already holds fills a missing file, and makes a verified entry
+// unread again: its last read failed.
 func (s *Set) markLocked(ref Ref) {
 	offs := s.entries[ref.Segment]
 	if held, ok := offs[ref.Off]; ok {
@@ -422,6 +422,15 @@ func (s *Set) markLocked(ref Ref) {
 			held.File = ref.File
 			offs[ref.Off] = held
 			s.noteFile(held)
+		}
+		if held.Verified && !ref.Verified {
+			// A read that fails again after the record read is unread
+			// again: the gate stood throughout, but the segment is suspect.
+			if !anyUnverified(offs) {
+				s.suspect.Add(1)
+			}
+			held.Verified = false
+			offs[ref.Off] = held
 		}
 		return
 	}
@@ -442,8 +451,9 @@ func (s *Set) markLocked(ref Ref) {
 
 // noteFile counts ref against its file — and, for a forget, its tag — when
 // it is a HeaderOnly ref, the counts FilesUnread and TagsUnread read. Only
-// the kinds whose effect the journal cannot tell without their bytes gate:
-// a content ref's own read refuses its extent, and never a file or a tag.
+// the kinds whose effect the journal cannot tell without their bytes gate
+// here. A content ref gates its file too, but through the datapath's
+// contentUnread, which judges its liveness against the index.
 func (s *Set) noteFile(ref Ref) {
 	if ref.Kind != HeaderOnly {
 		return

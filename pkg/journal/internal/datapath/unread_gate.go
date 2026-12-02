@@ -30,8 +30,8 @@ import (
 // its own, and the forget-shaped ones of the tag — re-applying the ones that
 // read and verify. It answers nil where a record stays unread: the gate
 // answers that, never an error. An index refusal on a re-apply is returned,
-// for the caller to fail its own call with. Content records are not gates:
-// their own extent's read (readRecordHeld) retries and refuses them.
+// for the caller to fail its own call with. Content records gate their file
+// through contentUnread, which retries them.
 func (c *Core) retryGatedUnread(ctx context.Context, id core.FileID, tag core.ShareTag) error {
 	// Nothing gates until the set holds a header-only ref of the file or its
 	// tag, so the fast path runs before any list work: a journal with no
@@ -328,23 +328,40 @@ func kindApplyOf(h format.RecordHeader, vb format.RecordBody) (removalApply, boo
 // contentUnread tries each live unread content record of file id once more —
 // a buffered read that returns bytes clears the record (readRecordHeld), a
 // tail hold's stays refused — and reports whether any still gates the file.
-// A ref is live when the index still names a piece at it (a superseded record
-// never serves and gates nothing until reclaim prunes it), and an offloaded
-// one does not gate: its record is below the file's applied, and its extent
-// reads as missing. The caller holds no append domain, as a read holds none.
-func (c *Core) contentUnread(ctx context.Context, id core.FileID) bool {
+// A ref is live when the index names a held or retained piece at it (RFC 28
+// section 3.3's own definition: a record that backs neither is dead, never
+// serves and gates nothing until reclaim prunes it), and an offloaded one
+// does not gate: its extent reads as missing. A cancelled ctx is returned as
+// itself. The caller holds no append domain, as a read holds none.
+//
+// applied is the file's applied version when the caller has one — Since's
+// from — and then only a record above it gates, as RFC 28 says. A caller
+// without one passes nil.
+//
+// decision: ReadAt and Sync pass no applied version, so a live record that is
+// not wholly offloaded gates the file even when it is applied but not yet
+// offloaded (the window between the apply and the offload, or a partly
+// offloaded record), where RFC 28 lets the file's other extents serve. The
+// journal cannot tell them apart: it keeps no applied version of its own and
+// neither call is handed one. The gate fails closed. Overturned by an applied
+// version handed to those calls, through Settle or an argument, which would
+// narrow them to Since's exact rule.
+func (c *Core) contentUnread(ctx context.Context, id core.FileID, applied *core.Version) (bool, error) {
 	refs := c.unread.ContentRefs(id)
 	if len(refs) == 0 {
-		return false // the common case: nothing unread, nothing asked of the index
+		return false, nil // the common case: nothing unread, nothing asked of the index
 	}
 	st := c.streams.For(id)
 	gated := false
 	for _, ref := range refs {
-		at := index.RecordAt{Segment: ref.Segment, Offset: uint32(ref.Off)}
-		held := c.index.HeldAt(id, at)
-		if len(held) == 0 || !slices.ContainsFunc(held, func(p index.Piece) bool { return !p.Offloaded }) {
-			continue // dead, or offloaded whole: nothing a read of the file serves from it
+		if err := ctx.Err(); err != nil {
+			return false, err
 		}
+		at := index.RecordAt{Segment: ref.Segment, Offset: uint32(ref.Off)}
+		if !c.index.Names(id, at) {
+			continue // dead: nothing serves from it
+		}
+		held := c.index.HeldAt(id, at)
 		var pieces []index.Placed
 		for _, p := range held {
 			placed, _ := c.index.Span(id, p.Extent)
@@ -358,10 +375,45 @@ func (c *Core) contentUnread(ctx context.Context, id core.FileID) bool {
 			bp := recordBufs.Get().(*[]byte)
 			_, _, _, _, _ = c.readRecordHeld(ctx, st, id, at, pieces, bp)
 			recordBufs.Put(bp)
+			if err := ctx.Err(); err != nil {
+				return false, err
+			}
 		}
-		if c.unread.Gated(ref) {
-			gated = true
+		if !c.unread.Gated(ref) {
+			continue
+		}
+		if len(held) > 0 && !slices.ContainsFunc(held, func(p index.Piece) bool { return !p.Offloaded }) {
+			continue // offloaded whole: its extent reads as missing
+		}
+		if applied != nil && !c.aboveApplied(id, at, held, *applied) {
+			continue // applied: the file's other extents serve
+		}
+		gated = true
+	}
+	return gated, nil
+}
+
+// aboveApplied reports whether the record at at carries a version above
+// applied: any held piece of it, or any retained one when it backs no held
+// piece. A record whose version no piece names counts as above.
+func (c *Core) aboveApplied(id core.FileID, at index.RecordAt, held []index.Piece, applied core.Version) bool {
+	for _, p := range held {
+		if p.Version.Compare(applied) > 0 {
+			return true
 		}
 	}
-	return gated
+	if len(held) > 0 {
+		return false
+	}
+	found := false
+	for _, r := range c.index.Retained(id) {
+		if r.Record != at {
+			continue
+		}
+		found = true
+		if r.Version.Compare(applied) > 0 {
+			return true
+		}
+	}
+	return !found
 }

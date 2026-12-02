@@ -51,7 +51,9 @@ func (c *Core) Sync(ctx context.Context, s *Share, ids ...core.FileID) ([]core.S
 		// section 3.3): every Sync naming the file tries the record again, so
 		// a file nothing reads is still retried, and fails while one a read
 		// of the file would serve stays unread.
-		if c.contentUnread(ctx, id) {
+		if gated, err := c.contentUnread(ctx, id, nil); err != nil {
+			return nil, err
+		} else if gated {
 			return nil, fmt.Errorf("%w: file %x holds an unread record", core.ErrUnreadable, id.Bytes())
 		}
 	}

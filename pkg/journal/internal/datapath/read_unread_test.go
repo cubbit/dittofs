@@ -372,6 +372,88 @@ func TestATailHoldOfARemovalIsNeverAppliedAtRunTime(t *testing.T) {
 	}
 }
 
+// TestSinceGatesOnlyAnUnreadContentRecordAboveItsAppliedVersion holds RFC 28
+// section 3.3's exact rule where the caller hands an applied version: a
+// content record at or below Since's from is applied, so its being unread
+// gates nothing, while one above it makes the iteration fail.
+func TestSinceGatesOnlyAnUnreadContentRecordAboveItsAppliedVersion(t *testing.T) {
+	ctx := context.Background()
+	c, seam := newTestCore(t)
+	s := mustShare(t, c, 1)
+	f := testFile(1)
+	if _, err := c.WriteAt(ctx, s, f, 0, pattern(16, 2), 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.WriteAt(ctx, s, f, 4096, pattern(16, 3), 3); err != nil {
+		t.Fatal(err)
+	}
+	syncFiles(t, c, f)
+	first, second := recordOf(t, c, f, 0), recordOf(t, c, f, 4096)
+	ref := unread.Ref{SegmentRange: core.SegmentRange{Segment: first.Record.Segment, Off: int64(first.Record.Offset),
+		Len: format.RecordSize(format.KindWrite, 16)}, Kind: unread.Content, File: f, Direct: true}
+	c.Unread().Mark(ref)
+	_ = seam
+	for ch, err := range c.Since(ctx, s, f, second.Version) {
+		t.Fatalf("Since above the applied version yielded %+v err %v, want nothing: the unread record is below it", ch, err)
+	}
+	for _, err := range c.Since(ctx, s, f, core.Version{}) {
+		if !errors.Is(err, core.ErrUnreadable) {
+			t.Errorf("Since from zero over an unread record above it yielded err %v, want ErrUnreadable", err)
+		}
+		break
+	}
+}
+
+// TestARetainedOnlyUnreadRecordStillGatesItsFile holds the liveness rule: a
+// record that backs a retained extent only — superseded by a write not yet
+// synced — is live in RFC 28's sense, so its being unread gates the file.
+func TestARetainedOnlyUnreadRecordStillGatesItsFile(t *testing.T) {
+	ctx := context.Background()
+	c, _ := newTestCore(t)
+	s := mustShare(t, c, 1)
+	f := testFile(1)
+	if _, err := c.WriteAt(ctx, s, f, 0, pattern(16, 2), 2); err != nil {
+		t.Fatal(err)
+	}
+	old := recordOf(t, c, f, 0).Record
+	if _, err := c.WriteAt(ctx, s, f, 0, pattern(16, 3), 3); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Index().HeldAt(f, old)) != 0 || !c.Index().Names(f, old) {
+		t.Fatalf("fixture: the first write is not retained only (held %d, named %v)", len(c.Index().HeldAt(f, old)), c.Index().Names(f, old))
+	}
+	c.Unread().Mark(unread.Ref{SegmentRange: core.SegmentRange{Segment: old.Segment, Off: int64(old.Offset),
+		Len: format.RecordSize(format.KindWrite, 16)}, Kind: unread.Content, File: f, Direct: true})
+	if _, err := c.Sync(ctx, s, f); !errors.Is(err, core.ErrUnreadable) {
+		t.Fatalf("Sync over a retained-only unread record got err %v, want ErrUnreadable", err)
+	}
+}
+
+// TestACancelledRetryAnswersTheCancellation holds that a context cancelled
+// during the content retry is answered as itself, not as an unread file.
+func TestACancelledRetryAnswersTheCancellation(t *testing.T) {
+	c, _ := newTestCore(t)
+	s := mustShare(t, c, 1)
+	f := testFile(1)
+	for i, off := range []int64{0, 4096} {
+		if _, err := c.WriteAt(context.Background(), s, f, off, pattern(16, byte(2+i)), int64(2+i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec := recordOf(t, c, f, 0).Record
+	// A tail hold stays refused whatever the retry reads, so only the
+	// cancellation can end the call differently.
+	c.Unread().Mark(unread.Ref{SegmentRange: core.SegmentRange{Segment: rec.Segment, Off: int64(rec.Offset),
+		Len: format.RecordSize(format.KindWrite, 16)}, Kind: unread.Content, File: f, Direct: true})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	// The entry points refuse a cancelled context before they get here, so a
+	// cancellation reaching the retry is asked of it directly.
+	if gated, err := c.contentUnread(ctx, f, nil); !errors.Is(err, context.Canceled) || gated {
+		t.Errorf("contentUnread under a cancelled context = %v, %v, want false and context.Canceled", gated, err)
+	}
+}
+
 // TestAVerifiedUnappliedHoldKeepsTheFileGate is N1's fence over the real
 // retry path: a header-only hold planted over a live write's own record —
 // W_old beneath the gate, as the open seeds a no-apply hold — with the
@@ -458,9 +540,8 @@ func TestTheContentGateNamesOnlyLiveRefsAndGatesSyncSince(t *testing.T) {
 		Direct: true,
 	})
 
-	// The gated file: Sync and Since both fail on the live record, and the
-	// fault keeps the read that could lift it failing, so the gate is
-	// pinned until the device answers.
+	// The gated file: Sync and Since both fail on the live record, and its
+	// Direct origin keeps every retry refused, so the gate is pinned.
 	if _, err := c.Sync(context.Background(), s, writing); !errors.Is(err, core.ErrUnreadable) {
 		t.Fatalf("Sync over the live unread record got err %v, want ErrUnreadable", err)
 	}

@@ -85,9 +85,12 @@ func (c *Core) Since(ctx context.Context, s *Share, id core.FileID, from core.Ve
 		// The content half of the same gate: an unread CONTENT record of the
 		// file carries the modification time Since yields, so yielding past
 		// it would name a version metadata can wrong by. The record is tried
-		// again first, and the file's iteration fails while one a read of it
-		// would serve stays unread.
-		if c.contentUnread(ctx, id) {
+		// again first, and the iteration fails while one above from — the
+		// file's applied version — stays unread.
+		if gated, err := c.contentUnread(ctx, id, &from); err != nil {
+			yield(core.Change{}, err)
+			return
+		} else if gated {
 			yield(core.Change{}, fmt.Errorf("%w: file %x holds an unread record", core.ErrUnreadable, id.Bytes()))
 			return
 		}
