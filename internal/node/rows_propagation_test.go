@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -43,11 +44,9 @@ func TestRowLiveSettingThroughTheApiRunsInItsComponent(t *testing.T) {
 	called, release := make(chan struct{}, 1), make(chan struct{})
 
 	var held atomic.Bool
-	defer func() {
-		if held.Swap(false) {
-			close(release)
-		}
-	}()
+	// Closed on every exit, so a hook that runs after the row failed returns too.
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	defer releaseOnce()
 
 	var armed *passes
 
@@ -67,9 +66,10 @@ func TestRowLiveSettingThroughTheApiRunsInItsComponent(t *testing.T) {
 	// node begins behind on settings and principals: the poll that carries
 	// the write must not be able to apply on that old lag, or the row proves
 	// nothing about its own change. The turns are bounded, so a node that
-	// never polls dies on the assertion below, not on a helper's wait. Each
-	// turn waits for its pass to end, as a turn alone gives up after a second
-	// of real time, which a stalled host can use up inside one pass.
+	// never polls dies on the assertion below, not on a helper's wait. After
+	// each turn the row also waits for every pass the loop has begun to end
+	// and the next wait to be set, as a turn alone gives up after a second of
+	// real time, which a stalled host can use up inside one pass.
 	for range 10 {
 		if covers(w.h.Node().Positions(), counters(t, w.h)) {
 			break
@@ -79,7 +79,9 @@ func TestRowLiveSettingThroughTheApiRunsInItsComponent(t *testing.T) {
 		waitsSettled(t, armed)
 	}
 
-	if p, c := w.h.Node().Positions(), counters(t, w.h); p != c {
+	// Claims is left out, as covers leaves it out.
+	if p, c := w.h.Node().Positions(), counters(t, w.h); p.Settings != c.Settings ||
+		p.ShareList != c.ShareList || p.Principals != c.Principals {
 		t.Fatalf("the positions before the write: got %+v, want the store's counters %+v", p, c)
 	}
 
@@ -171,10 +173,16 @@ func TestRowLiveSettingThroughTheApiRunsInItsComponent(t *testing.T) {
 		)
 	}
 
-	held.Store(false)
-	close(release)
+	releaseOnce()
 
-	a := <-answers
+	var a putAnswer
+
+	select {
+	case a = <-answers:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the write never answered within 10 s of its wait's release")
+	}
+
 	if a.err != nil || a.r.status != http.StatusOK {
 		t.Fatalf(
 			"the write through the API: %v, answered %d %s; want 200, the answer carries the "+
@@ -302,14 +310,13 @@ func TestRowBehindIsRaisedOverFrozenReads(t *testing.T) {
 // three restarts the store's actives stay what initialisation wrote, and so
 // does its format as read before each restart's start (the format is cached
 // when the store opens, so the last start's own is not read). The registry
-// reports the same series, and the last restart still serves, so an older
-// binary can open the store again.
+// reports the same series, and the last restart still serves.
 func TestRowNoStartRaisesAnActiveVersion(t *testing.T) {
 	h := nodetest.New(t, nodetest.Watch())
 
 	// What initialisation wrote is this row's reference: each start must leave
 	// exactly it in place, whatever format the binary's registered versions
-	// make it, so an older binary can open the store again.
+	// make it.
 	initFormat := h.Store().Format()
 
 	in, err := h.Store().Installation(t.Context())
@@ -349,10 +356,12 @@ func TestRowNoStartRaisesAnActiveVersion(t *testing.T) {
 			)
 		}
 
-		want := map[string]float64{"store": float64(initFormat)}
+		want := map[string]float64{}
 		for f, v := range initActive {
 			want[f.String()] = float64(v)
 		}
+		// Last, as register sets it: the store's format overwrites an active.
+		want["store"] = float64(initFormat)
 
 		gauges := formatGauges(t, h.Metrics(), "format_active_version")
 		if !maps.Equal(gauges, want) {
