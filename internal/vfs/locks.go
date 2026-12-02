@@ -111,7 +111,8 @@ func (fs *Filesystem) Unlock(ctx context.Context, c vfs.Call, ref vfs.OpenRef, o
 
 // lockable admits a lock call for op through ref, takes the file's
 // admission lock and reads the file, answering it as open state keys it. A
-// directory holds no byte-range locks: ErrIsDir.
+// directory holds no byte-range locks: ErrIsDir; nor does a file that holds
+// no content, whose lock or test is refused ErrInvalid; each a TypeError.
 // Under no open, a lock or a test is decided as read data, or for the file's
 // owner as its share access alone; a cancel or an unlock decides nothing.
 //
@@ -148,8 +149,8 @@ func (fs *Filesystem) lockable(ctx context.Context, c vfs.Call, ref vfs.OpenRef,
 	if err != nil {
 		return fail(storeErr(err))
 	}
-	if f.IsDir() {
-		return fail(vfs.ErrIsDir)
+	if err := content(f); err != nil && (f.IsDir() || !releases) {
+		return fail(err)
 	}
 	if ref.Kind == openstate.RefAnonymous && (op == vfs.OpLock || op == vfs.OpTestLock) {
 		// The owner asks only what every caller is granted, so its decision

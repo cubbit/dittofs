@@ -67,6 +67,7 @@ type (
 	StateKind   = vfserr.StateKind
 	CrossError  = vfserr.CrossError
 	CrossKind   = vfserr.CrossKind
+	TypeError   = vfserr.TypeError
 	Verifier    = vfserr.Verifier
 	Extent      = vfserr.Extent
 )
@@ -145,5 +146,8 @@ func Errors() []error {
 	for k := CrossKind(1); k.Valid(); k++ {
 		errs = append(errs, &CrossError{Kind: k})
 	}
-	return errs
+	return append(errs,
+		&TypeError{Err: ErrNotDir, Symlink: true}, &TypeError{Err: ErrNotDir},
+		&TypeError{Err: ErrInvalid, Symlink: true}, &TypeError{Err: ErrInvalid},
+		&TypeError{Err: ErrIsDir})
 }

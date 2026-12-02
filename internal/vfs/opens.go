@@ -203,12 +203,16 @@ func runAfter(f func()) {
 // deny its creator a right the create needs.
 func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vfs.OpenRequest, h vfs.Handle, f vfs.File, created bool) (vfs.OpenResult, func(), error) {
 	overwrite := overwrites(req.Disposition) && !created
-	if overwrite && f.IsDir() {
-		return vfs.OpenResult{}, nil, vfs.ErrIsDir
-	}
 	var via vfs.Handle
 	if len(req.Name) > 0 {
 		via = req.Dir
+	}
+	if overwrite {
+		// f is the call's subject whether a handle names it or the name
+		// reaches it, so its refusal is a TypeError either way (RFC 17 §4.3).
+		if err := content(f); err != nil {
+			return vfs.OpenResult{}, nil, err
+		}
 	}
 	access := req.Access &^ vfs.MaximumAllowed
 	if overwrite {
@@ -385,13 +389,15 @@ func forOpen(cp authz.Caller, c vfs.Call, backup bool) authz.Caller {
 	return cp
 }
 
-// pseudoOpen answers an open in the pseudo-filesystem, h a pseudo directory.
+// pseudoOpen answers an open in the pseudo-filesystem, h a pseudo directory,
+// of h itself or by a name in it.
 //
 // decision: an open there is refused, as every node is a directory no client
 // may change: ErrReadOnly for one that may create, as a change there is,
-// ErrIsDir otherwise, as NFSv4 never opens a directory and SMB never reaches
-// the pseudo-filesystem. Overturned by an adapter opening a pseudo directory
-// to list it.
+// ErrIsDir otherwise, a TypeError, as NFSv4 never opens a directory and SMB
+// never reaches the pseudo-filesystem. The name is not looked up, so one
+// naming nothing is refused as a directory is. Overturned by an adapter
+// opening a pseudo directory to list it.
 func (fs *Filesystem) pseudoOpen(ctx context.Context, h vfs.Handle, d vfs.Disposition) error {
 	if _, err := fs.pseudoNode(ctx, h); err != nil {
 		return err
@@ -399,7 +405,7 @@ func (fs *Filesystem) pseudoOpen(ctx context.Context, h vfs.Handle, d vfs.Dispos
 	if creates(d) {
 		return vfs.ErrReadOnly
 	}
-	return vfs.ErrIsDir
+	return &vfs.TypeError{Err: vfs.ErrIsDir}
 }
 
 // creates reports whether d creates a file the name does not name.

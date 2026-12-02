@@ -66,10 +66,10 @@ func (s *Store) bound(r kv.Reader, share entity.ShareID) (bound, error) {
 	return b, nil
 }
 
-// entryKeyFor validates name under the share's rule and returns its entry
-// key in dir.
+// entryKeyFor validates name under the share's name rule and fold and
+// returns its entry key in dir.
 func (b bound) entryKeyFor(share entity.ShareID, dir entity.FileID, name []byte) ([]byte, error) {
-	if err := entity.ValidateName(name, b.names, maxNameBytes); err != nil {
+	if err := entity.ValidateName(name, b.names, b.fold, maxNameBytes); err != nil {
 		return nil, err
 	}
 	folded := b.fold.Fold(name)
