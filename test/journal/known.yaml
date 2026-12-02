@@ -36,9 +36,9 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the mark lands; the check now stops on the Offload stub. Needs Offload, its report and the release legs behind it.'
+  reason: 'The journal opens, the mark lands and the offer carries its neighbours; the check now stops on the Release stub. Needs Release and the frozen-neighbour checks behind it.'
   issue: '#3379'
-  message: 'stub: Offload'
+  message: 'stub: Release'
 
 - test: TestRFC1A_NoPinOnSegmentUnderRepack
   status: fail
@@ -308,9 +308,9 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs the offloaded bits and release permissions reseeded from the index after a repack moved the record.'
+  reason: 'The journal opens, the offload marks and the unmark land; the check now stops on the Release stub. Needs Release and the reseed checks behind it.'
   issue: '#3379'
-  message: 'stub: Unmark'
+  message: 'stub: Release'
 
 - test: TestRFC1C_RestampAfterLostStore
   status: fail
@@ -519,158 +519,6 @@
   reason: 'The journal opens; the check fails on a stub call. Needs the format file checked at open, Restamp by a whole-file replace, and recovery.'
   issue: '#3596'
   message: 'stub: Restamp'
-
-- test: TestDamage_BitFlip/record_header/magic
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
-
-- test: TestDamage_BitFlip/record_header/kind
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
-
-- test: TestDamage_BitFlip/record_header/reserved_5
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
-
-- test: TestDamage_BitFlip/record_header/segment_id
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
-
-- test: TestDamage_BitFlip/record_header/file_id
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
-
-- test: TestDamage_BitFlip/record_header/file_offset
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
-
-- test: TestDamage_BitFlip/record_header/length
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
-
-- test: TestDamage_BitFlip/record_header/sequence_number
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
-
-- test: TestDamage_BitFlip/record_header/version_epoch
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
-
-- test: TestDamage_BitFlip/record_header/version_counter
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
-
-- test: TestDamage_BitFlip/record_header/share_tag
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
-
-- test: TestDamage_BitFlip/record_header/synced_through
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
-
-- test: TestDamage_BitFlip/record_header/payload_checksum
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
-
-- test: TestDamage_BitFlip/record_header/own_offset
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
-
-- test: TestDamage_BitFlip/record_header/header_checksum
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
-
-- test: TestDamage_BitFlip/write_body/modification_time
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring, MarkOffloaded and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
-
-- test: TestDamage_BitFlip/write_body/payload
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring, MarkOffloaded and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
-
-- test: TestDamage_BitFlip/write_body/payload_of_offloaded_record
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring, MarkOffloaded and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
-
-- test: TestDamage_BitFlip/write_body/header_checksum_of_offloaded_record
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs corrupt reads, the loss ring, MarkOffloaded and catalogs.'
-  issue: '#3379'
-  message: 'stub: MarkOffloaded'
 
 - test: TestDamage_DirectoryRestored
   status: fail

@@ -286,9 +286,11 @@ func (c *Core) OffloadMany(ctx context.Context, s *Share, files []Capture, limit
 	}
 	offers := make([]Offer, 0, len(files))
 	syncIDs := make([]core.FileID, 0, len(files))
+	throughs := make(map[core.FileID]core.Version, len(files))
 	for _, f := range files {
 		of := oc.assemble(f)
 		offers = append(offers, oc.public(of))
+		throughs[f.ID] = f.Through
 		if len(of.served) > 0 {
 			syncIDs = append(syncIDs, f.ID)
 		}
@@ -297,8 +299,15 @@ func (c *Core) OffloadMany(ctx context.Context, s *Share, files []Capture, limit
 
 	// The offered records are synced before the callback is called, so a
 	// crash while the callback runs cannot lose the bytes it was offered.
+	// The pass's sync takes the unread gate bounded by the capture's Through,
+	// its own existence commit: the pass below has already tried apart every
+	// record it met unread, and one whose bytes no read returned is dropped
+	// with its extent left dirty, failing no other part (RFC 28 section 3.3),
+	// so the sync of what it does carry is not a commit past it. The marks
+	// this sync makes are the pass's own; none reach the caller, so its
+	// applied rides no marker a record it could not read would pass.
 	if len(syncIDs) > 0 {
-		if _, err := c.Sync(ctx, s, syncIDs...); err != nil {
+		if _, err := c.sync(ctx, s, throughs, syncIDs...); err != nil {
 			return err
 		}
 	}
@@ -621,6 +630,19 @@ func dirtyCandidates(held []index.Piece, retained []index.Retained, through core
 			continue
 		}
 		cands = append(cands, src{cd: dirtyCandidate{at: r.Extent, p: r.Piece, retained: true}, retained: true})
+	}
+	// With no retained candidate, nothing overlaps: the index keeps one
+	// file's held pieces disjoint, so the reduction's clipping can found
+	// nothing, and the newest-first walk with its blocked-list inserts —
+	// quadratic in the file's piece count — is skipped for the offer over
+	// plain dirty content, the shape most files carry.
+	if !slices.ContainsFunc(cands, func(c src) bool { return c.retained }) {
+		out := make([]dirtyCandidate, len(cands))
+		for i := range cands {
+			out[i] = cands[i].cd
+		}
+		slices.SortFunc(out, func(a, b dirtyCandidate) int { return cmp.Compare(a.at.Off, b.at.Off) })
+		return out
 	}
 	// Newest content first, held before retained at an equal version.
 	slices.SortStableFunc(cands, func(a, b src) int {

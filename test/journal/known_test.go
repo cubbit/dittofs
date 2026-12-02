@@ -110,9 +110,7 @@ var testOwner = map[string]string{
 	// The v6-not-served row: the journal's open half is done and the
 	// fail-open is pinned by the withdrawal marker at the classing; the
 	// gate that turns it green is the engine's start reconcile.
-	"TestRFC28Reconcile_V6NeverServed":      "#6315",
-	"TestRFC1B_RemovalsDoNotWaitOnOffload":  "#3379",
-	"TestRFC1C_HeaderOnlyRecordsReappended": "#3379",
+	"TestRFC28Reconcile_V6NeverServed": "#6315",
 }
 
 // owner returns the open issue that owns e's failure, and whether any table

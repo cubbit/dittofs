@@ -42,8 +42,12 @@ func offloadFill(t *testing.T, h *Handle, id FileID, off int64, p []byte, v Vers
 
 // joinHeld sorts held by offset and joins the neighbours that touch at one
 // version, so a check compares what was carried whatever records it was cut
-// into.
+// into. Empty input answers empty, never a panic: an offer that carried
+// nothing is a finding a check asserts on, not one it crashes past.
 func joinHeld(hs []Held) []Held {
+	if len(hs) == 0 {
+		return nil
+	}
 	out := slices.Clone(hs)
 	slices.SortFunc(out, func(a, b Held) int {
 		if a.Extent.Off < b.Extent.Off {
@@ -68,8 +72,13 @@ func joinHeld(hs []Held) []Held {
 }
 
 // joinOffered joins the offered extents that touch at one version, so a
-// check compares what was offered whatever records it was cut into.
+// check compares what was offered whatever records it was cut into. Empty
+// input answers empty, never a panic: an offer that carried nothing is a
+// finding a check asserts on, not one it crashes past.
 func joinOffered(os []OfferedExtent) []OfferedExtent {
+	if len(os) == 0 {
+		return nil
+	}
 	out := slices.Clone(os)
 	slices.SortFunc(out, func(a, b OfferedExtent) int {
 		if a.Extent.Off < b.Extent.Off {
@@ -205,10 +214,15 @@ func TestOffload_OfferIsFrozenAndMarksOnlyOfferedVersions(t *testing.T) {
 	rewritten := bytes.Repeat([]byte{'z'}, 64<<10)
 
 	var o Offer
+	var after Version
 	report := func([]Extent) error { return nil }
 	if err := h.Offload(t.Context(), id, v1, 0, 0, func(_ context.Context, got Offer, rep func([]Extent) error) error {
 		o, report = got, rep
-		offloadWrite(t, h, id, 64<<10, rewritten)
+		// The next offer runs through the version this write actually
+		// carries: a write the spare pool refused once is retried by
+		// offloadWrite, and the refused take spends the version it drew, so
+		// the retried write's version can sit one above the first draw's.
+		after = offloadWrite(t, h, id, 64<<10, rewritten)
 
 		if got := offeredAt(t, o, 0, size); !bytes.Equal(got, old) {
 			t.Fatalf("the offer's reader returned other bytes after a write over an offered extent, want the bytes it was offered")
@@ -251,7 +265,7 @@ func TestOffload_OfferIsFrozenAndMarksOnlyOfferedVersions(t *testing.T) {
 		}
 	}
 	var next Offer
-	if err := h.Offload(t.Context(), id, Version{Counter: v1.Counter + 1}, 0, 0, func(_ context.Context, got Offer, _ func([]Extent) error) error {
+	if err := h.Offload(t.Context(), id, after, 0, 0, func(_ context.Context, got Offer, _ func([]Extent) error) error {
 		next = got
 		return nil
 	}); err != nil {
