@@ -906,7 +906,7 @@ func TestASlotReplyKeptOverTLSIsNotSentInTheClear(t *testing.T) {
 		member := mutatingRow(s.mem)
 		member.Name, member.Cacheable = "access", true
 		member.Versions = core.Range{First: 0, Last: 2}
-		s.member(opAccess, member)
+		s.member(opLockT, member)
 	})
 	sess := newSession(t, reg)
 	addr := serving(t, srv)
@@ -917,7 +917,7 @@ func TestASlotReplyKeptOverTLSIsNotSentInTheClear(t *testing.T) {
 	}
 
 	xid := uint32(50)
-	call := sessionCall(sess, 1, 0, true, opAccess)
+	call := sessionCall(sess, 1, 0, true, opLockT)
 	call.XID = &xid
 
 	if _, err := up.Do(within(t), call); err != nil {
@@ -1065,7 +1065,7 @@ func TestAnUncachedResendOverTLSIsNotAFalseRetry(t *testing.T) {
 		member := mutatingRow(s.mem)
 		member.Name = "access"
 		member.Versions = core.Range{First: 0, Last: 2}
-		s.member(opAccess, member)
+		s.member(opLockT, member)
 	})
 	sess := newSession(t, reg)
 	addr := serving(t, srv)
@@ -1076,7 +1076,7 @@ func TestAnUncachedResendOverTLSIsNotAFalseRetry(t *testing.T) {
 	}
 
 	xid := uint32(60)
-	call := sessionCall(sess, 1, 0, false, opAccess)
+	call := sessionCall(sess, 1, 0, false, opLockT)
 	call.XID = &xid
 
 	for i := 1; i <= 2; i++ {
@@ -1252,7 +1252,7 @@ func TestTheReplacedSettingKeepsItsConfigurationOneMove(t *testing.T) {
 	})
 	d := leakChecked(t)
 	srv := serve(t, d, s)
-	holder := srv.(*server).tls
+	holder := srv.tls
 
 	ca2, _, _ := writeCA(t, 2)
 	moved, _ := tlsSettings(t, "opportunistic", func(set *settings.TLS) {
@@ -1497,7 +1497,7 @@ func TestOverlappingReconfiguresPruneNothingTheOtherApplies(t *testing.T) {
 	first, _ := tlsSettings(t, "opportunistic", nil)
 	second, _ := tlsSettings(t, "opportunistic", nil)
 	srv := serve(t, leakChecked(t), s)
-	n := srv.(*server)
+	n := srv
 
 	ctx := within(t)
 	moved := make(chan error, 1)
