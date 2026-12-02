@@ -911,6 +911,9 @@ func (oc *offloadCall) report(id core.FileID, offloaded []core.Extent) error {
 	if err != nil {
 		return err
 	}
+	if oc.c.afterReportEntry != nil {
+		oc.c.afterReportEntry()
+	}
 	if len(marks) == 0 {
 		// Only neighbours: nothing to mark, but a report the pass outlived
 		// still answers the refusal its rule names.

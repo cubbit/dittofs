@@ -7,8 +7,10 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
@@ -636,15 +638,61 @@ func TestOffload_ReportRacingTheCallbacksReturn(t *testing.T) {
 	}
 }
 
+// parkReport returns the core option that parks the nth offload report (from
+// 1) past its entry check and its intersection: reached is closed once that
+// report is parked there, and it goes on once release is closed. Every other
+// report passes the hook at once.
+func parkReport(nth int32, reached, release chan struct{}) func(*coreOptions) {
+	var n atomic.Int32
+	return func(o *coreOptions) {
+		o.afterReportEntry = func() {
+			if n.Add(1) == nth {
+				close(reached)
+				<-release
+			}
+		}
+	}
+}
+
+// reportOutlived runs one pass over f whose callback makes the reports first
+// names, then starts last on its own goroutine and returns only once that
+// report is parked past its entry check — so the report is in flight, past
+// every check before the hook, when fn returns. Once the pass has returned
+// the report is let go, and its answer is returned.
+func reportOutlived(t *testing.T, c *Core, s *Share, capture Capture, widen int64, reached chan struct{}, release func(), first [][]core.Extent, last []core.Extent) error {
+	t.Helper()
+	f := capture.ID
+	answered := make(chan error, 1)
+	if err := c.OffloadMany(context.Background(), s, []Capture{capture}, 0, widen, func(_ context.Context, _ []Offer, report func(id core.FileID, offloaded []core.Extent) error) error {
+		for _, es := range first {
+			if err := report(f, es); err != nil {
+				return err
+			}
+		}
+		go func() { answered <- report(f, last) }()
+		select {
+		case <-reached:
+			return nil
+		case <-time.After(watchdog):
+			return errors.New("the last report never reached the hook past its entry check")
+		}
+	}); err != nil {
+		t.Fatalf("the pass: %v", err)
+	}
+	release()
+	return within(t, answered, "the report the pass outlived")
+}
+
 // TestOffload_RepeatReportTheCallbackOutlivedIsRefused checks the report
 // rule "once fn has returned fails" on a report that would mark nothing: a
-// repeat of an extent the pass already marked, parked behind the file's
-// append domain — a seam-held write of the same file owns it — until fn has
-// returned, answers ErrOfferEnded rather than nil once the domain hands it
-// through, though its marks moved no byte and it appended nothing.
+// repeat of an extent the pass already marked, held past its entry check
+// until fn has returned, answers ErrOfferEnded rather than nil, though its
+// marks move no byte and it appends nothing.
 func TestOffload_RepeatReportTheCallbackOutlivedIsRefused(t *testing.T) {
 	ctx := context.Background()
-	c, seam := newTestCore(t)
+	reached, hold := make(chan struct{}), make(chan struct{})
+	c, _ := newTestCore(t, parkReport(2, reached, hold))
+	release := releaser(t, hold)
 	s := mustShare(t, c, 2)
 	f := testFile(1)
 	const size = 4096
@@ -655,38 +703,57 @@ func TestOffload_RepeatReportTheCallbackOutlivedIsRefused(t *testing.T) {
 	if _, err := c.Sync(ctx, s, f); err != nil {
 		t.Fatalf("Sync before the pass: %v", err)
 	}
+	marked := c.Stats().Counters.MarkedBytes
 
-	held := make(chan *kit.Hold)
-	answered := make(chan error, 1)
-	passOut := make(chan error, 1)
-	go func() {
-		passOut <- c.OffloadMany(ctx, s, []Capture{{ID: f, Through: v}}, 0, 0, func(_ context.Context, _ []Offer, report func(id core.FileID, offloaded []core.Extent) error) error {
-			// The extent is marked first, while nothing is held.
-			if err := report(f, []core.Extent{{Off: 0, Len: size}}); err != nil {
-				return err
-			}
-			hold := seam.Hold(t, kit.OpWrite, "*")
-			held <- hold
-			go func() {
-				_, _ = c.WriteAt(ctx, s, f, 64<<10, make([]byte, 4096), 1)
-			}()
-			<-hold.Reached() // the held write owns the file's append domain
-
-			// The repeat: past the entry check while the pass still runs,
-			// parked behind the held write on the same domain.
-			started := make(chan struct{})
-			go func() { close(started); answered <- report(f, []core.Extent{{Off: 0, Len: size}}) }()
-			<-started
-			return nil
-		})
-	}()
-	hold := within(t, held, "the write hold")
-	if err := within(t, passOut, "the pass"); err != nil {
-		t.Fatalf("the pass: %v", err)
-	}
-	hold.Release()
-	if got := within(t, answered, "the parked repeat report"); !errors.Is(got, core.ErrOfferEnded) {
+	whole := []core.Extent{{Off: 0, Len: size}}
+	got := reportOutlived(t, c, s, Capture{ID: f, Through: v}, 0, reached, release, [][]core.Extent{whole}, whole)
+	if !errors.Is(got, core.ErrOfferEnded) {
 		t.Fatalf("the repeat report the pass outlived answered %v, want ErrOfferEnded", got)
+	}
+	if moved := c.Stats().Counters.MarkedBytes - marked; moved != size {
+		t.Fatalf("MarkedBytes rose by %d over the pass, want %d: the first report's alone", moved, size)
+	}
+}
+
+// TestOffload_NeighbourReportTheCallbackOutlivedIsRefused checks the same
+// rule on a report that names only a widened neighbour, which marks nothing
+// and returns before the file's append domain: held past its entry check
+// until fn has returned, it answers ErrOfferEnded rather than nil.
+func TestOffload_NeighbourReportTheCallbackOutlivedIsRefused(t *testing.T) {
+	ctx := context.Background()
+	reached, hold := make(chan struct{}), make(chan struct{})
+	c, _ := newTestCore(t, parkReport(2, reached, hold))
+	release := releaser(t, hold)
+	s := mustShare(t, c, 2)
+	f := testFile(1)
+	const size = 4096
+
+	// [0,4K) is written and marked by a first pass, the hook's first report,
+	// so it is an offloaded piece the second pass widens to.
+	v1, err := c.WriteAt(ctx, s, f, 0, make([]byte, size), 1)
+	if err != nil {
+		t.Fatalf("the first write: %v", err)
+	}
+	if _, err := c.Sync(ctx, s, f); err != nil {
+		t.Fatalf("Sync of the first write: %v", err)
+	}
+	if err := c.OffloadMany(ctx, s, []Capture{{ID: f, Through: v1}}, 0, 0, func(_ context.Context, _ []Offer, report func(id core.FileID, offloaded []core.Extent) error) error {
+		return report(f, []core.Extent{{Off: 0, Len: size}})
+	}); err != nil {
+		t.Fatalf("the pass that marks the neighbour: %v", err)
+	}
+
+	// [4K,8K) is the second pass's dirty extent, [0,4K) its neighbour.
+	v2, err := c.WriteAt(ctx, s, f, size, make([]byte, size), 1)
+	if err != nil {
+		t.Fatalf("the second write: %v", err)
+	}
+	if _, err := c.Sync(ctx, s, f); err != nil {
+		t.Fatalf("Sync of the second write: %v", err)
+	}
+	got := reportOutlived(t, c, s, Capture{ID: f, Through: v2}, size, reached, release, nil, []core.Extent{{Off: 0, Len: size}})
+	if !errors.Is(got, core.ErrOfferEnded) {
+		t.Fatalf("the neighbour report the pass outlived answered %v, want ErrOfferEnded", got)
 	}
 }
 
