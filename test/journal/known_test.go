@@ -45,6 +45,8 @@ var openOwners = map[string]string{
 	"#7135": "the spare grades against the seam's sparse allocation",
 	"#7183": "the RFC 28 ruling on a seal marker a payload carries",
 	"#6315": "the engine's start-time reconcile that gates a journal owing one",
+	"#7185": "recovery's trailer over a segment its process failed",
+	"#7186": "the carried offloaded record's hold on a released file's tag",
 }
 
 // openOwnerList names each open owner with its issue, so a failure that
@@ -114,6 +116,14 @@ var testOwner = map[string]string{
 	// reconcile; only the engine's start reconcile finds what a lost removal
 	// removed, so the row waits on the same gate.
 	"TestRFC28C_ALostTruncateNeverServesWhatItRemoved": "#6315",
+
+	// The release rows that run past the landed Release and fail on their
+	// own assertions: the cross-share answer the cancelled call's closing
+	// read meets, the trailer recovery writes over a failed segment, and the
+	// tag claim a carried offloaded record keeps.
+	"TestRFC1C_CancelledCallChangesNothingOrCompletes/done_context_appends_nothing": "#3379",
+	"TestRFC1C_HeaderOnlyRecordsReappended":                                         "#7185",
+	"TestRFC1C_FileIsItsSharesShare/offloaded_content_stays_A's_until_reclaimed":    "#7186",
 }
 
 // owner returns the open issue that owns e's failure, and whether any table
