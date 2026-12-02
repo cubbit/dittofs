@@ -224,7 +224,7 @@ func TestEndpointRuleSharedWithNewClient(t *testing.T) {
 	for _, endpoint := range []string{
 		"https://s3.example.com", "https://s3.example.com:9000/x", "http://s3.example.com", "s3.example.com", "https://",
 		"https://:443", "https://user:pw@s3.example.com", "https://s3.example.com/?a=b", "https://s3.example.com?",
-		"https://s3.example.com/#f", "https://s3.example.com#", "https://exa mple.com\x7f", "",
+		"https://s3.example.com/#f", "https://s3.example.com#", "https://exa mple.com\x7f", "", "https://s3.example.com/a@b",
 	} {
 		s := good()
 		s.Endpoint = endpoint

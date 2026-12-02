@@ -539,9 +539,9 @@ Every value is checked when it is written and again when the node starts, and a
 value that breaks a rule is refused, naming the key and the rule. Nothing is
 clamped or replaced by its default:
 
-- `remote.endpoint` must be `https://` with a host. User info
-  (`https://key:secret@host`), a query and a fragment are refused, so no credential
-  rides in the URL. Plain `http://` is refused: the client speaks only HTTPS.
+- `remote.endpoint` must be `https://` with a host. An `@` anywhere in it, as user
+  info (`https://key:secret@host`) has, a query and a fragment are refused, so no
+  credential rides in the URL. Plain `http://` is refused: the client speaks only HTTPS.
 - `remote.region` and `remote.storage_class` may be left unset for their default,
   but an explicit empty value is refused.
 - `remote.storage_class` takes only a class whose objects can be read back without

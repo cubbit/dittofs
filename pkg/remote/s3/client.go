@@ -83,6 +83,7 @@ func (c ClientConfig) MarshalJSON() ([]byte, error) {
 // would then print without a part the client sends. Withdraw printing the path
 // if a credential is ever carried in one.
 func shown(endpoint string) string {
+	// The no-host and @ rules mirror checkEndpoint's; keep the two in step.
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Hostname() == "" || strings.Contains(endpoint, "@") {
 		return masked(endpoint)

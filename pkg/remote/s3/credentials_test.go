@@ -142,3 +142,17 @@ func TestTheCredentialsNeverPrint(t *testing.T) {
 		}
 	}
 }
+
+// A valid endpoint prints whole, but for its query and fragment. A shown that
+// masked every endpoint would pass the test above and fail here.
+func TestAValidEndpointPrints(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://s3.example.test/b":       "https://s3.example.test/b",
+		"https://s3.example.test:9000/b":  "https://s3.example.test:9000/b",
+		"https://s3.example.test/b?x=1#f": "https://s3.example.test/b",
+	} {
+		if got := shown(in); got != want {
+			t.Errorf("shown(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
