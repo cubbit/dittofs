@@ -23,7 +23,8 @@ sentence alone replaces nothing. Cite the file and line:
   and line; a plan in your head is not a plan.
 - **`CLAUDE.md`, `pr-opening.instructions.md` and
   `pr-commenting.instructions.md`**: the repo's conventions. `CLAUDE.md`'s
-  "Writing tests" and "Code comments" sections are rules, not preferences.
+  "Writing tests", "Numbers in code" and "Code comments" sections are rules,
+  not preferences.
   A checklist that guides a review, such as `pr-commenting`'s "What to
   check", is not a rule. `copilot.instructions.md` guides Copilot and is not
   a source.
