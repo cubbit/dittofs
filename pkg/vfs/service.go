@@ -145,6 +145,7 @@ type Attributes interface {
 	SetAttr(ctx context.Context, c Call, t Target, a AttrChange) (WCC, error)
 	GetACL(ctx context.Context, c Call, h Handle) (ACL, error)
 	SetACL(ctx context.Context, c Call, t Target, acl ACL) (WCC, error)
+	// Xattrs answers h's xattrs, their names in byte order.
 	Xattrs(ctx context.Context, c Call, h Handle) ([]Xattr, error)
 	SetXattr(ctx context.Context, c Call, t Target, x Xattr, m XattrMode) (WCC, error)
 	RemoveXattr(ctx context.Context, c Call, t Target, name []byte) (WCC, error)
