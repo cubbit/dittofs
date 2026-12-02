@@ -7,6 +7,7 @@ import (
 	"maps"
 	"math"
 	"net/netip"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -550,6 +551,37 @@ func TestReaddirShortenedPageIsNotTheEnd(t *testing.T) {
 	}
 }
 
+// An entry past the budget has none of its attributes read: with names long
+// enough that the page asks for more entries than fit, a maxcount holding
+// the first three of five exactly and the fourth's Spell failing, READDIR
+// answers the three, not the fourth's failure.
+func TestReaddirReadsNoAttributeOfAnEntryPastTheBudget(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	admin, root := rn.Mem.Admin(), rn.Mem.Store.Root
+	for i := range 5 {
+		must[vfs.CreateResult](t)(rn.Mem.Create(t.Context(), admin, root, []byte(fmt.Sprintf("%040d", i)), vfs.CreateArgs{Kind: vfs.CreateRegular}))
+	}
+	all := readdir(t, rn, admin, 1, root, readdirCall(0, 0, 4096, 36))
+	if all.status != statusOK || len(all.entries) != 5 {
+		t.Fatalf("the listing answered %d with %d entries, want the five files", all.status, len(all.entries))
+	}
+	maxcount := readdirFixed
+	for _, e := range all.entries[:3] {
+		maxcount += e.size
+	}
+	// owner, one Spell per entry: the first three pass, the fourth fails.
+	for range 3 {
+		rn.Faults.Hold(vfs.OpSpell).Release()
+	}
+	rn.Faults.Fail(vfs.OpSpell, vfs.ErrIO)
+	c := newCompound(t, rn, admin, 1)
+	c.state().Cur.FH = root
+	got, _ := c.counted(codeReadDir, readdirCall(0, 0, uint32(maxcount), 36))
+	if r := readDir(t, got, 1); r.status != statusOK || len(r.entries) != 3 || r.eof {
+		t.Errorf("a maxcount of three entries answered %d with %d entries, eof %v; want the three, not the end", r.status, len(r.entries), r.eof)
+	}
+}
+
 // Each entry's filehandle attribute is the handle LOOKUP answers for its
 // name, never the listed directory's (RFC 8881 section 5.8.1.13).
 func TestReaddirFilehandleIsEachEntrys(t *testing.T) {
@@ -641,8 +673,10 @@ func TestReaddirTooSmall(t *testing.T) {
 // READDIR's row serves every minor version, needs the current filehandle, is
 // refused while draining and is not cacheable; its Bound is maxcount, never
 // dircount and never clamped to the room, at least the reply's fixed bytes;
-// and its entries' attribute bound is every attribute a reply carries at its
-// attrMax, the tag the generated codec holds (RFC 21 sections 2.3 and 11.5).
+// its entries' attribute bound is every attribute a reply carries at its
+// attrMax; and each tag's max is the constant the sizes are built from, the
+// generated codec's bound the fixed bytes and maxEntries entries (RFC 21
+// sections 2.3 and 11.5, RFC 8881 section 18.23.2).
 func TestReaddirRow(t *testing.T) {
 	op := Table(&Handlers{}).Ops[wire.ProcCompound].Members.Ops[codeReadDir]
 	if op == nil || op.Name != "READDIR" || op.Versions != (core.Range{First: 0, Last: 2}) || op.Needs != core.NeedsFH || op.Role != core.RoleNone || op.Cacheable {
@@ -671,8 +705,26 @@ func TestReaddirRow(t *testing.T) {
 			sum += size
 		}
 	}
-	if vals := (*entry4)(nil).MaxWire(lastMinor) - 8 - (4 + 4096) - (4 + 12) - 4; maxAttrVals != sum || vals != sum {
+	entryMax := (*entry4)(nil).MaxWire(lastMinor)
+	if vals := entryMax - xdrCookie - (xdrLen + maxName) - (xdrLen + xdrWord*len(entry4{}.Mask)) - xdrLen; maxAttrVals != sum || vals != sum {
 		t.Errorf("an entry's attr_vals are bounded at %d, tagged %d; want every attribute a reply carries, %d", maxAttrVals, vals, sum)
+	}
+	if got, want := (*readdirResOk)(nil).MaxWire(lastMinor), readdirFixed+maxEntries*(xdrFollows+entryMax); got != want {
+		t.Errorf("READDIR4resok's codec bounds it at %d bytes, want the fixed bytes and maxEntries entries, %d", got, want)
+	}
+	for _, c := range []struct {
+		of    any
+		field string
+		want  string
+	}{
+		{readdirResOk{}, "Entries", fmt.Sprintf("list,max=%d", maxEntries)},
+		{entry4{}, "Name", fmt.Sprintf("max=%d", maxName)},
+		{entry4{}, "Vals", fmt.Sprintf("max=%d", maxAttrVals)},
+	} {
+		f, _ := reflect.TypeOf(c.of).FieldByName(c.field)
+		if got := f.Tag.Get("xdr"); got != c.want {
+			t.Errorf("%T.%s is tagged %q, want %q", c.of, c.field, got, c.want)
+		}
 	}
 }
 

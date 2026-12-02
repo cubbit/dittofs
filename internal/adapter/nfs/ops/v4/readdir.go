@@ -31,18 +31,18 @@ type readdirRes struct {
 }
 
 // readdirResOk is READDIR4resok: the verifier, then dirlist4, its entries a
-// linked list bounded as a reply of the record cap holds the least of them,
-// 24 bytes each, and eof.
+// linked list of at most maxEntries, and eof.
 type readdirResOk struct {
 	Cookieverf uint64
 	Entries    []entry4 `xdr:"list,max=43861"`
 	EOF        bool
 }
 
-// entry4 is entry4, its nextentry the list's own link, and its attrs the
-// fattr4 attrVals took from the attribute encoder: fattr4's attrmask, then
-// attr_vals, the attrlist4 opaque (RFC 8881 section 3.3.7), bounded at
-// maxAttrVals.
+// entry4 is entry4, its nextentry the list's own link, its name at most
+// maxName bytes, and its attrs the fattr4 attrVals took from the attribute
+// encoder: fattr4's attrmask, then attr_vals, the attrlist4 opaque (RFC 8881
+// section 3.3.7), at most maxAttrVals. A tag cannot name a constant, so
+// TestReaddirRow holds each tag's max to its constant.
 //
 // decision: an entry holds its attributes as the bytes fattr's generated
 // encoder wrote, not as a fattr, since the generator refuses a list whose
@@ -58,15 +58,42 @@ type entry4 struct {
 	Vals   []byte    `xdr:"max=1524"`
 }
 
-// maxAttrVals is the most attr_vals an entry carries, Vals' max: every
-// attribute a reply carries, each at its attrMax, the sizes GETATTR's bound
-// adds.
-const maxAttrVals = 1524
+// The XDR sizes of READDIR4resok's and entry4's fields (RFC 8881 section
+// 18.23.2), and the bounds built from them.
+const (
+	xdrFollows  = 4 // the bool before each entry4, and the one closing the list
+	xdrCookie   = 8 // nfs_cookie4
+	xdrVerifier = 8 // verifier4
+	xdrLen      = 4 // the length or count word of component4, bitmap4 or attrlist4
+	xdrWord     = 4 // one word of a bitmap4
+	xdrEOF      = 4 // dirlist4's eof
 
-// readdirFixed is READDIR4resok's bytes but its entries': the verifier, the
-// list's end and eof. maxcount counts the whole of READDIR4resok (RFC 8881
-// section 18.23.3).
-const readdirFixed = 8 + 4 + 4
+	// maxName is the longest name an entry4 carries, as NFSv3's entry3 holds
+	// one; the service's names are far shorter.
+	maxName = 4096
+	// maxAttrVals is the most attr_vals an entry carries: every attribute a
+	// reply carries, each at its attrMax, the sizes GETATTR's bound adds.
+	maxAttrVals = 1524
+	// minEntry is the least an entry4 takes with its link: no name, an empty
+	// mask and no attr_vals.
+	minEntry = xdrFollows + xdrCookie + xdrLen + xdrLen + xdrLen
+	// maxEntries is the most entries a reply within the record cap holds.
+	maxEntries = wire.MaxRecord / minEntry
+
+	// readdirFixed is READDIR4resok's bytes but its entries': the verifier,
+	// the list's closing bool and eof. maxcount counts the whole of
+	// READDIR4resok (RFC 8881 section 18.23.3).
+	readdirFixed = xdrVerifier + xdrFollows + xdrEOF
+	// askName is the name length a page's ask sizes an entry by.
+	askName = 16
+)
+
+// entrySize is the bytes entry4 takes on the wire with its link: a name of
+// name, a mask of mask and vals bytes of attr_vals.
+func entrySize(name []byte, mask [3]uint32, vals int) int {
+	return xdrFollows + xdrCookie + xdrLen + (len(name)+3)&^3 +
+		xdrLen + xdrWord*maskWords(mask) + xdrLen + (vals+3)&^3
+}
 
 // The cookies a client sends that the server never hands out: 1 and 2, which
 // NFS reserves (RFC 8881 section 18.23.3), and any with the top bit set,
@@ -149,15 +176,20 @@ func (h *Handlers) readdir(ctx context.Context, r *core.Request, a readdirArgs) 
 	}
 	// Fit sizes the entries in order, each once, up to the first past the
 	// budget, which a failure is made: each is encoded as it is sized, so no
-	// entry past it is. Each entry's attr_vals are appended to vals, ending
-	// where ends says.
+	// entry past it is, and one whose name alone passes the budget has no
+	// attribute read, so no call of its own fails the page. Each entry's
+	// attr_vals are appended to vals, ending where ends says.
 	var (
 		fs      = map[vfs.ShareID]vfs.FilesystemInfo{}
 		entries []entry4
 		vals    []byte
 		ends    []int
+		used    int
 	)
 	n := translate.Fit(p.Entries, budget, func(e vfs.DirEntry) int {
+		if used+entrySize(e.Name, [3]uint32{}, 0) > budget {
+			return budget + 1
+		}
 		var attrs fattr
 		if attrs, err = h.entryAttrs(ctx, r, mask, dir, d.Share, fs, e); err != nil {
 			return budget + 1
@@ -172,7 +204,9 @@ func (h *Handlers) readdir(ctx context.Context, r *core.Request, a readdirArgs) 
 		}
 		entries = append(entries, entry4{Cookie: uint64(e.Cursor), Name: e.Name, Mask: attrs.Mask})
 		ends = append(ends, len(vals))
-		return 4 + 8 + 4 + (len(e.Name)+3)&^3 + 4 + 4*maskWords(attrs.Mask) + 4 + len(vals) - at
+		size := entrySize(e.Name, attrs.Mask, len(vals)-at)
+		used += size
+		return size
 	})
 	if err != nil {
 		return readdirRes{}, err
@@ -235,10 +269,10 @@ var listedAttrs = maskOf(attrRdattrError, attrFileid, attrMountedOnFileid)
 //
 // decision: an entry whose File was not read carries, beside rdattr_error,
 // the fileid and mounted_on_fileid its listing holds, where knfsd's carries
-// rdattr_error alone (from memory, nfsd4_encode_rdattr_error), so a client
-// reads each entry's own number, as NFSv3's READDIR and POSIX readdir give it
-// to a caller without search permission. Overturned if a client is seen
-// reading those two as the File's when rdattr_error is set.
+// rdattr_error alone, as its captured replies to such a caller show, so a
+// client reads each entry's own number, as NFSv3's READDIR and POSIX readdir
+// give it to a caller without search permission. Overturned if a client is
+// seen reading those two as the File's when rdattr_error is set.
 func unlisted(mask [3]uint32, e vfs.DirEntry) (fattr, error) {
 	a := fattr{Fileid: e.Number, MountedOnFileid: e.Number}
 	for i := range mask {
@@ -262,7 +296,7 @@ func attrVals(b []byte, a *fattr, v uint32) ([]byte, error) {
 	if err := a.EncodeWire(v, &out); err != nil {
 		return b, err
 	}
-	return append(out.B[:at], out.B[at+4+4*maskWords(a.Mask)+4:]...), nil
+	return append(out.B[:at], out.B[at+xdrLen+xdrWord*maskWords(a.Mask)+xdrLen:]...), nil
 }
 
 // maskWords is the words a bitmap4 holding m takes on the wire: up to the
@@ -276,15 +310,15 @@ func maskWords(m [3]uint32) int {
 }
 
 // readdirAsk is how many entries a page asks ReadDir for, at least one:
-// budget bytes over an entry of its link, cookie and a 16-byte name, and the
-// fattr4 of the attributes of mask at minor version v, each at its attrMax
-// but the filehandle and the owner strings, whose length is unknown before
-// they are read, at their length word alone.
+// budget bytes over an entry of its link, cookie and a name of askName bytes,
+// and the fattr4 of the attributes of mask at minor version v, each at its
+// attrMax but the filehandle and the owner strings, whose length is unknown
+// before they are read, at their length word alone.
 func readdirAsk(budget int, mask [3]uint32, v uint32) int {
-	n := 4 + 8 + 4 + 16 + replyBound(mask, v)
+	n := xdrFollows + xdrCookie + xdrLen + askName + replyBound(mask, v)
 	for _, attr := range []int{attrFilehandle, attrOwner, attrOwnerGroup} {
 		if has(mask, attr) {
-			n -= attrMax[attr] - 4
+			n -= attrMax[attr] - xdrLen
 		}
 	}
 	return max(1, budget/n)
