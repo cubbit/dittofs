@@ -16,6 +16,7 @@ const (
 	opLast    = 75    // OP_REMOVEXATTR
 	opIllegal = 10044 // OP_ILLEGAL
 
+	opGetAttr       = 9  // OP_GETATTR
 	opGetFH         = 10 // OP_GETFH
 	opLookup        = 15 // OP_LOOKUP
 	opLookupp       = 16 // OP_LOOKUPP
@@ -54,6 +55,9 @@ func Table(h *Handlers) *core.OpTable {
 	putFHRow := from(0, core.Row[putfhArgs, void](opPutFH, "PUTFH", core.NeedsNothing, putFH,
 		core.Hooks[putfhArgs]{Handle: putFHHandle}))
 	putFHRow.Role = core.RoleContext
+	getattrRow := from(0, core.Row[getattrArgs, getattrRes](opGetAttr, "GETATTR", core.NeedsFH, h.getattr,
+		core.Hooks[getattrArgs]{Bound: getattrBound}))
+	getattrRow.Role = core.RoleContext
 	sequenceRow := from(1, core.Row[sequenceArgs, sequenceRes](opSequence, "SEQUENCE", core.NeedsNothing, h.Sequence))
 	sequenceRow.Cacheable = true
 	sequenceRow.Role = core.RoleContext
@@ -63,6 +67,7 @@ func Table(h *Handlers) *core.OpTable {
 		from(0, core.Row[void, void](opPutRootFH, "PUTROOTFH", core.NeedsNothing, h.putRootFH)),
 		from(0, core.Row[void, void](opPutPubFH, "PUTPUBFH", core.NeedsNothing, h.putPubFH)),
 		from(0, core.Row[void, getfhRes](opGetFH, "GETFH", core.NeedsFH, getFH)),
+		getattrRow,
 		from(0, core.Row[void, void](opSaveFH, "SAVEFH", core.NeedsFH, saveFH)),
 		from(0, core.Row[void, void](opRestoreFH, "RESTOREFH", core.NeedsNothing, restoreFH)),
 		from(0, core.Row[lookupArgs, void](opLookup, "LOOKUP", core.NeedsFH, h.lookup)),

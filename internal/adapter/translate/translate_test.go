@@ -58,3 +58,15 @@ func TestFold(t *testing.T) {
 		t.Errorf("Fold(%x) is %#x, want %#x", id[:], got, want)
 	}
 }
+
+// The split is the ID's two big-endian halves, the first major, and the zero
+// ID alone splits to {0, 0}.
+func TestSplit(t *testing.T) {
+	id := vfs.ShareID{0, 0, 0, 0, 0, 0, 0x12, 0x34, 0, 0, 0, 0, 0, 0, 0xff, 0x00}
+	if major, minor := Split(id); major != 0x1234 || minor != 0xff00 {
+		t.Errorf("Split(%x) is %#x, %#x, want 0x1234, 0xff00", id[:], major, minor)
+	}
+	if major, minor := Split(vfs.ShareID{}); major != 0 || minor != 0 {
+		t.Errorf("Split of the zero ID is %#x, %#x, want 0, 0", major, minor)
+	}
+}
