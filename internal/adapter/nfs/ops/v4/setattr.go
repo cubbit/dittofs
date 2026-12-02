@@ -25,7 +25,8 @@ type setattrRes struct {
 // the client sent, answering them all as set: the attributes translated
 // first, then the stateid read as openRef reads it, a size counting as a
 // change of data, then the owner strings found, so a refusal of any of them
-// makes no SetAttr.
+// makes no SetAttr. An owner or group sent as 65534 that the file's own is
+// written as is left out of the change, still answered as set.
 func (h *Handlers) setattr(ctx context.Context, r *core.Request, a setattrArgs) (setattrRes, error) {
 	attrs, err := a.Attrs.attrs()
 	if err != nil {
@@ -35,11 +36,58 @@ func (h *Handlers) setattr(ctx context.Context, r *core.Request, a setattrArgs) 
 	if _, err := openRef(a.Stateid, fh, a.Attrs.has(attrSize)); err != nil {
 		return setattrRes{}, err
 	}
+	set := a.Attrs.Mask
+	if err := h.keepNobody(ctx, r.Call, fh, &a.Attrs); err != nil {
+		return setattrRes{}, err
+	}
 	if attrs, err = h.attrChange(ctx, r.Call, &a.Attrs, attrs); err != nil {
 		return setattrRes{}, err
 	}
 	if _, err := h.VFS.SetAttr(ctx, r.Call, vfs.Target{H: fh}, vfs.AttrChange{Attrs: attrs}); err != nil {
 		return setattrRes{}, err
 	}
-	return setattrRes{Attrsset: a.Attrs.Mask}, nil
+	return setattrRes{Attrsset: set}, nil
+}
+
+// keepNobody clears from f the owner and the owner_group it sends as 65534
+// where GETATTR writes the file's own as 65534 too, a principal no scheme
+// spells, so sending back what GETATTR gave leaves the file's owner and group
+// as they are; Find would read 65534 as the anonymous principal's uid and
+// hand the file to it (RFC 18 section 4.5). Only a 65534 sent makes its one
+// GetAttr, and Spell as GETATTR's encoder spells.
+//
+// decision: 65534 is the one owner string that names two principals, the
+// anonymous one and any principal with no spelling, so it alone is checked;
+// every other string Find reads back to the principal GETATTR spelled.
+// Overturned if another spelling comes to stand for more than one principal.
+func (h *Handlers) keepNobody(ctx context.Context, c vfs.Call, fh vfs.Handle, f *fattr) error {
+	var file *vfs.File
+	for _, o := range []struct {
+		n               int
+		s               []byte
+		named, numbered vfs.Scheme
+		of              func(vfs.File) vfs.Principal
+	}{
+		{attrOwner, f.Owner, vfs.SchemeOwner, vfs.SchemeUID, func(x vfs.File) vfs.Principal { return x.Owner }},
+		{attrOwnerGroup, f.OwnerGroup, vfs.SchemeOwnerGroup, vfs.SchemeGID, func(x vfs.File) vfs.Principal { return x.Group }},
+	} {
+		if !f.has(o.n) || string(o.s) != nobody {
+			continue
+		}
+		if file == nil {
+			got, err := h.VFS.GetAttr(ctx, c, fh)
+			if err != nil {
+				return err
+			}
+			file = &got
+		}
+		s, err := h.owner(ctx, c, o.of(*file), o.named, o.numbered)
+		if err != nil {
+			return err
+		}
+		if string(s) == nobody {
+			f.Mask[o.n/32] &^= 1 << (o.n % 32)
+		}
+	}
+	return nil
 }
