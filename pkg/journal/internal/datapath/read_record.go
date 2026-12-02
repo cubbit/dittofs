@@ -178,7 +178,10 @@ func (c *Core) readRecord(ctx context.Context, st *segment.Stream, id core.FileI
 // that verify, because the record has no synced copy: a failed tail sync
 // leaves no proof of it on the device, and the page cache or the device's own
 // buffer may be all that holds it. Overturned by a run-time re-append that
-// serves once the copy's own sync returns.
+// serves once the copy's own sync returns. A verified Direct ref still reads
+// the device on every access, two direct reads each: the re-probe is what
+// re-marks the ref suspect when the device fails again, and it costs only
+// while an unhealed tail hold is polled. Overturned by that cost in a profile.
 //
 // A cancellation and a retired segment answer as readRecord's and mark
 // nothing: the read was never the device's to answer, or the record has
