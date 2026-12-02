@@ -78,7 +78,7 @@ func newRig(t *testing.T, target targetOf) *rig {
 // connection to an endpoint leaves a descriptor open for its life. The
 // targets' admin clients drop their idle connections before the watch's
 // check, which a cleanup registered before the watch would run after.
-func watch(t *testing.T, tgs ...s3fault.Target) {
+func watch(t testing.TB, tgs ...s3fault.Target) {
 	t.Helper()
 
 	prof.Watch(t, prof.Options{})
