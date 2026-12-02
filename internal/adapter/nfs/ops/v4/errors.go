@@ -155,6 +155,7 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: vfs.ErrInvalid, Status: core.Status(wire.NFS4ErrInval)},
 		core.ErrorRow{Err: vfs.ErrNameTooLong, Status: core.Status(wire.NFS4ErrNameTooLong)},
 		core.ErrorRow{Err: vfs.ErrDelay, Status: core.Status(wire.NFS4ErrDelay)},
+		core.ErrorRow{Err: vfs.ErrIO, Status: core.Status(wire.NFS4ErrIO)},
 		// decision: ErrWrongSecurity is NFS4ERR_WRONGSEC on whatever
 		// operation meets it, though RFC 8881 section 2.6.3.1.1.7 allows it
 		// only on the put-filehandle operations, LOOKUP, LOOKUPP and OPEN:
@@ -172,6 +173,7 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: errEmptyName, Status: core.Status(wire.NFS4ErrInval)},
 		core.ErrorRow{Err: errDotName, Status: core.Status(wire.NFS4ErrBadName)},
 		core.ErrorRow{Err: errBadStyle, Status: core.Status(wire.NFS4ErrInval)},
+		core.ErrorRow{Err: errSetOnlyAttr, Status: core.Status(wire.NFS4ErrInval)},
 		core.ErrorRow{Err: core.ErrNotSupported, Status: core.Status(wire.NFS4ErrNotSupp)},
 		core.ErrorRow{Err: core.ErrVersion, Status: core.Status(wire.NFS4ErrOpIllegal)},
 		core.ErrorRow{Err: errIllegal, Status: core.Status(wire.NFS4ErrOpIllegal)},

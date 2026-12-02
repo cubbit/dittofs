@@ -58,3 +58,35 @@ func TestFold(t *testing.T) {
 		t.Errorf("Fold(%x) is %#x, want %#x", id[:], got, want)
 	}
 }
+
+// The split is the ID's two big-endian halves, the first major, and the zero
+// ID alone splits to {0, 0}.
+func TestSplit(t *testing.T) {
+	id := vfs.ShareID{0, 0, 0, 0, 0, 0, 0x12, 0x34, 0, 0, 0, 0, 0, 0, 0xff, 0x00}
+	if major, minor := Split(id); major != 0x1234 || minor != 0xff00 {
+		t.Errorf("Split(%x) is %#x, %#x, want 0x1234, 0xff00", id[:], major, minor)
+	}
+	if major, minor := Split(vfs.ShareID{}); major != 0 || minor != 0 {
+		t.Errorf("Split of the zero ID is %#x, %#x, want 0, 0", major, minor)
+	}
+}
+
+// The free and available figures are the limit less usage and 0 once usage
+// passes a lowered limit, never a count wrapped below zero, and with no limit
+// 2^63 - 1 less usage (RFC 21 Appendix B).
+func TestRoomNeverWraps(t *testing.T) {
+	for _, c := range []struct {
+		limit, usage int64
+		total, free  uint64
+	}{
+		{100, 30, 100, 70},
+		{100, 100, 100, 0},
+		{2, 3, 2, 0},
+		{0, 3, 1<<63 - 1, 1<<63 - 4},
+		{100, -5, 100, 100},
+	} {
+		if total, free := Room(c.limit, c.usage); total != c.total || free != c.free {
+			t.Errorf("Room(%d, %d) is %d, %d; want %d, %d", c.limit, c.usage, total, free, c.total, c.free)
+		}
+	}
+}

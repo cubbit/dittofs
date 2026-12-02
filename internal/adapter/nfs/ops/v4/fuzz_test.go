@@ -113,8 +113,9 @@ type codec interface {
 // first picks among every struct the generator wrote a codec for, at the
 // minor version its second names: what decodes takes no more than the bytes,
 // and re-encodes to bytes that decode, whole, to the same value, but for a
-// fattr naming an attribute not served, which the decode keeps for the
-// handler to refuse and no encoder writes (RFC 20 section 5.4). Seeded with every golden file for every struct. A round trip
+// fattr, alone or in GETATTR's reply, naming an attribute not served, which
+// the decode keeps for the handler to refuse and no encoder writes (RFC 20
+// section 5.4). Seeded with every golden file for every struct. A round trip
 // alone passes where encoder and decoder share a bug: the generator's runtime
 // is held to a second decoder by wire's own FuzzCodec, and these structs'
 // bytes by the golden files the loopback tests compare.
@@ -138,8 +139,15 @@ func FuzzCodec(f *testing.F) {
 		if n < 0 || n > len(b) {
 			t.Fatalf("%T at %d: took %d bytes of %d", got, v, n, len(b))
 		}
-		if a, ok := got.(*fattr); ok && a.unsupported() != nil {
-			return
+		switch a := got.(type) {
+		case *fattr:
+			if a.unsupported() != nil {
+				return
+			}
+		case *getattrResOk:
+			if a.Attrs.unsupported() != nil {
+				return
+			}
 		}
 		out := &resources.Buf{}
 		if err := got.EncodeWire(v, out); err != nil {
