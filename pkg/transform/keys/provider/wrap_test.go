@@ -224,6 +224,7 @@ func TestValidateConfig(t *testing.T) {
 		{"an empty key file", func(c *Config) { c.KeyFile = "" }},
 		{"an empty passphrase", func(c *Config) { c.Passphrase = "" }},
 		{"an empty retired key file", func(c *Config) { c.RetiredKeyFiles = []string{absent, ""} }},
+		{"a blank retired key file", func(c *Config) { c.RetiredKeyFiles = []string{absent, " \t"} }},
 		{"an escrow ID that is not a UUID", func(c *Config) { c.Escrowed = []Escrow{{MasterKeyID: "master-1"}} }},
 		{"an escrow ID that is not a UUID's text", func(c *Config) {
 			c.Escrowed = []Escrow{{MasterKeyID: "{6ba7b810-9dad-11d1-80b4-00c04fd430c8}"}}

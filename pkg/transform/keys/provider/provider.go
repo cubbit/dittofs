@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -253,7 +254,7 @@ func ValidateConfig(cfg Config) error {
 	if cfg.Passphrase == "" {
 		return errors.New("provider: no key-file passphrase")
 	}
-	if slices.Contains(cfg.RetiredKeyFiles, "") {
+	if slices.ContainsFunc(cfg.RetiredKeyFiles, func(f string) bool { return strings.TrimSpace(f) == "" }) {
 		return errors.New("provider: an empty RetiredKeyFiles entry: name each retired key file")
 	}
 	for _, e := range cfg.Escrowed {
@@ -386,9 +387,6 @@ func overKeys(set *keySet, deps Deps) *Provider {
 	kf.keys.Store(set)
 	p := over(kf, deps)
 	p.kf = kf
-	// The key file's placeholder names its key, so the gate stays shut
-	// rather than reading a nil key as a key service's.
-	p.cfg.Store(&config{cur: kf.current()})
 	return p
 }
 
@@ -414,7 +412,8 @@ func over(c custody, deps Deps) *Provider {
 	p.notice.listed = make(map[keys.MaterialID]struct{})
 	p.writers.held = make(map[entity.NamespaceID]chan struct{})
 	// A placeholder until setConfig stores the real one, so a provider
-	// built here never reads a nil one; it passes no escrow check.
+	// built here never reads a nil one. It names no master key, so over a
+	// key file the escrow gate stays shut until then.
 	p.cfg.Store(&config{})
 	return p
 }

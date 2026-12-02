@@ -166,6 +166,7 @@ var errCreated = errors.New("provider: the namespace's keys were created meanwhi
 func holds(ns entity.NamespaceID, existing []Row, kinds []string, encrypts bool) error {
 	held := make(map[string]bool, len(kinds))
 	for _, row := range existing {
+		// Any kind refuses, even one not asked for: see currentOf's decision.
 		if !servable(row.Kind, row.State) {
 			return fmt.Errorf("provider: namespace %s holds a %s in state %q: %w", ns, row.Kind, row.State, keys.ErrMaterialUnavailable)
 		}

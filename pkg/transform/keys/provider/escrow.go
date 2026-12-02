@@ -153,12 +153,15 @@ func (p *Provider) VerifyEscrow(ctx context.Context, copy []byte) (Escrow, error
 // B.2).
 //
 // On a pass it returns the key-file master key it judged, nil over a key
-// service.
+// service. A key file with no configuration yet has no key, and passes none.
 func (p *Provider) escrowed() (*fileKey, error) {
+	if p.kf == nil {
+		return nil, nil
+	}
 	cfg := p.cfg.Load()
 	cur := cfg.cur
 	if cur == nil {
-		return nil, nil
+		return nil, fmt.Errorf("%w: no master key configured", keys.ErrNotEscrowed)
 	}
 	// ValidateConfig admits only a UUID's canonical text, so text compares.
 	id := uuid.UUID(cur.id).String()
@@ -186,7 +189,11 @@ func (p *Provider) escrowed() (*fileKey, error) {
 // through wrapWith, nil over a key service.
 func (p *Provider) wrapGate(encrypts bool) (*fileKey, error) {
 	if !encrypts && !p.encrypting.Load() {
-		return p.cfg.Load().cur, nil
+		cur := p.cfg.Load().cur
+		if p.kf != nil && cur == nil {
+			return nil, fmt.Errorf("%w: no master key configured", keys.ErrNotEscrowed)
+		}
+		return cur, nil
 	}
 	return p.escrowed()
 }

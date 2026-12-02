@@ -1295,4 +1295,7 @@ func TestAKeyFileProviderBeforeItsConfigIsNotEscrowed(t *testing.T) {
 	if _, err := p.escrowed(); !errors.Is(err, keys.ErrNotEscrowed) {
 		t.Errorf("escrowed before setConfig = %v, want ErrNotEscrowed", err)
 	}
+	if _, err := p.wrapGate(false); !errors.Is(err, keys.ErrNotEscrowed) {
+		t.Errorf("wrapGate of a non-encrypting wrap before setConfig = %v, want ErrNotEscrowed", err)
+	}
 }

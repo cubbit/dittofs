@@ -153,11 +153,14 @@ func currentOf(ns entity.NamespaceID, set map[slot]*entry, kind string) (*entry,
 			// answers it, never taken for a namespace with no such key.
 			//
 			// decision: one such record refuses the whole kind, even beside
-			// a valid current record, and kvstore refuses the state on write
-			// and fails the whole Load on read, so no shape gets here from
-			// it today. The ceiling: a later version that adds a state stops
-			// older nodes' key writes during a rolling upgrade. Revisit when
-			// a state is added: serve the current record beside it instead.
+			// a valid current record. An unnamed state never gets here from
+			// kvstore, which refuses it on write and fails the namespace's
+			// whole Load on read, so a later version that adds a state stops
+			// older nodes' reads and key writes of that namespace, and
+			// RotateMasterKey's walk of every namespace, during a rolling
+			// upgrade. A retiring record of a kind other than an export key
+			// does get here: kvstore stores it, and no writer makes one. Revisit
+			// when a state is added: serve the current record beside it instead.
 			return nil, fmt.Errorf("provider: namespace %s holds a %s in state %q: %w", ns, kind, e.row.State, keys.ErrMaterialUnavailable)
 		}
 		if e.row.State == stateDestroyed {

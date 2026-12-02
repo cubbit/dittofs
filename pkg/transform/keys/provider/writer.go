@@ -506,10 +506,15 @@ func currentExport(ns entity.NamespaceID, rows []Row) (Row, error) {
 
 // apply is rows with each of out written over the row of its kind and ID, or
 // added. A destroyed record is never rewritten but as destroyed: it stays
-// lost (RFC 5 Appendix B.2).
+// lost (RFC 5 Appendix B.2). A row of out in a state no read serves for its
+// kind is refused.
 func apply(ns entity.NamespaceID, rows, out []Row) ([]Row, error) {
 	merged := slices.Clone(rows)
 	for _, o := range out {
+		// A row no read serves would wedge its kind's calls once committed.
+		if !servable(o.Kind, o.State) {
+			return nil, fmt.Errorf("provider: a change writes %s %x of namespace %s in state %q, which no read serves", o.Kind, o.ID, ns, o.State)
+		}
 		i := slices.IndexFunc(merged, func(r Row) bool { return r.Kind == o.Kind && r.ID == o.ID })
 		if i < 0 {
 			merged = append(merged, o)

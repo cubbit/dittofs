@@ -1652,3 +1652,27 @@ func TestAWriteGivesUpAfterItsRetries(t *testing.T) {
 		t.Errorf("write after the give-up = %v, want it through: the writer lock is free", err)
 	}
 }
+
+// A change that writes a row in a state no read serves for its kind, a data
+// key in retiring, is refused before it commits, the records unchanged, so
+// the namespace's data-key calls are not wedged. A write that commits it
+// fails here.
+func TestAWriteRefusesARowNoReadServes(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	records := keystest.NewRecords()
+	f := newWriterFixture(t, records, Deps{Store: testStore})
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	before := loadRows(t, records, ns)
+	row := wrapped(t, f.p, ns, keys.KindDataKey, "retiring", "retiring", key32(1))
+	if err := f.p.write(ctx, ns, func([]Row) ([]Row, error) { return []Row{row}, nil }); err == nil {
+		t.Error("write of a data key in retiring = nil, want it refused")
+	}
+	if after := loadRows(t, records, ns); !sameRows(after, before) {
+		t.Errorf("rows after the refused write = %s, want %s, unchanged", rowNames(after), rowNames(before))
+	}
+}
