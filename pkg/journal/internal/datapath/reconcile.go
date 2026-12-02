@@ -3,6 +3,7 @@ package datapath
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/capacity"
@@ -27,6 +28,16 @@ import (
 // DropOlder and Reconciled from its start walk, serialised per file and per
 // journal, so the mutex orders the steps against nothing but themselves.
 type reconcileState struct {
+	// decision: the reconciling process is the debt's only word: the
+	// unrecorded pieces and unnamed ranges live here alone, and a crash
+	// takes them — the records on disk are what survives, and the next
+	// open re-reads those into the owed state it seeds (the open's own
+	// reconcile record, the per-range reconciled records, the counted
+	// ranges), while the pieces the walk must re-drop are re-derived from
+	// metadata, RFC 8 §2.5's standing precondition that the engine runs
+	// the metadata reconcile at every start. Overturned by a durable
+	// ledger of unrecorded pieces — none is specified, for the re-run is
+	// idempotent by design (RFC 1 §3.3, "drops only content still older").
 	mu sync.Mutex
 	// unrecorded holds the losses whose superseded loss record a refusal
 	// kept off the disk: the pieces the reconcile's first step owns.
@@ -174,17 +185,26 @@ func (c *Core) DropOlder(ctx context.Context, s *Share, id core.FileID, e core.E
 	}
 	tag, _ := c.index.Owner(id)
 	var unrecorded []durability.Loss
+	var closed bool
 	for _, d := range drops {
 		if d.Reconcile {
 			continue // the settle owns the kept piece's record
 		}
 		l := supersededLoss(id, tag, d)
 		if _, lerr := c.dur.Lose(ctx, l); lerr != nil {
-			if errors.Is(lerr, core.ErrNoSpace) || errors.Is(lerr, core.ErrClosed) {
+			if errors.Is(lerr, core.ErrNoSpace) {
 				// The drop stands; the record is owed. Lose took the
 				// piece and published its event, so the retry appends
 				// the record alone.
 				unrecorded = append(unrecorded, l)
+				continue
+			}
+			if errors.Is(lerr, core.ErrClosed) {
+				// A close refused the record, not any limit: the drop
+				// stands the same, the piece joins the unrecorded set the
+				// same, and the refusal answers as itself.
+				unrecorded = append(unrecorded, l)
+				closed = true
 				continue
 			}
 			return lerr
@@ -200,6 +220,9 @@ func (c *Core) DropOlder(ctx context.Context, s *Share, id core.FileID, e core.E
 		}
 	}
 	c.noteDrops(id, drops, unrecorded)
+	if closed {
+		return core.ErrClosed
+	}
 	if len(unrecorded) > 0 {
 		return &core.NoSpaceError{Limit: core.LimitHeadroom, Missing: int64(len(unrecorded)), Unit: core.UnitEntries}
 	}
@@ -291,63 +314,155 @@ func (c *Core) Reconciled(ctx context.Context) error {
 	// RecordSuperseded's own, never a Lose's: a Lose of a taken piece
 	// answers the zero event and appends nothing, and the record the
 	// reconciliation owes would never land.
+	//
+	// An unrecorded piece a durable record has since outranked needs no
+	// loss record and is cleared (RFC 1 §3.3): its tag's forget record —
+	// the entry the forget dropped, so no file of the tag answers the
+	// piece's extent any more — or a removal marker strictly above the
+	// piece's version covering it whole, whose fold cuts the piece on
+	// every rebuild. A release, the RFC's third word, leaves no marker the
+	// fold could answer by: a released piece is offloaded content, whose
+	// record outranks only through the loss a release outranking it would
+	// itself owe, so the release path clears its own pieces on its side.
+	//
+	// decision: an outranked piece is dropped from the unrecorded set
+	// without a record and without its failed take being released — the
+	// take's dedup keeps the failed call's published event single either
+	// way, and the piece's record on disk says nothing its rebuild will
+	// not cut by the outranking word. Overturned by an outranking that
+	// leaves the piece visible to the fold, which would need its record.
 	var still []durability.Loss
+	var closedSteps bool
 	for _, l := range unrecorded {
+		if c.pieceOutranked(l) {
+			continue
+		}
 		if lerr := c.dur.RecordSuperseded(ctx, l); lerr != nil {
 			if errors.Is(lerr, core.ErrNoSpace) || errors.Is(lerr, core.ErrClosed) {
 				still = append(still, l)
+				closedSteps = closedSteps || errors.Is(lerr, core.ErrClosed)
 				continue
 			}
+			// An unexpected failure stops the steps with the landed ones
+			// committed and the refused ones kept: the caller's answer is
+			// the failure's, and the next call begins where this one
+			// stopped, never over the pieces already durable.
+			c.commitSteps(still, nil)
 			return lerr
 		}
 	}
 
 	// Step 2: the per-range reconciled records, one per counted range, each
-	// synced where it lands.
+	// synced where it lands — the RFC's "in one sync of their own" served as
+	// one sync per record, each durable where it lands before the next
+	// appends: behind the settle's own gate the difference is only this
+	// call's latency, for no reader of the reconciled kinds consumes one
+	// record before the settle clears the debt, and a crash between two
+	// per-range records leaves the counted rest to the next open either
+	// way.
 	var unnamed []core.NamedRange
 	for _, r := range ranges {
 		if aerr := c.appendReconciled(ctx, r); aerr != nil {
 			if errors.Is(aerr, core.ErrNoSpace) || errors.Is(aerr, core.ErrClosed) {
 				unnamed = append(unnamed, r)
+				closedSteps = closedSteps || errors.Is(aerr, core.ErrClosed)
 				continue
 			}
+			c.commitSteps(still, unnamed)
 			return aerr
 		}
 	}
 
-	refused := len(still) > 0 || len(unnamed) > 0
-	// The settle's gate: no reconcile-retained piece may be left. The
-	// pieces' holding of the settle is over the whole journal, however the
-	// engine's walk reached them.
-	kept := c.reconcileHeld()
-	if refused {
-		c.reconcile.mu.Lock()
-		c.reconcile.unrecorded = still
-		c.reconcile.ranges = unnamed
-		c.reconcile.mu.Unlock()
-		return &core.NoSpaceError{Limit: core.LimitHeadroom, Missing: int64(len(still) + len(unnamed)), Unit: core.UnitEntries}
-	}
-	if !kept {
+	// The steps that landed are done whatever follows, and the state is
+	// committed before the settle runs, so a settle refused — by the
+	// headroom, by an I/O failure, by a close — leaves the next call at the
+	// settle alone: re-appending the already-durable loss and per-range
+	// records would spend the very headroom whose shortage refused this
+	// one, and a near-full journal would starve its own retry (the RFC
+	// gives the journal the retry by giving it this state).
+	settle := func() error {
+		c.commitSteps(still, unnamed)
+		// The settle's gate: no reconcile-retained piece may be left. The
+		// pieces' holding of the settle is over the whole journal,
+		// however the engine's walk reached them.
+		if c.reconcileHeld() {
+			return nil
+		}
+		// decision: the settle's step 2 — a superseded loss record for
+		// each piece whose retention ended since the reconcile retained
+		// it (RFC 1 §3.3) — is unbuilt, sound today because the only
+		// ending path this tree has is a tag's forget, whose record
+		// already outranks the piece it ended (the step-1 "unless"), and
+		// settleAfterEnding below owns its exemption. It becomes
+		// load-bearing the day epic 9b's ending paths land (T9.17's
+		// Unhold and the offload commit under the hold): a piece such an
+		// ending releases has no record above it, so a crash would
+		// rebuild it as held with the hold gone and the debt settled —
+		// superseded content served, the fail-open the review traced.
+		// 9b's ending paths must either append step 2's records
+		// themselves or call Reconciled without releasing the pieces
+		// until they are durable; withdraw this marker when one lands.
 		// Step 3: the settle — a reconciled record naming no range, which
-		// outranks every reconcile record this journal found on disk.
+		// outranks every reconcile record this journal found on disk. Its
+		// refusal answers itself: a headroom refusal as the headroom's own
+		// NoSpaceError, a close as ErrClosed, the caller's answer never a
+		// folded word over what stopped it.
 		if aerr := c.appendReconciled(ctx, core.NamedRange{}); aerr != nil {
-			if errors.Is(aerr, core.ErrNoSpace) || errors.Is(aerr, core.ErrClosed) {
-				return &core.NoSpaceError{Limit: core.LimitHeadroom, Missing: 1, Unit: core.UnitEntries}
-			}
 			return aerr
 		}
 		c.reconcile.mu.Lock()
 		c.reconcile.owed = false
 		c.reconcile.mu.Unlock()
+		return nil
 	}
-	// The steps that landed are done whatever the settle answered: the
-	// unrecorded set is empty and the ranges named, so a later call begins
-	// at the settle alone.
+	if len(still) > 0 || len(unnamed) > 0 {
+		if closedSteps {
+			// A close stopped the journal mid-step: the answer names it
+			// over a headroom refusal the same run saw, for the close's is
+			// the later and the final word — the reopen re-offers the
+			// headroom to the steps this state kept, and the refused
+			// pieces answer the headroom then.
+			return core.ErrClosed
+		}
+		return &core.NoSpaceError{Limit: core.LimitHeadroom, Missing: int64(len(still) + len(unnamed)), Unit: core.UnitEntries}
+	}
+	return settle()
+}
+
+// commitSteps records what one Reconciled run landed and what it did not.
+// The run's own refusals — `still` and `unnamed` — stand, and every piece
+// and range the run did NOT refuse is subtracted from the state rather than
+// the state replaced wholesale, for the engine's walk drops files one
+// DropOlder at a time and a concurrent drop appends to the same unrecorded
+// set between this run's steps and its commit: a replace would drop the
+// concurrent piece's debt on the floor, and the piece would never be
+// recorded. The landed steps are never taken again — a refused settle
+// leaves the next call at the settle alone, whatever the operator or the
+// headroom did to the steps before it.
+func (c *Core) commitSteps(still []durability.Loss, unnamed []core.NamedRange) {
 	c.reconcile.mu.Lock()
-	c.reconcile.unrecorded = nil
-	c.reconcile.ranges = nil
-	c.reconcile.mu.Unlock()
-	return nil
+	defer c.reconcile.mu.Unlock()
+	// A piece this run refused (still) stays; the rest — the ones the run
+	// recorded, and any a concurrent drop appended behind the run's
+	// snapshot — the state keeps only when this run refused it, so exactly
+	// the landed ones leave.
+	keptPieces := make([]durability.Loss, 0, len(c.reconcile.unrecorded))
+	for _, l := range c.reconcile.unrecorded {
+		if slices.ContainsFunc(still, func(x durability.Loss) bool { return x == l }) {
+			keptPieces = append(keptPieces, l)
+		}
+	}
+	c.reconcile.unrecorded = keptPieces
+	// The ranges subtract the same way: one this run named is gone, one it
+	// refused stays, one a concurrent... ranges only the open seeds, never a
+	// drop, so the subtraction is exact over the run's own set.
+	keptRanges := make([]core.NamedRange, 0, len(c.reconcile.ranges))
+	for _, r := range c.reconcile.ranges {
+		if slices.ContainsFunc(unnamed, func(x core.NamedRange) bool { return x == r }) {
+			keptRanges = append(keptRanges, r)
+		}
+	}
+	c.reconcile.ranges = keptRanges
 }
 
 // reconcileHeld answers whether any file of the journal still holds a
@@ -395,13 +510,6 @@ func (c *Core) appendReconciled(ctx context.Context, r core.NamedRange) error {
 		return err
 	}
 	c.headroom.Drawn(draw, place.Loc.Segment)
-	// The tally's route: the journal's own record reaches the share figure
-	// through Capacity.Landed, as a removal's does, so the bytes its
-	// segment retires are the figure's own and no share's limit opens over
-	// them. Tag 0 — no share's — keeps the figure's per-share answers
-	// whole, for the set holds the record's bytes under the journal's own
-	// name and no share's limit ever answers for them.
-	c.cap.Landed(0, place.Loc.Len)
 	c.liveness.Register(reclaim.Rec{
 		Kind: format.KindReconciled,
 		Seg:  place.Loc.Segment,
@@ -410,4 +518,52 @@ func (c *Core) appendReconciled(ctx context.Context, r core.NamedRange) error {
 		Loc:  place.Loc,
 	})
 	return c.dur.WaitDurable(place.Loc)
+}
+
+// settleAfterEnding runs the settle a piece-ending event released: the same
+// steps Reconciled runs once no reconcile-retained piece is left, without
+// touching the unrecorded pieces and unnamed ranges that stand — those are
+// the next Reconciled call's, and an ending never records what the walk has
+// not reached. It answers the settle's own error, folded nowhere.
+func (c *Core) settleAfterEnding(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if c.closed() {
+		return core.ErrClosed
+	}
+	if ro := c.dur.Admit(); ro != nil {
+		return ro
+	}
+	if c.reconcileHeld() {
+		return nil
+	}
+	c.reconcile.mu.Lock()
+	owed := c.reconcile.owed
+	c.reconcile.mu.Unlock()
+	if !owed {
+		return nil
+	}
+	if aerr := c.appendReconciled(ctx, core.NamedRange{}); aerr != nil {
+		return aerr
+	}
+	c.reconcile.mu.Lock()
+	c.reconcile.owed = false
+	c.reconcile.mu.Unlock()
+	return nil
+}
+
+// pieceOutranked answers whether a durable record has since outranked the
+// unrecorded piece l: its tag's forget record, or a removal marker strictly
+// above the piece's version covering its extent whole (RFC 1 §3.3).
+func (c *Core) pieceOutranked(l durability.Loss) bool {
+	tag, owned := c.index.Owner(l.File)
+	if !owned {
+		// The file's entry is gone — the forget of its tag dropped it — so
+		// the forget record, durable before the forget returned, outranks
+		// every piece the tag ever held.
+		return true
+	}
+	_ = tag
+	return c.index.OutranksMarker(l.File, l.Extent, l.Version)
 }

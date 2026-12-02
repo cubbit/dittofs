@@ -98,9 +98,12 @@ func (ix *Index) ReconcileHeld(id core.FileID) bool {
 // (RFC 1 §3.3). It walks the whole index, each entry under its shared lock,
 // and changes nothing.
 //
-// ponytail: O(files), on the engine's serialised start walk alone. Keep a
-// journal-wide count of reconcile-retained pieces when the walk shows in a
-// profile of a start over many files.
+// ponytail: O(files), and its callers are not rare alone: the settle reads
+// it once per Reconciled call, and Stats' OwedReason reads it on every
+// Stats call while the debt stands. Keep a journal-wide counter of
+// reconcile-retained pieces — raised and lowered where the retained set adds
+// and drops one — when the walk shows in a profile of a Stats-heavy
+// process over a journal owing its reconcile, and answer both from it.
 func (ix *Index) ReconcileHeldFiles() []core.FileID {
 	var out []core.FileID
 	ix.fs.walk(func(id core.FileID, f *file) {
@@ -109,4 +112,25 @@ func (ix *Index) ReconcileHeldFiles() []core.FileID {
 		}
 	})
 	return out
+}
+
+// OutranksMarker answers whether a removal marker of id covers the whole of e
+// at a version strictly above v — the case RFC 1 §3.3 spells "an unrecorded
+// piece that a durable record has since outranked ... a removal or a release
+// over it": such a piece needs no loss record of its own, for the marker's
+// fold cuts it on every rebuild. A release leaves no marker; the caller
+// checks the loss and forget words on its side. It takes the file's lock
+// shared and creates no entry.
+func (ix *Index) OutranksMarker(id core.FileID, e core.Extent, v core.Version) bool {
+	var outranked bool
+	ix.fs.view(id, func(f *file) {
+		for _, m := range f.markers {
+			if m.version.Compare(v) > 0 &&
+				e.Off >= m.extent.Off && e.Off+e.Len <= m.extent.Off+m.extent.Len {
+				outranked = true
+				return
+			}
+		}
+	})
+	return outranked
 }

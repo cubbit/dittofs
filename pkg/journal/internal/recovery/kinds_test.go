@@ -1967,6 +1967,53 @@ func TestRunRetainsUnderAHoldMarkTheLiftWouldDrop(t *testing.T) {
 		{"no hold at all drops it", without, 0, -1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// The two rebuild sources must agree on the retained set: the
+			// same directory rebuilt by catalog and by forced scan holds
+			// the same mark-kept pieces, whichever pass folded them.
+			run := func(forceScan bool) []index.Retained {
+				r := newRig(t)
+				r.writeFormat()
+				// A sealed, catalogued segment over the row's records —
+				// its footer naming each one — beside an unsealed
+				// successor naming it, so the catalog route serves the
+				// sealed one and a forced scan reads it by walk.
+				b := buildSeg(1, tc.recs...)
+				var ents []format.CatalogEntry
+				for _, rc := range tc.recs {
+					ents = append(ents, format.CatalogEntry{
+						File:         file,
+						Extent:       core.Extent{Off: int64(rc.Offset), Len: int64(rc.Length)},
+						RecordOffset: 0, // unused by rawEntries below: the offsets come from the record slots
+						Seq:          core.Seq(rc.Seq),
+						Version:      core.Version{Counter: rc.Version.Counter},
+						Kind:         format.Kind(rc.Kind),
+						Tag:          core.ShareTag(rc.Tag),
+					})
+				}
+				// The entries' real record offsets walk the planted slots.
+				ents[0].RecordOffset = format.SegmentHeaderSize
+				for i := 1; i < len(ents); i++ {
+					prev := ents[i-1]
+					ents[i].RecordOffset = prev.RecordOffset + format.RecordHeader{
+						Kind: prev.Kind, Extent: core.Extent{Off: prev.Extent.Off, Len: prev.Extent.Len},
+					}.Size()
+				}
+				b = appendSealed(b, 1, ents)
+				r.plantSeg(1, b)
+				b2 := raw.SegmentHeader{Identity: journalID, ID: 2, Predecessor: 1}.Bytes()
+				r.plantSeg(2, b2)
+				d := r.runDeps()
+				d.rebuildForceScan = forceScan
+				st, err := Run(context.Background(), d, core.Version{}, journalID, nil)
+				if err != nil {
+					t.Fatalf("Run (forceScan %v): %v", forceScan, err)
+				}
+				return st.Rebuilt.Index.Retained(file)
+			}
+			if a, b := run(false), run(true); !slices.Equal(a, b) {
+				t.Fatalf("the rebuild sources disagree on the retained set:\n by catalog  %+v\n by scan     %+v", a, b)
+			}
+
 			r := newRig(t)
 			r.writeFormat()
 			// One sealed, catalogued segment and a successor naming it, so

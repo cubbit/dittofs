@@ -314,5 +314,26 @@ func (c *Core) Forget(ctx context.Context, tag core.ShareTag) error {
 	c.set.ForgetTag(tag)
 	c.cap.RetiredEverySeeded()
 	c.unstrand(tag)
+
+	// The forget is an ending the reconcile's settle waits on (RFC 1
+	// §3.3, "by whatever path: ... its tag's forget"): a reconcile-retained
+	// piece the forgotten tag kept has lost its retention, and where no
+	// such piece is left anywhere the settle the debt was waiting for runs
+	// here. The piece the forget ended owes no superseded loss record -
+	// the forget record, durable a step above, already outranks it, so
+	// recovery cannot rebuild it as held - and the settle the steps below
+	// answer names every unrecorded piece and unnamed range still standing,
+	// which the forget's own answer stands beside, whatever it cost the
+	// settle to land.
+	//
+	// decision: a settle refusal's error is swallowed, for the forget's own
+	// answer is the caller's word — the tag IS forgotten, durably, and the
+	// debt the settle could not clear rides the next Reconciled call or the
+	// next open, the same retry this reconcile owns everywhere else.
+	// Overturned by a caller that must learn the settle failed from the
+	// forget's own answer, which would have to carry it.
+	if c.ReconcileOwed() {
+		_ = c.settleAfterEnding(ctx)
+	}
 	return nil
 }

@@ -349,8 +349,11 @@ func TestARottedRecordHeaderInAnUnnamedSealedSegmentIsConfinedByItsFooter(t *tes
 		}
 	})
 	t.Run("an entry in the range names a reconciled record", func(t *testing.T) {
-		// Every other path fails on a reconcile kind as unbuilt, so the footer
-		// entry the classing would confine fails the open too, never a corrupt drop.
+		// The reconcile kinds feed with the rest now: a reconciled record's
+		// confined header enters the kinds pass as a corrupt drop, its
+		// body's range lost to the corruption the seal proved, so the open
+		// counts the range again and keeps the reconcile owed — the safe
+		// direction, never the unbuilt refusal it once was.
 		reconciled := rec(16, func(r *raw.Record) {
 			r.Offset, r.Length = 0, 0
 			r.Reconciled = &raw.ReconciledBody{Segment: 1, Start: 48, End: 96}
@@ -360,14 +363,17 @@ func TestARottedRecordHeaderInAnUnnamedSealedSegmentIsConfinedByItsFooter(t *tes
 		r := newRig(t)
 		r.writeFormat()
 		r.plantSeg(1, b)
-		_, err := Run(context.Background(), r.runDeps(), core.Version{}, journalID, nil)
-		if !errors.Is(err, core.ErrNotImplemented) {
-			t.Fatalf("Run got err %v, want one wrapping core.ErrNotImplemented", err)
+		st, err := Run(context.Background(), r.runDeps(), core.Version{}, journalID, nil)
+		if err != nil {
+			t.Fatalf("Run over a confined reconciled record: %v", err)
 		}
-		for _, want := range []string{format.KindReconciled.String(), "segment 1"} {
-			if !strings.Contains(err.Error(), want) {
-				t.Errorf("Run's refusal reads %q, want it to name %q", err.Error(), want)
-			}
+		// The confined record reads as a corrupt drop the kinds pass
+		// places beside the rest, its counted range lost: the open owes
+		// nothing on it alone, for the damage that confined it is this
+		// segment's own corruption, whose range the classing counted by
+		// its own rules — never the unbuilt refusal it once was.
+		if st.Kinds.Owed {
+			t.Fatal("the open owes the reconcile over one confined record, want none: its corrupt drop places and nothing stands unsettled")
 		}
 	})
 	t.Run("a named segment whose header slot did not verify is read by its footer too", func(t *testing.T) {

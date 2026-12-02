@@ -622,6 +622,15 @@ func (f *file) fold(recs []bufRec) ([]bufRec, error) {
 			// recovery fills the times in from the records. Overturned by
 			// a reader of the oldest dirty time that runs before recovery
 			// has done so.
+			// decision: the fold keeps a mark-covered piece whatever its
+			// offloaded bit, where the runtime keeps only the ones whose
+			// bit is unset (RFC 1 §3.11): a bit the fold cannot interpret
+			// (an offload commit that ended the piece's cut beside a bit a
+			// fill set), the over-retention costs the segment's retained
+			// counters alone until the hold ends and never serves a byte —
+			// the safe direction, kept small by the mark's own coverage.
+			// Withdrawn when the fold learns the cuts an offload committed
+			// from the stamp and unmark records beside the pieces.
 			if len(f.holds) > 0 {
 				f.held.noteOver(e, r.numbers.Version)
 				f.held.visit(e, func(p Piece) bool {

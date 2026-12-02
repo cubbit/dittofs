@@ -161,3 +161,57 @@ func TestDropOlderInheritsAReconcileRetainedPiece(t *testing.T) {
 		t.Fatalf("retained = %+v, want the planted piece unchanged %+v", got, planted)
 	}
 }
+
+// TestLiftSupersededKeepsWhatAMarkCovers: the durable lift skips a piece a
+// live hold mark covers — the piece stays retained until the hold ends, past
+// the sync of the record that superseded it (RFC 1 §3.11).
+func TestLiftSupersededKeepsWhatAMarkCovers(t *testing.T) {
+	ix := New(1 << 20)
+	writeRetained(t, ix, write(0, 8, rec(1, 0), 3)) // v3, covered by the mark
+	writeRetained(t, ix, write(0, 8, rec(2, 0), 5)) // v5 over it
+	withMarks(t, ix, HoldMark{Cut: 1, Version: ver(3)})
+	if _, _, err := ix.LiftSuperseded(testFile, ver(5), whole); err != nil {
+		t.Fatal(err)
+	}
+	if got := ix.Retained(testFile); len(got) != 1 || got[0].Version != ver(3) {
+		t.Fatalf("the lift dropped the mark-covered piece: retained = %+v, want the v3 piece", got)
+	}
+	// Without the mark the same lift drops it — the consult, not the
+	// supersede's shape, is what keeps it.
+	withMarks(t, ix)
+	if _, _, err := ix.LiftSuperseded(testFile, ver(5), whole); err != nil {
+		t.Fatal(err)
+	}
+	if got := ix.Retained(testFile); len(got) != 0 {
+		t.Fatalf("the unmarked lift kept %+v, want nothing", got)
+	}
+}
+
+// TestFailWindowKeepsAMarkedGapReconcileRetained: a part a failed record
+// superseded that a live hold mark covers is neither held again nor dropped
+// — it stays reconcile-retained, out of every read, and the settle's gate
+// holds over it (RFC 1 §3.3, §3.11).
+func TestFailWindowKeepsAMarkedGapReconcileRetained(t *testing.T) {
+	ix := New(1 << 20)
+	writeRetained(t, ix, write(0, 8, rec(1, 0), 3))
+	writeRetained(t, ix, write(0, 8, rec(2, 0), 9)) // the window's record, over v3
+	withMarks(t, ix, HoldMark{Cut: 1, Version: ver(3)})
+	if _, _, err := ix.FailWindow(testFile, []WindowRecord{failed(rec(2, 0), 9)}); err != nil {
+		t.Fatal(err)
+	}
+	// Held: nothing — v9 stopped holding and the covered v3 gap was not
+	// re-held.
+	var held []Piece
+	ix.fs.view(testFile, func(f *file) { held = f.held.pieces(nil) })
+	if len(held) != 0 {
+		t.Fatalf("held after the marked window = %+v, want nothing: a covered gap is never held again", held)
+	}
+	// Retained: the v3 piece, reconcile-retained.
+	got := ix.Retained(testFile)
+	if len(got) != 1 || got[0].Version != ver(3) || !got[0].Reconcile {
+		t.Fatalf("retained after the marked window = %+v, want the v3 piece reconcile-retained", got)
+	}
+	if !ix.ReconcileHeld(testFile) {
+		t.Fatal("the settle's gate sees no reconcile-retained piece, want the kept gap holding it")
+	}
+}

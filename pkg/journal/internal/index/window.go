@@ -16,17 +16,19 @@ import (
 // creates no entry for a file that has none. Otherwise it takes the lock
 // exclusively.
 //
-// decision: the lift drops every piece the record superseded, because no
-// snapshot hold exists in this package to exempt one. A hold must keep the
-// pieces it covers past the sync that superseded them. Withdraw this when
-// holds land, and have the lift skip a held piece.
+// A piece a live hold mark covers stays retained past the sync that
+// superseded it, until the hold ends (RFC 1 §3.11) — the same exemption
+// the rebuild's fold and DropOlder give marked content, so a reopen
+// answers what the running journal does.
 //
 // It also returns the ids of the segments whose retained counters the lift
 // lowered, distinct and ascending, nil when it lowered none.
 func (ix *Index) LiftSuperseded(id core.FileID, v core.Version, e core.Extent) (HeldDelta, []core.SegmentID, error) {
 	var any bool
 	if !ix.fs.view(id, func(f *file) {
-		any = slices.ContainsFunc(f.retained.pieces, supersededBy(v, e))
+		any = slices.ContainsFunc(f.retained.pieces, func(r Retained) bool {
+			return !r.Reconcile && supersededBy(v, e)(r) && !f.markCovers(r.Version)
+		})
 	}) || !any {
 		return HeldDelta{}, nil, nil
 	}
@@ -34,7 +36,7 @@ func (ix *Index) LiftSuperseded(id core.FileID, v core.Version, e core.Extent) (
 	hd, err := ix.fs.update(id, func(f *file) error {
 		f.retained.touched = &m
 		defer func() { f.retained.touched = nil }()
-		f.retained.drop(whole, supersededBy(v, e), nil)
+		f.retained.drop(whole, f.markSupersededBy(v, e), nil)
 		return nil
 	})
 	return hd, m.named(), err
@@ -57,10 +59,11 @@ type FailedWindow struct {
 // file with no entry, or none of whose records are in the window, changes
 // nothing.
 //
-// decision: a part left under no content is dropped, because no snapshot hold
-// exists in this package to keep it. A hold must keep the gap it covers.
-// Withdraw this when holds land, and return the gaps for the caller to hand
-// to the hold.
+// A part a live hold mark covers is kept — reconcile-retained, held by no
+// read — instead of dropped: the mark, not the failed record that superseded
+// the piece, decides when it leaves (RFC 1 §3.11, §3.3). The settle's gate
+// holds over such a piece as over any reconcile-retained one, and the piece
+// never re-serves as the last synced write.
 func (ix *Index) FailWindow(id core.FileID, window []WindowRecord) (FailedWindow, HeldDelta, error) {
 	var fw FailedWindow
 	if !ix.fs.view(id, func(*file) {}) {
@@ -68,6 +71,8 @@ func (ix *Index) FailWindow(id core.FileID, window []WindowRecord) (FailedWindow
 	}
 	d, err := ix.fs.update(id, func(f *file) error {
 		_, fw.Covers, fw.Dropped = f.failWindow(window, nil)
+		// The residual drop keeps a reconcile-retained piece (a mark-covered
+		// gap the pass flagged), for supersededBy excludes the flagged ones.
 		f.retained.drop(whole, supersededByAny(window), nil)
 		return nil
 	})

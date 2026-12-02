@@ -284,12 +284,13 @@ func classifyTails(rd *reader, identity core.JournalID, named, unverified map[co
 					if nerr := checkNumbers(headerFromEntry(id, e)); nerr != nil {
 						return tails{}, nerr
 					}
-					// A reconcile kind fails the open as unbuilt on every other path
-					// too: this journal cannot yet feed one, so a footer
-					// entry naming one is never confined as a corrupt drop.
-					if e.Kind > format.KindForget {
-						return tails{}, fmt.Errorf("%w: a %s record in segment %d", core.ErrNotImplemented, e.Kind, id)
-					}
+					// The reconcile kinds enter the kinds pass with the rest:
+					// a reconcile (15) is headerborne alone, and a
+					// reconciled (16) confined here loses its body's range
+					// to the corruption the seal or successor proved, so
+					// the open counts the range again and keeps the debt
+					// owed — the safe direction, as the rotted-aside arm in
+					// the catalog's read reads it.
 					sc.Dropped = append(sc.Dropped, droppedRecord{
 						Entry: e, Header: headerFromEntry(id, e), Synced: true,
 						Err: fmt.Errorf("%w: segment %d: a record at %d the footer names has a refused header",

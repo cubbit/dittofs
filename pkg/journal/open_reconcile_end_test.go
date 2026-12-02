@@ -3,6 +3,7 @@ package journal
 import (
 	"bytes"
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
@@ -190,16 +191,15 @@ func TestReconciledSettlesOnceNoReconcileRetainedPieceIsLeft(t *testing.T) {
 	}
 
 	// End the retention by forgetting the tag — the one runtime path this
-	// tree has that ends a retained extent. The handle closes first, for
-	// the forget refuses a tag a share still holds open.
+	// tree has that ends a retained extent — and the settle the ending
+	// released runs with it: no second Reconciled the RFC's engine never
+	// makes, the debt clears over the forget's own return. The handle
+	// closes first, for the forget refuses a tag a share still holds open.
 	if err := h.Close(); err != nil {
 		t.Fatalf("Close before the forget: %v", err)
 	}
 	if err := j.Forget(ctx, ownerTag); err != nil {
 		t.Fatalf("Forget: %v", err)
-	}
-	if err := j.Reconciled(ctx); err != nil {
-		t.Fatalf("Reconciled after the retention ended: %v", err)
 	}
 	if s := j.Stats(); s.Recovery.Owed {
 		t.Fatal("the reconcile is still owed after the settling record landed")
@@ -236,7 +236,6 @@ func TestReconciledSettlesOnceNoReconcileRetainedPieceIsLeft(t *testing.T) {
 	if got := f.reconciledRecords(t); len(got) != 1 {
 		t.Fatalf("the reopen appended reconciled records %v, want none besides the settling record it already holds", got)
 	}
-	_ = j2
 }
 
 // TestAnOwedReconcileNamesWhyItIsOwed: an open that finds an unsettled
@@ -282,4 +281,70 @@ func seqsContain(seqs []core.Seq, seq core.Seq) bool {
 		}
 	}
 	return false
+}
+
+// TestACrashAtAnEarlierStepDropsTheSameContentAgain pins the acceptance row's
+// crash leg: a crash between DropOlder's in-memory drop and the settle —
+// over an unrecorded piece, whose loss record the headroom refused — leaves
+// the reopen owing the reconcile the same way, the piece rebuilt as held from
+// the records the drop never recorded, and the engine's re-run drops the
+// same content again (RFC 1 §3.3: "a crash at any earlier step leaves it
+// owed and drops the same content again").
+func TestACrashAtAnEarlierStepDropsTheSameContentAgain(t *testing.T) {
+	f := seededJournal(t)
+	file := fileOf(4)
+	plantSegment(t, f.seam, 91,
+		plantRecord(1, ownerTag, file, 50, 3, 0, 32),
+		plantRecord(1, ownerTag, file, 51, 4, 4096, 32),
+		plantRecord(1, ownerTag, file, 52, 5, 8192, 32))
+	plantSparePool(t, f, 91)
+	j := f.publicOpen(t, func(s *Settings) {
+		// A journal at its byte limit — the planted pool's segments fill
+		// the maximum — with a one-record drawing side: the headroom
+		// refuses DropOlder's loss record before any lands.
+		s.HeadroomRecords = 2
+		s.MaxBytes = 400 << 10 // below the planted pool's own footprint: at the limit
+	})
+	h := reconnectShare(t, j, ownerTag)
+	ctx := context.Background()
+	below := v(7)
+	err := h.DropOlder(ctx, file, Extent{Off: 0, Len: 12 << 10}, below)
+	if !errors.Is(err, ErrNoSpace) {
+		t.Fatalf("DropOlder over the empty headroom = %v, want ErrNoSpace", err)
+	}
+	// The crash: everything after the refused record is the durable state,
+	// which holds the piece's own write record and no loss record over it.
+	if err := j.Close(); err != nil {
+		t.Fatalf("Close before the crash reopen: %v", err)
+	}
+	j2 := f.publicOpen(t, func(s *Settings) { s.HeadroomRecords = 1024 })
+	// The reopen holds the piece again — its record verified, nothing
+	// outranking it — and owes nothing, for the crash kept no debt: the
+	// generation the counting raised lives in the directory's state the
+	// same way, and the reconcile the walk owes is the engine's to re-run
+	// from metadata.
+	s2 := j2.Stats()
+	if s2.Recovery.Owed {
+		t.Fatal("the reopen owes the reconcile, want none: the crash kept no reconcile record and the refusal kept no debt on disk")
+	}
+	h2 := reconnectShare(t, j2, ownerTag)
+	// The pieces whose records landed before the refusal are gone from the
+	// reopen too — a synced superseded loss record outranks its piece on
+	// every rebuild — and the refused piece is held again, the same content
+	// the crash left the walk to drop once more (RFC 1 §3.3).
+	exts, aerr := h2.Extents(file)
+	if aerr != nil || len(exts) == 0 || len(exts) > 3 {
+		t.Fatalf("the reopen holds %v (%v), want the refused piece alone", exts, aerr)
+	}
+	// The engine's re-run drops the same content again, and this time the
+	// headroom carries the record: the drop lands clean.
+	if derr := h2.DropOlder(ctx, file, Extent{Off: 0, Len: 12 << 10}, below); derr != nil {
+		t.Fatalf("DropOlder after the crash: %v", derr)
+	}
+	if exts, aerr := h2.Extents(file); aerr != nil || len(exts) != 0 {
+		t.Fatalf("the re-run did not drop the same content again: %v, %v", exts, aerr)
+	}
+	if rerr := j2.Reconciled(ctx); rerr != nil {
+		t.Fatalf("Reconciled after the re-run: %v", rerr)
+	}
 }

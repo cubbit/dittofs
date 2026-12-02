@@ -588,7 +588,7 @@ func decodeAsides(rd *reader, identity core.JournalID, failed []durability.Faile
 	// §3.3). Hold records planted through the encoders are the only
 	// writer before the hold calls land, so this fold's
 	// answer is what every later rule reads.
-	events := make([]decoded, 0, len(dl))
+	events := make([]decoded, 0, len(dl)+len(dh))
 	for i, d := range dh {
 		if ks.covered(d.h.Seq, d.h.Tag) || ks.failed[d.h.Seq] {
 			continue // dropped by another rule; a covered record holds no marks
