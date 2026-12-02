@@ -31,3 +31,10 @@ func InFlight(c *Client, host netip.Addr) int {
 	}
 	return 0
 }
+
+// Dropped is how many results q has dropped.
+func Dropped(q *Queue) uint64 {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.dropped
+}
