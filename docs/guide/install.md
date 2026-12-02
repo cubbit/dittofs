@@ -48,6 +48,11 @@ These install the released server today (see the note above).
 The install script puts both programs in `/usr/local/bin`, asking for `sudo` if it
 needs to.
 
+The `.deb`, `.rpm` and Arch packages install a systemd unit that only starts the
+node. Run `dfs init` once before `systemctl enable --now dfs`. The steps are in
+[Run it under systemd](#run-it-under-systemd). Scoop installs no unit: run `dfs init`
+and then `dfs start` yourself.
+
 ### Debian / Ubuntu (APT)
 
 ```bash
@@ -191,11 +196,14 @@ both key files.
    [Adding the protocol key](configuration.md#adding-the-protocol-key), run from your
    clone: `(cd ~/dittofs && go run /tmp/dfs-keygen/main.go ~/dittofs-docker/keys/protocol.key)`. Then
    hand `keys` and `tls` to the container's user, `65532`; `dfs init` writes
-   `keys/storage.key` itself:
+   `keys/storage.key` itself. Write the first `admin` password to a file the container
+   mounts, and hand that file to `65532` too:
 
    ```bash
    cd ~/dittofs-docker
-   sudo chown -R 65532 keys tls
+   printf '%s' 'choose a long password' > admin-password
+   chmod 600 admin-password
+   sudo chown -R 65532 keys tls admin-password
    ```
 
 4. Create the installation once, then run the server:
@@ -204,25 +212,31 @@ both key files.
    docker run --rm \
      -e DITTOFS_ENCRYPTION_PASSPHRASE \
      -e STATE_DIRECTORY=/data/state \
+     -v dittofs-config:/config \
      -v ./config.yaml:/config/config.yaml:ro \
      -v ./keys:/config/keys \
      -v ./tls:/config/tls:ro \
+     -v ./admin-password:/config/admin-password:ro \
      -v dittofs-metadata:/data/metadata \
      -v dittofs-blocks:/data/blocks \
+     -v dittofs-cache:/data/cache \
      -v dittofs-state:/data/state \
-     marmos91c/dittofs:latest init --config /config/config.yaml
+     marmos91c/dittofs:latest init --config /config/config.yaml \
+       --admin-password-file /config/admin-password
 
    docker run -d --name dittofs \
      -e DITTOFS_ENCRYPTION_PASSPHRASE \
      -e STATE_DIRECTORY=/data/state \
      -p 8080:8080 \
+     -v dittofs-config:/config \
      -v ./config.yaml:/config/config.yaml:ro \
      -v ./keys:/config/keys \
      -v ./tls:/config/tls:ro \
      -v dittofs-metadata:/data/metadata \
      -v dittofs-blocks:/data/blocks \
+     -v dittofs-cache:/data/cache \
      -v dittofs-state:/data/state \
-     marmos91c/dittofs:latest
+     marmos91c/dittofs:latest start --config /config/config.yaml
    ```
 
 5. Check it and sign in from the host:
@@ -237,9 +251,18 @@ both key files.
 
 Things to know:
 
-- `init` prints the generated `admin` password once, to that terminal only. It never
-  reaches the log or `docker logs`. Pass `-e DFS_ADMIN_PASSWORD=...` and
-  `--admin-password-env DFS_ADMIN_PASSWORD` to choose it yourself.
+- The first `admin` password comes from the file `--admin-password-file` names, here
+  the mounted `/config/admin-password`. The file is read whole and one trailing line
+  break (LF or CRLF) is dropped. `init` refuses a file that is missing, empty, over
+  4 KiB (its trailing line break counted) or not UTF-8, naming the path, and never
+  falls back to a generated password. The file must be readable by user `65532`.
+  Without the flag, `init` generates the password and prints it once, to that terminal
+  only, never to the log or `docker logs`. Pass `-e DFS_ADMIN_PASSWORD=...` and
+  `--admin-password-env DFS_ADMIN_PASSWORD` to take it from the environment instead.
+- Run `init` and `start` with the same five volumes (`/data/metadata`, `/data/blocks`,
+  `/data/cache`, `/data/state`, `/config`). An `init` without them writes to anonymous
+  volumes that `--rm` deletes, and the `start` then refuses, since a start opens what
+  exists and creates nothing.
 - `init` prints where it wrote `keys/storage.key`. Copy that file off the host and
   keep the passphrase: losing either loses the data.
 - **Never keep the journal in the container's writable layer.** `dittofs-blocks`
@@ -356,8 +379,9 @@ export DITTOFS_ENCRYPTION_PASSPHRASE='correct horse battery staple'
 ./dfs start --config /etc/dittofs/config.yaml
 ```
 
-Or with the image, as for the [default image](#single-container), with no metadata
-volume, the cluster file's directory mounted, and the key directory mounted where the
+Or with the image, as for the [default image](#single-container), with the same five
+volumes (`dittofs-metadata` stays empty, since FoundationDB holds the metadata), the
+cluster file's directory mounted, and the key directory mounted where the
 config names it. Create both host directories first, with the cluster file in `./foundationdb`,
 and hand them to user `65532`; a directory Docker creates for a missing path is root's, and
 `init` fails on it:
@@ -371,15 +395,23 @@ sudo chown -R 65532:65532 ./foundationdb ./keys
 export DITTOFS_ENCRYPTION_PASSPHRASE='correct horse battery staple'
 docker run --rm \
   -e DITTOFS_ENCRYPTION_PASSPHRASE \
+  -v dittofs-config:/config \
   -v ./config.yaml:/config/config.yaml:ro \
   -v ./foundationdb:/etc/foundationdb \
   -v ./keys:/config/keys \
+  -v ./admin-password:/config/admin-password:ro \
+  -v dittofs-metadata:/data/metadata \
   -v dittofs-blocks:/data/blocks \
+  -v dittofs-cache:/data/cache \
   -v dittofs-state:/data/state \
-  marmos91c/dittofs:vX.Y.Z-foundationdb init --config /config/config.yaml
+  marmos91c/dittofs:vX.Y.Z-foundationdb init --config /config/config.yaml \
+    --admin-password-file /config/admin-password
 ```
 
-Run the server the same way with `start`, plus the ports and other volumes of
+The `admin-password` file is the one step 3 of [Single container](#single-container) creates.
+
+Run the server the same way with `start --config /config/config.yaml`, the same five
+volumes, plus the ports, `api` settings and `./tls` mount of
 [Single container](#single-container). `init`, `start` and `reset-admin` wait up to 30
 seconds for the cluster; a wrong cluster file ends in an error naming it, not a hang.
 
@@ -604,11 +636,10 @@ sudo systemctl daemon-reload
 **Docker:**
 
 ```bash
-docker volume rm dittofs-metadata dittofs-blocks dittofs-state
-docker volume rm dittofs-cache       # only on a host upgraded from the released server
+docker volume rm dittofs-metadata dittofs-blocks dittofs-cache dittofs-state dittofs-config
 ```
 
-Also remove the `config.yaml`, `keys` and `tls` you mounted from the host.
+Also remove the `config.yaml`, `keys`, `tls` and `admin-password` you mounted from the host.
 
 **Remote storage:** data the released server left in remote stores such as S3
 buckets, or in an externally managed PostgreSQL database, is not touched by any step
