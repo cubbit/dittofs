@@ -1,8 +1,8 @@
 // Package translate is the neutral to wire values the protocols share: times,
-// access masks, file types and the fold of a share's ID, each a pure
-// function, so NFSv3, NFSv4 and SMB spell one value one way (RFC 20 section
-// 4.9). It imports only the standard library and pkg/vfs; a handler is never
-// shared between protocols, only these values.
+// access masks, file types, the fold of a share's ID and the room a limit
+// leaves, each a pure function, so NFSv3, NFSv4 and SMB spell one value one
+// way (RFC 20 section 4.9). It imports only the standard library and pkg/vfs;
+// a handler is never shared between protocols, only these values.
 package translate
 
 import (

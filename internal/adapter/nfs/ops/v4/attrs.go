@@ -3,7 +3,6 @@ package v4
 import (
 	"context"
 	"errors"
-	"math"
 	"strconv"
 	"time"
 
@@ -209,8 +208,8 @@ var (
 )
 
 // exclCreatAttrs is suppattr_exclcreat: the attributes an exclusive create
-// may carry, mode, owner, owner_group and the two set-only times (RFC 21
-// Appendix B).
+// may carry, mode, owner, owner_group and the two set-only times, RFC 21
+// Appendix B's list less acl and mode_umask, which are not served yet.
 var exclCreatAttrs = maskOf(attrMode, attrOwner, attrOwnerGroup, attrTimeAccessSet, attrTimeModifySet)
 
 // The fixed values (RFC 21 sections 5.1, 7.1, 7.3 and 8.1, Appendix B).
@@ -337,10 +336,12 @@ func (h *Handlers) attrs(ctx context.Context, r *core.Request, mask [3]uint32, f
 }
 
 // quota sets a's quota attributes to the caller's own in fh's share: its
-// usage, and what its hard and its soft limit leave above it, as room
-// counts them. A caller with no principal has no quota, and the three are
-// cleared from a's mask, the rest of the reply answered, as for an attribute
-// not served (RFC 21 section 8.2, Appendix B).
+// usage, and what its hard and its soft limit leave above it, as
+// translate.Room counts them, the soft figure never above the hard one, which
+// a hard limit with no soft limit would otherwise leave. A caller with no
+// principal has no quota, and the three are cleared from a's mask, the rest
+// of the reply answered, as for an attribute not served (RFC 21 section 8.2,
+// Appendix B).
 //
 // decision: a principal Quota refuses ErrInvalid, one that is no user or
 // group, as root and the anonymous principal a claimed uid can name are, has
@@ -367,8 +368,9 @@ func (h *Handlers) quota(ctx context.Context, c vfs.Call, fh vfs.Handle, a *fatt
 		return err
 	}
 	a.QuotaUsed = uint64(max(u.Bytes, 0))
-	_, a.QuotaAvailHard = room(q.Hard.Bytes, u.Bytes)
-	_, a.QuotaAvailSoft = room(q.Soft.Bytes, u.Bytes)
+	_, hard := translate.Room(q.Hard.Bytes, u.Bytes)
+	_, soft := translate.Room(q.Soft.Bytes, u.Bytes)
+	a.QuotaAvailHard, a.QuotaAvailSoft = hard, min(soft, hard)
 	return nil
 }
 
@@ -390,8 +392,8 @@ func newFattr(mask [3]uint32, v uint32, fh vfs.Handle, f vfs.File, info vfs.File
 	// cut, ownership changes are the privileged caller's, and a client's
 	// time is stored. Overturned when the service reports a capacity, or
 	// states one of the three per share.
-	spaceTotal, spaceFree := room(info.Quota.Hard.Bytes, info.Usage.Bytes)
-	filesTotal, filesFree := room(info.Quota.Hard.Files, info.Usage.Files)
+	spaceTotal, spaceFree := translate.Room(info.Quota.Hard.Bytes, info.Usage.Bytes)
+	filesTotal, filesFree := translate.Room(info.Quota.Hard.Files, info.Usage.Files)
 	mountedOn := f.Number
 	if f.IsRoot() && info.MountedOn != 0 {
 		mountedOn = info.MountedOn
@@ -412,10 +414,11 @@ func newFattr(mask [3]uint32, v uint32, fh vfs.Handle, f vfs.File, info vfs.File
 		Size:        uint64(max(f.Size, 0)),
 		LinkSupport: caps.Links,
 		NamedAttr:   false, // named attributes are not served (RFC 21 section 8.2)
-		// decision: symlink_support is true on every filesystem, a pseudo
-		// directory's included, since every share stores symbolic links and
-		// the service states no capability for them. Overturned when it
-		// states one.
+		// decision: symlink_support is true on every filesystem, since every
+		// share stores symbolic links and the service states no capability
+		// for them; a pseudo directory, which holds none and where none can
+		// be made, reports it true too, as no capability tells it apart.
+		// Overturned when the service states one.
 		SymlinkSupport: true,
 		FSID:           fsid{Major: major, Minor: minor},
 		UniqueHandles:  true,
@@ -485,16 +488,6 @@ func time4(t time.Time) nfsTime {
 	return nfsTime{Seconds: t.Unix(), NSeconds: uint32(t.Nanosecond())}
 }
 
-// room is a total and what is left of it: the limit and max(0, limit -
-// usage), or 2^63 - 1 and that less usage where the limit is 0, none. Usage
-// above a lowered limit leaves 0, never a wrapped count.
-func room(limit, usage int64) (total, free uint64) {
-	if limit <= 0 {
-		limit = math.MaxInt64
-	}
-	return uint64(limit), uint64(max(limit-max(usage, 0), 0))
-}
-
 // quotaPrincipal is the principal the caller's quota attributes are asked
 // for: the one its proof bound, or for a claimed uid the one holding it, and
 // the zero principal where there is none, a caller proving and claiming
@@ -536,7 +529,7 @@ func (h *Handlers) owner(ctx context.Context, c vfs.Call, p vfs.Principal, named
 	if c.Identity.Proof >= vfs.ProofSecret {
 		s, err := h.VFS.Spell(ctx, p, named)
 		switch {
-		case err == nil && len(s.Text) <= maxOwner:
+		case carried(s, err):
 			return []byte(s.Text), nil
 		case err != nil && !errors.Is(err, vfs.ErrUnknownPrincipal):
 			return nil, err
@@ -551,3 +544,8 @@ func (h *Handlers) owner(ctx context.Context, c vfs.Call, p vfs.Principal, named
 	}
 	return strconv.AppendUint(nil, uint64(s.Num), 10), nil
 }
+
+// carried reports whether an owner string is written as Spell spelled it,
+// Spell having answered s and err: a spelling answered with no error and of
+// at most maxOwner bytes is.
+func carried(s vfs.Spelling, err error) bool { return err == nil && len(s.Text) <= maxOwner }

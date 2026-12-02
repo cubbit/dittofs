@@ -2,9 +2,9 @@ package v3
 
 import (
 	"context"
-	"math"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/translate"
 )
 
 // procFsstat is FSSTAT's procedure number (RFC 1813 section 3.3).
@@ -38,17 +38,7 @@ func (h *Handlers) fsstat(ctx context.Context, r *core.Request, a fsroot3Args) (
 	if err != nil {
 		return fsstat3Res{}, err
 	}
-	tb, fb := room(info.Quota.Hard.Bytes, info.Usage.Bytes)
-	tf, ff := room(info.Quota.Hard.Files, info.Usage.Files)
+	tb, fb := translate.Room(info.Quota.Hard.Bytes, info.Usage.Bytes)
+	tf, ff := translate.Room(info.Quota.Hard.Files, info.Usage.Files)
 	return fsstat3Res{Ok: &fsstat3ResOk{Tbytes: tb, Fbytes: fb, Abytes: fb, Tfiles: tf, Ffiles: ff, Afiles: ff}}, nil
-}
-
-// room is a total and what is left of it: the limit and max(0, limit -
-// usage), or 2^63 - 1 and that less usage where the limit is 0, none. Usage
-// above a lowered limit leaves 0, never a wrapped count.
-func room(limit, usage int64) (total, free uint64) {
-	if limit <= 0 {
-		limit = math.MaxInt64
-	}
-	return uint64(limit), uint64(max(limit-max(usage, 0), 0))
 }

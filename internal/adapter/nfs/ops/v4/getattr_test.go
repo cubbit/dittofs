@@ -2,7 +2,7 @@ package v4
 
 import (
 	"bytes"
-	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -41,11 +41,12 @@ func boolean(b bool) []byte {
 	return words(0)
 }
 
-// claiming is a call over AUTH_SYS claiming uid and proving nothing, from the
-// address the administrator's calls come from.
+// claiming is a call over AUTH_SYS claiming uid, and as its gid one no
+// principal holds as a uid, proving nothing, from the address the
+// administrator's calls come from.
 func claiming(rn *adaptertest.Runner, uid uint32) vfs.Call {
 	return vfs.Call{Identity: vfs.Identity{
-		Proof: vfs.ProofClaimed, Claims: vfs.Claims{UID: uid, GID: uid}, Client: rn.Mem.Admin().Identity.Client,
+		Proof: vfs.ProofClaimed, Claims: vfs.Claims{UID: uid, GID: 4000}, Client: rn.Mem.Admin().Identity.Client,
 	}, Caps: vfs.NFSv4Caps}
 }
 
@@ -241,7 +242,9 @@ func TestGetattrRefusesASetOnlyAttributeBeforeAnyCall(t *testing.T) {
 	}
 }
 
-// A pseudo directory and the shares mounted below it: /a reports the one
+// A pseudo directory and the shares mounted below it: the pseudo-root,
+// mounted on nothing, reports its own fileid as mounted_on_fileid, and, as
+// every pseudo directory, neither link nor xattr support; /a reports the one
 // reserved fsid {0, 0}, a link count of 2 plus its two shares, a
 // filesystem's name limit and no times; each share's root reports its own
 // fsid, its ShareID, and as mounted_on_fileid the number of the pseudo node it
@@ -256,8 +259,18 @@ func TestGetattrAcrossAMount(t *testing.T) {
 	_, c := rn.Mem.AddShare(t, "c", "/a/c")
 	walk := newCompound(t, rn, admin, 1)
 	walk.want("PUTROOTFH", codePutRootFH, nil, statusOK)
+	top := walk.state().Cur.FH
 	walk.want(`LOOKUP "a"`, codeLookup, opaque([]byte("a")), statusOK)
 	a := walk.state().Cur.FH
+	tf := must[vfs.File](t)(rn.Mem.GetAttr(ctx, admin, top))
+	if !tf.IsRoot() || tf.Number == 0 {
+		t.Fatalf("the pseudo-root is %+v, want a root numbered", tf)
+	}
+	// link_support, fileid, mounted_on_fileid, xattr_support.
+	if got, want := getattr(t, rn, admin, 2, top, 5, 20, 55, 82), attrsResult([]int{5, 20, 55, 82},
+		boolean(false), hyper(tf.Number), hyper(tf.Number), boolean(false)); !bytes.Equal(got, want) {
+		t.Errorf("GETATTR of the pseudo-root answered\n%x\nwant\n%x", got, want)
+	}
 	nodes := map[string]uint64{}
 	for _, e := range must[vfs.Page](t)(rn.Mem.ReadDir(ctx, admin, a, 0, 10, 0)).Entries {
 		nodes[string(e.Name)] = e.Number
@@ -283,6 +296,73 @@ func TestGetattrAcrossAMount(t *testing.T) {
 	in := must[vfs.CreateResult](t)(rn.Mem.Create(ctx, admin, b, []byte("f"), vfs.CreateArgs{Kind: vfs.CreateRegular}))
 	if got, want := getattr(t, rn, admin, 1, in.Handle, 29, 55), attrsResult([]int{29, 55}, words(255), hyper(in.File.Number)); !bytes.Equal(got, want) {
 		t.Errorf("GETATTR of a file in /a/b answered %x, want its fileid as mounted_on_fileid, %x", got, want)
+	}
+}
+
+// mounted_on_fileid of a file that is no share's root is its fileid, so a
+// GETATTR of it and size makes no StatFS (RFC 21 section 7.4, Appendix D).
+func TestGetattrOfAFileMakesNoStatFS(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	ctx, admin := t.Context(), rn.Mem.Admin()
+	made := must[vfs.CreateResult](t)(rn.Mem.Create(ctx, admin, rn.Mem.Store.Root, []byte("f"), vfs.CreateArgs{Kind: vfs.CreateRegular}))
+	// The runner fails a request that leaves a fault unfired, so the handler
+	// is called here and the fault read back, still armed.
+	rn.Faults.Fail(vfs.OpStatFS, vfs.ErrIO)
+	st := &protocol.State{}
+	st.Cur.FH = made.Handle
+	res, err := (&Handlers{VFS: rn.Rec}).getattr(ctx, &core.Request{Call: admin, Version: 1, State: st}, getattrArgs{Request: maskOf(4, 55)})
+	if err != nil || res.Ok == nil {
+		t.Fatalf("GETATTR of size and mounted_on_fileid answered %v, want NFS4_OK", err)
+	}
+	if got, want := encoded(t, res.Ok.Attrs, 1), fattr4([]int{4, 55}, hyper(0), hyper(made.File.Number)); !bytes.Equal(got, want) {
+		t.Errorf("GETATTR of size and mounted_on_fileid answered %x, want %x", got, want)
+	}
+	if armed := rn.Faults.Disarm(); !slices.Equal(armed, []vfs.Op{vfs.OpStatFS}) {
+		t.Errorf("GETATTR left the faults on %v armed, want StatFS's: a StatFS made", armed)
+	}
+}
+
+// Each attribute StatFS answers, asked alone, is answered from a StatFS, as
+// it is asked among the others. A file in a share with limits and a pseudo
+// directory, which allows only UTF-8 names, show it: between them, each
+// attribute differs from what a reply made with no StatFS would carry (RFC 21
+// Appendix B).
+func TestGetattrMakesAStatFSForEachFilesystemAttribute(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	ctx, admin := t.Context(), rn.Mem.Admin()
+	id, b := rn.Mem.AddShare(t, "b", "/a/b")
+	var q vfs.Quota
+	q.Hard.Bytes, q.Hard.Files = 1000, 100
+	must[uint64](t)(rn.Mem.Store.Store.ControlPlane().SetQuota(ctx, id, q, 0))
+	in := must[vfs.CreateResult](t)(rn.Mem.Create(ctx, admin, b, []byte("f"), vfs.CreateArgs{Kind: vfs.CreateRegular}))
+	walk := newCompound(t, rn, admin, 1)
+	walk.want("PUTROOTFH", codePutRootFH, nil, statusOK)
+	walk.want(`LOOKUP "a"`, codeLookup, opaque([]byte("a")), statusOK)
+	rows := map[int]attrRow{}
+	for _, r := range served {
+		rows[r.n] = r
+	}
+	// link_support, case_insensitive, case_preserving, files_avail,
+	// files_free, files_total, maxname, space_avail, space_free, space_total,
+	// time_delta, fs_charset_cap, xattr_support.
+	fs := []int{5, 16, 17, 21, 22, 23, 29, 42, 43, 44, 51, 76, 82}
+	for name, fh := range map[string]vfs.Handle{"a file in /a/b": in.Handle, "/a": walk.state().Cur.FH} {
+		all, head := getattr(t, rn, admin, 2, fh, fs...), len(attrsResult(fs))
+		n := head
+		for _, a := range fs {
+			n += rows[a].size
+		}
+		if len(all) != n {
+			t.Fatalf("%s: GETATTR of every filesystem attribute answered %x, want %d bytes", name, all, n)
+		}
+		vals := all[head:]
+		for _, a := range fs {
+			val := vals[:rows[a].size]
+			vals = vals[rows[a].size:]
+			if got, want := getattr(t, rn, admin, 2, fh, a), attrsResult([]int{a}, val); !bytes.Equal(got, want) {
+				t.Errorf("%s: GETATTR of %s alone answered %x, want its value among the others, %x", name, rows[a].name, got, want)
+			}
+		}
 	}
 }
 
@@ -393,28 +473,24 @@ func TestGetattrSpellsOwners(t *testing.T) {
 	}
 }
 
-// longNames is a service whose every spelling under the owner scheme is 512
-// bytes, one past the longest owner string a reply carries, which no store
-// holds: a local name and the domain are each bounded below it.
-type longNames struct{ vfs.Service }
-
-func (s longNames) Spell(ctx context.Context, p vfs.Principal, as vfs.Scheme) (vfs.Spelling, error) {
-	if as == vfs.SchemeOwner {
-		return vfs.Spelling{Scheme: as, Text: strings.Repeat("n", 512)}, nil
-	}
-	return s.Service.Spell(ctx, p, as)
-}
-
-// An owner string spelled past the 511 bytes its bound holds is written in
-// its decimal form, so the reply stays within its bound; one of 511 bytes is
-// written as spelled (RFC 20 section 4.7).
+// An owner string spelled in the 511 bytes its bound holds is written as
+// spelled, and one spelled past it, a domain taken unchecked from a keytab's
+// realm can make one, is written in its decimal form, as is one not spelled,
+// so the reply stays within its bound (RFC 20 section 4.7).
 func TestAnOwnerPastItsBoundIsWrittenDecimal(t *testing.T) {
-	rn := adaptertest.NewRunner(t)
-	admin := rn.Mem.Admin()
-	h := &Handlers{VFS: longNames{rn.Rec}}
-	got, err := h.owner(t.Context(), admin, admin.Identity.Evidence.Principal, vfs.SchemeOwner, vfs.SchemeUID)
-	if err != nil || string(got) != "100" {
-		t.Errorf("an owner spelled in 512 bytes is written %q, %v; want the decimal uid 100", got, err)
+	for _, c := range []struct {
+		name string
+		s    vfs.Spelling
+		err  error
+		want bool
+	}{
+		{"spelled in 511 bytes", vfs.Spelling{Text: strings.Repeat("n", 511)}, nil, true},
+		{"spelled in 512 bytes", vfs.Spelling{Text: strings.Repeat("n", 512)}, nil, false},
+		{"not spelled", vfs.Spelling{}, vfs.ErrUnknownPrincipal, false},
+	} {
+		if got := carried(c.s, c.err); got != c.want {
+			t.Errorf("an owner %s: written as spelled is %v, want %v", c.name, got, c.want)
+		}
 	}
 	if maxOwner != 511 || attrMax[36] != 4+512 || attrMax[37] != 4+512 {
 		t.Errorf("an owner string is bounded at %d bytes, %d and %d encoded; want 511, and 516 encoded", maxOwner, attrMax[36], attrMax[37])
@@ -422,11 +498,13 @@ func TestAnOwnerPastItsBoundIsWrittenDecimal(t *testing.T) {
 }
 
 // The quota attributes are the caller's own: on a claimed call the limits
-// and usage of the principal holding the claimed uid, on a proven one its
-// principal's, and never another's; a uid no principal holds has none, nor
-// has a principal Quota refuses as no user or group, and the reply is NFS4_OK
-// without them, the rest answered; a caller proving and claiming nothing has
-// none either (RFC 21 Appendix B).
+// and usage of the principal holding the claimed uid, never its gid, on a
+// proven one its principal's, and never another's; what a soft limit leaves
+// is never more than what the hard one leaves, a soft limit of none
+// included; a uid no principal holds has none, nor has a principal Quota
+// refuses as no user or group, and the reply is NFS4_OK without them, the
+// rest answered; a caller proving and claiming nothing has none either (RFC
+// 21 Appendix B).
 func TestGetattrQuotaIsTheCallers(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	ctx, admin, root := t.Context(), rn.Mem.Admin(), rn.Mem.Store.Root
@@ -434,14 +512,18 @@ func TestGetattrQuotaIsTheCallers(t *testing.T) {
 	alice := adaptertest.OtherUser(t, rn.Mem)
 	p := alice.Identity.Evidence.Principal
 	rn.Mem.Grant(t, share, p)
+	fh := must[vfs.CreateResult](t)(rn.Mem.Create(ctx, admin, root, []byte("f"), vfs.CreateArgs{Kind: vfs.CreateRegular})).Handle
+	must[vfs.WriteResult](t)(rn.Mem.Write(ctx, admin, vfs.Anonymous(fh), 0, []byte("hello"), vfs.FileSync))
+	must[vfs.WCC](t)(rn.Mem.SetAttr(ctx, admin, vfs.Target{H: fh}, vfs.AttrChange{Attrs: vfs.Attrs{}.WithOwner(p).WithGroup(p)}))
 	var q vfs.Quota
 	q.Principal, q.Hard.Bytes, q.Soft.Bytes = p, 1000, 200
-	must[uint64](t)(rn.Mem.Store.Store.ControlPlane().SetQuota(ctx, share, q, 0))
-	// size, quota_avail_hard, quota_avail_soft, quota_used. The service over
-	// memory charges no bytes, so each caller's usage is 0.
+	gen := must[uint64](t)(rn.Mem.Store.Store.ControlPlane().SetQuota(ctx, share, q, 0))
+	// size, quota_avail_hard, quota_avail_soft, quota_used. A file's bytes are
+	// charged to its owner and to its group, both hers here, so her usage is
+	// the file's 5 bytes and the administrator's 0.
 	const unlimited = 1<<63 - 1
 	size := hyper(uint64(must[vfs.File](t)(rn.Mem.GetAttr(ctx, admin, root)).Size))
-	hers := attrsResult([]int{4, 38, 39, 40}, size, hyper(1000), hyper(200), hyper(0))
+	hers := attrsResult([]int{4, 38, 39, 40}, size, hyper(995), hyper(195), hyper(5))
 	ask := func(c vfs.Call) []byte {
 		t.Helper()
 		in := newCompound(t, rn, c, 1)
@@ -458,6 +540,11 @@ func TestGetattrQuotaIsTheCallers(t *testing.T) {
 	}
 	if got, want := ask(admin), attrsResult([]int{4, 38, 39, 40}, size, hyper(unlimited), hyper(unlimited), hyper(0)); !bytes.Equal(got, want) {
 		t.Errorf("GETATTR proven as the administrator answered\n%x\nwant its own quota, no limit\n%x", got, want)
+	}
+	q.Soft.Bytes = 0
+	must[uint64](t)(rn.Mem.Store.Store.ControlPlane().SetQuota(ctx, share, q, gen))
+	if got, want := ask(alice), attrsResult([]int{4, 38, 39, 40}, size, hyper(995), hyper(995), hyper(5)); !bytes.Equal(got, want) {
+		t.Errorf("GETATTR proven as alice, under a hard limit and no soft one, answered\n%x\nwant what the hard limit leaves as both\n%x", got, want)
 	}
 	rn.Faults.Fail(vfs.OpFind, vfs.ErrUnknownPrincipal)
 	if got, want := ask(sys), attrsResult([]int{4}, size); !bytes.Equal(got, want) {
@@ -489,7 +576,7 @@ func TestGetattrFreeSpaceNeverWraps(t *testing.T) {
 	must[vfs.CreateResult](t)(rn.Mem.Create(ctx, admin, root, []byte("f"), vfs.CreateArgs{Kind: vfs.CreateRegular}))
 	info := must[vfs.FilesystemInfo](t)(rn.Mem.StatFS(ctx, admin, root))
 	if info.Usage.Files != 2 || info.Usage.Bytes != 0 {
-		t.Fatalf("the share's usage is %+v, want the root and a file, and no bytes charged over memory", info.Usage)
+		t.Fatalf("the share's usage is %+v, want the root and an empty file, and no bytes", info.Usage)
 	}
 	var q vfs.Quota
 	q.Hard.Bytes, q.Hard.Files = 100, 1
