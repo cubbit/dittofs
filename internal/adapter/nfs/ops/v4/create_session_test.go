@@ -443,6 +443,22 @@ func TestCreateSessionRetryAfterAddSessionFails(t *testing.T) {
 	if !n.sessions.Holds(cl) {
 		t.Error("the resend built no session")
 	}
+
+	// The resend built over the record the first request's Connect wrote, so
+	// the proposal that request left held is spent: it and its charge go, and
+	// the pool holds what one session built at the first try holds.
+	if _, ok := n.sessions.Confirm(cl); ok {
+		t.Error("the spent proposal is held after the resend built the session")
+	}
+
+	// plainAsk's one slot caches 4 KiB.
+	if want := int64(sessionBytes + slotBytes + 4096); pool.Reserved() != want {
+		t.Errorf(
+			"the pool holds %d after the resend, want the %d of one session",
+			pool.Reserved(),
+			want,
+		)
+	}
 }
 
 // A client record that changes under every decision is read again at most

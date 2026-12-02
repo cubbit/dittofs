@@ -186,7 +186,17 @@ func (h *Handlers) fromRecord(
 		Recovery: stored.Recovery,
 	}
 
-	return h.build(ctx, r, a, base{info: info, prev: stored.Adapter, rec: rec})
+	// A proposal still held under a client the record names is spent: a
+	// Connect wrote the record and the write after it failed. It is read here,
+	// before this write, so that one made later is never the one dropped.
+	spent, _ := h.Sessions.Confirm(stored.ID)
+
+	return h.build(
+		ctx,
+		r,
+		a,
+		base{info: info, prev: stored.Adapter, rec: rec, confirm: spent.Confirm},
+	)
 }
 
 // replay answers a sequence ID the record has applied with the reply it
@@ -237,6 +247,7 @@ func (h *Handlers) fromProposal(
 		prev:     p.Info.Adapter,
 		rec:      rec,
 		proposal: &p.Proposal,
+		confirm:  p.Confirm,
 	})
 }
 
@@ -290,7 +301,7 @@ func (h *Handlers) build(
 		), err
 	}
 
-	h.Sessions.Drop(cl)
+	h.Sessions.Drop(cl, b.confirm)
 
 	if err := h.settle(ctx, r, cl, sess.Ref, stored.Reach.Gen); err != nil {
 		return createSessionRes{}, false, err
@@ -333,7 +344,7 @@ func (h *Handlers) confirm(
 		return false, err
 	}
 
-	h.Sessions.Drop(cl)
+	h.Sessions.Drop(cl, b.confirm)
 
 	return false, err
 }

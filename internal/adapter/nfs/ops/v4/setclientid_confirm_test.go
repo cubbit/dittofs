@@ -2,13 +2,16 @@ package v4
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"math/rand/v2"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
+	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/vfs"
@@ -338,6 +341,119 @@ func TestSetClientIDConfirmWritesTheNewCallback(t *testing.T) {
 
 	if cb := body.NFS4.Callback; cb == nil || cb.Addr != callbackAddr {
 		t.Errorf("the record's callback is %+v, want the new address %s", cb, callbackAddr)
+	}
+}
+
+// raceAddr is the callback address of the second proposal of the race test.
+const raceAddr = "10.0.0.7.8.1"
+
+// afterConnect is the service with its Connect held after the real one
+// returned: the window a second SETCLIENTID of the same owner fits in, between
+// a confirm's write and its drop of the proposal it read.
+type afterConnect struct {
+	vfs.Service
+
+	once    sync.Once
+	reached chan struct{}
+	release chan struct{}
+}
+
+func (a *afterConnect) Connect(
+	ctx context.Context,
+	c vfs.Call,
+	info vfs.ClientInfo,
+	cb vfs.Callbacks,
+) (vfs.ClientID, uint64, error) {
+	id, gen, err := a.Service.Connect(ctx, c, info, cb)
+
+	a.once.Do(func() {
+		close(a.reached)
+		<-a.release
+	})
+
+	return id, gen, err
+}
+
+// An owner confirmed already that asks again, while its confirm is between
+// the write of the first proposal and the drop of it, keeps the second
+// proposal: the first confirm drops only the proposal it read, and the second
+// is answered NFS4_OK by its own confirm, with its callback written.
+func TestSetClientIDConfirmKeepsARacingProposal(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	n := newNode(t, rn, 7)
+	id := seed0(t, rn, plain(rn), "client-a", verifier0, callbackNetID, otherAddr, false)
+
+	if got := n.proposed(t, plain(rn)); got != id {
+		t.Fatalf("SETCLIENTID answered client %d, want the confirmed owner's %d", got, id)
+	}
+
+	held := &afterConnect{
+		Service: rn.Rec,
+		reached: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	n.h.VFS = held
+
+	// The first confirm is called without the runner, whose every request
+	// resets the service's record of calls and so would wipe this one's.
+	r := &core.Request{Call: plain(rn), Version: 0, State: &protocol.State{}}
+
+	inv, _, err := n.members.Ops[opConfirmNo].Decode(confirmArgs(id, replyConfirm), r.Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := inv.Resolve(r); err != nil {
+		t.Fatal(err)
+	}
+
+	first := make(chan error)
+
+	go func() {
+		first <- inv.Call(t.Context(), r)
+	}()
+
+	<-held.reached
+
+	second := n.set(t, plain(rn), setArgs("client-a", verifier0, callbackNetID, raceAddr, 55))
+	wantStatus(t, second, statusOK)
+
+	if got := clientID(second); got != id {
+		t.Fatalf("the second SETCLIENTID answered client %d, want the same owner's %d", got, id)
+	}
+
+	var confirm [8]byte
+
+	copy(confirm[:], second[offClientID+8:])
+	close(held.release)
+
+	if err := <-first; err != nil {
+		t.Fatalf("the first confirm answered %v, want NFS4_OK", err)
+	}
+
+	p, ok := n.sessions.Confirm(id)
+	if !ok {
+		t.Fatal("the table holds no proposal after the first confirm, want the second one")
+	}
+
+	if p.Confirm != confirm {
+		t.Fatalf("the held proposal's confirm is %x, want the second's %x", p.Confirm, confirm)
+	}
+
+	wantStatus(t, n.confirm(t, plain(rn), id, confirm, connects), statusOK)
+
+	rec, err := rn.Mem.Record(t.Context(), plain(rn), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	body, err := wire.DecodeClientRec(rec.Adapter)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if cb := body.NFS4.Callback; cb == nil || cb.Addr != raceAddr {
+		t.Errorf("the record's callback is %+v, want the second proposal's %s", cb, raceAddr)
 	}
 }
 

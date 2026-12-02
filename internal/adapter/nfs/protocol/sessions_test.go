@@ -191,7 +191,7 @@ func TestPendingDropReleasesItsCharge(t *testing.T) {
 	}
 
 	propose(t, s, "client-d", pending(1))
-	s.Drop(1)
+	s.Drop(1, [8]byte{})
 
 	if _, ok := s.Confirm(1); ok {
 		t.Errorf("Confirm(1) answered true after Drop, want false")
@@ -201,8 +201,89 @@ func TestPendingDropReleasesItsCharge(t *testing.T) {
 
 	propose(t, s, "client-d", pending(2))
 	propose(t, s, "client-d", pending(3))
-	s.Drop(3)
+	s.Drop(3, [8]byte{})
 	empty("Drop of a replacing proposal")
+}
+
+// A confirm that read proposal one and then dropped it must not remove the
+// proposal a later SETCLIENTID of the same owner put in its place under the
+// same client ID: Drop names the confirm of the proposal it read, and keeps
+// the entry whose confirm differs, with its charge.
+func TestPendingDropKeepsALaterProposal(t *testing.T) {
+	clk := &fakeClock{}
+	b := &resources.Budgets{Connection: resources.NewBudget("t8.3-dropkeep", 2*pendingCost)}
+	s := NewSessions(b, clk, bytes.NewReader(nil))
+	one := Pending{
+		Proposal: vfs.Proposal{Client: 1},
+		Minor:    1,
+		Confirm:  [8]byte{1},
+		Info:     vfs.ClientInfo{Protocol: vfs.ProtocolNFSv4, Name: []byte("client-e")},
+	}
+	two := one
+	two.Confirm = [8]byte{2}
+
+	propose(t, s, "client-e", one)
+
+	if _, ok := s.Confirm(1); !ok {
+		t.Fatal("Confirm(1) answered false after the first Propose, want true")
+	}
+
+	propose(t, s, "client-e", two)
+	s.Drop(1, one.Confirm)
+
+	held, ok := s.Confirm(1)
+	if !ok {
+		t.Fatal("Drop of the first proposal's confirm removed the second proposal")
+	}
+
+	if held.Confirm != two.Confirm {
+		t.Errorf(
+			"the held proposal's confirm is %x, want the second's %x",
+			held.Confirm,
+			two.Confirm,
+		)
+	}
+
+	if got := b.Connection.Reserved(); got != pendingCost {
+		t.Errorf("Reserved() = %d after Drop of a replaced proposal, want %d", got, pendingCost)
+	}
+
+	if got := len(s.table); got != 1 {
+		t.Errorf("the table holds %d entries, want 1", got)
+	}
+}
+
+// Drop of the confirm the held proposal carries removes it, with its name and
+// its charge.
+func TestPendingDropOfTheHeldProposal(t *testing.T) {
+	clk := &fakeClock{}
+	b := &resources.Budgets{Connection: resources.NewBudget("t8.3-dropheld", 2*pendingCost)}
+	s := NewSessions(b, clk, bytes.NewReader(nil))
+	p := Pending{
+		Proposal: vfs.Proposal{Client: 1},
+		Minor:    1,
+		Confirm:  [8]byte{2},
+		Info:     vfs.ClientInfo{Protocol: vfs.ProtocolNFSv4, Name: []byte("client-f")},
+	}
+
+	propose(t, s, "client-f", p)
+	s.Drop(1, p.Confirm)
+
+	if _, ok := s.Confirm(1); ok {
+		t.Error("Confirm(1) answered true after Drop of its own confirm, want false")
+	}
+
+	if got := len(s.table); got != 0 {
+		t.Errorf("the table holds %d entries, want 0", got)
+	}
+
+	if got := len(s.byName); got != 0 {
+		t.Errorf("the name index holds %d names, want 0", got)
+	}
+
+	if got := b.Connection.Reserved(); got != 0 {
+		t.Errorf("Reserved() = %d, want 0", got)
+	}
 }
 
 // Drop sweeps first, as Propose does: an entry past its lease goes when any
@@ -214,7 +295,7 @@ func TestPendingDropSweepsExpired(t *testing.T) {
 	s := NewSessions(b, clk, bytes.NewReader(nil))
 	propose(t, s, "old", Pending{Proposal: vfs.Proposal{Client: 1}, Minor: 1})
 	clk.advance(leasePeriod + time.Second)
-	s.Drop(2)
+	s.Drop(2, [8]byte{})
 
 	if got := b.Connection.Reserved(); got != 0 {
 		t.Errorf("Drop left an expired entry's charge: Reserved() = %d, want 0", got)
