@@ -26,9 +26,10 @@ import (
 // and gains none; one whose data key is destroyed is ErrMaterialDestroyed and
 // its record stays destroyed; with the key-file escrow gate shut it is
 // ErrNotEscrowed; records that cannot be read are ErrMaterialUnavailable, and
-// an ended ctx its own error, as loadRecords classes them. Each is refused before any wrap when the records show it
-// at the call; a data key destroyed after that is refused by the write, its
-// wrap counted, as the wrap count allows. A new wrap that does not open to its
+// an ended ctx its own error, as loadRecords classes them. Each is refused
+// before any wrap when the records show it at the call; a data key destroyed
+// after that is refused by the write, its wrap counted, as the wrap count
+// allows. A new wrap that does not open to its
 // key is ErrMaterialUnavailable and writes no record; under a key file its
 // wrap is still counted.
 func (p *Provider) RotateDataKey(ctx context.Context, ns entity.NamespaceID) (keys.MaterialID, error) {
