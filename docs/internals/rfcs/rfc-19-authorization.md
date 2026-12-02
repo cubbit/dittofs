@@ -909,7 +909,8 @@ and MS-DTYP 2.5.3.4 compute it:
   pass to children; a list with the protected flag set inherits nothing.
 - **The create's mode is an *and*.** It limits the inherited effective entries
   as a `chmod` merge would limit them, and never adds an entry or a right the
-  inherited ACL did not hold. A umask the create carries apart from the mode
+  inherited ACL did not hold, but to a list inheriting no effective access
+  entry, which gets the entries the create's mode implies (above). A umask the create carries apart from the mode
   ([RFC 21 §11.3](rfc-21-nfs.md#11.3%20Namespace)) is ignored when the new file
   inherits an entry and applied to the mode when it inherits none. As
   [RFC 8275 §5](https://www.rfc-editor.org/rfc/rfc8275.html#section-5) keys it,

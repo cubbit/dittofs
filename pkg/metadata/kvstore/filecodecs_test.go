@@ -131,3 +131,24 @@ func TestAVersion1ACLRecordReadsAndIsSetByParts(t *testing.T) {
 		t.Errorf("the record after a set of its audit list's flags: %+v, %v; want %+v", got, err, want)
 	}
 }
+
+// FuzzACLRecord decodes any bytes as an ACL record, either version. Nothing
+// panics, and a record it accepts encodes to one that decodes to it again,
+// a version 1 record's flags and lists included.
+func FuzzACLRecord(f *testing.F) {
+	both := oldACL
+	both.AuditFlags = entity.ACLAutoInherited | entity.ACLDefaulted
+	for _, b := range [][]byte{mustHex(oldACLHex), encodeACL(both), encodeACL(entity.ACL{AuditFlags: entity.ACLDefaulted})} {
+		f.Add(b)
+		f.Add(b[:len(b)/2])
+	}
+	f.Fuzz(func(t *testing.T, b []byte) {
+		a, err := decodeACL(b)
+		if err != nil {
+			return
+		}
+		if got, err := decodeACL(encodeACL(a)); err != nil || !reflect.DeepEqual(got, a) {
+			t.Fatalf("%x decoded to %+v, which re-decoded to %+v, %v", b, a, got, err)
+		}
+	})
+}

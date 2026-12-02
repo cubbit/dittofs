@@ -108,11 +108,16 @@ func (f Files) SetAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 				return err
 			}
 		}
+		// The bits a mode change names: its mask's, or all of them. The
+		// clears below touch no other bit, so a mask changes only its own
+		// (RFC 7 §2.6).
+		named := entity.ModePerm
 		if modeMask != nil {
 			a.Mode = file.Mode&^*modeMask | a.Mode&*modeMask
+			named = *modeMask
 		}
 		next := file.Apply(a, tx.Now())
-		if a.Changes(entity.AttrMode) && !file.IsDir() && next.Mode&entity.ModeSetgid != 0 && !id.Privileged && !id.InGroup(next.Group) {
+		if a.Changes(entity.AttrMode) && !file.IsDir() && next.Mode&named&entity.ModeSetgid != 0 && !id.Privileged && !id.InGroup(next.Group) {
 			next.Mode &^= entity.ModeSetgid // a non-member cannot make a setgid program of a group it is not in
 		}
 		if a.Changes(entity.AttrMode) && !id.Privileged && id.Principal != file.Owner {
@@ -123,7 +128,7 @@ func (f Files) SetAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 			// setuid and setgid pass as asked: it runs nothing, and its setgid
 			// names the group new entries take.
 			if !file.IsDir() {
-				next.Mode &^= entity.ModeSetuid | entity.ModeSetgid
+				next.Mode &^= (entity.ModeSetuid | entity.ModeSetgid) & named
 			}
 			next.Mode = next.Mode&^entity.ModeSticky | file.Mode&entity.ModeSticky
 		}
@@ -134,8 +139,15 @@ func (f Files) SetAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 		// instead, so a mode sent beside it merges nothing and gives only
 		// its special bits.
 		if acl != nil || a.Changes(entity.AttrMode) || next.Owner != file.Owner {
-			// A file with no stored ACL holds the list its mode implies.
-			list := entity.ACLFromMode(next.Mode&0o777, file.IsDir())
+			// A file with no stored ACL holds the list its mode implies,
+			// defaulted (RFC 19 §4.1), which a set leaving the access list
+			// unnamed keeps so (RFC 7 §2.6); one naming it makes the list
+			// the client's, defaulted only if its flags say so.
+			sent := acl != nil && acl.Parts&entity.ACLAccess != 0
+			list := entity.ACLFromMode(next.Mode&entity.ModeRWX, file.IsDir())
+			if !sent {
+				list.Flags = entity.ACLDefaulted
+			}
 			b, has, err := get(tx, aclKey(share, file.ID))
 			if err != nil {
 				return err
@@ -145,13 +157,12 @@ func (f Files) SetAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 					return err
 				}
 			}
-			sent := acl != nil && acl.Parts&entity.ACLAccess != 0
 			if acl != nil {
 				list = acl.Over(list)
 			}
 			merged := has && a.Changes(entity.AttrMode) && !sent
 			if merged {
-				if list = list.WithMode(next.Mode&0o777, next.Owner, file.IsDir()); !list.Fits() {
+				if list = list.WithMode(next.Mode&entity.ModeRWX, next.Owner, file.IsDir()); !list.Fits() {
 					return merrs.NewInvalidArgumentError("the merged ACL would hold more entries than an ACL may")
 				}
 			}
@@ -161,7 +172,7 @@ func (f Files) SetAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 				}
 			}
 			if has || acl != nil {
-				next.Mode = next.Mode&^0o777 | list.Mode(next.Owner)
+				next.Mode = next.Mode&^entity.ModeRWX | list.Mode(next.Owner)
 			}
 		}
 		changed(tx, &next)
@@ -404,12 +415,11 @@ func (f Files) ACL(ctx context.Context, id entity.Identity, h entity.Handle, par
 }
 
 // aclOf is f's stored ACL, or, where none is stored, the one its mode
-// implies, which carries the defaulted flag (RFC 19 §4.1). The flag is set
-// here, on the read, so no list the store writes from a mode keeps it.
+// implies, which carries the defaulted flag (RFC 19 §4.1).
 func aclOf(r kv.Reader, f entity.File) (entity.ACL, error) {
 	b, ok, err := get(r, aclKey(f.Share, f.ID))
 	if err != nil || !ok {
-		acl := entity.ACLFromMode(f.Mode&0o777, f.IsDir())
+		acl := entity.ACLFromMode(f.Mode&entity.ModeRWX, f.IsDir())
 		acl.Flags = entity.ACLDefaulted
 		return acl, err
 	}
@@ -441,7 +451,7 @@ func (f Files) SetACL(ctx context.Context, id entity.Identity, h entity.Handle, 
 			return err
 		}
 		was := file.Version
-		file.Mode = file.Mode&^0o777 | acl.Mode(file.Owner)
+		file.Mode = file.Mode&^entity.ModeRWX | acl.Mode(file.Owner)
 		changed(tx, &file)
 		if err := tx.Set(aclKey(share, file.ID), encodeACL(acl)); err != nil {
 			return err

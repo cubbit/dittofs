@@ -257,23 +257,40 @@ func (n Namespace) Create(ctx context.Context, id entity.Identity, dir entity.Ha
 		// The umask applies only where no entry is inherited, an audit
 		// entry counting (RFC 19 §4.4); an access list sent gives the
 		// permission bits below in place of the mode's, umasked or not.
+		//
+		// decision: a new file inheriting only an audit entry ignores its
+		// umask, so 0666 under umask 022 stays 0666, as RFC 8275 §5 says
+		// a server SHOULD for a file inheriting any entry and RFC 19 §4.4
+		// keys it. Overturned if RFC 19 keys the umask on inherited access
+		// entries alone.
 		if !inherited {
-			f.Mode &^= nf.Umask & 0o777
+			f.Mode &^= nf.Umask & entity.ModeRWX
 		}
 		if inherited || nf.ACL != nil {
 			// A list holding no effective access entry gets the ones the
 			// mode implies, beside the inherit-only entries it keeps for its
 			// children, so the new file takes the mode sent and not one
 			// granting nothing (RFC 19 §4.4); an access list sent replaces
-			// it.
+			// it. One holding nothing else is the list RFC 19 §4.1 gives a
+			// file with no stored ACL, defaulted, unless the set names the
+			// access list, which makes it the client's.
 			//
 			// decision: a create naming the audit list alone, with nothing
 			// inherited, is given that access list too, the umask applied,
 			// as RFC 19 §4.4 gives an inherited list holding no effective
 			// access entry. Overturned if RFC 19 gives such a file another
 			// one.
+			//
+			// decision: the mode's entries beside inherited inherit-only
+			// ones are not defaulted: the list holds entries inheritance
+			// computed, not a default (RFC 19 §2.6), and RFC 8881 §6.4.3.2
+			// has a client replace a defaulted list whole, which would drop
+			// them. Overturned if RFC 19 §4.1 gives such a list the flag.
 			if !slices.ContainsFunc(acl.Entries, entity.ACE.Effective) {
-				acl.Entries = append(entity.ACLFromMode(f.Mode&0o777, f.IsDir()).Entries, acl.Entries...)
+				if len(acl.Entries) == 0 && (nf.ACL == nil || nf.ACL.Parts&entity.ACLAccess == 0) {
+					acl.Flags |= entity.ACLDefaulted
+				}
+				acl.Entries = append(entity.ACLFromMode(f.Mode&entity.ModeRWX, f.IsDir()).Entries, acl.Entries...)
 			}
 			if nf.ACL != nil {
 				if nf.ACL.Parts&entity.ACLAudit != 0 {
@@ -288,7 +305,7 @@ func (n Namespace) Create(ctx context.Context, id entity.Identity, dir entity.Ha
 			if !acl.Fits() {
 				return &merrs.StoreError{Code: merrs.ErrNoSpace, Message: "the new file's ACL passes the entry limit"}
 			}
-			f.Mode = f.Mode&^0o777 | acl.Mode(f.Owner)
+			f.Mode = f.Mode&^entity.ModeRWX | acl.Mode(f.Owner)
 			if err := tx.Set(aclKey(share, f.ID), encodeACL(acl)); err != nil {
 				return err
 			}

@@ -710,7 +710,7 @@ func TestAMalformedACLSetRecallsNothing(t *testing.T) {
 	before := s.stored(t, h)
 	cc := &countingChecks{Checks: s.checks}
 	s.checks = cc
-	over := vfs.ACL{Entries: slices.Repeat([]entity.ACE{ownerRW}, 129)}
+	over := vfs.ACL{Entries: slices.Repeat([]entity.ACE{ownerRW}, entity.MaxACEs+1)}
 	wrong := vfs.ACL{Entries: []entity.ACE{everyoneAudit}}
 	for name, set := range map[string]vfs.ACLSet{
 		"naming no list":                     {ACL: over, Parts: vfs.ACLListFlags},
@@ -884,6 +884,9 @@ func TestSetAttrCarriesTheACLAndTheModeMask(t *testing.T) {
 		{Type: entity.ACEAllow, Mask: entity.ReadData | entity.WriteData | entity.Execute, Who: entity.Owner},
 		{Type: entity.ACEAllow, Mask: entity.ReadData, Who: entity.Everyone},
 	}
+	// With an ACL stored, which a chmod alone would merge into: the list
+	// implies 0744, which a merge of 0750 would cut to 0740.
+	s.must(t, s.setACL(t, alice, h, vfs.ACLAccess, entity.ACLFromMode(0o644, false)))
 	w, err := s.SetAttr(ctx, alice, vfs.Target{H: h}, vfs.AttrChange{Attrs: entity.Attrs{}.WithMode(0o4750), ACL: &vfs.ACLSet{ACL: vfs.ACL{Entries: sent}, Parts: vfs.ACLAccess}})
 	if err != nil || w.After.Mode != 0o4744 {
 		t.Fatalf("mode 04750 with an access list: mode %o, %v; want 4744, setuid and the list's own bits", w.After.Mode, err)
@@ -907,7 +910,7 @@ func TestSetAttrCarriesTheACLAndTheModeMask(t *testing.T) {
 // judges a masked mode by the bits its mask names.
 func TestChangeInJudgesTheACLSetAndTheMaskedMode(t *testing.T) {
 	const security = openstate.ChangeAttrs | openstate.ChangeSecurity
-	perm, all := uint32(0o777), uint32(0o7777)
+	perm, all := entity.ModeRWX, entity.ModePerm
 	for _, c := range []struct {
 		name string
 		ch   vfs.AttrChange
@@ -966,7 +969,7 @@ func TestACreateCarriesItsACLSetAndUmask(t *testing.T) {
 	}
 	r, err = s.Create(ctx, alice, d, []byte("audited"), vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: entity.Attrs{}.WithMode(0o666), Umask: 0o022})
 	s.must(t, err)
-	if got, want := s.stored(t, r.Handle), (vfs.ACL{Entries: entity.ACLFromMode(0o666, false).Entries, Audit: []entity.ACE{kept}}); r.File.Mode != 0o666 || !reflect.DeepEqual(got, want) {
+	if got, want := s.stored(t, r.Handle), (vfs.ACL{Entries: entity.ACLFromMode(0o666, false).Entries, Flags: entity.ACLDefaulted, Audit: []entity.ACE{kept}}); r.File.Mode != 0o666 || !reflect.DeepEqual(got, want) {
 		t.Errorf("a create with mode 0666 and umask 022 inheriting only an audit entry: mode %o and ACL %+v; want 666 and %+v", r.File.Mode, got, want)
 	}
 	if got, err := s.Access(ctx, alice, r.Handle, nil, entity.ReadData|entity.WriteData); err != nil || got != entity.ReadData|entity.WriteData {
@@ -987,15 +990,15 @@ func TestACreatePastTheEntryLimitIsNoSpace(t *testing.T) {
 	admin, alice := proven(s.fs.Admin.Principal, inLab), proven(s.alice.Principal, inLab)
 	d, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "wide", kvstore.Dir(0o777))
 	pass := entity.ACE{Type: entity.ACEAllow, Flags: entity.ACEFileInherit, Mask: entity.ModeRights(7, true), Who: entity.Everyone}
-	s.must(t, s.setACL(t, admin, d, vfs.ACLAccess, vfs.ACL{Entries: slices.Repeat([]entity.ACE{pass}, 127)}))
+	s.must(t, s.setACL(t, admin, d, vfs.ACLAccess, vfs.ACL{Entries: slices.Repeat([]entity.ACE{pass}, entity.MaxACEs-1)}))
 	dir := func(mode uint32) vfs.CreateArgs {
 		return vfs.CreateArgs{Kind: vfs.CreateDir, Attrs: entity.Attrs{}.WithMode(mode)}
 	}
-	// 127 inherit-only copies and the one entry 0700 implies; 0770 implies two.
+	// The inherit-only copies and the one entry 0700 implies; 0770 implies two.
 	r, err := s.Create(ctx, alice, d, []byte("full"), dir(0o700))
 	s.must(t, err)
-	if n := len(s.stored(t, r.Handle).Entries); n != 128 {
-		t.Errorf("a create at the entry limit stored %d entries, want 128", n)
+	if n := len(s.stored(t, r.Handle).Entries); n != entity.MaxACEs {
+		t.Errorf("a create at the entry limit stored %d entries, want %d", n, entity.MaxACEs)
 	}
 	if _, err := s.Create(ctx, alice, d, []byte("over"), dir(0o770)); !errors.Is(err, vfs.ErrNoSpace) {
 		t.Errorf("a create one entry past the limit: %v, want ErrNoSpace", err)

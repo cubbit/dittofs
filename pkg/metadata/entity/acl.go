@@ -426,6 +426,9 @@ func (a *ACL) grant(who Principal, m AccessMask) {
 	a.Entries = append(a.Entries, ACE{Type: ACEAllow, Mask: m, Who: who})
 }
 
+// MaxACEs is RFC 19 §2.8's limit on the entries of one list.
+const MaxACEs = 128
+
 // Fits reports whether each list is within RFC 19 §2.8's limit, counted as
 // a security descriptor spells it: at most 128 entries, an effective and
 // inheritable OWNER@ or GROUP@ entry counting two. The limit's 64 KiB bound
@@ -439,7 +442,7 @@ func (a ACL) Fits() bool {
 				n++
 			}
 		}
-		if n > 128 {
+		if n > MaxACEs {
 			return false
 		}
 	}

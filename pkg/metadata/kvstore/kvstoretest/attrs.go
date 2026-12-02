@@ -747,12 +747,20 @@ func testACLListFlags(t *testing.T, kvo Opener) {
 	}
 
 	plain, _ := f.create(f.admin, f.root, "plain", regular(0o640))
-	if got, want := f.acl(plain), (entity.ACL{Entries: entity.ACLFromMode(0o640, false).Entries, Flags: entity.ACLDefaulted}); !reflect.DeepEqual(got, want) {
+	want := entity.ACL{Entries: entity.ACLFromMode(0o640, false).Entries, Flags: entity.ACLDefaulted}
+	if got := f.acl(plain); !reflect.DeepEqual(got, want) {
 		t.Errorf("a file with no stored ACL reads %+v, want the list its mode implies, defaulted: %+v", got, want)
 	}
+	// A set of the audit list alone leaves the access list as it read,
+	// defaulted (RFC 7 §2.6); one of the access list makes it the client's.
+	must(t, errOf(files.SetAttrs(ctx, sec, plain, entity.Attrs{}, nil, &entity.ACLSet{ACL: entity.ACL{Audit: []entity.ACE{audit(entity.Everyone, 0)}}, Parts: entity.ACLAudit})))
+	if got := f.acl(plain); got.Flags != entity.ACLDefaulted || !reflect.DeepEqual(got.Entries, want.Entries) {
+		t.Errorf("a set of the audit list alone over a file with no stored ACL left access flags %b and entries %+v, want %b and %+v", got.Flags, got.Entries, entity.ACLDefaulted, want.Entries)
+	}
 	sent := &entity.ACLSet{ACL: entity.ACL{Entries: []entity.ACE{allow(entity.Owner, entity.ReadData)}}, Parts: entity.ACLAccess}
-	must(t, errOf(files.SetAttrs(ctx, sec, plain, entity.Attrs{}, nil, sent)))
-	if got := f.acl(plain); got.Flags != 0 {
+	bare, _ := f.create(f.admin, f.root, "bare", regular(0o640))
+	must(t, errOf(files.SetAttrs(ctx, sec, bare, entity.Attrs{}, nil, sent)))
+	if got := f.acl(bare); got.Flags != 0 {
 		t.Errorf("a set of the access list without its flags over a file with no stored ACL stored flags %b, want none", got.Flags)
 	}
 }
@@ -876,7 +884,7 @@ func testACLSetByParts(t *testing.T, kvo Opener) {
 }
 
 // oversize is one list past RFC 19 §2.8's limit, every entry e.
-func oversize(e entity.ACE) []entity.ACE { return slices.Repeat([]entity.ACE{e}, 129) }
+func oversize(e entity.ACE) []entity.ACE { return slices.Repeat([]entity.ACE{e}, entity.MaxACEs+1) }
 
 // RFC 19 §4.3: a set of the access list with the mode stores the list as
 // sent, takes only setuid, setgid and sticky from the mode, and stores the
@@ -897,7 +905,9 @@ func testModeWithACL(t *testing.T, kvo Opener) {
 		allow(entity.Everyone, entity.ReadData),
 	}
 	set := &entity.ACLSet{ACL: entity.ACL{Entries: sent}, Parts: entity.ACLAccess}
-	// The list implies 0744, which a merge of 0750 would cut to 0740.
+	// With an ACL stored, which a chmod alone would merge into: the list
+	// implies 0744, which a merge of 0750 would cut to 0740.
+	must(t, errOf(files.SetACL(ctx, alice, h, entity.ACLFromMode(0o644, false))))
 	got, err := files.SetAttrs(ctx, alice, h, entity.Attrs{}.WithMode(0o4750), nil, set)
 	if err != nil || got.Mode != 0o4744 {
 		t.Fatalf("mode 04750 with an access list: mode %o, %v; want 4744, setuid and the list's own bits", got.Mode, err)
@@ -965,6 +975,24 @@ func testModeMask(t *testing.T, kvo Opener) {
 		if after := f.acl(h); !reflect.DeepEqual(before, after) || after.Mode(alice.Principal) != 0o650 {
 			t.Errorf("a zero mask on a file with %s left the ACL %+v implying %o, want %+v implying 650", name, after, after.Mode(alice.Principal), before)
 		}
+	}
+	// A clear of setuid or setgid touches only bits the mask names: alice,
+	// not in staff, keeps her program's setgid under a mask of the other
+	// bits, and bob, holding write the ACL, its setuid and setgid too.
+	staff := f.group("staff")
+	bob := f.member("bob", entity.Principal{})
+	prog, _ := f.create(alice, pub, "prog", regular(0o755))
+	must(t, errOf(files.SetAttrs(ctx, f.admin, prog, entity.Attrs{}.WithGroup(staff), nil, nil)))
+	must(t, errOf(files.SetAttrs(ctx, f.admin, prog, entity.Attrs{}.WithMode(0o6755), nil, nil)))
+	if got, err := masked(prog, 0o005, 0o007); err != nil || got.Mode != 0o6755 {
+		t.Errorf("mode 05 under mask 007 by the owner, not in the file's group, of a 6755 file: mode %o, %v; want 6755", got.Mode, err)
+	}
+	pacl := entity.ACLFromMode(0o755, false)
+	pacl.Entries = append(pacl.Entries, allow(bob.Principal, entity.ReadData|entity.WriteACL))
+	must(t, errOf(files.SetACL(ctx, alice, prog, pacl)))
+	mask := uint32(0o007)
+	if got, err := files.SetAttrs(ctx, bob, prog, entity.Attrs{}.WithMode(0o005), &mask, nil); err != nil || got.Mode != 0o6755 {
+		t.Errorf("mode 05 under mask 007 by a non-owner holding write the ACL of a 6755 file: mode %o, %v; want 6755", got.Mode, err)
 	}
 	zero := uint32(0)
 	if _, err := files.SetAttrs(ctx, alice, plain, entity.Attrs{}.WithModify(time.Unix(1, 0)), &zero, nil); !isCode(err, merrs.ErrInvalidArgument) {
@@ -1066,22 +1094,30 @@ func testCreateWithACL(t *testing.T, kvo Opener) {
 	}
 
 	// The audit list alone, with nothing inherited: the mode governs, the
-	// umask applied, beside the audit list sent.
+	// umask applied, its list defaulted (RFC 19 §4.1), beside the audit
+	// list sent.
 	h, made = f.create(sec, pub, "watched", kvstore.NewFile{Type: entity.Regular, Mode: 0o666, Umask: 0o022,
 		ACL: &entity.ACLSet{ACL: entity.ACL{Audit: own}, Parts: entity.ACLAudit}})
-	if got := f.acl(h); made.Mode != 0o644 || !reflect.DeepEqual(got, entity.ACL{Entries: entity.ACLFromMode(0o644, false).Entries, Audit: own}) {
-		t.Errorf("a create naming the audit list alone: mode %o and ACL %+v; want 644, its ACL and the audit list sent", made.Mode, got)
+	if got, want := f.acl(h), (entity.ACL{Entries: entity.ACLFromMode(0o644, false).Entries, Flags: entity.ACLDefaulted, Audit: own}); made.Mode != 0o644 || !reflect.DeepEqual(got, want) {
+		t.Errorf("a create naming the audit list alone: mode %o and ACL %+v; want 644 and %+v", made.Mode, got, want)
+	}
+	// The access list alone, with nothing inherited: the client's list, not
+	// defaulted.
+	h, _ = f.create(sec, pub, "mine", kvstore.NewFile{Type: entity.Regular, Mode: 0o644, ACL: access})
+	if got := f.acl(h); got.Flags != 0 {
+		t.Errorf("a create naming the access list without its flags stored access flags %b, want none", got.Flags)
 	}
 
 	// A parent passing down only an audit entry: the new file inherits an
 	// entry, so the umask is ignored, and its list, holding no access entry,
-	// holds the one the mode sent implies, which grants the owner the file.
+	// holds the one the mode sent implies, defaulted, which grants the owner
+	// the file.
 	logged, _ := f.create(alice, pub, "logged", directory(0o777))
 	must(t, errOf(files.SetAttrs(ctx, sec, logged, entity.Attrs{}, nil, &entity.ACLSet{Parts: entity.ACLAudit, ACL: entity.ACL{
 		Audit: []entity.ACE{audit(entity.Everyone, inherits)},
 	}})))
 	h, made = f.create(alice, logged, "notes", kvstore.NewFile{Type: entity.Regular, Mode: 0o666, Umask: 0o022})
-	if got, want := f.acl(h), (entity.ACL{Entries: entity.ACLFromMode(0o666, false).Entries, Audit: inherited}); made.Mode != 0o666 || !reflect.DeepEqual(got, want) {
+	if got, want := f.acl(h), (entity.ACL{Entries: entity.ACLFromMode(0o666, false).Entries, Flags: entity.ACLDefaulted, Audit: inherited}); made.Mode != 0o666 || !reflect.DeepEqual(got, want) {
 		t.Errorf("a create with mode 0666 and umask 022 inheriting only an audit entry: mode %o and ACL %+v; want 666 and %+v", made.Mode, got, want)
 	}
 	if err := files.Authorize(ctx, alice, h, nil, entity.ReadData|entity.WriteData); err != nil {
@@ -1141,8 +1177,8 @@ func testCreateUnderFileInheritEntries(t *testing.T, kvo Opener) {
 		e.Flags |= entity.ACEInheritOnly | entity.ACEInherited
 		want = append(want, e)
 	}
-	if got := f.acl(d).Entries; made.Mode&0o777 != 0o750 || !reflect.DeepEqual(got, want) {
-		t.Errorf("a directory with mode 0750 and umask 077 inheriting only inherit-only entries: mode %o and entries %+v; want 750 and %+v", made.Mode, got, want)
+	if got := f.acl(d); made.Mode&entity.ModeRWX != 0o750 || !reflect.DeepEqual(got.Entries, want) || got.Flags != 0 {
+		t.Errorf("a directory with mode 0750 and umask 077 inheriting only inherit-only entries: mode %o, entries %+v and flags %b; want 750, %+v and none, holding inherited entries", made.Mode, got.Entries, got.Flags, want)
 	}
 	if err := files.Authorize(ctx, alice, d, nil, entity.AddFile|entity.ListDirectory); err != nil {
 		t.Errorf("the owner's add a file and list of her directory: %v", err)
@@ -1165,11 +1201,11 @@ func testCreatePastTheEntryLimit(t *testing.T, kvo Opener) {
 	pub, _ := f.create(f.admin, f.root, "pub", directory(0o777))
 	top, _ := f.create(alice, pub, "top", directory(0o777))
 	pass := entity.ACE{Type: entity.ACEAllow, Flags: entity.ACEFileInherit, Mask: entity.ModeRights(7, true), Who: entity.Everyone}
-	must(t, errOf(files.SetACL(ctx, alice, top, entity.ACL{Entries: slices.Repeat([]entity.ACE{pass}, 127)})))
-	// 127 inherit-only copies and the one entry 0700 implies; 0770 implies two.
+	must(t, errOf(files.SetACL(ctx, alice, top, entity.ACL{Entries: slices.Repeat([]entity.ACE{pass}, entity.MaxACEs-1)})))
+	// The inherit-only copies and the one entry 0700 implies; 0770 implies two.
 	d, _ := f.create(alice, top, "full", directory(0o700))
-	if n := len(f.acl(d).Entries); n != 128 {
-		t.Errorf("a create at the entry limit stored %d entries, want 128", n)
+	if n := len(f.acl(d).Entries); n != entity.MaxACEs {
+		t.Errorf("a create at the entry limit stored %d entries, want %d", n, entity.MaxACEs)
 	}
 	id := entity.NewFileID()
 	if _, _, err := ns.Create(ctx, alice, top, []byte("over"), kvstore.NewFile{ID: id, Type: entity.Directory, Mode: 0o770}); !isCode(err, merrs.ErrNoSpace) {
