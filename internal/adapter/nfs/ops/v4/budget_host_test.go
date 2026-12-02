@@ -36,7 +36,7 @@ const (
 	statusRepTooBigToCache = 10067
 	statusTooManyOps       = 10070
 
-	opSized    = 3  // OP_ACCESS, a code no row holds yet: a member that declares a size
+	opSized    = 19 // OP_OPENATTR, a code no row holds yet: a member that declares a size
 	opReadish  = 25 // OP_READ: a member that clamps its own count
 	opReadish2 = 26 // OP_READLINK: the same member under a row that does not clamp
 

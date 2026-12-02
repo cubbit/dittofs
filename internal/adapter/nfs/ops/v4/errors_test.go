@@ -78,7 +78,7 @@ func TestTheBudgetRefusalsHaveTheirStatus(t *testing.T) {
 		{"a reply past the cached size", errRepTooBigToCache, 10067},
 		{"more operations than granted", errTooManyOps, 10070},
 	} {
-		s, reply, _ := memberErrors().Map(c.err, &core.Op{Code: opSequence}, 1)
+		s, reply, _, _ := memberErrors().Map(c.err, &core.Op{Code: opSequence}, 1)
 		if !reply || uint32(s) != c.want {
 			t.Errorf("%s answers status %d, reply %v; want status %d", c.name, s, reply, c.want)
 		}
