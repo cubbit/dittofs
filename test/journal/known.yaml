@@ -416,14 +416,6 @@
   issue: '#3596'
   message: 'the failed write''s zero slot was reported as damage or a torn tail'
 
-- test: TestRFC28C_TruncatedSealedSegment
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the segment is cut; the reopen is then refused at recovery: the named predecessor''s missing end is a range that names no record, which recovery refuses rather than counting. Needs recovery that counts a range naming no record as a loss and opens over it.'
-  issue: '#3596'
-  message: 'a named predecessor''s missing end at [525168,525364) that names no record'
-
 - test: TestRFC28C_BitsSurviveRestart
   status: fail
   fix: planned
@@ -472,21 +464,21 @@
   issue: '#5227'
   message: 'recovery read 0 segments by catalog, want 1'
 
-- test: TestRFC28C_ScanResynchronises
+- test: TestRFC28Reconcile_V6NeverServed
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the open refuses over the bad record the scan should have stepped past: a refused range that names no record. Needs recovery by scan that resynchronises past a bad record instead of refusing the open over what the catalog cannot name.'
-  issue: '#3596'
-  message: 'that names no record'
+  reason: 'R27 and RFC 28 section 4.2''s own wording: the open''s half is green (the T7.17 withdrawal — the range counts, the journal opens, the reconcile is owed on disk), but the superseded v6 reads back as current until the engine''s start gates a journal owing a reconcile on Recovery.Owed: nothing in the journal package consumes the flag, so the fail-open the classing''s withdrawal marker states is pinned red here. Fixed by #6315''s epic-19 gate composes with the recording side (RFC 8 section 2.5).'
+  issue: '#6315'
+  message: 'the superseded v6 is served as current'
 
 - test: TestRFC28C_SealMarkerCopiedIntoAPayload
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the seal marker is copied into a payload; the crash''s reopen is then refused at recovery: a refused range that names no record, which recovery refuses rather than counting. Needs recovery that counts a range naming no record as a loss and opens over it.'
-  issue: '#3596'
-  message: 'a refused range at [65688,65792) that names no record'
+  reason: 'The open counts the refused range and proceeds (the T7.17 half of this row is green); the remaining half fails on the planted marker itself: the copy is a genuine marker planted to verify at the offset it names, and the scan stops there, so a synced record past the payload never attaches — lost uncounted at the open. The record-layout row wants a scan never to stop at a marker a payload covers; the walk as written honours any verifying marker wherever it lies. Filed to the RFC 28 owner as #7183: until the ruling lands, this row stays graded red under it.'
+  issue: '#7183'
+  message: 'after a scan through the copied marker'
 
 - test: TestRFC28C_SpareIsWholeOrAbsent/create
   status: fail
@@ -576,134 +568,6 @@
   issue: '#3596'
   message: 'stub: Restamp'
 
-
-- test: TestDamage_BitFlip/record_header_scanned/magic
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: 'a refused range at [142848,147048) that names no record'
-
-- test: TestDamage_BitFlip/record_header_scanned/kind
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: 'a refused range at [142848,147048) that names no record'
-
-- test: TestDamage_BitFlip/record_header_scanned/reserved_5
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: 'a refused range at [142848,147048) that names no record'
-
-- test: TestDamage_BitFlip/record_header_scanned/segment_id
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: 'a refused range at [142848,147048) that names no record'
-
-- test: TestDamage_BitFlip/record_header_scanned/file_id
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: 'a refused range at [142848,147048) that names no record'
-
-- test: TestDamage_BitFlip/record_header_scanned/file_offset
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: 'a refused range at [142848,147048) that names no record'
-
-- test: TestDamage_BitFlip/record_header_scanned/length
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: 'a refused range at [142848,147048) that names no record'
-
-- test: TestDamage_BitFlip/record_header_scanned/sequence_number
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: 'a refused range at [142848,147048) that names no record'
-
-- test: TestDamage_BitFlip/record_header_scanned/version_epoch
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: 'a refused range at [142848,147048) that names no record'
-
-- test: TestDamage_BitFlip/record_header_scanned/version_counter
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: 'a refused range at [142848,147048) that names no record'
-
-- test: TestDamage_BitFlip/record_header_scanned/share_tag
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: 'a refused range at [142848,147048) that names no record'
-
-- test: TestDamage_BitFlip/record_header_scanned/synced_through
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: 'a refused range at [142848,147048) that names no record'
-
-- test: TestDamage_BitFlip/record_header_scanned/payload_checksum
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: 'a refused range at [142848,147048) that names no record'
-
-- test: TestDamage_BitFlip/record_header_scanned/own_offset
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: 'a refused range at [142848,147048) that names no record'
-
-- test: TestDamage_BitFlip/record_header_scanned/header_checksum
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: 'a refused range at [142848,147048) that names no record'
-
-- test: TestDamage_BitFlip/write_body_scanned/header_checksum_of_offloaded_record
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check now fails on its own assertion, an open-time report of damage the recovery epic owes.'
-  issue: '#3596'
-  message: 'a refused range at [48,4248) that names no record'
 
 - test: TestDamage_DirectoryRestored
   status: fail

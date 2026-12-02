@@ -3,7 +3,6 @@ package recovery
 import (
 	"context"
 	"errors"
-	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -21,19 +20,46 @@ import (
 // answers: an error that is core.ErrOpenRefused, text naming the segment
 // and the range's exact offsets, and a directory of the same files and bytes,
 // a spare's temporary name apart (assertOnlySpareUnlinks).
-func wantRefused(t *testing.T, r *rig, id core.SegmentID, off, end int64) {
+// wantCounted runs the open and holds the range [off, end) of segment id
+// counted: the open succeeds, the segment is reported damaged, and the range
+// enters the answer's Ranges with exactly the bounds the caller names. The
+// counted segment alone may change — the cut-and-seal phase seals it with
+// its marker and no footer, the shape a counted range forces — and no other
+// file the directory held changes: an spares the run re-adopts or unlinks
+// keep their own bytes.
+func wantCounted(t *testing.T, r *rig, id core.SegmentID, off, end int64) {
 	t.Helper()
 	before := r.snapshot()
-	_, err := Run(context.Background(), r.runDeps(), core.Version{}, journalID, nil)
-	if !errors.Is(err, core.ErrOpenRefused) {
-		t.Fatalf("Run got err %v, want one wrapping core.ErrOpenRefused", err)
+	st, err := Run(context.Background(), r.runDeps(), core.Version{}, journalID, nil)
+	if err != nil {
+		t.Fatalf("Run over a range that names no record got err %v, want the open to count it", err)
 	}
-	for _, want := range []string{fmt.Sprintf("segment %d", id), fmt.Sprintf("[%d,%d)", off, end)} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("Run's refusal reads %q, want it to name %q", err.Error(), want)
+	if len(st.Tails.Ranges) != 1 {
+		t.Fatalf("the open counted %d ranges, want the one: %+v", len(st.Tails.Ranges), st.Tails.Ranges)
+	}
+	if got, want := st.Tails.Ranges[0], (core.NamedRange{Segment: id, Start: off, End: end}); got != want {
+		t.Errorf("the counted range = %+v, want %+v", got, want)
+	}
+	if !slices.Contains(st.Tails.Damaged, id) {
+		t.Errorf("the segment %d holding a counted range is not reported damaged: %v", id, st.Tails.Damaged)
+	}
+	// Every file but the counted segment keeps the bytes it held.
+	for name, b := range before {
+		if name == format.SegmentName(id) {
+			continue
+		}
+		after, derr := r.seam.Durable(name)
+		if derr != nil {
+			if strings.HasSuffix(name, ".spare.tmp") {
+				continue
+			}
+			t.Errorf("Run removed %s, which no rule of this open may", name)
+			continue
+		}
+		if !slices.Equal(b, after) {
+			t.Errorf("Run changed %s: got %x, want the bytes it held %x", name, after, b)
 		}
 	}
-	assertOnlySpareUnlinks(t, before, r)
 }
 
 // namingSeg makes the segment that names predecessor pred.
@@ -49,7 +75,7 @@ func TestSyncedDamageInTheNewestSegmentIsCorruptionNeverATornTail(t *testing.T) 
 	r := newRig(t)
 	r.writeFormat()
 	r.plantSeg(1, seg)
-	wantRefused(t, r, 1, format.SegmentHeaderSize, endA)
+	wantCounted(t, r, 1, format.SegmentHeaderSize, endA)
 }
 
 func TestAZeroSlotBelowALaterRecordsSyncedThroughIsCorruption(t *testing.T) {
@@ -57,7 +83,7 @@ func TestAZeroSlotBelowALaterRecordsSyncedThroughIsCorruption(t *testing.T) {
 	r := newRig(t)
 	r.writeFormat()
 	r.plantSeg(1, slotSeg(1, func(slot int64) int64 { return slot + 16 }))
-	wantRefused(t, r, 1, endA, endA+16)
+	wantCounted(t, r, 1, endA, endA+16)
 }
 
 func TestTheRefusedRangeBoundaryOnSyncedThrough(t *testing.T) {
@@ -71,7 +97,7 @@ func TestTheRefusedRangeBoundaryOnSyncedThrough(t *testing.T) {
 		r := newRig(t)
 		r.writeFormat()
 		r.plantSeg(1, slotSeg(1, func(slot int64) int64 { return slot + 1 }))
-		wantRefused(t, r, 1, endA, endA+16)
+		wantCounted(t, r, 1, endA, endA+16)
 	})
 }
 
@@ -83,7 +109,7 @@ func TestANamedPredecessorTruncatedMidRecordFailsNamingItsMissingEnd(t *testing.
 	r.writeFormat()
 	r.plantSeg(1, cut)
 	r.plantSeg(2, namingSeg(2, 1))
-	wantRefused(t, r, 1, endA, int64(len(cut)))
+	wantCounted(t, r, 1, endA, int64(len(cut)))
 }
 
 func TestARecordHeaderRottedInASealedSegmentWithoutACatalogFailsTheOpen(t *testing.T) {
@@ -96,7 +122,7 @@ func TestARecordHeaderRottedInASealedSegmentWithoutACatalogFailsTheOpen(t *testi
 	r.writeFormat()
 	r.plantSeg(1, seg)
 	r.plantSeg(2, namingSeg(2, 1))
-	wantRefused(t, r, 1, endA, endB)
+	wantCounted(t, r, 1, endA, endB)
 }
 
 func TestARottedRecordHeaderWithAVerifyingCatalogIsDroppedNotRefused(t *testing.T) {
@@ -169,7 +195,7 @@ func TestANamedPredecessorWhoseSealMarkerAloneFailsIsDamageNeverARefusal(t *test
 	r.writeFormat()
 	r.plantSeg(1, b)
 	r.plantSeg(2, namingSeg(2, 1))
-	wantRefused(t, r, 1, markerOff, int64(len(b)))
+	wantCounted(t, r, 1, markerOff, int64(len(b)))
 }
 
 func TestTheMissingEndRangeOfANamedPredecessorHasTheRfcsBounds(t *testing.T) {
@@ -187,7 +213,7 @@ func TestTheMissingEndRangeOfANamedPredecessorHasTheRfcsBounds(t *testing.T) {
 			r.writeFormat()
 			r.plantSeg(1, sealed[:row.size])
 			r.plantSeg(2, namingSeg(2, 1))
-			wantRefused(t, r, 1, markerOff, row.size)
+			wantCounted(t, r, 1, markerOff, row.size)
 		})
 	}
 }
@@ -269,7 +295,7 @@ func TestAVerifyingTrailerNamingAFooterElsewhereIsNotTheExemption(t *testing.T) 
 	r.writeFormat()
 	r.plantSeg(1, b)
 	r.plantSeg(2, namingSeg(2, 1))
-	wantRefused(t, r, 1, markerOff, int64(len(b)))
+	wantCounted(t, r, 1, markerOff, int64(len(b)))
 }
 
 // TestARottedRecordHeaderInAnUnnamedSealedSegmentIsConfinedByItsFooter plants
@@ -367,6 +393,6 @@ func TestARottedRecordHeaderInAnUnnamedSealedSegmentIsConfinedByItsFooter(t *tes
 		b, r := plant()
 		b[len(b)-raw.TrailerSize-1] ^= 0xff // the last entry's byte: the footer checksum fails
 		r.plantSeg(1, b)
-		wantRefused(t, r, 1, endA, endB)
+		wantCounted(t, r, 1, endA, endB)
 	})
 }

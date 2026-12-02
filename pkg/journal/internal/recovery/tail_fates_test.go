@@ -384,7 +384,7 @@ func TestAZeroSlotAProofCoversRefusesTheOpen(t *testing.T) {
 	r := newRig(t)
 	r.writeFormat()
 	r.plantSeg(2, slotSeg(2, func(slot int64) int64 { return slot + 1 }))
-	wantRefused(t, r, 2, endA, endA+16)
+	wantCounted(t, r, 2, endA, endA+16)
 }
 
 func TestARefusedRangeInANamedSegmentRefusesTheOpen(t *testing.T) {
@@ -394,7 +394,7 @@ func TestARefusedRangeInANamedSegmentRefusesTheOpen(t *testing.T) {
 	// R's synced-through is below the slot: unnamed, this slot is torn.
 	r.plantSeg(1, slotSeg(1, func(slot int64) int64 { return slot - 1 }))
 	r.plantSeg(2, raw.SegmentHeader{Identity: journalID, ID: 2, Predecessor: 1}.Bytes())
-	wantRefused(t, r, 1, endA, endA+16)
+	wantCounted(t, r, 1, endA, endA+16)
 }
 
 func TestARefusedRangeInASealedSegmentRefusesTheOpen(t *testing.T) {
@@ -404,7 +404,7 @@ func TestARefusedRangeInASealedSegmentRefusesTheOpen(t *testing.T) {
 	r := newRig(t)
 	r.writeFormat()
 	r.plantSeg(1, seg)
-	wantRefused(t, r, 1, endA, endA+16)
+	wantCounted(t, r, 1, endA, endA+16)
 }
 
 func TestATornSlotAndATailRangeEndAtTheLastRecord(t *testing.T) {

@@ -8,7 +8,6 @@ import (
 	"hash/crc32"
 	"math"
 	"slices"
-	"strings"
 	"syscall"
 	"testing"
 
@@ -477,14 +476,15 @@ func TestCatalogDemotesEveryNoFooterToAScan(t *testing.T) {
 		segs, _ := r.plantSealed(catalogSteps(), stepsPerSegment, true)
 		name := format.SegmentName(segs[0])
 		r.rewrite(name, r.fileBytes(name)[:20]) // neither a whole header nor a trailer
-		_, err := Run(context.Background(), r.runDeps(), core.Version{}, journalID, nil)
-		if !errors.Is(err, core.ErrOpenRefused) {
-			t.Fatalf("Run over a named predecessor cut to 20 bytes got err %v, want one wrapping core.ErrOpenRefused", err)
+		st, err := Run(context.Background(), r.runDeps(), core.Version{}, journalID, nil)
+		if err != nil {
+			t.Fatalf("Run over a named predecessor cut to 20 bytes got err %v, want the missing end counted", err)
 		}
-		for _, want := range []string{fmt.Sprintf("segment %d", segs[0]), "[0,20)"} {
-			if !strings.Contains(err.Error(), want) {
-				t.Errorf("Run's refusal reads %q, want it to name %q", err.Error(), want)
-			}
+		// No record slot survived the cut, so the whole file is the
+		// missing end: one range [0, 20), the lowest-segment bounds.
+		want := core.NamedRange{Segment: segs[0], Start: 0, End: 20}
+		if len(st.Tails.Ranges) != 1 || st.Tails.Ranges[0] != want {
+			t.Errorf("the counted ranges = %+v, want the one missing end %+v", st.Tails.Ranges, want)
 		}
 	})
 
@@ -1377,7 +1377,7 @@ func TestCatalogRefusesAnUnreadableFooterRead(t *testing.T) {
 	}
 }
 
-// TestCatalogHoldsARecordItsHeaderReadCannotReturn holds R4's catalogue half:
+// TestCatalogHoldsARecordItsHeaderReadCannotReturn holds the catalogue's half of an unread record:
 // a verifying footer entry names a record whose header read no bounded
 // attempt returns, so the record is held as unread — its file and extent
 // from the entry — and the catalogue skips it, the scan resuming past it,

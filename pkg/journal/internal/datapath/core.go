@@ -1305,6 +1305,40 @@ func (c *Core) WaitRecordSpares(ctx context.Context, n int) error {
 	return c.pool.WaitRecordSpares(ctx, n)
 }
 
+// NextSeq issues the next sequence number from the journal's own counter:
+// the draw the open's own record takes, so no record the journal later
+// appends is outranked by the open's.
+func (c *Core) NextSeq() (core.Seq, error) { return c.counters.NextSeq() }
+
+// WaitHeadroomSpares waits for the headroom class to hold its target of
+// ready spares again — the remake a borrowed reconcile spare owes, served
+// before the open returns so no share meets the journal a headroom spare
+// short. Its error is the pool's class-scoped word.
+func (c *Core) WaitHeadroomSpares(ctx context.Context) error {
+	return c.pool.WaitHeadroomSpares(ctx)
+}
+
+// TakeReconcileSpare draws the reconcile spare for the open's own reconcile
+// record (Pool.TakeReconcile) — the reconcile class first, the headroom's
+// fallback behind it — retrying the class take through the pool's settle
+// when both stand short, as TakeReserve retries its own, so an open on a
+// device with room to make one spare draws it and the whole-goal answer a
+// full device would take never fails the fallback this record exists for.
+// The answer's second word says the spare came from the headroom: the open
+// then waits for its remake before it serves, so no share meets the journal
+// a headroom spare short where the space can make it up — and answers the
+// wait's refusal, the class's own, where it cannot.
+func (c *Core) TakeReconcileSpare(ctx context.Context) (core.SegmentID, bool, error) {
+	id, borrowed, err := c.pool.TakeReconcile()
+	if err == nil || !errors.Is(err, core.ErrNoSpace) {
+		return id, borrowed, err
+	}
+	if werr := c.pool.WaitReconcileDraw(ctx); werr != nil {
+		return 0, false, werr
+	}
+	return c.pool.TakeReconcile()
+}
+
 // TakeReserve draws one spare of the pool's repack reserve whose id is above
 // floor for the open's own copy (Pool.TakeReserveAbove), waiting for the pool's settle when the class is short — a wait for
 // the reserve class alone, as the open's loss records wait for their own

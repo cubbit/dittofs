@@ -1041,6 +1041,34 @@ func (f *Fixture) noteStale(name string) {
 	f.stale = append(f.stale, name)
 }
 
+// FailFrom makes the calls of op on a file matching key fail with ENOSPC
+// from the from-th call onward, count of them in n, zero failing every one
+// past it; the calls before from pass. more adds further [from, count]
+// pairs of the same shape — one rule each, ascending by from — so a leg
+// can fail one window of a call's ordinal sequence and let the calls
+// between and after it pass. The fault replaces any set before. key is a
+// pattern as sim.Match takes it. ENOSPC, not EIO, for the legs that model
+// a device out of room rather than failing.
+func (f *Fixture) FailFrom(op, key string, from, n int, more ...[2]int) {
+	f.tb.Helper()
+
+	rules := []sim.Rule{{
+		Op: op, Key: key, From: from, Count: n,
+		Action: sim.FaultAction{Err: syscall.ENOSPC},
+	}}
+	for _, m := range more {
+		rules = append(rules, sim.Rule{
+			Op: op, Key: key, From: m[0], Count: m[1],
+			Action: sim.FaultAction{Err: syscall.ENOSPC},
+		})
+	}
+	fault, err := sim.NewSchedule(1, f.clock, rules...)
+	if err != nil {
+		f.tb.Fatalf("fixture: fail %s on %s from %d: %v", op, key, from, err)
+	}
+	f.Seam.SetFault(fault)
+}
+
 // Drop makes every call of op on a file matching key report success and make
 // nothing durable, replacing any fault set before. op is one the seam can
 // drop: write, sync or sync_dir.

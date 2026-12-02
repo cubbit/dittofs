@@ -48,6 +48,7 @@ type (
 	NotOffloadedError     = core.NotOffloadedError
 	ReadOnlyState         = core.ReadOnlyState
 	UnreadableRangesError = core.UnreadableRangesError
+	RefusedOpen           = core.RefusedOpen
 )
 
 // The limits a NoSpaceError names; see Limit.
