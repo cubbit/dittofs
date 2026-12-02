@@ -23,6 +23,7 @@ type listed struct {
 	name   string
 	cookie uint64
 	attrs  bool
+	fattr  []byte // the entry's fattr3, when attrs
 	handle []byte
 	size   int // the entry's link, fileid, name and cookie
 }
@@ -76,6 +77,9 @@ func readReply(t *testing.T, b []byte, plus bool) reply {
 		e.size = 24 + (n+3)&^3
 		if plus {
 			if e.attrs = word() == 1; e.attrs {
+				if len(b) >= 84 {
+					e.fattr = bytes.Clone(b[:84])
+				}
 				skip(84)
 			}
 			if word() == 1 {
@@ -374,4 +378,32 @@ func TestReaddirNeverEndsInsideACollisionChain(t *testing.T) {
 			next.entries[0].name+next.entries[1].name != memory.CollideB+memory.CollideA {
 		t.Errorf("the next page is %+v, want the colliding pair first, under one cookie", next.entries)
 	}
+}
+
+// A READDIRPLUS after an UNSTABLE WRITE answers the file's size with the
+// staged bytes, as GETATTR does, not the size last committed.
+func TestReaddirplusAnswersStagedWrites(t *testing.T) {
+	g := newRig(t)
+	root := g.rn.Mem.Store.Root
+	h := g.create(t, root, "f", vfs.CreateArgs{Kind: vfs.CreateRegular})
+	data := bytes.Repeat([]byte("x"), 5000)
+	g.call(t, procWrite, &write3Args{File: nfsFH3{Data: h}, Count: uint32(len(data)), Stable: stableHow{How: unstable}, Data: data}, writeCall)
+	if got := g.file(t, h).Size; got != int64(len(data)) {
+		t.Fatalf("GETATTR's size after the write is %d, want %d", got, len(data))
+	}
+	r := g.readdirplus(t, g.admin, readdirplus3Args{Dir: nfsFH3{Data: root}, Dircount: 4096, Maxcount: 1 << 16})
+	for _, e := range r.entries {
+		if e.name != "f" {
+			continue
+		}
+		if !e.attrs {
+			t.Fatalf("f is listed without attributes")
+		}
+		// size is fattr3's sixth field, after five words.
+		if got := binary.BigEndian.Uint64(e.fattr[20:]); got != uint64(len(data)) {
+			t.Errorf("READDIRPLUS answered f's size %d, want the staged %d", got, len(data))
+		}
+		return
+	}
+	t.Fatalf("READDIRPLUS answered %d with %+v, want f listed", r.status, r.entries)
 }

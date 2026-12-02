@@ -148,9 +148,10 @@ suites:
       # The transforms' allocation checks, which skip under -race, run by name.
       transform-allocs:
         cmd: go test -timeout=5m -run=^TestAllocs ./pkg/transform/...
-      # The remote tier recorders' allocation checks, which skip under -race.
+      # The remote tier's allocation checks, the recorders' and the block codec's, which skip
+      # under -race.
       remote-allocs:
-        cmd: go test -timeout=5m -run=^TestAllocs ./internal/node/content/
+        cmd: go test -timeout=5m -run=^TestAllocs ./internal/node/content/ ./pkg/remote/codec/
       # The architecture rules, the CLI reference check and the scan for environment names the
       # start refuses read the whole module, so a change anywhere can break them, and the OpenAPI
       # document check reads openapi.json, a file that is no Go package's; with no {packages},

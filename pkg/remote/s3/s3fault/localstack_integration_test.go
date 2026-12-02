@@ -38,10 +38,10 @@ func TestLocalStackHTTPS(t *testing.T) {
 		tr.TLSClientConfig.RootCAs = roots
 		defer tr.CloseIdleConnections()
 		client := s3.New(s3.Options{
-			Region:       "us-east-1",
+			Region:       emulatorRegion,
 			BaseEndpoint: aws.String(endpoint),
 			UsePathStyle: true,
-			Credentials:  credentials.NewStaticCredentialsProvider("test", "test", ""),
+			Credentials:  credentials.NewStaticCredentialsProvider(emulatorKeyID, emulatorSecret, ""),
 			Retryer:      aws.NopRetryer{},
 			HTTPClient:   &http.Client{Timeout: 30 * time.Second, Transport: tr},
 		})
