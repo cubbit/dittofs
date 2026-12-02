@@ -17,21 +17,28 @@ type FaultService struct {
 }
 
 // fault is one armed fault: an error to answer, a status Renew is answered
-// with in inner's place, or a hold to wait on.
+// with in inner's place, the found and same flags ClientByName is answered
+// with, or a hold to wait on.
 type fault struct {
 	op     vfs.Op
 	err    error
 	answer *vfs.ClientStatus
+	byName *byNameAnswer
 	hold   *Hold
 }
+
+// byNameAnswer is what a scripted ClientByName answers: no record, and these
+// two flags.
+type byNameAnswer struct{ found, same bool }
 
 var _ vfs.Service = (*FaultService)(nil)
 
 // Faults is a Service that passes every call to inner, arguments and results
 // unchanged, until a test arms a fault: Fail answers a call an error in
-// inner's place, Hold keeps a call until the test releases it. Each fault
-// fires once, on the next call of its method, and every other call passes
-// through, so inner serves exactly the calls no error answered. Where several
+// inner's place, Hold keeps a call until the test releases it, and the Answer
+// cues give a call a result in inner's place. Each fault fires once, on the
+// next call of its method, and every other call passes through, so inner
+// serves exactly the calls no fault answered. Where several
 // faults are armed on one method, the one armed first fires on its next call
 // and the others on the calls after it, one each. Its methods are safe for
 // concurrent use.
@@ -54,6 +61,12 @@ func (f *FaultService) Fail(op vfs.Op, err error) {
 // it fires once as Fail does.
 func (f *FaultService) AnswerRenew(st vfs.ClientStatus) {
 	f.arm(&fault{op: vfs.OpRenew, answer: &st})
+}
+
+// AnswerClientByName makes the next call of ClientByName answer found and
+// same with no record, without reaching inner, and fires once as Fail does.
+func (f *FaultService) AnswerClientByName(found, same bool) {
+	f.arm(&fault{op: vfs.OpClientByName, byName: &byNameAnswer{found, same}})
 }
 
 // Hold makes the next call of op wait until Release, or until its context
@@ -121,7 +134,11 @@ func (f *FaultService) arm(a *fault) {
 // call fails with, or waits out a hold and answers the error the hold's Fail
 // set, nil where it set none.
 func (f *FaultService) at(ctx context.Context, op vfs.Op) error {
-	a := f.take(op)
+	return f.run(ctx, f.take(op))
+}
+
+// run applies the fault a, nil where none is armed, as at describes.
+func (f *FaultService) run(ctx context.Context, a *fault) error {
 	switch {
 	case a == nil:
 		return nil
@@ -186,8 +203,14 @@ func (f *FaultService) Record(ctx context.Context, c vfs.Call, cl vfs.ClientID) 
 	return f.inner.Record(ctx, c, cl)
 }
 
+// ClientByName takes its own fault rather than consult at, because an armed
+// answer hands the call its flags in inner's place and at answers errors only.
 func (f *FaultService) ClientByName(ctx context.Context, c vfs.Call, p vfs.Protocol, name []byte) (vfs.ClientRecord, bool, bool, error) {
-	if err := f.at(ctx, vfs.OpClientByName); err != nil {
+	a := f.take(vfs.OpClientByName)
+	if a != nil && a.byName != nil {
+		return vfs.ClientRecord{}, a.byName.found, a.byName.same, nil
+	}
+	if err := f.run(ctx, a); err != nil {
 		return vfs.ClientRecord{}, false, false, err
 	}
 	return f.inner.ClientByName(ctx, c, p, name)

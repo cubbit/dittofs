@@ -23,8 +23,8 @@ var (
 	errBadFlags      = errors.New("nfs4: an eia_flags bit a client may not set")
 )
 
-// The refusals CREATE_SESSION answers that no service error stands for (RFC
-// 8881 section 18.36.4).
+// The refusals CREATE_SESSION and RENEW answer that no service error stands for
+// (RFC 8881 section 18.36.4; RFC 7530 section 16.28.5).
 var (
 	errTooSmall      = errors.New("nfs4: a fore channel too small for a SEQUENCE reply")
 	errSeqMisordered = errors.New("nfs4: a CREATE_SESSION sequence out of order")

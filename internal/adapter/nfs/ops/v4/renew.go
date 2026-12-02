@@ -61,20 +61,23 @@ func (h *Handlers) Renew(ctx context.Context, r *core.Request, a renewArgs) (ren
 	}
 
 	// The service's Renew checks no owner, so the check is made here: a name
-	// with no confirmed record is stale, and another principal than its owner
-	// is refused (RFC 7530 section 16.28.5).
+	// with no confirmed record, or one a client of another ID now holds, is
+	// stale, and another principal than its owner is refused (RFC 7530
+	// section 16.28.5).
 	//
 	// ponytail: only the first RENEW algorithm of that section, the principal
 	// that confirmed the client ID. The second, any principal holding an OPEN
 	// of the client, waits for NFSv4.0 OPEN. Only the mapped principal is
 	// compared, not the RPC flavor or GSS mechanism the section also names,
 	// a low risk. Compare them when a client is shown renewing under another.
-	_, found, sameOwner, err := h.VFS.ClientByName(ctx, r.Call, vfs.ProtocolNFSv4, stored.Name)
+	// A record with no owner is renewed by any principal that names its ID,
+	// as ClientByName's sameOwner reads it.
+	cur, found, sameOwner, err := h.VFS.ClientByName(ctx, r.Call, vfs.ProtocolNFSv4, stored.Name)
 	if err != nil {
 		return renewRes{}, err
 	}
 
-	if !found {
+	if !found || cur.ID != cl {
 		return renewRes{}, &vfs.StateError{Kind: vfs.StateStaleClient}
 	}
 

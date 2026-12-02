@@ -120,12 +120,16 @@ func (h *Handlers) repeated(
 		return &vfs.StateError{Kind: vfs.StateStaleClient}
 	}
 
-	_, found, sameOwner, err := h.VFS.ClientByName(ctx, r.Call, vfs.ProtocolNFSv4, stored.Name)
+	cur, found, sameOwner, err := h.VFS.ClientByName(ctx, r.Call, vfs.ProtocolNFSv4, stored.Name)
 	if err != nil {
 		return err
 	}
 
-	if !found || !sameOwner {
+	if !found || cur.ID != cl {
+		return &vfs.StateError{Kind: vfs.StateStaleClient}
+	}
+
+	if !sameOwner {
 		return &vfs.StateError{Kind: vfs.StateClientInUse}
 	}
 

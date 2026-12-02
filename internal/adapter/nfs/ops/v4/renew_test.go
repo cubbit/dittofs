@@ -105,17 +105,6 @@ func TestRenewFromAnotherPrincipal(t *testing.T) {
 	e.sawOps(t)
 }
 
-// lapsedName is the service as it answers a client whose lease ran out before
-// the sweep ended it: the record is still stored, so Record reads it, but no
-// confirmed record holds its name any more.
-type lapsedName struct{ vfs.Service }
-
-func (lapsedName) ClientByName(
-	context.Context, vfs.Call, vfs.Protocol, []byte,
-) (vfs.ClientRecord, bool, bool, error) {
-	return vfs.ClientRecord{}, false, false, nil
-}
-
 // RENEW of a client whose name has no confirmed record is
 // NFS4ERR_STALE_CLIENTID, not NFS4ERR_ACCESS, and no Renew: the client then
 // recovers (RFC 21 section 5.4) instead of retrying another credential.
@@ -123,7 +112,19 @@ func TestRenewOfALapsedClientIsStale(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	e := newNode(t, rn, 7)
 	id := seed0(t, rn, plain(rn), "client-a", verifier0, callbackNetID, callbackAddr, false)
-	e.h.VFS = lapsedName{e.h.VFS}
+	rn.Faults.AnswerClientByName(false, false)
+
+	wantStatus(t, e.renew(t, plain(rn), id, adaptertest.Expect{}), statusStaleClient)
+	e.sawOps(t)
+}
+
+// RENEW of a client whose name another client's record now holds, the name
+// taken between the two reads, is stale too: the old ID is not the name's.
+func TestRenewOfAReplacedClientIsStale(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	e := newNode(t, rn, 7)
+	id := seed0(t, rn, plain(rn), "client-a", verifier0, callbackNetID, callbackAddr, false)
+	rn.Faults.AnswerClientByName(true, false)
 
 	wantStatus(t, e.renew(t, plain(rn), id, adaptertest.Expect{}), statusStaleClient)
 	e.sawOps(t)

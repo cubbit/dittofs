@@ -202,6 +202,25 @@ func TestSetClientIDConfirmRepeatedOtherPrincipal(t *testing.T) {
 	wantStatus(t, n.confirm(t, other, id, replyConfirm, adaptertest.Expect{}), statusInUse)
 }
 
+// A repeat of a client whose name no confirmed record holds, or one a client
+// of another ID holds, is stale as RENEW is, not CLID_INUSE.
+func TestSetClientIDConfirmRepeatedOfAReplacedName(t *testing.T) {
+	for name, found := range map[string]bool{"no record": false, "another client's": true} {
+		t.Run(name, func(t *testing.T) {
+			rn := adaptertest.NewRunner(t)
+			n := newNode(t, rn, 7)
+			id := seed0(t, rn, plain(rn), "client-a", verifier0, callbackNetID, callbackAddr, false)
+			rn.Faults.AnswerClientByName(found, true)
+
+			wantStatus(
+				t,
+				n.confirm(t, plain(rn), id, [8]byte{9, 9}, adaptertest.Expect{}),
+				statusStaleClient,
+			)
+		})
+	}
+}
+
 // A confirm naming the client ID of an NLM record is stale, not a server
 // fault from reading adapter bytes it does not hold.
 func TestSetClientIDConfirmNamingAnNLMRecord(t *testing.T) {
@@ -336,6 +355,30 @@ func TestSetClientIDConfirmThenExchangeIDIsAReboot(t *testing.T) {
 
 	if clientID(got) == id {
 		t.Errorf("EXCHANGE_ID answered the NFSv4.0 client's ID %d, want a new client", id)
+	}
+}
+
+// A SETCLIENTID of the name an NFSv4.1 client confirmed is the reboot of that
+// client, the reverse of the test above: a new client ID, whose confirm ends
+// the old one.
+func TestSetClientIDConfirmThenAnExchangeIDClientIsAReboot(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	n := newNode(t, rn, 7)
+	old := seed(t, rn, plain(rn), "client-a", bootOf(verifier0, 1), recBytes(t, 1, 1))
+
+	got := n.set(t, plain(rn), setArgs("client-a", verifier0, callbackNetID, callbackAddr, 7))
+	wantStatus(t, got, statusOK)
+
+	id := clientID(got)
+	if id == old {
+		t.Fatalf("SETCLIENTID answered the NFSv4.1 client's ID %d, want a new client", old)
+	}
+
+	wantStatus(t, n.confirm(t, plain(rn), id, replyConfirm, connects), statusOK)
+	// RENEW of a 4.1 record is stale with or without the reboot, so the
+	// confirm's end of the old client is read from the record itself.
+	if _, err := rn.Mem.Record(t.Context(), plain(rn), old); err == nil {
+		t.Fatalf("the NFSv4.1 client %d is still held after the confirm of its name", old)
 	}
 }
 

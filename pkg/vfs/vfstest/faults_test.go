@@ -122,6 +122,13 @@ func TestFaultsWrapsEveryMethodAsWritten(t *testing.T) {
 			size = 3
 		}
 
+		// ClientByName takes its own fault for the same reason: assignment,
+		// two ifs, return.
+		if name == "ClientByName" {
+			want = "f.take(vfs.OpClientByName)"
+			size = 4
+		}
+
 		body := fn.Body.List
 		var consult, pass string
 		if s, ok := body[0].(*ast.IfStmt); ok && s.Init != nil {
@@ -324,6 +331,31 @@ func TestHoldEndsWithTheCallsContext(t *testing.T) {
 	}
 	if !reached(reach) {
 		t.Error("the Create whose context ended did not reach inner")
+	}
+}
+
+// A scripted ClientByName answers its flags and no record in inner's place,
+// fires once, and the call after it passes through to inner.
+func TestAnswerClientByNameFiresOnce(t *testing.T) {
+	inner := vfstest.Faults(vfstest.Null{})
+	reach := inner.Hold(vfs.OpClientByName)
+	reach.Release()
+	s := vfstest.Faults(inner)
+	s.AnswerClientByName(true, false)
+
+	rec, found, same, err := s.ClientByName(t.Context(), vfs.Call{}, vfs.ProtocolNFSv4, nil)
+	if err != nil || !found || same || rec.ID != 0 {
+		t.Errorf("ClientByName answered %+v, %v, %v, %v, want no record, found, not same", rec, found, same, err)
+	}
+
+	if reached(reach) {
+		t.Error("the scripted ClientByName reached inner, want the armed answer in its place")
+	}
+
+	_, _, _, _ = s.ClientByName(t.Context(), vfs.Call{}, vfs.ProtocolNFSv4, nil)
+
+	if !reached(reach) {
+		t.Error("the call after the answer did not reach inner")
 	}
 }
 
