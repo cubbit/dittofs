@@ -319,6 +319,15 @@ func NewWithDirectory(dir directory.Dialer, authenticate func(*http.Request) (au
 	}
 }
 
+// NewWithDialClient is New whose adapters open their connections back to a
+// client, NLM's grants and notices among them, through dial rather than the
+// network's dialer.
+func NewWithDialClient(dial func(ctx context.Context, network string, from netip.Addr, to netip.AddrPort) (net.Conn, error)) func(Config) (*Node, error) {
+	return func(cfg Config) (*Node, error) {
+		return newNode(cfg, seams{dialClient: dial})
+	}
+}
+
 // NewWithDialers is New with dir and dc as identity's directory and domain
 // controllers' dialers, which New sets to the network ones, and
 // authenticate and signingKey as the API's, as NewSigning sets them.

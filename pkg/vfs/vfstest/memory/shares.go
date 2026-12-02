@@ -1,11 +1,16 @@
 package memory
 
 import (
+	"errors"
 	"net/netip"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
 	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -89,11 +94,40 @@ func (s *Service) Quiesce(t *testing.T, share vfs.ShareID) {
 	must(t, s.Store.Store.ControlPlane().SetShareState(t.Context(), share, entity.ShareEnabled, entity.ShareQuiesced))
 }
 
-// RemoveShare starts share's removal: its path leaves the share list, and
-// every handle into it is stale.
+// RemoveShare removes share as far as a node's removal ends its live state:
+// its path leaves the share list, every handle into it is stale, the calls
+// into it are joined, and its open state is dropped, each holder and waiter
+// told.
 func (s *Service) RemoveShare(t *testing.T, share vfs.ShareID) {
 	t.Helper()
 	sh, _, err := s.Store.Store.ShareIndex().Share(t.Context(), share)
 	must(t, err)
 	must(t, s.Store.Store.ControlPlane().DeleteShare(t.Context(), share, entity.SnapshotsRefuse, sh.Generation))
+	must(t, s.fs.JoinShare(t.Context(), share))
+	must(t, s.open.Recovery().DropShare(t.Context(), share, netip.Addr{}))
+}
+
+// AddUser adds a user record called name holding the uid uid, as an AUTH_SYS
+// caller claims it, and a SID, which a uid needs beside it, and answers its
+// principal. It holds no share grant.
+func (s *Service) AddUser(t *testing.T, name string, uid uint32) vfs.Principal {
+	t.Helper()
+	id := strconv.FormatUint(uint64(uid), 10)
+	u := entity.User{Principal: entity.NewUser(), Name: name, IDs: entity.ProtocolIDs{{Scheme: entity.SchemeUID, Value: id}, {Scheme: entity.SchemeSID, Value: "sid-" + id}}}
+	_, err := s.Store.Store.ControlPlane().PutUser(t.Context(), u, 0, entity.Alloc{})
+	must(t, err)
+	return u.Principal
+}
+
+// FailUserReads fails every read of a user record, and of the index from a
+// protocol ID to its user, with a store error from then on, so resolving a
+// caller fails as a store that cannot answer does.
+func (s *Service) FailUserReads(t *testing.T) {
+	t.Helper()
+	fail := sim.FaultAction{Err: errors.New("memory: injected store fault")}
+	sch, err := sim.NewSchedule(1, sim.NewTestClock(time.Unix(0, 0)),
+		sim.Rule{Op: kvtest.OpGet, Key: "U‖*", Action: fail},
+		sim.Rule{Op: kvtest.OpGet, Key: "PX*", Action: fail})
+	must(t, err)
+	s.faults.SetFault(sch)
 }

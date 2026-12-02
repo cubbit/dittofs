@@ -23,6 +23,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
 	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/sim"
@@ -39,6 +40,9 @@ type Service struct {
 	Clock   *sim.TestClock      // open state's and the filesystem's clock, which only a test advances
 
 	keytab []byte
+	faults *kvtest.FaultKV // beneath the store, passing every call until a test fails some
+	fs     *ivfs.Filesystem
+	open   *openstate.Table
 	stop   func() // stops the filesystem, then open state
 }
 
@@ -74,11 +78,13 @@ func NewCaseInsensitive(t *testing.T) *Service {
 // and whose SignIn holds keytab.
 func serve(t *testing.T, keytab []byte, fold entity.FoldRule) *Service {
 	t.Helper()
-	return over(t, kvstoretest.NewFoldFS(t, memKV, fold), keytab)
+	var faults *kvtest.FaultKV
+	return over(t, kvstoretest.NewFoldFS(t, faultKV(&faults), fold), keytab, faults)
 }
 
-// over is the filesystem over the store fs, whose SignIn holds keytab.
-func over(t *testing.T, fs *kvstoretest.FS, keytab []byte) *Service {
+// over is the filesystem over the store fs, whose KV is faults, and whose
+// SignIn holds keytab.
+func over(t *testing.T, fs *kvstoretest.FS, keytab []byte, faults *kvtest.FaultKV) *Service {
 	t.Helper()
 	clock := sim.NewTestClock(time.Unix(0, 0))
 	// The administrator holds a uid, so that it signs in as itself rather
@@ -103,7 +109,7 @@ func over(t *testing.T, fs *kvstoretest.FS, keytab []byte) *Service {
 	}
 	t.Cleanup(stop)
 	must(t, f.Start(t.Context()))
-	return &Service{Mutations: vfstest.RecordMutations(f), Store: fs, Content: content, Clock: clock, keytab: keytab, stop: stop}
+	return &Service{Mutations: vfstest.RecordMutations(f), Store: fs, Content: content, Clock: clock, keytab: keytab, faults: faults, fs: f, open: tab, stop: stop}
 }
 
 // Restart stops s and answers a new serving filesystem over s's store, as a
@@ -114,7 +120,7 @@ func over(t *testing.T, fs *kvstoretest.FS, keytab []byte) *Service {
 func (s *Service) Restart(t *testing.T) *Service {
 	t.Helper()
 	s.stop()
-	return over(t, s.Store, s.keytab)
+	return over(t, s.Store, s.keytab, s.faults)
 }
 
 // Admin is a call by the share's administrator, proven by a ticket under
@@ -131,6 +137,14 @@ func (s *Service) Admin() vfs.Call {
 type wallClock struct{}
 
 func (wallClock) Now() time.Time { return time.Now() }
+
+// faultKV opens memKV beneath a fault wrapper, which it stores in f.
+func faultKV(f **kvtest.FaultKV) func(testing.TB) kv.KV {
+	return func(tb testing.TB) kv.KV {
+		*f = kvtest.NewFaultKV(memKV(tb))
+		return *f
+	}
+}
 
 func memKV(tb testing.TB) kv.KV {
 	db, err := badgerkv.Open(badgerkv.Options{})
