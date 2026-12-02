@@ -4038,7 +4038,9 @@ other request. `core.Conn` offers that upgrade once, to the stage that asked —
 `StartTLS(cfg)`, asked by NFS's `Header` stage when it decodes the probe, and
 performed by `core` once the probe's reply is sent, if the router admitted it
 and its row answered with success — and from then on the reader and writer
-read and write through TLS; frame and every stage above it are unchanged. It
+read and write through TLS; frame and every stage above it are unchanged. In
+that handshake NFS negotiates the ALPN protocol `sunrpc` and no other (RFC 9289
+§5). It
 is asked at decode, on the reader, because by the time the reply is sent the
 reader may already be reading the client's `ClientHello` as a record: once it
 is asked, the reader reads no further record until the probe's call has ended,
@@ -4067,10 +4069,10 @@ adapters:
 | Setting | Means | Class |
 | --- | --- | --- |
 | `cert_file`, `key_file` | the server's certificate; DittoFS loads files and issues nothing | live: the files are re-read when they change, and handshakes begun afterwards use the new pair; a connection already upgraded keeps its session |
-| `client_ca` | require and verify a client certificate | live, for handshakes begun afterwards |
+| `client_ca` | require and verify a client certificate in every handshake; under `mode: opportunistic` a client that does not probe makes none, so it is served in plaintext and unauthenticated | live, for handshakes begun afterwards |
 | `mode: opportunistic` | a client that sends the `AUTH_TLS` probe is upgraded; one that does not is served in plaintext | live, for connections accepted afterwards |
 | `mode: off` | no TLS, the default; `cert_file`, `key_file` or `client_ca` set with it is refused | live, as above |
-| `mode: require` | any call before the upgrade but the `AUTH_TLS` probe is refused and the connection closed with no reply, except an `AUTH_TLS` call on another procedure, which is to be answered `MSG_DENIED` with `AUTH_ERROR` and `AUTH_BADCRED` first (RFC 9289 §4.1), then closed, by an error row that sets `CloseAfter` (§4.7); until the code for this lands, it is closed with no reply | as above |
+| `mode: require` | any call before the upgrade but the `AUTH_TLS` probe is refused and the connection closed with no reply, except an `AUTH_TLS` call on another procedure, which is answered `MSG_DENIED` with `AUTH_ERROR` and `AUTH_BADCRED` first (RFC 9289 §4.1), then closed, by an error row that sets `CloseAfter` (§4.7) | as above |
 
 The certificate loading and reload are the shared `tlsconfig` code the control
 plane's own listener uses ([RFC 23](rfc-23-control-plane.md)); the adapter adds
