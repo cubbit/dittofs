@@ -20,6 +20,11 @@ type Journal struct {
 	// without closing the core again.
 	closed atomic.Bool
 
+	// attached is set by the first Share that attaches a handle: until then
+	// no share has served, so an Acknowledge draws its loss records on the
+	// open reserve as the open's own are drawn.
+	attached atomic.Bool
+
 	// closeDone is closed when the first Close returns, so a Close that lost
 	// the flag's race waits for the winner's shutdown to finish before it
 	// answers ErrClosed. It exists exactly when core does, which is the

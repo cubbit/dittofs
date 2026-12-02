@@ -423,6 +423,7 @@ func OpenLosses(ctx context.Context, st *State, d *durability.Durability, headro
 	for _, l := range plan {
 		if !l.Deferred {
 			streams[d.StreamIndex(l.File)] = struct{}{}
+			st.Kinds.ReserveDrawn++
 		}
 	}
 	if len(streams) > 0 && waitForSpares != nil {

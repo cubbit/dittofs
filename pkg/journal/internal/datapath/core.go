@@ -290,6 +290,11 @@ type Core struct {
 	// every offer takes every extent. See offer.go.
 	offerPins *offerPins
 
+	// openReserveLeft is the open reserve's records the open's loss pass
+	// left undrawn, which an acknowledgement before any share attaches
+	// draws on; zero on a journal no open recovered.
+	openReserveLeft atomic.Int64
+
 	held, dirty, retained atomic.Int64
 	writtenBytes          atomic.Uint64
 	filledBytes           atomic.Uint64

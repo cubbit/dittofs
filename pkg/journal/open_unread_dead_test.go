@@ -390,9 +390,14 @@ func TestOpenUnreadFileKeepsItsOrder(t *testing.T) {
 // return); Sync naming the file fails ErrUnreadable; the OTHER file's read
 // serves; the fault lifts and the very next ReadAt serves W2's bytes, no
 // reopen.
-func TestAUnreadSyncedWriteGatesTheFileUntilItReads(t *testing.T) {
+// armUnreadSyncedWrite plants the row below's journal — W1 then W2 of
+// fileOf(1) over one extent in the catalogued, sealed segment 2, and the
+// newest segment 3 holding a write of fileOf(2) and naming 2 its
+// predecessor — and arms the fault that fails the catalog's read of W2's
+// header and every read of segment 2 after it, so an open holds W2 unread.
+func armUnreadSyncedWrite(t *testing.T) *assembledJournal {
+	t.Helper()
 	fixture := seededJournal(t)
-	file, other := fileOf(1), fileOf(2)
 
 	// Segment 2 — catalogued, sealed, successor-named below — holding W1
 	// then W2 over the same extent, the newer superseding the older.
@@ -457,7 +462,13 @@ func TestAUnreadSyncedWriteGatesTheFileUntilItReads(t *testing.T) {
 	if err := fixture.seam.Schedule(kit.FailingFrom(kit.OpRead, name2, place, 0, syscall.EIO)); err != nil {
 		t.Fatalf("arm the W2 fault: %v", err)
 	}
-	j, err = Open(context.Background(), fixture.dir, Version{}, fixture.id, nil, fixture.opts(nil)...)
+	return fixture
+}
+
+func TestAUnreadSyncedWriteGatesTheFileUntilItReads(t *testing.T) {
+	fixture := armUnreadSyncedWrite(t)
+	file, other := fileOf(1), fileOf(2)
+	j, err := Open(context.Background(), fixture.dir, Version{}, fixture.id, nil, fixture.opts(nil)...)
 	if err != nil {
 		t.Fatalf("the open over the unread synced write: %v", err)
 	}

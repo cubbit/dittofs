@@ -436,6 +436,9 @@ func asideUnread(h format.RecordHeader) unread.Ref {
 		Kind:         unreadKindFor(h.Kind),
 		File:         h.File,
 		Tag:          h.Tag,
+		Record:       h.Kind,
+		Seq:          h.Seq,
+		Version:      h.Version,
 	}
 }
 

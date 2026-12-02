@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"strings"
 
+	"github.com/cubbit/dittofs/pkg/journal/internal/capacity"
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/datapath"
 	"github.com/cubbit/dittofs/pkg/journal/internal/durability"
@@ -481,6 +482,7 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 			}); err != nil {
 				return err
 			}
+			c.SetOpenReserveLeft(capacity.OpenReserveRecords(s.HeadroomRecords) - st.Kinds.ReserveDrawn)
 			// The emptying: every attached segment the journal's liveness
 			// tracker answers not held retires here, after the loss records
 			// the pass above made durable — the order the emptying gates on,

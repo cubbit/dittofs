@@ -388,6 +388,7 @@ func journalTarget() fuzz.Target[*world, *model.Model] {
 			{Name: "journal.Journal.Strand", Why: "Strand only fills an in-memory set that no read, eviction, offer or release path consults (Core.Stranded is read by tests alone), so no answer differs for a model to decide; the effect share.go promises is not built"},
 			{Name: "journal.Journal.Inspect", Why: "read by Compare after every step; Compare is its only reader and no operation drives it"},
 			{Name: "journal.Journal.Stats", Why: "read by the invariants only: boundedStorage the segment count, lossesOnce the loss events; the other figures have no state the model owns"},
+			{Name: "journal.Journal.Acknowledge", Why: "the alphabet fails no read, so no record is ever unread and every range it could name acknowledges nothing; the acknowledgement's rows plant their unread records through a fault in the journal package's own tests"},
 			{Name: "journal.Journal.Losses", Why: "not driven: a read marks the events served, which changes what a reopen publishes and so what the journal answers, and the model has no such state; lossesOnce reads the same events through Stats, which marks none"},
 		},
 		Invariants: []fuzz.Invariant[*world]{boundedStorage, lossesOnce},

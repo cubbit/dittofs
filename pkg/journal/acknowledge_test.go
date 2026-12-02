@@ -1,0 +1,433 @@
+package journal
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io/fs"
+	"slices"
+	"sync/atomic"
+	"syscall"
+	"testing"
+
+	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/format"
+	"github.com/cubbit/dittofs/pkg/journal/internal/storage"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest/raw"
+)
+
+// segmentTwo names the whole of segment 2, the range an operator
+// acknowledges in the rows below.
+var segmentTwo = []SegmentRange{{Segment: 2, Off: 0, Len: 1 << 30}}
+
+// wantAcknowledgedLoss checks what an acknowledged unread W2 leaves in a
+// journal: the extent reads missing and never W1 beneath it, Since yields its
+// loss, no segment is suspect, and segment 2 is gone from the directory.
+func wantAcknowledgedLoss(t *testing.T, fixture *assembledJournal, j *Journal, h *Handle) {
+	t.Helper()
+	file := fileOf(1)
+	sentinel := bytes.Repeat([]byte{0xED}, 16)
+	p := slices.Clone(sentinel)
+	_, missing, _, _, err := h.ReadAt(t.Context(), file, 0, p)
+	if err != nil {
+		t.Fatalf("ReadAt of the acknowledged extent got err %v, want it read missing", err)
+	}
+	if !bytes.Equal(p, sentinel) {
+		t.Fatalf("ReadAt of the acknowledged extent served %x, want nothing: never W1 under the lost W2", p)
+	}
+	if len(missing) != 1 || missing[0] != (Extent{Off: 0, Len: 16}) {
+		t.Fatalf("ReadAt of the acknowledged extent reported missing %v, want the extent [0,16) whole", missing)
+	}
+	var lost bool
+	for c, err := range h.Since(t.Context(), file, Version{}) {
+		if err != nil {
+			t.Fatalf("Since of the acknowledged file: %v", err)
+		}
+		if c.Kind == ChangeLoss && c.Extent == (Extent{Off: 0, Len: 16}) {
+			lost = true
+		}
+	}
+	if !lost {
+		t.Fatalf("Since of the acknowledged file yields no loss over [0,16), want the acknowledged write's loss")
+	}
+	if s := j.Stats().SuspectSegments; s != 0 {
+		t.Fatalf("SuspectSegments after the acknowledgement = %d, want 0", s)
+	}
+	wantRetired(t, fixture, 2)
+}
+
+// An unread synced write the operator acknowledges on a serving journal reads
+// as lost, never as the write it replaced, through a loss record of reason
+// acknowledged that carries the synced flag, and its segment is retired
+// before the call returns; a reopen finds nothing unread and still never
+// serves the older write.
+func TestAcknowledgeTurnsAnUnreadWriteIntoALoss(t *testing.T) {
+	fixture := armUnreadSyncedWrite(t)
+	j, err := Open(context.Background(), fixture.dir, Version{}, fixture.id, nil, fixture.opts(nil)...)
+	if err != nil {
+		t.Fatalf("open over the unread synced write: %v", err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	withLimit(t, j)
+	h := shareOf(t, j, 1)
+	gen := j.Stats().LossGeneration
+
+	res, err := j.Acknowledge(t.Context(), segmentTwo)
+	if err != nil {
+		t.Fatalf("Acknowledge: %v", err)
+	}
+	if len(res.HoldFiles) != 0 || res.Unnamed {
+		t.Fatalf("Acknowledge answered %+v, want no hold file and nothing unnamed", res)
+	}
+	var ev *LossEvent
+	for _, l := range j.Losses() {
+		if l.File == fileOf(1) {
+			ev = &l
+		}
+	}
+	if ev == nil || ev.Reason != LossAcknowledged || !ev.Synced || ev.AtOpen {
+		t.Fatalf("the acknowledged write's loss event = %+v, want reason acknowledged, synced, not the open's", ev)
+	}
+	if got := j.Stats().LossGeneration; got <= gen {
+		t.Fatalf("the loss generation stayed at %d, want it raised past %d", got, gen)
+	}
+	wantAcknowledgedLoss(t, fixture, j, h)
+
+	if err := j.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	fixture.seam.SetFault(nil)
+	j2, err := Open(context.Background(), fixture.dir, Version{}, fixture.id, nil, fixture.opts(nil)...)
+	if err != nil {
+		t.Fatalf("reopen after the acknowledgement: %v", err)
+	}
+	t.Cleanup(func() { _ = j2.Close() })
+	withLimit(t, j2)
+	wantAcknowledgedLoss(t, fixture, j2, shareOf(t, j2, 1))
+}
+
+// AcknowledgeUnreadable runs the same acknowledgement over a journal it opens
+// and closes itself, its loss record drawn as the open's: a plain open
+// afterwards finds nothing unread and never serves the older write.
+func TestAcknowledgeUnreadableRetiresBeforeItReturns(t *testing.T) {
+	fixture := armUnreadSyncedWrite(t)
+	res, err := AcknowledgeUnreadable(t.Context(), fixture.dir, fixture.id, nil, segmentTwo, fixture.opts(nil)...)
+	if err != nil {
+		t.Fatalf("AcknowledgeUnreadable: %v", err)
+	}
+	if len(res.HoldFiles) != 0 || res.Unnamed {
+		t.Fatalf("AcknowledgeUnreadable answered %+v, want no hold file and nothing unnamed", res)
+	}
+	j, err := Open(context.Background(), fixture.dir, Version{}, fixture.id, nil, fixture.opts(nil)...)
+	if err != nil {
+		t.Fatalf("the plain open after the acknowledgement: %v", err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	withLimit(t, j)
+	wantAcknowledgedLoss(t, fixture, j, shareOf(t, j, 1))
+}
+
+// A range holding no unread record changes nothing and answers nothing.
+func TestAcknowledgeOfAReadableRangeDropsNothing(t *testing.T) {
+	fixture := armUnreadSyncedWrite(t)
+	fixture.seam.SetFault(nil)
+	j, err := Open(context.Background(), fixture.dir, Version{}, fixture.id, nil, fixture.opts(nil)...)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	withLimit(t, j)
+	h := shareOf(t, j, 1)
+	res, err := j.Acknowledge(t.Context(), segmentTwo)
+	if err != nil || len(res.HoldFiles) != 0 {
+		t.Fatalf("Acknowledge of a readable range = %+v, %v, want nothing", res, err)
+	}
+	p := make([]byte, 16)
+	if _, missing, _, _, err := h.ReadAt(t.Context(), fileOf(1), 0, p); err != nil || len(missing) != 0 || !bytes.Equal(p, bytes.Repeat([]byte{0x22}, 16)) {
+		t.Fatalf("ReadAt after acknowledging a readable range = %x, missing %v, %v, want W2's bytes", p, missing, err)
+	}
+	if slices.ContainsFunc(j.Losses(), func(l LossEvent) bool { return l.Reason == LossAcknowledged }) {
+		t.Fatalf("acknowledging a readable range published an acknowledged loss")
+	}
+}
+
+// unreadRangeFS fails every read of name that touches [off, end) with EIO
+// while on is set, and passes every other call through to the wrapped
+// storage: a fault over the real implementation that makes one record unread
+// whatever order the journal reads in.
+type unreadRangeFS struct {
+	storage.FS
+	name     string
+	off, end int64
+	on       *atomic.Bool
+}
+
+func (u unreadRangeFS) Open(name string) (storage.File, error) {
+	f, err := u.FS.Open(name)
+	if err != nil || name != u.name {
+		return f, err
+	}
+	return unreadRangeFile{File: f, u: u}, nil
+}
+
+type unreadRangeFile struct {
+	storage.File
+	u unreadRangeFS
+}
+
+func (f unreadRangeFile) fails(p []byte, off int64) bool {
+	return f.u.on.Load() && off < f.u.end && f.u.off < off+int64(len(p))
+}
+
+func (f unreadRangeFile) ReadAt(p []byte, off int64) (int, error) {
+	if f.fails(p, off) {
+		return 0, syscall.EIO
+	}
+	return f.File.ReadAt(p, off)
+}
+
+func (f unreadRangeFile) ReadAtDirect(p []byte, off int64) (int, error) {
+	if f.fails(p, off) {
+		return 0, syscall.EIO
+	}
+	return f.File.ReadAtDirect(p, off)
+}
+
+// ackPlant is a journal of segment 1, sealed and holding seg1 where any is
+// given, segment 2 catalogued and sealed holding seg2, and segment 3 the
+// newest holding seg3 and naming 2 its predecessor, whose record seg2[target]
+// no read returns while fault is on.
+type ackPlant struct {
+	fixture *assembledJournal
+	fault   atomic.Bool
+	fs      unreadRangeFS
+}
+
+func plantAck(t *testing.T, seg1, seg2 []raw.Record, target int, seg3 []raw.Record) *ackPlant {
+	t.Helper()
+	fixture := seededJournal(t)
+	if len(seg1) > 0 {
+		plantSealedAt(t, fixture.seam, inspectIdentity, 1, seg1...)
+	}
+	offs := plantSealedAt(t, fixture.seam, inspectIdentity, 2, seg2...)
+	b3 := raw.SegmentHeader{Identity: inspectIdentity, ID: 3, Predecessor: 2}.Bytes()
+	for _, r := range seg3 {
+		r.Identity, r.Segment, r.RecordOffset = inspectIdentity, 3, uint32(len(b3))
+		b3 = append(b3, r.Bytes()...)
+	}
+	f3, err := fixture.seam.Create(format.SegmentName(3))
+	if err != nil {
+		t.Fatalf("create the successor: %v", err)
+	}
+	if _, err := f3.WriteAt(b3, 0); err != nil {
+		t.Fatalf("write the successor: %v", err)
+	}
+	if err := errors.Join(f3.Sync(), f3.Close(), fixture.seam.SyncDir()); err != nil {
+		t.Fatalf("plant the successor: %v", err)
+	}
+	p := &ackPlant{fixture: fixture}
+	p.fault.Store(true)
+	p.fs = unreadRangeFS{FS: fixture.seam.FS(), name: format.SegmentName(2),
+		off: int64(offs[target]), end: int64(offs[target]) + format.RecordHeaderSize, on: &p.fault}
+	return p
+}
+
+// opts are the planted journal's options, its storage reached through the
+// fault, set narrowing a setting.
+func (p *ackPlant) opts(set func(*Settings)) []Option {
+	return append(p.fixture.opts(set), WithStorage(p.fs))
+}
+
+// open opens the planted journal through the fault, its share 1 attached.
+func (p *ackPlant) open(t *testing.T) (*Journal, *Handle) {
+	t.Helper()
+	opts := p.opts(nil)
+	j, err := Open(context.Background(), p.fixture.dir, Version{}, p.fixture.id, nil, opts...)
+	if err != nil {
+		t.Fatalf("open the planted journal: %v", err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	withLimit(t, j)
+	return j, shareOf(t, j, 1)
+}
+
+// segmentTwoGone fails unless segment 2 has been retired.
+func (p *ackPlant) segmentTwoGone(t *testing.T) {
+	t.Helper()
+	wantRetired(t, p.fixture, 2)
+}
+
+// wantRetired fails unless segment id has been retired: unlinked, or recycled
+// as a spare whose header slot names no take.
+func wantRetired(t *testing.T, fixture *assembledJournal, id core.SegmentID) {
+	t.Helper()
+	f, err := fixture.seam.FS().Open(format.SegmentName(id))
+	if errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		t.Fatalf("open segment %d: %v", id, err)
+	}
+	defer func() { _ = f.Close() }()
+	b := make([]byte, format.SegmentHeaderSize)
+	n, _ := f.ReadAt(b, 0)
+	if !bytes.Equal(b[:n], make([]byte, n)) {
+		t.Fatalf("segment %d still holds its header after the acknowledgement, want it retired before the call returned", id)
+	}
+}
+
+// readBytes reads n bytes of id at off through h, failing on an error.
+func readBytes(t *testing.T, h *Handle, id FileID, off int64, n int) ([]byte, []Extent) {
+	t.Helper()
+	p := bytes.Repeat([]byte{0xED}, n)
+	_, missing, _, _, err := h.ReadAt(t.Context(), id, off, p)
+	if err != nil {
+		t.Fatalf("ReadAt(%v, %d, %d): %v", id, off, n, err)
+	}
+	return p, missing
+}
+
+func rawRemoval(kind uint8, seq, counter, off uint64) raw.Record {
+	return raw.Record{Kind: kind, FileID: fileOf(1).Bytes(), Offset: off, Seq: seq, Version: raw.Version{Counter: counter}, Tag: 1}
+}
+
+// An acknowledged unread truncate drops every extent its file holds from a
+// record of a lower version, each through its own acknowledged loss, and
+// keeps a write of a higher version; the segment retires before the call
+// returns and a reopen serves the same.
+func TestAcknowledgeAnUnreadTruncateDropsOlderContent(t *testing.T) {
+	old := rawRecordWrite(300, 3, 16, 0x11)
+	truncate := rawRemoval(uint8(format.KindTruncate), 301, 5, 8)
+	newer := rawRecordWrite(400, 7, 16, 0x77)
+	newer.Offset = 32
+	p := plantAck(t, nil, []raw.Record{old, truncate}, 1, []raw.Record{newer})
+	j, h := p.open(t)
+
+	res, err := j.Acknowledge(t.Context(), segmentTwo)
+	if err != nil {
+		t.Fatalf("Acknowledge: %v", err)
+	}
+	if len(res.HoldFiles) != 0 {
+		t.Fatalf("Acknowledge named hold files %v, want none: no hold mark covers the file", res.HoldFiles)
+	}
+	check := func(j *Journal, h *Handle) {
+		t.Helper()
+		if got, missing := readBytes(t, h, fileOf(1), 0, 8); len(missing) != 1 || !bytes.Equal(got, bytes.Repeat([]byte{0xED}, 8)) {
+			t.Fatalf("the older write below the truncate read %x missing %v, want it dropped and read missing", got, missing)
+		}
+		if got, missing := readBytes(t, h, fileOf(1), 32, 16); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{0x77}, 16)) {
+			t.Fatalf("the newer write read %x missing %v, want its bytes kept", got, missing)
+		}
+		var lost bool
+		for c, err := range h.Since(t.Context(), fileOf(1), Version{}) {
+			if err != nil {
+				t.Fatalf("Since: %v", err)
+			}
+			lost = lost || (c.Kind == ChangeLoss && c.Extent == (Extent{Off: 0, Len: 8}))
+		}
+		if !lost {
+			t.Fatalf("Since yields no loss over the dropped [0,8), want the acknowledged drop's loss")
+		}
+	}
+	check(j, h)
+	p.segmentTwoGone(t)
+	if err := j.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	p.fault.Store(false)
+	j2, h2 := p.open(t)
+	check(j2, h2)
+}
+
+// An acknowledged unread hold drops nothing and names its file in HoldFiles;
+// an acknowledged unread stamp drops nothing and names nothing.
+func TestAcknowledgeAnUnreadHoldOrStampDropsNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		kind     format.Kind
+		wantHold bool
+	}{
+		{"hold", format.KindHold, true},
+		{"stamp", format.KindStamp, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := rawRecordWrite(300, 1, 16, 0x22)
+			rec := raw.Record{Kind: uint8(tc.kind), FileID: fileOf(1).Bytes(), Seq: 301, Version: raw.Version{Counter: 1}, Tag: 1, Cut: &raw.CutBody{Cut: 1}}
+			p := plantAck(t, nil, []raw.Record{w, rec}, 1, []raw.Record{rawRecordWriteOf(400, 3, 8, 0xcd, fileOf(2))})
+			j, h := p.open(t)
+			res, err := j.Acknowledge(t.Context(), segmentTwo)
+			if err != nil {
+				t.Fatalf("Acknowledge: %v", err)
+			}
+			if got := slices.Contains(res.HoldFiles, fileOf(1)); got != tc.wantHold || len(res.HoldFiles) > 1 {
+				t.Fatalf("Acknowledge of an unread %s named hold files %v, want the file named %v", tc.name, res.HoldFiles, tc.wantHold)
+			}
+			if got, missing := readBytes(t, h, fileOf(1), 0, 16); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{0x22}, 16)) {
+				t.Fatalf("the file's write read %x missing %v after acknowledging its %s, want its bytes kept", got, missing, tc.name)
+			}
+			if slices.ContainsFunc(j.Losses(), func(l LossEvent) bool { return l.Reason == LossAcknowledged }) {
+				t.Fatalf("acknowledging an unread %s published an acknowledged loss, want none", tc.name)
+			}
+			p.segmentTwoGone(t)
+		})
+	}
+}
+
+// Past the open reserve an acknowledgement before any share attaches defers
+// each loss to the copy that retires the segment holding the dropped piece,
+// and copies that segment before it retires the unread record's own: a plain
+// open afterwards finds the loss on disk and never serves the dropped write.
+func TestAcknowledgeUnreadableDefersPastTheOpenReserve(t *testing.T) {
+	old := rawRecordWrite(200, 3, 16, 0x11)
+	keep := rawRecordWriteOf(201, 4, 8, 0x44, fileOf(2))
+	truncate := rawRemoval(uint8(format.KindTruncate), 301, 5, 8)
+	p := plantAck(t, []raw.Record{old, keep}, []raw.Record{truncate}, 0,
+		[]raw.Record{rawRecordWriteOf(400, 7, 8, 0xcd, fileOf(2))})
+	// A headroom of one record keeps an open reserve of none: every loss of
+	// the acknowledgement defers.
+	narrow := func(s *Settings) { s.HeadroomRecords = 1 }
+	if _, err := AcknowledgeUnreadable(t.Context(), p.fixture.dir, p.fixture.id, nil, segmentTwo, p.opts(narrow)...); err != nil {
+		t.Fatalf("AcknowledgeUnreadable: %v", err)
+	}
+	for _, id := range []core.SegmentID{1, 2} {
+		wantRetired(t, p.fixture, id)
+	}
+	p.fault.Store(false)
+	_, h := p.open(t)
+	if got, missing := readBytes(t, h, fileOf(1), 0, 8); len(missing) != 1 || !bytes.Equal(got, bytes.Repeat([]byte{0xED}, 8)) {
+		t.Fatalf("the older write below the truncate read %x missing %v after the reopen, want it dropped", got, missing)
+	}
+	if got, missing := readBytes(t, h, fileOf(2), 0, 8); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{0xcd}, 8)) {
+		t.Fatalf("the other file read %x missing %v, want its newest bytes kept", got, missing)
+	}
+	var lost bool
+	for c, err := range h.Since(t.Context(), fileOf(1), Version{}) {
+		if err != nil {
+			t.Fatalf("Since: %v", err)
+		}
+		lost = lost || (c.Kind == ChangeLoss && c.Extent == (Extent{Off: 0, Len: 8}))
+	}
+	if !lost {
+		t.Fatalf("Since after the reopen yields no loss over [0,8), want the deferred loss the copy wrote")
+	}
+}
+
+// An acknowledged unread unmark drops nothing of its file, which serves again
+// once the record is acknowledged.
+func TestAcknowledgeAnUnreadUnmarkDropsNothing(t *testing.T) {
+	w := rawRecordWrite(300, 1, 16, 0x22)
+	unmark := rawRemoval(uint8(format.KindUnmark), 301, 1, 0)
+	unmark.Length = 16
+	p := plantAck(t, nil, []raw.Record{w, unmark}, 1, []raw.Record{rawRecordWriteOf(400, 3, 8, 0xcd, fileOf(2))})
+	j, h := p.open(t)
+	if s := j.Stats().SuspectSegments; s != 1 {
+		t.Fatalf("the open over the unread unmark counts %d suspect segments, want its one", s)
+	}
+	if _, err := j.Acknowledge(t.Context(), segmentTwo); err != nil {
+		t.Fatalf("Acknowledge: %v", err)
+	}
+	if got, missing := readBytes(t, h, fileOf(1), 0, 16); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{0x22}, 16)) {
+		t.Fatalf("the file's write read %x missing %v, want its bytes kept", got, missing)
+	}
+	p.segmentTwoGone(t)
+}

@@ -1010,6 +1010,9 @@ func proofUnread(h format.RecordHeader) unread.Ref {
 		// record (RFC 28 section 3.3's tail rule).
 		Direct:  true,
 		OpenFed: openFed,
+		Record:  h.Kind,
+		Seq:     h.Seq,
+		Version: h.Version,
 	}
 }
 
