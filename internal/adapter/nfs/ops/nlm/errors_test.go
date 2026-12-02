@@ -29,6 +29,7 @@ var procs = []struct {
 // and RFC 5531 section 9, not from the table.
 var (
 	sDenied   = core.Status(1) // NLM4_DENIED
+	sNoLocks  = core.Status(2) // NLM4_DENIED_NOLOCKS
 	sBlocked  = core.Status(3) // NLM4_BLOCKED
 	sGrace    = core.Status(4) // NLM4_DENIED_GRACE_PERIOD
 	sROFS     = core.Status(6) // NLM4_ROFS
@@ -70,7 +71,7 @@ func answer(tab *core.ErrorTable, err error, proc uint32) string {
 
 // refusals are the translations' named refusals, which the table maps beside
 // the service's errors.
-var refusals = []error{errFBig, errOwnerTooLong, errShareMode, wire.ErrNLMNameTooLong}
+var refusals = []error{errFBig, errOwnerTooLong, errShareMode, errNoShareOwner, wire.ErrNLMNameTooLong}
 
 // render renders every service error, core refusal and translation refusal
 // through NLM's table: one line per error, or per procedure where the
@@ -137,7 +138,8 @@ func TestErrorsGolden(t *testing.T) {
 
 // RFC 21 section 11.5's NLM cells, and the cells NLM's table adds where the
 // RFC names only NFSv3's status, each asserted by status: a delay of any
-// cause, a recall's among them, is never NLM4_DENIED, which a host takes as a
+// cause, a recall's among them, is never NLM4_DENIED, a SHARE's for
+// resources NLM4_DENIED_NOLOCKS, which a host takes as a
 // conflict; a reclaim with nothing left to reclaim is NLM4_DENIED exactly; a
 // refused permission is NLM4_FAILED, never a conflict to wait out.
 func TestNLMCells(t *testing.T) {
@@ -151,6 +153,7 @@ func TestNLMCells(t *testing.T) {
 		{"ErrDelay", vfs.ErrDelay, procLock, sGrace},
 		{"ErrDelay, a recall, on TEST", &vfs.Delay{Cause: vfs.DelayRecall}, procTest, sGrace},
 		{"ErrDelay, DelayResources", &vfs.Delay{Cause: vfs.DelayResources}, procLock, sGrace},
+		{"ErrDelay, DelayResources, on SHARE", &vfs.Delay{Cause: vfs.DelayResources}, procShare, sNoLocks},
 		{"ErrGrace", vfs.ErrGrace, procLock, sGrace},
 		{"NoReclaim", &vfs.StateError{Kind: vfs.StateNoReclaim}, procLock, sGrace},
 		{"StaleClient met again on the retry", &vfs.StateError{Kind: vfs.StateStaleClient}, procLock, sGrace},
@@ -167,6 +170,7 @@ func TestNLMCells(t *testing.T) {
 		{"ErrPerm", vfs.ErrPerm, procLock, sFailed},
 		{"ErrShareViolation on LOCK", vfs.ErrShareViolation, procLock, sFailed},
 		{"an oh past 1,020 bytes", errOwnerTooLong, procLock, sFailed},
+		{"a share reservation with an empty oh", errNoShareOwner, procShare, sFailed},
 		{"a caller_name past 1,008 bytes", wire.ErrNLMNameTooLong, procLock, sFailed},
 	} {
 		if got, _, _ := tab.Map(tc.err, &core.Op{Code: tc.proc}, wire.VersNLM4); got != tc.want {
@@ -178,6 +182,9 @@ func TestNLMCells(t *testing.T) {
 			continue
 		}
 		for _, p := range procs {
+			if p.code == procShare && errors.Is(err, &vfs.Delay{Cause: vfs.DelayResources}) {
+				continue // a SHARE past its host's bound, NLM4_DENIED_NOLOCKS above
+			}
 			if got, _, _ := tab.Map(err, &core.Op{Code: p.code}, wire.VersNLM4); got != sGrace {
 				t.Errorf("%#v on %s: answered %s, want NLM4_DENIED_GRACE_PERIOD", err, p.name, answer(tab, err, p.code))
 			}

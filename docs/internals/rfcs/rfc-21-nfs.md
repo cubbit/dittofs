@@ -1721,8 +1721,9 @@ on the wire:
   two is likely only past about 4·10⁹ entries in one directory.
 - The cookie verifier is a constant of the share, fixed with its ordering when
   the share is created, and never changes on a mutation. A verifier other than
-  the share's is `NFS3ERR_BAD_COOKIE` / `NFS4ERR_NOT_SAME`; a zero verifier with
-  a non-zero cookie is accepted, since common clients send one.
+  the share's is `NFS3ERR_BAD_COOKIE` / `NFS4ERR_NOT_SAME` on a non-zero cookie,
+  and ignored on cookie 0, which starts a listing; a zero verifier with a
+  non-zero cookie is accepted, since common clients send one.
 
 So if P1 dies while build01 lists `builds/src/`, P2 resumes at the same entry.
 
@@ -2921,7 +2922,7 @@ empty list.
 | a handle of another share than the one asked, [RFC 7 §6.3](rfc-7-namespace-metadata.md#6.3%20Staleness%20is%20reported%2C%20never%20guessed)'s `ErrWrongShare`, which the service returns as `ErrStale` | `NFS4ERR_STALE` | `NFS3ERR_STALE`; NLM: `NLM4_STALE_FH` |
 | `ErrCross` (`CrossShare`) — a `RENAME` or `LINK` between shares | `NFS4ERR_XDEV` | `NFS3ERR_XDEV` |
 | `ErrDelay`: a recall or break in progress, a write held behind a clone past its own deadline or past what its session lets wait (`DelayClone`, §9.3), a share frozen for a move (§7.4), any transient refusal [RFC 8 §10.2](rfc-8-engine.md#10.2%20A%20capacity%20refusal%20comes%20back%20here)'s one table classes as retry-later, a stability reply waiting on a stalled store (§9.1), a stable write whose sync may have lost it (`DelayCommit`, §9.1), or a store conflict still unresolved at the caller's deadline (`DelayConflict`, [RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `NFS4ERR_DELAY`, for as long as the cause lasts | `NFS3ERR_JUKEBOX`; NLM: `NLM4_DENIED_GRACE_PERIOD` |
-| `ErrDelay` with `DelayResources` — a node memory pool spent: the share's cap on the request buffers, open state, or a reply reservation's deadline ([RFC 24 §4.2](rfc-24-resources.md#4.2%20Across%20shares%3A%20the%20share%20cap%20at%20admission)) | `NFS4ERR_DELAY`, at once; never held | `NFS3ERR_JUKEBOX`; NLM: `NLM4_DENIED_GRACE_PERIOD`, which the Linux lock manager waits on and resends, where `NLM4_DENIED_NOLOCKS` reaches the application as `ENOLCK` with no retry |
+| `ErrDelay` with `DelayResources` — a node memory pool spent: the share's cap on the request buffers, open state, or a reply reservation's deadline ([RFC 24 §4.2](rfc-24-resources.md#4.2%20Across%20shares%3A%20the%20share%20cap%20at%20admission)) | `NFS4ERR_DELAY`, at once; never held | `NFS3ERR_JUKEBOX`; NLM: `NLM4_DENIED_GRACE_PERIOD`, which the Linux lock manager waits on and resends, where `NLM4_DENIED_NOLOCKS` reaches the application as `ENOLCK` with no retry; but `NLM4_DENIED_NOLOCKS` for an NLM `SHARE`, since a host's share opens are bounded per host and only its own `UNSHARE`s free room, so a resend would only be refused again |
 | `ErrBlocked` — a blocking NLM lock left waiting (§6.1) | — | NLM: `NLM4_BLOCKED` |
 | `ErrStale` — a released file's handle | `NFS4ERR_STALE` | `NFS3ERR_STALE`; NLM: `NLM4_STALE_FH` |
 | `ErrStale` — the share is being removed or retired ([RFC 16 §2.3.2](rfc-16-metadata-store.md#2.3.2%20Removing%20a%20share)) | `NFS4ERR_STALE` for every handle into it; a pseudo-filesystem `LOOKUP` of its path, gone from the pseudo-filesystem, is `NFS4ERR_NOENT`; a stateid of the share in an operation with no handle (`TEST_STATEID`, `FREE_STATEID`) is `NFS4ERR_BAD_STATEID`, and `SEQUENCE` sets no revoked-state flag for it | `NFS3ERR_STALE`; `MOUNT` of its path is `MNT3ERR_NOENT`; NLM: `NLM4_STALE_FH` |
@@ -3505,7 +3506,7 @@ method then calls below is
 | `RMDIR` | `Rmdir` | |
 | `RENAME` | `Rename` | |
 | `LINK` | `Link` | |
-| `READDIR`, `READDIRPLUS` | `ReadDir` | `want` asks for attributes and handles for `READDIRPLUS` |
+| `READDIR`, `READDIRPLUS` | `GetAttr` of the directory, a `Lookup` of `..` from cookie 0 or 1, then `ReadDir`, all read-only | the `GetAttr` answers the directory's attributes and the share's verifier, `.` from cookie 0 is the directory itself and `..` from cookie 0 or 1 the `Lookup`'s answer, left out for a caller it refuses `ErrAccess`; each `fileid` is `DirEntry.Number`; `want` asks for attributes and handles for `READDIRPLUS`; the page is fitted to `count`, or to `dircount` and `maxcount` each, by `translate.Fit` |
 | `FSSTAT` | `StatFS` | |
 | `FSINFO`, `PATHCONF` | `StatFS` | `time_delta` (`Capabilities.TimeGranularity`), the `LINK` property (`Capabilities.Links`), and `case_insensitive`, `case_preserving` and `name_max` (`Capabilities.CaseSensitive`, `CasePreserving`, `MaxNameBytes`) are the share's, which only `StatFS` reports, so a stale handle is `NFS3ERR_STALE`; the transfer sizes are the adapter's constants ([§2.3](#2.3%20Transfer%20sizes)), `rtmult` and `wtmult` 4 KiB, `linkmax` 2^32 − 1, `no_trunc` and `chown_restricted` true |
 | `COMMIT` | `Commit` | |

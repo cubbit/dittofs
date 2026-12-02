@@ -34,12 +34,12 @@ func newGetRig(t *testing.T) *lsRig {
 	// Before the watch, as newLSRig says.
 	endpoint, transport := s3fault.LocalStack(t)
 	prof.Watch(t, prof.Options{})
-	b := s3fault.FreshBucket(t)
+	e := s3fault.Emulator(t)
 
 	tr := transport()
 	t.Cleanup(tr.CloseIdleConnections)
 
-	return &lsRig{endpoint: endpoint, roots: tr.TLSClientConfig.RootCAs, dial: tr.DialContext, bucket: b.Name, admin: b.Admin}
+	return &lsRig{endpoint: endpoint, roots: tr.TLSClientConfig.RootCAs, dial: tr.DialContext, bucket: e.Bucket, admin: e.Admin}
 }
 
 // openFaulted is lsRig.open in the default class with f scheduling each

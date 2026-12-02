@@ -84,10 +84,10 @@ func cloneOrNil(b []byte) []byte {
 	return append([]byte(nil), b...)
 }
 
-// An entry's value is the name as given, its child and the child's type; the
-// key holds only the folded name.
+// An entry's value is the name as given, its child, the child's type and its
+// number; the key holds only the folded name.
 func encodeEntry(e entity.Entry) []byte {
-	return codec.NewWriter(v1).Bytes(e.Name).Fixed(e.Child[:]).Uint8(uint8(e.Type)).Encode()
+	return codec.NewWriter(v1).Bytes(e.Name).Fixed(e.Child[:]).Uint8(uint8(e.Type)).Uint64(e.Number).Encode()
 }
 
 func decodeEntry(parent entity.FileID, b []byte) (entity.Entry, error) {
@@ -97,6 +97,7 @@ func decodeEntry(parent entity.FileID, b []byte) (entity.Entry, error) {
 	}
 	e := entity.Entry{Parent: parent, Name: cloneOrNil(r.Bytes()), Child: readFileID(r)}
 	e.Type = entity.FileType(r.Uint8())
+	e.Number = r.Uint64()
 	return e, r.Done()
 }
 

@@ -712,16 +712,17 @@ func TestOnlyTheLastNameMakesTheOpensDurable(t *testing.T) {
 	}
 }
 
-// A caller who may list a directory but not traverse it gets its names
-// alone from ReadDir, no handle and no File, whichever of the two it asks
-// for, so no entry hands them what Lookup refuses.
+// A caller who may list a directory but not traverse it gets its names and
+// numbers alone from ReadDir, no handle and no File, whichever of the two it
+// asks for, so no entry hands them what Lookup refuses; the number is the
+// file's, as POSIX readdir gives d_ino without search permission.
 func TestReadDirWithoutTraverseListsNamesAlone(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
 	bob := proven(n.user(t, "bob", "", n.share, entity.AccessReadWrite).Principal, inLab)
 	d, err := n.Create(ctx, n.admin, n.fs.Root, []byte("d"), vfs.CreateArgs{Kind: vfs.CreateDir, Attrs: entity.Attrs{}.WithMode(0o744)})
 	n.must(t, err)
-	n.create(t, n.admin, d.Handle, "secret", vfs.CreateRegular)
+	secret := n.create(t, n.admin, d.Handle, "secret", vfs.CreateRegular)
 	if _, _, err := n.Lookup(ctx, bob, d.Handle, []byte("secret")); !errors.Is(err, vfs.ErrAccess) {
 		t.Fatalf("bob's Lookup in admin's 0744 directory: %v, want ErrAccess", err)
 	}
@@ -733,6 +734,9 @@ func TestReadDirWithoutTraverseListsNamesAlone(t *testing.T) {
 		}
 		if e := p.Entries[0]; e.Handle != nil || e.File != nil {
 			t.Errorf("bob's ReadDir asking %v answered secret's handle %v and File %v without traverse", want, e.Handle, e.File)
+		}
+		if got := p.Entries[0].Number; got != secret.File.Number {
+			t.Errorf("bob's ReadDir asking %v numbered secret %d, want its file's %d", want, got, secret.File.Number)
 		}
 	}
 }

@@ -37,14 +37,14 @@ func openS3(t *testing.T) (remote.Store, *s3fault.Transport) {
 	t.Helper()
 	endpoint, transport := s3fault.LocalStack(t)
 	prof.Watch(t, prof.Options{})
-	b := s3fault.FreshBucket(t)
+	bucket := s3fault.Emulator(t).Bucket
 	ls := transport()
 	t.Cleanup(ls.CloseIdleConnections)
 
 	var tr *s3fault.Transport
 	c, err := s3.NewClient(s3.ClientConfig{
 		Endpoint:        endpoint,
-		Bucket:          b.Name,
+		Bucket:          bucket,
 		AccessKeyID:     "test",
 		SecretAccessKey: "test",
 		TrustRoots:      ls.TLSClientConfig.RootCAs,

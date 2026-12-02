@@ -97,7 +97,7 @@ their `NULL` rows, and `ops/v4`'s `NULL`; the error rows of §3; the TLS configu
   NFSv4.0 member's `Cacheable` column: the epic that adds the member (E5, E9), with its row.
 - `ErrWrongSecurity`'s NFSv4 row and `SECINFO`: E5. `ErrUnknownPrincipal`'s rows: E4 for NFSv3's
   cell, E5 and E6 for NFSv4. `ErrNotNegotiated`, `ErrNoSession`, `ErrNoTree` and `ErrExpired`: the NFSv4 session
-  errors are E8's T8.5, and the other tables' rows and `ErrExpired` E13's T13.7, with the session
+  errors are E8's T8.5, and the other tables' rows and `ErrExpired` E13's T13.7a, with the session
   and GSS tables, as RFC 21 §11.5 says.
 - Each operation's drain `Role` and the drain test against Linux's compounds (RFC 21 §11.6): each
   operation's epic and E10's T10.9.

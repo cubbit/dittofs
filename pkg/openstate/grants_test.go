@@ -483,6 +483,56 @@ func TestLockRecallsGrants(t *testing.T) {
 	f.mustLock(t, h, file, LockReq{Owner: owner(h, "q"), Ranges: []LockRange{x(20, 10)}})
 }
 
+// A lock test meets a recall as a lock does: while the recall a lock would
+// make runs, it is ErrDelay, never a conflict or none, for a client and for a
+// zero client alike. It starts no recall itself, and once the recall ends it
+// reports the lock the holder handed back, and none past it.
+func TestTestLockDuringARecallIsDelayed(t *testing.T) {
+	f := newFixture(t)
+	a := f.caller(t, nfs("host-a", 1, entity.NewUser()))
+	h := f.host(t, "nlm-b", 1)
+	h2 := f.host(t, "nlm-c", 1)
+	file := anyFile()
+	file.Shard = 1
+	_, d := f.grantOpen(t, a, file, OpenRequest{Access: rd | wr, Want: rw})
+	f.mustLock(t, a, file, LockReq{Owner: owner(a, "a"), Ranges: []LockRange{x(0, 10)}})
+	if l, err := f.Locks().TestLock(ctx, h2, file, owner(h2, "t"), br(0, 1), true); err != nil || l == nil || l.Owner.Client != a.Client {
+		t.Fatalf("a test under a delegation with no recall running: %+v, %v; want a's lock", l, err)
+	}
+	if r := f.sink.takeRecalls(); len(r) != 0 {
+		t.Fatalf("recalls after a test: %+v, want none started", r)
+	}
+	if res, err := f.lock(h, file, LockReq{Owner: owner(h, "p"), Ranges: []LockRange{x(20, 10)}, Wait: WaitCallback}); err != nil || !res.Waiting {
+		t.Fatalf("a blocking lock against the delegation: %+v, %v; want Waiting", res, err)
+	}
+	if r := f.sink.takeRecalls(); len(r) != 1 {
+		t.Fatalf("recalls after the blocking lock: %+v, want one", r)
+	}
+	for name, who := range map[string]Caller{"a host": h2, "a zero client": {}} {
+		o := LockOwner{}
+		if who.Client != 0 {
+			o = owner(who, "t")
+		}
+		for _, rg := range []ByteRange{br(0, 1), br(40, 1)} {
+			if l, err := f.Locks().TestLock(ctx, who, file, o, rg, true); delayedFor(err) != DelayRecall || l != nil {
+				t.Errorf("%s's test of %+v while the recall runs: %+v, %v; want ErrDelay (DelayRecall)", name, rg, l, err)
+			}
+		}
+	}
+	if r := f.sink.takeRecalls(); len(r) != 0 {
+		t.Errorf("recalls after the tests during the recall: %+v, want none", r)
+	}
+	if err := f.ack(a, d, GrantNone); err != nil {
+		t.Fatal(err)
+	}
+	if l, err := f.Locks().TestLock(ctx, h2, file, owner(h2, "t"), br(0, 1), true); err != nil || l == nil || l.Owner.Client != a.Client {
+		t.Errorf("a test once the recall ended: %+v, %v; want a's lock", l, err)
+	}
+	if l, err := f.Locks().TestLock(ctx, h2, file, owner(h2, "t"), br(40, 1), true); err != nil || l != nil {
+		t.Errorf("a test past every lock once the recall ended: %+v, %v; want none", l, err)
+	}
+}
+
 // An administrator's revoke releases the client's state for others at once,
 // keeps its record with its Shards emptied, and answers each reference
 // ErrRevoked, flagged AdminRevoked, until freed. Revoked references leave

@@ -48,7 +48,8 @@ vfs: retry shortly: conflict -> NLM4_DENIED_GRACE_PERIOD
 vfs: retry shortly: frozen -> NLM4_DENIED_GRACE_PERIOD
 vfs: retry shortly: capacity -> NLM4_DENIED_GRACE_PERIOD
 vfs: retry shortly: commit -> NLM4_DENIED_GRACE_PERIOD
-vfs: retry shortly: resources -> NLM4_DENIED_GRACE_PERIOD
+vfs: retry shortly: resources (on otherwise) -> NLM4_DENIED_GRACE_PERIOD
+vfs: retry shortly: resources (on SHARE) -> NLM4_DENIED_NOLOCKS -> vfs: retry shortly: resources
 vfs: retry shortly: journal -> NLM4_DENIED_GRACE_PERIOD
 vfs: retry shortly: frozen, moved away -> NLM4_DENIED_GRACE_PERIOD
 vfs: state cannot be used as given: client in use -> NLM4_FAILED
@@ -92,4 +93,5 @@ core: draining -> no reply
 nlm: a range past the last byte, 2^64-1 -> NLM4_FBIG -> nlm: a range past the last byte, 2^64-1
 nlm: an owner handle past 1,020 bytes -> NLM4_FAILED
 nlm: a share mode or access outside fsh4_mode or fsh4_access -> NLM4_FAILED
+nlm: a share reservation with an empty owner handle -> NLM4_FAILED
 nfs/wire: an NLM caller_name past 1,008 bytes -> NLM4_FAILED

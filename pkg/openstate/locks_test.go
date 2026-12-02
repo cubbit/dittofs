@@ -5,7 +5,9 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"maps"
+	"net/netip"
 	"slices"
 	"sync"
 	"testing"
@@ -18,9 +20,12 @@ import (
 // a caller of it.
 func (f *fixture) host(t *testing.T, name string, boot byte) Caller {
 	t.Helper()
+	// each host from an address of its own, as NLM names a host by it
+	var from [4]byte
+	binary.BigEndian.PutUint32(from[:], crc32.ChecksumIEEE([]byte(name)))
 	id, _, err := f.Connect(ctx, Client{ClientRecord: entity.ClientRecord{
 		Protocol: entity.ProtocolNLM, Name: []byte(name), Boot: [8]byte{boot}, Recovery: entity.RecoverNotice,
-	}}, nil)
+	}, From: netip.AddrFrom4(from)}, nil)
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
