@@ -102,7 +102,8 @@ func TestTheCredentialsNeverPrint(t *testing.T) {
 	}
 	// An endpoint carrying the credentials as user info, a pre-signed query
 	// or a fragment, each of which NewClient refuses, prints redacted, whether
-	// or not url.Parse accepts it.
+	// or not url.Parse accepts it, and so does one with no host, where the
+	// credentials parse as an opaque part or a path.
 	for name, endpoint := range map[string]string{
 		"user info":             "https://" + key + ":" + secret + "@s3.example.test",
 		"user info, bad escape": "https://" + key + ":" + secret + "@s3.example.test/%zz",
@@ -110,12 +111,20 @@ func TestTheCredentialsNeverPrint(t *testing.T) {
 		"pre-signed query":      "https://s3.example.test/b?X-Amz-Credential=" + key + "%2F20261202&X-Amz-Signature=" + secret,
 		"fragment":              "https://s3.example.test/b#" + key + ":" + secret,
 		"query and fragment":    "https://s3.example.test/b?X-Amz-Credential=" + key + "#" + secret,
+		"an opaque part":        "https:" + key + ":" + secret + "@s3.example.test",
+		"a rooted path":         "https:/" + key + ":" + secret + "@s3.example.test",
+		"an empty host":         "https:///" + key + ":" + secret + "@s3.example.test",
 	} {
 		cfg := ClientConfig{Endpoint: endpoint}
 		for _, verb := range verbs {
 			if out := fmt.Sprintf(verb, cfg); leaks(out) {
 				t.Errorf("Sprintf(%q) of a configuration whose endpoint has %s names a credential: %q", verb, name, out)
 			}
+		}
+		if out, err := json.Marshal(cfg); err != nil {
+			t.Errorf("json.Marshal of a configuration whose endpoint has %s: %v, want it encoded", name, err)
+		} else if leaks(string(out)) {
+			t.Errorf("json.Marshal of a configuration whose endpoint has %s names a credential: %s", name, out)
 		}
 	}
 	for name, h := range map[string]func(io.Writer) slog.Handler{
