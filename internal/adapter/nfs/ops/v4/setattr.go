@@ -89,7 +89,10 @@ func (h *Handlers) keepNobody(ctx context.Context, c vfs.Call, fh vfs.Handle, f 
 			return err
 		}
 		if string(s) == nobody {
-			f.Mask[o.n/32] &^= 1 << (o.n % 32)
+			m := maskOf(o.n)
+			for i := range f.Mask {
+				f.Mask[i] &^= m[i]
+			}
 		}
 	}
 	return nil
