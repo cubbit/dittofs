@@ -178,6 +178,11 @@ type probed struct {
 
 // probes holds each production service's probe, by endpoint and region, so a
 // test binary checks each service once.
+//
+// ponytail: keyed by endpoint and region only, so the probe is measured on
+// whichever bucket first asks for it, normally the runner's, and a setting on
+// that bucket that refuses the open fails the row that asked. Key it by bucket
+// too when rows on one service run against buckets with different settings.
 var probes = struct {
 	sync.Mutex
 	m map[string]probed
