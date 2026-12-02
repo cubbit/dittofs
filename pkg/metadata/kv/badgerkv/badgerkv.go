@@ -93,6 +93,24 @@ func Open(opts Options) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	var lim kv.TxnLimits
+	// Badger refuses a transaction whose estimated size reaches its batch
+	// limits, counting one entry and markerSize bytes for its commit marker
+	// and estimating each entry at no more than its key and value plus
+	// entryOverhead bytes. Declaring the limits net of that overhead keeps
+	// every transaction Limits admits inside Badger's.
+	// TxnBytes counts conflict ranges too, which Badger does not, so it only
+	// adds to what Badger's own estimate counts.
+	lim.TxnEntries = int(db.MaxBatchCount()) - 2
+	lim.TxnBytes = int(db.MaxBatchSize()) - 1 - markerSize - entryOverhead*lim.TxnEntries
+	lim.Key = maxKeySize
+	lim.Value = min(int(bo.ValueLogFileSize), lim.TxnBytes-1)
+	lim.Age = maxAge
+	if bo.InMemory {
+		// Badger admits a value of exactly ValueThreshold in memory, then
+		// panics writing it, since only a smaller one skips the value log.
+		lim.Value = int(bo.ValueThreshold) - 1
+	}
 	var y *syncer
 	var r *room
 	if !bo.InMemory {
@@ -100,7 +118,7 @@ func Open(opts Options) (*Store, error) {
 		if read == nil {
 			read = freeSpace
 		}
-		if r, err = newRoom(opts.Dir, read, floor(bo.MemTableSize, bo.ValueLogFileSize)); err != nil {
+		if r, err = newRoom(opts.Dir, read, floor(bo.MemTableSize, int64(lim.Value))); err != nil {
 			_ = db.Close() // the open already failed; that error is the one returned
 			return nil, err
 		}
@@ -110,29 +128,13 @@ func Open(opts Options) (*Store, error) {
 		}
 	}
 	s := &Store{
-		db:   db,
-		sync: y,
-		room: r,
-		clk:  append(keys.ID([]byte{keys.KindN}, opts.NodeID[:]), keys.NClk),
-		stop: make(chan struct{}),
-		done: make(chan struct{}),
-	}
-	// Badger refuses a transaction whose estimated size reaches its batch
-	// limits, counting one entry and markerSize bytes for its commit marker
-	// and estimating each entry at no more than its key and value plus
-	// entryOverhead bytes. Declaring the limits net of that overhead keeps
-	// every transaction Limits admits inside Badger's.
-	// TxnBytes counts conflict ranges too, which Badger does not, so it only
-	// adds to what Badger's own estimate counts.
-	s.limits.TxnEntries = int(db.MaxBatchCount()) - 2
-	s.limits.TxnBytes = int(db.MaxBatchSize()) - 1 - markerSize - entryOverhead*s.limits.TxnEntries
-	s.limits.Key = maxKeySize
-	s.limits.Value = min(int(bo.ValueLogFileSize), s.limits.TxnBytes-1)
-	s.limits.Age = maxAge
-	if bo.InMemory {
-		// Badger admits a value of exactly ValueThreshold in memory, then
-		// panics writing it, since only a smaller one skips the value log.
-		s.limits.Value = int(bo.ValueThreshold) - 1
+		db:     db,
+		sync:   y,
+		room:   r,
+		limits: lim,
+		clk:    append(keys.ID([]byte{keys.KindN}, opts.NodeID[:]), keys.NClk),
+		stop:   make(chan struct{}),
+		done:   make(chan struct{}),
 	}
 
 	// A start resumes from the stored ceiling, so a clock stepped back across

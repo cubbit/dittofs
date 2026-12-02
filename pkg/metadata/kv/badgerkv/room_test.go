@@ -10,13 +10,13 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 )
 
-// The floor is the log's mapping, a value-log file and the margin, and only a
-// commit that writes a key below it is refused.
+// The floor is the log's mapping, the largest value and the margin, and only
+// a commit that writes a key below it is refused.
 func TestFloorRefusesOnlyAWriteBelowIt(t *testing.T) {
-	const mt, vlog = 64 << 20, 1<<30 - 1
-	f := floor(mt, vlog)
-	if want := int64(2*mt + vlog + floorMargin); f != want {
-		t.Fatalf("floor(%d, %d) = %d, want %d", mt, vlog, f, want)
+	const mt, value = 64 << 20, 10 << 20
+	f := floor(mt, value)
+	if want := int64(2*mt + value + floorMargin); f != want {
+		t.Fatalf("floor(%d, %d) = %d, want %d", mt, value, f, want)
 	}
 	for _, c := range []struct {
 		name   string
@@ -86,6 +86,21 @@ func TestUpdateBelowTheFloorIsNoSpace(t *testing.T) {
 	s.room.next.Store(0)
 	if err := set("b"); err != nil {
 		t.Errorf("a write at the floor: %v, want nil", err)
+	}
+}
+
+// A store on Badger's defaults opens on a filesystem with 900 MiB free: the
+// floor counts the largest value a commit writes, not a whole value-log file,
+// so a 1 GiB volume still holds a store.
+func TestASmallVolumeOpensOnDefaults(t *testing.T) {
+	const free = 900 << 20
+	s, err := Open(Options{Dir: t.TempDir(), FreeSpace: func(string) (int64, error) { return free, nil }})
+	if err != nil {
+		t.Fatalf("Open with %d bytes free on defaults: %v, want nil", free, err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if err := s.Update(context.Background(), func(tx kv.Txn) error { return tx.Set([]byte("k"), []byte("v")) }); err != nil {
+		t.Errorf("a write with %d bytes free on defaults: %v, want nil", free, err)
 	}
 }
 

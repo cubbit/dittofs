@@ -18,19 +18,18 @@ const roomEvery = 100 * time.Millisecond
 
 // floor is the free space, in bytes, below which the store refuses a commit
 // that writes a key. Badger maps its memtable's write-ahead log at twice the
-// memtable's size and its value log at twice a value-log file's size, both
+// memtable's size and its value log ahead of the values it holds, both
 // sparse, so a write into a page the filesystem cannot back raises SIGBUS
 // instead of answering an error: the floor keeps room for the log's whole
-// mapping, one value-log file's worth of values, and a margin.
+// mapping, the largest value one commit can write to the value log, and a
+// margin. The rest of a value-log file's mapping is never touched by that
+// commit.
 //
-// ponytail: the floor counts a whole value-log file, about 1 GiB of its
-// 1.2 GiB on Badger's defaults, though only a value past ValueThreshold
-// reaches the value log, and it does not count what a compaction writes,
-// through mapped tables too. Size the value-log term by the largest value the
-// store admits when a small disk needs the room, and bound compaction's
-// output when a store is seen to fault during one.
-func floor(memTable, valueLogFile int64) int64 {
-	return 2*memTable + valueLogFile + floorMargin
+// ponytail: the floor does not count what a compaction writes, through mapped
+// tables too. Bound compaction's output when a store is seen to fault during
+// one.
+func floor(memTable, value int64) int64 {
+	return 2*memTable + value + floorMargin
 }
 
 // refused reports whether a commit is refused with free bytes free under a
