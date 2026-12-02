@@ -42,7 +42,8 @@ func pattern(n int) []byte {
 }
 
 func (u *unit) copy(ctx context.Context, src, dst entity.FileID, xs ...vfserr.Extent) (int64, error) {
-	return u.e.Copy(ctx, u.share.ID, src, u.share.ID, dst, xs)
+	n, _, err := u.e.Copy(ctx, u.share.ID, src, u.share.ID, dst, xs)
+	return n, err
 }
 
 // A copy of several chunks over two extents copies each in place and
@@ -99,7 +100,7 @@ func TestCopyRefusedChunk(t *testing.T) {
 	if got := u.read(t, dst, 0, 2*chunk); !bytes.Equal(got, p[:2*chunk]) {
 		t.Error("the chunks done read back wrong")
 	}
-	n, err = u.e.Copy(t.Context(), u.share.ID, src, entity.NewShareID(), dst, []vfserr.Extent{{Len: 3 * chunk}})
+	n, _, err = u.e.Copy(t.Context(), u.share.ID, src, entity.NewShareID(), dst, []vfserr.Extent{{Len: 3 * chunk}})
 	var d *vfserr.Delay
 	if n != 0 || !errors.As(err, &d) || d.Cause != vfserr.DelayFrozen {
 		t.Errorf("Copy with its first chunk refused: %d, %v; want 0, ErrDelay(DelayFrozen)", n, err)

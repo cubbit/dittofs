@@ -35,12 +35,13 @@ func TestMemory(t *testing.T) {
 		m.Bind(share)
 		m.Bind(other)
 		return contenttest.Subject{
-			Content: m,
-			Share:   share,
-			Other:   other,
-			File:    func(*testing.T) entity.FileID { return entity.NewFileID() },
-			Clock:   clock,
-			Lose:    func(_ *testing.T, f entity.FileID) { m.Lose(share, f) },
+			Content:   m,
+			Share:     share,
+			Other:     other,
+			File:      func(*testing.T) entity.FileID { return entity.NewFileID() },
+			Clock:     clock,
+			Lose:      func(_ *testing.T, f entity.FileID) { m.Lose(share, f) },
+			PauseCopy: m.PauseCopy,
 		}
 	})
 }
@@ -66,8 +67,9 @@ func TestMemoryOverAStore(t *testing.T) {
 				}
 				return f.ID
 			},
-			Clock: clock,
-			Lose:  func(_ *testing.T, f entity.FileID) { m.Lose(fs.Share.ID, f) },
+			Clock:     clock,
+			Lose:      func(_ *testing.T, f entity.FileID) { m.Lose(fs.Share.ID, f) },
+			PauseCopy: m.PauseCopy,
 			Times: func(t *testing.T, f entity.FileID) (time.Time, time.Time) {
 				r, err := fs.Store.Files().Get(t.Context(), fs.Admin, entity.NewHandle(fs.Share.ID, f))
 				if err != nil {

@@ -207,6 +207,24 @@ func TestACopyOrCloneClearsSetID(t *testing.T) {
 	}
 }
 
+// A copy answers the write verifier its content sampled, one of no extent
+// too, which stages nothing: the verifier a write of the destination was
+// answered, as nothing was lost between them.
+func TestACopyAnswersTheWriteVerifier(t *testing.T) {
+	s := newCopier(t)
+	src := s.file(t, "src", s.alice, 0o644, "abcd")
+	dst := s.file(t, "dst", s.alice, 0o644, "")
+	w, err := s.Write(s.ctx, s.alice, vfs.Anonymous(dst), 4, []byte("x"), vfs.Unstable)
+	if err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	for what, a := range map[string]vfs.CopyArgs{"a copy": args(src, dst, ext(0, 0, 4)), "a copy of no extent": args(src, dst)} {
+		if r, err := s.Copy(s.ctx, s.alice, a); err != nil || r.Verifier != w.Verifier {
+			t.Errorf("%s answered verifier %x, %v; want %x, the write's", what, r.Verifier, err, w.Verifier)
+		}
+	}
+}
+
 // A copy or clone needs write on the destination, and a read-only one
 // refuses it before anything changes.
 func TestACopyOrCloneNeedsWriteOnTheDestination(t *testing.T) {

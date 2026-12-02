@@ -14,19 +14,19 @@ import (
 
 // Copy copies a's extents of its source into its destination, in order, as
 // the engine's bounded chunks, and answers the bytes copied with the
-// destination's WCC. At the caller's deadline, or once a chunk after the
-// first is refused, it answers the chunks done, a short count; only the
-// first chunk's refusal is its error.
+// destination's WCC and the write verifier the engine sampled before the
+// first chunk was staged (RFC 17 §5.8). At the caller's deadline, or once a
+// chunk after the first is refused, it answers the chunks done, a short
+// count; only the first chunk's refusal is its error.
 func (fs *Filesystem) Copy(ctx context.Context, c vfs.Call, a vfs.CopyArgs) (vfs.CopyResult, error) {
-	n, w, err := fs.copyOrClone(ctx, c, a, vfs.OpCopy)
-	return vfs.CopyResult{N: n, WCC: w}, err
+	return fs.copyOrClone(ctx, c, a, vfs.OpCopy)
 }
 
 // Clone makes a's one extent of its destination the content of that of its
 // source, atomically, answered once done, with the destination's WCC.
 func (fs *Filesystem) Clone(ctx context.Context, c vfs.Call, a vfs.CopyArgs) (vfs.WCC, error) {
-	_, w, err := fs.copyOrClone(ctx, c, a, vfs.OpClone)
-	return w, err
+	r, err := fs.copyOrClone(ctx, c, a, vfs.OpClone)
+	return r.WCC, err
 }
 
 // copyOrClone runs RFC 17 §5.9's steps for op. Step 1: both handles are
@@ -74,70 +74,80 @@ func (fs *Filesystem) Clone(ctx context.Context, c vfs.Call, a vfs.CopyArgs) (vf
 // decision: an incomplete source is not refused (ErrIncomplete), as no File
 // record carries the mark yet: nothing restores a snapshot. Overturned when
 // snapshots (RFC 12) mark a file incomplete.
-func (fs *Filesystem) copyOrClone(ctx context.Context, c vfs.Call, a vfs.CopyArgs, op vfs.Op) (n int64, w vfs.WCC, err error) {
+func (fs *Filesystem) copyOrClone(ctx context.Context, c vfs.Call, a vfs.CopyArgs, op vfs.Op) (r vfs.CopyResult, err error) {
 	err = fs.held(ctx, []entity.FileID{fileOf(a.Src.Handle), fileOf(a.Dst.Handle)}, func(ctx context.Context) error {
-		n, w, err = fs.copyOrCloneOnce(ctx, c, a, op)
+		r, err = fs.copyOrCloneOnce(ctx, c, a, op)
 		return err
 	})
-	return n, w, err
+	return r, err
 }
 
-// copyOrCloneOnce is one attempt of copyOrClone, run again by held.
-func (fs *Filesystem) copyOrCloneOnce(ctx context.Context, c vfs.Call, a vfs.CopyArgs, op vfs.Op) (int64, vfs.WCC, error) {
+// copyOrCloneOnce is one attempt of copyOrClone, run again by held. A copy
+// answers the engine's count and verifier; a clone leaves both zero.
+func (fs *Filesystem) copyOrCloneOnce(ctx context.Context, c vfs.Call, a vfs.CopyArgs, op vfs.Op) (vfs.CopyResult, error) {
 	if op == vfs.OpClone && len(a.Extents) != 1 {
-		return 0, vfs.WCC{}, vfs.ErrInvalid
+		return vfs.CopyResult{}, vfs.ErrInvalid
 	}
 	src, dst := spans(a.Extents)
 	sa, srelease, err := fs.admitRef(ctx, c, a.Src, 0)
 	if err != nil {
-		return 0, vfs.WCC{}, err
+		return vfs.CopyResult{}, err
 	}
 	defer srelease()
 	da, drelease, err := fs.admitRef(ctx, c, a.Dst, 0)
 	if err != nil {
-		return 0, vfs.WCC{}, err
+		return vfs.CopyResult{}, err
 	}
 	defer drelease()
 	held, err := fs.locks.Take(ctx, lockorder.Set{Admit: []lockorder.Key{lockorder.Key(fileOf(a.Src.Handle)), lockorder.Key(fileOf(a.Dst.Handle))}})
 	if err != nil {
-		return 0, vfs.WCC{}, errContended
+		return vfs.CopyResult{}, errContended
 	}
 	unlock := sync.OnceFunc(held)
 	defer unlock()
 	sf, err := fs.judge(ctx, sa, a.Src, op, src.Offset, src.Length, false)
 	if err != nil {
-		return 0, vfs.WCC{}, err
+		return vfs.CopyResult{}, err
 	}
 	df, err := fs.judge(ctx, da, a.Dst, op, dst.Offset, dst.Length, true)
 	if err != nil {
-		return 0, vfs.WCC{}, err
+		return vfs.CopyResult{}, err
 	}
 	suspended, err := fs.suspended(ctx, da, df, a.Dst) // the destination's open's, whose content changes
 	if err != nil {
-		return 0, vfs.WCC{}, err
+		return vfs.CopyResult{}, err
 	}
 	for _, x := range a.Extents {
 		if badExtent(x, sf.ID == df.ID) || x.SrcOff+x.Len > sf.Size {
-			return 0, vfs.WCC{}, vfs.ErrInvalid
+			return vfs.CopyResult{}, vfs.ErrInvalid
 		}
 	}
 	if !sameNamespaces(sa.share, da.share) {
-		return 0, vfs.WCC{}, &vfs.CrossError{Kind: vfs.CrossNamespace}
+		return vfs.CopyResult{}, &vfs.CrossError{Kind: vfs.CrossNamespace}
 	}
 	if len(a.Extents) == 0 { // a copy of nothing returns once judged, as a write of no byte does
-		return 0, vfs.WCC{Before: &df, After: df}, nil
+		// decision: the engine is still called, with no extent: it stages
+		// nothing, runs no admitted hook and answers the destination's
+		// verifier as it is now, which RFC 17 §5.8 has a copy that stages
+		// no chunk answer, where a write of no byte leaves its own zero.
+		// Overturned by RFC 17 answering such a copy no verifier.
+		_, v, err := fs.engine.Copy(ctx, sf.Share, sf.ID, df.Share, df.ID, nil)
+		if err != nil {
+			return vfs.CopyResult{}, storeErr(err)
+		}
+		return vfs.CopyResult{Verifier: v, WCC: vfs.WCC{Before: &df, After: df}}, nil
 	}
 	var add int64
 	for _, x := range a.Extents {
 		n, err := fs.charges(ctx, df, x.DstOff, x.Len)
 		if err != nil {
-			return 0, vfs.WCC{}, err
+			return vfs.CopyResult{}, err
 		}
 		add += n
 	}
 	var res *quota.Reservation
 	if res, err = fs.reserve(ctx, da, charged(df), entity.Usage{Bytes: add}); err != nil {
-		return 0, vfs.WCC{}, err
+		return vfs.CopyResult{}, err
 	}
 	// decision: the reservation is released once the engine answers. A
 	// clone, and each chunk of a copy, charges its whole destination extent
@@ -153,7 +163,7 @@ func (fs *Filesystem) copyOrCloneOnce(ctx context.Context, c vfs.Call, a vfs.Cop
 	// have fit. Overturned by the engine's Clone and Copy taking a Done.
 	defer res.Release()
 	if flagsRefuse(df, dst.Offset, true) {
-		return 0, vfs.WCC{}, vfs.ErrPerm
+		return vfs.CopyResult{}, vfs.ErrPerm
 	}
 	var before *vfs.File
 	admitted := func() error {
@@ -170,22 +180,22 @@ func (fs *Filesystem) copyOrCloneOnce(ctx context.Context, c vfs.Call, a vfs.Cop
 		return nil
 	}
 	ectx := engine.WithSuspended(engine.WithAdmitted(ctx, admitted), suspended)
-	var n int64
+	var r vfs.CopyResult
 	if op == vfs.OpClone {
 		err = fs.engine.Clone(ectx, sf.Share, sf.ID, df.Share, df.ID, a.Extents[0])
 	} else {
-		n, err = fs.engine.Copy(ectx, sf.Share, sf.ID, df.Share, df.ID, a.Extents)
+		r.N, r.Verifier, err = fs.engine.Copy(ectx, sf.Share, sf.ID, df.Share, df.ID, a.Extents)
 	}
 	unlock()
 	if err != nil {
-		return 0, vfs.WCC{}, storeErr(err)
+		return vfs.CopyResult{}, storeErr(err)
 	}
 	if before == nil { // a retry of a clone done, answered before the hook: nothing changed now
 		before = &df
 	}
-	w := fs.wcc(ctx, da, a.Dst.Handle, *before)
-	fs.entryChanged(ctx, da, &a.Dst, df, written(w))
-	return n, w, nil
+	r.WCC = fs.wcc(ctx, da, a.Dst.Handle, *before)
+	fs.entryChanged(ctx, da, &a.Dst, df, written(r.WCC))
+	return r, nil
 }
 
 // sameNamespaces reports whether dst counts content in every namespace src

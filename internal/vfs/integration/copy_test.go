@@ -529,7 +529,7 @@ type beforeCopy struct {
 	run func(ctx context.Context)
 }
 
-func (b *beforeCopy) Copy(ctx context.Context, srcShare entity.ShareID, src entity.FileID, dstShare entity.ShareID, dst entity.FileID, xs []vfs.Extent) (int64, error) {
+func (b *beforeCopy) Copy(ctx context.Context, srcShare entity.ShareID, src entity.FileID, dstShare entity.ShareID, dst entity.FileID, xs []vfs.Extent) (int64, vfs.Verifier, error) {
 	if b.run != nil {
 		b.run(ctx)
 	}

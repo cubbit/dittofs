@@ -223,10 +223,10 @@ func (f *FaultContent) Clone(ctx context.Context, srcShare entity.ShareID, src e
 	return f.inner.Clone(ctx, srcShare, src, dstShare, dst, x)
 }
 
-func (f *FaultContent) Copy(ctx context.Context, srcShare entity.ShareID, src entity.FileID, dstShare entity.ShareID, dst entity.FileID, xs []vfs.Extent) (int64, error) {
+func (f *FaultContent) Copy(ctx context.Context, srcShare entity.ShareID, src entity.FileID, dstShare entity.ShareID, dst entity.FileID, xs []vfs.Extent) (int64, vfs.Verifier, error) {
 	c := Call{Op: OpCopy, Share: dstShare, File: dst}
 	if err := f.at(ctx, c); err != nil {
-		return 0, err
+		return 0, vfs.Verifier{}, err
 	}
 	defer f.done(ctx, c)
 	return f.inner.Copy(ctx, srcShare, src, dstShare, dst, xs)
