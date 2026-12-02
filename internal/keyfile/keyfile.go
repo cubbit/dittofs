@@ -186,6 +186,19 @@ func CostOf(raw []byte) (Cost, error) {
 	return Cost{Time: kf.KDF.Time, MemoryKiB: kf.KDF.MemoryKiB, Threads: kf.KDF.Threads}, nil
 }
 
+// MasterKeyID decodes raw, a key file, and returns the ID it records,
+// running no KDF and unwrapping nothing, so it needs no passphrase. A file
+// that does not decode, records no ID, or records parameters out of bounds
+// is ErrCorrupt, as in Open; a wrap that would not open is not seen here.
+func MasterKeyID(raw []byte) (string, error) {
+	kf, err := decode(raw)
+	if err != nil {
+		return "", err
+	}
+
+	return kf.MasterKeyID, nil
+}
+
 func decode(raw []byte) (*file, error) {
 	block, _ := pem.Decode(raw)
 	if block == nil || block.Type != pemType {
