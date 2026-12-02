@@ -19,7 +19,8 @@ var update = flag.Bool("update", false, "rewrite testdata/errors.golden from the
 const goldenPath = "testdata/errors.golden"
 
 // statusNames names every status MOUNT's table may answer, written from RFC
-// 1813 Appendix I and RFC 5531 section 9, not from the table.
+// 1813 Appendix I, RFC 5531 section 9 and RFC 2203 section 5.3.3.3, not from
+// the table.
 var statusNames = map[core.Status]string{
 	core.Status(wire.MNT3ErrNoEnt):       "MNT3ERR_NOENT",
 	core.Status(wire.MNT3ErrIO):          "MNT3ERR_IO",
@@ -32,6 +33,7 @@ var statusNames = map[core.Status]string{
 	core.Status(wire.StatusAccept | wire.AcceptGarbageArgs): "GARBAGE_ARGS",
 	core.Status(wire.StatusAccept | wire.AcceptSystemErr):   "SYSTEM_ERR",
 	core.Status(wire.StatusAuth | wire.AuthTooWeak):         "AUTH_ERROR AUTH_TOOWEAK",
+	core.Status(wire.StatusAuth | wire.AuthCtxProblem):      "AUTH_ERROR RPCSEC_GSS_CTXPROBLEM",
 }
 
 // answer names what the table answers err with on MNT, the one procedure

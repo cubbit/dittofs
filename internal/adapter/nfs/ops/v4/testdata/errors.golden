@@ -18,6 +18,7 @@ Delay(conflict)     PUTROOTFH,PUTPUBFH,LOOKUP,LOOKUPP,SECINFO  10008  10008  100
 Delay(resources)    PUTROOTFH,PUTPUBFH,LOOKUP,LOOKUPP,SECINFO  10008  10008  10008
 Delay(commit)       PUTROOTFH,PUTPUBFH,LOOKUP,LOOKUPP,SECINFO  10008  10008  10008
 ErrWrongSecurity    PUTROOTFH,PUTPUBFH,LOOKUP,LOOKUPP,SECINFO  10016  10016  10016
+expired             PUTROOTFH,PUTPUBFH,LOOKUP,LOOKUPP,SECINFO  13     13     13
 nothing-saved       RESTOREFH                                  10030  10020  10020
 empty-name          LOOKUP,SECINFO                             22     22     22
 dot-name            LOOKUP,SECINFO                             10041  10041  10041
