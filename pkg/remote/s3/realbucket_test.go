@@ -90,11 +90,11 @@ func (r *openRig) reportedClass(t *testing.T, key string) string {
 	return classRead(out.StorageClass)
 }
 
-// An intelligent-tiering configuration with an archive tier over the store's
-// prefix, read back as held: Open is refused naming tiering.
 // archiveAccessMinDays is the fewest days S3 accepts for the ARCHIVE_ACCESS tier.
 const archiveAccessMinDays = 90
 
+// An intelligent-tiering configuration with an archive tier over the store's
+// prefix, read back as held: Open is refused naming tiering.
 func TestOpenUnderAnArchiveTierOnThePrefix(t *testing.T) {
 	realBucket(t)
 
