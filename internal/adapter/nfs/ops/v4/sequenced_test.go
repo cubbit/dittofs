@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"math"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
+	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
 // keptBytes is the connection-state budget and the owners' table's ceiling
@@ -215,6 +217,85 @@ func TestARetransmissionFromAnotherSenderIsJudgedByTheService(t *testing.T) {
 	args := openArgsOf(3, accessRead, denyNone, cl, "oo", byName("f"))
 	openedAs(t, "the administrator's OPEN at seqid 3", k.do(rn.Mem.Admin(), 0, root, codeOpen, args, openDue), flagPOSIX)
 	refusedAs(t, "the same OPEN claiming uid 4242", k.do(claiming(rn, 4242), 0, root, codeOpen, args, openDue), statusBadSeqid)
+}
+
+// narrowings are a share's policy narrowed so that the administrator's own
+// calls, from its address at, are still admitted, and the same principal's
+// call, changed by as, is refused at admission: from an address the client
+// rules do not admit, or under less protection than the share asks. closed
+// is the service's answer to such a call retransmitting a CLOSE already
+// answered NFS4_OK.
+var narrowings = []struct {
+	name   string
+	policy func(at netip.Addr) memory.Policy
+	as     func(vfs.Call) vfs.Call
+	closed uint32
+}{
+	{
+		"from an address the client rules refuse",
+		func(at netip.Addr) memory.Policy {
+			return memory.Policy{Clients: []netip.Prefix{netip.PrefixFrom(at, at.BitLen())}}
+		},
+		func(c vfs.Call) vfs.Call { c.Identity.Client = netip.MustParseAddr("192.0.2.9"); return c },
+		statusBadStateid, // admission lets a CLOSE through the client rules, as a call that only releases state
+	},
+	{
+		"under integrity where the share asks privacy",
+		func(netip.Addr) memory.Policy { return memory.Policy{MinProof: "ticket", MinProtection: "privacy"} },
+		func(c vfs.Call) vfs.Call { c.Identity.Protection = vfs.ProtectionIntegrity; return c },
+		statusWrongSec,
+	},
+}
+
+// A kept OPEN retransmitted by the same principal as a caller the share
+// refuses at admission is not answered from the table: the service judges
+// it, NFS4ERR_BAD_SEQID at the owner's last seqid, and the OPEN's own
+// retransmission is still answered from the table, from its address mapped
+// into IPv6 too, which client rules read as the same address.
+func TestAnOpenRetransmittedAsACallerTheShareRefusesIsJudgedByTheService(t *testing.T) {
+	for _, n := range narrowings {
+		t.Run(n.name, func(t *testing.T) {
+			rn := adaptertest.NewRunner(t)
+			k := newKeeping(t, rn, resources.NewBudget("connection", keptBytes), keptBytes)
+			f := newFile(t, rn, "f", regularFile)
+			rn.Mem.Admit(t, rn.Mem.Store.Share.ID, n.policy(rn.Mem.Admin().Identity.Client))
+			cl := nfs40(t, rn, "c40")
+			opened40(t, rn, cl, "oo", f) // the owner's seqids 1 and 2
+			root, admin := rn.Mem.Store.Root, rn.Mem.Admin()
+			args := openArgsOf(3, accessRead, denyNone, cl, "oo", byName("f"))
+			first := k.do(admin, 0, root, codeOpen, args, openDue)
+			openedAs(t, "the administrator's OPEN at seqid 3", first, flagPOSIX)
+			refusedAs(t, "the same OPEN "+n.name, k.do(n.as(admin), 0, root, codeOpen, args, openDue), statusBadSeqid)
+			mapped := admin
+			mapped.Identity.Client = netip.AddrFrom16(admin.Identity.Client.As16())
+			if again := k.do(mapped, 0, root, codeOpen, args, adaptertest.Expect{}); !bytes.Equal(again, first) {
+				t.Errorf("the administrator's OPEN retransmitted from %v answered %x, want %x from the table", mapped.Identity.Client, again, first)
+			}
+		})
+	}
+}
+
+// A kept CLOSE retransmitted by the same principal as a caller the share
+// refuses at admission is not answered from the table: the service judges
+// it, NFS4ERR_WRONGSEC under too little protection, and from an address the
+// client rules refuse NFS4ERR_BAD_STATEID for the open the first closed.
+func TestACloseRetransmittedAsACallerTheShareRefusesIsJudgedByTheService(t *testing.T) {
+	for _, n := range narrowings {
+		t.Run(n.name, func(t *testing.T) {
+			rn := adaptertest.NewRunner(t)
+			k := newKeeping(t, rn, resources.NewBudget("connection", keptBytes), keptBytes)
+			f := newFile(t, rn, "f", regularFile)
+			rn.Mem.Admit(t, rn.Mem.Store.Share.ID, n.policy(rn.Mem.Admin().Identity.Client))
+			args := closeArgsOf(3, quote(opened40(t, rn, nfs40(t, rn, "c40"), "oo", f).State))
+			admin := rn.Mem.Admin()
+			if got := k.do(admin, 0, f, codeClose, args, closeDue); statusOf(got) != statusOK {
+				t.Fatalf("the administrator's CLOSE at seqid 3 answered %x, want NFS4_OK", got)
+			}
+			if got := k.do(n.as(admin), 0, f, codeClose, args, closeDue); !bytes.Equal(got, opHead(codeClose, n.closed)) {
+				t.Errorf("the same CLOSE %s answered %x, want the service's %x", n.name, got, opHead(codeClose, n.closed))
+			}
+		})
+	}
 }
 
 // An NFSv4.0 reply with a status RFC 7530 section 9.1.7 exempts is not kept:

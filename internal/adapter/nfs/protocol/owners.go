@@ -3,17 +3,22 @@ package protocol
 import (
 	"container/list"
 	"context"
+	"net/netip"
 	"sync"
+	"unsafe"
 
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
-// ownerEntryCost is what an entry of the owners' table costs beside its reply
-// and its key's owner bytes: the entry's own fields, its list element and its
-// map node, about 250 bytes on a 64-bit build, rounded up, so the ceiling
-// holds the memory an entry really takes.
-const ownerEntryCost = 256
+// The charge of an entry of the owners' table beside its reply and its key's
+// owner bytes: its own fields and its list element, sized from their types,
+// and an allowance for its map entry, the key, the pointer and the bucket's
+// share of overhead, so the ceiling holds the memory an entry really takes.
+const (
+	ownerMapEntryCost = 64
+	ownerEntryCost    = int64(unsafe.Sizeof(ownerEntry{})+unsafe.Sizeof(list.Element{})) + ownerMapEntryCost
+)
 
 // OwnerKey is an open owner (Client, Owner) or a stateid's Other.
 type OwnerKey struct {
@@ -22,23 +27,32 @@ type OwnerKey struct {
 	Other  [12]byte
 }
 
-// Sender is who sent a sequenced request as its credential names them, with
-// no call to the service: the proof, the principal a secret or a ticket
-// proved, and the uid a claim asserted. A reply is answered from the table
-// only to a retransmission of the same Sender.
+// Sender is who sent a sequenced request as the call's identity names them,
+// with no call to the service: the proof and the protection the share's
+// minimums compare, the address its client rules match, and the principal a
+// secret or a ticket proved or the uid a claim asserted. A reply is answered
+// from the table only to a retransmission of the same Sender.
 //
-// decision: the sender is the credential, not the principal the service
+// decision: the sender is the identity as sent, not the caller the service
 // resolves it to, since resolving a claimed uid is a call and a
-// retransmission answered from the table calls nothing. It is no wider than
-// the principal: a claim's uid names one user, its groups left out as the
-// principal leaves them, and a credential the service maps onto another's
-// principal, a squashed one, is another sender, whose retransmission is
-// judged by the service. Overturned if a client is seen retransmitting under
-// another credential of the same principal and looping on NFS4ERR_BAD_SEQID.
+// retransmission answered from the table calls nothing. So it holds every
+// part of the identity admission judges a call by, and a retransmission that
+// differs in one is judged by the service, as the duplicate-request cache
+// keys a retry on the address too. It leaves out a claim's groups, which any
+// caller claiming the uid from that address may claim alike, and a ticket's
+// evidence beyond its principal, which the principal's renewed ticket
+// changes. A reply answers the sender it was judged for, so a policy or
+// grant changed since the first send does not reach a retransmission, as it
+// does not reach one the duplicate-request cache answers. Overturned if a
+// client is seen retransmitting from another address or under another
+// protection and looping on NFS4ERR_BAD_SEQID, or once admission reads
+// another part of the identity, which then joins it.
 type Sender struct {
-	Proof     vfs.ProofKind
-	Principal vfs.Principal // a secret's or a ticket's
-	UID       uint32        // a claim's
+	Proof      vfs.ProofKind
+	Protection vfs.Protection
+	Principal  vfs.Principal // a secret's or a ticket's
+	UID        uint32        // a claim's
+	Addr       netip.Addr    // the client's, unmapped as client rules read it
 }
 
 // eviction is why the table dropped an entry to make room: a named value, so

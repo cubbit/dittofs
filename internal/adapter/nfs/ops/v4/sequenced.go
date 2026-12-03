@@ -144,11 +144,12 @@ func sequenced[A, R any, PA wireEncoded[A], PR wireEncoded[R]](
 	}
 }
 
-// senderOf is who the credential id names as a sequenced request's sender:
-// the principal a secret or a ticket proved, the uid a claim asserts, and
-// nothing more for a caller that proves and claims nothing.
+// senderOf is who id names as a sequenced request's sender: its proof, its
+// protection and its client's address, unmapped, with the principal a secret
+// or a ticket proved or the uid a claim asserts, and nothing more for a
+// caller that proves and claims nothing.
 func senderOf(id vfs.Identity) protocol.Sender {
-	s := protocol.Sender{Proof: id.Proof}
+	s := protocol.Sender{Proof: id.Proof, Protection: id.Protection, Addr: id.Client.Unmap()}
 	switch {
 	case id.Proof >= vfs.ProofSecret:
 		s.Principal = id.Evidence.Principal

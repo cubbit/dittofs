@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -105,6 +106,8 @@ func TestOwnersAnswerOnlyTheRequestTheyKept(t *testing.T) {
 		{"another seqid", k, 6, 0xa1, ticketSender},
 		{"another hash", k, 5, 0xa2, ticketSender},
 		{"another sender", k, 5, 0xa1, claimSender},
+		{"another protection", k, 5, 0xa1, Sender{Proof: vfs.ProofTicket, Protection: vfs.ProtectionPrivacy, Principal: ticketSender.Principal}},
+		{"another address", k, 5, 0xa1, Sender{Proof: vfs.ProofTicket, Principal: ticketSender.Principal, Addr: netip.MustParseAddr("192.0.2.9")}},
 		{"another owner", OwnerKey{Client: 7, Owner: "op"}, 5, 0xa1, ticketSender},
 		{"another client", OwnerKey{Client: 8, Owner: "oo"}, 5, 0xa1, ticketSender},
 		{"a stateid", stateKey(1), 5, 0xa1, ticketSender},
@@ -120,7 +123,7 @@ func TestOwnersAnswerOnlyTheRequestTheyKept(t *testing.T) {
 	if got := hit(t, o, k, 6, 0xb1, ticketSender); got != "six" {
 		t.Errorf("the hit answered %v, want six", got)
 	}
-	if want := int64(40 + len(k.Owner) + ownerEntryCost); b.Reserved() != want {
+	if want := int64(40+len(k.Owner)) + ownerEntryCost; b.Reserved() != want {
 		t.Errorf("the budget holds %d bytes, want %d: one entry, its reply and owner bytes", b.Reserved(), want)
 	}
 	ownersBalanced(t, o, b)
@@ -161,7 +164,7 @@ func TestOwnersEvictSpentFirstThenLiveUnderTheirCeiling(t *testing.T) {
 		hit(t, o, k, 1, 1, ticketSender)
 	}
 	got = nil
-	keep(t, o, stateKey(9), 1, 1, ticketSender, nil, 3*ownerEntryCost, false)
+	keep(t, o, stateKey(9), 1, 1, ticketSender, nil, int(3*ownerEntryCost), false)
 	if len(got) != 0 || !missed(t, o, stateKey(9), 1, 1, ticketSender) {
 		t.Errorf("a reply past the ceiling evicted %v and is kept: %v; want nothing evicted, nothing kept", got, !missed(t, o, stateKey(9), 1, 1, ticketSender))
 	}
@@ -188,7 +191,7 @@ func TestOwnersEvictForTheBudget(t *testing.T) {
 		t.Errorf("evicted %v, want the spent %v alone", got, stateKey(2))
 	}
 	got = nil
-	keep(t, o, stateKey(4), 1, 1, ticketSender, nil, 3*ownerEntryCost, false)
+	keep(t, o, stateKey(4), 1, 1, ticketSender, nil, int(3*ownerEntryCost), false)
 	if fmt.Sprint(got) != fmt.Sprint([]OwnerKey{stateKey(1), stateKey(3)}) || !missed(t, o, stateKey(4), 1, 1, ticketSender) {
 		t.Errorf("evicted %v for a reply the budget cannot hold beside the other holder, want both live entries and nothing kept", got)
 	}
