@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
@@ -316,4 +317,79 @@ func sequenceSeed(minor uint32) []byte {
 	head := words(1, 0, 2, wire.ProgNFS, wire.VersNFS4, wire.ProcCompound, 0, 0, 0, 0)
 
 	return append(head, args...)
+}
+
+// FuzzStateid holds the stateid translation to its two invariants: any
+// stateid4 names one reference or is errBadStateid, never another error, and
+// is refused only where its type tag names no state; a reference names what
+// its bytes hold by RFC 21 section 5.2's layout, read here by hand, with the
+// current filehandle in it, and goes back to the same bytes, the anonymous
+// open only for the anonymous stateid or, where no data changes, the bypass
+// one. The bytes past the first stateid, where they hold
+// another, are the current stateid a member set; the minor version and
+// whether data changes come from the input too (RFC 21 section 11.6).
+func FuzzStateid(f *testing.F) {
+	for _, l := range stateidLines(f) {
+		var b resources.Buf
+		if err := l.s.EncodeWire(0, &b); err != nil {
+			f.Fatal(err)
+		}
+		f.Add(b.B, uint8(0), false)
+		f.Add(b.B, uint8(1), true)
+		f.Add(b.B[:stateidSize/2], uint8(1), false)                         // truncated
+		f.Add(append(bytes.Clone(b.B), b.B...), uint8(1), false)            // the same stateid set as the current one
+		f.Add(append(quote(vfs.StateRef{Seq: 1}), b.B...), uint8(2), false) // the current stateid, this one set
+	}
+	f.Add(quote(vfs.StateRef{Seq: 1}), uint8(1), false) // the current stateid with none set
+	fh := vfs.Handle("the current file")
+	kinds := map[byte]vfs.RefKind{byte(vfs.StateOpen): vfs.RefOpened, byte(vfs.StateLock): vfs.RefLocked, byte(vfs.StateGrant): vfs.RefDelegated}
+	f.Fuzz(func(t *testing.T, b []byte, minor uint8, changes bool) {
+		var s stateid4
+		n, err := s.DecodeWire(b, 0)
+		if err != nil {
+			return
+		}
+		v := core.Version(minor % (lastMinor + 1))
+		st := &protocol.State{Cur: protocol.Current{FH: fh}}
+		named := s
+		var cur stateid4
+		if _, err := cur.DecodeWire(b[n:], 0); err == nil {
+			st.Cur.Stateid, st.Cur.HasStateid = protocol.Stateid(cur), true
+			if s == currentStateid && v >= 1 {
+				named = cur
+			}
+		}
+		ref, err := openRef(&core.Request{Version: v, State: st}, s, changes)
+		if err != nil {
+			if err != errBadStateid {
+				t.Fatalf("%x at minor %d answered %v, neither a reference nor errBadStateid", b, v, err)
+			}
+			if named == anonymousStateid || (named == bypassStateid && !changes) || kinds[named.Other[0]&7] != 0 {
+				t.Fatalf("%x at minor %d, changes data %v, refused a stateid that names state", b, v, changes)
+			}
+			return
+		}
+		if !bytes.Equal(ref.Handle, fh) {
+			t.Fatalf("%x names %+v, without the current filehandle", b, ref)
+		}
+		if ref.Kind == vfs.RefAnonymous {
+			if named != anonymousStateid && (named != bypassStateid || changes) {
+				t.Fatalf("%x at minor %d, changes data %v, names the anonymous open", b, v, changes)
+			}
+			return
+		}
+		o := named.Other
+		want := vfs.OpenRef{Kind: kinds[o[0]&7], State: vfs.StateRef{
+			Type: vfs.StateType(o[0] & 7), Instance: o[0] >> 3,
+			Shard: vfs.ShardID(o[1])<<16 | vfs.ShardID(o[2])<<8 | vfs.ShardID(o[3]),
+			Token: binary.BigEndian.Uint64(o[4:]), Seq: named.Seqid,
+		}, Handle: fh}
+		if want.Kind == 0 || !reflect.DeepEqual(ref, want) {
+			t.Fatalf("%x names %+v; its bytes hold %+v", b, ref, want)
+		}
+		back, err := setStateid(&core.Request{State: &protocol.State{}}, fh, ref.State)
+		if err != nil || back != named {
+			t.Fatalf("%x names %+v, which goes back to %x, %v", b, ref, back, err)
+		}
+	})
 }

@@ -138,13 +138,13 @@ func probed(t *testing.T, rn *adaptertest.Runner, minor core.Version, fh vfs.Han
 	return got, len(probe.Disarm()) == 0
 }
 
-// READ and WRITE read their stateid as the two special stateids alone: all
-// zeros reaches Read and Write, all ones reaches Read and is
-// NFS4ERR_BAD_STATEID for WRITE, and every other stateid, the current
-// stateid, other zero beside another seqid and other all ones beside seqid
-// zero among them, is NFS4ERR_BAD_STATEID for both with no call (RFC 8881
-// section 8.2.3, RFC 21 section 5.2).
-func TestReadAndWriteReadTheSpecialStateidsAlone(t *testing.T) {
+// READ and WRITE read the special stateids as RFC 8881 has them: all zeros
+// reaches Read and Write, all ones reaches Read and is NFS4ERR_BAD_STATEID
+// for WRITE, and a special other beside any other seqid, the current stateid
+// with none set among them, is NFS4ERR_BAD_STATEID for both with no call
+// (RFC 8881 section 8.2.3, RFC 21 section 5.2). A stateid naming state
+// reaches the service, as stateid_test.go's tests show.
+func TestReadAndWriteReadTheSpecialStateids(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	h := newFile(t, rn, "f", vfs.CreateArgs{Kind: vfs.CreateRegular})
 	put(t, rn, h, 0, []byte("data"))

@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
-	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 )
 
 // deallocateArgs is DEALLOCATE4args (RFC 7862 section 15.4.1): the stateid
@@ -27,7 +26,7 @@ func (h *Handlers) deallocate(ctx context.Context, r *core.Request, a deallocate
 	if !ok {
 		return void{}, errFBig
 	}
-	ref, err := openRef(a.Stateid, r.State.(*protocol.State).Cur.FH, true)
+	ref, err := openRef(r, a.Stateid, true)
 	if err != nil {
 		return void{}, err
 	}

@@ -5,7 +5,6 @@ import (
 	"math"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
-	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -69,7 +68,7 @@ func (h *Handlers) write(ctx context.Context, r *core.Request, a writeArgs) (wri
 	if a.Offset > math.MaxInt64-uint64(len(a.Data)) {
 		return writeRes{}, errFBig
 	}
-	ref, err := openRef(a.Stateid, r.State.(*protocol.State).Cur.FH, true)
+	ref, err := openRef(r, a.Stateid, true)
 	if err != nil {
 		return writeRes{}, err
 	}

@@ -117,6 +117,12 @@ var readOps = []uint32{opRead}
 // which only NFSv4.2 serves).
 var typedIO = []uint32{opRead, opWrite, opCommit, opSeek}
 
+// openerChecked are READ, WRITE and SETATTR, whose ErrState (NotYours) over
+// NFSv4.0, unless Sessioned, is the open's principal check and answers
+// NFS4ERR_ACCESS; every other NotYours is NFS4ERR_BAD_STATEID (RFC 21
+// sections 5.2 and 11.5).
+var openerChecked = []uint32{opRead, opWrite, opSetAttr}
+
 // from41 is NFSv4.1 and later.
 var from41 = &core.Range{First: 1, Last: lastMinor}
 
@@ -345,6 +351,24 @@ func memberErrors() *core.ErrorTable {
 			Ops:    []uint32{opReclaimComplete},
 			Status: core.Status(wire.NFS4ErrWrongCred),
 		},
+		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateStaleState}, Status: core.Status(wire.NFS4ErrStaleStateid)},
+		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateOldState}, Status: core.Status(wire.NFS4ErrOldStateid)},
+		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateBadState}, Status: core.Status(wire.NFS4ErrBadStateid)},
+		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateNotYours}, Status: core.Status(wire.NFS4ErrBadStateid)},
+		core.ErrorRow{
+			Err:      &vfs.StateError{Kind: vfs.StateNotYours},
+			Ops:      openerChecked,
+			Versions: minor40,
+			Status:   core.Status(wire.NFS4ErrAccess),
+		},
+		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateNotYours, Sessioned: true}, Status: core.Status(wire.NFS4ErrBadStateid)},
+		// A revoke at a recall deadline is a grant's, which only a session
+		// holds, so NFSv4.0, whose call presenting it is NotYours, Sessioned,
+		// never meets the status it lacks.
+		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateRevoked}, Status: core.Status(wire.NFS4ErrDelegRevoked)},
+		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateRevoked, Admin: true}, Status: core.Status(wire.NFS4ErrAdminRevoked)},
+		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateBadSeqID}, Status: core.Status(wire.NFS4ErrBadSeqid)},
+		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateLocksHeld}, Status: core.Status(wire.NFS4ErrLocksHeld)},
 		core.ErrorRow{
 			Err:    &vfs.Delay{Cause: vfs.DelayResources},
 			Status: core.Status(wire.NFS4ErrDelay),

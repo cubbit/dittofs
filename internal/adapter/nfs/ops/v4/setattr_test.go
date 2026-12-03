@@ -270,12 +270,14 @@ func TestSetattrOwnerStringsAreFindsAnswer(t *testing.T) {
 	}
 }
 
-// A SETATTR's stateid is read as the two special stateids alone: all zeros
-// sets anything, all ones sets anything but size, and every other stateid,
-// the current stateid and a seqid beside a reserved other among them, is
-// NFS4ERR_BAD_STATEID with no call and the file unchanged, its attrsset
-// empty (RFC 8881 sections 8.2.3 and 18.30, RFC 21 section 5.2).
-func TestSetattrReadsTheSpecialStateidsAlone(t *testing.T) {
+// A SETATTR's special stateids are read before any call: all zeros sets
+// anything, all ones sets anything but size, and every other stateid whose
+// other is all zeros or all ones, the current stateid where none is set among
+// them, is NFS4ERR_BAD_STATEID with no call. A stateid never issued reaches
+// the service, which refuses it NFS4ERR_BAD_STATEID. Each refusal leaves the
+// file unchanged and its attrsset empty (RFC 8881 sections 8.2.3 and 18.30,
+// RFC 21 section 5.2).
+func TestSetattrReadsTheSpecialStateids(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	h := newFile(t, rn, "f", vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o644)})
 	size := fattrVals(u64(7), bitSize)
@@ -285,20 +287,21 @@ func TestSetattrReadsTheSpecialStateidsAlone(t *testing.T) {
 		stateid []byte
 		attrs   []byte
 		want    uint32
+		call    bool // the stateid reaches the service
 	}{
-		{"all zeros, size", anonymous, size, statusOK},
-		{"all ones, size", bypass, size, statusBadStateid},
-		{"all ones, mode", bypass, mode, statusOK},
-		{"the current stateid, mode", stateid(1, 0), mode, statusBadStateid},
-		{"other zero, seqid 2, mode", stateid(2, 0), mode, statusBadStateid},
-		{"other all ones, seqid 0, mode", stateid(0, 0xff), mode, statusBadStateid},
-		{"one never issued, size", stateid(1, 0x5a), size, statusBadStateid},
-		{"one never issued, mode", stateid(1, 0x5a), mode, statusBadStateid},
+		{"all zeros, size", anonymous, size, statusOK, true},
+		{"all ones, size", bypass, size, statusBadStateid, false},
+		{"all ones, mode", bypass, mode, statusOK, true},
+		{"the current stateid, mode", stateid(1, 0), mode, statusBadStateid, false},
+		{"other zero, seqid 2, mode", stateid(2, 0), mode, statusBadStateid, false},
+		{"other all ones, seqid 0, mode", stateid(0, 0xff), mode, statusBadStateid, false},
+		{"one never issued, size", stateid(1, 0x5a), size, statusBadStateid, true},
+		{"one never issued, mode", stateid(1, 0x5a), mode, statusBadStateid, true},
 	} {
 		setFile(t, rn, h, vfs.Attrs{}.WithMode(0o644).WithSize(0))
-		e := setattrDue
-		if c.want != statusOK {
-			e = setattrRefused
+		e := setattrRefused
+		if c.call {
+			e = setattrDue
 		}
 		got := member(t, rn, rn.Mem.Admin(), 1, h, codeSetAttr, append(c.stateid, c.attrs...), e)
 		if c.want != statusOK {
