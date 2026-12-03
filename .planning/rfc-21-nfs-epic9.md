@@ -916,17 +916,23 @@ internal/vfs/
   stateid, the lock owner and `Seqs{Owner, NewOwner}`, an existing lock owner as the lock
   stateid, marked for the lock state's owner (`StateOwner`, D1), and `Seqs{Owner}`), one `Lock`, its lock stateid answered and made
   current, the drain role by D5; `LOCK4denied` from a `*LockedError`'s holder by D4, its
-  length by D4; `lockt.go` (`TestLock` on the current filehandle with no
+  length by D4, and for a conflict that names no holder the range and type asked with an empty
+  owner (RFC 8881 §18.10.4), so `NFS4ERR_DENIED` always carries one; `lockt.go` (`TestLock` on the current filehandle with no
   open, over NFSv4.0 `Record` read first); `locku.go` (`Unlock` of one range, D11's refusals,
   the lock state's owner marked by a nil owner (D1), D11's refusals under NFSv4.0 passed to `Refuse`, the seqid answered, drain role a release); under NFSv4.0,
   T9.6's revoked-state helper on `LOCK` and `LOCKU` (R14); `LOCKU` and a `LOCK` with an existing
   lock owner (`exist_lock_owner4`, a lock stateid) joining T9.3's operations whose `StaleClient` is
-  `NFS4ERR_BAD_STATEID` (R15), while a `LOCK` with a new lock owner (`open_to_lock_owner4`, which
+  `NFS4ERR_BAD_STATEID` (R15), `LOCK`'s in its handler, as the error table keys on the operation
+  alone and cannot tell the two lockers apart, while a `LOCK` with a new lock owner (`open_to_lock_owner4`, which
   names its client ID), `LOCKT` and `RELEASE_LOCKOWNER` keep `NFS4ERR_STALE_CLIENTID`, the answer
   that starts the client's recovery after a shard loses its state (RFC 21 §5.4); `releaselockowner.go` (`ReleaseLockOwner`, minor
   version 0 only, `Record` first); `LOCK` and `LOCKU` through T9.7's table under NFSv4.0; the rows
-  of `ErrLocked` (`NFS4ERR_DENIED`), `ErrRangeNotLocked` (D10), and `ErrDelay` on a lock;
-  `FuzzLockReq`; golden files of `LOCK` types and `lock_owner4`; each row's `Cacheable` false (D12). Consumed by T9.10, T9.11, E10's
+  of `ErrLocked` (`NFS4ERR_DENIED`), `ErrRangeNotLocked` (D10), and `ErrDelay` on a lock; `LOCK`
+  and `LOCKT` joining the I/O operations' `TypeError` rows, `NFS4ERR_SYMLINK` for a symbolic link
+  and `NFS4ERR_WRONG_TYPE` for another type that is no regular file from NFSv4.1 (RFC 8881
+  §18.11.3), `NFS4ERR_INVAL` over NFSv4.0;
+  `FuzzLockReq`; golden files of `LOCK` types and `lock_owner4`; a written `LOCKT` call and its
+  reply, which no capture holds, for the vector check; each row's `Cacheable` false (D12). Consumed by T9.10, T9.11, E10's
   lock-during-recall row and E16.
 - **Acceptance criteria:**
   - A `LOCK` with a new lock owner after an `OPEN` answers a lock stateid; a second `LOCK` and a
@@ -951,13 +957,17 @@ internal/vfs/
   request at the next seqid, served (catches a refusal the adapter makes that advances nothing,
   R26); a `LOCKT` against a whole-file NLM lock, its `LOCK4denied` length all ones (catches
   the length overflowing to 0, D4); `LOCK`, `LOCKT` and `LOCKU` on a share disabled through the
-  service after `PUTFH` and from a client outside the share's netgroup, each refused at the
-  operation (catches the gate held only where the handle entered the compound, RFC 20 §4.10);
+  service after `PUTFH`, each refused at the operation, and from a client outside the share's
+  netgroup, `LOCK` and `LOCKT` refused at the operation and `LOCKU` served, as the service lifts
+  the client rules' refusal for "a call that only releases state" (RFC 17 §4.9 step 5, RFC 19
+  §3.1) (catches the gate held only where the handle entered the compound, RFC 20 §4.10);
   a v4.0 `LOCK` and `LOCKU` of revoked lock state, `NFS4ERR_ADMIN_REVOKED` once then
   `NFS4ERR_BAD_STATEID` (R14); a v4.0 `LOCKU` and a `LOCK` with an existing lock owner after their client's lease ended,
   `NFS4ERR_BAD_STATEID`, and a `LOCK` with a new lock owner and a `LOCKT`, `NFS4ERR_STALE_CLIENTID`
-  (R15, RFC 21 §5.4); `ErrDelay` injected through `vfstest.Faults`,
-  `NFS4ERR_DELAY` and no waiter (R36); `RELEASE_LOCKOWNER` while a lock is held, then after
+  (R15, RFC 21 §5.4); a `LOCK` and a `LOCKT` met while a delegation of the file is recalled
+  through the service, `NFS4ERR_DELAY` and no waiter (R36), as an `ErrDelay` injected through
+  `vfstest.Faults` answers before the service and cannot show a waiter left; a `LOCK` and a
+  `LOCKT` of a symbolic link, a FIFO and a directory at minor versions 0 and 1; `RELEASE_LOCKOWNER` while a lock is held, then after
   `LOCKU` (R37); a `LOCK` reclaim answered by grace (R22); D4's holder function over every
   protocol's owner (catches an NLM holder named); each row's `Cacheable` beside its `Role`, false
   (catches `LOCK` or `LOCKU` stored in E3's cache beside the owners' table, R61); `FuzzLockReq` (R43). No test double.
