@@ -1,6 +1,7 @@
 package run
 
 import (
+	"context"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -106,5 +107,22 @@ func TestScenarioMessageNamesItsStop(t *testing.T) {
 	}
 	if got := readSummary(t, filepath.Join(rep.Dir, "summary.json")).cases(); !slices.Equal(got, want) {
 		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}
+
+// A stop that names the fixture's password, as a command with the password on
+// its line would, keeps {password} in its place, as the command shown does.
+func TestScenarioStopHidesThePassword(t *testing.T) {
+	start, _ := fakeFixture(t, func(context.Context) (fixtureServer, error) { return &fakeServer{}, nil })
+	root, r := repo(t, `suites:
+  f: { cmd: "sh {test} {password}", tests: "s/*.sh", fixture: { profile: memory, nfs: export } }
+`, withBins(map[string]string{
+		"go.mod":       goModule["go.mod"],
+		"s/10-a-xs.sh": `echo "FAIL 10-a-xs.sh (2026-12-03 06:01:06), line 3: smbclient //127.0.0.1/test -U tester%$1 (logs: /var/tmp/dittofs-scenarios/failed/10-a-xs.sh/)"; exit 1` + "\n",
+	}))
+	rep, out := runTarget(t, root, r, "f", false, start)
+	want := []string{"f > s/10-a-xs.sh: failed [new] | `sh s/10-a-xs.sh {password}` exited 1: line 3: smbclient //127.0.0.1/test -U tester%{password}"}
+	if got := readSummary(t, filepath.Join(rep.Dir, "summary.json")).cases(); !slices.Equal(got, want) {
+		t.Errorf("got  %q\nwant %q\n%s", got, want, out)
 	}
 }

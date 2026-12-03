@@ -1067,8 +1067,11 @@ func (t tester) run(test string, limit time.Duration) testRun {
 			continue
 		case code != 0:
 			step.Message = fmt.Sprintf("`%s` exited %d", firstLine(shown), code)
-			if stop.where != "" {
-				step.Message += ": " + stop.where
+			if where := stop.where; where != "" {
+				if pw := t.vals["password"]; pw != "" { // as in the command shown
+					where = strings.ReplaceAll(where, pw, "{password}")
+				}
+				step.Message += ": " + where
 			}
 			failed = append(failed, step.Message)
 		default:
