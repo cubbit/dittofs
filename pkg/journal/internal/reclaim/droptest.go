@@ -44,6 +44,8 @@ func covered(rec Rec) core.Extent {
 //   - an unsynced loss reaches only the record it names, so it is droppable
 //     exactly when no live registration of the file carries the sequence
 //     number it names and nothing it can outrank remains either;
+//   - a stamp record is droppable once no version of its file at or below
+//     its Through is held or retained;
 //   - every other kind is never droppable.
 //
 // An unknown kind is never droppable either: what the tracker cannot name it
@@ -114,6 +116,12 @@ func (t *Tracker) droppableLocked(rec Rec) bool {
 		}
 		return t.ix.MarkerSettled(rec.File, rec.Pair.Version) &&
 			!t.ix.MayOutrank(rec.File, rec.Seg, e, rec.Pair)
+	case format.KindStamp:
+		// A stamp record is live while its stamp has a reader: a version
+		// of the file at or below its Through, held or retained (RFC 1
+		// §7.2). Once none is left no offer reads its cut, and the record
+		// drops with its segment.
+		return !t.ix.StampLive(rec.File, rec.Pair.Version)
 	case format.KindForget:
 		// A forget record is droppable exactly when its snapshot is gone:
 		// no segment holding records of its tag below it remains in the
@@ -124,16 +132,16 @@ func (t *Tracker) droppableLocked(rec Rec) bool {
 		return len(t.forgets[rec]) == 0
 	default:
 		// ponytail: the kinds that decide bits and holds — offloaded,
-		// unmark, hold, unhold, stamp, reconcile and reconciled — are all
-		// answered never droppable by this one rule, which is the safe
-		// direction: a segment carrying them is held until its records'
-		// rules land. The narrower rule per kind — an offloaded or unmark
-		// record is live while it decides the bit of a held or retained
-		// extent, a hold, unhold or stamp while the hold it records is, a
-		// reconcile until a settling record names it — is applied here the
-		// day the calls that write those records land, because carrying
-		// them all now would drain a segment's headroom under an offload
-		// workload before any of them can leave.
+		// unmark, hold, unhold, reconcile and reconciled — are all answered
+		// never droppable by this one rule, the safe direction: a segment
+		// carrying them is held. The narrower rule per kind — an offloaded
+		// or unmark record live while it decides the bit of a held or
+		// retained extent, a hold or unhold while the hold it records is, a
+		// reconcile until a settling record names it — needs the index to
+		// answer which records of each kind still decide something. Hold and
+		// unhold records now land at run time, so every cut pins the
+		// segments its records ride for the journal's life: narrow them
+		// before any snapshot workload runs.
 		return false
 	}
 }

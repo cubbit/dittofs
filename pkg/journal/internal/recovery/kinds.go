@@ -226,14 +226,16 @@ type kindResults struct {
 	Stamps []OpenStamp
 
 	// HoldRecs holds one reclaim.Rec per attached copy of an effective
-	// hold or unhold record, per copy at the placement its own slot
+	// hold, unhold or stamp record, per copy at the placement its own slot
 	// spells, like ReconcileRecs: the registration the liveness reads, so
 	// no retirement unlinks a segment whose hold record a later open would
 	// fold a live mark from — or whose unhold record it would need to keep
-	// the mark released. The tracker answers both kinds never droppable
-	// (reclaim/droptest.go's one rule), so a segment carrying one is held
-	// until the hold calls that release them land and a forget
-	// or a loss covering the record drops it from the fold first.
+	// the mark released, or whose stamp record an offer still reads its cut
+	// from. The tracker answers hold and unhold never droppable
+	// (reclaim/droptest.go's default), so a segment carrying one is held
+	// until a forget or a loss covering the record drops it from the fold;
+	// a stamp record drops once no version of its file at or below its
+	// Through remains.
 	HoldRecs []reclaim.Rec
 
 	// ReconcileRecs holds one reclaim.Rec per attached reconcile record no
@@ -601,14 +603,11 @@ func decodeAsides(rd *reader, identity core.JournalID, failed []durability.Faile
 	// for the cut its body names, at the version its header says the
 	// file's existence had committed up to at the cut (the hold mark's
 	// own definition, RFC 1 §3.11), and an unhold record of the same cut
-	// above it releases it. A stamp record prunes nothing here: it records
-	// the cut an existence commit read, and the mark's version is the hold
-	// record's own word about committed existence, so the fold keeps it —
-	// the stamp's cut is what the offer carries as a retained
-	// piece's stamp, and a stamp never ends a piece the mark keeps (RFC 1
-	// §3.3). Hold records planted through the encoders are the only
-	// writer before the hold calls land, so this fold's
-	// answer is what every later rule reads.
+	// above it releases it. A stamp record moves no mark: it records the
+	// cut an existence commit read, collected for the index beside the
+	// marks, and the mark's version is the hold record's own word about
+	// committed existence. This fold's answer is what every later rule
+	// reads.
 	events := make([]decoded, 0, len(dl)+len(dh))
 	for i, d := range dh {
 		if ks.covered(d.h.Seq, d.h.Tag) || ks.failed[d.h.Seq] {
@@ -635,11 +634,22 @@ func decodeAsides(rd *reader, identity core.JournalID, failed []durability.Faile
 			})
 			events = append(events, dh[i])
 		case format.KindStamp:
-			// A stamp is the offer's fact alone: no mark moves by it and
-			// no registration holds its segment, so a stamp lost with a
-			// retired segment reads as the lost stamp the offer carries
-			// unstamped (RFC 1 §3.11).
+			// A stamp moves no mark; its cut is what the offer carries,
+			// and its existence word is what keeps a committed version
+			// past an uncommitted successor. Its record registers live
+			// like a hold's, under its own rule: live while a version of
+			// its file at or below its Through remains (RFC 1 §7.2), so
+			// no repack or retirement loses a stamp an offer still reads.
 			ks.Stamps = append(ks.Stamps, OpenStamp{File: d.h.File, Through: d.h.Version, Cut: d.b.Cut, Seq: d.h.Seq})
+			ks.HoldRecs = append(ks.HoldRecs, reclaim.Rec{
+				Kind: d.h.Kind,
+				File: d.h.File,
+				Seg:  d.h.Segment,
+				Pair: index.Numbers{Version: d.h.Version, Seq: d.h.Seq},
+				Seq:  d.h.Seq,
+				Tag:  d.h.Tag,
+				Loc:  segment.Location{Segment: d.h.Segment, Off: d.h.Offset, Len: d.h.Size()},
+			})
 		}
 	}
 	slices.SortFunc(ks.Stamps, func(a, b OpenStamp) int { return cmp.Compare(a.Seq, b.Seq) })

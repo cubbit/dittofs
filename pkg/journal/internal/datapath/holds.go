@@ -20,10 +20,12 @@ import (
 // journal.Handle.Hold.
 //
 // A refusal before the first append records nothing. A failure after some
-// records landed answers the error with no mark raised in memory: the
-// landed records are holds of versions the caller named, which a reopen
-// folds as live marks — the direction that keeps content longer, never
-// shorter — and a repeated Hold of the cut raises them all.
+// records landed — an append refused, or a record that never became
+// durable — answers the error with the landed records' marks raised in
+// memory: they are holds of versions the caller named, which a reopen folds
+// as live marks when the records survive, so memory keeps what disk may —
+// the direction that keeps content longer, never shorter — and a repeated
+// Hold of the cut raises them all.
 //
 // Every record is appended before any is waited on, so the first wait's
 // sync covers each stream once and the later waits find their records
@@ -73,9 +75,17 @@ func (c *Core) Hold(ctx context.Context, s *Share, cut core.SnapshotCut, marks m
 		}
 		draws = append(draws, draw)
 	}
+	// Each record is appended and its mark raised under the file's append
+	// domain, which every lift of the file also holds, so no lift runs
+	// between the two and drops content the mark covers.
 	locs := make([]segment.Location, 0, len(ids))
 	for i, id := range ids {
+		unlock := c.domains.Lock(id)
 		loc, err := c.appendHoldKind(s, format.KindHold, id, marks[id], cut, draws[i])
+		if err == nil {
+			err = c.index.AddHoldMark(id, index.HoldMark{Tag: s.Tag, Cut: cut, Version: marks[id]})
+		}
+		unlock()
 		if err != nil {
 			c.refund(draws[i+1:])
 			return err
@@ -84,14 +94,6 @@ func (c *Core) Hold(ctx context.Context, s *Share, cut core.SnapshotCut, marks m
 	}
 	for _, loc := range locs {
 		if err := c.dur.WaitDurable(loc); err != nil {
-			return err
-		}
-	}
-	for _, id := range ids {
-		unlock := c.domains.Lock(id)
-		err := c.index.AddHoldMark(id, index.HoldMark{Tag: s.Tag, Cut: cut, Version: marks[id]})
-		unlock()
-		if err != nil {
 			return err
 		}
 	}
@@ -175,8 +177,10 @@ func (c *Core) Unhold(ctx context.Context, s *Share, cut core.SnapshotCut) error
 // step for a piece whose retention ended). A piece whose record is refused
 // stays reconcile-retained, the debt it holds standing, and the next
 // Reconciled or unhold takes it again; the first refusal is answered, after
-// every file was tried.
+// every file was tried. Runs are serialised, so no piece is recorded twice.
 func (c *Core) endReconcile(ctx context.Context, files []core.FileID) error {
+	c.reconcile.ending.Lock()
+	defer c.reconcile.ending.Unlock()
 	var first error
 	for _, id := range files {
 		ended := c.index.EndedReconcile(id)
@@ -264,7 +268,26 @@ func (c *Core) Stamp(ctx context.Context, s *Share, id core.FileID, through core
 	}
 	c.headroom.Drawn(draw, pl.Loc.Segment)
 	c.cap.Landed(s.Tag, pl.Loc.Len)
-	return c.index.AddStamp(id, index.Stamp{Through: through, Cut: cut})
+	// The record is live while its stamp has a reader — a version of the
+	// file at or below through — the liveness rule the drop test answers,
+	// so no retirement or repack loses a stamp an offer still reads.
+	c.liveness.Register(reclaim.Rec{
+		Kind: format.KindStamp,
+		File: id,
+		Seg:  pl.Loc.Segment,
+		Pair: index.Numbers{Version: through, Seq: seq},
+		Seq:  seq,
+		Tag:  s.Tag,
+		Loc:  pl.Loc,
+	})
+	hd, moved, err := c.index.AddStamp(id, index.Stamp{Through: through, Cut: cut})
+	c.Account(hd)
+	for _, seg := range moved {
+		if !c.liveness.Held(seg) {
+			c.retiring.Emptied(seg, pl.Loc)
+		}
+	}
+	return err
 }
 
 // Held returns the bytes the share's holds keep: its retained bytes, from

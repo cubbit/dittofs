@@ -27,14 +27,16 @@ type markedBytes struct {
 // marked: its offload commit is the hold's end for that version (RFC 1
 // §3.11). It returns too the segments whose retained counters that drop
 // lowered, distinct and ascending. A reconcile-retained piece stays, marked,
-// for its ending owes a loss record first (EndedReconcile).
-func (ix *Index) MarkOffered(id core.FileID, e core.Extent, oldest, newest core.Version) (HeldDelta, int64, []core.SegmentID, error) {
+// for its ending owes a loss record first (EndedReconcile); recorded says
+// whether an offloaded record stands behind the marks, and a piece marked
+// with none is flagged Unrecorded.
+func (ix *Index) MarkOffered(id core.FileID, e core.Extent, oldest, newest core.Version, recorded bool) (HeldDelta, int64, []core.SegmentID, error) {
 	var m markedBytes
 	var t touched
 	hd, err := ix.fs.noted(id, func(f *file) error {
 		before := f.held.dirty + f.retained.dirty
 		f.held.markOffloaded(e, oldest, newest)
-		f.retained.markOffloaded(e, oldest, newest)
+		f.retained.mark(e, oldest, newest, recorded)
 		m.marked = before - f.held.dirty - f.retained.dirty
 		f.retained.touched = &t
 		defer func() { f.retained.touched = nil }()

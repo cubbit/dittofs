@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/cubbit/dittofs/pkg/journal/internal/capacity"
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
 )
@@ -184,7 +185,7 @@ func TestReconciledEndsAPieceItsOffloadReleased(t *testing.T) {
 	// The report's marking of the kept piece: its offload committed under
 	// the cut, which ends its hold.
 	unlock := c.domains.Lock(f)
-	hd, _, _, err := c.Index().MarkOffered(f, core.Extent{Off: 0, Len: 16}, v1, v1)
+	hd, _, _, err := c.Index().MarkOffered(f, core.Extent{Off: 0, Len: 16}, v1, v1, true)
 	c.Account(hd)
 	unlock()
 	if err != nil {
@@ -273,5 +274,59 @@ func TestHoldsRaceWritesUnholdsAndStamps(t *testing.T) {
 		if got := c.Index().HoldMarks(f); len(got) != 0 {
 			t.Fatalf("file %v keeps marks %+v after every cut was unheld", f, got)
 		}
+	}
+}
+
+// TestAnOffloadReportedWithNoRecordLeavesTheReconcileOwed pins RFC 1 §3.3's
+// ending that appends no record: an offload of a reconcile-retained piece
+// reported below half the headroom marks the piece in memory alone, so the
+// piece stays retained, Reconciled and an unhold leave it, and the debt
+// stays owed until the next open, answering the headroom.
+func TestAnOffloadReportedWithNoRecordLeavesTheReconcileOwed(t *testing.T) {
+	c, _, s, _ := atTheLimit(t)
+	g := testFile(2)
+	ctx := context.Background()
+	v1 := publish(t, c, g, 0, "0123456789abcdef")
+	syncFiles(t, c, g)
+	if err := c.Hold(ctx, s, 7, map[core.FileID]core.Version{g: v1}); err != nil {
+		t.Fatalf("Hold: %v", err)
+	}
+	below := c.NextVersion()
+	if err := c.DropOlder(ctx, s, g, core.Extent{Off: 0, Len: 16}, below); err != nil {
+		t.Fatalf("DropOlder: %v", err)
+	}
+	if err := c.Reconciled(ctx); err != nil {
+		t.Fatalf("Reconciled: %v", err)
+	}
+	for !c.headroom.BelowHalf() {
+		draw, err := c.headroom.Admit(capacity.Release)
+		if err != nil || !draw.Append {
+			t.Fatalf("an admission to draw the headroom below half = %+v, %v", draw, err)
+		}
+		c.headroom.Drawn(draw, 0)
+	}
+	err := c.OffloadMany(ctx, s, []Capture{{ID: g, Through: below}}, 0, 0, func(_ context.Context, offers []Offer, report func(core.FileID, []core.Extent) error) error {
+		if len(offers) != 1 || len(offers[0].Superseded) != 1 || offers[0].Superseded[0].Version != v1 {
+			t.Fatalf("the offer carries %+v, want the reconcile-retained v1 in Superseded", offers)
+		}
+		return report(g, []core.Extent{offers[0].Superseded[0].Extent})
+	})
+	if err != nil {
+		t.Fatalf("OffloadMany: %v", err)
+	}
+	if got := c.WhyOwed(); got != core.OwedReasonHeadroom {
+		t.Fatalf("WhyOwed after an ending that appended no record = %d, want OwedReasonHeadroom", got)
+	}
+	if err := c.Reconciled(ctx); err != nil {
+		t.Fatalf("Reconciled: %v", err)
+	}
+	if err := c.Unhold(ctx, s, 7); err != nil {
+		t.Fatalf("Unhold: %v", err)
+	}
+	if got := retainedVersions(c, g); !slices.Equal(got, []core.Version{v1}) {
+		t.Fatalf("retained = %v, want v1 kept for the next open: its ending appended no record", got)
+	}
+	if !c.ReconcileOwed() {
+		t.Fatal("the reconcile settled over an ending that appended no record")
 	}
 }

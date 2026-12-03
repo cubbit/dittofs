@@ -5,9 +5,12 @@ package conformance
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest/raw"
 )
 
 // The snapshot hold rows of RFC 1 §3.11: what a hold mark keeps, how an
@@ -210,4 +213,230 @@ func TestRFC1A_StrandedTagOffersReleasesAndMarksNothing(t *testing.T) {
 			t.Fatalf("share %d: the stranded tag's own handle reads missing %+v or other bytes", k, missing)
 		}
 	}
+}
+
+// TestRFC1A_ExistenceCommittedVersionOutlivesItsSuccessor checks RFC 1
+// §3.11's first rule: a version whose existence committed — its stamp
+// recorded — is superseded only once its successor's existence commits. Its
+// successor's sync does not drop it, so a hold raised after that sync, at
+// the committed version, still finds it and an offer carries it; the
+// successor's stamp ends what only the rule kept.
+func TestRFC1A_ExistenceCommittedVersionOutlivesItsSuccessor(t *testing.T) {
+	f := journaltest.New(t)
+	const n = 64 << 10
+	for k := range 2 {
+		h, id := f.Share(k), journaltest.File(k)
+		v1 := write(t, h, id, 0, distinct(k, n))
+		existence(t, h, id, v1, journal.SnapshotCut(10+k))
+		v2 := write(t, h, id, 0, distinct(20+k, n))
+		syncFile(t, h, id)
+		if !retainedAt(t, f, id, v1) {
+			t.Fatalf("share %d: the existence-committed v1 left the index at its successor's sync, before the successor's existence committed", k)
+		}
+		cut := journal.SnapshotCut(k + 1)
+		hold(t, h, cut, id, v1)
+		offerOnce(t, h, id, v2, func(o journal.Offer) []journal.Extent { return extentsOf(o.Dirty) })
+		o := offerOnce(t, h, id, v2, func(o journal.Offer) []journal.Extent { return nil })
+		if len(o.Superseded) != 1 || o.Superseded[0].Version != v1 {
+			t.Fatalf("share %d: the offer under the late hold carries superseded %+v, want v1", k, o.Superseded)
+		}
+		unhold(t, h, cut)
+		if !retainedAt(t, f, id, v1) {
+			t.Fatalf("share %d: the unhold dropped v1 though its successor's existence has not committed", k)
+		}
+		existence(t, h, id, v2, journal.SnapshotCut(20+k))
+		if retainedAt(t, f, id, v1) {
+			t.Fatalf("share %d: v1 is still retained after its successor's stamp", k)
+		}
+	}
+}
+
+// TestRFC1A_AReportedSupersededVersionStaysOffloadedAcrossACrash checks that
+// recovery rebuilds the retained extents from the offloaded records too: a
+// superseded version whose offload commit was reported, its record synced,
+// does not come back retained after a crash, and no offer carries it again.
+func TestRFC1A_AReportedSupersededVersionStaysOffloadedAcrossACrash(t *testing.T) {
+	f := journaltest.New(t)
+	const n = 64 << 10
+	for k := range 2 {
+		h, id := f.Share(k), journaltest.File(k)
+		v1 := write(t, h, id, 0, distinct(k, n))
+		existence(t, h, id, v1, journal.SnapshotCut(10+k))
+		hold(t, h, journal.SnapshotCut(k+1), id, v1)
+		v2 := write(t, h, id, 0, distinct(20+k, n))
+		syncFile(t, h, id)
+		offerOnce(t, h, id, v2, func(o journal.Offer) []journal.Extent { return extentsOf(o.Dirty) })
+		o := offerOnce(t, h, id, v2, func(o journal.Offer) []journal.Extent { return extentsOf(o.Superseded) })
+		if len(o.Superseded) == 0 {
+			t.Fatalf("share %d: no offer carried the held v1", k)
+		}
+		syncFile(t, h, id)
+
+		f.Crash()
+		h = f.Share(k)
+		o = offerOnce(t, h, id, v2, func(o journal.Offer) []journal.Extent { return nil })
+		if retainedAt(t, f, id, v1) || len(o.Superseded) != 0 {
+			t.Fatalf("share %d: after the crash the reported v1 is back: retained %v, offered %+v", k, retainedAt(t, f, id, v1), o.Superseded)
+		}
+	}
+}
+
+// TestRFC1A_AStampSurvivesTheRepackOfItsSegment checks that a stamp record
+// is live while its stamp has a reader: a repack of the segment holding it
+// carries it, so after a crash the offer still carries the version's cut.
+// A crash before the repack makes the record the open's own registration,
+// and an uninterrupted run the stamp call's.
+func TestRFC1A_AStampSurvivesTheRepackOfItsSegment(t *testing.T) {
+	f := journaltest.NewWithSegmentCap(t, recordCap, nil)
+	const mib = 1 << 20
+	for k := range 2 {
+		h, id := f.Share(k), journaltest.File(k)
+		v1 := write(t, h, id, 0, distinct(k, mib))
+		seg := heldEntry(t, f, id).Location.Segment
+		existence(t, h, id, v1, journal.SnapshotCut(40+k))
+		syncFile(t, h, id)
+		if k == 1 {
+			f.Crash()
+			h = f.Share(k)
+		}
+		repackAll(t, f, journal.RepackScope{Segments: []journal.SegmentID{seg}})
+
+		f.Crash()
+		h = f.Share(k)
+		o := offerOnce(t, h, id, v1, func(o journal.Offer) []journal.Extent { return nil })
+		if len(o.Dirty) == 0 || !o.Dirty[0].Stamped || o.Dirty[0].Cut != journal.SnapshotCut(40+k) {
+			t.Fatalf("share %d: after the repack and a crash the offer carries %+v, want v1 stamped with cut %d", k, o.Dirty, 40+k)
+		}
+	}
+}
+
+// owingReconcile opens f over a range that names no record, as
+// TestRFC28Reconcile_TheReconcileStaysOwed does, so the reopened journal
+// owes the metadata reconcile on disk; before the damage it writes, syncs
+// and holds under cut 7 file g's v1. It returns v1 and a handle of share 0
+// on the reopened journal.
+func owingReconcile(t *testing.T, f *journaltest.Fixture, g journal.FileID, p []byte) (journal.Version, *journal.Handle) {
+	t.Helper()
+
+	const size = 64 << 10
+	h := f.Share(0)
+	v1 := write(t, h, g, 0, p)
+	syncFile(t, h, g)
+	hold(t, h, 7, g, v1)
+	recs, s1 := fillSegment(t, f, 0, 0, size)
+	id := journaltest.File(0)
+	syncFiles(t, f.Share(0), id)
+	cut := len(recs) / 2
+	cutLoc := entryAt(t, f, id, recs[cut].extent.Off).Location
+	f.Shutdown()
+	truncateSegment(t, f, segmentName(s1), cutLoc.Offset+raw.RecordHeaderSize+100)
+	if err := f.TryReopen(); err != nil {
+		t.Fatalf("reopen over a range that names no record: %v", err)
+	}
+	f.WaitSpares()
+	if !f.J.Stats().Recovery.Owed {
+		t.Fatalf("the reopen over a range that names no record owes no reconcile")
+	}
+	return v1, f.Share(0)
+}
+
+// unholdRecords counts the unhold records the directory's segments hold
+// durably.
+func unholdRecords(t *testing.T, f *journaltest.Fixture) int {
+	t.Helper()
+
+	n := 0
+	for _, name := range names(t, f) {
+		b := durable(t, f, name)
+		for off := int64(raw.SegmentHeaderSize); off+raw.RecordHeaderSize <= int64(len(b)); off += 8 {
+			if h, ok := rawParseReconcile(t, f, b[off:]); ok && h.Kind == 12 {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// supersededLossOf reports whether a superseded loss event names file g at
+// version v.
+func supersededLossOf(f *journaltest.Fixture, g journal.FileID, v journal.Version) bool {
+	for _, l := range f.J.Stats().Losses {
+		if l.File == g && l.Version == v && l.Reason == journal.LossSuperseded {
+			return true
+		}
+	}
+	return false
+}
+
+// TestRFC1C_AnUnholdsEndingSurvivesACrash checks the hold half of "a loss
+// survives restart": a piece the reconcile kept for a hold ends at the
+// unhold through its superseded loss record, durable before the piece
+// leaves, and a crash on either side of that record leaves the debt owed —
+// before it, with no loss of the piece recorded; after it and before any
+// settle, with the loss read back at the reopen and the piece's bytes never
+// served.
+func TestRFC1C_AnUnholdsEndingSurvivesACrash(t *testing.T) {
+	const n = 4096
+	g := journaltest.File(2)
+	extent := journal.Extent{Off: 0, Len: n}
+
+	t.Run("crash before the loss record", func(t *testing.T) {
+		// Unwatched: the crash abandons the journal with the unhold in
+		// flight, and an abandoned journal's goroutines outlive it as a
+		// killed process's do.
+		f := journaltest.NewUnwatched(t)
+		v1, h := owingReconcile(t, f, g, distinct(2, n))
+		if err := h.DropOlder(t.Context(), g, extent, f.J.NextVersion()); err != nil {
+			t.Fatalf("DropOlder: %v", err)
+		}
+		// A write far past the extent names the segment the file's stream
+		// appends to now, where the ending's loss record lands.
+		write(t, h, g, 1<<20, distinct(4, n))
+		syncFile(t, h, g)
+		seg := segmentOf(t, f, g, 1<<20)
+		before := unholdRecords(t, f)
+		parked := f.Seam.HoldFirst(t, kit.OpSync, segmentName(seg))
+		done := make(chan error, 1)
+		go func() { done <- h.Unhold(t.Context(), journal.ShareID{}, 7) }()
+		select {
+		case <-parked.Reached():
+		case err := <-done:
+			t.Fatalf("the unhold returned (%v) without its ending's loss record waiting on the held sync", err)
+		case <-time.After(backgroundWait):
+			t.Fatal("the unhold's ending did not reach the held sync of the file's segment")
+		}
+		if unholdRecords(t, f) != before+1 {
+			t.Fatalf("the unhold record is not durable while its ending's record waits: the held sync is the unhold record's own")
+		}
+		f.CrashInFlight()
+		parked.Release()
+		// The abandoned unhold answers nothing the row reads: its loss
+		// record's wait sleeps in the window the dead view refused.
+		if !f.J.Stats().Recovery.Owed {
+			t.Fatal("the reopen after a crash before the ending's loss record owes no reconcile")
+		}
+		if supersededLossOf(f, g, v1) {
+			t.Fatal("a superseded loss of v1 was read back though its record never became durable")
+		}
+	})
+
+	t.Run("crash after the loss record, before the settle", func(t *testing.T) {
+		f := journaltest.New(t)
+		v1, h := owingReconcile(t, f, g, distinct(3, n))
+		if err := h.DropOlder(t.Context(), g, extent, f.J.NextVersion()); err != nil {
+			t.Fatalf("DropOlder: %v", err)
+		}
+		unhold(t, h, 7)
+		if !supersededLossOf(f, g, v1) {
+			t.Fatal("the unhold ended v1 with no superseded loss published")
+		}
+		f.Crash()
+		if !f.J.Stats().Recovery.Owed {
+			t.Fatal("the reopen after the ending's loss record owes no reconcile, though no settle ran")
+		}
+		if !supersededLossOf(f, g, v1) {
+			t.Fatal("the reopen did not read back the superseded loss of v1")
+		}
+		wantMissing(t, read(t, f.Share(0), g, 0, n), 0, []journal.Extent{extent}, "v1, whose ending's loss record is durable")
+	})
 }

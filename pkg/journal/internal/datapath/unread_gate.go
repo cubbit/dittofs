@@ -143,9 +143,11 @@ func (c *Core) gatesFor(id core.FileID, tag core.ShareTag) []unread.Ref {
 // ApplyRemoval, the one rule the running journal already has — and their
 // verifying reads clear both the ref and the gate. Every OTHER kind's
 // verifying read ends only the SUSPECT state: its GATE stands, because its
-// effect (a loss, a release, an offloaded or unmark record — Release and
-// MarkOffloaded are stubs — and the snapshot holds, unholds and stamps)
-// applies nowhere at run time, and a gate dropped on a read alone would
+// effect (a loss, a release, an offloaded or unmark record, and the
+// snapshot holds, unholds and stamps) has no rule that re-applies a record
+// read back at run time — their calls apply the records they append, and
+// only the open's kinds pass replays one found on disk — and a gate dropped
+// on a read alone would
 // serve the write a held LOSS record claims dropped (RFC 28's rows
 // 1971/1972). The gate lifts at the next open's kinds pass, or when the
 // subtask that builds an unapplied kind's runtime rule lands. The ref
@@ -286,9 +288,10 @@ type removalApply struct {
 // file, a deallocate writes and carries its extent, a delete writes no
 // extent and its marker covers the whole file, and a clone target's body is
 // the spec its marker carries. Every other kind answers false: its effect
-// has no runtime rule (a loss, a release, an offloaded or unmark mark, and
-// the snapshot holds, unholds and stamps), so the caller verifies the ref
-// and keeps the gate for the next open's own pass.
+// has no rule that re-applies a record read back at run time (a loss, a
+// release, an offloaded or unmark mark, and the snapshot holds, unholds and
+// stamps, whose calls apply only the records they append), so the caller
+// verifies the ref and keeps the gate for the next open's own pass.
 func kindApplyOf(h format.RecordHeader, vb format.RecordBody) (removalApply, bool) {
 	switch h.Kind {
 	case format.KindTruncate:

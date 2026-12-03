@@ -17,10 +17,9 @@ import (
 // The marks are the file entry's plain data, under the file's lock: fed to
 // the rebuilder (Rebuilder.HoldMark) by the open that folded them, raised by
 // a hold (AddHoldMark) and dropped by an unhold (ReleaseCut) and by the
-// tag's forget (ForgetFile). The stamp records prune nothing: the mark's
-// version is the hold record's own word about committed existence, and a
-// stamp never ends a piece a mark keeps (RFC 1 §3.3) — the stamp's cut is
-// the offer's to carry.
+// tag's forget (ForgetFile). A stamp ends no piece a mark keeps: the mark's
+// version is the hold record's own word about committed existence, and the
+// stamps' own keeping is the other rule, keepsRetained's.
 type HoldMark struct {
 	Tag     core.ShareTag
 	Cut     core.SnapshotCut
@@ -44,9 +43,37 @@ func (f *file) markCovers(v core.Version) bool {
 }
 
 // markKeeps reports whether a live mark keeps retained piece r: its content
-// is at or below a mark and its offloaded bit is unset.
+// is at or below a mark and its offloaded bit is unset. It is the whole rule
+// for a reconcile-retained piece, which no stamp keeps or ends (RFC 1 §3.3).
 func (f *file) markKeeps(r Retained) bool {
 	return !r.Offloaded && f.markCovers(r.Version)
+}
+
+// committed reports whether the existence of version v has committed, by
+// the file's stamps: some stamp's Through reaches it.
+func (f *file) committed(v core.Version) bool {
+	return slices.ContainsFunc(f.stamps, func(s Stamp) bool { return v.Compare(s.Through) <= 0 })
+}
+
+// keeps reports whether content of version v that a change of version by
+// superseded must stay retained (RFC 1 §3.11): its offloaded bit is unset,
+// and a live mark covers it, or its existence has committed while by's has
+// not — an existence-committed version is superseded only once its
+// successor's existence commits, which a stamp reaching by records.
+func (f *file) keeps(v, by core.Version, offloaded bool) bool {
+	if offloaded {
+		return false
+	}
+	return f.markCovers(v) || (f.committed(v) && !f.committed(by))
+}
+
+// keepsRetained is keeps over retained piece r, the mark's rule alone for a
+// reconcile-retained piece.
+func (f *file) keepsRetained(r Retained) bool {
+	if r.Reconcile {
+		return f.markKeeps(r)
+	}
+	return f.keeps(r.Version, r.By, r.Offloaded)
 }
 
 // HoldMarks returns a copy of id's live hold marks, in tag and cut order. It
@@ -97,7 +124,7 @@ func (ix *Index) HeldFiles(tag core.ShareTag, cut core.SnapshotCut) []core.FileI
 
 // ReleaseCut drops tag's mark of cut from id and stops retaining what only
 // that mark kept: the pieces whose own retention already ended (Kept) and
-// that no surviving mark keeps. A reconcile-retained piece is left as it
+// that no surviving mark, and no uncommitted successor, keeps. A reconcile-retained piece is left as it
 // stands — its ending owes a loss record first (EndedReconcile) — and so is
 // a piece whose superseding record has not synced yet, which its own lift
 // drops. It returns the change to the file's held state and the segments
@@ -120,7 +147,7 @@ func (ix *Index) dropMarks(id core.FileID, gone func(HoldMark) bool) (HeldDelta,
 		f.retained.touched = &m
 		defer func() { f.retained.touched = nil }()
 		f.retained.drop(whole, func(r Retained) bool {
-			return r.Kept && !r.Reconcile && !f.markKeeps(r)
+			return r.Kept && !r.Reconcile && !f.keepsRetained(r)
 		}, nil)
 		return nil
 	})
@@ -129,7 +156,9 @@ func (ix *Index) dropMarks(id core.FileID, gone func(HoldMark) bool) (HeldDelta,
 
 // EndedReconcile returns id's reconcile-retained pieces whose hold has
 // ended: no live mark keeps them any more, or their offload commit was
-// reported. Each owes a superseded loss record, durable before the piece
+// reported with its offloaded record — one reported with none is the next
+// open's (RFC 1 §3.3: an ending that appends no record leaves the reconcile
+// owed until the next open runs it again). Each owes a superseded loss record, durable before the piece
 // leaves (DropReconcile), so a crash never rebuilds it held with the hold
 // gone and the debt settled. It takes the file's lock shared and creates no
 // entry.
@@ -137,7 +166,7 @@ func (ix *Index) EndedReconcile(id core.FileID) []Retained {
 	var out []Retained
 	ix.fs.view(id, func(f *file) {
 		for _, r := range f.retained.pieces {
-			if r.Reconcile && !f.markKeeps(r) {
+			if r.Reconcile && !r.Unrecorded && !f.markKeeps(r) {
 				out = append(out, r)
 			}
 		}
@@ -168,6 +197,26 @@ func (ix *Index) DropReconcile(id core.FileID, ps []Retained) (HeldDelta, []core
 		return nil
 	})
 	return hd, m.named(), err
+}
+
+// ReconcileState answers, over the whole index, whether a live mark still
+// keeps some reconcile-retained piece, and whether some piece's ending
+// appended no record (Unrecorded): the two reasons a debt held by its
+// pieces is owed. It walks every entry under its shared lock.
+//
+// ponytail: O(files), read by WhyOwed alone, beside ReconcileHeldFiles' own
+// walk; the same counter that ponytail names answers both.
+func (ix *Index) ReconcileState() (held, unrecorded bool) {
+	ix.fs.walk(func(_ core.FileID, f *file) {
+		for _, r := range f.retained.pieces {
+			if !r.Reconcile {
+				continue
+			}
+			held = held || f.markKeeps(r)
+			unrecorded = unrecorded || r.Unrecorded
+		}
+	})
+	return held, unrecorded
 }
 
 // MarkKept returns id's retained pieces a live mark keeps, in offset,
@@ -204,17 +253,26 @@ type Stamp struct {
 
 // AddStamp records stamp s on id, after the stamps already recorded: the
 // file's existence commits are serialised, so its stamps arrive in commit
-// order. The stamps no version the file still holds can read are dropped,
-// so the list stays as long as the commits its live content spans. It
+// order. A Kept piece kept only until its successor's existence committed
+// leaves once s reaches that successor (RFC 1 §3.11), and the stamps no
+// version the file still holds can read are dropped, so the list stays as
+// long as the commits its live content spans. It returns the change to the
+// file's held state and the segments whose retained counters fell. It
 // creates no entry: a file holding nothing has no version to stamp.
 //
 // ponytail: the prune walks the file's held and retained pieces for their
 // oldest version, O(n) per stamp. Keep the oldest live version in the
 // entry when a stamp per commit over a file of many extents shows the walk
 // in a profile.
-func (ix *Index) AddStamp(id core.FileID, s Stamp) error {
-	_, err := ix.fs.noted(id, func(f *file) error {
+func (ix *Index) AddStamp(id core.FileID, s Stamp) (HeldDelta, []core.SegmentID, error) {
+	var m touched
+	hd, err := ix.fs.noted(id, func(f *file) error {
 		f.stamps = append(f.stamps, s)
+		f.retained.touched = &m
+		defer func() { f.retained.touched = nil }()
+		f.retained.drop(whole, func(r Retained) bool {
+			return r.Kept && !r.Reconcile && !f.keepsRetained(r)
+		}, nil)
 		oldest, any := f.oldestVersion()
 		if !any {
 			return nil
@@ -226,7 +284,21 @@ func (ix *Index) AddStamp(id core.FileID, s Stamp) error {
 		}
 		return nil
 	})
-	return err
+	return hd, m.named(), err
+}
+
+// StampLive reports whether a stamp of id through version through still has
+// a reader: some version the file holds or retains is at or below it. A
+// stamp record is live exactly while its stamp has one (RFC 1 §7.2). It
+// takes the file's lock shared and creates no entry; a file with no entry
+// holds nothing.
+func (ix *Index) StampLive(id core.FileID, through core.Version) bool {
+	var live bool
+	ix.fs.view(id, func(f *file) {
+		oldest, any := f.oldestVersion()
+		live = any && oldest.Compare(through) <= 0
+	})
+	return live
 }
 
 // oldestVersion returns the oldest content version the file holds or

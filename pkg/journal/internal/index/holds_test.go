@@ -118,7 +118,7 @@ func TestMarkOfferedEndsAKeptPiece(t *testing.T) {
 	if _, _, err := ix.LiftSuperseded(testFile, ver(2), ext(0, 8)); err != nil {
 		t.Fatal(err)
 	}
-	_, n, segs, err := ix.MarkOffered(testFile, ext(0, 8), ver(1), ver(1))
+	_, n, segs, err := ix.MarkOffered(testFile, ext(0, 8), ver(1), ver(1), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestMarkOfferedEndsAKeptPiece(t *testing.T) {
 	if _, _, _, err := ix.DropOlder(testFile, ext(0, 8), ver(5)); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := ix.MarkOffered(testFile, ext(0, 4), ver(1), ver(1)); err != nil {
+	if _, _, _, err := ix.MarkOffered(testFile, ext(0, 4), ver(1), ver(1), true); err != nil {
 		t.Fatal(err)
 	}
 	rs := retainedOf(ix)
@@ -202,7 +202,7 @@ func TestForgetDropsTheTagsMarksAlone(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := ix.AddStamp(testFile, Stamp{Through: ver(1), Cut: 1}); err != nil {
+	if _, _, err := ix.AddStamp(testFile, Stamp{Through: ver(1), Cut: 1}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := ix.ForgetFile(testFile, 100, testTag); err != nil {
@@ -223,7 +223,7 @@ func TestStampsPruneAndAnswerTheEarliest(t *testing.T) {
 	writeRetained(t, ix, write(0, 8, rec(1, 0), 1))
 	writeRetained(t, ix, write(8, 8, rec(1, 64), 3))
 	for _, s := range []Stamp{{Through: ver(1), Cut: 10}, {Through: ver(3), Cut: 11}} {
-		if err := ix.AddStamp(testFile, s); err != nil {
+		if _, _, err := ix.AddStamp(testFile, s); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -243,7 +243,7 @@ func TestStampsPruneAndAnswerTheEarliest(t *testing.T) {
 	if _, _, err := ix.ApplyRemoval(testTag, testFile, core.ChangeDeallocate, ext(0, 8), ver(5), 5, rec(2, 0), nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := ix.AddStamp(testFile, Stamp{Through: ver(5), Cut: 12}); err != nil {
+	if _, _, err := ix.AddStamp(testFile, Stamp{Through: ver(5), Cut: 12}); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := ix.Stamps(testFile), []Stamp{{Through: ver(3), Cut: 11}, {Through: ver(5), Cut: 12}}; !slices.Equal(got, want) {
@@ -324,5 +324,55 @@ func TestFailWindowUnderAMark(t *testing.T) {
 	}
 	if rs := retainedOf(ix); len(rs) != 1 || !rs[0].Reconcile || rs[0].Version != ver(3) {
 		t.Fatalf("after the failed window: retained %+v, want v3 still reconcile-retained", rs)
+	}
+}
+
+// TestAStampKeepsACommittedVersionUntilItsSuccessorCommits pins the stamps'
+// retention rule (RFC 1 §3.11): a stamped version superseded by a write or a
+// removal whose existence has not committed stays past the lift, Kept, and
+// leaves at the stamp that reaches its successor; a version no stamp reached
+// drops at the lift as before.
+func TestAStampKeepsACommittedVersionUntilItsSuccessorCommits(t *testing.T) {
+	ix := New(1 << 20)
+	writeRetained(t, ix, write(0, 8, rec(1, 0), 1))
+	writeRetained(t, ix, write(8, 8, rec(1, 64), 2))
+	if _, _, err := ix.AddStamp(testFile, Stamp{Through: ver(1), Cut: 3}); err != nil {
+		t.Fatal(err)
+	}
+	writeRetained(t, ix, write(0, 16, rec(1, 128), 4))
+	if _, _, err := ix.LiftSuperseded(testFile, ver(4), ext(0, 16)); err != nil {
+		t.Fatal(err)
+	}
+	rs := retainedOf(ix)
+	if len(rs) != 1 || rs[0].Version != ver(1) || !rs[0].Kept {
+		t.Fatalf("after the lift: retained %+v, want v1 alone, kept for its uncommitted successor; v2 was never stamped", rs)
+	}
+	if _, _, err := ix.AddStamp(testFile, Stamp{Through: ver(4), Cut: 5}); err != nil {
+		t.Fatal(err)
+	}
+	if rs := retainedOf(ix); len(rs) != 0 {
+		t.Fatalf("after the successor's stamp: retained %+v, want none", rs)
+	}
+
+	// A removal over a stamped version keeps it the same way.
+	ix = New(1 << 20)
+	writeRetained(t, ix, write(0, 8, rec(1, 0), 1))
+	if _, _, err := ix.LiftSuperseded(testFile, ver(1), ext(0, 8)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ix.AddStamp(testFile, Stamp{Through: ver(1), Cut: 3}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ix.ApplyRemoval(testTag, testFile, core.ChangeDeallocate, ext(0, 8), ver(6), 6, rec(2, 0), nil); err != nil {
+		t.Fatal(err)
+	}
+	if rs := retainedOf(ix); len(rs) != 1 || rs[0].Version != ver(1) || !rs[0].Kept {
+		t.Fatalf("after the deallocate: retained %+v, want v1 kept for the removal's uncommitted existence", rs)
+	}
+	if _, _, err := ix.AddStamp(testFile, Stamp{Through: ver(6), Cut: 4}); err != nil {
+		t.Fatal(err)
+	}
+	if rs := retainedOf(ix); len(rs) != 0 {
+		t.Fatalf("after the removal's stamp: retained %+v, want none", rs)
 	}
 }

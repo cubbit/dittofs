@@ -40,6 +40,12 @@ type reconcileState struct {
 	// per journal, so the mutex orders the steps against nothing but
 	// themselves.
 	mu sync.Mutex
+	// ending serialises endReconcile's runs — an unhold's and a
+	// Reconciled's — across each piece's read, its loss record and its
+	// drop, so two runs never both record one piece. It is taken before
+	// any lock the run takes and never under one, and held across the
+	// record's I/O, which mu, a leaf, never is.
+	ending sync.Mutex
 	// unrecorded holds the losses whose superseded loss record a refusal
 	// kept off the disk: the pieces the reconcile's first step owns.
 	unrecorded []durability.Loss
@@ -103,27 +109,29 @@ func (c *Core) ReconcileOwed() bool {
 // step not having run. The reasons are answered by the state that holds the
 // debt, most specific first, and none when nothing is owed.
 //
-// decision: the fourth reason the RFC names — an ending that appended no
-// record, such as an offload reported below half the headroom — is not
-// answered here: no ending releases a reconcile-retained piece before its
-// loss record is durable (endReconcile), so a piece whose ending's record
-// was refused stays retained and answers Hold, the state that still holds
-// the debt. Overturned by an ending that releases a piece with its record
-// still owed, which would answer here.
+// An ending that appended no record — an offload of a reconcile-retained
+// piece reported below half the headroom, or on a read-only journal —
+// leaves its piece retained, flagged, and the reconcile owed until the next
+// open runs it again (RFC 1 §3.3); with no live mark keeping a piece it
+// answers the headroom. A piece a live mark still keeps answers the hold
+// first, the state that keeps the debt longest.
 func (c *Core) WhyOwed() core.OwedReason {
 	c.reconcile.mu.Lock()
 	unrecorded := len(c.reconcile.unrecorded) > 0
 	ranges := len(c.reconcile.ranges) > 0
 	owed := c.reconcile.owed
 	c.reconcile.mu.Unlock()
-	switch {
-	case !owed:
+	if !owed {
 		return core.OwedReasonNone
-	case len(c.index.ReconcileHeldFiles()) > 0:
-		// The whole-index walk reconcileHeld makes — the same O(files)
-		// pass, its ponytail above — read once per Stats call while the
-		// debt stands.
+	}
+	// The whole-index walk reconcileHeld makes — the same O(files) pass,
+	// its ponytail above — read once per Stats call while the debt stands.
+	held, endedUnrecorded := c.index.ReconcileState()
+	switch {
+	case held:
 		return core.OwedReasonHold
+	case endedUnrecorded:
+		return core.OwedReasonHeadroom
 	case unrecorded || ranges:
 		// The state a settled step refused kept: the headroom refused a
 		// record or a range's name, and the refusal kept them for the next

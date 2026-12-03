@@ -1595,15 +1595,17 @@ func TestRunFoldsAVerifiedHoldKindRecord(t *testing.T) {
 			} else if len(want) > 0 && got[0] != want[0] {
 				t.Errorf("Run: State.Kinds.Holds[0] got %+v, want %+v", got[0], want[0])
 			}
-			// Every effective hold and unhold registered live once per copy.
+			// Every effective hold, unhold and stamp registered live once
+			// per copy.
 			wantLive := 0
 			for _, rr := range tc.recs {
-				if format.Kind(rr.Kind) == format.KindHold || format.Kind(rr.Kind) == format.KindUnhold {
+				switch format.Kind(rr.Kind) {
+				case format.KindHold, format.KindUnhold, format.KindStamp:
 					wantLive++
 				}
 			}
 			if len(st.Kinds.HoldRecs) != wantLive {
-				t.Errorf("Run: State.Kinds.HoldRecs holds %d registrations, want %d: one per effective hold and unhold", len(st.Kinds.HoldRecs), wantLive)
+				t.Errorf("Run: State.Kinds.HoldRecs holds %d registrations, want %d: one per effective hold, unhold and stamp", len(st.Kinds.HoldRecs), wantLive)
 			}
 		})
 	}

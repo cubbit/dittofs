@@ -1055,10 +1055,13 @@ func (oc *offloadCall) report(id core.FileID, offloaded []core.Extent) error {
 	// than lost. Overturned by a caller that re-uploads an extent whose
 	// report failed and needs its re-offer to include what an earlier
 	// failed report's records cover.
+	recorded := make([]bool, len(marks))
 	for i := range marks {
-		if err := c.appendOffloaded(oc, id, marks[i]); err != nil {
+		ok, err := c.appendOffloaded(oc, id, marks[i])
+		if err != nil {
 			return err
 		}
+		recorded[i] = ok
 	}
 	// The ended flag is read once more here — the last moment the report
 	// can still refuse whole, with every record appended and no bit set: a
@@ -1087,7 +1090,7 @@ func (oc *offloadCall) report(id core.FileID, offloaded []core.Extent) error {
 	}
 	var marked int64
 	for i := range marks {
-		hd, n, moved, err := c.index.MarkOffered(id, marks[i].e, marks[i].v, marks[i].v)
+		hd, n, moved, err := c.index.MarkOffered(id, marks[i].e, marks[i].v, marks[i].v, recorded[i])
 		if err != nil {
 			return err // unreachable: the marking's update never refuses
 		}
@@ -1160,22 +1163,24 @@ func mergeMarks(marks []reportMark) []reportMark {
 // it forward while it decides the bit of a held or retained extent, and
 // counts in its share's used bytes like any header-only record. A refused or
 // failed append refunds what it drew and answers its error, having marked
-// nothing: the caller has not set the bits yet.
-func (c *Core) appendOffloaded(oc *offloadCall, id core.FileID, m reportMark) error {
+// nothing: the caller has not set the bits yet. It answers whether a record
+// landed, so the marking can tell a reconcile-retained piece's recorded
+// ending from one that appended nothing.
+func (c *Core) appendOffloaded(oc *offloadCall, id core.FileID, m reportMark) (bool, error) {
 	draw, err := c.headroom.Admit(capacity.Offloaded)
 	if err != nil {
 		if errors.Is(err, core.ErrJournalReadOnly) {
-			return nil // the bits in memory only: offload goes on read-only
+			return false, nil // the bits in memory only: offload goes on read-only
 		}
-		return err
+		return false, err
 	}
 	if !draw.Append {
-		return nil // below half the headroom: no record, the bits in memory
+		return false, nil // below half the headroom: no record, the bits in memory
 	}
 	seq, err := c.counters.NextSeq()
 	if err != nil {
 		c.headroom.Refund(draw)
-		return err
+		return false, err
 	}
 	pl, err := c.streams.For(id).Append(format.RecordHeader{
 		Kind:    format.KindOffloaded,
@@ -1195,9 +1200,9 @@ func (c *Core) appendOffloaded(oc *offloadCall, id core.FileID, m reportMark) er
 			// one report that straddles the transition marks like one that
 			// came after it, rather than failing having marked nothing. No
 			// later append runs; each of them is refused at its admission.
-			return nil
+			return false, nil
 		}
-		return err
+		return false, err
 	}
 	c.headroom.Drawn(draw, pl.Loc.Segment)
 	c.cap.Landed(oc.s.Tag, pl.Loc.Len)
@@ -1215,7 +1220,7 @@ func (c *Core) appendOffloaded(oc *offloadCall, id core.FileID, m reportMark) er
 		Tag:  oc.s.Tag,
 		Loc:  pl.Loc,
 	})
-	return nil
+	return true, nil
 }
 
 // reportMark is one extent a report marks, at the version the offer carried

@@ -10,7 +10,7 @@ rfc1 / 9.4 / A / "write during offload":
   tests: [TestRFC1A_WriteDuringOffload, TestOffload_SyncsTheOfferedRecordsBeforeTheCallback]
   reason: 'TestOffload_SyncsTheOfferedRecordsBeforeTheCallback checks none of the row''s own freeze states and no row names what it checks: that the offer syncs the records it captures before handing them to fn, so the offered bytes are durable inside the callback (S3.3/S8.4). It is the offer-window requirement nearest to this row''s; TestRFC1A_WriteDuringOffload covers the row'
 rfc1 / 9.4 / A / "offer stops at `through`, per-extent stamps":
-  tests: [TestRFC1A_OfferStopsAtThrough, TestRFC1A_StampSurvivesACrash]
+  tests: [TestRFC1A_OfferStopsAtThrough, TestRFC1A_StampSurvivesACrash, TestRFC1A_AStampSurvivesTheRepackOfItsSegment]
 rfc1 / 9.4 / A / "lost stamp is offered":
   tests: [TestRFC1A_LostStampIsOffered]
 rfc1 / 9.4 / A / "fill safety":
@@ -69,7 +69,7 @@ rfc1 / 9.4 / A / "offered bytes verified":
 rfc1 / 9.4 / A / "repack verifies the whole source":
   tests: [TestRFC1A_RepackVerifiesWholeSource]
 rfc1 / 9.4 / A / "retained extents survive repack":
-  tests: [TestRFC1A_RetainedExtentsSurviveRepack, TestRFC1A_OverwriteUnderACut, TestRFC1A_UnholdKeepsWhatAnotherCutCovers, TestRFC1A_HoldSurvivesACrash]
+  tests: [TestRFC1A_RetainedExtentsSurviveRepack, TestRFC1A_OverwriteUnderACut, TestRFC1A_UnholdKeepsWhatAnotherCutCovers, TestRFC1A_HoldSurvivesACrash, TestRFC1A_ExistenceCommittedVersionOutlivesItsSuccessor, TestRFC1A_AReportedSupersededVersionStaysOffloadedAcrossACrash]
 rfc1 / 9.4 / A / "removal dropped by version":
   tests: [TestRFC1A_RemovalDroppedByVersion]
 rfc1 / 9.4 / A / "drops decided after the pass's copies":
@@ -193,7 +193,7 @@ rfc1 / 9.4 / C / "clone target survives a crash":
 rfc1 / 9.4 / C / "header-only records are re-appended outside a read-only journal":
   tests: [TestRFC1C_HeaderOnlyRecordsReappended]
 rfc1 / 9.4 / C / "a loss survives restart":
-  tests: [TestRFC1C_LossSurvivesRestart]
+  tests: [TestRFC1C_LossSurvivesRestart, TestRFC1C_AnUnholdsEndingSurvivesACrash]
 rfc1 / 9.4 / D / "wedge is visible":
   tests: [TestRFC1D_WedgeIsVisibleDirty, TestRFC1D_WedgeIsVisibleUnreclaimed]
 rfc1 / 9.4 / D / "accounting follows the cap":
