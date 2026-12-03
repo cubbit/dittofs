@@ -21,22 +21,33 @@
 #     thread, and the pass that ends it replies there and shows in the channel too;
 #   - its first slow pass is a message, and the pass back at normal speed replies in its thread;
 #   - a run of several scenarios (setup.sh all) posts one message instead, puts all of the above in
-#     its thread, and ends with a summary there, with the chart, that shows in the channel too.
+#     its thread, and ends with a summary there, with the chart, that shows in the channel too;
+#   - a failure that dt grades known, as it grades the system suite's (known.yaml lists the scenario
+#     at the line it stopped at), is marked known, and only replies in a thread, the run's or the
+#     scenario's own, so with neither, as on a single run's first failure, it posts nothing. A run's
+#     summary counts the known failures apart, and when they are all its failures, and no scenario
+#     passed again or turned slow, it stays in the thread. Where dt can't grade, as without Go to
+#     build it, every failure is new.
 # SCENARIO_HOST names the machine in messages (default: the short hostname, or uname -n where there
-# is no hostname command).
+# is no hostname command). SCENARIO_DT is the dt that grades (default: the checkout's
+# test/harness/bin/dt).
 
 SLACK_DIR="${SLACK_DIR:-$HOME/.config/dittofs-scenarios}"
+SCENARIO_DT="${SCENARIO_DT:-$HERE/../harness/bin/dt}"
 # shellcheck source-path=SCRIPTDIR source=slack.sh
 . "$HERE/lib/slack.sh"
 TIMES="$CACHE/times"
 RUNS="$CACHE/runs.tsv"
 COMMIT="$(git -C "$HERE" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 
-# A run of several scenarios: its thread, how many have been reported, which failed, how many were slow.
+# A run of several scenarios: its thread, how many have been reported, which failed (new, then
+# known), how many were slow, and how many passed again or turned slow.
 RUN_TS=""
 RUN_DONE=0
 RUN_SLOW=0
 RUN_FAILED=()
+RUN_KNOWN=()
+RUN_CHANGED=0
 RUN_START="$(date +%s)"
 
 # times SCENARIO END: this run's times, one "<seconds><tab><what>" line each: the scenario first,
@@ -131,12 +142,22 @@ chart() {
         }' "$RUNS"
 }
 
+# grade SCENARIO STOP: prints how dt grades the scenario's failure that stopped at STOP, its FAIL
+# line's "line N: <command>", which dt's message ends with, when an entry excuses it, as
+# "known #1234". It prints nothing for a new failure, when nothing posts, and when dt can't grade.
+# decision: at the nightly tier, which runs every scenario, as setup.sh all does.
+grade() {
+    local GRADE
+    slack_on && GRADE="$("$SCENARIO_DT" known grade --tier nightly system "$1" ": $2" 2>/dev/null)" && echo "$GRADE"
+    return 0
+}
+
 # report SCENARIO RESULT: reports a run whose log is CACHE/run/run.log. RESULT is pass or fail; a
 # pass that was slow is reported as slow.
 report() {
     local S="$1" RESULT="$2" LOG="$CACHE/run/run.log" FAILDIR="$CACHE/failed/$1" SLOWDIR="$CACHE/slow/$1"
     local TOOK SLOW="" FAIL_TS FAIL_AT SLOW_TS CONTEXT LAST LINE RAN OUT WHERE CHECK DETAILS T="" BROADCAST=yes
-    local FEWEST MOST FIRST WIDTH BARS FROM
+    local STOP KNOWN="" HEAD TAIL FAILED FEWEST MOST FIRST WIDTH BARS FROM
     # The run has just ended, so its last command ended now.
     times "$S" "${EPOCHREALTIME/,/.}" >"$CACHE/run/times"
     TOOK="$(awk -F'\t' '$2 == "scenario" { printf "%d", $1 }' "$CACHE/run/times")"
@@ -164,7 +185,9 @@ $CONTEXT")"
         OUT="$(tail -n +"$((${LAST%%:*} + 1))" "$LOG" | grep -v '^+' | head -3 | cut -c1-200 || true)"
         WHERE="setup.sh"
         test -z "$LINE" || WHERE="line $LINE: $(sed -n "${LINE}p" "$HERE/$S")"
-        echo "FAIL $S ($(date '+%F %T')), ${LINE:+line $LINE: }${RAN:0:200} (logs: $FAILDIR/)"
+        STOP="${LINE:+line $LINE: }${RAN:0:200}"
+        echo "FAIL $S ($(date '+%F %T')), $STOP (logs: $FAILDIR/)"
+        KNOWN="$(grade "$S" "$STOP")"
         CHECK="${WHERE//\`/\'}"
         RAN="${RAN//\`/\'}"
         DETAILS="*Check:* \`${CHECK:0:300}\`
@@ -173,11 +196,16 @@ $CONTEXT")"
 *Output:* \`\`\`$OUT\`\`\`"
         DETAILS="$DETAILS
 $CONTEXT · logs \`$FAILDIR/\`"
-        # A check moves to another line when lines are added above it, so only its text counts.
-        test -d "$FAILDIR" && test "${WHERE#line *: }" != "${FAIL_AT#line *: }" && slack ":x: *$S now fails at a different check*
+        HEAD=":x: *$S" TAIL="*"
+        test -z "$KNOWN" || HEAD=":warning: *$S" TAIL=", $KNOWN*"
+        # A known failure only replies in a thread, the run's or its own.
+        if test -z "$KNOWN" || test -n "${T:-$FAIL_TS}"; then
+            # A check moves to another line when lines are added above it, so only its text counts.
+            test -d "$FAILDIR" && test "${WHERE#line *: }" != "${FAIL_AT#line *: }" && slack "$HEAD now fails at a different check$TAIL
 $DETAILS" "${T:-$FAIL_TS}" >/dev/null
-        test -d "$FAILDIR" || FAIL_TS="$(slack ":x: *$S failed*
+            test -d "$FAILDIR" || FAIL_TS="$(slack "$HEAD failed$TAIL
 $DETAILS" "$T")"
+        fi
         test -z "$T" || test -d "$FAILDIR" || FAIL_TS="$T"
         rm -rf "$FAILDIR"
         mv "$CACHE/run" "$FAILDIR"
@@ -186,6 +214,7 @@ $DETAILS" "$T")"
         ;;
     slow)
         echo "SLOW $S ($(date '+%F %T')): ${SLOW//$'\n'/; }"
+        test -d "$SLOWDIR" || RUN_CHANGED=$((RUN_CHANGED + 1))
         test -d "$SLOWDIR" || SLOW_TS="$(slack ":warning: *$S passed but was slow*
 ${SLOW//\`/\'}
 $CONTEXT · logs \`$SLOWDIR/\`" "$T")"
@@ -201,35 +230,49 @@ $CONTEXT" "${T:-$SLOW_TS}" >/dev/null
         rm -rf "$SLOWDIR"
         ;;
     esac
-    test "$RESULT" != fail && test -d "$FAILDIR" && slack ":white_check_mark: *$S passes again*
+    if test "$RESULT" != fail && test -d "$FAILDIR"; then
+        RUN_CHANGED=$((RUN_CHANGED + 1))
+        slack ":white_check_mark: *$S passes again*
 $CONTEXT" "${T:-$FAIL_TS}" "$BROADCAST" >/dev/null
+    fi
     test "$RESULT" = fail || rm -rf "$FAILDIR"
 
-    # After the last scenario of a run of several: the summary, in the thread and in the channel.
+    # After the last scenario of a run of several: the summary, in the thread and in the channel, or
+    # in the thread alone when nothing new happened.
     RUN_DONE=$((RUN_DONE + 1))
-    test "$RESULT" != fail || RUN_FAILED+=("${S%.sh}")
+    test "$RESULT" != fail || test -n "$KNOWN" || RUN_FAILED+=("${S%.sh}")
+    test -z "$KNOWN" || RUN_KNOWN+=("${S%.sh}")
     test "$RESULT" != slow || RUN_SLOW=$((RUN_SLOW + 1))
     test -n "$T" && test "$RUN_DONE" -eq "${#SCENARIOS[@]}" || return 0
     TOOK=$(($(date +%s) - RUN_START))
+    FAILED=$((${#RUN_FAILED[@]} + ${#RUN_KNOWN[@]}))
+    BROADCAST=yes
     if test "${#RUN_FAILED[@]}" -gt 0; then
-        LINE=":x: *Scenario run: ${#RUN_FAILED[@]} of $RUN_DONE failed*"
+        LINE=":x: *Scenario run: $FAILED of $RUN_DONE failed*"
+        test "${#RUN_KNOWN[@]}" -eq 0 || LINE=":x: *Scenario run: $FAILED of $RUN_DONE failed, ${#RUN_KNOWN[@]} known*"
+    elif test "$FAILED" -gt 0; then
+        # Every failure was known: nothing new happened unless a scenario passed again or turned slow.
+        LINE=":warning: *Scenario run: $FAILED of $RUN_DONE failed, all known*"
+        test "$RUN_CHANGED" -gt 0 || BROADCAST=no
     elif test "$RUN_SLOW" -gt 0; then
         LINE=":warning: *Scenario run: all $RUN_DONE passed, $RUN_SLOW slow*"
     else
         LINE=":white_check_mark: *Scenario run: all $RUN_DONE passed*"
     fi
-    DETAILS="*Passed:* $((RUN_DONE - ${#RUN_FAILED[@]} - RUN_SLOW)), *slow:* $RUN_SLOW, *failed:* ${#RUN_FAILED[@]}, in $((TOOK / 60)) min $((TOOK % 60)) s"
+    DETAILS="*Passed:* $((RUN_DONE - FAILED - RUN_SLOW)), *slow:* $RUN_SLOW, *failed:* $FAILED, in $((TOOK / 60)) min $((TOOK % 60)) s"
     test "${#RUN_FAILED[@]}" -eq 0 || DETAILS="$DETAILS
 *Failed:* ${RUN_FAILED[*]}"
-    printf '%s\t%s\t%s\n' "$RUN_START" "${#RUN_FAILED[@]}" "$RUN_DONE" >>"$RUNS"
+    test "${#RUN_KNOWN[@]}" -eq 0 || DETAILS="$DETAILS
+*Known:* ${RUN_KNOWN[*]}"
+    printf '%s\t%s\t%s\n' "$RUN_START" "$FAILED" "$RUN_DONE" >>"$RUNS"
     IFS=$'\t' read -r FEWEST MOST FIRST WIDTH BARS < <(chart)
     FROM="$(date -d "@$FIRST" '+%-d %b')"
     # The first run's date under the chart's start, today's under its end.
     DETAILS="$DETAILS
-*Failed per run* (▁ $FEWEST to █ $MOST, now ${#RUN_FAILED[@]})
+*Failed per run* (▁ $FEWEST to █ $MOST, now $FAILED)
 \`\`\`$BARS
 $FROM$(printf '%*s' $((WIDTH > ${#FROM} + 7 ? WIDTH - ${#FROM} : 7)) "$(date '+%-d %b')")\`\`\`"
     slack "$LINE
 $DETAILS
-$CONTEXT" "$T" yes >/dev/null
+$CONTEXT" "$T" "$BROADCAST" >/dev/null
 }

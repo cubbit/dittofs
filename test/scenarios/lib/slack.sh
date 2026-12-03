@@ -11,12 +11,17 @@
 # decision: this file sits beside report.sh, in the directory both the scenario runs and the tree
 # night.sh extracts already hold, so neither has to take in another one.
 
+# slack_on: whether anything posts: there is a token and a channel.
+slack_on() {
+    test -s "$SLACK_DIR/slack-token" && test -s "$SLACK_DIR/slack-channel"
+}
+
 # slack TEXT [THREAD] [BROADCAST]: posts TEXT and prints the new message's ts. The first line is the
 # message, the rest a colored attachment: red failing, yellow slow, green passing. With THREAD it is
 # a reply there; BROADCAST=yes shows the reply in the channel too. Does nothing without a token and
 # a channel. The token goes to curl on stdin, never on the command line.
 slack() {
-    test -s "$SLACK_DIR/slack-token" && test -s "$SLACK_DIR/slack-channel" || return 0
+    slack_on || return 0
     local TEXT COLOR TITLE DETAILS BODY
     case "$1" in :x:*) COLOR="#E01E5A" ;; :warning:*) COLOR="#ECB22E" ;; *) COLOR="#2EB67D" ;; esac
     # &, < and > are escaped for Slack, then the text becomes a JSON string.
