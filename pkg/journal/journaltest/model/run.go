@@ -379,7 +379,7 @@ func (r *Run) write(h Handle, tag journal.ShareTag, id journal.FileID, off int64
 		// reported done, which the write's own rules decide.
 		if err != nil {
 			r.note = "torn"
-			return r.m.WriteTorn(tag, id, len(p), err)
+			return r.m.WriteTorn(tag, id, off, p, mtime, err)
 		}
 	}
 	return r.m.WriteAt(tag, id, off, p, mtime, v, err)

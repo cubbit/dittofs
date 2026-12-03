@@ -419,9 +419,11 @@ func (h playedHandle) WriteAt(_ context.Context, id journal.FileID, off int64, b
 	if err == nil && h.p.torn {
 		// The tear fires on the first write that reaches a segment: the
 		// version it drew is spent, and the write returns the device's error.
+		// Spent goes first, for the torn record the model now holds carries
+		// the version the counter then sits at.
 		h.p.torn, h.p.faulted, h.p.spent = false, true, v
-		h.p.must(h.p.j.WriteTorn(h.tag, id, len(b), syscall.EIO))
 		h.p.must(h.p.j.Spent(v))
+		h.p.must(h.p.j.WriteTorn(h.tag, id, off, b, mtime, syscall.EIO))
 		return journal.Version{}, syscall.EIO
 	}
 	h.p.must(h.p.j.WriteAt(h.tag, id, off, b, mtime, v, err))

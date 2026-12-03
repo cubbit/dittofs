@@ -356,13 +356,22 @@ func (m *Model) Report(tag shareTag, id fileID, reported []extent, err error) er
 // returns what it returned. Where it was not, the journal offered nothing,
 // which it may only do while no dirty content at or below through is held, or
 // when it stopped at its context before offering anything.
+//
+// An Offload waits for durability as a Sync does, over the records its offer
+// and its marks read and append, so it answers the failed sync window a file's
+// writes are owed the report of, naming the file exactly as a Sync must
+// (window.go's rule): the offer ends, whatever its callback reported is
+// marked, and the failure is answered, once.
 func (m *Model) EndOffer(tag shareTag, id fileID, through version, fnErr, err error) error {
 	const op = "offload"
 	if o := m.offers[id]; o != nil && o.tag == tag && !o.ended {
 		o.ended = true
 		switch {
 		case fnErr == nil && err != nil:
-			return unexpected(m, op, id, err)
+			if _, mis := m.reported(tag, []fileID{id}, err); mis != nil {
+				return mis
+			}
+			return nil
 		case fnErr != nil && !errors.Is(err, fnErr):
 			return m.mismatch(op, id, "returned %v, not the error its callback returned (%v)", err, fnErr)
 		}
@@ -379,6 +388,9 @@ func (m *Model) EndOffer(tag shareTag, id fileID, through version, fnErr, err er
 	case errors.Is(err, journal.ErrOtherShare):
 		return nil
 	case !proceed:
+		if failed, mis := m.reported(tag, []fileID{id}, err); failed {
+			return mis
+		}
 		return unexpected(m, op, id, err)
 	}
 	if off, v, ok := m.mustOffer(id, through); ok {

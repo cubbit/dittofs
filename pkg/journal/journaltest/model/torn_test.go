@@ -100,13 +100,13 @@ func TestATearOnAWriteThatReachesNoSegmentDiverges(t *testing.T) {
 	if err := m.WriteAt(1, fileOf(0), 0, []byte{1}, 0, journal.Version{Counter: 1}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.WriteTorn(1, fileOf(0), 0, syscall.EIO); err == nil {
+	if err := m.WriteTorn(1, fileOf(0), 0, nil, 0, syscall.EIO); err == nil {
 		t.Error("a tear fired on a zero-length write was accepted")
 	}
-	if err := m.WriteTorn(2, fileOf(0), 8, syscall.EIO); err == nil {
+	if err := m.WriteTorn(2, fileOf(0), 8, []byte{8}, 0, syscall.EIO); err == nil {
 		t.Error("a tear fired on a write through the share that does not hold the file was accepted")
 	}
-	if err := m.WriteTorn(1, fileOf(0), 8, syscall.EIO); err != nil {
+	if err := m.WriteTorn(1, fileOf(0), 8, []byte{8}, 0, syscall.EIO); err != nil {
 		t.Errorf("a tear on a write that reaches a segment: %v", err)
 	}
 }

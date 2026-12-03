@@ -121,6 +121,14 @@ type file struct {
 
 	recs []*record
 
+	// torn are the records of writes the fault tore, no sync covered and no
+	// read or count shows: the index never named them, so they stay apart
+	// from recs until a crash. Crash folds each into recs as uncertain: the
+	// tear cut the call after the bytes it landed, so the record may lie on
+	// the disk whole — a cut inside its trailing padding leaves a record a
+	// reopen folds — or torn, which a reopen always reads as absent.
+	torn []*record
+
 	// unresolved marks a file a crash left uncertain, until Compare finds
 	// the state the journal shows.
 	unresolved bool
