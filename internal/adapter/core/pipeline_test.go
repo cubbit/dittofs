@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -325,6 +326,7 @@ type seam struct {
 	sh      *core.Shared
 	p       *core.Pipeline
 	client  *testproto.Client
+	peer    net.Conn // the client's end, whose read deadline a test may shorten
 	closed  chan error
 	f       core.Framer
 	stop    func(error)
@@ -397,7 +399,7 @@ func (s *seam) connect(proto core.Protocol, remote netip.Addr, set settings.Sett
 	// clock where the test runs in one, rather than holding the test to its
 	// timeout.
 	_ = conn.SetReadDeadline(time.Now().Add(time.Hour))
-	s.stop, s.client = stop, testproto.NewClient(conn)
+	s.stop, s.client, s.peer = stop, testproto.NewClient(conn), conn
 	sent := func(msg *resources.Buf, lo, hi, before uint64) error {
 		if s.sent != nil {
 			s.sent(msg)

@@ -386,7 +386,8 @@ A reply record is held to the same cap, `Framer.MaxRecord`'s bytes. A single
 operation's reply is bounded by its class. In a `COMPOUND`, each `READ` and
 `READ_PLUS` is clamped by its row's `Bound` hook before it runs, to what is
 left of the cap after the replies before it and the bounds of the operations
-that follow it, and answered as a short read (RFC 8881 §18.22, RFC 7530
+that follow it, each operation's result head counted, and answered as a short
+read (RFC 8881 §18.22, RFC 7530
 §16.23.5, RFC 7862 §15.10.3). It is never lowered below one byte, since Linux
 turns a short read of no data with `eof` false into `EIO`: a `COMPOUND` that
 would leave one less is refused, as one whose operation after a `READ` has a
@@ -394,9 +395,8 @@ bound near the cap is
 ([RFC 20 §4.3](rfc-20-adapters.md#4.3%20A%20handler%20makes%20at%20most%20one%20mutating%20call)).
 In an NFSv4.1 session the hook also lowers the room it is handed by what the
 session's `ca_maxresponsesize` falls short of the cap, a budget the compound's
-own `SEQUENCE` copies from its session into `Request.State` (§3.1), and by one
-result head, 8 bytes, for each member after `SEQUENCE`, which no bound counts,
-so the reply stays within that budget too.
+own `SEQUENCE` copies from its session into `Request.State` (§3.1), so the
+reply stays within that budget too.
 
 > decision: a `READDIR`'s `maxcount`, and a `LISTXATTRS`'s `lxa_maxcount`
 > (RFC 8276 §8.4.3), are not clamped to the room, as a `READ`'s count is.

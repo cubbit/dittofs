@@ -119,9 +119,9 @@ func sizedRow(code uint32, name string, ran *atomic.Int32) *core.Op {
 }
 
 // readRow is a member that answers a READ's way: its hook clamps the count to
-// its room lowered by what the session's grant falls short of the cap, and by
-// the result head of every member after SEQUENCE, which no bound counts, and
-// reports no byte where none fits.
+// its room, in which core counts every member's result head, lowered by what
+// the session's grant falls short of the cap, and reports no byte where none
+// fits.
 func readRow(code uint32, name string, ran *atomic.Int32) *core.Op {
 	row := core.Row[readArgs, readRes](code, name, core.NeedsSession,
 		func(_ context.Context, _ *core.Request, a readArgs) (readRes, error) {
@@ -132,7 +132,7 @@ func readRow(code uint32, name string, ran *atomic.Int32) *core.Op {
 		core.Hooks[readArgs]{
 			Bound: func(r *core.Request, a *readArgs, room int) (int, bool) {
 				if st := r.State.(*protocol.State); st.Budgeted {
-					room -= wire.MaxRecord - st.Grant + int(st.SeqOps-1)*resultHeader
+					room -= wire.MaxRecord - st.Grant
 				}
 
 				room -= readOverhead

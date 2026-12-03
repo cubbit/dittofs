@@ -47,8 +47,10 @@ type OpTable struct {
 	// Members; nil elsewhere.
 	ReadOp func(b []byte) (op uint32, n int, err error)
 	// EncodeResult writes a member's operation code and status before the
-	// member's own Encode appends its reply: NFSv4's nfs_resop4 head. Set on
-	// a compound row's Members; nil elsewhere.
+	// member's own Encode appends its reply: NFSv4's nfs_resop4 head. Its
+	// length is the same whatever the code, status and version, so the
+	// runner measures it once and counts it beside each member's bound. Set
+	// on a compound row's Members; nil elsewhere.
 	EncodeResult func(out *resources.Buf, op uint32, s Status, v Version) error
 }
 
