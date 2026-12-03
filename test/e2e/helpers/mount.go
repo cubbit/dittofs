@@ -54,24 +54,24 @@ func MountNFS(t *testing.T, share Share, vers, sec string) (*framework.Mount, er
 // account granted admin, once a new share's root mode is settled.
 func Reach(t *testing.T, m *framework.Mount, who Account) Access {
 	t.Helper()
-	if _, err := framework.ListDirAsUID(t, who.UID, noGroup, m.Path, who.GIDs...); err != nil {
+	if _, err := framework.ListDirAsUID(t, who.UID, NoGroup, m.Path, who.GIDs...); err != nil {
 		if !strings.Contains(err.Error(), "Permission denied") {
 			t.Errorf("listing %s as uid %d: %v, want a listing or a permission refusal", m.Path, who.UID, err)
 		}
 		return Refused
 	}
 	probe := filepath.Join(m.Path, unique("reach"))
-	if err := framework.WriteFileAsUID(t, who.UID, noGroup, probe, []byte("reach"), who.GIDs...); err != nil {
+	if err := framework.WriteFileAsUID(t, who.UID, NoGroup, probe, []byte("reach"), who.GIDs...); err != nil {
 		return Read
 	}
-	if err := framework.RemoveAsUID(t, who.UID, noGroup, probe, who.GIDs...); err != nil {
+	if err := framework.RemoveAsUID(t, who.UID, NoGroup, probe, who.GIDs...); err != nil {
 		t.Errorf("removing %s as uid %d: %v", probe, who.UID, err)
 	}
 	return ReadWrite
 }
 
-// noGroup is the primary gid Reach presents: below the server's default
+// NoGroup is the primary gid Reach presents: below the server's default
 // allocation range, which starts at 1 000 000, and neither root's 0 nor
 // anonymous's 65534, so it maps to no group and a caller's groups are its
 // gids alone. A user's record holds no primary gid the API could give it.
-const noGroup = 999_999
+const NoGroup = 999_999
