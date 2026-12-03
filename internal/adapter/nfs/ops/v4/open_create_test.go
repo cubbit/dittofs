@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -76,9 +77,12 @@ func opening(t *testing.T, rn *adaptertest.Runner, c vfs.Call, minor core.Versio
 // define it: UNCHECKED4 opens or creates, an existing file truncated where
 // its createattrs set size to zero; GUARDED4 creates; EXCLUSIVE4 and
 // EXCLUSIVE4_1 create with their verifier, the attributes left to
-// createAttrs; EXCLUSIVE4_1 under NFSv4.0, or setting an attribute outside
-// suppattr_exclcreat or one not served, and a create whose claim names no
-// file are errCreateHow (RFC 8881 section 18.16.3, RFC 21 section 11.3).
+// createAttrs, an EXCLUSIVE4_1 taking each attribute suppattr_exclcreat
+// names at its minor version, acl among them and mode_umask at NFSv4.2;
+// EXCLUSIVE4_1 under NFSv4.0, or setting an attribute outside
+// suppattr_exclcreat, dacl, mode_set_masked, mode_umask under NFSv4.1 or one
+// not served, and a create whose claim names no file are errCreateHow (RFC
+// 8881 section 18.16.3, RFC 21 section 11.3 and Appendix B).
 func TestEachCreateModeAsksItsOpen(t *testing.T) {
 	cur := vfs.Handle("the current filehandle")
 	v := [8]byte{1, 2, 3, 4, 5, 6, 7, 8}
@@ -105,7 +109,12 @@ func TestEachCreateModeAsksItsOpen(t *testing.T) {
 		{"EXCLUSIVE4", 1, exclusive(v), "CLAIM_NULL", vfs.CreateNew, verified, nil},
 		{"EXCLUSIVE4_1 with mode", 1, exclusive1(v, mode), "CLAIM_NULL", vfs.CreateNew, verified, nil},
 		{"EXCLUSIVE4_1 with owner and times", 1, exclusive1(v, fattrVals(append(append(opaque([]byte("0")), opaque([]byte("0"))...), append(serverTime, serverTime...)...), bitOwner, bitOwnerGroup, bitTimeAccessSet, bitTimeModifySet)), "CLAIM_NULL", vfs.CreateNew, verified, nil},
+		{"EXCLUSIVE4_1 with acl", 1, exclusive1(v, fattrVals(aces(everyoneR), bitACL)), "CLAIM_NULL", vfs.CreateNew, verified, nil},
+		{"EXCLUSIVE4_1 with mode_umask", 2, exclusive1(v, fattrVals(modeUmask4(0o644, 0o022), bitModeUmask)), "CLAIM_NULL", vfs.CreateNew, verified, nil},
 		{"EXCLUSIVE4_1 under NFSv4.0", 0, exclusive1(v, none), "CLAIM_NULL", 0, vfs.CreateArgs{}, errCreateHow},
+		{"EXCLUSIVE4_1 with dacl", 1, exclusive1(v, fattrVals(acl41(0, everyoneR), bitDACL)), "CLAIM_NULL", 0, vfs.CreateArgs{}, errCreateHow},
+		{"EXCLUSIVE4_1 with mode_set_masked", 2, exclusive1(v, fattrVals(words(0o640, 0o007), bitModeSetMasked)), "CLAIM_NULL", 0, vfs.CreateArgs{}, errCreateHow},
+		{"EXCLUSIVE4_1 with mode_umask", 1, exclusive1(v, fattrVals(modeUmask4(0o644, 0o022), bitModeUmask)), "CLAIM_NULL", 0, vfs.CreateArgs{}, errCreateHow},
 		{"EXCLUSIVE4_1 with size", 1, exclusive1(v, fattrVals(u64(0), bitSize)), "CLAIM_NULL", 0, vfs.CreateArgs{}, errCreateHow},
 		{"EXCLUSIVE4_1 with time_create", 1, exclusive1(v, fattrVals(append(u64(1), words(0)...), bitTimeCreate)), "CLAIM_NULL", 0, vfs.CreateArgs{}, errCreateHow},
 		{"EXCLUSIVE4_1 with suppattr_exclcreat", 1, exclusive1(v, fattrVals(words(0), bitSuppattrExclcreat)), "CLAIM_NULL", 0, vfs.CreateArgs{}, errCreateHow},
@@ -299,6 +308,70 @@ func TestAnExclusive41OpenSetsItsAttributesAndKeepsItsVerifier(t *testing.T) {
 	} {
 		got, _ := opening(t, rn, c, 1, root, openCreateArgs(0, accessWrite, denyNone, 0, "oo", exclusive1(v, w.attrs), byName("y")), adaptertest.Expect{})
 		refusedAs(t, w.name, got, statusInval)
+	}
+}
+
+// mode_set_masked in an UNCHECKED4 or GUARDED4 OPEN's createattrs is
+// NFS4ERR_INVAL at NFSv4.1 and 4.2, the minor versions that define it, with
+// no call and no file made: it is a SETATTR's alone (RFC 8881 section
+// 6.2.5).
+func TestModeSetMaskedIsRefusedInAnOpensCreate(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	root := rn.Mem.Store.Root
+	c := onSession(t, rn, "c", 1)
+	masked := fattrVals(words(0o640, 0o007), bitModeSetMasked)
+	for _, mode := range []uint32{modeUnchecked, modeGuarded} {
+		for _, minor := range []core.Version{1, 2} {
+			name := fmt.Sprintf("createmode %d at minor %d", mode, minor)
+			got, _ := opening(t, rn, c, minor, root, openCreateArgs(0, accessWrite, denyNone, 0, "oo", withAttrs(mode, masked), byName("m")), adaptertest.Expect{})
+			refusedAs(t, name, got, statusInval)
+			if _, _, err := rn.Mem.Lookup(t.Context(), rn.Mem.Admin(), root, []byte("m")); err == nil {
+				t.Fatalf("%s: the refused OPEN made the file", name)
+			}
+		}
+	}
+}
+
+// An OPEN's create applies the acl, dacl or sacl its createattrs carry in the
+// create's own transaction, the new file holding the entries sent, and
+// answers the attribute in attrset; EXCLUSIVE4_1 takes acl, which
+// suppattr_exclcreat names, and keeps its verifier; a create carrying none
+// answers none in attrset (RFC 8881 section 18.16.3, RFC 21 section 11.3).
+func TestAnOpensCreateAppliesItsACL(t *testing.T) {
+	f := newACLFixture(t)
+	root := f.rn.Mem.Store.Root
+	c := onSession(t, f.rn, "c", 1)
+	v := [8]byte{0x7f, 3, 1, 4, 0x7f, 1, 5, 9}
+	for _, w := range []struct {
+		name, file string
+		how        []byte
+		set        []int
+		entries    []vfs.ACE // the access list the new file holds, nil where none was sent
+		audit      []vfs.ACE // its audit list, nil where none was sent
+		verifier   bool      // whether the new file keeps v as its verifier
+	}{
+		{"a GUARDED4 acl", "acl", withAttrs(modeGuarded, fattrVals(aces(everyoneR), bitACL)), []int{bitACL}, []vfs.ACE{everyoneRStore}, nil, false},
+		{"an UNCHECKED4 dacl", "dacl", withAttrs(modeUnchecked, fattrVals(acl41(0, everyoneR), bitDACL)), []int{bitDACL}, []vfs.ACE{everyoneRStore}, nil, false},
+		{"an UNCHECKED4 sacl", "sacl", withAttrs(modeUnchecked, fattrVals(acl41(0, auditOKBytes), bitSACL)), []int{bitSACL}, nil, []vfs.ACE{auditOK}, false},
+		{"an EXCLUSIVE4_1 acl", "excl", exclusive1(v, fattrVals(aces(everyoneR), bitACL)), []int{bitACL}, []vfs.ACE{everyoneRStore}, nil, true},
+		{"a GUARDED4 mode alone", "mode", withAttrs(modeGuarded, fattrVals(words(0o600), bitMode)), []int{bitMode}, nil, nil, false},
+	} {
+		before := change(t, f.rn, root)
+		got, made := opening(t, f.rn, c, 1, root, openCreateArgs(0, accessWrite, denyNone, 0, "oo", w.how, byName(w.file)), openDue)
+		createdAs(t, w.name, got, before, change(t, f.rn, root), flagPOSIX, w.set...)
+		acl := f.stored(t, made)
+		switch {
+		case w.entries != nil && !slices.Equal(acl.Entries, w.entries):
+			t.Errorf("%s: the new file holds %+v, want the entries sent %+v", w.name, acl.Entries, w.entries)
+		case w.entries == nil && slices.Contains(acl.Entries, everyoneRStore):
+			t.Errorf("%s: the new file holds %+v, want no entry granting EVERYONE@ read", w.name, acl.Entries)
+		}
+		if w.audit != nil && !slices.Equal(acl.Audit, w.audit) {
+			t.Errorf("%s: the new file's audit list is %+v, want the one sent %+v", w.name, acl.Audit, w.audit)
+		}
+		if x := file(t, f.rn, made); w.verifier && !bytes.Equal(x.CreateVerifier, v[:]) {
+			t.Errorf("%s: the new file's verifier %x, want %x", w.name, x.CreateVerifier, v)
+		}
 	}
 }
 
