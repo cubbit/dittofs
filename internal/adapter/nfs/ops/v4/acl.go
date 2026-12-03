@@ -236,7 +236,10 @@ func (h *Handlers) createAttrs(ctx context.Context, c vfs.Call, f *fattr, ca *vf
 		if f.ModeUmask.Umask&^umaskBits != 0 {
 			return errUmaskBits
 		}
-		rest.Mask[attrModeUmask/32] &^= 1 << (attrModeUmask % 32)
+		um := maskOf(attrModeUmask)
+		for i := range rest.Mask {
+			rest.Mask[i] &^= um[i]
+		}
 	}
 	attrs, err := rest.attrs()
 	if err != nil {

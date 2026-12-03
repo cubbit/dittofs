@@ -382,10 +382,14 @@ var (
 // createAttrs, the one conversion every create's attributes go through,
 // applies them in the create's own transaction.
 func exclCreat(v uint32) [3]uint32 {
+	m := maskOf(attrMode, attrOwner, attrOwnerGroup, attrACL, attrTimeAccessSet, attrTimeModifySet)
 	if v >= modeUmaskSince {
-		return maskOf(attrMode, attrOwner, attrOwnerGroup, attrACL, attrTimeAccessSet, attrTimeModifySet, attrModeUmask)
+		um := maskOf(attrModeUmask)
+		for i := range m {
+			m[i] |= um[i]
+		}
 	}
-	return maskOf(attrMode, attrOwner, attrOwnerGroup, attrACL, attrTimeAccessSet, attrTimeModifySet)
+	return m
 }
 
 // The fixed values (RFC 21 sections 5.1, 7.1, 7.3 and 8.1, Appendix B).
