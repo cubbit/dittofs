@@ -19,7 +19,8 @@ Writing rules for review comments and replies:
 instead of re-explaining it. For each subtask this PR finishes, one line closing its
 issue: Closes #<subtask issue>. For subtasks with no issue, one Closes: line, as
 pr-opening.instructions.md "Subtasks with no issue" describes. These lines credit the PR
-on the burn-up; without them it has no estimate. -->
+on the burn-up; without them it has no estimate. A fix closes its bug issue the same way:
+Closes #<bug issue>, as pr-opening.instructions.md "A fix closes its issue" describes. -->
 
 ## Decision needed
 

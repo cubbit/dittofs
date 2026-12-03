@@ -483,6 +483,9 @@ in the pull request that finishes the work, never by an agent unasked. A deferra
 - Opening a PR (base, title and description, assignee, auto-merge, stacking) follows
   `.github/instructions/pr-opening.instructions.md`; review comments and replies follow
   `.github/instructions/pr-commenting.instructions.md`.
+- Opening an issue for a defect, a flaky test or a regression (labels, body fields, board
+  Priority from `docs/internals/priorities.md`) follows
+  `.github/instructions/issue-opening.instructions.md`. A fix PR closes its `bug` issue.
 - Reviewing a PR — what may block, delta-only rounds, follow-ups — follows `REVIEW.md` at
   the repo root. It binds every reviewer, human or agent.
 - Never mention Claude Code, AI tools, or add `Co-Authored-By` lines for AI.

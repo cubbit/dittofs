@@ -634,7 +634,9 @@ and deleted.
 
 ## Getting Help
 
-- Open an issue on GitHub for bugs or feature requests
+- Open an issue on GitHub for bugs or feature requests, with the Bug, Regression or Flaky test
+  form; [`issue-opening.instructions.md`](../../.github/instructions/issue-opening.instructions.md)
+  has the labels and the fields each one takes
 - Check existing issues for similar problems
 - Review the [Architecture](architecture.md) and [FAQ](../guide/faq.md) documentation
 
