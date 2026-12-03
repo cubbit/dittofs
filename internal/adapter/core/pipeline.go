@@ -107,10 +107,13 @@ func newShared(d adapter.Deps, reply *resources.BufPool) *shared {
 // its ceiling admits: a larger one is refused ErrTooLarge however long it
 // waits. A charge never falls as the buffer grows, so the first size past the
 // ceiling is searched for; every charge is more than its size, so it lies
-// within the ceiling's bytes.
+// within the ceiling's bytes, the search bounded below math.MaxInt so its end
+// never wraps. 0: the ceiling admits no reply at all, and every reply is
+// then refused, as the pool would refuse it.
 func largestReply(pool *resources.BufPool) int {
 	ceiling := pool.Ceiling()
-	return max(sort.Search(int(ceiling)+1, func(n int) bool { return pool.Charge(n) > ceiling })-1, 0)
+	end := int(min(ceiling, math.MaxInt-1)) + 1
+	return max(sort.Search(end, func(n int) bool { return pool.Charge(n) > ceiling })-1, 0)
 }
 
 // flowCap is how many requests a connection has in flight, counted at admit,
