@@ -27,6 +27,8 @@ type Adapter interface {
 	Connections() iter.Seq[ConnInfo]
 }
 
+type Clock interface{ Now() time.Time }
+
 type ConnInfo struct {
 	Protocol string
 	Remote   netip.AddrPort
@@ -55,6 +57,8 @@ type Deps struct {
 	Retry func(call func(ctx context.Context) error)
 
 	Server Server
+
+	Clock Clock
 }
 
 type Health struct {

@@ -137,12 +137,18 @@ func build(d adapter.Deps, s settings.NFS, w wiring) (*Server, error) {
 
 	h := handlers(d)
 	t, nh := tablesWith(d, h, w)
+	// The GSS contexts judge their idle time and their tickets' ends on the
+	// node's clock; the lease limiter's Elapsed stays the host's.
+	var gssClock protocol.Clock = hostClock{}
+	if d.Clock != nil {
+		gssClock = nodeNow{d.Clock}
+	}
 
 	srv, err := core.NewServer(d, s, core.Listener{
 		Services: []string{"nfs", "mount", "nlm", "nsm"},
 		Network:  "tcp",
 		Port:     s.Port,
-		Protocol: protocol.New(t, d.Budgets, h.Sessions, hostClock{},
+		Protocol: protocol.New(t, d.Budgets, h.Sessions, gssClock,
 			protocol.SignIn(d.VFS), protocol.TLSConfigs(tls.get)),
 	}, core.Listener{
 		// decision: NLM has no duplicate-request cache over UDP, as over TCP,
@@ -176,7 +182,7 @@ func build(d adapter.Deps, s settings.NFS, w wiring) (*Server, error) {
 		Services: []string{"nlm", "nsm"},
 		Network:  "udp",
 		Port:     s.Port,
-		Protocol: protocol.New(protocol.Tables{NLM: t.NLM, NSM: t.NSM}, d.Budgets, nil, hostClock{}, protocol.Datagram()),
+		Protocol: protocol.New(protocol.Tables{NLM: t.NLM, NSM: t.NSM}, d.Budgets, nil, gssClock, protocol.Datagram()),
 	})
 	if err != nil {
 		return nil, err
@@ -366,14 +372,25 @@ func tablesWith(d adapter.Deps, h *v4.Handlers, w wiring) (protocol.Tables, *nlm
 	}, nh
 }
 
-// hostClock is the pending table's clock, the GSS contexts' and the notice
-// table's: the host's.
+// hostClock is the pending table's clock and the notice table's, and the GSS
+// contexts' where Deps carries no clock: the host's.
 type hostClock struct{}
 
 // Now is the host's time.
 func (hostClock) Now() time.Time {
 	return time.Now()
 }
+
+// nodeNow is the protocol tables' clock with the node's wall time: Now is
+// the node's, and Elapsed the host's monotonic count, which a lease interval
+// needs whatever the node's clock does.
+type nodeNow struct{ now adapter.Clock }
+
+// Now is the node's time.
+func (n nodeNow) Now() time.Time { return n.now.Now() }
+
+// Elapsed is the host's monotonic count, as hostClock's.
+func (nodeNow) Elapsed() time.Duration { return hostClock{}.Elapsed() }
 
 // hostStart is where hostClock's Elapsed counts from.
 var hostStart = time.Now()

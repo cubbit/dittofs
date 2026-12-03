@@ -152,7 +152,7 @@ type (
 
 var ErrPanicked = errPanicked
 
-func SetClock(sh *Shared, c Clock) { sh.clock = c }
+func SetClock(sh *Shared, c Clock) { sh.clock, sh.creds = c, c }
 
 // SetFloor lowers the floor each connection's held requests count against
 // before the hold pool.
@@ -455,8 +455,9 @@ func SetAccepted(s *Server, f func(nc net.Conn)) { s.accepted = f }
 // does on a serving server, so a test can tell a connection's own from it.
 func SetServerSettings(s *Server, snap settings.Settings) { s.settings.Store(&snap) }
 
-// SetServerClock replaces the server's shared clock with a test's.
-func SetServerClock(s *Server, c Clock) { s.sh.clock = c }
+// SetServerClock replaces the server's shared clock, and the one its
+// credentials' ends are judged on, with a test's.
+func SetServerClock(s *Server, c Clock) { s.sh.clock, s.sh.creds = c, c }
 
 // Serving moves a server to serving, as Start does once its listeners are
 // bound: a test hands the server sockets itself and needs no listener.

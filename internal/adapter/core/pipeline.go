@@ -44,6 +44,7 @@ type shared struct {
 	closes       map[reason]*lineLimiter     // a close at accept's line, by reason, under mu
 	addressLines map[netip.Addr]*lineLimiter // the per_address close at accept's line, by address, under mu
 	clock        clock
+	creds        adapter.Clock // Deps.Clock, or the runtime's: what expired reads
 	log          *slog.Logger
 	tracer       trace.Tracer         // nil: no spans
 	sample       uint64               // Deps.SampleRatio as sampled compares it
@@ -59,12 +60,14 @@ type shared struct {
 
 // newShared is a server's shared state over reply, the pool every reply
 // buffer is taken from: its vectors registered on d.Metrics, or recording
-// nothing without one, on the runtime's clock, d.Logger, or a logger that
+// nothing without one, on the runtime's clock, judging credentials' ends on
+// d.Clock, or the runtime's, d.Logger, or a logger that
 // discards, d.Tracer, d.TraceIDs and d.VFS; held requests past a connection's
 // floor of 256 requests and 32 MiB go to d.Budgets' hold pool (§4.6).
 func newShared(d adapter.Deps, reply *resources.BufPool) *shared {
 	sh := &shared{
 		clock:         runtimeClock{},
+		creds:         d.Clock,
 		log:           d.Logger,
 		tracer:        d.Tracer,
 		shares:        d.VFS,
@@ -80,6 +83,9 @@ func newShared(d adapter.Deps, reply *resources.BufPool) *shared {
 	}
 	if d.Budgets != nil {
 		sh.hold = d.Budgets.Hold
+	}
+	if sh.creds == nil {
+		sh.creds = runtimeClock{}
 	}
 	if sh.log == nil {
 		sh.log = slog.New(slog.DiscardHandler)
@@ -1607,10 +1613,10 @@ func (p *pipeline) check(op *Op, r *Request) error {
 	return nil
 }
 
-// expired says r's credential has ended, by the server's clock.
+// expired says r's credential has ended, by the node's clock.
 func (p *pipeline) expired(r *Request) bool {
 	end := r.Call.Identity.Evidence.Expires
-	return !end.IsZero() && !p.sh.clock.Now().Before(end)
+	return !end.IsZero() && !p.sh.creds.Now().Before(end)
 }
 
 // encode appends the reply header with status s and, where the arguments

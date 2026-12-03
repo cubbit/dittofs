@@ -1136,7 +1136,15 @@ type Deps struct {
 		Installation [16]byte
 		Node         [16]byte
 	}
+	// Clock is the node's time, which a credential's end is judged on: an
+	// RPCSEC_GSS context's ticket and each request's expired credential
+	// (§4.4 step 2). nil is the host's. An adapter's timers and deadlines run
+	// on the host's whatever Clock is.
+	Clock Clock
 }
+
+// Clock is a source of the current time: the node's.
+type Clock interface{ Now() time.Time }
 
 // Loop is one watched loop (RFC 25 §3.5).
 type Loop interface {
