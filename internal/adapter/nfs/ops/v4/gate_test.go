@@ -3,6 +3,7 @@ package v4
 import (
 	"context"
 	"encoding/binary"
+	"math"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
@@ -111,8 +113,8 @@ func send(c *nfsclient.Client, minor uint32, ops ...[]byte) <-chan uint32 {
 		rep, err := c.Do(ctx, nfsclient.Call{
 			XID: &xid, Prog: 100003, Vers: 4, Proc: 1, Cred: nfsclient.AuthSys(100, 100), Args: body,
 		})
-		if err != nil || len(rep.Body) < 4 {
-			ch <- 1<<32 - 1 // no status: the call failed or was answered nothing
+		if err != nil || len(rep.Body) < wire.XDRUnit {
+			ch <- math.MaxUint32 // no status: the call failed or was answered nothing
 
 			return
 		}

@@ -165,7 +165,9 @@ func (h *Hold) Bound() (max time.Duration, ok bool) { return h.max, h.hasMax }
 // answers that ErrDelay at once where the gate refuses; otherwise it waits for
 // Release, at most the hold and until the context ends, answering that
 // ErrDelay past either, and gives the gate's place back as the wait ends,
-// before the call passes through to inner. Call it before the call arrives.
+// before the call passes through to inner. The service keeps the place until
+// the call returns, through its re-run; this gives it back earlier, so its
+// timing is not the service's. Call it before the call arrives.
 func (h *Hold) Clone() *Hold {
 	h.clone = true
 	return h
