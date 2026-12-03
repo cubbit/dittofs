@@ -2677,8 +2677,9 @@ type Existence interface {
     // (RFC 7 §4.5). Phase 2 runs through Content.Resume.
     Remove(ctx context.Context, file FileID, epoch uint64, r Removal, pending PendingExistence) error
     // Allocation answers SEEK_DATA, SEEK_HOLE and allocated-range queries; a zero ref
-    // under a newer overwrite record is data (§3.5).
-    Allocation(ctx context.Context, file FileID, off int64) (Span, error)
+    // under a newer overwrite record is data (§3.5). A limit above 0 ends the span at
+    // off+limit at most, and no read reaches past it (RFC 8 §7.6); 0 is no limit.
+    Allocation(ctx context.Context, file FileID, off, limit int64) (Span, error)
     Applied(ctx context.Context, file FileID) (JournalVersion, error)             // §3.4 recovery
     // Overwrites reports whether any run covers committed content — below the
     // committed size and outside the committed holes (§3.3) — in one read, for a
