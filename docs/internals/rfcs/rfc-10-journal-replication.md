@@ -1440,8 +1440,8 @@ type Replicated interface {
 	Sync(ctx context.Context, file FileID) ([]SyncMark, error)                 // a client's flush, §4; the primary journal's marks (RFC 1 §3.1)
 	ReadAt(ctx context.Context, file FileID, p []byte, off int64) (int, error) // §8
 	Offloaded(ctx context.Context, file FileID, ext []Extent, oldest, newest Version) error // §5: an offload commit landed; tells the replicas
-	Hold(ctx context.Context, share ShareID, cut SnapshotCut, marks map[FileID]Version) error // §2.3
-	Unhold(ctx context.Context, share ShareID, cut SnapshotCut) error
+	Hold(ctx context.Context, cut SnapshotCut, marks map[FileID]Version) error // §2.3; the caller is the share, as RFC 1 §3.11
+	Unhold(ctx context.Context, cut SnapshotCut) error
 }
 
 // Peer is one replica as the primary sees it, or the primary as a replica asks
