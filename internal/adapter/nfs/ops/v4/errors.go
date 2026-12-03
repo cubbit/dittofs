@@ -61,6 +61,10 @@ var (
 	errDotName   = errors.New(`nfs4: "." or ".." as a name`)
 )
 
+// errUnionNotSupp is a SEEK of a data_content4 that is neither data nor a
+// hole (RFC 7862 section 11.2).
+var errUnionNotSupp = errors.New("nfs4: a data_content4 that is neither data nor a hole")
+
 // nameOps are the operations whose only argument the service can refuse
 // ErrInvalid for is a name, so their ErrInvalid is NFS4ERR_BADNAME.
 var nameOps = []uint32{opLookup, opSecInfo, opLink, opRemove}
@@ -86,26 +90,32 @@ var removing = []uint32{opRemove, opRename}
 // NFSv4.0 (RFC 7530 section 16.29.4).
 var restoring = []uint32{opRestoreFH}
 
-// typedSetAttr is SETATTR, whose refusal for the file's type, of a size on
-// anything but a regular file, is NFS4ERR_WRONG_TYPE from NFSv4.1 and, over
-// NFSv4.0, which has none, NFS4ERR_ISDIR for a directory and NFS4ERR_INVAL
-// for another type (RFC 8881 section 15.2, RFC 7530 section 13.2).
-var typedSetAttr = []uint32{opSetAttr}
+// typedSetAttr are SETATTR and DEALLOCATE, whose every refusal for the
+// file's type is NFS4ERR_WRONG_TYPE from NFSv4.1: a SETATTR of a size on
+// anything but a regular file (RFC 8881 section 15.2), answered over NFSv4.0,
+// which has no NFS4ERR_WRONG_TYPE, NFS4ERR_ISDIR for a directory and
+// NFS4ERR_INVAL for another type (RFC 7530 section 13.2), and a DEALLOCATE of
+// anything but a regular file, a directory and a symbolic link among them
+// (RFC 7862 section 15.4.3).
+var typedSetAttr = []uint32{opSetAttr, opDeallocate}
 
-// ioOps are READ and WRITE, the I/O whose lock or share mode conflict is
-// NFS4ERR_LOCKED (RFC 21 section 11.5).
-var ioOps = []uint32{opRead, opWrite}
+// ioOps are READ, WRITE, DEALLOCATE and SEEK, the I/O whose lock or share
+// mode conflict is NFS4ERR_LOCKED: SEEK's a deny-read open's refusal of the
+// read of no byte it is judged as (RFC 21 section 11.5, RFC 17 section 5.2,
+// RFC 7862 section 11.2).
+var ioOps = []uint32{opRead, opWrite, opDeallocate, opSeek}
 
 // readOps is READ, whose failures of the data after a short read are answered
 // as the client's next READ meets them (RFC 21 section 11.5).
 var readOps = []uint32{opRead}
 
-// typedIO are READ, WRITE and COMMIT, whose refusal for the file's type, of a
-// file that holds no content and is no directory, is NFS4ERR_SYMLINK for a
-// symbolic link and NFS4ERR_WRONG_TYPE for another type from NFSv4.1 and,
-// over NFSv4.0, NFS4ERR_INVAL (RFC 8881 sections 18.22.3 and 18.32.3, RFC
-// 7530 section 16.23.4).
-var typedIO = []uint32{opRead, opWrite, opCommit}
+// typedIO are READ, WRITE, COMMIT and SEEK, whose refusal for the file's
+// type, of a file that holds no content and is no directory, is
+// NFS4ERR_SYMLINK for a symbolic link and NFS4ERR_WRONG_TYPE for another type
+// from NFSv4.1 and, over NFSv4.0, NFS4ERR_INVAL (RFC 8881 sections 18.22.3
+// and 18.32.3, RFC 7530 section 16.23.4, RFC 7862 section 11.2 for SEEK,
+// which only NFSv4.2 serves).
+var typedIO = []uint32{opRead, opWrite, opCommit, opSeek}
 
 // from41 is NFSv4.1 and later.
 var from41 = &core.Range{First: 1, Last: lastMinor}
@@ -123,13 +133,13 @@ func accept(state uint32) core.Status { return core.Status(wire.StatusAccept | s
 // decision: the list is every code those two RFCs name CURRENT_FH in the
 // arguments of, whether or not its row has landed, so a later row that adds
 // such an operation does not touch this list. NFSv4.2's operations that read
-// the current filehandle (RFC 7862) are not in it: no 4.2 member row exists,
-// and the first 4.2 operation row to land carries its code into the list;
-// until then the list holds none. Overturned only by a revision moving the filehandle out
-// of an operation's arguments.
+// the current filehandle (RFC 7862 section 15) join it with their rows:
+// DEALLOCATE and SEEK are in it, and each later 4.2 row carries its code into
+// the list. Overturned only by a revision moving the filehandle out of an
+// operation's arguments.
 var movedOps = []uint32{
 	3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 25, 26,
-	27, 28, 29, 32, 33, 34, 37, 38, 46, 48, 49, 50, 51, 52, 56, 58,
+	27, 28, 29, 32, 33, 34, 37, 38, 46, 48, 49, 50, 51, 52, 56, 58, 62, 69,
 }
 
 // compoundErrors is NFSv4's table's error table, which answers a COMPOUND
@@ -226,6 +236,7 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: vfs.ErrInconsistent, Status: core.Status(wire.NFS4ErrIO)},
 		core.ErrorRow{Err: vfs.ErrLocked, Ops: ioOps, Status: core.Status(wire.NFS4ErrLocked)},
 		core.ErrorRow{Err: vfs.ErrShareViolation, Ops: ioOps, Status: core.Status(wire.NFS4ErrLocked)},
+		core.ErrorRow{Err: vfs.ErrPastEnd, Status: core.Status(wire.NFS4ErrNXIO)},
 		core.ErrorRow{Err: vfs.ErrGrace, Status: core.Status(wire.NFS4ErrGrace)},
 		core.ErrorRow{Err: vfs.ErrReadOnly, Status: core.Status(wire.NFS4ErrROFS)},
 		// Only a permanent capacity refusal or a logical quota is no space;
@@ -258,6 +269,7 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: errBadType, Status: core.Status(wire.NFS4ErrBadType)},
 		core.ErrorRow{Err: errNotSymlink, Status: core.Status(wire.NFS4ErrWrongType)},
 		core.ErrorRow{Err: errNotSymlink, Versions: minor40, Status: core.Status(wire.NFS4ErrInval)},
+		core.ErrorRow{Err: errUnionNotSupp, Status: core.Status(wire.NFS4ErrUnionNotSupp)},
 		core.ErrorRow{Err: vfs.ErrPerm, Status: core.Status(wire.NFS4ErrPerm)},
 		core.ErrorRow{Err: vfs.ErrUnknownPrincipal, Status: core.Status(wire.NFS4ErrBadOwner)},
 		core.ErrorRow{Err: errAttrNotSupp, Status: core.Status(wire.NFS4ErrAttrNotSupp)},

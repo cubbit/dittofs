@@ -89,12 +89,14 @@ const (
 )
 
 // The nfsstat4 values the adapter's tables answer with (RFC 21 section 11.5),
-// from RFC 7530 section 13 and RFC 8881 section 15. NFS4ERR_REP_TOO_BIG and
-// NFS4ERR_TOO_MANY_OPS are NFSv4.1's; NFSv4.0 has neither.
+// from RFC 7530 section 13, RFC 8881 section 15 and RFC 7862 section 11.1.
+// NFS4ERR_REP_TOO_BIG and NFS4ERR_TOO_MANY_OPS are NFSv4.1's; NFSv4.0 has
+// neither. NFS4ERR_UNION_NOTSUPP is NFSv4.2's.
 const (
 	NFS4ErrPerm              uint32 = 1     // NFS4ERR_PERM
 	NFS4ErrNoEnt             uint32 = 2     // NFS4ERR_NOENT
 	NFS4ErrIO                uint32 = 5     // NFS4ERR_IO
+	NFS4ErrNXIO              uint32 = 6     // NFS4ERR_NXIO
 	NFS4ErrAccess            uint32 = 13    // NFS4ERR_ACCESS
 	NFS4ErrExist             uint32 = 17    // NFS4ERR_EXIST
 	NFS4ErrXDev              uint32 = 18    // NFS4ERR_XDEV
@@ -147,6 +149,7 @@ const (
 	NFS4ErrSeqFalseRetry     uint32 = 10076 // NFS4ERR_SEQ_FALSE_RETRY
 	NFS4ErrEncrAlgUnsupp     uint32 = 10079 // NFS4ERR_ENCR_ALG_UNSUPP
 	NFS4ErrWrongType         uint32 = 10083 // NFS4ERR_WRONG_TYPE
+	NFS4ErrUnionNotSupp      uint32 = 10090 // NFS4ERR_UNION_NOTSUPP
 )
 
 // The message types, reply states, accept states, reject states, auth stats

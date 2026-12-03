@@ -10,8 +10,9 @@ import (
 // Every operation code whose ARGUMENTS XDR names CURRENT_FH reads the
 // current filehandle and answers NFS4ERR_MOVED to a move, written by hand
 // from the RFCs, not from movedOps: the operations' XDR tables (RFC 8881
-// section 18, RFC 7530 section 16) write /* CURRENT_FH: ... */ in the
-// arguments of each of these, GETFH, LOOKUPP, READLINK and SAVEFH above a void,
+// section 18, RFC 7530 section 16, RFC 7862 section 15 for the NFSv4.2
+// operations served) write /* CURRENT_FH: ... */ in the arguments of each
+// of these, GETFH, LOOKUPP, READLINK and SAVEFH above a void,
 // OPEN's and WANT_DELEGATION's claims over the file they name, SECINFO_NO_
 // NAME's own style, RECLAIM_COMPLETE's one_fs, and OPEN_CONFIRM, RFC
 // 7530's alone, which 4.1 keeps for 4.0 only. The setters and restorers
@@ -29,7 +30,7 @@ func TestMovedOpsAreEveryOperationThatReadsTheCurrentFilehandle(t *testing.T) {
 		37: "VERIFY", 38: "WRITE", 46: "GET_DIR_DELEGATION",
 		48: "GETDEVICELIST", 49: "LAYOUTCOMMIT", 50: "LAYOUTGET",
 		51: "LAYOUTRETURN", 52: "SECINFO_NO_NAME", 56: "WANT_DELEGATION",
-		58: "RECLAIM_COMPLETE",
+		58: "RECLAIM_COMPLETE", 62: "DEALLOCATE", 69: "SEEK",
 	}
 
 	table := memberErrors()
