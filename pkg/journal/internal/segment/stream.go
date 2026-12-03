@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -1970,14 +1969,17 @@ func (s *Stream) sealLocked(early bool) (SealResult, error) {
 	}
 
 	// The marker sits at the stream's next free slot: every record below it
-	// has completed. The entries are cloned and sorted, for the footer's
-	// reader takes them ascending by offset while the stream kept them in
-	// completion order. The id and the ref are the pair the seal read
-	// before the drain's park — the same segment it took, whose ref the
-	// close racing the park may already have cleared from the stream.
+	// has completed. The entries are ordered for the footer's reader — it
+	// takes them ascending by offset while the stream kept them in
+	// completion order — by sealSortedEntries, which hands the stream's own
+	// slice over when it is already ascending: the drain has every append
+	// out, and the successor installs only once this seal returned, so
+	// nothing reads or refills the slice until the footer's bytes are
+	// written. The id and the ref are the pair the seal read before the
+	// drain's park — the same segment it took, whose ref the close racing
+	// the park may already have cleared from the stream.
 	marker := s.next
-	entries := slices.Clone(s.entries)
-	sortSealEntries(entries)
+	entries := sealSortedEntries(s.entries)
 	id, ref := sealedID, sealedRef
 	s.appendMu.Unlock()
 
