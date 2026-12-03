@@ -11,4 +11,7 @@
 a0a1a2a3 a4a5a6a7 a8a9aaab acadaeaf
 00000010                               # eir_server_scope
 a0a1a2a3 a4a5a6a7 a8a9aaab acadaeaf
-00000000                               # eir_server_impl_id<1>: none
+00000001                               # eir_server_impl_id<1>: one entry, nfs_impl_id4
+0000000a 64697474 6f66732e 696f0000    # nii_domain: "dittofs.io", padded
+00000007 44697474 6f465300             # nii_name: "DittoFS", padded
+00000000 00000000 00000000             # nii_date: nfstime4 zero, seconds 0 and nseconds 0

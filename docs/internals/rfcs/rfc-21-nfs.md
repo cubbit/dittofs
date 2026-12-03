@@ -582,6 +582,18 @@ sessions, because a session's slots live in one node's memory (§3.2).
   `NFS4ERR_BADSESSION`. Session trunking across connections to one node is
   allowed.
 
+Every node also returns the same `eir_server_impl_id` (RFC 8881 §18.35.3):
+`nii_domain` `dittofs.io`, `nii_name` `DittoFS` and a zero `nii_date`, never a
+version, a build or a host value, since the field only names the software in
+the client's logs and any caller can read it. This goes against RFC 8881
+§3.3.21, which recommends (RECOMMENDED) a version in `nii_name`.
+
+> decision: the value is fixed, though RFC 8881 §18.35.3 says an
+> implementation MUST let the impl id be configured to any value. No setting
+> reaches the `EXCHANGE_ID` handler yet, and the follow-up issue
+> #7384 adds one under RFC 13. Overturned when an operator needs
+> another value in the client's logs, or when that setting exists.
+
 `EXCHANGE_ID` also tells the client which roles a node plays: every node sets
 `EXCHGID4_FLAG_USE_NON_PNFS`.
 
@@ -750,7 +762,15 @@ the wire:
   `csa_sequence` of the last `CREATE_SESSION` applied and its reply. It reads
   the record (`Record`) and decides, on whichever node the call reaches:
   - a `csa_sequence` **equal** to the stored one is a replay, answered with the
-    stored reply, and writes nothing;
+    stored reply, and writes nothing, except that, when the stored reply set
+    `CREATE_SESSION4_FLAG_CONN_BACK_CHAN` and this node still holds that
+    client's session, the adapter binds the connection to the session's fore
+    channel and its back channel and calls `Connect` again before the reply, as
+    §3.4 has every back channel re-register, and a `Connect` that fails is
+    answered its error, not the stored reply. A replay that binds no back
+    channel calls nothing, even for a client confirmed before whose first
+    `Connect` on this node failed: its callbacks stay unregistered on this node
+    until its next `CREATE_SESSION`;
   - one equal to the stored one **+ 1** is new: the adapter builds the session
     and its reply, and calls `AddSession` with the bytes it read and the new
     sequence and reply, which records the session and writes the new bytes in
@@ -3556,7 +3576,7 @@ method then calls below is
 | --- | --- | --- |
 | `SETCLIENTID`, `EXCHANGE_ID` | `ClientByName` first, then `Propose` | an unconfirmed proposal, no state; no `Propose` under `UPD_CONFIRMED_REC_A` ([§3.5](#3.5%20Confirming%20a%20client)) |
 | `SETCLIENTID_CONFIRM` | `Connect`, naming the `Proposal` | |
-| `CREATE_SESSION` | `Record`; the first `Connect`, naming the `Proposal`, then `AddSession` (§3.5) | a replay is answered from the record's adapter bytes and calls nothing more |
+| `CREATE_SESSION` | `Record`; the first `Connect`, naming the `Proposal`, then `AddSession` (§3.5) | a replay is answered from the record's adapter bytes and calls nothing more, except `Connect` when the stored reply bound a back channel and this node holds that client's session (§3.5) |
 | `SEQUENCE` | `Renew`, at most once per renewal interval | the slot table is the adapter's |
 | `RENEW` | `Renew` | over NFSv4.0, `Record` first: a client `EXCHANGE_ID` confirmed is `NFS4ERR_STALE_CLIENTID` ([§5.2](#5.2%20Stateids)) |
 | `DESTROY_SESSION` | `Disconnect` with `Last` at the node's last session of the client; otherwise none (adapter only) | |
