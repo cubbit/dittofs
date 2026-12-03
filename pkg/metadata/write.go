@@ -200,6 +200,20 @@ func (c controlTx) Quota(share entity.ShareID, p entity.Principal) (entity.Quota
 	return quotaIn(c.tx, share, QuotaTarget{Principal: p})
 }
 
+// ShareLive reads the share's state row, tracked: false when there is none,
+// liveShare's refusal for a share being removed or retired.
+func (c controlTx) ShareLive(id entity.ShareID) (bool, error) {
+	if _, ok, err := get(c.tx, shareKey(id, keys.SSt)); err != nil || !ok {
+		return false, err
+	}
+
+	if err := liveShare(c.tx, id); err != nil {
+		return false, err
+	}
+
+	return true, nil
+}
+
 func (c controlTx) Share(id entity.ShareID) (entity.Share, bool, error) {
 	s, err := shareIn(c.tx, id)
 	if errors.Is(err, kv.ErrNotFound) {
