@@ -523,18 +523,27 @@ func TestEachNewRowAnswersThroughTheServer(t *testing.T) {
 	ts.V3, ts.Mount, ts.NLM, ts.NSM = v3, mount, nlm, nsm
 
 	// NFSv4's members: the four at the fault, ErrMoved over DELEGRETURN, whose
-	// row answers NFS4ERR_MOVED, ErrMoved over DELEGPURGE, outside that row's
-	// operation list, and ErrDraining, which answer nothing. ErrDraining is
-	// over LINK's code, 11: GETATTR's row holds 9, the next in line.
+	// row answers NFS4ERR_MOVED, ErrMoved over RENEW, outside that row's
+	// operation list, and ErrDraining, which answer nothing. Each takes a
+	// code no row of the namespace, attribute and data operations holds:
+	// not_last, cancelled and failed_logon LOCK's, LOCKT's and LOCKU's, 12 to
+	// 14; too_many_pending CLOSE's, 4; the moves DELEGRETURN's, 8, and
+	// RENEW's, 30; ErrDraining OPEN_CONFIRM's, 20.
 	members := ts.V4.Ops[1].Members
-	// ACCESS, code 3, has its row, so not_last takes LOCK's code, 12.
-	for _, r := range append(append(refusals("member", 12, everyMinor, []refusal{{"not_last", core.ErrNotLast}}), refusals("member", 4, everyMinor, []refusal{
-		{"too_many_pending", core.ErrTooManyPending},
-		{"cancelled", core.ErrCancelled},
-		{"failed_logon", vfs.ErrLogonFailure},
-		{"moved_over_delegpurge", core.ErrMoved},
-		{"moved_over_delegreturn", core.ErrMoved},
-	})...), refusals("member", 11, everyMinor, []refusal{{"draining", core.ErrDraining}})...) {
+	var rows []*core.Op
+	for _, at := range []struct {
+		code uint32
+		rs   []refusal
+	}{
+		{12, []refusal{{"not_last", core.ErrNotLast}, {"cancelled", core.ErrCancelled}, {"failed_logon", vfs.ErrLogonFailure}}},
+		{4, []refusal{{"too_many_pending", core.ErrTooManyPending}}},
+		{8, []refusal{{"moved_over_delegreturn", core.ErrMoved}}},
+		{30, []refusal{{"moved_over_renew", core.ErrMoved}}},
+		{20, []refusal{{"draining", core.ErrDraining}}},
+	} {
+		rows = append(rows, refusals("member", at.code, everyMinor, at.rs)...)
+	}
+	for _, r := range rows {
 		if _, taken := members.Ops[r.Code]; taken {
 			t.Fatalf("the members' table holds a row at %d: pick a code no row holds", r.Code)
 		}
@@ -612,12 +621,12 @@ func TestEachNewRowAnswersThroughTheServer(t *testing.T) {
 			accepted(51, 0, serverFault, 0, 1, 4, serverFault),
 		},
 		{
-			"an NFSv4 member's cancelled", call(52, progNFS, 4, 1, none, compound(5)...),
-			accepted(52, 0, serverFault, 0, 1, 5, serverFault),
+			"an NFSv4 member's cancelled", call(52, progNFS, 4, 1, none, compound(13)...),
+			accepted(52, 0, serverFault, 0, 1, 13, serverFault),
 		},
 		{
-			"an NFSv4 member's failed logon", call(53, progNFS, 4, 1, none, compound(6)...),
-			accepted(53, 0, serverFault, 0, 1, 6, serverFault),
+			"an NFSv4 member's failed logon", call(53, progNFS, 4, 1, none, compound(14)...),
+			accepted(53, 0, serverFault, 0, 1, 14, serverFault),
 		},
 		{
 			"an NFSv4 member's moved over DELEGRETURN",
@@ -665,8 +674,8 @@ func TestEachNewRowAnswersThroughTheServer(t *testing.T) {
 		{"NLM's draining", call(75, progNLM, 4, 16, none)},
 		{"NSM's moved", call(76, progNSM, 1, 15, none)},
 		{"NSM's draining", call(77, progNSM, 1, 16, none)},
-		{"an NFSv4 member's moved over DELEGPURGE", call(78, progNFS, 4, 1, none, compound(7)...)},
-		{"an NFSv4 member's draining", call(79, progNFS, 4, 1, none, compound(11)...)},
+		{"an NFSv4 member's moved over RENEW", call(78, progNFS, 4, 1, none, compound(30)...)},
+		{"an NFSv4 member's draining", call(79, progNFS, 4, 1, none, compound(20)...)},
 		{"NFSv4's procedure 6 moved", call(80, progNFS, 4, 6, none)},
 		{"NFSv4's procedure 7 draining", call(81, progNFS, 4, 7, none)},
 	}

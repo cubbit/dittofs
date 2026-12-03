@@ -146,13 +146,20 @@ func FuzzCodec(f *testing.F) {
 		if a := heldAttrs(got); a != nil && a.unsupported() != nil {
 			return
 		}
+		// A READ's data is lent as a segment of its own, retained by the
+		// encode, so the value read back is compared with a second decode the
+		// encode never touched, and the encoding is every part, as the writer
+		// sends them.
+		want := codecTypes()[pick].(codec)
+		_, _ = want.DecodeWire(b, v)
 		out := &resources.Buf{}
 		if err := got.EncodeWire(v, out); err != nil {
 			t.Fatalf("%T at %d: a decoded value does not encode: %v", got, v, err)
 		}
+		enc := bytes.Join(out.AppendBuffers(nil), nil)
 		again := codecTypes()[pick].(codec)
-		if m, err := again.DecodeWire(out.B, v); err != nil || m != len(out.B) || !reflect.DeepEqual(again, got) {
-			t.Fatalf("%T at %d: %+v encodes to %x, which reads back as %+v (%d of %d bytes, %v)", got, v, got, out.B, again, m, len(out.B), err)
+		if m, err := again.DecodeWire(enc, v); err != nil || m != len(enc) || !reflect.DeepEqual(again, want) {
+			t.Fatalf("%T at %d: %+v encodes to %x, which reads back as %+v (%d of %d bytes, %v)", want, v, want, enc, again, m, len(enc), err)
 		}
 	})
 }

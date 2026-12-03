@@ -1,0 +1,21 @@
+# An NFSv4.1 COMPOUND of one LAYOUTCOMMIT, code 49, with its LAYOUTCOMMIT4args (RFC 8881 section
+# 18.42), and no SEQUENCE.
+00000055  # xid
+00000000  # CALL
+00000002  # RPC version 2
+000186a3  # program NFS
+00000004  # version 4
+00000001  # procedure COMPOUND
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000000  # tag: empty
+00000001  # minor version 1
+00000001  # one operation
+00000031  # OP_LAYOUTCOMMIT
+00000000 00000000  # loca_offset 0
+00000000 00001000  # loca_length 4096
+00000000  # loca_reclaim FALSE
+00000000 00000000 00000000 00000000  # loca_stateid: the anonymous one
+00000000  # loca_last_write_offset: no_newoffset FALSE
+00000000  # loca_time_modify: nt_timechanged FALSE
+00000001 00000000  # loca_layoutupdate: LAYOUT4_NFSV4_1_FILES, an empty body

@@ -1088,10 +1088,10 @@ internal/vfs/
 
 - **Track:** C. **Depends on:** T5.1, T5.5, T4.2.
 - **Covers:** R5, R36, R51, R52, R53, R54, R55, R56, R57, R58, R59, R60, R61, R62, R64, R73.
-- **Deliverables:** `read.go` with its `Bound` hook (R52: the room, lowered, when `Budgeted` is set, by what
-  `protocol.State`'s `Grant` falls short of the record cap and by one 8-byte result head per member after
-  `SEQUENCE`; `ok` false where the room cannot hold one byte, as RFC 20 §4.7's `Bound`
-  says) and its data a `resources.Buf` segment through `Attach` (E4's T4.2); `write.go` with
+- **Deliverables:** `read.go` with its `Bound` hook (R52: the room, in which core counts every member's
+  result head, lowered, when `Budgeted` is set, by what `protocol.State`'s `Grant` falls short of the
+  record cap; `ok` false where the room cannot hold one byte, as RFC 20 §4.7's `Bound`
+  says), its row wrapped as a clamping row (`wrapBound(row, true)`) and its data a `resources.Buf` segment through `Attach` (E4's T4.2); `write.go` with
   the stability mapping and the verifier passed through; `commit.go`, `Commit` on
   `vfs.Anonymous(h)`, drain role flush; both through T5.5's `stateid.go`; the error rows of
   `ErrLocked` and `ErrShareViolation` on I/O, `ErrIncomplete`, `ErrGrace` and a `READ`'s short read

@@ -321,7 +321,7 @@ func TestClientReadsTheGoldenReplies(t *testing.T) {
 			XID: 0x28, Body: unhex(t, "00000000 "+tag+" 00000000"),
 		}},
 		{"rfc-nfs4-read-reply", nfsclient.Reply{
-			XID: 0x2e, Body: unhex(t, "00002714 "+tag+" 00000001 00000019 00002714"),
+			XID: 0x2e, Body: unhex(t, "00002724 "+tag+" 00000001 00000019 00002724"),
 		}},
 		{"knfsd-nfs3-nfs3-access-reply", nfsclient.Reply{XID: 0xbe64bf33, Body: unhex(t, `
 			00000000 00000001 00000002 000003ff 00000002 00000000 00000000 00000000 00000006
