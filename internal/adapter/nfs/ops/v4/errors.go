@@ -233,6 +233,8 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: vfs.ErrUnknownPrincipal, Status: core.Status(wire.NFS4ErrBadOwner)},
 		core.ErrorRow{Err: errAttrNotSupp, Status: core.Status(wire.NFS4ErrAttrNotSupp)},
 		core.ErrorRow{Err: errNotSettable, Status: core.Status(wire.NFS4ErrInval)},
+		core.ErrorRow{Err: errACLTwice, Status: core.Status(wire.NFS4ErrInval)},
+		core.ErrorRow{Err: errModeTwice, Status: core.Status(wire.NFS4ErrInval)},
 		core.ErrorRow{Err: errFBig, Status: core.Status(wire.NFS4ErrFBig)},
 		core.ErrorRow{Err: errBadStateid, Status: core.Status(wire.NFS4ErrBadStateid)},
 		core.ErrorRow{Err: errSetOnlyAttr, Status: core.Status(wire.NFS4ErrInval)},

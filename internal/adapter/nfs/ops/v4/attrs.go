@@ -25,13 +25,13 @@ var errSetOnlyAttr = errors.New("nfs4: a set-only attribute asked for")
 // fattr is fattr4 (RFC 8881 section 3.3.7): its attrmask, and one field per
 // attribute this server serves, numbered as RFC 8881 sections 5.6 and 5.7,
 // RFC 7862 section 12.1 and RFC 8276 section 8.6 number them: every REQUIRED
-// attribute, and every one RFC 21's Appendix B serves but the ACL attributes,
-// mode_umask and mode_set_masked, each from the minor version that defines
-// it. A field is present when its bit is set and is read from attr_vals in
+// attribute, and every one RFC 21's Appendix B serves but mode_umask, each
+// from the minor version that defines it. A field is present when its bit is set and is read from attr_vals in
 // bit order (RFC 21 section 11), so a reply is filled by setting bits and
 // values in a fattr held by value, and an owner string is a slice of the
-// receive buffer, or of the reply's storage. Its decode allocates only for
-// fs_locations' lists, and its encode only to grow the output. The mask holds
+// receive buffer, or of the reply's storage, as is each who of an ACL. Its
+// decode allocates only for fs_locations' and the ACLs' lists, and its encode
+// only to grow the output. The mask holds
 // every attribute number up to NFSv4.2's highest, 82; a client's mask may run
 // to eight words, those past the third zero. A bitmap attribute holds all
 // eight, so a value the client sent is kept whole for a comparison of it.
@@ -56,7 +56,9 @@ type fattr struct {
 	FSID              fsid        `xdr:"attr=8"`
 	UniqueHandles     bool        `xdr:"attr=9"`
 	LeaseTime         uint32      `xdr:"attr=10"`
-	RdattrError       uint32      `xdr:"attr=11"` // nfsstat4
+	RdattrError       uint32      `xdr:"attr=11"`           // nfsstat4
+	ACL               []nfsace4   `xdr:"attr=12,max=65792"` // nfsace4<>, at aclDecodeMax
+	ACLSupport        uint32      `xdr:"attr=13"`
 	Archive           bool        `xdr:"attr=14"`
 	Cansettime        bool        `xdr:"attr=15"`
 	CaseInsensitive   bool        `xdr:"attr=16"`
@@ -97,6 +99,9 @@ type fattr struct {
 	TimeModify        nfsTime     `xdr:"attr=53"`
 	TimeModifySet     setTime     `xdr:"attr=54"`
 	MountedOnFileid   uint64      `xdr:"attr=55"`
+	DACL              nfsacl41    `xdr:"attr=58,since=1"`
+	SACL              nfsacl41    `xdr:"attr=59,since=1"`
+	ModeSetMasked     modeMasked  `xdr:"attr=74,since=1"`
 	SuppattrExclcreat [8]uint32   `xdr:"attr=75,bitmap,max=8,since=1"`
 	FSCharsetCap      uint32      `xdr:"attr=76,since=1"`
 	CloneBlksize      uint32      `xdr:"attr=77,since=2"`
@@ -141,8 +146,9 @@ const (
 	attrTimeModifySet = 54
 )
 
-// settable is the mask of the attributes a SETATTR sets: size, mode, owner,
-// owner_group, time_access_set, time_create and time_modify_set.
+// settable is the mask of the attributes a SETATTR sets: size, acl, mode,
+// owner, owner_group, time_access_set, time_create, time_modify_set, dacl,
+// sacl and mode_set_masked.
 //
 // decision: archive, hidden and system, which RFC 8881 lets a client set, are
 // refused errNotSettable with every attribute that is read-only: the service
@@ -150,23 +156,22 @@ const (
 // flags read first and written back, racing an SMB client changing another.
 // Linux's client never sets them. Overturned when AttrChange carries a mask
 // of the flags it sets, or a client is seen setting them.
-var settable = [3]uint32{
-	1 << attrSize,
-	1<<(attrMode-32) | 1<<(attrOwner-32) | 1<<(attrOwnerGroup-32) |
-		1<<(attrTimeAccessSet-32) | 1<<(attrTimeCreate-32) | 1<<(attrTimeModifySet-32),
-	0,
-}
+var settable = maskOf(attrSize, attrACL, attrMode, attrOwner, attrOwnerGroup, attrTimeAccessSet, attrTimeCreate,
+	attrTimeModifySet, attrDACL, attrSACL, attrModeSetMasked)
 
 // has reports whether attribute n is present.
 func (f *fattr) has(n int) bool { return f.Mask[n/32]&(1<<(n%32)) != 0 }
 
-// attrs is the change f names, but its owner and group, which only Find
-// resolves: errAttrNotSupp where it names an attribute not served, before any
-// field is read; errNotSettable where it names one this server does not set;
-// a size past the largest file errFBig; a client time whose nanoseconds are a
-// second or more ErrInvalid; each time set to the server's through
-// WithAccessNow or WithModifyNow, and a client's as given. Nothing else is
-// refused, and no value maps to a default.
+// attrs is the change f names, but its owner and group and its ACL, which
+// only Find resolves: errAttrNotSupp where it names an attribute not served,
+// before any field is read; errNotSettable where it names one this server
+// does not set; acl with dacl or sacl errACLTwice, and mode with
+// mode_set_masked errModeTwice; a size past the largest file errFBig; a
+// client time whose nanoseconds are a second or more ErrInvalid; each time
+// set to the server's through WithAccessNow or WithModifyNow, and a client's
+// as given; mode_set_masked's value as the mode, which modeMask makes apply
+// to its mask's bits alone. Nothing else is refused, and no value maps to a
+// default.
 func (f *fattr) attrs() (vfs.Attrs, error) {
 	if err := f.unsupported(); err != nil {
 		return vfs.Attrs{}, err
@@ -175,6 +180,12 @@ func (f *fattr) attrs() (vfs.Attrs, error) {
 		if w&^settable[i] != 0 {
 			return vfs.Attrs{}, errNotSettable
 		}
+	}
+	if f.has(attrACL) && (f.has(attrDACL) || f.has(attrSACL)) {
+		return vfs.Attrs{}, errACLTwice
+	}
+	if f.has(attrMode) && f.has(attrModeSetMasked) {
+		return vfs.Attrs{}, errModeTwice
 	}
 	var a vfs.Attrs
 	if f.has(attrSize) {
@@ -185,6 +196,9 @@ func (f *fattr) attrs() (vfs.Attrs, error) {
 	}
 	if f.has(attrMode) {
 		a = a.WithMode(f.Mode)
+	}
+	if f.has(attrModeSetMasked) {
+		a = a.WithMode(f.ModeSetMasked.Value)
 	}
 	if f.has(attrTimeCreate) {
 		t, err := fromNFSTime(f.TimeCreate)
@@ -217,6 +231,16 @@ func (f *fattr) attrs() (vfs.Attrs, error) {
 		a = t.client(a, at)
 	}
 	return a, nil
+}
+
+// modeMask is the bits of the mode a change applies, mode_set_masked's mask
+// where f names it, and nil, every bit, otherwise (RFC 8881 section 6.2.5).
+func (f *fattr) modeMask() *uint32 {
+	if !f.has(attrModeSetMasked) {
+		return nil
+	}
+	m := f.ModeSetMasked.Mask
+	return &m
 }
 
 // setToServerTime is time_how4's SET_TO_SERVER_TIME4 (RFC 8881 section
@@ -346,7 +370,7 @@ var (
 		attrFilesTotal, attrMaxname, attrSpaceAvail, attrSpaceFree, attrSpaceTotal, attrTimeDelta,
 		attrFSCharsetCap, attrXattrSupport)
 	quotaAttrs   = maskOf(attrQuotaAvailHard, attrQuotaAvailSoft, attrQuotaUsed)
-	setOnlyAttrs = maskOf(attrTimeAccessSet, attrTimeModifySet)
+	setOnlyAttrs = maskOf(attrTimeAccessSet, attrTimeModifySet, attrModeSetMasked)
 )
 
 // exclCreatAttrs is suppattr_exclcreat: the attributes an exclusive create
@@ -391,12 +415,21 @@ const nobody = "65534"
 // attrMax is the most bytes each attribute takes in a reply, 0 for one no
 // reply carries: its XDR type's size, a bitmap4 at the three words a mask
 // holds, a filehandle at NFS4_FHSIZE, an owner string at maxOwner padded, and
-// fs_locations at its two empty lists.
+// fs_locations at its two empty lists, and an ACL at its lists' largest.
+//
+// decision: an ACL attribute's bound is its largest list, not the file's, as
+// the bound is known before the read, so a GETATTR naming acl reserves about
+// 130 KiB of the reply whatever the file holds, and an NFSv4.1 session whose
+// ca_maxresponsesize is below that is answered NFS4ERR_REP_TOO_BIG for any
+// file's acl. Linux's client grants about 1 MiB. Overturned if a client is
+// seen granting less and reading an ACL.
 var attrMax = [96]int{
-	0: 16, 1: 4, 2: 4, 3: 8, 4: 8, 5: 4, 6: 4, 7: 4, 8: 16, 9: 4, 10: 4, 11: 4, 14: 4, 15: 4, 16: 4, 17: 4,
+	0: 16, 1: 4, 2: 4, 3: 8, 4: 8, 5: 4, 6: 4, 7: 4, 8: 16, 9: 4, 10: 4, 11: 4,
+	attrACL: aclMax, attrACLSupport: xdrWord, 14: 4, 15: 4, 16: 4, 17: 4,
 	18: 4, 19: 4 + 128, 20: 8, 21: 8, 22: 8, 23: 8, 24: 8, 25: 4, 26: 4, 27: 8, 28: 4, 29: 4, 30: 8, 31: 8,
 	33: 4, 34: 4, 35: 4, attrOwner: 4 + maxOwner + 1, attrOwnerGroup: 4 + maxOwner + 1, 38: 8, 39: 8, 40: 8,
-	41: 8, 42: 8, 43: 8, 44: 8, 45: 8, 46: 4, 47: 12, 50: 12, 51: 12, 52: 12, 53: 12, 55: 8, 75: 16, 76: 4,
+	41: 8, 42: 8, 43: 8, 44: 8, 45: 8, 46: 4, 47: 12, 50: 12, 51: 12, 52: 12, 53: 12, 55: 8,
+	attrDACL: acl41Max, attrSACL: acl41Max, 75: 16, 76: 4,
 	77: 4, 79: 4, 82: 4,
 }
 
@@ -448,8 +481,9 @@ func replyBound(want [3]uint32, v uint32) int {
 // attrs is the fattr4 of the file f, whose handle is fh, holding the
 // attributes of mask, which readable answered: f's own from f, the
 // filesystem's from one StatFS, made only where mask names one or names
-// mounted_on_fileid on a share's root, the caller's quota from one Quota, and
-// the owner strings from Spell (RFC 21 Appendix D).
+// mounted_on_fileid on a share's root, the caller's quota from one Quota, the
+// owner strings from Spell, and acl, dacl and sacl from one GetACL (RFC 21
+// Appendix D, section 11.3).
 func (h *Handlers) attrs(ctx context.Context, r *core.Request, mask [3]uint32, fh vfs.Handle, f vfs.File) (fattr, error) {
 	var info vfs.FilesystemInfo
 	var err error
@@ -471,6 +505,11 @@ func (h *Handlers) attrs(ctx context.Context, r *core.Request, mask [3]uint32, f
 	}
 	if has(mask, attrOwnerGroup) {
 		if a.OwnerGroup, err = h.owner(ctx, r.Call, f.Group, vfs.SchemeOwnerGroup, vfs.SchemeGID); err != nil {
+			return fattr{}, err
+		}
+	}
+	if aclParts(mask) != 0 {
+		if err = h.acls(ctx, r.Call, fh, &a); err != nil {
 			return fattr{}, err
 		}
 	}
@@ -571,6 +610,7 @@ func newFattr(mask [3]uint32, v uint32, fh vfs.Handle, f vfs.File, info vfs.File
 		// every attribute it supports that is asked for (RFC 8881 section
 		// 18.7.3). Overturned if a client is seen misreading it there.
 		RdattrError:     0,
+		ACLSupport:      aclSupportAll,
 		Archive:         f.HasFlag(vfs.FlagArchive),
 		Cansettime:      true,
 		CaseInsensitive: !caps.CaseSensitive,

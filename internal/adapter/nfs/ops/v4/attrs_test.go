@@ -24,8 +24,8 @@ type attrRow struct {
 }
 
 // served is every REQUIRED attribute and every attribute of RFC 21's Appendix
-// B but its ACL rows, mode_umask and mode_set_masked, and none of its
-// not-supported list.
+// B but mode_umask, and none of its not-supported list. An ACL attribute's
+// size is its largest: 128 entries a list, each naming a who of 511 bytes.
 var served = []attrRow{
 	{0, "supported_attrs", 0, false, 16},
 	{1, "type", 0, false, 4},
@@ -39,6 +39,8 @@ var served = []attrRow{
 	{9, "unique_handles", 0, false, 4},
 	{10, "lease_time", 0, false, 4},
 	{11, "rdattr_error", 0, false, 4},
+	{12, "acl", 0, false, 4 + 2*128*(16+512)},
+	{13, "aclsupport", 0, false, 4},
 	{14, "archive", 0, false, 4},
 	{15, "cansettime", 0, false, 4},
 	{16, "case_insensitive", 0, false, 4},
@@ -79,6 +81,9 @@ var served = []attrRow{
 	{53, "time_modify", 0, false, 12},
 	{54, "time_modify_set", 0, true, 0},
 	{55, "mounted_on_fileid", 0, false, 8},
+	{58, "dacl", 1, false, 4 + 4 + 128*(16+512)},
+	{59, "sacl", 1, false, 4 + 4 + 128*(16+512)},
+	{74, "mode_set_masked", 1, true, 0},
 	{75, "suppattr_exclcreat", 1, false, 16},
 	{76, "fs_charset_cap", 1, false, 4},
 	{77, "clone_blksize", 2, false, 4},
@@ -87,15 +92,14 @@ var served = []attrRow{
 }
 
 // notServed is RFC 21 Appendix B's not-supported list, the layout attributes
-// a single node does not serve, and the ACL attributes, mode_umask and
-// mode_set_masked, which are not served yet.
+// a single node does not serve, and mode_umask, which is not served yet.
 var notServed = map[int]string{
-	12: "acl", 13: "aclsupport", 32: "mimetype", 49: "time_backup", 56: "dir_notif_delay",
-	57: "dirent_notif_delay", 58: "dacl", 59: "sacl", 60: "change_policy", 61: "fs_status",
+	32: "mimetype", 49: "time_backup", 56: "dir_notif_delay",
+	57: "dirent_notif_delay", 60: "change_policy", 61: "fs_status",
 	62: "fs_layout_type", 63: "layout_hint", 64: "layout_type", 65: "layout_blksize",
 	66: "layout_alignment", 67: "fs_locations_info", 68: "mdsthreshold", 69: "retention_get",
 	70: "retention_set", 71: "retentevt_get", 72: "retentevt_set", 73: "retention_hold",
-	74: "mode_set_masked", 78: "space_freed", 80: "sec_label", 81: "mode_umask",
+	78: "space_freed", 80: "sec_label", 81: "mode_umask",
 }
 
 // hyper is XDR's encoding of a 64-bit value (RFC 4506 section 4.5).
@@ -173,8 +177,9 @@ func tableFile() (vfs.File, vfs.FilesystemInfo, vfs.Handle) {
 // The attribute table: one file's fattr4, every attribute a reply carries at
 // each minor version, is the hand-written vector's, each value laid out from
 // the RFCs' XDR and read from the field RFC 21 section 11.3 and Appendix B
-// name; fileid is the Number, and no byte of the reply is the FileID (RFC 21
-// sections 7.1 and 11.6).
+// name; fileid is the Number, and no byte of the reply is the FileID; acl
+// holds both lists' entries and no flags, dacl and sacl one list each with
+// its aclflag4 (RFC 21 sections 7.1, 11.3 and 11.6).
 func TestTheAttributeTable(t *testing.T) {
 	f, info, fh := tableFile()
 	for v := range uint32(3) {
@@ -187,6 +192,11 @@ func TestTheAttributeTable(t *testing.T) {
 		a := newFattr(maskOf(all...), v, fh, f, info)
 		a.Owner, a.OwnerGroup = []byte("alice@corp.example"), []byte("staff@corp.example")
 		a.QuotaAvailHard, a.QuotaAvailSoft, a.QuotaUsed = 700, 200, 300
+		staff := nfsace4{Type: 0, Flag: 0x40, Mask: 0x00120081, Who: []byte("staff@corp.example")}
+		audit := nfsace4{Type: 2, Flag: 0x20, Mask: 0x2, Who: []byte("EVERYONE@")}
+		a.ACL = []nfsace4{staff, audit}
+		a.DACL = nfsacl41{Flag: 0x2, ACEs: []nfsace4{staff}}
+		a.SACL = nfsacl41{Flag: 0x1, ACEs: []nfsace4{audit}}
 		got := append(opHead(codeGetAttr, statusOK), encoded(t, a, v)...)
 		name := []string{"rfc-nfs4-getattr-v0-result", "rfc-nfs4-getattr-v1-result", "rfc-nfs4-getattr-v2-result"}[v]
 		if want := golden(t, name); !bytes.Equal(got, want) {
@@ -258,8 +268,9 @@ func TestFilesystemAttributesFollowTheCapabilities(t *testing.T) {
 
 // A reply's bound is its request's: for type and size, the mask's count and
 // one word, attr_vals' length and the two fixed sizes; for every attribute a
-// reply carries, each at the size its XDR type takes, far under the reply's
-// MaxWire, which holds an owner string's megabyte; an attribute not served at
+// reply carries, each at the size its XDR type takes, the ACLs aside far
+// under the reply's MaxWire, which holds an owner string's megabyte, and the
+// ACLs at their largest lists; an attribute not served at
 // the minor version, or served nowhere, adds nothing (RFC 20 section 4.7, RFC
 // 21 section 2.3).
 func TestTheReplyBoundIsTheRequests(t *testing.T) {
@@ -267,7 +278,7 @@ func TestTheReplyBoundIsTheRequests(t *testing.T) {
 		if got, want := replyBound(maskOf(1, 4), v), 4+4+4+4+8; got != want {
 			t.Errorf("minor %d: type and size are bounded at %d bytes, want %d", v, got, want)
 		}
-		want, words := 0, 0
+		want, words, acls := 0, 0, 0
 		var all []int
 		for _, r := range served {
 			if r.setOnly {
@@ -276,6 +287,9 @@ func TestTheReplyBoundIsTheRequests(t *testing.T) {
 			all = append(all, r.n)
 			if r.since <= v {
 				want, words = want+r.size, r.n/32+1
+			}
+			if r.since <= v && (r.name == "acl" || r.name == "dacl" || r.name == "sacl") {
+				acls += r.size
 			}
 			alone := 4 + 4
 			if r.since <= v {
@@ -290,8 +304,8 @@ func TestTheReplyBoundIsTheRequests(t *testing.T) {
 		if got != want {
 			t.Errorf("minor %d: every attribute is bounded at %d bytes, want %d", v, got, want)
 		}
-		if most := (*getattrRes)(nil).MaxWire(v); got > 4<<10 || most < 1<<20 {
-			t.Errorf("minor %d: every attribute is bounded at %d bytes, want under 4 KiB, where the reply's MaxWire is %d", v, got, most)
+		if most := (*getattrRes)(nil).MaxWire(v); got-acls > 4<<10 || most < 1<<20 {
+			t.Errorf("minor %d: every attribute but the ACLs is bounded at %d bytes, want under 4 KiB, where the reply's MaxWire is %d", v, got-acls, most)
 		}
 		for n, name := range notServed {
 			if got := replyBound(maskOf(n), v); got != 4+4 {

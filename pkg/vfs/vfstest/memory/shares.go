@@ -87,6 +87,19 @@ func (s *Service) Admit(t *testing.T, share vfs.ShareID, p Policy) {
 	must(t, err)
 }
 
+// ReadOnly marks share's export policy read-only, the ceiling every caller's
+// admission is narrowed to, and keeps the rest of it.
+func (s *Service) ReadOnly(t *testing.T, share vfs.ShareID) {
+	t.Helper()
+	cp := s.Store.Store.ControlPlane()
+	ep, err := cp.ExportPolicy(t.Context(), share)
+	must(t, err)
+	expect := ep.Version
+	ep.ReadOnly = true
+	_, err = cp.PutExportPolicy(t.Context(), ep, expect)
+	must(t, err)
+}
+
 // Quiesce pauses share, as a move does: every call into it is refused
 // ErrDelay.
 func (s *Service) Quiesce(t *testing.T, share vfs.ShareID) {
