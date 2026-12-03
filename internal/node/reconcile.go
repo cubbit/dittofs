@@ -263,7 +263,7 @@ func (n *Node) apply(ctx context.Context, c kvstore.Counters, loop *monitor.Loop
 	if n.rec.applying != nil {
 		n.rec.applying(c)
 	}
-	if err := n.engine.Apply(engineDefaults); err != nil {
+	if err := n.engine.Apply(content.EngineDefaults); err != nil {
 		return nil, err
 	}
 	wk, err := n.walkSettings(ctx)

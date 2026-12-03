@@ -1,0 +1,6 @@
+# vfs-stress's scenarios that fail today over the node composition, one entry per test, never a
+# pattern, each naming the issue that turns it green. A test that starts to pass fails the run:
+# remove its entry in the change that turned it green. Each entry's message is the failure it is
+# known by: a test failing for any other reason is unexpected.
+#
+# None today: every scenario passes over the composition.

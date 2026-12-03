@@ -148,6 +148,7 @@ jobs:
                 or .suite == "clients" or .suite == "cthon04" or .suite == "nfstest" or .suite == "fio-verify"
                 or .suite == "journal-conformance" or .suite == "journal-model" or .suite == "journal-soak"
                 or .suite == "engine-conformance" or .suite == "engine-soak"
+                or .suite == "vfs-stress"
                 or .suite == "adapter-conformance"
                 or .suite == "fuzz"
                 or .suite == "settings-scan-smoke"

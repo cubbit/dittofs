@@ -4,31 +4,23 @@ package integration
 
 import (
 	"context"
-	"crypto/rand"
 	"fmt"
-	"log/slog"
 	"os"
-	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/cubbit/dittofs/internal/identity/identitymem"
-	"github.com/cubbit/dittofs/internal/node/content"
 	"github.com/cubbit/dittofs/internal/prof"
 	filesystem "github.com/cubbit/dittofs/internal/vfs"
 	"github.com/cubbit/dittofs/pkg/engine"
-	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/benchdir"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
-	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
-	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -50,17 +42,11 @@ const benchCreators = 32
 // benchmarks skip: the temporary directory may be RAM, and measures no device.
 const benchDirEnv = "DITTOFS_BENCH_DIR"
 
-// benchInstall is the installation ID the benchmark's journal is created under.
-var benchInstall = journal.InstallationID{'e', 'n', 'g', 'b', 'e', 'n', 'c', 'h'}
-
-// benchNode is the node the benchmark's engine runs as.
-var benchNode = entity.NodeID{'b', 'e', 'n', 'c', 'h'}
-
-// bench is the filesystem service over the engine as production composes it:
-// the journal on a real directory, opened through the operating system's
-// files, the metadata store on badger in a directory beside it, the open-state
-// table over the store, and the wall clock read by all of them. Counts is the
-// store's kv.Counting: every Update the store committed or failed.
+// bench is the filesystem service over the engine as the node composes it
+// (composeNode): the journal on a real directory, the metadata store on
+// Badger in a directory beside it, and the wall clock read by all of them.
+// Counts is the store's kv.Counting: every Update the store committed or
+// failed.
 type bench struct {
 	fs     *filesystem.Filesystem
 	e      *engine.Engine
@@ -69,7 +55,6 @@ type bench struct {
 	admin  vfs.Call
 	files  []entity.Handle
 	ids    []entity.FileID // each file's ID, in the order of files
-	dir    string
 	counts *kv.Counting
 	txns   *txnRecord // the committed transactions, classified by the keys they wrote
 }
@@ -85,49 +70,30 @@ func composeBench(b *testing.B, n int, age time.Duration, heapSlack uint64) *ben
 	prof.Watch(b, prof.Options{HeapSlack: heapSlack})
 
 	base := benchBase(b)
-
-	jdir := filepath.Join(base, "journal")
-	if err := os.Mkdir(jdir, 0o700); err != nil {
-		b.Fatalf("bench: journal directory: %v", err)
-	}
-
-	clock := newWallClock()
 	ctx := b.Context()
-
-	id, err := journal.Init(ctx, jdir, benchInstall, journal.WithClock(clock),
-		journal.WithSettings(benchJournalSettings))
-	if err != nil {
-		b.Fatalf("bench: journal init: %v", err)
-	}
-
 	rec := &txnRecord{}
-
-	store := kvstoretest.NewFS(b, func(tb testing.TB) kv.KV {
-		db, err := badgerkv.Open(badgerkv.Options{Dir: filepath.Join(base, "store")})
-		if err != nil {
-			tb.Fatalf("bench: store: %v", err)
-		}
-
-		tb.Cleanup(func() {
-			_ = db.Close()
-		})
-
-		rec.KV = db
-
-		return rec
+	nc := composeNode(b, base, nodeParams{
+		journal: benchJournalSettings,
+		engine: func(s *engine.Settings) {
+			s.ExistenceAge = age
+			s.GroupCommitMaxFiles = benchMaxFiles
+		},
+		limit: benchShareLimit,
+		wrap: func(db kv.KV) kv.KV {
+			rec.KV = db
+			return rec
+		},
 	})
-	if err := store.Store.RecordJournal(ctx, id, benchNode, entity.JournalDir(jdir)); err != nil {
-		b.Fatalf("bench: record the journal: %v", err)
-	}
+	store := nc.store
 
 	c := &bench{
+		fs:     nc.fs,
+		e:      nc.e,
 		store:  store,
-		share:  enginetest.ShareOf(b, store.Store, store.Share.ID, benchShareLimit),
-		dir:    jdir,
+		share:  nc.share,
 		counts: store.Counts,
 		txns:   rec,
 	}
-	c.start(b, clock, age)
 	c.signIn(b)
 
 	c.files, c.ids = make([]entity.Handle, n), make([]entity.FileID, n)
@@ -156,102 +122,6 @@ func composeBench(b *testing.B, n int, age time.Duration, heapSlack uint64) *ben
 	printBox(b, base)
 
 	return c
-}
-
-// start builds the open-state table, the engine and the filesystem, starts
-// them in that order, and stops them in reverse when the benchmark ends.
-func (c *bench) start(b *testing.B, clock *wallClock, age time.Duration) {
-	b.Helper()
-	ctx := b.Context()
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	meta := c.store.Store
-
-	opens, err := openstate.New(
-		openstate.Deps{
-			Records: meta,
-			Clients: meta.Clients(),
-			Opens:   meta.Opens(),
-			Node:    benchNode,
-			Clock:   clock,
-			Rand:    rand.Reader,
-			Logger:  logger,
-		},
-	)
-	if err != nil {
-		b.Fatalf("bench: open state: %v", err)
-	}
-
-	e, err := engine.New(engine.Deps{
-		Node:      benchNode,
-		Devices:   []string{c.dir},
-		Open:      openJournal(clock),
-		Existence: meta.Existence(),
-		Content:   meta.Content(),
-		Lifecycle: meta.Lifecycle(),
-		Holds:     content.EngineHolds(opens, meta.Opens()),
-		Clock:     clock,
-		Logger:    logger,
-		Tracer:    noTrace,
-	})
-	if err != nil {
-		b.Fatalf("bench: engine: %v", err)
-	}
-
-	c.e = e
-
-	c.fs, err = filesystem.New(filesystem.Deps{
-		Meta:     meta,
-		Open:     opens,
-		Engine:   e,
-		Logger:   logger,
-		Identity: identitymem.New(b, meta),
-	})
-	if err != nil {
-		b.Fatalf("bench: filesystem: %v", err)
-	}
-
-	if err := opens.Start(ctx, c.fs, c.fs.Admission); err != nil {
-		b.Fatalf("bench: open state start: %v", err)
-	}
-
-	b.Cleanup(opens.Stop)
-
-	settings := enginetest.Settings
-	settings.ExistenceAge = age
-	settings.GroupCommitMaxFiles = benchMaxFiles
-	if err := e.Apply(settings); err != nil {
-		b.Fatalf("bench: engine settings: %v", err)
-	}
-
-	if err := e.Start(ctx, []engine.Share{c.share}); err != nil {
-		b.Fatalf("bench: engine start: %v", err)
-	}
-
-	b.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		defer cancel()
-
-		if err := e.Close(ctx); err != nil {
-			b.Errorf("bench: engine close: %v", err)
-		}
-	})
-
-	if err := c.fs.Start(ctx); err != nil {
-		b.Fatalf("bench: filesystem start: %v", err)
-	}
-
-	b.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), benchBurstDeadline)
-		defer cancel()
-
-		if err := c.fs.Drain(ctx); err != nil {
-			b.Errorf("bench: filesystem drain: %v", err)
-		}
-
-		if err := c.fs.Stop(); err != nil {
-			b.Errorf("bench: filesystem stop: %v", err)
-		}
-	})
 }
 
 // signIn records the store's administrator as a user holding a uid and its
@@ -374,33 +244,6 @@ func (c *bench) awaitSizes(b *testing.B, want int64, deadline time.Duration) {
 	}
 }
 
-// openJournal opens the journal on the operating system's files, waits for
-// its first spares and hands it to the engine.
-func openJournal(
-	clock journal.Clock,
-) func(context.Context, string, journal.Version, journal.JournalID, []entity.SyncMark) (engine.Journal, error) {
-	return func(
-		ctx context.Context,
-		dir string,
-		floor journal.Version,
-		expect journal.JournalID,
-		_ []entity.SyncMark,
-	) (engine.Journal, error) {
-		j, err := journal.Open(ctx, dir, floor, expect, nil, journal.WithClock(clock),
-			journal.WithSettings(benchJournalSettings))
-		if err != nil {
-			return nil, err
-		}
-
-		if err := awaitJournalSpares(ctx, j); err != nil {
-			_ = j.Close()
-			return nil, err
-		}
-
-		return benchJournal{j}, nil
-	}
-}
-
 // benchSpares is the journal's spare target: every write holds a spare for as
 // long as it runs, so a burst of benchWriters concurrent writes needs one each,
 // plus one per stream of the default 16 for its first roll. The default target,
@@ -409,119 +252,6 @@ const benchSpares = benchWriters + 16
 
 // benchJournalSettings are the journal's defaults but for the spare target.
 var benchJournalSettings = journal.Settings{SpareTarget: benchSpares}
-
-// awaitJournalSpares returns once j's pool holds its spares: Open returns
-// while the pool is still making them, and a write that needs one first is
-// refused. It polls the real condition, since the pool works in real time,
-// and fails at a backstop well above the pace measured here: about 25 spares
-// a minute on an idle box, and 76 of 80 in 10 minutes on a loaded one.
-func awaitJournalSpares(ctx context.Context, j *journal.Journal) error {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
-	defer cancel()
-
-	want := benchSpares
-	for j.Stats().Spares < want {
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf(
-				"bench: the journal's pool made %d of %d spares: %w",
-				j.Stats().Spares,
-				want,
-				ctx.Err(),
-			)
-		case <-time.After(time.Millisecond):
-		}
-	}
-
-	return nil
-}
-
-// The journal's Share and Reserve return its concrete handle and reservation,
-// and Go does not accept a concrete result for a method whose interface
-// declares an interface result, so these wrap the two calls to pass the
-// journal as the engine's Journal. Every other method is the journal's own.
-type benchJournal struct {
-	*journal.Journal
-}
-
-func (j benchJournal) Share(
-	tag journal.ShareTag,
-	limit int64,
-	floor journal.Version,
-) (engine.Handle, error) {
-	h, err := j.Journal.Share(tag, limit, floor)
-	if err != nil {
-		return nil, err
-	}
-
-	return benchHandle{h}, nil
-}
-
-// decision: the journal's Sync returns its per-stream marks, but its
-// Stats.SyncMarks and MarksRecorded, which the group commit reads and hands
-// the recorded marks to, do not exist yet, so over the real journal the engine
-// records none and no stability point waits on one. These two and
-// benchHandle.Sync's drop of the marks stand in for all of it and withdraw
-// together once the journal reports its marks: real marks reaching the
-// engine while nothing records them would block every stability point.
-func (benchJournal) SyncMarks() []entity.SyncMark {
-	return nil
-}
-
-func (benchJournal) MarksRecorded([]entity.SyncMark) {}
-
-type benchHandle struct {
-	*journal.Handle
-}
-
-func (h benchHandle) Sync(ctx context.Context, ids ...journal.FileID) ([]entity.SyncMark, error) {
-	_, err := h.Handle.Sync(ctx, ids...)
-
-	return nil, err
-}
-
-func (h benchHandle) Reserve(n int64, writes int) (engine.Reservation, error) {
-	r, err := h.Handle.Reserve(n, writes)
-	if err != nil {
-		return nil, err
-	}
-
-	return r, nil
-}
-
-// noTrace is a Tracer that records no span.
-func noTrace(ctx context.Context, _ string, _ ...slog.Attr) (context.Context, func(error)) {
-	return ctx, func(error) {}
-}
-
-// wallClock is the node's clock read from the operating system: Now is the
-// wall time, Elapsed the monotonic time since the clock was made, and After a
-// real timer.
-type wallClock struct {
-	origin time.Time
-}
-
-func newWallClock() *wallClock {
-	return &wallClock{origin: time.Now()}
-}
-
-func (c *wallClock) Now() time.Time {
-	return time.Now()
-}
-
-func (c *wallClock) Elapsed() time.Duration {
-	return time.Since(c.origin)
-}
-
-func (c *wallClock) After(d time.Duration) <-chan struct{} {
-	ch := make(chan struct{})
-
-	time.AfterFunc(d, func() {
-		close(ch)
-	})
-
-	return ch
-}
 
 // benchBase is a fresh directory under benchDirEnv, removed when the benchmark
 // ends; the benchmark skips when benchDirEnv is unset.
