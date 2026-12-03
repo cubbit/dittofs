@@ -13,6 +13,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
+	"github.com/cubbit/dittofs/internal/adapter/translate"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -633,12 +634,12 @@ func TestTheACLBoundsHold(t *testing.T) {
 	if aclDecodeMax*aceFixed > wire.MaxRecord {
 		t.Errorf("%d entries of %d bytes pass the record's %d", aclDecodeMax, aceFixed, wire.MaxRecord)
 	}
-	full := make([]nfsace4, aclEntriesMax)
+	full := make([]nfsace4, translate.ListLimit)
 	for i := range full {
 		full[i] = nfsace4{Who: bytes.Repeat([]byte{'w'}, maxOwner)}
 	}
 	a := fattr{Mask: maskOf(attrACL), ACL: append(slices.Clone(full), full...)}
-	head := xdrLen + xdrWord + xdrLen // the mask's count, its one word and attr_vals' length
+	head := 3 * wire.XDRUnit // the mask's count, its one word and attr_vals' length
 	if got, want := len(encoded(t, a, 0)), replyBound(maskOf(attrACL), 0); got != want || got != head+attrMax[attrACL] {
 		t.Errorf("acl at its largest encodes to %d bytes, its reply bound is %d, want both %d", got, want, head+attrMax[attrACL])
 	}

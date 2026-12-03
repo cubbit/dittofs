@@ -191,12 +191,16 @@ func TestFattrNotesAnAttributeNotServed(t *testing.T) {
 	}
 }
 
+// attrMimetype is mimetype, an attribute this server does not serve, and the
+// first of the mask's second word.
+const attrMimetype = 32
+
 // A handler that reads fields without asking unsupported finds none present
 // beside an attribute not served: a SETATTR naming size, 4096, and
 // mimetype, which this server does not serve, leaves size's bit clear, so no
 // size is applied, never a truncation to 0 (RFC 8881 section 3.3.7).
 func TestFattrHoldsNoFieldBesideAnAttributeNotServed(t *testing.T) {
-	b := words(2, 1<<4, 1<<(32-32), 12, 0, 4096, 0) // size, then an empty mimetype
+	b := words(2, 1<<4, maskOf(attrMimetype)[1], 12, 0, 4096, 0) // size, then an empty mimetype
 	var got fattr
 	if n, err := got.DecodeWire(b, 0); err != nil || n != len(b) {
 		t.Fatalf("read %d bytes of %d: %v", n, len(b), err)
@@ -215,7 +219,7 @@ func TestFattrEncodeRefusesAnAttributeNotServed(t *testing.T) {
 		a     fattr
 		names string
 	}{
-		{"mimetype's bit", fattr{Mask: [3]uint32{0, 1 << (32 - 32)}}, "attribute 32 "},
+		{"mimetype's bit", fattr{Mask: maskOf(attrMimetype)}, "attribute 32 "},
 		{"unserved set", fattr{unserved: true}, "no field"},
 	} {
 		err := c.a.EncodeWire(0, &resources.Buf{})

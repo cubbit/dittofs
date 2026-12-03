@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/internal/adapter/translate"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -375,7 +376,8 @@ var (
 
 // exclCreatAttrs is suppattr_exclcreat: the attributes an exclusive create
 // may carry, mode, owner, owner_group and the two set-only times, RFC 21
-// Appendix B's list less acl and mode_umask, which are not served yet.
+// Appendix B's list less acl, which an exclusive create does not apply yet,
+// and mode_umask, which is not served yet.
 var exclCreatAttrs = maskOf(attrMode, attrOwner, attrOwnerGroup, attrTimeAccessSet, attrTimeModifySet)
 
 // The fixed values (RFC 21 sections 5.1, 7.1, 7.3 and 8.1, Appendix B).
@@ -425,7 +427,7 @@ const nobody = "65534"
 // seen granting less and reading an ACL.
 var attrMax = [96]int{
 	0: 16, 1: 4, 2: 4, 3: 8, 4: 8, 5: 4, 6: 4, 7: 4, 8: 16, 9: 4, 10: 4, 11: 4,
-	attrACL: aclMax, attrACLSupport: xdrWord, 14: 4, 15: 4, 16: 4, 17: 4,
+	attrACL: aclMax, attrACLSupport: wire.XDRUnit, 14: 4, 15: 4, 16: 4, 17: 4,
 	18: 4, 19: 4 + 128, 20: 8, 21: 8, 22: 8, 23: 8, 24: 8, 25: 4, 26: 4, 27: 8, 28: 4, 29: 4, 30: 8, 31: 8,
 	33: 4, 34: 4, 35: 4, attrOwner: 4 + maxOwner + 1, attrOwnerGroup: 4 + maxOwner + 1, 38: 8, 39: 8, 40: 8,
 	41: 8, 42: 8, 43: 8, 44: 8, 45: 8, 46: 4, 47: 12, 50: 12, 51: 12, 52: 12, 53: 12, 55: 8,

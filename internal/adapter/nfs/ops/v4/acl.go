@@ -49,35 +49,37 @@ type modeMasked struct {
 }
 
 // The sizes an ACL's encoding is bounded by, in bytes (RFC 4506 sections
-// 4.2, 4.11 and 4.13).
+// 4.2, 4.11 and 4.13). Each acetype4, aceflag4, acemask4, aclflag4 and
+// length or count word takes one XDR unit.
 const (
-	xdrUnit = 4 // XDR pads every field to four bytes
-	xdrWord = 4 // a uint32: acetype4, aceflag4, acemask4, aclflag4
-	xdrLen  = 4 // a variable-length field's length or count word
 	// aceFixed is an nfsace4 with an empty who: its type, flag, mask and
 	// the who's length.
-	aceFixed = 3*xdrWord + xdrLen
+	aceFixed = 3*wire.XDRUnit + wire.XDRUnit
 	// aceMax is an nfsace4 whose who is maxOwner bytes, padded.
-	aceMax = aceFixed + (maxOwner+xdrUnit-1)&^(xdrUnit-1)
-	// aclEntriesMax is RFC 19 section 2.8's limit on one list's entries,
-	// which the service never stores past.
-	aclEntriesMax = 128
-	// aclListMax is the largest encoding of one stored list's entries.
-	aclListMax = aclEntriesMax * aceMax
+	aceMax = aceFixed + (maxOwner+wire.XDRUnit-1)&^(wire.XDRUnit-1)
+	// aclListMax is the largest encoding of one stored list's entries: the
+	// translation refuses a list past translate.ListLimit, and the service
+	// never stores past it.
+	aclListMax = translate.ListLimit * aceMax
 	// aclMax is acl's largest encoding: its count and both lists.
-	aclMax = xdrLen + 2*aclListMax
+	aclMax = wire.XDRUnit + 2*aclListMax
 	// acl41Max is dacl's and sacl's: the flag, the count and one list.
-	acl41Max = xdrWord + xdrLen + aclListMax
+	acl41Max = wire.XDRUnit + wire.XDRUnit + aclListMax
 	// aclDecodeMax is the most entries a list sent may hold to decode: as
 	// many empty-who entries as a record holds. A list past the stored
 	// limit decodes and the translation refuses it by count, NFS4ERR_INVAL.
 	aclDecodeMax = wire.MaxRecord / aceFixed
 )
 
-// aclSupportAll is aclsupport: ACL4_SUPPORT_ALLOW_ACL, _DENY_ACL, _AUDIT_ACL
-// and _ALARM_ACL, all four kinds (RFC 8881 section 6.2.1.1, RFC 21 section
-// 11.3).
-const aclSupportAll = 0x1 | 0x2 | 0x4 | 0x8
+// aclsupport's bits (RFC 8881 section 6.2.1.1). aclSupportAll is the value
+// served, all four kinds of entry (RFC 21 section 11.3).
+const (
+	aclSupportAllow = 0x1 // ACL4_SUPPORT_ALLOW_ACL
+	aclSupportDeny  = 0x2 // ACL4_SUPPORT_DENY_ACL
+	aclSupportAudit = 0x4 // ACL4_SUPPORT_AUDIT_ACL
+	aclSupportAlarm = 0x8 // ACL4_SUPPORT_ALARM_ACL
+	aclSupportAll   = aclSupportAllow | aclSupportDeny | aclSupportAudit | aclSupportAlarm
+)
 
 // The refusals of a SETATTR's ACL attributes that no service error stands
 // for, each NFS4ERR_INVAL: acl with dacl or sacl, two values for one list
