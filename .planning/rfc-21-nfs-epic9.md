@@ -36,7 +36,7 @@ minor version a client was confirmed under (T8.2), then `SETCLIENTID`, its confi
 admission; **S4** for the NFSv4.1 loopback rows of T9.11.
 **Blocks:** E10, whose delegations are offered with T9.4's `OPEN` (E10's T10.4) and whose
 `DELEGRETURN` and revoked answers use T9.3's stateids and T9.10's operations (T10.4, T10.7), and
-whose T10.7 advances the `memory.Service.Clock` T9.7 exports, and whose T10.8 tests `LOCK` and
+whose T10.7 advances `memory.Service.Clock`, already exported, as T9.7 does, and whose T10.8 tests `LOCK` and
 `LOCKT` during a recall on T9.8's rows; E12, whose `COPY` and `CLONE` (T12.3)
 take T9.3's and T9.9's stateids and whose hold budget (T12.4) adds its call to T9.6's `CLOSE`;
 E6's T6.4, which adds `acl` and `mode_umask` to T9.5's create attributes; E16, which runs pynfs's
@@ -333,15 +333,21 @@ and §4.2 carry, which become markers (rule 9).
   drain.
 - **D3. NFSv4.0 owners' last replies are keyed by the state the request names.** The table is per
   node and charged to RFC 24's connection-state budget (`Deps.Budgets`), beside the sessions, under a
-  ceiling of its own, a fixed share of that budget, so a client churning opens evicts only kept
-  replies and never crowds out a session. An
+  ceiling of its own, a fixed share of that budget, 64 MiB, an eighth of the 512 MiB the node builds
+  it at, so a client churning opens evicts only kept replies and never crowds out a session; a
+  budget gives no reading of its ceiling (RFC 24 §2.5), so the share is a fixed figure until the node
+  derives its pools from the memory limit (a `ponytail:` at the constant). The table is closed at the
+  adapter's `Stop`, its charges returned, as RFC 24 §2.7's zero check at a node's stop asks. An
   `OPEN` names its open owner (client ID and owner bytes) and is kept under it; every other
   sequenced operation names only a stateid (`CLOSE`, `OPEN_CONFIRM`, `OPEN_DOWNGRADE`, `LOCKU`, a
   `LOCK` with an existing lock owner) or an open stateid and a new lock owner (a `LOCK` introducing
   one), and is kept under that stateid's `other`, since the adapter cannot name the owner behind a
-  stateid. An entry holds the seqid, a hash of the operation's arguments, the principal that sent
-  it and its reply, and answers only a request whose seqid, hash and principal all match; any other
-  is a miss, judged by the service. A key holds one entry, which the next sequenced request under the same key replaces; a request
+  stateid. An entry holds the seqid, a hash of the operation's code, the current filehandle and the
+  arguments, the sender (the identity's proof, protection and client address, which admission
+  judges a call by, with its principal or claimed uid) and its reply, and
+  answers only a request whose seqid, hash and sender all match; any other is a miss, judged by the
+  service. A request a context's end ended (the connection's close, the attempt's deadline) is not
+  kept, the service answering one before its sequence step. A key holds one entry, which the next sequenced request under the same key replaces; a request
   under another key (the owner's next file) leaves it, so an open's `CLOSE` leaves one entry under
   its stateid. Such an entry, whose reply ended its state, is marked spent: the table keeps two
   least-recently-used lists, spent and live, an entry moving to the spent one when its reply ends
@@ -351,9 +357,11 @@ and §4.2 carry, which become markers (rule 9).
   rule 3's question settles (§1.2), and a retransmission it no longer holds is judged by the
   service: `NFS4ERR_BAD_SEQID`, as RFC 21 §4.2's `decision:` accepts past the retry window. Prior art: knfsd's `so_replay` on the
   state owner, found through the stateid (from memory). The ceiling, in a `decision:` marker at the
-  table: a request reusing the seqid of an owner's earlier request on an older state, after the
-  owner moved on, is answered that state's kept reply rather than `NFS4ERR_BAD_SEQID`; it cannot be
-  told from a late duplicate, which E3's duplicate-request cache answers the same way. This refines
+  table: an owner's last reply is one entry per key the owner used, so a request at an earlier seqid
+  whose reply another key still keeps (an `OPEN`'s under its open owner after the owner's `CLOSE`
+  under the stateid) is answered that reply rather than the `NFS4ERR_BAD_SEQID` RFC 7530 §9.1.7
+  asks for any seqid but the last and the next; it is a late duplicate, which E3's
+  duplicate-request cache answers the same way, or a client's error (§9, point 13). This refines
   the per-(client, owner) key the RFC 21 implementation plan's D8 gave, which a stateid-only
   request cannot fill; this document's pull request amends the plan's D8 to match (§9, point 5).
 - **D4. A holder is an NFSv4 lock owner when it merges and holds its lock under an open.**
@@ -471,7 +479,7 @@ internal/adapter/nfs/
   wire/testdata/golden/
     rfc-nfs4-*.hex             T9.3, T9.4, T9.6, T9.8, T9.10  where no capture holds the operation or the row
 pkg/vfs/vfstest/memory/
-  memory.go                    T9.6  Service.Revoke; T9.7  Service.Clock
+  memory.go                    T9.6  Service.Revoke (Service.Clock already exported)
 pkg/vfs/
   types.go                     T9.1  the holder marks on Call and LockReq (D1)
 pkg/openstate/
@@ -803,22 +811,52 @@ internal/vfs/
       Owner  string
       Other  [12]byte
   }
+  // Sender is who sent a sequenced request as the call's identity names them,
+  // with no call to the service: the proof, the protection, the client's
+  // address, a secret's or a ticket's principal, a claim's uid.
+  type Sender struct {
+      Proof      vfs.ProofKind
+      Protection vfs.Protection
+      Principal  vfs.Principal
+      UID        uint32
+      Addr       netip.Addr
+  }
   // Last is the reply kept for k at seqid with the arguments' hash sum, sent
-  // by principal p.
-  func (o *Owners) Last(k OwnerKey, seqid uint32, sum uint64, p vfs.Principal) (reply any, ok bool)
-  // Keep replaces k's entry; size is the reply's encoded size, charged with
-  // k's owner bytes.
-  func (o *Owners) Keep(k OwnerKey, seqid uint32, sum uint64, p vfs.Principal, reply any, size int)
+  // by s. It first waits for k's turn while another request under k holds it,
+  // answering ctx's error if ctx ends; on a miss the caller holds the turn.
+  func (o *Owners) Last(ctx context.Context, k OwnerKey, seqid uint32, sum uint64, s Sender) (reply any, ok bool, err error)
+  // Keep replaces k's entry and ends the turn; size is the reply's encoded
+  // size, charged with k's owner bytes; spent marks a reply that ended the
+  // state k names, evicted first.
+  func (o *Owners) Keep(k OwnerKey, seqid uint32, sum uint64, s Sender, reply any, size int, spent bool)
+  // Pass ends the turn, keeping nothing.
+  func (o *Owners) Pass(k OwnerKey)
   // DropClient drops every entry kept under an open owner of c.
   func (o *Owners) DropClient(c vfs.ClientID)
+  // Close drops every entry, returning its charge, and has every later Keep
+  // keep nothing.
+  func (o *Owners) Close()
   ```
   `New` building one table from `Deps.Budgets` and setting it on `v4.Handlers`; `OPEN`,
   `OPEN_CONFIRM`, `OPEN_DOWNGRADE`, `CLOSE` and, once T9.8 lands, `LOCK` and `LOCKU` asking `Last`
-  first under NFSv4.0 and keeping their answer when it is outside RFC 21 §4.2's exempt list; the
+  first under NFSv4.0 and keeping their answer when it is outside RFC 21 §4.2's exempt list,
+  through one generic wrapper in `ops/v4/sequenced.go` that `table.go` puts around each handler,
+  so the handlers' files are unchanged; the
   callbacks value's `Revoked` calling `DropClient` (D9); these rows' `Cacheable` stays false, the table being the cache that
   answers them (D12). `pkg/vfs/vfstest/memory`'s
-  `Service.Clock`, the test clock its open state already reads (kind 1), exported for the lease
-  expiry below. Consumed by T9.8, T9.11, E10's T10.7, which advances the same clock, and E16.
+  `Service.Clock`, the test clock its open state already reads (kind 1), already exported by
+  T11.4, drives the lease expiry below. Consumed by T9.8, T9.11, E10's T10.7, which advances the
+  same clock, and E16.
+  The turn and `Pass` exist for the test of a `CLOSE` retransmitted while the first is held in the
+  service: without them the retransmission misses the table and runs the service again. `Sender`
+  replaces a `vfs.Principal` because an AUTH_SYS principal is resolved by a call and a reply
+  answered from the table calls nothing, and carries the protection and the client's address, which
+  the share's minimums and client rules read, so a retransmission admission would refuse is judged
+  by the service; a `decision:` at `Sender` records it. `nfs.Server`'s
+  `Stop` closes the table after core's, so a stopped adapter holds none of the budget (RFC 24
+  §2.7). The hash covers the current filehandle too, so the same arguments on another directory
+  are judged by the service, and a request a context's end ended is not kept (a `decision:` in
+  the wrapper).
 - **Acceptance criteria:**
   - A `CLOSE` sent twice at one seqid is answered twice alike, with one `Close` in the call record.
   - A confirmed owner's `OPEN` refused `NFS4ERR_ACCESS` and retransmitted is answered
@@ -827,16 +865,19 @@ internal/vfs/
   - With the budget or the table's own ceiling spent, the oldest spent entry (a `CLOSE`'s) goes
     first and a live `OPEN`'s stays, then the oldest live one, its eviction a named value, and its retransmission is `NFS4ERR_BAD_SEQID`; the table's charge never
     exceeds its own ceiling.
-  - A retransmission at the kept seqid and hash from another principal is not answered from the
-    table.
+  - A retransmission at the kept seqid and hash from another principal, or from the same one at an
+    address the share's client rules refuse or under less protection than the share asks, is not
+    answered from the table.
 - **Tests:** on `nfsharness` against `memory.New`: each criterion above (catch a replay that calls
   the service again, R29, an exempt status kept, a refusal not advancing, R26 at the consumer of
-  T9.2, and a wrap computed in the adapter, R27); the same seqid with other arguments, served by
+  T9.2, a wrap computed in the adapter, R27, and a sender short of an input admission reads); the
+  same seqid with other arguments, served by
   the service and refused `NFS4ERR_BAD_SEQID` (catches a replay by seqid alone); a `CLOSE`
   retransmitted while the first is held in the service by `vfstest.Faults`, on `nfsharness`, which
   runs no E3 duplicate-request cache, answered once alike with one `Close` in the call record by
   the table (catches a duplicate run between the service's advance and `Keep`, R29); the table
-  alone, under `-race` with 64 owners, its mutex and block profiles reported (rule 4); and a lease
+  alone, under `-race` with 64 owners, its mutex and block profiles reported by the command its
+  comment gives (rule 4); and a lease
   expiry through `memory.New`'s clock, after which the client's `OPEN` retransmitted is not answered
   from the table but by the service, `NFS4ERR_STALE_CLIENTID` (catches `Revoked` ignored, D9).
   No test double: the budget is a real `resources.Budget` sized small.
@@ -976,7 +1017,7 @@ internal/vfs/
 - **Covers:** R2, R49, R50, R51, R52, R53, R54, R55, R56.
 - **Deliverables:** `loopback_test.go`'s rows by the scripted client through `core` to
   `memory.New`: NFSv4.0 over E8's `SETCLIENTID` and its confirm (T8.10), NFSv4.1 after S4; the
-  lease run out on T9.7's `memory.Service.Clock`. Consumed by E16, which runs pynfs's tests of the same
+  lease run out on `memory.Service.Clock`, already exported. Consumed by E16, which runs pynfs's tests of the same
   rows.
 - **Acceptance criteria:**
   - "§4.2 v4.0 owners *(1 node)*"'s scripted-client steps (R49).
@@ -1076,8 +1117,9 @@ A suggestion only: one pull request per subtask works as well. PRs 1 and 2 can b
    T9.8 read; T8.10's `SETCLIENTID`, `SETCLIENTID_CONFIRM`, `RENEW` and `StaleClient` row, T8.3's
    `EXCHANGE_ID`, T8.4's `CREATE_SESSION`, T8.5's `SEQUENCE` and T8.9's `DESTROY_SESSION` and
    `DESTROY_CLIENTID`, which T9.11's rows drive; and `NoGrace`'s row, which E8 leaves to T9.4. E8's
-   registry runs on its own clock, so nothing of E8 exports `memory.New`'s: T9.7 adds
-   `memory.Service.Clock` (one field, 0.25 man-days inside its figure), and E10's T10.7 uses it.
+   registry runs on its own clock, so nothing of E8 exports `memory.New`'s: `memory.Service.Clock`
+   is already exported (T11.4 exported it), T9.7's lease expiry test advances it, and E10's T10.7
+   uses it.
 5. **Where this document departs from the RFC 21 implementation plan.** D3 keys NFSv4.0 owners'
    last replies by the state a request names, since a stateid-only request carries no owner; this
    pull request amends the plan's D8, which said (client, owner), and adds the renewal by NFSv4.0's
@@ -1146,3 +1188,13 @@ A suggestion only: one pull request per subtask works as well. PRs 1 and 2 can b
     is answered `NFS4ERR_BAD_SEQID` on the owner's next request. The window is narrow, a ticket
     ending after the header verified. T9.7, or a later subtask, takes it: the refusal reaches
     `Refuse` (D2), or those rows let the handler see the expired credential and refuse through it.
+    T9.7 does not: core refuses before the handler, so the owners' table never sees the request.
+13. **A stale seqid can be answered from another key's kept reply, found while reviewing T9.7.**
+    D3 keeps an owner's replies under one key per state the owner used, not one per owner. So
+    `o1`'s `OPEN` at seqid 1, retransmitted after the owner's `OPEN_CONFIRM` at 2 and `CLOSE` at 3,
+    each kept in turn under the stateid, is answered the `OPEN`'s reply from the open owner's key, where
+    RFC 7530 §9.1.7 asks `NFS4ERR_BAD_SEQID` for any seqid other than the owner's last or next, and
+    RFC 21 §4.2 speaks of the last reply per owner. A conforming client sends no such request but
+    as a late duplicate, which E3's duplicate-request cache answers the same way. To settle before
+    E16's pynfs run: keep D3 as it is, or key every sequenced request by the owner behind its
+    stateid, which needs the service to name it or the adapter to remember it per stateid.

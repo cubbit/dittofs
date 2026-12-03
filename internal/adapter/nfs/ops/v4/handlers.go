@@ -22,6 +22,9 @@ type Handlers struct {
 	Callbacks func(cl vfs.ClientID, p vfs.Protocol) vfs.Callbacks
 	// Sessions holds the proposals EXCHANGE_ID answered until their confirm.
 	Sessions *protocol.Sessions
+	// Owners is the node's NFSv4.0 owners' last replies, set by nfs.New; nil
+	// answers no retransmission from a kept reply.
+	Owners *protocol.Owners
 	// Server is what EXCHANGE_ID names the node by.
 	Server Server
 	// Retry repeats a call the node's retrier holds until it returns nil

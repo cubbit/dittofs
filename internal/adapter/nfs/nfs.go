@@ -66,6 +66,7 @@ type Server struct {
 	*core.Server
 	vfs     vfs.Service
 	notices vfs.Callbacks
+	owners  *protocol.Owners // NFSv4.0's owners' last replies, closed at Stop
 	tls     *tlsConfigs
 	// reconf holds Reconfigure's three steps together, so a second
 	// Reconfigure cannot prune what the first is still applying.
@@ -89,6 +90,15 @@ func (s *Server) Start(ctx context.Context) error {
 		return errors.Join(err, s.Stop(ctx))
 	}
 	return nil
+}
+
+// Stop stops core's server, then closes the owners' last replies, so their
+// charges leave the connection-state budget with the adapter and a request
+// the drain abandoned keeps nothing after (RFC 24 section 2.7).
+func (s *Server) Stop(ctx context.Context) error {
+	err := s.Server.Stop(ctx)
+	s.owners.Close()
+	return err
 }
 
 // wiring is what one adapter instance's NLM grants run on: the clock
@@ -186,7 +196,7 @@ func build(d adapter.Deps, s settings.NFS, w wiring) (*Server, error) {
 		return srv.Health().State == adapter.StateStopped
 	}
 
-	return &Server{Server: srv, vfs: d.VFS, notices: nh.Callbacks(0, vfs.ProtocolNLM), tls: tls}, nil
+	return &Server{Server: srv, vfs: d.VFS, notices: nh.Callbacks(0, vfs.ProtocolNLM), owners: h.Owners, tls: tls}, nil
 }
 
 // Reconfigure moves the server to what n names, loading what n's TLS names
@@ -391,12 +401,28 @@ func (hostClock) After(d time.Duration) <-chan struct{} {
 	return ch
 }
 
+// ownersCeiling is the most of the connection-state budget the owners' last
+// replies hold: a fixed share of it, an eighth of the 512 MiB pool the node
+// builds, so a client churning opens evicts only kept replies and never
+// crowds out a session.
+//
+// ponytail: a fixed figure, since a budget gives no reading of its ceiling
+// (RFC 24 section 2.5 declares Reserve, Reclaim and Reserved alone) and the
+// node's pools are fixed figures too, as the ponytail at their build in
+// internal/node says; under a smaller pool, a test's, the pool alone bounds
+// the table. Make it an eighth of the pool the adapter is handed when the
+// node derives its pools from the memory limit (RFC 24 section 2.7) and a
+// budget's ceiling can be read.
+const ownersCeiling int64 = 64 << 20
+
 // handlers builds NFSv4's handlers: the service its operations call, the
 // constructor of the callbacks value Connect registers per client (RFC 20
 // section 3.3), the table of proposals EXCHANGE_ID holds until their confirm
-// and the node's sessions, which that constructor's value ends at a lease's
-// expiry, what the node is called to a client, and the node's retrier and
-// logger, which repeat and report the Disconnect of a session's end.
+// and the node's sessions, and the NFSv4.0 owners' last replies, charged to
+// the connection-state budget (RFC 21 section 4.2), which that constructor's
+// value ends and drops at a lease's expiry, what the node is called to a
+// client, and the node's retrier and logger, which repeat and report the
+// Disconnect of a session's end.
 //
 // ponytail: nothing sweeps the proposals but the calls that touch the table,
 // since core gives a protocol no hook at Stop to end a ticker with; an idle
@@ -406,11 +432,13 @@ func (hostClock) After(d time.Duration) <-chan struct{} {
 // Stop when core has that hook.
 func handlers(d adapter.Deps) *v4.Handlers {
 	sessions := protocol.NewSessions(d.Budgets, hostClock{}, rand.Reader)
+	owners := protocol.NewOwners(d.Budgets.Connection, ownersCeiling)
 
 	return &v4.Handlers{
 		VFS:       d.VFS,
-		Callbacks: newCallbacks(sessions),
+		Callbacks: newCallbacks(sessions, owners),
 		Sessions:  sessions,
+		Owners:    owners,
 		Server:    v4.Server(d.Server),
 		Retry:     d.Retry,
 		Log:       d.Logger,
