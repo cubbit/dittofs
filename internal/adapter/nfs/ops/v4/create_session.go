@@ -311,7 +311,8 @@ func (h *Handlers) fromProposal(
 // confirms the proposal and writes the record's sequence ID and reply, and
 // ends the session again on any failure before the record is written, which
 // returns its charge and a limiter no session used. Once the record holds
-// the reply the session stays: a replay finds it there.
+// the reply the session stays: a replay finds it there, unless the client
+// proves gone when its callbacks register, which ends its sessions.
 func (h *Handlers) build(
 	ctx context.Context,
 	r *core.Request,
@@ -363,6 +364,13 @@ func (h *Handlers) build(
 	}
 
 	if err := h.attach(ctx, r, sess, b.info, b.proposal != nil); err != nil {
+		// A client the service finds gone has no live session: its sessions
+		// end here, as SEQUENCE's renewal ends them.
+		var gone *vfs.StateError
+		if errors.As(err, &gone) && gone.Kind == vfs.StateStaleClient {
+			h.Sessions.EndClient(cl)
+		}
+
 		return createSessionRes{}, false, err
 	}
 
@@ -563,7 +571,9 @@ func (h *Handlers) settle(
 // the callbacks with Connect: again, so the service sees the back channel the
 // session has, or for the first time on this node, where the client was
 // confirmed before and no Connect of this call ran. A confirm already ran its
-// Connect, so a session with no back channel makes none more (connected).
+// Connect, so a session with no back channel makes none more (connected). The
+// Connect names the client ID the session holds and creates no record: a
+// client that lapsed is answered stale client, and the caller starts over.
 func (h *Handlers) attach(
 	ctx context.Context,
 	r *core.Request,
@@ -590,6 +600,8 @@ func (h *Handlers) attach(
 	if connected && !back {
 		return nil
 	}
+
+	info.HeldID = sess.Client
 
 	_, _, err := h.VFS.Connect(ctx, r.Call, info, h.Callbacks(sess.Client, vfs.ProtocolNFSv4))
 
