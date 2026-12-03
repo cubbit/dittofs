@@ -58,19 +58,18 @@ var openOwnerList = func() string {
 }()
 
 // classOwner maps the call a `stub: <Call>` message names to the open epic
-// that writes it. Repack, Forget and repack_copy are landed code on this
-// branch and map to no owner: a row failing on one is a defect there, and its
-// message names no stub the table can route, so the classifier rejects it
-// until it gets an owner of its own.
+// that writes it. Repack, Forget, repack_copy and Inspect.Verify are landed
+// code on this branch and map to no owner: a row failing on one is a defect
+// there, and its message names no stub the table can route, so the
+// classifier rejects it until it gets an owner of its own.
 var classOwner = map[string]string{
-	"MarkOffloaded":  "#3379",
-	"Offload":        "#3379",
-	"Release":        "#3379",
-	"Unmark":         "#3379",
-	"Hold":           "#3379",
-	"Stamp":          "#3379",
-	"Restamp":        "#3596",
-	"Inspect.Verify": "#3596",
+	"MarkOffloaded": "#3379",
+	"Offload":       "#3379",
+	"Release":       "#3379",
+	"Unmark":        "#3379",
+	"Hold":          "#3379",
+	"Stamp":         "#3379",
+	"Restamp":       "#3596",
 }
 
 // stubClass names the call a `stub: ` message stops at: the identifier up to

@@ -269,6 +269,7 @@ type Core struct {
 	shares        shareLedger
 	clock         core.Clock     // the injected clock, read for the write time a dirty write carries
 	identity      core.JournalID // the journal identity the records' headers verify against
+	fs            storage.FS     // the filesystem the durability layer observes, for the inspection pass (Verify)
 	counters      *index.Counters
 	set           *segment.Set
 	pool          *segment.Pool
@@ -313,6 +314,14 @@ type Core struct {
 	// ackBeforeHolders, when set, runs between an acknowledgement's drops
 	// and its holders' retirements: a test seam, nil in production.
 	ackBeforeHolders func([]core.SegmentID)
+
+	// forgetEpoch counts the forgets the core has begun. Verify reads it
+	// around its Unindexed comparison, for a forget drops the live index's
+	// entries before the set's per-tag figures release them, and a pass
+	// whose comparison ran inside that window would report the forgotten
+	// tag's records as unindexed — the figures alone cannot tell the
+	// window from a forget that finished.
+	forgetEpoch atomic.Uint64
 
 	held, dirty, retained atomic.Int64
 	writtenBytes          atomic.Uint64
@@ -378,6 +387,28 @@ type Core struct {
 	// and reading its records. It is nil outside tests, for the same reason
 	// afterAppend is.
 	beforeRead func()
+
+	// afterForget is a test seam that parks a forget between its index
+	// drop and its figure release — the window a concurrent Verify reads
+	// the entries dropped and the figures still charged. It is nil outside
+	// tests, for the same reason afterAppend is.
+	afterForget func()
+
+	// testSetMoved is a test seam that answers Verify's set-moved check
+	// in place of the rows' own comparison, so a row can prove the epoch
+	// path in isolation: a forget moves the rows on its own (its record's
+	// append can roll the stream), and the two withholders overlap on
+	// the same window, so a row that pins the bump's place must hold the
+	// other withholder back. It is nil in production, where the rows'
+	// comparison answers.
+	testSetMoved func() bool
+
+	// afterVerifyListing is a test seam parked between the pass's two
+	// checkpoint reads — the epoch read and the listing both done, the
+	// comparison not begun — the one place a row can put another caller
+	// deterministically inside the window the epoch guards. It is nil
+	// outside the rows that park it.
+	afterVerifyListing func()
 
 	// afterCorrupt is a test seam that holds a read or a Since between Corrupt's answer
 	// and the read of a copy it named. It is nil outside tests, for the same
@@ -659,6 +690,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	}
 	c.dur = d
 	fs := d.Observe(deps.FS)
+	c.fs = fs
 
 	// The spare maker reserves every segment it allocates against the
 	// maximum: zero keeps the maker unbounded, as the core was before the

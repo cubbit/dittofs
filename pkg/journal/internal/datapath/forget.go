@@ -245,6 +245,14 @@ func (c *Core) Forget(ctx context.Context, tag core.ShareTag) error {
 		return err
 	}
 
+	// The epoch moves first, before the index's entries drop: a pass
+	// that reads it around its comparison and finds it changed knows a
+	// forget raced it, and whatever the window did to the index — the
+	// entries gone here, the tag's figures still charged until the
+	// ForgetTag below — the pass withholds its Unindexed half rather
+	// than trust either read.
+	c.forgetEpoch.Add(1)
+
 	// The drop, per file under its append domain, the index held for the
 	// write: the delta runs through Account as any index change does, and
 	// the segments whose held bytes fell are collected for the offers after
@@ -294,6 +302,15 @@ func (c *Core) Forget(ctx context.Context, tag core.ShareTag) error {
 	// on. Before the re-test the offers below would read the segments still
 	// held and skip them.
 	c.liveness.Retest(files...)
+
+	// afterForget is a test seam that parks the forget between its index
+	// drop and the rest of its release — exactly the window the epoch
+	// guards: the entries gone from the live index, the tag's figures
+	// still charging the set, its segments still held. It is nil in
+	// production, where nothing parks a forget.
+	if c.afterForget != nil {
+		c.afterForget()
+	}
 
 	// The emptied segments are offered to the retirement worker with the
 	// forget record as the causality record the offer's gate reads — the

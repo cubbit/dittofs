@@ -10,6 +10,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest/raw"
 )
 
 // The checks here fail by leaving an operator unable to tell which of two
@@ -625,5 +626,168 @@ func TestRFC1D_VerificationReports(t *testing.T) {
 	}
 	if got := f.J.Stats().Counters.CorruptExtentsDataLoss; got != losses {
 		t.Fatalf("Verify dropped %d extents as corrupt; it reports and never repairs", got-losses)
+	}
+}
+
+// TestRFC1D_VerificationNamesTheUnindexed checks the other half of the
+// verification report (RFC 1 section 4.4): a whole record planted into the
+// journal's own live segment, one no write of this journal made and its
+// index never held, is named by the report as a record the index must hold
+// and lacks — and nothing else is reported, the journal is not stopped, and
+// the planted record is not served.
+func TestRFC1D_VerificationNamesTheUnindexed(t *testing.T) {
+	f := journaltest.New(t)
+	a := writeSynced(t, f, 0, 0, 0, 4096)
+
+	// The planted record: a whole write under the journal's identity, in the
+	// zero room its active segment holds past the stream's own records —
+	// restored content from a writer the journal never knew, the shape the
+	// fold names — holding an extent of a fresh file at an offset no held
+	// entry covers. Planted live, through the seam, so recovery has had no
+	// chance to fold it into the index the journal serves.
+	name := segmentName(entryAt(t, f, a.id, 0).Location.Segment)
+	at := int64(entryAt(t, f, a.id, 0).Location.Offset) + raw.RecordHeaderSize + 8 + 4096
+	at = (at + 7) &^ 7 // the first whole record slot past the write's own record
+	size := 4096
+	extent := journal.Extent{Off: 1 << 20, Len: int64(size)}
+	planted := journaltest.File(7)
+	version := raw.Version{Epoch: a.version.Epoch, Counter: a.version.Counter + 1}
+	record := raw.Record{
+		Kind: 1, FileID: planted.Bytes(), Offset: uint64(extent.Off), Length: uint64(size),
+		Seq: 1 << 40, Version: version, Tag: uint32(journaltest.Tag(0)),
+		Identity:     journalIdentity(t, f),
+		Segment:      uint64(entryAt(t, f, a.id, 0).Location.Segment),
+		RecordOffset: uint32(at),
+		Write:        &raw.WriteBody{Payload: pattern("unindexed", size)},
+	}
+	overwrite(t, f, name, at, record.Bytes())
+
+	report, err := f.J.Inspect().Verify(t.Context())
+	stub(t, "Inspect.Verify", err)
+	if err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	want := journal.UnindexedRecord{
+		File:    planted,
+		Extent:  extent,
+		Version: journal.Version{Epoch: version.Epoch, Counter: version.Counter},
+	}
+	if len(report.Unindexed) != 1 || report.Unindexed[0].File != want.File ||
+		report.Unindexed[0].Extent != want.Extent ||
+		report.Unindexed[0].Record.Segment != entryAt(t, f, a.id, 0).Location.Segment ||
+		report.Unindexed[0].Record.Offset != at {
+		t.Fatalf("Verify reported %+v unindexed, want the one planted record %+v at %s:%d",
+			report.Unindexed, want, name, at)
+	}
+	if len(report.Unsupported) != 0 || len(report.BadFooters) != 0 || report.FootprintMismatch != 0 {
+		t.Fatalf("Verify reported a disagreement beside the planted record: %+v", report)
+	}
+
+	// Verify changed nothing: the index still holds its own writes alone,
+	// and the journal still serves them.
+	if entries, err := f.J.Inspect().File(a.id); err != nil || len(entries) != 1 {
+		t.Fatalf("after verify, the written file's entries are %+v (err %v), want its one held piece unchanged", entries, err)
+	}
+	wantBytes(t, f.Share(0), a.id, 0, a.p)
+	_, missing, err := readAt(t, f.Share(0), planted, extent.Off, size)
+	if err != nil || len(missing) == 0 {
+		t.Fatalf("the planted extent reads as held (err %v, missing %v); the report's word for it is a diagnosis, never a placement", err, missing)
+	}
+}
+
+// TestRFC1D_VerificationNamesTheUnindexedOfAClosedShare checks the second
+// half of the forget rule's edge: a share whose handle has closed keeps its
+// records charged in the set, so a record its fold holds that the live
+// index lacks is still named. A skip keyed on open handles would have
+// quietly emptied this row; the charge is what a forget releases, and a
+// closed share is not one.
+func TestRFC1D_VerificationNamesTheUnindexedOfAClosedShare(t *testing.T) {
+	f := journaltest.New(t)
+	a := writeSynced(t, f, 0, 0, 0, 4096)
+
+	// The handle closes before the pass: the share's records stay charged
+	// in the set, and the journal keeps serving them once re-attached.
+	if err := f.Detach(0); err != nil {
+		t.Fatalf("close share 0's handle: %v", err)
+	}
+
+	name := segmentName(entryAt(t, f, a.id, 0).Location.Segment)
+	at := int64(entryAt(t, f, a.id, 0).Location.Offset) + raw.RecordHeaderSize + 8 + 4096
+	at = (at + 7) &^ 7
+	size := 4096
+	extent := journal.Extent{Off: 1 << 20, Len: int64(size)}
+	planted := journaltest.File(7)
+	version := raw.Version{Epoch: a.version.Epoch, Counter: a.version.Counter + 1}
+	record := raw.Record{
+		Kind: 1, FileID: planted.Bytes(), Offset: uint64(extent.Off), Length: uint64(size),
+		Seq: 1 << 40, Version: version, Tag: uint32(journaltest.Tag(0)),
+		Identity:     journalIdentity(t, f),
+		Segment:      uint64(entryAt(t, f, a.id, 0).Location.Segment),
+		RecordOffset: uint32(at),
+		Write:        &raw.WriteBody{Payload: pattern("closed-share", size)},
+	}
+	overwrite(t, f, name, at, record.Bytes())
+
+	report, err := f.J.Inspect().Verify(t.Context())
+	stub(t, "Inspect.Verify", err)
+	if err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	if len(report.Unindexed) != 1 || report.Unindexed[0].File != planted {
+		t.Fatalf("Verify reported %+v unindexed over a closed share, want the one planted record of %v", report.Unindexed, planted)
+	}
+	if report.UnindexedWithheld {
+		t.Fatalf("the report withheld the half it drew a row from, want the flag naming only a withheld comparison")
+	}
+}
+
+// TestRFC1D_VerificationQuietsUnderAForgottenTag checks the forget rule's
+// own half: once the journal has forgotten the share — its record bytes
+// released from the set, its durable forget record landed — a record its
+// fold holds that the live index lacks is not named: the records it would
+// report are dropped, and the forget is the agreement every one is. The
+// row pins the deterministic bound of the race, the completed forget; the
+// mid-pass window is the same predicate, whose release the figures keep.
+func TestRFC1D_VerificationQuietsUnderAForgottenTag(t *testing.T) {
+	f := journaltest.New(t)
+	a := writeSynced(t, f, 0, 0, 0, 4096)
+
+	name := segmentName(entryAt(t, f, a.id, 0).Location.Segment)
+	at := int64(entryAt(t, f, a.id, 0).Location.Offset) + raw.RecordHeaderSize + 8 + 4096
+	at = (at + 7) &^ 7
+	size := 4096
+	extent := journal.Extent{Off: 1 << 20, Len: int64(size)}
+	planted := journaltest.File(7)
+	version := raw.Version{Epoch: a.version.Epoch, Counter: a.version.Counter + 1}
+	record := raw.Record{
+		Kind: 1, FileID: planted.Bytes(), Offset: uint64(extent.Off), Length: uint64(size),
+		Seq: 1 << 40, Version: version, Tag: uint32(journaltest.Tag(0)),
+		Identity:     journalIdentity(t, f),
+		Segment:      uint64(entryAt(t, f, a.id, 0).Location.Segment),
+		RecordOffset: uint32(at),
+		Write:        &raw.WriteBody{Payload: pattern("forgotten", size)},
+	}
+	overwrite(t, f, name, at, record.Bytes())
+
+	// The forget releases the tag's record bytes from the set and its
+	// records from the live index alike: the fold's planted record, whose
+	// tag the figures no longer charge, is the agreement the forget is.
+	// The journal refuses a forget while a handle of the tag is open, so
+	// the handle closes first — the charge outliving the handle the
+	// closed-share row above pins the other way.
+	if err := f.Detach(0); err != nil {
+		t.Fatalf("close share 0's handle: %v", err)
+	}
+	if err := f.J.Forget(t.Context(), journaltest.Tag(0)); err != nil {
+		t.Fatalf("forget the share: %v", err)
+	}
+
+	report, err := f.J.Inspect().Verify(t.Context())
+	stub(t, "Inspect.Verify", err)
+	if err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	if len(report.Unindexed) != 0 {
+		t.Fatalf("Verify reported %+v unindexed under a forgotten tag, want none: the forget dropped the records the comparison would name", report.Unindexed)
 	}
 }

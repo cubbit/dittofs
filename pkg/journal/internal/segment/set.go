@@ -1517,3 +1517,25 @@ func (s *Set) Check() error {
 	return fmt.Errorf("%w: the counts do not match the set: %d segments vs %d, %d sealed vs %d, %d spares vs %d",
 		ErrMismatch, s.c.Segments.Load(), segments, s.c.Sealed.Load(), sealed, s.c.Spares.Load(), spares)
 }
+
+// FootprintMismatch answers, under the one hold of s.mu that keeps the
+// walk and the counters from straddling a change, the accounted footprint
+// minus the sum the set's own segments and spares make of it: every
+// segment's accounted size plus every spare at the cap — the same sum
+// Check and the reclaimer's bounds walk. It is the figure the journal's
+// verification reports (RFC 1 §4.4), taken whole because a rotation or a
+// refill a concurrent pass spanned would otherwise read as drift: the
+// segment that just entered raises UsedBytes before its row enters the sum,
+// and one that just left the other way round, so a pass that reads the two
+// apart can name a mismatch the set never had.
+func (s *Set) FootprintMismatch() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var sum int64
+	for _, e := range s.segs {
+		sum += e.size
+	}
+	sum += int64(len(s.spares)) * s.cap
+	return s.c.UsedBytes.Load() - sum
+}
