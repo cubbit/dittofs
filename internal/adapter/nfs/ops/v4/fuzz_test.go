@@ -325,7 +325,7 @@ func sequenceSeed(minor uint32) []byte {
 // stateid standing for a special one; a reference names what its bytes hold
 // by RFC 21 section 5.2's layout, read here by hand, with the current
 // filehandle in it, and spells back through pkg/vfs's codec to the same
-// bytes, the anonymous open only for the anonymous stateid or, where no data
+// seqid and other, the anonymous open only for the anonymous stateid or, where no data
 // changes, the bypass one. The bytes past the first stateid, where they hold
 // another, are the current stateid a member set, which the current stateid
 // names with its seqid zeroed (RFC 8881 section 8.2.3); the minor version
@@ -393,11 +393,8 @@ func FuzzStateid(f *testing.F) {
 		if want.Kind == 0 || !reflect.DeepEqual(ref, want) {
 			t.Fatalf("%x names %+v; its bytes hold %+v", b, ref, want)
 		}
-		var spelt [stateidSize]byte
-		binary.BigEndian.PutUint32(spelt[:wire.XDRUnit], named.Seqid)
-		copy(spelt[wire.XDRUnit:], named.Other[:])
-		if back, err := vfs.EncodeStateID(ref.State); err != nil || back != spelt {
-			t.Fatalf("%x names %+v, which spells back as %x, %v", b, ref, back, err)
+		if seq, other, err := vfs.EncodeStateID(ref.State); err != nil || (stateid4{Seqid: seq, Other: other}) != named {
+			t.Fatalf("%x names %+v, which spells back as %08x %x, %v", b, ref, seq, other, err)
 		}
 	})
 }

@@ -10,13 +10,15 @@ import (
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
-func stateID(t testing.TB, s string) [16]byte {
+// stateID splits a stateid's 16 bytes, spelled in hex, into its seqid, the
+// first 4, big-endian, and its other.
+func stateID(t testing.TB, s string) (uint32, [12]byte) {
 	t.Helper()
 	b, err := hex.DecodeString(s)
 	if err != nil || len(b) != 16 {
 		t.Fatalf("bad vector %q", s)
 	}
-	return [16]byte(b)
+	return binary.BigEndian.Uint32(b), [12]byte(b[4:])
 }
 
 // The stateid vectors are spelled byte by byte from the wire layout: seqid,
@@ -54,16 +56,16 @@ func TestStateIDGolden(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			b := stateID(t, c.wire)
-			got, err := vfs.DecodeStateID(b)
+			seq, other := stateID(t, c.wire)
+			got, err := vfs.DecodeStateID(seq, other)
 			if err != nil {
 				t.Fatalf("decode: %v", err)
 			}
 			if got.Kind != c.ref.Kind || got.State != c.ref.State || got.Open != 0 || got.Handle != nil {
 				t.Fatalf("decode = %+v, want %+v", got, c.ref)
 			}
-			if enc, err := vfs.EncodeStateID(c.ref.State); err != nil || enc != b {
-				t.Fatalf("encode = %x, %v; want %x", enc, err, b)
+			if encSeq, enc, err := vfs.EncodeStateID(c.ref.State); err != nil || encSeq != seq || enc != other {
+				t.Fatalf("encode = %08x %x, %v; want %08x %x", encSeq, enc, err, seq, other)
 			}
 		})
 	}
@@ -138,8 +140,8 @@ func TestEncodeRefusesWhatDoesNotFit(t *testing.T) {
 		"watch, no stateid's":  {Type: vfs.StateWatch, Token: 1},
 		"type past the 3 bits": {Type: 9, Token: 1},
 	} {
-		if b, err := vfs.EncodeStateID(r); !errors.Is(err, vfs.ErrInvalid) {
-			t.Errorf("stateid, %s: %x, %v; want ErrInvalid", name, b, err)
+		if seq, other, err := vfs.EncodeStateID(r); !errors.Is(err, vfs.ErrInvalid) {
+			t.Errorf("stateid, %s: %08x %x, %v; want ErrInvalid", name, seq, other, err)
 		}
 	}
 	for name, ref := range map[string]vfs.OpenRef{
@@ -166,19 +168,19 @@ func TestEncodeRefusesWhatDoesNotFit(t *testing.T) {
 // their seeds.
 func FuzzDecodeStateID(f *testing.F) {
 	f.Add(make([]byte, 16))
-	seed := stateID(f, "00000007"+"29"+"0a0b0c"+"0102030405060708")
-	f.Add(seed[:])
+	seed, _ := hex.DecodeString("00000007" + "29" + "0a0b0c" + "0102030405060708")
+	f.Add(seed)
 	f.Fuzz(func(t *testing.T, in []byte) {
 		if len(in) != 16 {
 			return
 		}
-		b := [16]byte(in)
-		ref, err := vfs.DecodeStateID(b)
+		seq, other := binary.BigEndian.Uint32(in), [12]byte(in[4:])
+		ref, err := vfs.DecodeStateID(seq, other)
 		if err != nil {
 			return
 		}
-		if enc, err := vfs.EncodeStateID(ref.State); err != nil || enc != b {
-			t.Fatalf("%x decoded and re-encoded as %x, %v", b, enc, err)
+		if encSeq, enc, err := vfs.EncodeStateID(ref.State); err != nil || encSeq != seq || enc != other {
+			t.Fatalf("%x decoded and re-encoded as %08x %x, %v", in, encSeq, enc, err)
 		}
 	})
 }

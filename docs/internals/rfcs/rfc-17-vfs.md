@@ -1456,8 +1456,8 @@ service's answer when the value is used â€” `ErrStale`, or a `StateError` kind â
 never the codec's.
 
 ```go
-func EncodeStateID(ref OpenRef, seq uint32) [16]byte // names indicative
-func DecodeStateID(b [16]byte) (OpenRef, uint32, error) // malformed bytes only; never a lookup
+func EncodeStateID(r StateRef) (seq uint32, other [12]byte, err error) // names indicative
+func DecodeStateID(seq uint32, other [12]byte) (OpenRef, error)          // malformed bytes only; never a lookup
 func EncodeFileID(ref OpenRef) (persistent uint64)
 func DecodeFileID(persistent uint64) (OpenRef, error)
 ```

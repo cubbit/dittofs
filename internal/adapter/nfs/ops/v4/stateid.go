@@ -1,13 +1,11 @@
 package v4
 
 import (
-	"encoding/binary"
 	"errors"
 	"math"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
-	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -17,10 +15,6 @@ type stateid4 struct {
 	Seqid uint32
 	Other [12]byte
 }
-
-// stateidSize is a stateid4's bytes as pkg/vfs's codec reads them: the seqid,
-// one XDR unit, big-endian, then other (RFC 21 section 5.2).
-const stateidSize = wire.XDRUnit + len(stateid4{}.Other)
 
 // errBadStateid is a stateid that names no state this server could hold: a
 // seqid beside an all-zeros or all-ones other that no special stateid has,
@@ -67,7 +61,7 @@ func openRef(r *core.Request, s stateid4, changesData bool) (vfs.OpenRef, error)
 // stateRef is the reference s names on h. The anonymous stateid is h's
 // anonymous open, and so is the bypass stateid where the operation changes no
 // data. Every other is the open, lock state or delegation pkg/vfs's codec
-// reads from its bytes, its seqid and grace-instance bits with it, and h the
+// reads from its seqid and other, its seqid and grace-instance bits with it, and h the
 // handle the service holds its file against; it is errBadStateid where its
 // type tag names none of them, as the tag of an all-zeros or all-ones other,
 // 0 or 7, does beside any other seqid. Whether the state is held, stale or
@@ -90,10 +84,7 @@ func stateRef(s stateid4, h vfs.Handle, changesData bool) (vfs.OpenRef, error) {
 		}
 		return vfs.Anonymous(h), nil
 	}
-	var b [stateidSize]byte
-	binary.BigEndian.PutUint32(b[:wire.XDRUnit], s.Seqid)
-	copy(b[wire.XDRUnit:], s.Other[:])
-	ref, err := vfs.DecodeStateID(b)
+	ref, err := vfs.DecodeStateID(s.Seqid, s.Other)
 	if err != nil {
 		return vfs.OpenRef{}, errBadStateid
 	}

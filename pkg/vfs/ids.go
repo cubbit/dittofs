@@ -23,46 +23,52 @@ const openIDBits = 40
 // instanceBits is how many low bits of a grace instance a stateid carries.
 const instanceBits = 5
 
-// EncodeStateID spells r as an NFSv4 stateid: its seqid, big-endian, then
-// the 12 bytes of other: byte 0 holds the type in its low 3 bits and the
-// grace instance's low 5 bits in its high 5, bytes 1-3 the shard, big-endian,
-// and bytes 4-11 the token, big-endian. The zero StateRef is the anonymous
+// typeBits is how many low bits of a stateid other's byte 0 hold its type,
+// the grace instance's bits above them.
+const typeBits = 3
+
+// tokenAt is where a stateid other's token starts, past the type byte and the
+// shard's three bytes.
+const tokenAt = 4
+
+// EncodeStateID spells r as an NFSv4 stateid's seqid and other: the seqid is
+// r.Seq; byte 0 of other holds the type in its low 3 bits and the grace
+// instance's low 5 bits in its high 5, bytes 1-3 the shard, big-endian, and
+// bytes 4-11 the token, big-endian. The zero StateRef is the anonymous
 // stateid, all zeros. A type no stateid names, a shard at or past
 // entity.ShardLimit or an instance past 5 bits is ErrInvalid.
-func EncodeStateID(r StateRef) ([16]byte, error) {
-	var b [16]byte
+func EncodeStateID(r StateRef) (seq uint32, other [12]byte, err error) {
 	switch {
 	case r == StateRef{}:
-		return b, nil
+		return 0, other, nil
 	case r.Type != StateOpen && r.Type != StateLock && r.Type != StateGrant:
-		return b, fmt.Errorf("vfs: no stateid names state of type %d: %w", r.Type, ErrInvalid)
+		return 0, other, fmt.Errorf("vfs: no stateid names state of type %d: %w", r.Type, ErrInvalid)
 	case r.Shard >= entity.ShardLimit:
-		return b, fmt.Errorf("vfs: shard %d does not fit a stateid: %w", r.Shard, ErrInvalid)
+		return 0, other, fmt.Errorf("vfs: shard %d does not fit a stateid: %w", r.Shard, ErrInvalid)
 	case r.Instance >= 1<<instanceBits:
-		return b, fmt.Errorf("vfs: grace instance bits %d do not fit a stateid: %w", r.Instance, ErrInvalid)
+		return 0, other, fmt.Errorf("vfs: grace instance bits %d do not fit a stateid: %w", r.Instance, ErrInvalid)
 	}
-	binary.BigEndian.PutUint32(b[0:4], r.Seq)
-	b[4] = uint8(r.Type) | r.Instance<<3
-	b[5], b[6], b[7] = byte(r.Shard>>16), byte(r.Shard>>8), byte(r.Shard)
-	binary.BigEndian.PutUint64(b[8:16], r.Token)
-	return b, nil
+	other[0] = uint8(r.Type) | r.Instance<<typeBits
+	other[1], other[2], other[3] = byte(r.Shard>>16), byte(r.Shard>>8), byte(r.Shard)
+	binary.BigEndian.PutUint64(other[tokenAt:], r.Token)
+	return r.Seq, other, nil
 }
 
-// DecodeStateID reads a stateid as EncodeStateID spells it, its seqid as
-// State.Seq. All zeros is the anonymous open. Any other stateid whose type is
-// not an open, a lock state or a delegation is StateError BadState: the
-// special stateids other than all zeros are the adapter's to recognise
-// before decoding.
-func DecodeStateID(b [16]byte) (OpenRef, error) {
-	if b == ([16]byte{}) {
+// DecodeStateID reads a stateid's seqid and other as EncodeStateID spells
+// them, the seqid as State.Seq. All zeros is the anonymous open. Any other
+// stateid whose type is not an open, a lock state or a delegation is
+// StateError BadState: the special stateids other than all zeros are the
+// adapter's to recognise before decoding.
+func DecodeStateID(seq uint32, other [12]byte) (OpenRef, error) {
+	if seq == 0 && other == ([12]byte{}) {
 		return OpenRef{Kind: RefAnonymous}, nil
 	}
 	r := StateRef{
-		Type:     StateType(b[4] & 7),
-		Instance: b[4] >> 3,
-		Shard:    ShardID(b[5])<<16 | ShardID(b[6])<<8 | ShardID(b[7]),
-		Token:    binary.BigEndian.Uint64(b[8:16]),
-		Seq:      binary.BigEndian.Uint32(b[0:4]),
+		Type:     StateType(other[0] & (1<<typeBits - 1)),
+		Instance: other[0] >> typeBits,
+		Shard:    ShardID(other[1])<<16 | ShardID(other[2])<<8 | ShardID(other[3]),
+		Token:    binary.BigEndian.Uint64(other[tokenAt:]),
+		Seq:      seq,
 	}
 	switch r.Type {
 	case StateOpen:

@@ -18,7 +18,6 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsharness"
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
-	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
 )
@@ -215,11 +214,8 @@ func TestEachStateidNamesItsReference(t *testing.T) {
 		if l.ref.Kind == 0 {
 			continue
 		}
-		var want [stateidSize]byte
-		binary.BigEndian.PutUint32(want[:wire.XDRUnit], l.s.Seqid)
-		copy(want[wire.XDRUnit:], l.s.Other[:])
-		if back, err := vfs.EncodeStateID(l.ref.State); err != nil || back != want {
-			t.Errorf("%+v spells back as %x, %v; want %x", l.ref.State, back, err, want)
+		if seq, other, err := vfs.EncodeStateID(l.ref.State); err != nil || (stateid4{Seqid: seq, Other: other}) != l.s {
+			t.Errorf("%+v spells back as %08x %x, %v; want %x", l.ref.State, seq, other, err, l.s)
 		}
 	}
 }
