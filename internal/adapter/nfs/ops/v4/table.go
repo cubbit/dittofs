@@ -226,7 +226,8 @@ func Table(h *Handlers) *core.OpTable {
 		unsupported(2, opLayoutError, "LAYOUTERROR"),
 		unsupported(2, opLayoutStats, "LAYOUTSTATS"),
 		// An offload is named by the current filehandle and the stateid (RFC 7862
-		// sections 15.8.3 and 15.9.3).
+		// sections 15.8.3 and 15.9.3), though section 11.2 lists no
+		// NFS4ERR_NOFILEHANDLE for either operation.
 		from(2, core.Row[stateid4, void](opOffloadStatus, "OFFLOAD_STATUS", core.NeedsFH, offload)),
 		from(2, core.Row[stateid4, void](opOffloadCancel, "OFFLOAD_CANCEL", core.NeedsFH, offload)),
 		createRow,
