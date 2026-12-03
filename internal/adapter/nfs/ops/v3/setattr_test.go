@@ -132,14 +132,15 @@ func TestSetattrDropsADirectorysBefore(t *testing.T) {
 	}
 }
 
-// A uid no principal holds is NFS3ERR_INVAL and changes nothing, the mode
-// beside it included; uid 65534, which a file whose owner has no uid shows,
+// A uid or a gid no principal holds is NFS3ERR_INVAL and changes nothing,
+// the mode beside it included; uid 65534, which a file whose owner has no uid shows,
 // sets the owner to anonymous, which shows 65534 again, as cp -p's round trip
 // needs; a size past 2^63 - 1 is NFS3ERR_FBIG before any call, never a
 // negative size.
 func TestSetattrRefusals(t *testing.T) {
 	g := newRig(t)
 	h := g.create(t, g.rn.Mem.Store.Root, "f", vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o644)})
+	start := g.file(t, h)
 	unknown := sattr3{Mode: &setUint32{Value: 0o600}, UID: &setUint32{Value: 4242}}
 	got := g.call(t, procSetattr, &setattr3Args{Object: nfsFH3{Data: h}, NewAttributes: unknown}, adaptertest.Expect{NamesPrincipal: true})
 	if want := append(words(22), wccOf(nil, nil)...); !bytes.Equal(got, want) { // NFS3ERR_INVAL
@@ -147,6 +148,14 @@ func TestSetattrRefusals(t *testing.T) {
 	}
 	if f := g.file(t, h); f.Mode != 0o644 || f.Owner != g.admin.Identity.Evidence.Principal {
 		t.Errorf("an unknown uid's change left mode %o and owner %v, want 644 and the administrator", f.Mode, f.Owner)
+	}
+	unknownGroup := sattr3{Mode: &setUint32{Value: 0o600}, GID: &setUint32{Value: 4242}}
+	got = g.call(t, procSetattr, &setattr3Args{Object: nfsFH3{Data: h}, NewAttributes: unknownGroup}, adaptertest.Expect{NamesPrincipal: true})
+	if want := append(words(22), wccOf(nil, nil)...); !bytes.Equal(got, want) { // NFS3ERR_INVAL
+		t.Errorf("an unknown gid answered %x, want %x", got, want)
+	}
+	if f := g.file(t, h); f.Mode != 0o644 || f.Group != start.Group {
+		t.Errorf("an unknown gid's change left mode %o and group %v, want 644 and %v", f.Mode, f.Group, start.Group)
 	}
 
 	got = g.call(t, procSetattr, &setattr3Args{Object: nfsFH3{Data: h}, NewAttributes: sattr3{UID: &setUint32{Value: 65534}}}, setattr)
