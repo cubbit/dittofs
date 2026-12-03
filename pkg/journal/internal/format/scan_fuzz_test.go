@@ -629,14 +629,18 @@ func fuzzAssertPlanted(t *testing.T, seg, before []byte, scan Scan, err error, p
 		}
 	}
 
-	// An untouched planted marker seals the scan at its own slot.
+	// An untouched planted marker seals the scan at its own slot, unless
+	// the forward search reached it and a header verifies past it — a
+	// record attached or refused there — which proves it no seal.
 	if pl.seal >= 0 && pl.seal < end && untouched(pl.seal, int64(SealMarkerSize)) {
 		if err != nil {
 			return // a stop ended the scan before the marker was reached
 		}
-		if !scan.Sealed {
-			t.Errorf("planted: the untouched marker at %d did not seal the scan, which ended at %d", pl.seal, scan.End)
-		} else if scan.End != pl.seal {
+		verifiedPast := slices.ContainsFunc(scan.Records, func(r ScannedRecord) bool { return r.Header.Offset > pl.seal }) ||
+			slices.ContainsFunc(scan.Refused, func(h RecordHeader) bool { return h.Offset > pl.seal })
+		if !scan.Sealed && !verifiedPast {
+			t.Errorf("planted: the untouched marker at %d did not seal the scan, which ended at %d with no header verifying past the marker", pl.seal, scan.End)
+		} else if scan.Sealed && scan.End != pl.seal {
 			t.Errorf("planted: sealed at %d, want the untouched marker's own slot %d", scan.End, pl.seal)
 		}
 	}

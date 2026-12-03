@@ -512,6 +512,116 @@ func TestScanSealMarkerInPayloadDoesNotStopTheScan(t *testing.T) {
 	})
 }
 
+// TestScanGenuineMarkerInAPayloadIsNoSeal: a write whose payload begins with
+// a genuine seal marker — this journal's, this segment's, naming the very
+// offset it lies at, so it verifies there — is payload, never a seal, when
+// the scan reaches it. Inside a record whose header verified and whose body
+// did not, the span the header gives covers it; reached by the forward
+// search past a header that did not verify, a record header that verifies
+// past it proves it was no seal. A marker the search finds with nothing
+// verifying past it still seals: junk past it is the footer's.
+func TestScanGenuineMarkerInAPayloadIsNoSeal(t *testing.T) {
+	const (
+		writeMTimeSize = 8          // a write body's modification time, before its payload
+		lengthOff      = 40         // a record header's length field
+		lengthSize     = 8          // its width
+		damagedLength  = 4 << 20    // a length no record in these segments has
+		payloadTail    = 64         // the payload's bytes after the marker
+		flipInTail     = 40         // a payload byte past the marker, flipped to fail the body
+		junkTail       = 64         // the junk bytes planted past a marker that seals
+		junkByte       = byte(0xa5) // what they hold
+	)
+
+	// carrier builds the segment: two records, then the write carrying the
+	// marker at its payload's first byte, then, when after is set, one more
+	// record. It returns the segment, the carrier's slot, the marker's
+	// offset, and the next record's slot (or the size).
+	carrier := func(after bool) ([]byte, int64, int64, int64) {
+		seg, _ := scanSegment(t, testIdentity, scanTestRecords()[:2]...)
+		at := int64(len(seg))
+		markerOff := at + RecordHeaderSize + writeMTimeSize
+		marker := AppendSealMarker(nil, testIdentity, SealMarker{Segment: testSegment, Offset: markerOff})
+		if _, err := DecodeSealMarker(marker, testIdentity, testSegment, markerOff); err != nil {
+			t.Fatalf("the planted marker does not verify at %d, where it lies: %v; this check proves nothing", markerOff, err)
+		}
+		h, _ := scanKindBody(KindWrite)
+		h.Extent = core.Extent{Off: testRecordFileOffset, Len: SealMarkerSize + payloadTail}
+		body := RecordBody{MTime: testWriteMTime, Payload: slices.Concat(marker, scanPayload(payloadTail))}
+		seg, _ = scanAppend(t, seg, testIdentity, scanRecord{h: h, body: body})
+		next := int64(len(seg))
+		if after {
+			seg, _ = scanAppend(t, seg, testIdentity, scanTestRecords()[1])
+		}
+		return seg, at, markerOff, next
+	}
+
+	t.Run("the carrier's header damaged, a record past it", func(t *testing.T) {
+		seg, at, markerOff, next := carrier(true)
+		binary.LittleEndian.PutUint64(seg[at+lengthOff:at+lengthOff+lengthSize], damagedLength)
+
+		got, err := ScanSegment(bytes.NewReader(seg), int64(len(seg)), testIdentity, testSegment)
+		if err != nil {
+			t.Fatalf("ScanSegment = %v, want no error", err)
+		}
+		if got.Sealed {
+			t.Fatalf("sealed at %d, want not sealed: the marker at %d lies in a payload and a record verifies past it", got.End, markerOff)
+		}
+		if n := len(got.Records); n != 3 || got.Records[2].Header.Offset != next {
+			t.Fatalf("attached %d records %+v, want 3, the last at %d past the marker", n, got.Records, next)
+		}
+		want := ScanRange{Off: at, End: next, Kind: RangeBad}
+		if len(got.Ranges) != 1 || got.Ranges[0] != want {
+			t.Errorf("ranges = %+v, want the one bad range %+v", got.Ranges, want)
+		}
+		if !got.Resynced || got.End != int64(len(seg)) {
+			t.Errorf("resynced %v end %d, want resynced and the size %d", got.Resynced, got.End, len(seg))
+		}
+	})
+
+	t.Run("the carrier's body damaged, nothing past it", func(t *testing.T) {
+		seg, at, markerOff, _ := carrier(false)
+		seg[markerOff+SealMarkerSize+flipInTail] ^= junkByte
+
+		got, err := ScanSegment(bytes.NewReader(seg), int64(len(seg)), testIdentity, testSegment)
+		if err != nil {
+			t.Fatalf("ScanSegment = %v, want no error", err)
+		}
+		if got.Sealed {
+			t.Fatalf("sealed at %d, want not sealed: the marker at %d lies inside the refused record at %d", got.End, markerOff, at)
+		}
+		if len(got.Refused) != 1 || got.Refused[0].Offset != at {
+			t.Fatalf("refused %+v, want the carrier at %d", got.Refused, at)
+		}
+		want := ScanRange{Off: at, End: int64(len(seg)), Kind: RangeBad}
+		if len(got.Ranges) != 1 || got.Ranges[0] != want {
+			t.Errorf("ranges = %+v, want the one bad range %+v", got.Ranges, want)
+		}
+		if got.End != int64(len(seg)) {
+			t.Errorf("end %d, want the size %d", got.End, len(seg))
+		}
+	})
+
+	t.Run("a marker found by search with junk past it", func(t *testing.T) {
+		seg, _ := scanSegment(t, testIdentity, scanTestRecords()[:2]...)
+		damaged := int64(len(seg))
+		seg = append(seg, bytes.Repeat([]byte{junkByte}, junkTail)...)
+		seal := scanSeal(t, &seg, testIdentity, testSegment)
+		seg = append(seg, bytes.Repeat([]byte{junkByte}, junkTail)...)
+
+		got, err := ScanSegment(bytes.NewReader(seg), int64(len(seg)), testIdentity, testSegment)
+		if err != nil {
+			t.Fatalf("ScanSegment = %v, want no error", err)
+		}
+		if !got.Sealed || got.End != seal {
+			t.Fatalf("sealed %v end %d, want sealed at the marker's %d: nothing verifies past it", got.Sealed, got.End, seal)
+		}
+		want := ScanRange{Off: damaged, End: seal, Kind: RangeBad}
+		if len(got.Ranges) != 1 || got.Ranges[0] != want {
+			t.Errorf("ranges = %+v, want the one bad range %+v", got.Ranges, want)
+		}
+	})
+}
+
 // TestScanJournalBytesInAPayloadAttachNothing: a write whose payload holds a
 // copy of a segment of this journal — records at slots of its copy, a seal
 // marker included — attaches none of the copy's interior, whether the write
@@ -1032,7 +1142,7 @@ func TestScanSearchConsumesAnAllZeroWindowAsOne(t *testing.T) {
 			window:     make([]byte, min(scanWindow, size)),
 			headerOnly: true,
 		}
-		end, found, zeroRun, err := sc.search(tail)
+		end, found, zeroRun, err := sc.search(tail, tail)
 		if err != nil {
 			t.Fatalf("the search over the zero tail = %v, want no error", err)
 		}
@@ -1092,7 +1202,7 @@ func TestScanSearchConsumesAnAllZeroWindowAsOne(t *testing.T) {
 			window:     make([]byte, min(scanWindow, size)),
 			headerOnly: true,
 		}
-		end, found, zeroRun, err := sc.search(tail)
+		end, found, zeroRun, err := sc.search(tail, tail)
 		if err != nil {
 			t.Fatalf("the search over the junked zeros = %v, want no error", err)
 		}

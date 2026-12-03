@@ -476,9 +476,9 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The open counts the refused range and proceeds (the T7.17 half of this row is green); the remaining half fails on the planted marker itself: the copy is a genuine marker planted to verify at the offset it names, and the scan stops there, so a synced record past the payload never attaches — lost uncounted at the open. The record-layout row wants a scan never to stop at a marker a payload covers; the walk as written honours any verifying marker wherever it lies. Filed to the RFC 28 owner as #7183: until the ruling lands, this row stays graded red under it.'
-  issue: '#7183'
-  message: 'after a scan through the copied marker'
+  reason: 'The marker half is green: the scan steps past the genuine marker the payload carries, the record past it attaches, the carrier''s range counts and resyncs once. The row now fails on its torn-tail count alone, which fails the same with no marker in the payload: the open counts a torn tail for the other stream''s unsealed newest segment, whose one synced record is followed by nothing but zeros, as a plain crash over that one write counts one too. The zero-tail rule the zero-slot row waits on owns it.'
+  issue: '#3596'
+  message: 'the scan through the copied marker: TornTails = 1, ScanResyncs = 1, want 0 and 1'
 
 - test: TestRFC28C_SpareIsWholeOrAbsent/create
   status: fail

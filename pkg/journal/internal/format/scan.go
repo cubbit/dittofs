@@ -208,13 +208,17 @@ func scan(r io.ReaderAt, size int64, identity core.JournalID, segment core.Segme
 			// own examination judged it — goes back with the scan now, in
 			// step with everything attached before it: every header the
 			// scan hands back is ascending by its own offset.
+			// Its verified header also bounds the bytes it was written
+			// over, which the search reads as that record's payload.
+			covered := off
 			if s.refused != nil {
 				sc.Refused = append(sc.Refused, *s.refused)
+				covered = off + s.refused.Size()
 			}
 			// A zero or bad slot the walk cannot step over by any length
 			// it knows: search forward for the next slot it can use, and
 			// report the bytes passed over as one range.
-			end, s, zeroRun, err := sc.search(off)
+			end, s, zeroRun, err := sc.search(off, covered)
 			// decision: the range's kind is decided by its bytes — every
 			// byte the search read zero, or at least one not — and never
 			// by the slot that started it, so a zero slot followed by
@@ -455,16 +459,28 @@ func (sc *scanner) examineRecord(b []byte, off int64) slot {
 // segment's end or a slot the scan can use — a record to attach, a
 // verifying seal marker to seal at, or an outcome to stop and return — and
 // at the same time tells whether every byte it read over is zero, from the
-// bytes it read them from.
+// bytes it read them from. Bytes below covered lie inside a record whose
+// header verified; a marker there is that record's payload.
 //
-// decision: the search stops at a verifying seal marker and reports the
-// range before it, exactly as the walk does, because "a seal marker that
-// verifies proves every record before it synced": a bad record or a zero
-// slot before such a marker is corruption for recovery to class, and "bytes
-// after a seal marker belong to the footer, never to records" — a scan that
-// stepped over the marker would read the footer as records. The marker's
-// own iteration proves the bytes before it; the report carries the range.
-// Overturned if the format rules a sealed segment is never scanned.
+// decision: a verifying seal marker the search finds is a candidate seal,
+// never a seal on sight, and one below covered — inside the span of a
+// record whose header verified, refused for its body — is not even that.
+// A writer seals only at a record slot past the last record, never inside a
+// record, so a marker a verified header's span covers is payload: a client's
+// bytes, which may hold a genuine marker planted at the very offset it
+// names. A candidate the search finds after damage no span settles, so the
+// search keeps reading past it: a record header that verifies past it —
+// attached, refused or a stop — proves it was not a seal, for "bytes after a
+// seal marker belong to the footer, never to records" and no footer byte
+// verifies as a header at its own offset; when none does, the search ends at
+// the candidate and the walk seals there, its range reported before it as
+// before, "a seal marker that verifies proves every record before it
+// synced". The search past a genuine marker reads the footer and trailer it
+// would have stopped short of, read and never judged. A marker the walk
+// steps onto from a record it attached is still a seal on sight
+// (scanner.examine). Overturned if the format ever writes a record past its
+// seal marker, or a footer byte can verify as a record header at its own
+// offset.
 //
 // ponytail: "The forward search reads the whole unwritten remainder of each
 // newest segment at open, up to one segment cap per stream." Upgrade to
@@ -481,9 +497,10 @@ func (sc *scanner) examineRecord(b []byte, off int64) slot {
 // can manufacture neither a bad range — the zero it never saw cannot stand
 // as a byte not zero — nor a zero one, and no resync is counted on the back
 // of bytes nobody read.
-func (sc *scanner) search(off int64) (end int64, found slot, zeroRun bool, err error) {
+func (sc *scanner) search(off, covered int64) (end int64, found slot, zeroRun bool, err error) {
 	end = sc.size
 	found = slot{outcome: slotNothing}
+	candidate, candidateZero := int64(-1), false
 	sc.searching = true
 	defer func() { sc.searching = false }()
 	// The walk's examination of off has already put [off, off+8) in the
@@ -503,8 +520,14 @@ func (sc *scanner) search(off int64) (end int64, found slot, zeroRun bool, err e
 		// whichever path found it.
 		if s.refused != nil {
 			sc.Refused = append(sc.Refused, *s.refused)
+			covered = max(covered, p+s.refused.Size())
+			candidate = -1 // a header verified past it: it was no seal
 		}
-		if s.outcome != slotNothing {
+		if s.outcome == slotSeal {
+			if p >= covered && candidate < 0 {
+				candidate, candidateZero = p, zeroRun
+			}
+		} else if s.outcome != slotNothing {
 			end = p
 			found = s
 			break
@@ -563,6 +586,11 @@ func (sc *scanner) search(off int64) (end int64, found slot, zeroRun bool, err e
 				p = pl - 8
 			}
 		}
+	}
+	if found.outcome == slotNothing && candidate >= 0 {
+		// No header verified past the candidate: it seals, and the range
+		// ends at it, its kind told by the bytes before it alone.
+		return candidate, slot{outcome: slotSeal}, candidateZero, nil
 	}
 	return end, found, zeroRun, nil
 }
