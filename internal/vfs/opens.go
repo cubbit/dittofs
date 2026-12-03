@@ -1,6 +1,7 @@
 package vfs
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -116,13 +117,28 @@ func (fs *Filesystem) Open(ctx context.Context, c vfs.Call, req vfs.OpenRequest)
 // openLocked is one attempt of an open by name, seen the file the name named
 // when looked up, nil for none. It holds the directory's admission lock and
 // seen's, or, to create, the directory's create locks and the admission lock
-// of the ID the new file will take, and looks the name up again under them:
-// again is set when it moved.
+// of the ID the new file will take, or of seen for an exclusive create, and
+// looks the name up again under them: again is set when it moved. An
+// exclusive create, CreateNew with a verifier, of a name already taken is
+// ErrExist before any right is decided where the file's verifier is not the
+// request's, and otherwise still made as a create, so the store answers the
+// file it made: the retry of a create whose answer was lost (RFC 7 section
+// 2.10).
+//
+// decision: the retry is granted as the create was where the caller owns
+// the file, its creator retrying, and decided as an open of an existing file
+// otherwise, since a verifier is the client's own choice and may be guessed
+// or quoted by another caller. Overturned if a client is seen creating a file
+// another principal owns and failing its retry.
 func (fs *Filesystem) openLocked(ctx context.Context, a *admitted, c vfs.Call, req vfs.OpenRequest, seen *vfs.File) (_ vfs.OpenResult, again bool, _ error) {
 	id := entity.NewFileID()
+	exclusive := req.Disposition == vfs.CreateNew && req.Create.Verifier != nil
 	set := creating(req.Dir)
 	set.Admit = append(set.Admit, lockorder.Key(id))
-	if seen != nil {
+	switch {
+	case seen != nil && exclusive:
+		set.Admit[len(set.Admit)-1] = lockorder.Key(seen.ID)
+	case seen != nil:
 		k := lockorder.Key(seen.ID)
 		set = lockorder.Set{Admit: []lockorder.Key{lockorder.Key(fileOf(req.Dir)), k}}
 		if overwrites(req.Disposition) {
@@ -140,22 +156,22 @@ func (fs *Filesystem) openLocked(ctx context.Context, a *admitted, c vfs.Call, r
 	if err != nil || (f == nil) != (seen == nil) || f != nil && f.ID != seen.ID {
 		return vfs.OpenResult{}, err == nil, err
 	}
-	if f != nil {
-		if req.Disposition == vfs.CreateNew {
-			return vfs.OpenResult{}, false, vfs.ErrExist
-		}
+	switch {
+	case f != nil && req.Disposition == vfs.CreateNew && !exclusive,
+		f != nil && exclusive && !bytes.Equal(f.CreateVerifier, req.Create.Verifier[:]):
+		return vfs.OpenResult{}, false, vfs.ErrExist
+	case f != nil && !exclusive:
 		r, after, err := fs.grant(ctx, a, c, req, entity.NewHandle(a.share.ID, f.ID), *f, false)
 		undone = after
 		return r, false, err
-	}
-	if !creates(req.Disposition) {
+	case !creates(req.Disposition):
 		return vfs.OpenResult{}, false, vfs.ErrNotFound
 	}
 	cr, err := fs.createLocked(ctx, a, c, vfs.OpOpen, req.Dir, req.Name, req.Create, id)
 	if err != nil {
 		return vfs.OpenResult{}, false, err
 	}
-	r, after, err := fs.grant(ctx, a, c, req, cr.Handle, cr.File, true)
+	r, after, err := fs.grant(ctx, a, c, req, cr.Handle, cr.File, f == nil || cr.File.Owner == a.caller.Principal)
 	undone = after
 	if err == nil {
 		r.Created, r.Dir = true, &cr.Dir
