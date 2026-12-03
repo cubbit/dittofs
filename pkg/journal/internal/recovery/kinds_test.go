@@ -944,6 +944,9 @@ func TestRunHoldsAReadTheVerifyCannotComplete(t *testing.T) {
 		File:         kindsFile(1),
 		Tag:          7,
 		Direct:       true,
+		Record:       format.KindWrite,
+		Seq:          60,
+		Version:      core.Version{Counter: 5},
 	}
 	found := false
 	for _, ref := range st.Unread {
@@ -1045,6 +1048,9 @@ func TestRunHoldsAReadTheAsideBodyCannotComplete(t *testing.T) {
 		File:         file,
 		Tag:          7,
 		Direct:       true,
+		Record:       format.KindLoss,
+		Seq:          9,
+		Version:      core.Version{Counter: 301},
 	}
 	found := false
 	for _, ref := range st.Unread {

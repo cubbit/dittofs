@@ -304,8 +304,9 @@ func (s *Selector) selectSkipping(
 //
 // decision: an unread header-only record always pins. It carries no extent to
 // ask the index about, and what it says (a removal, an offloaded mark, a loss)
-// may still be the only thing that does. Revisit if the unread set learns what
-// a header-only record names.
+// may still be the only thing that does. The set knows such a record's kind
+// and version, never its extent or body. Revisit if the unread set learns
+// what a header-only record names.
 //
 // decision: an unread content record that no file of the segment names, held
 // or retained, pins nothing: its bytes back no read and no retained piece, so

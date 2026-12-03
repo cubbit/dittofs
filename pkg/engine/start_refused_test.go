@@ -14,11 +14,12 @@ import (
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
-// A lost tail is one of the refusals the journal's own Open answers at
-// recovery, wrapped around ErrOpenRefused as RFC 1 §3's refused open is.
-func lostTailRefusal() error {
+// A record the recovery cannot copy out of a segment it ends is one of the
+// refusals the journal's own Open answers at recovery, wrapped around
+// ErrOpenRefused as RFC 1 §3's refused open is.
+func copyRefusal() error {
 	return fmt.Errorf(
-		"journal: the mark below segment 3 names a lost synced tail: %w",
+		"journal: the record of seq 9 at 4096 of segment 3 does not decode or verify on the emptying's read: %w",
 		journal.ErrOpenRefused,
 	)
 }
@@ -42,8 +43,8 @@ func TestStartLeavesARefusedReopensSharesUnattached(t *testing.T) {
 		condition string
 	}{
 		{
-			name:      "a lost synced tail",
-			refusal:   lostTailRefusal,
+			name:      "a record the recovery cannot copy",
+			refusal:   copyRefusal,
 			cause:     journal.ErrOpenRefused,
 			condition: "journal_open_refused",
 		},
@@ -126,8 +127,8 @@ func TestARefusedReopenIsRetriedToTheSameRefusal(t *testing.T) {
 		every     time.Duration
 	}{
 		{
-			name:      "a lost synced tail",
-			refusal:   lostTailRefusal,
+			name:      "a record the recovery cannot copy",
+			refusal:   copyRefusal,
 			cause:     journal.ErrOpenRefused,
 			condition: "journal_open_refused",
 			every:     retryEvery,

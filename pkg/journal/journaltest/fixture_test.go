@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -295,11 +296,16 @@ func TestFixtureHandsOpenTheMarksItsSyncsRecorded(t *testing.T) {
 			} else {
 				err = f.TryReopen()
 			}
-			if !errors.Is(err, journal.ErrOpenRefused) {
-				t.Fatalf("an open after a %s with a mark past the synced tail returned %v, want ErrOpenRefused", reopen, err)
+			if err != nil {
+				t.Fatalf("an open after a %s with a mark past the synced tail returned %v, want it to open counting the tail", reopen, err)
 			}
-			if want := fmt.Sprintf("segment %d: a refused range at", f.Marks[0].Segment); !strings.Contains(err.Error(), want) {
-				t.Fatalf("the refusal is %q, want it to name a range of the mark's segment, %q", err, want)
+			// The open read the marks it was handed: the tail the mark names
+			// past what the stream synced is counted as a range of the mark's
+			// segment, and the reconcile is owed.
+			rec := f.J.Stats().Recovery
+			seg := journal.SegmentID(f.Marks[0].Segment)
+			if !rec.Owed || !slices.ContainsFunc(rec.Ranges, func(r journal.NamedRange) bool { return r.Segment == seg }) {
+				t.Fatalf("the open after a %s counted ranges %+v, owed %v, want a range of the mark's segment %d and the reconcile owed", reopen, rec.Ranges, rec.Owed, seg)
 			}
 		})
 	}

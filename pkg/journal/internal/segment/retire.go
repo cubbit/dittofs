@@ -104,6 +104,11 @@ type RetirerConfig struct {
 	// can run from a Retire caller and from the worker at once, for different
 	// segments, so it must be safe for concurrent calls.
 	Durable func(Retirement)
+	// Undurable is called once per unlink whose directory sync failed, the
+	// retirements the durable signal never names, so a caller waiting on a
+	// retirement another path runs learns it ended without one. Nil means no
+	// call; the same concurrency rule as Durable's holds.
+	Undurable func(Retirement)
 	// Log is the executor's logger; nil keeps it silent.
 	Log *slog.Logger
 }
@@ -222,6 +227,17 @@ func NewRetirer(c RetirerConfig) *Retirer {
 // and its freed is the cap the spare pool took, with the footprint
 // unchanged; only a successful unlink lowers the storage in use.
 func (r *Retirer) Retire(id core.SegmentID, reason Reason) (Retirement, error) {
+	return r.retire(id, reason, r.cfg.Set.ClaimRetirement)
+}
+
+// RetireIfPresent is Retire for a caller that knows another path may retire
+// the segment first: an id out of the set answers ErrNotInSet uncounted and
+// unlogged, for that absence is the other retirement's success.
+func (r *Retirer) RetireIfPresent(id core.SegmentID, reason Reason) (Retirement, error) {
+	return r.retire(id, reason, r.cfg.Set.ClaimRetirementIfPresent)
+}
+
+func (r *Retirer) retire(id core.SegmentID, reason Reason, claim func(core.SegmentID) (State, bool, error)) (Retirement, error) {
 	// decision: retirement unlinks and recycles nothing while read-only,
 	// because a read-only journal writes nothing it need not. RFC 1 §5.4's
 	// own rule is "takes no spare"; not unlinking goes beyond it, a choice
@@ -239,7 +255,7 @@ func (r *Retirer) Retire(id core.SegmentID, reason Reason) (Retirement, error) {
 		r.retireHook(id, reason)
 	}
 
-	st, full, err := r.cfg.Set.ClaimRetirement(id)
+	st, full, err := claim(id)
 	if err != nil {
 		return Retirement{}, err
 	}
@@ -520,6 +536,8 @@ func (r *Retirer) unlink(id core.SegmentID, st State) (Retirement, error) {
 
 	if ret.Durable {
 		r.signal(ret)
+	} else if r.cfg.Undurable != nil {
+		r.cfg.Undurable(ret)
 	}
 	return ret, nil
 }

@@ -312,14 +312,6 @@
   issue: '#3379'
   message: 'stub: Release'
 
-- test: TestRFC1C_RestampAfterLostStore
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs the restamp of the format file, durable across a reopen, and its identity refusal.'
-  issue: '#3596'
-  message: 'stub: Restamp'
-
 - test: TestRFC1C_StaleFill
   status: fail
   fix: planned
@@ -424,6 +416,14 @@
   issue: '#6315'
   message: 'the superseded v6 is served as current'
 
+- test: TestRFC28C_ALostTruncateNeverServesWhatItRemoved
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 28 section 3.3''s lost synced tail, its lost-removal half: the journal''s half is green (the withdrawn lost-tail refusal — the tail is counted, the journal opens, the reconcile is owed on disk), but a truncate the device lost under a recorded mark leaves nothing on disk that says what it removed, so the content below it reads back until the engine''s start gates a journal owing a reconcile on running it. The exposure window is deliberate and named at the withdrawal''s decision markers in recovery/marks.go; it closes when #6315''s epic-19 gate composes (RFC 8 section 2.5).'
+  issue: '#6315'
+  message: 'a lost truncate''s file served the content it removed'
+
 - test: TestRFC28C_SealMarkerCopiedIntoAPayload
   status: fail
   fix: planned
@@ -511,14 +511,6 @@
   reason: 'The journal opens and the mark lands; the check now stops on the Release stub. Needs Release and the checks that follow it.'
   issue: '#3379'
   message: 'stub: Release'
-
-- test: TestRFC28C_FormatFile
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs the format file checked at open, Restamp by a whole-file replace, and recovery.'
-  issue: '#3596'
-  message: 'stub: Restamp'
 
 - test: TestDamage_DirectoryRestored
   status: fail

@@ -536,7 +536,8 @@ rfc28 / 4.2 / C / "`Reconciled` with no headroom":
   owner: epic 7
   reason: 'DropOlder drops in memory under a headroom refusal and Reconciled answers ErrNoSpace with the unrecorded pieces kept; once repack returns headroom the next call records them and settles, never re-spending the headroom the landed steps drew (T7.18) — the rows live outside the conformance package (datapath''s TestReconciledRecordsWhatAHeadroomRefusalKeptUnrecorded and TestARefusedSettleRetriesAtTheSettleAlone, for the at-the-limit fixture the conformance suite does not build) and land here when the sweep below owns its crash-and-reopen leg: a crash over the refused state leaves only the records on disk, which the reopen re-reads into the same debt, so the sweep holds the leg over the settle''s every step.'
 rfc28 / 4.2 / C / "a lost synced tail":
+  tests: [TestRFC28C_ALostWriteOverASyncedOneNeverServesItOnceTheCutRuns, TestRFC28C_ALostTruncateNeverServesWhatItRemoved]
   owner: epic 7
-  reason: 'sync marks and the open''s use of them are not built yet'
+  reason: 'the open counts a mark-proven lost tail and owes the reconcile, a lost write over a synced one never serving the older one once the reconcile''s cut runs, before the settle and across a crash; a lost removal stays red until the engine''s start gates on the reconcile. The row''s two-stream, idle-stream, restart-with-a-stream-fewer, sealed-mark, repack-retired and fresh-spare legs are not built here.'
 rfc28 / 4.2 / C / "a partly superseded record is still checked":
   tests: [TestRFC28C_APartlySupersededRecordIsStillChecked]

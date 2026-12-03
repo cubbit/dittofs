@@ -82,6 +82,10 @@ type Pass struct {
 	mu      sync.Mutex
 	stopped bool
 	wg      sync.WaitGroup
+
+	// beforeRepoint, when set, runs once a unit's copies are durable and
+	// before it repoints them: a test seam, nil in production.
+	beforeRepoint func(core.SegmentID)
 }
 
 // PassConfig carries every piece a Pass is built over, so the constructor
@@ -292,6 +296,9 @@ func (p *Pass) Run(ctx context.Context, budget int64, scope Scope) (Outcome, err
 func (p *Pass) unit(
 	ctx context.Context, seg core.SegmentID, refused map[core.SegmentID]struct{},
 ) (bytes, freed int64, stayed bool, err error) {
+	// Whatever the unit ends in — repointed, stayed or abandoned — its
+	// copies' flight ends with it, waking the drops that wait on it.
+	defer p.cop.guard.end(seg)
 	res, err := p.cop.Copy(ctx, seg)
 	if err != nil {
 		// A copy that failed midway leaves the copies it already appended
@@ -332,6 +339,9 @@ func (p *Pass) unit(
 		}
 	}
 
+	if p.beforeRepoint != nil {
+		p.beforeRepoint(seg)
+	}
 	// The repoint: one index step per file, in the order the facts name
 	// their files, so a reader of one file sees its pieces move together
 	// (RFC 1 §8.4). Each Copied fact moves the pieces of every source
@@ -379,7 +389,31 @@ func (p *Pass) unit(
 		// them.
 		bytes += int64(dc.Loc.Len)
 	}
+	// The sources each file's moves carry, for the cut guard's ledger: the
+	// pieces the unit read, whose places its repoint moves, recorded once
+	// per distinct piece so a unit whose placements split a straddling
+	// piece names it once.
+	srcsOf := make(map[core.FileID][]index.Piece)
+	for _, cp := range res.Copies {
+		for _, sc := range cp.Sources {
+			if !slices.ContainsFunc(srcsOf[cp.File], func(q index.Piece) bool { return q == sc }) {
+				srcsOf[cp.File] = append(srcsOf[cp.File], sc)
+			}
+		}
+	}
 	for _, file := range files {
+		// The ledger takes the file's source pieces before the repoint
+		// moves them, so a drop that reads the copy's placement in the
+		// index — made visible only by the repoint below — reads the
+		// placement it displaced after: recorded after the move, a drop
+		// consulting its ledger could read the new placement before the
+		// entry lands. A repoint that fails or moves nothing
+		// over-records, and the pieces stay where they sit: a drop
+		// consults the ledger only for placements the index no longer
+		// holds, so a piece its records still name is skipped there.
+		for _, sc := range srcsOf[file] {
+			p.cop.guard.noteMoved(file, sc)
+		}
 		_, hd, rerr := p.ix.RepointFile(file, moves[file])
 		if p.acct != nil {
 			p.acct(hd)

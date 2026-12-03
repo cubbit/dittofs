@@ -323,7 +323,11 @@ func TestRFC28Reconcile_AFailedAppendRetiresNothing(t *testing.T) {
 	// dropped) and only the emptying's unlink of the ended segments can
 	// take it: the file whose listing answers the ORDER the row pins, for
 	// an append that ran behind the emptying answers nothing of it, and a
-	// failed append that ran first leaves it standing.
+	// failed append that ran first leaves it standing. It is planted with
+	// the journal shut, as the sibling rows plant theirs: a running pool
+	// refilling behind the stack's rolls takes the next id for a spare of
+	// its own, racing the plant for the same name.
+	f.Shutdown()
 	ended := newestID(t, f) + 1
 	data[segmentName(ended)] = true
 	g := raw.SegmentHeader{Identity: f.ID(), ID: uint64(ended)}.Bytes()
@@ -348,7 +352,6 @@ func TestRFC28Reconcile_AFailedAppendRetiresNothing(t *testing.T) {
 	if serr := errors.Join(created.Sync(), created.Close(), f.Seam.SyncDir()); serr != nil {
 		t.Fatalf("sync the ended leftover: %v", serr)
 	}
-	f.Shutdown()
 	truncateSegment(t, f, segmentName(s1), cutLoc.Offset+raw.RecordHeaderSize+100)
 
 	spare := lowestSpareName(t, f, data)

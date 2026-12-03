@@ -401,13 +401,12 @@ func Run(ctx context.Context, deps Deps, floor core.Version, expect core.Journal
 		if perr != nil {
 			// decision: a refusal the open makes at recovery carries what it
 			// found — the ranges it counted and whether the reconcile is
-			// owed — because the lost-tail and marked-range refusals count
-			// their loss before they refuse, so the engine that reads the
-			// refused journal counts the range and names the reconcile the
-			// debt stands until the recording side composes. The figures ride
-			// only a genuine refusal of the open: any other error answers
-			// itself, for its answer is the device's or the caller's word,
-			// never the open's own verdict over damage it found.
+			// owed — so a caller reading a refused journal still counts the
+			// ranges the run met before it refused and names the reconcile
+			// they owe. The figures ride only a genuine refusal of the open:
+			// any other error answers itself, for its answer is the device's
+			// or the caller's word, never the open's own verdict over damage
+			// it found.
 			if errors.Is(perr, core.ErrOpenRefused) {
 				return State{}, &core.RefusedOpen{
 					Err:    perr,

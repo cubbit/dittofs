@@ -102,6 +102,11 @@ type kindResults struct {
 	// it, and the emptying empties the sealed segments that hold them.
 	PastReserve []ReadOnlyDrop
 
+	// ReserveDrawn counts the loss records the loss pass appended on the open
+	// reserve: what an acknowledgement run before any share attaches finds
+	// already drawn from it.
+	ReserveDrawn int
+
 	// Withheld is the numbers of the records the feed withholds whole — a
 	// failed-list, whole-loss-named, forgotten or confined record, the ruler
 	// of Rule 6 and the location rule — folded by their two axes, the

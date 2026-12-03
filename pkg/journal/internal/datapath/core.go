@@ -285,6 +285,9 @@ type Core struct {
 	liveness      *reclaim.Tracker    // the segment liveness the retirement worker asks
 	retiring      *reclaim.Worker     // the retirement worker that turns liveness into retirements
 	repack        *reclaim.Pass       // the repack pass, over the same pieces the worker serves
+	cutGuard      *reclaim.CutGuard   // orders a drop's cut of a record against the pass's copies of it
+	cutWaiting    func()              // a test seam run as a cut waits out a repack flight; nil in production
+	cutHeld       func()              // a test seam run once a cut holds its records dropping; nil in production
 	openPayload   bool                // the set carried the open registration Continue asks the credential of
 	unread        *unread.Set         // the records no read returned, kept for the per-segment rows
 	reconcile     reconcileState      // the metadata reconcile's debt: unrecorded pieces, counted ranges, the owed flag
@@ -293,6 +296,23 @@ type Core struct {
 	// two halves beside it; nil on a Core no constructor returned, where
 	// every offer takes every extent. See offer.go.
 	offerPins *offerPins
+
+	// openReserveLeft is the open reserve's records the open's loss pass
+	// left undrawn, which an acknowledgement before any share attaches
+	// draws on; zero on a journal no open recovered.
+	openReserveLeft atomic.Int64
+
+	// ackWaits are the acknowledgements waiting for a retirement another
+	// path holds the claim of, woken when that retirement's directory sync
+	// answers, or when the core closes.
+	ackWaits retiredWaits
+	// ackParked, when set, runs as an acknowledgement starts its wait on
+	// another path's retirement of a segment: a test seam, nil in
+	// production.
+	ackParked func(core.SegmentID)
+	// ackBeforeHolders, when set, runs between an acknowledgement's drops
+	// and its holders' retirements: a test seam, nil in production.
+	ackBeforeHolders func([]core.SegmentID)
 
 	held, dirty, retained atomic.Int64
 	writtenBytes          atomic.Uint64
@@ -857,6 +877,10 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		Durable: func(ret segment.Retirement) {
 			tr.SegmentRetired(ret.ID, state.Index.FilesOfSegment(ret.ID))
 			tr.RemovalDurable(ret.ID)
+			c.ackWaits.done(ret.ID, retiredDurable)
+		},
+		Undurable: func(ret segment.Retirement) {
+			c.ackWaits.done(ret.ID, retiredNotDurable)
 		},
 		Log: deps.Log,
 	})
@@ -973,6 +997,11 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		},
 		Sealer: reclaim.NewSealer(c.streams, state.Set, c.headroom.Admit, c.headroom.Drawn, c.headroom.Refund),
 	})
+	// The cut guard orders every drop's cut of a record against the pass's
+	// copies of it: every drop holds it (holdCut) before its cut, the copier
+	// opens a flight before it appends.
+	c.cutGuard = reclaim.NewCutGuard()
+	c.repack.SetCutGuard(c.cutGuard)
 
 	// The open's registration: a core continued from a rebuilt state
 	// registers every record the rebuild found still live on disk through

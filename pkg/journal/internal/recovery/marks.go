@@ -3,7 +3,6 @@ package recovery
 import (
 	"cmp"
 	"context"
-	"fmt"
 	"slices"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
@@ -69,10 +68,11 @@ type marksResults struct {
 //
 // The mark's Through joins the proofs the tail classing reads. A refused
 // range — a torn or a zero slot included — below the Through in the mark's
-// segment, whose catalog does not verify, is a range that names no record
-// and refuses the open: the mark is the caller's durable record that its
-// stream synced through the range, so its bytes held a record nothing on
-// disk names, and the open never cuts it as the torn tail of a crash. A
+// segment, whose catalog does not verify, is a range that names no record,
+// counted and owed its reconcile: the mark is the caller's durable record
+// that its stream synced through the range, so its bytes held a record
+// nothing on disk names, and the open never cuts it as the torn tail of a
+// crash, the seal phase flooring its segment's cut at the Through. A
 // record the classing left unreconciled below the Through — a clone target
 // whose body failed — folds into the corrupt drops, and a torn or zero
 // header slot the Through covers counts as synced damage: the damaged set
@@ -146,15 +146,26 @@ func runMarksRaise(ctx context.Context, _ Deps, _ *reader, st *State, _ core.Jou
 					// The mark proves the range held a record nothing on
 					// disk names — the segment is one no successor names,
 					// so nothing holds its boundaries — and the mark is the
-					// caller's durable record of the sync: the range is
-					// counted into the refused answer's figures, owed its
-					// reconcile, while the open still refuses over the loss
-					// itself — the refusal the engine reads to freeze the
-					// device until the recording side composes and
-					// withdraws it, and the raise comes with the open that
-					// lands the record, never the one that refuses.
+					// caller's durable record of the sync, so the range is
+					// never cut as a crash's torn tail: it is counted, the
+					// segment reported damaged and the reconcile owed, and
+					// the seal phase floors the segment's cut at the mark's
+					// Through, so no cut seals a synced byte away.
+					//
+					// decision: the open serves past a counted range rather
+					// than refusing it, because the counted range keeps the
+					// metadata reconcile owed by its reconcile record, and
+					// the reconcile resolves what the lost record superseded
+					// as lost from metadata — a superseded write reads Lost,
+					// never the write under it. The ceiling is a lost
+					// removal — a truncate, deallocate, delete or clone the
+					// range held — whose effect only the engine's start-time
+					// reconcile can find, so the content it removed serves
+					// again until that start gates a journal owed a
+					// reconcile on running it. Overturned the day the
+					// engine's start gates the shares of a journal owed a
+					// reconcile on that reconcile.
 					countRange(&st.Tails, st.Kinds.Ranges, s, r.Off, r.End)
-					return refuseMarkedRange(s, r)
 				}
 			}
 		}
@@ -240,9 +251,9 @@ func runMarksRaise(ctx context.Context, _ Deps, _ *reader, st *State, _ core.Jou
 // synced through the range it names, and cutting what the device dropped as
 // a crash's torn end would cut a record the sync answered for. The check
 // runs after the tail's proof has verified every unproven tail and before
-// the spares phase — the open's first writing one — so a refused open has
-// written, zeroed and taken nothing, and every retry meets the same loss
-// over the same directory.
+// the spares phase — the open's first writing one — and before the reconcile
+// record is appended, so no record the open appends lands past a mark's
+// offset.
 //
 // A mark's tail is lost when its segment is on disk with the last record
 // that still held after the proof — the walk's last verifying record where
@@ -252,17 +263,15 @@ func runMarksRaise(ctx context.Context, _ Deps, _ *reader, st *State, _ core.Jou
 // one question over the feed's map, the aside headers the scans keep and
 // the records the tail's proof handed to the re-append from first reads
 // that verified — and each of the three is checked, for a record about to be
-// re-appended is not lost whatever the device holds. A lost tail refuses the
-// open with ErrOpenRefused naming the mark's segment, its Offset and its
-// Sequence. A mark whose segment is absent is decided first, and decided by
-// nothing here: the retirement reading below owns it.
+// re-appended is not lost whatever the device holds. A lost tail is counted
+// as the range from that end to the mark's Offset. A mark whose segment is
+// absent is decided first, and decided by nothing here: the retirement
+// reading below owns it.
 func runMarksLostTail(ctx context.Context, _ Deps, _ *reader, st *State, _ core.JournalID, _ core.Version, marks []core.SyncMark) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// The caller's own order, the one the raise judged the marks in: the
-	// refusal names the first lost tail that order reaches, as the raise's
-	// own refusals do.
+	// The caller's own order, the one the raise judged the marks in.
 	for _, m := range marks {
 		sc, onDisk := markScan(st, core.SegmentID(m.Segment))
 		if !onDisk {
@@ -295,13 +304,31 @@ func runMarksLostTail(ctx context.Context, _ Deps, _ *reader, st *State, _ core.
 		}
 		// The lost tail is the mark's own range: from the end of the
 		// segment's last verifying record to the mark's Offset, counted
-		// into the answer the refused open carries, while the open itself
-		// still refuses over the loss — the recording side's compose
-		// withdraws the refusal and keeps the count, and the raise comes
-		// with the open that lands the reconcile record, never the one
-		// that refuses.
+		// as a range that names no record, so the open owes the metadata
+		// reconcile and appends its reconcile record before it retires or
+		// empties anything; the raise comes with that append.
+		//
+		// decision: a lost synced tail opens rather than refusing, the
+		// loss counted, because the reconcile the counted range keeps owed
+		// resolves what the lost record superseded as lost from metadata:
+		// a lost write over a synced one reads Lost, never the older
+		// write, and a record the tail's proof judged corrupt below the
+		// mark is a synced loss of its own. The ceiling is a lost removal
+		// — a truncate, deallocate, delete or clone the tail held — whose
+		// effect only the engine's start-time reconcile can find, so the
+		// content it removed serves again until that start gates a journal
+		// owed a reconcile on running it. Overturned the day the engine's
+		// start gates the shares of a journal owed a reconcile on that
+		// reconcile.
+		// A range the raise counted below the mark's Through from this end
+		// on is the same loss — the torn head of the record the device lost
+		// the rest of — so it is counted once.
+		if slices.ContainsFunc(st.Tails.Ranges, func(r core.NamedRange) bool {
+			return r.Segment == core.SegmentID(m.Segment) && r.Start >= end && r.Start < m.Offset
+		}) {
+			continue
+		}
 		countRange(&st.Tails, st.Kinds.Ranges, core.SegmentID(m.Segment), end, m.Offset)
-		return refuseLostTail(m)
 	}
 	return nil
 }
@@ -332,22 +359,6 @@ func seqVerifies(st *State, seq core.Seq) bool {
 		}
 	}
 	return false
-}
-
-// refuseLostTail is the open's refusal of a sync the device acknowledged and
-// then lost: the mark's segment is on disk, its last verifying record ends
-// below the mark's Offset, and no copy of the record carrying the mark's
-// Sequence verifies anywhere.
-//
-// decision: a device that loses an acknowledged sync keeps its journal closed
-// until the reconcile's journal half exists — the lost record's extent may
-// have superseded content a serving read would then serve stale, and the
-// reconcile that would recover what it held is not built — so every retry
-// meets the same refusal over an unchanged directory. Withdrawn when the
-// reconcile's journal half lands.
-func refuseLostTail(m core.SyncMark) error {
-	return fmt.Errorf("%w: segment %d: the sync's acknowledged record, sequence %d ending at %d, verifies nowhere",
-		core.ErrOpenRefused, m.Segment, m.Sequence, m.Offset)
 }
 
 // markedSeqs seeds the map the feed raises: one entry per sequence number a
@@ -434,27 +445,4 @@ func markDamaged(st *State, id core.SegmentID) {
 	if !slices.Contains(st.Tails.Damaged, id) {
 		st.Tails.Damaged = append(st.Tails.Damaged, id)
 	}
-}
-
-// refuseMarkedRange is the open's refusal of a byte range below a sync
-// mark's Through in the mark's own segment, whose catalog does not verify:
-// a torn slot, a zero slot or a rotted record the walk refused. As the lost
-// tail's, the refusal is made only after the range is counted, so the
-// refused open's answer carries the loss it guards: the caller that reads
-// the error's figures counts the range and owes its reconcile while the
-// journal stays closed.
-//
-// decision: the range refuses the whole open rather than serving as a
-// dropped record, because the mark proves its bytes held a record no
-// catalog names — the segment is one no successor names, so nothing on
-// disk holds its boundaries — and the reconcile that would recover what
-// it held is not built, so serving past it could serve without knowing
-// what was lost. The ceiling is a journal that stays closed over a rotted
-// record header below a mark's Through, withdrawn only when the recording
-// side composes with Reconciled's settle, the same point the lost tail's
-// refusal withdraws; until then the count folded before this returns is
-// what the refusal carries.
-func refuseMarkedRange(id core.SegmentID, r format.ScanRange) error {
-	return fmt.Errorf("%w: segment %d: a refused range at [%d,%d) below a mark's Through that names no record",
-		core.ErrOpenRefused, id, r.Off, r.End)
 }

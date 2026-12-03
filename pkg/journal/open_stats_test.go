@@ -25,8 +25,7 @@ import (
 
 // openOver opens the fixture's directory through the production Open, handing
 // the marks the caller recorded durably, and closes what it answered when the
-// test ends. It fails the row only on the open's own refusal; an open that
-// reached a lost-tail refusal the row did not plant answers here.
+// test ends. It fails the row on any error the open answers.
 func (f *assembledJournal) openOver(t *testing.T, marks []SyncMark) *Journal {
 	t.Helper()
 	j, err := Open(context.Background(), f.dir, Version{}, f.id, marks, f.opts(nil)...)
