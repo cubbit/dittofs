@@ -13,7 +13,9 @@
 # pull_request_target on public repositories by default. A PR from a branch of
 # this repository gets the write token it needs. A PR from a fork, or one
 # Dependabot opens, gets a read-only token, so the job skips it rather than
-# fail red, and its reviewer is requested by hand.
+# fail red, and its reviewer is requested by hand. A PR that has a merge
+# conflict when it opens gets no run either, since GitHub cannot build its
+# merge ref, so it too is assigned by hand.
 # The trigger has no branch filter, so a stacked PR, whose base is a feature
 # branch, is covered too.
 
@@ -90,10 +92,10 @@ jobs:
             pool="${pool/llucian-iws/}"
           fi
 
-          # An author outside the team (Dependabot, an outside contributor) or an
-          # emptied pool falls back to the known maintainers, not to every
-          # collaborator with write access: that list also holds bots and people
-          # who do not review here.
+          # An author missing from the table (a new teammate, or a bot that
+          # pushes a branch here) or an emptied pool falls back to the known
+          # maintainers, not to every collaborator with write access: that list
+          # also holds bots and people who do not review here.
           [ -n "${pool// /}" ] || pool=$(printf '%s\n' $known | grep -vx "$AUTHOR")
 
           pick=$(printf '%s\n' $pool | shuf -n 1)
