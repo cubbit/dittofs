@@ -290,3 +290,55 @@ func TestAHookRefusingBeforeAnyMemberRunsRefusesTheCompoundReplyTooBig(t *testin
 		t.Errorf("the compound is answered %d, head %d with %d results (%v), want the too-big status and no result", r.Status, hd.Status, len(rs), err)
 	}
 }
+
+// A Read the room lowers only at its third ask, once the session's reply budget is
+// known, is counted shortened once, and one lowered at the second ask and again at
+// the third is counted once, not twice (RFC 20 section 4.3).
+func TestAReadShortenedAtItsThirdAskIsCountedOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		drops [3]int
+	}{
+		{"only at the third ask", [3]int{0, 0, 1}},
+		{"at the second ask and again at the third", [3]int{0, 1, 2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var asks int
+
+			b := adaptertest.Budgets()
+			b.Reply = resources.NewWaitBudget("reply", 1<<20)
+			adaptertest.CheckLeaks(t, b)
+
+			m := metrics.New("v", "c")
+			deps := adapter.Deps{Budgets: b, Metrics: m}
+			s := newServedOn(t, 1<<20, deps, echoMember(func(inv core.Invocation) core.Invocation {
+				bound := inv.Bound
+				inv.Bound = func(r *core.Request, room int) (int, error) {
+					n, err := bound(r, room)
+					n -= tc.drops[asks]
+					asks++
+
+					return n, err
+				}
+
+				return inv
+			}))
+
+			putFH := testproto.Msg{Op: testproto.OpPutFH, Handle: s.root}
+			s.compound(1, putFH, testproto.Msg{Op: testproto.OpEcho, Payload: []byte("echo")})
+
+			if st, _ := s.results(); st != testproto.StatusOK {
+				t.Fatalf("the compound is answered %d, want OK", st)
+			}
+
+			if asks != 3 {
+				t.Fatalf("the hook was asked %d times, want 3", asks)
+			}
+
+			got, _ := scrape(t, m)
+			if k := "adapter_reads_shortened_total{protocol=" + testproto.Name + "}"; got[k] != 1 {
+				t.Errorf("%s = %v, want 1", k, got[k])
+			}
+		})
+	}
+}

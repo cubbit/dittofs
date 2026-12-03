@@ -11,13 +11,14 @@ import (
 )
 
 // member is one decoded member of a compound: its row, its invocation, its
-// reply bound, as its room in the compound's record left it, and whether the
-// drain refuses it.
+// reply bound, as its room in the compound's record left it, whether that room
+// already lowered it, and whether the drain refuses it.
 type member struct {
 	op      *Op
 	inv     Invocation
 	bound   int
 	room    int  // the room its hook was handed at the second ask, handed again just before it runs
+	short   bool // its second ask already answered less than its first, and counted it
 	refused bool // judged while draining: its role is none (§4.7)
 }
 
@@ -207,6 +208,7 @@ func (p *pipeline) compound(tr *track, h Header, r *Request, tb *OpTable, row *O
 		}
 		if b < m.bound {
 			shortened++
+			m.short = true
 		}
 		m.bound, n = b, n+b
 	}
@@ -225,8 +227,7 @@ func (p *pipeline) compound(tr *track, h Header, r *Request, tb *OpTable, row *O
 	//
 	// ponytail: one reservation of the summed bounds, held whole while the
 	// compound runs, as §4.3 has it, so four such compounds still fill the
-	// pool until each client's turns bound its share. Check what is left of
-	// the session's reply size when the slots bring that limit.
+	// pool until each client's turns bound its share.
 	case p.sh.reply.Charge(n) > p.sh.reply.Ceiling()/4:
 		big = fmt.Errorf("%w: a compound's reply of %d bytes", ErrReplyTooBig, n)
 	}
@@ -534,6 +535,8 @@ func (p *pipeline) member(
 			} else if b > m.bound {
 				err = fmt.Errorf("%w: a member's bound passes what it reserved", ErrReplyTooBig)
 				tooBig = true
+			} else if b < m.bound && !m.short {
+				mts.readsShortened(1)
 			}
 		}
 		if err == nil && p.expired(r) && !m.op.Expired && roleOf(m.op, m.inv, r) != RoleRelease {

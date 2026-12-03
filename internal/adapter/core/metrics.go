@@ -73,7 +73,7 @@ var specs = [vecs]struct {
 	vHoldPoolBytes: {metrics.Spec{Name: "adapter_hold_pool_bytes", Help: "Bytes charged to the hold pool."}, true},
 	vHoldRefusals:  {metrics.Spec{Name: "adapter_hold_refusals_total", Help: "Requests refused past their connection's floor with the hold pool full.", Labels: []string{"protocol"}}, false},
 	vChainSplits:   {metrics.Spec{Name: "adapter_chain_splits_total", Help: "Chains whose reply went out in more than one record, by reason.", Labels: []string{"protocol", "reason"}}, false},
-	vShortReads:    {metrics.Spec{Name: "adapter_reads_shortened_total", Help: "Reads in a compound whose count was lowered to fit the protocol's record cap.", Labels: []string{"protocol"}}, false},
+	vShortReads:    {metrics.Spec{Name: "adapter_reads_shortened_total", Help: "Reads in a compound whose count was lowered to fit the protocol's record cap or the session's reply size.", Labels: []string{"protocol"}}, false},
 	vConnections:   {metrics.Spec{Name: "adapter_connections", Help: "Connections open, in their state.", Labels: []string{"protocol", "state"}}, true},
 	vCloses:        {metrics.Spec{Name: "adapter_connection_closes_total", Help: "Connections refused or closed, by the reason of the close.", Labels: []string{"protocol", "reason"}}, false},
 	vBytes:         {metrics.Spec{Name: "adapter_bytes_total", Help: "Bytes read and written, framing included.", Labels: []string{"protocol", "direction"}}, false},
@@ -299,8 +299,8 @@ func (t *tableSeries) routed(from *labelSeries) {
 func (t *tableSeries) holdRefused()     { t.holdRefusals.Add(1) }
 func (s *protocolSeries) split(r split) { s.splits[r].Add(1) }
 
-// readsShortened counts n members of a compound whose bound their room
-// lowered: its reads answered short (§4.3).
+// readsShortened counts n members of a compound whose bound their room, or the
+// session's reply size, lowered: its reads answered short (§4.3).
 func (t *tableSeries) readsShortened(n int) { t.shortened.Add(float64(n)) }
 
 // panicked counts op's panic. An op outside the table counts nothing: a
