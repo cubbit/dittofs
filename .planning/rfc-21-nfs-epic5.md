@@ -305,8 +305,11 @@ snapshots (§1.2).
   owner strings at 1 MiB each and `fs_locations`' lists, so a list of three entries would pass it.
   So `entry4` is `{Cookie, Name, Mask, Vals}`: `Mask` is `fattr4`'s `attrmask` and `Vals` its
   `attr_vals`, the `attrlist4` opaque (RFC 8881 §3.3.7), written only by `fattr`'s generated
-  encoder and bounded at every attribute a reply carries at its `attrMax`, 1524 bytes, which the
-  handler checks before an entry joins the page; the bytes are RFC 8881's `entry4`, and the tests
+  encoder and bounded at every attribute a reply carries at its `attrMax`, 271,884 bytes with the
+  ACL attributes' full lists, which the handler checks before an entry joins the page. A page then
+  holds at most 7,780 entries, the most that keep `READDIR4resok` under the generator's bound, and
+  a client whose `maxcount` would hold more reads on from its cookie (a `decision:` marker at
+  `maxEntries`); the bytes are RFC 8881's `entry4`, and the tests
   read each entry's attributes back with `GETATTR`'s decoder. A `decision:` marker at `entry4`
   names the overturn: the generator bounding a list by its row's `Bound` rather than by a count,
   as its list kind's own decision has it, after which the entry holds a `fattr`.

@@ -2,6 +2,7 @@ package v4
 
 import (
 	"context"
+	"math"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
@@ -34,7 +35,7 @@ type readdirRes struct {
 // linked list of at most maxEntries, and eof.
 type readdirResOk struct {
 	Cookieverf uint64
-	Entries    []entry4 `xdr:"list,max=43861"`
+	Entries    []entry4 `xdr:"list,max=7780"`
 	EOF        bool
 }
 
@@ -55,7 +56,7 @@ type entry4 struct {
 	Cookie uint64
 	Name   []byte    `xdr:"max=4096"`
 	Mask   [3]uint32 `xdr:"bitmap,max=8"`
-	Vals   []byte    `xdr:"max=1524"`
+	Vals   []byte    `xdr:"max=271884"`
 }
 
 // The XDR sizes of READDIR4resok's and entry4's fields (RFC 8881 section
@@ -73,12 +74,20 @@ const (
 	maxName = 4096
 	// maxAttrVals is the most attr_vals an entry carries: every attribute a
 	// reply carries, each at its attrMax, the sizes GETATTR's bound adds.
-	maxAttrVals = 1524
-	// minEntry is the least an entry4 takes with its link: no name, an empty
-	// mask and no attr_vals.
-	minEntry = xdrFollows + xdrCookie + xdrLen + xdrLen + xdrLen
-	// maxEntries is the most entries a reply within the record cap holds.
-	maxEntries = wire.MaxRecord / minEntry
+	maxAttrVals = 271884
+	// maxEntry is the most an entry4 takes with its link: a name of maxName
+	// bytes, a full mask and maxAttrVals of attr_vals.
+	maxEntry = xdrFollows + xdrCookie + xdrLen + maxName + xdrLen + 3*xdrWord + xdrLen + maxAttrVals
+	// maxEntries is the most entries a page holds: as many of maxEntry as
+	// keep READDIR4resok's largest encoding within 2^31-1 bytes, the most a
+	// generated codec bounds.
+	//
+	// decision: a page ends at maxEntries even where maxcount would hold more
+	// entries of short names and few attributes, and the client reads on from
+	// its cookie, so that attr_vals can be bounded by every attribute a reply
+	// carries, the ACLs' full lists included. Overturned with entry4's
+	// decision.
+	maxEntries = (math.MaxInt32 - readdirFixed) / maxEntry
 
 	// readdirFixed is READDIR4resok's bytes but its entries': the verifier,
 	// the list's closing bool and eof. maxcount counts the whole of
@@ -309,17 +318,22 @@ func maskWords(m [3]uint32) int {
 	return n
 }
 
-// readdirAsk is how many entries a page asks ReadDir for, at least one:
-// budget bytes over an entry of its link, cookie and a name of askName bytes,
-// and the fattr4 of the attributes of mask at minor version v, each at its
-// attrMax but the filehandle and the owner strings, whose length is unknown
-// before they are read, at their length word alone.
+// readdirAsk is how many entries a page asks ReadDir for, at least one and
+// at most maxEntries: budget bytes over an entry of its link, cookie and a
+// name of askName bytes, and the fattr4 of the attributes of mask served at
+// minor version v, each at its attrMax but those whose length is unknown
+// before they are read, at their fixed words alone: the filehandle's and the
+// owner strings' length, acl's count, and dacl's and sacl's flag and count.
 func readdirAsk(budget int, mask [3]uint32, v uint32) int {
 	n := xdrFollows + xdrCookie + xdrLen + askName + replyBound(mask, v)
-	for _, attr := range []int{attrFilehandle, attrOwner, attrOwnerGroup} {
-		if has(mask, attr) {
-			n -= attrMax[attr] - xdrLen
+	served, _ := readable(mask, v)
+	for _, u := range [...]struct{ attr, fixed int }{
+		{attrFilehandle, xdrLen}, {attrOwner, xdrLen}, {attrOwnerGroup, xdrLen},
+		{attrACL, xdrLen}, {attrDACL, 2 * xdrLen}, {attrSACL, 2 * xdrLen},
+	} {
+		if has(served, u.attr) {
+			n -= attrMax[u.attr] - u.fixed
 		}
 	}
-	return max(1, budget/n)
+	return min(maxEntries, max(1, budget/n))
 }

@@ -684,6 +684,19 @@ func TestReaddirTooSmall(t *testing.T) {
 	}
 }
 
+// A page asks ReadDir for at most maxEntries, the most READDIR4resok's codec
+// holds, and sizes only the attributes served at the request's minor version:
+// dacl and sacl asked under NFSv4.0 ask what the mask without them asks.
+func TestReaddirAsk(t *testing.T) {
+	if got := readdirAsk(math.MaxInt32, [3]uint32{}, 1); got != maxEntries {
+		t.Errorf("an unbounded budget asks %d entries, want maxEntries, %d", got, maxEntries)
+	}
+	plain, acl41 := maskOf(attrSize), maskOf(attrSize, attrDACL, attrSACL)
+	if got, want := readdirAsk(1<<16, acl41, 0), readdirAsk(1<<16, plain, 0); got != want {
+		t.Errorf("dacl and sacl asked under NFSv4.0 ask %d entries, want %d, as unasked", got, want)
+	}
+}
+
 // READDIR's row serves every minor version, needs the current filehandle, is
 // refused while draining and is not cacheable; its Bound is maxcount, never
 // dircount and never clamped to the room, at least the reply's fixed bytes;

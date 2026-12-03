@@ -4375,7 +4375,7 @@ func (x *readdirResOk) EncodeWire(v uint32, out *resources.Buf) error {
 func (x *readdirResOk) decodeXDR(d *wire.Decoder, v uint32) {
 	x.Cookieverf = d.Uint64()
 	x.Entries = nil
-	for i0 := 0; d.Next(i0, 43861, 24); i0++ {
+	for i0 := 0; d.Next(i0, 7780, 24); i0++ {
 		x.Entries = append(x.Entries, entry4{})
 		x.Entries[i0].decodeXDR(d, v)
 	}
@@ -4384,7 +4384,7 @@ func (x *readdirResOk) decodeXDR(d *wire.Decoder, v uint32) {
 
 func (x *readdirResOk) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
 	e.Uint64(x.Cookieverf)
-	e.List(len(x.Entries), 43861)
+	e.List(len(x.Entries), 7780)
 	for i0 := range x.Entries {
 		e.Bool(true)
 		x.Entries[i0].encodeXDR(e, out, v)
@@ -4395,7 +4395,7 @@ func (x *readdirResOk) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) 
 
 func (*readdirResOk) MaxWire(v uint32) int {
 	n := 12
-	n += 4 + 43861*(4+(*entry4)(nil).MaxWire(v))
+	n += 4 + 7780*(4+(*entry4)(nil).MaxWire(v))
 	return n
 }
 
@@ -4433,7 +4433,7 @@ func (x *entry4) decodeXDR(d *wire.Decoder, v uint32) {
 			x.Mask[i0] = w
 		}
 	}
-	x.Vals = d.Opaque(1524)
+	x.Vals = d.Opaque(271884)
 }
 
 func (x *entry4) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
@@ -4449,11 +4449,11 @@ func (x *entry4) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
 			e.Uint32(w)
 		}
 	}
-	e.Opaque(x.Vals, 1524)
+	e.Opaque(x.Vals, 271884)
 }
 
 func (*entry4) MaxWire(v uint32) int {
-	return 5652
+	return 276012
 }
 
 func (x *entry4) IsZero() bool {
