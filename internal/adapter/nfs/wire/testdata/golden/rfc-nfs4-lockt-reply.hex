@@ -1,0 +1,11 @@
+# Its reply: NFS4ERR_NOFILEHANDLE at the LOCKT, which no PUTFH before it gave
+# a current filehandle (RFC 7530 section 16.11, RFC 21 section 11.5).
+0000006a  # xid
+00000001  # REPLY
+00000000  # MSG_ACCEPTED
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000000  # SUCCESS
+00002724  # NFS4ERR_NOFILEHANDLE
+00000000  # tag: empty
+00000001  # one result
+0000000d 00002724  # OP_LOCKT, NFS4ERR_NOFILEHANDLE

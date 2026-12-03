@@ -995,7 +995,7 @@ func TestASlotReplyKeptOverTLSIsNotSentInTheClear(t *testing.T) {
 		member := mutatingRow(s.mem)
 		member.Name, member.Cacheable = "access", true
 		member.Versions = core.Range{First: 0, Last: 2}
-		s.member(opLockT, member)
+		s.member(opSpare, member)
 	})
 	sess := newSession(t, mem, reg)
 	addr := serving(t, srv)
@@ -1006,7 +1006,7 @@ func TestASlotReplyKeptOverTLSIsNotSentInTheClear(t *testing.T) {
 	}
 
 	xid := uint32(50)
-	call := sessionCall(sess, 1, 0, true, opLockT)
+	call := sessionCall(sess, 1, 0, true, opSpare)
 	call.XID = &xid
 
 	if _, err := up.Do(within(t), call); err != nil {
@@ -1157,7 +1157,7 @@ func TestAnUncachedResendOverTLSIsNotAFalseRetry(t *testing.T) {
 		member := mutatingRow(s.mem)
 		member.Name = "access"
 		member.Versions = core.Range{First: 0, Last: 2}
-		s.member(opLockT, member)
+		s.member(opSpare, member)
 	})
 	sess := newSession(t, mem, reg)
 	addr := serving(t, srv)
@@ -1168,7 +1168,7 @@ func TestAnUncachedResendOverTLSIsNotAFalseRetry(t *testing.T) {
 	}
 
 	xid := uint32(60)
-	call := sessionCall(sess, 1, 0, false, opLockT)
+	call := sessionCall(sess, 1, 0, false, opSpare)
 	call.XID = &xid
 
 	for i := 1; i <= 2; i++ {

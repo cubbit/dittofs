@@ -56,11 +56,20 @@ func openRef(r *core.Request, s stateid4, changesData bool) (vfs.OpenRef, error)
 // the current stateid stands for the one r's state holds with its seqid
 // kept, as RFC 8881 section 8.2.3 substitutes it for CLOSE and
 // OPEN_DOWNGRADE, so the open is judged at the seqid the member before
-// returned; the anonymous and bypass stateids, which name no open, are
-// errBadStateid, as is any stateid stateRef refuses. Whether the state the
-// codec reads is an open, held, stale or bad, is the service's to answer.
+// returned. It is namedRef with the seqid kept.
 func openedRef(r *core.Request, s stateid4) (vfs.OpenRef, error) {
-	s, err := held(r, s, true)
+	return namedRef(r, s, true)
+}
+
+// namedRef is the state s names on r's current filehandle, for an operation
+// that acts on an open or a lock state itself, CLOSE, OPEN_DOWNGRADE,
+// OPEN_CONFIRM, LOCK and LOCKU: the current stateid stands for the one r's
+// state holds as held reads it, its seqid zeroed unless keepSeq; the anonymous
+// and bypass stateids, which name no open, are errBadStateid, as is any
+// stateid stateRef refuses. Whether the state the codec reads is an open or a
+// lock state, held, stale or bad, is the service's to answer.
+func namedRef(r *core.Request, s stateid4, keepSeq bool) (vfs.OpenRef, error) {
+	s, err := held(r, s, keepSeq)
 	if err != nil {
 		return vfs.OpenRef{}, err
 	}

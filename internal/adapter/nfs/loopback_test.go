@@ -17,6 +17,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	v4 "github.com/cubbit/dittofs/internal/adapter/nfs/ops/v4"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/pkg/adapter"
 	"github.com/cubbit/dittofs/pkg/adapter/settings"
@@ -32,7 +33,6 @@ const (
 	authBadVerf    = 3 // AUTH_BADVERF
 	authDH         = 3 // the AUTH_DH flavour, which no server serves
 	unknownAuth    = 99
-	opLockT        = 13 // OP_LOCKT, a code no member row holds yet
 	rpcMismatch    = 0  // the reject_stat RPC_MISMATCH
 	opFirstDefined = 3  // OP_ACCESS
 	opLastDefined  = 75 // OP_REMOVEXATTR
@@ -58,7 +58,7 @@ func mutatingRow(mem *memory.Service) *core.Op {
 }
 
 // mutating serves the default tables but for NFSv3's, whose NULL is the
-// mutating row, and NFSv4's COMPOUND, whose members gain it at code opLockT,
+// mutating row, and NFSv4's COMPOUND, whose members gain it at code opSpare,
 // over the range versions; it returns the service whose Mutations the row
 // fills and the address to dial.
 func mutating(t *testing.T, versions settings.VersionRange) (*memory.Service, netip.AddrPort) {
@@ -72,13 +72,13 @@ func mutating(t *testing.T, versions settings.VersionRange) (*memory.Service, ne
 	v3.Protocol = "nfs3"
 
 	members := ts.V4.Ops[1].Members
-	if _, taken := members.Ops[opLockT]; taken {
-		t.Fatalf("the members' table holds a row at %d: pick a code no row holds", opLockT)
+	if _, taken := members.Ops[opSpare]; taken {
+		t.Fatalf("the members' table holds a row at %d: pick a code no row holds", opSpare)
 	}
 
 	row := mutatingRow(mem)
-	row.Code, row.Name = opLockT, "lockt"
-	members.Ops[opLockT] = row
+	row.Code, row.Name = opSpare, "spare"
+	members.Ops[opSpare] = row
 	ts.V3 = v3
 
 	srv, err := core.NewServer(d, nfsSettings(versions), core.Listener{
@@ -211,6 +211,20 @@ func compound(code uint32) []byte {
 	return words(0, 0, 1, code)
 }
 
+// opSpare is the lowest member code some minor version defines that no row
+// of NFSv4's default members' table holds, where a test installs a row of its
+// own, moving off a code once a row lands there; spareMembers takes codes
+// from the last down, so the two meet only once one code is left.
+var opSpare = func() uint32 {
+	members := v4.Table(&v4.Handlers{}).Ops[procCompound].Members
+	for code := uint32(opFirstDefined); code <= opLastDefined; code++ {
+		if _, taken := members.Ops[code]; !taken {
+			return code
+		}
+	}
+	panic("the members' table holds a row at every defined code")
+}()
+
 // spareMembers answers n member codes some minor version defines that no row
 // of members holds, from the last down. A member reaches a test's row only
 // at a defined code, any other being read as OP_ILLEGAL, and every defined
@@ -307,8 +321,8 @@ func TestTheHeaderRefusalsOverLoopback(t *testing.T) {
 		}
 
 		expectReply(t, "a valid COMPOUND", c, 322,
-			nfsclient.Call{Prog: progNFS, Vers: 4, Proc: 1, Args: compound(opLockT)},
-			nfsclient.Reply{Body: words(0, 0, 1, opLockT, 0)})
+			nfsclient.Call{Prog: progNFS, Vers: 4, Proc: 1, Args: compound(opSpare)},
+			nfsclient.Reply{Body: words(0, 0, 1, opSpare, 0)})
 
 		if ops := mem.Ops(); !reflect.DeepEqual(ops, []vfs.Op{vfs.OpCreate}) {
 			t.Errorf("the valid COMPOUND made %v, want one Create", ops)
@@ -547,13 +561,12 @@ func TestEachNewRowAnswersThroughTheServer(t *testing.T) {
 	// NFSv4's members: the four at the fault, ErrMoved over DELEGRETURN, whose
 	// row answers NFS4ERR_MOVED, ErrMoved over RENEW, outside that row's
 	// operation list, and ErrDraining, which answer nothing. Each takes a
-	// code no row of the namespace, attribute and data operations holds:
-	// not_last, cancelled and failed_logon LOCK's, LOCKT's and LOCKU's, 12 to
-	// 14; the moves DELEGRETURN's, 8, and RENEW's, 30; too_many_pending and
-	// ErrDraining two spare ones (spareMembers).
+	// code no other row holds: the moves DELEGRETURN's, 8, and RENEW's, 30,
+	// whose own row is removed; the four at the fault and ErrDraining five
+	// spare ones (spareMembers).
 	members := ts.V4.Ops[1].Members
-	spare := spareMembers(t, members, 2)
-	opTooManyPending, opDraining := spare[0], spare[1]
+	spare := spareMembers(t, members, 5)
+	opNotLast, opCancelled, opFailedLogon, opTooManyPending, opDraining := spare[0], spare[1], spare[2], spare[3], spare[4]
 	delete(members.Ops, 30) // RENEW's own row, which the fault row replaces
 
 	var rows []*core.Op
@@ -561,7 +574,9 @@ func TestEachNewRowAnswersThroughTheServer(t *testing.T) {
 		code uint32
 		rs   []refusal
 	}{
-		{12, []refusal{{"not_last", core.ErrNotLast}, {"cancelled", core.ErrCancelled}, {"failed_logon", vfs.ErrLogonFailure}}},
+		{opNotLast, []refusal{{"not_last", core.ErrNotLast}}},
+		{opCancelled, []refusal{{"cancelled", core.ErrCancelled}}},
+		{opFailedLogon, []refusal{{"failed_logon", vfs.ErrLogonFailure}}},
 		{opTooManyPending, []refusal{{"too_many_pending", core.ErrTooManyPending}}},
 		{8, []refusal{{"moved_over_delegreturn", core.ErrMoved}}},
 		{30, []refusal{{"moved_over_renew", core.ErrMoved}}},
@@ -639,20 +654,20 @@ func TestEachNewRowAnswersThroughTheServer(t *testing.T) {
 		{"NSM's cancelled", call(43, progNSM, 1, 13, none), accepted(43, systemErr)},
 		{"NSM's failed logon", call(44, progNSM, 1, 14, none), accepted(44, systemErr)},
 		{
-			"an NFSv4 member's not last", call(50, progNFS, 4, 1, none, compound(12)...),
-			accepted(50, 0, serverFault, 0, 1, 12, serverFault),
+			"an NFSv4 member's not last", call(50, progNFS, 4, 1, none, compound(opNotLast)...),
+			accepted(50, 0, serverFault, 0, 1, opNotLast, serverFault),
 		},
 		{
 			"an NFSv4 member's too many pending", call(51, progNFS, 4, 1, none, compound(opTooManyPending)...),
 			accepted(51, 0, serverFault, 0, 1, opTooManyPending, serverFault),
 		},
 		{
-			"an NFSv4 member's cancelled", call(52, progNFS, 4, 1, none, compound(13)...),
-			accepted(52, 0, serverFault, 0, 1, 13, serverFault),
+			"an NFSv4 member's cancelled", call(52, progNFS, 4, 1, none, compound(opCancelled)...),
+			accepted(52, 0, serverFault, 0, 1, opCancelled, serverFault),
 		},
 		{
-			"an NFSv4 member's failed logon", call(53, progNFS, 4, 1, none, compound(14)...),
-			accepted(53, 0, serverFault, 0, 1, 14, serverFault),
+			"an NFSv4 member's failed logon", call(53, progNFS, 4, 1, none, compound(opFailedLogon)...),
+			accepted(53, 0, serverFault, 0, 1, opFailedLogon, serverFault),
 		},
 		{
 			"an NFSv4 member's moved over DELEGRETURN",
