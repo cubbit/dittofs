@@ -182,7 +182,7 @@ so that subtasks and tests can cite them.
 | R12 | `TEST_STATEID` answers per stateid without changing state; `TEST_STATEID` and `FREE_STATEID` resolve each stateid by its shard and index, never through the current filehandle; a stateid of a removed or retired share is `NFS4ERR_BAD_STATEID` and never flagged revoked | MUST | RFC 21 §5.2, §11.5 (`ErrStale`), App. D (`TEST_STATEID`) | T9.10 |
 | R13 | `FREE_STATEID` frees any stateid in the client's revoked set, answering `NFS4_OK`, and a lock state holding no locks, alone and never its owner's other lock state; a lock state holding locks, a live open or a live delegation is `NFS4ERR_LOCKS_HELD`; one that resolves to nothing is `NFS4ERR_STALE_STATEID` or `NFS4ERR_BAD_STATEID`, never success | MUST | RFC 21 §5.2, §11.5 (`LocksHeld`), App. D (`FREE_STATEID`) | T9.10 |
 | R14 | An NFSv4.0 stateid an administrator revoked is answered `NFS4ERR_ADMIN_REVOKED` once by any operation presenting it (`CLOSE`, `OPEN_CONFIRM`, `OPEN_DOWNGRADE`, `LOCK`, `LOCKU`, `READ`, `WRITE`, `SETATTR`), then the adapter calls `FreeState` for it on the client's behalf, so its next use is `NFS4ERR_BAD_STATEID` | MUST | RFC 21 §5.1, §11.5 (`Revoked`); RFC 20 §4.3 | T9.6, T9.8, T9.9 |
-| R15 | `ErrState` (`Revoked`) is answered by its cause: `NFS4ERR_ADMIN_REVOKED` for state an administrator revoked, `NFS4ERR_DELEG_REVOKED` for a delegation revoked at its recall deadline; an expired client's stateid is `NFS4ERR_BAD_STATEID`, never `NFS4ERR_STALE_CLIENTID`, and `NFS4ERR_EXPIRED` is never answered | MUST | RFC 21 §11.5 (`Revoked`, `StaleClient`), §5.1 | T9.3 |
+| R15 | `ErrState` (`Revoked`) is answered by its cause: `NFS4ERR_ADMIN_REVOKED` for state an administrator revoked, `NFS4ERR_DELEG_REVOKED` for a delegation revoked at its recall deadline; an expired client's stateid is `NFS4ERR_BAD_STATEID`, never `NFS4ERR_STALE_CLIENTID`, and `NFS4ERR_EXPIRED` is never answered | MUST | RFC 21 §11.5 (`Revoked`, `StaleClient`), §5.1 | T9.3, T9.6, T9.8 |
 | R59 | Over NFSv4.1 the opener's principal is checked beside rule 4 on every use of an open: a `READ`, `WRITE` or `SETATTR` under an open or lock stateid from another principal is `ErrState` (`NotYours`), answered `NFS4ERR_BAD_STATEID` as §11.5 answers every `NotYours` but NFSv4.0 I/O's, except from the machine principal of a client under `SP4_MACH_CRED`, which open state admits as the record's `Owner` | MUST | RFC 21 §5.2 rule 5, §11.5 (`NotYours`); RFC 14 §2.2 | T9.9 |
 
 **Opens**
@@ -826,9 +826,11 @@ internal/vfs/
   length by D4; `lockt.go` (`TestLock` on the current filehandle with no
   open, over NFSv4.0 `Record` read first); `locku.go` (`Unlock` of one range, D11's refusals,
   the lock state's owner marked by a nil owner (D1), D11's refusals under NFSv4.0 passed to `Refuse`, the seqid answered, drain role a release); under NFSv4.0,
-  T9.6's revoked-state helper on `LOCK` and `LOCKU` (R14); `LOCK` and `LOCKU` joining T9.3's
-  operations whose `StaleClient` is `NFS4ERR_BAD_STATEID` (R15), while `LOCKT` and
-  `RELEASE_LOCKOWNER`, which carry a client ID and no stateid, keep `NFS4ERR_STALE_CLIENTID`; `releaselockowner.go` (`ReleaseLockOwner`, minor
+  T9.6's revoked-state helper on `LOCK` and `LOCKU` (R14); `LOCKU` and a `LOCK` with an existing
+  lock owner (`exist_lock_owner4`, a lock stateid) joining T9.3's operations whose `StaleClient` is
+  `NFS4ERR_BAD_STATEID` (R15), while a `LOCK` with a new lock owner (`open_to_lock_owner4`, which
+  names its client ID), `LOCKT` and `RELEASE_LOCKOWNER` keep `NFS4ERR_STALE_CLIENTID`, the answer
+  that starts the client's recovery after a shard loses its state (RFC 21 §5.4); `releaselockowner.go` (`ReleaseLockOwner`, minor
   version 0 only, `Record` first); `LOCK` and `LOCKU` through T9.7's table under NFSv4.0; the rows
   of `ErrLocked` (`NFS4ERR_DENIED`), `ErrRangeNotLocked` (D10), and `ErrDelay` on a lock;
   `FuzzLockReq`; golden files of `LOCK` types and `lock_owner4`; each row's `Cacheable` false (D12). Consumed by T9.10, T9.11, E10's
@@ -859,8 +861,9 @@ internal/vfs/
   service after `PUTFH` and from a client outside the share's netgroup, each refused at the
   operation (catches the gate held only where the handle entered the compound, RFC 20 §4.10);
   a v4.0 `LOCK` and `LOCKU` of revoked lock state, `NFS4ERR_ADMIN_REVOKED` once then
-  `NFS4ERR_BAD_STATEID` (R14); a v4.0 `LOCK` and `LOCKU` after their client's lease ended,
-  `NFS4ERR_BAD_STATEID`, and its `LOCKT`, `NFS4ERR_STALE_CLIENTID` (R15); `ErrDelay` injected through `vfstest.Faults`,
+  `NFS4ERR_BAD_STATEID` (R14); a v4.0 `LOCKU` and a `LOCK` with an existing lock owner after their client's lease ended,
+  `NFS4ERR_BAD_STATEID`, and a `LOCK` with a new lock owner and a `LOCKT`, `NFS4ERR_STALE_CLIENTID`
+  (R15, RFC 21 §5.4); `ErrDelay` injected through `vfstest.Faults`,
   `NFS4ERR_DELAY` and no waiter (R36); `RELEASE_LOCKOWNER` while a lock is held, then after
   `LOCKU` (R37); a `LOCK` reclaim answered by grace (R22); D4's holder function over every
   protocol's owner (catches an NLM holder named); each row's `Cacheable` beside its `Role`, false
