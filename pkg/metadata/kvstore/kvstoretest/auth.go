@@ -99,7 +99,7 @@ func testReadOnlyMarker(t *testing.T, kvo Opener) {
 	pub, _ := f.create(f.admin, f.root, "pub", directory(0o777))
 	mark := func(h entity.Handle, flags entity.FileFlags) {
 		t.Helper()
-		must(t, errOf(files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithFlags(flags))))
+		must(t, errOf(files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithFlags(flags), nil, nil)))
 	}
 	granted := func(who entity.Identity, h, via entity.Handle, want entity.AccessMask) entity.AccessMask {
 		t.Helper()
@@ -154,9 +154,9 @@ func testReadOnlyMarker(t *testing.T, kvo Opener) {
 		}
 		for name, e := range map[string]error{
 			"xattr": files.SetXattr(ctx, who, h, entity.Xattr{Name: []byte("k"), Value: []byte("v")}),
-			"chmod": errOf(files.SetAttrs(ctx, who, h, entity.Attrs{}.WithMode(0o664))),
+			"chmod": errOf(files.SetAttrs(ctx, who, h, entity.Attrs{}.WithMode(0o664), nil, nil)),
 			"acl":   errOf(files.SetACL(ctx, who, h, entity.ACLFromMode(0o644, false))),
-			"clear": errOf(files.SetAttrs(ctx, who, h, entity.Attrs{}.WithFlags(0))),
+			"clear": errOf(files.SetAttrs(ctx, who, h, entity.Attrs{}.WithFlags(0), nil, nil)),
 		} {
 			if e != nil {
 				t.Errorf("%s: %s of a marked file: %v", c.name, name, e)

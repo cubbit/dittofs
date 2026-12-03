@@ -891,7 +891,7 @@ func TestTheReadOnlyMarkerRefusesWritesAndDeletes(t *testing.T) {
 	pub, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "pub", kvstore.Dir(0o777))
 	h, _ := s.fs.Create(t, s.fs.Admin, pub, "f", kvstore.Regular(0o666))
 	for _, m := range []vfs.Handle{opened, h} {
-		_, err := files.SetAttrs(ctx, s.fs.Admin, m, entity.Attrs{}.WithFlags(entity.FlagReadOnly))
+		_, err := files.SetAttrs(ctx, s.fs.Admin, m, entity.Attrs{}.WithFlags(entity.FlagReadOnly), nil, nil)
 		s.must(t, err)
 	}
 	if _, err := s.Write(ctx, pc, ref, 0, []byte("x"), vfs.Unstable); err != nil {

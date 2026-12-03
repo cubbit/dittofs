@@ -804,7 +804,7 @@ func TestTheReadOnlyMarkerRecallsNoLease(t *testing.T) {
 	tmp := n.create(t, n.admin, n.fs.Root, "tmp", vfs.CreateDir)
 	marked := n.create(t, n.admin, tmp.Handle, "marked", vfs.CreateRegular)
 	src := n.create(t, n.admin, tmp.Handle, "src", vfs.CreateRegular)
-	_, err := n.fs.Store.Files().SetAttrs(ctx, n.fs.Admin, marked.Handle, entity.Attrs{}.WithFlags(entity.FlagReadOnly))
+	_, err := n.fs.Store.Files().SetAttrs(ctx, n.fs.Admin, marked.Handle, entity.Attrs{}.WithFlags(entity.FlagReadOnly), nil, nil)
 	n.must(t, err)
 	cb := &vfstest.Callbacks{}
 	holder, _, err := n.Connect(ctx, signedIn(n.fs.Admin.Principal, 1), smb("holder", 1), cb)
