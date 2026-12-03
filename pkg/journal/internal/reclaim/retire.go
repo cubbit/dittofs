@@ -66,7 +66,7 @@ type Worker struct {
 	// unread set's entries with it — the Retired hook below clears the very
 	// gates that keep the record's effect from being silently lost — and
 	// the record's bytes may read again on the segment itself, which an
-	// unlink would take away. The selector's own unreadLive check already
+	// unlink would take away. The selector's own UnreadLive check already
 	// keeps a reclamation-selected segment with a live unread record out;
 	// this re-read guards the worker against one an open seeded but the
 	// reclamation pass never judged — a header-only record fed nowhere,

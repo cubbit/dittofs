@@ -37,6 +37,9 @@ var (
 	_ = func(j *Journal) error { return j.SetVersionLimit(Version{}) }
 
 	_ = func(h *Handle) error { return h.Close() }
+	_ = func(h *Handle) ([]Extent, error) {
+		return h.DropSuperseded(context.Context(nil), FileID{}, []Extent(nil), Version{})
+	}
 	_ = func(h *Handle) (*Reservation, error) { return h.Reserve(int64(0), 0) }
 	_ = func(h *Handle) (Version, error) {
 		return h.WriteAt(context.Context(nil), FileID{}, int64(0), []byte(nil), int64(0))

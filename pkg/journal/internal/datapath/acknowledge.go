@@ -619,6 +619,17 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 	return fmt.Errorf("journal: the acknowledged segment %d still stands: a record in it is still held", seg)
 }
 
+// RetireAcknowledged retires seg as the acknowledgement's step 3 does: its
+// live records carried forward, the call waiting on the retirement's
+// directory sync. It is the step for a segment holding a part of an
+// acknowledged range nothing names, whose records step 1 never met.
+func (c *Core) RetireAcknowledged(ctx context.Context, seg core.SegmentID) error {
+	if c.closed() {
+		return core.ErrClosed
+	}
+	return c.retireAcked(ctx, seg)
+}
+
 // closeAcked closes an acknowledged segment still Active so it can retire:
 // one a stream still appends to is sealed early through that stream, and one
 // no stream appends to — the unproven tail an unread record left unsealed,

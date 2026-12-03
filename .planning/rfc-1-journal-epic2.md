@@ -924,10 +924,11 @@ Every other row in D3's scope lands as a test in this epic (§5). These do not, 
 | RFC 1 §9.7 "report cost" | epic 9 | needs offload over the index's counters |
 | RFC 8 §15 "one clock", node half | epic 11 | two `TestClock`s across every component of a node; the journal's half is 2.5b |
 | RFC 0 §1.4 "clock bound" | epic 11 | a wait on another clock's timeout; the journal has none (2.5b) |
-| RFC 28 A "a failed read is not damage", engine half | epic 11 | the engine serving other journals' shares and attaching the refused ones with no restart; the journal's half is 2.13b |
-| RFC 28 A "acknowledging a range", engine half | epic 11 | `check=true`, `journal_range_unreadable` and a file read from metadata need the operator command, the alert and the store, and the unnamed range's drops are the engine's reconcile against metadata; the journal's half is 2.13b |
-| RFC 28 A "an unread file keeps its order", `applied` half | epic 11 | `applied` is the engine's metadata version, held below the unread record by the engine's commits; the journal's half is 2.13b |
-| RFC 28 A "unread, offloaded", **Remote** half | epic 11 | resolving `missing` as **Remote** is the engine's residency (RFC 0 §4.2); the journal's half is 2.13b |
+| RFC 28 A "a failed read is not damage", engine half | RFC 28's plan | the engine serving other journals' shares and attaching the refused ones with no restart; the journal's half is 2.13b |
+| RFC 28 A "acknowledging a range", engine half | RFC 28's plan | `check=true`, `journal_range_unreadable` and a file read from metadata need the operator command, the alert and the store, and the unnamed range's drops are the engine's reconcile against metadata; the journal's half is 2.13b |
+| RFC 28 A "an unread file keeps its order", `applied` half | RFC 28's plan | `applied` is the engine's metadata version, held below the unread record by the engine's commits; the journal's half is 2.13b |
+| RFC 28 A "unread, offloaded", **Remote** half | RFC 28's plan | resolving `missing` as **Remote** is the engine's residency (RFC 0 §4.2); the journal's half is 2.13b |
+| RFC 28 §4.2 the six rows of the unnamed-range acknowledgement, completion | RFC 28's plan | the operator command, `check=true`, the `journal_range_unreadable` alert and the reconcile of an unnamed range against metadata are RFC 28's recovery surface, which RFC 8 epic 11 routes to RFC 28's plan; the journal's half is this change, 7b's unnamed-range rows (T7.20) |
 
 **A known limit, not a row:** the seam simulates a crash above the filesystem, so a
 filesystem's own bug after a rename or a directory sync never shows. RFC 1 §9.3 asks for

@@ -35,7 +35,7 @@ import (
 // a later write" being never dead: header-only records are never dead, so
 // the reclaim selector never prunes them, and the retirement worker's
 // unread consult keeps the segment from unlinking — is covered by the
-// unreadLive pinning rule and TestAnUnreadMarkedSegmentNeverRetires; the
+// UnreadLive pinning rule and TestAnUnreadMarkedSegmentNeverRetires; the
 // runtime dead-and-prune half is TestARuntimeMarkedRecordTurnsDeadAndPrunes
 // (datapath), whose scheduled fault replaces the hand-mark this file used
 // before this round.
@@ -44,7 +44,7 @@ import (
 // judges the ref dead — is pinned at the reclaim layer's own selector test
 // (its PruneDead's customer); the fence here is its open-fed input. The
 // truncate half (an unread removal keeping its segment suspect and
-// unselected until it reads) is owned by the fateIntact, unreadLive and
+// unselected until it reads) is owned by the fateIntact, UnreadLive and
 // retirement-worker guards' own tests.
 func TestADeadUnreadContentRecordHoldsNoLossAndItsSuspectRowEnds(t *testing.T) {
 	r := newRig(t)

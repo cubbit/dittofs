@@ -346,12 +346,13 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 			SegmentCap:   core.SegmentCapOf(s),
 			SpareTargets: buildTargets(s),
 			Dir:          dir,
+			Acked:        cfg.Acknowledged,
 		}
 		st, err := recovery.Run(ctx, recoveryDeps, floor, expect, marks)
 		if err != nil {
 			return nil, err
 		}
-		found := openedFigures{reporting: st.Reporting(), took: cfg.Clock.Elapsed() - started}
+		found := openedFigures{reporting: st.Reporting(), took: cfg.Clock.Elapsed() - started, unnamed: st.Unnamed}
 		deps, state := continueFrom(st, datapath.Deps{
 			FS:              cfg.Storage,
 			Clock:           cfg.Clock,

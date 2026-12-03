@@ -286,9 +286,11 @@ type Core struct {
 	liveness      *reclaim.Tracker    // the segment liveness the retirement worker asks
 	retiring      *reclaim.Worker     // the retirement worker that turns liveness into retirements
 	repack        *reclaim.Pass       // the repack pass, over the same pieces the worker serves
+	selector      *reclaim.Selector   // the repack pass's selector, which tells a segment an unread record pins
 	cutGuard      *reclaim.CutGuard   // orders a drop's cut of a record against the pass's copies of it
 	cutWaiting    func()              // a test seam run as a cut waits out a repack flight; nil in production
 	cutHeld       func()              // a test seam run once a cut holds its records dropping; nil in production
+	dropCut       func()              // a test seam run once a drop has cut a segment's pieces, before their loss records; nil in production
 	openPayload   bool                // the set carried the open registration Continue asks the credential of
 	unread        *unread.Set         // the records no read returned, kept for the per-segment rows
 	reconcile     reconcileState      // the metadata reconcile's debt: unrecorded pieces, counted ranges, the owed flag
@@ -974,8 +976,9 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	c.unread = pun
 	pins := reclaim.NewPins()
 	c.offerPins = newOfferPins(pins, tr)
+	c.selector = reclaim.NewSelector(state.Set, state.Index, pun, d, pins)
 	c.repack = reclaim.NewPass(reclaim.PassConfig{
-		Selector: reclaim.NewSelector(state.Set, state.Index, pun, d, pins),
+		Selector: c.selector,
 		Copier: reclaim.NewCopier(state.Index, state.Counters, c.streams, pun, tr, c.domains, c.isForgetting,
 			func(ctx context.Context, bad reclaim.BadSource) (reclaim.CorruptOutcome, error) {
 				out, err := d.Corrupt(ctx, durability.Corruption{

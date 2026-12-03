@@ -114,3 +114,11 @@ func WithLogger(l *slog.Logger) Option {
 func WithSparesReady(f func(core.SparesWait)) Option {
 	return Option{func(cfg *core.Config) { cfg.SparesReady = f }}
 }
+
+// withAcknowledged makes the open pass over a read inside ranges that no
+// bounded attempt completes as bytes that verify as nothing, so the scan
+// resynchronises past a range nothing names instead of the open refusing
+// it: the open AcknowledgeUnreadable runs.
+func withAcknowledged(ranges []SegmentRange) Option {
+	return Option{func(cfg *core.Config) { cfg.Acknowledged = ranges }}
+}

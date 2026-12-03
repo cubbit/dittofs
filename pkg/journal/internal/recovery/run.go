@@ -36,6 +36,12 @@ type Deps struct {
 	// list.
 	Failed []durability.Failed
 
+	// Acked names the ranges an acknowledgement this open runs for covers:
+	// a read inside one that no bounded attempt completes is passed over,
+	// the scan resynchronising past it, rather than refusing the open. Nil
+	// for every open but AcknowledgeUnreadable's.
+	Acked []core.SegmentRange
+
 	// ExtentLimit is the index entry bound the rebuilt index carries into
 	// the journal's later writes. Zero is no bound. A rebuild over the bound
 	// still builds: the bound refuses later writes, never the open.
@@ -134,6 +140,11 @@ type Deps struct {
 type State struct {
 	// Attached is what the attach pass found in the directory.
 	Attached Attached
+
+	// Unnamed holds every read inside a range Deps.Acked names that no
+	// bounded attempt completed and the open passed over: the parts of the
+	// acknowledged ranges nothing names.
+	Unnamed []core.SegmentRange
 
 	// Rebuilt is what the rebuild phase built: the index, its counters,
 	// every own segment's scan and the resync count.
@@ -379,6 +390,7 @@ func Run(ctx context.Context, deps Deps, floor core.Version, expect core.Journal
 	defer func() { endOpen(err) }()
 
 	rd := newReader(ctx, deps.FS, deps.Clock, deps.Log)
+	rd.acked = deps.Acked
 	defer func() { _ = rd.Close() }()
 	for _, ph := range phases {
 		if err := ctx.Err(); err != nil {
@@ -435,6 +447,7 @@ func Run(ctx context.Context, deps Deps, floor core.Version, expect core.Journal
 	// refusal that names an identity is the one ReadFormat answers, for
 	// the caller that expected none.
 	st.Unread = rd.Held()
+	st.Unnamed = rd.AckedUnnamed()
 	ranges := rd.Unreadable()
 	if len(ranges) > 0 {
 		return State{}, &core.UnreadableRangesError{Ranges: ranges}
