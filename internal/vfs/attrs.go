@@ -245,9 +245,11 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 		}
 	}
 	who, key := a.who(), keyOf(f)
-	// onOpen: times set by a caller other than the owner, through an open,
-	// which open state admits only on a grant holding write attributes; any
-	// other change, a writer's touch included, keeps the caller's own rights.
+	// onOpen: times set by a caller other than the owner, through an open or
+	// a lock state taken under one, which open state admits only on a grant
+	// holding write attributes; any other change, a writer's touch and one
+	// through a delegation, which lends no access, included, keeps the
+	// caller's own rights (RFC 17 §3.1).
 	//
 	// decision: a non-owner whose ACL entry grants write attributes is judged
 	// on the open too, so its time set through an open lacking them is refused
@@ -256,7 +258,7 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	// closed. Overturned once the store's owner rules are a read-only check
 	// this can call.
 	id := a.caller.Identity
-	onOpen := t.Open != nil && !touch && ch.Mask&^(attrTimes|entity.AttrSize) == 0 && ch.Mask&attrTimes != 0 && ch.ACL == nil &&
+	onOpen := t.Open != nil && t.Open.Kind != openstate.RefDelegated && !touch && ch.Mask&^(attrTimes|entity.AttrSize) == 0 && ch.Mask&attrTimes != 0 && ch.ACL == nil &&
 		!id.Privileged && id.Principal != f.Owner
 	// decision: open state is asked, and a delete-on-close mark is set,
 	// before the store's ownership rules judge the change's values, so a

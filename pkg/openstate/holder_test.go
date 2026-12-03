@@ -213,6 +213,17 @@ func TestACallRefusedForItsReferenceRenewsNothing(t *testing.T) {
 			who := Caller{Client: s.c.Client, Principal: entity.NewUser(), Caps: caps.NFSv4Caps}
 			return s.f.Checks().CheckChange(ctx, who, s.file, &s.opened, ChangeAttrs)
 		}, ErrNotYours},
+		"a change through the lock state": {func(s state) error {
+			return s.f.Checks().CheckChange(ctx, holderOf(s.c), s.file, &s.held, ChangeAttrs|ChangeSize)
+		}, nil},
+		"a change through the lock state at an older sequence": {func(s state) error {
+			older := at(s.held, 1)
+			return s.f.Checks().CheckChange(ctx, holderOf(s.c), s.file, &older, ChangeAttrs)
+		}, ErrOldState},
+		"a change through the lock state by another principal naming the client": {func(s state) error {
+			who := Caller{Client: s.c.Client, Principal: entity.NewUser(), Caps: caps.NFSv4Caps}
+			return s.f.Checks().CheckChange(ctx, who, s.file, &s.held, ChangeAttrs)
+		}, ErrNotYours},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)

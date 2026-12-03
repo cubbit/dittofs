@@ -250,3 +250,62 @@ func TestASessionlessRecordRenewsItsClientsLease(t *testing.T) {
 		t.Errorf("the client a lease after its Record: %v, want live", err)
 	}
 }
+
+// A change through a lock state is judged as the open it was taken under: its
+// opener's size set is made, and another principal of its client, which may
+// write the file on its own, is refused NotYours, the size kept. One through
+// a delegation is authorised afresh, as a change through no open: another
+// principal of the holder's client whose entry grants write data and write
+// attributes sets the size and a time on its own rights, the delegation,
+// which lends no access, neither judging the time nor recalled; another
+// client naming it is NotYours (RFC 17 §3.1).
+func TestAChangeThroughALockStateOrADelegation(t *testing.T) {
+	s, h := newHolders(t)
+	ctx := t.Context()
+	alice := s.nfs41(t, "c", 1000, 1)
+	bob := s.as(t, 1001, inLab)
+	bob.Caps, bob.Client, bob.Session = alice.Caps, alice.Client, alice.Session
+	notYours := &vfs.StateError{Kind: vfs.StateNotYours}
+	size := func(n int64) vfs.AttrChange { return vfs.AttrChange{Attrs: entity.Attrs{}.WithSize(n)} }
+	sizeOf := func(h vfs.Handle) int64 {
+		f, err := s.GetAttr(ctx, alice, h)
+		s.must(t, err)
+		return f.Size
+	}
+
+	r, err := s.Open(ctx, alice, vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: entity.ReadData | entity.WriteData,
+		Owner: vfs.LockOwner{Client: alice.Client, Name: []byte("oo")}})
+	s.must(t, err)
+	locked, err := s.Lock(ctx, alice, r.Ref, vfs.LockReq{Owner: vfs.LockOwner{Client: alice.Client, Name: []byte("lo")}, Ranges: span(0, 1, true)})
+	s.must(t, err)
+	byLock := &vfs.OpenRef{Kind: openstate.RefLocked, State: locked, Handle: h}
+	if _, err := s.SetAttr(ctx, alice, vfs.Target{H: h, Open: byLock}, size(3)); err != nil || sizeOf(h) != 3 {
+		t.Errorf("the opener's size set through its lock state: %v, size %d; want 3", err, sizeOf(h))
+	}
+	if _, err := s.SetAttr(ctx, bob, vfs.Target{H: h, Open: byLock}, size(1)); !errors.Is(err, notYours) || sizeOf(h) != 3 {
+		t.Errorf("another principal's size set through the lock state: %v, size %d; want NotYours and 3", err, sizeOf(h))
+	}
+
+	g, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "g", kvstore.Regular(0o600))
+	rights := entity.ReadData | entity.WriteData | entity.ReadAttributes
+	_, err = s.SetACL(ctx, proven(s.fs.Admin.Principal, inLab), vfs.Target{H: g}, entity.ACL{Entries: []entity.ACE{
+		{Type: entity.ACEAllow, Mask: rights, Who: alice.Identity.Evidence.Principal},
+		{Type: entity.ACEAllow, Mask: rights | entity.WriteAttributes, Who: bob.Identity.Evidence.Principal},
+		{Type: entity.ACEAllow, Mask: entity.EntryRights, Who: entity.Owner},
+	}})
+	s.must(t, err)
+	d, err := s.Open(ctx, alice, vfs.OpenRequest{H: g, Disposition: vfs.OpenExisting, Access: entity.ReadData | entity.WriteData,
+		Want: vfs.GrantRead | vfs.GrantWrite, Owner: vfs.LockOwner{Client: alice.Client, Name: []byte("oo")}})
+	if err != nil || d.Grant == nil {
+		t.Fatalf("an open asking a write delegation: %+v, %v", d.Grant, err)
+	}
+	deleg := vfs.Delegated(d.Grant.ID, g)
+	at := time.Unix(1_900_000_000, 0)
+	if _, err := s.SetAttr(ctx, bob, vfs.Target{H: g, Open: &deleg}, vfs.AttrChange{Attrs: entity.Attrs{}.WithSize(2).WithModify(at)}); err != nil || sizeOf(g) != 2 {
+		t.Errorf("another principal's size and time set through the delegation, on its own rights: %v, size %d; want 2", err, sizeOf(g))
+	}
+	other := s.nfs41(t, "other", 1001, 2)
+	if _, err := s.SetAttr(ctx, other, vfs.Target{H: g, Open: &deleg}, size(1)); !errors.Is(err, notYours) || sizeOf(g) != 2 {
+		t.Errorf("another client's size set through the delegation: %v, size %d; want NotYours and 2", err, sizeOf(g))
+	}
+}
