@@ -54,6 +54,8 @@ func FuzzParse(f *testing.F) {
 		"0s", "250ms", "30s", "5m", "1h", "1h30m", "23h60m", "86400000ms",
 		"5124096h", "2562047h2562047h", "99999999999999999999s", "7",
 		"30", "30s30", "1.5h", "1.0s", "36H", "5µs", "-24h", "1h30", "h",
+		"0512MiB", "00B", "0B", "0", "0512", "+512MiB", "-0", "5E2", "512.0",
+		"05s", "1h05m", "+5s", "1500", "1048577", "1024000", "1000000000000",
 	} {
 		f.Add(v)
 	}
@@ -116,6 +118,24 @@ func FuzzParse(f *testing.F) {
 			want, err := strconv.ParseUint(v, 10, 64)
 			if err != nil || want != rb {
 				t.Errorf("ParseRecordSizeBytes(%q): got %d, want %d", v, rb, want)
+			}
+		}
+
+		// A size with a leading zero is refused as no number, in either
+		// form, whatever follows it.
+		if len(v) > 1 && v[0] == '0' && v[1] >= '0' && v[1] <= '9' {
+			if !errors.Is(errFile, ErrNotANumber) || !errors.Is(errBytes, ErrNotANumber) {
+				t.Errorf("parse of %q: got %v and %v, want a leading zero refused as no number",
+					v, errFile, errBytes)
+			}
+		}
+
+		// Every count the record form reads prints as a size that parses
+		// back to it.
+		if errBytes == nil {
+			if back, err := ParseFileSize(FormatSize(rb)); err != nil || back != rb {
+				t.Errorf("ParseFileSize(FormatSize(%d)) = %d, %v, want %d",
+					rb, back, err, rb)
 			}
 		}
 

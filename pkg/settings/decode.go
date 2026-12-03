@@ -396,7 +396,7 @@ func sizeRule(err error) string {
 	case errors.Is(err, configunits.ErrOverflow):
 		return "must fit 18446744073709551615 bytes"
 	default:
-		return "must start with a number"
+		return "must start with a number with no leading zero"
 	}
 }
 

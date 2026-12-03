@@ -521,7 +521,9 @@ func TestLoadRefusesValues(t *testing.T) {
 		})
 	}
 
-	for _, v := range []string{`"100"`, `"100mib"`, `"1.5MiB"`, `"1Gi"`, `"10m"`, `"1g"`} {
+	for _, v := range []string{
+		`"100"`, `"100mib"`, `"1.5MiB"`, `"1Gi"`, `"10m"`, `"1g"`, `"0512MiB"`,
+	} {
 		rows = append(rows, refusalRow{
 			name: "size " + v, content: rotation("max_size", v),
 			want: []string{sizeType + "a string"},

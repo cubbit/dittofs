@@ -3,6 +3,7 @@ package configunits
 import (
 	"errors"
 	"math"
+	"strings"
 	"testing"
 	"time"
 )
@@ -30,28 +31,39 @@ func TestParseFileSize(t *testing.T) {
 		{"0B", 0, nil},
 		{"9223372036854775807B", math.MaxInt64, nil},
 		{"18446744073709551615B", math.MaxUint64, nil},
-		{"100", 0, ErrNoUnit},                       // a bare number, an older file's form
-		{"512", 0, ErrNoUnit},                       // quoted in a record, the same refusal
-		{"1.5", 0, ErrFraction},                     // only a fraction
-		{"1.0", 0, ErrFraction},                     // a point with no fraction's digits
-		{"1.5MiB", 0, ErrFraction},                  // a fraction before a unit
-		{"4.1GB", 0, ErrFraction},                   // a fraction before a unit
-		{"100mib", 0, ErrUnknownUnit},               // a unit in another case
-		{"1kib", 0, ErrUnknownUnit},                 // a unit in another case
-		{"1Gi", 0, ErrUnknownUnit},                  // a binary unit without the B
-		{"10m", 0, ErrUnknownUnit},                  // a decimal prefix alone
-		{"1e3", 0, ErrUnknownUnit},                  // an exponent, not a listed unit
-		{"1 MiB", 0, ErrUnknownUnit},                // whitespace before the unit
-		{"MiB", 0, ErrNotANumber},                   // a unit alone
-		{"abc", 0, ErrNotANumber},                   // no digit in it
-		{"-1MiB", 0, ErrNotANumber},                 // a sign where a digit belongs
-		{"", 0, ErrNotANumber},                      // empty
-		{"9223372036854775807MiB", 0, ErrOverflow},  // a product above the largest uint64
-		{"18446744073709551615TiB", 0, ErrOverflow}, // a product above the largest uint64
-		{"17179869184GiB", 0, ErrOverflow},          // a product of exactly 2^64
-		{"18446744073709551616KB", 0, ErrOverflow},  // the number read first, past the largest
-		{"18446744073709551616kb", 0, ErrOverflow},  // the same number, the same cause
-		{"18446744073709551616B", 0, ErrOverflow},   // a number past the largest uint64
+		{"100", 0, ErrNoUnit},                        // a bare number, an older file's form
+		{"512", 0, ErrNoUnit},                        // quoted in a record, the same refusal
+		{"1.5", 0, ErrFraction},                      // only a fraction
+		{"1.0", 0, ErrFraction},                      // a point with no fraction's digits
+		{"1.5MiB", 0, ErrFraction},                   // a fraction before a unit
+		{"4.1GB", 0, ErrFraction},                    // a fraction before a unit
+		{"100mib", 0, ErrUnknownUnit},                // a unit in another case
+		{"1kib", 0, ErrUnknownUnit},                  // a unit in another case
+		{"1Gi", 0, ErrUnknownUnit},                   // a binary unit without the B
+		{"10m", 0, ErrUnknownUnit},                   // a decimal prefix alone
+		{"1e3", 0, ErrUnknownUnit},                   // an exponent, not a listed unit
+		{"1 MiB", 0, ErrUnknownUnit},                 // whitespace before the unit
+		{"MiB", 0, ErrNotANumber},                    // a unit alone
+		{"abc", 0, ErrNotANumber},                    // no digit in it
+		{"-1MiB", 0, ErrNotANumber},                  // a sign where a digit belongs
+		{"", 0, ErrNotANumber},                       // empty
+		{"9223372036854775807MiB", 0, ErrOverflow},   // a product above the largest uint64
+		{"18446744073709551615TiB", 0, ErrOverflow},  // a product above the largest uint64
+		{"17179869184GiB", 0, ErrOverflow},           // a product of exactly 2^64
+		{"18446744073709551616KB", 0, ErrOverflow},   // the number read first, past the largest
+		{"18446744073709551616kb", 0, ErrOverflow},   // the same number, the same cause
+		{"18446744073709551616B", 0, ErrOverflow},    // a number past the largest uint64
+		{"0KiB", 0, nil},                             // the number 0 alone is zero
+		{"0512MiB", 0, ErrNotANumber},                // a leading zero
+		{"00B", 0, ErrNotANumber},                    // zero written with a leading zero
+		{"01B", 0, ErrNotANumber},                    // a leading zero before one digit
+		{"018446744073709551616B", 0, ErrNotANumber}, // the leading zero named before the overflow
+		{"+512MiB", 0, ErrNotANumber},                // a plus sign
+		{"-0", 0, ErrNotANumber},                     // a sign before zero
+		{"５１２MiB", 0, ErrNotANumber},                 // fullwidth digits
+		{"٥١٢MiB", 0, ErrNotANumber},                 // Arabic-Indic digits
+		{"5E2", 0, ErrUnknownUnit},                   // an exponent in upper case
+		{"512.0", 0, ErrFraction},                    // a zero fraction
 	}
 
 	for _, row := range rows {
@@ -106,6 +118,9 @@ func TestParseRecordSizeBytes(t *testing.T) {
 		{"1e5", 0, ErrNotANumber},                     // an exponent names no count of bytes
 		{"-5", 0, ErrNotANumber},                      // a sign
 		{"", 0, ErrNotANumber},                        // empty
+		{"0512", 0, ErrNotANumber},                    // a leading zero
+		{"00", 0, ErrNotANumber},                      // zero written with a leading zero
+		{"-0", 0, ErrNotANumber},                      // a sign before zero
 	}
 
 	for _, row := range rows {
@@ -166,6 +181,11 @@ func TestParseDuration(t *testing.T) {
 		{"30s30", 0, ErrNoUnit},                   // a trailing bare number
 		{"h", 0, ErrNotANumber},                   // a unit alone
 		{"", 0, ErrNotANumber},                    // empty
+		{"05s", 5 * time.Second, nil},             // a leading zero, valid in a duration
+		{"1h05m", 65 * time.Minute, nil},          // a part with a leading zero
+		{"30m1h", 90 * time.Minute, nil},          // parts in any order
+		{"1h1h", 2 * time.Hour, nil},              // a unit repeated
+		{"+5s", 0, ErrNotANumber},                 // a plus sign
 	}
 
 	for _, row := range rows {
@@ -213,5 +233,46 @@ func TestParseFileSizeKelvinUnit(t *testing.T) {
 					v, n, err)
 			}
 		})
+	}
+}
+
+// TestParseErrorHoldsNoText pins that a refusal never quotes its input, so
+// a secret pasted into a size or a duration does not reach a log.
+func TestParseErrorHoldsNoText(t *testing.T) {
+	t.Parallel()
+
+	_, errSize := ParseFileSize("1MiBs3cr3t")
+	_, errDuration := ParseDuration("5ss3cr3t")
+
+	for _, err := range []error{errSize, errDuration} {
+		if err == nil || strings.Contains(err.Error(), "s3cr3t") {
+			t.Errorf("refusal of a value holding s3cr3t: %v, want an error without it", err)
+		}
+	}
+}
+
+// TestFormatSize pins the encoder's unit: the largest that divides the
+// value exactly, a binary and a decimal unit compared by size, and 0B for
+// zero.
+func TestFormatSize(t *testing.T) {
+	t.Parallel()
+
+	for _, row := range []struct {
+		n    uint64
+		want string
+	}{
+		{0, "0B"},
+		{1500, "1500B"},
+		{1 << 20, "1MiB"},
+		{1<<20 + 1, "1048577B"},
+		{1024000, "1000KiB"},    // 1024KB names it too; the binary unit is the larger
+		{1e12, "1TB"},           // the decimal unit is the larger here
+		{262144e12, "262144TB"}, // no whole TiB; a whole GiB count too, but TB is larger
+		{1 << 30, "1GiB"},
+		{math.MaxUint64, "18446744073709551615B"},
+	} {
+		if got := FormatSize(row.n); got != row.want {
+			t.Errorf("FormatSize(%d): %q, want %q", row.n, got, row.want)
+		}
 	}
 }
