@@ -3044,9 +3044,12 @@ it meets an XFS project quota. A user or group quota is `DQUOT`, what
 `Errors()`) map as: `ErrNotSupported` to `PROC_UNAVAIL` in every program's
 table, NFSv4's included, for a procedure the table lacks, and to
 `NFS4ERR_NOTSUPP` in the NFSv4 members' table for an operation the minor
-version defines and the adapter does not serve; an operation code the minor version does not define,
-an NFSv4.1 code such as `SEQUENCE` sent under NFSv4.0 included, is routed to
-the `ILLEGAL` row, which answers `NFS4ERR_OP_ILLEGAL`, as develop does; `ErrVersion` to
+version defines and the adapter does not serve; an operation code no minor version defines
+is routed to the `ILLEGAL` row, which answers `NFS4ERR_OP_ILLEGAL`, as develop does, and one
+a later minor version defines, an NFSv4.1 code such as `SEQUENCE` sent under NFSv4.0, reaches
+its own row and is refused with `ErrVersion` before its arguments are decoded, which the
+members' table answers `NFS4ERR_OP_ILLEGAL` under `OP_ILLEGAL`, counted at `route` (RFC 20
+§4.7); `ErrVersion` to
 `PROG_MISMATCH` in the stages' table, for a program version the connection
 does not serve, and in NFSv4's table, for a minor version not served, to
 `NFS4ERR_MINOR_VERS_MISMATCH`, answered once for the compound before any
