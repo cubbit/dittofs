@@ -12,6 +12,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
+	"github.com/cubbit/dittofs/pkg/journal/internal/unread"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/raw"
 )
@@ -349,6 +350,88 @@ func dropRaceRow(t *testing.T, keepSource bool) {
 	p.fs.FS = p.fixture.seam.FS()
 	_, h2 := p.open(t)
 	wantDropped(t, h2, "after a crash past the raced drop")
+}
+
+// A drop that waits out the repack copying its pieces names the sources the
+// flight left standing before the wait's call can end, because the round that
+// follows may never reach them: here the flight's copy segment holds an unread
+// header-only record, so the drop sets it aside as pinned and answers the
+// pieces pending, and no later round holds the pieces and names their
+// displaced placement. The source E stands past the flight (something else
+// holds its segment), and the call that answers pending has recorded a loss
+// naming it: a restart before the repeat never serves E's dropped part from it.
+// The pass before the cut (TestDropSupersededNamesEveryPlacementAcrossCalls)
+// names only the placements a repack moved before the call looked; one that
+// moves during the wait is named by the pass after it.
+func TestDropSupersededNamesTheSourceAfterAWaitPastAPinnedCopy(t *testing.T) {
+	p := plantDrop(t)
+	j, h := p.open(t)
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	j.core.Liveness().SetDeferred(2, true) // E's segment stands past the flight
+	held, resume, waiting := make(chan struct{}), make(chan struct{}), make(chan struct{}, 1)
+	j.core.SetCutHooks(func() {
+		select {
+		case waiting <- struct{}{}:
+		default:
+		}
+	}, nil, func(seg core.SegmentID) {
+		if seg != 2 {
+			return
+		}
+		for i := range j.core.Streams().Len() {
+			if open, ok := j.core.Streams().Stream(i).OpenSegment(); ok && open != 2 {
+				j.core.Unread().Mark(unread.Ref{
+					SegmentRange: core.SegmentRange{Segment: open, Off: 0, Len: 8},
+					Kind:         unread.HeaderOnly, File: fileOf(1),
+				})
+			}
+		}
+		close(held)
+		<-resume
+	})
+	repacked := make(chan error, 1)
+	go func() {
+		_, err := j.Repack(t.Context(), 1<<30, RepackScope{Segments: []SegmentID{2}})
+		repacked <- err
+	}()
+	select {
+	case <-held:
+	case err := <-repacked:
+		t.Fatalf("the repack of segment 2 ended (%v) before it held its copies", err)
+	case <-time.After(time.Minute): // backstop only
+		t.Fatalf("the repack of segment 2 never reached its repoint")
+	}
+	type answer struct {
+		pending []Extent
+		err     error
+	}
+	dropped := make(chan answer, 1)
+	go func() {
+		pending, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 16, Len: 32}}, Version{Counter: 5})
+		dropped <- answer{pending, err}
+	}()
+	select {
+	case <-waiting:
+	case a := <-dropped:
+		t.Fatalf("the drop answered %v, %v without waiting on the flight", a.pending, a.err)
+	case <-time.After(time.Minute): // backstop only
+		t.Fatalf("the drop never waited on the flight")
+	}
+	close(resume)
+	if err := <-repacked; err != nil {
+		t.Fatalf("the repack of segment 2: %v", err)
+	}
+	a := <-dropped
+	if a.err != nil || len(a.pending) == 0 {
+		t.Fatalf("the drop past a pinned copy = %v, %v, want its pieces pending", a.pending, a.err)
+	}
+	if !slices.ContainsFunc(j.Losses(), func(l LossEvent) bool {
+		return l.File == fileOf(1) && l.Reason == LossAcknowledged && l.Extent.Off <= 16 && 48 <= l.Extent.Off+l.Extent.Len
+	}) {
+		t.Fatalf("the drop that answered pending recorded no acknowledged loss covering [16,48), want the source the flight left standing named (losses %+v, pending %v)", j.Losses(), a.pending)
+	}
 }
 
 // A whole drop that leaves its segment holding nothing keeps it from every
