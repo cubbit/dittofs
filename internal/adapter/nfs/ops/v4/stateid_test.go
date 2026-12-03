@@ -264,30 +264,40 @@ func TestAStateidReachesTheServiceAsItsReference(t *testing.T) {
 }
 
 // READ and WRITE pass the reference their stateid names to the service, as
-// SETATTR does: under the open's seqid each is served, under an older one,
-// which only the service can judge, each is NFS4ERR_OLD_STATEID, and the
-// Write the service records is made through that reference, the current
-// filehandle in it (RFC 21 section 5.2 rules 1 and 3).
+// SETATTR does: under the open's seqid each is served; under an older one,
+// all ones against a seqid of 1 among them, each is NFS4ERR_OLD_STATEID, and
+// under a newer one or with a shard byte changed NFS4ERR_BAD_STATEID, which
+// only the service can judge; and the Write the service records is made
+// through that reference, the current filehandle in it (RFC 21 section 5.2
+// rules 1 and 3).
 func TestReadAndWritePassTheirStateidsReference(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	f := newFile(t, rn, "f", vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o644)})
+	fresh := newFile(t, rn, "fresh", vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o644)})
 	c := onSession(t, rn, "c", 1)
 	opened(t, rn, c, f)
 	open := opened(t, rn, c, f) // the owner's open of f again: its seqid raised to 2
-	older := open
-	older.State.Seq = 1
+	at := func(seq uint32) vfs.OpenRef { r := open; r.State.Seq = seq; return r }
+	mangled := open
+	mangled.State.Shard ^= 1
+	first := opened(t, rn, c, fresh)
+	first.State.Seq = 0xffffffff
 	for _, w := range []struct {
 		name string
+		h    vfs.Handle
 		ref  vfs.OpenRef
 		want uint32
 	}{
-		{"the open's seqid", open, statusOK},
-		{"an older seqid", older, statusOldStateid},
+		{"the open's seqid", f, open, statusOK},
+		{"an older seqid", f, at(1), statusOldStateid},
+		{"a newer seqid", f, at(3), statusBadStateid},
+		{"all ones against seqid 1", fresh, first, statusOldStateid},
+		{"a shard byte changed", f, mangled, statusBadStateid},
 	} {
-		if got := member(t, rn, c, 1, f, codeRead, readArgsOf(quote(w.ref.State), 0, 4), adaptertest.Expect{}); statusOf(got) != w.want {
+		if got := member(t, rn, c, 1, w.h, codeRead, readArgsOf(quote(w.ref.State), 0, 4), adaptertest.Expect{}); statusOf(got) != w.want {
 			t.Errorf("%s: READ answered %x, want status %d", w.name, got, w.want)
 		}
-		got := member(t, rn, c, 1, f, codeWrite, writeArgsOf(quote(w.ref.State), 0, unstable, []byte("d")), writeDue)
+		got := member(t, rn, c, 1, w.h, codeWrite, writeArgsOf(quote(w.ref.State), 0, unstable, []byte("d")), writeDue)
 		if calls := rn.Rec.Calls(); statusOf(got) != w.want || len(calls) != 1 || calls[0].Open == nil || !reflect.DeepEqual(*calls[0].Open, w.ref) {
 			t.Errorf("%s: WRITE answered %x, the record %+v; want status %d through %+v", w.name, got, calls, w.want, w.ref)
 		}
