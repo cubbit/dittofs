@@ -374,3 +374,28 @@ func TestSetattrAnswersAsKnfsd(t *testing.T) {
 		t.Errorf("SETATTR answered %x, knfsd %x", got, want)
 	}
 }
+
+// A SETATTR of size on a file an SMB client marked read-only reaches SetAttr,
+// which refuses it, and is answered NFS4ERR_ACCESS with attrsset empty and
+// the size unchanged, for the administrator and for alice, whom the file's
+// mode lets write (RFC 21 section 11.3, RFC 7 section 7.9).
+func TestSetattrSizeOfAReadOnlyFileIsAccess(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	alice := grantedUser(t, rn)
+	h := newFile(t, rn, "f", vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o666)})
+	setFile(t, rn, h, vfs.Attrs{}.WithFlags(vfs.FlagReadOnly))
+	for _, cl := range []struct {
+		name string
+		c    vfs.Call
+	}{{"the administrator", rn.Mem.Admin()}, {"alice", alice}} {
+		for minor := range core.Version(2) {
+			got := member(t, rn, cl.c, minor, h, codeSetAttr, append(anonymous, fattrVals(u64(7), bitSize)...), setattrDue)
+			if want := append(opHead(codeSetAttr, statusAccess), words(0)...); !bytes.Equal(got, want) {
+				t.Errorf("minor %d: SETATTR of size on a read-only file by %s answered %x, want %x", minor, cl.name, got, want)
+			}
+			if size := file(t, rn, h).Size; size != 0 {
+				t.Errorf("minor %d: after %s's refused SETATTR the file's size is %d, want 0", minor, cl.name, size)
+			}
+		}
+	}
+}

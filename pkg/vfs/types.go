@@ -54,9 +54,10 @@ const (
 // The markers a File's Flags holds that a protocol reports as attributes of
 // their own, so an adapter names them from here.
 const (
-	FlagHidden  = entity.FlagHidden
-	FlagSystem  = entity.FlagSystem
-	FlagArchive = entity.FlagArchive
+	FlagHidden   = entity.FlagHidden
+	FlagSystem   = entity.FlagSystem
+	FlagArchive  = entity.FlagArchive
+	FlagReadOnly = entity.FlagReadOnly
 )
 
 // The rights an Access mask holds that an adapter asks for by name, each the
