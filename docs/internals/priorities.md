@@ -11,7 +11,8 @@ never copies their content anywhere public: not into an issue, a comment, a comm
 
 Triage covers every open issue but two kinds, whose priority it never sets or proposes:
 
-- issues labelled `epic` or `roadmap`: they are containers, and how roadmap items are defined;
+- issues labelled `milestone`, `roadmap` or `epic`: they are containers (a release, what of one
+  RFC or area ships in it, an epic of a plan), and how roadmap items are defined;
 - sub-issues of an `epic`: they are subtasks of planned work, ordered by the epic's own plan.
 
 The rules are tuned to the project's current stage: one first use case, described below, and
