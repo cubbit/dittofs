@@ -156,3 +156,13 @@ func TestAValidEndpointPrints(t *testing.T) {
 		}
 	}
 }
+
+// shown masks what checkEndpoint refuses for a host or an @, so the two
+// rules stay in step.
+func TestShownMasksWhatCheckEndpointRefuses(t *testing.T) {
+	for _, e := range []string{"https://:443/KEY:SECRET", "https://AKIAKEYK:/SECRETSS@host", "https://h.test/a@b"} {
+		if err, got := checkEndpoint(e), shown(e); err == nil || got != "[masked]" {
+			t.Errorf("%q: checkEndpoint = %v, shown = %q; want refused and [masked]", e, err, got)
+		}
+	}
+}

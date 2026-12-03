@@ -96,10 +96,11 @@ func (s NamespaceSettings) Validate() error {
 }
 
 // checkEndpoint refuses an endpoint that is not an https URL with a host
-// (RFC 4 C.3), and one carrying an @ anywhere, a query or a fragment: user
-// info, or a secret that parses as a path, or a pre-signed query would put a credential in a setting that is no secret
-// (RFC 13 §7), and the client builds every request URL from the endpoint. Its error never holds the endpoint,
-// which url.Parse's would.
+// (RFC 4 C.3), and one carrying a literal @ anywhere, a query or a
+// fragment: user info, a secret that parses as a path, or a pre-signed query
+// would put a credential in a setting that is no secret (RFC 13 §7), and the
+// client builds every request URL from the endpoint. Its error never holds
+// the endpoint, which url.Parse's would.
 func checkEndpoint(endpoint string) error {
 	u, err := url.Parse(endpoint)
 	switch {
@@ -110,7 +111,7 @@ func checkEndpoint(endpoint string) error {
 	case u.Hostname() == "":
 		return errors.New("names no host")
 	case strings.Contains(endpoint, "@"): // user info, or a secret that parses as a path
-		return errors.New("holds an @ (user info)")
+		return errors.New("holds an @")
 	case u.RawQuery != "" || u.ForceQuery:
 		return errors.New("holds a query")
 	case strings.Contains(endpoint, "#"):
