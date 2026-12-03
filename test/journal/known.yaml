@@ -48,14 +48,6 @@
   issue: '#7260'
   message: 'repack kept freeing storage after 256 passes'
 
-- test: TestRFC1B_NoDeadlock
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The concurrent workers all run, the release among them; the row then stops on the Inspect.Verify stub. Needs Verify.'
-  issue: '#3596'
-  message: 'stub: Inspect.Verify'
-
 - test: TestRFC1B_OffloadedRecordsBelowHalfTheHeadroom
   status: fail
   fix: planned
@@ -119,30 +111,6 @@
   reason: 'The journal opens and the release runs; after the failed window''s re-append and a clean reopen, recovery seals the failed segment - its failed fact lives only in the process that ended it - and writes the trailer the row forbids. Needs the recovery ruling #7185.'
   issue: '#7185'
   message: 'the failed segment ends in a trailer'
-
-- test: TestRFC1C_StaleFill
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; its leg that staleness-tests a fill beside a write stops at the Release stub that write runs first, and its truncate leg passes. Needs the offload the write runs before it can fill over released content.'
-  issue: '#3379'
-  message: 'stub: Release'
-
-- test: TestRFC1C_ReseedAfterRepack
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens, the marks, the unmark and the release run; the row''s repack-until-nothing-freed loop then fails its 256-pass cap on the machine schedules that keep every pass freeing, because once the pass frees the dead record''s room the segment left is all-live content that stays a candidate: the selector counts record headers, padding, the catalog and the trailer as unreclaimed, so each pass copies a full segment into a fresh one that seals and is selected next, freeing a segment''s size each time with UnreclaimedBytes at 0. Needs repack candidacy by the net-of-overhead figure, #7260.'
-  issue: '#7260'
-  message: 'repack kept freeing storage after 256 passes'
-
-- test: TestRFC1C_RestampAfterLostStore
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs the restamp of the format file, durable across a reopen, and its identity refusal.'
-  issue: '#3596'
-  message: 'stub: Restamp'
 
 - test: TestRFC1D_WedgeIsVisibleUnreclaimed
   status: fail

@@ -19,9 +19,11 @@ func TestGradeCoversAKnownRowWithNoisyOutput(t *testing.T) {
 	// The row pinned is a live one: landed Release turned the row this pin
 	// first named (TestRFC1A_Refusal, "stub: Release") green, so it moved out
 	// of the known file and the pin moved to a failure the journal still
-	// serves. Re-pin it the same way whenever the row it names lands.
-	const row = "TestRFC28C_TrailerTorn"
-	const why = "stub: Inspect.Verify"
+	// serves. Landed Verify has since turned the row it named next
+	// (TestRFC28C_TrailerTorn, "stub: Inspect.Verify") green too, so the pin
+	// moved again the same way. Re-pin it whenever the row it names lands.
+	const row = "TestRFC1B_IndexBoundRefuses"
+	const why = "repack kept freeing storage after 256 passes"
 
 	data, err := os.ReadFile("../../../test/journal/known.yaml")
 	if err != nil {

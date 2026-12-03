@@ -127,14 +127,15 @@ var testOwner = map[string]string{
 	"TestRFC1C_FileIsItsSharesShare/offloaded_content_stays_A's_until_reclaimed":    "#7186",
 
 	// The rows whose repack-until-nothing-freed loop meets a segment of
-	// all-live content that stays a repack candidate forever.
+	// all-live content that stays a repack candidate forever. Its reseed
+	// row is not here: the row passes on some schedules and fails on
+	// others, so no row can hold it, and it is quarantined to #7260.
 	"TestRFC1B_IndexBoundRefuses":              "#7260",
 	"TestRFC1B_RemovalRecordsDroppedPerExtent": "#7260",
 	"TestRFC1B_NamedRefusal":                   "#7260",
 	"TestRFC1B_RepackAtCapacity":               "#7260",
 	"TestRFC1B_RepackBesideShareAtLimit":       "#7260",
 	"TestRFC1B_HeadroomIsAllocated":            "#7260",
-	"TestRFC1C_ReseedAfterRepack":              "#7260",
 
 	// The rows that run past MarkOffloaded and Release and stop on a premise
 	// the landed journal does not keep: an active segment repack cannot
