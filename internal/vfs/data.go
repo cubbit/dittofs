@@ -83,11 +83,12 @@ func (fs *Filesystem) write(ctx context.Context, c vfs.Call, ref vfs.OpenRef, of
 	defer release()
 	if len(src) == 0 { // a write of no byte returns once judged: nothing reserved, cleared, timed or staged
 		unlock()
-		// decision: the verifier stays zero, since only the engine's Write
-		// or Commit answers one and a write of no byte calls neither. A
-		// client comparing it against a later Commit's resends no byte, as
-		// this write held none. Overturned by the engine answering its
-		// verifier without staging.
+		// decision: the verifier stays zero, as RFC 17 §5.1 has a write of
+		// no byte call no engine Write, the only call that would sample one
+		// for it; a copy of no extent still calls the engine's Copy for its
+		// own (§5.8). A client comparing the zero against a later Commit's
+		// resends no byte, as this write held none. Overturned by RFC 17
+		// having a write of no byte answer the sampled verifier.
 		return vfs.WriteResult{WCC: vfs.WCC{Before: &f, After: f}}, nil
 	}
 	suspended, err := fs.suspended(ctx, a, f, ref)

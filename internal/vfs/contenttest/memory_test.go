@@ -35,12 +35,13 @@ func TestMemory(t *testing.T) {
 		m.Bind(share)
 		m.Bind(other)
 		return contenttest.Subject{
-			Content: m,
-			Share:   share,
-			Other:   other,
-			File:    func(*testing.T) entity.FileID { return entity.NewFileID() },
-			Clock:   clock,
-			Lose:    func(_ *testing.T, f entity.FileID) { m.Lose(share, f) },
+			Content:   m,
+			Share:     share,
+			Other:     other,
+			File:      func(*testing.T) entity.FileID { return entity.NewFileID() },
+			Clock:     clock,
+			Lose:      func(_ *testing.T, f entity.FileID) { m.Lose(share, f) },
+			PauseCopy: m.PauseCopy,
 		}
 	})
 }
@@ -66,8 +67,9 @@ func TestMemoryOverAStore(t *testing.T) {
 				}
 				return f.ID
 			},
-			Clock: clock,
-			Lose:  func(_ *testing.T, f entity.FileID) { m.Lose(fs.Share.ID, f) },
+			Clock:     clock,
+			Lose:      func(_ *testing.T, f entity.FileID) { m.Lose(fs.Share.ID, f) },
+			PauseCopy: m.PauseCopy,
 			Times: func(t *testing.T, f entity.FileID) (time.Time, time.Time) {
 				r, err := fs.Store.Files().Get(t.Context(), fs.Admin, entity.NewHandle(fs.Share.ID, f))
 				if err != nil {
@@ -254,6 +256,32 @@ func TestMemoryCloneOfAHoleMovesTheTimes(t *testing.T) {
 	}
 	if o, _, err := m.Overlay(t.Context(), s, dst); err != nil || !o.Mtime.Equal(clock.Now()) || o.Size != 8 {
 		t.Errorf("Overlay after the clone: mtime %v, size %d, %v; want %v, 8", o.Mtime, o.Size, err, clock.Now())
+	}
+}
+
+// A copy answers its destination share's verifier, not its source's: after a
+// loss on one share, which leaves the other's verifier as it was, a copy from
+// the other into it answers what its Commit does. The suite cannot hold the
+// engine to this, as its subject names no file through its second share.
+func TestMemoryCopyAnswersItsDestinationsVerifier(t *testing.T) {
+	m := contenttest.New(sim.NewTestClock(time.Unix(0, 0)))
+	share, other, src, dst := entity.NewShareID(), entity.NewShareID(), entity.NewFileID(), entity.NewFileID()
+	m.Bind(share)
+	m.Bind(other)
+	if _, err := m.Write(t.Context(), other, src, 0, []byte("abcd"), engine.WriteOpts{}); err != nil {
+		t.Fatalf("Write through the other share: %v", err)
+	}
+	m.Lose(share, dst)
+	want, _, err := m.Commit(t.Context(), share, dst, 0, 0)
+	if err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	n, got, err := m.Copy(t.Context(), other, src, share, dst, []pvfs.Extent{{Len: 4}})
+	if err != nil || n != 4 {
+		t.Fatalf("Copy from the other share = %d, %v; want 4, nil", n, err)
+	}
+	if got != want {
+		t.Errorf("the copy answered verifier %x, want %x, its destination share's Commit's", got, want)
 	}
 }
 

@@ -101,9 +101,11 @@ type Content interface {
 	// shares of one namespace reaches the engine. Each runs its context's
 	// admitted hook (engine.WithAdmitted) once its admission passed and
 	// before the destination changes, or once it joins a running clone; a
-	// copy runs it per chunk, and a retry of a done clone not at all.
+	// copy runs it per chunk, and a retry of a done clone not at all. Copy
+	// answers the destination's write verifier as sampled before its first
+	// chunk is staged, or at its start when xs is empty (RFC 8 §4.1).
 	Clone(ctx context.Context, srcShare entity.ShareID, src entity.FileID, dstShare entity.ShareID, dst entity.FileID, x vfs.Extent) error
-	Copy(ctx context.Context, srcShare entity.ShareID, src entity.FileID, dstShare entity.ShareID, dst entity.FileID, xs []vfs.Extent) (int64, error)
+	Copy(ctx context.Context, srcShare entity.ShareID, src entity.FileID, dstShare entity.ShareID, dst entity.FileID, xs []vfs.Extent) (int64, vfs.Verifier, error)
 	// Overlay is the file's size, times and version as the journal's
 	// uncommitted operations leave them, replayed in version order; pending
 	// false, none is, and the File record answers alone.

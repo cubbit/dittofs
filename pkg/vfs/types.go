@@ -553,9 +553,19 @@ type CopyArgs struct {
 }
 
 // CopyResult is what Copy answers; N may be short.
+//
+// decision: Verifier is the destination's write verifier as the engine
+// sampled it before the copy's first chunk was staged, or at the copy's
+// start when it stages none, as a Write's is sampled before its bytes are
+// (RFC 17 §5.8). A loss while the copy runs then shows as a later Commit's
+// verifier differing from it, and the client copies again; sampled once the
+// copy ends, it would carry the loss and hide it. An adapter with no
+// verifier to answer ignores it. Overturned by a protocol that asks for the
+// verifier a copy ends under.
 type CopyResult struct {
-	N   int64
-	WCC WCC
+	N        int64
+	Verifier Verifier
+	WCC      WCC
 }
 
 // LockReq is one lock request: every range in one step, all or none.
