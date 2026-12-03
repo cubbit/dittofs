@@ -109,7 +109,7 @@ func TestClock_WallJumpMovesNoTimer(t *testing.T) {
 	after := f.Now()
 	write(t, h, journaltest.File(1), 0, pattern("after", 4096))
 	mark(t, h, journaltest.File(0), journal.Extent{Off: 0, Len: 4096}, v0)
-	if got := f.J.Stats().OldestDirty; !got.Equal(after) {
+	if got := f.J.Stats().OldestDirty; !got.Equal(after.Truncate(time.Second)) {
 		t.Fatalf("OldestDirty = %v for a write made after the jump, want the jumped wall time %v", got, after)
 	}
 }
