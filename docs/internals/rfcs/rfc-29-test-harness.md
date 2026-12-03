@@ -1485,10 +1485,11 @@ channel from a run through `dt`, which reports its results itself; its own runs,
 scenario cron on the dedicated host, keep their messages, graded as `dt` grades the suite:
 `lib/report.sh` asks `dt known grade` for each failure's grade, from where its `FAIL` line says it
 stopped (§4.7). A known failure is marked known and only replies in a thread, the run's or the
-scenario's own; a new one, and a scenario that passes again, post as before. A run's summary counts
-the known failures apart, and stays in its thread when they are all its failures and no scenario
-passed again or turned slow. Where `dt` can't grade, as on a host without Go to build it, every
-failure posts as new. The dedicated host's nightly is a `dt`
+scenario's own; a new one, a known one that is new now, at the same check too, and a scenario that
+passes again post as before. A run's summary counts the known failures apart, and stays in its
+thread when they are all its failures and no scenario passed again or turned slow. Where `dt`
+can't grade within its bound, `SCENARIO_DT_TIMEOUT` (120 s), as on a host without Go to build it,
+every failure posts as new, and why goes to the run's stderr. The dedicated host's nightly is a `dt`
 run too, and its `perf-night` cell posts the night's figure: its `env` gives `SLACK_DIR` the bot's
 directory (§4.10). Both post through one library, `test/scenarios/lib/slack.sh`, to the same
 channel. The scenarios keep their own threads; any other notifier posts each result as a reply in

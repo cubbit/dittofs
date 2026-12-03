@@ -207,9 +207,11 @@ fi
 
 # The scenario runs' failures, graded by the real dt against the real known.yaml. A and B are the
 # scenarios of its first two entries with an issue: each fails at the line its entry names, which
-# grades known, or at its first line, which grades new. dt-wrap is the real dt behind a fault on
-# cue (FAULT): fail calls it, then exits 3, saying so on stderr. Each call it passes on adds a line
-# to TMP/dt-calls, for the run that must call no dt.
+# grades known, or at its first line, which grades new. SHIFTED holds a copy of A with a line added
+# above its stop, so the same check comes a line later, where its entry no longer names it. dt-wrap
+# is the real dt behind a fault on cue (FAULT): slow waits past the bound the test sets before
+# calling it, and fail calls it, then exits 3, saying so on stderr. Each call it passes on adds a
+# line to TMP/dt-calls, for the run that must call no dt.
 DT="$ROOT/test/harness/bin/dt"
 "$DT" --help >/dev/null 2>&1 || fail "the real dt builds"
 read -r A A_ISSUE A_LINE B B_ISSUE B_LINE <<<"$(awk -F"'" '
@@ -217,10 +219,16 @@ read -r A A_ISSUE A_LINE B B_ISSUE B_LINE <<<"$(awk -F"'" '
     /^  issue: / { issue = $2 }
     /^  message: .: line [0-9]+: / && issue != "" { split($2, m, " "); printf "%s %s %d ", name, issue, m[3]; if (++n == 2) exit }' "$HERE/known.yaml")"
 test -n "$B_LINE" || fail "known.yaml has two entries with an issue that name a stop line"
+SHIFTED="$TMP/shifted"
+mkdir "$SHIFTED"
+ln -s "$HERE/lib" "$SHIFTED/lib"
+cp "$HERE/$B" "$SHIFTED/$B"
+awk -v stop="$A_LINE" 'NR == stop { print "true" } { print }' "$HERE/$A" >"$SHIFTED/$A"
 cat >"$TMP/dt-wrap" <<'EOF'
 #!/usr/bin/env bash
 echo call >>"$DT_CALLS"
 case "${FAULT:-}" in
+slow) sleep 10 </dev/null >/dev/null 2>&1 ;;
 fail) "$REAL_DT" "$@"; echo "dt: failed on cue" >&2; exit 3 ;;
 esac
 exec "$REAL_DT" "$@"
@@ -231,16 +239,16 @@ export REAL_DT="$DT" DT_CALLS="$TMP/dt-calls"
 SCENARIO_DT="$DT"
 # fresh: a cache with no scenario's state, as on a host's first run.
 fresh() { rm -rf "$TMP/cache"; mkdir -p "$TMP/cache/failed" "$TMP/cache/slow"; }
-# scenarios NAME:RESULT...: one run of these scenarios through report.sh, as setup.sh makes it,
-# with its output in TMP/out and TMP/err. RESULT is pass; slow, a pass of 30 s where the record says
-# 1 s; or the line a failure stopped at.
+# scenarios NAME:RESULT...: one run of these scenarios through report.sh, as setup.sh makes it, from
+# DIR (default: the scenarios' own), with its output in TMP/out and TMP/err. RESULT is pass; slow,
+# a pass of 30 s where the record says 1 s; or the line a failure stopped at.
 scenarios() {
     (
         # setup.sh runs report under errexit. The summary's dates need a date that takes -d, so
         # errexit holds only where date does.
         ! date -d @0 >/dev/null 2>&1 || set -euo pipefail
-        # shellcheck disable=SC2034 # report.sh reads them
-        CACHE="$TMP/cache" SCENARIOS=("${@%%:*}")
+        # shellcheck disable=SC2030,SC2034 # report.sh reads them
+        CACHE="$TMP/cache" HERE="${DIR:-$HERE}" SCENARIOS=("${@%%:*}")
         # shellcheck source-path=SCRIPTDIR source=report.sh
         . "$HERE/lib/report.sh"
         for ARG in "$@"; do
@@ -285,6 +293,29 @@ check "and its pass replies there and shows in the channel, as before" \
     ":white_check_mark: *$A passes again* | $OWN | broadcast"
 
 fresh
+scenarios "$A:$A_LINE"
+OWN="$(next_ts)"
+DIR="$SHIFTED" scenarios "$A:$((A_LINE + 1))"
+take brief
+check "a single run's known failure that is new now, at the same check a line later, posts in the channel" \
+    ":x: *$A failed, no longer known* | top | broadcast"
+DIR="$SHIFTED" scenarios "$A:$((A_LINE + 1))"
+take
+check "and posts nothing when it repeats" ""
+scenarios "$A:$A_LINE"
+take brief
+check "a new failure that is known now, at the same check, replies in its thread, marked known" \
+    ":warning: *$A failed, known $A_ISSUE* | $OWN | not"
+
+fresh
+scenarios "$A:$A_LINE"
+SLACK_DIR=/nonexistent DIR="$SHIFTED" scenarios "$A:$((A_LINE + 1))"
+DIR="$SHIFTED" scenarios "$A:$((A_LINE + 1))"
+take brief
+check "a run that grades nothing keeps the last grade, so the next one still posts the change" \
+    ":x: *$A failed, no longer known* | top | broadcast"
+
+fresh
 RUN="$(next_ts)"
 scenarios "$A:$A_LINE" "$B:$B_LINE"
 take brief
@@ -293,6 +324,13 @@ check "a run's known failures reply in its thread, marked known, and its summary
 :warning: *$A failed, known $A_ISSUE* | $RUN | not
 :warning: *$B failed, known $B_ISSUE* | $RUN | not
 :warning: *Scenario run: 2 of 2 failed, all known* | $RUN | not"
+RUN="$(next_ts)"
+DIR="$SHIFTED" scenarios "$A:$((A_LINE + 1))" "$B:$B_LINE"
+take brief
+check "a run's known failure that is new now replies in its thread and shows the summary in the channel" \
+    ":arrow_forward: *Scenario run: 2 scenarios* | top | not
+:x: *$A failed, no longer known* | $RUN | not
+:x: *Scenario run: 2 of 2 failed, 1 known* | $RUN | broadcast"
 RUN="$(next_ts)"
 scenarios "$A:1" "$B:$B_LINE"
 take brief
@@ -343,6 +381,23 @@ for WITH in "$TMP/nonexistent" "$TMP/dt-wrap"; do
 :x: *$B failed* | $RUN | not
 :x: *Scenario run: 2 of 2 failed* | $RUN | broadcast"
 done
+fresh
+FAULT=fail SCENARIO_DT="$TMP/dt-wrap" scenarios "$A:$A_LINE"
+take
+GOT="$(cut -d' ' -f1,2 "$TMP/out")"
+check "a run whose dt fails still prints its one FAIL line" "FAIL $A"
+GOT="$(grep -E '^(dt|not graded):' "$TMP/err")"
+check "and dt's error, and that the failure was not graded, go to stderr" \
+    "dt: failed on cue
+not graded: $A posts as new, dt known grade exited 3"
+fresh
+FAULT=slow SCENARIO_DT_TIMEOUT=1 SCENARIO_DT="$TMP/dt-wrap" scenarios "$A:$A_LINE"
+take brief
+check "a dt slower than SCENARIO_DT_TIMEOUT is cut off, and the known failure posts as a new one" \
+    ":x: *$A failed* | top | not"
+GOT="$(grep '^not graded:' "$TMP/err")"
+check "saying so on stderr" "not graded: $A posts as new, dt known grade took over 1 s"
+
 rm -f "$TMP/dt-calls"
 fresh
 SCENARIO_DT="$TMP/dt-wrap" scenarios "$A:$A_LINE" "$B:1"

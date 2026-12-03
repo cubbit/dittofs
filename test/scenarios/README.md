@@ -167,9 +167,13 @@ A failure that `dt` grades known, as `known.yaml` lists the scenario at the line
 (`test/harness/bin/dt known grade`), is marked known, as `failed, known #3615`, and only replies
 in a thread, the run's or the scenario's own, so a single run's first one posts nothing. A failure
 at another line, or of a scenario with no entry, posts as above, and so does the pass that ends a
-known one. The summary counts the known failures apart, as `35 of 38 failed, all known`, and
-when they are all its failures and no scenario passed again or turned slow, it stays in the
-thread. Without Go, or where `dt` can't grade, every failure posts as new.
+known one. A failure whose grade changed since its last graded run, which `failed/<scenario>/grade`
+keeps, posts at the same check too, so a known failure that is new now, as when a line added above
+its stop moves it, shows in the channel (`failed, no longer known`). The summary counts the known
+failures apart, as `35 of 38 failed, all known`, and when they are all its failures and no
+scenario passed again or turned slow, it stays in the thread. Without Go, or where `dt` can't
+grade within `SCENARIO_DT_TIMEOUT` seconds (120), every failure posts as new, and why goes to
+stderr.
 The summary also charts the failures per run of the last 30 days, one character per 12 hours,
 from the fewest (`▁`) to the most (`█`). It reads them from `runs.tsv` in the cache, where each
 such run adds a row: when it started, how many failed and how many ran.
