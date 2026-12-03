@@ -26,12 +26,15 @@ import (
 // and RecallAny return errNoBackChannel, LockWaitOver the same, Notify
 // returns nil because NFS registers no watch. Revoked ends the client's
 // sessions when its lease expired, since the lease is what a session lives
-// under (RFC 21 section 3.3); its other reasons wait for the state that can
-// be revoked. Overturned when a back channel can be called.
+// under (RFC 21 section 3.3), and drops the replies kept under its open
+// owners, which a released client never quotes again (RFC 21 section 4.2);
+// its other reasons wait for the state that can be revoked. Overturned when
+// a back channel can be called.
 type callbacks struct {
 	client   vfs.ClientID
 	protocol vfs.Protocol
 	sessions *protocol.Sessions
+	owners   *protocol.Owners
 	nlm      *nlm.Handlers
 	atWait   func(*callbacks, vfs.LockWaiter)
 }
@@ -39,13 +42,15 @@ type callbacks struct {
 var _ vfs.Callbacks = (*callbacks)(nil)
 
 // newCallbacks is the constructor of the callbacks value Connect registers
-// for a client cl connected with protocol p, over the sessions the node holds.
-func newCallbacks(s *protocol.Sessions) func(cl vfs.ClientID, p vfs.Protocol) vfs.Callbacks {
+// for a client cl connected with protocol p, over the sessions and the
+// owners' last replies the node holds.
+func newCallbacks(s *protocol.Sessions, o *protocol.Owners) func(cl vfs.ClientID, p vfs.Protocol) vfs.Callbacks {
 	return func(cl vfs.ClientID, p vfs.Protocol) vfs.Callbacks {
 		return &callbacks{
 			client:   cl,
 			protocol: p,
 			sessions: s,
+			owners:   o,
 		}
 	}
 }
@@ -73,10 +78,12 @@ func (c *callbacks) Notify(ctx context.Context, w vfs.WatchID, changes []vfs.Cha
 }
 
 // Revoked ends the client's sessions when its lease expired: they are the
-// lease's, and a session left would answer a client the service forgot. An
-// NLM host's puts a lost shard's SM_NOTIFY in the notice table, which sends
-// it, and returns at once, and drops the waiting requests and table entries
-// the revocation ended.
+// lease's, and a session left would answer a client the service forgot. It
+// drops the replies kept under the client's open owners too, so a
+// retransmission after the expiry is judged by the service, which no longer
+// knows the client. An NLM host's puts a lost shard's SM_NOTIFY in the notice
+// table, which sends it, and returns at once, and drops the waiting requests
+// and table entries the revocation ended.
 func (c *callbacks) Revoked(ctx context.Context, what vfs.Revocation) {
 	if c.nlm != nil {
 		if what.Reason == vfs.RevokedShardState {
@@ -88,6 +95,7 @@ func (c *callbacks) Revoked(ctx context.Context, what vfs.Revocation) {
 	}
 	if what.Reason == vfs.RevokedLeaseExpired {
 		c.sessions.EndClient(c.client)
+		c.owners.DropClient(c.client)
 	}
 }
 

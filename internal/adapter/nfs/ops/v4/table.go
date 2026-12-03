@@ -116,14 +116,15 @@ func Table(h *Handlers) *core.OpTable {
 	writeRow.Cacheable = true
 	commitRow := from(0, core.Row[commitArgs, commitRes](opCommit, "COMMIT", core.NeedsFH, h.commit))
 	commitRow.Role = core.RoleFlush
-	openRow := from(0, core.Row[openArgs, openRes](opOpen, "OPEN", core.NeedsFH, h.open,
+	errs := memberErrors()
+	openRow := from(0, core.Row[openArgs, openRes](opOpen, "OPEN", core.NeedsFH, sequenced(h, errs, opOpen, openKey, false, h.open),
 		core.Hooks[openArgs]{Resolve: openResolve, Role: openRole}))
-	closeRow := from(0, core.Row[closeArgs, stateidRes](opClose, "CLOSE", core.NeedsFH, h.close,
+	closeRow := from(0, core.Row[closeArgs, stateidRes](opClose, "CLOSE", core.NeedsFH, sequenced(h, errs, opClose, closeKey, true, h.close),
 		core.Hooks[closeArgs]{Resolve: byHolder[closeArgs]}))
 	closeRow.Role = core.RoleRelease
-	openConfirmRow := from(0, core.Row[openConfirmArgs, stateidRes](opOpenConfirm, "OPEN_CONFIRM", core.NeedsFH, h.openConfirm,
+	openConfirmRow := from(0, core.Row[openConfirmArgs, stateidRes](opOpenConfirm, "OPEN_CONFIRM", core.NeedsFH, sequenced(h, errs, opOpenConfirm, confirmKey, false, h.openConfirm),
 		core.Hooks[openConfirmArgs]{Resolve: byHolder[openConfirmArgs]}))
-	openDowngradeRow := from(0, core.Row[openDowngradeArgs, stateidRes](opOpenDowngrade, "OPEN_DOWNGRADE", core.NeedsFH, h.openDowngrade,
+	openDowngradeRow := from(0, core.Row[openDowngradeArgs, stateidRes](opOpenDowngrade, "OPEN_DOWNGRADE", core.NeedsFH, sequenced(h, errs, opOpenDowngrade, downgradeKey, false, h.openDowngrade),
 		core.Hooks[openDowngradeArgs]{Resolve: byHolder[openDowngradeArgs]}))
 	unsupported := func(first core.Version, code uint32, name string) *core.Op {
 		return from(first, core.Row[illegalArgs, void](code, name, core.NeedsNothing, h.unsupported))
@@ -164,7 +165,7 @@ func Table(h *Handlers) *core.OpTable {
 	destroyClientIDRow := from(1, core.Row[destroyClientIDArgs, destroyClientIDRes](
 		opDestroyClientID, "DESTROY_CLIENTID", core.NeedsNothing, h.DestroyClientID))
 	destroyClientIDRow.Role = core.RoleRelease
-	members := core.NewOpTable(memberErrors(), false,
+	members := core.NewOpTable(errs, false,
 		from(0, core.Row[illegalArgs, illegalRes](opIllegal, "ILLEGAL", core.NeedsNothing, h.illegal)),
 		putFHRow,
 		from(0, core.Row[void, void](opPutRootFH, "PUTROOTFH", core.NeedsNothing, h.putRootFH)),
