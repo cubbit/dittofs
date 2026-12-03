@@ -166,6 +166,25 @@ func (s *retainedSet) markOffloaded(e core.Extent, oldest, newest core.Version) 
 	return n
 }
 
+// hasUnmarked reports whether any retained piece that intersects e is
+// unmarked at exactly v — the pieces a mark at v over those bytes would
+// flip, beside the held set's own answer; pieces at other versions stay as
+// they are, as the marking leaves them. Like the set's other queries it
+// walks the retained pieces whole, the O(r) of the set's own linear shape
+// — the ponytail on the set, predating this query, which shares every
+// other query's cost — and it changes nothing.
+func (s *retainedSet) hasUnmarked(e core.Extent, v core.Version) bool {
+	end := e.Off + e.Len
+	for i := range s.pieces {
+		r := &s.pieces[i]
+		if r.Extent.Off < end && r.Extent.Off+r.Extent.Len > e.Off &&
+			!r.Offloaded && r.Version.Compare(v) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // list appends every retained piece to out, in order. It costs O(r).
 func (s *retainedSet) list(out []Retained) []Retained {
 	return append(out, s.pieces...)

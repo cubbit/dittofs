@@ -260,8 +260,8 @@ func TestStatsSharesAreAttachedOrHoldingRecords(t *testing.T) {
 // scenario here raises, each with why.
 var statsUnserved = map[string]string{
 	"Shares.ReservedBytes":       "a reservation is open only inside a write, which only the beforeWrote seam stands inside; TestRFC1D_StatsReservedCoversARecordNotYetCounted drives it, outside these scenarios",
-	"Counters.OfferedBytes":      "offload is not built yet",
-	"Counters.MarkedBytes":       "offload is not built yet",
+	"Counters.OfferedBytes":      "no scenario here drives an offer; the offload tests raise it through the pass that offers, TestOffload_ReportBelowHalfTheHeadroomAppendsNoRecord among them, outside these scenarios",
+	"Counters.MarkedBytes":       "no scenario here drives a report; the offload tests raise it through the marks a report makes, TestOffload_ReportBelowHalfTheHeadroomAppendsNoRecord among them, outside these scenarios",
 	"Counters.ReleasedBytes":     "release is not built yet",
 	"Counters.RepackedBytes":     "no core fixture here runs a repack; the pass's tests in internal/reclaim drive it through the core, so this mapping is checked outside these scenarios",
 	"PinnedSegments":             "the offer's pins set it, and no scenario drives an offer; TestOffload_PinCountReturnsToZero raises it, outside these scenarios",

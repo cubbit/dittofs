@@ -189,6 +189,10 @@ type coreOptions struct {
 	// afterRetarget runs in Since after a record whose segment was retired was
 	// sent to the record the index now names, before that record is read.
 	afterRetarget func()
+	// afterReportEntry runs in an offload report once its entry check and
+	// its intersection have passed, before any later check of the pass's
+	// end.
+	afterReportEntry func()
 	// takeHook is installed on the admission's decision section before any
 	// goroutine of the core starts; nil in production.
 	takeHook func()
@@ -295,8 +299,13 @@ type Core struct {
 	filledBytes           atomic.Uint64
 	fillRefused           atomic.Uint64
 	repackedBytes         atomic.Uint64
-	tracer                core.Tracer
-	accountSpy            func(index.HeldDelta)
+	// offeredBytes and markedBytes are the offload counters: the bytes the
+	// offers handed the callers and the bytes the reports marked, the
+	// figures Stats carries and the pass's span names.
+	offeredBytes atomic.Uint64
+	markedBytes  atomic.Uint64
+	tracer       core.Tracer
+	accountSpy   func(index.HeldDelta)
 
 	// stepSpy is a test seam that stands between Account's counter updates, so
 	// a test can read the counters with one applied and the next not.
@@ -359,6 +368,14 @@ type Core struct {
 	// to the one the index now names and reading it. It is nil outside tests,
 	// for the same reason afterAppend is.
 	afterRetarget func()
+
+	// afterReportEntry is a test seam that holds an offload report past its
+	// entry check of the pass's end and its intersection, so a test can let
+	// the callback return while the report is in flight and drive each
+	// later check of the end — the ones before the file's append domain
+	// included, which no lock parks. It is nil outside tests, for the same
+	// reason afterAppend is.
+	afterReportEntry func()
 
 	// shareHook is a test seam that runs in Share between the first closed
 	// check and the registry's lock, so a test can fence the core in the
@@ -496,7 +513,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		budget = core.NewDescriptorBudget(64)
 	}
 
-	c := &Core{clock: deps.Clock, index: state.Index, counters: state.Counters, set: state.Set, segCap: state.Set.Cap(), identity: deps.Identity, tracer: deps.Tracer, accountSpy: o.accountSpy, stepSpy: o.stepSpy, betweenHeldReads: o.betweenHeldReads, statsStep: o.statsStep, afterAppend: o.afterAppend, beforeAppend: o.beforeAppend, beforeWrote: o.beforeWrote, beforeResolve: o.beforeResolve, beforeRead: o.beforeRead, afterCorrupt: o.afterCorrupt, afterRetarget: o.afterRetarget, shareHook: o.shareHook, afterSwap: o.afterSwap, rec: o.recorder, forgetting: make(map[core.ShareTag]struct{})}
+	c := &Core{clock: deps.Clock, index: state.Index, counters: state.Counters, set: state.Set, segCap: state.Set.Cap(), identity: deps.Identity, tracer: deps.Tracer, accountSpy: o.accountSpy, stepSpy: o.stepSpy, betweenHeldReads: o.betweenHeldReads, statsStep: o.statsStep, afterAppend: o.afterAppend, beforeAppend: o.beforeAppend, beforeWrote: o.beforeWrote, beforeResolve: o.beforeResolve, beforeRead: o.beforeRead, afterCorrupt: o.afterCorrupt, afterRetarget: o.afterRetarget, afterReportEntry: o.afterReportEntry, shareHook: o.shareHook, afterSwap: o.afterSwap, rec: o.recorder, forgetting: make(map[core.ShareTag]struct{})}
 	c.shares.stepSpy = o.shareStepSpy
 	tbl := newFileLocks()
 	if c.rec != nil {
@@ -1176,6 +1193,14 @@ func (c *Core) FilledBytes() uint64 { return c.filledBytes.Load() }
 // FillRefused returns how many fills were refused as stale since the core was
 // built: the fill_refused counter.
 func (c *Core) FillRefused() uint64 { return c.fillRefused.Load() }
+
+// OfferedBytes returns the dirty bytes the journal's offers have handed their
+// callbacks since the core was built: the offered_bytes counter.
+func (c *Core) OfferedBytes() uint64 { return c.offeredBytes.Load() }
+
+// MarkedBytes returns the bytes the reports inside the journal's offers have
+// marked offloaded since the core was built: the marked_bytes counter.
+func (c *Core) MarkedBytes() uint64 { return c.markedBytes.Load() }
 
 // ReservedBytes returns what open reservations hold and their records have
 // not yet filled: the gauge of the writes a limit admitted and whose pieces

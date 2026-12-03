@@ -25,9 +25,10 @@ type Offer struct {
 	// Offered reads the offered bytes at file offsets, for as long as the
 	// callback runs. A read outside the offered extents fails with
 	// ErrNotOffered, and one after the callback returns with ErrOfferEnded,
-	// rather than returning other bytes. It returns no unverified byte: before
-	// it returns any byte of a record it verifies the record's whole payload,
-	// and a record that does not verify fails the read with ErrCorrupt.
+	// rather than returning other bytes. It returns no byte it has not
+	// verified: before it returns any byte of a record it verifies the
+	// record's whole payload, and a record that does not verify fails the
+	// read with ErrCorrupt.
 	Offered io.ReaderAt
 }
 
@@ -109,10 +110,12 @@ func (h *Handle) Offload(ctx context.Context, id FileID, through Version, limit,
 // of a file holding n, never scanning the file's other extents. It intersects
 // what it is given with what was offered and nothing more: an extent not
 // offered is rejected with ErrNotOffered; a neighbour, or an extent superseded
-// or removed meanwhile, marks nothing. It appends an offloaded record and
-// returns that append's error, marking nothing on failure; below half the
-// reserved headroom it appends none. After fn returns, report fails with
-// ErrOfferEnded.
+// or removed meanwhile, marks nothing. It appends one offloaded record per
+// mark it will make — marks that touch stay separate, marks of one list
+// that overlap merge into one — and returns that append's error, marking
+// nothing on failure; below half the reserved headroom, and on a read-only
+// journal, it appends none and marks in memory alone. After fn returns,
+// report fails with ErrOfferEnded.
 //
 // Once fn has been called, the call returns fn's error, possibly wrapped, or
 // nil: every append happened inside report.
