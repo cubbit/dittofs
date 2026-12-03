@@ -49,11 +49,11 @@ var installation = entity.SettingScope{Kind: entity.ScopeInstallation}
 // row holds back every other row of its section, and those rows read applied
 // through the API while they do not run, as the walk's decode stops at the
 // first refused row and leaves no value for the rest; and a refusal the
-// section's Validate made names no row, so it is reported under the
-// section's prefix, which the API matches to no row, and the section's rows
-// read applied. Overturned by a walk that decodes a section with its
-// refused rows dropped and Validate naming the field it refuses, or if a
-// refused setting must ever stop sign-in outright.
+// section's Validate made whose rule opens with no member's name names no
+// row, so it is reported under the section's prefix, which the API matches
+// to no row, and the section's rows read applied. Overturned by a walk that
+// decodes a section with its refused rows dropped and Validate naming the
+// field it refuses, or if a refused setting must ever stop sign-in outright.
 //
 // decision: identity reads snap as Read built it, before the settings walk
 // publishes it (keepSettings), which puts a refused section's last value back
