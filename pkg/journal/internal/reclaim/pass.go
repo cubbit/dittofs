@@ -389,7 +389,31 @@ func (p *Pass) unit(
 		// them.
 		bytes += int64(dc.Loc.Len)
 	}
+	// The sources each file's moves carry, for the cut guard's ledger: the
+	// pieces the unit read, whose places its repoint moves, recorded once
+	// per distinct piece so a unit whose placements split a straddling
+	// piece names it once.
+	srcsOf := make(map[core.FileID][]index.Piece)
+	for _, cp := range res.Copies {
+		for _, sc := range cp.Sources {
+			if !slices.ContainsFunc(srcsOf[cp.File], func(q index.Piece) bool { return q == sc }) {
+				srcsOf[cp.File] = append(srcsOf[cp.File], sc)
+			}
+		}
+	}
 	for _, file := range files {
+		// The ledger takes the file's source pieces before the repoint
+		// moves them, so a drop that reads the copy's placement in the
+		// index — made visible only by the repoint below — reads the
+		// placement it displaced after: recorded after the move, a drop
+		// consulting its ledger could read the new placement before the
+		// entry lands. A repoint that fails or moves nothing
+		// over-records, and the pieces stay where they sit: a drop
+		// consults the ledger only for placements the index no longer
+		// holds, so a piece its records still name is skipped there.
+		for _, sc := range srcsOf[file] {
+			p.cop.guard.noteMoved(file, sc)
+		}
 		_, hd, rerr := p.ix.RepointFile(file, moves[file])
 		if p.acct != nil {
 			p.acct(hd)

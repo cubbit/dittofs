@@ -1,6 +1,7 @@
 package reclaim
 
 import (
+	"slices"
 	"sync"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
@@ -27,12 +28,40 @@ import (
 // A nil *CutGuard guards nothing: the copier copies and the drop never
 // waits, the wiring a test that drives the copier alone takes.
 type CutGuard struct {
-	// decision: mu is a leaf: it guards the two maps alone, nothing is
-	// called while it is held, and a waiter waits on a flight's channel
+	// decision: mu is a leaf: it guards the guard's four maps alone, nothing
+	// is called while it is held, and a waiter waits on a flight's channel
 	// with it released. Overturned by a callback run under it.
 	mu       sync.Mutex
 	flights  map[core.SegmentID]*flight
 	dropping map[dropKey]int
+	// wants holds, per file and version, the extents a drop has begun
+	// cutting — a drop raises its piece before it first reads the piece's
+	// placements — and moved holds, per file and version, the placements a
+	// repack unit has moved one of those pieces away from, each entry the
+	// whole piece as the unit read it, so a later drop of the same piece
+	// can name the source a copy displaced however many units passed in
+	// between. A want spans the failed calls too, so a unit that repoints
+	// after a drop refused a source's loss record leaves the source
+	// findable for the retry.
+	wants map[pieceKey][]wantedExtent
+	moved map[pieceKey][]index.Piece
+}
+
+// pieceKey is the identity a drop names its piece by: the file whose content
+// it is and the content's version. The extents hang off it, so two pieces of
+// one file at one version keep separate wants and chain their moves over the
+// same row.
+type pieceKey struct {
+	file    core.FileID
+	version core.Version
+}
+
+// wantedExtent is one extent a drop wants the moves of, with the number of
+// drops asking: one piece can be raised by each of several drops, and a
+// mark set between two extents of one file and version raises both.
+type wantedExtent struct {
+	off, n int64
+	ref    int
 }
 
 type flight struct {
@@ -47,7 +76,8 @@ type dropKey struct {
 
 // NewCutGuard returns a guard with no flight and no drop.
 func NewCutGuard() *CutGuard {
-	return &CutGuard{flights: map[core.SegmentID]*flight{}, dropping: map[dropKey]int{}}
+	return &CutGuard{flights: map[core.SegmentID]*flight{}, dropping: map[dropKey]int{},
+		wants: map[pieceKey][]wantedExtent{}, moved: map[pieceKey][]index.Piece{}}
 }
 
 // begin opens the flight of seg for file, before the copier appends a copy
@@ -120,6 +150,123 @@ func (g *CutGuard) Hold(file core.FileID, rec index.RecordAt) (wait <-chan struc
 			}
 		})
 	}
+}
+
+// Want raises a drop's interest in the moves of the piece (off, n) of file
+// at version v, and answers the release that ends it. Raised before the drop
+// first reads the piece's placements, it makes every repack that moves the
+// piece — while the drop runs and after a failed call alike — record the
+// placement it moved away from, where the drop's own reading can no longer
+// find it. The release runs when the drop has cut the piece and named every
+// place it ever sat: a copy of a cut piece copies nothing, so nothing after
+// it is recorded. A drop that never completes leaves its want, and with it
+// the moves it gathered, for its retry's wants to ride on.
+func (g *CutGuard) Want(file core.FileID, e core.Extent, v core.Version) (unwant func()) {
+	if g == nil {
+		return func() {}
+	}
+	g.mu.Lock()
+	k := pieceKey{file, v}
+	for i := range g.wants[k] {
+		if g.wants[k][i].off == e.Off && g.wants[k][i].n == e.Len {
+			g.wants[k][i].ref++
+			g.mu.Unlock()
+			var once sync.Once
+			return func() {
+				once.Do(func() { g.unwant(k, e) })
+			}
+		}
+	}
+	g.wants[k] = append(g.wants[k], wantedExtent{off: e.Off, n: e.Len, ref: 1})
+	g.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() { g.unwant(k, e) })
+	}
+}
+
+func (g *CutGuard) unwant(k pieceKey, e core.Extent) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	ws := g.wants[k]
+	for i := range ws {
+		if ws[i].off == e.Off && ws[i].n == e.Len {
+			if ws[i].ref--; ws[i].ref <= 0 {
+				g.wants[k] = slices.Delete(ws, i, i+1)
+			}
+			return
+		}
+	}
+}
+
+// wantsLocked reports whether some drop wants the moves of a piece of file at
+// version v overlapping extent e. The caller holds mu.
+func (g *CutGuard) wantsLocked(file core.FileID, e core.Extent, v core.Version) bool {
+	for _, w := range g.wants[pieceKey{file, v}] {
+		if piecesOverlap(w.off, w.n, e.Off, e.Len) {
+			return true
+		}
+	}
+	return false
+}
+
+// noteMoved records sc — a source piece a unit's repoint is moving away, as
+// the unit read it — when some drop wants the moves of the piece it belongs
+// to, so the drop can name the source its copy displaced. Where no drop
+// wants the piece, nothing is recorded: the ledger holds the pieces drops
+// ask for and nothing else.
+func (g *CutGuard) noteMoved(file core.FileID, sc index.Piece) {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.wantsLocked(file, sc.Extent, sc.Version) {
+		return
+	}
+	k := pieceKey{file, sc.Version}
+	if slices.Contains(g.moved[k], sc) {
+		return
+	}
+	g.moved[k] = append(g.moved[k], sc)
+}
+
+// MovedFrom answers every recorded placement a repack moved a piece of file
+// at version v, overlapping extent e, away from — the sources its copies
+// displaced while some drop wanted the piece — in the order the units moved
+// them. The answer is a copy, so the caller owns it.
+func (g *CutGuard) MovedFrom(file core.FileID, e core.Extent, v core.Version) []index.Piece {
+	if g == nil {
+		return nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	ms := g.moved[pieceKey{file, v}]
+	var out []index.Piece
+	for _, q := range ms {
+		if piecesOverlap(q.Extent.Off, q.Extent.Len, e.Off, e.Len) {
+			out = append(out, q)
+		}
+	}
+	return out
+}
+
+// ForgetMoved drops the recorded placement p of file: a loss record names it
+// durably, it is still where the piece sits and the drop cutting there names
+// it itself, or the segment holding it has left the set and nothing of it
+// can serve again.
+func (g *CutGuard) ForgetMoved(file core.FileID, p index.Piece) {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	k := pieceKey{file, p.Version}
+	g.moved[k] = slices.DeleteFunc(g.moved[k], func(q index.Piece) bool { return q == p })
+}
+
+func piecesOverlap(aOff, aLen, bOff, bLen int64) bool {
+	return aOff < bOff+bLen && bOff < aOff+aLen
 }
 
 // SetCutGuard wires g into the copier before any pass runs.

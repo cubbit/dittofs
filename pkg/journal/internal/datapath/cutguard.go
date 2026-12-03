@@ -15,20 +15,35 @@ import (
 // answers the pieces p's content is held as now, each record marked dropping,
 // with the release that ends the marks. The caller cuts the pieces it was
 // answered and then releases; until it does, no copy of those records starts.
-// A piece no longer held answers nothing to cut. Where a wait moved the
-// pieces, the sources the copies left behind are withheld first
-// (withholdSources); atOpen is the class their loss records draw as.
+// A piece no longer held answers nothing to cut.
+//
+// A flight's unit copies its pieces before it repoints them, so the piece
+// the drop waits on may be moved to the copy whatever the wait ends in: the
+// drop names that placement with its own loss record before it waits (the
+// record is synced), so a cancelled wait, a refused later loss and a crash
+// between the two all leave the placement named on disk — a copy's own
+// sequence number is untouched by the record, which is keyed by the piece's
+// (Seq, Extent), and a unit that abandons its copies leaves the piece where
+// it sits for the cut to name again, the second record answered as the
+// piece's already-taken no-op.
+//
+// Placements a repack moved the piece away from while no wait was reading
+// the piece — a second unit finishing inside one wait, or after a failed
+// call, between the drop and its retry — the guard's ledger holds: the pass
+// records them there while the drop wants the piece, and the drop names
+// every one before it answers (withholdMoved). atOpen is the class every
+// loss record the cut writes draws as.
 func (c *Core) holdCut(ctx context.Context, id core.FileID, p index.Piece, atOpen bool) ([]index.Piece, func(), error) {
-	var moved []index.Piece
 	for {
 		unlock := c.domains.Lock(id)
 		cur := c.heldAs(id, p)
 		var wait <-chan struct{}
+		var waitingOn index.Piece
 		var rels []func()
 		for _, q := range cur {
 			w, rel := c.cutGuard.Hold(id, q.Record)
 			if w != nil {
-				wait = w
+				wait, waitingOn = w, q
 				break
 			}
 			rels = append(rels, rel)
@@ -40,7 +55,7 @@ func (c *Core) holdCut(ctx context.Context, id core.FileID, p index.Piece, atOpe
 			}
 		}
 		if wait == nil {
-			if err := c.withholdSources(ctx, id, moved, cur, atOpen); err != nil {
+			if err := c.withholdMoved(ctx, id, p, cur, atOpen); err != nil {
 				release()
 				return nil, func() {}, err
 			}
@@ -50,8 +65,8 @@ func (c *Core) holdCut(ctx context.Context, id core.FileID, p index.Piece, atOpe
 			return cur, release, nil
 		}
 		release()
-		if moved == nil {
-			moved = cur
+		if err := c.lossPlacement(ctx, id, waitingOn, atOpen); err != nil {
+			return nil, func() {}, err
 		}
 		if err := c.waitFlight(ctx, wait); err != nil {
 			return nil, func() {}, err
@@ -72,36 +87,70 @@ func (c *Core) waitFlight(ctx context.Context, wait <-chan struct{}) error {
 	}
 }
 
-// withholdSources appends, for each piece of moved — the placement a drop saw
-// before a repack it waited out moved it — whose record is not among now and
-// whose segment is still in the set, a loss record naming that source, of
-// reason acknowledged and synced. The copy carries the piece under a new
-// sequence number at the source's version, and a loss record naming the copy
-// neither withholds the source nor cuts it, its marker cutting only what lies
-// below the version: a source the repack's unit left standing — held by
-// something else, or its retirement refused — would serve the dropped bytes
-// again after a restart. The loss withholds the source record whole, which
-// takes nothing kept with it: the unit made every held piece of it durable in
-// its copies before it repointed them.
-func (c *Core) withholdSources(ctx context.Context, id core.FileID, moved, now []index.Piece, atOpen bool) error {
+// lossPlacement appends the loss record naming q — a placement of file id a
+// flight is copying the pieces of out of its segment, which the flight's
+// repoint may move the piece away from whatever the drop's wait on it ends
+// in — of reason acknowledged and synced. The copy carries the piece under
+// a new sequence number at the source's version, and a loss record naming the
+// copy neither withholds the source nor cuts it, its marker cutting only
+// what lies below the version: a nameless source the repack's unit left
+// standing — held by something else, or its retirement refused — would
+// serve the dropped bytes again after a restart. Naming the source before
+// the wait closes that window for a cancelled wait and a crash between the
+// naming and the cut alike: the record is on disk first, synced, and the
+// unit that abandons its copies leaves the piece at the source for the cut's
+// own naming, the second record answered as the piece's already-taken
+// no-op. The loss withholds the source record whole, which takes nothing
+// kept with it: the unit made every held piece of it durable in its copies
+// before it repointed them.
+func (c *Core) lossPlacement(ctx context.Context, id core.FileID, q index.Piece, atOpen bool) error {
+	if _, err := c.set.State(q.Record.Segment); err != nil {
+		return nil // retired: nothing of the placement is left to serve
+	}
+	tag := q.Tag
+	if tag == 0 {
+		owner, _ := c.index.Owner(id)
+		tag = owner
+	}
+	_, err := c.dur.Lose(ctx, durability.Loss{
+		Share: tag, File: id, Extent: q.Extent, Version: q.Version, Seq: q.Seq,
+		Reason: core.LossAcknowledged, Offloaded: q.Offloaded, Synced: true, AtOpen: atOpen,
+	})
+	return err
+}
+
+// withholdMoved appends, for each placement the guard's ledger holds of p —
+// the placements a repack moved a wanted piece away from, whatever wait the
+// drop sat out or failed inside — whose record is not among now and whose
+// segment is still in the set, a loss record naming that source, of reason
+// acknowledged and synced, as lossPlacement's does. Sources still holding
+// the piece (nothing moved them) and retired ones leave the ledger; named
+// ones leave it too, so a retry after a failed loss consults only what no
+// record names.
+func (c *Core) withholdMoved(ctx context.Context, id core.FileID, p index.Piece, now []index.Piece, atOpen bool) error {
 	owner, _ := c.index.Owner(id)
-	for _, p := range moved {
-		if inPieces(now, p.Record) {
+	for _, q := range c.cutGuard.MovedFrom(id, p.Extent, p.Version) {
+		if inPieces(now, q.Record) {
+			// Still the placement: the cut itself names and takes it.
+			c.cutGuard.ForgetMoved(id, q)
 			continue
 		}
-		if _, err := c.set.State(p.Record.Segment); err != nil {
-			continue // retired: nothing of the source is left to serve
+		if _, err := c.set.State(q.Record.Segment); err != nil {
+			// Retired: nothing of the source is left to serve.
+			c.cutGuard.ForgetMoved(id, q)
+			continue
 		}
-		tag := p.Tag
+		tag := q.Tag
 		if tag == 0 {
 			tag = owner
 		}
 		if _, err := c.dur.Lose(ctx, durability.Loss{
-			Share: tag, File: id, Extent: p.Extent, Version: p.Version, Seq: p.Seq,
-			Reason: core.LossAcknowledged, Offloaded: p.Offloaded, Synced: true, AtOpen: atOpen,
+			Share: tag, File: id, Extent: q.Extent, Version: q.Version, Seq: q.Seq,
+			Reason: core.LossAcknowledged, Offloaded: q.Offloaded, Synced: true, AtOpen: atOpen,
 		}); err != nil {
-			return err
+			return err // the entry stays, for the retry to name
 		}
+		c.cutGuard.ForgetMoved(id, q)
 	}
 	return nil
 }

@@ -734,6 +734,60 @@ func TestAcknowledgeAnUnreadUnmarkClearsTheOffloadedBits(t *testing.T) {
 	}
 }
 
+// An acknowledgement's unread unmark clears a bit only once its record
+// reached the disk: a fault that fails the recorded append leaves the bit
+// stand, so the retry the fault freed collects it again and writes the
+// record it failed to write, and a restart replays a clearing that reached
+// the disk. A clear that ran before its record left the bit stand nowhere:
+// the first, failed call cleared it in memory, the retry collected nothing
+// and answered over a clearing nothing on disk backs, and the restart read
+// the bit set again by the offloaded record nothing outranked.
+func TestAcknowledgeClearsAnUnreadUnmarksBitsOnlyAfterItsRecordIsDurable(t *testing.T) {
+	// The catalog feeds an unread unmark on its entry's word, so the
+	// offloaded record that sets the bit follows it: the bit stands at the
+	// open, and only the acknowledgement's record clears it durably.
+	w := rawRecordWrite(300, 1, 16, 0x22)
+	unmark := rawRemoval(uint8(format.KindUnmark), 301, 1, 0)
+	unmark.Length = 16
+	off := raw.Record{Kind: uint8(format.KindOffloaded), FileID: fileOf(1).Bytes(), Offset: 0, Length: 16, Seq: 302, Version: raw.Version{Counter: 1}, Tag: 1}
+	p := plantAck(t, nil, []raw.Record{w, unmark, off}, 1, []raw.Record{rawRecordWriteOf(400, 3, 8, 0xcd, fileOf(2))})
+	p.writes.Store(true) // the fault the plant holds: every segment write fails
+	j, _ := p.open(t)
+	offloaded := func() bool {
+		es, err := j.Inspect().File(fileOf(1))
+		if err != nil {
+			t.Fatalf("inspect the file: %v", err)
+		}
+		return slices.ContainsFunc(es, func(e IndexEntry) bool { return e.Offloaded })
+	}
+	if !offloaded() {
+		t.Fatalf("the open rebuilt no offloaded bit from the readable offloaded record")
+	}
+	if _, err := j.Acknowledge(t.Context(), segmentTwo); err == nil {
+		t.Fatalf("the faulted acknowledgement answered nil, want its unmark record's append refused")
+	}
+	p.writes.Store(false)
+	if _, err := j.Acknowledge(t.Context(), segmentTwo); err != nil {
+		t.Fatalf("the acknowledgement's retry: %v", err)
+	}
+	if offloaded() {
+		t.Fatalf("an extent of the file still carries its offloaded bit after the retried acknowledgement")
+	}
+	// A restart replays the winning word: the offloaded record sets the bit
+	// and the acknowledgement's record, appended and waited for before one
+	// bit cleared, clears it again. The retry that answered over a clearing
+	// nothing on disk backed read the bit set again here.
+	if err := j.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	p.fault.Store(false)
+	p.fs.FS = p.fixture.seam.FS()
+	j, _ = p.open(t)
+	if offloaded() {
+		t.Fatalf("after a restart an extent of the file carries its offloaded bit again, want the clearing the retry recorded to outlive it: the record was durable before the bit cleared")
+	}
+}
+
 // Before any share attaches, an acknowledgement's loss records draw on the
 // open reserve the open left, appended at once rather than deferred while
 // the reserve holds them.

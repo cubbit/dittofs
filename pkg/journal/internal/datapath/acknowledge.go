@@ -276,6 +276,13 @@ func (a *ackRun) drop(ctx context.Context, id core.FileID, pieces []index.Piece)
 		// after it would hold the dropped bytes under a sequence number no
 		// loss record names: the cut waits out every such copy and drops
 		// the piece where it then sits, no copy of it starting meanwhile.
+		// The want raises the drop before the cut first reads the piece's
+		// placements, and lives past every failed call: a repack that moves
+		// the piece between the pieces' reading — while a wait sits out its
+		// unit, or after a loss the call could not append — records the
+		// placement it displaced in the guard's ledger, against the want,
+		// for the cut doing the dropping — this one or its retry — to name.
+		unwant := c.cutGuard.Want(id, p.Extent, p.Version)
 		cur, release, err := c.holdCut(ctx, id, p, a.atOpen)
 		if err != nil {
 			return err
@@ -285,6 +292,9 @@ func (a *ackRun) drop(ctx context.Context, id core.FileID, pieces []index.Piece)
 		if err != nil {
 			return err
 		}
+		// The cut has named and taken the piece: nothing a repack can copy
+		// of it is left, so the want and its ledger's leavings go.
+		unwant()
 	}
 	return nil
 }
@@ -393,11 +403,24 @@ func (c *Core) takeOpenReserve() bool {
 
 // unmark clears the offloaded bit of every held piece of id — the safe
 // direction an unread unmark leaves — and appends an unmark record for each
-// extent it cleared, durable before the call returns, as Unmark's own are.
-// The unread unmark's segment retires with the acknowledgement while the
-// offloaded records that set the bits stay on disk, so without records of its
-// own the clearing would end at the next restart, each bit set again by a
-// record nothing outranks.
+// extent carrying the bit, durable before the call returns and before one
+// bit clears, as Unmark's own are. The unread unmark's segment retires with
+// the acknowledgement while the offloaded records that set the bits stay on
+// disk, so without records of its own the clearing would end at the next
+// restart, each bit set again by a record nothing outranks — and a clearing
+// whose record failed to append would end the same way inside this process
+// too: the retry collects extents by the bit, finds none the failure left
+// set, and answers done over a clearing nothing on disk backs. So the
+// records append and wait first, the whole of them, while every bit still
+// stands; a failure of any append or of the durable wait answers the error
+// with the bits untouched for the retry to collect again. Only once the
+// records are durable do the bits clear, under the file's append domain
+// again: a mark landing between the wait and the clearing — they run
+// unlocked against each other — loses its bit there, one record the
+// recovery of a later restart answers against its own, whose higher
+// sequence number outranks this unmark's word; the clear hand treats it
+// even so, reading the piece uncommitted until the restart, the safe
+// direction that retains instead of dropping.
 func (a *ackRun) unmark(ctx context.Context, id core.FileID) error {
 	c := a.c
 	tag, ok := c.index.Owner(id)
@@ -416,26 +439,42 @@ func (a *ackRun) unmark(ctx context.Context, id core.FileID) error {
 	if err := a.ready(ctx, id); err != nil {
 		return err
 	}
+	// clearMe is one extent carrying the bit, with the highest version of
+	// its marked pieces: the version an unmark record names, so recovery
+	// clearing at or below it clears exactly those pieces.
+	type clearMe struct {
+		e      core.Extent
+		newest core.Version
+	}
+	var pend []clearMe
 	unlock := c.domains.Lock(id)
-	var last segment.Location
 	for _, e := range extents {
+		var newest core.Version
+		marked := false
+		for _, en := range c.index.FileEntries(id) {
+			if en.Kind != index.EntryHeld || !en.Offloaded || !extentOverlaps(en.Extent, e) {
+				continue
+			}
+			marked = true
+			if en.Version.Compare(newest) > 0 {
+				newest = en.Version
+			}
+		}
+		if marked {
+			pend = append(pend, clearMe{e: e, newest: newest})
+		}
+	}
+	var last segment.Location
+	for _, pe := range pend {
 		draw, err := c.headroom.Admit(capacity.Unmark)
 		if err != nil {
 			unlock()
 			return err
 		}
-		cleared, hd, err := c.index.Unmark(tag, id, []core.Extent{e})
-		c.Account(hd)
-		if err != nil {
-			c.headroom.Refund(draw)
-			unlock()
-			return err
-		}
-		if len(cleared) == 0 || cleared[0].Count == 0 {
-			c.headroom.Refund(draw)
-			continue
-		}
-		at, err := c.appendHeader(tag, id, format.KindUnmark, e, cleared[0].Newest, draw)
+		// The record names the extent and the version recovery clears at
+		// or below, read from the bits as they stand: nothing has cleared
+		// yet, so a failure past this point leaves the bits for the retry.
+		at, err := c.appendHeader(tag, id, format.KindUnmark, pe.e, pe.newest, draw)
 		if err != nil {
 			unlock()
 			return err
@@ -446,7 +485,25 @@ func (a *ackRun) unmark(ctx context.Context, id core.FileID) error {
 	if last == (segment.Location{}) {
 		return nil
 	}
-	return c.dur.WaitDurable(last)
+	if err := c.dur.WaitDurable(last); err != nil {
+		return err // the bits still stand: the retry re-collects them
+	}
+	unlock = c.domains.Lock(id)
+	for _, pe := range pend {
+		_, hd, err := c.index.Unmark(tag, id, []core.Extent{pe.e})
+		c.Account(hd)
+		if err != nil {
+			unlock()
+			return err
+		}
+	}
+	unlock()
+	return nil
+}
+
+// extentOverlaps reports whether a and b share a byte.
+func extentOverlaps(a, b core.Extent) bool {
+	return a.Off < b.Off+b.Len && b.Off < a.Off+a.Len
 }
 
 // retireAcked repacks seg's live records into fresh segments and retires it,
