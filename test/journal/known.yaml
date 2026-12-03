@@ -36,8 +36,8 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the five records each draw on the headroom; the seal the row counts draws nothing, for neither a roll''s seal nor an idle seal is admitted on the headroom — only a share-scoped repack''s seal is — so headroom_draws moves by five where RFC 1 section 6 counts the seal marker and footer too. Needs every seal at the limit counted as a draw.'
-  issue: '#3379'
+  reason: 'The journal opens and the five records each draw on the headroom; the seal the row counts draws nothing, for neither a roll''s seal nor an idle seal is admitted on the headroom — only a share-scoped repack''s seal is — so headroom_draws moves by five where RFC 1 section 6 counts the seal marker and footer too. Needs every seal at the limit counted as a draw, #7289.'
+  issue: '#7289'
   message: 'over five records and a seal at the limit, want at least 6'
 
 - test: TestRFC1B_RemovalRecordsDroppedPerExtent
@@ -176,3 +176,11 @@
   reason: 'The journal opens and the release runs; each round now parks spare-making across its retirement, so the first round recycles, and the new life survives the reopen and the crash. The open does not resume appending into the recycled segment, so B, written after them, lands in another segment and the failed-append leg cannot run on the recycled one. Needs that leg on a recycled segment of its own, before any reopen.'
   issue: '#3379'
   message: 'want the recycled segment'
+
+- test: TestDamage_BitFlipUnmark
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'Every flip of the unmark record, catalogued or scanned, makes the open drop it as corrupt, and the offloaded record before it then sets the extent''s bit again: a bit no record justifies, where RFC 28 section 3.3 clears the bit an unread unmark decided. Needs the corrupt unmark''s rule, #7288.'
+  issue: '#7288'
+  message: 'reads offloaded, want it dirty: a lost unmark record'
