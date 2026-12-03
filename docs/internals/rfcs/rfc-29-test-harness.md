@@ -1749,13 +1749,15 @@ for `exit`, the failing command and its exit status, then, for a scenario, where
 `FAIL` line says it stopped, `line N: <command>`, without that line's time and logs directory. The
 command is as the shell traces it, its variables expanded, so scenario 91's disk check, which
 compares the free space it measured, stops at `line 19: test <n> -gt <m>` and its entry names
-`line 19: test`. A stop in the setup before the scenario has no line, only setup's last command,
+`: line 19: test`. A stop in the setup before the scenario has no line, only setup's last command,
 as `S=`. So pick text only the failure prints.
 
 **Scenarios.** Each one that fails today gets a known-failure entry naming its issue, and a
-`message:` naming the line it stops at, as `line 41: smbclient //127.0.0.1/used`, so the scenario
-failing anywhere else is a new failure. The suite is then green, a regression shows as a new
-failure, and a fix shows as an unexpected pass.
+`message:` naming the line it stops at from the `: ` before it, as
+`: line 41: smbclient //127.0.0.1/used`, so the scenario failing anywhere else is a new failure,
+and so is a message holding the same text after a word ending in `line`, as `baseline 41: ...`.
+The suite is then green, a regression shows as a new failure, and a fix shows as an unexpected
+pass.
 
 ### 4.8 CI
 

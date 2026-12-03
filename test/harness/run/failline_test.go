@@ -75,19 +75,27 @@ func TestStopWriterBound(t *testing.T) {
 }
 
 // A failed test's message keeps where setup.sh's FAIL line for it says it
-// stopped, after its exit status, so a known entry can name that stop: the
-// scenario that stops there is known, one that stops at another line is new,
-// and one whose output holds no FAIL line of its own keeps the exit status
-// alone, as every other command's message does.
+// stopped, after its exit status and ": ", so a known entry can name that
+// stop from the ": " on: the scenario that stops there is known; one that
+// stops at another line is new, line 16 under an entry for line 6 among them,
+// and so is one whose command holds the entry's text after a word ending in
+// "line"; and one whose output holds no FAIL line of its own keeps the exit
+// status alone, as every other command's message does.
 func TestScenarioMessageNamesItsStop(t *testing.T) {
 	failAt := func(scenario, where string) string {
 		return "cat <<'EOF'\nFAIL " + scenario + " (2026-12-03 06:01:06), " + where +
 			" (logs: /var/tmp/dittofs-scenarios/failed/" + scenario + "/)\nEOF\nexit 1\n"
 	}
+	entry := func(test, message string) string {
+		return "- { test: " + test + ", status: fail, fix: planned, category: feature, reason: r, issue: '#1', message: '" + message + "' }\n"
+	}
 	const (
-		put   = "line 41: smbclient //127.0.0.1/used -c 'lcd /tmp; put u.bin'"
-		get   = "line 44: smbclient //127.0.0.1/used -c 'lcd /tmp; get u.bin'"
-		entry = "status: fail, fix: planned, category: feature, reason: r, issue: '#1', message: 'line 41: smbclient //127.0.0.1/used'"
+		put      = "line 41: smbclient //127.0.0.1/used -c 'lcd /tmp; put u.bin'"
+		get      = "line 44: smbclient //127.0.0.1/used -c 'lcd /tmp; get u.bin'"
+		at16     = "line 16: smbclient //127.0.0.1/test -c 'mkdir d'"
+		baseline = "line 9: echo baseline 6: smbclient //127.0.0.1/test"
+		atPut    = ": line 41: smbclient //127.0.0.1/used"
+		at6      = ": line 6: smbclient //127.0.0.1/test"
 	)
 	root, r := repo(t, `suites:
   system: { cmd: "sh {test}", tests: "s/*.sh", known: k.yaml }
@@ -95,15 +103,18 @@ func TestScenarioMessageNamesItsStop(t *testing.T) {
 		"s/10-a-xs.sh": failAt("10-a-xs.sh", put),
 		"s/11-b-xs.sh": failAt("11-b-xs.sh", get),
 		"s/12-c-xs.sh": failAt("10-a-xs.sh", put),
-		"k.yaml": "- { test: s/10-a-xs.sh, " + entry + " }\n" +
-			"- { test: s/11-b-xs.sh, " + entry + " }\n" +
-			"- { test: s/12-c-xs.sh, " + entry + " }\n",
+		"s/13-d-xs.sh": failAt("13-d-xs.sh", at16),
+		"s/14-e-xs.sh": failAt("14-e-xs.sh", baseline),
+		"k.yaml": entry("s/10-a-xs.sh", atPut) + entry("s/11-b-xs.sh", atPut) + entry("s/12-c-xs.sh", atPut) +
+			entry("s/13-d-xs.sh", at6) + entry("s/14-e-xs.sh", at6),
 	})
 	rep, _ := runTarget(t, root, r, "system", false)
 	want := []string{
 		"system > s/10-a-xs.sh: skipped [known] | `sh s/10-a-xs.sh` exited 1: " + put,
 		"system > s/11-b-xs.sh: failed [new] | `sh s/11-b-xs.sh` exited 1: " + get,
 		"system > s/12-c-xs.sh: failed [new] | `sh s/12-c-xs.sh` exited 1",
+		"system > s/13-d-xs.sh: failed [new] | `sh s/13-d-xs.sh` exited 1: " + at16,
+		"system > s/14-e-xs.sh: failed [new] | `sh s/14-e-xs.sh` exited 1: " + baseline,
 	}
 	if got := readSummary(t, filepath.Join(rep.Dir, "summary.json")).cases(); !slices.Equal(got, want) {
 		t.Errorf("got  %q\nwant %q", got, want)

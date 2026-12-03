@@ -13,11 +13,12 @@ import (
 )
 
 // Each of the system scenarios' known entries names where its scenario
-// stops, "line N: <command>", and the command starts line N of the scenario
-// as the script writes it, which is how setup.sh's trace shows it up to its
-// first quote or variable. So a scenario's message with that line grades
-// known, and the same message one line further on, a stop in setup, which
-// names no line, and the exit status alone grade new.
+// stops, ": line N: <command>", from the ": " dt writes before a stop, and
+// the command starts line N of the scenario as the script writes it, which is
+// how setup.sh's trace shows it up to its first quote or variable. So a
+// scenario's message with that line grades known, and the same message one
+// line further on, a stop in setup, which names no line, and the exit status
+// alone grade new.
 func TestScenarioEntriesNameTheirStopLine(t *testing.T) {
 	const root = "../../.."
 	data, err := os.ReadFile(filepath.Join(root, "test", "scenarios", "known.yaml"))
@@ -31,7 +32,7 @@ func TestScenarioEntriesNameTheirStopLine(t *testing.T) {
 	if len(entries) == 0 {
 		t.Fatal("the scenarios' known file has no entries")
 	}
-	stop := regexp.MustCompile(`^line ([0-9]+): (.+)$`)
+	stop := regexp.MustCompile(`^: line ([0-9]+): (.+)$`)
 	// message is dt's message for a scenario that exited 1, with where it
 	// stopped when where isn't empty.
 	message := func(test, where string) string {
@@ -44,7 +45,7 @@ func TestScenarioEntriesNameTheirStopLine(t *testing.T) {
 	for _, e := range entries {
 		m := stop.FindStringSubmatch(e.Message)
 		if m == nil {
-			t.Errorf("%s: message %q names no stop, as \"line N: <command>\"", e.Test, e.Message)
+			t.Errorf("%s: message %q names no stop, as \": line N: <command>\"", e.Test, e.Message)
 			continue
 		}
 		n, _ := strconv.Atoi(m[1])
