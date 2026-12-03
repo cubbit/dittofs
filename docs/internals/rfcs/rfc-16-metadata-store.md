@@ -608,8 +608,9 @@ type Installation struct {
 	// §5.3); zero until the initialisation step seals its first version, and
 	// moved only by the rotation's steps.
 	SigningKey SecretRef
-	// Join is the machine account's state, written by the join's and the
-	// rotation's steps (RFC 18 §3.5); zero while no join has run.
+	// Join is the machine account's state, written by the join's, the
+	// rotation's and the leave's steps (RFC 18 §3.5); zero while no join has
+	// run.
 	Join MachineJoin
 }
 
