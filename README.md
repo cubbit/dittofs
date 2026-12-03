@@ -297,8 +297,8 @@ DittoFS is experimental and has not been professionally audited.
   (SPNEGO) for SMB. AD domain users can authenticate directly against a directory —
   see [docs/guide/identity.md](docs/guide/identity.md).
 - **Transport encryption:** SMB3 encrypts its transport (AES-GCM/CCM). NFS-over-TLS
-  (RFC 9289) and Kerberos privacy (`krb5p`) are not served yet, so run NFS over a VPN or a
-  trusted network.
+  (RFC 9289) is a setting of the NFS adapter, off by default. Kerberos privacy (`krb5p`)
+  is not served yet, so without TLS run NFS over a VPN or a trusted network.
 - **At rest:** file content and metadata are not encrypted on this version. Put the journal
   devices and the metadata directory on an encrypted filesystem (LUKS, FileVault). The node's
   own secrets, such as password hashes, are sealed under its key files. See

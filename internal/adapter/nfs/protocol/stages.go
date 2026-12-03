@@ -21,6 +21,7 @@ var (
 	errNotCall     = errors.New("nfs: the message is not a call")
 	errNotServed   = errors.New("nfs: the program is not served over UDP")
 	errRequireTLS  = errors.New("nfs: a call in the clear where TLS is required")
+	errTLSDenied   = errors.New("nfs: AUTH_TLS off the probe where TLS is required")
 )
 
 // decision: the two high bits of a status name a refusal's layer, since one
@@ -142,8 +143,11 @@ type stage struct {
 // header with it for a call whose later fields do not decode, each wrapped in
 // ErrDecode by core (RFC 20 section 4.7). A message that is not a call comes
 // back with no error, for Route to drop, as does, on a UDP listener's
-// connection, a call to a program it does not serve. Its header's Next is 0,
-// so no other offset is asked for.
+// connection, a call to a program it does not serve. Under require a call in
+// the clear that is not the probe is refused here instead: with the header
+// and the denial, which core sends before it closes, or with no header, which
+// it answers nothing. Its header's Next is 0, so no other offset is asked
+// for.
 //
 // The connection's first record, alone, may be the upgrade probe: a NULL
 // call whose credential carries AUTH_TLS (RFC 9289 section 4.1). With a
@@ -165,21 +169,31 @@ func (s *stage) Decode(rec *resources.Buf, _ int) (core.Header, error) {
 			probe = false
 		}
 	}
-	// decision: a call in the clear under require is closed, never answered:
+	// decision: a call in the clear under require is closed with no reply:
 	// nothing is served before the upgrade (RFC 21 section 2.2), and a reply
 	// in the clear would tell a client its bytes were served protected when
-	// they were not. The probe alone passes, its whole purpose the upgrade.
-	// The upgrade is known from the connection itself, which only a handshake
+	// they were not. Two calls are not closed unanswered. The probe passes,
+	// its whole purpose the upgrade. A call that decodes and carries AUTH_TLS
+	// off NULL is denied AUTH_BADCRED and its connection then closed (RFC
+	// 9289 section 4.1), by UDP only to a program the listener serves; one
+	// that does not decode names no credential, so it stays unanswered. The
+	// upgrade is known from the connection itself, which only a handshake
 	// turned on: an ask whose call was refused after it was made is withdrawn
 	// and the connection reads on in plaintext, still refused here. Core
-	// counts the close of this refusal as a decode failure on TCP, though the
-	// error names the real cause, and a datagram is counted nowhere. A stage with
-	// no connection is refused the same way: the mode is wired only beside one,
-	// so a missing connection means the wiring came apart, and what it must not
-	// do then is serve.
-	// Overturned if a supported client is shown to need a denied reply before
-	// the close to report the cause (RFC 21 section 2.2).
+	// counts the silent close as a decode failure on TCP, though the error
+	// names the real cause, and a silent datagram is counted nowhere. A stage
+	// with no connection is refused in silence too: the mode is wired only
+	// beside one, so a missing connection means the wiring came apart, and
+	// what it must not do then is serve. Overturned if a supported client is
+	// shown to need a denied reply before the close to report the cause of
+	// any other call (RFC 21 section 2.2).
 	if s.mode == tlsRequire && (s.conn == nil || !s.conn.TLS()) && !probe {
+		if s.conn != nil && (!s.dgram || s.served.has(c.Program())) {
+			if flavour, _ := c.Credential(); flavour == wire.AuthTLS && c.Procedure() != 0 {
+				return header{rec: rec}, errTLSDenied
+			}
+		}
+
 		return nil, errRequireTLS
 	}
 	// decision: under the opportunistic mode client_ca authenticates only
@@ -634,6 +648,11 @@ func newErrors() *core.ErrorTable {
 		core.ErrorRow{Err: core.ErrVersion, Status: statusProgMismatch},
 		core.ErrorRow{Err: errAuthCred, Status: statusAuthCred},
 		core.ErrorRow{Err: errAuthVerf, Status: statusAuthVerf},
+		core.ErrorRow{
+			Err:        errTLSDenied,
+			CloseAfter: true,
+			Status:     statusAuthCred,
+		},
 		core.ErrorRow{Err: errGSSCredProblem, Status: core.Status(wire.StatusAuth | wire.AuthCredProblem)},
 		core.ErrorRow{Err: errGSSCtxProblem, Status: core.Status(wire.StatusAuth | wire.AuthCtxProblem)},
 		core.ErrorRow{Err: errGSSDropped, NoReply: true},

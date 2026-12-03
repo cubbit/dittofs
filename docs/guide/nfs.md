@@ -47,7 +47,7 @@ know which option matters.
 | NFSv3, v4.0, v4.1, v4.2 | Yes | All four by default; the `adapters.nfs.versions` setting will narrow them (not settable yet) |
 | Default port | 12049 | 12049 (`adapters.nfs.port`) |
 | Kerberos (`sec=krb5`, `krb5i`, `krb5p`) | Yes | **No**: every Kerberos (RPCSEC_GSS) request is answered `AUTH_BADCRED` |
-| NFS over TLS | Yes | **No** |
+| NFS over TLS | Yes | Yes, an adapter setting, off by default ([NFS over TLS](#nfs-over-tls)) |
 | Embedded portmapper | Yes, off by default | **No** |
 | UDP (for NFSv3 lock callbacks) | Yes, off by default | **No**: NFS, MOUNT, NLM and NSM share one TCP port |
 
@@ -456,9 +456,6 @@ run `kinit alice@EXAMPLE.COM`, then mount.
 
 ## NFS over TLS
 
-> **Not available yet on this version.** NFS traffic is not encrypted. Use a
-> VPN or WireGuard tunnel to protect it.
-
 NFS over TLS (RFC 9289) encrypts NFS traffic with TLS 1.3. The client opens a
 normal TCP connection, asks to upgrade, and both sides switch to TLS on the
 same connection. The server needs no kernel TLS support or `tlshd`.
@@ -471,7 +468,9 @@ adapters:
     tls:
       cert_file: /etc/dittofs/tls/tls.crt
       key_file:  /etc/dittofs/tls/tls.key
-      client_ca: /etc/dittofs/tls/ca.crt   # optional: clients must present a certificate from this CA
+      # optional: a client that upgrades must present a certificate from this CA.
+      # Under opportunistic a client that does not upgrade is served unauthenticated.
+      client_ca: /etc/dittofs/tls/ca.crt
       mode: opportunistic                   # off (default) | opportunistic | require
 ```
 
@@ -483,15 +482,13 @@ adapters:
 
 **On this version**, the same fields (`mode`, `cert_file`, `key_file`,
 `client_ca`, with `off` as the default mode) are an adapter setting, not a
-config file key: the config file refuses `adapters.nfs.tls`. They will be set
+config file key: the config file refuses `adapters.nfs.tls`. They are set
 like this:
 
 ```bash
 dfsctl adapter set nfs --enabled \
   --setting 'tls={"mode":"opportunistic","cert_file":"/etc/dittofs/tls/tls.crt","key_file":"/etc/dittofs/tls/tls.key"}'
 ```
-
-Today that command is refused with `unknown_key`.
 
 TLS 1.3 is the minimum; you cannot lower it.
 
