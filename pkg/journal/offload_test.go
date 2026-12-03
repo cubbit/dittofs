@@ -133,7 +133,8 @@ func heldBits(t *testing.T, j *Journal, id FileID, e Extent) []bool {
 // TestOffload_AssemblesDirtyExtentsAtOrBelowThrough checks that the offer
 // carries the held extents whose version is at or below Through, in offset
 // order, each with its own version and no stamp, leaving the write above
-// Through out, and that the limit caps the call with a prefix.
+// Through out, that the limit caps the call with a prefix, and that a read
+// straddling an offered extent and the gap beside it fails whole.
 func TestOffload_AssemblesDirtyExtentsAtOrBelowThrough(t *testing.T) {
 	j := newTestJournal(t)
 	withLimit(t, j)
@@ -149,6 +150,12 @@ func TestOffload_AssemblesDirtyExtentsAtOrBelowThrough(t *testing.T) {
 	var o Offer
 	if err := h.Offload(t.Context(), id, v2, 0, 0, func(_ context.Context, got Offer, _ func([]Extent) error) error {
 		o = got
+		// A read whose bytes straddle an offered extent and the gap beside it
+		// fails whole, rather than returning the bytes it can: the offer ends
+		// at the offered extents (RFC 1 s3.3), a read outside them fails.
+		if _, err := o.Offered.ReadAt(make([]byte, 4<<10), 2<<10); !errors.Is(err, ErrNotOffered) {
+			return fmt.Errorf("a read straddling the offered extents and the gap between them = %v, want ErrNotOffered", err)
+		}
 		return nil
 	}); err != nil {
 		t.Fatalf("Offload through the second write: %v", err)

@@ -68,7 +68,7 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; the check fails on the Offload stub, which its release legs reach. Needs offload, release, sealing with catalogs and recovery by catalog and by scan.'
+  reason: 'The journal opens; the check fails on the Release stub, which its release legs reach. Needs offload, release, sealing with catalogs and recovery by catalog and by scan.'
   issue: '#3379'
   message: 'stub: Release'
 
@@ -236,7 +236,7 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the leg''s write runs; the leg stops at the offload, still a stub, before it can take the append away from the done context.'
+  reason: 'The journal opens and the leg''s write runs; the leg stops at the Release stub before it can take the append away from the done context.'
   issue: '#3379'
   message: 'stub: Release'
 
@@ -276,7 +276,7 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal seals both writes idle and the check then stops at the stub call it reaches. Needs Offload with the incremental report, which the offload epic writes.'
+  reason: 'The journal seals both writes idle and the check then stops at the Release stub it reaches. Needs Offload with the incremental report, which the offload epic writes.'
   issue: '#3379'
   message: 'stub: Release'
 
@@ -284,7 +284,7 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the row reads its segments, then fails on the Offload stub. Waits for Offload and the MarkOffloaded it feeds.'
+  reason: 'The journal opens and the row reads its segments, then fails on the Release stub. Waits for Offload and the MarkOffloaded it feeds.'
   issue: '#3379'
   message: 'stub: Release'
 
@@ -324,7 +324,7 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens; its leg that staleness-tests a fill beside a write stops at the Offload stub that write runs first, and its truncate leg passes. Needs the offload the write runs before it can fill over released content.'
+  reason: 'The journal opens; its leg that staleness-tests a fill beside a write stops at the Release stub that write runs first, and its truncate leg passes. Needs the offload the write runs before it can fill over released content.'
   issue: '#3379'
   message: 'stub: Release'
 

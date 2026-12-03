@@ -234,13 +234,6 @@ type offloadCall struct {
 	files  map[core.FileID]*offerFile
 }
 
-// errOfferedVerify is the sentinel a record read that came back with a
-// verdict other than verified answers the unread set's Try with, so the
-// caller tells a record that does not verify — the corruption rule's — from a
-// read that returned no bytes. Try marks the range unread either way, which
-// for a record the corruption rule is deciding on is exact.
-var errOfferedVerify = errors.New("datapath: the offered record does not verify")
-
 // OffloadMany offers the dirty content of the captured files in one callback
 // through s's share, and marks what the callback reports offloaded. It is the
 // offer machinery of RFC 1 §3.3; the journal package's OffloadMany carries
@@ -257,7 +250,10 @@ var errOfferedVerify = errors.New("datapath: the offered record does not verify"
 // pass has selected never pinned, and the call's first extent always fitting.
 // A record the journal met unread is tried apart when the offer assembles: it
 // is carried when it reads now and left to a later call when it does not,
-// failing no other part.
+// failing no other part. A file still gated by an unread content record above
+// its Through — no existence commit reached it — is left out of the call
+// whole: it assembles nothing, pins nothing, and the call syncs and offers
+// the rest (RFC 28 section 3.3 stops the offload of the file, not the call).
 func (c *Core) OffloadMany(ctx context.Context, s *Share, files []Capture, limit, widen int64, fn func(ctx context.Context, offers []Offer, report func(id core.FileID, offloaded []core.Extent) error) error) error {
 	exit, err := beginCall(ctx, s)
 	if err != nil {
@@ -287,7 +283,22 @@ func (c *Core) OffloadMany(ctx context.Context, s *Share, files []Capture, limit
 	offers := make([]Offer, 0, len(files))
 	syncIDs := make([]core.FileID, 0, len(files))
 	throughs := make(map[core.FileID]core.Version, len(files))
+	defer oc.release()
 	for _, f := range files {
+		// A file no existence commit reached — one holding a live unread
+		// content record above its Through — is gated before it assembles,
+		// so its offload stops alone (RFC 28 section 3.3): it carries no
+		// offer, pins nothing, and fails no other file of the call. The gate
+		// retries the record first, as every access does; one whose device
+		// reads again clears its mark and the file flows on below.
+		through := f.Through
+		gated, err := c.contentUnread(ctx, f.ID, &through)
+		if err != nil {
+			return err
+		}
+		if gated {
+			continue
+		}
 		of := oc.assemble(f)
 		offers = append(offers, oc.public(of))
 		throughs[f.ID] = f.Through
@@ -295,7 +306,6 @@ func (c *Core) OffloadMany(ctx context.Context, s *Share, files []Capture, limit
 			syncIDs = append(syncIDs, f.ID)
 		}
 	}
-	defer oc.release()
 
 	// The offered records are synced before the callback is called, so a
 	// crash while the callback runs cannot lose the bytes it was offered.
@@ -341,21 +351,27 @@ func (oc *offloadCall) assemble(cap Capture) *offerFile {
 	// disjoint set by newest content first (dirtyCandidates), and offered in
 	// offset order until the limit is spent — so the limit's artificial end
 	// is the offer's last extent in that order whichever kind it lands on
-	// (RFC 1 s3.3). A prefix cut at the limit ends the offer and its tail
-	// stays dirty; an extent whose segment a running repack pass has
-	// selected or a pin bound refuses is passed over for a later call.
+	// (RFC 1 s3.3). The limit's cut is taken only once the pin holds the
+	// candidate: a segment a running repack pass has selected or a pin bound
+	// refuses spends none of the budget, so later extents in offset order
+	// that still fit ride what remains. A refused candidate is passed over
+	// uncut for a later call; a prefix cut at the limit ends the offer and
+	// its tail stays dirty.
 	dirty := make([]offerPlacement, 0, 8)
 	cut := false
 	for _, cd := range dirtyCandidates(held, c.index.Retained(id), through) {
 		if cut || oc.remaining == 0 {
 			break // the limit is spent: the rest stays dirty for a later call
 		}
-		if oc.remaining > 0 && cd.at.Len > oc.remaining {
-			cd.at.Len = oc.remaining
-			cut = true
+		n := cd.at.Len
+		if oc.remaining > 0 && n > oc.remaining {
+			n = oc.remaining
 		}
 		if !oc.pin(cd.p.Record.Segment) {
 			continue
+		}
+		if n < cd.at.Len {
+			cd.at.Len, cut = n, true
 		}
 		if oc.remaining > 0 {
 			oc.remaining -= cd.at.Len
@@ -483,15 +499,19 @@ func (oc *offloadCall) assemble(cap Capture) *offerFile {
 }
 
 // verify reads every record the offer carries whole, before the callback is
-// called. A record that does not verify is handed to the corruption rule and
-// its placements are marked bad, which a read fails on with ErrCorrupt; a
-// record the journal met unread is tried apart through the unread set, which
-// clears the mark of one that reads now, and a record whose bytes no read
-// returned — unread or not — is dropped from the offer, its bytes staying
-// dirty for a later call. A record the tail proof held — a Direct ref — is
-// dropped the same way before any read, verified or not: no run-time path
-// may serve it, so none is tried and the hold's clear belongs to the next
-// open. The version bounds follow the placements that stay.
+// called, through the held read (readRecordHeld): the attempts, the unread
+// mark of a record whose bytes no attempt returned and the clear of one whose
+// read verifies are that read's own rules (RFC 28 section 3.3), so the
+// assembly inherits them rather than carrying a second bound of its own. A
+// record that does not verify is handed to the corruption rule and its
+// placements are marked bad, which a read fails on with ErrCorrupt. A record
+// whose bytes no read returns — a marked one that fails its reads again, or a
+// fresh one whose attempts all fail — is left out of the offer without being
+// dropped as corrupt: its extent stays dirty for a later call, failing no
+// other part. A record the tail proof held — a Direct ref — is dropped the
+// same way before any read, verified or not: no run-time path may serve it,
+// so none is tried and the hold's clear belongs to the next open. The
+// version bounds follow the placements that stay.
 func (oc *offloadCall) verify(f *offerFile) {
 	c := oc.c
 	st := c.streams.For(f.id)
@@ -534,27 +554,6 @@ func (oc *offloadCall) verify(f *offerFile) {
 			bp := recordBufs.Get().(*[]byte)
 			defer recordBufs.Put(bp)
 			return c.readOffered(oc.ctx, st, f.id, at, pieces, bp)
-		}
-		if c.unread.Unread(ref) {
-			// The record has failed a read before: it gets one attempt, and
-			// the set clears its mark if this one returns its bytes.
-			_, err := c.unread.Try(oc.ctx, ref, func() ([]byte, error) {
-				payload, err := read()
-				if errors.Is(err, core.ErrCorrupt) {
-					// The corruption rule has run: the record itself failed,
-					// not the attempt to reach it.
-					return nil, errOfferedVerify
-				}
-				return payload, err
-			})
-			switch {
-			case err == nil:
-			case errors.Is(err, errOfferedVerify):
-				bad[at] = true
-			default:
-				dropped[at] = true
-			}
-			continue
 		}
 		if _, err := read(); err != nil {
 			if errors.Is(err, core.ErrCorrupt) {
@@ -949,15 +948,19 @@ func covered(served []offerPlacement, off, end int64) bool {
 	return false
 }
 
-// readOffered reads one offered record whole and verifies it, handing one
-// that fails a check to the corruption rule a read hands such a record to,
-// under the sequence number the offer's placements carry. It answers the
-// record's payload, aliasing bp, or an error: an I/O failure, a segment gone,
-// or ErrCorrupt for a record the corruption rule has decided on — dropped or
+// readOffered reads one offered record whole and verifies it, through the
+// held read (readRecordHeld): a read that fails takes that read's attempts
+// and marks its record unread, its segment suspect, and a read that returns
+// bytes clears the mark (RFC 28 section 3.3 — the offer is one of the
+// paragraph's own sites). One that fails a check is handed to the corruption
+// rule a read hands such a record to, under the sequence number the offer's
+// placements carry. It answers the record's payload, aliasing bp, or an
+// error: ErrUnreadable for a record no attempt read, a segment gone, or
+// ErrCorrupt for a record the corruption rule has decided on — dropped or
 // served from a copy, this read still fails, so the callback abandons that
 // part of the pass, as the offer's own contract reads.
 func (c *Core) readOffered(ctx context.Context, st *segment.Stream, id core.FileID, at index.RecordAt, pieces []index.Placed, bp *[]byte) ([]byte, error) {
-	payload, h, _, verdict, err := c.readRecord(ctx, st, id, at, pieces, bp)
+	payload, h, _, verdict, err := c.readRecordHeld(ctx, st, id, at, pieces, bp)
 	switch {
 	case err != nil:
 		return nil, err

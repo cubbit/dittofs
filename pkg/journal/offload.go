@@ -2,6 +2,7 @@ package journal
 
 import (
 	"context"
+	"fmt"
 	"io"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
@@ -56,8 +57,16 @@ type Capture struct {
 
 // Offload offers the dirty content of file id at or below through, and marks
 // exactly the extents reported offloaded. It is OffloadMany over one Capture.
+// A file gated by an unread content record above through answers ErrUnreadable
+// and its callback is never called, as Sync naming it does: no offload of the
+// file is made until the record reads (RFC 28 section 3.3).
 func (h *Handle) Offload(ctx context.Context, id FileID, through Version, limit, widen int64, fn func(ctx context.Context, o Offer, report func(offloaded []Extent) error) error) error {
 	return h.OffloadMany(ctx, []Capture{{ID: id, Through: through}}, limit, widen, func(ctx context.Context, offers []Offer, report func(id FileID, offloaded []Extent) error) error {
+		if len(offers) == 0 {
+			// The one captured file was gated whole: nothing was offered,
+			// so fn has no offer to run over.
+			return fmt.Errorf("%w: file %x holds an unread record", ErrUnreadable, id.Bytes())
+		}
 		o := offers[0]
 		return fn(ctx, o, func(offloaded []Extent) error {
 			return report(o.ID, offloaded)
