@@ -153,7 +153,7 @@ func runStart(cmd *cobra.Command, _ []string) error {
 	// before the start check's verdicts too: a copy that differs is reported
 	// even where the check would refuse, as it does devices that name
 	// different installations.
-	if _, err := bootstrap.NodeID(cfg); err != nil {
+	if cfg.Node.ID, err = bootstrap.NodeID(cfg); err != nil {
 		return fmt.Errorf("reading the node's identity: %w", err)
 	}
 	devices := make([]string, 0, len(cfg.Journals))

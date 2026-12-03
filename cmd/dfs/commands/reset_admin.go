@@ -64,6 +64,12 @@ func runResetAdmin(cmd *cobra.Command, _ []string) (err error) {
 	if err := checkKV(cfg); err != nil {
 		return err
 	}
+	// The store is opened, and the audit record written, under the identity a
+	// start would take, so what refuses a start over the copies refuses a
+	// reset too.
+	if cfg.Node.ID, err = bootstrap.NodeID(cfg); err != nil {
+		return fmt.Errorf("reading the node's identity: %w", err)
+	}
 	if cfg.Keys.Storage.Kind == "" {
 		return errors.New("keys.storage is not set: the administrator's password is sealed under it")
 	}

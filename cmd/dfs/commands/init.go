@@ -73,6 +73,13 @@ func runInit(cmd *cobra.Command, _ []string) (err error) {
 	if err := checkKV(cfg); err != nil {
 		return err
 	}
+	// decision: dfs init needs node.id in the bootstrap, though RFC 13 §2.2
+	// has the initialisation generate the identity: it opens the store under
+	// it before it adopts or makes one, which takes the installation read
+	// from that store. Overturned once the identity is chosen before the open.
+	if cfg.Node.ID == [16]byte{} {
+		return errors.New("node.id is not set")
+	}
 	clock := newSystemClock()
 	open := func(ctx context.Context) (kv.KV, error) {
 		store, err := openKV(ctx, cfg, clock)
