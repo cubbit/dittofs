@@ -186,7 +186,8 @@ func TestAHostCallOpenThatChangesAFileIsRefused(t *testing.T) {
 // The HostCall gate holds on a pseudo directory's handle as on a share's: a
 // call no mount or lock service makes, or one with a Session, is ErrInvalid
 // there too, the pseudo-root's Root included, while a host's GetAttr of it is
-// answered.
+// answered; a host's Root of the zero ShareRef, MOUNT's empty path, is
+// ErrNotFound for every host service.
 func TestAHostCallIsGatedOnAPseudoDirectory(t *testing.T) {
 	s := newShares(t, nil, nil)
 	ctx := t.Context()
@@ -210,6 +211,13 @@ func TestAHostCallIsGatedOnAPseudoDirectory(t *testing.T) {
 	}
 	if _, err := s.GetAttr(ctx, host, pseudo); err != nil {
 		t.Errorf("a HostCall GetAttr of the pseudo-root: %v, want answered", err)
+	}
+	for name, caps := range map[string]vfs.Caps{"MOUNT": vfs.MountCaps, "NLM": vfs.NLMCaps} {
+		c := proven(s.fs.Admin.Principal, inLab)
+		c.Caps = caps
+		if h, _, err := s.Root(ctx, c, vfs.ShareRef{}); !errors.Is(err, vfs.ErrNotFound) {
+			t.Errorf("a %s host's Root of the zero ShareRef: %v, %v; want ErrNotFound", name, h, err)
+		}
 	}
 }
 

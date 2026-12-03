@@ -142,6 +142,8 @@ type Names interface {
 // Attributes is attributes, ACLs, xattrs and streams.
 type Attributes interface {
 	GetAttr(ctx context.Context, c Call, h Handle) (File, error)
+	// SetAttr changes a's attributes, all or none, but that a size change
+	// failing after the rest applied answers a PartialError naming them.
 	SetAttr(ctx context.Context, c Call, t Target, a AttrChange) (WCC, error)
 	// GetACL is the parts named of h's ACL, and nothing else.
 	GetACL(ctx context.Context, c Call, h Handle, parts ACLParts) (ACL, error)
@@ -219,7 +221,7 @@ type Locking interface {
 // Shares is shares and what they report.
 type Shares interface {
 	// Root is a share's root handle; the zero ShareRef names the
-	// pseudo-root.
+	// pseudo-root, and is ErrNotFound to a host call.
 	Root(ctx context.Context, c Call, s ShareRef) (Handle, ShareInfo, error)
 	SecInfo(ctx context.Context, c Call, dir Handle, name []byte) ([]AuthFlavor, error)
 	ListShares(ctx context.Context, c Call) ([]ShareInfo, error)

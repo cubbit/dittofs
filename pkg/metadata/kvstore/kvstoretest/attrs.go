@@ -255,6 +255,38 @@ func testTimes(t *testing.T, kvo Opener) {
 	}
 }
 
+// RFC 7 §7.7: a group writer of a 0664 file sets its times to the server's
+// on write data alone, while a time it gives, alone or beside a server's,
+// is ErrPermissionDenied, and a caller the mode grants no write sets neither.
+func testServerTimesOnWriteData(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldIdentity)
+	files := f.s.Files()
+	eng := f.group("eng")
+	alice := f.member("alice", entity.Principal{}, eng)
+	bob := f.member("bob", entity.Principal{}, eng)
+	carol := f.member("carol", entity.Principal{})
+	h, _ := f.create(f.admin, f.root, "shared", kvstore.NewFile{Type: entity.Regular, Mode: 0o664,
+		Attrs: entity.Attrs{}.WithOwner(alice.Principal).WithGroup(eng)})
+	past := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
+	must(t, errOf(files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithModify(past).WithAccess(past), nil, nil)))
+
+	got, err := files.SetAttrs(ctx, bob, h, entity.Attrs{}.WithModifyNow().WithAccessNow(), nil, nil)
+	if err != nil || !got.Modify.After(past) || !got.Access.After(past) {
+		t.Errorf("a group writer's set of both times to the server's: Modify %v, Access %v, %v; want both past %v", got.Modify, got.Access, err, past)
+	}
+	for name, a := range map[string]entity.Attrs{
+		"a time it gives":                   entity.Attrs{}.WithModify(past),
+		"a time it gives beside a server's": entity.Attrs{}.WithModifyNow().WithAccess(past),
+	} {
+		if _, err := files.SetAttrs(ctx, bob, h, a, nil, nil); !isCode(err, merrs.ErrPermissionDenied) {
+			t.Errorf("a group writer's set of %s: %v, want ErrPermissionDenied", name, err)
+		}
+	}
+	if _, err := files.SetAttrs(ctx, carol, h, entity.Attrs{}.WithModifyNow(), nil, nil); err == nil {
+		t.Error("a caller the mode grants only read set the times to the server's")
+	}
+}
+
 // RFC 7 §12.1's exclusive create row: after a SETATTR, a retry with the
 // first verifier is an error.
 func testSetAttrsClearsVerifier(t *testing.T, kvo Opener) {

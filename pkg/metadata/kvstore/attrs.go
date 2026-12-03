@@ -279,6 +279,17 @@ func mayChange(r kv.Reader, id entity.Identity, f entity.File, a entity.Attrs) e
 	if err := JudgeOwnerChange(id, f, a); err != nil {
 		return err
 	}
+	// A writer sets the access and modify times to the server's on write
+	// data alone, as utimensat's UTIME_NOW allows (RFC 7 §7.7); one refused
+	// write data is judged as for a time it gives, and a change naming any
+	// time the client gives, beside a server's or alone, asks what that
+	// time asks.
+	if a.OnlyServerTimes() {
+		err := authorize(r, id, f, entity.WriteData)
+		if err == nil || !merrs.IsAccessDeniedError(err) && !denied(err) {
+			return err
+		}
+	}
 	switch {
 	case a.Changes(entity.AttrFlags) && (a.Flags^f.Flags)&(entity.FlagImmutable|entity.FlagAppendOnly) != 0:
 		return merrs.NewPrivilegeRequiredError("set or clear immutable or append-only")
@@ -286,15 +297,9 @@ func mayChange(r kv.Reader, id entity.Identity, f entity.File, a entity.Attrs) e
 		if a.Mask&^times != 0 {
 			return merrs.NewPermissionDeniedError("only the owner changes the mode or flags")
 		}
-		// A non-owner sets times only through write attributes an ACL
-		// entry grants; one that a mode bit grants allows no set of a
-		// time the client gives.
-		//
-		// decision: setting the times to the server's time with write data
-		// alone, as utimensat's UTIME_NOW allows a writer, is refused too,
-		// though Attrs now says when a time is the server's (AttrModifyNow):
-		// the service asks write attributes of every time change before this
-		// runs. Allow it here and in rightsOf together (#7009).
+		// A non-owner sets a time it gives only through write attributes
+		// an ACL entry grants; one that a mode bit grants allows no set of
+		// a time the client gives.
 		ok, err := aclGrants(r, id, f, entity.WriteAttributes)
 		if err != nil {
 			return err

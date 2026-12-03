@@ -946,7 +946,7 @@ type Locking interface {
 
 // Shares and volumes (§4.9).
 type Shares interface {
-	Root(ctx context.Context, c Call, s ShareRef) (Handle, ShareInfo, error) // MNT, PUTROOTFH, PUTPUBFH, TREE_CONNECT; zero ShareRef: the pseudo-root
+	Root(ctx context.Context, c Call, s ShareRef) (Handle, ShareInfo, error) // MNT, PUTROOTFH, PUTPUBFH, TREE_CONNECT; zero ShareRef: the pseudo-root, ErrNotFound to a host call
 	SecInfo(ctx context.Context, c Call, dir Handle, name []byte) ([]AuthFlavor, error)
 	ListShares(ctx context.Context, c Call) ([]ShareInfo, error)
 	StatFS(ctx context.Context, c Call, h Handle) (FilesystemInfo, error)                // the share's, or the tighter of it and h's project
@@ -2013,7 +2013,8 @@ the pseudo-filesystem, what `SECINFO` answers and which shares a client may
 list — is written once, in the filesystem. `Root` resolves a share by the path or
 name the client sent, admits, authorises the share grant, and returns the
 share's root handle and `ShareInfo`; the zero `ShareRef` returns the
-pseudo-root, from which an NFSv4 client `Lookup`s. NFSv3 `MNT`, NFSv4
+pseudo-root, from which an NFSv4 client `Lookup`s, and is `ErrNotFound` to a
+host call, MOUNT's empty path among them. NFSv3 `MNT`, NFSv4
 `PUTROOTFH` and `PUTPUBFH`, and SMB `TREE_CONNECT` are each one `Root` call.
 They are where a client fails *early*; they are not where it is gated, since
 every later call is admitted again. An adapter holds no share list, and a
@@ -2596,7 +2597,11 @@ applied by the engine's `Truncate` or `Deallocate` at the file's primary. A
 `Deallocate` of no byte returns after its check, with the file's unchanged
 `WCC`, as a write of none does (§5.1). The
 other attributes of the same `SetAttr` are applied by the metadata store in the
-same service call. A `SetAttr` that sets `mtime` or `atime` to a given time is
+same service call, before the truncate is staged, since a staged truncate cannot
+be withdrawn. When the truncate then fails, `SetAttr` answers a `PartialError`
+whose `Applied`, an `AttrMask` the contract exports, names the attributes the
+store applied, and which unwraps to the cause, so an adapter maps it as the
+cause and one whose reply names what was set, NFSv4's `SETATTR`, reports those. A `SetAttr` that sets `mtime` or `atime` to a given time is
 applied through an existence commit after every write staged before it
 ([RFC 7 §9.5](rfc-7-namespace-metadata.md#9.5%20An%20explicit%20time%20outlives%20the%20writes%20staged%20before%20it)).
 

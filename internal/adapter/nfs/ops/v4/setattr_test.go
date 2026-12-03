@@ -172,6 +172,31 @@ func TestSetattrSetsEveryAttributeAsOneChange(t *testing.T) {
 	}
 }
 
+// A SetAttr applied in part answers its error with the attributes it
+// applied, and a failure applying nothing with none (RFC 8881 section
+// 18.30.4): a size and a mode whose truncate failed once the mode was set are
+// NFS4ERR_IO naming the mode alone.
+func TestSetattrAppliedInPartAnswersWhatItSet(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	h := newFile(t, rn, "f", vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o644)})
+	args := append(anonymous, fattrVals(append(u64(9), words(0o600)...), bitSize, bitMode)...)
+	for _, c := range []struct {
+		name string
+		err  error
+		set  []int
+	}{
+		{"the mode applied, the truncate failed", &vfs.PartialError{Applied: vfs.AttrMode, Err: vfs.ErrIO}, []int{bitMode}},
+		{"nothing applied", vfs.ErrIO, nil},
+	} {
+		rn.Faults.Fail(vfs.OpSetAttr, c.err)
+		m := mask(c.set...)
+		want := append(opHead(codeSetAttr, statusIO), append(words(uint32(len(m))), words(m...)...)...)
+		if got := member(t, rn, rn.Mem.Admin(), 1, h, codeSetAttr, args, setattrDue); !bytes.Equal(got, want) {
+			t.Errorf("SETATTR of size and mode, %s: answered %x, want %x", c.name, got, want)
+		}
+	}
+}
+
 // An owner or owner_group string is answered as Find answers it under the
 // owner schemes, the adapter parsing none of it: a string Find finds sets the
 // file's owner or group to that principal, and one Find refuses
