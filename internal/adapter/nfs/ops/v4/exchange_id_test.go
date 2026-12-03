@@ -234,7 +234,7 @@ func seed(
 		Name:     []byte(owner),
 		Boot:     boot,
 		Adapter:  adapter,
-		Recovery: recoverStatus,
+		Recovery: vfs.RecoverStatus,
 	}
 
 	p, err := rn.Mem.Propose(context.Background(), call, info)
@@ -674,7 +674,7 @@ func TestExchangeIDProtectedOwner(t *testing.T) {
 		Boot:     boot2Minor1,
 		Protect:  true,
 		Adapter:  recBytes(t, 1, 7),
-		Recovery: recoverStatus,
+		Recovery: vfs.RecoverStatus,
 	}
 	call := protected(rn, vfs.ProtectionIntegrity)
 
@@ -726,7 +726,7 @@ func TestExchangeIDProtectedOwnerNewVerifier(t *testing.T) {
 		Boot:     boot1Minor1,
 		Protect:  true,
 		Adapter:  recBytes(t, 1, 7),
-		Recovery: recoverStatus,
+		Recovery: vfs.RecoverStatus,
 	}
 	call := protected(rn, vfs.ProtectionIntegrity)
 
@@ -904,13 +904,6 @@ func TestExchangeIDErrorRows(t *testing.T) {
 		if s, _, _, _ := e.members.Errors.Map(c.err, op, 1); uint32(s) != c.want {
 			t.Errorf("%s: status %d, want %d", name, s, c.want)
 		}
-	}
-}
-
-// The status of recoverStatus is open state's, by the name open state gives it.
-func TestRecoverStatusIsOpenStates(t *testing.T) {
-	if got := recoverStatus.String(); got != "status" {
-		t.Errorf("recoverStatus is named %q, want open state's \"status\"", got)
 	}
 }
 

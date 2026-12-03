@@ -454,6 +454,10 @@ type ClientInfo struct {
 // RecoveryKind is how a loss of a client's state reaches it.
 type RecoveryKind = entity.RecoveryKind
 
+// RecoverStatus is the recovery kind of an NFSv4.1 client: its loss of state
+// is told it by a status.
+const RecoverStatus = entity.RecoverStatus
+
 // AuthFlavor is a flavour a share admits.
 type AuthFlavor uint8
 

@@ -374,8 +374,12 @@ func TestConflictHolderRowNLMStep(t *testing.T) {
 	g := newNLMRig(t)
 	ctx := t.Context()
 	v4 := g.mem.Admin()
-	const recoverStatus vfs.RecoveryKind = 1 // open state's RecoverStatus, an NFSv4.1 client's
-	info := vfs.ClientInfo{Protocol: vfs.ProtocolNFSv4, Name: []byte("v4"), Boot: [8]byte{1}, Recovery: recoverStatus}
+	info := vfs.ClientInfo{
+		Protocol: vfs.ProtocolNFSv4,
+		Name:     []byte("v4"),
+		Boot:     [8]byte{1},
+		Recovery: vfs.RecoverStatus,
+	}
 	p, err := g.mem.Propose(ctx, v4, info)
 	if err != nil {
 		t.Fatal(err)

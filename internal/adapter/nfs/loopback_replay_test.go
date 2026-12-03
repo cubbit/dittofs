@@ -1769,11 +1769,6 @@ func sequenceStatus(t *testing.T, rep nfsclient.Reply) uint32 {
 	return binary.BigEndian.Uint32(rep.Body[16:])
 }
 
-// recoverStatus is the recovery kind of an NFSv4.1 client, whose loss of state
-// is told it by a status: the open state's own RecoverStatus, which pkg/vfs
-// does not export by name and the exchange_id tests pin by value.
-const recoverStatus vfs.RecoveryKind = 1
-
 // newSession is a session of two fore slots on the node's sessions, under a
 // client the service holds.
 func newSession(t *testing.T, mem *memory.Service, reg *protocol.Sessions) *protocol.Session {
@@ -1799,7 +1794,7 @@ func newSessionUnder(
 		Name:     []byte("loopback"),
 		Boot:     [8]byte{'l', 'o', 'o', 'p', 'b', 'a', 'c', 'k'},
 		Protect:  protect,
-		Recovery: recoverStatus,
+		Recovery: vfs.RecoverStatus,
 	}
 
 	p, err := mem.Propose(context.Background(), call, info)

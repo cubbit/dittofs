@@ -123,14 +123,6 @@ const (
 // too, which the RFC says is always off in what a client sends.
 const argFlags = 0x00000103 | 0x00070000 | flagUpdConfirmedRecA
 
-// recoverStatus is the recovery kind of an NFSv4.1 client: its loss of state
-// is told it by a status.
-//
-// ponytail: the value of the open state's RecoverStatus, which pkg/vfs does
-// not export yet; a test pins the two together. Replace it by the exported
-// name when pkg/vfs has one.
-const recoverStatus vfs.RecoveryKind = 1
-
 // minorOne is the minor version byte of the boot verifier an NFSv4.1 client
 // confirms under.
 const minorOne = 1
@@ -200,7 +192,7 @@ func (h *Handlers) ExchangeID(
 		Boot:     bootOf(a.Owner.Verifier, minorOne),
 		Protect:  mach,
 		Adapter:  adapter,
-		Recovery: recoverStatus,
+		Recovery: vfs.RecoverStatus,
 	}
 
 	cur, found, sameOwner, err := h.VFS.ClientByName(ctx, r.Call, vfs.ProtocolNFSv4, info.Name)

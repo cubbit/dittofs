@@ -138,7 +138,7 @@ func seedNLM(t *testing.T, rn *adaptertest.Runner, call vfs.Call) vfs.ClientID {
 	info := vfs.ClientInfo{
 		Protocol: vfs.ProtocolNLM,
 		Name:     []byte("host-a"),
-		Recovery: recoverStatus,
+		Recovery: vfs.RecoverStatus,
 	}
 
 	p, err := rn.Mem.Propose(context.Background(), call, info)

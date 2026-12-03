@@ -882,7 +882,7 @@ func TestCreateSessionRefusesV40Clients(t *testing.T) {
 		Protocol: vfs.ProtocolNFSv4,
 		Name:     []byte("c40b"),
 		Boot:     boot1Minor0,
-		Recovery: recoverStatus,
+		Recovery: vfs.RecoverStatus,
 	}
 
 	p, err := rn.Mem.Propose(t.Context(), plain(rn), info)
@@ -921,8 +921,8 @@ func TestCreateSessionRecordsRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if rec.Recovery != recoverStatus {
-		t.Errorf("the record's recovery is %v, want %v", rec.Recovery, recoverStatus)
+	if rec.Recovery != vfs.RecoverStatus {
+		t.Errorf("the record's recovery is %v, want %v", rec.Recovery, vfs.RecoverStatus)
 	}
 }
 
