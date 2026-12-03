@@ -146,18 +146,18 @@ var readOps = []uint32{opRead, opReadPlus}
 // READ_PLUS, which only NFSv4.2 serves).
 var typedIO = []uint32{opRead, opWrite, opCommit, opSeek, opReadPlus}
 
-// openerChecked are READ, WRITE, SETATTR, COPY and CLONE, the operations that
-// use an open for I/O. Their ErrState (NotYours) over NFSv4.0, unless
-// Sessioned, is the open's principal check and answers NFS4ERR_ACCESS, every
-// other NotYours NFS4ERR_BAD_STATEID (RFC 21 sections 5.2 and 11.5).
-var openerChecked = []uint32{opRead, opWrite, opSetAttr, opCopy, opClone}
+// openerChecked are READ, WRITE, SETATTR, READ_PLUS, COPY and CLONE, the
+// operations that use an open for I/O. Their ErrState (NotYours) over NFSv4.0,
+// unless Sessioned, is the open's principal check and answers NFS4ERR_ACCESS,
+// every other NotYours NFS4ERR_BAD_STATEID (RFC 21 sections 5.2 and 11.5).
+var openerChecked = []uint32{opRead, opWrite, opSetAttr, opReadPlus, opCopy, opClone}
 
 // stateidOnly are the operations that present a stateid and name no client: I/O
-// through an open, COPY and CLONE among it, CLOSE, OPEN_CONFIRM and
+// through an open, READ_PLUS, COPY and CLONE among it, CLOSE, OPEN_CONFIRM and
 // OPEN_DOWNGRADE. Their StaleClient is the stateid's client gone,
 // NFS4ERR_BAD_STATEID, never a stale client ID, which names one the call sent
 // (RFC 21 sections 5.1 and 11.5).
-var stateidOnly = []uint32{opRead, opWrite, opSetAttr, opCopy, opClone, opClose, opOpenConfirm, opOpenDowngrade}
+var stateidOnly = []uint32{opRead, opWrite, opSetAttr, opReadPlus, opCopy, opClone, opClose, opOpenConfirm, opOpenDowngrade}
 
 // from41 is NFSv4.1 and later.
 var from41 = &core.Range{First: 1, Last: lastMinor}

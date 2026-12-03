@@ -332,3 +332,11 @@ not-supp            COPY                                                       -
 ErrUnavailable      READ_PLUS                                                  -      -      10008
 ErrCorrupt          READ_PLUS                                                  -      -      5
 ErrLost             READ_PLUS                                                  -      -      5
+StaleState          READ_PLUS                                                  -      -      10023
+OldState            READ_PLUS                                                  -      -      10024
+BadState            READ_PLUS                                                  -      -      10025
+NotYours            READ_PLUS                                                  -      -      10025
+NotYours(sessioned) READ_PLUS                                                  -      -      10025
+StaleClient         READ_PLUS                                                  -      -      10025
+Revoked(admin)      READ_PLUS                                                  -      -      10047
+Revoked             READ_PLUS                                                  -      -      10087
