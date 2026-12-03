@@ -141,6 +141,17 @@ func segmentOf(t *testing.T, f *journaltest.Fixture, id journal.FileID, off int6
 
 // sealNow lets the journal's clock pass the idle-seal age, and returns once
 // segment seg, past the idle-seal size, is sealed.
+//
+// decision: one advance, with no wait for a pending timer first, is enough.
+// The idle sealer keeps a timer armed from its first pass on, due at most one
+// idle-seal age after any reading, so the advance always fires it; a pass the
+// advance overtakes reads the clock again after arming and walks at once; and
+// a sealer whose first pass comes after the advance reads the advanced clock.
+// So no count of pending timers is owed here, unlike the sync bound's timer,
+// which is armed only once the worker sees the record. Overturned by an append
+// that lands on the segment's stream after the advance, restamping its idle
+// time: the seal then waits an age no advance moves, and the clock must step
+// until the seal lands.
 func sealNow(t *testing.T, f *journaltest.Fixture, seg journal.SegmentID) {
 	t.Helper()
 
