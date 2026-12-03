@@ -1021,9 +1021,12 @@ func (t tester) run(test string, limit time.Duration) testRun {
 			printed = strings.ReplaceAll(printed, pw, "{password}")
 		}
 		_, _ = fmt.Fprintf(t.out, "[dt] $ %s\n", printed)
-		w := t.out
+		// setup.sh prints where a scenario stopped, which a failure's message
+		// keeps, since its exit status is the same for every failure.
+		stop := stopWriter{scenario: path.Base(t.vals["test"])}
+		w := io.MultiWriter(t.out, &stop)
 		if t.capture != nil {
-			w = io.MultiWriter(t.out, t.capture)
+			w = io.MultiWriter(w, t.capture)
 		}
 		start := time.Now()
 		code, err := execute(ctx, argv, dir, t.env, w, sudo)
@@ -1064,6 +1067,9 @@ func (t tester) run(test string, limit time.Duration) testRun {
 			continue
 		case code != 0:
 			step.Message = fmt.Sprintf("`%s` exited %d", firstLine(shown), code)
+			if stop.where != "" {
+				step.Message += ": " + stop.where
+			}
 			failed = append(failed, step.Message)
 		default:
 			step.Status = report.Passed

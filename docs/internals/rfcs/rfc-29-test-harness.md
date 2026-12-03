@@ -1744,7 +1744,9 @@ the same on every run: a test whose goroutines can reach unwritten calls in eith
 them all, sorted, in one failure (`"stub: Hold, MarkOffloaded"`), never the first to arrive. An
 entry without `message:` matches on the name alone, and a pass is judged on the name alone either
 way. The message is what the reader keeps: a Go test's whole output, its logs included and its
-subtests' left out; JUnit's `message` attribute; TRX's `ErrorInfo/Message`; TAP's failing lines.
+subtests' left out; JUnit's `message` attribute; TRX's `ErrorInfo/Message`; TAP's failing lines;
+for `exit`, the failing command and its exit status, then, for a scenario, where `setup.sh`'s
+`FAIL` line says it stopped, `line N: <command>`, without that line's time and logs directory.
 So pick text only the failure prints.
 
 **Scenarios.** Each one that fails today gets a known-failure entry naming its issue. The suite is
