@@ -1671,9 +1671,9 @@ a crash, for the caller to discard again.
 ### 3.11 Snapshot holds
 
 ```go
-Hold(ctx context.Context, share ShareID, cut SnapshotCut, marks map[FileID]Version) error // durable before it returns
-Unhold(ctx context.Context, share ShareID, cut SnapshotCut) error
-Held(share ShareID) (bytes int64)
+Hold(ctx context.Context, cut SnapshotCut, marks map[FileID]Version) error // durable before it returns
+Unhold(ctx context.Context, cut SnapshotCut) error
+Held() (bytes int64)
 Stamp(ctx context.Context, id FileID, through Version, cut SnapshotCut) error
 ```
 
@@ -1716,8 +1716,11 @@ the headroom or from a failed write, so the cost lands only under pressure.
   existence commits.** Until then it **MUST NOT** be released, dropped by repack or
   offered as superseded, whatever newer version has been appended over it: it is
   offloaded as the live version, and the successor's own offload later moves it
-  to history. So a hold mark, the version existence has committed up to, always
-  names content the journal still has ([RFC 12 §2.4](rfc-12-snapshots.md#2.4%20A%20snapshot%20hold%20bridges%20dirty%20content%20to%20history)).
+  to history. So a hold mark, the version existence has committed up to, always names
+  content the journal still has ([RFC 12 §2.4](rfc-12-snapshots.md#2.4%20A%20snapshot%20hold%20bridges%20dirty%20content%20to%20history)). The MUST is bounded by what the journal's
+  own records can see: a version whose stamp was lost or refused is not kept for
+  its successor unless a live mark covers it, and a hold raised at it after the
+  successor has committed names no content.
 - **A held version is kept until it is offloaded under the cut.** Content at
   or below a hold mark whose offloaded bit is unset **MUST NOT** be released,
   dropped by repack or dropped when an overwrite, a truncate, a deallocate or a
