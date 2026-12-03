@@ -874,7 +874,10 @@ Names follow `NN-what-size.sh`, the size bounding its run time (`xs` under 10 s 
   night. It sets the `system (dedicated)` commit status.
 - **A failed scenario's logs:** under the run's `system/failed/<scenario>/`, the last 4 MiB of each
   file.
-- **Known failures:** [`test/scenarios/known.yaml`](../../test/scenarios/known.yaml).
+- **Known failures:** [`test/scenarios/known.yaml`](../../test/scenarios/known.yaml). A failed
+  scenario's message ends with where `setup.sh`'s `FAIL` line says it stopped, as `exited 1: line
+  41: smbclient //127.0.0.1/used -c 'lcd /tmp; put u.bin'`, and each entry's `message:` names that
+  line and the start of its command.
 - **To run one yourself,** on Linux with rootless podman 5.6 or later and bash 5:
   ```bash
   test/scenarios/setup.sh 01-*.sh

@@ -1749,8 +1749,10 @@ for `exit`, the failing command and its exit status, then, for a scenario, where
 `FAIL` line says it stopped, `line N: <command>`, without that line's time and logs directory.
 So pick text only the failure prints.
 
-**Scenarios.** Each one that fails today gets a known-failure entry naming its issue. The suite is
-then green, a regression shows as a new failure, and a fix shows as an unexpected pass.
+**Scenarios.** Each one that fails today gets a known-failure entry naming its issue, and a
+`message:` naming the line it stops at, as `line 41: smbclient //127.0.0.1/used`, so the scenario
+failing anywhere else is a new failure. The suite is then green, a regression shows as a new
+failure, and a fix shows as an unexpected pass.
 
 ### 4.8 CI
 
