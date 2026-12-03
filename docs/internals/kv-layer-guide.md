@@ -549,7 +549,7 @@ flowchart TB
 
 `go test -race ./pkg/metadata/kv/... ./pkg/metadata/entity/... ./pkg/metadata/kvstore/...` runs everything; add `-short` to skip the on-disk Badger run. `go test -bench . ./pkg/metadata/kvstore/` runs the store's benchmarks, and `go test ./pkg/metadata/kvstore/ -run '^$' -fuzz '^FuzzNamespace$' -fuzztime 60s` fuzzes the namespace beyond its seeds.
 
-On FoundationDB, `test/fdb/cluster.sh up` starts a one-process cluster in Docker or podman (`up 3` starts three), and `test/fdb/cluster.sh test -tags=foundationdb ./pkg/metadata/kv/fdbkv/... ./pkg/metadata/kvstore/` runs the backend's conformance suite and the store's suites on it, each test under a prefix of its own. `cluster.sh down` removes the cluster and its data.
+On FoundationDB, `test/fdb/cluster.sh up` starts a one-process cluster in Docker or podman (`up 3` starts three), and `test/fdb/cluster.sh test -tags=foundationdb ./pkg/metadata/kv/fdbkv/... ./pkg/metadata/kvstore/` runs the backend's conformance suite and the store's suites on it, each test under a prefix of its own. `cluster.sh down` removes the cluster and its data. With `FDB_TLS=1` before each command, the script works on a second cluster beside the first that speaks only TLS, with its certificates in its data directory: `FDB_TLS=1 test/fdb/cluster.sh test -tags=foundationdb -run 'TestOpenOverTLS' ./pkg/metadata/kv/fdbkv/` runs the handshake tests on it.
 
 ## 15. Against today's store
 
