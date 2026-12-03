@@ -715,15 +715,16 @@ internal/vfs/
 **Subtask T9.6 estimate: 2.75 man-days.**
 
 - **Track:** C. **Depends on:** T9.4, T9.1.
-- **Covers:** R4, R6, R14, R23, R24, R25, R26, R27, R46, R47, R48, R61.
+- **Covers:** R4, R6, R14, R15, R23, R24, R25, R26, R27, R46, R47, R48, R61.
 - **Deliverables:** `openconfirm.go` (`ConfirmOpen`, minor version 0 only), `opendowngrade.go`
   (`Downgrade`, the access and deny through T9.4's translation, its refusal under NFSv4.0 passed to
   `Refuse` (D2)), `close.go` (`Close`, its reply's
   stateid by D6, its drain role a release); each with its seqid as `Seqs`, the stateid it answers
   set as the current one, each row's `Cacheable` false (D12); the NFSv4.0 helper every handler presenting a stateid calls after
   `ErrState` (`Revoked`), answering `NFS4ERR_ADMIN_REVOKED` and then calling `FreeState` for that
-  reference on the client's behalf (R14), used here and by T9.8 and T9.9. Consumed by T9.7, T9.11
-  and E16.
+  reference on the client's behalf (R14), used here and by T9.8 and T9.9; the three operations
+  joining T9.3's operations whose `StaleClient` is `NFS4ERR_BAD_STATEID` (R15). Consumed by T9.7,
+  T9.11 and E16.
 - **Acceptance criteria:**
   - `OPEN_CONFIRM` and `OPEN_DOWNGRADE` answer the `seqid` the service returned; `CLOSE` answers
     D6's stateid by minor version.
@@ -742,7 +743,9 @@ internal/vfs/
   seqid, served (catches `ADMIN_REVOKED` treated as exempt, R26); an `OPEN_DOWNGRADE` with an
   unknown `share_access` bit, then the owner's next request at the next seqid, served (R26); D6's
   reply stateid as a pure function of the presented one, `seqid` 0xFFFFFFFF answering 1 (catches
-  D6's wrap to 0, R27), since no open reaches that `seqid` in a test; each row's `Cacheable` beside its `Role`, false (catches a seqid-bearing row stored in
+  D6's wrap to 0, R27), since no open reaches that `seqid` in a test; a v4.0 `OPEN_CONFIRM`,
+  `OPEN_DOWNGRADE` and `CLOSE` after their client's lease ended, each `NFS4ERR_BAD_STATEID`
+  (catches `NFS4ERR_STALE_CLIENTID`, R15); each row's `Cacheable` beside its `Role`, false (catches a seqid-bearing row stored in
   E3's cache beside the owners' table, R61). No test double.
 - **Rules:** rule 9: D6's marker.
 
@@ -813,8 +816,8 @@ internal/vfs/
 **Subtask T9.8 estimate: 4 man-days.**
 
 - **Track:** C. **Depends on:** T9.7, T9.4, T9.1.
-- **Covers:** R4, R7, R14, R22, R25, R26, R28, R30, R31, R32, R33, R34, R35, R36, R37, R38, R39, R42,
-  R43, R44, R45, R46, R47, R48, R57, R58, R61.
+- **Covers:** R4, R7, R14, R15, R22, R25, R26, R28, R30, R31, R32, R33, R34, R35, R36, R37, R38,
+  R39, R42, R43, R44, R45, R46, R47, R48, R57, R58, R61.
 - **Deliverables:** `lock.go`: the `LOCK` translation into a `LockReq` (one range, D11's
   refusals, under NFSv4.0 passed to `Refuse` (D2), `READW_LT` and `WRITEW_LT` a poll, `reclaim`, `open_to_lock_owner4` as the open
   stateid, the lock owner and `Seqs{Owner, NewOwner}`, an existing lock owner as the lock
@@ -823,7 +826,9 @@ internal/vfs/
   length by D4; `lockt.go` (`TestLock` on the current filehandle with no
   open, over NFSv4.0 `Record` read first); `locku.go` (`Unlock` of one range, D11's refusals,
   the lock state's owner marked by a nil owner (D1), D11's refusals under NFSv4.0 passed to `Refuse`, the seqid answered, drain role a release); under NFSv4.0,
-  T9.6's revoked-state helper on `LOCK` and `LOCKU` (R14); `releaselockowner.go` (`ReleaseLockOwner`, minor
+  T9.6's revoked-state helper on `LOCK` and `LOCKU` (R14); `LOCK` and `LOCKU` joining T9.3's
+  operations whose `StaleClient` is `NFS4ERR_BAD_STATEID` (R15), while `LOCKT` and
+  `RELEASE_LOCKOWNER`, which carry a client ID and no stateid, keep `NFS4ERR_STALE_CLIENTID`; `releaselockowner.go` (`ReleaseLockOwner`, minor
   version 0 only, `Record` first); `LOCK` and `LOCKU` through T9.7's table under NFSv4.0; the rows
   of `ErrLocked` (`NFS4ERR_DENIED`), `ErrRangeNotLocked` (D10), and `ErrDelay` on a lock;
   `FuzzLockReq`; golden files of `LOCK` types and `lock_owner4`; each row's `Cacheable` false (D12). Consumed by T9.10, T9.11, E10's
@@ -854,7 +859,8 @@ internal/vfs/
   service after `PUTFH` and from a client outside the share's netgroup, each refused at the
   operation (catches the gate held only where the handle entered the compound, RFC 20 §4.10);
   a v4.0 `LOCK` and `LOCKU` of revoked lock state, `NFS4ERR_ADMIN_REVOKED` once then
-  `NFS4ERR_BAD_STATEID` (R14); `ErrDelay` injected through `vfstest.Faults`,
+  `NFS4ERR_BAD_STATEID` (R14); a v4.0 `LOCK` and `LOCKU` after their client's lease ended,
+  `NFS4ERR_BAD_STATEID`, and its `LOCKT`, `NFS4ERR_STALE_CLIENTID` (R15); `ErrDelay` injected through `vfstest.Faults`,
   `NFS4ERR_DELAY` and no waiter (R36); `RELEASE_LOCKOWNER` while a lock is held, then after
   `LOCKU` (R37); a `LOCK` reclaim answered by grace (R22); D4's holder function over every
   protocol's owner (catches an NLM holder named); each row's `Cacheable` beside its `Role`, false
