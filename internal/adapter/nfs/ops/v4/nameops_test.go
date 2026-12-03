@@ -31,7 +31,6 @@ const (
 	statusExist    = 17
 	statusXDev     = 18
 	statusNoSpc    = 28
-	statusROFS     = 30
 	statusNotEmpty = 66
 	statusDQuot    = 69
 	statusBadType  = 10007
