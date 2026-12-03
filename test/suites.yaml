@@ -61,6 +61,7 @@ suites:
       # workflow runs the first on a pull request's title, which the merge queue squashes under.
       - test/commit-type-matches-diff_test.sh
       - test/commit-type-matches-diff.sh {base}
+      - test/pr-bug-issue_test.sh              # pr-issue.yml's judge of a fix's linked issues
       - test/no-ai-attribution.sh {base}
       # The tests that read the docs and the RFCs. A docs-only change plans no unit cell, on its
       # pull request or in the merge queue, so they run here, on every change. A test renamed in

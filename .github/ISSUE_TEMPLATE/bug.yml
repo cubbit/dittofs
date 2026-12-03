@@ -1,0 +1,25 @@
+name: Bug
+description: The product does something wrong, and as far as anyone knows it always did
+title: "<area>: <what goes wrong>"
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Rules: `.github/instructions/issue-opening.instructions.md`. A failing test that passes on
+        a re-run is a Flaky test, and something that used to work is a Regression: use those
+        forms instead. Set the board Priority from `docs/internals/priorities.md` once the issue
+        is open.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens
+      description: What happens, what should happen, and how to make it happen.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+    validations:
+      required: true
