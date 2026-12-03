@@ -9,16 +9,17 @@
 # PRs on each other, each reviews the other's rather than a stranger from the
 # pool. Only when that leaves nobody does it fall through to the pool.
 #
-# pull_request_target runs the copy of this file on the PR's base branch, so a
-# PR is assigned only if its base branch carries this file. That is why the
-# trigger has no branch filter: a stacked PR's base is a feature branch, and it
-# is covered as long as that branch was cut after this file landed.
-# It is safe for fork PRs because it never checks out or runs the PR's code.
+# The trigger is pull_request, not pull_request_target: GitHub blocks
+# pull_request_target on public repositories by default. A PR from a branch of
+# this repository gets the write token it needs; a PR from a fork gets a
+# read-only one, so it is not assigned and is assigned by hand.
+# The trigger has no branch filter, so a stacked PR, whose base is a feature
+# branch, is covered too.
 
 name: Assign Reviewers
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened]
 
 permissions:
