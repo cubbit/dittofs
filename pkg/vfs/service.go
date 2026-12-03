@@ -180,7 +180,11 @@ type Data interface {
 	Write(ctx context.Context, c Call, ref OpenRef, off int64, src []byte, s Stability) (WriteResult, error)
 	Commit(ctx context.Context, c Call, ref OpenRef, off, length int64) (Verifier, error)
 	Deallocate(ctx context.Context, c Call, ref OpenRef, off, length int64) (WCC, error)
-	Seek(ctx context.Context, c Call, ref OpenRef, off int64, what SeekWhat) (int64, error)
+	// Seek answers ErrPastEnd from at or past the end; otherwise the first
+	// offset found, or the size with eof when none is before it; with a
+	// limit above 0, off+limit without eof when that is below the size and
+	// none is before it.
+	Seek(ctx context.Context, c Call, ref OpenRef, off int64, what SeekWhat, limit int64) (at int64, eof bool, err error)
 	// Copy copies in bounded chunks, synchronously, and may be short.
 	Copy(ctx context.Context, c Call, a CopyArgs) (CopyResult, error)
 	// Clone is atomic.
