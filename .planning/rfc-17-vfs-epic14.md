@@ -8,12 +8,13 @@ the Suites paragraph) and §4.5 (no copies on the data path); [RFC 29](../docs/i
 that did not run, no timed check per change, recording results), which RFC 29 §4.10 cites, and its
 "What the storage RFCs need from the harness" (item 1). The issue this epic answers is #5483.
 **Track:** the team.
-**Epic 14 estimate: 11 subtasks, 27 man-days.**
+**Owner:** rif (Radu), who owns #5483; the subtask issues of Step 6 are assigned to him.
+**Epic 14 estimate: 11 subtasks, 29 man-days.**
 **Depends on:** pieces 8 and 10 of RFC 17's implementation, on `develop`: the data path, grants
 and recalls the runs drive. The node's wiring in `internal/node/content` (#5828, the package
 #5483 calls `enginewire`), which the composition calls as the node does. RFC 8's epic 10, merged:
-`engine-soak` and `engine-bench`, whose wall clock, box lines and percentile code this epic's
-composition repeats, and whose crash coverage it leaves where it is. Admission's caller cache
+`engine-soak`, whose crash coverage this epic leaves where it is, and `engine-bench`, whose
+on-disk composition this epic moves onto the node's wiring and shares (D2). Admission's caller cache
 and its benchmark (RFC 18's plan's epic 3, #5389; #5407), which T14.7 runs in the cells. For
 T14.11 alone: RFC 21's plan's S7, the node serving NFS.
 **Blocks:** nothing in RFC 17's implementation. The NFS layer reuses T14.1's scenarios through a
@@ -35,7 +36,8 @@ each obligation the RFCs place on the epic and names the subtask that meets it.
   one driver contract in `test/stress`, checked against a model, over a local directory in `unit`
   and over the service in `vfs-stress` on every pull request;
 - the service they run over is composed as `node.New` composes it, through `internal/node/content`,
-  on a real directory with an on-disk store and the wall clock;
+  on a real directory with an on-disk store and the wall clock, by one factory that B5, B7 and B9
+  run over too;
 - RFC 17 §8's per-operation, overhead, contention, admission and recall benchmarks, and the
   scenarios at the full scale, run once per change as a smoke test, nightly on the dedicated host
   with their figures in `dt history`, and by hand in `vfs-bench`, the manual tier;
@@ -44,7 +46,8 @@ each obligation the RFCs place on the epic and names the subtask that meets it.
 - the payload allocation gate holds the service to RFC 17 §4.5 in a non-race option of `unit`;
 - the first runs on the dedicated host are written up as the journal's are, with the baseline
   committed and a follow-up issue for each bottleneck found;
-- once the node serves NFS, the same scenarios run through a kernel mount in e2e's `stress` option.
+- once the node serves NFS, the same scenarios run through a kernel mount in an e2e option of
+  their own.
 
 ### 1.1 In scope
 
@@ -65,6 +68,10 @@ allocation gate; the first recorded runs, the baseline and the report; the mount
   nightly, and the manual long runs): a row this document's pull request adds to that ledger. The
   model itself is V7's.
 - §8's fuzz targets past their seeds: that ledger's existing row.
+- A protocol benchmark importing the composition's factory. The factory is a test file of
+  `internal/vfs/integration`, which no adapter package can import; exporting it waits for a
+  protocol benchmark that subtracts the service's figure: a row this document's pull request
+  adds to that ledger (R1).
 - The cached admission's own benchmark: it exists (`caller-cache-bench`, #5407). T14.7 only runs
   it in the smoke and nightly cells.
 - Crash restarts of the production composition. A power loss is simulated only below the
@@ -89,11 +96,14 @@ allocation gate; the first recorded runs, the baseline and the report; the mount
 - **S7**: RFC 21's plan's synchronisation point "the node serves NFS", when `dfs` serves NFS from
   the node.
 - **RFC 21's epic 16**, E2E green: the NFS layer's end-to-end rows, benchmarks and soak; its T16.13
-  is the nightly benchmark and the soak in e2e's `stress` option.
+  is the nightly benchmark and the soak (`TestStressNFS`) in e2e's `stress` option.
 - **RFC 8's epic 10**: the engine's first part's end; its T10.1 is `engine-soak`, its T10.2 is
-  `engine-bench` (B5, B7 and B9, RFC 8 §15.4's benchmarks) over a composition of its own.
+  `engine-bench` (B5, B7 and B9, RFC 8 §15.4's benchmarks), whose composition T14.2 moves onto
+  the node's wiring.
 - **J1 to J3**: RFC 1 §9.6's journal benchmarks, run by `journal-bench` and `journal-bench-data`.
-- **The composition**: the service composed as `node.New` composes it (T14.2, D2).
+- **The composition**: the service composed as `node.New` composes it, by the one factory in
+  `internal/vfs/integration` that the scenarios, §8's benchmarks and B5, B7 and B9 share (T14.2,
+  D2).
 - **The VFS driver** and **the path driver**: the two implementations of T14.1's contract, over
   `vfs.Service` (T14.2) and over a directory (T14.1).
 - **The small and full scales**: the sizes the scenarios and benchmarks run at (D3).
@@ -115,11 +125,11 @@ decisions are D1 to D12 of §4; the plan's are written "plan D1".
 | plan D2, single node only | all | one node, no gateway; the cluster benchmarks are the cluster stage's (§1.2) |
 | plan D3, the engine through `Content` | T14.2, T14.7 | the composition hands the real `*engine.Engine` as `Content`; the allocation gate uses `contenttest.Memory`, the in-memory `Content` its suite holds |
 | plan D4, identity through a minimal real resolver | T14.2 | as `develop` now has it: `Deps.Identity` carries RFC 18's resolver, and the composition passes the real identity server over its store, `identitymem` (D2) |
-| plan D5, packages as RFC 17 §2.4 lays them out | T14.1, T14.2 | the runs live in a test-only package, `internal/vfs/load`, outside §2.4's product layout; the scenarios in `test/stress`, outside the product tree |
+| plan D5, packages as RFC 17 §2.4 lays them out | T14.1, T14.2 | the runs live in `internal/vfs/integration`, the test-only package B5, B7 and B9 already live in, outside §2.4's product layout, behind their own tag; the scenarios in `test/stress`, outside the product tree |
 | plan D6, tests in §8's tiers, cheapest first | all | the model checks over a local directory in `unit`, the short run over the composition on every pull request, the long runs nightly and by hand; this epic adds the benchmark suite plan D6 says none runs |
 | plan D7, the RFC moves with the code | T14.2, T14.6, T14.7 | each subtask that registers a suite edits RFC 17 §8's Suites paragraph in the same change (R20); T14.7 carries D7's wording of the data path's allocation bound |
 | plan D8, what #3526 settled | T14.2, T14.6, T14.7 | every call the drivers and benchmarks make carries a `vfs.Call` |
-| rule 1, independent unit tests ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | each subtask lands its tests: `test/stress`'s over the path driver on `t.TempDir()`; `internal/vfs/load`'s over the composition, on `sim.TestClock` (kind 1) for the forced recall; the allocation gate's over `internal/vfs`'s fixture with `contenttest.Memory` (kind 2) |
+| rule 1, independent unit tests ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | each subtask lands its tests: `test/stress`'s over the path driver on `t.TempDir()`; `internal/vfs/integration`'s over the composition, on `sim.TestClock` (kind 1) for the forced recall; the allocation gate's over `internal/vfs`'s fixture with `contenttest.Memory` (kind 2) |
 | rule 2, fuzz tests where relevant | none | no parser: the scenarios are seeded sequences of client calls, and a failing seed is its own replay (D12) |
 | rule 3, observability follows RFC 25 | T14.2 | no new metric, condition or span: the runs read none. The composition hands the service a metrics registry, as the node does |
 | rule 4, profiling | all | every run is under `prof.Watch`, which fails on a goroutine, descriptor or heap left behind; the nightly cell keeps CPU, heap, mutex and block profiles for the report; the per-operation benchmarks report allocations, and the payload path has its gate (R3) |
@@ -143,7 +153,7 @@ table, and a withdrawn one keeps its row.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R1 | §8's benchmarks of service calls are driven by one factory, the one that builds the composition, so the same factory can drive a protocol's benchmark and the difference is the adapter's own cost; D8 names the admission benchmark, whose comparison has no protocol counterpart | invariant | RFC 17 §8 (Benchmarks) | T14.6, T14.7, T14.8, T14.9 |
+| R1 | §8's benchmarks of service calls are driven by one factory, the composition's, so that a protocol benchmark built the same way measures the adapter's own cost as the difference. This epic meets it in construction: every service benchmark, the scenarios and B5, B7 and B9 run over that one factory. The factory is a test file no adapter package can import, so a protocol benchmark calling it waits on the ledger row that exports it (§1.2). D8 names the admission benchmark, whose comparison has no protocol counterpart | invariant | RFC 17 §8 (Benchmarks) | T14.2, T14.6, T14.7, T14.8, T14.9 |
 | R2 | Per operation, nanoseconds and allocations per call: `GetAttr`, `Lookup`, `Read` and `Write` of 4 KiB and of 1 MiB, `Open`, and one `ReadDir` page | test row | RFC 17 §8 (Benchmarks) | T14.6 |
 | R3 | `Read` fills the caller's buffer and `Write` takes the caller's: the service adds no copy of its own and no allocation on the data path, which D7 reads as none that grows with the payload | MUST NOT | RFC 17 §4.5; §8 (Benchmarks, "0 allocations on the data path") | T14.7 |
 | R4 | The service's overhead against the direct store or engine call doing the same work, per operation | test row | RFC 17 §8 (Benchmarks) | T14.6 |
@@ -208,14 +218,19 @@ states it (D10).
   plus what its own scenarios need: open (a file is written through a handle, as a client holds
   one, not reopened per call), truncate (overwrite and truncate), stat (the model's check) and
   close. A driver is addressed by slash-separated paths below its root, and a file through a
-  `File` it returned. The package imports the standard library and `internal/prof` alone, never
-  `pkg/vfs`, so a mounted path implements it with `os` and nothing else, and it lives outside the
-  product tree, where the NFS layer's e2e run imports it. Settled now because T14.11 and the NFS
-  layer pin it: a change later is a change to every driver. No marker: the package doc states
-  it. Prior art: `fsx` (one file's reads, writes and truncates checked against an in-memory copy)
-  and `fsstress` (random namespace calls), both run against a mount (from memory); v1's NFSv4
-  stress tests in `test/e2e`, deleted with v1 (#4334), which called `os` on a mount. *Pending the
-  user's answer (§9 point 1, Q1).*
+  `File` it returned. `ReadAt` follows `os.File.ReadAt`: a read that reaches the end of the file
+  answers the bytes it read, fewer than asked, and `io.EOF`; the VFS driver turns `Read`'s `eof`
+  answer into that, and `Check` relies on it. The package imports the standard library only (the
+  heap figures come from `runtime`'s memory statistics), never `pkg/vfs`, so a mounted path
+  implements it with `os` and nothing else, and it lives outside the product tree, where the NFS
+  layer's e2e run imports it. Settled now because T14.11 and the NFS layer pin it: a change later
+  is a change to every driver. No marker: the package doc states it. **Decided** on #7312, by
+  both reviewers: this option, (a). Rejected: the same package in
+  `pkg/vfs/vfstest/stress`, which puts a test package in RFC 17 §2.4's layout; a handle-based
+  contract, closer to the service and further from a mount. Prior art: `fsx` (one file's reads,
+  writes and truncates checked against an in-memory copy) and `fsstress` (random namespace calls),
+  both run against a mount (from memory); v1's NFSv4 stress tests in `test/e2e`, deleted with v1
+  (#4334), which called `os` on a mount.
 - **D2, the composition is the node's data plane, through `internal/node/content`.** #5483 asks
   for the stack as `node.New` composes it; the RFC index forbids a differently built harness as
   the only path (R22). The composition calls what `node.New` calls, in its order: `kvstore` over
@@ -229,15 +244,26 @@ states it (D10).
   identity server is `identitymem`'s, the real one with no secrets; no reconcile, adapters, API or
   sidecars run. The marker is withdrawn if `node.New` gains a data-plane row the composition
   lacks. The node's engine defaults move into `content` as `EngineDefaults`, so the two read one
-  value. Prior art: `engine-bench`'s composition (RFC 8's epic 10, its D12), which opens the
-  journal through code of its own and so is not the node's; `internal/node/nodetest`, which runs
-  the whole node on a test clock. *Pending the user's answer (§9 point 1, Q2).*
+  value. The factory lives in `internal/vfs/integration`, behind its own tag, and `engine-bench`'s
+  `composeBench` moves onto it in T14.2: `content.Params.Journal` takes `benchJournalSettings`,
+  and `kvstoretest.NewFS`'s opener already takes the `txnRecord` wrapper, so B5, B7 and B9 run the
+  node's wiring too, and no third composition exists. A `_test.go` factory cannot be shared across
+  packages, so every run that uses it lives in that package. **Decided** on #7312, by both
+  reviewers: this option, (a), with rif's change to put the factory in
+  `internal/vfs/integration` and move `composeBench` onto it. Rejected: the whole node through
+  `nodetest`, whose reconcile and API would be in every figure and whose service only
+  `internal/node/export_test.go` reaches; `engine-bench`'s composition as it stands, which opens
+  the journal through code of its own and is what #5483 moves off. Prior art: `engine-bench`'s
+  composition (RFC 8's epic 10, its D12); `internal/node/nodetest`, which runs the whole node on a
+  test clock.
 - **D3, two scales, chosen by `DITTOFS_STRESS_SCALE`.** The small scale runs on a hosted runner,
-  under `t.TempDir()`, with the journal at two streams and 1 MiB segments, as `nodetest` opens it
-  (sixteen streams of 256 MiB would hold 8.25 GiB of spares, more than a runner's disk); it is the
-  short run's and the smoke's. The full scale runs on `DITTOFS_BENCH_DIR`, a directory on the
-  device under test, with the journal's defaults, as production opens it; it is the nightly
-  cell's and the manual suite's. Nothing offloads on `develop`, so everything a full run writes
+  under `t.TempDir()`, with the journal at two streams and 1 MiB segments and
+  `journaltest.SuitableMount()`, as `nodetest` opens it (sixteen streams of 256 MiB would hold
+  8.25 GiB of spares, more than a runner's disk, and the mount probe would refuse a `/tmp` on
+  tmpfs); it is the short run's and the smoke's, which check the model, not figures. The full
+  scale runs on `DITTOFS_BENCH_DIR`, a directory on the device under test, with the journal's
+  defaults and its mount probe, as production opens it; it is the nightly cell's and the manual
+  suite's, and the figures come from it alone (R22). Nothing offloads on `develop`, so everything a full run writes
   stays in the journal: the full sizes are set below the dedicated host's data drive, with a
   `ponytail:` marker naming that ceiling and raising them once the offload part composes. Prior
   art: the journal's `DITTOFS_BENCH_SCALE` (small and full).
@@ -252,7 +278,9 @@ states it (D10).
 - **D5, the VFS driver is an NFSv3-shaped client.** It writes through anonymous references, makes
   `Sync` a `Commit` of the whole file, keeps a path-to-handle cache that its own renames and
   removes update, and builds one `vfs.Call` per client, each a user granted read and write on the
-  share. Opens, grants and recalls are left to the benchmarks that measure them (T14.6 to T14.8).
+  share. Opens, grants and recalls are left to the benchmarks that measure them (T14.6 to T14.8);
+  the connected, sessioned client holding a grant that the recall needs is T14.7's, not this
+  driver's.
   A `ponytail:` marker says so, and names the upgrade: an NFSv4.1-shaped profile with opens when a
   scenario must load open state. Prior art: `engine-bench`'s B5 to B9, which write through
   anonymous references; the Linux NFSv3 client's dentry cache (from memory).
@@ -272,10 +300,13 @@ states it (D10).
   allowance of them, over an overwrite of an existing range of `contenttest.Memory`, which stores
   in place; a copy of the payload breaks it at once. The per-operation benchmarks report the
   absolute allocations, tracked. A `decision:` marker at the gate names the reading and that it
-  is withdrawn if RFC 17 §8 is amended otherwise. T14.7 proposes the wording for §8. Prior art:
-  the journal's `TestReadOfALargeRecordAllocatesFlat` in `unit/journal-index`; the adapters'
-  gates in `unit/adapter-allocs`, which assert exact counts per call. *Pending the user's answer
-  (§9 point 1, Q4).*
+  is withdrawn if RFC 17 §8 is amended otherwise. T14.7's pull request amends RFC 17 §8 to say
+  so; until it merges, R3 cites this decision as the reading of §8. **Decided** on #7312, by both
+  reviewers: this option, (a). Rejected: a literal zero per `Read` and `Write` over
+  the in-memory dependencies, a burn-down of every allocation admission and the store's reads
+  make, whose size cannot be known in advance; allocations reported with no gate. Prior art: the
+  journal's `TestReadOfALargeRecordAllocatesFlat` in `unit/journal-index`; the adapters' gates in
+  `unit/adapter-allocs`, which assert exact counts per call.
 - **D8, where each benchmark runs.** Every benchmark that times a service call runs over the
   composition on the device, through one factory (R1): the per-operation, overhead and contention
   benchmarks and the scenarios on the wall clock; recall on the wall clock for its acknowledged
@@ -288,7 +319,8 @@ states it (D10).
   counterpart to subtract. Prior art: the engine fixture, the real journal on a test clock;
   `caller-cache-bench`.
 - **D9, the suites.** `vfs-stress`: `format: go-json`, `tier: pr`, `known:
-  test/vfs/stress-known.yaml`, the tag `vfs_load`, no `-race`, blocking, in the plan job's select:
+  test/vfs/stress-known.yaml`, the tag `vfs_load` on `internal/vfs/integration`, which builds none
+  of the package's `engine_conformance` files, no `-race`, blocking, in the plan job's select:
   CLAUDE.md's shape for a Go suite that may hold red tests. `vfs-bench`: `tier: manual`, `format:
   exit`, ten counts into `{out}/bench.txt`, with two options: `smoke` (`tier: pr`,
   `-benchtime=1x`, the small scale, `DITTOFS_BENCH_DIR` the cell's `{out}`, `blocking: { pr:
@@ -308,12 +340,17 @@ states it (D10).
   the first of them the baseline (R19). It states the RFC index's rule for later runs: a figure
   more than 10% worse than the last recorded one gets a recorded decision before it becomes the
   baseline. Prior art: `docs/internals/journal-bench-results.md` and its runs directory (#6607).
-- **D11, the mounted run is this epic's, after S7, in e2e's `stress` option.** T14.11 runs the
+- **D11, the mounted run is this epic's, after S7, in an e2e option of its own.** T14.11 runs the
   scenarios through the path driver on kernel NFS mounts made by e2e's framework, as
-  `TestStressScenarios`, which the option's `-run ^TestStress` selects; N clients are N mounts;
-  the restart restarts `dfs` and checks through a fresh mount (R23). RFC 21's epic 16 keeps its
-  own soak (`TestStressNFS`, `fio` and untar) in the same option. Prior art: RFC 21's epic 16, its
-  D5; v1's deleted `nfsv4_stress_test.go`. *Pending the user's answer (§9 point 1, Q3).*
+  `TestStressScenarios`, in a new e2e option, `stress-scenarios` (`-tags=e2e,stress -run
+  ^TestStressScenarios`, nightly, its own timeout); N clients are N mounts; the restart restarts
+  `dfs` and checks through a fresh mount (R23). The `stress` option narrows to `^TestStressNFS`,
+  the name RFC 21's epic 16 gives its soak (its D5), so each cell has its own budget and neither
+  epic waits on the other's timing; the narrowing needs that epic's owner to agree (§9 point 8).
+  **Decided** on #7312, by both reviewers: this option, (a), with rif's own e2e
+  option in place of a share of the soak's 30-minute cell. Rejected: the run in RFC 21's epic 16,
+  which would split the scenarios, their model and the `Restarter` across two owners. Prior art:
+  RFC 21's epic 16, its D5; v1's deleted `nfsv4_stress_test.go`.
 - **D12, seeds and content.** Each scenario takes a seed that fixes its calls and its content;
   the short run replays a fixed list, a flag (`-stress.seed`) replays one, and a failure names its
   seed (R25). File content is a mix of seeded random bytes, a repeated pattern and runs of zeros,
@@ -335,23 +372,25 @@ test/stress/                         package stress: the contract the NFS layer 
   churn.go clients.go    T14.4  rename and remove churn; N clients in parallel
   restart.go             T14.5  a restart, then every file checked
   stress_test.go         T14.1, T14.3 to T14.5  every scenario over Dir on t.TempDir()
-internal/vfs/load/                   test-only, tag vfs_load: the runs over the composition
-  compose_test.go        T14.2  the composition (D2); its restart (T14.5)
-  driver_test.go         T14.2  the VFS driver (D5)
+internal/vfs/integration/            test-only; the new files behind the tag vfs_load
+  nodecompose_test.go    T14.2  the factory (D2), built under vfs_load or engine_bench; its
+                                restart (T14.5); its clock (T14.7)
+  benchcompose_test.go   T14.2  composeBench moved onto the factory, for B5, B7 and B9
+  vfsdriver_test.go      T14.2  the VFS driver (D5)
   stress_test.go         T14.2  TestStress: every scenario at the small scale
-  ops_test.go            T14.6  per-operation and overhead benchmarks
-  recall_test.go         T14.7  recall latency, acknowledged and forced; the composition's clock
-  contention_test.go     T14.8  contention, swept over N
-  scenarios_test.go      T14.9  BenchmarkStress: every scenario at the full scale
+  ops_bench_test.go      T14.6  per-operation and overhead benchmarks
+  recall_bench_test.go   T14.7  recall latency, acknowledged and forced, and its client
+  contention_bench_test.go T14.8  contention, swept over N
+  stress_bench_test.go   T14.9  BenchmarkStress: every scenario at the full scale
 internal/vfs/allocs_test.go        T14.7  the payload allocation gate (D7)
 internal/node/content/content.go   T14.2  EngineDefaults, moved from internal/node
 test/vfs/stress-known.yaml         T14.2  vfs-stress's known failures
 test/vfs/bench-data.sh             T14.6  the nightly cell's groups, with profiles and the box
 test/suites.yaml                   T14.2  vfs-stress, group vfs, the tag in lint-go's vet line;
                                    T14.6  vfs-bench and its smoke and nightly options;
-                                   T14.7  unit/vfs-allocs; T14.7 to T14.9 the nightly groups
-.github/workflows/tests.yml        T14.2, T14.6  the select names vfs-stress and vfs-bench/smoke;
-                                   T14.11  e2e/stress off the data-path skip, if not yet off
+                                   T14.7  unit/vfs-allocs; T14.7 to T14.9 the nightly groups;
+                                   T14.11  e2e/stress-scenarios, and e2e/stress narrowed
+.github/workflows/tests.yml        T14.2, T14.6  the select names vfs-stress and vfs-bench/smoke
 docs/internals/rfcs/rfc-17-vfs.md  T14.2, T14.6, T14.7  §8's Suites paragraph; §8's data path (D7)
 docs/internals/testing.md          T14.2, T14.6, T14.7  regenerated by dt docs
 docs/internals/vfs-bench-results.md, vfs-bench-runs/   T14.10  the report and its runs
@@ -380,7 +419,7 @@ test/e2e/stress_scenarios_test.go  T14.11  TestStressScenarios, tags e2e and str
   }
   type File interface {
   	WriteAt(ctx context.Context, p []byte, off int64) error
-  	ReadAt(ctx context.Context, p []byte, off int64) (int, error)
+  	ReadAt(ctx context.Context, p []byte, off int64) (int, error) // n < len(p) and io.EOF at the end
   	Truncate(ctx context.Context, size int64) error
   	Sync(ctx context.Context) error
   	Close(ctx context.Context) error
@@ -401,7 +440,8 @@ test/e2e/stress_scenarios_test.go  T14.11  TestStressScenarios, tags e2e and str
 - **Acceptance criteria:**
   - the tree scenario over `Dir` on `t.TempDir()` passes `Check`;
   - the same seed gives the same calls and the same content, run after run;
-  - a failure names the scenario and its seed (R25).
+  - a failure names the scenario and its seed (R25);
+  - the package imports the standard library only (D1).
 - **Tests:** in `test/stress`, which `unit` runs under `-race`: `Check` over a directory changed
   by hand after the scenario, one case each for a file a byte short, a byte changed at a seeded
   offset, an entry missing, an entry extra and a file that is a directory (catches a check that
@@ -413,23 +453,28 @@ test/e2e/stress_scenarios_test.go  T14.11  TestStressScenarios, tags e2e and str
 
 ### T14.2 The composition, the VFS driver and the short run
 
-**Subtask T14.2 estimate: 4 man-days.**
+**Subtask T14.2 estimate: 5 man-days.**
 
 - **Track:** the team. **Depends on:** T14.1.
-- **Covers:** R12, R14, R15, R16, R20, R21, R22, R24.
+- **Covers:** R1, R12, R14, R15, R16, R20, R21, R22, R24.
 - **Deliverables:**
   - `internal/node/content`: `EngineDefaults`, the node's `engineDefaults` moved there; the node's
     apply reads it. Consumed by the node and by the composition.
-  - `internal/vfs/load/compose_test.go`, behind `vfs_load`: the composition of D2 over a
-    directory it is given, at a scale (D3); a user per client, granted read and write. Consumed
-    by every run of this package.
-  - `driver_test.go`: the VFS driver of D5, the service's `vfs.ErrNotFound` and `vfs.ErrExist`
-    answered as `fs.ErrNotExist` and `fs.ErrExist`. Consumed by `TestStress` and T14.9.
+  - `internal/vfs/integration/nodecompose_test.go`: the factory of D2 over a directory it is
+    given, at a scale (D3); a user per client, granted read and write. Built under `vfs_load` or
+    `engine_bench`, with names apart from the package's `engine_conformance` files, which B5, B7
+    and B9 build beside it. Consumed by every run of this epic and by B5, B7 and B9.
+  - `benchcompose_test.go`: `composeBench` moved onto the factory, `benchJournalSettings` passed
+    through `content.Params.Journal` and the `txnRecord` wrapper through `kvstoretest.NewFS`'s
+    opener; its own `openJournal` and `openstate.New` deleted.
+  - `vfsdriver_test.go`: the VFS driver of D5, the service's `vfs.ErrNotFound` and `vfs.ErrExist`
+    answered as `fs.ErrNotExist` and `fs.ErrExist`, and `Read`'s `eof` as `io.EOF` (D1). Consumed
+    by `TestStress` and T14.9.
   - `stress_test.go`: `TestStress`, each scenario of `stress.Scenarios()` at the small scale over
     a fresh composition under `t.TempDir()`, under `prof.Watch`, for each seed of a fixed list or
     the one `-stress.seed` names, logging D4's figures.
-  - `test/suites.yaml`: `vfs-stress` (D9), `go test -tags=vfs_load -run ^TestStress` on the
-    package; the group `vfs`; the tag in lint-go's `go vet -tags=` line.
+  - `test/suites.yaml`: `vfs-stress` (D9), `go test -tags=vfs_load -run ^TestStress
+    ./internal/vfs/integration/`; the group `vfs`; the tag in lint-go's `go vet -tags=` line.
     `test/vfs/stress-known.yaml`, its header, and an entry, with its issue, for any scenario red
     when it lands. The plan job's select in `.github/workflows/tests.yml` names `vfs-stress`.
     RFC 17 §8's Suites paragraph names `vfs-stress` and the group; `dt docs` run.
@@ -437,6 +482,7 @@ test/e2e/stress_scenarios_test.go  T14.11  TestStressScenarios, tags e2e and str
   - the composition calls `content.Compose`, `content.Start` and `content.Stop`, applies
     `content.EngineDefaults`, and holds the journal on a directory and the store on badger on
     disk (R22);
+  - B5, B7 and B9 build and run over the factory, with no composition of their own left (R1);
   - `TestStress/tree` passes, or is a known failure with its issue (R21);
   - `dt plan --tier pr` lists `vfs-stress`, and its time from `dt plan --tier pr --estimate` fits
     the tier (R14);
@@ -445,7 +491,9 @@ test/e2e/stress_scenarios_test.go  T14.11  TestStressScenarios, tags e2e and str
   read back as the model has it (catches a driver or a service that loses a create or a write);
   `prof.Watch` over each run, which fails when a stop leaves the engine's or open state's
   goroutines or the journal's descriptors behind (catches a stop out of the node's order, as a
-  composition whose `content.Stop` is dropped shows). The node's own tests cover the defaults'
+  composition whose `content.Stop` is dropped shows). B5, B7 and B9 keep their count checks,
+  which `engine-bench` runs once by hand at one count after the move (catches a factory that
+  drops the transaction record or the journal's spares). The node's own tests cover the defaults'
   move. No double: the identity server is the real one, with no secrets (R24).
 - **Rules:** 6, 8 and 9 as §2.
 
@@ -522,14 +570,15 @@ test/e2e/stress_scenarios_test.go  T14.11  TestStressScenarios, tags e2e and str
 - **Track:** the team. **Depends on:** T14.2.
 - **Covers:** R1, R2, R4, R8, R9, R11, R12, R14, R15, R16, R17, R18, R20, R22.
 - **Deliverables:**
-  - `internal/vfs/load/ops_test.go`: `BenchmarkOps`, one sub-benchmark per operation of R2, each
-    with `b.ReportAllocs`, over a factory that builds the composition at `DITTOFS_BENCH_DIR`
-    (R1); for each operation with a direct counterpart (`GetAttr`, `Lookup`, `Read`, `Write`,
+  - `internal/vfs/integration/ops_bench_test.go`, behind `vfs_load`: `BenchmarkOps`, one
+    sub-benchmark per operation of R2, each with `b.ReportAllocs`, over T14.2's factory at
+    `DITTOFS_BENCH_DIR` (R1); for each operation with a direct counterpart (`GetAttr`, `Lookup`, `Read`, `Write`,
     `ReadDir`), the pair `via=service` and `via=direct`, the store's or the engine's own call, so
     `benchstat -col /via` gives the overhead (R4). Every call's error is checked, so no figure
     times an error path. The box lines are printed once per run through `benchdir` (R17).
-  - `test/suites.yaml`: `vfs-bench` and its `smoke` and `nightly` options (D9), the manual cell
-    refusing an unset `DITTOFS_BENCH_DIR` with exit 2 (R15); `test/vfs/bench-data.sh`, which runs
+  - `test/suites.yaml`: `vfs-bench` and its `smoke` and `nightly` options (D9), over
+    `./internal/vfs/integration/` with `-tags=vfs_load`, which builds none of B5, B7 and B9, the
+    manual cell refusing an unset `DITTOFS_BENCH_DIR` with exit 2 (R15); `test/vfs/bench-data.sh`, which runs
     one group per test into `{out}/{test}.txt` with its profiles and the box in `meta.txt`, as
     `test/journal/bench-data.sh` does, with the group `ops`. The select names `vfs-bench/smoke`.
     RFC 17 §8's Suites paragraph names `vfs-bench` and its options; `dt docs` run.
@@ -548,29 +597,40 @@ test/e2e/stress_scenarios_test.go  T14.11  TestStressScenarios, tags e2e and str
 
 ### T14.7 Recall latency, admission in the cells, and the payload allocation gate
 
-**Subtask T14.7 estimate: 3 man-days.**
+**Subtask T14.7 estimate: 4 man-days.**
 
 - **Track:** the team. **Depends on:** T14.6.
 - **Covers:** R1, R3, R6, R7, R8, R9, R13, R20, R24.
 - **Deliverables:**
-  - `internal/vfs/allocs_test.go`: the gate of D7 over the package's fixture, skipping under
-    `raceEnabled` and `testing.Short()`, with its `decision:` marker; `unit`'s option
-    `vfs-allocs` runs it (R13).
-  - `internal/vfs/load/recall_test.go`: `BenchmarkRecall`, over T14.6's factory (R1, D8), with
-    the clock the composition now takes, the wall clock unless given one. `acknowledged`: client
-    A holds a write-caching grant; client B's conflicting write is answered `ErrDelay` with
-    `DelayRecall`; A's callbacks answer the recall with `AckRecall`; timed from B's first write to
-    its acknowledged retry. `forced`, over a composition on a `sim.TestClock`: A never answers;
-    the test clock is moved to the break deadline; timed from that move to B's acknowledged write.
-    Each reports its p50 and p99. A's answering client is the client side, answering for no
-    dependency (R24).
+  - `internal/vfs/allocs_test.go`: the gate of D7, `TestAllocsOfThePayloadPath`, over the
+    package's fixture, skipping under `raceEnabled` and `testing.Short()`, with its `decision:`
+    marker. `raceEnabled` is the package's own, from `race_race_test.go` and
+    `race_norace_test.go` (`//go:build race` and `!race`), which `internal/vfs` already holds
+    (#3606, read by `opens_test.go`), so no file pair is added. `unit`'s option `vfs-allocs`
+    runs `-run=^TestAllocs ./internal/vfs/`, as `carver-allocs`, `transform-allocs` and
+    `remote-allocs` select theirs (R13).
+  - `internal/vfs/integration/recall_bench_test.go`, behind `vfs_load`: `BenchmarkRecall`, over
+    T14.2's factory (R1, D8), which now takes a clock, the wall clock unless given one, and the
+    client that holds the grant. Client A is connected with callbacks, given a session and holds
+    a delegation from an `Open` with `Want`, as `TestAMissedRecallRevokesTheGrant` in
+    `internal/vfs/locks_test.go` sets one up; D5's driver builds none of that. `acknowledged`:
+    client B's conflicting write is answered `ErrDelay` with `DelayRecall`; the service delivers
+    the recall in the background (`deliver` in `internal/vfs/sink.go`), and A answers it with
+    `AckRecall` from a goroutine of its own; B's retry waits on that `AckRecall` returning, an
+    event, never a backoff, so the figure is not a retry interval (CLAUDE.md, "Synchronise on
+    events"); timed from B's first write to its acknowledged retry. `forced`, over a composition
+    on a `sim.TestClock`, where the engine's own timers wait on that clock too: A never answers;
+    the test clock is moved to the break deadline; timed from that move to B's acknowledged
+    write. Each reports its p50 and p99. A's answering client is the client side, answering for
+    no dependency (R24).
   - The cells: the smoke and the nightly option's groups `recall` and `admission` run these and
-    `BenchmarkAdmissionCallers` (R6, R8, R9).
-  - RFC 17 §8: the Suites paragraph names `unit/vfs-allocs`, and the wording of the data path's
-    bound that D7 proposes, once the user agrees (§9 point 1).
+    `BenchmarkAdmissionCallers`, in `./internal/vfs/` (R6, R8, R9).
+  - RFC 17 §8: the Suites paragraph names `unit/vfs-allocs`, and §8's data-path bound reads as
+    D7 decided.
 - **Acceptance criteria:**
   - the gate passes in `unit/vfs-allocs` and skips under `-race` and `-short` (R13);
-  - each recall round ends with B's write acknowledged and A's grant gone, in both legs;
+  - each recall round ends with B's write acknowledged and A's grant gone, in both legs, and no
+    round waits on a timer of its own;
   - the smoke runs `BenchmarkRecall` and `BenchmarkAdmissionCallers` once each.
 - **Tests:** the gate, at the service's `Write` and `Read`, which adapters call (catches a copy of
   the payload into a buffer of the service's own, R3); a mutant run by hand, a `Write` copying `p`
@@ -586,8 +646,8 @@ test/e2e/stress_scenarios_test.go  T14.11  TestStressScenarios, tags e2e and str
 
 - **Track:** the team. **Depends on:** T14.6.
 - **Covers:** R1, R5, R8, R9, R10.
-- **Deliverables:** `internal/vfs/load/contention_test.go`: `BenchmarkContention`, over T14.6's
-  factory, with `writers-one-file`, `openers-one-file` and `creates-one-directory`, each at N of
+- **Deliverables:** `internal/vfs/integration/contention_bench_test.go`, behind `vfs_load`:
+  `BenchmarkContention`, over T14.2's factory, with `writers-one-file`, `openers-one-file` and `creates-one-directory`, each at N of
   1, 4, 16 and 64, reporting operations per second and the p99 of one call. The nightly group
   `contention` runs N of 16; the manual cell runs the sweep (R10).
 - **Acceptance criteria:**
@@ -605,8 +665,9 @@ test/e2e/stress_scenarios_test.go  T14.11  TestStressScenarios, tags e2e and str
 
 - **Track:** the team. **Depends on:** T14.5, T14.6.
 - **Covers:** R1, R8, R9, R14, R16.
-- **Deliverables:** `internal/vfs/load/scenarios_test.go`: `BenchmarkStress`, one sub-benchmark
-  per scenario, one run per iteration over a fresh composition at `DITTOFS_BENCH_DIR`, `Check` at
+- **Deliverables:** `internal/vfs/integration/stress_bench_test.go`, behind `vfs_load`:
+  `BenchmarkStress`, one sub-benchmark per scenario, one run per iteration over a fresh
+  composition at `DITTOFS_BENCH_DIR`, `Check` at
   its end, D4's figures reported; the full scale in `test/stress/scale.go`, with D3's `ponytail:`
   marker; the nightly group `scenarios`.
 - **Acceptance criteria:**
@@ -645,12 +706,16 @@ test/e2e/stress_scenarios_test.go  T14.11  TestStressScenarios, tags e2e and str
 - **Deliverables:** `test/e2e/stress_scenarios_test.go`, behind `e2e` and `stress`:
   `TestStressScenarios`, every scenario through `stress.Dir` over NFSv4.1 and NFSv3 kernel mounts
   that e2e's framework makes against its server, N clients as N mounts, the restart restarting
-  `dfs` and checking through a fresh mount (D11), figures logged; `e2e/stress` off the data-path
-  skip in `tests.yml` if RFC 21's T16.13 has not taken it off.
+  `dfs` and checking through a fresh mount (D11), figures logged. In `test/suites.yaml`, e2e's
+  option `stress-scenarios` (`-tags=e2e,stress -run ^TestStressScenarios`, nightly, a timeout
+  sized from its first runs), and `stress` narrowed to `-run ^TestStressNFS`, once RFC 21's
+  epic 16 owner agrees (§9 point 8). The new option lands after S7, when its mounts are served,
+  so it joins no data-path skip in `tests.yml`; RFC 17 §8's Suites paragraph names it.
 - **Acceptance criteria:**
   - every scenario passes its check through both mounts;
   - the check after the restart reads through a mount made after it (R23);
-  - the option's cell holds this test beside RFC 21's soak (§9 point 8).
+  - `dt plan --tier nightly` lists `e2e/stress-scenarios` as a cell of its own, and `e2e/stress`
+    selects only `TestStressNFS` tests.
 - **Tests:** the scenarios' checks, at the kernel client, where only a mount shows what the client
   caches (catches what the NFS layer loses that the service does not); the check after the
   restart, through a fresh mount (catches a server that lost a synced file across its restart,
@@ -698,9 +763,9 @@ are recorded.
 
 | PR | Subtasks | Man-days | After | Why together |
 | --- | --- | --- | --- | --- |
-| 1 | T14.1, T14.2 | 6.5 | none | the driver contract and the stack it runs on, with the tree scenario at the pull-request tier |
+| 1 | T14.1, T14.2 | 7.5 | none | the driver contract and the stack it runs on, B5, B7 and B9 moved onto it, with the tree scenario at the pull-request tier |
 | 2 | T14.3, T14.4, T14.5 | 6.5 | PR 1 | the rest of the catalogue and the restart: the short run complete, the contract the NFS layer imports settled |
-| 3 | T14.6, T14.7, T14.8 | 7.5 | PR 1 | RFC 17 §8's benchmarks, their suite and cells, and the allocation gate |
+| 3 | T14.6, T14.7, T14.8 | 8.5 | PR 1 | RFC 17 §8's benchmarks, their suite and cells, and the allocation gate |
 | 4 | T14.9 | 1.5 | PR 2, PR 3 | the scenarios at the full scale, in the cells PR 3 registered |
 | 5 | T14.10 | 3 | PR 4 | the first runs, the baseline and the report, from `develop`'s runs of PR 4 |
 | 6 | T14.11 | 2 | PR 2; RFC 21's plan's S7 | the scenarios through a mount |
@@ -710,29 +775,10 @@ other and can be open at once.
 
 ## 9. Open points
 
-1. **Questions pending the user's answer.** Each is written in place as its recommended option.
-   - **Q1, the driver contract (D1).** (a) Recommended: paths and a `File`, standard library only,
-     in `test/stress`, as T14.1's signature. (b) The same in `pkg/vfs/vfstest/stress`, beside the
-     conformance suite, which puts a test package in RFC 17 §2.4's layout. (c) A handle-based
-     contract (`Lookup` then calls on handles), closer to the service and further from a mount.
-     (a) keeps a mounted run free of `pkg/vfs`, as `fsx` and `fsstress` need nothing but the
-     mount (from memory).
-   - **Q2, the composition (D2).** (a) Recommended: the node's data-plane rows through
-     `internal/node/content` in a test package, with `content.EngineDefaults` shared. (b) The
-     whole node through `nodetest`, the runs in package `node_test` to reach its test-only
-     `Service()`, with `nodetest` options for the wall clock, the device and the journal's
-     defaults: the node exactly, at the cost of its adapters, API and reconcile in every figure
-     and a share made through its control plane. (c) `engine-bench`'s composition, which opens
-     the journal through code of its own: what #5483 asks to move off.
-   - **Q3, who owns the mounted run (D11).** (a) Recommended: this epic, T14.11, after S7, in e2e's
-     `stress` option. (b) RFC 21's epic 16, beside its soak, with T14.11 dropped and the
-     scenarios' reuse named in that epic. (a) keeps the scenarios, their model and their mounted
-     run with one owner.
-   - **Q4, the data path's allocation bound (D7).** (a) Recommended: none that grows with the
-     payload, and RFC 17 §8 amended to say so in T14.7's pull request. (b) A literal zero per
-     `Read` and `Write` over the in-memory dependencies, a burn-down of every allocation admission
-     and the store's reads make, whose size cannot be known in advance. (c) Allocations reported
-     only, no gate.
+1. **The four design questions are decided.** On #7312 both reviewers chose (a) on
+   each: the driver contract (D1), the composition with rif's change to share one factory with
+   B5, B7 and B9 (D2), the data path's allocation bound (D7), and the mounted run, in an e2e option
+   of its own (D11). Each decision records its answer and the options it rejected. *Settled.*
 2. **RFC 17's implementation plan predates the skill's layout, and three rules were applied by
    their intent.** It has pieces, not epics, so this epic takes the next number after piece 13,
    14, rather than 1: an epic 1 would read as piece 1, the contract, and as the interfaces epic
@@ -744,8 +790,9 @@ other and can be open at once.
 3. **The ledger row for §8's benchmarks leaves the ledger instead of naming this epic as its
    owner.** CLAUDE.md's "Deferral ledgers" bars a plan's own epic as a row's owner, since what
    the plan builds is not a row. The pull request removes the row, says under the ledger that it
-   left when epic 14 took it, extends the first row with the cluster benchmarks, and adds two
-   rows for what epic 14 leaves: the after-merge comparison step and the long model runs.
+   left when epic 14 took it, extends the first row with the cluster benchmarks, and adds three
+   rows for what epic 14 leaves: the after-merge comparison step, the long model runs, and
+   exporting the composition's factory for a protocol benchmark (R1).
 4. **The ledger row for caching step 4's caller looks stale.** Admission's caller cache exists
    (`internal/vfs/callers.go`, RFC 18's plan's epic 3, #5389) and so does its benchmark (#5407),
    while the row still says it is unbuilt and unowned. This pull request only changes the row's
@@ -761,20 +808,29 @@ other and can be open at once.
    does not fit.
 7. **The full scale is bounded by the journal's capacity.** Nothing offloads on `develop`, so a
    full run's data must fit the host's data drive (D3); a run past it waits for the offload part.
-8. **e2e's `stress` option is shared.** RFC 21's epic 16 puts its 20-minute soak in the same
-   30-minute cell (its D5). T14.11 either fits in the rest or raises the option's timeout, agreed
-   with that epic's owner; whichever lands first takes `e2e/stress` off the data-path skip.
+8. **e2e's `stress` option narrows to RFC 21's soak.** T14.11 runs in an option of its own,
+   `stress-scenarios`, rather than in the 30-minute cell RFC 21's epic 16 gives its 20-minute
+   soak (its D5), and narrows `stress` to `-run ^TestStressNFS`, the name that epic gives its soak.
+   The narrowing needs that epic's owner to agree before T14.11 lands. *Pending: no PR yet.*
 9. **What the forced recall's figure means.** The test clock jumps to the deadline, so the figure
    is the wall time the service and open state take to revoke and admit the write once the
    deadline passes, not the deadline itself. T14.7 says so in the benchmark's doc comment.
 10. **The estimates.** They follow merged work of the same kind: RFC 8's epic 10, whose soak
     (T10.1, 5.5) and B5, B7 and B9 with their composition (T10.2, 5, #4253) are the nearest; the
     journal's epic 12, J1 to J3 with their raw twins (T12.7, 3.5, #5185) and their nightly cell
-    (#5192); and the journal's first recorded run and report (#6607, three days open). The least
-    certain are T14.10, whose length follows what the runs find, T14.4, the concurrent model,
-    and T14.2, the first composition through `content` outside the node and its fixture.
-11. **The review passes ran in sequence, by the writer.** The adversarial, correctness and
-    simplification passes of the Design principles were run one after another in this session,
-    not by independent agents, and the surface was not put to the user before writing: both are
-    to run before the document's pull request leaves draft.
-12. **Owners.** #5483's "Owners: to split" stays the team's; this document assigns none.
+    (#5192); and the journal's first recorded run and report (#6607, three days open). Review on
+    #7312 raised two: T14.2 to 5, for moving `composeBench` onto the shared factory, and T14.7 to
+    4, for the connected client with a grant and the forced leg over a real journal on a test
+    clock, both as rif, who builds them, estimated. The least certain are T14.10, whose length
+    follows what the runs find, T14.4, the concurrent model, and T14.2, the first composition
+    through `content` outside the node and its fixture.
+11. **The review passes.** The adversarial, correctness and simplification passes of the Design
+    principles were run one after another by the writer, not by independent agents. The two
+    approving reviews on #7312 then read the names, citations and checks independently, and the
+    user decided the questions there. *Settled.*
+12. **Owner.** rif (Radu) owns epic 14, as he owns #5483; the subtask issues Step 6 creates are
+    assigned to him.
+13. **After this document merges.** Each of the three ledger rows it adds (the after-merge
+    comparison, the long model runs, exporting the factory) gets a `deferred` issue, as
+    `issues.md` 6.6 and CLAUDE.md's "Deferral ledgers" say; then the epic issue and its subtask
+    issues, through Step 6, assigned to rif. Nothing is filed before the merge.

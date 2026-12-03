@@ -425,7 +425,7 @@ its §5.9 row (an `Incomplete` source) waits for RFC 12's snapshot view.
     scenarios #5483 asks for, written once against a driver an NFS mount runs later, over the
     service composed as the node composes it on a real device. Broken down as epic 14 in
     [`rfc-17-vfs-epic14.md`](rfc-17-vfs-epic14.md), the document #5483 is answered by; this
-    plan's first unit numbered as an epic, after piece 13. Owner: this plan. Estimate: 27
+    plan's first unit numbered as an epic, after piece 13. Owner: this plan. Estimate: 29
     man-days over 11 subtasks, the epic document's figure. Done when: the epic document's goal
     holds.
 
@@ -505,6 +505,7 @@ What this plan knowingly does not build. Each row indexes the section that defer
 | Caching step 4's caller, keyed as RFC 18 §7.1 lists; §8's cache-key case and cached-against-uncached comparison; V9's and V12's cached cases (piece 3's `ponytail:`) | uncached, so no cache key to get wrong | unowned | §8's uncached admission benchmark (`BenchmarkAdmissionCallers`, which epic 14 runs nightly) shows step 4 costing more than a cache lookup would |
 | §8's comparison after every merge of the benchmarks with their stored baseline by `benchstat` (epic 14) | RFC 29 §4.10's after-merge step does not exist in the harness; epic 14 commits the baseline it would read | RFC 29 harness | RFC 29 §4.10's after-merge step is built |
 | §8's long model runs: the model of lock, write, open and unlink for 10⁴ interleavings nightly, and the manual long runs (epic 14) | no such model exists yet (V7's, piece 10), and no registered suite runs a long model run of this service | unowned | the model exists |
+| Exporting the composition's factory that §8's benchmarks run over, so a protocol benchmark drives the service through the same code and subtracts its figure (epic 14, its R1) | the factory is a test file of `internal/vfs/integration`, which no adapter package can import, and no protocol benchmark subtracts a service figure yet | RFC 21 plan, its epic 16 (the pipeline and end-to-end benchmarks) | a protocol benchmark subtracts the service's figure |
 | RFC 16 §2.3.2's full removal driver, replacing piece 3's stand-in (piece 3's `ponytail:`) | no node exists | RFC 23's plan (#4050), its epic 3 | that epic drives a removal |
 | `Snapshots` beyond an empty list; §6's §5.9 row for an `Incomplete` source (piece 3, plan §3) | RFC 12's store view does not exist | RFC 12 | its snapshot view exists |
 | The integration tier against the real engine; V19, V20 and V25 completed (D6, plan §3) | needs the engine | RFC 8 plan | stage 3 |
@@ -516,4 +517,4 @@ What this plan knowingly does not build. Each row indexes the section that defer
 
 RFC 20's plan's deferral ledger holds one more row that names this plan: the test of `vfs.WithHold` at its reader, piece 13's. The `memory.New` and `vfstest.Faults` row left that ledger when piece 12 merged (#4239), and the `vfs.Shares.MoveTarget` row when E4 built it (#4752).
 
-The row for §8's benchmarks (per operation, service overhead, contention, uncached admission, recall latency) left this ledger when epic 14 took them, with #5483's stress scenarios: [`rfc-17-vfs-epic14.md`](rfc-17-vfs-epic14.md). The rows whose Deferred cell names epic 14 are what it leaves: §8's cluster benchmarks, the comparison after every merge, and the long model runs.
+The row for §8's benchmarks (per operation, service overhead, contention, uncached admission, recall latency) left this ledger when epic 14 took them, with #5483's stress scenarios: [`rfc-17-vfs-epic14.md`](rfc-17-vfs-epic14.md). The rows whose Deferred cell names epic 14 are what it leaves: §8's cluster benchmarks, the comparison after every merge, the long model runs, and exporting the composition's factory.
