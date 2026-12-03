@@ -602,18 +602,22 @@ internal/vfs/
   - Each row answers §11.5's status, `NotYours` `NFS4ERR_ACCESS` for a v4.0 `READ`, `WRITE` or
     `SETATTR` unless `Sessioned`, and `NFS4ERR_BAD_STATEID` everywhere else, NFSv4.1's I/O
     included.
-- **Tests:** on `nfsharness` against `memory.New`: a `READ` under an open stateid minted through
-  the service, then under the same `other` with an older and a newer `seqid` (catch a `seqid`
+- **Tests:** on `nfsharness` against `memory.New`: a `SETATTR`, a `READ` and a `WRITE` under an
+  open stateid minted through the service, then under the same `other` with an older and a newer `seqid` (catch a `seqid`
   dropped, R4), and with the open's `seqid` 1 a presented 0xFFFFFFFF, `NFS4ERR_OLD_STATEID`
   (catches the wrap judged by value, R4), and a mangled shard byte (catches a stateid resolved through a table of the
   adapter's, R1); a stateid with an earlier instance's bits after the shard's instance rose
   through `memory.New`, `NFS4ERR_STALE_STATEID`, and the same bits current, `NFS4ERR_BAD_STATEID`
   (catches the bits dropped before the lookup, R3); a stateid of another file's open with this
-  file's handle, `NFS4ERR_BAD_STATEID` (catches the handle left out of the `OpenRef`, R11); the
+  file's handle, `NFS4ERR_BAD_STATEID` (R11), and the handle in the `OpenRef` the service records
+  for each stateid kind (catches the handle left out, which the service's search of the target's
+  file for the open hides from the first test); the
   current stateid with and without a member before it (R10); each row through `vfstest.Faults`
   against its golden status (catches a row swapped, R15, R45); `FuzzStateid` (R43). No test double.
 - **Rules:** rule 3: the refusal is a named value for the `stateid` reason; rule 12: lands with its
-  first consumers, E5's `READ`, `WRITE` and `SETATTR`, whose open-stateid half is T9.9.
+  first consumers, E5's `READ`, `WRITE` and `SETATTR`, whose open-stateid half is T9.9; `SETATTR`
+  passes the reference as `vfs.Target`'s open, and the anonymous one as none; `READ` and `WRITE`
+  pass it to `Read` and `Write`.
 
 ### T9.4 `OPEN`: access and deny, claims, owners
 
@@ -856,8 +860,8 @@ internal/vfs/
 - **Track:** C. **Depends on:** T9.8, T5.8.
 - **Covers:** R5, R6, R8, R9, R11, R14, R47, R48, R51, R59, R61.
 - **Deliverables:** E5's `read.go`, `write.go` and `setattr.go` taking T9.3's references, a
-  lock stateid as its open's, a delegation stateid as the delegation (`SETATTR` through
-  `vfs.Target`'s open); `WRITE`'s per-request drain role by D5; under NFSv4.0, T9.6's
+  lock stateid as its open's, a delegation stateid as the delegation (`SETATTR` already passes
+  T9.3's reference as `vfs.Target`'s open, which the service serves for an open stateid alone); `WRITE`'s per-request drain role by D5; under NFSv4.0, T9.6's
   revoked-state helper on each of them. Consumed by
   T9.11, E10's delegated writes and E12, whose `COPY` and `CLONE` take the same references.
 - **Acceptance criteria:**

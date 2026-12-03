@@ -353,7 +353,8 @@ snapshots (§1.2).
   client is seen setting `size` under all ones. `NFS4ERR_BAD_STATEID` for every other value
   is rule 1's answer to a stateid never issued, and no stateid can be issued before E9's `OPEN`. E9's T9.3 owns that one function and extends it with the rest. A `decision:`
   marker at the function names, in the code's own terms, what overturns it: stateids issued by
-  `OPEN`.
+  `OPEN`. E9's T9.3 withdrew this interim answer and its marker: every other stateid reaches the
+  service as the reference its bytes name, and the current stateid is served from NFSv4.1.
 - **D4. The owner scheme is picked by the call's proof kind.** `Spell` takes no `Call`, so
   `GETATTR` asks for `SchemeOwner` when the call's proof is `Secret` or above and for `SchemeUID`
   or `SchemeGID` when it is `Claimed` or `None`, as RFC 18 §4.5 divides them; a `SETATTR` of
