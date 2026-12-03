@@ -68,6 +68,8 @@ func TestSettingsValidate(t *testing.T) {
 		{"host-less endpoint", func(s *Settings) { s.Endpoint = "https://" }, []string{"endpoint", "no host"}},
 		{"endpoint with user info", func(s *Settings) { s.Endpoint = "https://user:pw@s3.example.com" }, []string{"endpoint", "holds an @"}},
 		{"endpoint with a secret after a slash", func(s *Settings) { s.Endpoint = "https://user:/pw@s3.example.com" }, []string{"endpoint", "holds an @"}},
+		{"endpoint with an IPv6 zone", func(s *Settings) { s.Endpoint = "https://[fe80::1%25eth0]/" }, []string{"endpoint", "IPv6 zone"}},
+		{"endpoint with an empty port", func(s *Settings) { s.Endpoint = "https://host:/x" }, []string{"endpoint", "empty port"}},
 		{"endpoint with a query", func(s *Settings) { s.Endpoint = "https://s3.example.com/?X-Amz-Signature=s" }, []string{"endpoint", "query"}},
 		{"endpoint with an empty query", func(s *Settings) { s.Endpoint = "https://s3.example.com?" }, []string{"endpoint", "query"}},
 		{"endpoint with a fragment", func(s *Settings) { s.Endpoint = "https://s3.example.com/#f" }, []string{"endpoint", "fragment"}},

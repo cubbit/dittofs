@@ -139,7 +139,7 @@ func endpointShape(endpoint string) (*url.URL, error) {
 	case strings.Contains(endpoint, "@"):
 		return u, errors.New("holds an @")
 	case strings.Contains(u.Host, "%"):
-		return u, errors.New("holds an IPv6 zone")
+		return u, errors.New("holds a % (an IPv6 zone)")
 	case strings.HasSuffix(u.Host, ":"):
 		return u, errors.New("holds an empty port")
 	}
