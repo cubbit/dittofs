@@ -77,6 +77,7 @@ func (h *Handlers) register(ctx context.Context, call vfs.Call, sess *protocol.S
 		Boot:     rec.Boot,
 		Protect:  rec.Protect,
 		Recovery: rec.Recovery,
+		HeldID:   sess.Client,
 	}
 
 	_, gen, err := h.VFS.Connect(ctx, call, info, h.Callbacks(sess.Client, vfs.ProtocolNFSv4))

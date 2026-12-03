@@ -592,8 +592,9 @@ func TestCreateSessionSameNodeRace(t *testing.T) {
 }
 
 // A client record that is gone when the back channel registers its callbacks
-// is recreated by that Connect with the bytes the call holds: the owner's next
-// EXCHANGE_ID reads them, so they hold the record's sequence ID and reply.
+// is not recreated by that Connect: the call holds its client ID, which no
+// record has, so CREATE_SESSION is answered stale client and no record, and no
+// new client ID, is made for the name, and the session it built ends.
 func TestCreateSessionRecordGoneBeforeTheBackChannel(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	n := newNode(t, rn, 7)
@@ -623,25 +624,43 @@ func TestCreateSessionRecordGoneBeforeTheBackChannel(t *testing.T) {
 
 	hold.Release()
 
-	if err := <-done; err != nil {
-		t.Fatalf("CREATE_SESSION answered %v, want the session", err)
+	if err := <-done; !errors.Is(err, &vfs.StateError{Kind: vfs.StateStaleClient}) {
+		t.Fatalf("CREATE_SESSION answered %v, want stale client", err)
 	}
 
-	got := n.do(t, plain(rn), args("c1", verifier2, 0, spNone()))
-	wantStatus(t, got, statusOK)
-
-	if f := field(got, offSeq); f != 7 {
-		t.Errorf("EXCHANGE_ID answered sequence %d, want 7: the record's own", f)
+	_, found, _, err := rn.Mem.ClientByName(t.Context(), plain(rn), vfs.ProtocolNFSv4, []byte("c1"))
+	if err != nil || found {
+		t.Errorf("after the refused Connect: found %v, %v; want no record", found, err)
 	}
 
-	rec, err := rn.Mem.Record(t.Context(), plain(rn), clientID(got))
-	if err != nil {
-		t.Fatal(err)
+	if n.sessions.Holds(cl) {
+		t.Error("the client's session outlived its record, want it ended")
+	}
+}
+
+// Another principal's CREATE_SESSION over a live client's ID is refused when
+// its callbacks register, and leaves the sessions of that client alone.
+func TestCreateSessionOfAnotherPrincipalKeepsTheSessions(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	n := newNode(t, rn, 7)
+	cl := n.confirmed(t, plain(rn), "c1", 5)
+	wantCreated(t, n.create(t, plain(rn), plainAsk(cl, 6), builds))
+
+	a := plainAsk(cl, 7)
+	a.flags = flagConnBackChan
+	a.sec = [][]byte{secNone()}
+
+	_, err := n.h.CreateSession(
+		t.Context(),
+		request(alice(t, rn), new(protocol.Bound)),
+		decodeAsk(t, a),
+	)
+	if !errors.Is(err, &vfs.StateError{Kind: vfs.StateClientInUse}) {
+		t.Fatalf("CREATE_SESSION answered %v, want client in use", err)
 	}
 
-	if d := decodeRecord(t, clientID(got), rec.Adapter); d.NFS4.SessionSeq != 6 ||
-		len(d.NFS4.SessionReply) == 0 {
-		t.Errorf("the recreated record holds %+v, want sequence 6 and its reply", d.NFS4)
+	if !n.sessions.Holds(cl) {
+		t.Error("another principal's refused call ended the client's sessions")
 	}
 }
 

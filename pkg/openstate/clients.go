@@ -106,14 +106,22 @@ type Clients interface {
 	// one a protected record holds when c.Proved is not set; a proposal past this node's or its source's cap ErrDelay.
 	Propose(ctx context.Context, c Client, from netip.Addr) (Proposal, error)
 	// Connect makes a client current: a confirm of p, or with a nil p a
-	// client that confirms in one step; Propose's refusal holds here too, by
-	// c.Proved for a nil p. A new Boot under a known name is a
-	// reboot: the old ID ends as the new one appears, and a known name whose
-	// lease has lapsed ends its old ID first. The waiters the ended ID's
-	// release frees are served under each file's admission lock, which the
-	// table takes itself: the service must not hold one when calling. An
-	// SMB client's Connect also lists this node in its Reach.Sessions, as
+	// one-step client's call or a two-step client's rebind (below);
+	// Propose's refusal holds here too, by c.Proved for a nil p. A new Boot
+	// under a known name is a reboot: the old ID ends as the new one appears,
+	// and a known name whose lease has lapsed ends its old ID first. The waiters
+	// the ended ID's release frees are served under each file's admission lock,
+	// which the table takes itself: the service must not hold one when calling.
+	// An SMB client's Connect also lists this node in its Reach.Sessions, as
 	// AddSession does, and returns the entry's Gen; any other's gen is zero.
+	//
+	// A two-step client's (Recovery status or refusal) Connect with a nil p
+	// never creates a record or changes its Boot: it rebinds c.HeldID, and
+	// answers ErrInvalid when that is zero. A name with no record, a lapsed
+	// record (expired as the timer would), and a record holding another ID or
+	// Boot answer ErrStaleClient; another principal, or a caller that does not
+	// prove a protected record's owner, ErrClientInUse, checked before the ID
+	// and the Boot.
 	//
 	// A client whose Recovery is notice, read by that and never by its
 	// protocol, adopts its first state: under a zero Boot it gets its name's
@@ -378,10 +386,15 @@ func (v clients) Connect(ctx context.Context, c Client, p *Proposal) (entity.Cli
 	if err != nil {
 		return 0, 0, err
 	}
+
+	if rebinds(rec, p) && c.HeldID == 0 {
+		return 0, 0, ErrInvalid
+	}
 	out := outbox{timer: true}
 	var gen uint64
 	t.cstep.Lock()
-	ended, err := t.connect(ctx, &rec, p, c.Proved, c.Existing, source(c.From), &out)
+
+	ended, err := t.connect(ctx, &rec, p, c.Proved, c.Existing, c.HeldID, source(c.From), &out)
 	if err == nil && rec.Recovery == entity.RecoverReconnect {
 		// Listed under the client step, so a last Disconnect's release, which
 		// holds it, runs wholly before or after: a session set up while the
@@ -426,10 +439,21 @@ func (v clients) listNode(ctx context.Context, id entity.ClientID) (uint64, erro
 	return 0, staleIfGone(err)
 }
 
+// rebinds reports whether a Connect of rec with proposal p only rebinds the ID
+// its caller holds: a two-step client's with no proposal, which is created or
+// rebooted only by a confirm.
+func rebinds(rec entity.ClientRecord, p *Proposal) bool {
+	return p == nil && rec.Recovery.RenewsLease()
+}
+
 // connect makes rec current, under the client step, and returns the record a
 // reboot replaced or a lapsed lease ended, the latter on an error too; what
-// releasing its state raised goes to out.
-func (t *Table) connect(ctx context.Context, rec *entity.ClientRecord, p *Proposal, proved, existing bool, src netip.Prefix, out *outbox) (*entity.ClientRecord, error) {
+// releasing its state raised goes to out. A rebind, which holds the ID held,
+// creates nothing and reboots nothing.
+func (t *Table) connect(
+	ctx context.Context, rec *entity.ClientRecord, p *Proposal, proved, existing bool,
+	held entity.ClientID, src netip.Prefix, out *outbox,
+) (*entity.ClientRecord, error) {
 	var id entity.ClientID
 	known := false
 	// with no proposal the caller's own proof stands: a Connect that finds a
@@ -463,12 +487,18 @@ func (t *Table) connect(ctx context.Context, rec *entity.ClientRecord, p *Propos
 			ended = &gone
 		}
 	}
+
+	rebind := rebinds(*rec, p)
 	switch {
 	case err != nil:
 		return nil, err
+	case rebind && !found:
+		return ended, ErrStaleClient // no record, or its lease lapsed: nothing is created
 	case found && (refuses(cur, rec.Owner) || cur.Protect && !proved):
 		// the second term catches a record protected between the proposal and now
 		return nil, ErrClientInUse
+	case rebind && (cur.ID != held || cur.Boot != rec.Boot):
+		return nil, ErrStaleClient // the held ID ended, or the Boot is not the record's
 	case known && (!found || cur.ID != id):
 		return ended, ErrStaleClient // the proposed client ended since the proposal
 	case !found && existing:
