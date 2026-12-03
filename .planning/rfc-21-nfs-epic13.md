@@ -64,8 +64,8 @@ the service's `SignIn`, held in a bounded table on the node, checked on every ca
   `INIT` evicts only its own contexts, and a context survives a reconnect;
 - a `sec=krb5` `GETATTR` on the handle an `AUTH_SYS` `MNT` returned is served, a `krb5` call on a
   share requiring `krb5i` is refused `AUTH_TOOWEAK` over NFSv3 and `NFS4ERR_WRONGSEC` over NFSv4,
-  and §8.1's Kerberos steps give an `admin` principal and a principal linked to root the answers
-  RFC 18's resolution gives them;
+  and §8.1's Kerberos steps give an `admin` principal the answers RFC 18's resolution gives it,
+  and `root@REALM` linked to nothing no context (a principal linked to root: §1.2);
 - the scaffold's interim `AUTH_BADCRED` for every `RPCSEC_GSS` credential is gone;
 - `gss` exists for both adapters with its `Context`, the Kerberos mechanism, `Exchanges` over one
   leg, `Identity` and RFC 4121's `MIC`, `VerifyMIC`, `Wrap` and `Unwrap`, and `gsstest` with the
@@ -119,6 +119,10 @@ two rows, on the composed node.
 - The `require_kerberos` boot refusal, which the RFC 20 implementation plan's deferral ledger gives
   here: not built, pending the user's answer (Q4); if the answer is to build it, a subtask of its own
   is added after T13.7b.
+- R36's steps of a Kerberos name linked to root over NFSv4.0 (the `SETATTR` of `owner` served with
+  no squash, `NFS4ERR_PERM` with root squashed): no sign-in binds a `krb` link to root yet (RFC 18
+  §4.2 step 1; `resolve.go`'s `decision:` on root), so no context can act as it. The RFC 21
+  implementation plan's deferral ledger (§6) gives them to RFC 18.
 
 ### 1.3 Names used here
 
@@ -250,7 +254,7 @@ subtasks and tests can cite them.
 | --- | --- | --- | --- | --- |
 | R34 | "§10 context table": a `DESTROY` with a corrupted header MIC refused and the context still usable; a call above the window whose verifier fails `CREDPROBLEM` and the window unchanged, so a call at the old window's top still runs; a call at `MAXSEQ` `CTXPROBLEM` and the context gone; with the table's count cap set to four and a pool that holds every context, one principal opening a fifth evicts its own oldest, never another's; with the pool at the fixed cost plus one built context's trimmed size plus one `INIT`'s bound, a second `INIT` while the first is held in `SignIn` answered `MSG_DENIED` `AUTH_ERROR` `AUTH_REJECTEDCRED` (nothing charged; the held `INIT`, once released, still builds, since it was admitted, not retried), nothing evicted and the built context still answering; with the pool at the fixed cost plus four trimmed sizes plus one bound, a fifth `INIT` on the same ticket built; an `INIT` token past 64 KiB `GSS_S_DEFECTIVE_TOKEN` in an accepted `rpc_gss_init_res`, nothing charged; `SignIn` failing `ErrLogonFailure`, `ErrInvalid` and `ErrUnavailable` through a fault-injection wrapper, an `INIT` whose token names another mechanism's OID, an `INIT` whose token lacks the `0x60` tag, and a `CONTINUE_INIT` naming an established context each answered by an accepted `rpc_gss_init_res` with a NULL handle and token, carrying `GSS_S_FAILURE`, `GSS_S_DEFECTIVE_TOKEN`, `GSS_S_FAILURE`, `GSS_S_BAD_MECH`, `GSS_S_DEFECTIVE_TOKEN` and `GSS_S_NO_CONTEXT` in that order, with no context added, no guest call served, the connection-state pool's reserved bytes back to their value before the call, and the established context still answering; a reconnect on a new TCP connection keeps its context | test row | RFC 21 §13 (§10 context table *(1 node)*) | T13.5 |
 | R35 | "§6.3 `MNT` on a Kerberos-only share"'s `sec=krb5` step: a `GETATTR` with the handle an `AUTH_SYS` `MNT` returned, over `sec=krb5`, answered | test row | RFC 21 §13 (§6.3 `MNT` on a Kerberos-only share *(1 node)*) | T13.7a |
-| R36 | "§8.1 privilege"'s Kerberos steps: over Kerberos as the `admin` principal, `chown` of another user's file and a read of a mode-0600 file of another user both succeed; on a `sec=krb5` export, a principal the mapping links to uid 0 restores other owners with `no_root_squash`, and with `root_squash` is squashed and refused `NFS4ERR_PERM` | test row | RFC 21 §13 (§8.1 privilege *(1 node)*), §8.1 | T13.7b |
+| R36 | "§8.1 privilege"'s Kerberos steps: over Kerberos as the `admin` principal, `chown` of another user's file and a read of a mode-0600 file of another user both succeed; on a `sec=krb5` export, a principal the mapping links to uid 0 restores other owners with `no_root_squash`, and with `root_squash` is squashed and refused `NFS4ERR_PERM` | test row | RFC 21 §13 (§8.1 privilege *(1 node)*), §8.1 | T13.7b (the `admin` steps); the root steps deferred (§1.2) |
 | R37 | "expiry": over `sec=krb5`, a context kept open past its ticket's `Expires` has its next request refused with the expired-credential answer | test row | RFC 18 §10 (expiry), §3.1 | T13.5, T13.8 |
 | R38 | "disable takes effect"'s GSS half: bob's NFS GSS context, one call a cache hit; disable bob; before the `State` is applied the next call is served; once applied, every call refused | test row | RFC 18 §10 (disable takes effect), §3.7 | T13.8 |
 | R39 | The NFS handshake end to end over loopback, driven by `gss`'s Kerberos initiator, which the package carries for tests only: the context's `Identity` asserted, and every authenticator error the logon failure, never a guest session | test row | RFC 20 §4.4 (tested without a domain) | T13.5 |
@@ -1113,22 +1117,24 @@ test/pcap-corpus/
 **Subtask T13.7b estimate: 1 man-days.**
 
 - **Track:** B. **Depends on:** T13.7a, E5's T5.1, T5.4, T5.5 and T5.8, E7's T7.2.
-- **Covers:** R19, R29 (its NFSv4.0 half), R36.
+- **Covers:** R19, R29 (its NFSv4.0 half), R36 (its `admin` steps).
 - **Deliverables:** loopback rows in `nfs_gss_test.go`, on T13.7a's realm and shares: a `krb5`
   call on a share whose `MinProtection` is `Integrity` over NFSv4.0, and the same at `krb5i`;
-  §8.1's Kerberos steps over NFSv4.0, `tar xpf` replaced by a `CREATE` and a `SETATTR` of `owner`
-  to another principal, the kernel's run being E16's, and `root@REALM` linked to nothing, which
-  gets no privilege.
+  §8.1's `admin` steps over NFSv4.0, `tar xpf` replaced by a `SETATTR` of `owner` to another
+  principal on a file the service made, the kernel's run being E16's and NFSv4's `CREATE` T5.6's;
+  and an `INIT` to NFSv4.0 of `root@REALM` linked to nothing, which gets no context. The steps of a
+  name linked to root are deferred (§1.2).
 - **Acceptance criteria:**
   - `krb5` below `Integrity` is `NFS4ERR_WRONGSEC` over NFSv4.0; `krb5i` is served (R29).
-  - As the `admin` principal, the `chown` and the read of the 0600 file succeed; as the principal
-    linked to root, the `SETATTR` of `owner` succeeds on an export with no squash and is
-    `NFS4ERR_PERM` with root squashed (R36); as `root@REALM` linked to nothing, the same `SETATTR`
-    is `NFS4ERR_PERM` (R19).
+  - As the `admin` principal, the `chown` and the read of the 0600 file succeed (R36).
+  - As `root@REALM` linked to nothing, the context's `INIT` is refused (RFC 18 §4.2 step 4), so
+    no call reaches the service (R19).
 - **Tests:** the loopback rows above, each against the reply a client decodes (catch a protection
-  mapped one level up over NFSv4, R29, a privilege decided in the adapter or lost on the way to
-  resolution, R19, R36). Each ends with `adaptertest.CheckLeaks`. No test double.
-- **Rules:** rule 14, `tar xpf` with a kernel client named for E16.
+  mapped one level up over NFSv4, R29, an `admin` grant lost on the way to resolution, R36, and an
+  unknown user name admitted, minted or mapped at sign-in, R19). Each ends with
+  `adaptertest.CheckLeaks`. No test double.
+- **Rules:** rule 14, `tar xpf` with a kernel client named for E16, and the steps of a name linked
+  to root named in the plan's deferral ledger.
 
 ### T13.8 RFC 18's rows on the composed node
 
