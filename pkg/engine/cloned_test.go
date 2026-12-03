@@ -872,7 +872,7 @@ func TestAnAllocationBeforeAFarCloneIsAHole(t *testing.T) {
 	src := u.committedFile(t, "src", fill(mib, 's'))
 	dst := u.create(t, "dst")
 	release, answer := u.heldBeforePhase1(t, h, src, dst, vfserr.Extent{DstOff: 8 * mib, Len: mib})
-	sp, err := u.e.Allocation(t.Context(), u.share.ID, dst, 0)
+	sp, err := u.e.Allocation(t.Context(), u.share.ID, dst, 0, 0)
 	if err != nil || sp.Class != entity.Hole || sp.Offset != 0 || sp.End() != 8*mib {
 		t.Errorf("an allocation from 0 of the destination: %+v, %v; want a hole up to 8 MiB", sp, err)
 	}

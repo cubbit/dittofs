@@ -55,13 +55,14 @@ func errorLines(t *testing.T) []errorLine {
 	return lines
 }
 
-// Each error the file-handle, name, attribute and I/O operations meet, and
-// the operations this server does not serve, is answered, under each of
-// NFSv4.0, NFSv4.1 and NFSv4.2 that defines the operation, by the status the
-// golden table gives it, RFC 21 section 11.5's row: the members' table maps
-// it so, and a service error injected on the call an operation is due is
-// answered so, with nothing past the status but SETATTR's empty attrsset, a
-// mutating call made and refused (RFC 21 section 11.6, RFC 20 section 4.5).
+// Each error the file-handle, name, attribute and I/O operations, NFSv4.2's
+// SEEK and DEALLOCATE among them, meet, and the operations this server does
+// not serve, is answered, under each of NFSv4.0, NFSv4.1 and NFSv4.2 that
+// defines the operation, by the status the golden table gives it, RFC 21
+// section 11.5's row: the members' table maps it so, and a service error
+// injected on the call an operation is due is answered so, with nothing past
+// the status but SETATTR's empty attrsset, a mutating call made and refused
+// (RFC 21 section 11.6, RFC 20 section 4.5).
 func TestEachErrorHasItsRow(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	saved := newFile(t, rn, "saved", vfs.CreateArgs{Kind: vfs.CreateRegular})
@@ -84,6 +85,7 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"Delay(conflict)":     {&vfs.Delay{Cause: vfs.DelayConflict}, true},
 		"Delay(resources)":    {&vfs.Delay{Cause: vfs.DelayResources}, true},
 		"Delay(commit)":       {&vfs.Delay{Cause: vfs.DelayCommit}, true},
+		"Delay(clone)":        {&vfs.Delay{Cause: vfs.DelayClone}, true},
 		"ErrWrongSecurity":    {vfs.ErrWrongSecurity, true},
 		"nothing-saved":       {errNoSavedFH, false},
 		"empty-name":          {errEmptyName, false},
@@ -93,6 +95,8 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"ErrPerm":             {vfs.ErrPerm, true},
 		"ErrUnknownPrincipal": {vfs.ErrUnknownPrincipal, true},
 		"ErrIO":               {vfs.ErrIO, true},
+		"ErrPastEnd":          {vfs.ErrPastEnd, true},
+		"union-not-supp":      {errUnionNotSupp, false},
 		"attr-not-supp":       {errAttrNotSupp, false},
 		"not-settable":        {errNotSettable, false},
 		"fbig":                {errFBig, false},
@@ -155,6 +159,8 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"READ":            {codeRead, vfs.OpRead, readArgsOf(anonymous, 0, 4), rn.Mem.Store.Root, nil, nil},
 		"WRITE":           {codeWrite, vfs.OpWrite, writeArgsOf(anonymous, 0, unstable, []byte("d")), rn.Mem.Store.Root, nil, nil},
 		"COMMIT":          {codeCommit, vfs.OpCommit, append(u64(0), words(0)...), rn.Mem.Store.Root, nil, nil},
+		"SEEK":            {codeSeek, vfs.OpSeek, seekArgsOf(anonymous, 0, seekForData), rn.Mem.Store.Root, nil, nil},
+		"DEALLOCATE":      {codeDeallocate, vfs.OpDeallocate, deallocateArgsOf(anonymous, 0, 1), rn.Mem.Store.Root, nil, nil},
 		"OPENATTR":        {code: codeOpenAttr},
 		"DELEGPURGE":      {code: codeDelegPurge},
 		"SET_SSV":         {code: codeSetSSV},

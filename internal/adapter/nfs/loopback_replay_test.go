@@ -1693,9 +1693,27 @@ func TestTheCoreRefusalsNoNFSv4OperationRaisesHaveARow(t *testing.T) {
 	}
 }
 
-// opAbandoning is the code of a member that waits for its request's context to
-// end, after a Create.
-const opAbandoning = 62
+// The operation codes some NFSv4 minor version defines, ACCESS (RFC 7530
+// section 16) through REMOVEXATTR (RFC 8276 section 8.4): only such a code
+// reaches a member's row, any other being read as OP_ILLEGAL.
+const (
+	firstOp = 3
+	lastOp  = 75
+)
+
+// free is the highest code some minor version defines that no row of the
+// members' table holds, where a stand-in member is put whichever rows have
+// landed.
+func (s *replayShape) free() uint32 {
+	members := s.ts.V4.Ops[procCompound].Members
+	for code := uint32(lastOp); code >= firstOp; code-- {
+		if _, taken := members.Ops[code]; !taken {
+			return code
+		}
+	}
+	s.t.Fatal("every code a minor version defines has a row: no stand-in member can be put")
+	return 0
+}
 
 // sessionCall is a COMPOUND of minor version 1 whose first operation is
 // SEQUENCE on sess at seq and slot, asking to cache its reply where cache is
@@ -1930,11 +1948,13 @@ func TestACompoundCancelledByItsConnectionIsStoredInItsSlot(t *testing.T) {
 			started := make(chan struct{})
 
 			var reg *protocol.Sessions
+			var abandoning uint32 // the code of a member that waits for its request's context to end, after a Create
 
 			mem, d, srv := replaying(t, allVersions, func(s *replayShape) {
 				row := abandonedRow(s.mem, started)
 				row.Versions = core.Range{First: 0, Last: 2}
-				s.member(opAbandoning, row)
+				abandoning = s.free()
+				s.member(abandoning, row)
 
 				reg = s.reg
 			})
@@ -1944,7 +1964,7 @@ func TestACompoundCancelledByItsConnectionIsStoredInItsSlot(t *testing.T) {
 			base := inFlight(t, d.Metrics)
 
 			xid := uint32(31)
-			call := sessionCall(sess, 1, 0, tc.cache, opAbandoning)
+			call := sessionCall(sess, 1, 0, tc.cache, abandoning)
 			call.XID = &xid
 
 			ctx := within(t)
@@ -2013,11 +2033,13 @@ func TestACompoundWhoseMemberAnswersTheClosesCancelIsStoredInItsSlot(t *testing.
 	started := make(chan struct{})
 
 	var reg *protocol.Sessions
+	var cancelled uint32 // the code of a member that answers the close's cancel, after a Create
 
 	mem, d, srv := replaying(t, allVersions, func(s *replayShape) {
 		row := cancelledRow(s.mem, started)
 		row.Versions = core.Range{First: 0, Last: 2}
-		s.member(opAbandoning, row)
+		cancelled = s.free()
+		s.member(cancelled, row)
 
 		reg = s.reg
 	})
@@ -2027,7 +2049,7 @@ func TestACompoundWhoseMemberAnswersTheClosesCancelIsStoredInItsSlot(t *testing.
 	base := inFlight(t, d.Metrics)
 
 	xid := uint32(32)
-	call := sessionCall(sess, 1, 0, true, opAbandoning)
+	call := sessionCall(sess, 1, 0, true, cancelled)
 	call.XID = &xid
 
 	ctx := within(t)

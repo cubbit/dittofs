@@ -147,7 +147,7 @@ func (fs *Filesystem) charges(ctx context.Context, f vfs.File, off, n int64) (in
 	end := min(off+n, f.Size)
 	add := max(0, off+n-max(off, f.Size))
 	for at := off; at < end; {
-		sp, err := fs.engine.Allocation(ctx, f.Share, f.ID, at)
+		sp, err := fs.engine.Allocation(ctx, f.Share, f.ID, at, end-at)
 		if err != nil {
 			return 0, storeErr(err)
 		}
@@ -298,43 +298,53 @@ func (fs *Filesystem) suspended(ctx context.Context, a *admitted, f vfs.File, re
 
 // Seek answers the first offset at or after off of the file ref names that
 // holds data, or a hole, as what asks, from the engine's allocation, or the
-// file's size when it finds none before the end, which an adapter reads as
-// end of file. From an offset at or past the size, judged against the size
-// read under the file's admission lock, it answers ErrPastEnd.
-func (fs *Filesystem) Seek(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, what vfs.SeekWhat) (at int64, err error) {
+// file's size with eof when it finds none before the end; a limit above 0 is
+// how many bytes past off the caller needs, and when off+limit is below the
+// size and it finds none before it, it answers off+limit without eof and
+// looks no further. From an offset at or past the size it answers
+// ErrPastEnd. The size it judges and answers is read under the file's
+// admission lock, so an adapter reports end of file from the answer alone.
+func (fs *Filesystem) Seek(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, what vfs.SeekWhat, limit int64) (at int64, eof bool, err error) {
+	if limit < 0 {
+		return 0, false, vfs.ErrInvalid
+	}
 	err = fs.held(ctx, []entity.FileID{fileOf(ref.Handle)}, func(ctx context.Context) error {
-		at, err = fs.seek(ctx, c, ref, off, what)
+		at, eof, err = fs.seek(ctx, c, ref, off, what, limit)
 		return err
 	})
-	return at, err
+	return at, eof, err
 }
 
 // seek is one attempt of Seek, run again by held.
-func (fs *Filesystem) seek(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, what vfs.SeekWhat) (int64, error) {
+func (fs *Filesystem) seek(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, what vfs.SeekWhat, limit int64) (int64, bool, error) {
 	_, f, unlock, release, err := fs.io(ctx, c, ref, vfs.OpSeek, off, 0, false)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	defer release()
 	defer unlock()
 	if off >= f.Size {
-		return 0, vfs.ErrPastEnd
+		return 0, false, vfs.ErrPastEnd
 	}
-	for off < f.Size {
-		sp, err := fs.engine.Allocation(ctx, f.Share, f.ID, off)
+	stop := f.Size // where the search ends: the size, or off+limit below it
+	if limit > 0 && limit < f.Size-off {
+		stop = off + limit
+	}
+	for off < stop {
+		sp, err := fs.engine.Allocation(ctx, f.Share, f.ID, off, stop-off)
 		if err != nil {
-			return 0, storeErr(err)
+			return 0, false, storeErr(err)
 		}
 		if (sp.Class == entity.Hole) == (what == vfs.SeekHole) {
-			return off, nil
+			return off, false, nil
 		}
 		end := sp.Offset + sp.Length
 		if end <= off {
-			break
+			return f.Size, true, nil // the allocation ends the file here
 		}
 		off = end
 	}
-	return f.Size, nil
+	return stop, stop == f.Size, nil
 }
 
 // io admits I/O of n bytes from off to the file ref names for op, takes the

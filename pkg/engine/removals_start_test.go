@@ -781,12 +781,12 @@ func TestARemovalCrashedBetweenBatchesResumesAndReadsRemovedThroughout(t *testin
 func (r *rig) wantReadsRemoved(t *testing.T, f entity.FileID) {
 	t.Helper()
 
-	sp, err := r.e.Allocation(t.Context(), r.one.ID, f, 0)
+	sp, err := r.e.Allocation(t.Context(), r.one.ID, f, 0, 0)
 	if err != nil || sp.Offset != 0 || sp.Length != 2048 || sp.Class != entity.Uncarved {
 		t.Errorf("Allocation(0) = %+v, %v, want [0, 2048) uncarved", sp, err)
 	}
 
-	sp, err = r.e.Allocation(t.Context(), r.one.ID, f, 4096)
+	sp, err = r.e.Allocation(t.Context(), r.one.ID, f, 4096, 0)
 	if err != nil || sp.Offset != 4096 || sp.Length != 0 || sp.Class != entity.Hole {
 		t.Errorf("Allocation(4096) = %+v, %v, want a hole at 4096", sp, err)
 	}
@@ -909,7 +909,7 @@ func TestAPlainRemovalOlderThanAnUnfinishedCloneIsLeftPendingAndReadsWaitForTheC
 	}
 
 	for _, off := range []int64{0, 4096} {
-		if _, err := r.e.Allocation(t.Context(), r.one.ID, f, off); !isDelay(err, vfserr.DelayClone) {
+		if _, err := r.e.Allocation(t.Context(), r.one.ID, f, off, 0); !isDelay(err, vfserr.DelayClone) {
 			t.Errorf("Allocation(%d) = %v, want ErrDelay(DelayClone) while the clone is pending", off, err)
 		}
 	}

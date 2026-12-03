@@ -439,11 +439,11 @@ func (f *FaultService) Deallocate(ctx context.Context, c vfs.Call, ref vfs.OpenR
 	return f.inner.Deallocate(ctx, c, ref, off, length)
 }
 
-func (f *FaultService) Seek(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, what vfs.SeekWhat) (int64, error) {
+func (f *FaultService) Seek(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, what vfs.SeekWhat, limit int64) (int64, bool, error) {
 	if err := f.at(ctx, vfs.OpSeek); err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	return f.inner.Seek(ctx, c, ref, off, what)
+	return f.inner.Seek(ctx, c, ref, off, what, limit)
 }
 
 func (f *FaultService) Copy(ctx context.Context, c vfs.Call, a vfs.CopyArgs) (vfs.CopyResult, error) {

@@ -81,7 +81,7 @@ func (w tailFile) since(t *testing.T) iter.Seq2[journal.Change, error] {
 func (w tailFile) allocation(t *testing.T, off int64) entity.Span {
 	t.Helper()
 
-	sp, err := w.f.E.Allocation(t.Context(), w.f.Share.ID, w.id, off)
+	sp, err := w.f.E.Allocation(t.Context(), w.f.Share.ID, w.id, off, 0)
 	if err != nil {
 		t.Fatalf("allocation at %d: %v", off, err)
 	}

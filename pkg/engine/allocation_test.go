@@ -3,6 +3,7 @@ package engine_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -41,7 +42,7 @@ type run struct {
 func (u *unit) allocations(t *testing.T, f entity.FileID, want ...run) {
 	t.Helper()
 	for _, w := range want {
-		sp, err := u.e.Allocation(t.Context(), u.share.ID, f, w.off)
+		sp, err := u.e.Allocation(t.Context(), u.share.ID, f, w.off, 0)
 		if err != nil {
 			t.Fatalf("Allocation(%d): %v", w.off, err)
 		}
@@ -142,10 +143,10 @@ func TestAllocationMapsTheStoresRefusals(t *testing.T) {
 		{errors.New("disk on fire"), func(err error) bool { return errors.Is(err, vfserr.ErrUnavailable) }},
 	} {
 		t.Run(c.err.Error(), func(t *testing.T) {
-			u := newUnit(t, onAllocation(func(context.Context, engine.Existence, entity.ShareID, entity.FileID, int64) (entity.Extent, bool, error) {
+			u := newUnit(t, onAllocation(func(context.Context, engine.Existence, entity.ShareID, entity.FileID, int64, int64) (entity.Extent, bool, error) {
 				return entity.Extent{}, false, c.err
 			}))
-			if _, err := u.e.Allocation(t.Context(), u.share.ID, entity.NewFileID(), 0); !c.want(err) {
+			if _, err := u.e.Allocation(t.Context(), u.share.ID, entity.NewFileID(), 0, 0); !c.want(err) {
 				t.Errorf("the store's %v answered %v", c.err, err)
 			}
 		})
@@ -159,12 +160,12 @@ type committing struct {
 	after   func() // runs once, after the store answers
 }
 
-func (c *committing) allocation(ctx context.Context, next engine.Existence, share entity.ShareID, file entity.FileID, off int64) (entity.Extent, bool, error) {
+func (c *committing) allocation(ctx context.Context, next engine.Existence, share entity.ShareID, file entity.FileID, off, limit int64) (entity.Extent, bool, error) {
 	if b := c.between; b != nil {
 		c.between = nil
 		b()
 	}
-	run, hole, err := next.Allocation(ctx, share, file, off)
+	run, hole, err := next.Allocation(ctx, share, file, off, limit)
 	if a := c.after; a != nil {
 		c.after = nil
 		a()
@@ -324,18 +325,38 @@ func TestAllocationDeallocatesToTheEndOfFile(t *testing.T) {
 	u.allocations(t, f, run{0, 2 * kib, false}, run{2 * kib, 6 * kib, true}, run{8 * kib, 0, false})
 }
 
+// A limit stops the span at off+limit, and the store is asked no further at
+// any pass: committed data [0, 4k) and a pending write [4k, 8k), asked from 0
+// for 6k, answer data [0, 6k), the store asked for [0, 6k) and then [4k, 6k).
+func TestAllocationAsksTheStoreNoFurtherThanItsLimit(t *testing.T) {
+	var asked []entity.Extent
+	u := newUnit(t, onAllocation(func(ctx context.Context, next engine.Existence, share entity.ShareID, file entity.FileID, off, limit int64) (entity.Extent, bool, error) {
+		asked = append(asked, entity.Extent{Offset: off, Length: limit})
+		return next.Allocation(ctx, share, file, off, limit)
+	}))
+	f := u.committed(t, "f", 4*kib, 4*kib)
+	u.e.AddWriteOp(f, 1, 4*kib, 4*kib)
+	sp, err := u.e.Allocation(t.Context(), u.share.ID, f, 0, 6*kib)
+	if err != nil || sp.Offset != 0 || sp.Length != 6*kib || sp.Class == entity.Hole {
+		t.Errorf("Allocation(0, limit 6k) = [%d, +%d) %v, %v; want data [0, 6k)", sp.Offset, sp.Length, sp.Class, err)
+	}
+	if want := []entity.Extent{entity.ExtentOf(0, 6*kib), entity.ExtentOf(4*kib, 6*kib)}; !slices.Equal(asked, want) {
+		t.Errorf("the store was asked for %v, want %v", asked, want)
+	}
+}
+
 // A cancelled call asks the store nothing and answers the context's error.
 func TestAllocationStopsOnItsContext(t *testing.T) {
 	// The store counts its Allocation calls and ignores the context.
 	calls := 0
-	u := newUnit(t, onAllocation(func(_ context.Context, next engine.Existence, share entity.ShareID, file entity.FileID, off int64) (entity.Extent, bool, error) {
+	u := newUnit(t, onAllocation(func(_ context.Context, next engine.Existence, share entity.ShareID, file entity.FileID, off, limit int64) (entity.Extent, bool, error) {
 		calls++
-		return next.Allocation(context.Background(), share, file, off)
+		return next.Allocation(context.Background(), share, file, off, limit)
 	}))
 	f := u.committed(t, "f", 4*kib, 4*kib)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := u.e.Allocation(ctx, u.share.ID, f, 0); !errors.Is(err, context.Canceled) || calls != 0 {
+	if _, err := u.e.Allocation(ctx, u.share.ID, f, 0, 0); !errors.Is(err, context.Canceled) || calls != 0 {
 		t.Errorf("a cancelled Allocation answered %v after %d store calls; want context.Canceled and none", err, calls)
 	}
 }

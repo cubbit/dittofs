@@ -16,13 +16,18 @@ const allocationWindow = 64 << 20
 // longest run from off that is all hole or all data, and which. A hole is
 // a hole record or a zero ref; a zero ref under a newer overwrite record is
 // data, since its current bytes are the overwrite's. Past the end of file
-// the run is empty.
-func (e Existence) Allocation(ctx context.Context, share entity.ShareID, file entity.FileID, off int64) (run entity.Extent, hole bool, err error) {
+// the run is empty. A limit above 0 is how many bytes past off the caller
+// needs: the run stops at off+limit, and no window reaches past it.
+func (e Existence) Allocation(ctx context.Context, share entity.ShareID, file entity.FileID, off, limit int64) (run entity.Extent, hole bool, err error) {
 	run = entity.Extent{Offset: off}
+	stop := entity.EndOfFile
+	if limit > 0 {
+		stop = entity.Extent{Offset: off, Length: limit}.End()
+	}
 	err = e.s.kv.View(ctx, func(r kv.Reader) error {
 		at, first := off, true
-		for w := int64(allocationWindow); ; w = min(w*2, entity.EndOfFile/2) {
-			spans, err := covering(r, share, file, entity.Extent{Offset: at, Length: w})
+		for w := int64(allocationWindow); at < stop; w = min(w*2, entity.EndOfFile/2) {
+			spans, err := covering(r, share, file, entity.Extent{Offset: at, Length: min(w, stop-at)})
 			if err != nil || len(spans) == 0 {
 				return err
 			}
@@ -37,6 +42,7 @@ func (e Existence) Allocation(ctx context.Context, share entity.ShareID, file en
 			}
 			at = spans[len(spans)-1].End()
 		}
+		return nil
 	})
 	return run, hole, err
 }

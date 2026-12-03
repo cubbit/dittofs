@@ -648,8 +648,12 @@ func TestADataChangesWCCIsReadInOneHold(t *testing.T) {
 	}
 }
 
-// V42: Seek finds data and holes from where it is asked, the file's size
-// when it finds none before the end, and ErrPastEnd from at or past the end.
+// V42: Seek finds data and holes from where it is asked, with eof clear; the
+// file's size with eof set when it finds none before the end; with a limit
+// ending before the size and none found before it, the limit's end with eof
+// clear, and with one reaching past the size, the size with eof set; and
+// ErrPastEnd from at or past the end, whatever the limit. A negative limit is
+// ErrInvalid.
 func TestSeekFindsDataAndHoles(t *testing.T) {
 	s := newAttrs(t)
 	ctx := t.Context()
@@ -667,19 +671,25 @@ func TestSeekFindsDataAndHoles(t *testing.T) {
 	_, err = s.SetAttr(ctx, alice, vfs.Target{H: tail}, size(5))
 	s.must(t, err)
 	for _, c := range []struct {
-		h    vfs.Handle
-		off  int64
-		what vfs.SeekWhat
-		want int64
-		err  error
+		h     vfs.Handle
+		off   int64
+		what  vfs.SeekWhat
+		limit int64
+		want  int64
+		eof   bool
+		err   error
 	}{
-		{h, 0, vfs.SeekData, 0, nil}, {h, 0, vfs.SeekHole, 3, nil}, {h, 3, vfs.SeekData, 8, nil},
-		{h, 5, vfs.SeekHole, 5, nil}, {h, 8, vfs.SeekHole, 10, nil}, {tail, 2, vfs.SeekData, 5, nil},
-		{h, 10, vfs.SeekData, 0, vfs.ErrPastEnd}, {h, 10, vfs.SeekHole, 0, vfs.ErrPastEnd},
-		{h, 40, vfs.SeekData, 0, vfs.ErrPastEnd}, {h, 40, vfs.SeekHole, 0, vfs.ErrPastEnd},
+		{h, 0, vfs.SeekData, 0, 0, false, nil}, {h, 0, vfs.SeekHole, 0, 3, false, nil}, {h, 3, vfs.SeekData, 0, 8, false, nil},
+		{h, 5, vfs.SeekHole, 0, 5, false, nil}, {h, 8, vfs.SeekHole, 0, 10, true, nil}, {tail, 2, vfs.SeekData, 0, 5, true, nil},
+		{h, 3, vfs.SeekData, 2, 5, false, nil}, {h, 3, vfs.SeekData, 5, 8, false, nil}, {h, 0, vfs.SeekHole, 2, 2, false, nil},
+		{h, 8, vfs.SeekHole, 1, 9, false, nil}, {h, 8, vfs.SeekHole, 2, 10, true, nil}, {tail, 2, vfs.SeekData, 9, 5, true, nil},
+		{h, 10, vfs.SeekData, 0, 0, false, vfs.ErrPastEnd}, {h, 10, vfs.SeekHole, 0, 0, false, vfs.ErrPastEnd},
+		{h, 40, vfs.SeekData, 0, 0, false, vfs.ErrPastEnd}, {h, 40, vfs.SeekHole, 4, 0, false, vfs.ErrPastEnd},
+		{h, 0, vfs.SeekData, -1, 0, false, vfs.ErrInvalid},
 	} {
-		if got, err := s.Seek(ctx, alice, vfs.Anonymous(c.h), c.off, c.what); !errors.Is(err, c.err) || err == nil && got != c.want {
-			t.Errorf("Seek(%d, %v): %d, %v; want %d, %v", c.off, c.what, got, err, c.want, c.err)
+		got, eof, err := s.Seek(ctx, alice, vfs.Anonymous(c.h), c.off, c.what, c.limit)
+		if !errors.Is(err, c.err) || err == nil && (got != c.want || eof != c.eof) {
+			t.Errorf("Seek(%d, %v, limit %d): %d eof %v, %v; want %d eof %v, %v", c.off, c.what, c.limit, got, eof, err, c.want, c.eof, c.err)
 		}
 	}
 	buf := make([]byte, 16)
