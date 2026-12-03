@@ -14,6 +14,10 @@ import (
 // top six bits of a FileID's hash.
 const fileShards = 64
 
+// fileShardBits is the count of hash bits that name a shard, log2 of
+// fileShards: a FileID's hash reaches its shard as hashID(id) >> (64-fileShardBits).
+const fileShardBits = 6
+
 // floorBuckets is the number of floor buckets: 1<<12, the top twelve bits of
 // a FileID's hash.
 //
@@ -334,7 +338,7 @@ func hashID(id core.FileID) uint64 {
 
 // shard returns the shard holding id.
 func (fs *files) shard(id core.FileID) *fileShard {
-	return &fs.shards[hashID(id)>>(64-6)]
+	return &fs.shards[hashID(id)>>(64-fileShardBits)]
 }
 
 // bucketOf returns the index of id's floor bucket.

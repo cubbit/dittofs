@@ -210,7 +210,7 @@ func (r *Rebuilder) Retain(id core.FileID, p Retained) error { return r.b.Retain
 // mark arriving after the shard replayed names a file whose retained pieces
 // were pruned without it.
 func (r *Rebuilder) HoldMark(id core.FileID, m HoldMark) error {
-	s := r.b.shards[hashID(id)>>(64-6)]
+	s := r.b.shards[hashID(id)>>(64-fileShardBits)]
 	s.mu.Lock()
 	if s.drained {
 		s.mu.Unlock()
@@ -226,7 +226,7 @@ func (r *Rebuilder) HoldMark(id core.FileID, m HoldMark) error {
 // order the file's existence commits made them. Once Finish has begun it is
 // refused with errRebuilt, as HoldMark is.
 func (r *Rebuilder) Stamp(id core.FileID, st Stamp) error {
-	s := r.b.shards[hashID(id)>>(64-6)]
+	s := r.b.shards[hashID(id)>>(64-fileShardBits)]
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.drained {
@@ -300,7 +300,7 @@ func (b *rebuilder) Feed(r Record) error {
 	if r.Numbers.Seq == 0 {
 		return fmt.Errorf("%w: a kind %d record with seq 0, below every number issued", core.ErrUnknownFormat, r.Kind)
 	}
-	s := b.shards[hashID(r.File)>>(64-6)]
+	s := b.shards[hashID(r.File)>>(64-fileShardBits)]
 	s.mu.Lock()
 	// A feeder that read finishing before the claim, then waited on this
 	// lock while Finish drained the shard, is refused here: the drain
@@ -355,7 +355,7 @@ func (b *rebuilder) Feed(r Record) error {
 // Once Finish has begun the piece is refused with errRebuilt: a piece the
 // shard has already drained would never reach the file it names.
 func (b *rebuilder) Retain(id core.FileID, r Retained) error {
-	s := b.shards[hashID(id)>>(64-6)]
+	s := b.shards[hashID(id)>>(64-fileShardBits)]
 	s.mu.Lock()
 	// The drained check is the whole lifetime: before Finish drains the
 	// shard it admits, and a keep appended while Finish is between its
