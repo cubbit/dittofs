@@ -413,3 +413,196 @@ func TestImportsStandardLibraryOnly(t *testing.T) {
 		}
 	}
 }
+
+// Run checks the tree a scenario leaves: a model already holding a file the
+// scenario never makes fails the run, and the error names the file, the
+// scenario and the seed.
+func TestRunChecksTheTree(t *testing.T) {
+	const seed = 9
+	m := NewModel()
+	m.Create("ghost")
+	_, err := Run(t.Context(), Scenarios()[0], []Driver{Dir(t.TempDir())}, m, seed, Small(), NewRecorder())
+	want := fmt.Sprintf("scenario tree, seed %d: ghost: missing, the model has it", seed)
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("Run with a model holding a file the scenario never makes: error %v, want one containing %q", err, want)
+	}
+}
+
+// Check compares every byte of a file larger than one read, not only its
+// first chunk.
+func TestCheckReadsPastTheFirstChunk(t *testing.T) {
+	const (
+		size = 2*checkChunk + checkChunk/2
+		off  = checkChunk + checkChunk/2 // in the second chunk
+	)
+	ctx := t.Context()
+	root := t.TempDir()
+	d, m := Dir(root), NewModel()
+	fill := Fill{Kind: FillRandom, Seed: 13}
+	buf := make([]byte, size)
+	fill.Bytes(buf, 0)
+	buf[off] ^= 0xff
+	if err := os.WriteFile(filepath.Join(root, "f"), buf, fileMode); err != nil {
+		t.Fatal(err)
+	}
+	m.Create("f")
+	m.Write("f", 0, size, fill)
+
+	err := Check(ctx, d, m)
+	want := fmt.Sprintf("f: differs at offset %d:", off)
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("Check of a %d-byte file changed at offset %d: error %v, want one containing %q", size, off, err, want)
+	}
+}
+
+// listingFault passes every call through to a real driver but rewrites each
+// entry its ReadDir lists, as a listing built apart from Stat could get it
+// wrong.
+type listingFault struct {
+	Driver
+	edit func(Entry) Entry
+}
+
+func (l listingFault) ReadDir(ctx context.Context, p string) ([]Entry, error) {
+	ents, err := l.Driver.ReadDir(ctx, p)
+	for i := range ents {
+		ents[i] = l.edit(ents[i])
+	}
+
+	return ents, err
+}
+
+// Check compares each entry a directory lists with the model, its kind and a
+// file's size, even when Stat describes it right.
+func TestCheckComparesTheListing(t *testing.T) {
+	const wrongSize = 7
+	ctx := t.Context()
+	root := t.TempDir()
+	d, m := Dir(root), NewModel()
+	if err := d.Mkdir(ctx, "dir"); err != nil {
+		t.Fatal(err)
+	}
+	m.Mkdir("dir")
+	if err := os.WriteFile(filepath.Join(root, "f"), nil, fileMode); err != nil {
+		t.Fatal(err)
+	}
+	m.Create("f")
+
+	cases := []struct {
+		name string
+		edit func(Entry) Entry
+		want string
+	}{
+		{"every entry listed as a directory", func(e Entry) Entry { e.Dir = true; return e }, "f: a directory, the model has a file (listed)"},
+		{"every entry listed as a file", func(e Entry) Entry { e.Dir = false; return e }, "dir: a file, the model has a directory (listed)"},
+		{"a file listed with a wrong size", func(e Entry) Entry {
+			if !e.Dir {
+				e.Size = wrongSize
+			}
+			return e
+		}, fmt.Sprintf("f: size %d, the model has 0 (listed)", wrongSize)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			err := Check(ctx, listingFault{Driver: d, edit: c.edit}, m)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("Check with %s: error %v, want one containing %q", c.name, err, c.want)
+			}
+		})
+	}
+}
+
+// Timed records every call it passes through, on the driver and on each file
+// it opens, and the bytes written and read.
+func TestTimedRecordsEveryCall(t *testing.T) {
+	const n = 10
+	ctx := t.Context()
+	rec := NewRecorder()
+	d := Timed(Dir(t.TempDir()), rec)
+	if err := d.Mkdir(ctx, "dir"); err != nil {
+		t.Fatal(err)
+	}
+	f, err := d.Create(ctx, "f")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.WriteAt(ctx, make([]byte, n), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(ctx, n); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if f, err = d.Open(ctx, "f"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.ReadAt(ctx, make([]byte, n), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Stat(ctx, "f"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ReadDir(ctx, "."); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Rename(ctx, "f", "g"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Remove(ctx, "g"); err != nil {
+		t.Fatal(err)
+	}
+
+	fig := rec.Figures(time.Second)
+	calls := map[Op]int{}
+	for _, o := range fig.Ops {
+		calls[o.Op] = o.Calls
+	}
+	want := map[Op]int{
+		OpMkdir: 1, OpCreate: 1, OpOpen: 1, OpRename: 1, OpRemove: 1, OpReadDir: 1, OpStat: 1,
+		OpWrite: 1, OpRead: 1, OpTruncate: 1, OpSync: 1, OpClose: 2,
+	}
+	if !maps.Equal(calls, want) {
+		t.Errorf("calls recorded: got %v, want %v", calls, want)
+	}
+	if fig.Bytes != 2*n {
+		t.Errorf("bytes recorded: got %d, want %d, one write and one read of %d", fig.Bytes, 2*n, n)
+	}
+}
+
+// A pattern fill's byte at distance i from the write's start is the seeded
+// hash of i modulo the period, from any offset and any length, across period
+// boundaries.
+func TestPatternFillRepeatsItsPeriod(t *testing.T) {
+	const maxLen = 4 * maxPatternLen
+	for _, seed := range []uint64{0, 1, 2, 31, maxPatternLen - 1, maxPatternLen, 1<<63 + 5} {
+		period := int64(1 + seed%maxPatternLen)
+		for _, off := range []int64{0, 1, period - 1, period, 3*period + 2} {
+			for _, n := range []int{0, 1, int(period) - 1, int(period), int(period) + 1, maxLen} {
+				p := make([]byte, n)
+				Fill{Kind: FillPattern, Seed: seed}.Bytes(p, off)
+				for i, b := range p {
+					if want := byte(splitMix(seed + uint64((off+int64(i))%period))); b != want {
+						t.Fatalf("seed %d, period %d, %d bytes from offset %d: byte %d is %#02x, want %#02x", seed, period, n, off, i, b, want)
+					}
+				}
+			}
+		}
+	}
+}
+
+// The peak heap a run reports is never below the live heap after it, even
+// when no call was sampled.
+func TestFiguresPeakHeapIsAtLeastLive(t *testing.T) {
+	fig := NewRecorder().Figures(time.Second)
+	if fig.PeakHeap < fig.LiveHeap {
+		t.Fatalf("PeakHeap %d B, LiveHeap %d B: want the peak at least the live heap", fig.PeakHeap, fig.LiveHeap)
+	}
+}

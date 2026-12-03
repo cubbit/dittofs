@@ -60,8 +60,10 @@ func splitMix(x uint64) uint64 {
 // wordBytes is the bytes of one generated word.
 const wordBytes = 8
 
-// maxPatternLen bounds a pattern fill's period: short enough to repeat many
-// times in one write, odd so it does not line up with a block.
+// maxPatternLen bounds a pattern fill's period, short enough to repeat many
+// times in one write. A fill's period is drawn from 1 to it, so some periods
+// divide a block and repeat it whole, and others shift by a few bytes from
+// one block to the next.
 const maxPatternLen = 61
 
 // Bytes fills p with the fill's bytes from off, the distance from the
@@ -72,8 +74,17 @@ func (f Fill) Bytes(p []byte, off int64) {
 		clear(p)
 	case FillPattern:
 		period := int64(1 + f.Seed%maxPatternLen)
-		for i := range p {
-			p[i] = byte(splitMix(f.Seed + uint64((off+int64(i))%period)))
+		var pat [maxPatternLen]byte
+		for i := range period {
+			pat[i] = byte(splitMix(f.Seed + uint64(i)))
+		}
+		// One period from off's phase, then p's own filled prefix, a whole
+		// number of periods, copied after itself.
+		phase := off % period
+		n := copy(p, pat[phase:period])
+		n += copy(p[n:], pat[:phase])
+		for n < len(p) {
+			n += copy(p[n:], p[:n])
 		}
 	default:
 		var word [wordBytes]byte
@@ -191,8 +202,10 @@ func (m *Model) checkDir(ctx context.Context, d Driver, dir string) error {
 	if err != nil {
 		return fmt.Errorf("%s: read the directory: %w", dir, err)
 	}
+	listed := make(map[string]Entry, len(ents))
 	got := make([]string, 0, len(ents))
 	for _, e := range ents {
+		listed[e.Name] = e
 		got = append(got, e.Name)
 	}
 	slices.Sort(got)
@@ -205,7 +218,7 @@ func (m *Model) checkDir(ctx context.Context, d Driver, dir string) error {
 		case i == len(got) || want[j] < got[i]:
 			return fmt.Errorf("%s: missing, the model has it", path.Join(dir, want[j]))
 		}
-		if err := m.checkEntry(ctx, d, path.Join(dir, want[j])); err != nil {
+		if err := m.checkEntry(ctx, d, path.Join(dir, want[j]), listed[want[j]]); err != nil {
 			return err
 		}
 		i++
@@ -215,24 +228,40 @@ func (m *Model) checkDir(ctx context.Context, d Driver, dir string) error {
 	return nil
 }
 
-func (m *Model) checkEntry(ctx context.Context, d Driver, p string) error {
+// checkEntry compares p's entry as its directory listed it, then as Stat
+// describes it, with the model, and then its bytes or its own entries.
+func (m *Model) checkEntry(ctx context.Context, d Driver, p string, listed Entry) error {
 	want := m.nodes[p]
+	if err := want.match(p, "listed", listed); err != nil {
+		return err
+	}
 	e, err := d.Stat(ctx, p)
 	if err != nil {
 		return fmt.Errorf("%s: stat: %w", p, err)
 	}
-	switch {
-	case e.Dir && !want.dir:
-		return fmt.Errorf("%s: a directory, the model has a file", p)
-	case !e.Dir && want.dir:
-		return fmt.Errorf("%s: a file, the model has a directory", p)
-	case want.dir:
+	if err := want.match(p, "stat", e); err != nil {
+		return err
+	}
+	if want.dir {
 		return m.checkDir(ctx, d, p)
-	case e.Size != want.size:
-		return fmt.Errorf("%s: size %d, the model has %d", p, e.Size, want.size)
 	}
 
 	return checkBytes(ctx, d, p, want)
+}
+
+// match compares the kind of e, and a file's size, with n; how names where
+// e came from.
+func (n *node) match(p, how string, e Entry) error {
+	switch {
+	case e.Dir && !n.dir:
+		return fmt.Errorf("%s: a directory, the model has a file (%s)", p, how)
+	case !e.Dir && n.dir:
+		return fmt.Errorf("%s: a file, the model has a directory (%s)", p, how)
+	case !n.dir && e.Size != n.size:
+		return fmt.Errorf("%s: size %d, the model has %d (%s)", p, e.Size, n.size, how)
+	}
+
+	return nil
 }
 
 func checkBytes(ctx context.Context, d Driver, p string, want *node) (err error) {

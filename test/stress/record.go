@@ -103,7 +103,7 @@ type Figures struct {
 	OpsPerSec   float64
 	Ops         []OpFigures // by Op
 	// LiveHeap is the heap left after the run and a collection; PeakHeap the
-	// largest heap seen after any call of the run.
+	// largest heap seen after any call of the run, or LiveHeap if larger.
 	LiveHeap, PeakHeap uint64
 }
 
@@ -116,7 +116,10 @@ func (r *Recorder) Figures(elapsed time.Duration) Figures {
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	f := Figures{Elapsed: elapsed, Bytes: r.bytes, LiveHeap: sample[0].Value.Uint64(), PeakHeap: r.peakHeap}
+	live := sample[0].Value.Uint64()
+	// The peak is sampled only after calls, so the heap after the run can
+	// exceed every sample; the peak is at least what is live.
+	f := Figures{Elapsed: elapsed, Bytes: r.bytes, LiveHeap: live, PeakHeap: max(r.peakHeap, live)}
 	calls := 0
 	for _, op := range slices.Sorted(maps.Keys(r.took)) {
 		took := r.took[op]
