@@ -15,7 +15,7 @@ inputs:
   flavor:
     description: >
       A name for the builds the job compiles, appended to the key, so a job
-      whose builds differ from the others' (-race, coverage) saves an entry of
+      whose builds differ from the others' (-race) saves an entry of
       its own. On a miss it restores the shared entry, for its modules.
     default: ''
 

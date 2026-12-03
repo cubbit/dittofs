@@ -576,7 +576,8 @@ var unbuilt = regexp.MustCompile(`(^|/)(testdata|[._][^/]+)(/|$)`)
 // does. A package whose files all need a build tag, or that the change
 // deletes, isn't one. Without a base, with go.mod, go.sum or go.work changed,
 // or with a changed file that no package is above, which any test may read,
-// as a script or a doc, it's the patterns themselves: every package.
+// as a script or a doc, it's the patterns themselves: every package. A plan
+// under .planning counts for no package, since no test reads one.
 //
 // decision: a package is tested for a change to its own files only, not to a
 // package it imports, so a change that breaks the tests of a package that
@@ -608,6 +609,9 @@ func changedPackages(root, base string, patterns []string) ([]string, error) {
 	}
 	var changed []string
 	for _, f := range files {
+		if strings.HasPrefix(f, ".planning/") {
+			continue
+		}
 		goFile := strings.HasSuffix(f, ".go") && !unbuilt.MatchString(path.Dir(f))
 		for dir := path.Dir(f); ; dir = path.Dir(dir) {
 			if pkg, ok := pkgs[dir]; ok {

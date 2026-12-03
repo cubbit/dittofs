@@ -92,8 +92,8 @@ suites:
     job: Unit Tests (1.26.x)
     parallel: true
     format: go-json
-    # Its coverage profile goes beside the cell's results, for the coverage report.
-    cmd: go test -race {args} -timeout=25m -coverprofile={out}/coverage.txt {packages}
+    # No -coverprofile: with -race it makes some of the carver's tests many times slower.
+    cmd: go test -race {args} -timeout=25m {packages}
     packages: { patterns: [./pkg/..., ./internal/..., ./cmd/..., ./test/...] }   # dt run --changed narrows them
     args: { pr: "-short" }
     tier: pr

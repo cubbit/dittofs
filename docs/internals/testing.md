@@ -323,10 +323,11 @@ check it.
 ### Testing only what changed
 
 `dt run unit --changed` tests the packages with a change committed between the base and `HEAD`.
-It tests every package when `go.mod`, `go.sum` or `go.work` changed, or when a changed file is in
-no package. It doesn't test the packages that import a changed one. It sees only committed changes,
-and it needs the base fetched (`git fetch origin develop`). On a branch based on another branch,
-pass `--base origin/<that branch>`; the commit checks in `lint-repo` use the same base.
+It tests every package when `go.mod`, `go.sum` or `go.work` changed, or when a changed file outside
+`.planning/` is in no package. It doesn't test the packages that import a changed one. It sees only
+committed changes, and it needs the base fetched (`git fetch origin develop`). On a branch based on
+another branch, pass `--base origin/<that branch>`; the commit checks in `lint-repo` use the same
+base.
 
 ### Exit codes
 
@@ -365,7 +366,7 @@ Each run writes to `test/harness/results/<UTC time>-<commit>/`:
 | `report.md` | The report as Markdown, as CI shows it |
 | `junit/<cell>.xml` | JUnit, one file per cell |
 | `logs/<cell>.log` | Everything the cell printed |
-| `<cell>/` | The cell's own outputs: `dfs.log`, the tool's result files, `coverage.txt` for unit, a failed scenario's logs under `failed/` |
+| `<cell>/` | The cell's own outputs: `dfs.log`, the tool's result files, a failed scenario's logs under `failed/` |
 | `bin/`, `tools/` | The `dfs` and `dfsctl` built for the run, and the test tools it used |
 
 A run ends with its results directory and a line counting its cells by result, with the run's time:
@@ -554,8 +555,8 @@ place `dedicated`.
 percentile), and a run after a merge about 23 minutes (30). The slowest `pr` cells are `unit`,
 `pynfs` and the `wpts` and `smbtorture` shards, each 10 to 20 minutes.
 
-**Coverage.** The `unit` cell's coverage profile goes to Codecov after a merge. Pull requests get
-no coverage status.
+**Coverage.** CI measures none: with `-race`, a coverage profile makes some tests many times slower.
+For one package's, run `go test -cover ./pkg/<package>`.
 
 ## Git hooks
 
@@ -1272,7 +1273,7 @@ Flags:
       --base string                               compare the branch with REF wherever a command uses {base}, instead of the base dt finds: origin/develop, or in CI the event's
       --carver-allocs[=true|false]                run the suite's carver-allocs option
       --carver-rows[=true|false]                  run the suite's carver-rows option
-      --changed[=true|false]                      where a suite's packages gives patterns, test only the packages with a change committed since the base: every one without a base, when go.mod, go.sum or go.work changed, or when a changed file is in no package
+      --changed[=true|false]                      where a suite's packages gives patterns, test only the packages with a change committed since the base: every one without a base, when go.mod, go.sum or go.work changed, or when a changed file outside .planning is in no package
       --ci[=true|false]                           an unmet need fails the run instead of skipping the cell, and new failures are annotated
       --cross-protocol[=true|false]               run the suite's cross-protocol option
       --in string                                 where the run happens: host, container (dtc) or auto, which moves it to dtc when a cell needs what only the container gives (default auto, host with --ci)
