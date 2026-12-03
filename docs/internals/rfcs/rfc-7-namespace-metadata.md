@@ -992,9 +992,13 @@ Which protocols carry one, and in which field, is [RFC 21 §11.3](rfc-21-nfs.md#
 create stores the verifier in the File's `CreateVerifier`, in its own
 transaction. An exclusive create that finds the name taken **MUST** succeed,
 returning that file, when the file's `CreateVerifier` equals the request's,
-and **MUST** fail with "exists" otherwise. The first `SetAttrs` that writes the
-File record clears it, in its own transaction: a client follows an exclusive
-create with that set-attribute, after which a retry is rightly an error.
+and **MUST** fail with "exists" otherwise. That success is the creator's: a
+caller that owns the file is granted it as its create was, and any other
+caller quoting the verifier, which the client chose and another may guess, is
+decided as an open of the existing file, and refused where its rights refuse
+that open. The first `SetAttrs` that writes the File record clears the
+verifier, in its own transaction: a client follows an exclusive create with
+that set-attribute, after which a retry is rightly an error.
 
 The verifier **MUST NOT** be stored in a time attribute, as some servers do: the
 time would read back as the verifier until the set-attribute, and a write's
@@ -2706,7 +2710,7 @@ interfaces of [§11.1](#11.1%20Interface) and never read a key.
 | [§3.3](#3.3%20Case) fold rule fixed | Change the case sensitivity of a share holding a file: assert refused. Copy a case-sensitive share's directory holding `a.txt` and `A.txt` into a case-insensitive share: assert the second create fails as existing, the first file is intact, and nothing was renamed. Import a share whose fold rule this binary does not implement: assert refused before anything is published. Import a case-insensitive share: assert every name found by lookup and a cookie taken before the export resumes in the import. |
 | [§3.5](#3.5%20A%20cookie%20survives%20concurrent%20mutation) cookie | Delete an entry before the cursor mid-listing. Assert no untouched entry is skipped or repeated. Then evict every cached cookie and assert the listing resumes rather than restarting. |
 | [§6.5](#6.5%20A%20protocol%27s%20numeric%20file%20id%20is%20a%20stored%20number%2C%20never%20reused) file id | Create and release 10⁶ files across two shards, failing one primary over mid-range and restarting. Assert no number was issued twice, released ones included, and that a surviving file reports the same `Number` and wider id after the restart, the failover and a move to another shard. A derivation from the `FileID` or the handle fails the first assertion; a counter held in memory fails the second. |
-| [§2.10](#2.10%20Exclusive%20create) exclusive create | Create exclusively, drop the reply, retry with the same verifier: assert success and the same file. Retry with another verifier: assert "exists". `SetAttrs`, retry with the first: assert "exists". Assert no time attribute ever read back as the verifier. Repeat the first retry across a failover. |
+| [§2.10](#2.10%20Exclusive%20create) exclusive create | Create exclusively, drop the reply, retry with the same verifier: assert success and the same file. Create a file of mode `0444` exclusively, asking write, and retry as the creator and as another principal: assert the first granted and the second refused. Retry with another verifier: assert "exists". `SetAttrs`, retry with the first: assert "exists". Assert no time attribute ever read back as the verifier. Repeat the first retry across a failover. |
 | [§3.7](#3.7%20No%20short%20names) short names | Create a long name; look up an abbreviated form of it. Assert not found, and that no alternate name was stored. |
 | [§9.2](#9.2%20Timestamps) change info | 64 clients create in one directory. Assert every reply's change info has `atomic` false and `after` greater than `before`. |
 | [§5.2](#5.2%20The%20loop%20check%20is%20inside%20the%20transaction) loop, sequential | Rename a directory under its own child with no concurrency at all. Assert refusal. This is the one check that fails a build with no loop check on every backend, independent of how the backend detects conflicts. |

@@ -128,8 +128,13 @@ func (fs *Filesystem) Open(ctx context.Context, c vfs.Call, req vfs.OpenRequest)
 // decision: the retry is granted as the create was where the caller owns
 // the file, its creator retrying, and decided as an open of an existing file
 // otherwise, since a verifier is the client's own choice and may be guessed
-// or quoted by another caller. Overturned if a client is seen creating a file
-// another principal owns and failing its retry.
+// or quoted by another caller (RFC 7 section 2.10). The check is by
+// principal alone: every caller a share squashes, a None caller among them,
+// is the share's one Anonymous principal (RFC 18 section 6.2), so the check
+// does not separate squashed callers, and any of them quoting the verifier
+// is granted as the create was. Overturned if a client is seen creating a
+// file another principal owns and failing its retry, or if squashed callers
+// must be told apart.
 func (fs *Filesystem) openLocked(ctx context.Context, a *admitted, c vfs.Call, req vfs.OpenRequest, seen *vfs.File) (_ vfs.OpenResult, again bool, _ error) {
 	id := entity.NewFileID()
 	exclusive := req.Disposition == vfs.CreateNew && req.Create.Verifier != nil
