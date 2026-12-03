@@ -833,6 +833,56 @@ suites:
     blocking: false
     needs: [linux, host:dedicated]
     timeout: { test: 30m, cell: 100m }
+  # RFC 17 §8's benchmarks of the filesystem service, over the service as the node composes it
+  # (Badger on disk, the real journal, the wall clock) on DITTOFS_BENCH_DIR: per operation, each
+  # through the service and, where one exists, the store's or the engine's own call, so
+  # benchstat -col /via on bench.txt gives the service's overhead. By hand, at the full scale (the
+  # journal's defaults behind its mount probe), ten counts into {out}/bench.txt, the box, the
+  # scale and the concurrency printed above the first result; VFS_BENCH_COUNT=1 in the
+  # environment takes one count. Unset, DITTOFS_BENCH_DIR fails the cell before it runs, since every
+  # benchmark would skip and go test pass; a run that writes no benchmark line exits 2 as well.
+  # No -race: it changes the latency they measure. An explicit -timeout, as go test would
+  # otherwise stop a benchmark binary at 10 minutes. Every call's answer is checked, so a call
+  # that errs fails the cell; no figure does.
+  # decision: format exit, not go-json: go test -json sends no pass event for a passing
+  # benchmark, which a go-json cell grades as failed.
+  # decision: no known: file. A benchmark that refuses to run is a finding to fix.
+  # decision: after journal-bench-data in this file, so the dedicated host's night runs the
+  # nightly option after perf-night, on a quiet host.
+  vfs-bench:
+    cmd:
+      - { sh: 'test -n "$DITTOFS_BENCH_DIR" || { echo "set DITTOFS_BENCH_DIR to a directory on the device under test" >&2; exit 2; }; n=10; test -z "$VFS_BENCH_COUNT" || n=$VFS_BENCH_COUNT; case $n in [!1-9]*|*[!0-9]*) echo "VFS_BENCH_COUNT must be a number of 1 or more, without a leading zero" >&2; exit 2;; esac; DITTOFS_STRESS_SCALE=full go test -count=$n -timeout=110m -tags=vfs_load -run ^$ -bench . ./internal/vfs/integration/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; test $s -ne 0 || grep -q ^Benchmark {out}/bench.txt || { echo "no benchmark ran" >&2; exit 2; }; exit $s' }
+    tier: manual
+    timeout: { test: 120m, cell: 130m }
+    options:
+      # Every benchmark for one iteration at the small scale, on every pull request, so a change
+      # that breaks one, or makes a call it times err, fails a run rather than only a manual one.
+      # The cell's own directory is the device: the figures are not read, only the checks.
+      # decision: non-blocking on pull requests, as settings-scan-smoke is: a hosted runner's
+      # time for the composition has not settled yet. Make it blocking once it has.
+      smoke:
+        cmd:
+          - { sh: 'go test -count=1 -benchtime=1x -timeout=20m -tags=vfs_load -run ^$ -bench . ./internal/vfs/integration/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; test $s -ne 0 || grep -q ^Benchmark {out}/bench.txt || { echo "no benchmark ran" >&2; exit 2; }; exit $s' }
+        env: { DITTOFS_BENCH_DIR: "{out}", DITTOFS_STRESS_SCALE: small }
+        tier: pr
+        blocking: { pr: false }
+        timeout: { test: 25m, cell: 30m }
+      # The groups nightly on the dedicated host, one test per group, which test/vfs/bench-data.sh
+      # runs at the full scale, ten counts each, with its profiles and the box in meta.txt; dt's
+      # go-bench reader puts each night's medians in summary.json for dt history. Placed and
+      # graded as journal-bench-data is, whose comment says why; the figures are collected,
+      # never checked.
+      # decision: DITTOFS_BENCH_DIR is a directory beside journal-bench-data's on the host's data
+      # drive, which its owner is to confirm, as journal-bench-data's was.
+      nightly:
+        cmd: test/vfs/bench-data.sh {test} {out}
+        tests: [ops]
+        env: { DITTOFS_BENCH_DIR: /srv/perf/data/vfs-bench }
+        metrics: go-bench
+        tier: nightly
+        blocking: false
+        needs: [linux, host:dedicated]
+        timeout: { test: 45m, cell: 50m }
   # The system scenarios: a real server in a container, real clients, faults injected.
   # setup.sh takes a scenario by its file name, in its own directory. A run through dt is reported
   # by dt, and never posts to the scenarios' Slack channel.

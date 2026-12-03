@@ -153,7 +153,7 @@ jobs:
                 or .suite == "fuzz"
                 or .suite == "settings-scan-smoke"
                 or .suite == "reconcile-settings-smoke"
-                or IN(.name; "unit/windows", "integration/ad-dc", "integration/kerberos", "integration/mit-gss", "bench-smoke"))
+                or IN(.name; "unit/windows", "integration/ad-dc", "integration/kerberos", "integration/mit-gss", "bench-smoke", "vfs-bench/smoke"))
               | .slug = (.name | gsub("/"; "-")) | .nix = ((.tools // []) | map(".#" + .) | join(" "))
               | .job_timeout_minutes = .timeout_minutes + 15]' "$RUNNER_TEMP/plan.json" > "$RUNNER_TEMP/cells.json"
           jq . "$RUNNER_TEMP/cells.json"
