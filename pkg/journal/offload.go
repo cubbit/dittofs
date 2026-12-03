@@ -235,10 +235,7 @@ func (h *Handle) DropSuperseded(ctx context.Context, id FileID, extents []Extent
 // splitting a held extent would pass the index's cap on what removals add. It
 // takes the file append domain.
 func (h *Handle) Release(ctx context.Context, id FileID, extents []Extent) error {
-	if err := h.readOnly(); err != nil {
-		return err
-	}
-	return ErrNotImplemented
+	return h.j.core.Release(ctx, h.s, id, extents)
 }
 
 // readOnly is the core's read-only refusal (see Core.ReadOnlyRefusal for

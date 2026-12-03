@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/capacity"
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
@@ -235,6 +236,11 @@ type coreOptions struct {
 	// noLimit keeps the test helper's generous version limit off the core, so
 	// a test can hold a fresh core that issues nothing until it sets one.
 	noLimit bool
+	// noRetireStart keeps the retirement worker from being started by the
+	// build, so a test can arm its tick rhythm — or keep the tick out of
+	// what it observes — before it calls Start itself. No production path
+	// sets it.
+	noRetireStart bool
 	// clock replaces the helper's stopwatch clock, so a test can advance the
 	// sync bound's timer.
 	clock core.Clock
@@ -332,11 +338,13 @@ type Core struct {
 	repackedBytes         atomic.Uint64
 	// offeredBytes and markedBytes are the offload counters: the bytes the
 	// offers handed the callers and the bytes the reports marked, the
-	// figures Stats carries and the pass's span names.
-	offeredBytes atomic.Uint64
-	markedBytes  atomic.Uint64
-	tracer       core.Tracer
-	accountSpy   func(index.HeldDelta)
+	// figures Stats carries and the pass's span names. releasedBytes is the
+	// release counter: the bytes the journal's releases stopped holding.
+	offeredBytes  atomic.Uint64
+	markedBytes   atomic.Uint64
+	releasedBytes atomic.Uint64
+	tracer        core.Tracer
+	accountSpy    func(index.HeldDelta)
 
 	// stepSpy is a test seam that stands between Account's counter updates, so
 	// a test can read the counters with one applied and the next not.
@@ -1100,7 +1108,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	// the records the disk still holds ride in them. Overturned by the
 	// rebuild hand-off always carrying its open payload, which would close
 	// this to every set.
-	if freshSet {
+	if freshSet && !o.noRetireStart {
 		c.retiring.Start()
 	}
 	c.addStop(c.retirer.Stop)
@@ -1226,11 +1234,16 @@ func (c *Core) Durability() *durability.Durability { return c.dur }
 // layer's own read-only check, the one the headroom's and the content
 // admission's Admit ask first.
 //
-// decision: it serves only the record calls that do not append through the
-// datapath yet — Release, MarkOffloaded, Unmark, Hold, Unhold and Stamp —
-// so each gets the refusal before its stub answers. Each of them stops
-// asking it once it appends through headroom.Admit, which asks the same
-// check, and this method goes with the last of them: two gates on one
+// decision: it serves the record calls whose read-only refusal must come
+// before anything else they answer. Hold, Unhold and Stamp do not append
+// through the datapath yet, so each gets the refusal before its stub answers.
+// MarkOffloaded, Unmark and Release do append, and their Admit asks the same
+// check per record, but only after their shape checks, their probes and, for
+// MarkOffloaded below half the headroom, a mark that appends nothing and
+// never reaches Admit: a journal that cannot append must refuse the call
+// before it names what the call would have refused, or sets a bit in memory.
+// Each stub stops asking it once its path lands; the method goes when no
+// call needs the refusal ahead of its own Admit, since two gates on one
 // append would drift apart.
 func (c *Core) ReadOnlyRefusal() error { return c.dur.Admit() }
 
@@ -1361,6 +1374,12 @@ func (c *Core) AfterRetirementTick(fn func()) { c.retiring.AfterTick(fn) }
 // decision). Drop the method with those tests, or give it a production
 // caller, once anything but a test must pause reclamation.
 func (c *Core) HoldRetirements() { c.retiring.Stop() }
+
+// SetRetireTick sets the retirement worker's tick rhythm, before the worker
+// starts. It has no production caller: a test keeps the tick's scan out of
+// what it observes, so an offer's own kick is the only thing driving the
+// passes it counts.
+func (c *Core) SetRetireTick(d time.Duration) { c.retiring.SetTickEvery(d) }
 
 // CopyHeldBytes returns the record bytes of repack copies held out of the
 // shares' tallies, whose sources are not yet retired. It reports the

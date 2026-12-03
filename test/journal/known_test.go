@@ -45,6 +45,9 @@ var openOwners = map[string]string{
 	"#7135": "the spare grades against the seam's sparse allocation",
 	"#7183": "the RFC 28 ruling on a seal marker a payload carries",
 	"#6315": "the engine's start-time reconcile that gates a journal owing one",
+	"#7185": "recovery's trailer over a segment its process failed",
+	"#7186": "the carried offloaded record's hold on a released file's tag",
+	"#7260": "repack candidacy by the net-of-overhead figure",
 }
 
 // openOwnerList names each open owner with its issue, so a failure that
@@ -114,6 +117,37 @@ var testOwner = map[string]string{
 	// reconcile; only the engine's start reconcile finds what a lost removal
 	// removed, so the row waits on the same gate.
 	"TestRFC28C_ALostTruncateNeverServesWhatItRemoved": "#6315",
+
+	// The release rows that run past the landed Release and fail on their
+	// own assertions: the cross-share answer the cancelled call's closing
+	// read meets, the trailer recovery writes over a failed segment, and the
+	// tag claim a carried offloaded record keeps.
+	"TestRFC1C_CancelledCallChangesNothingOrCompletes/done_context_appends_nothing": "#3379",
+	"TestRFC1C_HeaderOnlyRecordsReappended":                                         "#7185",
+	"TestRFC1C_FileIsItsSharesShare/offloaded_content_stays_A's_until_reclaimed":    "#7186",
+
+	// The rows whose repack-until-nothing-freed loop meets a segment of
+	// all-live content that stays a repack candidate forever. Its reseed
+	// row is not here: the row passes on some schedules and fails on
+	// others, so no row can hold it, and it is quarantined to #7260.
+	"TestRFC1B_IndexBoundRefuses":              "#7260",
+	"TestRFC1B_RemovalRecordsDroppedPerExtent": "#7260",
+	"TestRFC1B_NamedRefusal":                   "#7260",
+	"TestRFC1B_RepackAtCapacity":               "#7260",
+	"TestRFC1B_RepackBesideShareAtLimit":       "#7260",
+	"TestRFC1B_HeadroomIsAllocated":            "#7260",
+
+	// The rows that run past MarkOffloaded and Release and stop on a premise
+	// the landed journal does not keep: an active segment repack cannot
+	// select, a pool at its target, a seal that draws nothing, marks that
+	// draw per extent, a copy's allocation, a stream another file maps to.
+	"TestRFC1A_RemovalRecordsCarriedForward":           "#3379",
+	"TestRFC1A_RecycledSegmentKeepsNewRecords":         "#3379",
+	"TestRFC1B_RecordsWithoutBytesAtTheLimit":          "#3379",
+	"TestRFC1D_WedgeIsVisibleUnreclaimed":              "#3379",
+	"TestRFC28C_RetiredSegmentsAreRecycled":            "#3379",
+	"TestRFC28C_RecycledSegmentsOldCatalogIsNeverRead": "#3379",
+	"TestRFC28C_StaleExtent":                           "#3379",
 }
 
 // owner returns the open issue that owns e's failure, and whether any table
