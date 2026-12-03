@@ -27,7 +27,7 @@ import (
 
 // The numbers the loopback rows read, from RFC 5531 section 9.2 and RFC 8881
 // section 16.2, and the first and last member codes some minor version
-// defines, of RFC 7530 section 16 and RFC 7862 section 15.
+// defines, of RFC 7530 section 16 and RFC 8276 section 8.
 const (
 	authBadVerf    = 3 // AUTH_BADVERF
 	authDH         = 3 // the AUTH_DH flavour, which no server serves
