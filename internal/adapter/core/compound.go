@@ -25,15 +25,16 @@ type member struct {
 // the bytes after the compound's own arguments. It refuses a Count past the
 // row's MaxMembers with ErrTooLong before it reads a member. Each member's
 // code is read with the members table's ReadOp, which takes at least one
-// byte, and its arguments with that row's Decode, which takes no more than
-// are left; the walk moves on by the bytes each took.
+// byte, its row's Versions checked against v, and its arguments read with
+// that row's Decode, which takes no more than are left; the walk moves on by
+// the bytes each took.
 //
-// It returns the members that decoded and, where one did not or names a code
-// the table lacks, that member's index, its code where it was read, and its
-// error, the members before it to run first. With every member decoded, bytes
-// left after the last are the compound's decode error, and no member is
-// returned. A refusal of the compound whole, its cap or its trailing bytes,
-// comes back with at -1.
+// It returns the members that decoded and, where one did not, names a code
+// the table lacks or is refused for its version, that member's index, its
+// code where it was read, and its error, the members before it to run first.
+// With every member decoded, bytes left after the last are the compound's
+// decode error, and no member is returned. A refusal of the compound whole,
+// its cap or its trailing bytes, comes back with at -1.
 func members(row *Op, inv Invocation, rest []byte, v Version) (ms []member, at int, code uint32, err error) {
 	if inv.Count > row.MaxMembers {
 		return nil, -1, 0, fmt.Errorf("%w: %d members, past the cap of %d", ErrTooLong, inv.Count, row.MaxMembers)
@@ -55,6 +56,15 @@ func members(row *Op, inv Invocation, rest []byte, v Version) (ms []member, at i
 		op := tb.Ops[c]
 		if op == nil {
 			return ms, i, c, fmt.Errorf("%w: member %d's code %d", ErrNotSupported, i, c)
+		}
+		// decision: a member's version is judged before its arguments are
+		// read, so one outside its row's Versions is never decoded: it takes
+		// every byte left, as a code no version defines does, and is refused
+		// with ErrVersion, never a decode error, however its bytes read under
+		// v (§4.7). Overturned if a protocol's compound needs a member's
+		// arguments read before its version is judged.
+		if v < op.Versions.First || v > op.Versions.Last {
+			return ms, i, c, fmt.Errorf("%w: member %d's code %d at version %d", ErrVersion, i, c, v)
 		}
 		minv, m, err := op.Decode(rest, v)
 		if err == nil && (m < 0 || m > len(rest)) {
@@ -83,11 +93,14 @@ func roleOf(op *Op, inv Invocation, r *Request) Role {
 
 // judge says whether a compound runs whole while draining: each member's
 // role, its row's or its Invocation's over its decoded arguments, asked
-// before Resolve, is one the drain serves, and every member decoded. It marks
-// each member whose role is none as refused, and collects every filehandle
-// the members name, from which the drain's error is decided once for the
-// whole compound.
-func judge(ms []member, decoded bool, r *Request) (whole bool, handles []vfs.Handle) {
+// before Resolve, is one the drain serves, and decoded, whether the walk,
+// which ended in err, met no member that does not decode. A member refused
+// for its version is not one: it takes no role, and the compound is judged by
+// the members before it (§4.7). It marks each member whose role is none as
+// refused, and collects every filehandle the members name, from which the
+// drain's error is decided once for the whole compound.
+func judge(ms []member, err error, r *Request) (whole, decoded bool, handles []vfs.Handle) {
+	decoded = err == nil || errors.Is(err, ErrVersion)
 	whole = decoded
 	for i := range ms {
 		m := &ms[i]
@@ -96,7 +109,7 @@ func judge(ms []member, decoded bool, r *Request) (whole bool, handles []vfs.Han
 		}
 		handles = append(handles, handlesOf(m.inv)...)
 	}
-	return whole, handles
+	return whole, decoded, handles
 }
 
 // compound runs a compound row's request from its members' walk to out:
@@ -238,12 +251,12 @@ func (p *pipeline) compound(tr *track, h Header, r *Request, tb *OpTable, row *O
 	// the service, so it is a new request, which the drain judges (§3.1).
 	var drained error // the drain's error, which every member it refuses gets
 	if p.draining.Load() {
-		if whole, handles := judge(ms, err == nil, r); !whole {
+		if whole, decoded, handles := judge(ms, err, r); !whole {
 			// A member that does not decode counts as refused with a NoReply
 			// row, and a compound with any member refused with one answers
 			// nothing and runs nothing; any other runs to its first refused
 			// member and is answered there (§4.7).
-			silent := err != nil
+			silent := !decoded
 			drained = ErrDraining
 			if !silent {
 				// decision: asked before any member resolves, under r.Call,
@@ -392,17 +405,22 @@ func (p *pipeline) compound(tr *track, h Header, r *Request, tb *OpTable, row *O
 	}
 
 	if err != nil && !failed && !cancelled {
-		// The member that did not decode, or names a code the table lacks,
-		// once the members before it have run, counted where a request
-		// alone's would be: a code the table lacks at route, the rest at
-		// decode_args.
-		if errors.Is(err, ErrNotSupported) {
+		// The member that did not decode, names a code the table lacks or is
+		// refused for its version, once the members before it have run,
+		// counted where a request alone's would be: a code the table lacks
+		// and a version refused at route, the rest at decode_args. A version
+		// refusal is mapped with the member's row, as a request alone's is.
+		var op *Op
+		if errors.Is(err, ErrVersion) {
+			op = mt.Ops[code]
+		}
+		if errors.Is(err, ErrNotSupported) || errors.Is(err, ErrVersion) {
 			mts.refused(stageRoute)
 		} else {
 			mts.refused(stageDecodeArgs)
 		}
 		var send bool
-		status, send, _ = p.mapped(tr, mt.Errors, err, nil, v, true)
+		status, send, _ = p.mapped(tr, mt.Errors, err, op, v, true)
 		sum.add(stageMapError, p.since(tr))
 		if !send {
 			p.unanswered(tr, h, tb, reply, err, release)

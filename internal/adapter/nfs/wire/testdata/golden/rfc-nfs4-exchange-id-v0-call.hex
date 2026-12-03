@@ -1,0 +1,15 @@
+# An NFSv4.0 COMPOUND of one EXCHANGE_ID, code 42, which NFSv4.1 defines (RFC 8881 section
+# 18.35), cut short after its client owner's verifier: its arguments decode under no minor version.
+0000006a  # xid
+00000000  # CALL
+00000002  # RPC version 2
+000186a3  # program NFS
+00000004  # version 4
+00000001  # procedure COMPOUND
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000000  # tag: empty
+00000000  # minor version 0
+00000001  # one operation
+0000002a  # OP_EXCHANGE_ID
+11223344 55667788  # eia_clientowner.co_verifier, and no co_ownerid after it

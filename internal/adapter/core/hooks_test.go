@@ -388,7 +388,8 @@ func Judge(
 	r *Request,
 ) (whole bool, handles []vfs.Handle) {
 	ms, _, _, err := members(row, inv, rest, v)
-	return judge(ms, err == nil, r)
+	whole, _, handles = judge(ms, err, r)
+	return whole, handles
 }
 
 // SetListen sets the socket opener s binds with, on s alone: no real bind
