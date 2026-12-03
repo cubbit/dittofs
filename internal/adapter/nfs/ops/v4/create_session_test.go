@@ -1164,7 +1164,7 @@ func TestCreateSessionClosedList(t *testing.T) {
 	got = n.createOn(t, request(plain(rn), open), plainAsk(cl, seq), refuse)
 
 	if ids := open.IDs(); len(ids) != 0 {
-		t.Errorf("a replay bound %x, want none: only a build binds", ids)
+		t.Errorf("a replay with no back channel bound %x, want none", ids)
 	}
 
 	_ = got

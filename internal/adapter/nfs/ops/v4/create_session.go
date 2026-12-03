@@ -173,18 +173,19 @@ func (h *Handlers) fromRecord(
 
 	switch a.Sequence {
 	case rec.NFS4.SessionSeq:
-		return replay(stored.ID, rec, r.Conn != nil && r.Conn.TLS())
+		res, again, err := replay(stored.ID, rec, r.Conn != nil && r.Conn.TLS())
+		if err != nil {
+			return res, again, err
+		}
+
+		if err := h.reattach(ctx, r, stored, res.Ok); err != nil {
+			return createSessionRes{}, false, err
+		}
+
+		return res, false, nil
 	case rec.NFS4.SessionSeq + 1:
 	default:
 		return createSessionRes{}, false, errSeqMisordered
-	}
-
-	info := vfs.ClientInfo{
-		Protocol: stored.Protocol,
-		Name:     stored.Name,
-		Boot:     stored.Boot,
-		Protect:  stored.Protect,
-		Recovery: stored.Recovery,
 	}
 
 	// A proposal still held under a client the record names is spent: a
@@ -196,8 +197,55 @@ func (h *Handlers) fromRecord(
 		ctx,
 		r,
 		a,
-		base{info: info, prev: stored.Adapter, rec: rec, confirm: spent.Confirm},
+		base{info: clientInfo(stored), prev: stored.Adapter, rec: rec, confirm: spent.Confirm},
 	)
+}
+
+// clientInfo is the client's record as Connect takes it: the fields the
+// adapter does not write are the record's own.
+func clientInfo(stored vfs.ClientRecord) vfs.ClientInfo {
+	return vfs.ClientInfo{
+		Protocol: stored.Protocol,
+		Name:     stored.Name,
+		Boot:     stored.Boot,
+		Protect:  stored.Protect,
+		Recovery: stored.Recovery,
+	}
+}
+
+// reattach registers a replay's connection with the session whose back channel
+// the stored reply bound, when this node holds that session and it is the
+// client's own: a replay with no back channel, or one whose session is gone or
+// another client's, calls nothing.
+//
+// decision: a replay answers the stored reply and writes nothing (RFC 21
+// section 3.5), except where the stored reply set CONN_BACK_CHAN and this node
+// still holds the session: then it binds the connection to the session's fore
+// channel and to its back channel and calls Connect again before the reply, as
+// section 3.4 has every back channel re-register, so a client whose first
+// Connect failed gets its callbacks; a failed Connect answers its error, not
+// the stored reply. Known exception: a client confirmed before whose
+// CREATE_SESSION bound no back channel, and whose Connect after AddSession
+// failed, is answered OK on a resend with its callbacks still unregistered on
+// this node, since the record cannot tell that build from a confirm whose
+// Connect already ran; its next CREATE_SESSION registers them. Overturned when
+// the record or the service can tell the two apart.
+func (h *Handlers) reattach(
+	ctx context.Context,
+	r *core.Request,
+	stored vfs.ClientRecord,
+	ok *createSessionResOk,
+) error {
+	if ok.Flags&flagBackChan == 0 {
+		return nil
+	}
+
+	sess, held := h.Sessions.Get(protocol.SessionID(ok.SessionID))
+	if !held || sess.Client != stored.ID {
+		return nil
+	}
+
+	return h.attach(ctx, r, sess, clientInfo(stored), false)
 }
 
 // replay answers a sequence ID the record has applied with the reply it
@@ -207,13 +255,7 @@ func (h *Handlers) fromRecord(
 // clear answers a resend over TLS too, since it leaks nothing (RFC 20 section 5.5,
 // RFC 21 section 11.2).
 //
-// decision: a replay is a pure answer: it binds no connection and registers no
-// callbacks, since RFC 21 section 3.5 has a resent sequence ID answered the
-// stored reply and nothing written. The new connection reaches the fore channel
-// through SEQUENCE; BIND_CONN_TO_SESSION binds it to the back channel, and
-// BACKCHANNEL_CTL registers the callbacks again. Known exception: when attach's
-// Connect failed after AddSession, a resend is answered OK with the callbacks
-// still unregistered. Overturned when a replay re-registers them.
+// A replay writes nothing; reattach is its one exception (RFC 21 section 3.5).
 func replay(id vfs.ClientID, rec wire.ClientRec, tls bool) (createSessionRes, bool, error) {
 	if len(rec.NFS4.SessionReply) == 0 || rec.NFS4.SessionTLS && !tls {
 		return createSessionRes{}, false, errSeqMisordered
