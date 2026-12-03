@@ -185,16 +185,106 @@ func TestDropSupersededHeldUpAcrossARestart(t *testing.T) {
 // A drop races a repack copy: a repack of E's segment holds its durable copy
 // of E before the repoint, and DropSuperseded of E's [16,48) runs inside
 // that window. The cut waits out the copy and drops the part where the copy
-// put it, so after a crash and a restart [16,48) never reads E. The drop's
-// own pin on E's segment keeps the unit from retiring it, so the source
-// stands past the repoint and is withheld by a loss record of its own. A cut
-// that does not wait drops the source's part alone, and the copy serves it
-// again; a drop that does not withhold the source serves it from there.
+// put it, so after a crash and a restart [16,48) never reads E. A cut that
+// does not wait drops the source's part alone, and the copy serves it again.
+//
+// With the source kept standing past the unit — something else still holds
+// its segment, so the unit does not retire it — the drop names it by a loss
+// record of its own from the guard's ledger of the placements the repack
+// moved away, or the restart serves E's dropped part from it.
 func TestDropSupersededWaitsOutARepackCopy(t *testing.T) {
+	for _, keep := range []bool{false, true} {
+		t.Run(map[bool]string{false: "source retired", true: "source kept"}[keep], func(t *testing.T) {
+			dropRaceRow(t, keep)
+		})
+	}
+}
+
+// A piece the repack moves twice while a drop wants it — from E's segment S
+// to A while a first call waits on that flight and is cancelled, then from A
+// to B before the call is repeated — leaves both S and A standing, each a
+// placement at E's version under a sequence number of its own. The repeat
+// finds the piece only at B; it names S and A from the guard's ledger of the
+// placements the repack moved away, so a restart never serves E's dropped
+// part from either.
+func TestDropSupersededNamesEveryPlacementAcrossCalls(t *testing.T) {
+	p := plantDrop(t)
+	j, h := p.open(t)
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	dropped := []Extent{{Off: 16, Len: 32}}
+	j.core.Liveness().SetDeferred(2, true) // S stands past its unit
+
+	// The first call waits on the flight copying S, and is cancelled there.
+	held, resume := make(chan struct{}), make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	j.core.SetCutHooks(cancel, nil, func(seg core.SegmentID) {
+		if seg == 2 {
+			close(held)
+			<-resume
+		}
+	})
+	repacked := make(chan error, 1)
+	go func() {
+		_, err := j.Repack(t.Context(), 1<<30, RepackScope{Segments: []SegmentID{2}})
+		repacked <- err
+	}()
+	<-held
+	if pending, err := h.DropSuperseded(ctx, fileOf(1), dropped, Version{Counter: 5}); err == nil {
+		t.Fatalf("the first call answered %v done, want the cancellation inside its wait", pending)
+	}
+	j.core.SetCutHooks(nil, nil, nil)
+	close(resume)
+	if err := <-repacked; err != nil {
+		t.Fatalf("the repack of S: %v", err)
+	}
+
+	// The second move, A to B, with A kept standing too.
+	at, ok := j.core.Index().Lookup(fileOf(1), 16)
+	if !ok || at.Record.Segment == 2 {
+		t.Fatalf("after the first repack the dropped part sits at %+v (held %v), want a copy outside S", at.Record, ok)
+	}
+	a := at.Record.Segment
+	for i := range j.core.Streams().Len() {
+		if open, ok := j.core.Streams().Stream(i).OpenSegment(); ok && open == a {
+			if _, err := j.core.Streams().Stream(i).SealOpen(a, true); err != nil {
+				t.Fatalf("seal A: %v", err)
+			}
+		}
+	}
+	j.core.Liveness().SetDeferred(a, true) // A stands past its unit
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	if _, err := j.Repack(t.Context(), 1<<30, RepackScope{Segments: []SegmentID{SegmentID(a)}}); err != nil {
+		t.Fatalf("the repack of A: %v", err)
+	}
+	if at, ok := j.core.Index().Lookup(fileOf(1), 16); !ok || at.Record.Segment == a || at.Record.Segment == 2 {
+		t.Fatalf("after the second repack the dropped part sits at %+v (held %v), want it moved on from A", at.Record, ok)
+	}
+
+	if pending, err := h.DropSuperseded(t.Context(), fileOf(1), dropped, Version{Counter: 5}); err != nil || len(pending) != 0 {
+		t.Fatalf("the repeat = %v, %v, want the drop done", pending, err)
+	}
+	if err := p.fixture.seam.Crash(); err != nil {
+		t.Fatalf("crash: %v", err)
+	}
+	_ = j.Close()
+	p.fs.FS = p.fixture.seam.FS()
+	_, h2 := p.open(t)
+	wantDropped(t, h2, "after a crash past the repeat")
+}
+
+func dropRaceRow(t *testing.T, keepSource bool) {
 	p := plantDrop(t)
 	j, _ := p.open(t)
 	if err := j.core.WaitSpares(t.Context()); err != nil {
 		t.Fatalf("WaitSpares: %v", err)
+	}
+	if keepSource {
+		j.core.Liveness().SetDeferred(2, true)
 	}
 	h := shareOf(t, j, 1)
 	held := make(chan struct{})
@@ -271,25 +361,34 @@ func TestDropSupersededHoldsItsSegmentUntilTheLoss(t *testing.T) {
 	p := plantAck(t, []raw.Record{e0, rawRecordWriteOf(201, 4, 8, 0x44, fileOf(2))}, []raw.Record{e}, 0, []raw.Record{rawRecordWriteOf(400, 7, 8, 0x77, fileOf(3))})
 	p.fault.Store(false)
 	j, h := p.open(t)
-	j.core.SetCutHooks(nil, func() {
-		// As the retirement worker would: a segment nothing holds retires.
+	// Once E is cut and before its loss record is written, segment 2 holds
+	// no byte: the retirement worker, if the pin did not hold it, would
+	// retire it here.
+	reached := false
+	j.core.SetDropCut(func() {
+		reached = true
 		if !j.core.Liveness().Held(2) {
 			if _, err := j.core.Retire(2, segment.NotHeld); err != nil {
 				t.Errorf("the worker's retirement of segment 2: %v", err)
 			}
 		}
-	}, nil)
-	if pending, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 0, Len: 48}}, Version{Counter: 5}); err != nil || len(pending) != 0 {
-		t.Fatalf("DropSuperseded of E whole = %v, %v, want it done", pending, err)
+	})
+	pending, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 0, Len: 48}}, Version{Counter: 5})
+	if !reached {
+		t.Fatalf("the drop never reached the point after its cut, want the window the pin covers driven")
 	}
+	// What a restart serves first: the answer comes after.
 	if err := p.fixture.seam.Crash(); err != nil {
 		t.Fatalf("crash: %v", err)
 	}
 	_ = j.Close()
 	p.fs.FS = p.fixture.seam.FS()
 	_, h2 := p.open(t)
-	if got, missing := readBytes(t, h2, fileOf(1), 0, 16); len(missing) != 1 || bytes.Contains(got, []byte{0x10}) {
-		t.Fatalf("after the restart [0,16) read %x missing %v, want it missing and never E0 under the dropped E", got, missing)
+	if got, missing := readBytes(t, h2, fileOf(1), 0, 16); bytes.Contains(got, []byte{0x10}) {
+		t.Fatalf("after the restart [0,16) read %x missing %v, want never E0 under the dropped E", got, missing)
+	}
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("DropSuperseded of E whole = %v, %v, want it done", pending, err)
 	}
 }
 
@@ -611,6 +710,112 @@ func TestDropSupersededCopiesTheKeptPartBeforeItsLoss(t *testing.T) {
 			_, h2 := p.open(t)
 			if got, missing := readBytes(t, h2, fileOf(1), 0, 16); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{0x55}, 16)) {
 				t.Fatalf("after the crash the kept [0,16) read %x missing %v, want E's bytes: a loss record outlived the copy of the part it keeps", got, missing)
+			}
+		})
+	}
+}
+
+// plantNarrowUnnamed plants W1 of file 2 in segment 1; E of file 1, W2 of file
+// 2 over W1 and R of file 4 in segment 2, whose trailer is overwritten so its
+// catalog no longer verifies; and a write of file 3 in segment 3. The fault
+// fails every read touching W2's header while it is on, so nothing names W2
+// once the scan reaches it, and R, after W2 in the same segment, reads.
+func plantNarrowUnnamed(t *testing.T) *ackPlant {
+	t.Helper()
+	w1 := rawRecordWriteOf(200, 3, 16, 0x11, fileOf(2))
+	e := rawRecordWrite(300, 5, 16, 0x55)
+	w2 := rawRecordWriteOf(301, 6, 16, 0x22, fileOf(2))
+	r := rawRecordWriteOf(302, 7, 16, 0x33, fileOf(4))
+	p := plantAck(t, []raw.Record{w1}, []raw.Record{e, w2, r}, 1, []raw.Record{rawRecordWriteOf(400, 8, 8, 0x77, fileOf(3))})
+	f, err := p.fixture.seam.FS().Open(format.SegmentName(2))
+	if err != nil {
+		t.Fatalf("open segment 2: %v", err)
+	}
+	size, err := f.Size()
+	if err != nil {
+		t.Fatalf("size of segment 2: %v", err)
+	}
+	if _, err := f.WriteAt(bytes.Repeat([]byte{0xAB}, raw.TrailerSize), size-raw.TrailerSize); err != nil {
+		t.Fatalf("overwrite segment 2's trailer: %v", err)
+	}
+	if err := errors.Join(f.Sync(), f.Close()); err != nil {
+		t.Fatalf("close segment 2: %v", err)
+	}
+	return p
+}
+
+// wantReadsBack fails unless R of file 4 reads back whole on a plain open of
+// p, with no loss of it on record: a readable record after an acknowledged
+// range stays held.
+func wantReadsBack(t *testing.T, p *ackPlant) {
+	t.Helper()
+	j, h := p.open(t)
+	if got, missing := readBytes(t, h, fileOf(4), 0, 16); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{0x33}, 16)) {
+		t.Fatalf("R after the range read %x missing %v, want its bytes", got, missing)
+	}
+	if slices.ContainsFunc(j.Losses(), func(l LossEvent) bool { return l.File == fileOf(4) }) {
+		t.Fatalf("the open after the acknowledgement published a loss of R, want none")
+	}
+}
+
+// The ranges a plain open names are the bytes no read returns, never the
+// read window around them: acknowledging exactly those ranges, in one call,
+// opens the journal, and R — readable, after the range in its segment —
+// reads back with no loss record.
+func TestAcknowledgeUnreadableKeepsAReadableRecordAfterTheRange(t *testing.T) {
+	p := plantNarrowUnnamed(t)
+	_, err := Open(t.Context(), p.fixture.dir, Version{}, p.fixture.id, nil, p.opts(nil)...)
+	var ur *UnreadableRangesError
+	if !errors.As(err, &ur) {
+		t.Fatalf("the plain open = %v, want an UnreadableRangesError", err)
+	}
+	res, err := AcknowledgeUnreadable(t.Context(), p.fixture.dir, p.fixture.id, nil, ur.Ranges, p.opts(nil)...)
+	if err != nil {
+		t.Fatalf("AcknowledgeUnreadable of the ranges the open named %+v: %v", ur.Ranges, err)
+	}
+	if !res.Unnamed {
+		t.Fatalf("AcknowledgeUnreadable answered %+v, want Unnamed set", res)
+	}
+	p.segmentTwoGone(t)
+	wantReadsBack(t, p)
+}
+
+// An acknowledged range narrower than its segment opens past its own end:
+// with only W2's record failing to read and only W2's bytes acknowledged,
+// the open proceeds and R, after W2, reads back with no loss record.
+func TestAcknowledgeUnreadableOpensPastANarrowRange(t *testing.T) {
+	p := plantNarrowUnnamed(t)
+	name, off, _ := p.fs.r.get()
+	w2 := format.RecordSize(format.KindWrite, 16)
+	p.fs.r.set(name, off, off+w2)
+	ack := []SegmentRange{{Segment: 2, Off: off, Len: w2}}
+	res, err := AcknowledgeUnreadable(t.Context(), p.fixture.dir, p.fixture.id, nil, ack, p.opts(nil)...)
+	if err != nil {
+		t.Fatalf("AcknowledgeUnreadable of W2's bytes alone %+v: %v", ack, err)
+	}
+	if !res.Unnamed {
+		t.Fatalf("AcknowledgeUnreadable answered %+v, want Unnamed set", res)
+	}
+	p.segmentTwoGone(t)
+	wantReadsBack(t, p)
+}
+
+// A failed read reaching outside every acknowledged range still fails the
+// open: acknowledging a range the failing reads do not fall inside —
+// before them in their segment, or in another segment — answers the
+// unreadable ranges.
+func TestAcknowledgeUnreadableOutsideTheFailingReadsStillFails(t *testing.T) {
+	for name, ranges := range map[string]func(off int64) []SegmentRange{
+		"same segment, before the failing reads": func(off int64) []SegmentRange { return []SegmentRange{{Segment: 2, Off: 0, Len: off}} },
+		"another segment":                        func(int64) []SegmentRange { return []SegmentRange{{Segment: 3, Off: 0, Len: 1 << 30}} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := plantUnnamed(t)
+			_, off, _ := p.fs.r.get()
+			_, err := AcknowledgeUnreadable(t.Context(), p.fixture.dir, p.fixture.id, nil, ranges(off), p.opts(nil)...)
+			var ur *UnreadableRangesError
+			if !errors.As(err, &ur) {
+				t.Fatalf("AcknowledgeUnreadable of %+v = %v, want an UnreadableRangesError", ranges(off), err)
 			}
 		})
 	}

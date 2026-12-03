@@ -290,6 +290,7 @@ type Core struct {
 	cutGuard      *reclaim.CutGuard   // orders a drop's cut of a record against the pass's copies of it
 	cutWaiting    func()              // a test seam run as a cut waits out a repack flight; nil in production
 	cutHeld       func()              // a test seam run once a cut holds its records dropping; nil in production
+	dropCut       func()              // a test seam run once a drop has cut a segment's pieces, before their loss records; nil in production
 	openPayload   bool                // the set carried the open registration Continue asks the credential of
 	unread        *unread.Set         // the records no read returned, kept for the per-segment rows
 	reconcile     reconcileState      // the metadata reconcile's debt: unrecorded pieces, counted ranges, the owed flag

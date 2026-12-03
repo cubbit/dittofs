@@ -86,9 +86,33 @@ func (c *Core) DropSuperseded(ctx context.Context, s *Share, id core.FileID, ext
 		}
 		return sortExtents(out)
 	}
+	// Each piece the drop finds is wanted against the repack's moves
+	// (reclaim.CutGuard.Want) before its placements are read again: a unit
+	// that moves it between the rounds, while a wait sits one out, or after
+	// a failed call records the placement it displaced, for the cut to
+	// withhold (withholdMoved). The wants end once nothing is left to drop;
+	// a call that ends with pieces pending or an error leaves them, for its
+	// repeat's wants to ride on, as the acknowledgement's drop does.
+	type wantKey struct {
+		e core.Extent
+		v core.Version
+	}
+	wanted := map[wantKey]func(){}
+	unwantAll := func() {
+		for _, unwant := range wanted {
+			unwant()
+		}
+	}
 	limit := 0
 	for round := 0; ; round++ {
 		bySeg := c.superseded(id, extents, through)
+		for _, ps := range bySeg {
+			for _, q := range ps {
+				if k := (wantKey{q.Extent, q.Version}); wanted[k] == nil {
+					wanted[k] = c.cutGuard.Want(id, q.Extent, q.Version)
+				}
+			}
+		}
 		owed := c.owed(s.Tag, id, extents)
 		next, found := core.SegmentID(0), false
 		segs := 0
@@ -101,11 +125,14 @@ func (c *Core) DropSuperseded(ctx context.Context, s *Share, id core.FileID, ext
 			}
 		}
 		if round == 0 {
-			limit = 4*segs + 16
+			limit = dropRoundsPerSegment*segs + dropRoundsSlack
 		}
 		if !found {
 			pending := pendingOf(bySeg, owed)
 			c.unread.SetPending(id, len(pending) > 0)
+			if len(pending) == 0 {
+				unwantAll()
+			}
 			return pending, nil
 		}
 		if c.selector.UnreadLive(next) {
@@ -129,6 +156,28 @@ func (c *Core) DropSuperseded(ctx context.Context, s *Share, id core.FileID, ext
 		}
 	}
 }
+
+// The drop's rounds are bounded from the segments its first round found,
+// held pieces and owed losses together: a bound recounted each round would
+// shrink as segments leave and refuse a drop still making progress.
+//
+// A round does one of four things to a segment: drops its pieces
+// (dropSegment), waits out a repack flight copying them out of it (the
+// round that holdSegment answers no pieces from), retires it for a loss
+// an earlier call registered (retireAcked), or sets it aside as pinned. A
+// segment the first round found costs at most one wait-out, one round in
+// the segment the flight moved its pieces to, a second wait-out there, and
+// its retirement or its drop.
+const (
+	// dropRoundsPerSegment is those four rounds per segment the first
+	// round found.
+	dropRoundsPerSegment = 4
+	// dropRoundsSlack is the rounds the bound allows beyond them for a
+	// journal whose repack keeps moving the pieces — copy segments set aside
+	// as pinned, flights over segments the first round never saw — before
+	// the drop answers that it kept finding its pieces moved.
+	dropRoundsSlack = 16
+)
 
 // keys returns m's keys as a set.
 func keys[V any](m map[core.SegmentID]V) map[core.SegmentID]bool {
@@ -197,18 +246,13 @@ func (c *Core) offloadedAt(id core.FileID, p index.Placed) bool {
 // repack that retires seg copies every live record of it forward — the kept
 // parts among them — and waits those copies durable before it appends a loss
 // record (reclaim.Pass), so no loss record withholds a record whose kept part
-// stands nowhere else. The segment is held against every retirement from
-// before the cut until the loss records are synced: the cut may leave it
-// holding nothing, and an unlink before the loss records would leave no
-// record on disk naming the drop.
+// stands nowhere else. Each registered loss counts against seg until the
+// repack carries its record, and the count is raised before the cut, so the
+// segment is held against every retirement from the piece's cut until its
+// loss record is synced: the cut may leave it holding nothing, and an
+// unlink before the loss records would leave no record on disk naming the
+// drop.
 func (c *Core) dropSegment(ctx context.Context, id core.FileID, seg core.SegmentID, extents []core.Extent, through core.Version) error {
-	c.liveness.SetDeferred(seg, true)
-	pinned := true
-	defer func() {
-		if pinned {
-			c.liveness.SetDeferred(seg, false)
-		}
-	}()
 	owner, _ := c.index.Owner(id)
 	pieces, release, err := c.holdSegment(ctx, id, seg, extents, through)
 	if err != nil {
@@ -252,8 +296,9 @@ func (c *Core) dropSegment(ctx context.Context, id core.FileID, seg core.Segment
 	if err != nil || len(pieces) == 0 {
 		return err
 	}
-	pinned = false
-	c.liveness.SetDeferred(seg, false)
+	if c.dropCut != nil {
+		c.dropCut()
+	}
 	return c.retireAcked(ctx, seg)
 }
 
@@ -288,6 +333,16 @@ func (c *Core) holdSegment(ctx context.Context, id core.FileID, seg core.Segment
 		}
 	}
 	if wait == nil {
+		// Every placement a repack moved a piece away from while the drop
+		// wanted it — across this call's rounds, inside a wait or between
+		// a failed call and its repeat — is named before the cut, as the
+		// acknowledgement's cut names them (withholdMoved).
+		for _, p := range pieces {
+			if err := c.withholdMoved(ctx, id, p, c.heldAs(id, p), false); err != nil {
+				release()
+				return nil, func() {}, err
+			}
+		}
 		if len(pieces) > 0 && c.cutHeld != nil {
 			c.cutHeld()
 		}
@@ -298,10 +353,17 @@ func (c *Core) holdSegment(ctx context.Context, id core.FileID, seg core.Segment
 		return nil, func() {}, err
 	}
 	// The flight moved the pieces to its copies, where the next round drops
-	// them; a source it left standing here is withheld now. A piece the
-	// flight did not move — its unit abandoned — is still held here, and is
-	// the next round's to cut.
-	return nil, func() {}, c.withholdSources(ctx, id, pieces, c.superseded(id, extents, through)[seg], false)
+	// them, and recorded each source it displaced in the guard's ledger; the
+	// ones still standing are named now. A piece the flight did not move —
+	// its unit abandoned, its copies never durable — is still held here and
+	// in no ledger entry, the next round's to cut: naming it now would
+	// withhold the kept part of its record before any copy of it stood.
+	for _, p := range pieces {
+		if err := c.withholdMoved(ctx, id, p, c.heldAs(id, p), false); err != nil {
+			return nil, func() {}, err
+		}
+	}
+	return nil, func() {}, nil
 }
 
 // sortExtents orders es by offset, for an answer that reads the same whatever
@@ -310,6 +372,17 @@ func sortExtents(es []core.Extent) []core.Extent {
 	slices.SortFunc(es, func(a, b core.Extent) int { return cmp.Compare(a.Off, b.Off) })
 	return es
 }
+
+// SetDropCut installs f, run once a drop has registered and cut every piece
+// of a segment and before the repack that retires it writes their loss
+// records: the window the segment's pin covers, where nothing on disk names
+// the drop yet. It is installed before the drop it serves.
+//
+// decision: an exported setter with no production caller, because the row
+// that acts in that window plants its records through the journal package's
+// own fixtures, which cannot reach this package's test files. Overturned when
+// that row moves into this package.
+func (c *Core) SetDropCut(f func()) { c.dropCut = f }
 
 // SetAfterCopies installs f, run as a repack unit holds its copies durable
 // and has appended no loss record yet, so a test can crash a drop there. It
