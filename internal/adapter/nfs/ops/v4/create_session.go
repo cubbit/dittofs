@@ -164,11 +164,19 @@ func (h *Handlers) fromRecord(
 		return createSessionRes{}, false, err
 	}
 
-	switch {
-	case rec.NFS4.Minor == 0:
+	if rec.NFS4.Minor == 0 {
 		return createSessionRes{}, false, &vfs.StateError{Kind: vfs.StateStaleClient}
-	case stored.Protect && !provesMachine(r.Call.Identity):
-		return createSessionRes{}, false, errAccess
+	}
+
+	if stored.Protect {
+		err := h.ownsClient(ctx, r.Call, stored.ID)
+		if errors.Is(err, &vfs.StateError{Kind: vfs.StateNotYours}) {
+			err = errAccess // CREATE_SESSION's status for it, not WRONG_CRED
+		}
+
+		if err != nil {
+			return createSessionRes{}, false, err
+		}
 	}
 
 	switch a.Sequence {

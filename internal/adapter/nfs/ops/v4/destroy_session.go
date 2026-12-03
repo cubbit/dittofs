@@ -85,7 +85,7 @@ func (h *Handlers) DestroySession(
 }
 
 // ownsClient is nil where the call proves the machine and is the principal that
-// made cl, else the refusal NFS4ERR_WRONG_CRED.
+// made cl, else StateNotYours, or the error of Owns.
 func (h *Handlers) ownsClient(ctx context.Context, call vfs.Call, cl vfs.ClientID) error {
 	if !provesMachine(call.Identity) {
 		return &vfs.StateError{Kind: vfs.StateNotYours}

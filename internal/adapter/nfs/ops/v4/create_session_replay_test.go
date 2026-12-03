@@ -389,9 +389,10 @@ func rewritten(t *testing.T, rn *adaptertest.Runner, cl vfs.ClientID) []byte {
 	return rec.Adapter
 }
 
-// A client that asked for machine credential protection is refused a replay by
-// a caller that does not prove the machine, back channel or not, before
-// anything is bound or called.
+// A client that asked for machine credential protection is served no
+// CREATE_SESSION, new or replayed, for a caller that does not prove the machine
+// or is not the principal that made the client: the refusal carries no stored
+// reply, and nothing is bound, called or written.
 func TestCreateSessionReplayOfProtectedClientRefused(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	n := newNode(t, rn, 7)
@@ -402,21 +403,47 @@ func TestCreateSessionReplayOfProtectedClientRefused(t *testing.T) {
 	wantStatus(t, got, statusOK)
 
 	cl, seq := clientID(got), field(got, offSeq)
-	a := backAsk(cl, seq)
 
-	wantCreated(t, n.create(t, owner, a, backBuilds))
+	wantCreated(t, n.create(t, owner, backAsk(cl, seq), backBuilds))
 
-	built := *callbacks
-	r, _, bound := onNewConn(plain(rn))
+	other := alice(t, rn)
+	other.Identity.Protection = vfs.ProtectionIntegrity
 
-	wantStatusIs(t, n.createOn(t, r, a, refuse), statusAccess)
-	n.sawOps(t)
+	for who, call := range map[string]vfs.Call{"no proof": plain(rn), "another principal": other} {
+		for path, a := range map[string]ask{"replay": backAsk(cl, seq), "new": backAsk(cl, seq+1)} {
+			t.Run(who+" "+path, func(t *testing.T) {
+				built, before := *callbacks, rewritten(t, rn, cl)
+				r, _, bound := onNewConn(call)
 
-	if ids := bound.IDs(); len(ids) != 0 {
-		t.Errorf("the refused replay bound %x, want none", ids)
+				got := n.createOn(t, r, a, refuse)
+				if len(got) != headLen || status(got) != statusAccess {
+					t.Errorf("answered %x, want status %d alone", got, statusAccess)
+				}
+
+				if ids := bound.IDs(); len(ids) != 0 {
+					t.Errorf("the refused call bound %x, want none", ids)
+				}
+
+				if *callbacks != built {
+					t.Errorf("%d callbacks asked for, want %d", *callbacks, built)
+				}
+
+				if !bytes.Equal(rewritten(t, rn, cl), before) {
+					t.Error("the refused call rewrote the client's record")
+				}
+			})
+		}
 	}
 
-	if *callbacks != built {
-		t.Errorf("%d callbacks asked for, want %d", *callbacks, built)
+	// an owner check the service could not make is answered its own error
+	for path, a := range map[string]ask{"replay": backAsk(cl, seq), "new": backAsk(cl, seq+1)} {
+		rn.Faults.Fail(vfs.OpOwns, &vfs.Delay{Cause: vfs.DelayResources})
+
+		if got := n.create(t, owner, a, refuse); status(got) != statusDelay {
+			t.Errorf("%s: a failed owner check answered %x, want status %d", path, got, statusDelay)
+		}
 	}
+
+	// the owner proved is still served its replay
+	wantCreated(t, n.create(t, owner, backAsk(cl, seq), connectOnly))
 }
