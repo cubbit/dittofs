@@ -369,16 +369,57 @@ func owingReconcile(t *testing.T, f *journaltest.Fixture, g journal.FileID, p []
 func unholdRecords(t *testing.T, f *journaltest.Fixture) int {
 	t.Helper()
 
+	return recordsOfKind(t, f, 12)
+}
+
+// recordsOfKind counts the records of kind the directory's segments hold
+// durably.
+func recordsOfKind(t *testing.T, f *journaltest.Fixture, kind uint8) int {
+	t.Helper()
+
 	n := 0
 	for _, name := range names(t, f) {
 		b := durable(t, f, name)
 		for off := int64(raw.SegmentHeaderSize); off+raw.RecordHeaderSize <= int64(len(b)); off += 8 {
-			if h, ok := rawParseReconcile(t, f, b[off:]); ok && h.Kind == 12 {
+			if h, ok := rawParseReconcile(t, f, b[off:]); ok && uint8(h.Kind) == kind {
 				n++
 			}
 		}
 	}
 	return n
+}
+
+// TestRFC1A_AnEndedCutPinsNoSegment checks the hold kinds' own lifetimes
+// (RFC 1 §7.2): a hold record lives while its mark does and an unhold while
+// a hold record of its cut is on disk, so once a cut is unheld and the
+// content beside its records released, the segments they ride retire like
+// any other: the reopen's retirement takes the hold record with its segment,
+// and no unhold of the cut outlives the next reopen.
+func TestRFC1A_AnEndedCutPinsNoSegment(t *testing.T) {
+	f := journaltest.New(t)
+	h, id := f.Share(0), journaltest.File(0)
+	const size = 64 << 10
+	v1 := write(t, h, id, 0, distinct(0, size))
+	seg := segmentOf(t, f, id, 0)
+	hold(t, h, 7, id, v1)
+	unhold(t, h, 7)
+	cOffload(t, h, id, v1)
+	release(t, h, id, ext(0, size))
+	if n := recordsOfKind(t, f, 11); n != 1 {
+		t.Fatalf("precondition: %d hold records on disk before the reopen, want the cut's 1", n)
+	}
+
+	f.Reopen()
+	if listed(t, f, segmentName(seg)) {
+		t.Fatalf("segment %d, holding the ended cut's hold record beside released content, survived the reopen", seg)
+	}
+	if n := recordsOfKind(t, f, 11); n != 0 {
+		t.Fatalf("%d hold records on disk after the reopen, want 0: the cut was unheld", n)
+	}
+	f.Reopen()
+	if n := unholdRecords(t, f); n != 0 {
+		t.Fatalf("%d unhold records on disk after the second reopen, want 0: no hold record of the cut remains", n)
+	}
 }
 
 // supersededLossOf reports whether a superseded loss event names file g at

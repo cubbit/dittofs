@@ -99,3 +99,32 @@ func TestMarkOffloadedAgainOverMarkedContentAppendsNoRecord(t *testing.T) {
 		t.Fatalf("the tag's record bytes are %d after a second mark over marked content, want %d: no record may be appended for bits a mark cannot say it set", after, marked)
 	}
 }
+
+// TestAReleaseReleasesItsOffloadedRecords: an offloaded record lives while
+// it decides the bit of a held or retained piece, so the release that takes
+// the piece away ends it in this process, not at the next open: the segment
+// holding the released write, its offloaded record and its release record
+// holds nothing once the release returns.
+func TestAReleaseReleasesItsOffloadedRecords(t *testing.T) {
+	c, _ := newTestCore(t)
+	s := mustShare(t, c, 1)
+	f := testFile(1)
+	ctx := context.Background()
+	v1 := publish(t, c, f, 0, "0123456789abcdef")
+	syncFiles(t, c, f)
+	p, ok := c.Index().Lookup(f, 0)
+	if !ok {
+		t.Fatal("the published write is not indexed")
+	}
+	seg := p.Record.Segment
+	e := []core.Extent{{Off: 0, Len: 16}}
+	if err := c.MarkOffloaded(ctx, s, f, e, v1, v1); err != nil {
+		t.Fatalf("MarkOffloaded: %v", err)
+	}
+	if err := c.Release(ctx, s, f, e); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+	if c.liveness.Held(seg) {
+		t.Fatalf("segment %d, holding only the released write and its records, is still held after the release", seg)
+	}
+}

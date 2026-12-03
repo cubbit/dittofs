@@ -45,7 +45,6 @@ var openOwners = map[string]string{
 	"#7135": "the spare grades against the seam's sparse allocation",
 	"#6315": "the engine's start-time reconcile that gates a journal owing one",
 	"#7185": "recovery's trailer over a segment its process failed",
-	"#7186": "the carried offloaded record's hold on a released file's tag",
 	"#7260": "repack candidacy by the net-of-overhead figure",
 }
 
@@ -115,11 +114,9 @@ var testOwner = map[string]string{
 
 	// The release rows that run past the landed Release and fail on their
 	// own assertions: the cross-share answer the cancelled call's closing
-	// read meets, the trailer recovery writes over a failed segment, and the
-	// tag claim a carried offloaded record keeps.
+	// read meets, and the trailer recovery writes over a failed segment.
 	"TestRFC1C_CancelledCallChangesNothingOrCompletes/done_context_appends_nothing": "#3379",
 	"TestRFC1C_HeaderOnlyRecordsReappended":                                         "#7185",
-	"TestRFC1C_FileIsItsSharesShare/offloaded_content_stays_A's_until_reclaimed":    "#7186",
 
 	// The rows whose repack-until-nothing-freed loop meets a segment of
 	// all-live content that stays a repack candidate forever. Its reseed

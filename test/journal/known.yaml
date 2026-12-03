@@ -72,14 +72,6 @@
   issue: '#3379'
   message: 'belongs to share tag 9, not 1'
 
-- test: TestRFC1C_FileIsItsSharesShare/offloaded_content_stays_A's_until_reclaimed
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The leg releases and repacks G and then asks B to write it; the carried never-droppable offloaded record keeps G''s entry and its tag claim alive, so no record of G reaches the directory''s absence the leg waits for. Needs the droptest ruling #7186.'
-  issue: '#7186'
-  message: 'belongs to share tag 1, not 2'
-
 - test: TestRFC1C_HeaderOnlyRecordsReappended
   status: fail
   fix: planned

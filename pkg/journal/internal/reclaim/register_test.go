@@ -47,6 +47,9 @@ type namedCopy struct {
 // unsynced loss record names a planted copy, and one record of a kind no
 // drop rule covers rides the located list, to check the open registers
 // what it cannot answer about.
+// unknownKind is a kind past the format's last, which no drop rule covers.
+const unknownKind = format.KindReconciled + 1
+
 func drawCase(t *testing.T, r *rand.Rand, scale int) *openCase {
 	t.Helper()
 	c := &openCase{f: newFixture(t)}
@@ -99,7 +102,7 @@ func drawCase(t *testing.T, r *rand.Rand, scale int) *openCase {
 	c.segs = append(c.segs, stamp)
 	seq++
 	register(Rec{
-		Kind: format.KindHold, File: fid(9), Seg: stamp,
+		Kind: unknownKind, File: fid(9), Seg: stamp,
 		Ext:  core.Extent{Off: 0, Len: 4096},
 		Pair: index.Numbers{Version: ver(8), Seq: core.Seq(seq)}, Seq: core.Seq(seq),
 	})
@@ -252,14 +255,14 @@ func TestRegisterAtOpen_AnyOrder(t *testing.T) {
 				}
 			}
 			for _, l := range c.located {
-				if l.Kind != format.KindHold {
+				if l.Kind != unknownKind {
 					continue
 				}
 				if got := open.Droppable(l); got {
-					t.Fatalf("Droppable of a hold record, a kind no narrow drop rule covers = %v, want false: the open fails closed", got)
+					t.Fatalf("Droppable of a record of a kind no drop rule covers = %v, want false: the open fails closed", got)
 				}
 				if got := open.Held(l.Seg); !got {
-					t.Fatalf("Held of the hold record's segment = %v, want true: the open registers what it cannot answer about", got)
+					t.Fatalf("Held of the uncovered record's segment = %v, want true: the open registers what it cannot answer about", got)
 				}
 			}
 		})

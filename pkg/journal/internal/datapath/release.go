@@ -182,6 +182,10 @@ func (c *Core) Release(ctx context.Context, s *Share, id core.FileID, extents []
 		return err
 	}
 	c.Account(hd)
+	// The cut pieces' offloaded and unmark records decide no bit now, and a
+	// release record outranking nothing elsewhere keeps nothing: the
+	// re-test takes them before the offers below ask what is held.
+	c.liveness.Retest(id)
 	// The retire offers: every segment the cuts emptied is handed to the
 	// worker with the location of this call's last landed record as the
 	// causality record its retirement waits durable on. Segments the

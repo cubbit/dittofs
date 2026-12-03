@@ -62,6 +62,43 @@ func TestHoldKeepsWhatItCoversUntilUnhold(t *testing.T) {
 	}
 }
 
+// TestAnUnholdReleasesItsHoldRecords: the segment a cut's hold record rides
+// is held while the mark stands and released by the unhold itself, in this
+// process, not at the next open: the unhold re-tests the files whose marks
+// it dropped, and its own record, which keeps nothing once no other segment
+// holds a hold record of its cut.
+func TestAnUnholdReleasesItsHoldRecords(t *testing.T) {
+	c, _ := newTestCore(t)
+	s := mustShare(t, c, 1)
+	f := testFile(1)
+	ctx := context.Background()
+	v1 := publish(t, c, f, 0, "0123456789abcdef")
+	syncFiles(t, c, f)
+	g := testFile(2)
+	if err := c.Hold(ctx, s, 7, map[core.FileID]core.Version{g: v1}); err != nil {
+		t.Fatalf("Hold: %v", err)
+	}
+	seg, ok := c.Streams().For(g).OpenSegment()
+	if !ok {
+		t.Fatal("the hold's stream holds no open segment after its record")
+	}
+	if c.Index().SegmentBytes(seg) != (index.SegmentBytes{}) {
+		t.Fatalf("precondition: segment %d holds content beside the hold record", seg)
+	}
+	if !c.liveness.Held(seg) {
+		t.Fatalf("segment %d, holding the hold record of a standing mark, is not held", seg)
+	}
+	if err := c.Unhold(ctx, s, 7); err != nil {
+		t.Fatalf("Unhold: %v", err)
+	}
+	if other, _ := c.Streams().For(core.FileID{}).OpenSegment(); other != seg {
+		t.Fatalf("precondition: the unhold landed in segment %d, not the hold's %d", other, seg)
+	}
+	if c.liveness.Held(seg) {
+		t.Fatalf("segment %d, holding only the ended cut's records, is still held after the unhold", seg)
+	}
+}
+
 // TestHoldRefusesTheShapesItCannotRecord: a zero cut, no marks and a zero
 // version are refused before anything is appended, and raise no mark.
 func TestHoldRefusesTheShapesItCannotRecord(t *testing.T) {

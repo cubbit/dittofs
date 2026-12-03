@@ -165,6 +165,11 @@ func (c *Core) Unhold(ctx context.Context, s *Share, cut core.SnapshotCut) error
 			}
 		}
 	}
+	// The released marks' hold records are droppable now, and the unhold's
+	// own when they shared its segment: the re-test takes them, the
+	// journal's zero file holding the unhold, and a segment they alone held
+	// becomes a candidate.
+	c.liveness.Retest(append(files, core.FileID{})...)
 	if err := c.endReconcile(ctx, files); err != nil {
 		return err
 	}
@@ -317,7 +322,9 @@ func (c *Core) Held(s *Share) int64 {
 // and rides the journal's own stream. The record is registered live with
 // the liveness tracker, so a repack carries it forward and no retirement
 // unlinks its segment while the marks its fold spells ride it — as the open
-// registers the hold records it folds. draw is refunded when the append
+// registers the hold records it folds — and drops it by the rules its kind
+// has: a hold record once its mark is released, an unhold once no segment
+// holding a hold record of its cut remains. draw is refunded when the append
 // fails.
 func (c *Core) appendHoldKind(s *Share, k format.Kind, id core.FileID, v core.Version, cut core.SnapshotCut, draw capacity.Draw) (segment.Location, error) {
 	seq, err := c.counters.NextSeq()
@@ -345,6 +352,7 @@ func (c *Core) appendHoldKind(s *Share, k format.Kind, id core.FileID, v core.Ve
 		Pair: index.Numbers{Seq: seq},
 		Seq:  seq,
 		Tag:  s.Tag,
+		Cut:  cut,
 		Loc:  pl.Loc,
 	})
 	return pl.Loc, nil

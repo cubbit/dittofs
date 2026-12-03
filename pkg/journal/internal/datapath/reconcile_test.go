@@ -12,6 +12,8 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/durability"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
+	"github.com/cubbit/dittofs/pkg/journal/internal/index"
+	"github.com/cubbit/dittofs/pkg/journal/internal/reclaim"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 )
 
@@ -402,7 +404,7 @@ func TestThePerRangeRecordsShareOneSync(t *testing.T) {
 	})
 	// The zero file's stream opens its segment on its first record; one
 	// warm-up record puts it in place before the count starts.
-	if err := c.appendReconciled(ctx, core.NamedRange{Segment: 9, Start: 64, End: 200}); err != nil {
+	if _, err := c.appendReconciled(ctx, core.NamedRange{Segment: 9, Start: 64, End: 200}); err != nil {
 		t.Fatalf("the warm-up record: %v", err)
 	}
 	home, ok := c.Streams().For(core.FileID{}).OpenSegment()
@@ -422,6 +424,40 @@ func TestThePerRangeRecordsShareOneSync(t *testing.T) {
 	}
 	if got := seam.CallsFor(kit.OpSync, name) - before; got != 2 {
 		t.Fatalf("Reconciled synced the records' segment %d times, want 2: one for the three per-range records, one for the settling record", got)
+	}
+}
+
+// TestTheSettleReleasesTheReconcileRecords checks the reconcile kinds' own
+// lifetimes at run time: a reconcile record the open registered, the
+// per-range records Reconciled appends and its settling record all hold
+// their segment until the settling record is durable, and none after it, so
+// the segment they ride is free to retire once the debt is settled.
+func TestTheSettleReleasesTheReconcileRecords(t *testing.T) {
+	c, _ := newTestCore(t)
+	ctx := context.Background()
+	// The record an open's reconcile pass registers, here in the zero file's
+	// own segment, below every sequence number the run issues.
+	if _, err := c.appendReconciled(ctx, core.NamedRange{Segment: 9, Start: 64, End: 200}); err != nil {
+		t.Fatalf("the warm-up record: %v", err)
+	}
+	home, ok := c.Streams().For(core.FileID{}).OpenSegment()
+	if !ok {
+		t.Fatal("the zero file's stream holds no open segment after its first record")
+	}
+	owed := reclaim.Rec{Kind: format.KindReconcile, Seg: home, Pair: index.Numbers{Seq: 1}, Seq: 1}
+	c.liveness.Register(owed)
+	c.SetReconcileOwed(true, []core.NamedRange{{Segment: 1, Start: 64, End: 200}})
+	if !c.liveness.Held(home) {
+		t.Fatal("precondition: the segment holding an unsettled reconcile record is not held")
+	}
+	if err := c.Reconciled(ctx); err != nil {
+		t.Fatalf("Reconciled: %v", err)
+	}
+	if !c.liveness.Droppable(owed) {
+		t.Fatal("the reconcile record is not droppable once its settle is durable")
+	}
+	if c.liveness.Held(home) {
+		t.Fatalf("segment %d, holding only the settled debt's records, is still held after the settle", home)
 	}
 }
 

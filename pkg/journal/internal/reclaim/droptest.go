@@ -46,6 +46,15 @@ func covered(rec Rec) core.Extent {
 //     number it names and nothing it can outrank remains either;
 //   - a stamp record is droppable once no version of its file at or below
 //     its Through is held or retained;
+//   - a hold record is droppable once the mark it records — its cut, under
+//     its tag, on its file — no longer stands;
+//   - an unhold record is droppable once every other segment a hold record
+//     of its cut was registered in has left the journal, its unlink durable;
+//   - an offloaded or unmark record is droppable once no piece of its file
+//     over its extent, held or retained, is at or below its version;
+//   - a reconcile record is droppable once a settling reconciled record
+//     above it is durable, and a reconciled record once no reconcile record
+//     below it still is live;
 //   - every other kind is never droppable.
 //
 // An unknown kind is never droppable either: what the tracker cannot name it
@@ -130,18 +139,67 @@ func (t *Tracker) droppableLocked(rec Rec) bool {
 		// drops at the next event of its file like any record registered
 		// already droppable.
 		return len(t.forgets[rec]) == 0
+	case format.KindHold:
+		// A hold record is live while its mark stands (RFC 1 §3.11). The
+		// mark leaves only once an unhold of its cut is durable, or with its
+		// tag's forget, each a record that outranks this one at a reopen, so
+		// a crash after the drop folds no mark back.
+		return !t.ix.HoldMarked(rec.File, rec.Tag, rec.Cut)
+	case format.KindUnhold:
+		// decision: an unhold record is live while any other segment a hold
+		// record of its cut was registered in is still on disk — not only
+		// while such a record is registered live — because a hold record the
+		// re-test released keeps its bytes in its segment until the segment
+		// retires, and an unhold dropped before that unlink is durable would
+		// have a crash fold the hold back alone: a mark nothing releases,
+		// keeping every superseded byte of its file for good. A hold record in
+		// the unhold's own segment leaves the disk with it, so it keeps
+		// nothing, and counting it would keep the segment for good. The rule
+		// keys by the cut alone, not by the hold records below the unhold's
+		// own sequence number, so a hold of the cut issued after the unhold
+		// keeps it as long as that hold's segment stays — one header-only
+		// record kept longer, the safe direction. Overturned by a per-record
+		// index of the hold records' placements by sequence number, if
+		// re-issued cuts ever keep unhold records in a profile.
+		for s := range t.holdSegs[cutKey{tag: rec.Tag, cut: rec.Cut}] {
+			if s != rec.Seg {
+				return false
+			}
+		}
+		return true
+	case format.KindOffloaded, format.KindUnmark:
+		// An offloaded or unmark record decides the bit of every piece of
+		// its file over its extent at or below its version (the rebuild's
+		// bit pass); once no such piece is held or retained it decides
+		// nothing. A piece leaves the index only by a record that outranks
+		// it at a reopen — its superseder synced, a release, a loss or a
+		// removal, each kept while it may outrank — so no crash brings back
+		// a piece whose bit this record alone decided.
+		return !t.ix.BitDecided(rec.File, rec.Ext, rec.Pair.Version)
+	case format.KindReconcile:
+		return rec.Seq < t.settled
+	case format.KindReconciled:
+		// decision: a reconciled record — per-range or settling — is live
+		// while a reconcile record below it is, and no longer: once a
+		// settling record is durable, recovery reads every reconcile record
+		// below it settled, and a counted range only ever served the debt
+		// that settle closed. The rule is the open's own — a reopen
+		// registers neither a settled reconcile record nor any reconciled
+		// one — so a crash that keeps a settled reconcile record after its
+		// settling record dropped rebuilds the debt the open would: one
+		// more Reconciled walk, never a byte served. Overturned by a reopen
+		// that registers reconciled records, which would hold the settling
+		// record until the reconcile records it settles are gone from disk.
+		for r := range t.recs[core.FileID{}] {
+			if r.Kind == format.KindReconcile && r.Seq >= t.settled && r.Seq < rec.Seq {
+				return false
+			}
+		}
+		return true
 	default:
-		// ponytail: the kinds that decide bits and holds — offloaded,
-		// unmark, hold, unhold, reconcile and reconciled — are all answered
-		// never droppable by this one rule, the safe direction: a segment
-		// carrying them is held. The narrower rule per kind — an offloaded
-		// or unmark record live while it decides the bit of a held or
-		// retained extent, a hold or unhold while the hold it records is, a
-		// reconcile until a settling record names it — needs the index to
-		// answer which records of each kind still decide something. Hold and
-		// unhold records now land at run time, so every cut pins the
-		// segments its records ride for the journal's life: narrow them
-		// before any snapshot workload runs.
+		// The content kinds hold their segments through the index's byte
+		// counts, and an unknown kind is kept: what the tracker cannot name
+		// it keeps, the safe direction.
 		return false
 	}
 }
@@ -495,6 +553,23 @@ func (t *Tracker) RemovalDurable(seg core.SegmentID) {
 	t.rm.Lock()
 	files := t.pendingGone[seg]
 	delete(t.pendingGone, seg)
+	// The durable unlink takes the segment's hold records off the disk: a
+	// cut it was the last segment of frees its unhold records, which live
+	// under the journal's own zero file.
+	//
+	// ponytail: walks every cut with a hold record still on disk, O(cuts)
+	// per durable unlink. Index the cuts by segment when a journal holding
+	// many live cuts shows the walk in a profile.
+	for k, segs := range t.holdSegs {
+		if _, ok := segs[seg]; !ok {
+			continue
+		}
+		delete(segs, seg)
+		if len(segs) == 0 {
+			delete(t.holdSegs, k)
+			files = append(files, core.FileID{})
+		}
+	}
 	t.rm.Unlock()
 	for _, f := range files {
 		t.ix.SegmentGone(f, seg)
@@ -552,4 +627,21 @@ func (t *Tracker) forget(seg core.SegmentID) {
 	maps.Copy(copied, *m)
 	delete(copied, seg)
 	t.m.Store(&copied)
+}
+
+// ReconcileSettled states that a settling reconciled record of sequence
+// number seq is durable, and re-tests the journal's own records: every
+// reconcile record below seq is settled on disk — recovery asks only whether
+// some settling record follows one — so it and the reconciled records whose
+// debt it was are droppable. A seq at or below an earlier call's changes
+// nothing. The caller calls it once the record's sync returned nil, never at
+// its append: a reconcile record dropped before its settle is durable would
+// let a crash lose the debt with it.
+func (t *Tracker) ReconcileSettled(seq core.Seq) {
+	t.rm.Lock()
+	if seq > t.settled {
+		t.settled = seq
+	}
+	t.rm.Unlock()
+	t.retest(core.FileID{})
 }

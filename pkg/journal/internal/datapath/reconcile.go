@@ -440,7 +440,7 @@ func (c *Core) Reconciled(ctx context.Context) error {
 	}
 	var appended []placed
 	for _, r := range ranges {
-		at, aerr := c.placeReconciled(ctx, r)
+		at, _, aerr := c.placeReconciled(ctx, r)
 		if aerr != nil {
 			if errors.Is(aerr, core.ErrNoSpace) || errors.Is(aerr, core.ErrClosed) {
 				unnamed = append(unnamed, r)
@@ -544,9 +544,14 @@ func (c *Core) settle(ctx context.Context) error {
 	if settling != nil {
 		settling()
 	}
-	if aerr := c.appendReconciled(ctx, core.NamedRange{}); aerr != nil {
+	seq, aerr := c.appendReconciled(ctx, core.NamedRange{})
+	if aerr != nil {
 		return aerr
 	}
+	// The settling record is durable: the reconcile records below it are
+	// settled on disk, so they and the reconciled records of their debt
+	// may drop.
+	c.liveness.ReconcileSettled(seq)
 	c.reconcile.mu.Lock()
 	defer c.reconcile.mu.Unlock()
 	if c.reconcile.noted == noted {
@@ -621,28 +626,28 @@ func (c *Core) reconcileHeld() bool {
 
 // appendReconciled appends one reconciled record — the range it names
 // counted, or the settling record when r names none — and syncs it, drawing
-// on the headroom by the reconciled class. The record registers live with
-// the liveness tracker, so no retirement unlinks its segment while the debt
-// it carries stands; the tracker answers reconcile and reconciled kinds
-// never droppable today (reclaim's own ponytail), so the bytes stay held
-// until the narrower rules land with the calls that release them.
-func (c *Core) appendReconciled(ctx context.Context, r core.NamedRange) error {
-	at, err := c.placeReconciled(ctx, r)
+// on the headroom by the reconciled class, and answers the record's
+// sequence number. The record registers live with the liveness tracker, so
+// no retirement unlinks its segment while the debt it carries stands: it
+// drops once no reconcile record below it is live.
+func (c *Core) appendReconciled(ctx context.Context, r core.NamedRange) (core.Seq, error) {
+	at, seq, err := c.placeReconciled(ctx, r)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	return c.dur.WaitDurable(at)
+	return seq, c.dur.WaitDurable(at)
 }
 
 // placeReconciled is appendReconciled without the wait: the record appended
-// and registered, its location answered for the caller to wait on, so
-// several records can share one sync.
-func (c *Core) placeReconciled(ctx context.Context, r core.NamedRange) (segment.Location, error) {
-	return c.appendOwnRecord(ctx, format.KindReconciled, 0, format.RecordBody{Reconciled: format.Reconciled{
+// and registered, its location and sequence number answered for the caller
+// to wait on, so several records can share one sync.
+func (c *Core) placeReconciled(ctx context.Context, r core.NamedRange) (segment.Location, core.Seq, error) {
+	at, s, err := c.appendOwnRecord(ctx, format.KindReconciled, 0, format.RecordBody{Reconciled: format.Reconciled{
 		Segment: r.Segment,
 		Start:   uint32(r.Start),
 		End:     uint32(r.End),
 	}})
+	return at, s, err
 }
 
 // appendReconcile appends one reconcile record under seq, or a fresh number
@@ -650,7 +655,7 @@ func (c *Core) placeReconciled(ctx context.Context, r core.NamedRange) (segment.
 // across the retirement of a segment whose reconcile or reconciled record an
 // acknowledgement took unread, and owes the reconcile from here on.
 func (c *Core) appendReconcile(ctx context.Context, seq core.Seq) error {
-	at, err := c.appendOwnRecord(ctx, format.KindReconcile, seq, format.RecordBody{})
+	at, _, err := c.appendOwnRecord(ctx, format.KindReconcile, seq, format.RecordBody{})
 	if err != nil {
 		return err
 	}
@@ -667,20 +672,20 @@ func (c *Core) appendReconcile(ctx context.Context, seq core.Seq) error {
 // number drawn once the headroom admitted it where seq is zero. The record
 // registers live with the liveness tracker, so no retirement unlinks its
 // segment while the debt it carries stands. It answers the record's location
-// without waiting for its sync, so the caller decides whether the record
-// waits alone or shares one sync with others.
-func (c *Core) appendOwnRecord(ctx context.Context, kind format.Kind, seq core.Seq, body format.RecordBody) (segment.Location, error) {
+// and sequence number without waiting for its sync, so the caller decides
+// whether the record waits alone or shares one sync with others.
+func (c *Core) appendOwnRecord(ctx context.Context, kind format.Kind, seq core.Seq, body format.RecordBody) (segment.Location, core.Seq, error) {
 	if err := ctx.Err(); err != nil {
-		return segment.Location{}, err
+		return segment.Location{}, 0, err
 	}
 	draw, err := c.headroom.Admit(capacity.Reconciled)
 	if err != nil {
-		return segment.Location{}, err
+		return segment.Location{}, 0, err
 	}
 	if seq == 0 {
 		if seq, err = c.counters.NextSeq(); err != nil {
 			c.headroom.Refund(draw)
-			return segment.Location{}, err
+			return segment.Location{}, 0, err
 		}
 	}
 	// The journal's own record: no file, no share, no extent — the kinds
@@ -689,17 +694,21 @@ func (c *Core) appendOwnRecord(ctx context.Context, kind format.Kind, seq core.S
 	place, err := c.streams.For(core.FileID{}).Append(h, body)
 	if err != nil {
 		c.headroom.Refund(draw)
-		return segment.Location{}, err
+		return segment.Location{}, 0, err
 	}
 	c.headroom.Drawn(draw, place.Loc.Segment)
 	c.liveness.Register(reclaim.Rec{
 		Kind: kind,
 		Seg:  place.Loc.Segment,
-		Pair: index.Numbers{Seq: seq},
-		Seq:  seq,
-		Loc:  place.Loc,
+		// The range the record names is the settling rule's other half:
+		// zero is the settling record, and a per-range record waits on its
+		// range's segment leaving the disk durably (RFC 1 §7.2).
+		RangeSeg: body.Reconciled.Segment,
+		Pair:     index.Numbers{Seq: seq},
+		Seq:      seq,
+		Loc:      place.Loc,
 	})
-	return place.Loc, nil
+	return place.Loc, seq, nil
 }
 
 // settleAfterEnding runs the settle a piece-ending event released — a

@@ -52,6 +52,10 @@ type Rec struct {
 	Tag        core.ShareTag
 	Synced     bool
 	Superseded bool
+	// Cut is the snapshot cut a hold or unhold record's body names, zero for
+	// every other kind: the hold's key beside its file and tag, which the
+	// drop test asks the index's marks and the registered holds by.
+	Cut core.SnapshotCut
 	// Loc is where the record's own bytes sit, the placement its append
 	// reported. Zero is tolerated — a registration without one keys,
 	// releases and drops exactly like any other — and a carry reaching a
@@ -77,6 +81,7 @@ type recId struct {
 	Tag        core.ShareTag
 	Synced     bool
 	Superseded bool
+	Cut        core.SnapshotCut
 }
 
 // identityOf returns rec's identity: the record wherever its copies sit.
@@ -91,6 +96,7 @@ func identityOf(rec Rec) recId {
 		Tag:        rec.Tag,
 		Synced:     rec.Synced,
 		Superseded: rec.Superseded,
+		Cut:        rec.Cut,
 	}
 }
 
@@ -257,6 +263,17 @@ type Tracker struct {
 	// gone rebuilds no ranges of, and one it still finds named is retired
 	// and dropped again there.
 	pendingGone map[core.SegmentID][]core.FileID
+	// holdSegs is, per cut of a share, the segments a hold record of the cut
+	// was registered in, each kept until RemovalDurable reports its unlink
+	// durable — the record's release leaves its bytes in place, so only the
+	// durable unlink takes them off the disk. The unhold rule reads it: an
+	// unhold record stays live while its cut names any segment here.
+	// Guarded by rm, like recs.
+	holdSegs map[cutKey]map[core.SegmentID]struct{}
+	// settled is the highest sequence number of a settling reconciled record
+	// ReconcileSettled reported durable, zero before any: the reconcile
+	// records below it are settled on disk. Guarded by rm, like recs.
+	settled core.Seq
 
 	// mu serialises creating states: a leaf lock, held only while the state
 	// table is copied, never across the index or a candidate call.
@@ -292,6 +309,13 @@ type Tracker struct {
 	// MarksRecorded — and the segment a hold keeps waits for its own
 	// proof, untouched by the releases of another hold's copies.
 	holds map[core.SegmentID][]endedHold
+}
+
+// cutKey names one snapshot cut of one share: the key every hold and unhold
+// record of the cut carries beside its body.
+type cutKey struct {
+	tag core.ShareTag
+	cut core.SnapshotCut
 }
 
 // endedHold is one hold registered on an ended segment: the segment the
@@ -485,6 +509,16 @@ func (t *Tracker) addLocked(rec Rec) (crossed []core.SegmentID) {
 	st.mu.Lock()
 	st.files[rec.File] = struct{}{}
 	st.mu.Unlock()
+	if rec.Kind == format.KindHold {
+		k := cutKey{tag: rec.Tag, cut: rec.Cut}
+		if t.holdSegs == nil {
+			t.holdSegs = make(map[cutKey]map[core.SegmentID]struct{})
+		}
+		if t.holdSegs[k] == nil {
+			t.holdSegs[k] = make(map[core.SegmentID]struct{})
+		}
+		t.holdSegs[k][rec.Seg] = struct{}{}
+	}
 	id := identityOf(rec)
 	if t.identities[id] == nil {
 		t.identities[id] = make(map[core.SegmentID]map[Rec]struct{})
