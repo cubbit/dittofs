@@ -402,7 +402,7 @@ func TestWritesRoleReadsItsStateid(t *testing.T) {
 		{"a lock stateid", quote(lock), core.RoleNone},
 		{"the anonymous stateid", anonymous, core.RoleNone},
 		{"the bypass stateid", bypass, core.RoleNone},
-		{"the current stateid", append(words(1), make([]byte, 12)...), core.RoleNone},
+		{"the current stateid", currentQuoted, core.RoleNone},
 	} {
 		inv, _, err := members.Ops[codeWrite].Decode(writeArgsOf(w.quoted, 0, unstable, []byte("x")), 1)
 		if err != nil {
