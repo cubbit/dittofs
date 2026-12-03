@@ -2,10 +2,10 @@ package v3
 
 import (
 	"context"
-	"errors"
-	"math"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
+	"github.com/cubbit/dittofs/internal/adapter/translate"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -41,8 +41,8 @@ type read3ResOk struct {
 var readFixed = new(read3Res).MaxWire(0) - rtmax
 
 // readBound is READ's Bound: it clamps the count to rtmax and to what room
-// holds past the reply's fixed bytes, a multiple of four so the padding
-// fits, and answers the reply's size at that count. A count room cannot hold
+// holds past the reply's fixed bytes, whole XDR units so the padding fits,
+// and answers the reply's size at that count. A count room cannot hold
 // one byte of is not ok; a count of 0 stays 0.
 //
 // decision: room is the record's, which core hands a single NFSv3 call, not
@@ -51,19 +51,18 @@ var readFixed = new(read3Res).MaxWire(0) - rtmax
 // read. Clamp to the pool's limit too once core folds it into room.
 func readBound(_ *core.Request, a *read3Args, room int) (int, bool) {
 	a.Count = min(a.Count, rtmax)
-	if left := (room - readFixed) &^ 3; int(a.Count) > left {
-		if left < 4 {
+	if left := (room - readFixed) &^ (wire.XDRUnit - 1); int(a.Count) > left {
+		if left < wire.XDRUnit {
 			return readFixed, false
 		}
 		a.Count = uint32(left)
 	}
-	return readFixed + int(a.Count+3)&^3, true
+	return readFixed + (int(a.Count)+wire.XDRUnit-1)&^(wire.XDRUnit-1), true
 }
 
 // read answers READ: one Read of the handle through the anonymous open, its
-// bytes into a buffer lent to the reply as its data. An offset at or past the
-// largest file reads no byte at 2^63 - 1, so the share still admits or refuses
-// the caller, and its count is clamped below that end. The reply carries no
+// bytes into a buffer lent to the reply as its data, at the window
+// translate.ReadWindow gives its offset and count. The reply carries no
 // post_op_attr, since Read answers no File.
 //
 // ponytail: the data's buffer is a fresh slice per READ, outside the pools;
@@ -73,15 +72,12 @@ func readBound(_ *core.Request, a *read3Args, room int) (int, bool) {
 // shows the allocation.
 func (h *Handlers) read(ctx context.Context, r *core.Request, a read3Args) (read3Res, error) {
 	fh, _ := a.File.handle()
-	off, count := int64(math.MaxInt64), 0
-	if a.Offset < math.MaxInt64 {
-		off, count = int64(a.Offset), int(min(uint64(a.Count), math.MaxInt64-a.Offset))
-	}
+	off, count := translate.ReadWindow(a.Offset, a.Count)
 	var dst []byte
 	if count > 0 {
 		dst = make([]byte, count)
 	}
-	n, eof, err := shortRead(h.VFS.Read(ctx, r.Call, vfs.Anonymous(fh), off, dst))
+	n, eof, err := translate.ShortRead(h.VFS.Read(ctx, r.Call, vfs.Anonymous(fh), off, dst))
 	if err != nil {
 		return read3Res{}, err
 	}
@@ -90,21 +86,4 @@ func (h *Handlers) read(ctx context.Context, r *core.Request, a read3Args) (read
 		ok.Data = &resources.Buf{B: dst[:n]}
 	}
 	return read3Res{Ok: ok}, nil
-}
-
-// shortRead is what a READ answers for Read's n, eof and err: n verified
-// bytes followed by a failure of the chunk after them, ErrUnavailable,
-// ErrCorrupt, ErrLost or ErrIO, are a short read of those bytes, not at the
-// end, and the client's next READ meets the error; with no byte read, or for
-// any other error, the error, its bytes dropped (RFC 17 section 5.2, RFC 21
-// section 11.5).
-func shortRead(n int, eof bool, err error) (int, bool, error) {
-	switch {
-	case err == nil:
-		return n, eof, nil
-	case n > 0 && (errors.Is(err, vfs.ErrUnavailable) || errors.Is(err, vfs.ErrCorrupt) ||
-		errors.Is(err, vfs.ErrLost) || errors.Is(err, vfs.ErrIO)):
-		return n, false, nil
-	}
-	return 0, false, err
 }
