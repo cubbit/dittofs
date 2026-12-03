@@ -405,7 +405,7 @@ func BenchmarkJ9_SmallFileCommit(b *testing.B) {
 	}
 	b.StopTimer()
 
-	jbReportP99(b, [][]time.Duration{commits}, "p99-commit-ms")
+	jbReportP99(b, [][]time.Duration{commits}, "p99-commit-µs")
 	slices.Sort(commits)
 	b.ReportMetric(float64(commits[len(commits)/2].Microseconds())/1e3, "median-commit-ms")
 	b.ReportMetric(float64(files)*float64(b.N)/b.Elapsed().Seconds(), "files-per-sec")
