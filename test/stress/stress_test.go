@@ -145,25 +145,29 @@ func largestFile(m *Model) (string, int64) {
 }
 
 // One seed gives the same calls with the same bytes, run after run, and
-// another seed gives other calls.
-func TestTreeIsDeterministic(t *testing.T) {
-	trace := func(seed uint64) []string {
-		var log []string
-		d := traceDriver{d: Dir(t.TempDir()), log: &log}
-		if _, err := Run(t.Context(), Scenarios()[0], []Driver{d}, NewModel(), seed, Small(), NewRecorder()); err != nil {
-			t.Fatalf("seed %d: %v", seed, err)
-		}
-		return log
-	}
+// another seed gives other calls, in every scenario.
+func TestScenariosAreDeterministic(t *testing.T) {
+	for _, s := range Scenarios() {
+		t.Run(s.Name, func(t *testing.T) {
+			trace := func(seed uint64) []string {
+				var log []string
+				d := traceDriver{d: Dir(t.TempDir()), log: &log}
+				if _, err := Run(t.Context(), s, []Driver{d}, NewModel(), seed, Small(), NewRecorder()); err != nil {
+					t.Fatalf("seed %d: %v", seed, err)
+				}
+				return log
+			}
 
-	a, b := trace(7), trace(7)
-	for i := range max(len(a), len(b)) {
-		if i >= len(a) || i >= len(b) || a[i] != b[i] {
-			t.Fatalf("seed 7, call %d: first run %q, second run %q", i, at(a, i), at(b, i))
-		}
-	}
-	if other := trace(8); slices.Equal(a, other) {
-		t.Fatalf("seeds 7 and 8 made the same %d calls, want different ones", len(a))
+			a, b := trace(7), trace(7)
+			for i := range max(len(a), len(b)) {
+				if i >= len(a) || i >= len(b) || a[i] != b[i] {
+					t.Fatalf("seed 7, call %d: first run %q, second run %q", i, at(a, i), at(b, i))
+				}
+			}
+			if other := trace(8); slices.Equal(a, other) {
+				t.Fatalf("seeds 7 and 8 made the same %d calls, want different ones", len(a))
+			}
+		})
 	}
 }
 

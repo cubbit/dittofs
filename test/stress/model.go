@@ -164,6 +164,21 @@ func (m *Model) Write(p string, off, n int64, fill Fill) {
 	f.size = max(f.size, end)
 }
 
+// Truncate records the file at p set to size: a write's bytes past it are
+// dropped, and an extension reads as zeros.
+func (m *Model) Truncate(p string, size int64) {
+	f := m.file(p)
+	kept := f.segments[:0:0]
+	for _, s := range f.segments {
+		if s.start < size {
+			s.end = min(s.end, size)
+			kept = append(kept, s)
+		}
+	}
+	f.segments = kept
+	f.size = size
+}
+
 func (m *Model) file(p string) *node {
 	f, ok := m.nodes[p]
 	if !ok || f.dir {

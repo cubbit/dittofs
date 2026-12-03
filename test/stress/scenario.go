@@ -2,7 +2,6 @@ package stress
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math/rand/v2"
 	"path"
@@ -20,6 +19,9 @@ type Scenario struct {
 func Scenarios() []Scenario {
 	return []Scenario{
 		{Name: "tree", run: tree},
+		{Name: "large", run: large},
+		{Name: "small-files", run: smallFiles},
+		{Name: "overwrite", run: overwrite},
 	}
 }
 
@@ -41,7 +43,7 @@ func Run(ctx context.Context, s Scenario, drivers []Driver, m *Model, seed uint6
 	if len(drivers) == 0 {
 		return Figures{}, fmt.Errorf("scenario %s, seed %d: no driver", s.Name, seed)
 	}
-	e := &env{model: m, rng: rand.New(rand.NewPCG(seed, 0)), scale: sc, buf: make([]byte, sc.MaxWrite)}
+	e := &env{model: m, rng: rand.New(rand.NewPCG(seed, 0)), scale: sc, buf: make([]byte, sc.maxWrite())}
 	for _, d := range drivers {
 		e.drivers = append(e.drivers, Timed(d, rec))
 	}
@@ -91,16 +93,11 @@ func (e *env) fillDir(ctx context.Context, d Driver, dir string, depth int) erro
 // writeFile creates p and writes it front to back in seeded writes, leaving
 // a seeded hole before some of them, then syncs and closes it.
 func (e *env) writeFile(ctx context.Context, d Driver, p string) (err error) {
-	f, err := d.Create(ctx, p)
+	f, err := e.create(ctx, d, p)
 	if err != nil {
-		return fmt.Errorf("create %s: %w", p, err)
+		return err
 	}
-	e.model.Create(p)
-	defer func() {
-		if cerr := f.Close(ctx); cerr != nil {
-			err = errors.Join(err, fmt.Errorf("close %s: %w", p, cerr))
-		}
-	}()
+	defer e.close(ctx, f, p, &err)
 
 	var off int64
 	for range e.rng.IntN(e.scale.MaxWritesPerFile + 1) {
@@ -108,13 +105,9 @@ func (e *env) writeFile(ctx context.Context, d Driver, p string) (err error) {
 			off += e.rng.Int64N(int64(e.scale.MaxHole) + 1)
 		}
 		n := 1 + e.rng.IntN(e.scale.MaxWrite)
-		fill := Fill{Kind: FillKind(e.rng.IntN(int(fillKinds))), Seed: e.rng.Uint64()}
-		buf := e.buf[:n]
-		fill.Bytes(buf, 0)
-		if err := f.WriteAt(ctx, buf, off); err != nil {
-			return fmt.Errorf("write %s, %d bytes at offset %d: %w", p, n, off, err)
+		if err := e.write(ctx, f, p, off, n); err != nil {
+			return err
 		}
-		e.model.Write(p, off, int64(n), fill)
 		off += int64(n)
 	}
 	if err := f.Sync(ctx); err != nil {
