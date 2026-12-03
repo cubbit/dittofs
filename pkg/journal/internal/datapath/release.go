@@ -174,6 +174,14 @@ func (c *Core) Release(ctx context.Context, s *Share, id core.FileID, extents []
 	// holds. A refused index answer names a state the domain's order keeps
 	// unreachable; the records are on disk by now, so the refusal ignores
 	// them no more than ApplyRemoval's own contract does.
+	if plantReleaseBug {
+		// The planted bug the journal_plant_release build carries: the cut
+		// stops at the first half of each extent, the rest still held.
+		landed = append([]core.Held(nil), landed...)
+		for i := range landed {
+			landed[i].Extent.Len = max(landed[i].Extent.Len/2, 1)
+		}
+	}
 	hd, moved, err := c.index.Release(id, landed)
 	if err != nil {
 		if cutErr != nil {

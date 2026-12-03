@@ -14,22 +14,16 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/model"
 )
 
-// modelOpsWithoutOffload is the operation set the many-seed model draws from:
-// every operation the generator's weights table names except the offload and
-// the release, the two calls the remote-data path owns. A sequence over it
-// still makes reclaimable space as the soak's scope does without the pair:
-// overwrites, deletes and truncates — and the crashes and reopens around all
-// of it.
-//
-// decision: OpOffload and OpRelease stay out of the alphabet until the
-// offload and the release are wired into the journal, which is the change
-// that removes the exclusion by restoring the two operations here; a fill
-// idles with no offload to report, so no other operation reaches a path
-// only their wiring answers. The two weights stay in the table, so
-// GenerateWithin renormalises the rest exactly as the full alphabet will
-// draw them once the wiring restores the pair.
-var modelOpsWithoutOffload = []model.Op{
+// modelOps is the operation set the many-seed model draws from: every
+// operation the generator's weights table names but the metadata
+// reconcile's pair, DropOlder and Reconciled, which the engine's start walk
+// owns and the model's own rows drive. The offload and the release are in
+// it, so a sequence makes reclaimable space by both of the journal's
+// routes — the overwrites, deletes and truncates, and the offload reports
+// and releases — with the crashes and reopens around all of it.
+var modelOps = []model.Op{
 	model.OpWrite, model.OpSync, model.OpRead, model.OpFill, model.OpStaleFill,
+	model.OpOffload, model.OpRelease,
 	model.OpTruncate, model.OpDeallocate, model.OpDelete, model.OpSettle,
 	model.OpCrash, model.OpReopen, model.OpForget, model.OpRepack,
 	model.OpReserve, model.OpReservationWrite, model.OpReservationClose,
@@ -89,7 +83,7 @@ func modelSeedBase(t *testing.T) uint64 {
 
 // TestModelManySeeds runs the reference model over the seeds base..base+n-1,
 // each a fresh timeline of the same operations — the alphabet
-// modelOpsWithoutOffload names — over the two shares and four files of one
+// modelOps names — over the two shares and four files of one
 // journal, comparing after every step. The nightly suite raises n through
 // DITTOFS_MODEL_SEEDS and turns the base over through
 // DITTOFS_MODEL_SEED_BASE=night, so each night draws its own block of n
@@ -105,10 +99,10 @@ func TestModelManySeeds(t *testing.T) {
 	for s := 0; s < modelSeeds(t); s++ {
 		seed := base + uint64(s)
 		name := fmt.Sprintf("seed-%d.txt", seed)
-		steps := model.GenerateWithin(seed, model.DefaultSteps, modelOpsWithoutOffload)
+		steps := model.GenerateWithin(seed, model.DefaultSteps, modelOps)
 		before := t.Failed()
 		model.Check(t, name, steps, open,
-			fmt.Sprintf("drawn from seed %d over the alphabet without offload and release, %d steps", seed, model.DefaultSteps),
+			fmt.Sprintf("drawn from seed %d over the alphabet with offload and release, %d steps", seed, model.DefaultSteps),
 			fmt.Sprintf("reproduce: DITTOFS_MODEL_SEEDS=%d DITTOFS_MODEL_SEED_BASE=%d running TestModelManySeeds, which reruns seeds %d..%d; or commit the shrunk sequence as testdata/model/%s, which TestModel's corpus runs first", s+1, base, base, seed, name))
 		if !t.Failed() || before {
 			continue

@@ -145,6 +145,26 @@ var jops = []jop{
 	{"stale_fill", 1, "share file off len pick pattern", "Handle.Fill", func(a fuzz.Args) model.Step {
 		return pickFill(model.OpStaleFill, a)
 	}},
+	// An offload of the file through every version issued: the callback checks
+	// the offer against the model and reports by pick — everything offered,
+	// nothing, part of it, or an extent never offered — and, pick's low bit
+	// set, writes len bytes at off while the offer is out.
+	{"offload", 2, "share file off len pattern pick", "Handle.Offload", func(a fuzz.Args) model.Step {
+		s := place(model.OpOffload, a)
+		s.Off, s.Len, s.Byte = int64(a.Int("off")), int64(a.Int("len")), byte(a.Int("pattern"))
+		s.Pick = uint8(a.Int("pick"))
+
+		return s
+	}},
+	// A release of one extent an offload reported, pick choosing which, or of
+	// off and len when none did: the model decides the refusal of bytes not
+	// offloaded as it does the release.
+	{"release", 2, "share file off len pick", "Handle.Release", func(a fuzz.Args) model.Step {
+		s := ranged(model.OpRelease, a)
+		s.Pick = uint8(a.Int("pick"))
+
+		return s
+	}},
 	{"truncate", 2, "share file off", "Handle.Truncate", func(a fuzz.Args) model.Step {
 		s := place(model.OpTruncate, a)
 		s.Off = int64(a.Int("off"))
@@ -375,18 +395,16 @@ func journalTarget() fuzz.Target[*world, *model.Model] {
 		Key:    func(m *model.Model) string { return fmt.Sprint(m) },
 		Covers: []fuzz.Surface{fuzz.Interface[*journal.Handle](), fuzz.Interface[*journal.Journal](), fuzz.Interface[*journal.Reservation]()},
 		Uncovered: []fuzz.Omission{
-			{Name: "journal.Handle.Hold", Why: "implemented, but the model alphabet has no hold step and no offer step: what a mark keeps shows only in an offer's Superseded and the retained set, neither of which the model decides"},
+			{Name: "journal.Handle.Hold", Why: "implemented, but the model alphabet has no hold step: what a mark keeps shows only in an offer's Superseded and the retained set, which the model's offer check does not decide"},
 			{Name: "journal.Handle.Unhold", Why: "implemented, but the model alphabet has no hold step, so there is no mark for an unhold to release"},
 			{Name: "journal.Handle.Held", Why: "implemented, but it reads the share's retained figure, which no state the model owns decides"},
-			{Name: "journal.Handle.Stamp", Why: "implemented, but a stamp shows only in an offer's Cut and Stamped, and the model alphabet has no offer step"},
-			{Name: "journal.Handle.Offload", Why: "implemented, but the model alphabet has no offload step and no offer the fuzzer could drive: the report's marks reach no observation the model decides"},
-			{Name: "journal.Handle.OffloadMany", Why: "implemented, but the model alphabet has no offload step and no offer the fuzzer could drive: the report's marks reach no observation the model decides"},
-			{Name: "journal.Handle.MarkOffloaded", Why: "stub: returns ErrNotImplemented"},
-			{Name: "journal.Handle.Unmark", Why: "stub: returns ErrNotImplemented"},
-			{Name: "journal.Handle.Release", Why: "implemented, but the model alphabet has no release step, and its offloaded bits are set by no step the fuzzer drives: nothing it could release would succeed"},
+			{Name: "journal.Handle.Stamp", Why: "implemented, but a stamp shows only in an offer's Cut and Stamped, which the model's offer check does not decide"},
+			{Name: "journal.Handle.OffloadMany", Why: "implemented, and Offload is built on it: the offload step drives it through Offload's one-file call, so a many-file offer adds no state the model decides"},
+			{Name: "journal.Handle.MarkOffloaded", Why: "implemented, but the model alphabet has no mark step: the offload step's report sets the same bits through the offer"},
+			{Name: "journal.Handle.Unmark", Why: "implemented, but the model alphabet has no mark step, so there is no bit set outside an offer for an unmark to clear"},
 			{Name: "journal.Handle.DropSuperseded", Why: "the model holds no acknowledged drop: no rule for the kept part's copy, the loss of the dropped part or a file left pending, so its answers have no oracle here; the drop's rows run in the journal package's own tests"},
 
-			{Name: "journal.Journal.Strand", Why: "implemented — a stranded tag's offers, releases and offloaded marks are refused with ErrStranded — but the model alphabet has no offload, release or mark step, the only calls whose answers it changes"},
+			{Name: "journal.Journal.Strand", Why: "implemented — a stranded tag's offers, releases and offloaded marks are refused with ErrStranded — but the model alphabet has no strand step, and a strand turns its tag's offload and release steps into refusals until the next reopen"},
 			{Name: "journal.Journal.Inspect", Why: "read by Compare after every step; Compare is its only reader and no operation drives it"},
 			{Name: "journal.Journal.Stats", Why: "read by the invariants only: boundedStorage the segment count, lossesOnce the loss events; the other figures have no state the model owns"},
 			{Name: "journal.Journal.Acknowledge", Why: "the alphabet fails no read, so no record is ever unread and every range it could name acknowledges nothing; the acknowledgement's rows plant their unread records through a fault in the journal package's own tests"},
@@ -399,6 +417,25 @@ func journalTarget() fuzz.Target[*world, *model.Model] {
 
 // journalSeeds are the programs every plain go test runs.
 var journalSeeds = []string{
+	// An offload that reports everything offered, the release of the extent
+	// it reported, and a crash: the extent reads missing before and after,
+	// its offloaded and release records surviving the restart.
+	`write(share=0, file=0, off=0, len=2048, pattern=0x01)
+sync(share=0, file=0)
+offload(share=0, file=0, off=0, len=0, pattern=0x02, pick=0)
+release(share=0, file=0, off=0, len=2048, pick=0)
+read(share=0, file=0, off=0, len=2048)
+crash()
+read(share=0, file=0, off=0, len=2048)`,
+
+	// An offload whose callback writes over the offered bytes (pick's low
+	// bit) and reports nothing: the newer write stays dirty, and a release
+	// of the never-reported extent is refused.
+	`write(share=1, file=1, off=0, len=1024, pattern=0x03)
+offload(share=1, file=1, off=0, len=512, pattern=0x04, pick=3)
+release(share=1, file=1, off=0, len=1024, pick=1)
+read(share=1, file=1, off=0, len=1024)`,
+
 	// The reconciler's cut over stable content: a synced write is dropped
 	// below the version the walk names, the loss record is on disk, and the
 	// settle changes nothing — this alphabet counts no range, so Reconciled

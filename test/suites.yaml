@@ -32,7 +32,7 @@ suites:
       - go vet ./...
       # Tagged tests compile in no other check, so one could stop compiling without anything
       # going red. None of these tags excludes another.
-      - go vet -tags=e2e,integration,ad_dc,kerberos,portmap_system,stress,journal_conformance,journal_plant_split,journal_plant_truncate,journal_plant_fuzz,journal_model,journal_soak,journal_bench,engine_conformance,engine_soak,engine_bench,vfs_load,adapter_conformance,foundationdb,remote_service ./...
+      - go vet -tags=e2e,integration,ad_dc,kerberos,portmap_system,stress,journal_conformance,journal_plant_split,journal_plant_truncate,journal_plant_release,journal_plant_fuzz,journal_model,journal_soak,journal_bench,engine_conformance,engine_soak,engine_bench,vfs_load,adapter_conformance,foundationdb,remote_service ./...
       # The adapters run on every platform a node does, and their socket code differs by
       # platform, so they are vetted for Windows and macOS beside the host's own.
       - { sh: 'for os in windows darwin; do GOOS=$os go vet ./pkg/adapter/... ./pkg/resources/... ./internal/adapter/... || exit 1; done' }
@@ -115,8 +115,9 @@ suites:
           - go test -timeout=5m -run=^(TestReadOfALargeRecordAllocatesFlat|TestRFC1D_StatsCostIsFlat)$ ./pkg/journal/internal/datapath/
           - go test -timeout=5m -run=^(TestDescriptorsHitAllocatesNothing|TestStreamReservationAllocatesNothing)$ ./pkg/journal/internal/segment/
           - go test -timeout=5m -run=^TestRegisterUnregisterAllocations$ ./pkg/journal/internal/reclaim/
-      # The index built with a bug planted in its split and the truncate marker with one planted
-      # past its size, which the model fuzz and the model's runs must find. The planted builds
+      # The index built with a bug planted in its split, the truncate marker with one planted
+      # past its size and the release cut with one stopping at half the extent, which the model
+      # fuzz and the model's runs must find. The planted builds
       # break the packages' other tests by design, so only these tests run. The journal fuzz's
       # planted row wraps the model target's view to flip a read-back byte after a sync, and
       # needs its tag only to keep that file out of untagged runs.
@@ -125,6 +126,7 @@ suites:
           - go test -tags=journal_plant_split -timeout=2m -run=^TestFuzzFindsPlantedSplit$ ./pkg/journal/internal/index/
           - go test -tags=journal_plant_split,journal_conformance -timeout=10m -run=^TestModelDataPathFindsPlantedSupersession$ ./pkg/journal/conformance/
           - go test -tags=journal_plant_truncate,journal_conformance,journal_model -timeout=10m -run=^TestModelManySeedsFindsPlantedTruncate$ ./pkg/journal/conformance/
+          - go test -tags=journal_plant_release,journal_conformance,journal_model -timeout=10m -run=^TestModelManySeedsFindsPlantedRelease$ ./pkg/journal/conformance/
           - go test -tags=journal_plant_fuzz -count=1 -timeout=2m -run=^TestJournalFuzzFindsPlantedBug$ ./pkg/journal/
           - go test -tags=journal_plant_fuzz -count=1 -timeout=6m -run=^TestJournalFuzzInvariantsFindPlantedFaults$ ./pkg/journal/
       # The journal's allocation checks, which the race detector makes unmeasurable, so the race
