@@ -22,6 +22,8 @@ func Scenarios() []Scenario {
 		{Name: "large", run: large},
 		{Name: "small-files", run: smallFiles},
 		{Name: "overwrite", run: overwrite},
+		{Name: "churn", run: churn},
+		{Name: "clients", run: clients},
 	}
 }
 
@@ -35,8 +37,10 @@ type env struct {
 	buf     []byte
 }
 
-// Run runs s with seed at sc over drivers, applying each answered call to m,
-// then checks the first driver's tree against m. Every call is timed into
+// Run runs s with seed at sc over drivers, each a client of one tree,
+// applying each answered call to m, then checks the first driver's tree
+// against m. The clients scenario runs every driver at once; the others run
+// over the first. Every call is timed into
 // rec, the check's excepted, and the run's figures are returned. An error
 // names the scenario and the seed, so the run can be replayed.
 func Run(ctx context.Context, s Scenario, drivers []Driver, m *Model, seed uint64, sc Scale, rec *Recorder) (Figures, error) {

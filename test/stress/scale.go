@@ -24,6 +24,15 @@ type Scale struct {
 	// takes Overwrites steps, each a write of up to MaxOverwrite bytes or a
 	// truncate.
 	OverwriteSize, Overwrites, MaxOverwrite int
+
+	// ChurnDirs is the directories the churn scenario makes before it
+	// churns, and ChurnOps the steps it takes, and each client of the
+	// clients scenario takes.
+	ChurnDirs, ChurnOps int
+	// Clients is the drivers a run is given, each a client of its own,
+	// which the clients scenario runs at once. The other scenarios run
+	// over the first.
+	Clients int
 }
 
 // maxWrite is the most bytes any one write of a run at s makes.
@@ -31,8 +40,8 @@ func (s Scale) maxWrite() int {
 	return max(s.MaxWrite, s.LargeWrite, s.MaxSmallFile, s.MaxOverwrite)
 }
 
-// Small is the scale a pull request's run and a hosted runner afford: tens
-// of megabytes in a few thousand calls.
+// Small is the scale a pull request's run and a hosted runner afford: a few
+// megabytes per scenario, in at most a few thousand calls.
 func Small() Scale {
 	return Scale{
 		TreeDepth:        3,
@@ -54,5 +63,9 @@ func Small() Scale {
 		OverwriteSize: 1 << 20,
 		Overwrites:    64,
 		MaxOverwrite:  32 << 10,
+
+		ChurnDirs: 3,
+		ChurnOps:  200,
+		Clients:   4,
 	}
 }
