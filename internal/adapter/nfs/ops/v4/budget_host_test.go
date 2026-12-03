@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"net/netip"
 	"reflect"
 	"runtime"
 	"strings"
@@ -17,12 +16,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
-	"github.com/cubbit/dittofs/pkg/adapter"
-	"github.com/cubbit/dittofs/pkg/adapter/settings"
-	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/resources"
-	"github.com/cubbit/dittofs/pkg/vfs"
-	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
@@ -165,32 +159,17 @@ func (budgetClock) Elapsed() time.Duration {
 // budgetStart is where budgetClock's monotonic reading counts from.
 var budgetStart = time.Now()
 
-// budgetServer is a node serving NFSv4 over a socket: the handlers over the
-// in-memory service, the sessions' registry and the pipeline, the wiring of
-// nfs.New, which package v4 cannot import.
+// budgetServer is a node serveLoop started and a scripted client dialled to it.
 type budgetServer struct {
-	h    *Handlers
-	c    *nfsclient.Client
-	addr netip.AddrPort
+	*loopNode
+	c *nfsclient.Client
 }
 
 // another dials the same node again: a second connection, bound to no session.
 func (s *budgetServer) another(t *testing.T) *budgetServer {
 	t.Helper()
 
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	t.Cleanup(cancel)
-
-	c, err := nfsclient.Dial(ctx, s.addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() {
-		_ = c.Close()
-	})
-
-	return &budgetServer{h: s.h, c: c, addr: s.addr}
+	return &budgetServer{loopNode: s.loopNode, c: s.dial(t)}
 }
 
 // budgetNode serves the table with rows added to its members, before
@@ -207,67 +186,22 @@ func budgetNode(t *testing.T, rows ...*core.Op) *budgetServer {
 	held.Connection = nil
 	adaptertest.CheckLeaks(t, &held)
 
-	d := adapter.Deps{VFS: memory.New(t), Budgets: b, Metrics: metrics.New("test", "test")}
-	sessions := protocol.NewSessions(b, &clock{now: time.Now()}, &counter{})
-	h := &Handlers{
-		VFS: d.VFS,
-		Callbacks: func(vfs.ClientID, vfs.Protocol) vfs.Callbacks {
-			return &vfstest.Callbacks{}
-		},
-		Sessions: sessions,
-		Server:   Server{Installation: installation, Node: [16]byte{1}},
-	}
+	n := serveLoop(t, b, memory.New(t), func(h *Handlers) *core.OpTable {
+		ts := Table(h)
+		members := ts.Ops[wire.ProcCompound].Members
 
-	ts := Table(h)
-	members := ts.Ops[wire.ProcCompound].Members
+		for _, row := range rows {
+			if _, taken := members.Ops[row.Code]; taken {
+				t.Fatalf("the members' table holds a row at %d: pick a code no row holds", row.Code)
+			}
 
-	for _, row := range rows {
-		if _, taken := members.Ops[row.Code]; taken {
-			t.Fatalf("the members' table holds a row at %d: pick a code no row holds", row.Code)
+			members.Ops[row.Code] = row
 		}
 
-		members.Ops[row.Code] = row
-	}
-
-	st := settings.DefaultNFS()
-	st.Versions = settings.VersionRange{Min: "4.0", Max: "4.2"}
-	st.Port = 0
-	st.Addrs = []netip.Addr{netip.MustParseAddr("127.0.0.1")}
-
-	srv, err := core.NewServer(d, st, core.Listener{
-		Services: []string{"nfs"},
-		Network:  "tcp",
-		Protocol: protocol.New(protocol.Tables{V4: ts}, b, sessions, budgetClock{}),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if err := srv.Start(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() {
-		if err := srv.Stop(context.Background()); err != nil {
-			t.Errorf("Stop: %v", err)
-		}
+		return ts
 	})
 
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	t.Cleanup(cancel)
-
-	addr := srv.Addrs()[adapter.Socket{Service: "nfs", Network: "tcp"}][0]
-
-	c, err := nfsclient.Dial(ctx, addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() {
-		_ = c.Close()
-	})
-
-	return &budgetServer{h: h, c: c, addr: addr}
+	return &budgetServer{loopNode: n, c: n.dial(t)}
 }
 
 // do sends one COMPOUND of minor version 1 holding ops, under tag, and answers
