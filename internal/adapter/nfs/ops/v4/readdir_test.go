@@ -733,7 +733,7 @@ func TestReaddirRow(t *testing.T) {
 		}
 	}
 	entryMax := (*entry4)(nil).MaxWire(lastMinor)
-	if vals := entryMax - xdrCookie - (xdrLen + maxName) - (xdrLen + xdrWord*len(entry4{}.Mask)) - xdrLen; maxAttrVals != sum || vals != sum {
+	if vals := entryMax - xdrCookie - (xdrLen + maxName) - (xdrLen + xdrWord*maxMaskWords) - xdrLen; maxAttrVals != sum || vals != sum {
 		t.Errorf("an entry's attr_vals are bounded at %d, tagged %d; want every attribute a reply carries, %d", maxAttrVals, vals, sum)
 	}
 	if got, want := (*readdirResOk)(nil).MaxWire(lastMinor), readdirFixed+maxEntries*(xdrFollows+entryMax); got != want {

@@ -62,12 +62,15 @@ type entry4 struct {
 // The XDR sizes of READDIR4resok's and entry4's fields (RFC 8881 section
 // 18.23.2), and the bounds built from them.
 const (
-	xdrFollows  = 4 // the bool before each entry4, and the one closing the list
-	xdrCookie   = 8 // nfs_cookie4
-	xdrVerifier = 8 // verifier4
-	xdrLen      = 4 // the length or count word of component4, bitmap4 or attrlist4
-	xdrWord     = 4 // one word of a bitmap4
-	xdrEOF      = 4 // dirlist4's eof
+	xdrFollows  = wire.XDRUnit  // the bool before each entry4, and the one closing the list
+	xdrCookie   = wire.XDRHyper // nfs_cookie4
+	xdrVerifier = wire.XDRHyper // verifier4
+	xdrLen      = wire.XDRUnit  // the length or count word of component4, bitmap4 or attrlist4
+	xdrWord     = wire.XDRUnit  // one word of a bitmap4
+	xdrEOF      = wire.XDRUnit  // dirlist4's eof
+
+	// maxMaskWords is the words of the fullest mask an entry4 carries.
+	maxMaskWords = len(entry4{}.Mask)
 
 	// maxName is the longest name an entry4 carries, as NFSv3's entry3 holds
 	// one; the service's names are far shorter.
@@ -77,7 +80,7 @@ const (
 	maxAttrVals = 271884
 	// maxEntry is the most an entry4 takes with its link: a name of maxName
 	// bytes, a full mask and maxAttrVals of attr_vals.
-	maxEntry = xdrFollows + xdrCookie + xdrLen + maxName + xdrLen + 3*xdrWord + xdrLen + maxAttrVals
+	maxEntry = xdrFollows + xdrCookie + xdrLen + maxName + xdrLen + maxMaskWords*xdrWord + xdrLen + maxAttrVals
 	// maxEntries is the most entries a page holds: as many of maxEntry as
 	// keep READDIR4resok's largest encoding within 2^31-1 bytes, the most a
 	// generated codec bounds.
@@ -100,8 +103,8 @@ const (
 // entrySize is the bytes entry4 takes on the wire with its link: a name of
 // name, a mask of mask and vals bytes of attr_vals.
 func entrySize(name []byte, mask [3]uint32, vals int) int {
-	return xdrFollows + xdrCookie + xdrLen + (len(name)+3)&^3 +
-		xdrLen + xdrWord*maskWords(mask) + xdrLen + (vals+3)&^3
+	return xdrFollows + xdrCookie + xdrLen + (len(name)+wire.XDRUnit-1)&^(wire.XDRUnit-1) +
+		xdrLen + xdrWord*maskWords(mask) + xdrLen + (vals+wire.XDRUnit-1)&^(wire.XDRUnit-1)
 }
 
 // The cookies a client sends that the server never hands out: 1 and 2, which
