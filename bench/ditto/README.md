@@ -15,6 +15,8 @@ the next.
 - **DittoFS**: a Badger metadata store and the local journal. The block store is S3, since a share
   needs one, at an endpoint nothing answers: the server starts with it unhealthy, the sync to it
   stays paused and every write stays in the journal. So the night measures the frontend only.
+  Its two keys are local key files: `dfs init` makes the storage key, and the night makes the
+  protocol key, which seals its user's NT hash, with a small Go program it builds beside `dfs`.
 - **Samba**: its own `smbd`, from `smb.conf` here, started for the run on its own port.
 
 On each target, every step in its own time box:

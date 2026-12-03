@@ -96,9 +96,31 @@ build() {
     mkdir -p "$src" "$WORK/build/bin" "$WORK/go"
     git -C "$REPO" rev-parse "${DEVELOP:-origin/develop}" >"$NIGHT/commit"
     git -C "$REPO" archive "$(cat "$NIGHT/commit")" | tar -x -C "$src"
+    # night-keygen writes a new key file at the path it is given, wrapped under the passphrase in
+    # DITTOFS_ENCRYPTION_PASSPHRASE, and keeps a file already there: dfs init makes the storage key
+    # but not the protocol key, and no command makes one. It joins the extracted tree, so it builds
+    # against the same go.mod as dfs.
+    mkdir -p "$src/cmd/night-keygen"
+    cat >"$src/cmd/night-keygen/main.go" <<'KEYGEN'
+package main
+
+import (
+	"fmt"
+	"os"
+
+	"github.com/cubbit/dittofs/pkg/keyprovider"
+)
+
+func main() {
+	if _, err := keyprovider.CreateKeyFile(os.Args[1], os.Getenv("DITTOFS_ENCRYPTION_PASSPHRASE")); err != nil {
+		fmt.Fprintln(os.Stderr, "night-keygen:", err)
+		os.Exit(1)
+	}
+}
+KEYGEN
     cd "$src"
     CGO_ENABLED=0 GOFLAGS=-buildvcs=false GOTOOLCHAIN=auto GOPATH="$WORK/go" GOMODCACHE="$WORK/go/mod" \
-        GOCACHE="$WORK/go/build" go build -o "$WORK/build/bin/" ./cmd/dfs ./cmd/dfsctl
+        GOCACHE="$WORK/go/build" go build -o "$WORK/build/bin/" ./cmd/dfs ./cmd/dfsctl ./cmd/night-keygen
     rm -rf "$src"
 }
 
@@ -131,6 +153,9 @@ keys:
   storage:
     kind: local
     local: { file: "$data/state/storage.key" }
+  protocol:
+    kind: local
+    local: { file: "$data/state/protocol.key" }
 adapters:
   listen: ["127.0.0.1"]
 api:
@@ -168,6 +193,10 @@ setup_boot() {
     # start, and the node id is new at each start); the rerun is a hand run of setup_boot, which
     # needs the same node id and passphrase exported both times.
     test -s "$data/state/admin-password" || printf '%s\n' "$(secret)" >"$data/state/admin-password"
+    # The protocol key, which the init does not make: with NTLM on, the default, every password set
+    # seals its NT hash under it, so without it the perf user's set-password is refused. Its file
+    # is kept on a rerun too, as the hashes already sealed need it.
+    night-keygen "$data/state/protocol.key"
     dfs_install_init "$data/init/dfs-initialised" "$data/state/admin-password" "$RUN/config.yaml"
     # A remote store's endpoint is https, so the stub serves a throwaway self-signed pair for
     # 127.0.0.1, which the store takes as its trust roots.
