@@ -789,8 +789,8 @@ internal/adapter/nfs/
     `UPD_CONFIRMED_REC_A` `NFS4ERR_PERM` with the record's verifier, and with a new one
     `NFS4ERR_NOT_SAME`; none leaves a
     proposal or a mutating call, and the record and its client ID are unchanged. With a new
-    verifier the refusal is open state's, at `Propose`, at a `Connect` with no proposal and at the `Connect` that confirms a
-    proposal made before the record was protected.
+    verifier the refusal is open state's, at `Propose`, at a `Connect` with no proposal that names
+    a client ID and at the `Connect` that confirms a proposal made before the record was protected.
   - A confirmed owner's `eir_sequenceid`, with and without `UPD_CONFIRMED_REC_A`, is the record's
     `SessionSeq` + 1, and 0 after a `SessionSeq` of 0xFFFFFFFF.
   - A proposal is gone one lease period later on the injected clock, its pool charge released.
