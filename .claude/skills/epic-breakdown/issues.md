@@ -95,7 +95,9 @@ Do all of these first. Each one stops the step rather than letting it create hal
    being the RFC file's, `rfc-17-vfs` for `rfc-17-vfs.md`) and the epic's label
    (`rfc-<n>-epic-<k>`, with `<k>` keeping its letter: `rfc-1-epic-7a`, never the
    unsplit epic's `rfc-1-epic-7`). Subtask issues carry the last two, **not** `epic`. A roadmap epic
-   carries `roadmap` and the RFC's label, never `epic` or an epic's label. A deferral
+   carries `roadmap` and the RFC's label, never `epic` or an epic's label. A release's
+   **milestone issue** (#4053 v1.0, #4980 v1.1, …) carries `milestone` alone, and the
+   roadmap epics due in that release are its sub-issues. A deferral
    ledger row's issue carries `deferred` and the RFC's label. Check with
    `gh label list -R "$R" --search rfc-<n>` (and `--search deferred`) and create what is missing:
    ```bash
@@ -131,6 +133,9 @@ command: if one exists for that milestone, use it and create nothing, and if it 
 ask before reopening it. A second one for one RFC and milestone would make the RFC read as
 split across releases.
 
+- Its parent is the milestone's **milestone issue**: `gh issue list -R "$R" --state open
+  --label milestone --milestone <milestone> --json number,title`. Exactly one → attach the
+  roadmap epic under it as a sub-issue (6.5); none or several → stop and ask.
 - Title `roadmap <milestone>: RFC <n> — <RFC title>`, the title as the RFC's `#` heading
   writes it (`roadmap v1.0: RFC 17 — the filesystem service (VFS)`). One RFC per roadmap
   epic.
@@ -235,7 +240,8 @@ subtasks come long after the epic issue.
 ### 6.5 Sub-issues and the project
 
 - **Sub-issue links**, not checklists in a body: a subtask under its epic, an epic under its
-  roadmap epic. The API wants the child's numeric `id`, not its number:
+  roadmap epic, a roadmap epic under its release's milestone issue. The API wants the child's
+  numeric `id`, not its number:
   ```bash
   id=$(gh api "repos/$R/issues/<child-number>" --jq .id)
   gh api -X POST "repos/$R/issues/<parent-number>/sub_issues" -F sub_issue_id="$id"

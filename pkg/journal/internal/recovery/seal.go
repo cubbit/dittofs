@@ -106,11 +106,14 @@ func runSeal(ctx context.Context, deps Deps, rd *reader, st *State, expect core.
 			// proof raised its own answers the same way; the cut keeps it
 			// here too, so a fate an open earlier than this one settled
 			// can never truncate below the mark's Through: a sealed end
-			// below a surviving mark's Offset wedges every later open on
-			// the lost-tail refusal.
+			// below a surviving mark's Offset would read as the mark's lost
+			// tail at every later open, counted again each time.
 			cut = max(cut, min(m.Through, sc.Size))
 		}
-		noFooter := rangeIn(st.Tails.Ranges, fate.ID)
+		// Only a torn tail seals: an ended fate's cut takes the truncation
+		// alone, its counted range's bytes kept below the cut until the
+		// emptying copies the segment out and unlinks it.
+		noFooter := fate.Kind == fateTornTail && rangeIn(st.Tails.Ranges, fate.ID)
 		entries, marker := []format.CatalogEntry(nil), cut
 		if noFooter {
 			// The footerless marker takes the fate's own cut — the floor
@@ -423,6 +426,7 @@ func OpenLosses(ctx context.Context, st *State, d *durability.Durability, headro
 	for _, l := range plan {
 		if !l.Deferred {
 			streams[d.StreamIndex(l.File)] = struct{}{}
+			st.Kinds.ReserveDrawn++
 		}
 	}
 	if len(streams) > 0 && waitForSpares != nil {

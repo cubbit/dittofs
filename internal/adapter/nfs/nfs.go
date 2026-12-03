@@ -40,8 +40,9 @@ import (
 // Start binds two listeners on s.Port: TCP, for every program, and UDP, for
 // NLM and NSM alone, over the same tables, whose NFS and MOUNT are answered
 // nothing (RFC 21 section 2.2). NLM and NSM over UDP are served under TLS modes
-// off and opportunistic, and under require every datagram is dropped with no
-// reply, since a datagram never upgrades. At port 0 each picks its own.
+// off and opportunistic, and under require no datagram is served, since a
+// datagram never upgrades: an AUTH_TLS call off NULL to either is denied and
+// every other datagram answered nothing. At port 0 each picks its own.
 func New(d adapter.Deps, s settings.NFS) (*Server, error) {
 	return build(d, s, wiring{clock: hostClock{}, ticks: hostClock{}})
 }
@@ -246,12 +247,21 @@ func newTLSConfigs(log *slog.Logger) *tlsConfigs {
 // load answers the configuration t names, loading the pair the first time it
 // is asked for and keeping it after: the pair is read once, its rotations
 // watched by the reloader it holds (RFC 20 section 5.5).
+//
+// decision: the files are read outside the lock, which get takes for every
+// connection accepted, and the map is not looked up again before the store:
+// New loads before the adapter serves and Reconfigure one setting at a time,
+// so no two loads meet. Overturned if load gains a caller outside New and
+// Reconfigure.
 func (h *tlsConfigs) load(t settings.TLS) (*tls.Config, error) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	if cfg, ok := h.cfgs[t]; ok {
+	cfg, ok := h.cfgs[t]
+	h.mu.Unlock()
+
+	if ok {
 		return cfg, nil
 	}
+
 	cfg, err := tlsconfig.ServerConfig(tlsconfig.Config{
 		CertFile:   t.CertFile,
 		KeyFile:    t.KeyFile,
@@ -268,7 +278,11 @@ func (h *tlsConfigs) load(t settings.TLS) (*tls.Config, error) {
 		// clones a client CA's reload hands each handshake keep them.
 		cfg.NextProtos = []string{"sunrpc"}
 	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	h.cfgs[t] = cfg
+
 	return cfg, nil
 }
 

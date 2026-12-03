@@ -172,6 +172,31 @@ func TestSetattrSetsEveryAttributeAsOneChange(t *testing.T) {
 	}
 }
 
+// A SetAttr applied in part answers its error with the attributes it
+// applied, and a failure applying nothing with none (RFC 8881 section
+// 18.30.4): a size and a mode whose truncate failed once the mode was set are
+// NFS4ERR_IO naming the mode alone.
+func TestSetattrAppliedInPartAnswersWhatItSet(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	h := newFile(t, rn, "f", vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o644)})
+	args := append(anonymous, fattrVals(append(u64(9), words(0o600)...), bitSize, bitMode)...)
+	for _, c := range []struct {
+		name string
+		err  error
+		set  []int
+	}{
+		{"the mode applied, the truncate failed", &vfs.PartialError{Applied: vfs.AttrMode, Err: vfs.ErrIO}, []int{bitMode}},
+		{"nothing applied", vfs.ErrIO, nil},
+	} {
+		rn.Faults.Fail(vfs.OpSetAttr, c.err)
+		m := mask(c.set...)
+		want := append(opHead(codeSetAttr, statusIO), append(words(uint32(len(m))), words(m...)...)...)
+		if got := member(t, rn, rn.Mem.Admin(), 1, h, codeSetAttr, args, setattrDue); !bytes.Equal(got, want) {
+			t.Errorf("SETATTR of size and mode, %s: answered %x, want %x", c.name, got, want)
+		}
+	}
+}
+
 // An owner or owner_group string is answered as Find answers it under the
 // owner schemes, the adapter parsing none of it: a string Find finds sets the
 // file's owner or group to that principal, and one Find refuses
@@ -372,5 +397,30 @@ func TestSetattrAnswersAsKnfsd(t *testing.T) {
 	got := member(t, rn, rn.Mem.Admin(), 2, h, codeSetAttr, call[156:196], setattrDue)
 	if want := reply[88:108]; !bytes.Equal(got, want) {
 		t.Errorf("SETATTR answered %x, knfsd %x", got, want)
+	}
+}
+
+// A SETATTR of size on a file an SMB client marked read-only reaches SetAttr,
+// which refuses it, and is answered NFS4ERR_ACCESS with attrsset empty and
+// the size unchanged, for the administrator and for alice, whom the file's
+// mode lets write (RFC 21 section 11.3, RFC 7 section 7.9).
+func TestSetattrSizeOfAReadOnlyFileIsAccess(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	alice := grantedUser(t, rn)
+	h := newFile(t, rn, "f", vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o666)})
+	setFile(t, rn, h, vfs.Attrs{}.WithFlags(vfs.FlagReadOnly))
+	for _, cl := range []struct {
+		name string
+		c    vfs.Call
+	}{{"the administrator", rn.Mem.Admin()}, {"alice", alice}} {
+		for minor := range core.Version(2) {
+			got := member(t, rn, cl.c, minor, h, codeSetAttr, append(anonymous, fattrVals(u64(7), bitSize)...), setattrDue)
+			if want := append(opHead(codeSetAttr, statusAccess), words(0)...); !bytes.Equal(got, want) {
+				t.Errorf("minor %d: SETATTR of size on a read-only file by %s answered %x, want %x", minor, cl.name, got, want)
+			}
+			if size := file(t, rn, h).Size; size != 0 {
+				t.Errorf("minor %d: after %s's refused SETATTR the file's size is %d, want 0", minor, cl.name, size)
+			}
+		}
 	}
 }

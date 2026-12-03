@@ -156,12 +156,13 @@ func TestFattrReadsCaptures(t *testing.T) {
 // A fattr4 naming an attribute not served at its minor version decodes whole,
 // attrlist4 skipped by its length, with unserved set, the mask cleared and no
 // attribute read, and unsupported answers it errAttrNotSupp, which the
-// handler returns: knfsd's aclsupport, which this server does not serve;
-// fs_charset_cap before minor version 1, served from it; and attribute 96, a
-// newer client's, past the mask's words (RFC 8881 sections 3.3.7 and 15.1).
+// handler returns: an empty dacl and fs_charset_cap before minor version 1,
+// both served from it; and
+// attribute 96, a newer client's, past the mask's words (RFC 8881 sections
+// 3.3.7 and 15.1).
 func TestFattrNotesAnAttributeNotServed(t *testing.T) {
-	reply := golden(t, "knfsd-nfs4-nfs40-getattr-reply")[52:] // aclsupport among its bits
-	charset := words(3, 0, 0, 1<<12, 4, 3)                    // fs_charset_cap, attribute 76: 3
+	dacl := words(2, 0, 1<<(58-32), 8, 0, 0) // dacl, attribute 58: no flags, no entries
+	charset := words(3, 0, 0, 1<<12, 4, 3)   // fs_charset_cap, attribute 76: 3
 	for _, c := range []struct {
 		name string
 		b    []byte
@@ -169,7 +170,8 @@ func TestFattrNotesAnAttributeNotServed(t *testing.T) {
 		want fattr
 		err  error
 	}{
-		{"aclsupport", reply, 0, fattr{unserved: true}, errAttrNotSupp},
+		{"dacl at 0", dacl, 0, fattr{unserved: true}, errAttrNotSupp},
+		{"dacl at 1", dacl, 1, fattr{Mask: [3]uint32{0, 1 << (58 - 32)}}, nil},
 		{"fs_charset_cap at 0", charset, 0, fattr{unserved: true}, errAttrNotSupp},
 		{"fs_charset_cap at 1", charset, 1, fattr{Mask: [3]uint32{0, 0, 1 << 12}, FSCharsetCap: 3}, nil},
 		{"attribute 96", words(4, 0, 0, 0, 1, 4, 3), 2, fattr{unserved: true}, errAttrNotSupp},
@@ -189,18 +191,22 @@ func TestFattrNotesAnAttributeNotServed(t *testing.T) {
 	}
 }
 
+// attrMimetype is mimetype, an attribute this server does not serve, and the
+// first of the mask's second word.
+const attrMimetype = 32
+
 // A handler that reads fields without asking unsupported finds none present
-// beside an attribute not served: a SETATTR naming size, 4096, and acl, which
-// this server does not serve, leaves size's bit clear, so no size is applied,
-// never a truncation to 0 (RFC 8881 section 3.3.7).
+// beside an attribute not served: a SETATTR naming size, 4096, and
+// mimetype, which this server does not serve, leaves size's bit clear, so no
+// size is applied, never a truncation to 0 (RFC 8881 section 3.3.7).
 func TestFattrHoldsNoFieldBesideAnAttributeNotServed(t *testing.T) {
-	b := words(1, 1<<4|1<<12, 12, 0, 4096, 0) // size, then an empty acl
+	b := words(2, 1<<4, maskOf(attrMimetype)[1], 12, 0, 4096, 0) // size, then an empty mimetype
 	var got fattr
 	if n, err := got.DecodeWire(b, 0); err != nil || n != len(b) {
 		t.Fatalf("read %d bytes of %d: %v", n, len(b), err)
 	}
 	if got.Mask != ([3]uint32{}) {
-		t.Errorf("the mask reads %#x: size present beside acl, at %d", got.Mask, got.Size)
+		t.Errorf("the mask reads %#x: size present beside mimetype, at %d", got.Mask, got.Size)
 	}
 }
 
@@ -213,7 +219,7 @@ func TestFattrEncodeRefusesAnAttributeNotServed(t *testing.T) {
 		a     fattr
 		names string
 	}{
-		{"acl's bit", fattr{Mask: [3]uint32{1 << 12}}, "attribute 12 "},
+		{"mimetype's bit", fattr{Mask: maskOf(attrMimetype)}, "attribute 32 "},
 		{"unserved set", fattr{unserved: true}, "no field"},
 	} {
 		err := c.a.EncodeWire(0, &resources.Buf{})

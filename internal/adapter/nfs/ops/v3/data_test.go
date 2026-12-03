@@ -2,7 +2,6 @@ package v3
 
 import (
 	"bytes"
-	"errors"
 	"math"
 	"testing"
 
@@ -269,40 +268,6 @@ func TestOffsetEdges(t *testing.T) {
 	g.rn.Faults.Fail(vfs.OpRead, vfs.ErrAccess)
 	if got := g.call(t, procRead, read, adaptertest.Expect{}); !bytes.Equal(got, words(nfs3Acces, 0)) {
 		t.Errorf("a refused READ at 2^63 answered %x, want %x", got, words(nfs3Acces, 0))
-	}
-}
-
-// A Read that answers bytes and then a failure of the chunk after them is a
-// short read of those bytes, eof false, for ErrUnavailable, ErrCorrupt,
-// ErrLost and ErrIO; with no byte, or for any other error, the error.
-func TestShortRead(t *testing.T) {
-	for _, c := range []struct {
-		name    string
-		n       int
-		err     error
-		wantN   int
-		wantErr error
-	}{
-		{"no error", 4, nil, 4, nil},
-		{"unavailable after bytes", 4, vfs.ErrUnavailable, 4, nil},
-		{"corrupt after bytes", 4, vfs.ErrCorrupt, 4, nil},
-		{"lost after bytes", 4, vfs.ErrLost, 4, nil},
-		{"io after bytes", 4, vfs.ErrIO, 4, nil},
-		{"unavailable, no byte", 0, vfs.ErrUnavailable, 0, vfs.ErrUnavailable},
-		{"corrupt, no byte", 0, vfs.ErrCorrupt, 0, vfs.ErrCorrupt},
-		{"lost, no byte", 0, vfs.ErrLost, 0, vfs.ErrLost},
-		{"io, no byte", 0, vfs.ErrIO, 0, vfs.ErrIO},
-		{"access after bytes", 4, vfs.ErrAccess, 0, vfs.ErrAccess},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			n, eof, err := shortRead(c.n, c.err == nil, c.err)
-			if n != c.wantN || !errors.Is(err, c.wantErr) || (c.wantErr == nil) != (err == nil) {
-				t.Errorf("shortRead(%d, %v) is %d, %v; want %d, %v", c.n, c.err, n, err, c.wantN, c.wantErr)
-			}
-			if c.err != nil && eof {
-				t.Errorf("shortRead(%d, %v) answered eof", c.n, c.err)
-			}
-		})
 	}
 }
 

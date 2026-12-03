@@ -1,0 +1,5 @@
+# One member's result, by hand from RFC 8881 section 18.24.2: OP_READLINK, NFS4_OK and
+# READLINK4resok for a symbolic link whose stored target is "target".
+0000001b  # resop: OP_READLINK (27)
+00000000  # status: NFS4_OK
+00000006 74617267 65740000  # link "target" and its padding

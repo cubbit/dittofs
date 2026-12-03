@@ -51,15 +51,7 @@ type mntOK struct {
 // MNT3ERR_NOENT where rpc.mountd cleans them first. Overturned by the answer
 // to how MNT matches a path, recommended as the service cleaning an NFS path
 // lexically before matching, so every adapter meets one rule.
-//
-// decision: the empty path is MNT3ERR_NOENT, never Root's zero ShareRef,
-// which names the pseudo-root, a place NFSv3 has no use for and a host call
-// would reach without the minimums. Overturned if the service refuses a host
-// call's zero ShareRef itself.
 func (h *Handlers) mnt(ctx context.Context, r *core.Request, a mntArgs) (mntRes, error) {
-	if a.Path == "" {
-		return mntRes{}, vfs.ErrNotFound
-	}
 	fh, info, err := h.VFS.Root(ctx, r.Call, vfs.ShareRef{Path: a.Path})
 	if err != nil {
 		return mntRes{}, err

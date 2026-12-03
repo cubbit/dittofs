@@ -221,10 +221,16 @@ func TestARecordAppendedWhileArmedIsSyncedWithinItsBound(t *testing.T) {
 
 	r.clock.Advance(core.SyncBound * 2 / 5)
 	b := r.appendWrite(t, file(2), 0, "b") // arrives at 0.9 bound, in the next segment
-	r.clock.Advance(core.SyncBound / 10)   // the timer armed for a fires
+	// The count is read before the fire: the worker re-arms on its own
+	// goroutine once Advance closes a's timer, so a count read after Advance
+	// may already hold b's timer and never rise again. Only a's timer is due
+	// at the fire and only the worker arms, so the count is back where it was
+	// exactly when b's timer is armed.
+	withA := r.clock.Pending()
+	r.clock.Advance(core.SyncBound / 10) // the timer armed for a fires
 	// The fire's pass arms b's timer before the clock moves again, so the arm
 	// reads the clock where the fire left it.
-	r.armed(t, r.clock.Pending())
+	r.armed(t, withA-1)
 	r.clock.Advance(core.SyncBound * 9 / 10)
 	eventually(t, "b to be synced by 1.9 bounds, a bound after it arrived", func() bool { return r.d.Durable(b) })
 	if !r.survives(t, b) {

@@ -1,0 +1,17 @@
+# An NFSv4.2 COMPOUND of one ALLOCATE, code 59, with its ALLOCATE4args (RFC 7862 section
+# 15.1.1), and no SEQUENCE.
+00000060  # xid
+00000000  # CALL
+00000002  # RPC version 2
+000186a3  # program NFS
+00000004  # version 4
+00000001  # procedure COMPOUND
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000000  # tag: empty
+00000002  # minor version 2
+00000001  # one operation
+0000003b  # OP_ALLOCATE
+00000000 e1ff066b 48e70701 02000000  # aa_stateid: knfsd's, nfs42/reference.pcap frame 91
+00000000 00010000  # aa_offset 65536
+00000000 00010000  # aa_length 65536

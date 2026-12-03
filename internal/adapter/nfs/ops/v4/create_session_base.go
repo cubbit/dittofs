@@ -14,4 +14,7 @@ type base struct {
 	prev     []byte
 	rec      wire.ClientRec
 	proposal *vfs.Proposal
+	// confirm names the pending entry to drop once the session is written: the
+	// proposal's, or the spent one a record's client still has, zero for none.
+	confirm [8]byte
 }

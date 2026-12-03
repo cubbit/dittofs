@@ -450,3 +450,32 @@ func TestRetainedInSegment(t *testing.T) {
 		t.Fatalf("in(2) = %+v, want %+v", got, want)
 	}
 }
+
+// TestRetainedMarkOffloadedSetsTheNamedVersionOnly checks that marking an
+// offload commit's range turns on the bit of exactly the retained parts at the
+// named version there, cutting a piece at the range's ends, and touches no
+// other version and no byte outside it.
+func TestRetainedMarkOffloadedSetsTheNamedVersionOnly(t *testing.T) {
+	var f file
+	f.write(write(0, 16, rec(1, 0), 1))
+	f.writeRetain(write(4, 8, rec(2, 0), 2))
+	f.writeRetain(write(0, 16, rec(3, 0), 3))
+
+	if n := f.retained.markOffloaded(ext(2, 8), ver(1), ver(1)); n != 2 {
+		t.Fatalf("markOffloaded marked %d retained pieces, want the two of version 1 that reach into [2,10)", n)
+	}
+	assertRetained(t, &f,
+		kept(piece(0, 2, rec(1, 0), 0, 1, false), 3),
+		kept(piece(2, 2, rec(1, 0), 2, 1, true), 3),
+		kept(piece(4, 6, rec(1, 0), 4, 1, true), 2),
+		kept(piece(4, 8, rec(2, 0), 0, 2, false), 3),
+		kept(piece(10, 2, rec(1, 0), 10, 1, false), 2),
+		kept(piece(12, 4, rec(1, 0), 12, 1, false), 3),
+	)
+	if f.retained.dirty != 2+8+2+4 {
+		t.Fatalf("retained dirty bytes = %d after marking 8 of version 1, want the 16 untouched", f.retained.dirty)
+	}
+	if n := f.retained.markOffloaded(ext(2, 8), ver(1), ver(1)); n != 0 {
+		t.Fatalf("markOffloaded marked %d parts a second time, want 0: it never clears and never re-marks", n)
+	}
+}

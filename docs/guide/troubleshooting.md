@@ -14,7 +14,7 @@ Each entry shows the error, what it means, and what to do.
 | You see | Go to |
 |---------|-------|
 | `DITTOFS_ENCRYPTION_PASSPHRASE is unset` | [The passphrase is not set](#the-passphrase-is-not-set) |
-| `node.id is not set` | [The config file is refused](#the-config-file-is-refused) |
+| `node.id is not set`, `no node-id copy and no node identity in the host file` | [The config file is refused](#the-config-file-is-refused) |
 | `unknown key`, `not an absolute path`, `no longer read` | [The config file is refused](#the-config-file-is-refused) |
 | `refusing to start: ... is from v1` | [Data from the released server](#data-from-the-released-server) |
 | `initialise the journal in ...: no such file or directory` | [`dfs init` stopped half way](#dfs-init-stopped-half-way) |
@@ -93,7 +93,10 @@ dfs config show
 
 Common causes:
 
-- **`node.id is not set`**: add `node.id` with a UUID from `uuidgen`.
+- **`node.id is not set`**: `dfs init` needs it. Add `node.id` with a UUID from
+  `uuidgen`.
+- **`no node-id copy and no node identity in the host file`**: no journal directory
+  holds a `node-id` file. Set `node.id` to the node's UUID.
 - **A setting in the file**, such as `adapters.nfs.port`: settings are changed
   through the management API, not the file.
 - **`no longer read`**: the file is from the released server. Each line names the
@@ -222,6 +225,10 @@ $ dfs reset-admin
 The administrator "admin"'s generated password, shown once; it must be changed at the first sign-in:
 HTHOnU2J24V2InufG7y7XmkM11H_vzyv
 ```
+
+If it refuses with `node-id copy cannot be read` for a failing disk, run it with a
+copy of the config file that keeps `node.id` and leaves that directory out of
+`journals`.
 
 `dfs init` cannot do this: on an existing installation it refuses with
 `the installation is already initialised`.

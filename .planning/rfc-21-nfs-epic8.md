@@ -356,9 +356,10 @@ reclaims themselves and stale stateids (E9); the lease owner and `Reach.Sessions
   answered, the minor version, the adapter's own confirm (below), the `ClientInfo` and
   `Adapter` bytes the confirm registers, lives in the session registry of the node that answered,
   keyed by the client ID the proposal answered, with an index by owner name so a name holds one, a
-  later proposal replacing it (RFC 14 §2.9's rule 2); `Confirm` and `Drop` take the client ID, since
+  later proposal replacing it (RFC 14 §2.9's rule 2); `Confirm` takes the client ID, since
   `SETCLIENTID_CONFIRM` carries only the client ID and confirm verifier and `CREATE_SESSION` only
-  `csa_clientid`, dropped
+  `csa_clientid`, and `Drop` takes the client ID and the confirm of the proposal the confirm read, so a
+  proposal that replaced it in between is kept; the entry is dropped
   one lease period after it was made by a sweep on the registry's injected clock, which releases
   its pool charge (never lazily at the next confirm), and charged a fixed cost to the
   connection-state pool, `NFS4ERR_DELAY` when it cannot be. It is bounded by RFC 14's own caps
@@ -747,7 +748,7 @@ internal/adapter/nfs/
     func (s *Sessions) NewConfirm() [8]byte                      // drawn before Propose, from rnd (D3)
     func (s *Sessions) Propose(name []byte, p Pending) error           // replaces the name's earlier; ErrDelay of DelayResources
     func (s *Sessions) Confirm(cl vfs.ClientID) (Pending, bool) // reads it, if unexpired
-    func (s *Sessions) Drop(cl vfs.ClientID)                     // once the confirm's write succeeded
+    func (s *Sessions) Drop(cl vfs.ClientID, confirm [8]byte)    // the proposal read, once the confirm's write succeeded
     ```
   - `ops/v4/exchange_id.go`: `ClientByName` first (RFC 17 §3.1), then, for a new owner or a
     new verifier, `NewConfirm` and `Propose` with bytes carrying `SessionSeq` = its low 32 bits − 1
@@ -788,8 +789,8 @@ internal/adapter/nfs/
     `UPD_CONFIRMED_REC_A` `NFS4ERR_PERM` with the record's verifier, and with a new one
     `NFS4ERR_NOT_SAME`; none leaves a
     proposal or a mutating call, and the record and its client ID are unchanged. With a new
-    verifier the refusal is open state's, at `Propose`, at a `Connect` with no proposal and at the `Connect` that confirms a
-    proposal made before the record was protected.
+    verifier the refusal is open state's, at `Propose`, at a `Connect` with no proposal that names
+    a client ID and at the `Connect` that confirms a proposal made before the record was protected.
   - A confirmed owner's `eir_sequenceid`, with and without `UPD_CONFIRMED_REC_A`, is the record's
     `SessionSeq` + 1, and 0 after a `SessionSeq` of 0xFFFFFFFF.
   - A proposal is gone one lease period later on the injected clock, its pool charge released.

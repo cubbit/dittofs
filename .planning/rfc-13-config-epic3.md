@@ -6,7 +6,7 @@ series, the lag series being RFC 23's node's (D5). [RFC 16](../docs/internals/rf
 §2.3's `Setting` record and §3's settings view.
 [RFC 23](../docs/internals/rfcs/rfc-23-control-plane.md) §5.2's `admin`-only settings.
 **Track:** B.
-**Epic 3 estimate: 10 subtasks, 22 man-days.**
+**Epic 3 estimate: 10 subtasks, 21.5 man-days.**
 **Depends on:** S1, the configuration surface frozen by E1 (#4479, merged): `pkg/settings`' types
 with stub bodies, the kvstore view's `DeleteSetting` with its transaction form, `entity.SettingKey`
 and `entity.SettingsReader`, which `Read` takes, and `Check`'s signature over the
@@ -162,7 +162,7 @@ Every obligation RFC 13, RFC 16 and RFC 23 place on this epic, and those RFC 13'
 | R11 | A field the section does not know is refused | MUST | RFC 13 §6 ("Unknown fields are refused") | T3.3 |
 | R12 | Keys match exactly as declared; `adapters.smb.Port` is refused | invariant | RFC 13's plan, epic 3; RFC 13 Appendix B's conventions (#4486) | T3.3 |
 | R13 | A duration is a string (`"30s"`), a bare number refused; a size is a string or an integer of bytes written as a JSON number (the string `"512"` refused); `null` into a non-pointer field, a duplicate key and invalid UTF-8 are refused | invariant | RFC 13's plan, epic 3; RFC 13 Appendix B's conventions (#4486) | T3.3 |
-| R14 | A size follows RFC 13 Appendix B's grammar: a whole number and a unit written as listed, and in a record an exact integer of bytes; a value past `uint64` is refused, decoded through the shared strict parser of the `internal/` package epic 2's T2.1 creates (`internal/<pkg>`, its name a placeholder here) | invariant | RFC 13 Appendix B; RFC 13's plan, epic 3 | T3.3 |
+| R14 | A size follows RFC 13 Appendix B's grammar: a whole number and a unit written as listed, and in a record an exact integer of bytes; a value past `uint64` is refused, decoded through the shared strict parser epic 2's T2.1 creates, `internal/configunits` | invariant | RFC 13 Appendix B; RFC 13's plan, epic 3 | T3.3 |
 
 **Validation**
 
@@ -366,7 +366,8 @@ pkg/settings/section.go                 T3.2  Of, its options, the class tags, t
 pkg/settings/table.go                   T3.2  Table, lookup on a dot boundary
 pkg/settings/decode.go                  T3.3  the strict decode, durations, sizes
 pkg/settings/decode_fuzz_test.go        T3.3  FuzzDecode
-internal/<pkg>/<pkg>.go                 T2.1  the shared strict parser, its name a placeholder, which T3.3 imports for sizes
+internal/bytesize/                      T3.3  deleted once no file imports it (see T3.3's removal step)
+internal/configunits/configunits.go     T2.1  the shared strict parser, which T3.3 imports for sizes
 pkg/settings/read.go                    T3.4  Snapshot, Read, Get
 pkg/settings/check.go                   T3.5  Check, the effective value after a write
 pkg/settings/gates.go                   T3.6  bound, store location, format version
@@ -438,7 +439,7 @@ internal/node (reconcile)               T3.10 walkSettings calls Advance, routeS
 
 ### T3.3 The strict decode
 
-**Subtask T3.3 estimate: 3 man-days.**
+**Subtask T3.3 estimate: 2.5 man-days.**
 
 - **Track:** B. **Depends on:** T3.2 and epic 2's T2.1 (the shared strict parser).
 - **Covers:** R11, R12, R13, R14, R15, R31.
@@ -451,30 +452,37 @@ internal/node (reconcile)               T3.10 walkSettings calls Advance, routeS
   duration codec of E1's D10, a `time.Duration` field read from its string form (`"30s"`), the row
   holding what the operator wrote, so `pkg/adapter/settings`' structs keep their fields and D1's
   version never rises for it (E1's D10 drops its `Schema` raise, since #4773); the duration grammar
-  is RFC 13 Appendix B's, `ms`, `s`, `m` or `h` in lower case, never negative, a whole number, `0s`
+  is RFC 13 Appendix B's, `ms`, `s`, `m` or `h` in lower case, never negative and with no sign (`+5s` too), a whole number, `0s`
   zero and a bare number refused, checked by the shared parser before `time.ParseDuration`, which
-  accepts `-5s`, `1.5s` and `µs`; sizes decoded through the shared strict parser of RFC 13
-  Appendix B's grammar, the `internal/` package epic 2's T2.1 creates and names (`internal/<pkg>`,
-  a placeholder until it does): a JSON string goes to its file mode, a whole number and a unit
+  accepts `-5s`, `+5s`, `1.5s` and `µs`; sizes decoded through the shared strict parser of RFC 13
+  Appendix B's grammar, `internal/configunits`, which epic 2's T2.1 creates: a JSON string goes to its file mode, a whole number and a unit
   written as listed with no space between them, `B`, decimal `KB` to `TB` or binary `KiB` to
   `TiB`, a bare integer refused;
   a JSON number goes to its record mode, an integer of bytes, exact; a product past `uint64`
   refused; each refusal names its cause (not a number, no unit, unknown unit, fraction,
-  overflow) and carries only the cause, never the input; `FuzzDecode`.
+  overflow) and carries only the cause, never the input; `FuzzDecode`. **Removal step:** `internal/bytesize`, whose lenient grammar
+  (`Gi`, `Mi`, `m`, `g`, a fraction, case folding) is not Appendix B's, is deleted once no file
+  imports it, so no later caller brings that grammar back. On develop ten files still import it:
+  `internal/node/content/remote_settings.go` and `pkg/carver/section/section.go` (their
+  `BlockTarget` and `Target` fields are a `bytesize.ByteSize`), `pkg/settings/decode.go` (its
+  `sizeType`), and seven test files; no file outside the package calls `ParseByteSize`, but
+  `ByteSize.UnmarshalText` does (`internal/bytesize/bytesize.go:110`). The package stays until
+  those fields take a type this decode owns, so the deletion has a row in the master plan's
+  deferral ledger (RFC 13's plan, §6.1), and T3.3 adds no new import of it.
 - **Acceptance criteria:** each refusal names the field and the rule, never the decoder's own
   text, which quotes its input (D4).
 - **Tests:** a table over RFC 13 Appendix B's size grammar through the shared parser (a JSON
   string in its file mode, a JSON number in its record mode), one row per form: `512MiB`, `1B`, `1KB`, `1MB`, `1GB`, `1TB`, `1KiB`, `1MiB`, `1GiB` and
-  `1TiB` accepted exact; refused: `1.5GiB`, `4.1GB`, `0.1KiB`, `1Gi`, `1Mi`, `10m`, `1g`,
-  `100mib`, `1kb`, `1kib`, `16EiB` (a unit outside the grammar), an integer of bytes past `uint64`
+  `1TiB` and `0B` (zero) accepted exact; refused: `1.5GiB`, `4.1GB`, `0.1KiB`, `1Gi`, `1Mi`, `10m`, `1g`,
+  `100mib`, `1kb`, `1kib`, `512.0`, `5E2`, `+512MiB`, `-0`, `0512MiB`, fullwidth `５１２MiB`, Arabic-Indic `٥١٢MiB`, `16EiB` (a unit outside the grammar), an integer of bytes past `uint64`
   (`18446744073709551616`, and in file mode `18446744073709551616B`), a product past `uint64`
   (`17179869184GiB`), a unit with no number
-  (`MiB`), whitespace inside (`1 MiB`), a Kelvin sign (U+212A) in place of `K` in `KiB` and the
+  (`MiB`), whitespace inside (`1 MiB`), a Kelvin sign (U+212A) in place of `K` in `KiB` and in `KB` and the
   string `"512"` (an integer of bytes as a string), with `"512B"` accepted; the JSON numbers
   `9007199254740993` (2⁵³+1) and `18446744073709551615` accepted exactly, never through a float,
-  and `1e3` and `-1` refused;
+  and `1e3`, `1.0`, `-0` and `-1` refused (the record mode reads the raw token and calls `ParseUint`, so a float fails the first row);
   `30` for a duration refused and `"250ms"`, `"30s"`, `"5m"`, `"1h"`, `"1h30m"` and `"0s"`
-  accepted, and `"-5s"`, `"0"`, `"1.5s"`, `"30S"`, `"5µs"` and `"5μs"` (U+00B5 and U+03BC)
+  accepted, and `"-5s"`, `"+5s"`, `"0"`, `"1.5s"`, `"30S"`, `"5µs"` and `"5μs"` (U+00B5 and U+03BC)
   refused (RFC 13 Appendix B); `{"port":1,"port":2}` refused and a field name with a line break
   refused with the break escaped by `%q`; `adapters.smb.Port` refused; `FuzzDecode` seeded with
   every row, `1500ms` and `90s` among them; a marker value put through a size row and through an
@@ -860,7 +868,7 @@ E2's T2.1, T3.4 on RFC 23's T2.8, T3.7 on E4's S2 and T3.10 on E5's T5.2 and T5.
 
 | PR | Subtasks | Man-days | After | Why together |
 | --- | --- | --- | --- | --- |
-| 1 | T3.1, T3.2, T3.3 | 6.5 | S1, T3.1 behind E2's T2.8, T3.3 behind E2's T2.1 | the view, the declarations and the decode, each reviewable alone |
+| 1 | T3.1, T3.2, T3.3 | 6 | S1, T3.1 behind E2's T2.8, T3.3 behind E2's T2.1 | the view, the declarations and the decode, each reviewable alone |
 | 2 | T3.4, T3.8 | 3.5 | PR 1, RFC 23's T2.8 | the read side, what reconcile calls |
 | 3 | T3.5, T3.6, T3.9 | 7.5 | PR 2 | the write check, its gates and the series and benchmark over the finished code |
 | 4 | T3.7 | 1.5 | PR 3, S2 | the secret references once E4 seals |
@@ -895,12 +903,15 @@ A suggestion only: one pull request per subtask works as well.
   the correction. Open: which epic builds it, if T2.9 keeps it.
 - **The secret kinds of the bind credential and the client secret** come from #4491, which adds
   them to RFC 16 §2.3; T3.7's test uses them.
-- **The estimate.** 22 man-days since T3.10 (D7, #5563) added 3; before it, 19 man-days. #4662 lifted the plan's figure to the same 9 subtasks and 19.5,
+- **The estimate.** 22 man-days since T3.10 (D7, #5563) added 3, 21.5 after the half day moved below; before it, 19 man-days. #4662 lifted the plan's figure to the same 9 subtasks and 19.5,
   and T3.1 then lost half a day, since #4491 moved `AllSettings` out of it (the one-scan read's
   point above): 1.5 became 1, and the plan's epic 3 row and total moved with it. The secret references
   wait for S2, so they are a subtask of their own: T3.7's 1.5 is one gate, the reference check over
   `Secret` records read through `tx`, and six tests over sealed secrets. The strict decode is
-  tighter than its first figure, so T3.3 gains half a day. T3.9 also
+  tighter than its first figure, so T3.3 gained half a day. The shared parser had moved to epic 2's
+  T2.1 (#5053) without moving days, so half a day now follows it: T3.3 is 2.5 and T2.1 is 4 (E2 19,
+  this epic 21.5, the plan's total unchanged at 83.75). The size encoder (#5076) came after both
+  merged, carries no days here, and #7350 tracks it. T3.9 also
   gains half a day, after the secrets pass left it for E5 (D3): its work is the benchmark's `Read`
   over every section of every share, which a fixture of several share-scope sections per share and
   the first-reconcile case make larger than the raw scan, and the closed labels of the two series.

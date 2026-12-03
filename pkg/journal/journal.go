@@ -1,7 +1,6 @@
 package journal
 
 import (
-	"context"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -20,6 +19,11 @@ type Journal struct {
 	// closed is set by the first Close, so a later one answers ErrClosed
 	// without closing the core again.
 	closed atomic.Bool
+
+	// attached is set by the first Share that attaches a handle: until then
+	// no share has served, so an Acknowledge draws its loss records on the
+	// open reserve as the open's own are drawn.
+	attached atomic.Bool
 
 	// closeDone is closed when the first Close returns, so a Close that lost
 	// the flag's race waits for the winner's shutdown to finish before it
@@ -88,18 +92,6 @@ func newRecoveredJournal(c *datapath.Core, opened openedFigures) *Journal {
 	j.opened = opened
 	c.Durability().SeedMarks(opened.marks)
 	return j
-}
-
-// Restamp rewrites the installation ID in the format file of the journal in
-// dir whose identity is expect, and changes nothing else. It is the one change
-// to an existing journal's format file, made after a recovery import rebuilt
-// the metadata store under a new installation ID. The file is replaced whole,
-// never edited in place, so a crash leaves either the old file or the new one.
-//
-// Restamp fails as Open does when dir holds no journal or another one. It
-// reads no time and no setting, so it ignores every option it is given.
-func Restamp(ctx context.Context, dir string, expect JournalID, install InstallationID, opts ...Option) error {
-	return ErrNotImplemented
 }
 
 // Close shuts the journal down. New operations through it or any of its

@@ -117,9 +117,9 @@ type codec interface {
 // first picks among every struct the generator wrote a codec for, at the
 // minor version its second names: what decodes takes no more than the bytes,
 // and re-encodes to bytes that decode, whole, to the same value, but for a
-// fattr naming an attribute not served, alone, in a SETATTR, a VERIFY or
-// GETATTR's reply, which the decode keeps for the handler to refuse and no encoder
-// writes (RFC 20 section 5.4). Seeded with every golden file for every struct. A round trip
+// fattr naming an attribute not served, alone, in a SETATTR, a VERIFY, a
+// CREATE or GETATTR's reply, which the decode keeps for the handler to refuse
+// and no encoder writes (RFC 20 section 5.4). Seeded with every golden file for every struct. A round trip
 // alone passes where encoder and decoder share a bug: the generator's runtime
 // is held to a second decoder by wire's own FuzzCodec, and these structs'
 // bytes by the golden files the loopback tests compare.
@@ -146,13 +146,20 @@ func FuzzCodec(f *testing.F) {
 		if a := heldAttrs(got); a != nil && a.unsupported() != nil {
 			return
 		}
+		// A READ's data is lent as a segment of its own, retained by the
+		// encode, so the value read back is compared with a second decode the
+		// encode never touched, and the encoding is every part, as the writer
+		// sends them.
+		want := codecTypes()[pick].(codec)
+		_, _ = want.DecodeWire(b, v)
 		out := &resources.Buf{}
 		if err := got.EncodeWire(v, out); err != nil {
 			t.Fatalf("%T at %d: a decoded value does not encode: %v", got, v, err)
 		}
+		enc := bytes.Join(out.AppendBuffers(nil), nil)
 		again := codecTypes()[pick].(codec)
-		if m, err := again.DecodeWire(out.B, v); err != nil || m != len(out.B) || !reflect.DeepEqual(again, got) {
-			t.Fatalf("%T at %d: %+v encodes to %x, which reads back as %+v (%d of %d bytes, %v)", got, v, got, out.B, again, m, len(out.B), err)
+		if m, err := again.DecodeWire(enc, v); err != nil || m != len(enc) || !reflect.DeepEqual(again, want) {
+			t.Fatalf("%T at %d: %+v encodes to %x, which reads back as %+v (%d of %d bytes, %v)", want, v, want, enc, again, m, len(enc), err)
 		}
 	})
 }
@@ -169,6 +176,8 @@ func heldAttrs(c codec) *fattr {
 		return &v.Attrs
 	case *verifyArgs:
 		return &v.Attrs
+	case *createArgs:
+		return &v.CreateAttrs
 	}
 	return nil
 }
@@ -239,17 +248,26 @@ func FuzzAttrs(f *testing.F) {
 }
 
 // settledAttrs is what a's translation is, read from RFC 8881 rather than
-// from attrs: errNotSettable where a names an attribute but size, mode,
-// owner, owner_group, time_access_set, time_create and time_modify_set;
-// else errFBig for a size past 2^63 - 1; else ErrInvalid for a time of a
-// billion nanoseconds or more; else every attribute set but the owner and
-// group, which Find resolves, a time_how4 of 0 as the server's time.
+// from attrs: errNotSettable where a names an attribute but size, acl, mode,
+// owner, owner_group, time_access_set, time_create, time_modify_set, dacl,
+// sacl and mode_set_masked; else errACLTwice for acl with dacl or sacl, and
+// errModeTwice for mode with mode_set_masked; else errFBig for a size past
+// 2^63 - 1; else ErrInvalid for a time of a billion nanoseconds or more; else
+// every attribute set but the owner and group and the ACLs, which Find
+// resolves, mode_set_masked's value as the mode and a time_how4 of 0 as the
+// server's time.
 func settledAttrs(a *fattr) (vfs.Attrs, error) {
-	settable := map[int]bool{4: true, 33: true, 36: true, 37: true, 48: true, 50: true, 54: true}
+	settable := map[int]bool{4: true, 12: true, 33: true, 36: true, 37: true, 48: true, 50: true, 54: true, 58: true, 59: true, 74: true}
 	for n := range 96 {
 		if a.has(n) && !settable[n] {
 			return vfs.Attrs{}, errNotSettable
 		}
+	}
+	if a.has(12) && (a.has(58) || a.has(59)) {
+		return vfs.Attrs{}, errACLTwice
+	}
+	if a.has(33) && a.has(74) {
+		return vfs.Attrs{}, errModeTwice
 	}
 	if a.has(4) && a.Size > math.MaxInt64 {
 		return vfs.Attrs{}, errFBig
@@ -266,6 +284,9 @@ func settledAttrs(a *fattr) (vfs.Attrs, error) {
 	}
 	if a.has(33) {
 		want = want.WithMode(a.Mode)
+	}
+	if a.has(74) {
+		want = want.WithMode(a.ModeSetMasked.Value)
 	}
 	if a.has(50) {
 		want = want.WithBirth(at(a.TimeCreate))

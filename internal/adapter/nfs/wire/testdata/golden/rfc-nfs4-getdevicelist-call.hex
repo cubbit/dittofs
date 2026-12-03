@@ -1,0 +1,18 @@
+# An NFSv4.1 COMPOUND of one GETDEVICELIST, code 48, with its GETDEVICELIST4args (RFC 8881
+# section 18.41), and no SEQUENCE.
+00000058  # xid
+00000000  # CALL
+00000002  # RPC version 2
+000186a3  # program NFS
+00000004  # version 4
+00000001  # procedure COMPOUND
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000000  # tag: empty
+00000001  # minor version 1
+00000001  # one operation
+00000030  # OP_GETDEVICELIST
+00000001  # gdla_layout_type LAYOUT4_NFSV4_1_FILES
+00000010  # gdla_maxdevices 16
+00000000 00000000  # gdla_cookie 0
+00000000 00000000  # gdla_cookieverf, 8 bytes

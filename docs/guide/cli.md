@@ -232,10 +232,12 @@ Validate configuration file
 Validate the DittoFS configuration file and environment.
 
 Runs the load a start runs, then the checks of the host: both roles, the
-journals, the two wrapping keys (each key file is opened with
-DITTOFS_ENCRYPTION_PASSPHRASE), the API's certificate off loopback, the socket
-path and the state and runtime directories. It refuses what they refuse, one
-line per refusal, and starts nothing: no directory is created.
+journals, the two wrapping keys (read and compared by the ID each records,
+not unwrapped, so no passphrase is needed and no key server is called), the
+API's certificate off loopback, the socket path and the state and runtime
+directories. It refuses what they refuse, one line per refusal, and starts
+nothing: no directory is created. A wrong passphrase, or a key the server no
+longer holds, is refused by the start.
 
 The file is --config, else the one DITTOFS_CONFIG names, else the default.
 

@@ -3,6 +3,7 @@ package v3
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -356,6 +357,51 @@ func TestCreatesOwnerAndGroup(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A create's sattr3 naming a uid or a gid no principal holds is
+// NFS3ERR_INVAL and makes nothing: the name stays free, never taken by a file
+// owned by the caller or by anonymous, since an attribute the client asked
+// for is never dropped and NFSv3 has no BADOWNER.
+func TestCreatesRefuseAnIDNoPrincipalHolds(t *testing.T) {
+	g := newRig(t)
+	root := g.rn.Mem.Store.Root
+	const unheld = 4242 // a uid and gid no principal of the rig holds
+	for _, c := range []struct {
+		name string
+		args func(diropargs3, sattr3) (uint32, encoder)
+	}{
+		{"CREATE", func(w diropargs3, s sattr3) (uint32, encoder) {
+			return procCreate, &create3Args{Where: w, How: createhow3{Mode: createUnchecked, Unchecked: s}}
+		}},
+		{"MKDIR", func(w diropargs3, s sattr3) (uint32, encoder) {
+			return procMkdir, &mkdir3Args{Where: w, Attributes: s}
+		}},
+		{"SYMLINK", func(w diropargs3, s sattr3) (uint32, encoder) {
+			return procSymlink, &symlink3Args{Where: w, Symlink: symlinkdata3{SymlinkAttributes: s, SymlinkData: []byte("t")}}
+		}},
+		{"MKNOD", func(w diropargs3, s sattr3) (uint32, encoder) {
+			return procMknod, &mknod3Args{Where: w, What: mknoddata3{Type: nf3Fifo, Fifo: s}}
+		}},
+	} {
+		for _, id := range []struct {
+			field string
+			set   sattr3
+		}{
+			{"uid", sattr3{UID: &setUint32{Value: unheld}}},
+			{"gid", sattr3{GID: &setUint32{Value: unheld}}},
+		} {
+			name := c.name + "-" + id.field
+			proc, args := c.args(diropargs3{Dir: nfsFH3{Data: root}, Name: []byte(name)}, id.set)
+			got := g.call(t, proc, args, adaptertest.Expect{NamesPrincipal: true})
+			if want := refused(22); !bytes.Equal(got, want) { // NFS3ERR_INVAL
+				t.Errorf("%s naming %s %d no principal holds answered %x, want %x", c.name, id.field, unheld, got, want)
+			}
+			if _, _, err := g.rn.Mem.Lookup(t.Context(), g.admin, root, []byte(name)); !errors.Is(err, vfs.ErrNotFound) {
+				t.Errorf("%s naming %s %d no principal holds: the name looks up %v, want ErrNotFound", c.name, id.field, unheld, err)
+			}
+		}
 	}
 }
 

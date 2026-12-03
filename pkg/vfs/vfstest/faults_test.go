@@ -109,6 +109,26 @@ func TestFaultsWrapsEveryMethodAsWritten(t *testing.T) {
 				params = append(params, n.Name)
 			}
 		}
+		// Renew takes its own fault instead of consulting at, because a
+		// scripted answer hands the call a status in inner's place, and at
+		// answers errors only. Its body is one statement longer for the same
+		// reason (assignment, switch, return); every other method keeps the
+		// two-statement wrap.
+		want := "f.at(ctx, vfs.Op" + name + ")"
+		size := 2
+
+		if name == "Renew" {
+			want = "f.take(vfs.OpRenew)"
+			size = 3
+		}
+
+		// ClientByName takes its own fault for the same reason: assignment,
+		// two ifs, return.
+		if name == "ClientByName" {
+			want = "f.take(vfs.OpClientByName)"
+			size = 4
+		}
+
 		body := fn.Body.List
 		var consult, pass string
 		if s, ok := body[0].(*ast.IfStmt); ok && s.Init != nil {
@@ -116,11 +136,20 @@ func TestFaultsWrapsEveryMethodAsWritten(t *testing.T) {
 				consult = types.ExprString(a.Rhs[0])
 			}
 		}
+
+		if a, ok := body[0].(*ast.AssignStmt); ok && len(a.Rhs) == 1 {
+			consult = types.ExprString(a.Rhs[0])
+		}
+
 		if r, ok := body[len(body)-1].(*ast.ReturnStmt); ok && len(r.Results) == 1 {
 			pass = types.ExprString(r.Results[0])
 		}
-		if want := "f.at(ctx, vfs.Op" + name + ")"; len(body) != 2 || consult != want {
-			t.Errorf("%s first consults %q, want %q, then returns", name, consult, want)
+
+		if len(body) != size || consult != want {
+			t.Errorf(
+				"%s first consults %q, want %q, over a body of %d statements, want %d",
+				name, consult, want, len(body), size,
+			)
 		}
 		if want := "f.inner." + name + "(" + strings.Join(params, ", ") + ")"; pass != want {
 			t.Errorf("%s returns %q, want %q", name, pass, want)
@@ -302,5 +331,145 @@ func TestHoldEndsWithTheCallsContext(t *testing.T) {
 	}
 	if !reached(reach) {
 		t.Error("the Create whose context ended did not reach inner")
+	}
+}
+
+// filled is a Service whose Read fills dst with its offsets and answers all
+// of it, at the end; every other call is Null's.
+type filled struct{ vfstest.Null }
+
+func (filled) Read(_ context.Context, _ vfs.Call, _ vfs.OpenRef, _ int64, dst []byte) (int, bool, error) {
+	for i := range dst {
+		dst[i] = byte(i + 1)
+	}
+	return len(dst), true, nil
+}
+
+// A torn Read reaches inner and answers the first n bytes of inner's answer,
+// at most all of it, not at the end, with the tear's error; the Read after it
+// passes through whole. A Read inner refuses answers the refusal, and Tear on
+// a method whose answer is no bytes panics.
+func TestTearCutsAReadsAnswer(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		n     int
+		wantN int
+	}{
+		{"after 3 of 8 bytes", 3, 3},
+		{"after no byte", 0, 0},
+		{"past the answer", 100, 8},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := vfstest.Faults(filled{})
+			s.Tear(vfs.OpRead, c.n, errFault)
+			dst := make([]byte, 8)
+			n, eof, err := s.Read(t.Context(), vfs.Call{}, vfs.OpenRef{}, 0, dst)
+			if n != c.wantN || eof || err != errFault {
+				t.Errorf("the torn Read answered %d, eof %v, %v; want %d, eof false, the tear's error", n, eof, err, c.wantN)
+			}
+			if dst[0] != 1 {
+				t.Errorf("the torn Read left %x, want inner's bytes", dst)
+			}
+			if n, eof, err := s.Read(t.Context(), vfs.Call{}, vfs.OpenRef{}, 0, dst); n != 8 || !eof || err != nil {
+				t.Errorf("the Read after it answered %d, eof %v, %v; want 8, eof true, nil", n, eof, err)
+			}
+		})
+	}
+
+	inner := vfstest.Faults(filled{})
+	inner.Fail(vfs.OpRead, vfs.ErrAccess)
+	s := vfstest.Faults(inner)
+	s.Tear(vfs.OpRead, 3, errFault)
+	if n, _, err := s.Read(t.Context(), vfs.Call{}, vfs.OpenRef{}, 0, make([]byte, 8)); n != 0 || err != vfs.ErrAccess {
+		t.Errorf("a torn Read inner refuses answered %d, %v; want 0, inner's refusal", n, err)
+	}
+
+	defer func() {
+		if recover() == nil {
+			t.Error("Tear of Write did not panic")
+		}
+	}()
+	s.Tear(vfs.OpWrite, 3, errFault)
+}
+
+// A scripted ClientByName answers its flags and no record in inner's place,
+// fires once, and the call after it passes through to inner.
+func TestAnswerClientByNameFiresOnce(t *testing.T) {
+	inner := vfstest.Faults(vfstest.Null{})
+	reach := inner.Hold(vfs.OpClientByName)
+	reach.Release()
+	s := vfstest.Faults(inner)
+	s.AnswerClientByName(true, false)
+
+	rec, found, same, err := s.ClientByName(t.Context(), vfs.Call{}, vfs.ProtocolNFSv4, nil)
+	if err != nil || !found || same || rec.ID != 0 {
+		t.Errorf("ClientByName answered %+v, %v, %v, %v, want no record, found, not same", rec, found, same, err)
+	}
+
+	if reached(reach) {
+		t.Error("the scripted ClientByName reached inner, want the armed answer in its place")
+	}
+
+	_, _, _, _ = s.ClientByName(t.Context(), vfs.Call{}, vfs.ProtocolNFSv4, nil)
+
+	if !reached(reach) {
+		t.Error("the call after the answer did not reach inner")
+	}
+}
+
+// A held Renew answers what its hold says once released: the status the test
+// scripted, or the error, in inner's place, and inner is never reached.
+func TestHoldEndsInAnArmedAnswerOrError(t *testing.T) {
+	st := vfs.ClientStatus{AdminRevoked: true}
+
+	for name, arm := range map[string]func(*vfstest.Hold){
+		"answer": func(h *vfstest.Hold) { h.AnswerRenew(st) },
+		"error":  func(h *vfstest.Hold) { h.Fail(errFault) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			inner := vfstest.Faults(vfstest.Null{})
+			reach := inner.Hold(vfs.OpRenew)
+			reach.Release()
+			s := vfstest.Faults(inner)
+			h := s.Hold(vfs.OpRenew)
+			arm(h)
+
+			type res struct {
+				st  vfs.ClientStatus
+				err error
+			}
+
+			done := make(chan res, 1)
+
+			go func() {
+				got, err := s.Renew(t.Context(), vfs.Call{}, 0)
+				done <- res{got, err}
+			}()
+
+			select {
+			case <-h.Reached():
+			case <-time.After(backstop):
+				t.Fatal("the held Renew never arrived")
+			}
+
+			h.Release()
+
+			select {
+			case got := <-done:
+				if name == "answer" && (got.err != nil || !got.st.AdminRevoked) {
+					t.Errorf("the held Renew answered %+v, %v, want %+v", got.st, got.err, st)
+				}
+
+				if name == "error" && !errors.Is(got.err, errFault) {
+					t.Errorf("the held Renew answered %v, want the armed error", got.err)
+				}
+			case <-time.After(backstop):
+				t.Fatal("the released Renew never returned")
+			}
+
+			if reached(reach) {
+				t.Error("the held Renew reached inner, want the armed answer in its place")
+			}
+		})
 	}
 }

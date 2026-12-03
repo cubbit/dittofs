@@ -91,14 +91,6 @@
   issue: '#7172'
   where: {nfs: ["3"]}
   message: 'expected EPERM, got EACCES'
-- test: utimensat/06.t
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'A caller who is not the owner but may write the file sets its times to now, which POSIX allows, and the node answers EPERM.'
-  issue: '#7173'
-  where: {nfs: ["3"]}
-  message: 'expected 0, got EPERM'
 - test: unlink/14.t
   status: fail
   fix: wontfix

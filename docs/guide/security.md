@@ -16,9 +16,6 @@ Know these gaps before you plan a deployment:
   below describe how to set the share up for when they are.
 - **No NFS Kerberos.** A `sec=krb5`, `krb5i` or `krb5p` mount fails: the server answers
   every Kerberos (RPCSEC_GSS) request with `AUTH_BADCRED`. Kerberos works for SMB.
-- **No NFS-over-TLS.** Every NFS TLS mode except `off` is refused, so NFS traffic is
-  not encrypted. Run NFS over a VPN or an SSH tunnel instead (see
-  [Protect NFS traffic](#protect-nfs-traffic)).
 - **No mutual TLS on the management API.** The API does not ask `dfsctl` for a client
   certificate. `dfsctl` signs in with a password or an API token.
 - **No SMB signing or encryption settings.** The server-wide SMB signing and encryption
@@ -278,8 +275,10 @@ sudo firewall-cmd --reload
 
 ## Protect NFS traffic
 
-NFS-over-TLS is not served on this version, so NFS data crosses the network in clear
-text. Carry it through an encrypted tunnel:
+NFS data crosses the network in clear text unless [NFS over TLS](nfs.md#nfs-over-tls)
+is on and the client upgrades. It is off by default, and only `mode: require` turns
+away a client that does not upgrade. Without it, carry NFS through an encrypted
+tunnel:
 
 1. **WireGuard** (recommended): connect client and server over WireGuard and mount
    through the tunnel's address.
@@ -291,8 +290,7 @@ text. Carry it through an encrypted tunnel:
    sudo mount -t nfs -o nfsvers=4,tcp,port=12049 localhost:/archive /mnt/archive
    ```
 
-macOS has no NFS-over-TLS client at all, so on macOS a tunnel is the only option even
-once the server supports it.
+macOS has no NFS-over-TLS client at all, so on macOS a tunnel is the only option.
 
 ## SMB sign-in and encryption
 

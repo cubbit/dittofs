@@ -167,8 +167,12 @@ func TestStatsDamagedServedWithoutLocks(t *testing.T) {
 	cr.corrupt(t, w.c)
 
 	st := cr.d.made[0]
-	st.mu.Lock()
+	// The worker completes an entry under its file's append domain and takes
+	// the stream's lock only after it (complete), so this holder takes them
+	// in that order too: holding the stream's lock first, then waiting for a
+	// domain the worker holds while it waits for that lock, wedges both.
 	unlock := cr.d.domains.Lock(f)
+	st.mu.Lock()
 	got := make(chan uint64, 1)
 	go func() { got <- cr.d.Stats().DamagedSegments }()
 	select {
@@ -176,12 +180,12 @@ func TestStatsDamagedServedWithoutLocks(t *testing.T) {
 		if n != 1 {
 			t.Errorf("DamagedSegments = %d, want 1", n)
 		}
-		unlock()
 		st.mu.Unlock()
+		unlock()
 	case <-time.After(5 * time.Second):
 		t.Error("Stats waited on a stream or domain lock")
-		unlock()
 		st.mu.Unlock()
+		unlock()
 		<-got
 	}
 }

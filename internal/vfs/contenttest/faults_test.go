@@ -22,12 +22,13 @@ func TestFaultsOverMemory(t *testing.T) {
 		m.Bind(share)
 		m.Bind(other)
 		return contenttest.Subject{
-			Content: contenttest.Faults(m),
-			Share:   share,
-			Other:   other,
-			File:    func(*testing.T) entity.FileID { return entity.NewFileID() },
-			Clock:   clock,
-			Lose:    func(_ *testing.T, f entity.FileID) { m.Lose(share, f) },
+			Content:   contenttest.Faults(m),
+			Share:     share,
+			Other:     other,
+			File:      func(*testing.T) entity.FileID { return entity.NewFileID() },
+			Clock:     clock,
+			Lose:      func(_ *testing.T, f entity.FileID) { m.Lose(share, f) },
+			PauseCopy: m.PauseCopy,
 		}
 	})
 }

@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/resources"
@@ -100,18 +101,20 @@ func judge(ms []member, decoded bool, r *Request) (whole bool, handles []vfs.Han
 
 // compound runs a compound row's request from its members' walk to out:
 // every member decoded first; each member's bound handed its room within the
-// protocol's record cap; one reply buffer of the members' bounds and the
-// compound's header and head, refused past the record cap or a quarter of
-// the reply pool's ceiling; while draining, the compound judged whole, the
-// drain read once, after that buffer is reserved and before any member runs,
-// and the drain's error its refused members get decided once; then each
-// member in turn, through the row's checks, Resolve, the drain and its chain,
-// carrying r between them, the first failure ending the reply, a NotFailure
-// row's status being none (RFC 20 §4.3), and one a NoReply row maps leaving
-// it unanswered. The head, which the compound's own Invocation encodes, goes
-// first and again, in place, with the final status and count. A compound
-// refused whole is answered its status alone, whose head, with no results,
-// its header's codec writes.
+// protocol's record cap; one reply buffer of the members' bounds, each with
+// its result head, and the compound's header and head, refused past the
+// record cap or a quarter of the reply pool's ceiling; while draining, the
+// compound judged whole, the drain read once, after that buffer is reserved
+// and before any member runs, and the drain's error its refused members get
+// decided once; then each member in turn, through the row's checks, Resolve,
+// the drain and its chain, carrying r between them, the first failure ending
+// the reply, a NotFailure row's status being none (RFC 20 §4.3), and one a
+// NoReply row maps leaving it unanswered. The head, which the compound's own
+// Invocation encodes, goes first and again, in place, with the final status
+// and count, unless the record, with the room its wrap adds, passes the cap,
+// which is refused with the reply-too-big status. A compound refused whole is
+// answered its status alone, whose head, with no results, its header's codec
+// writes.
 //
 // Its stages are timed as a request's are, its decode_args on through the
 // members' walk. route, the run of its own row checks, starts route's sum,
@@ -145,27 +148,42 @@ func (p *pipeline) compound(tr *track, h Header, r *Request, tb *OpTable, row *O
 		return
 	}
 	p.lap(tr, stageDecodeArgs)
-	// Each member's bound is first taken for the record cap less the
-	// compound's ReplyLen, as a request's is, then handed its room: what the
-	// cap leaves after ReplyLen, the members before it at their bounds and
-	// those after it. A READ's hook lowers its count to fit, one the room
-	// leaves no byte refuses the compound, and so do bounds no hook lowers
-	// that pass the cap, all before any member runs. Each hook is asked a third
-	// time just before its member runs, with the room it was handed at the
-	// second ask: what a member before it resolved, an NFSv4.1 session's reply
+	// The reply bound counts each member's result head, which the members'
+	// EncodeResult writes ahead of its reply, beside its bound. Each member's
+	// bound is first taken for the record cap less the compound's ReplyLen
+	// and its own head, as a request's is, then handed its room: what the cap
+	// leaves after ReplyLen, the members before it and their heads at their
+	// bounds, its own head, and those after it with theirs. A READ's hook
+	// lowers its count to fit, one the room leaves no byte refuses the
+	// compound, and so do bounds no hook lowers that pass the cap, all before
+	// any member runs. Each hook is asked a third time just before its member
+	// runs, with the room it was handed at the second ask, its head already
+	// counted: what a member before it resolved, an NFSv4.1 session's reply
 	// budget, is then known, a hook may only lower its count or refuse, which
 	// refuses that member alone, and the reservation below is not grown (RFC 20
 	// §4.3).
-	rl, after := p.st.Header.ReplyLen(h), 0
+	//
+	// ReplyLen holds the header, the compound's head, the room the wrap adds
+	// and one result head, the head of a member that does not decode, which
+	// no member's own head stands for: fixed is the first three, and that
+	// head is counted only where a member did not decode.
+	mts := p.sh.tables[row.Members] // resolved with its parent's, at NewServer
+	rh := mts.result                // one member's result head
+	fixed := p.st.Header.ReplyLen(h) - rh
+	rl, after := fixed, 0
+	if err != nil {
+		rl += rh
+	}
 	for i := range ms {
-		ms[i].bound, _ = ms[i].inv.Bound(r, p.l.record-rl)
-		after += ms[i].bound
+		ms[i].bound, _ = ms[i].inv.Bound(r, p.l.record-rl-rh)
+		after += rh + ms[i].bound
 	}
 	n, shortened := rl, 0
 	var big error
 	for i := range ms {
 		m := &ms[i]
-		after -= m.bound
+		after -= rh + m.bound
+		n += rh
 		m.room = p.l.record - n - after
 		b, err := m.inv.Bound(r, m.room)
 		if err != nil {
@@ -205,7 +223,6 @@ func (p *pipeline) compound(tr *track, h Header, r *Request, tb *OpTable, row *O
 		p.finish(tr, h, tb, errs, row, Invocation{}, nil, big, release, alone{p}, nil)
 		return
 	}
-	mts := p.sh.tables[row.Members] // resolved with its parent's, at NewServer
 	reply, rerr := p.sh.reserveReply(ctx, p.l.remote, n)
 	if rerr != nil {
 		if st, ok := reservationStage(rerr); ok {
@@ -401,7 +418,31 @@ func (p *pipeline) compound(tr *track, h Header, r *Request, tb *OpTable, row *O
 		sum.add(stageEncode, p.since(tr))
 		last, count = err, count+1
 	}
-	again := &resources.Buf{B: reply.B[head : head : head+headLen]}
+	// The record the wrap sends is what the members wrote past the header and
+	// the head, and fixed, which holds those two and the room the wrap adds.
+	// One past the record cap, which only a member whose Encode wrote past its
+	// bound leaves, is refused with the reply-too-big status: its results are
+	// not sent, the compound is answered its status alone, as one refused
+	// whole, and the fault is logged at error, as an error no row maps is.
+	//
+	// decision: the refusal is answered through the compound row, which is
+	// not Cacheable, so it is neither kept for a retransmission nor committed
+	// to an NFSv4.1 slot, and a resend runs the members again, a WRITE or a
+	// SETATTR among them, the resend RFC 20 §4.3 warns of: a refusal kept in
+	// its place would answer every resend with a status that says nothing of
+	// what ran, and none could succeed. Only a bound its Encode passes reaches
+	// this. Overturned if a client is seen resending such a compound.
+	size := recordLen(reply)
+	if wrapped := size - head - headLen + fixed; wrapped > p.l.record {
+		reply.Release()
+		big := fmt.Errorf("%w: a compound's record of %d bytes, with the room its wrap adds, past the record cap of %d", ErrReplyTooBig, wrapped, p.l.record)
+		p.sh.log.LogAttrs(ctx, slog.LevelError, "a compound's members wrote past their bounds", tr.attrs(big)...)
+		p.finish(tr, h, tb, errs, row, Invocation{}, nil, big, release, alone{p}, nil)
+		return
+	}
+	// The compound's head lies in the reply's first part, which a READ's
+	// segment, lent after it, ends.
+	again := &resources.Buf{B: reply.Head()[head : head : head+headLen]}
 	if encErr := inv.EncodeHead(again, status, count, v); encErr != nil || len(again.B) != headLen {
 		reply.Release()
 		release()
@@ -434,8 +475,7 @@ func (p *pipeline) compound(tr *track, h Header, r *Request, tb *OpTable, row *O
 	if tb.Holds {
 		key = p.st.Hold.Key(h)
 	}
-	sent := len(reply.B)
-	p.end(tr, p.send(tr, h, reply, key), status, sent, last)
+	p.end(tr, p.send(tr, h, reply, key), status, size, last)
 }
 
 // member runs one member of a compound to its status: the row's checks,
@@ -530,6 +570,17 @@ func (p *pipeline) member(
 	}
 
 	return s, send && !closed, notFailure, ran, cut, closed, err
+}
+
+// recordLen is the bytes of every part of reply, a READ's lent segments among
+// them: the record the writer sends, before the wrap.
+func recordLen(reply *resources.Buf) int {
+	var parts [8][]byte
+	n := 0
+	for _, part := range reply.AppendBuffers(parts[:0]) {
+		n += len(part)
+	}
+	return n
 }
 
 // result encodes one member's result into reply: its head, then, where the

@@ -484,31 +484,42 @@ func chunks(xs []vfserr.Extent, maxLen int64) iter.Seq[vfserr.Extent] {
 // nil, from which the client continues; only the first chunk's failure
 // answers its error. A chunk that meets the caller's deadline is left
 // running and is not counted, and a deadline met between two chunks starts
-// no further one (copyChunk).
-func (e *Engine) Copy(ctx context.Context, srcShare entity.ShareID, src entity.FileID, dstShare entity.ShareID, dst entity.FileID, xs []vfserr.Extent) (int64, error) {
+// no further one (copyChunk). With the count it answers the destination's
+// write verifier, sampled before the first chunk is staged, or at its start
+// when xs is empty, as Write samples its own (RFC 8 §4.1): a loss while the
+// copy runs makes the destination's next Commit answer another. The
+// destination share is entered first, so its refusal wins when neither share
+// is usable, and a copy of no extent into an unusable one is refused.
+func (e *Engine) Copy(ctx context.Context, srcShare entity.ShareID, src entity.FileID, dstShare entity.ShareID, dst entity.FileID, xs []vfserr.Extent) (int64, vfserr.Verifier, error) {
 	for _, x := range xs {
 		if invalid(x, src == dst) {
-			return 0, vfserr.ErrInvalid
+			return 0, vfserr.Verifier{}, vfserr.ErrInvalid
 		}
 	}
 	st := e.settings.Load()
 	if st == nil {
-		return 0, fmt.Errorf("engine: no settings applied: %w", vfserr.ErrUnavailable)
+		return 0, vfserr.Verifier{}, fmt.Errorf("engine: no settings applied: %w", vfserr.ErrUnavailable)
 	}
+	db, err := e.enter(dstShare)
+	if err != nil {
+		return 0, vfserr.Verifier{}, err
+	}
+	v := e.verifier(db) // before any chunk: each chunk's Clone enters the share again
+	db.gate.leave()
 	var done int64
 	for c := range chunks(xs, st.CloneMaxLen) {
 		if done > 0 && ctx.Err() != nil {
-			return done, nil // past the deadline: start no chunk the count will not include
+			return done, v, nil // past the deadline: start no chunk the count will not include
 		}
 		if err := e.Clone(ctx, srcShare, src, dstShare, dst, c); err != nil {
 			if done > 0 {
-				return done, nil
+				return done, v, nil
 			}
-			return 0, err
+			return 0, vfserr.Verifier{}, err
 		}
 		done += c.Len
 	}
-	return done, nil
+	return done, v, nil
 }
 
 // cloneRun is one clone past its admission: its two files and bindings,

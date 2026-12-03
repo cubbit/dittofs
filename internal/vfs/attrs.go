@@ -130,7 +130,16 @@ func later(a, b time.Time) time.Time {
 // decide. A size change is the engine's Truncate, after an unprivileged
 // caller's change has cleared setuid and setgid, in a change committed
 // before the truncate is staged. DeleteOnClose, Suspend and
-// Resume go to the open t names, and nowhere else.
+// Resume go to the open t names, and nowhere else. A truncate that fails
+// once the store has applied the rest answers a PartialError naming what it
+// applied.
+//
+// decision: the store's change is applied before the truncate is staged,
+// not after, though a failed truncate then leaves it applied: a staged
+// truncate cannot be withdrawn, and the store judges the change's values
+// itself, so staging first would cut a file whose chown, chmod or time set
+// the store then refuses. Overturned once the store's rules can be judged
+// before the apply, or a staged truncate can be withdrawn.
 //
 // decision: a change through an open is decided against the file, not the
 // open's stored grant, which the store cannot be handed: a truncate through
@@ -211,9 +220,24 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 			return vfs.WCC{}, vfs.ErrInvalid
 		}
 	}
-	want := rightsOf(a.caller.Identity, f, ch.Attrs)
+	want, touch := rightsOf(a.caller.Identity, f, ch.Attrs), false
 	if ch.ACL != nil {
 		want |= partRights(ch.ACL.Parts, entity.WriteACL)
+	} else if ch.OnlyServerTimes() {
+		// A writer sets the access and modify times to the server's on
+		// write data alone (RFC 7 §7.7), as the store judges it: a caller
+		// holding it is decided on it, one without on write attributes.
+		//
+		// ponytail: a touch reads the file's rights twice, Rights then
+		// Decide. Decide once on either right when the chokepoint takes a
+		// want any of whose rights grants, if SETATTR shows in a profile.
+		got, err := fs.authz.Rights(ctx, a.caller, t.H, nil, entity.WriteData)
+		if err != nil {
+			return vfs.WCC{}, storeErr(err)
+		}
+		if touch = got&entity.WriteData != 0; touch {
+			want = entity.WriteData
+		}
 	}
 	if want != 0 {
 		if err := fs.authz.Decide(ctx, a.caller, vfs.OpSetAttr, t.H, nil, nil, want); err != nil {
@@ -223,7 +247,7 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	who, key := a.who(), keyOf(f)
 	// onOpen: times set by a caller other than the owner, through an open,
 	// which open state admits only on a grant holding write attributes; any
-	// other change keeps the caller's own rights.
+	// other change, a writer's touch included, keeps the caller's own rights.
 	//
 	// decision: a non-owner whose ACL entry grants write attributes is judged
 	// on the open too, so its time set through an open lacking them is refused
@@ -232,7 +256,7 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	// closed. Overturned once the store's owner rules are a read-only check
 	// this can call.
 	id := a.caller.Identity
-	onOpen := t.Open != nil && ch.Mask&^(attrTimes|entity.AttrSize) == 0 && ch.Mask&attrTimes != 0 && ch.ACL == nil &&
+	onOpen := t.Open != nil && !touch && ch.Mask&^(attrTimes|entity.AttrSize) == 0 && ch.Mask&attrTimes != 0 && ch.ACL == nil &&
 		!id.Privileged && id.Principal != f.Owner
 	// decision: open state is asked, and a delete-on-close mark is set,
 	// before the store's ownership rules judge the change's values, so a
@@ -322,6 +346,9 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	}
 	if size {
 		if err := fs.truncate(ctx, a, t.H, f, ch.Attrs, suspended); err != nil {
+			if applied {
+				return vfs.WCC{}, &vfs.PartialError{Applied: rest.Mask, Err: err}
+			}
 			return vfs.WCC{}, err
 		}
 	}
@@ -407,7 +434,8 @@ const attrTimes = entity.AttrBirth | entity.AttrAccess | entity.AttrModify | ent
 // attribute its own right: a size write data; a mode write the ACL; an owner
 // change the owner, of any caller but the file's owner (RFC 19 §3.1); a group
 // change the owner, or write the ACL for the file's owner; anything else write
-// attributes.
+// attributes, which setAttr relaxes to write data for a writer setting the
+// times to the server's.
 func rightsOf(id entity.Identity, f vfs.File, a vfs.Attrs) vfs.Access {
 	var want vfs.Access
 	if a.Changes(entity.AttrSize) {

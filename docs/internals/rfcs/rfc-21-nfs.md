@@ -346,18 +346,21 @@ serves the four, and a range of only 4.x serves none of them.
 
 **NFS over TLS** (RFC 9289) is served. A client sends a `NULL` call with the
 `AUTH_TLS` flavour; the server answers and upgrades the same TCP connection to
-TLS before any other request. With `mode: opportunistic` a client that does not
-probe is served in plaintext; with `mode: require` any call before the upgrade
-but the probe is refused and the connection closed with no reply, except an
-`AUTH_TLS` call on a procedure other than `NULL`. That call is to be answered
-`MSG_DENIED` with `AUTH_ERROR` and `AUTH_BADCRED`, which RFC 9289 §4.1
-requires whatever the server's mode, and then the connection closes. The
-header's `Decode` refuses it with a typed error that an error row setting
-`CloseAfter` names, so the reply is sent before the close
+TLS before any other request. In that handshake it negotiates the ALPN protocol
+`sunrpc` and no other, as RFC 9289 §5 requires of a server. With
+`mode: opportunistic` a client that does not probe is served in plaintext; with
+`mode: require` any call before the upgrade but the probe is refused and the
+connection closed with no reply, except an `AUTH_TLS` call on a procedure other
+than `NULL`. That call is answered `MSG_DENIED` with `AUTH_ERROR` and
+`AUTH_BADCRED`, which RFC 9289 §4.1 requires whatever the server's mode, and
+then the connection closes. The header's `Decode` refuses it with a typed error
+that an error row setting `CloseAfter` names, so the reply is sent before the
+close
 ([RFC 20 §4.7](rfc-20-adapters.md#4.7%20Wiring%3A%20what%20a%20protocol%20plugs%20into%20%60core%60)).
-Until the code for this lands, the denial is not wired and that call is closed
-with no reply. RFC 9289 §4.1 is silent on the other refused calls, so local
-policy decides. The adapter loads the
+A datagram has no connection to close: over UDP such a call to a program the
+UDP listener serves is answered the same denial, and one to any other program
+is answered nothing. RFC 9289 §4.1 is silent on the other refused calls, so
+local policy decides. The adapter loads the
 certificate files `adapters.nfs.tls` names when it is built, and again before a
 `Reconfigure` that names others applies, refusing it when they do not load. The
 settings are `adapters.nfs.tls`
@@ -386,7 +389,8 @@ A reply record is held to the same cap, `Framer.MaxRecord`'s bytes. A single
 operation's reply is bounded by its class. In a `COMPOUND`, each `READ` and
 `READ_PLUS` is clamped by its row's `Bound` hook before it runs, to what is
 left of the cap after the replies before it and the bounds of the operations
-that follow it, and answered as a short read (RFC 8881 §18.22, RFC 7530
+that follow it, each operation's result head counted, and answered as a short
+read (RFC 8881 §18.22, RFC 7530
 §16.23.5, RFC 7862 §15.10.3). It is never lowered below one byte, since Linux
 turns a short read of no data with `eof` false into `EIO`: a `COMPOUND` that
 would leave one less is refused, as one whose operation after a `READ` has a
@@ -394,9 +398,8 @@ bound near the cap is
 ([RFC 20 §4.3](rfc-20-adapters.md#4.3%20A%20handler%20makes%20at%20most%20one%20mutating%20call)).
 In an NFSv4.1 session the hook also lowers the room it is handed by what the
 session's `ca_maxresponsesize` falls short of the cap, a budget the compound's
-own `SEQUENCE` copies from its session into `Request.State` (§3.1), and by one
-result head, 8 bytes, for each member after `SEQUENCE`, which no bound counts,
-so the reply stays within that budget too.
+own `SEQUENCE` copies from its session into `Request.State` (§3.1), so the
+reply stays within that budget too.
 
 > decision: a `READDIR`'s `maxcount`, and a `LISTXATTRS`'s `lxa_maxcount`
 > (RFC 8276 §8.4.3), are not clamped to the room, as a `READ`'s count is.
@@ -2938,8 +2941,8 @@ empty list.
 | `ErrNotEmpty` | `NFS4ERR_NOTEMPTY` | `NFS3ERR_NOTEMPTY` |
 | `ErrNotDir`, `ErrIsDir` | `NFS4ERR_NOTDIR`, `NFS4ERR_ISDIR` | `NFS3ERR_NOTDIR`, `NFS3ERR_ISDIR` |
 | `ErrNotDir` as a `TypeError`: a directory the call needs, named by one of its handles, is not one ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | by operation, as RFC 8881 §15.2 and RFC 7530 §13.2 list each one's valid errors: for a symbolic link, `NFS4ERR_SYMLINK` on `LOOKUP`, `LOOKUPP` and `OPEN` on every minor version, and on `LINK` from NFSv4.1; `NFS4ERR_NOTDIR` on every other operation, `LINK` over NFSv4.0, `CREATE`, `REMOVE`, `RENAME`, `READDIR` and `SECINFO` among them, and for any other type | `NFS3ERR_NOTDIR` |
-| `ErrInvalid` as a `TypeError`: a call on content, I/O or a size set among them, on a file that holds none and is no directory | from NFSv4.1, by operation: on `READ`, `WRITE` and `COMMIT`, `NFS4ERR_SYMLINK` for a symbolic link and `NFS4ERR_WRONG_TYPE` for another type (RFC 8881 §18.22.3, §18.32.3); on a `SETATTR` of `size`, `NFS4ERR_WRONG_TYPE` for either, its valid errors holding no `NFS4ERR_SYMLINK`; on another operation, `NFS4ERR_SYMLINK` for a symbolic link where RFC 8881 §15.2 lists it for that operation, and `NFS4ERR_WRONG_TYPE` otherwise. Over NFSv4.0, `NFS4ERR_INVAL` for every type, as RFC 7530 §16.23.4 and §16.36.5 answer I/O on a file neither regular nor a directory, and its §13.2 lists no `NFS4ERR_SYMLINK` for `SETATTR`; but on `OPEN`, `NFS4ERR_SYMLINK` for every type, as RFC 7530 §16.16.5 answers an open of a file neither regular nor a directory and calls `NFS4ERR_INVAL` inappropriate there | `NFS3ERR_INVAL` |
-| `ErrIsDir` as a `TypeError`: the call's handle names a directory where it needs content, or an `OPEN` opens one | `NFS4ERR_ISDIR`, but `NFS4ERR_WRONG_TYPE` on a `SETATTR` of `size` from NFSv4.1, whose valid errors in RFC 8881 §15.2 hold no `NFS4ERR_ISDIR` | `NFS3ERR_ISDIR` |
+| `ErrInvalid` as a `TypeError`: a call on content, I/O or a size set among them, on a file that holds none and is no directory | from NFSv4.1, by operation: on `READ`, `WRITE` and `COMMIT`, `NFS4ERR_SYMLINK` for a symbolic link and `NFS4ERR_WRONG_TYPE` for another type (RFC 8881 §18.22.3, §18.32.3); on a `SETATTR` of `size`, `NFS4ERR_WRONG_TYPE` for either, its valid errors holding no `NFS4ERR_SYMLINK`; on `DEALLOCATE`, `NFS4ERR_WRONG_TYPE` for every type, as RFC 7862 §15.4.3 requires of anything but a regular file; on another operation, `NFS4ERR_SYMLINK` for a symbolic link where RFC 8881 §15.2, or RFC 7862 §11.2 for an NFSv4.2 operation (`SEEK` among them), lists it for that operation, and `NFS4ERR_WRONG_TYPE` otherwise. Over NFSv4.0, `NFS4ERR_INVAL` for every type, as RFC 7530 §16.23.4 and §16.36.5 answer I/O on a file neither regular nor a directory, and its §13.2 lists no `NFS4ERR_SYMLINK` for `SETATTR`; but on `OPEN`, `NFS4ERR_SYMLINK` for every type, as RFC 7530 §16.16.5 answers an open of a file neither regular nor a directory and calls `NFS4ERR_INVAL` inappropriate there | `NFS3ERR_INVAL` |
+| `ErrIsDir` as a `TypeError`: the call's handle names a directory where it needs content, or an `OPEN` opens one | `NFS4ERR_ISDIR`, but `NFS4ERR_WRONG_TYPE` on a `SETATTR` of `size` from NFSv4.1, whose valid errors in RFC 8881 §15.2 hold no `NFS4ERR_ISDIR`, and on `DEALLOCATE`, which RFC 7862 §15.4.3 refuses `NFS4ERR_WRONG_TYPE` for anything but a regular file | `NFS3ERR_ISDIR` |
 | `ErrAccess`, the read-only marker's refusals included, a delete's `ReadOnly` cause too ([RFC 7 §7.9](rfc-7-namespace-metadata.md#7.9%20The%20read-only%20marker%20refuses%20writes%20and%20deletes)) | `NFS4ERR_ACCESS` | `NFS3ERR_ACCES`; NLM: `NLM4_FAILED` |
 | a handle of another share than the one asked, [RFC 7 §6.3](rfc-7-namespace-metadata.md#6.3%20Staleness%20is%20reported%2C%20never%20guessed)'s `ErrWrongShare`, which the service returns as `ErrStale` | `NFS4ERR_STALE` | `NFS3ERR_STALE`; NLM: `NLM4_STALE_FH` |
 | `ErrCross` (`CrossShare`) — a `RENAME` or `LINK` between shares | `NFS4ERR_XDEV` | `NFS3ERR_XDEV` |

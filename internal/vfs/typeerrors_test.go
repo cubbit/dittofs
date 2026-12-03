@@ -129,7 +129,7 @@ func TestATypeRefusalNamesTheHandlesType(t *testing.T) {
 			return err
 		}},
 		{"Seek", noContent, func(h vfs.Handle) error {
-			_, err := s.Seek(ctx, admin, vfs.Anonymous(h), 0, vfs.SeekData)
+			_, _, err := s.Seek(ctx, admin, vfs.Anonymous(h), 0, vfs.SeekData, 0)
 			return err
 		}},
 		{"SetAttr of the size", noContent, func(h vfs.Handle) error {

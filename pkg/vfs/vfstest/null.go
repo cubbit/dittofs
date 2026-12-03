@@ -181,8 +181,8 @@ func (Null) Deallocate(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int
 	return vfs.WCC{}, nil
 }
 
-func (Null) Seek(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, what vfs.SeekWhat) (int64, error) {
-	return 0, nil
+func (Null) Seek(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, what vfs.SeekWhat, limit int64) (int64, bool, error) {
+	return 0, false, nil
 }
 
 func (Null) Copy(ctx context.Context, c vfs.Call, a vfs.CopyArgs) (vfs.CopyResult, error) {

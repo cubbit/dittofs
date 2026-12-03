@@ -1,13 +1,18 @@
-# The NFSv4 members' table's rows for the errors the file-handle, name and
-# attribute operations meet, by hand from RFC 21 section 11.5 and the nfsstat4
-# values of RFC 8881 section 15.1 and RFC 7530 section 13: one line per error
-# and the operations it is met on, then the status answered under NFSv4.0,
-# NFSv4.1 and NFSv4.2, in decimal, or "-" where the minor version does not
-# define the operation. A service error's name is pkg/vfs's, NotDir(symlink)
-# and NotDir(other) its TypeError of ErrNotDir naming a symbolic link and
-# another type, Invalid(symlink), Invalid(other) and IsDir(other) its
-# TypeError of ErrInvalid and ErrIsDir likewise; a lower-case name is a
-# refusal of the adapter's own, which no service error stands for.
+# The NFSv4 members' table's rows for the errors the file-handle, name,
+# attribute and I/O operations, NFSv4.2's SEEK and DEALLOCATE among them,
+# meet, and for the operations this server does not serve, by hand from RFC
+# 21 section 11.5 and the nfsstat4 values of RFC 8881 section 15.1, RFC 7530
+# section 13 and RFC 7862 section 11.1: one line per error and the
+# operations it is met on, then the status answered under NFSv4.0, NFSv4.1
+# and NFSv4.2, in decimal, or "-" where the minor version does not define the
+# operation. A service error's name is pkg/vfs's, NotDir(symlink) and
+# NotDir(other) its TypeError of ErrNotDir naming a symbolic link and another
+# type, Invalid(symlink), Invalid(other) and IsDir(other) its TypeError of
+# ErrInvalid and ErrIsDir likewise, Cross(share) and Cross(project) its
+# CrossError of those kinds, Quota(share) to Quota(group) its QuotaError of
+# each scope, and ReadOnly(marker) its AccessError of the read-only marker; a
+# lower-case name is a refusal of the adapter's own, which no service error
+# stands for.
 #
 # error             operations                                                 4.0    4.1    4.2
 ErrNotFound         PUTROOTFH,PUTPUBFH,LOOKUP,LOOKUPP,SECINFO                  2      2      2
@@ -24,8 +29,9 @@ Delay(commit)       PUTROOTFH,PUTPUBFH,LOOKUP,LOOKUPP,SECINFO,SETATTR,ACCESS   1
 ErrWrongSecurity    PUTROOTFH,PUTPUBFH,LOOKUP,LOOKUPP,SECINFO,SETATTR,ACCESS   10016  10016  10016
 expired             PUTROOTFH,PUTPUBFH,LOOKUP,LOOKUPP,SECINFO,SETATTR,ACCESS   13     13     13
 nothing-saved       RESTOREFH                                                  10030  10020  10020
-empty-name          LOOKUP,SECINFO                                             22     22     22
-dot-name            LOOKUP,SECINFO                                             10041  10041  10041
+nothing-saved       LINK,RENAME                                                10020  10020  10020
+empty-name          LOOKUP,SECINFO,CREATE,LINK,REMOVE,RENAME                   22     22     22
+dot-name            LOOKUP,SECINFO,CREATE,LINK,REMOVE,RENAME                   10041  10041  10041
 ErrNotFound         SECINFO_NO_NAME                                            -      2      2
 ErrNotDir           SECINFO_NO_NAME                                            -      20     20
 ErrAccess           SECINFO_NO_NAME                                            -      13     13
@@ -67,3 +73,102 @@ attr-not-supp       VERIFY,NVERIFY                                             1
 not-comparable      VERIFY,NVERIFY                                             22     22     22
 not-same            VERIFY                                                     10027  10027  10027
 same                NVERIFY                                                    10009  10009  10009
+ErrAccess           READ,WRITE,COMMIT                                          13     13     13
+ErrStale            READ,WRITE,COMMIT                                          70     70     70
+ErrInvalid          READ,WRITE,COMMIT                                          22     22     22
+IsDir(other)        READ,WRITE,COMMIT                                          21     21     21
+Invalid(symlink)    READ,WRITE,COMMIT                                          22     10029  10029
+Invalid(other)      READ,WRITE,COMMIT                                          22     10083  10083
+ErrDelay            READ,WRITE,COMMIT                                          10008  10008  10008
+Delay(conflict)     READ,WRITE,COMMIT                                          10008  10008  10008
+Delay(resources)    READ,WRITE,COMMIT                                          10008  10008  10008
+Delay(commit)       READ,WRITE,COMMIT                                          10008  10008  10008
+ErrWrongSecurity    READ,WRITE,COMMIT                                          10016  10016  10016
+ErrIO               READ,WRITE,COMMIT                                          5      5      5
+expired             READ,WRITE,COMMIT                                          13     13     13
+ErrLocked           READ,WRITE                                                 10012  10012  10012
+ErrShareViolation   READ,WRITE                                                 10012  10012  10012
+ErrGrace            READ,WRITE                                                 10013  10013  10013
+bad-stateid         READ,WRITE                                                 10025  10025  10025
+ErrUnavailable      READ                                                       10008  10008  10008
+ErrCorrupt          READ                                                       5      5      5
+ErrLost             READ                                                       5      5      5
+ErrIncomplete       READ                                                       5      5      5
+ErrInconsistent     WRITE                                                      5      5      5
+ErrReadOnly         WRITE                                                      30     30     30
+ErrNoSpace          WRITE                                                      28     28     28
+ErrQuota            WRITE                                                      28     28     28
+Quota(share)        WRITE                                                      28     28     28
+Quota(project)      WRITE                                                      28     28     28
+Quota(user)         WRITE                                                      69     69     69
+Quota(group)        WRITE                                                      69     69     69
+fbig                WRITE                                                      27     27     27
+not-supp            OPENATTR,DELEGPURGE                                        10004  10004  10004
+not-supp            SET_SSV,LAYOUTGET,LAYOUTCOMMIT,LAYOUTRETURN                -      10004  10004
+not-supp            GETDEVICEINFO,GETDEVICELIST                                -      10004  10004
+not-supp            ALLOCATE,COPY_NOTIFY,IO_ADVISE,WRITE_SAME                  -      -      10004
+not-supp            LAYOUTERROR,LAYOUTSTATS                                    -      -      10004
+bad-stateid         OFFLOAD_STATUS,OFFLOAD_CANCEL                              -      -      10025
+ErrNotFound         LINK,REMOVE,RENAME                                         2      2      2
+ErrExist            CREATE,LINK,RENAME                                         17     17     17
+ErrNotEmpty         REMOVE,RENAME                                              66     66     66
+ErrNotDir           CREATE,LINK,REMOVE,RENAME                                  20     20     20
+NotDir(symlink)     LINK                                                       20     10029  10029
+NotDir(symlink)     CREATE,REMOVE,RENAME                                       20     20     20
+NotDir(other)       CREATE,LINK,REMOVE,RENAME                                  20     20     20
+IsDir(other)        LINK                                                       21     21     21
+ErrAccess           CREATE,LINK,REMOVE,RENAME,READLINK                         13     13     13
+ReadOnly(marker)    REMOVE,RENAME                                              13     13     13
+ErrStale            CREATE,LINK,REMOVE,RENAME,READLINK                         70     70     70
+ErrInvalid          LINK,REMOVE                                                10041  10041  10041
+ErrInvalid          CREATE,RENAME,READLINK                                     22     22     22
+ErrNameTooLong      CREATE,LINK,REMOVE,RENAME                                  63     63     63
+ErrReadOnly         CREATE,LINK,REMOVE,RENAME                                  30     30     30
+Cross(share)        LINK,RENAME                                                18     18     18
+Cross(project)      LINK,RENAME                                                18     18     18
+ErrNoSpace          CREATE,LINK,RENAME                                         28     28     28
+Quota(share)        CREATE,LINK,RENAME                                         28     28     28
+Quota(project)      CREATE,LINK,RENAME                                         28     28     28
+Quota(user)         CREATE,LINK,RENAME                                         69     69     69
+Quota(group)        CREATE,LINK,RENAME                                         69     69     69
+ErrInconsistent     CREATE,LINK,REMOVE,RENAME                                  5      5      5
+ErrDeletePending    CREATE,LINK,RENAME                                         13     13     13
+ErrShareViolation   REMOVE,RENAME                                              10046  10046  10046
+ErrPerm             CREATE,LINK,REMOVE,RENAME                                  1      1      1
+ErrDelay            CREATE,LINK,REMOVE,RENAME,READLINK                         10008  10008  10008
+Delay(capacity)     CREATE,LINK,REMOVE,RENAME                                  10008  10008  10008
+Delay(conflict)     CREATE,LINK,REMOVE,RENAME,READLINK                         10008  10008  10008
+Delay(resources)    CREATE,LINK,REMOVE,RENAME,READLINK                         10008  10008  10008
+Delay(commit)       CREATE,LINK,REMOVE,RENAME,READLINK                         10008  10008  10008
+ErrWrongSecurity    CREATE,LINK,REMOVE,RENAME,READLINK                         10016  10016  10016
+ErrIO               READLINK                                                   5      5      5
+ErrUnknownPrincipal CREATE                                                     10039  10039  10039
+expired             CREATE,LINK,REMOVE,RENAME,READLINK                         13     13     13
+attr-not-supp       CREATE                                                     10032  10032  10032
+not-settable        CREATE                                                     22     22     22
+bad-type            CREATE                                                     10007  10007  10007
+not-symlink         READLINK                                                   22     10083  10083
+ErrGrace            REMOVE,RENAME                                              10013  10013  10013
+ErrAccess           SEEK,DEALLOCATE                                            -      -      13
+ErrStale            SEEK,DEALLOCATE                                            -      -      70
+ErrInvalid          SEEK,DEALLOCATE                                            -      -      22
+IsDir(other)        SEEK                                                       -      -      21
+IsDir(other)        DEALLOCATE                                                 -      -      10083
+Invalid(symlink)    SEEK                                                       -      -      10029
+Invalid(symlink)    DEALLOCATE                                                 -      -      10083
+Invalid(other)      SEEK,DEALLOCATE                                            -      -      10083
+ErrDelay            SEEK,DEALLOCATE                                            -      -      10008
+Delay(conflict)     SEEK,DEALLOCATE                                            -      -      10008
+Delay(resources)    SEEK,DEALLOCATE                                            -      -      10008
+Delay(clone)        SEEK,DEALLOCATE                                            -      -      10008
+ErrWrongSecurity    SEEK,DEALLOCATE                                            -      -      10016
+ErrIO               SEEK,DEALLOCATE                                            -      -      5
+expired             SEEK,DEALLOCATE                                            -      -      13
+ErrShareViolation   SEEK,DEALLOCATE                                            -      -      10012
+ErrGrace            SEEK,DEALLOCATE                                            -      -      10013
+bad-stateid         SEEK,DEALLOCATE                                            -      -      10025
+ErrPastEnd          SEEK                                                       -      -      6
+union-not-supp      SEEK                                                       -      -      10090
+ErrLocked           DEALLOCATE                                                 -      -      10012
+ErrReadOnly         DEALLOCATE                                                 -      -      30
+fbig                DEALLOCATE                                                 -      -      27

@@ -55,14 +55,17 @@ func errorLines(t *testing.T) []errorLine {
 	return lines
 }
 
-// Each error the file-handle, name and attribute operations meet is answered,
-// under each of NFSv4.0, NFSv4.1 and NFSv4.2 that defines the operation, by
-// the status the golden table gives it, RFC 21 section 11.5's row: the
-// members' table maps it so, and a service error injected on the call an
-// operation is due is answered so, with nothing past the status but
-// SETATTR's empty attrsset (RFC 21 section 11.6, RFC 20 section 4.5).
+// Each error the file-handle, name, attribute and I/O operations, NFSv4.2's
+// SEEK and DEALLOCATE among them, meet, and the operations this server does
+// not serve, is answered, under each of NFSv4.0, NFSv4.1 and NFSv4.2 that
+// defines the operation, by the status the golden table gives it, RFC 21
+// section 11.5's row: the members' table maps it so, and a service error
+// injected on the call an operation is due is answered so, with nothing past
+// the status but SETATTR's empty attrsset, a mutating call made and refused
+// (RFC 21 section 11.6, RFC 20 section 4.5).
 func TestEachErrorHasItsRow(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
+	saved := newFile(t, rn, "saved", vfs.CreateArgs{Kind: vfs.CreateRegular})
 	errs := map[string]struct {
 		err     error
 		service bool // injected on the call; else the adapter's own refusal
@@ -82,6 +85,7 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"Delay(conflict)":     {&vfs.Delay{Cause: vfs.DelayConflict}, true},
 		"Delay(resources)":    {&vfs.Delay{Cause: vfs.DelayResources}, true},
 		"Delay(commit)":       {&vfs.Delay{Cause: vfs.DelayCommit}, true},
+		"Delay(clone)":        {&vfs.Delay{Cause: vfs.DelayClone}, true},
 		"ErrWrongSecurity":    {vfs.ErrWrongSecurity, true},
 		"nothing-saved":       {errNoSavedFH, false},
 		"empty-name":          {errEmptyName, false},
@@ -91,6 +95,8 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"ErrPerm":             {vfs.ErrPerm, true},
 		"ErrUnknownPrincipal": {vfs.ErrUnknownPrincipal, true},
 		"ErrIO":               {vfs.ErrIO, true},
+		"ErrPastEnd":          {vfs.ErrPastEnd, true},
+		"union-not-supp":      {errUnionNotSupp, false},
 		"attr-not-supp":       {errAttrNotSupp, false},
 		"not-settable":        {errNotSettable, false},
 		"fbig":                {errFBig, false},
@@ -99,6 +105,31 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"not-comparable":      {errNotComparable, false},
 		"not-same":            {errAttrsNotSame, false},
 		"same":                {errAttrsSame, false},
+		"ErrUnavailable":      {vfs.ErrUnavailable, true},
+		"ErrCorrupt":          {vfs.ErrCorrupt, true},
+		"ErrLost":             {vfs.ErrLost, true},
+		"ErrIncomplete":       {vfs.ErrIncomplete, true},
+		"ErrInconsistent":     {vfs.ErrInconsistent, true},
+		"ErrLocked":           {vfs.ErrLocked, true},
+		"ErrShareViolation":   {vfs.ErrShareViolation, true},
+		"ErrGrace":            {vfs.ErrGrace, true},
+		"ErrReadOnly":         {vfs.ErrReadOnly, true},
+		"ErrNoSpace":          {vfs.ErrNoSpace, true},
+		"ErrQuota":            {vfs.ErrQuota, true},
+		"ErrExist":            {vfs.ErrExist, true},
+		"ErrNotEmpty":         {vfs.ErrNotEmpty, true},
+		"ReadOnly(marker)":    {&vfs.AccessError{Cause: vfs.AccessReadOnly}, true},
+		"Cross(share)":        {&vfs.CrossError{Kind: vfs.CrossShare}, true},
+		"Cross(project)":      {&vfs.CrossError{Kind: vfs.CrossProject}, true},
+		"Quota(share)":        {&vfs.QuotaError{Scope: vfs.QuotaShare}, true},
+		"Quota(project)":      {&vfs.QuotaError{Scope: vfs.QuotaProject}, true},
+		"Quota(user)":         {&vfs.QuotaError{Scope: vfs.QuotaUser}, true},
+		"Quota(group)":        {&vfs.QuotaError{Scope: vfs.QuotaGroup}, true},
+		"not-supp":            {errNotSupp, false},
+		"ErrDeletePending":    {vfs.ErrDeletePending, true},
+		"Delay(capacity)":     {&vfs.Delay{Cause: vfs.DelayCapacity}, true},
+		"bad-type":            {errBadType, false},
+		"not-symlink":         {errNotSymlink, false},
 	}
 	ops := map[string]struct {
 		code uint32
@@ -106,19 +137,46 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		args []byte
 		in   vfs.Handle // the current filehandle; nil: none
 		fail []byte     // what the result carries past a failure's status
+		save vfs.Handle // the saved filehandle; nil: none
 	}{
-		"PUTROOTFH":       {codePutRootFH, vfs.OpRoot, nil, nil, nil},
-		"PUTPUBFH":        {codePutPubFH, vfs.OpRoot, nil, nil, nil},
-		"RESTOREFH":       {codeRestoreFH, 0, nil, nil, nil},
-		"LOOKUP":          {codeLookup, vfs.OpLookup, opaque([]byte("f")), rn.Mem.Store.Root, nil},
-		"LOOKUPP":         {codeLookupp, vfs.OpLookup, nil, rn.Mem.Store.Root, nil},
-		"SECINFO":         {codeSecInfo, vfs.OpSecInfo, opaque([]byte("f")), rn.Mem.Store.Root, nil},
-		"SECINFO_NO_NAME": {codeSecInfoNoName, vfs.OpSecInfo, words(0), rn.Mem.Store.Root, nil},
-		"SETATTR":         {codeSetAttr, vfs.OpSetAttr, append(anonymous, fattrVals(words(0o600), bitMode)...), rn.Mem.Store.Root, words(0)},
-		"ACCESS":          {codeAccess, vfs.OpAccess, words(0x1f), rn.Mem.Store.Root, nil},
-		"GETATTR":         {codeGetAttr, vfs.OpGetAttr, bitmap(1), rn.Mem.Store.Root, nil},
-		"VERIFY":          {codeVerify, vfs.OpGetAttr, fattrVals(u64(0), bitSize), rn.Mem.Store.Root, nil},
-		"NVERIFY":         {codeNVerify, vfs.OpGetAttr, fattrVals(u64(0), bitSize), rn.Mem.Store.Root, nil},
+		"PUTROOTFH":       {codePutRootFH, vfs.OpRoot, nil, nil, nil, nil},
+		"PUTPUBFH":        {codePutPubFH, vfs.OpRoot, nil, nil, nil, nil},
+		"RESTOREFH":       {codeRestoreFH, 0, nil, nil, nil, nil},
+		"LOOKUP":          {codeLookup, vfs.OpLookup, opaque([]byte("f")), rn.Mem.Store.Root, nil, nil},
+		"LOOKUPP":         {codeLookupp, vfs.OpLookup, nil, rn.Mem.Store.Root, nil, nil},
+		"SECINFO":         {codeSecInfo, vfs.OpSecInfo, opaque([]byte("f")), rn.Mem.Store.Root, nil, nil},
+		"SECINFO_NO_NAME": {codeSecInfoNoName, vfs.OpSecInfo, words(0), rn.Mem.Store.Root, nil, nil},
+		"SETATTR":         {codeSetAttr, vfs.OpSetAttr, append(anonymous, fattrVals(words(0o600), bitMode)...), rn.Mem.Store.Root, words(0), nil},
+		"ACCESS":          {codeAccess, vfs.OpAccess, words(0x1f), rn.Mem.Store.Root, nil, nil},
+		"GETATTR":         {codeGetAttr, vfs.OpGetAttr, bitmap(1), rn.Mem.Store.Root, nil, nil},
+		"VERIFY":          {codeVerify, vfs.OpGetAttr, fattrVals(u64(0), bitSize), rn.Mem.Store.Root, nil, nil},
+		"NVERIFY":         {codeNVerify, vfs.OpGetAttr, fattrVals(u64(0), bitSize), rn.Mem.Store.Root, nil, nil},
+		"CREATE":          {codeCreate, vfs.OpCreate, createOf(typeDir, nil, "f", nil), rn.Mem.Store.Root, nil, nil},
+		"LINK":            {codeLink, vfs.OpLink, opaque([]byte("l")), rn.Mem.Store.Root, nil, saved},
+		"REMOVE":          {codeRemove, vfs.OpUnlink, opaque([]byte("f")), rn.Mem.Store.Root, nil, nil},
+		"RENAME":          {codeRename, vfs.OpRename, append(opaque([]byte("f")), opaque([]byte("g"))...), rn.Mem.Store.Root, nil, rn.Mem.Store.Root},
+		"READLINK":        {codeReadLink, vfs.OpGetAttr, nil, rn.Mem.Store.Root, nil, nil},
+		"READ":            {codeRead, vfs.OpRead, readArgsOf(anonymous, 0, 4), rn.Mem.Store.Root, nil, nil},
+		"WRITE":           {codeWrite, vfs.OpWrite, writeArgsOf(anonymous, 0, unstable, []byte("d")), rn.Mem.Store.Root, nil, nil},
+		"COMMIT":          {codeCommit, vfs.OpCommit, append(u64(0), words(0)...), rn.Mem.Store.Root, nil, nil},
+		"SEEK":            {codeSeek, vfs.OpSeek, seekArgsOf(anonymous, 0, seekForData), rn.Mem.Store.Root, nil, nil},
+		"DEALLOCATE":      {codeDeallocate, vfs.OpDeallocate, deallocateArgsOf(anonymous, 0, 1), rn.Mem.Store.Root, nil, nil},
+		"OPENATTR":        {code: codeOpenAttr},
+		"DELEGPURGE":      {code: codeDelegPurge},
+		"SET_SSV":         {code: codeSetSSV},
+		"LAYOUTGET":       {code: codeLayoutGet},
+		"LAYOUTCOMMIT":    {code: codeLayoutCommit},
+		"LAYOUTRETURN":    {code: codeLayoutReturn},
+		"GETDEVICEINFO":   {code: codeGetDeviceInfo},
+		"GETDEVICELIST":   {code: codeGetDeviceList},
+		"ALLOCATE":        {code: codeAllocate},
+		"COPY_NOTIFY":     {code: codeCopyNotify},
+		"IO_ADVISE":       {code: codeIOAdvise},
+		"WRITE_SAME":      {code: codeWriteSame},
+		"LAYOUTERROR":     {code: codeLayoutError},
+		"LAYOUTSTATS":     {code: codeLayoutStats},
+		"OFFLOAD_STATUS":  {code: codeOffloadStatus},
+		"OFFLOAD_CANCEL":  {code: codeOffloadCancel},
 	}
 	lines := errorLines(t)
 	if len(lines) == 0 {
@@ -146,11 +204,11 @@ func TestEachErrorHasItsRow(t *testing.T) {
 				if !e.service {
 					continue
 				}
-				c.state().Cur.FH = op.in
+				c.state().Cur.FH, c.state().Saved.FH = op.in, op.save
 				rn.Faults.Fail(op.call, e.err)
 				wantResult := append(opHead(op.code, want), op.fail...)
 				var due adaptertest.Expect
-				if op.call == vfs.OpSetAttr { // the one mutating call here, made and refused
+				if vfs.Mutates(op.call) { // the operation's one mutating call, made and refused
 					due.Call = op.call
 				}
 				if got := nfsharness.Member(t, rn, c.members, op.code, c.r, op.args, due); !bytes.Equal(got, wantResult) {

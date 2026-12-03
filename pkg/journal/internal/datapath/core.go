@@ -189,6 +189,10 @@ type coreOptions struct {
 	// afterRetarget runs in Since after a record whose segment was retired was
 	// sent to the record the index now names, before that record is read.
 	afterRetarget func()
+	// afterReportEntry runs in an offload report once its entry check and
+	// its intersection have passed, before any later check of the pass's
+	// end.
+	afterReportEntry func()
 	// takeHook is installed on the admission's decision section before any
 	// goroutine of the core starts; nil in production.
 	takeHook func()
@@ -281,18 +285,47 @@ type Core struct {
 	liveness      *reclaim.Tracker    // the segment liveness the retirement worker asks
 	retiring      *reclaim.Worker     // the retirement worker that turns liveness into retirements
 	repack        *reclaim.Pass       // the repack pass, over the same pieces the worker serves
+	cutGuard      *reclaim.CutGuard   // orders a drop's cut of a record against the pass's copies of it
+	cutWaiting    func()              // a test seam run as a cut waits out a repack flight; nil in production
+	cutHeld       func()              // a test seam run once a cut holds its records dropping; nil in production
 	openPayload   bool                // the set carried the open registration Continue asks the credential of
 	unread        *unread.Set         // the records no read returned, kept for the per-segment rows
 	reconcile     reconcileState      // the metadata reconcile's debt: unrecorded pieces, counted ranges, the owed flag
 	sealer        *segment.IdleSealer // the idle sealer; nil when Deps.IdleSealBytes is zero
+	// offerPins is the book of the segments running offers pin, the pins'
+	// two halves beside it; nil on a Core no constructor returned, where
+	// every offer takes every extent. See offer.go.
+	offerPins *offerPins
+
+	// openReserveLeft is the open reserve's records the open's loss pass
+	// left undrawn, which an acknowledgement before any share attaches
+	// draws on; zero on a journal no open recovered.
+	openReserveLeft atomic.Int64
+
+	// ackWaits are the acknowledgements waiting for a retirement another
+	// path holds the claim of, woken when that retirement's directory sync
+	// answers, or when the core closes.
+	ackWaits retiredWaits
+	// ackParked, when set, runs as an acknowledgement starts its wait on
+	// another path's retirement of a segment: a test seam, nil in
+	// production.
+	ackParked func(core.SegmentID)
+	// ackBeforeHolders, when set, runs between an acknowledgement's drops
+	// and its holders' retirements: a test seam, nil in production.
+	ackBeforeHolders func([]core.SegmentID)
 
 	held, dirty, retained atomic.Int64
 	writtenBytes          atomic.Uint64
 	filledBytes           atomic.Uint64
 	fillRefused           atomic.Uint64
 	repackedBytes         atomic.Uint64
-	tracer                core.Tracer
-	accountSpy            func(index.HeldDelta)
+	// offeredBytes and markedBytes are the offload counters: the bytes the
+	// offers handed the callers and the bytes the reports marked, the
+	// figures Stats carries and the pass's span names.
+	offeredBytes atomic.Uint64
+	markedBytes  atomic.Uint64
+	tracer       core.Tracer
+	accountSpy   func(index.HeldDelta)
 
 	// stepSpy is a test seam that stands between Account's counter updates, so
 	// a test can read the counters with one applied and the next not.
@@ -355,6 +388,14 @@ type Core struct {
 	// to the one the index now names and reading it. It is nil outside tests,
 	// for the same reason afterAppend is.
 	afterRetarget func()
+
+	// afterReportEntry is a test seam that holds an offload report past its
+	// entry check of the pass's end and its intersection, so a test can let
+	// the callback return while the report is in flight and drive each
+	// later check of the end — the ones before the file's append domain
+	// included, which no lock parks. It is nil outside tests, for the same
+	// reason afterAppend is.
+	afterReportEntry func()
 
 	// shareHook is a test seam that runs in Share between the first closed
 	// check and the registry's lock, so a test can fence the core in the
@@ -492,7 +533,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		budget = core.NewDescriptorBudget(64)
 	}
 
-	c := &Core{clock: deps.Clock, index: state.Index, counters: state.Counters, set: state.Set, segCap: state.Set.Cap(), identity: deps.Identity, tracer: deps.Tracer, accountSpy: o.accountSpy, stepSpy: o.stepSpy, betweenHeldReads: o.betweenHeldReads, statsStep: o.statsStep, afterAppend: o.afterAppend, beforeAppend: o.beforeAppend, beforeWrote: o.beforeWrote, beforeResolve: o.beforeResolve, beforeRead: o.beforeRead, afterCorrupt: o.afterCorrupt, afterRetarget: o.afterRetarget, shareHook: o.shareHook, afterSwap: o.afterSwap, rec: o.recorder, forgetting: make(map[core.ShareTag]struct{})}
+	c := &Core{clock: deps.Clock, index: state.Index, counters: state.Counters, set: state.Set, segCap: state.Set.Cap(), identity: deps.Identity, tracer: deps.Tracer, accountSpy: o.accountSpy, stepSpy: o.stepSpy, betweenHeldReads: o.betweenHeldReads, statsStep: o.statsStep, afterAppend: o.afterAppend, beforeAppend: o.beforeAppend, beforeWrote: o.beforeWrote, beforeResolve: o.beforeResolve, beforeRead: o.beforeRead, afterCorrupt: o.afterCorrupt, afterRetarget: o.afterRetarget, afterReportEntry: o.afterReportEntry, shareHook: o.shareHook, afterSwap: o.afterSwap, rec: o.recorder, forgetting: make(map[core.ShareTag]struct{})}
 	c.shares.stepSpy = o.shareStepSpy
 	tbl := newFileLocks()
 	if c.rec != nil {
@@ -836,6 +877,10 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		Durable: func(ret segment.Retirement) {
 			tr.SegmentRetired(ret.ID, state.Index.FilesOfSegment(ret.ID))
 			tr.RemovalDurable(ret.ID)
+			c.ackWaits.done(ret.ID, retiredDurable)
+		},
+		Undurable: func(ret segment.Retirement) {
+			c.ackWaits.done(ret.ID, retiredNotDurable)
 		},
 		Log: deps.Log,
 	})
@@ -896,6 +941,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	pun.Seed(state.Unread)
 	c.unread = pun
 	pins := reclaim.NewPins()
+	c.offerPins = newOfferPins(pins, tr)
 	c.repack = reclaim.NewPass(reclaim.PassConfig{
 		Selector: reclaim.NewSelector(state.Set, state.Index, pun, d, pins),
 		Copier: reclaim.NewCopier(state.Index, state.Counters, c.streams, pun, tr, c.domains, c.isForgetting,
@@ -951,6 +997,11 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		},
 		Sealer: reclaim.NewSealer(c.streams, state.Set, c.headroom.Admit, c.headroom.Drawn, c.headroom.Refund),
 	})
+	// The cut guard orders every drop's cut of a record against the pass's
+	// copies of it: every drop holds it (holdCut) before its cut, the copier
+	// opens a flight before it appends.
+	c.cutGuard = reclaim.NewCutGuard()
+	c.repack.SetCutGuard(c.cutGuard)
 
 	// The open's registration: a core continued from a rebuilt state
 	// registers every record the rebuild found still live on disk through
@@ -1171,6 +1222,14 @@ func (c *Core) FilledBytes() uint64 { return c.filledBytes.Load() }
 // FillRefused returns how many fills were refused as stale since the core was
 // built: the fill_refused counter.
 func (c *Core) FillRefused() uint64 { return c.fillRefused.Load() }
+
+// OfferedBytes returns the dirty bytes the journal's offers have handed their
+// callbacks since the core was built: the offered_bytes counter.
+func (c *Core) OfferedBytes() uint64 { return c.offeredBytes.Load() }
+
+// MarkedBytes returns the bytes the reports inside the journal's offers have
+// marked offloaded since the core was built: the marked_bytes counter.
+func (c *Core) MarkedBytes() uint64 { return c.markedBytes.Load() }
 
 // ReservedBytes returns what open reservations hold and their records have
 // not yet filled: the gauge of the writes a limit admitted and whose pieces

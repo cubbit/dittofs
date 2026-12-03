@@ -2,6 +2,7 @@ package v4
 
 import (
 	"context"
+	"errors"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
@@ -16,17 +17,21 @@ type setattrArgs struct {
 }
 
 // setattrRes is SETATTR4res past its status: the attributes set, in both
-// arms, empty on a failure.
+// arms, on a failure only those a change applied in part set.
 type setattrRes struct {
 	Attrsset [3]uint32 `xdr:"bitmap,max=8"`
 }
 
 // setattr is one SetAttr of the current filehandle carrying every attribute
-// the client sent, answering them all as set: the attributes translated
-// first, then the stateid read as openRef reads it, a size counting as a
-// change of data, then the owner strings found, so a refusal of any of them
-// makes no SetAttr. An owner or group sent as 65534 that the file's own is
-// written as is left out of the change, still answered as set.
+// the client sent, answering them all as set, or, on a change applied in
+// part, those it applied: the attributes translated first, then the stateid
+// read as openRef reads it, a size counting as a change of data, then the
+// owner strings found, then the ACL attributes translated, their whos found,
+// into one ACL set, so a refusal of any of them makes no SetAttr. An owner
+// or group sent as 65534 that the file's own is written as is left out of
+// the change, still answered as set. The ACL set and mode_set_masked's mask
+// ride the same SetAttr, which judges who may set each part and applies
+// them with the other attributes, before a size (RFC 21 section 11.3).
 func (h *Handlers) setattr(ctx context.Context, r *core.Request, a setattrArgs) (setattrRes, error) {
 	attrs, err := a.Attrs.attrs()
 	if err != nil {
@@ -43,13 +48,43 @@ func (h *Handlers) setattr(ctx context.Context, r *core.Request, a setattrArgs) 
 	if attrs, err = h.attrChange(ctx, r.Call, &a.Attrs, attrs); err != nil {
 		return setattrRes{}, err
 	}
-	// decision: a failed SetAttr answers attrsset empty, though the service
-	// may have applied every attribute but size before its truncate failed.
-	// Overturned when SetAttr reports what it applied on a failure.
-	if _, err := h.VFS.SetAttr(ctx, r.Call, vfs.Target{H: fh}, vfs.AttrChange{Attrs: attrs}); err != nil {
+	acl, err := h.aclSet(ctx, r.Call, &a.Attrs)
+	if err != nil {
 		return setattrRes{}, err
 	}
+	if _, err := h.VFS.SetAttr(ctx, r.Call, vfs.Target{H: fh}, vfs.AttrChange{Attrs: attrs, ModeMask: a.Attrs.modeMask(), ACL: acl}); err != nil {
+		// A change applied in part answers, with its error, the attributes
+		// it set (RFC 8881 section 18.30.4); any other failure set none.
+		var p *vfs.PartialError
+		if !errors.As(err, &p) {
+			return setattrRes{}, err
+		}
+		for _, s := range setAttrs {
+			if attrs.Mask&s.m != 0 && p.Applied&s.m == 0 {
+				m := maskOf(s.n)
+				for i := range set {
+					set[i] &^= m[i]
+				}
+			}
+		}
+		return setattrRes{Attrsset: set}, err
+	}
 	return setattrRes{Attrsset: set}, nil
+}
+
+// setAttrs is each settable attribute with the part of an Attrs' mask it
+// sets.
+var setAttrs = []struct {
+	n int
+	m vfs.AttrMask
+}{
+	{attrSize, vfs.AttrSize},
+	{attrMode, vfs.AttrMode},
+	{attrOwner, vfs.AttrOwner},
+	{attrOwnerGroup, vfs.AttrGroup},
+	{attrTimeCreate, vfs.AttrBirth},
+	{attrTimeAccessSet, vfs.AttrAccess},
+	{attrTimeModifySet, vfs.AttrModify},
 }
 
 // keepNobody clears from f the owner and the owner_group it sends as 65534

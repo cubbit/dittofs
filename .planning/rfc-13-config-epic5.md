@@ -530,7 +530,7 @@ internal/node/series_test.go                T5.9  RFC 13 §8's series on the reg
   `PutNamespace`, refused `409`, and a concurrent namespace write making the change retry (catches
   an untracked content read, R17); a namespace's bound key changed after its last share is
   removed, refused (catches a namespace read as empty while GC drains it, R32); a share-scope
-  bound key the test declares refused as a store error, not accepted (catches "no content"
+  bound key the test declares refused `409` `bound_setting`, not accepted (catches "no content"
   assumed, R32); a store created with its credential accepted, its reference and one `Secret`
   version read back (catches the create's credential refused as a location change, R18), and a
   second credential set over it refused, as RFC 13's plan's D9 refuses it; a store and a namespace

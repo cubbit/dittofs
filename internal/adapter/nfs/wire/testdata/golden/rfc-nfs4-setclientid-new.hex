@@ -1,0 +1,4 @@
+# SETCLIENTID4res for a new client (RFC 7530 section 16.33.3) as the COMPOUND carries it, by hand: OP_SETCLIENTID, NFS4_OK, a placeholder client ID the test patches, and the confirm 0102030405060708.
+00000023 00000000                      # resop OP_SETCLIENTID (35), NFS4_OK
+00000000 00000000                      # clientid, a placeholder
+01020304 05060708                      # setclientid_confirm, opaque[8]: no length word

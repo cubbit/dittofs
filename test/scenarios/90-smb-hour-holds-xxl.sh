@@ -14,13 +14,13 @@
 #      deleted, so the 30 s journal GC repacks while the next round evicts. With S3 up no write may
 #      fail (RFC 0 §10: a write waits for space).
 #      Each round writes new random content, so no write dedups against an earlier one.
-# Under v2's CLI the run stops in 1, at dfsctl system drain-uploads, which has no v2 command yet, so no
-# part reaches its checks; past it, 2 would stop at dfsctl trash list. Under v1's CLI it failed at 1
-# and 3, and 2 passed. 1: the zeros go up as 3 or 4 objects and GC only ever scans one of them;
-# it frees that one on its first pass after the hour, and the others are never scanned, so they stay
-# (32 MiB in the hour-long run). 3: from the second to fifth round on, every write times out
-# (NT_STATUS_IO_TIMEOUT) with S3 up: the journal sits at its cap with nothing unsynced and nothing
-# evictable.
+# Under v2 the run stops in 1, at its first SMB call (line 31), which the node doesn't serve yet, so no
+# part reaches its checks; past it, dfsctl system drain-uploads has no v2 command yet, and 2 would stop
+# at dfsctl trash list. Under v1's CLI it failed at 1 and 3, and 2 passed. 1: the zeros go up as 3 or 4
+# objects and GC only ever scans one of them; it frees that one on its first pass after the hour, and
+# the others are never scanned, so they stay (32 MiB in the hour-long run). 3: from the second to fifth
+# round on, every write times out (NT_STATUS_IO_TIMEOUT) with S3 up: the journal sits at its cap with
+# nothing unsynced and nothing evictable.
 # It takes about 62 min: run with SCENARIO_TIMEOUT=5400.
 
 date +%s >/tmp/t0

@@ -1390,8 +1390,8 @@ What this plan knowingly does not build. Each row cites the section that defers 
 | A batched `Spell` (§4.3) | one call per owner and group is enough until measured | RFC 17 | a benchmark shows `READDIRPLUS` bound by `Spell` calls |
 | RFC 18 §10's "`AUTH_SYS` from the directory", "mint from a claim, guarded" and "`ManageGIDs`" over NFSv4 (E7, its §9, point 9) | E7's T7.6 runs them over NFSv3 on the composed node and resolution is the same for every NFS version, so E16 declines a second run over NFSv4, and E7 cannot run one without waiting for E5's compound and E8's sessions | unowned | an NFSv4 path that resolves or answers a claimed caller apart from NFSv3's |
 | A request ID from NFS's retry identity, `vfs.WithRequestID` (RFC 21 §11.2) | its reader is the gateway, which RFC 20's plan's ledger gives the cluster stage | the cluster stage | the gateway is built |
-| The `AUTH_ERROR` and `AUTH_BADCRED` denial before the close under `require` (RFC 9289 §4.1; E3's D8, T3.6) | RFC 20 §4.7 specifies it, an `ErrorRow` that sets `CloseAfter` for a typed refusal of a header; it needs `core` to build that and this adapter to return the typed refusal and add its row | #7088 (part of #7077): the `core` change (RFC 20's plan), then this adapter's typed refusal and its row | both changes merge |
 | The user guide's NFS pages (E15) | they describe v1 until the adapter serves through `dfs` | cutover (stage 7), as RFC 20's plan's ledger has the docs | stage 7 |
+| R36's Kerberos name linked to root over NFSv4.0: SETATTR of owner succeeds with no squash, NFS4ERR_PERM with root squashed | no sign-in binds a `krb` link to root yet (RFC 18 §4.2 step 1; resolve.go's decision on root) | RFC 18 | the RFC 18 issue #7308 lands |
 
 ## 7. RFC coverage
 

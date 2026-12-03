@@ -1,0 +1,12 @@
+# Its reply: NFS4ERR_NOFILEHANDLE at the OFFLOAD_STATUS, which no PUTFH before it gave a current
+# filehandle: an offload is named by the current filehandle and the stateid (RFC 7862 section
+# 15.9.3).
+00000069  # xid
+00000001  # REPLY
+00000000  # MSG_ACCEPTED
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000000  # SUCCESS
+00002724  # NFS4ERR_NOFILEHANDLE
+00000000  # tag: empty
+00000001  # one result
+00000043 00002724  # OP_OFFLOAD_STATUS, NFS4ERR_NOFILEHANDLE

@@ -650,7 +650,7 @@ Signatures are indicative; the obligations are normative.
 
 Every type an adapter passes or receives is in `pkg/vfs`. Types the metadata
 store and open state define — `ClientID`, `OpenID`, `GrantID`, `WatchID`,
-`SessionRef`, `StateRef`, `OpenRef`, `RefKind`, `Seqs`, `ClientStatus`, `GraceRef`, `Revocation`, `RevokeReason`, `LockOwner`, `ByteRange`, `LockRange`, `Lock`, `LockedError`, `LockSequence`, `File`, `Attrs`, `ACL`, `ACLParts`, `ACLSet`,
+`SessionRef`, `StateRef`, `OpenRef`, `RefKind`, `Seqs`, `ClientStatus`, `GraceRef`, `Revocation`, `RevokeReason`, `LockOwner`, `ByteRange`, `LockRange`, `Lock`, `LockedError`, `LockSequence`, `File`, `Attrs`, `ACL`, `ACLParts`, `ACLSet`, `ACLFlags`, `ACE`, `ACEType`, `ACEFlags`,
 `Xattr`, `Principal`, `Usage`, `Quota`, `CachingGrant`,
 `LockWaiter`, `ChangeMask`, `ShareID`, `FileType` — are re-declared there as aliases
 (`type File = metadata.File`), so an adapter imports one package and the
@@ -658,7 +658,17 @@ import rule of [RFC 20 §2.3](rfc-20-adapters.md#2.3%20What%20an%20adapter%20may
 holds. `FileType`'s values are re-declared beside it as constants, `TypeRegular`,
 `TypeDirectory`, `TypeSymlink`, `TypeBlockDevice`, `TypeCharDevice`, `TypeFIFO`,
 `TypeSocket` and `TypeStream`, so an adapter names a `File`'s `Type` from
-`pkg/vfs` too. `FilesystemInfo` and its `Capabilities` are the exception: `pkg/vfs`
+`pkg/vfs` too. An ACL's values are re-declared the same way, so the shared
+translation ([RFC 19 §5.1](rfc-19-authorization.md#5.1%20One%20translation%2C%20two%20spellings))
+names them from `pkg/vfs`: the entry kinds `ACEAllow`, `ACEDeny`, `ACEAudit`
+and `ACEAlarm`; the entry flags `ACEFileInherit`, `ACEDirInherit`,
+`ACENoPropagate`, `ACEInheritOnly`, `ACESuccessfulAccess`, `ACEFailedAccess`
+and `ACEInherited`; the list flags `ACLProtected`, `ACLAutoInherited` and
+`ACLDefaulted`; `EntryRights`, the fourteen rights an entry holds;
+`PrincipalGroup`, a `Principal`'s kind for a group; and, as variables, the
+well-known principals `Owner`, `OwnerGroup`, `Everyone`, `OwnerRights`,
+`CreatorOwner`, `CreatorGroup`, `AuthenticatedUsers`, `Administrators`,
+`System`, `Network`, `BuiltinUsers`, `AnonymousPrincipal` and `RootPrincipal`. `FilesystemInfo` and its `Capabilities` are the exception: `pkg/vfs`
 declares them as RFC 7's with one field each that the service computes and no
 store holds (below).
 
@@ -679,7 +689,7 @@ store holds (below).
 | `CreateResult`, `UnlinkResult`, `RenameResult` | `{Handle; File; Dir WCC}`; `{Dir WCC}`; `{From, To WCC; Moved *WCC}` — `Moved` when the moved file's own attributes changed |
 | `ShareRef`, `ShareInfo` | a share named as the client sent it, an NFS path or an SMB name; the zero value is the pseudo-root / a share's `Name`, its NFS `Path` (absolute and normalised, the share's place in the pseudo-filesystem, which MOUNT's `MNT` takes and its `EXPORT` lists and which [RFC 21 §6.3](rfc-21-nfs.md#6.3%20MOUNT) serves), `Flavors []AuthFlavor`, comment, `Hidden`, the root's `MaximalAccess`, computed for `c.ForOpen(false)` as an open's is ([§5.3](#5.3%20Open%20and%20close)), so for a call that does not set `PrivilegeOnEveryCall` it leaves out what only privilege grants, and the share policy's SMB flags (`ExportPolicy.SMB`: encrypt, continuously available, [RFC 16](rfc-16-metadata-store.md)) |
 | `Change`, `Op` | one change a watch reports; the operation an event or metric names |
-| `ClientInfo`, `ClientStatus`, `ClientRecord` | what `Propose` and `Connect` register: protocol (the record's kind, which keys its name and which no rule compares), name, boot, whether state protection is on, `ClientIsMachine`, read from the call's `Caps` (below), how the client recovers (`Recovery`), the adapter's own bytes, and for `Connect` the `*Proposal` it confirms (nil for SMB and NLM, which confirm in one step) and `Existing`, set by a `Connect` of a client whose `Recovery` is notice that must find the name's current record and create none, answered `ErrNotFound` when there is none (§3.1); what `Renew` reports (§3.1); RFC 14's `Client`, aliased, as `Record`, `ClientByName` and `AddSession` return it |
+| `ClientInfo`, `ClientStatus`, `ClientRecord` | what `Propose` and `Connect` register: protocol (the record's kind, which keys its name and which no rule compares), name, boot, whether state protection is on, `ClientIsMachine`, read from the call's `Caps` (below), how the client recovers (`Recovery`), the adapter's own bytes, and for `Connect` the `*Proposal` it confirms (nil for SMB and NLM, which confirm in one step, and for a two-step rebind, which names `HeldID` instead) and `Existing`, set by a `Connect` of a client whose `Recovery` is notice that must find the name's current record and create none, answered `ErrNotFound` when there is none (§3.1), and `HeldID`, for a `Connect` with no `*Proposal` from a two-step client, the client ID the caller holds, which the rebind must name (RFC 14 `Client.HeldID`, §2.9); what `Renew` reports (§3.1); RFC 14's `Client`, aliased, as `Record`, `ClientByName` and `AddSession` return it |
 
 **A call marked `ByHolder` is judged by the holder of the state it presents.**
 An NFSv4.0 `READ`, `WRITE`, `SETATTR`, `CLOSE`, `OPEN_CONFIRM`, `OPEN_DOWNGRADE`,
@@ -876,7 +886,7 @@ type Service interface {
 // TestState and FreeState, which go to the shard their StateRef names.
 type Clients interface {
 	Propose(ctx context.Context, c Call, info ClientInfo) (Proposal, error) // a two-step client's first call: RFC 14 §2.9's Client.Pending, held by this node's filesystem; changes no state
-	Connect(ctx context.Context, c Call, info ClientInfo, cb Callbacks) (ClientID, uint64, error) // SETCLIENTID_CONFIRM, the confirming CREATE_SESSION, SMB's first authenticated SESSION_SETUP on each node (never a null or guest one), which lists that node in Reach.Sessions and returns its entry's Gen, again at each new node epoch, after which the adapter sends Disconnect with Last and that Gen if the node then holds no session of the client (RFC 14 §2.1), an NLM host's first lock or share reservation, and any other NLM call with info.Existing set; a client whose Recovery is notice, read by that capability and never by its kind, connected under a zero Boot gets its name's current record, created under 0 unless Existing is set, and one held under Boot 0 takes the first nonzero Boot it is connected with, with no reboot, while any other change of Boot is a reboot; a Connect that keeps such a record writes the nonempty Adapter bytes it carries (RFC 14 §4.5); for NFSv4.1, again to re-register the back channel, on another node or this one: the latest wins and Reach.Down is cleared (RFC 14 Rebind); an SMB break never follows it (§3.2)
+	Connect(ctx context.Context, c Call, info ClientInfo, cb Callbacks) (ClientID, uint64, error) // SETCLIENTID_CONFIRM, the confirming CREATE_SESSION, SMB's first authenticated SESSION_SETUP on each node (never a null or guest one), which lists that node in Reach.Sessions and returns its entry's Gen, again at each new node epoch, after which the adapter sends Disconnect with Last and that Gen if the node then holds no session of the client (RFC 14 §2.1), an NLM host's first lock or share reservation, and any other NLM call with info.Existing set; a client whose Recovery is notice, read by that capability and never by its kind, connected under a zero Boot gets its name's current record, created under 0 unless Existing is set, and one held under Boot 0 takes the first nonzero Boot it is connected with, with no reboot, while any other change of Boot is a reboot; a Connect that keeps such a record writes the nonempty Adapter bytes it carries (RFC 14 §4.5); a two-step client's Connect with no Proposal never creates a record or reboots it: it is a rebind of info.HeldID only, which answers `StateError` `StaleClient` when the name has no record, or its record is lapsed or holds another ID or another Boot, and `ErrInvalid` when HeldID is zero (RFC 14 §2.9); for NFSv4.1, again to re-register the back channel, naming its held ID, on another node or this one: the latest wins and Reach.Down is cleared (RFC 14 Rebind); an SMB break never follows it (§3.2)
 	AddSession(ctx context.Context, c Call, cl ClientID, prev, next []byte) (ClientRecord, error) // records this node's session and writes next as the record's adapter bytes if they still equal prev; otherwise writes nothing and returns the current record (RFC 14 §2.1)
 	Record(ctx context.Context, c Call, cl ClientID) (ClientRecord, error) // the record as written, its adapter bytes included; changes nothing
 	ClientByName(ctx context.Context, c Call, p Protocol, name []byte) (rec ClientRecord, found, sameOwner bool, err error) // the confirmed record held under (p, name), found false when there is none; sameOwner is whether the call's mapped principal ([RFC 18 §6.1](rfc-18-identity.md#6.1%20From%20Identity%20to%20caller)) is the record's `Owner`, or the record has none, and the record comes back either way, so the caller reads its verifier and `Protect` before it answers a principal (RFC 21 §3.5). No proposal is made or replaced. Changes nothing
@@ -946,7 +956,7 @@ type Locking interface {
 
 // Shares and volumes (§4.9).
 type Shares interface {
-	Root(ctx context.Context, c Call, s ShareRef) (Handle, ShareInfo, error) // MNT, PUTROOTFH, PUTPUBFH, TREE_CONNECT; zero ShareRef: the pseudo-root
+	Root(ctx context.Context, c Call, s ShareRef) (Handle, ShareInfo, error) // MNT, PUTROOTFH, PUTPUBFH, TREE_CONNECT; zero ShareRef: the pseudo-root, ErrNotFound to a host call
 	SecInfo(ctx context.Context, c Call, dir Handle, name []byte) ([]AuthFlavor, error)
 	ListShares(ctx context.Context, c Call) ([]ShareInfo, error)
 	StatFS(ctx context.Context, c Call, h Handle) (FilesystemInfo, error)                // the share's, or the tighter of it and h's project
@@ -2013,7 +2023,8 @@ the pseudo-filesystem, what `SECINFO` answers and which shares a client may
 list — is written once, in the filesystem. `Root` resolves a share by the path or
 name the client sent, admits, authorises the share grant, and returns the
 share's root handle and `ShareInfo`; the zero `ShareRef` returns the
-pseudo-root, from which an NFSv4 client `Lookup`s. NFSv3 `MNT`, NFSv4
+pseudo-root, from which an NFSv4 client `Lookup`s, and is `ErrNotFound` to a
+host call, MOUNT's empty path among them. NFSv3 `MNT`, NFSv4
 `PUTROOTFH` and `PUTPUBFH`, and SMB `TREE_CONNECT` are each one `Root` call.
 They are where a client fails *early*; they are not where it is gated, since
 every later call is admitted again. An adapter holds no share list, and a
@@ -2596,7 +2607,11 @@ applied by the engine's `Truncate` or `Deallocate` at the file's primary. A
 `Deallocate` of no byte returns after its check, with the file's unchanged
 `WCC`, as a write of none does (§5.1). The
 other attributes of the same `SetAttr` are applied by the metadata store in the
-same service call. A `SetAttr` that sets `mtime` or `atime` to a given time is
+same service call, before the truncate is staged, since a staged truncate cannot
+be withdrawn. When the truncate then fails, `SetAttr` answers a `PartialError`
+whose `Applied`, an `AttrMask` the contract exports, names the attributes the
+store applied, and which unwraps to the cause, so an adapter maps it as the
+cause and one whose reply names what was set, NFSv4's `SETATTR`, reports those. A `SetAttr` that sets `mtime` or `atime` to a given time is
 applied through an existence commit after every write staged before it
 ([RFC 7 §9.5](rfc-7-namespace-metadata.md#9.5%20An%20explicit%20time%20outlives%20the%20writes%20staged%20before%20it)).
 
@@ -3419,7 +3434,6 @@ tree working:
    | RFC 7 §2.10 | `Attrs` has no exclusive-create verifier, though [RFC 7 §2.10](rfc-7-namespace-metadata.md#2.10%20Exclusive%20create) stores one |
    | RFC 7 §11.1 | no call turns an empty file into a symlink (SMB `SET_REPARSE_POINT`) |
    | RFC 16 §3 | no read view of quota records but `ControlPlane`'s, which the filesystem must not call |
-   | RFC 8 §12.1, RFC 6 §3 | `Seek`'s limit (§5.2) reaches no layer below: the engine's `Allocation` and the store's `Existence.Allocation` take none |
    | RFC 7 §11.3 | names neither the `ErrNameTooLong` and `ErrNoSpace` its store returns for an extended attribute nor its own error for a value past its bound (§4.3) |
    | RFC 20 §4.4 | an NFSv4.0 row's `Resolve` still sets `Client` to "the client on the state its stateid resolves to", where §3.0 has a stateid-only operation leave `Client` zero and set `ByHolder` |
    | RFC 22 §16.5 | no row for `StateError` `OpenMode`, which SMB never meets, since it presents no `Delegated` reference, and which its total table still maps |

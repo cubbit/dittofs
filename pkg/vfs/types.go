@@ -19,9 +19,14 @@ type (
 	File       = entity.File
 	FileID     = entity.FileID
 	Attrs      = entity.Attrs
+	AttrMask   = entity.AttrMask
 	ACL        = entity.ACL
 	ACLParts   = entity.ACLParts
 	ACLSet     = entity.ACLSet
+	ACLFlags   = entity.ACLFlags
+	ACE        = entity.ACE
+	ACEType    = entity.ACEType
+	ACEFlags   = entity.ACEFlags
 	Xattr      = entity.Xattr
 	Principal  = entity.Principal
 	Access     = entity.AccessMask // an access mask in the store's terms
@@ -51,12 +56,25 @@ const (
 	TypeStream      = entity.Stream
 )
 
+// The attributes an Attrs' Mask names, so an adapter reads a PartialError's
+// Applied from here.
+const (
+	AttrOwner  = entity.AttrOwner
+	AttrGroup  = entity.AttrGroup
+	AttrMode   = entity.AttrMode
+	AttrBirth  = entity.AttrBirth
+	AttrAccess = entity.AttrAccess
+	AttrModify = entity.AttrModify
+	AttrSize   = entity.AttrSize
+)
+
 // The markers a File's Flags holds that a protocol reports as attributes of
 // their own, so an adapter names them from here.
 const (
-	FlagHidden  = entity.FlagHidden
-	FlagSystem  = entity.FlagSystem
-	FlagArchive = entity.FlagArchive
+	FlagHidden   = entity.FlagHidden
+	FlagSystem   = entity.FlagSystem
+	FlagArchive  = entity.FlagArchive
+	FlagReadOnly = entity.FlagReadOnly
 )
 
 // The rights an Access mask holds that an adapter asks for by name, each the
@@ -81,6 +99,48 @@ const (
 	ACLAudit       = entity.ACLAudit
 	ACLAuditIfHeld = entity.ACLAuditIfHeld
 	ACLListFlags   = entity.ACLListFlags
+)
+
+// An ACL entry's kinds and flags, each list's flags, and the rights an entry
+// holds, each the store's, so a translation names them from here.
+const (
+	ACEAllow = entity.ACEAllow
+	ACEDeny  = entity.ACEDeny
+	ACEAudit = entity.ACEAudit
+	ACEAlarm = entity.ACEAlarm
+
+	ACEFileInherit      = entity.ACEFileInherit
+	ACEDirInherit       = entity.ACEDirInherit
+	ACENoPropagate      = entity.ACENoPropagate
+	ACEInheritOnly      = entity.ACEInheritOnly
+	ACESuccessfulAccess = entity.ACESuccessfulAccess
+	ACEFailedAccess     = entity.ACEFailedAccess
+	ACEInherited        = entity.ACEInherited
+
+	ACLProtected     = entity.ACLProtected
+	ACLAutoInherited = entity.ACLAutoInherited
+	ACLDefaulted     = entity.ACLDefaulted
+
+	EntryRights = entity.EntryRights
+
+	PrincipalGroup = entity.PrincipalGroup // a Principal's Kind when it names a group
+)
+
+// The well-known principals an ACL entry names, each the store's.
+var (
+	Owner              = entity.Owner
+	OwnerGroup         = entity.OwnerGroup
+	Everyone           = entity.Everyone
+	OwnerRights        = entity.OwnerRights
+	CreatorOwner       = entity.CreatorOwner
+	CreatorGroup       = entity.CreatorGroup
+	AuthenticatedUsers = entity.AuthenticatedUsers
+	Administrators     = entity.Administrators
+	System             = entity.System
+	Network            = entity.Network
+	BuiltinUsers       = entity.BuiltinUsers
+	AnonymousPrincipal = entity.AnonymousPrincipal
+	RootPrincipal      = entity.RootPrincipal
 )
 
 // The protocols an NFS request is labelled with: NFSv3 with MOUNT, NFSv4, and
@@ -493,9 +553,19 @@ type CopyArgs struct {
 }
 
 // CopyResult is what Copy answers; N may be short.
+//
+// decision: Verifier is the destination's write verifier as the engine
+// sampled it before the copy's first chunk was staged, or at the copy's
+// start when it stages none, as a Write's is sampled before its bytes are
+// (RFC 17 §5.8). A loss while the copy runs then shows as a later Commit's
+// verifier differing from it, and the client copies again; sampled once the
+// copy ends, it would carry the loss and hide it. An adapter with no
+// verifier to answer ignores it. Overturned by a protocol that asks for the
+// verifier a copy ends under.
 type CopyResult struct {
-	N   int64
-	WCC WCC
+	N        int64
+	Verifier Verifier
+	WCC      WCC
 }
 
 // LockReq is one lock request: every range in one step, all or none.

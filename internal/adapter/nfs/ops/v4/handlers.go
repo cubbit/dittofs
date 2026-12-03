@@ -3,9 +3,12 @@
 // section 4.8, RFC 21 section 11).
 package v4
 
-//go:generate go run ../../wire/gen -o codec_gen.go -types codec_types_gen_test.go access.go attrs.go compound.go create_session.go exchange_id.go getattr.go getfh.go illegal.go lookup.go null.go putfh.go secinfo.go sequence.go setattr.go stateid.go table.go verify.go
+//go:generate go run ../../wire/gen -o codec_gen.go -types codec_types_gen_test.go access.go acl.go attrs.go commit.go compound.go create.go create_session.go deallocate.go exchange_id.go getattr.go getfh.go illegal.go link.go lookup.go null.go putfh.go read.go readlink.go reclaim_complete.go remove.go rename.go renew.go secinfo.go seek.go sequence.go setattr.go setclientid.go setclientid_confirm.go stateid.go table.go verify.go write.go
 
 import (
+	"context"
+
+	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -27,4 +30,14 @@ type Handlers struct {
 type Server struct {
 	Installation [16]byte
 	Node         [16]byte
+}
+
+// unsupported answers every operation a minor version defines that this
+// server does not serve, OPENATTR, DELEGPURGE, SET_SSV, the layout and device
+// operations, ALLOCATE, COPY_NOTIFY, IO_ADVISE and WRITE_SAME, with its error,
+// mapped NFS4ERR_NOTSUPP (RFC 21 sections 3.3, 8.2 and 9.3, Appendices B to
+// D). Its arguments, never read, are ILLEGAL's:
+// every byte left in the COMPOUND.
+func (h *Handlers) unsupported(context.Context, *core.Request, illegalArgs) (void, error) {
+	return void{}, errNotSupp
 }

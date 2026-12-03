@@ -181,6 +181,10 @@ func classifyEnv(name, value string, declared map[string]bool) (envClass, string
 	// the name alone: a retired variable such as the v1 metrics port's is
 	// also a link's name, and holding a plain number it still refuses, so the
 	// start never reads a second source of configuration under a link's name.
+	// A setting's variable can be one too, the NFS adapter's port and the
+	// portmapper sidecar's among them: holding a link's value it passes,
+	// since the start reads no setting from the environment, and holding any
+	// other it refuses as the setting.
 	// It follows the declared and allowed names, so a key's variable is still
 	// read as the key. Withdraw it if the kubelet's variables stop sharing
 	// this prefix, or if anything but the declared-key lookup reads a
@@ -213,7 +217,9 @@ func allowedPrefix(name string) bool {
 const protocolWord = "<protocol>"
 
 // settingEnvName reports whether name is the variable of an Appendix B
-// setting: the key's upper-case form, "<protocol>" standing for one word.
+// setting, or of a key under one, as isSetting reads the file: the key's
+// upper-case form, "<protocol>" standing for one word, then nothing or an
+// underscore and the rest of the key.
 func settingEnvName(name string) bool {
 	probe, ok := strings.CutPrefix(name, envPrefix)
 	if !ok {
@@ -225,7 +231,7 @@ func settingEnvName(name string) bool {
 
 		before, after, split := strings.Cut(variable, strings.ToUpper(protocolWord))
 		if !split {
-			if probe == variable {
+			if underVariable(probe, variable) {
 				return true
 			}
 
@@ -237,13 +243,26 @@ func settingEnvName(name string) bool {
 			continue
 		}
 
-		word, ok = strings.CutSuffix(word, after)
-		if ok && word != "" && !strings.Contains(word, "_") && word == strings.ToUpper(word) {
+		// The protocol is one word, so it ends at the first underscore.
+		end := strings.IndexByte(word, '_')
+		if end < 0 {
+			end = len(word)
+		}
+
+		protocol := word[:end]
+		if protocol != "" && protocol == strings.ToUpper(protocol) &&
+			underVariable(word[end:], after) {
 			return true
 		}
 	}
 
 	return false
+}
+
+// underVariable reports whether name is variable, or variable then an
+// underscore and more: a key under the variable's key.
+func underVariable(name, variable string) bool {
+	return name == variable || strings.HasPrefix(name, variable+"_")
 }
 
 // closestEnvName is the declared variable a name most likely meant: the one

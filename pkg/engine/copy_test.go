@@ -42,7 +42,8 @@ func pattern(n int) []byte {
 }
 
 func (u *unit) copy(ctx context.Context, src, dst entity.FileID, xs ...vfserr.Extent) (int64, error) {
-	return u.e.Copy(ctx, u.share.ID, src, u.share.ID, dst, xs)
+	n, _, err := u.e.Copy(ctx, u.share.ID, src, u.share.ID, dst, xs)
+	return n, err
 }
 
 // A copy of several chunks over two extents copies each in place and
@@ -99,7 +100,7 @@ func TestCopyRefusedChunk(t *testing.T) {
 	if got := u.read(t, dst, 0, 2*chunk); !bytes.Equal(got, p[:2*chunk]) {
 		t.Error("the chunks done read back wrong")
 	}
-	n, err = u.e.Copy(t.Context(), u.share.ID, src, entity.NewShareID(), dst, []vfserr.Extent{{Len: 3 * chunk}})
+	n, _, err = u.e.Copy(t.Context(), u.share.ID, src, entity.NewShareID(), dst, []vfserr.Extent{{Len: 3 * chunk}})
 	var d *vfserr.Delay
 	if n != 0 || !errors.As(err, &d) || d.Cause != vfserr.DelayFrozen {
 		t.Errorf("Copy with its first chunk refused: %d, %v; want 0, ErrDelay(DelayFrozen)", n, err)
@@ -165,7 +166,8 @@ func (c *endsOnCue) Err() error {
 }
 
 // The deadline met between two chunks starts no further one: the copy
-// answers the first chunk's bytes and the destination past it is unchanged.
+// answers the first chunk's bytes, with the share's verifier, and the
+// destination past it is unchanged.
 func TestCopyDeadlineBetweenChunks(t *testing.T) {
 	ctx := &endsOnCue{Context: t.Context()}
 	u := copyUnit(t, onClone(func(cctx context.Context, next engine.Existence, op kvstore.CloneOp, pending []kvstore.PendingOp) error {
@@ -177,9 +179,12 @@ func TestCopyDeadlineBetweenChunks(t *testing.T) {
 	p := pattern(2 * chunk)
 	src := u.committedFile(t, "src", p)
 	dst := u.committedFile(t, "dst", fill(2*chunk, 'd'))
-	n, err := u.copy(ctx, src, dst, vfserr.Extent{Len: 2 * chunk})
+	n, v, err := u.e.Copy(ctx, u.share.ID, src, u.share.ID, dst, []vfserr.Extent{{Len: 2 * chunk}})
 	if err != nil || n != chunk {
 		t.Fatalf("Copy with the deadline met after its first chunk: %d, %v; want %d, nil", n, err, chunk)
+	}
+	if want := u.verifierOf(t); v != want {
+		t.Errorf("the copy cut short answered verifier %x, want %x, a write's", v, want)
 	}
 	if got := u.read(t, dst, 0, chunk); !bytes.Equal(got, p[:chunk]) {
 		t.Error("the first chunk read back wrong")

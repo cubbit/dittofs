@@ -634,7 +634,7 @@ func TestStartReplaysInVersionOrder(t *testing.T) {
 		t.Errorf("size %d, charged %d, want 12288 and 8192", got.Size, got.Charged)
 	}
 
-	sp, err := r.e.Allocation(t.Context(), r.one.ID, f, 4096)
+	sp, err := r.e.Allocation(t.Context(), r.one.ID, f, 4096, 0)
 	if err != nil || sp.Class != entity.Hole || sp.Offset != 4096 || sp.Length != 4096 {
 		t.Errorf("Allocation(4096) = %+v, %v, want the hole [4096, 8192)", sp, err)
 	}
@@ -734,7 +734,7 @@ func TestStartAppliesADeallocateTheCrashCut(t *testing.T) {
 		t.Errorf("size %d, charged %d, want 12288 and 8192", got.Size, got.Charged)
 	}
 
-	sp, err := r.e.Allocation(t.Context(), r.one.ID, f, 4096)
+	sp, err := r.e.Allocation(t.Context(), r.one.ID, f, 4096, 0)
 	if err != nil || sp.Class != entity.Hole || sp.Offset != 4096 || sp.Length != 4096 {
 		t.Errorf("Allocation(4096) = %+v, %v, want the hole [4096, 8192)", sp, err)
 	}
@@ -1596,7 +1596,7 @@ func TestNoFileIsServedBeforeStepThreeRuns(t *testing.T) {
 		t.Errorf("Overlay while the commit is held = %v, want ErrDelay(DelayFrozen)", err)
 	}
 
-	if _, err := r.e.Allocation(t.Context(), r.one.ID, f, 0); !isDelay(err, vfserr.DelayFrozen) {
+	if _, err := r.e.Allocation(t.Context(), r.one.ID, f, 0, 0); !isDelay(err, vfserr.DelayFrozen) {
 		t.Errorf("Allocation while the commit is held = %v, want ErrDelay(DelayFrozen)", err)
 	}
 
@@ -1876,7 +1876,7 @@ func TestStartTracksTheSizeAcrossTruncates(t *testing.T) {
 		t.Errorf("applied = %v, want %v", a, jver(vs[2]))
 	}
 
-	sp, err := r.e.Allocation(t.Context(), r.one.ID, f, 6144)
+	sp, err := r.e.Allocation(t.Context(), r.one.ID, f, 6144, 0)
 	if err != nil || sp.Class != entity.Hole || sp.Offset != 6144 || sp.Length != 356 {
 		t.Errorf("Allocation(6144) = %+v, %v, want the hole [6144, 6500)", sp, err)
 	}

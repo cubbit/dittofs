@@ -82,7 +82,7 @@ func TestGetattrAnswersEveryAttribute(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	ctx, admin, root := t.Context(), rn.Mem.Admin(), rn.Mem.Store.Root
 	alice := adaptertest.OtherUser(t, rn.Mem).Identity.Evidence.Principal
-	staff := rn.Mem.AddGroup(t, "staff", "3000")
+	staff := rn.Mem.AddGroup(t, "staff", 3000)
 	made := must[vfs.CreateResult](t)(rn.Mem.Create(ctx, admin, root, []byte("f"), vfs.CreateArgs{Kind: vfs.CreateRegular}))
 	fh := made.Handle
 	must[vfs.WriteResult](t)(rn.Mem.Write(ctx, admin, vfs.Anonymous(fh), 0, []byte("hello"), vfs.FileSync))
@@ -101,9 +101,17 @@ func TestGetattrAnswersEveryAttribute(t *testing.T) {
 		u, _, err := rn.Mem.Quota(ctx, admin, fh, admin.Identity.Evidence.Principal)
 		return u, err
 	}())
+	// The ACL mode 0640 implies, the file holding none of its own: OWNER@
+	// allowed read and write, GROUP@ read, each with the rights every mode
+	// bit carries (RFC 19 section 4.1).
+	modeACL := append(append(words(2), aceBytes(0, 0, 0x0012019f, "OWNER@")...), aceBytes(0, 0x40, 0x00120089, "GROUP@")...)
 	want := map[string][]byte{
-		"type":               words(1), // NF4REG
-		"fh_expire_type":     words(0), // FH4_PERSISTENT
+		"acl":                modeACL,
+		"aclsupport":         words(0xf),
+		"dacl":               append(words(0x4), modeACL...), // ACL4_DEFAULTED
+		"sacl":               words(0, 0),                    // no audit list, nor flags
+		"type":               words(1),                       // NF4REG
+		"fh_expire_type":     words(0),                       // FH4_PERSISTENT
 		"change":             hyper(f.Version.Counter()),
 		"size":               hyper(5),
 		"link_support":       boolean(true),
@@ -203,16 +211,16 @@ func TestGetattrAnswersEveryAttribute(t *testing.T) {
 	}
 }
 
-// A GETATTR asking, beside size, for sec_label, a layout attribute, an ACL
-// attribute, a number no minor version defines and one past the mask's three
-// words is answered NFS4_OK with size alone, at every minor version; a
+// A GETATTR asking, beside size, for sec_label, a layout attribute, a number
+// no minor version defines and one past the mask's three words is answered
+// NFS4_OK with size alone, at every minor version; a
 // request of nine words does not decode (RFC 21 section 8.2, Appendix B).
 func TestGetattrLeavesOutWhatIsNotServed(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	root := rn.Mem.Store.Root
 	size := must[vfs.File](t)(rn.Mem.GetAttr(t.Context(), rn.Mem.Admin(), root)).Size
 	for v := range core.Version(3) {
-		if got, want := getattr(t, rn, rn.Mem.Admin(), v, root, 4, 12, 62, 80, 95, 100), attrsResult([]int{4}, hyper(uint64(size))); !bytes.Equal(got, want) {
+		if got, want := getattr(t, rn, rn.Mem.Admin(), v, root, 4, 62, 80, 95, 100), attrsResult([]int{4}, hyper(uint64(size))); !bytes.Equal(got, want) {
 			t.Errorf("minor %d: GETATTR answered %x, want size alone, %x", v, got, want)
 		}
 		for n, name := range notServed {
@@ -430,7 +438,7 @@ func TestGetattrSpellsOwners(t *testing.T) {
 	alice := adaptertest.OtherUser(t, rn.Mem)
 	rn.Mem.Grant(t, rn.Mem.Store.Share.ID, alice.Identity.Evidence.Principal)
 	sys := claiming(rn, uidOf(t, rn, alice.Identity.Evidence.Principal))
-	staff := rn.Mem.AddGroup(t, "staff", "3000")
+	staff := rn.Mem.AddGroup(t, "staff", 3000)
 	file := func(name string, owner, group vfs.Principal) vfs.Handle {
 		t.Helper()
 		fh := must[vfs.CreateResult](t)(rn.Mem.Create(ctx, admin, root, []byte(name), vfs.CreateArgs{Kind: vfs.CreateRegular})).Handle
@@ -662,10 +670,9 @@ func TestGetattrAgainstKnfsdsCaptures(t *testing.T) {
 	}{
 		{"knfsd-nfs4-nfs40-putrootfh-getattr-call", 0, [3]uint32{1 << 10}, 4 + 4 + 4 + 4},
 		// supported_attrs, fh_expire_type, link_support, symlink_support,
-		// aclsupport, which is not served, the two case attributes and
-		// suppattr_exclcreat.
-		{"knfsd-nfs4-nfs41-getattr-call", 1, [3]uint32{0x00032065, 0, 0x800}, 4 + 12 + 4 + 16 + 5*4 + 16},
-		{"knfsd-nfs4-nfs42-getattr-call", 2, [3]uint32{0x00032065, 0, 0x00400800}, 4 + 12 + 4 + 16 + 5*4 + 16},
+		// aclsupport, the two case attributes and suppattr_exclcreat.
+		{"knfsd-nfs4-nfs41-getattr-call", 1, [3]uint32{0x00032065, 0, 0x800}, 4 + 12 + 4 + 16 + 6*4 + 16},
+		{"knfsd-nfs4-nfs42-getattr-call", 2, [3]uint32{0x00032065, 0, 0x00400800}, 4 + 12 + 4 + 16 + 6*4 + 16},
 	} {
 		call := golden(t, c.name)
 		args := call[len(call)-4*(1+words4(c.want)):]

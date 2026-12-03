@@ -46,8 +46,8 @@ type Stats struct {
 	// take no further append; see the journal package's Stats.
 	UnreclaimedEndedBytes                            int64
 	PinnedSegments, OpenDescriptors, DescriptorLimit int
-	DamagedSegments                                  int
 	SuspectSegments                                  int
+	DamagedSegments                                  int
 	LastSyncError                                    *durability.SyncFailure
 	SyncDuration                                     durability.Histogram
 	RemovalMarkers                                   int
@@ -135,6 +135,7 @@ func (c *Core) Stats() Stats {
 		}
 	}
 	s.OldestDirty = c.oldestDirty()
+	s.PinnedSegments = c.PinnedSegments()
 
 	sc := c.set.Counters()
 	s.UsedBytes, s.Segments, s.Sealed = sc.UsedBytes, int(sc.Segments), int(sc.Sealed)
@@ -172,6 +173,7 @@ func (c *Core) Stats() Stats {
 
 	s.Counters = Counters{
 		WrittenBytes: c.WrittenBytes(), FilledBytes: c.FilledBytes(), FillRefused: c.FillRefused(),
+		OfferedBytes: c.OfferedBytes(), MarkedBytes: c.MarkedBytes(),
 		FreedBytes:         c.retirer.Counters().FreedBytes,
 		RepackedBytes:      c.repackedBytes.Load(),
 		ReservationRefused: c.cap.RefusedCount(),

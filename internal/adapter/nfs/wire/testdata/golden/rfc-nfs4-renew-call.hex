@@ -1,0 +1,14 @@
+# An NFSv4.0 COMPOUND of one RENEW (RFC 7530 section 16.28.2), by hand: the client ID 0102030405060708.
+0000002a  # xid
+00000000  # CALL
+00000002  # RPC version 2
+000186a3  # program NFS
+00000004  # version 4
+00000001  # procedure COMPOUND
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000000  # tag: empty
+00000000  # minor version 0
+00000001  # one operation
+0000001e  # operation OP_RENEW (30)
+01020304 05060708  # clientid, uint64

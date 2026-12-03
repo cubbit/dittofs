@@ -2918,6 +2918,14 @@ From an offset at or past the end of file, judged as for a read
 describe bytes the file does not have, with no end to give it; the empty span
 says the file ends at or before that offset, as a short read does there.
 
+A `limit` above 0 is how many bytes past the offset the caller needs: the span
+`Allocation` answers ends at `off + limit` at most, and block metadata is asked
+no further, its own `Allocation` taking the same limit
+([RFC 6 §10.1](rfc-6-block-metadata.md#10.1%20Interface)), so a caller that
+reads a file a window at a time pays for no run past the window, as `Seek`'s
+limit asks ([RFC 17 §5.2](rfc-17-vfs.md#5.2%20Read)). A limit of 0 is none: the
+span runs to the end of its class or of the file.
+
 ### 7.7 An absent object is re-resolved while its location moves
 
 **Rules.**
@@ -3914,7 +3922,7 @@ removal ([RFC 16 §2.3.2](rfc-16-metadata-store.md#2.3.2%20Removing%20a%20share)
 | `WithAdmitted(ctx, hook)`, `Admitted(ctx)` | the hook `Clone`, and each chunk of `Copy`, calls on the calling goroutine with none of the engine's locks held: on a new clone once its admission's refusals have passed and it holds its registrations, before step 1; on a join once it has found the running clone, which may already have changed the destination. A retry of a done clone answers without calling it. Its error refuses the call, changing nothing; on a copy's later chunk it ends the copy short. `Admitted` runs it, for another `Content` to call at the same point. [§9.1](#9.1%20Clone%20adopts%20carved%20refs%20and%20copies%20the%20rest%20locally), [RFC 17 §5.9](rfc-17-vfs.md#5.9%20Copy%20and%20clone) |
 | `WithSuspended(ctx, m)`, `Suspended(ctx)` | the times `Truncate`, `Deallocate`, `Clone` and `Copy` leave alone, those the calling open suspended, as a write's `Suspend` is; of them only Modify is one these calls move, and the change time moves whatever `m` names. `Suspended` answers none for a ctx that carries none, for another `Content` to read at the same calls. [§8.1](#8.1%20A%20removal%20is%20one%20transaction%2C%20then%20batches), [§9.1](#9.1%20Clone%20adopts%20carved%20refs%20and%20copies%20the%20rest%20locally), [RFC 17 §5.1](rfc-17-vfs.md#5.1%20Write) |
 | `Overlay(share, file)` | size, times and version of the journal's uncommitted operations of the file, replayed in version order, and whether any is pending ([§4.1](#4.1%20A%20write%20is%20staged%20and%20acknowledged%2C%20and%20nothing%20more)) |
-| `Allocation(share, file, off)` | [§7.6](#7.6%20Allocation%20answers%20from%20the%20hole%20set) |
+| `Allocation(share, file, off, limit)` | [§7.6](#7.6%20Allocation%20answers%20from%20the%20hole%20set) |
 | `PrepareCut(shard)`, `CommitCut(shard)` | the snapshot cut, [§5.1](#5.1%20Commit%20is%20answered%20by%20the%20journal) |
 | `PreWarm(share, files)` | one page of a pre-warm, [§7.4](#7.4%20The%20speculator); it and the speculator's pre-warm land with their first caller, an operator's pre-warm action, which no RFC specifies yet |
 | `WaitOffloaded()` | [§11.4](#11.4%20How%20far%20behind%20offload%20is%2C%20is%20observable) |
@@ -4002,7 +4010,7 @@ func (e *Engine) Delete(ctx context.Context, s ShareID, f FileID) (retry <-chan 
 func (e *Engine) Clone(ctx context.Context, srcShare ShareID, src FileID, dstShare ShareID, dst FileID, x Extent) error            // atomic, answered when done, at most clone_max_len; the shares differ for a clone between two shares of one namespace (§9.1)
 func (e *Engine) Copy(ctx context.Context, srcShare ShareID, src FileID, dstShare ShareID, dst FileID, xs []Extent) (int64, Verifier, error) // in order, as bounded clones; short count at the deadline; the destination's write verifier, sampled before the first chunk is staged or at the start of a copy that stages none (§4.1); the shares as for Clone
 func (e *Engine) Overlay(ctx context.Context, s ShareID, f FileID) (o Overlay, pending bool, err error) // journal only; no metadata read; pending false: the File record alone answers
-func (e *Engine) Allocation(ctx context.Context, s ShareID, f FileID, off int64) (Span, error)      // RFC 6 §2's Span, the journal's uncommitted operations applied (§7.6)
+func (e *Engine) Allocation(ctx context.Context, s ShareID, f FileID, off, limit int64) (Span, error) // RFC 6 §2's Span, the journal's uncommitted operations applied, ending at off+limit at most when limit is above 0 (§7.6)
 
 // WithAdmitted returns ctx carrying admitted, which Clone and each of Copy's
 // chunks call once admitted and before step 1, or once joined, with no engine

@@ -26,6 +26,7 @@ type (
 	OwedReason     = core.OwedReason
 	SyncMark       = core.SyncMark
 	SegmentRange   = core.SegmentRange
+	AckResult      = core.AckResult
 )
 
 // The loss reasons; see LossReason.

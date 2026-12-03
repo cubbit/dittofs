@@ -87,6 +87,22 @@ func (ix *Index) Names(id core.FileID, r RecordAt) bool {
 	return ix.fs.view(id, func(f *file) { at = f.sitsAt(r) }) && at
 }
 
+// Held returns a copy of every held piece of id — its extent, placement,
+// version, sequence number and offloaded bit — in offset order, one locked
+// read of the file, and creates no entry. It is the snapshot an offer
+// assembles from: the caller keeps the copy, and what later changes the file
+// changes none of it.
+func (ix *Index) Held(id core.FileID) []Piece {
+	var out []Piece
+	ix.fs.view(id, func(f *file) {
+		f.held.visit(whole, func(p Piece) bool {
+			out = append(out, p)
+			return true
+		})
+	})
+	return out
+}
+
 // HeldAt returns a copy of id's held pieces at record r, each with its
 // offloaded bit, in offset order. It takes the file's lock shared and creates
 // no entry.

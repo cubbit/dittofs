@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -498,9 +499,22 @@ func (r *replayStage) Lookup(ctx context.Context, h core.Header) (*resources.Buf
 // reply past maxReply or one whose parts do not sum to reply.B, as a reply
 // with segments lent to it, whose mark it clears without keeping anything: the
 // copy holds reply.B alone, which such a reply would leave short of the message.
+// A slot asked to cache such a reply keeps its parts joined, the whole message,
+// where it fits the slot's MaxCached; one past it is committed uncached, as
+// Commit would keep it, with no join, which would copy the whole message, a
+// READ's data among it, only to keep none of it.
 func (r *replayStage) Store(h core.Header, reply *resources.Buf) {
 	if sess, seq, ok := r.slotOf(h); ok {
-		sess.Commit(seq.Slot, h.(recorded).record(), reply.B, seq.CacheThis)
+		b, cache := reply.B, seq.CacheThis
+		if n := sentLen(reply); cache && n != len(b) {
+			if n > int(sess.Fore.MaxCached) {
+				cache = false
+			} else {
+				b = bytes.Join(reply.AppendBuffers(nil), nil)
+			}
+		}
+
+		sess.Commit(seq.Slot, h.(recorded).record(), b, cache)
 
 		return
 	}
@@ -514,20 +528,20 @@ func (r *replayStage) Store(h core.Header, reply *resources.Buf) {
 	key := keyOf(id, args)
 
 	b := reply.B
+	// The copy is made before the lock, which every connection takes, and only
+	// for a reply the cache will keep.
+	var kept []byte
 
-	// The copy is the whole message exactly when the parts a writer would send
-	// sum to reply.B: a segment lent to the reply, even an empty one that
-	// leaves one part, adds bytes ahead of B or leaves B short of the message.
-	sent := 0
-	for _, part := range reply.AppendBuffers(make(net.Buffers, 0, 1)) {
-		sent += len(part)
+	keep := len(b) <= maxReply && sentLen(reply) == len(b)
+	if keep {
+		kept = append(make([]byte, 0, len(b)), b...)
 	}
 
 	r.cache.mu.Lock()
 
 	defer r.cache.mu.Unlock()
 
-	if len(b) > maxReply || sent != len(b) {
+	if !keep {
 		// A reply the cache will not keep ends its call's mark here, since
 		// no other end comes to a Store that keeps nothing.
 		if r.cache.m[key] == -1 {
@@ -547,7 +561,7 @@ func (r *replayStage) Store(h core.Header, reply *resources.Buf) {
 
 	e.key, e.prev, e.next = key, -1, -1
 
-	e.reply = append(make([]byte, 0, len(b)), b...)
+	e.reply = kept
 
 	r.cache.push(idx)
 
@@ -555,6 +569,18 @@ func (r *replayStage) Store(h core.Header, reply *resources.Buf) {
 
 	r.cache.bytes += int64(len(b)) + entryOverhead
 	r.cache.evict(key)
+}
+
+// sentLen is the bytes of the parts a writer would send for reply: reply.B
+// is the whole message only where the two are equal, since a segment lent to
+// the reply, even an empty one that leaves one part, adds bytes ahead of B or
+// leaves B short of the message.
+func sentLen(reply *resources.Buf) int {
+	sent := 0
+	for _, part := range reply.AppendBuffers(make(net.Buffers, 0, 1)) {
+		sent += len(part)
+	}
+	return sent
 }
 
 // Drop clears h's in-progress mark, which Store kept over, and is no answer

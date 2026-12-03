@@ -29,6 +29,7 @@ func Run(t *testing.T, open Opener) {
 		{"CommitRefusesRepeatedChunk", testCommitRefusesRepeatedChunk},
 		{"PrivilegedReadOnlyGrant", testPrivilegedReadOnlyGrant},
 		{"Times", testTimes},
+		{"ServerTimesOnWriteData", testServerTimesOnWriteData},
 		{"SetAttrsClearsVerifier", testSetAttrsClearsVerifier},
 		{"ACLs", testACLs},
 		{"ChmodStoresTheMergedMode", testChmodStoresTheMergedMode},

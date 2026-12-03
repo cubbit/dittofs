@@ -245,7 +245,10 @@ func checkListeners(ls []Listener) error {
 // label is, unless both set Versions and the two do not overlap: a compound
 // row's Members take their table's Protocol and Versions, and may share a
 // name with that table alone; one Members table several of its rows name is
-// one table, known by its pointer (§4.7's Protocol.Tables, §10.1's op).
+// one table, known by its pointer (§4.7's Protocol.Tables, §10.1's op). It
+// refuses a compound row's Members whose EncodeResult fails to write a
+// result head, which the runner measures once and counts beside each
+// member's bound (§4.3).
 func checkTables(ls []Listener) ([]*OpTable, error) {
 	var tables []*OpTable
 	seen := map[*OpTable]bool{}
@@ -287,6 +290,10 @@ func checkTables(ls []Listener) ([]*OpTable, error) {
 			if op.Members != nil && !seen[op.Members] {
 				seen[op.Members] = true
 				all = append(all, named{t, true, lower(op.Members)})
+				var head resources.Buf
+				if err := op.Members.EncodeResult(&head, 0, 0, 0); err != nil {
+					return nil, fmt.Errorf("the members' table of %s writes no result head: %w", opNames(t), err)
+				}
 			}
 		}
 	}

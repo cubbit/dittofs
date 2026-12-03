@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/readretry"
 )
 
@@ -66,6 +67,14 @@ type Ref struct {
 	// holding a verified ref still pins its segment against a retirement
 	// by Holds (the record must survive for the next open's apply).
 	Verified bool
+	// Record, Seq and Version are the record's kind, sequence number and
+	// content version as the header or catalog entry naming it gives them:
+	// what an acknowledgement of the record decides its effect by. Zero
+	// where the marking pass knew no more than the range; a later mark
+	// carrying them fills them in, and one without never drops them.
+	Record  format.Kind
+	Seq     core.Seq
+	Version core.Version
 }
 
 // Set holds the journal's records whose bytes no read attempt returned,
@@ -422,6 +431,10 @@ func (s *Set) markLocked(ref Ref) {
 			held.File = ref.File
 			offs[ref.Off] = held
 			s.noteFile(held)
+		}
+		if held.Record == 0 && ref.Record != 0 {
+			held.Record, held.Seq, held.Version = ref.Record, ref.Seq, ref.Version
+			offs[ref.Off] = held
 		}
 		if held.Verified && !ref.Verified {
 			// A read that fails again after the record read is unread

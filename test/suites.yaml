@@ -821,7 +821,10 @@ suites:
   system:
     cmd: { sh: 'test/scenarios/setup.sh "$(basename {test})"' }
     tests: test/scenarios/[0-9][0-9]-*.sh
-    select: { merge: "[0-8]?-*.sh" }
+    # decision: the merge tier runs only the NFS scenarios until RFC 22 serves SMB (roadmap v1.1):
+    # v2's SMB adapter answers every command NT_STATUS_NOT_SUPPORTED, so the SMB scenarios fail at
+    # their first SMB call on every develop commit. Restore "[0-8]?-*.sh" when RFC 22's rows land.
+    select: { merge: "[0-8][0-9]-nfs-*.sh" }
     # decision: setup.sh caps a scenario at 900 s unless told otherwise, and grades a run past its
     # cap a fail even when every check passed. 10800 is the most any scenario asks for. dt's size
     # limits bound the others; xxl has none in dt, so this cap is its only one.

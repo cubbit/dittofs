@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"math"
+	"runtime"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
@@ -173,6 +175,52 @@ func TestAnUncachedRequestIsNotAnswered(t *testing.T) {
 }
 
 func (s *slotted) keyOf(h core.Header) uint64 { return callerKey(h) }
+
+// A reply with a segment lent to it, a READ's data, is kept whole by a slot
+// asked to cache it: its resend is answered every part, the lent one among
+// them, never reply.B alone, the tail of the message (RFC 8881 section
+// 2.10.6.1.3).
+func TestASegmentedReplyIsKeptWhole(t *testing.T) {
+	s := newSlotted(t)
+	h, rel := s.admit(s.call(0x10, 1, 0, true, 1000))
+	reply := &resources.Buf{B: replyOf(0x10, "head")}
+	reply.Attach(&resources.Buf{B: []byte("lent")})
+	reply.B = append(reply.B, "tail"...)
+	s.w.Store(h, reply)
+	rel()
+
+	got := s.hit(headOf(s.call(0x77, 1, 0, true, 1000)))
+	if want := replyOf(0x77, "headlenttail"); !bytes.Equal(got, want) {
+		t.Errorf("the resend is answered %q, want %q", got, want)
+	}
+}
+
+// A reply with a lent segment past the slot's MaxCached is kept as uncached,
+// as Commit keeps any reply past it, and its parts are never joined: Store
+// copies none of the segment's 1 MiB (RFC 8881 section 2.10.6.1.3).
+func TestASegmentedReplyPastMaxCachedIsNotJoined(t *testing.T) {
+	s := newSlotted(t)
+	h, rel := s.admit(s.call(0x10, 1, 0, true, 1000))
+	defer rel()
+	reply := &resources.Buf{B: replyOf(0x10, "head")}
+	reply.Attach(&resources.Buf{B: make([]byte, 1<<20)})
+	// The least of three Stores, the later two committing nothing, so a
+	// collection between two readings does not hide a copy.
+	least := uint64(math.MaxUint64)
+	for range 3 {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		s.w.Store(h, reply)
+		runtime.ReadMemStats(&after)
+		least = min(least, after.TotalAlloc-before.TotalAlloc)
+	}
+	if least >= 1<<20 {
+		t.Errorf("Store allocated %d bytes for a reply it keeps none of, want less than the segment's 1 MiB", least)
+	}
+	if _, ok := s.sess.ReplyLen(0, 1); ok {
+		t.Error("the slot keeps a reply past its MaxCached")
+	}
+}
 
 // A slot is in flight from its Admit to its Store: a resend meanwhile is busy
 // and answered nothing, and once the first's Store ran it is the first's reply.

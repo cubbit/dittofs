@@ -128,9 +128,9 @@ set for it.
 | R8 | A start with the node's identity changed in its bootstrap refuses, naming the directories, and leaves every copy unchanged | MUST | RFC 13 §2.2, §9 | T6.3 |
 | R9 | A truncated copy and a copy with one byte flipped each refuse the start, naming their directory, and neither is written over | MUST | RFC 13 §2.2, §9 | T6.3 |
 | R10 | A `node-id` the step writes is the 24 bytes of RFC 28 §2.1's layout, equal to the committed golden vector; a 23- or 25-byte copy, another magic and a bad checksum each fail to parse | test row | RFC 13 §9; RFC 28 §2.1 | T6.3 |
-| R11 | A recorded device replaced by an empty directory: a start writes nothing into it, its re-initialisation's `Init` then succeeds, after which the step writes its copy | test row | RFC 13 §9; RFC 28 §3.4 | T6.3 |
+| R11 | A recorded device replaced by an empty directory: a start writes nothing into it; once an operator has acknowledged the loss (the record of the RFC 8 plan's epic 19, its D6), a rerun of the step on the finished installation initialises it, so `Init` succeeds, and the step then writes its copy and what `RecordJournal` writes in the store for that device (RFC 16 §3.2), and nothing else; a rerun without the acknowledgement refuses | test row | RFC 13 §9; RFC 28 §3.4 | T6.3 |
 | R12 | With every copy deleted and a new identity named in the host's file, a start writes no copy and refuses the journals' shares as not recorded, never as the store lost. The clause's later half, a recovery import recording them, is RFC 26's | MUST | RFC 13 §2.2, §9 | T6.3 |
-| R13 | An initialisation interrupted and run again finishes with one identity, and a start then serves; the rerun refuses only a finished installation. RFC 23's epic 5 tests each interruption point inside `internal/install`; this row runs one through the commands | MUST | RFC 13 §2.2; RFC 23 §5.4 | T6.3 |
+| R13 | An initialisation interrupted and run again finishes with one identity, and a start then serves; the rerun refuses a finished installation, except to initialise a recorded journal directory whose device an operator has acknowledged lost (R11). RFC 23's epic 5 tests each interruption point inside `internal/install`; this row runs one through the commands | MUST | RFC 13 §2.2; RFC 23 §5.4 | T6.3 |
 
 **Bound settings (RFC 13 §5.1, §9 "bound", "share binding")**
 
@@ -139,7 +139,7 @@ set for it.
 | R14 | The control plane refuses a change to a bound setting while the namespace, store or share it is scoped to holds content | MUST | RFC 13 §5.1 | T6.2 |
 | R15 | For every bound setting the node's table declares, but the chain's encryption and a remote store's bucket, prefix and credential reference, the refusal holds for a put and for a delete of an override | test row | RFC 13 §9; RFC 13's plan, epic 6 | T6.2 |
 | R16 | After a refusal the content is still readable: the scope's records and the store's raw keys are unchanged, and bytes written through the share before the change read back equal | test row | RFC 13 §9 | T6.2 |
-| R17 | The same change with no content behind the scope is accepted. Only a remote store with no namespace naming it reads as holding no content (E5's D6: a namespace holds content for its whole life, and a share scope answers an error), so this half runs at store scope | test row | RFC 13 §9 | T6.2 |
+| R17 | The same change with no content behind the scope is accepted. Only a remote store with no namespace naming it reads as holding no content (E5's D6: a namespace holds content for its whole life, and so does a share scope, each refused `409 bound_setting`), so this half runs at store scope | test row | RFC 13 §9 | T6.2 |
 | R18 | A share's binding to its namespace does not change while the share holds content, except by a re-home. RFC 23's share routes build the refusal and `TestSharePatch` (`internal/node/api/shares_test.go` on `feat/storage-v2`) asserts it, so this epic adds no case | MUST NOT | RFC 13 §5.1, §9 | T6.2 |
 | R19 | The content in these rows is written through a share | invariant | RFC 13's plan, epic 6 | T6.2 |
 
@@ -263,7 +263,7 @@ set for it.
   sentence wants an older binary to start on a store a newer one opened. Each format has one
   version today, so no older range exists to build, and `pkg/bootstrap`'s `register` over another
   range is unexported. The row asserts what makes the sentence hold: after `dfs init` and several
-  starts, every active version equals the one `dfs init` wrote, and a restart serves. A node built
+  starts, every active version equals what `dfs init` wrote, which for a format it has no entry for is the first version (RFC 13 §5.5), and a restart serves. A node built
   over an older range joins the row when a format gains a second version, with RFC 13's plan's
   ledger row for the raise call.
 
@@ -358,7 +358,8 @@ docs/guide/install.md            T6.9  the two steps
 
 **Subtask T6.3 estimate: 2.5 man-days.**
 
-- **Track:** the team. **Depends on:** T6.1; E2's T2.2.
+- **Track:** the team. **Depends on:** T6.1; E2's T2.2; for the acknowledged rerun of R11,
+  which #6814 merged without, #7349 and the RFC 8 plan's epic 19's T19.8 (#6323).
 - **Covers:** R1 to R13.
 - **Deliverables:** `cmd/dfs/commands/rows_init_test.go`, one test per clause of the row, each
   running the real `init` and `start` commands over two journal directories and a Badger store
@@ -374,8 +375,9 @@ docs/guide/install.md            T6.9  the two steps
     flipped one: each refuses as R5 to R9 say, naming what they name, with every file byte-equal
     before and after (R5 to R9);
   - the golden vector (R10);
-  - a replaced device left empty: `start` writes nothing into it, `init` run again succeeds and
-    writes its copy (R11);
+  - a replaced device left empty: `start` writes nothing into it, `init` run again, after the loss is acknowledged, succeeds and
+    writes its journal, its copy and what `RecordJournal` writes in the store for that device
+    (RFC 16 §3.2), and nothing else, and without the acknowledgement refuses (R11);
   - every copy deleted and a new identity in the file: no copy written, the shares refused as not
     recorded, never as the store lost (R12);
   - `init` stopped partway and run again finishes with one identity, and `start` serves (R13).
@@ -461,7 +463,7 @@ docs/guide/install.md            T6.9  the two steps
     after its read and asserts the condition at 5 s and its clearing; this row freezes the reads
     instead, as RFC 13 §9's row words it.
   - After `dfs init` and three restarts, every active version, read from the store and from the
-    `format_active_version` series, equals what `dfs init` wrote, and the last restart serves (D6).
+    `format_active_version` series, equals the first version (`dfs init` writes no entry) or what a raise wrote, and the last restart serves (D6).
 - **Tests:** the first at 4 s (still behind) and past 5 s (catches a node that never polls); the
   second at 4 s (no condition) and past 5 s (catches a condition that never fires over frozen
   reads, which the test above does not freeze); the third through
@@ -616,11 +618,12 @@ Pending the user's answer, each written in its recommended form above:
   What the branch lacks is the protocol side: no client can write through a share, but a test in
   `internal/node` can. So T6.2 writes real bytes and reads them back. The check still decides
   content from bindings, never from bytes: `holdsContent` answers "holds content" for every scope
-  until E5's T5.4, and E5's D6 then reads a namespace as holding content for its whole life and a
-  share scope as an error. So the rows' "no content, accepted" half is reachable only for a store
-  with no namespace naming it (R17). `CLAUDE.md` rule 4 and `docs/internals/architecture.md` on
-  that branch said the data path is cut and `block.ErrNoContentStore` answers every content
-  operation; no code returned that error, and the change closing #5280 corrected those lines.
+  until E5's T5.4, and E5's D6 then reads a namespace as holding content for its whole life, and a
+  share scope too, each refused `409 bound_setting`. So the rows' "no content, accepted" half is
+  reachable only for a store with no namespace naming it (R17). `CLAUDE.md` rule 4 and
+  `docs/internals/architecture.md` on that branch said the data path is cut and
+  `block.ErrNoContentStore` answers every content operation; no code returned that error, and the
+  change closing #5280 corrected those lines.
 - **The table declares no bound setting today (D3).** Recommended: the loop plus the test's own
   section. The alternative, requiring at least one declared bound key, fails the epic until
   another plan declares one.

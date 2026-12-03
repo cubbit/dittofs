@@ -349,6 +349,9 @@ func catalogHold(rd *reader, seg core.SegmentID, e format.CatalogEntry) {
 		File:         e.File,
 		Tag:          e.Tag,
 		OpenFed:      true,
+		Record:       e.Kind,
+		Seq:          e.Seq,
+		Version:      e.Version,
 	})
 }
 

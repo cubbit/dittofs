@@ -1,6 +1,7 @@
 package nfs
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -47,8 +48,9 @@ var ticketEnd = time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
 
 // gssClock is the context table's clock, which a test moves.
 type gssClock struct {
-	mu  sync.Mutex
-	now time.Time
+	mu   sync.Mutex
+	now  time.Time
+	mono time.Duration
 }
 
 func (c *gssClock) Now() time.Time {
@@ -63,7 +65,20 @@ func (c *gssClock) set(t time.Time) {
 	c.mu.Unlock()
 }
 
-func (c *gssClock) advance(d time.Duration) { c.set(c.Now().Add(d)) }
+// Elapsed is the monotonic time advance has moved.
+func (c *gssClock) Elapsed() time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.mono
+}
+
+func (c *gssClock) advance(d time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	c.mono += d
+	c.mu.Unlock()
+}
 
 // gssRows is a test table's two NFSv3 rows: GETATTR records the call its
 // handler receives, CREATE records it too and makes one Create, the name its
@@ -1264,4 +1279,160 @@ func TestATicketEndedAfterUnwrapIsCtxProblem(t *testing.T) {
 		nfsclient.Call{Prog: progNFS, Vers: 3, Proc: procGetattr, Args: opaque(f.svc.Store.Root)})
 	deniedGSS(t, "a GETATTR on a ticket core finds ended", rep, err, authCtxProblem)
 	unmapped(t, s)
+}
+
+// The NFSv4 operation codes, attribute numbers and statuses the NFSv4.0
+// rows below send and read (RFC 7530 sections 5.8, 13 and 16).
+const (
+	codeGetAttr     = 9
+	codeSetAttr     = 34
+	attrType        = 1                      // FATTR4_TYPE
+	attrOwner       = 36                     // FATTR4_OWNER
+	attrWord        = 32                     // the attribute numbers one bitmap4 word holds
+	ownerWords      = attrOwner/attrWord + 1 // the bitmap4 words owner's bit needs
+	stateidLen      = 16                     // a stateid4: its seqid and its 12-byte other
+	nfs4ErrWrongSec = 10016
+)
+
+// v40 is an NFSv4.0 COMPOUND's arguments, its tag empty, of the members,
+// each its operation code and arguments.
+func v40(members ...[]byte) nfsclient.Call {
+	args := words(0, 0, uint32(len(members)))
+	for _, m := range members {
+		args = append(args, m...)
+	}
+	return nfsclient.Call{Prog: progNFS, Vers: 4, Proc: 1, Args: args}
+}
+
+// getattrType is a GETATTR of the file's type.
+var getattrType = words(codeGetAttr, 1, 1<<attrType)
+
+// setOwner is a SETATTR of owner to who under the anonymous stateid: a
+// bitmap4 of owner's bit, in its second word, and its value, a utf8str,
+// as the attribute list's one opaque.
+func setOwner(who string) []byte {
+	b := append(words(codeSetAttr), make([]byte, stateidLen)...)
+	b = append(b, words(ownerWords, 0, 1<<(attrOwner-attrWord))...)
+	return append(b, opaque(opaque([]byte(who)))...)
+}
+
+// On a share whose MinProtection is Integrity, a GETATTR at krb5 is
+// NFS4ERR_WRONGSEC over NFSv4.0, the PUTFH before it served, and the same
+// COMPOUND at krb5i is served (RFC 21 sections 10 and 11.5). Catches a
+// protection mapped one level up over NFSv4, and a krb5i call refused with
+// it.
+func TestKrb5BelowIntegrityIsWrongSecOverNFSv40(t *testing.T) {
+	f := newGSSFixture(t, 1<<20)
+	exportAs(t, f.svc, "ticket", "integrity")
+	s := f.serveTables(t, false)
+	c := client(t, s.addr)
+	g := f.setUp(t, c, "admin")
+
+	get := v40(putFH(f.svc.Store.Root), getattrType)
+	rep, err := c.DoGSS(within(t), g, nfsclient.GSSSvcNone, get)
+	served(t, "a COMPOUND at krb5 below Integrity", rep, err)
+	if want := words(nfs4ErrWrongSec, 0, 2, codePutFH, 0, codeGetAttr, nfs4ErrWrongSec); !bytes.Equal(rep.Body, want) {
+		t.Errorf("PUTFH, GETATTR at krb5 below Integrity answered %x, want NFS4ERR_WRONGSEC at the GETATTR, %x", rep.Body, want)
+	}
+	rep, err = c.DoGSS(within(t), g, nfsclient.GSSSvcIntegrity, get)
+	served(t, "the COMPOUND at krb5i", rep, err)
+	if want := words(0, 0, 2, codePutFH, 0, codeGetAttr, 0); !bytes.HasPrefix(rep.Body, want) {
+		t.Errorf("PUTFH, GETATTR at krb5i answered %x, want NFS4_OK at both, %x and the attributes", rep.Body, want)
+	}
+	unmappedV4(t, s)
+	f.destroy(t, c, g)
+}
+
+// unmappedV4 fails t unless s's adapter counted no error that no NFSv4 row
+// maps.
+func unmappedV4(t *testing.T, s *gssServer) {
+	t.Helper()
+	if got := recorded(t, s.m, "adapter_unmapped_errors_total", "nfs4"); got != 0 {
+		t.Errorf("%v unmapped errors under nfs4, want none", got)
+	}
+}
+
+// Over Kerberos on a sec=krb5 export, the admin principal, whose share grant
+// is admin, changes the owner of bob's mode-0600 file to carol with a
+// SETATTR of owner, and READs it, each over NFSv4.0 (RFC 21 sections 8.1 and
+// 13, "§8.1 privilege"): the file is then carol's. Catches an admin grant
+// lost on the way to resolution over RPCSEC_GSS, and a privilege decided in
+// the adapter rather than the service.
+func TestTheAdminPrincipalChownsAndReadsAnotherUsersFileOverNFSv40(t *testing.T) {
+	f := newGSSFixture(t, 1<<20)
+	exportAs(t, f.svc, "ticket", "none")
+	bob := f.svc.AddUser(t, "bob", 1500)
+	carol := f.svc.AddUser(t, "carol", 1501)
+	admin := f.svc.Admin()
+	made, err := f.svc.Create(t.Context(), admin, f.svc.Store.Root, []byte("bobs"), vfs.CreateArgs{Kind: vfs.CreateRegular})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.Write(t.Context(), admin, vfs.Anonymous(made.Handle), 0, []byte("secret"), vfs.FileSync); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.SetAttr(t.Context(), admin, vfs.Target{H: made.Handle}, vfs.AttrChange{Attrs: vfs.Attrs{}.WithMode(0o600).WithOwner(bob)}); err != nil {
+		t.Fatal(err)
+	}
+	s := f.serveTables(t, false)
+	c := client(t, s.addr)
+	g := f.setUp(t, c, "admin")
+
+	rep, err := c.DoGSS(within(t), g, nfsclient.GSSSvcNone, v40(putFH(made.Handle), setOwner("1501")))
+	served(t, "the admin's SETATTR of owner", rep, err)
+	if want := words(0, 0, 2, codePutFH, 0, codeSetAttr, 0, ownerWords, 0, 1<<(attrOwner-attrWord)); !bytes.Equal(rep.Body, want) {
+		t.Errorf("the admin's PUTFH, SETATTR of owner answered %x, want NFS4_OK and owner set, %x", rep.Body, want)
+	}
+	file, err := f.svc.GetAttr(t.Context(), admin, made.Handle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if file.Owner != carol {
+		t.Errorf("bob's file is owned by %v after the admin's chown, want carol %v", file.Owner, carol)
+	}
+
+	rep, err = c.DoGSS(within(t), g, nfsclient.GSSSvcNone, v40(putFH(made.Handle), readOf(0, 64)))
+	served(t, "the admin's READ of a mode-0600 file", rep, err)
+	if want := append(words(0, 0, 2, codePutFH, 0, codeRead, 0, 1), opaque([]byte("secret"))...); !bytes.Equal(rep.Body, want) {
+		t.Errorf("the admin's PUTFH, READ of a mode-0600 file answered %x, want its bytes, %x", rep.Body, want)
+	}
+	unmappedV4(t, s)
+	f.destroy(t, c, g)
+}
+
+// On a sec=krb5 export, an INIT to NFSv4.0 of a ticket for root@REALM, a
+// name no krb row links and no user record holds, is refused at sign-in
+// (RFC 18 section 4.2, step 4): an accepted rpc_gss_init_res of
+// GSS_S_FAILURE, its handle, token and window empty, under an empty
+// AUTH_NONE verifier. Nothing past SignIn reaches the service and no context
+// is charged, so root by name alone gets no context to act through. Catches
+// an unknown user name admitted, minted or mapped to root or anonymous.
+func TestRootOfTheRealmLinkedToNothingIsRefusedAtINITOverNFSv40(t *testing.T) {
+	const failure = 13 << 16 // GSS_S_FAILURE
+	f := newGSSFixture(t, 1<<20)
+	exportAs(t, f.svc, "ticket", "none")
+	s := f.serveTables(t, false)
+	c := client(t, s.addr)
+	f.svc.Reset()
+
+	_, tok := f.initiator(t, memory.Ticket{Client: "root"})
+	init := initCall(tok)
+	init.Vers = 4
+	rep, err := c.Do(within(t), init)
+	served(t, "an INIT of root@"+gssRealm+" to NFSv4.0", rep, err)
+	g := initRes(t, rep)
+	if g.Major != failure || g.Window != 0 || len(g.Handle) != 0 || len(g.Token) != 0 {
+		t.Errorf("root@%s's INIT answered major %#x, window %d, handle %x, token %x; want GSS_S_FAILURE and nothing else",
+			gssRealm, g.Major, g.Window, g.Handle, g.Token)
+	}
+	if rep.Verf.Flavour != authNone || len(rep.Verf.Body) != 0 {
+		t.Errorf("its verifier = %+v, want an empty AUTH_NONE", rep.Verf)
+	}
+	if ops := f.svc.Ops(); len(ops) != 1 || ops[0] != vfs.OpSignIn {
+		t.Errorf("root@%s's INIT reached the service with %v, want its one SignIn", gssRealm, ops)
+	}
+	if got := s.b.Connection.Reserved(); got != connCharge {
+		t.Errorf("the connection-state budget holds %d bytes after the refusal, want the connection's %d alone", got, connCharge)
+	}
+	unmappedV4(t, s)
 }

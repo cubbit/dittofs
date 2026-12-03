@@ -1890,7 +1890,7 @@ in-memory store).
 | [§4.14](#4.14%20A%20backup%20location%20opens%20in%20one%20of%20two%20modes) | On an immutable store, `Delete` returns `ErrInvalid` for every name and the transport sees no request; `PutVersion` twice under one name returns two versions, and `GetVersion` of the first returns the first bytes; `ExtendRetention` to an earlier time is refused without a request. | T |
 | [§4.14](#4.14%20A%20backup%20location%20opens%20in%20one%20of%20two%20modes) | Open a mutable store on a bucket configured for an immutable location: open fails. Open an immutable store over a bucket with no versioning: open fails. | T |
 | [§4.3](#4.3%20Put%3A%20a%20whole%20block%2C%20checksummed%2C%20stored%20on%20success) | The capability check provokes a conditional put and reports `conditional_put`; no other call of the suite sends a conditional header. | T |
-| [Appendix C.3](#C.3%20How%20the%20contract%20maps%20to%20S3) | Every request of the suite carries the pinned payload-signing value; an endpoint that is not HTTPS refuses the open. Set a bucket default encryption under which the ETag is not the content MD5, on a store whose check chose the ETag: open fails naming it; change the default after open: `Recheck` reports drift. | T |
+| [Appendix C.3](#C.3%20How%20the%20contract%20maps%20to%20S3) | Every request of the suite carries the pinned payload-signing value; an endpoint that is not HTTPS refuses the open. Set a bucket default encryption other than none or AES256, on a store whose check chose the ETag: open fails naming it; change the default after open: `Recheck` reports drift. | T |
 
 The in-memory store **MUST NOT** be the only store these run against. It cannot
 lose an acknowledged write, half-complete or delay.
@@ -1917,7 +1917,7 @@ It also emulates the service faults measured in [Appendix B](#Appendix%20B%20%E2
 ignores every put checksum (the transport strips the checksum header) **MUST**
 make a mutable store's capability check choose the ETag ([Appendix C.4](#C.4%20The%20capability%20check), step 1),
 as it does on such a service in Appendix B; one whose bucket default encryption,
-set for real, also breaks the ETag proof **MUST** make it refuse (the [Appendix C.3](#C.3%20How%20the%20contract%20maps%20to%20S3)
+set for real, is other than none or AES256 **MUST** make it refuse (the [Appendix C.3](#C.3%20How%20the%20contract%20maps%20to%20S3)
 row of [§7.1](#7.1%20Conformance%20suite)). One with versioning or an expiring lifecycle rule (set for real on
 the fresh bucket) **MUST** make a mutable store's check refuse, and one lacking
 any requirement of [§4.14](#4.14%20A%20backup%20location%20opens%20in%20one%20of%20two%20modes) **MUST** make an immutable store's refuse. The profiles
@@ -2222,7 +2222,7 @@ its capability check.
 | `GetBucketLifecycleConfiguration` | open, `Recheck` | no rule that expires or transitions objects under the store's prefix: expiry deletes stored blocks, and a transition to an archive class makes gets fail. A rule counts as matching if its filter could match any object under the prefix — a shorter or empty prefix filter, or a tag or size filter the store's objects could meet | check step 5 |
 | `GetObject` / `PutObject` on the claim key | open | the claim is read ([§4.11](#4.11%20A%20store%20checks%20its%20service%20before%20it%20opens)); absent is reported as absent | check step 6 |
 | `PutObject` with `If-None-Match: *` | open | none: the outcome is reported as `conditional_put` and nothing uses it ([§4.3](#4.3%20Put%3A%20a%20whole%20block%2C%20checksummed%2C%20stored%20on%20success)) | check step 4 |
-| `GetBucketEncryption` | open, `Recheck` | the bucket's default encryption is read and recorded with the integrity mechanism step 1 chose. Where that mechanism is the ETag, a default under which the ETag is not the MD5 of the stored bytes (encryption under a customer-managed or service-managed KMS key, or customer-provided keys) refuses the open; any change of the default after open is drift, since it can change what the ETag means and what step 1 measured | check step 5 |
+| `GetBucketEncryption` | open, `Recheck` | the bucket's default encryption is read and recorded with the integrity mechanism step 1 chose. Where that mechanism is the ETag, any default other than none or AES256 refuses the open, since those are the defaults under which the ETag can stop being the MD5 of the stored bytes (encryption under a customer-managed or service-managed KMS key, or customer-provided keys), and refusing them by algorithm fails closed; any change of the default after open is drift, since it can change what the ETag means and what step 1 measured | check step 5 |
 
 **An immutable store** ([§4.14](#4.14%20A%20backup%20location%20opens%20in%20one%20of%20two%20modes)) replaces the versioning and lifecycle rows above with
 these, and drops `DeleteObjects`:

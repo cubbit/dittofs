@@ -6,7 +6,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"fmt"
 	"hash/crc32"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -292,8 +294,8 @@ func TestInitRowInitWritesOneIdentity(t *testing.T) {
 }
 
 // With every node-id copy deleted and no identity in the bootstrap, a start
-// refuses and generates none: no copy is written, and every file under the
-// installation is byte-equal before and after.
+// refuses, naming both directories, and generates none: no copy is written,
+// and every file under the installation is byte-equal before and after.
 func TestInitRowNoCopyAndNoIdentityRefuses(t *testing.T) {
 	in := installTwo(t, nodeUUID)
 	for _, d := range []string{in.first, in.second} {
@@ -305,31 +307,16 @@ func TestInitRowNoCopyAndNoIdentityRefuses(t *testing.T) {
 	b := in.b
 	b.node = ""
 	config := withJournals(t, in.dir, b, in.first, in.second)
-	before := snapshot(t, in.dir)
 
-	code, _, log := refusedWith(t, config)
-
-	// decision: this row passes on the refusal of the unset node.id, which
-	// checkKV gives before the start reads the copies, and not on the
-	// refusal RFC 13 §2.2 names for it, the copies' own read finding no copy
-	// and no identity ("no node-id copy and no node identity in the host
-	// file", pkg/bootstrap/nodeid.go), which no start reaches while node.id
-	// is required. Overturned when that requirement leaves the start: assert
-	// the read's refusal then.
-	if line := firstError(log); code == 0 ||
-		!strings.Contains(line, "node.id is not set") {
-		t.Errorf(
-			"dfs start with no copy and no identity: exit %d, error %q\n"+
-				"want non-zero, the refusal of the unset node id",
-			code,
-			line,
-		)
-	}
+	in.namesBoth(
+		t,
+		config,
+		"no node-id copy and no node identity in the host file",
+		snapshot(t, in.dir),
+	)
 
 	noFile(t, "node-id copy", filepath.Join(in.first, "node-id"))
 	noFile(t, "node-id copy", filepath.Join(in.second, "node-id"))
-
-	unchanged(t, in.dir, before)
 }
 
 // With the store's directory gone, as with its volume unmounted, a start
@@ -452,6 +439,107 @@ func TestInitRowLinkedCopyRefuses(t *testing.T) {
 	}
 
 	unchanged(t, in.dir, before)
+}
+
+// A bootstrap with no node.id over a journal directory holding its copy:
+// the start takes the node's identity from the copy and answers ready. The
+// installation has one journal, as a node serves no more yet.
+func TestInitRowCopyAndNoIdentityServes(t *testing.T) {
+	dir := t.TempDir()
+	skipUnsuitableMount(t, dir)
+
+	dev := filepath.Join(dir, "device")
+	if err := os.Mkdir(dev, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	b := bootstrapFile{
+		store: filepath.Join(dir, "store"),
+		node:  nodeUUID,
+		key:   storageKeyFile(t, dir),
+	}
+	config := withJournals(t, dir, b, dev)
+	t.Setenv(adminPasswordEnv, adminPassword)
+
+	args := []string{"init", "--config", config, "--admin-password-env", adminPasswordEnv}
+	if _, err := runDfs(args...); err != nil {
+		t.Fatalf("dfs init: %v", err)
+	}
+
+	b.node = ""
+	// No clean stop is required here: the engine's stop sometimes misses its
+	// bound. TestStartServesUntilSIGTERM requires it.
+	cmd, _, out, _ := readyWith(t, withJournals(t, dir, b, dev), nil)
+
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatalf("kill the ready start: %v", err)
+	}
+	// The log ends once the child has exited, so nothing writes under dir.
+	_, _ = io.Copy(io.Discard, out)
+
+	want := encodedNodeID(uuid.MustParse(nodeUUID))
+	if c := nodeIDCopy(t, dev); !bytes.Equal(c, want) {
+		t.Errorf("node-id after the start: % x, want % x", c, want)
+	}
+}
+
+// Over storage holding nothing, a bootstrap with no node.id names no
+// identity to open a store under: a start with --initialise-if-empty
+// refuses, and dfs init does too, neither creating anything.
+func TestInitRowEmptyStorageAndNoIdentityRefuses(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		run  func(t *testing.T, config string) string
+		want string
+	}{
+		{
+			name: "start --initialise-if-empty",
+			run: func(t *testing.T, config string) string {
+				code, _, log := refusedWith(t, config, initEmpty)
+				if code == 0 {
+					t.Errorf("dfs start %s: exit 0, want non-zero", initEmpty)
+				}
+
+				return firstError(log)
+			},
+			want: "no node-id copy and no node identity in the host file",
+		},
+		{
+			name: "init",
+			run: func(t *testing.T, config string) string {
+				t.Setenv(adminPasswordEnv, adminPassword)
+
+				_, err := runDfs(
+					"init",
+					"--config",
+					config,
+					"--admin-password-env",
+					adminPasswordEnv,
+				)
+
+				return fmt.Sprint(err)
+			},
+			want: "node.id is not set",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			skipUnsuitableMount(t, dir)
+
+			dev := filepath.Join(dir, "device")
+			_, key := emptyStorage(t, dir, dev)
+			store := filepath.Join(dir, "store")
+			config := withJournals(t, dir, bootstrapFile{store: store, key: key}, dev)
+
+			if got := tc.run(t, config); !strings.Contains(got, tc.want) {
+				t.Errorf("dfs %s with no node.id: %q, want %q", tc.name, got, tc.want)
+			}
+
+			noFile(t, "store directory", store)
+			noFile(t, "storage key", key)
+			isEmpty(t, "journal directory after the refusal", dev)
+		})
+	}
 }
 
 // Two journal directories whose node-id copies differ, both well formed:

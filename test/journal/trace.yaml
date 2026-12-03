@@ -7,7 +7,8 @@
 rfc1 / 9.4 / A / "no zero-fill":
   tests: [TestRFC1A_NoZeroFill]
 rfc1 / 9.4 / A / "write during offload":
-  tests: [TestRFC1A_WriteDuringOffload]
+  tests: [TestRFC1A_WriteDuringOffload, TestOffload_SyncsTheOfferedRecordsBeforeTheCallback]
+  reason: 'TestOffload_SyncsTheOfferedRecordsBeforeTheCallback checks none of the row''s own freeze states and no row names what it checks: that the offer syncs the records it captures before handing them to fn, so the offered bytes are durable inside the callback (S3.3/S8.4). It is the offer-window requirement nearest to this row''s; TestRFC1A_WriteDuringOffload covers the row'
 rfc1 / 9.4 / A / "offer stops at `through`, per-extent stamps":
   tests: [TestRFC1A_OfferStopsAtThrough]
 rfc1 / 9.4 / A / "lost stamp is offered":
@@ -52,7 +53,7 @@ rfc1 / 9.4 / A / "removal outlives its segment":
 rfc1 / 9.4 / A / "removal during offload":
   tests: [TestRFC1A_RemovalDuringOffload]
 rfc1 / 9.4 / A / "neighbours are frozen":
-  tests: [TestRFC1A_NeighboursAreFrozen]
+  tests: [TestRFC1A_NeighboursAreFrozen, TestOffload_WidenedNeighbourIsPinnedAndSurvivesRepack]
 rfc1 / 9.4 / A / "removal records carried forward":
   tests: [TestRFC1A_RemovalRecordsCarriedForward]
 rfc1 / 9.4 / A / "copy loses to a newer write":
@@ -64,7 +65,7 @@ rfc1 / 9.4 / A / "a recycled segment keeps its new records":
 rfc1 / 9.4 / A / "failed sync window":
   tests: [TestRFC1A_FailedSyncWindow, TestRFC1A_FailedWindowsCarryNoMarks, TestModel_FailedWindow, TestFailedWindow_LossRecordsAreDurableOnReturn]
 rfc1 / 9.4 / A / "offered bytes verified":
-  tests: [TestRFC1A_OfferedBytesVerified]
+  tests: [TestRFC1A_OfferedBytesVerified, TestOffload_UnreadRecordTriedApart, TestOffload_UnreadFileGatesOnlyItsOwnOffload]
 rfc1 / 9.4 / A / "repack verifies the whole source":
   tests: [TestRFC1A_RepackVerifiesWholeSource]
 rfc1 / 9.4 / A / "retained extents survive repack":
@@ -86,7 +87,7 @@ rfc1 / 9.4 / A / "a failed window is reported once":
 rfc1 / 9.4 / A / "a re-append keeps its numbers":
   tests: [TestRFC1A_ReappendKeepsItsNumbers]
 rfc1 / 9.4 / A / "no pin on a segment under repack":
-  tests: [TestRFC1A_NoPinOnSegmentUnderRepack]
+  tests: [TestRFC1A_NoPinOnSegmentUnderRepack, TestOffload_NoPinOnSegmentUnderRepack, TestOffload_RefusedPinLeavesTheLimitSpendable]
 rfc1 / 9.4 / B / "reservation":
   tests: [TestRFC1B_Reservation]
 rfc1 / 9.4 / B / "reserve ahead":
@@ -110,7 +111,7 @@ rfc1 / 9.4 / B / "repack beside a share at its limit":
 rfc1 / 9.4 / B / "headroom is allocated":
   tests: [TestRFC1B_HeadroomIsAllocated]
 rfc1 / 9.4 / B / "pinned segments bounded":
-  tests: [TestRFC1B_PinnedSegmentsBounded]
+  tests: [TestRFC1B_PinnedSegmentsBounded, TestOffload_PerOfferPinBound]
 rfc1 / 9.4 / B / "a failed window does not wedge":
   tests: [TestRFC1B_FailedWindowDoesNotWedge, TestRFC28C_AFailedWindowAtTheMaximumIsFailedWhole]
 rfc1 / 9.4 / B / "floor buckets":
@@ -147,7 +148,7 @@ rfc1 / 9.4 / B / "repack aimed at a share":
 rfc1 / 9.4 / B / "segment and record accounting":
   tests: [TestRFC1B_SegmentAndRecordAccounting]
 rfc1 / 9.4 / B / "pins bounded across offers":
-  tests: [TestRFC1B_PinsBoundedAcrossOffers]
+  tests: [TestRFC1B_PinsBoundedAcrossOffers, TestOffload_PinsBoundedAcrossOffers]
 rfc1 / 9.4 / C / "reseed after repack":
   tests: [TestRFC1C_ReseedAfterRepack]
 rfc1 / 9.4 / C / "release survives restart":
@@ -416,8 +417,9 @@ rfc1 / 9.4 / B / "a closed writer forgets its error":
   owner: epic 5
   reason: 'the descriptor cache does not keep a writer''s error past its close yet'
 rfc28 / 4.2 / A / "a failed read is not damage":
+  tests: [TestOffload_AssemblyReadRetriedThenMarkedSuspect]
   owner: epic 7
-  reason: 'Asserted only by the journal''s package tests (datapath TestReadAtUnreadRecordFailsThenServesOnceItReads, a real failing read marking and later clearing the record); the conformance check waits for AcknowledgeUnreadable'
+  reason: 'TestOffload_AssemblyReadRetriedThenMarkedSuspect asserts the offload site: a read that fails there is started again under the attempt bound and its record is marked unread and its segment counted suspect, its extent left dirty failing no other part. The rest of the row is asserted only by the journal''s package tests (datapath TestReadAtUnreadRecordFailsThenServesOnceItReads) and waits for AcknowledgeUnreadable'
 rfc28 / 4.2 / A / "unproven tail with a failed re-read":
   owner: epic 7
   reason: 'a read failing with EIO and AcknowledgeUnreadable are not built yet'
@@ -534,7 +536,8 @@ rfc28 / 4.2 / C / "`Reconciled` with no headroom":
   owner: epic 7
   reason: 'DropOlder drops in memory under a headroom refusal and Reconciled answers ErrNoSpace with the unrecorded pieces kept; once repack returns headroom the next call records them and settles, never re-spending the headroom the landed steps drew (T7.18) — the rows live outside the conformance package (datapath''s TestReconciledRecordsWhatAHeadroomRefusalKeptUnrecorded and TestARefusedSettleRetriesAtTheSettleAlone, for the at-the-limit fixture the conformance suite does not build) and land here when the sweep below owns its crash-and-reopen leg: a crash over the refused state leaves only the records on disk, which the reopen re-reads into the same debt, so the sweep holds the leg over the settle''s every step.'
 rfc28 / 4.2 / C / "a lost synced tail":
+  tests: [TestRFC28C_ALostWriteOverASyncedOneNeverServesItOnceTheCutRuns, TestRFC28C_ALostTruncateNeverServesWhatItRemoved]
   owner: epic 7
-  reason: 'sync marks and the open''s use of them are not built yet'
+  reason: 'the open counts a mark-proven lost tail and owes the reconcile, a lost write over a synced one never serving the older one once the reconcile''s cut runs, before the settle and across a crash; a lost removal stays red until the engine''s start gates on the reconcile. The row''s two-stream, idle-stream, restart-with-a-stream-fewer, sealed-mark, repack-retired and fresh-spare legs are not built here.'
 rfc28 / 4.2 / C / "a partly superseded record is still checked":
   tests: [TestRFC28C_APartlySupersededRecordIsStillChecked]

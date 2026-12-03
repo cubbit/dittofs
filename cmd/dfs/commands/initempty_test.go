@@ -111,11 +111,16 @@ func refusedWith(t *testing.T, config string, args ...string) (int, string, stri
 	return cmd.ProcessState.ExitCode(), stdout.String(), log.String()
 }
 
-// serveWith runs dfs start with args until it answers ready, then stops it
-// with SIGTERM, failing the test unless it exits zero; it returns the
-// standard output and the log. Readiness is polled as serveUntilSIGTERM
-// polls it: a served node raises no event a test can wait on.
-func serveWith(t *testing.T, config string, args []string, env ...string) (string, string) {
+// readyWith runs dfs start with args until it answers ready and leaves it
+// running; it returns the child, its standard output, the rest of its log and
+// the log read so far. Readiness is polled as serveUntilSIGTERM polls it: a
+// served node raises no event a test can wait on.
+func readyWith(
+	t *testing.T,
+	config string,
+	args []string,
+	env ...string,
+) (*exec.Cmd, *bytes.Buffer, io.Reader, *strings.Builder) {
 	t.Helper()
 	cmd, stdout, out := startWith(t, config, args, env...)
 	lines := bufio.NewScanner(out)
@@ -144,6 +149,16 @@ func serveWith(t *testing.T, config string, args []string, env ...string) (strin
 	for readiness(t, addr) != "ready" {
 		time.Sleep(10 * time.Millisecond)
 	}
+
+	return cmd, stdout, out, &log
+}
+
+// serveWith runs dfs start with args until it answers ready, then stops it
+// with SIGTERM, failing the test unless it exits zero; it returns the
+// standard output and the log.
+func serveWith(t *testing.T, config string, args []string, env ...string) (string, string) {
+	t.Helper()
+	cmd, stdout, out, log := readyWith(t, config, args, env...)
 
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatalf("SIGTERM: %v", err)

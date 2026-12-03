@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -390,10 +391,10 @@ func TestComposeAdaptsTheTracerToTheJournal(t *testing.T) {
 // simulated beneath the journal, a record is written and synced, the power
 // lost, and the record's bytes flipped on disk. Opened with the mark its
 // sync returned, the journal knows the record was acknowledged and does not
-// cut it as a torn tail: it refuses the open, as it does for every lost
-// synced tail until its reconcile can recover what the record held. Opened
-// with no marks, the same directory opens with the record cut and no loss
-// reported, which is the open the engine made before it passed the marks.
+// cut it as a torn tail: it opens with the record recovered as a synced loss,
+// which the engine serves as Lost. Opened with no marks, the same directory
+// opens with the record cut and no loss reported, which is the open the
+// engine made before it passed the marks.
 func TestComposeOpensTheJournalWithItsMarks(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -482,17 +483,17 @@ func TestComposeOpensTheJournalWithItsMarks(t *testing.T) {
 
 			ej, err := d.Open(ctx, dir, journal.Version{}, id, marks)
 			if c.marks {
-				if err == nil {
-					_ = ej.Close()
+				if err != nil {
+					t.Fatalf("Open with the sync's mark = %v, want the journal open with the record recovered as lost", err)
 				}
-				// Many refusals wrap ErrOpenRefused, so the check names the
-				// lost tail's own: the acknowledged record, by its segment,
-				// sequence and end, which only the mark the sync returned
-				// carries to the journal.
-				m := synced[0]
-				lost := fmt.Sprintf("segment %d: the sync's acknowledged record, sequence %d ending at %d, verifies nowhere", m.Segment, m.Sequence, m.Offset)
-				if !errors.Is(err, journal.ErrOpenRefused) || !strings.Contains(err.Error(), lost) {
-					t.Fatalf("Open with the sync's mark = %v, want ErrOpenRefused naming %q", err, lost)
+				defer func() { _ = ej.Close() }()
+				// Only the mark the sync returned proves the record synced, so
+				// only it turns the flipped record into a synced loss of its
+				// file, which the engine's replay reads as Lost.
+				if !slices.ContainsFunc(ej.Stats().Losses, func(l journal.LossEvent) bool {
+					return l.File == file && l.Synced
+				}) {
+					t.Fatalf("Open with the sync's mark reported losses %+v, want a synced loss of the flipped record's file", ej.Stats().Losses)
 				}
 				return
 			}

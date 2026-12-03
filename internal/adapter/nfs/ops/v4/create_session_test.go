@@ -130,6 +130,16 @@ func (n *node) withPool(ceiling int64) *resources.Budget {
 	return b
 }
 
+// withClock is withPool over the clock the test drives, so the renewals the
+// registry counts move only when the test advances it.
+func (n *node) withClock(clk protocol.Clock) *resources.Budget {
+	b := resources.NewBudget("sessions", 1<<30)
+	n.sessions = protocol.NewSessions(&resources.Budgets{Connection: b}, clk, &counter{})
+	n.h.Sessions = n.sessions
+
+	return b
+}
+
 // request is a COMPOUND's request on a connection, with the connection's
 // session list.
 func request(call vfs.Call, bound *protocol.Bound) *core.Request {
@@ -157,6 +167,9 @@ func (n *node) createOn(t *testing.T, r *core.Request, a ask, x adaptertest.Expe
 var (
 	builds = adaptertest.Expect{Completes: true}
 	refuse = adaptertest.Expect{}
+	// renews names a SEQUENCE the client's first past its renewal interval,
+	// whose claim calls the service's Renew once.
+	renews = adaptertest.Expect{Call: vfs.OpRenew}
 )
 
 // propose runs EXCHANGE_ID as call and answers the client and the sequence
@@ -429,6 +442,22 @@ func TestCreateSessionRetryAfterAddSessionFails(t *testing.T) {
 
 	if !n.sessions.Holds(cl) {
 		t.Error("the resend built no session")
+	}
+
+	// The resend built over the record the first request's Connect wrote, so
+	// the proposal that request left held is spent: it and its charge go, and
+	// the pool holds what one session built at the first try holds.
+	if _, ok := n.sessions.Confirm(cl); ok {
+		t.Error("the spent proposal is held after the resend built the session")
+	}
+
+	// plainAsk's one slot caches 4 KiB.
+	if want := int64(sessionBytes + slotBytes + 4096); pool.Reserved() != want {
+		t.Errorf(
+			"the pool holds %d after the resend, want the %d of one session",
+			pool.Reserved(),
+			want,
+		)
 	}
 }
 
@@ -1218,4 +1247,54 @@ func encodeRes(t *testing.T, r createSessionRes) []byte {
 	}
 
 	return buf.B
+}
+
+// A CREATE_SESSION that fails after its session was made takes the session
+// back with its limiter: the client's first session never came to be, so
+// nothing of the client stays in the registry, and the resend builds one
+// session and one limiter. The limiter of a client nothing used reads as a
+// fresh one on the wire, so the registry's count is read.
+func TestCreateSessionFailureLeavesNoLimiter(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		arm  func(rn *adaptertest.Runner)
+	}{
+		{"the confirm fails", func(rn *adaptertest.Runner) {
+			rn.Faults.Fail(vfs.OpConnect, &vfs.Delay{Cause: vfs.DelayResources})
+		}},
+		{"the record is not stored", func(rn *adaptertest.Runner) {
+			rn.Faults.Fail(vfs.OpAddSession, &vfs.Delay{Cause: vfs.DelayResources})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rn := adaptertest.NewRunner(t)
+			n := newNode(t, rn, 7)
+			cl, seq := n.propose(t, plain(rn), "c1")
+
+			tc.arm(rn)
+			wantStatus(t, n.create(t, plain(rn), plainAsk(cl, seq), builds), statusDelay)
+
+			if got := n.sessions.Limiters(); got != 0 {
+				t.Errorf("the registry holds %d limiters after the failure, want 0", got)
+			}
+
+			wantCreated(t, n.create(t, plain(rn), plainAsk(cl, seq), builds))
+
+			if got := n.sessions.Limiters(); got != 1 {
+				t.Errorf("the registry holds %d limiters after the resend, want 1", got)
+			}
+		})
+	}
+}
+
+// CREATE_SESSION naming the client ID of an NLM record is NFS4ERR_STALE_CLIENTID,
+// not a server fault from reading adapter bytes it does not hold.
+func TestCreateSessionNamingAnNLMRecord(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	n := newNode(t, rn, 7)
+	call := plain(rn)
+	id := seedNLM(t, rn, call)
+
+	wantStatus(t, n.create(t, call, plainAsk(id, 1), refuse), statusStaleClient)
+	n.sawOps(t)
 }

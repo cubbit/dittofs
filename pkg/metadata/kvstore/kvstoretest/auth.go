@@ -479,10 +479,10 @@ func testDefaultGrants(t *testing.T, kvo Opener) {
 }
 
 // RFC 7 §2.6 and RFC 16 §2.2's well-known principals: each is matched by a
-// field of the identity, never by privilege; a deny naming an unknown
-// special principal is refused, an allow naming one grants nothing; an
-// inheritable CREATOR OWNER entry is kept inherit-only; and an owner-rights
-// entry withholds what ownership implies.
+// field of the identity, never by privilege; an entry of any kind naming an
+// unknown special principal is refused (RFC 19 §2.8); an inheritable
+// CREATOR OWNER entry is kept inherit-only; and an owner-rights entry
+// withholds what ownership implies.
 func testWellKnownPrincipals(t *testing.T, kvo Opener) {
 	f := newFS(t, kvo, entity.FoldIdentity)
 	files := f.s.Files()
@@ -528,16 +528,18 @@ func testWellKnownPrincipals(t *testing.T, kvo Opener) {
 	}
 
 	unknown := entity.Principal{Kind: entity.PrincipalSpecial, ID: entity.PrincipalID{15: 0x42}}
-	if err := set(entity.ACE{Type: entity.ACEDeny, Mask: read, Who: unknown}); !isCode(err, merrs.ErrInvalidArgument) {
-		t.Errorf("a deny naming an unknown special principal was stored: %v", err)
+	for _, typ := range []entity.ACEType{entity.ACEDeny, entity.ACEAllow} {
+		if err := set(entity.ACE{Type: typ, Mask: read, Who: unknown}); !isCode(err, merrs.ErrInvalidArgument) {
+			t.Errorf("an entry of kind %v naming an unknown special principal: %v, want ErrInvalidArgument", typ, err)
+		}
+	}
+	unknownAudit := entity.ACL{Audit: []entity.ACE{{Type: entity.ACEAudit, Flags: entity.ACEFailedAccess, Mask: read, Who: unknown}}}
+	if _, err := files.SetACL(ctx, f.admin, h, unknownAudit); !isCode(err, merrs.ErrInvalidArgument) {
+		t.Errorf("an audit entry naming an unknown special principal: %v, want ErrInvalidArgument", err)
 	}
 	// No caller matches root yet, so a deny naming it would fail open.
 	if err := set(entity.ACE{Type: entity.ACEDeny, Mask: read, Who: entity.RootPrincipal}); !isCode(err, merrs.ErrInvalidArgument) {
 		t.Errorf("a deny naming root was stored: %v", err)
-	}
-	must(t, set(entity.ACE{Type: entity.ACEAllow, Mask: read, Who: unknown}))
-	if err := files.Authorize(ctx, bob, h, nil, read); err == nil {
-		t.Error("an allow naming an unknown special principal granted")
 	}
 
 	must(t, set(entity.ACE{Type: entity.ACEDeny, Flags: entity.ACEFileInherit, Mask: read, Who: entity.CreatorOwner},

@@ -496,13 +496,22 @@ func (f *file) read(fn func(*file)) {
 // two-lock shape is what closes the race. fn runs holding the file's lock
 // exclusively, and the unlock is apply's, whatever fn returns.
 func (fs *files) note(id core.FileID, fn func(*file) error) error {
+	_, err := fs.noted(id, fn)
+	return err
+}
+
+// noted is note returning the held-state delta of the update, whatever fn
+// returned: the answer a marking on a file the index holds needs to keep the
+// counters and the dirty-file list current. A file the map holds no entry of
+// answers the zero delta, which the marking of nothing describes.
+func (fs *files) noted(id core.FileID, fn func(*file) error) (HeldDelta, error) {
 	s := fs.shard(id)
 	for {
 		s.mu.Lock()
 		f := s.m[id]
 		s.mu.Unlock()
 		if f == nil {
-			return nil
+			return HeldDelta{}, nil
 		}
 		f.mu.Lock()
 		if f.gone {
@@ -510,8 +519,7 @@ func (fs *files) note(id core.FileID, fn func(*file) error) error {
 			continue
 		}
 		before := f.entries()
-		_, err := f.apply(fs, s, id, before, 0, fn)
-		return err
+		return f.apply(fs, s, id, before, 0, fn)
 	}
 }
 

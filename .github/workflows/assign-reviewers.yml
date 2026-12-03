@@ -9,16 +9,20 @@
 # PRs on each other, each reviews the other's rather than a stranger from the
 # pool. Only when that leaves nobody does it fall through to the pool.
 #
-# pull_request_target runs the copy of this file on the PR's base branch, so a
-# PR is assigned only if its base branch carries this file. That is why the
-# trigger has no branch filter: a stacked PR's base is a feature branch, and it
-# is covered as long as that branch was cut after this file landed.
-# It is safe for fork PRs because it never checks out or runs the PR's code.
+# The trigger is pull_request, not pull_request_target: GitHub blocks
+# pull_request_target on public repositories by default. A PR from a branch of
+# this repository gets the write token it needs. A PR from a fork, or one
+# Dependabot opens, gets a read-only token, so the job skips it rather than
+# fail red, and its reviewer is requested by hand. A PR that has a merge
+# conflict when it opens gets no run either, since GitHub cannot build its
+# merge ref, so it too is assigned by hand.
+# The trigger has no branch filter, so a stacked PR, whose base is a feature
+# branch, is covered too.
 
 name: Assign Reviewers
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened]
 
 permissions:
@@ -27,6 +31,7 @@ permissions:
 jobs:
   assign:
     runs-on: ubuntu-latest
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]'
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
@@ -87,10 +92,10 @@ jobs:
             pool="${pool/llucian-iws/}"
           fi
 
-          # An author outside the team (Dependabot, an outside contributor) or an
-          # emptied pool falls back to the known maintainers, not to every
-          # collaborator with write access: that list also holds bots and people
-          # who do not review here.
+          # An author missing from the table (a new teammate, or a bot that
+          # pushes a branch here) or an emptied pool falls back to the known
+          # maintainers, not to every collaborator with write access: that list
+          # also holds bots and people who do not review here.
           [ -n "${pool// /}" ] || pool=$(printf '%s\n' $known | grep -vx "$AUTHOR")
 
           pick=$(printf '%s\n' $pool | shuf -n 1)

@@ -33,8 +33,8 @@ type Content interface {
 	Deallocate(ctx context.Context, s entity.ShareID, f entity.FileID, off, n int64) error
 	Delete(ctx context.Context, s entity.ShareID, f entity.FileID) (retry <-chan error, err error)
 	Clone(ctx context.Context, srcShare entity.ShareID, src entity.FileID, dstShare entity.ShareID, dst entity.FileID, x vfs.Extent) error
-	Copy(ctx context.Context, srcShare entity.ShareID, src entity.FileID, dstShare entity.ShareID, dst entity.FileID, xs []vfs.Extent) (int64, error)
+	Copy(ctx context.Context, srcShare entity.ShareID, src entity.FileID, dstShare entity.ShareID, dst entity.FileID, xs []vfs.Extent) (int64, vfs.Verifier, error)
 	Overlay(ctx context.Context, s entity.ShareID, f entity.FileID) (o engine.Overlay, pending bool, err error)
-	Allocation(ctx context.Context, s entity.ShareID, f entity.FileID, off int64) (entity.Span, error)
+	Allocation(ctx context.Context, s entity.ShareID, f entity.FileID, off, limit int64) (entity.Span, error)
 	AwaitClones(ctx context.Context, f entity.FileID) error
 }

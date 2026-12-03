@@ -58,6 +58,13 @@ func storeErr(err error) error {
 	switch {
 	case err == nil || neutral(err):
 		return err
+	// decision: a handle the store places in another share than the call's is
+	// answered stale, not kept apart as the store keeps it, so a client drops
+	// the handle and looks the name up again. The service refuses a rename or
+	// link across shares as CrossShare before the store (same, in names.go),
+	// and admission takes the share from the handle, so the store meets one
+	// only when a handle outlived its share's binding. Withdraw it if a caller
+	// can reach the store with a share it chose apart from the handle.
 	case errors.Is(err, entity.ErrStale), errors.Is(err, entity.ErrWrongShare):
 		return fmt.Errorf("%w: %v", vfs.ErrStale, err)
 	case errors.Is(err, entity.ErrInvalidName), errors.Is(err, entity.ErrInvalidACL):

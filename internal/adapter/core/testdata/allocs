@@ -2,6 +2,6 @@
 # TestPipelineAllocs' cases, with tracing off and every log line dropped. A
 # number may only fall (RFC 20 §6.10).
 echo-bare 25
-compound-v1 55
-compound-v1-delay 55
+compound-v1 53
+compound-v1-delay 53
 chain-v2 63

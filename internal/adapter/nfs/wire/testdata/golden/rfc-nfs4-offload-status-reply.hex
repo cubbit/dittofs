@@ -1,0 +1,12 @@
+# Its reply: NFS4ERR_BAD_STATEID, as every COPY is answered synchronously and no copy stateid is
+# issued (RFC 21 section 9.4).
+00000067  # xid
+00000001  # REPLY
+00000000  # MSG_ACCEPTED
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000000  # SUCCESS
+00002729  # NFS4ERR_BAD_STATEID
+00000000  # tag: empty
+00000002  # two results
+00000016 00000000  # OP_PUTFH, NFS4_OK
+00000043 00002729  # OP_OFFLOAD_STATUS, NFS4ERR_BAD_STATEID

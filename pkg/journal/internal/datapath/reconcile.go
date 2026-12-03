@@ -627,6 +627,38 @@ func (c *Core) appendReconciled(ctx context.Context, r core.NamedRange) error {
 // and registered, its location answered for the caller to wait on, so
 // several records can share one sync.
 func (c *Core) placeReconciled(ctx context.Context, r core.NamedRange) (segment.Location, error) {
+	return c.appendOwnRecord(ctx, format.KindReconciled, 0, format.RecordBody{Reconciled: format.Reconciled{
+		Segment: r.Segment,
+		Start:   uint32(r.Start),
+		End:     uint32(r.End),
+	}})
+}
+
+// appendReconcile appends one reconcile record under seq, or a fresh number
+// where seq is zero, and syncs it, so the metadata reconcile stays owed
+// across the retirement of a segment whose reconcile or reconciled record an
+// acknowledgement took unread, and owes the reconcile from here on.
+func (c *Core) appendReconcile(ctx context.Context, seq core.Seq) error {
+	at, err := c.appendOwnRecord(ctx, format.KindReconcile, seq, format.RecordBody{})
+	if err != nil {
+		return err
+	}
+	if err := c.dur.WaitDurable(at); err != nil {
+		return err
+	}
+	c.SetReconcileOwed(true, nil)
+	return nil
+}
+
+// appendOwnRecord appends one of the journal's own records — a reconcile or
+// reconciled record, naming no file, share or extent — drawing on the
+// headroom by the reconciled class: under seq, or under a fresh sequence
+// number drawn once the headroom admitted it where seq is zero. The record
+// registers live with the liveness tracker, so no retirement unlinks its
+// segment while the debt it carries stands. It answers the record's location
+// without waiting for its sync, so the caller decides whether the record
+// waits alone or shares one sync with others.
+func (c *Core) appendOwnRecord(ctx context.Context, kind format.Kind, seq core.Seq, body format.RecordBody) (segment.Location, error) {
 	if err := ctx.Err(); err != nil {
 		return segment.Location{}, err
 	}
@@ -634,22 +666,15 @@ func (c *Core) placeReconciled(ctx context.Context, r core.NamedRange) (segment.
 	if err != nil {
 		return segment.Location{}, err
 	}
-	seq, err := c.counters.NextSeq()
-	if err != nil {
-		c.headroom.Refund(draw)
-		return segment.Location{}, err
+	if seq == 0 {
+		if seq, err = c.counters.NextSeq(); err != nil {
+			c.headroom.Refund(draw)
+			return segment.Location{}, err
+		}
 	}
-	h := format.RecordHeader{
-		Kind: format.KindReconciled,
-		Seq:  seq,
-		// The journal's own record: no file, no share, no extent — the
-		// kinds table writes them zero and refuses any other shape.
-	}
-	body := format.RecordBody{Reconciled: format.Reconciled{
-		Segment: r.Segment,
-		Start:   uint32(r.Start),
-		End:     uint32(r.End),
-	}}
+	// The journal's own record: no file, no share, no extent — the kinds
+	// table writes them zero and refuses any other shape.
+	h := format.RecordHeader{Kind: kind, Seq: seq}
 	place, err := c.streams.For(core.FileID{}).Append(h, body)
 	if err != nil {
 		c.headroom.Refund(draw)
@@ -657,7 +682,7 @@ func (c *Core) placeReconciled(ctx context.Context, r core.NamedRange) (segment.
 	}
 	c.headroom.Drawn(draw, place.Loc.Segment)
 	c.liveness.Register(reclaim.Rec{
-		Kind: format.KindReconciled,
+		Kind: kind,
 		Seg:  place.Loc.Segment,
 		Pair: index.Numbers{Seq: seq},
 		Seq:  seq,

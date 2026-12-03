@@ -40,7 +40,7 @@ type ResetDeps struct {
 	// Name is the account to reset.
 	Name string
 	// Host and Node are what the audit record names as the actor: the host
-	// the command ran on and the node identity of its bootstrap.
+	// the command ran on and its node's identity.
 	Host string
 	Node entity.NodeID
 	// Out is where the generated password is printed, once, and nothing else.

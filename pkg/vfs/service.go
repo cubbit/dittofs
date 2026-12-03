@@ -142,6 +142,8 @@ type Names interface {
 // Attributes is attributes, ACLs, xattrs and streams.
 type Attributes interface {
 	GetAttr(ctx context.Context, c Call, h Handle) (File, error)
+	// SetAttr changes a's attributes, all or none, but that a size change
+	// failing after the rest applied answers a PartialError naming them.
 	SetAttr(ctx context.Context, c Call, t Target, a AttrChange) (WCC, error)
 	// GetACL is the parts named of h's ACL, and nothing else.
 	GetACL(ctx context.Context, c Call, h Handle, parts ACLParts) (ACL, error)
@@ -178,7 +180,11 @@ type Data interface {
 	Write(ctx context.Context, c Call, ref OpenRef, off int64, src []byte, s Stability) (WriteResult, error)
 	Commit(ctx context.Context, c Call, ref OpenRef, off, length int64) (Verifier, error)
 	Deallocate(ctx context.Context, c Call, ref OpenRef, off, length int64) (WCC, error)
-	Seek(ctx context.Context, c Call, ref OpenRef, off int64, what SeekWhat) (int64, error)
+	// Seek answers ErrPastEnd from at or past the end; otherwise the first
+	// offset found, or the size with eof when none is before it; with a
+	// limit above 0, off+limit without eof when that is below the size and
+	// none is before it.
+	Seek(ctx context.Context, c Call, ref OpenRef, off int64, what SeekWhat, limit int64) (at int64, eof bool, err error)
 	// Copy copies in bounded chunks, synchronously, and may be short.
 	Copy(ctx context.Context, c Call, a CopyArgs) (CopyResult, error)
 	// Clone is atomic.
@@ -219,7 +225,7 @@ type Locking interface {
 // Shares is shares and what they report.
 type Shares interface {
 	// Root is a share's root handle; the zero ShareRef names the
-	// pseudo-root.
+	// pseudo-root, and is ErrNotFound to a host call.
 	Root(ctx context.Context, c Call, s ShareRef) (Handle, ShareInfo, error)
 	SecInfo(ctx context.Context, c Call, dir Handle, name []byte) ([]AuthFlavor, error)
 	ListShares(ctx context.Context, c Call) ([]ShareInfo, error)

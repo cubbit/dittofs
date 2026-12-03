@@ -30,6 +30,11 @@ type Subject struct {
 	// so a case that needs another file left alone commits it first. nil:
 	// the cases that need a loss are skipped, naming it.
 	Lose func(t *testing.T, f entity.FileID)
+	// PauseCopy arms the next copy to wait once its first chunk is staged:
+	// staged is closed when it waits there, with no lock of Content's held
+	// that Lose needs, and release, which may be called again, lets it
+	// finish. nil: the case that needs a copy held is skipped, naming it.
+	PauseCopy func() (staged <-chan struct{}, release func())
 	// Times reads file f's committed modification and change times from the
 	// store Content commits to. nil: the case reading them is skipped,
 	// naming it.
@@ -69,6 +74,7 @@ func Run(t *testing.T, newSubject func(t *testing.T) Subject) {
 		{"TruncateReadsBackAsEndOfFileOrZeros", truncateReadsBack},
 		{"DeallocateReadsBackAsZeros", deallocateReadsBackAsZeros},
 		{"AllocationReportsHolesAndData", allocationReportsHolesAndData},
+		{"AllocationStopsAtItsLimit", allocationStopsAtItsLimit},
 		{"DeleteLeavesNothing", deleteLeavesNothing},
 		{"CloneCopiesTheExtentHolesIncluded", cloneCopiesTheExtent},
 		{"CopyCopiesItsExtentsInOrder", copyCopiesInOrder},
@@ -76,6 +82,7 @@ func Run(t *testing.T, newSubject func(t *testing.T) Subject) {
 		{"TheAdmittedHookRunsBeforeTheChange", theAdmittedHookRunsBeforeTheChange},
 		{"TheVerifierIsStableWhileNothingIsLost", theVerifierIsStable},
 		{"ALossChangesTheVerifierAndRaisesTheLossSequence", aLossChangesTheVerifier},
+		{"ACopyAnswersTheVerifierFromBeforeItsFirstChunk", aCopyAnswersTheVerifierFromBeforeItsFirstChunk},
 		{"AnUnboundShareIsFrozen", anUnboundShareIsFrozen},
 		{"AFileOfAnotherShareIsCorrupt", aFileOfAnotherShareIsCorrupt},
 		{"BadRangesAreInvalid", badRangesAreInvalid},
@@ -149,13 +156,20 @@ type run struct {
 // wantRuns checks the span Allocation answers from each run's offset.
 func (s Subject) wantRuns(t *testing.T, f entity.FileID, want ...run) {
 	t.Helper()
+	s.wantRunsTo(t, f, 0, want...)
+}
+
+// wantRunsTo checks the span Allocation answers from each run's offset with
+// limit.
+func (s Subject) wantRunsTo(t *testing.T, f entity.FileID, limit int64, want ...run) {
+	t.Helper()
 	for _, w := range want {
-		sp, err := s.Content.Allocation(t.Context(), s.Share, f, w.off)
+		sp, err := s.Content.Allocation(t.Context(), s.Share, f, w.off, limit)
 		if err != nil {
-			t.Fatalf("Allocation(%d): %v", w.off, err)
+			t.Fatalf("Allocation(%d, limit %d): %v", w.off, limit, err)
 		}
 		if hole := sp.Class == entity.Hole; sp.Offset != w.off || sp.Length != w.n || hole != w.hole {
-			t.Errorf("Allocation(%d) = [%d, +%d) hole %v, want [%d, +%d) hole %v", w.off, sp.Offset, sp.Length, hole, w.off, w.n, w.hole)
+			t.Errorf("Allocation(%d, limit %d) = [%d, +%d) hole %v, want [%d, +%d) hole %v", w.off, limit, sp.Offset, sp.Length, hole, w.off, w.n, w.hole)
 		}
 	}
 }
@@ -283,7 +297,7 @@ func aSuspendedContentChangeLeavesTheModifyTimeAlone(t *testing.T, s Subject) {
 			return s.Content.Clone(ctx, s.Share, src, s.Share, f, vfs.Extent{Len: 2})
 		}},
 		{"copy", func(ctx context.Context, src, f entity.FileID) error {
-			_, err := s.Content.Copy(ctx, s.Share, src, s.Share, f, []vfs.Extent{{DstOff: 8, Len: 2}})
+			_, _, err := s.Content.Copy(ctx, s.Share, src, s.Share, f, []vfs.Extent{{DstOff: 8, Len: 2}})
 			return err
 		}},
 	}
@@ -415,13 +429,35 @@ func allocationReportsHolesAndData(t *testing.T, s Subject) {
 	s.wantRuns(t, f, run{0, 2, false}, run{2, 6, true}, run{9, 1, false})
 	// At or past the end of file the span is empty, whatever its class.
 	for _, off := range []int64{10, 20} {
-		sp, err := s.Content.Allocation(t.Context(), s.Share, f, off)
+		sp, err := s.Content.Allocation(t.Context(), s.Share, f, off, 0)
 		if err != nil {
 			t.Fatalf("Allocation(%d): %v", off, err)
 		}
 		if sp.Offset != off || sp.Length != 0 {
 			t.Errorf("Allocation(%d), at or past the end of file, = [%d, +%d); want [%d, +0)", off, sp.Offset, sp.Length, off)
 		}
+	}
+}
+
+// Allocation with a limit answers the run from an offset cut at the limit's
+// end where the run reaches past it, and the whole run where it ends first,
+// before the file's existence commits and after: data [0, 8), a hole [8, 16)
+// and data [16, 18).
+func allocationStopsAtItsLimit(t *testing.T, s Subject) {
+	f := s.File(t)
+	s.write(t, f, 0, "abcdefgh")
+	s.write(t, f, 16, "xy")
+	for _, when := range []string{"pending", "committed"} {
+		if when == "committed" {
+			if err := s.Content.CommitExistence(t.Context(), s.Share, f); err != nil {
+				t.Fatalf("CommitExistence: %v", err)
+			}
+		}
+		t.Run(when, func(t *testing.T) {
+			s.wantRunsTo(t, f, 3, run{0, 3, false}, run{6, 2, false}, run{8, 3, true}, run{14, 2, true}, run{16, 2, false})
+			s.wantRunsTo(t, f, 8, run{0, 8, false}, run{4, 4, false}, run{8, 8, true}, run{12, 4, true})
+			s.wantRunsTo(t, f, 100, run{2, 6, false}, run{8, 8, true}, run{17, 1, false})
+		})
 	}
 }
 
@@ -454,7 +490,7 @@ func deleteLeavesNothing(t *testing.T, s Subject) {
 	if n, err := s.Content.Read(t.Context(), s.Share, f, 0, p); n != 0 || !errors.Is(err, vfs.ErrStale) {
 		t.Errorf("Read of a released file = %q, %v; want ErrStale", p[:n], err)
 	}
-	if sp, err := s.Content.Allocation(t.Context(), s.Share, f, 0); !errors.Is(err, vfs.ErrStale) {
+	if sp, err := s.Content.Allocation(t.Context(), s.Share, f, 0, 0); !errors.Is(err, vfs.ErrStale) {
 		t.Errorf("Allocation(0) of a released file = [%d, +%d) %v, %v; want ErrStale", sp.Offset, sp.Length, sp.Class, err)
 	}
 	if _, pending, err := s.Content.Overlay(t.Context(), s.Share, f); pending || err != nil {
@@ -487,7 +523,7 @@ func cloneCopiesTheExtent(t *testing.T, s Subject) {
 func copyCopiesInOrder(t *testing.T, s Subject) {
 	src, dst := s.File(t), s.File(t)
 	s.write(t, src, 0, "abcdefgh")
-	n, err := s.Content.Copy(t.Context(), s.Share, src, s.Share, dst, []vfs.Extent{{SrcOff: 0, DstOff: 0, Len: 4}, {SrcOff: 4, DstOff: 0, Len: 4}, {SrcOff: 0, DstOff: 4, Len: 2}})
+	n, _, err := s.Content.Copy(t.Context(), s.Share, src, s.Share, dst, []vfs.Extent{{SrcOff: 0, DstOff: 0, Len: 4}, {SrcOff: 4, DstOff: 0, Len: 4}, {SrcOff: 0, DstOff: 4, Len: 2}})
 	if err != nil || n != 10 {
 		t.Fatalf("Copy = %d, %v; want 10, nil", n, err)
 	}
@@ -500,7 +536,7 @@ func copyCopiesInOrder(t *testing.T, s Subject) {
 func aRefusedCopyChangesNothing(t *testing.T, s Subject) {
 	src, dst := s.File(t), s.File(t)
 	s.write(t, src, 0, "abcdefgh")
-	n, err := s.Content.Copy(t.Context(), s.Share, src, s.Share, dst, []vfs.Extent{{SrcOff: 0, DstOff: 0, Len: 4}, {SrcOff: 4, DstOff: 4, Len: 0}})
+	n, _, err := s.Content.Copy(t.Context(), s.Share, src, s.Share, dst, []vfs.Extent{{SrcOff: 0, DstOff: 0, Len: 4}, {SrcOff: 4, DstOff: 4, Len: 0}})
 	if n != 0 || !errors.Is(err, vfs.ErrInvalid) {
 		t.Errorf("Copy with an empty second extent = %d, %v; want 0, ErrInvalid", n, err)
 	}
@@ -516,7 +552,7 @@ func aRefusedCopyChangesNothing(t *testing.T, s Subject) {
 	if err := s.Content.Clone(t.Context(), s.Share, short, s.Share, dst, past); !errors.Is(err, vfs.ErrInvalid) {
 		t.Errorf("a clone ending past the source's size = %v, want ErrInvalid", err)
 	}
-	if n, err := s.Content.Copy(t.Context(), s.Share, short, s.Share, dst, []vfs.Extent{past}); n != 0 || !errors.Is(err, vfs.ErrInvalid) {
+	if n, _, err := s.Content.Copy(t.Context(), s.Share, short, s.Share, dst, []vfs.Extent{past}); n != 0 || !errors.Is(err, vfs.ErrInvalid) {
 		t.Errorf("a copy ending past the source's size = %d, %v; want 0, ErrInvalid", n, err)
 	}
 	s.wantRead(t, dst, 0, 8, "")
@@ -541,7 +577,7 @@ func theAdmittedHookRunsBeforeTheChange(t *testing.T, s Subject) {
 	if err := s.Content.Clone(hook(refused), s.Share, src, s.Share, dst, vfs.Extent{Len: 4}); !errors.Is(err, refused) || ran != 1 {
 		t.Errorf("a clone whose hook refuses = %v, hook ran %d times; want the hook's error, once", err, ran)
 	}
-	if n, err := s.Content.Copy(hook(refused), s.Share, src, s.Share, dst, []vfs.Extent{{Len: 4}}); n != 0 || !errors.Is(err, refused) {
+	if n, _, err := s.Content.Copy(hook(refused), s.Share, src, s.Share, dst, []vfs.Extent{{Len: 4}}); n != 0 || !errors.Is(err, refused) {
 		t.Errorf("a copy whose hook refuses = %d, %v; want 0 and the hook's error", n, err)
 	}
 	s.wantRead(t, dst, 0, 8, "XXXX")
@@ -552,9 +588,10 @@ func theAdmittedHookRunsBeforeTheChange(t *testing.T, s Subject) {
 	s.wantRead(t, dst, 0, 8, "abcd")
 }
 
-// With nothing lost, every Write and Commit of the share answers one
-// verifier, whichever file and however much later, and a file's loss
-// sequence stays at 0, where every file's starts.
+// With nothing lost, every Write, Copy and Commit of the share answers one
+// verifier, whichever file and however much later, a copy of no extent and
+// one ended short included, and a file's loss sequence stays at 0, where
+// every file's starts.
 func theVerifierIsStable(t *testing.T, s Subject) {
 	f, g := s.File(t), s.File(t)
 	if seq := s.Content.LossSeq(s.Share, f); seq != 0 {
@@ -577,6 +614,77 @@ func theVerifierIsStable(t *testing.T, s Subject) {
 	got, _ = s.commit(t, g)
 	check("a commit a minute later", got)
 	check("a write a minute later", s.write(t, f, 1, "c"))
+	for what, c := range map[string]struct {
+		xs []vfs.Extent
+		n  int64
+	}{
+		"a copy":              {[]vfs.Extent{{Len: 2}}, 2},
+		"a copy of no extent": {nil, 0},
+		"a copy ended short":  {[]vfs.Extent{{DstOff: 8, Len: 2}, {SrcOff: 1, DstOff: 12, Len: 4}}, 2}, // the second ends past f's 2 bytes
+	} {
+		n, got, err := s.Content.Copy(t.Context(), s.Share, f, s.Share, g, c.xs)
+		if err != nil || n != c.n {
+			t.Fatalf("%s = %d, %v; want %d, nil", what, n, err, c.n)
+		}
+		check(what, got)
+	}
+	got, _ = s.commit(t, g)
+	check("the commit of a copy's destination", got)
+}
+
+// A copy answers the verifier sampled before its first chunk is staged: held
+// there while a loss takes a write its destination had pending, it finishes
+// under the verifier that write was answered, and the destination's Commit
+// answers another, so the client copies again. A verifier sampled as the copy
+// ends carries the loss, and equals the Commit's.
+func aCopyAnswersTheVerifierFromBeforeItsFirstChunk(t *testing.T, s Subject) {
+	if s.PauseCopy == nil || s.Lose == nil {
+		t.Skip("the Content under test cannot hold a copy after its first chunk (Subject.PauseCopy) or lose a write")
+	}
+	src, dst := s.File(t), s.File(t)
+	s.write(t, src, 0, "abcd")
+	v := s.write(t, dst, 4, "XXXX") // pending past the copy's extent, for the loss to take
+	staged, release := s.PauseCopy()
+	defer release() // a copy still held when the case fails
+	type answer struct {
+		n   int64
+		v   vfs.Verifier
+		err error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		n, v, err := s.Content.Copy(t.Context(), s.Share, src, s.Share, dst, []vfs.Extent{{Len: 4}})
+		done <- answer{n, v, err}
+	}()
+	select {
+	case <-staged:
+	case a := <-done:
+		t.Fatalf("the copy answered %d, %x, %v before it was held", a.n, a.v, a.err)
+	}
+	s.Lose(t, dst)
+	release()
+	a := <-done
+	if a.err != nil || a.n != 4 {
+		t.Fatalf("the copy held across a loss = %d, %v; want 4, nil", a.n, a.err)
+	}
+	if a.v != v {
+		t.Errorf("the copy answered verifier %x, want %x, that of a write before the loss", a.v, v)
+	}
+	var (
+		got vfs.Verifier
+		err error
+	)
+	for range 2 { // the stability point the loss failed may answer its error once
+		if got, _, err = s.Content.Commit(t.Context(), s.Share, dst, 0, 0); err == nil {
+			break
+		}
+	}
+	switch {
+	case err != nil:
+		t.Fatalf("the second Commit after the loss: %v", err)
+	case got == a.v:
+		t.Errorf("the Commit after a loss during the copy answered the copy's verifier %x", a.v)
+	}
 }
 
 // A loss changes the share's verifier and raises the file's loss sequence,
@@ -654,15 +762,15 @@ func anUnboundShareIsFrozen(t *testing.T, s Subject) {
 		"Clone to it":     func() error { return s.Content.Clone(ctx, s.Share, f, u, s.File(t), x) },
 		"Clone from it":   func() error { return s.Content.Clone(ctx, u, f, s.Share, s.File(t), x) },
 		"Copy to it": func() error {
-			_, err := s.Content.Copy(ctx, s.Share, f, u, s.File(t), []vfs.Extent{x})
+			_, _, err := s.Content.Copy(ctx, s.Share, f, u, s.File(t), []vfs.Extent{x})
 			return err
 		},
 		"Copy from it": func() error {
-			_, err := s.Content.Copy(ctx, u, f, s.Share, s.File(t), []vfs.Extent{x})
+			_, _, err := s.Content.Copy(ctx, u, f, s.Share, s.File(t), []vfs.Extent{x})
 			return err
 		},
 		"Overlay":    func() error { _, _, err := s.Content.Overlay(ctx, u, f); return err },
-		"Allocation": func() error { _, err := s.Content.Allocation(ctx, u, f, 0); return err },
+		"Allocation": func() error { _, err := s.Content.Allocation(ctx, u, f, 0, 0); return err },
 	}
 	for name, call := range calls {
 		var d *vfs.Delay
@@ -709,7 +817,7 @@ func badRangesAreInvalid(t *testing.T, s Subject) {
 		return func() error { return c.Clone(ctx, sh, src, sh, dst, x) }
 	}
 	cp := func(src, dst entity.FileID, x vfs.Extent) func() error {
-		return func() error { _, err := c.Copy(ctx, sh, src, sh, dst, []vfs.Extent{x}); return err }
+		return func() error { _, _, err := c.Copy(ctx, sh, src, sh, dst, []vfs.Extent{x}); return err }
 	}
 	calls := []struct {
 		name string
@@ -726,7 +834,8 @@ func badRangesAreInvalid(t *testing.T, s Subject) {
 		{"Deallocate below zero", func() error { return c.Deallocate(ctx, sh, f, -1, 1) }},
 		{"Deallocate of a negative length", func() error { return c.Deallocate(ctx, sh, f, 0, -1) }},
 		{"Deallocate past the largest offset", func() error { return c.Deallocate(ctx, sh, f, top, 1) }},
-		{"Allocation below zero", func() error { _, err := c.Allocation(ctx, sh, f, -1); return err }},
+		{"Allocation below zero", func() error { _, err := c.Allocation(ctx, sh, f, -1, 0); return err }},
+		{"Allocation of a negative limit", func() error { _, err := c.Allocation(ctx, sh, f, 0, -1); return err }},
 		{"Clone of no byte", clone(f, g, vfs.Extent{Len: 0})},
 		{"Clone of a negative length", clone(f, g, vfs.Extent{Len: -1})},
 		{"Clone from below zero", clone(f, g, vfs.Extent{SrcOff: -1, Len: 1})},

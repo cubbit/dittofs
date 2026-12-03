@@ -24,7 +24,7 @@ func TestAllocation(t *testing.T) {
 	check := func(step string, want []run) {
 		t.Helper()
 		for _, w := range want {
-			got, hole, err := f.s.Existence().Allocation(ctx, f.share, file, w.start)
+			got, hole, err := f.s.Existence().Allocation(ctx, f.share, file, w.start, 0)
 			if err != nil || got != entity.ExtentOf(w.start, w.end) || hole != w.hole {
 				t.Errorf("%s at %d: %v hole %v %v, want [%d,%d) hole %v", step, w.start, got, hole, err, w.start, w.end, w.hole)
 			}
@@ -36,9 +36,35 @@ func TestAllocation(t *testing.T) {
 
 	big := f.file(0)
 	f.exist(big, write(1, 0, 300*mib))
-	check2, hole, err := f.s.Existence().Allocation(ctx, f.share, big, 5)
+	check2, hole, err := f.s.Existence().Allocation(ctx, f.share, big, 5, 0)
 	if err != nil || hole || check2 != entity.ExtentOf(5, 300*mib) {
 		t.Errorf("a run past several windows: %v hole %v %v", check2, hole, err)
+	}
+}
+
+// RFC 17 §5.2: a limit stops the run at off+limit where the run reaches past
+// it, inside the first window and across several, and leaves a run that ends
+// first, or a limit of 0, at the run's own end.
+func TestAllocationStopsAtItsLimit(t *testing.T) {
+	f := newContentFix(t, nil)
+	ctx := context.Background()
+	big := f.file(0)
+	f.exist(big, write(1, 0, 300*mib))
+	for _, c := range []struct {
+		name       string
+		off, limit int64
+		end        int64
+	}{
+		{"inside the first window", 5, mib, 5 + mib},
+		{"across several windows", 5, 200 * mib, 5 + 200*mib},
+		{"at the run's end", 5, 300*mib - 5, 300 * mib},
+		{"past the run's end", 5, 400 * mib, 300 * mib},
+		{"no limit", 5, 0, 300 * mib},
+	} {
+		got, hole, err := f.s.Existence().Allocation(ctx, f.share, big, c.off, c.limit)
+		if err != nil || hole || got != entity.ExtentOf(c.off, c.end) {
+			t.Errorf("%s: Allocation(%d, limit %d) = %v hole %v %v, want [%d,%d) data", c.name, c.off, c.limit, got, hole, err, c.off, c.end)
+		}
 	}
 }
 

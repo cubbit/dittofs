@@ -875,7 +875,11 @@ Names follow `NN-what-size.sh`, the size bounding its run time (`xs` under 10 s 
   night. It sets the `system (dedicated)` commit status.
 - **A failed scenario's logs:** under the run's `system/failed/<scenario>/`, the last 4 MiB of each
   file.
-- **Known failures:** [`test/scenarios/known.yaml`](../../test/scenarios/known.yaml).
+- **Known failures:** [`test/scenarios/known.yaml`](../../test/scenarios/known.yaml). A failed
+  scenario's message ends with where `setup.sh`'s `FAIL` line says it stopped, as `exited 1: line
+  41: smbclient //127.0.0.1/used -c 'lcd /tmp; put u.bin'`, and each entry's `message:` names that
+  line and the start of its command from the `: ` before them, as `: line 41: smbclient
+  //127.0.0.1/used`.
 - **To run one yourself,** on Linux with rootless podman 5.6 or later and bash 5:
   ```bash
   test/scenarios/setup.sh 01-*.sh
@@ -1279,6 +1283,7 @@ Flags:
       --kerberos[=true|false]                     run the suite's kerberos option
       --knfsd[=true|false]                        run the suite's knfsd option
       --macos[=true|false]                        run the suite's macos option
+      --mit-gss[=true|false]                      run the suite's mit-gss option
       --no-color[=true|false]                     don't color the results, as NO_COLOR set does; without either, they're colored on a terminal
       --only strings                              run only these suites of the group
       --packages strings                          test only these packages, where a suite's commands take {packages}: they replace the patterns and --changed's selection

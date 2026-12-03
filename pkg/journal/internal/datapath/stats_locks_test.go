@@ -119,6 +119,9 @@ func statsLocks(t *testing.T, c *Core) []namedLock {
 		"counters": field(t, cv, "counters"),
 		"stream0":  reflect.ValueOf(c.streams.Stream(0)),
 	}
+	// The unread set's mutex, whose held count Stats reads beside its
+	// suspect one.
+	roots["unread"] = field(t, cv, "unread")
 	roots["dur.dir"] = field(t, roots["dur"], "dir")
 	roots["budget"] = field(t, roots["cache"], "budget")
 	ix := field(t, cv, "index")

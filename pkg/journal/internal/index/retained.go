@@ -148,6 +148,43 @@ func (s *retainedSet) add(r Retained) {
 	s.pieces = slices.Insert(s.pieces, i, r)
 }
 
+// markOffloaded turns on the offloaded bit of the retained parts inside e
+// whose version lies in [oldest, newest], cutting a piece at e's ends, and
+// returns how many it marked. It is the offload commit's statement over live
+// content a write above the caller's Through superseded: the pieces leave the
+// dirty part of the retained set, and their hold ends with the commit the
+// reader of the offer makes (the hold rules' own step).
+func (s *retainedSet) markOffloaded(e core.Extent, oldest, newest core.Version) int {
+	n := 0
+	s.edit(e, func(r Retained) bool {
+		return !r.Offloaded && r.Version.Compare(oldest) >= 0 && r.Version.Compare(newest) <= 0
+	}, func(r Retained) (Retained, bool) {
+		r.Offloaded = true
+		n++
+		return r, true
+	})
+	return n
+}
+
+// hasUnmarked reports whether any retained piece that intersects e is
+// unmarked at exactly v — the pieces a mark at v over those bytes would
+// flip, beside the held set's own answer; pieces at other versions stay as
+// they are, as the marking leaves them. Like the set's other queries it
+// walks the retained pieces whole, the O(r) of the set's own linear shape
+// — the ponytail on the set, predating this query, which shares every
+// other query's cost — and it changes nothing.
+func (s *retainedSet) hasUnmarked(e core.Extent, v core.Version) bool {
+	end := e.Off + e.Len
+	for i := range s.pieces {
+		r := &s.pieces[i]
+		if r.Extent.Off < end && r.Extent.Off+r.Extent.Len > e.Off &&
+			!r.Offloaded && r.Version.Compare(v) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // list appends every retained piece to out, in order. It costs O(r).
 func (s *retainedSet) list(out []Retained) []Retained {
 	return append(out, s.pieces...)

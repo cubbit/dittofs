@@ -256,7 +256,7 @@ the numbers are not in order and no number is missing.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R51 | The all-zeros stateid, `other` and `seqid` both zero, is an anonymous open, `Read` and `Write` on `vfs.Anonymous(h)`, checked per operation against deny modes; the all-ones stateid, `other` and `seqid` both all ones, is anonymous for `READ` and for a `SETATTR` not setting `size`, as RFC 8881 has it, and refused for `WRITE` and for a `SETATTR` setting `size` (D3); any other stateid whose `other` is all zeros or all ones is `NFS4ERR_BAD_STATEID`, the current stateid (`other` zero, `seqid` one) among them until E9 serves it | MUST | RFC 21 §5.2 (special stateids), App. D; RFC 8881 §8.2.3 (read) | T5.5, T5.8 |
-| R52 | A `READ` is clamped by its row's `Bound` hook to what is left of the record cap, answered as a short read, never below one byte; in a session the hook also lowers its room by what the session's `ca_maxresponsesize`, copied into `Request.State`, falls short of the cap and by one result head, 8 bytes, per member after `SEQUENCE`, which no bound counts | MUST | RFC 21 §2.3; RFC 20 §4.3, §4.7 (`Invocation.Bound`) | T5.8 |
+| R52 | A `READ` is clamped by its row's `Bound` hook to what is left of the record cap, every member's result head counted by core, answered as a short read, never below one byte; in a session the hook also lowers its room by what the session's `ca_maxresponsesize`, copied into `Request.State`, falls short of the cap | MUST | RFC 21 §2.3; RFC 20 §4.3, §4.7 (`Invocation.Bound`) | T5.8 |
 | R53 | A `READ`'s data is its own segment of the reply, lent by `Attach`, never copied; a `WRITE`'s is a slice of the receive buffer | MUST | RFC 21 §11 (decoding); RFC 20 §5.3 | T5.8 |
 | R54 | An `UNSTABLE4` write is `Write` with unstable stability; `DATA_SYNC` and `FILE_SYNC` are both a stable write, and the reply says `FILE_SYNC`; `COMMIT` is `Commit` | MUST | RFC 21 §9.1 | T5.8 |
 | R55 | The verifier of every `WRITE` and `COMMIT` reply is the service's, passed through; a `COMMIT` after a loss carries the changed verifier and succeeds, never success under the old one | MUST | RFC 21 §9.1, §12 (N23) | T5.8 |
@@ -420,7 +420,7 @@ snapshots (§1.2).
 - **D10. `READLINK` of a non-symlink is `NFS4ERR_INVAL`, and `NFS4ERR_WRONG_TYPE` from
   NFSv4.1.** Appendix D maps `READLINK` to `GetAttr`
   and the stored target, so the adapter reads `File.Target`; a file of another type has no target
-  to encode, and RFC 7530 §16.25.4 answers it `NFS4ERR_INVAL` and RFC 8881 §18.24.3
+  to encode, and RFC 7530 §16.25.5 answers it `NFS4ERR_INVAL` and RFC 8881 §18.24.4
   `NFS4ERR_WRONG_TYPE` (both read). This reads the
   file's type to encode a reply, not to authorise it (rule 13). A `decision:` marker, overturned
   if the service gains a `Readlink` that refuses it itself.
@@ -1088,10 +1088,10 @@ internal/vfs/
 
 - **Track:** C. **Depends on:** T5.1, T5.5, T4.2.
 - **Covers:** R5, R36, R51, R52, R53, R54, R55, R56, R57, R58, R59, R60, R61, R62, R64, R73.
-- **Deliverables:** `read.go` with its `Bound` hook (R52: the room, lowered, when `Budgeted` is set, by what
-  `protocol.State`'s `Grant` falls short of the record cap and by one 8-byte result head per member after
-  `SEQUENCE`; `ok` false where the room cannot hold one byte, as RFC 20 §4.7's `Bound`
-  says) and its data a `resources.Buf` segment through `Attach` (E4's T4.2); `write.go` with
+- **Deliverables:** `read.go` with its `Bound` hook (R52: the room, in which core counts every member's
+  result head, lowered, when `Budgeted` is set, by what `protocol.State`'s `Grant` falls short of the
+  record cap; `ok` false where the room cannot hold one byte, as RFC 20 §4.7's `Bound`
+  says), its row wrapped as a clamping row (`wrapBound(row, true)`) and its data a `resources.Buf` segment through `Attach` (E4's T4.2); `write.go` with
   the stability mapping and the verifier passed through; `commit.go`, `Commit` on
   `vfs.Anonymous(h)`, drain role flush; both through T5.5's `stateid.go`; the error rows of
   `ErrLocked` and `ErrShareViolation` on I/O, `ErrIncomplete`, `ErrGrace` and a `READ`'s short read
