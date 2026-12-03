@@ -127,10 +127,15 @@ var typedIO = []uint32{opRead, opWrite, opCommit, opSeek}
 // openerChecked are READ, WRITE and SETATTR, the operations that use an open
 // for I/O. Their ErrState (NotYours) over NFSv4.0, unless Sessioned, is the
 // open's principal check and answers NFS4ERR_ACCESS, every other NotYours
-// NFS4ERR_BAD_STATEID; and their StaleClient is the stateid's client gone,
-// NFS4ERR_BAD_STATEID, never a stale client ID, which names one the call
-// sent (RFC 21 sections 5.2 and 11.5).
+// NFS4ERR_BAD_STATEID (RFC 21 sections 5.2 and 11.5).
 var openerChecked = []uint32{opRead, opWrite, opSetAttr}
+
+// stateidOnly are the operations that present a stateid and name no client:
+// I/O through an open, CLOSE, OPEN_CONFIRM and OPEN_DOWNGRADE. Their
+// StaleClient is the stateid's client gone, NFS4ERR_BAD_STATEID, never a
+// stale client ID, which names one the call sent (RFC 21 sections 5.1 and
+// 11.5).
+var stateidOnly = []uint32{opRead, opWrite, opSetAttr, opClose, opOpenConfirm, opOpenDowngrade}
 
 // from41 is NFSv4.1 and later.
 var from41 = &core.Range{First: 1, Last: lastMinor}
@@ -399,7 +404,7 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateNotYours, Sessioned: true}, Status: core.Status(wire.NFS4ErrBadStateid)},
 		core.ErrorRow{
 			Err:    &vfs.StateError{Kind: vfs.StateStaleClient},
-			Ops:    openerChecked,
+			Ops:    stateidOnly,
 			Status: core.Status(wire.NFS4ErrBadStateid),
 		},
 		// NFS4ERR_DELEG_REVOKED is NFSv4.1's, so NFSv4.0 has no row and a

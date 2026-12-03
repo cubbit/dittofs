@@ -20,6 +20,7 @@ const (
 	opIllegal = 10044 // OP_ILLEGAL
 
 	opAccess            = 3  // OP_ACCESS
+	opClose             = 4  // OP_CLOSE
 	opCommit            = 5  // OP_COMMIT
 	opCreate            = 6  // OP_CREATE
 	opDelegPurge        = 7  // OP_DELEGPURGE
@@ -31,6 +32,8 @@ const (
 	opNVerify           = 17 // OP_NVERIFY
 	opOpen              = 18 // OP_OPEN
 	opOpenAttr          = 19 // OP_OPENATTR
+	opOpenConfirm       = 20 // OP_OPEN_CONFIRM
+	opOpenDowngrade     = 21 // OP_OPEN_DOWNGRADE
 	opPutFH             = 22 // OP_PUTFH
 	opPutPubFH          = 23 // OP_PUTPUBFH
 	opPutRootFH         = 24 // OP_PUTROOTFH
@@ -115,6 +118,13 @@ func Table(h *Handlers) *core.OpTable {
 	commitRow.Role = core.RoleFlush
 	openRow := from(0, core.Row[openArgs, openRes](opOpen, "OPEN", core.NeedsFH, h.open,
 		core.Hooks[openArgs]{Resolve: openResolve, Role: openRole}))
+	closeRow := from(0, core.Row[closeArgs, stateidRes](opClose, "CLOSE", core.NeedsFH, h.close,
+		core.Hooks[closeArgs]{Resolve: byHolder[closeArgs]}))
+	closeRow.Role = core.RoleRelease
+	openConfirmRow := from(0, core.Row[openConfirmArgs, stateidRes](opOpenConfirm, "OPEN_CONFIRM", core.NeedsFH, h.openConfirm,
+		core.Hooks[openConfirmArgs]{Resolve: byHolder[openConfirmArgs]}))
+	openDowngradeRow := from(0, core.Row[openDowngradeArgs, stateidRes](opOpenDowngrade, "OPEN_DOWNGRADE", core.NeedsFH, h.openDowngrade,
+		core.Hooks[openDowngradeArgs]{Resolve: byHolder[openDowngradeArgs]}))
 	unsupported := func(first core.Version, code uint32, name string) *core.Op {
 		return from(first, core.Row[illegalArgs, void](code, name, core.NeedsNothing, h.unsupported))
 	}
@@ -174,6 +184,9 @@ func Table(h *Handlers) *core.OpTable {
 		writeRow,
 		commitRow,
 		openRow,
+		closeRow,
+		openConfirmRow,
+		openDowngradeRow,
 		unsupported(0, opOpenAttr, "OPENATTR"),
 		unsupported(0, opDelegPurge, "DELEGPURGE"),
 		unsupported(1, opSetSSV, "SET_SSV"),

@@ -151,7 +151,8 @@ func ownedDir(t *testing.T, rn *adaptertest.Runner, names ...string) (vfs.Handle
 }
 
 // opened40 opens h for read through the service as owner of NFSv4.0 client
-// cl at seqid 1, confirms the open at seqid 2, and answers its reference.
+// cl at seqid 1, confirms the open at seqid 2, and answers its reference at
+// the seqid the confirm returned.
 func opened40(t *testing.T, rn *adaptertest.Runner, cl vfs.ClientID, owner string, h vfs.Handle) vfs.OpenRef {
 	t.Helper()
 	c := rn.Mem.Admin()
@@ -164,9 +165,11 @@ func opened40(t *testing.T, rn *adaptertest.Runner, cl vfs.ClientID, owner strin
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	if _, err := rn.Mem.ConfirmOpen(t.Context(), c, r.Ref, vfs.Seqs{Owner: &two}); err != nil {
+	seq, err := rn.Mem.ConfirmOpen(t.Context(), c, r.Ref, vfs.Seqs{Owner: &two})
+	if err != nil {
 		t.Fatalf("ConfirmOpen: %v", err)
 	}
+	r.Ref.State.Seq = seq
 	return r.Ref
 }
 

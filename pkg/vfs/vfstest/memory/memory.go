@@ -135,6 +135,14 @@ func (s *Service) Restart(t *testing.T) *Service {
 	return over(t, s.Store, s.keytab, s.faults)
 }
 
+// Revoke revokes client cl as an administrator does: every open, lock and
+// grant it holds is released, each reference kept in its revoked set and
+// answered revoked until freed, and its record kept.
+func (s *Service) Revoke(t *testing.T, cl vfs.ClientID) {
+	t.Helper()
+	must(t, s.open.Clients().Revoke(t.Context(), cl))
+}
+
 // Admin is a call by the share's administrator, proven by a ticket under
 // privacy, from 127.0.0.1, under NFSv4's profile, so its privilege counts on
 // every call: one the share admits for anything.

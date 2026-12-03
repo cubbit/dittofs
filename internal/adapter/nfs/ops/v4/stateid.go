@@ -1,6 +1,7 @@
 package v4
 
 import (
+	"context"
 	"errors"
 	"math"
 
@@ -26,11 +27,13 @@ var errBadStateid = errors.New("nfs4: a stateid that names no state")
 
 // The special stateids, each matched by its seqid and other together (RFC
 // 8881 section 8.2.3): the anonymous stateid, all zeros; the bypass stateid,
-// all ones; and NFSv4.1's current stateid, other zero and seqid one.
+// all ones; NFSv4.1's current stateid, other zero and seqid one; and the
+// invalid stateid, other zero and seqid all ones, which names nothing.
 var (
 	anonymousStateid = stateid4{}
 	bypassStateid    = stateid4{Seqid: math.MaxUint32, Other: [12]byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}}
 	currentStateid   = stateid4{Seqid: 1}
+	invalidStateid   = stateid4{Seqid: math.MaxUint32}
 )
 
 // openRef is the reference s names on r's current filehandle, for an
@@ -38,24 +41,55 @@ var (
 // SETATTR of size, and for one that does not otherwise. From NFSv4.1 the
 // current stateid stands for the one r's state holds, the stateid a member
 // before it returned, with its seqid zeroed, so that it names the state at
-// its current seqid whatever another compound made of it. It is
-// errBadStateid where none is set or the one held is a special stateid: an
-// all-zeros other, the anonymous or the invalid stateid's, is refused here,
-// before zeroing would turn it into the anonymous stateid, and an all-ones
-// other, the bypass stateid's, by its type tag, as stateRef refuses any (RFC
-// 8881 section 8.2.3, RFC 21 section 5.2). CLOSE and OPEN_DOWNGRADE, which
-// RFC 8881 exempts from the zeroing, need the substitution without it. Every
-// other stateid is read as stateRef reads it.
+// its current seqid whatever another compound made of it (held). Every other
+// stateid is read as stateRef reads it.
 func openRef(r *core.Request, s stateid4, changesData bool) (vfs.OpenRef, error) {
-	cur := r.State.(*protocol.State).Cur
-	if s == currentStateid && r.Version >= from41.First {
-		held := stateid4(cur.Stateid)
-		if !cur.HasStateid || held.Other == anonymousStateid.Other {
-			return vfs.OpenRef{}, errBadStateid
-		}
-		s = stateid4{Other: held.Other}
+	s, err := held(r, s, false)
+	if err != nil {
+		return vfs.OpenRef{}, err
 	}
-	return stateRef(s, cur.FH, changesData)
+	return stateRef(s, r.State.(*protocol.State).Cur.FH, changesData)
+}
+
+// openedRef is the open s names on r's current filehandle, for CLOSE,
+// OPEN_DOWNGRADE and OPEN_CONFIRM, which act on an open itself: from NFSv4.1
+// the current stateid stands for the one r's state holds with its seqid
+// kept, as RFC 8881 section 8.2.3 substitutes it for CLOSE and
+// OPEN_DOWNGRADE, so the open is judged at the seqid the member before
+// returned; the anonymous and bypass stateids, which name no open, are
+// errBadStateid, as is any stateid stateRef refuses. Whether the state the
+// codec reads is an open, held, stale or bad, is the service's to answer.
+func openedRef(r *core.Request, s stateid4) (vfs.OpenRef, error) {
+	s, err := held(r, s, true)
+	if err != nil {
+		return vfs.OpenRef{}, err
+	}
+	if s == anonymousStateid || s == bypassStateid {
+		return vfs.OpenRef{}, errBadStateid
+	}
+	return stateRef(s, r.State.(*protocol.State).Cur.FH, false)
+}
+
+// held is s, or from NFSv4.1, where s is the current stateid, the one r's
+// state holds, its seqid zeroed unless keepSeq. It is errBadStateid where
+// none is set or the one held is a special stateid: an all-zeros other, the
+// anonymous or the invalid stateid's, is refused here, before zeroing would
+// turn it into the anonymous stateid, and an all-ones other, the bypass
+// stateid's, by its type tag, as stateRef refuses any (RFC 8881 section
+// 8.2.3, RFC 21 section 5.2).
+func held(r *core.Request, s stateid4, keepSeq bool) (stateid4, error) {
+	if s != currentStateid || r.Version < from41.First {
+		return s, nil
+	}
+	cur := r.State.(*protocol.State).Cur
+	h := stateid4(cur.Stateid)
+	if !cur.HasStateid || h.Other == anonymousStateid.Other {
+		return stateid4{}, errBadStateid
+	}
+	if !keepSeq {
+		h.Seqid = 0
+	}
+	return h, nil
 }
 
 // stateRef is the reference s names on h. The anonymous stateid is h's
@@ -118,4 +152,54 @@ func setStateid(r *core.Request, h vfs.Handle, ref vfs.StateRef) (stateid4, erro
 	cur := &r.State.(*protocol.State).Cur
 	cur.Stateid, cur.HasStateid = protocol.Stateid(s), true
 	return s, nil
+}
+
+// byHolder is the Resolve of an operation that presents a stateid and names
+// no client: over NFSv4.0, which has no session, it marks the call to be
+// judged as the holder of the state the stateid names, leaving the call's
+// client to be set only from an owner a request names, so after an OPEN in
+// the same COMPOUND the call is that OPEN's client's (RFC 21 section 5.2 rule
+// 4, RFC 17 section 3.0); from NFSv4.1 the session's client is the call's.
+func byHolder[A any](r *core.Request, _ *A) error {
+	if r.Version < from41.First {
+		r.Call.ByHolder = true
+	}
+	return nil
+}
+
+// ownerSeqs is the Seqs of a request its owner numbered seqid: the number
+// over NFSv4.0, none from NFSv4.1, whose server ignores it (RFC 8881
+// sections 18.2.3 and 18.18.3).
+func ownerSeqs(v core.Version, seqid *uint32) vfs.Seqs {
+	if v >= from41.First {
+		return vfs.Seqs{}
+	}
+	return vfs.Seqs{Owner: seqid}
+}
+
+// refuseRef40 is refuse40 for an NFSv4.0 request presenting the reference
+// ref, whose state names the owner q numbers: err, once Refuse has advanced
+// that owner for it, or Refuse's own refusal in its place.
+func (h *Handlers) refuseRef40(ctx context.Context, c vfs.Call, ref vfs.OpenRef, q vfs.Seqs, err error) error {
+	if rerr := h.VFS.Refuse(ctx, c, ref, vfs.LockOwner{}, q, vfs.RefusedInvalid); rerr != nil {
+		return rerr
+	}
+	return err
+}
+
+// revoked40 is err, the answer of r's call through ref, once over NFSv4.0 a
+// revoke by an administrator has freed ref on its holder's behalf: NFSv4.0
+// has no FREE_STATEID, so the stateid is answered NFS4ERR_ADMIN_REVOKED once
+// and its next use NFS4ERR_BAD_STATEID (RFC 21 section 5.1). The FreeState
+// is outside the one-call rule (RFC 20 section 4.3).
+//
+// decision: a FreeState that fails is not answered, the client told the
+// revoke as the call met it; its next use of the stateid meets the revoke
+// again and is freed then. Overturned if a client is seen answered
+// NFS4ERR_ADMIN_REVOKED again for a stateid it was told was revoked.
+func (h *Handlers) revoked40(ctx context.Context, r *core.Request, ref vfs.OpenRef, err error) error {
+	if r.Version < from41.First && errors.Is(err, &vfs.StateError{Kind: vfs.StateRevoked, Admin: true}) {
+		_ = h.VFS.FreeState(ctx, r.Call, 0, ref.State)
+	}
+	return err
 }

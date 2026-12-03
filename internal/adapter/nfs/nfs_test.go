@@ -439,6 +439,8 @@ func TestEachRefusalIsAnswered(t *testing.T) {
 			call: golden(t, "rfc-nfs4-read-call"), want: golden(t, "rfc-nfs4-read-reply")},
 		{name: "a COMPOUND of a COMMIT with no current filehandle", label: "nfs4",
 			call: golden(t, "rfc-nfs4-commit-call"), want: golden(t, "rfc-nfs4-commit-reply")},
+		{name: "a COMPOUND of an OPEN_DOWNGRADE with no current filehandle", label: "nfs4",
+			call: golden(t, "rfc-nfs4-open-downgrade-call"), want: golden(t, "rfc-nfs4-open-downgrade-reply")},
 		{name: "a COMPOUND of an OPENATTR, not supported", label: "nfs4", served: true,
 			call: golden(t, "rfc-nfs4-openattr-call"), want: golden(t, "rfc-nfs4-openattr-reply")},
 		{name: "a COMPOUND of a DELEGPURGE, not supported", label: "nfs4", served: true,
