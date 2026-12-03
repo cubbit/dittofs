@@ -211,8 +211,10 @@ func (t *stormTrace) report(b *testing.B) {
 		spanDur[i] = spans[i].end.Sub(spans[i].start)
 	}
 	slices.Sort(spanDur)
+	// The rank rule jbReportP99 takes, at any percentile, over one slice.
 	q := func(t []time.Duration, p int) float64 {
-		return float64(t[(p*len(t)+99)/100-1]) / 1e3
+		rank := (p*len(t) + 99) / 100
+		return float64(t[max(rank, 1)-1]) / float64(time.Microsecond)
 	}
 	b.ReportMetric(100*float64(inflight)/float64(len(arrivals)), "joins-inflight-%")
 	b.ReportMetric(q(spreads, 50), "arrival-spread-p50-µs")
@@ -291,10 +293,14 @@ func stormRow(b *testing.B, n, streams int, files []journal.FileID) {
 			b.Fatalf("file %d: %v", w, err)
 		}
 	}
+	// The same rank rule jbReportP99 takes, at any percentile: the p-th
+	// percentile's rank rounded up, so a percentile of few samples never
+	// underflows below the first.
 	q := func(t [][]time.Duration, p int) float64 {
 		flat := slices.Concat(t...)
 		slices.Sort(flat)
-		return float64(flat[(p*len(flat)+99)/100-1]) / 1e3
+		rank := (p*len(flat) + 99) / 100
+		return float64(flat[max(rank, 1)-1]) / float64(time.Microsecond)
 	}
 	b.ReportMetric(q(syncT, 50), "sync-p50-µs")
 	b.ReportMetric(q(syncT, 99), "sync-p99-µs")
@@ -372,6 +378,13 @@ func flushDevs() []string {
 
 type diskCounts struct{ writes, flushes uint64 }
 
+const (
+	diskstatsHead    = 3      // major, minor, name: the fields before the stats
+	diskstatsWrites  = 5 - 1  // iostats.rst field 5, writes completed
+	diskstatsFlushes = 16 - 1 // iostats.rst field 16, flush requests completed (kernel 5.5 on)
+	diskstatsFields  = diskstatsHead + 17
+)
+
 // readDiskstats sums, over devs, /proc/diskstats' writes completed and flush
 // requests completed. A line is major, minor, name, then the stats the
 // kernel's Documentation/admin-guide/iostats.rst numbers from 1: field 5 is
@@ -391,11 +404,11 @@ func readDiskstats(b *testing.B, devs []string) diskCounts {
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		fs := strings.Fields(sc.Text())
-		if len(fs) < 3+17 || !slices.Contains(devs, fs[2]) {
+		if len(fs) < diskstatsFields || !slices.Contains(devs, fs[diskstatsHead-1]) {
 			continue
 		}
-		w, err1 := strconv.ParseUint(fs[3+4], 10, 64)
-		fl, err2 := strconv.ParseUint(fs[3+15], 10, 64)
+		w, err1 := strconv.ParseUint(fs[diskstatsHead+diskstatsWrites], 10, 64)
+		fl, err2 := strconv.ParseUint(fs[diskstatsHead+diskstatsFlushes], 10, 64)
 		if err1 != nil || err2 != nil {
 			b.Fatalf("bench: diskstats line %q: %v %v", sc.Text(), err1, err2)
 		}
