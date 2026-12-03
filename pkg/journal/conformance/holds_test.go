@@ -422,6 +422,37 @@ func TestRFC1A_AnEndedCutPinsNoSegment(t *testing.T) {
 	}
 }
 
+// TestRFC1A_AnEndedCutsReleasedStorageIsReclaimed checks R15's second half:
+// released held content nothing else holds is reclaimable as any superseded
+// record is, and UnreclaimedBytes falls with the retirement. The row was
+// unlandable while hold and unhold records were never droppable - an ended
+// cut pinned its segment for the journal's life, and the counter could only
+// rise. With the narrow rules the retirement the released content needs
+// takes the ended cut's records with it, and the fall names the storage its
+// segment held.
+func TestRFC1A_AnEndedCutsReleasedStorageIsReclaimed(t *testing.T) {
+	f := journaltest.New(t)
+	h, id := f.Share(0), journaltest.File(0)
+	const size = 64 << 10
+	v1 := write(t, h, id, 0, distinct(0, size))
+	seg := segmentOf(t, f, id, 0)
+	hold(t, h, 7, id, v1)
+	unhold(t, h, 7)
+	cOffload(t, h, id, v1)
+	release(t, h, id, ext(0, size))
+	if n := recordsOfKind(t, f, 11); n != 1 {
+		t.Fatalf("precondition: %d hold records on disk before the reopen, want the cut's 1", n)
+	}
+	before := f.J.Stats().UnreclaimedBytes
+
+	f.Reopen()
+	segmentGone(t, f, seg, "the retirement of a segment whose ended cut's records back nothing")
+	after := f.J.Stats().UnreclaimedBytes
+	if fall := before - after; fall <= 0 {
+		t.Fatalf("UnreclaimedBytes %d before the retirement of segment %d, %d after, want a fall: released held content nothing else holds is reclaimable as any superseded record is", before, seg, after)
+	}
+}
+
 // supersededLossOf reports whether a superseded loss event names file g at
 // version v.
 func supersededLossOf(f *journaltest.Fixture, g journal.FileID, v journal.Version) bool {
