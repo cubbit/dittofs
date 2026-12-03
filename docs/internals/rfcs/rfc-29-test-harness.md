@@ -1402,7 +1402,7 @@ There are seven, each read by one reader in `dt`:
 
 | Format | Read from | Test case | Suites |
 |---|---|---|---|
-| `exit` | the exit status | each file or entry in `tests`; without `tests`, each command of a `cmd` list, named by its first line, as the registry writes it | lint, operator, system, fio-verify, bench-smoke, cthon04, one-line suites |
+| `exit` | the exit status, and for a scenario the `FAIL` line `setup.sh` prints, where it stopped (§4.7) | each file or entry in `tests`; without `tests`, each command of a `cmd` list, named by its first line, as the registry writes it | lint, operator, system, fio-verify, bench-smoke, cthon04, one-line suites |
 | `go-json` | `go test -json` (test2json events); `dt` adds `-json -count=1` after the command's `go test`, so no result is replayed from Go's test cache. A suite whose tests need root (e2e) runs as `go test -json -count=1 -exec 'sudo -n env ...'`, which builds as the user, runs each test binary under `sudo`, and gives the same events | each test and subtest, with skips and their reasons | unit, integration, e2e |
 | `junit` | every JUnit XML file the tool writes under `{out}` | each test case, named by its `code` attribute when it has one, as pynfs's lists are keyed on it, else by `classname.name` | pynfs (`--xml`) |
 | `tap` | `prove -v`'s report on each test file, the file's TAP included | each test file, as the known-failure lists name them | pjdfstest |
@@ -1746,8 +1746,11 @@ entry without `message:` matches on the name alone, and a pass is judged on the 
 way. The message is what the reader keeps: a Go test's whole output, its logs included and its
 subtests' left out; JUnit's `message` attribute; TRX's `ErrorInfo/Message`; TAP's failing lines;
 for `exit`, the failing command and its exit status, then, for a scenario, where `setup.sh`'s
-`FAIL` line says it stopped, `line N: <command>`, without that line's time and logs directory.
-So pick text only the failure prints.
+`FAIL` line says it stopped, `line N: <command>`, without that line's time and logs directory. The
+command is as the shell traces it, its variables expanded, so scenario 91's disk check, which
+compares the free space it measured, stops at `line 19: test <n> -gt <m>` and its entry names
+`line 19: test`. A stop in the setup before the scenario has no line, only setup's last command,
+as `S=`. So pick text only the failure prints.
 
 **Scenarios.** Each one that fails today gets a known-failure entry naming its issue, and a
 `message:` naming the line it stops at, as `line 41: smbclient //127.0.0.1/used`, so the scenario
