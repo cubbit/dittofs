@@ -52,6 +52,7 @@ suites:
       - test/common/known-failures_test.sh
       - test/nfs-mount/nfstest/parse-results_test.sh   # the grader the knfsd baseline keeps
       - test/scenarios/lib/slack_test.sh       # the Slack poster and its daily threads
+      - python3 -m unittest bench.ditto.score_test  # the perf harness's own scoring and posture checks
       - scripts/hotfix_test.sh                 # hotfix.sh's version and branch checks
       - scripts/release-notes_test.sh          # release notes stay under GitHub's size limit
       - scripts/release-latest_test.sh         # only the highest final tag is latest
@@ -760,22 +761,27 @@ suites:
         fixture: { profile: memory, smb: { mount: true } }
         tier: nightly
 
-  # The nightly performance run on the dedicated host: DittoFS against Samba over SMB, scored
-  # against the night's 7-day medians (bench/ditto). It posts to the scenarios' Slack channel by
-  # their rules; dt keeps its exit status, its summary and slack.txt. Until the settings table
-  # declares the remote store's section, its DittoFS setup stops at the refused store create, and
-  # the night exits 3, the one failure its known file excuses.
-  # decision: before system, so the dedicated host's nightly runs it first, on a quiet host, and
-  # the long scenarios after it.
+  # The nightly performance run on the dedicated host: DittoFS against Samba over SMB and
+  # against the kernel's NFS server over NFS, scored against the night's 7-day medians
+  # (bench/ditto). It posts one message with the aggregate and both figures to the scenarios'
+  # Slack channel by their rules; dt keeps its exit status, its summary and slack.txt. The
+  # store's settings sections are declared as of develop, so the provisioning runs whole;
+  # the known file's entry is the SMB comparison's, exited 3, until RFC 22's negotiation
+  # lands (#7230) — the NFS comparison runs and measures in full meanwhile.
+  # decision: before system, so the dedicated host's nightly runs it first, on a quiet host;
+  # journal-bench-data follows straight after it, and the long system scenarios once the night
+  # is done.
   perf-night:
     cmd: bench/ditto/night.sh
     known: bench/ditto/known.yaml
-    env: { DT_OUT: "{out}", SLACK_DIR: /etc/dittofs-perf, SCENARIO_HOST: ditto, STOP_AFTER: "10500" }
+    env: { DT_OUT: "{out}", SLACK_DIR: /etc/dittofs-perf, SCENARIO_HOST: ditto, STOP_AFTER: "21300" }
     tier: nightly
     needs: [linux, root, host:dedicated]
-    # A night of one repeat takes about 1 h 30 min, its build and lock wait included. STOP_AFTER
-    # cuts it to end 5 minutes before the limit, so it still cleans up and posts.
-    timeout: { test: 3h }
+    # A night of one repeat runs both comparisons, about twice the SMB-only night's 1 h 30 min
+    # plus bigwrite's hundreds of GB of writes, so typically about 5 h 45 min; STOP_AFTER cuts it
+    # to end 5 minutes before the limit, so it still cleans up and posts. The first nights on
+    # the host verify the estimate and loosen it if they end cut short.
+    timeout: { test: 6h }
   # journal-bench's bodies at the small sizes (DITTOFS_BENCH_SCALE=small: blocks of 4 to 64 KiB,
   # bursts of a few MiB), ten counts of one iteration, nightly on the dedicated host: dt's
   # go-bench reader puts each night's medians in the run's summary.json (results.tests[].extra
