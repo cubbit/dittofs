@@ -725,7 +725,18 @@ internal/vfs/
   `CreateArgs.Verifier`, `createattrs` through E5's translation (T5.5's, which T5.6's `CREATE` uses) for `UNCHECKED4`, `GUARDED4` and
   `EXCLUSIVE4_1`, none for `EXCLUSIVE4`; the reply's `attrset` and `change_info4` from the result's
   `Dir`; T9.4's interim `NFS4ERR_NOTSUPP` refusal of `OPEN4_CREATE` and its `ponytail:` removed; an `EXCLUSIVE4_1` under NFSv4.0 refused `NFS4ERR_INVAL` with `Refuse` as
-  its one call (D2). Consumed by T9.11 and E6's T6.4,
+  its one call (D2). The translation is one helper, `createAttrs` in `attrs.go`, which `CREATE`
+  calls too, so a later refusal of a `createattrs` attribute is made once. An `UNCHECKED4` whose `createattrs` set `size` to zero truncates a file
+  that exists (`OverwriteOrCreate`, RFC 8881 §18.16.3) and answers `size` in `attrset`; the
+  open holds only the access it asked, the truncate's write right decided and judged against the
+  deny modes held, not held. Named refusals, `NFS4ERR_INVAL` before
+  any call: a create whose claim names no file (only `CLAIM_NULL`, `CLAIM_DELEGATE_CUR` and
+  `CLAIM_DELEGATE_PREV` carry one), and an `EXCLUSIVE4_1` setting an attribute outside
+  `suppattr_exclcreat`. The `ErrExist` row (`NFS4ERR_EXIST`) on `OPEN`. In `internal/vfs`, an
+  exclusive open (`CreateNew` with a verifier) of a taken name is `ErrExist` before any right is
+  decided where the verifier does not match (RFC 8881 §18.16.4), and is otherwise made as a
+  create, so the store answers its retry as RFC 7 §2.10 asks: the creator's retry granted as its
+  create, another caller's decided as an open of the file (a `decision:`). Consumed by T9.11 and E6's T6.4,
   which adds `acl` and `mode_umask` to the same call.
 - **Acceptance criteria:**
   - An `EXCLUSIVE4` open's retransmission answers the same create, and the `SETATTR` the client
