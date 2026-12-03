@@ -1075,6 +1075,8 @@ dt known prune SUITE [--ci] [--last N]         remove entries that matched no fa
 dt known import FILE.md KNOWN.yaml             convert a Markdown known-failure list into a known file, once;
    [--where AXIS=V,...]                        --where sets where its entries apply
 dt known baseline SUITE/CELL [RUN]             write a cell's results as its baseline file (smbtorture's)
+dt known grade SUITE TEST MESSAGE [--tier T]   grade one failure as dt run would, for a script that reports runs without dt;
+                                               print its grade and issue (known #N) and exit 0, or new and exit 1
 dt docs [--check]                              write the testing guide's suite table and dt's command reference, or check them;
                                                check the RFCs' suites paragraphs
 dt completion bash|zsh|fish|powershell         cobra's script for the shell, completing dt's arguments and flag values; a test
@@ -1480,7 +1482,14 @@ nothing and exits 75 (since #3018; it used to exit 0, #3000). `dt` reads 75 as n
 doesn't take the lock itself, so `setup.sh` stays the lock's only owner. The suite's `env` sets
 `SLACK_DIR` to a directory that doesn't exist, so `setup.sh` posts nothing to the scenarios' Slack
 channel from a run through `dt`, which reports its results itself; its own runs, such as the
-scenario cron on the dedicated host, keep their messages. The dedicated host's nightly is a `dt`
+scenario cron on the dedicated host, keep their messages, graded as `dt` grades the suite:
+`lib/report.sh` asks `dt known grade` for each failure's grade, from where its `FAIL` line says it
+stopped (§4.7). A known failure is marked known and only replies in a thread, the run's or the
+scenario's own; a new one, a known one that is new now, at the same check too, and a scenario that
+passes again post as before. A run's summary counts the known failures apart, and stays in its
+thread when they are all its failures and no scenario passed again or turned slow. Where `dt`
+can't grade within its bound, `SCENARIO_DT_TIMEOUT` (120 s), as on a host without Go to build it,
+every failure posts as new, and why goes to the run's stderr. The dedicated host's nightly is a `dt`
 run too, and its `perf-night` cell posts the night's figure: its `env` gives `SLACK_DIR` the bot's
 directory (§4.10). Both post through one library, `test/scenarios/lib/slack.sh`, to the same
 channel. The scenarios keep their own threads; any other notifier posts each result as a reply in

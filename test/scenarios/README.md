@@ -13,7 +13,8 @@ test/harness/bin/dt run system                          # the 0x to 8x scenarios
 Through `dt`, a scenario that fails is graded against [`known.yaml`](known.yaml), which lists each
 one that fails today with the issue it reproduces: any other failure is new, and a listed scenario
 that passes fails the run until its fix removes the entry. A run through `dt` posts nothing to
-Slack (`docs/internals/rfcs/rfc-29-test-harness.md`).
+Slack (`docs/internals/rfcs/rfc-29-test-harness.md`); a run of `setup.sh` itself grades its
+failures the same way for its Slack messages (Host side).
 
 ## Names
 
@@ -107,7 +108,8 @@ them. Copy `00-smb-nfs-roundtrip-gc-xs.sh` to add one, and name it as above.
 ## Host side
 
 Needs a Linux host with rootless podman 5.6 or later (it pulls with `pull --policy`), bash 5,
-`flock` (util-linux), `timeout` (coreutils) and, for Slack, `curl`; nothing is installed on it. It
+`flock` (util-linux), `timeout` (coreutils) and, for Slack, `curl`, and Go to build `dt`, which
+grades the failures it posts; nothing is installed on it. It
 uses your normal podman storage, so `podman images` lists the three images it pulls
 (`ubuntu:26.04`, `golang:1.26`, `seaweedfs:4.48`) and `podman ps` shows a running container, named
 `dittofs-<scenario>`. Its Go
@@ -161,6 +163,17 @@ usual time, so a lasting slowdown stays slow; to accept a new usual time, delete
 record in `times/`. The pass back at normal speed replies in its thread. A run of
 several scenarios (`setup.sh all`) posts one message instead and puts all of these in its thread,
 then ends with a summary there (passed, slow, failed, how long) that shows in the channel too.
+A failure that `dt` grades known, as `known.yaml` lists the scenario at the line it stopped at
+(`test/harness/bin/dt known grade`), is marked known, as `failed, known #3615`, and only replies
+in a thread, the run's or the scenario's own, so a single run's first one posts nothing. A failure
+at another line, or of a scenario with no entry, posts as above, and so does the pass that ends a
+known one. A failure whose grade changed since its last graded run, which `failed/<scenario>/grade`
+keeps, posts at the same check too, so a known failure that is new now, as when a line added above
+its stop moves it, shows in the channel (`failed, no longer known`). The summary counts the known
+failures apart, as `35 of 38 failed, all known`, and when they are all its failures and no
+scenario passed again or turned slow, it stays in the thread. Without Go, or where `dt` can't
+grade within `SCENARIO_DT_TIMEOUT` seconds (120), every failure posts as new, and why goes to
+stderr.
 The summary also charts the failures per run of the last 30 days, one character per 12 hours,
 from the fewest (`▁`) to the most (`█`). It reads them from `runs.tsv` in the cache, where each
 such run adds a row: when it started, how many failed and how many ran.

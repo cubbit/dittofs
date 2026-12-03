@@ -719,7 +719,7 @@ func runCell(ctx context.Context, c Cell, o Options, dir, commit string) (res re
 	// run once for all its tests without names, isn't retried.
 	for n := 1; n <= o.Retry && !interrupted && cellCtx.Err() == nil; n++ {
 		graded := slices.Clone(cases)
-		c.grade(graded)
+		c.Grade(graded)
 		var again, names []string
 		for i, tc := range graded {
 			switch {
@@ -781,7 +781,7 @@ func runCell(ctx context.Context, c Cell, o Options, dir, commit string) (res re
 	// The grades decide how the cell went. A new failure fails it: the note
 	// gives an exit suite's failing tests, or its failing commands, each with
 	// why, and a reader's by name. A flaky test passes, and is named.
-	c.grade(cases)
+	c.Grade(cases)
 	var names, flaky []string
 	for _, tc := range cases {
 		switch {
@@ -850,9 +850,9 @@ func (c Cell) limit(test string, lines map[string]plan.Line, first bool) time.Du
 	return limit
 }
 
-// grade grades the cell's results against its suite's known file, where the
+// Grade grades the cell's results against its suite's known file, where the
 // cell runs on this machine.
-func (c Cell) grade(cases []report.Test) {
+func (c Cell) Grade(cases []report.Test) {
 	known.Grade(cases, c.Unit.Known != "", c.Known, c.At(runtime.GOOS))
 }
 
