@@ -997,6 +997,20 @@ func (oc *offloadCall) report(id core.FileID, offloaded []core.Extent) error {
 	if oc.c.afterReportEntry != nil {
 		oc.c.afterReportEntry()
 	}
+	c := oc.c
+	// Marking holds the file's append domain, so the deltas of one file
+	// apply in one order with its writes' and the dirty-file list keeps its
+	// entry. No sync and no wait runs under the domain.
+	unlock := c.domains.Lock(id)
+	defer unlock()
+	// The capture's Through is the caller's existence word: a version an
+	// uncommitted successor kept stops being kept once the word reaches that
+	// successor, as a stamp reaching it would — the end of the keep when the
+	// stamp was lost or refused. Every report that reaches the file hands it
+	// over, under this domain and before the unlock, whatever it marks —
+	// never the offer, which takes no domain and must not wait on a repack
+	// pass holding one.
+	defer c.commitWord(id, f.through)
 	if len(marks) == 0 {
 		// Only neighbours: nothing to mark, but a report the pass outlived
 		// still answers the refusal its rule names.
@@ -1005,12 +1019,6 @@ func (oc *offloadCall) report(id core.FileID, offloaded []core.Extent) error {
 		}
 		return nil
 	}
-	c := oc.c
-	// Marking holds the file's append domain, so the deltas of one file
-	// apply in one order with its writes' and the dirty-file list keeps its
-	// entry. No sync and no wait runs under the domain.
-	unlock := c.domains.Lock(id)
-	defer unlock()
 
 	marks = mergeMarks(marks)
 	kept := marks[:0]
@@ -1108,22 +1116,6 @@ func (oc *offloadCall) report(id core.FileID, offloaded []core.Extent) error {
 			if !c.liveness.Held(seg) {
 				c.retiring.Emptied(seg, segment.Location{})
 			}
-		}
-	}
-	// The capture's Through is the caller's existence word: a version an
-	// uncommitted successor kept stops being kept once the word reaches that
-	// successor, as a stamp reaching it would — the end of the keep when the
-	// stamp was lost or refused. It is handed over here, under the domain the
-	// marking holds, never at the offer, which takes no domain and must not
-	// wait on a repack pass holding one.
-	hd, moved, err := c.index.CommittedThrough(id, f.through)
-	c.Account(hd)
-	if err != nil {
-		return err // unreachable: the update never refuses
-	}
-	for _, seg := range moved {
-		if !c.liveness.Held(seg) {
-			c.retiring.Emptied(seg, segment.Location{})
 		}
 	}
 	if marked > 0 {

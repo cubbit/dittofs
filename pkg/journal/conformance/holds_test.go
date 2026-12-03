@@ -467,3 +467,75 @@ func TestRFC1A_AnOfferThroughTheSuccessorEndsAStampKeep(t *testing.T) {
 		}
 	}
 }
+
+// TestRFC1A_ASettleThroughARemovalEndsAStampKeep checks the keep of an
+// existence-committed version whose successor is a removal with its stamp
+// lost: a removal is never offered, so no report carries the caller's word;
+// the Settle through the removal is that word (RFC 1 §3.10: metadata has
+// recorded every removal up to it), and it ends the keep. A deallocate and a
+// delete, one per share.
+func TestRFC1A_ASettleThroughARemovalEndsAStampKeep(t *testing.T) {
+	f := journaltest.New(t)
+	const n = 64 << 10
+	for k, leg := range []string{"deallocate", "delete"} {
+		t.Run(leg, func(t *testing.T) { settleEndsAStampKeep(t, f, k, leg, n) })
+	}
+}
+
+// settleEndsAStampKeep is one leg of the row above: share k's file, its
+// stamped v1 removed by leg, then settled through the removal.
+func settleEndsAStampKeep(t *testing.T, f *journaltest.Fixture, k int, leg string, n int) {
+	{
+		h, id := f.Share(k), journaltest.File(k)
+		v1 := write(t, h, id, 0, distinct(k, n))
+		existence(t, h, id, v1, journal.SnapshotCut(60+k))
+		var vr journal.Version
+		var err error
+		if leg == "deallocate" {
+			vr, err = h.Deallocate(t.Context(), id, journal.Extent{Off: 0, Len: int64(n)})
+		} else {
+			vr, err = h.Delete(t.Context(), id)
+		}
+		if err != nil {
+			t.Fatalf("share %d: %s: %v", k, leg, err)
+		}
+		syncFile(t, h, id) // the removal's existence commits; its stamp is lost
+		if !retainedAt(t, f, id, v1) {
+			t.Fatalf("share %d: v1 left at the %s before any word of its existence", k, leg)
+		}
+		h.Settle(id, vr)
+		// The ending runs aside the Settle, which never waits on the
+		// file's append domain: the row waits on the condition itself.
+		if !settles(func() bool { return !retainedAt(t, f, id, v1) }) {
+			t.Fatalf("share %d: v1 is still retained after the Settle through the %s %v", k, leg, vr)
+		}
+	}
+}
+
+// TestRFC1A_AReportThatMarksNothingStillCarriesItsWord checks that a report
+// whose extents are already marked — so it appends and marks nothing — still
+// hands the index its capture's word, which ends a stamp keep its successor
+// reaches.
+func TestRFC1A_AReportThatMarksNothingStillCarriesItsWord(t *testing.T) {
+	f := journaltest.New(t)
+	const n = 64 << 10
+	for k := range 2 {
+		h, id := f.Share(k), journaltest.File(k)
+		v1 := write(t, h, id, 0, distinct(k, n))
+		existence(t, h, id, v1, journal.SnapshotCut(70+k))
+		v2 := write(t, h, id, 0, distinct(20+k, n))
+		syncFile(t, h, id) // v2's existence commits; its stamp is lost
+		offerOnce(t, h, id, v2, func(o journal.Offer) []journal.Extent {
+			put := extentsOf(o.Dirty)
+			// The extents are marked by another path first, so the report
+			// below finds nothing left to mark.
+			if err := h.MarkOffloaded(t.Context(), id, put, v2, v2); err != nil {
+				t.Fatalf("share %d: MarkOffloaded: %v", k, err)
+			}
+			return put
+		})
+		if retainedAt(t, f, id, v1) {
+			t.Fatalf("share %d: v1 is still retained after a report through v2 that marked nothing", k)
+		}
+	}
+}

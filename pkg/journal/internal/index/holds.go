@@ -299,10 +299,9 @@ func (ix *Index) AddStamp(id core.FileID, s Stamp) (HeldDelta, []core.SegmentID,
 func (ix *Index) CommittedThrough(id core.FileID, through core.Version) (HeldDelta, []core.SegmentID, error) {
 	var m touched
 	hd, err := ix.fs.noted(id, func(f *file) error {
-		if through.Compare(f.word) <= 0 {
-			return nil
+		if through.Compare(f.word) > 0 {
+			f.word = through
 		}
-		f.word = through
 		f.retained.touched = &m
 		defer func() { f.retained.touched = nil }()
 		f.retained.drop(whole, func(r Retained) bool {
@@ -311,6 +310,24 @@ func (ix *Index) CommittedThrough(id core.FileID, through core.Version) (HeldDel
 		return nil
 	})
 	return hd, m.named(), err
+}
+
+// RaiseWord records through as id's word of committed existence, as
+// CommittedThrough does, but moves no byte: it answers whether a Kept piece
+// now owes its drop, which CommittedThrough, under the file's append domain,
+// then makes. A lift or any other drop that runs first reads the word too.
+// It creates no entry.
+func (ix *Index) RaiseWord(id core.FileID, through core.Version) (owed bool) {
+	_, _ = ix.fs.noted(id, func(f *file) error {
+		if through.Compare(f.word) > 0 {
+			f.word = through
+		}
+		owed = slices.ContainsFunc(f.retained.pieces, func(r Retained) bool {
+			return r.Kept && !r.Reconcile && !f.keepsRetained(r)
+		})
+		return nil
+	})
+	return owed
 }
 
 // StampLive reports whether a stamp of id through version through still has

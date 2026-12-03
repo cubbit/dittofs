@@ -12,6 +12,18 @@ import "github.com/cubbit/dittofs/pkg/journal/internal/core"
 // markers untouched — the re-test names only records already droppable by
 // the index's own answer, the same answer any later event of the file
 // would give.
+//
+// v is also the caller's word that metadata has committed every change of
+// the file up to it (RFC 1 §3.10), so it ends, as a stamp reaching it would,
+// what an existence-committed version was kept for until a successor at or
+// below v committed — the word a removal, which no offer carries, gives
+// only here. That ending moves the file's bytes, so it holds the file's
+// append domain as every mover does; Settle itself never waits on that
+// domain, which a write holds across its append: the word is recorded at
+// once, moving no byte, so every later drop reads it, and the drop it owes
+// now runs aside, as one more call of the share that Close drains — only
+// when the word ends a keep of a file the share owns, the rare case of a
+// successor whose stamp was lost.
 func (c *Core) Settle(s *Share, id core.FileID, v core.Version) {
 	exit, err := s.enter()
 	if err != nil {
@@ -19,6 +31,16 @@ func (c *Core) Settle(s *Share, id core.FileID, v core.Version) {
 	}
 	defer exit()
 	c.index.SettleFor(s.Tag, id, v)
+	if c.checkTag(s, id) == nil && c.index.RaiseWord(id, v) {
+		if exitWord, err := s.enter(); err == nil {
+			go func() {
+				defer exitWord()
+				unlock := c.domains.Lock(id)
+				c.commitWord(id, v)
+				unlock()
+			}()
+		}
+	}
 	// The settle's relay to the liveness tracker, fired only after the
 	// index settle ran: the re-test event a registered removal or loss
 	// record of the file waits to be released by.

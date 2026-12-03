@@ -345,3 +345,17 @@ func (c *Core) appendHoldKind(s *Share, k format.Kind, id core.FileID, v core.Ve
 	})
 	return pl.Loc, nil
 }
+
+// commitWord hands the index the caller's word that the existence of id's
+// versions up to through has committed (CommittedThrough), accounts what it
+// ended and offers the segments it emptied. The caller holds id's append
+// domain, as every mover of the file's bytes does.
+func (c *Core) commitWord(id core.FileID, through core.Version) {
+	hd, moved, _ := c.index.CommittedThrough(id, through) // its update never refuses
+	c.Account(hd)
+	for _, seg := range moved {
+		if !c.liveness.Held(seg) {
+			c.retiring.Emptied(seg, segment.Location{})
+		}
+	}
+}
