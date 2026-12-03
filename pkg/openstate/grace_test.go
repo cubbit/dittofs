@@ -1513,7 +1513,7 @@ func TestRestartLeasesListedClients(t *testing.T) {
 	f.mustLock(t, b, in(5), LockReq{Owner: owner(b, "lo"), Ranges: []LockRange{x(0, 10)}})
 
 	g := f.restart(t)
-	g.pass(t, leasePeriod+sweepEvery, b.Client)
+	g.pass(t, leasePeriod+SweepEvery, b.Client)
 	g.sweep(ctx)
 	g.sweep(ctx)
 	if _, err := f.fs.Store.Clients().Get(ctx, a.Client); err == nil {
@@ -1578,7 +1578,7 @@ func TestCollisionBeforeServeLeavesAStatefulClient(t *testing.T) {
 			g := unstarted(t, f.fs, f.clock)
 			g.start(t, nil)
 			_ = take(g, nfs("a", 2, entity.NewUser())) // refused: the name is a's
-			g.clock.advance(leasePeriod + sweepEvery)
+			g.clock.advance(leasePeriod + SweepEvery)
 			g.sweep(ctx)
 			if got := g.sink.endedOf(a.Client); len(got) != 0 {
 				t.Errorf("a client whose shard is not served yet was expired by another principal's %s: ended %v", name, got)
@@ -1609,7 +1609,7 @@ func TestSilentClientsNameLapsesAfterARestart(t *testing.T) {
 					if !errors.Is(err, ErrClientInUse) {
 						t.Fatalf("another principal, at the name's first collision since the restart: %v, want ErrClientInUse", err)
 					}
-					f.pass(t, leasePeriod+sweepEvery)
+					f.pass(t, leasePeriod+SweepEvery)
 					err = take(f, other)
 				}
 				if err != nil {

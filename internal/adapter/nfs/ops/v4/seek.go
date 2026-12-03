@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
-	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/translate"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -68,7 +67,7 @@ func seekWhat(w uint32) (vfs.SeekWhat, error) {
 // NFS4ERR_UNION_NOTSUPP. Overturned if the reference server is found to
 // answer such a caller's refusal first.
 func (h *Handlers) seek(ctx context.Context, r *core.Request, a seekArgs) (seekRes, error) {
-	ref, err := openRef(a.Stateid, r.State.(*protocol.State).Cur.FH, false)
+	ref, err := openRef(r, a.Stateid, false)
 	if err != nil {
 		return seekRes{}, err
 	}

@@ -27,19 +27,26 @@ type setattrRes struct {
 // part, those it applied: the attributes translated first, then the stateid
 // read as openRef reads it, a size counting as a change of data, then the
 // owner strings found, then the ACL attributes translated, their whos found,
-// into one ACL set, so a refusal of any of them makes no SetAttr. An owner
-// or group sent as 65534 that the file's own is written as is left out of
-// the change, still answered as set. The ACL set and mode_set_masked's mask
-// ride the same SetAttr, which judges who may set each part and applies
-// them with the other attributes, before a size (RFC 21 section 11.3).
+// into one ACL set, so a refusal of any of them makes no SetAttr. The open,
+// lock state or delegation the stateid names is the change's open, which the
+// service judges; an anonymous one is none. An owner or group sent as 65534
+// that the file's own is written as is left out of the change, still
+// answered as set. The ACL set and mode_set_masked's mask ride the same
+// SetAttr, which judges who may set each part and applies them with the
+// other attributes, before a size (RFC 21 section 11.3).
 func (h *Handlers) setattr(ctx context.Context, r *core.Request, a setattrArgs) (setattrRes, error) {
 	attrs, err := a.Attrs.attrs()
 	if err != nil {
 		return setattrRes{}, err
 	}
 	fh := r.State.(*protocol.State).Cur.FH
-	if _, err := openRef(a.Stateid, fh, a.Attrs.has(attrSize)); err != nil {
+	ref, err := openRef(r, a.Stateid, a.Attrs.has(attrSize))
+	if err != nil {
 		return setattrRes{}, err
+	}
+	t := vfs.Target{H: fh}
+	if ref.Kind != vfs.RefAnonymous {
+		t.Open = &ref
 	}
 	set := a.Attrs.Mask
 	if err := h.keepNobody(ctx, r.Call, fh, &a.Attrs); err != nil {
@@ -52,7 +59,7 @@ func (h *Handlers) setattr(ctx context.Context, r *core.Request, a setattrArgs) 
 	if err != nil {
 		return setattrRes{}, err
 	}
-	if _, err := h.VFS.SetAttr(ctx, r.Call, vfs.Target{H: fh}, vfs.AttrChange{Attrs: attrs, ModeMask: a.Attrs.modeMask(), ACL: acl}); err != nil {
+	if _, err := h.VFS.SetAttr(ctx, r.Call, t, vfs.AttrChange{Attrs: attrs, ModeMask: a.Attrs.modeMask(), ACL: acl}); err != nil {
 		// A change applied in part answers, with its error, the attributes
 		// it set (RFC 8881 section 18.30.4); any other failure set none.
 		var p *vfs.PartialError

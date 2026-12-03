@@ -125,16 +125,21 @@ const (
 	NFS4ErrNoFileHandle      uint32 = 10020 // NFS4ERR_NOFILEHANDLE
 	NFS4ErrMinorVersMismatch uint32 = 10021 // NFS4ERR_MINOR_VERS_MISMATCH
 	NFS4ErrStaleClientID     uint32 = 10022 // NFS4ERR_STALE_CLIENTID
+	NFS4ErrStaleStateid      uint32 = 10023 // NFS4ERR_STALE_STATEID
+	NFS4ErrOldStateid        uint32 = 10024 // NFS4ERR_OLD_STATEID
 	NFS4ErrBadStateid        uint32 = 10025 // NFS4ERR_BAD_STATEID
+	NFS4ErrBadSeqid          uint32 = 10026 // NFS4ERR_BAD_SEQID
 	NFS4ErrNotSame           uint32 = 10027 // NFS4ERR_NOT_SAME
 	NFS4ErrSymlink           uint32 = 10029 // NFS4ERR_SYMLINK
 	NFS4ErrRestoreFH         uint32 = 10030 // NFS4ERR_RESTOREFH
 	NFS4ErrAttrNotSupp       uint32 = 10032 // NFS4ERR_ATTRNOTSUPP
 	NFS4ErrBadXDR            uint32 = 10036 // NFS4ERR_BADXDR
+	NFS4ErrLocksHeld         uint32 = 10037 // NFS4ERR_LOCKS_HELD
 	NFS4ErrBadOwner          uint32 = 10039 // NFS4ERR_BADOWNER
 	NFS4ErrBadName           uint32 = 10041 // NFS4ERR_BADNAME
 	NFS4ErrOpIllegal         uint32 = 10044 // NFS4ERR_OP_ILLEGAL
 	NFS4ErrFileOpen          uint32 = 10046 // NFS4ERR_FILE_OPEN
+	NFS4ErrAdminRevoked      uint32 = 10047 // NFS4ERR_ADMIN_REVOKED
 	NFS4ErrBadSession        uint32 = 10052 // NFS4ERR_BADSESSION
 	NFS4ErrBadSlot           uint32 = 10053 // NFS4ERR_BADSLOT
 	NFS4ErrCompleteAlready   uint32 = 10054 // NFS4ERR_COMPLETE_ALREADY
@@ -152,6 +157,7 @@ const (
 	NFS4ErrNotOnlyOp         uint32 = 10081 // NFS4ERR_NOT_ONLY_OP
 	NFS4ErrWrongCred         uint32 = 10082 // NFS4ERR_WRONG_CRED
 	NFS4ErrWrongType         uint32 = 10083 // NFS4ERR_WRONG_TYPE
+	NFS4ErrDelegRevoked      uint32 = 10087 // NFS4ERR_DELEG_REVOKED
 	NFS4ErrUnionNotSupp      uint32 = 10090 // NFS4ERR_UNION_NOTSUPP
 )
 

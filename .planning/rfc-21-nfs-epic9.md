@@ -182,7 +182,7 @@ so that subtasks and tests can cite them.
 | R12 | `TEST_STATEID` answers per stateid without changing state; `TEST_STATEID` and `FREE_STATEID` resolve each stateid by its shard and index, never through the current filehandle; a stateid of a removed or retired share is `NFS4ERR_BAD_STATEID` and never flagged revoked | MUST | RFC 21 §5.2, §11.5 (`ErrStale`), App. D (`TEST_STATEID`) | T9.10 |
 | R13 | `FREE_STATEID` frees any stateid in the client's revoked set, answering `NFS4_OK`, and a lock state holding no locks, alone and never its owner's other lock state; a lock state holding locks, a live open or a live delegation is `NFS4ERR_LOCKS_HELD`; one that resolves to nothing is `NFS4ERR_STALE_STATEID` or `NFS4ERR_BAD_STATEID`, never success | MUST | RFC 21 §5.2, §11.5 (`LocksHeld`), App. D (`FREE_STATEID`) | T9.10 |
 | R14 | An NFSv4.0 stateid an administrator revoked is answered `NFS4ERR_ADMIN_REVOKED` once by any operation presenting it (`CLOSE`, `OPEN_CONFIRM`, `OPEN_DOWNGRADE`, `LOCK`, `LOCKU`, `READ`, `WRITE`, `SETATTR`), then the adapter calls `FreeState` for it on the client's behalf, so its next use is `NFS4ERR_BAD_STATEID` | MUST | RFC 21 §5.1, §11.5 (`Revoked`); RFC 20 §4.3 | T9.6, T9.8, T9.9 |
-| R15 | `ErrState` (`Revoked`) is answered by its cause: `NFS4ERR_ADMIN_REVOKED` for state an administrator revoked, `NFS4ERR_DELEG_REVOKED` for a delegation revoked at its recall deadline; an expired client's stateid is `NFS4ERR_BAD_STATEID`, never `NFS4ERR_STALE_CLIENTID`, and `NFS4ERR_EXPIRED` is never answered | MUST | RFC 21 §11.5 (`Revoked`, `StaleClient`), §5.1 | T9.3 |
+| R15 | `ErrState` (`Revoked`) is answered by its cause: `NFS4ERR_ADMIN_REVOKED` for state an administrator revoked, `NFS4ERR_DELEG_REVOKED` for a delegation revoked at its recall deadline; an expired client's stateid is `NFS4ERR_BAD_STATEID`, never `NFS4ERR_STALE_CLIENTID`, and `NFS4ERR_EXPIRED` is never answered | MUST | RFC 21 §11.5 (`Revoked`, `StaleClient`), §5.1 | T9.3, T9.6, T9.8 |
 | R59 | Over NFSv4.1 the opener's principal is checked beside rule 4 on every use of an open: a `READ`, `WRITE` or `SETATTR` under an open or lock stateid from another principal is `ErrState` (`NotYours`), answered `NFS4ERR_BAD_STATEID` as §11.5 answers every `NotYours` but NFSv4.0 I/O's, except from the machine principal of a client under `SP4_MACH_CRED`, which open state admits as the record's `Owner` | MUST | RFC 21 §5.2 rule 5, §11.5 (`NotYours`); RFC 14 §2.2 | T9.9 |
 
 **Opens**
@@ -448,7 +448,7 @@ and §4.2 carry, which become markers (rule 9).
 ```text
 internal/adapter/nfs/
   ops/v4/
-    stateid.go                 T9.3  every stateid to an OpenRef and back, the current stateid
+    stateid.go                 T9.3  every stateid to an OpenRef, the current stateid; T9.4 the way back
     open.go                    T9.4  OPEN: share_access and share_deny, claims, owners; T9.5 its create
     openconfirm.go, opendowngrade.go, close.go   T9.6
     lock.go, lockt.go, locku.go, releaselockowner.go   T9.8  the LockReq translation and LOCK4denied (D4)
@@ -586,34 +586,43 @@ internal/vfs/
 - **Track:** C. **Depends on:** S2, T5.5, T1.1.
 - **Covers:** R1, R2, R3, R4, R5, R10, R11, R15, R42, R43, R44, R45.
 - **Deliverables:** `stateid.go`, E5's function extended: an open, lock or delegation stateid
-  decoded by `pkg/vfs`'s codec into an `OpenRef` carrying the current filehandle, the NFSv4.1
-  current stateid taken from `protocol.State`'s `Cur` (none set, `NFS4ERR_BAD_STATEID`), and the
-  encode of a returned `StateRef` with its `seqid`; a helper each sequenced member uses to set
-  `Cur`'s stateid with `SetFH`; the rows of `OldState`, `BadState`, `StaleState`, `NotYours` (both
-  forms, D-free: the `Sessioned` flag picks the status), `Revoked` (both causes), `BadSeqID` and
-  `LocksHeld`; `FuzzStateid`; §11.6's golden file of stateids and of these rows, for NFSv4.0 and
+  decoded by `pkg/vfs`'s codec into an `OpenRef` carrying the current filehandle, and the NFSv4.1
+  current stateid taken from `protocol.State`'s `Cur` with its `seqid` zeroed (RFC 8881 §8.2.3; none
+  set, or a special one set, `NFS4ERR_BAD_STATEID`); the rows of `OldState`, `BadState`,
+  `StaleState`, `NotYours` (both forms, D-free: the `Sessioned` flag picks the status), `StaleClient`
+  on `READ`, `WRITE` and `SETATTR` (R15), `Revoked` (both causes), `BadSeqID` and `LocksHeld`;
+  `FuzzStateid`, its round trip through `pkg/vfs`'s encode; the way back, a returned `StateRef` set
+  as the current stateid, is T9.4's, beside its first caller; §11.6's golden file of stateids and of these rows, for NFSv4.0 and
   NFSv4.1. E5's D3 `decision:` withdrawn. Consumed by T9.4 to T9.10, E10's delegation stateids
   and E12's `COPY` and `CLONE`.
 - **Acceptance criteria:**
   - An open, lock and delegation stateid each reach the service as the `OpenRef` its bytes name,
     the current filehandle in it.
-  - Under NFSv4.1, the current stateid after a member that set one is that stateid; after `SetFH`
-    alone, `NFS4ERR_BAD_STATEID`. Under NFSv4.0 its bytes are an ordinary stateid.
+  - Under NFSv4.1, the current stateid after a member that set one is that stateid with its
+    `seqid` zeroed; after `SetFH`, `NFS4ERR_BAD_STATEID`, and so where the one set is special.
+    Under NFSv4.0 its bytes are an ordinary stateid.
   - Each row answers §11.5's status, `NotYours` `NFS4ERR_ACCESS` for a v4.0 `READ`, `WRITE` or
     `SETATTR` unless `Sessioned`, and `NFS4ERR_BAD_STATEID` everywhere else, NFSv4.1's I/O
-    included.
-- **Tests:** on `nfsharness` against `memory.New`: a `READ` under an open stateid minted through
-  the service, then under the same `other` with an older and a newer `seqid` (catch a `seqid`
+    included; `StaleClient` `NFS4ERR_BAD_STATEID` on `READ`, `WRITE` and `SETATTR`.
+- **Tests:** on `nfsharness` against `memory.New`: a `SETATTR`, a `READ` and a `WRITE` under an
+  open stateid minted through the service, then under the same `other` with an older and a newer `seqid` (catch a `seqid`
   dropped, R4), and with the open's `seqid` 1 a presented 0xFFFFFFFF, `NFS4ERR_OLD_STATEID`
   (catches the wrap judged by value, R4), and a mangled shard byte (catches a stateid resolved through a table of the
   adapter's, R1); a stateid with an earlier instance's bits after the shard's instance rose
   through `memory.New`, `NFS4ERR_STALE_STATEID`, and the same bits current, `NFS4ERR_BAD_STATEID`
   (catches the bits dropped before the lookup, R3); a stateid of another file's open with this
-  file's handle, `NFS4ERR_BAD_STATEID` (catches the handle left out of the `OpenRef`, R11); the
-  current stateid with and without a member before it (R10); each row through `vfstest.Faults`
+  file's handle, `NFS4ERR_BAD_STATEID` (R11), and the handle in the `OpenRef` the service records
+  for each stateid kind (catches the handle left out, which the service's search of the target's
+  file for the open hides from the first test); the
+  current stateid set, then cleared by `SetFH`, then set again after another compound raised the
+  open's `seqid` (catches the `seqid` kept, R10); an NFSv4.0 `SETATTR` marked `ByHolder` once the
+  holder's lease ran out on `memory.New`'s clock, before a sweep ends its state,
+  `NFS4ERR_BAD_STATEID` (catches `StaleClient` answered `NFS4ERR_STALE_CLIENTID`, R15); each row through `vfstest.Faults`
   against its golden status (catches a row swapped, R15, R45); `FuzzStateid` (R43). No test double.
 - **Rules:** rule 3: the refusal is a named value for the `stateid` reason; rule 12: lands with its
-  first consumers, E5's `READ`, `WRITE` and `SETATTR`, whose open-stateid half is T9.9.
+  first consumers, E5's `READ`, `WRITE` and `SETATTR`, whose open-stateid half is T9.9; `SETATTR`
+  passes the reference as `vfs.Target`'s open, and the anonymous one as none; `READ` and `WRITE`
+  pass it to `Read` and `Write`.
 
 ### T9.4 `OPEN`: access and deny, claims, owners
 
@@ -631,7 +640,11 @@ internal/vfs/
   ID and the handler reading `Record`'s `ClientRecNFS4.Minor` through T8.2's `DecodeClientRec` first
   (R7); one `Open`; the reply's stateid, `OPEN4_RESULT_CONFIRM` from `Confirm`,
   `OPEN4_RESULT_LOCKTYPE_POSIX`, `change_info4` from the result's `Dir`, `OPEN_DELEGATE_NONE`;
-  the new file made current with its stateid; the drain role, a flush for the delegation-current
+  the new file made current with its stateid through `setStateid`, the helper every member that
+  returns a stateid uses: the service's `StateRef` spelled by `pkg/vfs`'s codec with its `seqid`
+  and set as `Cur`'s stateid with `SetFH`, refusing the zero `StateRef`, which the codec spells as
+  the anonymous stateid (T9.6's NFSv4.1 `CLOSE` sets the special invalid stateid as current, D6,
+  by a path of its own that accepts tag 0); the drain role, a flush for the delegation-current
   claims and none otherwise; the rows of `ErrShareViolation` (`NFS4ERR_SHARE_DENIED`), `NoGrace`,
   `NoReclaim` and `ReclaimConflict`; `FuzzShareAccess`; golden files of `share_access` and
   `share_deny` pairs and claim types; the row's `Cacheable` false (D12). Opens with no create only: the create is T9.5. Consumed by
@@ -702,15 +715,16 @@ internal/vfs/
 **Subtask T9.6 estimate: 2.75 man-days.**
 
 - **Track:** C. **Depends on:** T9.4, T9.1.
-- **Covers:** R4, R6, R14, R23, R24, R25, R26, R27, R46, R47, R48, R61.
+- **Covers:** R4, R6, R14, R15, R23, R24, R25, R26, R27, R46, R47, R48, R61.
 - **Deliverables:** `openconfirm.go` (`ConfirmOpen`, minor version 0 only), `opendowngrade.go`
   (`Downgrade`, the access and deny through T9.4's translation, its refusal under NFSv4.0 passed to
   `Refuse` (D2)), `close.go` (`Close`, its reply's
   stateid by D6, its drain role a release); each with its seqid as `Seqs`, the stateid it answers
   set as the current one, each row's `Cacheable` false (D12); the NFSv4.0 helper every handler presenting a stateid calls after
   `ErrState` (`Revoked`), answering `NFS4ERR_ADMIN_REVOKED` and then calling `FreeState` for that
-  reference on the client's behalf (R14), used here and by T9.8 and T9.9. Consumed by T9.7, T9.11
-  and E16.
+  reference on the client's behalf (R14), used here and by T9.8 and T9.9; the three operations
+  joining T9.3's operations whose `StaleClient` is `NFS4ERR_BAD_STATEID` (R15). Consumed by T9.7,
+  T9.11 and E16.
 - **Acceptance criteria:**
   - `OPEN_CONFIRM` and `OPEN_DOWNGRADE` answer the `seqid` the service returned; `CLOSE` answers
     D6's stateid by minor version.
@@ -729,7 +743,9 @@ internal/vfs/
   seqid, served (catches `ADMIN_REVOKED` treated as exempt, R26); an `OPEN_DOWNGRADE` with an
   unknown `share_access` bit, then the owner's next request at the next seqid, served (R26); D6's
   reply stateid as a pure function of the presented one, `seqid` 0xFFFFFFFF answering 1 (catches
-  D6's wrap to 0, R27), since no open reaches that `seqid` in a test; each row's `Cacheable` beside its `Role`, false (catches a seqid-bearing row stored in
+  D6's wrap to 0, R27), since no open reaches that `seqid` in a test; a v4.0 `OPEN_CONFIRM`,
+  `OPEN_DOWNGRADE` and `CLOSE` after their client's lease ended, each `NFS4ERR_BAD_STATEID`
+  (catches `NFS4ERR_STALE_CLIENTID`, R15); each row's `Cacheable` beside its `Role`, false (catches a seqid-bearing row stored in
   E3's cache beside the owners' table, R61). No test double.
 - **Rules:** rule 9: D6's marker.
 
@@ -800,8 +816,8 @@ internal/vfs/
 **Subtask T9.8 estimate: 4 man-days.**
 
 - **Track:** C. **Depends on:** T9.7, T9.4, T9.1.
-- **Covers:** R4, R7, R14, R22, R25, R26, R28, R30, R31, R32, R33, R34, R35, R36, R37, R38, R39, R42,
-  R43, R44, R45, R46, R47, R48, R57, R58, R61.
+- **Covers:** R4, R7, R14, R15, R22, R25, R26, R28, R30, R31, R32, R33, R34, R35, R36, R37, R38,
+  R39, R42, R43, R44, R45, R46, R47, R48, R57, R58, R61.
 - **Deliverables:** `lock.go`: the `LOCK` translation into a `LockReq` (one range, D11's
   refusals, under NFSv4.0 passed to `Refuse` (D2), `READW_LT` and `WRITEW_LT` a poll, `reclaim`, `open_to_lock_owner4` as the open
   stateid, the lock owner and `Seqs{Owner, NewOwner}`, an existing lock owner as the lock
@@ -810,7 +826,11 @@ internal/vfs/
   length by D4; `lockt.go` (`TestLock` on the current filehandle with no
   open, over NFSv4.0 `Record` read first); `locku.go` (`Unlock` of one range, D11's refusals,
   the lock state's owner marked by a nil owner (D1), D11's refusals under NFSv4.0 passed to `Refuse`, the seqid answered, drain role a release); under NFSv4.0,
-  T9.6's revoked-state helper on `LOCK` and `LOCKU` (R14); `releaselockowner.go` (`ReleaseLockOwner`, minor
+  T9.6's revoked-state helper on `LOCK` and `LOCKU` (R14); `LOCKU` and a `LOCK` with an existing
+  lock owner (`exist_lock_owner4`, a lock stateid) joining T9.3's operations whose `StaleClient` is
+  `NFS4ERR_BAD_STATEID` (R15), while a `LOCK` with a new lock owner (`open_to_lock_owner4`, which
+  names its client ID), `LOCKT` and `RELEASE_LOCKOWNER` keep `NFS4ERR_STALE_CLIENTID`, the answer
+  that starts the client's recovery after a shard loses its state (RFC 21 §5.4); `releaselockowner.go` (`ReleaseLockOwner`, minor
   version 0 only, `Record` first); `LOCK` and `LOCKU` through T9.7's table under NFSv4.0; the rows
   of `ErrLocked` (`NFS4ERR_DENIED`), `ErrRangeNotLocked` (D10), and `ErrDelay` on a lock;
   `FuzzLockReq`; golden files of `LOCK` types and `lock_owner4`; each row's `Cacheable` false (D12). Consumed by T9.10, T9.11, E10's
@@ -841,7 +861,9 @@ internal/vfs/
   service after `PUTFH` and from a client outside the share's netgroup, each refused at the
   operation (catches the gate held only where the handle entered the compound, RFC 20 §4.10);
   a v4.0 `LOCK` and `LOCKU` of revoked lock state, `NFS4ERR_ADMIN_REVOKED` once then
-  `NFS4ERR_BAD_STATEID` (R14); `ErrDelay` injected through `vfstest.Faults`,
+  `NFS4ERR_BAD_STATEID` (R14); a v4.0 `LOCKU` and a `LOCK` with an existing lock owner after their client's lease ended,
+  `NFS4ERR_BAD_STATEID`, and a `LOCK` with a new lock owner and a `LOCKT`, `NFS4ERR_STALE_CLIENTID`
+  (R15, RFC 21 §5.4); `ErrDelay` injected through `vfstest.Faults`,
   `NFS4ERR_DELAY` and no waiter (R36); `RELEASE_LOCKOWNER` while a lock is held, then after
   `LOCKU` (R37); a `LOCK` reclaim answered by grace (R22); D4's holder function over every
   protocol's owner (catches an NLM holder named); each row's `Cacheable` beside its `Role`, false
@@ -856,8 +878,10 @@ internal/vfs/
 - **Track:** C. **Depends on:** T9.8, T5.8.
 - **Covers:** R5, R6, R8, R9, R11, R14, R47, R48, R51, R59, R61.
 - **Deliverables:** E5's `read.go`, `write.go` and `setattr.go` taking T9.3's references, a
-  lock stateid as its open's, a delegation stateid as the delegation (`SETATTR` through
-  `vfs.Target`'s open); `WRITE`'s per-request drain role by D5; under NFSv4.0, T9.6's
+  lock stateid as its open's, a delegation stateid as the delegation (`READ` and `WRITE`
+  already pass T9.3's reference to `Read` and `Write`, and `SETATTR` as `vfs.Target`'s open, which
+  the service serves for an NFSv4.1 open stateid alone); over NFSv4.0 the `ByHolder` mark on `READ`, `WRITE` and `SETATTR`, without which the
+  service answers the client's own open and lock stateids `NotYours`, `NFS4ERR_ACCESS`; `WRITE`'s per-request drain role by D5; under NFSv4.0, T9.6's
   revoked-state helper on each of them. Consumed by
   T9.11, E10's delegated writes and E12, whose `COPY` and `CLONE` take the same references.
 - **Acceptance criteria:**

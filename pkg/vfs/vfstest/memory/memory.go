@@ -31,6 +31,10 @@ import (
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
 )
 
+// SweepEvery is how often open state sweeps lapsed leases on Clock, for a
+// test that cannot import open state, an adapter's.
+const SweepEvery = openstate.SweepEvery
+
 // Service is a serving filesystem over memory. Its Service methods are the
 // recording wrapper's, so Ops is each call that may change state it served.
 type Service struct {

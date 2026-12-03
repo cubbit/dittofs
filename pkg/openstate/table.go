@@ -287,8 +287,9 @@ func (t *Table) Grants() Grants { return grants{t} }
 // references tested and freed.
 func (t *Table) Recovery() Recovery { return recovery{t} }
 
-// sweepEvery is how often lapsed leases, proposals and poll waiters are
-// looked for.
+// SweepEvery is how often lapsed leases, proposals and poll waiters are
+// looked for, on the Clock of Deps: the wait a test driving that clock
+// releases to run a sweep.
 //
 // ponytail: each sweep scans every lease and proposal, O(clients), and every
 // file holding a poll waiter or a recall handed to the Sink, and a client, a
@@ -297,7 +298,7 @@ func (t *Table) Recovery() Recovery { return recovery{t} }
 // request it delays. Replace it with the deadline heap, one
 // (kind, ref, generation) entry per deadline, when a profile shows the sweep
 // or a deadline must fire on the instant.
-const sweepEvery = 10 * time.Second
+const SweepEvery = 10 * time.Second
 
 // Start raises the node epoch, starts the timer and takes the service's Sink
 // and admission lock.
@@ -350,7 +351,7 @@ func (t *Table) Start(ctx context.Context, sink Sink, order Order) error {
 			select {
 			case <-ctx.Done():
 				return
-			case <-t.d.Clock.After(sweepEvery):
+			case <-t.d.Clock.After(SweepEvery):
 				t.sweep(ctx)
 			}
 		}

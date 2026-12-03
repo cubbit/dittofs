@@ -288,14 +288,16 @@ func TestSeekWhatIsTotal(t *testing.T) {
 }
 
 // SEEK reads its stateid before its data_content4, as the reference server
-// does, and DEALLOCATE its range before its stateid, as WRITE does: a stateid
-// this server never issued is NFS4ERR_BAD_STATEID for a SEEK of data, and one
-// no state's type tag names, other all ones beside seqid 0, is
+// does, and DEALLOCATE its range before its stateid, as WRITE does: a special
+// other beside another seqid is NFS4ERR_BAD_STATEID for a SEEK of data, and
+// one no state's type tag names, other all ones beside seqid 0, is
 // NFS4ERR_BAD_STATEID beside data_content4 2 too, each with no call; that
-// stateid beside a range ending past 2^64 is NFS4ERR_FBIG. What the
-// anonymous stateid admits is judged by the call alone, which data_content4 2
-// never reaches, so a caller the file refuses is NFS4ERR_UNION_NOTSUPP there
-// and NFS4ERR_ACCESS for data (RFC 8881 section 8.2.3, RFC 21 section 5.2).
+// stateid beside a range ending past 2^64 is NFS4ERR_FBIG. A stateid this
+// server never issued reaches Seek, which answers it NFS4ERR_BAD_STATEID.
+// What the anonymous stateid admits is judged by the call alone, which
+// data_content4 2 never reaches, so a caller the file refuses is
+// NFS4ERR_UNION_NOTSUPP there and NFS4ERR_ACCESS for data (RFC 8881 section
+// 8.2.3, RFC 21 section 5.2).
 func TestSeekAndDeallocateOrderTheirRefusals(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	h := newFile(t, rn, "f", vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o600)})
@@ -307,13 +309,20 @@ func TestSeekAndDeallocateOrderTheirRefusals(t *testing.T) {
 		op   vfs.Op
 		want uint32
 	}{
-		{"SEEK of data under a stateid never issued", codeSeek, seekArgsOf(stateid(1, 0x5a), 0, seekForData), vfs.OpSeek, statusBadStateid},
+		{"SEEK of data under a special other beside another seqid", codeSeek, seekArgsOf(stateid(2, 0), 0, seekForData), vfs.OpSeek, statusBadStateid},
 		{"SEEK of data_content4 2 under a tag no state names", codeSeek, seekArgsOf(stateid(0, 0xff), 0, 2), vfs.OpSeek, statusBadStateid},
 		{"DEALLOCATE past 2^64 under a tag no state names", codeDeallocate, deallocateArgsOf(stateid(0, 0xff), math.MaxUint64, 2), vfs.OpDeallocate, statusFBig},
 	} {
 		if got, called := probed(t, rn, 2, h, c.code, c.args, c.op); called || !bytes.Equal(got, opHead(c.code, c.want)) {
 			t.Errorf("%s answered %x, called %v; want %x and no call", c.name, got, called, opHead(c.code, c.want))
 		}
+	}
+	unissued := seekArgsOf(stateid(1, 0x5a), 0, seekForData)
+	if _, called := probed(t, rn, 2, h, codeSeek, unissued, vfs.OpSeek); !called {
+		t.Error("SEEK of data under a stateid never issued made no Seek call")
+	}
+	if got, want := member(t, rn, rn.Mem.Admin(), 2, h, codeSeek, unissued, adaptertest.Expect{}), opHead(codeSeek, statusBadStateid); !bytes.Equal(got, want) {
+		t.Errorf("SEEK of data under a stateid never issued answered %x, want %x", got, want)
 	}
 	alice := grantedUser(t, rn)
 	for _, c := range []struct {

@@ -68,7 +68,7 @@ func readBound(r *core.Request, a *readArgs, room int) (int, bool) {
 // releases the handler's reference once the reply is encoded, and a profile
 // shows the allocation.
 func (h *Handlers) read(ctx context.Context, r *core.Request, a readArgs) (readRes, error) {
-	ref, err := openRef(a.Stateid, r.State.(*protocol.State).Cur.FH, false)
+	ref, err := openRef(r, a.Stateid, false)
 	if err != nil {
 		return readRes{}, err
 	}

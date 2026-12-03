@@ -56,13 +56,14 @@ func errorLines(t *testing.T) []errorLine {
 }
 
 // Each error the file-handle, name, attribute and I/O operations, NFSv4.2's
-// SEEK and DEALLOCATE among them, meet, and the operations this server does
-// not serve, is answered, under each of NFSv4.0, NFSv4.1 and NFSv4.2 that
-// defines the operation, by the status the golden table gives it, RFC 21
-// section 11.5's row: the members' table maps it so, and a service error
-// injected on the call an operation is due is answered so, with nothing past
-// the status but SETATTR's empty attrsset, a mutating call made and refused
-// (RFC 21 section 11.6, RFC 20 section 4.5).
+// SEEK and DEALLOCATE among them, meet, the operations this server does not
+// serve, and each open-state error, is answered, under each of NFSv4.0,
+// NFSv4.1 and NFSv4.2 that defines the operation, by the status the golden
+// table gives it, RFC 21 section 11.5's row: the members' table maps it so,
+// and a service error injected on the call an operation is due is answered
+// so, with nothing past the status but SETATTR's empty attrsset, a mutating
+// call made and refused; an error listed for every operation is mapped with
+// none (RFC 21 section 11.6, RFC 20 section 4.5).
 func TestEachErrorHasItsRow(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	saved := newFile(t, rn, "saved", vfs.CreateArgs{Kind: vfs.CreateRegular})
@@ -130,6 +131,16 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"Delay(capacity)":     {&vfs.Delay{Cause: vfs.DelayCapacity}, true},
 		"bad-type":            {errBadType, false},
 		"not-symlink":         {errNotSymlink, false},
+		"StaleState":          {&vfs.StateError{Kind: vfs.StateStaleState}, true},
+		"OldState":            {&vfs.StateError{Kind: vfs.StateOldState}, true},
+		"BadState":            {&vfs.StateError{Kind: vfs.StateBadState}, true},
+		"NotYours":            {&vfs.StateError{Kind: vfs.StateNotYours}, true},
+		"NotYours(sessioned)": {&vfs.StateError{Kind: vfs.StateNotYours, Sessioned: true}, true},
+		"StaleClient":         {&vfs.StateError{Kind: vfs.StateStaleClient}, true},
+		"Revoked":             {&vfs.StateError{Kind: vfs.StateRevoked}, true},
+		"Revoked(admin)":      {&vfs.StateError{Kind: vfs.StateRevoked, Admin: true}, true},
+		"BadSeqID":            {&vfs.StateError{Kind: vfs.StateBadSeqID}, true},
+		"LocksHeld":           {&vfs.StateError{Kind: vfs.StateLocksHeld}, true},
 	}
 	ops := map[string]struct {
 		code uint32
@@ -177,6 +188,7 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"LAYOUTSTATS":     {code: codeLayoutStats},
 		"OFFLOAD_STATUS":  {code: codeOffloadStatus},
 		"OFFLOAD_CANCEL":  {code: codeOffloadCancel},
+		"*":               {}, // every operation: mapped with none, and no member run
 	}
 	lines := errorLines(t)
 	if len(lines) == 0 {
@@ -198,10 +210,14 @@ func TestEachErrorHasItsRow(t *testing.T) {
 				}
 				want := uint32(l.status[minor])
 				c := newCompound(t, rn, rn.Mem.Admin(), minor)
-				if s, reply, _, _ := c.members.Errors.Map(e.err, c.members.Ops[op.code], minor); s != core.Status(want) || !reply {
+				var row *core.Op
+				if name != "*" {
+					row = c.members.Ops[op.code]
+				}
+				if s, reply, _, _ := c.members.Errors.Map(e.err, row, minor); s != core.Status(want) || !reply {
 					t.Errorf("minor %d: %s meeting %s maps to %d, reply %v; want %d", minor, name, l.err, s, reply, want)
 				}
-				if !e.service {
+				if !e.service || row == nil {
 					continue
 				}
 				c.state().Cur.FH, c.state().Saved.FH = op.in, op.save

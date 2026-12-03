@@ -903,7 +903,7 @@ func TestStartAndStop(t *testing.T) {
 	}
 
 	for deadline := time.Now().Add(5 * time.Second); ; {
-		f.clock.advance(sweepEvery)
+		f.clock.advance(SweepEvery)
 		if _, err := f.Record(ctx, id); errors.Is(err, ErrStaleClient) {
 			break
 		}
@@ -926,7 +926,7 @@ func TestStartContextDoesNotStopTheTimer(t *testing.T) {
 	id := f.connect(t, nfs("host-a", 1, entity.NewUser()))
 	cancel()
 	for deadline := time.Now().Add(5 * time.Second); ; {
-		f.clock.advance(sweepEvery)
+		f.clock.advance(SweepEvery)
 		if len(f.sink.endedOf(id)) == 1 {
 			break
 		}
