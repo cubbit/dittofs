@@ -128,6 +128,14 @@
   issue: '#3379'
   message: 'stub: Release'
 
+- test: TestRFC1C_ReseedAfterRepack
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'The journal opens, the marks, the unmark and the release run; the row''s repack-until-nothing-freed loop then fails its 256-pass cap on the machine schedules that keep every pass freeing, because once the pass frees the dead record''s room the segment left is all-live content that stays a candidate: the selector counts record headers, padding, the catalog and the trailer as unreclaimed, so each pass copies a full segment into a fresh one that seals and is selected next, freeing a segment''s size each time with UnreclaimedBytes at 0. Needs repack candidacy by the net-of-overhead figure, #7260.'
+  issue: '#7260'
+  message: 'repack kept freeing storage after 256 passes'
+
 - test: TestRFC1C_RestampAfterLostStore
   status: fail
   fix: planned

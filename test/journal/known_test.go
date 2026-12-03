@@ -134,6 +134,7 @@ var testOwner = map[string]string{
 	"TestRFC1B_RepackAtCapacity":               "#7260",
 	"TestRFC1B_RepackBesideShareAtLimit":       "#7260",
 	"TestRFC1B_HeadroomIsAllocated":            "#7260",
+	"TestRFC1C_ReseedAfterRepack":              "#7260",
 
 	// The rows that run past MarkOffloaded and Release and stop on a premise
 	// the landed journal does not keep: an active segment repack cannot
