@@ -272,6 +272,46 @@ func TestDestroyClientIDFollowsItsLastSession(t *testing.T) {
 	}
 }
 
+// A client holding an open sends DESTROY_SESSION then DESTROY_CLIENTID: the
+// destroy is NFS4ERR_CLIENTID_BUSY, the open being the client ID's, which the
+// session's end leaves alone (RFC 8881 sections 18.37.3 and 18.50.3). The open
+// serves a READ from the client's next session; once it is closed and that
+// session has ended, the client is destroyed (RFC 21 section 5.1).
+func TestDestroySessionKeepsTheClientsOpens(t *testing.T) {
+	s := newSeqNode(t, 1, false)
+	b := s.bound(t, s.sess)
+	h := newFile(t, s.rn, "f", vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o644)})
+
+	on := s.call
+	on.Client, on.Session = s.cl, s.sess.Ref
+	ref := opened(t, s.rn, on, h)
+
+	got := s.member(t, opDestroySession, s.lone(s.call, b), destroyArgs(s.sess.ID, false), disconnects)
+	wantStatus(t, got, statusOK)
+
+	got = s.member(t, opDestroyClientID, s.lone(s.call, b), clientArg(s.cl), destroys)
+	wantStatus(t, got, statusClientBusy)
+
+	second := reclaimSecond(t, s)
+	on.Session = second.Ref
+
+	got = member(t, s.rn, on, 1, h, codeRead, readArgsOf(quote(ref.State), 0, 4), adaptertest.Expect{})
+	if statusOf(got) != statusOK {
+		t.Fatalf("READ through the open from the next session answered %x, want NFS4_OK", got)
+	}
+
+	if _, err := s.rn.Mem.Close(t.Context(), on, ref, vfs.Seqs{}); err != nil {
+		t.Fatalf("Close from the next session: %v", err)
+	}
+
+	b = s.bound(t, second)
+	got = s.member(t, opDestroySession, s.lone(s.call, b), destroyArgs(second.ID, false), disconnects)
+	wantStatus(t, got, statusOK)
+
+	got = s.member(t, opDestroyClientID, s.lone(s.call, b), clientArg(s.cl), destroys)
+	wantStatus(t, got, statusOK)
+}
+
 // A Disconnect that fails leaves the session ended and the reply OK: the client
 // asked for its end and it happened. The node's retrier repeats the Disconnect
 // until the service answers, the whole call handed over, the record read again

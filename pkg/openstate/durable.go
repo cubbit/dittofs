@@ -214,7 +214,18 @@ func (v clients) Disconnect(ctx context.Context, c entity.ClientID, s entity.Ses
 	t.idx.Lock()
 	t.ended[sessionKey{c, s}] = t.d.Clock.Elapsed()
 	t.idx.Unlock()
-	for _, h := range t.heldBy(c) {
+	// Only a client whose Recovery is reconnect, an SMB one, holds opens of
+	// its session. Any other client's, an NFSv4.1 one's, are its client
+	// ID's, not the session's (RFC 8881 §2.10.2.2, §18.37.3): its session's
+	// end closes none, and its next session serves them.
+	t.cmu.Lock()
+	reconnects := t.known[c].recovery == entity.RecoverReconnect
+	t.cmu.Unlock()
+	var hs []held
+	if reconnects {
+		hs = t.heldBy(c)
+	}
+	for _, h := range hs {
 		if h.ref.Type != StateOpen {
 			continue
 		}
@@ -242,8 +253,10 @@ func (v clients) Disconnect(ctx context.Context, c entity.ClientID, s entity.Ses
 	//
 	// ponytail: this node is every primary of the client's state and its
 	// lease owner, so the closes above are every primary's. With the cluster,
-	// send the end to each primary holding the client's state first, and
-	// unlist here only once each has acknowledged.
+	// for a client whose Recovery is reconnect, send the end to each primary
+	// holding the client's state first, and unlist here only once each has
+	// acknowledged. Any other client's end closes nothing at a primary, so
+	// it needs no round trip.
 	if !end.Last {
 		return 0, nil
 	}

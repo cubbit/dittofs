@@ -203,7 +203,10 @@ type Clients interface {
 	// lock, deny mode and lease it holds, until its Timeout passes without
 	// a reconnect; the timer then closes it. Either way the kept opens'
 	// waiters go, answered not granted, another session's opens are left
-	// alone, and no open is attached to s again. Each close releases the
+	// alone, and no open is attached to s again. A session of a client
+	// whose Recovery is not reconnect, an NFSv4.1 one, closes no open: its
+	// opens are the client ID's, served from its next session with their
+	// mark kept (RFC 8881 §2.10.2.2, §18.37.3). Each close releases the
 	// open's locks, and raises Closed for an orphan or a pending unlink it
 	// leaves, as any close the table makes does. With Last, once the closes
 	// have run, s's node leaves c's Reach.Sessions if its entry's Gen is
