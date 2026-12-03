@@ -321,13 +321,15 @@ func sequenceSeed(minor uint32) []byte {
 
 // FuzzStateid holds the stateid translation to its two invariants: any
 // stateid4 names one reference or is errBadStateid, never another error, and
-// is refused only where its type tag names no state; a reference names what
-// its bytes hold by RFC 21 section 5.2's layout, read here by hand, with the
-// current filehandle in it, and goes back to the same bytes, the anonymous
-// open only for the anonymous stateid or, where no data changes, the bypass
-// one. The bytes past the first stateid, where they hold
-// another, are the current stateid a member set; the minor version and
-// whether data changes come from the input too (RFC 21 section 11.6).
+// is refused only where its type tag names no state or it is the current
+// stateid standing for a special one; a reference names what its bytes hold
+// by RFC 21 section 5.2's layout, read here by hand, with the current
+// filehandle in it, and spells back through pkg/vfs's codec to the same
+// bytes, the anonymous open only for the anonymous stateid or, where no data
+// changes, the bypass one. The bytes past the first stateid, where they hold
+// another, are the current stateid a member set, which the current stateid
+// names with its seqid zeroed (RFC 8881 section 8.2.3); the minor version
+// and whether data changes come from the input too (RFC 21 section 11.6).
 func FuzzStateid(f *testing.F) {
 	for _, l := range stateidLines(f) {
 		var b resources.Buf
@@ -336,7 +338,7 @@ func FuzzStateid(f *testing.F) {
 		}
 		f.Add(b.B, uint8(0), false)
 		f.Add(b.B, uint8(1), true)
-		f.Add(b.B[:stateidSize/2], uint8(1), false)                         // truncated
+		f.Add(b.B[:wire.XDRUnit], uint8(1), false)                          // truncated after the seqid
 		f.Add(append(bytes.Clone(b.B), b.B...), uint8(1), false)            // the same stateid set as the current one
 		f.Add(append(quote(vfs.StateRef{Seq: 1}), b.B...), uint8(2), false) // the current stateid, this one set
 	}
@@ -351,12 +353,13 @@ func FuzzStateid(f *testing.F) {
 		}
 		v := core.Version(minor % (lastMinor + 1))
 		st := &protocol.State{Cur: protocol.Current{FH: fh}}
-		named := s
+		named, special := s, false
 		var cur stateid4
 		if _, err := cur.DecodeWire(b[n:], 0); err == nil {
 			st.Cur.Stateid, st.Cur.HasStateid = protocol.Stateid(cur), true
 			if s == currentStateid && v >= 1 {
-				named = cur
+				named = stateid4{Other: cur.Other}
+				special = cur.Other == anonymousStateid.Other || cur.Other == bypassStateid.Other
 			}
 		}
 		ref, err := openRef(&core.Request{Version: v, State: st}, s, changes)
@@ -364,10 +367,13 @@ func FuzzStateid(f *testing.F) {
 			if err != errBadStateid {
 				t.Fatalf("%x at minor %d answered %v, neither a reference nor errBadStateid", b, v, err)
 			}
-			if named == anonymousStateid || (named == bypassStateid && !changes) || kinds[named.Other[0]&7] != 0 {
+			if !special && (named == anonymousStateid || (named == bypassStateid && !changes) || kinds[named.Other[0]&otherTagMask] != 0) {
 				t.Fatalf("%x at minor %d, changes data %v, refused a stateid that names state", b, v, changes)
 			}
 			return
+		}
+		if special {
+			t.Fatalf("%x at minor %d took the special stateid set as the current one as %+v", b, v, ref)
 		}
 		if !bytes.Equal(ref.Handle, fh) {
 			t.Fatalf("%x names %+v, without the current filehandle", b, ref)
@@ -379,17 +385,19 @@ func FuzzStateid(f *testing.F) {
 			return
 		}
 		o := named.Other
-		want := vfs.OpenRef{Kind: kinds[o[0]&7], State: vfs.StateRef{
-			Type: vfs.StateType(o[0] & 7), Instance: o[0] >> 3,
-			Shard: vfs.ShardID(o[1])<<16 | vfs.ShardID(o[2])<<8 | vfs.ShardID(o[3]),
-			Token: binary.BigEndian.Uint64(o[4:]), Seq: named.Seqid,
+		want := vfs.OpenRef{Kind: kinds[o[0]&otherTagMask], State: vfs.StateRef{
+			Type: vfs.StateType(o[0] & otherTagMask), Instance: o[0] >> otherTagBits,
+			Shard: vfs.ShardID(binary.BigEndian.Uint32(o[:otherTokenAt]) & (1<<otherShardBits - 1)),
+			Token: binary.BigEndian.Uint64(o[otherTokenAt:]), Seq: named.Seqid,
 		}, Handle: fh}
 		if want.Kind == 0 || !reflect.DeepEqual(ref, want) {
 			t.Fatalf("%x names %+v; its bytes hold %+v", b, ref, want)
 		}
-		back, err := setStateid(&core.Request{State: &protocol.State{}}, fh, ref.State)
-		if err != nil || back != named {
-			t.Fatalf("%x names %+v, which goes back to %x, %v", b, ref, back, err)
+		var spelt [stateidSize]byte
+		binary.BigEndian.PutUint32(spelt[:wire.XDRUnit], named.Seqid)
+		copy(spelt[wire.XDRUnit:], named.Other[:])
+		if back, err := vfs.EncodeStateID(ref.State); err != nil || back != spelt {
+			t.Fatalf("%x names %+v, which spells back as %x, %v", b, ref, back, err)
 		}
 	})
 }

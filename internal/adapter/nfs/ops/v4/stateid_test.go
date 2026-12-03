@@ -5,8 +5,10 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"math"
 	"os"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,6 +18,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsharness"
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
 )
@@ -25,6 +28,19 @@ import (
 const (
 	statusStaleStateid = 10023
 	statusOldStateid   = 10024
+)
+
+// RFC 21 section 5.2's layout of a stateid's other, by which the tests spell
+// and read one by hand rather than through the codec under test: byte 0
+// holds the type tag in its low otherTagBits and the grace instance's low
+// otherInstanceBits above them; the shard, otherShardBits wide, fills the
+// bytes before otherTokenAt and the token the rest, each big-endian.
+const (
+	otherTagBits      = 3
+	otherTagMask      = 1<<otherTagBits - 1
+	otherInstanceBits = 5
+	otherShardBits    = 24
+	otherTokenAt      = 4
 )
 
 // onSession is the administrator's call on session s of a client it confirms
@@ -53,11 +69,26 @@ func opened(t *testing.T, rn *adaptertest.Runner, c vfs.Call, h vfs.Handle) vfs.
 
 // quote is the stateid4 a client quotes for ref, spelled by hand from RFC 21
 // section 5.2's layout rather than by the code under test: the seqid, then
-// other's tag and instance byte, the shard and the token, big-endian.
+// other, the shard written below the token with its high byte, zero below
+// the shard limit, then taken by the tag and instance.
 func quote(ref vfs.StateRef) []byte {
-	b := words(ref.Seq)
-	b = append(b, byte(ref.Type)|ref.Instance<<3, byte(ref.Shard>>16), byte(ref.Shard>>8), byte(ref.Shard))
-	return binary.BigEndian.AppendUint64(b, ref.Token)
+	var other [len(stateid4{}.Other)]byte
+	binary.BigEndian.PutUint32(other[:otherTokenAt], uint32(ref.Shard))
+	other[0] = byte(ref.Type) | ref.Instance<<otherTagBits
+	binary.BigEndian.PutUint64(other[otherTokenAt:], ref.Token)
+	return append(words(ref.Seq), other[:]...)
+}
+
+// setCurrent makes ref's stateid, quoted by hand, r's current one, as a
+// member before that returned it would.
+func setCurrent(t *testing.T, r *core.Request, ref vfs.StateRef) {
+	t.Helper()
+	var s stateid4
+	if _, err := s.DecodeWire(quote(ref), 0); err != nil {
+		t.Fatal(err)
+	}
+	cur := &r.State.(*protocol.State).Cur
+	cur.Stateid, cur.HasStateid = protocol.Stateid(s), true
 }
 
 // setMode is a SETATTR of mode 0600 under the stateid quoted.
@@ -107,7 +138,7 @@ func stateidLines(t testing.TB) []stateidLine {
 				t.Fatalf("stateids.golden: %q names a reference without its shard, instance, token and seqid", line)
 			}
 			l.ref = vfs.OpenRef{Kind: k.kind, State: vfs.StateRef{
-				Type: k.typ, Shard: vfs.ShardID(num(line, f[3], 24)), Instance: uint8(num(line, f[4], 5)),
+				Type: k.typ, Shard: vfs.ShardID(num(line, f[3], otherShardBits)), Instance: uint8(num(line, f[4], otherInstanceBits)),
 				Token: num(line, f[5], 64), Seq: uint32(num(line, f[6], 32)),
 			}}
 		} else if len(f) != 3 {
@@ -124,14 +155,27 @@ func stateidLines(t testing.TB) []stateidLine {
 // Each stateid of testdata/stateids.golden names, at every minor version and
 // for an operation that changes data and one that does not, the reference the
 // golden table gives it, the current filehandle in it, or errBadStateid; the
-// current stateid names the one a member before it set, from NFSv4.1 alone.
-// A reference the codec read goes back, as a member returns it, to the same
-// stateid, which becomes the current one beside the filehandle the member
-// set (RFC 21 sections 5.2 and 11.6, RFC 8881 section 16.2.3.1.2).
+// current stateid names, from NFSv4.1 alone, the one a member before it set
+// with its seqid zeroed, and is errBadStateid where none is set or the one
+// set is a special stateid. A reference the golden table gives spells back
+// through pkg/vfs's codec to the same stateid (RFC 21 sections 5.2 and 11.6,
+// RFC 8881 section 8.2.3).
 func TestEachStateidNamesItsReference(t *testing.T) {
 	fh := vfs.Handle("the current file")
 	set := stateid4{Seqid: 7, Other: [12]byte{0x01, 0x00, 0x00, 0x2a, 0, 0, 0, 0, 0, 0, 0, 0x2b}}
-	setRef := vfs.OpenRef{Kind: vfs.RefOpened, State: vfs.StateRef{Type: vfs.StateOpen, Shard: 0x2a, Token: 0x2b, Seq: 7}, Handle: fh}
+	setRef := vfs.OpenRef{Kind: vfs.RefOpened, State: vfs.StateRef{Type: vfs.StateOpen, Shard: 0x2a, Token: 0x2b}, Handle: fh}
+	invalid := stateid4{Seqid: math.MaxUint32} // RFC 8881's invalid stateid, other zero
+	currents := []struct {
+		name  string
+		s     *stateid4
+		names bool // the current stateid names the one set
+	}{
+		{"none", nil, false},
+		{"an open's", &set, true},
+		{"the anonymous stateid", &anonymousStateid, false},
+		{"the invalid stateid", &invalid, false},
+		{"the bypass stateid", &bypassStateid, false},
+	}
 	request := func(minor core.Version, cur *stateid4) *core.Request {
 		st := &protocol.State{Cur: protocol.Current{FH: fh}}
 		if cur != nil {
@@ -142,7 +186,7 @@ func TestEachStateidNamesItsReference(t *testing.T) {
 	for _, l := range stateidLines(t) {
 		for minor := range core.Version(lastMinor + 1) {
 			for _, changes := range []bool{false, true} {
-				for _, cur := range []*stateid4{nil, &set} {
+				for _, cur := range currents {
 					want, wantErr := l.ref, error(nil)
 					want.Handle = fh
 					switch l.names {
@@ -155,15 +199,15 @@ func TestEachStateidNamesItsReference(t *testing.T) {
 						}
 					case "current":
 						want, wantErr = vfs.OpenRef{}, errBadStateid
-						if minor >= 1 && cur != nil {
+						if minor >= 1 && cur.names {
 							want, wantErr = setRef, nil
 						}
 					case "bad":
 						want, wantErr = vfs.OpenRef{}, errBadStateid
 					}
-					got, err := openRef(request(minor, cur), l.s, changes)
+					got, err := openRef(request(minor, cur.s), l.s, changes)
 					if !errors.Is(err, wantErr) || (err == nil) != (wantErr == nil) || !reflect.DeepEqual(got, want) {
-						t.Errorf("minor %d, changes data %v, current set %v: %x names %+v, %v; want %+v, %v", minor, changes, cur != nil, l.s, got, err, want, wantErr)
+						t.Errorf("minor %d, changes data %v, current %s: %x names %+v, %v; want %+v, %v", minor, changes, cur.name, l.s, got, err, want, wantErr)
 					}
 				}
 			}
@@ -171,30 +215,11 @@ func TestEachStateidNamesItsReference(t *testing.T) {
 		if l.ref.Kind == 0 {
 			continue
 		}
-		r := request(1, nil)
-		r.State.(*protocol.State).Cur.FH = vfs.Handle("the file before")
-		back, err := setStateid(r, fh, l.ref.State)
-		if cur := r.State.(*protocol.State).Cur; err != nil || back != l.s || cur.Stateid != protocol.Stateid(l.s) || !cur.HasStateid || !bytes.Equal(cur.FH, fh) || r.Level&core.NeedsFH == 0 {
-			t.Errorf("%+v goes back to %x, %v, current %+v, level %v; want %x, the current stateid on %q", l.ref.State, back, err, cur, r.Level, l.s, fh)
-		}
-	}
-}
-
-// A state reference no stateid spells, which the service never returns,
-// answers an error the members' table maps to the fault and leaves the
-// current filehandle and stateid as they were; it never reaches the reply as
-// an argument the client sent wrong.
-func TestAReferenceNoStateidSpellsIsTheFault(t *testing.T) {
-	rn := adaptertest.NewRunner(t)
-	c := newCompound(t, rn, rn.Mem.Admin(), 1)
-	c.state().Cur = protocol.Current{FH: vfs.Handle("before")}
-	for _, ref := range []vfs.StateRef{{Type: vfs.StateWatch, Token: 1}, {Type: vfs.StateOpen, Shard: 1 << 24, Token: 1}, {Type: vfs.StateOpen, Instance: 32, Token: 1}} {
-		_, err := setStateid(c.r, vfs.Handle("after"), ref)
-		if s, _, _, _ := c.members.Errors.Map(err, c.members.Ops[opSetAttr], 1); err == nil || s != statusFault {
-			t.Errorf("%+v: %v, mapped to %d; want an error mapped to the fault, %d", ref, err, s, statusFault)
-		}
-		if cur := c.state().Cur; string(cur.FH) != "before" || cur.HasStateid {
-			t.Errorf("%+v: the current filehandle and stateid became %+v", ref, cur)
+		var want [stateidSize]byte
+		binary.BigEndian.PutUint32(want[:wire.XDRUnit], l.s.Seqid)
+		copy(want[wire.XDRUnit:], l.s.Other[:])
+		if back, err := vfs.EncodeStateID(l.ref.State); err != nil || back != want {
+			t.Errorf("%+v spells back as %x, %v; want %x", l.ref.State, back, err, want)
 		}
 	}
 }
@@ -364,36 +389,104 @@ func TestAStateidOfALostInstanceIsStale(t *testing.T) {
 	}
 }
 
-// From NFSv4.1 the current stateid is the one a member before it set, which
-// reaches the service as that open; after SetFH alone it is
-// NFS4ERR_BAD_STATEID with no call. Under NFSv4.0 its bytes are an ordinary
-// stateid's, other zero beside seqid 1, NFS4ERR_BAD_STATEID with no call
-// whatever a member set (RFC 21 section 5.2).
+// From NFSv4.1 the current stateid is the one a member before it set, with
+// its seqid zeroed: it reaches the service as that open at its current seqid,
+// served after another compound's open of the same file raised it. After
+// SetFH, which clears the one set, it is NFS4ERR_BAD_STATEID with no call.
+// Under NFSv4.0 its bytes are an ordinary stateid's, other zero beside seqid
+// 1, NFS4ERR_BAD_STATEID with no call whatever a member set (RFC 8881 section
+// 8.2.3, RFC 21 section 5.2).
 func TestTheCurrentStateidIsTheOneAMemberSet(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	f := newFile(t, rn, "f", vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o644)})
 	c := onSession(t, rn, "c", 1)
-	open := opened(t, rn, c, f)
+	open := opened(t, rn, c, f) // seqid 1, as this compound's OPEN answers it
 	refused := append(opHead(codeSetAttr, statusBadStateid), words(0)...)
 
 	v41 := newCompound(t, rn, c, 1)
 	protocol.SetFH(v41.r, f)
+	setCurrent(t, v41.r, open.State)
+	protocol.SetFH(v41.r, f)
 	if got := nfsharness.Member(t, rn, v41.members, codeSetAttr, v41.r, setMode(stateid(1, 0)), setattrRefused); !bytes.Equal(got, refused) {
-		t.Errorf("NFSv4.1, after SetFH alone: SETATTR answered %x, want %x", got, refused)
+		t.Errorf("NFSv4.1, a stateid set and then SetFH: SETATTR answered %x, want %x", got, refused)
 	}
-	if _, err := setStateid(v41.r, f, open.State); err != nil {
-		t.Fatal(err)
+	setCurrent(t, v41.r, open.State)
+	if up := opened(t, rn, c, f).State; up.Seq != 2 { // another compound's open of f, raising the seqid
+		t.Fatalf("the open of f again answered seqid %d, want 2", up.Seq)
 	}
+	want := open
+	want.State.Seq = 0
 	got := nfsharness.Member(t, rn, v41.members, codeSetAttr, v41.r, setMode(stateid(1, 0)), setattrDue)
-	if calls := rn.Rec.Calls(); statusOf(got) != statusOK || len(calls) != 1 || calls[0].Open == nil || !reflect.DeepEqual(*calls[0].Open, open) {
-		t.Errorf("NFSv4.1, after a member set the open's stateid: SETATTR answered %x, the record %+v; want NFS4_OK through %+v", got, calls, open)
+	if calls := rn.Rec.Calls(); statusOf(got) != statusOK || len(calls) != 1 || calls[0].Open == nil || !reflect.DeepEqual(*calls[0].Open, want) {
+		t.Errorf("NFSv4.1, after a member set the open's stateid: SETATTR answered %x, the record %+v; want NFS4_OK through %+v", got, calls, want)
 	}
 
 	v40 := newCompound(t, rn, rn.Mem.Admin(), 0)
-	if _, err := setStateid(v40.r, f, open.State); err != nil {
-		t.Fatal(err)
-	}
+	protocol.SetFH(v40.r, f)
+	setCurrent(t, v40.r, open.State)
 	if got := nfsharness.Member(t, rn, v40.members, codeSetAttr, v40.r, setMode(stateid(1, 0)), setattrRefused); !bytes.Equal(got, refused) {
 		t.Errorf("NFSv4.0, after a member set a stateid: SETATTR answered %x, want %x", got, refused)
+	}
+}
+
+// sweepEvery is how often the service sweeps lapsed leases, ending their
+// clients' state.
+const sweepEvery = 10 * time.Second
+
+// Over NFSv4.0, a SETATTR judged as the holder of the open its stateid names,
+// as an NFSv4.0 row marks the call, is served while the holder's lease lives;
+// once the lease ran out on the service's clock, before a sweep ends the
+// client's state, the service answers its client gone and the stateid is
+// NFS4ERR_BAD_STATEID, never NFS4ERR_STALE_CLIENTID, the file left as it was
+// (RFC 21 sections 5.1 and 11.5).
+func TestAStateidOfAnEndedClientIsBad(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	ctx := t.Context()
+	f := newFile(t, rn, "f", vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o644)})
+	c := rn.Mem.Admin()
+	c.Client = seed(t, rn, c, "c", [8]byte{1}, nil)
+	first, next := uint32(1), uint32(2)
+	r, err := rn.Mem.Open(ctx, c, vfs.OpenRequest{
+		H: f, Disposition: vfs.OpenExisting, Access: vfs.ReadData | vfs.WriteData,
+		Owner: vfs.LockOwner{Client: c.Client, Name: []byte("oo")}, Seqs: vfs.Seqs{Owner: &first},
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	open := r.Ref
+	if r.Confirm {
+		if open.State.Seq, err = rn.Mem.ConfirmOpen(ctx, c, open, vfs.Seqs{Owner: &next}); err != nil {
+			t.Fatalf("ConfirmOpen: %v", err)
+		}
+	}
+	held := rn.Mem.Admin()
+	held.ByHolder = true
+	if got := member(t, rn, held, 0, f, codeSetAttr, setMode(quote(open.State)), setattrDue); statusOf(got) != statusOK || file(t, rn, f).Mode != 0o600 {
+		t.Fatalf("while the lease lives: SETATTR answered %x, mode %o; want NFS4_OK and 600", got, file(t, rn, f).Mode)
+	}
+	setFile(t, rn, f, vfs.Attrs{}.WithMode(0o644))
+	// One sweep runs a second before the lease ends and arms the next, which
+	// the second past the end does not reach.
+	clock, bound := rn.Mem.Clock, time.Now().Add(time.Minute)
+	for clock.Pending() == 0 {
+		if time.Now().After(bound) {
+			t.Fatal("the service armed no sweep")
+		}
+		runtime.Gosched()
+	}
+	armed := clock.Armed(sweepEvery)
+	clock.Advance(leaseSeconds*time.Second - time.Second)
+	select {
+	case <-armed:
+	case <-time.After(time.Minute):
+		t.Fatalf("no sweep armed its next of %v", sweepEvery)
+	}
+	clock.Advance(2 * time.Second)
+	want := append(opHead(codeSetAttr, statusBadStateid), words(0)...)
+	if got := member(t, rn, held, 0, f, codeSetAttr, setMode(quote(open.State)), setattrDue); !bytes.Equal(got, want) {
+		t.Errorf("once the lease ran out: SETATTR answered %x, want %x", got, want)
+	}
+	if m := file(t, rn, f).Mode; m != 0o644 {
+		t.Errorf("mode %o after the refusal, want 644", m)
 	}
 }

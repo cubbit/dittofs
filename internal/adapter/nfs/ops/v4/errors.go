@@ -117,10 +117,12 @@ var readOps = []uint32{opRead}
 // which only NFSv4.2 serves).
 var typedIO = []uint32{opRead, opWrite, opCommit, opSeek}
 
-// openerChecked are READ, WRITE and SETATTR, whose ErrState (NotYours) over
-// NFSv4.0, unless Sessioned, is the open's principal check and answers
-// NFS4ERR_ACCESS; every other NotYours is NFS4ERR_BAD_STATEID (RFC 21
-// sections 5.2 and 11.5).
+// openerChecked are READ, WRITE and SETATTR, the operations that use an open
+// for I/O. Their ErrState (NotYours) over NFSv4.0, unless Sessioned, is the
+// open's principal check and answers NFS4ERR_ACCESS, every other NotYours
+// NFS4ERR_BAD_STATEID; and their StaleClient is the stateid's client gone,
+// NFS4ERR_BAD_STATEID, never a stale client ID, which names one the call
+// sent (RFC 21 sections 5.2 and 11.5).
 var openerChecked = []uint32{opRead, opWrite, opSetAttr}
 
 // from41 is NFSv4.1 and later.
@@ -362,6 +364,11 @@ func memberErrors() *core.ErrorTable {
 			Status:   core.Status(wire.NFS4ErrAccess),
 		},
 		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateNotYours, Sessioned: true}, Status: core.Status(wire.NFS4ErrBadStateid)},
+		core.ErrorRow{
+			Err:    &vfs.StateError{Kind: vfs.StateStaleClient},
+			Ops:    openerChecked,
+			Status: core.Status(wire.NFS4ErrBadStateid),
+		},
 		// A revoke at a recall deadline is a grant's, which only a session
 		// holds, so NFSv4.0, whose call presenting it is NotYours, Sessioned,
 		// never meets the status it lacks.

@@ -12,11 +12,12 @@
 # Cross(share) and Cross(project) its CrossError of those kinds, Quota(share)
 # to Quota(group) its QuotaError of each scope, ReadOnly(marker) its
 # AccessError of the read-only marker, and StaleState, OldState, BadState,
-# NotYours, Revoked, BadSeqID and LocksHeld its StateError of that kind,
-# (sessioned) and (admin) with Sessioned or Admin set; a lower-case name is a
-# refusal of the adapter's own, which no service error stands for. The
-# operation "*" is every operation not listed for the error, as the rows
-# naming no operation answer it, those no row serves yet among them.
+# NotYours, StaleClient, Revoked, BadSeqID and LocksHeld its StateError of
+# that kind, (sessioned) and (admin) with Sessioned or Admin set; a
+# lower-case name is a refusal of the adapter's own, which no service error
+# stands for. The operation "*" is every operation not listed for the error,
+# as the rows naming no operation answer it, those no row serves yet among
+# them.
 #
 # error             operations                                                 4.0    4.1    4.2
 ErrNotFound         PUTROOTFH,PUTPUBFH,LOOKUP,LOOKUPP,SECINFO                  2      2      2
@@ -181,6 +182,8 @@ OldState            SETATTR,READ,WRITE                                         1
 BadState            SETATTR,READ,WRITE                                         10025  10025  10025
 NotYours            SETATTR,READ,WRITE                                         13     10025  10025
 NotYours(sessioned) SETATTR,READ,WRITE                                         10025  10025  10025
+# A stateid whose client's lease ended is bad there, never a stale client ID.
+StaleClient         SETATTR,READ,WRITE                                         10025  10025  10025
 Revoked(admin)      SETATTR,READ,WRITE                                         10047  10047  10047
 # A revoke at a recall deadline is a delegation's, which NFSv4.0 never holds.
 Revoked             SETATTR,READ,WRITE                                         10087  10087  10087
@@ -190,6 +193,7 @@ BadState            *                                                          1
 # RECLAIM_COMPLETE's NotYours is NFS4ERR_WRONG_CRED, a row of its own.
 NotYours            *                                                          10025  10025  10025
 NotYours(sessioned) *                                                          10025  10025  10025
+StaleClient         *                                                          10022  10022  10022
 Revoked(admin)      *                                                          10047  10047  10047
 Revoked             *                                                          10087  10087  10087
 BadSeqID            *                                                          10026  10026  10026

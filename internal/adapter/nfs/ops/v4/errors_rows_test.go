@@ -136,6 +136,7 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"BadState":            {&vfs.StateError{Kind: vfs.StateBadState}, true},
 		"NotYours":            {&vfs.StateError{Kind: vfs.StateNotYours}, true},
 		"NotYours(sessioned)": {&vfs.StateError{Kind: vfs.StateNotYours, Sessioned: true}, true},
+		"StaleClient":         {&vfs.StateError{Kind: vfs.StateStaleClient}, true},
 		"Revoked":             {&vfs.StateError{Kind: vfs.StateRevoked}, true},
 		"Revoked(admin)":      {&vfs.StateError{Kind: vfs.StateRevoked, Admin: true}, true},
 		"BadSeqID":            {&vfs.StateError{Kind: vfs.StateBadSeqID}, true},
