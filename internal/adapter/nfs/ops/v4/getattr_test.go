@@ -82,7 +82,7 @@ func TestGetattrAnswersEveryAttribute(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	ctx, admin, root := t.Context(), rn.Mem.Admin(), rn.Mem.Store.Root
 	alice := adaptertest.OtherUser(t, rn.Mem).Identity.Evidence.Principal
-	staff := rn.Mem.AddGroup(t, "staff", "3000")
+	staff := rn.Mem.AddGroup(t, "staff", 3000)
 	made := must[vfs.CreateResult](t)(rn.Mem.Create(ctx, admin, root, []byte("f"), vfs.CreateArgs{Kind: vfs.CreateRegular}))
 	fh := made.Handle
 	must[vfs.WriteResult](t)(rn.Mem.Write(ctx, admin, vfs.Anonymous(fh), 0, []byte("hello"), vfs.FileSync))
@@ -430,7 +430,7 @@ func TestGetattrSpellsOwners(t *testing.T) {
 	alice := adaptertest.OtherUser(t, rn.Mem)
 	rn.Mem.Grant(t, rn.Mem.Store.Share.ID, alice.Identity.Evidence.Principal)
 	sys := claiming(rn, uidOf(t, rn, alice.Identity.Evidence.Principal))
-	staff := rn.Mem.AddGroup(t, "staff", "3000")
+	staff := rn.Mem.AddGroup(t, "staff", 3000)
 	file := func(name string, owner, group vfs.Principal) vfs.Handle {
 		t.Helper()
 		fh := must[vfs.CreateResult](t)(rn.Mem.Create(ctx, admin, root, []byte(name), vfs.CreateArgs{Kind: vfs.CreateRegular})).Handle

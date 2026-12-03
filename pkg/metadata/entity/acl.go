@@ -69,7 +69,7 @@ func (s ACLSet) Check() error {
 	case s.Parts&(ACLAccess|ACLAudit) == 0:
 		detail = "a set names neither list"
 	case !sent.Valid():
-		detail = "an entry is of the wrong list, names nobody, or denies an unknown special principal"
+		detail = "an entry is of the wrong list, names nobody or an unknown special principal, or denies root"
 	case !sent.Fits():
 		detail = "a list holds more entries than an ACL may"
 	default:
@@ -533,27 +533,33 @@ func (a ACL) LimitsOwner() bool {
 }
 
 // Valid reports whether every entry is of the list it sits in: allow and
-// deny in Entries, audit and alarm in Audit, each naming a principal. A deny
-// naming a special principal that is not well known, or naming root, is
-// invalid: no caller matches it, so every walk would skip it and it would
-// fail open. An allow
-// naming one is valid and grants nothing.
+// deny in Entries, audit and alarm in Audit, each naming a principal an
+// entry may hold. An entry of any kind naming a special principal that is
+// not well known is invalid (RFC 19 §2.8): no caller matches it, so a deny
+// would fail open, and any other entry has no ID to store. A deny naming
+// root is invalid too, for the same reason a deny naming the unknown one is.
 func (a ACL) Valid() bool {
 	for _, e := range a.Entries {
-		if (e.Type != ACEAllow && e.Type != ACEDeny) || e.Who.IsZero() {
+		if (e.Type != ACEAllow && e.Type != ACEDeny) || !e.Who.nameable() {
 			return false
 		}
 		// decision: a deny naming root is refused like an unknown one, since no
 		// access check matches root until resolution maps a claimed uid 0 to
 		// it. Accept it once the check matches root's callers.
-		if e.Type == ACEDeny && e.Who.Kind == PrincipalSpecial && (!e.Who.WellKnown() || e.Who == RootPrincipal) {
+		if e.Type == ACEDeny && e.Who == RootPrincipal {
 			return false
 		}
 	}
 	for _, e := range a.Audit {
-		if (e.Type != ACEAudit && e.Type != ACEAlarm) || e.Who.IsZero() {
+		if (e.Type != ACEAudit && e.Type != ACEAlarm) || !e.Who.nameable() {
 			return false
 		}
 	}
 	return true
+}
+
+// nameable reports a principal an entry may name: one that is not zero and,
+// when special, well known.
+func (p Principal) nameable() bool {
+	return !p.IsZero() && (p.Kind != PrincipalSpecial || p.WellKnown())
 }

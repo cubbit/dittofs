@@ -107,7 +107,7 @@ func TestVerifyAndNVerifyRefuseBeforeAnyCall(t *testing.T) {
 // is a user's, so GETATTR writes each as 65534: no scheme spells either.
 func ownedByNobody(t *testing.T, rn *adaptertest.Runner, name string) (vfs.Handle, vfs.File) {
 	t.Helper()
-	staff := rn.Mem.AddGroup(t, "staff", "3000")
+	staff := rn.Mem.AddGroup(t, "staff", 3000)
 	alice := adaptertest.OtherUser(t, rn.Mem)
 	h := newFile(t, rn, name, vfs.CreateArgs{Kind: vfs.CreateRegular})
 	setFile(t, rn, h, vfs.Attrs{}.WithOwner(staff).WithGroup(alice.Identity.Evidence.Principal))

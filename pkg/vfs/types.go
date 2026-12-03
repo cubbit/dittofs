@@ -23,6 +23,10 @@ type (
 	ACL        = entity.ACL
 	ACLParts   = entity.ACLParts
 	ACLSet     = entity.ACLSet
+	ACLFlags   = entity.ACLFlags
+	ACE        = entity.ACE
+	ACEType    = entity.ACEType
+	ACEFlags   = entity.ACEFlags
 	Xattr      = entity.Xattr
 	Principal  = entity.Principal
 	Access     = entity.AccessMask // an access mask in the store's terms
@@ -95,6 +99,48 @@ const (
 	ACLAudit       = entity.ACLAudit
 	ACLAuditIfHeld = entity.ACLAuditIfHeld
 	ACLListFlags   = entity.ACLListFlags
+)
+
+// An ACL entry's kinds and flags, each list's flags, and the rights an entry
+// holds, each the store's, so a translation names them from here.
+const (
+	ACEAllow = entity.ACEAllow
+	ACEDeny  = entity.ACEDeny
+	ACEAudit = entity.ACEAudit
+	ACEAlarm = entity.ACEAlarm
+
+	ACEFileInherit      = entity.ACEFileInherit
+	ACEDirInherit       = entity.ACEDirInherit
+	ACENoPropagate      = entity.ACENoPropagate
+	ACEInheritOnly      = entity.ACEInheritOnly
+	ACESuccessfulAccess = entity.ACESuccessfulAccess
+	ACEFailedAccess     = entity.ACEFailedAccess
+	ACEInherited        = entity.ACEInherited
+
+	ACLProtected     = entity.ACLProtected
+	ACLAutoInherited = entity.ACLAutoInherited
+	ACLDefaulted     = entity.ACLDefaulted
+
+	EntryRights = entity.EntryRights
+
+	PrincipalGroup = entity.PrincipalGroup // a Principal's Kind when it names a group
+)
+
+// The well-known principals an ACL entry names, each the store's.
+var (
+	Owner              = entity.Owner
+	OwnerGroup         = entity.OwnerGroup
+	Everyone           = entity.Everyone
+	OwnerRights        = entity.OwnerRights
+	CreatorOwner       = entity.CreatorOwner
+	CreatorGroup       = entity.CreatorGroup
+	AuthenticatedUsers = entity.AuthenticatedUsers
+	Administrators     = entity.Administrators
+	System             = entity.System
+	Network            = entity.Network
+	BuiltinUsers       = entity.BuiltinUsers
+	AnonymousPrincipal = entity.AnonymousPrincipal
+	RootPrincipal      = entity.RootPrincipal
 )
 
 // The protocols an NFS request is labelled with: NFSv3 with MOUNT, NFSv4, and
