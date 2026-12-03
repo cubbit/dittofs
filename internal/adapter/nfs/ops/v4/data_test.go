@@ -24,8 +24,8 @@ import (
 )
 
 // The operation codes and statuses the data and not-supported rows are tested
-// by, written from RFC 8881 sections 16.2 and 15.1 rather than taken from the
-// package or from wire.
+// by, written from RFC 8881 sections 16.2 and 15.1 and RFC 7862 section 15
+// rather than taken from the package or from wire.
 const (
 	codeCommit        = 5
 	codeDelegPurge    = 7
@@ -37,6 +37,12 @@ const (
 	codeLayoutGet     = 50
 	codeLayoutReturn  = 51
 	codeSetSSV        = 54
+	codeAllocate      = 59
+	codeCopyNotify    = 61
+	codeIOAdvise      = 63
+	codeLayoutError   = 64
+	codeLayoutStats   = 65
+	codeWriteSame     = 70
 
 	statusNotSupp = 10004
 	statusLocked  = 10012
@@ -487,10 +493,12 @@ func TestReadDataIsItsOwnSegment(t *testing.T) {
 	}
 }
 
-// OPENATTR, DELEGPURGE, SET_SSV and the layout and device operations are each
+// OPENATTR, DELEGPURGE, SET_SSV, the layout and device operations, ALLOCATE,
+// COPY_NOTIFY, IO_ADVISE, WRITE_SAME, LAYOUTERROR and LAYOUTSTATS are each
 // NFS4ERR_NOTSUPP from the first minor version that defines them, whatever
-// their arguments, which the row takes to the COMPOUND's end, with no call
-// (RFC 21 sections 3.3 and 8.2).
+// their arguments, which the row takes to the COMPOUND's end, with no
+// mutating call: an ALLOCATE answered success, or reaching Deallocate or
+// Write, fails here (RFC 21 sections 3.3, 8.2 and 9.3).
 func TestTheUnsupportedOperationsAreNotSupp(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	for _, c := range []struct {
@@ -499,6 +507,8 @@ func TestTheUnsupportedOperationsAreNotSupp(t *testing.T) {
 	}{
 		{codeOpenAttr, 0}, {codeDelegPurge, 0}, {codeSetSSV, 1}, {codeLayoutGet, 1},
 		{codeLayoutCommit, 1}, {codeLayoutReturn, 1}, {codeGetDeviceInfo, 1}, {codeGetDeviceList, 1},
+		{codeAllocate, 2}, {codeCopyNotify, 2}, {codeIOAdvise, 2}, {codeWriteSame, 2},
+		{codeLayoutError, 2}, {codeLayoutStats, 2},
 	} {
 		got := member(t, rn, rn.Mem.Admin(), c.minor, nil, c.code, words(1, 2, 3), adaptertest.Expect{})
 		if want := opHead(c.code, statusNotSupp); !bytes.Equal(got, want) {
@@ -511,7 +521,8 @@ func TestTheUnsupportedOperationsAreNotSupp(t *testing.T) {
 // 18 and RFC 7530 section 16 define it in, READ, WRITE and COMMIT needing a
 // current filehandle; COMMIT is a flush and LAYOUTRETURN a release while
 // draining, every other refused; WRITE alone is cacheable, as it changes the
-// file (RFC 21 section 11.5).
+// file (RFC 21 section 11.5). NFSv4.2's not-supported rows and OFFLOAD_STATUS
+// and OFFLOAD_CANCEL serve minor version 2 alone.
 func TestTheDataRowsColumns(t *testing.T) {
 	members := Table(&Handlers{}).Ops[wire.ProcCompound].Members
 	for _, c := range []struct {
@@ -533,6 +544,14 @@ func TestTheDataRowsColumns(t *testing.T) {
 		{codeLayoutReturn, "LAYOUTRETURN", 1, core.NeedsNothing, core.RoleRelease, false},
 		{codeGetDeviceInfo, "GETDEVICEINFO", 1, core.NeedsNothing, core.RoleNone, false},
 		{codeGetDeviceList, "GETDEVICELIST", 1, core.NeedsNothing, core.RoleNone, false},
+		{codeAllocate, "ALLOCATE", 2, core.NeedsNothing, core.RoleNone, false},
+		{codeCopyNotify, "COPY_NOTIFY", 2, core.NeedsNothing, core.RoleNone, false},
+		{codeIOAdvise, "IO_ADVISE", 2, core.NeedsNothing, core.RoleNone, false},
+		{codeWriteSame, "WRITE_SAME", 2, core.NeedsNothing, core.RoleNone, false},
+		{codeLayoutError, "LAYOUTERROR", 2, core.NeedsNothing, core.RoleNone, false},
+		{codeLayoutStats, "LAYOUTSTATS", 2, core.NeedsNothing, core.RoleNone, false},
+		{codeOffloadStatus, "OFFLOAD_STATUS", 2, core.NeedsNothing, core.RoleNone, false},
+		{codeOffloadCancel, "OFFLOAD_CANCEL", 2, core.NeedsNothing, core.RoleNone, false},
 	} {
 		op := members.Ops[c.code]
 		if op == nil {

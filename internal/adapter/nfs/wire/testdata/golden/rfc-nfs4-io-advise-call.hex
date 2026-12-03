@@ -1,0 +1,18 @@
+# An NFSv4.2 COMPOUND of one IO_ADVISE, code 63, with its IO_ADVISE4args (RFC 7862 section
+# 15.5.1), and no SEQUENCE.
+00000062  # xid
+00000000  # CALL
+00000002  # RPC version 2
+000186a3  # program NFS
+00000004  # version 4
+00000001  # procedure COMPOUND
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000000  # tag: empty
+00000002  # minor version 2
+00000001  # one operation
+0000003f  # OP_IO_ADVISE
+00000000 00000000 00000000 00000000  # iaa_stateid: the anonymous one
+00000000 00000000  # iaa_offset 0
+00000000 00001000  # iaa_count 4096
+00000001 00000001  # iaa_hints: IO_ADVISE4_NORMAL

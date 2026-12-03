@@ -1456,7 +1456,7 @@ func TestTheAuxiliaryProgramsAndAnUncacheableRowAreNeverCached(t *testing.T) {
 func TestACompoundStartsAtItsMinorVersionsLevel(t *testing.T) {
 	const (
 		needsSession = 60
-		needsTree    = 61
+		needsTree    = 73
 		notInSession = 10071
 		fault        = 10006
 	)
@@ -1507,8 +1507,8 @@ func TestTheCoreRefusalsNoNFSv4OperationRaisesHaveARow(t *testing.T) {
 	const fault = 10006
 
 	refusals := map[uint32]error{
-		63: core.ErrNotNegotiated,
-		64: core.ErrNoTree,
+		74: core.ErrNotNegotiated,
+		75: core.ErrNoTree,
 	}
 
 	_, d, srv := replaying(t, allVersions, func(s *replayShape) {
@@ -2231,7 +2231,7 @@ func TestASlotBeyondTheTableIsRefusedWithoutHarm(t *testing.T) {
 // a SEQUENCE row without the context role, which would make every request of a
 // draining session fail.
 func TestSequenceIsServedWhileTheServerDrains(t *testing.T) {
-	const opBlock = 59
+	const opBlock = 72
 
 	entered, release := make(chan struct{}), make(chan struct{})
 

@@ -1,0 +1,21 @@
+# An NFSv4.2 COMPOUND of one LAYOUTERROR, code 64, with its LAYOUTERROR4args (RFC 7862 section
+# 15.6.1), and no SEQUENCE.
+00000064  # xid
+00000000  # CALL
+00000002  # RPC version 2
+000186a3  # program NFS
+00000004  # version 4
+00000001  # procedure COMPOUND
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000000  # tag: empty
+00000002  # minor version 2
+00000001  # one operation
+00000040  # OP_LAYOUTERROR
+00000000 00000000  # lea_offset 0
+ffffffff ffffffff  # lea_length: to the end of the file
+00000000 00000000 00000000 00000000  # lea_stateid: the anonymous one
+00000001  # lea_errors: one device_error4
+01020304 05060708 090a0b0c 0d0e0f10  # de_deviceid
+00000005  # de_status NFS4ERR_IO
+00000019  # de_opnum OP_READ

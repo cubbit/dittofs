@@ -1,0 +1,11 @@
+# Its reply: NFS4ERR_NOTSUPP, as there is one installation only and so no copy between servers
+# (RFC 21 section 9.3).
+00000061  # xid
+00000001  # REPLY
+00000000  # MSG_ACCEPTED
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000000  # SUCCESS
+00002714  # NFS4ERR_NOTSUPP
+00000000  # tag: empty
+00000001  # one result
+0000003d 00002714  # OP_COPY_NOTIFY, NFS4ERR_NOTSUPP

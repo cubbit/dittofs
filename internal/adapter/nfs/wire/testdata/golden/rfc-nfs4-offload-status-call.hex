@@ -1,0 +1,15 @@
+# An NFSv4.2 COMPOUND of one OFFLOAD_STATUS, code 67, with its OFFLOAD_STATUS4args (RFC 7862
+# section 15.9.1), and no SEQUENCE.
+00000067  # xid
+00000000  # CALL
+00000002  # RPC version 2
+000186a3  # program NFS
+00000004  # version 4
+00000001  # procedure COMPOUND
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000000  # tag: empty
+00000002  # minor version 2
+00000001  # one operation
+00000043  # OP_OFFLOAD_STATUS
+00000001 01020304 05060708 090a0b0c  # osa_stateid: seqid 1 and an other no COPY issued

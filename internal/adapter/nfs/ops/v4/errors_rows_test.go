@@ -147,6 +147,14 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"LAYOUTRETURN":    {code: codeLayoutReturn},
 		"GETDEVICEINFO":   {code: codeGetDeviceInfo},
 		"GETDEVICELIST":   {code: codeGetDeviceList},
+		"ALLOCATE":        {code: codeAllocate},
+		"COPY_NOTIFY":     {code: codeCopyNotify},
+		"IO_ADVISE":       {code: codeIOAdvise},
+		"WRITE_SAME":      {code: codeWriteSame},
+		"LAYOUTERROR":     {code: codeLayoutError},
+		"LAYOUTSTATS":     {code: codeLayoutStats},
+		"OFFLOAD_STATUS":  {code: codeOffloadStatus},
+		"OFFLOAD_CANCEL":  {code: codeOffloadCancel},
 	}
 	lines := errorLines(t)
 	if len(lines) == 0 {

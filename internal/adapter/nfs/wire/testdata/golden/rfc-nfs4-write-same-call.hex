@@ -1,0 +1,23 @@
+# An NFSv4.2 COMPOUND of one WRITE_SAME, code 70, with its WRITE_SAME4args (RFC 7862 section
+# 15.12.1), and no SEQUENCE.
+00000063  # xid
+00000000  # CALL
+00000002  # RPC version 2
+000186a3  # program NFS
+00000004  # version 4
+00000001  # procedure COMPOUND
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000000  # tag: empty
+00000002  # minor version 2
+00000001  # one operation
+00000046  # OP_WRITE_SAME
+00000000 00000000 00000000 00000000  # wsa_stateid: the anonymous one
+00000000  # wsa_stable UNSTABLE4
+00000000 00000000  # adb_offset 0
+00000000 00000200  # adb_block_size 512
+00000000 00000002  # adb_block_count 2
+00000000 00000000  # adb_reloff_blocknum 0
+00000000  # adb_block_num 0
+00000000 00000004  # adb_reloff_pattern 4
+00000004 61626364  # adb_pattern "abcd"

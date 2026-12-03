@@ -102,3 +102,6 @@ fbig                WRITE                                                      2
 not-supp            OPENATTR,DELEGPURGE                                        10004  10004  10004
 not-supp            SET_SSV,LAYOUTGET,LAYOUTCOMMIT,LAYOUTRETURN                -      10004  10004
 not-supp            GETDEVICEINFO,GETDEVICELIST                                -      10004  10004
+not-supp            ALLOCATE,COPY_NOTIFY,IO_ADVISE,WRITE_SAME                  -      -      10004
+not-supp            LAYOUTERROR,LAYOUTSTATS                                    -      -      10004
+bad-stateid         OFFLOAD_STATUS,OFFLOAD_CANCEL                              -      -      10025

@@ -33,9 +33,10 @@ type Server struct {
 }
 
 // unsupported answers every operation a minor version defines that this
-// server does not serve, OPENATTR, DELEGPURGE, SET_SSV and the layout and
-// device operations, with its error, mapped NFS4ERR_NOTSUPP (RFC 21 sections
-// 3.3 and 8.2, Appendices B to D). Its arguments, never read, are ILLEGAL's:
+// server does not serve, OPENATTR, DELEGPURGE, SET_SSV, the layout and device
+// operations, ALLOCATE, COPY_NOTIFY, IO_ADVISE and WRITE_SAME, with its error,
+// mapped NFS4ERR_NOTSUPP (RFC 21 sections 3.3, 8.2 and 9.3, Appendices B to
+// D). Its arguments, never read, are ILLEGAL's:
 // every byte left in the COMPOUND.
 func (h *Handlers) unsupported(context.Context, *core.Request, illegalArgs) (void, error) {
 	return void{}, errNotSupp

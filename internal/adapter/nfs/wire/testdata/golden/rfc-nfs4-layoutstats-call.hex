@@ -1,0 +1,22 @@
+# An NFSv4.2 COMPOUND of one LAYOUTSTATS, code 65, with its LAYOUTSTATS4args (RFC 7862 section
+# 15.7.1), and no SEQUENCE.
+00000065  # xid
+00000000  # CALL
+00000002  # RPC version 2
+000186a3  # program NFS
+00000004  # version 4
+00000001  # procedure COMPOUND
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000000  # tag: empty
+00000002  # minor version 2
+00000001  # one operation
+00000041  # OP_LAYOUTSTATS
+00000000 00000000  # lsa_offset 0
+ffffffff ffffffff  # lsa_length: to the end of the file
+00000000 00000000 00000000 00000000  # lsa_stateid: the anonymous one
+00000000 00000001 00000000 00001000  # lsa_read: ii_count 1, ii_bytes 4096
+00000000 00000000 00000000 00000000  # lsa_write: ii_count 0, ii_bytes 0
+01020304 05060708 090a0b0c 0d0e0f10  # lsa_deviceid
+00000001  # lou_type LAYOUT4_NFSV4_1_FILES
+00000000  # lou_body, empty
