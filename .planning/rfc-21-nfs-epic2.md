@@ -101,7 +101,7 @@ which the existing `TestParseCaptured` loads.
 - **E14**, the capture diffs against knfsd. **E16**, E2E green, with the restart rows.
 - **S0**, the shared test pieces both adapters use: the record of T2.4, the cut script of T2.5
   and the import rules of T2.6, built by this epic (D6).
-- **S1**, the NFS surface frozen, after E1.
+- **S1**, the NFS surface frozen, after E1's T1.1 to T1.3; T1.4 changes no export.
 - **S2**, NFS's test foundations in CI, after this epic: what every middle epic starts from.
 
 ## 2. How the general rules apply

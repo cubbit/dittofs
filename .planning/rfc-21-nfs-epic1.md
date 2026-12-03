@@ -25,7 +25,8 @@ empty NFSv4 table with its `NFS4ERR_MINOR_VERS_MISMATCH` row.
 **Blocks:** E2, and through S1 every epic after it. E5, E6, E8, E9, E10 and E12 add members to this
 epic's members' table and read or set its request state; E3 adds `core`'s other refusals to its
 error tables and the `COMPOUND` row's `Cacheable` and `Needs` columns; E8 grants a session's
-`ca_maxoperations` up to the compound cap, refuses a compound past it, and sets the reply budget;
+fore channel `ca_maxoperations` up to the compound cap (the back channel's is the client's offer,
+unchanged), refuses a compound past it, and sets the reply budget;
 E5's T5.9 sends `SECINFO_NO_NAME` under NFSv4.0 and needs T1.4's answer.
 
 ---
@@ -73,9 +74,10 @@ hand-written golden vectors of this epic's two rows; `core`'s `members()` check 
   the status layers and every service error's row: E3 and each handler epic.
 - The `COMPOUND` row's `Cacheable` column for the NFSv4.0 duplicate-request cache, and the needs a
   resolved credential sets: E3.
-- Reading `SEQUENCE` before dispatch, setting the reply budget, granting `ca_maxoperations` as the
-  lesser of the client's ask and the cap and refusing a session's compound past what it granted
-  (RFC 21 §3.1), and the runner asking a `READ`'s hook again before it runs (A1, below): E8.
+- Reading `SEQUENCE` before dispatch, setting the reply budget, granting the fore channel's
+  `ca_maxoperations` as the lesser of the client's ask and the cap, echoing the back channel's
+  unchanged (RFC 8881 §18.36.3), and refusing a session's compound past what it granted (RFC 21
+  §3.1), and the runner asking a `READ`'s hook again before it runs (A1, below): E8.
 - The wire rows that an NFSv4.1 or NFSv4.2 code sent under an earlier minor version is answered
   `NFS4ERR_OP_ILLEGAL`: a test row in each epic that adds such a code's row (E5, E8, E12), for its
   own codes. This epic tests the mapping (`ErrVersion` and `EncodeResult`) at the table, in `core`
@@ -217,12 +219,14 @@ and E8 for the session's); §2.3's clamp of a `READ` (E5) and a session's budget
   finish with the state.
 - **D4. The compound cap is 128 operations.** RFC 20 §4.3 leaves the cap to the protocol RFC,
   and `feat/storage-v2`'s RFC 21 named none, so the user chose 128 over 50 and 200 and this branch
-  adds it to RFC 21 §11.5, with §3.1's rule that a session's `ca_maxoperations` is the lesser of the
-  client's ask and the cap. 128 is above every compound a supported client was seen to send and is
-  what `develop`'s server answered (RFC 20 Appendix B, and `develop`'s `negotiateChannelAttrs`
-  grants the same lesser value); knfsd's limit was 50 and later 200 (from memory). `MaxMembers`
-  enforces only the cap; a session granted fewer is refused by E8 at `SEQUENCE`. A `decision:`
-  marker at the constant names the ceiling: a client that sends more is refused whole.
+  adds it to RFC 21 §11.5, with §3.1's rule that a session's fore channel `ca_maxoperations` is the
+  lesser of the client's ask and the cap, the back channel's being the client's offer, unchanged
+  (RFC 8881 §18.36.3). 128 is above every compound a supported client was seen to send and is
+  what `develop`'s server answered (RFC 20 Appendix B, and `develop`'s `grant`
+  (`internal/adapter/nfs/protocol/sessions.go`) grants the fore channel the same lesser value);
+  knfsd's limit was 50 and later 200 (from memory). `MaxMembers` enforces only the cap; a session
+  granted fewer is refused by E8 at `SEQUENCE`. A `decision:` marker at the constant names the
+  ceiling: a client that sends more is refused whole.
 - **D5. `ILLEGAL` takes every byte after an undefined operation code.** An undefined code's
   arguments cannot be known, so `ILLEGAL`'s decoder consumes what is left of the compound; the
   members before it run, `ILLEGAL` fails, and the compound is answered `NFS4ERR_OP_ILLEGAL` there,

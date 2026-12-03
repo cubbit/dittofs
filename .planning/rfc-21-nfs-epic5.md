@@ -144,7 +144,8 @@ rows named in §3.
 - **S0**, the shared test pieces of the RFC 22 implementation plan's epic 2: `vfstest.Mutations`,
   `adaptertest/golden`, the import test's call-site rules.
 - **S2**, NFS's test foundations in CI, after E2 and S0: what this epic starts from.
-- **S4**, an NFSv4.1 session over loopback, after E3, E5 and E8.
+- **S4**, an NFSv4.1 session over loopback, after E8's T8.8, which needs E3's T3.2, E5's T5.4, T5.8
+  and T5.9, and E8's T8.6 and T8.7.
 - **S6a**, `Spell`, `Find` and resolution in the service (RFC 18's implementation plan's S2),
   which already holds on `feat/storage-v2`: `SchemeUID` and `SchemeGID` answer on `memory.New`,
   while `SchemeOwner` answers `ErrInvalid` until E7's T7.2.
@@ -1223,10 +1224,10 @@ T5.1 goes first, the blocker of E9 and S4. T5.2's service change can start besid
 `SECINFO_NO_NAME`'s row waits for T5.1's `secinfo.go`. T5.3's generator work then opens the attribute path, T5.4 to T5.6, which E6
 waits on; T5.7 and T5.8 close the operations, and T5.9 runs them over loopback. The pieces taken
 from E4 land on track B before this track reaches them, by the plan's order: T4.2 and T4.4 early,
-T4.6 before `READDIR`; T4.8 and T4.11 come later on track B than T5.5 and T5.7 here, so §9, point 3
-says who writes them if this track gets there first. Checkpoints: after T5.1, E9's `OPEN` can be
-written against the current filehandle; after T5.5, E6 can add its attributes to the struct and
-the translation, and E9 can extend `stateid.go`; after T5.9, S4's namespace half holds.
+T4.6 before `READDIR`, T4.8 and T4.11 (S2 + 22.75 and 31.75) by the time T5.5 and T5.7 start
+(22.75 and 32). §9, point 3 says who writes them if track B slips. Checkpoints: after T5.1, E9's
+`OPEN` can be written against the current filehandle; after T5.5, E6 can add its attributes to the
+struct and the translation, and E9 can extend `stateid.go`; after T5.9, S4's namespace half holds.
 
 ## 8. Suggested pull requests
 
@@ -1277,17 +1278,17 @@ reviewed while PR 1 is open; PR 2 merges after it, for `SECINFO_NO_NAME`'s row.
      `translate.Fit` and the colliding-name fixture (T4.11, E4's D7, consumed by T5.7). T5.5's and
      T5.7's figures hold only their use of the table and of `Fit`; this epic's earlier draft
      priced a version of its own at 0.25 man-days each, which E4's fuller pieces replace. T4.8 and
-     T4.11 come late on track B: if T5.5 or T5.7 starts before its piece has landed, that subtask
-     writes the piece in `translate` as E4's D8 or D7 specifies, and the piece's own cost, about 0.5
-     or 0.75 man-days, moves from E4's figure to this one; §8's After column names the same
-     choice.
+     T4.11 land by the time T5.5 and T5.7 start (§7): if track B slips and T5.5 or T5.7 starts
+     before its piece has landed, that subtask writes the piece in `translate` as E4's D8 or D7
+     specifies, and the piece's own cost, about 0.5 or 0.75 man-days, moves from E4's figure to this
+     one; §8's After column names the same choice.
    - E3: `nfsclient.Dial`, `Do`, `AuthSys` and the reply's `Body` (T3.2), and `core`'s refusals in
      NFSv4's tables (T3.4), for T5.9.
    - E7: a `Claimed` caller resolved (T7.1), without which `memory.New` refuses an `AUTH_SYS` call
      `ErrAccess`, for T5.4's `owner` on an `AUTH_SYS` call and all of T5.9; and `SchemeOwner` and
-     `SchemeOwnerGroup` (T7.2), for T5.4's and T5.5's `name@domain` rows. Track B reaches E7 after
-     E4, later than this track needs them; E7's §9, point 1 asks to land T7.1 and T7.2 at S2. Until
-     they land, the rows that need them wait and the rest of each subtask does not.
+     `SchemeOwnerGroup` (T7.2), for T5.4's and T5.5's `name@domain` rows. Track B
+     takes T7.1 first and this track takes T7.2 before T5.4 (the plan's D12). Until they land, the
+     rows that need them wait and the rest of each subtask does not.
    - `Spell` answers `ErrUnknownPrincipal` for a principal with no owner spelling (E7's R32), which
      D4 writes `65534`.
 4. **`ErrUnavailable` off a read stays the fault.** RFC 21 §11.5 maps `ErrUnavailable` only on a

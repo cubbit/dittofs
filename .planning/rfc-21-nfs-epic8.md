@@ -42,8 +42,8 @@ row drives. **S2b**, met, for A1.
 - E11, whose T11.3 writes T8.2's NLM arm of the `Adapter` bytes and adds `nlm.Handlers`' callbacks
   field, and whose T11.4 and T11.7 fill T8.1's `LockWaitOver` and NLM `Revoked`;
 - E12, whose hold budget (T12.4) reads T8.4's granted slot count, `Session.Fore.Slots`;
-- **S4**, an NFSv4.1 session over loopback, which T8.8 opens with E3 and E5, and through it the
-  loopback rows of E6, E9, E10 and E12.
+- **S4**, an NFSv4.1 session over loopback, after E8's T8.8, which needs E3's T3.2, E5's T5.4, T5.8
+  and T5.9, and E8's T8.6 and T8.7; through it the loopback rows of E6, E9, E10 and E12.
 
 ---
 
@@ -160,7 +160,8 @@ Also in scope, since the maintainer settled them here:
 - **S2**, NFS's test foundations in CI, after E1, E2 and the shared test pieces: what this epic
   starts from.
 - **S2b**, amendments A1 to A3 agreed, met in #5166.
-- **S4**, an NFSv4.1 session over loopback, after E3, E5 and this epic.
+- **S4**, an NFSv4.1 session over loopback, after E8's T8.8, which needs E3's T3.2, E5's T5.4, T5.8
+  and T5.9, and E8's T8.6 and T8.7.
 - **A1**, the amendment to RFC 20 §4.3 and §4.7: the compound runner asks each member's `Bound`
   hook once more just before it runs. **A2**, the amendment to RFC 17 §3.1: `ChannelDown`, and
   `Connect` clearing it; E10's.

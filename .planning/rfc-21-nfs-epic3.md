@@ -134,8 +134,9 @@ their `NULL` rows, and `ops/v4`'s `NULL`; the error rows of §3; the TLS configu
   among them.
 - **S2**, NFS's test foundations in CI, after E1, E2 and S0: what this epic starts from.
 - **S6c**, the RFC 22 implementation plan's epic 4, which builds `gss`.
-- **S3**, an NFSv3 mount over loopback, after this epic and E4. **S4**, an NFSv4.1 session over
-  loopback, after this epic, E5 and E8.
+- **S3**, an NFSv3 mount over loopback, after E4's T4.7, which needs E3's T3.2, E4's T4.1, T4.5 and
+  T4.6 (T4.6 needs E3's T3.4) and E7's T7.1. **S4**, an NFSv4.1 session over loopback, after E8's
+  T8.8, which needs E3's T3.2, E5's T5.4, T5.8 and T5.9, and E8's T8.6 and T8.7.
 - **A3**, an amendment to RFC 17 §4.9, agreed in #5166 and restated by #5726: admission lowers the
   minimums for a call whose `Caps` has `HostCall` (RFC 17 §3.0), by the method called. `Call` carries
   no protocol: it travels as a context label, `vfs.WithProtocol`, that only the access event and the
@@ -922,15 +923,17 @@ flowchart TD
   T3_2 --> C1(["after T3.2: loopback rows run"]):::sync
   T3_3 --> C2(["after T3.3: E8 extends the Replay stage"]):::sync
   T3_4 --> C3(["after T3.4: E4's and E11's rows reach their tables"]):::sync
-  T3_3 & T3_6 --> S3(["S3 needs all of E3, and E4"]):::sync
+  T3_2 & T3_4 --> S3(["S3 needs T3.2 and T3.4, with E4 and E7's T7.1"]):::sync
   classDef sync stroke:#2c5aa0,stroke-width:3px,stroke-dasharray:4 2
 ```
 
-T3.1 and T3.2 come first: every handler's loopback rows read T3.1's `r.Call` and run on T3.2's
-client. T3.3 follows on the same path because it is what E8, on this track's critical path, extends.
-T3.4 gives E4, E5, E10 and E11 their tables and rows. T3.5 waits for nothing but is needed only by
-T3.6, which E16's TLS row (T16.8) consumes and S3 waits for, as it waits for the whole epic; so T3.6 comes
-last although it is the epic's riskiest subtask, and T3.5 can run beside any of the others.
+T3.2 and T3.1 come first, with T3.4 between them (below): every handler's loopback rows read T3.1's
+`r.Call` and run on T3.2's client. T3.3 follows on the same path because it is what E8, on this
+track's critical path, extends. T3.4 gives E4, E5, E10 and E11 their tables and rows. E4's T4.3 and
+T4.6 depend on it, so it goes right after T3.2 on track A (plan D12), ahead of T3.1 and T3.3, so E4
+does not wait. T3.5 waits for nothing but is needed only by T3.6, which E16's TLS row (T16.8)
+consumes alone; S3 waits for neither, so T3.6 comes last although it is the epic's riskiest subtask,
+and T3.5 can run beside any of the others.
 
 ## 8. Suggested pull requests
 
@@ -938,7 +941,7 @@ last although it is the epic's riskiest subtask, and T3.5 can run beside any of 
 | --- | --- | --- | --- | --- |
 | 1 | T3.1, T3.2 | 5 | — | the caller every handler receives, and the client every loopback row is written on, tested together over loopback |
 | 2 | T3.3 | 5.25 | PR 1 | the duplicate-request cache, the piece E8 extends |
-| 3 | T3.4 | 3.5 | PR 1 | every program's table in its package, with `NULL` and every refusal of `core` and of the caller |
+| 3 | T3.4 | 3.5 | T3.2 (PR 1 split, if T3.4 goes first) | every program's table in its package, with `NULL` and every refusal of `core` and of the caller |
 | 4 | T3.5, T3.6 | 8.25 | PR 3 | NFS over TLS, from `core`'s upgrade to the probe and the certificates; T3.5 can open beside PR 1 |
 
 A suggestion only: one pull request per subtask works as well; PR 2 and PR 3 can be open at once.
