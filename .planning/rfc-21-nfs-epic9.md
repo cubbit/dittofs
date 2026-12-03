@@ -983,9 +983,13 @@ internal/vfs/
 - **Deliverables:** E5's `read.go`, `write.go` and `setattr.go` taking T9.3's references, a
   lock stateid as its open's, a delegation stateid as the delegation (`READ` and `WRITE`
   already pass T9.3's reference to `Read` and `Write`, and `SETATTR` as `vfs.Target`'s open, which
-  the service serves for an NFSv4.1 open stateid alone); over NFSv4.0 the `ByHolder` mark on `READ`, `WRITE` and `SETATTR`, without which the
+  the service served for an open stateid alone); the service's `CheckChange` taking a lock state as the open it
+  was taken under and a delegation, held unrevoked by the caller's client, as no open, since it lends
+  no access, so `SETATTR` under either is judged as RFC 17 §3.1 and RFC 21 §5.2 rules 5 and 6 require,
+  a service commit of its own (RFC 14 §2.4 names only an open as `CheckChange`'s `via`, an amendment
+  to raise); over NFSv4.0 the `ByHolder` mark on `READ`, `WRITE` and `SETATTR`, without which the
   service answers the client's own open and lock stateids `NotYours`, `NFS4ERR_ACCESS`; `WRITE`'s per-request drain role by D5; under NFSv4.0, T9.6's
-  revoked-state helper on each of them. Consumed by
+  revoked-state helper on each of them, which skips the anonymous stateid, since it names no state to free. Consumed by
   T9.11, E10's delegated writes and E12, whose `COPY` and `CLONE` take the same references.
 - **Acceptance criteria:**
   - Under an open or lock stateid, each operation is served for its opener; for another principal,
@@ -1003,7 +1007,7 @@ internal/vfs/
 - **Tests:** on `nfsharness` against `memory.New`, the delegation and the revoke made through the
   service: each criterion above, the file read back through the service (catch v4.0 I/O authorised
   by the stateid alone, R8, or an NFSv4.1 open used by any principal of its client, R59, a delegation bypassed or not authorised afresh, R6, R9, a revoked v4.0
-  stateid flagged forever, R14); the `FreeState` outside the one-call rule and nothing else (R48);
+  stateid flagged forever, R14); the `FreeState` outside the one-call rule and nothing else (R48), `READ`'s, whose `Read` the rule does not count, its one call;
   E5's allocation gates still green for `READ` and `WRITE` under an open stateid; `WRITE`'s role
   for each stateid kind (R47); the `Cacheable` of `READ`, `WRITE` and `SETATTR` still E5's D22 values
   after the stateid arms (R61). No test double.
