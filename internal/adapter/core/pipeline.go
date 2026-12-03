@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"math/rand/v2"
 	"net/netip"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -50,6 +52,7 @@ type shared struct {
 	sample       uint64               // Deps.SampleRatio as sampled compares it
 	traceIDs     func() trace.TraceID // Deps.TraceIDs, or newTraceID where it is nil
 	reply        *resources.BufPool
+	replyRoom    int               // the largest reply whose charge reply's ceiling admits; MaxInt where the pool has no budget
 	shares       vfs.Shares        // Deps.VFS
 	hold         *resources.Budget // the node's hold pool; nil: none, so the floor bounds every connection's holds
 	// The floor each connection's held requests count against before the
@@ -80,6 +83,7 @@ func newShared(d adapter.Deps, reply *resources.BufPool) *shared {
 		addressLines:  map[netip.Addr]*lineLimiter{},
 		floorRequests: 256,
 		floorBytes:    32 << 20,
+		replyRoom:     math.MaxInt,
 	}
 	if d.Budgets != nil {
 		sh.hold = d.Budgets.Hold
@@ -97,6 +101,16 @@ func newShared(d adapter.Deps, reply *resources.BufPool) *shared {
 	sh.holdPool = sh.fam[vHoldPoolBytes]()
 	sh.labels.Store(&map[string]*labelSeries{})
 	return sh
+}
+
+// largestReply is the most bytes one reply buffer of pool holds whose charge
+// its ceiling admits: a larger one is refused ErrTooLarge however long it
+// waits. A charge never falls as the buffer grows, so the first size past the
+// ceiling is searched for; every charge is more than its size, so it lies
+// within the ceiling's bytes.
+func largestReply(pool *resources.BufPool) int {
+	ceiling := pool.Ceiling()
+	return max(sort.Search(int(ceiling)+1, func(n int) bool { return pool.Charge(n) > ceiling })-1, 0)
 }
 
 // flowCap is how many requests a connection has in flight, counted at admit,
@@ -1042,9 +1056,12 @@ func (p *pipeline) message(tr *track, rec *resources.Buf, h Header, prev *Reques
 }
 
 // reserve takes the reply buffer of h's attempt through a, its wait timed
-// and its refusal counted. resolve_ids starts where it ends.
+// and its refusal counted. resolve_ids starts where it ends. The row's Bound
+// is handed the room the smaller of the record cap and the reply pool's
+// largest reply leaves past the header, so a READ cuts its count to what one
+// reply can hold rather than being refused ErrReplyTooBig.
 func (p *pipeline) reserve(tr *track, a answerer, inv Invocation, h Header, r *Request) (*resources.Buf, error) {
-	n, _ := inv.Bound(r, p.l.record-p.st.Header.ReplyLen(h))
+	n, _ := inv.Bound(r, min(p.l.record, p.sh.replyRoom)-p.st.Header.ReplyLen(h))
 	reply, err := a.reserve(tr.ctx, n+p.st.Header.ReplyLen(h))
 	if err != nil {
 		if st, ok := reservationStage(err); ok {
