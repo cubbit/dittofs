@@ -128,7 +128,7 @@ set for it.
 | R8 | A start with the node's identity changed in its bootstrap refuses, naming the directories, and leaves every copy unchanged | MUST | RFC 13 §2.2, §9 | T6.3 |
 | R9 | A truncated copy and a copy with one byte flipped each refuse the start, naming their directory, and neither is written over | MUST | RFC 13 §2.2, §9 | T6.3 |
 | R10 | A `node-id` the step writes is the 24 bytes of RFC 28 §2.1's layout, equal to the committed golden vector; a 23- or 25-byte copy, another magic and a bad checksum each fail to parse | test row | RFC 13 §9; RFC 28 §2.1 | T6.3 |
-| R11 | A recorded device replaced by an empty directory: a start writes nothing into it; once an operator has acknowledged the loss, a rerun of the step on the finished installation initialises it, so `Init` succeeds, and the step then writes its copy and its record and nothing else; a rerun without the acknowledgement refuses | test row | RFC 13 §9; RFC 28 §3.4 | T6.3 |
+| R11 | A recorded device replaced by an empty directory: a start writes nothing into it; once an operator has acknowledged the loss (the record of the RFC 8 plan's epic 19, its D6), a rerun of the step on the finished installation initialises it, so `Init` succeeds, and the step then writes its copy and what `RecordJournal` writes in the store for that device (RFC 16 §3.2), and nothing else; a rerun without the acknowledgement refuses | test row | RFC 13 §9; RFC 28 §3.4 | T6.3 |
 | R12 | With every copy deleted and a new identity named in the host's file, a start writes no copy and refuses the journals' shares as not recorded, never as the store lost. The clause's later half, a recovery import recording them, is RFC 26's | MUST | RFC 13 §2.2, §9 | T6.3 |
 | R13 | An initialisation interrupted and run again finishes with one identity, and a start then serves; the rerun refuses a finished installation, except to initialise a recorded journal directory whose device an operator has acknowledged lost (R11). RFC 23's epic 5 tests each interruption point inside `internal/install`; this row runs one through the commands | MUST | RFC 13 §2.2; RFC 23 §5.4 | T6.3 |
 
@@ -358,7 +358,8 @@ docs/guide/install.md            T6.9  the two steps
 
 **Subtask T6.3 estimate: 2.5 man-days.**
 
-- **Track:** the team. **Depends on:** T6.1; E2's T2.2.
+- **Track:** the team. **Depends on:** T6.1; E2's T2.2; for the acknowledged rerun of R11,
+  which #6814 merged without, #7349 and the RFC 8 plan's epic 19's T19.8 (#6323).
 - **Covers:** R1 to R13.
 - **Deliverables:** `cmd/dfs/commands/rows_init_test.go`, one test per clause of the row, each
   running the real `init` and `start` commands over two journal directories and a Badger store
@@ -375,7 +376,8 @@ docs/guide/install.md            T6.9  the two steps
     before and after (R5 to R9);
   - the golden vector (R10);
   - a replaced device left empty: `start` writes nothing into it, `init` run again, after the loss is acknowledged, succeeds and
-    writes its copy and its record only, and without the acknowledgement refuses (R11);
+    writes its journal, its copy and what `RecordJournal` writes in the store for that device
+    (RFC 16 §3.2), and nothing else, and without the acknowledgement refuses (R11);
   - every copy deleted and a new identity in the file: no copy written, the shares refused as not
     recorded, never as the store lost (R12);
   - `init` stopped partway and run again finishes with one identity, and `start` serves (R13).

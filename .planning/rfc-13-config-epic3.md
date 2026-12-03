@@ -162,7 +162,7 @@ Every obligation RFC 13, RFC 16 and RFC 23 place on this epic, and those RFC 13'
 | R11 | A field the section does not know is refused | MUST | RFC 13 §6 ("Unknown fields are refused") | T3.3 |
 | R12 | Keys match exactly as declared; `adapters.smb.Port` is refused | invariant | RFC 13's plan, epic 3; RFC 13 Appendix B's conventions (#4486) | T3.3 |
 | R13 | A duration is a string (`"30s"`), a bare number refused; a size is a string or an integer of bytes written as a JSON number (the string `"512"` refused); `null` into a non-pointer field, a duplicate key and invalid UTF-8 are refused | invariant | RFC 13's plan, epic 3; RFC 13 Appendix B's conventions (#4486) | T3.3 |
-| R14 | A size follows RFC 13 Appendix B's grammar: a whole number and a unit written as listed, and in a record an exact integer of bytes; a value past `uint64` is refused, decoded through the shared strict parser of the `internal/` package epic 2's T2.1 creates (`internal/<pkg>`, its name a placeholder here) | invariant | RFC 13 Appendix B; RFC 13's plan, epic 3 | T3.3 |
+| R14 | A size follows RFC 13 Appendix B's grammar: a whole number and a unit written as listed, and in a record an exact integer of bytes; a value past `uint64` is refused, decoded through the shared strict parser epic 2's T2.1 creates, `internal/configunits` | invariant | RFC 13 Appendix B; RFC 13's plan, epic 3 | T3.3 |
 
 **Validation**
 
@@ -367,7 +367,7 @@ pkg/settings/table.go                   T3.2  Table, lookup on a dot boundary
 pkg/settings/decode.go                  T3.3  the strict decode, durations, sizes
 pkg/settings/decode_fuzz_test.go        T3.3  FuzzDecode
 internal/bytesize/                      T3.3  deleted once no file imports it (see T3.3's removal step)
-internal/<pkg>/<pkg>.go                 T2.1  the shared strict parser, its name a placeholder, which T3.3 imports for sizes
+internal/configunits/configunits.go     T2.1  the shared strict parser, which T3.3 imports for sizes
 pkg/settings/read.go                    T3.4  Snapshot, Read, Get
 pkg/settings/check.go                   T3.5  Check, the effective value after a write
 pkg/settings/gates.go                   T3.6  bound, store location, format version
@@ -455,8 +455,7 @@ internal/node (reconcile)               T3.10 walkSettings calls Advance, routeS
   is RFC 13 Appendix B's, `ms`, `s`, `m` or `h` in lower case, never negative and with no sign (`+5s` too), a whole number, `0s`
   zero and a bare number refused, checked by the shared parser before `time.ParseDuration`, which
   accepts `-5s`, `+5s`, `1.5s` and `µs`; sizes decoded through the shared strict parser of RFC 13
-  Appendix B's grammar, the `internal/` package epic 2's T2.1 creates and names (`internal/<pkg>`,
-  a placeholder until it does): a JSON string goes to its file mode, a whole number and a unit
+  Appendix B's grammar, `internal/configunits`, which epic 2's T2.1 creates: a JSON string goes to its file mode, a whole number and a unit
   written as listed with no space between them, `B`, decimal `KB` to `TB` or binary `KiB` to
   `TiB`, a bare integer refused;
   a JSON number goes to its record mode, an integer of bytes, exact; a product past `uint64`
@@ -481,7 +480,7 @@ internal/node (reconcile)               T3.10 walkSettings calls Advance, routeS
   (`MiB`), whitespace inside (`1 MiB`), a Kelvin sign (U+212A) in place of `K` in `KiB` and in `KB` and the
   string `"512"` (an integer of bytes as a string), with `"512B"` accepted; the JSON numbers
   `9007199254740993` (2⁵³+1) and `18446744073709551615` accepted exactly, never through a float,
-  and `1e3`, `1.0`, `-0` and `-1` refused (the record mode reads the raw token and calls `ParseUint`, so a float or a `big.Int` fails the first row);
+  and `1e3`, `1.0`, `-0` and `-1` refused (the record mode reads the raw token and calls `ParseUint`, so a float fails the first row);
   `30` for a duration refused and `"250ms"`, `"30s"`, `"5m"`, `"1h"`, `"1h30m"` and `"0s"`
   accepted, and `"-5s"`, `"+5s"`, `"0"`, `"1.5s"`, `"30S"`, `"5µs"` and `"5μs"` (U+00B5 and U+03BC)
   refused (RFC 13 Appendix B); `{"port":1,"port":2}` refused and a field name with a line break
@@ -909,9 +908,10 @@ A suggestion only: one pull request per subtask works as well.
   point above): 1.5 became 1, and the plan's epic 3 row and total moved with it. The secret references
   wait for S2, so they are a subtask of their own: T3.7's 1.5 is one gate, the reference check over
   `Secret` records read through `tx`, and six tests over sealed secrets. The strict decode is
-  tighter than its first figure, so T3.3 gained half a day; the shared parser's grammar rows and its
-  record mode moved to epic 2's T2.1 and the size encoder (#5076) was added there, and half a day moved, so
-  T3.3 is 2.5 and T2.1 is 4 (E2 19, this epic 21.5, the plan's total unchanged at 83.75). T3.9 also
+  tighter than its first figure, so T3.3 gained half a day. The shared parser had moved to epic 2's
+  T2.1 (#5053) without moving days, so half a day now follows it: T3.3 is 2.5 and T2.1 is 4 (E2 19,
+  this epic 21.5, the plan's total unchanged at 83.75). The size encoder (#5076) came after both
+  merged, carries no days here, and #7350 tracks it. T3.9 also
   gains half a day, after the secrets pass left it for E5 (D3): its work is the benchmark's `Read`
   over every section of every share, which a fixture of several share-scope sections per share and
   the first-reconcile case make larger than the raw scan, and the closed labels of the two series.

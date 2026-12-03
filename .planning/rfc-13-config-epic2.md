@@ -181,7 +181,7 @@ set for it.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R27 | `dfs config show` prints the file it read, the state and runtime directories and the socket path, and the effective bootstrap with each value's source, a credential by its path only, and a value that came from the environment as the variable's name, a size in Appendix B's grammar that parses back to the same number; `validate` refuses what a start refuses and starts nothing; `schema` prints Appendix C as a JSON Schema | MUST | RFC 13 Appendix C ("The file's commands", #4486) | T2.7 |
+| R27 | `dfs config show` prints the file it read, the state and runtime directories and the socket path, and the effective bootstrap with each value's source, a credential by its path only, and a value that came from the environment as the variable's name, a size in Appendix B's grammar that parses back to the same number; `validate` refuses what a start refuses and starts nothing; `schema` prints Appendix C as a JSON Schema | MUST | RFC 13 Appendix C ("The file's commands", #4486) | T2.1, T2.7 |
 | R28 | `docs/guide/configuration.md` describes the bootstrap, and `docs/guide/cli.md` is regenerated | invariant | D11 | T2.7 |
 | R29 | `dfsbench`'s backend initialises through `dfs init`, with its first password, and starts with `dfs start` | invariant | D7 | T2.9 |
 
@@ -346,8 +346,8 @@ bind the journal, which leaves `node-id` alone; RFC 16 §4.6's fold-rule key wor
 ```text
 pkg/bootstrap/load.go                  T2.1  Load, LoadWithSources, the report, unknown and setting keys, paths
 pkg/bootstrap/load_fuzz_test.go        T2.1  FuzzLoad
-internal/<pkg>/<pkg>.go                T2.1  the shared strict size and duration parser and the size encoder, its name a placeholder
-internal/<pkg>/<pkg>_fuzz_test.go      T2.1  the parser's fuzz target, with its own table test
+internal/configunits/configunits.go    T2.1  the shared strict size and duration parser and the size encoder
+internal/configunits/fuzz_test.go      T2.1  the parser's fuzz target, beside its table test
 pkg/bootstrap/nodeid.go                T2.2  the node-id codec, NodeID, InitNodeID, WriteMissingNodeIDs
 pkg/bootstrap/nodeid_fuzz_test.go      T2.2  FuzzNodeID
 pkg/journal/                     T2.2  ReadFormat, the exported format read (D4)
@@ -372,7 +372,9 @@ internal/dfsbench/backend/dittofs.go   T2.9  dfsbench's backend on dfs init and 
 **Subtask T2.1 estimate: 4 man-days.**
 
 - **Track:** A. **Depends on:** S1.
-- **Covers:** R1, R2, R3, R4, R5, R6, R30, R31, R32, R35, R36.
+- **Covers:** R1, R2, R3, R4, R5, R6, R27, R30, R31, R32, R35, R36.
+- **Merged** as #5138, which created `internal/configunits`. The size encoder, its round-trip
+  leg, the leading-zero refusal and the rows below that pin them came after it: #7350 tracks them.
 - **Deliverables:** `Load(path, environ)` (D2) on the renamed loader: `--config`, else
   `DITTOFS_CONFIG`, else `$XDG_CONFIG_HOME`'s path, else `~/.config`'s, both read from `environ`; the environment over the file over the defaults; the
   decode with `mapstructure.Metadata`, its `Unused` keys refused as unknown, with D1's "did you
@@ -383,15 +385,15 @@ internal/dfsbench/backend/dittofs.go   T2.9  dfsbench's backend on dfs init and 
   `metadata.backend` names and a role's key against the block `kind` names; the bounds of R35; a rule that relates two keys run over the keys that passed their own (R36); the report of D1; `LoadWithSources` and `Loaded` (D13), which `Load` wraps. `MustLoad`'s fallback to defaults
   with a warning goes: a missing named file refuses, a missing default file loads the defaults
   silently, since a start then refuses for its required keys anyway; the shared strict size and
-  duration parser of RFC 13 Appendix B's grammar, an `internal/` package (its name a
-  placeholder), created here for `Load` and for epic 3's T3.3, with a file mode that
+  duration parser of RFC 13 Appendix B's grammar, `internal/configunits`, created here for
+  `Load` and for epic 3's T3.3, with a file mode that
   refuses a bare integer and a record mode for a JSON number, an integer of bytes kept exact; its
   result is a `uint64`, so the largest size is `2^64 - 1` bytes, and each refusal is an error
   naming its cause (not a number, no unit, unknown unit, fraction, overflow) and carrying only the
   cause, never the input, since a value of the environment reaches it before the decode (R4); epic
   3's T3.3 imports both size modes and the duration grammar. The record mode reads the JSON
   number's raw token, checks that every character is an ASCII digit and calls `strconv.ParseUint`
-  on it, never through a `float64` or a `big.Int`, so `9007199254740993` is exact. The parser
+  on it, never through a `float64`, so `9007199254740993` is exact. The parser
   matches bytes, on ASCII letters and digits only: no case folding and no Unicode digit class.
   Beside the parser sits the encoder `dfs config show` prints a size with: the largest unit that
   divides the value exactly, no decimal point, `0B` for zero (1048576 prints `1MiB`, 1500 prints
@@ -425,7 +427,7 @@ internal/dfsbench/backend/dittofs.go   T2.9  dfsbench's backend on dfs init and 
   reads both metadata blocks); `keys.protocol.local.file` beside `keys.protocol.kind: kmip` refuses naming `kind`; R35's rows, one each, with `DITTOFS_JOURNALS=/data/j1,`, `DITTOFS_JOURNALS=` and `api.listen: :8080` among them and `metrics.listen: off` loading with no certificate (catches a bound left to the type, and a certificate check that reads `off` as a host); `metadata.backend: sqlite` beside a `metadata.badger.path` refuses once, on `metadata.backend`, and not also for the block's key (R36; catches a relation rule run over a key that failed its own, which cascades); one key from the file, one from a variable and one defaulted each carry their source in
   `Loaded` (catches a source copied from a second precedence walk, which drifts from the decode);
   R4's rows: `logging.rotation.max_backups: s3cr3t` in the file (a string where an integer goes) refuses naming the key, and `s3cr3t` is not in the report (the decoder's own error, which R4 rewords, since the environment's strings are parsed by the scan before the decode, D10); a PEM block pasted into `api.tls.key_file` refuses naming the key and the PEM is not in the report (epic 1 R2's credential canary, through the path check, not the decoder); `pasword: s3cr3t` and `controlplane.jwt.secret: s3cr3t` in the file (RFC 13 §6's own keys, with a value) each refuse, and `s3cr3t` appears nowhere in the report (catches a decoder's error printed as it comes); `logging.rotation.max_age: 7` and `logging.rotation.max_size: 1.5` each refuse naming the key (catches a number decoded into a duration or a size, which turning weak typing off does not stop, D10); `DITTOFS_LOGGING_ROTATION_MAX_SIZE=s3cr3t` and `DITTOFS_LOGGING_ROTATION_MAX_AGE=s3cr3t` each refuse naming the key, and `s3cr3t` is in neither report (catches a parser error that quotes its input, as `internal/bytesize` does with `%q`, which R4's rewording of the decoder's error never sees); `FuzzLoad` seeded with each row.
-  - The shared parser has its own table test and fuzz target in `internal/<pkg>`, not through
+  - The shared parser has its own table test and fuzz target in `internal/configunits`, not through
     `Load`, since the bootstrap's one size key, `logging.rotation.max_size`, takes only a whole
     MiB of at least `1MiB` (R35) and a YAML file never reaches record mode. Each row names its
     cause, taken in this order: text that does not start with an ASCII digit, or starts with a zero followed by another digit, is not a number, digits
@@ -436,15 +438,16 @@ internal/dfsbench/backend/dittofs.go   T2.9  dfsbench's backend on dfs init and 
     `1g`, `100mib`, `1 MiB`, `5E2` and `1KB` with the Kelvin sign (U+212A) in place of `K` refused (unknown unit; the Kelvin row pins that no case folding returns); fullwidth `５１２MiB`, Arabic-Indic `٥١٢MiB`, `+512MiB`, `-0` and `0512MiB` refused (not a number; the first two pin that no Unicode digit class returns); `512.0` refused (fraction); `0B` accepted as zero; `17179869184GiB` and
     `18446744073709551616B` refused (overflow); `18446744073709551615B` accepted exact. Record
     mode: the JSON numbers `9223372036854775808` (2⁶³), `18446744073709551615` (2⁶⁴-1) and
-    `9007199254740993` (2⁵³+1) accepted exact, `-1` and `1e3` refused (not a number, since a
-    record's size is an integer of bytes written as digits), and `18446744073709551616` refused
-    (overflow), and `1.0` and `-0` refused as a token that is not ASCII digits alone (not a
-    number; catches a record mode that goes through a float). The duration grammar: `"0s"`
+    `9007199254740993` (2⁵³+1) accepted exact, `-1`, `-0` and `1e3` refused (not a number, since a
+    record's size is an integer of bytes written as digits), `18446744073709551616` refused
+    (overflow), and `1.0` refused (fraction; catches a record mode that goes through a float).
+    A refused size and a refused duration holding a marker, `1MiBs3cr3t` and `5ss3cr3t`, return
+    an error whose text holds no `s3cr3t` (catches a parser error that quotes its input). The duration grammar: `"0s"`
     and `"1h30m"` accepted, `"-5s"`, `"+5s"`, `"1.5s"`, `"30S"` and `"5µs"` refused (T3.3 repeats them
     through its decode). The fuzz target checks each size against a `math/big` product, as T3.3's
-    `FuzzDecode` does, so an overflow check written as "multiply, then divide back" fails it, and `parse(format(n)) == n` for every `n` it draws, with `format` the encoder above (catches an encoder that rounds, prints a decimal point or a unit the parser refuses); the table holds `0` (`0B`), `1500` (`1500B`), `1048576` (`1MiB`), `1048577` (`1048577B`) and `2^64 - 1`.
-  - The pull request that lands T2.1 names the `internal/` package, which epic 3's T3.3 then
-    imports.
+    `FuzzDecode` does, so an overflow check written as "multiply, then divide back" fails it, and `parse(format(n)) == n` for every `n` it draws, with `format` the encoder above (catches an encoder that rounds, prints a decimal point or a unit the parser refuses); the table holds `0` (`0B`), `1500` (`1500B`), `1048576` (`1MiB`), `1048577` (`1048577B`), `1024000` (`1000KiB`, which `1024KB` also names;
+    catches an encoder that tries the decimal units first), `1000000000000` (`1TB`; catches one
+    that tries the binary units first) and `2^64 - 1`.
 
 ### T2.2 The node identity
 
@@ -659,7 +662,7 @@ internal/dfsbench/backend/dittofs.go   T2.9  dfsbench's backend on dfs init and 
   each refusal (catches a registration committed before the comparison, RFC 23 §2.2 step 3); a `Register` under an older active version keeps it and the
   record holds only its ranges after (catches a gate that upgrades, R25); after `Register`, the node record's
   `Formats` holds each format's range and equals `pkg/settings/versions.go`'s table, the store format's equal to `MinFormat` and `MaxFormat`
-  (catches a registration dropped or a range off by one, R22, or a table the gate does not read); an `Installation.Active` entry for a `Format` value this binary does not register, written through kvstore and read back, refuses naming the format (catches a gate that loops over its own ranges and skips it, and an `Active` codec that drops a key it does not know, as an older binary meets after a downgrade); no `Active` entry for a format this binary registers starts and registers its ranges, writing nothing but the node record, leaving the installation record as it was, the journal, block and settings formats' `format_active_version` labels holding each format's first version until a raise writes an entry, and the store format's label holding the store's own version (catches a gate that invents a zero active version or refuses a fresh installation's sparse record, D6); an `Active` list cut short, written through kvstore, refuses naming the installation record and the decode error, the node record left as it was (catches a gate that swallows a decode error and starts, or rewrites the record); the three series read from the
+  (catches a registration dropped or a range off by one, R22, or a table the gate does not read); an `Installation.Active` entry for a `Format` value this binary does not register, written through kvstore and read back, refuses naming the format (catches a gate that loops over its own ranges and skips it, and an `Active` codec that drops a key it does not know, as an older binary meets after a downgrade); no `Active` entry for a format this binary registers starts and registers its ranges, writing nothing but the node record, leaving the installation record as it was, the journal, block and settings formats' `format_active_version` labels holding each format's first version until a raise writes an entry, and the store format's label holding the store's own version (catches a gate that invents a zero active version or refuses a fresh installation's sparse record, D6); an `Active` list cut short, written through kvstore, refuses naming the installation record and the decode error, the node record left as it was (catches a gate that swallows a decode error and starts, or rewrites the record); no `Active` entry and a registered range that starts above the format's first version refuses, naming the format, the node record left as it was, run through the unexported function `Register` hands its table to, since every registered range starts at the first version (catches a gate that takes an absent entry as in range; #7351 tracks it); the three series read from the
   registry after `Register` (R26). No test calls a raise: none exists (§1.2). A store with its `\x00format` raised past `MaxFormat` is refused by `node.New` before the gate runs: RFC 23's T3.10 tests it through a start.
 
 ### T2.9 `dfsbench` on `dfs init`
