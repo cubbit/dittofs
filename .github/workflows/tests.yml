@@ -125,9 +125,9 @@ jobs:
           "$RUNNER_TEMP/dt" plan --tier "$TIER" ${BASE:+--base "$BASE"} ${QUEUE_BASE:+--docs-only-base "$QUEUE_BASE"} --json > "$RUNNER_TEMP/plan.json"
           # decision: the data path answers unavailable until the adapters run
           # on vfs.Service, so the skip drops the data-path suites, and of e2e
-          # the cells whose mounts nothing serves yet: e2e/kerberos,
-          # e2e/cross-protocol and e2e/stress. e2e itself mounts over NFSv3,
-          # which is served, and e2e/second-user mounts nothing. Of pjdfstest
+          # the cells whose mounts nothing serves yet: e2e/cross-protocol and
+          # e2e/stress. e2e itself and e2e/kerberos mount over NFSv3, which is
+          # served, and e2e/second-user mounts nothing. Of pjdfstest
           # only pjdfstest/badger/3 runs: its other cells mount NFSv4, or keep
           # their blocks in a remote store, and dt refuses both. fio-verify
           # stays, since it mounts NFSv4.1 on the S3 profile; bench-smoke
@@ -142,7 +142,7 @@ jobs:
               | select((IN(.suite; "pynfs", "wpts", "smbtorture", "cthon04",
                   "nfstest", "clients", "fio-verify", "system")
                   or (.suite == "pjdfstest" and .name != "pjdfstest/badger/3")
-                  or IN(.name; "unit/windows", "e2e/kerberos", "e2e/cross-protocol", "e2e/stress")) | not)
+                  or IN(.name; "unit/windows", "e2e/cross-protocol", "e2e/stress")) | not)
               | select(.job or .suite == "pynfs" or .suite == "pjdfstest" or .suite == "wpts" or .suite == "operator" or .suite == "e2e"
                 or .suite == "smbtorture" or (.suite == "system" and .place != "dedicated")
                 or .suite == "clients" or .suite == "cthon04" or .suite == "nfstest" or .suite == "fio-verify"
