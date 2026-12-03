@@ -35,17 +35,26 @@ func fresh[C shape](c C) C {
 	return reflect.New(reflect.TypeOf(c).Elem()).Interface().(C)
 }
 
-// allocated is what fn allocates per call, in bytes.
+// allocated is what fn allocates per call, in bytes: the least over five
+// batches of 100 calls. The count is the process's, so another goroutine
+// allocating inside a batch adds to it; fn's own cost is the same in every
+// batch, so the least batch is never below it and is it unless every batch
+// was disturbed.
 func allocated(fn func()) uint64 {
-	const runs = 100
-	runtime.GC()
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	for range runs {
-		fn()
+	const runs, batches = 100, 5
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	least := uint64(1<<64 - 1)
+	for range batches {
+		runtime.GC()
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		for range runs {
+			fn()
+		}
+		runtime.ReadMemStats(&after)
+		least = min(least, (after.TotalAlloc-before.TotalAlloc)/runs)
 	}
-	runtime.ReadMemStats(&after)
-	return (after.TotalAlloc - before.TotalAlloc) / runs
+	return least
 }
 
 // golden is the codec vector named name: an SMB2 body, its first byte the one
