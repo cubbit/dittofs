@@ -1909,6 +1909,54 @@ func TestAnExclusiveOpensRetryAnswersItsCreate(t *testing.T) {
 	}
 }
 
+// An overwrite holds only the access it asks: a read open truncating its
+// file leaves another client free to deny write. The truncate still needs
+// the write right, ErrAccess without it, and is judged a write against the
+// deny modes held, ErrShareViolation under another client's deny of write;
+// either refusal leaves the file whole.
+func TestATruncatingOpenHoldsOnlyTheAccessItAsks(t *testing.T) {
+	n := newNames(t)
+	ctx := t.Context()
+	bob := n.user(t, "bob", "", n.share, entity.AccessReadWrite)
+	eve := n.user(t, "eve", "", n.share, entity.AccessReadWrite)
+	d, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "pub", kvstore.Dir(0o777))
+	cb, ce := n.smbClient(t, "pcb", bob.Principal), n.smbClient(t, "pce", eve.Principal)
+	denyWrite := func(name string) vfs.OpenRequest {
+		req := byName(d, name, vfs.OpenExisting, entity.ReadData)
+		req.Deny = entity.WriteData
+		return req
+	}
+	for _, name := range []string{"f", "ro", "held"} {
+		mode := uint32(0o666)
+		if name == "ro" {
+			mode = 0o444
+		}
+		_, f := n.fs.Create(t, n.fs.Admin, d, name, kvstore.Regular(mode))
+		n.stored(t, f.ID)
+	}
+	r, err := n.Open(ctx, cb, byName(d, "f", vfs.OverwriteOrCreate, entity.ReadData))
+	if err != nil || r.File.Size != 0 {
+		t.Fatalf("a read open truncating f: size %d, %v; want 0", r.File.Size, err)
+	}
+	if _, err := n.Open(ctx, ce, denyWrite("f")); err != nil {
+		t.Errorf("another client's deny of write beside it: %v, want granted", err)
+	}
+	if _, err := n.Open(ctx, cb, byName(d, "ro", vfs.OverwriteOrCreate, entity.ReadData)); !errors.Is(err, vfs.ErrAccess) {
+		t.Errorf("a read open truncating a file its caller may not write: %v, want ErrAccess", err)
+	}
+	if _, err := n.Open(ctx, ce, denyWrite("held")); err != nil {
+		t.Fatalf("a deny of write on held: %v", err)
+	}
+	if _, err := n.Open(ctx, cb, byName(d, "held", vfs.OverwriteOrCreate, entity.ReadData)); !errors.Is(err, vfs.ErrShareViolation) {
+		t.Errorf("a read open truncating a file another client denies write: %v, want ErrShareViolation", err)
+	}
+	for _, name := range []string{"ro", "held"} {
+		if r, err := n.Open(ctx, ce, byName(d, name, vfs.OpenExisting, entity.ReadData)); err != nil || r.File.Size == 0 {
+			t.Errorf("%s after the refused truncate: size %d, %v; want its content", name, r.File.Size, err)
+		}
+	}
+}
+
 // exclusiveIn is the exclusive create of name in dir with verifier v, a
 // regular file of mode, asking access.
 func exclusiveIn(dir vfs.Handle, name string, v byte, mode uint32, access vfs.Access) vfs.OpenRequest {

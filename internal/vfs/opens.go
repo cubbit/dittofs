@@ -217,10 +217,12 @@ func runAfter(f func()) {
 // admission lock: for a request asking a regular file alone, f's type first,
 // any other refused before anything is decided or recorded; the rights it
 // asks, decided through the directory it was resolved through, an overwrite
-// asking write data besides; for a maximal
+// deciding write data besides; for a maximal
 // open every right the caller holds besides; then open state's deny modes,
 // which a handle-caching grant over a conflict breaks first, answering
-// ErrDelay; then an overwrite's truncate, under f's accept lock. created is
+// ErrDelay, an overwrite's truncate judged against them as a write; then the
+// truncate, under f's accept lock. An overwrite holds only the access it
+// asked: write data is the truncate's, not the open's. created is
 // set for a file the open made. Over SMB the open is decided with the
 // caller's privilege only on a backup or restore intent, and the maximal
 // access it answers never with it. An open whose answer fails once open
@@ -256,9 +258,6 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 		}
 	}
 	access := req.Access &^ vfs.MaximumAllowed
-	if overwrite {
-		access |= entity.WriteData
-	}
 	cp := a.caller
 	max, err := fs.authz.Rights(ctx, cp, h, via, entity.EntryRights)
 	if err != nil {
@@ -277,7 +276,11 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 		access |= max
 	}
 	if !created {
-		if err := fs.authz.Decide(ctx, cp, vfs.OpOpen, h, via, req.Name, access); err != nil {
+		need := access
+		if overwrite {
+			need |= entity.WriteData
+		}
+		if err := fs.authz.Decide(ctx, cp, vfs.OpOpen, h, via, req.Name, need); err != nil {
 			return vfs.OpenResult{}, nil, storeErr(err)
 		}
 	}
@@ -287,6 +290,13 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 		return vfs.OpenResult{}, nil, &vfs.AccessError{Cause: vfs.AccessReadOnly}
 	}
 	who := a.who()
+	if overwrite {
+		// No byte range: the deny modes of the opens held alone judge the truncate.
+		anon := openstate.OpenRef{Kind: openstate.RefAnonymous, Handle: h}
+		if err := fs.checks.CheckIO(ctx, who, keyOf(f), anon, openstate.ByteRange{}, entity.WriteData); err != nil {
+			return vfs.OpenResult{}, nil, openErr(err)
+		}
+	}
 	a.sequenced = true // open state judges the owner's number from here on
 	// decision: the request's Conn is left empty, as vfs.Call carries no
 	// principals of the other sessions signed in on the caller's connection:
