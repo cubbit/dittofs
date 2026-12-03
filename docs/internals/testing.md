@@ -653,7 +653,7 @@ whole registry when it loads, so a mistake fails fast with exit 3. The fields:
 | `format` | How results come back: `exit`, `go-json`, `junit`, `tap`, `subunit`, `trx` or `nfstest` |
 | `tier` | `pr`, `merge`, `nightly` or `manual` (default `merge`) |
 | `blocking` | Whether a failure blocks, overall or per tier (default true) |
-| `needs` | What the machine must give: `linux`, `macos`, `windows`, `root`, `docker`, `podman`, `rpcbind`, `knfsd`, `nfs-client`, `smb-client`, `smbclient`, `nfs4-acl-tools`, `kerberos`, `dm-flakey`, `fio`, `host:dedicated`, `disk:N`, `port:N`, `service:NAME` |
+| `needs` | What the machine must give: `linux`, `macos`, `windows`, `root`, `docker`, `podman`, `rpcbind`, `knfsd`, `nfs-client`, `smb-client`, `smbclient`, `nfs4-acl-tools`, `kerberos`, `dm-flakey`, `fio`, `gss-client`, `host:dedicated`, `disk:N`, `port:N`, `service:NAME` |
 | `needs_by_test` | Extra needs for the tests a glob matches, which then get a cell of their own |
 | `fixture` | What dt starts: `server` (dfs or knfsd), `profile`, `nfs`, `smb`, `shares`, `users`, `kerberos`, `clients`, `reset: each` and more |
 | `image`, `volumes`, `templates` | A container image to run the command in, its mounts, and config templates rendered into `{out}/config` |
@@ -701,6 +701,7 @@ test/harness/bin/dt services up kmip
 test/harness/bin/dt services up localstack
 test/harness/bin/dt run integration
 test/harness/bin/dt run integration --kerberos    # against a real KDC, in Docker
+test/harness/bin/dt run integration --mit-gss     # MIT's GSS initiator against the acceptor; needs gss-client
 test/harness/bin/dt run integration --portmap     # Linux, with rpcbind running
 test/harness/bin/dt run integration --ad-dc       # against a domain controller, in Docker (merge tier)
 ```
@@ -1278,6 +1279,7 @@ Flags:
       --kerberos[=true|false]                     run the suite's kerberos option
       --knfsd[=true|false]                        run the suite's knfsd option
       --macos[=true|false]                        run the suite's macos option
+      --mit-gss[=true|false]                      run the suite's mit-gss option
       --no-color[=true|false]                     don't color the results, as NO_COLOR set does; without either, they're colored on a terminal
       --only strings                              run only these suites of the group
       --packages strings                          test only these packages, where a suite's commands take {packages}: they replace the patterns and --changed's selection

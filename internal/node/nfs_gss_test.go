@@ -48,12 +48,21 @@ type gssNode struct {
 // at zero.
 func newGSSNode(t *testing.T) *gssNode {
 	t.Helper()
-	adaptertest.CheckLeaks(t, nil)
-	h := nodetest.New(t, nodetest.InMemory())
 	realm := identitytest.NewRealm(gssRealmName, nfsService)
+	g := newGSSNodeWith(t, realm.Keytab())
+	g.realm = realm
+	return g
+}
+
+// newGSSNodeWith is newGSSNode holding keytab, a keytab in MIT's format, as
+// identity.keytab, its harness built with opts too.
+func newGSSNodeWith(t *testing.T, keytab []byte, opts ...nodetest.Option) *gssNode {
+	t.Helper()
+	adaptertest.CheckLeaks(t, nil)
+	h := nodetest.New(t, append([]nodetest.Option{nodetest.InMemory()}, opts...)...)
 	ref := entity.SecretRef(uuid.New())
 	owner := entity.SecretOwner{Scope: installationScope, Key: "identity.keytab"}
-	seal(t, h, sealer(t, h), secrets.Protocol, entity.SecretKeytab, owner, ref, realm.Keytab())
+	seal(t, h, sealer(t, h), secrets.Protocol, entity.SecretKeytab, owner, ref, keytab)
 	rows := adapterRows("adapters.nfs", true, 0)
 	rows["identity.keytab"] = refJSON(ref)
 	putSettings(t, h, rows)
@@ -68,7 +77,7 @@ func newGSSNode(t *testing.T) *gssNode {
 		t.Fatalf("grant bob the share: %v", err)
 	}
 	started(t, h)
-	return &gssNode{h: h, realm: realm, bob: bob, root: entity.NewHandle(sh.ID, sh.Root),
+	return &gssNode{h: h, bob: bob, root: entity.NewHandle(sh.ID, sh.Root),
 		addr: nfsAt(t, h)}
 }
 

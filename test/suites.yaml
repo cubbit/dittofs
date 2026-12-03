@@ -443,6 +443,8 @@ suites:
     options:
       portmap:  { cmd: go test -tags=portmap_system -timeout=2m ./test/integration/portmap/..., needs: [linux, rpcbind] }
       kerberos: { cmd: go test -tags=kerberos -timeout=5m ./test/integration/kerberos/, needs: [docker] }
+      # MIT's GSS initiator against the node's Kerberos acceptor, from a ticket cache the test writes.
+      mit-gss:  { cmd: go test -tags=kerberos -timeout=5m -run=^TestMITInitiator ./internal/node/, needs: [linux, gss-client] }
       # decision: blocking after a merge and nightly, the tiers it runs in, so a failure that
       # survives the retry turns develop red and posts to the develop-status issue. The flake that
       # failed about one develop run in seven went when the fixture started the domain once.
