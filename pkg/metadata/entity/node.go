@@ -55,6 +55,19 @@ func (f Format) String() string {
 	}
 }
 
+// FirstVersion is the version format f reads as while the installation
+// records no entry for it (RFC 13 §5.5): a fixed value, never derived from
+// a binary's range, which may one day start above it. Zero for a format
+// this binary does not know.
+func (f Format) FirstVersion() uint32 {
+	switch f {
+	case FormatStore, FormatJournal, FormatBlock, FormatSettings:
+		return 1
+	default:
+		return 0
+	}
+}
+
 // VersionRange is the versions of a format a node reads and writes,
 // inclusive.
 type VersionRange struct{ Min, Max uint32 }

@@ -244,3 +244,22 @@ func TestSettingRefDistinct(t *testing.T) {
 		t.Errorf("one setting named twice: %x and %x, want equal", a.ID, b.ID)
 	}
 }
+
+// Every known format reads as version 1 while the installation records no
+// entry for it, and a format this binary does not know has none.
+func TestFormatFirstVersion(t *testing.T) {
+	for _, c := range []struct {
+		f    Format
+		want uint32
+	}{
+		{FormatStore, 1},
+		{FormatJournal, 1},
+		{FormatBlock, 1},
+		{FormatSettings, 1},
+		{200, 0},
+	} {
+		if got := c.f.FirstVersion(); got != c.want {
+			t.Errorf("%s first version: %d, want %d", c.f, got, c.want)
+		}
+	}
+}
