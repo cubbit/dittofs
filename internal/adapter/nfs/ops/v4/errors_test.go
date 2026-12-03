@@ -31,12 +31,13 @@ func TestMovedOpsAreEveryOperationThatReadsTheCurrentFilehandle(t *testing.T) {
 		37: "VERIFY", 38: "WRITE", 46: "GET_DIR_DELEGATION",
 		48: "GETDEVICELIST", 49: "LAYOUTCOMMIT", 50: "LAYOUTGET",
 		51: "LAYOUTRETURN", 52: "SECINFO_NO_NAME", 56: "WANT_DELEGATION",
-		58: "RECLAIM_COMPLETE", 62: "DEALLOCATE", 69: "SEEK",
+		58: "RECLAIM_COMPLETE", 60: "COPY", 62: "DEALLOCATE", 69: "SEEK",
+		71: "CLONE",
 	}
 
 	table := memberErrors()
 
-	for code := uint32(0); code <= 70; code++ {
+	for code := uint32(0); code <= 71; code++ {
 		s, reply, _, _ := table.Map(core.ErrMoved, &core.Op{Code: code}, 1)
 
 		name, reading := reads[code]

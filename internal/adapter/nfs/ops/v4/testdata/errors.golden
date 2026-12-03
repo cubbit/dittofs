@@ -1,7 +1,7 @@
 # The NFSv4 members' table's rows for the errors the file-handle, name,
 # attribute, I/O, OPEN, CLOSE, OPEN_CONFIRM and OPEN_DOWNGRADE operations,
-# NFSv4.2's SEEK and DEALLOCATE among them, and READDIR meet, for the
-# operations this server does not serve, and for the open-state errors, by
+# NFSv4.2's SEEK, DEALLOCATE, COPY and CLONE among them, and READDIR meet, for
+# the operations this server does not serve, and for the open-state errors, by
 # hand from RFC 21 section 11.5 and the nfsstat4 values of RFC 8881 section
 # 15.1, RFC 7530 section 13 and RFC 7862 section 11.1: one line per error and
 # the operations it is met on, then the status answered under NFSv4.0, NFSv4.1
@@ -10,16 +10,16 @@
 # NotDir(other) its TypeError of ErrNotDir naming a symbolic link and another
 # type, Invalid(symlink), Invalid(other) and IsDir(other) its TypeError of
 # ErrInvalid and ErrIsDir likewise, Cross(share) and Cross(project) its
-# CrossError of those kinds, Quota(share) to Quota(group) its QuotaError of
-# each scope, ReadOnly(marker) its AccessError of the read-only marker,
+# CrossError of those kinds, Quota(share) to Quota(group) its QuotaError of each
+# scope, ReadOnly(marker) its AccessError of the read-only marker,
 # Delay(conflict), Delay(resources), Delay(commit), Delay(clone),
 # Delay(capacity) and Delay(recall) its Delay of that cause, and StaleState,
 # OldState, BadState, NotYours, StaleClient, Revoked, BadSeqID, LocksHeld,
 # NoGrace, NoReclaim and ReclaimConflict its StateError of that kind,
 # (sessioned) and (admin) with Sessioned or Admin set; a lower-case name is a
-# refusal of the adapter's own, which no service error stands for. The
-# operation "*" is every operation not listed for the error, as the rows
-# naming no operation answer it, those no row serves yet among them.
+# refusal of the adapter's own, which no service error stands for. The operation
+# "*" is every operation not listed for the error, as the rows naming no
+# operation answer it, those no row serves yet among them.
 #
 # error             operations                                                 4.0    4.1    4.2
 ErrNotFound         PUTROOTFH,PUTPUBFH,LOOKUP,LOOKUPP,SECINFO                  2      2      2
@@ -257,6 +257,14 @@ ErrDelay            OPEN_CONFIRM                                               1
 ErrWrongSecurity    OPEN_CONFIRM                                               10016  -      -
 bad-stateid         OPEN_CONFIRM                                               10025  -      -
 not-supp            OPEN_CONFIRM                                               -      10004  10004
+StaleState          COPY,CLONE                                                 -      -      10023
+OldState            COPY,CLONE                                                 -      -      10024
+BadState            COPY,CLONE                                                 -      -      10025
+NotYours            COPY,CLONE                                                 -      -      10025
+NotYours(sessioned) COPY,CLONE                                                 -      -      10025
+StaleClient         COPY,CLONE                                                 -      -      10025
+Revoked(admin)      COPY,CLONE                                                 -      -      10047
+Revoked             COPY,CLONE                                                 -      -      10087
 StaleState          *                                                          10023  10023  10023
 OldState            *                                                          10024  10024  10024
 BadState            *                                                          10025  10025  10025
@@ -291,3 +299,32 @@ cookie-not-same     READDIR                                                    1
 too-small           READDIR                                                    10005  10005  10005
 unread              READDIR                                                    13     13     13
 past-bound          READDIR                                                    10006  10006  10006
+ErrAccess           COPY,CLONE                                                 -      -      13
+ErrStale            COPY,CLONE                                                 -      -      70
+ErrInvalid          COPY,CLONE                                                 -      -      22
+IsDir(other)        COPY,CLONE                                                 -      -      21
+Invalid(symlink)    COPY,CLONE                                                 -      -      10029
+Invalid(other)      COPY,CLONE                                                 -      -      10083
+ErrDelay            COPY,CLONE                                                 -      -      10008
+Delay(conflict)     COPY,CLONE                                                 -      -      10008
+Delay(resources)    COPY,CLONE                                                 -      -      10008
+Delay(clone)        COPY,CLONE                                                 -      -      10008
+ErrWrongSecurity    COPY,CLONE                                                 -      -      10016
+ErrIO               COPY,CLONE                                                 -      -      5
+ErrIncomplete       COPY,CLONE                                                 -      -      5
+expired             COPY,CLONE                                                 -      -      13
+ErrLocked           COPY,CLONE                                                 -      -      10012
+ErrShareViolation   COPY,CLONE                                                 -      -      10012
+ErrGrace            COPY,CLONE                                                 -      -      10013
+ErrReadOnly         COPY,CLONE                                                 -      -      30
+ErrNoSpace          COPY,CLONE                                                 -      -      28
+ErrQuota            COPY,CLONE                                                 -      -      28
+Quota(share)        COPY,CLONE                                                 -      -      28
+Quota(project)      COPY,CLONE                                                 -      -      28
+Quota(user)         COPY,CLONE                                                 -      -      69
+Quota(group)        COPY,CLONE                                                 -      -      69
+ErrPerm             COPY,CLONE                                                 -      -      1
+Cross(namespace)    COPY,CLONE                                                 -      -      18
+bad-stateid         COPY,CLONE                                                 -      -      10025
+fbig                COPY,CLONE                                                 -      -      27
+not-supp            COPY                                                       -      -      10004

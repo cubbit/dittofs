@@ -67,6 +67,7 @@ const (
 	opDestroyClientID   = 57 // OP_DESTROY_CLIENTID
 	opReclaimComplete   = 58 // OP_RECLAIM_COMPLETE
 	opAllocate          = 59 // OP_ALLOCATE
+	opCopy              = 60 // OP_COPY
 	opCopyNotify        = 61 // OP_COPY_NOTIFY
 	opDeallocate        = 62 // OP_DEALLOCATE
 	opIOAdvise          = 63 // OP_IO_ADVISE
@@ -76,6 +77,7 @@ const (
 	opOffloadStatus     = 67 // OP_OFFLOAD_STATUS
 	opSeek              = 69 // OP_SEEK
 	opWriteSame         = 70 // OP_WRITE_SAME
+	opClone             = 71 // OP_CLONE
 )
 
 // lastMinor is the highest minor version the table serves: NFSv4.2.
@@ -232,17 +234,22 @@ func Table(h *Handlers) *core.OpTable {
 		withLast(destroySessionRow),
 		destroyClientIDRow,
 		sequenceRow,
-		// decision: DEALLOCATE, though it changes data, is not Cacheable, nor
-		// is SEEK: the column is the NFSv4.0 duplicate-request cache's, and an
+		// decision: DEALLOCATE, COPY and CLONE, though they change data, are
+		// not Cacheable, nor is SEEK: the column is the NFSv4.0 duplicate-request cache's, and an
 		// NFSv4.2 member runs only after SEQUENCE, whose Cacheable row hands
 		// every compound it ran in to the slot (RFC 20 section 4.7).
-		// Overturned if a minor version below 2 comes to serve either.
+		// Overturned if a minor version below 2 comes to serve any of them.
 		from(2, core.Row[deallocateArgs, void](opDeallocate, "DEALLOCATE", core.NeedsFH, h.deallocate)),
 		from(2, core.Row[seekArgs, seekRes](opSeek, "SEEK", core.NeedsFH, h.seek)),
 		reclaimCompleteRow,
 		setClientIDRow,
 		setClientIDConfirmRow,
 		renewRow,
+		// COPY and CLONE read the saved filehandle as their source, which their
+		// handler checks, and the current one as their destination (RFC 7862
+		// sections 15.2.3 and 15.13.3).
+		from(2, core.Row[copyArgs, copyRes](opCopy, "COPY", core.NeedsFH, h.copy)),
+		from(2, core.Row[cloneArgs, void](opClone, "CLONE", core.NeedsFH, h.clone)),
 	)
 	wrapBounds(members)
 	members.Ops[opRead] = wrapBound(from(0, core.Row[readArgs, readRes](opRead, "READ", core.NeedsFH, h.read,

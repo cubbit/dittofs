@@ -121,29 +121,34 @@ var restoring = []uint32{opRestoreFH}
 // (RFC 7862 section 15.4.3).
 var typedSetAttr = []uint32{opSetAttr, opDeallocate}
 
-// ioOps are READ, WRITE, DEALLOCATE and SEEK, the I/O whose lock or share
-// mode conflict is NFS4ERR_LOCKED: SEEK's a deny-read open's refusal of the
-// read of no byte it is judged as (RFC 21 section 11.5, RFC 17 section 5.2,
-// RFC 7862 section 11.2).
-var ioOps = []uint32{opRead, opWrite, opDeallocate, opSeek}
+// ioOps are READ, WRITE, DEALLOCATE, SEEK, COPY and CLONE, the I/O whose lock
+// or share mode conflict is NFS4ERR_LOCKED: SEEK's a deny-read open's refusal
+// of the read of no byte it is judged as, COPY's and CLONE's one met reading
+// the source or writing the destination (RFC 21 section 11.5, RFC 17 section
+// 5.2, RFC 7862 section 11.2).
+var ioOps = []uint32{opRead, opWrite, opDeallocate, opSeek, opCopy, opClone}
+
+// copyOps are COPY and CLONE, refused NFS4ERR_XDEV between namespaces (RFC 21
+// section 9.3).
+var copyOps = []uint32{opCopy, opClone}
 
 // readOps is READ, whose failures of the data after a short read are answered
 // as the client's next READ meets them (RFC 21 section 11.5).
 var readOps = []uint32{opRead}
 
-// typedIO are READ, WRITE, COMMIT and SEEK, whose refusal for the file's
-// type, of a file that holds no content and is no directory, is
+// typedIO are READ, WRITE, COMMIT, SEEK, COPY and CLONE, whose refusal for
+// the file's type, of a file that holds no content and is no directory, is
 // NFS4ERR_SYMLINK for a symbolic link and NFS4ERR_WRONG_TYPE for another type
 // from NFSv4.1 and, over NFSv4.0, NFS4ERR_INVAL (RFC 8881 sections 18.22.3
-// and 18.32.3, RFC 7530 section 16.23.4, RFC 7862 section 11.2 for SEEK,
-// which only NFSv4.2 serves).
-var typedIO = []uint32{opRead, opWrite, opCommit, opSeek}
+// and 18.32.3, RFC 7530 section 16.23.4, RFC 7862 section 11.2 for SEEK, COPY
+// and CLONE, which only NFSv4.2 serves).
+var typedIO = []uint32{opRead, opWrite, opCommit, opSeek, opCopy, opClone}
 
-// openerChecked are READ, WRITE and SETATTR, the operations that use an open
-// for I/O. Their ErrState (NotYours) over NFSv4.0, unless Sessioned, is the
-// open's principal check and answers NFS4ERR_ACCESS, every other NotYours
-// NFS4ERR_BAD_STATEID (RFC 21 sections 5.2 and 11.5).
-var openerChecked = []uint32{opRead, opWrite, opSetAttr}
+// openerChecked are READ, WRITE, SETATTR, COPY and CLONE, the operations that
+// use an open for I/O. Their ErrState (NotYours) over NFSv4.0, unless
+// Sessioned, is the open's principal check and answers NFS4ERR_ACCESS, every
+// other NotYours NFS4ERR_BAD_STATEID (RFC 21 sections 5.2 and 11.5).
+var openerChecked = []uint32{opRead, opWrite, opSetAttr, opCopy, opClone}
 
 // stateidOnly are the operations that present a stateid and name no client:
 // I/O through an open, CLOSE, OPEN_CONFIRM and OPEN_DOWNGRADE. Their
@@ -188,12 +193,13 @@ func accept(state uint32) core.Status { return core.Status(wire.StatusAccept | s
 // arguments of, whether or not its row has landed, so a later row that adds
 // such an operation does not touch this list. NFSv4.2's operations that read
 // the current filehandle (RFC 7862 section 15) join it with their rows:
-// DEALLOCATE and SEEK are in it, and each later 4.2 row carries its code into
-// the list. Overturned only by a revision moving the filehandle out of an
+// COPY, DEALLOCATE, SEEK and CLONE are in it, and each later 4.2 row carries
+// its code into the list. Overturned only by a revision moving the filehandle out of an
 // operation's arguments.
 var movedOps = []uint32{
 	3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 25, 26,
-	27, 28, 29, 32, 33, 34, 37, 38, 46, 48, 49, 50, 51, 52, 56, 58, 62, 69,
+	27, 28, 29, 32, 33, 34, 37, 38, 46, 48, 49, 50, 51, 52, 56, 58, 60, 62,
+	69, 71,
 }
 
 // compoundErrors is NFSv4's table's error table, which answers a COMPOUND
@@ -295,6 +301,7 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: vfs.ErrShareViolation, Ops: ioOps, Status: core.Status(wire.NFS4ErrLocked)},
 		core.ErrorRow{Err: vfs.ErrPastEnd, Status: core.Status(wire.NFS4ErrNXIO)},
 		core.ErrorRow{Err: vfs.ErrShareViolation, Ops: openOps, Status: core.Status(wire.NFS4ErrShareDenied)},
+		core.ErrorRow{Err: &vfs.CrossError{Kind: vfs.CrossNamespace}, Ops: copyOps, Status: core.Status(wire.NFS4ErrXDev)},
 		core.ErrorRow{Err: vfs.ErrGrace, Status: core.Status(wire.NFS4ErrGrace)},
 		core.ErrorRow{Err: vfs.ErrReadOnly, Status: core.Status(wire.NFS4ErrROFS)},
 		// Only a permanent capacity refusal or a logical quota is no space;
