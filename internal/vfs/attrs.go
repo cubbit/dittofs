@@ -130,7 +130,16 @@ func later(a, b time.Time) time.Time {
 // decide. A size change is the engine's Truncate, after an unprivileged
 // caller's change has cleared setuid and setgid, in a change committed
 // before the truncate is staged. DeleteOnClose, Suspend and
-// Resume go to the open t names, and nowhere else.
+// Resume go to the open t names, and nowhere else. A truncate that fails
+// once the store has applied the rest answers a PartialError naming what it
+// applied.
+//
+// decision: the store's change is applied before the truncate is staged,
+// not after, though a failed truncate then leaves it applied: a staged
+// truncate cannot be withdrawn, and the store judges the change's values
+// itself, so staging first would cut a file whose chown, chmod or time set
+// the store then refuses. Overturned once the store's rules can be judged
+// before the apply, or a staged truncate can be withdrawn.
 //
 // decision: a change through an open is decided against the file, not the
 // open's stored grant, which the store cannot be handed: a truncate through
@@ -337,6 +346,9 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	}
 	if size {
 		if err := fs.truncate(ctx, a, t.H, f, ch.Attrs, suspended); err != nil {
+			if applied {
+				return vfs.WCC{}, &vfs.PartialError{Applied: rest.Mask, Err: err}
+			}
 			return vfs.WCC{}, err
 		}
 	}

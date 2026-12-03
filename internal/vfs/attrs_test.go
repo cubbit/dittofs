@@ -126,6 +126,31 @@ func TestATruncateOfAnAppendOnlyFileClearsNothing(t *testing.T) {
 	}
 }
 
+// A SetAttr whose truncate fails once the store has applied the rest
+// answers a PartialError naming what it applied, the mode left set, and
+// unwraps to the truncate's error; one changing only the size applies
+// nothing, so its failure is the truncate's error alone.
+func TestATruncateFailingAfterTheRestReportsWhatWasApplied(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	alice := proven(s.alice.Principal, inLab)
+	h := s.file(t, "f", s.alice.Principal, 0o644)
+	gone := vfs.ErrIO
+	s.fail(contenttest.OpTruncate, gone)
+
+	_, err := s.SetAttr(ctx, alice, vfs.Target{H: h}, vfs.AttrChange{Attrs: entity.Attrs{}.WithSize(3).WithMode(0o600)})
+	var p *vfs.PartialError
+	if !errors.As(err, &p) || p.Applied != entity.AttrMode || !errors.Is(err, gone) {
+		t.Errorf("a size and mode whose truncate fails: %v, want a PartialError applying the mode alone over %v", err, gone)
+	}
+	if m := s.record(t, h).Mode; m != 0o600 {
+		t.Errorf("the mode after the truncate failed: %o, want 600 as applied", m)
+	}
+	if _, err := s.SetAttr(ctx, alice, vfs.Target{H: h}, size(3)); errors.As(err, &p) || !errors.Is(err, gone) {
+		t.Errorf("a size alone whose truncate fails: %v, want %v and no PartialError", err, gone)
+	}
+}
+
 // GetAttr answers the overlay's size when a truncate is pending, and the
 // larger of it and the record's when not; its times and version never move
 // back from the record's.

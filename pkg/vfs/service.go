@@ -142,6 +142,8 @@ type Names interface {
 // Attributes is attributes, ACLs, xattrs and streams.
 type Attributes interface {
 	GetAttr(ctx context.Context, c Call, h Handle) (File, error)
+	// SetAttr changes a's attributes, all or none, but that a size change
+	// failing after the rest applied answers a PartialError naming them.
 	SetAttr(ctx context.Context, c Call, t Target, a AttrChange) (WCC, error)
 	// GetACL is the parts named of h's ACL, and nothing else.
 	GetACL(ctx context.Context, c Call, h Handle, parts ACLParts) (ACL, error)

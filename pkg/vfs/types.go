@@ -19,6 +19,7 @@ type (
 	File       = entity.File
 	FileID     = entity.FileID
 	Attrs      = entity.Attrs
+	AttrMask   = entity.AttrMask
 	ACL        = entity.ACL
 	ACLParts   = entity.ACLParts
 	ACLSet     = entity.ACLSet
@@ -49,6 +50,18 @@ const (
 	TypeFIFO        = entity.FIFO
 	TypeSocket      = entity.Socket
 	TypeStream      = entity.Stream
+)
+
+// The attributes an Attrs' Mask names, so an adapter reads a PartialError's
+// Applied from here.
+const (
+	AttrOwner  = entity.AttrOwner
+	AttrGroup  = entity.AttrGroup
+	AttrMode   = entity.AttrMode
+	AttrBirth  = entity.AttrBirth
+	AttrAccess = entity.AttrAccess
+	AttrModify = entity.AttrModify
+	AttrSize   = entity.AttrSize
 )
 
 // The markers a File's Flags holds that a protocol reports as attributes of
