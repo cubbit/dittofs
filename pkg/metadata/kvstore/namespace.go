@@ -3,6 +3,7 @@ package kvstore
 import (
 	"bytes"
 	"context"
+	"slices"
 	"sync"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -149,11 +150,19 @@ type NewFile struct {
 	Type entity.FileType
 	Mode uint32
 	// Umask is the client's umask where the protocol carries it apart from
-	// the mode, as NFSv4.2's mode_umask does: applied to Mode when the
-	// directory gives the new file no inherited ACL, and ignored when it
-	// does, so an inherited grant is not cut by a umask meant for a parent
-	// without one.
-	Umask    uint32
+	// the mode, as NFSv4.2's mode_umask does: applied to Mode when the new
+	// file inherits no entry, and ignored when it inherits any, an audit
+	// entry alone included, so an inherited grant is not cut by a umask
+	// meant for a parent without one (RFC 19 §4.4). An access list ACL
+	// names gives the permission bits in its place, umask or not.
+	Umask uint32
+	// ACL, when set, is the new file's ACL set, applied in the create's
+	// transaction. An access list it names takes the inherited one's place,
+	// and the file's permission bits are then that list's, only setuid,
+	// setgid and sticky coming from Mode. The audit list stays the
+	// inherited one unless the set names it, which asks the system-security
+	// right.
+	ACL      *entity.ACLSet
 	Target   []byte
 	Device   entity.DeviceID
 	Attrs    entity.Attrs // owner, group, birth, access and modify, when the request names them
@@ -186,6 +195,11 @@ func (n Namespace) Create(ctx context.Context, id entity.Identity, dir entity.Ha
 	defer opError(&err, "create", dir, name)
 	if nf.Type == entity.Stream || nf.Type.String() == "" {
 		return nil, entity.File{}, merrs.NewInvalidArgumentError("cannot create a " + nf.Type.String())
+	}
+	if nf.ACL != nil {
+		if err := invalidACL(nf.ACL.Check()); err != nil {
+			return nil, entity.File{}, err
+		}
 	}
 	share, _, err := dir.Parse()
 	if err != nil {
@@ -240,13 +254,61 @@ func (n Namespace) Create(ctx context.Context, id entity.Identity, dir entity.Ha
 		if err != nil {
 			return err
 		}
-		if inherited {
-			f.Mode = f.Mode&^0o777 | acl.Mode(f.Owner)
+		// The umask applies only where no entry is inherited, an audit
+		// entry counting (RFC 19 §4.4); an access list sent gives the
+		// permission bits below in place of the mode's, umasked or not.
+		//
+		// decision: a new file inheriting only an audit entry ignores its
+		// umask, so 0666 under umask 022 stays 0666, as RFC 8275 §5 says
+		// a server SHOULD for a file inheriting any entry and RFC 19 §4.4
+		// keys it. Overturned if RFC 19 keys the umask on inherited access
+		// entries alone.
+		if !inherited {
+			f.Mode &^= nf.Umask & entity.ModeRWX
+		}
+		if inherited || nf.ACL != nil {
+			// A list holding no effective access entry gets the ones the
+			// mode implies, beside the inherit-only entries it keeps for its
+			// children, so the new file takes the mode sent and not one
+			// granting nothing (RFC 19 §4.4); an access list sent replaces
+			// it. One holding nothing else is the list RFC 19 §4.1 gives a
+			// file with no stored ACL, defaulted, unless the set names the
+			// access list, which makes it the client's.
+			//
+			// decision: a create naming the audit list alone, with nothing
+			// inherited, is given that access list too, the umask applied,
+			// as RFC 19 §4.4 gives an inherited list holding no effective
+			// access entry. Overturned if RFC 19 gives such a file another
+			// one.
+			//
+			// decision: the mode's entries beside inherited inherit-only
+			// ones are not defaulted: the list holds entries inheritance
+			// computed, not a default (RFC 19 §2.6), and RFC 8881 §6.4.3.2
+			// has a client replace a defaulted list whole, which would drop
+			// them. Overturned if RFC 19 §4.1 gives such a list the flag.
+			if !slices.ContainsFunc(acl.Entries, entity.ACE.Effective) {
+				if len(acl.Entries) == 0 && (nf.ACL == nil || nf.ACL.Parts&entity.ACLAccess == 0) {
+					acl.Flags |= entity.ACLDefaulted
+				}
+				acl.Entries = append(entity.ACLFromMode(f.Mode&entity.ModeRWX, f.IsDir()).Entries, acl.Entries...)
+			}
+			if nf.ACL != nil {
+				if nf.ACL.Parts&entity.ACLAudit != 0 {
+					if err := authorize(tx, id, f, entity.SystemSecurity); err != nil {
+						return err
+					}
+				}
+				acl = nf.ACL.Over(acl)
+			}
+			// The list built is within RFC 19 §2.8's limit or the create
+			// fails, never storing it truncated (§4.4).
+			if !acl.Fits() {
+				return &merrs.StoreError{Code: merrs.ErrNoSpace, Message: "the new file's ACL passes the entry limit"}
+			}
+			f.Mode = f.Mode&^entity.ModeRWX | acl.Mode(f.Owner)
 			if err := tx.Set(aclKey(share, f.ID), encodeACL(acl)); err != nil {
 				return err
 			}
-		} else {
-			f.Mode &^= nf.Umask & 0o777
 		}
 		if err := putFile(tx, entity.JournalVersion{}, f); err != nil {
 			return err

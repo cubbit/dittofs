@@ -192,7 +192,7 @@ func runNamespaceOps(t *testing.T, open Opener, ops []byte) {
 			n := all[x%len(all)]
 			mode := uint32(0o700 | y&0o77)
 			desc = fmt.Sprintf("chmod %v to %o", n.id, mode)
-			_, err = files.SetAttrs(ctx, fx.admin, n.h, entity.Attrs{}.WithMode(mode))
+			_, err = files.SetAttrs(ctx, fx.admin, n.h, entity.Attrs{}.WithMode(mode), nil, nil)
 			if err == nil {
 				if got, gerr := files.Get(ctx, fx.admin, n.h); gerr != nil || got.Mode&0o7777 != mode {
 					t.Fatalf("step %d, %s: mode %o after it, %v", step/4, desc, got.Mode&0o7777, gerr)

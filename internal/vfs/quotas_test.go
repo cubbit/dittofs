@@ -107,7 +107,7 @@ func TestARefusedWriteHoldsNoReservation(t *testing.T) {
 	// was set, so open state admits it and the flag refuses it at step 5.
 	pc := s.smb(t, "pc", s.alice.Principal)
 	ref := s.opener(t, pc, "frozen", entity.ReadData|entity.WriteData)
-	_, err := s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, frozen, entity.Attrs{}.WithFlags(entity.FlagImmutable))
+	_, err := s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, frozen, entity.Attrs{}.WithFlags(entity.FlagImmutable), nil, nil)
 	s.must(t, err)
 	who := openstate.Caller{Client: pc.Client, Principal: s.alice.Principal, Caps: vfs.SMBCaps}
 	_, err = s.tab.Opens().Open(ctx, who, keyOf(s.record(t, leased)), openstate.OpenRequest{Access: entity.ReadData | entity.WriteData,
@@ -140,7 +140,7 @@ func TestAWriteIsRefusedByEachScopeInTurn(t *testing.T) {
 	project, err := s.fs.Store.Files().SetProject(ctx, s.fs.Admin, tree)
 	s.must(t, err)
 	h, _ := s.fs.Create(t, s.fs.Admin, tree, "f", kvstore.Regular(0o666))
-	_, err = s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithOwner(s.alice.Principal).WithGroup(staff.Principal))
+	_, err = s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithOwner(s.alice.Principal).WithGroup(staff.Principal), nil, nil)
 	s.must(t, err)
 	scopes := []struct {
 		scope  vfs.QuotaScope
@@ -214,7 +214,7 @@ func TestACreateChargesTheNewFilesOwner(t *testing.T) {
 	ctx := t.Context()
 	dir, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "hers", kvstore.Dir(0o777))
 	files := s.fs.Store.Files()
-	_, err := files.SetAttrs(ctx, s.fs.Admin, dir, entity.Attrs{}.WithOwner(s.alice.Principal))
+	_, err := files.SetAttrs(ctx, s.fs.Admin, dir, entity.Attrs{}.WithOwner(s.alice.Principal), nil, nil)
 	s.must(t, err)
 	bob := proven(s.bob.Principal, inLab)
 	regular := vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: entity.Attrs{}.WithMode(0o644)}
@@ -244,14 +244,14 @@ func TestACreateChargesTheNewFilesOwner(t *testing.T) {
 	staff := entity.Group{Principal: entity.NewGroup(), Name: "staff", IDs: entity.ProtocolIDs{{Scheme: entity.SchemeGID, Value: "2000"}, {Scheme: entity.SchemeSID, Value: "sid-staff"}}}
 	s.must(t, errOf(s.cp.PutGroup(ctx, staff, 0, entity.Alloc{})))
 	shared, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "shared", kvstore.Dir(0o777))
-	_, err = files.SetAttrs(ctx, s.fs.Admin, shared, entity.Attrs{}.WithGroup(staff.Principal))
+	_, err = files.SetAttrs(ctx, s.fs.Admin, shared, entity.Attrs{}.WithGroup(staff.Principal), nil, nil)
 	s.must(t, err)
 	s.limit(t, kvstore.QuotaTarget{Principal: staff.Principal}, entity.Limit{Files: 1})
 	alice := proven(s.alice.Principal, inLab)
 	if _, err := s.Create(ctx, alice, shared, []byte("plain"), regular); err != nil {
 		t.Errorf("a create charged to alice's own group: %v", err)
 	}
-	_, err = files.SetAttrs(ctx, s.fs.Admin, shared, entity.Attrs{}.WithMode(0o2777))
+	_, err = files.SetAttrs(ctx, s.fs.Admin, shared, entity.Attrs{}.WithMode(0o2777), nil, nil)
 	s.must(t, err)
 	if _, err := s.Create(ctx, alice, shared, []byte("setgid"), regular); quotaScope(err) != vfs.QuotaGroup {
 		t.Errorf("a create in a setgid directory of a full group: %v, want ErrQuota (QuotaGroup)", err)
@@ -383,7 +383,7 @@ func TestACreateChargesItsProjectNamedOwnerAndPrimaryGroup(t *testing.T) {
 	s.must(t, errOf(s.cp.PutUser(ctx, carol, 0, entity.Alloc{})))
 	s.must(t, errOf(s.cp.SetGrant(ctx, entity.ShareGrant{Share: s.share, Principal: carol.Principal, Access: entity.AccessReadWrite}, 0)))
 	theirs, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "theirs", kvstore.Dir(0o777))
-	_, err = files.SetAttrs(ctx, s.fs.Admin, theirs, entity.Attrs{}.WithGroup(staff.Principal))
+	_, err = files.SetAttrs(ctx, s.fs.Admin, theirs, entity.Attrs{}.WithGroup(staff.Principal), nil, nil)
 	s.must(t, err)
 	s.limit(t, kvstore.QuotaTarget{Principal: staff.Principal}, entity.Limit{Files: 1})
 	if _, err := s.Create(ctx, proven(carol.Principal, inLab), open, []byte("carols"), regular); quotaScope(err) != vfs.QuotaGroup {
@@ -400,7 +400,7 @@ func fullGroup(t *testing.T) (s *attrs, sink *quotaSink, staff entity.Principal,
 	g := entity.Group{Principal: entity.NewGroup(), Name: "staff", IDs: entity.ProtocolIDs{{Scheme: entity.SchemeGID, Value: "2000"}, {Scheme: entity.SchemeSID, Value: "sid-staff"}}}
 	s.must(t, errOf(s.cp.PutGroup(ctx, g, 0, entity.Alloc{})))
 	theirs, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "theirs", kvstore.Dir(0o777))
-	_, err := s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, theirs, entity.Attrs{}.WithGroup(g.Principal))
+	_, err := s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, theirs, entity.Attrs{}.WithGroup(g.Principal), nil, nil)
 	s.must(t, err)
 	s.limit(t, kvstore.QuotaTarget{Principal: g.Principal}, entity.Limit{Files: 1})
 	return s, sink, g.Principal, s.file(t, "f", s.alice.Principal, 0o644)

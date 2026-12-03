@@ -292,11 +292,11 @@ func (f *FaultService) SetAttr(ctx context.Context, c vfs.Call, t vfs.Target, a 
 	return f.inner.SetAttr(ctx, c, t, a)
 }
 
-func (f *FaultService) GetACL(ctx context.Context, c vfs.Call, h vfs.Handle) (vfs.ACL, error) {
+func (f *FaultService) GetACL(ctx context.Context, c vfs.Call, h vfs.Handle, parts vfs.ACLParts) (vfs.ACL, error) {
 	if err := f.at(ctx, vfs.OpGetACL); err != nil {
 		return vfs.ACL{}, err
 	}
-	return f.inner.GetACL(ctx, c, h)
+	return f.inner.GetACL(ctx, c, h, parts)
 }
 
 func (f *FaultService) SetACL(ctx context.Context, c vfs.Call, t vfs.Target, acl vfs.ACL) (vfs.WCC, error) {

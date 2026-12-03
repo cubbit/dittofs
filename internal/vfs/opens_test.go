@@ -393,7 +393,7 @@ func TestAMaximalOpenGetsDeleteThroughItsParent(t *testing.T) {
 	bob := n.user(t, "bob", "", n.share, entity.AccessReadWrite)
 	d, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "d", kvstore.Dir(0o755))
 	files := n.fs.Store.Files()
-	_, err := files.SetAttrs(ctx, n.fs.Admin, d, entity.Attrs{}.WithOwner(alice.Principal))
+	_, err := files.SetAttrs(ctx, n.fs.Admin, d, entity.Attrs{}.WithOwner(alice.Principal), nil, nil)
 	n.must(t, err)
 	h, _ := n.fs.Create(t, n.fs.Admin, d, "f", kvstore.Regular(0o644))
 	asAlice := n.smbClient(t, "alice-pc", alice.Principal)
@@ -408,7 +408,7 @@ func TestAMaximalOpenGetsDeleteThroughItsParent(t *testing.T) {
 	if _, err := n.Open(ctx, n.smbClient(t, "build01", n.fs.Admin.Principal), denying); !errors.Is(err, vfs.ErrShareViolation) {
 		t.Errorf("an open denying delete beside the maximal open: %v, want ErrShareViolation", err)
 	}
-	_, err = files.SetAttrs(ctx, n.fs.Admin, d, entity.Attrs{}.WithOwner(bob.Principal))
+	_, err = files.SetAttrs(ctx, n.fs.Admin, d, entity.Attrs{}.WithOwner(bob.Principal), nil, nil)
 	n.must(t, err)
 	r, err = n.Open(ctx, asAlice, maximal)
 	if err != nil || r.MaximalAccess&entity.Delete != 0 {
@@ -433,7 +433,7 @@ func TestAReadOnlyShareStripsAMaximalOpen(t *testing.T) {
 	ctx := t.Context()
 	alice := n.user(t, "alice", "", n.share, entity.AccessReadWrite)
 	d, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "d", kvstore.Dir(0o755))
-	_, err := n.fs.Store.Files().SetAttrs(ctx, n.fs.Admin, d, entity.Attrs{}.WithOwner(alice.Principal))
+	_, err := n.fs.Store.Files().SetAttrs(ctx, n.fs.Admin, d, entity.Attrs{}.WithOwner(alice.Principal), nil, nil)
 	n.must(t, err)
 	n.fs.Create(t, n.fs.Admin, d, "f", kvstore.Regular(0o666))
 	n.must(t, errOf(n.cp.PutExportPolicy(ctx, entity.ExportPolicy{Share: n.share, ReadOnly: true}, 0)))
@@ -621,7 +621,7 @@ func TestABackupDeleteOnCloseAndItsRefusal(t *testing.T) {
 		}
 		n.must(t, errOf(n.cp.SetGrant(ctx, entity.ShareGrant{Share: n.share, Principal: alice.Principal, Access: entity.AccessReadWrite}, grantVersion(t, n.cp, n.share, alice.Principal))))
 		if tc.immutable {
-			_, err := n.fs.Store.Files().SetAttrs(ctx, n.fs.Admin, dir, entity.Attrs{}.WithFlags(entity.FlagImmutable))
+			_, err := n.fs.Store.Files().SetAttrs(ctx, n.fs.Admin, dir, entity.Attrs{}.WithFlags(entity.FlagImmutable), nil, nil)
 			n.must(t, err)
 		}
 		before := testutil.ToFloat64(n.refusals)
@@ -1443,7 +1443,7 @@ func TestAnAdminsOpenWithoutIntentIsUnprivilegedThroughout(t *testing.T) {
 		t.Errorf("a creating open naming bob its owner: %v, want ErrPerm", err)
 	}
 	h, _ := n.fs.Create(t, n.fs.Admin, pub, "prog", kvstore.Regular(0o777))
-	_, err = n.fs.Store.Files().SetAttrs(ctx, n.fs.Admin, h, entity.Attrs{}.WithMode(0o4777))
+	_, err = n.fs.Store.Files().SetAttrs(ctx, n.fs.Admin, h, entity.Attrs{}.WithMode(0o4777), nil, nil)
 	n.must(t, err)
 	if _, err := n.Open(ctx, c, byName(pub, "prog", vfs.Overwrite, entity.WriteData)); err != nil {
 		t.Fatal(err)
@@ -1788,7 +1788,7 @@ func TestABackupIntentWithoutThePrivilegeGrantsNone(t *testing.T) {
 	req.DeleteOnClose, req.Backup = true, true
 	r, err := n.Open(ctx, c, req)
 	n.must(t, err)
-	_, err = n.fs.Store.Files().SetAttrs(ctx, n.fs.Admin, d, entity.Attrs{}.WithMode(0o755))
+	_, err = n.fs.Store.Files().SetAttrs(ctx, n.fs.Admin, d, entity.Attrs{}.WithMode(0o755), nil, nil)
 	n.must(t, err)
 	before := testutil.ToFloat64(n.refusals)
 	if _, err := n.Close(ctx, c, r.Ref, vfs.Seqs{}); err != nil {

@@ -183,9 +183,9 @@ func TestDelegatedIOIsTheHoldersOwn(t *testing.T) {
 		t.Fatalf("the open was offered %+v, want a write delegation", r.Grant)
 	}
 	files := s.fs.Store.Files()
-	_, err = files.SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithOwner(alice.Principal))
+	_, err = files.SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithOwner(alice.Principal), nil, nil)
 	s.must(t, err)
-	_, err = files.SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithMode(0o644))
+	_, err = files.SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithMode(0o644), nil, nil)
 	s.must(t, err)
 	ref := vfs.Delegated(r.Grant.ID, h)
 	as := func(uid uint32) vfs.Call {

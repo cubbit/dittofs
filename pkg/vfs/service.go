@@ -143,7 +143,8 @@ type Names interface {
 type Attributes interface {
 	GetAttr(ctx context.Context, c Call, h Handle) (File, error)
 	SetAttr(ctx context.Context, c Call, t Target, a AttrChange) (WCC, error)
-	GetACL(ctx context.Context, c Call, h Handle) (ACL, error)
+	// GetACL is the parts named of h's ACL, and nothing else.
+	GetACL(ctx context.Context, c Call, h Handle, parts ACLParts) (ACL, error)
 	SetACL(ctx context.Context, c Call, t Target, acl ACL) (WCC, error)
 	// Xattrs answers h's xattrs, their names in byte order.
 	Xattrs(ctx context.Context, c Call, h Handle) ([]Xattr, error)

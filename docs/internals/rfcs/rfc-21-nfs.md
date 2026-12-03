@@ -2630,7 +2630,11 @@ NFSv3 carries, and the rules after it bind both versions. Its errors are
   [RFC 8275 §5](https://www.rfc-editor.org/rfc/rfc8275.html#section-5) keys
   it, so a parent holding only directory-inherit entries gives a new file none
   and its umask applies
-  ([RFC 19 §4.4](rfc-19-authorization.md#4.4%20Inheritance)). A create
+  ([RFC 19 §4.4](rfc-19-authorization.md#4.4%20Inheritance)). A new file
+  whose inherited list holds no effective access entry, only audit entries or
+  a new directory's inherit-only ones, gets the access list the create's mode
+  implies beside them, the umask ignored, so `mu_mode` 0666 with `mu_umask`
+  022 gives it 0666, not a mode granting nothing. A create
   carrying `acl` or `dacl` ignores it too (below). It is settable at create
   only (Appendix B).
 - **The ACL rules RFC 19 states are RFC 8881's.** The ordered walk is
@@ -3454,7 +3458,7 @@ attributes that are supported, and where each is read from:
 | `change_attr_type` | `NFS4_CHANGE_TYPE_IS_UNDEFINED` (§15) |
 | `size`, `space_used` | `Size`; `Charged` ([RFC 7 §2.8](rfc-7-namespace-metadata.md#2.8%20A%20share%20is%20one%20filesystem)) |
 | `mode`, `owner`, `owner_group`, `mode_set_masked` | the File; owner strings by [RFC 18 §4.5](rfc-18-identity.md#4.5%20NFSv4%20owner%20strings) |
-| `mode_umask` (RFC 8275) | settable at create only: the mode is masked by the umask when the new file inherits no ACL entry from its parent, and the umask is ignored when it inherits one ([RFC 8275 §5](https://www.rfc-editor.org/rfc/rfc8275.html#section-5)), so an inherited ACL is narrowed only by the create mode, as an AND that never adds an entry ([RFC 7 §2.6](rfc-7-namespace-metadata.md#2.6%20ACL%2C%20and%20how%20it%20agrees%20with%20the%20mode)); a parent holding only directory-inherit entries gives a new file none, so its umask applies, and a create carrying `acl` or `dacl` ignores it (§11.3). Any other operation carrying it, a create naming it with `mode`, and a `mu_umask` with a bit set outside the nine permission bits are `NFS4ERR_INVAL` (RFC 8275 §5). Linux clients send it on NFSv4.2 instead of applying the umask themselves, which would cut an inherited grant to the mode's bits |
+| `mode_umask` (RFC 8275) | settable at create only: the mode is masked by the umask when the new file inherits no ACL entry from its parent, and the umask is ignored when it inherits one ([RFC 8275 §5](https://www.rfc-editor.org/rfc/rfc8275.html#section-5)), so an inherited ACL is narrowed only by the create mode, as an AND that never adds an entry ([RFC 7 §2.6](rfc-7-namespace-metadata.md#2.6%20ACL%2C%20and%20how%20it%20agrees%20with%20the%20mode)), but to a list inheriting no effective access entry, which gets the entries the create's mode implies (§11.3); a parent holding only directory-inherit entries gives a new file none, so its umask applies, and a create carrying `acl` or `dacl` ignores it (§11.3). Any other operation carrying it, a create naming it with `mode`, and a `mu_umask` with a bit set outside the nine permission bits are `NFS4ERR_INVAL` (RFC 8275 §5). Linux clients send it on NFSv4.2 instead of applying the umask themselves, which would cut an inherited grant to the mode's bits |
 | `acl`, `dacl`, `aclsupport` | RFC 7's ACL, spelled as §11.3 says; `aclsupport` reports allow, deny, audit and alarm |
 | `sacl` | the ACL's audit entries ([RFC 7 §2.6](rfc-7-namespace-metadata.md#2.6%20ACL%2C%20and%20how%20it%20agrees%20with%20the%20mode)); administrators only (§11.3) |
 | `archive`, `hidden`, `system` | `Flags` |

@@ -121,12 +121,13 @@ const (
 	FlagAppendOnly
 )
 
-// Permission bits beyond rwx.
+// Permission bits beyond rwx; ModeRWX is the nine rwx bits alone.
 const (
 	ModeSetuid uint32 = 0o4000
 	ModeSetgid uint32 = 0o2000
 	ModeSticky uint32 = 0o1000
 	ModePerm   uint32 = 0o7777
+	ModeRWX    uint32 = 0o777
 )
 
 func (f File) IsDir() bool              { return f.Type == Directory }

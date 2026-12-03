@@ -20,6 +20,8 @@ type (
 	FileID     = entity.FileID
 	Attrs      = entity.Attrs
 	ACL        = entity.ACL
+	ACLParts   = entity.ACLParts
+	ACLSet     = entity.ACLSet
 	Xattr      = entity.Xattr
 	Principal  = entity.Principal
 	Access     = entity.AccessMask // an access mask in the store's terms
@@ -71,6 +73,14 @@ const (
 	AddSubdirectory = entity.AddSubdirectory
 	ReadNamedAttrs  = entity.ReadNamedAttrs
 	WriteNamedAttrs = entity.WriteNamedAttrs
+)
+
+// The parts of an ACL a GetACL reads or an ACLSet changes, each the store's.
+const (
+	ACLAccess      = entity.ACLAccess
+	ACLAudit       = entity.ACLAudit
+	ACLAuditIfHeld = entity.ACLAuditIfHeld
+	ACLListFlags   = entity.ACLListFlags
 )
 
 // The protocols an NFS request is labelled with: NFSv3 with MOUNT, NFSv4, and
@@ -283,12 +293,18 @@ type Page struct {
 
 // AttrChange is an attribute change. Guard, when set, refuses it unless the
 // file's ctime still equals it. Suspend and Resume are set only through an
-// open.
+// open. ModeMask, when set, makes Attrs' mode apply only to the bits it
+// names, the stored mode keeping the rest, as a chmod of those bits: a zero
+// mask changes none. ACL, when set, is an ACL set by its parts, applied with
+// the attributes in one transaction: a set naming the access list is stored
+// as sent, and only setuid, setgid and sticky are then taken from the mode.
 type AttrChange struct {
 	Attrs
 	Guard           *time.Time
 	DeleteOnClose   *bool
 	Suspend, Resume TimeMask
+	ModeMask        *uint32
+	ACL             *ACLSet
 }
 
 // WCC is one object's attributes either side of a mutation, from one hold of
@@ -443,7 +459,14 @@ const (
 // of a regular file: a name already holding a regular file answers that
 // file, its size set to Attrs' where Attrs names one, and a name holding any
 // other type is still ErrExist; with any other kind, or with Verifier, it is
-// ErrInvalid.
+// ErrInvalid. Umask is a umask the protocol carries apart from the mode,
+// applied to it only when the new file inherits no entry, an audit entry
+// counting; a file inheriting only audit entries takes the mode as sent,
+// with the access list it implies. ACL, when set, is the new file's ACL set,
+// applied in the create's transaction: an access list it names takes the
+// inherited one's place and gives the file its permission bits, umask or
+// not, and naming the audit list asks the system-security right, ErrAccess
+// without it.
 type CreateArgs struct {
 	Kind      CreateKind
 	Attrs     Attrs
@@ -451,6 +474,8 @@ type CreateArgs struct {
 	Target    []byte
 	Dev       uint64
 	Unchecked bool
+	Umask     uint32
+	ACL       *ACLSet
 }
 
 // WriteResult is what Write answers.

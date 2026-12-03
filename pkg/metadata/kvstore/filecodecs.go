@@ -122,19 +122,32 @@ func readACEs(r *codec.Reader) []entity.ACE {
 	return es
 }
 
+// aclV2 is the ACL's layout with the audit list's own flags after the access
+// list's. Version 1 holds one flags byte, the access list's.
+const aclV2 = 2
+
 func encodeACL(a entity.ACL) []byte {
-	w := codec.NewWriter(v1).Uint8(uint8(a.Flags))
+	// decision: version 2 is written, and version 1 only read, under store
+	// format 1, which is not raised, as the node status's versions are: no
+	// release has written format 1, so no older reader of it can meet version
+	// 2. A version 1 record reads as it always did, its audit list's flags
+	// none. Once a release ships, a new codec version is written only under a
+	// store format that names it (RFC 16 §4.6).
+	w := codec.NewWriter(aclV2).Uint8(uint8(a.Flags)).Uint8(uint8(a.AuditFlags))
 	putACEs(w, a.Entries)
 	putACEs(w, a.Audit)
 	return w.Encode()
 }
 
 func decodeACL(b []byte) (entity.ACL, error) {
-	r, err := open(b)
+	r, ver, err := codec.NewReader(b, v1, aclV2)
 	if err != nil {
 		return entity.ACL{}, err
 	}
 	a := entity.ACL{Flags: entity.ACLFlags(r.Uint8())}
+	if ver >= aclV2 {
+		a.AuditFlags = entity.ACLFlags(r.Uint8())
+	}
 	a.Entries = readACEs(r)
 	a.Audit = readACEs(r)
 	return a, r.Done()

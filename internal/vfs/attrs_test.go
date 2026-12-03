@@ -1,12 +1,15 @@
 package vfs
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"net/netip"
 	"reflect"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -43,9 +46,9 @@ func (s *attrs) file(t *testing.T, name string, owner entity.Principal, mode uin
 	t.Helper()
 	h, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, name, kvstore.Regular(0o644))
 	files := s.fs.Store.Files()
-	_, err := files.SetAttrs(t.Context(), s.fs.Admin, h, entity.Attrs{}.WithOwner(owner))
+	_, err := files.SetAttrs(t.Context(), s.fs.Admin, h, entity.Attrs{}.WithOwner(owner), nil, nil)
 	s.must(t, err)
-	_, err = files.SetAttrs(t.Context(), s.fs.Admin, h, entity.Attrs{}.WithMode(mode))
+	_, err = files.SetAttrs(t.Context(), s.fs.Admin, h, entity.Attrs{}.WithMode(mode), nil, nil)
 	s.must(t, err)
 	return h
 }
@@ -56,6 +59,16 @@ func (s *attrs) record(t *testing.T, h vfs.Handle) vfs.File {
 	f, err := s.fs.Store.Files().Get(t.Context(), s.fs.Admin, h)
 	s.must(t, err)
 	return f
+}
+
+// stored is h's whole ACL as the store holds it: both lists and their flags.
+func (s *attrs) stored(t *testing.T, h vfs.Handle) vfs.ACL {
+	t.Helper()
+	id := s.fs.Admin
+	id.Admin = true
+	acl, err := s.fs.Store.Files().ACL(t.Context(), id, h, entity.ACLAccess|entity.ACLAudit|entity.ACLListFlags)
+	s.must(t, err)
+	return acl
 }
 
 func size(n int64) vfs.AttrChange { return vfs.AttrChange{Attrs: entity.Attrs{}.WithSize(n)} }
@@ -102,7 +115,7 @@ func TestATruncateOfAnAppendOnlyFileClearsNothing(t *testing.T) {
 	s.on(contenttest.OpTruncate, func(entity.FileID) { t.Error("an append-only file's truncate was staged") })
 	for _, mode := range []uint32{0o4777, 0o0666} {
 		h := s.file(t, fmt.Sprintf("log%o", mode), s.alice.Principal, mode)
-		_, err := s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithFlags(entity.FlagAppendOnly))
+		_, err := s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithFlags(entity.FlagAppendOnly), nil, nil)
 		s.must(t, err)
 		if _, err := s.SetAttr(ctx, proven(s.bob.Principal, inLab), vfs.Target{H: h}, size(0)); !errors.Is(err, vfs.ErrPerm) {
 			t.Errorf("truncate of an append-only %o file: %v, want ErrPerm", mode, err)
@@ -419,7 +432,9 @@ func TestXattrsOfAGoneFileAreStale(t *testing.T) {
 
 // Access is what the caller is granted of what it asks, nothing more; in a
 // pseudo directory, reading and traversing it. A pseudo directory refuses
-// every change ErrReadOnly.
+// every change ErrReadOnly, and its ACL reads as the access list mode 0555
+// implies, carrying the defaulted flag, and an empty audit list, for an
+// admin as for any caller.
 func TestAccessAndThePseudoFilesystem(t *testing.T) {
 	s := newAttrs(t)
 	ctx := t.Context()
@@ -436,8 +451,15 @@ func TestAccessAndThePseudoFilesystem(t *testing.T) {
 	if _, err := s.SetAttr(ctx, bob, vfs.Target{H: root}, vfs.AttrChange{Attrs: entity.Attrs{}.WithMode(0o777)}); !errors.Is(err, vfs.ErrReadOnly) {
 		t.Errorf("SetAttr in the pseudo-root: %v, want ErrReadOnly", err)
 	}
-	if acl, err := s.GetACL(ctx, bob, root); err != nil || acl.Mode(entity.Principal{}) != 0o555 {
+	if acl, err := s.GetACL(ctx, bob, root, vfs.ACLAccess); err != nil || acl.Mode(entity.Principal{}) != 0o555 {
 		t.Errorf("GetACL in the pseudo-root: %v, %v", acl, err)
+	}
+	for name, c := range map[string]vfs.Call{"bob": bob, "an admin": proven(s.fs.Admin.Principal, inLab)} {
+		want := entity.ACLFromMode(0o555, true)
+		want.Flags = entity.ACLDefaulted
+		if acl, err := s.GetACL(ctx, c, root, vfs.ACLAccess|vfs.ACLAudit|vfs.ACLListFlags); err != nil || !reflect.DeepEqual(acl, want) {
+			t.Errorf("%s's read of the pseudo-root's whole ACL: %+v, %v; want %+v", name, acl, err, want)
+		}
 	}
 }
 
@@ -455,7 +477,7 @@ func TestEveryAttributesCallIsAdmitted(t *testing.T) {
 	calls := map[string]func() error{
 		"GetAttr":     func() error { _, err := s.GetAttr(ctx, c, h); return err },
 		"SetAttr":     func() error { _, err := s.SetAttr(ctx, c, tg, size(0)); return err },
-		"GetACL":      func() error { _, err := s.GetACL(ctx, c, h); return err },
+		"GetACL":      func() error { _, err := s.GetACL(ctx, c, h, vfs.ACLAccess); return err },
 		"SetACL":      func() error { _, err := s.SetACL(ctx, c, tg, entity.ACLFromMode(0o600, false)); return err },
 		"Xattrs":      func() error { _, err := s.Xattrs(ctx, c, h); return err },
 		"SetXattr":    func() error { _, err := s.SetXattr(ctx, c, tg, entity.Xattr{Name: []byte("a")}, 0); return err },
@@ -543,7 +565,7 @@ func TestEachAttributeAsksItsOwnRight(t *testing.T) {
 	}
 
 	g := s.file(t, "g", s.alice.Principal, 0o664)
-	_, err = s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, g, entity.Attrs{}.WithGroup(staff.Principal))
+	_, err = s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, g, entity.Attrs{}.WithGroup(staff.Principal), nil, nil)
 	s.must(t, err)
 	at := time.Unix(1_900_000_000, 0)
 	touch := vfs.AttrChange{Attrs: entity.Attrs{}.WithModify(at)}
@@ -600,7 +622,8 @@ func TestEachAttributeAsksItsOwnRight(t *testing.T) {
 
 // Only an admin reads or writes the audit list: the owner reads none back,
 // her set carrying audit entries is ErrAccess, and one carrying none, what
-// she read back included, keeps the file's.
+// she read back included, keeps the file's, as an admin's does (RFC 19
+// §3.5).
 func TestOnlyAnAdminReadsOrWritesTheAuditList(t *testing.T) {
 	s := newAttrs(t)
 	ctx := t.Context()
@@ -615,24 +638,373 @@ func TestOnlyAnAdminReadsOrWritesTheAuditList(t *testing.T) {
 	if _, err := s.SetACL(ctx, alice, vfs.Target{H: h}, audited); !errors.Is(err, vfs.ErrAccess) {
 		t.Errorf("the owner's set carrying audit entries: %v, want ErrAccess", err)
 	}
-	plain, err := s.GetACL(ctx, alice, h)
+	plain, err := s.GetACL(ctx, alice, h, vfs.ACLAccess|vfs.ACLAuditIfHeld|vfs.ACLListFlags)
 	s.must(t, err)
 	if len(plain.Audit) != 0 {
 		t.Errorf("the owner read the audit list: %+v", plain.Audit)
 	}
-	if got, err := s.GetACL(ctx, admin, h); err != nil || len(got.Audit) != 1 {
+	if got, err := s.GetACL(ctx, admin, h, vfs.ACLAccess|vfs.ACLAudit); err != nil || len(got.Audit) != 1 {
 		t.Errorf("the admin's read of the audit list: %+v, %v", got.Audit, err)
 	}
 	if _, err := s.SetACL(ctx, alice, vfs.Target{H: h}, plain); err != nil {
 		t.Errorf("the owner's set of what she read back: %v", err)
 	}
-	if got, _ := s.fs.Store.Files().ACL(ctx, s.fs.Admin, h); len(got.Audit) != 1 {
+	if got := s.stored(t, h); len(got.Audit) != 1 {
 		t.Errorf("the owner's set erased the audit list: %+v", got.Audit)
 	}
 	_, err = s.SetACL(ctx, admin, vfs.Target{H: h}, plain)
 	s.must(t, err)
-	if got, _ := s.fs.Store.Files().ACL(ctx, s.fs.Admin, h); len(got.Audit) != 0 {
-		t.Errorf("the admin's set with no audit entries kept %+v", got.Audit)
+	if got := s.stored(t, h); len(got.Audit) != 1 {
+		t.Errorf("the admin's set with no audit entries erased the audit list: %+v", got.Audit)
+	}
+}
+
+// SetACL is a set of the access list and its flags, and of the audit list
+// and its flags when it carries audit entries, so it stores the access
+// list's flags it is sent, for the owner as for an admin, and, as the first
+// change after an exclusive create, clears the create's verifier for both.
+func TestSetACLSetsTheListsItCarries(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	admin, alice := proven(s.fs.Admin.Principal, inLab), proven(s.alice.Principal, inLab)
+	pub, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "pub", kvstore.Dir(0o777))
+	for name, c := range map[string]vfs.Call{"the owner": alice, "an admin": admin} {
+		ca := vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: entity.Attrs{}.WithMode(0o644), Verifier: &[8]byte{7}}
+		r, err := s.Create(ctx, alice, pub, []byte(name), ca)
+		s.must(t, err)
+		sent := vfs.ACL{Entries: []entity.ACE{ownerRW}, Flags: entity.ACLProtected}
+		if _, err := s.SetACL(ctx, c, vfs.Target{H: r.Handle}, sent); err != nil {
+			t.Fatalf("%s's SetACL: %v", name, err)
+		}
+		if got := s.stored(t, r.Handle); got.Flags != entity.ACLProtected {
+			t.Errorf("%s's SetACL of a protected access list stored flags %b, want %b", name, got.Flags, entity.ACLProtected)
+		}
+		if _, err := s.Create(ctx, alice, pub, []byte(name), ca); !errors.Is(err, vfs.ErrExist) {
+			t.Errorf("an exclusive create's retry after %s's SetACL: %v, want ErrExist, the verifier cleared", name, err)
+		}
+	}
+}
+
+// countingChecks is open state's checks, counting the changes it is asked
+// to judge.
+type countingChecks struct {
+	openstate.Checks
+	changes atomic.Int32
+}
+
+func (c *countingChecks) CheckChange(ctx context.Context, who openstate.Caller, f openstate.FileKey, via *openstate.OpenRef, k openstate.ChangeMask) error {
+	c.changes.Add(1)
+	return c.Checks.CheckChange(ctx, who, f, via, k)
+}
+
+// An ACL set the store could not store as given is ErrInvalid before open
+// state is asked to judge it, so it recalls no other client's grant: one
+// naming no list, one holding an entry of the wrong list, and one past RFC
+// 19 §2.8's limit, through SetAttr, and the last two through SetACL, an
+// admin's included.
+func TestAMalformedACLSetRecallsNothing(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	admin := proven(s.fs.Admin.Principal, inLab)
+	h := s.file(t, "f", s.alice.Principal, 0o644)
+	before := s.stored(t, h)
+	cc := &countingChecks{Checks: s.checks}
+	s.checks = cc
+	over := vfs.ACL{Entries: slices.Repeat([]entity.ACE{ownerRW}, entity.MaxACEs+1)}
+	wrong := vfs.ACL{Entries: []entity.ACE{everyoneAudit}}
+	for name, set := range map[string]vfs.ACLSet{
+		"naming no list":                     {ACL: over, Parts: vfs.ACLListFlags},
+		"holding an entry of the wrong list": {ACL: wrong, Parts: vfs.ACLAccess},
+		"past the entry limit":               {ACL: over, Parts: vfs.ACLAccess},
+	} {
+		if err := s.setACL(t, admin, h, set.Parts, set.ACL); !errors.Is(err, vfs.ErrInvalid) {
+			t.Errorf("a set %s: %v, want ErrInvalid", name, err)
+		}
+	}
+	for name, acl := range map[string]vfs.ACL{"holding an entry of the wrong list": wrong, "past the entry limit": over} {
+		if _, err := s.SetACL(ctx, admin, vfs.Target{H: h}, acl); !errors.Is(err, vfs.ErrInvalid) {
+			t.Errorf("an admin's SetACL %s: %v, want ErrInvalid", name, err)
+		}
+	}
+	if n := cc.changes.Load(); n != 0 {
+		t.Errorf("the malformed sets asked open state %d times, want never", n)
+	}
+	if got := s.stored(t, h); !reflect.DeepEqual(got, before) {
+		t.Errorf("the malformed sets left %+v, want %+v", got, before)
+	}
+}
+
+// A GetACL names a list (RFC 7 §2.6): one naming none, the flags alone or
+// the audit list where held alone, is ErrInvalid, for a caller the file
+// grants nothing as for an admin, and in a pseudo directory.
+func TestAGetACLNamingNoListIsInvalid(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	admin, bob := proven(s.fs.Admin.Principal, inLab), proven(s.bob.Principal, inLab)
+	h := s.file(t, "f", s.alice.Principal, 0o600)
+	root, _, err := s.Root(ctx, vfs.Call{}, vfs.ShareRef{})
+	s.must(t, err)
+	for name, c := range map[string]vfs.Call{"bob": bob, "an admin": admin} {
+		for _, parts := range []vfs.ACLParts{0, vfs.ACLListFlags, vfs.ACLAuditIfHeld} {
+			if got, err := s.GetACL(ctx, c, h, parts); !errors.Is(err, vfs.ErrInvalid) {
+				t.Errorf("%s's GetACL of parts %b: %+v, %v; want ErrInvalid", name, parts, got, err)
+			}
+			if got, err := s.GetACL(ctx, c, root, parts); !errors.Is(err, vfs.ErrInvalid) {
+				t.Errorf("%s's GetACL of parts %b in the pseudo-root: %+v, %v; want ErrInvalid", name, parts, got, err)
+			}
+		}
+	}
+}
+
+// ownerRW and everyoneAudit are an access entry and an audit entry the ACL
+// tests set.
+var (
+	ownerRW       = entity.ACE{Type: entity.ACEAllow, Mask: entity.ReadData | entity.WriteData | entity.ReadAttributes | entity.WriteAttributes, Who: entity.Owner}
+	everyoneAudit = entity.ACE{Type: entity.ACEAudit, Flags: entity.ACEFailedAccess, Mask: entity.ReadData, Who: entity.Everyone}
+)
+
+// setACL sets the parts named of acl on h through SetAttr, as c.
+func (s *attrs) setACL(t *testing.T, c vfs.Call, h vfs.Handle, parts vfs.ACLParts, acl vfs.ACL) error {
+	_, err := s.SetAttr(t.Context(), c, vfs.Target{H: h}, vfs.AttrChange{ACL: &vfs.ACLSet{ACL: acl, Parts: parts}})
+	return err
+}
+
+// GetACL returns the parts named and nothing else (RFC 17 §3.1): the
+// administrator reads the audit list with its own flags, the owner is
+// refused it, and the owner's read of it where held is the access list alone.
+func TestGetACLReturnsThePartsNamed(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	admin, alice := proven(s.fs.Admin.Principal, inLab), proven(s.alice.Principal, inLab)
+	h := s.file(t, "f", s.alice.Principal, 0o644)
+	whole := vfs.ACL{Entries: []entity.ACE{ownerRW}, Flags: entity.ACLProtected, Audit: []entity.ACE{everyoneAudit}, AuditFlags: entity.ACLDefaulted}
+	s.must(t, s.setACL(t, admin, h, vfs.ACLAccess|vfs.ACLAudit|vfs.ACLListFlags, whole))
+	got, err := s.GetACL(ctx, admin, h, vfs.ACLAudit|vfs.ACLListFlags)
+	if want := (vfs.ACL{Audit: whole.Audit, AuditFlags: whole.AuditFlags}); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("the administrator's read of the audit list: %+v, %v; want %+v", got, err, want)
+	}
+	if _, err := s.GetACL(ctx, alice, h, vfs.ACLAudit); !errors.Is(err, vfs.ErrAccess) {
+		t.Errorf("the owner's read of the audit list: %v, want ErrAccess", err)
+	}
+	got, err = s.GetACL(ctx, alice, h, vfs.ACLAccess|vfs.ACLAuditIfHeld)
+	if want := (vfs.ACL{Entries: whole.Entries}); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("the owner's read of the access list and the audit list where held: %+v, %v; want %+v", got, err, want)
+	}
+}
+
+// An ACL set through SetAttr changes the parts it names and keeps the rest
+// (RFC 21 §11.3): a set of the access list alone keeps the stored audit
+// list for the owner and for the administrator, only a set naming the audit
+// list replaces it, which the owner is refused, and no set names the audit
+// list where held.
+func TestAnACLSetKeepsTheAuditListUnlessItNamesIt(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	admin, alice := proven(s.fs.Admin.Principal, inLab), proven(s.alice.Principal, inLab)
+	h := s.file(t, "f", s.alice.Principal, 0o644)
+	want := vfs.ACL{Entries: []entity.ACE{ownerRW}, Audit: []entity.ACE{everyoneAudit}, AuditFlags: entity.ACLProtected}
+	s.must(t, s.setACL(t, admin, h, vfs.ACLAccess|vfs.ACLAudit|vfs.ACLListFlags, want))
+	for name, c := range map[string]vfs.Call{"the owner": alice, "the administrator": admin} {
+		if err := s.setACL(t, c, h, vfs.ACLAccess, vfs.ACL{Entries: want.Entries}); err != nil {
+			t.Errorf("a set of the access list alone by %s: %v", name, err)
+		}
+		if got := s.stored(t, h); !reflect.DeepEqual(got, want) {
+			t.Errorf("a set of the access list alone by %s left %+v, want the audit list and its flags kept: %+v", name, got, want)
+		}
+	}
+	if err := s.setACL(t, alice, h, vfs.ACLAccess|vfs.ACLAudit, vfs.ACL{Entries: want.Entries}); !errors.Is(err, vfs.ErrAccess) {
+		t.Errorf("the owner's set naming the audit list: %v, want ErrAccess", err)
+	}
+	if err := s.setACL(t, admin, h, vfs.ACLAccess|vfs.ACLAuditIfHeld, vfs.ACL{Entries: want.Entries}); !errors.Is(err, vfs.ErrInvalid) {
+		t.Errorf("a set naming the audit list where held: %v, want ErrInvalid", err)
+	}
+	if got := s.stored(t, h); !reflect.DeepEqual(got, want) {
+		t.Errorf("the refused sets left %+v, want %+v", got, want)
+	}
+	s.must(t, s.setACL(t, admin, h, vfs.ACLAudit, vfs.ACL{}))
+	want.Audit = nil
+	if got := s.stored(t, h); !reflect.DeepEqual(got, want) {
+		t.Errorf("the administrator's set of an empty audit list left %+v, want %+v", got, want)
+	}
+	// Under an admission narrowed to read-only the administrator reads the
+	// audit list and no longer sets it (RFC 19 §3.5).
+	s.must(t, s.setACL(t, admin, h, vfs.ACLAudit, vfs.ACL{Audit: []entity.ACE{everyoneAudit}}))
+	s.must(t, errOf(s.cp.PutExportPolicy(ctx, entity.ExportPolicy{Share: s.share, ReadOnly: true}, policyVersion(t, s.cp, s.share))))
+	if got, err := s.GetACL(ctx, admin, h, vfs.ACLAudit); err != nil || len(got.Audit) != 1 {
+		t.Errorf("the administrator's read of the audit list on a read-only share: %+v, %v", got.Audit, err)
+	}
+	if err := s.setACL(t, admin, h, vfs.ACLAudit, vfs.ACL{}); !errors.Is(err, vfs.ErrReadOnly) {
+		t.Errorf("the administrator's set of the audit list on a read-only share: %v, want ErrReadOnly", err)
+	}
+	if got := s.stored(t, h); len(got.Audit) != 1 {
+		t.Errorf("the set refused on a read-only share left the audit list %+v", got.Audit)
+	}
+}
+
+// An attribute change carrying an ACL asks, through the chokepoint, write
+// the ACL beside the attributes' rights, and the system-security right for
+// the audit list: a caller granted write attributes alone is refused, the
+// refusal names the rights asked, and neither the time nor the ACL changes.
+func TestAnAttributeChangeCarryingAnACLAsksItsRights(t *testing.T) {
+	s, rec := auditedAttrs(t)
+	ctx := t.Context()
+	admin, alice, bob := proven(s.fs.Admin.Principal, inLab), proven(s.alice.Principal, inLab), proven(s.bob.Principal, inLab)
+	h := s.file(t, "f", s.alice.Principal, 0o644)
+	held := []entity.ACE{{Type: entity.ACEAllow, Mask: entity.ReadData | entity.ReadAttributes | entity.WriteAttributes, Who: s.bob.Principal}, ownerRW}
+	s.must(t, s.setACL(t, admin, h, vfs.ACLAccess, vfs.ACL{Entries: held}))
+	at := time.Unix(1_900_000_000, 0)
+	if _, err := s.SetAttr(ctx, bob, vfs.Target{H: h}, vfs.AttrChange{Attrs: entity.Attrs{}.WithModify(at)}); err != nil {
+		t.Fatalf("a time set by a caller granted write attributes: %v", err)
+	}
+	change := vfs.AttrChange{Attrs: entity.Attrs{}.WithModify(at.Add(time.Hour)), ACL: &vfs.ACLSet{ACL: vfs.ACL{Entries: []entity.ACE{ownerRW}}, Parts: vfs.ACLAccess}}
+	if _, err := s.SetAttr(ctx, bob, vfs.Target{H: h}, change); !errors.Is(err, vfs.ErrAccess) {
+		t.Errorf("a time set carrying an ACL by a caller without write the ACL: %v, want ErrAccess", err)
+	}
+	if err := s.setACL(t, alice, h, vfs.ACLAudit, vfs.ACL{Audit: []entity.ACE{everyoneAudit}}); !errors.Is(err, vfs.ErrAccess) {
+		t.Errorf("the owner's set of the audit list: %v, want ErrAccess", err)
+	}
+	got := refusals(rec, vfs.OpSetAttr)
+	if len(got) != 2 || got[0].Want != entity.WriteAttributes|entity.WriteACL || got[1].Want != entity.SystemSecurity {
+		t.Errorf("the refused changes' events: %+v, want one asking write attributes and write the ACL, then one asking system security", got)
+	}
+	if f, acl := s.record(t, h), s.stored(t, h); !f.Modify.Equal(at) || !reflect.DeepEqual(acl, vfs.ACL{Entries: held}) {
+		t.Errorf("the refused changes left mtime %v and ACL %+v, want %v and %+v", f.Modify, acl, at, held)
+	}
+}
+
+// V48: a mode sent with an access list stores the list as sent, with setuid from
+// the mode and the permission bits the list's own (RFC 19 §4.3); a mode
+// under a mask changes only the mask's bits, and a zero mask none.
+func TestSetAttrCarriesTheACLAndTheModeMask(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	alice := proven(s.alice.Principal, inLab)
+	h := s.file(t, "f", s.alice.Principal, 0o644)
+	sent := []entity.ACE{
+		{Type: entity.ACEAllow, Mask: entity.ReadData | entity.WriteData | entity.Execute, Who: entity.Owner},
+		{Type: entity.ACEAllow, Mask: entity.ReadData, Who: entity.Everyone},
+	}
+	// With an ACL stored, which a chmod alone would merge into: the list
+	// implies 0744, which a merge of 0750 would cut to 0740.
+	s.must(t, s.setACL(t, alice, h, vfs.ACLAccess, entity.ACLFromMode(0o644, false)))
+	w, err := s.SetAttr(ctx, alice, vfs.Target{H: h}, vfs.AttrChange{Attrs: entity.Attrs{}.WithMode(0o4750), ACL: &vfs.ACLSet{ACL: vfs.ACL{Entries: sent}, Parts: vfs.ACLAccess}})
+	if err != nil || w.After.Mode != 0o4744 {
+		t.Fatalf("mode 04750 with an access list: mode %o, %v; want 4744, setuid and the list's own bits", w.After.Mode, err)
+	}
+	if got := s.stored(t, h); !reflect.DeepEqual(got.Entries, sent) {
+		t.Errorf("mode 04750 with an access list stored %+v, want the list as sent %+v", got.Entries, sent)
+	}
+	g := s.file(t, "g", s.alice.Principal, 0o644)
+	for _, c := range []struct{ mode, mask, want uint32 }{{0o050, 0o070, 0o654}, {0o777, 0, 0o654}} {
+		w, err := s.SetAttr(ctx, alice, vfs.Target{H: g}, vfs.AttrChange{Attrs: entity.Attrs{}.WithMode(c.mode), ModeMask: &c.mask})
+		if err != nil || w.After.Mode != c.want {
+			t.Errorf("mode %o under mask %o: mode %o, %v; want %o", c.mode, c.mask, w.After.Mode, err, c.want)
+		}
+	}
+	if _, err := s.SetAttr(ctx, alice, vfs.Target{H: g}, vfs.AttrChange{ModeMask: new(uint32)}); !errors.Is(err, vfs.ErrInvalid) {
+		t.Errorf("a mode mask with no mode: %v, want ErrInvalid", err)
+	}
+}
+
+// changeIn names an ACL set to open state as a change of security, and
+// judges a masked mode by the bits its mask names.
+func TestChangeInJudgesTheACLSetAndTheMaskedMode(t *testing.T) {
+	const security = openstate.ChangeAttrs | openstate.ChangeSecurity
+	perm, all := entity.ModeRWX, entity.ModePerm
+	for _, c := range []struct {
+		name string
+		ch   vfs.AttrChange
+		want openstate.ChangeMask
+	}{
+		{"nothing", vfs.AttrChange{}, 0},
+		{"an ACL set alone", vfs.AttrChange{ACL: &vfs.ACLSet{Parts: vfs.ACLAccess}}, security},
+		{"setuid outside the mask", vfs.AttrChange{Attrs: entity.Attrs{}.WithMode(0o4755), ModeMask: &perm}, security},
+		{"setuid inside the mask", vfs.AttrChange{Attrs: entity.Attrs{}.WithMode(0o4755), ModeMask: &all}, security | openstate.ChangeSetID},
+	} {
+		if got := changeIn(c.ch); got != c.want {
+			t.Errorf("%s: %b, want %b", c.name, got, c.want)
+		}
+	}
+}
+
+// A create carries its ACL set and its umask into the create's transaction
+// (RFC 19 §4.4): naming the audit list without the system-security right is
+// ErrAccess and creates nothing; an access list alone takes the inherited
+// one's place, keeps the inherited audit list and gives the mode its bits,
+// the umask ignored; with only the audit list inherited and nothing sent the
+// file takes the mode sent, the umask ignored, and its owner reads and
+// writes it; with nothing inherited or sent the umask applies.
+func TestACreateCarriesItsACLSetAndUmask(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	admin, alice := proven(s.fs.Admin.Principal, inLab), proven(s.alice.Principal, inLab)
+	d, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "audited", kvstore.Dir(0o777))
+	inherits := entity.ACEFileInherit | entity.ACEDirInherit
+	passed := everyoneAudit
+	passed.Flags |= inherits
+	s.must(t, s.setACL(t, admin, d, vfs.ACLAccess|vfs.ACLAudit, vfs.ACL{
+		Entries: []entity.ACE{{Type: entity.ACEAllow, Mask: entity.ModeRights(7, true), Who: entity.Everyone}},
+		Audit:   []entity.ACE{passed},
+	}))
+	sent := []entity.ACE{
+		{Type: entity.ACEAllow, Mask: entity.ReadData | entity.WriteData, Who: entity.Owner},
+		{Type: entity.ACEAllow, Mask: entity.ReadData | entity.WriteData, Who: entity.OwnerGroup},
+	}
+	args := func(mode uint32, parts vfs.ACLParts, acl vfs.ACL) vfs.CreateArgs {
+		return vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: entity.Attrs{}.WithMode(mode), Umask: 0o022, ACL: &vfs.ACLSet{ACL: acl, Parts: parts}}
+	}
+	_, err := s.Create(ctx, alice, d, []byte("refused"), args(0o644, vfs.ACLAccess|vfs.ACLAudit, vfs.ACL{Entries: sent, Audit: []entity.ACE{everyoneAudit}}))
+	if !errors.Is(err, vfs.ErrAccess) {
+		t.Errorf("a create carrying audit entries by a caller without the system-security right: %v, want ErrAccess", err)
+	}
+	if _, _, err := s.Lookup(ctx, admin, d, []byte("refused")); !errors.Is(err, vfs.ErrNotFound) {
+		t.Errorf("the refused create left its name: %v, want ErrNotFound", err)
+	}
+	r, err := s.Create(ctx, admin, d, []byte("listed"), args(0o644, vfs.ACLAccess, vfs.ACL{Entries: sent}))
+	s.must(t, err)
+	kept := everyoneAudit
+	kept.Flags |= entity.ACEInherited
+	if got, want := s.stored(t, r.Handle), (vfs.ACL{Entries: sent, Audit: []entity.ACE{kept}}); r.File.Mode != 0o660 || !reflect.DeepEqual(got, want) {
+		t.Errorf("the administrator's create with an access list: mode %o and ACL %+v; want 660, the list's own bits, and %+v", r.File.Mode, got, want)
+	}
+	r, err = s.Create(ctx, alice, d, []byte("audited"), vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: entity.Attrs{}.WithMode(0o666), Umask: 0o022})
+	s.must(t, err)
+	if got, want := s.stored(t, r.Handle), (vfs.ACL{Entries: entity.ACLFromMode(0o666, false).Entries, Flags: entity.ACLDefaulted, Audit: []entity.ACE{kept}}); r.File.Mode != 0o666 || !reflect.DeepEqual(got, want) {
+		t.Errorf("a create with mode 0666 and umask 022 inheriting only an audit entry: mode %o and ACL %+v; want 666 and %+v", r.File.Mode, got, want)
+	}
+	if got, err := s.Access(ctx, alice, r.Handle, nil, entity.ReadData|entity.WriteData); err != nil || got != entity.ReadData|entity.WriteData {
+		t.Errorf("the owner's read and write of her file inheriting only an audit entry: %#x, %v; want both", got, err)
+	}
+	pub, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "pub", kvstore.Dir(0o777))
+	plain, err := s.Create(ctx, alice, pub, []byte("plain"), vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: entity.Attrs{}.WithMode(0o666), Umask: 0o022})
+	if err != nil || plain.File.Mode != 0o644 {
+		t.Errorf("a create with mode 0666 and umask 022, nothing inherited: mode %o, %v; want 644", plain.File.Mode, err)
+	}
+}
+
+// A create whose built list passes RFC 19 §2.8's limit fails ErrNoSpace and
+// creates nothing (§4.4); at the limit the list is stored whole.
+func TestACreatePastTheEntryLimitIsNoSpace(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	admin, alice := proven(s.fs.Admin.Principal, inLab), proven(s.alice.Principal, inLab)
+	d, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "wide", kvstore.Dir(0o777))
+	pass := entity.ACE{Type: entity.ACEAllow, Flags: entity.ACEFileInherit, Mask: entity.ModeRights(7, true), Who: entity.Everyone}
+	s.must(t, s.setACL(t, admin, d, vfs.ACLAccess, vfs.ACL{Entries: slices.Repeat([]entity.ACE{pass}, entity.MaxACEs-1)}))
+	dir := func(mode uint32) vfs.CreateArgs {
+		return vfs.CreateArgs{Kind: vfs.CreateDir, Attrs: entity.Attrs{}.WithMode(mode)}
+	}
+	// The inherit-only copies and the one entry 0700 implies; 0770 implies two.
+	r, err := s.Create(ctx, alice, d, []byte("full"), dir(0o700))
+	s.must(t, err)
+	if n := len(s.stored(t, r.Handle).Entries); n != entity.MaxACEs {
+		t.Errorf("a create at the entry limit stored %d entries, want %d", n, entity.MaxACEs)
+	}
+	if _, err := s.Create(ctx, alice, d, []byte("over"), dir(0o770)); !errors.Is(err, vfs.ErrNoSpace) {
+		t.Errorf("a create one entry past the limit: %v, want ErrNoSpace", err)
+	}
+	if _, _, err := s.Lookup(ctx, admin, d, []byte("over")); !errors.Is(err, vfs.ErrNotFound) {
+		t.Errorf("the create past the limit left its name: %v, want ErrNotFound", err)
 	}
 }
 
@@ -683,12 +1055,12 @@ func TestATruncatesSetIDClearKeepsTheACL(t *testing.T) {
 	acl.Entries = append(acl.Entries, entity.ACE{Type: entity.ACEAllow, Mask: entity.ReadData | entity.WriteData | entity.WriteAttributes, Who: s.bob.Principal})
 	_, err := s.SetACL(ctx, proven(s.fs.Admin.Principal, inLab), vfs.Target{H: h}, acl)
 	s.must(t, err)
-	before, err := s.fs.Store.Files().ACL(ctx, s.fs.Admin, h)
+	before, err := s.fs.Store.Files().ACL(ctx, s.fs.Admin, h, entity.ACLAccess|entity.ACLListFlags)
 	s.must(t, err)
 	if _, err := s.SetAttr(ctx, proven(s.bob.Principal, inLab), vfs.Target{H: h}, size(1)); err != nil {
 		t.Fatal(err)
 	}
-	after, err := s.fs.Store.Files().ACL(ctx, s.fs.Admin, h)
+	after, err := s.fs.Store.Files().ACL(ctx, s.fs.Admin, h, entity.ACLAccess|entity.ACLListFlags)
 	s.must(t, err)
 	if !reflect.DeepEqual(before, after) {
 		t.Errorf("bob's truncate rewrote the ACL:\n before %+v\n after  %+v", before, after)
@@ -749,9 +1121,12 @@ func TestChangeOfNamesWhatOpenStateJudges(t *testing.T) {
 
 // A time set through an open asks write attributes in the open's grant,
 // write data being none of it; a mode set beside it keeps the store's owner
-// rule, so a write-ACL holder sets no setuid on another's file; and an
-// admin under SMB's profile sets times through a read-only open on its own
-// rights only when that open was granted privileged, a backup-intent open.
+// rule, so a write-ACL holder sets no setuid on another's file; an ACL set
+// beside it is never the open's time set, judged on the caller's own
+// rights, so a caller whose entry grants write attributes and write the ACL
+// makes it through an open holding neither; and an admin under SMB's
+// profile sets times through a read-only open on its own rights only when
+// that open was granted privileged, a backup-intent open.
 func TestATimeThroughAnOpenAsksWriteAttributesInItsGrant(t *testing.T) {
 	s := newAttrs(t)
 	ctx := t.Context()
@@ -759,7 +1134,7 @@ func TestATimeThroughAnOpenAsksWriteAttributesInItsGrant(t *testing.T) {
 	s.must(t, errOf(s.cp.PutGroup(ctx, staff, 0, entity.Alloc{})))
 	s.must(t, s.cp.AddMember(ctx, entity.Membership{Group: staff.Principal, Member: s.bob.Principal}))
 	g := s.file(t, "g", s.alice.Principal, 0o664)
-	_, err := s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, g, entity.Attrs{}.WithGroup(staff.Principal))
+	_, err := s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, g, entity.Attrs{}.WithGroup(staff.Principal), nil, nil)
 	s.must(t, err)
 	at := time.Unix(1_900_000_000, 0)
 	id, _, err := s.tab.Clients().Connect(ctx, openstate.Client{ClientRecord: entity.ClientRecord{Protocol: entity.ProtocolSMB, Name: []byte("pc"), Boot: [8]byte{1}, Recovery: entity.RecoverReconnect}}, nil)
@@ -777,12 +1152,20 @@ func TestATimeThroughAnOpenAsksWriteAttributesInItsGrant(t *testing.T) {
 		t.Errorf("a group writer's time set through an open holding write data alone: %v, want ErrAccess", err)
 	}
 	adminCall := proven(s.fs.Admin.Principal, inLab)
-	k := s.file(t, "k", s.alice.Principal, 0o644)
-	_, err = s.SetACL(ctx, adminCall, vfs.Target{H: k}, entity.ACL{Entries: []entity.ACE{
+	granted := entity.ACL{Entries: []entity.ACE{
 		{Type: entity.ACEAllow, Mask: entity.ReadData | entity.WriteData | entity.ReadAttributes | entity.WriteAttributes | entity.ReadACL | entity.WriteACL, Who: s.bob.Principal},
 		{Type: entity.ACEAllow, Mask: entity.EntryRights, Who: entity.Owner},
-	}})
+	}}
+	k := s.file(t, "k", s.alice.Principal, 0o644)
+	_, err = s.SetACL(ctx, adminCall, vfs.Target{H: k}, granted)
 	s.must(t, err)
+	m := s.file(t, "m", s.alice.Principal, 0o644)
+	_, err = s.SetACL(ctx, adminCall, vfs.Target{H: m}, granted)
+	s.must(t, err)
+	change := vfs.AttrChange{Attrs: entity.Attrs{}.WithModify(at), ACL: &vfs.ACLSet{ACL: granted, Parts: vfs.ACLAccess}}
+	if _, err := s.SetAttr(ctx, bob, vfs.Target{H: m, Open: open(m, s.bob.Principal, entity.ReadData|entity.WriteData)}, change); err != nil {
+		t.Errorf("an ACL set beside a time through an open lacking write attributes, on the caller's own rights: %v", err)
+	}
 	wa := open(k, s.bob.Principal, entity.ReadData|entity.WriteData|entity.WriteAttributes)
 	if _, err := s.SetAttr(ctx, bob, vfs.Target{H: k, Open: wa}, vfs.AttrChange{Attrs: entity.Attrs{}.WithMode(0o4755).WithModify(at)}); err != nil {
 		t.Errorf("a write-ACL holder's chmod beside a time through its open: %v", err)
