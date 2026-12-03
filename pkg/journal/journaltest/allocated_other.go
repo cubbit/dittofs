@@ -19,3 +19,8 @@ func allocatedLargest(dir string) (int64, int64, error) {
 func blockSize(dir string) (int64, error) {
 	return 0, errors.New("the block size is read on unix only")
 }
+
+// allocatedOf is not implemented where allocated is not.
+func allocatedOf(dir, name string) (int64, error) {
+	return 0, errors.New("allocated storage is read on unix only")
+}

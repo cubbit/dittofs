@@ -1131,6 +1131,18 @@ func (f *Fixture) Allocated() int64 {
 	return n
 }
 
+// AllocatedOf returns the storage the filesystem has allocated to the one
+// file name of the journal's directory, in bytes, as Allocated reads it.
+func (f *Fixture) AllocatedOf(name string) int64 {
+	f.tb.Helper()
+
+	n, err := allocatedOf(f.Dir, name)
+	if err != nil {
+		f.tb.Fatalf("fixture: allocated storage of %s: %v", name, err)
+	}
+	return n
+}
+
 // WaitSpares blocks until the pool of the journal the fixture opened last has
 // made every spare it is short of and settled. Open returns before the
 // pool's first spares are made — a write that rolls is refused, naming the

@@ -2098,8 +2098,13 @@ func TestRFC28C_RetiredSegmentsAreRecycled(t *testing.T) {
 		t.Fatalf("segment %d, sealed full, is %d bytes, want its cap %d: it was truncated", seg, got, capBytes)
 	}
 
+	// The retirement is a repack of the segment, whose last record releaseRecs
+	// keeps so nothing retires it first: that record's copy lands in the
+	// stream's active segment and fills blocks there, so the recycle is
+	// measured on its own file, the blocks the segment had against the
+	// blocks the recycled file keeps.
 	releaseRecs(t, f, recs)
-	allocated := f.Allocated()
+	allocated := f.AllocatedOf(name)
 	r := retire(t, f, seg)
 	if !r.recycled {
 		t.Fatalf("segment %d was unlinked with the pool below its target, want it recycled", seg)
@@ -2115,8 +2120,8 @@ func TestRFC28C_RetiredSegmentsAreRecycled(t *testing.T) {
 	if !bytes.Contains(b, recs[0].p[:64]) {
 		t.Fatalf("the recycled segment %s no longer holds the old records' bytes: it was zero-filled", r.name)
 	}
-	if got := f.Allocated(); got != allocated {
-		t.Fatalf("Allocated = %d after a recycle, want %d unchanged: a recycle allocates nothing", got, allocated)
+	if got := f.AllocatedOf(r.name); got != allocated {
+		t.Fatalf("the recycled segment %s has %d bytes allocated, want the %d its file had before: a recycle allocates nothing", r.name, got, allocated)
 	}
 	if f.Seam.CallsFor(kit.OpSync, r.name) == 0 {
 		t.Fatalf("the recycled segment %s was never synced after its slots were zeroed", r.name)
@@ -2630,8 +2635,10 @@ func TestRFC28C_StaleExtent(t *testing.T) {
 	copied := durable(t, f, segmentName(seg1))
 
 	// B over A in segment 2, with its offloaded and release records, and
-	// file 3's records filling it to the roll, so everything that outranks
-	// A goes with that segment.
+	// file 4's records filling it to the roll, so everything that outranks
+	// A goes with that segment. File 4 maps to A's stream as file 2 does;
+	// file 3 maps to the other, whose records would leave segment 2 active,
+	// where no repack reaches it.
 	b := writeSynced(t, f, 0, 0, 0, size)
 	seg2 := entryAt(t, f, id, 0).Location.Segment
 	if seg2 == seg1 {
@@ -2639,8 +2646,11 @@ func TestRFC28C_StaleExtent(t *testing.T) {
 	}
 	mark(t, h, b.id, b.extent, b.version)
 	wantRelease(t, h, b.id, b.extent, true)
-	fill2, _ := fillSegment(t, f, 0, 3, size)
-	syncFiles(t, h, id, journaltest.File(3))
+	fill2, second := fillSegment(t, f, 0, 4, size)
+	if second != seg2 {
+		t.Fatalf("file 4's records landed in segment %d, want B's segment %d filled to the roll", second, seg2)
+	}
+	syncFiles(t, h, id, journaltest.File(4))
 
 	// Segment 1 is retired first: B's release counts segment 1 as still on
 	// disk until then, and only once segment 1's unlink is durable may the

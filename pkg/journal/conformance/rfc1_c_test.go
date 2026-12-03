@@ -718,7 +718,13 @@ func TestRFC1C_CancelledCallChangesNothingOrCompletes(t *testing.T) {
 			t.Fatalf("the refused WriteAt left %d entries after the crash: %+v", len(es), es)
 		}
 		wantBytes(t, f.Share(0), id, 0, distinct(0, size), "the extent of the refused Release")
-		wantBytes(t, f.Share(0), qid, 0, qp, "the content of the refused Forget")
+		// Q's content is still Q's, read through Q's own share: the refused
+		// Forget handed the file to no one.
+		qh, err = f.J.Share(qt, 0, f.Floor())
+		if err != nil {
+			t.Fatalf("attach Q after the crash: %v", err)
+		}
+		wantBytes(t, qh, qid, 0, qp, "the content of the refused Forget")
 	})
 
 	t.Run("cancelled after the append completes", func(t *testing.T) {
