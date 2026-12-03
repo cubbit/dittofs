@@ -76,7 +76,7 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'A model seed offloads a file, forgets its tag, writes the file through another tag and repacks: the carried never-droppable offloaded record of the forgotten tag is noted into the file the other tag now owns, and the note refuses the pass. Needs the droptest ruling #7186 on the carried offloaded record.'
+  reason: 'The committed corpus sequence testdata/model/carried-offloaded-record.txt — a shrunk model seed — offloads a file, forgets its tag, writes the file through another tag and repacks: the carried never-droppable offloaded record of the forgotten tag is noted into the file the other tag now owns, and the note refuses the pass, deterministically on every run (before it, the seeded sequence hit it only on some runs, and a passing one failed the cell as an unexpected pass). Needs the droptest ruling #7186 on the carried offloaded record.'
   issue: '#7186'
   message: 'reclaim: noting the carried record of seq'
 
