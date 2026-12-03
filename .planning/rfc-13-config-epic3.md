@@ -6,7 +6,7 @@ series, the lag series being RFC 23's node's (D5). [RFC 16](../docs/internals/rf
 §2.3's `Setting` record and §3's settings view.
 [RFC 23](../docs/internals/rfcs/rfc-23-control-plane.md) §5.2's `admin`-only settings.
 **Track:** B.
-**Epic 3 estimate: 10 subtasks, 21.5 man-days.**
+**Epic 3 estimate: 10 subtasks, 23 man-days.**
 **Depends on:** S1, the configuration surface frozen by E1 (#4479, merged): `pkg/settings`' types
 with stub bodies, the kvstore view's `DeleteSetting` with its transaction form, `entity.SettingKey`
 and `entity.SettingsReader`, which `Read` takes, and `Check`'s signature over the
@@ -201,7 +201,7 @@ Every obligation RFC 13, RFC 16 and RFC 23 place on this epic, and those RFC 13'
 | --- | --- | --- | --- | --- |
 | R29 | `config_refused_total` by component and reason and `config_bound_refusals_total`; no label names a record or a secret: `reason` is a name of E1's closed error list, `component` the declared section prefix, and an unknown key has one fixed value | MUST | RFC 13 §8; RFC 25 §2.4 | T3.9 |
 | R30 | The reconcile scan and `Diff` are measured at 10⁴ shares' settings, against a ceiling of 100 ms | bound | RFC 13's plan, §4.3 | T3.9, T3.10 |
-| R34 | A pass that decodes only the scopes above the reconciled position returns the snapshot, the changes, in the same order, and the refused sections that `Read` and `Diff` return over every row, except D7's one exception (a value `json.Marshal` cannot encode) | invariant | RFC 13 §5 ("re-reads the records whose generation moved"); RFC 23 §2.4 | T3.10 |
+| R34 | A pass that decodes only the scope instances holding a record whose `Position` is above `at`, the `CFGGEN` the last published walk was read at (never below the reconciled position), whose row count moved, holding an undecodable row, or held by the previous snapshot and not seen by the walk, returns the snapshot, the changes, in the same order, and the refused sections that `Read` and `Diff` return over every row, except D7's one exception (a value `json.Marshal` cannot encode) | invariant | RFC 13 §5 ("re-reads the records whose generation moved"); RFC 23 §2.4 | T3.10 |
 
 **Secrecy**
 
@@ -325,8 +325,8 @@ leaves the `decision:` note only.
   `Check`, keeping the signature S1 freezes, runs the gate on the key that option marks, reading
   the version from the `Write` it is handed and refusing with E1's frozen `ErrFormatVersion`. As
   the plan's epic 3 content says, the gate runs on the key RFC 4's plan declares, this option
-  being how. It is one of this epic's three exceptions to E1's freeze (T3.9's `WithMetrics` and
-  T3.10's `Advance` are the others): T3.6 adds the option to E1's `pkg/settings` export pin with the
+  being how. It is one of this epic's exceptions to E1's freeze (T3.9's `WithMetrics` and
+  T3.10's `Advance` are others): T3.6 adds the option to E1's `pkg/settings` export pin with the
   option itself. E1's doc names it in its rule 11 row, its `Of`
   options and T1.7's caller list since #4773, the component's plan's section as its first caller. No
   section uses it until that plan declares the field, so T3.6's unit test declares a section of
@@ -339,24 +339,27 @@ leaves the `decision:` note only.
   about 15 percent of the wall time. The rest is decoding and diffing rows that did not change. The
   dense walk leaves 11 ms under the ceiling, which T3.10's `walk` case watches. So T3.10 keeps E1's
   `entity.SettingsReader` and its one walk, and decodes and diffs only the scopes with a row above
-  the reconciled position, a moved row count (a delete) or an undecodable row, through a new
+  `at`, the `CFGGEN` the last published walk was read at (never below the reconciled position), a
+  moved row count (a delete), an undecodable row, or held by the previous snapshot and not seen by
+  the walk, through a new
   `Advance` beside `Read`, which returns the snapshot and its `Pass`. Rows of one scope come together in `CFG`'s key order and the
   installation scope first, so the wide scopes' rows are held for the pass and handed to every
   narrow rebuild, and a removed scope is found by merging the previous snapshot's sorted scopes with
   the walk. `Advance` takes the previous raw snapshot, never one `Keep` made, so a refused section
   stays refused; the reconcile applies its `Keep` calls and then asks the `Pass` for the changes,
-  which equal `Diff` over the same two snapshots, so a section held this pass is not listed and one
-  kept from an earlier pass is. One exception: a value `json.Marshal` cannot encode, which only a
+  which equal `Diff` over the same two snapshots, so a section this pass's walk refused, which
+  `keepSettings`' `Keep` holds at its last value, is absent from the changes, and one kept from an
+  earlier pass is listed. One exception: a value `json.Marshal` cannot encode, which only a
   code default can hold, is listed by `Diff` on every pass and by the `Pass` only when its entry
   changed, so one reconfigure fewer, never one more. RFC 23 §2.3's "reads every scope's settings ...
   through `AllSettings`" stays true. An index by (kind, position) would make a pass cheaper again,
   but needs an RFC 16 key, a removal entry on every delete path and its pruning: the plan's ledger
   gives it to RFC 16, with the `walk` or `scan_above` case passing 100 ms as its trigger.
-  `Advance` is this epic's third
-  exception to E1's freeze, with its `Pass`, after D6's `FormatVersion` and T3.9's `WithMetrics`:
-  T3.10 adds both to the export pin. T3.10 makes the swap, `settings.Read` in reconcile's
-  `walkSettings` and the `Diff` calls in `routeSettings`, once E5's T5.2 and T5.3 have merged,
-  since they write those calls. Neither waits for T3.10. The `ponytail:` marker moves to `Advance`.
+  `Advance` is an exception to E1's freeze, with its `Pass`, beside D6's `FormatVersion` and T3.9's
+  `WithMetrics`: T3.10 adds both to the export pin. T3.10 makes the swap, `settings.Read` in
+  reconcile's `walkSettings` and the `Diff` calls in `routeSettings`, once E5's T5.2 and T5.3 have
+  merged, since they write those calls. Neither waits for T3.10. The `ponytail:` marker moves to
+  `Advance`.
 
 ## 5. Target tree
 
@@ -519,8 +522,8 @@ internal/node (reconcile)               T3.10 walkSettings calls Advance, routeS
   plan's
   trigger, the scan's time passing a tenth of the poll's one second (100 ms, measured in T3.9's
   benchmark), and its upgrade path, reading only the records above the reconciled position, with
-  an index by position (RFC 13's plan, §4.3). T3.10 moves the marker to `Advance` (D7), where the
-  trigger becomes `BenchmarkReconcileScan`'s `walk` case (the store walk alone) or its
+  an index by (kind, position) (RFC 13's plan, §4.3). T3.10 moves the marker to `Advance` (D7),
+  where the trigger becomes `BenchmarkReconcileScan`'s `walk` case (the store walk alone) or its
   `scan_above` case passing 100 ms.
 - **Acceptance criteria:**
   - One bad row refuses its section and no other.
@@ -774,7 +777,7 @@ internal/node (reconcile)               T3.10 walkSettings calls Advance, routeS
 
 ### T3.10 The pass over the changed scopes
 
-**Subtask T3.10 estimate: 3 man-days.**
+**Subtask T3.10 estimate: 4.5 man-days.**
 
 - **Track:** B. **Depends on:** T3.4, T3.8, T3.9; E5's T5.2 and T5.3 merged, for the swap in `walkSettings` and `routeSettings` only.
 - **Covers:** R30, R34.
@@ -797,18 +800,32 @@ internal/node (reconcile)               T3.10 walkSettings calls Advance, routeS
   `Advance`: one walk of every row per pass, only the changed scopes decoded; upgrade to an index by
   (kind, position) in RFC 16 once `BenchmarkReconcileScan`'s `walk` or `scan_above` case passes
   100 ms. In `walkSettings` (package `internal/node`, E5's T5.2, merged first), the swap:
-  `settings.Read` becomes `settings.Advance`, the last walk's raw snapshot and its `CFGGEN` kept for the
-  next pass, a walk the generation moved under discarded with `at` unchanged. In `routeSettings`
+  `settings.Read` becomes `settings.Advance`, the kept walk's raw snapshot and the `CFGGEN` it was
+  read at kept for the next pass only once `keepSettings` published the pass's snapshot, so a pass
+  that returns an error before that decodes its scopes again; a walk the generation moved under
+  discarded and taken again in the same pass (RFC 23 §2.3), `at` unchanged by the discarded walk.
+  `walkSettings`' `decision:` on that retry becomes a plain comment, since RFC 23 §2.3 says the
+  same. A
+  `decision:` at `Advance` says it trusts `at` because `CFGGEN` never moves back under a running
+  node (RFC 26 §2.3: a restore makes a new share; RFC 16 §5: nothing rolls a share back in place;
+  RFC 16 §2.3's `Installation.Instance`: a restored image is a new instance, whose start reads
+  every row), overturned by a path that
+  restores the store in place. In `routeSettings`
   (E5's T5.3, merged first), each `Diff` call (against the previous snapshot, and against what
   each section first ran, `r.ran`) becomes `pass.Diff` where it stands: after `keepSettings`' `Keep`
   calls, before the apply holds.
   `BenchmarkReconcileScan` gains `scan_above`, `Advance` from the fixture's previous
   snapshot, with the same guards, and `walk`, the store walk alone through `SettingsReader` with no
   decode, which with `scan_above` is the index's trigger; the `walk` case fails itself when the rows
-  it counted differ from the fixture's, like T3.9's guards.
+  it counted differ from the fixture's, like T3.9's guards. After the swap, T3.10 runs E5's
+  `BenchmarkReconcile` `settings` case again and puts its figure in its pull request.
+  T5.9 merged first.
 - **Acceptance criteria:**
-  - `scan_above` under 100 ms at 10⁴ shares, sparse and dense, the median of ten runs on one
-    machine. `scan_above` holds the store walk, so a dense `walk` past 100 ms makes the criterion
+  - `scan_above` under 100 ms at 10⁴ shares, sparse and dense, `benchstat`'s median over
+    `-count=10` on one machine, `GOMAXPROCS=4`, no other test running, the run started with the
+    one-minute load average under a quarter of the machine's hardware threads, the load range
+    during the runs reported beside the figures. `scan_above` holds the store walk, so a dense
+    `walk` past 100 ms makes the criterion
     unmeetable, and `scan_above` can pass 100 ms while the walk stays under it: in either case
     T3.10 does not close, the index's trigger has fired and RFC 16's index replaces it. `walk` is
     reported beside `scan_above`.
@@ -827,14 +844,24 @@ internal/node (reconcile)               T3.10 walkSettings calls Advance, routeS
   only on the installation, then every installation row deleted (catches a narrow rebuild without
   the wide rows); a section kept by `Keep` listed again and still refused (catches the kept
   snapshot taken as the previous one), a section valid in the store and kept at its old value
-  listed again, and a section held this pass not listed (catches a list taken before the `Keep`
-  calls); a section refused before and not touched still refused and
-  counted once more; an undecodable row, one written raw over a good row with no position (catches
+  listed again, and a section this pass's walk refused, which `keepSettings`' `Keep` holds at its
+  last value, absent from `pass.Diff`'s changes (catches a list taken before the `Keep` calls); at
+  one share instance, in one interval, a delete of a key in one section and a put creating a new
+  key in another, `Advance` and `pass.Diff` against `Read` and `Diff` both ways (catches a rebuild
+  of only the section whose row is above `at`); a section refused before and not touched still
+  refused and counted once more; an undecodable row, one written raw over a good row with no
+  position (catches
   a refusal lost silently), and a row whose key does not parse inside a share's rows, over a pass
   where that share does not change (catches a scope split in two); the previous snapshot unchanged after the call (catches a
-  published snapshot mutated in place); on `nodetest`, after the swap, a write between two pages
-  leaving `at` where it was and the walk taken again in the same pass when `CFGGEN` moved, with `at`
-  unchanged until the next poll, T5.2's and T5.3's own tests passing unchanged.
+  published snapshot mutated in place); on `nodetest`, after the swap, a write between two pages:
+  the walk taken again in the same pass, the reported position the generation the pass read before
+  its first walk, and the next pass's `Advance` starting from the kept walk's `CFGGEN`, not the
+  reported one (catches `at` taken from the reported position or from the discarded walk); a pass
+  that returns an error after `Advance` and before the publication (identity's apply failing, or
+  `routeSettings` failing), then a pass with no write: the changed scope decoded again, read from
+  the `Table`'s hook, and the change listed (catches `at` advanced before the publication; part of
+  #5634 item 4); T5.2's and T5.3's own tests passing unchanged. No case lowers
+  `CFGGEN`: no path does it while the node runs (RFC 26 §2.3, RFC 16 §5).
 
 ## 7. Order of work
 
@@ -872,7 +899,7 @@ E2's T2.1, T3.4 on RFC 23's T2.8, T3.7 on E4's S2 and T3.10 on E5's T5.2 and T5.
 | 2 | T3.4, T3.8 | 3.5 | PR 1, RFC 23's T2.8 | the read side, what reconcile calls |
 | 3 | T3.5, T3.6, T3.9 | 7.5 | PR 2 | the write check, its gates and the series and benchmark over the finished code |
 | 4 | T3.7 | 1.5 | PR 3, S2 | the secret references once E4 seals |
-| 5 | T3.10 | 3 | PR 3, E5's T5.2 and T5.3 | the reconcile over the changed scopes and its calls in `walkSettings` and `routeSettings`, #5563 |
+| 5 | T3.10 | 4.5 | PR 3, E5's T5.2 and T5.3 | the reconcile over the changed scopes and its calls in `walkSettings` and `routeSettings`, #5563 |
 
 A suggestion only: one pull request per subtask works as well.
 
@@ -903,14 +930,16 @@ A suggestion only: one pull request per subtask works as well.
   the correction. Open: which epic builds it, if T2.9 keeps it.
 - **The secret kinds of the bind credential and the client secret** come from #4491, which adds
   them to RFC 16 §2.3; T3.7's test uses them.
-- **The estimate.** 22 man-days since T3.10 (D7, #5563) added 3, 21.5 after the half day moved below; before it, 19 man-days. #4662 lifted the plan's figure to the same 9 subtasks and 19.5,
+- **The estimate.** 23.5 man-days since T3.10 (D7, #5563) added 4.5: `Advance` and `Pass.Diff`
+  redo T3.4's `Read` (2) and T3.8's `Diff` (1.5) per scope, and the swap with its `nodetest` case
+  takes 1; 23 after the half day moved below; before T3.10, 19 man-days. #4662 lifted the plan's figure to the same 9 subtasks and 19.5,
   and T3.1 then lost half a day, since #4491 moved `AllSettings` out of it (the one-scan read's
   point above): 1.5 became 1, and the plan's epic 3 row and total moved with it. The secret references
   wait for S2, so they are a subtask of their own: T3.7's 1.5 is one gate, the reference check over
   `Secret` records read through `tx`, and six tests over sealed secrets. The strict decode is
   tighter than its first figure, so T3.3 gained half a day. The shared parser had moved to epic 2's
   T2.1 (#5053) without moving days, so half a day now follows it: T3.3 is 2.5 and T2.1 is 4 (E2 19,
-  this epic 21.5, the plan's total unchanged at 83.75). The size encoder (#5076) came after both
+  this epic 23, the plan's total unchanged by the move). The size encoder (#5076) came after both
   merged, carries no days here, and #7350 tracks it. T3.9 also
   gains half a day, after the secrets pass left it for E5 (D3): its work is the benchmark's `Read`
   over every section of every share, which a fixture of several share-scope sections per share and

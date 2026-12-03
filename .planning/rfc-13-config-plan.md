@@ -290,13 +290,13 @@ Out of scope, each named in O1:
 | --- | --- | --- | --- | --- | --- | --- |
 | E1 ⛔ | The configuration surface | `pkg/config` renamed to `pkg/bootstrap`, `Bootstrap` and the node identity's signatures, `pkg/settings`' types, `pkg/secrets`' provider, the kvstore views' signatures | 7 | 8.75 | team | every epic |
 | E2 | Bootstrap, node identity and versions | the loader, `--config` and `DITTOFS_CONFIG`, refused v1 keys and environment names, the launchers off refused names, `dfs config` on the bootstrap, the roles flag, the node identity, the single-node version gate, `dfsbench` on `dfs init` | 9 | 19 | A | E5; partly E3; RFC 23's epics 3, 4 and 5 (its X1) |
-| E3 | Settings | a delete, sections and the table, required keys, write roles and secret references, the effective value per scope form, the write check for puts and deletes, the bound, D9, secret-reference and format-version refusals, classes and the diff, the series and the reconcile benchmark, the reconcile decoding only the changed scopes | 10 | 21.5 | B | E5; partly RFC 18's plan's epic 6 |
+| E3 | Settings | a delete, sections and the table, required keys, write roles and secret references, the effective value per scope form, the write check for puts and deletes, the bound, D9, secret-reference and format-version refusals, classes and the diff, the series and the reconcile benchmark, the reconcile decoding only the changed scopes | 10 | 23 | B | E5; partly RFC 18's plan's epic 6 |
 | E4 | Secrets | `Secret` records with their kind and owner, envelope sealing, `Resolve` against the expected kind, versions, rotation, D9 on the stored kind, pruning against node status, `Delete`'s signature | 8 | 12 | C | E5; partly E3; RFC 18's plan (S2); RFC 23's epics 4 and 5 (its X1) |
 | E5 | Integration | the node's table, reconcile per section and the API's settings routes on this library, secrets re-resolved, "§7 rotation", Appendix B's check, RFC 13 §6's port rule, the full reconcile benchmark | 4 | 12.5 | team | E6; partly E3; RFC 23's integration epic (its X3) |
 | E6 | E2E green | initialise-if-empty, off by default; the launchers on `dfs init` and the images' `init` as an explicit step, with the first run's certificate and key; RFC 13 §9's single-node rows through the API | 5 | 10 | team | — |
-| | **Total** | | **43** | **83.75** | | |
+| | **Total** | | **43** | **85.25** | | |
 
-**Plan estimate: 43 subtasks, 83.75 man-days.**
+**Plan estimate: 43 subtasks, 85.25 man-days.**
 
 The skill's estimate for RFC 13's 1,221 lines is 3 middle epics (`round(1221 / 400)`), and this plan
 has 3.
@@ -660,10 +660,14 @@ Each carries a `ponytail:` marker at the code site:
 
 - **Reconcile walks every setting when the generation moves, and decodes only what changed.** A walk
   of `CFG` across every scope in pages of 256 per move, through `Nodes.AllSettings` (RFC 23's epic 2,
-  D7), restarted if `CFGGEN` moved during it (RFC 23 §2.3); only the scopes holding a row above the
-  reconciled position, or whose row count moved, are decoded and diffed (epic 3's T3.10). T3.9's
+  D7), restarted in the same pass if `CFGGEN` moved during it (RFC 23 §2.3); only the scopes holding
+  a row above `at`, the `CFGGEN` the last published walk was read at (never below the reconciled
+  position), a row count that moved or an undecodable row, and a scope the walk no longer sees, are
+  decoded and diffed (epic 3's T3.10). T3.9's
   benchmark put the full read and diff past the first trigger, a tenth of the poll period, 100 ms:
-  279 ms sparse and 563 ms dense at 10⁴ shares. On a quiet machine the walk alone takes 47 ms and
+  279 ms sparse and 563 ms dense at 10⁴ shares. On a quiet machine (each run started with the
+  one-minute load average under 3 on 12 hardware threads, 1.7 to 3.7 during the runs, median of ten
+  `-count=1` runs, `GOMAXPROCS=4`) the walk alone takes 47 ms and
   89 ms against 298 ms and 595 ms for the full pass (#5563, RFC 23 §13 item 5), so T3.10 decodes
   less instead of adding an index. The ledger's row for the index moved to RFC 16 (§6.1).
   - *Ceiling:* the walk, or the pass `scan_above` times, at the settings count of 10⁴ shares, once
@@ -750,7 +754,11 @@ Each carries a `ponytail:` marker at the code site:
   - *Ceiling:* the commit rate of epic 4's benchmark, eight concurrent `Seal` and `tx.PutSecret`
     writers on Badger under `t.TempDir()`, in the `manual` tier, run with the `CFGGEN` raise and
     again without it as a baseline, compared by `benchstat` over `-count=10`; reconcile, polling once a second, folds every write of that
-    second into one walk. Bulk provisioning of users reaches it first. The trigger is the run with
+    second into one walk. Bulk provisioning of users reaches it first. Reconcile's side of such an
+    import is the `walk` case of epic 3's `BenchmarkReconcileScan`, since a password is a `Secret`,
+    which raises `CFGGEN` and writes no `CFG` row; a bulk import of share settings is the
+    `scan_above` case with every share's every field changed, which #5634 item 2 adds. The trigger
+    is the run with
     the raise committing under half the baseline's rate.
   - *Upgrade path:* a generation per section, or secrets off `CFGGEN` with their own counter, when
     the trigger fires.
@@ -948,20 +956,35 @@ Reconcile, when `CFGGEN` moved: each change takes its class's path (RFC 23 §2.3
 
 ```go
 func (n *Node) reconcileSettings(ctx context.Context) error {
-	gen, err := n.settingsGeneration(ctx) // CFGGEN before the first page (RFC 23 §2.3): the one generation this walk may report as applied
+	gen, err := n.settingsGeneration(ctx) // CFGGEN before the first walk (RFC 23 §2.3): the one generation this pass may report as applied
 	if err != nil {
 		return err
 	}
 	// n.nodes is the node view Store.Nodes() gives (RFC 23's epic 2, D7), not the API's ControlPlane; n.raw and n.at are the
-	// last walk's own snapshot, before any Keep, and the CFGGEN it was read at (epic 3's D7)
-	raw, pass, bad, err := settings.Advance(ctx, n.nodes, node.Settings, n.id, n.raw, n.at) // ponytail: every scope's settings, read in pages, per move, only the changed scopes decoded (§4.3)
-	if err != nil {
-		return err // the walk itself failed; nothing is decoded yet
+	// last published walk's own snapshot, before any Keep, and the CFGGEN that walk was read at (epic 3's D7)
+	var (
+		raw  *settings.Snapshot
+		pass *settings.Pass
+		bad  map[string]error
+		at   = gen
+	)
+	// decision: Advance trusts n.at, since CFGGEN never moves back under a running node: a restore makes a new share (RFC 26 §2.3), nothing rolls a
+	// share back in place (RFC 16 §5), and a restored image is a new instance (RFC 16 §2.3, Installation.Instance), whose start reads every row.
+	// Overturned by a path that restores the store in place.
+	for { // each page is its own transaction: a write between two moves CFGGEN, so the walk is discarded and taken again in this pass (RFC 23 §2.3)
+		raw, pass, bad, err = settings.Advance(ctx, n.nodes, node.Settings, n.id, n.raw, n.at) // ponytail: every scope's settings, read in pages, per move, only the changed scopes decoded (§4.3)
+		if err != nil {
+			return err // the walk itself failed; nothing is decoded yet, n.raw and n.at stay
+		}
+		again, err := n.settingsGeneration(ctx)
+		if err != nil {
+			return err
+		}
+		if again == at {
+			break // the walk read one state, the one at; gen, older or equal, is still what the pass reports
+		}
+		at = again // the next walk is read at the newer counter
 	}
-	if again, err := n.settingsGeneration(ctx); err != nil || again != gen {
-		return err // each page is its own transaction: a write between two moved CFGGEN, so the walk is discarded and nothing reported; the next poll sees the counter ahead and walks again
-	}
-	n.raw, n.at = raw, gen // the next pass decodes only what moved above gen; its refusals are the store's, never Keep's
 	prev := n.settings.Load() // *settings.Snapshot, the published one the components run; nil before the first reconcile
 	cur := raw
 	for section, err := range bad { // decoded per section: an undecodable or newer-schema row stops only its own
@@ -972,7 +995,7 @@ func (n *Node) reconcileSettings(ctx context.Context) error {
 		}
 		cur = cur.Keep(section, prev) // prev is non-nil once the section has started
 	}
-	// decision: a secret resolved here is read after the second CFGGEN read, so it can be newer than gen, the generation reported; the next poll walks again and the position only lags. Overturned if a consumer needs the secret version applied to equal the reported generation.
+	// decision: a secret resolved here is read after the last CFGGEN read, so it can be newer than gen, the generation reported; the next poll walks again and the position only lags. Overturned if a consumer needs the secret version applied to equal the reported generation.
 	for section, err := range n.resolveSecrets(ctx, cur) { // before any section applies: a moved or deleted
 		n.refused(section, err) // secret resolved again; one that fails (wrong kind, unwrap, a retired key gone)
 		cur = n.holdOrKeep(section, cur) // fails closed: held at start, else the whole section keeps its last snapshot, Keep(section, nil).Keep(section, prev)
@@ -992,6 +1015,7 @@ func (n *Node) reconcileSettings(ctx context.Context) error {
 		}
 	}
 	n.settings.Store(cur) // *Snapshot into the atomic.Pointer[settings.Snapshot]: Read decoded and validated each value once; Get only looks one up
+	n.raw, n.at = raw, at // only once the pass published: a pass that returned an error before this (identity's apply, routing) decodes its scopes again; the next pass decodes only what moved above at; its refusals are the store's, never Keep's
 	return n.reportGeneration(ctx, gen) // NodeStatus.Settings (RFC 16 §2.4)
 }
 
@@ -1206,7 +1230,7 @@ value; D7's drift test passes.
 
 ### Epic 3 — Settings
 
-**Epic 3 estimate: 10 subtasks, 21.5 man-days.**
+**Epic 3 estimate: 10 subtasks, 23 man-days.**
 
 Settings are rows at their scope. A component's effective value is read through one call. A write is
 checked by the component's own rules, and a change is classified for reconcile.
@@ -1365,8 +1389,9 @@ adapter port" (§6.1).
   reconcile, with no snapshot to keep, holds its component unstarted rather than starting it on
   its defaults, tested by a start with one undecodable row: that component is not serving and is
   reported refused; the settings walk's consistency (RFC 23 §2.3), tested with more settings than one
-  page of 256: a write landing between two pages leaves the reported settings generation where it was
-  and the next poll walks again, so the node never reports a generation it did not read through.
+  page of 256: a write landing between two pages has the walk taken again in the same pass, which
+  reports the generation it read before its first walk, and the next poll reports the newer one, so
+  the node never reports a generation it did not read through.
   What reconcile
   does with an adapter's change, `Reconfigure` or the rebuild a changed `port` takes, is RFC 20's
   plan's epic 7 (#4050's D12, O7).

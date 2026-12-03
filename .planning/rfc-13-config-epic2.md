@@ -20,7 +20,7 @@ and the e2e helpers, for T2.6; S4, RFC 23's `dfs init`, for T2.9.
 **Blocks:** E5, which builds the node's table on a loaded bootstrap; partly E3, whose T3.1 and
 T3.6 read the binary's registered ranges T2.8 adds and whose T3.3 imports the shared strict
 parser T2.1 creates; RFC 23's epic 3 (`dfs start`
-reads `Load`, its T3.10 calls `NodeID`, `WriteMissingNodeIDs` and the version gate), epic 4 (its T4.3 binds `dfs.sock` in the directory `MakeRuntimeDir` makes) and epic 5 (`dfs init` calls
+reads `Load`, RFC 23's epic 3 T3.10 calls `NodeID`, `WriteMissingNodeIDs` and the version gate), epic 4 (its T4.3 binds `dfs.sock` in the directory `MakeRuntimeDir` makes) and epic 5 (`dfs init` calls
 `InitNodeID`): its X1.
 
 ---

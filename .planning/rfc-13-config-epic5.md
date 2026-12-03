@@ -45,8 +45,8 @@ its owner writes it.
 - `internal/node/settings.go` holds the one table, RFC 23's own sections in it, handed to the API
   and to reconcile (T5.1);
 - reconcile reads every setting in one paged walk, discards a walk the settings generation moved
-  under, holds or keeps a refused section, publishes one snapshot, and reports the generation it
-  read through (T5.2);
+  under, holds or keeps a refused section, publishes one snapshot, and reports the
+  generation it read before its first walk (T5.2);
 - a live change runs within 5 s, a restart-class one lands in the restart-pending set, and a
   next-write one is read by the next write (T5.3);
 - the API's `Check`, already called by every settings-backed route, judges through the node's
@@ -172,7 +172,7 @@ deferral ledger set for it.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R6 | Reconcile reads every scope's settings in pages of 256 through `AllSettings`, reads `CFGGEN` before the first page and after the last, reports only the first as applied, and discards the walk when it moved, walking again at the next poll | MUST | RFC 23 §2.3 | T5.2 |
+| R6 | Reconcile reads every scope's settings in pages of 256 through `AllSettings`, reads `CFGGEN` before the first page and after the last, and discards the walk when it moved, walking again in the same pass; the pass reports as applied only the generation it read before its first walk | MUST | RFC 23 §2.3 | T5.2 |
 | R7 | A full reconcile runs at start and after any failed read of the store, so a change missed during an outage is found at the next read that works | MUST | RFC 23 §2.3 | T5.2 |
 | R8 | A section that does not decode or validate, or whose apply fails, stops only itself: it keeps the snapshot it last ran and is reported refused with its generation and error, while every other section applies | MUST | RFC 13 §6 ("A record that does not validate stops only what it configures"); RFC 23 §2.3, §2.4 | T5.2, T5.3 |
 | R9 | A section refused before it ever ran holds its component unstarted; no component runs a default in place of a refused record | MUST NOT | RFC 13 §6 ("Refused, never replaced") | T5.2 |
@@ -425,8 +425,8 @@ internal/node/series_test.go                T5.9  RFC 13 §8's series on the reg
 - **Covers:** R6, R7, R8, R9, R10, R11.
 - **Deliverables:** `apply`'s settings half in `reconcile.go`: `CFGGEN` read, `settings.Read` over
   the node view's `AllSettings` (after T5.2 and T5.3 merge, E3's T3.10 swaps this call for
-  `settings.Advance` from the last walk's own snapshot; neither waits for T3.10), `CFGGEN` read
-  again and the walk discarded when it moved; each
+  `settings.Advance` from the last published walk's own snapshot; neither waits for T3.10), `CFGGEN`
+  read again and the walk discarded and taken again in the same pass when it moved; each
   refused section kept at its last snapshot with `Keep` (only the refused instance or thing, the
   whole section only when its own value is refused. A refusal raised after the decode marks no
   instance, so T5.3 and T5.8 keep the whole section, see there), or held unstarted when it never ran, and
@@ -434,15 +434,18 @@ internal/node/series_test.go                T5.9  RFC 13 §8's series on the reg
   `atomic.Pointer[settings.Snapshot]`; the reconciled settings position advanced only to the first
   `CFGGEN` read. Consumed by T5.3, T5.8, RFC 20's T7.6 and the RFC 18 plan's epic 8.
 - **Acceptance criteria:**
-  - A walk with a write landing between two pages reports no new position, and the next poll walks
-    again and reports it.
+  - A walk with a write landing between two pages is taken again in the same pass, which applies
+    the second walk's snapshot and reports the generation it read before the first; the next poll
+    reports the newer one.
   - One undecodable row refuses its section only; every other section applies.
   - A node started with one undecodable row in a section never starts that section's component,
     and reports it refused.
-- **Tests:** on `nodetest` over Badger, all through the node's status and its components, never
-  the snapshot: 300 settings rows (two pages) with `kvtest`'s fault wrapper pausing the second
-  page's read while the test commits a setting, then the status's settings position unchanged and
-  the next pass reporting it (catches a walk mixing two states, R6); a row of undecodable bytes in
+- **Tests:** on `nodetest` over Badger, all through the node's status and its components, never the
+  snapshot: 300 settings rows (two pages) with `kvtest`'s fault wrapper pausing the second page's
+  read while the test commits a setting the first page already read, then, in that same pass, the
+  component running the new value and the status's settings position at the generation read before
+  the first walk, and the next pass reporting the newer one (catches a walk mixing two states, R6);
+  a row of undecodable bytes in
   one test-declared section beside a live change in another, reconciled together: the first
   reported refused at its generation, the second applied (catches a refusal stopping the walk,
   R8); the same bad row at start, the section's component not started and reported refused
@@ -669,7 +672,9 @@ internal/node/series_test.go                T5.9  RFC 13 §8's series on the reg
 
 **Subtask T5.9 estimate: 1.25 man-days.**
 
-- **Track:** the team. **Depends on:** T5.8; E3's T3.9.
+- **Track:** the team. **Depends on:** T5.8; E3's T3.9. T5.9 merged before E3's T3.10: R31 judges
+  the full `Read` it measured, and T3.10's swap runs the `settings` case again and puts its figure in
+  its pull request.
 - **Covers:** R30, R31.
 - **Deliverables:** `BenchmarkReconcile` (#4688) grown with a case at 10⁴ shares' settings, E3's
   sparse fixture over the node's table and test sections, and 16 references for the secrets pass,
