@@ -1,0 +1,21 @@
+# An NFSv4.0 COMPOUND of one CREATE, code 6, by hand from RFC 7530 sections 16.2 and 16.4 and
+# RFC 8881 sections 3.3.7 and 5.6: a symbolic link named "l" whose target is "target", made with
+# mode 0777. A client sends it after a PUTFH of the directory, which the test sets as the current
+# filehandle itself.
+00000006  # xid
+00000000  # CALL
+00000002  # RPC version 2
+000186a3  # program NFS
+00000004  # version 4
+00000001  # procedure COMPOUND
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000000  # tag: empty
+00000000  # minor version 0
+00000001  # one operation
+00000006  # OP_CREATE
+00000005  # objtype: NF4LNK
+00000006 74617267 65740000  # linkdata "target" and its padding
+00000001 6c000000  # objname "l" and its padding
+00000002 00000000 00000002  # createattrs' attrmask: two words, mode (33)
+00000004 000001ff  # attr_vals: 4 bytes, mode 0777

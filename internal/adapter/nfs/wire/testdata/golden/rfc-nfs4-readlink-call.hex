@@ -1,0 +1,15 @@
+# An NFSv4.0 COMPOUND of one READLINK, code 27, which takes no arguments, by hand from RFC 7530
+# sections 16.2 and 16.25. A client sends it after a PUTFH of the symbolic link, which the test
+# sets as the current filehandle itself.
+0000001b  # xid
+00000000  # CALL
+00000002  # RPC version 2
+000186a3  # program NFS
+00000004  # version 4
+00000001  # procedure COMPOUND
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000000  # tag: empty
+00000000  # minor version 0
+00000001  # one operation
+0000001b  # OP_READLINK, no arguments

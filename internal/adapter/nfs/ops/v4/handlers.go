@@ -3,7 +3,7 @@
 // section 4.8, RFC 21 section 11).
 package v4
 
-//go:generate go run ../../wire/gen -o codec_gen.go -types codec_types_gen_test.go access.go acl.go attrs.go commit.go compound.go create_session.go exchange_id.go getattr.go getfh.go illegal.go lookup.go null.go putfh.go read.go secinfo.go sequence.go setattr.go stateid.go table.go verify.go write.go
+//go:generate go run ../../wire/gen -o codec_gen.go -types codec_types_gen_test.go access.go acl.go attrs.go commit.go compound.go create.go create_session.go exchange_id.go getattr.go getfh.go illegal.go link.go lookup.go null.go putfh.go read.go readlink.go remove.go rename.go secinfo.go sequence.go setattr.go stateid.go table.go verify.go write.go
 
 import (
 	"context"
