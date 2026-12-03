@@ -197,6 +197,22 @@ func Stop(ctx context.Context, open *openstate.Table, e interface{ Close(context
 	return nil
 }
 
+// EngineDefaults are the engine's settings until the settings records carry
+// them: RFC 13 Appendix B's proposed values. The node applies them, and so
+// does every composition that builds the engine as the node does.
+var EngineDefaults = engine.Settings{
+	ExistenceAge:            time.Second,
+	GroupCommitMaxFiles:     256,
+	CloneMaxLen:             1 << 30,
+	OffloadRetryMin:         time.Second,
+	OffloadRetryMax:         time.Minute,
+	OffloadRetryMaxPressure: 5 * time.Second,
+	RemovalRescan:           time.Minute,
+	RepackThreshold:         0.10,
+	EvictionTarget:          0.85,
+	FillLowWater:            0.10,
+}
+
 // shareDefaults are a share's engine settings until the settings records
 // carry them: RFC 13 Appendix B's proposed values.
 var shareDefaults = engine.ShareSettings{

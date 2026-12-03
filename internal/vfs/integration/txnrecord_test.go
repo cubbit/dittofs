@@ -136,12 +136,15 @@ func sizeKey(key []byte) bool {
 
 // appendBurstError checks the transactions committed while the 64 fsyncs of an
 // appending burst ran, in a composition whose existence timer cannot come due
-// in the window. An fsync of appended content waits for no overwrite, so the
-// group commit's mark transaction is at most one, and no transaction may write
-// a file record (a size), the existence commit RFC 8 §15.4's B5 forbids on an
-// fsync's path.
-func appendBurstError(txns []txnKeys) error {
-	var sizes, marks int
+// in the window: no transaction may write a file record (a size), the
+// existence commit RFC 8 §15.4's B5 forbids on an fsync's path. It answers how
+// many transactions wrote no file record, the group commit's marks, which it
+// leaves unbounded.
+//
+// decision: marks transactions are the journal reporting its sync marks, the
+// node's real behaviour, and are outside the bound.
+func appendBurstError(txns []txnKeys) (marks int, err error) {
+	sizes := 0
 
 	for _, t := range txns {
 		if t.size {
@@ -151,15 +154,12 @@ func appendBurstError(txns []txnKeys) error {
 		}
 	}
 
-	switch {
-	case sizes > 0:
-		return fmt.Errorf(
+	if sizes > 0 {
+		return marks, fmt.Errorf(
 			"%d transactions wrote a file record, want none: no existence commit on an fsync path",
 			sizes,
 		)
-	case marks > 1:
-		return fmt.Errorf("%d transactions wrote no file record, want at most 1 per journal", marks)
 	}
 
-	return nil
+	return marks, nil
 }

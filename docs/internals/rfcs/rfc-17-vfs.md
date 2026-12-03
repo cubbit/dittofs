@@ -3339,8 +3339,10 @@ service benchmark is the adapter's own cost:
 **Suites.** §8's unit and integration tiers run in-process in `unit`, with §6's rows, RFC 20
 §7.1's import test and the fuzz seeds; the protocol suites above the adapters are `conformance`, `cthon04` and
 `nfstest`, and the cross-protocol checks through both adapters run in `e2e/cross-protocol`, on
-the pull requests §9 names, beside the landed slices' system scenarios. No suite runs yet the
-multi-node tier, the nightly long model and fuzz runs, or §8's benchmarks.
+the pull requests §9 names, beside the landed slices' system scenarios. The stress scenarios
+(test/stress) run at the small scale over the service as the node composes it in `vfs-stress`,
+the group `vfs`, on every pull request. No suite runs yet the multi-node tier, the nightly long
+model and fuzz runs, or §8's benchmarks.
 
 ## 9. Migration
 
