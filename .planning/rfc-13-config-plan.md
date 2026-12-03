@@ -289,8 +289,8 @@ Out of scope, each named in O1:
 | # | Epic | Content | Subtasks | Man-days | Track | Blocks |
 | --- | --- | --- | --- | --- | --- | --- |
 | E1 ⛔ | The configuration surface | `pkg/config` renamed to `pkg/bootstrap`, `Bootstrap` and the node identity's signatures, `pkg/settings`' types, `pkg/secrets`' provider, the kvstore views' signatures | 7 | 8.75 | team | every epic |
-| E2 | Bootstrap, node identity and versions | the loader, `--config` and `DITTOFS_CONFIG`, refused v1 keys and environment names, the launchers off refused names, `dfs config` on the bootstrap, the roles flag, the node identity, the single-node version gate, `dfsbench` on `dfs init` | 9 | 18.5 | A | E5; partly E3; RFC 23's epics 3, 4 and 5 (its X1) |
-| E3 | Settings | a delete, sections and the table, required keys, write roles and secret references, the effective value per scope form, the write check for puts and deletes, the bound, D9, secret-reference and format-version refusals, classes and the diff, the series and the reconcile benchmark, the reconcile decoding only the changed scopes | 10 | 22 | B | E5; partly RFC 18's plan's epic 6 |
+| E2 | Bootstrap, node identity and versions | the loader, `--config` and `DITTOFS_CONFIG`, refused v1 keys and environment names, the launchers off refused names, `dfs config` on the bootstrap, the roles flag, the node identity, the single-node version gate, `dfsbench` on `dfs init` | 9 | 19 | A | E5; partly E3; RFC 23's epics 3, 4 and 5 (its X1) |
+| E3 | Settings | a delete, sections and the table, required keys, write roles and secret references, the effective value per scope form, the write check for puts and deletes, the bound, D9, secret-reference and format-version refusals, classes and the diff, the series and the reconcile benchmark, the reconcile decoding only the changed scopes | 10 | 21.5 | B | E5; partly RFC 18's plan's epic 6 |
 | E4 | Secrets | `Secret` records with their kind and owner, envelope sealing, `Resolve` against the expected kind, versions, rotation, D9 on the stored kind, pruning against node status, `Delete`'s signature | 8 | 12 | C | E5; partly E3; RFC 18's plan (S2); RFC 23's epics 4 and 5 (its X1) |
 | E5 | Integration | the node's table, reconcile per section and the API's settings routes on this library, secrets re-resolved, "§7 rotation", Appendix B's check, RFC 13 §6's port rule, the full reconcile benchmark | 4 | 12.5 | team | E6; partly E3; RFC 23's integration epic (its X3) |
 | E6 | E2E green | initialise-if-empty, off by default; the launchers on `dfs init` and the images' `init` as an explicit step, with the first run's certificate and key; RFC 13 §9's single-node rows through the API | 5 | 10 | team | — |
@@ -418,8 +418,7 @@ pkg/metadata/entity/        + Secret; Installation's active versions; ranges on 
 pkg/metadata/kvstore/       settings: delete, newer schema refused;                         E3, E4
                             secrets (SEC)
 internal/node/settings.go   the one settings table, naming every declared section           E5
-internal/<pkg>/             the shared strict size and duration parser, its name a          E2 (T2.1), E3
-                            placeholder until T2.1 names it
+internal/configunits/       the shared strict size and duration parser                      E2 (T2.1), E3
 ```
 
 ### 4.2 Decisions
@@ -1140,7 +1139,7 @@ the three packages and the views compile with stub bodies.
 
 ### Epic 2 — Bootstrap, node identity and versions
 
-**Epic 2 estimate: 9 subtasks, 18.5 man-days.**
+**Epic 2 estimate: 9 subtasks, 19 man-days.**
 
 A host's file loads, refuses what is not bootstrap, and gives the node its identity. A node starts
 only where its versions overlap the installation's.
@@ -1156,8 +1155,9 @@ value; D7's drift test passes.
 **Expected content:**
 - `Load` on the renamed loader: the default path, `--config` and `DITTOFS_CONFIG`, unknown keys
   refused from `Metadata.Unused` once the v1 keys among them are named (D7); the file's fuzz target.
-- The shared strict size and duration parser of RFC 13 Appendix B's grammar, in an `internal/`
-  package T2.1 creates and names, with its own table test and fuzz target, which epic 3's decode
+- The shared strict size and duration parser of RFC 13 Appendix B's grammar, in
+  `internal/configunits`, which T2.1 creates, with its own table test and fuzz target, and the size encoder `dfs config show` prints with
+  (it parses back through the parser), which epic 3's decode
   imports.
 - The refused v1 keys, through `checkRenamedKeys` and its table (§1.1's list), and the scan of the
   environment that refuses their `DITTOFS_*` forms and any other non-bootstrap name but D7's
@@ -1206,7 +1206,7 @@ value; D7's drift test passes.
 
 ### Epic 3 — Settings
 
-**Epic 3 estimate: 10 subtasks, 22 man-days.**
+**Epic 3 estimate: 10 subtasks, 21.5 man-days.**
 
 Settings are rows at their scope. A component's effective value is read through one call. A write is
 checked by the component's own rules, and a change is classified for reconcile.
@@ -1252,10 +1252,9 @@ section prefix on a dot boundary choosing `identity.oidc` over `identity.*`.
   duration is a string (`"30s"`) and a size a string or an integer of bytes as a JSON number; a bare
   integer for a duration is refused, since strict JSON reads `30` as 30 ns. The decode also refuses
   `null` into a non-pointer field, a duplicate key and invalid UTF-8. A size follows RFC 13 Appendix
-  B's grammar, decoded through the shared strict parser of the `internal/` package epic 2's T2.1
-  creates and names (`internal/<pkg>`, a placeholder until it does): a string is a whole number and
-  a unit written as listed, with no space between them, decimal `KB` to `TB`, binary `KiB` to
-  `TiB` or `B` (`512MiB`), and a
+  B's grammar, decoded through the shared strict parser, `internal/configunits`, which epic 2's
+  T2.1 creates: a string is a whole number and a unit written as listed, with no space between
+  them, decimal `KB` to `TB`, binary `KiB` to `TiB` or `B` (`512MiB`), and a
   JSON number an integer of bytes, exact; the string `"512"`, a fraction (`1.5GiB`, `0.1KiB`), a
   unit written another way (`1Gi`, `10m`, `1g`, `1kb`, `100mib`), a product past `uint64`
   (`17179869184GiB`) and an integer past `uint64` (`18446744073709551616`) are refused, pinned by a
@@ -1538,6 +1537,8 @@ What this plan knowingly does not build. Each row indexes the section that defer
 | The scratch paths of RFC 13 §2.2; "§2.2 scratch paths" (header, O1, §1.4) | their readers are not built yet | RFC 26, RFC 1 and RFC 25 plans | the first reader: backups' spill, salvage export or the event spool |
 | A remote store's endpoint, bucket, prefix or credential change, refused, the bucket and prefix even with no content, past RFC 13 §5.1's "no content, accepted"; "§5.2 same content" (D9, O1, §1.4) | needs the capability check (RFC 4 §4.11) and the claim (RFC 27 §2.1) | RFC 4 and RFC 27; RFC 23 plan (#4050) for its credential rotation and proven endpoint | both pieces built |
 | "§2.2 explicit initialisation"'s clause recording a new identity by a recovery import (O1, §1.4) | needs RFC 26's recovery import | RFC 26 plan | RFC 26's plan builds the import |
+| Where the rerun that re-initialises an acknowledged lost journal (RFC 13 §2.2) takes the node's identity when the lost device held its only copy and the host's file names none | RFC 13 §2.2 lets a start that finds no copy take the identity the host's file names, and states no rule for this rerun where nothing names one; the acknowledgement is bound to the node's recorded device, so a newly generated identity would match none | unowned | the rerun is built (#7349) |
+| Deleting `internal/bytesize` and its lenient size grammar (epic 3's T3.3 removal step) | its `ByteSize` type is still the type of `internal/node/content/remote_settings.go`'s `BlockTarget`, `pkg/carver/section/section.go`'s `Target` and `pkg/settings/decode.go`'s `sizeType`, with seven test files; moving those fields is outside this plan | unowned | a change moves `pkg/settings/decode.go`'s `sizeType` off `bytesize.ByteSize`, which `BlockTarget` and `Target` then follow |
 | The call that raises an active version, `raise-format` (RFC 13 §5.5), and with it D11's write of the settings format's newer schema version (header, §4.3's `ponytail:`, D11, O1) | each format has one version | unowned | a format gains a second version |
 | Refusing a write that sets a field a newer binary added, while it is newer than the active version (D11's caveat; epic 3's D1, T3.4, T3.5 and T3.6) | the raise call only raises the version, it does not refuse this write | unowned | a release adds a field to a section |
 | "§7 rotation"'s wrapping-key half and its reseal pass (§4.3's `ponytail:`, O1, §1.4) | a retired role key keeps every secret open | unowned | an operator must remove a role key, or a role key is compromised |
