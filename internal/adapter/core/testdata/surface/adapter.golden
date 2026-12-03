@@ -52,6 +52,8 @@ type Deps struct {
 
 	Listen func(ctx context.Context, network, addr string) (net.Listener, error)
 
+	Retry func(call func(ctx context.Context) error)
+
 	Server Server
 }
 

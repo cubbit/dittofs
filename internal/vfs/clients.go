@@ -149,6 +149,26 @@ func (fs *Filesystem) ClientByName(ctx context.Context, c vfs.Call, p vfs.Protoc
 	return rec, found, same, openErr(err)
 }
 
+// Owns reads the record through open state's table and compares the call's
+// mapped principal with its Owner there, as ClientByName does, but only for a
+// record with Protect set: the NFSv4.1 SP4_MACH_CRED check.
+func (fs *Filesystem) Owns(ctx context.Context, c vfs.Call, cl vfs.ClientID) (bool, error) {
+	ctx, done, err := fs.enter(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer done()
+	who, err := fs.who(ctx, c, 0)
+	if err != nil {
+		return false, err
+	}
+	rec, err := fs.clients.Record(ctx, cl)
+	if err != nil {
+		return false, openErr(err)
+	}
+	return rec.Protect && rec.Owner == who.Principal, nil
+}
+
 // Record reads the record of cl, changing nothing. A call with no session
 // naming a client counts as that client's activity (RFC 17 §3.1), so a
 // client whose request is refused after the read still keeps its lease.

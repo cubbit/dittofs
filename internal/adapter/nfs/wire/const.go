@@ -149,6 +149,7 @@ const (
 	NFS4ErrClientIDBusy      uint32 = 10074 // NFS4ERR_CLIENTID_BUSY
 	NFS4ErrSeqFalseRetry     uint32 = 10076 // NFS4ERR_SEQ_FALSE_RETRY
 	NFS4ErrEncrAlgUnsupp     uint32 = 10079 // NFS4ERR_ENCR_ALG_UNSUPP
+	NFS4ErrNotOnlyOp         uint32 = 10081 // NFS4ERR_NOT_ONLY_OP
 	NFS4ErrWrongCred         uint32 = 10082 // NFS4ERR_WRONG_CRED
 	NFS4ErrWrongType         uint32 = 10083 // NFS4ERR_WRONG_TYPE
 	NFS4ErrUnionNotSupp      uint32 = 10090 // NFS4ERR_UNION_NOTSUPP

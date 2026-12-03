@@ -1685,3 +1685,55 @@ func TestAGrantIsNotSentToAHostWhoseRecordEnded(t *testing.T) {
 		t.Errorf("c, waiting behind b, was sent LockWaitOver granted %v after b's revoke, want one grant", got)
 	}
 }
+
+// Owns is true only for a record with Protect set and the call's mapped
+// principal as its Owner: another principal, a call with no proof and a record
+// without Protect are refused, and a client that is gone is StaleClient. It
+// changes nothing, so a repeated call answers the same.
+func TestOwnsComparesThePrincipalOnlyForAProtectedRecord(t *testing.T) {
+	s := newShares(t, nil, nil)
+	s.user(t, "alice", "1000", s.share, entity.AccessReadWrite)
+	s.user(t, "mallory", "1001", s.share, entity.AccessReadWrite)
+	ctx := t.Context()
+	connect := func(name string, protect bool) vfs.ClientID {
+		t.Helper()
+		info := vfs.ClientInfo{
+			Protocol: entity.ProtocolNFSv4,
+			Name:     []byte(name),
+			Boot:     [8]byte{4},
+			Protect:  protect,
+			Recovery: entity.RecoverStatus,
+		}
+		p, err := s.Propose(ctx, s.as(t, 1000, inLab), info)
+		if err != nil {
+			t.Fatal(err)
+		}
+		info.Proposal = &p
+		id, _, err := s.Connect(ctx, s.as(t, 1000, inLab), info, &vfstest.Callbacks{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	protected, open := connect("protected-host", true), connect("open-host", false)
+
+	for _, tc := range []struct {
+		who  string
+		call vfs.Call
+		id   vfs.ClientID
+		want bool
+	}{
+		{"owner", s.as(t, 1000, inLab), protected, true},
+		{"owner again", s.as(t, 1000, inLab), protected, true},
+		{"another principal", s.as(t, 1001, outside), protected, false},
+		{"no proof", vfs.Call{Identity: vfs.Identity{Proof: vfs.ProofNone, Client: inLab}}, protected, false},
+		{"owner of a record without Protect", s.as(t, 1000, inLab), open, false},
+	} {
+		if got, err := s.Owns(ctx, tc.call, tc.id); err != nil || got != tc.want {
+			t.Errorf("%s: Owns %v, %v; want %v", tc.who, got, err, tc.want)
+		}
+	}
+	if _, err := s.Owns(ctx, s.as(t, 1000, inLab), 1<<40); !stateKind(err, vfs.StateStaleClient) {
+		t.Errorf("an unknown client: %v, want StaleClient", err)
+	}
+}

@@ -47,6 +47,10 @@ func (Null) ClientByName(ctx context.Context, c vfs.Call, p vfs.Protocol, name [
 	return vfs.ClientRecord{}, false, false, nil
 }
 
+func (Null) Owns(ctx context.Context, c vfs.Call, cl vfs.ClientID) (bool, error) {
+	return false, nil
+}
+
 func (Null) Renew(ctx context.Context, c vfs.Call, cl vfs.ClientID) (vfs.ClientStatus, error) {
 	return vfs.ClientStatus{}, nil
 }

@@ -3,10 +3,11 @@
 // section 4.8, RFC 21 section 11).
 package v4
 
-//go:generate go run ../../wire/gen -o codec_gen.go -types codec_types_gen_test.go access.go acl.go attrs.go commit.go compound.go create.go create_session.go deallocate.go exchange_id.go getattr.go getfh.go illegal.go link.go lookup.go null.go putfh.go read.go readlink.go reclaim_complete.go remove.go rename.go renew.go secinfo.go seek.go sequence.go setattr.go setclientid.go setclientid_confirm.go stateid.go table.go verify.go write.go
+//go:generate go run ../../wire/gen -o codec_gen.go -types codec_types_gen_test.go access.go acl.go attrs.go backchannel_ctl.go bind_conn_to_session.go commit.go compound.go create.go create_session.go deallocate.go destroy_clientid.go destroy_session.go exchange_id.go getattr.go getfh.go illegal.go link.go lookup.go null.go putfh.go read.go readlink.go reclaim_complete.go remove.go rename.go renew.go secinfo.go seek.go sequence.go setattr.go setclientid.go setclientid_confirm.go stateid.go table.go verify.go write.go
 
 import (
 	"context"
+	"log/slog"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
@@ -23,6 +24,18 @@ type Handlers struct {
 	Sessions *protocol.Sessions
 	// Server is what EXCHANGE_ID names the node by.
 	Server Server
+	// Retry repeats a call the node's retrier holds until it returns nil
+	// (pkg/adapter Deps.Retry); nil drops the call.
+	Retry func(call func(ctx context.Context) error)
+	// Stopped reports that the adapter has stopped, so a repeat of the
+	// Disconnect that ends a session stops at a newer Gen of the node's
+	// entry; nil is never stopped.
+	Stopped func() bool
+	// Log is where a call the retrier repeated, and failed for good, is
+	// written; nil discards.
+	Log *slog.Logger
+
+	ends endings
 }
 
 // Server is the installation's ID and this node's ID, which EXCHANGE_ID

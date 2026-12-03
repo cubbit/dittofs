@@ -1,0 +1,4 @@
+# BIND_CONN_TO_SESSION4args (RFC 8881 section 18.34.1), by hand: FORE_OR_BOTH, no RDMA.
+01020304 05060708 090a0b0c 0d0e0f10    # bctsa_sessid, opaque[16]: no length word (RFC 4506 4.9)
+00000003                               # bctsa_dir: CDFC4_FORE_OR_BOTH
+00000000                               # bctsa_use_conn_in_rdma_mode: false

@@ -1,6 +1,8 @@
 package v4
 
 import (
+	"context"
+
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
@@ -17,54 +19,58 @@ const (
 	opLast    = 75    // OP_REMOVEXATTR
 	opIllegal = 10044 // OP_ILLEGAL
 
-	opAccess          = 3  // OP_ACCESS
-	opCommit          = 5  // OP_COMMIT
-	opCreate          = 6  // OP_CREATE
-	opDelegPurge      = 7  // OP_DELEGPURGE
-	opGetAttr         = 9  // OP_GETATTR
-	opGetFH           = 10 // OP_GETFH
-	opLink            = 11 // OP_LINK
-	opLookup          = 15 // OP_LOOKUP
-	opLookupp         = 16 // OP_LOOKUPP
-	opNVerify         = 17 // OP_NVERIFY
-	opOpenAttr        = 19 // OP_OPENATTR
-	opPutFH           = 22 // OP_PUTFH
-	opPutPubFH        = 23 // OP_PUTPUBFH
-	opPutRootFH       = 24 // OP_PUTROOTFH
-	opRead            = 25 // OP_READ
-	opReadLink        = 27 // OP_READLINK
-	opRemove          = 28 // OP_REMOVE
-	opRename          = 29 // OP_RENAME
-	opRenew           = 30 // OP_RENEW
-	opRestoreFH       = 31 // OP_RESTOREFH
-	opSaveFH          = 32 // OP_SAVEFH
-	opSecInfo         = 33 // OP_SECINFO
-	opSetAttr         = 34 // OP_SETATTR
-	opSetClientID     = 35 // OP_SETCLIENTID
-	opSetClientIDConf = 36 // OP_SETCLIENTID_CONFIRM
-	opVerify          = 37 // OP_VERIFY
-	opWrite           = 38 // OP_WRITE
-	opExchangeID      = 42 // OP_EXCHANGE_ID
-	opCreateSession   = 43 // OP_CREATE_SESSION
-	opGetDeviceInfo   = 47 // OP_GETDEVICEINFO
-	opGetDeviceList   = 48 // OP_GETDEVICELIST
-	opLayoutCommit    = 49 // OP_LAYOUTCOMMIT
-	opLayoutGet       = 50 // OP_LAYOUTGET
-	opLayoutReturn    = 51 // OP_LAYOUTRETURN
-	opSecInfoNoName   = 52 // OP_SECINFO_NO_NAME
-	opSequence        = 53 // OP_SEQUENCE
-	opSetSSV          = 54 // OP_SET_SSV
-	opReclaimComplete = 58 // OP_RECLAIM_COMPLETE
-	opAllocate        = 59 // OP_ALLOCATE
-	opCopyNotify      = 61 // OP_COPY_NOTIFY
-	opDeallocate      = 62 // OP_DEALLOCATE
-	opIOAdvise        = 63 // OP_IO_ADVISE
-	opLayoutError     = 64 // OP_LAYOUTERROR
-	opLayoutStats     = 65 // OP_LAYOUTSTATS
-	opOffloadCancel   = 66 // OP_OFFLOAD_CANCEL
-	opOffloadStatus   = 67 // OP_OFFLOAD_STATUS
-	opSeek            = 69 // OP_SEEK
-	opWriteSame       = 70 // OP_WRITE_SAME
+	opAccess            = 3  // OP_ACCESS
+	opCommit            = 5  // OP_COMMIT
+	opCreate            = 6  // OP_CREATE
+	opDelegPurge        = 7  // OP_DELEGPURGE
+	opGetAttr           = 9  // OP_GETATTR
+	opGetFH             = 10 // OP_GETFH
+	opLink              = 11 // OP_LINK
+	opLookup            = 15 // OP_LOOKUP
+	opLookupp           = 16 // OP_LOOKUPP
+	opNVerify           = 17 // OP_NVERIFY
+	opOpenAttr          = 19 // OP_OPENATTR
+	opPutFH             = 22 // OP_PUTFH
+	opPutPubFH          = 23 // OP_PUTPUBFH
+	opPutRootFH         = 24 // OP_PUTROOTFH
+	opRead              = 25 // OP_READ
+	opReadLink          = 27 // OP_READLINK
+	opRemove            = 28 // OP_REMOVE
+	opRename            = 29 // OP_RENAME
+	opRenew             = 30 // OP_RENEW
+	opRestoreFH         = 31 // OP_RESTOREFH
+	opSaveFH            = 32 // OP_SAVEFH
+	opSecInfo           = 33 // OP_SECINFO
+	opSetAttr           = 34 // OP_SETATTR
+	opSetClientID       = 35 // OP_SETCLIENTID
+	opSetClientIDConf   = 36 // OP_SETCLIENTID_CONFIRM
+	opVerify            = 37 // OP_VERIFY
+	opWrite             = 38 // OP_WRITE
+	opBackchannelCtl    = 40 // OP_BACKCHANNEL_CTL
+	opBindConnToSession = 41 // OP_BIND_CONN_TO_SESSION
+	opExchangeID        = 42 // OP_EXCHANGE_ID
+	opCreateSession     = 43 // OP_CREATE_SESSION
+	opDestroySession    = 44 // OP_DESTROY_SESSION
+	opGetDeviceInfo     = 47 // OP_GETDEVICEINFO
+	opGetDeviceList     = 48 // OP_GETDEVICELIST
+	opLayoutCommit      = 49 // OP_LAYOUTCOMMIT
+	opLayoutGet         = 50 // OP_LAYOUTGET
+	opLayoutReturn      = 51 // OP_LAYOUTRETURN
+	opSecInfoNoName     = 52 // OP_SECINFO_NO_NAME
+	opSequence          = 53 // OP_SEQUENCE
+	opSetSSV            = 54 // OP_SET_SSV
+	opDestroyClientID   = 57 // OP_DESTROY_CLIENTID
+	opReclaimComplete   = 58 // OP_RECLAIM_COMPLETE
+	opAllocate          = 59 // OP_ALLOCATE
+	opCopyNotify        = 61 // OP_COPY_NOTIFY
+	opDeallocate        = 62 // OP_DEALLOCATE
+	opIOAdvise          = 63 // OP_IO_ADVISE
+	opLayoutError       = 64 // OP_LAYOUTERROR
+	opLayoutStats       = 65 // OP_LAYOUTSTATS
+	opOffloadCancel     = 66 // OP_OFFLOAD_CANCEL
+	opOffloadStatus     = 67 // OP_OFFLOAD_STATUS
+	opSeek              = 69 // OP_SEEK
+	opWriteSame         = 70 // OP_WRITE_SAME
 )
 
 // lastMinor is the highest minor version the table serves: NFSv4.2.
@@ -139,6 +145,12 @@ func Table(h *Handlers) *core.OpTable {
 	renewRow := from(0, core.Row[renewArgs, renewRes](opRenew, "RENEW", core.NeedsNothing, h.Renew))
 	renewRow.Versions.Last = 1
 	renewRow.Role = core.RoleContext
+	destroySessionRow := from(1, core.Row[destroySessionArgs, destroySessionRes](
+		opDestroySession, "DESTROY_SESSION", core.NeedsNothing, h.DestroySession))
+	destroySessionRow.Role = core.RoleRelease
+	destroyClientIDRow := from(1, core.Row[destroyClientIDArgs, destroyClientIDRes](
+		opDestroyClientID, "DESTROY_CLIENTID", core.NeedsNothing, h.DestroyClientID))
+	destroyClientIDRow.Role = core.RoleRelease
 	members := core.NewOpTable(memberErrors(), false,
 		from(0, core.Row[illegalArgs, illegalRes](opIllegal, "ILLEGAL", core.NeedsNothing, h.illegal)),
 		putFHRow,
@@ -192,6 +204,12 @@ func Table(h *Handlers) *core.OpTable {
 		from(0, core.Row[void, readlinkRes](opReadLink, "READLINK", core.NeedsFH, h.readlink)),
 		from(1, core.Row[exchangeIDArgs, exchangeIDRes](opExchangeID, "EXCHANGE_ID", core.NeedsNothing, h.ExchangeID)),
 		from(1, core.Row[createSessionArgs, createSessionRes](opCreateSession, "CREATE_SESSION", core.NeedsNothing, h.CreateSession)),
+		from(1, core.Row[backchannelCtlArgs, backchannelCtlRes](
+			opBackchannelCtl, "BACKCHANNEL_CTL", core.NeedsSession, h.BackchannelCtl)),
+		from(1, core.Row[bindConnToSessionArgs, bindConnToSessionRes](
+			opBindConnToSession, "BIND_CONN_TO_SESSION", core.NeedsNothing, h.BindConnToSession)),
+		withLast(destroySessionRow),
+		destroyClientIDRow,
 		sequenceRow,
 		// decision: DEALLOCATE, though it changes data, is not Cacheable, nor
 		// is SEEK: the column is the NFSv4.0 duplicate-request cache's, and an
@@ -323,6 +341,33 @@ func wrapBound(row *core.Op, clamps bool) *core.Op {
 	}
 
 	return row
+}
+
+// withLast is op, whose member learns whether it is the last of its COMPOUND:
+// the bytes its arguments leave unread are the operations after it, so a decode
+// that takes every byte it was given is the last, and the member's State says
+// so as it runs. DESTROY_SESSION reads it, to be the last after a SEQUENCE that
+// names its session; the operations that must be the only one read State.Sole,
+// which Route sets from the operation count.
+func withLast(op *core.Op) *core.Op {
+	decode := op.Decode
+	op.Decode = func(b []byte, v core.Version) (core.Invocation, int, error) {
+		inv, n, err := decode(b, v)
+		if err != nil {
+			return inv, n, err
+		}
+
+		last, call := n == len(b), inv.Call
+		inv.Call = func(ctx context.Context, r *core.Request) error {
+			r.State.(*protocol.State).Last = last
+
+			return call(ctx, r)
+		}
+
+		return inv, n, nil
+	}
+
+	return op
 }
 
 // argop is nfs_argop4's head: a member's operation code.

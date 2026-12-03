@@ -128,3 +128,42 @@ func TestSequenceReadAllocatesNothing(t *testing.T) {
 func framed(call []byte) []byte {
 	return append(binary.BigEndian.AppendUint32(nil, 0x80000000|uint32(len(call))), call...)
 }
+
+// The operation count is read from the head of a COMPOUND, in the clear and
+// from the arguments RPCSEC_GSS leaves: where the record ends before it, none
+// is read (RFC 8881 section 18.37.3, which has an operation without a SEQUENCE
+// be the sole one).
+func TestTheOperationCountIsReadFromTheCompoundHead(t *testing.T) {
+	for _, n := range []uint32{0, 1, 2, 7, 1 << 31} {
+		rec := seqCall("tg", 1, n, nil)
+
+		c, err := wire.ParseCall(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got, ok := c.Ops(); !ok || got != n {
+			t.Errorf("a COMPOUND of %d operations reads %d, %t", n, got, ok)
+		}
+
+		args := c.Args()
+		if got, ok := wire.CompoundOps(args); !ok || got != n {
+			t.Errorf("the arguments of %d operations read %d, %t", n, got, ok)
+		}
+
+		if _, ok := wire.CompoundOps(args[:len(args)-1]); ok {
+			t.Errorf("a count of %d cut by a byte is read", n)
+		}
+	}
+
+	rec := seqCall("tg", 1, 1, nil)
+
+	c, err := wire.ParseCall(rec[:len(rec)-4])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got, ok := c.Ops(); ok {
+		t.Errorf("a COMPOUND cut before its count reads %d", got)
+	}
+}

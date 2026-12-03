@@ -35,7 +35,9 @@ type fields struct {
 	minorOK                        bool // its minor version, read whole
 	credOK, verfOK                 bool // the credential and verifier, read whole
 	seq                            Sequence
-	seqOK                          bool // a COMPOUND of minor 1 or above opening with SEQUENCE
+	seqOK                          bool   // a COMPOUND of minor 1 or above opening with SEQUENCE
+	ops                            uint32 // a COMPOUND's operation count
+	opsOK                          bool   // the count, read whole
 }
 
 // OpSequence is SEQUENCE's operation code (RFC 8881 section 18.46).
@@ -143,9 +145,16 @@ func walk(c []byte) (fields, error) {
 			return f, fmt.Errorf("nfs/wire: %w: a COMPOUND's minor version", errPastRecord)
 		}
 		f.minorOK = true
+		f.ops, f.opsOK = peekOps(r)
 		f.seq, f.seqOK = readSequence(&r, f.minor)
 	}
 	return f, nil
+}
+
+// peekOps reads the operation count that follows a COMPOUND's minor version,
+// without moving r.
+func peekOps(r reader) (n uint32, ok bool) {
+	return r.u32()
 }
 
 // readSequence reads the head of a COMPOUND of minor version 1 or above: the operation
@@ -301,6 +310,13 @@ func (c Call) MinorVersion() (minor int, ok bool) {
 func (c Call) Sequence() (s Sequence, ok bool) {
 	f, _ := c.fields()
 	return f.seq, f.seqOK
+}
+
+// Ops is a COMPOUND's operation count; ok is false for any other call, for one
+// whose arguments RPCSEC_GSS protects and for one cut before its count.
+func (c Call) Ops() (n uint32, ok bool) {
+	f, _ := c.fields()
+	return f.ops, f.opsOK
 }
 
 // reader reads the record's big-endian fields, refusing each that does not lie

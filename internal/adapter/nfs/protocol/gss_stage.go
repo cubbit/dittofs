@@ -86,6 +86,11 @@ type gssHeader struct {
 	seqArgs   wire.Sequence
 	seqArgsOK bool
 
+	// ops is the COMPOUND's operation count, read from args as seqArgs is;
+	// opsOK as Call.Ops's ok.
+	ops   uint32
+	opsOK bool
+
 	// ctx is the context the header checksum proved, and g its gss.Context,
 	// held here so the reply is signed under it though another call deletes
 	// the context meanwhile. Both nil for a call nothing proved: an INIT, a
@@ -136,6 +141,12 @@ func (h *gssHeader) gssIdentity() (vfs.Principal, uint32) {
 // sequence is the SEQUENCE the call's arguments open with, read from them
 // as Unwrap left them.
 func (h *gssHeader) sequence() (wire.Sequence, bool) { return h.seqArgs, h.seqArgsOK }
+
+// opCount is the operation count the call's arguments open with, read from
+// them as Unwrap left them.
+func (h *gssHeader) opCount() (uint32, bool) {
+	return h.ops, h.opsOK
+}
 
 // headerOf is h as the stages read it: the record's view, and the GSS header
 // it is part of where the GSS stage read its credential.
@@ -237,6 +248,7 @@ func (g *gssStage) Unwrap(h core.Header, _ *resources.Buf, _ core.Header) (core.
 	if c.Program() == wire.ProgNFS && c.Version() == wire.VersNFS4 && c.Procedure() == wire.ProcCompound {
 		gh.tag, gh.minor, gh.compound = wire.CompoundPrefix(gh.args)
 		gh.seqArgs, gh.seqArgsOK = wire.CompoundSequence(gh.args)
+		gh.ops, gh.opsOK = wire.CompoundOps(gh.args)
 	}
 	return gh, nil
 }
