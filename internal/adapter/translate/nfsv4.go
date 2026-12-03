@@ -102,9 +102,9 @@ const (
 	// genericBits are the bits Windows gives its generic rights, which
 	// NFSv4 leaves undefined.
 	genericBits uint32 = 0xf0000000
-	// listLimit is RFC 19 §2.8's limit on a list's entries, as a security
+	// ListLimit is RFC 19 §2.8's limit on a list's entries, as a security
 	// descriptor counts them.
-	listLimit = 128
+	ListLimit = 128
 )
 
 // NFSv4FromACL spells a in attr: acl holds a's access list, then its audit
@@ -209,7 +209,7 @@ func ACLFromNFSv4(ctx context.Context, v []NFSv4ACE, flags uint32, attr Attr, n 
 	// since a folded pair is one effective, inheritable entry that counts
 	// two, and only the null SID's entries are left out, so a list naming
 	// more than twice the limit can never fit.
-	if named[0] > 2*listLimit || named[1] > 2*listLimit {
+	if named[0] > 2*ListLimit || named[1] > 2*ListLimit {
 		return vfs.ACLSet{}, Normalised{}, refused(reasonLimit, "a list names %d and %d principals", named[0], named[1])
 	}
 	var acl vfs.ACL
@@ -237,7 +237,7 @@ func ACLFromNFSv4(ctx context.Context, v []NFSv4ACE, flags uint32, attr Attr, n 
 	}
 	acl.Entries, acl.Audit = fold(acl.Entries), fold(acl.Audit)
 	if !acl.Fits() {
-		return vfs.ACLSet{}, Normalised{}, refused(reasonLimit, "a list holds more than %d entries", listLimit)
+		return vfs.ACLSet{}, Normalised{}, refused(reasonLimit, "a list holds more than %d entries", ListLimit)
 	}
 	set := vfs.ACLSet{ACL: acl}
 	switch attr {

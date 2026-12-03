@@ -1,0 +1,6 @@
+# test/pcap-corpus/nfsv4-acl/reference.pcap, frame 45, cut by test/pcap-corpus/cut-golden.sh with framing rpc:
+# tshark -r test/pcap-corpus/nfsv4-acl/reference.pcap -Y frame.number==45 -T fields -e tcp.reassembled.data -e tcp.payload -e udp.payload
+46b50de8 00000001 00000000 00000000
+00000000 00000000 00000000 00000000
+00000002 00000016 00000000 00000022
+00000000 00000001 00001000

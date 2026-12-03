@@ -246,17 +246,26 @@ func FuzzAttrs(f *testing.F) {
 }
 
 // settledAttrs is what a's translation is, read from RFC 8881 rather than
-// from attrs: errNotSettable where a names an attribute but size, mode,
-// owner, owner_group, time_access_set, time_create and time_modify_set;
-// else errFBig for a size past 2^63 - 1; else ErrInvalid for a time of a
-// billion nanoseconds or more; else every attribute set but the owner and
-// group, which Find resolves, a time_how4 of 0 as the server's time.
+// from attrs: errNotSettable where a names an attribute but size, acl, mode,
+// owner, owner_group, time_access_set, time_create, time_modify_set, dacl,
+// sacl and mode_set_masked; else errACLTwice for acl with dacl or sacl, and
+// errModeTwice for mode with mode_set_masked; else errFBig for a size past
+// 2^63 - 1; else ErrInvalid for a time of a billion nanoseconds or more; else
+// every attribute set but the owner and group and the ACLs, which Find
+// resolves, mode_set_masked's value as the mode and a time_how4 of 0 as the
+// server's time.
 func settledAttrs(a *fattr) (vfs.Attrs, error) {
-	settable := map[int]bool{4: true, 33: true, 36: true, 37: true, 48: true, 50: true, 54: true}
+	settable := map[int]bool{4: true, 12: true, 33: true, 36: true, 37: true, 48: true, 50: true, 54: true, 58: true, 59: true, 74: true}
 	for n := range 96 {
 		if a.has(n) && !settable[n] {
 			return vfs.Attrs{}, errNotSettable
 		}
+	}
+	if a.has(12) && (a.has(58) || a.has(59)) {
+		return vfs.Attrs{}, errACLTwice
+	}
+	if a.has(33) && a.has(74) {
+		return vfs.Attrs{}, errModeTwice
 	}
 	if a.has(4) && a.Size > math.MaxInt64 {
 		return vfs.Attrs{}, errFBig
@@ -273,6 +282,9 @@ func settledAttrs(a *fattr) (vfs.Attrs, error) {
 	}
 	if a.has(33) {
 		want = want.WithMode(a.Mode)
+	}
+	if a.has(74) {
+		want = want.WithMode(a.ModeSetMasked.Value)
 	}
 	if a.has(50) {
 		want = want.WithBirth(at(a.TimeCreate))
