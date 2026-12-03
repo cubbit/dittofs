@@ -55,15 +55,16 @@ func errorLines(t *testing.T) []errorLine {
 	return lines
 }
 
-// Each error the file-handle, name, attribute, I/O and OPEN operations,
-// NFSv4.2's SEEK and DEALLOCATE among them, meet, the operations this server
-// does not serve, and each open-state error, is answered, under each of
-// NFSv4.0, NFSv4.1 and NFSv4.2 that defines the operation, by the status the
-// golden table gives it, RFC 21 section 11.5's row: the members' table maps
-// it so, and a service error injected on the call an operation is due is
-// answered so, with nothing past the status but SETATTR's empty attrsset, a
-// mutating call made and refused; an error listed for every operation is
-// mapped with none (RFC 21 section 11.6, RFC 20 section 4.5).
+// Each error the file-handle, name, attribute, I/O, OPEN, CLOSE,
+// OPEN_CONFIRM and OPEN_DOWNGRADE operations, NFSv4.2's SEEK and DEALLOCATE
+// among them, meet, the operations this server does not serve, and each
+// open-state error, is answered, under each of NFSv4.0, NFSv4.1 and NFSv4.2
+// that defines the operation, by the status the golden table gives it, RFC
+// 21 section 11.5's row: the members' table maps it so, and a service error
+// injected on the call an operation is due is answered so, with nothing past
+// the status but SETATTR's empty attrsset, a mutating call made and refused;
+// an error listed for every operation is mapped with none (RFC 21 section
+// 11.6, RFC 20 section 4.5).
 func TestEachErrorHasItsRow(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	saved := newFile(t, rn, "saved", vfs.CreateArgs{Kind: vfs.CreateRegular})
@@ -180,6 +181,9 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"SEEK":            {codeSeek, vfs.OpSeek, seekArgsOf(anonymous, 0, seekForData), rn.Mem.Store.Root, nil, nil},
 		"DEALLOCATE":      {codeDeallocate, vfs.OpDeallocate, deallocateArgsOf(anonymous, 0, 1), rn.Mem.Store.Root, nil, nil},
 		"OPEN":            {codeOpen, vfs.OpOpen, openArgsOf(1, accessRead, denyNone, cl, "oo", byName("f")), rn.Mem.Store.Root, nil, nil},
+		"CLOSE":           {codeClose, vfs.OpClose, closeArgsOf(1, anOpen), rn.Mem.Store.Root, nil, nil},
+		"OPEN_CONFIRM":    {codeOpenConfirm, vfs.OpConfirmOpen, confirmArgsOf(anOpen, 1), rn.Mem.Store.Root, nil, nil},
+		"OPEN_DOWNGRADE":  {codeOpenDowngrade, vfs.OpDowngrade, downgradeArgsOf(anOpen, 1, accessRead, denyNone), rn.Mem.Store.Root, nil, nil},
 		"OPENATTR":        {code: codeOpenAttr},
 		"DELEGPURGE":      {code: codeDelegPurge},
 		"SET_SSV":         {code: codeSetSSV},
@@ -234,6 +238,10 @@ func TestEachErrorHasItsRow(t *testing.T) {
 				var due adaptertest.Expect
 				if vfs.Mutates(op.call) { // the operation's one mutating call, made and refused
 					due.Call = op.call
+				}
+				switch op.call {
+				case vfs.OpClose, vfs.OpConfirmOpen, vfs.OpDowngrade: // a revoked open then freed over NFSv4.0
+					due.FreesRevoked = true
 				}
 				if got := nfsharness.Member(t, rn, c.members, op.code, c.r, op.args, due); !bytes.Equal(got, wantResult) {
 					t.Errorf("minor %d: %s meeting %s answered %x, want %x", minor, name, l.err, got, wantResult)

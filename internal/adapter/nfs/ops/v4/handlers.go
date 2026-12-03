@@ -3,7 +3,7 @@
 // section 4.8, RFC 21 section 11).
 package v4
 
-//go:generate go run ../../wire/gen -o codec_gen.go -types codec_types_gen_test.go access.go acl.go attrs.go backchannel_ctl.go bind_conn_to_session.go commit.go compound.go create.go create_session.go deallocate.go destroy_clientid.go destroy_session.go exchange_id.go getattr.go getfh.go illegal.go link.go lookup.go null.go open.go putfh.go read.go readlink.go reclaim_complete.go remove.go rename.go renew.go secinfo.go seek.go sequence.go setattr.go setclientid.go setclientid_confirm.go stateid.go table.go verify.go write.go
+//go:generate go run ../../wire/gen -o codec_gen.go -types codec_types_gen_test.go access.go acl.go attrs.go backchannel_ctl.go bind_conn_to_session.go close.go commit.go compound.go create.go create_session.go deallocate.go destroy_clientid.go destroy_session.go exchange_id.go getattr.go getfh.go illegal.go link.go lookup.go null.go open.go openconfirm.go opendowngrade.go putfh.go read.go readlink.go reclaim_complete.go remove.go rename.go renew.go secinfo.go seek.go sequence.go setattr.go setclientid.go setclientid_confirm.go stateid.go table.go verify.go write.go
 
 import (
 	"context"

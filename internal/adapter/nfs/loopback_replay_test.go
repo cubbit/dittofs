@@ -28,15 +28,12 @@ import (
 )
 
 // The procedures the replay tests address beside NFSv3's NULL: NFSv4's one
-// procedure, RFC 7530 section 16.5's COMPOUND, with its members' free test
-// codes named for the members they hold: SEQUENCE and GETATTR of RFC 8881
-// section 18, and one that answers a delay, at a code no row of the members'
-// table holds.
+// procedure, RFC 7530 section 16.5's COMPOUND, SEQUENCE's own member code,
+// of RFC 8881 section 18.46, whose real row the test standing one of its own
+// there removes first, and RECLAIM_COMPLETE's, of its section 18.51.
 const (
 	procCompound      = 1
 	opSequence        = 53
-	opGetattr         = 4
-	opDelay           = 999
 	nfs3ErrNoEnt      = 2  // RFC 1813 section 2.6's NFS3ERR_NOENT
 	procRemove        = 12 // NFSv3's REMOVE, RFC 1813 section 3.3.12
 	opReclaimComplete = 58
@@ -1509,6 +1506,7 @@ func TestAResentCompoundIsDroppedForAHeldReplyPool(t *testing.T) {
 // member the second compound runs past does not turn it into one.
 func TestALaterMinorCompoundIsHandedToStoreThroughItsRows(t *testing.T) {
 	notes := new(replayNotes)
+	var opGetattr, opDelay uint32
 	mem, _, srv := replaying(t, allVersions, func(s *replayShape) {
 		// The real SEQUENCE row holds its code: this test stands a row of its
 		// own in its place, to see what the pipeline does with a later minor.
@@ -1518,6 +1516,8 @@ func TestALaterMinorCompoundIsHandedToStoreThroughItsRows(t *testing.T) {
 		sequence.Name = "sequence"
 		sequence.Versions = core.Range{First: 0, Last: 2}
 		s.member(opSequence, cacheable(sequence))
+		spare := spareMembers(t, s.ts.V4.Ops[procCompound].Members, 2)
+		opGetattr, opDelay = spare[0], spare[1]
 		getattr := mutatingRow(s.mem)
 		getattr.Name = "getattr"
 		getattr.Versions = core.Range{First: 0, Last: 2}
@@ -2539,16 +2539,17 @@ func reclaimCall(sess *protocol.Session, seq uint32) nfsclient.Call {
 // (RFC 21 section 11.5); a row given a role that serves while draining would
 // answer it here.
 func TestReclaimCompleteIsRefusedWhileTheServerDrains(t *testing.T) {
-	const opBlock = 4 // CLOSE's code, which no row holds
-
 	entered, release := make(chan struct{}), make(chan struct{})
 
 	var once, released sync.Once
 
 	var reg *protocol.Sessions
 
+	var opBlock uint32
+
 	mem, _, srv := replaying(t, allVersions, func(s *replayShape) {
 		reg = s.reg
+		opBlock = spareMembers(t, s.ts.V4.Ops[procCompound].Members, 1)[0]
 		row := core.Row[void, void](opBlock, "block", core.NeedsNothing,
 			func(ctx context.Context, _ *core.Request, _ void) (void, error) {
 				once.Do(func() { close(entered) })

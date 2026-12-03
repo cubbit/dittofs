@@ -1,14 +1,15 @@
 # The NFSv4 members' table's rows for the errors the file-handle, name,
-# attribute, I/O and OPEN operations, NFSv4.2's SEEK and DEALLOCATE among
-# them, meet, for the operations this server does not serve, and for the
-# open-state errors, by hand from RFC 21 section 11.5 and the nfsstat4 values
-# of RFC 8881 section 15.1, RFC 7530 section 13 and RFC 7862 section 11.1:
-# one line per error and the operations it is met on, then the status
-# answered under NFSv4.0, NFSv4.1 and NFSv4.2, in decimal, or "-" where the
-# minor version does not define the operation. A service error's name is
-# pkg/vfs's, NotDir(symlink) and NotDir(other) its TypeError of ErrNotDir
-# naming a symbolic link and another type, Invalid(symlink), Invalid(other)
-# and IsDir(other) its TypeError of ErrInvalid and ErrIsDir likewise,
+# attribute, I/O, OPEN, CLOSE, OPEN_CONFIRM and OPEN_DOWNGRADE operations,
+# NFSv4.2's SEEK and DEALLOCATE among them, meet, for the operations this
+# server does not serve, and for the open-state errors, by hand from RFC 21
+# section 11.5 and the nfsstat4 values of RFC 8881 section 15.1, RFC 7530
+# section 13 and RFC 7862 section 11.1: one line per error and the
+# operations it is met on, then the status answered under NFSv4.0, NFSv4.1
+# and NFSv4.2, in decimal, or "-" where the minor version does not define the
+# operation. A service error's name is pkg/vfs's, NotDir(symlink) and
+# NotDir(other) its TypeError of ErrNotDir naming a symbolic link and another
+# type, Invalid(symlink), Invalid(other) and IsDir(other) its TypeError of
+# ErrInvalid and ErrIsDir likewise,
 # Cross(share) and Cross(project) its CrossError of those kinds, Quota(share)
 # to Quota(group) its QuotaError of each scope, ReadOnly(marker) its
 # AccessError of the read-only marker, Delay(conflict), Delay(resources),
@@ -223,6 +224,40 @@ Revoked(admin)      SETATTR,READ,WRITE                                         1
 # A revoke at a recall deadline is a delegation's, offered only over a
 # session: NFSv4.0, lacking the status, answers the fault.
 Revoked             SETATTR,READ,WRITE                                         10006  10087  10087
+# CLOSE and OPEN_DOWNGRADE at every minor version, OPEN_CONFIRM at NFSv4.0
+# alone, NFSv4.1 refusing it before any call. A stateid whose client's lease
+# ended is bad there too, and so is every NotYours: NFS4ERR_ACCESS answers
+# the opener's principal check for I/O alone.
+StaleState          CLOSE,OPEN_DOWNGRADE                                       10023  10023  10023
+OldState            CLOSE,OPEN_DOWNGRADE                                       10024  10024  10024
+BadState            CLOSE,OPEN_DOWNGRADE                                       10025  10025  10025
+NotYours            CLOSE,OPEN_DOWNGRADE                                       10025  10025  10025
+NotYours(sessioned) CLOSE,OPEN_DOWNGRADE                                       10025  10025  10025
+StaleClient         CLOSE,OPEN_DOWNGRADE                                       10025  10025  10025
+Revoked(admin)      CLOSE,OPEN_DOWNGRADE                                       10047  10047  10047
+Revoked             CLOSE,OPEN_DOWNGRADE                                       10006  10087  10087
+BadSeqID            CLOSE,OPEN_DOWNGRADE                                       10026  10026  10026
+ErrStale            CLOSE,OPEN_DOWNGRADE                                       70     70     70
+ErrDelay            CLOSE,OPEN_DOWNGRADE                                       10008  10008  10008
+ErrWrongSecurity    CLOSE,OPEN_DOWNGRADE                                       10016  10016  10016
+bad-stateid         CLOSE,OPEN_DOWNGRADE                                       10025  10025  10025
+LocksHeld           CLOSE                                                      10037  10037  10037
+ErrInvalid          OPEN_DOWNGRADE                                             22     22     22
+share-mode          OPEN_DOWNGRADE                                             22     22     22
+StaleState          OPEN_CONFIRM                                               10023  -      -
+OldState            OPEN_CONFIRM                                               10024  -      -
+BadState            OPEN_CONFIRM                                               10025  -      -
+NotYours            OPEN_CONFIRM                                               10025  -      -
+NotYours(sessioned) OPEN_CONFIRM                                               10025  -      -
+StaleClient         OPEN_CONFIRM                                               10025  -      -
+Revoked(admin)      OPEN_CONFIRM                                               10047  -      -
+Revoked             OPEN_CONFIRM                                               10006  -      -
+BadSeqID            OPEN_CONFIRM                                               10026  -      -
+ErrStale            OPEN_CONFIRM                                               70     -      -
+ErrDelay            OPEN_CONFIRM                                               10008  -      -
+ErrWrongSecurity    OPEN_CONFIRM                                               10016  -      -
+bad-stateid         OPEN_CONFIRM                                               10025  -      -
+not-supp            OPEN_CONFIRM                                               -      10004  10004
 StaleState          *                                                          10023  10023  10023
 OldState            *                                                          10024  10024  10024
 BadState            *                                                          10025  10025  10025

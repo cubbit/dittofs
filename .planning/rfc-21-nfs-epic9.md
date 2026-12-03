@@ -191,7 +191,7 @@ so that subtasks and tests can cite them.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R16 | `OPEN4_SHARE_ACCESS_READ` and `_WRITE` are `OpenMode.Access` read and write data, with the attribute rights RFC 7 §7.7 implies; `OPEN4_SHARE_DENY_READ` and `_WRITE` are `Deny` of the same bits; an NFS open never denies delete | MUST | RFC 21 §11.4 (access and deny) | T9.4 |
-| R17 | The `OPEN4_SHARE_ACCESS_WANT_*` flags are not access; an access or deny value outside the protocol's set is `NFS4ERR_INVAL`, never truncated to the bits that fit | MUST | RFC 21 §11.4 (access and deny) | T9.4 |
+| R17 | The `OPEN4_SHARE_ACCESS_WANT_*` flags are not access; an access or deny value outside the protocol's set is `NFS4ERR_INVAL`, never truncated to the bits that fit | MUST | RFC 21 §11.4 (access and deny); RFC 8881 §18.18.3 | T9.4, T9.6 |
 | R18 | `OPEN` is one `Open`, its create, claim type and reclaim `OpenRequest` fields: a claim by name opens through its directory, `CLAIM_FH`, `CLAIM_PREVIOUS`, `CLAIM_DELEG_CUR_FH` and `CLAIM_DELEG_PREV_FH` open by handle with `Via` zero, and `CLAIM_PREVIOUS` sets `Reclaim`; `OPEN4_RESULT_CONFIRM` is `OpenResult.Confirm`, never set on a `CLAIM_PREVIOUS` reclaim | MUST | RFC 21 §11.4 (claims), §5.4 (reclaim an open), §4.2, App. D (`OPEN`) | T9.4 |
 | R19 | The verifier of an `EXCLUSIVE4` or `EXCLUSIVE4_1` open is RFC 7's create verifier, stored in `CreateVerifier` and never in `atime` or `mtime`; the attributes an `EXCLUSIVE4_1` open carries (`suppattr_exclcreat`) are applied by the create's own transaction and leave the verifier in place | MUST | RFC 21 §11.3 (exclusive create) | T9.5 |
 | R20 | An `OPEN` of a delete-pending file is `ErrDeletePending`, and an `OPEN` for write of a file an SMB client marked read-only `ErrAccess`, each answered `NFS4ERR_ACCESS` | MUST | RFC 21 §11.3 (delete pending, read-only marker), §11.5 | T9.4 |
@@ -205,8 +205,8 @@ so that subtasks and tests can cite them.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R25 | The next expected sequence ID of each NFSv4.0 owner is held in RFC 14's `Sequence.Next` and advanced in the step that answers the operation: the adapter passes each owner seqid as `Seqs` and keeps no sequence of its own | MUST | RFC 21 §4.2, §11.4 (`Seqs`); RFC 14 §2.8 | T9.4, T9.6, T9.8 |
-| R26 | Every in-sequence reply advances the owner's sequence, refusals included, except `NFS4ERR_STALE_CLIENTID`, `NFS4ERR_STALE_STATEID`, `NFS4ERR_BAD_STATEID`, `NFS4ERR_BAD_SEQID`, `NFS4ERR_BADXDR`, `NFS4ERR_RESOURCE`, `NFS4ERR_NOFILEHANDLE` and `NFS4ERR_MOVED`; a refusal the service makes before its table's step advances it too, and so does an NFSv4.0 refusal the adapter makes in translation (T9.4's want bit, unknown bit, zero access, unlisted want value or a name `checkComponent` refuses; T9.5's `EXCLUSIVE4_1`; T9.6's `OPEN_DOWNGRADE` through T9.4's translation; D11's ranges), which it passes to the service's `Refuse`; `NFS4ERR_ADMIN_REVOKED` is outside the list and advances it too | MUST | RFC 21 §4.2; RFC 14 §2.8; RFC 17 §3.1 (`Refuse`), as batch two's RFC 17 pull request amends it | T9.2, T9.4, T9.5, T9.6, T9.7, T9.8 |
-| R27 | An owner's seqid after `0xFFFFFFFF` is 0, a stateid's `seqid` wraps to 1; the adapter does no arithmetic on either beyond D6's | invariant | RFC 21 §4.2 | T9.6, T9.7 |
+| R26 | Every in-sequence reply advances the owner's sequence, refusals included, except `NFS4ERR_STALE_CLIENTID`, `NFS4ERR_STALE_STATEID`, `NFS4ERR_BAD_STATEID`, `NFS4ERR_BAD_SEQID`, `NFS4ERR_BADXDR`, `NFS4ERR_RESOURCE`, `NFS4ERR_NOFILEHANDLE` and `NFS4ERR_MOVED`; a refusal the service makes before its table's step advances it too, and so does an NFSv4.0 refusal the adapter makes in translation (T9.4's want bit, unknown bit, zero access, unlisted want value or a name `checkComponent` refuses; T9.5's `EXCLUSIVE4_1`; T9.6's `OPEN_DOWNGRADE` access other than `READ`, `WRITE` or `BOTH`, or deny past `BOTH`; D11's ranges), which it passes to the service's `Refuse`; `NFS4ERR_ADMIN_REVOKED` is outside the list and advances it too | MUST | RFC 21 §4.2; RFC 14 §2.8; RFC 17 §3.1 (`Refuse`), as batch two's RFC 17 pull request amends it | T9.2, T9.4, T9.5, T9.6, T9.7, T9.8 |
+| R27 | An owner's seqid after `0xFFFFFFFF` is 0, a stateid's `seqid` wraps to 1; the adapter does no arithmetic on either, D6 answering a constant | invariant | RFC 21 §4.2 | T9.6, T9.7 |
 | R28 | A `LOCK` that introduces a lock owner carries the open owner's seqid beside the new lock owner's first one (`open_to_lock_owner4`), as `Seqs.Owner` and `Seqs.NewOwner`, and is sequenced against the open owner; every later `LOCK` and `LOCKU` of that lock owner is numbered per lock owner | MUST | RFC 21 §4.2; RFC 14 §2.8 | T9.8 |
 | R29 | The last reply per NFSv4.0 owner is held only in the gateway node that sent it, and a retransmission of the owner's last sequenced request is answered with it, calling nothing; one the node no longer holds is answered as the service judges its seqid | MUST | RFC 21 §4.2 | T9.7 |
 
@@ -320,7 +320,7 @@ and §4.2 carry, which become markers (rule 9).
   before the step. The adapter cannot move `Next` itself, since the sequence is the table's (R25),
   so a refusal the adapter makes, of a sequenced NFSv4.0 request whose arguments do not translate
   (an `OPEN`'s want bit, unknown bit, zero access or unlisted want value, R17, D8; an `OPEN` with
-  `EXCLUSIVE4_1`, T9.5; an `OPEN_DOWNGRADE` whose access or deny T9.4's translation refuses, T9.6;
+  `EXCLUSIVE4_1`, T9.5; an `OPEN_DOWNGRADE` whose access is not `READ`, `WRITE` or `BOTH` or whose deny is past `BOTH`, T9.6;
   a `LOCK` or `LOCKU` range D11 refuses), still reaches the service: it goes to `Refused` through
   `vfs.Service`'s `Refuse`, which T9.2 adds as a passthrough, as RFC 17 §3.1 declares it in batch
   two's RFC 17 pull request: the handler's one mutating
@@ -382,11 +382,17 @@ and §4.2 carry, which become markers (rule 9).
   service read of a reference's recall state if a client is seen held up that way, in E16's
   end-to-end drain rows or a capture; E10's drain test runs no `WRITE` or `LOCK` under an open
   stateid during a recall, so it cannot show it (§9, point 3).
-- **D6. `CLOSE` answers the stateid RFC 8881 and RFC 7530 leave to the server.** The service's
-  `Close` returns no sequence, since the open is gone. Over NFSv4.1 the reply carries the special
-  invalid stateid, as RFC 8881 §18.2.4 suggests (from memory); over NFSv4.0 the presented `other`
-  with its `seqid` plus one, wrapping to 1, as knfsd answers (from memory). No client reads either
-  back. A `decision:` marker at `close.go`.
+- **D6. `CLOSE` answers the special invalid stateid at every minor version.** The service's
+  `Close` returns no sequence, since the open is gone. The reply carries the special invalid
+  stateid, `seqid` 0xFFFFFFFF and `other` zero, which RFC 8881 §18.2.4 says the server SHOULD
+  return; RFC 7530 §16.2.5 calls the stateid of no use to the client and leaves its value open.
+  knfsd answers it at both minor versions, as the `knfsd-nfs4-nfs40-close` and
+  `knfsd-nfs4-nfs41-close` captures show, which corrects this decision's first text: over
+  NFSv4.0 the presented `other` with its `seqid` plus one (from memory). No client reads it back,
+  and the adapter does no arithmetic on a stateid (R27). It is made the current stateid by a path
+  of its own, `setStateid` spelling only state the service returned, so a member after `CLOSE`
+  quoting the current stateid is `NFS4ERR_BAD_STATEID`. A `decision:` marker at `close.go`,
+  overturned if an NFSv4.0 client is seen reading it back.
 - **D7. A delegation reclaim after the client's own restart is an ordinary reclaim.**
   `CLAIM_DELEGATE_PREV` and `CLAIM_DELEG_PREV_FH` reclaim a delegation the client held before it
   restarted; RFC 21 §11.4 lists the second among the claims by handle, and grants are not durable
@@ -456,7 +462,7 @@ internal/adapter/nfs/
     lock.go, lockt.go, locku.go, releaselockowner.go   T9.8  the LockReq translation and LOCK4denied (D4)
     read.go, write.go, setattr.go   T9.9  (E5's) under open, lock and delegation stateids
     teststateid.go, freestateid.go   T9.10
-    errors.go                  T9.3, T9.4, T9.8  the open-state errors' rows
+    errors.go                  T9.3, T9.4, T9.6, T9.8  the open-state errors' rows
     fuzz_test.go               T9.3, T9.4, T9.8  FuzzStateid, FuzzShareAccess, FuzzLockReq
     loopback_test.go           T9.11
   protocol/
@@ -465,7 +471,7 @@ internal/adapter/nfs/
   wire/testdata/golden/
     rfc-nfs4-*.hex             T9.3, T9.4, T9.6, T9.8, T9.10  where no capture holds the operation or the row
 pkg/vfs/vfstest/memory/
-  memory.go                    T9.7  Service.Clock
+  memory.go                    T9.6  Service.Revoke; T9.7  Service.Clock
 pkg/vfs/
   types.go                     T9.1  the holder marks on Call and LockReq (D1)
 pkg/openstate/
@@ -732,36 +738,47 @@ internal/vfs/
 **Subtask T9.6 estimate: 2.75 man-days.**
 
 - **Track:** C. **Depends on:** T9.4, T9.1.
-- **Covers:** R4, R6, R14, R15, R23, R24, R25, R26, R27, R46, R47, R48, R61.
+- **Covers:** R4, R6, R14, R15, R17, R23, R24, R25, R26, R27, R46, R47, R48, R61.
 - **Deliverables:** `openconfirm.go` (`ConfirmOpen`, minor version 0 only), `opendowngrade.go`
-  (`Downgrade`, the access and deny through T9.4's translation, its refusal under NFSv4.0 passed to
-  `Refuse` (D2)), `close.go` (`Close`, its reply's
+  (`Downgrade`, the access and deny by its own rule, not T9.4's translation, since RFC 8881
+  §18.18.3 gives `OPEN_DOWNGRADE` another: from NFSv4.1 the want value masked off and ignored and
+  what remains `READ`, `WRITE` or `BOTH`, a want flag `NFS4ERR_INVAL`, and under NFSv4.0 `READ`,
+  `WRITE` or `BOTH` alone (R17); its refusal under NFSv4.0 passed to `Refuse` (D2)), `close.go` (`Close`, its reply's
   stateid by D6, its drain role a release); each with its seqid as `Seqs`, the stateid it answers
   set as the current one, each row's `Cacheable` false (D12); the NFSv4.0 helper every handler presenting a stateid calls after
   `ErrState` (`Revoked`), answering `NFS4ERR_ADMIN_REVOKED` and then calling `FreeState` for that
   reference on the client's behalf (R14), used here and by T9.8 and T9.9; the three operations
-  joining T9.3's operations whose `StaleClient` is `NFS4ERR_BAD_STATEID` (R15). Consumed by T9.7,
-  T9.11 and E16.
+  joining T9.3's operations whose `StaleClient` is `NFS4ERR_BAD_STATEID` (R15); `vfstest/memory`'s
+  `Revoke`, an administrator's revoke of a client for the tests; a written golden call for
+  `OPEN_DOWNGRADE`, which no capture holds. Consumed by T9.7, T9.11 and E16.
 - **Acceptance criteria:**
   - `OPEN_CONFIRM` and `OPEN_DOWNGRADE` answer the `seqid` the service returned; `CLOSE` answers
-    D6's stateid by minor version.
+    D6's stateid, the invalid one, and makes it current.
   - A new owner's `READ` and `CLOSE` before `OPEN_CONFIRM` are `NFS4ERR_BAD_STATEID`, and the
     owner's `OPEN_CONFIRM` then succeeds at the same seqid; a second `OPEN_CONFIRM`,
     `NFS4ERR_BAD_STATEID`.
   - `OPEN_CONFIRM` under NFSv4.1 is `NFS4ERR_NOTSUPP`.
+  - `OPEN_DOWNGRADE`'s `share_access` is `READ`, `WRITE` or `BOTH`, from NFSv4.1 once its want
+    value is masked off; any other, a want flag included, is `NFS4ERR_INVAL`.
 - **Tests:** on `nfsharness` against `memory.New`, NFSv4.0 then NFSv4.1: each criterion above,
   read at the consumer, the next request quoting the answered stateid (catches a `seqid` not passed
   back, R4, R23); the unconfirmed-owner sequence (catches a request advancing its owner while
   unconfirmed, R24); `CLOSE` of a v4.0 open through T9.1's holder rule, served (catches the client
-  left unset, R6); `CLOSE` run while draining and on an expired credential (R47); a v4.0 `CLOSE`,
+  left unset, R6); `CLOSE`'s row's role, release, which core's own tests run while draining and on
+  an expired credential (R47); a v4.0 `CLOSE`,
   `OPEN_CONFIRM` and `OPEN_DOWNGRADE` of state an administrator revoked through the service,
   `NFS4ERR_ADMIN_REVOKED` once, then `NFS4ERR_BAD_STATEID` (catches a revoked stateid flagged
   forever, R14), and after the revoked `CLOSE` the owner's `CLOSE` of its other open at the next
-  seqid, served (catches `ADMIN_REVOKED` treated as exempt, R26); an `OPEN_DOWNGRADE` with an
-  unknown `share_access` bit, then the owner's next request at the next seqid, served (R26); D6's
-  reply stateid as a pure function of the presented one, `seqid` 0xFFFFFFFF answering 1 (catches
-  D6's wrap to 0, R27), since no open reaches that `seqid` in a test; a v4.0 `OPEN_CONFIRM`,
-  `OPEN_DOWNGRADE` and `CLOSE` after their client's lease ended, each `NFS4ERR_BAD_STATEID`
+  seqid, served (catches `ADMIN_REVOKED` treated as exempt, R26), a step that waits on §9 point 11;
+  an `OPEN_DOWNGRADE` with an
+  unknown `share_access` bit, under NFSv4.1 a want flag and under NFSv4.0 a want value, each
+  `NFS4ERR_INVAL`, the NFSv4.1 ones with no call, then the owner's next request at the next seqid,
+  served (R17, R26); an NFSv4.1 `OPEN_DOWNGRADE` of `READ` with a want value, served as `READ`
+  (catches `OPEN`'s translation reused, R17);
+  `CLOSE`'s reply, the invalid stateid whatever stateid it closed, quoted at its `seqid`, at
+  `seqid` 0 and through the current stateid (catches a reply computed from the presented one,
+  R27); a v4.0 `OPEN_DOWNGRADE` and `CLOSE` after their client's lease ended, and an
+  `OPEN_CONFIRM` of the client's open still unconfirmed, each `NFS4ERR_BAD_STATEID`
   (catches `NFS4ERR_STALE_CLIENTID`, R15); each row's `Cacheable` beside its `Role`, false (catches a seqid-bearing row stored in
   E3's cache beside the owners' table, R61). No test double.
 - **Rules:** rule 9: D6's marker.
@@ -1119,4 +1136,13 @@ A suggestion only: one pull request per subtask works as well. PRs 1 and 2 can b
     then leaves `Next` where it was, and a client that counted `NFS4ERR_ADMIN_REVOKED` is
     answered `NFS4ERR_BAD_SEQID` on that owner's next request. An RFC 14 amendment is asked:
     the revoked entry keeps the owner that numbers the requests on its state, or §2.8 exempts
-    `ErrRevoked`. Until then T9.2's `Revoked` criterion is not met.
+    `ErrRevoked`. Until then T9.2's `Revoked` criterion is not met, nor T9.6's step after a
+    revoked `CLOSE`.
+12. **An expired credential's NFSv4.0 `OPEN`, `OPEN_CONFIRM` or `OPEN_DOWNGRADE` advances no
+    owner, found while reviewing T9.6.** Their rows have role none and set no `Expired` column, so
+    core refuses an expired credential with `ErrExpired`, answered `NFS4ERR_ACCESS`, before the
+    handler runs (`core/compound.go`), and nothing calls `Refuse`, so the owner's `Next` stays
+    where it was. RFC 7530 §9.1.7 does not exempt `NFS4ERR_ACCESS`, so a client that counted it
+    is answered `NFS4ERR_BAD_SEQID` on the owner's next request. The window is narrow, a ticket
+    ending after the header verified. T9.7, or a later subtask, takes it: the refusal reaches
+    `Refuse` (D2), or those rows let the handler see the expired credential and refuse through it.
