@@ -162,6 +162,39 @@ func TestDeallocateOfNoByteChangesNothing(t *testing.T) {
 	wantFile(t, rn, h, data)
 }
 
+// A DEALLOCATE whose range runs past the file's end leaves the size where it
+// was, as a deallocate, unlike a write past the size, grows none (RFC 6
+// section 3.5), and moves change forward: GETATTR answers both, and READ
+// answers the hole as zeros up to the size (RFC 7862 section 15.4.3, RFC 21
+// section 8.1).
+func TestDeallocatePastTheEndKeepsTheSize(t *testing.T) {
+	const bitChange = 3 // change (RFC 8881 section 5.6)
+	rn := adaptertest.NewRunner(t)
+	admin := rn.Mem.Admin()
+	h := newFile(t, rn, "f", vfs.CreateArgs{Kind: vfs.CreateRegular})
+	data := pattern(2 * block)
+	put(t, rn, h, 0, data)
+	// change is GETATTR's change, checked to be the file's Version, beside a
+	// size checked to be the data's length.
+	change := func() uint64 {
+		t.Helper()
+		version := file(t, rn, h).Version.Counter()
+		want := attrsResult([]int{bitChange, bitSize}, hyper(version), hyper(uint64(len(data))))
+		if got := getattr(t, rn, admin, 2, h, bitChange, bitSize); !bytes.Equal(got, want) {
+			t.Fatalf("GETATTR of change and size answered %x, want change %d and size %d, %x", got, version, len(data), want)
+		}
+		return version
+	}
+	before := change()
+	if got := member(t, rn, admin, 2, h, codeDeallocate, deallocateArgsOf(anonymous, block, 4*block), deallocateDue); !bytes.Equal(got, opHead(codeDeallocate, statusOK)) {
+		t.Fatalf("DEALLOCATE answered %x, want %x", got, opHead(codeDeallocate, statusOK))
+	}
+	if after := change(); after <= before {
+		t.Errorf("change is %d after the DEALLOCATE, from %d: want it moved forward", after, before)
+	}
+	wantFile(t, rn, h, slices.Concat(data[:block], make([]byte, block)))
+}
+
 // Offsets and lengths are 64-bit unsigned on the wire and never reach the
 // service as a negative int64: SEEK from 2^63 or 2^64 - 1 is sought from the
 // largest offset, past the end, and answered NFS4ERR_NXIO, where a negative
@@ -429,25 +462,41 @@ func TestSeekAndDeallocateAnswerAsKnfsd(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	h := newFile(t, rn, "f", vfs.CreateArgs{Kind: vfs.CreateRegular})
 	put(t, rn, h, 0, pattern(32*block))
-	// Each captured compound: SEQUENCE, PUTFH and the operation, its code at
-	// 152, its stateid from 156 and its arguments up to argsEnd, followed in
-	// the DEALLOCATE's by GETATTR; each result from 88 to resEnd.
+	// Where each captured compound of SEQUENCE, PUTFH and the operation holds
+	// the operation: in the call, its code, its stateid4, its offset and the
+	// end of its arguments, which GETATTR follows in the DEALLOCATE's; in the
+	// reply, its result and that result's end (RFC 7862 sections 15.4.1 and
+	// 15.11.1, RFC 8881 section 3.3.12).
+	const (
+		otherLen   = 12                          // NFS4_OTHER_SIZE, a stateid4's other
+		resultHead = wire.XDRUnit + wire.XDRUnit // a result's code and status
+
+		captureOpCode  = 152                                      // the operation's code, after SEQUENCE's and PUTFH's arguments
+		captureStateid = captureOpCode + wire.XDRUnit             // its stateid4: seqid, then other
+		captureOffset  = captureStateid + wire.XDRUnit + otherLen // its offset
+		captureResult  = 88                                       // its result, after SEQUENCE's and PUTFH's
+
+		deallocateArgsEnd = captureOffset + wire.XDRHyper + wire.XDRHyper             // past da_offset and da_length
+		seekArgsEnd       = captureOffset + wire.XDRHyper + wire.XDRUnit              // past sa_offset and sa_what
+		deallocateResEnd  = captureResult + resultHead                                // DEALLOCATE4res, its status alone
+		seekResEnd        = captureResult + resultHead + wire.XDRUnit + wire.XDRHyper // past sr_eof and sr_offset
+	)
 	for _, c := range []struct {
 		name            string
 		code            uint32
 		argsEnd, resEnd int
 		due             adaptertest.Expect
 	}{
-		{"deallocate", codeDeallocate, 188, 96, deallocateDue},
-		{"seek", codeSeek, 184, 108, adaptertest.Expect{}},
+		{"deallocate", codeDeallocate, deallocateArgsEnd, deallocateResEnd, deallocateDue},
+		{"seek", codeSeek, seekArgsEnd, seekResEnd, adaptertest.Expect{}},
 	} {
 		call := golden(t, "knfsd-nfs4-nfs42-"+c.name+"-call")
 		reply := golden(t, "knfsd-nfs4-nfs42-"+c.name+"-reply")
-		if op := binary.BigEndian.Uint32(call[152:]); op != c.code {
+		if op := binary.BigEndian.Uint32(call[captureOpCode:]); op != c.code {
 			t.Fatalf("%s: the capture's code reads %d, want %d", c.name, op, c.code)
 		}
-		args := append(bytes.Clone(anonymous), call[156+len(anonymous):c.argsEnd]...)
-		if got, want := member(t, rn, rn.Mem.Admin(), 2, h, c.code, args, c.due), reply[88:c.resEnd]; !bytes.Equal(got, want) {
+		args := append(bytes.Clone(anonymous), call[captureOffset:c.argsEnd]...)
+		if got, want := member(t, rn, rn.Mem.Admin(), 2, h, c.code, args, c.due), reply[captureResult:c.resEnd]; !bytes.Equal(got, want) {
 			t.Errorf("%s answered %x, the reference server %x", c.name, got, want)
 		}
 	}
