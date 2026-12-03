@@ -12,7 +12,7 @@ import (
 
 // fileShards is the number of shards the file map is split into: 1<<6, the
 // top six bits of a FileID's hash.
-const fileShards = 64
+const fileShards = 1 << fileShardBits
 
 // fileShardBits is the count of hash bits that name a shard, log2 of
 // fileShards: a FileID's hash reaches its shard as hashID(id) >> (64-fileShardBits).
