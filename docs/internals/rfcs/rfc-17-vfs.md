@@ -2596,7 +2596,11 @@ applied by the engine's `Truncate` or `Deallocate` at the file's primary. A
 `Deallocate` of no byte returns after its check, with the file's unchanged
 `WCC`, as a write of none does (§5.1). The
 other attributes of the same `SetAttr` are applied by the metadata store in the
-same service call. A `SetAttr` that sets `mtime` or `atime` to a given time is
+same service call, before the truncate is staged, since a staged truncate cannot
+be withdrawn. When the truncate then fails, `SetAttr` answers a `PartialError`
+whose `Applied`, an `AttrMask` the contract exports, names the attributes the
+store applied, and which unwraps to the cause, so an adapter maps it as the
+cause and one whose reply names what was set, NFSv4's `SETATTR`, reports those. A `SetAttr` that sets `mtime` or `atime` to a given time is
 applied through an existence commit after every write staged before it
 ([RFC 7 §9.5](rfc-7-namespace-metadata.md#9.5%20An%20explicit%20time%20outlives%20the%20writes%20staged%20before%20it)).
 
