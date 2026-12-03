@@ -2,30 +2,36 @@ package bootstrap
 
 import (
 	"context"
-	"errors"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/cubbit/dittofs/internal/keyfile"
 	"github.com/cubbit/dittofs/pkg/keyprovider"
 )
 
 // passphrase is the passphrase of this file's key files.
 const passphrase = "s3cr3t-pass"
 
-// passphraseEnviron names passphrase the way the process environment does.
-var passphraseEnviron = []string{"DITTOFS_ENCRYPTION_PASSPHRASE=" + passphrase}
-
 // fileBase is the content every Load-based row starts from: a journal, and
 // a kmip key for each role so a row refuses for the one fact it changes.
 const fileBase = "journals:\n  - path: /j/1\n" +
 	"keys:\n  protocol:\n    kind: kmip\n  storage:\n    kind: kmip\n"
 
-// keyFiles returns two key files, each with its own key ID. A file unwraps
-// with an argon2 pass of 64 MiB, so the tests that need real files make
-// them once each.
+// keyFiles returns two key files, each with its own key ID. Validate unwraps
+// neither, so they are the weak kind, quick to make.
 func keyFiles(t *testing.T) [2]string {
 	t.Helper()
 
@@ -34,9 +40,9 @@ func keyFiles(t *testing.T) [2]string {
 	dir := t.TempDir()
 
 	for i := range files {
-		raw, err := keyprovider.GenerateKeyFile(passphrase)
+		raw, err := keyprovider.GenerateWeakKeyFile(passphrase)
 		if err != nil {
-			t.Fatalf("GenerateKeyFile: %v", err)
+			t.Fatalf("GenerateWeakKeyFile: %v", err)
 		}
 
 		files[i] = filepath.Join(dir, "k"+strconv.Itoa(i)+".key")
@@ -112,24 +118,7 @@ func facts(t *testing.T, b *Bootstrap, environ []string) string {
 	return ""
 }
 
-// show validates b with the loader given and returns the report as text,
-// empty when it passed. An error with no text is a failure of its own.
-func show(t *testing.T, b *Bootstrap, environ []string, load providerLoader) string {
-	t.Helper()
-
-	err := b.validate(context.Background(), withStateDir(t, environ), load, processUser())
-	if err == nil {
-		return ""
-	}
-
-	if err.Error() == "" {
-		t.Fatal("Validate returned an error with no text")
-	}
-
-	return err.Error()
-}
-
-// showReal validates b with the providers of the package.
+// showReal validates b and returns the report as text, empty when it passed.
 func showReal(t *testing.T, b *Bootstrap, environ []string) string {
 	t.Helper()
 
@@ -256,9 +245,9 @@ func TestValidateKeysNamed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			b, path := loadsFile(t, tc.content, passphraseEnviron)
+			b, path := loadsFile(t, tc.content, nil)
 
-			got := showReal(t, b, passphraseEnviron)
+			got := showReal(t, b, nil)
 
 			if want := wantReport(path, tc.want...); got != want {
 				t.Errorf("keys named:\ngot:\n%s\nwant:\n%s", got, want)
@@ -268,8 +257,9 @@ func TestValidateKeysNamed(t *testing.T) {
 }
 
 // Two roles naming one key are refused whatever makes the two files one
-// key: one file named twice, a byte copy, a link to it.
-func TestValidateSameKey(t *testing.T) {
+// key: one file named twice, a byte copy, a symbolic link and a hard link to
+// it. The keys are told apart by the ID their files record.
+func TestValidateSameKeyByID(t *testing.T) {
 	t.Parallel()
 
 	files := keyFiles(t)
@@ -290,6 +280,11 @@ func TestValidateSameKey(t *testing.T) {
 		t.Fatalf("link the key file: %v", err)
 	}
 
+	hard := filepath.Join(dir, "hard.key")
+	if err := os.Link(files[0], hard); err != nil {
+		t.Fatalf("hard link the key file: %v", err)
+	}
+
 	for _, tc := range []struct {
 		name     string
 		protocol string
@@ -308,6 +303,10 @@ func TestValidateSameKey(t *testing.T) {
 			"a link to it", files[0], link,
 			"environment: keys.storage.kind: names the same key as keys.protocol",
 		},
+		{
+			"a hard link to it", files[0], hard,
+			"environment: keys.storage.kind: names the same key as keys.protocol",
+		},
 		{"two different keys", files[0], files[1], ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -315,75 +314,25 @@ func TestValidateSameKey(t *testing.T) {
 
 			b := localKeys(handBuilt(), tc.protocol, tc.storage)
 
-			if got := showReal(t, b, passphraseEnviron); got != tc.want {
+			if got := showReal(t, b, nil); got != tc.want {
 				t.Errorf("same key:\ngot:\n%s\nwant:\n%s", got, tc.want)
 			}
 		})
 	}
 }
 
-// The passphrase in the environ given unwraps the keys, and the process's
-// own variable, holding another, is never read. Not parallel: it sets the
-// process's variable.
-func TestValidatePassphraseFromEnviron(t *testing.T) {
-	t.Setenv("DITTOFS_ENCRYPTION_PASSPHRASE", "the-host-passphrase")
-
-	files := keyFiles(t)
-	b := localKeys(handBuilt(), files[0], files[1])
-
-	if got := showReal(t, b, passphraseEnviron); got != "" {
-		t.Errorf("the passphrase from environ: got a refusal:\n%s", got)
-	}
-}
-
-// The process's passphrase variable is not read: set, with none in the
-// environ given, both keys refuse as missing their passphrase, and no line
-// prints it. Not parallel: it sets the process's variable.
-func TestValidateIgnoresHostPassphrase(t *testing.T) {
-	t.Setenv("DITTOFS_ENCRYPTION_PASSPHRASE", passphrase)
-
-	files := keyFiles(t)
-	b := localKeys(handBuilt(), files[0], files[1])
-
-	got := showReal(t, b, nil)
-
-	const want = "environment: keys.protocol.local.file: the passphrase is unset\n" +
-		"environment: keys.storage.local.file: the passphrase is unset"
-
-	if got != want {
-		t.Errorf("the host passphrase:\ngot:\n%s\nwant:\n%s", got, want)
-	}
-
-	if strings.Contains(got, passphrase) {
-		t.Errorf("the report prints the passphrase:\n%s", got)
-	}
-}
-
-// A key file that does not unwrap refuses with a fixed phrase that prints
-// neither passphrase, nor the file's bytes.
-func TestValidateWrongPassphrase(t *testing.T) {
+// Validate unwraps no key, so it needs no passphrase: with none, and with a
+// wrong one in the environ given, two distinct key files pass.
+func TestValidateNeedsNoPassphrase(t *testing.T) {
 	t.Parallel()
 
 	files := keyFiles(t)
-	b := localKeys(handBuilt(), files[0], files[1])
 
-	got := showReal(t, b, []string{"DITTOFS_ENCRYPTION_PASSPHRASE=a-wrong-one"})
+	for _, environ := range [][]string{nil, {"DITTOFS_ENCRYPTION_PASSPHRASE=a-wrong-one"}} {
+		b := localKeys(handBuilt(), files[0], files[1])
 
-	const want = "environment: keys.protocol.local.file: the key file does not unwrap\n" +
-		"environment: keys.storage.local.file: the key file does not unwrap"
-
-	if got != want {
-		t.Errorf("a wrong passphrase:\ngot:\n%s\nwant:\n%s", got, want)
-	}
-
-	raw, err := os.ReadFile(files[0])
-	if err != nil {
-		t.Fatalf("read key file: %v", err)
-	}
-
-	for _, secret := range []string{passphrase, "a-wrong-one", string(raw)} {
-		if strings.Contains(got, secret) {
-			t.Errorf("the report prints %q:\n%s", secret, got)
+		if got := showReal(t, b, environ); got != "" {
+			t.Errorf("environ %q: got a refusal:\n%s", environ, got)
 		}
 	}
 }
@@ -607,76 +556,6 @@ func TestValidateRefusesUnnamedStateDir(t *testing.T) {
 	}
 }
 
-// Validate closes each provider it opens: both on success, both when the
-// two files hold the same key, and the first when the second fails to load.
-// The loader passes every load through to the real one and keeps what it
-// returned; a closed local provider has zeroed its key, so it wraps nothing.
-func TestValidateClosesProviders(t *testing.T) {
-	t.Parallel()
-
-	files := keyFiles(t)
-	dir := t.TempDir()
-
-	raw, err := os.ReadFile(files[0])
-	if err != nil {
-		t.Fatalf("read key file: %v", err)
-	}
-
-	copied := filepath.Join(dir, "copy.key")
-
-	if err := os.WriteFile(copied, raw, 0o600); err != nil {
-		t.Fatalf("write key file: %v", err)
-	}
-
-	missing := filepath.Join(dir, "missing.key")
-
-	for _, tc := range []struct {
-		name       string
-		storage    string
-		wantLoaded int
-		wantErr    bool
-	}{
-		{"two keys", files[1], 2, false},
-		{"the same key", copied, 2, true},
-		{"the second fails to load", missing, 1, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			var loaded []keyprovider.KeyProvider
-
-			load := func(
-				ctx context.Context,
-				cfg keyprovider.Config,
-				passphrase string,
-			) (keyprovider.KeyProvider, error) {
-				p, err := keyprovider.NewProviderWithPassphrase(ctx, cfg, passphrase)
-				if err == nil {
-					loaded = append(loaded, p)
-				}
-
-				return p, err
-			}
-
-			b := localKeys(handBuilt(), files[0], tc.storage)
-
-			if got := show(t, b, passphraseEnviron, load); (got != "") != tc.wantErr {
-				t.Errorf("report %q, want an error: %t", got, tc.wantErr)
-			}
-
-			if len(loaded) != tc.wantLoaded {
-				t.Fatalf("%d providers loaded, want %d", len(loaded), tc.wantLoaded)
-			}
-
-			for i, p := range loaded {
-				if _, _, err := p.Wrap(context.Background(), []byte("block key")); err == nil {
-					t.Errorf("provider %d still wraps after Validate, want it closed", i)
-				}
-			}
-		})
-	}
-}
-
 // The refusal of a key nobody set names the file the load read, and the
 // environment when no file was read: a default file that is not there is
 // not a place to look.
@@ -837,61 +716,386 @@ func TestValidateCertificateNoPort(t *testing.T) {
 	}
 }
 
-// A key that does not load is refused at the key that names where it came
-// from, with the phrase of its error and no text of the provider's own. The
-// local file is a real one, written corrupt.
-func TestValidateKeyLoadFailure(t *testing.T) {
+// kmipPaths names the three files a kmip key reads: a client certificate,
+// its key, and a server CA that is the same self-signed certificate.
+type kmipPaths struct{ cert, key, ca string }
+
+// kmipPEMs writes a self-signed certificate and its key, the two PEM files
+// a kmip key names, once per test.
+func kmipPEMs(t *testing.T) kmipPaths {
+	t.Helper()
+
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "kmip test"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+	}
+
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	keyDER, err := x509.MarshalECPrivateKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	p := kmipPaths{
+		cert: filepath.Join(dir, "cert.pem"),
+		key:  filepath.Join(dir, "key.pem"),
+		ca:   filepath.Join(dir, "ca.pem"),
+	}
+
+	for path, block := range map[string]*pem.Block{
+		p.cert: {Type: "CERTIFICATE", Bytes: der},
+		p.key:  {Type: "EC PRIVATE KEY", Bytes: keyDER},
+		p.ca:   {Type: "CERTIFICATE", Bytes: der},
+	} {
+		if err := os.WriteFile(path, pem.EncodeToMemory(block), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return p
+}
+
+// kmipKey sets k to a kmip key at endpoint named uid, with the files of p.
+func kmipKey(k *WrappingKey, p kmipPaths, endpoint, uid string) {
+	k.Kind = keyprovider.KindKMIP
+	k.KMIP.Endpoint = endpoint
+	k.KMIP.KeyUID = uid
+	k.KMIP.ClientCert = p.cert
+	k.KMIP.ClientKey = p.key
+	k.KMIP.ServerCA = p.ca
+}
+
+// A kind Load would refuse, in a bootstrap built by hand, is refused by
+// Validate too rather than taken as no key.
+func TestValidateUnknownKind(t *testing.T) {
 	t.Parallel()
 
 	files := keyFiles(t)
-	corrupt := filepath.Join(t.TempDir(), "corrupt.key")
+	b := localKeys(handBuilt(), files[0], files[1])
+	b.Keys.Protocol.Kind = "aws"
 
-	if err := os.WriteFile(corrupt, []byte("not a key file"), 0o600); err != nil {
-		t.Fatalf("write key file: %v", err)
-	}
-
-	b := localKeys(handBuilt(), corrupt, files[1])
-
-	const want = "environment: keys.protocol.local.file: the key file is corrupt"
-
-	if got := showReal(t, b, passphraseEnviron); got != want {
-		t.Errorf("key load failure:\ngot:\n%s\nwant:\n%s", got, want)
+	const want = "environment: keys.protocol.kind: must be local or kmip"
+	if got := showReal(t, b, nil); got != want {
+		t.Errorf("Validate over kind aws:\ngot:\n%s\nwant:\n%s", got, want)
 	}
 }
 
-// A kmip key with no endpoint does not load either, and is refused at the
-// endpoint key of each role, through the real provider.
-func TestValidateKmipNoEndpoint(t *testing.T) {
+// A local key file that cannot be read, is not a regular file, records no
+// ID or is no key file refuses at the role's file key, with a fixed phrase
+// and not the path. Two missing files are two refusals, never one key.
+func TestValidateKeyFileUnreadable(t *testing.T) {
 	t.Parallel()
 
-	const want = "environment: keys.protocol.kmip.endpoint: the key does not load\n" +
-		"environment: keys.storage.kmip.endpoint: the key does not load"
+	files := keyFiles(t)
+	dir := t.TempDir()
 
-	b := handBuilt()
-	b.Keys.Protocol.KMIP.ServerCA = "/k/ca"
-	b.Keys.Storage.KMIP.ServerCA = "/k/ca"
-
-	if got := showReal(t, b, passphraseEnviron); got != want {
-		t.Errorf("kmip with no endpoint:\ngot:\n%s\nwant:\n%s", got, want)
+	raw, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
 	}
-}
 
-// A load error is turned into a fixed phrase by its sentinel, and any other
-// error, a provider's own text included, into one that names none of it.
-func TestLoadRule(t *testing.T) {
-	t.Parallel()
+	block, _ := pem.Decode(raw)
+
+	var body map[string]any
+	if err := json.Unmarshal(block.Bytes, &body); err != nil {
+		t.Fatal(err)
+	}
+
+	body["master_key_id"] = ""
+
+	noID, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	write := func(name string, content []byte) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		return path
+	}
+
+	noIDFile := write("no-id.key", pem.EncodeToMemory(&pem.Block{Type: block.Type, Bytes: noID}))
+	garbage := write("garbage.key", []byte("not a key file"))
+	missing := filepath.Join(dir, "missing.key")
+
+	const at = "environment: keys.protocol.local.file: "
 
 	for _, tc := range []struct {
-		err  error
+		name     string
+		protocol string
+		storage  string
+		want     string
+	}{
+		{"a missing file", missing, files[1], at + "cannot be read"},
+		{"a directory", dir, files[1], at + "is not a regular file"},
+		{"no master_key_id", noIDFile, files[1], at + "the key file is corrupt"},
+		{"no key file", garbage, files[1], at + "the key file is corrupt"},
+		{
+			"both files missing", missing, missing,
+			at + "cannot be read\nenvironment: keys.storage.local.file: cannot be read",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			b := localKeys(handBuilt(), tc.protocol, tc.storage)
+
+			if got := showReal(t, b, nil); got != tc.want {
+				t.Errorf("key file:\ngot:\n%s\nwant:\n%s", got, tc.want)
+			}
+		})
+	}
+}
+
+// Each field a kmip key needs, left empty, refuses at its key, and two roles
+// with nothing set are refused field by field, never as one key.
+func TestValidateKmipFieldsRequired(t *testing.T) {
+	t.Parallel()
+
+	p := kmipPEMs(t)
+	fields := []string{"endpoint", "key_uid", "client_cert", "client_key", "server_ca"}
+
+	for _, field := range fields {
+		t.Run(field, func(t *testing.T) {
+			t.Parallel()
+
+			b := handBuilt()
+			kmipKey(&b.Keys.Protocol, p, "127.0.0.1:1", "a")
+			kmipKey(&b.Keys.Storage, p, "127.0.0.1:1", "b")
+
+			k := &b.Keys.Protocol.KMIP
+			*map[string]*string{
+				"endpoint": &k.Endpoint, "key_uid": &k.KeyUID, "client_cert": &k.ClientCert,
+				"client_key": &k.ClientKey, "server_ca": &k.ServerCA,
+			}[field] = ""
+
+			want := "environment: keys.protocol.kmip." + field + ": required with kmip"
+			if got := showReal(t, b, nil); got != want {
+				t.Errorf("kmip with no %s:\ngot:\n%s\nwant:\n%s", field, got, want)
+			}
+		})
+	}
+
+	var want []string
+
+	for _, role := range []string{"protocol", "storage"} {
+		for _, field := range fields {
+			want = append(want, "environment: keys."+role+".kmip."+field+": required with kmip")
+		}
+	}
+
+	// The report sorts its lines.
+	slices.Sort(want)
+
+	if got, want := showReal(t, handBuilt(), nil), strings.Join(want, "\n"); got != want {
+		t.Errorf("two kmip keys with nothing set:\ngot:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// A kmip key is its key_uid at its endpoint: the same pair in both roles
+// refuses, the same uid at two endpoints passes, and a local key whose ID is
+// a kmip key's uid is another key. No server listens at the endpoints, so a
+// pass also shows no server is called.
+func TestValidateKmipByEndpointAndUID(t *testing.T) {
+	t.Parallel()
+
+	p := kmipPEMs(t)
+	files := keyFiles(t)
+
+	raw, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	localID, err := keyfile.MasterKeyID(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	same := "environment: keys.storage.kind: names the same key as keys.protocol"
+
+	for _, tc := range []struct {
+		name string
+		set  func(b *Bootstrap)
 		want string
 	}{
-		{keyprovider.ErrPassphraseMissing, "the passphrase is unset"},
-		{keyprovider.ErrUnwrapFailed, "the key file does not unwrap"},
-		{keyprovider.ErrKeyFileCorrupt, "the key file is corrupt"},
-		{errors.New("keyprovider: dial 10.9.9.9: refused"), "the key does not load"},
+		{"one uid at one endpoint", func(b *Bootstrap) {
+			kmipKey(&b.Keys.Protocol, p, "127.0.0.1:1", "k")
+			kmipKey(&b.Keys.Storage, p, "127.0.0.1:1", "k")
+		}, same},
+		{"one uid at two endpoints", func(b *Bootstrap) {
+			kmipKey(&b.Keys.Protocol, p, "127.0.0.1:1", "k")
+			kmipKey(&b.Keys.Storage, p, "127.0.0.1:2", "k")
+		}, ""},
+		{"two uids at one endpoint", func(b *Bootstrap) {
+			kmipKey(&b.Keys.Protocol, p, "127.0.0.1:1", "k")
+			kmipKey(&b.Keys.Storage, p, "127.0.0.1:1", "j")
+		}, ""},
+		{"a local ID that is a kmip uid", func(b *Bootstrap) {
+			localKeys(b, files[0], "")
+			kmipKey(&b.Keys.Storage, p, "127.0.0.1:1", localID)
+		}, ""},
 	} {
-		if got := loadRule(tc.err); got != tc.want {
-			t.Errorf("loadRule(%v): got %q, want %q", tc.err, got, tc.want)
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			b := handBuilt()
+			tc.set(b)
+
+			if got := showReal(t, b, nil); got != tc.want {
+				t.Errorf("kmip key:\ngot:\n%s\nwant:\n%s", got, tc.want)
+			}
+		})
+	}
+}
+
+// Each file a kmip key names refuses at its key when missing or a
+// directory, and a certificate that does not parse refuses the three files
+// together, all without the path.
+func TestValidateKmipNamedFiles(t *testing.T) {
+	t.Parallel()
+
+	p := kmipPEMs(t)
+	dir := t.TempDir()
+	garbage := filepath.Join(dir, "garbage.pem")
+
+	if err := os.WriteFile(garbage, []byte("not a certificate"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	missing := filepath.Join(dir, "missing.pem")
+	tlsLine := "environment: keys.protocol.kmip: " +
+		"client_cert, client_key and server_ca make no TLS configuration"
+
+	for _, tc := range []struct {
+		field string
+		path  string
+		want  string
+	}{
+		{"client_cert", missing, "cannot be read"},
+		{"client_cert", dir, "is not a regular file"},
+		{"client_key", missing, "cannot be read"},
+		{"client_key", dir, "is not a regular file"},
+		{"server_ca", missing, "cannot be read"},
+		{"server_ca", dir, "is not a regular file"},
+		{"client_cert", garbage, ""},
+		{"server_ca", garbage, ""},
+	} {
+		t.Run(tc.field+" "+filepath.Base(tc.path), func(t *testing.T) {
+			t.Parallel()
+
+			b := handBuilt()
+			kmipKey(&b.Keys.Protocol, p, "127.0.0.1:1", "a")
+			kmipKey(&b.Keys.Storage, p, "127.0.0.1:1", "b")
+
+			k := &b.Keys.Protocol.KMIP
+			*map[string]*string{
+				"client_cert": &k.ClientCert, "client_key": &k.ClientKey, "server_ca": &k.ServerCA,
+			}[tc.field] = tc.path
+
+			want := tlsLine
+			if tc.want != "" {
+				want = "environment: keys.protocol.kmip." + tc.field + ": " + tc.want
+			}
+
+			if got := showReal(t, b, nil); got != want {
+				t.Errorf("kmip %s at %s:\ngot:\n%s\nwant:\n%s", tc.field, tc.path, got, want)
+			}
+		})
+	}
+}
+
+// Retired keys are told apart by ID, as the start tells them: a retired
+// copy of the current key refuses, two retired copies of one key refuse,
+// and a retired file that cannot be read passes, since the start only warns.
+// A kmip retired uid that is the current one refuses too.
+func TestValidateRetiredByID(t *testing.T) {
+	t.Parallel()
+
+	files := keyFiles(t)
+	other := keyFiles(t)
+	p := kmipPEMs(t)
+	dir := t.TempDir()
+
+	copyOf := func(src, name string) string {
+		raw, err := os.ReadFile(src)
+		if err != nil {
+			t.Fatal(err)
 		}
+
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		return path
+	}
+
+	current := copyOf(files[0], "current-copy.key")
+	retired := copyOf(other[1], "retired-copy.key")
+	garbage := filepath.Join(dir, "garbage.key")
+
+	if err := os.WriteFile(garbage, []byte("not a key file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	const local = "environment: keys.protocol.local.retired_files: "
+
+	const kmipAt = "environment: keys.protocol.kmip.retired_key_uids: "
+
+	for _, tc := range []struct {
+		name string
+		set  func(b *Bootstrap)
+		want string
+	}{
+		{"a copy of the current key", func(b *Bootstrap) {
+			b.Keys.Protocol.Local.RetiredFiles = []string{current}
+		}, local + "holds the current key"},
+		{"two copies of one retired key", func(b *Bootstrap) {
+			b.Keys.Protocol.Local.RetiredFiles = []string{other[1], retired}
+		}, local + "holds one key twice"},
+		{"a retired file that cannot be read", func(b *Bootstrap) {
+			missing := filepath.Join(dir, "missing.key")
+			b.Keys.Protocol.Local.RetiredFiles = []string{missing, garbage, other[1]}
+		}, ""},
+		{"two retired files that are no key file", func(b *Bootstrap) {
+			b.Keys.Protocol.Local.RetiredFiles = []string{garbage, garbage}
+		}, ""},
+		{"a kmip retired uid that is the current one", func(b *Bootstrap) {
+			kmipKey(&b.Keys.Protocol, p, "127.0.0.1:1", "k")
+			b.Keys.Protocol.KMIP.RetiredKeyUIDs = []string{"old", "k"}
+		}, kmipAt + "holds the current key"},
+		{"a kmip retired uid twice", func(b *Bootstrap) {
+			kmipKey(&b.Keys.Protocol, p, "127.0.0.1:1", "k")
+			b.Keys.Protocol.KMIP.RetiredKeyUIDs = []string{"old", "old"}
+		}, kmipAt + "holds one key twice"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			b := localKeys(handBuilt(), files[0], files[1])
+			tc.set(b)
+
+			if got := showReal(t, b, nil); got != tc.want {
+				t.Errorf("retired keys:\ngot:\n%s\nwant:\n%s", got, tc.want)
+			}
+		})
 	}
 }

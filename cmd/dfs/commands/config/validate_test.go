@@ -227,12 +227,19 @@ func TestValidateFollowsDittofsConfig(t *testing.T) {
 	}
 }
 
-// No refusal validate returns holds the value of an environment variable:
-// a wrong passphrase, a relative path, a relative runtime directory.
+// No refusal validate returns holds the value of an environment variable,
+// nor the path of a key file: a corrupt key file with the passphrase set, a
+// relative path, a relative runtime directory.
 func TestValidatePrintsNoEnvironmentValue(t *testing.T) {
 	t.Parallel()
 
-	keys := keyFiles(t, "another-pass")
+	keys := keyFiles(t, passphrase)
+
+	keys[0] = filepath.Join(t.TempDir(), "corrupt.key")
+	if err := os.WriteFile(keys[0], []byte("not a key file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	path := writeConfig(t, goodBody(keys))
 
 	for _, tc := range []struct {
@@ -242,11 +249,10 @@ func TestValidatePrintsNoEnvironmentValue(t *testing.T) {
 		value   string
 	}{
 		{
-			name:    "a passphrase that does not unwrap",
+			name:    "a corrupt key file",
 			environ: hostEnviron(t),
-			want: path + ": keys.protocol.local.file: the key file does not unwrap\n" +
-				path + ": keys.storage.local.file: the key file does not unwrap",
-			value: "s3cr3t",
+			want:    path + ": keys.protocol.local.file: the key file is corrupt",
+			value:   "s3cr3t",
 		},
 		{
 			name:    "a relative path",

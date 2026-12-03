@@ -82,7 +82,8 @@ logging:
 ```
 
 Both key files are unlocked with the passphrase in the `DITTOFS_ENCRYPTION_PASSPHRASE`
-environment variable. Every `dfs` command that opens the installation needs it.
+environment variable. `dfs start` and every `dfs` command that opens the installation
+need it; `dfs config validate` does not.
 
 ## The file
 
@@ -379,10 +380,12 @@ Four `dfs config` commands read the same file `dfs start` would.
 ### `dfs config validate`
 
 Checks the file and the host without starting anything, and creates no directory.
-Beyond what a start checks, it opens both key files, and checks the roles, the
+Beyond what a start checks, it reads the ID each key file records, without the
+passphrase, to refuse two roles sharing one key, and checks the roles, the
 journals, the API certificate off loopback, the socket path and the two
-directories. So it can refuse a host that `dfs start` would still run on. It also
-misses a few things a start refuses; see
+directories. So it can refuse a host that `dfs start` would still run on. It
+unwraps no key and calls no key server, so a wrong passphrase is refused only by
+`dfs start`. It also misses a few things a start refuses; see
 [Not working as documented yet](#not-working-as-documented-yet).
 
 ```console

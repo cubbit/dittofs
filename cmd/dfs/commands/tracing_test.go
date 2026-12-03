@@ -2,9 +2,12 @@ package commands
 
 import (
 	"context"
+	"encoding/pem"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -92,13 +95,60 @@ func TestDevTracingRefusesANonURL(t *testing.T) {
 		t.Run(endpoint, func(t *testing.T) {
 			t.Setenv("DITTOFS_OTLP_ENDPOINT", endpoint)
 			tracer, stop, err := devTracing()
-			if err == nil || !strings.Contains(err.Error(), "is no http(s) URL") {
+			if err == nil || !strings.Contains(err.Error(), "not an http(s) URL with a host") {
 				t.Fatalf("devTracing over %q: err %v, want the refusal naming it no http(s) URL", endpoint, err)
 			}
 			if tracer != nil || stop != nil {
 				t.Errorf("devTracing over %q handed a tracer (%v) and a shutdown (%v) with its refusal", endpoint, tracer != nil, stop != nil)
 			}
 		})
+	}
+}
+
+// The refusal names the variable and never its value, which can hold a user
+// and a password: not for another scheme, a URL with no host, nor one that
+// does not parse.
+func TestDevTracingHidesTheValue(t *testing.T) {
+	for _, endpoint := range []string{"ftp://u:p@h", "http://u:p@", "http://u:p@[::1"} {
+		t.Run(endpoint, func(t *testing.T) {
+			t.Setenv("DITTOFS_OTLP_ENDPOINT", endpoint)
+
+			_, _, err := devTracing()
+
+			const want = "DITTOFS_OTLP_ENDPOINT: not an http(s) URL with a host"
+
+			if err == nil || err.Error() != want {
+				t.Fatalf("devTracing over %q: err %v, want %q", endpoint, err, want)
+			}
+
+			if strings.Contains(err.Error(), "u:p") {
+				t.Errorf("devTracing over %q printed the value: %v", endpoint, err)
+			}
+		})
+	}
+}
+
+// An exporter that cannot be built names the variable, not its value: a CA
+// set for the collector beside a plain http URL refuses the exporter.
+func TestDevTracingExporterErrorHidesTheValue(t *testing.T) {
+	srv := httptest.NewTLSServer(http.NotFoundHandler())
+	t.Cleanup(srv.Close)
+
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	block := &pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}
+
+	if err := os.WriteFile(ca, pem.EncodeToMemory(block), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", ca)
+	t.Setenv("DITTOFS_OTLP_ENDPOINT", "http://u:p@collector:4318")
+
+	_, _, err := devTracing()
+
+	const want = "an OTLP trace exporter for DITTOFS_OTLP_ENDPOINT: "
+	if err == nil || !strings.HasPrefix(err.Error(), want) || strings.Contains(err.Error(), "u:p") {
+		t.Fatalf("devTracing with a CA over plain http: err %v, want %q and no value", err, want)
 	}
 }
 
@@ -133,7 +183,9 @@ func TestDevTracingShutsDownWithinItsBound(t *testing.T) {
 // A bad endpoint refuses the start, naming the tracing provider.
 func TestStartRefusesABadOTLPEndpoint(t *testing.T) {
 	code, out := runChild(t, installed(t, t.TempDir()), "DITTOFS_OTLP_ENDPOINT=localhost:4318")
-	if code == 0 || !strings.Contains(out, "Error: building the tracing provider: the OTLP endpoint") {
+
+	const want = "Error: building the tracing provider: DITTOFS_OTLP_ENDPOINT: not an http(s) URL"
+	if code == 0 || !strings.Contains(out, want) {
 		t.Fatalf("dfs start over localhost:4318 as the OTLP endpoint: exit %d, output:\n%s\nwant non-zero naming the tracing provider", code, out)
 	}
 }
