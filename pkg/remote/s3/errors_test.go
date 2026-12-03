@@ -258,8 +258,8 @@ func closedEndpoint(t *testing.T) string {
 	return "http://" + l.Addr().String()
 }
 
-// A request the SDK refuses before sending it, failing its input validation
-// or its signing, is ErrInvalid, and keeps no SDK type.
+// A request the SDK refuses before sending it, failing its input validation,
+// is ErrInvalid, and keeps no SDK type.
 func TestFromSDKRefusedBeforeSending(t *testing.T) {
 	closed := closedEndpoint(t)
 	_, params := sdkClient(closed, nil).GetObject(t.Context(), &s3.GetObjectInput{Key: aws.String("blocks/00")})
