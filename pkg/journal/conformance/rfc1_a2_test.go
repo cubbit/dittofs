@@ -1544,13 +1544,17 @@ func TestRFC1A_RepackVerifiesWholeSource(t *testing.T) {
 		r := read(t, h, id, 0, mib)
 		wantMissing(t, r, 0, []journal.Extent{ext(0, mib)}, "the record whose released middle rotted")
 
-		var lost bool
-		for _, l := range f.J.Stats().Losses {
-			lost = lost || (l.File == id && l.Reason == journal.LossCorrupt)
+		// The drop counts the loss at once and its worker publishes the event
+		// after, so the event is waited for rather than read once.
+		lost := func() bool {
+			for _, l := range f.J.Stats().Losses {
+				if l.File == id && l.Reason == journal.LossCorrupt {
+					return true
+				}
+			}
+			return false
 		}
-		if !lost {
-			t.Fatalf("share %d: no loss event names the record the repack found corrupt: %+v", k, f.J.Stats().Losses)
-		}
+		eventually(t, fmt.Sprintf("share %d: no loss event named the record the repack found corrupt", k), lost)
 
 		f.Crash()
 		r = read(t, f.Share(k), id, 0, mib)
