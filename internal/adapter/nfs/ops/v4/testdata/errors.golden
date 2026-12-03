@@ -185,8 +185,9 @@ NotYours(sessioned) SETATTR,READ,WRITE                                         1
 # A stateid whose client's lease ended is bad there, never a stale client ID.
 StaleClient         SETATTR,READ,WRITE                                         10025  10025  10025
 Revoked(admin)      SETATTR,READ,WRITE                                         10047  10047  10047
-# A revoke at a recall deadline is a delegation's, which NFSv4.0 never holds.
-Revoked             SETATTR,READ,WRITE                                         10087  10087  10087
+# A revoke at a recall deadline is a delegation's, offered only over a
+# session: NFSv4.0, lacking the status, answers the fault.
+Revoked             SETATTR,READ,WRITE                                         10006  10087  10087
 StaleState          *                                                          10023  10023  10023
 OldState            *                                                          10024  10024  10024
 BadState            *                                                          10025  10025  10025
@@ -195,6 +196,6 @@ NotYours            *                                                          1
 NotYours(sessioned) *                                                          10025  10025  10025
 StaleClient         *                                                          10022  10022  10022
 Revoked(admin)      *                                                          10047  10047  10047
-Revoked             *                                                          10087  10087  10087
+Revoked             *                                                          10006  10087  10087
 BadSeqID            *                                                          10026  10026  10026
 LocksHeld           *                                                          10037  10037  10037

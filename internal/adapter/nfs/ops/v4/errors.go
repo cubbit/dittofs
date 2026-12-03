@@ -369,10 +369,12 @@ func memberErrors() *core.ErrorTable {
 			Ops:    openerChecked,
 			Status: core.Status(wire.NFS4ErrBadStateid),
 		},
-		// A revoke at a recall deadline is a grant's, which only a session
-		// holds, so NFSv4.0, whose call presenting it is NotYours, Sessioned,
-		// never meets the status it lacks.
-		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateRevoked}, Status: core.Status(wire.NFS4ErrDelegRevoked)},
+		// NFS4ERR_DELEG_REVOKED is NFSv4.1's, so NFSv4.0 has no row and a
+		// revoke there answers the fault. None reaches it: a revoke at a
+		// recall deadline is a grant's, which this server offers only over a
+		// session (RFC 21 section 5.3), and an NFSv4.0 call presenting one is
+		// NotYours, Sessioned.
+		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateRevoked}, Versions: from41, Status: core.Status(wire.NFS4ErrDelegRevoked)},
 		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateRevoked, Admin: true}, Status: core.Status(wire.NFS4ErrAdminRevoked)},
 		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateBadSeqID}, Status: core.Status(wire.NFS4ErrBadSeqid)},
 		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateLocksHeld}, Status: core.Status(wire.NFS4ErrLocksHeld)},
