@@ -481,17 +481,17 @@ func FuzzShareAccess(f *testing.F) {
 // an inverse written here, a new lock owner under the clientid over NFSv4.0
 // and the session's client from NFSv4.1, numbered over NFSv4.0 alone; and
 // the request spelled back to wire bytes decodes to the same request. Seeded
-// with each line of the golden file, the captured LOCK, and a truncated and
-// a corrupt copy of it.
+// with each line of the golden file, the captured LOCK, a copy of it cut
+// inside its length and one whose type is past WRITEW_LT.
 func FuzzLockReq(f *testing.F) {
 	for _, l := range lockLines(f) {
 		f.Add(l.args(), uint8(l.minor))
 	}
-	captured := golden(f, "knfsd-nfs4-nfs40-lock-call")[120:]
+	captured := golden(f, "knfsd-nfs4-nfs40-lock-call")[captureLockArgs:]
 	f.Add(captured, uint8(0))
 	f.Add(captured, uint8(1))
-	f.Add(captured[:20], uint8(0))
-	f.Add(with(captured, 0, 9), uint8(0))
+	f.Add(captured[:newOwnerAt-wire.XDRUnit], uint8(0))
+	f.Add(with(captured, lockTypeAt, typeWriteW+1), uint8(0))
 	f.Fuzz(func(t *testing.T, b []byte, minor uint8) {
 		v := core.Version(minor % (lastMinor + 1))
 		a, req, decoded, err := translated(b, v)

@@ -79,11 +79,22 @@ func existArgsOf(typ uint32, off, length uint64, lock []byte, lockSeqid uint32) 
 	return append(append(b, lock...), words(lockSeqid)...)
 }
 
-// The places of LOCK4args' reclaim and new_lock_owner, after the lock type,
-// and after the type, reclaim, offset and length.
+// The places of LOCK4args' lock type, its first word, reclaim, after the lock
+// type, and new_lock_owner, after the type, reclaim, offset and length.
 const (
-	reclaimAt  = 4
-	newOwnerAt = 24
+	lockTypeAt = 0
+	reclaimAt  = lockTypeAt + wire.XDRUnit                  // after nfs_lock_type4
+	newOwnerAt = reclaimAt + wire.XDRUnit + 2*wire.XDRHyper // after reclaim, offset and length
+)
+
+// Where the captured NFSv4.0 calls hold their arguments, each past the RPC
+// header with the client's AUTH_SYS credential, the COMPOUND head and the
+// operation's code: LOCK's and LOCKU's also past PUTFH's arguments, under a
+// credential with one group; RELEASE_LOCKOWNER's, under one with none, the
+// call's only operation.
+const (
+	captureLockArgs    = 120
+	captureReleaseArgs = 88
 )
 
 // with is b with the word at at set to v.
@@ -932,7 +943,14 @@ func TestTheLockRowsColumns(t *testing.T) {
 // written here by hand from RFC 7530 sections 16.10.2, 16.12.2 and 16.37.2,
 // and LOCK's and LOCKU's results encode byte for byte.
 func TestTheLockCodecsReadCaptures(t *testing.T) {
-	other := func(last byte) [12]byte { return [12]byte{0xe1, 0xff, 0x06, 0x6b, 0x3f, 0xe7, 0x07, 0x01, last} }
+	// The results in the replies: past the accepted RPC reply and COMPOUND4res'
+	// head with an empty tag, and the result's own code and status; LOCK's and
+	// LOCKU's also past PUTFH's result, its code and status alone.
+	resultsAt := wire.AcceptedLen + wire.CompoundStatusLen(0)
+	lockResult, releaseResult := resultsAt+wire.ResultHeadLen+wire.ResultHeadLen, resultsAt+wire.ResultHeadLen
+	other := func(last byte) [len(stateid4{}.Other)]byte {
+		return [len(stateid4{}.Other)]byte{0xe1, 0xff, 0x06, 0x6b, 0x3f, 0xe7, 0x07, 0x01, last}
+	}
 	owner := stateOwner{ClientID: 0xe1ff066b3fe70701, Owner: append([]byte("lock id:"), 0, 0, 0, 0x5a, 0, 0, 0, 0, 0, 0, 0, 2)}
 	for _, c := range []struct {
 		capture string
@@ -944,12 +962,12 @@ func TestTheLockCodecsReadCaptures(t *testing.T) {
 			EncodeWire(uint32, *resources.Buf) error
 		}
 	}{
-		{"knfsd-nfs4-nfs40-lock", codeLock, 120, &lockArgs{Type: lockType{Type: typeWriteW}, Length: toEnd, Locker: locker{New: 1, Open: openToLockOwner{
+		{"knfsd-nfs4-nfs40-lock", codeLock, captureLockArgs, &lockArgs{Type: lockType{Type: typeWriteW}, Length: toEnd, Locker: locker{New: 1, Open: openToLockOwner{
 			OpenSeqid: 4, OpenStateid: stateid4{Seqid: 1, Other: other(2)}, LockOwner: owner,
-		}}}, 52, &lockRes{Ok: &stateid4{Seqid: 1, Other: other(3)}}},
-		{"knfsd-nfs4-nfs40-locku", codeLockU, 120, &lockuArgs{Type: lockType{Type: typeWrite}, Seqid: 1, Stateid: stateid4{Seqid: 1, Other: other(3)}, Length: toEnd},
-			52, &stateidRes{Ok: &stateid4{Seqid: 2, Other: other(3)}}},
-		{"knfsd-nfs4-nfs40-releaselockowner", codeReleaseLockOwner, 88, &releaseLockOwnerArgs{Owner: owner}, 44, &void{}},
+		}}}, lockResult, &lockRes{Ok: &stateid4{Seqid: 1, Other: other(3)}}},
+		{"knfsd-nfs4-nfs40-locku", codeLockU, captureLockArgs, &lockuArgs{Type: lockType{Type: typeWrite}, Seqid: 1, Stateid: stateid4{Seqid: 1, Other: other(3)}, Length: toEnd},
+			lockResult, &stateidRes{Ok: &stateid4{Seqid: 2, Other: other(3)}}},
+		{"knfsd-nfs4-nfs40-releaselockowner", codeReleaseLockOwner, captureReleaseArgs, &releaseLockOwnerArgs{Owner: owner}, releaseResult, &void{}},
 	} {
 		call, reply := golden(t, c.capture+"-call"), golden(t, c.capture+"-reply")
 		if op := binary.BigEndian.Uint32(call[c.at-wire.XDRUnit:]); op != c.code {
@@ -961,7 +979,7 @@ func TestTheLockCodecsReadCaptures(t *testing.T) {
 		if n, err := got.DecodeWire(call[c.at:], 0); err != nil || n != len(call)-c.at || !reflect.DeepEqual(got, c.args) {
 			t.Errorf("%s: read %d bytes of %d, %v: %+v, want %+v", c.capture, n, len(call)-c.at, err, got, c.args)
 		}
-		if head := reply[c.result-2*wire.XDRUnit : c.result]; !bytes.Equal(head, opHead(c.code, statusOK)) {
+		if head := reply[c.result-wire.ResultHeadLen : c.result]; !bytes.Equal(head, opHead(c.code, statusOK)) {
 			t.Fatalf("%s: the result's head reads %x, want code %d and NFS4_OK", c.capture, head, c.code)
 		}
 		var out resources.Buf
@@ -1193,7 +1211,7 @@ func TestTheLockOperationsSentTwiceAreAnsweredTwiceAlike(t *testing.T) {
 			t.Errorf("%s retransmitted answered %x, want %x as the first", name, again, first)
 		}
 		if statusOf(first) == statusOK {
-			if cur := st.Cur; !bytes.Equal(cur.FH, f) || !cur.HasStateid || !bytes.Equal(quoteCur(cur.Stateid), first[2*wire.XDRUnit:]) {
+			if cur := st.Cur; !bytes.Equal(cur.FH, f) || !cur.HasStateid || !bytes.Equal(quoteCur(cur.Stateid), first[wire.ResultHeadLen:]) {
 				t.Errorf("%s retransmitted left %+v current, want %v with the stateid answered", name, cur, f)
 			}
 		}
