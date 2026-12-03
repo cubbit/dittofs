@@ -32,21 +32,21 @@ type Retained struct {
 	// commit under the holding cut or the tag's forget releases it — a
 	// stamp never does.
 	Reconcile bool
-	// Kept marks a piece only a snapshot rule keeps — a live hold mark, or a
+	// KeptBySnapshot marks a piece only a snapshot rule keeps — a live hold mark, or a
 	// successor whose existence has not committed (keeps): the retention its
 	// superseder gave it has ended — that record synced, or its window failed
 	// with nothing newer over the piece, or the superseder was a removal, which
 	// retains nothing of its own — so the rule's end (the hold's, or the
 	// successor's stamp) or its offload commit drops it. A piece kept for its
-	// superseder's sync is not Kept: that sync's lift decides it, and an unhold
+	// superseder's sync is not KeptBySnapshot: that sync's lift decides it, and an unhold
 	// leaves it for the lift.
-	Kept bool
-	// Unrecorded marks a reconcile-retained piece whose offload commit was
+	KeptBySnapshot bool
+	// LossUnrecorded marks a reconcile-retained piece whose offload commit was
 	// reported with no offloaded record behind its bit — below half the
 	// headroom, or on a read-only journal. Its ending appended nothing, so
 	// it stays reconcile-retained and the reconcile stays owed until the
 	// next open runs it again (RFC 1 §3.3).
-	Unrecorded bool
+	LossUnrecorded bool
 }
 
 // Cover is newer content a failed record handed a part of what it superseded
@@ -175,14 +175,14 @@ func (s *retainedSet) markOffloaded(e core.Extent, oldest, newest core.Version) 
 
 // mark is markOffloaded, with recorded saying whether an offloaded record
 // stands behind the bits: a reconcile-retained piece marked with none is
-// flagged Unrecorded, its ending owed to the next open.
+// flagged LossUnrecorded, its ending owed to the next open.
 func (s *retainedSet) mark(e core.Extent, oldest, newest core.Version, recorded bool) int {
 	n := 0
 	s.edit(e, func(r Retained) bool {
 		return !r.Offloaded && r.Version.Compare(oldest) >= 0 && r.Version.Compare(newest) <= 0
 	}, func(r Retained) (Retained, bool) {
 		r.Offloaded = true
-		r.Unrecorded = r.Reconcile && !recorded
+		r.LossUnrecorded = r.Reconcile && !recorded
 		n++
 		return r, true
 	})
@@ -282,14 +282,14 @@ func (s *retainedSet) drop(e core.Extent, match func(Retained) bool, out []Retai
 	return out
 }
 
-// keep flags Kept the pieces match selects: the drop beside it has just
+// keep flags KeptBySnapshot the pieces match selects: the drop beside it has just
 // taken every such piece no live mark keeps, so what is left stays for the
 // mark alone. The flag moves no byte and no order, so it is set in place,
 // with no edit and no counter touched.
 func (s *retainedSet) keep(match func(Retained) bool) {
 	for i := range s.pieces {
 		if match(s.pieces[i]) {
-			s.pieces[i].Kept = true
+			s.pieces[i].KeptBySnapshot = true
 		}
 	}
 }

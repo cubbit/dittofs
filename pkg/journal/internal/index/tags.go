@@ -225,7 +225,7 @@ func (ix *Index) ForgetFile(id core.FileID, below core.Seq, tag core.ShareTag) (
 		// rivalled file keeps them, for a stamp names no share and the
 		// survivor's versions still read them.
 		f.holds = slices.DeleteFunc(f.holds, func(h HoldMark) bool { return h.Tag == tag })
-		f.retained.drop(all, func(r Retained) bool { return r.Kept && !r.Reconcile && !f.keepsRetained(r) }, nil)
+		f.retained.drop(all, func(r Retained) bool { return r.KeptBySnapshot && !r.Reconcile && !f.keepsRetained(r) }, nil)
 		if !f.rivalled {
 			f.stamps, f.word = nil, core.Version{}
 		}

@@ -260,7 +260,7 @@ type file struct {
 	// what an offer carries as each extent's cut (RFC 1 §3.11).
 	stamps []Stamp
 	// word is the highest version a report's caller said its existence
-	// commit covered (CommittedThrough): committed existence beside the
+	// commit covered (RecordCommitted): committed existence beside the
 	// stamps', kept in memory alone.
 	word core.Version
 	// change is the file's change version. The zero Version means the file

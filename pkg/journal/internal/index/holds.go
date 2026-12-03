@@ -49,23 +49,31 @@ func (f *file) markKeeps(r Retained) bool {
 	return !r.Offloaded && f.markCovers(r.Version)
 }
 
-// committed reports whether the existence of version v has committed, by
-// the file's stamps — some stamp's Through reaches it — or by the caller's
-// word an offer's report carried (word).
+// stamped reports whether a stamp records version v's existence committed:
+// some stamp's Through reaches it. Only a stamp starts a keep — a record the
+// reopen's fold reads too — so memory never keeps what the fold drops.
+func (f *file) stamped(v core.Version) bool {
+	return slices.ContainsFunc(f.stamps, func(s Stamp) bool { return v.Compare(s.Through) <= 0 })
+}
+
+// committed reports whether version v's existence has committed for the
+// purpose of ending a keep: a stamp reaches it, or the caller's word does
+// (word, RecordCommitted). The word only ever ends a keep, never starts one.
 func (f *file) committed(v core.Version) bool {
-	return v.Compare(f.word) <= 0 || slices.ContainsFunc(f.stamps, func(s Stamp) bool { return v.Compare(s.Through) <= 0 })
+	return v.Compare(f.word) <= 0 || f.stamped(v)
 }
 
 // keeps reports whether content of version v that a change of version by
 // superseded must stay retained (RFC 1 §3.11): its offloaded bit is unset,
-// and a live mark covers it, or its existence has committed while by's has
-// not — an existence-committed version is superseded only once its
-// successor's existence commits, which a stamp reaching by records.
+// and a live mark covers it, or a stamp records its existence committed
+// while by's has not committed — an existence-committed version is
+// superseded only once its successor's existence commits, which a stamp or
+// the caller's word reaching by says.
 func (f *file) keeps(v, by core.Version, offloaded bool) bool {
 	if offloaded {
 		return false
 	}
-	return f.markCovers(v) || (f.committed(v) && !f.committed(by))
+	return f.markCovers(v) || (f.stamped(v) && !f.committed(by))
 }
 
 // keepsRetained is keeps over retained piece r, the mark's rule alone for a
@@ -124,7 +132,7 @@ func (ix *Index) HeldFiles(tag core.ShareTag, cut core.SnapshotCut) []core.FileI
 }
 
 // ReleaseCut drops tag's mark of cut from id and stops retaining what only
-// that mark kept: the pieces whose own retention already ended (Kept) and
+// that mark kept: the pieces whose own retention already ended (KeptBySnapshot) and
 // that no surviving mark, and no uncommitted successor, keeps. A reconcile-retained piece is left as it
 // stands — its ending owes a loss record first (EndedReconcile) — and so is
 // a piece whose superseding record has not synced yet, which its own lift
@@ -135,7 +143,7 @@ func (ix *Index) ReleaseCut(id core.FileID, tag core.ShareTag, cut core.Snapshot
 	return ix.dropMarks(id, func(h HoldMark) bool { return h.Tag == tag && h.Cut == cut })
 }
 
-// dropMarks drops the marks of id that gone selects, then every Kept piece
+// dropMarks drops the marks of id that gone selects, then every KeptBySnapshot piece
 // no surviving mark keeps, under one exclusive hold of the file's lock.
 func (ix *Index) dropMarks(id core.FileID, gone func(HoldMark) bool) (HeldDelta, []core.SegmentID, error) {
 	var m touched
@@ -148,7 +156,7 @@ func (ix *Index) dropMarks(id core.FileID, gone func(HoldMark) bool) (HeldDelta,
 		f.retained.touched = &m
 		defer func() { f.retained.touched = nil }()
 		f.retained.drop(whole, func(r Retained) bool {
-			return r.Kept && !r.Reconcile && !f.keepsRetained(r)
+			return r.KeptBySnapshot && !r.Reconcile && !f.keepsRetained(r)
 		}, nil)
 		return nil
 	})
@@ -167,7 +175,7 @@ func (ix *Index) EndedReconcile(id core.FileID) []Retained {
 	var out []Retained
 	ix.fs.view(id, func(f *file) {
 		for _, r := range f.retained.pieces {
-			if r.Reconcile && !r.Unrecorded && !f.markKeeps(r) {
+			if r.Reconcile && !r.LossUnrecorded && !f.markKeeps(r) {
 				out = append(out, r)
 			}
 		}
@@ -202,7 +210,7 @@ func (ix *Index) DropReconcile(id core.FileID, ps []Retained) (HeldDelta, []core
 
 // ReconcileState answers, over the whole index, whether a live mark still
 // keeps some reconcile-retained piece, and whether some piece's ending
-// appended no record (Unrecorded): the two reasons a debt held by its
+// appended no record (LossUnrecorded): the two reasons a debt held by its
 // pieces is owed. It walks every entry under its shared lock.
 //
 // ponytail: O(files), read by WhyOwed alone, beside ReconcileHeldFiles' own
@@ -214,7 +222,7 @@ func (ix *Index) ReconcileState() (held, unrecorded bool) {
 				continue
 			}
 			held = held || f.markKeeps(r)
-			unrecorded = unrecorded || r.Unrecorded
+			unrecorded = unrecorded || r.LossUnrecorded
 		}
 	})
 	return held, unrecorded
@@ -254,7 +262,7 @@ type Stamp struct {
 
 // AddStamp records stamp s on id, after the stamps already recorded: the
 // file's existence commits are serialised, so its stamps arrive in commit
-// order. A Kept piece kept only until its successor's existence committed
+// order. A KeptBySnapshot piece kept only until its successor's existence committed
 // leaves once s reaches that successor (RFC 1 §3.11), and the stamps no
 // version the file still holds can read are dropped, so the list stays as
 // long as the commits its live content spans. It returns the change to the
@@ -272,7 +280,7 @@ func (ix *Index) AddStamp(id core.FileID, s Stamp) (HeldDelta, []core.SegmentID,
 		f.retained.touched = &m
 		defer func() { f.retained.touched = nil }()
 		f.retained.drop(whole, func(r Retained) bool {
-			return r.Kept && !r.Reconcile && !f.keepsRetained(r)
+			return r.KeptBySnapshot && !r.Reconcile && !f.keepsRetained(r)
 		}, nil)
 		oldest, any := f.oldestVersion()
 		if !any {
@@ -288,7 +296,7 @@ func (ix *Index) AddStamp(id core.FileID, s Stamp) (HeldDelta, []core.SegmentID,
 	return hd, m.named(), err
 }
 
-// CommittedThrough records through, the version the caller's own existence
+// RecordCommitted records through, the version the caller's own existence
 // commit covered (RFC 1 §3.3), as the file's word of committed existence, and
 // ends what only an uncommitted successor kept that the word now reaches — as
 // a stamp reaching it would, and in its place when that stamp was lost or
@@ -296,7 +304,7 @@ func (ix *Index) AddStamp(id core.FileID, s Stamp) (HeldDelta, []core.SegmentID,
 // keep from the stamps on disk, and the next report's word ends it again. It
 // returns the change to the file's held state and the segments whose retained
 // counters fell, and creates no entry.
-func (ix *Index) CommittedThrough(id core.FileID, through core.Version) (HeldDelta, []core.SegmentID, error) {
+func (ix *Index) RecordCommitted(id core.FileID, through core.Version) (HeldDelta, []core.SegmentID, error) {
 	var m touched
 	hd, err := ix.fs.noted(id, func(f *file) error {
 		if through.Compare(f.word) > 0 {
@@ -305,25 +313,25 @@ func (ix *Index) CommittedThrough(id core.FileID, through core.Version) (HeldDel
 		f.retained.touched = &m
 		defer func() { f.retained.touched = nil }()
 		f.retained.drop(whole, func(r Retained) bool {
-			return r.Kept && !r.Reconcile && !f.keepsRetained(r)
+			return r.KeptBySnapshot && !r.Reconcile && !f.keepsRetained(r)
 		}, nil)
 		return nil
 	})
 	return hd, m.named(), err
 }
 
-// RaiseWord records through as id's word of committed existence, as
-// CommittedThrough does, but moves no byte: it answers whether a Kept piece
-// now owes its drop, which CommittedThrough, under the file's append domain,
+// RaiseCommitted records through as id's word of committed existence, as
+// RecordCommitted does, but moves no byte: it answers whether a KeptBySnapshot piece
+// now owes its drop, which RecordCommitted, under the file's append domain,
 // then makes. A lift or any other drop that runs first reads the word too.
 // It creates no entry.
-func (ix *Index) RaiseWord(id core.FileID, through core.Version) (owed bool) {
+func (ix *Index) RaiseCommitted(id core.FileID, through core.Version) (owed bool) {
 	_, _ = ix.fs.noted(id, func(f *file) error {
 		if through.Compare(f.word) > 0 {
 			f.word = through
 		}
 		owed = slices.ContainsFunc(f.retained.pieces, func(r Retained) bool {
-			return r.Kept && !r.Reconcile && !f.keepsRetained(r)
+			return r.KeptBySnapshot && !r.Reconcile && !f.keepsRetained(r)
 		})
 		return nil
 	})

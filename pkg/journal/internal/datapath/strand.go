@@ -80,9 +80,10 @@ func (c *Core) Stranded(tag core.ShareTag) bool {
 // such call names its files through the handle of the tag that owns them —
 // another tag's handle is refused by the tag check first.
 //
-// decision: the gate stands at the three calls, not at the handle's entry or
-// at reclamation: the handle of a stranded tag stays open for reads, its
-// salvage, and for writes, which the RFC leaves to the caller; and the
+// decision: the strand gate stands at offer, release and mark alone.
+// Not at the handle's entry, nor at reclamation: the handle of a stranded tag
+// stays open for reads, its salvage, and for writes, which the RFC leaves to
+// the caller; and the
 // retirement worker never takes a segment holding the tag's extents, for
 // they stay held until a release, the tag's forget or the reconcile's own
 // cut ends them — the last two the caller's decisions about the tag, not

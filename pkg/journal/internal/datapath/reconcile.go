@@ -113,7 +113,7 @@ func (c *Core) ReconcileOwed() bool {
 // piece reported below half the headroom, or on a read-only journal —
 // leaves its piece retained, flagged, and the reconcile owed until the next
 // open runs it again (RFC 1 §3.3); with no live mark keeping a piece it
-// answers the headroom. A piece a live mark still keeps answers the hold
+// answers the ending. A piece a live mark still keeps answers the hold
 // first, the state that keeps the debt longest.
 func (c *Core) WhyOwed() core.OwedReason {
 	c.reconcile.mu.Lock()
@@ -131,7 +131,7 @@ func (c *Core) WhyOwed() core.OwedReason {
 	case held:
 		return core.OwedReasonHold
 	case endedUnrecorded:
-		return core.OwedReasonHeadroom
+		return core.OwedReasonEnding
 	case unrecorded || ranges:
 		// The state a settled step refused kept: the headroom refused a
 		// record or a range's name, and the refusal kept them for the next

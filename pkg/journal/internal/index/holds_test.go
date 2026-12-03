@@ -43,7 +43,7 @@ func TestAddHoldMarkOnePerTagAndCut(t *testing.T) {
 }
 
 // TestHoldKeepsPastTheLiftUntilTheLastCutEnds walks one superseded piece
-// through its hold: the superseder's lift keeps it (flagged Kept), an
+// through its hold: the superseder's lift keeps it (flagged KeptBySnapshot), an
 // unhold of one of two cuts covering it keeps it, and the unhold of the
 // second drops it.
 func TestHoldKeepsPastTheLiftUntilTheLastCutEnds(t *testing.T) {
@@ -59,7 +59,7 @@ func TestHoldKeepsPastTheLiftUntilTheLastCutEnds(t *testing.T) {
 		t.Fatal(err)
 	}
 	rs := retainedOf(ix)
-	if len(rs) != 1 || rs[0].Version != ver(1) || !rs[0].Kept {
+	if len(rs) != 1 || rs[0].Version != ver(1) || !rs[0].KeptBySnapshot {
 		t.Fatalf("after the lift: retained %+v, want v1 kept by the mark", rs)
 	}
 
@@ -159,7 +159,7 @@ func TestMarkOfferedEndsAKeptPiece(t *testing.T) {
 }
 
 // TestRemovalRetainsWhatAMarkKeeps: a truncate over dirty content a live
-// mark covers retains it, Kept, superseded by the truncate; an offloaded
+// mark covers retains it, KeptBySnapshot, superseded by the truncate; an offloaded
 // piece and an uncovered one are cut as before, and a loss retains nothing.
 func TestRemovalRetainsWhatAMarkKeeps(t *testing.T) {
 	ix := New(1 << 20)
@@ -175,7 +175,7 @@ func TestRemovalRetainsWhatAMarkKeeps(t *testing.T) {
 		t.Fatal(err)
 	}
 	rs := retainedOf(ix)
-	if len(rs) != 1 || rs[0].Version != ver(1) || rs[0].By != ver(4) || !rs[0].Kept || rs[0].Extent != ext(0, 8) {
+	if len(rs) != 1 || rs[0].Version != ver(1) || rs[0].By != ver(4) || !rs[0].KeptBySnapshot || rs[0].Extent != ext(0, 8) {
 		t.Fatalf("after the truncate: retained %+v, want v1 [0,8) kept by the mark, superseded by v4", rs)
 	}
 
@@ -256,10 +256,10 @@ func TestStampsPruneAndAnswerTheEarliest(t *testing.T) {
 // turn half of it into a plain superseded piece the settle never waits on.
 func TestEditKeepsARetainedPiecesFlags(t *testing.T) {
 	var s retainedSet
-	s.add(Retained{Piece: Piece{Extent: ext(0, 8), Version: ver(1)}, By: ver(2), Reconcile: true, Kept: true})
+	s.add(Retained{Piece: Piece{Extent: ext(0, 8), Version: ver(1)}, By: ver(2), Reconcile: true, KeptBySnapshot: true})
 	s.markOffloaded(ext(2, 4), ver(1), ver(1))
 	for _, r := range s.pieces {
-		if !r.Reconcile || !r.Kept {
+		if !r.Reconcile || !r.KeptBySnapshot {
 			t.Fatalf("part %+v lost a flag after the split", r)
 		}
 	}
@@ -271,7 +271,7 @@ func TestEditKeepsARetainedPiecesFlags(t *testing.T) {
 // TestFailWindowUnderAMark pins the failed-window rows a hold changes: a
 // covered part under no newer content is held again — the last synced write,
 // what a read serves — and a covered gap a removal took stays retained,
-// Kept for the mark alone, where with no mark it would drop; a
+// KeptBySnapshot for the mark alone, where with no mark it would drop; a
 // reconcile-retained piece is never held again.
 func TestFailWindowUnderAMark(t *testing.T) {
 	mark := HoldMark{Tag: testTag, Cut: 1, Version: ver(5)}
@@ -305,7 +305,7 @@ func TestFailWindowUnderAMark(t *testing.T) {
 		t.Fatal(err)
 	}
 	rs := retainedOf(ix)
-	if len(rs) != 1 || rs[0].Version != ver(5) || !rs[0].Kept || rs[0].Reconcile {
+	if len(rs) != 1 || rs[0].Version != ver(5) || !rs[0].KeptBySnapshot || rs[0].Reconcile {
 		t.Fatalf("after the failed window over a removed gap: retained %+v, want v5 kept by the mark alone", rs)
 	}
 
@@ -329,7 +329,7 @@ func TestFailWindowUnderAMark(t *testing.T) {
 
 // TestAStampKeepsACommittedVersionUntilItsSuccessorCommits pins the stamps'
 // retention rule (RFC 1 §3.11): a stamped version superseded by a write or a
-// removal whose existence has not committed stays past the lift, Kept, and
+// removal whose existence has not committed stays past the lift, KeptBySnapshot, and
 // leaves at the stamp that reaches its successor; a version no stamp reached
 // drops at the lift as before.
 func TestAStampKeepsACommittedVersionUntilItsSuccessorCommits(t *testing.T) {
@@ -344,7 +344,7 @@ func TestAStampKeepsACommittedVersionUntilItsSuccessorCommits(t *testing.T) {
 		t.Fatal(err)
 	}
 	rs := retainedOf(ix)
-	if len(rs) != 1 || rs[0].Version != ver(1) || !rs[0].Kept {
+	if len(rs) != 1 || rs[0].Version != ver(1) || !rs[0].KeptBySnapshot {
 		t.Fatalf("after the lift: retained %+v, want v1 alone, kept for its uncommitted successor; v2 was never stamped", rs)
 	}
 	if _, _, err := ix.AddStamp(testFile, Stamp{Through: ver(4), Cut: 5}); err != nil {
@@ -366,7 +366,7 @@ func TestAStampKeepsACommittedVersionUntilItsSuccessorCommits(t *testing.T) {
 	if _, _, err := ix.ApplyRemoval(testTag, testFile, core.ChangeDeallocate, ext(0, 8), ver(6), 6, rec(2, 0), nil); err != nil {
 		t.Fatal(err)
 	}
-	if rs := retainedOf(ix); len(rs) != 1 || rs[0].Version != ver(1) || !rs[0].Kept {
+	if rs := retainedOf(ix); len(rs) != 1 || rs[0].Version != ver(1) || !rs[0].KeptBySnapshot {
 		t.Fatalf("after the deallocate: retained %+v, want v1 kept for the removal's uncommitted existence", rs)
 	}
 	if _, _, err := ix.AddStamp(testFile, Stamp{Through: ver(6), Cut: 4}); err != nil {
@@ -378,7 +378,7 @@ func TestAStampKeepsACommittedVersionUntilItsSuccessorCommits(t *testing.T) {
 }
 
 // TestTheCallersWordEndsAStampKeep pins the offer's word of committed
-// existence (CommittedThrough): it ends a Kept piece whose successor it
+// existence (RecordCommitted): it ends a KeptBySnapshot piece whose successor it
 // reaches, as the successor's lost stamp would have, leaves one a live mark
 // keeps, and is remembered, so a later lift reads it too.
 func TestTheCallersWordEndsAStampKeep(t *testing.T) {
@@ -391,13 +391,13 @@ func TestTheCallersWordEndsAStampKeep(t *testing.T) {
 	if _, _, err := ix.LiftSuperseded(testFile, ver(2), ext(0, 8)); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := ix.CommittedThrough(testFile, ver(1)); err != nil {
+	if _, _, err := ix.RecordCommitted(testFile, ver(1)); err != nil {
 		t.Fatal(err)
 	}
 	if !hasRetained(ix, 1) {
 		t.Fatalf("a word below the successor ended v1's keep: %+v", retainedOf(ix))
 	}
-	_, segs, err := ix.CommittedThrough(testFile, ver(2))
+	_, segs, err := ix.RecordCommitted(testFile, ver(2))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,7 +405,7 @@ func TestTheCallersWordEndsAStampKeep(t *testing.T) {
 		t.Fatalf("the word through the successor left v1 retained: %+v", retainedOf(ix))
 	}
 	if !slices.Equal(segs, []core.SegmentID{1}) {
-		t.Fatalf("CommittedThrough named segments %v, want [1]", segs)
+		t.Fatalf("RecordCommitted named segments %v, want [1]", segs)
 	}
 
 	// The word is remembered: a later supersede's lift reads it.
@@ -415,7 +415,7 @@ func TestTheCallersWordEndsAStampKeep(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeRetained(t, ix, write(0, 8, rec(1, 64), 2))
-	if _, _, err := ix.CommittedThrough(testFile, ver(2)); err != nil {
+	if _, _, err := ix.RecordCommitted(testFile, ver(2)); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := ix.LiftSuperseded(testFile, ver(2), ext(0, 8)); err != nil {
@@ -435,7 +435,7 @@ func TestTheCallersWordEndsAStampKeep(t *testing.T) {
 	if _, _, err := ix.LiftSuperseded(testFile, ver(2), ext(0, 8)); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := ix.CommittedThrough(testFile, ver(2)); err != nil {
+	if _, _, err := ix.RecordCommitted(testFile, ver(2)); err != nil {
 		t.Fatal(err)
 	}
 	if !hasRetained(ix, 1) {

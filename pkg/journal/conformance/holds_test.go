@@ -21,7 +21,7 @@ import (
 func hold(t *testing.T, h *journal.Handle, cut journal.SnapshotCut, id journal.FileID, v journal.Version) {
 	t.Helper()
 
-	if err := h.Hold(t.Context(), journal.ShareID{}, cut, map[journal.FileID]journal.Version{id: v}); err != nil {
+	if err := h.Hold(t.Context(), cut, map[journal.FileID]journal.Version{id: v}); err != nil {
 		t.Fatalf("hold cut %d of %v at %v: %v", cut, id, v, err)
 	}
 }
@@ -30,7 +30,7 @@ func hold(t *testing.T, h *journal.Handle, cut journal.SnapshotCut, id journal.F
 func unhold(t *testing.T, h *journal.Handle, cut journal.SnapshotCut) {
 	t.Helper()
 
-	if err := h.Unhold(t.Context(), journal.ShareID{}, cut); err != nil {
+	if err := h.Unhold(t.Context(), cut); err != nil {
 		t.Fatalf("unhold cut %d: %v", cut, err)
 	}
 }
@@ -140,7 +140,7 @@ func TestRFC1A_UnholdKeepsWhatAnotherCutCovers(t *testing.T) {
 		hold(t, h, 2, id, v1)
 		write(t, h, id, 0, distinct(20+k, n))
 		syncFile(t, h, id)
-		if got := h.Held(journal.ShareID{}); got < n {
+		if got := h.Held(); got < n {
 			t.Fatalf("share %d: Held = %d under two cuts, want at least the held version's %d bytes", k, got, n)
 		}
 
@@ -152,7 +152,7 @@ func TestRFC1A_UnholdKeepsWhatAnotherCutCovers(t *testing.T) {
 		if retainedAt(t, f, id, v1) {
 			t.Fatalf("share %d: v1 is still retained after the last cut covering it was unheld", k)
 		}
-		if got := h.Held(journal.ShareID{}); got != 0 {
+		if got := h.Held(); got != 0 {
 			t.Fatalf("share %d: Held = %d after every cut was unheld, want 0", k, got)
 		}
 	}
@@ -399,7 +399,7 @@ func TestRFC1C_AnUnholdsEndingSurvivesACrash(t *testing.T) {
 		before := unholdRecords(t, f)
 		parked := f.Seam.HoldFirst(t, kit.OpSync, segmentName(seg))
 		done := make(chan error, 1)
-		go func() { done <- h.Unhold(t.Context(), journal.ShareID{}, 7) }()
+		go func() { done <- h.Unhold(t.Context(), 7) }()
 		select {
 		case <-parked.Reached():
 		case err := <-done:
@@ -536,6 +536,72 @@ func TestRFC1A_AReportThatMarksNothingStillCarriesItsWord(t *testing.T) {
 		})
 		if retainedAt(t, f, id, v1) {
 			t.Fatalf("share %d: v1 is still retained after a report through v2 that marked nothing", k)
+		}
+	}
+}
+
+// TestRFC1A_TheCallersWordKeepsNothing checks that the caller's word of
+// committed existence only ends keeps: a version no stamp reached, below a
+// report's word, is not kept past its successor's sync — a reopen, which
+// reads the stamps alone, would not keep it either, and memory must never
+// keep what the disk's fold drops.
+func TestRFC1A_TheCallersWordKeepsNothing(t *testing.T) {
+	f := journaltest.New(t)
+	const n = 64 << 10
+	for k := range 2 {
+		h, id := f.Share(k), journaltest.File(k)
+		v1 := write(t, h, id, 0, distinct(k, n))
+		w := write(t, h, id, 1<<20, distinct(30+k, n))
+		syncFile(t, h, id)
+		// A report through w carries the word for every version up to w,
+		// v1's included; only w's own extent is reported, so v1 stays dirty.
+		offerOnce(t, h, id, w, func(o journal.Offer) []journal.Extent {
+			return []journal.Extent{{Off: 1 << 20, Len: n}}
+		})
+		write(t, h, id, 0, distinct(20+k, n))
+		syncFile(t, h, id)
+		if retainedAt(t, f, id, v1) {
+			t.Fatalf("share %d: the unstamped v1 is kept past its successor's sync by the word alone, which a reopen's fold would drop", k)
+		}
+	}
+}
+
+// TestRFC1A_AReopenOwesTheWordAgain checks the bound of the caller's word,
+// which lives in memory alone: once a Settle's word ended the keep of a
+// stamped version under a removal whose own stamp was lost, a crash
+// re-derives the keep from the stamps on disk, and the first Settle after
+// the reopen ends it again. A deallocate and a delete, one per share.
+func TestRFC1A_AReopenOwesTheWordAgain(t *testing.T) {
+	f := journaltest.New(t)
+	const n = 64 << 10
+	for k, leg := range []string{"deallocate", "delete"} {
+		h, id := f.Share(k), journaltest.File(k)
+		v1 := write(t, h, id, 0, distinct(k, n))
+		existence(t, h, id, v1, journal.SnapshotCut(80+k))
+		var vr journal.Version
+		var err error
+		if leg == "deallocate" {
+			vr, err = h.Deallocate(t.Context(), id, journal.Extent{Off: 0, Len: int64(n)})
+		} else {
+			vr, err = h.Delete(t.Context(), id)
+		}
+		if err != nil {
+			t.Fatalf("share %d: %s: %v", k, leg, err)
+		}
+		syncFile(t, h, id)
+		h.Settle(id, vr)
+		if !settles(func() bool { return !retainedAt(t, f, id, v1) }) {
+			t.Fatalf("share %d: the Settle through the %s did not end v1's keep", k, leg)
+		}
+
+		f.Crash()
+		h = f.Share(k)
+		if !retainedAt(t, f, id, v1) {
+			t.Fatalf("share %d: after the crash v1 is not kept: the reopen no longer re-derives the keep the word ended, and this row's bound is stale", k)
+		}
+		h.Settle(id, vr)
+		if !settles(func() bool { return !retainedAt(t, f, id, v1) }) {
+			t.Fatalf("share %d: the first Settle after the reopen did not end v1's keep again", k)
 		}
 	}
 }

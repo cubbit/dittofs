@@ -23,13 +23,13 @@ type markedBytes struct {
 // whose bit actually moved, so a report of an already-marked extent answers
 // none, and a re-report can never double-count.
 //
-// A retained piece only a live mark kept (Kept) leaves the index once
+// A retained piece only a live mark kept (KeptBySnapshot) leaves the index once
 // marked: its offload commit is the hold's end for that version (RFC 1
 // §3.11). It returns too the segments whose retained counters that drop
 // lowered, distinct and ascending. A reconcile-retained piece stays, marked,
 // for its ending owes a loss record first (EndedReconcile); recorded says
 // whether an offloaded record stands behind the marks, and a piece marked
-// with none is flagged Unrecorded.
+// with none is flagged LossUnrecorded.
 func (ix *Index) MarkOffered(id core.FileID, e core.Extent, oldest, newest core.Version, recorded bool) (HeldDelta, int64, []core.SegmentID, error) {
 	var m markedBytes
 	var t touched
@@ -40,7 +40,7 @@ func (ix *Index) MarkOffered(id core.FileID, e core.Extent, oldest, newest core.
 		m.marked = before - f.held.dirty - f.retained.dirty
 		f.retained.touched = &t
 		defer func() { f.retained.touched = nil }()
-		f.retained.drop(e, func(r Retained) bool { return r.Kept && !r.Reconcile && r.Offloaded }, nil)
+		f.retained.drop(e, func(r Retained) bool { return r.KeptBySnapshot && !r.Reconcile && r.Offloaded }, nil)
 		return nil
 	})
 	return hd, m.marked, t.named(), err

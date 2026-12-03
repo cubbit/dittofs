@@ -31,7 +31,7 @@ func (c *Core) Settle(s *Share, id core.FileID, v core.Version) {
 	}
 	defer exit()
 	c.index.SettleFor(s.Tag, id, v)
-	if c.checkTag(s, id) == nil && c.index.RaiseWord(id, v) {
+	if c.checkTag(s, id) == nil && c.index.RaiseCommitted(id, v) {
 		if exitWord, err := s.enter(); err == nil {
 			go func() {
 				defer exitWord()

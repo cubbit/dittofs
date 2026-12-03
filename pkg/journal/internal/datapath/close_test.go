@@ -238,9 +238,9 @@ func TestCallsWhileAWriteIsHeldAtItsAppend(t *testing.T) {
 		t.Fatalf("the warm-up write: %v", err)
 	}
 	// The warm-up's sync lifts what it superseded: the stamped version stays,
-	// Kept, for the warm-up's uncommitted existence.
+	// KeptBySnapshot, for the warm-up's uncommitted existence.
 	syncFiles(t, c, f)
-	if !slices.ContainsFunc(c.Index().Retained(f), func(r index.Retained) bool { return r.Version == v0 && r.Kept }) {
+	if !slices.ContainsFunc(c.Index().Retained(f), func(r index.Retained) bool { return r.Version == v0 && r.KeptBySnapshot }) {
 		t.Fatalf("the stamped version is not kept past the warm-up's sync: %+v", c.Index().Retained(f))
 	}
 	// A failure between the park and the release must not leave the write

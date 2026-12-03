@@ -281,7 +281,7 @@ func TestHoldsRaceWritesUnholdsAndStamps(t *testing.T) {
 // ending that appends no record: an offload of a reconcile-retained piece
 // reported below half the headroom marks the piece in memory alone, so the
 // piece stays retained, Reconciled and an unhold leave it, and the debt
-// stays owed until the next open, answering the headroom.
+// stays owed until the next open, answering the ending.
 func TestAnOffloadReportedWithNoRecordLeavesTheReconcileOwed(t *testing.T) {
 	c, _, s, _ := atTheLimit(t)
 	g := testFile(2)
@@ -314,8 +314,8 @@ func TestAnOffloadReportedWithNoRecordLeavesTheReconcileOwed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OffloadMany: %v", err)
 	}
-	if got := c.WhyOwed(); got != core.OwedReasonHeadroom {
-		t.Fatalf("WhyOwed after an ending that appended no record = %d, want OwedReasonHeadroom", got)
+	if got := c.WhyOwed(); got != core.OwedReasonEnding {
+		t.Fatalf("WhyOwed after an ending that appended no record = %d, want OwedReasonEnding", got)
 	}
 	if err := c.Reconciled(ctx); err != nil {
 		t.Fatalf("Reconciled: %v", err)

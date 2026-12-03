@@ -86,10 +86,13 @@ var (
 	_ = func(h *Handle) error { return h.Unmark(context.Context(nil), FileID{}, []Extent(nil)) }
 	_ = func(h *Handle) error { return h.Release(context.Context(nil), FileID{}, []Extent(nil)) }
 	_ = func(h *Handle) error {
-		return h.Hold(context.Context(nil), ShareID{}, SnapshotCut(0), map[FileID]Version(nil))
+		return h.Hold(context.Context(nil), SnapshotCut(0), map[FileID]Version(nil))
 	}
-	_ = func(h *Handle) error { return h.Unhold(context.Context(nil), ShareID{}, SnapshotCut(0)) }
-	_ = func(h *Handle) int64 { return h.Held(ShareID{}) }
+	// Hold, Unhold and Held take no share: the handle is the share's, and a
+	// share named apart from it could only be ignored, or refused on a match
+	// the journal cannot check.
+	_ = func(h *Handle) error { return h.Unhold(context.Context(nil), SnapshotCut(0)) }
+	_ = func(h *Handle) int64 { return h.Held() }
 	_ = func(h *Handle) error { return h.Stamp(context.Context(nil), FileID{}, Version{}, SnapshotCut(0)) }
 	_ = func(j *Journal) (int64, error) { return j.Repack(context.Context(nil), int64(0), RepackScope{}) }
 

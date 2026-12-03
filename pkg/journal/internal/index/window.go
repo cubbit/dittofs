@@ -19,7 +19,7 @@ import (
 // A piece a live hold mark covers stays retained past the sync that
 // superseded it, until the hold ends (RFC 1 §3.11) — the same exemption
 // the rebuild's fold and DropOlder give marked content, so a reopen
-// answers what the running journal does. The lift flags it Kept: its own
+// answers what the running journal does. The lift flags it KeptBySnapshot: its own
 // retention has ended, and the hold's end or its offload commit drops it.
 //
 // It also returns the ids of the segments whose retained counters the lift

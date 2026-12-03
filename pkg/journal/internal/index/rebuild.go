@@ -672,7 +672,7 @@ func (f *file) fold(recs []bufRec) ([]bufRec, error) {
 				f.held.noteOver(e, r.numbers.Version)
 				f.held.visit(e, func(p Piece) bool {
 					if f.keeps(p.Version, r.numbers.Version, false) {
-						f.retained.add(Retained{Piece: clip(p, e), By: r.numbers.Version, Kept: true})
+						f.retained.add(Retained{Piece: clip(p, e), By: r.numbers.Version, KeptBySnapshot: true})
 					}
 					return true
 				})
@@ -754,7 +754,7 @@ func (f *file) fold(recs []bufRec) ([]bufRec, error) {
 	}
 	// A kept piece whose offload commit a record reported leaves, as the
 	// report's marking dropped it at run time.
-	f.retained.drop(whole, func(r Retained) bool { return r.Kept && !r.Reconcile && r.Offloaded }, nil)
+	f.retained.drop(whole, func(r Retained) bool { return r.KeptBySnapshot && !r.Reconcile && r.Offloaded }, nil)
 	return recs, nil
 }
 

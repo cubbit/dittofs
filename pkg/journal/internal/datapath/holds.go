@@ -111,15 +111,16 @@ func (c *Core) Hold(ctx context.Context, s *Share, cut core.SnapshotCut, marks m
 // rebuilds the marks it would have released, the direction that keeps
 // content longer.
 //
-// decision: a reconcile-retained piece is never released by the unhold's
-// own drop: it leaves only through endReconcile, its loss record durable
-// first, and the settle runs after — so a crash at any point rebuilds the
-// piece either still owed (the record not durable, the reconcile record
-// unsettled) or dropped by its own record, never held with the hold gone
-// and the debt settled. A refused loss record keeps the piece and the debt,
-// and the unhold answers the refusal though its own record is durable: a
-// repeat finds no mark to drop and tries the records again, as does the
-// next Reconciled. Overturned by a settle that can carry a released piece's
+// decision: the unhold releases no reconcile-retained piece before its loss
+// record is durable.
+// It leaves only through endReconcile, its loss record durable first, and
+// the settle runs after — so a crash at any point rebuilds the piece either
+// still owed (the record not durable, the reconcile record unsettled) or
+// dropped by its own record, never held with the hold gone and the debt
+// settled. A refused loss record keeps the piece and the debt, and the
+// unhold answers the refusal though its own record is durable: a repeat
+// finds no mark to drop and tries the records again, as does the next
+// Reconciled. Overturned by a settle that can carry a released piece's
 // record itself, which would let the unhold drop it at once.
 func (c *Core) Unhold(ctx context.Context, s *Share, cut core.SnapshotCut) error {
 	exit, err := beginCall(ctx, s)
@@ -219,11 +220,12 @@ func (c *Core) endReconcile(ctx context.Context, files []core.FileID) error {
 // extent's cut (RFC 1 §3.11). A refused or failed append records nothing:
 // the versions read as the lost stamp, offered unstamped.
 //
-// decision: Stamp neither syncs nor waits: the RFC makes the record durable
-// by the file's next Sync, which every existence commit takes first, and a
-// crash before it loses at most this latest stamp, which the offer carries
-// unstamped and the offload commit rebuilds born for. Overturned by a
-// caller that must know a stamp durable before its commit's own Sync.
+// decision: Stamp neither syncs nor waits.
+// The RFC makes the record durable by the file's next Sync, which every
+// existence commit takes first, and a crash before it loses at most this
+// latest stamp, which the offer carries unstamped and the offload commit
+// rebuilds born for. Overturned by a caller that must know a stamp durable
+// before its commit's own Sync.
 func (c *Core) Stamp(ctx context.Context, s *Share, id core.FileID, through core.Version, cut core.SnapshotCut) error {
 	exit, err := beginCall(ctx, s)
 	if err != nil {
@@ -293,13 +295,15 @@ func (c *Core) Stamp(ctx context.Context, s *Share, id core.FileID, through core
 // Held returns the bytes the share's holds keep: its retained bytes, from
 // the share's maintained figure.
 //
-// decision: the figure is the share's whole retained count, which beside
-// the content a mark keeps carries the superseded content one sync window
-// keeps until its superseder syncs, and a reconcile's kept pieces: an
-// over-count bounded by the share's unsynced overwrites, the safe direction
-// for the hold bound it feeds, and O(1) from a counter the index already
-// maintains. Overturned by a hold bound shown refusing cuts on that window
-// alone, which would take a per-share counter of mark-kept bytes.
+// decision: Held answers the share's whole retained count.
+// Beside the content a mark keeps, it carries the superseded content one
+// sync window keeps until its superseder syncs, a reconcile's kept pieces
+// and a committed version kept for its successor's commit: an over-count,
+// the safe direction for the hold bound it feeds, and O(1) from a counter
+// the index already maintains. Retained dirty bytes may also appear in the
+// caller's own dirty figure. Overturned by a hold bound shown refusing cuts
+// on that over-count alone, which would take a per-share counter of
+// mark-kept bytes.
 func (c *Core) Held(s *Share) int64 {
 	cells := c.shares.cells.Find(s.Tag)
 	if cells == nil {
@@ -347,11 +351,11 @@ func (c *Core) appendHoldKind(s *Share, k format.Kind, id core.FileID, v core.Ve
 }
 
 // commitWord hands the index the caller's word that the existence of id's
-// versions up to through has committed (CommittedThrough), accounts what it
+// versions up to through has committed (RecordCommitted), accounts what it
 // ended and offers the segments it emptied. The caller holds id's append
 // domain, as every mover of the file's bytes does.
 func (c *Core) commitWord(id core.FileID, through core.Version) {
-	hd, moved, _ := c.index.CommittedThrough(id, through) // its update never refuses
+	hd, moved, _ := c.index.RecordCommitted(id, through) // its update never refuses
 	c.Account(hd)
 	for _, seg := range moved {
 		if !c.liveness.Held(seg) {

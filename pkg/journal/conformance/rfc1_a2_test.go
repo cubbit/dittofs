@@ -1580,9 +1580,8 @@ func TestRFC1A_RetainedExtentsSurviveRepack(t *testing.T) {
 		v1 := write(t, h, id, 0, distinct(k, mib))
 		v1Seg := heldEntry(t, f, id).Location.Segment
 
-		share := journal.ShareID{byte(k + 1)}
 		cut := journal.SnapshotCut(k + 1)
-		err := h.Hold(t.Context(), share, cut, map[journal.FileID]journal.Version{id: v1})
+		err := h.Hold(t.Context(), cut, map[journal.FileID]journal.Version{id: v1})
 		stub(t, "Hold", err)
 		if err != nil {
 			t.Fatalf("share %d: hold: %v", k, err)
@@ -1739,9 +1738,8 @@ func TestRFC1A_RemovalDroppedByVersion(t *testing.T) {
 			v1Seg := heldEntry(t, f, id).Location.Segment
 			sealNow(t, f, v1Seg)
 
-			share := journal.ShareID{byte(k + 1)}
 			cut := journal.SnapshotCut(k + 1)
-			err := h.Hold(t.Context(), share, cut, map[journal.FileID]journal.Version{id: v1})
+			err := h.Hold(t.Context(), cut, map[journal.FileID]journal.Version{id: v1})
 			stub(t, "Hold", err)
 			if err != nil {
 				t.Fatalf("share %d: hold: %v", k, err)
@@ -1799,7 +1797,7 @@ func TestRFC1A_RemovalDroppedByVersion(t *testing.T) {
 			// The hold is released and the marker settled, as the row's steps
 			// have them: nothing pins the removal any more but its own reach —
 			// the copy's record is still on disk, below the truncate's pair.
-			err = h.Unhold(t.Context(), share, cut)
+			err = h.Unhold(t.Context(), cut)
 			stub(t, "Unhold", err)
 			if err != nil {
 				t.Fatalf("share %d: unhold: %v", k, err)
@@ -1846,9 +1844,8 @@ func TestRFC1A_DropsDecidedAfterCopies(t *testing.T) {
 		syncFile(t, h, id)
 		v1Seg := heldEntry(t, f, id).Location.Segment
 
-		share := journal.ShareID{byte(k + 1)}
 		cut := journal.SnapshotCut(k + 1)
-		err := h.Hold(t.Context(), share, cut, map[journal.FileID]journal.Version{id: v1})
+		err := h.Hold(t.Context(), cut, map[journal.FileID]journal.Version{id: v1})
 		stub(t, "Hold", err)
 		if err != nil {
 			t.Fatalf("share %d: hold: %v", k, err)

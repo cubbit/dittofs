@@ -1271,7 +1271,7 @@ func TestRFC1B_OffloadedRecordsBelowHalfTheHeadroom(t *testing.T) {
 		t.Fatalf("share 0's DirtyBytes = %d after its one file was offloaded, want 0, so all of it is evictable", got)
 	}
 
-	err := h.Hold(t.Context(), journal.ShareID{1}, 1, map[journal.FileID]journal.Version{id: through})
+	err := h.Hold(t.Context(), 1, map[journal.FileID]journal.Version{id: through})
 	refusal(t, err, "Hold below half the headroom", journal.LimitHeadroom)
 	err = h.Stamp(t.Context(), id, through, 1)
 	refusal(t, err, "Stamp below half the headroom", journal.LimitHeadroom)
