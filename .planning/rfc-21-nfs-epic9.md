@@ -205,7 +205,7 @@ so that subtasks and tests can cite them.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R25 | The next expected sequence ID of each NFSv4.0 owner is held in RFC 14's `Sequence.Next` and advanced in the step that answers the operation: the adapter passes each owner seqid as `Seqs` and keeps no sequence of its own | MUST | RFC 21 §4.2, §11.4 (`Seqs`); RFC 14 §2.8 | T9.4, T9.6, T9.8 |
-| R26 | Every in-sequence reply advances the owner's sequence, refusals included, except `NFS4ERR_STALE_CLIENTID`, `NFS4ERR_STALE_STATEID`, `NFS4ERR_BAD_STATEID`, `NFS4ERR_BAD_SEQID`, `NFS4ERR_BADXDR`, `NFS4ERR_RESOURCE`, `NFS4ERR_NOFILEHANDLE` and `NFS4ERR_MOVED`; a refusal the service makes before its table's step advances it too, and so does an NFSv4.0 refusal the adapter makes in translation (T9.4's want bit, unknown bit, zero access or unlisted want value; T9.5's `EXCLUSIVE4_1`; T9.6's `OPEN_DOWNGRADE` through T9.4's translation; D11's ranges), which it passes to the service's `Refuse`; `NFS4ERR_ADMIN_REVOKED` is outside the list and advances it too | MUST | RFC 21 §4.2; RFC 14 §2.8; RFC 17 §3.1 (`Refuse`), as batch two's RFC 17 pull request amends it | T9.2, T9.4, T9.5, T9.6, T9.7, T9.8 |
+| R26 | Every in-sequence reply advances the owner's sequence, refusals included, except `NFS4ERR_STALE_CLIENTID`, `NFS4ERR_STALE_STATEID`, `NFS4ERR_BAD_STATEID`, `NFS4ERR_BAD_SEQID`, `NFS4ERR_BADXDR`, `NFS4ERR_RESOURCE`, `NFS4ERR_NOFILEHANDLE` and `NFS4ERR_MOVED`; a refusal the service makes before its table's step advances it too, and so does an NFSv4.0 refusal the adapter makes in translation (T9.4's want bit, unknown bit, zero access, unlisted want value or a name `checkComponent` refuses; T9.5's `EXCLUSIVE4_1`; T9.6's `OPEN_DOWNGRADE` through T9.4's translation; D11's ranges), which it passes to the service's `Refuse`; `NFS4ERR_ADMIN_REVOKED` is outside the list and advances it too | MUST | RFC 21 §4.2; RFC 14 §2.8; RFC 17 §3.1 (`Refuse`), as batch two's RFC 17 pull request amends it | T9.2, T9.4, T9.5, T9.6, T9.7, T9.8 |
 | R27 | An owner's seqid after `0xFFFFFFFF` is 0, a stateid's `seqid` wraps to 1; the adapter does no arithmetic on either beyond D6's | invariant | RFC 21 §4.2 | T9.6, T9.7 |
 | R28 | A `LOCK` that introduces a lock owner carries the open owner's seqid beside the new lock owner's first one (`open_to_lock_owner4`), as `Seqs.Owner` and `Seqs.NewOwner`, and is sequenced against the open owner; every later `LOCK` and `LOCKU` of that lock owner is numbered per lock owner | MUST | RFC 21 §4.2; RFC 14 §2.8 | T9.8 |
 | R29 | The last reply per NFSv4.0 owner is held only in the gateway node that sent it, and a retransmission of the owner's last sequenced request is answered with it, calling nothing; one the node no longer holds is answered as the service judges its seqid | MUST | RFC 21 §4.2 | T9.7 |
@@ -629,8 +629,8 @@ internal/vfs/
 
 **Subtask T9.4 estimate: 3.5 man-days.**
 
-- **Track:** C. **Depends on:** T9.3, T5.1, T8.2, T8.10. T8.2 for the `Adapter` bytes codec and
-  T8.10 for the `StaleClient` row its NFSv4.0 refusal answers: no E8 session subtask, since `nfsharness` runs the member with a `protocol.State` the test builds,
+- **Track:** C. **Depends on:** T9.3, T5.1, T8.2. T8.2 for the `Adapter` bytes codec. Not T8.10:
+  the `StaleClient` row its NFSv4.0 refusal answers is already on `develop`, and no E8 session subtask is needed, since `nfsharness` runs the member with a `protocol.State` the test builds,
   its client confirmed by `Propose` and `Connect` straight on `memory.New`.
 - **Covers:** R4, R7, R16, R17, R18, R20, R21, R22, R24, R25, R26, R42, R43, R44, R45, R47, R48, R61.
 - **Deliverables:** `open.go`: the `share_access` and `share_deny` translation into `Access`,
@@ -640,15 +640,21 @@ internal/vfs/
   v4.0 seqid as `Seqs`; over NFSv4.0, `Resolve` setting `Call.Client` from the open owner's client
   ID and the handler reading `Record`'s `ClientRecNFS4.Minor` through T8.2's `DecodeClientRec` first
   (R7); one `Open`; the reply's stateid, `OPEN4_RESULT_CONFIRM` from `Confirm`,
-  `OPEN4_RESULT_LOCKTYPE_POSIX`, `change_info4` from the result's `Dir`, `OPEN_DELEGATE_NONE`;
+  `OPEN4_RESULT_LOCKTYPE_POSIX`, `change_info4` zero with `atomic` false (a `decision:`: an `OPEN`
+  that creates nothing changes no directory; T9.5's create gives it from the result's `Dir`), `OPEN_DELEGATE_NONE`;
   the new file made current with its stateid through `setStateid`, the helper every member that
   returns a stateid uses: the service's `StateRef` spelled by `pkg/vfs`'s codec with its `seqid`
   and set as `Cur`'s stateid with `SetFH`, refusing the zero `StateRef`, which the codec spells as
   the anonymous stateid (T9.6's NFSv4.1 `CLOSE` sets the special invalid stateid as current, D6,
   by a path of its own that accepts tag 0); the drain role, a flush for the delegation-current
   claims and none otherwise; the rows of `ErrShareViolation` (`NFS4ERR_SHARE_DENIED`), `NoGrace`,
-  `NoReclaim` and `ReclaimConflict`; `FuzzShareAccess`; golden files of `share_access` and
-  `share_deny` pairs and claim types; the row's `Cacheable` false (D12). Opens with no create only: the create is T9.5. Consumed by
+  `NoReclaim` and `ReclaimConflict`, of `ErrDeletePending` (`NFS4ERR_ACCESS`, R20), and of the type
+  refusals `OPEN` meets (`NFS4ERR_SYMLINK`; from NFSv4.1 `NFS4ERR_WRONG_TYPE` for a type neither
+  regular, a directory nor a symbolic link); `pkg/vfs`'s `ReadAttributes` and `WriteAttributes`
+  exported beside the other rights, which R16 needs; `FuzzShareAccess`; golden files of `share_access` and
+  `share_deny` pairs and claim types; the row's `Cacheable` false (D12). Opens with no create only:
+  `OPEN4_CREATE` is refused `NFS4ERR_NOTSUPP`, through `Refuse` under NFSv4.0, a `ponytail:` until
+  T9.5 serves the create. Consumed by
   T9.5 to T9.11, E10's T10.4, which offers delegations here, and E6's T6.4 through T9.5.
 - **Acceptance criteria:**
   - Each access and deny pair, under NFSv4.0 and NFSv4.1, reaches `Open` as the golden neutral
@@ -694,7 +700,8 @@ internal/vfs/
 - **Deliverables:** `open.go`'s create: `UNCHECKED4`, `GUARDED4`, `EXCLUSIVE4` and
   `EXCLUSIVE4_1` into the `OpenRequest`'s disposition and `CreateArgs`, the verifier into
   `CreateArgs.Verifier`, `createattrs` through E5's translation (T5.5's, which T5.6's `CREATE` uses) for `UNCHECKED4`, `GUARDED4` and
-  `EXCLUSIVE4_1`, none for `EXCLUSIVE4`; the reply's `attrset`; an `EXCLUSIVE4_1` under NFSv4.0 refused `NFS4ERR_INVAL` with `Refuse` as
+  `EXCLUSIVE4_1`, none for `EXCLUSIVE4`; the reply's `attrset` and `change_info4` from the result's
+  `Dir`; T9.4's interim `NFS4ERR_NOTSUPP` refusal of `OPEN4_CREATE` and its `ponytail:` removed; an `EXCLUSIVE4_1` under NFSv4.0 refused `NFS4ERR_INVAL` with `Refuse` as
   its one call (D2). Consumed by T9.11 and E6's T6.4,
   which adds `acl` and `mode_umask` to the same call.
 - **Acceptance criteria:**
