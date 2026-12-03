@@ -1089,9 +1089,10 @@ them and decides nothing about identity:
   hand-over write, before it writes a version; one that also meets a running
   join or rotation is answered `joined`, which a retry cannot clear, rather
   than the retryable `operation_running`. That write is refused `409`
-  `operation_running` while a `join-domain` or a `rotate-machine-password`
-  runs (§4.6), reading the running operations tracked, so no version a running
-  join or rotation did not take becomes current under it. A crash between the
+  `operation_running` while a `join-domain`, a `rotate-machine-password` or a
+  `leave-domain` runs (§4.6), reading the running operations tracked, so no
+  version a running join, rotation or leave did not take becomes current
+  under it. A crash between the
   two writes, or a refusal of the second, leaves an audited version no join
   uses; it derives no key and the secure channel never signs in with it ([RFC 18 §3.5](rfc-18-identity.md#3.5%20NTLMv2),
   as the RFC 18 plan amends it), and the next join or rotation supersedes it. The
@@ -1111,9 +1112,10 @@ them and decides nothing about identity:
   ([RFC 13 §7](rfc-13-configuration.md#7.%20Secrets)). A rotation is refused
   `409` while a join runs, and a join while a rotation runs, each reading the
   other's running operations tracked in the write that creates its own. `leave-domain` undoes the join, online with an administrator credential held
-  as the join's is, or offline with none: refused `409` `not_joined` on an
-  installation not joined, and `409` `operation_running` while a join or a
-  rotation runs, and each of those while it runs
+  as the join's is, disabling the computer account or deleting it when asked,
+  or offline with none: refused `409` `not_joined` on an installation not
+  joined, and `409` `operation_running` while a join or a rotation runs, and
+  each of those, the scheduled rotation included, while it runs
   ([RFC 18 §3.5](rfc-18-identity.md#3.5%20NTLMv2)). `test-directory` checks that every node reaches the
   directory the record names, and reports each node's answer. The join's
   state is the installation record's `Join` ([RFC 16 §2.3](rfc-16-metadata-store.md#2.3%20Server-wide%20and%20control-plane%20entities), as the RFC 18 plan
@@ -1213,6 +1215,7 @@ this table is all of them:
 | `test-directory` | installation | `admin` | yes | §3.5, [RFC 18 §5.1](rfc-18-identity.md#5.1%20What%20a%20directory%20provides) |
 | `join-domain` | installation | `admin` | yes | §3.5, [RFC 18 §3.5](rfc-18-identity.md#3.5%20NTLMv2) |
 | `rotate-machine-password` | installation | `admin` | yes | §3.5, [RFC 18 §3.5](rfc-18-identity.md#3.5%20NTLMv2) |
+| `leave-domain` | installation | `admin` | yes | §3.5, [RFC 18 §3.5](rfc-18-identity.md#3.5%20NTLMv2) |
 | `cancel` | operation | the role that may start its kind | no | §4.6 |
 
 An operation's `Kind` is an `OpKind`, a closed set read from this table and
@@ -1457,8 +1460,8 @@ against, and every node computes the same digest:
   evidence for keeping each version for a record's life.
 
 **A call that carries or issues a credential keeps no idempotency record.**
-Sign-in, refresh, `POST /auth/password`, `:set-password`, API-token creation and
-`join-domain`, online or offline, **MUST NOT** carry an `Idempotency-Key` — one is refused `400` — and the server
+Sign-in, refresh, `POST /auth/password`, `:set-password`, API-token creation,
+`join-domain` and `leave-domain`, each online or offline, **MUST NOT** carry an `Idempotency-Key` — one is refused `400` — and the server
 records neither their digest nor their answer, so no token, password or digest
 of one is kept anywhere but §5.3's hashes. **Sign-out** carries no
 `Idempotency-Key` either, refused `400` the same way, for another reason: an
@@ -1485,7 +1488,12 @@ its session gone. A retry is a new call:
   new operation ID; while the first join runs, its write is refused `409`
   `operation_running` and the hold ends with the request
   ([RFC 18 §3.5](rfc-18-identity.md#3.5%20NTLMv2), as the RFC 18 plan amends it); once it has ended, the
-  retry starts a second join.
+  retry starts a second join;
+- a retried **`leave-domain`** is refused `409` `operation_running` while the
+  first leave runs, and `409` `not_joined` once the first one's first step has
+  committed; an online one's credential is handed over again under a new
+  operation ID, and the hold ends with the request
+  ([RFC 18 §3.5](rfc-18-identity.md#3.5%20NTLMv2)).
 
 > decision: credential calls are not idempotent, because replaying their answer
 > means storing a usable credential for the record's 24 h, which §5.3's
@@ -1591,7 +1599,7 @@ An error is an `application/problem+json` body (RFC 9457) with these fields:
 name, and the API adds only its own: `unauthenticated`, `forbidden`,
 `generation_mismatch`, `precondition_required`, `idempotency_mismatch`,
 `managed`, `operation_running`, `not_cancellable`, `last_admin`, `not_a_copy`,
-`joined`, `password_change_required`, `throttled`, `starting`, `unavailable`. One component
+`joined`, `not_joined`, `password_change_required`, `throttled`, `starting`, `unavailable`. One component
 error is answered by the API's own code instead of its name: a failed sign-in,
 RFC 18's `ErrLogonFailure`, is `401` `unauthenticated`, so a refused credential
 reads as any other missing or refused token and the body tells no failure
@@ -1605,7 +1613,7 @@ status, and a test proves it total (§12):
 | `401` | no valid token; a failed sign-in (`ErrLogonFailure`) |
 | `403` | the role does not permit the call; a token that may only change its password |
 | `404` | no such resource, or one the caller may not know exists |
-| `409` | the resource's state refuses it: `ErrStale`, `ErrLocked`, `ErrMoving`, `ErrDelay`, a bound setting, a managed record, an operation running, the last admin, a namespace that is not a copy, a joined installation (`joined`) |
+| `409` | the resource's state refuses it: `ErrStale`, `ErrLocked`, `ErrMoving`, `ErrDelay`, a bound setting, a managed record, an operation running, the last admin, a namespace that is not a copy, a joined installation (`joined`), an installation not joined (`not_joined`) |
 | `412`, `428` | §4.4 and §4.5 |
 | `422` | an idempotency key reused with another request |
 | `429` | sign-in throttled (§5.3), code `throttled`, so `api_sign_ins_total` counts it as that result |

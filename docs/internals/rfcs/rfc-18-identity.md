@@ -1090,7 +1090,9 @@ naming the missing credential, and is run again with a takeover. An online join 
 refuse a computer account that already exists, naming it, unless the request
 explicitly takes it over: `identity.netbios_name` defaults to `DITTOFS`, so a
 second installation joining the same domain would otherwise reset the first's
-password and break it. A takeover sets the password in the same order.
+password and break it. A takeover sets the password in the same order, and
+clears `ADS_UF_ACCOUNTDISABLE` in the account's `userAccountControl`, so a
+join after a leave (below) re-enables the account the leave disabled.
 The online join creates the object over LDAP on its pinned controller with TLS
 verified as §5.1's connection is, against the record's trust roots; v1's join
 kept an opt-in `InsecureSkipVerify`, which is dropped here too.
@@ -1143,7 +1145,7 @@ installation refuses to change; a local principal's `qualified` spelling
 DNS service records, with fail-over between them, unless the directory record
 names a domain controller address (and optionally a DNS server), which is then
 used alone (§5.1). **The join's state is stored**, on the `Installation`
-record's `Join` (RFC 16 §2.3), written by the join's and the rotation's steps,
+record's `Join` (RFC 16 §2.3), written by the join's, the rotation's and the leave's steps,
 so it outlives the operation's record and a restart: whether the installation
 is joined, the account's name, the computer object's owner and any value of
 its `msDS-AllowedToActOnBehalfOfOtherIdentity` (§3.4's decision), and the last
@@ -1216,24 +1218,37 @@ previous version once the retention passes follows, and changes none of them.
 ([RFC 23 §4.6](rfc-23-control-plane.md#4.6%20Long-running%20operations)),
 `leave-domain`, that undoes a join: the installation stops acting as the
 computer account first, then, online, disables the account at a domain
-controller. It takes a mode. An **online** leave takes an administrator
-credential, held as an online join's is: in the memory of the node that took
-it, under the operation's ID before the record that creates the operation is
-written, never stored, logged or put in the operation's record. An **offline**
-leave takes none and never asks a domain controller; it reports the account
-left behind, for an administrator to disable or delete. A leave of an
-installation that is not joined is refused `409` `not_joined` before its first
-step. A leave is refused `409` `operation_running` while a `join-domain` or a
-`rotate-machine-password` runs, and each of those while a leave runs, each
-reading the other's running operations in the write that creates its own, as a
-join and a rotation already do.
+controller, or deletes it when the request asks to. It takes a mode. An
+**online** leave takes an administrator credential, held as an online join's
+is: in the memory of the node that took it, under the operation's ID before the
+record that creates the operation is written, never stored, logged or put in
+the operation's record. An **offline** leave takes none and never asks a domain
+controller; it reports the account left behind, for an administrator to
+disable or delete. A leave of an installation that is not joined is refused
+`409` `not_joined` at the request, in the write that creates the operation; a
+resumed leave never checks it, since its own first step made the installation
+not joined. A leave is refused `409` `operation_running` while a `join-domain`
+or a `rotate-machine-password` runs, and each of those while a leave runs, the
+scheduled rotation included, each reading the other's running operations in
+the write that creates its own, as a join and a rotation already do; so is an
+offline join's hand-over write
+([RFC 23 §3.5](rfc-23-control-plane.md#3.5%20Users%2C%20groups%2C%20grants%20and%20netgroups)).
 
 Its first step is one transaction, and needs no domain controller: it writes
 the `Installation` record's `Join` not joined, with its account, owner,
-delegation, names and last rotation cleared, and deletes every version of the
-machine password's `Secret`, clearing `Installation.MachinePassword`, the
-unconfirmed versions a failed join or rotation kept (above) included. From the
-`Apply` that delivers it, within a second of its commit (§7.2), each node:
+delegation, names and last rotation cleared, and records the account's name
+with the step in the operation, since `Join` no longer holds it. Not joined
+alone stops every use of the machine password: no node derives a key from it,
+sets up a secure channel with it or rotates it while `Join` reads not joined
+(below). Its versions stay sealed under `Installation.MachinePassword`, which
+still names them, so none is orphaned: a later join seals its own beside them
+and prunes them once it is joined, as it prunes those a failed join kept
+(above). A leave would delete them in a step after the first, outside its
+transaction, but [RFC 16 §3](rfc-16-metadata-store.md#3.%20Interfaces%2C%20by%20consumer)
+has no delete of a whole secret, its current version included, and
+[RFC 13 §7](rfc-13-configuration.md#7.%20Secrets)'s `Delete` waits on one.
+From the `Apply` that delivers the first step, within a second of its commit
+(§7.2), each node:
 
 - closes its secure channel and sets up no other, so
   `machine_account_unhealthy` clears, and the installation's
@@ -1243,10 +1258,13 @@ unconfirmed versions a failed join or rotation kept (above) included. From the
   and the CHALLENGE advertises `identity.netbios_name` as when no pass-through
   is configured;
 - **MUST** refuse every call on an established pass-through session. Resolution
-  refuses a `Secret` identity bound to a directory principal on an installation
-  not joined: local NTLM refuses a directory principal (above), so every such
-  identity came through pass-through, and no field is added to the evidence
-  to tell them apart. The `State` that carries the leave is a new one, so no
+  refuses a `Secret` identity whose evidence carries SIDs on an installation
+  not joined: only a pass-through reply gives a `Secret` identity SIDs (§3.1's
+  `Evidence`), while local NTLM and a delete-on-close mark resolved at the last
+  close ([RFC 14 §9.4](rfc-14-open-state.md#9.4%20Delete%20on%20close)) give
+  none, so no field is added to the evidence to tell them apart. A mark a
+  pass-through session made still runs its unlink, as one an NTLM session made
+  does once NTLM is off. The `State` that carries the leave is a new one, so no
   cached caller built under the joined one is served (§7.1);
 - drops every key derived from the machine password, with no retention: a new
   ticket for one of the computer account's names is refused, as a ticket for a
@@ -1255,8 +1273,9 @@ unconfirmed versions a failed join or rotation kept (above) included. From the
 - stops scheduling rotations.
 
 A Kerberos context set up before the leave under a derived key keeps its
-identity until its evidence's `Expires`, the ticket's end, at most the 10-hour
-maximum ticket lifetime plus the clock skew (decision below). A local NTLM
+identity until its evidence's `Expires`, the ticket's end time, which the
+domain's ticket policy sets: 10 hours by default in Active Directory, the
+lifetime §3.3's retention assumes (decision below). A local NTLM
 session, a Kerberos context under an imported keytab key, and every share
 grant, ACL entry and principal record, directory or minted machine, are left as
 they were: the directory record is not the join, so the directory, its cache
@@ -1265,46 +1284,59 @@ account's name and is changeable again, and an imported key for a name the
 account held is no longer refused (§3.3). A share whose `MinProof` is `Ticket`
 admits only callers whose ticket names a service an imported key still
 covers: a client that fetched a ticket for one of the account's names fails
-sign-in, an SMB client then offers NTLM, which `MinProof` `Ticket` refuses
-(above), and an NFS `sec=krb5` mount of such a name fails. The leave's first
-step reports, in the operation's progress, the service names that stop
-accepting tickets and the shares whose `MinProof` is `Ticket`, so an operator
-sees what it cut before the controller is asked.
+sign-in, one that falls back to NTLM is refused by `MinProof` `Ticket`
+(above), and an NFS `sec=krb5` mount of such a name fails.
 
 An online leave's second step pins one domain controller, found as a join
-finds one, and over LDAP with TLS verified as §5.1's connection is, sets
-`ACCOUNTDISABLE` in the computer object's `userAccountControl`, or deletes the
-object when the request asks to. It is done when the pinned controller reads
-the account disabled, or reads no such account after a delete or for an
-account already gone; an account already disabled is left as it is. A
-controller that could not be asked retries, and one unanswered for an hour
-fails the step, naming it, as a join's does. A step resumed without the
-credential, after a restart or on another node, fails, naming the missing
-credential and the account. Either failure leaves the installation left, since
-the first step has committed: the operation fails naming the account and what
-was not done to it, and an administrator disables or deletes it by hand. A
-leave's result names the account, the controller, and whether the account was
-disabled, deleted, or left as it was.
+finds one, and over LDAP with TLS verified as §5.1's connection is, finds the
+computer object by the account's name and sets `ADS_UF_ACCOUNTDISABLE` (`0x2`)
+in its `userAccountControl` (MS-ADTS 2.2.16), or deletes the object when the
+request asks to. It is done when the pinned controller reads the account
+disabled, or reads no such account after a delete or for an account already
+gone; an account already disabled is left as it is. A controller that could
+not be asked retries, and one unanswered for an hour fails the step, naming
+it, as a join's does. A step resumed without the credential, after a restart
+or on another node, fails, naming the missing credential and the account.
+Either failure leaves the installation left, since the first step has
+committed: the operation fails naming the account and what was not done to
+it, and an administrator disables or deletes it by hand.
 
-The route's audit record is the `leave-domain` action on the installation, with
-its mode and whether it deletes, never the credential; like a join, a leave
-keeps no idempotency record (RFC 23 §4.5), so no digest of its body is kept.
-A join after a leave is a join of an installation that is not joined: an online
-one finds the disabled account and is refused unless it takes it over, which
-sets a new password, and re-enables the account only if the join's own steps
-say so (open question 3 below).
+A leave's result names the account, the controller, whether the account was
+disabled, deleted, or left as it was, the service names that stopped accepting
+tickets and the shares whose `MinProof` is `Ticket`; a leave that fails names
+the same account, service names and shares in its problem
+([RFC 23 §4.7](rfc-23-control-plane.md#4.7%20Errors)).
+The route's audit record names the `leave-domain` call, the installation as
+its target and the operation's ID as its outcome
+([RFC 23 §6](rfc-23-control-plane.md#6.%20The%20audit)); the mode and whether
+it deletes are the operation's parameters, as a join's are, and the credential
+is in neither. Like a join, a leave keeps no idempotency record
+([RFC 23 §4.5](rfc-23-control-plane.md#4.5%20Idempotency)), so no digest of
+its body is kept. A join after a leave is a join of an installation that is
+not joined: an online one finds the disabled account and is refused unless it
+takes it over, which sets a new password and re-enables the account (above).
+
+> decision: an online leave disables the computer account by default and
+> deletes it only when the request asks to. A disable can be undone, keeps the
+> object's SID for any ACL outside the installation that names it, and lets a
+> later join take the account over and re-enable it. Its ceiling is §3.4's
+> second one, which a delete would remove: the disabled object's owner can
+> still re-enable it and set its password. Overturned if deployments are shown
+> to leave disabled computer objects behind that nobody removes; the default
+> then becomes delete.
 
 > decision: a leave stops the installation acting as the account before it asks
 > the domain controller, never after. The other order, a crash between the two,
-> leaves an installation recorded joined whose account the controller refuses:
-> every pass-through and every ticket for its names fails, with nothing in the
-> record saying why. This order leaves at worst an account the controller still
-> accepts, whose password the leave has deleted, so nothing on the installation
-> can sign in as it; its ceiling is §3.4's second one: the object's owner can
-> still set its password or its delegation and receive tickets clients ask for
-> its names. The leave's result names the account for that reason. Overturned if
-> an operation can hold both writes in one step, which a domain controller
-> outside the store's transaction rules out.
+> leaves an installation recorded joined whose account the controller has
+> disabled or deleted, with nothing in the record saying why the secure channel
+> and pass-through then fail. This order leaves at worst an account the
+> controller still accepts, whose password versions nothing on the installation
+> uses, so nothing on it signs in as the account; its ceiling is §3.4's second
+> one: the object's owner can still set its password or its delegation and
+> receive tickets clients ask for its names. The leave's result names the
+> account for that reason. Overturned if an operation can hold both writes in
+> one step, which a domain controller outside the store's transaction rules
+> out.
 
 > decision: a Kerberos context set up under a derived key runs to its ticket's
 > end rather than being refused at the leave, because the evidence does not
@@ -2654,9 +2686,9 @@ RFC 16's conformance suite's, not repeated here.
 | online join | 1 | Stop an online join between sealing the password and creating the account, and resume it in the same process: the account is created once, with the sealed password, and the channel signs in. Stop it there again and restart identity before resuming: the join fails, naming the missing administrator credential, and run again with a takeover it joins. Stop it after creating the account, restart and resume: joined with no credential. Join again under the same name: refused, naming the account, its password unchanged; with a takeover asked: joined, the password sealed before it is set. Make the pinned domain controller unreachable for an hour on the injected clock: the join fails, naming it, and a join run again pins another. | a password only the controller knows; a second installation breaking the first; a join wedged on a controller that is gone |
 | offline join | 1 | Offline-join an account whose `msDS-SupportedEncryptionTypes` lacks AES, and one without the attribute: both refused. One that advertises it: joined, with the service names it holds reported, and the password the administrator handed over rotated: a ticket under a key derived from it is refused, before the rotations and after them. Stop the join after storing the handed-over password, restart identity over the same store and resume: the version is still marked `HandedOver` and derives no key, the join resumes its rotations, and it is done only once the second is confirmed. Before then, a pass-through sign-in is refused; after it, a controller that refuses the new password is not signed in to with the handed-over one. After the join, the handed-over password sets up no secure channel at the controller, being neither its current nor its previous password. Fail the second closing rotation after its set reached the controller, so the join fails: the installation is not joined, the `Installation` record says so after a restart, both versions it set kept, unconfirmed, and the rest it sealed pruned; an offline join run again after a reset completes, and only then are the kept versions pruned. Between the two closing rotations, set a password at the in-memory controller over a channel the handed-over password authenticates, once before the second rotation reads its tag and once after: the join fails both times, naming the number read, and is not joined. |  a join whose tickets are all refused; a service key its creator still knows; a join left without Kerberos by a crash before its rotation; the handed-over password signing the secure channel; the creator's password still the controller's previous one; a creator's set between the closing rotations passed as a mismatch; a failed join pruning a password the controller holds |
 | machine account health | 1 | Fail the secure channel to every domain controller: `machine_account_unhealthy` raised; restore one: cleared. Fail a rotation, then restore the channel and restart identity: `machine_password_rotation_failed` raised until a rotation completes. Hold a node from reporting the previous version past the rotation's schedule: raised. Make a rotation's pinned controller unreachable for an hour on the injected clock after it set the password: the rotation fails, naming it, raised, and tickets under both the sealed and the previous version still verify. Fail two rotations in a row, then complete one: the second sets the first's sealed version rather than sealing another, at most one unconfirmed version is in force, and the secure channel signs in throughout. Fail a rotation after the controller took its set, then run the next: it probes, finds the version accepted and does not set it again, and the account's key version number rises once. A confirm whose number differs from the tag: the rotation completes, the mismatch reported and counted, the tag unchanged, and a ticket under the controller's number verifies. A confirm at a controller that no longer accepts the sealed version: the rotation fails, naming it. | a failed rotation hidden by a reconnect; a rotation stuck behind a lagging node or a controller that is gone; versions piling up across failed rotations; a re-set that moves the number past its tag; a rotation that never completes on a mismatch |
-| offline leave | 1 | Joined to the in-memory domain controller, set up a pass-through NTLM session, a Kerberos context under a derived key, one under an imported key for another name, and a local NTLM session; leave offline and apply. The pass-through session's next call: refused; a new pass-through sign-in: `ErrLogonFailure` counted `unknown_domain`; a new ticket for the computer account's names: refused; the derived-key context served until its `Expires` on the injected clock, then refused, and its SMB re-authentication refused at once; the imported-key and local sessions: served. The store holds no machine password version, `Join` reads not joined after a restart, `identity.netbios_name` accepts a change, a keytab import for one of the account's names is accepted, both conditions are clear, and the in-memory controller still holds the account, enabled, named in the result. | a pass-through session outliving the leave; a derived key kept for a retention; a machine password left sealed; a leave that touched sessions it does not own |
-| online leave | 1 | Leave online: the in-memory controller reads the account disabled, and with delete asked, gone; the result says which. Stop the leave after its first step and restart identity before resuming: the installation reads left, and the operation fails naming the missing credential and the account, still enabled. Make the pinned controller unreachable for an hour on the injected clock: the step fails naming it, the installation left. Leave a joined installation while a rotation runs, and start a join and a rotation while a leave runs: each refused `409` `operation_running`. Leave an installation not joined: refused `409` `not_joined`. Join online again after a leave: refused, naming the account, until the join takes it over. | a leave whose controller step runs first; a credential outliving its operation; a leave racing a rotation's set; a second leave that touches a domain the installation never joined |
-| leave against Active Directory | 1 | In `integration/ad-dc`, join online, leave online: the real controller reads `userAccountControl` with `ACCOUNTDISABLE` set, and a secure channel as the account is refused; join again with a takeover, leave with delete: the object is gone. | a disable the in-memory controller accepts and Active Directory does not |
+| offline leave | 1 | Joined to the in-memory domain controller, set up a pass-through NTLM session, a Kerberos context under a derived key, one under an imported key for another name, and a local NTLM session; leave offline and apply. The pass-through session's next call: refused; a new pass-through sign-in: `ErrLogonFailure` counted `unknown_domain`; a new ticket for the computer account's names: refused; the derived-key context served until its `Expires` on the injected clock, then refused, and its SMB re-authentication refused at once; the imported-key and local sessions, and a delete-on-close a Kerberos session under the imported key marked, resolved at its last close: served. No machine password version derives a key or signs in a secure channel, `Join` reads not joined after a restart, `identity.netbios_name` accepts a change, a keytab import for one of the account's names is accepted, both conditions are clear, and the in-memory controller still holds the account, enabled, named in the result. | a pass-through session outliving the leave; a derived key kept for a retention; a machine password still used once not joined; a leave that touched sessions it does not own |
+| online leave | 1 | Leave online: the in-memory controller reads the account disabled, and with delete asked, gone; the result says which. Stop the leave after its first step and restart identity before resuming: the installation reads left, and the operation fails naming the missing credential and the account, still enabled. Make the pinned controller unreachable for an hour on the injected clock: the step fails naming it, the installation left. Leave a joined installation while a rotation runs, and start a join and a rotation while a leave runs: each refused `409` `operation_running`. Leave an installation not joined: refused `409` `not_joined`. Join online again after a leave: refused, naming the account, until the join takes it over, which leaves the account enabled. Leave while a failed rotation's sealed version is in force: after the leave no version, that one included, signs in a secure channel, and a later join prunes them all once joined. | a leave whose controller step runs first; a credential outliving its operation; a leave racing a rotation's set; a second leave that touches a domain the installation never joined |
+| leave against a real domain controller | 1 | In `integration/ad-dc`, join online, leave online: the Samba AD controller reads `userAccountControl` with `ADS_UF_ACCOUNTDISABLE` set; join again with a takeover: the account is enabled and the join completes; leave with delete: the object is gone. | a disable or a re-enable the in-memory controller accepts and a real controller does not |
 | rogue domain controller | 1 | In `integration/ad-dc`, a fault wrapper around the client's connection to the real domain controller changes one byte of the server credential in `NetrServerAuthenticate3`'s reply, which the controller computed after accepting the client's: it fails to verify (MS-NRPC 3.1.4.1), the channel is refused, and no NTLM response is sent. A controller that does not hold the machine password, a second domain's among them, refuses the client's credential first and never reaches this check. | pass-through to whoever answers on the address |
 | zeroed secure channel reply | 1 | In `integration/ad-dc`, through the same fault wrapper: zero the server challenge in `NetrServerReqChallenge`'s reply, and the channel is refused before `NetrServerAuthenticate3` is sent; zero the server credential in `NetrServerAuthenticate3`'s reply, and it is refused. A unit row refuses a challenge of one byte repeated, and a reply whose all-zero server credential equals the one the client computed from such a challenge. | a server challenge or credential the set-up accepts though §3.5 refuses it |
 | NETLOGON wire | 1 | In `integration/ad-dc`, through the same fault wrapper. Drop the connection after a pass-through's `NetrLogonSamLogonEx` with a wrong password was written: `ErrUnavailable`, the request not sent again, and the account's `badPwdCount` up by one; drop it before the request was written: sent once on a new connection. The client's `NetrServerAuthenticate3` offers no RC4, and with the AES flag cleared in the flags the reply negotiates, the channel is refused. Every `NetrLogonSamLogonEx` the wrapper passes carries a Netlogon verifier at the privacy level. | a bad password counted twice toward lockout; a channel negotiated down from AES; a logon sent unsealed |
@@ -2765,10 +2797,6 @@ their markers, with what would overturn each.
    channels to domain controllers under one machine account invalidate each
    other's channels (§3.5) is unmeasured; if they do, pass-through needs one
    machine account per node, or one node holding the channel for all.
-3. **A join after a leave.** A leave that disables the account makes the next
-   online join take it over (§3.5); whether that takeover re-enables the
-   account, or the join refuses a disabled account until an administrator
-   re-enables it by hand.
 
 ## Appendix A — prior art
 

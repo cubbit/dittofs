@@ -116,7 +116,9 @@ Kerberos and pass-through on an installation joined offline to an explicit contr
   (E8's D8).
 - Moving the fixture's branches onto `feat/storage-v2`, `test/ad-dc-join` among them, and the
   `integration/ad-dc` cell's place in its plan job's select: E6's T6.1, their one owner.
-- Leaving the domain: the deferral ledger row "Leaving the domain".
+- Leaving the domain (RFC 18 §3.5): its runner kind is this epic's once #4515 is scheduled (the RFC 23
+  plan's ledger row "Leaving the domain's runner kind"), its route and `dfsctl` command the RFC 23
+  plan's (the RFC 18 plan's ledger row "Leaving the domain's route and `dfsctl` command").
 - A rotation waiting on every node, and `test-directory`'s answer from every node: the deferral
   ledger row "A machine password's rotation waiting on every node", which §9 asks to widen.
 - Pass-through's semaphore and waits as settings: the deferral ledger row "Pass-through's semaphore

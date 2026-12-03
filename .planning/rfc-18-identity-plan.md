@@ -1693,7 +1693,9 @@ This epic waits for an SMB adapter serving through the node (S3).
 
   #4050's A5 also settles the rotation's order, sealing before setting at the domain controller, as
   RFC 18 §3.5 orders it. A user's `krb` spelling (RFC 18 §4.2) is a field of the user,
-  written by RFC 23 §3.5's edit, in the same epic.
+  written by RFC 23 §3.5's edit, in the same epic. RFC 18 §3.5 now defines leaving the domain,
+  `leave-domain`, after these epics were broken down: its runner kind is epic 7's, as the join's
+  is, and its route and `dfsctl` command are the RFC 23 plan's, both tracked by #4515 (§6.1).
 - **O6. One machine account, several nodes** (RFC 18 §12 item 2) is unmeasured, and matters only
   with a second node (§4.3 above).
 - **O7. Estimates least certain.** Epic 7 depends on how much of v1's secure channel survives the
@@ -1771,6 +1773,8 @@ What the plan knowingly does not build. Each row cites the section that defers i
 | Caches charged to RFC 24's connection-state pool, not fixed counts | §4.3's `ponytail:` | RFC 24 plan | RFC 24's plan lands |
 | A machine password's rotation waiting on every node; one machine account, several nodes (RFC 18 §12 item 2) | §4.3's `ponytail:`, O6 | unowned | a second node |
 | Pass-through's semaphore count and its 5 s waits as settings | §4.3's `ponytail:`, D5: a constant 10 per node, Windows' `MaxConcurrentApi` default, and fixed waits | unowned | a deployment shows sign-ins answered `ErrUnavailable` with the controller below its own limit |
+| Leaving the domain's route and `dfsctl` command: `leave-domain` in RFC 23 §4.1 and §4.5, `409` `not_joined`; its runner kind is epic 7's, as the join's is (#4515) | O5: RFC 18 §3.5 defined the leave after RFC 23's plan was broken down | RFC 23 plan (#4050) | #4515 is scheduled |
+| Deleting the machine password's versions at a leave (RFC 18 §3.5's leave), in a step after its first | RFC 16 §3 has no delete of a whole secret, its current version included, and RFC 13 §7's `Delete` refuses until it has one (`pkg/secrets/delete.go`); until then the versions stay sealed, used by no path while `Join` reads not joined, and a later join prunes them | RFC 16 | RFC 16 §3 gains a whole-secret delete |
 | Interop against a Windows Server domain controller: online and offline join, pass-through, a Windows client's ticket | O11: CI has only Samba AD (§1.5 rule 8) | unowned | v1.0's release candidate is cut |
 | "roles grant nothing" | §1.4: RFC 23 §12's row | RFC 23 plan (#4050) | its epic that runs RFC 23 §12 |
 | Listing every user or group record: machines, unnamed users and unnamed groups, which `ControlPlane.Users` and `ControlPlane.Groups` leave out because they walk the name index (RFC 16 §3; RFC 18 §2.4 gives a machine no name, §5.1 leaves a directory group without one) | E2: no RFC asks for it, and no RFC 23 endpoint lists them; T2.3's `UnnamedPrincipals` conformance case pins the subset | RFC 23 plan (#4050) | an RFC 23 endpoint that lists machines, unnamed users or unnamed groups, which brings an RFC 16 §3 amendment for a walk of the `U‖` and `G‖` records |
