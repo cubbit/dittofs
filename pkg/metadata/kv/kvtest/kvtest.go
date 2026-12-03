@@ -788,9 +788,6 @@ func testNow(t *testing.T, s kv.KV) {
 	}
 }
 
-// A transaction at each limit commits, and one past it is refused; conflict
-// ranges count toward TxnBytes; one held open past Age aborts and is retried.
-// The parts whose limits are too large to reach in a test are skipped.
 // testFreeing: with room to spare, an Update marked as freeing space commits
 // its writes and removals as an unmarked one does.
 func testFreeing(t *testing.T, s kv.KV) {
@@ -811,6 +808,9 @@ func testFreeing(t *testing.T, s kv.KV) {
 	}
 }
 
+// A transaction at each limit commits, and one past it is refused; conflict
+// ranges count toward TxnBytes; one held open past Age aborts and is retried.
+// The parts whose limits are too large to reach in a test are skipped.
 func testLimits(t *testing.T, s kv.KV) {
 	l := s.Limits()
 	if l.TxnEntries < 0 || l.TxnBytes <= 0 || l.Key <= 0 || l.Value <= 0 || l.Age <= 0 {

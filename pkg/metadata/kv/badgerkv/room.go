@@ -38,7 +38,7 @@ func floor(memTable, value int64) int64 {
 // margin, so a memtable that fills and rotates still finds its new log and
 // the table its flush writes backed.
 func freeingFloor(memTable int64) int64 {
-	return 2*memTable + floorMargin
+	return floor(memTable, 0)
 }
 
 // refused reports whether a commit is refused with free bytes free under a
