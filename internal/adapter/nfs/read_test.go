@@ -1,0 +1,100 @@
+package nfs
+
+import (
+	"bytes"
+	"testing"
+
+	"github.com/cubbit/dittofs/pkg/vfs"
+	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
+)
+
+// The NFSv4 operation codes and statuses the tests below send and read (RFC
+// 7530 sections 13 and 16, RFC 8881 section 15.1).
+const (
+	codeGetFH        = 10
+	codePutFH        = 22
+	codeRead         = 25
+	nfs4ErrResource  = 10018
+	nfs4ErrRepTooBig = 10066
+)
+
+// compoundOf is a COMPOUND call of minor version minor, its tag empty,
+// holding the members, each its operation code and arguments.
+func compoundOf(xid, minor uint32, members ...[]byte) []byte {
+	args := words(0, minor, uint32(len(members)))
+	for _, m := range members {
+		args = append(args, m...)
+	}
+	return call(xid, progNFS, 4, 1, none, args...)
+}
+
+// readOf is a READ of count bytes from off under the anonymous stateid.
+func readOf(off uint64, count uint32) []byte {
+	b := append(words(codeRead), make([]byte, 16)...)
+	return append(b, words(uint32(off>>32), uint32(off), count)...)
+}
+
+// putFH is a PUTFH of h.
+func putFH(h vfs.Handle) []byte {
+	return append(words(codePutFH), opaque(h)...)
+}
+
+// Over loopback, through core, a COMPOUND of PUTFH, READ and GETFH is
+// answered NFS4_OK with its three results: the READ's data, lent to the reply
+// as a segment of its own, goes out in the one record after the COMPOUND's
+// head, which the runner rewrites in the reply's first part with the final
+// status and count, and the GETFH's handle follows it (RFC 20 section 5.3).
+func TestAReadsDataGoesOutBetweenItsCompoundsResults(t *testing.T) {
+	d := leakChecked(t)
+	mem := d.VFS.(*memory.Service)
+	mem.OpenToEveryone(t)
+	made, err := mem.Create(t.Context(), mem.Admin(), mem.Store.Root, []byte("f"), vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o644)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mem.Write(t.Context(), mem.Admin(), vfs.Anonymous(made.Handle), 0, []byte("hello"), vfs.FileSync); err != nil {
+		t.Fatal(err)
+	}
+	c := dial(t, serve(t, d, nfsSettings(only4)))
+	got := ask(t, c, compoundOf(1, 0, putFH(made.Handle), readOf(0, 64), words(codeGetFH)))
+	want := append(accepted(1, 0, 0, 0, 3, codePutFH, 0, codeRead, 0, 1), opaque([]byte("hello"))...)
+	want = append(append(want, words(codeGetFH, 0)...), opaque(made.Handle)...)
+	if !bytes.Equal(got, want) {
+		t.Errorf("PUTFH, READ, GETFH answered\n%x\nwant\n%x", got, want)
+	}
+}
+
+// The reply bound counts each member's result head: a COMPOUND of PUTFH, two
+// READs of 1 MiB and 30 GETFHs, whose members' bounds sum within the record
+// cap once the first READ is lowered to 76 bytes, has its 33 result heads,
+// 264 bytes, leave that READ no byte, so it is refused whole before any
+// member runs, which spares the NFSv4.1 COMPOUND a SEQUENCE: NFS4ERR_RESOURCE
+// over NFSv4.0 and NFS4ERR_REP_TOO_BIG over NFSv4.1, with no results, one
+// refusal counted; and the connection serves the next COMPOUND (RFC 20
+// sections 4.3 and 4.7, RFC 21 section 2.3).
+func TestTheReplyBoundCountsEachMembersResultHead(t *testing.T) {
+	d := leakChecked(t)
+	mem := d.VFS.(*memory.Service)
+	root := mem.Store.Root
+	c := dial(t, serve(t, d, nfsSettings(only4)))
+	members := [][]byte{putFH(root), readOf(0, 1<<20), readOf(1<<20, 1<<20)}
+	for range 30 {
+		members = append(members, words(codeGetFH))
+	}
+	for _, tc := range []struct {
+		minor, status uint32
+	}{{0, nfs4ErrResource}, {1, nfs4ErrRepTooBig}} {
+		before := recorded(t, d.Metrics, "adapter_refusals_total", "nfs4")
+		xid := 10 + tc.minor
+		if got, want := ask(t, c, compoundOf(xid, tc.minor, members...)), accepted(xid, 0, tc.status, 0, 0); !bytes.Equal(got, want) {
+			t.Errorf("minor %d: answered %x, want %x", tc.minor, got, want)
+		}
+		if got := recorded(t, d.Metrics, "adapter_refusals_total", "nfs4") - before; got != 1 {
+			t.Errorf("minor %d: %v refusals counted, want the one", tc.minor, got)
+		}
+	}
+	got := ask(t, c, compoundOf(20, 0, putFH(root), words(codeGetFH)))
+	if want := append(accepted(20, 0, 0, 0, 2, codePutFH, 0, codeGetFH, 0), opaque(root)...); !bytes.Equal(got, want) {
+		t.Errorf("the next COMPOUND answered %x, want %x", got, want)
+	}
+}

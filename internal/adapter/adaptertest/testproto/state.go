@@ -397,13 +397,10 @@ func appendHead(b []byte, s core.Status, tag []byte, n int) []byte {
 
 // asResult is a member's invocation as a compound's result: its body follows
 // the result head encodeResult wrote, whose length it sets, so a reader finds
-// the next result; and its bound counts that head, which its room holds.
+// the next result. Its bound is the body's alone: the runner counts the head
+// beside it.
 func asResult(inv core.Invocation) core.Invocation {
-	bound, enc := inv.Bound, inv.Encode
-	inv.Bound = func(r *core.Request, room int) (int, error) {
-		n, err := bound(r, room-resultHead)
-		return resultHead + n, err
-	}
+	enc := inv.Encode
 	inv.Encode = func(out *resources.Buf, v core.Version) error {
 		at := len(out.B)
 		if at < 4 {

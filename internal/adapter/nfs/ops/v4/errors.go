@@ -12,6 +12,10 @@ import (
 // errIllegal is ILLEGAL's error: an operation code no minor version defines.
 var errIllegal = errors.New("nfs4: an operation code no minor version defines")
 
+// errNotSupp is the error of an operation a minor version defines that this
+// server does not serve.
+var errNotSupp = errors.New("nfs4: an operation this server does not serve")
+
 // The refusals EXCHANGE_ID answers that no service error stands for, each its
 // own status (RFC 8881 section 18.35.4).
 var (
@@ -71,6 +75,21 @@ var symlinkLookups = []uint32{opLookup, opLookupp}
 // NFSv4.0, which has none, NFS4ERR_ISDIR for a directory and NFS4ERR_INVAL
 // for another type (RFC 8881 section 15.2, RFC 7530 section 13.2).
 var typedSetAttr = []uint32{opSetAttr}
+
+// ioOps are READ and WRITE, the I/O whose lock or share mode conflict is
+// NFS4ERR_LOCKED (RFC 21 section 11.5).
+var ioOps = []uint32{opRead, opWrite}
+
+// readOps is READ, whose failures of the data after a short read are answered
+// as the client's next READ meets them (RFC 21 section 11.5).
+var readOps = []uint32{opRead}
+
+// typedIO are READ, WRITE and COMMIT, whose refusal for the file's type, of a
+// file that holds no content and is no directory, is NFS4ERR_SYMLINK for a
+// symbolic link and NFS4ERR_WRONG_TYPE for another type from NFSv4.1 and,
+// over NFSv4.0, NFS4ERR_INVAL (RFC 8881 sections 18.22.3 and 18.32.3, RFC
+// 7530 section 16.23.4).
+var typedIO = []uint32{opRead, opWrite, opCommit}
 
 // from41 is NFSv4.1 and later.
 var from41 = &core.Range{First: 1, Last: lastMinor}
@@ -159,6 +178,8 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrIsDir}, Ops: typedSetAttr, Versions: from41, Status: core.Status(wire.NFS4ErrWrongType)},
 		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrInvalid}, Ops: typedSetAttr, Versions: from41, Status: core.Status(wire.NFS4ErrWrongType)},
 		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrInvalid, Symlink: true}, Ops: typedSetAttr, Versions: from41, Status: core.Status(wire.NFS4ErrWrongType)},
+		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrInvalid}, Ops: typedIO, Versions: from41, Status: core.Status(wire.NFS4ErrWrongType)},
+		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrInvalid, Symlink: true}, Ops: typedIO, Versions: from41, Status: core.Status(wire.NFS4ErrSymlink)},
 		core.ErrorRow{Err: vfs.ErrAccess, Status: core.Status(wire.NFS4ErrAccess)},
 		core.ErrorRow{Err: vfs.ErrStale, Status: core.Status(wire.NFS4ErrStale)},
 		// decision: ErrInvalid names no cause, so it is answered by
@@ -172,6 +193,25 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: vfs.ErrNameTooLong, Status: core.Status(wire.NFS4ErrNameTooLong)},
 		core.ErrorRow{Err: vfs.ErrDelay, Status: core.Status(wire.NFS4ErrDelay)},
 		core.ErrorRow{Err: vfs.ErrIO, Status: core.Status(wire.NFS4ErrIO)},
+		core.ErrorRow{Err: vfs.ErrUnavailable, Ops: readOps, Status: core.Status(wire.NFS4ErrDelay)},
+		core.ErrorRow{Err: vfs.ErrCorrupt, Ops: readOps, Status: core.Status(wire.NFS4ErrIO)},
+		core.ErrorRow{Err: vfs.ErrLost, Ops: readOps, Status: core.Status(wire.NFS4ErrIO)},
+		core.ErrorRow{Err: vfs.ErrIncomplete, Status: core.Status(wire.NFS4ErrIO)},
+		core.ErrorRow{Err: vfs.ErrInconsistent, Status: core.Status(wire.NFS4ErrIO)},
+		core.ErrorRow{Err: vfs.ErrLocked, Ops: ioOps, Status: core.Status(wire.NFS4ErrLocked)},
+		core.ErrorRow{Err: vfs.ErrShareViolation, Ops: ioOps, Status: core.Status(wire.NFS4ErrLocked)},
+		core.ErrorRow{Err: vfs.ErrGrace, Status: core.Status(wire.NFS4ErrGrace)},
+		core.ErrorRow{Err: vfs.ErrReadOnly, Status: core.Status(wire.NFS4ErrROFS)},
+		// Only a permanent capacity refusal or a logical quota is no space;
+		// a transient one is ErrDelay, above, however long it lasts. A
+		// share-wide or project quota is the mounted volume's room, a user or
+		// group quota what rquota reports against (RFC 21 section 11.5).
+		core.ErrorRow{Err: vfs.ErrNoSpace, Status: core.Status(wire.NFS4ErrNoSpc)},
+		core.ErrorRow{Err: vfs.ErrQuota, Status: core.Status(wire.NFS4ErrNoSpc)},
+		core.ErrorRow{Err: &vfs.QuotaError{Scope: vfs.QuotaShare}, Status: core.Status(wire.NFS4ErrNoSpc)},
+		core.ErrorRow{Err: &vfs.QuotaError{Scope: vfs.QuotaProject}, Status: core.Status(wire.NFS4ErrNoSpc)},
+		core.ErrorRow{Err: &vfs.QuotaError{Scope: vfs.QuotaUser}, Status: core.Status(wire.NFS4ErrDQuot)},
+		core.ErrorRow{Err: &vfs.QuotaError{Scope: vfs.QuotaGroup}, Status: core.Status(wire.NFS4ErrDQuot)},
 		// decision: ErrWrongSecurity is NFS4ERR_WRONGSEC on whatever
 		// operation meets it, though RFC 8881 section 2.6.3.1.1.7 allows it
 		// only on the put-filehandle operations, LOOKUP, LOOKUPP and OPEN:
@@ -202,6 +242,7 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: core.ErrNotSupported, Status: core.Status(wire.NFS4ErrNotSupp)},
 		core.ErrorRow{Err: core.ErrVersion, Status: core.Status(wire.NFS4ErrOpIllegal)},
 		core.ErrorRow{Err: errIllegal, Status: core.Status(wire.NFS4ErrOpIllegal)},
+		core.ErrorRow{Err: errNotSupp, Status: core.Status(wire.NFS4ErrNotSupp)},
 		core.ErrorRow{Err: errPerm, Status: core.Status(wire.NFS4ErrPerm)},
 		core.ErrorRow{Err: errNoEnt, Status: core.Status(wire.NFS4ErrNoEnt)},
 		core.ErrorRow{Err: errNotSame, Status: core.Status(wire.NFS4ErrNotSame)},

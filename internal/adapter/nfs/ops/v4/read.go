@@ -1,0 +1,89 @@
+package v4
+
+import (
+	"context"
+
+	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
+	"github.com/cubbit/dittofs/internal/adapter/translate"
+	"github.com/cubbit/dittofs/pkg/resources"
+)
+
+// readArgs is READ4args (RFC 8881 section 18.22): the stateid the read is
+// made under, the offset and the count asked.
+type readArgs struct {
+	Stateid stateid4
+	Offset  uint64
+	Count   uint32
+}
+
+// readRes is READ4res past its status: READ4resok on a success, its fail arm
+// void.
+type readRes struct {
+	Ok *readResOk `xdr:"arm"`
+}
+
+// readResOk is READ4resok: whether the data reaches the file's end, and the
+// data, a segment of its own lent to the reply, never copied in (RFC 20
+// section 5.3).
+type readResOk struct {
+	EOF  bool
+	Data *resources.Buf `xdr:"max=1048576"`
+}
+
+// readFixed is a READ reply's bytes but its data's: the codec's largest
+// encoding less transferSize's.
+var readFixed = new(readRes).MaxWire(0) - transferSize
+
+// readBound is READ's Bound. Where SEQUENCE has set the session's budget, it
+// lowers room by what the grant, ca_maxresponsesize, falls short of the record
+// cap; room already counts every member's result head. It clamps the count to
+// transferSize and to what room then holds past the reply's fixed bytes, whole
+// XDR units so the padding fits, and answers the reply's size at that count. A
+// count room cannot hold one byte of is not ok; a count of 0 stays 0 (RFC 21
+// section 2.3, RFC 20 sections 4.3 and 4.7).
+func readBound(r *core.Request, a *readArgs, room int) (int, bool) {
+	if st := r.State.(*protocol.State); st.Budgeted {
+		room -= wire.MaxRecord - st.Grant
+	}
+	a.Count = min(a.Count, transferSize)
+	if left := (room - readFixed) &^ (wire.XDRUnit - 1); int(a.Count) > left {
+		if left < wire.XDRUnit {
+			return readFixed, false
+		}
+		a.Count = uint32(left)
+	}
+	return readFixed + (int(a.Count)+wire.XDRUnit-1)&^(wire.XDRUnit-1), true
+}
+
+// read answers READ: the stateid read as openRef reads it for an operation
+// that changes no data, then one Read of the current filehandle through that
+// open, its bytes into a buffer lent to the reply as its data, at the window
+// translate.ReadWindow gives its offset and count.
+//
+// ponytail: the data's buffer is a fresh slice per READ, outside the pools;
+// its bytes are charged once, by the reply reservation core takes at the
+// row's Bound, which counts the data. Take it from the reply pool when core
+// releases the handler's reference once the reply is encoded, and a profile
+// shows the allocation.
+func (h *Handlers) read(ctx context.Context, r *core.Request, a readArgs) (readRes, error) {
+	ref, err := openRef(a.Stateid, r.State.(*protocol.State).Cur.FH, false)
+	if err != nil {
+		return readRes{}, err
+	}
+	off, count := translate.ReadWindow(a.Offset, a.Count)
+	var dst []byte
+	if count > 0 {
+		dst = make([]byte, count)
+	}
+	n, eof, err := translate.ShortRead(h.VFS.Read(ctx, r.Call, ref, off, dst))
+	if err != nil {
+		return readRes{}, err
+	}
+	ok := &readResOk{EOF: eof}
+	if n > 0 {
+		ok.Data = &resources.Buf{B: dst[:n]}
+	}
+	return readRes{Ok: ok}, nil
+}

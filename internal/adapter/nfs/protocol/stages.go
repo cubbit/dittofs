@@ -286,8 +286,9 @@ func argsOf(hd header, gh *gssHeader) []byte {
 // AUTH_NONE verifier and a mismatch's two versions, or the accepted header
 // with what wire.AppendStatus writes, an NLM cookie's bytes among them; for a
 // COMPOUND, its status, its tag as it came and its results count, with the
-// one result's head a reply that fails before or at a member writes beside
-// the members' bounds (RFC 20 section 4.7). An RPCSEC_GSS call's reply also
+// result head of a member that does not decode, which core counts only where
+// one does not, beside each decoded member's own (RFC 20 section 4.7). An
+// RPCSEC_GSS call's reply also
 // has room for the verifier the GSS stage signs it with and the transform its
 // service adds in place (RFC 20 section 4.7). A probe's bound is the accepted
 // header with its STARTTLS verifier body (RFC 9289 section 4.1).

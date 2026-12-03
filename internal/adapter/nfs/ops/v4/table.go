@@ -18,23 +18,34 @@ const (
 	opIllegal = 10044 // OP_ILLEGAL
 
 	opAccess        = 3  // OP_ACCESS
+	opCommit        = 5  // OP_COMMIT
+	opDelegPurge    = 7  // OP_DELEGPURGE
 	opGetAttr       = 9  // OP_GETATTR
 	opGetFH         = 10 // OP_GETFH
 	opLookup        = 15 // OP_LOOKUP
 	opLookupp       = 16 // OP_LOOKUPP
 	opNVerify       = 17 // OP_NVERIFY
+	opOpenAttr      = 19 // OP_OPENATTR
 	opPutFH         = 22 // OP_PUTFH
 	opPutPubFH      = 23 // OP_PUTPUBFH
 	opPutRootFH     = 24 // OP_PUTROOTFH
+	opRead          = 25 // OP_READ
 	opRestoreFH     = 31 // OP_RESTOREFH
 	opSaveFH        = 32 // OP_SAVEFH
 	opSecInfo       = 33 // OP_SECINFO
 	opSetAttr       = 34 // OP_SETATTR
 	opVerify        = 37 // OP_VERIFY
+	opWrite         = 38 // OP_WRITE
 	opExchangeID    = 42 // OP_EXCHANGE_ID
 	opCreateSession = 43 // OP_CREATE_SESSION
+	opGetDeviceInfo = 47 // OP_GETDEVICEINFO
+	opGetDeviceList = 48 // OP_GETDEVICELIST
+	opLayoutCommit  = 49 // OP_LAYOUTCOMMIT
+	opLayoutGet     = 50 // OP_LAYOUTGET
+	opLayoutReturn  = 51 // OP_LAYOUTRETURN
 	opSecInfoNoName = 52 // OP_SECINFO_NO_NAME
 	opSequence      = 53 // OP_SEQUENCE
+	opSetSSV        = 54 // OP_SET_SSV
 )
 
 // lastMinor is the highest minor version the table serves: NFSv4.2.
@@ -72,6 +83,15 @@ func Table(h *Handlers) *core.OpTable {
 	verifyRow.Role = core.RoleContext
 	nverifyRow := from(0, core.Row[verifyArgs, void](opNVerify, "NVERIFY", core.NeedsFH, h.nverify))
 	nverifyRow.Role = core.RoleContext
+	writeRow := from(0, core.Row[writeArgs, writeRes](opWrite, "WRITE", core.NeedsFH, h.write))
+	writeRow.Cacheable = true
+	commitRow := from(0, core.Row[commitArgs, commitRes](opCommit, "COMMIT", core.NeedsFH, h.commit))
+	commitRow.Role = core.RoleFlush
+	unsupported := func(first core.Version, code uint32, name string) *core.Op {
+		return from(first, core.Row[illegalArgs, void](code, name, core.NeedsNothing, h.unsupported))
+	}
+	layoutReturnRow := unsupported(1, opLayoutReturn, "LAYOUTRETURN")
+	layoutReturnRow.Role = core.RoleRelease
 	members := core.NewOpTable(memberErrors(), false,
 		from(0, core.Row[illegalArgs, illegalRes](opIllegal, "ILLEGAL", core.NeedsNothing, h.illegal)),
 		putFHRow,
@@ -89,11 +109,23 @@ func Table(h *Handlers) *core.OpTable {
 		setAttrRow,
 		verifyRow,
 		nverifyRow,
+		writeRow,
+		commitRow,
+		unsupported(0, opOpenAttr, "OPENATTR"),
+		unsupported(0, opDelegPurge, "DELEGPURGE"),
+		unsupported(1, opSetSSV, "SET_SSV"),
+		unsupported(1, opLayoutGet, "LAYOUTGET"),
+		unsupported(1, opLayoutCommit, "LAYOUTCOMMIT"),
+		layoutReturnRow,
+		unsupported(1, opGetDeviceInfo, "GETDEVICEINFO"),
+		unsupported(1, opGetDeviceList, "GETDEVICELIST"),
 		from(1, core.Row[exchangeIDArgs, exchangeIDRes](opExchangeID, "EXCHANGE_ID", core.NeedsNothing, h.ExchangeID)),
 		from(1, core.Row[createSessionArgs, createSessionRes](opCreateSession, "CREATE_SESSION", core.NeedsNothing, h.CreateSession)),
 		sequenceRow,
 	)
 	wrapBounds(members)
+	members.Ops[opRead] = wrapBound(from(0, core.Row[readArgs, readRes](opRead, "READ", core.NeedsFH, h.read,
+		core.Hooks[readArgs]{Bound: readBound})), true)
 	members.ReadOp, members.EncodeResult = readOp, encodeResult
 	t := core.NewOpTable(compoundErrors(), false, nullRow, &core.Op{
 		Code:       wire.ProcCompound,
@@ -137,13 +169,12 @@ func wrapBounds(members *core.OpTable) {
 // wrapper holds no count of asks.
 //
 // A row that clamps its own reply, a READ, is held to the grant by its own hook,
-// which lowers the room core hands it by State.Grant's shortfall from the record
-// cap and by one result head for each member after SEQUENCE, since no bound counts
-// a member's head; once that hook has run the wrapper clears the marker, so no
-// member after it is refused for the bytes it left of the grant, a truncated
-// reply's rest being the client's next call (RFC 20 section 4.3). The cached size
-// is not lowered by a clamp: it is checked and debited for the READ and every
-// member after it.
+// which lowers the room core hands it, every member's result head counted in it,
+// by State.Grant's shortfall from the record cap; once that hook has run the
+// wrapper clears the marker, so no member after it is refused for the bytes it
+// left of the grant, a truncated reply's rest being the client's next call (RFC
+// 20 section 4.3). The cached size is not lowered by a clamp: it is checked and
+// debited for the READ and every member after it.
 //
 // decision: the debit is the bound the hook answers, the unit of the record cap,
 // not the bytes the reply then writes, which are never more. Overturned if a

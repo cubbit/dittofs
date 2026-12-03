@@ -1,13 +1,15 @@
-# The NFSv4 members' table's rows for the errors the file-handle, name and
-# attribute operations meet, by hand from RFC 21 section 11.5 and the nfsstat4
-# values of RFC 8881 section 15.1 and RFC 7530 section 13: one line per error
-# and the operations it is met on, then the status answered under NFSv4.0,
-# NFSv4.1 and NFSv4.2, in decimal, or "-" where the minor version does not
-# define the operation. A service error's name is pkg/vfs's, NotDir(symlink)
-# and NotDir(other) its TypeError of ErrNotDir naming a symbolic link and
-# another type, Invalid(symlink), Invalid(other) and IsDir(other) its
-# TypeError of ErrInvalid and ErrIsDir likewise; a lower-case name is a
-# refusal of the adapter's own, which no service error stands for.
+# The NFSv4 members' table's rows for the errors the file-handle, name,
+# attribute and I/O operations meet, and for the operations this server does
+# not serve, by hand from RFC 21 section 11.5 and the nfsstat4 values of RFC
+# 8881 section 15.1 and RFC 7530 section 13: one line per error and the
+# operations it is met on, then the status answered under NFSv4.0, NFSv4.1
+# and NFSv4.2, in decimal, or "-" where the minor version does not define the
+# operation. A service error's name is pkg/vfs's, NotDir(symlink) and
+# NotDir(other) its TypeError of ErrNotDir naming a symbolic link and another
+# type, Invalid(symlink), Invalid(other) and IsDir(other) its TypeError of
+# ErrInvalid and ErrIsDir likewise, and Quota(share), Quota(project),
+# Quota(user) and Quota(group) its QuotaError of each scope; a lower-case
+# name is a refusal of the adapter's own, which no service error stands for.
 #
 # error             operations                                                 4.0    4.1    4.2
 ErrNotFound         PUTROOTFH,PUTPUBFH,LOOKUP,LOOKUPP,SECINFO                  2      2      2
@@ -67,3 +69,36 @@ attr-not-supp       VERIFY,NVERIFY                                             1
 not-comparable      VERIFY,NVERIFY                                             22     22     22
 not-same            VERIFY                                                     10027  10027  10027
 same                NVERIFY                                                    10009  10009  10009
+ErrAccess           READ,WRITE,COMMIT                                          13     13     13
+ErrStale            READ,WRITE,COMMIT                                          70     70     70
+ErrInvalid          READ,WRITE,COMMIT                                          22     22     22
+IsDir(other)        READ,WRITE,COMMIT                                          21     21     21
+Invalid(symlink)    READ,WRITE,COMMIT                                          22     10029  10029
+Invalid(other)      READ,WRITE,COMMIT                                          22     10083  10083
+ErrDelay            READ,WRITE,COMMIT                                          10008  10008  10008
+Delay(conflict)     READ,WRITE,COMMIT                                          10008  10008  10008
+Delay(resources)    READ,WRITE,COMMIT                                          10008  10008  10008
+Delay(commit)       READ,WRITE,COMMIT                                          10008  10008  10008
+ErrWrongSecurity    READ,WRITE,COMMIT                                          10016  10016  10016
+ErrIO               READ,WRITE,COMMIT                                          5      5      5
+expired             READ,WRITE,COMMIT                                          13     13     13
+ErrLocked           READ,WRITE                                                 10012  10012  10012
+ErrShareViolation   READ,WRITE                                                 10012  10012  10012
+ErrGrace            READ,WRITE                                                 10013  10013  10013
+bad-stateid         READ,WRITE                                                 10025  10025  10025
+ErrUnavailable      READ                                                       10008  10008  10008
+ErrCorrupt          READ                                                       5      5      5
+ErrLost             READ                                                       5      5      5
+ErrIncomplete       READ                                                       5      5      5
+ErrInconsistent     WRITE                                                      5      5      5
+ErrReadOnly         WRITE                                                      30     30     30
+ErrNoSpace          WRITE                                                      28     28     28
+ErrQuota            WRITE                                                      28     28     28
+Quota(share)        WRITE                                                      28     28     28
+Quota(project)      WRITE                                                      28     28     28
+Quota(user)         WRITE                                                      69     69     69
+Quota(group)        WRITE                                                      69     69     69
+fbig                WRITE                                                      27     27     27
+not-supp            OPENATTR,DELEGPURGE                                        10004  10004  10004
+not-supp            SET_SSV,LAYOUTGET,LAYOUTCOMMIT,LAYOUTRETURN                -      10004  10004
+not-supp            GETDEVICEINFO,GETDEVICELIST                                -      10004  10004

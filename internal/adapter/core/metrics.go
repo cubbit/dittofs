@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/metrics"
+	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -273,6 +274,7 @@ type tableSeries struct {
 	protocolSeries
 	protocol                              string
 	member                                bool            // the table is a compound row's Members
+	result                                int             // a member's result head, as its EncodeResult writes it; 0 off a Members
 	chains                                map[uint32]Call // by operation code
 	heldRequests, heldBytes, holdRefusals adder
 	shortened                             adder                  // a compound's members whose bound their room lowered
@@ -471,6 +473,14 @@ func (sh *shared) newTable(p string, t *OpTable, member bool) *tableSeries {
 	}
 	for code, op := range t.Ops {
 		ts.chains[code] = sh.chain(op, ts)
+	}
+	if member {
+		// One head is as long as any other (OpTable.EncodeResult), so one
+		// written here measures every member's; checkTables refused a table
+		// whose EncodeResult fails, so the write has no error to answer.
+		var b resources.Buf
+		_ = t.EncodeResult(&b, 0, 0, 0)
+		ts.result = len(b.B)
 	}
 	return ts
 }

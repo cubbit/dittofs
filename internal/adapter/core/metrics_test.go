@@ -503,7 +503,8 @@ func TestSeriesResolvedOncePerServer(t *testing.T) {
 // no series. It accepts testproto's tables, whose version 1 compound row's
 // Members hold that table's names, one table two listeners list, checked
 // once, two tables of different Protocols that share a name, and two
-// compound rows of one table that name one Members table, one table.
+// compound rows of one table that name one Members table, one table. It
+// refuses a compound row's Members whose EncodeResult writes no result head.
 func TestNewServerChecksTheListedTables(t *testing.T) {
 	p := testproto.New(adapter.Deps{})
 	v1, v2 := p.Tables()[0], p.Tables()[1]
@@ -523,6 +524,14 @@ func TestNewServerChecksTheListedTables(t *testing.T) {
 	}
 	lists := func(tables ...*core.OpTable) []core.Listener {
 		return []core.Listener{tcp(listing{p, tables}, 0, "a")}
+	}
+	noHead := func(c *core.OpTable) {
+		row := *c.Ops[testproto.OpCompound]
+		members := *row.Members
+		members.EncodeResult = func(*resources.Buf, uint32, core.Status, core.Version) error { return errors.New("no head") }
+		row.Members = &members
+		c.Ops = maps.Clone(c.Ops)
+		c.Ops[row.Code] = &row
 	}
 	twoCompounds := func(c *core.OpTable) {
 		second := *c.Ops[testproto.OpCompound]
@@ -545,6 +554,7 @@ func TestNewServerChecksTheListedTables(t *testing.T) {
 		{"two tables, neither setting Versions", lists(with(v2, every), with(v2, every)), "both hold the row"},
 		{"two tables, one setting Versions", lists(with(v2, every), v2), "both hold the row"},
 		{"two tables whose Versions overlap", lists(with(v2, at(1, 2)), v2), "both hold the row"},
+		{"a Members table whose EncodeResult fails", lists(with(v1, noHead)), "writes no result head"},
 		{"a member's name in another table of its versions", lists(with(v1, only(testproto.OpCompound)), with(v2, only(testproto.OpEcho), at(1, 1))), "both hold the row echo"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

@@ -1,0 +1,10 @@
+# Its reply: NFS4ERR_NOTSUPP, as this server serves no named attributes (RFC 21 section 8.2).
+00000051  # xid
+00000001  # REPLY
+00000000  # MSG_ACCEPTED
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000000  # SUCCESS
+00002714  # NFS4ERR_NOTSUPP
+00000000  # tag: empty
+00000001  # one result
+00000013 00002714  # OP_OPENATTR, NFS4ERR_NOTSUPP

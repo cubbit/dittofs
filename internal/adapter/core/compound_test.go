@@ -369,10 +369,10 @@ func TestTheQuarter(t *testing.T) {
 		quarter := pool.Charge(4 << 10) // the small class's charge
 		m := metrics.New("v", "c")
 		s := newServed(t, 4*quarter, adapter.Deps{Metrics: m})
-		// Each Echo's result is 12 bytes and its payload; the compound's
-		// header, head with its 4-byte tag and one result head take 68.
-		fits := testproto.Msg{Op: testproto.OpEcho, Payload: make([]byte, 4<<10-68-12-1)}
-		over := testproto.Msg{Op: testproto.OpEcho, Payload: make([]byte, 4<<10-68-12+1)}
+		// Each Echo's result is its head and its payload, beside the
+		// compound's header and head with its 4-byte tag.
+		fits := testproto.Msg{Op: testproto.OpEcho, Payload: make([]byte, 4<<10-headerLen-compoundHead-resultHead-1)}
+		over := testproto.Msg{Op: testproto.OpEcho, Payload: make([]byte, 4<<10-headerLen-compoundHead-resultHead+1)}
 		s.compound(1, over)
 		r := s.read()
 		if r.Status != testproto.StatusReplyTooBig {
@@ -451,6 +451,15 @@ func readOf(res testproto.Result) (eof bool, data []byte) {
 	return res.Body[0] == 1, res.Body[1:]
 }
 
+// The widths of testproto's compound reply beside headerLen: the compound's
+// head with the 4-byte tag tagOf gives, its status, the tag's length word, the
+// tag and its count, and each result's head, its code, its status and its
+// body's length.
+const (
+	compoundHead = 16
+	resultHead   = 12
+)
+
 // The record cap a compound's members pass, the Echo's hook ignoring its
 // room, refuses the compound before any member runs, counted reply_too_big:
 // the Create after the Echo makes no file. At the cap it runs, its payload
@@ -468,9 +477,10 @@ func TestTheRecordCapRefusesACompoundPastIt(t *testing.T) {
 		return []testproto.Msg{{Op: testproto.OpPutFH, Handle: s.root}, {Op: testproto.OpEcho, Payload: payload},
 			empty, empty, empty, empty, {Op: testproto.OpCreate, Name: name}}
 	}
-	// The compound's ReplyLen, its header, its head with a 4-byte tag and
-	// one result's head, takes 68, and the seven results' heads 12 each.
-	at := record - 68 - 7*12
+	// The record: the header, the compound's head and each result's head,
+	// the Echo's payload its only body. ReplyLen's one more result head, for
+	// a member that does not decode, is not counted where every member does.
+	at := record - headerLen - compoundHead - len(of(nil, ""))*resultHead
 	s.compound(1, of(make([]byte, at+1), "a")...)
 	r := s.read()
 	if hd, rs, err := testproto.Results(r.Body); r.Status != testproto.StatusReplyTooBig || err != nil || !headIs(hd, testproto.StatusReplyTooBig, tagOf(1)) || len(rs) != 0 || s.creates() != 0 {
@@ -483,6 +493,130 @@ func TestTheRecordCapRefusesACompoundPastIt(t *testing.T) {
 	s.compound(2, of(payload, "b")...)
 	if st, rs := s.resultsWithOps(); st != testproto.StatusOK || len(rs) != 7 || !bytes.Equal(rs[1].Body, payload) || s.creates() != 1 {
 		t.Errorf("a compound at the record cap is answered %d with %d results, %d files made; want its payload of %d bytes back intact and one file", st, len(rs), s.creates(), len(payload))
+	}
+}
+
+// lyingEcho has every Echo's Bound answer nothing, so a compound passes every
+// check before its members run whatever an Echo then writes, and its Encode,
+// where not nil, write in place of the Echo's own.
+func lyingEcho(encode func(out *resources.Buf, v core.Version) error) func(core.Protocol) core.Protocol {
+	return echoMember(func(inv core.Invocation) core.Invocation {
+		inv.Bound = func(*core.Request, int) (int, error) { return 0, nil }
+		if encode != nil {
+			inv.Encode = encode
+		}
+		return inv
+	})
+}
+
+// pastTheCap is a compound of eight members, the compound's cap, that makes
+// its record payload bytes past the record cap, its second member an Echo
+// of the payload that takes it there and its last a Create of name: the
+// request, whose members' arguments take fewer bytes than their results'
+// heads, stays within the cap.
+func (s *served) pastTheCap(record, past int, name string) []testproto.Msg {
+	members := []testproto.Msg{{Op: testproto.OpPutFH, Handle: s.root}, {}}
+	for range 5 {
+		members = append(members, testproto.Msg{Op: testproto.OpEcho})
+	}
+	members = append(members, testproto.Msg{Op: testproto.OpCreate, Name: name})
+	payload := record - headerLen - compoundHead - resultHead*len(members) + past
+	members[1] = testproto.Msg{Op: testproto.OpEcho, Payload: make([]byte, payload)}
+	return members
+}
+
+// A record past the cap is refused with the reply-too-big status, logged at
+// error: the members ran, the Create making its file, and the compound is
+// answered its status alone, counted no refusal before running; the
+// connection then answers the next compound. A record at the cap is answered
+// whole.
+func TestARecordPastTheCapIsRefused(t *testing.T) {
+	m, logs := metrics.New("v", "c"), &logSink{}
+	s := newServedOn(t, 64<<20, adapter.Deps{Metrics: m, Logger: logs.logger()}, lyingEcho(nil))
+	_ = s.peer.SetReadDeadline(time.Now().Add(10 * time.Second))
+	record, _ := testproto.New(adapter.Deps{}).Framer().MaxRecord()
+	s.compound(1, s.pastTheCap(record, 1, "a")...)
+	r := s.read()
+	if hd, rs, err := testproto.Results(r.Body); r.Status != testproto.StatusReplyTooBig || err != nil || !headIs(hd, testproto.StatusReplyTooBig, tagOf(1)) || len(rs) != 0 || s.creates() != 1 {
+		t.Errorf("a record one byte past the cap is answered %d, head %d with %d results (%v), %d files made; want the too-big status, no results, and the file its members made", r.Status, hd.Status, len(rs), err, s.creates())
+	}
+	if got, _ := scrape(t, m); got["adapter_refusals_total{protocol="+testproto.Name+",stage=reply_too_big}"] != 0 {
+		t.Errorf("the record past the cap counted %v refusals under reply_too_big, want none: its members ran", got["adapter_refusals_total{protocol="+testproto.Name+",stage=reply_too_big}"])
+	}
+	if e := logs.at(t, "ERROR"); len(e) != 1 || e[0]["msg"] != "a compound's members wrote past their bounds" {
+		t.Errorf("the record past the cap logged %v at error, want the one line naming it", e)
+	}
+	s.compound(2, s.pastTheCap(record, 0, "b")...)
+	if st, rs := s.resultsWithOps(); st != testproto.StatusOK || len(rs) != 8 || s.creates() != 2 {
+		t.Errorf("a record at the cap is answered %d with %d results, %d files made; want its eight results and the second file", st, len(rs), s.creates())
+	}
+}
+
+// A record is measured with the room the security wrap adds: a stage whose
+// ReplyLen counts that room and whose Wrap appends it refuses a record the
+// wrap would take one byte past the cap, and answers one it takes to the cap
+// exactly.
+func TestARecordTheWrapTakesPastTheCapIsRefused(t *testing.T) {
+	const room = 32
+	var sent atomic.Int64
+	wrapped := func(p core.Protocol) core.Protocol {
+		return edited{lyingEcho(nil)(p), func(st *core.Stages) {
+			st.Header, st.Security = grownHeader{st.Header, room}, &grownWrap{st.Security, room, &sent}
+		}}
+	}
+	s := newServedOn(t, 64<<20, adapter.Deps{}, wrapped)
+	_ = s.peer.SetReadDeadline(time.Now().Add(10 * time.Second))
+	record, _ := testproto.New(adapter.Deps{}).Framer().MaxRecord()
+	s.compound(1, s.pastTheCap(record, 1-room, "a")...)
+	if r := s.read(); r.Status != testproto.StatusReplyTooBig {
+		t.Errorf("a record its wrap takes one byte past the cap is answered %d, want the too-big status", r.Status)
+	}
+	s.compound(2, s.pastTheCap(record, -room, "b")...)
+	if r := s.read(); r.Status != testproto.StatusOK || sent.Load() != int64(record) {
+		t.Errorf("a record its wrap takes to the cap is answered %d and sent as %d bytes, want success and the cap's %d", r.Status, sent.Load(), record)
+	}
+}
+
+// grownHeader is the stages' HeaderCodec with room more bytes in every
+// ReplyLen, the room grownWrap adds.
+type grownHeader struct {
+	core.HeaderCodec
+	room int
+}
+
+func (h grownHeader) ReplyLen(hd core.Header) int { return h.HeaderCodec.ReplyLen(hd) + h.room }
+
+// grownWrap is the stages' Security, its Wrap appending room bytes to every
+// reply, as a verifier and a transform do, and keeping the size it sends.
+type grownWrap struct {
+	core.Security
+	room int
+	sent *atomic.Int64
+}
+
+func (w *grownWrap) Wrap(h core.Header, reply *resources.Buf) error {
+	if err := w.Security.Wrap(h, reply); err != nil {
+		return err
+	}
+	reply.B = append(reply.B, make([]byte, w.room)...)
+	w.sent.Store(int64(len(reply.B)))
+	return nil
+}
+
+// A segment lent to the reply counts in the record: an Echo that lends one
+// of the record cap's bytes, past what its Bound answered, is refused with
+// the reply-too-big status, its segment released with the reply.
+func TestALentSegmentPastTheCapIsRefused(t *testing.T) {
+	record, _ := testproto.New(adapter.Deps{}).Framer().MaxRecord()
+	lend := lyingEcho(func(out *resources.Buf, _ core.Version) error {
+		out.Attach(&resources.Buf{B: make([]byte, record)})
+		return nil
+	})
+	s := newServedOn(t, 64<<20, adapter.Deps{}, lend)
+	_ = s.peer.SetReadDeadline(time.Now().Add(10 * time.Second))
+	s.compound(1, testproto.Msg{Op: testproto.OpEcho})
+	if r := s.read(); r.Status != testproto.StatusReplyTooBig {
+		t.Errorf("a lent segment of the cap's %d bytes is answered %d, want the too-big status", record, r.Status)
 	}
 }
 

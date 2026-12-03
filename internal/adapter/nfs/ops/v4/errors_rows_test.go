@@ -55,12 +55,13 @@ func errorLines(t *testing.T) []errorLine {
 	return lines
 }
 
-// Each error the file-handle, name and attribute operations meet is answered,
-// under each of NFSv4.0, NFSv4.1 and NFSv4.2 that defines the operation, by
-// the status the golden table gives it, RFC 21 section 11.5's row: the
-// members' table maps it so, and a service error injected on the call an
-// operation is due is answered so, with nothing past the status but
-// SETATTR's empty attrsset (RFC 21 section 11.6, RFC 20 section 4.5).
+// Each error the file-handle, name, attribute and I/O operations meet, and
+// the operations this server does not serve, is answered, under each of
+// NFSv4.0, NFSv4.1 and NFSv4.2 that defines the operation, by the status the
+// golden table gives it, RFC 21 section 11.5's row: the members' table maps
+// it so, and a service error injected on the call an operation is due is
+// answered so, with nothing past the status but SETATTR's empty attrsset
+// (RFC 21 section 11.6, RFC 20 section 4.5).
 func TestEachErrorHasItsRow(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	errs := map[string]struct {
@@ -99,6 +100,22 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"not-comparable":      {errNotComparable, false},
 		"not-same":            {errAttrsNotSame, false},
 		"same":                {errAttrsSame, false},
+		"ErrUnavailable":      {vfs.ErrUnavailable, true},
+		"ErrCorrupt":          {vfs.ErrCorrupt, true},
+		"ErrLost":             {vfs.ErrLost, true},
+		"ErrIncomplete":       {vfs.ErrIncomplete, true},
+		"ErrInconsistent":     {vfs.ErrInconsistent, true},
+		"ErrLocked":           {vfs.ErrLocked, true},
+		"ErrShareViolation":   {vfs.ErrShareViolation, true},
+		"ErrGrace":            {vfs.ErrGrace, true},
+		"ErrReadOnly":         {vfs.ErrReadOnly, true},
+		"ErrNoSpace":          {vfs.ErrNoSpace, true},
+		"ErrQuota":            {vfs.ErrQuota, true},
+		"Quota(share)":        {&vfs.QuotaError{Scope: vfs.QuotaShare}, true},
+		"Quota(project)":      {&vfs.QuotaError{Scope: vfs.QuotaProject}, true},
+		"Quota(user)":         {&vfs.QuotaError{Scope: vfs.QuotaUser}, true},
+		"Quota(group)":        {&vfs.QuotaError{Scope: vfs.QuotaGroup}, true},
+		"not-supp":            {errNotSupp, false},
 	}
 	ops := map[string]struct {
 		code uint32
@@ -119,6 +136,17 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"GETATTR":         {codeGetAttr, vfs.OpGetAttr, bitmap(1), rn.Mem.Store.Root, nil},
 		"VERIFY":          {codeVerify, vfs.OpGetAttr, fattrVals(u64(0), bitSize), rn.Mem.Store.Root, nil},
 		"NVERIFY":         {codeNVerify, vfs.OpGetAttr, fattrVals(u64(0), bitSize), rn.Mem.Store.Root, nil},
+		"READ":            {codeRead, vfs.OpRead, readArgsOf(anonymous, 0, 4), rn.Mem.Store.Root, nil},
+		"WRITE":           {codeWrite, vfs.OpWrite, writeArgsOf(anonymous, 0, unstable, []byte("d")), rn.Mem.Store.Root, nil},
+		"COMMIT":          {codeCommit, vfs.OpCommit, append(u64(0), words(0)...), rn.Mem.Store.Root, nil},
+		"OPENATTR":        {code: codeOpenAttr},
+		"DELEGPURGE":      {code: codeDelegPurge},
+		"SET_SSV":         {code: codeSetSSV},
+		"LAYOUTGET":       {code: codeLayoutGet},
+		"LAYOUTCOMMIT":    {code: codeLayoutCommit},
+		"LAYOUTRETURN":    {code: codeLayoutReturn},
+		"GETDEVICEINFO":   {code: codeGetDeviceInfo},
+		"GETDEVICELIST":   {code: codeGetDeviceList},
 	}
 	lines := errorLines(t)
 	if len(lines) == 0 {
@@ -150,7 +178,8 @@ func TestEachErrorHasItsRow(t *testing.T) {
 				rn.Faults.Fail(op.call, e.err)
 				wantResult := append(opHead(op.code, want), op.fail...)
 				var due adaptertest.Expect
-				if op.call == vfs.OpSetAttr { // the one mutating call here, made and refused
+				switch op.call {
+				case vfs.OpSetAttr, vfs.OpWrite, vfs.OpCommit: // the mutating calls here, made and refused
 					due.Call = op.call
 				}
 				if got := nfsharness.Member(t, rn, c.members, op.code, c.r, op.args, due); !bytes.Equal(got, wantResult) {

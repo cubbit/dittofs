@@ -315,11 +315,13 @@ func (b *Buf) Charge() int64 {
 
 // Attach ends b's current segment and lends seg as the next one (RFC 20
 // §5.3): a READ's data joins its reply as a segment of its own, never copied.
-// The reply it builds is for the writer's gather, and for a security stage
-// through Head, GrowHead and Join: nothing else reads a message whole — cache
-// it, count it as the span's sent bytes, or rewrite a compound's head in
-// place over reply.B — until the segments ride a copy of their own, as a
-// replay cache must before a cachethis READ lends.
+// The reply it builds is for the writer's gather, for a security stage
+// through Head, GrowHead and Join, for a compound's head, rewritten in place
+// in Head, for a compound's record, measured part by part through
+// AppendBuffers for the record cap and the span's sent bytes, and for a
+// session's slot, which copies every part through AppendBuffers: nothing else
+// reads a message whole, to cache it, until the segments ride a copy of their
+// own.
 // The bytes b held at the call end as one part, seg's follow it, and what the
 // caller appends to b afterwards — the padding and any later result — starts
 // b's bytes over past the part just ended, in b's own charged bytes: appending

@@ -1799,16 +1799,21 @@ service calls, admitted separately
   mutation the client will send again.
 - **No compound holds more than a quarter of the reply pool across its
   members.** The runner reserves a single-reply compound's reply as one charge
-  of its members' summed bounds and `HeaderCodec.ReplyLen` of its header
-  before the first runs, and refuses one whose reservation would pass a quarter of the reply
+  of its members' summed bounds, each with its result head, and
+  `HeaderCodec.ReplyLen` of its header before the first runs, and refuses one whose reservation would pass a quarter of the reply
   pool's ceiling with `ErrReplyTooBig` before any member runs, as a count past
   the cap is (§4.7). Its reply also stays within the protocol's record cap,
-  `Framer.MaxRecord`'s bytes, in every minor version. Each member's bound is
-  first taken for `Framer.MaxRecord`'s bytes less `ReplyLen` of the compound's
-  header, as every request's is (§4.7's `Invocation.Bound`). Before a `READ` or
+  `Framer.MaxRecord`'s bytes, in every minor version. The reply bound counts
+  each member's result head, which `Members.EncodeResult` writes ahead of its
+  reply, beside its bound; the one result head `ReplyLen` holds is the head of
+  a member that does not decode, counted only where one does not (§4.7's
+  `ReplyLen`). Each member's bound is first taken for `Framer.MaxRecord`'s
+  bytes less `ReplyLen` of the compound's header and its own result head, as
+  every request's is (§4.7's `Invocation.Bound`). Before a `READ` or
   `READ_PLUS` runs, its row's `Bound` hook is handed its room, what is left of
-  that cap after `ReplyLen`, the replies before it and the bounds of the
-  members that follow it, and lowers its count to fit; every other hook
+  that cap after `ReplyLen`, the replies before it with their heads, its own
+  result head and the bounds of the members that follow it with theirs, and
+  lowers its count to fit; every other hook
   in a compound ignores the room. A room below one byte refuses the compound with
   `ErrReplyTooBig`, so no `READ` gets a byte it has no room for, and a member
   whose own bound leaves a `READ` no byte, such as a `GETATTR` after it whose
@@ -1816,8 +1821,17 @@ service calls, admitted separately
   before any member runs, against `Framer.MaxRecord` alone, the replies before
   each `READ` counted at their bounds, so such a compound is refused whole, and
   reserves what the clamps leave; one with no `READ` whose bounds pass the cap
-  is refused then too. Just before a member runs, the runner MUST ask its
-  row's `Bound` hook once more, with the room it was handed; the hook may then
+  is refused then too. Once the members have encoded, the runner measures the
+  record the wrap sends: every part, a `READ`'s lent data among them, with the
+  room `Security.Wrap` adds, which `ReplyLen` holds. A record past the cap,
+  which only a member whose `Encode` writes more than its bound leaves, is
+  refused with `ErrReplyTooBig`: its results are not sent, the compound is
+  answered its status alone, and the fault is logged at error. That refusal is
+  answered through the compound row, which is not `Cacheable`, so it is
+  neither kept for a retransmission nor committed to an NFSv4.1 slot, and a
+  resend runs the members again. Just before a member runs, the runner MUST ask its
+  row's `Bound` hook once more, with the room it was handed, its result head
+  counted in it; the hook may then
   lower its count by a budget a member before it put in `r.State`, or refuse
   with `ErrReplyTooBig` or an error its protocol's table maps (an NFSv4.1
   member over the cached size, `NFS4ERR_REP_TOO_BIG_TO_CACHE`), which refuses
@@ -2400,8 +2414,9 @@ type HeaderCodec interface {
 	// with Chain's padding to 8 and the transform Wrap adds in place: the
 	// pipeline reserves Bound(room) + ReplyLen(h), and ReplyLen(h) alone for a
 	// reply carrying a status alone (RFC 24 §3.3). For a compound row's message it
-	// also covers the compound's head and one result's head, which a reply that
-	// fails before or at a member writes beside the members' bounds. An NFSv4
+	// also covers the compound's head and one result's head, the head of a member
+	// that does not decode, which no member's own head stands for: the runner
+	// counts each decoded member's head beside its bound (§4.3). An NFSv4
 	// COMPOUND's head counts its tag at the real length Decode read with the
 	// RPC header, not at a 1 MiB worst case, so the tag does not by itself lift
 	// a COMPOUND out of RFC 24's small class (RFC 21 §11.5).
@@ -2557,8 +2572,10 @@ type OpTable struct {
 	// which the pipeline wraps (ErrDecode).
 	ReadOp func(b []byte) (op uint32, n int, err error)
 	// EncodeResult writes, before a member's own Encode appends its body, what
-	// the protocol puts ahead of each result: NFSv4's resop and status. Set
-	// with ReadOp; nil elsewhere.
+	// the protocol puts ahead of each result: NFSv4's resop and status. Its
+	// length is the same whatever the code, status and version, so the runner
+	// measures it once and counts it beside each member's bound. Set with
+	// ReadOp; nil elsewhere.
 	EncodeResult func(out *Buf, op uint32, s Status, v Version) error
 }
 
@@ -3623,6 +3640,7 @@ is tested once, on its own.
 | everything above the handler | all protocols | `core` | connections, pipeline, compound runner, held requests, middleware, metrics, spans (§2.5); buffers from `pkg/resources` (§6.8) |
 | neutral ↔ wire values | all protocols | `translate` | ACLs and security descriptors ([RFC 19 §5.1](rfc-19-authorization.md#5.1%20One%20translation%2C%20two%20spellings)), access masks, times, file types and modes, `vfs.File` to the attributes each protocol reports |
 | fitting a listing to the client's buffer | `READDIR`, `READDIRPLUS`, NFSv4 `READDIR`, SMB `QUERY_DIRECTORY` | `translate` | `Fit(entries []vfs.DirEntry, budget int, size func(vfs.DirEntry) int) int`: how many entries of the service's page fit, ending only where the cursor changes, never inside a run of entries sharing one, and 0 when the first run does not fit, which a protocol answers as a count too small (NFSv3's `NFS3ERR_TOOSMALL`, NFSv4's `NFS4ERR_TOOSMALL`); each protocol supplies its encoded size and resumes from the cursor of the last entry sent |
+| a read's window and its short read | NFSv3 `READ`, NFSv4 `READ` | `translate` | `ReadWindow(offset uint64, count uint32) (int64, int)`: where a read reads among the service's signed offsets, its count cut below the largest file, and no byte at 2^63 - 1 for an offset at or past it; `ShortRead(n int, eof bool, err error) (int, bool, error)`: verified bytes then a failed chunk answered as a short read of those bytes ([RFC 17 §5.2](rfc-17-vfs.md#5.2%20Read)) |
 | the RPC layer | NFSv3, NFSv4, the auxiliary services | `nfs/protocol`, `nfs/wire` | record marking, the hand-written RPC header (§5.1), AUTH_SYS, `RPCSEC_GSS`, routing by program and version |
 | the XDR codec | every ONC RPC program: NFSv3, NFSv4.x, MOUNT, NLM, NSM | `nfs/wire` | one generated codec (§5.1): its runtime — integers, opaques, strings, bitmaps, discriminated unions, optional data — and the generator that writes each procedure's decoder and encoder from its structs' tags |
 | the SMB2 codec | every command, every dialect | `smb/wire` | one generated codec (§5.1), MS-SMB2 §2.2's layouts: offset and length pairs, padding, chained create and negotiate contexts |
