@@ -106,64 +106,63 @@ func TestGetattrAnswersEveryAttribute(t *testing.T) {
 	// bit carries (RFC 19 section 4.1).
 	modeACL := append(append(words(2), aceBytes(0, 0, 0x0012019f, "OWNER@")...), aceBytes(0, 0x40, 0x00120089, "GROUP@")...)
 	want := map[string][]byte{
-		"acl":                modeACL,
-		"aclsupport":         words(0xf),
-		"dacl":               append(words(0x4), modeACL...), // ACL4_DEFAULTED
-		"sacl":               words(0, 0),                    // no audit list, nor flags
-		"type":               words(1),                       // NF4REG
-		"fh_expire_type":     words(0),                       // FH4_PERSISTENT
-		"change":             hyper(f.Version.Counter()),
-		"size":               hyper(5),
-		"link_support":       boolean(true),
-		"symlink_support":    boolean(true),
-		"named_attr":         boolean(false),
-		"fsid":               f.Share[:],
-		"unique_handles":     boolean(true),
-		"lease_time":         words(90),
-		"rdattr_error":       words(0),
-		"archive":            boolean(true),
-		"cansettime":         boolean(true),
-		"case_insensitive":   boolean(false),
-		"case_preserving":    boolean(true),
-		"chown_restricted":   boolean(true),
-		"filehandle":         opaque(fh),
-		"fileid":             hyper(f.Number),
-		"files_avail":        hyper(unlimited - uint64(info.Usage.Files)),
-		"files_free":         hyper(unlimited - uint64(info.Usage.Files)),
-		"files_total":        hyper(unlimited),
-		"fs_locations":       words(0, 0),
-		"hidden":             boolean(true),
-		"homogeneous":        boolean(true),
-		"maxfilesize":        hyper(unlimited),
-		"maxlink":            words(1<<32 - 1),
-		"maxname":            words(255),
-		"maxread":            hyper(1 << 20),
-		"maxwrite":           hyper(1 << 20),
-		"mode":               words(0o640),
-		"no_trunc":           boolean(true),
-		"numlinks":           words(2),
-		"owner":              opaque([]byte("alice@localdomain")),
-		"owner_group":        opaque([]byte("staff@localdomain")),
-		"quota_avail_hard":   hyper(unlimited - uint64(used.Bytes)),
-		"quota_avail_soft":   hyper(unlimited - uint64(used.Bytes)),
-		"quota_used":         hyper(uint64(used.Bytes)),
-		"rawdev":             words(0, 0),
-		"space_avail":        hyper(unlimited - uint64(info.Usage.Bytes)),
-		"space_free":         hyper(unlimited - uint64(info.Usage.Bytes)),
-		"space_total":        hyper(unlimited),
-		"space_used":         hyper(uint64(f.Charged)),
-		"system":             boolean(true),
-		"time_access":        stamp(access),
-		"time_create":        stamp(birth),
-		"time_delta":         append(hyper(0), words(1)...),
-		"time_metadata":      stamp(f.Change),
-		"time_modify":        stamp(modify),
-		"mounted_on_fileid":  hyper(f.Number),
-		"suppattr_exclcreat": bitmap(33, 36, 37, 48, 54),
-		"fs_charset_cap":     words(0x1), // FSCHARSET_CAP4_CONTAINS_NON_UTF8
-		"clone_blksize":      words(0),
-		"change_attr_type":   words(4), // NFS4_CHANGE_TYPE_IS_UNDEFINED
-		"xattr_support":      boolean(true),
+		"acl":               modeACL,
+		"aclsupport":        words(0xf),
+		"dacl":              append(words(0x4), modeACL...), // ACL4_DEFAULTED
+		"sacl":              words(0, 0),                    // no audit list, nor flags
+		"type":              words(1),                       // NF4REG
+		"fh_expire_type":    words(0),                       // FH4_PERSISTENT
+		"change":            hyper(f.Version.Counter()),
+		"size":              hyper(5),
+		"link_support":      boolean(true),
+		"symlink_support":   boolean(true),
+		"named_attr":        boolean(false),
+		"fsid":              f.Share[:],
+		"unique_handles":    boolean(true),
+		"lease_time":        words(90),
+		"rdattr_error":      words(0),
+		"archive":           boolean(true),
+		"cansettime":        boolean(true),
+		"case_insensitive":  boolean(false),
+		"case_preserving":   boolean(true),
+		"chown_restricted":  boolean(true),
+		"filehandle":        opaque(fh),
+		"fileid":            hyper(f.Number),
+		"files_avail":       hyper(unlimited - uint64(info.Usage.Files)),
+		"files_free":        hyper(unlimited - uint64(info.Usage.Files)),
+		"files_total":       hyper(unlimited),
+		"fs_locations":      words(0, 0),
+		"hidden":            boolean(true),
+		"homogeneous":       boolean(true),
+		"maxfilesize":       hyper(unlimited),
+		"maxlink":           words(1<<32 - 1),
+		"maxname":           words(255),
+		"maxread":           hyper(1 << 20),
+		"maxwrite":          hyper(1 << 20),
+		"mode":              words(0o640),
+		"no_trunc":          boolean(true),
+		"numlinks":          words(2),
+		"owner":             opaque([]byte("alice@localdomain")),
+		"owner_group":       opaque([]byte("staff@localdomain")),
+		"quota_avail_hard":  hyper(unlimited - uint64(used.Bytes)),
+		"quota_avail_soft":  hyper(unlimited - uint64(used.Bytes)),
+		"quota_used":        hyper(uint64(used.Bytes)),
+		"rawdev":            words(0, 0),
+		"space_avail":       hyper(unlimited - uint64(info.Usage.Bytes)),
+		"space_free":        hyper(unlimited - uint64(info.Usage.Bytes)),
+		"space_total":       hyper(unlimited),
+		"space_used":        hyper(uint64(f.Charged)),
+		"system":            boolean(true),
+		"time_access":       stamp(access),
+		"time_create":       stamp(birth),
+		"time_delta":        append(hyper(0), words(1)...),
+		"time_metadata":     stamp(f.Change),
+		"time_modify":       stamp(modify),
+		"mounted_on_fileid": hyper(f.Number),
+		"fs_charset_cap":    words(0x1), // FSCHARSET_CAP4_CONTAINS_NON_UTF8
+		"clone_blksize":     words(0),
+		"change_attr_type":  words(4), // NFS4_CHANGE_TYPE_IS_UNDEFINED
+		"xattr_support":     boolean(true),
 	}
 	for v := range core.Version(3) {
 		var supported, all []int
@@ -174,6 +173,12 @@ func TestGetattrAnswersEveryAttribute(t *testing.T) {
 			}
 		}
 		want["supported_attrs"] = bitmap(supported...)
+		// mode, owner, owner_group, acl and the set-only times, and
+		// mode_umask where it is defined.
+		want["suppattr_exclcreat"] = bitmap(12, 33, 36, 37, 48, 54)
+		if v >= 2 {
+			want["suppattr_exclcreat"] = bitmap(12, 33, 36, 37, 48, 54, 81)
+		}
 		for _, r := range served {
 			got := getattr(t, rn, admin, v, fh, r.n)
 			switch val, known := want[r.name]; {

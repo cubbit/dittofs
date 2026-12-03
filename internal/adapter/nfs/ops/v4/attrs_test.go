@@ -24,7 +24,7 @@ type attrRow struct {
 }
 
 // served is every REQUIRED attribute and every attribute of RFC 21's Appendix
-// B but mode_umask, and none of its not-supported list. An ACL attribute's
+// B, and none of its not-supported list. An ACL attribute's
 // size is its largest: 128 entries a list, each naming a who of 511 bytes.
 var served = []attrRow{
 	{0, "supported_attrs", 0, false, 16},
@@ -88,18 +88,19 @@ var served = []attrRow{
 	{76, "fs_charset_cap", 1, false, 4},
 	{77, "clone_blksize", 2, false, 4},
 	{79, "change_attr_type", 2, false, 4},
+	{81, "mode_umask", 2, true, 0},
 	{82, "xattr_support", 2, false, 4},
 }
 
 // notServed is RFC 21 Appendix B's not-supported list, the layout attributes
-// a single node does not serve, and mode_umask, which is not served yet.
+// a single node does not serve.
 var notServed = map[int]string{
 	32: "mimetype", 49: "time_backup", 56: "dir_notif_delay",
 	57: "dirent_notif_delay", 60: "change_policy", 61: "fs_status",
 	62: "fs_layout_type", 63: "layout_hint", 64: "layout_type", 65: "layout_blksize",
 	66: "layout_alignment", 67: "fs_locations_info", 68: "mdsthreshold", 69: "retention_get",
 	70: "retention_set", 71: "retentevt_get", 72: "retentevt_set", 73: "retention_hold",
-	78: "space_freed", 80: "sec_label", 81: "mode_umask",
+	78: "space_freed", 80: "sec_label",
 }
 
 // hyper is XDR's encoding of a 64-bit value (RFC 4506 section 4.5).

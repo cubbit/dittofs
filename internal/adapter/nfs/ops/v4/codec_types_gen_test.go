@@ -11,6 +11,7 @@ func codecTypes() []any {
 		new(nfsace4),
 		new(nfsacl41),
 		new(modeMasked),
+		new(modeUmask),
 		new(fattr),
 		new(fsid),
 		new(specData),
