@@ -37,6 +37,7 @@ ErrWrongSecurity    PUTROOTFH,PUTPUBFH,LOOKUP,LOOKUPP,SECINFO,SETATTR,ACCESS   1
 expired             PUTROOTFH,PUTPUBFH,LOOKUP,LOOKUPP,SECINFO,SETATTR,ACCESS   13     13     13
 nothing-saved       RESTOREFH                                                  10030  10020  10020
 nothing-saved       LINK,RENAME                                                10020  10020  10020
+nothing-saved       COPY,CLONE                                                 -      -      10020
 empty-name          LOOKUP,SECINFO,CREATE,LINK,REMOVE,RENAME                   22     22     22
 dot-name            LOOKUP,SECINFO,CREATE,LINK,REMOVE,RENAME                   10041  10041  10041
 ErrNotFound         SECINFO_NO_NAME                                            -      2      2
@@ -302,8 +303,8 @@ past-bound          READDIR                                                    1
 ErrAccess           COPY,CLONE                                                 -      -      13
 ErrStale            COPY,CLONE                                                 -      -      70
 ErrInvalid          COPY,CLONE                                                 -      -      22
-IsDir(other)        COPY,CLONE                                                 -      -      21
-Invalid(symlink)    COPY,CLONE                                                 -      -      10029
+IsDir(other)        COPY,CLONE                                                 -      -      10083
+Invalid(symlink)    COPY,CLONE                                                 -      -      10083
 Invalid(other)      COPY,CLONE                                                 -      -      10083
 ErrDelay            COPY,CLONE                                                 -      -      10008
 Delay(conflict)     COPY,CLONE                                                 -      -      10008

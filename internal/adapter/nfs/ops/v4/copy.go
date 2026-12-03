@@ -110,7 +110,8 @@ type copySpan struct {
 // copyCall is the CopyArgs a COPY or CLONE of s makes its one call with, from
 // the saved filehandle's file into the current one's: one extent, or none for
 // a copy from the source's size exactly, which only Copy answers. Its
-// refusals come before any call: no saved filehandle core.ErrNoFH; a source range wireRange refuses ErrInvalid,
+// refusals come before any call: no saved filehandle errNoSavedFH; a source
+// range wireRange refuses ErrInvalid,
 // NFS4ERR_INVAL, as RFC 7862 sections 15.2.3 and 15.13.3 refuse a range past
 // the source's size, and no size reaches 2^63; then a destination range it
 // refuses errFBig (RFC 8881 section 15.1.4.4); then each stateid read as
@@ -134,7 +135,7 @@ type copySpan struct {
 func (h *Handlers) copyCall(ctx context.Context, r *core.Request, s copySpan) (vfs.CopyArgs, error) {
 	st := r.State.(*protocol.State)
 	if st.Saved.FH == nil {
-		return vfs.CopyArgs{}, core.ErrNoFH
+		return vfs.CopyArgs{}, errNoSavedFH
 	}
 	srcOff, n, ok := wireRange(s.srcOff, s.count)
 	if !ok {

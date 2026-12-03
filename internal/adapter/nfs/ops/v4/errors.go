@@ -112,14 +112,15 @@ var removing = []uint32{opRemove, opRename}
 // NFSv4.0 (RFC 7530 section 16.29.4).
 var restoring = []uint32{opRestoreFH}
 
-// typedSetAttr are SETATTR and DEALLOCATE, whose every refusal for the
+// typedSetAttr are SETATTR, DEALLOCATE, COPY and CLONE, whose every refusal for the
 // file's type is NFS4ERR_WRONG_TYPE from NFSv4.1: a SETATTR of a size on
 // anything but a regular file (RFC 8881 section 15.2), answered over NFSv4.0,
 // which has no NFS4ERR_WRONG_TYPE, NFS4ERR_ISDIR for a directory and
 // NFS4ERR_INVAL for another type (RFC 7530 section 13.2), and a DEALLOCATE of
 // anything but a regular file, a directory and a symbolic link among them
-// (RFC 7862 section 15.4.3).
-var typedSetAttr = []uint32{opSetAttr, opDeallocate}
+// (RFC 7862 section 15.4.3), as is a COPY or CLONE of either filehandle
+// (RFC 7862 sections 15.2.3 and 15.13.3).
+var typedSetAttr = []uint32{opSetAttr, opDeallocate, opCopy, opClone}
 
 // ioOps are READ, WRITE, DEALLOCATE, SEEK, COPY and CLONE, the I/O whose lock
 // or share mode conflict is NFS4ERR_LOCKED: SEEK's a deny-read open's refusal
@@ -136,13 +137,13 @@ var copyOps = []uint32{opCopy, opClone}
 // as the client's next READ meets them (RFC 21 section 11.5).
 var readOps = []uint32{opRead}
 
-// typedIO are READ, WRITE, COMMIT, SEEK, COPY and CLONE, whose refusal for
+// typedIO are READ, WRITE, COMMIT and SEEK, whose refusal for
 // the file's type, of a file that holds no content and is no directory, is
 // NFS4ERR_SYMLINK for a symbolic link and NFS4ERR_WRONG_TYPE for another type
 // from NFSv4.1 and, over NFSv4.0, NFS4ERR_INVAL (RFC 8881 sections 18.22.3
-// and 18.32.3, RFC 7530 section 16.23.4, RFC 7862 section 11.2 for SEEK, COPY
-// and CLONE, which only NFSv4.2 serves).
-var typedIO = []uint32{opRead, opWrite, opCommit, opSeek, opCopy, opClone}
+// and 18.32.3, RFC 7530 section 16.23.4, RFC 7862 section 11.2 for SEEK,
+// which only NFSv4.2 serves).
+var typedIO = []uint32{opRead, opWrite, opCommit, opSeek}
 
 // openerChecked are READ, WRITE, SETATTR, COPY and CLONE, the operations that
 // use an open for I/O. Their ErrState (NotYours) over NFSv4.0, unless
