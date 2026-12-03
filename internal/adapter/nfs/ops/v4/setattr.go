@@ -52,9 +52,9 @@ func (h *Handlers) setattr(ctx context.Context, r *core.Request, a setattrArgs) 
 		if !errors.As(err, &p) {
 			return setattrRes{}, err
 		}
-		for _, a := range setAttrs {
-			if attrs.Mask&a.m != 0 && p.Applied&a.m == 0 {
-				m := maskOf(a.n)
+		for _, s := range setAttrs {
+			if attrs.Mask&s.m != 0 && p.Applied&s.m == 0 {
+				m := maskOf(s.n)
 				for i := range set {
 					set[i] &^= m[i]
 				}
