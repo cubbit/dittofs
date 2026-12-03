@@ -118,13 +118,15 @@ func Table(h *Handlers) *core.OpTable {
 	sequenceRow := from(1, core.Row[sequenceArgs, sequenceRes](opSequence, "SEQUENCE", core.NeedsNothing, h.Sequence))
 	sequenceRow.Cacheable = true
 	sequenceRow.Role = core.RoleContext
-	setAttrRow := from(0, core.Row[setattrArgs, setattrRes](opSetAttr, "SETATTR", core.NeedsFH, h.setattr))
+	setAttrRow := from(0, core.Row[setattrArgs, setattrRes](opSetAttr, "SETATTR", core.NeedsFH, h.setattr,
+		core.Hooks[setattrArgs]{Resolve: byHolder[setattrArgs]}))
 	setAttrRow.Cacheable = true
 	verifyRow := from(0, core.Row[verifyArgs, void](opVerify, "VERIFY", core.NeedsFH, h.verify))
 	verifyRow.Role = core.RoleContext
 	nverifyRow := from(0, core.Row[verifyArgs, void](opNVerify, "NVERIFY", core.NeedsFH, h.nverify))
 	nverifyRow.Role = core.RoleContext
-	writeRow := from(0, core.Row[writeArgs, writeRes](opWrite, "WRITE", core.NeedsFH, h.write))
+	writeRow := from(0, core.Row[writeArgs, writeRes](opWrite, "WRITE", core.NeedsFH, h.write,
+		core.Hooks[writeArgs]{Resolve: byHolder[writeArgs], Role: writeRole}))
 	writeRow.Cacheable = true
 	commitRow := from(0, core.Row[commitArgs, commitRes](opCommit, "COMMIT", core.NeedsFH, h.commit))
 	commitRow.Role = core.RoleFlush
@@ -291,7 +293,7 @@ func Table(h *Handlers) *core.OpTable {
 	h.wrapGates(members)
 	wrapBounds(members)
 	members.Ops[opRead] = wrapBound(h.wrapGate(from(0, core.Row[readArgs, readRes](opRead, "READ", core.NeedsFH, h.read,
-		core.Hooks[readArgs]{Bound: readBound}))), true)
+		core.Hooks[readArgs]{Bound: readBound, Resolve: byHolder[readArgs]}))), true)
 	members.Ops[opReadPlus] = wrapBound(h.wrapGate(from(2, core.Row[readArgs, readPlusRes](opReadPlus, "READ_PLUS", core.NeedsFH, h.readPlus,
 		core.Hooks[readArgs]{Bound: readPlusBound}))), true)
 	members.ReadOp, members.EncodeResult = readOp, encodeResult

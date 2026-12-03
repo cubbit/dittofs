@@ -51,8 +51,10 @@ var stabilities = [...]vfs.Stability{unstable4: vfs.Unstable, dataSync4: vfs.Dat
 
 // write answers WRITE: the stateid read as openRef reads it for an operation
 // that changes data, then one Write of the data to the current filehandle
-// through that open, at the stability asked, its verifier passed through (RFC
-// 21 section 9.1). An unstable write is answered UNSTABLE4, and the client
+// through that open, lock state or delegation, at the stability asked, its
+// verifier passed through (RFC 21 section 9.1). Over NFSv4.0 the call is
+// judged as the holder of the state the stateid names (byHolder), and a
+// revoke by an administrator is answered once (revoked40). An unstable write is answered UNSTABLE4, and the client
 // sends a COMMIT later; DATA_SYNC4 and FILE_SYNC4 are both a stable write,
 // answered FILE_SYNC4, since the service waits for the same sync for both. A
 // stable write whose sync may have lost it is ErrDelay (DelayCommit),
@@ -75,11 +77,33 @@ func (h *Handlers) write(ctx context.Context, r *core.Request, a writeArgs) (wri
 	st := stabilities[a.Stable.How]
 	w, err := h.VFS.Write(ctx, r.Call, ref, int64(a.Offset), a.Data, st)
 	if err != nil {
-		return writeRes{}, err
+		return writeRes{}, h.revoked40(ctx, r, ref, err)
 	}
 	committed := uint32(fileSync4)
 	if st == vfs.Unstable {
 		committed = unstable4
 	}
 	return writeRes{Ok: &writeResOk{Count: uint32(w.N), Committed: stableHow{How: committed}, Verf: w.Verifier}}, nil
+}
+
+// writeRole is WRITE's role while draining: one whose explicit stateid is a
+// delegation's flushes, a delegation's recall waiting on the data it writes
+// back; every other is none, one naming the current stateid included, as
+// the role is judged before the compound runs (RFC 21 section 11.5, RFC 20
+// section 4.7).
+//
+// decision: the role reads the stateid alone, by its type tag, since the
+// service answers no call that says whether an open is under a recall, so a
+// WRITE under an open or a lock stateid is never a flush, narrower than RFC
+// 21 section 11.5, which also flushes one naming state under a recall. The
+// ceiling: a client writing back through an open stateid while its
+// delegation is recalled on a draining node is refused and retries
+// elsewhere, the recall waiting on it until the lease ends. Overturned by a
+// service read of a reference's recall state, if a client is seen held up
+// that way.
+func writeRole(_ *core.Request, a *writeArgs) core.Role {
+	if ref, err := stateRef(a.Stateid, nil, true); err == nil && ref.Kind == vfs.RefDelegated {
+		return core.RoleFlush
+	}
+	return core.RoleNone
 }

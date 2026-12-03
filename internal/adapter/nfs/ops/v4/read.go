@@ -65,8 +65,11 @@ func clampRead(r *core.Request, count *uint32, room, fixed int) (int, bool) {
 
 // read answers READ: the stateid read as openRef reads it for an operation
 // that changes no data, then one Read of the current filehandle through that
-// open, its bytes into a buffer lent to the reply as its data, at the window
-// translate.ReadWindow gives its offset and count.
+// open, lock state or delegation, its bytes into a buffer lent to the reply
+// as its data, at the window translate.ReadWindow gives its offset and count.
+// Over NFSv4.0 the call is judged as the holder of the state the stateid
+// names (byHolder), and a revoke by an administrator is answered once
+// (revoked40).
 //
 // ponytail: the data's buffer is a fresh slice per READ, outside the pools;
 // its bytes are charged once, by the reply reservation core takes at the
@@ -85,7 +88,7 @@ func (h *Handlers) read(ctx context.Context, r *core.Request, a readArgs) (readR
 	}
 	n, eof, err := translate.ShortRead(h.VFS.Read(ctx, r.Call, ref, off, dst))
 	if err != nil {
-		return readRes{}, err
+		return readRes{}, h.revoked40(ctx, r, ref, err)
 	}
 	ok := &readResOk{EOF: eof}
 	if n > 0 {
