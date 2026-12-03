@@ -414,14 +414,15 @@ func FuzzStateid(f *testing.F) {
 }
 
 // FuzzShareAccess translates any share_access and share_deny at any minor
-// version (RFC 21 section 11.6): it answers the access, the deny and the want
-// part, or errShareMode, never another error; it refuses exactly the pairs
-// the protocol does not define, read here from RFC 8881 section 18.16.1
-// apart from the code under test; an access asked holds read data with read
+// version (RFC 21 section 11.6): it answers the access and the deny, or
+// errShareMode, never another error; it refuses exactly the pairs the
+// protocol does not define, read here from RFC 8881 section 18.16.1 apart
+// from the code under test; an access asked holds read data with read
 // attributes, write data with write attributes, and nothing else, a deny the
 // data rights alone, neither ever delete; and an accepted pair spells back,
-// through an inverse written here, to the same two words. Seeded with each
-// pair of the golden file at every minor version.
+// through an inverse written here, to the same deny and to the access word's
+// share bits, its want part asking no access. Seeded with each pair of the
+// golden file at every minor version.
 func FuzzShareAccess(f *testing.F) {
 	for _, l := range shareLines(f) {
 		for minor := range uint8(lastMinor + 1) {
@@ -430,7 +431,7 @@ func FuzzShareAccess(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, minor uint8, access, deny uint32) {
 		v := core.Version(minor % (lastMinor + 1))
-		asked, denied, want, err := shareMode(v, access, deny)
+		asked, denied, err := shareMode(v, access, deny)
 		defined := uint32(shareBits)
 		if v >= 1 {
 			defined |= wantValueMask | wantFlagBits
@@ -446,7 +447,7 @@ func FuzzShareAccess(f *testing.F) {
 			return
 		}
 		if !valid {
-			t.Fatalf("minor %d, %#x and %#x: translated a pair the protocol does not define, to %#x, %#x and %#x", v, access, deny, asked, denied, want)
+			t.Fatalf("minor %d, %#x and %#x: translated a pair the protocol does not define, to %#x and %#x", v, access, deny, asked, denied)
 		}
 		read, write := asked&vfs.ReadData != 0, asked&vfs.WriteData != 0
 		if asked&^(vfs.ReadData|vfs.ReadAttributes|vfs.WriteData|vfs.WriteAttributes) != 0 ||
@@ -464,8 +465,8 @@ func FuzzShareAccess(f *testing.F) {
 			}
 			return w
 		}
-		if want&shareBits != 0 || spell(asked)|want != access || spell(denied) != deny {
-			t.Fatalf("minor %d, %#x and %#x: %#x, %#x and %#x spell back as %#x and %#x", v, access, deny, asked, denied, want, spell(asked)|want, spell(denied))
+		if spell(asked) != access&shareBits || spell(denied) != deny {
+			t.Fatalf("minor %d, %#x and %#x: %#x and %#x spell back as %#x and %#x", v, access, deny, asked, denied, spell(asked), spell(denied))
 		}
 	})
 }

@@ -12,7 +12,7 @@ import (
 // The share_access and share_deny bits, and from NFSv4.1 share_access's want
 // part: a value in OPEN4_SHARE_ACCESS_WANT_DELEG_MASK, at most
 // OPEN4_SHARE_ACCESS_WANT_CANCEL, and two flags (RFC 8881 section 18.16.1,
-// RFC 7530 section 16.16.1).
+// RFC 7530 section 9.9).
 const (
 	shareRead     = 0x1     // OPEN4_SHARE_ACCESS_READ, OPEN4_SHARE_DENY_READ
 	shareWrite    = 0x2     // OPEN4_SHARE_ACCESS_WRITE, OPEN4_SHARE_DENY_WRITE
@@ -161,25 +161,26 @@ type openDelegation struct {
 }
 
 // shareMode translates share_access and share_deny at minor version v into
-// the access asked, the deny held and the want part: READ is read data and
-// WRITE write data, each with the attribute right RFC 7 section 7.7 implies,
-// read or write attributes, so a time set through the open is the open's
-// grant's (RFC 21 section 11.4); a deny holds the data rights alone, the only
-// ones a share reservation judges, and never delete, which NFSv4 cannot spell.
-// It is errShareMode, never a truncation to the bits that fit, for an access
+// the access asked and the deny held: READ is read data and WRITE write data,
+// each with the attribute right RFC 7 section 7.7 implies, read or write
+// attributes, so a time set through the open is the open's grant's (RFC 21
+// section 11.4); a deny holds the data rights alone, the only ones a share
+// reservation judges, and never delete, which NFSv4 cannot spell. The want
+// part is checked and not answered, as no delegation is offered. It is
+// errShareMode, never a truncation to the bits that fit, for an access
 // of neither READ nor WRITE, a bit the protocol does not define at v, a want
 // bit under NFSv4.0 among them, a want value past
 // OPEN4_SHARE_ACCESS_WANT_CANCEL, which is a value and not a set of bits, and
 // a deny past OPEN4_SHARE_DENY_BOTH (RFC 8881 section 18.16.3).
-func shareMode(v core.Version, access, deny uint32) (vfs.Access, vfs.Access, uint32, error) {
+func shareMode(v core.Version, access, deny uint32) (vfs.Access, vfs.Access, error) {
 	known := uint32(shareBoth)
 	if v >= from41.First {
 		known |= wantBits
 	}
 	if access&shareBoth == 0 || access&^known != 0 || access&wantDelegMask > wantCancel || deny&^shareBoth != 0 {
-		return 0, 0, 0, errShareMode
+		return 0, 0, errShareMode
 	}
-	return rights(access, readRights, writeRights), rights(deny, vfs.ReadData, vfs.WriteData), access &^ shareBoth, nil
+	return rights(access, readRights, writeRights), rights(deny, vfs.ReadData, vfs.WriteData), nil
 }
 
 // rights is read where bits holds the READ bit, with write where it holds the
@@ -219,26 +220,30 @@ func openResolve(r *core.Request, a *openArgs) error {
 // open answers OPEN with one Open of the file its claim names, for its open
 // owner, then makes the file and the open's stateid current. Over NFSv4.0 it
 // first refuses, as a stale client ID, a client NFSv4.0 did not confirm
-// (confirmed40), and passes every refusal it makes before the Open to Refuse,
-// so the owner's sequence advances as the service's own refusal would
-// advance it (RFC 21 sections 4.2 and 5.2, RFC 7530 section 9.1.7). A refusal
-// leaves the current filehandle as it was.
+// (confirmed40), and passes every other refusal it makes before the Open, a
+// failed read of the client's record among them, to Refuse, so the owner's
+// sequence advances as the service's own refusal would advance it (RFC 21
+// sections 4.2 and 5.2, RFC 7530 section 9.1.7): of the statuses RFC 7530
+// section 9.1.7 exempts, NFS4ERR_STALE_CLIENTID is the one those refusals
+// can answer. A refusal leaves the current filehandle as it was.
 func (h *Handlers) open(ctx context.Context, r *core.Request, a openArgs) (openRes, error) {
 	cur := r.State.(*protocol.State).Cur.FH
 	owner := vfs.LockOwner{Client: r.Call.Client, Name: a.Owner.Owner}
+	v40 := r.Version < from41.First
 	var seqs vfs.Seqs
-	if r.Version < from41.First {
-		if err := h.confirmed40(ctx, r.Call, r.Call.Client); err != nil {
-			return openRes{}, err
-		}
+	if v40 {
 		seqs.Owner = &a.Seqid
+		if err := h.confirmed40(ctx, r.Call, r.Call.Client); err != nil {
+			if errors.Is(err, &vfs.StateError{Kind: vfs.StateStaleClient}) {
+				return openRes{}, err
+			}
+			return openRes{}, h.refuse40(ctx, r.Call, cur, owner, seqs, err)
+		}
 	}
 	req, err := openRequest(r.Version, cur, a)
 	if err != nil {
-		if r.Version < from41.First {
-			if rerr := h.VFS.Refuse(ctx, r.Call, vfs.Anonymous(cur), owner, seqs, vfs.RefusedInvalid); rerr != nil {
-				return openRes{}, rerr
-			}
+		if v40 {
+			err = h.refuse40(ctx, r.Call, cur, owner, seqs, err)
 		}
 		return openRes{}, err
 	}
@@ -274,8 +279,10 @@ func (h *Handlers) open(ctx context.Context, r *core.Request, a openArgs) (openR
 // name in cur, a directory, for the claims carrying a name, which
 // checkComponent judges, and by cur itself, the file, with Dir and so Via
 // zero, for the others (RFC 21 section 11.4); Reclaim for the claims that
-// reclaim. It is errShareMode for a share reservation shareMode refuses, and
-// errNoCreate for OPEN4_CREATE.
+// reclaim; and RegularOnly always, as OPEN opens a regular file alone, the
+// service refusing any other type with the TypeError the rows map (RFC 8881
+// section 18.16.4, RFC 7530 section 16.16.6). It is errShareMode for a share
+// reservation shareMode refuses, and errNoCreate for OPEN4_CREATE.
 //
 // decision: CLAIM_DELEGATE_PREV and CLAIM_DELEG_PREV_FH, which reclaim a
 // delegation the client held before it restarted, are reclaims of the open
@@ -293,14 +300,14 @@ func (h *Handlers) open(ctx context.Context, r *core.Request, a openArgs) (openR
 // ponytail: OPEN4_CREATE is refused NFS4ERR_NOTSUPP, which RFC 8881 section
 // 15.2 does not list for OPEN, until the create is served.
 func openRequest(v core.Version, cur vfs.Handle, a openArgs) (vfs.OpenRequest, error) {
-	access, deny, _, err := shareMode(v, a.ShareAccess, a.ShareDeny)
+	access, deny, err := shareMode(v, a.ShareAccess, a.ShareDeny)
 	if err != nil {
 		return vfs.OpenRequest{}, err
 	}
 	if a.How.Type != openNoCreate {
 		return vfs.OpenRequest{}, errNoCreate
 	}
-	req := vfs.OpenRequest{Disposition: vfs.OpenExisting, Access: access, Deny: deny}
+	req := vfs.OpenRequest{Disposition: vfs.OpenExisting, Access: access, Deny: deny, RegularOnly: true}
 	var name []byte
 	switch c := a.Claim; c.Claim {
 	case claimNull:
@@ -321,6 +328,18 @@ func openRequest(v core.Version, cur vfs.Handle, a openArgs) (vfs.OpenRequest, e
 		req.Dir, req.Name = cur, name
 	}
 	return req, nil
+}
+
+// refuse40 answers err, a refusal an NFSv4.0 request of owner o, numbered q,
+// makes on the current filehandle cur before any call that judges the
+// owner's sequence, once Refuse has advanced that sequence for it, or
+// Refuse's own refusal in its place: NFS4ERR_BAD_SEQID for a seqid out of
+// sequence (RFC 21 section 4.2).
+func (h *Handlers) refuse40(ctx context.Context, c vfs.Call, cur vfs.Handle, o vfs.LockOwner, q vfs.Seqs, err error) error {
+	if rerr := h.VFS.Refuse(ctx, c, vfs.Anonymous(cur), o, q, vfs.RefusedInvalid); rerr != nil {
+		return rerr
+	}
+	return err
 }
 
 // confirmed40 refuses client cl, named by an NFSv4.0 request, as a stale

@@ -198,7 +198,6 @@ type shareLine struct {
 	access, deny  uint32
 	inval         bool
 	asked, denied vfs.Access
-	want          uint32
 }
 
 // rightNames are the rights shares.golden names, by their bits in pkg/vfs's
@@ -239,12 +238,12 @@ func shareLines(t testing.TB) []shareLine {
 			continue
 		}
 		f := strings.Fields(line)
-		if len(f) != 4 && len(f) != 6 || len(f) == 4 && f[3] != "inval" {
+		if len(f) != 4 && len(f) != 5 || len(f) == 4 && f[3] != "inval" {
 			t.Fatalf("shares.golden: %q is neither a translation nor inval", line)
 		}
 		l := shareLine{minor: core.Version(hex(f[0])), access: hex(f[1]), deny: hex(f[2]), inval: len(f) == 4}
 		if !l.inval {
-			l.asked, l.denied, l.want = rights(f[3]), rights(f[4]), hex(f[5])
+			l.asked, l.denied = rights(f[3]), rights(f[4])
 		}
 		lines = append(lines, l)
 	}
@@ -256,17 +255,17 @@ func shareLines(t testing.TB) []shareLine {
 
 // Each share_access and share_deny pair translates as the golden file gives
 // it: READ and WRITE each with the attribute right RFC 7 section 7.7 implies,
-// a deny of the data rights alone, never delete, and the want part as sent;
-// every pair outside the protocol's set at its minor version is
+// the want part asking none, and a deny of the data rights alone, never
+// delete; every pair outside the protocol's set at its minor version is
 // errShareMode, never truncated to the bits that fit (RFC 21 section 11.4).
 func TestEachSharePairTranslatesAsTheGoldenFile(t *testing.T) {
 	for _, l := range shareLines(t) {
-		asked, denied, want, err := shareMode(l.minor, l.access, l.deny)
+		asked, denied, err := shareMode(l.minor, l.access, l.deny)
 		switch {
 		case l.inval && err != errShareMode:
-			t.Errorf("minor %d, %#x and %#x: translated to %#x, %#x and %#x, %v; want errShareMode", l.minor, l.access, l.deny, asked, denied, want, err)
-		case !l.inval && (err != nil || asked != l.asked || denied != l.denied || want != l.want):
-			t.Errorf("minor %d, %#x and %#x: translated to %#x, %#x and %#x, %v; want %#x, %#x and %#x", l.minor, l.access, l.deny, asked, denied, want, err, l.asked, l.denied, l.want)
+			t.Errorf("minor %d, %#x and %#x: translated to %#x and %#x, %v; want errShareMode", l.minor, l.access, l.deny, asked, denied, err)
+		case !l.inval && (err != nil || asked != l.asked || denied != l.denied):
+			t.Errorf("minor %d, %#x and %#x: translated to %#x and %#x, %v; want %#x and %#x", l.minor, l.access, l.deny, asked, denied, err, l.asked, l.denied)
 		}
 	}
 }
@@ -335,6 +334,36 @@ func TestTheShareReservationReachesTheService(t *testing.T) {
 	}
 	if got := member(t, rn, c, 1, f, codeWrite, writeArgsOf(s, 0, unstable, []byte("d")), writeDue); statusOf(got) != statusAccess {
 		t.Errorf("WRITE through the open for read answered %x, want NFS4ERR_ACCESS", got)
+	}
+}
+
+// An OPEN asks Open for the data rights its share_access names and no other:
+// a non-owner the file's mode lets write and not read opens it for write, and
+// one it lets read and not write opens it for read, each refused
+// NFS4ERR_ACCESS the other way (RFC 21 section 11.4).
+func TestAnOpenAsksOnlyTheRightsItsAccessNames(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	newFile(t, rn, "wo", vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o622)})
+	newFile(t, rn, "ro", vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o644)})
+	a := grantedUser(t, rn)
+	a.Client = seed(t, rn, a, "alice", [8]byte{2}, nil)
+	a.Session = vfs.SessionRef{ID: 3}
+	for i, w := range []struct {
+		name, file string
+		access     uint32
+		want       uint32
+	}{
+		{"for write, of a file it may write alone", "wo", accessWrite, statusOK},
+		{"for read, of a file it may write alone", "wo", accessRead, statusAccess},
+		{"for read, of a file it may read alone", "ro", accessRead, statusOK},
+		{"for write, of a file it may read alone", "ro", accessWrite, statusAccess},
+	} {
+		got := member(t, rn, a, 1, rn.Mem.Store.Root, codeOpen, openArgsOf(0, w.access, denyNone, 0, strconv.Itoa(i), byName(w.file)), openDue)
+		if w.want == statusOK {
+			openedAs(t, w.name, got, flagPOSIX)
+			continue
+		}
+		refusedAs(t, w.name, got, w.want)
 	}
 }
 
@@ -446,7 +475,7 @@ func TestEachClaimMapsAsTheGoldenFile(t *testing.T) {
 			t.Fatal(err)
 		}
 		req, err := openRequest(l.minor, cur, a)
-		asks := vfs.OpenRequest{Disposition: vfs.OpenExisting, Access: vfs.ReadData | vfs.ReadAttributes, H: cur, Reclaim: l.reclaim}
+		asks := vfs.OpenRequest{Disposition: vfs.OpenExisting, Access: vfs.ReadData | vfs.ReadAttributes, RegularOnly: true, H: cur, Reclaim: l.reclaim}
 		if l.byName {
 			asks.H, asks.Dir, asks.Name = nil, cur, []byte("f")
 		}
@@ -563,6 +592,52 @@ func TestAnOpenOfAReadOnlyOrDeletePendingFileIsAccess(t *testing.T) {
 	}
 }
 
+// An OPEN of a directory, a symbolic link or a FIFO made through the
+// service, by name and, from NFSv4.1, by CLAIM_FH, is refused by its one Open
+// for the file's type and answered from the TypeError and the minor version:
+// a directory NFS4ERR_ISDIR and a symbolic link NFS4ERR_SYMLINK at both, a
+// FIFO NFS4ERR_SYMLINK over NFSv4.0 and NFS4ERR_WRONG_TYPE from NFSv4.1; the
+// current filehandle stays as it was, with no stateid. Over NFSv4.0 each
+// refusal advances the confirmed owner, so its next OPEN at the next seqid is
+// served (RFC 21 section 11.5, RFC 8881 section 18.16.4, RFC 7530 sections
+// 9.1.7 and 16.16.6).
+func TestAnOpenOfAFileNotRegularIsRefusedForItsType(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	f := newFile(t, rn, "f", vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o644)})
+	c41 := onSession(t, rn, "c41", 1)
+	cl := nfs40(t, rn, "c40")
+	opened40(t, rn, cl, "oo", f) // the owner's seqids 1 and 2
+	seqid := uint32(3)
+	for _, c := range []struct {
+		name, file string
+		args       vfs.CreateArgs
+		want       [2]uint32 // at minor versions 0 and 1
+	}{
+		{"a directory", "d", vfs.CreateArgs{Kind: vfs.CreateDir, Attrs: vfs.Attrs{}.WithMode(0o755)}, [2]uint32{statusIsDir, statusIsDir}},
+		{"a symbolic link", "l", vfs.CreateArgs{Kind: vfs.CreateSymlink, Target: []byte("f"), Attrs: vfs.Attrs{}.WithMode(0o777)}, [2]uint32{statusSymlink, statusSymlink}},
+		{"a FIFO", "p", vfs.CreateArgs{Kind: vfs.CreateFifo, Attrs: vfs.Attrs{}.WithMode(0o644)}, [2]uint32{statusSymlink, statusWrongType}},
+	} {
+		h := newFile(t, rn, c.file, c.args)
+		got := member(t, rn, rn.Mem.Admin(), 0, rn.Mem.Store.Root, codeOpen, openArgsOf(seqid, accessRead, denyNone, cl, "oo", byName(c.file)), openDue)
+		refusedAs(t, fmt.Sprintf("%s by name over NFSv4.0", c.name), got, c.want[0])
+		seqid++
+		for _, by := range []struct {
+			name  string
+			from  vfs.Handle
+			claim []byte
+		}{{"by name", rn.Mem.Store.Root, byName(c.file)}, {"by CLAIM_FH", h, claims["CLAIM_FH"]("")}} {
+			cp := newCompound(t, rn, c41, 1)
+			protocol.SetFH(cp.r, by.from)
+			got := nfsharness.Member(t, rn, cp.members, codeOpen, cp.r, openArgsOf(0, accessRead, denyNone, 0, "oo", by.claim), openDue)
+			refusedAs(t, fmt.Sprintf("%s %s over NFSv4.1", c.name, by.name), got, c.want[1])
+			if cur := cp.state().Cur; !bytes.Equal(cur.FH, by.from) || cur.HasStateid {
+				t.Errorf("%s %s over NFSv4.1: the refused OPEN left %+v current, want %v as it was", c.name, by.name, cur, by.from)
+			}
+		}
+	}
+	openedAs(t, "the owner's next OPEN", member(t, rn, rn.Mem.Admin(), 0, rn.Mem.Store.Root, codeOpen, openArgsOf(seqid, accessRead, denyNone, cl, "oo", byName("f")), openDue), flagPOSIX)
+}
+
 // An SMB open denying write, made through the service, refuses an OPEN for
 // write, NFS4ERR_SHARE_DENIED, and serves one for read; an OPEN the service
 // holds behind a break is NFS4ERR_DELAY, never refused at once (RFC 21
@@ -665,19 +740,23 @@ func TestAnNFSv40OpenOfAClientNFSv40DidNotConfirmIsStale(t *testing.T) {
 
 // An NFSv4.0 OPEN whose client record the service does not read answers the
 // service's refusal, NFS4ERR_DELAY for a transient one, never a stale client
-// ID, and makes no other call (RFC 21 section 5.2 rule 5).
+// ID, through one Refuse, which advances the confirmed owner, as RFC 7530
+// section 9.1.7 asks for a status outside its list: the owner's next OPEN,
+// at the next seqid, is served (RFC 21 sections 4.2 and 5.2 rule 5).
 func TestAnNFSv40OpenWhoseRecordFailsAnswersItsRefusal(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
-	newFile(t, rn, "f", vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o644)})
+	f := newFile(t, rn, "f", vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o644)})
 	cl := nfs40(t, rn, "c40")
+	opened40(t, rn, cl, "oo", f) // the owner's seqids 1 and 2
 	rn.Faults.Fail(vfs.OpRecord, vfs.ErrDelay)
-	refusedAs(t, "Record delayed", member(t, rn, rn.Mem.Admin(), 0, rn.Mem.Store.Root, codeOpen, openArgsOf(1, accessRead, denyNone, cl, "oo", byName("f")), adaptertest.Expect{}), statusDelay)
+	refusedAs(t, "Record delayed at seqid 3", member(t, rn, rn.Mem.Admin(), 0, rn.Mem.Store.Root, codeOpen, openArgsOf(3, accessRead, denyNone, cl, "oo", byName("f")), refuseDue), statusDelay)
+	openedAs(t, "the next OPEN at seqid 4", member(t, rn, rn.Mem.Admin(), 0, rn.Mem.Store.Root, codeOpen, openArgsOf(4, accessRead, denyNone, cl, "oo", byName("f")), openDue), flagPOSIX)
 }
 
 // An OPEN whose claim names "" is NFS4ERR_INVAL, and one naming "." or ".."
 // NFS4ERR_BADNAME, before any Open: over NFSv4.1 with no call, and over
 // NFSv4.0 through one Refuse each, so a confirmed owner's next OPEN at the
-// next seqid is served (RFC 8881 section 18.16.4, RFC 21 section 4.2, RFC
+// next seqid is served (RFC 8881 section 18.16.3, RFC 21 section 4.2, RFC
 // 7530 section 9.1.7).
 func TestAnOpenOfABadNameIsRefusedBeforeAnyCall(t *testing.T) {
 	rn := adaptertest.NewRunner(t)

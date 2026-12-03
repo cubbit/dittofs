@@ -111,7 +111,7 @@ Quota(user)         WRITE                                                      6
 Quota(group)        WRITE                                                      69     69     69
 fbig                WRITE                                                      27     27     27
 # OPEN: a type neither regular nor a directory is NFS4ERR_SYMLINK over
-# NFSv4.0 (RFC 7530 section 16.16.5), NFS4ERR_WRONG_TYPE from NFSv4.1 unless
+# NFSv4.0 (RFC 7530 section 16.16.6), NFS4ERR_WRONG_TYPE from NFSv4.1 unless
 # a symbolic link (RFC 8881 section 18.16.4); a deny conflict is
 # NFS4ERR_SHARE_DENIED.
 ErrNotFound         OPEN                                                       2      2      2

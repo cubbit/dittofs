@@ -115,7 +115,6 @@ func Table(h *Handlers) *core.OpTable {
 	commitRow.Role = core.RoleFlush
 	openRow := from(0, core.Row[openArgs, openRes](opOpen, "OPEN", core.NeedsFH, h.open,
 		core.Hooks[openArgs]{Resolve: openResolve, Role: openRole}))
-	openRow.Role, openRow.Cacheable = core.RoleNone, false
 	unsupported := func(first core.Version, code uint32, name string) *core.Op {
 		return from(first, core.Row[illegalArgs, void](code, name, core.NeedsNothing, h.unsupported))
 	}

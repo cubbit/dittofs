@@ -79,7 +79,7 @@ var symlinkLookups = []uint32{opLookup, opLookupp, opOpen}
 // whose refusal for the type of the file it opens, neither regular nor a
 // directory, is NFS4ERR_SYMLINK for a symbolic link and NFS4ERR_WRONG_TYPE
 // for another type from NFSv4.1 and, over NFSv4.0, NFS4ERR_SYMLINK for every
-// type, as RFC 7530 section 16.16.5 answers it (RFC 21 section 11.5).
+// type, as RFC 7530 section 16.16.6 answers it (RFC 21 section 11.5).
 var openOps = []uint32{opOpen}
 
 // symlinkLinks is LINK, whose valid errors hold NFS4ERR_SYMLINK for a current
