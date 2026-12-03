@@ -1339,6 +1339,7 @@ func TestJournalOpsBuildValidSteps(t *testing.T) {
 		"write": model.OpWrite, "read": model.OpRead, "sync": model.OpSync,
 		"fill": model.OpFill, "stale_fill": model.OpStaleFill, "truncate": model.OpTruncate,
 		"deallocate": model.OpDeallocate, "delete": model.OpDelete, "settle": model.OpSettle, "clone": model.OpClone,
+		"offload": model.OpOffload, "release": model.OpRelease,
 		"repack": model.OpRepack, "forget": model.OpForget, "reopen": model.OpReopen,
 		"crash": model.OpCrash, "crash_torn": model.OpCrash, "crash_reordered": model.OpCrash,
 		"reserve": model.OpReserve, "reservation_write": model.OpReservationWrite,
