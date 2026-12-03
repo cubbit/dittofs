@@ -222,10 +222,11 @@ and E8 for the session's); §2.3's clamp of a `READ` (E5) and a session's budget
   adds it to RFC 21 §11.5, with §3.1's rule that a session's fore channel `ca_maxoperations` is the
   lesser of the client's ask and the cap, the back channel's being the client's offer, unchanged
   (RFC 8881 §18.36.3). 128 is above every compound a supported client was seen to send and is
-  what `develop`'s server answered (RFC 20 Appendix B, and `develop`'s `negotiateChannelAttrs`
-  grants the same lesser value); knfsd's limit was 50 and later 200 (from memory). `MaxMembers`
-  enforces only the cap; a session granted fewer is refused by E8 at `SEQUENCE`. A `decision:`
-  marker at the constant names the ceiling: a client that sends more is refused whole.
+  what `develop`'s server answered (RFC 20 Appendix B, and `develop`'s `grant`
+  (`internal/adapter/nfs/protocol/sessions.go`) grants the fore channel the same lesser value);
+  knfsd's limit was 50 and later 200 (from memory). `MaxMembers` enforces only the cap; a session
+  granted fewer is refused by E8 at `SEQUENCE`. A `decision:` marker at the constant names the
+  ceiling: a client that sends more is refused whole.
 - **D5. `ILLEGAL` takes every byte after an undefined operation code.** An undefined code's
   arguments cannot be known, so `ILLEGAL`'s decoder consumes what is left of the compound; the
   members before it run, `ILLEGAL` fails, and the compound is answered `NFS4ERR_OP_ILLEGAL` there,

@@ -1320,7 +1320,7 @@ follows the RFC as written.
 
 1. **Tracks A and C carry the NFSv4.1 critical path.** E3 and E8 in series on track A, then S4 for
 every NFSv4 loopback row, and E8's T8.10 into track C's `OPEN` (T9.4) and E9's rows; E8 is the
-plan's largest epic and least certain.
+plan's least certain epic.
 2. **The first `MNT` on the real service waits for E7 and S6a.** Until then a `Claimed` caller
    answers `ErrAccess` on the composed node (RFC 18's plan's ledger), whatever E3 and E4 do.
 3. **Three amendments gate rows in four epics.** S2b is outside the plan; if late, E8's session

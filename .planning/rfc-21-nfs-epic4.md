@@ -1021,8 +1021,9 @@ PR 3 beside PR 1.
    time, type, mode and fold functions, the access-mask table (T4.8) and `Fit` (T4.11), as RFC 20
    §4.9 places them, where the layout has the package created by E6 or the RFC 22 implementation
    plan's descriptor epic; E6's T6.2 adds RFC 19's NFSv4 functions to it; T4.4 adds the import test's
-   rule for the package, since `ops/v3` imports it first, and T6.2 only its own imports. The layout (§4.1) is edited only if the user asks. E5 reaches its uses of
-   T4.8 and T4.11 earlier on its track than this track reaches them; if E5 gets there first, its
+   rule for the package, since `ops/v3` imports it first, and T6.2 only its own imports. The layout
+   (§4.1) is edited only if the user asks. T4.8 and T4.11 land (S2 + 22.75 and 31.75) by the time
+   E5's T5.5 and T5.7 start (22.75 and 32); if this track slips and E5 gets there first, its
    subtask writes the function in `translate` as D8 or D7 specifies and T4.8 or T4.11 calls it
    rather than writing it, about 0.5 or 0.75 man-days out of this epic's figure (E5's §9, point 3);
    the same holds for R26's fixture, which E5's `READDIR` may write first in `vfstest/memory` as
