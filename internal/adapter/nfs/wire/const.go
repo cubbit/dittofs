@@ -118,6 +118,7 @@ const (
 	NFS4ErrSame              uint32 = 10009 // NFS4ERR_SAME
 	NFS4ErrLocked            uint32 = 10012 // NFS4ERR_LOCKED
 	NFS4ErrGrace             uint32 = 10013 // NFS4ERR_GRACE
+	NFS4ErrShareDenied       uint32 = 10015 // NFS4ERR_SHARE_DENIED
 	NFS4ErrWrongSec          uint32 = 10016 // NFS4ERR_WRONGSEC
 	NFS4ErrClientIDInUse     uint32 = 10017 // NFS4ERR_CLID_INUSE
 	NFS4ErrResource          uint32 = 10018 // NFS4ERR_RESOURCE
@@ -133,6 +134,9 @@ const (
 	NFS4ErrSymlink           uint32 = 10029 // NFS4ERR_SYMLINK
 	NFS4ErrRestoreFH         uint32 = 10030 // NFS4ERR_RESTOREFH
 	NFS4ErrAttrNotSupp       uint32 = 10032 // NFS4ERR_ATTRNOTSUPP
+	NFS4ErrNoGrace           uint32 = 10033 // NFS4ERR_NO_GRACE
+	NFS4ErrReclaimBad        uint32 = 10034 // NFS4ERR_RECLAIM_BAD
+	NFS4ErrReclaimConflict   uint32 = 10035 // NFS4ERR_RECLAIM_CONFLICT
 	NFS4ErrBadXDR            uint32 = 10036 // NFS4ERR_BADXDR
 	NFS4ErrLocksHeld         uint32 = 10037 // NFS4ERR_LOCKS_HELD
 	NFS4ErrBadOwner          uint32 = 10039 // NFS4ERR_BADOWNER

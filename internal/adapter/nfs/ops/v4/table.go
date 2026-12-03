@@ -29,6 +29,7 @@ const (
 	opLookup            = 15 // OP_LOOKUP
 	opLookupp           = 16 // OP_LOOKUPP
 	opNVerify           = 17 // OP_NVERIFY
+	opOpen              = 18 // OP_OPEN
 	opOpenAttr          = 19 // OP_OPENATTR
 	opPutFH             = 22 // OP_PUTFH
 	opPutPubFH          = 23 // OP_PUTPUBFH
@@ -112,6 +113,9 @@ func Table(h *Handlers) *core.OpTable {
 	writeRow.Cacheable = true
 	commitRow := from(0, core.Row[commitArgs, commitRes](opCommit, "COMMIT", core.NeedsFH, h.commit))
 	commitRow.Role = core.RoleFlush
+	openRow := from(0, core.Row[openArgs, openRes](opOpen, "OPEN", core.NeedsFH, h.open,
+		core.Hooks[openArgs]{Resolve: openResolve, Role: openRole}))
+	openRow.Role, openRow.Cacheable = core.RoleNone, false
 	unsupported := func(first core.Version, code uint32, name string) *core.Op {
 		return from(first, core.Row[illegalArgs, void](code, name, core.NeedsNothing, h.unsupported))
 	}
@@ -170,6 +174,7 @@ func Table(h *Handlers) *core.OpTable {
 		nverifyRow,
 		writeRow,
 		commitRow,
+		openRow,
 		unsupported(0, opOpenAttr, "OPENATTR"),
 		unsupported(0, opDelegPurge, "DELEGPURGE"),
 		unsupported(1, opSetSSV, "SET_SSV"),

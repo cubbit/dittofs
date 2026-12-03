@@ -64,8 +64,8 @@ type createResOk struct {
 }
 
 // changeInfo is change_info4 (RFC 8881 section 3.3.8): a directory's change
-// attribute before and after the operation, which CREATE, LINK, REMOVE and
-// RENAME answer.
+// attribute before and after the operation, which CREATE, LINK, REMOVE,
+// RENAME and OPEN answer.
 type changeInfo struct {
 	Atomic bool
 	Before uint64 // changeid4

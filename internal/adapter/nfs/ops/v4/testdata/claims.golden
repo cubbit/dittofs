@@ -1,0 +1,27 @@
+# OPEN's claim types -> the Open each asks, for NFSv4.0 and NFSv4.1 (RFC 8881
+# section 18.16.1 for the claims, CLAIM_FH, CLAIM_DELEG_CUR_FH and
+# CLAIM_DELEG_PREV_FH from NFSv4.1; RFC 21 section 11.4 for the mapping: a
+# claim carrying a name opens it through the current filehandle, a directory,
+# every other opens the current filehandle, the file, with no directory;
+# CLAIM_PREVIOUS reclaims, and so do CLAIM_DELEGATE_PREV and
+# CLAIM_DELEG_PREV_FH, a delegation the client held before it restarted
+# being an open's reclaim; RFC 21 section 11.5 for the role while draining:
+# the claims of a delegated open flush, every other none). Written by hand,
+# never by the code under test. One claim a line: its name, the minor
+# version, then name or handle, how the Open names the file, reclaim or open,
+# and flush or none; or badxdr, a claim the minor version does not define.
+# "#" begins a comment.
+CLAIM_NULL          0 name   open    none
+CLAIM_NULL          1 name   open    none
+CLAIM_PREVIOUS      0 handle reclaim none
+CLAIM_PREVIOUS      1 handle reclaim none
+CLAIM_DELEGATE_CUR  0 name   open    flush
+CLAIM_DELEGATE_CUR  1 name   open    flush
+CLAIM_DELEGATE_PREV 0 name   reclaim none
+CLAIM_DELEGATE_PREV 1 name   reclaim none
+CLAIM_FH            1 handle open    none
+CLAIM_DELEG_CUR_FH  1 handle open    flush
+CLAIM_DELEG_PREV_FH 1 handle reclaim none
+CLAIM_FH            0 badxdr
+CLAIM_DELEG_CUR_FH  0 badxdr
+CLAIM_DELEG_PREV_FH 0 badxdr

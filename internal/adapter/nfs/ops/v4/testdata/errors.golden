@@ -1,6 +1,6 @@
 # The NFSv4 members' table's rows for the errors the file-handle, name,
-# attribute and I/O operations, NFSv4.2's SEEK and DEALLOCATE among them,
-# meet, for the operations this server does not serve, and for the
+# attribute, I/O and OPEN operations, NFSv4.2's SEEK and DEALLOCATE among
+# them, meet, for the operations this server does not serve, and for the
 # open-state errors, by hand from RFC 21 section 11.5 and the nfsstat4 values
 # of RFC 8881 section 15.1, RFC 7530 section 13 and RFC 7862 section 11.1:
 # one line per error and the operations it is met on, then the status
@@ -11,13 +11,15 @@
 # and IsDir(other) its TypeError of ErrInvalid and ErrIsDir likewise,
 # Cross(share) and Cross(project) its CrossError of those kinds, Quota(share)
 # to Quota(group) its QuotaError of each scope, ReadOnly(marker) its
-# AccessError of the read-only marker, and StaleState, OldState, BadState,
-# NotYours, StaleClient, Revoked, BadSeqID and LocksHeld its StateError of
-# that kind, (sessioned) and (admin) with Sessioned or Admin set; a
-# lower-case name is a refusal of the adapter's own, which no service error
-# stands for. The operation "*" is every operation not listed for the error,
-# as the rows naming no operation answer it, those no row serves yet among
-# them.
+# AccessError of the read-only marker, Delay(conflict), Delay(resources),
+# Delay(commit), Delay(clone), Delay(capacity) and Delay(recall) its Delay of
+# that cause, and StaleState, OldState, BadState, NotYours, StaleClient,
+# Revoked, BadSeqID, LocksHeld, NoGrace, NoReclaim and ReclaimConflict its
+# StateError of that kind, (sessioned) and (admin) with Sessioned or Admin
+# set; a lower-case name is a refusal of the adapter's own, which no service
+# error stands for. The operation "*" is every operation not listed for the
+# error, as the rows naming no operation answer it, those no row serves yet
+# among them.
 #
 # error             operations                                                 4.0    4.1    4.2
 ErrNotFound         PUTROOTFH,PUTPUBFH,LOOKUP,LOOKUPP,SECINFO                  2      2      2
@@ -49,7 +51,7 @@ Delay(resources)    SECINFO_NO_NAME                                            -
 Delay(commit)       SECINFO_NO_NAME                                            -      10008  10008
 ErrWrongSecurity    SECINFO_NO_NAME                                            -      10016  10016
 bad-style           SECINFO_NO_NAME                                            -      22     22
-NotDir(symlink)     LOOKUP,LOOKUPP                                             10029  10029  10029
+NotDir(symlink)     LOOKUP,LOOKUPP,OPEN                                        10029  10029  10029
 NotDir(symlink)     PUTROOTFH,PUTPUBFH,SECINFO                                 20     20     20
 NotDir(symlink)     SECINFO_NO_NAME                                            -      20     20
 NotDir(other)       PUTROOTFH,PUTPUBFH,LOOKUP,LOOKUPP,SECINFO                  20     20     20
@@ -108,6 +110,39 @@ Quota(project)      WRITE                                                      2
 Quota(user)         WRITE                                                      69     69     69
 Quota(group)        WRITE                                                      69     69     69
 fbig                WRITE                                                      27     27     27
+# OPEN: a type neither regular nor a directory is NFS4ERR_SYMLINK over
+# NFSv4.0 (RFC 7530 section 16.16.5), NFS4ERR_WRONG_TYPE from NFSv4.1 unless
+# a symbolic link (RFC 8881 section 18.16.4); a deny conflict is
+# NFS4ERR_SHARE_DENIED.
+ErrNotFound         OPEN                                                       2      2      2
+ErrNotDir           OPEN                                                       20     20     20
+NotDir(other)       OPEN                                                       20     20     20
+Invalid(symlink)    OPEN                                                       10029  10029  10029
+Invalid(other)      OPEN                                                       10029  10083  10083
+IsDir(other)        OPEN                                                       21     21     21
+ErrAccess           OPEN                                                       13     13     13
+ErrStale            OPEN                                                       70     70     70
+ErrInvalid          OPEN                                                       22     22     22
+ErrNameTooLong      OPEN                                                       63     63     63
+ErrDelay            OPEN                                                       10008  10008  10008
+Delay(conflict)     OPEN                                                       10008  10008  10008
+Delay(resources)    OPEN                                                       10008  10008  10008
+Delay(recall)       OPEN                                                       10008  10008  10008
+ErrWrongSecurity    OPEN                                                       10016  10016  10016
+ErrReadOnly         OPEN                                                       30     30     30
+ErrShareViolation   OPEN                                                       10015  10015  10015
+ErrDeletePending    OPEN                                                       13     13     13
+ErrGrace            OPEN                                                       10013  10013  10013
+NoGrace             OPEN                                                       10033  10033  10033
+NoReclaim           OPEN                                                       10034  10034  10034
+ReclaimConflict     OPEN                                                       10035  10035  10035
+StaleClient         OPEN                                                       10022  10022  10022
+BadSeqID            OPEN                                                       10026  10026  10026
+expired             OPEN                                                       13     13     13
+empty-name          OPEN                                                       22     22     22
+dot-name            OPEN                                                       10041  10041  10041
+share-mode          OPEN                                                       22     22     22
+no-create           OPEN                                                       10004  10004  10004
 not-supp            OPENATTR,DELEGPURGE                                        10004  10004  10004
 not-supp            SET_SSV,LAYOUTGET,LAYOUTCOMMIT,LAYOUTRETURN                -      10004  10004
 not-supp            GETDEVICEINFO,GETDEVICELIST                                -      10004  10004
@@ -199,3 +234,9 @@ Revoked(admin)      *                                                          1
 Revoked             *                                                          10006  10087  10087
 BadSeqID            *                                                          10026  10026  10026
 LocksHeld           *                                                          10037  10037  10037
+NoGrace             *                                                          10033  10033  10033
+NoReclaim           *                                                          10034  10034  10034
+ReclaimConflict     *                                                          10035  10035  10035
+ErrDeletePending    *                                                          13     13     13
+share-mode          *                                                          22     22     22
+no-create           *                                                          10004  10004  10004
