@@ -117,6 +117,7 @@ jobs:
               - '.github/actions/fdb-client/**'
               - '.github/actions/release-asset/**'
               - '.github/actions/go-cache/**'
+              - '.github/actions/journal-tmpdir/**'
               - '.github/workflows/foundationdb.yml'
 
       # The suites job saves the Go caches both jobs read.
@@ -134,16 +135,31 @@ jobs:
         if: github.event_name != 'pull_request' || steps.filter.outputs.install == 'true'
         run: test/fdb/cluster.sh up 1
 
+      - name: Mount a journal-grade temp directory
+        if: github.event_name != 'pull_request' || steps.filter.outputs.install == 'true'
+        uses: ./.github/actions/journal-tmpdir
+
       # -p 1: each test owns the cluster while it runs, which
-      # DITTOFS_FDB_OWN_CLUSTER lets the tests that clear it rely on.
+      # DITTOFS_FDB_OWN_CLUSTER lets the tests that clear it rely on. -v shows
+      # each result, so the step after it can fail the job on a skip: every
+      # test here skips only for want of the cluster or the mount above.
       - name: Run the installation tests on FoundationDB
         if: github.event_name != 'pull_request' || steps.filter.outputs.install == 'true'
+        shell: bash
         run: >
           DITTOFS_FDB_CLUSTER_FILE="$HOME/.cache/dittofs-fdb/data/fdb.cluster"
           DITTOFS_FDB_OWN_CLUSTER=1
-          go test -tags=foundationdb -race -p 1 -count=1 -timeout=20m
+          go test -v -tags=foundationdb -race -p 1 -count=1 -timeout=20m
           -run '^(TestCheckKVFoundationDBNeedsNoBadgerPath|TestOpenKVPassesTheTLSFiles|TestOpenKVGivesUpOnAnUnreachableCluster|TestStartBeforeTheClusterAnswers|TestOpenKVOpensFoundationDB|TestStartClosesTheStoreOnFoundationDB|TestStartInitialiseFailureClosesTheStoreOnFoundationDB|TestStartInitialisesTheCheckedStoreOnFoundationDB|TestPreflightOnFoundationDB|TestInitStartStopOnFoundationDB|TestStartAndInitRefuseAForeignClusterOnFoundationDB)$'
-          ./cmd/dfs/commands/ ./internal/node/
+          ./cmd/dfs/commands/ ./internal/node/ | tee "$RUNNER_TEMP/install.log"
+
+      - name: Fail on a skipped installation test
+        if: github.event_name != 'pull_request' || steps.filter.outputs.install == 'true'
+        run: |
+          if grep -- "--- SKIP" "$RUNNER_TEMP/install.log"; then
+            echo "::error::installation tests skipped instead of running"
+            exit 1
+          fi
 
   # The release image's dfs init and dfs start on a cluster of its own, which
   # the installation owns: this proves the image's libfdb_c loads and speaks

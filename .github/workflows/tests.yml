@@ -581,19 +581,8 @@ jobs:
       - *download
       - *build
 
-      # The runner's root mount has nobarrier, which the journal's platform
-      # check refuses, so every test that starts a journal skips there. An
-      # ext4 image mounted with the default options passes the check; TMPDIR
-      # points the tests' directories at it.
       - name: Mount a journal-grade temp directory
-        run: |
-          img="$RUNNER_TEMP/journal.img"
-          truncate -s 12G "$img"
-          mkfs.ext4 -q -F "$img"
-          sudo mkdir -p /j
-          sudo mount -o loop "$img" /j
-          sudo chown "$(id -u):$(id -g)" /j
-          echo "TMPDIR=/j" >> "$GITHUB_ENV"
+        uses: ./.github/actions/journal-tmpdir
 
       # decision: a pull request tests only the packages it changed; the merge
       # queue and a push test every one, so nothing lands untested.
@@ -601,6 +590,17 @@ jobs:
         env:
           CHANGED: ${{ github.event_name == 'pull_request' && 'true' || '' }}
         run: '"$RUNNER_TEMP/dt" run "$GITHUB_JOB" --tier "$TIER" --ci --retry "$RETRY" ${CHANGED:+"--changed"}'
+
+      # The suite has no known file, so dt reports a skip without failing the
+      # cell. An installation test that skipped on the journal's platform check
+      # means the mount above stopped passing it: the job fails instead.
+      - name: Fail on an installation test the platform check skipped
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          if grep -l "platform check refuses the mount" test/harness/results/*/unit/go-test-*.json; then
+            echo "::error::installation tests skipped: the journal's platform check refused TMPDIR's mount"
+            exit 1
+          fi
 
       # decision: the journal index's allocation checks, which skip under
       # -race, its planted split and the journal conformance's counted checks
