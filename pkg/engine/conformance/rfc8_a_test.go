@@ -80,7 +80,7 @@ func TestRFC8A_JournalAuthority(t *testing.T) {
 
 	served := func(when string) {
 		t.Helper()
-		sp, err := f.E.Allocation(ctx, f.Share.ID, id, 0)
+		sp, err := f.E.Allocation(ctx, f.Share.ID, id, 0, 0)
 		if err != nil || sp.Class == entity.Hole || sp.Offset > 0 || sp.Offset+sp.Length < int64(len(p)) {
 			t.Errorf("%s: Allocation(0) = %+v, %v; want data over [0, %d)", when, sp, err, len(p))
 		}

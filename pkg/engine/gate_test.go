@@ -205,7 +205,7 @@ func (u *unit) contentCalls(ctx context.Context, other entity.ShareID) []content
 			return err
 		}},
 		{"Allocation", func(f, g entity.FileID) error {
-			_, err := u.e.Allocation(ctx, id, f, 0)
+			_, err := u.e.Allocation(ctx, id, f, 0, 0)
 
 			return err
 		}},

@@ -527,7 +527,7 @@ func onResume(f resumeFn) func(*engine.Deps) {
 }
 
 // allocationFn answers an Allocation in place of the store, next.
-type allocationFn func(ctx context.Context, next engine.Existence, s entity.ShareID, file entity.FileID, off int64) (entity.Extent, bool, error)
+type allocationFn func(ctx context.Context, next engine.Existence, s entity.ShareID, file entity.FileID, off, limit int64) (entity.Extent, bool, error)
 
 // allocationHook is the store with its Allocations answered by f.
 type allocationHook struct {
@@ -535,8 +535,8 @@ type allocationHook struct {
 	f allocationFn
 }
 
-func (x allocationHook) Allocation(ctx context.Context, s entity.ShareID, file entity.FileID, off int64) (entity.Extent, bool, error) {
-	return x.f(ctx, x.Existence, s, file, off)
+func (x allocationHook) Allocation(ctx context.Context, s entity.ShareID, file entity.FileID, off, limit int64) (entity.Extent, bool, error) {
+	return x.f(ctx, x.Existence, s, file, off, limit)
 }
 
 // onAllocation has f answer the unit's Allocations.

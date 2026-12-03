@@ -108,7 +108,9 @@ type Content interface {
 	// uncommitted operations leave them, replayed in version order; pending
 	// false, none is, and the File record answers alone.
 	Overlay(ctx context.Context, s entity.ShareID, f entity.FileID) (o Overlay, pending bool, err error)
-	Allocation(ctx context.Context, s entity.ShareID, f entity.FileID, off int64) (entity.Span, error)
+	// Allocation is the longest run from off that is all hole or all data;
+	// a limit above 0 stops it at off+limit.
+	Allocation(ctx context.Context, s entity.ShareID, f entity.FileID, off, limit int64) (entity.Span, error)
 	// AwaitClones answers nil once every clone or copy chunk registered on f
 	// when it is called has ended, at once when none is, or ctx's error if
 	// ctx ends first. It holds nothing while it waits.

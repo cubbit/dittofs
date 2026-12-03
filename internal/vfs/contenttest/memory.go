@@ -570,10 +570,11 @@ func (m *Memory) Overlay(ctx context.Context, s entity.ShareID, f entity.FileID)
 }
 
 // Allocation is the longest run from off that is all hole or all data, a
-// written zero byte being data; at or past the end of file the span is
-// empty. A released file answers ErrStale.
-func (m *Memory) Allocation(ctx context.Context, s entity.ShareID, f entity.FileID, off int64) (entity.Span, error) {
-	if off < 0 {
+// written zero byte being data, stopping at off+limit for a limit above 0;
+// at or past the end of file the span is empty. A released file answers
+// ErrStale.
+func (m *Memory) Allocation(ctx context.Context, s entity.ShareID, f entity.FileID, off, limit int64) (entity.Span, error) {
+	if off < 0 || limit < 0 {
 		return entity.Span{}, vfs.ErrInvalid
 	}
 	m.mu.Lock()
@@ -588,8 +589,12 @@ func (m *Memory) Allocation(ctx context.Context, s entity.ShareID, f entity.File
 	if off >= int64(len(data)) {
 		return entity.Span{Extent: entity.Extent{Offset: off}, Class: entity.Hole}, nil
 	}
+	stop := int64(len(data))
+	if limit > 0 {
+		stop = min(stop, entity.Extent{Offset: off, Length: limit}.End())
+	}
 	end := off
-	for end < int64(len(data)) && data[end] == data[off] {
+	for end < stop && data[end] == data[off] {
 		end++
 	}
 	class := entity.Hole

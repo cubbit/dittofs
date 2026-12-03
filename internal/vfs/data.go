@@ -146,7 +146,7 @@ func (fs *Filesystem) charges(ctx context.Context, f vfs.File, off, n int64) (in
 	end := min(off+n, f.Size)
 	add := max(0, off+n-max(off, f.Size))
 	for at := off; at < end; {
-		sp, err := fs.engine.Allocation(ctx, f.Share, f.ID, at)
+		sp, err := fs.engine.Allocation(ctx, f.Share, f.ID, at, end-at)
 		if err != nil {
 			return 0, storeErr(err)
 		}
@@ -320,7 +320,7 @@ func (fs *Filesystem) seek(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off
 		return 0, vfs.ErrPastEnd
 	}
 	for off < f.Size {
-		sp, err := fs.engine.Allocation(ctx, f.Share, f.ID, off)
+		sp, err := fs.engine.Allocation(ctx, f.Share, f.ID, off, 0)
 		if err != nil {
 			return 0, storeErr(err)
 		}

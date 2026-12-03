@@ -242,7 +242,7 @@ func TestCloseRefusesEveryCallFromItsFirstStep(t *testing.T) {
 	_, readErr := u.e.Read(ctx, s, f, 0, make([]byte, 1))
 	_, _, commitErr := u.e.Commit(ctx, s, f, 0, 0)
 	_, _, overlayErr := u.e.Overlay(ctx, s, f)
-	_, allocationErr := u.e.Allocation(ctx, s, f, 0)
+	_, allocationErr := u.e.Allocation(ctx, s, f, 0, 0)
 	_, drawErr := u.e.Draw(ctx, s, f)
 	_, deleteErr := u.e.Delete(ctx, s, f)
 	cloneErr := u.e.Clone(ctx, s, f, s, f, vfserr.Extent{Len: 1})

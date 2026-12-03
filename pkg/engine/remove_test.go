@@ -455,7 +455,7 @@ func TestADeallocateRecordsItsHoleAtOnce(t *testing.T) {
 	if n := u.j.Stats().NextVersion.Counter - next; n != 1 {
 		t.Errorf("a deallocate drew %d versions from the journal, want its marker's alone", n)
 	}
-	run, hole, err := u.fs.Store.Existence().Allocation(t.Context(), u.share.ID, f, 4)
+	run, hole, err := u.fs.Store.Existence().Allocation(t.Context(), u.share.ID, f, 4, 0)
 	if err != nil || !hole || run != (entity.Extent{Offset: 4, Length: 8}) {
 		t.Errorf("at 4 after phase 1: %+v hole %v, %v; want the hole [4, 12)", run, hole, err)
 	}

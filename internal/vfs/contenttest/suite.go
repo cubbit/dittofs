@@ -69,6 +69,7 @@ func Run(t *testing.T, newSubject func(t *testing.T) Subject) {
 		{"TruncateReadsBackAsEndOfFileOrZeros", truncateReadsBack},
 		{"DeallocateReadsBackAsZeros", deallocateReadsBackAsZeros},
 		{"AllocationReportsHolesAndData", allocationReportsHolesAndData},
+		{"AllocationStopsAtItsLimit", allocationStopsAtItsLimit},
 		{"DeleteLeavesNothing", deleteLeavesNothing},
 		{"CloneCopiesTheExtentHolesIncluded", cloneCopiesTheExtent},
 		{"CopyCopiesItsExtentsInOrder", copyCopiesInOrder},
@@ -149,13 +150,20 @@ type run struct {
 // wantRuns checks the span Allocation answers from each run's offset.
 func (s Subject) wantRuns(t *testing.T, f entity.FileID, want ...run) {
 	t.Helper()
+	s.wantRunsTo(t, f, 0, want...)
+}
+
+// wantRunsTo checks the span Allocation answers from each run's offset with
+// limit.
+func (s Subject) wantRunsTo(t *testing.T, f entity.FileID, limit int64, want ...run) {
+	t.Helper()
 	for _, w := range want {
-		sp, err := s.Content.Allocation(t.Context(), s.Share, f, w.off)
+		sp, err := s.Content.Allocation(t.Context(), s.Share, f, w.off, limit)
 		if err != nil {
-			t.Fatalf("Allocation(%d): %v", w.off, err)
+			t.Fatalf("Allocation(%d, limit %d): %v", w.off, limit, err)
 		}
 		if hole := sp.Class == entity.Hole; sp.Offset != w.off || sp.Length != w.n || hole != w.hole {
-			t.Errorf("Allocation(%d) = [%d, +%d) hole %v, want [%d, +%d) hole %v", w.off, sp.Offset, sp.Length, hole, w.off, w.n, w.hole)
+			t.Errorf("Allocation(%d, limit %d) = [%d, +%d) hole %v, want [%d, +%d) hole %v", w.off, limit, sp.Offset, sp.Length, hole, w.off, w.n, w.hole)
 		}
 	}
 }
@@ -415,13 +423,35 @@ func allocationReportsHolesAndData(t *testing.T, s Subject) {
 	s.wantRuns(t, f, run{0, 2, false}, run{2, 6, true}, run{9, 1, false})
 	// At or past the end of file the span is empty, whatever its class.
 	for _, off := range []int64{10, 20} {
-		sp, err := s.Content.Allocation(t.Context(), s.Share, f, off)
+		sp, err := s.Content.Allocation(t.Context(), s.Share, f, off, 0)
 		if err != nil {
 			t.Fatalf("Allocation(%d): %v", off, err)
 		}
 		if sp.Offset != off || sp.Length != 0 {
 			t.Errorf("Allocation(%d), at or past the end of file, = [%d, +%d); want [%d, +0)", off, sp.Offset, sp.Length, off)
 		}
+	}
+}
+
+// Allocation with a limit answers the run from an offset cut at the limit's
+// end where the run reaches past it, and the whole run where it ends first,
+// before the file's existence commits and after: data [0, 8), a hole [8, 16)
+// and data [16, 18).
+func allocationStopsAtItsLimit(t *testing.T, s Subject) {
+	f := s.File(t)
+	s.write(t, f, 0, "abcdefgh")
+	s.write(t, f, 16, "xy")
+	for _, when := range []string{"pending", "committed"} {
+		if when == "committed" {
+			if err := s.Content.CommitExistence(t.Context(), s.Share, f); err != nil {
+				t.Fatalf("CommitExistence: %v", err)
+			}
+		}
+		t.Run(when, func(t *testing.T) {
+			s.wantRunsTo(t, f, 3, run{0, 3, false}, run{6, 2, false}, run{8, 3, true}, run{14, 2, true}, run{16, 2, false})
+			s.wantRunsTo(t, f, 8, run{0, 8, false}, run{4, 4, false}, run{8, 8, true}, run{12, 4, true})
+			s.wantRunsTo(t, f, 100, run{2, 6, false}, run{8, 8, true}, run{17, 1, false})
+		})
 	}
 }
 
@@ -454,7 +484,7 @@ func deleteLeavesNothing(t *testing.T, s Subject) {
 	if n, err := s.Content.Read(t.Context(), s.Share, f, 0, p); n != 0 || !errors.Is(err, vfs.ErrStale) {
 		t.Errorf("Read of a released file = %q, %v; want ErrStale", p[:n], err)
 	}
-	if sp, err := s.Content.Allocation(t.Context(), s.Share, f, 0); !errors.Is(err, vfs.ErrStale) {
+	if sp, err := s.Content.Allocation(t.Context(), s.Share, f, 0, 0); !errors.Is(err, vfs.ErrStale) {
 		t.Errorf("Allocation(0) of a released file = [%d, +%d) %v, %v; want ErrStale", sp.Offset, sp.Length, sp.Class, err)
 	}
 	if _, pending, err := s.Content.Overlay(t.Context(), s.Share, f); pending || err != nil {
@@ -662,7 +692,7 @@ func anUnboundShareIsFrozen(t *testing.T, s Subject) {
 			return err
 		},
 		"Overlay":    func() error { _, _, err := s.Content.Overlay(ctx, u, f); return err },
-		"Allocation": func() error { _, err := s.Content.Allocation(ctx, u, f, 0); return err },
+		"Allocation": func() error { _, err := s.Content.Allocation(ctx, u, f, 0, 0); return err },
 	}
 	for name, call := range calls {
 		var d *vfs.Delay
@@ -726,7 +756,8 @@ func badRangesAreInvalid(t *testing.T, s Subject) {
 		{"Deallocate below zero", func() error { return c.Deallocate(ctx, sh, f, -1, 1) }},
 		{"Deallocate of a negative length", func() error { return c.Deallocate(ctx, sh, f, 0, -1) }},
 		{"Deallocate past the largest offset", func() error { return c.Deallocate(ctx, sh, f, top, 1) }},
-		{"Allocation below zero", func() error { _, err := c.Allocation(ctx, sh, f, -1); return err }},
+		{"Allocation below zero", func() error { _, err := c.Allocation(ctx, sh, f, -1, 0); return err }},
+		{"Allocation of a negative limit", func() error { _, err := c.Allocation(ctx, sh, f, 0, -1); return err }},
 		{"Clone of no byte", clone(f, g, vfs.Extent{Len: 0})},
 		{"Clone of a negative length", clone(f, g, vfs.Extent{Len: -1})},
 		{"Clone from below zero", clone(f, g, vfs.Extent{SrcOff: -1, Len: 1})},
