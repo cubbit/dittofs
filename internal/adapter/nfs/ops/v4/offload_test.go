@@ -39,6 +39,22 @@ func TestTheOffloadOperationsAreBadStateid(t *testing.T) {
 	}
 }
 
+// OFFLOAD_STATUS and OFFLOAD_CANCEL decode a whole stateid4: half of one is
+// NFS4ERR_BADXDR, which RFC 7862 section 11.2 lists for both, never the
+// NFS4ERR_BAD_STATEID a decode taking whatever bytes are left would reach. An
+// offload reply ends the COMPOUND, so only a short stateid shows the decode.
+func TestTheOffloadOperationsDecodeAWholeStateid(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	id := stateid(1, 0x5a)
+	half := id[:len(id)/2]
+	for _, code := range []uint32{codeOffloadStatus, codeOffloadCancel} {
+		got := member(t, rn, rn.Mem.Admin(), 2, rn.Mem.Store.Root, code, half, adaptertest.Expect{})
+		if want := opHead(code, statusBadXDR); !bytes.Equal(got, want) {
+			t.Errorf("operation %d of half a stateid answered %x, want %x", code, got, want)
+		}
+	}
+}
+
 // knfsd's captured ALLOCATE, its arguments followed by the GETATTR the
 // compound holds after it, is NFS4ERR_NOTSUPP with no mutating call, never
 // knfsd's success: nothing below this adapter reserves space (RFC 21 section
