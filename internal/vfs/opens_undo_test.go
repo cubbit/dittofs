@@ -31,10 +31,10 @@ func TestAFailedUpgradeKeepsTheOwnersOpen(t *testing.T) {
 	n.user(t, "carol", "4321", n.share, entity.AccessReadWrite)
 	c := n.nfs41(t, "v41", 4321, 1)
 	owner := openstate.LockOwner{Client: c.Client, Name: []byte("open-owner")}
-	first, err := n.Open(ctx, c, vfs.OpenRequest{H: g, Disposition: vfs.OpenExisting, Access: entity.ReadData, Deny: entity.WriteData, Owner: owner})
+	first, err := n.Open(ctx, c, vfs.OpenRequest{H: g, Disposition: vfs.OpenExisting, Access: entity.WriteData, Deny: entity.WriteData, Owner: owner})
 	n.must(t, err)
 	n.fail(contenttest.OpOverlay, errors.New("journal read failed"))
-	if _, err := n.Open(ctx, c, vfs.OpenRequest{H: g, Disposition: vfs.OpenExisting, Access: entity.ReadData | entity.WriteData, Owner: owner}); err == nil {
+	if _, err := n.Open(ctx, c, vfs.OpenRequest{H: g, Disposition: vfs.OpenExisting, Access: entity.ReadData, Owner: owner}); err == nil {
 		t.Fatal("an open whose file cannot be read was answered")
 	}
 	n.fail(contenttest.OpOverlay, nil)
@@ -43,7 +43,7 @@ func TestAFailedUpgradeKeepsTheOwnersOpen(t *testing.T) {
 	}
 	// The owner's retry is the upgrade its stateid's next sequence names,
 	// as the failed one never reached it.
-	up, err := n.Open(ctx, c, vfs.OpenRequest{H: g, Disposition: vfs.OpenExisting, Access: entity.ReadData | entity.WriteData, Owner: owner})
+	up, err := n.Open(ctx, c, vfs.OpenRequest{H: g, Disposition: vfs.OpenExisting, Access: entity.ReadData, Owner: owner})
 	n.must(t, err)
 	if want := first.Ref.State.Seq + 1; up.Ref.State.Seq != want {
 		t.Errorf("the retried upgrade's sequence: %d, want %d", up.Ref.State.Seq, want)
@@ -370,13 +370,13 @@ func TestAFailedUpgradeLeavesTheOwnersModesAndReference(t *testing.T) {
 	c := n.nfs41(t, "v40", 4321, 0) // on no session, as NFSv4.0
 	owner := openstate.LockOwner{Client: c.Client, Name: []byte("open-owner")}
 	seq := func(n uint32) vfs.Seqs { return vfs.Seqs{Owner: &n} }
-	r, err := n.Open(ctx, c, vfs.OpenRequest{H: g, Disposition: vfs.OpenExisting, Access: entity.ReadData, Deny: entity.WriteData, Owner: owner, Seqs: seq(1)})
+	r, err := n.Open(ctx, c, vfs.OpenRequest{H: g, Disposition: vfs.OpenExisting, Access: entity.ReadData, Owner: owner, Seqs: seq(1)})
 	n.must(t, err)
 	ref := r.Ref
 	ref.State.Seq, err = n.ConfirmOpen(ctx, c, ref, seq(2))
 	n.must(t, err)
 	n.fail(contenttest.OpOverlay, errors.New("journal read failed"))
-	up := vfs.OpenRequest{H: g, Disposition: vfs.OpenExisting, Access: entity.ReadData | entity.WriteData, Deny: entity.ReadData | entity.WriteData, Owner: owner, Seqs: seq(3)}
+	up := vfs.OpenRequest{H: g, Disposition: vfs.OpenExisting, Access: entity.ReadData | entity.WriteData, Deny: entity.WriteData, Owner: owner, Seqs: seq(3)}
 	if _, err := n.Open(ctx, c, up); err == nil {
 		t.Fatal("an open whose file cannot be read was answered")
 	}
@@ -388,7 +388,7 @@ func TestAFailedUpgradeLeavesTheOwnersModesAndReference(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		access, deny entity.AccessMask
-	}{{"read open", entity.ReadData, 0}, {"read open denying write", entity.ReadData, entity.WriteData}} {
+	}{{"write open", entity.WriteData, 0}, {"read open denying write", entity.ReadData, entity.WriteData}} {
 		o, err := n.Open(ctx, pc, vfs.OpenRequest{H: g, Disposition: vfs.OpenExisting, Access: tc.access, Deny: tc.deny})
 		if err != nil {
 			t.Errorf("another client's %s after the failed upgrade: %v, want granted", tc.name, err)

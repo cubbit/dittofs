@@ -2242,6 +2242,21 @@ For example, alice-pc holds read and write, denying write. A second open for
 read that denies nothing is granted; one for read that denies write is refused,
 since it would deny write to alice-pc, which holds it.
 
+**An upgrade is checked against the open it upgrades too.** An open by an owner
+that already holds an open of the file upgrades that open (§2.2), and its check
+counts every open held, that one included, as RFC 8881 §9.7 and RFC 7530 §9.9
+count the opens of the owner making the request, with no exception for an
+existing open of the same owner: its whole access is checked against each
+open's deny, and its whole deny against each open's access, modes the upgraded
+open already holds included. An owner holding read, denying write, is refused
+a second open for write; one holding read is refused a second open denying
+read; and one holding read and write, denying both, is refused the same open
+again. A refused upgrade leaves the open as it was, its modes and `Seq`
+unchanged. An NLM host's share reservation repeated under one owner, an open
+of a notice client (§4.5), is checked against the other opens alone: NLM
+replies are not cached (RFC 21 §11.2), so a host's resent `SHARE` runs again
+and is granted as the first was.
+
 **The check is per stream.** An open is checked only against the opens of the
 same stream, a named stream's or the base file's, as MS-FSA checks sharing; an
 anonymous read or write, which is always of the base file, only against the base
@@ -3459,7 +3474,7 @@ Deleted numbers are not reused.
 | L3b | Two reclaims never both hold conflicting state. | Clients C and D both have records in a shard; both reclaim an exclusive lock on one range: the second is `ErrReclaimConflict` and one holder remains. Model fuzzing holds it as an invariant over every reclaim sequence. |
 | L5 | A recall ends within its deadline, by acknowledgement or revocation, and no worker waits on it. | Hold grants on 10⁴ files with a client that never answers; send conflicting opens from another. Assert each gets `ErrDelay` at once, unrelated `CheckIO` p99 stays within 2× its idle value, and no goroutine is blocked on a recall (counted). |
 | L5b | A recall's deadline starts when it is handed to the Sink; a recall not yet sent is never revoked and starts no fence. | Fill the outbox past 4,096 recalls with a slow Sink and a responsive holder: no recall is revoked and no client fenced for a recall sent after its nominal deadline and answered within one deadline of being sent; a request that would start a recall past the bound is `ErrDelay` (`DelayResources`). |
-| L6 | A deny mode is checked both ways, once, at open, for a granted open, and per operation for an anonymous one; a conflicting open is refused, never downgraded. | Hold an SMB deny-write, write anonymously: `ErrShareViolation`. Request write against a deny-write: refused, never a read-only open. Hold read and write, open read denying write: refused. The `conflict` unit tests §6's table cell by cell. |
+| L6 | A deny mode is checked both ways, once, at open, for a granted open, and per operation for an anonymous one; a conflicting open is refused, never downgraded. | Hold an SMB deny-write, write anonymously: `ErrShareViolation`. Request write against a deny-write: refused, never a read-only open. Hold read and write, open read denying write: refused. An owner holding read denying write opens the file again for write: refused, its open's modes and `Seq` unchanged. The `conflict` unit tests §6's table cell by cell. |
 | L7 | An open that keeps an unlinked file alive is durable by the time the unlink commits. Opening and closing a linked file writes no open record unless the open is persistent, and otherwise writes at most the client record's shard list, once per client and shard. | Open, unlink, crash: assert the content survives until grace ends and is released after it unless the open was reclaimed; abort the unlink's transaction: the open stays volatile. From one client, open and close a linked file 10⁴ times with volatile opens: exactly one write, the shard list on the first open; repeat with persistent opens, each open writes its record. |
 | L8 | After a failover, nothing is released before grace ends, except by a share's removal; a handover or a batch move of files hands the state over and runs no grace. | **(cluster)** Hold opens, locks and a grant, move the shard: no grace and every holding intact. Open a file, move the shard, unlink through the new primary: no release before grace ends. `DropShare` a share holding a blocked lock and a pending watch: both are answered, a reference there is `ErrBadState` and a reclaim `ErrNoReclaim`; the service's `ErrStale` for the share's handles is RFC 17's. |
 | L9 | Open state never makes an extent ineligible for eviction or reclamation. | Engine layer: hold an open and a lock on a file, evict and reclaim its extent: assert both proceed. |

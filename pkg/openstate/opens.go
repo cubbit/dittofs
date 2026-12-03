@@ -534,6 +534,9 @@ func (t *Table) grantOpen(ctx context.Context, who Caller, f FileKey, r OpenRequ
 			if !t.mayUse(up, who) {
 				return ErrNotYours
 			}
+			if !t.sharesOwn(up, r) {
+				return ErrShareViolation
+			}
 			granted, access, deny = up, up.Mode.Access|r.Access, up.Mode.Deny|r.Deny
 		}
 		own := func(g *grant) bool { return g.heldBy(who.Client, r.Lease, granted) }
@@ -874,6 +877,31 @@ func sharesStream(s entity.FileID, access, deny entity.AccessMask, h *open) bool
 	return true
 }
 
+// sharesOwn reports whether r, an open by the owner of up, can upgrade up. The
+// owner's own open counts in the file's share state (RFC 14 §6): r's access
+// and deny are judged against up's as against any other open's.
+//
+// decision: the rule is RFC 8881 §9.7's as written, which RFC 7530 §9.9
+// applies "with no exception for an existing OPEN for the same open-owner": r
+// is judged whole, so an owner repeating an open of modes it holds is refused
+// where up's own access and deny overlap. knfsd skips the access side when the
+// stateid already holds that exact share_access value, and so grants a second
+// open for read under its own deny-read; the RFC is followed here. Judge only
+// what r adds if a client is seen failing on such a repeat.
+//
+// decision: a notice client's open, an NLM host's SHARE, is judged against
+// the other opens alone. NLM replies are not cached (RFC 21 §11.2), so a
+// host's resent SHARE runs again, and it must be granted as the first was.
+// Judge it against its own too once NLM replies are cached.
+func (t *Table) sharesOwn(up *open, r OpenRequest) bool {
+	if conflict.Shares(r.Access, r.Deny, up.Mode.Access, up.Mode.Deny) {
+		return true
+	}
+	t.cmu.Lock()
+	defer t.cmu.Unlock()
+	return t.known[up.Client].recovery == entity.RecoverNotice
+}
+
 // openOf is owner's open of e's file, or of its stream s, on e; nil for none
 // or for a protocol with no owner of opens.
 func (e *entry) openOf(owner LockOwner, s entity.FileID) *open {
@@ -889,8 +917,8 @@ func (e *entry) openOf(owner LockOwner, s entity.FileID) *open {
 }
 
 // upgrade widens up, its owner's open of e's file, to access and deny, which
-// were judged against every other open, under e's step, raising its
-// reference's sequence.
+// were judged against every open of the file, up included but for a notice
+// client's, under e's step, raising its reference's sequence.
 func (t *Table) upgrade(e *entry, up *open, who Caller, r OpenRequest, access, deny entity.AccessMask) error {
 	seq, err := t.advance(e, up.Ref)
 	if err != nil {
