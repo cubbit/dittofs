@@ -180,3 +180,40 @@ func TestTheAttributeRowsColumns(t *testing.T) {
 		}
 	}
 }
+
+// ACCESS on a file an SMB client marked read-only reports neither MODIFY nor
+// EXTEND, to the administrator and to alice alike, though the file's mode
+// still gives both: the mask is the service's, which leaves write data and
+// append data out on a marked file, not one the adapter reads off the mode.
+// The same ACCESS before the marker grants both, so the marker is what takes
+// them away (RFC 21 sections 8.1 and 11.3, RFC 7 section 7.9).
+func TestAccessOfAReadOnlyFileGrantsNoModifyOrExtend(t *testing.T) {
+	const (
+		bitRead   = 0x01
+		bitModify = 0x04
+		bitExtend = 0x08
+		asked     = bitRead | bitModify | bitExtend
+	)
+	rn := adaptertest.NewRunner(t)
+	alice := grantedUser(t, rn)
+	h := newFile(t, rn, "f", vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o666)})
+	callers := []struct {
+		name string
+		c    vfs.Call
+	}{{"the administrator", rn.Mem.Admin()}, {"alice", alice}}
+	for _, c := range []struct {
+		when    string
+		marked  bool
+		granted uint32
+	}{{"before the marker", false, asked}, {"under the marker", true, bitRead}} {
+		if c.marked {
+			setFile(t, rn, h, vfs.Attrs{}.WithFlags(vfs.FlagReadOnly))
+		}
+		for _, cl := range callers {
+			got := member(t, rn, cl.c, 1, h, codeAccess, words(asked), adaptertest.Expect{})
+			if want := append(opHead(codeAccess, statusOK), words(asked, c.granted)...); !bytes.Equal(got, want) {
+				t.Errorf("%s, ACCESS of READ, MODIFY and EXTEND by %s answered %x, want %x", c.when, cl.name, got, want)
+			}
+		}
+	}
+}
