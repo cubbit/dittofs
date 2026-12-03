@@ -259,21 +259,26 @@ func TestAppendBurstError(t *testing.T) {
 	size := txnKeys{size: true, other: true}
 
 	for _, tc := range []struct {
-		name    string
-		txns    []txnKeys
-		wantErr bool
+		name      string
+		txns      []txnKeys
+		wantMarks int
+		wantErr   bool
 	}{
-		{"nothing committed", nil, false},
-		{"one marks transaction", []txnKeys{marks}, false},
-		{"two marks transactions", []txnKeys{marks, marks}, true},
-		{"one grouped existence commit", []txnKeys{size}, true},
-		{"a marks transaction and a grouped commit", []txnKeys{marks, size}, true},
-		{"a commit per file", slices.Repeat([]txnKeys{size}, 64), true},
+		{"nothing committed", nil, 0, false},
+		{"one marks transaction", []txnKeys{marks}, 1, false},
+		{"three marks transactions", []txnKeys{marks, marks, marks}, 3, false},
+		{"one grouped existence commit", []txnKeys{size}, 0, true},
+		{"two grouped existence commits", []txnKeys{size, size}, 0, true},
+		{"a marks transaction and a grouped commit", []txnKeys{marks, size}, 1, true},
+		{"a commit per file", slices.Repeat([]txnKeys{size}, 64), 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := appendBurstError(tc.txns)
+			got, err := appendBurstError(tc.txns)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("appendBurstError = %v, want an error: %v", err, tc.wantErr)
+			}
+			if got != tc.wantMarks {
+				t.Fatalf("appendBurstError marks = %d, want %d", got, tc.wantMarks)
 			}
 		})
 	}
