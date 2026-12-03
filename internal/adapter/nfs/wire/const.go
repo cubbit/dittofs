@@ -110,6 +110,7 @@ const (
 	NFS4ErrNotEmpty          uint32 = 66    // NFS4ERR_NOTEMPTY
 	NFS4ErrDQuot             uint32 = 69    // NFS4ERR_DQUOT
 	NFS4ErrStale             uint32 = 70    // NFS4ERR_STALE
+	NFS4ErrBadCookie         uint32 = 10003 // NFS4ERR_BAD_COOKIE
 	NFS4ErrNotSupp           uint32 = 10004 // NFS4ERR_NOTSUPP
 	NFS4ErrTooSmall          uint32 = 10005 // NFS4ERR_TOOSMALL
 	NFS4ErrServerFault       uint32 = 10006 // NFS4ERR_SERVERFAULT

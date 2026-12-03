@@ -349,6 +349,8 @@ const (
 	attrLinkSupport     = 5
 	attrCaseInsensitive = 16
 	attrCasePreserving  = 17
+	attrFilehandle      = 19
+	attrFileid          = 20
 	attrFilesAvail      = 21
 	attrFilesFree       = 22
 	attrFilesTotal      = 23
@@ -494,18 +496,31 @@ func replyBound(want [3]uint32, v uint32) int {
 
 // attrs is the fattr4 of the file f, whose handle is fh, holding the
 // attributes of mask, which readable answered: f's own from f, the
-// filesystem's from one StatFS, made only where mask names one or names
-// mounted_on_fileid on a share's root, the caller's quota from one Quota, the
-// owner strings from Spell, and acl, dacl and sacl from one GetACL (RFC 21
-// Appendix D, section 11.3).
+// filesystem's from one StatFS, made only where statFSFor asks for it, the
+// caller's quota from one Quota, the owner strings from Spell, and acl, dacl
+// and sacl from one GetACL (RFC 21 Appendix D, section 11.3).
 func (h *Handlers) attrs(ctx context.Context, r *core.Request, mask [3]uint32, fh vfs.Handle, f vfs.File) (fattr, error) {
 	var info vfs.FilesystemInfo
-	var err error
-	if overlaps(mask, fsAttrs) || has(mask, attrMountedOnFileid) && f.IsRoot() {
+	if statFSFor(mask, f) {
+		var err error
 		if info, err = h.VFS.StatFS(ctx, r.Call, fh); err != nil {
 			return fattr{}, err
 		}
 	}
+	return h.attrsIn(ctx, r, mask, fh, f, info)
+}
+
+// statFSFor reports whether the attributes of mask, for the file f, are read
+// from its filesystem's StatFS: mask names a filesystem attribute, or
+// mounted_on_fileid on a share's root.
+func statFSFor(mask [3]uint32, f vfs.File) bool {
+	return overlaps(mask, fsAttrs) || has(mask, attrMountedOnFileid) && f.IsRoot()
+}
+
+// attrsIn is attrs of f in the filesystem info describes, which StatFS
+// answered for it where statFSFor asks for one.
+func (h *Handlers) attrsIn(ctx context.Context, r *core.Request, mask [3]uint32, fh vfs.Handle, f vfs.File, info vfs.FilesystemInfo) (fattr, error) {
+	var err error
 	a := newFattr(mask, r.Version, fh, f, info)
 	if overlaps(mask, quotaAttrs) {
 		if err = h.quota(ctx, r.Call, fh, &a); err != nil {

@@ -1,26 +1,25 @@
 # The NFSv4 members' table's rows for the errors the file-handle, name,
 # attribute, I/O, OPEN, CLOSE, OPEN_CONFIRM and OPEN_DOWNGRADE operations,
-# NFSv4.2's SEEK and DEALLOCATE among them, meet, for the operations this
-# server does not serve, and for the open-state errors, by hand from RFC 21
-# section 11.5 and the nfsstat4 values of RFC 8881 section 15.1, RFC 7530
-# section 13 and RFC 7862 section 11.1: one line per error and the
-# operations it is met on, then the status answered under NFSv4.0, NFSv4.1
+# NFSv4.2's SEEK and DEALLOCATE among them, and READDIR meet, for the
+# operations this server does not serve, and for the open-state errors, by
+# hand from RFC 21 section 11.5 and the nfsstat4 values of RFC 8881 section
+# 15.1, RFC 7530 section 13 and RFC 7862 section 11.1: one line per error and
+# the operations it is met on, then the status answered under NFSv4.0, NFSv4.1
 # and NFSv4.2, in decimal, or "-" where the minor version does not define the
 # operation. A service error's name is pkg/vfs's, NotDir(symlink) and
 # NotDir(other) its TypeError of ErrNotDir naming a symbolic link and another
 # type, Invalid(symlink), Invalid(other) and IsDir(other) its TypeError of
-# ErrInvalid and ErrIsDir likewise,
-# Cross(share) and Cross(project) its CrossError of those kinds, Quota(share)
-# to Quota(group) its QuotaError of each scope, ReadOnly(marker) its
-# AccessError of the read-only marker, Delay(conflict), Delay(resources),
-# Delay(commit), Delay(clone), Delay(capacity) and Delay(recall) its Delay of
-# that cause, and StaleState, OldState, BadState, NotYours, StaleClient,
-# Revoked, BadSeqID, LocksHeld, NoGrace, NoReclaim and ReclaimConflict its
-# StateError of that kind, (sessioned) and (admin) with Sessioned or Admin
-# set; a lower-case name is a refusal of the adapter's own, which no service
-# error stands for. The operation "*" is every operation not listed for the
-# error, as the rows naming no operation answer it, those no row serves yet
-# among them.
+# ErrInvalid and ErrIsDir likewise, Cross(share) and Cross(project) its
+# CrossError of those kinds, Quota(share) to Quota(group) its QuotaError of
+# each scope, ReadOnly(marker) its AccessError of the read-only marker,
+# Delay(conflict), Delay(resources), Delay(commit), Delay(clone),
+# Delay(capacity) and Delay(recall) its Delay of that cause, and StaleState,
+# OldState, BadState, NotYours, StaleClient, Revoked, BadSeqID, LocksHeld,
+# NoGrace, NoReclaim and ReclaimConflict its StateError of that kind,
+# (sessioned) and (admin) with Sessioned or Admin set; a lower-case name is a
+# refusal of the adapter's own, which no service error stands for. The
+# operation "*" is every operation not listed for the error, as the rows
+# naming no operation answer it, those no row serves yet among them.
 #
 # error             operations                                                 4.0    4.1    4.2
 ErrNotFound         PUTROOTFH,PUTPUBFH,LOOKUP,LOOKUPP,SECINFO                  2      2      2
@@ -275,3 +274,20 @@ ReclaimConflict     *                                                          1
 ErrDeletePending    *                                                          13     13     13
 share-mode          *                                                          22     22     22
 no-create           *                                                          10004  10004  10004
+ErrNotDir           READDIR                                                    20     20     20
+NotDir(symlink)     READDIR                                                    20     20     20
+NotDir(other)       READDIR                                                    20     20     20
+ErrAccess           READDIR                                                    13     13     13
+ErrStale            READDIR                                                    70     70     70
+ErrDelay            READDIR                                                    10008  10008  10008
+Delay(conflict)     READDIR                                                    10008  10008  10008
+Delay(resources)    READDIR                                                    10008  10008  10008
+ErrWrongSecurity    READDIR                                                    10016  10016  10016
+ErrIO               READDIR                                                    5      5      5
+expired             READDIR                                                    13     13     13
+set-only            READDIR                                                    22     22     22
+bad-cookie          READDIR                                                    10003  10003  10003
+cookie-not-same     READDIR                                                    10027  10027  10027
+too-small           READDIR                                                    10005  10005  10005
+unread              READDIR                                                    13     13     13
+past-bound          READDIR                                                    10006  10006  10006

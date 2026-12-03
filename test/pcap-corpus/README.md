@@ -31,6 +31,7 @@ pcap-corpus/
   nfsv4-acl/          # fattr4_acl get/set reference
   nfs3/ nlm/          # knfsd: NFSv3 with MOUNT; NLM with NSM
   nfs40/ nfs41/ nfs42/  # knfsd: NFSv4.0, NFSv4.1, NFSv4.2, with callbacks
+  nfs4readdir/        # knfsd: NFSv4.0 and NFSv4.1 READDIR, plain, readdirplus and unsearchable
   nfs-gss/            # knfsd: RPCSEC_GSS at krb5, krb5i, krb5p, with its test keytab
   smb-sd/             # SMB2 SECURITY_DESCRIPTOR query/set reference
 ```

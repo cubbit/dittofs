@@ -300,7 +300,19 @@ snapshots (§1.2).
   MOUNT's `exportnode`, is an XDR linked list (RFC 4506 §4.19). E4's T4.6 builds the generator's
   `xdr:"list,max=N"` kind (E4's D1) for MOUNT's `EXPORT` before this epic's `READDIR` needs it, so
   T5.7 tags its entries with it and builds no kind of its own; `READDIR`'s own `Bound` clamps the
-  reply to its `maxcount`. No marker here: E4's D1 leaves it at the tag.
+  reply to its `maxcount`. An entry cannot hold T5.4's `fattr` itself: the generator refuses a
+  struct whose largest encoding passes 2,147,483,647 bytes, and a `fattr`'s is 840,961,872, its
+  owner strings at 1 MiB each and `fs_locations`' lists, so a list of three entries would pass it.
+  So `entry4` is `{Cookie, Name, Mask, Vals}`: `Mask` is `fattr4`'s `attrmask` and `Vals` its
+  `attr_vals`, the `attrlist4` opaque (RFC 8881 §3.3.7), written only by `fattr`'s generated
+  encoder and bounded at every attribute a reply carries at its `attrMax`, 271,884 bytes with the
+  ACL attributes' full lists, which the handler checks before an entry joins the page. A page then
+  holds at most 7,780 entries, the most that keep `READDIR4resok` under the generator's bound, and
+  a client whose `maxcount` would hold more reads on from its cookie (a `decision:` marker at
+  `maxEntries`); the bytes are RFC 8881's `entry4`, and the tests
+  read each entry's attributes back with `GETATTR`'s decoder. A `decision:` marker at `entry4`
+  names the overturn: the generator bounding a list by its row's `Bound` rather than by a count,
+  as its list kind's own decision has it, after which the entry holds a `fattr`.
 - **D2. `fattr4` is a struct of optional fields tagged by attribute number.** A struct tagged
   `xdr:"bitmap"` holds its `attrmask` in a fixed `[3]uint32`, which holds every attribute number up
   to NFSv4.2's highest, and one value field per attribute tagged `attr=N`, never a pointer, with the

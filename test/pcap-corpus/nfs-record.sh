@@ -13,6 +13,10 @@
 #   nfs41  the same over NFSv4.1, a recall on the session's back channel
 #   nfs42  NFSv4.2: SEEK, ALLOCATE, DEALLOCATE, COPY, CLONE and the xattr
 #          operations
+#   nfs4readdir  NFSv4.0 and NFSv4.1 READDIR: a directory listed with the
+#          client's plain attributes (nordirplus) and with its readdirplus
+#          ones, and a directory its caller lists but may not traverse, as
+#          nobody, both ways
 #   nlm    NLM lock, test, unlock and a blocked lock granted by callback over
 #          an NFSv3 mount; NSM's monitor calls and the SM_NOTIFY that
 #          sm-notify -f sends, as a server restart does. It runs last by
@@ -34,11 +38,15 @@
 # `systemctl restart nfs-server`, which drops every export added by hand with
 # exportfs and puts every client of the host into a grace period, and
 # `sm-notify -f`, which tells every peer in /var/lib/nfs/sm that this host
-# rebooted, so those peers drop the NLM locks they hold on it. The script
-# refuses to start unless NFS_RECORD_THROWAWAY_HOST=1 says the host is one.
+# rebooted, so those peers drop the NLM locks they hold on it. The
+# nfs4readdir area re-exports the scratch filesystem with fsid=0, so while it
+# runs that export is the host's NFSv4 root for 127.0.0.1, in conflict with
+# any root export the host already has for it; the area exports it as the
+# other areas do when it ends. The script refuses to start unless
+# NFS_RECORD_THROWAWAY_HOST=1 says the host is one.
 #
 # Needs root, the kernel NFS server (nfs-kernel-server), tcpdump, tshark,
-# xfsprogs, attr and python3. Run by hand; no suite runs it. On exit it
+# xfsprogs, attr and python3, and setpriv for nfs4readdir. Run by hand; no suite runs it. On exit it
 # releases what it started itself: its background processes, its mount, its
 # export and its loop-mounted image, and for gss its KDC container, its
 # rpc.gssd and rpc.svcgssd and the user's credential cache.
@@ -56,10 +64,13 @@ set -euo pipefail
 }
 out="$(realpath "$1")"; shift
 areas=("$@")
-[[ ${#areas[@]} -gt 0 ]] || areas=(nfs3 nfs40 nfs41 nfs42 nlm)
+[[ ${#areas[@]} -gt 0 ]] || areas=(nfs3 nfs40 nfs41 nfs42 nfs4readdir nlm)
 for t in exportfs tcpdump tshark mkfs.xfs xfs_io setfattr getfattr python3 sm-notify rpcinfo showmount; do
   command -v "$t" >/dev/null || { echo "missing: $t" >&2; exit 2; }
 done
+if [[ " ${areas[*]} " == *" nfs4readdir "* ]]; then
+  command -v setpriv >/dev/null || { echo "missing: setpriv" >&2; exit 2; }
+fi
 
 scratch="$(mktemp -d /tmp/nfs-record.XXXXXX)"
 exp="$scratch/export" mnt="$scratch/mnt" dump_pid="" holder="" exported=""
@@ -193,6 +204,30 @@ v4() {
 }
 area_nfs40() { v4 0; }
 area_nfs41() { v4 1; }
+
+# nfs4readdir: each minor version mounted nordirplus, then with the client's
+# readdirplus default, listing rd and, as nobody, rd-list, which nobody may
+# read but not search. fsid=0 makes the export NFSv4's root, as gss's does,
+# so the mount walks no pseudo-root into it: a knfsd in a container names a
+# crossed mount from its host's root, which its mountd cannot find.
+area_nfs4readdir() {
+  mkdir -p "$exp/rd" "$exp/rd-list"
+  local n m opts
+  for n in a b c; do echo "$n" >"$exp/rd/$n"; echo "$n" >"$exp/rd-list/$n"; done
+  chmod 0744 "$exp/rd-list"
+  chmod 755 "$scratch" # nobody reaches $mnt through it
+  exportfs -o rw,sync,no_subtree_check,no_root_squash,fsid=0 "127.0.0.1:$exp"
+  for m in 0 1; do
+    for opts in "vers=4.$m,nordirplus" "vers=4.$m"; do
+      mount -t nfs -o "$opts" 127.0.0.1:/ "$mnt"
+      ls -l "$mnt/rd" >/dev/null
+      setpriv --reuid=65534 --regid=65534 --clear-groups ls -l "$mnt/rd-list" >/dev/null 2>&1 || true
+      umount "$mnt"
+    done
+  done
+  rm -r "$exp/rd" "$exp/rd-list"
+  export_scratch
+}
 
 area_nfs42() {
   mount -t nfs -o vers=4.2 "127.0.0.1:$exp" "$mnt"

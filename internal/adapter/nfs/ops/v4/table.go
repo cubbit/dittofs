@@ -38,6 +38,7 @@ const (
 	opPutPubFH          = 23 // OP_PUTPUBFH
 	opPutRootFH         = 24 // OP_PUTROOTFH
 	opRead              = 25 // OP_READ
+	opReadDir           = 26 // OP_READDIR
 	opReadLink          = 27 // OP_READLINK
 	opRemove            = 28 // OP_REMOVE
 	opRename            = 29 // OP_RENAME
@@ -177,6 +178,8 @@ func Table(h *Handlers) *core.OpTable {
 		from(0, core.Row[lookupArgs, void](opLookup, "LOOKUP", core.NeedsFH, h.lookup)),
 		from(0, core.Row[void, void](opLookupp, "LOOKUPP", core.NeedsFH, h.lookupp)),
 		from(0, core.Row[secinfoArgs, secinfoRes](opSecInfo, "SECINFO", core.NeedsFH, h.secInfo)),
+		from(0, core.Row[readdirArgs, readdirRes](opReadDir, "READDIR", core.NeedsFH, h.readdir,
+			core.Hooks[readdirArgs]{Bound: readdirBound})),
 		from(1, core.Row[secinfoNoNameArgs, secinfoRes](opSecInfoNoName, "SECINFO_NO_NAME", core.NeedsFH, h.secInfoNoName)),
 		from(0, core.Row[accessArgs, accessRes](opAccess, "ACCESS", core.NeedsFH, h.access)),
 		setAttrRow,

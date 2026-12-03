@@ -65,6 +65,21 @@ var (
 // hole (RFC 7862 section 11.2).
 var errUnionNotSupp = errors.New("nfs4: a data_content4 that is neither data nor a hole")
 
+// The refusals READDIR answers that no service error stands for: a cookie
+// the server never hands out, a verifier of another share's beside a
+// non-zero cookie, a maxcount too small for the fixed bytes or the first
+// collision chain, and an entry whose File the caller may not read where the
+// request does not ask for rdattr_error (RFC 8881 sections 18.23.3 and
+// 18.23.4); and an entry's attributes encoded past their bound, a fault of
+// the server's own.
+var (
+	errBadCookie      = errors.New("nfs4: a cookie the server never hands out")
+	errCookieVerf     = errors.New("nfs4: a cookie verifier of another share")
+	errListTooSmall   = errors.New("nfs4: a maxcount too small for the first entries")
+	errUnread         = errors.New("nfs4: a listed entry whose attributes the caller may not read")
+	errAttrsPastBound = errors.New("nfs4: a listed entry's attributes past their bound")
+)
+
 // nameOps are the operations whose only argument the service can refuse
 // ErrInvalid for is a name, so their ErrInvalid is NFS4ERR_BADNAME.
 var nameOps = []uint32{opLookup, opSecInfo, opLink, opRemove}
@@ -329,6 +344,11 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: errNotComparable, Status: core.Status(wire.NFS4ErrInval)},
 		core.ErrorRow{Err: errAttrsNotSame, Status: core.Status(wire.NFS4ErrNotSame)},
 		core.ErrorRow{Err: errAttrsSame, Status: core.Status(wire.NFS4ErrSame)},
+		core.ErrorRow{Err: errBadCookie, Status: core.Status(wire.NFS4ErrBadCookie)},
+		core.ErrorRow{Err: errCookieVerf, Status: core.Status(wire.NFS4ErrNotSame)},
+		core.ErrorRow{Err: errListTooSmall, Status: core.Status(wire.NFS4ErrTooSmall)},
+		core.ErrorRow{Err: errUnread, Status: core.Status(wire.NFS4ErrAccess)},
+		core.ErrorRow{Err: errAttrsPastBound, Status: core.Status(wire.NFS4ErrServerFault)},
 		core.ErrorRow{Err: core.ErrNotSupported, Status: core.Status(wire.NFS4ErrNotSupp)},
 		core.ErrorRow{Err: core.ErrVersion, Status: core.Status(wire.NFS4ErrOpIllegal)},
 		core.ErrorRow{Err: errIllegal, Status: core.Status(wire.NFS4ErrOpIllegal)},
