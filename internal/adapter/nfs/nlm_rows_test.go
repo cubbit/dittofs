@@ -55,6 +55,14 @@ func TestHostBindingRow(t *testing.T) {
 	if got := awaitGrants(t, ha, 1)[0]; got.From.Addr() != floating {
 		t.Errorf("A's GRANTED came from %v, want the floating address %v A sent its LOCK to", got.From, floating)
 	}
+	// The server keeps a host's connection while a call to it is in flight
+	// and lets a later call share it: once A has the first grant, its
+	// acknowledgement may not yet have been read, and a second grant sent
+	// before then would reuse that connection. Wait for it to close, so the
+	// second grant must open one of its own.
+	if err := ha.Until(within(t), func() bool { return ha.Open() == 0 }); err != nil {
+		t.Fatalf("the connection carrying A's first GRANTED is still open, %d connections to A: %v", ha.Open(), err)
+	}
 
 	n := lk{fh: g.f, svid: 1, oh: "a", off: 200, n: 10}
 	if s := c.lock(t, n, 1, false); s != nlmGranted {
