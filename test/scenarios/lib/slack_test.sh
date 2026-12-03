@@ -205,38 +205,46 @@ else
     ok "a night that posts nothing leaves the alert state"
 fi
 
-# The scenario runs' failures, graded. Two scenarios, a.sh and b.sh, of three lines, the second an
-# SMB call. Their dt (SCENARIO_DT) is a stand-in that adds how it was called to TMP/graded and grades
-# a failure known when it stopped at line 2, as known.yaml would list them. dt-broken prints a grade
-# but exits 3, as dt does on an error, so only dt's exit status makes a failure known.
-SC="$TMP/scenarios"
-mkdir "$SC"
-ln -s "$HERE/lib" "$SC/lib"
-for S in a.sh b.sh; do printf 'echo start\nsmbclient //127.0.0.1/test -c ls\nrm x\n' >"$SC/$S"; done
-cat >"$TMP/dt" <<'EOF'
+# The scenario runs' failures, graded by the real dt against the real known.yaml. A and B are the
+# scenarios of its first two entries with an issue: each fails at the line its entry names, which
+# grades known, or at its first line, which grades new. dt-wrap is the real dt behind a fault on
+# cue (FAULT): fail calls it, then exits 3, saying so on stderr. Each call it passes on adds a line
+# to TMP/dt-calls, for the run that must call no dt.
+DT="$ROOT/test/harness/bin/dt"
+"$DT" --help >/dev/null 2>&1 || fail "the real dt builds"
+read -r A A_ISSUE A_LINE B B_ISSUE B_LINE <<<"$(awk -F"'" '
+    /^- test: / { name = $0; sub(/.*\//, "", name); issue = "" }
+    /^  issue: / { issue = $2 }
+    /^  message: .: line [0-9]+: / && issue != "" { split($2, m, " "); printf "%s %s %d ", name, issue, m[3]; if (++n == 2) exit }' "$HERE/known.yaml")"
+test -n "$B_LINE" || fail "known.yaml has two entries with an issue that name a stop line"
+cat >"$TMP/dt-wrap" <<'EOF'
 #!/usr/bin/env bash
-echo "$*" >>"${0%/*}/graded"
-case "$7" in ": line 2: smbclient //127.0.0.1/test"*) echo "known #12" ;; *) echo new; exit 1 ;; esac
+echo call >>"$DT_CALLS"
+case "${FAULT:-}" in
+fail) "$REAL_DT" "$@"; echo "dt: failed on cue" >&2; exit 3 ;;
+esac
+exec "$REAL_DT" "$@"
 EOF
-printf '#!/bin/sh\necho "known #1"\necho "dt: no suite" >&2\nexit 3\n' >"$TMP/dt-broken"
-chmod +x "$TMP/dt" "$TMP/dt-broken"
+chmod +x "$TMP/dt-wrap"
+export REAL_DT="$DT" DT_CALLS="$TMP/dt-calls"
 # shellcheck disable=SC2034 # report.sh reads it
-SCENARIO_DT="$TMP/dt"
+SCENARIO_DT="$DT"
 # fresh: a cache with no scenario's state, as on a host's first run.
 fresh() { rm -rf "$TMP/cache"; mkdir -p "$TMP/cache/failed" "$TMP/cache/slow"; }
-# scenarios NAME:RESULT...: one run of these scenarios through report.sh, as setup.sh makes it.
-# RESULT is pass; slow, a pass of 30 s where the record says 1 s; or the line a failure stopped at.
+# scenarios NAME:RESULT...: one run of these scenarios through report.sh, as setup.sh makes it,
+# with its output in TMP/out and TMP/err. RESULT is pass; slow, a pass of 30 s where the record says
+# 1 s; or the line a failure stopped at.
 scenarios() {
     (
         # setup.sh runs report under errexit. The summary's dates need a date that takes -d, so
         # errexit holds only where date does.
         ! date -d @0 >/dev/null 2>&1 || set -euo pipefail
         # shellcheck disable=SC2034 # report.sh reads them
-        CACHE="$TMP/cache" HERE="$SC" SCENARIOS=("${@%%:*}")
+        CACHE="$TMP/cache" SCENARIOS=("${@%%:*}")
         # shellcheck source-path=SCRIPTDIR source=report.sh
         . "$HERE/lib/report.sh"
-        for A in "$@"; do
-            S="${A%%:*}" R="${A#*:}" NOW="$(date +%s)"
+        for ARG in "$@"; do
+            S="${ARG%%:*}" R="${ARG#*:}" NOW="$(date +%s)"
             rm -rf "$CACHE/run"
             mkdir -p "$CACHE/run" "$CACHE/times"
             case "$R" in
@@ -245,104 +253,105 @@ scenarios() {
                 printf 'when\tcommit\tresult\tseconds\twhat\n2026-12-01 06:00:00\tabc\tpass\t1.0\tscenario\n' >"$CACHE/times/${S%.sh}.tsv"
                 echo "+ $((NOW - 30)).0 1 echo start" >"$CACHE/run/run.log"
                 ;;
-            *) printf '+ %s.0 1 echo start\n+ %s.5 %s %s\nNT_STATUS_NOT_SUPPORTED\n' "$NOW" "$NOW" "$R" "$(sed -n "${R}p" "$SC/$S")" >"$CACHE/run/run.log" ;;
+            *) printf '+ %s.0 1 echo start\n+ %s.5 %s %s\nNT_STATUS_NOT_SUPPORTED\n' "$NOW" "$NOW" "$R" "$(sed -n "${R}s/^[[:space:]]*//p" "$HERE/$S")" >"$CACHE/run/run.log" ;;
             esac
             case "$R" in pass | slow) report "$S" pass ;; *) report "$S" fail ;; esac
         done
-    ) >/dev/null 2>&1
+    ) >"$TMP/out" 2>"$TMP/err"
 }
-# check_graded NAME WANT: TMP/graded is WANT.
-check_graded() { if test "$(cat "$TMP/graded")" = "$2"; then ok "$1"; else fail "$1"; diff <(echo "$2") "$TMP/graded"; fi; }
 
 fresh
-scenarios a.sh:2
+scenarios "$A:$A_LINE"
 take
 check "a single run's known failure posts nothing, having no thread" ""
-check_graded "dt grades the failure where its FAIL line says it stopped, as dt's message ends with it" \
-    "known grade --tier nightly system a.sh : line 2: smbclient //127.0.0.1/test -c ls"
-scenarios a.sh:pass
+scenarios "$A:pass"
 take brief
-check "a known failure's pass posts its recovery, in the channel" \
-    ":white_check_mark: *a.sh passes again* | top | broadcast"
+check "its pass posts its recovery, in the channel" \
+    ":white_check_mark: *$A passes again* | top | broadcast"
 
 fresh
 OWN="$(next_ts)"
-scenarios a.sh:3
+scenarios "$A:1"
 take brief
-check "a single run's failure at another line posts in the channel, as before" \
-    ":x: *a.sh failed* | top | not"
-scenarios a.sh:2
+check "a single run's failure at another line than its entry's posts in the channel, as before" \
+    ":x: *$A failed* | top | not"
+scenarios "$A:$A_LINE"
 take brief
 check "its known failure at a different check replies in its thread only, marked known" \
-    ":warning: *a.sh now fails at a different check, known #12* | $OWN | not"
-scenarios a.sh:pass
+    ":warning: *$A now fails at a different check, known $A_ISSUE* | $OWN | not"
+scenarios "$A:pass"
 take brief
 check "and its pass replies there and shows in the channel, as before" \
-    ":white_check_mark: *a.sh passes again* | $OWN | broadcast"
+    ":white_check_mark: *$A passes again* | $OWN | broadcast"
 
 fresh
 RUN="$(next_ts)"
-scenarios a.sh:2 b.sh:2
+scenarios "$A:$A_LINE" "$B:$B_LINE"
 take brief
 check "a run's known failures reply in its thread, marked known, and its summary stays there" \
     ":arrow_forward: *Scenario run: 2 scenarios* | top | not
-:warning: *a.sh failed, known #12* | $RUN | not
-:warning: *b.sh failed, known #12* | $RUN | not
+:warning: *$A failed, known $A_ISSUE* | $RUN | not
+:warning: *$B failed, known $B_ISSUE* | $RUN | not
 :warning: *Scenario run: 2 of 2 failed, all known* | $RUN | not"
 RUN="$(next_ts)"
-scenarios a.sh:3 b.sh:2
+scenarios "$A:1" "$B:$B_LINE"
 take brief
-check "a run's failure at another check than its entry's posts as before, and its summary shows in the channel" \
+check "a run's failure at another check than its entry's posts as before" \
     ":arrow_forward: *Scenario run: 2 scenarios* | top | not
-:x: *a.sh now fails at a different check* | $RUN | not
+:x: *$A now fails at a different check* | $RUN | not
 :x: *Scenario run: 2 of 2 failed, 1 known* | $RUN | broadcast"
-GOT="$(tail -1 "$TMP/posts" | python3 -c 'import json, sys; print(json.load(sys.stdin)["attachments"][0]["text"].replace(", ", "\n"))' | grep -E '^\*(failed|Failed|Known):')"
-check "the summary counts the known failures apart" \
-    "*failed:* 2
-*Failed:* a
-*Known:* b"
+GOT="$(tail -1 "$TMP/posts" | python3 -c 'import json, sys; print(json.load(sys.stdin)["attachments"][0]["text"].replace(", ", "\n"))' | grep -E '^\*(Passed|slow|failed|Failed|Known):|^now ')"
+check "the summary counts the known failures apart, and among the failures" \
+    "*Passed:* 0
+*slow:* 0
+*failed:* 2
+*Failed:* ${A%.sh}
+*Known:* ${B%.sh}
+now 2)"
+GOT="$(tail -1 "$TMP/cache/runs.tsv" | cut -f2,3)"
+check "and the run's row in runs.tsv counts both" "2	2"
 RUN="$(next_ts)"
-scenarios a.sh:pass b.sh:2
+scenarios "$A:pass" "$B:$B_LINE"
 take brief
 check "a run where a scenario passes again shows its summary in the channel, though every failure is known" \
     ":arrow_forward: *Scenario run: 2 scenarios* | top | not
-:white_check_mark: *a.sh passes again* | $RUN | not
+:white_check_mark: *$A passes again* | $RUN | not
 :warning: *Scenario run: 1 of 2 failed, all known* | $RUN | broadcast"
 RUN="$(next_ts)"
-scenarios a.sh:slow b.sh:2
+scenarios "$A:slow" "$B:$B_LINE"
 take brief
 check "and so does one where a scenario turns slow" \
     ":arrow_forward: *Scenario run: 2 scenarios* | top | not
-:warning: *a.sh passed but was slow* | $RUN | not
+:warning: *$A passed but was slow* | $RUN | not
 :warning: *Scenario run: 1 of 2 failed, all known* | $RUN | broadcast"
 
-for DT in "$TMP/nonexistent" "$TMP/dt-broken"; do
+for WITH in "$TMP/nonexistent" "$TMP/dt-wrap"; do
+    WHO="no dt"
+    test "$WITH" = "$TMP/nonexistent" || WHO="a dt that fails"
     fresh
-    SCENARIO_DT="$DT" scenarios a.sh:2
+    FAULT=fail SCENARIO_DT="$WITH" scenarios "$A:$A_LINE"
     take brief
-    check "without a dt that grades (${DT##*/}), a single run's failure posts as before" \
-        ":x: *a.sh failed* | top | not"
+    check "with $WHO, a single run's known failure posts as a new one" \
+        ":x: *$A failed* | top | not"
     fresh
     RUN="$(next_ts)"
-    SCENARIO_DT="$DT" scenarios a.sh:2 b.sh:2
+    FAULT=fail SCENARIO_DT="$WITH" scenarios "$A:$A_LINE" "$B:$B_LINE"
     take brief
-    check "without a dt that grades (${DT##*/}), a run posts as before" \
+    check "with $WHO, a run posts as before" \
         ":arrow_forward: *Scenario run: 2 scenarios* | top | not
-:x: *a.sh failed* | $RUN | not
-:x: *b.sh failed* | $RUN | not
+:x: *$A failed* | $RUN | not
+:x: *$B failed* | $RUN | not
 :x: *Scenario run: 2 of 2 failed* | $RUN | broadcast"
 done
-
-rm -f "$TMP/graded"
+rm -f "$TMP/dt-calls"
 fresh
-SLACK_DIR=/nonexistent scenarios a.sh:2 b.sh:3
+SCENARIO_DT="$TMP/dt-wrap" scenarios "$A:$A_LINE" "$B:1"
+take
+SLACK_DIR=/nonexistent SCENARIO_DT="$TMP/dt-wrap" scenarios "$A:$A_LINE" "$B:1"
 take
 check "a run that posts nothing, as through dt, posts nothing" ""
-if test -e "$TMP/graded"; then
-    fail "and asks dt for no grade: it was asked $(cat "$TMP/graded")"
-else
-    ok "and asks dt for no grade"
-fi
+GOT="$(wc -l <"$TMP/dt-calls" | tr -d ' ')"
+check "and calls dt for no failure, where a run that posts calls it for each" 2
 
 test "$FAILURES" -eq 0 || { echo "$FAILURES failed"; exit 1; }
 echo "all passed"
