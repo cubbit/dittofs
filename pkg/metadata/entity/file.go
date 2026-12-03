@@ -240,6 +240,15 @@ func (a Attrs) WithModifyNow() Attrs { a.Mask |= AttrModify | AttrModifyNow; ret
 // Changes reports whether a changes every field in m.
 func (a Attrs) Changes(m AttrMask) bool { return a.Mask&m == m }
 
+// OnlyServerTimes reports whether a changes nothing but the access or modify
+// time, each to the server's: a touch, which write data suffices for where a
+// time the client gives asks write attributes (RFC 7 section 7.7).
+func (a Attrs) OnlyServerTimes() bool {
+	const now = AttrAccess | AttrAccessNow | AttrModify | AttrModifyNow
+	return a.Mask != 0 && a.Mask&^now == 0 &&
+		a.Changes(AttrAccess) == a.Changes(AttrAccessNow) && a.Changes(AttrModify) == a.Changes(AttrModifyNow)
+}
+
 // Apply is the File a SetAttrs of a would produce, before the store stamps
 // Change and Version, now being the store's time. A time a names is stored as
 // given; one set to the server's is ServerTime(now, its current value). A change of a regular file's owner or group clears

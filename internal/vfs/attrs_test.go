@@ -620,6 +620,63 @@ func TestEachAttributeAsksItsOwnRight(t *testing.T) {
 	}
 }
 
+// RFC 7 §7.7: a writer sets a file's times to the server's on write data
+// alone, on no open and through an open granting it without write
+// attributes, and one an ACL grants write data without write attributes as
+// well; a time it gives is still ErrPerm, and a caller granted no write sets
+// neither.
+func TestAWriterSetsTheServersTimeOnWriteData(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	admin, bob := proven(s.fs.Admin.Principal, inLab), proven(s.bob.Principal, inLab)
+	staff := entity.Group{Principal: entity.NewGroup(), Name: "staff", IDs: entity.ProtocolIDs{{Scheme: entity.SchemeGID, Value: "2000"}, {Scheme: entity.SchemeSID, Value: "sid-staff"}}}
+	s.must(t, errOf(s.cp.PutGroup(ctx, staff, 0, entity.Alloc{})))
+	s.must(t, s.cp.AddMember(ctx, entity.Membership{Group: staff.Principal, Member: s.bob.Principal}))
+	g := s.file(t, "g", s.alice.Principal, 0o664)
+	s.must(t, errOf(s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, g, entity.Attrs{}.WithGroup(staff.Principal), nil, nil)))
+	acl := s.file(t, "acl", s.alice.Principal, 0o644)
+	s.must(t, errOf(s.SetACL(ctx, admin, vfs.Target{H: acl}, entity.ACL{Entries: []entity.ACE{
+		{Type: entity.ACEAllow, Mask: entity.ReadData | entity.WriteData | entity.ReadAttributes, Who: s.bob.Principal},
+		{Type: entity.ACEAllow, Mask: entity.ReadData | entity.WriteData | entity.ReadAttributes | entity.WriteAttributes, Who: entity.Owner},
+	}})))
+	past := time.Unix(1_000_000_000, 0)
+	for _, h := range []vfs.Handle{g, acl} {
+		s.must(t, errOf(s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithModify(past), nil, nil)))
+	}
+	now := vfs.AttrChange{Attrs: entity.Attrs{}.WithModifyNow()}
+	for name, h := range map[string]vfs.Handle{"the 0664 group writer": g, "the ACL's writer": acl} {
+		if _, err := s.SetAttr(ctx, bob, vfs.Target{H: h}, now); err != nil {
+			t.Errorf("%s's set of Modify to the server's time: %v, want allowed", name, err)
+		}
+		if got := s.record(t, h).Modify; !got.After(past) {
+			t.Errorf("%s's set of Modify to the server's time left %v, want past %v", name, got, past)
+		}
+		if _, err := s.SetAttr(ctx, bob, vfs.Target{H: h}, vfs.AttrChange{Attrs: entity.Attrs{}.WithModify(past)}); !errors.Is(err, vfs.ErrPerm) && !errors.Is(err, vfs.ErrAccess) {
+			t.Errorf("%s's set of Modify to a time it gives: %v, want refused", name, err)
+		}
+	}
+	if _, err := s.SetAttr(ctx, bob, vfs.Target{H: g}, vfs.AttrChange{Attrs: entity.Attrs{}.WithModify(past)}); !errors.Is(err, vfs.ErrPerm) {
+		t.Errorf("the 0664 group writer's set of Modify to a time it gives: %v, want ErrPerm", err)
+	}
+
+	id, _, err := s.tab.Clients().Connect(ctx, openstate.Client{ClientRecord: entity.ClientRecord{Protocol: entity.ProtocolSMB, Name: []byte("pc"), Boot: [8]byte{1}, Recovery: entity.RecoverReconnect}}, nil)
+	s.must(t, err)
+	who := openstate.Caller{Client: id, Principal: s.bob.Principal, Caps: vfs.SMBCaps}
+	res, err := s.tab.Opens().Open(ctx, who, keyOf(s.record(t, g)), openstate.OpenRequest{Access: entity.ReadData | entity.WriteData})
+	s.must(t, err)
+	viaOpen := smbCall(bob)
+	viaOpen.Client = id
+	ref := &openstate.OpenRef{Kind: openstate.RefOpened, State: res.Open.Ref, Open: res.Open.ID, Handle: g}
+	if _, err := s.SetAttr(ctx, viaOpen, vfs.Target{H: g, Open: ref}, now); err != nil {
+		t.Errorf("the group writer's set of Modify to the server's time through an open granting write data alone: %v, want allowed", err)
+	}
+
+	carol := s.user(t, "carol", "", s.share, entity.AccessReadWrite)
+	if _, err := s.SetAttr(ctx, proven(carol.Principal, inLab), vfs.Target{H: g}, now); !errors.Is(err, vfs.ErrAccess) && !errors.Is(err, vfs.ErrPerm) {
+		t.Errorf("a caller granted only read set Modify to the server's time: %v, want refused", err)
+	}
+}
+
 // Only an admin reads or writes the audit list: the owner reads none back,
 // her set carrying audit entries is ErrAccess, and one carrying none, what
 // she read back included, keeps the file's, as an admin's does (RFC 19
