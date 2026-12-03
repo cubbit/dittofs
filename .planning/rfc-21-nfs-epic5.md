@@ -1172,11 +1172,12 @@ internal/vfs/
   answered `NFS4ERR_OP_ILLEGAL`, with well-formed NFSv4.1 arguments and, for `SECINFO_NO_NAME`
   (code 52), the one with arguments of its own, again with no argument bytes and a `GETATTR` after
   it. That case shows the version's refusal only: the style takes the `GETATTR`'s code, so it
-  answers alike whichever of decode and version check comes first. The decode-order cases land
+  answers alike whichever of decode and version check comes first. The decode-order cases came
   with E1's T1.4 (§9, point 10): `SECINFO_NO_NAME` as the last member with no argument bytes, which
-  a member decoded before its `Versions` is checked answers `NFS4ERR_BADXDR` today, and
-  `SECINFO_NO_NAME` with no argument bytes followed by a `GETATTR` of a three-word bitmap, which it
-  answers `GARBAGE_ARGS` today (the bitmap's length is read as `ACCESS`'s code, and the bytes left
+  a member decoded before its `Versions` is checked answers `NFS4ERR_BADXDR`, and
+  `SECINFO_NO_NAME` with no argument bytes followed by a `GETATTR` of a three-word bitmap, which
+  a walk that decodes every member before it checks any member's `Versions`, `core`'s before
+  T1.4, answers `GARBAGE_ARGS` (the bitmap's length is read as `ACCESS`'s code, and the bytes left
   are trailing). Consumed by S4; E16 reruns none of them on the composed node, since
   no row asks for it (E16's §9, point 2).
 - **Acceptance criteria:**
@@ -1191,8 +1192,8 @@ internal/vfs/
     `READ` there.
   - `PUTROOTFH, SECINFO_NO_NAME` over NFSv4.0, with no argument bytes and a `GETATTR` after it,
     answers `NFS4ERR_OP_ILLEGAL` with `OP_ILLEGAL` as the result's operation (R63); as the last
-    member, and before a `GETATTR` of a three-word bitmap, it does so once E1's T1.4 lands, and
-    those two cases land with it.
+    member, and before a `GETATTR` of a three-word bitmap, it does so too, since E1's T1.4 checks
+    a member's `Versions` before its decode.
   - "App. B directory link count *(1 node)*"'s NFSv4 steps pass, the file in it made by `CREATE`
     of a symlink, since a regular file needs E9's `OPEN`, the share's root reporting 2 plus its
     subdirectories.
@@ -1203,8 +1204,8 @@ internal/vfs/
 - **Tests:** the loopback cases above, in a test that starts with `adaptertest.CheckLeaks`, each
   failing on its assertion when the rule it guards is broken: a `READDIR` clamped like a `READ`
   (R49), a REQUIRED attribute dropped (R66), a count that moves on a symlink's create (R67), a
-  ctime from `Modify` (R28), `atomic` true (R68), an NFSv4.1 code served under NFSv4.0, or, with
-  T1.4, decoded before its version is checked (R63), `GETATTR`'s `Bound` hook removed (R71),
+  ctime from `Modify` (R28), `atomic` true (R68), an NFSv4.1 code served under NFSv4.0 or decoded
+  before its version is checked (R63), `GETATTR`'s `Bound` hook removed (R71),
   `LOOKUPP` from a share's root answering the root (R10). No test double: the scripted client
   speaks the wire and `memory.New` is the service.
 - **Rules:** rule 5: every assertion on the bytes the scripted client decodes.
@@ -1413,9 +1414,9 @@ reviewed while PR 1 is open; PR 2 merges after it, for `SECINFO_NO_NAME`'s row.
     owns it, by an amendment to its D6, whose statement the change makes true, priced there as
     T1.4 (0.25 man-days, after E8's T8.3, whose `EXCHANGE_ID` its loopback case sends), outside
     this epic's figure; the alternative was RFC 20's plan, which owns
-    `core`. T5.9's two decode-order cases wait for T1.4: `SECINFO_NO_NAME` as the last member with
-    no argument bytes (`NFS4ERR_BADXDR` today) and followed by a `GETATTR` of a three-word bitmap
-    (`GARBAGE_ARGS` today); its other R63 cases do not.
+    `core`. T5.9's two decode-order cases came with T1.4: `SECINFO_NO_NAME` as the last member
+    with no argument bytes (`NFS4ERR_BADXDR` before it) and followed by a `GETATTR` of a
+    three-word bitmap (`GARBAGE_ARGS` before it); its other R63 cases did not wait for it.
 11. **Settled: what `LOOKUPP` at a share's root reads.** RFC 17 §3.0 has no rule of the service
     read `Call.Protocol` (#5726), while §5.10's `Lookup` answered `..` at a share's root by
     protocol. Decided (Marco): neither a separate `Call` field nor dropping the walk up, but one
