@@ -20,6 +20,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
+	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
 // The statuses the stateid tests read beside setattr_test.go's, written from
@@ -425,10 +426,6 @@ func TestTheCurrentStateidIsTheOneAMemberSet(t *testing.T) {
 	}
 }
 
-// sweepEvery is how often the service sweeps lapsed leases, ending their
-// clients' state.
-const sweepEvery = 10 * time.Second
-
 // Over NFSv4.0, a SETATTR judged as the holder of the open its stateid names,
 // as an NFSv4.0 row marks the call, is served while the holder's lease lives;
 // once the lease ran out on the service's clock, before a sweep ends the
@@ -470,12 +467,12 @@ func TestAStateidOfAnEndedClientIsBad(t *testing.T) {
 		}
 		runtime.Gosched()
 	}
-	armed := clock.Armed(sweepEvery)
+	armed := clock.Armed(memory.SweepEvery)
 	clock.Advance(leaseSeconds*time.Second - time.Second)
 	select {
 	case <-armed:
 	case <-time.After(time.Minute):
-		t.Fatalf("no sweep armed its next of %v", sweepEvery)
+		t.Fatalf("no sweep armed its next of %v", memory.SweepEvery)
 	}
 	clock.Advance(2 * time.Second)
 	want := append(opHead(codeSetAttr, statusBadStateid), words(0)...)
