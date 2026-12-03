@@ -42,7 +42,8 @@
 #                    slack.txt are copied there
 # A step that fails or times out, or a night that can't be scored, makes the exit status 1, so dt's
 # cell fails; a flag is no failure, Slack gets it. A night whose only failure is DittoFS's start
-# stopping at its refused store create exits 3 instead, which known.yaml excuses (see finish).
+# stopping at its share's mount, refused at the SMB negotiate, exits 3 instead, which known.yaml
+# excuses (see finish).
 # Results: /var/tmp/dittofs-perf/<date>/ (a smoke run: smoke-<date>-<time>/), kept 30 days.
 set -euo pipefail
 
@@ -225,20 +226,13 @@ setup_boot() {
     # under the same umask 077 the admin's was. The node takes the store's settings, so
     # the create below succeeds; a refusal of it stops the run loudly there.
     printf '{"access_key_id":"perf","secret_access_key":"unreachable"}\n' >"$data/state/store-credential"
-    # decision: DittoFS's start exits 3 only here, when the store create is refused unknown_key on
-    # one of its remote.* keys, as it is while the node's settings table does not declare the
-    # remote store's section. Any other failure, of this create or of any step before or after
-    # it, exits with its own status, never 3, so the known entry that matches "exited 3" never
-    # excuses it. The create prints the new record as JSON, whose top-level id is the line
-    # indented two spaces.
-    if ! out="$(dfsctl store create --setting "remote.endpoint=https://127.0.0.1:$PORT_DEAD" \
+    # Every step here exits with its own status on a failure, never 3 (dfsctl's is 1), so the known
+    # entry that matches "exited 3" never excuses one (see start). The create prints the new record
+    # as JSON, whose top-level id is the line indented two spaces.
+    out="$(dfsctl store create --setting "remote.endpoint=https://127.0.0.1:$PORT_DEAD" \
         --setting remote.bucket=perf --setting remote.region=us-east-1 \
         --setting "remote.trust_roots=$(cat "$data/state/stub-cert.pem")" \
-        --credential-file "$data/state/store-credential" -o json 2>"$data/state/store-create.err")"; then
-        cat "$data/state/store-create.err" >&2
-        grep -q 'unknown_key: .*(field remote\.' "$data/state/store-create.err" && exit 3
-        exit 1
-    fi
+        --credential-file "$data/state/store-credential" -o json)"
     store_id="$(printf '%s\n' "$out" | sed -n 's/^  "id": "\([^"]*\)".*/\1/p' | head -n 1)"
     test -n "$store_id" || { echo "setup_boot: no store id in: $out" >&2; exit 1; }
     out="$(dfsctl namespace create --store "$store_id" --setting remote.prefix=perf/ -o json)"
@@ -268,10 +262,21 @@ start_samba() {
     wait_port "$PORT_SAMBA" 60
 }
 
+# after_mark MARK: the lines of its input after the first line holding MARK.
+after_mark() { awk -v m="$1" 'f; index($0, m) { f = 1 }'; }
+
+# negotiate_refused TARGET ERROR: whether TARGET's mount, whose error is in the file ERROR (the
+# mount's own, then the kernel's log for it), was refused at the SMB negotiate: TARGET is dittofs,
+# the mount failed EOPNOTSUPP and the kernel logged that the server refused the dialect, which it
+# logs only when the server refuses the negotiate itself.
+negotiate_refused() {
+    test "$1" = dittofs && grep -q '^mount error(95):' "$2" && grep -q 'CIFS: VFS: .*Dialect not supported by server' "$2"
+}
+
 # start TARGET: a fresh server for TARGET (dittofs or samba), its share mounted on DIR. The servers
 # don't keep the lock's descriptor (9), so one that outlived the run could not hold the lock.
 start() {
-    local port=$PORT_DFS p
+    local port=$PORT_DFS p mark
     for p in "$PORT_API" "$PORT_DFS" "$PORT_SAMBA" "$PORT_DEAD"; do
         ! listening "$p" || { log "port $p is in use"; return 1; }
     done
@@ -282,7 +287,22 @@ start() {
     chmod 700 "$RUN"
     if test "$1" = samba; then port=$PORT_SAMBA && start_samba; else start_dittofs; fi
     printf 'username=%s\npassword=%s\n' "$PERF_USER" "$PASSWORD" >"$RUN/credentials"
-    mount -t cifs //127.0.0.1/perf "$DIR" -o "$MOUNT_OPTS,port=$port,credentials=$RUN/credentials"
+    # The kernel says why a mount failed in its log alone, so a line written there before the mount
+    # marks where the mount's own lines begin; on a host where it can't be written the mount still
+    # runs, and a refusal reads as any other failure.
+    mark="night.sh: mount of $1, $EPOCHREALTIME"
+    echo "$mark" >/dev/kmsg || true
+    if ! mount -t cifs //127.0.0.1/perf "$DIR" -o "$MOUNT_OPTS,port=$port,credentials=$RUN/credentials" 2>"$RUN/mount-error"; then
+        dmesg | after_mark "$mark" >>"$RUN/mount-error" || true
+        cat "$RUN/mount-error" >&2
+        # decision: DittoFS's start exits 3 only here, when its share's mount is refused at the SMB
+        # negotiate, as it is while the SMB adapter's table has no row and answers every command
+        # not supported. Any other failure, of this mount, of Samba's or of any step before it,
+        # exits with its own status, never 3, so the known entry that matches "exited 3" never
+        # excuses it.
+        negotiate_refused "$1" "$RUN/mount-error" && exit 3
+        exit 1
+    fi
     grep " $DIR " /proc/mounts >"$RES/mount.txt"
     grep -E 'Dialect|Signing|signed|Encrypt|Compress|Security' /proc/fs/cifs/DebugData >>"$RES/mount.txt" 2>/dev/null || true
 }
@@ -465,7 +485,7 @@ printf 'step\ttarget\trepeat\tstatus\tseconds\n' >"$NIGHT/steps.tsv"
 
 # step NAME TARGET REPEAT BOX [ARGS]: runs night.sh NAME [ARGS] in a time box cut to end before the
 # hard stop, and records it in steps.tsv: ok, fail, timeout (killed at the box), refused (DittoFS's
-# start exited 3, stopped at its refused store create) or skipped (no time).
+# start exited 3, its share's mount refused at the SMB negotiate) or skipped (no time).
 step() {
     local name="$1" target="$2" repeat="$3" box="$4" left status=ok rc=0 t0="$EPOCHREALTIME"
     shift 4
@@ -553,7 +573,7 @@ finish() {
         ! python3 -c 'import json, sys; sys.exit(json.load(open(sys.argv[1]))["results"]["extra"]["score"] is None)' "$NIGHT/summary.json"; }; then
         rc=1
         # decision: the night exits 3 only when every failure its summary lists is DittoFS's start
-        # refused at its store create, or an area that start left incomplete, and Samba has points
+        # refused at its share's mount, or an area that start left incomplete, and Samba has points
         # in every area, each above zero in every repeat. score.py names one reason per incomplete
         # area, so the refusal would hide a Samba point missing. Any other failure (a Samba step, a
         # fio error, a figure missed for another reason) keeps exiting 1, so the known entry that
@@ -571,12 +591,12 @@ sys.exit(not (all(re.fullmatch(r"(.+: incomplete, )?start dittofs r\d+: refused"
             rc=3
         fi
     fi
-    # decision: a night that exits 3, DittoFS refused at its store create and Samba measured in
-    # every area, is the known failure the perf-night cell excuses, so its post says that in the
+    # decision: a night that exits 3, DittoFS's mount refused at the SMB negotiate and Samba measured
+    # in every area, is the known failure the perf-night cell excuses, so its post says that in the
     # day's thread with a warning, broadcasts nothing and leaves the alert as it stands; the night
     # that measures DittoFS again clears or raises it as usual.
     if test "$rc" -eq 3; then
-        { echo ":warning: Nightly performance: DittoFS not measured, its store create refused until the remote store's settings are declared (the known failure); Samba measured in every area"
+        { echo ":warning: Nightly performance: DittoFS not measured, its SMB mount refused at negotiate until the SMB adapter serves its commands (the known failure); Samba measured in every area"
           tail -1 "$NIGHT/slack.txt"; } >"$NIGHT/slack.known" && mv "$NIGHT/slack.known" "$NIGHT/slack.txt"
         echo known >"$NIGHT/alert"
     fi

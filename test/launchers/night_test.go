@@ -1,11 +1,14 @@
 package launchers
 
 // night.sh's DittoFS leg past its bring-up: the protocol key its setup makes
-// and its bootstrap names, without which every password set is refused.
+// and its bootstrap names, without which every password set is refused, and
+// the one failure the night exits 3 for, its share's mount refused at the SMB
+// negotiate, which the known entry excuses.
 
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -164,4 +167,158 @@ func runKeygenCall(t *testing.T, call, data, bin string) {
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("night.sh's %s: %v\n%s", call, err, b)
 	}
+}
+
+// The mount errors below are a failed cifs mount's as night.sh records them:
+// the mount's own message, then the kernel's lines after the mark it wrote
+// before the mount. Each was captured from the kernel client's mount of the
+// night's DittoFS or Samba port, but sessionNotSupported: that is the logon
+// refusal's with the session refused not supported in its place, as a
+// server that answers the negotiate and no further would refuse it.
+const (
+	negotiateRefused = `mount error(95): Operation not supported
+Refer to the mount.cifs(8) manual page (e.g. man mount.cifs) and kernel log messages (dmesg)
+[  742.875462] CIFS: enabling forceuid mount option implicitly because uid= option is specified
+[  742.875465] CIFS: enabling forcegid mount option implicitly because gid= option is specified
+[  742.875474] CIFS: Attempting to mount //127.0.0.1/perf
+[  742.876342] CIFS: VFS: \\127.0.0.1 Dialect not supported by server. Consider  specifying vers=1.0 or vers=2.0 on mount for accessing older servers
+[  742.876362] CIFS: VFS: cifs_mount failed w/return code = -95
+`
+	nothingListening = `mount error(111): could not connect to 127.0.0.1Unable to find suitable address.
+[  812.341210] CIFS: enabling forceuid mount option implicitly because uid= option is specified
+[  812.341212] CIFS: enabling forcegid mount option implicitly because gid= option is specified
+[  812.341213] CIFS: Attempting to mount //127.0.0.1/perf
+[  812.341283] CIFS: VFS: Error connecting to socket. Aborting operation.
+[  812.341284] CIFS: VFS: cifs_mount failed w/return code = -111
+`
+	logonRefused = `mount error(13): Permission denied
+Refer to the mount.cifs(8) manual page (e.g. man mount.cifs) and kernel log messages (dmesg)
+[  814.372843] CIFS: enabling forceuid mount option implicitly because uid= option is specified
+[  814.372850] CIFS: enabling forcegid mount option implicitly because gid= option is specified
+[  814.372851] CIFS: Attempting to mount //127.0.0.1/perf
+[  814.376388] CIFS: Status code returned 0xc000006d STATUS_LOGON_FAILURE
+[  814.376407] CIFS: VFS: \\127.0.0.1 failed to create a new SMB session with Unknown: -13
+[  814.376426] CIFS: VFS: cifs_mount failed w/return code = -13
+`
+	sessionNotSupported = `mount error(95): Operation not supported
+Refer to the mount.cifs(8) manual page (e.g. man mount.cifs) and kernel log messages (dmesg)
+[  814.372843] CIFS: enabling forceuid mount option implicitly because uid= option is specified
+[  814.372850] CIFS: enabling forcegid mount option implicitly because gid= option is specified
+[  814.372851] CIFS: Attempting to mount //127.0.0.1/perf
+[  814.376388] CIFS: Status code returned 0xc00000bb STATUS_NOT_SUPPORTED
+[  814.376407] CIFS: VFS: \\127.0.0.1 failed to create a new SMB session with Unknown: -95
+[  814.376426] CIFS: VFS: cifs_mount failed w/return code = -95
+`
+	dialectLine = `[  742.876342] CIFS: VFS: \\127.0.0.1 Dialect not supported by server. Consider  specifying vers=1.0 or vers=2.0 on mount for accessing older servers
+`
+)
+
+// TestNightReadsANegotiateRefusalForDittoFSAlone runs night.sh's
+// negotiate_refused over each mount error: only DittoFS's mount, failed
+// EOPNOTSUPP with the kernel's refusal of the dialect, is the refused
+// negotiate the night exits 3 for. Samba's same refusal, DittoFS's other
+// failures and a not supported past the negotiate are not.
+func TestNightReadsANegotiateRefusalForDittoFSAlone(t *testing.T) {
+	refused := shellFunction(t, nightScript, "negotiate_refused")
+	cases := []struct {
+		name, target, mountError string
+		want                     bool
+	}{
+		{"DittoFS refused at the negotiate", "dittofs", negotiateRefused, true},
+		{"Samba refused at the negotiate", "samba", negotiateRefused, false},
+		{"nothing listening on DittoFS's port", "dittofs", nothingListening, false},
+		{"DittoFS refusing the sign-in", "dittofs", logonRefused, false},
+		{"DittoFS refusing its session not supported", "dittofs", sessionNotSupported, false},
+		{"the dialect refusal beside another mount error", "dittofs", nothingListening + dialectLine, false},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "mount-error.txt")
+			if err := os.WriteFile(path, []byte(c.mountError), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			err := exec.CommandContext(t.Context(), "bash", "-c",
+				refused+`negotiate_refused "$1" "$2"`, "bash", c.target, path).Run()
+
+			var exit *exec.ExitError
+			if err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 1) {
+				t.Fatalf("negotiate_refused: %v", err)
+			}
+
+			if got := err == nil; got != c.want {
+				t.Errorf("negotiate_refused %s over this mount error = %t, want %t:\n%s",
+					c.target, got, c.want, c.mountError)
+			}
+		})
+	}
+}
+
+// TestNightReadsTheKernelLogAfterItsMark runs night.sh's after_mark over a
+// kernel log where an earlier mount's dialect refusal precedes the mark: only
+// the lines after the mark are read for the mount, so an earlier repeat's
+// refusal never grades a later mount's failure.
+func TestNightReadsTheKernelLogAfterItsMark(t *testing.T) {
+	const mark = "night.sh: mount of dittofs, 1796286031.034433"
+
+	after := "[  812.341213] CIFS: Attempting to mount //127.0.0.1/perf\n" +
+		"[  812.341283] CIFS: VFS: Error connecting to socket. Aborting operation.\n"
+	log := dialectLine + "[  812.341200] " + mark + "\n" + after
+
+	cmd := exec.CommandContext(t.Context(), "bash", "-c",
+		shellFunction(t, nightScript, "after_mark")+`after_mark "$1"`, "bash", mark)
+	cmd.Stdin = strings.NewReader(log)
+
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("after_mark: %v", err)
+	}
+
+	if string(out) != after {
+		t.Errorf("after_mark read this kernel log as:\n%s\nwant the lines after its mark alone:\n%s", out, after)
+	}
+}
+
+// TestNightExitsThreeAtTheRefusedMountAlone pins the one exit 3 in night.sh,
+// on the mount failure negotiate_refused reads as the refused negotiate. A
+// second one anywhere would leave with the status the known entry excuses as
+// that refusal.
+func TestNightExitsThreeAtTheRefusedMountAlone(t *testing.T) {
+	var exits []string
+
+	for line := range strings.SplitSeq(launcherText(t, nightScript), "\n") {
+		code := strings.TrimSpace(line)
+		if !strings.HasPrefix(code, "#") && regexp.MustCompile(`\bexit 3\b`).MatchString(code) {
+			exits = append(exits, code)
+		}
+	}
+
+	if len(exits) != 1 || !strings.Contains(exits[0], `negotiate_refused "$1" `) {
+		t.Errorf("night.sh exits 3 on %q, want the one line that follows negotiate_refused alone", exits)
+	}
+}
+
+// shellFunction returns the definition of the launcher's shell function name,
+// its one line or its lines through the closing brace, ready to run in bash.
+func shellFunction(t *testing.T, path, name string) string {
+	t.Helper()
+
+	var def strings.Builder
+
+	for line := range strings.SplitSeq(launcherText(t, path), "\n") {
+		if def.Len() == 0 && !strings.HasPrefix(line, name+"() {") {
+			continue
+		}
+
+		fmt.Fprintln(&def, line)
+
+		if line == "}" || (strings.HasPrefix(line, name+"() {") && strings.HasSuffix(line, "}")) {
+			return def.String()
+		}
+	}
+
+	t.Fatalf("%s: no function %s", path, name)
+
+	return ""
 }

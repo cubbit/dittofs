@@ -137,9 +137,10 @@ cron rather than `setup.sh cron`'s. There the checkout is `dt`'s, at develop's l
 `night.sh` runs it as it is, with no fetch and no hand-over, and also leaves `summary.json` and
 `slack.txt` in the cell's results. A step that fails or times out, or a night that can't be
 scored, makes `night.sh` exit 1, which fails the cell; a flag doesn't. A night whose only failure
-is DittoFS's start refused at its store create, with Samba's points all there in every repeat,
-exits 3, the one failure `known.yaml` excuses; any other status its `exited 3` would match (3,
-or 30 to 39) leaves as 1.
+is DittoFS's start stopping at its share's mount, refused at the SMB negotiate (`mount error(95)`,
+with the kernel's `Dialect not supported by server` for it), with Samba's points all there in
+every repeat, exits 3, the one failure `known.yaml` excuses; any other status its `exited 3`
+would match (3, or 30 to 39) leaves as 1.
 
 `setup.sh remove` takes it all away again, apart from the packages, unless a run holds the lock.
 `setup.sh split-drive DEV --yes`
