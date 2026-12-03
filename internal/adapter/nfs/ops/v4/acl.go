@@ -16,6 +16,7 @@ const (
 	attrDACL          = 58
 	attrSACL          = 59
 	attrModeSetMasked = 74
+	attrModeUmask     = 81 // RFC 8275 section 3
 )
 
 // nfsace4 is nfsace4 (RFC 8881 section 6.2.1): one entry of an ACL, its who
@@ -47,6 +48,20 @@ type modeMasked struct {
 	Value uint32 // mm_value_to_set
 	Mask  uint32 // mm_mask_bits
 }
+
+// modeUmask is mode_umask4 (RFC 8275 section 3): mode_umask's value, a
+// create's mode and the umask to apply to it.
+type modeUmask struct {
+	Mode  uint32 // mu_mode
+	Umask uint32 // mu_umask
+}
+
+// mode_umask's bounds (RFC 8275 section 5): the minor version that defines
+// it, and the bits a mu_umask may set, the nine permission bits.
+const (
+	modeUmaskSince = 2
+	umaskBits      = 0o777
+)
 
 // The sizes an ACL's encoding is bounded by, in bytes (RFC 4506 sections
 // 4.2, 4.11 and 4.13). Each acetype4, aceflag4, acemask4, aclflag4 and
@@ -88,6 +103,13 @@ const (
 var (
 	errACLTwice  = errors.New("nfs4: acl with dacl or sacl, two values for one list")
 	errModeTwice = errors.New("nfs4: mode with mode_set_masked")
+)
+
+// The refusals of a create's mode_umask, each NFS4ERR_INVAL (RFC 8275
+// section 5): beside mode, and a mu_umask past the permission bits.
+var (
+	errUmaskMode = errors.New("nfs4: mode_umask with mode")
+	errUmaskBits = errors.New("nfs4: a mu_umask past the permission bits")
 )
 
 // aclParts is the parts of a file's ACL a reply holding mask reads, in one
@@ -191,4 +213,47 @@ func (h *Handlers) aclSet(ctx context.Context, c vfs.Call, f *fattr) (*vfs.ACLSe
 		set.ACL.Audit, set.ACL.AuditFlags = s.ACL.Audit, s.ACL.AuditFlags
 	}
 	return set, nil
+}
+
+// createAttrs sets ca's Attrs, Umask and ACL from f, the attributes a create
+// carries, CREATE's createattrs and OPEN's createattrs alike: those SETATTR
+// sets translated as attrs and attrChange translate them, mode_umask's mu_mode
+// as the mode and its mu_umask as Umask, and acl, dacl and sacl as aclSet
+// makes their set, so the create applies all of them in its own transaction
+// and judges who may set each part. A refusal of any of them is made before
+// the create: mode_umask beside mode errUmaskMode, a mu_umask past the
+// permission bits errUmaskBits, mode_set_masked errNotSettable, since it is
+// a SETATTR's alone (RFC 8881 section 6.2.5) and a new file has no mode for
+// its mask to keep bits of, and every refusal of attrs, attrChange and
+// aclSet. A size is the caller's to clear first where its create sets none.
+func (h *Handlers) createAttrs(ctx context.Context, c vfs.Call, f *fattr, ca *vfs.CreateArgs) error {
+	// rest is f without mode_umask, which attrs, serving SETATTR, refuses.
+	rest := *f
+	if f.has(attrModeUmask) {
+		if f.has(attrMode) {
+			return errUmaskMode
+		}
+		if f.ModeUmask.Umask&^umaskBits != 0 {
+			return errUmaskBits
+		}
+		um := maskOf(attrModeUmask)
+		for i := range rest.Mask {
+			rest.Mask[i] &^= um[i]
+		}
+	}
+	attrs, err := rest.attrs()
+	if err != nil {
+		return err
+	}
+	if f.has(attrModeSetMasked) {
+		return errNotSettable
+	}
+	if f.has(attrModeUmask) {
+		attrs, ca.Umask = attrs.WithMode(f.ModeUmask.Mode), f.ModeUmask.Umask
+	}
+	if ca.Attrs, err = h.attrChange(ctx, c, f, attrs); err != nil {
+		return err
+	}
+	ca.ACL, err = h.aclSet(ctx, c, f)
+	return err
 }

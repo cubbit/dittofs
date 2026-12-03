@@ -120,9 +120,8 @@ func dev(s specData) uint64 { return uint64(s.Specdata1)<<devMajorShift | uint64
 
 // create is one Create of the name, its bytes as sent, in the current
 // filehandle, the new object made the current filehandle: the name checked,
-// the type read and the createattrs but size translated as SETATTR translates
-// its attributes, their owner strings found, so a refusal of any of them makes
-// no Create. The attributes translated are answered as set, the service
+// the type read and the createattrs but size translated by createAttrs, their
+// owner strings and whos found, so a refusal of any of them makes no Create. The attributes translated are answered as set, the service
 // applying each in the create's own transaction (RFC 8881 section 18.4, RFC
 // 21 Appendix D).
 func (h *Handlers) create(ctx context.Context, r *core.Request, a createArgs) (createRes, error) {
@@ -145,11 +144,7 @@ func (h *Handlers) create(ctx context.Context, r *core.Request, a createArgs) (c
 	for i := range a.CreateAttrs.Mask {
 		a.CreateAttrs.Mask[i] &^= size[i]
 	}
-	attrs, err := a.CreateAttrs.attrs()
-	if err != nil {
-		return createRes{}, err
-	}
-	if ca.Attrs, err = h.attrChange(ctx, r.Call, &a.CreateAttrs, attrs); err != nil {
+	if err := h.createAttrs(ctx, r.Call, &a.CreateAttrs, &ca); err != nil {
 		return createRes{}, err
 	}
 	res, err := h.VFS.Create(ctx, r.Call, r.State.(*protocol.State).Cur.FH, a.ObjName, ca)

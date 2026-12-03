@@ -251,6 +251,44 @@ func (x *modeMasked) IsZero() bool {
 		x.Mask == 0
 }
 
+func (x *modeUmask) DecodeWire(b []byte, v uint32) (int, error) {
+	d := wire.Decoder{B: b}
+	x.decodeXDR(&d, v)
+	return d.N, d.Err
+}
+
+func (x *modeUmask) EncodeWire(v uint32, out *resources.Buf) error {
+	if x == nil {
+		x = new(modeUmask)
+	}
+	e := wire.Encoder{B: out.B}
+	x.encodeXDR(&e, out, v)
+	if e.Err != nil {
+		return e.Err
+	}
+	out.B = e.B
+	return nil
+}
+
+func (x *modeUmask) decodeXDR(d *wire.Decoder, v uint32) {
+	x.Mode = d.Uint32()
+	x.Umask = d.Uint32()
+}
+
+func (x *modeUmask) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
+	e.Uint32(x.Mode)
+	e.Uint32(x.Umask)
+}
+
+func (*modeUmask) MaxWire(v uint32) int {
+	return 8
+}
+
+func (x *modeUmask) IsZero() bool {
+	return x.Mode == 0 &&
+		x.Umask == 0
+}
+
 func (x *fattr) DecodeWire(b []byte, v uint32) (int, error) {
 	d := wire.Decoder{B: b}
 	x.decodeXDR(&d, v)
@@ -484,6 +522,9 @@ func (x *fattr) decodeXDR(d *wire.Decoder, v uint32) {
 	}
 	if x.Mask[2]&(1<<15) != 0 {
 		x.ChangeAttrType = d.Uint32()
+	}
+	if x.Mask[2]&(1<<17) != 0 {
+		x.ModeUmask.decodeXDR(d, v)
 	}
 	if x.Mask[2]&(1<<18) != 0 {
 		x.XattrSupport = d.Bool()
@@ -725,6 +766,9 @@ func (x *fattr) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
 	if x.Mask[2]&(1<<15) != 0 {
 		e.Uint32(x.ChangeAttrType)
 	}
+	if x.Mask[2]&(1<<17) != 0 {
+		x.ModeUmask.encodeXDR(e, out, v)
+	}
 	if x.Mask[2]&(1<<18) != 0 {
 		e.Bool(x.XattrSupport)
 	}
@@ -739,7 +783,7 @@ func (*fattr) servedXDR(v uint32) [3]uint32 {
 		m[2] |= 0x00001c00
 	}
 	if v >= 2 {
-		m[2] |= 0x0004a000
+		m[2] |= 0x0006a000
 	}
 	return m
 }
@@ -777,6 +821,9 @@ func (*fattr) MaxWire(v uint32) int {
 	}
 	if v >= 2 {
 		n += 4
+	}
+	if v >= 2 {
+		n += (*modeUmask)(nil).MaxWire(v)
 	}
 	if v >= 2 {
 		n += 4
@@ -847,6 +894,7 @@ func (x *fattr) IsZero() bool {
 		x.FSCharsetCap == 0 &&
 		x.CloneBlksize == 0 &&
 		x.ChangeAttrType == 0 &&
+		x.ModeUmask.IsZero() &&
 		!x.XattrSupport &&
 		!x.unserved
 }

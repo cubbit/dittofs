@@ -26,8 +26,8 @@ var errSetOnlyAttr = errors.New("nfs4: a set-only attribute asked for")
 // fattr is fattr4 (RFC 8881 section 3.3.7): its attrmask, and one field per
 // attribute this server serves, numbered as RFC 8881 sections 5.6 and 5.7,
 // RFC 7862 section 12.1 and RFC 8276 section 8.6 number them: every REQUIRED
-// attribute, and every one RFC 21's Appendix B serves but mode_umask, each
-// from the minor version that defines it. A field is present when its bit is set and is read from attr_vals in
+// attribute, and every one RFC 21's Appendix B serves, each from the minor
+// version that defines it. A field is present when its bit is set and is read from attr_vals in
 // bit order (RFC 21 section 11), so a reply is filled by setting bits and
 // values in a fattr held by value, and an owner string is a slice of the
 // receive buffer, or of the reply's storage, as is each who of an ACL. Its
@@ -107,6 +107,7 @@ type fattr struct {
 	FSCharsetCap      uint32      `xdr:"attr=76,since=1"`
 	CloneBlksize      uint32      `xdr:"attr=77,since=2"`
 	ChangeAttrType    uint32      `xdr:"attr=79,since=2"` // change_attr_type4
+	ModeUmask         modeUmask   `xdr:"attr=81,since=2"`
 	XattrSupport      bool        `xdr:"attr=82,since=2"`
 	unserved          bool        `xdr:"unserved"`
 }
@@ -371,14 +372,25 @@ var (
 		attrFilesTotal, attrMaxname, attrSpaceAvail, attrSpaceFree, attrSpaceTotal, attrTimeDelta,
 		attrFSCharsetCap, attrXattrSupport)
 	quotaAttrs   = maskOf(attrQuotaAvailHard, attrQuotaAvailSoft, attrQuotaUsed)
-	setOnlyAttrs = maskOf(attrTimeAccessSet, attrTimeModifySet, attrModeSetMasked)
+	setOnlyAttrs = maskOf(attrTimeAccessSet, attrTimeModifySet, attrModeSetMasked, attrModeUmask)
 )
 
-// exclCreatAttrs is suppattr_exclcreat: the attributes an exclusive create
-// may carry, mode, owner, owner_group and the two set-only times, RFC 21
-// Appendix B's list less acl, which an exclusive create does not apply yet,
-// and mode_umask, which is not served yet.
-var exclCreatAttrs = maskOf(attrMode, attrOwner, attrOwnerGroup, attrTimeAccessSet, attrTimeModifySet)
+// exclCreat is suppattr_exclcreat at minor version v: the attributes an
+// exclusive create may carry, mode, owner, owner_group, acl and the two
+// set-only times, and mode_umask at NFSv4.2, the one minor version that
+// defines it (RFC 21 Appendix B). acl and mode_umask are named because
+// createAttrs, the one conversion every create's attributes go through,
+// applies them in the create's own transaction.
+func exclCreat(v uint32) [3]uint32 {
+	m := maskOf(attrMode, attrOwner, attrOwnerGroup, attrACL, attrTimeAccessSet, attrTimeModifySet)
+	if v >= modeUmaskSince {
+		um := maskOf(attrModeUmask)
+		for i := range m {
+			m[i] |= um[i]
+		}
+	}
+	return m
+}
 
 // The fixed values (RFC 21 sections 5.1, 7.1, 7.3 and 8.1, Appendix B).
 const (
@@ -655,7 +667,8 @@ func newFattr(mask [3]uint32, v uint32, fh vfs.Handle, f vfs.File, info vfs.File
 	}
 	served := a.servedXDR(v)
 	copy(a.SupportedAttrs[:], served[:])
-	copy(a.SuppattrExclcreat[:], exclCreatAttrs[:])
+	excl := exclCreat(v)
+	copy(a.SuppattrExclcreat[:], excl[:])
 	return a
 }
 

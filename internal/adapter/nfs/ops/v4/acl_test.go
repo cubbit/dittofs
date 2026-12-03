@@ -27,6 +27,7 @@ const (
 	bitDACL          = 58
 	bitSACL          = 59
 	bitModeSetMasked = 74
+	bitModeUmask     = 81 // RFC 8275 section 3
 
 	acl4AutoInherit = 0x1
 	acl4Protected   = 0x2
@@ -642,5 +643,227 @@ func TestTheACLBoundsHold(t *testing.T) {
 	head := 3 * wire.XDRUnit // the mask's count, its one word and attr_vals' length
 	if got, want := len(encoded(t, a, 0)), replyBound(maskOf(attrACL), 0); got != want || got != head+attrMax[attrACL] {
 		t.Errorf("acl at its largest encodes to %d bytes, its reply bound is %d, want both %d", got, want, head+attrMax[attrACL])
+	}
+}
+
+// modeUmask4 is a mode_umask4: mu_mode, then mu_umask (RFC 8275 section 3).
+func modeUmask4(mode, umask uint32) []byte { return words(mode, umask) }
+
+// made is the file name in dir as the service holds it, and whether it was
+// made.
+func (f *aclFixture) made(t *testing.T, dir vfs.Handle, name string) (vfs.Handle, vfs.File, bool) {
+	t.Helper()
+	h, file, err := f.rn.Mem.Lookup(t.Context(), f.admin, dir, []byte(name))
+	return h, file, err == nil
+}
+
+// dirWith is a new directory in the share's root holding s, made by the
+// administrator.
+func (f *aclFixture) dirWith(t *testing.T, name string, s vfs.ACLSet) vfs.Handle {
+	t.Helper()
+	d := newDir(t, f.rn, name)
+	f.set(t, d, s)
+	return d
+}
+
+// inheritedByDir is e, inheritable by files and directories, as a new
+// directory inherits it: the entry in effect, then an inherit-only copy its
+// children inherit, both marked inherited (RFC 8881 section 6.4.3).
+func inheritedByDir(e vfs.ACE) []vfs.ACE {
+	effective, copied := e, e
+	effective.Flags = e.Flags&^(vfs.ACEFileInherit|vfs.ACEDirInherit) | vfs.ACEInherited
+	copied.Flags |= vfs.ACEInheritOnly | vfs.ACEInherited
+	return []vfs.ACE{effective, copied}
+}
+
+// RFC 21 section 13's "App. B mode_umask" on CREATE, over NFSv4.2: a
+// directory made with mu_mode 0777 and mu_umask 022 where nothing is
+// inherited is 0755; under a parent whose ACL holds an inheritable entry
+// granting GROUP@ read, write and execute, the umask is ignored, the
+// directory's group bits read write, and its list holds the inherited entry
+// alone; under a parent holding only a directory-inherit entry, a FIFO, which
+// inherits none, made with 0666 and 022 is 0644; under a parent holding only
+// an inheritable audit entry, which a FIFO inherits, the umask is ignored and
+// it is 0666, the access list its mode implies beside the audit entry. Each
+// is one Create.
+func TestTheModeUmaskRow(t *testing.T) {
+	f := newACLFixture(t)
+	groupRWX := vfs.ACE{Type: vfs.ACEAllow, Mask: vfs.ReadData | vfs.WriteData | vfs.Execute, Who: vfs.OwnerGroup}
+	inheritable, dirOnly := groupRWX, groupRWX
+	inheritable.Flags = vfs.ACEFileInherit | vfs.ACEDirInherit
+	dirOnly.Flags = vfs.ACEDirInherit
+	inheritableAudit := vfs.ACE{Type: vfs.ACEAudit, Flags: vfs.ACEFileInherit | vfs.ACEFailedAccess, Mask: vfs.WriteData, Who: vfs.Everyone}
+	create := func(dir vfs.Handle, typ uint32, name string, mode uint32) vfs.File {
+		t.Helper()
+		got, _ := named(t, f.rn, f.admin, 2, dir, nil, codeCreate, createOf(typ, nil, name, fattrVals(modeUmask4(mode, 0o022), bitModeUmask)), dueCreate)
+		if statusOf(got) != statusOK || !bytes.HasSuffix(got, bitmap(bitModeUmask)) {
+			t.Fatalf("CREATE of %s with mode_umask answered %x, want NFS4_OK and attrset naming mode_umask", name, got)
+		}
+		_, file, _ := f.made(t, dir, name)
+		return file
+	}
+
+	plain := newDir(t, f.rn, "plain")
+	if got := create(plain, typeDir, "d", 0o777); got.Mode&0o7777 != 0o755 {
+		t.Errorf("a directory made with mode_umask {0777, 022}, nothing inherited, has mode %o, want 755", got.Mode&0o7777)
+	}
+
+	inherits := f.dirWith(t, "inherits", vfs.ACLSet{ACL: vfs.ACL{Entries: []vfs.ACE{inheritable}}, Parts: vfs.ACLAccess})
+	got := create(inherits, typeDir, "d", 0o777)
+	if got.Mode&0o020 == 0 {
+		t.Errorf("a directory inheriting GROUP@'s write has mode %o, want the group's write bit the umask 022 would clear", got.Mode&0o7777)
+	}
+	h, _, _ := f.made(t, inherits, "d")
+	acl := f.stored(t, h)
+	if want := inheritedByDir(inheritable); !slices.Equal(acl.Entries, want) {
+		t.Errorf("a directory made with mode_umask under an inheritable entry holds %+v, want the inherited entry alone, %+v", acl.Entries, want)
+	}
+
+	parent := f.dirWith(t, "dir-only", vfs.ACLSet{ACL: vfs.ACL{Entries: []vfs.ACE{dirOnly}}, Parts: vfs.ACLAccess})
+	if got := create(parent, typeFifo, "p", 0o666); got.Mode&0o7777 != 0o644 {
+		t.Errorf("a FIFO made with mode_umask {0666, 022} under a directory-inherit entry alone has mode %o, want 644", got.Mode&0o7777)
+	}
+
+	audited := f.dirWith(t, "audited", vfs.ACLSet{ACL: vfs.ACL{Audit: []vfs.ACE{inheritableAudit}}, Parts: vfs.ACLAudit})
+	if got := create(audited, typeFifo, "p", 0o666); got.Mode&0o7777 != 0o666 {
+		t.Errorf("a FIFO made with mode_umask {0666, 022} inheriting an audit entry alone has mode %o, want 666, the umask ignored", got.Mode&0o7777)
+	}
+}
+
+// mode_umask is refused NFS4ERR_INVAL beside mode or mode_set_masked, with a
+// mu_umask of 01022, past the permission bits, and in a SETATTR, and
+// NFS4ERR_ATTRNOTSUPP under NFSv4.1, which does not define it; no refusal
+// makes a call, and no create is made (RFC 8275 section 5, RFC 21 Appendix
+// B).
+func TestModeUmaskIsRefusedOutsideACreateAt42(t *testing.T) {
+	f := newACLFixture(t)
+	dir := newDir(t, f.rn, "d")
+	mu := modeUmask4(0o755, 0o022)
+	for _, c := range []struct {
+		name  string
+		minor core.Version
+		attrs []byte
+		want  uint32
+	}{
+		{"beside mode", 2, fattrVals(append(words(0o755), mu...), bitMode, bitModeUmask), statusInval},
+		{"beside mode_set_masked", 2, fattrVals(append(words(0o755, 0o777), mu...), bitModeSetMasked, bitModeUmask), statusInval},
+		{"with mu_umask 01022", 2, fattrVals(modeUmask4(0o755, 0o1022), bitModeUmask), statusInval},
+		{"under NFSv4.1", 1, fattrVals(mu, bitModeUmask), statusAttrNotSupp},
+	} {
+		got, _ := named(t, f.rn, f.admin, c.minor, dir, nil, codeCreate, createOf(typeDir, nil, "refused", c.attrs), adaptertest.Expect{})
+		if !bytes.Equal(got, opHead(codeCreate, c.want)) {
+			t.Errorf("CREATE with mode_umask %s answered %x, want status %d alone", c.name, got, c.want)
+		}
+		if _, _, ok := f.made(t, dir, "refused"); ok {
+			t.Fatalf("CREATE with mode_umask %s made the directory", c.name)
+		}
+	}
+	if got := f.setattr(t, f.admin, 2, f.h, setattrRefused, mu, bitModeUmask); !bytes.Equal(got, setResult(statusInval)) {
+		t.Errorf("SETATTR of mode_umask answered %x, want NFS4ERR_INVAL", got)
+	}
+}
+
+// mode_set_masked in a CREATE's attributes is NFS4ERR_INVAL at NFSv4.1 and
+// 4.2, the minor versions that define it, not taken as the whole mode: it is
+// a SETATTR's alone. No refusal makes a call, and no create is made (RFC
+// 8881 section 6.2.5).
+func TestModeSetMaskedIsRefusedInACreate(t *testing.T) {
+	f := newACLFixture(t)
+	dir := newDir(t, f.rn, "d")
+	for _, minor := range []core.Version{1, 2} {
+		attrs := fattrVals(words(0o755, 0o777), bitModeSetMasked)
+		got, _ := named(t, f.rn, f.admin, minor, dir, nil, codeCreate, createOf(typeDir, nil, "refused", attrs), adaptertest.Expect{})
+		if !bytes.Equal(got, opHead(codeCreate, statusInval)) {
+			t.Errorf("minor %d: CREATE with mode_set_masked answered %x, want status %d alone", minor, got, statusInval)
+		}
+		if _, _, ok := f.made(t, dir, "refused"); ok {
+			t.Fatalf("minor %d: CREATE with mode_set_masked made the directory", minor)
+		}
+	}
+}
+
+// A CREATE carrying mode_umask and a dacl granting GROUP@ write data stores
+// the dacl as sent, as GETATTR reads it back, and a mode whose group bits
+// read write, taken from the list and not from mu_mode 0755 or its umask
+// 022: the mode and the ACL agree (RFC 21 section 11.3, RFC 19 section 4.4).
+func TestACreateWithADACLTakesItsModeFromTheList(t *testing.T) {
+	f := newACLFixture(t)
+	dir := newDir(t, f.rn, "d")
+	dacl := acl41(0, aceBytes(ace4Allow, 0, mask4Read|mask4Write|mask4Execute, "OWNER@"), aceBytes(ace4Allow, ace4Group, mask4Write, "GROUP@"))
+	attrs := fattrVals(append(bytes.Clone(dacl), modeUmask4(0o755, 0o022)...), bitDACL, bitModeUmask)
+	got, _ := named(t, f.rn, f.admin, 2, dir, nil, codeCreate, createOf(typeDir, nil, "made", attrs), adaptertest.Expect{Call: vfs.OpCreate, NamesPrincipal: true})
+	if statusOf(got) != statusOK || !bytes.HasSuffix(got, bitmap(bitDACL, bitModeUmask)) {
+		t.Fatalf("CREATE with a dacl and mode_umask answered %x, want NFS4_OK and attrset naming both", got)
+	}
+	h, file, _ := f.made(t, dir, "made")
+	if file.Mode&0o070 != 0o020 {
+		t.Errorf("the directory made with a dacl granting GROUP@ write data has group bits %o, want 020 from the list", file.Mode&0o070)
+	}
+	if got, want := f.getattr(t, f.admin, 2, h, bitDACL), attrsResult([]int{bitDACL}, dacl); !bytes.Equal(got, want) {
+		t.Errorf("GETATTR of the new directory's dacl answered %x, want the dacl as sent %x", got, want)
+	}
+}
+
+// RFC 19 section 9's "§4.4 create-time ACL", its NFS half on CREATE: a
+// non-administrator's CREATE carrying an acl with no audit entry, under a
+// parent with an inheritable audit entry, stores the access list as sent and
+// keeps the inherited audit entry, over NFSv4.0 and NFSv4.1; its acl holding
+// an audit entry, and its sacl, are NFS4ERR_ACCESS, the service's refusal,
+// with nothing made; the administrator's sacl replaces the inherited list.
+// Each is one Create (RFC 21 section 11.3).
+func TestACreateTimeACLKeepsTheInheritedAuditList(t *testing.T) {
+	f := newACLFixture(t)
+	inheritedAudit := vfs.ACE{Type: vfs.ACEAudit, Flags: vfs.ACEFileInherit | vfs.ACEDirInherit | vfs.ACEFailedAccess, Mask: vfs.WriteData, Who: vfs.Everyone}
+	all := vfs.ACE{Type: vfs.ACEAllow, Mask: vfs.EntryRights, Who: vfs.Everyone}
+	dir := f.dirWith(t, "d", vfs.ACLSet{ACL: vfs.ACL{Entries: []vfs.ACE{all}, Audit: []vfs.ACE{inheritedAudit}}, Parts: vfs.ACLAccess | vfs.ACLAudit})
+	kept := inheritedByDir(inheritedAudit)
+	create := func(c vfs.Call, minor core.Version, name string, attrs []byte, e adaptertest.Expect) []byte {
+		t.Helper()
+		got, _ := named(t, f.rn, c, minor, dir, nil, codeCreate, createOf(typeDir, nil, name, attrs), e)
+		return got
+	}
+	for minor := range core.Version(2) {
+		name := "acl" + strconv.Itoa(int(minor))
+		if got := create(f.alice, minor, name, fattrVals(aces(ownerRWBytes), bitACL), dueCreate); statusOf(got) != statusOK {
+			t.Fatalf("minor %d: the owner's CREATE with an acl holding no audit entry answered %x, want NFS4_OK", minor, got)
+		}
+		h, _, _ := f.made(t, dir, name)
+		if got := f.stored(t, h); !slices.Equal(got.Entries, []vfs.ACE{ownerRW}) || !slices.Equal(got.Audit, kept) {
+			t.Errorf("minor %d: the new directory holds %+v and audit %+v, want the access list sent and the inherited audit entry %+v", minor, got.Entries, got.Audit, kept)
+		}
+	}
+	for _, c := range []struct {
+		name  string
+		minor core.Version
+		attrs []byte
+	}{
+		{"an acl holding an audit entry", 0, fattrVals(aces(ownerRWBytes, auditOKBytes), bitACL)},
+		{"a sacl", 1, fattrVals(acl41(0, auditOKBytes), bitSACL)},
+	} {
+		if got := create(f.alice, c.minor, "refused", c.attrs, dueCreate); !bytes.Equal(got, opHead(codeCreate, statusAccess)) {
+			t.Errorf("the owner's CREATE with %s answered %x, want NFS4ERR_ACCESS alone", c.name, got)
+		}
+		if _, _, ok := f.made(t, dir, "refused"); ok {
+			t.Fatalf("the owner's refused CREATE with %s made the directory", c.name)
+		}
+	}
+	if got := create(f.admin, 1, "admin", fattrVals(acl41(0, auditOKBytes), bitSACL), dueCreate); statusOf(got) != statusOK {
+		t.Fatalf("the administrator's CREATE with a sacl answered %x, want NFS4_OK", got)
+	}
+	h, _, _ := f.made(t, dir, "admin")
+	if got := f.stored(t, h); !slices.Equal(got.Audit, []vfs.ACE{auditOK}) {
+		t.Errorf("the administrator's CREATE with a sacl stored the audit list %+v, want the one sent %+v", got.Audit, auditOK)
+	}
+}
+
+// mode_umask's field tag spells the constants exclCreat and createAttrs read:
+// its attribute number and the minor version that defines it.
+func TestTheModeUmaskTagSpellsItsConstants(t *testing.T) {
+	f, ok := reflect.TypeFor[fattr]().FieldByName("ModeUmask")
+	tag := strings.Split(f.Tag.Get("xdr"), ",")
+	for _, want := range []string{fmt.Sprintf("attr=%d", attrModeUmask), fmt.Sprintf("since=%d", modeUmaskSince)} {
+		if !ok || !slices.Contains(tag, want) {
+			t.Errorf("fattr.ModeUmask's tag is %q, want %s", f.Tag.Get("xdr"), want)
+		}
 	}
 }
