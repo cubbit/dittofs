@@ -1110,8 +1110,11 @@ them and decides nothing about identity:
   [RFC 18 §3.5](rfc-18-identity.md#3.5%20NTLMv2)'s order
   ([RFC 13 §7](rfc-13-configuration.md#7.%20Secrets)). A rotation is refused
   `409` while a join runs, and a join while a rotation runs, each reading the
-  other's running operations tracked in the write that creates its own. Leaving the domain has
-  no action until RFC 18 defines it. `test-directory` checks that every node reaches the
+  other's running operations tracked in the write that creates its own. `leave-domain` undoes the join, online with an administrator credential held
+  as the join's is, or offline with none: refused `409` `not_joined` on an
+  installation not joined, and `409` `operation_running` while a join or a
+  rotation runs, and each of those while it runs
+  ([RFC 18 §3.5](rfc-18-identity.md#3.5%20NTLMv2)). `test-directory` checks that every node reaches the
   directory the record names, and reports each node's answer. The join's
   state is the installation record's `Join` ([RFC 16 §2.3](rfc-16-metadata-store.md#2.3%20Server-wide%20and%20control-plane%20entities), as the RFC 18 plan
   adds it): the computer account's name and the last rotation, which outlive

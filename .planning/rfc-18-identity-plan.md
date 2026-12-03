@@ -1692,8 +1692,7 @@ This epic waits for an SMB adapter serving through the node (S3).
     transaction, then `PUT /shares/{id}/grants/{principal}` by ID (RFC 23 §3.5, §4.3).
 
   #4050's A5 also settles the rotation's order, sealing before setting at the domain controller, as
-  RFC 18 §3.5 orders it. One point stays open: `leave-domain` has no rule in RFC 18, a deferral
-  (§6.1). A user's `krb` spelling (RFC 18 §4.2) is a field of the user,
+  RFC 18 §3.5 orders it. A user's `krb` spelling (RFC 18 §4.2) is a field of the user,
   written by RFC 23 §3.5's edit, in the same epic.
 - **O6. One machine account, several nodes** (RFC 18 §12 item 2) is unmeasured, and matters only
   with a second node (§4.3 above).
@@ -1772,7 +1771,6 @@ What the plan knowingly does not build. Each row cites the section that defers i
 | Caches charged to RFC 24's connection-state pool, not fixed counts | §4.3's `ponytail:` | RFC 24 plan | RFC 24's plan lands |
 | A machine password's rotation waiting on every node; one machine account, several nodes (RFC 18 §12 item 2) | §4.3's `ponytail:`, O6 | unowned | a second node |
 | Pass-through's semaphore count and its 5 s waits as settings | §4.3's `ponytail:`, D5: a constant 10 per node, Windows' `MaxConcurrentApi` default, and fixed waits | unowned | a deployment shows sign-ins answered `ErrUnavailable` with the controller below its own limit |
-| Leaving the domain | O5: RFC 18 states no rule for it | RFC 18 | RFC 18 defines leaving the domain |
 | Interop against a Windows Server domain controller: online and offline join, pass-through, a Windows client's ticket | O11: CI has only Samba AD (§1.5 rule 8) | unowned | v1.0's release candidate is cut |
 | "roles grant nothing" | §1.4: RFC 23 §12's row | RFC 23 plan (#4050) | its epic that runs RFC 23 §12 |
 | Listing every user or group record: machines, unnamed users and unnamed groups, which `ControlPlane.Users` and `ControlPlane.Groups` leave out because they walk the name index (RFC 16 §3; RFC 18 §2.4 gives a machine no name, §5.1 leaves a directory group without one) | E2: no RFC asks for it, and no RFC 23 endpoint lists them; T2.3's `UnnamedPrincipals` conformance case pins the subset | RFC 23 plan (#4050) | an RFC 23 endpoint that lists machines, unnamed users or unnamed groups, which brings an RFC 16 §3 amendment for a walk of the `U‖` and `G‖` records |
