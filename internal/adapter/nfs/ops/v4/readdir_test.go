@@ -708,8 +708,8 @@ func TestReaddirRow(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, ok := inv.Bound(&core.Request{Version: 1, State: &protocol.State{}}, c.room); !ok || got != c.want {
-			t.Errorf("maxcount %d in a room of %d is bounded at %d, %v; want %d", c.maxcount, c.room, got, ok, c.want)
+		if got, err := inv.Bound(&core.Request{Version: 1, State: &protocol.State{}}, c.room); err != nil || got != c.want {
+			t.Errorf("maxcount %d in a room of %d is bounded at %d, %v; want %d", c.maxcount, c.room, got, err, c.want)
 		}
 	}
 	served := (*fattr)(nil).servedXDR(lastMinor)
@@ -793,8 +793,8 @@ func TestReaddirAgainstKnfsdsCaptures(t *testing.T) {
 		if err != nil || n != len(args) {
 			t.Fatalf("%s: the captured arguments decode %d of %d bytes, %v", c.name, n, len(args), err)
 		}
-		if got, ok := inv.Bound(&core.Request{Version: c.v, State: &protocol.State{}}, 1); !ok || got != 65448 {
-			t.Errorf("%s: bounded at %d, %v; want maxcount, 65448", c.name, got, ok)
+		if got, err := inv.Bound(&core.Request{Version: c.v, State: &protocol.State{}}, 1); err != nil || got != 65448 {
+			t.Errorf("%s: bounded at %d, %v; want maxcount, 65448", c.name, got, err)
 		}
 		reply := golden(t, c.reply)[c.head:]
 		theirs := readDir(t, reply, c.v)

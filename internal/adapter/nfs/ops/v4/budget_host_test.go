@@ -38,7 +38,7 @@ const (
 
 	opSized    = 12 // OP_LOCK, a code no row holds yet: a member that declares a size
 	opReadish  = 13 // OP_LOCKT, a code no row holds yet: a member that clamps its own count
-	opReadish2 = 26 // OP_READLINK: the same member under a row that does not clamp
+	opReadish2 = 21 // OP_OPEN_DOWNGRADE, a code no row holds yet: the same member under a row that does not clamp
 
 	replyHead    = 24 + 12
 	sequenceLen  = 44
