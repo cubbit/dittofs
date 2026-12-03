@@ -1489,8 +1489,11 @@ func (s *Stream) roll(hasPayload bool, r Roll, opening bool) (err error) {
 	// decision: the entries keep their capacity across the roll, so the
 	// completions of the new segment append under appendMu without regrowing
 	// the slice from nothing — a regrowth copies every entry so far under the
-	// lock, once per doubling, each segment. The seal cloned the entries
-	// before this reset, so nothing aliases the reused array. The array is
+	// lock, once per doubling, each segment. The seal may read the entries
+	// from this array as it orders them — sealSortedEntries hands it over
+	// without a clone when it already ascends — but it returns before a
+	// successor installs, so the footer's bytes are written by the time the
+	// reset recycles the array. The array is
 	// kept only when the ended segment held no more records than a segment of
 	// the smallest pooled record class can, cap >> minRecordClass: every
 	// record of a 4 KiB or larger write is bigger than 1<<minRecordClass, so a

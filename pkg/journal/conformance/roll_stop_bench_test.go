@@ -3,7 +3,6 @@
 package conformance
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,15 +18,15 @@ import (
 // BenchmarkRollStopNull times the one writer-crossed roll directly, over null
 // storage so the figure is the journal's own work alone: the seal's catalog
 // clone and sort under the stream's append lock, the footer's encode, and the
-// successor's install — the CPU stop of #7097, with the device out of it.
+// successor's install — the rolls' CPU stop, with the device out of it.
 //
 // One iteration fills one whole 256 MiB segment with records of the row's
 // size and crosses into the next: the fills are the row's ordinary writes,
 // and the crossings are what the timer reports apart. The write that crossed
 // is the stream's own roll path inline (RFC 28 §2.2: the seal settles before
 // the successor names the segment), so its duration is the stop every later
-// writer on the stream would have parked behind (#7097's null-storage
-// figure: 6–16 ms at 4 KiB records on 16-core amd64).
+// writer on the stream would have parked behind (null storage measured the
+// stop at 6–16 ms at 4 KiB records on 16-core amd64).
 func BenchmarkRollStopNull(b *testing.B) {
 	for _, row := range []struct {
 		name string
@@ -45,11 +44,10 @@ func BenchmarkRollStopNull(b *testing.B) {
 			// cap, 256 MiB, which this row crosses one full segment of.
 			h := wcOpen(b, dir, 1, null)
 
-			// The records that fill one segment beside the crossing write:
-			// the cap divided by the record's own cost, minus the seal's
-			// reserved room, crosses with a couple to spare.
-			const segmentCap = 256 << 20
-			per := segmentCap/blk.n - 4
+			// sealAndCrossRoom keeps back the records the seal reserves
+			// for its footer beside the one the row's writers park behind.
+			const sealAndCrossRoom = 4
+			per := journaltest.SegmentCap/blk.n - sealAndCrossRoom
 			buf := make([]byte, blk.n)
 
 			fills := make([]time.Duration, 0, b.N*per)
@@ -124,7 +122,6 @@ func BenchmarkRollStopNull(b *testing.B) {
 			}
 			b.ReportMetric(float64(slices.Max(fills).Microseconds()), "fill-max-µs")
 			b.ReportMetric(float64(stalls), "fills>1ms")
-			fmt.Printf("%s fills=%d\n", b.Name(), len(fills))
 		})
 	}
 }

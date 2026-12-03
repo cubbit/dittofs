@@ -11,9 +11,9 @@ import (
 )
 
 // The seal's catalog work alone — the clone and sort sealLocked runs under
-// the stream's append lock (#7097's null-storage stop) — at the entry counts
-// the record sizes make: a 256 MiB segment holds 65,532 4 KiB records,
-// 4,092 64 KiB ones and 252 1 MiB ones.
+// the stream's append lock, the CPU part of a rolled segment's stop — at the
+// entry counts the record sizes make: a 256 MiB segment holds 65,532 4 KiB
+// records, 4,092 64 KiB ones and 252 1 MiB ones.
 //
 // src is completed-order entries: a single writer completes its records in
 // offset order, and w concurrent writers complete within a w-deep window of
@@ -38,18 +38,6 @@ func BenchmarkSealCatalog(b *testing.B) {
 				if !slices.IsSortedFunc(entries, sealEntryLess) {
 					b.Fatal("unsorted")
 				}
-			}
-		})
-		b.Run(row.name+"/sorted-check", func(b *testing.B) {
-			// The single-writer shape arrives already ascending: one O(n)
-			// pass proves it and the clone stands in for nothing.
-			b.ReportAllocs()
-			for range b.N {
-				if slices.IsSortedFunc(src, sealEntryLess) {
-					continue
-				}
-				entries := slices.Clone(src)
-				sortSealEntriesLegacy(entries)
 			}
 		})
 		b.Run(row.name+"/permute-sort", func(b *testing.B) {
