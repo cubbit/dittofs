@@ -250,8 +250,8 @@ func newTLSConfigs(log *slog.Logger) *tlsConfigs {
 //
 // decision: the files are read outside the lock, which get takes for every
 // connection accepted, and the map is not looked up again before the store:
-// New loads before the adapter serves and Reconfigure one setting at a time,
-// so no two loads meet. Overturned if load gains a caller outside New and
+// New loads before the adapter serves and Reconfigure holds s.reconf for its
+// load, so no two loads meet. Overturned if load gains a caller outside New and
 // Reconfigure.
 func (h *tlsConfigs) load(t settings.TLS) (*tls.Config, error) {
 	h.mu.Lock()
