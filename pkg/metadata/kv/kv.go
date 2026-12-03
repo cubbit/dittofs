@@ -137,6 +137,24 @@ var (
 	ErrClosed = merrs.ErrClosed
 )
 
+// freeingKey is the context key Freeing sets.
+type freeingKey struct{}
+
+// Freeing marks the Updates run under the context it returns as ones that free
+// space: they remove a name, and write no more than the bounded records that
+// removal touches. A backend that refuses writes below a free-space floor may
+// let a marked commit past that floor; any other backend ignores the mark, and
+// a marked Update otherwise behaves as any other.
+func Freeing(ctx context.Context) context.Context {
+	return context.WithValue(ctx, freeingKey{}, true)
+}
+
+// IsFreeing reports whether ctx carries Freeing's mark.
+func IsFreeing(ctx context.Context) bool {
+	marked, _ := ctx.Value(freeingKey{}).(bool)
+	return marked
+}
+
 // Retry runs attempt until it returns anything but ErrConflict or ctx is done,
 // sleeping a randomised, growing backoff between attempts so the losers of one
 // conflict do not collide again on the next. Backends build Update on it.

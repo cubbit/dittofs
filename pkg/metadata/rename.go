@@ -24,7 +24,9 @@ import (
 func (n Namespace) Rename(ctx context.Context, id entity.Identity, from entity.Handle, fromName []byte, to entity.Handle, toName []byte, open ...entity.OpenRecord) (_ Orphaned, err error) {
 	defer opError(&err, "rename", from, fromName)
 	var out Orphaned
-	err = n.s.kv.Update(ctx, func(tx kv.Txn) (err error) {
+	// Marked as freeing space, as Unlink is: a rename over a target removes
+	// it, and any rename writes only the bounded records of one move.
+	err = n.s.kv.Update(kv.Freeing(ctx), func(tx kv.Txn) (err error) {
 		out, err = n.rename(tx, id, from, fromName, to, toName, open)
 		return err
 	})

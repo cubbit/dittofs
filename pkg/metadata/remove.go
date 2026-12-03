@@ -44,7 +44,9 @@ type Orphaned = entity.Orphaned
 func (n Namespace) Unlink(ctx context.Context, id entity.Identity, dir entity.Handle, name []byte, open ...entity.OpenRecord) (_ Orphaned, err error) {
 	defer opError(&err, "unlink", dir, name)
 	var out Orphaned
-	err = n.s.kv.Update(ctx, func(tx kv.Txn) error {
+	// Marked as freeing space, so a full store still lets a client remove
+	// its way out: the commit writes only the bounded records of one name.
+	err = n.s.kv.Update(kv.Freeing(ctx), func(tx kv.Txn) error {
 		share, d, err := dirIn(tx, dir)
 		if err != nil {
 			return err
