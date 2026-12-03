@@ -3,6 +3,7 @@ package v4
 import (
 	"bytes"
 	"encoding/binary"
+	"math"
 	"reflect"
 	"runtime"
 	"testing"
@@ -39,8 +40,8 @@ var (
 // other zero (RFC 8881 section 8.2.3); currentQuoted NFSv4.1's current
 // stateid, seqid one and other zero.
 var (
-	invalidQuoted = append(words(0xffffffff), make([]byte, 12)...)
-	currentQuoted = append(words(1), make([]byte, 12)...)
+	invalidQuoted = append(words(math.MaxUint32), make([]byte, len(stateid4{}.Other))...)
+	currentQuoted = append(words(1), make([]byte, len(stateid4{}.Other))...)
 )
 
 // anOpen is an open's stateid, quoted by hand, that no test's service holds.
@@ -512,43 +513,58 @@ func TestTheCloseConfirmAndDowngradeRowsColumns(t *testing.T) {
 // versions. OPEN_DOWNGRADE, which no capture holds, decodes and encodes as
 // RFC 7530 section 16.19.2 lays it out.
 func TestCloseAndConfirmCodecsReadCaptures(t *testing.T) {
-	other40 := [12]byte{0xe1, 0xff, 0x06, 0x6b, 0x3f, 0xe7, 0x07, 0x01, 0x01}
-	other41 := [12]byte{0xe1, 0xff, 0x06, 0x6b, 0x44, 0xe7, 0x07, 0x01, 0x01}
+	// Where each captured compound holds the operation: in the call its code,
+	// the arguments following it to the call's end; in the reply its result,
+	// the stateid following the result's head to the reply's end (RFC 7530
+	// section 15.2, RFC 8881 section 16.2).
+	const (
+		close40Op       = 132 // CLOSE's code, after PUTFH's and GETATTR's arguments
+		close40Result   = 108 // CLOSE's result, after PUTFH's and GETATTR's
+		close41Op       = 152 // CLOSE's code, after SEQUENCE's and PUTFH's arguments
+		close41Result   = 88  // CLOSE's result, after SEQUENCE's and PUTFH's
+		confirm40Op     = 116 // OPEN_CONFIRM's code, after PUTFH's arguments
+		confirm40Result = 44  // OPEN_CONFIRM's result, after PUTFH's
+
+		resultHead = wire.XDRUnit + wire.XDRUnit // a result's code and status
+	)
+	other40 := [len(stateid4{}.Other)]byte{0xe1, 0xff, 0x06, 0x6b, 0x3f, 0xe7, 0x07, 0x01, 0x01}
+	other41 := [len(stateid4{}.Other)]byte{0xe1, 0xff, 0x06, 0x6b, 0x44, 0xe7, 0x07, 0x01, 0x01}
 	captures := []struct {
 		capture string
 		code    uint32
 		minor   core.Version
-		at      int // the arguments in the call, which end it
-		args    any // what they decode to, a pointer
-		result  int // the stateid in the reply, which ends it
+		op      int // the operation's code in the call
+		args    any // what the arguments after it decode to, a pointer
+		result  int // the operation's result in the reply
 		res     stateid4
 	}{
-		{"knfsd-nfs4-nfs40-close", codeClose, 0, 136, &closeArgs{Seqid: 2, Stateid: stateid4{Seqid: 2, Other: other40}}, 116, invalidStateid},
-		{"knfsd-nfs4-nfs41-close", codeClose, 1, 156, &closeArgs{Stateid: stateid4{Seqid: 1, Other: other41}}, 96, invalidStateid},
-		{"knfsd-nfs4-nfs40-openconfirm", codeOpenConfirm, 0, 120, &openConfirmArgs{Stateid: stateid4{Seqid: 1, Other: other40}, Seqid: 1}, 52, stateid4{Seqid: 2, Other: other40}},
+		{"knfsd-nfs4-nfs40-close", codeClose, 0, close40Op, &closeArgs{Seqid: 2, Stateid: stateid4{Seqid: 2, Other: other40}}, close40Result, invalidStateid},
+		{"knfsd-nfs4-nfs41-close", codeClose, 1, close41Op, &closeArgs{Stateid: stateid4{Seqid: 1, Other: other41}}, close41Result, invalidStateid},
+		{"knfsd-nfs4-nfs40-openconfirm", codeOpenConfirm, 0, confirm40Op, &openConfirmArgs{Stateid: stateid4{Seqid: 1, Other: other40}, Seqid: 1}, confirm40Result, stateid4{Seqid: 2, Other: other40}},
 	}
 	for _, c := range captures {
 		call, reply := golden(t, c.capture+"-call"), golden(t, c.capture+"-reply")
-		if op := binary.BigEndian.Uint32(call[c.at-wire.XDRUnit:]); op != c.code {
-			t.Fatalf("%s: the code before the arguments reads %d, want %d", c.capture, op, c.code)
+		if op := binary.BigEndian.Uint32(call[c.op:]); op != c.code {
+			t.Fatalf("%s: the operation's code reads %d, want %d", c.capture, op, c.code)
 		}
+		at := c.op + wire.XDRUnit // the arguments, past the code
 		got := reflect.New(reflect.TypeOf(c.args).Elem()).Interface().(interface {
 			DecodeWire([]byte, uint32) (int, error)
 		})
-		if n, err := got.DecodeWire(call[c.at:], c.minor); err != nil || n != len(call)-c.at || !reflect.DeepEqual(got, c.args) {
-			t.Errorf("%s: read %d bytes of %d, %v: %+v, want %+v", c.capture, n, len(call)-c.at, err, got, c.args)
+		if n, err := got.DecodeWire(call[at:], c.minor); err != nil || n != len(call)-at || !reflect.DeepEqual(got, c.args) {
+			t.Errorf("%s: read %d bytes of %d, %v: %+v, want %+v", c.capture, n, len(call)-at, err, got, c.args)
 		}
-		if head := reply[c.result-2*wire.XDRUnit : c.result]; !bytes.Equal(head, opHead(c.code, statusOK)) {
+		if head := reply[c.result : c.result+resultHead]; !bytes.Equal(head, opHead(c.code, statusOK)) {
 			t.Fatalf("%s: the result's head reads %x, want code %d and NFS4_OK", c.capture, head, c.code)
 		}
 		var out resources.Buf
 		res := c.res
-		if err := (&stateidRes{Ok: &res}).EncodeWire(c.minor, &out); err != nil || !bytes.Equal(out.B, reply[c.result:]) {
-			t.Errorf("%s: the result encodes as %x, %v; the capture %x", c.capture, out.B, err, reply[c.result:])
+		if err := (&stateidRes{Ok: &res}).EncodeWire(c.minor, &out); err != nil || !bytes.Equal(out.B, reply[c.result+resultHead:]) {
+			t.Errorf("%s: the result encodes as %x, %v; the capture %x", c.capture, out.B, err, reply[c.result+resultHead:])
 		}
 	}
-	down := downgradeArgsOf(stateid(7, 0xa5), 3, accessRead, denyWrite)
-	want := openDowngradeArgs{Stateid: stateid4{Seqid: 7, Other: [12]byte{0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5}}, Seqid: 3, ShareAccess: accessRead, ShareDeny: denyWrite}
+	down := downgradeArgsOf(append(words(7), other40[:]...), 3, accessRead, denyWrite)
+	want := openDowngradeArgs{Stateid: stateid4{Seqid: 7, Other: other40}, Seqid: 3, ShareAccess: accessRead, ShareDeny: denyWrite}
 	var got openDowngradeArgs
 	if n, err := got.DecodeWire(down, 0); err != nil || n != len(down) || got != want {
 		t.Errorf("OPEN_DOWNGRADE4args read %d bytes of %d, %v: %+v, want %+v", n, len(down), err, got, want)
