@@ -49,8 +49,8 @@ func soakDuration(t *testing.T) time.Duration {
 func TestJournalSoak(t *testing.T) {
 	log := soakRun(t, soakCfg{duration: soakDuration(t)})
 
-	t.Logf("soak: %d ops over %d windows: %d writes (%d refused at capacity, %d reclaimed), %d syncs, %d settles, %d repacks (%v, %d bytes freed), %d crashes",
-		log.ops, len(log.samples), log.writes, log.refused, log.reclaimed, log.syncs, log.settles, log.repacks, log.repackWall, log.freed, log.crashes)
+	t.Logf("soak: %d ops over %d windows: %d writes (%d refused at capacity, %d reclaimed), %d syncs, %d settles, %d repacks (%v, %d bytes freed), %d crashes, %d offloads (%d bytes released, %d releases refused)",
+		log.ops, len(log.samples), log.writes, log.refused, log.reclaimed, log.syncs, log.settles, log.repacks, log.repackWall, log.freed, log.crashes, log.offloads, log.released, log.unreleased)
 
 	// What the run reached, as the model's sweeps reach-assert: a run that
 	// wrote no more than the journal's maximum held no pressure, one whose
@@ -65,6 +65,9 @@ func TestJournalSoak(t *testing.T) {
 	}
 	if log.crashes == 0 {
 		t.Errorf("soak: reached: %d crashes, want the run to have crossed and recovered a simulated power loss", log.crashes)
+	}
+	if log.released == 0 {
+		t.Errorf("soak: reached: %d offloads released no byte, want the run's evictions to have released storage", log.offloads)
 	}
 
 	// The wedge the removals can leave is the leak shape this run watches
