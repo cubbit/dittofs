@@ -946,7 +946,7 @@ type Locking interface {
 
 // Shares and volumes (§4.9).
 type Shares interface {
-	Root(ctx context.Context, c Call, s ShareRef) (Handle, ShareInfo, error) // MNT, PUTROOTFH, PUTPUBFH, TREE_CONNECT; zero ShareRef: the pseudo-root
+	Root(ctx context.Context, c Call, s ShareRef) (Handle, ShareInfo, error) // MNT, PUTROOTFH, PUTPUBFH, TREE_CONNECT; zero ShareRef: the pseudo-root, ErrNotFound to a host call
 	SecInfo(ctx context.Context, c Call, dir Handle, name []byte) ([]AuthFlavor, error)
 	ListShares(ctx context.Context, c Call) ([]ShareInfo, error)
 	StatFS(ctx context.Context, c Call, h Handle) (FilesystemInfo, error)                // the share's, or the tighter of it and h's project
@@ -2013,7 +2013,8 @@ the pseudo-filesystem, what `SECINFO` answers and which shares a client may
 list — is written once, in the filesystem. `Root` resolves a share by the path or
 name the client sent, admits, authorises the share grant, and returns the
 share's root handle and `ShareInfo`; the zero `ShareRef` returns the
-pseudo-root, from which an NFSv4 client `Lookup`s. NFSv3 `MNT`, NFSv4
+pseudo-root, from which an NFSv4 client `Lookup`s, and is `ErrNotFound` to a
+host call, MOUNT's empty path among them. NFSv3 `MNT`, NFSv4
 `PUTROOTFH` and `PUTPUBFH`, and SMB `TREE_CONNECT` are each one `Root` call.
 They are where a client fails *early*; they are not where it is gated, since
 every later call is admitted again. An adapter holds no share list, and a
