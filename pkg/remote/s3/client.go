@@ -13,8 +13,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
-	"net/url"
-	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -62,8 +60,9 @@ func (c ClientConfig) Format(f fmt.State, _ rune) {
 }
 
 // MarshalJSON encodes the configuration with its endpoint as Format prints
-// it, for display only; the credentials are never encoded, so it does not
-// decode back into a configuration that connects.
+// it, for display only. The credentials are left out by their json:"-" tags,
+// not by this method, so it does not decode back into a configuration that
+// connects; keep the tags.
 func (c ClientConfig) MarshalJSON() ([]byte, error) {
 	type plain ClientConfig // no methods, so encoding it does not recurse
 	p := plain(c)
@@ -72,20 +71,18 @@ func (c ClientConfig) MarshalJSON() ([]byte, error) {
 }
 
 // shown is an endpoint as the configuration prints it, failing closed: an
-// endpoint url.Parse refuses, that names no host, or that holds an @ anywhere
-// prints masked whole, since its credentials may sit anywhere in it. A
-// secret that starts with / parses as a host and a path, with no user info.
+// endpoint endpointShape refuses prints masked whole, since its credentials
+// may sit anywhere in it.
 //
-// decision: an endpoint with a host and no @ prints its query and fragment
+// decision: an endpoint endpointShape accepts prints its query and fragment
 // dropped, which NewClient refuses and where a pre-signed URL names its access
 // key; its path prints as given, since no standard credential lives in one.
 // Withdraw dropping the query if an endpoint ever needs one the SDK signs: it
 // would then print without a part the client sends. Withdraw printing the path
 // if a credential is ever carried in one.
 func shown(endpoint string) string {
-	// The no-host and @ rules mirror checkEndpoint's; keep the two in step.
-	u, err := url.Parse(endpoint)
-	if err != nil || u.Hostname() == "" || strings.Contains(endpoint, "@") {
+	u, err := endpointShape(endpoint)
+	if err != nil {
 		return masked(endpoint)
 	}
 	u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = "", false, "", ""

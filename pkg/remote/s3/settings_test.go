@@ -221,11 +221,7 @@ func TestLongestSuffix(t *testing.T) {
 // accepts.
 func TestEndpointRuleSharedWithNewClient(t *testing.T) {
 	d := Deps{Logger: slog.New(slog.DiscardHandler), Recorder: &sink{}}
-	for _, endpoint := range []string{
-		"https://s3.example.com", "https://s3.example.com:9000/x", "http://s3.example.com", "s3.example.com", "https://",
-		"https://:443", "https://user:pw@s3.example.com", "https://s3.example.com/?a=b", "https://s3.example.com?",
-		"https://s3.example.com/#f", "https://s3.example.com#", "https://exa mple.com\x7f", "", "https://s3.example.com/a@b",
-	} {
+	for _, endpoint := range endpointCases {
 		s := good()
 		s.Endpoint = endpoint
 		verr := s.Validate()
@@ -237,6 +233,15 @@ func TestEndpointRuleSharedWithNewClient(t *testing.T) {
 			t.Errorf("endpoint %q: Validate = %v, NewClient = %v, want both to accept or both to refuse", endpoint, verr, cerr)
 		}
 	}
+}
+
+// endpointCases are endpoints of every shape the endpoint rules judge.
+var endpointCases = []string{
+	"https://s3.example.com", "https://s3.example.com:9000/x", "http://s3.example.com", "s3.example.com", "https://",
+	"https://:443", "https://user:pw@s3.example.com", "https://s3.example.com/?a=b", "https://s3.example.com?",
+	"https://s3.example.com/#f", "https://s3.example.com#", "https://exa mple.com\x7f", "", "https://s3.example.com/a@b",
+	"https://[fe80::1%25AKIA:SECRET]/", "https://[::1]:9000/x", "https://AKIA:/SECRET", "https://:443/KEY:SECRET",
+	"https://AKIAKEYK:/SECRETSS@host",
 }
 
 // The control plane and the open judge a prefix by the same rule.

@@ -104,7 +104,8 @@ func TestTheCredentialsNeverPrint(t *testing.T) {
 	// or a fragment, each of which NewClient refuses, prints redacted, whether
 	// or not url.Parse accepts it, and so does one with no host, where the
 	// credentials parse as an opaque part or a path, and one whose secret
-	// starts with a slash, which parses as a host and a path.
+	// starts with a slash, which parses as a host and a path, and one whose
+	// credentials sit in an IPv6 zone or before an empty port.
 	for name, endpoint := range map[string]string{
 		"user info":             "https://" + key + ":" + secret + "@s3.example.test",
 		"user info, bad escape": "https://" + key + ":" + secret + "@s3.example.test/%zz",
@@ -118,6 +119,8 @@ func TestTheCredentialsNeverPrint(t *testing.T) {
 		"a secret after a /":    "https://" + key + ":/" + secret + "@s3.example.test",
 		"a port before a /":     "https://" + key + ":1234/" + secret + "@s3.example.test",
 		"a port, no host name":  "https://:443/" + key + ":" + secret,
+		"an IPv6 zone":          "https://[fe80::1%25" + key + ":" + secret + "]/",
+		"an empty port, no @":   "https://" + key + ":/" + secret,
 	} {
 		cfg := ClientConfig{Endpoint: endpoint}
 		for _, verb := range verbs {
@@ -157,12 +160,17 @@ func TestAValidEndpointPrints(t *testing.T) {
 	}
 }
 
-// shown masks what checkEndpoint refuses for a host or an @, so the two
-// rules stay in step.
+// shown masks exactly the endpoints endpointShape refuses, over every shape
+// the endpoint rules judge, and checkEndpoint refuses each of them too.
 func TestShownMasksWhatCheckEndpointRefuses(t *testing.T) {
-	for _, e := range []string{"https://:443/KEY:SECRET", "https://AKIAKEYK:/SECRETSS@host", "https://h.test/a@b"} {
-		if err, got := checkEndpoint(e), shown(e); err == nil || got != "[masked]" {
-			t.Errorf("%q: checkEndpoint = %v, shown = %q; want refused and [masked]", e, err, got)
+	for _, e := range endpointCases {
+		_, shapeErr := endpointShape(e)
+		err, got := checkEndpoint(e), shown(e)
+		switch {
+		case shapeErr != nil && (err == nil || got != masked(e)):
+			t.Errorf("%q: endpointShape = %v, checkEndpoint = %v, shown = %q; want refused and masked", e, shapeErr, err, got)
+		case shapeErr == nil && got == masked(e):
+			t.Errorf("%q: endpointShape accepts it, but shown = %q", e, got)
 		}
 	}
 }

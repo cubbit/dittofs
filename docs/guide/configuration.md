@@ -540,7 +540,8 @@ value that breaks a rule is refused, naming the key and the rule. Nothing is
 clamped or replaced by its default:
 
 - `remote.endpoint` must be `https://` with a host. A literal `@` anywhere in it (user
-  info such as `https://key:secret@host` has one), a query and a fragment are refused, so no
+  info such as `https://key:secret@host` has one), an IPv6 zone (`[fe80::1%25eth0]`), an
+  empty port (`https://host:/path`), a query and a fragment are refused, so no
   credential rides in the URL. Plain `http://` is refused: the client speaks only HTTPS.
 - `remote.region` and `remote.storage_class` may be left unset for their default,
   but an explicit empty value is refused.
