@@ -45,6 +45,12 @@ type reconcileState struct {
 	// drop, so two runs never both record one piece. It is taken before
 	// any lock the run takes and never under one, and held across the
 	// record's I/O, which mu, a leaf, never is.
+	//
+	// decision: ending is unranked, the ending runs' own root: taken before
+	// every lock a run takes, never under one, and held across the loss
+	// record's I/O, so it needs no rank against the domains the lockorder
+	// recorder can see. Withdraw this if a run ever takes it under another
+	// lock, or beside a lock the recorder cannot order.
 	ending sync.Mutex
 	// unrecorded holds the losses whose superseded loss record a refusal
 	// kept off the disk: the pieces the reconcile's first step owns.

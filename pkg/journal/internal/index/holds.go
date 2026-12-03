@@ -59,6 +59,12 @@ func (f *file) stamped(v core.Version) bool {
 // committed reports whether version v's existence has committed for the
 // purpose of ending a keep: a stamp reaches it, or the caller's word does
 // (word, RecordCommitted). The word only ever ends a keep, never starts one.
+//
+// decision: the word only ever ends a keep, never starts one — a keep it
+// started would have no record the fold reads, so a crash would return it
+// while no stamp kept it, and the word stays in memory alone
+// (RecordCommitted) to keep what memory holds traced to stamps. Overturned
+// by a durable record of the word.
 func (f *file) committed(v core.Version) bool {
 	return v.Compare(f.word) <= 0 || f.stamped(v)
 }
@@ -69,6 +75,12 @@ func (f *file) committed(v core.Version) bool {
 // while by's has not committed — an existence-committed version is
 // superseded only once its successor's existence commits, which a stamp or
 // the caller's word reaching by says.
+//
+// decision: only a stamp starts a keep; the caller's word only ends one.
+// The reopen's fold reads stamps alone, so memory never keeps what disk
+// drops. Ceiling: a version whose stamp was lost or refused is not kept
+// for its successor, and a hold raised at it after the successor syncs
+// finds no content. Overturned by a durable record of the word.
 func (f *file) keeps(v, by core.Version, offloaded bool) bool {
 	if offloaded {
 		return false

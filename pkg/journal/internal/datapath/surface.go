@@ -24,6 +24,13 @@ import "github.com/cubbit/dittofs/pkg/journal/internal/core"
 // now runs aside, as one more call of the share that Close drains — only
 // when the word ends a keep of a file the share owns, the rare case of a
 // successor whose stamp was lost.
+//
+// decision: Settle never waits on the file's append domain — a write holds
+// that domain across its append, so waiting there would block the caller's
+// commit behind every in-flight write — and the keep-ending drop the word
+// owes runs as one more share call that Close drains, the word published
+// first so every later drop reads it. Overturned by a caller that must know
+// the drop's outcome before its next step, which would need the wait.
 func (c *Core) Settle(s *Share, id core.FileID, v core.Version) {
 	exit, err := s.enter()
 	if err != nil {
