@@ -5,10 +5,12 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/raw"
@@ -509,5 +511,87 @@ func TestAcknowledgeUnreadableProceedsPastAnUnnamedRange(t *testing.T) {
 	}
 	if got, missing := readBytes(t, h, fileOf(2), 0, 16); len(missing) != 1 || !bytes.Equal(got, bytes.Repeat([]byte{0xED}, 16)) {
 		t.Fatalf("file 2 read %x missing %v after the drop, want it missing, never W1", got, missing)
+	}
+}
+
+// The kept part's copy is durable before its loss record exists. The copy of
+// E's kept [0,16) fills its segment A exactly, so the loss record must roll
+// into a segment of its own; A's sync fails and no read of A returns bytes,
+// so the failed window cannot re-append the copy and drops it. A sync of A
+// that fails between the copy's append and the loss record's — here another
+// file's Sync on the stream, right after the repack appended its copies —
+// ends A, and a loss record appended after that lands in a successor no seal
+// of A holds back. A drop that waited its copies only after appending the
+// loss record would leave that loss record behind its dead copy, and the
+// stream's next Sync makes it durable: the restart withholds E whole and
+// the kept part reads lost. Waiting the copy first, the repack abandons
+// before any loss record, and at both crash points — before the stream syncs
+// again and after it — the kept part reads E.
+func TestDropSupersededCopiesTheKeptPartBeforeItsLoss(t *testing.T) {
+	for _, later := range []bool{false, true} {
+		t.Run(map[bool]string{false: "crash before the stream syncs again", true: "crash after the stream syncs again"}[later], func(t *testing.T) {
+			p := plantDrop(t)
+			j, h := p.open(t)
+			if err := j.core.WaitSpares(t.Context()); err != nil {
+				t.Fatalf("WaitSpares: %v", err)
+			}
+			// A filler file on E's stream fills its open segment A until one
+			// more write record holds exactly the kept part's 16 bytes.
+			si := j.core.Durability().StreamIndex(fileOf(1))
+			var filler FileID
+			for b := byte(10); b < 200 && filler == (FileID{}); b++ {
+				if j.core.Durability().StreamIndex(fileOf(b)) == si {
+					filler = fileOf(b)
+				}
+			}
+			if filler == (FileID{}) {
+				t.Fatalf("no file of E's stream %d among the candidates", si)
+			}
+			st := j.core.Streams().Stream(si)
+			writeAtReady(t, h, filler, 0, bytes.Repeat([]byte{0x99}, 1000))
+			r0 := st.Room()
+			writeAtReady(t, h, filler, 1000, bytes.Repeat([]byte{0x99}, 1000))
+			r1 := st.Room()
+			writeAtReady(t, h, filler, 2000, bytes.Repeat([]byte{0x99}, int(r1-16-(r0-r1-1000))))
+			if got := st.Room(); got != 16 {
+				t.Fatalf("the stream's open segment has room for %d payload bytes after the fill, want exactly the kept part's 16", got)
+			}
+			a, _ := st.OpenSegment()
+			name := format.SegmentName(a)
+			if err := p.fixture.seam.Schedule(
+				kit.Failing(kit.OpSync, name, 1, syscall.EIO),
+				kit.Failing(kit.OpRead, name, 0, syscall.EIO),
+				kit.Failing(kit.OpReadDirect, name, 0, syscall.EIO),
+			); err != nil {
+				t.Fatalf("Schedule: %v", err)
+			}
+			// Once the retiring repack has its copies — appended, and waited
+			// durable or not by its order — another file's Sync reaches A.
+			fired := false
+			j.core.SetAfterCopies(func(seg core.SegmentID) {
+				if seg != 2 || fired {
+					return
+				}
+				fired = true
+				_, _ = h.Sync(t.Context(), filler) // A's sync fails; the answer is the fault's
+			})
+			if _, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 16, Len: 32}}, Version{Counter: 5}); err == nil {
+				t.Fatalf("DropSuperseded with its copy's segment failing answered done, want the failure")
+			}
+			if later {
+				writeAtReady(t, h, filler, 1<<20, bytes.Repeat([]byte{0x98}, 64))
+				_, _ = h.Sync(t.Context(), filler) // the stream's next sync, past A
+			}
+			if err := p.fixture.seam.Crash(); err != nil {
+				t.Fatalf("crash: %v", err)
+			}
+			_ = j.Close()
+			p.fixture.seam.SetFault(nil)
+			p.fs.FS = p.fixture.seam.FS()
+			_, h2 := p.open(t)
+			if got, missing := readBytes(t, h2, fileOf(1), 0, 16); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{0x55}, 16)) {
+				t.Fatalf("after the crash the kept [0,16) read %x missing %v, want E's bytes: a loss record outlived the copy of the part it keeps", got, missing)
+			}
+		})
 	}
 }
