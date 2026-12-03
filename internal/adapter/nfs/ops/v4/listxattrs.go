@@ -79,7 +79,7 @@ func (h *Handlers) listxattrs(ctx context.Context, r *core.Request, a listxattrs
 		return listxattrsRes{Ok: ok}, nil
 	}
 	for _, x := range xs[a.Cookie:] {
-		n := int64(wire.LengthLen + len(x.Name) + wire.Pad(len(x.Name)))
+		n := int64(wire.LengthLen + (len(x.Name)+wire.XDRUnit-1)&^(wire.XDRUnit-1))
 		if n > room {
 			if len(ok.Names) == 0 {
 				return listxattrsRes{}, errTooSmallList
