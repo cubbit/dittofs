@@ -99,10 +99,14 @@ func newOfferPins(pins *reclaim.Pins, tracker *reclaim.Tracker) *offerPins {
 // decision: the per-offer bound and the journal-wide one are constants of the
 // implementation, not settings. The first lets one offer gather a default
 // 4 MiB block of 64 KiB extents even when every extent sits in its own
-// segment; the second lets four such offers run at once. Neither is measured;
-// both are settled by measurement once offers run beside repack on a journal
-// held at its limit, where pins keep repack from retiring segments often
-// enough that blocks fall short of their target.
+// segment; the second lets four such offers run at once. Both measured, and
+// kept, by BenchmarkJ4_PinsBesideRepack: over ten counts of a journal held at
+// its six-segment limit with a repack pass between offers, the highest
+// pinned-segments figure was 1 of the 64 the first bound allows and not one
+// offer of any count gathered less than its limit, so in the natural layout
+// an offer's 4 MiB of 64 KiB extents pins one segment and the bounds pinch
+// nothing. Overturned by a workload whose offers gather short of their limit
+// at these bounds, which the row's short-offers metric would show.
 func (p *offerPins) pin(seg core.SegmentID, own bool, ownCount int, first bool) bool {
 	if p == nil {
 		return true // the zero Core's guard: nothing pins, everything fits
