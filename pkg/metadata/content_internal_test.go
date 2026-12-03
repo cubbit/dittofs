@@ -35,7 +35,7 @@ func storeTimeAt(got, want time.Time) bool {
 
 // cfix is one share with a namespace, on a store whose clock the test moves.
 type cfix struct {
-	t     *testing.T
+	t     testing.TB
 	s     *Store
 	clk   *clock
 	share entity.ShareID
@@ -43,7 +43,7 @@ type cfix struct {
 	seq   byte
 }
 
-func newContentFix(t *testing.T, wrap func(kv.KV) kv.KV) *cfix {
+func newContentFix(t testing.TB, wrap func(kv.KV) kv.KV) *cfix {
 	clk := &clock{t: time.Unix(1_800_000_000, 0)}
 	db, err := badgerkv.Open(badgerkv.Options{Clock: clk.now})
 	if err != nil {

@@ -366,8 +366,8 @@ func TestSeekAndDeallocateJudgeTheCaller(t *testing.T) {
 }
 
 // An SMB open denying read and write refuses another client's anonymous SEEK,
-// a read of no byte, and its DEALLOCATE, a write, both NFS4ERR_LOCKED, which
-// RFC 7862 section 11.2 lists for each, and the file is unchanged (RFC 17
+// a read of no byte, its READ_PLUS and its DEALLOCATE, a write, each
+// NFS4ERR_LOCKED, which RFC 7862 section 11.2 lists for each, and the file is unchanged (RFC 17
 // section 5.2, RFC 21 section 11.5).
 func TestSeekAndDeallocateUnderAnSMBDenyMode(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
@@ -385,17 +385,20 @@ func TestSeekAndDeallocateUnderAnSMBDenyMode(t *testing.T) {
 	if got, want := member(t, rn, rn.Mem.Admin(), 2, h, codeDeallocate, deallocateArgsOf(anonymous, 0, block), deallocateDue), opHead(codeDeallocate, statusLocked); !bytes.Equal(got, want) {
 		t.Errorf("DEALLOCATE under the deny mode answered %x, want %x", got, want)
 	}
+	if got, want := member(t, rn, rn.Mem.Admin(), 2, h, codeReadPlus, readPlusArgsOf(anonymous, 0, block), adaptertest.Expect{}), opHead(codeReadPlus, statusLocked); !bytes.Equal(got, want) {
+		t.Errorf("READ_PLUS under the deny mode answered %x, want %x", got, want)
+	}
 	if _, err := rn.Mem.Close(t.Context(), smbClientAs(t, rn, alice), open.Ref, vfs.Seqs{}); err != nil {
 		t.Fatalf("alice's SMB close: %v", err)
 	}
 	wantFile(t, rn, h, data)
 }
 
-// SEEK and DEALLOCATE of a file that holds no content, made through the
-// service: DEALLOCATE is NFS4ERR_WRONG_TYPE for a symbolic link, a FIFO and a
+// SEEK, DEALLOCATE and READ_PLUS of a file that holds no content, made
+// through the service: DEALLOCATE is NFS4ERR_WRONG_TYPE for a symbolic link, a FIFO and a
 // directory alike, as RFC 7862 section 15.4.3 requires of anything but a
-// regular file, while SEEK answers its valid errors, NFS4ERR_SYMLINK,
-// NFS4ERR_WRONG_TYPE and NFS4ERR_ISDIR (RFC 7862 section 11.2, RFC 21
+// regular file, while SEEK and READ_PLUS answer their valid errors,
+// NFS4ERR_SYMLINK, NFS4ERR_WRONG_TYPE and NFS4ERR_ISDIR (RFC 7862 section 11.2, RFC 21
 // section 11.5).
 func TestSeekAndDeallocateOnAFileWithNoContent(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
@@ -415,12 +418,15 @@ func TestSeekAndDeallocateOnAFileWithNoContent(t *testing.T) {
 		if got, want := member(t, rn, rn.Mem.Admin(), 2, h, codeSeek, seekArgsOf(anonymous, 0, seekForData), adaptertest.Expect{}), opHead(codeSeek, c.seek); !bytes.Equal(got, want) {
 			t.Errorf("SEEK of %s answered %x, want %x", c.name, got, want)
 		}
+		if got, want := member(t, rn, rn.Mem.Admin(), 2, h, codeReadPlus, readPlusArgsOf(anonymous, 0, block), adaptertest.Expect{}), opHead(codeReadPlus, c.seek); !bytes.Equal(got, want) {
+			t.Errorf("READ_PLUS of %s answered %x, want %x", c.name, got, want)
+		}
 	}
 }
 
-// SEEK, DEALLOCATE, COPY and CLONE are rows of NFSv4.2 alone, so their codes
-// under NFSv4.0 and NFSv4.1 are refused by their rows' versions and answered
-// as ILLEGAL; each needs the current filehandle and is refused while
+// SEEK, DEALLOCATE, COPY, CLONE and READ_PLUS are rows of NFSv4.2 alone, so
+// their codes under NFSv4.0 and NFSv4.1 are refused by their rows' versions and
+// answered as ILLEGAL; each needs the current filehandle and is refused while
 // draining, and none is cacheable, since SEQUENCE's row, which runs before
 // each, already hands the compound to the slot (RFC 7862 section 15, RFC 21
 // section 11.5, RFC 20 section 4.7).
@@ -434,6 +440,7 @@ func TestTheHoleRowsColumns(t *testing.T) {
 		{codeDeallocate, "DEALLOCATE"},
 		{codeCopy, "COPY"},
 		{codeClone, "CLONE"},
+		{codeReadPlus, "READ_PLUS"},
 	} {
 		op := members.Ops[c.code]
 		if op == nil {

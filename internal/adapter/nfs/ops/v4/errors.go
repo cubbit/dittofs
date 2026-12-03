@@ -122,28 +122,29 @@ var restoring = []uint32{opRestoreFH}
 // (RFC 7862 sections 15.2.3 and 15.13.3).
 var typedSetAttr = []uint32{opSetAttr, opDeallocate, opCopy, opClone}
 
-// ioOps are READ, WRITE, DEALLOCATE, SEEK, COPY and CLONE, the I/O whose lock
-// or share mode conflict is NFS4ERR_LOCKED: SEEK's a deny-read open's refusal
-// of the read of no byte it is judged as, COPY's and CLONE's one met reading
-// the source or writing the destination (RFC 21 section 11.5, RFC 17 section
-// 5.2, RFC 7862 section 11.2).
-var ioOps = []uint32{opRead, opWrite, opDeallocate, opSeek, opCopy, opClone}
+// ioOps are READ, WRITE, DEALLOCATE, SEEK, READ_PLUS, COPY and CLONE, the I/O
+// whose lock or share mode conflict is NFS4ERR_LOCKED: SEEK's a deny-read
+// open's refusal of the read of no byte it is judged as, COPY's and CLONE's one
+// met reading the source or writing the destination (RFC 21 section 11.5, RFC
+// 17 section 5.2, RFC 7862 section 11.2).
+var ioOps = []uint32{opRead, opWrite, opDeallocate, opSeek, opReadPlus, opCopy, opClone}
 
 // copyOps are COPY and CLONE, refused NFS4ERR_XDEV between namespaces (RFC 21
 // section 9.3).
 var copyOps = []uint32{opCopy, opClone}
 
-// readOps is READ, whose failures of the data after a short read are answered
-// as the client's next READ meets them (RFC 21 section 11.5).
-var readOps = []uint32{opRead}
+// readOps are READ and READ_PLUS, whose failures of the data after a short
+// read are answered as the client's next read meets them (RFC 21 section
+// 11.5).
+var readOps = []uint32{opRead, opReadPlus}
 
-// typedIO are READ, WRITE, COMMIT and SEEK, whose refusal for
-// the file's type, of a file that holds no content and is no directory, is
+// typedIO are READ, WRITE, COMMIT, SEEK and READ_PLUS, whose refusal for the
+// file's type, of a file that holds no content and is no directory, is
 // NFS4ERR_SYMLINK for a symbolic link and NFS4ERR_WRONG_TYPE for another type
 // from NFSv4.1 and, over NFSv4.0, NFS4ERR_INVAL (RFC 8881 sections 18.22.3
-// and 18.32.3, RFC 7530 section 16.23.4, RFC 7862 section 11.2 for SEEK,
-// which only NFSv4.2 serves).
-var typedIO = []uint32{opRead, opWrite, opCommit, opSeek}
+// and 18.32.3, RFC 7530 section 16.23.4, RFC 7862 section 11.2 for SEEK and
+// READ_PLUS, which only NFSv4.2 serves).
+var typedIO = []uint32{opRead, opWrite, opCommit, opSeek, opReadPlus}
 
 // openerChecked are READ, WRITE, SETATTR, COPY and CLONE, the operations that
 // use an open for I/O. Their ErrState (NotYours) over NFSv4.0, unless

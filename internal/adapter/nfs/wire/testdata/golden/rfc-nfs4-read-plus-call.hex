@@ -1,0 +1,16 @@
+# An NFSv4.2 COMPOUND of one READ_PLUS, code 68, with its READ_PLUS4args (RFC 7862 section 15.10.1).
+0000006a  # xid
+00000000  # CALL
+00000002  # RPC version 2
+000186a3  # program NFS
+00000004  # version 4
+00000001  # procedure COMPOUND
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000005 61626364 65000000  # tag "abcde", 5 bytes and its padding
+00000002  # minor version 2
+00000001  # one operation
+00000044  # OP_READ_PLUS
+00000000 00000000 00000000 00000000  # rpa_stateid: the anonymous one, seqid and other
+00000000 00000000  # rpa_offset 0
+00001000  # rpa_count 4096

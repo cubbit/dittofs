@@ -102,3 +102,36 @@ func TestPruneOverwrites(t *testing.T) {
 	})
 	f.checkCounts()
 }
+
+// BenchmarkAllocationPerMiB is the Seek a READ_PLUS makes per 1 MiB it reads
+// of a 1 GiB file of data with no hole: the run bounded at 1 MiB at the
+// file's start and at its end, and, beside them, unbounded from its start. A
+// bounded run whose time at the start passes its time at the end costs what
+// remains of the file, which the limit is there to stop.
+func BenchmarkAllocationPerMiB(b *testing.B) {
+	const size = 1 << 30
+	f := newContentFix(b, nil)
+	file := f.file(0)
+	ops := make([]PendingOp, 0, size/mib)
+	for i := range int64(size / mib) {
+		ops = append(ops, write(uint64(i+1), i*mib, mib))
+	}
+	f.exist(file, ops...)
+	for _, c := range []struct {
+		name       string
+		off, limit int64
+	}{
+		{"bounded-at-start", 0, mib},
+		{"bounded-at-end", size - mib, mib},
+		{"unbounded-at-start", 0, 0},
+	} {
+		b.Run(c.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, _, err := f.s.Existence().Allocation(b.Context(), f.share, file, c.off, c.limit); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}

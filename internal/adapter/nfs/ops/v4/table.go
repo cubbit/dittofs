@@ -75,6 +75,7 @@ const (
 	opLayoutStats       = 65 // OP_LAYOUTSTATS
 	opOffloadCancel     = 66 // OP_OFFLOAD_CANCEL
 	opOffloadStatus     = 67 // OP_OFFLOAD_STATUS
+	opReadPlus          = 68 // OP_READ_PLUS
 	opSeek              = 69 // OP_SEEK
 	opWriteSame         = 70 // OP_WRITE_SAME
 	opClone             = 71 // OP_CLONE
@@ -235,10 +236,11 @@ func Table(h *Handlers) *core.OpTable {
 		destroyClientIDRow,
 		sequenceRow,
 		// decision: DEALLOCATE, COPY and CLONE, though they change data, are
-		// not Cacheable, nor is SEEK: the column is the NFSv4.0 duplicate-request cache's, and an
-		// NFSv4.2 member runs only after SEQUENCE, whose Cacheable row hands
-		// every compound it ran in to the slot (RFC 20 section 4.7).
-		// Overturned if a minor version below 2 comes to serve any of them.
+		// not Cacheable, nor are SEEK and READ_PLUS: the column is the NFSv4.0
+		// duplicate-request cache's, and an NFSv4.2 member runs only after
+		// SEQUENCE, whose Cacheable row hands every compound it ran in to the
+		// slot (RFC 20 section 4.7). Overturned if a minor version below 2
+		// comes to serve any of them.
 		from(2, core.Row[deallocateArgs, void](opDeallocate, "DEALLOCATE", core.NeedsFH, h.deallocate)),
 		from(2, core.Row[seekArgs, seekRes](opSeek, "SEEK", core.NeedsFH, h.seek)),
 		reclaimCompleteRow,
@@ -254,6 +256,8 @@ func Table(h *Handlers) *core.OpTable {
 	wrapBounds(members)
 	members.Ops[opRead] = wrapBound(from(0, core.Row[readArgs, readRes](opRead, "READ", core.NeedsFH, h.read,
 		core.Hooks[readArgs]{Bound: readBound})), true)
+	members.Ops[opReadPlus] = wrapBound(from(2, core.Row[readArgs, readPlusRes](opReadPlus, "READ_PLUS", core.NeedsFH, h.readPlus,
+		core.Hooks[readArgs]{Bound: readPlusBound})), true)
 	members.ReadOp, members.EncodeResult = readOp, encodeResult
 	t := core.NewOpTable(compoundErrors(), false, nullRow, &core.Op{
 		Code:       wire.ProcCompound,

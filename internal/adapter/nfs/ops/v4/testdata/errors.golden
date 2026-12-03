@@ -1,13 +1,13 @@
 # The NFSv4 members' table's rows for the errors the file-handle, name,
 # attribute, I/O, OPEN, CLOSE, OPEN_CONFIRM and OPEN_DOWNGRADE operations,
-# NFSv4.2's SEEK, DEALLOCATE, COPY and CLONE among them, and READDIR meet, for
-# the operations this server does not serve, and for the open-state errors, by
-# hand from RFC 21 section 11.5 and the nfsstat4 values of RFC 8881 section
-# 15.1, RFC 7530 section 13 and RFC 7862 section 11.1: one line per error and
-# the operations it is met on, then the status answered under NFSv4.0, NFSv4.1
-# and NFSv4.2, in decimal, or "-" where the minor version does not define the
-# operation. A service error's name is pkg/vfs's, NotDir(symlink) and
-# NotDir(other) its TypeError of ErrNotDir naming a symbolic link and another
+# NFSv4.2's SEEK, DEALLOCATE, READ_PLUS, COPY and CLONE among them, and READDIR
+# meet, for the operations this server does not serve, and for the open-state
+# errors, by hand from RFC 21 section 11.5 and the nfsstat4 values of RFC 8881
+# section 15.1, RFC 7530 section 13 and RFC 7862 section 11.1: one line per
+# error and the operations it is met on, then the status answered under NFSv4.0,
+# NFSv4.1 and NFSv4.2, in decimal, or "-" where the minor version does not
+# define the operation. A service error's name is pkg/vfs's, NotDir(symlink)
+# and NotDir(other) its TypeError of ErrNotDir naming a symbolic link and another
 # type, Invalid(symlink), Invalid(other) and IsDir(other) its TypeError of
 # ErrInvalid and ErrIsDir likewise, Cross(share) and Cross(project) its
 # CrossError of those kinds, Quota(share) to Quota(group) its QuotaError of each
@@ -190,27 +190,27 @@ not-settable        CREATE                                                     2
 bad-type            CREATE                                                     10007  10007  10007
 not-symlink         READLINK                                                   22     10083  10083
 ErrGrace            REMOVE,RENAME                                              10013  10013  10013
-ErrAccess           SEEK,DEALLOCATE                                            -      -      13
-ErrStale            SEEK,DEALLOCATE                                            -      -      70
-ErrInvalid          SEEK,DEALLOCATE                                            -      -      22
-IsDir(other)        SEEK                                                       -      -      21
+ErrAccess           SEEK,DEALLOCATE,READ_PLUS                                  -      -      13
+ErrStale            SEEK,DEALLOCATE,READ_PLUS                                  -      -      70
+ErrInvalid          SEEK,DEALLOCATE,READ_PLUS                                  -      -      22
+IsDir(other)        SEEK,READ_PLUS                                             -      -      21
 IsDir(other)        DEALLOCATE                                                 -      -      10083
-Invalid(symlink)    SEEK                                                       -      -      10029
+Invalid(symlink)    SEEK,READ_PLUS                                             -      -      10029
 Invalid(symlink)    DEALLOCATE                                                 -      -      10083
-Invalid(other)      SEEK,DEALLOCATE                                            -      -      10083
-ErrDelay            SEEK,DEALLOCATE                                            -      -      10008
-Delay(conflict)     SEEK,DEALLOCATE                                            -      -      10008
-Delay(resources)    SEEK,DEALLOCATE                                            -      -      10008
-Delay(clone)        SEEK,DEALLOCATE                                            -      -      10008
-ErrWrongSecurity    SEEK,DEALLOCATE                                            -      -      10016
-ErrIO               SEEK,DEALLOCATE                                            -      -      5
-expired             SEEK,DEALLOCATE                                            -      -      13
-ErrShareViolation   SEEK,DEALLOCATE                                            -      -      10012
-ErrGrace            SEEK,DEALLOCATE                                            -      -      10013
-bad-stateid         SEEK,DEALLOCATE                                            -      -      10025
+Invalid(other)      SEEK,DEALLOCATE,READ_PLUS                                  -      -      10083
+ErrDelay            SEEK,DEALLOCATE,READ_PLUS                                  -      -      10008
+Delay(conflict)     SEEK,DEALLOCATE,READ_PLUS                                  -      -      10008
+Delay(resources)    SEEK,DEALLOCATE,READ_PLUS                                  -      -      10008
+Delay(clone)        SEEK,DEALLOCATE,READ_PLUS                                  -      -      10008
+ErrWrongSecurity    SEEK,DEALLOCATE,READ_PLUS                                  -      -      10016
+ErrIO               SEEK,DEALLOCATE,READ_PLUS                                  -      -      5
+expired             SEEK,DEALLOCATE,READ_PLUS                                  -      -      13
+ErrShareViolation   SEEK,DEALLOCATE,READ_PLUS                                  -      -      10012
+ErrGrace            SEEK,DEALLOCATE,READ_PLUS                                  -      -      10013
+bad-stateid         SEEK,DEALLOCATE,READ_PLUS                                  -      -      10025
 ErrPastEnd          SEEK                                                       -      -      6
 union-not-supp      SEEK                                                       -      -      10090
-ErrLocked           DEALLOCATE                                                 -      -      10012
+ErrLocked           DEALLOCATE,READ_PLUS                                       -      -      10012
 ErrReadOnly         DEALLOCATE                                                 -      -      30
 fbig                DEALLOCATE                                                 -      -      27
 StaleState          SETATTR,READ,WRITE                                         10023  10023  10023
@@ -329,3 +329,6 @@ Cross(namespace)    COPY,CLONE                                                 -
 bad-stateid         COPY,CLONE                                                 -      -      10025
 fbig                COPY,CLONE                                                 -      -      27
 not-supp            COPY                                                       -      -      10004
+ErrUnavailable      READ_PLUS                                                  -      -      10008
+ErrCorrupt          READ_PLUS                                                  -      -      5
+ErrLost             READ_PLUS                                                  -      -      5
