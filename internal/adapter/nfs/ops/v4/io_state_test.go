@@ -180,7 +180,7 @@ func TestAProtectedClientsOwnerIsServedUnderItsState(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	f := ioFile(t, rn)
 	owner := rn.Mem.Admin()
-	info := vfs.ClientInfo{Protocol: vfs.ProtocolNFSv4, Name: []byte("host"), Boot: [8]byte{1}, Protect: true, Recovery: recoverStatus}
+	info := vfs.ClientInfo{Protocol: vfs.ProtocolNFSv4, Name: []byte("host"), Boot: [8]byte{1}, Protect: true, Recovery: vfs.RecoverStatus}
 	p, err := rn.Mem.Propose(t.Context(), owner, info)
 	if err != nil {
 		t.Fatalf("Propose: %v", err)
