@@ -10,9 +10,10 @@ import (
 // stopWriter keeps where the last of setup.sh's FAIL lines for its scenario
 // says the scenario stopped, without the line's time and logs, however the
 // output is split into writes, and nothing from any other line: another
-// scenario's FAIL line, one of another shape, one cut short, or one longer
-// than a FAIL line can be, even when it starts with a whole one. The FAIL
-// lines are setup.sh's own, from real runs.
+// scenario's FAIL line, one of another shape, one cut short, one inside or
+// before other text, or one longer than a FAIL line can be, even when it
+// starts with a whole one, though the lines after a long one still count.
+// The FAIL lines are setup.sh's own, from real runs.
 func TestStopWriter(t *testing.T) {
 	const (
 		scenario = "10-smb-store-options-xs.sh"
@@ -39,8 +40,11 @@ func TestStopWriter(t *testing.T) {
 		{"without the time", "FAIL " + scenario + ", " + where + logs + "\n", ""},
 		{"without the logs", strings.TrimSuffix(atLine, logs+"\n") + "\n", ""},
 		{"no end of line", strings.TrimSuffix(atLine, "\n"), ""},
+		{"inside another line", "+ echo " + atLine, ""},
+		{"before more text", strings.TrimSuffix(atLine, "\n") + " again\n", ""},
 		{"as long as one can be", full + "\n", long},
 		{"longer, starting with one", full + "z\n", ""},
+		{"its line, after a longer one", strings.Repeat("x", failLineMax+1) + "\n" + atLine, where},
 	} {
 		whole := stopWriter{scenario: scenario}
 		_, _ = whole.Write([]byte(c.out))
