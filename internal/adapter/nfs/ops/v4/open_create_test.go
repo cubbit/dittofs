@@ -17,7 +17,8 @@ import (
 
 // The createmode4 values the tests spell (RFC 8881 section 18.16.1), and the
 // status and attribute numbers they read beside the other files' (RFC 8881
-// sections 15.1, 5.6 and 5.7).
+// sections 15.1, 5.6 and 5.7): bitNotServed is an attribute this server
+// serves at no minor version, the first past the mask's three words.
 const (
 	modeUnchecked        = 0
 	modeGuarded          = 1
@@ -25,6 +26,7 @@ const (
 	modeExclusive1       = 3
 	bitTimeCreate        = 50
 	bitSuppattrExclcreat = 75
+	bitNotServed         = 96
 )
 
 // openCreateArgs is OPEN4args by hand as openArgsOf spells it, but
@@ -118,7 +120,7 @@ func TestEachCreateModeAsksItsOpen(t *testing.T) {
 		{"EXCLUSIVE4_1 with size", 1, exclusive1(v, fattrVals(u64(0), bitSize)), "CLAIM_NULL", 0, vfs.CreateArgs{}, errCreateHow},
 		{"EXCLUSIVE4_1 with time_create", 1, exclusive1(v, fattrVals(append(u64(1), words(0)...), bitTimeCreate)), "CLAIM_NULL", 0, vfs.CreateArgs{}, errCreateHow},
 		{"EXCLUSIVE4_1 with suppattr_exclcreat", 1, exclusive1(v, fattrVals(words(0), bitSuppattrExclcreat)), "CLAIM_NULL", 0, vfs.CreateArgs{}, errCreateHow},
-		{"EXCLUSIVE4_1 with an attribute not served", 1, exclusive1(v, fattrVals(words(0), 96)), "CLAIM_NULL", 0, vfs.CreateArgs{}, errCreateHow},
+		{"EXCLUSIVE4_1 with an attribute not served", 1, exclusive1(v, fattrVals(words(0), bitNotServed)), "CLAIM_NULL", 0, vfs.CreateArgs{}, errCreateHow},
 		{"UNCHECKED4 delegate cur", 1, withAttrs(modeUnchecked, none), "CLAIM_DELEGATE_CUR", vfs.OpenOrCreate, regular, nil},
 		{"UNCHECKED4 delegate prev", 0, withAttrs(modeUnchecked, none), "CLAIM_DELEGATE_PREV", vfs.OpenOrCreate, regular, nil},
 		{"UNCHECKED4 previous", 0, withAttrs(modeUnchecked, none), "CLAIM_PREVIOUS", 0, vfs.CreateArgs{}, errCreateHow},
@@ -304,7 +306,7 @@ func TestAnExclusive41OpenSetsItsAttributesAndKeepsItsVerifier(t *testing.T) {
 		attrs []byte
 	}{
 		{"a size", fattrVals(u64(0), bitSize)},
-		{"an attribute not served", fattrVals(words(0), 96)},
+		{"an attribute not served", fattrVals(words(0), bitNotServed)},
 	} {
 		got, _ := opening(t, rn, c, 1, root, openCreateArgs(0, accessWrite, denyNone, 0, "oo", exclusive1(v, w.attrs), byName("y")), adaptertest.Expect{})
 		refusedAs(t, w.name, got, statusInval)
