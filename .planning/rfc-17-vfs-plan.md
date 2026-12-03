@@ -250,6 +250,7 @@ and bound as §4.7 binds `WRITE`; the RFC 20 plan's §4.1 sketches one.
 | 11 | Copy and clone | §5.9 | piece 8; the engine's S3 (#3546), not all of stage 3 |
 | 12 | Test doubles (open) | §8 | pieces 1 and 2; before RFC 20's epic 2 import test |
 | 13 | Held wait behind a clone (open) | §5.9 | piece 11; stage 5 puts an adapter on `vfs.Service` that passes a hold (RFC 20 §4.6) |
+| 14 | Benchmarks and stress (open), epic 14 | §8's benchmarks, §4.5 | pieces 8 and 10; the node's wiring in `internal/node/content`; RFC 21's plan's S7 for its mounted run |
 
 "Done when" means every listed row passes and each of its cases is revert-checked. A row may be
 split: its first piece lands the cases it can reach, and the piece that completes it is named
@@ -420,6 +421,13 @@ its §5.9 row (an `Incomplete` source) waits for RFC 12's snapshot view.
     `DelayClone` at once, as `WithHold(0)` does. Owner: this plan; it starts when stage 5 puts an
     adapter on `vfs.Service` that passes a hold (RFC 20 §4.6).
     Done when: V29's clone case and V30 pass.
+14. **Benchmarks and stress (open, epic 14):** §8's benchmarks in §8's tiers, and the stress
+    scenarios #5483 asks for, written once against a driver an NFS mount runs later, over the
+    service composed as the node composes it on a real device. Broken down as epic 14 in
+    [`rfc-17-vfs-epic14.md`](rfc-17-vfs-epic14.md), the document #5483 is answered by; this
+    plan's first unit numbered as an epic, after piece 13. Owner: this plan. Estimate: 27
+    man-days over 11 subtasks, the epic document's figure. Done when: the epic document's goal
+    holds.
 
 ## 4. The engine contract
 
@@ -489,13 +497,14 @@ What this plan knowingly does not build. Each row indexes the section that defer
 
 | Deferred | Why | Owner | Trigger |
 | --- | --- | --- | --- |
-| `Gateway`, `Serve`, `Router`, `Transport`, `Peers` and the multi-node tier; V4, V11 and V41 (D2, plan §3) | single node only; §9 puts them in their own cluster slice | the cluster stage | the cluster stage |
+| `Gateway`, `Serve`, `Router`, `Transport`, `Peers` and the multi-node tier; V4, V11 and V41; §8's cluster benchmarks, the gateway's overhead, local and over the network transport, and quota reservation under `k` primaries (D2, plan §3, epic 14) | single node only; §9 puts them in their own cluster slice | the cluster stage | the cluster stage |
 | Moving the adapters onto `vfs.Service`, and RFC 20's shared pipeline (D2) | stage 5's | RFC 20, 21 and 22 plans | stage 5 |
 | pNFS layouts (§10.2) and compound batching (§10.1) (D2) | left out with the cluster | unowned | layouts: a pNFS RFC lands; batching: §8's benchmark through the gateway shows compound round trips limiting a cluster (RFC 17 §10) |
 | RFC 18's resolver behind `Deps.Identity`, with its cache and directories; `Deps.Auth`, `Deps.Names`; `SignIn`, `Spell` and `Find`, stubs answering `ErrAccess` (D4's `ponytail:`, piece 3) | one resolver until RFC 18 lands | RFC 18 plan (#4058) | RFC 18 lands |
 | `Deps.Metrics` as RFC 25's `metrics.Registry`, not a `prometheus.Registerer` (D7's `ponytail:`) | the registry does not exist | RFC 25 | the registry is built |
-| Caching step 4's caller, keyed as RFC 18 §7.1 lists; §8's cache-key case and cached-against-uncached comparison; V9's and V12's cached cases (piece 3's `ponytail:`) | uncached, so no cache key to get wrong | unowned | §8's uncached admission benchmark (next row) shows step 4 costing more than a cache lookup would |
-| §8's benchmarks: per operation, service overhead, contention, uncached admission, recall latency (D6) | the plan builds none, and no registered suite runs `go test -bench` | RFC 29 harness | a registered suite runs `go test -bench` |
+| Caching step 4's caller, keyed as RFC 18 §7.1 lists; §8's cache-key case and cached-against-uncached comparison; V9's and V12's cached cases (piece 3's `ponytail:`) | uncached, so no cache key to get wrong | unowned | §8's uncached admission benchmark (`BenchmarkAdmissionCallers`, which epic 14 runs nightly) shows step 4 costing more than a cache lookup would |
+| §8's comparison after every merge of the benchmarks with their stored baseline by `benchstat` (epic 14) | RFC 29 §4.10's after-merge step does not exist in the harness; epic 14 commits the baseline it would read | RFC 29 harness | RFC 29 §4.10's after-merge step is built |
+| §8's long model runs: the model of lock, write, open and unlink for 10⁴ interleavings nightly, and the manual long runs (epic 14) | no such model exists yet (V7's, piece 10), and no registered suite runs a long model run of this service | unowned | the model exists |
 | RFC 16 §2.3.2's full removal driver, replacing piece 3's stand-in (piece 3's `ponytail:`) | no node exists | RFC 23's plan (#4050), its epic 3 | that epic drives a removal |
 | `Snapshots` beyond an empty list; §6's §5.9 row for an `Incomplete` source (piece 3, plan §3) | RFC 12's store view does not exist | RFC 12 | its snapshot view exists |
 | The integration tier against the real engine; V19, V20 and V25 completed (D6, plan §3) | needs the engine | RFC 8 plan | stage 3 |
@@ -506,3 +515,5 @@ What this plan knowingly does not build. Each row indexes the section that defer
 | `vfs.Grace{Until}`, the typed `ErrGrace` carrying the shard's grace end, which an `ErrorRow.Hold` reads to bound a hold (§4.3), which RFC 20's plan's deferral ledger gives this plan, no piece of this plan building it | the type is named in this RFC and waits in `pkg/vfs`, returned by `*vfs.Filesystem` | this plan, no piece of it yet | RFC 22's first row that bounds a hold by a grace's end; RFC 20's E5's T5.5b hands the error to `ErrorRow.Hold` and reads no field of it |
 
 RFC 20's plan's deferral ledger holds one more row that names this plan: the test of `vfs.WithHold` at its reader, piece 13's. The `memory.New` and `vfstest.Faults` row left that ledger when piece 12 merged (#4239), and the `vfs.Shares.MoveTarget` row when E4 built it (#4752).
+
+The row for §8's benchmarks (per operation, service overhead, contention, uncached admission, recall latency) left this ledger when epic 14 took them, with #5483's stress scenarios: [`rfc-17-vfs-epic14.md`](rfc-17-vfs-epic14.md). The rows whose Deferred cell names epic 14 are what it leaves: §8's cluster benchmarks, the comparison after every merge, and the long model runs.
