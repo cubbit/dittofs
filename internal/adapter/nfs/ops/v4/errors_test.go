@@ -5,6 +5,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
+	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
 // Every operation code whose ARGUMENTS XDR names CURRENT_FH reads the
@@ -83,5 +84,23 @@ func TestTheBudgetRefusalsHaveTheirStatus(t *testing.T) {
 		if !reply || uint32(s) != c.want {
 			t.Errorf("%s answers status %d, reply %v; want status %d", c.name, s, reply, c.want)
 		}
+	}
+}
+
+// NotYours is NFS4ERR_WRONG_CRED on RECLAIM_COMPLETE alone: RFC 21 section
+// 11.5's row for it on every member (NFS4ERR_BAD_STATEID) is yet to join the
+// table, and a WRONG_CRED row naming no operation would meet it at equal rank,
+// which NewErrorTable refuses.
+func TestNotYoursIsWrongCredOnReclaimCompleteAlone(t *testing.T) {
+	notYours := &vfs.StateError{Kind: vfs.StateNotYours}
+	table := memberErrors()
+
+	s, reply, _, _ := table.Map(notYours, &core.Op{Code: opReclaimComplete}, 1)
+	if !reply || s != core.Status(wire.NFS4ErrWrongCred) {
+		t.Errorf("RECLAIM_COMPLETE answered %#x, reply %v, want NFS4ERR_WRONG_CRED", uint32(s), reply)
+	}
+
+	if s, _, _, _ := table.Map(notYours, &core.Op{Code: 25}, 1); s == core.Status(wire.NFS4ErrWrongCred) {
+		t.Errorf("READ answered NFS4ERR_WRONG_CRED, which RFC 21 section 11.5 gives NFS4ERR_BAD_STATEID or NFS4ERR_ACCESS")
 	}
 }

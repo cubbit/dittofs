@@ -950,16 +950,19 @@ func TestTheCacheKeyTellsTheTLSStatesApart(t *testing.T) {
 func TestASlotReplyKeptOverTLSIsNotSentInTheClear(t *testing.T) {
 	set, leaf := tlsSettings(t, "opportunistic", nil)
 
-	var reg *protocol.Sessions
+	var (
+		reg *protocol.Sessions
+		mem *memory.Service
+	)
 
 	_, d, srv := replayingTLS(t, allVersions, set.TLS, func(s *replayShape) {
-		reg = s.reg
+		reg, mem = s.reg, s.mem
 		member := mutatingRow(s.mem)
 		member.Name, member.Cacheable = "access", true
 		member.Versions = core.Range{First: 0, Last: 2}
 		s.member(opLockT, member)
 	})
-	sess := newSession(t, reg)
+	sess := newSession(t, mem, reg)
 	addr := serving(t, srv)
 
 	up := client(t, addr)
@@ -1109,16 +1112,19 @@ func TestACreateSessionReplyKeptOverTLSIsNotSentInTheClear(t *testing.T) {
 func TestAnUncachedResendOverTLSIsNotAFalseRetry(t *testing.T) {
 	set, leaf := tlsSettings(t, "opportunistic", nil)
 
-	var reg *protocol.Sessions
+	var (
+		reg *protocol.Sessions
+		mem *memory.Service
+	)
 
 	_, _, srv := replayingTLS(t, allVersions, set.TLS, func(s *replayShape) {
-		reg = s.reg
+		reg, mem = s.reg, s.mem
 		member := mutatingRow(s.mem)
 		member.Name = "access"
 		member.Versions = core.Range{First: 0, Last: 2}
 		s.member(opLockT, member)
 	})
-	sess := newSession(t, reg)
+	sess := newSession(t, mem, reg)
 	addr := serving(t, srv)
 
 	up := client(t, addr)

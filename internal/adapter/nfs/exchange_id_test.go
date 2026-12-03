@@ -17,6 +17,14 @@ import (
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
+// dropHeld removes the proposal the table holds for cl, a test's cleanup of
+// what it proposed and never confirmed.
+func dropHeld(s *protocol.Sessions, cl vfs.ClientID) {
+	if p, ok := s.Confirm(cl); ok {
+		s.Drop(cl, p.Confirm)
+	}
+}
+
 // The offsets of EXCHANGE_ID's result inside a COMPOUND's reply (RFC 8881
 // sections 18.35.2 and 16.2.2): the compound's status, its empty tag and the
 // count of results, then the member's operation and status, and its fields.
@@ -87,7 +95,7 @@ func TestExchangeIDOverTheWire(t *testing.T) {
 
 	t.Cleanup(func() {
 		for _, id := range ids {
-			h.Sessions.Drop(vfs.ClientID(id))
+			dropHeld(h.Sessions, vfs.ClientID(id))
 		}
 	})
 
@@ -239,6 +247,6 @@ func TestLeaseExpiryDuringCreateSessionSendsTheLastDisconnect(t *testing.T) {
 	}
 
 	t.Cleanup(func() {
-		h.Sessions.Drop(vfs.ClientID(cl))
+		dropHeld(h.Sessions, vfs.ClientID(cl))
 	})
 }

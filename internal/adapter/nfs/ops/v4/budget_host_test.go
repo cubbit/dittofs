@@ -158,6 +158,13 @@ func (budgetClock) Now() time.Time {
 	return time.Now()
 }
 
+func (budgetClock) Elapsed() time.Duration {
+	return time.Since(budgetStart)
+}
+
+// budgetStart is where budgetClock's monotonic reading counts from.
+var budgetStart = time.Now()
+
 // budgetServer is a node serving NFSv4 over a socket: the handlers over the
 // in-memory service, the sessions' registry and the pipeline, the wiring of
 // nfs.New, which package v4 cannot import.
