@@ -446,10 +446,11 @@ func TestCreateExcludesDecisionsOnOneClient(t *testing.T) {
 	}
 }
 
-// A session asking far past every cap is granted the caps: 64 fore slots, 16
-// back slots, 8 KiB cached, 128 operations and 1 MiB and 4 KiB for each size,
-// and charged the session's cost with every slot and its cache (RFC 21
-// section 3.1, RFC 24 section 4.5).
+// A session asking far past every cap is granted the caps: 64 fore slots, 8
+// KiB cached, 128 operations and 1 MiB and 4 KiB for each size, and charged
+// the session's cost with every slot and its cache (RFC 21 section 3.1, RFC
+// 24 section 4.5). The back channel's slots and operations are answered as
+// offered, past both caps, and its callbacks in flight are 16 all the same.
 func TestCreateGrantsTheCaps(t *testing.T) {
 	s, pool := registry(t, 8<<20)
 
@@ -470,13 +471,17 @@ func TestCreateGrantsTheCaps(t *testing.T) {
 		t.Errorf("Fore = %+v, want %+v", sess.Fore, want)
 	}
 
-	want.Slots = 16
+	want.Slots, want.MaxOps = 128, 1000
 	if sess.BackAttrs != want {
-		t.Errorf("BackAttrs = %+v, want %+v", sess.BackAttrs, want)
+		t.Errorf("BackAttrs = %+v, want %+v: slots and operations as offered", sess.BackAttrs, want)
 	}
 
 	if sess.Back == nil {
 		t.Fatal("Back = nil, want the back channel")
+	}
+
+	if sess.Back.Slots != 16 {
+		t.Errorf("Back.Slots = %d, want 16 callbacks in flight out of the 128 offered", sess.Back.Slots)
 	}
 
 	charged := int64(wantSessionCost + (64+16)*wantSlot8K)
@@ -504,6 +509,17 @@ func TestCreateGrantsTheLesser(t *testing.T) {
 	if none.Fore.Slots != 1 {
 		t.Errorf("a fore channel asking 0 slots is granted %d, want 1", none.Fore.Slots)
 	}
+
+	// A back channel is not called past the slots its client offered: with
+	// none offered, there is none to call.
+	noBack := mustCreate(t, s, 3, Spec{
+		Fore:     ask(1, 4096, 0, 1),
+		Back:     ask(0, 4096, 0, 1),
+		Callback: sysCallback(),
+	})
+	if noBack.Back != nil {
+		t.Errorf("a back channel offering 0 slots is called with %d, want none", noBack.Back.Slots)
+	}
 }
 
 // A pool with room for the session and three slots grants three slots out of
@@ -528,9 +544,14 @@ func TestCreateGrantsWhatThePoolCharges(t *testing.T) {
 		Back:     ask(4, 4096, 8<<10, 8),
 		Callback: sysCallback(),
 	})
-	if both.Fore.Slots != 4 || both.Back == nil || both.BackAttrs.Slots != 1 {
-		t.Errorf("fore %d slots, back %v with %d, want 4 and a back channel of 1",
-			both.Fore.Slots, both.Back, both.BackAttrs.Slots)
+	if both.Fore.Slots != 4 || both.Back == nil || both.Back.Slots != 1 {
+		t.Fatalf("fore %d slots, back %v, want 4 and a back channel of 1 slot in flight",
+			both.Fore.Slots, both.Back)
+	}
+
+	if both.BackAttrs.Slots != 4 {
+		t.Errorf("BackAttrs.Slots = %d, want the 4 offered, whatever the pool charged",
+			both.BackAttrs.Slots)
 	}
 }
 

@@ -230,8 +230,10 @@ func (n *node) sawOps(t *testing.T, want ...vfs.Op) {
 }
 
 // A confirm asking for far more than every cap is granted the caps, in the
-// bytes RFC 8881 section 18.36.1 lays out: 64 fore slots, 16 back slots, 8
-// KiB cached, 128 operations and 1 MiB and 4 KiB for each size.
+// bytes RFC 8881 section 18.36.1 lays out: 64 fore slots, 8 KiB cached, 128
+// operations and 1 MiB and 4 KiB for each size. The back channel's slots and
+// operations, past both caps, are answered as offered, since the server MUST
+// NOT change them (RFC 8881 section 18.36.3).
 func TestCreateSessionGrantsTheCaps(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	n := newNode(t, rn, 7)
@@ -251,7 +253,7 @@ func TestCreateSessionGrantsTheCaps(t *testing.T) {
 		t.Errorf("the fore channel is %x, want %x", got[offFore:offBack], want)
 	}
 
-	want = words(0, 1<<20+4<<10, 1<<20+4<<10, 8192, 128, 16, 0)
+	want = words(0, 1<<20+4<<10, 1<<20+4<<10, 8192, 1000, 128, 0)
 	if !bytes.Equal(got[offBack:], want) || len(got) != resultLen {
 		t.Errorf("the back channel is %x, want %x", got[offBack:], want)
 	}
