@@ -78,5 +78,6 @@ type SignInResult struct {
 // key: for NTLM the exported session key; for Kerberos the acceptor's subkey
 // (Subkey) when the AP-REP sends one, else the authenticator's subkey, else
 // the ticket's session key, kept whole, since SMB takes its first 16 bytes or
-// all 32 by the cipher.
+// all 32 by the cipher. APRep is empty when the AP-REQ did not ask for mutual
+// authentication, which an AP-REP answers.
 type Keys struct{ Session, Subkey, APRep []byte }
