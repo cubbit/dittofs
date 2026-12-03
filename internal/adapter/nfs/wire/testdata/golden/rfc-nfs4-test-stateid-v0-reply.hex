@@ -1,0 +1,12 @@
+# Its reply: NFS4ERR_OP_ILLEGAL, its result named OP_ILLEGAL, as a code a minor
+# version does not define is answered under it (RFC 8881 section 15.2, RFC 21
+# section 11.5).
+0000006b  # xid
+00000001  # REPLY
+00000000  # MSG_ACCEPTED
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000000  # SUCCESS
+0000273c  # NFS4ERR_OP_ILLEGAL
+00000000  # tag: empty
+00000001  # one result
+0000273c 0000273c  # OP_ILLEGAL, NFS4ERR_OP_ILLEGAL

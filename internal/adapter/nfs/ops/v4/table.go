@@ -60,6 +60,7 @@ const (
 	opExchangeID        = 42 // OP_EXCHANGE_ID
 	opCreateSession     = 43 // OP_CREATE_SESSION
 	opDestroySession    = 44 // OP_DESTROY_SESSION
+	opFreeStateid       = 45 // OP_FREE_STATEID
 	opGetDeviceInfo     = 47 // OP_GETDEVICEINFO
 	opGetDeviceList     = 48 // OP_GETDEVICELIST
 	opLayoutCommit      = 49 // OP_LAYOUTCOMMIT
@@ -68,6 +69,7 @@ const (
 	opSecInfoNoName     = 52 // OP_SECINFO_NO_NAME
 	opSequence          = 53 // OP_SEQUENCE
 	opSetSSV            = 54 // OP_SET_SSV
+	opTestStateid       = 55 // OP_TEST_STATEID
 	opDestroyClientID   = 57 // OP_DESTROY_CLIENTID
 	opReclaimComplete   = 58 // OP_RECLAIM_COMPLETE
 	opAllocate          = 59 // OP_ALLOCATE
@@ -141,6 +143,12 @@ func Table(h *Handlers) *core.OpTable {
 	lockURow := from(0, core.Row[lockuArgs, stateidRes](opLockU, "LOCKU", core.NeedsFH, sequenced(h, errs, opLockU, lockuKey, false, h.locku),
 		core.Hooks[lockuArgs]{Resolve: byHolder[lockuArgs]}))
 	lockURow.Role = core.RoleRelease
+	// TEST_STATEID and FREE_STATEID read no filehandle and act for the
+	// session's client, so each needs the session its SEQUENCE opened.
+	testStateidRow := from(1, core.Row[testStateidArgs, testStateidRes](opTestStateid, "TEST_STATEID", core.NeedsSession, h.testStateid(errs),
+		core.Hooks[testStateidArgs]{Bound: testStateidBound}))
+	freeStateidRow := from(1, core.Row[freeStateidArgs, void](opFreeStateid, "FREE_STATEID", core.NeedsSession, h.freeStateid))
+	freeStateidRow.Role = core.RoleRelease
 	unsupported := func(first core.Version, code uint32, name string) *core.Op {
 		return from(first, core.Row[illegalArgs, void](code, name, core.NeedsNothing, h.unsupported))
 	}
@@ -223,6 +231,8 @@ func Table(h *Handlers) *core.OpTable {
 		lockURow,
 		from(0, core.Row[releaseLockOwnerArgs, void](opReleaseLockOwner, "RELEASE_LOCKOWNER", core.NeedsNothing, h.releaseLockOwner,
 			core.Hooks[releaseLockOwnerArgs]{Resolve: releaseLockOwnerResolve})),
+		testStateidRow,
+		freeStateidRow,
 		unsupported(0, opOpenAttr, "OPENATTR"),
 		unsupported(0, opDelegPurge, "DELEGPURGE"),
 		unsupported(1, opSetSSV, "SET_SSV"),

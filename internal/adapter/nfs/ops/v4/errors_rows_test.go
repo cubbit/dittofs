@@ -3,6 +3,7 @@ package v4
 import (
 	"bytes"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -56,7 +57,7 @@ func errorLines(t *testing.T) []errorLine {
 }
 
 // Each error the file-handle, name, attribute, I/O, OPEN, CLOSE,
-// OPEN_CONFIRM, OPEN_DOWNGRADE and lock operations, NFSv4.2's SEEK,
+// OPEN_CONFIRM, OPEN_DOWNGRADE, lock and stateid operations, NFSv4.2's SEEK,
 // DEALLOCATE, COPY, CLONE and READ_PLUS among them, and READDIR meet, the
 // operations this server does not serve, and each open-state error, is
 // answered, under each of NFSv4.0, NFSv4.1 and NFSv4.2 that defines the
@@ -64,9 +65,10 @@ func errorLines(t *testing.T) []errorLine {
 // row: the members' table maps it so, and a service error injected on the
 // call an operation is due, and READ_PLUS's on its Read as on its Seek, is
 // answered so, with nothing past the status but SETATTR's empty attrsset and
-// the LOCK4denied of a lock conflict, a mutating call made and refused; an
-// error listed for every operation is mapped with none (RFC 21 section 11.6,
-// RFC 20 section 4.5).
+// the LOCK4denied of a lock conflict, a mutating call made and refused, while
+// TEST_STATEID answers a status RFC 8881 section 18.48.3 lists as its
+// stateid's, the operation NFS4_OK; an error listed for every operation is
+// mapped with none (RFC 21 section 11.6, RFC 20 section 4.5).
 func TestEachErrorHasItsRow(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	saved := newFile(t, rn, "saved", vfs.CreateArgs{Kind: vfs.CreateRegular})
@@ -232,6 +234,8 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"LOCKT":             {codeLockT, vfs.OpTestLock, locktArgsOf(typeWrite, 0, 1, cl, "lo"), rn.Mem.Store.Root, nil, nil},
 		"LOCKU":             {codeLockU, vfs.OpUnlock, lockuArgsOf(typeWrite, 1, aLock, 0, 1), rn.Mem.Store.Root, nil, nil},
 		"RELEASE_LOCKOWNER": {codeReleaseLockOwner, vfs.OpReleaseLockOwner, releaseArgsOf(cl, "lo"), nil, nil, nil},
+		"TEST_STATEID":      {codeTestStateid, vfs.OpTestState, testStateidArgsOf(aLock), nil, nil, nil},
+		"FREE_STATEID":      {codeFreeStateid, vfs.OpFreeState, aLock, nil, nil, nil},
 	}
 	// READ_PLUS's errors are met on its Read as on its Seek: injected again
 	// on the Read of a READ_PLUS from 0 of a file of data, which reaches it.
@@ -273,6 +277,9 @@ func TestEachErrorHasItsRow(t *testing.T) {
 				wantResult := append(opHead(op.code, want), op.fail...)
 				if want == statusDenied { // the LOCK4denied of the range and type LOCK and LOCKT ask, no holder named
 					wantResult = deniedAs(op.code, 0, 1, typeWrite, 0, "")
+				}
+				if op.code == codeTestStateid && slices.Contains(stateidStatuses, want) { // the stateid's status, the operation NFS4_OK
+					wantResult = statusesOf(want)
 				}
 				var due adaptertest.Expect
 				if vfs.Mutates(op.call) { // the operation's one mutating call, made and refused

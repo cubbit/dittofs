@@ -175,16 +175,22 @@ var openerChecked = []uint32{opRead, opWrite, opSetAttr, opReadPlus, opCopy, opC
 
 // stateidOnly are the operations that present a stateid and name no client: I/O
 // through an open, READ_PLUS, COPY and CLONE among it, CLOSE, OPEN_CONFIRM,
-// OPEN_DOWNGRADE and LOCKU. Their StaleClient is the stateid's client gone,
-// NFS4ERR_BAD_STATEID, never a stale client ID, which names one the call sent
-// (RFC 21 sections 5.1 and 11.5). A LOCK with an existing lock owner is one
-// too, answered so by its handler, as the table cannot tell it from a LOCK
-// naming a new one.
-var stateidOnly = []uint32{opRead, opWrite, opSetAttr, opReadPlus, opCopy, opClone, opClose, opOpenConfirm, opOpenDowngrade, opLockU}
+// OPEN_DOWNGRADE, LOCKU, TEST_STATEID and FREE_STATEID. Their StaleClient is
+// the stateid's client gone, NFS4ERR_BAD_STATEID, never a stale client ID,
+// which names one the call sent (RFC 21 sections 5.1, 5.4 and 11.5). A LOCK
+// with an existing lock owner is one too, answered so by its handler, as the
+// table cannot tell it from a LOCK naming a new one.
+var stateidOnly = []uint32{opRead, opWrite, opSetAttr, opReadPlus, opCopy, opClone, opClose, opOpenConfirm, opOpenDowngrade, opLockU, opTestStateid, opFreeStateid}
 
 // lockOps are LOCK and LOCKT, whose lock conflict is NFS4ERR_DENIED, with
 // the holder's LOCK4denied (RFC 21 section 11.5).
 var lockOps = []uint32{opLock, opLockT}
+
+// handleless are TEST_STATEID and FREE_STATEID, which present stateids with
+// no filehandle: their ErrStale is a stateid of a share being removed,
+// NFS4ERR_BAD_STATEID, never NFS4ERR_STALE, which names a filehandle (RFC 21
+// section 11.5).
+var handleless = []uint32{opTestStateid, opFreeStateid}
 
 // from41 is NFSv4.1 and later.
 var from41 = &core.Range{First: 1, Last: lastMinor}
@@ -302,6 +308,7 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrInvalid, Symlink: true}, Ops: openOps, Status: core.Status(wire.NFS4ErrSymlink)},
 		// The read-only marker's refusals are AccessErrors, matched here.
 		core.ErrorRow{Err: vfs.ErrAccess, Status: core.Status(wire.NFS4ErrAccess)},
+		core.ErrorRow{Err: vfs.ErrStale, Ops: handleless, Status: core.Status(wire.NFS4ErrBadStateid)},
 		core.ErrorRow{Err: vfs.ErrStale, Status: core.Status(wire.NFS4ErrStale)},
 		core.ErrorRow{Err: vfs.ErrExist, Status: core.Status(wire.NFS4ErrExist)},
 		core.ErrorRow{Err: vfs.ErrNotEmpty, Status: core.Status(wire.NFS4ErrNotEmpty)},
@@ -461,6 +468,15 @@ func memberErrors() *core.ErrorTable {
 				opReclaimComplete, opBindConnToSession, opDestroySession, opDestroyClientID,
 			},
 			Status: core.Status(wire.NFS4ErrWrongCred),
+		},
+		// TEST_STATEID alone: RFC 8881 section 18.48.3 considers no
+		// association with a previous instance, so a stateid lost with its
+		// shard's state is NFS4ERR_BAD_STATEID among its statuses, though
+		// RFC 21 section 5.2 answers it stale on every other operation.
+		core.ErrorRow{
+			Err:    &vfs.StateError{Kind: vfs.StateStaleState},
+			Ops:    []uint32{opTestStateid},
+			Status: core.Status(wire.NFS4ErrBadStateid),
 		},
 		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateStaleState}, Status: core.Status(wire.NFS4ErrStaleStateid)},
 		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateOldState}, Status: core.Status(wire.NFS4ErrOldStateid)},
