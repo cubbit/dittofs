@@ -86,6 +86,12 @@ type nfsTime struct {
 	NSeconds uint32
 }
 
+// serverImpl is the nfs_impl_id4 every EXCHANGE_ID reply carries (RFC 8881
+// section 18.35.3): this server's domain and name, which identify the
+// implementation to a client's logs. It carries no version and a zero date,
+// since the build has no release date to tell.
+var serverImpl = implID{Domain: "dittofs.io", Name: "DittoFS"}
+
 // serverOwner is server_owner4.
 type serverOwner struct {
 	MinorID uint64
@@ -363,5 +369,6 @@ func (h *Handlers) reply(id uint64, seq, flags uint32, a exchangeIDArgs) exchang
 		Protect:    protect,
 		Owner:      serverOwner{MinorID: minorID(h.Server.Node), MajorID: installation},
 		Scope:      installation,
+		ImplID:     []implID{serverImpl},
 	}}
 }
