@@ -1279,6 +1279,7 @@ Flags:
       --kerberos[=true|false]                     run the suite's kerberos option
       --knfsd[=true|false]                        run the suite's knfsd option
       --macos[=true|false]                        run the suite's macos option
+      --mit-gss[=true|false]                      run the suite's mit-gss option
       --no-color[=true|false]                     don't color the results, as NO_COLOR set does; without either, they're colored on a terminal
       --only strings                              run only these suites of the group
       --packages strings                          test only these packages, where a suite's commands take {packages}: they replace the patterns and --changed's selection
