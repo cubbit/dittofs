@@ -376,3 +376,69 @@ func TestAStampKeepsACommittedVersionUntilItsSuccessorCommits(t *testing.T) {
 		t.Fatalf("after the removal's stamp: retained %+v, want none", rs)
 	}
 }
+
+// TestTheCallersWordEndsAStampKeep pins the offer's word of committed
+// existence (CommittedThrough): it ends a Kept piece whose successor it
+// reaches, as the successor's lost stamp would have, leaves one a live mark
+// keeps, and is remembered, so a later lift reads it too.
+func TestTheCallersWordEndsAStampKeep(t *testing.T) {
+	ix := New(1 << 20)
+	writeRetained(t, ix, write(0, 8, rec(1, 0), 1))
+	if _, _, err := ix.AddStamp(testFile, Stamp{Through: ver(1), Cut: 3}); err != nil {
+		t.Fatal(err)
+	}
+	writeRetained(t, ix, write(0, 8, rec(1, 64), 2))
+	if _, _, err := ix.LiftSuperseded(testFile, ver(2), ext(0, 8)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ix.CommittedThrough(testFile, ver(1)); err != nil {
+		t.Fatal(err)
+	}
+	if !hasRetained(ix, 1) {
+		t.Fatalf("a word below the successor ended v1's keep: %+v", retainedOf(ix))
+	}
+	_, segs, err := ix.CommittedThrough(testFile, ver(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasRetained(ix, 1) {
+		t.Fatalf("the word through the successor left v1 retained: %+v", retainedOf(ix))
+	}
+	if !slices.Equal(segs, []core.SegmentID{1}) {
+		t.Fatalf("CommittedThrough named segments %v, want [1]", segs)
+	}
+
+	// The word is remembered: a later supersede's lift reads it.
+	ix = New(1 << 20)
+	writeRetained(t, ix, write(0, 8, rec(1, 0), 1))
+	if _, _, err := ix.AddStamp(testFile, Stamp{Through: ver(1), Cut: 3}); err != nil {
+		t.Fatal(err)
+	}
+	writeRetained(t, ix, write(0, 8, rec(1, 64), 2))
+	if _, _, err := ix.CommittedThrough(testFile, ver(2)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ix.LiftSuperseded(testFile, ver(2), ext(0, 8)); err != nil {
+		t.Fatal(err)
+	}
+	if hasRetained(ix, 1) {
+		t.Fatalf("the lift after the word kept v1: %+v", retainedOf(ix))
+	}
+
+	// A live mark keeps through the word.
+	ix = New(1 << 20)
+	writeRetained(t, ix, write(0, 8, rec(1, 0), 1))
+	if err := ix.AddHoldMark(testFile, HoldMark{Tag: testTag, Cut: 1, Version: ver(1)}); err != nil {
+		t.Fatal(err)
+	}
+	writeRetained(t, ix, write(0, 8, rec(1, 64), 2))
+	if _, _, err := ix.LiftSuperseded(testFile, ver(2), ext(0, 8)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ix.CommittedThrough(testFile, ver(2)); err != nil {
+		t.Fatal(err)
+	}
+	if !hasRetained(ix, 1) {
+		t.Fatalf("the word dropped v1 a live mark keeps: %+v", retainedOf(ix))
+	}
+}

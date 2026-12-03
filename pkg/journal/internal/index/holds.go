@@ -50,9 +50,10 @@ func (f *file) markKeeps(r Retained) bool {
 }
 
 // committed reports whether the existence of version v has committed, by
-// the file's stamps: some stamp's Through reaches it.
+// the file's stamps — some stamp's Through reaches it — or by the caller's
+// word an offer's report carried (word).
 func (f *file) committed(v core.Version) bool {
-	return slices.ContainsFunc(f.stamps, func(s Stamp) bool { return v.Compare(s.Through) <= 0 })
+	return v.Compare(f.word) <= 0 || slices.ContainsFunc(f.stamps, func(s Stamp) bool { return v.Compare(s.Through) <= 0 })
 }
 
 // keeps reports whether content of version v that a change of version by
@@ -282,6 +283,31 @@ func (ix *Index) AddStamp(id core.FileID, s Stamp) (HeldDelta, []core.SegmentID,
 		if first := slices.IndexFunc(f.stamps, func(x Stamp) bool { return oldest.Compare(x.Through) <= 0 }); first > 0 {
 			f.stamps = slices.Delete(f.stamps, 0, first)
 		}
+		return nil
+	})
+	return hd, m.named(), err
+}
+
+// CommittedThrough records through, the version the caller's own existence
+// commit covered (RFC 1 §3.3), as the file's word of committed existence, and
+// ends what only an uncommitted successor kept that the word now reaches — as
+// a stamp reaching it would, and in its place when that stamp was lost or
+// refused (RFC 1 §3.11). The word lives in memory alone: a crash rebuilds the
+// keep from the stamps on disk, and the next report's word ends it again. It
+// returns the change to the file's held state and the segments whose retained
+// counters fell, and creates no entry.
+func (ix *Index) CommittedThrough(id core.FileID, through core.Version) (HeldDelta, []core.SegmentID, error) {
+	var m touched
+	hd, err := ix.fs.noted(id, func(f *file) error {
+		if through.Compare(f.word) <= 0 {
+			return nil
+		}
+		f.word = through
+		f.retained.touched = &m
+		defer func() { f.retained.touched = nil }()
+		f.retained.drop(whole, func(r Retained) bool {
+			return r.Kept && !r.Reconcile && !f.keepsRetained(r)
+		}, nil)
 		return nil
 	})
 	return hd, m.named(), err

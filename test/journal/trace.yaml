@@ -69,7 +69,7 @@ rfc1 / 9.4 / A / "offered bytes verified":
 rfc1 / 9.4 / A / "repack verifies the whole source":
   tests: [TestRFC1A_RepackVerifiesWholeSource]
 rfc1 / 9.4 / A / "retained extents survive repack":
-  tests: [TestRFC1A_RetainedExtentsSurviveRepack, TestRFC1A_OverwriteUnderACut, TestRFC1A_UnholdKeepsWhatAnotherCutCovers, TestRFC1A_HoldSurvivesACrash, TestRFC1A_ExistenceCommittedVersionOutlivesItsSuccessor, TestRFC1A_AReportedSupersededVersionStaysOffloadedAcrossACrash]
+  tests: [TestRFC1A_RetainedExtentsSurviveRepack, TestRFC1A_OverwriteUnderACut, TestRFC1A_UnholdKeepsWhatAnotherCutCovers, TestRFC1A_HoldSurvivesACrash, TestRFC1A_ExistenceCommittedVersionOutlivesItsSuccessor, TestRFC1A_AReportedSupersededVersionStaysOffloadedAcrossACrash, TestRFC1A_AnOfferThroughTheSuccessorEndsAStampKeep]
 rfc1 / 9.4 / A / "removal dropped by version":
   tests: [TestRFC1A_RemovalDroppedByVersion]
 rfc1 / 9.4 / A / "drops decided after the pass's copies":

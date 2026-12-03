@@ -214,7 +214,10 @@ type offerPlacement struct {
 // answer, are what the reader honours while the callback runs: a write or a
 // removal changes what ReadAt serves, never what a read over them returns.
 type offerFile struct {
-	id             core.FileID
+	id core.FileID
+	// through is the capture's Through, the caller's word of the existence
+	// its own commit covered, which the report hands the index.
+	through        core.Version
 	served         []offerPlacement
 	oldest, newest core.Version
 	// cover is served's byte coverage as disjoint, start-sorted intervals,
@@ -434,7 +437,7 @@ func (c *Core) spanOffloadPass(ctx context.Context, oc *offloadCall, err error) 
 func (oc *offloadCall) assemble(cap Capture) *offerFile {
 	c := oc.c
 	id, through := cap.ID, cap.Through
-	f := &offerFile{id: id}
+	f := &offerFile{id: id, through: through}
 	held := c.index.Held(id)
 
 	// The dirty extents: the held pieces whose offloaded bit is unset, and
@@ -1105,6 +1108,22 @@ func (oc *offloadCall) report(id core.FileID, offloaded []core.Extent) error {
 			if !c.liveness.Held(seg) {
 				c.retiring.Emptied(seg, segment.Location{})
 			}
+		}
+	}
+	// The capture's Through is the caller's existence word: a version an
+	// uncommitted successor kept stops being kept once the word reaches that
+	// successor, as a stamp reaching it would — the end of the keep when the
+	// stamp was lost or refused. It is handed over here, under the domain the
+	// marking holds, never at the offer, which takes no domain and must not
+	// wait on a repack pass holding one.
+	hd, moved, err := c.index.CommittedThrough(id, f.through)
+	c.Account(hd)
+	if err != nil {
+		return err // unreachable: the update never refuses
+	}
+	for _, seg := range moved {
+		if !c.liveness.Held(seg) {
+			c.retiring.Emptied(seg, segment.Location{})
 		}
 	}
 	if marked > 0 {

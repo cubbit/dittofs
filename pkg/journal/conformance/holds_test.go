@@ -218,9 +218,10 @@ func TestRFC1A_StrandedTagOffersReleasesAndMarksNothing(t *testing.T) {
 // TestRFC1A_ExistenceCommittedVersionOutlivesItsSuccessor checks RFC 1
 // §3.11's first rule: a version whose existence committed — its stamp
 // recorded — is superseded only once its successor's existence commits. Its
-// successor's sync does not drop it, so a hold raised after that sync, at
-// the committed version, still finds it and an offer carries it; the
-// successor's stamp ends what only the rule kept.
+// successor's sync does not drop it, nor does an unhold, so a hold raised
+// after that sync, at the committed version, still finds it and an offer
+// carries it; the offer's own word through the successor then ends what
+// only the rule kept, once the hold is gone.
 func TestRFC1A_ExistenceCommittedVersionOutlivesItsSuccessor(t *testing.T) {
 	f := journaltest.New(t)
 	const n = 64 << 10
@@ -235,18 +236,19 @@ func TestRFC1A_ExistenceCommittedVersionOutlivesItsSuccessor(t *testing.T) {
 		}
 		cut := journal.SnapshotCut(k + 1)
 		hold(t, h, cut, id, v1)
+		unhold(t, h, cut)
+		if !retainedAt(t, f, id, v1) {
+			t.Fatalf("share %d: the unhold dropped v1 though its successor's existence has not committed", k)
+		}
+		hold(t, h, cut, id, v1)
 		offerOnce(t, h, id, v2, func(o journal.Offer) []journal.Extent { return extentsOf(o.Dirty) })
 		o := offerOnce(t, h, id, v2, func(o journal.Offer) []journal.Extent { return nil })
 		if len(o.Superseded) != 1 || o.Superseded[0].Version != v1 {
 			t.Fatalf("share %d: the offer under the late hold carries superseded %+v, want v1", k, o.Superseded)
 		}
 		unhold(t, h, cut)
-		if !retainedAt(t, f, id, v1) {
-			t.Fatalf("share %d: the unhold dropped v1 though its successor's existence has not committed", k)
-		}
-		existence(t, h, id, v2, journal.SnapshotCut(20+k))
 		if retainedAt(t, f, id, v1) {
-			t.Fatalf("share %d: v1 is still retained after its successor's stamp", k)
+			t.Fatalf("share %d: v1 is still retained after the hold ended and an offer's word committed its successor", k)
 		}
 	}
 }
@@ -439,4 +441,29 @@ func TestRFC1C_AnUnholdsEndingSurvivesACrash(t *testing.T) {
 		}
 		wantMissing(t, read(t, f.Share(0), g, 0, n), 0, []journal.Extent{extent}, "v1, whose ending's loss record is durable")
 	})
+}
+
+// TestRFC1A_AnOfferThroughTheSuccessorEndsAStampKeep checks the keep of an
+// existence-committed version when its successor's stamp is lost (RFC 1
+// §3.11: a stamp refused below half the headroom is a normal case): the
+// caller's offer through the successor is its existence word (§3.3), so it
+// ends the keep as the stamp would have, and the older version does not
+// stay retained for good.
+func TestRFC1A_AnOfferThroughTheSuccessorEndsAStampKeep(t *testing.T) {
+	f := journaltest.New(t)
+	const n = 64 << 10
+	for k := range 2 {
+		h, id := f.Share(k), journaltest.File(k)
+		v1 := write(t, h, id, 0, distinct(k, n))
+		existence(t, h, id, v1, journal.SnapshotCut(50+k))
+		v2 := write(t, h, id, 0, distinct(20+k, n))
+		syncFile(t, h, id) // v2's existence commits; its stamp is lost
+		if !retainedAt(t, f, id, v1) {
+			t.Fatalf("share %d: v1 left before any word of v2's existence", k)
+		}
+		offerOnce(t, h, id, v2, func(o journal.Offer) []journal.Extent { return extentsOf(o.Dirty) })
+		if retainedAt(t, f, id, v1) {
+			t.Fatalf("share %d: v1 is still retained after an offer through its successor v2", k)
+		}
+	}
 }

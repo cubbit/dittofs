@@ -259,6 +259,10 @@ type file struct {
 	// the cut an existence commit read for the versions up to its Through:
 	// what an offer carries as each extent's cut (RFC 1 §3.11).
 	stamps []Stamp
+	// word is the highest version a report's caller said its existence
+	// commit covered (CommittedThrough): committed existence beside the
+	// stamps', kept in memory alone.
+	word core.Version
 	// change is the file's change version. The zero Version means the file
 	// has no change version of its own, which is also the case for a file
 	// holding only filled content, since a fill changes no version: either
