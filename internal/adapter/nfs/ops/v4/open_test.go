@@ -112,14 +112,6 @@ func nfs40(t *testing.T, rn *adaptertest.Runner, name string) vfs.ClientID {
 	return cl
 }
 
-// createArgsOf is OPEN4args by hand as openArgsOf spells it, but
-// OPEN4_CREATE, UNCHECKED4 with no attribute.
-func createArgsOf(seqid, access, deny uint32, cl vfs.ClientID, owner string, claim []byte) []byte {
-	b := append(words(seqid, access, deny), u64(uint64(cl))...)
-	b = append(b, opaque([]byte(owner))...)
-	return append(append(b, words(openCreate, 0, 0, 0)...), claim...)
-}
-
 // smbDelete is the DELETE access right an SMB client asks (MS-SMB2 section
 // 2.2.13.1.1), the same bit in pkg/vfs's mask, which spells Windows' rights.
 const smbDelete vfs.Access = 0x00010000
@@ -174,17 +166,11 @@ func opened40(t *testing.T, rn *adaptertest.Runner, cl vfs.ClientID, owner strin
 }
 
 // openedAs checks got is OPEN's success, written by hand: NFS4_OK, a stateid,
-// change_info4 zero with atomic false, the result flags rflags, attrset empty
-// and OPEN_DELEGATE_NONE; it answers the stateid's bytes.
-func openedAs(t *testing.T, name string, got []byte, rflags uint32) []byte {
+// change_info4 zero with atomic false, the result flags rflags, attrset
+// naming set and OPEN_DELEGATE_NONE; it answers the stateid's bytes.
+func openedAs(t *testing.T, name string, got []byte, rflags uint32, set ...int) []byte {
 	t.Helper()
-	head := opHead(codeOpen, statusOK)
-	tail := append(append(append(words(0), u64(0)...), u64(0)...), words(rflags, 0, 0)...)
-	at := len(head) + stateidLen
-	if len(got) != at+len(tail) || !bytes.Equal(got[:len(head)], head) || !bytes.Equal(got[at:], tail) {
-		t.Fatalf("%s: OPEN answered %x, want NFS4_OK, a stateid, then %x", name, got, tail)
-	}
-	return got[len(head):at]
+	return createdAs(t, name, got, 0, 0, rflags, set...)
 }
 
 // refusedAs checks got is OPEN's failure with status s and nothing past it.
@@ -797,7 +783,7 @@ func TestAnOpenOfABadNameIsRefusedBeforeAnyCall(t *testing.T) {
 }
 
 // An NFSv4.0 OPEN of a confirmed owner that the adapter refuses, an unknown
-// share_access bit or a create, is answered its refusal through one Refuse,
+// share_access bit or an EXCLUSIVE4_1 create, is answered its refusal through one Refuse,
 // which advances the owner, so the owner's next OPEN at the next seqid is
 // served; the same refusal out of sequence is NFS4ERR_BAD_SEQID and advances
 // nothing (RFC 21 section 4.2, RFC 7530 section 9.1.7).
@@ -814,7 +800,7 @@ func TestAnNFSv40RefusalAdvancesTheOwner(t *testing.T) {
 		{"an unknown bit at seqid 3", openArgsOf(3, accessUnknown|accessRead, denyNone, cl, "oo", byName("f")), statusInval},
 		{"an unknown bit at seqid 9", openArgsOf(9, accessUnknown|accessRead, denyNone, cl, "oo", byName("f")), statusBadSeqid},
 		{"the next OPEN at seqid 4", openArgsOf(4, accessRead, denyNone, cl, "oo", byName("f")), statusOK},
-		{"a create at seqid 5", createArgsOf(5, accessRead, denyNone, cl, "oo", byName("f")), statusNotSupp},
+		{"an EXCLUSIVE4_1 at seqid 5", openCreateArgs(5, accessRead, denyNone, cl, "oo", exclusive1([8]byte{1}, fattrVals(nil)), byName("f")), statusInval},
 		{"the next OPEN at seqid 6", openArgsOf(6, accessRead, denyNone, cl, "oo", byName("f")), statusOK},
 	} {
 		if w.want == statusOK {
@@ -874,9 +860,11 @@ func TestTheOwnerTagIsTheLongestOwnerName(t *testing.T) {
 // RFC 8881 section 18.16.1, each an UNCHECKED4 create of nfs4-file setting
 // size and mode; its NFSv4.0 result encodes byte for byte, and its NFSv4.1
 // one but for the write delegation this server never answers. The captured
-// create is NFS4ERR_NOTSUPP until the create is served: with no call over
-// NFSv4.1, and through one Refuse over NFSv4.0, its client ID made the
-// confirmed client's (RFC 20 section 5.4).
+// creates are served through one Open each: over NFSv4.1 the OPEN creates the
+// file with the mode, answering the directory's change and the mode alone as
+// set; over NFSv4.0, its client ID made the confirmed client's, the file then
+// exists, so the OPEN opens it and its size of zero truncates it (RFC 20
+// section 5.4, RFC 8881 section 18.16.3).
 func TestOpenCodecReadsCaptures(t *testing.T) {
 	const ownerLen = 28 // each capture's open owner, in bytes
 	createAttrs := fattr{Mask: [3]uint32{1 << bitSize, 1 << (bitMode - 32)}, Mode: 0o644}
@@ -926,12 +914,21 @@ func TestOpenCodecReadsCaptures(t *testing.T) {
 	}
 
 	rn := adaptertest.NewRunner(t)
-	newFile(t, rn, "nfs4-file", vfs.CreateArgs{Kind: vfs.CreateRegular})
+	root := rn.Mem.Store.Root
 	c40, c41 := captures[0], captures[1]
+	before := change(t, rn, root)
 	args := bytes.Clone(golden(t, c41.capture+"-open-call")[c41.at:c41.end])
-	refusedAs(t, "NFSv4.1", member(t, rn, onSession(t, rn, "c41", 1), 1, rn.Mem.Store.Root, codeOpen, args, adaptertest.Expect{}), statusNotSupp)
+	got, made := opening(t, rn, onSession(t, rn, "c41", 1), 1, root, args, openDue)
+	createdAs(t, "NFSv4.1", got, before, change(t, rn, root), flagPOSIX, bitMode)
+	if f := file(t, rn, made); f.Mode&0o7777 != 0o644 {
+		t.Errorf("the file made: mode %o, want 644", f.Mode)
+	}
+	put(t, rn, made, 0, []byte("data"))
 	args = bytes.Clone(golden(t, c40.capture+"-open-call")[c40.at:c40.end])
 	// The client ID follows seqid, share_access and share_deny, a word each.
 	binary.BigEndian.PutUint64(args[3*wire.XDRUnit:], uint64(nfs40(t, rn, "c40")))
-	refusedAs(t, "NFSv4.0", member(t, rn, rn.Mem.Admin(), 0, rn.Mem.Store.Root, codeOpen, args, refuseDue), statusNotSupp)
+	openedAs(t, "NFSv4.0", member(t, rn, rn.Mem.Admin(), 0, root, codeOpen, args, openDue), flagConfirm|flagPOSIX, bitSize)
+	if f := file(t, rn, made); f.Size != 0 {
+		t.Errorf("the file opened: size %d, want 0", f.Size)
+	}
 }

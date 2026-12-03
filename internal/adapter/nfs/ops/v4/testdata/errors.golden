@@ -134,6 +134,7 @@ ErrReadOnly         OPEN                                                       3
 ErrShareViolation   OPEN                                                       10015  10015  10015
 ErrDeletePending    OPEN                                                       13     13     13
 ErrGrace            OPEN                                                       10013  10013  10013
+ErrExist            OPEN                                                       17     17     17
 NoGrace             OPEN                                                       10033  10033  10033
 NoReclaim           OPEN                                                       10034  10034  10034
 ReclaimConflict     OPEN                                                       10035  10035  10035
@@ -143,7 +144,7 @@ expired             OPEN                                                       1
 empty-name          OPEN                                                       22     22     22
 dot-name            OPEN                                                       10041  10041  10041
 share-mode          OPEN                                                       22     22     22
-no-create           OPEN                                                       10004  10004  10004
+create-how          OPEN                                                       22     22     22
 not-supp            OPENATTR,DELEGPURGE                                        10004  10004  10004
 not-supp            SET_SSV,LAYOUTGET,LAYOUTCOMMIT,LAYOUTRETURN                -      10004  10004
 not-supp            GETDEVICEINFO,GETDEVICELIST                                -      10004  10004
@@ -282,7 +283,7 @@ NoReclaim           *                                                          1
 ReclaimConflict     *                                                          10035  10035  10035
 ErrDeletePending    *                                                          13     13     13
 share-mode          *                                                          22     22     22
-no-create           *                                                          10004  10004  10004
+create-how          *                                                          22     22     22
 ErrNotDir           READDIR                                                    20     20     20
 NotDir(symlink)     READDIR                                                    20     20     20
 NotDir(other)       READDIR                                                    20     20     20

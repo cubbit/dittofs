@@ -463,6 +463,9 @@ func has(m [3]uint32, n int) bool { return m[n/32]&(1<<(n%32)) != 0 }
 // overlaps reports whether m names an attribute of of.
 func overlaps(m, of [3]uint32) bool { return m[0]&of[0]|m[1]&of[1]|m[2]&of[2] != 0 }
 
+// outside reports whether m names an attribute that of does not.
+func outside(m, of [3]uint32) bool { return m[0]&^of[0]|m[1]&^of[1]|m[2]&^of[2] != 0 }
+
 // readable is the attributes of an attribute request a reply at minor
 // version v carries: those served there, any other dropped, never refused
 // (RFC 21 section 8.2). A request naming a set-only attribute is
