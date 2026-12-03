@@ -323,6 +323,62 @@ func TestLockedWritesAreLocked(t *testing.T) {
 	}
 }
 
+// A WRITE to a file an SMB client marked read-only reaches Write, which
+// refuses it, and is answered NFS4ERR_ACCESS with the file's bytes unchanged,
+// at minor versions 0 and 1, for the administrator and for alice, whom the
+// file's mode lets write: below the size, where it wants write data, and at
+// the size, where it wants append data. The same WRITEs before the marker
+// are written, so the marker is what refuses them (RFC 21 section 11.3, RFC
+// 7 section 7.9).
+func TestWriteToAReadOnlyFileIsAccess(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	alice := grantedUser(t, rn)
+	h := newFile(t, rn, "f", vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o666)})
+	put(t, rn, h, 0, []byte("data"))
+	callers := []struct {
+		name string
+		c    vfs.Call
+	}{{"the administrator", rn.Mem.Admin()}, {"alice", alice}}
+	var held []byte // the file's bytes when the marker is set
+	// Each half writes a byte of its own, so a WRITE under the marker that
+	// went through changes the file below the size as well as at it.
+	for _, half := range []struct {
+		when   string
+		marked bool
+		data   []byte
+	}{{"before the marker", false, []byte("u")}, {"under the marker", true, []byte("m")}} {
+		if half.marked {
+			setFile(t, rn, h, vfs.Attrs{}.WithFlags(vfs.FlagReadOnly))
+			held = get(t, rn, h, 0, int(file(t, rn, h).Size))
+		}
+		for _, cl := range callers {
+			for minor := range core.Version(2) {
+				size := file(t, rn, h).Size
+				for _, at := range []struct {
+					name string
+					off  int64
+				}{{"below the size", 0}, {"at the size", size}} {
+					got := member(t, rn, cl.c, minor, h, codeWrite, writeArgsOf(anonymous, uint64(at.off), unstable, half.data), writeDue)
+					if !half.marked && statusOf(got) != statusOK {
+						t.Errorf("%s, minor %d: WRITE %s by %s answered %x, want it written", half.when, minor, at.name, cl.name, got)
+					}
+					if want := opHead(codeWrite, statusAccess); half.marked && !bytes.Equal(got, want) {
+						t.Errorf("%s, minor %d: WRITE %s by %s answered %x, want %x", half.when, minor, at.name, cl.name, got, want)
+					}
+				}
+				if !half.marked {
+					continue
+				}
+				// Read one byte past the size, so an append that went
+				// through shows as one byte more.
+				if back := get(t, rn, h, 0, len(held)+1); !bytes.Equal(back, held) {
+					t.Errorf("%s, minor %d: after %s's refused WRITEs the file holds %q, want %q", half.when, minor, cl.name, back, held)
+				}
+			}
+		}
+	}
+}
+
 // A Read torn after 100 bytes by ErrUnavailable, ErrCorrupt, ErrLost or ErrIO
 // answers those 100 bytes, eof false, and the client's next READ meets the
 // error; torn after none, the READ answers the error, NFS4ERR_DELAY for
