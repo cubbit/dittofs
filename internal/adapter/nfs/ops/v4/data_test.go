@@ -522,7 +522,8 @@ func TestTheUnsupportedOperationsAreNotSupp(t *testing.T) {
 // current filehandle; COMMIT is a flush and LAYOUTRETURN a release while
 // draining, every other refused; WRITE alone is cacheable, as it changes the
 // file (RFC 21 section 11.5). NFSv4.2's not-supported rows and OFFLOAD_STATUS
-// and OFFLOAD_CANCEL serve minor version 2 alone.
+// and OFFLOAD_CANCEL serve minor version 2 alone, the offload operations
+// needing a current filehandle (RFC 7862 sections 15.8.3 and 15.9.3).
 func TestTheDataRowsColumns(t *testing.T) {
 	members := Table(&Handlers{}).Ops[wire.ProcCompound].Members
 	for _, c := range []struct {
@@ -550,8 +551,8 @@ func TestTheDataRowsColumns(t *testing.T) {
 		{codeWriteSame, "WRITE_SAME", 2, core.NeedsNothing, core.RoleNone, false},
 		{codeLayoutError, "LAYOUTERROR", 2, core.NeedsNothing, core.RoleNone, false},
 		{codeLayoutStats, "LAYOUTSTATS", 2, core.NeedsNothing, core.RoleNone, false},
-		{codeOffloadStatus, "OFFLOAD_STATUS", 2, core.NeedsNothing, core.RoleNone, false},
-		{codeOffloadCancel, "OFFLOAD_CANCEL", 2, core.NeedsNothing, core.RoleNone, false},
+		{codeOffloadStatus, "OFFLOAD_STATUS", 2, core.NeedsFH, core.RoleNone, false},
+		{codeOffloadCancel, "OFFLOAD_CANCEL", 2, core.NeedsFH, core.RoleNone, false},
 	} {
 		op := members.Ops[c.code]
 		if op == nil {

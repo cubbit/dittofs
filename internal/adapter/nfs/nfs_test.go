@@ -471,6 +471,8 @@ func TestEachRefusalIsAnswered(t *testing.T) {
 			call: golden(t, "rfc-nfs4-offload-status-call"), want: golden(t, "rfc-nfs4-offload-status-reply")},
 		{name: "a COMPOUND of an OFFLOAD_CANCEL, naming no copy", label: "nfs4", served: true,
 			call: golden(t, "rfc-nfs4-offload-cancel-call"), want: golden(t, "rfc-nfs4-offload-cancel-reply")},
+		{name: "a COMPOUND of an OFFLOAD_STATUS with no current filehandle", label: "nfs4",
+			call: golden(t, "rfc-nfs4-offload-nofh-call"), want: golden(t, "rfc-nfs4-offload-nofh-reply")},
 		{name: "an NFSv4.1 COMPOUND of an ALLOCATE, which NFSv4.2 defines", label: "nfs4",
 			call: golden(t, "rfc-nfs4-allocate-v1-call"), want: golden(t, "rfc-nfs4-allocate-v1-reply")},
 		{name: "a COMPOUND cut before its count", label: "nfs4",

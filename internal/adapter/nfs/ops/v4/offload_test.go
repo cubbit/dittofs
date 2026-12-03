@@ -14,8 +14,8 @@ const (
 	codeOffloadStatus = 67
 )
 
-// OFFLOAD_STATUS and OFFLOAD_CANCEL of any stateid, the special ones and one
-// never issued among them, are NFS4ERR_BAD_STATEID with no mutating call:
+// OFFLOAD_STATUS and OFFLOAD_CANCEL of any stateid on a current filehandle,
+// the special stateids and one never issued among them, are NFS4ERR_BAD_STATEID with no mutating call:
 // every COPY is answered synchronously and no copy stateid is issued, so an
 // offload operation names nothing (RFC 21 section 9.4). An offload operation
 // that reached a mutating call, or answered a stateid as a copy, fails here.
@@ -31,7 +31,7 @@ func TestTheOffloadOperationsAreBadStateid(t *testing.T) {
 			{"the current stateid", stateid(1, 0)},
 			{"one never issued", stateid(1, 0x5a)},
 		} {
-			got := member(t, rn, rn.Mem.Admin(), 2, nil, code, s.id, adaptertest.Expect{})
+			got := member(t, rn, rn.Mem.Admin(), 2, rn.Mem.Store.Root, code, s.id, adaptertest.Expect{})
 			if want := opHead(code, statusBadStateid); !bytes.Equal(got, want) {
 				t.Errorf("operation %d of %s answered %x, want %x", code, s.name, got, want)
 			}

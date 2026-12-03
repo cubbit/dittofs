@@ -142,8 +142,10 @@ func Table(h *Handlers) *core.OpTable {
 		unsupported(2, opWriteSame, "WRITE_SAME"),
 		unsupported(2, opLayoutError, "LAYOUTERROR"),
 		unsupported(2, opLayoutStats, "LAYOUTSTATS"),
-		from(2, core.Row[stateid4, void](opOffloadStatus, "OFFLOAD_STATUS", core.NeedsNothing, offload)),
-		from(2, core.Row[stateid4, void](opOffloadCancel, "OFFLOAD_CANCEL", core.NeedsNothing, offload)),
+		// An offload is named by the current filehandle and the stateid (RFC 7862
+		// sections 15.8.3 and 15.9.3).
+		from(2, core.Row[stateid4, void](opOffloadStatus, "OFFLOAD_STATUS", core.NeedsFH, offload)),
+		from(2, core.Row[stateid4, void](opOffloadCancel, "OFFLOAD_CANCEL", core.NeedsFH, offload)),
 		from(1, core.Row[exchangeIDArgs, exchangeIDRes](opExchangeID, "EXCHANGE_ID", core.NeedsNothing, h.ExchangeID)),
 		from(1, core.Row[createSessionArgs, createSessionRes](opCreateSession, "CREATE_SESSION", core.NeedsNothing, h.CreateSession)),
 		sequenceRow,
