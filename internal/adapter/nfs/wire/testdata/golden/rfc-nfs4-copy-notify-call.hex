@@ -1,0 +1,17 @@
+# An NFSv4.2 COMPOUND of one COPY_NOTIFY, code 61, with its COPY_NOTIFY4args (RFC 7862 section
+# 15.3.1), and no SEQUENCE.
+00000061  # xid
+00000000  # CALL
+00000002  # RPC version 2
+000186a3  # program NFS
+00000004  # version 4
+00000001  # procedure COMPOUND
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000000  # tag: empty
+00000002  # minor version 2
+00000001  # one operation
+0000003d  # OP_COPY_NOTIFY
+00000000 00000000 00000000 00000000  # cna_src_stateid: the anonymous one
+00000001  # cna_destination_server: NL4_NAME
+00000003 64737400  # nl_name "dst"

@@ -46,6 +46,14 @@ const (
 	opSecInfoNoName = 52 // OP_SECINFO_NO_NAME
 	opSequence      = 53 // OP_SEQUENCE
 	opSetSSV        = 54 // OP_SET_SSV
+	opAllocate      = 59 // OP_ALLOCATE
+	opCopyNotify    = 61 // OP_COPY_NOTIFY
+	opIOAdvise      = 63 // OP_IO_ADVISE
+	opLayoutError   = 64 // OP_LAYOUTERROR
+	opLayoutStats   = 65 // OP_LAYOUTSTATS
+	opOffloadCancel = 66 // OP_OFFLOAD_CANCEL
+	opOffloadStatus = 67 // OP_OFFLOAD_STATUS
+	opWriteSame     = 70 // OP_WRITE_SAME
 )
 
 // lastMinor is the highest minor version the table serves: NFSv4.2.
@@ -119,6 +127,25 @@ func Table(h *Handlers) *core.OpTable {
 		layoutReturnRow,
 		unsupported(1, opGetDeviceInfo, "GETDEVICEINFO"),
 		unsupported(1, opGetDeviceList, "GETDEVICELIST"),
+		// decision: ALLOCATE is not served. It promises that later writes to the
+		// range will not fail for space, and nothing below this adapter reserves
+		// space: the service offers no Allocate, and the journal admits writes
+		// against its own capacity and the share's limit as they arrive, so a
+		// reservation would be a promise no layer keeps. Answering success
+		// without one is worse than refusing: an application that preallocated
+		// would still meet NFS4ERR_NOSPC mid-write, while a client falls back on
+		// NFS4ERR_NOTSUPP. Serve it when a lower layer defines a per-file
+		// reservation charged against the share's limit (RFC 21 section 9.3).
+		unsupported(2, opAllocate, "ALLOCATE"),
+		unsupported(2, opCopyNotify, "COPY_NOTIFY"),
+		unsupported(2, opIOAdvise, "IO_ADVISE"),
+		unsupported(2, opWriteSame, "WRITE_SAME"),
+		unsupported(2, opLayoutError, "LAYOUTERROR"),
+		unsupported(2, opLayoutStats, "LAYOUTSTATS"),
+		// An offload is named by the current filehandle and the stateid (RFC 7862
+		// sections 15.8.3 and 15.9.3).
+		from(2, core.Row[stateid4, void](opOffloadStatus, "OFFLOAD_STATUS", core.NeedsFH, offload)),
+		from(2, core.Row[stateid4, void](opOffloadCancel, "OFFLOAD_CANCEL", core.NeedsFH, offload)),
 		from(1, core.Row[exchangeIDArgs, exchangeIDRes](opExchangeID, "EXCHANGE_ID", core.NeedsNothing, h.ExchangeID)),
 		from(1, core.Row[createSessionArgs, createSessionRes](opCreateSession, "CREATE_SESSION", core.NeedsNothing, h.CreateSession)),
 		sequenceRow,
