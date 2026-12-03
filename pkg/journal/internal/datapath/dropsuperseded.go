@@ -358,6 +358,9 @@ func (c *Core) holdSegment(ctx context.Context, id core.FileID, seg core.Segment
 	// its unit abandoned, its copies never durable — is still held here and
 	// in no ledger entry, the next round's to cut: naming it now would
 	// withhold the kept part of its record before any copy of it stood.
+	// This pass covers what the pass before the cut cannot: the next round may
+	// never hold these pieces — their copy's segment set aside as pinned, the
+	// call ended — and the displaced source would then stay nameless.
 	for _, p := range pieces {
 		if err := c.withholdMoved(ctx, id, p, c.heldAs(id, p), false); err != nil {
 			return nil, func() {}, err

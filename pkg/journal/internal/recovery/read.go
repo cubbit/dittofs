@@ -116,7 +116,15 @@ func (r *reader) warnUnreadable(name string, err error) {
 // ponytail: interleaved reads of two segments still pay an open per switch.
 // Upgrade to a bounded map of handles when a profile shows that thrash.
 func (r *reader) ReadAt(name string, buf []byte, off int64) (n int, err error) {
-	return r.readAt(name, buf, off, true)
+	return r.readAt(name, buf, off, true, false)
+}
+
+// ScanAt is ReadAt for the windows a segment's scan walks: a window the open
+// refuses on is narrowed to the bytes no read returns and followed through
+// the failing run it ends in, so the refusal names the run whole, whether or
+// not an acknowledgement runs for the open (readAt).
+func (r *reader) ScanAt(name string, buf []byte, off int64) (n int, err error) {
+	return r.readAt(name, buf, off, true, true)
 }
 
 // readBody reads the bytes a record's verifying header or catalog names its
@@ -125,13 +133,14 @@ func (r *reader) ReadAt(name string, buf []byte, off int64) (n int, err error) {
 // unnamed range the open refuses on, for a header that read chose this exact
 // range for a record the open must not skip.
 func (r *reader) readBody(name string, buf []byte, off int64) (int, error) {
-	return r.readAt(name, buf, off, false)
+	return r.readAt(name, buf, off, false, false)
 }
 
 // readAt is ReadAt with the collect flag answering whether a failure the
 // bound did not clear names an unnamed range the open refuses on (true) or a
-// range the caller holds as an unread record (false).
-func (r *reader) readAt(name string, buf []byte, off int64, collect bool) (n int, err error) {
+// range the caller holds as an unread record (false), and scan whether the
+// read is a scan window, whose refusal names the failing run whole.
+func (r *reader) readAt(name string, buf []byte, off int64, collect, scan bool) (n int, err error) {
 	n, endOfFile, err := r.bounded(name, buf, off)
 	switch {
 	case endOfFile:
@@ -184,14 +193,16 @@ func (r *reader) readAt(name string, buf []byte, off int64, collect bool) (n int
 	// every name here is a segment the open reaches through the pass.
 	_, id := format.ClassifyName(name)
 	window := core.SegmentRange{Segment: id, Off: off, Len: int64(len(buf))}
-	if !r.touchesAcked(window) {
+	acked := r.touchesAcked(window)
+	if !acked && !scan {
 		r.unreadable(window)
 		return n, err
 	}
 	failed, nerr := r.narrow(name, buf, off)
-	if nerr != nil {
-		// The context ended the narrowing, or a piece met the file's end:
-		// the window is collected whole, as an unnarrowed failure is.
+	if nerr != nil || (len(failed) == 0 && !acked) {
+		// The context ended the narrowing, a piece met the file's end, or no
+		// acknowledgement runs for this open and the fault cleared between
+		// attempts: the window is collected whole, as an unnarrowed failure is.
 		r.unreadable(window)
 		return n, err
 	}
@@ -203,19 +214,87 @@ func (r *reader) readAt(name string, buf []byte, off int64, collect bool) (n int
 	for i, f := range failed {
 		ranges[i] = core.SegmentRange{Segment: id, Off: off + f.Off, Len: f.Len}
 	}
-	if r.passOver(ranges, buf, off) {
+	if acked && r.passOver(ranges, buf, off) {
 		return len(buf), nil
 	}
+	// The open refuses: a scan window names each failing run whole, the run
+	// that reaches the window's end followed past it, so the operator sees in
+	// one call every byte an acknowledgement would drop.
 	for _, sr := range ranges {
+		if scan {
+			sr = r.extend(name, r.joinPassed(sr), off+int64(len(buf)))
+		}
 		r.unreadable(sr)
 	}
 	return n, err
 }
 
+// joinPassed answers sr with the runs the open already passed over
+// (passOver) that end where it starts joined on: they are the same failing
+// run, read in windows, and the refusal names it whole.
+func (r *reader) joinPassed(sr core.SegmentRange) core.SegmentRange {
+	for i := len(r.ackedHit) - 1; i >= 0; i-- {
+		if a := r.ackedHit[i]; a.Segment == sr.Segment && a.Off+a.Len == sr.Off {
+			sr = core.SegmentRange{Segment: sr.Segment, Off: a.Off, Len: a.Len + sr.Len}
+		}
+	}
+	return sr
+}
+
+// extend answers sr, a failing run ending where the window it was found in
+// ends at windowEnd, followed past that end for as long as the bytes still
+// fail: read in narrowUnit pieces up to the next sector boundary and in
+// sectors beyond, with the tail of the last failing sector trimmed on the
+// record grid, as narrow trims a run's. A run that ends inside its window is
+// answered unchanged. Only a refused read is extended, so a read that
+// completes pays nothing.
+//
+// The run stops at the file's size, so a fault that outlasts the file cannot
+// carry it on.
+//
+// ponytail: probes a long run sector by sector, each under the read bound.
+// Upgrade to a doubling probe when a profile shows a refused open over a
+// segment-long failing run slow.
+func (r *reader) extend(name string, sr core.SegmentRange, windowEnd int64) core.SegmentRange {
+	if sr.Off+sr.Len != windowEnd {
+		return sr
+	}
+	size, ok := r.sizeOf(name)
+	if !ok {
+		return sr
+	}
+	var scratch [sectorUnit]byte
+	sectorStep := false
+	for {
+		end := sr.Off + sr.Len
+		if end >= size {
+			break
+		}
+		step := int64(narrowUnit)
+		if end%sectorUnit == 0 {
+			step = sectorUnit
+		}
+		step = min(step, size-end)
+		n, eof, err := r.bounded(name, scratch[:step], end)
+		if err == nil || (eof && int64(n) < step) ||
+			errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			break
+		}
+		sr.Len += step
+		sectorStep = step == sectorUnit
+	}
+	if sectorStep {
+		last := sectorStart(sr.Off + sr.Len - 1)
+		for sr.Off+sr.Len > max(last, sr.Off) && r.keep(name, scratch[:narrowUnit], sr.Off+sr.Len-narrowUnit, 0) {
+			sr.Len -= narrowUnit
+		}
+	}
+	return sr
+}
+
 // touchesAcked reports whether sr shares a byte with a range the
-// acknowledgement this open runs for names: only such a failed read is
-// narrowed (narrow), so an open no acknowledgement runs for names a failed
-// read whole, as it always has.
+// acknowledgement this open runs for names: only such a failed read may be
+// passed over (passOver), whatever its narrowed runs.
 func (r *reader) touchesAcked(sr core.SegmentRange) bool {
 	return slices.ContainsFunc(r.acked, func(a core.SegmentRange) bool {
 		return a.Segment == sr.Segment && a.Off < sr.Off+sr.Len && sr.Off < a.Off+a.Len
@@ -243,12 +322,12 @@ func sectorEnd(off int64) int64   { return sectorStart(off) + sectorUnit }
 // too. A piece that meets the file's end, or a read the context ends,
 // answers an error: the caller collects the window whole.
 //
-// decision: a failed window touching an acknowledged range is re-read in
-// pieces rather than passed over whole, so only the bytes no read returns
-// are filled and a readable record sharing the window with them stays
-// readable (RFC 28 section 3.3: "the segment's readable records stay
-// held"). An open no acknowledgement runs for narrows nothing: its refusal
-// names the failed read whole, as it always has. A real device fails whole
+// decision: a failed window of the scan, or one touching an acknowledged
+// range, is re-read in pieces rather than judged whole, after the open has
+// already failed on it, so only the bytes no read returns
+// are filled or named and a readable record sharing the window with them
+// stays readable (RFC 28 section 3.3: "the segment's readable records stay
+// held"). A read that completes is never narrowed. A real device fails whole
 // sectors, so the runs are its failing sectors; a device behind a cache, or
 // the fault seam, fails finer, and a run's edges follow it down to
 // narrowUnit. A sector inside a run, between two that fail, is taken as
@@ -290,6 +369,17 @@ func (r *reader) narrow(name string, buf []byte, off int64) ([]core.Extent, erro
 		}
 	}
 	return slices.DeleteFunc(failed, func(e core.Extent) bool { return e.Len <= 0 }), nil
+}
+
+// sizeOf answers the size of the file name, opened for the answer alone, and
+// whether it could be read.
+func (r *reader) sizeOf(name string) (int64, bool) {
+	f, err := r.fs.Open(name)
+	if err != nil {
+		return 0, false
+	}
+	size, err := f.Size()
+	return size, errors.Join(err, f.Close()) == nil
 }
 
 // keep reads the narrowUnit bytes of buf at lo — buf holding the window at
@@ -360,31 +450,24 @@ func (r *reader) bounded(name string, buf []byte, off int64) (n int, endOfFile b
 
 // passOver answers a read whose failing runs are ranges — the bytes of the
 // window at off no bounded read returned, narrowed (narrow) — when every run
-// starts inside a range the acknowledgement names: it fills those runs'
-// bytes with bytes that verify as nothing — every byte 0xFF, never zeros, so
-// a scan reads them as a bad range and resynchronises past it rather than
-// as an unwritten tail — keeps the bytes the window's other pieces read, and
-// records the runs as the parts of the ranges nothing names. A run starting
-// outside every acknowledged range answers false and fills nothing.
+// lies inside a range the acknowledgement names: it fills those runs' bytes
+// with bytes that verify as nothing — every byte 0xFF, never zeros, so a scan
+// reads them as a bad range and resynchronises past it rather than as an
+// unwritten tail — keeps the bytes the window's other pieces read, and
+// records the runs as the parts of the ranges nothing names. A run not
+// wholly inside one answers false and fills nothing.
 //
-// decision: only a failing run the operator acknowledged is passed over:
-// the acknowledgement declares its bytes lost, so the scan treats them as it
-// treats a bad record (RFC 28 section 3.3, step 2) and the open proceeds,
-// counting the range as one that names no record. A run is the
-// acknowledgement's when it starts inside an acknowledged range, wherever it
-// ends: an open that refuses names a failing run by the one read that met
-// it, never by the run's whole length, so the operator can name only its
-// start, and the bytes that run on from there fail with it. A run that
-// starts past every acknowledged range still refuses the open, named alone.
-// The ceiling is one read window: a run longer than the window it started
-// in meets the next window, which touches no acknowledged range, and
-// refuses the open naming that window for a second acknowledgement.
-// Overturned by an open that names a whole failing run, which would let the
-// acknowledgement be held to the bytes it names.
+// decision: only a failing run the operator acknowledged whole is passed
+// over: the acknowledgement declares its bytes lost, and a byte it does not
+// name that no read returns would be dropped without having been declared
+// (RFC 28 section 3.3). A run reaching past the acknowledged range refuses
+// the open, and the refusal names it whole (extend), so the operator
+// acknowledges every byte of it in one call. Overturned by a device whose
+// failing runs cannot be named whole.
 func (r *reader) passOver(ranges []core.SegmentRange, buf []byte, off int64) bool {
 	for _, sr := range ranges {
 		if !slices.ContainsFunc(r.acked, func(a core.SegmentRange) bool {
-			return a.Segment == sr.Segment && a.Off <= sr.Off && sr.Off < a.Off+a.Len
+			return a.Segment == sr.Segment && a.Off <= sr.Off && sr.Off+sr.Len <= a.Off+a.Len
 		}) {
 			return false
 		}

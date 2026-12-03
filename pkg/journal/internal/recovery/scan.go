@@ -115,13 +115,21 @@ type segmentScan struct {
 // reads take. A read the bound did not clear comes back as itself: the
 // range the reader collected answers the open, never a verdict these bytes
 // never earned.
+//
+// scan marks the adapter the scan's record walk reads through: its windows
+// are refused on by the run they fail in (reader.ScanAt), where the footer
+// and trailer reads of the same segment name the one structure they read.
 type readerAt struct {
 	rd   *reader
 	name string
+	scan bool
 }
 
 // ReadAt reads len(p) bytes at off through the bound, as io.ReaderAt.
 func (a readerAt) ReadAt(p []byte, off int64) (int, error) {
+	if a.scan {
+		return a.rd.ScanAt(a.name, p, off)
+	}
 	return a.rd.ReadAt(a.name, p, off)
 }
 
@@ -170,7 +178,7 @@ func scanSegment(rd *reader, identity core.JournalID, info SegmentInfo) (segment
 		// slot exists, so the scan is empty and the tail phases judge it.
 		return sc, nil
 	}
-	walk, werr := format.ScanSegmentHeaders(readerAt{rd: rd, name: format.SegmentName(info.ID)},
+	walk, werr := format.ScanSegmentHeaders(readerAt{rd: rd, name: format.SegmentName(info.ID), scan: true},
 		size, identity, info.ID)
 	sc.End = walk.End
 	sc.Sealed = walk.Sealed

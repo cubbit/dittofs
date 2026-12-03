@@ -758,10 +758,9 @@ func wantReadsBack(t *testing.T, p *ackPlant) {
 	}
 }
 
-// The ranges a plain open names are the bytes no read returns, never the
-// read window around them: acknowledging exactly those ranges, in one call,
-// opens the journal, and R — readable, after the range in its segment —
-// reads back with no loss record.
+// The ranges a plain open names, acknowledged exactly, in one call, open the
+// journal, and R — readable, after the range in its segment — reads back with
+// no loss record.
 func TestAcknowledgeUnreadableKeepsAReadableRecordAfterTheRange(t *testing.T) {
 	p := plantNarrowUnnamed(t)
 	_, err := Open(t.Context(), p.fixture.dir, Version{}, p.fixture.id, nil, p.opts(nil)...)
@@ -800,10 +799,37 @@ func TestAcknowledgeUnreadableOpensPastANarrowRange(t *testing.T) {
 	wantReadsBack(t, p)
 }
 
+// A failing run that starts inside the acknowledged range and runs on past it
+// is not the acknowledgement's: the failing bytes cover W2 and the first 8
+// bytes of R, only W2's bytes are acknowledged, and the open refuses, naming
+// the whole failing run, R's bytes among them, rather than dropping R's unacknowledged
+// bytes with W2's. Acknowledging what the refusal names then opens the journal.
+func TestAcknowledgeUnreadableRefusesARunPastTheRange(t *testing.T) {
+	p := plantNarrowUnnamed(t)
+	name, off, _ := p.fs.r.get()
+	w2 := format.RecordSize(format.KindWrite, 16)
+	const rHead = 8
+	p.fs.r.set(name, off, off+w2+rHead)
+	ack := []SegmentRange{{Segment: 2, Off: off, Len: w2}}
+	res, err := AcknowledgeUnreadable(t.Context(), p.fixture.dir, p.fixture.id, nil, ack, p.opts(nil)...)
+	var ur *UnreadableRangesError
+	if !errors.As(err, &ur) {
+		t.Fatalf("AcknowledgeUnreadable of W2's bytes over a run covering R's first %d bytes = %+v, %v, want an UnreadableRangesError", rHead, res, err)
+	}
+	if !slices.ContainsFunc(ur.Ranges, func(r SegmentRange) bool {
+		return r.Segment == 2 && r.Off <= off && off+w2+rHead <= r.Off+r.Len
+	}) {
+		t.Fatalf("the refusal named %+v, want one range covering W2 and R's first %d bytes, [%d,%d)", ur.Ranges, rHead, off, off+w2+rHead)
+	}
+	res, err = AcknowledgeUnreadable(t.Context(), p.fixture.dir, p.fixture.id, nil, ur.Ranges, p.opts(nil)...)
+	if err != nil || !res.Unnamed {
+		t.Fatalf("AcknowledgeUnreadable of the ranges the refusal named %+v = %+v, %v, want it to open with Unnamed set", ur.Ranges, res, err)
+	}
+}
+
 // A failed read reaching outside every acknowledged range still fails the
-// open: acknowledging a range the failing reads do not fall inside —
-// before them in their segment, or in another segment — answers the
-// unreadable ranges.
+// open: acknowledging a range the failing reads do not touch — before them
+// in their segment, or in another segment — answers the unreadable ranges.
 func TestAcknowledgeUnreadableOutsideTheFailingReadsStillFails(t *testing.T) {
 	for name, ranges := range map[string]func(off int64) []SegmentRange{
 		"same segment, before the failing reads": func(off int64) []SegmentRange { return []SegmentRange{{Segment: 2, Off: 0, Len: off}} },
