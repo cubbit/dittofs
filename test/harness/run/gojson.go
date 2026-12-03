@@ -56,7 +56,7 @@ func (t tester) goJSON(names []string, retries int) (string, string, []report.Te
 	// can't name it, and what fails a build fails it again.
 	for n := 1; n <= retries && stop == "" && t.ctx.Err() == nil; n++ {
 		graded := slices.Clone(res.cases)
-		t.cell.grade(graded)
+		t.cell.Grade(graded)
 		var again []string
 		for _, tc := range graded {
 			if top, _, _ := strings.Cut(tc.Name, "/"); tc.Grade == report.New && len(tc.Suite) > 0 && !slices.Contains(again, top) {
@@ -81,7 +81,7 @@ func (t tester) goJSON(names []string, retries int) (string, string, []report.Te
 	// every skip in every package it runs must be listed, and an unlisted one
 	// leaves the cell not run. Grade package by package once a suite needs
 	// only some of its packages listed.
-	t.cell.grade(res.cases)
+	t.cell.Grade(res.cases)
 	unexpected, notRun := gradeNotes(res.cases)
 	problems = append(problems, unexpected...)
 	if missing := slices.DeleteFunc(slices.Clone(names), res.ran); len(missing) > 0 {

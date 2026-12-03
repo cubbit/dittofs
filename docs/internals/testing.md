@@ -446,6 +446,7 @@ after a merge and nightly, keeping the first attempt's record.
 test/harness/bin/dt known prune SUITE            # drop entries that matched nothing in the last runs (edits the file)
 test/harness/bin/dt known baseline smbtorture/badger-s3/shard-1   # rewrite smbtorture's baseline-results.md
 test/harness/bin/dt known import LIST.md KNOWN.yaml    # convert an old Markdown list, once
+test/harness/bin/dt known grade SUITE TEST MESSAGE    # one failure's grade, as dt run gives it (setup.sh's Slack posts)
 ```
 
 ## When a test fails
@@ -1169,6 +1170,20 @@ Write a cell's results, the latest run's by default, as its baseline file (smbto
 
 ```text
 dt known baseline SUITE/CELL [RUN]
+```
+
+### `dt known grade`
+
+Grade a failure of TEST whose message is MESSAGE as dt run SUITE would: print its grade and issue, as "known #1234", and exit 0, or print "new" and exit 1
+
+```text
+dt known grade SUITE TEST MESSAGE [flags]
+```
+
+Flags:
+
+```text
+      --tier string   grade at tier T, or at the suite's own tier when wider, as dt run does (default "pr")
 ```
 
 ### `dt known import`

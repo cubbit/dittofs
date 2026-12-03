@@ -1075,6 +1075,8 @@ dt known prune SUITE [--ci] [--last N]         remove entries that matched no fa
 dt known import FILE.md KNOWN.yaml             convert a Markdown known-failure list into a known file, once;
    [--where AXIS=V,...]                        --where sets where its entries apply
 dt known baseline SUITE/CELL [RUN]             write a cell's results as its baseline file (smbtorture's)
+dt known grade SUITE TEST MESSAGE [--tier T]   grade one failure as dt run would, for a script that reports runs without dt;
+                                               print its grade and issue (known #N) and exit 0, or new and exit 1
 dt docs [--check]                              write the testing guide's suite table and dt's command reference, or check them;
                                                check the RFCs' suites paragraphs
 dt completion bash|zsh|fish|powershell         cobra's script for the shell, completing dt's arguments and flag values; a test
