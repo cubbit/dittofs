@@ -126,6 +126,28 @@ func TestRFC1A_StampSurvivesACrash(t *testing.T) {
 	}
 }
 
+// TestRFC1A_AnUnsyncedStampIsLostToACrash checks that a crash between a
+// Stamp and the file's next Sync loses the stamp record, the latest stamp
+// alone (RFC 1 §3.11): the version comes back offered unstamped — the lost
+// stamp of the headroom-refused one — not skipped.
+func TestRFC1A_AnUnsyncedStampIsLostToACrash(t *testing.T) {
+	f := journaltest.New(t)
+	for k := range 2 {
+		h, id := f.Share(k), journaltest.File(k)
+		v := write(t, h, id, 0, distinct(k, 4096))
+		// existence syncs the write first and appends the stamp after that
+		// sync, so with no Sync after it the stamp record stays unsynced.
+		existence(t, h, id, v, journal.SnapshotCut(40+k))
+
+		f.Crash()
+		h = f.Share(k)
+		o := offerOnce(t, h, id, v, func(journal.Offer) []journal.Extent { return nil })
+		if len(o.Dirty) != 1 || o.Dirty[0].Version != v || o.Dirty[0].Stamped {
+			t.Fatalf("share %d: an unsynced stamp survived the crash: the offer carries %+v, want v alone, unstamped", k, o.Dirty)
+		}
+	}
+}
+
 // TestRFC1A_UnholdKeepsWhatAnotherCutCovers checks the unhold's rule: content
 // two live cuts cover stays through the first cut's unhold, is counted by
 // Held, and becomes reclaimable — leaving the index — at the second's.
