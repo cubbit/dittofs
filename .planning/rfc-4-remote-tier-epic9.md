@@ -149,8 +149,8 @@ tests can cite them.
 | --- | --- | --- | --- | --- |
 | R9 | §4.7: revoke access to the store's own prefix only: both probes of that direction fail although a neighbouring prefix stays accessible | test row | RFC 4 §7.1 | T9.5 |
 | R10 | §4.11: a bucket holding a tiering rule with an archive tier whose filter could match the prefix: open fails naming it, on a service that holds such a rule (T); the `Recheck` half is RFC 9's | test row | RFC 4 §7.1, Appendix C.1 | T9.5 |
-| R11 | §4.11: every object is written in the remote store's configured class, never the service's default, and no archive class; a bucket that stores what the check wrote in an archive storage class: open fails naming it (T). It runs where LocalStack holds no archive class: on a service with one, the store configured for it, and on any service found to ignore the class header; each service's reported class is recorded | test row | RFC 4 §7.1, Appendix C.1 | T9.5, T9.6 |
-| R12 | Appendix C.3: a bucket default encryption under which the ETag is not the content MD5, set before open on a store whose check chose the ETag: open fails naming it, on a real bucket where LocalStack holds no such default (T); the drift half is RFC 9's | test row | RFC 4 §7.1, Appendix C.1 | T9.5 |
+| R11 | §4.11: every object is written in the remote store's configured class, never the service's default, and no archive class; a bucket that stores what the check wrote in an archive storage class: open fails naming it (T). It runs where LocalStack holds no archive class: on a service with one, and on any service found to ignore the class header (a store is never configured for an archive class: `NewClient` refuses one before any request); each service's reported class is recorded | test row | RFC 4 §7.1, Appendix C.1 | T9.5, T9.6 |
+| R12 | Appendix C.3: a bucket default encryption other than none or AES256, set before open on a store whose check chose the ETag: open fails naming it, on a real bucket where LocalStack holds no such default (T); the drift half is RFC 9's | test row | RFC 4 §7.1, Appendix C.1 | T9.5 |
 
 **Benchmarks**
 
@@ -276,13 +276,17 @@ tests can cite them.
   this epic's pull request adds and T9.6 names the rows in; it is not left skipping silently. A `decision:` marker says so.
   Prior art: none found.
 - **D8. Prefix revoke is a bucket policy on a fresh bucket.** Two stores on neighbouring prefixes of
-  one fresh bucket; a policy that allows the test's principal everything on the bucket and denies
-  `s3:PutObject`, then `s3:GetObject`, on the first prefix's keys; both probes of that direction
-  fail on the first store and pass on the second; the policy deleted, the next probe passes. The
-  explicit allow keeps a service that denies whatever a policy does not allow from refusing the
-  neighbour and the cleanup; the deny names object keys only, so the credential still deletes the
-  policy and the bucket. The row first puts the policy on an empty fresh bucket and checks the
-  neighbour still reads, else it skips under D7. Prior art: AWS's prefix-scoped bucket-policy
+  one fresh bucket; a Deny-only policy that denies every principal `s3:PutObject`, then
+  `s3:GetObject`, on the first prefix's keys; both probes of that direction fail on the first
+  store and pass on the second; the policy deleted, the next probe passes. The policy allows
+  nothing: an allow for the test's principal would need that principal's name, in the service's
+  own form, which D1's six variables do not carry, and `Principal: "*"` on an allow would open
+  the bucket to everyone. The deny names object keys only, so the credential still deletes the
+  policy and the bucket. The row first puts the policy on the empty fresh bucket and checks the
+  neighbour is still reachable, else it skips under D7: a service that denies whatever a policy
+  does not allow skips, and may refuse the policy's deletion too, which the cleanups report. Each
+  change of access is taken once three answers in a row agree, within two minutes; a policy that
+  never takes effect skips the row, naming the service and the direction. Revisit the Deny-only form at the first real run whose revoke row skips. Prior art: AWS's prefix-scoped bucket-policy
   examples (from memory).
 - **D9. The steady-load row is a benchmark run once, with a planted twin.** `BenchmarkSteadyLoad`
   runs ten minutes at `-benchtime=1x`, `P` workers each putting and getting one block in a loop on
@@ -522,9 +526,10 @@ docs/internals/testing.md  T9.3  remote-service's row in the suite list; T9.4 re
   failing at once when `Target.Production()` is false, since LocalStack cannot hold its settings:
   - prefix revoke (D8), per direction;
   - an intelligent-tiering configuration with an archive tier over the prefix, then `Open`;
-  - one put in the profile's class and the class a get reports, recorded; `Open` on a store
-    configured for the service's archive class where it has one; `Open` on a service that reports
-    another class than the one put;
+  - one put in the profile's class and the class a get reports, recorded; `Open` on a service that
+    reports another class than the one put. No row opens a store configured for an archive class:
+    `NewClient` refuses a class whose gets need a restore before any request, which its unit tests
+    cover;
   - a default encryption of each kind the service holds (SSE-S3, SSE-KMS), the ETag compared with
     the content MD5, then `Open` where the check chose the ETag.
 
@@ -534,7 +539,10 @@ docs/internals/testing.md  T9.3  remote-service's row in the suite list; T9.4 re
   - Both probes of the revoked direction fail with the neighbouring store's passing; deleting the
     policy restores them (R9).
   - Where the service holds the setting, `Open` fails naming the archive tier, the class or the
-    encryption, and succeeds when the ETag proves to be the MD5 under that encryption (R10 to R12).
+    encryption, any default other than none or AES256 under the ETag, and opens under AES256 when
+    the ETag proves to be the MD5 (R10 to R12). A KMS default under which the ETag stays the MD5 is
+    refused by its algorithm; revisit if a real run shows a service, Cubbit first, keeps the MD5
+    under a KMS default.
   - A setting the service refuses skips its row naming service and setting; a setting it accepts
     records which verdict the row reached; nothing reports a setting the bucket does not hold (R4,
     R6).
@@ -649,3 +657,8 @@ requests (D3), the leftover-bucket sweep (D10) and the steady-load row's planted
    connection after every reply, the main row passes by the service's closes alone; the planted
    twin still breaches, since its surplus closes are the client's (D9). T9.4 records the service's
    close count with the result.
+6. **The encryption acceptance against the check's rule.** T9.5's acceptance says `Open` succeeds
+   when the ETag proves to be the MD5 under the encryption; RFC 4 C.1 states the rule by that
+   measured property, but the check judges by the algorithm and refuses any default other than
+   AES256. The row follows the code, with a `decision:` marker. Either the acceptance and R12 are
+   amended to the algorithm rule, or the check is changed to judge by the measured ETag.
