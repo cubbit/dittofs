@@ -1870,6 +1870,47 @@ func TestAnOpenInThePseudoFilesystemIsRefused(t *testing.T) {
 	}
 }
 
+// An open asking a regular file alone, of a directory and of a FIFO, is
+// refused for the type before open state records it: its deny holds
+// nothing, so another client's open of the same file, which asks no regular
+// file alone, is served beside it; and each refusal still moves its numbered
+// owner, whose next open at the refused number is BadSeqID and at the number
+// after it served.
+func TestAnOpenOfARegularFileAloneRecordsNoOtherType(t *testing.T) {
+	s, h := newHolders(t)
+	ctx := t.Context()
+	d, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "d", kvstore.Dir(0o777))
+	fifo, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "fifo", kvstore.Device(entity.FIFO, 0o666, entity.DeviceID{}))
+	v40 := s.nfs41(t, "v40", 1000, 0)
+	s.confirmed(t, v40, h, entity.ReadData) // the owner's numbers 1 and 2
+	other := s.nfs41(t, "other40", 1001, 0)
+	oo := vfs.LockOwner{Client: v40.Client, Name: []byte("oo")}
+	for i, c := range []struct {
+		name string
+		h    vfs.Handle
+		want error
+	}{{"a directory", d, &vfs.TypeError{Err: vfs.ErrIsDir}}, {"a FIFO", fifo, &vfs.TypeError{Err: vfs.ErrInvalid}}} {
+		n := uint32(3 + 2*i)
+		_, err := s.Open(ctx, v40, vfs.OpenRequest{H: c.h, Disposition: vfs.OpenExisting, Access: entity.ReadData,
+			Deny: entity.ReadData | entity.WriteData, RegularOnly: true, Owner: oo, Seqs: seqAt(n)})
+		if !errors.Is(err, c.want) {
+			t.Fatalf("an open of %s asking a regular file alone, at %d: %v, want %v", c.name, n, err, c.want)
+		}
+		if _, err := s.Open(ctx, other, vfs.OpenRequest{H: c.h, Disposition: vfs.OpenExisting, Access: entity.ReadData}); err != nil {
+			t.Errorf("another client's open of %s after the refused one denying read and write: %v, want served", c.name, err)
+		}
+		for _, at := range []struct {
+			n    uint32
+			want error
+		}{{n, badSeqID}, {n + 1, nil}} {
+			_, err := s.Open(ctx, v40, vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: entity.ReadData, Owner: oo, Seqs: seqAt(at.n)})
+			if (at.want == nil) != (err == nil) || at.want != nil && !errors.Is(err, at.want) {
+				t.Errorf("the owner's next open at %d, after its open of %s refused at %d: %v, want %v", at.n, c.name, n, err, at.want)
+			}
+		}
+	}
+}
+
 // V17: a rename over a file no open holds releases the file it replaced.
 func TestARenameOverAFileReleasesIt(t *testing.T) {
 	n := newNames(t)

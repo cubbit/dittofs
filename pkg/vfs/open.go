@@ -39,6 +39,7 @@ type OpenRequest struct {
 	Access, Deny  Access
 	DeleteOnClose bool
 	Backup        bool // backup or restore intent: privileged when the caller is, else an ordinary open
+	RegularOnly   bool // open a regular file alone: any other is refused for its type, before open state records the open
 
 	Want   GrantKind // the caching grant asked for; GrantNone: none
 	Lease  LeaseKey  // the lease to cover the open; zero: none
