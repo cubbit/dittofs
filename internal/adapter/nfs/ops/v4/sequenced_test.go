@@ -298,6 +298,41 @@ func TestACloseRetransmittedAsACallerTheShareRefusesIsJudgedByTheService(t *test
 	}
 }
 
+// A kept LOCK retransmitted by the same principal as a caller the share
+// refuses at admission is not answered from the table, whether it introduces
+// a lock owner at its open owner's seqid or comes from the lock owner itself:
+// the service judges it, NFS4ERR_BAD_SEQID at the owner's last seqid, and
+// the LOCK's own retransmission is still answered from the table, from its
+// address mapped into IPv6 too.
+func TestALockRetransmittedAsACallerTheShareRefusesIsJudgedByTheService(t *testing.T) {
+	for _, n := range narrowings {
+		t.Run(n.name, func(t *testing.T) {
+			rn := adaptertest.NewRunner(t)
+			k := newKeeping(t, rn, resources.NewBudget("connection", keptBytes), keptBytes)
+			f := newFile(t, rn, "f", regularFile)
+			rn.Mem.Admit(t, rn.Mem.Store.Share.ID, n.policy(rn.Mem.Admin().Identity.Client))
+			cl := nfs40(t, rn, "c40")
+			admin := rn.Mem.Admin()
+			mapped := admin
+			mapped.Identity.Client = netip.AddrFrom16(admin.Identity.Client.As16())
+			judged := func(name string, args []byte) []byte {
+				t.Helper()
+				first := k.do(admin, 0, f, codeLock, args, lockDue)
+				lock := stateidAs(t, "the administrator's "+name, codeLock, first)
+				if got := k.do(n.as(admin), 0, f, codeLock, args, lockDue); !bytes.Equal(got, opHead(codeLock, statusBadSeqid)) {
+					t.Errorf("the same %s %s answered %x, want the service's %x", name, n.name, got, opHead(codeLock, statusBadSeqid))
+				}
+				if again := k.do(mapped, 0, f, codeLock, args, adaptertest.Expect{}); !bytes.Equal(again, first) {
+					t.Errorf("the administrator's %s retransmitted from %v answered %x, want %x from the table", name, mapped.Identity.Client, again, first)
+				}
+				return lock
+			}
+			lock := judged("LOCK introducing lo at oo's seqid 3", newOwnerArgsOf(typeWrite, 0, 10, 3, quote(opened40(t, rn, cl, "oo", f).State), 0, cl, "lo"))
+			judged("LOCK at lo's seqid 1", existArgsOf(typeWrite, 20, 10, lock, 1))
+		})
+	}
+}
+
 // An NFSv4.0 reply with a status RFC 7530 section 9.1.7 exempts is not kept:
 // a CLOSE ahead of its owner's sequence is NFS4ERR_BAD_SEQID, and once the
 // owner's OPEN of another file has taken the seqid it skipped, the same
