@@ -343,7 +343,8 @@ and §4.2 carry, which become markers (rule 9).
   `LOCK` with an existing lock owner) or an open stateid and a new lock owner (a `LOCK` introducing
   one), and is kept under that stateid's `other`, since the adapter cannot name the owner behind a
   stateid. An entry holds the seqid, a hash of the operation's code, the current filehandle and the
-  arguments, the sender (the credential's proof, principal or claimed uid) and its reply, and
+  arguments, the sender (the identity's proof, protection and client address, which admission
+  judges a call by, with its principal or claimed uid) and its reply, and
   answers only a request whose seqid, hash and sender all match; any other is a miss, judged by the
   service. A request a context's end ended (the connection's close, the attempt's deadline) is not
   kept, the service answering one before its sequence step. A key holds one entry, which the next sequenced request under the same key replaces; a request
@@ -810,13 +811,15 @@ internal/vfs/
       Owner  string
       Other  [12]byte
   }
-  // Sender is who sent a sequenced request as its credential names them, with
-  // no call to the service: the proof, a secret's or a ticket's principal, a
-  // claim's uid.
+  // Sender is who sent a sequenced request as the call's identity names them,
+  // with no call to the service: the proof, the protection, the client's
+  // address, a secret's or a ticket's principal, a claim's uid.
   type Sender struct {
-      Proof     vfs.ProofKind
-      Principal vfs.Principal
-      UID       uint32
+      Proof      vfs.ProofKind
+      Protection vfs.Protection
+      Principal  vfs.Principal
+      UID        uint32
+      Addr       netip.Addr
   }
   // Last is the reply kept for k at seqid with the arguments' hash sum, sent
   // by s. It first waits for k's turn while another request under k holds it,
@@ -847,7 +850,9 @@ internal/vfs/
   The turn and `Pass` exist for the test of a `CLOSE` retransmitted while the first is held in the
   service: without them the retransmission misses the table and runs the service again. `Sender`
   replaces a `vfs.Principal` because an AUTH_SYS principal is resolved by a call and a reply
-  answered from the table calls nothing; a `decision:` at `Sender` records it. `nfs.Server`'s
+  answered from the table calls nothing, and carries the protection and the client's address, which
+  the share's minimums and client rules read, so a retransmission admission would refuse is judged
+  by the service; a `decision:` at `Sender` records it. `nfs.Server`'s
   `Stop` closes the table after core's, so a stopped adapter holds none of the budget (RFC 24
   §2.7). The hash covers the current filehandle too, so the same arguments on another directory
   are judged by the service, and a request a context's end ended is not kept (a `decision:` in
@@ -860,11 +865,13 @@ internal/vfs/
   - With the budget or the table's own ceiling spent, the oldest spent entry (a `CLOSE`'s) goes
     first and a live `OPEN`'s stays, then the oldest live one, its eviction a named value, and its retransmission is `NFS4ERR_BAD_SEQID`; the table's charge never
     exceeds its own ceiling.
-  - A retransmission at the kept seqid and hash from another principal is not answered from the
-    table.
+  - A retransmission at the kept seqid and hash from another principal, or from the same one at an
+    address the share's client rules refuse or under less protection than the share asks, is not
+    answered from the table.
 - **Tests:** on `nfsharness` against `memory.New`: each criterion above (catch a replay that calls
   the service again, R29, an exempt status kept, a refusal not advancing, R26 at the consumer of
-  T9.2, and a wrap computed in the adapter, R27); the same seqid with other arguments, served by
+  T9.2, a wrap computed in the adapter, R27, and a sender short of an input admission reads); the
+  same seqid with other arguments, served by
   the service and refused `NFS4ERR_BAD_SEQID` (catches a replay by seqid alone); a `CLOSE`
   retransmitted while the first is held in the service by `vfstest.Faults`, on `nfsharness`, which
   runs no E3 duplicate-request cache, answered once alike with one `Close` in the call record by
