@@ -141,8 +141,8 @@ var (
 type freeingKey struct{}
 
 // Freeing marks the Updates run under the context it returns as ones that free
-// space: they remove a name, and write no more than the bounded records that
-// removal touches. A backend that refuses writes below a free-space floor may
+// space: they remove a name or a file's content, and write no more than the
+// bounded records that removal touches. A backend that refuses writes below a free-space floor may
 // let a marked commit past that floor; any other backend ignores the mark, and
 // a marked Update otherwise behaves as any other.
 func Freeing(ctx context.Context) context.Context {

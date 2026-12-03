@@ -279,8 +279,9 @@ func (s *Store) attempt(fn func(kv.Txn) error, marked bool) error {
 	// of a full store: an unlink, an rmdir or a rename sets keys too, and
 	// neither the count of keys nor their removal tells it from a data commit.
 	// The mark is safe because what such a commit writes is bounded and small:
-	// the records of one name's removal or move, each far under Badger's value
-	// threshold, so it writes nothing to the value log and gives up only the
+	// the records of one name's removal or move, or of a content removal's
+	// phase 1 or one batch of its phase 2 within the key budget, each far
+	// under Badger's value threshold, so it writes nothing to the value log and gives up only the
 	// room the floor keeps for the largest value, never the log's mapping or
 	// the margin. A rename that replaces no target frees nothing, and passes
 	// anyway on the same bound. Overturn this if a marked transaction can

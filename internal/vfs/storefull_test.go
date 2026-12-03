@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
@@ -16,7 +17,8 @@ import (
 // A create, and an overwrite's existence commit, on a store whose filesystem
 // is below its floor answer no space, as the store's refusal reaches the
 // filesystem service, not unavailable; an unlink, an rmdir and a rename,
-// which free space, still pass, down to the store's freeing floor.
+// which free space, still pass, down to the store's freeing floor, and so
+// does the release of a file an unlink took the last name of.
 func TestACreateOnAFullStoreIsNoSpace(t *testing.T) {
 	var free, seen atomic.Int64
 	free.Store(1 << 50)
@@ -60,6 +62,10 @@ func TestACreateOnAFullStoreIsNoSpace(t *testing.T) {
 	n.must(t, n.engine.CommitExistence(ctx, w.Share(), fileOf(w)))
 	_, err = n.Write(ctx, n.admin, vfs.Anonymous(w), 0, []byte("again"), vfs.Unstable)
 	n.must(t, err)
+	big := n.create(t, n.admin, n.fs.Root, "big", vfs.CreateRegular).Handle
+	_, err = n.Write(ctx, n.admin, vfs.Anonymous(big), 0, []byte("content"), vfs.Unstable)
+	n.must(t, err)
+	n.must(t, n.engine.CommitExistence(ctx, big.Share(), fileOf(big)))
 
 	floor, freeing := db.Floors()
 	fill(floor - 1)
@@ -79,6 +85,18 @@ func TestACreateOnAFullStoreIsNoSpace(t *testing.T) {
 	}
 	if _, err := n.Rename(ctx, n.admin, root, []byte("src"), n.fs.Root, []byte("dst"), false); err != nil {
 		t.Errorf("a rename over a file below the floor: %v, want nil", err)
+	}
+
+	// The unlink takes the file's last name, so the filesystem releases it,
+	// phase 1 and phase 2 both, which free space as the unlink does.
+	if _, err := n.Unlink(ctx, n.admin, root, []byte("big")); err != nil {
+		t.Errorf("an unlink of a file holding content below the floor: %v, want nil", err)
+	}
+	if _, err := n.fs.Store.Files().Get(ctx, n.fs.Admin, big); !errors.Is(err, entity.ErrStale) {
+		t.Errorf("the release's phase 1 below the floor: the file's record reads %v, want ErrStale", err)
+	}
+	if n.heldIn(t, big.Share(), fileOf(big)) {
+		t.Error("the release below the floor: the file's content is still held, want it released through phase 2")
 	}
 
 	fill(freeing - 1)

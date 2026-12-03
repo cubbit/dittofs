@@ -229,7 +229,18 @@ func (e Existence) Remove(ctx context.Context, share entity.ShareID, file entity
 			return err
 		}
 	}
-	return e.s.kv.Update(ctx, func(tx kv.Txn) error {
+	// decision: phase 1 is marked as freeing space, so a release, a truncate
+	// and a deallocate still pass below a store's free-space floor and a
+	// client deletes its way out of a full store. Each only frees: a release
+	// drops the file's records, a truncate is taken for a removal only when it
+	// cuts the file (one landing above the size sets it and writes a single
+	// hole), and a deallocate turns data into one hole, so phase 1 writes the
+	// fences, at most two cut overwrite records, at most two holes and the
+	// removal record, a release a record per named stream. The pending
+	// existence above is not marked: it lands client writes, which grow the
+	// store. Overturn this if a removal's phase 1 comes to write in proportion
+	// to the extent it removes.
+	return e.s.kv.Update(kv.Freeing(ctx), func(tx kv.Txn) error {
 		if op.Kind == entity.RemoveRelease {
 			return releasePhase1(tx, share, file, epoch, op)
 		}
@@ -583,8 +594,16 @@ const batchItemKeys = 10
 // land.
 func (c Content) Resume(ctx context.Context, share entity.ShareID, file entity.FileID) (advanced bool, err error) {
 	for {
+		frees, err := c.nextFrees(ctx, share, file)
+		if err != nil {
+			return advanced, err
+		}
+		bctx := ctx
+		if frees {
+			bctx = kv.Freeing(ctx)
+		}
 		var more bool
-		err := c.s.kv.Update(ctx, func(tx kv.Txn) (err error) {
+		err = c.s.kv.Update(bctx, func(tx kv.Txn) (err error) {
 			more, err = c.s.resumeBatch(tx, share, file)
 			return err
 		})
@@ -593,6 +612,27 @@ func (c Content) Resume(ctx context.Context, share entity.ShareID, file entity.F
 		}
 		advanced = true
 	}
+}
+
+// nextFrees reports whether the batch Resume runs next is of a removal that
+// frees space, so its commit is marked as freeing it (kv.Freeing).
+//
+// decision: a release's, a truncate's and a deallocate's batches are marked:
+// each drops refs, holes and overwrite records and writes back the removal
+// record and, in its last batch, the File, within the key budget. A clone's
+// are not: they adopt the source's refs and write its holes, so they grow
+// the store. The kind is read in a View before the batch, which a removal
+// older than the one read cannot overtake, as a file's removals are made in
+// version order. Overturn it if a batch's own transaction is made to carry
+// the kind it will run, which drops the View.
+func (c Content) nextFrees(ctx context.Context, share entity.ShareID, file entity.FileID) (bool, error) {
+	var frees bool
+	err := c.s.kv.View(ctx, func(r kv.Reader) error {
+		ms, err := masksOf(r, share, file)
+		frees = err == nil && len(ms) > 0 && ms[0].Kind != entity.RemoveClone
+		return err
+	})
+	return frees, err
 }
 
 // resumeBatch runs one batch of the oldest removal not done, reporting
