@@ -238,7 +238,7 @@ so that subtasks and tests can cite them.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R42 | Every wire value this epic translates — a stateid, `share_access` and `share_deny`, a claim, a create mode, a `LOCK` into a `LockReq` — maps to one neutral value or a named refusal, never a default | invariant | RFC 21 §11, §11.6 (total mapping), §12 (N26) | T9.3, T9.4, T9.5, T9.8 |
-| R43 | The stateid ↔ `StateRef` codec, the `share_access` and `share_deny` translation and a `LOCK` into a `LockReq` are fuzzed, seeded with truncated, corrupt, older and newer bytes: no panic; a valid neutral request or a refusal, never a request that decodes to other state; and an accepted input round-trips (stateid → `StateRef` → stateid with the same `other` and `seqid`; `share_access` and `share_deny` → `Access`, `Deny` and want → the same wire words; `LOCK` → `LockReq` → the same type, range and owner) | MUST | RFC 21 §11.6 (fuzz) | T9.3, T9.4, T9.8 |
+| R43 | The stateid ↔ `StateRef` codec, the `share_access` and `share_deny` translation and a `LOCK` into a `LockReq` are fuzzed, seeded with truncated, corrupt, older and newer bytes: no panic; a valid neutral request or a refusal, never a request that decodes to other state; and an accepted input round-trips (stateid → `StateRef` → stateid with the same `other` and `seqid`; `share_access` and `share_deny` → `Access` and `Deny` → the same deny word and the access word's `READ` and `WRITE` bits, the want part asking no access; `LOCK` → `LockReq` → the same type, range and owner) | MUST | RFC 21 §11.6 (fuzz) | T9.3, T9.4, T9.8 |
 | R44 | Golden files for stateids, `share_access` and `share_deny` pairs, claim types, `LOCK` types and `lock_owner4`, and for every §11.5 row this epic adds, for NFSv4.0 and NFSv4.1, map each wire value to its neutral one and back | MUST | RFC 21 §11.6 (golden vectors) | T9.3, T9.4, T9.8 |
 | R45 | Each open-state error these operations meet has its NFSv4 row as §11.5 answers it: `OldState`, `BadState`, `StaleState`, `NotYours` in both forms, `Revoked` in both causes, `BadSeqID`, `LocksHeld`, `ErrLocked` for `LOCK` and `LOCKT`, `ErrShareViolation` for `OPEN`, `NoGrace`, `NoReclaim`, `ReclaimConflict`, and `ErrRangeNotLocked`, which is never answered | MUST | RFC 21 §11.5; RFC 20 §4.5 | T9.3, T9.4, T9.8 |
 | R46 | `OPEN_CONFIRM` and `RELEASE_LOCKOWNER` are served under minor version 0 only, answered `NFS4ERR_NOTSUPP` under the minor versions that define and do not serve them; `TEST_STATEID` and `FREE_STATEID`, NFSv4.1 codes, sent under NFSv4.0 are `NFS4ERR_OP_ILLEGAL` | MUST | RFC 21 §11.5 (`core`'s own refusals), App. D | T9.6, T9.8, T9.10 |
@@ -401,8 +401,9 @@ and §4.2 carry, which become markers (rule 9).
   value, refusing `NFS4ERR_INVAL` (R17) a want bit under NFSv4.0, any unknown bit, an access of 0,
   and a `OPEN4_SHARE_ACCESS_WANT_DELEG_MASK` part (`0xFF00`) that is not one of RFC 8881's six
   enumerated values, `0x0000` to `0x0500`, since that part is a value and not a set of bits; and leaves
-  `OpenRequest.Want` at no grant; E10 maps the want value to a grant kind and answers the
-  delegation. No marker: E10 consumes the value.
+  `OpenRequest.Want` at no grant. The want value is checked and not returned, since nothing reads
+  it yet; E10 returns it, maps it to a grant kind and answers the delegation. No marker: E10
+  consumes the value.
 - **D9. `Revoked` for opens and locks drops the client's kept replies.** The adapter holds nothing
   pending on an open or a lock (an NFSv4 waiter polls). Of the callbacks value's reasons, this epic
   handles `RevokedLeaseExpired`, whose `DropClient` drops the owners' table entries kept under the
@@ -633,13 +634,18 @@ internal/vfs/
   the `StaleClient` row its NFSv4.0 refusal answers is already on `develop`, and no E8 session subtask is needed, since `nfsharness` runs the member with a `protocol.State` the test builds,
   its client confirmed by `Propose` and `Connect` straight on `memory.New`.
 - **Covers:** R4, R7, R16, R17, R18, R20, R21, R22, R24, R25, R26, R42, R43, R44, R45, R47, R48, R61.
-- **Deliverables:** `open.go`: the `share_access` and `share_deny` translation into `Access`,
-  `Deny` and the want value (D8); the claims into an `OpenRequest` by name or by handle (`Via`),
+- **Deliverables:** `open.go`: the `share_access` and `share_deny` translation into `Access` and
+  `Deny`, the want part checked (D8); the claims into an `OpenRequest` by name or by handle (`Via`),
   `Reclaim` for `CLAIM_PREVIOUS`, `CLAIM_DELEGATE_PREV` and `CLAIM_DELEG_PREV_FH` (D7), the
   delegation-current claims as opens of the same file; the open owner as `OpenRequest.Owner`, the
   v4.0 seqid as `Seqs`; over NFSv4.0, `Resolve` setting `Call.Client` from the open owner's client
   ID and the handler reading `Record`'s `ClientRecNFS4.Minor` through T8.2's `DecodeClientRec` first
-  (R7); one `Open`; the reply's stateid, `OPEN4_RESULT_CONFIRM` from `Confirm`,
+  (R7), a `Record` read failing for any cause but `StaleClient` passed to `Refuse` as a translation
+  refusal is (R26); one `Open`, with `pkg/vfs`'s `OpenRequest.RegularOnly` set, a field this
+  subtask adds and RFC 17 names, so that the service refuses a directory `ErrIsDir`, and a
+  symbolic link or any other file that is not regular `ErrInvalid`, each a `TypeError`, before open
+  state records anything, since no adapter reads a file's type to choose a status (RFC 17 §4.3);
+  the reply's stateid, `OPEN4_RESULT_CONFIRM` from `Confirm`,
   `OPEN4_RESULT_LOCKTYPE_POSIX`, `change_info4` zero with `atomic` false (a `decision:`: an `OPEN`
   that creates nothing changes no directory; T9.5's create gives it from the result's `Dir`), `OPEN_DELEGATE_NONE`;
   the new file made current with its stateid through `setStateid`, the helper every member that
@@ -677,7 +683,10 @@ internal/vfs/
   break through `vfstest.Faults`, `NFS4ERR_DELAY` (R21); a `CLAIM_PREVIOUS` outside grace from a
   client owing nothing, `NFS4ERR_NO_GRACE`, the same for a `CLAIM_DELEGATE_PREV` and a
   `CLAIM_DELEG_PREV_FH` (catches D7's mapping dropped), and `NoReclaim` and `ReclaimConflict`
-  injected (R22); a
+  injected (R22); an `OPEN` of a directory, a symbolic link and a FIFO made through the service,
+  by name and by `CLAIM_FH`, each answered its status per minor version (catches an `OPEN` that
+  opens one); an `OPEN` for write of a file the caller may write and not read, served (catches a
+  right asked beyond `share_access`, R16); a
   `CLAIM_PREVIOUS` reclaim granted in grace, after the shard's instance rose through `memory.New`,
   by a new open owner, answered without `OPEN4_RESULT_CONFIRM` (catches `Confirm` mapped for a
   reclaim, R18); a second `OPEN` of an unconfirmed owner at an out-of-order seqid, served and the
