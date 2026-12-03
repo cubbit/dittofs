@@ -309,15 +309,21 @@ func TestOpenConfirmFromNFSv41IsNotSupp(t *testing.T) {
 }
 
 // An NFSv4.0 CLOSE, which names no client, is judged as the client holding
-// the open its stateid names, and served; one quoting an open made on a
-// session is NFS4ERR_BAD_STATEID and leaves it open, so its own CLOSE over
-// NFSv4.1 is served (RFC 21 section 5.2 rule 5, RFC 17 section 3.0).
+// the open its stateid names: from a principal other than the opener it is
+// NFS4ERR_BAD_STATEID and advances nothing, so the opener's at the same seqid
+// is served; one quoting an open made on a session is NFS4ERR_BAD_STATEID
+// and leaves it open, so its own CLOSE over NFSv4.1 is served (RFC 14
+// section 2.2, RFC 21 section 5.2 rules 4 and 5 and section 11.5, RFC 17
+// section 3.0).
 func TestAnNFSv40CloseIsJudgedByTheHolder(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	f := newFile(t, rn, "f", regularFile)
 	ref := opened40(t, rn, nfs40(t, rn, "c40"), "oo", f)
+	if got := member(t, rn, grantedUser(t, rn), 0, f, codeClose, closeArgsOf(3, quote(ref.State)), closeDue); !bytes.Equal(got, opHead(codeClose, statusBadStateid)) {
+		t.Errorf("CLOSE of the NFSv4.0 open by another principal answered %x, want NFS4ERR_BAD_STATEID", got)
+	}
 	if got := member(t, rn, rn.Mem.Admin(), 0, f, codeClose, closeArgsOf(3, quote(ref.State)), closeDue); statusOf(got) != statusOK {
-		t.Errorf("CLOSE of the NFSv4.0 open answered %x, want NFS4_OK", got)
+		t.Errorf("CLOSE of the NFSv4.0 open by its opener answered %x, want NFS4_OK", got)
 	}
 	c41 := onSession(t, rn, "c41", 1)
 	sessioned := opened(t, rn, c41, f)
@@ -433,6 +439,46 @@ func TestAnOpenDowngradeBeyondReadWriteOrBothIsInvalid(t *testing.T) {
 	}
 	if got := member(t, rn, rn.Mem.Admin(), 0, f, codeClose, closeArgsOf(5, quoted), closeDue); statusOf(got) != statusOK {
 		t.Errorf("NFSv4.0: CLOSE at seqid 5 answered %x, want NFS4_OK", got)
+	}
+}
+
+// An OPEN_DOWNGRADE to an access or a deny the open does not hold, wider
+// than it rather than narrower, is NFS4ERR_INVAL through its one Downgrade
+// and changes nothing: an open for READ, denying nothing, is refused a
+// downgrade to BOTH and one to READ denying WRITE, and its CLOSE quoting the
+// stateid it was answered is then served, over NFSv4.0 at the owner's next
+// seqid, each refusal having advanced it (RFC 8881 section 18.18.3, RFC 7530
+// sections 9.1.7 and 16.19.4).
+func TestAnOpenDowngradeToWiderAccessOrDenyIsInvalid(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	f := newFile(t, rn, "f", regularFile)
+	cl := nfs40(t, rn, "c40")
+	open40 := openedAs(t, "OPEN at seqid 1", member(t, rn, rn.Mem.Admin(), 0, rn.Mem.Store.Root, codeOpen, openArgsOf(1, accessRead, denyNone, cl, "oo", byName("f")), openDue), flagConfirm|flagPOSIX)
+	confirmed := stateidAs(t, "OPEN_CONFIRM at seqid 2", codeOpenConfirm, member(t, rn, rn.Mem.Admin(), 0, f, codeOpenConfirm, confirmArgsOf(open40, 2), confirmDue))
+	c41 := onSession(t, rn, "c41", 1)
+	for _, k := range []struct {
+		name   string
+		c      vfs.Call
+		minor  core.Version
+		quoted []byte
+	}{
+		{"NFSv4.0", rn.Mem.Admin(), 0, confirmed},
+		{"NFSv4.1", c41, 1, opened41(t, rn, c41, "f", accessRead)}, // its seqids ignored
+	} {
+		for _, w := range []struct {
+			name                string
+			seqid, access, deny uint32
+		}{
+			{"BOTH at seqid 3", 3, accessRead | accessWrite, denyNone},
+			{"READ denying WRITE at seqid 4", 4, accessRead, denyWrite},
+		} {
+			if got := member(t, rn, k.c, k.minor, f, codeOpenDowngrade, downgradeArgsOf(k.quoted, w.seqid, w.access, w.deny), downgradeDue); !bytes.Equal(got, opHead(codeOpenDowngrade, statusInval)) {
+				t.Errorf("%s: OPEN_DOWNGRADE of an open for READ to %s answered %x, want NFS4ERR_INVAL", k.name, w.name, got)
+			}
+		}
+		if got := member(t, rn, k.c, k.minor, f, codeClose, closeArgsOf(5, k.quoted), closeDue); statusOf(got) != statusOK {
+			t.Errorf("%s: CLOSE at seqid 5 after the refused downgrades answered %x, want NFS4_OK", k.name, got)
+		}
 	}
 }
 
