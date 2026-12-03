@@ -1027,6 +1027,12 @@ func TestAcknowledgeRetriedAfterARefusedLossRecordsIt(t *testing.T) {
 	if _, err := j.Acknowledge(t.Context(), segmentTwo); err != nil {
 		t.Fatalf("the retried Acknowledge: %v", err)
 	}
+	// The journal shut first: its retirement worker unlinks segments in the
+	// background, and the read below lists the directory and then opens each
+	// segment it named.
+	if err := j.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
 	if got := lossRecordsOnDisk(t, p.fixture, fileOf(1)); got == 0 {
 		t.Fatalf("after the retried acknowledgement no loss record of the file is on disk, want the one the retry appends: a new process would serve the older write")
 	}
