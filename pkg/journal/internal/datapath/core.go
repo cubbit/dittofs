@@ -285,6 +285,10 @@ type Core struct {
 	unread        *unread.Set         // the records no read returned, kept for the per-segment rows
 	reconcile     reconcileState      // the metadata reconcile's debt: unrecorded pieces, counted ranges, the owed flag
 	sealer        *segment.IdleSealer // the idle sealer; nil when Deps.IdleSealBytes is zero
+	// offerPins is the book of the segments running offers pin, the pins'
+	// two halves beside it; nil on a Core no constructor returned, where
+	// every offer takes every extent. See offer.go.
+	offerPins *offerPins
 
 	held, dirty, retained atomic.Int64
 	writtenBytes          atomic.Uint64
@@ -896,6 +900,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	pun.Seed(state.Unread)
 	c.unread = pun
 	pins := reclaim.NewPins()
+	c.offerPins = newOfferPins(pins, tr)
 	c.repack = reclaim.NewPass(reclaim.PassConfig{
 		Selector: reclaim.NewSelector(state.Set, state.Index, pun, d, pins),
 		Copier: reclaim.NewCopier(state.Index, state.Counters, c.streams, pun, tr, c.domains, c.isForgetting,

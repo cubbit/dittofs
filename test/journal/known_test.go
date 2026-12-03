@@ -66,6 +66,7 @@ var classOwner = map[string]string{
 	"MarkOffloaded":  "#3379",
 	"Offload":        "#3379",
 	"Release":        "#3379",
+	"Unmark":         "#3379",
 	"Hold":           "#3379",
 	"Stamp":          "#3379",
 	"Restamp":        "#3596",

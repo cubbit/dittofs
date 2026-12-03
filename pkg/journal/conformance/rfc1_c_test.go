@@ -1457,11 +1457,14 @@ func TestRFC1C_CloneTargetSurvivesCrash(t *testing.T) {
 func TestRFC1C_HeaderOnlyRecordsReappended(t *testing.T) {
 	f := journaltest.New(t)
 	h := f.Share(0)
-	bid := journaltest.File(1)
+	// A and B share one append stream — both drawn from it by the journal's
+	// own hash — so the release record lands in the segment beside A's
+	// extent and one failed window can hold both records.
+	two := journaltest.FilesOnStream(2, 2, 0)
+	aid, bid := two[0], two[1]
 	const size = 64 << 10
 
 	// A's file: write and sync, so the truncate has synced bytes below it.
-	aid := journaltest.File(0)
 	write(t, h, aid, 0, distinct(0, size))
 	syncFile(t, h, aid)
 

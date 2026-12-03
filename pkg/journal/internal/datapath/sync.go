@@ -23,6 +23,20 @@ import (
 // taken, since the layer's worker takes it to complete the sync. The call
 // counts as in flight on the handle, so the handle's Close waits for it.
 func (c *Core) Sync(ctx context.Context, s *Share, ids ...core.FileID) ([]core.SyncMark, error) {
+	return c.sync(ctx, s, nil, ids...)
+}
+
+// sync is Sync with, per named file, the caller's own applied bound on the
+// content half of the unread gate: applied maps a file to the version the
+// caller's existence commit covered, and only an unread content record ABOVE
+// that version gates — the rule Since's exact bound gives the same gate
+// (contentUnread). The header-only half fails closed for every caller: a
+// header-only record gates regardless of any bound, as it does publicly.
+// The offer's own pass syncs through here with the capture's Through, so an
+// unread content record the pass has tried and dropped fails no other part of
+// it (RFC 28 section 3.3's offer rule); a nil applied is the public Sync,
+// failing closed everywhere. Every other rule of Sync is this method's own.
+func (c *Core) sync(ctx context.Context, s *Share, applied map[core.FileID]core.Version, ids ...core.FileID) ([]core.SyncMark, error) {
 	exit, err := beginCall(ctx, s)
 	if err != nil {
 		return nil, err
@@ -50,8 +64,15 @@ func (c *Core) Sync(ctx context.Context, s *Share, ids ...core.FileID) ([]core.S
 		// An unread CONTENT record makes its file unread the same way (RFC 28
 		// section 3.3): every Sync naming the file tries the record again, so
 		// a file nothing reads is still retried, and fails while one a read
-		// of the file would serve stays unread.
-		if gated, err := c.contentUnread(ctx, id, nil); err != nil {
+		// of the file would serve stays unread. A caller that hands its own
+		// existence commit bounds the gate by it, the way Since's from does.
+		var bound *core.Version
+		if applied != nil {
+			if v, ok := applied[id]; ok {
+				bound = &v
+			}
+		}
+		if gated, err := c.contentUnread(ctx, id, bound); err != nil {
 			return nil, err
 		} else if gated {
 			return nil, fmt.Errorf("%w: file %x holds an unread record", core.ErrUnreadable, id.Bytes())
