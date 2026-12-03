@@ -16,8 +16,12 @@ import (
 // fail every later grade: the known rows would read as new failures in the
 // cells while their tests keep failing for the listed reason.
 func TestGradeCoversAKnownRowWithNoisyOutput(t *testing.T) {
-	const row = "TestRFC1A_Refusal"
-	const why = "stub: Release"
+	// The row pinned is a live one: landed Release turned the row this pin
+	// first named (TestRFC1A_Refusal, "stub: Release") green, so it moved out
+	// of the known file and the pin moved to a failure the journal still
+	// serves. Re-pin it the same way whenever the row it names lands.
+	const row = "TestRFC28C_TrailerTorn"
+	const why = "stub: Inspect.Verify"
 
 	data, err := os.ReadFile("../../../test/journal/known.yaml")
 	if err != nil {
