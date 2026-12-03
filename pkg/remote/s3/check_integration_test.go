@@ -300,9 +300,10 @@ func kms(t *testing.T, r *openRig) {
 // verdict nobody reached. The same row runs on LocalStack, which holds every
 // setting these rows apply, so the row still runs in a tier. Any other
 // error, a throttle, a 5xx or a denial, fails it. This skip does not see a
-// service that accepts a setting and ignores it: the rows that need a
-// production service read their setting back or measure it, and skip when the
-// bucket does not hold it.
+// service that accepts a setting and ignores it. The real-bucket rows read
+// their setting back or measure it, and skip when the bucket does not hold
+// it; the versioning and lifecycle rows here do not, and fail on such a
+// service.
 func (r *openRig) applied(t *testing.T, what string, err error) {
 	t.Helper()
 

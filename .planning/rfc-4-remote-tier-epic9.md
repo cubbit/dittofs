@@ -150,7 +150,7 @@ tests can cite them.
 | R9 | §4.7: revoke access to the store's own prefix only: both probes of that direction fail although a neighbouring prefix stays accessible | test row | RFC 4 §7.1 | T9.5 |
 | R10 | §4.11: a bucket holding a tiering rule with an archive tier whose filter could match the prefix: open fails naming it, on a service that holds such a rule (T); the `Recheck` half is RFC 9's | test row | RFC 4 §7.1, Appendix C.1 | T9.5 |
 | R11 | §4.11: every object is written in the remote store's configured class, never the service's default, and no archive class; a bucket that stores what the check wrote in an archive storage class: open fails naming it (T). It runs where LocalStack holds no archive class: on a service with one, and on any service found to ignore the class header (a store is never configured for an archive class: `NewClient` refuses one before any request); each service's reported class is recorded | test row | RFC 4 §7.1, Appendix C.1 | T9.5, T9.6 |
-| R12 | Appendix C.3: a bucket default encryption under which the ETag is not the content MD5, set before open on a store whose check chose the ETag: open fails naming it, on a real bucket where LocalStack holds no such default (T); the drift half is RFC 9's | test row | RFC 4 §7.1, Appendix C.1 | T9.5 |
+| R12 | Appendix C.3: a bucket default encryption other than none or AES256, set before open on a store whose check chose the ETag: open fails naming it, on a real bucket where LocalStack holds no such default (T); the drift half is RFC 9's | test row | RFC 4 §7.1, Appendix C.1 | T9.5 |
 
 **Benchmarks**
 
@@ -286,7 +286,7 @@ tests can cite them.
   neighbour is still reachable, else it skips under D7: a service that denies whatever a policy
   does not allow skips, and may refuse the policy's deletion too, which the cleanups report. Each
   change of access is taken once three answers in a row agree, within two minutes; a policy that
-  never takes effect skips the row, naming the service and the direction. Prior art: AWS's prefix-scoped bucket-policy
+  never takes effect skips the row, naming the service and the direction. Revisit the Deny-only form at the first real run whose revoke row skips. Prior art: AWS's prefix-scoped bucket-policy
   examples (from memory).
 - **D9. The steady-load row is a benchmark run once, with a planted twin.** `BenchmarkSteadyLoad`
   runs ten minutes at `-benchtime=1x`, `P` workers each putting and getting one block in a loop on
@@ -539,9 +539,10 @@ docs/internals/testing.md  T9.3  remote-service's row in the suite list; T9.4 re
   - Both probes of the revoked direction fail with the neighbouring store's passing; deleting the
     policy restores them (R9).
   - Where the service holds the setting, `Open` fails naming the archive tier, the class or the
-    encryption, and succeeds when the ETag proves to be the MD5 under that encryption (R10 to R12).
-    Open for the user (§9, point 6): the check judges a default by its algorithm, so a KMS default
-    under which the ETag stays the MD5 is refused naming the encryption, and the row asserts that.
+    encryption, any default other than none or AES256 under the ETag, and opens under AES256 when
+    the ETag proves to be the MD5 (R10 to R12). A KMS default under which the ETag stays the MD5 is
+    refused by its algorithm; revisit if a real run shows a service, Cubbit first, keeps the MD5
+    under a KMS default.
   - A setting the service refuses skips its row naming service and setting; a setting it accepts
     records which verdict the row reached; nothing reports a setting the bucket does not hold (R4,
     R6).

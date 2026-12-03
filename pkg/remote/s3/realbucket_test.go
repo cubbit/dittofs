@@ -155,7 +155,7 @@ func TestOpenUnderEachDefaultEncryption(t *testing.T) {
 			}
 
 			// At the size step 1 proves at, since a service may change its ETag with size.
-			body := bytes.Repeat(healthBody, openBlock/len(healthBody))
+			body := randomBytes(openBlock)
 			key := r.ns + "etag-probe"
 			put, err := r.tg.Admin.PutObject(t.Context(), &s3.PutObjectInput{Bucket: &r.tg.Bucket, Key: &key, Body: bytes.NewReader(body)})
 			if err != nil {
