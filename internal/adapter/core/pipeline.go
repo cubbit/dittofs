@@ -1094,19 +1094,22 @@ func storedReply(tr *track, op *Op, err error, errs *ErrorTable, s Status) bool 
 // cache, and handed to a; or, for a NoReply row, a's unanswered.
 // A request pd says is pending is answered
 // under Final's header. A request whose context the connection's close
-// cancelled is dropped instead: its reservations released, nothing encoded,
-// and its span ended unsent (§3.1, §6.5). Its error is still mapped, unless
-// it is the close's own cancel, or the ErrParked of a handler whose Park the
-// close dropped, which are no error.
+// cancelled is sent nothing: its reservations are released and its span ended
+// unsent (§3.1, §6.5). Where it ran on a Cacheable row and answered its own
+// result, that reply is still encoded and stored; otherwise it is dropped.
+// Its error is still mapped, unless it is the close's own cancel, or the
+// ErrParked of a handler whose Park the close dropped, which are no error.
 func (p *pipeline) finish(tr *track, h Header, tb *OpTable, errs *ErrorTable, op *Op, inv Invocation, reply *resources.Buf, err error, release func(), a answerer, pd *pending) {
 	ctx := tr.ctx
 	var s Status
-	send, notFailure := true, false
+
+	send, notFailure, byClose := true, false, false
 	switch {
 	case p.endedByClose(err), pd != nil && pd.dropped && errors.Is(err, ErrParked):
 		// Mapped by no row, counted and logged by none. An ErrParked with no
 		// Park before it is a handler's bug, mapped below as any error no row
 		// maps, whether or not the connection has closed (§4.5, §4.7).
+		byClose = true
 	case errors.Is(err, errPanicked):
 		// decision: a recovered panic is answered the fault status without
 		// Map, so it is counted once, as a panic, and never also as an error
@@ -1116,7 +1119,12 @@ func (p *pipeline) finish(tr *track, h Header, tb *OpTable, errs *ErrorTable, op
 		s, send, notFailure = p.mapped(tr, errs, err, op, h.Version(), true)
 	}
 	p.lap(tr, stageMapError)
-	if ctx.Err() != nil {
+
+	closed := ctx.Err() != nil
+	// A call the close cut short has no result and is dropped. A cacheable one
+	// that had answered its own keeps that reply, so its retransmission gets it
+	// and the call does not run twice (RFC 20 §6.5).
+	if closed && (byClose || !send || !storedReply(tr, op, err, errs, s)) {
 		if reply != nil {
 			reply.Release()
 		}
@@ -1173,6 +1181,13 @@ func (p *pipeline) finish(tr *track, h Header, tb *OpTable, errs *ErrorTable, op
 	// The place is released once the reply is kept, as RFC 20 §4.7 has it, so
 	// a retransmission that finds the place free finds the reply.
 	release()
+
+	if closed {
+		reply.Release()
+		p.end(tr, false, 0, 0, err)
+
+		return
+	}
 
 	var key uint64
 	if tb != nil && tb.Holds {

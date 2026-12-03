@@ -528,13 +528,20 @@ func (r *replayStage) Store(h core.Header, reply *resources.Buf) {
 	key := keyOf(id, args)
 
 	b := reply.B
-	kept := sentLen(reply) == len(b)
+	// The copy is made before the lock, which every connection takes, and only
+	// for a reply the cache will keep.
+	var kept []byte
+
+	keep := len(b) <= maxReply && sentLen(reply) == len(b)
+	if keep {
+		kept = append(make([]byte, 0, len(b)), b...)
+	}
 
 	r.cache.mu.Lock()
 
 	defer r.cache.mu.Unlock()
 
-	if len(b) > maxReply || !kept {
+	if !keep {
 		// A reply the cache will not keep ends its call's mark here, since
 		// no other end comes to a Store that keeps nothing.
 		if r.cache.m[key] == -1 {
@@ -554,7 +561,7 @@ func (r *replayStage) Store(h core.Header, reply *resources.Buf) {
 
 	e.key, e.prev, e.next = key, -1, -1
 
-	e.reply = append(make([]byte, 0, len(b)), b...)
+	e.reply = kept
 
 	r.cache.push(idx)
 
