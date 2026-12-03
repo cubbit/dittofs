@@ -100,6 +100,48 @@ func TestTheCapRefusesBeforeAnyMemberIsRead(t *testing.T) {
 	}
 }
 
+// refusing is a member's Decode that refuses every input, counting its calls.
+func refusing(calls *atomic.Int64) func([]byte, core.Version) (core.Invocation, int, error) {
+	return func([]byte, core.Version) (core.Invocation, int, error) {
+		calls.Add(1)
+		return core.Invocation{}, 0, errors.New("refused")
+	}
+}
+
+// A member's version is judged before its arguments are read: in a version 1
+// walk, a Park, served at version 2 alone, whose Decode refuses every input,
+// is refused with ErrVersion at its index, its Decode never called, the Echo
+// before it decoded and the Echo after it taken with it; the same walk at
+// version 2 calls its Decode once and is refused with ErrDecode. A check made
+// after the decode answers the first ErrDecode; one that keeps a member
+// within its versions from decoding answers the second ErrVersion.
+func TestAMembersVersionIsJudgedBeforeItsDecode(t *testing.T) {
+	row, args := compoundArgs(t, echo, testproto.Msg{Op: testproto.OpPark, Name: "f"}, echo)
+	var calls atomic.Int64
+	members := *row.Members
+	members.Ops = maps.Clone(members.Ops)
+	park := *members.Ops[testproto.OpPark]
+	park.Decode = refusing(&calls)
+	members.Ops[testproto.OpPark] = &park
+	versioned := *row
+	versioned.Members = &members
+	for _, c := range []struct {
+		v     core.Version
+		want  error
+		calls int64
+	}{{1, core.ErrVersion, 0}, {2, core.ErrDecode, 1}} {
+		calls.Store(0)
+		inv, used, err := versioned.Decode(args, c.v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, at, err := core.Members(&versioned, inv, args[used:], c.v)
+		if n != 1 || at != 1 || !errors.Is(err, c.want) || calls.Load() != c.calls {
+			t.Errorf("at version %d: %d decoded, at %d, %v, the Park's Decode called %d times; want the Echo, at 1, %v, %d calls", c.v, n, at, err, calls.Load(), c.want, c.calls)
+		}
+	}
+}
+
 // judge serves a compound of a PutFH and an Echo that says release, refuses
 // one whose Echo says none or whose last member does not decode, and returns
 // the PutFH's handle in each.
@@ -1182,6 +1224,74 @@ func TestAMemberWhoseArgumentsDoNotDecodeIsCounted(t *testing.T) {
 	}
 	if got, _ := scrape(t, m); got["adapter_refusals_total{protocol="+testproto.Name+",stage=decode_args}"] != 1 {
 		t.Errorf("a member whose arguments do not decode counted %v at decode_args, want 1", got["adapter_refusals_total{protocol="+testproto.Name+",stage=decode_args}"])
+	}
+}
+
+// While draining, a member refused for its version is not one that does not
+// decode: a compound of a PutFH, whose role is context, and a Park, served at
+// version 2 alone, whose Decode refuses every input, runs the PutFH and is
+// answered the version status at the Park, its Decode never called, counted
+// once at route and never at decode_args (RFC 20 sections 4.7 and 10.1).
+// Judged as a member that does not decode, the compound is answered nothing;
+// counted as one, decode_args rises.
+func TestADrainedCompoundAnswersAMemberRefusedForItsVersion(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int64
+		d := newDrained(t, nil, 0, func(p core.Protocol) core.Protocol {
+			return retable(p, func(op *core.Op, member bool) {
+				if member && op.Code == testproto.OpPark {
+					op.Decode = refusing(&calls)
+				}
+			})
+		})
+		key := "adapter_refusals_total{protocol=" + testproto.Name + ",stage="
+		before, _ := scrape(t, d.m)
+		d.compound(testproto.Msg{Op: testproto.OpPutFH, Handle: d.root}, testproto.Msg{Op: testproto.OpPark, Name: "f"})
+		rs, ok := d.answered()
+		if !ok || len(rs) != 1 || rs[0].Status != testproto.StatusOK {
+			t.Fatalf("the compound is answered %+v (%v), want its reply", rs, ok)
+		}
+		hd, res, err := testproto.Results(rs[0].Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hd.Status != testproto.StatusVersion || len(res) != 2 || res[0].Status != testproto.StatusOK || res[1].Op != testproto.OpPark || res[1].Status != testproto.StatusVersion {
+			t.Errorf("the compound is answered %d with %+v, want the PutFH run and the Park's version status", hd.Status, res)
+		}
+		if calls.Load() != 0 {
+			t.Errorf("the Park's Decode was called %d times, want none", calls.Load())
+		}
+		got, _ := scrape(t, d.m)
+		if r, a := got[key+"route}"]-before[key+"route}"], got[key+"decode_args}"]-before[key+"decode_args}"]; r != 1 || a != 0 {
+			t.Errorf("the Park counted %v at route and %v at decode_args, want 1 and 0", r, a)
+		}
+	})
+}
+
+// A member refused for its version is mapped with its own row, as a request
+// alone is: a members' table with an ErrVersion row for Park alone, beside
+// its row naming no operation, answers a Park in a version 1 compound the
+// Park row's status, after the Echo before it. Mapped with no row, it is
+// answered the version status of the row naming none.
+func TestAMemberRefusedForItsVersionIsMappedWithItsRow(t *testing.T) {
+	errs := core.NewErrorTable(testproto.StatusFault,
+		core.ErrorRow{Err: core.ErrDecode, Status: testproto.StatusDecode},
+		core.ErrorRow{Err: core.ErrTooLong, Status: testproto.StatusTooLong},
+		core.ErrorRow{Err: core.ErrReplyTooBig, Status: testproto.StatusReplyTooBig},
+		core.ErrorRow{Err: core.ErrVersion, Status: testproto.StatusVersion},
+		core.ErrorRow{Err: core.ErrVersion, Ops: []uint32{testproto.OpPark}, Status: testproto.StatusNotSupported},
+	)
+	s := newServedOn(t, 1<<20, adapter.Deps{}, func(p core.Protocol) core.Protocol {
+		return retable(p, func(op *core.Op, _ bool) {
+			if op.Members != nil {
+				op.Members.Errors = errs
+			}
+		})
+	})
+	s.compound(1, echo, testproto.Msg{Op: testproto.OpPark, Name: "f"})
+	st, rs := s.resultsWithOps()
+	if st != testproto.StatusNotSupported || len(rs) != 2 || rs[0].Status != testproto.StatusOK || rs[1].Op != testproto.OpPark || rs[1].Status != testproto.StatusNotSupported {
+		t.Errorf("the compound is answered %d with %+v, want the Echo run and the Park's own row's status, %d", st, rs, testproto.StatusNotSupported)
 	}
 }
 

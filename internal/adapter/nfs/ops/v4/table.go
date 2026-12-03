@@ -432,17 +432,8 @@ func readOp(b []byte) (uint32, int, error) {
 // ILLEGAL's result whether the code was undefined or refused under its minor
 // version, and for a code no minor version defines, the 0 core passes for a
 // code it could not read among them, so a result never names an operation
-// that does not exist.
-//
-// decision: core writes the row's own reply after this head, so a member a
-// row's Versions refuses is answered OP_ILLEGAL followed by that row's fail
-// arm, which is ILLEGAL4res only while the zero value, the fail arm, of every
-// reply a row's Versions can refuse encodes nothing beside a status that does
-// not select an arm. Every such nfs_resop4 holds it today; SETATTR4res, whose
-// fail arm is an empty attrsset, is served from NFSv4.0, so no Versions
-// refuses it. Overturned by a row from a later minor version whose zero reply
-// writes bytes, which its own failure vectors show; such a row would need
-// core to skip the reply under NFS4ERR_OP_ILLEGAL.
+// that does not exist. A member a row's Versions refuses is never decoded,
+// so its result is this head alone, ILLEGAL4res.
 func encodeResult(out *resources.Buf, op uint32, s core.Status, v core.Version) error {
 	if s == core.Status(wire.NFS4ErrOpIllegal) || !defined(op) {
 		op = opIllegal

@@ -330,9 +330,11 @@ func TestStartBindsOneTCPPortForEveryProgram(t *testing.T) {
 // undefined operation code answered NFS4ERR_OP_ILLEGAL at it, at the cap
 // too, one past the cap refused NFS4ERR_TOO_MANY_OPS and over NFSv4.0, on
 // the call after, NFS4ERR_RESOURCE, a member that does not decode
-// NFS4ERR_BADXDR, a defined code no row serves NFS4ERR_NOTSUPP, and a
-// COMPOUND whose own arguments do not decode GARBAGE_ARGS. A call a row
-// serves counts no refusal of core's, but records under its label.
+// NFS4ERR_BADXDR, a defined code no row serves NFS4ERR_NOTSUPP, a code of a
+// later minor version NFS4ERR_OP_ILLEGAL under OP_ILLEGAL, its arguments
+// never read, so one cut short is not NFS4ERR_BADXDR, and a COMPOUND whose
+// own arguments do not decode GARBAGE_ARGS. A call a row serves counts no
+// refusal of core's, but records under its label.
 func TestEachRefusalIsAnswered(t *testing.T) {
 	d := leakChecked(t)
 	c := dial(t, serve(t, d, nfsSettings(allVersions)))
@@ -477,6 +479,8 @@ func TestEachRefusalIsAnswered(t *testing.T) {
 			call: golden(t, "rfc-nfs4-offload-nofh-call"), want: golden(t, "rfc-nfs4-offload-nofh-reply")},
 		{name: "an NFSv4.1 COMPOUND of an ALLOCATE, which NFSv4.2 defines", label: "nfs4",
 			call: golden(t, "rfc-nfs4-allocate-v1-call"), want: golden(t, "rfc-nfs4-allocate-v1-reply")},
+		{name: "an NFSv4.0 COMPOUND of an EXCHANGE_ID, which NFSv4.1 defines, cut short", label: "nfs4",
+			call: golden(t, "rfc-nfs4-exchange-id-v0-call"), want: golden(t, "rfc-nfs4-exchange-id-v0-reply")},
 		{name: "a COMPOUND cut before its count", label: "nfs4",
 			call: golden(t, "rfc-nfs4-no-count-call"), want: golden(t, "rfc-nfs4-no-count-reply")},
 	} {
