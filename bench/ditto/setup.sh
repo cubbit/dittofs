@@ -50,9 +50,10 @@ install() {
     if command -v systemctl >/dev/null; then
         systemctl disable --now smbd nmbd 2>/dev/null || true
         systemctl disable --now nfs-server nfs-kernel-server 2>/dev/null || true
-        # The v3 mounts' servers (knfsd's mountd, the node's own MOUNT registration) live in
-        # the host's rpcbind: nfs-common ships it, but a host that had turned it off would
-        # refuse both NFS targets until it is back.
+        # knfsd's mountd registers its MOUNT service in the host's rpcbind, where the knfsd
+        # mount looks it up (the node registers nothing; its mount names both ports): nfs-common
+        # ships it, but a host that had turned it off would refuse the knfsd target until it is
+        # back.
         systemctl enable --now rpcbind.service rpcbind.socket 2>/dev/null || true
     fi
     # The Unix account the Samba baseline maps its SMB user to; the DittoFS user gets its uid.

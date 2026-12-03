@@ -2,9 +2,10 @@
 # is an unexpected pass: remove the entry in the fix. An entry is added only after a night shows
 # its failure.
 # dt's message for a command's failure is its exit status alone. night.sh exits 3 only when its
-# summary's every failure is a known refusal of one of DittoFS's starts — today the SMB
-# mount's ENOTSUP, until RFC 22's negotiation lands — with both baselines measured in every
-# area. The entry below excuses that exit alone; any other failure exits 1 and is new.
+# summary's every failure is DittoFS's SMB start refused at the mount's ENOTSUP, until RFC 22's
+# negotiation lands, with both baselines measured in every area. The entry below excuses that
+# exit alone; any other failure, DittoFS's NFS start or its store create included, exits 1 and
+# is new.
 - test: bench/ditto/night.sh
   status: fail
   fix: planned

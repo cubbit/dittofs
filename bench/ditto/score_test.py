@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Tests for the night's own code, run with: python3 -m unittest bench.ditto.score_test
 
-Five things this file pins, none of them starting a server or needing root:
+Six things this file pins, none of them starting a server or needing root:
 
 - A night whose guard trims one bigwrite point on both targets suspends exactly the
   changed area's, the figure's and the aggregate's weekly comparisons — asserted as a
   whole set, so an implementation that over-suspends elsewhere fails the same test —
   and every other entity keeps comparing and stays out of the uncompared list.
+- A point the guard skipped on DittoFS in one repeat and on the baseline in another is a
+  failure naming both sides, not the last one the loop saw.
 - An unreadable summary night and a band file that is not the scoring's own shape are
   skipped and the scoring proceeds; a regression to crashing on either fails here.
 - A week of nights whose steps failed with tonight's point sets intact suspends the
@@ -135,10 +137,30 @@ class ScoreComparisonSuspension(unittest.TestCase):
             self.assertEqual(sorted(extra["uncompared"]),
                              sorted(["nfs:large sequential writes", "nfs:score", "score"]))
             self.assertEqual(extra["unbanded"], [])
-            self.assertIn("Skipped by the disk guard: bigwrite-90g-t4: dropped from the figure", out)
+            self.assertIn("Skipped by the disk guard, dropped from the figure: bigwrite-90g-t4", out)
+            self.assertEqual(extra["dropped"], ["bigwrite-90g-t4"])
             # The figures still score what each comparison measured.
             self.assertIsNotNone(extra["figures"]["smb"]["score"])
             self.assertIsNotNone(extra["figures"]["nfs"]["score"])
+        finally:
+            shutil.rmtree(work)
+
+    def test_point_skipped_on_each_side_in_different_repeats_names_both(self):
+        work = tempfile.mkdtemp()
+        try:
+            night = write_night(work, "2026-11-24")
+            shutil.copytree(os.path.join(night, "r1"), os.path.join(night, "r2"))
+            # r1: DittoFS skips the point while the kernel's server measures it; r2 the reverse.
+            for r, t in (("r1", "dittofs-nfs"), ("r2", "knfsd")):
+                b = os.path.join(night, r, t, "bigwrite")
+                os.remove(os.path.join(b, "bigwrite-90g-t4.json"))
+                with open(os.path.join(b, "skipped.tsv"), "w") as f:
+                    f.write("bigwrite-90g-t4\tskipped: over 85% of the disk\n")
+            _, extra = score(night)
+            want = ("bigwrite-90g-t4 skipped by the disk guard on dittofs-nfs and on knfsd, "
+                    "each in a repeat the other measured: dropped from the figure")
+            self.assertIn(want, extra["failures"], f"failures {extra['failures']}, want one naming both sides")
+            self.assertEqual(extra["dropped"], [], "a point one side measured in each repeat is no both-sides drop")
         finally:
             shutil.rmtree(work)
 

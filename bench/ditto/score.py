@@ -500,18 +500,20 @@ def main():
         # all, decide nothing on their own — those both fall to the note below. The side that
         # skipped is kept: DittoFS filling the disk is its journal and metadata footprint, while
         # the baseline filling it is the host's room — two different findings under one name.
-        for r in ditto_skips.get(n, ()):  # the DittoFS side skipped, the baseline measured
-            if values.get(n, {}).get("knfsd", {}).get(r, 0) > 0:
-                one_sided[n] = "dittofs-nfs"
-                break
-        for r in base_skips.get(n, ()):  # the baseline skipped, the DittoFS side measured
-            if values.get(n, {}).get("dittofs-nfs", {}).get(r, 0) > 0:
-                one_sided[n] = "knfsd"
-                break
-    failures += [f"{n} skipped by the disk guard on {one_sided[n]} only: dropped from the figure"
+        # Each side is decided on its own, so a point one side skipped in one repeat and the
+        # other side in another names both.
+        if any(values.get(n, {}).get("knfsd", {}).get(r, 0) > 0 for r in ditto_skips.get(n, ())):
+            one_sided.setdefault(n, []).append("dittofs-nfs")  # DittoFS skipped, the baseline measured
+        if any(values.get(n, {}).get("dittofs-nfs", {}).get(r, 0) > 0 for r in base_skips.get(n, ())):
+            one_sided.setdefault(n, []).append("knfsd")  # the baseline skipped, DittoFS measured
+    failures += [f"{n} skipped by the disk guard on "
+                 + (f"{one_sided[n][0]} only" if len(one_sided[n]) == 1
+                    else " and on ".join(one_sided[n]) + ", each in a repeat the other measured")
+                 + ": dropped from the figure"
                  for n in sorted(one_sided)]
-    notes = [f"{n}: dropped from the figure"
-             for n in sorted(skipped_anywhere - set(one_sided))]
+    # The points both sides skipped, by name alone: the summary line says what happened to them.
+    dropped = sorted(skipped_anywhere - set(one_sided))
+    notes = []
 
     repeats = sorted((rdir.rsplit("/r", 1)[1] for rdir in glob.glob(f"{run}/r[0-9]*")), key=int)
     figures, incomplete = {}, {}
@@ -681,7 +683,7 @@ def main():
     harness = open(f"{run}/harness").read().strip() if os.path.exists(f"{run}/harness") else ""
     extra = {"night": night, "mode": mode, "commit": commit, "harness": harness,
              "score": score, "figures": figures, "flags": flags, "failures": failures,
-             "notes": notes, "uncompared": uncompared, "uncompared_reasons": uncompared_reasons,
+             "dropped": dropped, "notes": notes, "uncompared": uncompared, "uncompared_reasons": uncompared_reasons,
              "unbanded": unbanded, "drives": drive_wear(run)}
     tests = [{"name": f"{s['step']} {s['target']} r{s['repeat']}".replace(" - r-", ""), "suite": ["ditto-nightly"],
               "status": {"ok": "passed", "skipped": "skipped"}.get(s["status"], "failed"), "rawStatus": s["status"],
@@ -771,8 +773,10 @@ def main():
     if failures:
         old = len(failures) - len(new_failures)
         lines.append("Failed: " + ("; ".join(new_failures) or "nothing new") + (f" ({old} failing this week already)" if old else ""))
+    if dropped:
+        lines.append("Skipped by the disk guard, dropped from the figure: " + ", ".join(dropped))
     if notes:
-        lines.append("Skipped by the disk guard: " + "; ".join(notes))
+        lines.append("; ".join(notes))
     if uncompared:
         no_value = [one(f) for f in uncompared if uncompared_reasons[f] == "no value"]
         diff_sets = [one(f) for f in uncompared if uncompared_reasons[f] == "different point sets"]

@@ -147,6 +147,9 @@ same bot, the same channel. The bot's token and channel are `slack-token` and `s
   flagged or failing any more", and closes the alert.
 - Any other night stays in the thread: one that repeats flags or failures while the alert is
   open, and a quiet one with no alert open.
+- A night that exits 3 at the known failure (#7230) posts the same summary under a warning line
+  naming the SMB refusal. With a flag it alerts as above; with none it stays in the thread and
+  leaves the alert as it stands, so the refusal repeating every night is no news.
 
 Smoke runs and calibration nights never post.
 
@@ -225,9 +228,9 @@ recorded residual of comparing against a v3-serving kernel.
 
 One wide listener the packages themselves leave behind: `nfs-common` enables
 `rpcbind.socket`, which answers on every interface, port 111 both transports. The night
-needs it now — both v3 servers register their MOUNT services with it, and the knfsd mount
-asks it for both ports — and `setup.sh` leaves it enabled, so both targets refuse up front
-when a host had turned it off (`systemctl enable --now rpcbind.service rpcbind.socket`).
+needs it now — knfsd's mountd registers its MOUNT service with it, and the knfsd mount asks
+it for both ports; the node registers nothing, and its mount names both ports — and `setup.sh`
+leaves it enabled, so the knfsd target refuses up front when a host had turned it off (`systemctl enable --now rpcbind.service rpcbind.socket`).
 The night's own listeners are asserted; the host's is audible to the same check, so a first
 night's summary (its `host-before.txt` carries the full listening table) shows the host
 what stays standing on its behalf.
@@ -251,9 +254,9 @@ cron rather than `setup.sh cron`'s. There the checkout is `dt`'s, at develop's l
 `night.sh` runs it as it is, with no fetch and no hand-over, and also leaves `summary.json` and
 `slack.txt` in the cell's results. A step that fails or times out, a night that can't be
 scored, or one whose summary carries any failure at all or is missing either figure, makes
-`night.sh` exit 1, which fails the cell; a flag doesn't. A night whose only failure is one of
-DittoFS's two starts refused at a refusal of its own — the SMB mount's ENOTSUP while RFC 22's
-negotiation is not landed, the one live today — with both baselines measured in every area
+`night.sh` exit 1, which fails the cell; a flag doesn't. A night whose only failure is
+DittoFS's SMB start refused at the mount's ENOTSUP, while RFC 22's negotiation is not landed,
+with both baselines measured in every area
 and each point above zero in every repeat, exits 3, the state `known.yaml`'s entry (#7230)
 excuses; any other status its `exited 3` would match (3, or 30 to 39) leaves as 1.
 A run that never takes the lock exits 75.
