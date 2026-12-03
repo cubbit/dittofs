@@ -91,8 +91,8 @@ type Clients interface {
 	// Disconnect ends one session of client cl as end says: SMB LOGOFF or
 	// a failed re-authentication's teardown with Logoff, closing every open
 	// of the session; the end of its last channel without, keeping its
-	// durable opens for their Timeout; NFSv4.1 DESTROY_SESSION, whose
-	// session names no open, with Last only. Its closes run as a Close's do:
+	// durable opens for their Timeout; NFSv4.1 DESTROY_SESSION, which
+	// closes no open, with Last only. Its closes run as a Close's do:
 	// locks released, waiters served, delete-on-close and orphaned content
 	// released. Last marks this node's last session of cl: once the closes
 	// have run, it removes the node from the record's sessions in the same

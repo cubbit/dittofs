@@ -632,6 +632,49 @@ func TestLastDisconnectLetsDestroyThrough(t *testing.T) {
 	}
 }
 
+// The last Disconnect of an NFSv4.1 client's session closes none of its
+// opens, which are the client ID's (RFC 8881 §2.10.2.2, §18.37.3): Destroy
+// is then ErrClientBusy, the session is ended, so no open attaches to it,
+// the open and its lock state serve the client's next session and keep
+// their mark, and once the open is closed Destroy succeeds.
+func TestNFSv41SessionEndKeepsItsOpens(t *testing.T) {
+	f := newFixture(t)
+	alice := entity.NewUser()
+	id := f.connect(t, nfs("laptop", 1, alice))
+	rec, err := f.AddSession(ctx, id, nodeOf(s1), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	on := Caller{Client: id, Principal: alice, Sessioned: true}
+	file := anyFile()
+	o := f.mustOpen(t, on, file, OpenRequest{Access: rd, Session: s1})
+	ls := f.mustLock(t, on, file, LockReq{Owner: owner(on, "lo"), Open: refOf(o), Ranges: []LockRange{x(0, 10)}, Seqs: Seqs{NewOwner: 1}})
+	if _, err := f.Disconnect(ctx, id, s1, SessionEnd{Last: true, Gen: rec.Reach.GenOf(nodeOf(s1))}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Destroy(ctx, Caller{Client: id, Principal: alice}); !errors.Is(err, ErrClientBusy) {
+		t.Fatalf("Destroy with the open held: %v, want ErrClientBusy", err)
+	}
+	if _, err := f.open(on, anyFile(), OpenRequest{Access: rd, Session: s1}); !errors.Is(err, ErrStaleClient) {
+		t.Errorf("an open on the ended session: %v, want ErrStaleClient", err)
+	}
+	locked := OpenRef{Kind: RefLocked, State: ls.Ref, Handle: handle(file.ID)}
+	for name, ref := range map[string]OpenRef{"open": refOf(o), "lock state": locked} {
+		if err := f.Checks().CheckIO(ctx, on, file, ref, br(0, 1), entity.ReadData); err != nil {
+			t.Errorf("I/O through the %s on the next session: %v", name, err)
+		}
+		bare := on
+		bare.Sessioned = false
+		if err := f.Checks().CheckIO(ctx, bare, file, ref, br(0, 1), entity.ReadData); !errors.Is(err, ErrNotYoursSessioned) {
+			t.Errorf("I/O through the %s with no session: %v, want ErrNotYoursSessioned", name, err)
+		}
+	}
+	f.close(t, on, o)
+	if err := f.Destroy(ctx, Caller{Client: id, Principal: alice}); err != nil {
+		t.Errorf("Destroy after the close: %v", err)
+	}
+}
+
 // A Reach.Sessions entry recorded under an earlier start's node epoch counts
 // as absent: after a restart the client's Destroy goes through, though the
 // entry is still written, and a session recorded again keeps it busy.
