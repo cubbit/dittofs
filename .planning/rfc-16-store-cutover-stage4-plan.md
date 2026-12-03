@@ -560,19 +560,21 @@ this epic implements: one image and two Linux tarballs.
 
 ### 6.1 Deferral ledger
 
+A row whose Owner reads "dropped until asked" has no owner and no issue: nothing plans it, and the row stays so the reason stays readable. A demand for one opens a new issue that cites the row.
+
 | Deferred | Why | Owner | Trigger |
 | --- | --- | --- | --- |
 | Renaming `pkg/metadata/kvstore` to `pkg/metadata` (RFC 16 §3.2's names), D6 | 209 importing files while four lanes have open PRs against them | stage 7, the cutover (#3119) | the RFC 18, 20 and 23 lanes have no open PR against `feat/storage-v2` |
-| A converter from v1 data | route B: new installations only (#3119, 16 Oct) | unowned (its own RFC, none yet), as the RFC 1 and RFC 17 plans' ledgers hold it | demand for one |
-| deb, rpm, Homebrew and Scoop packages of the FoundationDB build (D3) | Apple publishes `foundationdb-clients` only on its GitHub releases, so a package cannot depend on it | unowned | `foundationdb-clients` reaches a distribution repository, or a user asks for a package |
-| A FoundationDB build for macOS or Windows (D3) | no release-1 user; the Go binding links Apple's per-OS client, which CI does not install | the cluster stage | a cluster node on either OS |
-| FoundationDB's multi-version client (`external_client_directory`), to reach a cluster on another minor version | release 1 pins 7.3 end to end | the cluster stage | a cluster on a version other than 7.3 |
+| A converter from v1 data | route B: new installations only (#3119, 16 Oct) | dropped until asked (decided 3 Dec): reopened as a new issue on demand | demand for one |
+| deb, rpm, Homebrew and Scoop packages of the FoundationDB build (D3) | Apple publishes `foundationdb-clients` only on its GitHub releases, so a package cannot depend on it | dropped until asked (decided 3 Dec): reopened as a new issue on demand | `foundationdb-clients` reaches a distribution repository, or a user asks for a package |
+| A FoundationDB build for macOS or Windows (D3) | no release-1 user; the Go binding links Apple's per-OS client, which CI does not install | dropped until asked (decided 3 Dec): reopened as a new issue on demand | a cluster node on either OS |
+| FoundationDB's multi-version client (`external_client_directory`), to reach a cluster on another minor version | release 1 pins 7.3 end to end | dropped until asked (decided 3 Dec): reopened as a new issue on demand | a cluster on a version other than 7.3 |
 | A FoundationDB cluster with TLS in CI (T3.2 tests the options, not a TLS handshake) | `cluster.sh` starts no TLS cluster | RFC 29 harness | `cluster.sh` gains a TLS mode |
 | Protocol suites (pjdfstest, pynfs, smbtorture) on a FoundationDB profile (D1) | release 1's conformance profile is `badger-s3` (RFC 29 §4.3) | the cluster stage | a cluster profile is added to `test/suites.yaml` |
 | The FoundationDB image in the Kubernetes operator | the operator is RFC 30's, and it drives v1's API today | RFC 30's plan | that plan |
-| `metadata.foundationdb.prefix`, so several installations share one cluster (D7) | an installation owns its whole cluster: less surface, and no release-1 user shares one; the key needs an RFC 13 Appendix C edit before any code | RFC 13 (rif) | an operator needing a shared cluster |
-| `packages.dfs-foundationdb` in the flake: `buildGoModule` with `tags = [ "foundationdb" ]` and nixpkgs' `foundationdb`, Linux only (D3) | D3 ships one image and two tarballs; nix users build from the dev shell, which already holds the client (`flake.nix:299-302`) | unowned | a nix user asks for the package |
-| A `latest-foundationdb` image tag beside `<tag>-foundationdb` (D3) | D3 names one tag per release; a moving tag is a second promise to keep | unowned | a user asks to track the newest FoundationDB image |
+| `metadata.foundationdb.prefix`, so several installations share one cluster (D7) | an installation owns its whole cluster: less surface, and no release-1 user shares one; the key needs an RFC 13 Appendix C edit before any code | dropped until asked (decided 3 Dec): reopened as a new issue on demand | an operator needing a shared cluster |
+| `packages.dfs-foundationdb` in the flake: `buildGoModule` with `tags = [ "foundationdb" ]` and nixpkgs' `foundationdb`, Linux only (D3) | D3 ships one image and two tarballs; nix users build from the dev shell, which already holds the client (`flake.nix:299-302`) | dropped until asked (decided 3 Dec): reopened as a new issue on demand | a nix user asks for the package |
+| A `latest-foundationdb` image tag beside `<tag>-foundationdb` (D3) | D3 names one tag per release; a moving tag is a second promise to keep | dropped until asked (decided 3 Dec): reopened as a new issue on demand | a user asks to track the newest FoundationDB image |
 | The start check over a FoundationDB cluster without opening it through `fdbkv.Open`, which would retire the clock ceiling it writes into a foreign cluster before refusing it (`fdbkv.go:101-108`, D4) | `Open` raises the ceiling before it returns, so no `Now` precedes a durable ceiling; a read-only open would need its own path through `fdbkv` | unowned | an operator reports the stray key, or the `metadata.foundationdb.prefix` row lands and a cluster can hold other installations |
 | The start check reading a Badger store without opening it, which would retire `badgerkv`'s ceiling write over a v1 store (`badgerkv.go:71-78`) | Badger cannot open read-only after an unclean close | unowned | Badger opens read-only after an unclean close |
 | The compose file's v1 bootstrap, `docker/bootstrap.sh` and its `docker-compose.yml` service | it drives v1's API; the v2 image needs `dfs init` as an explicit step first | RFC 23's plan, its D13 | the v2 image or compose work |
