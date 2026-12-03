@@ -501,7 +501,10 @@ func (r *Run) settleReadOnly() error {
 // them to the model, from the sync that reached its segment's fsync: the fsync
 // that seals the segment when a write rolls it passes, so no write fails a
 // window. It reads them only while a window is armed, since no other step
-// loses a record.
+// loses a record the model has not decided already: a DropOlder's superseded
+// losses are the drop its own step applied, published once their records
+// sync — at a later step's sync, a window's among them — so the drain passes
+// over them.
 func (r *Run) drain() error {
 	if !r.armed {
 		return nil
@@ -513,7 +516,7 @@ func (r *Run) drain() error {
 			continue
 		}
 		r.lost = ev.SeqNum
-		if ev.AtOpen {
+		if ev.AtOpen || ev.Reason == journal.LossSuperseded {
 			continue
 		}
 		if err := r.m.Lose(ev); err != nil {
