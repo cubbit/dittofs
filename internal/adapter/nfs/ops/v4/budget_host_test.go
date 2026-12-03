@@ -17,6 +17,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/resources"
+	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
@@ -177,6 +178,16 @@ func (s *budgetServer) another(t *testing.T) *budgetServer {
 func budgetNode(t *testing.T, rows ...*core.Op) *budgetServer {
 	t.Helper()
 
+	mem := memory.New(t)
+
+	return budgetNodeOver(t, mem, mem, rows...)
+}
+
+// budgetNodeOver is budgetNode with svc, a wrapper of mem, as the node's
+// service.
+func budgetNodeOver(t *testing.T, svc vfs.Service, mem *memory.Service, rows ...*core.Op) *budgetServer {
+	t.Helper()
+
 	b := adaptertest.Budgets()
 
 	// The session a test makes holds its charge on the Connection budget for as
@@ -186,7 +197,7 @@ func budgetNode(t *testing.T, rows ...*core.Op) *budgetServer {
 	held.Connection = nil
 	adaptertest.CheckLeaks(t, &held)
 
-	n := serveLoop(t, b, memory.New(t), func(h *Handlers) *core.OpTable {
+	n := serveLoopOver(t, b, svc, mem, func(h *Handlers) *core.OpTable {
 		ts := Table(h)
 		members := ts.Ops[wire.ProcCompound].Members
 

@@ -303,12 +303,14 @@ func TestCommitAnswersCommitsVerifier(t *testing.T) {
 }
 
 // A Write answering ErrDelay, of DelayCommit, a stable write whose sync may
-// have lost it, or of DelayCapacity, a transient refusal, is NFS4ERR_DELAY,
-// never success nor no space (RFC 21 sections 9.1 and 11.5).
+// have lost it, of DelayCapacity, a transient refusal, or of DelayClone, a
+// write held behind a clone past its hold or its session's places, is
+// NFS4ERR_DELAY, never success nor no space (RFC 21 sections 9.1, 9.3 and
+// 11.5).
 func TestWriteDelaysAreDelay(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	h := newFile(t, rn, "f", vfs.CreateArgs{Kind: vfs.CreateRegular})
-	for _, cause := range []vfs.DelayCause{vfs.DelayCommit, vfs.DelayCapacity} {
+	for _, cause := range []vfs.DelayCause{vfs.DelayCommit, vfs.DelayCapacity, vfs.DelayClone} {
 		rn.Faults.Fail(vfs.OpWrite, &vfs.Delay{Cause: cause})
 		if got := member(t, rn, rn.Mem.Admin(), 1, h, codeWrite, writeArgsOf(anonymous, 0, fileSync, []byte("x")), writeDue); !bytes.Equal(got, opHead(codeWrite, statusDelay)) {
 			t.Errorf("a Write delayed for %v answered %x, want %x", cause, got, opHead(codeWrite, statusDelay))

@@ -23,3 +23,21 @@ func Hold(ctx context.Context) (max time.Duration, ok bool) {
 	max, ok = ctx.Value(holdKey{}).(time.Duration)
 	return max, ok
 }
+
+// waitGateKey keys the wait gate a call carries, as holdKey keys its hold.
+type waitGateKey struct{}
+
+// WithWaitGate lets the caller admit a call's waiting behind a running clone
+// or copy chunk as it begins: the service calls admit once, before the call's
+// first wait; ok false answers ErrDelay(DelayClone) at once, and release is
+// called once, when the call returns after its last wait. A call that never
+// waits never calls admit, and one with no gate waits within its hold alone.
+func WithWaitGate(ctx context.Context, admit func() (release func(), ok bool)) context.Context {
+	return context.WithValue(ctx, waitGateKey{}, admit)
+}
+
+// WaitGate returns the gate WithWaitGate set, and false when the call has none.
+func WaitGate(ctx context.Context) (admit func() (release func(), ok bool), ok bool) {
+	admit, ok = ctx.Value(waitGateKey{}).(func() (func(), bool))
+	return admit, ok && admit != nil
+}

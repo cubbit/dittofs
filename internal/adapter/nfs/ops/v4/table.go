@@ -265,11 +265,12 @@ func Table(h *Handlers) *core.OpTable {
 			core.Hooks[listxattrsArgs]{Bound: listxattrsBound})),
 		removeXattrRow,
 	)
+	h.wrapGates(members)
 	wrapBounds(members)
-	members.Ops[opRead] = wrapBound(from(0, core.Row[readArgs, readRes](opRead, "READ", core.NeedsFH, h.read,
-		core.Hooks[readArgs]{Bound: readBound})), true)
-	members.Ops[opReadPlus] = wrapBound(from(2, core.Row[readArgs, readPlusRes](opReadPlus, "READ_PLUS", core.NeedsFH, h.readPlus,
-		core.Hooks[readArgs]{Bound: readPlusBound})), true)
+	members.Ops[opRead] = wrapBound(h.wrapGate(from(0, core.Row[readArgs, readRes](opRead, "READ", core.NeedsFH, h.read,
+		core.Hooks[readArgs]{Bound: readBound}))), true)
+	members.Ops[opReadPlus] = wrapBound(h.wrapGate(from(2, core.Row[readArgs, readPlusRes](opReadPlus, "READ_PLUS", core.NeedsFH, h.readPlus,
+		core.Hooks[readArgs]{Bound: readPlusBound}))), true)
 	members.ReadOp, members.EncodeResult = readOp, encodeResult
 	t := core.NewOpTable(compoundErrors(), false, nullRow, &core.Op{
 		Code:       wire.ProcCompound,

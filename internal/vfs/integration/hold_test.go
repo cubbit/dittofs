@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,9 +22,14 @@ import (
 // test reads reached to know a call is waiting behind a clone. A call past
 // reached's room is not delivered, so a filesystem that waits again and again
 // fails a test on its assertion rather than blocking here.
+//
+// spurious, set by a test, answers that many waits at once with nil while the
+// clone still runs, a fault on cue: a wait that ends before its clone, after
+// which the call meets the clone again.
 type awaiting struct {
 	filesystem.Content
-	reached chan entity.FileID
+	reached  chan entity.FileID
+	spurious atomic.Int32
 }
 
 func (a *awaiting) AwaitClones(ctx context.Context, f entity.FileID) error {
@@ -31,6 +37,10 @@ func (a *awaiting) AwaitClones(ctx context.Context, f entity.FileID) error {
 	case a.reached <- f:
 	default:
 	}
+	if a.spurious.Add(-1) >= 0 {
+		return nil
+	}
+	a.spurious.Store(0)
 	return a.Content.AwaitClones(ctx, f)
 }
 
@@ -248,5 +258,76 @@ func TestV29Clone(t *testing.T) {
 	}
 	if got, err := c.readAt(t, snap, 1<<20, 2); err != nil || !bytes.Equal(got, []byte{0, 0}) {
 		t.Errorf("the snapshot at 1 MiB reads %q, %v; want the hole the clone read there", got, err)
+	}
+}
+
+// gateCount is a wait gate that admits or refuses as told, and counts the
+// admits it was asked and the places given back: the caller's input, as an
+// adapter's session is.
+type gateCount struct {
+	refuse           bool
+	admits, releases atomic.Int32
+}
+
+func (g *gateCount) admit() (func(), bool) {
+	g.admits.Add(1)
+	if g.refuse {
+		return nil, false
+	}
+	return func() { g.releases.Add(1) }, true
+}
+
+// The service asks a call's wait gate once, just before the call's first wait
+// behind a clone, and calls its release once, as the call returns: a call with
+// a zero hold asks none and answers DelayClone at once; a gate that refuses
+// answers DelayClone at once, no wait begun; one that admits keeps its one
+// place through every wait, a second meeting of the clone after a wait that
+// ended early included, and gets it back once the clone ends and the call
+// completes.
+func TestHeldAsksTheWaitGateOnce(t *testing.T) {
+	c, a := composeAwaiting(t, 8)
+	src := c.written(t, "src", c.FS.Admin.Principal, 0o644, []byte("abcdefgh"))
+	dst := c.written(t, "dst", c.FS.Admin.Principal, 0o644, []byte("01234567"))
+	cloned, release := c.startClone(t, src, dst, vfs.Extent{Len: 4})
+	ctx, cancel := context.WithTimeout(t.Context(), backstop)
+	defer cancel()
+	write := func(ctx context.Context, g *gateCount) error {
+		_, err := c.fs.Write(vfs.WithWaitGate(ctx, g.admit), c.admin, vfs.Anonymous(dst), 0, []byte("wxyz"), vfs.Unstable)
+		return err
+	}
+
+	zero := &gateCount{}
+	if err := write(vfs.WithHold(ctx, 0), zero); !errors.Is(err, delayClone) || zero.admits.Load() != 0 {
+		t.Errorf("a write with WithHold(0): %v, %d asks of its gate; want DelayClone and none", err, zero.admits.Load())
+	}
+
+	refusing := &gateCount{refuse: true}
+	if err := write(vfs.WithHold(ctx, hold), refusing); !errors.Is(err, delayClone) {
+		t.Errorf("a write its gate refuses: %v, want DelayClone at once", err)
+	}
+	if got := refusing.admits.Load(); got != 1 {
+		t.Errorf("a write its gate refuses asked it %d times, want 1", got)
+	}
+	if len(a.reached) != 0 {
+		t.Error("a write its gate refused waited behind the clone, want DelayClone at once")
+	}
+
+	admitting := &gateCount{}
+	a.spurious.Store(1)
+	held := make(chan error, 1)
+	go func() { held <- write(vfs.WithHold(ctx, hold), admitting) }()
+	a.waits(t, 2, "the admitted write, woken once before the clone ends")
+	if got, back := admitting.admits.Load(), admitting.releases.Load(); got != 1 || back != 0 {
+		t.Errorf("while the admitted write waits: %d asks, %d releases; want 1 ask and none given back", got, back)
+	}
+	release()
+	if err := answer(t, cloned, "the clone"); err != nil {
+		t.Fatalf("the clone once released: %v", err)
+	}
+	if err := answer(t, held, "the admitted write"); err != nil {
+		t.Errorf("the admitted write once the clone ended: %v, want it to complete", err)
+	}
+	if got, back := admitting.admits.Load(), admitting.releases.Load(); got != 1 || back != 1 {
+		t.Errorf("once the admitted write returned: %d asks, %d releases; want 1 of each", got, back)
 	}
 }

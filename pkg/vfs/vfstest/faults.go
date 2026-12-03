@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/netip"
 	"sync"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -126,6 +127,12 @@ type Hold struct {
 	reached chan struct{}
 	release chan struct{}
 	once    sync.Once
+	clone   bool // set by Clone, before the call arrives
+
+	// the hold the call's context carried as it arrived, written before
+	// reached is closed and read after it
+	max    time.Duration
+	hasMax bool
 
 	// what the call answers once it stops waiting, set before Release or
 	// before the call's context ends: both are read after the wait.
@@ -143,8 +150,65 @@ func (h *Hold) Fail(err error) { h.err = err }
 // context ends. It does nothing for a call of another method.
 func (h *Hold) AnswerRenew(st vfs.ClientStatus) { h.answer = &st }
 
-// Reached is closed once the held call has arrived and is waiting.
+// Reached is closed once the held call has arrived and is waiting, or, held
+// by Clone, once its wait was refused.
 func (h *Hold) Reached() <-chan struct{} { return h.reached }
+
+// Bound reports the hold the held call's context carried as it arrived
+// (vfs.Hold), and false where it carried none. Read it once Reached is closed.
+func (h *Hold) Bound() (max time.Duration, ok bool) { return h.max, h.hasMax }
+
+// Clone makes the held call wait as the service waits behind a running clone,
+// a delay on cue: with no hold, or a zero one, it answers ErrDelay with
+// DelayClone at once; otherwise it asks the context's wait gate
+// (vfs.WithWaitGate) once, as the service does before its first wait, and
+// answers that ErrDelay at once where the gate refuses; otherwise it waits for
+// Release, at most the hold and until the context ends, answering that
+// ErrDelay past either, and gives the gate's place back as the wait ends,
+// before the call passes through to inner. Call it before the call arrives.
+func (h *Hold) Clone() *Hold {
+	h.clone = true
+	return h
+}
+
+// cloneDelay is what a wait behind a clone answers when it is refused or runs
+// out.
+var cloneDelay = &vfs.Delay{Cause: vfs.DelayClone}
+
+// wait is how the held call waits: for Release or the end of ctx, or, held by
+// Clone, as Clone says; it answers the error the call stops waiting with.
+func (h *Hold) wait(ctx context.Context) error {
+	h.max, h.hasMax = vfs.Hold(ctx)
+	if !h.clone {
+		close(h.reached)
+		select {
+		case <-h.release:
+		case <-ctx.Done():
+		}
+		return h.err
+	}
+	if h.max <= 0 {
+		close(h.reached)
+		return cloneDelay
+	}
+	if admit, gated := vfs.WaitGate(ctx); gated {
+		release, ok := admit()
+		if !ok {
+			close(h.reached)
+			return cloneDelay
+		}
+		defer release()
+	}
+	held, cancel := context.WithTimeout(ctx, h.max)
+	defer cancel()
+	close(h.reached)
+	select {
+	case <-h.release:
+		return h.err
+	case <-held.Done():
+		return cloneDelay
+	}
+}
 
 // Release lets the held call through, or the call yet to arrive straight
 // through. A second Release does nothing.
@@ -183,12 +247,7 @@ func (f *FaultService) run(ctx context.Context, a *fault) error {
 	case a == nil:
 		return nil
 	case a.hold != nil:
-		close(a.hold.reached)
-		select {
-		case <-a.hold.release:
-		case <-ctx.Done():
-		}
-		return a.hold.err
+		return a.hold.wait(ctx)
 	}
 	return a.err
 }

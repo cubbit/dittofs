@@ -170,9 +170,12 @@ func (sh *shared) attemptAt(ctx context.Context) (time.Time, *requestCtx) {
 // decision: in a table that holds, the time from the attempt's start to the
 // deadline the clone wait's row returned at the request's arrival, and none
 // where no row holds the clone wait; elsewhere the time left to the
-// attempt's deadline. NFSv4.1's bound by a quarter of its slots comes with
-// the slots, so until then an NFSv4.1 call waits its whole deadline.
-// Overturned if a table must bound the clone wait apart from its hold.
+// attempt's deadline, always passed, so every held call is bounded by its own
+// deadline and none is refused for want of a session. How many of a
+// session's calls wait at once is not a hold: the NFS adapter puts the
+// session's wait gate (vfs.WithWaitGate) beside this hold, and the service
+// asks it as a wait begins. Overturned if a table must bound the clone wait
+// apart from its hold.
 func (sh *shared) withHold(ctx context.Context, rc *requestCtx, at time.Time) context.Context {
 	if rc != nil && rc.holds {
 		if rc.clone.IsZero() {
