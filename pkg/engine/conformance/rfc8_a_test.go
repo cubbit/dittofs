@@ -76,6 +76,13 @@ func TestRFC8A_JournalAuthority(t *testing.T) {
 	ctx := t.Context()
 	h, id := f.File("a")
 	p := []byte("the journal is the authority")
+	// The journal's worker arms the sync bound's timer some time after the
+	// write answers, and an advance that lands first fires nothing. Nothing
+	// else in this row waits exactly a sync bound, so the first such wait
+	// asked for after the write is the bound's timer for it. A count of every
+	// pending wait cannot name it: any other loop that re-arms on a wake
+	// leaves its earlier wait pending, and the count never settles.
+	bound := f.Clock.Armed(journal.SyncBound)
 	write(t, f, id, 0, p)
 
 	served := func(when string) {
@@ -95,12 +102,12 @@ func TestRFC8A_JournalAuthority(t *testing.T) {
 
 	// The sync bound is shorter than the existence age, so the write is made
 	// durable and its existence is still uncommitted when the crash comes:
-	// only recovery can commit it. The journal's worker arms the bound's timer
-	// some time after the write answers, and an advance that lands first fires
-	// nothing. The open-state sweep and the idle sealer are pending from the
-	// start and the group commit arms one for the write, so the count names
-	// the sync's timer only at four.
-	eventually(t, "the sync bound's timer is set", func() bool { return f.Clock.Pending() == 4 })
+	// only recovery can commit it.
+	select {
+	case <-bound:
+	case <-time.After(10 * time.Second): // a backstop: the worker arms the timer in real time
+		t.Fatalf("the sync bound's timer is set: not within 10s, %d waits pending", f.Clock.Pending())
+	}
 	f.Clock.Advance(journal.SyncBound)
 	eventually(t, "the write is durable within the sync bound", func() bool { return durable(f, p) })
 	f.Crash()
