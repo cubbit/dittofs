@@ -790,8 +790,10 @@ func join(parts ...[]byte) []byte {
 // after PUTROOTFH with arguments NFSv4.1 lays out, is answered
 // NFS4ERR_OP_ILLEGAL with OP_ILLEGAL as its result's operation, the COMPOUND
 // ending there; SECINFO_NO_NAME, the one with arguments of its own, sent with
-// none and a GETATTR after it, the same (RFC 21 section 11.5, RFC 8881
-// section 16.2.3).
+// none, the same, with a GETATTR after it, as the last member, and with a
+// GETATTR of a three-word bitmap after it: its version is judged before its
+// arguments are read, so it takes every byte after its code (RFC 21 section
+// 11.5, RFC 8881 section 16.2.3).
 func TestLoopbackNFSv41OperationsAreIllegalUnderNFSv40(t *testing.T) {
 	b := adaptertest.Budgets()
 	adaptertest.CheckLeaks(t, b)
@@ -815,9 +817,20 @@ func TestLoopbackNFSv41OperationsAreIllegalUnderNFSv40(t *testing.T) {
 		{"SET_SSV", newLoopCompound(t, 0).op(codePutRootFH).raw(codeSetSSV, join(opaque(nil), opaque(nil)))},
 		// SECINFO_NO_NAME's style takes GETATTR's code, so this case answers the
 		// same whether a member is decoded before its minor version is checked
-		// or after: it shows the version's refusal, not the order of the two.
+		// or after: it shows the version's refusal, not the order of the two,
+		// which the two cases after it show.
 		{"SECINFO_NO_NAME with no arguments, a GETATTR after it", newLoopCompound(t, 0).op(codePutRootFH).op(codeSecInfoNoName).
 			op(codeGetAttr, askFor(bitType))},
+		// Decoded before its version is checked, the last member runs out of
+		// bytes for its style and is answered NFS4ERR_BADXDR.
+		{"SECINFO_NO_NAME with no arguments, the last member", newLoopCompound(t, 0).op(codePutRootFH).op(codeSecInfoNoName)},
+		// suppattr_exclcreat is numbered in a bitmap4's third word. With every
+		// member decoded before any member's version is checked, the style takes
+		// GETATTR's code, the bitmap's length is read as ACCESS's code, ACCESS's
+		// mask takes the bitmap's first word, and the two words left trail the
+		// last member, so the COMPOUND is refused whole with GARBAGE_ARGS.
+		{"SECINFO_NO_NAME with no arguments, a GETATTR of a three-word bitmap after it", newLoopCompound(t, 0).op(codePutRootFH).op(codeSecInfoNoName).
+			raw(codeGetAttr, bitmap(bitType, bitSuppattrExclcreat))},
 	} {
 		r := c.call.do(cl)
 		if r.status != statusOpIllegal || len(r.results) != 2 || r.results[0].op != codePutRootFH || r.results[0].status != statusOK {
