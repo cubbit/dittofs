@@ -89,9 +89,10 @@ const (
 )
 
 // The nfsstat4 values the adapter's tables answer with (RFC 21 section 11.5),
-// from RFC 7530 section 13, RFC 8881 section 15 and RFC 7862 section 11.1.
-// NFS4ERR_REP_TOO_BIG and NFS4ERR_TOO_MANY_OPS are NFSv4.1's; NFSv4.0 has
-// neither. NFS4ERR_UNION_NOTSUPP is NFSv4.2's.
+// from RFC 7530 section 13, RFC 8881 section 15, RFC 7862 section 11.1 and
+// RFC 8276 section 8.1. NFS4ERR_REP_TOO_BIG and NFS4ERR_TOO_MANY_OPS are
+// NFSv4.1's; NFSv4.0 has neither. NFS4ERR_UNION_NOTSUPP is NFSv4.2's, and so
+// are NFS4ERR_NOXATTR and NFS4ERR_XATTR2BIG, the extended attributes'.
 const (
 	NFS4ErrPerm              uint32 = 1     // NFS4ERR_PERM
 	NFS4ErrNoEnt             uint32 = 2     // NFS4ERR_NOENT
@@ -164,6 +165,8 @@ const (
 	NFS4ErrWrongType         uint32 = 10083 // NFS4ERR_WRONG_TYPE
 	NFS4ErrDelegRevoked      uint32 = 10087 // NFS4ERR_DELEG_REVOKED
 	NFS4ErrUnionNotSupp      uint32 = 10090 // NFS4ERR_UNION_NOTSUPP
+	NFS4ErrNoXattr           uint32 = 10095 // NFS4ERR_NOXATTR
+	NFS4ErrXattr2Big         uint32 = 10096 // NFS4ERR_XATTR2BIG
 )
 
 // The message types, reply states, accept states, reject states, auth stats

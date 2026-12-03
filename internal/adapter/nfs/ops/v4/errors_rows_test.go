@@ -155,6 +155,11 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"too-small":           {errListTooSmall, false},
 		"unread":              {errUnread, false},
 		"past-bound":          {errAttrsPastBound, false},
+		"Invalid(too-big)":    {&vfs.InvalidError{Cause: vfs.TooBig}, true},
+		"no-xattr":            {errNoXattr, false},
+		"xattr2big":           {errXattr2Big, false},
+		"bad-option":          {errBadOption, false},
+		"too-small-list":      {errTooSmallList, false},
 	}
 	cl := nfs40(t, rn, "c40") // OPEN's owner over NFSv4.0, a client it confirmed
 	ops := map[string]struct {
@@ -194,6 +199,10 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"COPY":            {codeCopy, vfs.OpCopy, copyArgsOf(anonymous, anonymous, 0, 0, 1), rn.Mem.Store.Root, nil, rn.Mem.Store.Root},
 		"CLONE":           {codeClone, vfs.OpClone, cloneArgsOf(anonymous, anonymous, 0, 0, 1), rn.Mem.Store.Root, nil, rn.Mem.Store.Root},
 		"READ_PLUS":       {codeReadPlus, vfs.OpSeek, readPlusArgsOf(anonymous, 0, 4), rn.Mem.Store.Root, nil, nil},
+		"GETXATTR":        {codeGetXattr, vfs.OpXattrs, opaque([]byte("a")), rn.Mem.Store.Root, nil, nil},
+		"SETXATTR":        {codeSetXattr, vfs.OpSetXattr, setxattrOf(optionEither, "a", "1"), rn.Mem.Store.Root, nil, nil},
+		"LISTXATTRS":      {codeListXattrs, vfs.OpXattrs, listxattrsOf(0, 1024), rn.Mem.Store.Root, nil, nil},
+		"REMOVEXATTR":     {codeRemoveXattr, vfs.OpRemoveXattr, opaque([]byte("a")), rn.Mem.Store.Root, nil, nil},
 		"OPENATTR":        {code: codeOpenAttr},
 		"DELEGPURGE":      {code: codeDelegPurge},
 		"SET_SSV":         {code: codeSetSSV},

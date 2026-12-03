@@ -11,15 +11,15 @@ import (
 // Every operation code whose ARGUMENTS XDR names CURRENT_FH reads the
 // current filehandle and answers NFS4ERR_MOVED to a move, written by hand
 // from the RFCs, not from movedOps: the operations' XDR tables (RFC 8881
-// section 18, RFC 7530 section 16, RFC 7862 section 15 for the NFSv4.2
-// operations served) write /* CURRENT_FH: ... */ in the arguments of each
-// of these, GETFH, LOOKUPP, READLINK and SAVEFH above a void,
-// OPEN's and WANT_DELEGATION's claims over the file they name, SECINFO_NO_
-// NAME's own style, RECLAIM_COMPLETE's one_fs, and OPEN_CONFIRM, RFC
-// 7530's alone, which 4.1 keeps for 4.0 only. The setters and restorers
-// (PUTFH, PUTPUBFH, PUTROOTFH, RESTOREFH, which writes SAVED_FH), the
-// client- and session-keeping operations and every code the minor versions
-// do not define name none and answer a move with silence.
+// section 18, RFC 7530 section 16, RFC 7862 section 15 and RFC 8276
+// section 8.4 for the NFSv4.2 operations served) write /* CURRENT_FH: ... */
+// in the arguments of each of these, GETFH, LOOKUPP, READLINK and SAVEFH
+// above a void, OPEN's and WANT_DELEGATION's claims over the file they name,
+// SECINFO_NO_NAME's own style, RECLAIM_COMPLETE's one_fs, and OPEN_CONFIRM,
+// RFC 7530's alone, which 4.1 keeps for 4.0 only. The setters and restorers (PUTFH,
+// PUTPUBFH, PUTROOTFH, RESTOREFH, which writes SAVED_FH), the client- and
+// session-keeping operations and every code the minor versions do not define
+// name none and answer a move with silence.
 func TestMovedOpsAreEveryOperationThatReadsTheCurrentFilehandle(t *testing.T) {
 	reads := map[uint32]string{
 		3: "ACCESS", 4: "CLOSE", 5: "COMMIT", 6: "CREATE", 8: "DELEGRETURN",
@@ -32,12 +32,13 @@ func TestMovedOpsAreEveryOperationThatReadsTheCurrentFilehandle(t *testing.T) {
 		48: "GETDEVICELIST", 49: "LAYOUTCOMMIT", 50: "LAYOUTGET",
 		51: "LAYOUTRETURN", 52: "SECINFO_NO_NAME", 56: "WANT_DELEGATION",
 		58: "RECLAIM_COMPLETE", 60: "COPY", 62: "DEALLOCATE", 68: "READ_PLUS",
-		69: "SEEK", 71: "CLONE",
+		69: "SEEK", 71: "CLONE", 72: "GETXATTR", 73: "SETXATTR", 74: "LISTXATTRS",
+		75: "REMOVEXATTR",
 	}
 
 	table := memberErrors()
 
-	for code := uint32(0); code <= 71; code++ {
+	for code := uint32(0); code <= 75; code++ {
 		s, reply, _, _ := table.Map(core.ErrMoved, &core.Op{Code: code}, 1)
 
 		name, reading := reads[code]
