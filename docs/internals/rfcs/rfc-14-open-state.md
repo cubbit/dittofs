@@ -224,7 +224,7 @@ type ReachNode struct {
 
 // SessionEnd is how Disconnect ends one session.
 type SessionEnd struct {
-	Logoff bool // SMB LOGOFF or a failed re-authentication's teardown: every open of the session closes, durable and persistent included; otherwise its last channel ended: volatile opens close, the rest start their Timeout (§8.1)
+	Logoff bool // SMB LOGOFF or a failed re-authentication's teardown: every open of the session closes, durable and persistent included; otherwise, for a client whose Recovery is reconnect (SMB), its last channel ended: volatile opens close, the rest start their Timeout (§8.1); an NFSv4.1 session's end closes none (§2.1)
 	Last   bool   // the node's last session of the client: removes the node's Reach.Sessions entry in the same step, if its Gen is still Gen
 	Gen    uint64 // with Last: the latest Gen the adapter holds for the entry when it decided last; a newer one means the node was listed again meanwhile: the entry stays and Disconnect returns its Gen
 }
@@ -352,6 +352,12 @@ the disconnected case are the adapter's, and end with the node's process; a `Ses
 (RFC 17 `Peers.Recall`), so it holds across nodes. NFSv4.1 keeps its back channel and
 the rule for moving it (`Reach.Callback`, §4.1); NLM's callbacks
 go to the address in the host's name, which nothing moves.
+
+**A session's end closes opens only for a client whose `Recovery` is
+reconnect.** A `Disconnect` ending the session of a client whose `Recovery` is
+not reconnect, an NFSv4.1 one, closes none of its opens: they are its client
+ID's, not the session's (RFC 8881 §2.10.2.2, §18.37.3), so its other
+sessions, and its next, still use them, and their mark (§2.2) stays.
 
 **A node's entry is kept once per node, never per session.** It leaves with the
 node's last session of the client, removed by the `Disconnect` that ends that
@@ -2492,11 +2498,14 @@ starts its `Timeout` as
 says.
 
 **(cluster) A lost gateway node is a disconnect at the lapse.** A lost node
-calls no `Disconnect`, so the primary treats every open whose `Session` belongs
-to a node whose node lease lapsed as disconnected at the lapse
+calls no `Disconnect`, so the primary treats an open of a client whose
+`Recovery` is reconnect as disconnected when the node lease of the node its
+`Session` names lapses
 ([RFC 11 §3.1](rfc-11-ownership.md#3.1%20The%20primary%20is%20fenced%20by%20an%20epoch)):
 its `Timeout` starts then, and a reconnect through another node finds it
-attached to no live session. `Session` names the gateway node, the node epoch
+attached to no live session. Any other client's opens are left alone: its
+state is tied to its client ID, not to a session (RFC 8881 §2.10.2.2), and
+its lease governs it (§4.1). `Session` names the gateway node, the node epoch
 the session was created under and the session ID, since each node numbers its
 sessions alone and a restarted node may number one again.
 
@@ -2927,8 +2936,8 @@ receiver's clock.
 
 **A close the table makes itself reaches the service.** A `Timeout` that
 passes, grace's end (§9.2), an expiry or revoke (§4.3), an app instance's
-replacement (§8.1), a `Disconnect` — the session's volatile opens at its
-last channel's end, every open of it at a `Logoff` (§2.1) — and a clone's
+replacement (§8.1), a `Disconnect` of an SMB session (the session's volatile
+opens at its last channel's end, every open of it at a `Logoff`, §2.1), and a clone's
 `CloneClose` (§9.2) close opens with no `Close` call to answer. Each such close releases the open's locks and serves
 the file's waiters as a `Close` does. When one leaves an orphan or a pending
 unlink, the table calls `Closed` once,
