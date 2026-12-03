@@ -747,9 +747,10 @@ and reads every scope's settings in pages of 256 through `AllSettings` (§2.1), 
 each moved settings generation does too (every `Setting` or `Secret` change and
 every write of `Installation.Join` raise it); what bounds its rate is open (§13). Each page is its own read transaction, so
 a write can land between two, and a walk could then mix two states of the
-store. The reconcile therefore reads `CFGGEN` before the first page, reports only
-that generation as applied, and reads it again after the last page: if it moved,
-it discards the walk and starts it again at the next poll.
+store. The reconcile therefore reads `CFGGEN` before the first page and again
+after the last page: if it moved, it discards the walk and walks again in the
+same pass. The pass reports as applied only the generation it read before
+its first walk, and the next poll reports the newer one.
 
 ### 2.4 What a node reports
 
@@ -2221,9 +2222,11 @@ in `e2e`, their Kerberos flavours in `e2e/kerberos`. No suite runs yet the multi
    `scan_above` case for the pass, and its `walk` case, either passing 100 ms
    brings the index back. The walk's own progress is unmeasured too: while writes
    raise the settings generation faster than a walk of many pages ends, §2.3 discards every walk and
-   the node's reconciled position stops until the writes pause. Whether the
-   restarts are bounded, and what a bounded walk falls back to, is open: one read
-   transaction over every page runs into the age past which a store aborts a
+   the node's reconciled position stops until the writes pause; since the walk
+   is taken again in the same pass, the share pass and the other positions wait
+   with it. Whether the restarts are bounded, and what a bounded walk falls back
+   to, is open: one read transaction over every page runs into the age past
+   which a store aborts a
    transaction ([RFC 16 §4.1](rfc-16-metadata-store.md#4.1%20One%20small%20interface%20per%20backend), `Limits`).
 
 ## Appendix A — prior art
