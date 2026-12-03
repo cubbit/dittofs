@@ -256,12 +256,12 @@ string, not by an ID the server gave; the record is therefore indexed by
 A request naming a known name with the same `Boot` and owner returns the
 existing client ID — through `Client.Pending` where the protocol confirms,
 keeping the ID (§2.9); with a new `Boot` it is a reboot, and expires the old ID
-once the new one is confirmed (§2.9), and a two-step client's `Connect` with no
-proposal never does (§2.9), but for a client whose `Recovery` is
+once the new one is confirmed (§2.9), but for a client whose `Recovery` is
 notice, which adopts its first state and is ended by a restart notice rather
-than by a `Connect` (§4.5); from another principal, where the record
-has an `Owner`, it is refused with `ErrClientInUse`, so a client cannot take
-over another's name.
+than by a `Connect` (§4.5); a two-step client's `Connect` with no proposal
+never reboots (§2.9); from another principal, where the record has an `Owner`,
+it is refused with `ErrClientInUse`, so a client cannot take over another's
+name.
 
 **`Owner` is a mapped principal, never a squashed one.** `Owner`, and every
 principal later compared with it, is the caller's principal as the one identity
@@ -1055,13 +1055,15 @@ or rebooted only by a confirm. A `Connect` with no proposal never creates its
 record and never changes its `Boot`. It succeeds only as a rebind: the name's
 confirmed record is found, not lapsed, holds the client ID the caller passes in
 `Client.HeldID`, and has the same `Boot`. The checks run in this order. A call
-that passes no ID is `ErrInvalid`, and reads no record. A lapsed record is then
-expired as the lease timer would expire it, and the call answers
+that passes no ID is `ErrInvalid`, and reads no record. A name with no
+confirmed record answers `ErrStaleClient` and writes none. A lapsed record is
+then expired as the lease timer would expire it, and the call answers
 `ErrStaleClient`. A call from another principal is next refused
-`ErrClientInUse`, as the principal check of §2.1 has it. Last, the held ID and
-the `Boot` are compared: a different ID, or a different `Boot`, answers
-`ErrStaleClient`. A one-step client (a notice client, or an SMB client that
-reconnects) keeps the rules of §2.1 and §4.5.
+`ErrClientInUse`, as the principal check of §2.1 has it, and so is a call that
+does not prove a protected record's owner. Last, the held ID and the `Boot` are
+compared: a different ID, or a different `Boot`, answers `ErrStaleClient`. A
+one-step client (a notice client, or an SMB client that reconnects) keeps the
+rules of §2.1 and §4.5.
 
 > decision: a two-step client's `Connect` with no proposal never creates or
 > reboots, for two reasons. RFC 8881 §18.36.4's first phase looks the client up
@@ -3138,7 +3140,7 @@ type FileKey struct {
 
 type Clients interface {
 	Propose(ctx, c Client, from netip.Addr) (Proposal, error)               // §2.9; changes no state; ErrDelay past the node's or the source's cap
-	Connect(ctx, c Client, p *Proposal) (id ClientID, gen uint64, err error) // nil p: confirmed in one step, except a two-step client (Recovery status or refusal), which is a rebind only: it succeeds when the record under the name is found, not lapsed, holds c.HeldID and has the same Boot; a lapsed record is expired and answers ErrStaleClient, a different ID or Boot answers ErrStaleClient, no HeldID is ErrInvalid, and ErrClientInUse is for another principal only (§2.9); a new Boot under a known name is a reboot only through a confirm for a two-step client (§2.9), and for a notice client is a reboot under §4.5; a notice client's zero Boot finds its record, and its record under 0 adopts the first nonzero Boot (§4.5); c.Existing: find only, ErrNotFound when the name has none; SMB: lists the calling node in Reach.Sessions, replacing an older-epoch entry, and returns its Gen (§2.1)
+	Connect(ctx, c Client, p *Proposal) (id ClientID, gen uint64, err error) // nil p: confirmed in one step, except a two-step client (Recovery status or refusal), which is a rebind only: it succeeds when the record under the name is found, not lapsed, holds c.HeldID and has the same Boot; no record under the name answers ErrStaleClient, a lapsed record is expired and answers ErrStaleClient, a different ID or Boot answers ErrStaleClient, no HeldID is ErrInvalid, and ErrClientInUse is for another principal, or a caller that does not prove a protected record's owner (§2.9); a new Boot under a known name is a reboot only through a confirm for a two-step client (§2.9), and for a notice client is a reboot under §4.5; a notice client's zero Boot finds its record, and its record under 0 adopts the first nonzero Boot (§4.5); c.Existing: find only, ErrNotFound when the name has none; SMB: lists the calling node in Reach.Sessions, replacing an older-epoch entry, and returns its Gen (§2.1)
 	Record(ctx, c ClientID) (Client, error)                                 // the record as written, Adapter included; changes nothing
 	ByName(ctx, p protocol.Kind, name []byte, who Principal) (c Client, found, sameOwner bool, err error) // the confirmed record under (p, name), through the table's index as Propose reads it, never a pending proposal; found false when there is none; sameOwner is whether who, the caller's mapped principal (§2.1), is the record's Owner or the record has none, the record returned either way so the caller can answer a verifier first; changes nothing: RFC 17's ClientByName
 	AddSession(ctx, c ClientID, node NodeID, prev, next []byte) (Client, error) // records node's session, listing node in Reach.Sessions as Connect does, and writes next as Adapter if it still equals prev; else ErrRecordChanged with the current record
@@ -3511,7 +3513,7 @@ Deleted numbers are not reused.
 | L70 | `CloneClose` returns once the hold is closed, and the freed file is served after the clone is answered. | Clone a 4 KiB extent while an open waits on the source: the clone is answered first and the waiter is served after it, both within 1 s. |
 | L71 | A client whose `Recovery` is notice adopts its first state: a `Connect` under a zero `Boot` returns its name's record, created under 0 only without `Existing`, and a record under 0 takes the first nonzero `Boot` with no reboot; any other change of `Boot` is a reboot. | Connect a notice client under 0, then under 5: one ID, its opens kept, `Boot` 5. Under 5 then 6: a reboot, the old ID's locks released. Under 5 then 0: the record returned unchanged. With `Existing` and no record: `ErrNotFound` and no record written. A `Connect` under 5 with new `Adapter` bytes: the record holds them. |
 | L72 | A restart notice ends a record held under another state and never creates or adopts one. | `Restarted` with 7 for a record under 5, and for one under 0: each ended, `ClientEnded` raised, its locks released. With 5 for a record under 5: nothing ends. For a name with no record: no record written. |
-| L73 | A two-step client (`Recovery` status or refusal) is created or rebooted only by a confirm; its `Connect` with no proposal is checked in order: lapse, then principal, then held ID and `Boot` (§2.9). | A status client confirmed as ID 1 under `Boot` 5: a `Connect` with no proposal that holds ID 1 under 0, or under 6, or holds ID 2 after a later confirm made ID 2 current, is `ErrStaleClient` and writes nothing; holding no ID is `ErrInvalid`; holding ID 1 under 5 is a rebind with no reboot; after its lease lapsed, the call expires the record and is `ErrStaleClient`; from another principal, `ErrClientInUse`. |
+| L73 | A two-step client (`Recovery` status or refusal) is created or rebooted only by a confirm; its `Connect` with no proposal is checked in order: no ID, no record, lapse, principal and a protected record's proof, then held ID and `Boot` (§2.9). | A status client confirmed as ID 1 under `Boot` 5: a `Connect` with no proposal that holds ID 1 under 0, or under 6, or under 5 once that record has ended and a later confirm under 5 made ID 2 current, is `ErrStaleClient` and writes nothing; so is one that holds ID 1 when the name has no confirmed record; holding no ID is `ErrInvalid`; holding ID 1 under 5 is a rebind with no reboot; after its lease lapsed, the call expires the record and is `ErrStaleClient`; from another principal, or on a protected record from a caller that does not prove its owner, `ErrClientInUse`. |
 
 ## 13. Conformance
 
