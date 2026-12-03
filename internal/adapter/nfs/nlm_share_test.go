@@ -143,6 +143,35 @@ func TestAShareConflictsWithAnotherProtocolsDenyMode(t *testing.T) {
 	}
 }
 
+// A host's repeated SHARE under one oh is judged against the other opens
+// alone, never its own, as NLM replies are not cached and a resent SHARE runs
+// again: the same SHARE for read and write denying write, twice, and a SHARE
+// for write after one for read denying write, are each granted, and the
+// host's one open still denies write to an SMB open.
+func TestAHostsRepeatedShareIsNotJudgedAgainstItsOwn(t *testing.T) {
+	g := newNLMRig(t)
+	a := g.host(t, addrA, "hostA")
+	smb := g.smb(t)
+	for _, c := range []struct {
+		name         string
+		fh           []byte
+		first, again [2]uint32 // fsh4_mode, fsh4_access
+	}{
+		{"the same SHARE, resent", g.f, [2]uint32{denyWrite, accRW}, [2]uint32{denyWrite, accRW}},
+		{"a SHARE for write after one for read denying write", g.g, [2]uint32{denyWrite, accRead}, [2]uint32{denyNone, accWrite}},
+	} {
+		if s := a.share(t, c.fh, "oh", c.first[0], c.first[1]); s != nlmGranted {
+			t.Fatalf("%s: the first SHARE answered %d, want NLM4_GRANTED", c.name, s)
+		}
+		if s := a.share(t, c.fh, "oh", c.again[0], c.again[1]); s != nlmGranted {
+			t.Errorf("%s: the second SHARE answered %d, want NLM4_GRANTED", c.name, s)
+		}
+		if g.smbOpen(t, smb, c.fh, vfs.WriteData, 0) {
+			t.Errorf("%s: an SMB open for write was granted against the host's open denying write", c.name)
+		}
+	}
+}
+
 // An unknown host's SHARE refused by an SMB open denying write is
 // NLM4_DENIED and leaves the host no record: it holds nothing.
 func TestARefusedFirstShareWritesNoRecord(t *testing.T) {

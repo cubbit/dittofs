@@ -658,6 +658,23 @@ func TestAnSMBDenyIsShareDeniedAndABreakIsDelay(t *testing.T) {
 	refusedAs(t, "behind a break", member(t, rn, c, 1, rn.Mem.Store.Root, codeOpen, openArgsOf(0, accessRead, denyNone, 0, "b", byName("f")), openDue), statusDelay)
 }
 
+// An owner's OPEN for write of a file its own open for read denies write to
+// is NFS4ERR_SHARE_DENIED, as RFC 8881 section 9.7 counts the owner's own
+// opens, and the first open stays as it was: a READ quoting the stateid it
+// was answered still reads the file.
+func TestAnOpenUpgradeIsRefusedByTheOwnersOwnDeny(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	f := newFile(t, rn, "f", vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o666)})
+	put(t, rn, f, 0, []byte("data"))
+	c := onSession(t, rn, "c", 1)
+	s := openedAs(t, "read, deny write", member(t, rn, c, 1, rn.Mem.Store.Root, codeOpen, openArgsOf(0, accessRead, denyWrite, 0, "o1", byName("f")), openDue), flagPOSIX)
+	refusedAs(t, "write, deny none", member(t, rn, c, 1, rn.Mem.Store.Root, codeOpen, openArgsOf(0, accessWrite, denyNone, 0, "o1", byName("f")), openDue), statusShareDenied)
+	read := append(opHead(codeRead, statusOK), append(words(1), opaque([]byte("data"))...)...)
+	if got := member(t, rn, c, 1, f, codeRead, readArgsOf(s, 0, 4), adaptertest.Expect{}); !bytes.Equal(got, read) {
+		t.Errorf("READ quoting the first open's stateid %x after the refused OPEN answered %x, want %x", s, got, read)
+	}
+}
+
 // After the service restarted, an NFSv4.0 client that held an open reclaims
 // it in the grace that began, by CLAIM_PREVIOUS from a new open owner: the
 // reclaim is granted under the shard's new grace instance and answered
