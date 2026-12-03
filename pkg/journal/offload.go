@@ -88,7 +88,10 @@ func (h *Handle) Offload(ctx context.Context, id FileID, through Version, limit,
 // content. A version at or below Through whose stamp was lost is offered with
 // Stamped false, never skipped: skipping it would keep it from ever being
 // released, and the headroom whose exhaustion refused the stamp would never
-// come back.
+// come back. A file an unread content record above its Through gates carries
+// no offer: its offload stops alone (RFC 28 section 3.3) while the call
+// offers and syncs the rest, so a caller must handle a capture its offers do
+// not name — as Offload answers the same gate with ErrUnreadable.
 //
 // What is offered: extents whose offloaded bit is unset, in offset order,
 // until the next would pass limit, the bound on the dirty bytes offered across

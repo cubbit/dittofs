@@ -77,24 +77,26 @@ func TestOffload_UnreadFileGatesOnlyItsOwnOffload(t *testing.T) {
 	aID, bID := journaltest.File(0), journaltest.File(1)
 	first, b := ext(0, 8<<10), ext(0, 8<<10)
 
-	// A's offered bytes and B's land in one segment, which seals before A's
-	// later record does, so a fault on the later segment's reads fails A's
-	// later record alone while the offered bytes still read.
+	// A's offered bytes, A's later record and B each land in a segment of
+	// their own: a fault on A's later segment then fails that record alone,
+	// and a pin of A's offered bytes beside B's would raise the count the
+	// callback reads.
 	through := write(t, h, aID, first.Off, pattern("a", int(first.Len)))
-	bv := write(t, h, bID, b.Off, pattern("b", int(b.Len)))
-	syncFiles(t, h, aID, bID)
+	syncFiles(t, h, aID)
+	firstSeg := segmentOf(t, f, aID, first.Off)
+	sealNow(t, f, firstSeg)
 	later := ext(64<<10, 8<<10)
-	sealed := segmentOf(t, f, aID, first.Off)
-	sealNow(t, f, sealed)
 	write(t, h, aID, later.Off, pattern("a2", int(later.Len)))
-	lvSeg := segmentName(segmentOf(t, f, aID, later.Off))
-	if lvSeg == segmentName(sealed) {
-		t.Fatal("A's later record landed in the sealed segment, want a segment of its own")
+	sealNow(t, f, segmentOf(t, f, aID, later.Off))
+	bv := write(t, h, bID, b.Off, pattern("b", int(b.Len)))
+	bSeg := segmentOf(t, f, bID, b.Off)
+	if bSeg == firstSeg || bSeg == segmentOf(t, f, aID, later.Off) {
+		t.Fatal("file B's write landed a segment of A's, want one of its own")
 	}
 
 	// A read of A's later extent leaves its record unread: a read that fails
 	// marks its record (RFC 28 section 3.3), and the file refuses to serve.
-	f.FailNext(kit.OpRead, lvSeg, 64)
+	f.FailNext(kit.OpRead, segmentName(segmentOf(t, f, aID, later.Off)), 64)
 	buf := make([]byte, int(later.Len))
 	if _, _, _, _, err := h.ReadAt(t.Context(), aID, later.Off, buf); !errors.Is(err, journal.ErrUnreadable) {
 		t.Fatalf("a read of file A's later record = %v, want ErrUnreadable", err)
@@ -110,6 +112,12 @@ func TestOffload_UnreadFileGatesOnlyItsOwnOffload(t *testing.T) {
 			if covered(extentsOf(offers[0].Dirty), b) != b.Len {
 				return fmt.Errorf("the batch carried %+v of file B, want its whole extent beside A's gated offload", extentsOf(offers[0].Dirty))
 			}
+			// Read while the pins stand: the batch holds B's segment alone, so
+			// a gated file that still assembled — and so pinned its segment —
+			// raises the count here rather than hiding behind the release.
+			if got := f.J.Stats().PinnedSegments; got != 1 {
+				return fmt.Errorf("PinnedSegments = %d inside the batch, want file B's segment alone: file A's offload was gated and pinned nothing", got)
+			}
 			return nil
 		})
 	stub(t, "OffloadMany", err)
@@ -118,9 +126,6 @@ func TestOffload_UnreadFileGatesOnlyItsOwnOffload(t *testing.T) {
 	}
 	if called != 1 {
 		t.Fatalf("the batch called fn %d times, want once", called)
-	}
-	if got := f.J.Stats().PinnedSegments; got != 0 {
-		t.Fatalf("PinnedSegments = %d after the batch returned, want 0: the gated file pinned nothing", got)
 	}
 	for _, e := range indexEntries(t, f, aID) {
 		if e.Kind != journal.EntryHeld || e.Extent != first {
