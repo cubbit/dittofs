@@ -310,10 +310,18 @@ func (p *Pass) unit(
 		p.count(seg, res, CarryResult{})
 		return 0, 0, false, p.abandon(seg, err)
 	}
-	// The copies are durable before the carry appends anything: a deferred
-	// loss record the carry writes withholds its dropped record whole at the
-	// next open, so the kept parts of that record must already stand in
-	// these copies, whatever segments the two land in (RFC 1 section 3.3).
+	// decision: the copies are waited durable before the carry appends
+	// anything, rather than beside the carried records' waits after it. A
+	// deferred loss record the carry writes withholds its dropped record
+	// whole at the next open, so the kept parts of that record must already
+	// stand in these copies (RFC 1 section 3.3). Waiting after the carry
+	// leaves the order on disk to the stream: a roll between a copy and the
+	// loss record, a failed sync of the copy's segment whose window
+	// re-appends the copy, and a crash before that re-append syncs would
+	// keep the loss record and lose the kept part. The cost is one wait
+	// ahead of the carry per unit. Overturned by a carry that appends no
+	// deferred loss record, or a copy and its loss record written in one
+	// record.
 	for _, cp := range res.Copies {
 		if werr := p.wait.WaitCopy(cp.Loc); werr != nil {
 			p.count(seg, res, CarryResult{})

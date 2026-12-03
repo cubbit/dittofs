@@ -2,6 +2,7 @@ package journal
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"slices"
 	"testing"
@@ -290,6 +291,98 @@ func TestDropSupersededHoldsItsSegmentUntilTheLoss(t *testing.T) {
 	}
 }
 
+// A loss the drop could not register leaves its piece held, never cut with
+// nothing naming it: the call answers the extent pending and the file unread,
+// the segment still holds E so no retirement takes it, a repeat drops it, and
+// no restart — before the repeat or after it — serves E0 under E.
+func TestDropSupersededARefusedLossLeavesThePieceHeld(t *testing.T) {
+	for _, repeat := range []bool{false, true} {
+		t.Run(map[bool]string{false: "crash before a repeat", true: "repeat then crash"}[repeat], func(t *testing.T) {
+			e0 := rawRecordWrite(200, 3, 16, 0x10)
+			e := rawRecordWrite(300, 5, 48, 0x55)
+			p := plantAck(t, []raw.Record{e0, rawRecordWriteOf(201, 4, 8, 0x44, fileOf(2))}, []raw.Record{e}, 0, []raw.Record{rawRecordWriteOf(400, 7, 8, 0x77, fileOf(3))})
+			p.fault.Store(false)
+			j, h := p.open(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			// The loss's registration is refused: the caller's context ends
+			// once the drop holds its pieces, before it registers them.
+			j.core.SetCutHooks(nil, cancel, nil)
+			whole := []Extent{{Off: 0, Len: 48}}
+			pending, err := h.DropSuperseded(ctx, fileOf(1), whole, Version{Counter: 5})
+			if err == nil || !slices.Equal(pending, whole) {
+				t.Fatalf("DropSuperseded with its registration refused = %v, %v, want %v pending and the refusal", pending, err, whole)
+			}
+			if _, _, _, _, err := h.ReadAt(t.Context(), fileOf(1), 0, make([]byte, 8)); !errors.Is(err, ErrUnreadable) {
+				t.Fatalf("ReadAt of the file the drop left pending = %v, want ErrUnreadable", err)
+			}
+			j.core.SetCutHooks(nil, nil, nil)
+			// As the retirement worker would: a segment nothing holds retires.
+			if !j.core.Liveness().Held(2) {
+				if _, err := j.core.Retire(2, segment.NotHeld); err != nil {
+					t.Fatalf("the worker's retirement of segment 2: %v", err)
+				}
+			}
+			if repeat {
+				if pending, err := h.DropSuperseded(t.Context(), fileOf(1), whole, Version{Counter: 5}); err != nil || len(pending) != 0 {
+					t.Fatalf("the repeat = %v, %v, want the drop done", pending, err)
+				}
+			}
+			if err := p.fixture.seam.Crash(); err != nil {
+				t.Fatalf("crash: %v", err)
+			}
+			_ = j.Close()
+			p.fs.FS = p.fixture.seam.FS()
+			_, h2 := p.open(t)
+			got, missing := readBytes(t, h2, fileOf(1), 0, 16)
+			if bytes.Contains(got, []byte{0x10}) {
+				t.Fatalf("after the restart [0,16) read %x missing %v, want never E0 under E", got, missing)
+			}
+			if repeat && len(missing) != 1 {
+				t.Fatalf("after the repeat and a restart [0,16) read %x missing %v, want it lost", got, missing)
+			}
+		})
+	}
+}
+
+// A drop whose losses registered and whose retirement was refused is not
+// done: the call answers the dropped part pending, and the repeat retires the
+// segment, its repack writing the loss record, before it answers done; a
+// restart after the repeat never serves E's dropped part.
+func TestDropSupersededARefusedRetirementStaysPending(t *testing.T) {
+	p := plantDrop(t)
+	j, h := p.open(t)
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	// The retiring repack's copies are durable and its carry has written
+	// nothing: the caller's context ends there, abandoning the unit.
+	j.core.SetAfterCopies(func(seg core.SegmentID) {
+		if seg == 2 {
+			cancel()
+		}
+	})
+	dropped := []Extent{{Off: 16, Len: 32}}
+	pending, err := h.DropSuperseded(ctx, fileOf(1), dropped, Version{Counter: 5})
+	if err == nil || !slices.Equal(pending, dropped) {
+		t.Fatalf("DropSuperseded with its retirement refused = %v, %v, want %v pending and the refusal", pending, err, dropped)
+	}
+	j.core.SetAfterCopies(nil)
+	if pending, err := h.DropSuperseded(t.Context(), fileOf(1), dropped, Version{Counter: 5}); err != nil || len(pending) != 0 {
+		t.Fatalf("the repeat = %v, %v, want the drop done", pending, err)
+	}
+	p.segmentTwoGone(t)
+	if err := p.fixture.seam.Crash(); err != nil {
+		t.Fatalf("crash: %v", err)
+	}
+	_ = j.Close()
+	p.fs.FS = p.fixture.seam.FS()
+	_, h2 := p.open(t)
+	wantDropped(t, h2, "after the repeat and a crash")
+}
+
 // A crash at each point of a partial drop — the kept part's copy appended
 // and not yet synced, the copy synced and no loss record yet, the loss
 // record synced and the segment not yet unlinked — reopens with E's kept
@@ -317,12 +410,17 @@ func TestDropSupersededSurvivesACrashAtEachPoint(t *testing.T) {
 			}
 			switch point {
 			case "copy appended":
-				hold := p.fixture.seam.HoldFirst(t, kit.OpSync, "*")
-				go func() {
-					<-hold.Reached()
-					crash()
-					hold.Release()
-				}()
+				// Armed once the drop holds its pieces, with the pool settled
+				// and the deferred losses appending nothing: the next sync is
+				// the retiring repack's wait on its copy.
+				j.core.SetCutHooks(nil, func() {
+					hold := p.fixture.seam.HoldFirst(t, kit.OpSync, "*")
+					go func() {
+						<-hold.Reached()
+						crash()
+						hold.Release()
+					}()
+				}, nil)
 			case "copy synced":
 				j.core.SetAfterCopies(at)
 			case "loss synced":
@@ -336,9 +434,16 @@ func TestDropSupersededSurvivesACrashAtEachPoint(t *testing.T) {
 			}
 			_ = j.Close()
 			p.fs.FS = p.fixture.seam.FS()
-			_, h2 := p.open(t)
+			j2, h2 := p.open(t)
 			if got, missing := readBytes(t, h2, fileOf(1), 0, 16); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{0x55}, 16)) {
 				t.Fatalf("after a crash at %s the kept [0,16) read %x missing %v, want E's bytes and never E0's", point, got, missing)
+			}
+			// Where the kept part reads from says which point the crash hit:
+			// E's original in segment 2 while the copy never synced, the
+			// copy once it had.
+			kept, ok := j2.core.Index().Lookup(fileOf(1), 0)
+			if fromOriginal := ok && kept.Record.Segment == 2; fromOriginal != (point == "copy appended") {
+				t.Fatalf("after a crash at %s the kept part reads from segment %d (held %v), want the original in segment 2 only when the copy never synced", point, kept.Record.Segment, ok)
 			}
 			if point == "loss synced" {
 				wantDropped(t, h2, "after a crash past the loss record")

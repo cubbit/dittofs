@@ -87,3 +87,44 @@ fill:
 	f.Crash()
 	check(f.Share(0), "after a crash")
 }
+
+// A drop of one file whose superseded pieces span many segments finishes:
+// each round drops a segment, so the rounds the drop allows itself are
+// counted from the segments it began with, never from the shrinking rest.
+func TestDropSupersededAcrossManySegments(t *testing.T) {
+	f := journaltest.NewWith(t, func(s *journal.Settings) { s.MaxBytes = 64 * journaltest.FixtureSegmentCap })
+	h := f.Share(0)
+	ctx := t.Context()
+	chunk := int64(journaltest.FixtureSegmentCap * 3 / 4)
+	const n = 30
+	id := journaltest.File(0)
+	for i := range n {
+		if err := f.RetrySpare(func() error {
+			_, err := h.WriteAt(ctx, id, int64(i)*chunk, bytes.Repeat([]byte{byte(i + 1)}, int(chunk)), 1)
+			return err
+		}); err != nil {
+			t.Fatalf("write %d: %v", i, err)
+		}
+		if _, err := h.Sync(ctx, id); err != nil {
+			t.Fatalf("Sync of write %d: %v", i, err)
+		}
+	}
+	var upper []journal.Extent
+	for i := range n {
+		upper = append(upper, journal.Extent{Off: int64(i)*chunk + chunk/2, Len: chunk / 2})
+	}
+	pending, err := h.DropSuperseded(ctx, id, upper, f.J.NextVersion())
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("DropSuperseded over %d writes spanning many segments = %d pending, %v, want every drop done", n, len(pending), err)
+	}
+	for i := range n {
+		p := make([]byte, chunk)
+		_, missing, _, _, err := h.ReadAt(ctx, id, int64(i)*chunk, p)
+		if err != nil {
+			t.Fatalf("ReadAt of write %d: %v", i, err)
+		}
+		if !bytes.Equal(p[:chunk/2], bytes.Repeat([]byte{byte(i + 1)}, int(chunk/2))) || len(missing) != 1 || missing[0] != upper[i] {
+			t.Fatalf("write %d read missing %v, want its lower half kept and %v dropped", i, missing, upper[i])
+		}
+	}
+}
