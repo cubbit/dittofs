@@ -469,8 +469,8 @@ func TestTheThreeModes(t *testing.T) {
 // Under require an AUTH_TLS credential on any procedure but NULL is answered
 // MSG_DENIED AUTH_BADCRED and the connection then closed, so a client that
 // misused the probe learns why (RFC 9289 section 4.1, RFC 21 section 2.2). A
-// close that races the reply's write may still deliver it on one connection,
-// so fifty are read.
+// close that raced the reply's write would lose it on some connection, so
+// fifty are read.
 func TestRequireDeniesAnAUTHTLSCallThenCloses(t *testing.T) {
 	s, _ := tlsSettings(t, "require", nil)
 	srv := serve(t, leakChecked(t), s)
@@ -482,6 +482,41 @@ func TestRequireDeniesAnAUTHTLSCallThenCloses(t *testing.T) {
 	for xid := uint32(1); xid <= 50; xid++ {
 		c := client(t, addr)
 		if err := c.Send(nfsclient.Encode(xid, call)); err != nil {
+			t.Fatal(err)
+		}
+
+		got, err := c.Read(within(t))
+		if err != nil || !bytes.Equal(got, words(xid, 1, 1, 1, authBadCred)) {
+			t.Fatalf("connection %d: read %x, %v, want MSG_DENIED AUTH_BADCRED", xid, got, err)
+		}
+
+		if got, err := c.Read(within(t)); !errors.Is(err, io.EOF) {
+			t.Fatalf("connection %d: after the denial read %x, %v, want the close", xid, got, err)
+		}
+	}
+}
+
+// An AUTH_TLS GETATTR and a plaintext AUTH_SYS GETATTR sent in one write: the
+// client reads the denial and then the close, and nothing of the second call.
+func TestRequireServesNothingBehindAnAUTHTLSDenial(t *testing.T) {
+	s, _ := tlsSettings(t, "require", nil)
+	srv := serve(t, leakChecked(t), s)
+	addr := nfsAddr(t, srv)
+
+	denied := probeCall()
+	denied.Proc = 1
+
+	plain := nullCall()
+	plain.Proc, plain.Cred = 1, nfsclient.AuthSys(0, 0)
+
+	for xid := uint32(1); xid <= 50; xid++ {
+		first, second := nfsclient.Encode(xid, denied), nfsclient.Encode(xid+1000, plain)
+		both := append(words(lastFragment|uint32(len(first))), first...)
+		both = append(both, words(lastFragment|uint32(len(second)))...)
+		both = append(both, second...)
+
+		c := client(t, addr)
+		if err := c.Write(both); err != nil {
 			t.Fatal(err)
 		}
 

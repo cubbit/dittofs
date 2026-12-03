@@ -140,6 +140,9 @@ func (p *Protocol) NewConn(c *core.Conn) core.Stages {
 		// off NULL is answered, with its denial (RFC 9289 section 4.1): a UDP
 		// connection never upgrades, and nothing proves a datagram's origin
 		// (RFC 21 section 6.1), so serving it in plaintext would void require.
+		// The denial is 20 bytes, smaller than any call (40 bytes at least),
+		// so a spoofed datagram is reflected and never amplified; a larger
+		// reply must not be added here without revisiting that.
 		// Overturned if RFC 20 section 11 question 3, NLM and NSM over UDP,
 		// settles how a datagram is protected, or exempts them.
 		s.mode = tlsModeOf(snap.TLS.Mode)
