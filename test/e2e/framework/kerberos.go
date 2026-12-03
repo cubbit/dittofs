@@ -223,6 +223,25 @@ func (k *KDCHelper) KinitForCIFSMount(t *testing.T, principal, password string) 
 	k.kinit(t, principal, password, upcallCache)
 }
 
+// KinitForNFSUser obtains a ticket for principal into FILE:/tmp/krb5cc_<uid>,
+// owned by uid, which is where rpc.gssd looks for the credentials of a
+// process of that uid reaching a sec=krb5 NFS mount. The cache is removed
+// when the test ends.
+func (k *KDCHelper) KinitForNFSUser(t *testing.T, principal, password string, uid uint32) {
+	t.Helper()
+	cache := fmt.Sprintf("/tmp/krb5cc_%d", uid)
+	t.Cleanup(func() { _ = os.Remove(cache) })
+	k.kinit(t, principal, password, cache)
+	require.NoError(t, os.Chown(cache, int(uid), -1), "giving %s to uid %d", cache, uid)
+}
+
+// RemoveMachineCCache deletes the cache rpc.gssd keeps the ticket in that it
+// gets with the host's keytab for the realm and uses for root's calls, so no
+// ticket of a test realm outlives the test.
+func (k *KDCHelper) RemoveMachineCCache() {
+	_ = os.Remove("/tmp/krb5ccmachine_" + k.realm)
+}
+
 func (k *KDCHelper) kinit(t *testing.T, principal, password, ccachePath string) {
 	t.Helper()
 
