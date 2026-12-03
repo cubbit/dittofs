@@ -868,6 +868,9 @@ internal/vfs/
     `NFS4ERR_BAD_STATEID`, and its open and delegation still serve it after.
   - Under a delegation stateid an NFSv4.1 client holds, a `READ` by another of its principals who
     may read the file is served, and a `WRITE` by one who may not is `NFS4ERR_ACCESS`.
+  - A `WRITE` under an open or lock stateid whose open was granted write before the read-only
+    marker was set is served, and under a delegation stateid is `NFS4ERR_ACCESS`, as anonymous
+    I/O is (RFC 7 §7.9, RFC 21 §5.2 rule 6): E5's R36 holds for writes decided on their own call.
   - An NFSv4.0 stateid an administrator revoked is `NFS4ERR_ADMIN_REVOKED` once, then
     `NFS4ERR_BAD_STATEID`, through T9.6's helper.
 - **Tests:** on `nfsharness` against `memory.New`, the delegation and the revoke made through the
