@@ -36,7 +36,7 @@ func TestScenariosOverDir(t *testing.T) {
 	for _, s := range Scenarios() {
 		for _, seed := range seeds {
 			t.Run(fmt.Sprintf("%s/seed=%d", s.Name, seed), func(t *testing.T) {
-				fig, err := Run(t.Context(), s, []Driver{Dir(t.TempDir())}, NewModel(), seed, Small(), NewRecorder())
+				fig, err := Run(t.Context(), s, dirClients(t.TempDir()), NewModel(), seed, Small(), NewRecorder())
 				if err != nil {
 					t.Fatalf("%v; rerun it with -stress.seed=%d", err, seed)
 				}
@@ -44,6 +44,16 @@ func TestScenariosOverDir(t *testing.T) {
 			})
 		}
 	}
+}
+
+// dirClients is the small scale's clients, each a path driver over root.
+func dirClients(root string) []Driver {
+	ds := make([]Driver, Small().Clients)
+	for i := range ds {
+		ds[i] = Dir(root)
+	}
+
+	return ds
 }
 
 // A failing run names its scenario and its seed, so it can be replayed.
@@ -145,25 +155,29 @@ func largestFile(m *Model) (string, int64) {
 }
 
 // One seed gives the same calls with the same bytes, run after run, and
-// another seed gives other calls.
-func TestTreeIsDeterministic(t *testing.T) {
-	trace := func(seed uint64) []string {
-		var log []string
-		d := traceDriver{d: Dir(t.TempDir()), log: &log}
-		if _, err := Run(t.Context(), Scenarios()[0], []Driver{d}, NewModel(), seed, Small(), NewRecorder()); err != nil {
-			t.Fatalf("seed %d: %v", seed, err)
-		}
-		return log
-	}
+// another seed gives other calls, in every scenario.
+func TestScenariosAreDeterministic(t *testing.T) {
+	for _, s := range Scenarios() {
+		t.Run(s.Name, func(t *testing.T) {
+			trace := func(seed uint64) []string {
+				var log []string
+				d := traceDriver{d: Dir(t.TempDir()), log: &log}
+				if _, err := Run(t.Context(), s, []Driver{d}, NewModel(), seed, Small(), NewRecorder()); err != nil {
+					t.Fatalf("seed %d: %v", seed, err)
+				}
+				return log
+			}
 
-	a, b := trace(7), trace(7)
-	for i := range max(len(a), len(b)) {
-		if i >= len(a) || i >= len(b) || a[i] != b[i] {
-			t.Fatalf("seed 7, call %d: first run %q, second run %q", i, at(a, i), at(b, i))
-		}
-	}
-	if other := trace(8); slices.Equal(a, other) {
-		t.Fatalf("seeds 7 and 8 made the same %d calls, want different ones", len(a))
+			a, b := trace(7), trace(7)
+			for i := range max(len(a), len(b)) {
+				if i >= len(a) || i >= len(b) || a[i] != b[i] {
+					t.Fatalf("seed 7, call %d: first run %q, second run %q", i, at(a, i), at(b, i))
+				}
+			}
+			if other := trace(8); slices.Equal(a, other) {
+				t.Fatalf("seeds 7 and 8 made the same %d calls, want different ones", len(a))
+			}
+		})
 	}
 }
 
@@ -604,5 +618,33 @@ func TestFiguresPeakHeapIsAtLeastLive(t *testing.T) {
 	fig := NewRecorder().Figures(time.Second)
 	if fig.PeakHeap < fig.LiveHeap {
 		t.Fatalf("PeakHeap %d B, LiveHeap %d B: want the peak at least the live heap", fig.PeakHeap, fig.LiveHeap)
+	}
+}
+
+// errCreateFault is the error createFault answers.
+var errCreateFault = errors.New("create refused on cue")
+
+// createFault passes every call through to a real driver but refuses every
+// Create.
+type createFault struct{ Driver }
+
+func (createFault) Create(context.Context, string) (File, error) { return nil, errCreateFault }
+
+// A client of the clients scenario that fails is named in the run's error,
+// beside the scenario and the seed.
+func TestClientsNameTheClientThatFailed(t *testing.T) {
+	const seed, failing = 4, 2
+	ds := dirClients(t.TempDir())
+	ds[failing] = createFault{ds[failing]}
+	var clients Scenario
+	for _, s := range Scenarios() {
+		if s.Name == "clients" {
+			clients = s
+		}
+	}
+	_, err := Run(t.Context(), clients, ds, NewModel(), seed, Small(), NewRecorder())
+	want := fmt.Sprintf("scenario clients, seed %d: client %d: create", seed, failing)
+	if err == nil || !strings.Contains(err.Error(), want) || !errors.Is(err, errCreateFault) {
+		t.Fatalf("clients with client %d refused every create: error %v, want one containing %q", failing, err, want)
 	}
 }

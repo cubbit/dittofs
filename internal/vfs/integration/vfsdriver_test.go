@@ -10,17 +10,24 @@ import (
 	"io/fs"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/test/stress"
 )
 
-// The modes the VFS driver creates with, as a client's umask leaves them: a
-// directory its owner lists, enters and changes, a file its owner reads and
-// writes.
+// The modes the VFS driver creates with, as the usual umask of 022 leaves
+// them: a directory its owner changes and every user lists and enters, a
+// file its owner writes and every user reads.
+//
+// decision: every user reads what each client makes, so the check, which
+// reads the whole tree as the first client, reads the other clients' files
+// too; no client writes another's, which the clients scenario's prefixes
+// keep apart. Withdraw this if a scenario must show one user refused
+// another's files: the check then needs a reader every mode admits.
 const (
-	vfsDirMode  = 0o700
-	vfsFileMode = 0o600
+	vfsDirMode  = 0o755
+	vfsFileMode = 0o644
 )
 
 // vfsPageEntries is the most entries one ReadDir call asks for.
@@ -29,8 +36,9 @@ const vfsPageEntries = 256
 // vfsDriver is stress's Driver over vfs.Service, shaped as an NFSv3 client:
 // every call is one client's call, a file is written and read through an
 // anonymous reference to its handle, Sync commits the whole file, Close
-// releases nothing, and the handle of every path the client named is kept in
-// a cache its own renames and removes update.
+// releases nothing, a write, truncate or sync answered vfs.ErrDelay is tried
+// again, and the handle of every path the client named is kept in a cache
+// its own renames and removes update.
 //
 // ponytail: an NFSv3-shaped client, so a run loads no open state: no open,
 // grant or recall is made. Add an NFSv4.1-shaped profile, with sessions and
@@ -232,6 +240,38 @@ func entryOf(name string, f vfs.File) stress.Entry {
 	return stress.Entry{Name: name, Size: f.Size}
 }
 
+// The pause between a delayed call and its retry, and the longest a call
+// is retried before its delay is answered as its error.
+const (
+	vfsDelayPause    = 5 * time.Millisecond
+	vfsDelayBackstop = time.Minute
+)
+
+// retried runs call until it answers anything but vfs.ErrDelay, as an
+// NFSv3 client retries a call answered NFS3ERR_JUKEBOX, polling the call
+// itself with a short pause between tries.
+//
+// decision: a delay is retried, not failed, because the service answers it
+// for a condition that passes on its own, as the journal's spare segments
+// running short while N clients write at once at the small scale's two
+// streams, and a client is expected to try again. The backstop keeps a delay
+// that never passes a failure. Withdraw the retry for a cause a scenario
+// must show is never answered.
+func retried(ctx context.Context, call func() error) error {
+	deadline := time.Now().Add(vfsDelayBackstop)
+	for {
+		err := call()
+		if !errors.Is(err, vfs.ErrDelay) || time.Now().After(deadline) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return errors.Join(err, ctx.Err())
+		case <-time.After(vfsDelayPause):
+		}
+	}
+}
+
 // vfsFile is a file the VFS driver opened: an anonymous reference to its
 // handle.
 type vfsFile struct {
@@ -242,7 +282,11 @@ type vfsFile struct {
 
 func (f *vfsFile) WriteAt(ctx context.Context, p []byte, off int64) error {
 	for len(p) > 0 {
-		res, err := f.d.svc.Write(ctx, f.d.call, f.ref, off, p, vfs.Unstable)
+		var res vfs.WriteResult
+		err := retried(ctx, func() (err error) {
+			res, err = f.d.svc.Write(ctx, f.d.call, f.ref, off, p, vfs.Unstable)
+			return err
+		})
 		if err != nil {
 			return pathErr("write", f.path, err)
 		}
@@ -275,13 +319,19 @@ func (f *vfsFile) ReadAt(ctx context.Context, p []byte, off int64) (int, error) 
 }
 
 func (f *vfsFile) Truncate(ctx context.Context, size int64) error {
-	_, err := f.d.svc.SetAttr(ctx, f.d.call, vfs.Target{H: f.ref.Handle}, vfs.AttrChange{Attrs: vfs.Attrs{}.WithSize(size)})
+	err := retried(ctx, func() error {
+		_, err := f.d.svc.SetAttr(ctx, f.d.call, vfs.Target{H: f.ref.Handle}, vfs.AttrChange{Attrs: vfs.Attrs{}.WithSize(size)})
+		return err
+	})
 	return pathErr("truncate", f.path, err)
 }
 
 // Sync commits the whole file: a commit of offset and length zero.
 func (f *vfsFile) Sync(ctx context.Context) error {
-	_, err := f.d.svc.Commit(ctx, f.d.call, f.ref, 0, 0)
+	err := retried(ctx, func() error {
+		_, err := f.d.svc.Commit(ctx, f.d.call, f.ref, 0, 0)
+		return err
+	})
 	return pathErr("sync", f.path, err)
 }
 

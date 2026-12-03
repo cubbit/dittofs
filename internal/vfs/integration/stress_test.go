@@ -40,7 +40,7 @@ func smallNode(clients int) nodeParams {
 }
 
 // Every scenario, at the small scale, over a fresh node composition under a
-// temporary directory, through the VFS driver, leaves the tree its model
+// temporary directory, through the VFS driver, one per client, leaves the tree its model
 // expects; and the composition's stop leaves no goroutine, descriptor or
 // heap behind. Each run's figures are logged, never asserted.
 func TestStress(t *testing.T) {
@@ -53,12 +53,16 @@ func TestStress(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/seed=%d", s.Name, seed), func(t *testing.T) {
 				// Registered first, so its checks run after the composition's stop.
 				prof.Watch(t, prof.Options{})
-				nc := composeNode(t, t.TempDir(), smallNode(1))
-				d, err := newVFSDriver(t.Context(), nc.fs, nc.clients[0], vfs.ShareRef{Path: nc.store.Share.Path})
-				if err != nil {
-					t.Fatalf("seed %d: the driver: %v", seed, err)
+				nc := composeNode(t, t.TempDir(), smallNode(stress.Small().Clients))
+				var ds []stress.Driver
+				for i, call := range nc.clients {
+					d, err := newVFSDriver(t.Context(), nc.fs, call, vfs.ShareRef{Path: nc.store.Share.Path})
+					if err != nil {
+						t.Fatalf("seed %d: client %d's driver: %v", seed, i, err)
+					}
+					ds = append(ds, d)
 				}
-				fig, err := stress.Run(t.Context(), s, []stress.Driver{d}, stress.NewModel(), seed, stress.Small(), stress.NewRecorder())
+				fig, err := stress.Run(t.Context(), s, ds, stress.NewModel(), seed, stress.Small(), stress.NewRecorder())
 				if err != nil {
 					t.Fatalf("%v; rerun it with -stress.seed=%d", err, seed)
 				}

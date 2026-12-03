@@ -11,6 +11,8 @@ import (
 	"maps"
 	"path"
 	"slices"
+	"strings"
+	"sync"
 )
 
 // FillKind is how a write's bytes are made from its seed.
@@ -114,7 +116,11 @@ type node struct {
 
 // Model is the tree a scenario expects: each call a driver answered
 // successfully is applied to it, and Check compares it with the driver's.
+// It is safe for concurrent use, so N clients apply their calls to one
+// model; their expected tree depends on the interleaving only if two of them
+// touch one name.
 type Model struct {
+	mu    sync.Mutex
 	nodes map[string]*node
 }
 
@@ -133,13 +139,64 @@ func (m *Model) add(p string, n *node) {
 }
 
 // Mkdir records a directory made at p.
-func (m *Model) Mkdir(p string) { m.add(p, &node{dir: true, children: map[string]bool{}}) }
+func (m *Model) Mkdir(p string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.add(p, &node{dir: true, children: map[string]bool{}})
+}
 
 // Create records an empty file created at p.
-func (m *Model) Create(p string) { m.add(p, &node{}) }
+func (m *Model) Create(p string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.add(p, &node{})
+}
+
+// Rename records from moved to to, with everything below it, replacing a
+// file at to.
+func (m *Model) Rename(from, to string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n, ok := m.nodes[from]
+	if !ok {
+		panic(fmt.Sprintf("stress: model: rename of %s, which the model does not have", from))
+	}
+	if old, ok := m.nodes[to]; ok && old.dir {
+		panic(fmt.Sprintf("stress: model: rename over %s, a directory", to))
+	}
+	m.drop(from)
+	below := from + "/"
+	for _, p := range slices.Sorted(maps.Keys(m.nodes)) {
+		if strings.HasPrefix(p, below) {
+			m.nodes[to+"/"+p[len(below):]] = m.nodes[p]
+			delete(m.nodes, p)
+		}
+	}
+	m.add(to, n)
+}
+
+// Remove records the file or the empty directory at p removed.
+func (m *Model) Remove(p string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n, ok := m.nodes[p]
+	if !ok || (n.dir && len(n.children) > 0) {
+		panic(fmt.Sprintf("stress: model: remove of %s, which the model does not have or is a directory that is not empty", p))
+	}
+	m.drop(p)
+}
+
+// drop takes p's own entry out of the tree and its directory, leaving what
+// is below it.
+func (m *Model) drop(p string) {
+	delete(m.nodes[path.Dir(p)].children, path.Base(p))
+	delete(m.nodes, p)
+}
 
 // Write records n bytes of fill written to the file at p from off.
 func (m *Model) Write(p string, off, n int64, fill Fill) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	f := m.file(p)
 	if n <= 0 {
 		return
@@ -162,6 +219,23 @@ func (m *Model) Write(p string, off, n int64, fill Fill) {
 	slices.SortFunc(kept, func(a, b segment) int { return cmp.Compare(a.start, b.start) })
 	f.segments = kept
 	f.size = max(f.size, end)
+}
+
+// Truncate records the file at p set to size: a write's bytes past it are
+// dropped, and an extension reads as zeros.
+func (m *Model) Truncate(p string, size int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	f := m.file(p)
+	kept := f.segments[:0:0]
+	for _, s := range f.segments {
+		if s.start < size {
+			s.end = min(s.end, size)
+			kept = append(kept, s)
+		}
+	}
+	f.segments = kept
+	f.size = size
 }
 
 func (m *Model) file(p string) *node {
@@ -194,6 +268,9 @@ const checkChunk = 1 << 20
 // the first byte that differs. Every path is resolved through the driver
 // again, and every file is opened afresh and closed.
 func Check(ctx context.Context, d Driver, m *Model) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
 	return m.checkDir(ctx, d, ".")
 }
 
