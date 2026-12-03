@@ -240,7 +240,8 @@ subtasks come long after the epic issue.
 ### 6.5 Sub-issues and the project
 
 - **Sub-issue links**, not checklists in a body: a subtask under its epic, an epic under its
-  roadmap epic, a roadmap epic under its release's milestone issue. The API wants the child's numeric `id`, not its number:
+  roadmap epic, a roadmap epic under its release's milestone issue. The API wants the child's
+  numeric `id`, not its number:
   ```bash
   id=$(gh api "repos/$R/issues/<child-number>" --jq .id)
   gh api -X POST "repos/$R/issues/<parent-number>/sub_issues" -F sub_issue_id="$id"
