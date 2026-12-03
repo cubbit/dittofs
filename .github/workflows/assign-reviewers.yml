@@ -11,8 +11,9 @@
 #
 # The trigger is pull_request, not pull_request_target: GitHub blocks
 # pull_request_target on public repositories by default. A PR from a branch of
-# this repository gets the write token it needs; a PR from a fork gets a
-# read-only one, so it is not assigned and is assigned by hand.
+# this repository gets the write token it needs. A PR from a fork, or one
+# Dependabot opens, gets a read-only token, so the job skips it rather than
+# fail red, and its reviewer is requested by hand.
 # The trigger has no branch filter, so a stacked PR, whose base is a feature
 # branch, is covered too.
 
@@ -28,6 +29,7 @@ permissions:
 jobs:
   assign:
     runs-on: ubuntu-latest
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]'
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
