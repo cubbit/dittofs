@@ -219,7 +219,7 @@ type Locking interface {
 // Shares is shares and what they report.
 type Shares interface {
 	// Root is a share's root handle; the zero ShareRef names the
-	// pseudo-root.
+	// pseudo-root, and is ErrNotFound to a host call.
 	Root(ctx context.Context, c Call, s ShareRef) (Handle, ShareInfo, error)
 	SecInfo(ctx context.Context, c Call, dir Handle, name []byte) ([]AuthFlavor, error)
 	ListShares(ctx context.Context, c Call) ([]ShareInfo, error)

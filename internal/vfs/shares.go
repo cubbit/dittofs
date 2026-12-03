@@ -24,7 +24,9 @@ const allRights = entity.EntryRights
 // call, authorises it on the share's root, and answers the root's handle
 // with the share's info; the zero ShareRef answers the pseudo-root, which
 // admits nothing. A ShareRef naming both a path and a name is ErrInvalid,
-// one naming no share ErrNotFound.
+// one naming no share ErrNotFound, and so is a host call's zero ShareRef,
+// such as MOUNT's empty path: a host reaches a share's root by its path, and
+// the pseudo-root is a place no host protocol has a use for.
 func (fs *Filesystem) Root(ctx context.Context, c vfs.Call, ref vfs.ShareRef) (vfs.Handle, vfs.ShareInfo, error) {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {
@@ -36,6 +38,8 @@ func (fs *Filesystem) Root(ctx context.Context, c vfs.Call, ref vfs.ShareRef) (v
 	switch {
 	case ref == vfs.ShareRef{} && hostRefused(c, hostMount):
 		return nil, vfs.ShareInfo{}, vfs.ErrInvalid
+	case ref == vfs.ShareRef{} && hostCall(c):
+		return nil, vfs.ShareInfo{}, vfs.ErrNotFound
 	case ref == vfs.ShareRef{}:
 		t, err := fs.tree(ctx)
 		if err != nil {
