@@ -1,0 +1,55 @@
+# OPEN's share_access and share_deny -> the access asked and the deny held,
+# for NFSv4.0 and NFSv4.1 (RFC 8881 section 18.16.1 and RFC 7530 section 9.9
+# for the bits: share_access READ 0x1, WRITE 0x2, BOTH 0x3, from NFSv4.1 a
+# want value in 0xff00 of at most 0x0500 and the flags 0x10000 and 0x20000,
+# which ask no access; share_deny READ 0x1, WRITE 0x2, BOTH 0x3; RFC 21
+# section 11.4 for the rights: READ is read data with read attributes, WRITE
+# write data with write attributes, a deny the data rights alone, never
+# delete). Written by hand, never by the code under test. One pair a line:
+# the minor version, share_access and share_deny in hex, then the access and
+# the deny as pkg/vfs's rights, joined by "+", "-" for none; or "inval",
+# NFS4ERR_INVAL with no Open. "#" begins a comment.
+0 00000001 00000000 read-data+read-attributes                              -
+0 00000002 00000000 write-data+write-attributes                            -
+0 00000003 00000000 read-data+read-attributes+write-data+write-attributes  -
+0 00000001 00000001 read-data+read-attributes                              read-data
+0 00000001 00000002 read-data+read-attributes                              write-data
+0 00000001 00000003 read-data+read-attributes                              read-data+write-data
+0 00000002 00000001 write-data+write-attributes                            read-data
+0 00000002 00000002 write-data+write-attributes                            write-data
+0 00000002 00000003 write-data+write-attributes                            read-data+write-data
+0 00000003 00000001 read-data+read-attributes+write-data+write-attributes  read-data
+0 00000003 00000002 read-data+read-attributes+write-data+write-attributes  write-data
+0 00000003 00000003 read-data+read-attributes+write-data+write-attributes  read-data+write-data
+1 00000001 00000000 read-data+read-attributes                              -
+1 00000002 00000000 write-data+write-attributes                            -
+1 00000003 00000000 read-data+read-attributes+write-data+write-attributes  -
+1 00000001 00000001 read-data+read-attributes                              read-data
+1 00000002 00000002 write-data+write-attributes                            write-data
+1 00000003 00000003 read-data+read-attributes+write-data+write-attributes  read-data+write-data
+1 00000101 00000000 read-data+read-attributes                              -                        # WANT_READ_DELEG
+1 00000203 00000002 read-data+read-attributes+write-data+write-attributes  write-data               # WANT_WRITE_DELEG
+1 00000302 00000000 write-data+write-attributes                            -                        # WANT_ANY_DELEG
+1 00000401 00000003 read-data+read-attributes                              read-data+write-data     # WANT_NO_DELEG
+1 00000501 00000000 read-data+read-attributes                              -                        # WANT_CANCEL, the highest value
+1 00010301 00000000 read-data+read-attributes                              -                        # WANT_ANY_DELEG beside WANT_SIGNAL_DELEG_WHEN_RESRC_AVAIL
+1 00020101 00000000 read-data+read-attributes                              -                        # WANT_READ_DELEG beside WANT_PUSH_DELEG_WHEN_UNCONTENDED
+1 00030003 00000000 read-data+read-attributes+write-data+write-attributes  -                        # both flags, no want value
+0 00000000 00000000 inval   # no access
+0 00000004 00000000 inval   # a bit no minor version defines
+0 00000005 00000000 inval   # READ beside it
+0 00000101 00000000 inval   # a want value under NFSv4.0
+0 00010001 00000000 inval   # a want flag under NFSv4.0
+0 00020002 00000000 inval
+0 00000001 00000004 inval   # a deny bit past BOTH
+1 00000000 00000000 inval   # no access
+1 00000100 00000000 inval   # a want value with no access
+1 00010000 00000000 inval   # a want flag with no access
+1 00000601 00000000 inval   # a want value past WANT_CANCEL
+1 0000ff01 00000000 inval
+1 00000081 00000000 inval   # a bit below the want mask
+1 00040001 00000000 inval   # a flag past WANT_PUSH_DELEG_WHEN_UNCONTENDED
+1 80000001 00000000 inval
+1 00000001 00000004 inval   # a deny bit past BOTH
+1 00000001 00000100 inval   # a want value is no deny
+1 00000001 ffffffff inval

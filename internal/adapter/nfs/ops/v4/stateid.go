@@ -91,3 +91,31 @@ func stateRef(s stateid4, h vfs.Handle, changesData bool) (vfs.OpenRef, error) {
 	ref.Handle = h
 	return ref, nil
 }
+
+// errUnspelled is a state the service returned that no stateid this server
+// answers spells: the zero StateRef, which pkg/vfs's codec spells as the
+// anonymous stateid, or one the codec refuses. It is the server's fault, so
+// no row maps it: it is answered NFS4ERR_SERVERFAULT and logged at error
+// level, as every error no row maps is (RFC 20 section 4.5).
+var errUnspelled = errors.New("nfs4: a returned state no stateid spells")
+
+// setStateid makes h r's current filehandle and the stateid pkg/vfs's codec
+// spells for ref, its seqid included, r's current stateid, as every member
+// that returns a stateid sets it, and answers that stateid for the reply
+// (RFC 8881 section 16.2.3.1.2). It is errUnspelled, nothing set, for the
+// zero StateRef and any the codec refuses; a member answering the special
+// invalid stateid sets it by a path of its own.
+func setStateid(r *core.Request, h vfs.Handle, ref vfs.StateRef) (stateid4, error) {
+	if ref == (vfs.StateRef{}) {
+		return stateid4{}, errUnspelled
+	}
+	seq, other, err := vfs.EncodeStateID(ref)
+	if err != nil {
+		return stateid4{}, errUnspelled
+	}
+	s := stateid4{Seqid: seq, Other: other}
+	protocol.SetFH(r, h)
+	cur := &r.State.(*protocol.State).Cur
+	cur.Stateid, cur.HasStateid = protocol.Stateid(s), true
+	return s, nil
+}

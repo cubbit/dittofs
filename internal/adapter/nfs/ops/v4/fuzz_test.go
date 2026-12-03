@@ -119,8 +119,8 @@ type codec interface {
 // minor version its second names: what decodes takes no more than the bytes,
 // and re-encodes to bytes that decode, whole, to the same value, but for a
 // fattr naming an attribute not served, alone, in a SETATTR, a VERIFY, a
-// CREATE or GETATTR's reply, which the decode keeps for the handler to refuse
-// and no encoder writes (RFC 20 section 5.4). Seeded with every golden file for every struct. A round trip
+// CREATE, GETATTR's reply or an OPEN's create, which the decode keeps for the
+// handler to refuse and no encoder writes (RFC 20 section 5.4). Seeded with every golden file for every struct. A round trip
 // alone passes where encoder and decoder share a bug: the generator's runtime
 // is held to a second decoder by wire's own FuzzCodec, and these structs'
 // bytes by the golden files the loopback tests compare.
@@ -179,6 +179,20 @@ func heldAttrs(c codec) *fattr {
 		return &v.Attrs
 	case *createArgs:
 		return &v.CreateAttrs
+	case *openArgs:
+		return heldAttrs(&v.How)
+	case *openFlag:
+		return heldAttrs(&v.Create)
+	case *createHow:
+		switch v.Mode {
+		case 0:
+			return &v.Unchecked
+		case 1:
+			return &v.Guarded
+		}
+		return &v.Both.Attrs
+	case *creatVerfAtt:
+		return &v.Attrs
 	}
 	return nil
 }
@@ -395,6 +409,64 @@ func FuzzStateid(f *testing.F) {
 		}
 		if seq, other, err := vfs.EncodeStateID(ref.State); err != nil || (stateid4{Seqid: seq, Other: other}) != named {
 			t.Fatalf("%x names %+v, which spells back as %08x %x, %v", b, ref, seq, other, err)
+		}
+	})
+}
+
+// FuzzShareAccess translates any share_access and share_deny at any minor
+// version (RFC 21 section 11.6): it answers the access and the deny, or
+// errShareMode, never another error; it refuses exactly the pairs the
+// protocol does not define, read here from RFC 8881 section 18.16.1 apart
+// from the code under test; an access asked holds read data with read
+// attributes, write data with write attributes, and nothing else, a deny the
+// data rights alone, neither ever delete; and an accepted pair spells back,
+// through an inverse written here, to the same deny and to the access word's
+// share bits, its want part asking no access. Seeded with each pair of the
+// golden file at every minor version.
+func FuzzShareAccess(f *testing.F) {
+	for _, l := range shareLines(f) {
+		for minor := range uint8(lastMinor + 1) {
+			f.Add(minor, l.access, l.deny)
+		}
+	}
+	f.Fuzz(func(t *testing.T, minor uint8, access, deny uint32) {
+		v := core.Version(minor % (lastMinor + 1))
+		asked, denied, err := shareMode(v, access, deny)
+		defined := uint32(shareBits)
+		if v >= 1 {
+			defined |= wantValueMask | wantFlagBits
+		}
+		valid := access&shareBits != 0 && access&^defined == 0 && access&wantValueMask <= wantValueLast && deny&^shareBits == 0
+		if err != nil {
+			if err != errShareMode {
+				t.Fatalf("minor %d, %#x and %#x: answered %v, neither a translation nor errShareMode", v, access, deny, err)
+			}
+			if valid {
+				t.Fatalf("minor %d, %#x and %#x: refused a pair the protocol defines", v, access, deny)
+			}
+			return
+		}
+		if !valid {
+			t.Fatalf("minor %d, %#x and %#x: translated a pair the protocol does not define, to %#x and %#x", v, access, deny, asked, denied)
+		}
+		read, write := asked&vfs.ReadData != 0, asked&vfs.WriteData != 0
+		if asked&^(vfs.ReadData|vfs.ReadAttributes|vfs.WriteData|vfs.WriteAttributes) != 0 ||
+			read != (asked&vfs.ReadAttributes != 0) || write != (asked&vfs.WriteAttributes != 0) ||
+			denied&^(vfs.ReadData|vfs.WriteData) != 0 {
+			t.Fatalf("minor %d, %#x and %#x: asks %#x and denies %#x", v, access, deny, asked, denied)
+		}
+		spell := func(a vfs.Access) uint32 {
+			var w uint32
+			if a&vfs.ReadData != 0 {
+				w |= accessRead
+			}
+			if a&vfs.WriteData != 0 {
+				w |= accessWrite
+			}
+			return w
+		}
+		if spell(asked) != access&shareBits || spell(denied) != deny {
+			t.Fatalf("minor %d, %#x and %#x: %#x and %#x spell back as %#x and %#x", v, access, deny, asked, denied, spell(asked), spell(denied))
 		}
 	})
 }

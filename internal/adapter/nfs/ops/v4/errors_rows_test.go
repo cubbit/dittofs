@@ -55,15 +55,15 @@ func errorLines(t *testing.T) []errorLine {
 	return lines
 }
 
-// Each error the file-handle, name, attribute and I/O operations, NFSv4.2's
-// SEEK and DEALLOCATE among them, meet, the operations this server does not
-// serve, and each open-state error, is answered, under each of NFSv4.0,
-// NFSv4.1 and NFSv4.2 that defines the operation, by the status the golden
-// table gives it, RFC 21 section 11.5's row: the members' table maps it so,
-// and a service error injected on the call an operation is due is answered
-// so, with nothing past the status but SETATTR's empty attrsset, a mutating
-// call made and refused; an error listed for every operation is mapped with
-// none (RFC 21 section 11.6, RFC 20 section 4.5).
+// Each error the file-handle, name, attribute, I/O and OPEN operations,
+// NFSv4.2's SEEK and DEALLOCATE among them, meet, the operations this server
+// does not serve, and each open-state error, is answered, under each of
+// NFSv4.0, NFSv4.1 and NFSv4.2 that defines the operation, by the status the
+// golden table gives it, RFC 21 section 11.5's row: the members' table maps
+// it so, and a service error injected on the call an operation is due is
+// answered so, with nothing past the status but SETATTR's empty attrsset, a
+// mutating call made and refused; an error listed for every operation is
+// mapped with none (RFC 21 section 11.6, RFC 20 section 4.5).
 func TestEachErrorHasItsRow(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	saved := newFile(t, rn, "saved", vfs.CreateArgs{Kind: vfs.CreateRegular})
@@ -87,6 +87,7 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"Delay(resources)":    {&vfs.Delay{Cause: vfs.DelayResources}, true},
 		"Delay(commit)":       {&vfs.Delay{Cause: vfs.DelayCommit}, true},
 		"Delay(clone)":        {&vfs.Delay{Cause: vfs.DelayClone}, true},
+		"Delay(recall)":       {&vfs.Delay{Cause: vfs.DelayRecall}, true},
 		"ErrWrongSecurity":    {vfs.ErrWrongSecurity, true},
 		"nothing-saved":       {errNoSavedFH, false},
 		"empty-name":          {errEmptyName, false},
@@ -141,7 +142,13 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"Revoked(admin)":      {&vfs.StateError{Kind: vfs.StateRevoked, Admin: true}, true},
 		"BadSeqID":            {&vfs.StateError{Kind: vfs.StateBadSeqID}, true},
 		"LocksHeld":           {&vfs.StateError{Kind: vfs.StateLocksHeld}, true},
+		"NoGrace":             {&vfs.StateError{Kind: vfs.StateNoGrace}, true},
+		"NoReclaim":           {&vfs.StateError{Kind: vfs.StateNoReclaim}, true},
+		"ReclaimConflict":     {&vfs.StateError{Kind: vfs.StateReclaimConflict}, true},
+		"share-mode":          {errShareMode, false},
+		"no-create":           {errNoCreate, false},
 	}
+	cl := nfs40(t, rn, "c40") // OPEN's owner over NFSv4.0, a client it confirmed
 	ops := map[string]struct {
 		code uint32
 		call vfs.Op
@@ -172,6 +179,7 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"COMMIT":          {codeCommit, vfs.OpCommit, append(u64(0), words(0)...), rn.Mem.Store.Root, nil, nil},
 		"SEEK":            {codeSeek, vfs.OpSeek, seekArgsOf(anonymous, 0, seekForData), rn.Mem.Store.Root, nil, nil},
 		"DEALLOCATE":      {codeDeallocate, vfs.OpDeallocate, deallocateArgsOf(anonymous, 0, 1), rn.Mem.Store.Root, nil, nil},
+		"OPEN":            {codeOpen, vfs.OpOpen, openArgsOf(1, accessRead, denyNone, cl, "oo", byName("f")), rn.Mem.Store.Root, nil, nil},
 		"OPENATTR":        {code: codeOpenAttr},
 		"DELEGPURGE":      {code: codeDelegPurge},
 		"SET_SSV":         {code: codeSetSSV},

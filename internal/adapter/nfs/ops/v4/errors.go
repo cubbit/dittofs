@@ -73,7 +73,14 @@ var nameOps = []uint32{opLookup, opSecInfo, opLink, opRemove}
 // NFS4ERR_SYMLINK for a current filehandle that is a symbolic link where a
 // directory is needed, at every minor version (RFC 8881 section 15.2, RFC
 // 7530 section 13.2).
-var symlinkLookups = []uint32{opLookup, opLookupp}
+var symlinkLookups = []uint32{opLookup, opLookupp, opOpen}
+
+// openOps is OPEN, whose deny mode conflict is NFS4ERR_SHARE_DENIED, and
+// whose refusal for the type of the file it opens, neither regular nor a
+// directory, is NFS4ERR_SYMLINK for a symbolic link and NFS4ERR_WRONG_TYPE
+// for another type from NFSv4.1 and, over NFSv4.0, NFS4ERR_SYMLINK for every
+// type, as RFC 7530 section 16.16.6 answers it (RFC 21 section 11.5).
+var openOps = []uint32{opOpen}
 
 // symlinkLinks is LINK, whose valid errors hold NFS4ERR_SYMLINK for a current
 // filehandle that is a symbolic link from NFSv4.1, and over NFSv4.0, whose
@@ -234,6 +241,9 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrInvalid, Symlink: true}, Ops: typedSetAttr, Versions: from41, Status: core.Status(wire.NFS4ErrWrongType)},
 		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrInvalid}, Ops: typedIO, Versions: from41, Status: core.Status(wire.NFS4ErrWrongType)},
 		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrInvalid, Symlink: true}, Ops: typedIO, Versions: from41, Status: core.Status(wire.NFS4ErrSymlink)},
+		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrInvalid}, Ops: openOps, Status: core.Status(wire.NFS4ErrSymlink)},
+		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrInvalid}, Ops: openOps, Versions: from41, Status: core.Status(wire.NFS4ErrWrongType)},
+		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrInvalid, Symlink: true}, Ops: openOps, Status: core.Status(wire.NFS4ErrSymlink)},
 		// The read-only marker's refusals are AccessErrors, matched here.
 		core.ErrorRow{Err: vfs.ErrAccess, Status: core.Status(wire.NFS4ErrAccess)},
 		core.ErrorRow{Err: vfs.ErrStale, Status: core.Status(wire.NFS4ErrStale)},
@@ -264,6 +274,7 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: vfs.ErrLocked, Ops: ioOps, Status: core.Status(wire.NFS4ErrLocked)},
 		core.ErrorRow{Err: vfs.ErrShareViolation, Ops: ioOps, Status: core.Status(wire.NFS4ErrLocked)},
 		core.ErrorRow{Err: vfs.ErrPastEnd, Status: core.Status(wire.NFS4ErrNXIO)},
+		core.ErrorRow{Err: vfs.ErrShareViolation, Ops: openOps, Status: core.Status(wire.NFS4ErrShareDenied)},
 		core.ErrorRow{Err: vfs.ErrGrace, Status: core.Status(wire.NFS4ErrGrace)},
 		core.ErrorRow{Err: vfs.ErrReadOnly, Status: core.Status(wire.NFS4ErrROFS)},
 		// Only a permanent capacity refusal or a logical quota is no space;
@@ -307,6 +318,8 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: errUmaskBits, Status: core.Status(wire.NFS4ErrInval)},
 		core.ErrorRow{Err: errFBig, Status: core.Status(wire.NFS4ErrFBig)},
 		core.ErrorRow{Err: errBadStateid, Status: core.Status(wire.NFS4ErrBadStateid)},
+		core.ErrorRow{Err: errShareMode, Status: core.Status(wire.NFS4ErrInval)},
+		core.ErrorRow{Err: errNoCreate, Status: core.Status(wire.NFS4ErrNotSupp)},
 		core.ErrorRow{Err: errSetOnlyAttr, Status: core.Status(wire.NFS4ErrInval)},
 		core.ErrorRow{Err: errNotComparable, Status: core.Status(wire.NFS4ErrInval)},
 		core.ErrorRow{Err: errAttrsNotSame, Status: core.Status(wire.NFS4ErrNotSame)},
@@ -398,6 +411,9 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateRevoked, Admin: true}, Status: core.Status(wire.NFS4ErrAdminRevoked)},
 		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateBadSeqID}, Status: core.Status(wire.NFS4ErrBadSeqid)},
 		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateLocksHeld}, Status: core.Status(wire.NFS4ErrLocksHeld)},
+		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateNoGrace}, Status: core.Status(wire.NFS4ErrNoGrace)},
+		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateNoReclaim}, Status: core.Status(wire.NFS4ErrReclaimBad)},
+		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateReclaimConflict}, Status: core.Status(wire.NFS4ErrReclaimConflict)},
 		core.ErrorRow{
 			Err:    &vfs.Delay{Cause: vfs.DelayResources},
 			Status: core.Status(wire.NFS4ErrDelay),

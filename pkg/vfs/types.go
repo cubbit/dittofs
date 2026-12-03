@@ -91,6 +91,8 @@ const (
 	AddSubdirectory = entity.AddSubdirectory
 	ReadNamedAttrs  = entity.ReadNamedAttrs
 	WriteNamedAttrs = entity.WriteNamedAttrs
+	ReadAttributes  = entity.ReadAttributes
+	WriteAttributes = entity.WriteAttributes
 )
 
 // The parts of an ACL a GetACL reads or an ACLSet changes, each the store's.
