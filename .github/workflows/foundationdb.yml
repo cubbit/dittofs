@@ -61,14 +61,21 @@ jobs:
         if: github.event_name != 'pull_request' || steps.filter.outputs.kv == 'true'
         run: test/fdb/cluster.sh up 1
 
+      # A second cluster beside it, on ports of its own, that speaks only TLS,
+      # for the handshake tests.
+      - name: Start a one-process FoundationDB over TLS
+        if: github.event_name != 'pull_request' || steps.filter.outputs.kv == 'true'
+        run: FDB_TLS=1 test/fdb/cluster.sh up 1
+
       # The backend's conformance suite and the store's suites, on the cluster
       # above: what the unit tests skip for want of a server.
       - name: Run the suites on FoundationDB
         if: github.event_name != 'pull_request' || steps.filter.outputs.kv == 'true'
         run: >
           DITTOFS_FDB_CLUSTER_FILE="$HOME/.cache/dittofs-fdb/data/fdb.cluster"
+          DITTOFS_FDB_TLS_DIR="$HOME/.cache/dittofs-fdb/data-tls"
           go test -tags=foundationdb -race -count=1 -timeout=20m
-          -run '^(TestConformance|TestNowAcrossNodes|TestUnknownCommitOutcomeNotReapplied|TestSweepClearsOnlyOldMarks|TestOpenIsolatesAndClears|TestStoreConformanceFDB|TestStoreConformanceFDBFrozenClock|FuzzNamespaceFDB|TestScanSkipsTheBackendsOwnRows|TestOpenRefusesAMissingTLSFile|TestOpenRefusesOtherTLSFiles|TestDatabaseBeforeOpenFixesTheClientWithoutTLS)$'
+          -run '^(TestConformance|TestNowAcrossNodes|TestUnknownCommitOutcomeNotReapplied|TestSweepClearsOnlyOldMarks|TestOpenIsolatesAndClears|TestStoreConformanceFDB|TestStoreConformanceFDBFrozenClock|FuzzNamespaceFDB|TestScanSkipsTheBackendsOwnRows|TestOpenRefusesAMissingTLSFile|TestOpenRefusesOtherTLSFiles|TestDatabaseBeforeOpenFixesTheClientWithoutTLS|TestOpenOverTLS|TestOpenOverTLSRefusesAnotherCA)$'
           ./pkg/metadata/kv/fdbkv/... ./pkg/metadata/kvstore/
 
       # Only a push run saves: a pull request run reads its base branch's
