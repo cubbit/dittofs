@@ -3342,8 +3342,11 @@ service benchmark is the adapter's own cost:
 `nfstest`, and the cross-protocol checks through both adapters run in `e2e/cross-protocol`, on
 the pull requests §9 names, beside the landed slices' system scenarios. The stress scenarios
 (test/stress) run at the small scale over the service as the node composes it in `vfs-stress`,
-the group `vfs`, on every pull request. No suite runs yet the multi-node tier, the nightly long
-model and fuzz runs, or §8's benchmarks.
+the group `vfs`, on every pull request. §8's per-operation and overhead benchmarks run over
+that composition in `vfs-bench`: by hand on the device under test, once per change in its option
+`vfs-bench/smoke`, and nightly on the dedicated host in `vfs-bench/nightly`. No suite runs yet the
+multi-node tier, the nightly long model and fuzz runs, or §8's contention and recall benchmarks;
+its admission benchmark runs only by hand, in `caller-cache-bench`.
 
 ## 9. Migration
 

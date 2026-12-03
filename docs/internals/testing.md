@@ -96,6 +96,7 @@ To see what CI will run for your branch, `test/harness/bin/dt plan --tier pr --b
 | `engine-conformance` | the engine's conformance checks against the real journal, behind their own tag, red until the engine and journal calls they need land | pr | any machine |
 | `engine-soak` | the crash-and-restart soak over the composed engine, a short fixed list of seeds | pr | any machine |
 | `engine-bench` | the engine's benchmarks, RFC 8 §15.4's B5, B7 and B9, on a real directory and an on-disk store | manual | any machine, with `DITTOFS_BENCH_DIR` on the device under test |
+| `vfs-bench` | RFC 17 §8's per-operation benchmarks of the filesystem service, each beside the store's or the engine's own call, over the service as the node composes it; `vfs-bench/smoke` runs each once per change, non-blocking, and `vfs-bench/nightly` on the dedicated host | manual | any machine, with `DITTOFS_BENCH_DIR` on the device under test |
 | `reconcile-bench` | the reconcile pass at 10⁴ shares, cold and under share churn, against RFC 23 §8's 5 s | manual | any machine, with `DITTOFS_BENCH_DIR` |
 | `version-limit-probe-bench` | the engine's version-limit probe alone | manual | any machine |
 | `compress-bench` | the compressors' encode and decode throughput, compared with benchstat over ten counts, and their ratio and largest body against `Attempt.MaxEncodedLen`, RFC 5 §8.3 | manual | any machine, with `DITTOFS_CORPUS_DIR` for the corpus |
@@ -897,7 +898,7 @@ Performance is tracked, not gated: hosted runners are too noisy for a threshold.
   verification, so a verify error fails the test. Nightly.
 - **`perf-night`:** the full nightly performance run on the dedicated host.
 - **Go benchmarks:** `go test -bench=. -benchmem -run=^$ ./pkg/engine/`, and the `manual`
-  suites `engine-bench`, `reconcile-bench` and `version-limit-probe-bench`.
+  suites `engine-bench`, `vfs-bench`, `reconcile-bench` and `version-limit-probe-bench`.
 
 Writing a benchmark: measure only the operation. Do setup before `b.ResetTimer()`, call
 `b.ReportAllocs()` on hot paths, and compare with `benchstat` over `-count=10` runs on the same
@@ -1286,6 +1287,7 @@ Flags:
       --knfsd[=true|false]                        run the suite's knfsd option
       --macos[=true|false]                        run the suite's macos option
       --mit-gss[=true|false]                      run the suite's mit-gss option
+      --nightly[=true|false]                      run the suite's nightly option
       --no-color[=true|false]                     don't color the results, as NO_COLOR set does; without either, they're colored on a terminal
       --only strings                              run only these suites of the group
       --packages strings                          test only these packages, where a suite's commands take {packages}: they replace the patterns and --changed's selection
@@ -1300,6 +1302,7 @@ Flags:
       --skip strings                              skip these suites of the group
       --smb[=true|false]                          run the suite's smb option
       --smb21[=true|false]                        run the suite's smb21 option
+      --smoke[=true|false]                        run the suite's smoke option
       --stress[=true|false]                       run the suite's stress option
       --tier string                               run at tier T, or at a suite's own tier when wider: it sets args, env and select (default "pr")
       --transform-allocs[=true|false]             run the suite's transform-allocs option

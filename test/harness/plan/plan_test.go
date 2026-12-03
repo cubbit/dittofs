@@ -55,7 +55,7 @@ func TestPRTier(t *testing.T) {
 		"pynfs/badger-s3/0", "pynfs/badger-s3/1",
 		"wpts/badger-s3", "smbtorture/badger-s3/shard-1", "smbtorture/badger-s3/shard-2",
 		"cthon04/badger-s3/default", "cthon04/badger-s3/v3", "cthon04/badger-s3/v4.0", "cthon04/badger-s3/v4.1", "cthon04/badger-s3/v4.1-noac", "cthon04/badger-s3/v4.1-smallio",
-		"bench-smoke",
+		"vfs-bench/smoke", "bench-smoke",
 	}
 	if got := names(cells); !slices.Equal(got, want) {
 		t.Fatalf("pr cells:\n got %v\nwant %v", got, want)
@@ -63,7 +63,7 @@ func TestPRTier(t *testing.T) {
 	for _, c := range cells {
 		nonBlocking := c.Name == "unit/windows" ||
 			c.Name == "bench-smoke" || c.Name == "settings-scan-smoke" ||
-			c.Name == "reconcile-settings-smoke" || c.Suite == "e2e"
+			c.Name == "reconcile-settings-smoke" || c.Name == "vfs-bench/smoke" || c.Suite == "e2e"
 		if c.Blocking == nonBlocking {
 			t.Errorf("%s: blocking %t", c.Name, c.Blocking)
 		}
@@ -100,11 +100,11 @@ func TestConformanceRunsBadgerS3(t *testing.T) {
 // the performance night on a host quiet for it, then every scenario, the long
 // ones in a cell of their own. No scenario runs anywhere else, and no pull
 // request sends a cell there. The night stops itself before dt's limit, which
-// kills it with no cleanup and no post. The journal's small-size bench cell runs after
-// the night, on the same host.
+// kills it with no cleanup and no post. The journal's small-size bench cell and the
+// filesystem service's nightly benchmarks run after the night, on the same host.
 func TestDedicatedHost(t *testing.T) {
 	r := repo(t)
-	want := map[string][]string{"merge": {"system"}, "nightly": {"perf-night", "journal-bench-data", "system", "system/dedicated"}}
+	want := map[string][]string{"merge": {"system"}, "nightly": {"perf-night", "journal-bench-data", "vfs-bench/nightly", "system", "system/dedicated"}}
 	for _, tier := range []string{"pr", "merge", "nightly"} {
 		cells, err := Plan("../../..", r, tier, nil)
 		if err != nil {

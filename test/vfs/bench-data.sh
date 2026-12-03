@@ -1,0 +1,53 @@
+#!/bin/sh
+# One group of vfs-bench's nightly cell: bench-data.sh GROUP OUTDIR runs GROUP's benchmarks over
+# the filesystem service as the node composes it, at the full scale unless DITTOFS_STRESS_SCALE
+# names another, ten counts each, and writes
+# OUTDIR/GROUP.txt for dt's go-bench reader and benchstat, with its cpu, mutex, block and heap
+# profiles beside it, as test/journal/bench-data.sh does for the journal.
+set -u
+
+group=$1
+out=$2
+test -n "${DITTOFS_BENCH_DIR:-}" || { echo "set DITTOFS_BENCH_DIR to a directory on the device under test" >&2; exit 2; }
+dir=$DITTOFS_BENCH_DIR
+# The profilers' sampling, one place: every 100 µs blocked, one mutex event in 100. Rate 1 would
+# distort the figures recorded in the same run.
+block_rate=100000
+mutex_fraction=100
+
+case $group in
+ops) pattern='^BenchmarkOps$' ;;
+*) echo "bench-data.sh: unknown group $group" >&2; exit 2 ;;
+esac
+
+mkdir -p "$out" || exit 2
+
+# A run that timed out or was killed leaves its vfs-bench-* directory behind; they would pile up
+# on the device unseen, so the stale ones, by that name alone, go at the start.
+rm -rf "$dir"/vfs-bench-*
+
+# The binary go test keeps beside a profile goes to a scratch name in OUTDIR and is removed.
+DITTOFS_BENCH_DIR=$dir DITTOFS_STRESS_SCALE=${DITTOFS_STRESS_SCALE:-full} go test -count=10 -timeout=40m \
+	-tags=vfs_load -run '^$' -bench "$pattern" \
+	-o "$out/$group.test" -outputdir "$out" \
+	-cpuprofile "$group.cpu" -mutexprofile "$group.mutex" -mutexprofilefraction "$mutex_fraction" \
+	-blockprofile "$group.block" -blockprofilerate "$block_rate" -memprofile "$group.heap" \
+	./internal/vfs/integration/ > "$out/$group.txt"
+status=$?
+rm -f "$out/$group.test"
+cat "$out/$group.txt"
+
+# A group that wrote no benchmark line ran nothing, which is no pass.
+test $status -ne 0 || grep -q '^Benchmark' "$out/$group.txt" || { echo "bench-data.sh: group $group ran no benchmark" >&2; exit 2; }
+
+# The box the figures came from, beside them, written once by the first group that has it: the
+# toolchain, then what the run printed before its first result (filesystem, mount options, the
+# raw device's fsync probe, the scale and the concurrency). The commit is in dt's own summary.
+if [ ! -s "$out/meta.txt" ] && grep -q '^goos:' "$out/$group.txt"; then
+	{
+		go version
+		sed '/^goos:/q' "$out/$group.txt" | grep -v -e '^goos:' -e '^commit:'
+	} > "$out/meta.txt"
+fi
+
+exit $status

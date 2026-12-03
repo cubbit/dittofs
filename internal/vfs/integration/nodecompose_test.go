@@ -90,6 +90,7 @@ type nodeComposition struct {
 	e       *engine.Engine
 	store   *kvstoretest.FS
 	share   engine.Share
+	opens   *openstate.Table
 	journal string // the journal's directory
 	clients []vfs.Call
 }
@@ -160,6 +161,7 @@ func composeNode(tb testing.TB, base string, p nodeParams) *nodeComposition {
 	if err != nil {
 		tb.Fatalf("compose: %v", err)
 	}
+	c.opens = open
 	if c.e, err = engine.New(deps); err != nil {
 		tb.Fatalf("compose: engine: %v", err)
 	}
