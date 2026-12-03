@@ -412,17 +412,37 @@ func TestDropSupersededSurvivesACrashAtEachPoint(t *testing.T) {
 			}
 			switch point {
 			case "copy appended":
-				// Armed once the drop holds its pieces, with the pool settled
-				// and the deferred losses appending nothing: the next sync is
-				// the retiring repack's wait on its copy.
-				j.core.SetCutHooks(nil, func() {
-					hold := p.fixture.seam.HoldFirst(t, kit.OpSync, "*")
-					go func() {
-						<-hold.Reached()
-						crash()
-						hold.Release()
-					}()
-				}, nil)
+				// The hold names the copy's own segment. A filler write on
+				// E's stream, synced first, opens that segment with room to
+				// spare, so the copy lands in it with no roll and no seal,
+				// and the first sync of it after the filler's is the
+				// retiring repack's wait on its copy. A hold on any sync is
+				// not this point: the repack's draw on the reserve sets the
+				// pool making a new spare, and that spare's sync comes first.
+				si := j.core.Durability().StreamIndex(fileOf(1))
+				var filler FileID
+				for b := byte(10); b < 200 && filler == (FileID{}); b++ {
+					if j.core.Durability().StreamIndex(fileOf(b)) == si {
+						filler = fileOf(b)
+					}
+				}
+				if filler == (FileID{}) {
+					t.Fatalf("no file of E's stream %d among the candidates", si)
+				}
+				writeAtReady(t, h, filler, 0, bytes.Repeat([]byte{0x99}, 64))
+				if _, err := h.Sync(t.Context(), filler); err != nil {
+					t.Fatalf("Sync of the filler: %v", err)
+				}
+				open, ok := j.core.Streams().Stream(si).OpenSegment()
+				if !ok {
+					t.Fatalf("E's stream holds no open segment after the filler's write")
+				}
+				hold := p.fixture.seam.HoldFirst(t, kit.OpSync, format.SegmentName(open))
+				go func() {
+					<-hold.Reached()
+					crash()
+					hold.Release()
+				}()
 			case "copy synced":
 				j.core.SetAfterCopies(at)
 			case "loss synced":
