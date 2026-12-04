@@ -388,3 +388,182 @@ func TestACreateNamingNoFileIsInval(t *testing.T) {
 	refusedAs(t, "CLAIM_FH", member(t, rn, c41, 1, f, codeOpen, openCreateArgs(0, accessRead, denyNone, 0, "oo", how, claims["CLAIM_FH"]("")), adaptertest.Expect{}), statusInval)
 	refusedAs(t, "CLAIM_PREVIOUS", member(t, rn, rn.Mem.Admin(), 0, f, codeOpen, openCreateArgs(1, accessRead, denyNone, cl, "oo", how, claims["CLAIM_PREVIOUS"]("")), refuseDue), statusInval)
 }
+
+// inheritedByFile is e, inheritable by files, as a new file inherits it: the
+// entry in effect, its inheritance flags dropped, marked inherited (RFC 8881
+// section 6.4.3).
+func inheritedByFile(e vfs.ACE) vfs.ACE {
+	e.Flags = e.Flags&^(vfs.ACEFileInherit|vfs.ACEDirInherit) | vfs.ACEInherited
+	return e
+}
+
+// onAliceSession is the fixture's alice on a session of her own, as onSession
+// is the administrator on one.
+func (f *aclFixture) onAliceSession(t *testing.T, s uint64) vfs.Call {
+	t.Helper()
+	c := f.alice
+	c.Client = seed(t, f.rn, c, "alice", [8]byte{2}, nil)
+	c.Session = vfs.SessionRef{ID: s}
+	return c
+}
+
+// RFC 21 section 13's "App. B mode_umask" on an OPEN of a file, over NFSv4.2:
+// an UNCHECKED4 OPEN with mu_mode 0666 and mu_umask 022 where nothing is
+// inherited makes a 0644 file; under a parent whose ACL holds an entry
+// inheritable by files granting GROUP@ read and write, the umask is
+// ignored, the file's group bits read write and its list holds the inherited
+// entry alone; under a parent holding only a directory-inherit entry, which a
+// file does not inherit, the file is 0644; under a parent holding only an
+// inheritable audit entry, which a file inherits, the umask is ignored and
+// it is 0666. Each is one Open, answering mode_umask in attrset.
+func TestTheModeUmaskRowOnAnOpen(t *testing.T) {
+	f := newACLFixture(t)
+	c := onSession(t, f.rn, "c", 1)
+	// read and write alone, since a file's inherited entries are masked by
+	// the mode it asks, 0666 here, which grants no execute.
+	groupRW := vfs.ACE{Type: vfs.ACEAllow, Mask: vfs.ReadData | vfs.WriteData, Who: vfs.OwnerGroup}
+	inheritable, dirOnly := groupRW, groupRW
+	inheritable.Flags = vfs.ACEFileInherit | vfs.ACEDirInherit
+	dirOnly.Flags = vfs.ACEDirInherit
+	inheritableAudit := vfs.ACE{Type: vfs.ACEAudit, Flags: vfs.ACEFileInherit | vfs.ACEFailedAccess, Mask: vfs.WriteData, Who: vfs.Everyone}
+	open := func(dir vfs.Handle) (vfs.Handle, vfs.File) {
+		t.Helper()
+		before := change(t, f.rn, dir)
+		args := openCreateArgs(0, accessWrite, denyNone, 0, "oo", withAttrs(modeUnchecked, fattrVals(modeUmask4(0o666, 0o022), bitModeUmask)), byName("f"))
+		got, made := opening(t, f.rn, c, 2, dir, args, openDue)
+		createdAs(t, "the OPEN with mode_umask", got, before, change(t, f.rn, dir), flagPOSIX, bitModeUmask)
+		return made, file(t, f.rn, made)
+	}
+
+	if _, got := open(newDir(t, f.rn, "plain")); got.Mode&0o7777 != 0o644 {
+		t.Errorf("a file opened with mode_umask {0666, 022}, nothing inherited, has mode %o, want 644", got.Mode&0o7777)
+	}
+	h, got := open(f.dirWith(t, "inherits", vfs.ACLSet{ACL: vfs.ACL{Entries: []vfs.ACE{inheritable}}, Parts: vfs.ACLAccess}))
+	if got.Mode&0o020 == 0 {
+		t.Errorf("a file inheriting GROUP@'s write has mode %o, want the group's write bit the umask 022 would clear", got.Mode&0o7777)
+	}
+	if acl, want := f.stored(t, h), []vfs.ACE{inheritedByFile(inheritable)}; !slices.Equal(acl.Entries, want) {
+		t.Errorf("a file opened with mode_umask under an inheritable entry holds %+v, want the inherited entry alone, %+v", acl.Entries, want)
+	}
+	if _, got := open(f.dirWith(t, "dir-only", vfs.ACLSet{ACL: vfs.ACL{Entries: []vfs.ACE{dirOnly}}, Parts: vfs.ACLAccess})); got.Mode&0o7777 != 0o644 {
+		t.Errorf("a file opened with mode_umask {0666, 022} under a directory-inherit entry alone has mode %o, want 644", got.Mode&0o7777)
+	}
+	if _, got := open(f.dirWith(t, "audited", vfs.ACLSet{ACL: vfs.ACL{Audit: []vfs.ACE{inheritableAudit}}, Parts: vfs.ACLAudit})); got.Mode&0o7777 != 0o666 {
+		t.Errorf("a file opened with mode_umask {0666, 022} inheriting an audit entry alone has mode %o, want 666, the umask ignored", got.Mode&0o7777)
+	}
+}
+
+// mode_umask in an OPEN's createattrs is refused NFS4ERR_INVAL beside mode
+// and with a mu_umask of 01022, and NFS4ERR_ATTRNOTSUPP under NFSv4.1, which
+// does not define it; no refusal makes a call, and no file is made (RFC 8275
+// section 5, RFC 21 Appendix B).
+func TestModeUmaskIsRefusedInAnOpensCreateOutside42(t *testing.T) {
+	f := newACLFixture(t)
+	c := onSession(t, f.rn, "c", 1)
+	dir := newDir(t, f.rn, "d")
+	mu := modeUmask4(0o644, 0o022)
+	for _, w := range []struct {
+		name  string
+		minor core.Version
+		attrs []byte
+		want  uint32
+	}{
+		{"beside mode", 2, fattrVals(append(words(0o644), mu...), bitMode, bitModeUmask), statusInval},
+		{"with mu_umask 01022", 2, fattrVals(modeUmask4(0o644, 0o1022), bitModeUmask), statusInval},
+		{"under NFSv4.1", 1, fattrVals(mu, bitModeUmask), statusAttrNotSupp},
+	} {
+		for _, mode := range []uint32{modeUnchecked, modeGuarded} {
+			name := fmt.Sprintf("an OPEN createmode %d with mode_umask %s", mode, w.name)
+			got, _ := opening(t, f.rn, c, w.minor, dir, openCreateArgs(0, accessWrite, denyNone, 0, "oo", withAttrs(mode, w.attrs), byName("refused")), adaptertest.Expect{})
+			refusedAs(t, name, got, w.want)
+			if _, _, ok := f.made(t, dir, "refused"); ok {
+				t.Fatalf("%s made the file", name)
+			}
+		}
+	}
+}
+
+// An OPEN(CREATE) carrying mode_umask {mu_mode 0644, mu_umask 022} and a dacl
+// granting GROUP@ write data stores the dacl as sent, as GETATTR reads it
+// back, and a mode whose group bits read write, taken from the list and not
+// from mu_mode or its umask: the mode and the ACL agree (RFC 21 section 11.3,
+// RFC 19 section 4.4).
+func TestAnOpensCreateWithADACLTakesItsModeFromTheList(t *testing.T) {
+	f := newACLFixture(t)
+	c := onSession(t, f.rn, "c", 1)
+	dir := newDir(t, f.rn, "d")
+	dacl := acl41(0, aceBytes(ace4Allow, 0, mask4Read|mask4Write, "OWNER@"), aceBytes(ace4Allow, ace4Group, mask4Write, "GROUP@"))
+	attrs := fattrVals(append(bytes.Clone(dacl), modeUmask4(0o644, 0o022)...), bitDACL, bitModeUmask)
+	before := change(t, f.rn, dir)
+	got, made := opening(t, f.rn, c, 2, dir, openCreateArgs(0, accessWrite, denyNone, 0, "oo", withAttrs(modeGuarded, attrs), byName("made")), adaptertest.Expect{Call: vfs.OpOpen, NamesPrincipal: true})
+	createdAs(t, "the OPEN with a dacl and mode_umask", got, before, change(t, f.rn, dir), flagPOSIX, bitDACL, bitModeUmask)
+	if mode := file(t, f.rn, made).Mode; mode&0o070 != 0o020 {
+		t.Errorf("the file opened with a dacl granting GROUP@ write data has group bits %o, want 020 from the list", mode&0o070)
+	}
+	if got, want := f.getattr(t, f.admin, 2, made, bitDACL), attrsResult([]int{bitDACL}, dacl); !bytes.Equal(got, want) {
+		t.Errorf("GETATTR of the new file's dacl answered %x, want the dacl as sent %x", got, want)
+	}
+}
+
+// RFC 19 section 9's "§4.4 create-time ACL", its NFS half on OPEN(CREATE): a
+// non-administrator's OPEN carrying an acl with no audit entry, under a parent
+// with an inheritable audit entry, stores the access list as sent and keeps
+// the inherited audit entry; its acl holding an audit entry, and its sacl,
+// are NFS4ERR_ACCESS, the service's refusal of the one Open, with nothing
+// made (RFC 21 section 11.3).
+func TestAnOpensCreateTimeACLKeepsTheInheritedAuditList(t *testing.T) {
+	f := newACLFixture(t)
+	c := f.onAliceSession(t, 2)
+	inheritedAudit := vfs.ACE{Type: vfs.ACEAudit, Flags: vfs.ACEFileInherit | vfs.ACEDirInherit | vfs.ACEFailedAccess, Mask: vfs.WriteData, Who: vfs.Everyone}
+	all := vfs.ACE{Type: vfs.ACEAllow, Mask: vfs.EntryRights, Who: vfs.Everyone}
+	dir := f.dirWith(t, "d", vfs.ACLSet{ACL: vfs.ACL{Entries: []vfs.ACE{all}, Audit: []vfs.ACE{inheritedAudit}}, Parts: vfs.ACLAccess | vfs.ACLAudit})
+	open := func(name string, attrs []byte) ([]byte, vfs.Handle) {
+		t.Helper()
+		return opening(t, f.rn, c, 1, dir, openCreateArgs(0, accessWrite, denyNone, 0, "oo", withAttrs(modeGuarded, attrs), byName(name)), openDue)
+	}
+
+	before := change(t, f.rn, dir)
+	got, made := open("acl", fattrVals(aces(ownerRWBytes), bitACL))
+	createdAs(t, "alice's OPEN with an acl holding no audit entry", got, before, change(t, f.rn, dir), flagPOSIX, bitACL)
+	if acl, kept := f.stored(t, made), []vfs.ACE{inheritedByFile(inheritedAudit)}; !slices.Equal(acl.Entries, []vfs.ACE{ownerRW}) || !slices.Equal(acl.Audit, kept) {
+		t.Errorf("the new file holds %+v and audit %+v, want the access list sent and the inherited audit entry %+v", acl.Entries, acl.Audit, kept)
+	}
+	for _, w := range []struct {
+		name  string
+		attrs []byte
+	}{
+		{"an acl holding an audit entry", fattrVals(aces(ownerRWBytes, auditOKBytes), bitACL)},
+		{"a sacl", fattrVals(acl41(0, auditOKBytes), bitSACL)},
+	} {
+		got, _ := open("refused", w.attrs)
+		refusedAs(t, "alice's OPEN with "+w.name, got, statusAccess)
+		if _, _, ok := f.made(t, dir, "refused"); ok {
+			t.Fatalf("alice's refused OPEN with %s made the file", w.name)
+		}
+	}
+}
+
+// An EXCLUSIVE4_1 OPEN carrying an acl creates the file with that ACL and its
+// verifier in place, and its retransmission is answered as the same create:
+// the same file made current, the directory's change unmoved, the acl
+// answered as set, the ACL and the verifier as the create left them (RFC 8881
+// sections 18.16.3 and 18.16.4, RFC 21 section 11.3).
+func TestAnExclusive41OpenWithAnACLIsRetransmittedAsItsCreate(t *testing.T) {
+	f := newACLFixture(t)
+	root := f.rn.Mem.Store.Root
+	c := onSession(t, f.rn, "c", 1)
+	v := [8]byte{0x7f, 2, 7, 1, 0x7f, 8, 2, 8}
+	args := openCreateArgs(0, accessWrite, denyNone, 0, "oo", exclusive1(v, fattrVals(aces(everyoneR), bitACL)), byName("x"))
+	before := change(t, f.rn, root)
+	got, made := opening(t, f.rn, c, 1, root, args, openDue)
+	after := change(t, f.rn, root)
+	createdAs(t, "the create", got, before, after, flagPOSIX, bitACL)
+	got, again := opening(t, f.rn, c, 1, root, args, openDue)
+	createdAs(t, "the retransmission", got, after, after, flagPOSIX, bitACL)
+	if !bytes.Equal(again, made) {
+		t.Errorf("the retransmission made %x current, want %x", again, made)
+	}
+	if acl, x := f.stored(t, made), file(t, f.rn, made); !slices.Equal(acl.Entries, []vfs.ACE{everyoneRStore}) || !bytes.Equal(x.CreateVerifier, v[:]) {
+		t.Errorf("after the retransmission the file holds %+v and verifier %x, want the entries sent %+v and %x", acl.Entries, x.CreateVerifier, everyoneRStore, v)
+	}
+}
