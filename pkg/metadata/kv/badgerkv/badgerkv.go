@@ -118,7 +118,7 @@ func Open(opts Options) (*Store, error) {
 		if read == nil {
 			read = freeSpace
 		}
-		if r, err = newRoom(opts.Dir, read, floor(bo.MemTableSize, int64(lim.Value))); err != nil {
+		if r, err = newRoom(opts.Dir, read, floor(bo.MemTableSize, int64(lim.Value)), freeingFloor(bo.MemTableSize)); err != nil {
 			_ = db.Close() // the open already failed; that error is the one returned
 			return nil, err
 		}
@@ -173,6 +173,16 @@ const (
 const maxAge = 5 * time.Second
 
 func (s *Store) Limits() kv.TxnLimits { return s.limits }
+
+// Floors returns the free space, in bytes, below which the store refuses a
+// commit that writes a key, and below which it refuses one marked as freeing
+// space; both are zero for a store in memory, which has no floor.
+func (s *Store) Floors() (floor, freeing int64) {
+	if s.room == nil {
+		return 0, 0
+	}
+	return s.room.floor, s.room.freeing
+}
 
 func (s *Store) Close() error {
 	s.gate.Lock()
@@ -263,15 +273,21 @@ func (s *Store) attempt(fn func(kv.Txn) error) error {
 	// already below its floor. Revisit once the store is kept on a
 	// filesystem no other writer fills.
 	//
-	// ponytail: an unlink, an rmdir or a rename sets keys too, so below the
-	// floor it is refused like a create and the store frees no space of its
-	// own accord: an operator frees the filesystem. Neither the count of keys
-	// nor their removal tells a removal from a write, since a data commit
-	// removes keys as well. Let the metadata store mark the transactions that
-	// free space, and pass those, when clients need to delete their way out
-	// of a full store.
+	// decision: a commit marked as freeing space (Txn.Freeing) passes below
+	// the floor, down to the freeing floor, so a client can delete its way out
+	// of a full store: an unlink, an rmdir or a rename sets keys too, and
+	// neither the count of keys nor their removal tells it from a data commit.
+	// The mark is safe because what such a commit writes is bounded and small:
+	// the records of one name's removal or move, or of a content removal's
+	// phase 1 or one batch of its phase 2 within the key budget, each far
+	// under Badger's value threshold, so it writes nothing to the value log and gives up only the
+	// room the floor keeps for the largest value, never the log's mapping or
+	// the margin. A rename marks itself only when it removes a target: one that
+	// replaces nothing frees nothing and could repeat without end, spending
+	// the room between the floors. Overturn this if a marked transaction can
+	// grow with the data, such as one that writes a file's content records.
 	if s.room != nil {
-		if err := s.room.check(t.writes); err != nil {
+		if err := s.room.check(t.writes, t.freeing); err != nil {
 			return err
 		}
 	}
@@ -587,7 +603,10 @@ type txn struct {
 	count, bytes int
 	ranges       [][]byte
 	writes       bool // it sets a key, so it grows the store
+	freeing      bool // marked by Freeing as a commit that frees space
 }
+
+func (t *txn) Freeing() { t.freeing = true }
 
 // Get reads through the read-write transaction, which tracks the key and
 // sees the transaction's own writes.

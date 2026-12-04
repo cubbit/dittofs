@@ -772,6 +772,9 @@ func (t *txn) GuardRange(prefix []byte) error {
 func (t *txn) Set(key, value []byte) error { return t.write(key, value, false) }
 func (t *txn) Delete(key []byte) error     { return t.write(key, nil, true) }
 
+// Freeing is ignored: the store keeps no free-space floor.
+func (t *txn) Freeing() {}
+
 // Now is the node's store time, raised past the highest time any node has
 // handed out in a committed transaction, so store time keeps increasing
 // across nodes whatever their clocks. The read is a snapshot read and the

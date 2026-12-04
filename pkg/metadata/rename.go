@@ -108,6 +108,10 @@ func (n Namespace) rename(tx kv.Txn, id entity.Identity, from entity.Handle, fro
 			return Orphaned{}, merrs.NewAccessDeniedError("the read-only marker refuses replacing " + f.ID.String())
 		}
 		replaced = &f
+		// Marked as freeing space, as Unlink is, only now that it removes a
+		// target: a rename that replaces nothing frees nothing, and could
+		// repeat without end below the floor.
+		tx.Freeing()
 	}
 
 	want := entity.AddFile

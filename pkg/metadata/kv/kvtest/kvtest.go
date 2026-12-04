@@ -52,6 +52,7 @@ func Run(t *testing.T, open func(t *testing.T) kv.KV) {
 		{"Versions", testVersions},
 		{"Now", testNow},
 		{"Limits", testLimits},
+		{"Freeing", testFreeing},
 	} {
 		t.Run(c.name, func(t *testing.T) { c.fn(t, open(t)) })
 	}
@@ -784,6 +785,27 @@ func testNow(t *testing.T, s kv.KV) {
 	time.Sleep(1500 * time.Millisecond)
 	if d := now().Sub(before); d < time.Second {
 		t.Errorf("Now advanced %v over 1.5s of an idle store", d)
+	}
+}
+
+// testFreeing: with room to spare, an Update marked as freeing space commits
+// its writes and removals as an unmarked one does.
+func testFreeing(t *testing.T, s kv.KV) {
+	set(t, s, "gone", "v")
+	if err := s.Update(ctx(t), func(tx kv.Txn) error {
+		tx.Freeing()
+		if err := tx.Delete([]byte("gone")); err != nil {
+			return err
+		}
+		return tx.Set([]byte("kept"), []byte("v"))
+	}); err != nil {
+		t.Fatalf("a freeing Update: %v, want nil", err)
+	}
+	if _, ok := get(t, s, "gone"); ok {
+		t.Error("a freeing Update left the key it deleted")
+	}
+	if v, ok := get(t, s, "kept"); !ok || v != "v" {
+		t.Errorf("a freeing Update's set: %q, %v; want \"v\"", v, ok)
 	}
 }
 
