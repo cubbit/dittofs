@@ -2318,13 +2318,17 @@ func TestRFC28C_RetiredSegmentsAreRecycled(t *testing.T) {
 	if held.Waiting() == 0 {
 		t.Fatalf("the roll was refused with no spare-making parked at the seam")
 	}
-	// decision: the spare-refusals counter is not demanded here, for the
-	// refusal this leg provokes comes from the write's own admission, its
-	// insurance hold asking the spare the pool can no longer serve — a
-	// hold's miss, which `spare_refusals` counts never, naming only the roll
-	// the pool itself can refill. The counter's row needs a header-only
-	// record's roll with the headroom spent too, a leg of its own once one
-	// is owed.
+	// decision: `SpareRefusals` is demanded to stay at zero here, for the
+	// refusal a payload write provokes through the journal's public surface
+	// comes from the write's own admission, its insurance hold asking the
+	// spare the pool can no longer serve — a hold's miss, which the stream
+	// counts never, naming only the roll the pool itself can refill; and the
+	// header-only record's double miss is answered naming the headroom and
+	// is counted never too, so the rises-by-one rows live at the unit tier,
+	// where a stream's roll is driven directly past the admission.
+	if got := o.J.Stats().Counters.SpareRefusals; got != 0 {
+		t.Fatalf("SpareRefusals = %d after the payload write's admission was refused, want 0: a hold's miss is not the roll the pool can refill", got)
+	}
 	_, err = o.Share(0).Truncate(t.Context(), journaltest.File(0), 4096)
 	stub(t, "Truncate", err)
 	if err != nil {
