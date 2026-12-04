@@ -750,6 +750,19 @@ func (v locks) Lock(ctx context.Context, who Caller, f FileKey, r LockReq) (Lock
 			if op != nil && !t.confirmed(op) {
 				return ErrBadState // the owner's sequence refuses it only when numbered
 			}
+			// A numbered owner (NFSv4.0) named new that already holds lock
+			// state under op is out of sequence (RFC 7530 §16.10.5), and moves
+			// no number; NFSv4.1 names its owner new whenever it lacks the
+			// lock stateid (RFC 8881 §18.10.3).
+			//
+			// decision: a reclaim is exempt. A reclaiming client counts its
+			// lock state lost, but in a shard that lost nothing it survives,
+			// and reclaimHeld answers it; refusing would fail the recovery.
+			// Refuse it too if a reclaiming client is seen holding, and so
+			// able to name, the surviving lock stateid.
+			if introduces && r.Seqs.Owner != nil && !r.Reclaim && e.lockState(r.Owner, openToken(op)) != nil {
+				return ErrBadSeqID
+			}
 			if i, v, ok := lockSeq(op, r.Replay); ok {
 				if op.Durable.LockSeq[i] == v {
 					// A replay is answered, never applied again, in grace too.

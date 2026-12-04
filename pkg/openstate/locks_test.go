@@ -1887,3 +1887,60 @@ func ioWant(write bool) entity.AccessMask {
 	}
 	return entity.ReadData
 }
+
+// A lock naming its owner new, for an owner already holding lock state under
+// the open, is ErrBadSeqID over NFSv4.0, whose requests carry the owner's
+// number, and changes nothing: the open owner's and the lock owner's numbers
+// stay, as do the lock state's sequence and its locks. NFSv4.1 carries no
+// number and names its owner new whenever it lacks the lock stateid, so the
+// same lock is granted, under the owner's lock state.
+func TestLockNamingAHoldingOwnerNew(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		numbered bool
+	}{{"NFSv4.0", true}, {"NFSv4.1", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			a, b := f.caller(t, nfs("host-a", 1, entity.NewUser())), f.host(t, "b", 1)
+			file := anyFile()
+			oo, lo := owner(a, "oo"), owner(a, "lo")
+			seqs := func(n uint32) Seqs {
+				if !tc.numbered {
+					return Seqs{}
+				}
+				return num(n)
+			}
+			newOwner := func(n uint32) Seqs { s := seqs(n); s.NewOwner = 1; return s }
+			o := f.mustOpen(t, a, file, OpenRequest{Access: rd | wr, Owner: oo, Seqs: seqs(1)})
+			if tc.numbered {
+				if _, err := f.Opens().ConfirmOpen(ctx, a, refOf(o), num(2)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			first := f.mustLock(t, a, file, LockReq{Owner: lo, Open: refOf(o), Ranges: []LockRange{x(0, 10)}, Seqs: newOwner(3)})
+			again, err := f.lock(a, file, LockReq{Owner: lo, Open: refOf(o), Ranges: []LockRange{x(20, 10)}, Seqs: newOwner(4)})
+			if !tc.numbered {
+				if err != nil {
+					t.Fatalf("a lock naming its holding owner new: %v, want granted", err)
+				}
+				if again.Ref.Token != first.Ref.Token {
+					t.Errorf("the lock's state token: got %d, want the owner's lock state %d", again.Ref.Token, first.Ref.Token)
+				}
+				return
+			}
+			if !errors.Is(err, ErrBadSeqID) {
+				t.Fatalf("a lock naming its holding owner new: %v, want ErrBadSeqID", err)
+			}
+			if _, err := f.lock(b, file, LockReq{Owner: owner(b, "b"), Ranges: []LockRange{x(20, 10)}}); err != nil {
+				t.Errorf("another owner's lock of the refused range: %v, want granted", err)
+			}
+			byLock := LockReq{Owner: lo, Open: OpenRef{Kind: RefLocked, State: first.Ref}, Ranges: []LockRange{x(40, 10)}, Seqs: num(2)}
+			if _, err := f.lock(a, file, byLock); err != nil {
+				t.Errorf("the lock owner's next number, through its lock state as first answered: %v, want granted", err)
+			}
+			if _, err := f.open(a, anyFile(), OpenRequest{Access: rd, Owner: oo, Seqs: num(4)}); err != nil {
+				t.Errorf("the open owner's number refused: %v, want granted", err)
+			}
+		})
+	}
+}
