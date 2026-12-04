@@ -21,8 +21,10 @@ type stateid4 struct {
 // seqid beside an all-zeros or all-ones other that no special stateid has,
 // the current stateid where none is set, where the one set is a special
 // stateid, or under NFSv4.0, which has none, a type tag no stateid carries,
-// or the all-ones stateid where data changes: NFS4ERR_BAD_STATEID, refused
-// before any call (RFC 8881 section 8.2.3, RFC 21 section 5.2).
+// the all-ones stateid where data changes, or a type its place does not take,
+// anything but an open in LOCK's open_to_lock_owner4: NFS4ERR_BAD_STATEID,
+// refused before any call (RFC 8881 sections 8.2.3 and 8.2.4, RFC 21 section
+// 5.2).
 var errBadStateid = errors.New("nfs4: a stateid that names no state")
 
 // The special stateids, each matched by its seqid and other together (RFC
@@ -67,7 +69,9 @@ func openedRef(r *core.Request, s stateid4) (vfs.OpenRef, error) {
 // state holds as held reads it, its seqid zeroed unless keepSeq; the anonymous
 // and bypass stateids, which name no open, are errBadStateid, as is any
 // stateid stateRef refuses. Whether the state the codec reads is an open or a
-// lock state, held, stale or bad, is the service's to answer.
+// lock state, held, stale or bad, is the service's to answer, but where the
+// operation takes one type alone, as LOCK's new lock owner takes an open
+// (lock).
 func namedRef(r *core.Request, s stateid4, keepSeq bool) (vfs.OpenRef, error) {
 	s, err := held(r, s, keepSeq)
 	if err != nil {

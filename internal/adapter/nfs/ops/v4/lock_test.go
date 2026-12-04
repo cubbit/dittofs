@@ -729,6 +729,73 @@ func TestARevokedLockStateIsAnsweredOnceThenBad(t *testing.T) {
 	})
 }
 
+// LOCK's open_to_lock_owner4 carries "the stateid of the open file" (RFC 8881
+// section 18.10.3), so a lock or a delegation stateid there is
+// NFS4ERR_BAD_STATEID with no call: "If the stateid type is not valid for the
+// context in which the stateid appears, return NFS4ERR_BAD_STATEID" (RFC 8881
+// section 8.2.4). Over NFSv4.0 the refusal is exempt from the owner's
+// sequence (RFC 7530 section 9.1.7), at the lock owner's next seqid, 1, and
+// at the open owner's, 4, so after it the lock owner's LOCK at 1 and the open
+// owner's at 4 are served, the first answering the lock stateid at its next
+// seqid.
+func TestALockIntroducingAnOwnerTakesOnlyAnOpenStateid(t *testing.T) {
+	// delegated is a read delegation c holds of a new file, and that file.
+	delegated := func(t *testing.T, rn *adaptertest.Runner, c vfs.Call) ([]byte, vfs.Handle) {
+		t.Helper()
+		g := newFile(t, rn, "g", regularFile)
+		r, err := rn.Mem.Open(t.Context(), c, vfs.OpenRequest{H: g, Disposition: vfs.OpenExisting, Access: vfs.ReadData, Want: vfs.GrantRead,
+			Owner: vfs.LockOwner{Client: c.Client, Name: []byte("od")}})
+		if err != nil || r.Grant == nil {
+			t.Fatalf("an open asking a read delegation answered %+v, %v", r.Grant, err)
+		}
+		d := vfs.Delegated(r.Grant.ID, g)
+		d.State.Seq = 1
+		return quote(d.State), g
+	}
+	type refused struct {
+		name  string
+		fh    vfs.Handle
+		args  []byte
+		minor core.Version
+	}
+	refuse := func(t *testing.T, rn *adaptertest.Runner, c vfs.Call, rs []refused) {
+		t.Helper()
+		for _, r := range rs {
+			if got := member(t, rn, c, r.minor, r.fh, codeLock, r.args, adaptertest.Expect{}); !bytes.Equal(got, opHead(codeLock, statusBadStateid)) {
+				t.Errorf("a LOCK introducing an owner under %s answered %x, want NFS4ERR_BAD_STATEID alone", r.name, got)
+			}
+		}
+	}
+	t.Run("NFSv4.1", func(t *testing.T) {
+		rn := adaptertest.NewRunner(t)
+		f := newFile(t, rn, "f", regularFile)
+		c := onSession(t, rn, "c41", 1)
+		lock := stateidAs(t, "LOCK introducing lo", codeLock, member(t, rn, c, 1, f, codeLock, newOwnerArgsOf(typeWrite, 0, 10, 0, quote(opened(t, rn, c, f).State), 0, 0, "lo"), lockDue))
+		deleg, g := delegated(t, rn, c)
+		refuse(t, rn, c, []refused{
+			{"lo's lock stateid", f, newOwnerArgsOf(typeWrite, 20, 1, 0, lock, 0, 0, "lo"), 1},
+			{"a delegation stateid", g, newOwnerArgsOf(typeRead, 0, 1, 0, deleg, 0, 0, "ld"), 1},
+		})
+	})
+	t.Run("NFSv4.0", func(t *testing.T) {
+		rn := adaptertest.NewRunner(t)
+		f := newFile(t, rn, "f", regularFile)
+		cl := nfs40(t, rn, "c40")
+		admin := rn.Mem.Admin()
+		open, lock := introduced40(t, rn, cl, f)
+		holder := admin
+		holder.Client = cl
+		deleg, g := delegated(t, rn, holder)
+		refuse(t, rn, admin, []refused{
+			{"lo's lock stateid at lo's seqid", f, newOwnerArgsOf(typeWrite, 20, 1, 1, lock, 1, cl, "lo"), 0},
+			{"lo's lock stateid at oo's seqid", f, newOwnerArgsOf(typeWrite, 20, 1, 4, lock, 0, cl, "l2"), 0},
+			{"a delegation stateid", g, newOwnerArgsOf(typeRead, 0, 1, 1, deleg, 0, cl, "ld"), 0},
+		})
+		next(t, "LOCK at lo's seqid 1", lock, stateidAs(t, "LOCK at lo's seqid 1", codeLock, member(t, rn, admin, 0, f, codeLock, existArgsOf(typeWrite, 20, 1, lock, 1), lockDue)))
+		stateidAs(t, "LOCK at oo's seqid 4", codeLock, member(t, rn, admin, 0, f, codeLock, newOwnerArgsOf(typeWrite, 40, 1, 4, open, 0, cl, "l2"), lockDue))
+	})
+}
+
 // Once an NFSv4.0 client's lease ran out, on the service's clock and before a
 // sweep ends its state, a LOCKU and a LOCK naming its lock stateid are each
 // NFS4ERR_BAD_STATEID, never NFS4ERR_STALE_CLIENTID, while a LOCK naming a new

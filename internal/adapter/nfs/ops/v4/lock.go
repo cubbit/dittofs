@@ -183,11 +183,16 @@ func lockResolve(r *core.Request, a *lockArgs) error {
 // lock answers LOCK with one Lock of its one range under the stateid it
 // presents, then answers the lock stateid at the seqid the service returned
 // and makes it current (RFC 8881 section 18.10, RFC 7530 section 16.10; RFC
-// 21 sections 4.2 and 5.5). A conflict is NFS4ERR_DENIED with its
-// LOCK4denied (deniedBy). A range lockRange refuses is NFS4ERR_INVAL, over
-// NFSv4.0 through Refuse, so the owner the request numbers advances as the
-// service's own refusal would advance it. Over NFSv4.0 a revoke by an
-// administrator is answered once (revoked40).
+// 21 sections 4.2 and 5.5). A new lock owner's stateid of anything but an
+// open, a lock state's or a delegation's, is NFS4ERR_BAD_STATEID with no
+// call: its arm carries "the stateid of the open file" (RFC 8881 section
+// 18.10.3), and "If the stateid type is not valid for the context in which
+// the stateid appears, return NFS4ERR_BAD_STATEID" (RFC 8881 section 8.2.4),
+// a status that moves no owner's seqid (RFC 7530 section 9.1.7). A conflict
+// is NFS4ERR_DENIED with its LOCK4denied (deniedBy). A range lockRange
+// refuses is NFS4ERR_INVAL, over NFSv4.0 through Refuse, so the owner the
+// request numbers advances as the service's own refusal would advance it.
+// Over NFSv4.0 a revoke by an administrator is answered once (revoked40).
 //
 // decision: a LOCK with an existing lock owner whose client's lease ended is
 // NFS4ERR_BAD_STATEID, the StaleClient of the client behind its lock stateid
@@ -200,6 +205,9 @@ func lockResolve(r *core.Request, a *lockArgs) error {
 // arguments.
 func (h *Handlers) lock(ctx context.Context, r *core.Request, a lockArgs) (lockRes, error) {
 	ref, err := namedRef(r, a.stateid(), false)
+	if err == nil && a.Locker.New != 0 && ref.Kind != vfs.RefOpened {
+		err = errBadStateid
+	}
 	if err != nil {
 		return lockRes{}, err
 	}
