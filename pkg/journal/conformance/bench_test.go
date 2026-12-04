@@ -160,8 +160,8 @@ func jbBase(b *testing.B) string {
 	// Runs against one bench root must be serialised (the run lock does this
 	// where one is taken): the sweep would take a concurrent run's own
 	// directory with the stale ones.
-	if err := jbSweepStaleOnce(root); err != nil {
-		b.Fatalf("bench: sweep stale %s* directories under %s: %v", jbStalePrefix, benchDirEnv, err)
+	if err := benchdir.SweepStaleOnce(root); err != nil {
+		b.Fatalf("bench: sweep stale %s* directories under %s: %v", benchdir.StalePrefix, benchDirEnv, err)
 	}
 	jbPrintBox(b, root)
 
