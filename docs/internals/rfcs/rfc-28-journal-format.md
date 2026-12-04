@@ -1137,9 +1137,12 @@ a seal marker carries no data and every record before it still verifies.
 Recovery **MUST** truncate the segment at the start of the torn tail — never below
 a record that verifies, and so never below the highest synced-through offset any
 verifying record in it names — make the truncation durable, and seal the segment, with
-its seal marker, footer and trailer written after the last verifying record. A
-segment in which the open found a range that names no record is sealed with its
-seal marker and no footer ([§2.4](#2.4%20The%20segment%20catalog)), while the range is not yet counted. If
+its seal marker, footer and trailer written after the last verifying record. Where
+the torn tail's segment is one in which the open found a range that names no record,
+the cut seals it with its seal marker and no footer ([§2.4](#2.4%20The%20segment%20catalog)), while the range is not yet counted:
+the range's bytes stay below the cut, so no entry may name them. A segment that
+needs no cut and holds such a range stays Active and unsealed until its emptying;
+each open scans it again. If
 its seal marker later fails as well, it is a named predecessor whose marker and
 trailer both fail, a refused range with no catalog: that costs a reconcile, never
 data. The

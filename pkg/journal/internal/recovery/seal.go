@@ -113,6 +113,13 @@ func runSeal(ctx context.Context, deps Deps, rd *reader, st *State, expect core.
 		// Only a torn tail seals: an ended fate's cut takes the truncation
 		// alone, its counted range's bytes kept below the cut until the
 		// emptying copies the segment out and unlinks it.
+		// decision: the footerless seal is the torn tail's no-footer arm, not a
+		// rule for every segment holding a range. An intact segment has no cut
+		// to make a footer impossible, so it stays Active: the next open scans
+		// it and counts the range again, and a stream's roll finds no
+		// predecessor to name, so nothing is lost. An owner ruling that an
+		// intact segment holding a range must be footerless-sealed overturns
+		// it; runSeal then gains that arm.
 		noFooter := fate.Kind == fateTornTail && rangeIn(st.Tails.Ranges, fate.ID)
 		entries, marker := []format.CatalogEntry(nil), cut
 		if noFooter {
