@@ -539,6 +539,6 @@ rfc28 / 4.2 / C / "`Reconciled` with no headroom":
 rfc28 / 4.2 / C / "a lost synced tail":
   tests: [TestRFC28C_ALostWriteOverASyncedOneNeverServesItOnceTheCutRuns, TestRFC28C_ALostTruncateNeverServesWhatItRemoved]
   owner: epic 7
-  reason: 'the open counts a mark-proven lost tail and owes the reconcile, a lost write over a synced one never serving the older one once the reconcile''s cut runs, before the settle and across a crash; a lost removal stays red until the engine''s start gates on the reconcile. The row''s two-stream, idle-stream, restart-with-a-stream-fewer, sealed-mark, repack-retired and fresh-spare legs are not built here.'
+  reason: 'the open counts a mark-proven lost tail and owes the reconcile, a lost write over a synced one never serving the older one once the reconcile''s cut runs, before the settle and across a crash; a lost removal stays red until the engine runs the reconcile at start. The row''s two-stream, idle-stream, restart-with-a-stream-fewer, sealed-mark, repack-retired and fresh-spare legs are not built here.'
 rfc28 / 4.2 / C / "a partly superseded record is still checked":
   tests: [TestRFC28C_APartlySupersededRecordIsStillChecked]

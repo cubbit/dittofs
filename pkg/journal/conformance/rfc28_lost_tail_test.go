@@ -79,8 +79,8 @@ func TestRFC28C_ALostWriteOverASyncedOneNeverServesItOnceTheCutRuns(t *testing.T
 // with the loss counted and the reconcile owed, but nothing on disk says what
 // the truncate removed: the content below it must never serve again. The
 // journal alone cannot keep this: the engine's start-time reconcile is what
-// finds a lost removal from metadata, and until the start gates a journal
-// owed a reconcile on it the removed content serves.
+// finds a lost removal from metadata, and until the engine runs the reconcile
+// at start this journal serves the removed content.
 func TestRFC28C_ALostTruncateNeverServesWhatItRemoved(t *testing.T) {
 	f := journaltest.NewUnwatched(t)
 	h := f.Share(0)
