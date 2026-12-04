@@ -94,11 +94,13 @@ func (s *Server) Start(ctx context.Context) error {
 	return nil
 }
 
-// Stop stops core's server, then closes the owners' last replies and the held
+// Stop has the sessions mark no back channel down for its closes, stops
+// core's server, then closes the owners' last replies and the held
 // proposals and sessions, so their charges leave the connection-state budget
 // with the adapter and a request the drain abandoned keeps nothing after (RFC
 // 24 section 2.7).
 func (s *Server) Stop(ctx context.Context) error {
+	s.sessions.Stopping()
 	err := s.Server.Stop(ctx)
 	s.owners.Close()
 	s.sessions.Close()
@@ -451,7 +453,8 @@ const ownersCeiling int64 = 64 << 20
 // the connection-state budget (RFC 21 section 4.2), which that constructor's
 // value ends and drops at a lease's expiry, what the node is called to a
 // client, and the node's retrier and logger, which repeat and report the
-// Disconnect of a session's end.
+// Disconnect of a session's end, the sessions telling the service and the
+// logger of a client left with no back channel.
 //
 // ponytail: nothing sweeps the proposals but the calls that touch the table,
 // since core gives a protocol no hook at Stop to end a ticker with; an idle
@@ -459,7 +462,12 @@ const ownersCeiling int64 = 64 << 20
 // EXCHANGE_ID or CREATE_SESSION, or until the adapter's Stop closes the table.
 // Add the ticker when core has a hook at Stop to end it with.
 func handlers(d adapter.Deps) *v4.Handlers {
-	sessions := protocol.NewSessions(d.Budgets, hostClock{}, rand.Reader)
+	sessions := protocol.NewSessions(
+		d.Budgets,
+		hostClock{},
+		rand.Reader,
+		protocol.MarkDown(d.VFS, d.Logger),
+	)
 	owners := protocol.NewOwners(d.Budgets.Connection, ownersCeiling)
 
 	return &v4.Handlers{

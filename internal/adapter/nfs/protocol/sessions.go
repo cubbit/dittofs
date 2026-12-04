@@ -3,6 +3,7 @@ package protocol
 import (
 	"fmt"
 	"io"
+	"log/slog"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -69,12 +70,20 @@ type Sessions struct {
 	limits   map[vfs.ClientID]*limiter
 	refs     atomic.Uint64
 	closed   bool // Close ran: Propose and Create hold and charge nothing
+
+	// down is told a client lost its last back channel here, nil for none;
+	// log gets its refusals. stopping is set by the adapter's stop, whose
+	// closes mark nothing.
+	down     vfs.Service
+	log      *slog.Logger
+	stopping atomic.Bool
 }
 
 // NewSessions builds an empty pending table, charging every entry to b's
-// connection-state budget and drawing its confirms from rnd.
-func NewSessions(b *resources.Budgets, clk Clock, rnd io.Reader) *Sessions {
-	return &Sessions{
+// connection-state budget and drawing its confirms from rnd, with each of
+// opts applied.
+func NewSessions(b *resources.Budgets, clk Clock, rnd io.Reader, opts ...SessionsOption) *Sessions {
+	s := &Sessions{
 		table:    make(map[vfs.ClientID]*pendingEntry),
 		byName:   make(map[string]vfs.ClientID),
 		budget:   b.Connection,
@@ -84,6 +93,12 @@ func NewSessions(b *resources.Budgets, clk Clock, rnd io.Reader) *Sessions {
 		byClient: make(map[vfs.ClientID][]*Session),
 		limits:   make(map[vfs.ClientID]*limiter),
 	}
+
+	for _, o := range opts {
+		o(s)
+	}
+
+	return s
 }
 
 // NewConfirm draws the adapter's own confirm: eight bytes. For NFSv4.1 only

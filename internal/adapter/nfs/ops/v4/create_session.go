@@ -620,6 +620,13 @@ func (h *Handlers) attach(
 	info.HeldID = sess.Client
 
 	_, _, err := h.VFS.Connect(ctx, r.Call, info, h.Callbacks(sess.Client, vfs.ProtocolNFSv4, 1))
+	if err != nil {
+		return err
+	}
 
-	return err
+	// The registration cleared the client's back channel lost, which the
+	// status its last renewal kept may still show.
+	h.Sessions.Rebound(sess)
+
+	return nil
 }

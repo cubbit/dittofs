@@ -142,6 +142,12 @@ func NewBackChannel(
 // seen relying on SP4_NONE sessions over a network where session IDs can
 // be read, when the bind would check the session's principal whatever the
 // state protection.
+//
+// decision: the client's back-channel lock Bind takes is held by a closing
+// connection's cleanup across its ChannelDown, a service call, so a bind of
+// that client waits for the mark and its own Connect then clears it; only
+// that client's binds wait. Overturned if a bind is seen waiting on a slow
+// ChannelDown in a profile.
 func (b *BackChannel) Bind(c *core.Conn, w *Bound) bool {
 	b.cl.Lock()
 
@@ -217,6 +223,12 @@ func (b *BackChannel) Unbind(c *core.Conn) (last bool) {
 
 	defer b.cl.Unlock()
 
+	return b.unbindLocked(c)
+}
+
+// unbindLocked is Unbind with the client's back-channel lock held by the
+// caller.
+func (b *BackChannel) unbindLocked(c *core.Conn) (last bool) {
 	b.mu.Lock()
 
 	i := slices.IndexFunc(b.conns, isPair(c))

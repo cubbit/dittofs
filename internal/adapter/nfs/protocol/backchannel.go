@@ -765,12 +765,6 @@ func (b *BackChannel) holdOvertakenLocked(op cb.Argop, rest []cb.Resop) {
 }
 
 // Conns is the number of connections bound to the channel.
-//
-// decision: it has no caller in production, as the registry's Conns has
-// none: the close of a connection unbinds its back channels after its fore
-// channels, so the tests of the NFS adapter that wait for a closed
-// connection to leave a back channel can see it only here. Overturned if a
-// metric reports the count.
 func (b *BackChannel) Conns() int {
 	b.mu.Lock()
 
@@ -783,7 +777,7 @@ func (b *BackChannel) Conns() int {
 // the order first held.
 //
 // decision: it has no caller in production until the re-send of a held
-// recall exists, as Conns has none: the tests of the NFS adapter that a
+// recall exists: the tests of the NFS adapter that a
 // recall answered NFS4ERR_DELAY or NFS4ERR_BAD_STATEID is held can see it
 // only here. Overturned when the re-send reads the recalls itself.
 func (b *BackChannel) Overtaken() []cb.RecallArgs {

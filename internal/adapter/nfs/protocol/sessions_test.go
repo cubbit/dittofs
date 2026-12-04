@@ -986,6 +986,30 @@ func TestSettledOfASupersededClaimShowsNoInstance(t *testing.T) {
 	}
 }
 
+// A failed renewal claimed before a drop hands back nothing: on a clock that
+// has not moved, claim A, the drop and claim B take the same reading, and A's
+// Unclaim leaves B's claim standing, so a third SEQUENCE owes no renewal while
+// B's is in flight.
+func TestUnclaimBeforeADropLeavesTheNewerClaim(t *testing.T) {
+	s, _ := registry(t, 8<<20)
+	a := mustCreate(t, s, 1, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+
+	owedA, atA, _ := s.Claim(a)
+	s.ForgetStatus(a)
+
+	owedB, atB, _ := s.Claim(a)
+	if !owedA || !owedB || atA.at != atB.at {
+		t.Fatalf("the claims around the drop owed %v and %v at %v and %v, "+
+			"want both at one reading", owedA, owedB, atA.at, atB.at)
+	}
+
+	s.Unclaim(a, atA)
+
+	if owed, _, _ := s.Claim(a); owed {
+		t.Error("a claim after the older Unclaim owes a renewal, want the newer claim standing")
+	}
+}
+
 // A CREATE_SESSION that fails takes its session back with Abort, which drops
 // the limiter where the session was the client's last and no session has used
 // it, so a client whose first session never came to be leaves nothing behind.

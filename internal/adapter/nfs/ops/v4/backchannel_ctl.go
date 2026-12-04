@@ -85,5 +85,9 @@ func (h *Handlers) register(ctx context.Context, call vfs.Call, sess *protocol.S
 		return err
 	}
 
+	// The registration cleared the client's back channel lost, which the
+	// status its last renewal kept may still show.
+	h.Sessions.Rebound(sess)
+
 	return h.settle(ctx, call, sess.Client, sess.Ref, gen)
 }
