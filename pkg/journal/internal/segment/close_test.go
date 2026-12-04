@@ -566,14 +566,66 @@ func TestGroupCloseIdempotent(t *testing.T) {
 	}
 }
 
-// goroutinesIn counts the goroutines whose stack holds frame. A worker is
-// matched by the line naming where it was started, which a goroutine shows
-// whether or not it has been scheduled yet; its running frame exists only
-// after that.
+// goroutinesIn counts the goroutines whose stack holds frame and that have
+// not finished. A worker is matched by the line naming where it was started,
+// which a goroutine shows whether or not it has been scheduled yet; its
+// running frame exists only after that. A worker whose Stop has already
+// joined it — its wg.Done has run — can stay in the dump until the runtime
+// reaps it, parked with its whole stack unwound to the runtime's exit stub
+// (the dump skips only _Gdead), so a section whose stack has unwound there
+// is left out: it finished, it did not outlive the close.
+//
+// ponytail: the finished line is read off the goroutine's top frame, and a
+// worker past its wg.Done can also carry its epilogue frames there for the
+// hand-off-to-reap window, which no frame filter tells from a live worker
+// (measured: 4 caught in 200,000 Stop cycles, run frames still up, already
+// joined), so awaitWorkersGone polls the count rather than this filter
+// carrying the whole assertion. Replaced when the runtime offers a state
+// that says a goroutine is unwinding rather than merely parked.
 func goroutinesIn(frame string) int {
 	buf := make([]byte, 1<<20)
 	buf = buf[:runtime.Stack(buf, true)]
-	return strings.Count(string(buf), frame)
+	n := 0
+	for g := range strings.SplitSeq(string(buf), "\n\n") {
+		if !strings.Contains(g, frame) {
+			continue
+		}
+		lines := strings.SplitN(g, "\n", 3)
+		if len(lines) < 2 {
+			n++
+			continue
+		}
+		// The exit stub prints with and without its package qualifier,
+		// goexit({}) and runtime.goexit(), depending on the toolchain.
+		if !strings.HasPrefix(lines[1], "runtime.goexit") && !strings.HasPrefix(lines[1], "goexit(") {
+			n++
+		}
+	}
+	return n
+}
+
+// awaitWorkersGone waits for the workers Close joined to leave the goroutine
+// dump. One dump usually suffices: a worker parked on the runtime's exit
+// stub is left out by goroutinesIn, and the rest is the reap window, which
+// the count over a joined worker can only shrink through, so the poll waits
+// on the real condition; a worker that truly outlives Close holds the count
+// above base until the deadline fails the test. A Stop that fails to join
+// its worker is caught by TestStopWaitsForASealInFlight on the seam, not
+// here: this test owns Close's calling of the stops.
+func awaitWorkersGone(t *testing.T, frame, kind string, base int) {
+	t.Helper()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		got := goroutinesIn(frame)
+		if got <= base {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d %s workers outlived Close, want none", got-base, kind)
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 const (
@@ -598,12 +650,8 @@ func TestGroupCloseJoinsIdleSealerAndPool(t *testing.T) {
 	if err := e.g.Close(); err != nil {
 		t.Fatalf("Close = %v, want nil", err)
 	}
-	if got := goroutinesIn(idleWorker); got > idleBase {
-		t.Fatalf("%d idle sealer workers outlived Close, want none", got-idleBase)
-	}
-	if got := goroutinesIn(poolWorker); got > poolBase {
-		t.Fatalf("%d refill workers outlived Close, want none", got-poolBase)
-	}
+	awaitWorkersGone(t, idleWorker, "idle sealer", idleBase)
+	awaitWorkersGone(t, poolWorker, "refill", poolBase)
 	if _, err := e.pool.Take(segment.Content); !errors.Is(err, core.ErrClosed) {
 		t.Fatalf("a take after Close = %v, want core.ErrClosed", err)
 	}
