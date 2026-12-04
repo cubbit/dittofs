@@ -1846,8 +1846,9 @@ service calls, admitted separately
   that member there, after the members before it ran. A
   count is only ever lowered, and the compound's reservation is not grown. In
   an NFSv4.1 session that last ask of each `READ`'s hook comes after the
-  compound's `SEQUENCE`, so the NFS row's hook also caps its count at what is
-  left of the session's `ca_maxresponsesize`, which that `SEQUENCE` resolved
+  compound's `SEQUENCE`, so the NFS row's hook also lowers its room by what the
+  session's `ca_maxresponsesize`, which that `SEQUENCE` resolved, falls short of
+  the record cap, and caps its count at what that room holds
   ([RFC 21 §2.3](rfc-21-nfs.md#2.3%20Transfer%20sizes)), and an operation
   after a `READ` is not refused `NFS4ERR_REP_TOO_BIG`; a `READ` that budget
   leaves no byte is refused there, after the members before it ran, as RFC
@@ -4911,7 +4912,7 @@ measures only what happens before and after the service call.
 | How often are connections refused or closed, and why? | `adapter_connection_closes_total{protocol, reason}` | counter |
 | How much is in flight per protocol? | `adapter_requests_in_flight{protocol}` | gauge |
 | How often does `core` refuse a request, and where? | `adapter_refusals_total{protocol, stage}`, `stage` where it was refused (below) | counter |
-| How often is a compound's `READ` or `READ_PLUS` shortened to its cap (§4.3)? | `adapter_reads_shortened_total{protocol}` | counter |
+| How often is a compound's `READ` or `READ_PLUS` shortened to its cap or to the session's reply size (§4.3)? | `adapter_reads_shortened_total{protocol}` | counter |
 | How often are replays answered from the cache? | `adapter_replay_hits_total{protocol}` | counter |
 | How often does a chain's reply go out in more than one record, and why (§4.7)? | `adapter_chain_splits_total{protocol, reason}`, `reason` = `unwrap`, `decode`, `flow`, `reply_pool`, `quarter`, `record` | counter |
 | How long are requests on the wire around the service call? | `adapter_wire_seconds{protocol, stage}` | histogram |
@@ -5003,8 +5004,8 @@ a healthy node; any increase is a bug, and alerts as one.
 
 **How they are recorded.** The reader and writer count connections and bytes;
 the pipeline counts refusals by stage and replay hits, and times the stages; the
-compound runner counts, as a shortened read, each member whose `Bound` its room
-lowered (§4.3), which only a `READ`'s or `READ_PLUS`'s hook does, and a
+compound runner counts, as a shortened read, each member whose `Bound` its room, or
+a budget an earlier member put in `r.State`, lowered (§4.3), which only a `READ`'s or `READ_PLUS`'s hook does, and a
 compound the drain refuses whole, which runs no member, counts none; the metrics
 middleware (§4.7) marks the call's start and end, between which nothing is timed.
 A compound the drain refuses whole is counted under `decode_args`; it is
