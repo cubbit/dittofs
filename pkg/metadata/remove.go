@@ -46,7 +46,8 @@ func (n Namespace) Unlink(ctx context.Context, id entity.Identity, dir entity.Ha
 	var out Orphaned
 	// Marked as freeing space, so a full store still lets a client remove
 	// its way out: the commit writes only the bounded records of one name.
-	err = n.s.kv.Update(kv.Freeing(ctx), func(tx kv.Txn) error {
+	err = n.s.kv.Update(ctx, func(tx kv.Txn) error {
+		tx.Freeing()
 		share, d, err := dirIn(tx, dir)
 		if err != nil {
 			return err

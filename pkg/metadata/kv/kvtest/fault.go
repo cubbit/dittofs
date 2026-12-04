@@ -304,6 +304,8 @@ func (t *faultTxn) Delete(key []byte) error {
 	return t.tx.Delete(key)
 }
 
+func (t *faultTxn) Freeing() { t.tx.Freeing() }
+
 func (t *faultTxn) Guard(key []byte) error {
 	if err := t.consult(OpGuard, key); err != nil {
 		return err

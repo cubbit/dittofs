@@ -24,9 +24,7 @@ import (
 func (n Namespace) Rename(ctx context.Context, id entity.Identity, from entity.Handle, fromName []byte, to entity.Handle, toName []byte, open ...entity.OpenRecord) (_ Orphaned, err error) {
 	defer opError(&err, "rename", from, fromName)
 	var out Orphaned
-	// Marked as freeing space, as Unlink is: a rename over a target removes
-	// it, and any rename writes only the bounded records of one move.
-	err = n.s.kv.Update(kv.Freeing(ctx), func(tx kv.Txn) (err error) {
+	err = n.s.kv.Update(ctx, func(tx kv.Txn) (err error) {
 		out, err = n.rename(tx, id, from, fromName, to, toName, open)
 		return err
 	})
@@ -110,6 +108,10 @@ func (n Namespace) rename(tx kv.Txn, id entity.Identity, from entity.Handle, fro
 			return Orphaned{}, merrs.NewAccessDeniedError("the read-only marker refuses replacing " + f.ID.String())
 		}
 		replaced = &f
+		// Marked as freeing space, as Unlink is, only now that it removes a
+		// target: a rename that replaces nothing frees nothing, and could
+		// repeat without end below the floor.
+		tx.Freeing()
 	}
 
 	want := entity.AddFile

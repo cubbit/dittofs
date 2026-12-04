@@ -226,8 +226,7 @@ func (s *Store) durable(ts uint64) error {
 }
 
 func (s *Store) Update(ctx context.Context, fn func(kv.Txn) error) error {
-	marked := kv.IsFreeing(ctx)
-	return kv.Retry(ctx, func() error { return s.attempt(fn, marked) })
+	return kv.Retry(ctx, func() error { return s.attempt(fn) })
 }
 
 func (s *Store) View(_ context.Context, fn func(kv.Reader) error) error {
@@ -243,7 +242,7 @@ func (s *Store) View(_ context.Context, fn func(kv.Reader) error) error {
 	return fn(&reader{snap: r})
 }
 
-func (s *Store) attempt(fn func(kv.Txn) error, marked bool) error {
+func (s *Store) attempt(fn func(kv.Txn) error) error {
 	if err := s.enter(); err != nil {
 		return err
 	}
@@ -274,7 +273,7 @@ func (s *Store) attempt(fn func(kv.Txn) error, marked bool) error {
 	// already below its floor. Revisit once the store is kept on a
 	// filesystem no other writer fills.
 	//
-	// decision: a commit marked as freeing space (kv.Freeing) passes below
+	// decision: a commit marked as freeing space (Txn.Freeing) passes below
 	// the floor, down to the freeing floor, so a client can delete its way out
 	// of a full store: an unlink, an rmdir or a rename sets keys too, and
 	// neither the count of keys nor their removal tells it from a data commit.
@@ -283,11 +282,12 @@ func (s *Store) attempt(fn func(kv.Txn) error, marked bool) error {
 	// phase 1 or one batch of its phase 2 within the key budget, each far
 	// under Badger's value threshold, so it writes nothing to the value log and gives up only the
 	// room the floor keeps for the largest value, never the log's mapping or
-	// the margin. A rename that replaces no target frees nothing, and passes
-	// anyway on the same bound. Overturn this if a marked transaction can
+	// the margin. A rename marks itself only when it removes a target: one that
+	// replaces nothing frees nothing and could repeat without end, spending
+	// the room between the floors. Overturn this if a marked transaction can
 	// grow with the data, such as one that writes a file's content records.
 	if s.room != nil {
-		if err := s.room.check(t.writes, marked); err != nil {
+		if err := s.room.check(t.writes, t.freeing); err != nil {
 			return err
 		}
 	}
@@ -603,7 +603,10 @@ type txn struct {
 	count, bytes int
 	ranges       [][]byte
 	writes       bool // it sets a key, so it grows the store
+	freeing      bool // marked by Freeing as a commit that frees space
 }
+
+func (t *txn) Freeing() { t.freeing = true }
 
 // Get reads through the read-write transaction, which tracks the key and
 // sees the transaction's own writes.

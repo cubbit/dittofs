@@ -240,7 +240,8 @@ func (e Existence) Remove(ctx context.Context, share entity.ShareID, file entity
 	// existence above is not marked: it lands client writes, which grow the
 	// store. Overturn this if a removal's phase 1 comes to write in proportion
 	// to the extent it removes.
-	return e.s.kv.Update(kv.Freeing(ctx), func(tx kv.Txn) error {
+	return e.s.kv.Update(ctx, func(tx kv.Txn) error {
+		tx.Freeing()
 		if op.Kind == entity.RemoveRelease {
 			return releasePhase1(tx, share, file, epoch, op)
 		}
@@ -598,12 +599,11 @@ func (c Content) Resume(ctx context.Context, share entity.ShareID, file entity.F
 		if err != nil {
 			return advanced, err
 		}
-		bctx := ctx
-		if frees {
-			bctx = kv.Freeing(ctx)
-		}
 		var more bool
-		err = c.s.kv.Update(bctx, func(tx kv.Txn) (err error) {
+		err = c.s.kv.Update(ctx, func(tx kv.Txn) (err error) {
+			if frees {
+				tx.Freeing()
+			}
 			more, err = c.s.resumeBatch(tx, share, file)
 			return err
 		})
@@ -615,7 +615,7 @@ func (c Content) Resume(ctx context.Context, share entity.ShareID, file entity.F
 }
 
 // nextFrees reports whether the batch Resume runs next is of a removal that
-// frees space, so its commit is marked as freeing it (kv.Freeing).
+// frees space, so its commit is marked as freeing it (Txn.Freeing).
 //
 // decision: a release's, a truncate's and a deallocate's batches are marked:
 // each drops refs, holes and overwrite records and writes back the removal

@@ -16,9 +16,10 @@ import (
 
 // A create, and an overwrite's existence commit, on a store whose filesystem
 // is below its floor answer no space, as the store's refusal reaches the
-// filesystem service, not unavailable; an unlink, an rmdir and a rename,
-// which free space, still pass, down to the store's freeing floor, and so
-// does the release of a file an unlink took the last name of.
+// filesystem service, not unavailable; an unlink, an rmdir and a rename over
+// a file, which free space, still pass, down to the store's freeing floor, and
+// so does the release of a file an unlink took the last name of. A rename that
+// replaces nothing frees nothing, and answers no space as a create does.
 func TestACreateOnAFullStoreIsNoSpace(t *testing.T) {
 	var free, seen atomic.Int64
 	free.Store(1 << 50)
@@ -85,6 +86,9 @@ func TestACreateOnAFullStoreIsNoSpace(t *testing.T) {
 	}
 	if _, err := n.Rename(ctx, n.admin, root, []byte("src"), n.fs.Root, []byte("dst"), false); err != nil {
 		t.Errorf("a rename over a file below the floor: %v, want nil", err)
+	}
+	if _, err := n.Rename(ctx, n.admin, root, []byte("dst"), n.fs.Root, []byte("moved"), false); !errors.Is(err, vfs.ErrNoSpace) {
+		t.Errorf("a rename that replaces nothing below the floor: %v, want ErrNoSpace", err)
 	}
 
 	// The unlink takes the file's last name, so the filesystem releases it,

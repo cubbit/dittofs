@@ -33,7 +33,7 @@ func floor(memTable, value int64) int64 {
 }
 
 // freeingFloor is the free space, in bytes, below which the store refuses even
-// a commit marked as freeing space (kv.Freeing): the floor less the room it
+// a commit marked as freeing space (Txn.Freeing): the floor less the room it
 // keeps for the largest value. What is left is the log's whole mapping and the
 // margin, so a memtable that fills and rotates still finds its new log and
 // the table its flush writes backed.

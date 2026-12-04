@@ -93,7 +93,10 @@ func TestUpdateBelowTheFloorIsNoSpace(t *testing.T) {
 	}
 
 	freeing := func(k string) error {
-		return s.Update(kv.Freeing(ctx), func(tx kv.Txn) error { return tx.Set([]byte(k), []byte("v")) })
+		return s.Update(ctx, func(tx kv.Txn) error {
+			tx.Freeing()
+			return tx.Set([]byte(k), []byte("v"))
+		})
 	}
 	if err := freeing("c"); err != nil {
 		t.Errorf("a freeing write below the floor: %v, want nil", err)

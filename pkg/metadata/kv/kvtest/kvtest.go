@@ -792,7 +792,8 @@ func testNow(t *testing.T, s kv.KV) {
 // its writes and removals as an unmarked one does.
 func testFreeing(t *testing.T, s kv.KV) {
 	set(t, s, "gone", "v")
-	if err := s.Update(kv.Freeing(ctx(t)), func(tx kv.Txn) error {
+	if err := s.Update(ctx(t), func(tx kv.Txn) error {
+		tx.Freeing()
 		if err := tx.Delete([]byte("gone")); err != nil {
 			return err
 		}

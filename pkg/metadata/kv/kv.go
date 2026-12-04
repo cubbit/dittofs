@@ -100,6 +100,13 @@ type Txn interface {
 	// life. A replicated backend keeps it increasing across nodes by raising
 	// a shared highest time at commit, a write that conflicts with nothing.
 	Now() time.Time
+	// Freeing marks the transaction as one that frees space: it removes a
+	// name or a file's content, and writes no more than the bounded records
+	// that removal touches. A transaction marks itself once it knows it frees
+	// space, so a rename marks itself only when it removes a target. A backend
+	// that refuses writes below a free-space floor may let a marked commit
+	// past that floor; any other backend ignores the mark.
+	Freeing()
 }
 
 // KeyValue is one record a Scan yields. Key and Value are valid only until
@@ -136,24 +143,6 @@ var (
 	// contract's.
 	ErrClosed = merrs.ErrClosed
 )
-
-// freeingKey is the context key Freeing sets.
-type freeingKey struct{}
-
-// Freeing marks the Updates run under the context it returns as ones that free
-// space: they remove a name or a file's content, and write no more than the
-// bounded records that removal touches. A backend that refuses writes below a free-space floor may
-// let a marked commit past that floor; any other backend ignores the mark, and
-// a marked Update otherwise behaves as any other.
-func Freeing(ctx context.Context) context.Context {
-	return context.WithValue(ctx, freeingKey{}, true)
-}
-
-// IsFreeing reports whether ctx carries Freeing's mark.
-func IsFreeing(ctx context.Context) bool {
-	marked, _ := ctx.Value(freeingKey{}).(bool)
-	return marked
-}
 
 // Retry runs attempt until it returns anything but ErrConflict or ctx is done,
 // sleeping a randomised, growing backoff between attempts so the losers of one
