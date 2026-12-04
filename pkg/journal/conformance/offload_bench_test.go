@@ -543,7 +543,7 @@ func BenchmarkJ7_Reseed(b *testing.B) {
 			if err := sink.h.Close(); err != nil {
 				b.Fatalf("bench: share close: %v", err)
 			}
-			j, err := jbReopen(b, dir)
+			j, err := jbReopenReseed(b, dir)
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -584,10 +584,10 @@ func BenchmarkJ7_Reseed(b *testing.B) {
 	}
 }
 
-// jbReopen opens the closed journal of dir the way the production open does,
-// answering the reopened journal, and prints the box lines a row's figures
-// are recorded with.
-func jbReopen(b *testing.B, dir string) (*journal.Journal, error) {
+// jbReopenReseed opens the closed journal of dir the way the production open
+// does, answering the reopened journal, and prints the box lines a row's
+// figures are recorded with.
+func jbReopenReseed(b *testing.B, dir string) (*journal.Journal, error) {
 	b.Helper()
 
 	jbPrintBox(b, dir)
