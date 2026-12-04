@@ -26,13 +26,32 @@ type unappliedFile struct {
 
 // unappliedSet is the files whose step 3 waits for their record to read. It
 // is read on every Read and every group commit capture, so the empty case is
-// one atomic load.
+// one atomic load. It outlives Close, which clears nothing: an engine is never
+// started again after Close, and the next process skips the files again from
+// the journal.
 type unappliedSet struct {
 	n atomic.Int64 // len(files), read without mu
 
 	mu      sync.RWMutex
 	files   map[unappliedKey]unappliedFile
-	running bool // the retry goroutine is running
+	running bool                  // the retry goroutine is running
+	failing map[unappliedKey]bool // files whose last re-run failed otherwise than unread, logged once until one succeeds
+}
+
+// failed notes that the re-run of k failed otherwise than unread and reports
+// whether it is the first since one succeeded, which is logged.
+func (u *unappliedSet) failed(k unappliedKey) (first bool) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+
+	if u.failing == nil {
+		u.failing = map[unappliedKey]bool{}
+	}
+
+	first = !u.failing[k]
+	u.failing[k] = true
+
+	return first
 }
 
 // has reports whether k is held out of service.
@@ -141,6 +160,7 @@ func (e *Engine) rerunUnapplied(ctx context.Context) bool {
 		if e.rerunFile(ctx, f) {
 			u.mu.Lock()
 			delete(u.files, f.key)
+			delete(u.failing, f.key)
 			u.n.Store(int64(len(u.files)))
 			u.mu.Unlock()
 		}
@@ -186,7 +206,10 @@ func (e *Engine) rerunFile(ctx context.Context, f unappliedFile) bool {
 			o.undoRebuilds[i]()
 		}
 
-		if !errors.Is(err, journal.ErrUnreadable) && ctx.Err() == nil {
+		// Logged once per file until a re-run succeeds, as the group commit logs
+		// a failing commit once and its clearing once, so a store outage does
+		// not log every minute for every held file.
+		if !errors.Is(err, journal.ErrUnreadable) && ctx.Err() == nil && e.unapplied.failed(f.key) {
 			e.d.Logger.Warn(
 				"step 3 of a file the start skipped failed, retried later",
 				"share", f.key.share, "file", f.key.file, "err", err,

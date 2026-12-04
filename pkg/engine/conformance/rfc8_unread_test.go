@@ -22,6 +22,10 @@ const unreadableRetry = time.Minute
 // heldWait is how long a commit asked of a held file is watched not to return.
 const heldWait = 300 * time.Millisecond
 
+// closeBackstop bounds the wait for Close once the retry's pinned read is
+// released, which lets the retry end at once: it is reached only by a defect.
+const closeBackstop = 30 * time.Second
+
 // refusesRead asserts a read of file id answers ErrIO.
 func refusesRead(t *testing.T, f *enginetest.Fixture, id entity.FileID, what string) {
 	t.Helper()
@@ -421,8 +425,8 @@ func TestRFC8A_CloseJoinsTheRetryOfASkippedFile(t *testing.T) {
 		if err != nil {
 			t.Errorf("Close after the retry's read was released: %v", err)
 		}
-	case <-time.After(30 * time.Second): // backstop: the release lets the retry end, so Close returns at once
-		t.Fatal("Close did not return within 30s of the retry's read being released")
+	case <-time.After(closeBackstop):
+		t.Fatalf("Close did not return within %v of the retry's read being released", closeBackstop)
 	}
 }
 
