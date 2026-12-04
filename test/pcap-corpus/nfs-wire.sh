@@ -2,7 +2,7 @@
 #
 # nfs-wire.sh — record one wire script against knfsd, or diff two recordings.
 #
-# record --script S --target HOST:PORT --out DIR [--iface I]
+# record --script S --target HOST:PORT --out DIR [--iface I] [--tls]
 #   Sets the host's knfsd up for the wire scripts, brings up client 1's
 #   network namespace (test/nfs-mount/netns.sh), captures on the bridge every
 #   packet to or from client 1, and runs the script S inside that namespace
@@ -11,7 +11,8 @@
 #   mountd's pinned port on the same host. Writes DIR/S.reference.pcap and,
 #   when the script passed, DIR/S.reference.skel; a failed script exits
 #   nonzero and writes no skeleton. Needs root through sudo, from a user
-#   other than root: the capture and the script run as that user.
+#   other than root: the capture and the script run as that user. --tls
+#   is for a script that negotiates RPC-with-TLS: only then is tlshd needed.
 #
 # diff --script S --reference F --candidate F --candidate-port N [--out DIR]
 #   Diffs two recordings of S with pcap-diff.sh, decoding the candidate's
@@ -25,8 +26,9 @@
 # /etc/nfs.conf.d/nfs-wire.conf (UDP on, a short lease and grace, mountd on a
 # fixed port), a drop-in /etc/exports.d/nfs-wire.exports (the export and a
 # referral, limited to the namespace subnet, insecure since the dropped
-# client binds no reserved port), a tmpfs at /nfswire, tlshd started when it
-# was not running, nfs-server restarted, and client 1's namespace. A trap
+# client binds no reserved port), a tmpfs at /nfswire, with --tls tlshd
+# started when it was not running, nfs-server restarted (stopped again on exit
+# when it was not running), and client 1's namespace. A trap
 # does not run on SIGKILL: a run that finds the marker undoes what it lists
 # before anything else.
 #
@@ -58,8 +60,9 @@ refuse() { echo "nfs-wire.sh: $*" >&2; exit 2; }
 
 [[ $# -ge 1 ]] || usage
 mode="$1"; shift
-script="" target="" out="" iface="" ref="" cand="" cand_port=""
+script="" target="" out="" iface="" ref="" cand="" cand_port="" tls=""
 while [[ $# -gt 0 ]]; do
+  [[ "$1" == --tls ]] && { tls=1; shift; continue; }
   [[ $# -ge 2 ]] || refuse "$1 needs a value"
   case "$1" in
     --script) script="$2" ;;
@@ -112,7 +115,9 @@ restore() {
   [[ -e "$MARKER/tlshd" ]] && systemctl stop tlshd
   [[ -e "$MARKER/exports" ]] && rm -f "$EXPORTS"
   [[ -e "$MARKER/nfs.conf" ]] && rm -f "$NFS_CONF"
-  if [[ -e "$MARKER/nfs.conf" || -e "$MARKER/exports" ]]; then
+  if [[ -e "$MARKER/nfs-server" ]]; then
+    systemctl stop nfs-server
+  elif [[ -e "$MARKER/nfs.conf" || -e "$MARKER/exports" ]]; then
     systemctl restart nfs-server
     exportfs -ra
   fi
@@ -136,7 +141,7 @@ record_mode() {
   for t in tcpdump tshark setpriv ip exportfs systemctl mountpoint go python3; do
     command -v "$t" >/dev/null || refuse "missing: $t"
   done
-  systemctl cat tlshd >/dev/null 2>&1 || refuse "missing: tlshd (ktls-utils)"
+  [[ -z "$tls" ]] || systemctl cat tlshd >/dev/null 2>&1 || refuse "missing: tlshd (ktls-utils)"
 
   # shellcheck source=../nfs-mount/netns.sh
   source "$ROOT/test/nfs-mount/netns.sh"
@@ -175,10 +180,11 @@ record_mode() {
     "$EXPORT_DIR $NS_SUBNET.0/24(rw,sync,no_subtree_check,insecure,fsid=$EXPORT_FSID)" \
     "$EXPORT_DIR/referral $NS_SUBNET.0/24(ro,no_subtree_check,insecure,fsid=$REFERRAL_FSID,refer=$EXPORT_DIR@$NS_SERVER_ADDR)" \
     >"$EXPORTS"
-  if ! systemctl is-active -q tlshd; then
+  if [[ -n "$tls" ]] && ! systemctl is-active -q tlshd; then
     mark tlshd
     systemctl start tlshd
   fi
+  systemctl is-active -q nfs-server || mark nfs-server
   systemctl restart nfs-server
   exportfs -ra
   mark netns
