@@ -146,22 +146,20 @@ func Table(h *Handlers) *core.OpTable {
 	reclaimCompleteRow := from(1, core.Row[reclaimCompleteArgs, reclaimCompleteRes](opReclaimComplete, "RECLAIM_COMPLETE", core.NeedsSession, h.ReclaimComplete))
 	reclaimCompleteRow.Cacheable = true
 	// decision: SETCLIENTID is an NFSv4.0 operation, and NFSv4.1 replaced it with
-	// EXCHANGE_ID (RFC 8881 section 18.35), so a COMPOUND at minor version 1
-	// that carries it is NFS4ERR_NOTSUPP, which its handler answers; at minor
-	// version 2 it is NFS4ERR_OP_ILLEGAL, from the row's versions, as any
-	// operation the minor version does not define. Overturned by a minor
-	// version of NFSv4.1 that RFC 8881 says serves SETCLIENTID.
+	// EXCHANGE_ID (RFC 8881 section 18.35), so a COMPOUND at any later minor
+	// version that carries it is NFS4ERR_NOTSUPP, which its handler answers:
+	// RFC 8881 section 8.8 asks NOTSUPP of it at NFSv4.1, and RFC 7862 section
+	// 13 keeps its code defined, as must-not-implement, at NFSv4.2, so it is no
+	// OP_ILLEGAL there. SETCLIENTID_CONFIRM answers the same. Overturned by a
+	// minor version that serves SETCLIENTID, or one that drops its code.
 	setClientIDRow := from(0, core.Row[setClientIDArgs, setClientIDRes](opSetClientID, "SETCLIENTID", core.NeedsNothing, h.SetClientID))
-	setClientIDRow.Versions.Last = 1
 	setClientIDConfirmRow := from(0, core.Row[setClientIDConfirmArgs, setClientIDConfirmRes](opSetClientIDConf, "SETCLIENTID_CONFIRM", core.NeedsNothing, h.SetClientIDConfirm))
-	setClientIDConfirmRow.Versions.Last = 1
 	// decision: RENEW is an NFSv4.0 operation too, which NFSv4.1 replaced by
 	// SEQUENCE's renewal, so it answers as SETCLIENTID does at each minor
 	// version. It is served while the node drains, so a client that holds its
 	// lease through the drain reads where the share went (RFC 21 section 7.4).
-	// Overturned by a minor version of NFSv4.1 that RFC 8881 says serves RENEW.
+	// Overturned by a minor version that serves RENEW, or one that drops its code.
 	renewRow := from(0, core.Row[renewArgs, renewRes](opRenew, "RENEW", core.NeedsNothing, h.Renew))
-	renewRow.Versions.Last = 1
 	renewRow.Role = core.RoleContext
 	destroySessionRow := from(1, core.Row[destroySessionArgs, destroySessionRes](
 		opDestroySession, "DESTROY_SESSION", core.NeedsNothing, h.DestroySession))
