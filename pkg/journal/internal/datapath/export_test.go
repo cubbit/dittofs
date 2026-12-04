@@ -1,5 +1,15 @@
 package datapath
 
+import "github.com/cubbit/dittofs/pkg/journal/internal/core"
+
+// SetHoldBetween installs a hook c's Hold runs between one hold record's
+// append and its mark's raise, still under the file's append domain — a
+// test can run the re-test another cut's unhold takes from inside it, the
+// exact shape a racing one takes after its own unlock. Nil removes it.
+func (c *Core) SetHoldBetween(f func(core.FileID)) {
+	c.holdBetween = f
+}
+
 // SetReconcilePause installs a hook c's Reconciled runs between its steps'
 // commit and the settle's gate, with the state's mutex held by nobody —
 // a test can append to the debt from inside it, the shape a concurrent

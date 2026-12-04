@@ -367,3 +367,31 @@ func TestAnOffloadReportedWithNoRecordLeavesTheReconcileOwed(t *testing.T) {
 		t.Fatal("the reconcile settled over an ending that appended no record")
 	}
 }
+
+// TestAHoldRegistersItsRecordAfterItsMark: the re-test another cut's
+// unhold runs — after its own unlock, free to land between any two steps of
+// a racing hold — spends no hold record. Registered before its mark is
+// raised, the record answers the !HoldMarked rule at exactly that re-test
+// and drops, and the mark then stands over a record nothing registered: once
+// the segment seals and retires, the fold of a crash rebuilds no hold the
+// caller was answered success, with the content it covered. The mark is
+// raised before the record registers, so the re-test reads the two as one
+// or finds the record not registered at all.
+func TestAHoldRegistersItsRecordAfterItsMark(t *testing.T) {
+	c, _ := newTestCore(t)
+	s := mustShare(t, c, 1)
+	f := testFile(1)
+	ctx := context.Background()
+	v1 := publish(t, c, f, 0, "0123456789abcdef")
+	syncFiles(t, c, f)
+	before := c.liveness.LiveRecords()
+	c.SetHoldBetween(func(id core.FileID) {
+		c.liveness.Retest(id) // the re-test a concurrent cut's unhold runs, landed between the two steps
+	})
+	if err := c.Hold(ctx, s, 7, map[core.FileID]core.Version{f: v1}); err != nil {
+		t.Fatalf("Hold: %v", err)
+	}
+	if got, want := c.liveness.LiveRecords()-before, 1; got != want {
+		t.Fatalf("live records added by the hold = %d, want %d: the re-test between the record's append and its mark must find no registration to spend", got, want)
+	}
+}

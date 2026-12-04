@@ -77,13 +77,30 @@ func (c *Core) Hold(ctx context.Context, s *Share, cut core.SnapshotCut, marks m
 	}
 	// Each record is appended and its mark raised under the file's append
 	// domain, which every lift of the file also holds, so no lift runs
-	// between the two and drops content the mark covers.
+	// between the two and drops content the mark covers. The record
+	// registers live only once its mark stands: a re-test another cut's
+	// unhold runs after its own unlock reads the mark and the registration
+	// as one or finds neither, never the record alone — dropped by the
+	// !HoldMarked rule an instant before its mark is raised, a hold that
+	// answered success would stand with no registration keeping its
+	// segment, and once the segment retired the fold of a crash would
+	// rebuild no mark of it (RFC 1 §3.11). The segment stays active through
+	// the window, so it cannot seal or retire behind the registration.
 	locs := make([]segment.Location, 0, len(ids))
 	for i, id := range ids {
 		unlock := c.domains.Lock(id)
-		loc, err := c.appendHoldKind(s, format.KindHold, id, marks[id], cut, draws[i])
+		loc, rec, err := c.appendHoldKind(s, format.KindHold, id, marks[id], cut, draws[i])
 		if err == nil {
+			if c.holdBetween != nil {
+				c.holdBetween(id)
+			}
 			err = c.index.AddHoldMark(id, index.HoldMark{Tag: s.Tag, Cut: cut, Version: marks[id]})
+			// A record whose append landed registers whatever its mark
+			// did: one whose mark raised keeps its segment through the
+			// re-test's answer, and one whose mark refused — unmarked, so
+			// droppable at the next event — still answers the registration
+			// contract every append path owes.
+			c.liveness.Register(rec)
 		}
 		unlock()
 		if err != nil {
@@ -143,10 +160,11 @@ func (c *Core) Unhold(ctx context.Context, s *Share, cut core.SnapshotCut) error
 	if err != nil {
 		return err
 	}
-	loc, err := c.appendHoldKind(s, format.KindUnhold, core.FileID{}, core.Version{}, cut, draw)
+	loc, rec, err := c.appendHoldKind(s, format.KindUnhold, core.FileID{}, core.Version{}, cut, draw)
 	if err != nil {
 		return err
 	}
+	c.liveness.Register(rec)
 	if err := c.dur.WaitDurable(loc); err != nil {
 		return err
 	}
@@ -319,18 +337,21 @@ func (c *Core) Held(s *Share) int64 {
 
 // appendHoldKind appends one hold or unhold record of cut on behalf of s:
 // a hold names its file and the version its mark carries, an unhold neither
-// and rides the journal's own stream. The record is registered live with
-// the liveness tracker, so a repack carries it forward and no retirement
-// unlinks its segment while the marks its fold spells ride it — as the open
-// registers the hold records it folds — and drops it by the rules its kind
-// has: a hold record once its mark is released, an unhold once no segment
-// holding a hold record of its cut remains. draw is refunded when the append
-// fails.
-func (c *Core) appendHoldKind(s *Share, k format.Kind, id core.FileID, v core.Version, cut core.SnapshotCut, draw capacity.Draw) (segment.Location, error) {
+// and rides the journal's own stream. The record's registration is the
+// caller's, who places it around the mark each kind's rule reads — a hold
+// registered once its mark stands, an unhold beside its append — so a
+// re-test racing the two can never read the one without the other. The
+// registration, once made, keeps a repack carrying the record forward and
+// no retirement unlinking its segment while the marks its fold spells ride
+// it — as the open registers the hold records it folds — and the record
+// drops by the rules its kind has: a hold record once its mark is released,
+// an unhold once no segment holding a hold record of its cut remains. draw
+// is refunded when the append fails.
+func (c *Core) appendHoldKind(s *Share, k format.Kind, id core.FileID, v core.Version, cut core.SnapshotCut, draw capacity.Draw) (segment.Location, reclaim.Rec, error) {
 	seq, err := c.counters.NextSeq()
 	if err != nil {
 		c.headroom.Refund(draw)
-		return segment.Location{}, err
+		return segment.Location{}, reclaim.Rec{}, err
 	}
 	pl, err := c.streams.For(id).Append(format.RecordHeader{
 		Kind:    k,
@@ -341,11 +362,11 @@ func (c *Core) appendHoldKind(s *Share, k format.Kind, id core.FileID, v core.Ve
 	}, format.RecordBody{Cut: cut})
 	if err != nil {
 		c.headroom.Refund(draw)
-		return segment.Location{}, err
+		return segment.Location{}, reclaim.Rec{}, err
 	}
 	c.headroom.Drawn(draw, pl.Loc.Segment)
 	c.cap.Landed(s.Tag, pl.Loc.Len)
-	c.liveness.Register(reclaim.Rec{
+	return pl.Loc, reclaim.Rec{
 		Kind: k,
 		File: id,
 		Seg:  pl.Loc.Segment,
@@ -354,8 +375,7 @@ func (c *Core) appendHoldKind(s *Share, k format.Kind, id core.FileID, v core.Ve
 		Tag:  s.Tag,
 		Cut:  cut,
 		Loc:  pl.Loc,
-	})
-	return pl.Loc, nil
+	}, nil
 }
 
 // commitWord hands the index the caller's word that the existence of id's

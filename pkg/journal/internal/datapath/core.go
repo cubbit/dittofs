@@ -365,6 +365,13 @@ type Core struct {
 	// decision: it is nil outside tests, for the same reason stepSpy is.
 	statsStep func(point string)
 
+	// holdBetween is a test seam that stands between a hold record's append
+	// and its mark's raise, so a test can run the re-test another cut's
+	// unhold takes right where a racing one would land.
+	//
+	// decision: it is nil outside tests, for the same reason afterAppend is.
+	holdBetween func(core.FileID)
+
 	// rec is the recorder the core's locks report to, the one removals'
 	// wait assertion consults. Nil in production, where every consult
 	// returns at once.
