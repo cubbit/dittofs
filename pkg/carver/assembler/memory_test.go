@@ -60,6 +60,11 @@ func TestAllocsFoldMemory(t *testing.T) {
 		gib    = int64(1) << 30
 	)
 
+	// With more than one P the runtime now and then leaves a few KiB of its
+	// own live in one measure and not another, about 5.5 KiB at a time,
+	// which alone can exceed growth. The fold runs on one goroutine, so one
+	// P measures the same fold without that noise.
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	held(t, 64<<10, gib)
 	runs := []struct {
 		name  string
