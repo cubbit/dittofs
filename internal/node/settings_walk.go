@@ -145,13 +145,13 @@ func (w *settingsWalk) readsRow(s entity.Setting) bool {
 }
 
 // refusals is each row the walk kept of the section prefix that goes into a
-// value Read's refusal err held back, named at gen, one problem answering for
-// them all. Keep reverts a refused value whole, so every other key that
+// value Advance's refusal err held back, named at gen, one problem answering
+// for them all. Keep reverts a refused value whole, so every other key that
 // changed in it reached nothing either and must read refused, never applied;
-// a value at installation or node scope is the section's own one, so every row
-// the walk kept of it goes named with it, never a row Read skips, and the rows
-// of a section are those the table's longest prefix gives it, never one
-// nested or look-alike beside it. Rows in walk order.
+// a value at installation or node scope is the section's own one, so every
+// row the walk kept of it goes named with it, never a row Advance skips, and
+// the rows of a section are those the table's longest prefix gives it, never
+// one nested or look-alike beside it. Rows in walk order.
 //
 // decision: a PerThing section names every thing of the refused instance,
 // at any scope the section is declared at, while Keep reverts only the
@@ -213,12 +213,13 @@ func (w *settingsWalk) refusals(prefix string, err error, gen uint64) []refusal 
 }
 
 // settingsRead is one settings walk's result: the counters read right before
-// it, during which the settings generation did not move, the snapshot Read
-// built, the sections it refused, and the walk's note of the rows it read, which
-// name each refusal.
+// it, during which the settings generation did not move, the snapshot Advance
+// built, what it rebuilt, the sections it refused, and the walk's note of the
+// rows it read, which name each refusal.
 type settingsRead struct {
 	at      metadata.Counters
 	snap    *settings.Snapshot
+	diff    *settings.Pass
 	refused map[string]error
 	walk    *settingsWalk
 }
@@ -234,16 +235,15 @@ type settingsRead struct {
 // that stops answering ends the call with an error rather than holding
 // reconcile, and a walk of many pages that each answer in time never fails.
 //
-// decision: a walk the generation moved under is walked again in the same
-// pass, where RFC 23 §2.3 says it starts again at the next poll. The pass
-// holds the position it read either way, so no position reports a state the
-// walk did not read, and identity is handed the walk's snapshot
-// (applyIdentity), which a discarded walk cannot give, so the pass walks
-// again rather than hand identity a snapshot that may mix two states. Its
-// ceiling: a store written without pause holds the pass in this loop, and
-// with it the share pass and every position, until ctx ends. Overturned by
-// returning a moved result the pass answers by holding the settings position
-// and advancing the others, if a node is seen held there.
+// Each walk is Advance from the last published walk's snapshot and the
+// generation it was read at, so it decodes only the scopes that changed since.
+// A walk the generation moved under is discarded and walked again in the same
+// pass (RFC 23 §2.3), from the same snapshot and generation. The pass holds
+// the position it read either way, so no position reports a state the walk
+// did not read, and identity is handed the walk's snapshot (applyIdentity),
+// which a discarded walk cannot give. A store written without pause holds the
+// pass in this loop, and with it the share pass and every position, until ctx
+// ends.
 func (n *Node) walkSettings(ctx context.Context) (settingsRead, error) {
 	r := &n.rec
 
@@ -266,7 +266,8 @@ func (n *Node) walkSettings(ctx context.Context) (settingsRead, error) {
 		}
 		w.waiting = r.walking
 
-		snap, refused, err := settings.Read(ctx, w, r.table, n.cfg.Bootstrap.Node.ID)
+		snap, diff, refused, err := settings.Advance(
+			ctx, w, r.table, n.cfg.Bootstrap.Node.ID, r.raw, r.at)
 		if err != nil {
 			return settingsRead{}, err
 		}
@@ -277,7 +278,13 @@ func (n *Node) walkSettings(ctx context.Context) (settingsRead, error) {
 		}
 
 		if after.Settings == c.Settings {
-			return settingsRead{at: c, snap: snap, refused: refused, walk: w}, nil
+			return settingsRead{
+				at:      c,
+				snap:    snap,
+				diff:    diff,
+				refused: refused,
+				walk:    w,
+			}, nil
 		}
 	}
 }
@@ -339,7 +346,7 @@ func (w *settingsWalk) holdRefusals(
 var reportedByApply = []string{identity.SectionName, identity.DirectorySectionName}
 
 // keepSettings publishes the walk's snapshot, after the components were
-// handed it. Each section Read refused keeps what it last ran, held with no
+// handed it. Each section Advance refused keeps what it last ran, held with no
 // value when it never ran, and its rows are refused at the generation the walk
 // read, naming the rows the refusal claims, except a section reportedByApply.
 // It returns those refusals and the ones routing raised, which the pass reports with the apply's.
@@ -349,7 +356,7 @@ var reportedByApply = []string{identity.SectionName, identity.DirectorySectionNa
 //
 // decision: a refusal no row the walk kept answers, as a required key with no
 // row at all, publishes no record: no row names it, so the node reports no
-// refused record for that section, though Read refused it, and it keeps what
+// refused record for that section, though Advance refused it, and it keeps what
 // it last ran, held with no value when it never ran. A section that never
 // ran reads as unconfigured through the snapshot, never defaulted and never
 // refused. Withdrawn when the node's report must name a refusal no row
@@ -382,7 +389,7 @@ func (n *Node) keepSettings(
 	}
 
 	cur, rejected, withheld, pending, err := n.routeSettings(
-		ctx, cur, prev, wk.refused, pass, wk.walk, wk.at.Settings)
+		ctx, cur, prev, wk.diff, wk.refused, pass, wk.walk, wk.at.Settings)
 	if err != nil {
 		return nil, err
 	}
@@ -400,6 +407,7 @@ func (n *Node) keepSettings(
 	}
 
 	r.snapshot.Store(cur)
+	r.raw, r.at = wk.snap, wk.at.Settings
 	r.mu.Lock()
 	r.restart = pending
 
@@ -464,6 +472,7 @@ var errNoWay = errors.New("the section has no way to its component")
 func (n *Node) routeSettings(
 	ctx context.Context,
 	cur, prev *settings.Snapshot,
+	diff *settings.Pass,
 	refused map[string]error,
 	pass secretsRead,
 	w *settingsWalk,
@@ -503,7 +512,7 @@ func (n *Node) routeSettings(
 		return listing[scope.ID], nil
 	}
 
-	changes := settings.Diff(prev, cur)
+	changes := diff.Diff(prev, cur)
 
 	// The sections with a live or bound change, which run their path this
 	// pass, however many of their keys changed, and those whose reference's
@@ -606,7 +615,7 @@ func (n *Node) routeSettings(
 	// from what its section first runs, in the diff's fixed order.
 	var pending []entity.ResourceRef
 
-	for _, ch := range settings.Diff(r.ran, cur) {
+	for _, ch := range diff.Diff(r.ran, cur) {
 		if ch.Class != settings.Restart || r.reaches[ch.Section].rebuilds {
 			continue
 		}

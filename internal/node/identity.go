@@ -55,7 +55,7 @@ var installation = entity.SettingScope{Kind: entity.ScopeInstallation}
 // decodes a section with its refused rows dropped and Validate naming the
 // field it refuses, or if a refused setting must ever stop sign-in outright.
 //
-// decision: identity reads snap as Read built it, before the settings walk
+// decision: identity reads snap as Advance built it, before the settings walk
 // publishes it (keepSettings), which puts a refused section's last value back
 // and so would hand identity no error, or no directory for a section that
 // never ran; and the walk names none of identity's two sections' rows, as the

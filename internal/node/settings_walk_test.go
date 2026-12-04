@@ -207,9 +207,15 @@ func walkTurn(t *testing.T, h *nodetest.Harness, armed *passes) {
 // live key, level, whose Validate bounds it.
 type walkTuning struct {
 	Level int `json:"level" class:"live"`
+
+	seen *atomic.Int64
 }
 
 func (w walkTuning) Validate() error {
+	if w.seen != nil {
+		w.seen.Add(1)
+	}
+
 	if w.Level < 0 || w.Level > 100 {
 		return fmt.Errorf("level must be between 0 and 100, got %d", w.Level)
 	}
@@ -303,13 +309,19 @@ func (s stepTuning) Validate() error {
 // alphabet, whose prefix holds alpha's in it. Call it before Start.
 func declareSections(t *testing.T, h *nodetest.Harness) {
 	t.Helper()
+	declareCounted(t, h, nil)
+}
+
+// declareCounted is declareSections with alpha's Validate counted on seen.
+func declareCounted(t *testing.T, h *nodetest.Harness, seen *atomic.Int64) {
+	t.Helper()
 	h.Node().DeclareSections(
 		node.Declared{
 			Prefix: "alpha",
 			Section: settings.Of(
 				"alpha",
 				settings.Override(entity.ScopeInstallation, entity.ScopeNode),
-				walkTuning{Level: 1},
+				walkTuning{Level: 1, seen: seen},
 			),
 			AtUse: true,
 		},
@@ -552,7 +564,10 @@ var cfgScan = keys.Describe([]byte{keys.KindCFG})
 // poll reports the new generation.
 func TestSettingsWalkRepeatedOnAMovedGeneration(t *testing.T) {
 	h, f := faulted(t)
-	declareSections(t, h)
+
+	var seen atomic.Int64
+
+	declareCounted(t, h, &seen)
 	armed := armWaits(h)
 	ch := watchStatus(h)
 	started(t, h)
@@ -616,6 +631,8 @@ func TestSettingsWalkRepeatedOnAMovedGeneration(t *testing.T) {
 
 	f.SetFault(nil)
 
+	decoded := seen.Load()
+
 	caughtUp(t, h)
 
 	now := counters(t, h)
@@ -624,6 +641,16 @@ func TestSettingsWalkRepeatedOnAMovedGeneration(t *testing.T) {
 			"after the next poll: settings position %d, want %d, the new generation",
 			got.Settings,
 			now.Settings,
+		)
+	}
+
+	// The next poll walks, as the generation moved past the one reported,
+	// but starts from the kept walk's generation, which alpha's row is at:
+	// it decodes nothing of alpha again.
+	if got := seen.Load() - decoded; got != 0 {
+		t.Errorf(
+			"alpha decoded by the next poll: %d times, want 0, its row read by the kept walk",
+			got,
 		)
 	}
 
@@ -951,8 +978,9 @@ func TestSettingsInstanceRefusalNamesOnlyItsInstance(t *testing.T) {
 }
 
 // A settings read that fails midway is a failed read, not a walk: it moves
-// no position and reports no refusal, and the next pass runs full, so a
-// change written before the failure is found at the next read that works.
+// no position and reports no refusal, and the next pass runs Advance from
+// the last published generation over every row, so a change written before
+// the failure is found at the next read that works.
 func TestSettingsChangeMissedDuringAnOutage(t *testing.T) {
 	h, f := faulted(t)
 	declareSections(t, h)
@@ -2778,5 +2806,182 @@ func TestSettingsRefusalNeverNamesAnotherNodesRow(t *testing.T) {
 			"refused records: got %s, want this node's row alone, another node's never named",
 			describe(refused),
 		)
+	}
+}
+
+// A pass that fails after its walk publishes nothing, so the next pass walks
+// from the last published walk again and decodes the changed scope anew: a
+// share's change whose routing failed on the share listing is decoded and
+// run by the backoff's pass with no new write. A pass that walks nothing
+// decodes nothing.
+func TestFailedPassDecodesAgain(t *testing.T) {
+	h, f := faulted(t)
+	armed := armWaits(h)
+
+	var (
+		seen  atomic.Int64
+		mu    sync.Mutex
+		calls int
+	)
+
+	h.Node().DeclareSections(node.Declared{
+		Prefix: "held",
+		Section: settings.Of(
+			"held",
+			settings.At(entity.ScopeShare),
+			walkTuning{Level: 1, seen: &seen},
+		),
+		Apply: func(*settings.Snapshot) error {
+			mu.Lock()
+			defer mu.Unlock()
+
+			calls++
+
+			return nil
+		},
+	})
+	started(t, h)
+	configure(t, h, storeA)
+	sh := createShares(t, h, storeA, "s1")[0]
+	scope := entity.SettingScope{Kind: entity.ScopeShare, ID: sh.ID}
+
+	caughtUp(t, h)
+	waitsSettled(t, armed)
+
+	idle := seen.Load()
+
+	walkTurn(t, h, armed) // nothing moved: the pass walks nothing
+
+	if got := seen.Load() - idle; got != 0 {
+		t.Fatalf("held decoded by a pass nothing moved in: %d times, want 0", got)
+	}
+
+	// Every read of the share listing fails, so the pass that reads the
+	// change fails routing it, after its walk decoded it.
+	setFault(t, f, nil, sim.Rule{
+		Op:     kvtest.OpScan,
+		Key:    keys.Describe([]byte{keys.KindS}),
+		Action: sim.FaultAction{Err: errors.New("the share listing was lost")},
+	})
+	walkAt(t, h, scope, "held", 7)
+
+	written := seen.Load()
+
+	walkTurn(t, h, armed)
+
+	mu.Lock()
+	failed := calls
+	mu.Unlock()
+
+	if failed != 0 {
+		t.Fatalf("the apply under the failed routing: called %d times, want 0", failed)
+	}
+
+	if seen.Load() == written {
+		t.Fatalf(
+			"held under the failed routing: decoded 0 times, want the walk to decode its change",
+		)
+	}
+
+	f.SetFault(nil)
+
+	retried := seen.Load()
+
+	walkTurn(t, h, armed) // the backoff's pass, with no write
+
+	if got := seen.Load() - retried; got < 1 {
+		t.Errorf(
+			"held decoded by the pass after the failed one: %d times, want at least 1",
+			got,
+		)
+	}
+
+	mu.Lock()
+	ran := calls
+	mu.Unlock()
+
+	if ran != 1 {
+		t.Errorf("the apply after the failed pass: called %d times, want 1, the change run", ran)
+	}
+}
+
+// A section the walk refused is held at what it last ran before the pass
+// lists its changes, so the list misses it: its component is not applied
+// again, while a section that changed beside it in the same pass is.
+func TestPassDiffAfterKeep(t *testing.T) {
+	h := nodetest.New(t, nodetest.Watch())
+	armed := armWaits(h)
+
+	var (
+		mu    sync.Mutex
+		calls = map[string]int{}
+	)
+
+	declared := func(prefix string) node.Declared {
+		return node.Declared{
+			Prefix: prefix,
+			Section: settings.Of(
+				prefix,
+				settings.At(entity.ScopeInstallation),
+				walkTuning{Level: 1},
+			),
+			Apply: func(*settings.Snapshot) error {
+				mu.Lock()
+				defer mu.Unlock()
+
+				calls[prefix]++
+
+				return nil
+			},
+		}
+	}
+
+	h.Node().DeclareSections(declared("kept"), declared("beside"))
+	started(t, h)
+	caughtUp(t, h)
+	waitsSettled(t, armed)
+
+	installation := entity.SettingScope{Kind: entity.ScopeInstallation}
+
+	mu.Lock()
+	startKept, startBeside := calls["kept"], calls["beside"]
+	mu.Unlock()
+
+	walkAt(t, h, installation, "kept", 3)
+	walkAt(t, h, installation, "beside", 3)
+	walkTurn(t, h, armed)
+
+	mu.Lock()
+	kept, beside := calls["kept"]-startKept, calls["beside"]-startBeside
+	mu.Unlock()
+
+	if kept != 1 || beside != 1 {
+		t.Fatalf("the applies of the first values: kept %d, beside %d; want 1 each", kept, beside)
+	}
+
+	walkAt(t, h, installation, "kept", 150) // its Validate refuses
+	walkAt(t, h, installation, "beside", 4)
+	walkTurn(t, h, armed)
+
+	mu.Lock()
+	kept, beside = calls["kept"]-startKept, calls["beside"]-startBeside
+	mu.Unlock()
+
+	if kept != 1 {
+		t.Errorf(
+			"kept's apply in the pass that refused it: called %d times since start, want 1",
+			kept,
+		)
+	}
+
+	if beside != 2 {
+		t.Errorf(
+			"beside's apply in the same pass: called %d times since start, want 2, its change run",
+			beside,
+		)
+	}
+
+	if got, err := runLevel(t, h, h.Node().Settings(), "kept"); err != nil || got != 3 {
+		t.Errorf("kept's published level: %d, %v; want 3, the value it last ran", got, err)
 	}
 }
