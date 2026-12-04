@@ -55,6 +55,7 @@ type ClientStatus struct {
 	RecallableRevoked bool       // a grant revoked at its recall deadline is
 	ReclaimNeeded     bool       // a shard of its state is in a grace instance it has not finished
 	Reclaim           []GraceRef // those instances, which the adapter keeps per session for ReclaimComplete
+	ChannelDown       bool       // its back channel is down: offered no grant until it rebinds
 }
 
 // SessionEnd is how Disconnect ends one session.

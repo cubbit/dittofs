@@ -880,6 +880,7 @@ func (t *Table) status(c entity.ClientID) ClientStatus {
 	var s ClientStatus
 	t.cmu.Lock()
 	s.Reclaim = t.owedLocked(c)
+	s.ChannelDown = t.known[c].down
 	t.cmu.Unlock()
 	s.ReclaimNeeded = len(s.Reclaim) > 0
 	t.idx.Lock()
