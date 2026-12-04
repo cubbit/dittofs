@@ -644,45 +644,82 @@ func TestBackChannelWaitingSendTakesTheFreedSlot(t *testing.T) {
 }
 
 // A Send waiting for a slot ends as soon as no slot can come: with
-// ErrChannelSilent once the client retires the last slot, with
-// ErrNoBackChannel once the last connection closes or the session ends, and
-// never with ErrNoSlot, which only its context's end answers.
+// ErrChannelSilent once the client retires the last slot or refuses two calls
+// in a row, with ErrNoBackChannel once the last connection closes or the
+// session ends, and never with ErrNoSlot, which only its context's end
+// answers. The two refusals come on slots past the client's target, which
+// go back to no waiter, so only the channel turning silent ends the wait.
 func TestBackChannelWaitingSendEndsWhenNoSlotCanCome(t *testing.T) {
-	type ender func(t *testing.T, c *nfsclient.Client, reg *protocol.Sessions, p *peer, rec []byte)
+	type ender func(
+		t *testing.T, c *nfsclient.Client, reg *protocol.Sessions, p *peer, recs [][]byte,
+	)
+
+	// oneBusy fills the only slot and returns its call.
+	oneBusy := func(t *testing.T, c *nfsclient.Client, p *peer) [][]byte {
+		p.mustSend(t)
+
+		return [][]byte{readCall(t, c)}
+	}
+
+	// pastTheTarget fills three slots, has the client lower its target to
+	// slot 0 and fills slot 0 again, and returns the calls on slots 1 and 2.
+	pastTheTarget := func(t *testing.T, c *nfsclient.Client, p *peer) [][]byte {
+		p.mustSend(t)
+		p.mustSend(t)
+		p.mustSend(t)
+
+		first, second, third := readCall(t, c), readCall(t, c), readCall(t, c)
+		wantSlotSeq(t, "the first call", first, 0, 1)
+
+		answer(t, c, okReply(t, first, 0))
+		p.sequence(t, c)
+		p.mustSend(t)
+		wantSlotSeq(t, "the call after the answer", readCall(t, c), 0, 2)
+
+		return [][]byte{second, third}
+	}
 
 	for _, tc := range []struct {
-		name string
-		end  ender
-		want error
+		name  string
+		slots uint32
+		busy  func(t *testing.T, c *nfsclient.Client, p *peer) [][]byte
+		end   ender
+		want  error
 	}{
 		{
-			"the only slot retired",
-			func(t *testing.T, c *nfsclient.Client, _ *protocol.Sessions, _ *peer, rec []byte) {
-				answer(t, c, statusReply(t, rec, cbSeqMisordered))
+			"the only slot retired", 1, oneBusy,
+			func(t *testing.T, c *nfsclient.Client, _ *protocol.Sessions, _ *peer, recs [][]byte) {
+				answer(t, c, statusReply(t, recs[0], cbSeqMisordered))
 			},
 			protocol.ErrChannelSilent,
 		},
 		{
-			"the last connection closed",
-			func(_ *testing.T, c *nfsclient.Client, _ *protocol.Sessions, _ *peer, _ []byte) {
+			"two refusals in a row", 3, pastTheTarget,
+			func(t *testing.T, c *nfsclient.Client, _ *protocol.Sessions, _ *peer, recs [][]byte) {
+				answer(t, c, unavailReply(t, recs[0]))
+				answer(t, c, unavailReply(t, recs[1]))
+			},
+			protocol.ErrChannelSilent,
+		},
+		{
+			"the last connection closed", 1, oneBusy,
+			func(_ *testing.T, c *nfsclient.Client, _ *protocol.Sessions, _ *peer, _ [][]byte) {
 				_ = c.Close()
 			},
 			protocol.ErrNoBackChannel,
 		},
 		{
-			"the session ended",
-			func(_ *testing.T, _ *nfsclient.Client, reg *protocol.Sessions, p *peer, _ []byte) {
+			"the session ended", 1, oneBusy,
+			func(_ *testing.T, _ *nfsclient.Client, reg *protocol.Sessions, p *peer, _ [][]byte) {
 				reg.EndClient(p.sess.Client)
 			},
 			protocol.ErrNoBackChannel,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			reg, _, c, p := node(t, 1)
+			reg, _, c, p := node(t, tc.slots)
 
-			p.mustSend(t)
-
-			rec := readCall(t, c)
+			recs := tc.busy(t, c, p)
 
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -695,7 +732,7 @@ func TestBackChannelWaitingSendEndsWhenNoSlotCanCome(t *testing.T) {
 			}()
 
 			sendWaits(t)
-			tc.end(t, c, reg, p, rec)
+			tc.end(t, c, reg, p, recs)
 
 			if err := <-done; !errors.Is(err, tc.want) || ctx.Err() != nil {
 				t.Errorf("the waiting Send answered %v (context %v), "+
