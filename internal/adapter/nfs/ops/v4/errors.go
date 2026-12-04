@@ -482,6 +482,15 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateOldState}, Status: core.Status(wire.NFS4ErrOldStateid)},
 		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateBadState}, Status: core.Status(wire.NFS4ErrBadStateid)},
 		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateNotYours}, Status: core.Status(wire.NFS4ErrBadStateid)},
+		// decision: the opener check rule 5 answers here trusts the
+		// credential the request carries (RFC 21 section 5.2). Under
+		// Kerberos that is an authenticated principal, so a stateid quoted
+		// by another user is refused; under AUTH_SYS the uid is asserted, so
+		// a host sending as the opener's uid reaches the opener's access, as
+		// it reaches that user's files with no stateid at all. The check
+		// binds a stateid to one principal, never to one machine, so a
+		// client that reconnects from a new address keeps its opens.
+		// Withdrawn for AUTH_SYS only by the share requiring Kerberos.
 		core.ErrorRow{
 			Err:      &vfs.StateError{Kind: vfs.StateNotYours},
 			Ops:      openerChecked,

@@ -29,7 +29,9 @@ type setattrRes struct {
 // owner strings found, then the ACL attributes translated, their whos found,
 // into one ACL set, so a refusal of any of them makes no SetAttr. The open,
 // lock state or delegation the stateid names is the change's open, which the
-// service judges; an anonymous one is none. An owner or group sent as 65534
+// service judges; an anonymous one is none. Over NFSv4.0 the call is judged
+// as the holder of the state the stateid names (byHolder), and a revoke by an
+// administrator is answered once (revoked40). An owner or group sent as 65534
 // that the file's own is written as is left out of the change, still
 // answered as set. The ACL set and mode_set_masked's mask ride the same
 // SetAttr, which judges who may set each part and applies them with the
@@ -64,7 +66,7 @@ func (h *Handlers) setattr(ctx context.Context, r *core.Request, a setattrArgs) 
 		// it set (RFC 8881 section 18.30.4); any other failure set none.
 		var p *vfs.PartialError
 		if !errors.As(err, &p) {
-			return setattrRes{}, err
+			return setattrRes{}, h.revoked40(ctx, r, ref, err)
 		}
 		for _, s := range setAttrs {
 			if attrs.Mask&s.m != 0 && p.Applied&s.m == 0 {

@@ -713,6 +713,47 @@ func TestDelegationIsItsClients(t *testing.T) {
 	}
 }
 
+// A change through a delegation is judged as a change through no open, the
+// delegation lending no access: its holder's change is admitted and recalls
+// nothing, a time set on its grant is ErrAccess, and another client naming
+// it is ErrNotYours. A lease, which covers opens, named as a delegation, and a
+// lock state taken under no open name nothing a change comes through:
+// ErrBadState (RFC 14 §2.2).
+func TestAChangeThroughADelegationIsItsClients(t *testing.T) {
+	f := newFixture(t)
+	a := f.caller(t, nfs("host-a", 1, entity.NewUser()))
+	b := f.caller(t, nfs("host-b", 1, entity.NewUser()))
+	file := anyFile()
+	_, d := f.grantOpen(t, a, file, OpenRequest{Access: rd | wr, Want: rw})
+	via := delegated(d, file)
+	if err := f.Checks().CheckChange(ctx, a, file, &via, ChangeAttrs|ChangeSize); err != nil {
+		t.Errorf("the holder's change through its delegation: %v, want admitted", err)
+	}
+	if rs := f.sink.takeRecalls(); len(rs) != 0 {
+		t.Errorf("the holder's change through its delegation recalled %+v, want nothing", rs)
+	}
+	if err := f.Checks().CheckChange(ctx, a, file, &via, ChangeAttrs|ChangeTimes); !errors.Is(err, ErrAccess) {
+		t.Errorf("a time set on the delegation's grant: %v, want ErrAccess", err)
+	}
+	if err := f.Checks().CheckChange(ctx, b, file, &via, ChangeAttrs); !errors.Is(err, ErrNotYours) {
+		t.Errorf("another client's change through the delegation: %v, want ErrNotYours", err)
+	}
+	s := f.caller(t, smb("pc"))
+	leased := anyFile()
+	_, l := f.grantOpen(t, s, leased, OpenRequest{Access: rd, Lease: LeaseKey{1}, Want: GrantRead})
+	lv := delegated(l, leased)
+	if err := f.Checks().CheckChange(ctx, s, leased, &lv, ChangeAttrs); !errors.Is(err, ErrBadState) {
+		t.Errorf("a change through a lease, which covers opens, named as a delegation: %v, want ErrBadState", err)
+	}
+	h := f.host(t, "h", 1)
+	unopened := in(1)
+	lr := f.mustLock(t, h, unopened, LockReq{Owner: owner(h, "svid"), Ranges: []LockRange{x(0, 10)}})
+	held := OpenRef{Kind: RefLocked, State: lr.Ref}
+	if err := f.Checks().CheckChange(ctx, h, unopened, &held, ChangeAttrs); !errors.Is(err, ErrBadState) {
+		t.Errorf("a change through a lock state taken under no open: %v, want ErrBadState", err)
+	}
+}
+
 // Handle caching is broken before a deny-mode conflict is refused: the
 // conflicting request is ErrDelay until the break ends, and refused only by
 // a conflict that remains.

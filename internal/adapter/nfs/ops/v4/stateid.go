@@ -210,13 +210,14 @@ func (h *Handlers) refuseRef40(ctx context.Context, c vfs.Call, ref vfs.OpenRef,
 // the client it names otherwise, a LOCK's new lock owner's or an OPEN's
 // before it in the COMPOUND. A call judged as another client than the holder
 // meets NotYours, never the revoke, so it frees nothing of another client's.
+// An anonymous reference names no state, so nothing is freed for it.
 //
 // decision: a FreeState that fails is not answered, the client told the
 // revoke as the call met it; its next use of the stateid meets the revoke
 // again and is freed then. Overturned if a client is seen answered
 // NFS4ERR_ADMIN_REVOKED again for a stateid it was told was revoked.
 func (h *Handlers) revoked40(ctx context.Context, r *core.Request, ref vfs.OpenRef, err error) error {
-	if r.Version < from41.First && errors.Is(err, &vfs.StateError{Kind: vfs.StateRevoked, Admin: true}) {
+	if r.Version < from41.First && ref.Kind != vfs.RefAnonymous && errors.Is(err, &vfs.StateError{Kind: vfs.StateRevoked, Admin: true}) {
 		_ = h.VFS.FreeState(ctx, r.Call, r.Call.Client, ref.State)
 	}
 	return err

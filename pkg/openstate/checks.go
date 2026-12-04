@@ -31,13 +31,16 @@ type Checks interface {
 	// modes, with their handle-caching break, are judged as for any other.
 	CheckIO(ctx context.Context, who Caller, f FileKey, o OpenRef, r ByteRange, want entity.AccessMask) error
 	// CheckChange admits a change to f, made through via, an open of f, or
-	// through none: what the open state of f refuses. It recalls the caching
-	// grants the change conflicts with and never waits, answering ErrDelay
-	// until each recall ends. Only a grant under via's lease key, or the
-	// oplock over via, is the caller's own; with no via, every grant of the
-	// caller's client is. Any change is ErrDelay while f's shard is not
-	// begun, and in grace a remove or rename is ErrGrace while the grace
-	// still waits for a client that can reclaim a deny mode.
+	// through none: what the open state of f refuses. A lock state as via is
+	// judged as the open it was taken under, and a delegation as via, held by
+	// the caller's client and unrevoked, as no via, since it lends no access.
+	// It recalls the caching grants the change conflicts with and never
+	// waits, answering ErrDelay until each recall ends. Only a grant under
+	// via's lease key, or the oplock over via, is the caller's own; with no
+	// via, every grant of the caller's client is. Any change is ErrDelay
+	// while f's shard is not begun, and in grace a remove or rename is
+	// ErrGrace while the grace still waits for a client that can reclaim a
+	// deny mode.
 	CheckChange(ctx context.Context, who Caller, f FileKey, via *OpenRef, what ChangeMask) error
 }
 
@@ -202,8 +205,9 @@ func (t *Table) throughGrant(who Caller, ref OpenRef, write bool, fn func(e *ent
 // on a rename these refuse.
 //
 // ChangeTimes through via names a time set made on via's grant, and is
-// refused ErrAccess unless that grant holds write attributes. A caller
-// setting times on its own rights passes no ChangeTimes, or no via.
+// refused ErrAccess unless that grant holds write attributes, and always
+// through a delegation, which lends none. A caller setting times on its own
+// rights passes no ChangeTimes, or no via.
 func (v checks) CheckChange(ctx context.Context, who Caller, f FileKey, via *OpenRef, what ChangeMask) error {
 	t := v.t
 	sink, err := t.running()
@@ -228,26 +232,24 @@ func (v checks) CheckChange(ctx context.Context, who Caller, f FileKey, via *Ope
 		own := func(g *grant) bool { return g.client == who.Client && (!g.covers() || e.openedBy(g, who.Principal)) }
 		var through *open // the open the change comes through
 		if via != nil {
-			_, k, err := t.findOpen(who, *via)
+			o, err := t.changedThrough(e, who, *via)
 			if err != nil {
 				return err
 			}
-			o := e.opens[k.token]
-			if o == nil {
-				return ErrBadState
+			if o != nil {
+				if !t.mayUse(o, who) {
+					return ErrNotYours // an open is used only by its opener
+				}
+				if err := t.active(who); err != nil {
+					return err
+				}
+				through = o
+				own = func(g *grant) bool { return g.heldBy(who.Client, o.lease, o) }
 			}
-			if !t.mayUse(o, who) {
-				return ErrNotYours // an open is used only by its opener
-			}
-			if err := t.active(who); err != nil {
-				return err
-			}
-			through = o
-			own = func(g *grant) bool { return g.heldBy(who.Client, o.lease, o) }
 			// A time set through an open stores the client's times on the
 			// open's grant rather than the caller's own rights, so the
-			// grant must hold write attributes.
-			if what&ChangeTimes != 0 && o.Mode.Access&entity.WriteAttributes == 0 {
+			// grant must hold write attributes; a delegation lends none.
+			if what&ChangeTimes != 0 && (o == nil || o.Mode.Access&entity.WriteAttributes == 0) {
 				return ErrAccess
 			}
 		}
@@ -299,6 +301,43 @@ func (v checks) CheckChange(ctx context.Context, who Caller, f FileKey, via *Ope
 	})
 	out.raise(t, sink)
 	return err
+}
+
+// changedThrough is the open a change through ref comes through, found again
+// under e's step: ref's open, or the open the lock state ref names was taken
+// under, at the lock state's sequence; or none, nil, for a delegation of e's
+// file that who's client holds unrevoked, which lends no access, as I/O
+// through it is judged (RFC 14 §2.2). A lock state taken under no
+// open, and a delegation covering opens, name nothing a change comes through,
+// ErrBadState. Whether who may use the open is the caller's to judge.
+func (t *Table) changedThrough(e *entry, who Caller, ref OpenRef) (*open, error) {
+	switch ref.Kind {
+	case RefDelegated:
+		if _, err := t.resolve(who, e.file, ref.State); err != nil {
+			return nil, err
+		}
+		if g := e.grants[ref.State.Token]; g == nil || g.covers() {
+			return nil, ErrBadState
+		}
+		return nil, nil
+	case RefLocked:
+		op, _, cur, err := t.lockTarget(e, who, ref)
+		switch {
+		case err != nil:
+			return nil, err
+		case op == nil:
+			return nil, ErrBadState
+		}
+		return op, seqErr(cur, ref.State.Seq)
+	}
+	_, k, err := t.findOpen(who, ref)
+	if err != nil {
+		return nil, err
+	}
+	if o := e.opens[k.token]; o != nil {
+		return o, nil
+	}
+	return nil, ErrBadState
 }
 
 // throughLockState runs fn, as I/O through the open the lock state ref
