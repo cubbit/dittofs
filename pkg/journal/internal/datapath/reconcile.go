@@ -374,7 +374,9 @@ func (c *Core) Reconciled(ctx context.Context) error {
 	// met — a refusal, an unexpected failure, a cancelled context — so the
 	// next call begins exactly where this one stopped and never re-spends
 	// the headroom over a landed record (the RFC gives the journal its
-	// retry; the retry must not starve itself).
+	// retry; the retry must not starve itself). A range placed before an
+	// unexpected failure stopped the placing is waited and so lands too; a
+	// range whose wait failed is not named and is placed again.
 	var landed []durability.Loss
 	var named []core.NamedRange
 	commit := func() {
@@ -433,12 +435,17 @@ func (c *Core) Reconciled(ctx context.Context) error {
 	// later waits find them durable. A range is named only once its record
 	// is; a crash before the sync leaves the ranges counted again and
 	// re-owed, and the next open reads each surviving record on its own.
+	// An unexpected place failure (the caller's cancellation) stops the
+	// placing but not the waiting: the records already appended are waited
+	// and named, so the retry never places them, and draws their headroom,
+	// a second time.
 	var unnamed []core.NamedRange
 	type placed struct {
 		r  core.NamedRange
 		at segment.Location
 	}
 	var appended []placed
+	var placeErr error // an unexpected failure: placing stops, the appended records are still waited
 	for _, r := range ranges {
 		at, _, aerr := c.placeReconciled(ctx, r)
 		if aerr != nil {
@@ -447,7 +454,8 @@ func (c *Core) Reconciled(ctx context.Context) error {
 				closedSteps = closedSteps || errors.Is(aerr, core.ErrClosed)
 				continue
 			}
-			return aerr
+			placeErr = aerr
+			break
 		}
 		appended = append(appended, placed{r, at})
 	}
@@ -461,6 +469,9 @@ func (c *Core) Reconciled(ctx context.Context) error {
 			return werr
 		}
 		named = append(named, p.r)
+	}
+	if placeErr != nil {
+		return placeErr
 	}
 
 	if len(refused) > 0 || len(unnamed) > 0 {
