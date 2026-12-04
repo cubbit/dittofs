@@ -20,8 +20,10 @@
 name: Tests
 
 on:
+  # A pull request stacked on another one is checked too: its base is its parent's
+  # feat/ or fix/ branch.
   pull_request:
-    branches: [develop, main]
+    branches: [develop, main, 'feat/**', 'fix/**']
   # The merge queue runs the pull-request tier on the merged result, so a
   # queued pull request is held to the checks it passed on its own.
   merge_group:
