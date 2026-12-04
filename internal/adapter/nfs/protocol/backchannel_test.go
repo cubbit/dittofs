@@ -149,12 +149,16 @@ func TestBackChannelFreedSlotTakenByAWaiterLeavesTheNewcomerWaiting(t *testing.T
 
 	gate := make(chan struct{})
 
-	b.pauseBeforeWait(func() { <-gate })
+	b.pauseBeforeWait(func() {
+		<-gate
+	})
 
 	// S2 finds no slot and registers to wait, held before its receive.
 	second := make(chan error, 1)
 
-	go func() { second <- b.Send(context.Background(), ops) }()
+	go func() {
+		second <- b.Send(context.Background(), ops)
+	}()
 
 	deadline := time.Now().Add(5 * time.Second)
 
@@ -192,7 +196,9 @@ func TestBackChannelFreedSlotTakenByAWaiterLeavesTheNewcomerWaiting(t *testing.T
 
 	third := make(chan error, 1)
 
-	go func() { third <- b.Send(ctx, ops) }()
+	go func() {
+		third <- b.Send(ctx, ops)
+	}()
 
 	select {
 	case err := <-second:
