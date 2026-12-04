@@ -296,6 +296,11 @@ type Stream struct {
 	// rollerFirstHook runs, with no lock held, when an append parks behind a
 	// roller whose segment awaits its record. Nil outside the check that sets it.
 	rollerFirstHook func()
+	// rollStartHook runs as a roll begins, before its spare take, holding no
+	// lock; leaveParkHook runs, with no lock held, when LeaveEnded parks on
+	// another caller's roll. Nil outside the check that sets them.
+	rollStartHook func()
+	leaveParkHook func()
 
 	// decision: every field below is guarded by appendMu, the segment append
 	// domain of RFC 1 §8.2 — next, count, entries, the tracker, the active
@@ -1266,6 +1271,9 @@ func (s *Stream) roll(hasPayload bool, r Roll, opening bool) (err error) {
 	// installs spends it, and the pool then keeps none for any stream again;
 	// a refused take, a take from another class, or a roll that unwinds the
 	// taken segment gives it back.
+	if s.rollStartHook != nil {
+		s.rollStartHook()
+	}
 	dropped := opening && s.pool.opened()
 	id, class, err := s.takeSpare(hasPayload, r)
 	if opening {
@@ -1611,19 +1619,25 @@ var appendParkHook func()
 // segment stays until a roll installs a successor, so a retirement of the
 // ended segment parks on the descriptor drain until one does. It is the roll
 // an append would make, taken for a caller whose records all settled with no
-// append of their own. A roll another caller already runs is waited out, and
-// a refusal of the roll — no spare — is returned, leaving the stream as it
-// was.
+// append of their own. A roll another caller already runs is waited out and
+// the stream read again, and a refusal of the roll — no spare — is returned,
+// leaving the stream as it was.
 func (s *Stream) LeaveEnded() error {
 	s.appendMu.Lock()
-	if s.closed || s.sealState != sealEnded {
-		s.appendMu.Unlock()
-		return nil
-	}
-	if s.rolling != nil {
+	// Another caller's roll is waited out, then the stream is read again: a
+	// roll refused for want of a spare leaves it on the ended segment, and
+	// this caller then makes its own roll, whose refusal it returns.
+	for s.rolling != nil && !s.closed && s.sealState == sealEnded {
 		gate := s.rolling
 		s.appendMu.Unlock()
+		if s.leaveParkHook != nil {
+			s.leaveParkHook()
+		}
 		<-gate
+		s.appendMu.Lock()
+	}
+	if s.closed || s.sealState != sealEnded {
+		s.appendMu.Unlock()
 		return nil
 	}
 	s.inflight.Add(1)

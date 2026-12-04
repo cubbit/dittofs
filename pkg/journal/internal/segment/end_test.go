@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -688,5 +689,96 @@ func TestEndLeaveEndedRollsOffAnEndedSegmentSoItsCloseDrains(t *testing.T) {
 	}
 	if again, _ := e.s.OpenSegment(); again != open {
 		t.Fatalf("OpenSegment = %d after LeaveEnded of an open segment, want it unchanged at %d", again, open)
+	}
+}
+
+// TestEndLeaveEndedReturnsTheRefusalOfARollItWaitedOut checks that a
+// LeaveEnded parked on another caller's roll reads the stream again once that
+// roll settles: when the roll is refused for want of a spare the stream is
+// still on the ended segment, so LeaveEnded makes its own roll and returns its
+// refusal rather than nil, and the caller keeps what waits on the roll.
+func TestEndLeaveEndedReturnsTheRefusalOfARollItWaitedOut(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	seam, err := kit.NewSeam(t.TempDir())
+	if err != nil {
+		t.Fatalf("the seam could not be made: %v", err)
+	}
+	set := segment.NewSet(streamCap, nil)
+	// The maker's maximum is one cap and the pool keeps one content spare:
+	// once the stream takes it the refill is refused, so every later roll
+	// finds no spare.
+	maker := segment.NewMaker(seam.FS(), set, streamCap, 0, nil)
+	cache := segment.NewDescriptors(seam.FS(), format.SegmentName, core.NewDescriptorBudget(64))
+	pool := segment.NewPool(maker, segment.Targets{Content: 1}, nil, nil)
+	e := streamEnv{seam: seam, set: set, maker: maker, pool: pool, cache: cache, cap: streamCap}
+	t.Cleanup(func() { pool.Stop() })
+	pool.Start()
+	awaitCounters(t, "the content spare ready", pool,
+		func(c segment.PoolCounters) bool { return c.Spares == 1 })
+	e.s = segment.NewStream(1, streamIdentity, set, pool, cache, nopSink())
+	e = e.built(t)
+	t.Cleanup(func() { _ = e.s.Close() })
+
+	// One record lands; the next one's write fails and ends segment 1.
+	ah, abody := endWrite(1, 0, 0x42)
+	if _, err := e.s.Append(ah, abody); err != nil {
+		t.Fatalf("the warm Append: %v", err)
+	}
+	if err := e.seam.Schedule(kit.Failing(kit.OpWrite, streamSegName(1), 1, syscall.EIO)); err != nil {
+		t.Fatalf("Schedule: %v", err)
+	}
+	bh, bbody := endWrite(2, 64, 0x55)
+	if _, err := e.s.Append(bh, bbody); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("the failed Append = %v, want the fault's EIO", err)
+	}
+	if err := e.seam.Schedule(); err != nil {
+		t.Fatalf("disarming the write fault: %v", err)
+	}
+
+	// The append's roll is held at its start until LeaveEnded has parked on
+	// it; any later roll runs straight through.
+	var rolls atomic.Int32
+	started, release, parked := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	e.s.SetRollStartHook(func() {
+		if rolls.Add(1) == 1 {
+			close(started)
+			<-release
+		}
+	})
+	e.s.SetLeaveParkHook(func() { close(parked) })
+
+	await := func(ch <-chan struct{}, what string) {
+		t.Helper()
+		select {
+		case <-ch:
+		case <-time.After(10 * time.Second): // backstop: the event comes once the goroutine before it runs
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
+	appended := endAppend(e, 3, 128, 0x66)
+	await(started, "the append's roll to start")
+	left := make(chan error, 1)
+	go func() { left <- e.s.LeaveEnded() }()
+	await(parked, "LeaveEnded to park on the append's roll")
+	close(release)
+
+	var ns *core.NoSpaceError
+	if r := <-appended; r.err == nil {
+		t.Fatalf("the append whose roll found no spare = %+v, want a refusal", r.p)
+	}
+	select {
+	case err := <-left:
+		if !errors.As(err, &ns) {
+			t.Fatalf("LeaveEnded after the roll it waited out was refused = %v, want its own roll's no-space refusal", err)
+		}
+	case <-time.After(10 * time.Second): // backstop: LeaveEnded returns once its own roll is refused
+		t.Fatalf("LeaveEnded did not return after the roll it waited out was refused")
+	}
+	if state, err := e.set.State(1); err != nil || state != segment.Ended {
+		t.Fatalf("segment 1's state is %v, %v after the refused rolls, want Ended", state, err)
+	}
+	if open, ok := e.s.OpenSegment(); ok {
+		t.Fatalf("OpenSegment = %d after the refused rolls, want none: the stream stays on the ended segment", open)
 	}
 }

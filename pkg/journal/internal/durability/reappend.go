@@ -53,10 +53,17 @@ func (d *Durability) resolveWindows(st *stream) {
 				// worker, and the segment stays out of every retirement
 				// until the roll is made. Overturned by a stream that
 				// releases an ended segment's handle at its end.
+				// A spare shortage is expected and clears on its own, so it
+				// logs at Debug; any other failure of the roll logs at Error
+				// once, and at Debug on each pass after.
 				if err := st.s.LeaveEnded(); err != nil {
-					if w.refused {
+					var ns *core.NoSpaceError
+					switch {
+					case errors.As(err, &ns):
+						d.log.Debug("journal has no spare to roll off the segment a failed window ended", "stream", st.no, "window", w.id, "err", err)
+					case w.refused:
 						d.log.Debug("journal still cannot roll off the segment a failed window ended", "stream", st.no, "window", w.id, "err", err)
-					} else {
+					default:
 						d.log.Error("journal could not roll off the segment a failed window ended", "stream", st.no, "window", w.id, "err", err)
 						w.refused = true
 					}
