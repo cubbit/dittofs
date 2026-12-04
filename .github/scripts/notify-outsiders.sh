@@ -17,8 +17,10 @@
 # The sweep's mark comes first: an item is marked, then posted -- one
 # attempt of one message, never retried in the same run. Of the outcomes,
 # three prove the message was not delivered: nothing was uploaded at all,
-# the answer was a redirect (a near-miss secret), or Slack answered with a
-# 4xx of its own. Only those three give the mark back, so the sweep posts no
+# the answer was a redirect the post did not follow (a near-miss secret;
+# 303, the only redirect an answer that did keep the message could send,
+# counts with the unsure ones instead), or Slack answered hooks with a 4xx
+# of its own. Only those three give the mark back, so the sweep posts no
 # item twice; every other failure keeps the mark and ends the run red, its
 # log naming the item, where taking the mark off by hand recovers it. A
 # mark that keeps failing holds its item back and is tried again every run
@@ -27,12 +29,13 @@
 # failed, a mark whose add was reported failed but landed, and a run killed
 # between an item's mark and its post -- the first three name the item in
 # their red; a killed run names nothing. A Slack outage loses every notice
-# opened through it, kept marks holding them all. With no webhook the run
-# stays green and says so, printing no number, so nothing is marked and
-# everything is tried again next run.
+# opened through it, kept marks holding them all. An issue, which has no
+# mark and no sweep, is lost on its one failed attempt the same way, its
+# red naming it. With no webhook the run stays green and says so, printing
+# no number, so no mark is made and the sweep tries again next run.
 set -euo pipefail
 
-KNOWN=${KNOWN_COLLABORATORS:-"$(dirname "$0")/../known-collaborators.txt"}
+KNOWN=${KNOWN_COLLABORATORS:-"$(dirname "${BASH_SOURCE[0]}")/../known-collaborators.txt"}
 LABEL=outside-contribution
 # Enough back that a skipped or late sweep still finds its pull requests.
 LOOKBACK_DAYS=2
@@ -112,10 +115,11 @@ decide() {
 
 # after_post STATUS SIZE HTTP: prints delivered, unmark or keep for one curl
 # answer. Only three outcomes prove the message was not delivered: nothing
-# was uploaded, a redirect the post did not follow, or a 4xx of Slack's own.
+# was uploaded, a redirect the post did not follow (hooks.slack.com
+# redirects without keeping the message; a generic host that answers 303
+# after taking it is why 303 keeps the mark), or a 4xx of Slack's own.
 # Those unmark, so the next sweep tries again; every other failure keeps the
-# mark, so a possibly delivered post cannot be posted twice. 303 keeps the
-# mark: it is the one redirect an answer that did take the body could send.
+# mark, so a possibly delivered post cannot be posted twice.
 # Pure: reads only its arguments.
 after_post() {
 	local status=$1 size=$2 http=$3
@@ -152,6 +156,8 @@ notify_stdin() {
 		case "$decision" in
 			malformed) FAILED=1; continue ;;
 			skip) continue ;;
+			post) ;;
+			*) echo "decide answered neither post nor skip: $decision" >&2; FAILED=1; continue ;;
 		esac
 		number=$(jq -r '.number? // empty' <<<"$item")
 		title=$(jq -r '.title? // empty' <<<"$item")
@@ -193,7 +199,7 @@ notify_stdin() {
 		# names its real target. Wrap the title in a plain_text block if the
 		# channel ever holds more than the team's eyes.
 		payload=$(jq -nc --arg k "$kind" --arg n "$number" --arg l "$login" --arg t "$title" --arg u "$url" \
-			'def esc: gsub("\\p{C}"; "") | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;");
+			'def esc: gsub("\\p{C}|\\p{Zl}|\\p{Zp}"; "") | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;");
 			 {text: ":wave: New \($k) #\($n) from outside the team, by \($l | esc): \($t | esc)\n\($u | esc)",
 			  unfurl_links: false, unfurl_media: false}')
 		# The reply is captured and judged, so the red job says why Slack
@@ -203,10 +209,15 @@ notify_stdin() {
 		# attempt is ever retried: a retry whose last try failed differently
 		# than its first made a delivered post look refused, so the next
 		# sweep is the retry.
+		# A maintainer's own secret never deserves a curl configuration file
+		# or its URL globbing: -q skips the first, --globoff the second, and
+		# the proto stays https by default, so a plain-http secret never
+		# travels in the clear.
+		proto=${SLACK_CURL_PROTO:-=https}
 		reply=""
 		post_status=0
-		reply=$(printf '%s' "$payload" | curl --silent --show-error --fail-with-body \
-			--proto "${SLACK_CURL_PROTO:-=https}" \
+		reply=$(printf '%s' "$payload" | curl -q --silent --show-error --fail-with-body --globoff \
+			--proto "$proto" \
 			--connect-timeout "$CURL_CONNECT_SECONDS" --max-time "$CURL_MAX_SECONDS" --retry 0 \
 			--write-out '\n%{size_upload} %{response_code}' \
 			-H 'Content-Type: application/json' --data @- "$SLACK_WEBHOOK_URL" 2>&1) || post_status=$?
@@ -217,11 +228,14 @@ notify_stdin() {
 		http=${metrics#* }
 		outcome=$(after_post "$post_status" "$size" "$http")
 		if [ "$outcome" != delivered ]; then
-			# The reply is flattened before it reaches the log: its body is
-			# the webhook host's word, and a line of it could otherwise
-			# masquerade as a workflow command.
-			flat=${reply//$'\n'/ | }
-			echo "posting #$number did not reach Slack: $flat" >&2
+			# The reply is flattened before it reaches the log, both line
+			# ends and the carriage return one: its body is the webhook
+			# host's word, and a line of it could otherwise masquerade as a
+			# workflow command. Every outcome is logged in every mode, so a
+			# refused or kept post is seen with or without the sweep's
+			# marks.
+			flat=${reply//[$'\r\n']/ | }
+			echo "posting #$number did not reach Slack (outcome $outcome): $flat" >&2
 			if [ "${LABEL_ON_POST:-}" = 1 ]; then
 				case "$outcome" in
 				unmark)

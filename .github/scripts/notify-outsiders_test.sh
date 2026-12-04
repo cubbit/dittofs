@@ -12,7 +12,7 @@ set -uo pipefail
 SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/notify-outsiders.sh"
 # The pure decisions live in the script; sourcing it defines them and its
 # main does not run. Restore this test's own errexit choice afterwards.
-# shellcheck source=notify-outsiders.sh
+# shellcheck source=notify-outsiders.sh source-path=SCRIPTDIR
 source "$SCRIPT"
 set +e
 FAILURES=0
@@ -26,17 +26,17 @@ FAKE=""
 trap 'test -z "$FAKE" || kill "$FAKE"; rm -rf "$WORK"' EXIT
 
 # The fake webhook: it appends each posted body to WORK/posts, one line each,
-# and answers 200. While WORK/refuse exists it answers 500, as a Slack
-# outage does; while WORK/reject4 exists it answers 400, as Slack does for a
+# and answers 200. While WORK/refuse exists it answers 500, a body of more
+# than one line whose second line forges curl's metrics, as a Slack outage
+# does; while WORK/reject4 exists it answers 400, as Slack does for a
 # webhook it will not accept -- definitive refusal; while WORK/redirect
 # exists it answers 302, as a near-miss webhook gets, without taking the
-# body; while WORK/slow exists it takes longer than a post is allowed, so
-# the answer may be delivered but never received.
+# body. The outcomes these answers produce are what the end-to-end cases
+# below assert, read out of the reply the same curl the workflow runs.
 cat >"$WORK/fake.py" <<'EOF'
 import http.server
 import os
 import sys
-import time
 
 posts = open(sys.argv[1], "a")
 
@@ -49,12 +49,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Location", "https://api.slack.com/")
             self.end_headers()
             return
-        if os.path.exists(sys.argv[4]):
-            posts.write(body + "\n")
-            posts.flush()
-            time.sleep(float(sys.argv[5]))
-            status = 200
-        elif os.path.exists(sys.argv[3]):
+        if os.path.exists(sys.argv[3]):
             status = 400
         elif os.path.exists(sys.argv[2]):
             status = 500
@@ -65,7 +60,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(status)
         self.end_headers()
         if status == 500:
-            self.wfile.write(b'{"ok":false,"error":"refused"}')
+            self.wfile.write(b'{"ok":false,"error":"refused"}\n0 400\n')
             return
         if status == 400:
             self.wfile.write(b'{"ok":false,"error":"invalid_payload"}')
@@ -86,7 +81,7 @@ server.serve_forever()
 EOF
 touch "$WORK/posts"
 mkfifo "$WORK/port"
-python3 "$WORK/fake.py" "$WORK/posts" "$WORK/refuse" "$WORK/reject4" "$WORK/slow" 12 "$WORK/redirect" >"$WORK/port" &
+python3 "$WORK/fake.py" "$WORK/posts" "$WORK/refuse" "$WORK/reject4" /dev/null /dev/null "$WORK/redirect" >"$WORK/port" &
 FAKE=$!
 read -r PORT <"$WORK/port"
 test -n "$PORT" || { echo "FAIL: the fake webhook did not start"; exit 1; }
@@ -139,13 +134,17 @@ if test N_STATUS:$N_STATUS = N_STATUS:0 && test "$N_OUT" = "13"; then ok "an out
 posts
 if test "$(grep -c . <<<"$GOT_BODIES")" = 1 && jq -e .text <<<"$GOT_BODIES" | grep -q 'pull request #13'; then ok "the pull request's body names it a pull request"; else fail "the pull request's body names it a pull request: $GOT_BODIES"; fi
 
-# An outsider's title is escaped: & < and > cannot carry <!channel> or a link,
-# and the invisible characters that reorder text cannot survive either.
+# An outsider's words are escaped: & < and > cannot carry <!channel> or a
+# link, in the author and the title and the link alike, and the characters
+# that reorder or split text cannot survive either.
 bidi=$'\u202e'
-notified "$(item 14 "<!channel> & <https://evil.example|innocent> good${bidi}evil" stranger User https://example.com/14)"
+split=$'\u2028'
+notified "$(item 14 "<!channel> & <https://evil.example|innocent> good${bidi}evil${split}end" stranger User "https://example.com/14?n=<14>")"
 posts
 if jq -e '.text | test("&lt;!channel&gt; &amp; &lt;https://evil.example\\|innocent&gt;")' <<<"$GOT_BODIES" >/dev/null; then ok "the title is escaped for Slack"; else fail "the title is escaped for Slack: $(jq -r .text <<<"$GOT_BODIES" 2>/dev/null)"; fi
 if jq -e '.text | test("good\u202eevil")|not' <<<"$GOT_BODIES" >/dev/null; then ok "the title's invisible ordering is stripped"; else fail "the title's invisible ordering is stripped: $(jq -r .text <<<"$GOT_BODIES" 2>/dev/null)"; fi
+if jq -e '.text | contains("\u2028")|not' <<<"$GOT_BODIES" >/dev/null; then ok "the line's split character is stripped"; else fail "the line's split character is stripped: $(jq -r .text <<<"$GOT_BODIES" 2>/dev/null)"; fi
+if jq -e '.text | test("n=&lt;14&gt;")' <<<"$GOT_BODIES" >/dev/null; then ok "the link is escaped too"; else fail "the link is escaped too: $(jq -r .text <<<"$GOT_BODIES" 2>/dev/null)"; fi
 
 # A bot posts nothing, wherever its pull request came from.
 notified "$(item 15 "chore: bump" dependabot\[bot\] Bot https://example.com/15 pr)"
@@ -199,19 +198,73 @@ SLACK_WEBHOOK_URL=$saved
 posts_are "with no webhook nothing posts" ""
 if test N_STATUS:$N_STATUS = N_STATUS:0 && test -z "$N_OUT" && grep -q 'no webhook' "$WORK/err"; then ok "with no webhook the run is green and says so"; else fail "with no webhook the run is green and says so: exit $N_STATUS, stdout $N_OUT, err $(cat "$WORK/err")"; fi
 
-# A webhook that refuses: both items say why, neither claims its number, and
-# the run goes red.
+# A webhook in a 500 outage: both items say why and say they keep their
+# marks -- the body's forged second line must not read as curl's answer,
+# and each item's failure is one line, the body flattened -- and neither
+# claims its number.
 touch "$WORK/refuse"
 printf '%s\n' "$(item 25 "y" stranger User https://example.com/25)" "$(item 26 "z" stranger User https://example.com/26)" \
 	| "$SCRIPT" notify >"$WORK/out" 2>"$WORK/err"; N_STATUS=$?
 posts_are "a refused post posts nothing" ""
 if test N_STATUS:$N_STATUS != N_STATUS:0 && test -z "$(cat "$WORK/out")" &&
-	grep -q "posting #25 did not reach Slack" "$WORK/err" && grep -q "posting #26 did not reach Slack" "$WORK/err"; then
-	ok "refused posts fail the run, claim no number and stop nothing"
+	grep -q "#25 did not reach Slack (outcome keep):" "$WORK/err" &&
+	grep -q "#26 did not reach Slack (outcome keep):" "$WORK/err" &&
+	test "$(wc -l <"$WORK/err")" -eq 2; then
+	ok "refused posts fail the run once each, claim no number and keep their marks"
 else
-	fail "refused posts fail the run, claim no number and stop nothing: exit $N_STATUS, stdout $(cat "$WORK/out"), err $(grep -c 'reach Slack' "$WORK/err") failed lines"
+	fail "refused posts fail the run once each, claim no number and keep their marks: exit $N_STATUS, stdout $(cat "$WORK/out"), err $(cat "$WORK/err")"
 fi
 rm -f "$WORK/refuse"
+
+# The end-to-end outcomes, through the same curl the workflow runs: a 4xx
+# of Slack's own -- its refusal in the log, hand and body over -- and a
+# redirect a near-miss secret gets are both provably undelivered, and so
+# is a post that reaches no server, the https-only rule on a plain-http
+# secret included.
+touch "$WORK/reject4"
+printf '%s\n' "$(item 40 "y" stranger User https://example.com/40)" \
+	| "$SCRIPT" notify >"$WORK/out" 2>"$WORK/err"; N_STATUS=$?
+rm -f "$WORK/reject4"
+posts_are "a rejected post posts nothing" ""
+if test N_STATUS:$N_STATUS != N_STATUS:0 && test -z "$(cat "$WORK/out")" &&
+	grep -q "#40 did not reach Slack (outcome unmark):" "$WORK/err" &&
+	grep -q "invalid_payload" "$WORK/err"; then
+	ok "a 400 answer proves no delivery, its refusal in the log"
+else
+	fail "a 400 answer proves no delivery, its refusal in the log: exit $N_STATUS, err $(cat "$WORK/err")"
+fi
+touch "$WORK/redirect"
+printf '%s\n' "$(item 41 "z" outsider User https://example.com/41)" \
+	| "$SCRIPT" notify >"$WORK/out" 2>"$WORK/err"; N_STATUS=$?
+rm -f "$WORK/redirect"
+posts_are "a redirected post posts nothing" ""
+if test N_STATUS:$N_STATUS != N_STATUS:0 && test -z "$(cat "$WORK/out")" &&
+	grep -q "#41 did not reach Slack (outcome unmark):" "$WORK/err"; then
+	ok "a redirect proves no delivery and would be re-queued"
+else
+	fail "a redirect proves no delivery and would be re-queued: exit $N_STATUS, err $(cat "$WORK/err")"
+fi
+saved=$SLACK_WEBHOOK_URL
+SLACK_WEBHOOK_URL="http://127.0.0.1:1/"
+printf '%s\n' "$(item 42 "unreachable" stranger User https://example.com/42)" \
+	| "$SCRIPT" notify >"$WORK/out" 2>"$WORK/err"; N_STATUS=$?
+SLACK_WEBHOOK_URL=$saved
+posts_are "a post that reached no server posts nothing" ""
+if test N_STATUS:$N_STATUS != N_STATUS:0 && test -z "$(cat "$WORK/out")" &&
+	grep -q "#42 did not reach Slack (outcome unmark):" "$WORK/err"; then
+	ok "a refused connection proves no delivery and would be re-queued"
+else
+	fail "a refused connection proves no delivery and would be re-queued: exit $N_STATUS, err $(cat "$WORK/err")"
+fi
+printf '%s\n' "$(item 43 "cleartext" stranger User https://example.com/43)" \
+	| env -u SLACK_CURL_PROTO "$SCRIPT" notify >"$WORK/out" 2>"$WORK/err"; N_STATUS=$?
+posts_are "an https-only rule stops a plain-http secret posting" ""
+if test N_STATUS:$N_STATUS != N_STATUS:0 && test -z "$(cat "$WORK/out")" &&
+	grep -q "#43 did not reach Slack (outcome unmark):" "$WORK/err"; then
+	ok "the https-only default refuses a plain-http webhook"
+else
+	fail "the https-only default refuses a plain-http webhook: exit $N_STATUS, err $(cat "$WORK/err")"
+fi
 
 # An object without the fields the message needs fails red rather than lying,
 # and does not stop the batch: the item after it still posts.
@@ -243,6 +296,12 @@ decide_is "a non-object is malformed" "null item" 'null' malformed
 decide_is "an item with no link is malformed" "no link" '{"number":35,"title":"x","user":{"login":"stranger","type":"User"}}' malformed
 decide_is "a non-numeric number is malformed" "bad number" '{"number":"abc","title":"x","user":{"login":"stranger","type":"User"},"html_url":"https://example.com/36"}' malformed
 decide_is "a login with a space is malformed" "bad login" '{"number":37,"title":"x","user":{"login":"not a login","type":"User"},"html_url":"https://example.com/37"}' malformed
+decide_is "an item with no number is malformed" "no number" '{"title":"x","user":{"login":"stranger","type":"User"},"html_url":"https://example.com/38"}' malformed
+decide_is "an item with no author is malformed" "no author" '{"number":39,"title":"x","html_url":"https://example.com/39"}' malformed
+decide_is "a login that extends a teammate's posts" "stretched" "$(item 44 "x" "${first}x" User https://example.com/44)" post
+decide_is "an app's login without a bot type posts" "bot-named user" "$(item 45 "x" 'foo[bot]' User https://example.com/45)" post
+decide_is "a 40-character login is malformed" "long login" "$(item 46 "x" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa User https://example.com/46)" malformed
+decide_is "an author with no type posts" "no type" '{"number":47,"title":"x","user":{"login":"stranger"},"html_url":"https://example.com/47"}' post
 
 # has_label IS NAME NAMES LABEL WANT: the already-marked decision, on the
 # labels call's answer, with no gh in the middle.
@@ -277,13 +336,16 @@ after_post_is "a 400 unmarks" "400" 0 123 400 unmark
 after_post_is "a 429 unmarks" "429" 0 123 429 unmark
 after_post_is "a 500 keeps its mark" "500" 0 123 500 keep
 after_post_is "a 503 keeps its mark" "503" 0 123 503 keep
+after_post_is "a partial write with a 2xx answer keeps its mark" "2xx error" 18 123 200 keep
+after_post_is "a refused connection unmarks" "connect refused" 7 0 000 unmark
+after_post_is "a protocol refusal unmarks" "wrong scheme" 1 0 000 unmark
 
 # The sweep's search keeps every filter that makes it the outside pull
-# requests and only those.
+# requests and only those, exactly: the whole string, so a filter added or
+# lost is the difference.
 search=$(query cubbit/dittofs 2026-12-01)
-for want in "repo:cubbit/dittofs" "is:pr" "is:open" "created:>=2026-12-01" "-label:outside-contribution"; do
-	if [[ $search == *"$want"* ]]; then ok "the search keeps $want"; else fail "the search lost $want: $search"; fi
-done
+want='repo:cubbit/dittofs is:pr is:open created:>=2026-12-01 -label:outside-contribution'
+if test "$search" = "$want"; then ok "the search keeps every filter, exactly"; else fail "the search keeps every filter, exactly: $search"; fi
 
 # The event mode on the quiet kinds: a teammate's issue and a bot's issue
 # post nothing, green.
