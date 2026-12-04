@@ -75,7 +75,7 @@ type allocRig struct {
 	kind  remote.Checksum
 }
 
-func newAllocRig(t *testing.T, kind remote.Checksum, n, size int) *allocRig {
+func newAllocRig(t testing.TB, kind remote.Checksum, n, size int) *allocRig {
 	t.Helper()
 	g := newGetRig(t, nil, nil)
 	cs := chunks(n, size)
