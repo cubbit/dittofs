@@ -21,21 +21,7 @@ import (
 // costs. Each counts the measuring passes the codec recorded, and fails when
 // pass=measure did not measure on every op or pass=none measured at all.
 func BenchmarkCodecPut(b *testing.B) {
-	st, _, tg := openS3(b, 2*benchBlock)
-	box, err := benchdir.Describe(b.TempDir())
-	if err != nil {
-		b.Fatalf("reading the box: %v", err)
-	}
-	// The configuration lines benchstat and dt's go-bench reader apply to the
-	// results below them; the put sends one request at a time.
-	fmt.Printf("service: %s\nregion: %s\nmem: %s\n", tg.Service, tg.Region, box.Memory)
-
 	g := newGetRig(b, []string{zstd}, nil)
-	rec := &series{}
-	s, err := New(st, g.s.cfg, Deps{Logger: slog.New(slog.DiscardHandler), Recorder: rec, CPU: idle{}})
-	if err != nil {
-		b.Fatalf("New: %v", err)
-	}
 
 	// Random bytes, so zstd tries every chunk and declines it: the body sent
 	// stays the block's size.
@@ -47,6 +33,27 @@ func BenchmarkCodecPut(b *testing.B) {
 		cs[i] = remote.Chunk{Hash: testChunkID(p), Bytes: p}
 	}
 	name := nameOf(g.pin, cs)
+
+	// zstd's encoder is built once a process and keeps its state for the
+	// process's life: one put into the rig's in-memory store, before openS3
+	// starts the leak watch, builds it, so the watch counts only what the
+	// puts over S3 leave behind.
+	g.put(b, cs)
+
+	st, _, tg := openS3(b, 2*benchBlock)
+	box, err := benchdir.Describe(b.TempDir())
+	if err != nil {
+		b.Fatalf("reading the box: %v", err)
+	}
+	// The configuration lines benchstat and dt's go-bench reader apply to the
+	// results below them; the put sends one request at a time.
+	fmt.Printf("service: %s\nregion: %s\nmem: %s\n", tg.Service, tg.Region, box.Memory)
+
+	rec := &series{}
+	s, err := New(st, g.s.cfg, Deps{Logger: slog.New(slog.DiscardHandler), Recorder: rec, CPU: idle{}})
+	if err != nil {
+		b.Fatalf("New: %v", err)
+	}
 
 	measured := func() int {
 		rec.mu.Lock()
