@@ -9,7 +9,7 @@ import (
 )
 
 // Streams is the journal's append streams: Len of them, the stream of a file
-// chosen by a hash of its FileID. All of them share one ledger, one spare
+// chosen once by the room of each (placement.go). All of them share one ledger, one spare
 // pool and one descriptor cache, each keeping its own active segment and
 // sealing and rolling on its own.
 //
@@ -66,12 +66,13 @@ func (ss *Streams) SetRecorder(rec *lockorder.Recorder) {
 // and then kept for the file's life. A file's records stay ordered on the one
 // stream, so the file's append serialisation needs no cross-stream order.
 //
-// ponytail: the hash chooses one stream per file, so one hot file cannot use
-// more than one stream while others idle. Upgrade to a per-file stream
-// choice that spreads a hot file, once a profile shows one stream saturated
-// while others sit idle. Nor does the hash look at what is being written now,
-// so files written at the same time can land on one stream and share its one
-// segment file, whose buffered writes a filesystem may serialise per file:
+// ponytail: one stream per file, so one hot file cannot use more than one
+// stream while others idle. Upgrade to a per-file stream choice that spreads
+// a hot file, once a profile shows one stream saturated while others sit
+// idle. The room choice looks at what is written now only through the
+// streams' room, so files written at the same time can land on one stream and
+// share its one segment file, whose buffered writes a filesystem may
+// serialise per file; the hash placement before it showed the cost:
 // on ext4, 16 writers into one file ran at under half the rate of 16 files
 // raw, and the journal on one stream at 0.44 to 0.85 of four streams (no
 // sync; with a sync per write one stream was faster). Many concurrent files
@@ -89,7 +90,8 @@ func (ss *Streams) For(file core.FileID) *Stream {
 // the same choice For draws, so a caller that keys its own per-stream state
 // beside the stream — the admission's room grant among them — can never name
 // a stream other than the one the appends land on. The choice is made here,
-// once: the first interest the journal takes in a file places it
+// once: the first interest the journal takes in a file places it, and the
+// answer stands for the file's life.
 func (ss *Streams) IndexFor(file core.FileID) int {
 	return ss.place(file)
 }
