@@ -1035,6 +1035,91 @@ func TestAStableOverwriteSurvivesACrash(t *testing.T) {
 	}
 }
 
+// fillJournal writes chunks of chunk bytes into a file of its own, through
+// the engine, until the journal refuses one at its maximum: a refusal the
+// journal counts that is not a roll's want of a spare, which the pool still
+// making one answers too, and after which the chunk is written again. The
+// bound is a real-time backstop, never the assertion.
+func (n *durNode) fillJournal(t *testing.T, chunk int64) vfs.CreateResult {
+	t.Helper()
+	f := n.file(t, "filler")
+	limited := func() uint64 {
+		var c journal.Counters
+		for _, j := range n.h.Node().Engine().Stats().Journals {
+			c = j.Stats.Counters
+		}
+		return c.ReservationRefused - c.SpareRefusals
+	}
+	before := limited()
+	deadline := time.Now().Add(60 * time.Second)
+	for off := int64(0); off < 2*fillMax; {
+		err := jwrite(t, n.h, n.sh.ID, f.File.ID, off, pattern(fmt.Sprint("fill", off/chunk), int(chunk)))
+		switch {
+		case err == nil:
+			off += chunk
+		case limited() > before:
+			return f
+		case time.Now().After(deadline):
+			t.Fatalf("write at %d refused for 60s for want of a spare, never at the journal's maximum: %v", off, err)
+		default:
+			time.Sleep(time.Millisecond) // a pause between polls of the real condition
+		}
+	}
+	t.Fatalf("%d bytes written into a journal of %d bytes were never refused", 2*fillMax, int64(fillMax))
+	return f
+}
+
+// "§11.5 full journal", its steps a single node without a remote tier runs:
+// with the journal at its maximum, a WRITE is answered retry-later,
+// NFS3ERR_JUKEBOX or NFS4ERR_DELAY, never NFS3ERR_NOSPC or NFS4ERR_NOSPC; so
+// is one whose deadline the node's clock has passed, as a transient refusal
+// is retry-later as long as it lasts; and once room returns, the files
+// filling it removed, the write succeeds. The node's clock starts at the
+// wall clock's now, so moving it past the adapter's attempt deadline, which
+// is on the wall clock, passes the call's deadline as the engine reads it.
+func TestAFullJournalIsRetryLater(t *testing.T) {
+	n := newDurNode(t, []journal.Option{journal.WithSettings(fillSettings(fillMax))}, nodetest.StartAt(time.Now()))
+	cs := make([]dataClient, len(clients))
+	fhs := make([][]byte, len(clients))
+	for i, cl := range clients {
+		cs[i] = cl.dial(t, n, "full-journal")
+		fhs[i] = n.file(t, "full-"+cl.name).Handle
+	}
+	data := pattern("after the fill", 64<<10)
+	filler := n.fillJournal(t, int64(len(data)))
+	for i, c := range cs {
+		if st, _, err := c.write(durWithin(t), fhs[i], 0, data, unstable); err != nil || st != nfsJukebox {
+			t.Errorf("WRITE over %s into the full journal: %s, %v; want JUKEBOX/DELAY", c.version(), statusName(st), err)
+		}
+	}
+	n.h.Clock().Advance(pastDeadline)
+	for i, c := range cs {
+		if st, _, err := c.write(durWithin(t), fhs[i], 0, data, unstable); err != nil || st != nfsJukebox {
+			t.Errorf("WRITE over %s into the full journal past its deadline: %s, %v; want JUKEBOX/DELAY", c.version(), statusName(st), err)
+		}
+	}
+	if _, err := n.h.Node().Service().Unlink(t.Context(), rootCall(), vfs.Target{H: n.root}, []byte("filler")); err != nil {
+		t.Fatalf("remove the filler %v: %v", filler.File.ID, err)
+	}
+	for i, c := range cs {
+		deadline := time.Now().Add(60 * time.Second)
+		for {
+			st, _, err := c.write(durWithin(t), fhs[i], 0, data, unstable)
+			if err == nil && st == nfsOK {
+				break
+			}
+			if err != nil || st != nfsJukebox || time.Now().After(deadline) {
+				t.Fatalf("WRITE over %s once the filler is removed: %s, %v; want JUKEBOX/DELAY until room returns, then OK", c.version(), statusName(st), err)
+			}
+			time.Sleep(time.Millisecond) // a pause between polls of the real condition
+		}
+	}
+}
+
+// pastDeadline moves the node's clock past the deadline of a call made
+// before it: the adapter's 30 s attempt deadline, and a second more.
+const pastDeadline = 31 * time.Second
+
 // "§11.5 full journal", its quota steps: a WRITE past a user quota is
 // NFS3ERR_DQUOT or NFS4ERR_DQUOT at once, and past a project quota or a
 // share-wide one NFS3ERR_NOSPC or NFS4ERR_NOSPC at once; a quota is never
