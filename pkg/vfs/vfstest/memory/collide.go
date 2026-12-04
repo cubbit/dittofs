@@ -5,7 +5,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 )
 
 // CollideKey is the digest key of Colliding's share, under which the names
@@ -27,5 +27,5 @@ const (
 func Colliding(t *testing.T) *Service {
 	t.Helper()
 	var faults *kvtest.FaultKV
-	return over(t, kvstoretest.NewKeyedFS(t, faultKV(&faults), CollideKey), nil, faults)
+	return over(t, metadatatest.NewKeyedFS(t, faultKV(&faults), CollideKey), nil, faults)
 }

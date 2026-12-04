@@ -17,10 +17,10 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/internal/node/api"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/sim"
@@ -523,7 +523,7 @@ func TestParkedPollOutlivesTimeouts(t *testing.T) {
 // the first one made, with nothing between them but the store.
 func TestReadOnAnotherNode(t *testing.T) {
 	disk := newOnDisk(t)
-	second, err := kvstore.Open(t.Context(), disk.fault)
+	second, err := metadata.Open(t.Context(), disk.fault)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -753,10 +753,10 @@ func TestListingReadsNodeStatusesOncePerPage(t *testing.T) {
 		}
 	})
 	c := &kv.Counting{KV: db}
-	if err := kvstore.Init(t.Context(), c, uuid.New()); err != nil {
+	if err := metadata.Init(t.Context(), c, uuid.New()); err != nil {
 		t.Fatal(err)
 	}
-	st, err := kvstore.Open(t.Context(), c)
+	st, err := metadata.Open(t.Context(), c)
 	if err != nil {
 		t.Fatal(err)
 	}

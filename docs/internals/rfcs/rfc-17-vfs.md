@@ -349,7 +349,7 @@ one, as in [RFC 20 §3.4](rfc-20-adapters.md#3.4%20Interface):
 package vfs // internal/vfs
 
 type Deps struct {
-	Meta     *kvstore.Store    // RFC 16 §3.2 (pkg/metadata/kvstore): the views the filesystem declares
+	Meta     *metadata.Store    // RFC 16 §3.2 (pkg/metadata): the views the filesystem declares
 	Open     *openstate.Table  // RFC 14: open state and client records (§2.2); New keeps only its views
 	Engine   Content           // RFC 8's engine, or an in-memory Content held to its conformance suite (§8)
 	Identity identity.Resolver // RFC 18 §6: real, over in-memory stores in unit tests; internal to the filesystem
@@ -3248,7 +3248,7 @@ primary from a local one" a checked claim rather than a design intention.
 against any factory, a filesystem or a gateway, one file per area of §3.1 — clients, names, attributes,
 data, locking, shares — plus `crossproto.go`, the cross-protocol scenarios,
 driven by `Call` values stating each adapter's profile (§3.0) with no adapter, and
-`faults.go`, as `pkg/metadata/kvstore/kvstoretest` does for stores. It is how the
+`faults.go`, as `pkg/metadata/metadatatest` does for stores. It is how the
 service is tested end to end before any adapter calls it. Its doubles are the three kinds
 [RFC 29 §4.11](rfc-29-test-harness.md#4.11%20Test%20doubles) allows. A test that needs a
 `Service` uses an in-memory filesystem, `memory.New` (in `vfstest/memory`, apart from `vfstest`,

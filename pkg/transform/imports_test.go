@@ -54,7 +54,7 @@ var treeLibs = archtest.EntityLibs(
 //
 // Left out on purpose, since each is or holds an implementation: pkg/settings
 // and pkg/metrics, which keep a contract and its implementation together;
-// pkg/health/monitor, the health evaluator; pkg/keyprovider, RFC 13's provider; pkg/metadata/kvstore, a store;
+// pkg/health/monitor, the health evaluator; pkg/keyprovider, RFC 13's provider; pkg/metadata, a store;
 // and pkg/remote/s3, the remote tier's implementation.
 //
 // A row is an upper bound: a package that reaches less passes.
@@ -168,8 +168,8 @@ func TestImportRuleRefuses(t *testing.T) {
 		}, []string{"pkg/transform/chain reaches pkg/metrics, which row pkg/transform/... does not allow"}},
 		{"a stage reaching a store through the entities' contract", m("pkg/transform/compress/zstd"), map[string][]string{
 			m("pkg/transform/compress/zstd"): {m("pkg/transform"), m("pkg/metadata/entity")},
-			m("pkg/metadata/entity"):         {m("pkg/metadata/kvstore")},
-		}, []string{"pkg/transform/compress/zstd reaches pkg/metadata/kvstore through pkg/metadata/entity, which row pkg/transform/... does not allow"}},
+			m("pkg/metadata/entity"):         {m("pkg/metadata")},
+		}, []string{"pkg/transform/compress/zstd reaches pkg/metadata through pkg/metadata/entity, which row pkg/transform/... does not allow"}},
 		{"a stage importing a module off the list", m("pkg/transform/compress/lz"), map[string][]string{
 			m("pkg/transform/compress/lz"): {m("pkg/transform"), "github.com/pierrec/lz4"},
 		}, []string{"pkg/transform/compress/lz imports github.com/pierrec/lz4, which row pkg/transform/... does not allow"}},

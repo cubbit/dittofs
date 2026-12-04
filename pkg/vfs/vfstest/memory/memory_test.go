@@ -5,8 +5,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
@@ -26,7 +26,7 @@ func TestRunPassesFaultsOverMemory(t *testing.T) {
 func TestRunOnFilePassesMemory(t *testing.T) {
 	suite.RunOnFile(t, func(t *testing.T) suite.File {
 		s := memory.New(t)
-		h, _ := s.Store.Create(t, s.Store.Admin, s.Store.Root, "f", kvstore.Regular(0o644))
+		h, _ := s.Store.Create(t, s.Store.Admin, s.Store.Root, "f", metadata.Regular(0o644))
 		return suite.File{Service: s, Call: s.Admin(), H: h}
 	})
 }
@@ -67,7 +67,7 @@ func TestAnExistenceCommitReachesTheStore(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			s := memory.New(t)
 			ctx, admin := t.Context(), s.Admin()
-			h, f := s.Store.Create(t, s.Store.Admin, s.Store.Root, "f", kvstore.Regular(0o644))
+			h, f := s.Store.Create(t, s.Store.Admin, s.Store.Root, "f", metadata.Regular(0o644))
 			if _, err := s.Write(ctx, admin, vfs.Anonymous(h), 0, []byte("0123456789"), vfs.Unstable); err != nil {
 				t.Fatalf("Write: %v", err)
 			}
@@ -102,7 +102,7 @@ func TestAnExistenceCommitReachesTheStore(t *testing.T) {
 func TestAWriteMovesTheModificationTime(t *testing.T) {
 	s := memory.New(t)
 	ctx, admin := t.Context(), s.Admin()
-	h, f := s.Store.Create(t, s.Store.Admin, s.Store.Root, "f", kvstore.Regular(0o644))
+	h, f := s.Store.Create(t, s.Store.Admin, s.Store.Root, "f", metadata.Regular(0o644))
 	before, err := s.GetAttr(ctx, admin, h)
 	if err != nil {
 		t.Fatalf("GetAttr before the write: %v", err)
@@ -127,7 +127,7 @@ func TestAWriteMovesTheModificationTime(t *testing.T) {
 func TestAReleaseReachesTheStore(t *testing.T) {
 	s := memory.New(t)
 	ctx, admin := t.Context(), s.Admin()
-	h, f := s.Store.Create(t, s.Store.Admin, s.Store.Root, "f", kvstore.Regular(0o644))
+	h, f := s.Store.Create(t, s.Store.Admin, s.Store.Root, "f", metadata.Regular(0o644))
 	if _, err := s.Write(ctx, admin, vfs.Anonymous(h), 0, []byte("0123456789"), vfs.Unstable); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
@@ -157,7 +157,7 @@ func truncate(n int64) func(ctx context.Context, s *memory.Service, f entity.Fil
 // written, into the file at off, as the administrator.
 func cloneInto(fill func(ctx context.Context, s *memory.Service, src vfs.Handle) error, off, n int64) func(ctx context.Context, s *memory.Service, f entity.File, h vfs.Handle) error {
 	return func(ctx context.Context, s *memory.Service, _ entity.File, dst vfs.Handle) error {
-		h, _, err := s.Store.Store.Namespace().Create(ctx, s.Store.Admin, s.Store.Root, []byte("src"), kvstore.Regular(0o644))
+		h, _, err := s.Store.Store.Namespace().Create(ctx, s.Store.Admin, s.Store.Root, []byte("src"), metadata.Regular(0o644))
 		if err != nil {
 			return err
 		}
@@ -175,7 +175,7 @@ func cloneInto(fill func(ctx context.Context, s *memory.Service, src vfs.Handle)
 func TestAReclaimFromAClientOwingNothingIsNoGrace(t *testing.T) {
 	s := memory.New(t)
 	ctx, c := t.Context(), s.Admin()
-	h, _ := s.Store.Create(t, s.Store.Admin, s.Store.Root, "f", kvstore.Regular(0o644))
+	h, _ := s.Store.Create(t, s.Store.Admin, s.Store.Root, "f", metadata.Regular(0o644))
 	info := vfs.ClientInfo{Protocol: entity.ProtocolNFSv4, Name: []byte("client"), Boot: [8]byte{1}, Recovery: entity.RecoverStatus}
 	p, err := s.Propose(ctx, c, info)
 	must(t, err)

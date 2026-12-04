@@ -36,7 +36,7 @@ jobs:
           filters: |
             kv:
               - 'pkg/metadata/kv/**'
-              - 'pkg/metadata/kvstore/**'
+              - 'pkg/metadata/**'
               - 'pkg/metadata/entity/**'
               - 'test/fdb/**'
               - 'go.mod'
@@ -76,7 +76,7 @@ jobs:
           DITTOFS_FDB_TLS_DIR="$HOME/.cache/dittofs-fdb/data-tls"
           go test -tags=foundationdb -race -count=1 -timeout=20m
           -run '^(TestConformance|TestNowAcrossNodes|TestUnknownCommitOutcomeNotReapplied|TestSweepClearsOnlyOldMarks|TestOpenIsolatesAndClears|TestStoreConformanceFDB|TestStoreConformanceFDBFrozenClock|FuzzNamespaceFDB|TestScanSkipsTheBackendsOwnRows|TestOpenRefusesAMissingTLSFile|TestOpenRefusesOtherTLSFiles|TestDatabaseBeforeOpenFixesTheClientWithoutTLS|TestOpenOverTLS|TestOpenOverTLSRefusesAnotherCA)$'
-          ./pkg/metadata/kv/fdbkv/... ./pkg/metadata/kvstore/
+          ./pkg/metadata/kv/fdbkv/... ./pkg/metadata/
 
       # Only a push run saves: a pull request run reads its base branch's
       # entries and every run reads the default branch's, while what a pull
@@ -111,7 +111,7 @@ jobs:
           filters: |
             install:
               - 'pkg/metadata/kv/**'
-              - 'pkg/metadata/kvstore/**'
+              - 'pkg/metadata/**'
               - 'pkg/metadata/entity/**'
               - 'cmd/dfs/commands/**'
               - 'internal/node/**'

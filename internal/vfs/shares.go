@@ -11,8 +11,8 @@ import (
 
 	"github.com/cubbit/dittofs/internal/vfs/pseudofs"
 	"github.com/cubbit/dittofs/pkg/identity"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -276,7 +276,7 @@ func (fs *Filesystem) StatFS(ctx context.Context, c vfs.Call, h vfs.Handle) (vfs
 	if err != nil {
 		return vfs.FilesystemInfo{}, storeErr(err)
 	}
-	q, _, err := capacity.Quota(ctx, a.share.ID, kvstore.QuotaTarget{})
+	q, _, err := capacity.Quota(ctx, a.share.ID, metadata.QuotaTarget{})
 	if err != nil {
 		return vfs.FilesystemInfo{}, storeErr(err)
 	}
@@ -285,7 +285,7 @@ func (fs *Filesystem) StatFS(ctx context.Context, c vfs.Call, h vfs.Handle) (vfs
 		return vfs.FilesystemInfo{}, storeErr(err)
 	}
 	if f.Project != 0 {
-		pq, _, err := capacity.Quota(ctx, a.share.ID, kvstore.QuotaTarget{Project: f.Project})
+		pq, _, err := capacity.Quota(ctx, a.share.ID, metadata.QuotaTarget{Project: f.Project})
 		if err != nil {
 			return vfs.FilesystemInfo{}, storeErr(err)
 		}
@@ -356,7 +356,7 @@ func (fs *Filesystem) Quota(ctx context.Context, c vfs.Call, h vfs.Handle, p vfs
 		return vfs.Usage{}, vfs.Quota{}, vfs.ErrInvalid
 	}
 	capacity := fs.meta.Capacity()
-	q, _, err := capacity.Quota(ctx, a.share.ID, kvstore.QuotaTarget{Principal: p})
+	q, _, err := capacity.Quota(ctx, a.share.ID, metadata.QuotaTarget{Principal: p})
 	if err != nil {
 		return vfs.Usage{}, vfs.Quota{}, storeErr(err)
 	}

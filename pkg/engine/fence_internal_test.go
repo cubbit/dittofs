@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/sim"
 )
 
@@ -166,15 +166,15 @@ type probeExistence struct {
 	*probe
 }
 
-func (x probeExistence) Commit(context.Context, []kvstore.PendingExistence, *kvstore.MarksWrite) (map[entity.FileID]error, error) {
+func (x probeExistence) Commit(context.Context, []metadata.PendingExistence, *metadata.MarksWrite) (map[entity.FileID]error, error) {
 	return nil, x.call()
 }
 
-func (x probeExistence) Remove(context.Context, entity.ShareID, entity.FileID, uint64, kvstore.RemoveOp, []kvstore.PendingOp) error {
+func (x probeExistence) Remove(context.Context, entity.ShareID, entity.FileID, uint64, metadata.RemoveOp, []metadata.PendingOp) error {
 	return x.call()
 }
 
-func (x probeExistence) Clone(context.Context, kvstore.CloneOp, []kvstore.PendingOp) error {
+func (x probeExistence) Clone(context.Context, metadata.CloneOp, []metadata.PendingOp) error {
 	return x.call()
 }
 
@@ -196,7 +196,7 @@ type probeLifecycle struct {
 	*probe
 }
 
-func (l probeLifecycle) SyncMarks(context.Context, [16]byte) ([]entity.SyncMark, kvstore.OpenGen, error) {
+func (l probeLifecycle) SyncMarks(context.Context, [16]byte) ([]entity.SyncMark, metadata.OpenGen, error) {
 	return nil, 0, l.call()
 }
 
@@ -216,14 +216,14 @@ func (l probeLifecycle) RaiseAtAttach(context.Context, entity.ShardID) (uint64, 
 // once through its view.
 var fencedCalls = map[string]func(ctx context.Context, p *probe) error{
 	"Existence.Commit": func(ctx context.Context, p *probe) error {
-		_, err := fencedExistence{probeExistence{probe: p}, p.f}.Commit(ctx, nil, &kvstore.MarksWrite{Marks: []entity.SyncMark{{}}})
+		_, err := fencedExistence{probeExistence{probe: p}, p.f}.Commit(ctx, nil, &metadata.MarksWrite{Marks: []entity.SyncMark{{}}})
 		return err
 	},
 	"Existence.Remove": func(ctx context.Context, p *probe) error {
-		return fencedExistence{probeExistence{probe: p}, p.f}.Remove(ctx, entity.ShareID{}, entity.FileID{}, 0, kvstore.RemoveOp{}, nil)
+		return fencedExistence{probeExistence{probe: p}, p.f}.Remove(ctx, entity.ShareID{}, entity.FileID{}, 0, metadata.RemoveOp{}, nil)
 	},
 	"Existence.Clone": func(ctx context.Context, p *probe) error {
-		return fencedExistence{probeExistence{probe: p}, p.f}.Clone(ctx, kvstore.CloneOp{}, nil)
+		return fencedExistence{probeExistence{probe: p}, p.f}.Clone(ctx, metadata.CloneOp{}, nil)
 	},
 	"Content.Resume": func(ctx context.Context, p *probe) error {
 		_, err := fencedContent{probeContent{probe: p}, p.f}.Resume(ctx, entity.ShareID{}, entity.FileID{})
@@ -275,15 +275,15 @@ func TestFenceRecordsEveryWriteTransaction(t *testing.T) {
 // loop stops, so context.Canceled reaches the fence only then.
 func TestFenceNotFailingOnACallsOwnError(t *testing.T) {
 	// The store refuses a clone of nothing before it reads a key.
-	refused := kvstore.Existence{}.Clone(context.Background(), kvstore.CloneOp{}, nil)
+	refused := metadata.Existence{}.Clone(context.Background(), metadata.CloneOp{}, nil)
 	if !merrs.IsInvalidArgumentError(refused) {
 		t.Fatalf("a clone of nothing answered %v, want the store's refusal", refused)
 	}
 	for name, err := range map[string]error{
-		"conflict":          kvstore.ErrConflict,
+		"conflict":          metadata.ErrConflict,
 		"refused":           refused,
 		"stale":             entity.ErrStale,
-		"open gen moved":    kvstore.ErrOpenGenMoved,
+		"open gen moved":    metadata.ErrOpenGenMoved,
 		"context cancelled": context.Canceled,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -309,7 +309,7 @@ func TestFenceFailingIsPerOwner(t *testing.T) {
 	failer, other := withRetryingOwner(context.Background()), withRetryingOwner(context.Background())
 	f.begin()
 	f.end(failer, errStoreDown)
-	for _, err := range []error{kvstore.ErrConflict, nil} {
+	for _, err := range []error{metadata.ErrConflict, nil} {
 		f.begin()
 		f.end(other, err)
 	}

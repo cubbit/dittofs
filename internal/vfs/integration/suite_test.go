@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/suite"
@@ -56,7 +56,7 @@ func TestStopClosesNothingItWasHanded(t *testing.T) {
 // comes.
 func TestAWriteToAnUnboundShareIsFrozen(t *testing.T) {
 	c := compose(t)
-	h, _ := c.FS.Create(t, c.FS.Admin, c.SecondRoot, "f", kvstore.Regular(0o644))
+	h, _ := c.FS.Create(t, c.FS.Admin, c.SecondRoot, "f", metadata.Regular(0o644))
 	_, err := c.fs.Write(t.Context(), c.admin, vfs.Anonymous(h), 0, []byte("x"), vfs.Unstable)
 	if !errors.Is(err, &vfs.Delay{Cause: vfs.DelayFrozen}) {
 		t.Errorf("a write to the unbound share: %v, want ErrDelay (DelayFrozen)", err)

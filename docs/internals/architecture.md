@@ -49,7 +49,7 @@ else.
            ▼                                    ▼
 ┌───────────────────────┐   reads   ┌───────────────────────────┐
 │    Metadata store     │◄──────────│    Filesystem service     │
-│  pkg/metadata/kvstore │           │  internal/vfs: admission, │
+│  pkg/metadata │           │  internal/vfs: admission, │
 │  over kv.KV (Badger,  │           │  authorization, files     │
 │  FoundationDB)        │           └──────┬─────────────┬──────┘
 └──────────┬────────────┘                  │             │
@@ -130,11 +130,11 @@ else.
 - `pkg/engine/`: the engine (RFC 8) over `pkg/journal/`, the journal (RFC 1). The node builds it and `vfs.Service` over it; adapters reach it only through `vfs.Service` (see [Data path](#data-path)).
 
 **6. Metadata store** (`pkg/metadata/`, [RFC 16](rfcs/rfc-16-metadata-store.md))
-- `kvstore/`: the store over a `kv.KV` — the records, their keys and codecs,
+- `metadata/`: the store over a `kv.KV` — the records, their keys and codecs,
   and the views the node and `vfs.Service` read and write through
 - `kv/`: the key-value contract and its backends, `badgerkv/` (embedded) and
   `fdbkv/` (FoundationDB); `kv/kvtest/` is the conformance suite a backend passes
-- `kvstore/kvstoretest/`: the store's conformance suite
+- `metadata/metadatatest/`: the store's conformance suite
 - `entity/`: the record types; `errors/`: the store's error codes
 - File handles are opaque identifiers
 
@@ -299,7 +299,7 @@ dittofs/
 ├── pkg/
 │   ├── bootstrap/                # The host's bootstrap file and environment
 │   ├── node/apiv1/               # The API's wire types; client/ is its Go client
-│   ├── metadata/                 # kvstore/, kv/ (badgerkv, fdbkv, kvtest), entity/, errors/
+│   ├── metadata/                 # the store itself, kv/ (badgerkv, fdbkv, kvtest), entity/, errors/
 │   ├── engine/, journal/         # The engine (RFC 8) over the journal (RFC 1)
 │   ├── settings/                 # Settings sections, the write check, classes
 │   ├── secrets/, keyprovider/    # Sealed secrets and the wrapping keys

@@ -9,13 +9,13 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 )
 
 // New answers a started server over the store it is handed, which resolves
 // a user seeded there, and stops it when the test ends.
 func TestNewServesTheStoreUntilTheTestEnds(t *testing.T) {
-	fs := kvstoretest.NewFS(t, memKV)
+	fs := metadatatest.NewFS(t, memKV)
 	alice := entity.User{Principal: entity.NewUser(), Name: "alice"}
 	if _, err := fs.Store.ControlPlane().PutUser(t.Context(), alice, 0, entity.Alloc{}); err != nil {
 		t.Fatalf("PutUser: %v", err)

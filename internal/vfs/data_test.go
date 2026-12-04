@@ -13,8 +13,8 @@ import (
 	"github.com/cubbit/dittofs/internal/vfs/contenttest"
 
 	"github.com/cubbit/dittofs/internal/vfs/lockorder"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -898,8 +898,8 @@ func TestTheReadOnlyMarkerRefusesWritesAndDeletes(t *testing.T) {
 	opened := s.file(t, "opened", s.alice.Principal, 0o666)
 	pc := s.smb(t, "pc", s.alice.Principal)
 	ref := s.opener(t, pc, "opened", entity.ReadData|entity.WriteData)
-	pub, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "pub", kvstore.Dir(0o777))
-	h, _ := s.fs.Create(t, s.fs.Admin, pub, "f", kvstore.Regular(0o666))
+	pub, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "pub", metadata.Dir(0o777))
+	h, _ := s.fs.Create(t, s.fs.Admin, pub, "f", metadata.Regular(0o666))
 	for _, m := range []vfs.Handle{opened, h} {
 		_, err := files.SetAttrs(ctx, s.fs.Admin, m, entity.Attrs{}.WithFlags(entity.FlagReadOnly), nil, nil)
 		s.must(t, err)
@@ -980,8 +980,8 @@ func TestDataNeedsContent(t *testing.T) {
 	s := newAttrs(t)
 	ctx := t.Context()
 	admin := proven(s.fs.Admin.Principal, inLab)
-	d, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "d", kvstore.Dir(0o777))
-	ln, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "ln", kvstore.Symlink("d"))
+	d, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "d", metadata.Dir(0o777))
+	ln, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "ln", metadata.Symlink("d"))
 	for _, c := range []struct {
 		h    vfs.Handle
 		want error

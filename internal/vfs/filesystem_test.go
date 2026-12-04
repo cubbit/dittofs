@@ -18,11 +18,11 @@ import (
 	"github.com/cubbit/dittofs/internal/identity/identitymem"
 	"github.com/cubbit/dittofs/internal/vfs/contenttest"
 	"github.com/cubbit/dittofs/internal/vfs/lockorder"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/vfs"
@@ -35,7 +35,7 @@ import (
 type fixture struct {
 	*Filesystem
 	tab     *openstate.Table
-	fs      *kvstoretest.FS
+	fs      *metadatatest.FS
 	clock   *sim.TestClock
 	content *contenttest.Memory       // the fixture's share bound
 	engine  *contenttest.FaultContent // content, as the filesystem calls it
@@ -58,11 +58,11 @@ func newFixture(t testing.TB, events vfs.Events) *fixture {
 // newFixtureOf is newFixture over d's Events and Metrics.
 func newFixtureOf(t testing.TB, d Deps) *fixture {
 	t.Helper()
-	return newFixtureOver(t, d, kvstoretest.NewFS(t, memKV))
+	return newFixtureOver(t, d, metadatatest.NewFS(t, memKV))
 }
 
 // newFixtureOver is newFixtureOf over fs.
-func newFixtureOver(t testing.TB, d Deps, fs *kvstoretest.FS) *fixture {
+func newFixtureOver(t testing.TB, d Deps, fs *metadatatest.FS) *fixture {
 	t.Helper()
 	// The administrator holds a uid, so that it signs in as itself rather
 	// than as the share's anonymous principal.
@@ -284,7 +284,7 @@ func TestDrainJoinsEveryAdmittedCall(t *testing.T) {
 // filesystem holds an identity server, since without one the Principals
 // area's bodies answer ErrUnavailable too.
 func TestACallOutsideServingIsUnavailable(t *testing.T) {
-	store := kvstoretest.NewFS(t, memKV)
+	store := metadatatest.NewFS(t, memKV)
 	srv, err := identitysrv.New(identitysrv.Deps{Store: store.Store, Clock: sim.NewTestClock(time.Unix(0, 0))})
 	if err != nil {
 		t.Fatal(err)
@@ -510,7 +510,7 @@ func (f *fixture) deletes() *atomic.Int64 {
 
 // contentOver is the in-memory Content over st, reading clock, with shares
 // bound.
-func contentOver(clock contenttest.Clock, st *kvstore.Store, shares ...entity.ShareID) *contenttest.Memory {
+func contentOver(clock contenttest.Clock, st *metadata.Store, shares ...entity.ShareID) *contenttest.Memory {
 	c := contenttest.NewOver(clock, st)
 	for _, s := range shares {
 		c.Bind(s)

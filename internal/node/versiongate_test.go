@@ -11,7 +11,7 @@ import (
 	"github.com/cubbit/dittofs/internal/node"
 	"github.com/cubbit/dittofs/internal/node/nodetest"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/settings"
 )
@@ -60,7 +60,7 @@ func TestStartRefusesAnActiveVersionPastTheBinarysRange(t *testing.T) {
 		t,
 		nodetest.Watch(),
 		nodetest.WithNew(func(cfg node.Config) (*node.Node, error) {
-			kvstoretest.WriteActive(t, cfg.KV, map[entity.Format]uint32{entity.FormatJournal: 2})
+			metadatatest.WriteActive(t, cfg.KV, map[entity.Format]uint32{entity.FormatJournal: 2})
 			return node.NewStepping(s.stepped)(cfg)
 		}),
 	)
@@ -135,7 +135,7 @@ func TestStartRegistersItsRangesAndTheFormatSeries(t *testing.T) {
 	t.Parallel()
 
 	h := nodetest.New(t, nodetest.WithNew(func(cfg node.Config) (*node.Node, error) {
-		kvstoretest.WriteActive(t, cfg.KV, map[entity.Format]uint32{
+		metadatatest.WriteActive(t, cfg.KV, map[entity.Format]uint32{
 			entity.FormatJournal:  1,
 			entity.FormatBlock:    1,
 			entity.FormatSettings: 1,

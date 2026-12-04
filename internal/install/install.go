@@ -25,9 +25,9 @@ import (
 	"github.com/cubbit/dittofs/pkg/identity"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/keyprovider"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/secrets"
 )
 
@@ -202,16 +202,16 @@ func (d Deps) done(write string) error { return d.after.done(write) }
 // hold no journal: any journal there belongs to another installation. The
 // storage key is opened before the store is written, and never over a store
 // refused.
-func initStore(ctx context.Context, d Deps, opts []journal.Option, log *slog.Logger) (*kvstore.Store, [16]byte, keyprovider.KeyProvider, error) {
+func initStore(ctx context.Context, d Deps, opts []journal.Option, log *slog.Logger) (*metadata.Store, [16]byte, keyprovider.KeyProvider, error) {
 	var key keyprovider.KeyProvider
-	st, err := kvstore.Open(ctx, d.KV)
+	st, err := metadata.Open(ctx, d.KV)
 	if err == nil && d.FreshOnly {
-		// The only commit point of a fresh run is kvstore.Init below, which
+		// The only commit point of a fresh run is metadata.Init below, which
 		// refuses a second commit: a store found open here was initialised
 		// by someone else after the caller's check.
 		return nil, [16]byte{}, nil, ErrNotEmpty
 	}
-	if errors.Is(err, kvstore.ErrNotInitialised) {
+	if errors.Is(err, metadata.ErrNotInitialised) {
 		for _, j := range d.Bootstrap.Journals {
 			_, other, found, err := classify(ctx, j.Path, opts)
 			if err != nil {
@@ -225,13 +225,13 @@ func initStore(ctx context.Context, d Deps, opts []journal.Option, log *slog.Log
 			return nil, [16]byte{}, nil, err
 		}
 		inst := uuid.New()
-		switch err := kvstore.Init(ctx, d.KV, inst); {
+		switch err := metadata.Init(ctx, d.KV, inst); {
 		case err == nil:
 			log.Info("install: metadata store initialised", "installation", inst)
 			if err := d.done("store"); err != nil {
 				return nil, [16]byte{}, nil, err
 			}
-		case errors.Is(err, kvstore.ErrInitialised):
+		case errors.Is(err, metadata.ErrInitialised):
 			// Another run committed first, under a key this run cannot tell
 			// apart from its own: a key file created for this run would
 			// otherwise seal the administrator in an installation whose
@@ -241,7 +241,7 @@ func initStore(ctx context.Context, d Deps, opts []journal.Option, log *slog.Log
 		default:
 			return nil, [16]byte{}, nil, fmt.Errorf("install: initialise the metadata store: %w", err)
 		}
-		st, err = kvstore.Open(ctx, d.KV)
+		st, err = metadata.Open(ctx, d.KV)
 	}
 	if err != nil {
 		return nil, [16]byte{}, nil, fmt.Errorf("install: open the metadata store: %w", err)
@@ -272,7 +272,7 @@ func initStore(ctx context.Context, d Deps, opts []journal.Option, log *slog.Log
 // another, and returns the node's identity. A directory holding this
 // installation's journal is not initialised again; one of another
 // installation is refused by name, and nothing is taken from it.
-func initJournals(ctx context.Context, d Deps, opts []journal.Option, st *kvstore.Store, inst [16]byte, log *slog.Logger) (entity.NodeID, error) {
+func initJournals(ctx context.Context, d Deps, opts []journal.Option, st *metadata.Store, inst [16]byte, log *slog.Logger) (entity.NodeID, error) {
 	var node entity.NodeID
 	for _, j := range d.Bootstrap.Journals {
 		dir := j.Path
@@ -343,7 +343,7 @@ func classify(ctx context.Context, dir string, opts []journal.Option) (journal.J
 // commitAdmin seals the administrator's password hash and a fresh signing
 // key, then commits both with the account in one Write, refused if another
 // run finished the installation first.
-func commitAdmin(ctx context.Context, storage keyprovider.KeyProvider, st *kvstore.Store, inst [16]byte, password []byte, generated bool) error {
+func commitAdmin(ctx context.Context, storage keyprovider.KeyProvider, st *metadata.Store, inst [16]byte, password []byte, generated bool) error {
 	cp := st.ControlPlane()
 	p, err := secrets.New(cp, map[secrets.Role]keyprovider.KeyProvider{secrets.Storage: storage})
 	if err != nil {

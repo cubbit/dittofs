@@ -9,12 +9,12 @@ import (
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/prof"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/codec"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/settings"
 )
 
@@ -97,8 +97,8 @@ func rdServerDefault() rdServer {
 // rdStore is a real Badger store in memory, formatted and opened.
 type rdStore struct {
 	db    kv.KV
-	cp    kvstore.ControlPlane
-	nodes kvstore.Nodes
+	cp    metadata.ControlPlane
+	nodes metadata.Nodes
 }
 
 func newRdStore(t *testing.T) rdStore {
@@ -117,11 +117,11 @@ func newRdStore(t *testing.T) rdStore {
 		}
 	})
 
-	if err := kvstore.Init(ctx, db, [16]byte{1}); err != nil {
+	if err := metadata.Init(ctx, db, [16]byte{1}); err != nil {
 		t.Fatalf("init store: %v", err)
 	}
 
-	st, err := kvstore.Open(ctx, db)
+	st, err := metadata.Open(ctx, db)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}

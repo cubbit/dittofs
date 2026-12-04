@@ -6,8 +6,8 @@ import (
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/prof"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/settings"
 )
 
@@ -16,7 +16,7 @@ import (
 func (s store) readRefused(t *testing.T, tb settings.Table) map[string]error {
 	t.Helper()
 
-	st, err := kvstore.Open(ctx, s.db)
+	st, err := metadata.Open(ctx, s.db)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}

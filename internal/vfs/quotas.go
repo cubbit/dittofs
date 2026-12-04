@@ -5,17 +5,17 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/internal/vfs/quota"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
 // capacity is the store's Capacity as quota reads it.
-type capacity struct{ kvstore.Capacity }
+type capacity struct{ metadata.Capacity }
 
 func (c capacity) Quota(ctx context.Context, share entity.ShareID, t quota.Target) (entity.Quota, time.Time, error) {
-	return c.Capacity.Quota(ctx, share, kvstore.QuotaTarget(t))
+	return c.Capacity.Quota(ctx, share, metadata.QuotaTarget(t))
 }
 
 func (c capacity) Usage(ctx context.Context, share entity.ShareID, t quota.Target) (entity.Usage, error) {
@@ -29,7 +29,7 @@ func (c capacity) Usage(ctx context.Context, share entity.ShareID, t quota.Targe
 }
 
 func (c capacity) SoftExceeded(ctx context.Context, share entity.ShareID, t quota.Target, above bool) (time.Time, error) {
-	return c.Capacity.SoftExceeded(ctx, share, kvstore.QuotaTarget(t), above)
+	return c.Capacity.SoftExceeded(ctx, share, metadata.QuotaTarget(t), above)
 }
 
 // reserve reserves add charged to c, against scopes, all four when none, for
@@ -81,7 +81,7 @@ func (fs *Filesystem) newOwner(ctx context.Context, a *admitted, d vfs.File, ca 
 	// The store refuses an owner or group the caller may not name, so the
 	// create is judged here first: the quota of one it may not name never
 	// answers it, as a change of owner the store refuses is never rehomed.
-	if err := kvstore.JudgeNamedOwner(id, c.Owner, c.Group, ca.Attrs); err != nil {
+	if err := metadata.JudgeNamedOwner(id, c.Owner, c.Group, ca.Attrs); err != nil {
 		return c, storeErr(err)
 	}
 	if ca.Attrs.Changes(entity.AttrOwner) {

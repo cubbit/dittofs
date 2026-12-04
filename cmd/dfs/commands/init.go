@@ -8,8 +8,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/cubbit/dittofs/pkg/bootstrap"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 )
 
 func newInitCmd() *cobra.Command {
@@ -99,7 +99,7 @@ func runInit(cmd *cobra.Command, _ []string) (err error) {
 	// with the format record lost, and any store over another backend, keep
 	// ErrForeignStore's own wording: neither is v1's to clear. Only init maps
 	// it: a start's check refuses a v1 store before it could initialise one.
-	if b := cfg.Metadata.Backend; errors.Is(err, kvstore.ErrV1Store) && (b == "" || b == "badger") {
+	if b := cfg.Metadata.Backend; errors.Is(err, metadata.ErrV1Store) && (b == "" || b == "badger") {
 		return refuseV1Found(cfg.Metadata.Badger.Path, "a metadata store")
 	}
 	return err

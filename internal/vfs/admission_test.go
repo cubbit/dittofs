@@ -17,7 +17,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/auth/sid"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/vfs"
@@ -189,7 +189,7 @@ func TestADenyOnlyPrincipalMatchesDenyEntriesOnly(t *testing.T) {
 // New refuses a Deps with no identity resolver, as admission resolves every
 // call through it.
 func TestNewRefusesADepsWithoutIdentity(t *testing.T) {
-	fs := kvstoretest.NewFS(t, memKV)
+	fs := metadatatest.NewFS(t, memKV)
 	clock := sim.NewTestClock(time.Unix(0, 0))
 	tab, err := openstate.New(openstate.Deps{Records: fs.Store, Clients: fs.Store.Clients(), Opens: fs.Store.Opens(), Node: entity.NodeID{15: 1}, Clock: clock, Rand: rand.Reader})
 	if err != nil {

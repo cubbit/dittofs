@@ -17,12 +17,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/node/apiv1/client"
 	"github.com/google/uuid"
@@ -40,7 +40,7 @@ const (
 // metadata store a remote store with one setting, which nothing dials, and
 // a namespace on it, and runs seed over the store. It returns the
 // bootstrap's path and the namespace.
-func crashInstall(t *testing.T, seed func(*kvstore.Store, entity.NamespaceID)) (config string, ns entity.NamespaceID) {
+func crashInstall(t *testing.T, seed func(*metadata.Store, entity.NamespaceID)) (config string, ns entity.NamespaceID) {
 	t.Helper()
 	dir := t.TempDir()
 	skipUnsuitableMount(t, dir)
@@ -59,7 +59,7 @@ func crashInstall(t *testing.T, seed func(*kvstore.Store, entity.NamespaceID)) (
 			t.Fatalf("close the seeded store: %v", err)
 		}
 	}()
-	st, err := kvstore.Open(ctx, db)
+	st, err := metadata.Open(ctx, db)
 	if err != nil {
 		t.Fatalf("open the metadata store to seed it: %v", err)
 	}
@@ -294,7 +294,7 @@ func TestCrashDuringAShareDeletionEndsSucceeded(t *testing.T) {
 		t.Skip("the row starts dfs three times")
 	}
 	share := entity.Share{ID: entity.NewShareID(), Name: "doomed", Path: "/doomed", Root: entity.NewFileID()}
-	config, _ := crashInstall(t, func(st *kvstore.Store, ns entity.NamespaceID) {
+	config, _ := crashInstall(t, func(st *metadata.Store, ns entity.NamespaceID) {
 		ctx := t.Context()
 		share.Namespaces = []entity.NamespaceGen{{Generation: 1, Namespace: ns}}
 		if err := st.ControlPlane().Write(ctx, entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
@@ -316,7 +316,7 @@ func TestCrashDuringAShareDeletionEndsSucceeded(t *testing.T) {
 		}
 		root := entity.NewHandle(share.ID, share.Root)
 		for i := range deletedFiles {
-			if _, _, err := st.Namespace().Create(ctx, owner, root, fmt.Appendf(nil, "f%d", i), kvstore.Regular(0o644)); err != nil {
+			if _, _, err := st.Namespace().Create(ctx, owner, root, fmt.Appendf(nil, "f%d", i), metadata.Regular(0o644)); err != nil {
 				t.Fatalf("seed file %d: %v", i, err)
 			}
 		}

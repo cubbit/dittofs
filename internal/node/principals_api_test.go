@@ -14,8 +14,8 @@ import (
 
 	"github.com/cubbit/dittofs/internal/node"
 	"github.com/cubbit/dittofs/internal/node/nodetest"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/google/uuid"
 )
@@ -118,7 +118,7 @@ type reconcileHold struct {
 func holdReconcile(h *nodetest.Harness, buf int) *reconcileHold {
 	r := &reconcileHold{held: make(chan struct{}, 1), awaited: make(chan struct{}, buf), gate: make(chan struct{})}
 	r.release = sync.OnceFunc(func() { r.holding.Store(false); close(r.gate) })
-	h.Node().OnReconcileRead(func(kvstore.Counters) {
+	h.Node().OnReconcileRead(func(metadata.Counters) {
 		if !r.holding.Load() {
 			return
 		}

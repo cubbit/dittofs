@@ -13,11 +13,11 @@ import (
 
 	"github.com/cubbit/dittofs/internal/identity"
 	"github.com/cubbit/dittofs/internal/node/api"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/settings"
 	"github.com/cubbit/dittofs/pkg/sim"
@@ -502,7 +502,7 @@ func TestSecretSealCommitsWithItsWrite(t *testing.T) {
 // the armed write's transaction conflicts with what it read and its
 // function runs again.
 type apartSetting struct {
-	kvstore.ControlPlane
+	metadata.ControlPlane
 
 	armed bool
 	row   entity.Setting
@@ -549,7 +549,7 @@ func TestSecretSealedOnceAcrossRetries(t *testing.T) {
 	apart := &apartSetting{runs: new(int)}
 
 	s := dirServe(t, entity.RoleAdmin, func(d *api.Deps) {
-		apart.ControlPlane = d.Store.(kvstore.ControlPlane)
+		apart.ControlPlane = d.Store.(metadata.ControlPlane)
 		d.Store = apart
 	})
 
@@ -764,7 +764,7 @@ func TestSecretReadsAsRefAndVersion(t *testing.T) {
 // The stale error aborts the transaction: nothing it deleted or wrote
 // commits.
 type driftStore struct {
-	kvstore.ControlPlane
+	metadata.ControlPlane
 
 	armed bool
 	scope entity.SettingScope
@@ -807,7 +807,7 @@ func TestSealDriftRefused(t *testing.T) {
 	drift := &driftStore{scope: installScope, key: dirCred}
 
 	s := dirServe(t, entity.RoleAdmin, func(d *api.Deps) {
-		drift.ControlPlane = d.Store.(kvstore.ControlPlane)
+		drift.ControlPlane = d.Store.(metadata.ControlPlane)
 		d.Store = drift
 	})
 
@@ -866,7 +866,7 @@ func TestOwnSecretRoutesKeepTheir409(t *testing.T) {
 
 		s := serve(t, as(entity.RoleAdmin, false), func(d *api.Deps) {
 			d.Settings = settings.Table{identity.Section()}
-			d.Sealer = provider(t, d.Store.(kvstore.ControlPlane))
+			d.Sealer = provider(t, d.Store.(metadata.ControlPlane))
 		})
 
 		first := s.do(t, http.MethodPut, keytabPath, putKeytab(good), "If-None-Match", "*")

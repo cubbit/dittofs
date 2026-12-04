@@ -16,8 +16,8 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 )
 
 // blockedIn waits until one goroutine has every one of fns in its stack.
@@ -80,8 +80,8 @@ func TestTheLastGroupCommitWaitsForABatchTheLoopTookWhileItMarkedTheFiles(t *tes
 	u := newUnit(t, onCommit(func(
 		ctx context.Context,
 		next engine.Existence,
-		p []kvstore.PendingExistence,
-		marks *kvstore.MarksWrite,
+		p []metadata.PendingExistence,
+		marks *metadata.MarksWrite,
 	) (map[entity.FileID]error, error) {
 		enter.Do(func() { close(entered) })
 
@@ -210,8 +210,8 @@ func TestCloseCutsABatchInItsStoreCommitOnAReadOnlyJournal(t *testing.T) {
 	u := newUnit(t, onCommit(func(
 		ctx context.Context,
 		_ engine.Existence,
-		_ []kvstore.PendingExistence,
-		_ *kvstore.MarksWrite,
+		_ []metadata.PendingExistence,
+		_ *metadata.MarksWrite,
 	) (map[entity.FileID]error, error) {
 		once.Do(func() { close(entered) })
 
@@ -406,8 +406,8 @@ func TestTheLastGroupCommitOverridesAStaleRetryBackoff(t *testing.T) {
 	u := newUnit(t, onCommit(func(
 		ctx context.Context,
 		next engine.Existence,
-		p []kvstore.PendingExistence,
-		marks *kvstore.MarksWrite,
+		p []metadata.PendingExistence,
+		marks *metadata.MarksWrite,
 	) (map[entity.FileID]error, error) {
 		if cut.CompareAndSwap(false, true) {
 			errs := make(map[entity.FileID]error, len(p))
@@ -463,8 +463,8 @@ func TestAFailingStoreKeepsTheBackoffItsCloseEarned(t *testing.T) {
 	u := newUnit(t, onCommit(func(
 		ctx context.Context,
 		next engine.Existence,
-		p []kvstore.PendingExistence,
-		marks *kvstore.MarksWrite,
+		p []metadata.PendingExistence,
+		marks *metadata.MarksWrite,
 	) (map[entity.FileID]error, error) {
 		commits.Add(1)
 

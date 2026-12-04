@@ -1,5 +1,5 @@
 package seeded
 
-import "github.com/cubbit/dittofs/pkg/metadata/kvstore"
+import "github.com/cubbit/dittofs/pkg/metadata"
 
-type shares struct{ cp kvstore.ControlPlane }
+type shares struct{ cp metadata.ControlPlane }

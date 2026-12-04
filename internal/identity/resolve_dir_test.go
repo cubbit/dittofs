@@ -17,10 +17,10 @@ import (
 	"github.com/cubbit/dittofs/internal/identity/directory"
 	"github.com/cubbit/dittofs/internal/prof"
 	pid "github.com/cubbit/dittofs/pkg/identity"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
@@ -485,7 +485,7 @@ func TestResolveDirectoryNeverRenamesAGroupBack(t *testing.T) {
 }
 
 // dirFaultStore is dirStore behind the kv fault wrapper.
-func dirFaultStore(t *testing.T) (*kvstore.Store, uuid.UUID, *kvtest.FaultKV) {
+func dirFaultStore(t *testing.T) (*metadata.Store, uuid.UUID, *kvtest.FaultKV) {
 	t.Helper()
 	ctx := context.Background()
 	db, err := badgerkv.Open(badgerkv.Options{})
@@ -494,11 +494,11 @@ func dirFaultStore(t *testing.T) (*kvstore.Store, uuid.UUID, *kvtest.FaultKV) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	inst := uuid.New()
-	if err := kvstore.Init(ctx, db, inst); err != nil {
+	if err := metadata.Init(ctx, db, inst); err != nil {
 		t.Fatal(err)
 	}
 	f := kvtest.NewFaultKV(db)
-	st, err := kvstore.Open(ctx, f)
+	st, err := metadata.Open(ctx, f)
 	if err != nil {
 		t.Fatal(err)
 	}

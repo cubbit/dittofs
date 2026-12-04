@@ -13,9 +13,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cubbit/dittofs/internal/prof"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/transform/keys"
 	"github.com/cubbit/dittofs/pkg/transform/keystest"
@@ -368,7 +368,7 @@ func TestRotateDataKeyWithAFailedPut(t *testing.T) {
 	}
 }
 
-// On kvstore over Badger, a rotation whose final commit fails leaves the old
+// On metadata over Badger, a rotation whose final commit fails leaves the old
 // key current for a fresh provider over the reopened store, and a second
 // rotation succeeds. A failed commit that leaves no current key, or two, or a
 // namespace a second rotation cannot rotate, fails here.
@@ -379,8 +379,8 @@ func TestATornRotationLeavesTheOldKeyCurrent(t *testing.T) {
 	dir := t.TempDir()
 	inner := openBadger(t, dir)
 	db := kvtest.NewFaultKV(inner)
-	if err := kvstore.Init(ctx, db, uuid.New()); err != nil {
-		t.Fatalf("kvstore.Init: %v", err)
+	if err := metadata.Init(ctx, db, uuid.New()); err != nil {
+		t.Fatalf("metadata.Init: %v", err)
 	}
 	f := newWriterFixture(t, storeOver(t, db), Deps{Store: testStore})
 	ns := entity.NewNamespaceID()

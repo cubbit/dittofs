@@ -20,7 +20,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/keyprovider"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/secrets"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/vfs"
@@ -38,7 +38,7 @@ type dirCaching struct {
 func newDirCaching(t *testing.T) *dirCaching {
 	t.Helper()
 	d := identitytest.NewDirectory("DC=corp,DC=example")
-	c := newCachingWith(t, func(fx *kvstoretest.FS) (identitysrv.Deps, *directory.Record) {
+	c := newCachingWith(t, func(fx *metadatatest.FS) (identitysrv.Deps, *directory.Record) {
 		name, pw := d.Account()
 		p, ref := bindSecret(t, fx, pw)
 		return identitysrv.Deps{Secrets: p, Directory: d.Dial}, &directory.Record{Address: "ldaps://dc.corp.example",
@@ -54,7 +54,7 @@ func newDirCaching(t *testing.T) *dirCaching {
 // bindSecret is a secrets provider over fx's store, holding a protocol-role
 // key from a key file under a temporary directory, and the reference of pw
 // sealed through it as the directory's bind credential.
-func bindSecret(t testing.TB, fx *kvstoretest.FS, pw []byte) (*secrets.Provider, entity.SecretRef) {
+func bindSecret(t testing.TB, fx *metadatatest.FS, pw []byte) (*secrets.Provider, entity.SecretRef) {
 	t.Helper()
 	ctx := context.Background()
 	t.Setenv("DITTOFS_ENCRYPTION_PASSPHRASE", "directory test passphrase")

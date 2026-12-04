@@ -6,8 +6,8 @@ import (
 	"fmt"
 
 	"github.com/cubbit/dittofs/internal/node/step"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 )
 
@@ -66,7 +66,7 @@ func (s *Server) NTHashDeleteStep(ctx context.Context, op entity.Operation) (ste
 
 	next, dropped, done, err := s.deps.ControlPlane.DropNTHashes(ctx, c.After, ntHashBatch)
 	switch {
-	case kvstore.Undecodable(err):
+	case metadata.Undecodable(err):
 		return step.StepResult{}, fmt.Errorf("%w: %w", step.ErrStepFailed, err)
 	case err != nil:
 		return step.StepResult{}, err

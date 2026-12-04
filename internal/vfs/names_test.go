@@ -16,7 +16,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/vfs/lockorder"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
@@ -39,7 +39,7 @@ func newNames(t *testing.T) *names {
 // them.
 func newFoldNames(t *testing.T) *names {
 	t.Helper()
-	f := newFixtureOver(t, Deps{}, kvstoretest.NewFoldFS(t, memKV, entity.FoldUpcase))
+	f := newFixtureOver(t, Deps{}, metadatatest.NewFoldFS(t, memKV, entity.FoldUpcase))
 	return namesOver(t, startShares(t, f, nil))
 }
 

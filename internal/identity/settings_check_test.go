@@ -10,8 +10,8 @@ import (
 
 	"github.com/cubbit/dittofs/internal/identity"
 	"github.com/cubbit/dittofs/internal/prof"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/settings"
 	"github.com/cubbit/dittofs/pkg/sim"
 )
@@ -26,14 +26,14 @@ func identityTable() settings.Table {
 
 // putSetting writes key = value for role as the API's route does: the
 // table's Check, then the put, in one Write.
-func putSetting(cp kvstore.ControlPlane, role entity.APIRole, key, value string) error {
+func putSetting(cp metadata.ControlPlane, role entity.APIRole, key, value string) error {
 	_, err := putSettingWith(cp, role, key, value, func(int) error { return nil })
 	return err
 }
 
 // putSettingWith is putSetting running between on each attempt the Check
 // passes, before the put, and returning how many attempts the Write took.
-func putSettingWith(cp kvstore.ControlPlane, role entity.APIRole, key, value string,
+func putSettingWith(cp metadata.ControlPlane, role entity.APIRole, key, value string,
 	between func(attempt int) error,
 ) (attempts int, err error) {
 	s := entity.Setting{Scope: installationScope, Key: key, Value: []byte(value)}
@@ -60,7 +60,7 @@ func idRange(lo, hi uint32) string { return fmt.Sprintf(`{"lo":%d,"hi":%d}`, lo,
 
 // allocate creates n users, each drawing a uid and a RID from r, or n groups
 // drawing a gid when group is set, each under a name of its own.
-func allocate(t *testing.T, st *kvstore.Store, n int, group bool, r entity.IDRange) {
+func allocate(t *testing.T, st *metadata.Store, n int, group bool, r entity.IDRange) {
 	t.Helper()
 	ctx := context.Background()
 	for i := range n {
@@ -79,7 +79,7 @@ func allocate(t *testing.T, st *kvstore.Store, n int, group bool, r entity.IDRan
 }
 
 // marks reads the uid and gid high-water marks through a Write.
-func marks(t *testing.T, st *kvstore.Store) (uid, gid uint32) {
+func marks(t *testing.T, st *metadata.Store) (uid, gid uint32) {
 	t.Helper()
 	err := st.ControlPlane().Write(context.Background(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) (err error) {
 		uid, gid, err = tx.IDHighWater()
@@ -92,7 +92,7 @@ func marks(t *testing.T, st *kvstore.Store) (uid, gid uint32) {
 }
 
 // cfgGen is the settings generation every settings write raises.
-func cfgGen(t *testing.T, st *kvstore.Store) uint64 {
+func cfgGen(t *testing.T, st *metadata.Store) uint64 {
 	t.Helper()
 	c, err := st.Nodes().Counters(context.Background())
 	if err != nil {

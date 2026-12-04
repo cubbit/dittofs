@@ -13,7 +13,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/vfs/caps"
 )
 
@@ -585,9 +585,9 @@ func (s *failing) Update(ctx context.Context, fn func(kv.Txn) error) error {
 }
 
 // failingFS is a fixture's store over a failing store.
-func failingFS(t *testing.T) (*kvstoretest.FS, *failing) {
+func failingFS(t *testing.T) (*metadatatest.FS, *failing) {
 	var st *failing
-	fs := kvstoretest.NewFS(t, func(tb testing.TB) kv.KV {
+	fs := metadatatest.NewFS(t, func(tb testing.TB) kv.KV {
 		db, err := badgerkv.Open(badgerkv.Options{})
 		if err != nil {
 			tb.Fatal(err)

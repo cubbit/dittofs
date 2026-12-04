@@ -13,13 +13,13 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/internal/prof"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/sim"
 )
 
@@ -413,7 +413,7 @@ func TestFaultChosenFileFailsAlone(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	var f *kvtest.FaultKV
-	fs := kvstoretest.NewFS(t, func(tb testing.TB) kv.KV {
+	fs := metadatatest.NewFS(t, func(tb testing.TB) kv.KV {
 		mem, err := badgerkv.Open(badgerkv.Options{})
 		if err != nil {
 			tb.Fatal(err)
@@ -438,16 +438,16 @@ func TestFaultChosenFileFailsAlone(t *testing.T) {
 	// also match its sub-keys, and an error there fails the whole commit.
 	f.SetFault(schedule(t, nil, failOn(kvtest.OpGet, fileKey(share, failing), kv.ErrNotFound)))
 
-	failed, err := fs.Store.Existence().Commit(t.Context(), []kvstore.PendingExistence{
+	failed, err := fs.Store.Existence().Commit(t.Context(), []metadata.PendingExistence{
 		{
 			Share: share,
 			File:  failing,
-			Ops:   []kvstore.PendingOp{failingOp},
+			Ops:   []metadata.PendingOp{failingOp},
 		},
 		{
 			Share: share,
 			File:  other,
-			Ops:   []kvstore.PendingOp{otherOp},
+			Ops:   []metadata.PendingOp{otherOp},
 		},
 	}, nil)
 
@@ -488,12 +488,12 @@ func TestFaultChosenFileFailsAlone(t *testing.T) {
 // its ID and a write above its version for an existence commit.
 func newContentFile(
 	t *testing.T,
-	fs *kvstoretest.FS,
+	fs *metadatatest.FS,
 	name string,
-) (entity.FileID, kvstore.PendingOp) {
+) (entity.FileID, metadata.PendingOp) {
 	t.Helper()
 
-	h, made := fs.Create(t, fs.Admin, fs.Root, name, kvstore.NewFile{
+	h, made := fs.Create(t, fs.Admin, fs.Root, name, metadata.NewFile{
 		Type: entity.Regular,
 		Mode: 0o644,
 	})
@@ -503,9 +503,9 @@ func newContentFile(
 		t.Fatal(err)
 	}
 
-	return id, kvstore.PendingOp{
+	return id, metadata.PendingOp{
 		Version: entity.VersionOf(made.Version.Counter() + 1),
-		Kind:    kvstore.OpWrite,
+		Kind:    metadata.OpWrite,
 		Extent: entity.Extent{
 			Length: 4096,
 		},

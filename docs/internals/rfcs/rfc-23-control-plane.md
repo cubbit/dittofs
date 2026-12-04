@@ -519,7 +519,7 @@ type Config struct {
 type Records interface {
 	RegisterNode(ctx context.Context, n NodeRecord) error                      // §2.2 step 3: roles and version ranges, refused in the same transaction if an active version lies outside them (RFC 13 §5.5)
 	List(ctx context.Context, kind Kind, after string) iter.Seq2[Record, error] // paged (RFC 16 §3.1)
-	AllSettings(ctx context.Context, after metadata.SettingKey) iter.Seq2[metadata.Setting, error] // every scope's settings in `CFG`'s key order, resumed from a cursor like every listing (RFC 16 §3.1), in kvstore's pages of 256, one read transaction each, for the reconcile (§2.3): on every moved settings generation and on a full run
+	AllSettings(ctx context.Context, after metadata.SettingKey) iter.Seq2[metadata.Setting, error] // every scope's settings in `CFG`'s key order, resumed from a cursor like every listing (RFC 16 §3.1), in metadata's pages of 256, one read transaction each, for the reconcile (§2.3): on every moved settings generation and on a full run
 	Counters(ctx context.Context) (Counters, error)                            // settings, share list, principals, claim generation
 	PutNodeStatus(ctx context.Context, s NodeStatus) error                     // §2.4
 }

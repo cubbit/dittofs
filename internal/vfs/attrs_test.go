@@ -17,8 +17,8 @@ import (
 
 	"github.com/cubbit/dittofs/internal/vfs/authz"
 	"github.com/cubbit/dittofs/internal/vfs/lockorder"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -44,7 +44,7 @@ func newAttrs(t *testing.T) *attrs {
 // administrator sets them.
 func (s *attrs) file(t *testing.T, name string, owner entity.Principal, mode uint32) vfs.Handle {
 	t.Helper()
-	h, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, name, kvstore.Regular(0o644))
+	h, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, name, metadata.Regular(0o644))
 	files := s.fs.Store.Files()
 	_, err := files.SetAttrs(t.Context(), s.fs.Admin, h, entity.Attrs{}.WithOwner(owner), nil, nil)
 	s.must(t, err)
@@ -244,7 +244,7 @@ func TestEveryChangesWCCIsReadInOneHold(t *testing.T) {
 func TestADirectorysBeforeIsReturnedUnderEveryProfile(t *testing.T) {
 	s := newAttrs(t)
 	ctx := t.Context()
-	dir, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "d", kvstore.Dir(0o755))
+	dir, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "d", metadata.Dir(0o755))
 	for _, p := range []vfs.Caps{vfs.NFSv3Caps, vfs.NFSv4Caps, vfs.SMBCaps} {
 		c := proven(s.fs.Admin.Principal, inLab)
 		c.Caps = p
@@ -296,7 +296,7 @@ func TestAStaleGuardChangesNothing(t *testing.T) {
 	if _, err := s.SetAttr(ctx, admin, vfs.Target{H: h}, ch); !errors.Is(err, vfs.ErrGuardFailed) || !errors.Is(err, vfs.ErrInvalid) {
 		t.Errorf("a stale guard: %v, want ErrGuardFailed, an ErrInvalid", err)
 	}
-	link, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "l", kvstore.Symlink("f"))
+	link, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "l", metadata.Symlink("f"))
 	held := s.record(t, link).Change
 	sized := vfs.AttrChange{Attrs: entity.Attrs{}.WithSize(0), Guard: &held}
 	if _, err := s.SetAttr(ctx, admin, vfs.Target{H: link}, sized); !errors.Is(err, vfs.ErrInvalid) || errors.Is(err, vfs.ErrGuardFailed) {
@@ -749,7 +749,7 @@ func TestSetACLSetsTheListsItCarries(t *testing.T) {
 	s := newAttrs(t)
 	ctx := t.Context()
 	admin, alice := proven(s.fs.Admin.Principal, inLab), proven(s.alice.Principal, inLab)
-	pub, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "pub", kvstore.Dir(0o777))
+	pub, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "pub", metadata.Dir(0o777))
 	for name, c := range map[string]vfs.Call{"the owner": alice, "an admin": admin} {
 		ca := vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: entity.Attrs{}.WithMode(0o644), Verifier: &[8]byte{7}}
 		r, err := s.Create(ctx, alice, pub, []byte(name), ca)
@@ -1020,7 +1020,7 @@ func TestACreateCarriesItsACLSetAndUmask(t *testing.T) {
 	s := newAttrs(t)
 	ctx := t.Context()
 	admin, alice := proven(s.fs.Admin.Principal, inLab), proven(s.alice.Principal, inLab)
-	d, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "audited", kvstore.Dir(0o777))
+	d, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "audited", metadata.Dir(0o777))
 	inherits := entity.ACEFileInherit | entity.ACEDirInherit
 	passed := everyoneAudit
 	passed.Flags |= inherits
@@ -1057,7 +1057,7 @@ func TestACreateCarriesItsACLSetAndUmask(t *testing.T) {
 	if got, err := s.Access(ctx, alice, r.Handle, nil, entity.ReadData|entity.WriteData); err != nil || got != entity.ReadData|entity.WriteData {
 		t.Errorf("the owner's read and write of her file inheriting only an audit entry: %#x, %v; want both", got, err)
 	}
-	pub, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "pub", kvstore.Dir(0o777))
+	pub, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "pub", metadata.Dir(0o777))
 	plain, err := s.Create(ctx, alice, pub, []byte("plain"), vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: entity.Attrs{}.WithMode(0o666), Umask: 0o022})
 	if err != nil || plain.File.Mode != 0o644 {
 		t.Errorf("a create with mode 0666 and umask 022, nothing inherited: mode %o, %v; want 644", plain.File.Mode, err)
@@ -1070,7 +1070,7 @@ func TestACreatePastTheEntryLimitIsNoSpace(t *testing.T) {
 	s := newAttrs(t)
 	ctx := t.Context()
 	admin, alice := proven(s.fs.Admin.Principal, inLab), proven(s.alice.Principal, inLab)
-	d, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "wide", kvstore.Dir(0o777))
+	d, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "wide", metadata.Dir(0o777))
 	pass := entity.ACE{Type: entity.ACEAllow, Flags: entity.ACEFileInherit, Mask: entity.ModeRights(7, true), Who: entity.Everyone}
 	s.must(t, s.setACL(t, admin, d, vfs.ACLAccess, vfs.ACL{Entries: slices.Repeat([]entity.ACE{pass}, entity.MaxACEs-1)}))
 	dir := func(mode uint32) vfs.CreateArgs {

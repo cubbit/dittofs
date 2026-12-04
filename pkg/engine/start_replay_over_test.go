@@ -4,8 +4,8 @@ import (
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 )
 
 // spans is what the store's content view says file f holds in [off, off+n).
@@ -65,10 +65,10 @@ func TestStartReplaysAWriteWithTheOverSinceYields(t *testing.T) {
 		t.Fatalf("%d Commit calls, want 1", len(ops))
 	}
 
-	sameOps(t, ops[0], []kvstore.PendingOp{
+	sameOps(t, ops[0], []metadata.PendingOp{
 		{
 			Version: jver(v2),
-			Kind:    kvstore.OpWrite,
+			Kind:    metadata.OpWrite,
 			Extent:  entity.Extent{Offset: 0, Length: 4096},
 			Mtime:   otherMtime,
 			Ctime:   restartAt,
@@ -99,10 +99,10 @@ func TestStartReplaysTheOverOfEveryPieceOfAWrite(t *testing.T) {
 		t.Fatalf("%d Commit calls, want 1", len(ops))
 	}
 
-	sameOps(t, ops[0], []kvstore.PendingOp{
+	sameOps(t, ops[0], []metadata.PendingOp{
 		{
 			Version: jver(v2),
-			Kind:    kvstore.OpWrite,
+			Kind:    metadata.OpWrite,
 			Extent:  entity.Extent{Offset: 0, Length: 16384},
 			Mtime:   writeMtime,
 			Ctime:   restartAt,
@@ -113,7 +113,7 @@ func TestStartReplaysTheOverOfEveryPieceOfAWrite(t *testing.T) {
 		},
 		{
 			Version: jver(v3),
-			Kind:    kvstore.OpWrite,
+			Kind:    metadata.OpWrite,
 			Extent:  entity.Extent{Offset: 4096, Length: 4096},
 			Mtime:   otherMtime,
 			Ctime:   restartAt,
@@ -153,20 +153,20 @@ func TestStartPassesEachBatchItsOwnOver(t *testing.T) {
 		t.Fatalf("%d Commit calls, want 2", len(ops))
 	}
 
-	sameOps(t, ops[0], []kvstore.PendingOp{
+	sameOps(t, ops[0], []metadata.PendingOp{
 		{
 			Version: jver(v2),
-			Kind:    kvstore.OpWrite,
+			Kind:    metadata.OpWrite,
 			Extent:  entity.Extent{Offset: 0, Length: 4096},
 			Mtime:   writeMtime,
 			Ctime:   restartAt,
 			Over:    []entity.Extent{{Offset: 0, Length: 4096}},
 		},
 	})
-	sameOps(t, ops[1], []kvstore.PendingOp{
+	sameOps(t, ops[1], []metadata.PendingOp{
 		{
 			Version: jver(v4),
-			Kind:    kvstore.OpWrite,
+			Kind:    metadata.OpWrite,
 			Extent:  entity.Extent{Offset: 4096, Length: 4096},
 			Mtime:   otherMtime,
 			Ctime:   restartAt,
@@ -194,17 +194,17 @@ func TestStartCommitsALossInsideAnEarlierWriteWithItsOver(t *testing.T) {
 		t.Fatalf("%d Commit calls, want 1", len(ops))
 	}
 
-	sameOps(t, ops[0], []kvstore.PendingOp{
+	sameOps(t, ops[0], []metadata.PendingOp{
 		{
 			Version: jver(v1),
-			Kind:    kvstore.OpWrite,
+			Kind:    metadata.OpWrite,
 			Extent:  entity.Extent{Offset: 0, Length: 12288},
 			Mtime:   writeMtime,
 			Ctime:   restartAt,
 		},
 		{
 			Version: jver(v2),
-			Kind:    kvstore.OpWrite,
+			Kind:    metadata.OpWrite,
 			Extent:  entity.Extent{Offset: 4096, Length: 4096},
 			Ctime:   restartAt,
 			Over:    []entity.Extent{{Offset: 4096, Length: 4096}},
@@ -230,17 +230,17 @@ func TestStartCommitsALossInTheMiddleOfAWriteWithItsOver(t *testing.T) {
 		t.Fatalf("%d Commit calls, want 1", len(ops))
 	}
 
-	sameOps(t, ops[0], []kvstore.PendingOp{
+	sameOps(t, ops[0], []metadata.PendingOp{
 		{
 			Version: jver(v1),
-			Kind:    kvstore.OpWrite,
+			Kind:    metadata.OpWrite,
 			Extent:  entity.Extent{Offset: 0, Length: 4096},
 			Mtime:   writeMtime,
 			Ctime:   restartAt,
 		},
 		{
 			Version: jver(v2),
-			Kind:    kvstore.OpWrite,
+			Kind:    metadata.OpWrite,
 			Extent:  entity.Extent{Offset: 4096, Length: 12288},
 			Mtime:   otherMtime,
 			Ctime:   restartAt,
@@ -269,17 +269,17 @@ func TestStartCommitsAWriteAfterALossWithTheJournalsOver(t *testing.T) {
 		t.Fatalf("%d Commit calls, want 1", len(ops))
 	}
 
-	sameOps(t, ops[0], []kvstore.PendingOp{
+	sameOps(t, ops[0], []metadata.PendingOp{
 		{
 			Version: jver(v1),
-			Kind:    kvstore.OpWrite,
+			Kind:    metadata.OpWrite,
 			Extent:  entity.Extent{Offset: 0, Length: 12288},
 			Mtime:   writeMtime,
 			Ctime:   restartAt,
 		},
 		{
 			Version: jver(v2),
-			Kind:    kvstore.OpWrite,
+			Kind:    metadata.OpWrite,
 			Extent:  entity.Extent{Offset: 4096, Length: 4096},
 			Ctime:   restartAt,
 			Over:    []entity.Extent{{Offset: 4096, Length: 4096}},
@@ -287,7 +287,7 @@ func TestStartCommitsAWriteAfterALossWithTheJournalsOver(t *testing.T) {
 		},
 		{
 			Version: jver(v3),
-			Kind:    kvstore.OpWrite,
+			Kind:    metadata.OpWrite,
 			Extent:  entity.Extent{Offset: 4096, Length: 4096},
 			Mtime:   otherMtime,
 			Ctime:   restartAt,

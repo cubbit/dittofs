@@ -18,11 +18,11 @@ import (
 
 	"github.com/cubbit/dittofs/internal/node/api"
 	"github.com/cubbit/dittofs/internal/node/api/auth"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
@@ -32,8 +32,8 @@ import (
 // onDisk is a control plane over Badger on disk under t.TempDir(), behind a
 // FaultKV the test may fault, and the KV beneath it, to read raw.
 type onDisk struct {
-	st    *kvstore.Store
-	cp    kvstore.ControlPlane
+	st    *metadata.Store
+	cp    metadata.ControlPlane
 	fault *kvtest.FaultKV
 	raw   kv.KV
 }
@@ -50,10 +50,10 @@ func newOnDisk(t *testing.T) *onDisk {
 		}
 	})
 	f := kvtest.NewFaultKV(db)
-	if err := kvstore.Init(t.Context(), f, uuid.New()); err != nil {
+	if err := metadata.Init(t.Context(), f, uuid.New()); err != nil {
 		t.Fatal(err)
 	}
-	st, err := kvstore.Open(t.Context(), f)
+	st, err := metadata.Open(t.Context(), f)
 	if err != nil {
 		t.Fatal(err)
 	}

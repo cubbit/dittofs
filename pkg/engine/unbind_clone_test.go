@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/engine"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -31,7 +31,7 @@ func newHeldPhase1(t *testing.T) *heldPhase1 {
 	return h
 }
 
-func (h *heldPhase1) clone(ctx context.Context, next engine.Existence, op kvstore.CloneOp, pending []kvstore.PendingOp) error {
+func (h *heldPhase1) clone(ctx context.Context, next engine.Existence, op metadata.CloneOp, pending []metadata.PendingOp) error {
 	if h.first.CompareAndSwap(false, true) {
 		close(h.entered)
 		<-h.hold

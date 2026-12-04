@@ -14,13 +14,13 @@ import (
 	"github.com/cubbit/dittofs/internal/identity"
 	"github.com/cubbit/dittofs/internal/node/step"
 	"github.com/cubbit/dittofs/pkg/keyprovider"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/secrets"
 	"github.com/cubbit/dittofs/pkg/sim"
@@ -35,8 +35,8 @@ type ntDrop struct {
 	keys  map[secrets.Role]keyprovider.KeyProvider
 	db    *badgerkv.Store
 	fault *kvtest.FaultKV
-	st    *kvstore.Store
-	cp    kvstore.ControlPlane
+	st    *metadata.Store
+	cp    metadata.ControlPlane
 	p     *secrets.Provider
 	srv   *identity.Server
 	users []ntUser
@@ -80,12 +80,12 @@ func (d *ntDrop) open(init bool) {
 	}
 	d.db = db
 	if init {
-		if err := kvstore.Init(ctx, db, uuid.New()); err != nil {
+		if err := metadata.Init(ctx, db, uuid.New()); err != nil {
 			d.t.Fatal(err)
 		}
 	}
 	d.fault = kvtest.NewFaultKV(db)
-	if d.st, err = kvstore.Open(ctx, d.fault); err != nil {
+	if d.st, err = metadata.Open(ctx, d.fault); err != nil {
 		d.t.Fatal(err)
 	}
 	d.cp = d.st.ControlPlane()

@@ -13,9 +13,9 @@ import (
 
 	"github.com/cubbit/dittofs/internal/identity/identitymem"
 	"github.com/cubbit/dittofs/internal/vfs/pseudofs"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/vfs"
@@ -29,10 +29,10 @@ import (
 func FuzzHandles(f *testing.F) {
 	ctx := context.Background()
 	db := memKV(f)
-	if err := kvstore.Init(ctx, db, uuid.New()); err != nil {
+	if err := metadata.Init(ctx, db, uuid.New()); err != nil {
 		f.Fatal(err)
 	}
-	st, err := kvstore.Open(ctx, db)
+	st, err := metadata.Open(ctx, db)
 	if err != nil {
 		f.Fatal(err)
 	}
@@ -41,7 +41,7 @@ func FuzzHandles(f *testing.F) {
 	open := entity.Share{ID: entity.NewShareID(), Name: "open", Path: "/a/open", Root: entity.NewFileID()}
 	closed := entity.Share{ID: entity.NewShareID(), Name: "closed", Path: "/closed", Root: entity.NewFileID()}
 	for _, err := range []error{
-		errOf(cp.PutUser(ctx, admin, 0, entity.Alloc{})), errOf(kvstoretest.CreateShare(ctx, cp, open)), errOf(kvstoretest.CreateShare(ctx, cp, closed)),
+		errOf(cp.PutUser(ctx, admin, 0, entity.Alloc{})), errOf(metadatatest.CreateShare(ctx, cp, open)), errOf(metadatatest.CreateShare(ctx, cp, closed)),
 		errOf(cp.SetGrant(ctx, entity.ShareGrant{Share: open.ID, Principal: admin.Principal, Access: entity.AccessAdmin}, 0)),
 		errOf(cp.SetGrant(ctx, entity.ShareGrant{Share: closed.ID, Principal: admin.Principal, Access: entity.AccessAdmin}, 0)),
 		errOf(cp.PutExportPolicy(ctx, entity.ExportPolicy{Share: closed.ID, Clients: []entity.ClientRule{

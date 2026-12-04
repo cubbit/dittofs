@@ -15,11 +15,11 @@ import (
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/bootstrap"
 	"github.com/cubbit/dittofs/pkg/keyprovider"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/google/uuid"
@@ -90,7 +90,7 @@ func TestNewRefusesAKVWithNoInstallation(t *testing.T) {
 			Logger:    slog.New(slog.NewTextHandler(t.Output(), nil)),
 		},
 	)
-	if !errors.Is(err, kvstore.ErrNotInitialised) {
+	if !errors.Is(err, metadata.ErrNotInitialised) {
 		t.Fatalf("New over an empty KV: got %v, want ErrNotInitialised", err)
 	}
 	if err := db.View(t.Context(), func(kv.Reader) error { return nil }); err == nil {
@@ -126,9 +126,9 @@ func TestNewRefusesAV1Store(t *testing.T) {
 				Logger: slog.New(slog.NewTextHandler(t.Output(), nil)),
 			})
 			switch {
-			case tc.v1 && (err == nil || err.Error() != sentence || !errors.Is(err, kvstore.ErrV1Store)):
-				t.Errorf("New over a v1 store, backend %q: got %v, want %q, still kvstore.ErrV1Store", tc.backend, err, sentence)
-			case !tc.v1 && (!errors.Is(err, kvstore.ErrForeignStore) || strings.Contains(err.Error(), "from v1")):
+			case tc.v1 && (err == nil || err.Error() != sentence || !errors.Is(err, metadata.ErrV1Store)):
+				t.Errorf("New over a v1 store, backend %q: got %v, want %q, still metadata.ErrV1Store", tc.backend, err, sentence)
+			case !tc.v1 && (!errors.Is(err, metadata.ErrForeignStore) || strings.Contains(err.Error(), "from v1")):
 				t.Errorf("New over a foreign store, backend %q: got %v, want ErrForeignStore's wording, never the v1 sentence", tc.backend, err)
 			}
 			if err := db.View(t.Context(), func(kv.Reader) error { return nil }); err == nil {
@@ -138,7 +138,7 @@ func TestNewRefusesAV1Store(t *testing.T) {
 	}
 }
 
-// New over a Badger store kvstore.Init created that has since lost its format
+// New over a Badger store metadata.Init created that has since lost its format
 // record refuses it as foreign, never with the v1 sentence: its keys are this
 // format's records, holding an Installation an operator must not be told to
 // start over from.
@@ -147,7 +147,7 @@ func TestNewRefusesAStoreThatLostItsFormatRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := kvstore.Init(t.Context(), db, uuid.New()); err != nil {
+	if err := metadata.Init(t.Context(), db, uuid.New()); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Update(t.Context(), func(tx kv.Txn) error { return tx.Delete(keys.Format) }); err != nil {
@@ -159,7 +159,7 @@ func TestNewRefusesAStoreThatLostItsFormatRecord(t *testing.T) {
 		Bootstrap: b, KV: db, Clock: sim.NewTestClock(time.Unix(0, 0)), Metrics: metrics.New("test", "test"),
 		Logger: slog.New(slog.NewTextHandler(t.Output(), nil)),
 	})
-	if !errors.Is(err, kvstore.ErrForeignStore) || strings.Contains(err.Error(), "from v1") {
+	if !errors.Is(err, metadata.ErrForeignStore) || strings.Contains(err.Error(), "from v1") {
 		t.Errorf("New over a store that lost its format record: got %v, want ErrForeignStore's wording, never the v1 sentence", err)
 	}
 }
@@ -183,7 +183,7 @@ func TestNewRefusesNoStorageKey(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := kvstore.Init(t.Context(), db, uuid.New()); err != nil {
+			if err := metadata.Init(t.Context(), db, uuid.New()); err != nil {
 				t.Fatal(err)
 			}
 			b := listening("127.0.0.1:0", "127.0.0.1:0")
@@ -321,7 +321,7 @@ func TestNewRefusesNoJournalDevice(t *testing.T) {
 		withStore func(t *testing.T, db *badgerkv.Store)
 	}{
 		{"over an initialised store", func(t *testing.T, db *badgerkv.Store) {
-			if err := kvstore.Init(t.Context(), db, uuid.New()); err != nil {
+			if err := metadata.Init(t.Context(), db, uuid.New()); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -355,7 +355,7 @@ func TestNewRefusesNoJournalDevice(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "no journal device") {
 				t.Fatalf("New with no journals (%s): got %v, want refused for naming no journal device", tc.name, err)
 			}
-			if errors.Is(err, kvstore.ErrNotInitialised) {
+			if errors.Is(err, metadata.ErrNotInitialised) {
 				t.Errorf("New with no journals (%s): got %v, which must never wrap ErrNotInitialised", tc.name, err)
 			}
 			if err := db.View(t.Context(), func(kv.Reader) error { return nil }); err == nil {

@@ -18,12 +18,12 @@ import (
 
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/keyprovider"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 )
 
 var errSealInjected = errors.New("secrets test: injected store fault")
@@ -89,15 +89,15 @@ func sealStore(t testing.TB, dir string) kv.KV {
 	return db
 }
 
-func sealControlPlane(t testing.TB, db kv.KV) kvstore.ControlPlane {
+func sealControlPlane(t testing.TB, db kv.KV) metadata.ControlPlane {
 	t.Helper()
 
 	ctx := context.Background()
-	if err := kvstore.Init(ctx, db, [16]byte{1}); err != nil {
+	if err := metadata.Init(ctx, db, [16]byte{1}); err != nil {
 		t.Fatalf("init the store: %v", err)
 	}
 
-	st, err := kvstore.Open(ctx, db)
+	st, err := metadata.Open(ctx, db)
 	if err != nil {
 		t.Fatalf("open the control plane: %v", err)
 	}
@@ -107,7 +107,7 @@ func sealControlPlane(t testing.TB, db kv.KV) kvstore.ControlPlane {
 
 func sealProvider(
 	t testing.TB,
-	cp kvstore.ControlPlane,
+	cp metadata.ControlPlane,
 	keys map[Role]keyprovider.KeyProvider,
 ) *Provider {
 	t.Helper()
@@ -148,7 +148,7 @@ func sealOwner() entity.SecretOwner {
 }
 
 // sealCommit commits s as its caller does: PutSecret inside an audited Write.
-func sealCommit(ctx context.Context, cp kvstore.ControlPlane, s entity.Secret) error {
+func sealCommit(ctx context.Context, cp metadata.ControlPlane, s entity.Secret) error {
 	meta := entity.WriteMeta{
 		Audit: &entity.AuditRecord{
 			Target: entity.ResourceRef{

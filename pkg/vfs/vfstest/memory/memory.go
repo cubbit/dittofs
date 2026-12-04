@@ -24,7 +24,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/vfs"
@@ -39,7 +39,7 @@ const SweepEvery = openstate.SweepEvery
 // recording wrapper's, so Ops is each call that may change state it served.
 type Service struct {
 	*vfstest.Mutations
-	Store   *kvstoretest.FS     // the store, with one share, its administrator and its root
+	Store   *metadatatest.FS    // the store, with one share, its administrator and its root
 	Content *contenttest.Memory // the share's content, bound
 	Clock   *sim.TestClock      // open state's and the filesystem's clock, which only a test advances
 
@@ -76,7 +76,7 @@ func WithKeytab(t testing.TB, keytab []byte) *Service {
 func NewTB(tb testing.TB) *Service {
 	tb.Helper()
 	var faults *kvtest.FaultKV
-	return over(tb, kvstoretest.NewFoldFS(tb, faultKV(&faults), entity.FoldIdentity), nil, faults)
+	return over(tb, metadatatest.NewFoldFS(tb, faultKV(&faults), entity.FoldIdentity), nil, faults)
 }
 
 // NewCaseInsensitive is New whose share compares names case-insensitively,
@@ -91,12 +91,12 @@ func NewCaseInsensitive(t *testing.T) *Service {
 func serve(t testing.TB, keytab []byte, fold entity.FoldRule) *Service {
 	t.Helper()
 	var faults *kvtest.FaultKV
-	return over(t, kvstoretest.NewFoldFS(t, faultKV(&faults), fold), keytab, faults)
+	return over(t, metadatatest.NewFoldFS(t, faultKV(&faults), fold), keytab, faults)
 }
 
 // over is the filesystem over the store fs, whose KV is faults, and whose
 // SignIn holds keytab.
-func over(t testing.TB, fs *kvstoretest.FS, keytab []byte, faults *kvtest.FaultKV) *Service {
+func over(t testing.TB, fs *metadatatest.FS, keytab []byte, faults *kvtest.FaultKV) *Service {
 	t.Helper()
 	clock := sim.NewTestClock(time.Unix(0, 0))
 	// The administrator holds a uid, so that it signs in as itself rather

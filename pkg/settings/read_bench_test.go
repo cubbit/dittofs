@@ -11,11 +11,11 @@ import (
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/prof"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/settings"
 )
 
@@ -124,8 +124,8 @@ func benchValue(name string, i int) string {
 // its timed work guards.
 type benchFixture struct {
 	db    kv.KV
-	cp    kvstore.ControlPlane
-	nodes kvstore.Nodes
+	cp    metadata.ControlPlane
+	nodes metadata.Nodes
 	table settings.Table
 
 	node   entity.NodeID
@@ -160,11 +160,11 @@ func seedBench(tb testing.TB, shares int, dense bool) benchFixture {
 
 	ctx := context.Background()
 
-	if err := kvstore.Init(ctx, db, node); err != nil {
+	if err := metadata.Init(ctx, db, node); err != nil {
 		tb.Fatal(err)
 	}
 
-	st, err := kvstore.Open(ctx, db)
+	st, err := metadata.Open(ctx, db)
 	if err != nil {
 		tb.Fatal(err)
 	}

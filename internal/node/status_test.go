@@ -16,10 +16,10 @@ import (
 	"github.com/cubbit/dittofs/internal/node"
 	"github.com/cubbit/dittofs/internal/node/nodetest"
 	"github.com/cubbit/dittofs/pkg/bootstrap"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/google/uuid"
 	dto "github.com/prometheus/client_model/go"
@@ -174,14 +174,14 @@ func TestStatusWrittenOnlyOnAChange(t *testing.T) {
 	for _, change := range []struct {
 		what string
 		make func()
-		at   func(kvstore.Counters) uint64
+		at   func(metadata.Counters) uint64
 	}{
-		{"settings change", func() { configure(t, h, storeA) }, func(c kvstore.Counters) uint64 { return c.Settings }},
+		{"settings change", func() { configure(t, h, storeA) }, func(c metadata.Counters) uint64 { return c.Settings }},
 		{"new principal", func() {
 			if _, err := h.Store().ControlPlane().PutUser(t.Context(), entity.User{Principal: entity.NewUser(), Name: "bob"}, 0, entity.Alloc{}); err != nil {
 				t.Fatalf("create a user: %v", err)
 			}
-		}, func(c kvstore.Counters) uint64 { return c.Principals }},
+		}, func(c metadata.Counters) uint64 { return c.Principals }},
 	} {
 		before := h.Node().Positions()
 		change.make()
@@ -408,14 +408,14 @@ func series(t *testing.T, h *nodetest.Harness, name, kind string) float64 {
 }
 
 // awaitRead waits for a pass to deliver the counters it read.
-func awaitRead(t *testing.T, reached <-chan kvstore.Counters) kvstore.Counters {
+func awaitRead(t *testing.T, reached <-chan metadata.Counters) metadata.Counters {
 	t.Helper()
 	select {
 	case c := <-reached:
 		return c
 	case <-time.After(10 * time.Second):
 		t.Fatal("no pass read the counters within 10 s")
-		return kvstore.Counters{}
+		return metadata.Counters{}
 	}
 }
 
@@ -441,8 +441,8 @@ func TestStatusRaisesBehindOnAFrozenApply(t *testing.T) {
 	// commits goes on with the old counters.
 	var frozen atomic.Bool
 	var past uint64
-	reached, release := make(chan kvstore.Counters, 1), make(chan struct{})
-	h := nodetest.New(t, nodetest.Watch(), nodetest.WithNew(node.NewPausing(func(c kvstore.Counters) {
+	reached, release := make(chan metadata.Counters, 1), make(chan struct{})
+	h := nodetest.New(t, nodetest.Watch(), nodetest.WithNew(node.NewPausing(func(c metadata.Counters) {
 		if frozen.Load() && c.Settings > past {
 			reached <- c
 			<-release
@@ -510,7 +510,7 @@ func TestStatusRaisesBehindOnAFrozenApply(t *testing.T) {
 // seven turns, whatever the retried passes read, and
 // config_generation_behind is raised once it passes 5 s.
 func TestStatusLagCountsFromTheFirstRead(t *testing.T) {
-	reached := make(chan kvstore.Counters, 64)
+	reached := make(chan metadata.Counters, 64)
 	// waited has a signal for each wait reconcile's loop sets on the clock.
 	// A pass drops those after its read, before it acts on it, so the first
 	// signal after a read is that pass's own.
@@ -519,7 +519,7 @@ func TestStatusLagCountsFromTheFirstRead(t *testing.T) {
 	h := nodetest.New(t, nodetest.Watch(), nodetest.WithNew(func(cfg node.Config) (*node.Node, error) {
 		fk = kvtest.NewFaultKV(cfg.KV)
 		cfg.KV = fk
-		n, err := node.NewPausing(func(c kvstore.Counters) {
+		n, err := node.NewPausing(func(c metadata.Counters) {
 			for drained := false; !drained; {
 				select {
 				case <-waited:

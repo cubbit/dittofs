@@ -8,7 +8,7 @@ import (
 
 	identitysrv "github.com/cubbit/dittofs/internal/identity"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/settings"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/vfs"
@@ -19,7 +19,7 @@ import (
 // makes alice the file's owner; alice@other.example names no one; and a file
 // whose owner was deleted has no owner spelling.
 func TestOwnerStrings(t *testing.T) {
-	store := kvstoretest.NewFS(t, memKV)
+	store := metadatatest.NewFS(t, memKV)
 	srv, err := identitysrv.New(identitysrv.Deps{Store: store.Store, Clock: sim.NewTestClock(time.Unix(0, 0))})
 	if err != nil {
 		t.Fatal(err)

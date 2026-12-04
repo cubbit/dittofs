@@ -19,10 +19,10 @@ import (
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/identity/identitytest"
 	"github.com/cubbit/dittofs/pkg/keyprovider"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/secrets"
@@ -57,8 +57,8 @@ func (f *switchFaults) At(op string, key []byte) (time.Duration, int, error) {
 // version number 1, reached through a fault wrapper, on a clock at mt0.
 type rotFixture struct {
 	clock  *sim.TestClock
-	cp     kvstore.ControlPlane
-	store  *kvstore.Store
+	cp     metadata.ControlPlane
+	store  *metadata.Store
 	p      *secrets.Provider
 	d      *identitytest.DomainController
 	faults *switchFaults
@@ -116,11 +116,11 @@ func newMachine(t *testing.T) *rotFixture {
 	t.Cleanup(func() { _ = db.Close() })
 
 	fkv := kvtest.NewFaultKV(db)
-	if err := kvstore.Init(ctx, fkv, uuid.New()); err != nil {
+	if err := metadata.Init(ctx, fkv, uuid.New()); err != nil {
 		t.Fatal(err)
 	}
 
-	st, err := kvstore.Open(ctx, fkv)
+	st, err := metadata.Open(ctx, fkv)
 	if err != nil {
 		t.Fatal(err)
 	}

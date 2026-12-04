@@ -16,11 +16,11 @@ import (
 	"github.com/cubbit/dittofs/internal/node/api/apisettings"
 	"github.com/cubbit/dittofs/internal/node/nodetest"
 	"github.com/cubbit/dittofs/pkg/health/monitor"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/sim"
 )
 
@@ -37,19 +37,19 @@ const idempotencyDeleted = "dittofs_api_idempotency_records_deleted_total"
 
 // watchSweep has the node deliver each sweep turn's Sweep answers on the
 // channel it returns. Call it before Start.
-func watchSweep(h *nodetest.Harness) <-chan []kvstore.Swept {
-	ch := make(chan []kvstore.Swept, 1024)
-	h.Node().OnSweep(func(calls []kvstore.Swept) { ch <- calls })
+func watchSweep(h *nodetest.Harness) <-chan []metadata.Swept {
+	ch := make(chan []metadata.Swept, 1024)
+	h.Node().OnSweep(func(calls []metadata.Swept) { ch <- calls })
 	return ch
 }
 
-func awaitSweep(t *testing.T, ch <-chan []kvstore.Swept) []kvstore.Swept {
+func awaitSweep(t *testing.T, ch <-chan []metadata.Swept) []metadata.Swept {
 	t.Helper()
 	return awaitSweepOr(t, ch, "no sweep turn within 10 s")
 }
 
 // awaitSweepOr is awaitSweep, failing with why when no turn ends.
-func awaitSweepOr(t *testing.T, ch <-chan []kvstore.Swept, why string) []kvstore.Swept {
+func awaitSweepOr(t *testing.T, ch <-chan []metadata.Swept, why string) []metadata.Swept {
 	t.Helper()
 	select {
 	case calls := <-ch:
@@ -100,7 +100,7 @@ func storeReached(t *testing.T, h *nodetest.Harness, at time.Time) {
 // ceiling two seconds past the clock, so the turn reads a store time over a
 // second past at: the records a test wrote while the clock stood still expire
 // within nanoseconds of each other, and are all due then.
-func sweptAt(t *testing.T, h *nodetest.Harness, ch <-chan []kvstore.Swept, at time.Time) []kvstore.Swept {
+func sweptAt(t *testing.T, h *nodetest.Harness, ch <-chan []metadata.Swept, at time.Time) []metadata.Swept {
 	t.Helper()
 	before := at.Add(-time.Millisecond)
 	d := before.Sub(h.Clock().Now())
@@ -305,7 +305,7 @@ func TestSweepClearsABacklogInOneTurn(t *testing.T) {
 		t.Fatalf("expiries %v apart, want the records written while the clock stood still", d)
 	}
 	got := sweptAt(t, h, ch, recs[0].Expires)
-	if want := []kvstore.Swept{{Idempotency: fit, More: true}, {Idempotency: 1}}; !slices.Equal(got, want) {
+	if want := []metadata.Swept{{Idempotency: fit, More: true}, {Idempotency: 1}}; !slices.Equal(got, want) {
 		t.Errorf("Sweep answers in the turn past %d records' expiry: got %+v, want %+v", fit+1, got, want)
 	}
 	for _, i := range recs {
@@ -383,7 +383,7 @@ func TestSweepBoundedWhileTheStoreHangs(t *testing.T) {
 	h.Clock().Advance(sweepInterval)
 	// The turn's call may reach the store after the clock moved, so the
 	// clock moves a second at a time until the call's bound ends the turn.
-	var calls []kvstore.Swept
+	var calls []metadata.Swept
 	hung := h.Clock().Elapsed()
 	for got := false; !got; {
 		if h.Clock().Elapsed()-hung > 2*storeBound {

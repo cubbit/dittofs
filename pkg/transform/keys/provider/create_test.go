@@ -17,11 +17,11 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cubbit/dittofs/internal/prof"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/transform/keys"
 	"github.com/cubbit/dittofs/pkg/transform/keystest"
@@ -416,12 +416,12 @@ func openBadger(t *testing.T, dir string) kv.KV {
 	return db
 }
 
-func storeOver(t *testing.T, db kv.KV) kvstore.KeyRecords {
+func storeOver(t *testing.T, db kv.KV) metadata.KeyRecords {
 	t.Helper()
 
-	s, err := kvstore.Open(context.Background(), db)
+	s, err := metadata.Open(context.Background(), db)
 	if err != nil {
-		t.Fatalf("kvstore.Open: %v", err)
+		t.Fatalf("metadata.Open: %v", err)
 	}
 	return s.KeyRecords()
 }
@@ -439,8 +439,8 @@ func TestCreateKeysFailedAndCommittedOnTheStore(t *testing.T) {
 	cfg := escrowedConfig(t)
 	inner := openBadger(t, dir)
 	db := kvtest.NewFaultKV(inner)
-	if err := kvstore.Init(ctx, db, uuid.New()); err != nil {
-		t.Fatalf("kvstore.Init: %v", err)
+	if err := metadata.Init(ctx, db, uuid.New()); err != nil {
+		t.Fatalf("metadata.Init: %v", err)
 	}
 	records := storeOver(t, db)
 	buckets := newBuckets()

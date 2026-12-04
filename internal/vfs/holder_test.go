@@ -6,8 +6,8 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/internal/vfs/authz"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -43,7 +43,7 @@ func newHolders(t *testing.T) (*shares, vfs.Handle) {
 	s := newShares(t, nil, nil)
 	s.user(t, "alice", "1000", s.share, entity.AccessReadWrite)
 	s.user(t, "bob", "1001", s.share, entity.AccessReadWrite)
-	h, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "f", kvstore.Regular(0o666))
+	h, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "f", metadata.Regular(0o666))
 	return s, h
 }
 
@@ -203,7 +203,7 @@ func TestAMarkedCallIsAuditedAsTheHolder(t *testing.T) {
 	rec := &recorder{}
 	s := newShares(t, rec, func(vfs.ShareID) authz.Policy { return authz.AuditAll })
 	s.user(t, "alice", "1000", s.share, entity.AccessReadWrite)
-	h, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "f", kvstore.Regular(0o666))
+	h, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "f", metadata.Regular(0o666))
 	v40 := s.nfs41(t, "v40", 1000, 0)
 	ref := s.confirmed(t, v40, h, entity.ReadData|entity.WriteData)
 	rec.mu.Lock()

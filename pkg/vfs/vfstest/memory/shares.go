@@ -9,7 +9,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -25,7 +25,7 @@ func (s *Service) AddShare(t *testing.T, name, path string) (vfs.ShareID, vfs.Ha
 	t.Helper()
 	sh := entity.Share{ID: entity.NewShareID(), Name: name, Path: path, Root: entity.NewFileID()}
 	cp := s.Store.Store.ControlPlane()
-	_, err := kvstoretest.CreateShare(t.Context(), cp, sh)
+	_, err := metadatatest.CreateShare(t.Context(), cp, sh)
 	must(t, err)
 	s.Content.Bind(sh.ID)
 	s.grant(t, sh.ID, s.Store.Admin.Principal, entity.AccessAdmin)

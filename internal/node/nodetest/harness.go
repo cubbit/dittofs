@@ -22,9 +22,9 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
 	"github.com/cubbit/dittofs/pkg/keyprovider"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/sim"
 )
@@ -64,7 +64,7 @@ type Harness struct {
 	cfg     node.Config
 	dir     string // Badger's directory, empty when it is in memory
 	clock   *sim.TestClock
-	store   *kvstore.Store
+	store   *metadata.Store
 }
 
 // Option changes how New builds the harness.
@@ -297,7 +297,7 @@ func (h *Harness) ProtocolKeyFile() string { return h.cfg.Bootstrap.Keys.Protoco
 
 // Store is a metadata store over the node's KV, for a test to write records
 // and read them back, as another node's would.
-func (h *Harness) Store() *kvstore.Store { return h.store }
+func (h *Harness) Store() *metadata.Store { return h.store }
 
 // openKV opens Badger as the next node's KV and closes it when the test
 // ends, so a New or Restart failing after the open leaves nothing open.
@@ -319,7 +319,7 @@ func (h *Harness) openKV(t testing.TB) {
 
 func (h *Harness) openStore(t testing.TB) {
 	t.Helper()
-	st, err := kvstore.Open(t.Context(), h.cfg.KV)
+	st, err := metadata.Open(t.Context(), h.cfg.KV)
 	if err != nil {
 		t.Fatalf("nodetest: open the store: %v", err)
 	}

@@ -10,12 +10,12 @@ import (
 
 	"github.com/cubbit/dittofs/internal/prof"
 	adaptersettings "github.com/cubbit/dittofs/pkg/adapter/settings"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/codec"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/settings"
 )
 
@@ -66,7 +66,7 @@ func portTable() settings.Table {
 // portStore is a control plane over an in-memory Badger, and that Badger,
 // which TestCheckPortsOtherOverrideReadTracked writes beneath the store.
 type portStore struct {
-	cp kvstore.ControlPlane
+	cp metadata.ControlPlane
 	db kv.KV
 }
 
@@ -86,11 +86,11 @@ func openPorts(t *testing.T) portStore {
 		}
 	})
 
-	if err := kvstore.Init(ctx, db, uuid.New()); err != nil {
+	if err := metadata.Init(ctx, db, uuid.New()); err != nil {
 		t.Fatal(err)
 	}
 
-	st, err := kvstore.Open(ctx, db)
+	st, err := metadata.Open(ctx, db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,8 +172,8 @@ func (s portStore) attempts(row entity.Setting, hook func()) (int, error) {
 
 // raw writes one setting row straight to the Badger, with no check and no
 // settings generation raised, so only a read of that very row conflicts. It
-// mirrors kvstore's settingKey for a node scope and its encodeSetting (the v1
-// row: value, generation, schema, position), both private to kvstore.
+// mirrors metadata's settingKey for a node scope and its encodeSetting (the v1
+// row: value, generation, schema, position), both private to metadata.
 func (s portStore) raw(t *testing.T, scope entity.SettingScope, key, value string, schema uint32) {
 	t.Helper()
 

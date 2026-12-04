@@ -12,8 +12,8 @@ import (
 	"github.com/cubbit/dittofs/internal/node"
 	"github.com/cubbit/dittofs/internal/node/api/auth"
 	"github.com/cubbit/dittofs/internal/node/nodetest"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 )
 
@@ -81,7 +81,7 @@ func storeOf(t testing.TB, h *nodetest.Harness) string {
 
 	b, err := json.Marshal(struct {
 		Settings map[string]string `json:"settings"`
-		Counters kvstore.Counters  `json:"counters"`
+		Counters metadata.Counters `json:"counters"`
 	}{rows, c})
 	if err != nil {
 		t.Fatal(err)

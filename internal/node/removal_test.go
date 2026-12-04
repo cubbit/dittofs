@@ -14,11 +14,11 @@ import (
 
 	"github.com/cubbit/dittofs/internal/node"
 	"github.com/cubbit/dittofs/internal/node/nodetest"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/sim"
@@ -63,7 +63,7 @@ func createFiles(t *testing.T, h *nodetest.Harness, sh entity.Share, n int) []en
 	files := make([]entity.File, n)
 	for i := range files {
 		var err error
-		if _, files[i], err = h.Store().Namespace().Create(t.Context(), anAdmin, entity.NewHandle(sh.ID, sh.Root), fmt.Appendf(nil, "f%d", i), kvstore.Regular(0o644)); err != nil {
+		if _, files[i], err = h.Store().Namespace().Create(t.Context(), anAdmin, entity.NewHandle(sh.ID, sh.Root), fmt.Appendf(nil, "f%d", i), metadata.Regular(0o644)); err != nil {
 			t.Fatalf("create a file in share %s: %v", sh.Name, err)
 		}
 	}
@@ -264,8 +264,8 @@ func TestAShardRecordedBeforeStep3IsRefused(t *testing.T) {
 	sh := createShare(t, h, "a", storeA)
 	op := deleteShare(t, h, sh)
 	err := h.Store().Nodes().RecordShardRemoval(t.Context(), sh.ID, sh.Shard, entity.TagOffloaded)
-	if !errors.Is(err, kvstore.ErrRemovalOrder) {
-		t.Fatalf("the shard recorded offloaded at the mark: got %v, want %v", err, kvstore.ErrRemovalOrder)
+	if !errors.Is(err, metadata.ErrRemovalOrder) {
+		t.Fatalf("the shard recorded offloaded at the mark: got %v, want %v", err, metadata.ErrRemovalOrder)
 	}
 	if s := opState(t, h, op.ID); s != entity.OpPending {
 		t.Fatalf("the deletion after the refused record: got %v, want pending", s)
@@ -286,7 +286,7 @@ func TestAShardRecordedBeforeStep3IsRefused(t *testing.T) {
 func TestAnUnbindClearsTheRunningSetAndTheRefusals(t *testing.T) {
 	var hold atomic.Bool
 	release := make(chan struct{})
-	h := nodetest.New(t, nodetest.Watch(), nodetest.WithNew(node.NewPausing(func(kvstore.Counters) {
+	h := nodetest.New(t, nodetest.Watch(), nodetest.WithNew(node.NewPausing(func(metadata.Counters) {
 		if hold.Load() {
 			<-release
 		}

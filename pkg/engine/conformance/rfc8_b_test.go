@@ -11,8 +11,8 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -20,7 +20,7 @@ import (
 func secondFile(t *testing.T, f *enginetest.Fixture, name string) entity.FileID {
 	t.Helper()
 
-	_, file := f.FS.Create(t, f.FS.Admin, f.SecondRoot, name, kvstore.Regular(0o644))
+	_, file := f.FS.Create(t, f.FS.Admin, f.SecondRoot, name, metadata.Regular(0o644))
 
 	return file.ID
 }

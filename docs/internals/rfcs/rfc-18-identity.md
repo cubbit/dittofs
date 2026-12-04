@@ -484,7 +484,7 @@ reaches calls forwarded from every node.
 package identity // internal/identity
 
 type Deps struct {
-	Store      Store               // the node passes its *kvstore.Store unchanged, as vfs.Deps.Meta (RFC 17 §2.3)
+	Store      Store               // the node passes its *metadata.Store unchanged, as vfs.Deps.Meta (RFC 17 §2.3)
 	Secrets    SecretProvider      // RFC 13 §7: keytab, NT hashes, API password hashes, the bind credential, the machine-account password
 	Logons     LogonSink           // RFC 25 §4.1's logon stream
 	Issuers    IssuerKeys          // fetches each OpenID Connect issuer's keys over verified TLS (§8.2)
@@ -497,8 +497,8 @@ type Deps struct {
 // Store is the store's calls identity makes, declared here. It has no Close,
 // so the server cannot close what it was handed.
 type Store interface {
-	Principals() kvstore.Principals     // RFC 16 §3's lookups and a user's record
-	ControlPlane() kvstore.ControlPlane // its Write: the control-plane records identity writes, each with its audit record
+	Principals() metadata.Principals     // RFC 16 §3's lookups and a user's record
+	ControlPlane() metadata.ControlPlane // its Write: the control-plane records identity writes, each with its audit record
 }
 
 // New takes no settings and starts nothing. *Server implements Authenticator,
@@ -527,7 +527,7 @@ with the first code that reads it, so an early build holds fewer.
 `Principals`, `ControlPlane`, `Records` and `Minter` are RFC 16 §3's views,
 defined there once. `Store` gains a view with the first code that calls it, as
 `Deps` gains a field, so `Records` and `Minter` join it with their first
-callers; the node's `*kvstore.Store` implements every view, so it satisfies
+callers; the node's `*metadata.Store` implements every view, so it satisfies
 `Store` whatever it holds. identity writes through two of them. A `Minter`
 write is one batch of new principal records (§4.1's mint): it never overwrites
 a record, allocates the IDs it is told to inside its one transaction, raises

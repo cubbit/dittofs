@@ -11,8 +11,8 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -361,10 +361,10 @@ func readsRemoved(t *testing.T, f *enginetest.Fixture, id entity.FileID) {
 }
 
 // unfinishedOf is the removals of the share's shard not yet pruned.
-func unfinishedOf(t *testing.T, f *enginetest.Fixture) []kvstore.UnfinishedRemoval {
+func unfinishedOf(t *testing.T, f *enginetest.Fixture) []metadata.UnfinishedRemoval {
 	t.Helper()
 
-	var out []kvstore.UnfinishedRemoval
+	var out []metadata.UnfinishedRemoval
 
 	for u, err := range f.FS.Store.Content().UnfinishedRemovals(t.Context(), f.Share.ID, 0) {
 		if err != nil {

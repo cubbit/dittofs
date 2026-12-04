@@ -112,14 +112,14 @@ func TestImportRuleWalksTestsTransitively(t *testing.T) {
 
 	want := []string{
 		"pkg/carver reaches example.com/lib through pkg/metadata/entity, which row pkg/carver does not allow",
-		"pkg/carver reaches pkg/metadata/kvstore through pkg/metadata/entity, which row pkg/carver does not allow",
+		"pkg/carver reaches pkg/metadata through pkg/metadata/entity, which row pkg/carver does not allow",
 		"pkg/carver/carve [test] reaches example.com/lib through pkg/carver -> pkg/metadata/entity, which row pkg/carver/carve does not allow",
-		"pkg/carver/carve [test] reaches pkg/metadata/kvstore, which row pkg/carver/carve does not allow",
+		"pkg/carver/carve [test] reaches pkg/metadata, which row pkg/carver/carve does not allow",
 		"pkg/carver/carve reaches example.com/lib through pkg/carver -> pkg/metadata/entity, which row pkg/carver/carve does not allow",
-		"pkg/carver/carve reaches pkg/metadata/kvstore through pkg/carver -> pkg/metadata/entity, which row pkg/carver/carve does not allow",
+		"pkg/carver/carve reaches pkg/metadata through pkg/carver -> pkg/metadata/entity, which row pkg/carver/carve does not allow",
 		"pkg/carver/carve_test [test] reaches example.com/lib through pkg/carver/carve [test] -> pkg/carver -> pkg/metadata/entity, which row pkg/carver/carve does not allow",
 		"pkg/carver/carve_test [test] reaches pkg/block/carver, which row pkg/carver/carve does not allow",
-		"pkg/carver/carve_test [test] reaches pkg/metadata/kvstore through pkg/carver/carve [test], which row pkg/carver/carve does not allow",
+		"pkg/carver/carve_test [test] reaches pkg/metadata through pkg/carver/carve [test], which row pkg/carver/carve does not allow",
 		"pkg/carver/stray has no row",
 	}
 	if got := archtest.Check(table, graphs...); !slices.Equal(got, want) {
@@ -158,8 +158,8 @@ func TestImportRuleRefuses(t *testing.T) {
 			m("pkg/carver/carve"): {m("pkg/carver"), m("internal/blake3"), m("pkg/settings")},
 		}, []string{"pkg/carver/carve reaches pkg/settings, which row pkg/carver/carve does not allow"}},
 		{"a test importing a store", m("pkg/carver/carve [test]"), map[string][]string{
-			m("pkg/carver/carve [test]"): {m("pkg/carver"), m("internal/archtest"), m("pkg/metadata/kvstore")},
-		}, []string{"pkg/carver/carve [test] reaches pkg/metadata/kvstore, which row pkg/carver/carve does not allow"}},
+			m("pkg/carver/carve [test]"): {m("pkg/carver"), m("internal/archtest"), m("pkg/metadata")},
+		}, []string{"pkg/carver/carve [test] reaches pkg/metadata, which row pkg/carver/carve does not allow"}},
 		{"production importing the architecture tests' support", m("pkg/carver/carve"), map[string][]string{
 			m("pkg/carver/carve"): {m("internal/archtest")},
 		}, []string{"pkg/carver/carve reaches internal/archtest, which row pkg/carver/carve does not allow"}},
@@ -168,8 +168,8 @@ func TestImportRuleRefuses(t *testing.T) {
 		}, []string{"pkg/carver/assembler reaches pkg/block/carver, which row pkg/carver/assembler does not allow"}},
 		{"the root reaching a store through the entity package", m("pkg/carver"), map[string][]string{
 			m("pkg/carver"):          {m("pkg/metadata/entity")},
-			m("pkg/metadata/entity"): {m("pkg/metadata/kvstore")},
-		}, []string{"pkg/carver reaches pkg/metadata/kvstore through pkg/metadata/entity, which row pkg/carver does not allow"}},
+			m("pkg/metadata/entity"): {m("pkg/metadata")},
+		}, []string{"pkg/carver reaches pkg/metadata through pkg/metadata/entity, which row pkg/carver does not allow"}},
 		{"the root reaching a library through the entity package", m("pkg/carver"), map[string][]string{
 			m("pkg/carver"):          {m("pkg/metadata/entity")},
 			m("pkg/metadata/entity"): {"github.com/klauspost/compress/zstd"},

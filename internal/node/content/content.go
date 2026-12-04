@@ -15,8 +15,8 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -27,7 +27,7 @@ import (
 type Params struct {
 	Node    entity.NodeID
 	Devices []string // one journal directory per device
-	Store   *kvstore.Store
+	Store   *metadata.Store
 	Clock   engine.Clock
 	Logger  *slog.Logger
 	// Tracer is the host's tracer, nil when tracing is off. Composed into

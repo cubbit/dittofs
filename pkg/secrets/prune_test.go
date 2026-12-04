@@ -9,17 +9,17 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 )
 
 // pruneFixture is a resolve fixture with the store opened beside it, so a
 // test can register nodes and write their statuses.
 type pruneFixture struct {
 	*resolveFixture
-	st *kvstore.Store
+	st *metadata.Store
 }
 
 func newPruneFixture(t *testing.T) *pruneFixture {
@@ -27,7 +27,7 @@ func newPruneFixture(t *testing.T) *pruneFixture {
 
 	f := newResolveFixture(t)
 
-	st, err := kvstore.Open(context.Background(), f.db)
+	st, err := metadata.Open(context.Background(), f.db)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
