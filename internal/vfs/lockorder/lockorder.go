@@ -1,5 +1,6 @@
 // Package lockorder takes the locks a call needs in the one order every call
-// takes them: the admission locks of every file it touches, then fold
+// takes them: the admission locks of every file it touches, shared for a call
+// that only reads a file's content, then fold
 // admission at every directory whose deltas or own attributes it changes,
 // then the accept locks of every file it draws a version for, each kind in
 // file-ID order. Since every call takes them in that order, no two calls each
@@ -16,13 +17,15 @@ import (
 // Key names the file a lock is held on: its file ID's bytes.
 type Key [16]byte
 
-// Set is every lock one call takes. A key may repeat, within a list or, for a
-// directory, across Enter and Drain, where Drain wins.
+// Set is every lock one call takes. A key may repeat, within a list or across
+// AdmitRead and Admit, where Admit wins, or, for a directory, across Enter and
+// Drain, where Drain wins.
 type Set struct {
-	Admit  []Key // admission locks: the outer level of each file's open-state step
-	Enter  []Key // fold admission, shared: a create, link or rename writing the directory's deltas
-	Drain  []Key // fold admission, draining: a fold, the directory's own attribute change, a rename moving it, a recount
-	Accept []Key // accept locks: the files the call draws a version for
+	Admit     []Key // admission locks: the outer level of each file's open-state step
+	AdmitRead []Key // admission locks, shared: a call that only reads a file's content, its size or its allocation
+	Enter     []Key // fold admission, shared: a create, link or rename writing the directory's deltas
+	Drain     []Key // fold admission, draining: a fold, the directory's own attribute change, a rename moving it, a recount
+	Accept    []Key // accept locks: the files the call draws a version for
 }
 
 // Locks is the filesystem's three lock tables. The zero value is ready.
@@ -48,7 +51,7 @@ func (l *Locks) Admission(f Key) (unlock func()) {
 // already keep and changes nothing.
 func (l *Locks) Waiters(s Set) int {
 	n := 0
-	for _, w := range [][]lockOf{ordered(&l.admit, nil, s.Admit), ordered(&l.fold, s.Enter, s.Drain), ordered(&l.accept, nil, s.Accept)} {
+	for _, w := range [][]lockOf{ordered(&l.admit, s.AdmitRead, s.Admit), ordered(&l.fold, s.Enter, s.Drain), ordered(&l.accept, nil, s.Accept)} {
 		for _, o := range w {
 			n += o.t.waiters(o.k)
 		}
@@ -73,7 +76,7 @@ type lockOf struct {
 // and fold admission it needs.
 func (l *Locks) Take(ctx context.Context, s Set) (release func(), err error) {
 	var want []lockOf
-	want = append(want, ordered(&l.admit, nil, s.Admit)...)
+	want = append(want, ordered(&l.admit, s.AdmitRead, s.Admit)...)
 	want = append(want, ordered(&l.fold, s.Enter, s.Drain)...)
 	want = append(want, ordered(&l.accept, nil, s.Accept)...)
 

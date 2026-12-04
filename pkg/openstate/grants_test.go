@@ -805,6 +805,35 @@ func TestRebind(t *testing.T) {
 	}
 }
 
+// A rebind by another principal is refused even when it would change
+// nothing: the owner is checked before the reach is compared.
+func TestARebindChangingNothingIsStillOnlyTheOwners(t *testing.T) {
+	f := newFixture(t)
+	a := f.caller(t, nfs("host-a", 1, entity.NewUser()))
+
+	other := Caller{Client: a.Client, Principal: entity.NewUser()}
+	if err := f.Rebind(ctx, other, entity.NodeID{}); !errors.Is(err, ErrNotYours) {
+		t.Errorf("a rebind by another principal to the node already held: %v, want ErrNotYours",
+			err)
+	}
+}
+
+// A rebind of a released client is stale, even to the node a zero record
+// would name: the record is read before the reach is compared.
+func TestARebindOfAReleasedClientIsStale(t *testing.T) {
+	f := newFixture(t)
+	alice := entity.NewUser()
+	a := f.caller(t, nfs("host-a", 1, alice))
+
+	if err := f.Destroy(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.Rebind(ctx, a, entity.NodeID{}); !errors.Is(err, ErrStaleClient) {
+		t.Errorf("a rebind of a released client: %v, want ErrStaleClient", err)
+	}
+}
+
 // The holder's own I/O and changes recall nothing; another client's change
 // recalls every caching, its read write caching alone, and its write every
 // caching.

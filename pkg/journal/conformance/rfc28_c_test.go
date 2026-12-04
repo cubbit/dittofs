@@ -1829,8 +1829,13 @@ func TestRFC28C_SparesAreReAdopted(t *testing.T) {
 var spareSteps = []string{kit.OpCreate, kit.OpAllocate, kit.OpWrite, kit.OpSync, kit.OpRename}
 
 // wantWholeOrAbsent fails the test unless the directory holds no temporary
-// spare, every spare is at its cap, and the storage allocated covers every
-// segment file's size, so no segment was adopted short or sparse.
+// spare and every spare's durable image is at its cap, so no spare was
+// adopted short. A spare's content is not held to wholeness here, and a
+// segment file's image is not held to any size: after a crash it ends at its
+// last synced record, and a hole the seam's sparse Allocate left reads as
+// zeros exactly as on a device, so nothing this row could read of a file
+// names a defect in it — the door the spares are adopted through holds the
+// refusal the journal's own allocation query owes, in the recovery phase.
 func wantWholeOrAbsent(t *testing.T, f *journaltest.Fixture) {
 	t.Helper()
 
@@ -1838,17 +1843,20 @@ func wantWholeOrAbsent(t *testing.T, f *journaltest.Fixture) {
 		t.Fatalf("temporary spares %v survive the open; it unlinks every one it finds", tmps)
 	}
 
-	var total int64
-	for _, name := range segmentFiles(t, f) {
-		total += int64(len(durable(t, f, name)))
-	}
+	// decision: no sparseness check stands here: the seam models crash
+	// durability, not allocation — its Allocate sets a file's size without
+	// reserving blocks, so the blocks-versus-bytes check this row once ran
+	// could never hold under it, and a hole in a spare answers nothing the
+	// seam itself could see, only the not-whole a test's fault names. The
+	// open's refusal of a candidate the journal's own Allocated query
+	// answers not whole is held by the recovery phase, by
+	// TestSparesPhaseUnlinksACandidateTheQueryAnswersNotWhole. Overturned by
+	// a seam that models allocation, whose Allocated answer then belongs in
+	// a check like this one.
 	for _, name := range spareNames(t, f) {
 		if size := len(durable(t, f, name)); size != journaltest.FixtureSegmentCap {
-			t.Fatalf("spare %s is %d bytes, want its cap %d", name, size, journaltest.FixtureSegmentCap)
+			t.Fatalf("spare %s is %d bytes durable, want its cap %d: a spare was adopted short", name, size, journaltest.FixtureSegmentCap)
 		}
-	}
-	if got := f.Allocated(); got < total {
-		t.Fatalf("%d bytes allocated for %d bytes of segment files: a segment is not fully allocated", got, total)
 	}
 }
 
@@ -1862,6 +1870,13 @@ func wantWholeOrAbsent(t *testing.T, f *journaltest.Fixture) {
 // decision: the last subtest, a temporary spare whose entry another
 // operation's directory sync made durable, checks that the open unlinks it
 // and draws the next spare's id above it: the row's last two sentences.
+//
+// decision: the nothing-sparse half is the recovery phase's, for this seam
+// models crash durability and not allocation, so a hole answers nothing the
+// check could read: the open's unlink of a candidate its Allocated query
+// answers not whole is held by
+// TestSparesPhaseUnlinksACandidateTheQueryAnswersNotWhole, and this row sees
+// the short and the absent only.
 //
 // decision: the zero-fill step is waited for at the spare's first write or
 // at its sync, whichever comes first, since a platform's allocation call may

@@ -129,6 +129,19 @@ func TestMutationsRecordsACancelLocksWaiter(t *testing.T) {
 	}
 }
 
+// A ChannelDown is recorded with the client whose back channel was lost.
+func TestMutationsRecordsAChannelDownsClient(t *testing.T) {
+	rec := vfstest.RecordMutations(vfstest.Null{})
+	if err := rec.ChannelDown(t.Context(), vfs.Call{}, 5); err != nil {
+		t.Fatalf("ChannelDown: %v", err)
+	}
+
+	want := []vfstest.Mutation{{Op: vfs.OpChannelDown, Client: 5}}
+	if got := rec.Calls(); !reflect.DeepEqual(got, want) {
+		t.Errorf("Calls = %+v, want %+v", got, want)
+	}
+}
+
 // A FreeState answered a revoked reference by a fault under the wrapper is
 // recorded with its client, its reference and that very answer.
 func TestMutationsRecordsAFreeStatesReferenceAndRevokedAnswer(t *testing.T) {

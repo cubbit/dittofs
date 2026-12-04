@@ -200,6 +200,31 @@ func (c controlTx) Quota(share entity.ShareID, p entity.Principal) (entity.Quota
 	return quotaIn(c.tx, share, QuotaTarget{Principal: p})
 }
 
+// ShareLive reads the share's state row once, tracked: false when there is
+// none, true for an enabled or quiesced share, ErrStale for any other state.
+//
+// decision: the states that pass are listed, so a state this binary does not
+// know is refused as ShareState.Gate refuses it, not admitted as liveShare,
+// which names only the removing and retired ones, would. A quiesced share
+// passes: Gate would delay it, but a setting write is not held by it.
+func (c controlTx) ShareLive(id entity.ShareID) (bool, error) {
+	b, ok, err := get(c.tx, shareKey(id, keys.SSt))
+	if err != nil || !ok {
+		return false, err
+	}
+
+	st, err := decodeState(b)
+	if err != nil {
+		return false, err
+	}
+
+	if st.State != entity.ShareEnabled && st.State != entity.ShareQuiesced {
+		return false, entity.ErrStale
+	}
+
+	return true, nil
+}
+
 func (c controlTx) Share(id entity.ShareID) (entity.Share, bool, error) {
 	s, err := shareIn(c.tx, id)
 	if errors.Is(err, kv.ErrNotFound) {

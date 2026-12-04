@@ -11,13 +11,14 @@ import (
 )
 
 // member is one decoded member of a compound: its row, its invocation, its
-// reply bound, as its room in the compound's record left it, and whether the
-// drain refuses it.
+// reply bound, as its room in the compound's record left it, whether that room
+// already lowered it, and whether the drain refuses it.
 type member struct {
 	op      *Op
 	inv     Invocation
 	bound   int
 	room    int  // the room its hook was handed at the second ask, handed again just before it runs
+	short   bool // its second ask already answered less than its first, and counted it
 	refused bool // judged while draining: its role is none (§4.7)
 }
 
@@ -207,6 +208,7 @@ func (p *pipeline) compound(tr *track, h Header, r *Request, tb *OpTable, row *O
 		}
 		if b < m.bound {
 			shortened++
+			m.short = true
 		}
 		m.bound, n = b, n+b
 	}
@@ -225,8 +227,9 @@ func (p *pipeline) compound(tr *track, h Header, r *Request, tb *OpTable, row *O
 	//
 	// ponytail: one reservation of the summed bounds, held whole while the
 	// compound runs, as §4.3 has it, so four such compounds still fill the
-	// pool until each client's turns bound its share. Check what is left of
-	// the session's reply size when the slots bring that limit.
+	// pool until each client's turns bound its share. The reservation is
+	// sized before SEQUENCE sets the session's reply budget: release what the
+	// third ask frees when a profile shows the pool held by that excess.
 	case p.sh.reply.Charge(n) > p.sh.reply.Ceiling()/4:
 		big = fmt.Errorf("%w: a compound's reply of %d bytes", ErrReplyTooBig, n)
 	}
@@ -509,8 +512,9 @@ func (p *pipeline) compound(tr *track, h Header, r *Request, tb *OpTable, row *O
 // is mapped as no error. notFailure is a NotFailure row's status, past which
 // the compound runs its next member. ran says the member ran as the
 // duplicate-request cache counts it: its handler was called and answered no
-// error, or one its table maps to a status other than the fault, ErrDelay
-// and a refusal before the handler never counted among them (§4.7). Its
+// error, or one its table maps to a status other than the fault, ErrDelay,
+// the close's own cancel and a refusal before the handler never counted
+// among them (§4.7). Its
 // runs of route, resolve_ids and map_error are added to sum. closed is whether
 // the close had cancelled the request when the member ended, read once for cut
 // and send.
@@ -534,6 +538,12 @@ func (p *pipeline) member(
 			} else if b > m.bound {
 				err = fmt.Errorf("%w: a member's bound passes what it reserved", ErrReplyTooBig)
 				tooBig = true
+			} else if b < m.bound && !m.short {
+				// decision: counted when the bound is lowered, before the member's
+				// expiry check and its handler, as the second ask counts before any
+				// member runs, so a READ refused after this still counts. Move both
+				// counts past the handler if the metric must mean reads answered short.
+				mts.readsShortened(1)
 			}
 		}
 		if err == nil && p.expired(r) && !m.op.Expired && roleOf(m.op, m.inv, r) != RoleRelease {
@@ -571,7 +581,10 @@ func (p *pipeline) member(
 		s, send, notFailure = p.mapped(tr, errs, err, m.op, v, true)
 	}
 
-	ran = called && !errors.Is(err, vfs.ErrDelay) && (err == nil || s != errs.fault)
+	// The close's own cancel is no result: a member it cut short did not run,
+	// so a compound with nothing else Cacheable that ran is dropped and its
+	// retransmission runs again (RFC 20 section 6.5).
+	ran = called && !p.endedByClose(err) && !errors.Is(err, vfs.ErrDelay) && (err == nil || s != errs.fault)
 
 	sum.add(stageMapError, p.since(tr))
 
@@ -581,7 +594,7 @@ func (p *pipeline) member(
 	// A member sees the close once: a cancel landing between two reads would
 	// have it cut and sent at the same time, or neither.
 	closed = tr.ctx.Err() != nil
-	cut = send && ran && closed && !p.endedByClose(err)
+	cut = send && ran && closed
 
 	if p.memberGap != nil {
 		p.memberGap(tr.ctx)

@@ -315,8 +315,9 @@ type settingDoc struct {
 // settingScopes are the scopes a setting is written at, each with the path
 // of its collection, the right its writes ask, the scope its path's ID
 // names, and, for a scope of a record, whether that record exists, read in
-// the write's transaction, so no setting is written for a node, namespace
-// or store that has none. A share's is the store's own check of the share.
+// the write's transaction, so no setting is written for a node, namespace,
+// store or share that has none. A share being removed or retired is refused
+// stale there, before the table judges the write.
 var settingScopes = []struct {
 	path   string
 	right  auth.Right
@@ -336,7 +337,12 @@ var settingScopes = []struct {
 		_, ok, err := tx.Setting(storeScope(id), storeEndpoint)
 		return ok, err
 	}},
-	{"/api/v1/shares/{id}/settings", auth.Shares, scopeOf(entity.ScopeShare), nil},
+	{
+		"/api/v1/shares/{id}/settings", auth.Shares, scopeOf(entity.ScopeShare),
+		func(tx entity.ControlPlaneTx, id [16]byte) (bool, error) {
+			return tx.ShareLive(entity.ShareID(id))
+		},
+	},
 }
 
 func scopeOf(k entity.ScopeKind) func([16]byte) entity.SettingScope {
@@ -366,8 +372,8 @@ const maxSettingKey = 255
 // on, and answers 202 with the NT-hash deletion it starts; one of its
 // identity.netbios_name is refused 409 joined while the installation is
 // joined. A
-// share-scoped setting of a share being removed is refused stale by the
-// store.
+// share-scoped setting of a share being removed or retired is refused
+// stale, ahead of the table.
 func settingRoutes() []route {
 	var out []route
 	for _, sc := range settingScopes {

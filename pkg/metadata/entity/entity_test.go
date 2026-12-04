@@ -172,6 +172,39 @@ func TestShareStateGate(t *testing.T) {
 	}
 }
 
+// A format a node holds a range for and the installation records no version
+// of reads as its first one; the store format is never filled in, and the
+// entries the installation holds stay as they are, the map it got unchanged.
+func TestActiveVersions(t *testing.T) {
+	active := map[Format]uint32{FormatJournal: 2}
+	formats := map[Format]VersionRange{
+		FormatStore:   {1, 1},
+		FormatJournal: {1, 2},
+		FormatBlock:   {1, 1},
+	}
+
+	got := ActiveVersions(active, formats)
+	want := map[Format]uint32{FormatJournal: 2, FormatBlock: FormatBlock.FirstVersion()}
+
+	if len(got) != len(want) {
+		t.Fatalf("ActiveVersions = %v, want %v", got, want)
+	}
+
+	for f, v := range want {
+		if got[f] != v {
+			t.Errorf("ActiveVersions[%s] = %d, want %d", f, got[f], v)
+		}
+	}
+
+	if len(active) != 1 {
+		t.Errorf("ActiveVersions changed its input: %v", active)
+	}
+
+	if got := ActiveVersions(nil, nil); len(got) != 0 {
+		t.Errorf("ActiveVersions(nil, nil) = %v, want none", got)
+	}
+}
+
 func TestClientRuleValid(t *testing.T) {
 	cidr := ClientMatch{CIDR: netip.MustParsePrefix("10.0.0.0/8")}
 	for _, c := range []struct {
@@ -242,5 +275,24 @@ func TestSettingRefDistinct(t *testing.T) {
 	}
 	if a, b := SettingRef(node, "ab"), SettingRef(node, "ab"); string(a.ID) != string(b.ID) {
 		t.Errorf("one setting named twice: %x and %x, want equal", a.ID, b.ID)
+	}
+}
+
+// Every known format reads as version 1 while the installation records no
+// entry for it, and a format this binary does not know has none.
+func TestFormatFirstVersion(t *testing.T) {
+	for _, c := range []struct {
+		f    Format
+		want uint32
+	}{
+		{FormatStore, 1},
+		{FormatJournal, 1},
+		{FormatBlock, 1},
+		{FormatSettings, 1},
+		{200, 0},
+	} {
+		if got := c.f.FirstVersion(); got != c.want {
+			t.Errorf("%s first version: %d, want %d", c.f, got, c.want)
+		}
 	}
 }

@@ -67,6 +67,15 @@ const callbackDeadline = 35 * time.Second
 // grantRetry is how long a lock grant the client did not answer waits before
 // it is sent again, and how often a recall not yet sent, or whose send
 // failed, looks for a new path to send it through.
+//
+// decision: one fixed interval for every protocol's grant, NLM's and SMB's
+// alike, with no backoff. Each resend waits for the send before it to end,
+// answered or not, bounded by callbackDeadline, so a host that stays silent
+// is sent at most one grant per grantRetry plus the send's own wait, and
+// resending stops at grantResendFor or nlmGrantFor; a backoff would only
+// delay the grant reaching a host that comes back, while its lock is held for
+// it. Grow the interval with each resend if hosts or clients are seen
+// flooded by resends, or the resends' own load shows up on the node.
 const grantRetry = 10 * time.Second
 
 // grantResendFor is how long after its first send an unanswered lock grant

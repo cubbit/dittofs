@@ -9,6 +9,7 @@ package helpers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -160,6 +161,23 @@ func Start(t *testing.T) Server {
 	p := served.Placeholders()
 	nfs, _ := strconv.Atoi(p["nfs-port"])
 	return Server{Addr: p["server"], NFSPort: nfs, API: served.Client()}
+}
+
+// Restart stops the server cleanly and starts it again over what it kept,
+// signed in again. Its NFS adapter binds a new port, so a mount made before
+// it names a server that is gone: a test unmounts first, and mounts again
+// after it.
+func Restart(ctx context.Context) error {
+	if served == nil {
+		return errors.New("no server: the package's TestMain must call helpers.Run")
+	}
+	if err := served.Halt(); err != nil {
+		return fmt.Errorf("stopping the server: %w", err)
+	}
+	if err := served.Restart(ctx); err != nil {
+		return fmt.Errorf("starting the server again: %w", err)
+	}
+	return nil
 }
 
 // call is a context for one API call, which a test's cleanup makes too,

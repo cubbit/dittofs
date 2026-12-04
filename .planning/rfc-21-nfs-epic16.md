@@ -356,8 +356,10 @@ so that subtasks and tests can cite them. A section cited with no RFC named is R
   §6.2, point 5).
 - **D3. The composed node's crash and faults are the journal kit's seam and the store's fault
   wrapper, below the node.** `nodetest.Faults()` builds the journal device behind a `kit.Seam` and
-  the KV behind `kvtest.FaultKV`; `Crash` abandons the node without `Stop`, crashes the seam, which
-  drops what no sync covered, and builds a node again over what is left, as `journaltest.Fixture`'s
+  the KV behind `kvtest.FaultKV`; `Crash` fences the dead node's store and reports its later writes
+  and syncs done and loses them, then stops it, which only frees its goroutines and its ports (a node abandoned
+  without `Stop` would keep its NFS port and leak into the next row's leak check), crashes the
+  seam, which drops what no sync covered, and builds a node again over what is left, as `journaltest.Fixture`'s
   `Crash` does for a journal alone. No node-level fault seam is added: `node.Config.Fault` is a row
   of RFC 23's implementation plan's deferral ledger, not this epic's. A `decision:` marker at
   `Faults` says a fault reaches the node only through its storage, and should be withdrawn if a row
@@ -429,8 +431,9 @@ so that subtasks and tests can cite them. A section cited with no RFC named is R
 ```text
 internal/node/nodetest/
   harness.go                   T16.1  Faults option, Seam, KV, Crash (D3)
-  harness_test.go              T16.1  a crash drops unsynced bytes; a fault reaches the node
+  harness_test.go              T16.1  the harness's tests again under Faults, nothing scheduled
 internal/node/
+  faults_test.go               T16.1  a crash drops unsynced bytes; a fault reaches the service
   nfs_durability_test.go       T16.2  §9.1 rows, full journal, N17, N23
   nfs_identity_v4_test.go      T16.3  RFC 18 Tier 2 over NFSv4, §8.1, §11.1, §11.3 admin steps
   nfs_restart_test.go          T16.4  restart, grace, revoke, NLM grace, SM_NOTIFY, reconnect
@@ -483,19 +486,22 @@ in a subtask (§9, gap 8).
     and the metadata KV wrapped in `kvtest.FaultKV`, on disk (not with `InMemory`);
   - `func (h *Harness) Seam() *kit.Seam` and `func (h *Harness) KV() *kvtest.FaultKV`, for a row to
     schedule a failed sync, hold a sync or a commit, fill the device, or fail an index read;
-  - `func (h *Harness) Crash(t testing.TB, opts ...kit.CrashOption)`: the node abandoned without
-    `Stop`, the seam crashed, and a node built again over the same directories.
+  - `func (h *Harness) Crash(t testing.TB, opts ...kit.CrashOption)`: the dead node's store fenced
+    and its writes and syncs reported done and lost, the node stopped, the seam crashed, and a node built again
+    over the same directories (D3). A call a row holds on the seam must be released before `Crash`
+    returns, since the dead node's stop waits for it.
   Consumed by T16.2, T16.3 and T16.14, and by RFC 22's epic 16.
 - **Acceptance criteria:**
   - After a write the journal synced and one it did not, `Crash` reopens a node that reads the
     first and not the second.
   - A fault scheduled on the seam or set on the KV reaches the node's service calls; with none set,
     the node behaves as without `Faults`.
-- **Tests:** in `harness_test.go`, at the service the adapters call: a file written and synced,
+- **Tests:** in `internal/node`'s `faults_test.go`, at the service the adapters call (the service
+  is reachable only from that package's tests): a file written and synced,
   another written unsynced, then `Crash`, read back (catches a crash that is a clean stop, which
   keeps the unsynced bytes); a KV fault on one read failing the next `GetAttr` (catches a wrapper not
-  on the node's path); the node's own harness tests run again under `Faults` with nothing scheduled
-  (catches a wrapper that changes behaviour). Kind 3 doubles around the real journal and store.
+  on the node's path); in `harness_test.go`, the node's own harness tests run again under `Faults`
+  with nothing scheduled (catches a wrapper that changes behaviour). Kind 3 doubles around the real journal and store.
 
 ### T16.2 Durability and capacity on the composed node
 

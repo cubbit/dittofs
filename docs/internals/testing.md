@@ -1319,6 +1319,7 @@ Flags:
       --smb21[=true|false]                        run the suite's smb21 option
       --smoke[=true|false]                        run the suite's smoke option
       --stress[=true|false]                       run the suite's stress option
+      --stress-scenarios[=true|false]             run the suite's stress-scenarios option
       --tier string                               run at tier T, or at a suite's own tier when wider: it sets args, env and select (default "pr")
       --transform-allocs[=true|false]             run the suite's transform-allocs option
       --vfs-allocs[=true|false]                   run the suite's vfs-allocs option

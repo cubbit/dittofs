@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"errors"
 	"net"
 	"path/filepath"
 	"slices"
@@ -494,6 +495,10 @@ func (s *keySpec) check(v any, c check) (any, bool) {
 		return int(d / (24 * time.Hour)), true
 	case kindSizeMiB:
 		n, err := configunits.ParseFileSize(v.(string))
+		if errors.Is(err, configunits.ErrLeadingZero) {
+			return nil, c.refuse("must be " + s.form() + " with no leading zero")
+		}
+
 		if err != nil {
 			return nil, c.formRefusal(s)
 		}

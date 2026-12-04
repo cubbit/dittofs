@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/cubbit/dittofs/internal/cli/output"
+	"github.com/cubbit/dittofs/internal/configunits"
 	"github.com/cubbit/dittofs/pkg/bootstrap"
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
@@ -146,8 +147,9 @@ func showView(loaded *bootstrap.Loaded) (*yaml.Node, error) {
 
 // configView is the bootstrap as the YAML tree show prints: node.id in the
 // UUID form the file takes rather than the 16 numbers of its array, the log
-// rotation's size and age with their units, as the file writes them, and
-// each value a variable set replaced by the variable's name.
+// rotation's size in the largest unit that divides it and its age in
+// hours, in RFC 13 Appendix B's grammar, and each value a variable set
+// replaced by the variable's name.
 func configView(loaded *bootstrap.Loaded) (*yaml.Node, error) {
 	cfg := &loaded.Bootstrap
 
@@ -156,9 +158,10 @@ func configView(loaded *bootstrap.Loaded) (*yaml.Node, error) {
 		return nil, fmt.Errorf("failed to marshal config: %w", err)
 	}
 
+	maxSize := configunits.FormatSize(uint64(cfg.Logging.Rotation.MaxSize) << 20)
 	for key, value := range map[string]string{
 		"node.id":                   uuid.UUID(cfg.Node.ID).String(),
-		"logging.rotation.max_size": strconv.Itoa(cfg.Logging.Rotation.MaxSize) + "MiB",
+		"logging.rotation.max_size": maxSize,
 		"logging.rotation.max_age":  strconv.Itoa(cfg.Logging.Rotation.MaxAge*24) + "h",
 	} {
 		if err := replace(&doc, key, value); err != nil {

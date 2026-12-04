@@ -395,6 +395,8 @@ func sizeRule(err error) string {
 		return "must end with a unit as Appendix B lists it"
 	case errors.Is(err, configunits.ErrOverflow):
 		return "must fit 18446744073709551615 bytes"
+	case errors.Is(err, configunits.ErrLeadingZero):
+		return "must have no leading zero"
 	default:
 		return "must start with a number"
 	}

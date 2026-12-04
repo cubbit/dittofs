@@ -64,6 +64,10 @@
       "name": "Il carver",
       "blurb": "Come i byte in attesa di upload vengono tagliati in pezzi dove lo decide il contenuto, chiamati con un hash di ciò che contengono e raccolti interi negli oggetti che il bucket conserva."
     },
+    "syncer": {
+      "name": "Il syncer",
+      "blurb": "La squadra che porta i byte tra il journal e il bucket: un numero fisso di worker, sempre prima chi sta aspettando una lettura, e un resoconto onesto di ogni trasferimento, anche di quelli che non è riuscito a completare."
+    },
     "test-harness": {
       "name": "L'harness di test",
       "blurb": "Un solo comando che esegue ogni suite di test allo stesso modo, sul portatile o in CI, e non conta mai come superato un test che non è girato."

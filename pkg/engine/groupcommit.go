@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -149,8 +150,10 @@ type captured struct {
 func (e *Engine) pending(c captured) entity.PendingExistence {
 	e.files.lock(c.fe)
 	defer c.fe.mu.Unlock()
-	p := entity.PendingExistence{Share: c.b.share.ID, File: c.f}
-	for i, op := range c.fe.ops {
+	p := entity.PendingExistence{Share: c.b.share.ID, File: c.f, Ops: make([]entity.PendingOp, 0, len(c.fe.ops))}
+	var w earlier
+	for _, op := range c.fe.ops {
+		over := w.over(op)
 		if !op.claimed || op.dropped {
 			continue
 		}
@@ -159,30 +162,60 @@ func (e *Engine) pending(c captured) entity.PendingExistence {
 			mtime = op.at
 		}
 		ps := storeOp(op, mtime)
-		ps.Over = superseded(c.fe.ops, i)
+		ps.Over = over
 		p.Ops = append(p.Ops, ps)
 	}
 	return p
 }
 
-// superseded is where ops[i], a write, overlaps an earlier write pending in
-// ops, its file's entry, merged and in offset order: the runs whose older
-// bytes it supersedes. They are computed from the writes the engine holds,
-// since the journal's index may have lost the older write by the commit (RFC 8
-// §5.1). Every existence commit that passes pending writes takes its Over from
-// here, united with ops[i].over, the runs the journal's Since named for a
-// write a replay or a clone's rebuild re-applies, which the engine does not
-// ask the journal for at any other time.
-func superseded(ops []pendingOp, i int) []entity.Extent {
-	x := entity.Extent{Offset: ops[i].extent.Off, Length: ops[i].extent.Len}
-	runs := slices.Clone(ops[i].over)
-	for _, op := range ops[:i] {
-		if op.kind != opWrite || op.dropped {
-			continue
+// earlier is the union of the writes pending before the operation a walk of
+// a file's entry has reached, merged and in offset order. A walk calls over
+// for each operation in version order, so each write's superseded runs cost a
+// search of the union, not a pass over every write before it: an entry that
+// gathers thousands of overwrites between batches commits in linear time.
+//
+// ponytail: a write the union does not already hold is inserted in place,
+// shifting the runs after it, so k writes scattered over a large file cost
+// O(k²) word moves, though no allocation or comparison per earlier write.
+// Hold the union in a tree once a profile shows the shift.
+type earlier []entity.Extent
+
+// over is where op, a write, overlaps an earlier write pending in its file's
+// entry, merged and in offset order: the runs whose older bytes it
+// supersedes. They are computed from the writes the engine holds, since the
+// journal's index may have lost the older write by the commit (RFC 8 §5.1).
+// Every existence commit that passes pending writes takes its Over from
+// here, united with op.over, the runs the journal's Since named for a write a
+// replay or a clone's rebuild re-applies, which the engine does not ask the
+// journal for at any other time. It then adds op to the union, when op is a
+// write still pending.
+func (w *earlier) over(op pendingOp) []entity.Extent {
+	x := entity.Extent{Offset: op.extent.Off, Length: op.extent.Len}
+	runs := slices.Clone(op.over)
+	u := *w
+	// The first run of the union that ends past x's start.
+	i, _ := slices.BinarySearchFunc(u, x.Offset, func(e entity.Extent, off int64) int { return cmp.Compare(e.End(), off+1) })
+	for _, e := range u[i:] {
+		if e.Offset >= x.End() {
+			break
 		}
-		if r := x.Intersect(entity.Extent{Offset: op.extent.Off, Length: op.extent.Len}); !r.IsEmpty() {
+		if r := x.Intersect(e); !r.IsEmpty() {
 			runs = append(runs, r)
 		}
+	}
+	if op.kind == opWrite && !op.dropped && !x.IsEmpty() {
+		// The runs x overlaps or touches, from the first ending at or past
+		// its start to the last starting at or before its end.
+		lo, _ := slices.BinarySearchFunc(u, x.Offset, func(e entity.Extent, off int64) int { return cmp.Compare(e.End(), off) })
+		hi := lo
+		for hi < len(u) && u[hi].Offset <= x.End() {
+			hi++
+		}
+		m := x
+		if hi > lo {
+			m = entity.ExtentOf(min(x.Offset, u[lo].Offset), max(x.End(), u[hi-1].End()))
+		}
+		*w = slices.Replace(u, lo, hi, m)
 	}
 	return entity.MergeExtents(runs)
 }

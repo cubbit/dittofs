@@ -434,6 +434,8 @@ test runs, and NFS's scaffold answers every procedure over loopback through `cor
 - **🔀 S5 composed in-process node** (outside: #4050's epic 3 builds `internal/node/nodetest`, which
   serves NFS with RFC 20's epic 7). Unblocks E14's DittoFS side, E7's Tier 2 rows, E11's restart
   rows and E16's in-process rows.
+  Reached by 4 Dec 2026: `nodetest` serves NFS in `internal/node`'s tests (`nlm_rows_test.go`,
+  `nfs_gss_test.go`, `adapters_server_test.go`).
 - **🔀 S6a `Spell`, `Find` and resolution in `vfs`** (outside: RFC 18's plan's S2). Until it holds,
   `Spell` and `Find` answer `ErrAccess`; E6's and E7's rows where they answer wait, the rest do not.
 - **🔀 S6b Kerberos sign-in** (outside: RFC 18's plan's E5, Kerberos and the PAC, behind `SignIn`).
@@ -447,6 +449,9 @@ test runs, and NFS's scaffold answers every procedure over loopback through `cor
 - **🔀 S7 the node serves NFS** (outside: #4050's S3 for NFS, RFC 20's epic 7 on #4050's S2).
   Reconcile builds the NFS adapter through `nfs.New` while its record enables it, and `dfs` serves
   it. Unblocks E15.
+  Reached by 4 Dec 2026: RFC 20's epic 7 (#3968) closed, reconcile builds the adapter through
+  `nfs.New` (`internal/node/adapters.go`), and Linux's kernel client mounts `dfs` over NFSv3
+  (`test/e2e/admission_nfs_test.go`, `admission_kerberos_test.go`).
 
 ### 3.3 Blockers
 
@@ -468,11 +473,11 @@ test runs, and NFS's scaffold answers every procedure over loopback through `cor
 | 🔀 S2b | E4, E8 and E10, partly | A1 changes `core`'s runner, A2 and A3 `pkg/vfs` |
 | 🔀 S3 | E7 and E11, partly | their loopback rows need an NFSv3 mount |
 | 🔀 S4 | E6, E9, E10 and E12, partly | their loopback rows need a session |
-| 🔀 S5 | E7, E11, E14 and E16, partly | Tier 2 rows, restart rows, the DittoFS side of a diff and every in-process row need the composed node |
+| 🔀 S5 | E7, E11, E14 and E16, partly | Tier 2 rows, restart rows, the DittoFS side of a diff and every in-process row need the composed node (reached, §3.2) |
 | 🔀 S6a | E6 and E7, partly | `Spell` and `Find` that answer |
 | 🔀 S6b | E13 and E16, partly | a ticket `SignIn` accepts |
 | S6c | the rest of E13; RFC 22's plan's epic 4 | the Kerberos acceptor and `Exchanges` the context table drives; the package NTLM and SPNEGO join |
-| 🔀 S7 | E15 | no node to wire into, no `dfs` serving NFS |
+| 🔀 S7 | E15 | no node to wire into, no `dfs` serving NFS (reached, §3.2) |
 | 🔀 E15 | E16, partly | the NFS suites run only once `dfs` serves NFS and the data-path skip lets them |
 
 ### 3.4 Splitting the work

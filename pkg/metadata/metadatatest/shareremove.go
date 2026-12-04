@@ -59,6 +59,44 @@ func testDeleteShareMark(t *testing.T, kvo Opener) {
 
 func errOf2(_ entity.Handle, _ entity.File, err error) error { return err }
 
+// ShareLive answers for a share-scoped setting's write: an unknown share is
+// not live, an enabled or quiesced one is, and one being removed or retired
+// is stale.
+func testShareLive(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldIdentity)
+	cp := f.s.ControlPlane()
+	live := func(id entity.ShareID) (ok bool, err error) {
+		must(t, cp.Write(ctx, entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
+			ok, err = tx.ShareLive(id)
+			return nil
+		}))
+
+		return ok, err
+	}
+	check := func(state string, id entity.ShareID, wantOK bool, wantErr error) {
+		t.Helper()
+
+		if ok, err := live(id); ok != wantOK || !errors.Is(err, wantErr) {
+			t.Errorf("%s share: ShareLive %v, %v; want %v, %v", state, ok, err, wantOK, wantErr)
+		}
+	}
+	check("unknown", entity.NewShareID(), false, nil)
+	check("enabled", f.share.ID, true, nil)
+	must(t, cp.SetShareState(ctx, f.share.ID, entity.ShareEnabled, entity.ShareQuiesced))
+	check("quiesced", f.share.ID, true, nil)
+	cur, _, err := f.s.ShareIndex().Share(ctx, f.share.ID)
+	must(t, err)
+	must(t, cp.DeleteShare(ctx, f.share.ID, entity.SnapshotsRefuse, cur.Generation))
+	check("removing", f.share.ID, false, entity.ErrStale)
+
+	other := share("other", "/other")
+	must(t, errOf(CreateShare(ctx, cp, other)))
+	sh, _, err := f.s.ShareIndex().Share(ctx, other.ID)
+	must(t, err)
+	must(t, RemoveShareUntil(ctx, f.s, other.ID, sh.Shard, 0))
+	check("retired", other.ID, false, entity.ErrStale)
+}
+
 // The mark and a rename of the same share, in both commit orders: whichever
 // commits second sees the other, so a removed share is never renamed back
 // into the index.

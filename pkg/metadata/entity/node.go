@@ -1,6 +1,9 @@
 package entity
 
-import "strconv"
+import (
+	"maps"
+	"strconv"
+)
 
 // Node is one server process: what it registers at each start, and the
 // epoch its starts raise.
@@ -55,9 +58,41 @@ func (f Format) String() string {
 	}
 }
 
+// FirstVersion is the version format f reads as while the installation
+// records no entry for it (RFC 13 §5.5): a fixed value, never derived from
+// a binary's range, which may one day start above it. Zero for a format
+// this binary does not know.
+func (f Format) FirstVersion() uint32 {
+	switch f {
+	case FormatStore, FormatJournal, FormatBlock, FormatSettings:
+		return 1
+	default:
+		return 0
+	}
+}
+
 // VersionRange is the versions of a format a node reads and writes,
 // inclusive.
 type VersionRange struct{ Min, Max uint32 }
+
+// ActiveVersions is a new map of the entries of active, in which a format
+// formats holds a range for and active holds no entry for reads as its first
+// version. The store format is never filled in: its version is \x00format's.
+func ActiveVersions(
+	active map[Format]uint32,
+	formats map[Format]VersionRange,
+) map[Format]uint32 {
+	versions := make(map[Format]uint32, len(active)+len(formats))
+	maps.Copy(versions, active)
+
+	for f := range formats {
+		if _, ok := versions[f]; !ok && f != FormatStore {
+			versions[f] = f.FirstVersion()
+		}
+	}
+
+	return versions
+}
 
 // NodeStatus is what one node reports, written only by that node: the
 // counter values it has reconciled through, and the exceptions to them.

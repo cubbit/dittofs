@@ -88,23 +88,34 @@ func (e *Engine) spanFrom(ctx context.Context, s entity.ShareID, f entity.FileID
 		// answers hole [0, 8k). Both operations are concurrent with the call.
 		// Hold one version across passes, as Read's asOf does, if a caller
 		// needs the run as of one instant.
-		var ops []pendingOp
-		if fe := e.files.lockOf(f); fe != nil {
-			ops = slices.DeleteFunc(slices.Clone(fe.ops), func(op pendingOp) bool { return op.dropped })
-			e.files.unlock(f, fe)
-		}
-		if e.files.removals.Load() != gen {
-			continue // an operation committed mid-pass: read both again
-		}
-		a := allocation{eof: math.MaxInt64}
 		end := run.End()
+		a := allocation{eof: math.MaxInt64}
 		if run.Length == 0 {
 			a.eof, end = cursor, math.MaxInt64 // nothing committed from cursor on
 		} else {
 			a.segs = []seg{{off: cursor, end: end, hole: hole}}
 		}
-		for _, op := range ops {
-			a.apply(op)
+		// Only [cursor, min(end, stop)) is read back below: the runs are
+		// painted within it alone, the end of file followed whole.
+		a.lo, a.hi = cursor, min(end, stop)
+		// The operations are applied in place under the entry's lock, which
+		// a write takes too: a pass costs a walk of the entry, allocating
+		// only the few runs the window holds.
+		//
+		// ponytail: every pending operation of the file is walked on each
+		// pass, though only those over the window paint, so a write's charge
+		// costs O(pending operations) comparisons. Index the entry's
+		// operations by offset once a profile shows the walk.
+		if fe := e.files.lockOf(f); fe != nil {
+			for _, op := range fe.ops {
+				if !op.dropped {
+					a.apply(op)
+				}
+			}
+			e.files.unlock(f, fe)
+		}
+		if e.files.removals.Load() != gen {
+			continue // an operation committed mid-pass: read both again
 		}
 		at, h, ok := a.classAt(cursor)
 		if !ok {
@@ -148,11 +159,13 @@ type seg struct {
 	sp       entity.Span
 }
 
-// allocation is what a file holds from a cursor on: runs of hole and data,
-// and where it ends.
+// allocation is what a file holds within the window [lo, hi): runs of hole
+// and data, and where the file ends, which is followed outside the window too.
 type allocation struct {
-	segs []seg
-	eof  int64 // math.MaxInt64: past every run here
+	segs   []seg
+	spare  []seg // the runs paint last replaced, reused as its next output
+	eof    int64 // math.MaxInt64: past every run here
+	lo, hi int64 // the window paint keeps runs in
 }
 
 // apply paints op over the runs: a write makes data, extending the file and
@@ -197,16 +210,17 @@ func opEnd(x journal.Extent) int64 {
 	return entity.Extent{Offset: x.Off, Length: x.Len}.End()
 }
 
-// paint makes [o, e) all of one class.
+// paint makes [o, e) all of one class, within the window.
 //
 // ponytail: a run paint splits keeps its store span whole, Extent and Ref
 // unclipped, which nothing reads while a carved run answers unavailable. Clip
 // the span and its Ref to the piece once the fetch reads a carved run's Ref.
 func (a *allocation) paint(o, e int64, hole bool) {
+	o, e = max(o, a.lo), min(e, a.hi)
 	if o >= e {
 		return
 	}
-	out := make([]seg, 0, len(a.segs)+2)
+	out := a.spare[:0]
 	for _, s := range a.segs {
 		if s.end <= o || s.off >= e {
 			out = append(out, s)
@@ -225,7 +239,7 @@ func (a *allocation) paint(o, e int64, hole bool) {
 	}
 	out = append(out, seg{off: o, end: e, hole: hole})
 	slices.SortFunc(out, func(x, y seg) int { return cmp.Compare(x.off, y.off) })
-	a.segs = out
+	a.segs, a.spare = out, a.segs
 }
 
 // classAt is the run holding at, before the end of file: its index, and
