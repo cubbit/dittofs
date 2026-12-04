@@ -75,7 +75,7 @@ func (h *Handlers) DestroySession(
 		}
 	}
 
-	if !h.Sessions.End(sess.ID) {
+	if !h.Sessions.Destroy(ctx, sess.ID) {
 		return destroySessionRes{}, nil
 	}
 

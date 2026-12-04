@@ -32,6 +32,15 @@ type limiter struct {
 	kept     atomic.Pointer[vfs.ClientStatus] // the status the last renewal answered
 	accepted atomic.Bool                      // the client's RECLAIM_COMPLETE was accepted
 
+	// gen counts the drops of the kept status, raised under both the
+	// registry's lock and mu, so a claim reads it under the first and a
+	// settling renewal under the second.
+	gen uint64
+
+	// marked is set once this node marked the client's back channel down,
+	// and taken by the next registration, which clears the mark.
+	marked atomic.Bool
+
 	rc sync.Mutex // one completion at a time, over its service call
 	by uint64     // the caller key of the accepted completion, under rc
 
@@ -51,8 +60,9 @@ type limiter struct {
 // the interval, takes the reading under the registry's lock after a recheck,
 // so the slots of one session crossing the interval together make a single
 // Renew, and before the call it claims for: a renewal in flight already counts
-// on the reading. A claim answers the reading it took, at, which its Unclaim
-// or Settled hands back.
+// on the reading. A claim answers its Ticket, the reading it took and the
+// generation of the kept status it took it at, which its Unclaim or Settled
+// hands back.
 //
 // Claim is SEQUENCE's: the limiter is the client's, kept until its lease ends,
 // but reached only through a *Session, so RENEW and the NFSv4.0 operations,
@@ -60,32 +70,66 @@ type limiter struct {
 // cache never runs it and renews nothing. A caller without a session needs a
 // claim of its own, keyed by its client, at most once per renewal interval
 // (RFC 14 section 4.1).
-func (s *Sessions) Claim(sess *Session) (owed bool, at time.Duration, kept *vfs.ClientStatus) {
+func (s *Sessions) Claim(sess *Session) (owed bool, t Ticket, kept *vfs.ClientStatus) {
 	now := s.clk.Elapsed()
 
 	if last := sess.lim.last.Load(); last >= 0 && now-time.Duration(last) < renewalInterval {
-		return false, 0, sess.lim.kept.Load()
+		return false, Ticket{}, sess.lim.kept.Load()
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if last := sess.lim.last.Load(); last >= 0 && now-time.Duration(last) < renewalInterval {
-		return false, 0, sess.lim.kept.Load()
+		return false, Ticket{}, sess.lim.kept.Load()
 	}
 
 	sess.lim.last.Store(int64(now))
 
-	return true, now, nil
+	return true, Ticket{at: now, gen: sess.lim.gen}, nil
+}
+
+// Ticket is a renewal's claim: the reading it took and the generation of the
+// kept status it took it at.
+type Ticket struct {
+	at  time.Duration
+	gen uint64
+}
+
+// ForgetStatus drops the status the client of sess kept, and its renewal
+// reading, so the client's next SEQUENCE renews afresh: its back channel went
+// down or came back, which the kept status does not show. A renewal claimed
+// before the drop keeps nothing when it settles, though a later claim may take
+// the same reading of a clock that has not moved.
+func (s *Sessions) ForgetStatus(sess *Session) {
+	lim := sess.lim
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	lim.mu.Lock()
+	defer lim.mu.Unlock()
+
+	lim.gen++
+	lim.kept.Store(nil)
+	lim.last.Store(-1)
 }
 
 // Unclaim hands the claim back: a renewal that failed leaves the client's
 // next SEQUENCE free to claim again, not waiting the interval out past the
 // error. The reading goes back to none, which owes a renewal as the reading
 // a claim took over did, one the claim found at least an interval old. A
-// newer claim, taken while the failed renewal was out, stands.
-func (s *Sessions) Unclaim(sess *Session, at time.Duration) {
-	sess.lim.last.CompareAndSwap(int64(at), -1)
+// newer claim, taken while the failed renewal was out, stands, and so does
+// one taken at the same reading after a drop.
+func (s *Sessions) Unclaim(sess *Session, t Ticket) {
+	lim := sess.lim
+
+	lim.mu.Lock()
+	defer lim.mu.Unlock()
+
+	if lim.gen == t.gen {
+		lim.last.CompareAndSwap(int64(t.at), -1)
+	}
 }
 
 // Settled keeps st, the status the renewal answered, as the client's kept
@@ -99,13 +143,14 @@ func (s *Sessions) Unclaim(sess *Session, at time.Duration) {
 // while it was out keeps nothing, clears no mark and shows nothing of its own:
 // it answers the status kept, the newer claim's once that one settled and the
 // one kept before it until then, nil only where none was ever kept, so the
-// reply then carries no flags. An instance its status showed would be added to
-// the session while the accepted mark stays with the newer claim, and the
-// client's next RECLAIM_COMPLETE would be answered as already complete with the
-// instance still owed.
+// reply then carries no flags. A renewal claimed before ForgetStatus dropped
+// the kept status is one such, whatever reading it took. An instance its
+// status showed would be added to the session while the accepted mark stays
+// with the newer claim, and the client's next RECLAIM_COMPLETE would be
+// answered as already complete with the instance still owed.
 func (s *Sessions) Settled(
 	sess *Session,
-	at time.Duration,
+	t Ticket,
 	st *vfs.ClientStatus,
 ) *vfs.ClientStatus {
 	lim := sess.lim
@@ -113,7 +158,7 @@ func (s *Sessions) Settled(
 	lim.mu.Lock()
 	defer lim.mu.Unlock()
 
-	if lim.last.Load() != int64(at) {
+	if lim.last.Load() != int64(t.at) || lim.gen != t.gen {
 		return lim.kept.Load()
 	}
 
