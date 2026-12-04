@@ -192,7 +192,8 @@ type Clients interface {
 	Revoke(ctx context.Context, c entity.ClientID) error
 	// Rebind records a new back channel at node: it sets Reach.Callback and
 	// clears Reach.Down, so the client is offered grants again. Only its
-	// Owner may, where it protects its state.
+	// Owner may, where it protects its state. A rebind to the node already
+	// recorded, with Down clear, writes nothing.
 	Rebind(ctx context.Context, who Caller, node entity.NodeID) error
 	// ChannelDown records that c's back channel is lost: it sets
 	// Reach.Down, and c is offered no grant until it rebinds.
@@ -1154,6 +1155,8 @@ func (v clients) Rebind(ctx context.Context, who Caller, node entity.NodeID) err
 		return staleIfGone(err)
 	case rec.Protect && who.Principal != rec.Owner:
 		return ErrNotYours
+	case rec.Reach.Callback == node && !rec.Reach.Down:
+		return nil
 	}
 	_, err = t.setReach(ctx, who.Client, func(r *entity.Reach) { r.Callback, r.Down = node, false })
 	return err

@@ -51,6 +51,10 @@ func (Null) Owns(ctx context.Context, c vfs.Call, cl vfs.ClientID) (bool, error)
 	return false, nil
 }
 
+func (Null) ChannelDown(ctx context.Context, c vfs.Call, cl vfs.ClientID) error {
+	return nil
+}
+
 func (Null) Renew(ctx context.Context, c vfs.Call, cl vfs.ClientID) (vfs.ClientStatus, error) {
 	return vfs.ClientStatus{}, nil
 }
