@@ -70,7 +70,11 @@ func (fs *Filesystem) GetAttr(ctx context.Context, c vfs.Call, h vfs.Handle) (vf
 // first: a commit folds staged operations into the store before it takes
 // them out of the overlay, so what the overlay no longer holds is in a
 // record read after it. A file neither regular nor a stream answers its
-// record alone, whatever the overlay's read answered.
+// record alone, whatever the overlay's read answered. The overlay is read
+// before the type is known, so a GetAttr of a directory or a symlink calls
+// the engine too. That is cheap: it enters the share's gate and looks the
+// file up in the engine's table, which holds no entry for a directory or a
+// symlink, so no entry lock is taken.
 func (fs *Filesystem) file(ctx context.Context, a *admitted, h vfs.Handle) (vfs.File, error) {
 	share, id, _ := h.Parse() // a handle that does not parse fails the Get
 	o, pending, oerr := fs.engine.Overlay(ctx, share, id)

@@ -74,8 +74,12 @@ func (f Files) Get(ctx context.Context, id entity.Identity, h entity.Handle) (en
 
 // Records is the record of each file ids names in share, read in one batch,
 // in ids' order, with no access decided, as a listing reads its children; a
-// file not found answers a zero File. A caller hands it only files it has
-// already been answered.
+// file not found answers a zero File.
+//
+// decision: Records decides no access, so a join reading a listed file's
+// record again asks nothing the listing did not already answer. A caller
+// holding IDs of its own decides access to each first, or reads through Get.
+// Overturned if a caller ever hands it IDs no earlier answer covered.
 func (f Files) Records(ctx context.Context, share entity.ShareID, ids []entity.FileID) ([]entity.File, error) {
 	files := make([]entity.File, len(ids))
 	ks := make([][]byte, len(ids))
