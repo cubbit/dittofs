@@ -494,6 +494,10 @@ func NewStream(no uint32, identity core.JournalID, set *Set, pool *Pool, cache *
 	}
 	s := &Stream{no: no, identity: identity, set: set, pool: pool, cache: cache, sink: sink, failedAt: -1}
 	s.drained = sync.NewCond(&s.appendMu)
+	// A stream with no active segment holds the whole room a first roll
+	// opens from the pool's spare, never none: the placement chooses by
+	// room, and a stream never written must not read as a full one.
+	s.room.Store(EmptyRoom(set.Cap()))
 	// The pool keeps an opening spare beside its target until its first
 	// stream takes a first segment, so that stream's first roll still finds
 	// the target in stock.

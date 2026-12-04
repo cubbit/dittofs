@@ -20,6 +20,9 @@ import (
 // over the slice.
 type Streams struct {
 	s []*Stream
+	// placed is the placement table: the one owner of which stream a file's
+	// records append on, chosen once per file (placement.go).
+	placed placement
 }
 
 // NewStreams returns n append streams over the ledger set, taking their
@@ -42,7 +45,7 @@ func NewStreams(n int, identity core.JournalID, set *Set, pool *Pool, cache *Des
 	if sink == nil {
 		panic("segment: the streams need a function that builds each one's durability sink")
 	}
-	ss := &Streams{s: make([]*Stream, n)}
+	ss := &Streams{s: make([]*Stream, n), placed: placement{where: make(map[core.FileID]int)}}
 	for i := range ss.s {
 		ss.s[i] = NewStream(uint32(i), identity, set, pool, cache, sink(uint32(i)))
 	}
@@ -58,9 +61,10 @@ func (ss *Streams) SetRecorder(rec *lockorder.Recorder) {
 	}
 }
 
-// For returns the stream the file's appends belong to: the hash of its
-// FileID over the streams. A file's records stay ordered on the one stream,
-// so the file's append serialisation needs no cross-stream order.
+// For returns the stream the file's appends belong to, once per file: the
+// placement's one answer (placement.go), first chosen from the streams' room
+// and then kept for the file's life. A file's records stay ordered on the one
+// stream, so the file's append serialisation needs no cross-stream order.
 //
 // ponytail: the hash chooses one stream per file, so one hot file cannot use
 // more than one stream while others idle. Upgrade to a per-file stream
@@ -82,11 +86,12 @@ func (ss *Streams) For(file core.FileID) *Stream {
 }
 
 // IndexFor returns the number of the stream the file's appends belong to:
-// the same hash For draws, exposed so a caller that keys its own per-stream
-// state beside the stream — the admission's room grant among them — can
-// never name a stream other than the one the appends land on.
+// the same choice For draws, so a caller that keys its own per-stream state
+// beside the stream — the admission's room grant among them — can never name
+// a stream other than the one the appends land on. The choice is made here,
+// once: the first interest the journal takes in a file places it
 func (ss *Streams) IndexFor(file core.FileID) int {
-	return StreamIndex(file, len(ss.s))
+	return ss.place(file)
 }
 
 // StreamIndex is IndexFor's hash over a journal of streams streams, for a

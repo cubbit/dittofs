@@ -386,6 +386,37 @@ journal without colliding, and a `FileID` **MUST NOT** encode a share: the share
 file belongs to is given by the handle it is written through ([§3](#3.%20Interface)), never
 derived from its identifier.
 
+### 2.1 The stream a file's records belong to
+
+Every record of a file appends to one stream, chosen once per file and never
+changed afterward: not on a roll, a re-append after a failed window, or an open
+that recovers the file's records. The order of a file's records, and the order
+its drop ranges merge in ([§5.2](#5.2%20Syncing)), ride on the one stream.
+
+The journal **MUST** derive a file's stream from the file's records alone. An
+open that recovers records reads the stream their segments name
+([RFC 28 §2.2](rfc-28-journal-format.md#2.2%20Segments)) and places the file's next record on it; the choice **MUST NOT**
+read the clock, the caller's identity, the file's share, or any state a torn
+recovery cannot rebuild. No caller observes a placement before the file's
+first record is placed: a `Sync` waits on records, never on a placement
+alone. A file whose records no segment names — one the journal never wrote —
+**MAY** join the stream whose active segment holds the most room, and that
+choice reads segment room only, so no workload steers a file beside writers it
+did not choose except by filling the room itself.
+
+Concentration is a measured trade, not a cure. A `Sync` covers the whole
+active segment of the stream ([§5.2](#5.2%20Syncing)), so files that arrive together and flush
+together **MAY** share one stream and one device flush: placement is the knob
+a concurrent flush storm's count answers to, for each journal sync is a
+device flush — measured two per sync over a mirrored pair. A file that syncs
+beside heavier writers of its room pays for their flush with its own latency;
+the placement **MUST** be recorded, where it chooses, as not curing this, and
+the stream count, which is configurable, is what answers an operator whose
+files share streams against their interest. Files written before a journal
+picks differently keep the streams their records name, and no migration moves
+them: the choice reaches new files alone, and a revert of it behaves the same
+way backwards.
+
 ## 3. Interface
 
 ```go

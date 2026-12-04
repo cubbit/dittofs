@@ -101,6 +101,12 @@ type State struct {
 	// off the registration, the dirty seed and the worker start below — the
 	// behaviour of a caller seeding the index and set by hand.
 	Open *OpenState
+	// SegmentStreams names the stream each recovered segment belongs to —
+	// the header's own word on it, a recorded mark's beside it — so the
+	// core can seed the streams' placement from the files' records and an
+	// existing file's next append meets its stream. Nil leaves an empty
+	// journal, whose files are all unplaced.
+	SegmentStreams map[core.SegmentID]uint32
 	// Unread holds the records the open met unread — a verifying header or
 	// a catalog named each, and no bounded read returned its bytes. The
 	// core's unread set is seeded with them: their extents stay held, their
@@ -852,6 +858,16 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		SegmentCap:     state.Set.Cap(),
 	})
 	c.streams = segment.NewStreams(deps.Streams, deps.Identity, state.Set, c.pool, c.cache, d.Sink)
+	// Seed the placement from the records the open recovered: every file the
+	// index holds meets the stream its records name, so it is never chosen
+	// again. A segment whose stream nothing named leaves its files to the
+	// placement's own choice, which falls back to the hash those files were
+	// placed by before.
+	for seg, no := range state.SegmentStreams {
+		for _, f := range state.Index.FilesOfSegment(seg) {
+			c.streams.SeedStream(f, no)
+		}
+	}
 	if c.rec != nil {
 		// With the streams built and nothing started, the admission and its
 		// headroom table can be told now too: every injected fact they read
