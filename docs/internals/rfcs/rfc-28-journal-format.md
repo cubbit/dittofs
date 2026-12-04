@@ -748,7 +748,7 @@ All integers are little-endian and packed without padding.
 entries immediately after the seal marker, and the trailer is always the
 file's last 32 bytes. A segment sealed early, idle or at
 recovery ([§3.3](#3.3%20Torn%20and%20corrupt%20records)), takes its trailer immediately after the footer, or, sealed
-without a footer ([§2.4](#2.4%20The%20segment%20catalog)), has none, and is then truncated to end there ([RFC 1 §7.3](rfc-1-journal.md#7.3%20Accounting)). A segment sealed
+without a footer ([§2.4](#2.4%20The%20segment%20catalog)), has none, and is truncated to end there, before its marker is written where it has no footer ([RFC 1 §7.3](rfc-1-journal.md#7.3%20Accounting)). A segment sealed
 full is not truncated ([§2.2](#2.2%20Segments)): its trailer is written at the cap's last 32
 bytes, and `footerOffset` still names the footer just past the seal marker; the
 bytes between footer and trailer — zeros, or the old life's on a recycled
@@ -810,10 +810,8 @@ understand it loses speed and nothing else.
 
 **Writing.** At seal: wait for every append reserved below the seal marker to
 complete; if one fails, the segment is ended, not sealed ([§2.2](#2.2%20Segments)); then make every record durable; then append the seal marker,
-the footer and the trailer and make them durable, or the seal marker alone for a
-segment sealed without a footer ([§2.4](#2.4%20The%20segment%20catalog)); then, for a segment sealed
-early, truncate the file past the trailer, or past the seal marker where there is
-no footer, and make that durable. A full seal
+the footer and the trailer and make them durable; then, for a segment sealed
+early, truncate the file past the trailer and make that durable. A full seal
 needs as few as two syncs and an early one three; an implementation **MAY**
 split a step into more. The second step needs no order among its writes: a
 crash that keeps only part of them is "no footer" above, and the segment, which
@@ -825,6 +823,14 @@ end the segment, whose marker and catalog are durable already, and leaves it
 accounted at its cap ([RFC 1 §7.3](rfc-1-journal.md#7.3%20Accounting)). The first step comes first because a
 catalog made durable over a record that never reached the device would report
 that torn record as corruption ([§2.4](#2.4%20The%20segment%20catalog)).
+
+A segment sealed without a footer ([§2.4](#2.4%20The%20segment%20catalog)) takes the truncation before its marker:
+once its records are durable, truncate the file at the seal marker's offset and
+make that durable, then write the seal marker alone and make it durable, so the
+file ends with the marker and no byte past it can be read as a record ([§2.2](#2.2%20Segments)).
+Its seal is complete once the marker is durable. A failure at any of these steps
+ends the segment, unsealed; a crash between the truncation and the marker leaves
+it unsealed, its records ending at the file's end.
 
 ### 2.6 Segments or staging files, chosen by benchmark
 
@@ -2050,7 +2056,7 @@ A check here fails by **coming back up describing something other than what is o
 | [§3.3](#3.3%20Torn%20and%20corrupt%20records) an ended segment is emptied once | End a segment at open (a torn slot before a verifying record), with a record that a later record proves synced corrupted, and empty it into a recycled spare; give another segment a corrupted synced record that superseded content still on disk, and nothing else live, and leave an untaken spare and a dead segment sealed full, with the pool below its target. Crash at every step of the emptying with writes reordered, the retirements before it included, and reopen twice: once with the process killed, and once with power lost right after the second open's unlink. Assert every record the ended segment held reads back each time, none is held twice, each corrupt record's loss is still reported by exactly one loss record, after a crash before the unlink too, `DamagedSegments` still counts the retired segment under its old id, the superseded content is never served, the spare is kept, and the dead segment is recycled. With power lost after the first open synced its target and before the ended segment's unlink was durable, assert the second open re-appends none of that segment's records. Then fail the target's sync; assert the records go to another spare and no loss record names them. Give the ended segment a record that verifies at the scan and fails when read for the copy; assert exactly one loss record names it, in the target. Give a second ended segment a verifying copy of that record with its numbers; assert no loss record names it and it reads back. Fail the second target's sync too; assert the open fails with the sync error, takes no third spare, and the ended segment is still on disk. Fail the first target's sync again with no spare left; assert the open fails and the ended segment is still on disk. Reopen a journal whose ended segments were emptied; assert no target is synced or re-read at that open. A design that lets two ended segments skip each other's copies, or skips a copy only the page cache holds, loses a synced record; one that unlinks a segment before its loss record is durable serves superseded content; one that retires the first open's target copies the ended segment again. |
 | [§2.3](#2.3%20Records) record layout | Encode a record of every kind; assert the bytes match the committed golden headers, a header checksummed under another journal identity does not verify, and every record starts at a multiple of 8. |
 | [§2.3](#2.3%20Records) kind values | Golden vectors, one per kind of the kinds table, with fixed identity, `FileID`, tag, offsets, version and payload: assert each encodes to the committed bytes and decodes back, that the kind byte is the table's value, and that every payload and zero field is as the table gives. Flip a verifying header's kind to 17 and to 128, re-checksumming it; assert both fail the open and neither is skipped. |
-| [§2.2](#2.2%20Segments) segment header and seal marker | Golden vectors for a segment header with and without a predecessor, and for a seal marker: assert the committed bytes. Write a segment under another identity; assert its header verifies and the segment is reported as foreign, not damaged. Copy a seal marker into a write's payload; assert a scan does not stop at it. A marker inside the span of a record whose header verifies is payload, for a writer never seals inside a record; one the forward search finds past damage that no verified record covers is only a candidate seal, refuted when a record header verifies past it and the seal when none does. |
+| [§2.2](#2.2%20Segments) segment header and seal marker | Golden vectors for a segment header with and without a predecessor, and for a seal marker: assert the committed bytes. Write a segment under another identity; assert its header verifies and the segment is reported as foreign, not damaged. Copy a seal marker into a write's payload; assert a scan does not stop at it. A marker inside the span of a record whose header verifies is payload, for a writer never seals inside a record; one the forward search finds past damage that no verified record covers is only a candidate seal, refuted when a record attaches past it, header and body both verifying, and the seal when none does. Past such a marker found after a range, put a record whose header verifies and whose body does not; assert both the verifying and the header-only scan seal at the marker, attach nothing past it and refuse nothing. |
 | [§2.1](#2.1%20Layout) `format` file | Golden vector for a version-1 `format` file: assert the committed 56 bytes. Assert a 55- or 57-byte file, a bad checksum and version 2 each fail the open. Crash after `format.tmp` is synced but before the rename, and again after the rename before the directory sync; assert each reopen sees the old file or the new one whole. |
 | [§2.5](#2.5%20Catalog%20layout) trailer | Golden vector for a trailer over two entries: assert magic `DJT1`, version 1, and `footerOffset` equal to the seal marker's offset plus 32. |
 
