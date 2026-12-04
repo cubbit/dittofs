@@ -777,3 +777,33 @@ func TestARetriedOpenAttachesWithTheSettingsTheLatestBindCarried(t *testing.T) {
 		t.Errorf("Bind of share two after the attach = %v, want nil", err)
 	}
 }
+
+// A retried open that attaches one share and refuses another for its settings
+// logs the refusal, though the journal owes nothing: the share stays refused
+// until the next start, and the line is the only word of why.
+func TestARetriedOpenLogsTheShareItRefusedForItsSettings(t *testing.T) {
+	s := newStarter(t, withOpens(unsuitable()))
+	s.closeAtEnd(t)
+	s.two.Settings.MaxAge = 0
+
+	if err := s.start(t); err != nil {
+		t.Fatal(err)
+	}
+
+	s.retry(t, retryEvery)
+	eventually(t, "share one is attached and share two refused", func() bool {
+		return s.refused(s.one.ID) == nil && s.refused(s.two.ID) != nil
+	})
+
+	var got []string
+
+	for _, r := range s.logs.warnings() {
+		if strings.Contains(r.Message, "retried open") {
+			got = append(got, attr(r, "share"))
+		}
+	}
+
+	if want := []string{s.two.ID.String()}; !slices.Equal(got, want) {
+		t.Errorf("the retried open's Warn lines name shares %v, want only share two %v", got, want)
+	}
+}
