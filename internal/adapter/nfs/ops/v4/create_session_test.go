@@ -114,7 +114,7 @@ func newNode(t *testing.T, rn *adaptertest.Runner, id byte) *node {
 	t.Helper()
 
 	n := &node{exchange: newExchange(t, rn, id)}
-	n.h.Callbacks = func(vfs.ClientID, vfs.Protocol) vfs.Callbacks {
+	n.h.Callbacks = func(vfs.ClientID, vfs.Protocol, uint32) vfs.Callbacks {
 		return &vfstest.Callbacks{}
 	}
 

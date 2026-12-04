@@ -393,7 +393,7 @@ func (h *Handlers) confirm(
 	info := b.info
 	info.Proposal = b.proposal
 
-	_, _, err = h.VFS.Connect(ctx, r.Call, info, h.Callbacks(cl, vfs.ProtocolNFSv4))
+	_, _, err = h.VFS.Connect(ctx, r.Call, info, h.Callbacks(cl, vfs.ProtocolNFSv4, 1))
 
 	switch {
 	case err == nil:
@@ -619,7 +619,7 @@ func (h *Handlers) attach(
 
 	info.HeldID = sess.Client
 
-	_, _, err := h.VFS.Connect(ctx, r.Call, info, h.Callbacks(sess.Client, vfs.ProtocolNFSv4))
+	_, _, err := h.VFS.Connect(ctx, r.Call, info, h.Callbacks(sess.Client, vfs.ProtocolNFSv4, 1))
 
 	return err
 }

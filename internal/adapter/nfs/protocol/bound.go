@@ -3,8 +3,10 @@ package protocol
 import (
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/ops/cb"
 	"github.com/cubbit/dittofs/pkg/resources"
 )
 
@@ -44,6 +46,12 @@ type BackChannel struct {
 	wake chan struct{}
 	// ended is set by the session's end, after which nothing binds.
 	ended bool
+	// overtaken holds the recalls the client answered NFS4ERR_DELAY or
+	// NFS4ERR_BAD_STATEID, each once, at most one per slot, oldest first.
+	overtaken []cb.RecallArgs
+	// stamp orders the client's binds across its sessions: the value binds
+	// gave this channel's latest bind, 0 before any.
+	stamp uint64
 
 	// afterFreeLen and beforeWait are set by tests only: the first runs in
 	// takeLocked between its read of the free slots' count and its receive,
@@ -52,6 +60,11 @@ type BackChannel struct {
 	afterFreeLen func()
 	beforeWait   func()
 }
+
+// binds numbers every bind of this process, so of a client's back channels
+// the one bound last is the one whose stamp is highest; a counter, not the
+// clock, since two binds in one tick of a clock would tie.
+var binds atomic.Uint64
 
 // backPair is one connection bound to the back channel: the connection, the
 // connection's own state (whose allocator draws the XIDs of the calls sent
@@ -161,6 +174,8 @@ func (b *BackChannel) Bind(c *core.Conn, w *Bound) bool {
 			w.backs = append(w.backs, b)
 		}
 	}
+
+	b.stamp = binds.Add(1)
 
 	held := b.retireHeldLocked()
 	b.wakeLocked()

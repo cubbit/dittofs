@@ -117,7 +117,7 @@ func serveLoopOver(t *testing.T, b *resources.Budgets, svc vfs.Service, mem *mem
 	sessions := protocol.NewSessions(b, &clock{now: time.Now()}, &counter{})
 	h := &Handlers{
 		VFS: svc,
-		Callbacks: func(vfs.ClientID, vfs.Protocol) vfs.Callbacks {
+		Callbacks: func(vfs.ClientID, vfs.Protocol, uint32) vfs.Callbacks {
 			return &vfstest.Callbacks{}
 		},
 		Sessions: sessions,
