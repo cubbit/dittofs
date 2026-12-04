@@ -71,7 +71,7 @@ same "an ordinary stateid's other is not" "$seq1a" "$(stateid 1 "$OTHER_B")"
 differ "the current stateid differs from an ordinary one of seqid 1" "$seq1a" "$(stateid 1 "$ZEROS")"
 same "an open-owner's seqid outside a stateid stays dropped" "$seq1a" "$(stateid 1 "$OTHER_A" 6)"
 has "the seqid sits under the stateid's path" "$seq1a" \
-  "nfs/nfs.ops.count/nfs.opcode=CLOSE (4)/nfs.stateid/nfs.seqid=1"
+  "nfs/nfs.ops.count/nfs.opcode=CLOSE (4)/nfs.stateid/nfs.stateid.seqid=1"
 lacks "the stateid's hashes are dropped" "$seq1a" 'hash'
 
 # ACCESS: the opcode's annotation and the ACL's ACE count are cut from the

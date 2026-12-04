@@ -14,7 +14,7 @@
         <field name="nfs.seqid" showname="seqid: 0x@OWNER_SEQID@" show="@OWNER_SEQID@" value="@OWNER_SEQID@"/>
         <field name="nfs.stateid" showname="StateID" show="" value="">
           <field name="nfs.stateid.hash" showname="[StateID Hash: 0x1234]" show="0x1234" value="1234"/>
-          <field name="nfs.seqid" showname="StateID seqid: @SEQID@" show="@SEQID@" value="@SEQID@"/>
+          <field name="nfs.stateid.seqid" showname="StateID seqid: @SEQID@" show="@SEQID@" value="@SEQID@"/>
           <field name="nfs.stateid.other" showname="StateID Other: @OTHER@" show="@OTHER@" value="@OTHER@"/>
           <field name="nfs.stateid.other_hash" showname="[StateID Other hash: 0x5678]" show="0x5678" value="5678"/>
         </field>

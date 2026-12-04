@@ -87,7 +87,7 @@ KEEP_ENUM = (
 # path under STATEID, never by name: nfs.seqid outside a stateid is an
 # open-owner's sequence, which DROP_FIELDS drops.
 STATEID = "nfs.stateid"
-STATEID_SEQID = "nfs.seqid"
+STATEID_SEQID = "nfs.stateid.seqid"
 STATEID_OTHER = "nfs.stateid.other"
 
 # The access masks whose bits are kept as values: each bit is a boolean with

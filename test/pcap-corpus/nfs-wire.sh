@@ -227,8 +227,10 @@ record_mode() {
   local skel="$out/$script.reference.skel" cfg
   cfg="$(mktemp -d)"
   chown "$SUDO_UID" "$cfg"
-  # tshark dissects as the user the capture belongs to: Wireshark does not
-  # support dissecting as root, and on some hosts root is refused the file.
+  # tshark dissects as the user the capture belongs to: Ubuntu's AppArmor
+  # profile for tshark lets it read only files its user owns under /tmp or
+  # /var/tmp, so root is refused the user's capture, and so is any --out
+  # elsewhere.
   {
     echo "# $(tshark --version | head -n1)"
     setpriv --reuid="$SUDO_UID" --regid="${SUDO_GID:-$SUDO_UID}" --init-groups -- \
