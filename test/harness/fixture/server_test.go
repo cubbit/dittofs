@@ -17,18 +17,24 @@ import (
 // The grants follow RFC 29 §4.2: each of the fixture's users holds
 // read-write; none on the default share, {user}'s
 // read-write on it when the fixture mounts it over SMB, and {user}'s admin
-// on a shares file's shares; {user2} holds none anywhere.
+// on a shares file's shares; {user2} holds none anywhere. Beside them,
+// everyone holds read on a share that squashes root, by default or by name,
+// so a squashed root can mount it, and read-write on one that squashes
+// nobody.
 func TestGrants(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		f    registry.Fixture
 		want map[string]string
 	}{
-		{"the default share", registry.Fixture{Profile: "memory"}, map[string]string{}},
-		{"the fixture's users", registry.Fixture{Profile: "badger", Users: []string{"1", "self"}}, map[string]string{"dt-uid-1": "read-write", "dt-uid-self": "read-write"}},
-		{"served over NFS", registry.Fixture{Profile: "memory", NFS: registry.NFS{Version: "4.1"}}, map[string]string{}},
-		{"mounted over SMB", registry.Fixture{Profile: "memory", SMB: registry.SMB{Enabled: true, Mount: true}}, map[string]string{User: "read-write"}},
-		{"a shares file", registry.Fixture{Profile: "memory", SMB: registry.SMB{Enabled: true}, Shares: "s.yaml"}, map[string]string{User: "admin"}},
+		{"the default share", registry.Fixture{Profile: "memory"}, map[string]string{everyone: "read"}},
+		{"the fixture's users", registry.Fixture{Profile: "badger", Users: []string{"1", "self"}}, map[string]string{"dt-uid-1": "read-write", "dt-uid-self": "read-write", everyone: "read"}},
+		{"served over NFS", registry.Fixture{Profile: "memory", NFS: registry.NFS{Version: "4.1"}}, map[string]string{everyone: "read"}},
+		{"mounted over SMB", registry.Fixture{Profile: "memory", SMB: registry.SMB{Enabled: true, Mount: true}}, map[string]string{User: "read-write", everyone: "read"}},
+		{"a shares file", registry.Fixture{Profile: "memory", SMB: registry.SMB{Enabled: true}, Shares: "s.yaml"}, map[string]string{User: "admin", everyone: "read"}},
+		{"a share that squashes root", registry.Fixture{Profile: "badger", NFS: registry.NFS{Options: "vers=4.1", FromOptions: true}, Users: []string{"self"}, Squash: "root"}, map[string]string{"dt-uid-self": "read-write", everyone: "read"}},
+		{"a share that squashes everyone", registry.Fixture{Profile: "badger", Squash: "all"}, map[string]string{everyone: "read"}},
+		{"a share that squashes nobody", registry.Fixture{Profile: "badger", Squash: "none", Users: []string{"1"}}, map[string]string{"dt-uid-1": "read-write", everyone: "read-write"}},
 	} {
 		if got := grants(tc.f); !maps.Equal(got, tc.want) {
 			t.Errorf("%s: grants %v, want %v", tc.name, got, tc.want)
@@ -78,9 +84,9 @@ func TestStopResult(t *testing.T) {
 	}
 }
 
-// What the node serves of a fixture: NFS without a mount or mounted over
-// NFSv3, with its users, on any profile but the S3 one; not a mount at
-// another version, a namespaced client, SMB, the S3 profile or a shares file.
+// What the node serves of a fixture: NFS without a mount or mounted at any
+// version, from this machine or from namespaced clients, with its users, on
+// any profile but the S3 one; not SMB, the S3 profile or a shares file.
 func TestUnserved(t *testing.T) {
 	for _, tc := range []struct {
 		f    registry.Fixture
@@ -91,16 +97,18 @@ func TestUnserved(t *testing.T) {
 		{registry.Fixture{Profile: "badger", NFS: registry.NFS{Version: "3", Options: "noac,sync"}, Squash: "none", Users: []string{"65534"}}, ""},
 		{registry.Fixture{Profile: "{profile}", NFS: registry.NFS{Version: "{nfs}"}}, ""},
 		{registry.Fixture{Profile: "badger", NFS: registry.NFS{Options: "vers=3,tcp", FromOptions: true}}, ""},
-		{registry.Fixture{Profile: "badger", NFS: registry.NFS{Version: "4"}}, "mounts only NFSv3"},
-		{registry.Fixture{Profile: "badger", NFS: registry.NFS{Version: "4.1"}}, "mounts only NFSv3"},
-		{registry.Fixture{Profile: "badger", NFS: registry.NFS{Options: "vers=4.2", FromOptions: true}}, "mounts only NFSv3"},
-		{registry.Fixture{Profile: "badger", NFS: registry.NFS{Options: "tcp", FromOptions: true}}, "mounts only NFSv3"},
-		{registry.Fixture{Profile: "badger", NFS: registry.NFS{Version: "3"}, Client: "namespace"}, "no namespaced client"},
-		{registry.Fixture{Profile: "badger", NFS: registry.NFS{Version: "export"}, Client: "namespace"}, "no namespaced client"},
+		{registry.Fixture{Profile: "badger", NFS: registry.NFS{Version: "4"}}, ""},
+		{registry.Fixture{Profile: "badger", NFS: registry.NFS{Version: "4.1"}}, ""},
+		{registry.Fixture{Profile: "badger", NFS: registry.NFS{Options: "vers=4.2", FromOptions: true}}, ""},
+		{registry.Fixture{Profile: "badger", NFS: registry.NFS{Options: "tcp", FromOptions: true}}, ""},
+		{registry.Fixture{Profile: "badger", NFS: registry.NFS{Version: "3"}, Client: "namespace"}, ""},
+		{registry.Fixture{Profile: "badger", NFS: registry.NFS{Version: "export"}, Users: []string{"self"}, Client: "namespace", Clients: 2, RPCBind: "host"}, ""},
 		{registry.Fixture{Profile: "badger-s3", NFS: registry.NFS{Version: "3"}}, "no remote store"},
+		{registry.Fixture{Profile: "badger-s3", NFS: registry.NFS{Version: "4.1"}, Client: "namespace"}, "no remote store"},
 		{registry.Fixture{Profile: "badger", SMB: registry.SMB{Enabled: true}}, "serves no SMB"},
 		{registry.Fixture{Profile: "badger-s3", NFS: registry.NFS{Version: "export"}}, "no remote store"},
 		{registry.Fixture{Profile: "badger", Shares: "shares.yaml"}, "no shares file"},
+		{registry.Fixture{Profile: "badger", NFS: registry.NFS{Options: "vers=4.1", FromOptions: true}, Client: "namespace", Shares: "shares.yaml"}, "no shares file"},
 	} {
 		if got := Unserved(&tc.f); (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
 			t.Errorf("%+v: Unserved %q, want %q", tc.f, got, tc.want)

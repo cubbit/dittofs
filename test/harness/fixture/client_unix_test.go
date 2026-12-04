@@ -11,10 +11,14 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cubbit/dittofs/test/harness/needs"
+	"github.com/cubbit/dittofs/test/harness/registry"
 )
 
 // fakeClientTools puts on PATH a sudo that runs its command, and an ip,
@@ -70,7 +74,8 @@ esac`
 // client is a network namespace on it, with its own address, and a mount and
 // a UTS namespace in files, which every command run there enters, so its
 // private /run holds its own rpcbind and rpc.statd, started there, and its
-// hostname is its own. Each reaches the server's NFS port. The second one's
+// hostname is its own. Each reaches the server's NFS at the address and port
+// it is given, through the bridge. The second one's
 // traffic is copied into the first one's interface, and its sshd lets the
 // user dt runs as in from the first with the fixture's key, which only the
 // first one's ssh configuration names, in place of the user's own there.
@@ -114,7 +119,7 @@ func TestClients(t *testing.T) {
 	currentUser = func() (*user.User, error) { return &other, nil }
 	t.Cleanup(func() { currentUser = realUser })
 	var w bytes.Buffer
-	c, err := upClients(context.Background(), 2, 40001, t.TempDir(), &w)
+	c, err := upClients(context.Background(), 2, "192.0.2.10", 40001, t.TempDir(), &w)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, w.String())
 	}
@@ -163,7 +168,7 @@ func TestClients(t *testing.T) {
 		if run < 0 || rpcbind < run || statd < rpcbind {
 			t.Errorf("client %d: /run at %d, rpcbind at %d, rpc.statd at %d:\n%s", i, run, rpcbind, statd, strings.Join(in, "\n"))
 		}
-		for _, call := range []string{"hostname " + name, "mount --bind " + filepath.Join(c.dir, "hosts") + " /etc/hosts", "rpcinfo -n 40001 -t 10.51.1.1 100003"} {
+		for _, call := range []string{"hostname " + name, "mount --bind " + filepath.Join(c.dir, "hosts") + " /etc/hosts", "rpcinfo -n 40001 -t 192.0.2.10 100003"} {
 			if !has(in, call) {
 				t.Errorf("client %d: no %q in:\n%s", i, call, strings.Join(in, "\n"))
 			}
@@ -245,5 +250,97 @@ func TestClientCommand(t *testing.T) {
 	}
 	if got, _ := (&Server{}).Command([]string{"prog"}, "/work", []string{"A=1"}); !slices.Equal(got, []string{"prog"}) {
 		t.Errorf("without a client: %q", got)
+	}
+}
+
+// Where root, the NFS client and the clients' tools are there, a real dfs
+// started through Start serves two namespaced clients: the first mounts
+// {mount} at NFSv4.1 as root, whom the share squashes, in its own mount
+// namespace and not on this machine; each client has its own hostname; the
+// user dt runs as reads {mount} on the first and reaches the second, at
+// {client2}, over ssh. Stop leaves no mount, namespace or bridge behind.
+// Catches clients never brought up, a mount made on this machine rather
+// than the client, a share a squashed root cannot mount, and clients left
+// behind.
+func TestStartServesNamespacedClients(t *testing.T) {
+	if testing.Short() {
+		t.Skip("sets up network namespaces and mounts the share")
+	}
+	if runtime.GOOS != "linux" {
+		t.Skip("namespaced clients are Linux's")
+	}
+	for _, n := range []string{"root", "nfs-client"} {
+		if err := needs.Check("", n); err != nil {
+			t.Skipf("%s: %v", n, err)
+		}
+	}
+	for _, tool := range []string{"sshd", "ssh", "nsenter", "unshare", "setpriv", "tc", "rpcbind", "rpc.statd"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			if _, err := exec.LookPath("/usr/sbin/" + tool); err != nil {
+				t.Skipf("%s: %v", tool, err)
+			}
+		}
+	}
+	if _, err := address(); err != nil {
+		t.Skipf("no address for {server} here: %v", err)
+	}
+	bin := buildDfs(t)
+	t.Setenv("DITTOFS_LOGGING_LEVEL", "error") // would hide the API's address from dt
+	f := registry.Fixture{Profile: "badger", NFS: registry.NFS{Options: "vers=4.1", FromOptions: true}, Client: "namespace", Clients: 2}
+	if os.Geteuid() != 0 {
+		f.Users = []string{"self"}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	out := t.TempDir()
+	var w bytes.Buffer
+	s, err := Start(ctx, f, bin, out, &w)
+	if err != nil {
+		log, _ := os.ReadFile(filepath.Join(out, "dfs.log"))
+		t.Fatalf("Start: %v\n%s\ndfs.log:\n%s", err, w.String(), log)
+	}
+	t.Cleanup(func() { _ = s.Stop() })
+	if s.clients == nil {
+		t.Fatalf("Start brought up no namespaced client\n%s", w.String())
+	}
+	bridge, vals := s.clients.bridge, s.Placeholders()
+	run := func(argv ...string) string {
+		cmd, err := s.Command(argv, "/", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := exec.Command(cmd[0], cmd[1:]...).CombinedOutput()
+		if err != nil {
+			t.Errorf("%s on the client: %v\n%s", strings.Join(argv, " "), err, got)
+		}
+		return strings.TrimSpace(string(got))
+	}
+	if opts, mounted, err := s.mountedAt(vals["mount"]); err != nil || !mounted || versOf(opts) != "4.1" {
+		t.Errorf("{mount} %s on the first client: mounted %t with %q (%v), want it mounted at vers=4.1", vals["mount"], mounted, opts, err)
+	}
+	if _, mounted, _ := mountedAt(vals["mount"]); mounted {
+		t.Errorf("{mount} %s is mounted on this machine, want it on the first client alone", vals["mount"])
+	}
+	if got := run("stat", "-c", "%F", vals["mount"]); got != "directory" {
+		t.Errorf("the user stats {mount} on the client as %q, want directory", got)
+	}
+	if got := run("hostname"); got != bridge+"-1" {
+		t.Errorf("the first client's hostname is %q, want %s-1", got, bridge)
+	}
+	if got := run("ssh", vals["client2"], "hostname"); got != bridge+"-2" {
+		t.Errorf("over ssh to {client2} %q the second client says %q, want %s-2", vals["client2"], got, bridge)
+	}
+	if err := s.Stop(); err != nil {
+		t.Errorf("Stop: %v", err)
+	}
+	list := asRoot("ip", "netns", "list")
+	if got, _ := exec.Command(list[0], list[1:]...).Output(); strings.Contains(string(got), bridge+"-") {
+		t.Errorf("after Stop the clients' namespaces stay:\n%s", got)
+	}
+	if exec.Command("ip", "link", "show", bridge).Run() == nil {
+		t.Errorf("after Stop the bridge %s stays", bridge)
+	}
+	if _, err := os.Stat(vals["mount"]); !os.IsNotExist(err) {
+		t.Errorf("after Stop {mount} %s stays: %v", vals["mount"], err)
 	}
 }

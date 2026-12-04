@@ -23,44 +23,26 @@ func Unsupported(f *registry.Fixture, goos string) string {
 // yet, or returns "".
 //
 // decision: a DittoFS fixture that serves SMB is refused, since dt enables
-// no SMB adapter; one that mounts the share at a version other than NFSv3,
-// since the node's NFS adapter answers MOUNT and NFSv3's file operations but
-// of NFSv4 only NULL and NFSv4.1's session setup, so no such mount could
-// succeed; one with namespaced clients, since Start brings none up; one on
-// the S3 profile, since dt seeds no remote store a share's blocks could
-// reach; and one naming a shares file, since a share's settings are written
-// only through the settings API, which refuses them while the node's settings
-// table declares no section at a share's scope. Each such cell would
-// otherwise run against a server answering none of its tests. A fixture that
-// serves NFS, mounted over NFSv3 or not at all, starts, with its users, on
-// every other profile. Withdraw each refusal once its part serves.
+// no SMB adapter; one on the S3 profile, since dt seeds no remote store a
+// share's blocks could reach; and one naming a shares file, since a share's
+// settings are written only through the settings API, which refuses them
+// while the node's settings table declares no section at a share's scope.
+// Each such cell would otherwise run against a server answering none of its
+// tests. A fixture that serves NFS, mounted at any version dt mounts or not
+// at all, from this machine or from namespaced clients, starts, with its
+// users, on every other profile. Withdraw each refusal once its part serves.
 func Unserved(f *registry.Fixture) string {
 	switch {
 	case f.Server == "knfsd":
 		return ""
 	case f.SMB.Enabled:
 		return "dt serves no SMB through the node yet: it enables no SMB adapter"
-	case f.Client != "":
-		return "dt sets up no namespaced client for the node yet"
-	case f.NFS.Mounts() && !mountsV3(f.NFS):
-		return "dt mounts only NFSv3 through the node yet: its NFS adapter serves no NFSv4 file operation"
 	case f.Profile == "badger-s3":
 		return "dt seeds no remote store yet, so it sets up no S3 profile"
 	case f.Shares != "":
 		return "dt sets no share settings yet, so it reads no shares file"
 	}
 	return ""
-}
-
-// mountsV3 reports whether a mount of nfs asks for NFSv3, by its version or
-// by the vers= its options give. A version a matrix placeholder holds counts,
-// until a cell fills it.
-func mountsV3(nfs registry.NFS) bool {
-	v := nfs.Version
-	if nfs.FromOptions {
-		v = versOf(nfs.Options)
-	}
-	return v == "3" || len(registry.Placeholders(v)) > 0
 }
 
 // NotSetUp says what of fixture f dt itself doesn't set up yet on platform

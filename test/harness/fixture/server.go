@@ -47,8 +47,10 @@ const installedText = "the installation is already initialised"
 // starts it there with dfs start, its output in out/dfs.log, and configures
 // it through the API as f asks: the users User and User2 and the fixture's
 // users, the share Share with the grants RFC 29 gives on it, applied on the
-// node, and, for a fixture serving NFS, the NFS adapter; then it mounts the
-// share, for a fixture that mounts it over NFS. It refuses a
+// node, and, for a fixture serving NFS, the NFS adapter; then it brings up
+// the fixture's namespaced clients, which reach {server} through their
+// bridge, and mounts the share, for a fixture that mounts it over NFS, from
+// the first client when it has them. It refuses a
 // fixture Unsupported names, before anything starts. It makes one attempt:
 // when a step fails, or ctx ends first, it stops what it started and returns
 // why. w gets dt's lines on the setup, and never a credential.
@@ -84,6 +86,14 @@ func Start(ctx context.Context, f registry.Fixture, bin, out string, w io.Writer
 	}
 	if err == nil {
 		err = s.configure(ctx)
+	}
+	if err == nil && f.Client != "" {
+		n := max(1, f.Clients)
+		// On an error upClients returns what it set up, for Stop to remove.
+		s.clients, err = upClients(ctx, n, s.server, s.nfsPort, out, w)
+		if err == nil {
+			_, _ = fmt.Fprintf(w, "[dt] fixture: %d namespaced clients at %s, the server at %s\n", n, s.clients.addr(1), s.server)
+		}
 	}
 	if err == nil && f.NFS.Mounts() {
 		err = s.mountShare(ctx, s.server, f.NFS)
@@ -480,6 +490,10 @@ func (s *Server) configure(ctx context.Context) error {
 	return nil
 }
 
+// everyone is the name grants gives the everyone group, which no user record
+// holds.
+const everyone = "everyone"
+
 // fixtureUser is the name of the fixture user u, a UID or self, names.
 func fixtureUser(u string) string { return "dt-uid-" + u }
 
@@ -488,8 +502,8 @@ func fixtureUser(u string) string { return "dt-uid-" + u }
 // holds read-write; on a shares file's shares, {user} holds admin; on the
 // default share, {user} holds read-write when the fixture mounts it over SMB,
 // since the mount is {user}'s; otherwise {user} and {user2} hold none of
-// their own, and are admitted only by the grant addShare gives everyone on a
-// share that squashes nobody.
+// their own. Beside them, everyone holds read-write on a share that squashes
+// nobody and read on one that squashes root, for the reason addShare gives.
 func grants(f registry.Fixture) map[string]string {
 	g := map[string]string{}
 	for _, u := range f.Users {
@@ -500,6 +514,10 @@ func grants(f registry.Fixture) map[string]string {
 		g[User] = "admin"
 	case f.SMB.Mount:
 		g[User] = "read-write"
+	}
+	g[everyone] = "read"
+	if f.Squash == "none" {
+		g[everyone] = "read-write"
 	}
 	return g
 }
@@ -516,18 +534,24 @@ func (s *Server) addShare(ctx context.Context, name string) error {
 	}
 	s.shareIDs[name] = sh.ID
 	for user, access := range grants(s.f) {
-		if _, err := s.client.Grants(sh.ID).Put(ctx, s.users[user], apiv1.GrantSpec{Access: access}, "*"); err != nil {
-			return fmt.Errorf("granting %s %s on the share %s: %w", user, access, name, err)
+		id := s.users[user]
+		// decision: everyone holds read-write on a share that squashes
+		// nobody, and read on one that squashes root. A suite on a share
+		// that squashes nobody runs as root, and may act as anonymous; on
+		// one that squashes root, root is mapped to anonymous, and the
+		// kernel mounts the share as root. No record a grant could name
+		// holds root's or anonymous's number, so the group is the one grant
+		// that admits them. Root's privileges come from the squash, not
+		// from the grant. Its ceiling: every caller no record names, on any
+		// client the share's rules admit, reads such a share, and writes the
+		// first kind, so no cell can see a read refused to an unnamed caller
+		// there. Narrow it to root's or anonymous's own grant once a grant
+		// can name them.
+		if user == everyone {
+			id = entity.Everyone.ID.String()
 		}
-	}
-	// decision: a share that squashes nobody grants everyone read-write. A
-	// suite on such a share runs as root, and may act as anonymous, and no
-	// record a grant could name holds either's number, so the share's default
-	// is the one grant that admits them. Root's privileges come from the
-	// squash, not from the grant. Narrow it if a grant can name root.
-	if s.f.Squash == "none" {
-		if _, err := s.client.Grants(sh.ID).Put(ctx, entity.Everyone.ID.String(), apiv1.GrantSpec{Access: "read-write"}, "*"); err != nil {
-			return fmt.Errorf("granting everyone read-write on the share %s: %w", name, err)
+		if _, err := s.client.Grants(sh.ID).Put(ctx, id, apiv1.GrantSpec{Access: access}, "*"); err != nil {
+			return fmt.Errorf("granting %s %s on the share %s: %w", user, access, name, err)
 		}
 	}
 	return s.WaitApplied(ctx, sh.ID)
@@ -605,6 +629,9 @@ func (s *Server) Placeholders() map[string]string {
 	if s.mount != "" {
 		vals["mount"] = s.mount
 	}
+	if s.clients != nil && s.clients.n == 2 {
+		vals["client2"] = s.clients.addr(2)
+	}
 	return vals
 }
 
@@ -662,7 +689,8 @@ func (s *Server) Restart(ctx context.Context) error {
 }
 
 // Stop unmounts the share, stops the process group dt started dfs in, and
-// nothing outside it, and removes the server's data; its output stays. dfs gets SIGTERM and
+// nothing outside it, removes the namespaced clients, and removes the
+// server's data; its output stays. dfs gets SIGTERM and
 // stopGrace to exit before SIGKILL. Its error is stopResult's.
 func (s *Server) Stop() error {
 	s.stop.Do(func() {
@@ -671,6 +699,9 @@ func (s *Server) Stop() error {
 			s.unmount() // first, since an unmount waits on a server that is gone
 		}
 		defer func() {
+			if s.clients != nil {
+				s.clients.down() // after the unmount, which runs in the first client
+			}
 			_ = s.log.Close()
 			_ = os.RemoveAll(s.data)
 			_ = os.RemoveAll(s.home)
