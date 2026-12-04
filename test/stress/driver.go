@@ -60,3 +60,12 @@ type Entry struct {
 	// directory.
 	Size int64
 }
+
+// Restarter is a Driver whose server can be restarted under it.
+type Restarter interface {
+	Driver
+	// Restart stops the server and starts it again over what it kept.
+	// Afterwards the driver resolves every path again, so nothing it
+	// learned before the restart answers for the server after it.
+	Restart(ctx context.Context) error
+}

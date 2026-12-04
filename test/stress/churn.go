@@ -12,8 +12,12 @@ import (
 // them and the root: files created, moved within and across directories,
 // moved over one another and removed, names just freed created again, and
 // directories moved with everything in them.
-func churn(ctx context.Context, e *env) error {
-	c := &churner{e: e, d: e.drivers[0], dirs: []string{"."}}
+func churn(ctx context.Context, e *env) error { return e.churn(ctx, "") }
+
+// churn is the churn scenario over the first driver, every name it makes
+// starting with prefix.
+func (e *env) churn(ctx context.Context, prefix string) error {
+	c := &churner{e: e, d: e.drivers[0], prefix: prefix, dirs: []string{"."}}
 	for range e.scale.ChurnDirs {
 		if err := c.mkdir(ctx, "."); err != nil {
 			return err

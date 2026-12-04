@@ -24,6 +24,7 @@ func Scenarios() []Scenario {
 		{Name: "overwrite", run: overwrite},
 		{Name: "churn", run: churn},
 		{Name: "clients", run: clients},
+		{Name: "restart", run: restart},
 	}
 }
 
@@ -35,6 +36,9 @@ type env struct {
 	rng     *rand.Rand
 	scale   Scale
 	buf     []byte
+	// restart restarts the first driver's server; nil when that driver is
+	// no Restarter.
+	restart func(context.Context) error
 }
 
 // Run runs s with seed at sc over drivers, each a client of one tree,
@@ -50,6 +54,9 @@ func Run(ctx context.Context, s Scenario, drivers []Driver, m *Model, seed uint6
 	e := &env{model: m, rng: rand.New(rand.NewPCG(seed, 0)), scale: sc, buf: make([]byte, sc.maxWrite())}
 	for _, d := range drivers {
 		e.drivers = append(e.drivers, Timed(d, rec))
+	}
+	if r, ok := drivers[0].(Restarter); ok {
+		e.restart = r.Restart
 	}
 
 	start := time.Now()
