@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -1614,7 +1615,7 @@ func (p *Pool) refill() bool {
 			p.mu.Unlock()
 			return true
 		}
-		fill := p.cond.clock != nil && (!p.cond.stocked || c == Headroom)
+		fill := p.cond.clock != nil && (os.Getenv("DITTOFS_SCRATCH_ARM") == "fill" || !p.cond.stocked || c == Headroom) // scratch: fill zero-fills every spare at make
 		p.mu.Unlock()
 		if p.classHook != nil {
 			p.classHook()

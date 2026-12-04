@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"strings"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/capacity"
@@ -768,5 +769,6 @@ const (
 // writing and reports it.
 func conditionsSpares(fs storage.FS) bool {
 	_, own := fs.(*platform.OS)
-	return own && platform.ConditionsSpares
+	// Scratch experiment, never merged: DITTOFS_SCRATCH_ARM=nocond turns the conditioner off.
+	return own && platform.ConditionsSpares && os.Getenv("DITTOFS_SCRATCH_ARM") != "nocond"
 }
