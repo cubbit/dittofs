@@ -1,0 +1,106 @@
+package nfs
+
+import (
+	"bytes"
+	"testing"
+
+	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
+	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
+	"github.com/cubbit/dittofs/pkg/resources"
+	"github.com/cubbit/dittofs/pkg/vfs"
+	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
+)
+
+// READ's data buffers come from the handlers' read pool and go back to it,
+// each only once nothing still sends or keeps its bytes. Over loopback an
+// NFSv4.1 COMPOUND of SEQUENCE, asking its reply cached, PUTFH and READ of
+// file A answers A's bytes; NFSv3 READs of file B, whose bytes differ, then
+// draw the pool's buffers and the reply pool's again; the COMPOUND's
+// retransmission is answered the reply it was first answered, A's bytes; and
+// once the server stops, the read pool holds no reservation. Catches a data
+// buffer returned to its pool before its reply went out, which under the
+// race detector is sent poisoned, and otherwise B's bytes; a slot that keeps
+// its reply by reference to a buffer that went back to its pool, answered
+// another reply's bytes or the poison; and a buffer whose handler's
+// reference is never released, left reserved.
+func TestAReadsPooledBufferIsReusedOnlyOnceNothingHoldsIt(t *testing.T) {
+	const (
+		size      = 1 << 10 // within the session's cached reply of 4 KiB
+		readsOfB  = 8       // enough to draw a released buffer back out of its pool
+		procRead3 = 6       // NFSv3's READ, RFC 1813 section 3.3.6
+		eofTrue   = 1
+		tail      = 16 // the bytes of a reply's end a failure prints
+	)
+	d := leakChecked(t)
+	reads := resources.NewWaitBudget("read", 8<<20)
+	// Registered before the server's Stop, so it runs after the Stop's join.
+	t.Cleanup(func() {
+		if n := reads.Reserved(); n != 0 {
+			t.Errorf("the read pool holds %d bytes once the server stopped, want 0", n)
+		}
+	})
+	h := handlers(d)
+	h.Reads = resources.NewBufPool(reads)
+	srv, err := core.NewServer(d, nfsSettings(allVersions), core.Listener{
+		Services: []string{"nfs"},
+		Network:  "tcp",
+		Protocol: protocol.New(tables(d, h), d.Budgets, h.Sessions, hostClock{}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start(t, srv)
+
+	mem := d.VFS.(*memory.Service)
+	exportAs(t, mem, "none", "none", "sys")
+	file := func(name string, seed byte) (vfs.Handle, []byte) {
+		t.Helper()
+		made, err := mem.Create(t.Context(), mem.Admin(), mem.Store.Root, []byte(name), vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o644)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		data := make([]byte, size)
+		for i := range data {
+			data[i] = seed + byte(i)
+		}
+		if _, err := mem.Write(t.Context(), mem.Admin(), vfs.Anonymous(made.Handle), 0, data, vfs.FileSync); err != nil {
+			t.Fatal(err)
+		}
+		return made.Handle, data
+	}
+	fileA, dataA := file("a", 'a')
+	fileB, dataB := file("b", 'B')
+
+	c := client(t, serving(t, srv))
+	sess := open(t, c, h.Sessions, plainUID)
+	readA := nfsclient.Call{Prog: progNFS, Vers: 4, Proc: procCompound, Cred: nfsclient.AuthSys(plainUID, plainUID)}
+	readA.Args = append(words(0, 1, 3, opSequence), sess.ID[:]...)
+	readA.Args = append(readA.Args, words(1, 0, 0, 1)...) // sequence ID 1, slot 0, highest slot 0, cached
+	readA.Args = append(append(readA.Args, putFH(fileA)...), readOf(0, size)...)
+	do := func(what string, call nfsclient.Call) []byte {
+		t.Helper()
+		rep, err := c.Do(within(t), call)
+		if err != nil || rep.Denied || rep.Stat != 0 {
+			t.Fatalf("%s = %+v, %v; want an accepted reply", what, rep, err)
+		}
+		return rep.Body
+	}
+
+	first := do("the cached COMPOUND reading A", readA)
+	if want := append(words(codeRead, 0, eofTrue), opaque(dataA)...); !bytes.HasSuffix(first, want) {
+		t.Fatalf("the cached COMPOUND reading A answered %d bytes ending %x, want them to end with READ's result of A's bytes, ending %x", len(first), first[max(len(first)-tail, 0):], want[len(want)-tail:])
+	}
+	for i := range readsOfB {
+		args := append(opaque(fileB), words(0, 0, size)...)
+		body := do("an NFSv3 READ of B", nfsclient.Call{Prog: progNFS, Vers: 3, Proc: procRead3, Cred: nfsclient.AuthSys(plainUID, plainUID), Args: args})
+		var r read3Reply
+		decodeAll(t, &r, body)
+		if r.Status != 0 || !bytes.Equal(r.OK.Data, dataB) {
+			t.Fatalf("NFSv3 READ %d of B answered status %d and %d bytes ending %x, want NFS3_OK and B's %d bytes, ending %x", i, r.Status, len(r.OK.Data), r.OK.Data[max(len(r.OK.Data)-tail, 0):], size, dataB[size-tail:])
+		}
+	}
+	if again := do("the COMPOUND's retransmission", readA); !bytes.Equal(again, first) {
+		t.Errorf("the COMPOUND's retransmission answered %d bytes ending %x, want the %d bytes it was first answered, ending %x", len(again), again[max(len(again)-tail, 0):], len(first), first[len(first)-tail:])
+	}
+}

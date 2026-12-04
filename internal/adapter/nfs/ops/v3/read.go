@@ -58,29 +58,28 @@ func readBound(_ *core.Request, a *read3Args, room int) (int, bool) {
 }
 
 // read answers READ: one Read of the handle through the anonymous open, its
-// bytes into a buffer lent to the reply as its data, at the window
-// translate.ReadWindow gives its offset and count. The reply carries no
-// post_op_attr, since Read answers no File.
-//
-// ponytail: the data's buffer is a fresh slice per READ, outside the pools;
-// its bytes are charged once, by the reply reservation core takes at the
-// row's Bound, which counts the data. Take it from the reply pool when core
-// releases the handler's reference once the reply is encoded, and a profile
-// shows the allocation.
+// bytes into a buffer from the handlers' read pool lent to the reply as its
+// data, at the window translate.ReadWindow gives its offset and count. The
+// reply carries no post_op_attr, since Read answers no File. The buffer's
+// bytes are charged once, by the reply reservation core takes at the row's
+// Bound, which counts the data; core releases the handler's reference once
+// the request has its final answer, and the reply's own once it is sent.
 func (h *Handlers) read(ctx context.Context, r *core.Request, a read3Args) (read3Res, error) {
 	fh, _ := a.File.handle()
 	off, count := translate.ReadWindow(a.Offset, a.Count)
-	var dst []byte
-	if count > 0 {
-		dst = make([]byte, count)
-	}
-	n, eof, err := translate.ShortRead(h.VFS.Read(ctx, r.Call, vfs.Anonymous(fh), off, dst))
+	buf := translate.ReadBuffer(h.Reads, count)
+	n, eof, err := translate.ShortRead(h.VFS.Read(ctx, r.Call, vfs.Anonymous(fh), off, buf.B))
+	data := translate.Lend(buf, n)
 	if err != nil {
 		return read3Res{}, err
 	}
-	ok := &read3ResOk{Count: uint32(n), EOF: eof}
-	if n > 0 {
-		ok.Data = &resources.Buf{B: dst[:n]}
+	return read3Res{Ok: &read3ResOk{Count: uint32(n), EOF: eof, Data: data}}, nil
+}
+
+// Release drops the handler's reference to the data's buffer, which core
+// calls once the request has its final answer.
+func (res *read3Res) Release() {
+	if res.Ok != nil && res.Ok.Data != nil {
+		res.Ok.Data.Release()
 	}
-	return read3Res{Ok: ok}, nil
 }
