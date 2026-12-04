@@ -204,7 +204,12 @@ func (h *Handlers) refuseRef40(ctx context.Context, c vfs.Call, ref vfs.OpenRef,
 // revoke by an administrator has freed ref on its holder's behalf: NFSv4.0
 // has no FREE_STATEID, so the stateid is answered NFS4ERR_ADMIN_REVOKED once
 // and its next use NFS4ERR_BAD_STATEID (RFC 21 section 5.1). The FreeState
-// is outside the one-call rule (RFC 20 section 4.3).
+// is outside the one-call rule (RFC 20 section 4.3). It names the call's own
+// client, so it is judged as the call that met the revoke was: by the holder
+// where the call names no client, an operation naming only a stateid, and as
+// the client it names otherwise, a LOCK's new lock owner's or an OPEN's
+// before it in the COMPOUND. A call judged as another client than the holder
+// meets NotYours, never the revoke, so it frees nothing of another client's.
 //
 // decision: a FreeState that fails is not answered, the client told the
 // revoke as the call met it; its next use of the stateid meets the revoke
@@ -212,7 +217,7 @@ func (h *Handlers) refuseRef40(ctx context.Context, c vfs.Call, ref vfs.OpenRef,
 // NFS4ERR_ADMIN_REVOKED again for a stateid it was told was revoked.
 func (h *Handlers) revoked40(ctx context.Context, r *core.Request, ref vfs.OpenRef, err error) error {
 	if r.Version < from41.First && errors.Is(err, &vfs.StateError{Kind: vfs.StateRevoked, Admin: true}) {
-		_ = h.VFS.FreeState(ctx, r.Call, 0, ref.State)
+		_ = h.VFS.FreeState(ctx, r.Call, r.Call.Client, ref.State)
 	}
 	return err
 }

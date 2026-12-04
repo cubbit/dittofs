@@ -729,6 +729,31 @@ func TestARevokedLockStateIsAnsweredOnceThenBad(t *testing.T) {
 	})
 }
 
+// An NFSv4.0 LOCK introducing a lock owner under an open an administrator
+// revoked answers NFS4ERR_ADMIN_REVOKED once, the adapter freeing the open as
+// the client the lock owner names, then NFS4ERR_BAD_STATEID (RFC 21 section
+// 5.1). The same LOCK from another client, naming a lock owner of its own,
+// is NFS4ERR_BAD_STATEID and frees nothing, so the holder is still told of
+// the revoke (RFC 21 section 5.2 rule 4).
+func TestARevokedOpenIntroducingALockOwnerIsAnsweredOnceThenBad(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	f := newFile(t, rn, "f", regularFile)
+	cl, other := nfs40(t, rn, "c40"), nfs40(t, rn, "other")
+	admin := rn.Mem.Admin()
+	open := quote(opened40(t, rn, cl, "oo", f).State)
+	rn.Mem.Revoke(t, cl)
+	if got := member(t, rn, admin, 0, f, codeLock, newOwnerArgsOf(typeWrite, 0, 10, 3, open, 0, other, "lo"), lockDue); !bytes.Equal(got, opHead(codeLock, statusBadStateid)) {
+		t.Errorf("another client's LOCK under the revoked open answered %x, want NFS4ERR_BAD_STATEID", got)
+	}
+	revoked := newOwnerArgsOf(typeWrite, 0, 10, 3, open, 0, cl, "lo")
+	if got := member(t, rn, admin, 0, f, codeLock, revoked, adaptertest.Expect{Call: vfs.OpLock, FreesRevoked: true}); !bytes.Equal(got, opHead(codeLock, statusAdminRevoked)) {
+		t.Errorf("the holder's LOCK under the revoked open answered %x, want NFS4ERR_ADMIN_REVOKED", got)
+	}
+	if got := member(t, rn, admin, 0, f, codeLock, revoked, lockDue); !bytes.Equal(got, opHead(codeLock, statusBadStateid)) {
+		t.Errorf("the holder's LOCK under the freed open answered %x, want NFS4ERR_BAD_STATEID", got)
+	}
+}
+
 // LOCK's open_to_lock_owner4 carries "the stateid of the open file" (RFC 8881
 // section 18.10.3), so a lock or a delegation stateid there is
 // NFS4ERR_BAD_STATEID with no call: "If the stateid type is not valid for the
