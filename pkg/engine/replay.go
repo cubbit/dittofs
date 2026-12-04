@@ -68,6 +68,10 @@ func (e *Engine) replay(ctx context.Context, o *opened) error {
 	return nil
 }
 
+// errCloneInBacklog is the re-run of a skipped file finding a clone marker in
+// its backlog, which only a start applies.
+var errCloneInBacklog = errors.New("a clone marker waits for the next start")
+
 // replayFile applies one file's changes above its applied version, settling
 // the journal after each commit. A file whose Since yields ErrUnreadable
 // answers an error matching it, with nothing applied. A non-zero below
@@ -103,6 +107,20 @@ func (e *Engine) replayFile(
 		changes = slices.DeleteFunc(changes, func(c journal.Change) bool {
 			return c.Version.Compare(below) >= 0
 		})
+	}
+
+	// decision: the re-run of a skipped file applies no backlog that holds a
+	// clone marker: the rebuild of a clone is a start step, which assumes
+	// nothing is served, no write is admitted and no clone is registered, and
+	// its copies are drawn at new versions that would outrank every write the
+	// file took while held. Such a file stays held, nothing applied, and the
+	// next start, which rebuilds the clone before serving, applies it.
+	// Overturned by a rebuild that runs in a serving engine and leaves the
+	// writes taken while held on top.
+	if below != (journal.Version{}) && slices.ContainsFunc(changes, func(c journal.Change) bool {
+		return c.Kind == journal.ChangeCloneTarget
+	}) {
+		return fmt.Errorf("engine: file %v holds a clone marker in its backlog, applied by the next start: %w", f, errCloneInBacklog)
 	}
 
 	if len(changes) == 0 {

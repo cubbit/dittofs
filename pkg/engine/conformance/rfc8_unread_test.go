@@ -553,3 +553,115 @@ func TestRFC8A_ACloneOfASkippedFileWaitsForItsReRun(t *testing.T) {
 		t.Errorf("content after the clone: the backlog or the cloned range differs from what was written")
 	}
 }
+
+// restartWithUnreadClone is a restart whose journal holds a clone of src into
+// dst unread: the clone reached its phase 1 and the process crashed there, so
+// its marker and copies are in the journal, durable and not applied, and the
+// segments holding them then fail every read once the journal has opened.
+func restartWithUnreadClone(t *testing.T, opts ...enginetest.Option) (u *unread, src entity.FileID, srcBytes []byte) {
+	t.Helper()
+
+	f := enginetest.New(t, opts...)
+	dstH, dst := f.File("dst")
+	_, src = f.File("src")
+	srcBytes = bytes.Repeat([]byte("s"), unreadChunk)
+
+	write(t, f, src, 0, srcBytes)
+
+	if _, _, err := f.E.Commit(t.Context(), f.Share.ID, src, 0, 0); err != nil {
+		t.Fatalf("Commit of the source: %v", err)
+	}
+
+	if err := f.E.CommitExistence(t.Context(), f.Share.ID, src); err != nil {
+		t.Fatalf("CommitExistence of the source: %v", err)
+	}
+
+	before := f.SegmentsHolding(srcBytes)
+
+	entered, release := f.HoldNextClone()
+	cloned := make(chan error, 1)
+
+	go func() {
+		cloned <- f.E.Clone(t.Context(), f.Share.ID, src, f.Share.ID, dst, vfserr.Extent{Len: unreadChunk})
+	}()
+
+	select {
+	case <-entered:
+	case err := <-cloned:
+		t.Fatalf("Clone answered %v before its phase 1", err)
+	}
+
+	for _, id := range []entity.FileID{dst} {
+		if _, err := f.Handle().Sync(t.Context(), journal.NewFileID(id)); err != nil {
+			t.Fatalf("journal Sync of file %v: %v", id, err)
+		}
+	}
+
+	segs := f.SegmentsHolding(srcBytes)
+	f.FailReadsAfterOpen(segs...)
+	f.Crash()
+	release()
+	<-cloned
+
+	_ = before
+
+	return &unread{f: f, held: dstH, heldID: dst, heldBytes: srcBytes}, src, srcBytes
+}
+
+// The re-run of a skipped file whose backlog holds a clone marker applies
+// nothing and keeps the file held: the rebuild of a clone is a start step, and
+// its copies would outrank the writes the file took while held. The next start
+// rebuilds the clone before serving, with the write the file took while held
+// kept: the destination reads the write over the clone's range, not the source.
+func TestRFC8A_AReRunLeavesABacklogCloneMarkerToTheNextStart(t *testing.T) {
+	u, _, srcBytes := restartWithUnreadClone(t)
+
+	refusesRead(t, u.f, u.heldID, "the skipped clone destination")
+
+	live := bytes.Repeat([]byte("w"), unreadChunk/2)
+	write(t, u.f, u.heldID, 0, live)
+
+	u.f.HealReads()
+
+	// One whole attempt of the re-run: the first arrives at the store and is
+	// released, and the next arrives only after the first has ended.
+	entered, release := u.f.HoldNextApplied()
+	advanceUntil(t, u.f, "the re-run's first attempt", func() bool {
+		select {
+		case <-entered:
+			return true
+		default:
+			return false
+		}
+	})
+
+	entered, release2 := u.f.HoldNextApplied()
+
+	release()
+	advanceUntil(t, u.f, "the re-run's second attempt", func() bool {
+		select {
+		case <-entered:
+			return true
+		default:
+			return false
+		}
+	})
+	release2()
+
+	refusesRead(t, u.f, u.heldID, "the skipped clone destination after a re-run attempt")
+
+	u.f.Restart()
+
+	// The rebuilt clone refuses reads of its extent until it is done.
+	got := make([]byte, unreadChunk)
+
+	eventually(t, "the rebuilt clone finishing", func() bool {
+		_, err := u.f.E.Read(t.Context(), u.f.Share.ID, u.heldID, 0, got)
+		return err == nil
+	})
+
+	want := append(bytes.Clone(live), srcBytes[len(live):]...)
+	if !bytes.Equal(got, want) {
+		t.Errorf("the destination after the next start: the write taken while held, or the rest of the clone, differs")
+	}
+}
