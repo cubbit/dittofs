@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- An NFSv4 CLOSE call, hand-written in tshark's PDML shape: the open-owner's
+     seqid (@OWNER_SEQID@) beside the open stateid's seqid (@SEQID@) and other
+     (@OTHER@). normalize_test.sh fills the @...@ tokens. -->
+<pdml version="0" creator="hand-written">
+<packet>
+  <proto name="tcp" showname="Transmission Control Protocol">
+    <field name="tcp.srcport" showname="Source Port: 917" show="917" value="0395"/>
+  </proto>
+  <proto name="nfs" showname="Network File System">
+    <field name="nfs.procedure_v4" showname="Procedure: COMPOUND (1)" show="1" value="00000001"/>
+    <field name="nfs.ops.count" showname="Operations (count: 1): CLOSE" show="1" value="00000001">
+      <field name="nfs.opcode" showname="Opcode: CLOSE (4)" show="4" value="00000004">
+        <field name="nfs.seqid" showname="seqid: 0x@OWNER_SEQID@" show="@OWNER_SEQID@" value="@OWNER_SEQID@"/>
+        <field name="nfs.stateid" showname="StateID" show="" value="">
+          <field name="nfs.stateid.hash" showname="[StateID Hash: 0x1234]" show="0x1234" value="1234"/>
+          <field name="nfs.stateid.seqid" showname="StateID seqid: @SEQID@" show="@SEQID@" value="@SEQID@"/>
+          <field name="nfs.stateid.other" showname="StateID Other: @OTHER@" show="@OTHER@" value="@OTHER@"/>
+          <field name="nfs.stateid.other_hash" showname="[StateID Other hash: 0x5678]" show="0x5678" value="5678"/>
+        </field>
+      </field>
+    </field>
+  </proto>
+</packet>
+</pdml>

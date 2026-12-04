@@ -111,14 +111,26 @@ func adapterOf(dir string) string {
 
 // harnessOf names the protocol whose handler harness or scripted client the
 // package at dir is, adaptertest/<protocol>harness or
-// adaptertest/<protocol>client and the packages below it; "" for any other.
-func harnessOf(dir string) string {
+// adaptertest/<protocol>client and the packages below it, and, in a test
+// file, adaptertest/<protocol>wire, whose scripts start that protocol's
+// server; "" for any other.
+//
+// decision: the wire suffix reaches the test files of a wire package only,
+// since its production files hold no codec of that protocol while its tests
+// start a real server of it, and the gss clause below passes test as false,
+// so a wire test gains no gss. Withdraw it if a wire package's production
+// file ever needs a protocol package.
+func harnessOf(dir string, test bool) string {
 	rest, ok := strings.CutPrefix(dir, "internal/adapter/adaptertest/")
 	if !ok {
 		return ""
 	}
+	suffixes := []string{"harness", "client"}
+	if test {
+		suffixes = append(suffixes, "wire")
+	}
 	name, _, _ := strings.Cut(rest, "/")
-	for _, suffix := range []string{"harness", "client"} {
+	for _, suffix := range suffixes {
 		if proto, ok := strings.CutSuffix(name, suffix); ok && proto != "" {
 			return proto
 		}
@@ -229,11 +241,14 @@ func forbiddenToAnAdapter(dir, name string, test bool, imp string) string {
 		// decision: a protocol's harness or scripted client,
 		// adaptertest/<protocol>harness or adaptertest/<protocol>client, may
 		// import that protocol's packages and no other's, since it decodes
-		// and lays out that protocol's messages for its tests. It is
-		// test-only: the rule above already refuses adaptertest to a non-test
-		// file outside it, so no serving package reaches a protocol through
-		// it. Withdraw it if a serving package ever imports one.
-		if proto := harnessOf(dir); proto != "" {
+		// and lays out that protocol's messages for its tests. A wire
+		// package's test files carry the same right, since they start a real
+		// server of the protocol their scripts send to; its production files
+		// do not carry one. It is test-only: the rule above already refuses
+		// adaptertest to a non-test file outside it, so no serving package
+		// reaches a protocol through it. Withdraw it if a serving package
+		// ever imports one.
+		if proto := harnessOf(dir, test); proto != "" {
 			if under(p, "internal/adapter/"+proto) {
 				return ""
 			}
@@ -270,9 +285,12 @@ func forbiddenByGSS(dir, name string, test, wire bool, imp string) (why string, 
 	if name != "gss" {
 		// A wire package and serving code are left to the rules below: wire
 		// imports no gss, and gsstest, test-only, reaches no serving file.
+		// The harness lookup passes false, so a wire package's test files
+		// gain no gss here: only the adapters' own branch hands them the
+		// wire suffix, held to the protocol's own packages.
 		if local && !wire && (test || !under(p, "internal/adapter/gss/gsstest")) &&
 			under(p, "internal/adapter/gss") &&
-			(name == "nfs" || name == "smb" || harnessOf(dir) != "") {
+			(name == "nfs" || name == "smb" || harnessOf(dir, false) != "") {
 			return "", true
 		}
 		return "", false
@@ -547,6 +565,9 @@ func TestImports(t *testing.T) {
 func TestImportCheckReportsEachSeededViolation(t *testing.T) {
 	want := []string{
 		"internal/adapter/auth/doc.go: a package at internal/adapter/auth, a path the first adapters used",
+		"internal/adapter/adaptertest/nfswire/serve.go: imports github.com/cubbit/dittofs/internal/adapter/nfs: an adapter never imports another adapter",
+		"internal/adapter/adaptertest/nfswire/serve.go: imports github.com/cubbit/dittofs/internal/adapter/nfs/wire: an adapter never imports another adapter",
+		"internal/adapter/adaptertest/nfswire/gss_test.go: imports github.com/cubbit/dittofs/internal/adapter/gss: a protocol's harness or scripted client imports only its own protocol's packages",
 		"internal/adapter/common/doc.go: a package at internal/adapter/common, a path the first adapters used",
 		"internal/adapter/adaptertest/nfsharness/smb.go: imports github.com/cubbit/dittofs/internal/adapter/smb/wire: a protocol's harness or scripted client imports only its own protocol's packages",
 		"internal/adapter/core/metadata.go: imports github.com/cubbit/dittofs/pkg/metadata: an adapter imports, of the module, only pkg/vfs, pkg/adapter, pkg/adapter/settings, pkg/resources, pkg/metrics, internal/tlsconfig, core and its own packages",

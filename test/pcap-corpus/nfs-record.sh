@@ -72,19 +72,20 @@ if [[ " ${areas[*]} " == *" nfs4readdir "* ]]; then
   command -v setpriv >/dev/null || { echo "missing: setpriv" >&2; exit 2; }
 fi
 
+source "$(dirname "$(realpath "$0")")/capture.sh"
+
 scratch="$(mktemp -d /tmp/nfs-record.XXXXXX)"
-exp="$scratch/export" mnt="$scratch/mnt" dump_pid="" holder="" exported=""
+exp="$scratch/export" mnt="$scratch/mnt" holder="" exported=""
 kdc="" gssd="" svcgssd=""
 
 # cleanup releases only what this script holds: fd 3, which would keep $mnt
-# busy, its own tcpdump and lock holder, then the mount, export and image it
+# busy, its own capture and lock holder, then the mount, export and image it
 # made under $scratch. The tree is removed only once nothing is mounted in it.
 cleanup() {
   set +e
   exec 3<&-
-  for p in "$dump_pid" "$holder"; do
-    [[ -n "$p" ]] && kill "$p" 2>/dev/null && wait "$p" 2>/dev/null
-  done
+  capture_stop
+  [[ -n "$holder" ]] && kill "$holder" 2>/dev/null && wait "$holder" 2>/dev/null
   mountpoint -q "$mnt" && umount -f "$mnt"
   for p in "$gssd" "$svcgssd"; do
     [[ -n "$p" ]] && kill "$p" 2>/dev/null && wait "$p" 2>/dev/null
@@ -110,21 +111,17 @@ chmod 1777 "$exp"
 export_scratch() { exportfs -o rw,sync,no_subtree_check,no_root_squash,fsid=4242 "127.0.0.1:$exp" && exported=1; }
 export_scratch
 
-# start_dump <area>: tcpdump on lo, packet-buffered, until stop_dump.
+# start_dump <area>: tcpdump on lo, packet-buffered, until stop_dump, as
+# capture_start runs it; every packet on lo, since the mount is on 127.0.0.1.
 start_dump() {
   mkdir -p "$out/$1"
-  tcpdump -Z root -i lo -U -s 0 -w "$out/$1/raw.pcap" 2>"$scratch/$1.log" &
-  dump_pid=$!
-  until grep -q listening "$scratch/$1.log"; do
-    kill -0 "$dump_pid" || { cat "$scratch/$1.log" >&2; exit 1; }
-    sleep 0.1
-  done
+  capture_start lo "" "$out/$1/raw.pcap"
 }
 
 # stop_dump <area>: keep the frames tshark reads as RPC.
 stop_dump() {
-  sleep 1 # bounded: lets the last replies cross lo before tcpdump stops
-  kill "$dump_pid"; wait "$dump_pid" || true; dump_pid=""
+  sleep 1 # bounded: lets the last replies cross lo before the capture stops
+  capture_stop
   tshark -r "$out/$1/raw.pcap" -Y rpc -w "$out/$1/reference.pcap"
   rm "$out/$1/raw.pcap"
   echo "$1: $(tshark -r "$out/$1/reference.pcap" | wc -l) RPC frames"

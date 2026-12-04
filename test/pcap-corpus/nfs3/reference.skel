@@ -10,26 +10,29 @@ mount/mount.export.entry/rpc.opaque_length
 mount/mount.flavor
 mount/mount.flavors
 mount/mount.path
-mount/mount.procedure_v3
-mount/mount.status
+mount/mount.procedure_v3=EXPORT (5)
+mount/mount.procedure_v3=MNT (1)
+mount/mount.procedure_v3=NULL (0)
+mount/mount.procedure_v3=UMNT (3)
+mount/mount.status=OK (0)
 mount/rpc.fill_bytes
 mount/rpc.opaque_length
 mount/rpc.programversion
 mount/rpc.value_follows
 nfs/nfs.access_check
-nfs/nfs.access_check/nfs.access_delete
-nfs/nfs.access_check/nfs.access_execute
-nfs/nfs.access_check/nfs.access_extend
-nfs/nfs.access_check/nfs.access_lookup
-nfs/nfs.access_check/nfs.access_modify
-nfs/nfs.access_check/nfs.access_read
+nfs/nfs.access_check/nfs.access_delete=True
+nfs/nfs.access_check/nfs.access_execute=True
+nfs/nfs.access_check/nfs.access_extend=True
+nfs/nfs.access_check/nfs.access_lookup=True
+nfs/nfs.access_check/nfs.access_modify=True
+nfs/nfs.access_check/nfs.access_read=True
 nfs/nfs.access_rights
-nfs/nfs.access_rights/nfs.access_delete
-nfs/nfs.access_rights/nfs.access_execute
-nfs/nfs.access_rights/nfs.access_extend
-nfs/nfs.access_rights/nfs.access_lookup
-nfs/nfs.access_rights/nfs.access_modify
-nfs/nfs.access_rights/nfs.access_read
+nfs/nfs.access_rights/nfs.access_delete=True
+nfs/nfs.access_rights/nfs.access_execute=False
+nfs/nfs.access_rights/nfs.access_extend=True
+nfs/nfs.access_rights/nfs.access_lookup=True
+nfs/nfs.access_rights/nfs.access_modify=True
+nfs/nfs.access_rights/nfs.access_read=True
 nfs/nfs.atime
 nfs/nfs.atime/nfs.atime.nsec
 nfs/nfs.atime/nfs.atime.sec
@@ -92,7 +95,17 @@ nfs/nfs.pathconf.chown_restricted
 nfs/nfs.pathconf.linkmax
 nfs/nfs.pathconf.name_max
 nfs/nfs.pathconf.no_trunc
-nfs/nfs.procedure_v3
+nfs/nfs.procedure_v3=ACCESS (4)
+nfs/nfs.procedure_v3=CREATE (8)
+nfs/nfs.procedure_v3=FSINFO (19)
+nfs/nfs.procedure_v3=GETATTR (1)
+nfs/nfs.procedure_v3=LOOKUP (3)
+nfs/nfs.procedure_v3=NULL (0)
+nfs/nfs.procedure_v3=PATHCONF (20)
+nfs/nfs.procedure_v3=READ (6)
+nfs/nfs.procedure_v3=READDIRPLUS (17)
+nfs/nfs.procedure_v3=REMOVE (12)
+nfs/nfs.procedure_v3=WRITE (7)
 nfs/nfs.read.eof
 nfs/nfs.readdir.entry
 nfs/nfs.readdir.entry/nfs.atime

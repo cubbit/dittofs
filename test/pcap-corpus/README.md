@@ -26,6 +26,7 @@ pcap-corpus/
   normalize.py        # tshark PDML -> canonical structural skeleton
   cut-golden.sh       # one frame's message -> a golden .hex file (tshark)
   nfs-record.sh       # records the NFS areas below against knfsd (root)
+  nfs-wire.sh         # records a wire script against knfsd, or diffs a candidate's run (root)
   kerberos/           # AS-REQ/AP-REQ / SPNEGO / PAC reference
   ldap/               # RFC2307 query reference
   nfsv4-acl/          # fattr4_acl get/set reference
@@ -33,6 +34,7 @@ pcap-corpus/
   nfs40/ nfs41/ nfs42/  # knfsd: NFSv4.0, NFSv4.1, NFSv4.2, with callbacks
   nfs4readdir/        # knfsd: NFSv4.0 and NFSv4.1 READDIR, plain, readdirplus and unsearchable
   nfs-gss/            # knfsd: RPCSEC_GSS at krb5, krb5i, krb5p, with its test keytab
+  nfs-wire/           # knfsd: each wire script's run, <script>.reference.{pcap,skel}
   smb-sd/             # SMB2 SECURITY_DESCRIPTOR query/set reference
 ```
 
@@ -45,14 +47,28 @@ command, tshark filter) so it is reproducible.
 
 ```bash
 # Compare a fresh DittoFS capture against the stored reference.
-# DittoFS uses non-standard ports, so pass --candidate-port for SMB/NFS.
 test/pcap-corpus/pcap-diff.sh \
   --reference test/pcap-corpus/kerberos/reference.pcap \
   --candidate /tmp/dittofs-krb.pcap \
   --proto kerberos --proto spnego
+
+# DittoFS uses non-standard ports, so pass --candidate-port for SMB and NFS.
+# The port is decoded as SMB (nbss) unless --candidate-dissector says
+# otherwise: NFS and MOUNT need rpc, or nothing of the candidate decodes.
+test/pcap-corpus/pcap-diff.sh \
+  --reference test/pcap-corpus/nfs3/reference.pcap \
+  --candidate /tmp/dittofs-nfs3.pcap \
+  --candidate-port 12049 --candidate-dissector rpc \
+  --proto rpc --proto nfs --proto mount
 ```
 
-Exit `0` = structurally identical, `1` = divergence (unified diff printed).
+Exit `0` = structurally identical, `1` = divergence (unified diff printed),
+`2` = a capture missing, `tshark` failing on one, or a capture with no field of
+the asked protocols. `--reference-port N`, repeatable, decodes a reference port
+that is not the well-known one (knfsd's `mountd`) with the same dissector, and
+`--skeleton-dir DIR` keeps both skeletons there, as `reference.skel` and
+`candidate.skel`, or as `N.reference.skel` and `N.candidate.skel` with
+`--skeleton-name N`; `nfs-wire.sh diff` names them after its script.
 
 Cut one message out of a capture into a golden file the wire packages' tests
 read, with its framing stripped: `rpc` (RFC 5531's record mark; a record of
