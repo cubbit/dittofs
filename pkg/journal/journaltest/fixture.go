@@ -760,6 +760,25 @@ func (f *Fixture) FailNext(op, key string, n int) {
 	f.Seam.SetFault(fault)
 }
 
+// FailNextFrom is FailNext over the calls of one caller: the next n calls of
+// op on a file matching key fail with EIO, and every call of another caller
+// passes without counting, whatever its op and key. caller is a pattern
+// over the journal-side function names the seam saw the call come through,
+// as sim.Match takes it — "*segment.(*Retirer).unlink*" names the
+// retirement's own directory sync.
+func (f *Fixture) FailNextFrom(caller, op, key string, n int) {
+	f.tb.Helper()
+
+	fault, err := sim.NewSchedule(1, f.clock, sim.Rule{
+		Op: op, Key: key, Caller: caller, Count: n,
+		Action: sim.FaultAction{Err: syscall.EIO},
+	})
+	if err != nil {
+		f.tb.Fatalf("fixture: fail %s on %s from %s: %v", op, key, caller, err)
+	}
+	f.Seam.SetFault(fault)
+}
+
 // FailNextWindow makes the segment that holds the journal's newest held write
 // fail its next fsync, and serve its durable image to every read from then on,
 // so the sync window that fsync closes cannot be re-appended and fails whole;
