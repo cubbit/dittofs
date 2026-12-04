@@ -26,6 +26,7 @@ on:
     types: [opened]
 
 permissions:
+  contents: read
   pull-requests: write
 
 jobs:
@@ -40,12 +41,15 @@ jobs:
           BASE: ${{ github.event.pull_request.base.ref }}
           REPO: ${{ github.repository }}
           OWNER: ${{ github.repository_owner }}
+          SHA: ${{ github.sha }}
         run: |
           # Stacked PR: take the author and reviewers of the open PR whose head
-          # is our base, keeping only the maintainers in the table below, so a
-          # bot or an outside reviewer can't make --add-reviewer refuse the lot.
-          # Our own author is left out. A failed lookup falls through to the
-          # pool: the step runs under bash -e, so each lookup ends in `|| true`.
+          # is our base, keeping only the maintainers in the shared team list,
+          # fetched further down in this step, so a bot or an outside
+          # reviewer can't make --add-reviewer refuse the lot. Our own author
+          # is left out. A failed lookup falls through to the pool: the step
+          # runs under bash -e, so each of these lookups ends in
+          # `|| true` -- the team list's fetch is its own case, it stops the run.
           #
           # decision: a base that is a long-lived branch is never stacked. A PR
           # whose head is develop or main (a landing or sync PR)
@@ -57,7 +61,31 @@ jobs:
           # touches the journal (a journal test fix on top of a harness PR).
           # Withdraw this if a stacked PR is ever where a journal change itself
           # needs a reviewer other than Lucian.
-          known="didimelli llucian-iws rif viquitorreis marmos91 simonebaracchi AntonioBusillo"
+          #
+          # The team's logins, from the same single file notify-outsiders.yml
+          # reads -- the pools in the case table still hold who reviews whom,
+          # so leaving the team is two edits: this file and the pools.
+          # They come from $SHA, the merge commit this run works on, so the
+          # workflow's code and the list it reads come from the same tree: the
+          # author of this pull request shapes their own reviewer fallback
+          # only as much as they already could by editing the workflow, which
+          # same-repository write access has always allowed.
+          # The fetch runs on its own first: a failed lookup answers on
+          # stdout, so filtering it would leave its error text looking like a
+          # login. An API hiccup stops the run rather than leaving the pull
+          # request a reviewer from nobody's pool -- the list is no longer in
+          # the workflow, so it can fail now, the cost of one list in one
+          # place. Empty, or a line that is not a login, stops it the same way.
+          if ! raw=$(gh api -H 'Accept: application/vnd.github.raw' "repos/$REPO/contents/.github/known-collaborators.txt?ref=$SHA"); then
+            echo "the known-collaborators list is unreadable from $SHA" >&2
+            exit 1
+          fi
+          known=$(printf '%s\n' "$raw" | tr -d '\r' | grep -v '^#' | grep . || true)
+          [ -n "$known" ] || { echo "the known-collaborators list is empty" >&2; exit 1; }
+          if printf '%s\n' "$known" | grep -qvE '^[A-Za-z0-9-]+$'; then
+            echo "a line of the known-collaborators list is not a login" >&2
+            exit 1
+          fi
           lower_pr=""
           case "$BASE" in
             develop|main) ;;
