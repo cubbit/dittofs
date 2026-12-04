@@ -3318,7 +3318,10 @@ each rule in its own test data and must report it.
 service benchmark is the adapter's own cost:
 
 - per operation, ns and allocations: `GetAttr`, `Lookup`, `Read` and `Write` of
-  4 KiB and 1 MiB, `Open`, a `ReadDir` page; **0 allocations** on the data path;
+  4 KiB and 1 MiB, `Open`, a `ReadDir` page; **0 allocations** on the data path,
+  read as none that grows with the payload: a `Write` and a `Read` of 1 MiB allocate as many
+  objects as of 4 KiB, and bytes within a fixed allowance of them, since every call also admits
+  its caller and reads the store, which allocate per call;
 - service overhead against the direct store or engine call, and
   **(cluster)** the same call through the gateway, local and over the network
   transport on 127.0.0.1;
@@ -3342,11 +3345,13 @@ service benchmark is the adapter's own cost:
 `nfstest`, and the cross-protocol checks through both adapters run in `e2e/cross-protocol`, on
 the pull requests §9 names, beside the landed slices' system scenarios. The stress scenarios
 (test/stress) run at the small scale over the service as the node composes it in `vfs-stress`,
-the group `vfs`, on every pull request. §8's per-operation and overhead benchmarks run over
-that composition in `vfs-bench`: by hand on the device under test, once per change in its option
-`vfs-bench/smoke`, and nightly on the dedicated host in `vfs-bench/nightly`. No suite runs yet the
-multi-node tier, the nightly long model and fuzz runs, or §8's contention and recall benchmarks;
-its admission benchmark runs only by hand, in `caller-cache-bench`.
+the group `vfs`, on every pull request. §8's per-operation, overhead and recall benchmarks run
+over that composition in `vfs-bench`: by hand on the device under test, once per change in its
+option `vfs-bench/smoke`, and nightly on the dedicated host in `vfs-bench/nightly`; its admission
+benchmark runs over admission's own fixture in the same two options, and by hand in
+`caller-cache-bench`. The data path's allocation bound is a gate in `unit/vfs-allocs`, which
+runs without the race detector. No suite runs yet the multi-node tier, the nightly long model
+and fuzz runs, or §8's contention benchmarks.
 
 ## 9. Migration
 

@@ -15,8 +15,17 @@ dir=$DITTOFS_BENCH_DIR
 block_rate=100000
 mutex_fraction=100
 
+# Each group's benchmarks, its package and its -benchtime. Admission's runs over admission's own
+# fixture, in ./internal/vfs/, for tens of seconds so that a run spans many of its raises, as
+# caller-cache-bench says; ops over the composition, for go test's default second. Recall runs a
+# fixed 2000 recalls a count, so every night's median comes from the same number of samples
+# rather than from however many fit in a second on that night's box.
+pkg=./internal/vfs/integration/
+benchtime=1s
 case $group in
 ops) pattern='^BenchmarkOps$' ;;
+recall) pattern='^BenchmarkRecall$' benchtime=2000x ;;
+admission) pattern='^BenchmarkAdmissionCallers$' pkg=./internal/vfs/ benchtime=20s ;;
 *) echo "bench-data.sh: unknown group $group" >&2; exit 2 ;;
 esac
 
@@ -28,11 +37,11 @@ rm -rf "$dir"/vfs-bench-*
 
 # The binary go test keeps beside a profile goes to a scratch name in OUTDIR and is removed.
 DITTOFS_BENCH_DIR=$dir DITTOFS_STRESS_SCALE=${DITTOFS_STRESS_SCALE:-full} go test -count=10 -timeout=40m \
-	-tags=vfs_load -run '^$' -bench "$pattern" \
+	-tags=vfs_load -run '^$' -bench "$pattern" -benchtime "$benchtime" \
 	-o "$out/$group.test" -outputdir "$out" \
 	-cpuprofile "$group.cpu" -mutexprofile "$group.mutex" -mutexprofilefraction "$mutex_fraction" \
 	-blockprofile "$group.block" -blockprofilerate "$block_rate" -memprofile "$group.heap" \
-	./internal/vfs/integration/ > "$out/$group.txt"
+	"$pkg" > "$out/$group.txt"
 status=$?
 rm -f "$out/$group.test"
 cat "$out/$group.txt"
