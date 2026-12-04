@@ -130,7 +130,7 @@ cited by number and title and not copied.
 | Rule | Subtasks | How |
 | --- | --- | --- |
 | rule 1, independent unit tests, under `-race` ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T15.2, T15.3, T15.8 | dt's changes are tested in its own `unit` tests (`TestUnserved`, the Kerberos fixture's table); the sidecar's calls against RFC 1833's layout in `unit`, and against the host's rpcbind in `integration/portmap`; no double. The suites are not unit tests: they are the cells |
-| rule 2, fuzz tests where relevant | T15.2 | the sidecar decodes rpcbind's `GETADDR` reply, a universal address string from a peer: a fuzz target holds its length inside the reply and checks a decoded address against `netip.ParseAddrPort` of the same text; dt reads a YAML file in the repository, not a peer's bytes |
+| rule 2, fuzz tests where relevant | T15.2 | the sidecar decodes rpcbind's `DUMP` reply, a peer's list of mappings each with a netid, a universal address and an owner: a fuzz target holds every length inside the reply and the list's end, and checks each decoded address against `netip.ParseAddrPort` of the same text; dt reads a YAML file in the repository, not a peer's bytes |
 | rule 3, observability follows RFC 25 and RFC 20 §10 | T15.2 | no series; a failing `Sync` raises `sidecar_failed` through the runner that is already on `develop` |
 | rule 4, profiling: leaks, allocations and contention | none | no request path is touched; the sidecar runs once per adapter change |
 | rule 5, public interface and internals, at the layer that consumes a value ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | all | each cell is the consumer: a kernel client mounting, pynfs's calls, NLM found through rpcbind by cthon04's lock programs |
@@ -246,15 +246,21 @@ RFC 13 Appendix B's `connection_limit` (the node's, on `develop`).
   owner**: rpcbind records every uid-0 caller as the one owner `superuser` and lets it unset any
   owner's mapping, and the shipped unit runs the node as root, so an owner check would let the node
   take over a host's `lockd` and would read two nodes of one user as one. Before each `SET` and
-  each `UNSET` the sidecar reads the mapping with `GETADDR`: none, or one whose port is one this
-  node's `Serving` `Listeners` holds for that program (a node killed and started again on its
+  each `UNSET` the sidecar reads rpcbind's whole table with one `DUMP` (version 4, procedure 4),
+  every mapping with its netid, universal address and owner; `GETADDR` cannot serve, since
+  rpcbind answers it for the netid of the transport the query came on, so over the local socket
+  every `tcp`, `udp`, `tcp6` and `udp6` mapping reads as none. Per program, version and netid: no
+  mapping, or one whose port is one this node's `Serving` `Listeners` holds for that program (a node killed and started again on its
   configured ports), is the node's to set or unset; any other port is another owner's (a host's
   own `lockd` or `rpc.statd`, or a second node on this host) and is never set over or unset. The
   sidecar registers every mapping it may and then fails naming each one held, so `sidecar_failed`
   shows the clash while the rest are registered; a stopping node unsets only its own, so the first
-  of two nodes to stop leaves the other's. A `ponytail:` says the read and the call are two
-  requests, so a mapping another process sets between them is overwritten; rpcbind offers no
-  compare-and-set, and the window is one round trip on a local socket.
+  of two nodes to stop leaves the other's; the failure names each holder by its owner and address,
+  as `DUMP` gives them. A `ponytail:` says the read and the call are two requests: rpcbind refuses
+  a `SET` over a mapping at another address, so the window is the `UNSET`'s, a mapping read at this
+  node's port, then unset and set again by another process at its own port, which the node's
+  `UNSET` then removes; rpcbind offers no compare-and-set, and the window is one round trip on a
+  local socket.
   **NSM on a host with its own `rpc.statd`.** NSM version 1 is program 100024, which `rpc.statd`
   holds on every host that runs it (ditto's rpcbind lists `100024 1 tcp6,udp6,tcp,udp status 105`). There the
   sidecar registers MOUNT and NLM and fails naming NSM's holder: a client's `SM_NOTIFY` after its
@@ -367,8 +373,8 @@ docs/internals/rfcs/rfc-21-nfs.md            T15.7, T15.8          §13's suites
     `Adapters` is `{"nfs"}` and whose `Sync(ctx, serving []adapter.Serving) error` sets and unsets
     the mappings D5 names through the host's rpcbind on its local socket (RFC 1833's `RPCBPROC_SET`
     and `RPCBPROC_UNSET`, version 4), with `internal/adapter/nfs/wire`'s `AppendCall`,
-    `AppendRecordMark` and `ParseReply`, and `RPCBPROC_GETADDR` to read a mapping's universal
-    address before changing it (D5); the diff and the calls in an unexported function taking
+    `AppendRecordMark` and `ParseReply`, and `RPCBPROC_DUMP` to read the table's mappings,
+    netid, universal address and owner, before changing one (D5); the diff and the calls in an unexported function taking
     the mappings wanted, which the integration test calls with a test program number. Consumed by
     `node.New`.
   - `node.New` builds it: `sidecar.New(rpcbind.New(socket))`, the socket's path from a bootstrap
@@ -397,14 +403,16 @@ docs/internals/rfcs/rfc-21-nfs.md            T15.7, T15.8          §13's suites
   - In `unit`: the SET and UNSET calls' bytes against golden hex written from RFC 1833 §2.2's `rpcb`
     layout, in `wire/testdata/golden`'s style, not produced by the encoder (catches a wrong netid or
     universal address, which rpcbind would accept and clients would not find).
-  - In `unit`: a fuzz target over the `GETADDR` reply's decoder (rule 2).
+  - In `unit`: a fuzz target over the `DUMP` reply's list decoder (rule 2).
   - In `integration/portmap`, against the host's rpcbind under an unused program number, as root
     and as a user: set, set again, a stale mapping at the node's port replaced, a mapping at
-    another port left alone and named (catches the owner check that root defeats), the empty set,
+    another port left alone and named (catches the owner check that root defeats), the same on each
+    of `tcp`, `udp`, `tcp6` and `udp6`, the other owner's mapping set over that netid's own
+    loopback transport (catches a read blind to every netid but the local socket's), the empty set,
     each followed by a GETPORT read (catches a registration missing, left behind or not replaced).
   - At the consumer, through T15.5: cthon04's `lock/tlocklfs` over NFSv3 finds NLM through the host's
     rpcbind (catches a registration a kernel client cannot use).
-- **Rules:** rule 2: the `GETADDR` reply's fuzz target; rule 9: D5's two `decision:` markers and its `ponytail:`; rule 11: `New` and the `Sidecar` type alone;
+- **Rules:** rule 2: the `DUMP` reply's fuzz target; rule 9: D5's two `decision:` markers and its `ponytail:`; rule 11: `New` and the `Sidecar` type alone;
   rule 7: nothing from v1's `portmap` package.
 
 ### T15.3 The fixture serves what the mounting suites need
