@@ -187,8 +187,10 @@ func (b *BackChannel) Bind(c *core.Conn, w *Bound) bool {
 // have read is never sent again as a fresh one. It reports whether no
 // connection is left (RFC 8881 section 2.10.6.2). The pair's hold on the connection
 // is released with no lock held, the calls past their deadline are dropped
-// with their slot retired, and each call still held goes at once on the
-// connection bound last among those left. It holds the client's
+// with their slot retired, and each call still held is queued on the
+// connection bound last among those left once the channel's mutex is
+// released, so a new call can queue there ahead of it, on another slot. It
+// holds the client's
 // back-channel lock throughout, as Bind does, so a bind of the client
 // waits for it to complete.
 //

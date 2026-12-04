@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/netip"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -440,24 +441,28 @@ func pathDownWait(t *testing.T, sess *protocol.Session) {
 }
 
 // sendWaits waits for a Send to wait for a slot: its goroutine is parked in
-// the select on the free slots. No hook says so, so the goroutines' stacks
-// are read, the condition itself.
+// a select under Send, whose only select that parks is the wait on the free
+// slots. A hook set from protocol's export_test.go is not compiled into this
+// package's tests, so the goroutines' stacks are read, the condition itself.
+// Send's frame name comes from the method itself, so a rename of Send fails
+// the build here rather than the wait.
 func sendWaits(t *testing.T) {
 	t.Helper()
 
 	ctx := within(t)
 	buf := make([]byte, 1<<20)
+	frame := runtime.FuncForPC(reflect.ValueOf((*protocol.BackChannel).Send).Pointer()).Name()
 
 	for {
 		n := runtime.Stack(buf, true)
 		for g := range strings.SplitSeq(string(buf[:n]), "\n\n") {
-			if strings.Contains(g, "[select") && strings.Contains(g, "(*BackChannel).open(") {
+			if strings.Contains(g, "[select") && strings.Contains(g, frame+"(") {
 				return
 			}
 		}
 
 		if ctx.Err() != nil {
-			t.Fatal("no Send ever waited for a slot")
+			t.Fatalf("no goroutine parked in a select under %s", frame)
 		}
 
 		runtime.Gosched()

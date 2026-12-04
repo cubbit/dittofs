@@ -16,13 +16,19 @@ import (
 )
 
 // backCallDeadline is when a call on the back channel ends: a call
-// unanswered 35 s after its first sending is dropped and its slot retired
-// (RFC 24 section 5.1). It is checked where this node comes to touch a held
+// unanswered 35 s after its first sending is dropped and its slot retired:
+// the recall deadline of RFC 14 section 5.3, which RFC 24 section 5.1 makes
+// the bound of a callback to a client. It is checked where this node comes to touch a held
 // call again, at a bind and at a close's re-send on another connection. A call
 // in flight on a live connection is not touched here: a sweep over the
 // callback registry's calls ends it, and the channel runs none of its own, so
 // without that sweep a client that never answers keeps its slots busy.
 const backCallDeadline = 35 * time.Second
+
+// backRefusalLimit is how many calls in a row, with no answer between, the
+// client may refuse at the RPC level before the channel is silent: a client
+// that refuses that many cannot run any callback it is sent.
+const backRefusalLimit = 2
 
 // msgTypeCall and msgTypeReply are an ONC RPC record's message-type words
 // for a CALL and a REPLY (RFC 5531 section 9), read at the record's head,
@@ -254,11 +260,10 @@ type backSlot struct {
 }
 
 // silentLocked reports whether no call of the channel can reach the client:
-// nothing was granted, every slot is retired, or the last two calls came
-// back refused at the RPC level with no answer between, which says the
-// client cannot run any callback it is sent.
+// nothing was granted, every slot is retired, or the last backRefusalLimit
+// calls came back refused at the RPC level with no answer between.
 func (b *BackChannel) silentLocked() bool {
-	if b.refusals >= 2 {
+	if b.refusals >= backRefusalLimit {
 		return true
 	}
 
