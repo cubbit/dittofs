@@ -128,6 +128,18 @@ has "a reply's fields nest under its message type" "$paired" \
 has "a call's fields stay flat" "$alone" "rpc/rpc.msgtyp=Call (0)"
 lacks "no tracking field is kept" "$paired" 'rpc\.(repframe|reqframe|time)'
 
+# An empty array is told by its missing count and elements, as a list with
+# one is by having them: tshark's "no values" marker for it is dropped, so a
+# reply listing no location has no line under the list that one listing a
+# location lacks.
+NO_VALUES='<field name="rpc.array_no_values" showname="no values" show="" value=""/>'
+ONE_LOCATION='<field name="rpc.array.len" showname="num: 1" show="1" value="00000001"/><field name="nfs.servers" showname="servers" show="" value=""/>'
+locations() { render fs-locations.pdml "LOCATIONS=$1" | skel nfs; }
+none="$(locations "$NO_VALUES")"
+lacks "an empty array's marker is dropped" "$none" 'array_no_values'
+differ "an empty location list differs from one listing a location" "$none" "$(locations "$ONE_LOCATION")"
+lacks "an empty location list has no line under the list" "$none" 'nfs\.fattr4\.fs_location/'
+
 # A rule names a field, never a message: no dropped prefix is the name of a
 # protocol the corpus compares.
 PROTOCOLS=(kerberos spnego ldap nfs mount nlm stat rpc smb2)
