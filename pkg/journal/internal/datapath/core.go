@@ -1486,12 +1486,23 @@ func (c *Core) TakeReconcileSpare(ctx context.Context) (core.SegmentID, bool, er
 // error when none can be made and the refill stopped. It is the one shape the
 // open hands the emptying step's copies: the drawn spare enters the set as
 // the segment the copy makes of it, sealed by the step that took it.
+//
+// A reserve the wait refused answers one spare short: the headroom's, drawn
+// the same way and answered the pool's accounting of a borrowed headroom
+// spare, the fallback the capacity rules give the open's copies beside every
+// record of theirs — a re-appending open takes the headroom behind the
+// reserve, and the emptying's copies are that open's too. Both refused, the
+// pool's error stands as it did.
 func (c *Core) TakeReserve(ctx context.Context, floor core.SegmentID) (core.SegmentID, error) {
 	id, err := c.pool.TakeReserveAbove(floor)
 	if err == nil || !errors.Is(err, core.ErrNoSpace) {
 		return id, err
 	}
 	if werr := c.pool.WaitReserveSpare(ctx); werr != nil {
+		if hid, herr := c.pool.TakeHeadroomAbove(floor); herr == nil {
+			c.pool.BorrowHeadroomSpares(1)
+			return hid, nil
+		}
 		return 0, werr
 	}
 	return c.pool.TakeReserveAbove(floor)
