@@ -2880,7 +2880,8 @@ with a version byte, and hold:
 - `SP4_MACH_CRED`'s operation sets as sent, `spo_must_enforce` and
   `spo_must_allow`, which the adapter checks before it calls the service: an
   operation in `spo_must_enforce` from any principal but `Owner` is
-  `NFS4ERR_ACCESS`, except `BIND_CONN_TO_SESSION`, `DESTROY_SESSION` and
+  `NFS4ERR_ACCESS`, except `CREATE_SESSION`, which is `NFS4ERR_CLID_INUSE` whether
+  or not it is named (§3.5), and `BIND_CONN_TO_SESSION`, `DESTROY_SESSION` and
   `DESTROY_CLIENTID`, which are `NFS4ERR_WRONG_CRED` whether or not they are
   named: RFC 8881 §15.2 lists no `NFS4ERR_ACCESS` for them and lists
   `NFS4ERR_WRONG_CRED` for the last two, and for `BIND_CONN_TO_SESSION`, which it

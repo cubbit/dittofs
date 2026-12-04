@@ -950,7 +950,7 @@ func TestCreateSessionProtectedClient(t *testing.T) {
 		t.Errorf("the session holds %+v, want the record's protection and lists", sess)
 	}
 
-	wantStatus(t, n.create(t, plain(rn), plainAsk(cl, seq), refuse), statusAccess)
+	wantStatus(t, n.create(t, plain(rn), plainAsk(cl, seq), refuse), statusInUse)
 
 	// a second session of the proved owner is served too: its Connect proves
 	// the machine as the first call did
