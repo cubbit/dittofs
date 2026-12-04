@@ -3,6 +3,7 @@ package memory_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/metadata"
@@ -193,5 +194,52 @@ func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A ChannelDown from a node the record's back channel is no longer on, sent
+// after the client rebound through another, changes nothing: the newer path
+// is not marked down and the client is still offered grants.
+func TestAChannelDownFromAnotherNodeChangesNothing(t *testing.T) {
+	s := memory.New(t)
+	ctx, c := t.Context(), s.Admin()
+	h, _ := s.Store.Create(t, s.Store.Admin, s.Store.Root, "f", metadata.Regular(0o644))
+	info := vfs.ClientInfo{
+		Protocol: entity.ProtocolNFSv4, Name: []byte("client"), Boot: [8]byte{1},
+		Recovery: entity.RecoverStatus,
+	}
+	p, err := s.Propose(ctx, c, info)
+	must(t, err)
+
+	info.Proposal = &p
+	id, _, err := s.Connect(ctx, c, info, &vfstest.Callbacks{})
+	must(t, err)
+	prev, err := s.Store.Store.Clients().Get(ctx, id)
+	must(t, err)
+
+	next := prev
+	next.Reach.Callback = entity.NodeID{1}
+	_, err = s.Store.Store.Clients().Put(ctx, prev, next)
+	must(t, err)
+
+	c.Caps, c.Client, c.Session = vfs.NFSv4Caps, id, vfs.SessionRef{ID: 1}
+	must(t, s.ChannelDown(ctx, c, id))
+	rec, err := s.Record(ctx, c, id)
+	must(t, err)
+
+	if !reflect.DeepEqual(rec.Reach, next.Reach) {
+		t.Errorf("the record after a ChannelDown from another node: Reach %+v, want %+v",
+			rec.Reach, next.Reach)
+	}
+
+	r, err := s.Open(ctx, c, vfs.OpenRequest{
+		H: h, Disposition: vfs.OpenExisting, Access: entity.ReadData, Want: vfs.GrantRead,
+		Owner: vfs.LockOwner{Client: id, Name: []byte("owner")},
+	})
+	must(t, err)
+
+	if r.Grant == nil {
+		t.Error("an open after a ChannelDown from another node was offered no grant," +
+			" want a read grant")
 	}
 }

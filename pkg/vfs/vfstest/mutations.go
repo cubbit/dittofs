@@ -133,6 +133,11 @@ func (rec *Mutations) Owns(ctx context.Context, c vfs.Call, cl vfs.ClientID) (_ 
 	return rec.s.Owns(ctx, c, cl)
 }
 
+func (rec *Mutations) ChannelDown(ctx context.Context, c vfs.Call, cl vfs.ClientID) (err error) {
+	defer rec.start(Mutation{Op: vfs.OpChannelDown, Client: cl})(&err)
+	return rec.s.ChannelDown(ctx, c, cl)
+}
+
 func (rec *Mutations) Renew(ctx context.Context, c vfs.Call, cl vfs.ClientID) (_ vfs.ClientStatus, err error) {
 	defer rec.start(Mutation{Op: vfs.OpRenew, Client: cl})(&err)
 	return rec.s.Renew(ctx, c, cl)

@@ -33,4 +33,5 @@ type File struct {
 // makes: a fresh one, its service serving, for each case.
 func RunOnFile(t *testing.T, newFile func(t *testing.T) File) {
 	t.Run("Attributes", func(t *testing.T) { attributes(t, newFile) })
+	t.Run("Clients", func(t *testing.T) { clients(t, newFile) })
 }

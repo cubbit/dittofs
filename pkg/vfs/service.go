@@ -62,6 +62,10 @@ type Clients interface {
 	// answers StateError StaleClient when the name has no record, or its
 	// record is lapsed or holds another ID or Boot, and ErrInvalid when
 	// HeldID is zero.
+	//
+	// The Connect of a client whose Recovery is status, an NFSv4.1 one's,
+	// also re-registers its back channel at this node, which clears a lost
+	// channel's mark (ChannelDown).
 	Connect(ctx context.Context, c Call, info ClientInfo, cb Callbacks) (ClientID, uint64, error)
 	// AddSession records this node's session, listing the node in the
 	// record's sessions with its entry's Gen raised, and writes next as the
@@ -87,6 +91,12 @@ type Clients interface {
 	// operation the client's state protection names. A record ended or gone
 	// answers StateError StaleClient. It changes nothing.
 	Owns(ctx context.Context, c Call, cl ClientID) (bool, error)
+	// ChannelDown is sent by the node holding cl's back channel when that
+	// connection goes: it sets the record's Reach.Down if its
+	// Reach.Callback names this node, and changes nothing otherwise. cl is
+	// offered no grant until a Connect re-registers the channel. A record
+	// released answers StateError StaleClient.
+	ChannelDown(ctx context.Context, c Call, cl ClientID) error
 	Renew(ctx context.Context, c Call, cl ClientID) (ClientStatus, error)
 	// Disconnect ends one session of client cl as end says: SMB LOGOFF or
 	// a failed re-authentication's teardown with Logoff, closing every open
@@ -275,6 +285,7 @@ const (
 	OpRecord
 	OpClientByName
 	OpOwns
+	OpChannelDown
 	OpRenew
 	OpDisconnect
 	OpDestroy
@@ -341,7 +352,7 @@ const (
 
 var opNames = [...]string{
 	OpPropose: "Propose", OpConnect: "Connect", OpAddSession: "AddSession", OpRecord: "Record", OpClientByName: "ClientByName", OpOwns: "Owns",
-	OpRenew: "Renew", OpDisconnect: "Disconnect",
+	OpChannelDown: "ChannelDown", OpRenew: "Renew", OpDisconnect: "Disconnect",
 	OpDestroy: "Destroy", OpReclaimComplete: "ReclaimComplete",
 	OpFreeState: "FreeState", OpTestState: "TestState", OpReleaseLockOwner: "ReleaseLockOwner",
 	OpHostRestarted: "HostRestarted", OpNoticeCallbacks: "NoticeCallbacks",
