@@ -549,8 +549,9 @@ func (c *Core) settle(ctx context.Context) error {
 		return aerr
 	}
 	// The settling record is durable: the reconcile records below it are
-	// settled on disk, so they and the reconciled records of their debt
-	// may drop.
+	// settled on disk, so their registrations may drop, while the
+	// reconciled records keep their own §7.2 waits and each leaves only
+	// at the durable unlink its rule names.
 	c.liveness.ReconcileSettled(seq)
 	c.reconcile.mu.Lock()
 	defer c.reconcile.mu.Unlock()
@@ -629,7 +630,8 @@ func (c *Core) reconcileHeld() bool {
 // on the headroom by the reconciled class, and answers the record's
 // sequence number. The record registers live with the liveness tracker, so
 // no retirement unlinks its segment while the debt it carries stands: it
-// drops once no reconcile record below it is live.
+// leaves only at the durable unlink its §7.2 rule names — of the segments
+// holding a reconcile record below it, or of the range it counts.
 func (c *Core) appendReconciled(ctx context.Context, r core.NamedRange) (core.Seq, error) {
 	at, seq, err := c.placeReconciled(ctx, r)
 	if err != nil {

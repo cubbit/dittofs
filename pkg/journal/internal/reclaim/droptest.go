@@ -684,11 +684,12 @@ func (t *Tracker) forget(seg core.SegmentID) {
 // ReconcileSettled states that a settling reconciled record of sequence
 // number seq is durable, and re-tests the journal's own records: every
 // reconcile record below seq is settled on disk — recovery asks only whether
-// some settling record follows one — so it and the reconciled records whose
-// debt it was are droppable. A seq at or below an earlier call's changes
-// nothing. The caller calls it once the record's sync returned nil, never at
-// its append: a reconcile record dropped before its settle is durable would
-// let a crash lose the debt with it.
+// some settling record follows one — so the reconcile records drop, while
+// the reconciled records keep their §7.2 waits: each of those leaves only at
+// the durable unlink of the segments its rule names. A seq at or below an
+// earlier call's changes nothing. The caller calls it once the record's
+// sync returned nil, never at its append: a reconcile record dropped before
+// its settle is durable would let a crash lose the debt with it.
 func (t *Tracker) ReconcileSettled(seq core.Seq) {
 	t.rm.Lock()
 	if seq > t.settled {
