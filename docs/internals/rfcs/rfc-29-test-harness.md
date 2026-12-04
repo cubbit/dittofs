@@ -512,7 +512,7 @@ suites:
     tier: pr
     needs: [docker, "service:kmip"]
     options:
-      portmap:  { cmd: go test -tags=portmap_system -timeout=2m ./test/integration/portmap/..., needs: [linux, rpcbind] }
+      portmap:  { cmd: go test -tags=portmap_system -timeout=2m ./internal/sidecar/rpcbind/, needs: [linux, rpcbind] }
       kerberos: { cmd: go test -tags=kerberos -timeout=5m ./test/integration/kerberos/, needs: [docker] }
       ad-dc:    { cmd: go test -tags=ad_dc -timeout=20m ./test/integration/ad-dc/, needs: [linux, docker, smbclient], tier: merge }
   operator:                             # its own Go module; the kustomize render check becomes a make target
