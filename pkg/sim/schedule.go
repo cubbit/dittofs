@@ -34,6 +34,10 @@ type Rule struct {
 	Key string // a Match pattern over the key; "*" matches every key, "" included
 	// Caller is a Match pattern over the call's site names; empty matches
 	// every call, and with it set only AtSite can serve the rule.
+	//
+	// decision: "*" here matches every named call site, narrower than Key's
+	// "*": a call whose site is nil or returns no names has nothing to match,
+	// so no Caller rule counts it. Leave Caller empty to select every call.
 	Caller string
 
 	From  int     // the first matching call the rule fires on; 0 means 1
@@ -121,9 +125,15 @@ func (r Rule) hash() uint64 {
 	}
 
 	h := fnv.New64a()
-	_, _ = fmt.Fprintf(h, "%q %q %q %d %d %x %q %d %d",
-		r.Op, r.Key, r.Caller, r.From, r.Count, math.Float64bits(r.Prob),
+	_, _ = fmt.Fprintf(h, "%q %q %d %d %x %q %d %d",
+		r.Op, r.Key, r.From, r.Count, math.Float64bits(r.Prob),
 		msg, r.Action.Delay, r.Action.TearAfter)
+
+	// Appended only when set, so a rule without a Caller keeps the stream it
+	// drew before the field existed.
+	if r.Caller != "" {
+		_, _ = fmt.Fprintf(h, " %q", r.Caller)
+	}
 	return h.Sum64()
 }
 
@@ -139,7 +149,7 @@ func (r Rule) hash() uint64 {
 func (s *Schedule) At(op string, key []byte) (delay time.Duration, tearAfter int, err error) {
 	for i := range s.rules {
 		if r := &s.rules[i]; r.Caller != "" {
-			panic(fmt.Sprintf("sim: At(%q, %q): rule %d names Caller %q, which only AtSite can match", op, key, i, r.Caller))
+			panic(fmt.Sprintf("sim: At(%q, %q): rule %d (Op %q, Key %q) names Caller %q, which only AtSite can match", op, key, i, r.Op, r.Key, r.Caller))
 		}
 	}
 
@@ -171,6 +181,9 @@ func (s *Schedule) decide(op, key string, site Site) FaultAction {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	// ponytail: the site is drawn under s.mu, so a draw serializes every
+	// concurrent decision for its cost. Draw it before taking the lock, or
+	// cache it per call, when a site's cost shows in a profile.
 	var names []string
 	drawn := false
 	siteNames := func() []string {

@@ -1,6 +1,10 @@
 package sim
 
 import (
+	"errors"
+	"fmt"
+	"hash/fnv"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -274,6 +278,22 @@ func TestTheCallerJoinsARulesHash(t *testing.T) {
 	t.Fatal("two rules differing only in Caller drew the same 200 times")
 }
 
+func TestARuleWithoutACallerKeepsItsOriginalHash(t *testing.T) {
+	r := Rule{Op: "put", Key: "seg-*", From: 2, Count: 3, Prob: 0.25, Action: FaultAction{Err: errors.New("boom"), Delay: 5, TearAfter: 1}}
+
+	h := fnv.New64a()
+	_, _ = fmt.Fprintf(h, "%q %q %d %d %x %q %d %d",
+		"put", "seg-*", 2, 3, math.Float64bits(0.25), "boom", 5, 1)
+	if got, want := r.hash(), h.Sum64(); got != want {
+		t.Fatalf("hash of a rule without a Caller = %x, want %x, the hash it had before Caller existed", got, want)
+	}
+
+	r.Caller = "*pkg/a.*"
+	if r.hash() == h.Sum64() {
+		t.Fatal("setting a Caller left the hash unchanged")
+	}
+}
+
 func TestAOnlyTheOpMatchingCallerRuleDrawsTheSite(t *testing.T) {
 	draws := 0
 	site := Site(func() []string {
@@ -301,6 +321,16 @@ func TestAOnlyTheOpMatchingCallerRuleDrawsTheSite(t *testing.T) {
 	if draws != 3 {
 		t.Fatalf("the site was drawn %d times over 3 calls under two caller rules, want 3, once a call", draws)
 	}
+
+	// Caller rules for another op: a put never matches, so never draws.
+	draws = 0
+	other := newSchedule(t, 1, Rule{Op: "get", Key: "*", Caller: "*pkg/a.*", Action: eio})
+	for range 3 {
+		atSite(other, "put", "seg-1", site)
+	}
+	if draws != 0 {
+		t.Fatalf("the site was drawn %d times by puts under a caller rule for get, want 0", draws)
+	}
 }
 
 func TestAtPanicsWhenARuleNamesACaller(t *testing.T) {
@@ -309,7 +339,7 @@ func TestAtPanicsWhenARuleNamesACaller(t *testing.T) {
 	defer func() {
 		r := recover()
 		msg, ok := r.(string)
-		if !ok || !strings.Contains(msg, `"put"`) || !strings.Contains(msg, `*pkg/a.(*T).store*`) {
+		if !ok || !strings.Contains(msg, `"put"`) || !strings.Contains(msg, `*pkg/a.(*T).store*`) || !strings.Contains(msg, `Key "*"`) {
 			t.Fatalf("At panicked with %v, want a message naming op put and the rule's Caller", r)
 		}
 	}()
