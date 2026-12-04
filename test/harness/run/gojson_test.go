@@ -879,3 +879,104 @@ func TestBinBuildFailure(t *testing.T) {
 		t.Errorf("outcome %+v\nlog:\n%s", o, log)
 	}
 }
+
+// withCoverage inserts the profile flags and drops -race, and leaves a
+// command without a profile untouched.
+func TestWithCoverage(t *testing.T) {
+	got := withCoverage([]string{"go", "test", "-race", "-short", "./..."}, "/tmp/c.txt")
+	want := []string{"go", "test", "-covermode=set", "-coverpkg=./pkg/...,./internal/...", "-coverprofile=/tmp/c.txt", "-short", "./..."}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("withCoverage = %q, want %q", got, want)
+	}
+}
+
+// A coverage run writes the cell's merged profile, in set mode, and names
+// the package it instrumented.
+func TestCoverageRunWritesMergedProfile(t *testing.T) {
+	files := map[string]string{
+		"go.mod":               goModule["go.mod"],
+		"internal/a/a.go":      "package a\n\nfunc Add(a, b int) int { return a + b }\n",
+		"internal/a/a_test.go": "package a\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) { if Add(1, 2) != 3 { t.Fatal(\"bad\") } }\n",
+	}
+	root, r := anyRepo(t, "suites:\n  g: { cmd: go test ./..., format: go-json }\n", files)
+	cells, err := Select(root, r, "g", "", "pr", nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	rep, err := Run(context.Background(), cells, Options{Root: root, Results: filepath.Join(root, "results"), Out: &out, Coverage: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Outcomes[0].Result != report.Passed {
+		t.Fatalf("outcome %+v, want passed; output:\n%s", rep.Outcomes[0], out.String())
+	}
+	body, err := os.ReadFile(filepath.Join(rep.Dir, "g", "coverage.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(body), "mode: set\n") || !strings.Contains(string(body), "internal/a/a.go") {
+		t.Fatalf("coverage.txt = %q", body)
+	}
+}
+
+// A run without --coverage writes no profile and adds no coverage flags.
+func TestNoCoverageWritesNoProfile(t *testing.T) {
+	files := map[string]string{
+		"go.mod":               goModule["go.mod"],
+		"internal/a/a.go":      "package a\n\nfunc Add(a, b int) int { return a + b }\n",
+		"internal/a/a_test.go": "package a\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) { if Add(1, 2) != 3 { t.Fatal(\"bad\") } }\n",
+	}
+	o, out, dir := goRun(t, "suites:\n  g: { cmd: go test ./..., format: go-json }\n", files)
+	if o.Result != report.Passed {
+		t.Fatalf("outcome %+v", o)
+	}
+	if strings.Contains(out, "-covermode") {
+		t.Errorf("a plain run added coverage flags:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "g", "coverage.txt")); !os.IsNotExist(err) {
+		t.Errorf("coverage.txt written without --coverage: %v", err)
+	}
+}
+
+// A command that wrote no profile stops the merge, so the cell has none.
+func TestMergeCoverageNeedsEveryProfile(t *testing.T) {
+	tester := tester{vals: map[string]string{"out": t.TempDir()}, coverage: true}
+	if err := tester.mergeCoverage(1); err == nil {
+		t.Fatal("mergeCoverage with no profile succeeded, want an error")
+	}
+}
+
+// A retry writes its own profile, and the merge keeps the first pass's.
+func TestRetryProfileStaysOutOfMerge(t *testing.T) {
+	files := map[string]string{
+		"go.mod":               goModule["go.mod"],
+		"internal/a/a.go":      "package a\n\nfunc Add(a, b int) int { return a + b }\n",
+		"internal/a/a_test.go": "package a\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) { t.Fatal(\"bad\") }\n",
+	}
+	root, r := anyRepo(t, "suites:\n  g: { cmd: go test ./..., format: go-json }\n", files)
+	cells, err := Select(root, r, "g", "", "pr", nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	rep, err := Run(context.Background(), cells, Options{Root: root, Results: filepath.Join(root, "results"), Out: &out, Coverage: true, Retry: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(rep.Dir, "g")
+	merged, err := os.ReadFile(filepath.Join(dir, "coverage.txt"))
+	if err != nil {
+		t.Fatalf("the first pass wrote no merged profile: %v", err)
+	}
+	first, err := os.ReadFile(filepath.Join(dir, "coverage-1.txt"))
+	if err != nil {
+		t.Fatalf("the first pass wrote no per-command profile: %v", err)
+	}
+	if !bytes.Equal(merged, first) {
+		t.Fatalf("the retry changed the merged profile:\nmerged:\n%s\nfirst:\n%s", merged, first)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "coverage-1-retry-1.txt")); err != nil {
+		t.Fatalf("the retry did not write its own profile: %v", err)
+	}
+}

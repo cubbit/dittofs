@@ -19,8 +19,22 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/cubbit/dittofs/test/harness/coverage"
 	"github.com/cubbit/dittofs/test/harness/needs"
 	"github.com/cubbit/dittofs/test/harness/report"
+)
+
+// coverPkg is the whole-tree scope a weekly coverage run instruments on
+// every profile, so a package exercised by another package's tests is
+// credited.
+//
+// decision: set mode, because a profile under -race is atomic and slows the
+// tests it instruments. A future e2e -cover build must also write set, or the
+// merged profiles must be split per mode; wiring that build is the upgrade
+// path.
+const (
+	coverPkg  = "./pkg/...,./internal/..."
+	coverMode = "set"
 )
 
 // sudoGrace is how long a command of a suite that runs as root, go test
@@ -52,6 +66,14 @@ func (t tester) goJSON(names []string, retries int) (string, string, []report.Te
 	limit, _ := t.ctx.Deadline()
 	res := results{limit: limit}
 	problems, stop := t.goTests(names, root, &res, "")
+	if t.coverage {
+		limited := slices.Contains(problems, atCellLimit)
+		if stop != "" || limited || errors.Is(t.ctx.Err(), context.DeadlineExceeded) {
+			problems = append(problems, "coverage: the cell did not finish, so it has no profile")
+		} else if err := t.mergeCoverage(len(t.cell.Unit.Cmd)); err != nil {
+			problems = append(problems, "coverage: "+err.Error())
+		}
+	}
 	// decision: a package that failed outside any test isn't retried: -run
 	// can't name it, and what fails a build fails it again.
 	for n := 1; n <= retries && stop == "" && t.ctx.Err() == nil; n++ {
@@ -98,6 +120,52 @@ func (t tester) goJSON(names []string, retries int) (string, string, []report.Te
 	return report.Passed, res.note(nil), res.cases
 }
 
+// withCoverage adds the profile flags after `go test` and drops -race:
+// coverage under -race writes atomic counts, which a future e2e -cover
+// build's set profile cannot merge with. A retry gets the same flags and a
+// throwaway profile, so it runs the same build as the first pass.
+func withCoverage(argv []string, profile string) []string {
+	if len(argv) < 2 {
+		return argv
+	}
+	out := slices.DeleteFunc(slices.Clone(argv), func(s string) bool {
+		return s == "-race" || s == "--race" || strings.HasPrefix(s, "-race=") || strings.HasPrefix(s, "--race=")
+	})
+	flags := []string{"-covermode=" + coverMode, "-coverpkg=" + coverPkg, "-coverprofile=" + profile}
+	return slices.Concat(out[:2], flags, out[2:])
+}
+
+// mergeCoverage unions the cell's per-command profiles into {out}/coverage.txt.
+// A command that wrote none leaves the cell without a profile, named here so
+// a weekly run goes red rather than uploading a partial week as complete.
+func (t tester) mergeCoverage(commands int) error {
+	merged := coverage.Profile{}
+	for i := 1; i <= commands; i++ {
+		name := filepath.Join(t.vals["out"], fmt.Sprintf("coverage-%d.txt", i))
+		f, err := os.Open(name)
+		if err != nil {
+			return fmt.Errorf("command %d wrote no profile: %w", i, err)
+		}
+		p, err := coverage.Read(f)
+		_ = f.Close()
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		if merged, err = merged.Add(p); err != nil {
+			return err
+		}
+	}
+	out, err := os.Create(filepath.Join(t.vals["out"], "coverage.txt"))
+	if err != nil {
+		return err
+	}
+	if err := merged.Write(out); err != nil {
+		_ = out.Close()
+		return err
+	}
+	return out.Close()
+}
+
 // goTests runs each of the cell's commands into res, with -run naming the
 // tests when names are given, each command's events in a file named after
 // it and suffix. It returns what went wrong outside the tests' own results,
@@ -115,7 +183,18 @@ func (t tester) goTests(names []string, root bool, res *results, suffix string) 
 		}
 		shown := strings.Join(argv, " ")
 		failed := res.failures()
-		code, err := t.goTest(argv, root, filepath.Join(t.vals["out"], fmt.Sprintf("go-test-%d%s.json", i+1, suffix)), res)
+		profile := ""
+		if t.coverage {
+			profile = filepath.Join(t.vals["out"], fmt.Sprintf("coverage-%d%s.txt", i+1, suffix))
+			// go test writes a relative -coverprofile under -outputdir, and
+			// some cells carry one; keep it absolute so the merged file is
+			// where mergeCoverage looks.
+			if abs, err := filepath.Abs(profile); err == nil {
+				profile = abs
+			}
+			shown = strings.Join(withCoverage(argv, profile), " ")
+		}
+		code, err := t.goTest(argv, root, filepath.Join(t.vals["out"], fmt.Sprintf("go-test-%d%s.json", i+1, suffix)), profile, res)
 		if errors.Is(t.ctx.Err(), context.DeadlineExceeded) {
 			res.end("", time.Now(), atCellLimit)
 			return append(problems, atCellLimit), ""
@@ -138,7 +217,10 @@ func (t tester) goTests(names []string, root bool, res *results, suffix string) 
 // test builds as the user and runs each test binary through -exec under
 // sudo, with its own flags, in its package's directory; cancelling it then
 // sends SIGINT, so the tests' own cleanup runs.
-func (t tester) goTest(argv []string, asRoot bool, events string, res *results) (int, error) {
+func (t tester) goTest(argv []string, asRoot bool, events, profile string, res *results) (int, error) {
+	if profile != "" {
+		argv = withCoverage(argv, profile)
+	}
 	added, shown := []string{"-json", "-count=1"}, []string{"-json", "-count=1"}
 	if asRoot {
 		run, hidden, err := t.sudo()

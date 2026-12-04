@@ -1,0 +1,409 @@
+# The weekly full coverage run: the base cell of every go-json suite that
+# feeds the component cards runs with a profile behind dt's --coverage
+# switch, on a weekend, and the merged result is the one upload under
+# codecov.yml's `full` flag. The run posts its total, its components and its
+# links to the CI Slack channel.
+#
+# decision: the run covers the suites' base cells, not their option cells
+# (integration's kerberos, mit-gss, ad-dc and portmap, unit's allocation
+# checks). The cards are a week-over-week trend, and five consistent cells
+# feed it; an option joins when its code path needs a card of its own.
+#
+# decision: no pull_request or merge_group trigger. A change pays nothing for
+# coverage; the weekly run is the cards' one data source, so the trend cannot
+# jump between a partial run and a full one. The scheduled workflow runs
+# develop, and workflow_dispatch runs whatever ref it is given.
+#
+# decision: the coverage switch is dt's, not a tier's. The nightly tier runs
+# every night on its own; keying this run on a tier would put coverage there
+# too. Only this workflow passes --coverage.
+#
+# decision: "complete" means every suite wrote a profile with at least one
+# block, not that the week was green. go test writes a profile even when a
+# test fails, and a failed suite's executed statements are still what the
+# trend should record; the summary names the suites that failed beside the
+# figures. A suite that wrote no profile (a whole-suite build failure, a
+# command that did not start, a cell stopped at its limit, or a package that
+# hit go test's own timeout) is the partial case, and nothing is uploaded.
+# One package's test files failing to build can still leave the other
+# packages' profile, and the suite is named failed.
+name: Coverage
+
+on:
+  schedule:
+    # Saturday 04:37 UTC, clear of the nightly tier and the other schedules.
+    - cron: '37 4 * * 6'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Upload to Codecov and post to Slack, as a scheduled run does
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coverage-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  cover:
+    name: ${{ matrix.suite }}
+    if: github.repository == 'cubbit/dittofs'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [unit, integration, journal-conformance, engine-conformance, adapter-conformance]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Restore only: no scheduled or dispatched run saves a cache. The flavor
+      # names the coverage build's cache entry; nothing saves under it.
+      - name: Set up Go
+        uses: ./.github/actions/go-cache
+        with:
+          flavor: cover
+
+      - name: Download modules
+        run: go mod download -x
+
+      - name: Mount a journal-grade temp directory
+        if: matrix.suite == 'unit'
+        uses: ./.github/actions/journal-tmpdir
+
+      - name: Build dt
+        run: go build -o "$RUNNER_TEMP/dt" ./cmd/dt
+
+      # Integration names these services in its needs; dt checks they answer
+      # before the tests start.
+      - name: Start PyKMIP
+        if: matrix.suite == 'integration'
+        run: '"$RUNNER_TEMP/dt" services up kmip'
+
+      - name: Start LocalStack
+        if: matrix.suite == 'integration'
+        run: '"$RUNNER_TEMP/dt" services up localstack'
+
+      # --coverage writes a profile on the first pass only: a retry adds
+      # nothing to it, so the whole first pass's profile is the one kept.
+      # -race is dropped under the switch (a profile under it is atomic and
+      # very slow), so tests that skip under -race may run here; this run is
+      # a coverage feed, not the race-detector gate.
+      - name: Run with coverage
+        id: run
+        run: '"$RUNNER_TEMP/dt" run "$SUITE" --tier nightly --ci --retry 1 --coverage'
+        env:
+          SUITE: ${{ matrix.suite }}
+
+      # The unit cell has no known file, so dt reports a skip without failing
+      # the cell. An installation test that skipped on the journal's platform
+      # check means the mount above stopped passing it: the job fails instead.
+      - name: Fail on an installation test the platform check skipped
+        id: platform
+        if: ${{ matrix.suite == 'unit' && !cancelled() }}
+        run: |
+          if grep -l "platform check refuses the mount" test/harness/results/*/unit/go-test-*.json; then
+            echo "::error::installation tests skipped: the journal's platform check refused TMPDIR's mount"
+            exit 1
+          fi
+
+      - name: Record the suite's outcome
+        if: always()
+        env:
+          OUTCOME: ${{ steps.run.outcome }}
+          PLATFORM: ${{ steps.platform.outcome }}
+        run: |
+          if [ "$PLATFORM" != success ] && [ "$PLATFORM" != skipped ]; then
+            OUTCOME=failure
+          fi
+          printf '%s\n' "$OUTCOME" > outcome.txt
+
+      - name: Report
+        if: always()
+        run: '"$RUNNER_TEMP/dt" report --format md >> "$GITHUB_STEP_SUMMARY"'
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: coverage-${{ matrix.suite }}
+          overwrite: true
+          retention-days: 14
+          path: |
+            test/harness/results/
+            !test/harness/results/*/bin/
+            !test/harness/results/*/tools/
+            !test/harness/results/*/*/coverage-[0-9]*.txt
+            outcome.txt
+          if-no-files-found: ignore
+
+  merge:
+    name: merge
+    needs: cover
+    if: ${{ !cancelled() && github.repository == 'cubbit/dittofs' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      complete: ${{ steps.gather.outputs.complete }}
+    steps:
+      # The run's own commit, not develop's later tip: publish may start
+      # after a merge landed, and the profiles came from the earlier tree.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Build dt
+        run: go build -o "$RUNNER_TEMP/dt" ./cmd/dt
+
+      - name: Download the suites' results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: coverage-*
+          path: artifacts
+
+      # Each of the five suites must have exactly one non-empty profile, or
+      # the cards would carry a figure that only some of the suite explains.
+      # The suites' own outcomes are recorded beside the figures, never
+      # treated as completeness: a red suite still ran code.
+      - name: Gather and merge
+        id: gather
+        run: |
+          set -euo pipefail
+          suites=(unit integration journal-conformance engine-conformance adapter-conformance)
+          files=()
+          missing=()
+          many=()
+          failed=()
+          for s in "${suites[@]}"; do
+            mapfile -t found < <(find "artifacts/coverage-$s" -type f -name coverage.txt -size +0c 2>/dev/null || true)
+            if [ "${#found[@]}" -eq 0 ]; then
+              missing+=("$s")
+              continue
+            fi
+            if [ "${#found[@]}" -gt 1 ]; then
+              many+=("$s")
+              continue
+            fi
+            if ! grep -qE '^[^:]+:[0-9]+\.[0-9]+,' "${found[0]}"; then
+              missing+=("$s (empty profile)")
+              continue
+            fi
+            files+=("${found[0]}")
+            outcome=$(cat "artifacts/coverage-$s/outcome.txt" 2>/dev/null || echo unknown)
+            case "$outcome" in
+              success|failure|cancelled|skipped) ;;
+              *) outcome=unknown ;;
+            esac
+            if [ "$outcome" != success ]; then
+              failed+=("$s ($outcome)")
+            fi
+          done
+          complete=true
+          if [ "${#missing[@]}" -ne 0 ] || [ "${#many[@]}" -ne 0 ]; then
+            complete=false
+          fi
+          run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          report="https://app.codecov.io/gh/cubbit/dittofs/commit/$GITHUB_SHA"
+          if [ "$complete" = true ]; then
+            "$RUNNER_TEMP/dt" coverage merge -o coverage-full.txt "${files[@]}"
+            "$RUNNER_TEMP/dt" coverage summary --config codecov.yml coverage-full.txt > coverage-summary.md
+            "$RUNNER_TEMP/dt" coverage summary --config codecov.yml --format slack coverage-full.txt > coverage-summary.slack
+          else
+            {
+              echo "**Weekly coverage is partial this week**"
+              echo
+              if [ "${#missing[@]}" -ne 0 ]; then
+                echo "No profile from: ${missing[*]}."
+              fi
+              if [ "${#many[@]}" -ne 0 ]; then
+                echo "More than one profile, so the cell is ambiguous: ${many[*]}."
+              fi
+              echo "Nothing was uploaded."
+            } > coverage-summary.md
+            {
+              echo "*Weekly coverage is partial this week*"
+              if [ "${#missing[@]}" -ne 0 ]; then
+                echo "No profile from: ${missing[*]}."
+              fi
+              if [ "${#many[@]}" -ne 0 ]; then
+                echo "More than one profile, so the cell is ambiguous: ${many[*]}."
+              fi
+              echo "Nothing was uploaded."
+            } > coverage-summary.slack
+          fi
+          {
+            echo
+            echo "[The run]($run)"
+            if [ "$complete" = true ]; then
+              echo "[The Codecov report]($report)"
+            fi
+            if [ "${#failed[@]}" -ne 0 ]; then
+              echo
+              echo "Suites that failed (their profiles carry what ran): ${failed[*]}"
+            fi
+          } >> coverage-summary.md
+          {
+            echo
+            echo "<$run|The run>"
+            if [ "$complete" = true ]; then
+              echo "<$report|The Codecov report>"
+            fi
+            if [ "${#failed[@]}" -ne 0 ]; then
+              echo "Suites that failed: ${failed[*]}"
+            fi
+          } >> coverage-summary.slack
+          echo "complete=$complete" >> "$GITHUB_OUTPUT"
+          cat coverage-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      # The summaries travel to the secret-holding job, which runs on any
+      # ref without these files being in its environment.
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: coverage-report
+          overwrite: true
+          retention-days: 14
+          path: |
+            coverage-full.txt
+            coverage-summary.md
+            coverage-summary.slack
+          if-no-files-found: ignore
+
+  report:
+    name: upload
+    needs: merge
+    if: ${{ always() && github.repository == 'cubbit/dittofs' && (github.event_name == 'schedule' || inputs.publish) && github.ref == 'refs/heads/develop' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      upload: ${{ steps.upload.outcome }}
+    # The Codecov token belongs in this environment, which a maintainer
+    # creates with a develop-only deployment policy; a dispatch from another
+    # ref is then rejected rather than reading it. Until that policy exists,
+    # the ref guard on the upload step is the only restriction.
+    environment: coverage
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Download the report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: coverage-report
+          path: report
+        continue-on-error: true
+
+      # decision: fail_ci_if_error, with no continue-on-error: an upload that
+      # silently reports nothing is worse than a red week.
+      - name: Check the upload can run
+        if: ${{ needs.merge.outputs.complete == 'true' && (needs.merge.result == 'success' || needs.merge.result == 'skipped') && (github.event_name == 'schedule' || inputs.publish) && github.ref == 'refs/heads/develop' }}
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+        run: |
+          if [ -z "${CODECOV_TOKEN:-}" ]; then
+            echo "::error::CODECOV_TOKEN is not set; activate cubbit/dittofs on Codecov and add the token"
+            exit 1
+          fi
+
+      - name: Upload to Codecov
+        id: upload
+        if: ${{ needs.merge.outputs.complete == 'true' && (needs.merge.result == 'success' || needs.merge.result == 'skipped') && (github.event_name == 'schedule' || inputs.publish) && github.ref == 'refs/heads/develop' }}
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: report/coverage-full.txt
+          disable_search: true
+          slug: cubbit/dittofs
+          flags: full
+          fail_ci_if_error: true
+          token: ${{ secrets.CODECOV_TOKEN }}
+
+  # The Slack post is its own job, so the webhook never shares a process with
+  # the Codecov action or its fetched CLI.
+  notify:
+    name: notify
+    needs: [merge, report]
+    if: ${{ always() && github.repository == 'cubbit/dittofs' && (github.event_name == 'schedule' || inputs.publish) && github.ref == 'refs/heads/develop' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: coverage
+    steps:
+      - name: Download the report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: coverage-report
+          path: report
+        continue-on-error: true
+
+      # The channel's incoming webhook, from its own secret.
+      - name: Post the weekly summary
+        if: ${{ always() && (github.event_name == 'schedule' || inputs.publish) && github.ref == 'refs/heads/develop' }}
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_COVERAGE_WEBHOOK }}
+          UPLOAD: ${{ needs.report.outputs.upload }}
+          REPORT: ${{ needs.report.result }}
+          MERGE: ${{ needs.merge.result }}
+          COMPLETE: ${{ needs.merge.outputs.complete }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SLACK_WEBHOOK_URL:-}" ]; then
+            echo "::error::SLACK_COVERAGE_WEBHOOK is not set: point it at the CI channel's incoming webhook"
+            exit 1
+          fi
+          if [ "${MERGE:-}" = failure ] || [ "${MERGE:-}" = cancelled ]; then
+            if [ "${COMPLETE:-}" != false ]; then
+              rm -rf report
+            fi
+          fi
+          mkdir -p report
+          if [ ! -s report/coverage-summary.slack ]; then
+            echo "*Weekly coverage failed* before a summary was written; see the run." > report/coverage-summary.slack
+          fi
+          if [ "${REPORT:-}" != success ]; then
+            {
+              echo
+              echo "The Codecov upload did not run ($REPORT)."
+            } >> report/coverage-summary.slack
+            grep -v 'The Codecov report' report/coverage-summary.slack > report/without-link.slack || true
+            mv report/without-link.slack report/coverage-summary.slack
+          elif [ "${UPLOAD:-}" = failure ] || [ "${UPLOAD:-}" = cancelled ]; then
+            {
+              echo
+              echo "The Codecov upload did not succeed ($UPLOAD)."
+            } >> report/coverage-summary.slack
+            grep -v 'The Codecov report' report/coverage-summary.slack > report/without-link.slack || true
+            mv report/without-link.slack report/coverage-summary.slack
+          fi
+          jq -n --rawfile text report/coverage-summary.slack \
+            '{text: $text, unfurl_links: false, unfurl_media: false}' > slack.json
+          reply=$(curl -q --silent --show-error --fail-with-body --globoff --proto '=https' \
+            --connect-timeout 5 --max-time 10 --retry 0 \
+            --write-out '\n%{response_code}' \
+            -H 'Content-Type: application/json' --data-binary @slack.json --url "$SLACK_WEBHOOK_URL" 2>&1) || status=$?
+          status=${status:-0}
+          http=${reply##*$'\n'}
+          if [ "$status" -ne 0 ] || [[ "$http" != 2* ]]; then
+            echo "::error::Slack did not accept the summary (curl $status, HTTP $http)"
+            exit 1
+          fi
