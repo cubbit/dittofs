@@ -625,8 +625,11 @@ func TestAFailedRecallGoesThroughTheClientsNextPath(t *testing.T) {
 // no session to send it on.
 type nowhere struct{ *vfstest.Callbacks }
 
-func (n nowhere) RecallGrant(ctx context.Context, s vfs.SessionRef, openers []vfs.Principal, g vfs.CachingGrant, to vfs.GrantKind) (bool, error) {
-	_, err := n.Callbacks.RecallGrant(ctx, s, openers, g, to)
+func (n nowhere) RecallGrant(
+	ctx context.Context, s vfs.SessionRef, openers []vfs.Principal,
+	g vfs.CachingGrant, h vfs.Handle, to vfs.GrantKind,
+) (bool, error) {
+	_, err := n.Callbacks.RecallGrant(ctx, s, openers, g, h, to)
 	return false, err
 }
 
@@ -1254,7 +1257,9 @@ func TestADelegationsRecall(t *testing.T) {
 	recalled := g
 	recalled.Recall = &openstate.Recall{To: openstate.GrantRead}
 	s.RecallGrant(recalled)
-	if got := calls(t, cb, 1); got[0].Args[0] != (vfs.SessionRef{}) || got[0].Args[3] != openstate.GrantRead {
+
+	if got := calls(t, cb, 1); got[0].Args[0] != (vfs.SessionRef{}) ||
+		got[0].Args[4] != openstate.GrantRead {
 		t.Errorf("the recall saw %v, want it to read caching, naming no session", got)
 	}
 	s.RecallGrant(openstate.CachingGrant{ID: openstate.GrantID{}, Client: id})
