@@ -560,14 +560,21 @@ func TestEachNewRowAnswersThroughTheServer(t *testing.T) {
 
 	// NFSv4's members: the four at the fault, ErrMoved over DELEGRETURN, whose
 	// row answers NFS4ERR_MOVED, ErrMoved over RENEW, outside that row's
-	// operation list, and ErrDraining, which answer nothing. Each takes a
-	// code no other row holds: the moves DELEGRETURN's, 8, and RENEW's, 30,
-	// whose own row is removed; the four at the fault and ErrDraining five
-	// spare ones (spareMembers).
+	// operation list, and ErrDraining, which answer nothing. Each takes a code
+	// of its own, whose real row, if it has one, is removed first: the moves
+	// DELEGRETURN's and RENEW's, the four at the fault and ErrDraining those
+	// of NFSv4.2's CLONE and the four xattr operations, which this test never
+	// calls (RFC 7862 section 15, RFC 8276 section 8). Too few defined codes
+	// are left free of rows to take spare ones instead.
+	const (
+		opDelegReturn    = 8  // OP_DELEGRETURN
+		opNotLast        = 75 // OP_REMOVEXATTR
+		opCancelled      = 74 // OP_LISTXATTRS
+		opFailedLogon    = 73 // OP_SETXATTR
+		opTooManyPending = 72 // OP_GETXATTR
+		opDraining       = 71 // OP_CLONE
+	)
 	members := ts.V4.Ops[1].Members
-	spare := spareMembers(t, members, 5)
-	opNotLast, opCancelled, opFailedLogon, opTooManyPending, opDraining := spare[0], spare[1], spare[2], spare[3], spare[4]
-	delete(members.Ops, 30) // RENEW's own row, which the fault row replaces
 
 	var rows []*core.Op
 	for _, at := range []struct {
@@ -578,15 +585,16 @@ func TestEachNewRowAnswersThroughTheServer(t *testing.T) {
 		{opCancelled, []refusal{{"cancelled", core.ErrCancelled}}},
 		{opFailedLogon, []refusal{{"failed_logon", vfs.ErrLogonFailure}}},
 		{opTooManyPending, []refusal{{"too_many_pending", core.ErrTooManyPending}}},
-		{8, []refusal{{"moved_over_delegreturn", core.ErrMoved}}},
-		{30, []refusal{{"moved_over_renew", core.ErrMoved}}},
+		{opDelegReturn, []refusal{{"moved_over_delegreturn", core.ErrMoved}}},
+		{opRenew, []refusal{{"moved_over_renew", core.ErrMoved}}},
 		{opDraining, []refusal{{"draining", core.ErrDraining}}},
 	} {
+		delete(members.Ops, at.code) // the real row the test's row replaces
 		rows = append(rows, refusals("member", at.code, everyMinor, at.rs)...)
 	}
 	for _, r := range rows {
 		if _, taken := members.Ops[r.Code]; taken {
-			t.Fatalf("the members' table holds a row at %d: pick a code no row holds", r.Code)
+			t.Fatalf("the members' table already holds a row at %d: give each of the test's members a code of its own", r.Code)
 		}
 
 		members.Ops[r.Code] = r
@@ -671,8 +679,8 @@ func TestEachNewRowAnswersThroughTheServer(t *testing.T) {
 		},
 		{
 			"an NFSv4 member's moved over DELEGRETURN",
-			call(54, progNFS, 4, 1, none, compound(8)...),
-			accepted(54, 0, nfs4Moved, 0, 1, 8, nfs4Moved),
+			call(54, progNFS, 4, 1, none, compound(opDelegReturn)...),
+			accepted(54, 0, nfs4Moved, 0, 1, opDelegReturn, nfs4Moved),
 		},
 		// Procedure 2's result has no place for a status, so the header's
 		// accepted answer closes the reply: the fault rows are guarded by the
@@ -715,7 +723,7 @@ func TestEachNewRowAnswersThroughTheServer(t *testing.T) {
 		{"NLM's draining", call(75, progNLM, 4, 16, none)},
 		{"NSM's moved", call(76, progNSM, 1, 15, none)},
 		{"NSM's draining", call(77, progNSM, 1, 16, none)},
-		{"an NFSv4 member's moved over RENEW", call(78, progNFS, 4, 1, none, compound(30)...)},
+		{"an NFSv4 member's moved over RENEW", call(78, progNFS, 4, 1, none, compound(opRenew)...)},
 		{"an NFSv4 member's draining", call(79, progNFS, 4, 1, none, compound(opDraining)...)},
 		{"NFSv4's procedure 6 moved", call(80, progNFS, 4, 6, none)},
 		{"NFSv4's procedure 7 draining", call(81, progNFS, 4, 7, none)},
