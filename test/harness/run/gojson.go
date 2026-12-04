@@ -21,6 +21,7 @@ import (
 
 	"github.com/cubbit/dittofs/test/harness/coverage"
 	"github.com/cubbit/dittofs/test/harness/needs"
+	"github.com/cubbit/dittofs/test/harness/registry"
 	"github.com/cubbit/dittofs/test/harness/report"
 )
 
@@ -59,8 +60,8 @@ func (t tester) goJSON(names []string, retries int) (string, string, []report.Te
 	t.env = append(t.env, needs.ServiceEnv(t.root, t.cell.Needs)...)
 	root := asRoot(t.cell)
 	if root {
-		if err := buildBin(t.ctx, t.root, t.vals["bin"], t.env, t.out); err != nil {
-			return report.NotRun, fmt.Sprintf("dfs and dfsctl didn't build: %v", err), nil
+		if err := buildBin(t.ctx, t.root, t.vals["bin"], t.cell.Unit.Bins(), t.env, t.out); err != nil {
+			return report.NotRun, fmt.Sprintf("{bin} didn't build: %v", err), nil
 		}
 	}
 	limit, _ := t.ctx.Deadline()
@@ -254,15 +255,18 @@ func (t tester) goTest(argv []string, asRoot bool, events, profile string, res *
 // for a suite whose tests run as root, which take the binaries from
 // DITTOFS_E2E_BIN, so root never runs go build. A cell without {bin}, as a
 // knfsd fixture's, builds nothing.
-func buildBin(ctx context.Context, root, bin string, env []string, w io.Writer) error {
+func buildBin(ctx context.Context, root, bin string, progs []string, env []string, w io.Writer) error {
 	if bin == "" {
 		return nil
 	}
-	names := []string{"dfs", "dfsctl"}
-	if !slices.ContainsFunc(names, func(n string) bool { _, err := os.Stat(filepath.Join(bin, n)); return err != nil }) {
+	progs = slices.Compact(slices.Sorted(slices.Values(append([]string{"dfs", "dfsctl"}, progs...))))
+	if !slices.ContainsFunc(progs, func(n string) bool { _, err := os.Stat(filepath.Join(bin, n)); return err != nil }) {
 		return nil // an earlier cell of this run built them
 	}
-	build := []string{"go", "build", "-o", bin + string(filepath.Separator), "./cmd/dfs", "./cmd/dfsctl"}
+	build := []string{"go", "build", "-o", bin + string(filepath.Separator)}
+	for _, n := range progs {
+		build = append(build, registry.BinPackages[n])
+	}
 	_, _ = fmt.Fprintf(w, "[dt] $ %s\n", strings.Join(build, " "))
 	code, err := execute(ctx, build, root, env, w, false)
 	if err == nil && code != 0 {

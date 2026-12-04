@@ -265,15 +265,16 @@ func conflict(a, b Cell) bool {
 // that run at once. A step that fails is said here and left to the cells,
 // which try it again and report it as their own.
 func prepare(ctx context.Context, cells []Cell, o Options, dir string) {
-	var tools []string
+	var tools, bins []string
 	bin := false
 	for _, c := range cells {
 		tools = append(tools, c.Unit.Tools()...)
-		bin = bin || c.Unit.Fixture != nil && c.Unit.Fixture.Server != "knfsd" || c.Unit.Format == "go-json" && asRoot(c)
+		bins = append(bins, c.Unit.Bins()...)
+		bin = bin || c.Unit.Fixture != nil && c.Unit.Fixture.Server != "knfsd" || c.Unit.Format == "go-json" && asRoot(c) || len(c.Unit.Bins()) > 0
 	}
 	if bin {
-		if err := buildBin(ctx, o.Root, filepath.Join(dir, "bin"), needs.Environ(), o.Out); err != nil {
-			_, _ = fmt.Fprintf(o.Out, "[dt] dfs and dfsctl didn't build: %v\n", err)
+		if err := buildBin(ctx, o.Root, filepath.Join(dir, "bin"), slices.Compact(slices.Sorted(slices.Values(bins))), needs.Environ(), o.Out); err != nil {
+			_, _ = fmt.Fprintf(o.Out, "[dt] {bin} didn't build: %v\n", err)
 		}
 	}
 	if len(tools) > 0 {
@@ -423,8 +424,8 @@ func runCell(ctx context.Context, c Cell, o Options, dir, commit string) (res re
 		}
 		lists["packages"] = pkgs
 	}
-	if c.Unit.Format == "go-json" && asRoot(c) {
-		vals["bin"] = filepath.Join(dir, "bin") // goJSON builds it before the commands run
+	if c.Unit.Format == "go-json" && asRoot(c) || len(c.Unit.Bins()) > 0 {
+		vals["bin"] = filepath.Join(dir, "bin") // built before the commands run
 	}
 	if len(c.Unit.Tools()) > 0 {
 		vals["tools"] = filepath.Join(dir, "tools") // laid out below, before the tests are found
@@ -522,10 +523,16 @@ func runCell(ctx context.Context, c Cell, o Options, dir, commit string) (res re
 		return didntRun(step + ": " + err.Error())
 	}
 	var server fixtureServer
-	if c.Unit.Fixture != nil {
-		if err := buildBin(setup, o.Root, vals["bin"], needs.Environ(), w); err != nil {
-			return setupFailed("the fixture", fmt.Errorf("dfs and dfsctl didn't build: %w", err))
+	if c.Unit.Fixture != nil || len(c.Unit.Bins()) > 0 {
+		if err := buildBin(setup, o.Root, vals["bin"], c.Unit.Bins(), needs.Environ(), w); err != nil {
+			step := "the fixture"
+			if c.Unit.Fixture == nil {
+				step = "the build"
+			}
+			return setupFailed(step, fmt.Errorf("{bin} didn't build: %w", err))
 		}
+	}
+	if c.Unit.Fixture != nil {
 		if spec.Kerberos {
 			build := []string{"docker", "build", "-q", "-t", fixture.KDCImage, filepath.Join("test", "smb-conformance", "kdc")}
 			_, _ = fmt.Fprintf(w, "[dt] $ %s\n", strings.Join(build, " "))
