@@ -862,8 +862,12 @@ func TestEdge_FilesystemENOSPCIsNotErrNoSpace(t *testing.T) {
 		t.Fatalf("the warm-up write: %v", err)
 	}
 
-	// Every later write of every file meets ENOSPC at the seam: the next
-	// write's roll into a fresh segment fails its successor's header write.
+	// Every write meets ENOSPC at the seam for the refused write the row
+	// reads: the roll into a fresh segment fails its successor's header
+	// write. The fault dies with that write, for left armed a background
+	// write — an idle seal's marker, a refill's zero-fill — can fail a
+	// second segment after it and turn the journal read-only, wrapping the
+	// device's ENOSPC the row must read raw.
 	if err := seam.Schedule(kit.Failing(kit.OpWrite, "*", 0, syscall.ENOSPC)); err != nil {
 		t.Fatalf("Schedule: %v", err)
 	}
@@ -873,6 +877,7 @@ func TestEdge_FilesystemENOSPCIsNotErrNoSpace(t *testing.T) {
 	}
 	beforeRefused := c.ReservationRefused()
 	_, err := c.WriteAt(ctx, s, g, 0, make([]byte, roomAfter(0)+2), 1)
+	seam.SetFault(nil)
 	if !errors.Is(err, syscall.ENOSPC) {
 		t.Fatalf("the write = %v, want the device's ENOSPC", err)
 	}
