@@ -26,6 +26,14 @@ const (
 	pkgKit = pkgJournal + "/journaltest/kit"
 )
 
+// under reports whether name is a function of the package at pkgPath or of
+// one of its subpackages: a package's own functions sit behind its import
+// path with a dot, a subpackage's with a slash, and a sibling whose path
+// merely starts the same is neither.
+func under(name, pkgPath string) bool {
+	return strings.HasPrefix(name, pkgPath+".") || strings.HasPrefix(name, pkgPath+"/")
+}
+
 // aboveSeam returns the call sites a fault's rules may name: the function
 // names of the frames between the seam and the journal's edge, drawn lazily
 // so a rule that names no caller walks no stack.
@@ -49,9 +57,9 @@ func aboveSeam() sim.Site {
 			switch name := f.Function; {
 			case name == "":
 				// a frame that names no function
-			case strings.HasPrefix(name, pkgSim), strings.HasPrefix(name, pkgKit):
+			case under(name, pkgSim), under(name, pkgKit):
 				// the fault machinery's and the seam's own frames
-			case strings.HasPrefix(name, pkgJournal):
+			case under(name, pkgJournal):
 				// a journal-side frame, most recent first
 				names = append(names, name)
 			default:
