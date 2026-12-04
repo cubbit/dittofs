@@ -127,10 +127,11 @@ func TestBackChannelResendLeavesTheFirstSendingsBytes(t *testing.T) {
 // A slot freed while one Send waits for it and another has just come in goes
 // to one of them and never leaves the other holding the channel's mutex: the
 // newcomer's take of the slot does not block on a receive the waiter wins, so
-// the waiter's own claim on the mutex is not left behind it (RFC 21 section
-// 3.1). The test holds the newcomer between its read of the free count and
-// its receive until the waiter has taken the slot; it fails as a hang without
-// the take being non-blocking.
+// the waiter's own claim on the mutex is not left behind it, and each wait
+// still ends by its caller's deadline (RFC 24 section 5.1). The test holds
+// the newcomer between its read of the free count and its receive until the
+// waiter has taken the slot; it fails as a hang without the take being
+// non-blocking.
 func TestBackChannelFreedSlotTakenByAWaiterLeavesTheNewcomerWaiting(t *testing.T) {
 	b := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, 1, &fakeClock{})
 	one := &core.Conn{}

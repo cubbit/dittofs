@@ -19,9 +19,9 @@ import (
 // unanswered 35 s after its first sending is dropped and its slot retired
 // (RFC 24 section 5.1). It is checked where this node comes to touch a held
 // call again, at a bind and at a close's re-send on another connection. A call
-// in flight on a live connection is not touched: the registry's sweep that
-// ends it is T10.6's, so until it lands a client that never answers keeps its
-// slots busy.
+// in flight on a live connection is not touched here: a sweep over the
+// callback registry's calls ends it, and the channel runs none of its own, so
+// without that sweep a client that never answers keeps its slots busy.
 const backCallDeadline = 35 * time.Second
 
 // msgTypeCall and msgTypeReply are an ONC RPC record's message-type words
