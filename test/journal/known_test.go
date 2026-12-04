@@ -45,9 +45,7 @@ var openOwners = map[string]string{
 	"#7135": "the spare grades against the seam's sparse allocation",
 	"#6315": "the engine's start-time reconcile that gates a journal owing one",
 	"#7185": "recovery's trailer over a segment its process failed",
-	"#7288": "the rule of an unmark record that fails its checksum",
 	"#7289": "the seal at the limit that draws nothing on the headroom",
-	"#7260": "repack candidacy by the net-of-overhead figure",
 }
 
 // openOwnerList names each open owner with its issue, so a failure that
