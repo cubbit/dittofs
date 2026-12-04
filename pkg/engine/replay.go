@@ -41,6 +41,10 @@ func (e *Engine) replay(ctx context.Context, o *opened) error {
 	// The version the journal draws next, before a live write can draw: a
 	// skipped file's later step 3 applies the backlog below it, and the group
 	// commit owns every version from it on.
+	//
+	// The zero ceiling of an open with no journal is safe: such an open holds only
+	// removed bindings, which the loop below skips, so no file is skipped and no
+	// zero ceiling is ever recorded.
 	var ceiling journal.Version
 	if o.journal != nil {
 		ceiling = o.journal.j.NextVersion()
