@@ -32,6 +32,15 @@ func (e *Engine) Read(ctx context.Context, s entity.ShareID, f entity.FileID, of
 		return 0, err
 	}
 	defer b.gate.leave()
+	// decision: a file whose start step 3 was skipped for an unread record
+	// answers every read ErrIO, whatever the range, until the retry applies
+	// it: its existence lacks the writes the journal holds, so no byte it
+	// could serve is known right, and RFC 8 §12.1 maps an unreadable journal
+	// record to ErrIO. The file takes writes meanwhile. Overturned by RFC 8
+	// naming another answer for a read of a skipped file.
+	if e.unapplied.has(unappliedKey{share: s, file: f}) {
+		return 0, vfserr.ErrIO
+	}
 	if fe := e.files.lockOf(f); fe != nil {
 		err := fe.refuseRead(entity.Extent{Offset: off, Length: int64(len(dst))})
 		e.files.unlock(f, fe)

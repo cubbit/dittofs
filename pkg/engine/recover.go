@@ -91,6 +91,10 @@ type opened struct {
 	// files: their registrations and the destination's guard and entry. A
 	// start step that fails after a rebuild runs it, so Start can run again.
 	undoRebuilds []func()
+
+	// unapplied are the files step 3 skipped for an unread record, held out
+	// of service once the table is published.
+	unapplied []unappliedFile
 }
 
 // openJournal is start step 1 for the one device (RFC 8 §2.5): it reads the
@@ -350,6 +354,12 @@ func (e *Engine) cloneSources(ctx context.Context, j Journal, s Share, floor jou
 		}
 
 		changes, err := changesSince(ctx, h, id, journal.VersionFromBytes(applied))
+		if errors.Is(err, journal.ErrUnreadable) {
+			// The replay skips the file too; its clone markers are read by
+			// the step 3 that runs once its record reads.
+			continue
+		}
+
 		if err != nil {
 			return nil, fmt.Errorf("engine: start: read the journal's changes of file %v: %w", f, err)
 		}

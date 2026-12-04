@@ -1,0 +1,336 @@
+//go:build engine_conformance
+
+package conformance
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/cubbit/dittofs/pkg/engine/enginetest"
+	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
+)
+
+// unreadableRetry is the interval at which the engine runs step 3 again for a
+// file its start skipped, which waits on a device (RFC 8 §2.5).
+const unreadableRetry = time.Minute
+
+// heldWait is how long a commit asked of a held file is watched not to return.
+const heldWait = 300 * time.Millisecond
+
+// refusesRead asserts a read of file id answers ErrIO.
+func refusesRead(t *testing.T, f *enginetest.Fixture, id entity.FileID, what string) {
+	t.Helper()
+
+	n, err := f.E.Read(t.Context(), f.Share.ID, id, 0, make([]byte, unreadChunk))
+	if !errors.Is(err, vfserr.ErrIO) || n != 0 {
+		t.Fatalf("read of %s: got n=%d err=%v, want 0 bytes and ErrIO", what, n, err)
+	}
+}
+
+// advanceUntil advances the test clock by the retry interval, again after each
+// check that cond still fails, until cond holds: the engine's goroutines act
+// in real time once the clock moves, and a tick that lands before the retry
+// arms its timer is replaced by the next. A backstop ends it.
+func advanceUntil(t *testing.T, f *enginetest.Fixture, what string, cond func() bool) {
+	t.Helper()
+
+	eventually(t, what, func() bool {
+		if cond() {
+			return true
+		}
+
+		f.Clock.Advance(unreadableRetry)
+
+		return false
+	})
+}
+
+const (
+	unreadChunk = 4096 // the bytes of one write
+	otherWrites = 2
+	otherTries  = 32 // files tried for one whose write lands in another segment
+)
+
+// writeApart writes otherWrites chunks to a file whose records the journal
+// holds in a segment other than segment, creating files until one does, and
+// syncs it. The journal appends on two streams, each in its own segment, so a
+// file written beside another may share its segment or not; the answer is
+// read from the journal's durable files. It returns the file and what was
+// written to it.
+func writeApart(t *testing.T, f *enginetest.Fixture, segment string) (entity.FileID, []byte) {
+	t.Helper()
+
+	for i := range otherTries {
+		_, id := f.File(fmt.Sprintf("apart-%d", i))
+
+		var p []byte
+
+		for j := range otherWrites {
+			chunk := bytes.Repeat([]byte{byte('A' + i%20), byte('a' + j)}, unreadChunk/2)
+			write(t, f, id, int64(j)*unreadChunk, chunk)
+			p = append(p, chunk...)
+		}
+
+		if _, err := f.Handle().Sync(t.Context(), journal.NewFileID(id)); err != nil {
+			t.Fatalf("journal Sync of file %v: %v", id, err)
+		}
+
+		if f.SegmentHolding(p[:unreadChunk]) != segment && f.SegmentHolding(p[unreadChunk:]) != segment {
+			return id, p
+		}
+	}
+
+	t.Fatalf("no file of %d tried had its records in a segment other than %s", otherTries, segment)
+
+	return entity.FileID{}, nil
+}
+
+// unread is a restart whose journal holds one file's record unread: heldID's
+// write is durable in the journal and not applied to existence, its segment
+// then fails every read once the journal has opened, and otherID's, durable
+// and unapplied too, sits in another segment that reads.
+type unread struct {
+	f          *enginetest.Fixture
+	held       entity.Handle
+	heldID     entity.FileID
+	otherID    entity.FileID
+	heldBytes  []byte
+	otherBytes []byte
+	segment    string
+}
+
+// restartWithUnreadRecord builds the unread restart.
+func restartWithUnreadRecord(t *testing.T, opts ...enginetest.Option) *unread {
+	t.Helper()
+
+	f := enginetest.New(t, opts...)
+	heldH, held := f.File("held")
+
+	u := &unread{
+		f:         f,
+		held:      heldH,
+		heldID:    held,
+		heldBytes: bytes.Repeat([]byte("h"), unreadChunk),
+	}
+
+	write(t, f, held, 0, u.heldBytes)
+
+	if _, err := f.Handle().Sync(t.Context(), journal.NewFileID(held)); err != nil {
+		t.Fatalf("journal Sync of file %v: %v", held, err)
+	}
+
+	u.segment = f.SegmentHolding(u.heldBytes)
+	u.otherID, u.otherBytes = writeApart(t, f, u.segment)
+
+	f.FailReadsAfterOpen(u.segment)
+	f.Crash()
+
+	return u
+}
+
+// A start over a journal that holds one file's record unread succeeds: the
+// file's step 3 is skipped, and the file beside it is applied and serves.
+func TestRFC8A_StartSkipsAFileWhoseRecordIsUnread(t *testing.T) {
+	u := restartWithUnreadRecord(t)
+
+	got := read(t, u.f, u.otherID, 0, len(u.otherBytes))
+	if !bytes.Equal(got, u.otherBytes) {
+		t.Errorf("read of the file beside the unread one: content differs from what was written")
+	}
+}
+
+// A read of the skipped file is refused ErrIO and a write to it is taken; the
+// file beside it is applied and serves.
+func TestRFC8A_AnUnreadFileServesNoReadAndTakesWrites(t *testing.T) {
+	u := restartWithUnreadRecord(t)
+
+	refusesRead(t, u.f, u.heldID, "the skipped file")
+
+	live := bytes.Repeat([]byte("w"), unreadChunk)
+	write(t, u.f, u.heldID, unreadChunk, live)
+
+	refusesRead(t, u.f, u.heldID, "the skipped file after a write to it")
+
+	if got := read(t, u.f, u.otherID, 0, len(u.otherBytes)); !bytes.Equal(got, u.otherBytes) {
+		t.Errorf("read of the file beside the skipped one: content differs from what was written")
+	}
+}
+
+// Once the record reads and the retry interval passes, step 3 runs for the
+// skipped file: it serves the backlog and the write it took while held, each
+// applied once. Before the interval, the file is still refused though the
+// device reads, and a commit of its existence asked meanwhile waits for the
+// re-run rather than committing the write above the backlog, which the store
+// would then skip as already committed.
+func TestRFC8A_ASkippedFileIsAppliedOnceItsRecordReads(t *testing.T) {
+	u := restartWithUnreadRecord(t)
+
+	live := bytes.Repeat([]byte("w"), unreadChunk)
+	write(t, u.f, u.heldID, unreadChunk, live)
+
+	before := u.f.Committed(u.held).Applied
+
+	u.f.HealReads()
+
+	// The journal's own gate lifts at the first access that reads the
+	// record: the engine's Sync of the file, which a group commit makes, would
+	// then succeed and commit the live write above the backlog.
+	if _, err := u.f.Handle().Sync(t.Context(), journal.NewFileID(u.heldID)); err != nil {
+		t.Fatalf("journal Sync of the held file once the device reads: %v", err)
+	}
+
+	committed := make(chan error, 1)
+
+	go func() { committed <- u.f.E.CommitExistence(t.Context(), u.f.Share.ID, u.heldID) }()
+
+	// No clock can be injected into the group commit's goroutine, which acts in
+	// real time once poked: a bounded wait is the assertion that the commit
+	// does not return while the file is held, as a commit that took the live
+	// write returns at once.
+	select {
+	case err := <-committed:
+		t.Fatalf("CommitExistence returned %v while the file was held, want it waiting for the re-run", err)
+	case <-time.After(heldWait):
+	}
+
+	refusesRead(t, u.f, u.heldID, "the skipped file, healed and before the retry interval")
+
+	advanceUntil(t, u.f, "the skipped file serving", func() bool {
+		_, err := u.f.E.Read(t.Context(), u.f.Share.ID, u.heldID, 0, make([]byte, unreadChunk))
+		return err == nil
+	})
+
+	var err error
+
+	advanceUntil(t, u.f, "the commit asked while the file was held", func() bool {
+		select {
+		case err = <-committed:
+			return true
+		default:
+			return false
+		}
+	})
+
+	if err != nil {
+		t.Fatalf("CommitExistence asked while the file was held: %v", err)
+	}
+
+	want := append(bytes.Clone(u.heldBytes), live...)
+
+	if got := read(t, u.f, u.heldID, 0, len(want)); !bytes.Equal(got, want) {
+		t.Errorf("content after the re-run and the commit: backlog and the write taken while held differ from what was written")
+	}
+
+	if got := u.f.Committed(u.held); got.Applied == before || got.Size != int64(len(want)) {
+		t.Errorf("after the re-run and the commit applied=%x size=%d, want applied past %x and size %d",
+			got.Applied, got.Size, before, len(want))
+	}
+
+	u.f.Restart()
+
+	if got := read(t, u.f, u.heldID, 0, len(want)); !bytes.Equal(got, want) {
+		t.Errorf("content after a clean restart: differs from what was written")
+	}
+
+	if cs := changesOf(t, u.f, u.heldID, journal.VersionFromBytes(u.f.Committed(u.held).Applied)); len(cs) != 0 {
+		t.Errorf("the journal yields %v above the applied version after both applied, want nothing", cs)
+	}
+}
+
+// A journal read that fails for a record no bounded read returns answers a
+// Read ErrIO, not ErrUnavailable (RFC 8 §12.1).
+func TestRFC8A_AReadOfAnUnreadRecordIsErrIO(t *testing.T) {
+	f := enginetest.New(t)
+	_, id := f.File("a")
+	p := bytes.Repeat([]byte("r"), unreadChunk)
+
+	write(t, f, id, 0, p)
+
+	if _, _, err := f.E.Commit(t.Context(), f.Share.ID, id, 0, 0); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	if err := f.E.CommitExistence(t.Context(), f.Share.ID, id); err != nil {
+		t.Fatalf("CommitExistence: %v", err)
+	}
+
+	f.FailReads(f.SegmentHolding(p))
+
+	n, err := f.E.Read(t.Context(), f.Share.ID, id, 0, make([]byte, unreadChunk))
+	if !errors.Is(err, vfserr.ErrIO) || errors.Is(err, vfserr.ErrUnavailable) || n != 0 {
+		t.Fatalf("read of a record no read returns: got n=%d err=%v, want 0 bytes and ErrIO, never ErrUnavailable", n, err)
+	}
+}
+
+// The same unread file, met by the pass that reads clones when a share is
+// refused at start, is skipped too: Start succeeds, and the file is held out.
+func TestRFC8A_StartSkipsAnUnreadFileWhileReadingCloneSources(t *testing.T) {
+	u := restartWithUnreadRecord(t, enginetest.WithRefusedSecond())
+
+	if got := u.f.E.Stats().Shares[u.f.Second.ID]; got.Refused == nil {
+		t.Fatalf("second share refused = %v, want it refused so the clone sources are read", got.Refused)
+	}
+
+	refusesRead(t, u.f, u.heldID, "the skipped file")
+}
+
+// A file the store no longer holds, whose journal records are unread, is
+// skipped when its changes are read to settle it: Start succeeds, and the
+// file beside it serves.
+func TestRFC8A_StartSkipsAnUnreadFileTheStoreNoLongerHolds(t *testing.T) {
+	f := enginetest.New(t)
+	_, gone := f.File("gone")
+	p := bytes.Repeat([]byte("g"), unreadChunk)
+
+	write(t, f, gone, 0, p)
+
+	if _, err := f.Handle().Sync(t.Context(), journal.NewFileID(gone)); err != nil {
+		t.Fatalf("journal Sync of file %v: %v", gone, err)
+	}
+
+	segment := f.SegmentHolding(p)
+	other, o := writeApart(t, f, segment)
+
+	// The release committed in the store, and the journal still holds the
+	// file's records: the crash came before the settle.
+	if _, err := f.FS.Store.Namespace().Unlink(t.Context(), f.FS.Admin, f.FS.Root, []byte("gone")); err != nil {
+		t.Fatalf("Unlink: %v", err)
+	}
+
+	newest := changesOf(t, f, gone, journal.Version{})
+	op := entity.RemoveOp{
+		Version: entity.JournalVersion(newest[len(newest)-1].Version.Bytes()),
+		Kind:    entity.RemoveRelease,
+		Extent:  entity.ExtentOf(0, entity.EndOfFile),
+		Time:    f.Clock.Now(),
+	}
+
+	if err := f.FS.Store.Existence().Remove(t.Context(), f.Share.ID, gone, 0, op, nil); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+
+	f.FailReadsAfterOpen(segment)
+	f.Crash()
+
+	if got := read(t, f, other, 0, len(o)); !bytes.Equal(got, o) {
+		t.Errorf("read of the file beside the gone one: content differs from what was written")
+	}
+}
+
+// Close ends the retry of a skipped file that is still waiting: the stop
+// returns, and the fixture's leak check finds no goroutine left once the test
+// ends.
+func TestRFC8A_CloseJoinsTheRetryOfASkippedFile(t *testing.T) {
+	u := restartWithUnreadRecord(t)
+
+	refusesRead(t, u.f, u.heldID, "the skipped file")
+
+	u.f.Restart()
+
+	refusesRead(t, u.f, u.heldID, "the file a clean restart skips again")
+}
