@@ -12,6 +12,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/adapter/settings"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/resources"
+	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
@@ -68,6 +69,14 @@ func serve(t *testing.T, versions settings.VersionRange) netip.AddrPort {
 	}
 	g.Principal = user
 	if _, err := cp.SetGrant(t.Context(), g, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	// The recipe exports a tmpfs of mode 0777, root's: the share's root is
+	// the same, so the script's uid makes its tree in it on both servers.
+	root := vfs.Target{H: mem.Store.Root}
+	chmod := vfs.AttrChange{Attrs: vfs.Attrs{}.WithMode(0o777)}
+	if _, err := mem.SetAttr(t.Context(), mem.Admin(), root, chmod); err != nil {
 		t.Fatal(err)
 	}
 

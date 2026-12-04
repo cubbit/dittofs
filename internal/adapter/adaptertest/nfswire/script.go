@@ -20,12 +20,15 @@ const (
 )
 
 // script is one wire script, run by name against a target: a name, the areas
-// of a protocol's negotiable surface its calls cover, and a run over a
-// session.
+// of a protocol's negotiable surface its calls cover, the labels tshark
+// gives the procedures and operations it sends (a status, procedure or
+// opcode enum cut after its first NAME (n), as normalize.py cuts it), which
+// every skeleton of its run must hold, and a run over a session.
 type script struct {
-	name  string
-	areas []string
-	run   func(ctx context.Context, s *session) error
+	name   string
+	areas  []string
+	labels []string
+	run    func(ctx context.Context, s *session) error
 }
 
 // procNull is procedure 0 of every program: NULL, whose argument and result
@@ -74,22 +77,36 @@ func (s *session) call(
 	prog, vers, proc uint32,
 	args []byte,
 ) ([]byte, error) {
+	reply, err := s.send(
+		ctx,
+		name,
+		nfsclient.Call{Prog: prog, Vers: vers, Proc: proc, Cred: s.cred, Args: args},
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return reply.Body, nil
+}
+
+// send is call with the whole call given, its credential and verifier the
+// caller's, and the whole accepted reply answered: a script that judges the
+// verifier, as an AUTH_TLS probe's, reads it here.
+func (s *session) send(ctx context.Context, name string, call nfsclient.Call) (nfsclient.Reply, error) {
+	prog, vers, proc := call.Prog, call.Vers, call.Proc
 	c := s.nfs
 	if prog == progMount {
 		c = s.mount
 	}
 
-	reply, err := c.Do(
-		ctx,
-		nfsclient.Call{Prog: prog, Vers: vers, Proc: proc, Cred: s.cred, Args: args},
-	)
+	reply, err := c.Do(ctx, call)
 	if err != nil {
-		return nil, fmt.Errorf("nfswire: %s: %w", name, err)
+		return reply, fmt.Errorf("nfswire: %s: %w", name, err)
 	}
 
 	if reply.Denied {
 		if reply.Low != 0 || reply.High != 0 {
-			return nil, fmt.Errorf(
+			return reply, fmt.Errorf(
 				"nfswire: %s: the call is denied, RPC_MISMATCH, rpc versions %d..%d",
 				name,
 				reply.Low,
@@ -97,7 +114,7 @@ func (s *session) call(
 			)
 		}
 
-		return nil, fmt.Errorf(
+		return reply, fmt.Errorf(
 			"nfswire: %s: the call is denied, AUTH_ERROR, auth_stat %d",
 			name,
 			reply.Stat,
@@ -111,18 +128,18 @@ func (s *session) call(
 			step{name: name, prog: prog, vers: vers, proc: proc, body: reply.Body},
 		)
 
-		return reply.Body, nil
+		return reply, nil
 	case acceptProgUnav:
-		return nil, fmt.Errorf("nfswire: %s: the reply is PROG_UNAVAIL", name)
+		return reply, fmt.Errorf("nfswire: %s: the reply is PROG_UNAVAIL", name)
 	case acceptProgMis:
-		return nil, fmt.Errorf(
+		return reply, fmt.Errorf(
 			"nfswire: %s: the reply is PROG_MISMATCH %d..%d", name, reply.Low, reply.High,
 		)
 	case acceptProcUnav:
-		return nil, fmt.Errorf("nfswire: %s: the reply is PROC_UNAVAIL", name)
+		return reply, fmt.Errorf("nfswire: %s: the reply is PROC_UNAVAIL", name)
 	case acceptGarbageArg:
-		return nil, fmt.Errorf("nfswire: %s: the reply is GARBAGE_ARGS", name)
+		return reply, fmt.Errorf("nfswire: %s: the reply is GARBAGE_ARGS", name)
 	default:
-		return nil, fmt.Errorf("nfswire: %s: the reply's accept state is %d", name, reply.Stat)
+		return reply, fmt.Errorf("nfswire: %s: the reply's accept state is %d", name, reply.Stat)
 	}
 }

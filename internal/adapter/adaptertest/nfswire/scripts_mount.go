@@ -35,9 +35,10 @@ const (
 // the server's codec: the point of the script is that its bytes match the
 // manuals, not the code.
 var mountNull = script{
-	name:  "mount-null",
-	areas: []string{"negotiation"},
-	run:   runMountNull,
+	name:   "mount-null",
+	areas:  []string{"negotiation"},
+	labels: []string{"NULL (0)", "MNT (1)", "EXPORT (5)", "UMNT (3)"},
+	run:    runMountNull,
 }
 
 var _ = register(mountNull)
