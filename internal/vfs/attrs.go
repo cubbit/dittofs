@@ -347,6 +347,10 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	if size {
 		if err := fs.truncate(ctx, a, t.H, f, ch.Attrs, suspended); err != nil {
 			if applied {
+				// What the store committed is reported, as a full change is.
+				part := ch
+				part.Attrs = rest
+				fs.entryChanged(ctx, a, t.Open, f, changeIn(part))
 				return vfs.WCC{}, &vfs.PartialError{Applied: rest.Mask, Err: err}
 			}
 			return vfs.WCC{}, err
