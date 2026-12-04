@@ -35,8 +35,11 @@ func streamRoomOf(cap, next, n int64) int64 {
 // more fits.
 func TestStreamRoom(t *testing.T) {
 	e := streamOver(t, streamCap, func(streamEnv) {})
-	if got := e.s.Room(); got != 0 {
-		t.Fatalf("a fresh stream with no segment reports Room = %d, want 0", got)
+	// A fresh stream holds the whole room a first roll opens, never none:
+	// the placement chooses streams by room, and one never written must not
+	// read as a full one.
+	if got := e.s.Room(); got != segment.EmptyRoom(streamCap) {
+		t.Fatalf("a fresh stream with no segment reports Room = %d, want the whole room a first roll opens: %d", got, segment.EmptyRoom(streamCap))
 	}
 
 	// One write of n bytes to the empty segment: Room is what remains of the
