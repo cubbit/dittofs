@@ -1,0 +1,539 @@
+{
+  "title": "RFC 3 — the syncer",
+  "cover": {
+    "kicker": "Learn DittoFS · RFC 3",
+    "title": "The [[syncer|syncer]]",
+    "lead": "Between a node's journal and the bucket, someone has to carry the bytes: blocks out, chunks back in. This deck explains how that crew is sized, who it serves first, and how it reports a transfer it cannot finish.",
+    "built": "Built from RFC 3 at {commit}",
+    "notes": "Source: docs/internals/rfcs/rfc-3-syncer.md, commit {commit}. The RFC specifies behaviour, not the current code. Keys: → next, S speaker notes, ? help. Click any underlined term for its definition."
+  },
+  "intro": {
+    "twoTitle": "RFC 3 in two sentences",
+    "two": "The [[syncer]] moves content between the [[journal]] and the bucket: it uploads whole [[block|blocks]] and fetches back the [[chunk|chunks]] a read needs, each checked against its hash. It decides nothing about what to move or when; it runs the transfers the [[engine]] hands it with a fixed number of workers, serves a waiting reader first, and reports how each transfer ended.",
+    "twoNotes": "From 'Start here · In plain words', 'In short' and §1 Purpose ('Move chunks between the journal and the remote tier, in both directions, under a bound: out as whole blocks, back as the chunks that are needed').",
+    "knownLead": "These terms come from RFC 0's glossary and from the RFCs this one builds on: the journal (RFC 1), the carver (RFC 2) and the engine (RFC 8). Click one to see its definition.",
+    "knownNotes": "Every definition restates RFC 0's glossary row, which is the definition of record.",
+    "newNotes": "From 'Start here · The words you need' (uploader, fetcher, flow, worker pool, demand, background, speculation, health) and RFC 0's glossary rows for the same words; the joined fetch (§4.3), the unknown outcome (§2.5), the retry budget, the throttle limit and the throughput floor (§2.4), the probe and the re-admission backoff (§2.8).",
+    "clashNotes": "Syncer: RFC 0's glossary row for sync (a client's flush syncs the journal). Flow: the deck's own framing, against RFC 20's flow control and a network flow. Store health: §2.8 against RFC 8 §11.1's share health. Background: §2.9's class against the everyday sense, in which all of offload and speculation run 'in the background'."
+  },
+  "problem": {
+    "title": "One queue, and a frozen sign-in",
+    "c1Title": "08:55, a pre-warm",
+    "c1": "Node N1 serves two [[share|shares]], `profiles` and `builds`, from the bucket `dfs-data`. An operator pre-warms `builds/` so the morning compile reads locally: 50 GB, about 12,800 [[block|blocks]], each fetched whole. Nobody is waiting for them.",
+    "c2Title": "09:00, a cold read",
+    "c2": "alice signs in on alice-pc. Windows reads the header of her profile disk, which was [[evict|evicted]] overnight, and one 256 KiB [[chunk]] has to come back from the bucket. With one first-come queue, her read waits behind every prefetch.",
+    "answer": "The fetch side has 128 workers, and a 4 MiB block takes about 200 ms to fetch. The 12,800 blocks go out 128 at a time, in 100 batches of about 200 ms each: about 20 seconds of a frozen sign-in. The [[syncer]] serves a waiting reader first instead.",
+    "notes": "'Start here · The problem, in one example': N1, the shares profiles and builds, the bucket dfs-data, 128 fetch workers, 200 ms per 4 MiB block, the 08:55 pre-warm of 50 GB (about 12,800 blocks, whole-block prefetches decided by the engine), alice's 09:00 sign-in reading ODFC_alice.vhdx, 100 rounds and about 20 seconds."
+  },
+  "queue": {
+    "title": "The same morning, served by class",
+    "notes": "'Start here · The problem, in one example' and its diagram: demand first, then background (offload and relocation), then speculation such as pre-warm, whichever share asked; alice's fetch takes the next worker that frees; one ranged get of her chunk, not the whole block; checked against its hash; handed to the engine, which answers Windows and may fill the journal. §2.9 (classes), §4.1 (one fetch, two consumers)."
+  },
+  "promises": {
+    "title": "What the RFC promises",
+    "items": [
+      "An upload counts as stored only once the bucket has acknowledged it. If the reply is lost, that try counts as failed, and the retry sends the same block under the same name.",
+      "No byte of a fetched [[chunk]] reaches anyone before the chunk has been checked against its hash.",
+      "Every transfer ends in a bounded time, with a success or with a failure reported to whoever asked for it.",
+      "Memory is bounded by the sizes of the two pools of workers, one for uploads and one for fetches. When the workers are all busy, whoever asked for a transfer waits or is refused; nothing piles up without limit."
+    ],
+    "notes": "'Start here · What this RFC promises', bullets 1 to 4; §2.6, §4.1, §2.4, §2.2 and §2.3. The exact time bounds come later in the deck (the 'Slow is judged by throughput' slide).",
+    "title2": "What the RFC promises, continued",
+    "items2": [
+      "A waiting reader goes before [[offload]], and offload goes before guesses such as pre-warm.",
+      "Many readers of one cold [[chunk]] share one fetch.",
+      "A store that refuses writes still serves reads, and says whether it refuses for a quota, for access, or because it cannot be reached.",
+      "When a block is copied to a backup, it is copied exactly as stored, byte for byte, so the copy never needs the keys that would open it."
+    ],
+    "notes2": "'Start here · What this RFC promises', bullets 5 and 6; §2.9, §4.3, §2.8 (health per direction and its cause), §1.3 (raw transfers, RFC 26 §2.4.2). Offload and relocation share the background class."
+  },
+  "model": {
+    "kicker": "The model"
+  },
+  "courier": {
+    "title": "A courier with a fixed fleet",
+    "analogyTitle": "Analogy",
+    "analogy": "Picture a courier with a fixed fleet of vans. It never chooses what to carry or when: customers hand it parcels, and it tells them how each delivery went. More parcels make a longer queue, never more vans, and an urgent parcel goes ahead of the rest.",
+    "stopsTitle": "Where it stops holding",
+    "stops": "A courier keeps a ledger of what it delivered. The [[syncer]] keeps none: it reports each outcome to the [[engine]], which has it recorded in the metadata it keeps about blocks. And unlike a van, a worker never holds a whole parcel at once: it streams each block through one [[chunk]] at a time.",
+    "notes": "The analogy and its first limit are the RFC's own: 'Start here · In plain words' ('Think of a courier with a fixed fleet: more parcels make a longer queue, never more vans. Unlike a courier, it keeps no ledger of what it delivered; block metadata does'). One chunk per worker: §1.3 ('Both directions stream, one chunk at a time') and §2.2. Reporting, not persisting: §2.7."
+  },
+  "halves": {
+    "title": "Two halves that share nothing",
+    "table": [
+      [
+        "",
+        "[[uploader|Uploader]]",
+        "[[fetcher|Fetcher]]"
+      ],
+      [
+        "Starts when",
+        "the [[engine]] has assembled a [[block]] to upload",
+        "a read needs bytes that only the bucket holds, or a guess asks for them early"
+      ],
+      [
+        "Moves",
+        "one whole block per transfer, with one upload",
+        "the [[chunk|chunks]] asked for, as byte ranges within one block, or the whole block"
+      ],
+      [
+        "Reads from",
+        "the [[journal]], by reference",
+        "the bucket"
+      ],
+      [
+        "Hands to",
+        "the bucket",
+        "the engine, which answers the read and may [[fill]] the journal"
+      ],
+      [
+        "Its work",
+        "is known in advance, and each block is uploaded once",
+        "comes from readers, and two of them may ask for the same bytes"
+      ]
+    ],
+    "footer": "Each half has its own [[worker-pool|pool of workers]], its own queues and its own counters. Uploads are limited by the uplink and by how fast blocks are assembled, fetches by latency and by how many readers wait, so the two pools are sized separately.",
+    "notes": "§1.2 Two halves, one component, its table abridged ('Limited by: its own worker pool' becomes the first sentence of the footer). The footer's second sentence is the paragraph after the table: 'they saturate on different things — uploads on the uplink and on how fast blocks are assembled, fetches on latency and on how many readers are blocked'. Work 'demanded, and may be duplicated'. Why the asymmetry: §1 Purpose (a block is the unit of storage, a chunk the unit of verification)."
+  },
+  "flows": {
+    "title": "One syncer per process, one [[flow]] per share",
+    "items": [
+      "A store is one place in the [[remote-tier|remote tier]] where blocks are kept, such as the bucket `dfs-data`. A node runs one [[syncer]], whatever the number of stores, and registers each store with it once.",
+      "Work reaches the syncer through a [[flow]]: a handle tied to one store and to one queue. A transfer on a flow goes to that flow's store, so it cannot reach the wrong one.",
+      "The [[engine]] opens one flow per [[share]]. [[gc|GC]], which moves live data out of mostly-dead blocks, opens one per store, and so do backup copies.",
+      "Why only one syncer: memory runs out for the whole process, and a store's health comes from all the traffic it carries. With a syncer per share, no single place could bound either."
+    ],
+    "footer": "Each store is judged in two directions, uploads and downloads, kept apart throughout. The syncer knows stores, flows and blocks; it knows nothing about shares, files or users.",
+    "notes": "§1.3 ('There is one syncer per process', flows, Flow.Close; 'The syncer does not know what a flow stands for'; the engine's flow per share; GC's background flow per store it relocates on; copying backups and re-homes, RFC 26 §2.4.3, RFC 27 §2.7; 'One syncer is what the bounds need'). 'Moves live data out of mostly-dead blocks' is GC's compaction, which relocates them (RFC 9 §4.2)."
+  },
+  "quizDecide": {
+    "question": "The bucket acknowledges the upload of block K7. Who keeps the record that K7 is stored?",
+    "options": [
+      "The syncer, in a ledger of its own, so that after a restart it knows what it delivered.",
+      "The block metadata, from the outcome the syncer reports to the engine.",
+      "Nobody: a later read that finds K7 in the bucket is the proof."
+    ],
+    "why": [
+      "The [[syncer]] persists nothing. A ledger of its own would be a third record beside the block metadata and the [[journal]], and nothing could settle a disagreement between three records after a crash.",
+      "The syncer reports what it observed, and the block metadata records it. That is the one place a later read looks.",
+      "A later read proves nothing: it may be served by a cache on the way to the bucket that the upload filled. Only the acknowledgement counts, and the block metadata records it."
+    ],
+    "notes": "§2.7 (MUST NOT persist what was stored; RFC 6 records it; 'nothing resolves a three-way disagreement after a crash'), §2.6 (a later read is not evidence), 'Start here · In plain words' (block metadata keeps the ledger)."
+  },
+  "how": {
+    "kicker": "How it works"
+  },
+  "pool": {
+    "title": "The workers are the only limit",
+    "items": [
+      "Each half has a fixed number of workers, 128 by default, and no other limit can bind before it. A store's cap and its [[throttle-limit|throttle limit]] are fractions of the pool, never above it.",
+      "A worker streams one [[chunk]] at a time: the chunk as stored (compressed or encrypted, for example), the same chunk decoded, and the [[block]]'s header. It never holds a whole block.",
+      "A chunk is at most 1 MiB at the default settings, so a worker needs about 2 MiB. The number of workers times that bounds each half's memory. The fetcher may hold up to as much again for readers too slow to keep up, as a later slide shows."
+    ],
+    "rule": "If a second limit, such as a queue depth or a rate, sat beside the number of workers, either one could be what holds throughput down. An operator could not tell which, and might tune the one that is not the cause.",
+    "notes": "§2.1 (the pool MUST be the only thing limiting transfers in flight; MUST NOT add a queue depth, rate limit or token bucket whose interaction is unstated; the caps are fixed fractions of the pool; the retry budget, the throttle limit and the background CPU token are permitted with their interaction stated), §2.2 (per worker = Max + MaxDecodeLen(Max) + header cap, about 2 MiB at the default Max of 1 MiB, RFC 2 §3.2, about 32 MiB at the 16 MiB ceiling; peak = pool × per worker + detached buffers, at most twice that; detached readers: §4.3), §2.10 (128 is a proposal)."
+  },
+  "reference": {
+    "title": "An upload holds a reference, not a copy",
+    "notes": "'Start here · Scenarios', a block of alice's disk goes out while she keeps writing to it; §3.1 (triggered by the engine), §3.2 (a plan of hashes and offsets into the offered version; a copy at queue time would make memory follow the queue depth, a reference follows the pool size), §3.3 (the journal keeps offered bytes stable until the offload callback returns; a requirement on RFC 1), §3.4 (one put of the whole block; no multipart), §3.5 (src re-hashes each chunk; a mismatch is a refused put, not a misnamed block), §2.6, §2.7."
+  },
+  "backpressure": {
+    "title": "When the bucket slows, writes are refused",
+    "steps": [
+      "The bucket slows down.",
+      "Every upload worker is busy, so new uploads wait in their queue.",
+      "[[offload|Offload]] stalls, and [[dirty|Dirty]] bytes stay in the [[journal]].",
+      "The journal fills up towards its limit.",
+      "New writes are refused. That is the outcome the design asks for."
+    ],
+    "unbounded": "Put one queue with no limit anywhere in that chain, and the refusal never comes. Memory grows instead, until the process dies rather than declining work.",
+    "notes": "§2.3 Backpressure propagates; it does not buffer: the chain 'remote slows → the pool saturates → offload stalls → dirty extents are not released → the journal approaches capacity → writes are refused (RFC 0 §10.1)'; MUST NOT accept work into an unbounded queue; 'Refusing a write is the specified outcome'."
+  },
+  "sched": {
+    "kicker": "Who goes first"
+  },
+  "classes": {
+    "title": "Three classes, served in order",
+    "table": [
+      [
+        "Class",
+        "What it is",
+        "Examples"
+      ],
+      [
+        "[[demand|Demand]]",
+        "a fetch that a reader is blocked on",
+        "alice's cold read"
+      ],
+      [
+        "[[background|Background]]",
+        "every upload, and the fetches of moving and copying blocks",
+        "[[offload]], [[gc|GC]] moving blocks, backup copies"
+      ],
+      [
+        "[[speculation|Speculation]]",
+        "a fetch nobody has asked for yet",
+        "read-ahead, pre-warm"
+      ]
+    ],
+    "footer": "When a worker frees, it goes to the highest class with work waiting. A reader never waits behind an upload or a guess, whichever share issued them. Fairness only decides among transfers of the same class.",
+    "notes": "§2.9 'Classes first, then fairness within a class' (demand: Fetch on a flow that is not background; background: every Upload, and Fetch on a background flow; speculation: Prefetch). The uploader holds only background work, so for it the classes change nothing. Read-ahead and pre-warm: §4.5, RFC 0 §2.3."
+  },
+  "fair": {
+    "title": "Fair turns within a class",
+    "items": [
+      "Each [[flow]] has its own queue. Turns go round the flows, and each turn is measured in the time a transfer holds a worker, not in requests or bytes.",
+      "Turns go first among stores, then among the flows of one store. Eight shares on one slow store cannot take the whole pool from a share on a fast one.",
+      "That is the cap: no store and no flow may hold more than three quarters of the workers while another one has work waiting.",
+      "A full queue refuses the next call. But a [[demand]] that would be refused pushes out the youngest queued [[speculation|guess]] instead, if there is one, and that guess's caller is refused."
+    ],
+    "notes": "§2.9: Deficit Round Robin (Shreedhar and Varghese, 1995) in worker-time (an estimate at dispatch, corrected when the transfer ends); two levels, stores then flows; the three-quarter cap (§2.10), applied only while someone else has work waiting; the fair-share rule; per-flow queues of four times the pool per class, a waiter bound of eight times the pool per half with a fair share per flow ('displaced'); a demand evicts the youngest queued speculative entry ('evicted'), never one requeued after throttling."
+  },
+  "join": {
+    "title": "Twenty readers, one fetch",
+    "notes": "'Start here · Scenarios', twenty users read the same cold chunk of an installer in builds/; §4.3 (keyed by store, block and chunk; a joiner takes no worker of its own; one caller leaving does not cancel; detached after the 5 s detach bound, §2.10; a failure reaches every caller and is not kept; a demand joining a speculative fetch promotes it; a late caller whose chunk has gone past starts a new fetch)."
+  },
+  "quizEvict": {
+    "question": "The fetch queues are full of pre-warm prefetches when alice's cold read arrives. What happens to her [[demand]] fetch?",
+    "options": [
+      "It is refused because the queue is full, and alice-pc has to try again.",
+      "It joins the end of the queue and waits for the prefetches ahead of it.",
+      "It pushes out the youngest queued prefetch, whose caller is refused."
+    ],
+    "why": [
+      "A demand is refused only when no guess is queued that it could push out. Here plenty are, so it takes the place of the youngest one.",
+      "A reader never waits behind a guess. The demand class is served before speculation, so a queued prefetch cannot hold alice back.",
+      "Speculation is the class that may be dropped without failing a read: its caller is refused and can ask again later. alice's demand takes its place, and the next free worker goes to her."
+    ],
+    "notes": "§2.9 (a demand that would be refused evicts the youngest queued speculative entry, of any flow; only when no speculation is queued is a demand refused), §4.4 (speculation MUST NOT delay demand and MUST be abandonable without failing any read)."
+  },
+  "fail": {
+    "kicker": "When things fail"
+  },
+  "unknown": {
+    "title": "The reply to an upload is lost",
+    "notes": "'Start here · Scenarios', the connection drops after a put was sent; §2.5 (an unknown outcome MUST be resolved as not stored; a retry within one attempt reuses the name, and deterministic encoding converges every state to one object; after the attempt the engine mints a new name, RFC 8 §6.6; the orphan is found by its put intent, never by a listing's guess), RFC 2 §4.2 (a put attempt)."
+  },
+  "evidence": {
+    "title": "What does not prove a block is stored",
+    "table": [
+      [
+        "Not proof",
+        "Why it looks like proof"
+      ],
+      [
+        "the call returned",
+        "it returned from a buffer, not from storage"
+      ],
+      [
+        "no error was seen",
+        "an error never delivered is not the absence of one"
+      ],
+      [
+        "every byte was sent",
+        "sent is not stored"
+      ],
+      [
+        "enough time has passed",
+        "time is not an acknowledgement"
+      ],
+      [
+        "a later read worked",
+        "it may have come from a cache on the way that the upload filled"
+      ]
+    ],
+    "footer": "Only the bucket's acknowledgement counts, and each kind of store, S3 among them, has one fixed rule for what an acknowledgement is. No setting lets a store keep blocks less safely.",
+    "notes": "§2.6 A stored block is observed, never inferred: its table; 'On every store an acknowledgement means stored, and what counts as one is fixed per backend by RFC 4 §4.3; there is no setting that declares a store to keep blocks less safely.' §3.4: a put that does not complete MUST NOT leave the block retrievable."
+  },
+  "retries": {
+    "title": "Retries are bounded, twice over",
+    "items": [
+      "A transfer makes at most four attempts: the first and three retries. Then it reports failure.",
+      "Each store has a [[retry-budget|retry budget]] for each direction, uploads and downloads. A failed attempt is retried only while the budget has tokens, and each transfer that succeeds first time returns a tenth of one. So a failing store is not flooded with retries.",
+      "A quarter of each budget is kept for transfers someone is waiting on: a reader's fetch, or an [[offload]] upload, which writers wait on once the journal fills.",
+      "Each retry waits a random pause, so transfers that failed together do not retry together."
+    ],
+    "notes": "§2.4 (only ErrTransient, ErrThrottled, a put's ErrCorrupt and a fetch's ErrCorrupt once are retried; at most four attempts; a bucket per store and direction holding the pool size in tokens, refilled by 0.1 per transfer that succeeds without an error retry; a quarter reserved for demand retries, which in the put direction are uploads on flows that are not background; full jitter, uniform in [0, min(5 s, 100 ms × 2^attempt)]; a fetch retry resumes after the last chunk delivered; a chunk that fails verification is re-got once). §2.10's table."
+  },
+  "floor": {
+    "title": "Slow is judged by throughput, not a deadline",
+    "items": [
+      "The [[throughput-floor|throughput floor]] is judged for the store as a whole: a transfer fails on it only if the store moves less than 64 KiB/s in that direction over 30 s, summed over all its transfers. Many transfers sharing a slow link are not each failed for being slow.",
+      "A transfer that moves no byte for 30 s has stalled, and fails.",
+      "A transfer moving under a quarter of its store's average per transfer is a bad connection among good ones, and fails.",
+      "A transfer with no first byte within 10 s fails. One whose first byte comes later than nine in ten recent ones may be retried once on a new connection, while such retries stay within about 5% of the store's transfers."
+    ],
+    "footer": "A fixed deadline would be too short for a large block on a slow link, and far too long for a connection that has stopped moving.",
+    "notes": "§2.4 (the floor: 64 KiB/s over 30 s, judged on the store's aggregate per direction; the stall and trickle rules; the first-byte bound of 10 s, and from a put's last byte to its acknowledgement; slow-tail retries past the 90th percentile of the last 60 s, at most one per transfer and the larger of one and 5% of the store's transfers; every bound reads the wire bytes the codec reports to a Meter). Hedging is deferred (§9)."
+  },
+  "throttle": {
+    "title": "The bucket asks N1 to slow down",
+    "steps": [
+      "During the evening [[offload]], 96 uploads are in flight to `dfs-data`. Several come back throttled, which means \"send me less\".",
+      "Each throttled flow waits a random pause of at most 5 s. The store's [[throttle-limit|throttle limit]] drops to half the workers it holds, 48, and halves again if throttling goes on.",
+      "A throttled attempt spends no retry token and does not count among the four attempts. It has its own bound of eight.",
+      "Each upload that then finishes without throttling raises the limit by one, back up to the store's cap of three quarters of the pool."
+    ],
+    "outcome": "The store stays healthy throughout: throttling is the store asking for less traffic, not a fault. N1 runs fewer uploads at once, instead of sending all 96 again after a pause.",
+    "notes": "'Start here · Scenarios', the bucket asks N1 to slow down during the evening offload; §2.4 (a throttled store gets fewer workers, not only a pause; the throttle limit halves, never below one, and rises by one per transfer completed without throttling, up to the store's cap; eight throttled attempts, the eighth reported as ErrThrottled), §2.8 (throttling never counts toward health)."
+  },
+  "health": {
+    "kicker": "Store health"
+  },
+  "outage": {
+    "title": "`dfs-data` goes dark for two minutes",
+    "notes": "'Start here · Scenarios', dfs-data goes dark for two minutes; §2.8 (a probe per direction every 5 s; two consecutive failures, the second at once, turn a direction unhealthy; an unhealthy direction refuses at once, before taking a worker and without calling the store; a write still lands in the journal and is refused once it fills, RFC 0 §10.1; two log lines per outage; probes never stop), 'What an unhealthy store logs'. The outcome: the outage is seen within about one probe interval, its end likewise."
+  },
+  "directions": {
+    "title": "Health is kept per direction",
+    "items": [
+      "A store's [[store-health|health]] is kept in two parts, one for uploads and one for downloads, judged apart. A store that refuses writes, for a quota or a revoked permission, still serves reads.",
+      "A direction also turns unhealthy if every transfer in it fails for 30 s with an error that points at the store, while its [[probe]] passes: a permission changed on one folder, for example.",
+      "An unhealthy direction is let back in only once its [[readmission-backoff|re-admission backoff]] has run. It starts at 5 s, doubles each time the direction fails again within a minute of being let back in or is refused with a denial, and stops at 15 minutes."
+    ],
+    "latch": "Health is never a \"store is down\" flag that stops all attempts. Once attempts stop, nothing could ever see the store come back, and a five-minute outage would become permanent. Probes keep running, healthy or not.",
+    "notes": "§2.8 (per direction; a put failure MUST NOT make the store get-unhealthy and the reverse; the failure window of 30 s, §2.10, recovers only on its own evidence; the re-admission backoff: the probe interval × 2^(n−1), at most 15 minutes, n rising on a re-trip within 60 s of re-admission or on ErrDenied; 'Health is probed, never stored as a flag'). A store without a put probe, such as an immutable backup location, is judged by its transfers and turns healthy once its backoff has run. A store's drift condition makes its put direction unhealthy."
+  },
+  "cause": {
+    "title": "An unhealthy store says why",
+    "table": [
+      [
+        "Cause",
+        "What it means",
+        "Clears by itself?"
+      ],
+      [
+        "quota",
+        "the store says it is full",
+        "no: someone must free space or raise the quota"
+      ],
+      [
+        "access",
+        "a permission refuses uploads or reads",
+        "no: someone must fix the permission"
+      ],
+      [
+        "size",
+        "a limit on request size refuses block uploads",
+        "no: someone must change the limit"
+      ],
+      [
+        "unreachable",
+        "the store does not answer, or has stalled",
+        "yes: an outage that writers can wait out"
+      ],
+      [
+        "drift",
+        "a setting of the bucket changed under DittoFS, so uploads stop",
+        "no: the setting must be checked again"
+      ]
+    ],
+    "footer": "The [[engine]] needs the cause, not only the state: writes waiting on a store that is full answer as out of space, while an unreachable store is an outage they wait out. The log shows one line per direction when it turns unhealthy and one when it recovers; refused calls are counted, not logged.",
+    "notes": "§2.8 'Each unhealthy direction has a cause': ErrDenied with its cause (quota; size, put only, 'a body limit refused a block put'; access otherwise, in either direction, §8.3), ErrTransient, ErrCorrupt for puts that keep failing in transit (not shown), ErrDrift (raised by GC from a Recheck that found versioning, object lock or a lifecycle rule changed, RFC 9 §7.5, RFC 4 §4.11; put direction only; no probe clears it). The engine needs the cause: RFC 8 §10.2 answers ErrNoSpace at once for the operator causes once the journal is full, and ErrDelay while an ErrTransient cause lasts. 'What an unhealthy store logs': two lines per outage per direction."
+  },
+  "quizQuota": {
+    "question": "`dfs-data` starts refusing uploads because its quota is reached. A user opens an [[evict|evicted]] file on `profiles`. What happens to the read?",
+    "options": [
+      "It is served: only uploads are refused, and fetches carry on as before.",
+      "It fails at once, since the store is unhealthy and refuses all work.",
+      "It waits until the quota is freed, and is then fetched as usual."
+    ],
+    "why": [
+      "Health is kept per direction. A quota turns the store unhealthy for uploads only, so its download direction stays healthy and the read is fetched.",
+      "That would be one health state for both directions, which the RFC rules out: an upload failure must never make the store refuse reads.",
+      "Nothing waits on the quota. The read's direction is healthy, so the fetch runs at once; only uploads are refused until a probe sees the quota freed."
+    ],
+    "notes": "§2.8 (a put failure MUST NOT make the store get-unhealthy; 'A put-unhealthy store still serves fetches'), 'Start here · The problem' last paragraph (a quota reached: uploads refused at once, reads untouched, writes landing in the journal until it fills), §8.3 table (write permission revoked or a quota reached)."
+  },
+  "other": {
+    "kicker": "Other transfers"
+  },
+  "copies": {
+    "title": "Copies and small calls go through it too",
+    "items": [
+      "A backup copy carries each [[block]] byte for byte, at its exact recorded size, without the keys that would open it. It checks the bytes against the source's stored checksum when the source reports one, and records the version number the backup bucket gave the copy.",
+      "Most other calls at a backup location, such as reading a small progress object or one page of a listing, are small calls: retried, throttled and refused by an unhealthy store like any transfer.",
+      "What copies and [[gc|GC]] hold between reading a block and writing it again is not a transfer, so the workers do not bound it. It has a fixed budget of its own, under 0.5 GiB at the defaults, and past it spills to a local disk set aside for it, never a journal's device."
+    ],
+    "footer": "Each is a [[background]] transfer, behind every reader. The syncer never deletes on its own: a delete reaches a store through it only when a caller sends it as one of these small calls.",
+    "notes": "§1.3 raw transfers (FetchRaw, UploadRaw: opaque bytes of an exact size, the source's stored checksum, the version the store recorded; RFC 26 §2.4.2), FetchVersion, Small (30 s per attempt, bodies of at most 256 KiB), §2.2 (one staging budget per process, at the defaults 96 × about 5 MiB, under 0.5 GiB; spill under backups.spill_path, capped by backups.spill_max), §1.1 (a delete only inside a caller's Small call)."
+  },
+  "numbers": {
+    "n1": "128 + 128",
+    "w1": "upload and fetch workers by default, the only two settings",
+    "n2": "about 2 MiB",
+    "w2": "the memory one worker needs, at the default [[chunk]] sizes",
+    "n3": "4 + 8",
+    "w3": "attempts per transfer at most, plus up to 8 throttled ones",
+    "n4": "64 KiB/s",
+    "w4": "the slowest a store may move, over 30 s, before transfers fail",
+    "n5": "10 s",
+    "w5": "the longest a transfer may wait for its first byte",
+    "n6": "5 s",
+    "w6": "how often each direction of each store is probed, healthy or not",
+    "notes": "§2.10 (upload_workers and fetch_workers, 128 each, a proposal; every other value fixed), §2.2 (about 2 MiB per worker at the default Max of 1 MiB, about 32 MiB at the 16 MiB ceiling), §2.4 (four attempts, eight throttled; the floor; the first-byte bound), §2.8 (probe interval, re-admission backoff capped at 15 minutes)."
+  },
+  "settings": {
+    "title": "Two settings, and everything else fixed",
+    "table": [
+      [
+        "Setting",
+        "Sizes",
+        "Default"
+      ],
+      [
+        "`upload_workers`",
+        "the [[uploader]]'s pool",
+        "128"
+      ],
+      [
+        "`fetch_workers`",
+        "the [[fetcher]]'s pool",
+        "128"
+      ]
+    ],
+    "footer": "The count follows the network, not the CPU. A 4 MiB block takes about 200 ms, so a worker moves about 20 MiB/s, and 128 of them reach about 2.5 GiB/s, beyond most links. Every other value, from the probe interval to the floor, is fixed: one that proves wrong for a store is a bug to fix, not a knob.",
+    "notes": "§2.10 (exactly two settings, process-wide; Little's law: workers ≈ throughput × time per transfer ÷ block size; neither follows the CPU count, which would scale memory with cores and give a small VM on a fast link too few; each setting's documentation MUST state the memory it implies; the decision marker on the fixed values), §2.11 (sizes are measured once, by a tool, and the pools do not adapt at runtime)."
+  },
+  "tests": {
+    "kicker": "Testing"
+  },
+  "testable": {
+    "title": "Tested with a store in memory and a clock",
+    "items": [
+      "The [[syncer]] depends on four things, each handed to it: a store to read from, a function that makes one upload, a clock and a logger. No journal, no carver, no engine, no disk and no network.",
+      "Tests run it over an in-memory store with a fault wrapper that can delay, throttle, corrupt, cut an upload short, or store a block and then lose the reply.",
+      "Time is virtual. A check of the 15-minute backoff runs in microseconds and gives the same answer every time.",
+      "Memory is checked by holding every call with every pool full, then measuring the heap."
+    ],
+    "kill": "A store that answers instantly must not be used to check the pool, scheduling or priority: with no latency the workers are never the limit, so every such check passes without testing anything.",
+    "notes": "§1.4 (four dependencies; RFC 4's in-memory store, held to RFC 4's conformance suite, and its fault wrapper; virtual time; holding, then measuring), §7.3 (a backend that returns instantly MUST NOT be used for §2 or §4.4), §8.1 (no crash test: the syncer persists nothing, S7), §8.4 (CI gates on counts, never on timing)."
+  },
+  "whom": {
+    "engTitle": "Engine developers",
+    "eng": "Open a [[flow]] per [[share]], and run each upload inside the journal's offload callback, so the bytes it reads stay stable until the upload returns. Treat a failed upload as a reason to offer the content again under a new name, and read a direction's cause, not only its state.",
+    "ops": "Two numbers to set, `upload_workers` and `fetch_workers`, each a memory budget as much as a concurrency limit. An outage shows as one log line when it starts and one when it ends; the metrics show the rest.",
+    "storeTitle": "Store authors",
+    "store": "Map every failure to one of the remote tier's fixed kinds of error (not found, denied, throttled, transient, corrupt), and acknowledge an upload only once the block is stored. A probe per direction is one bounded round trip that keeps no state.",
+    "notes": "§1.3 (flows, Upload, Flow.Health), §3.3, §2.5 and RFC 8 §6.6 (a failure is re-offered under a new name), §2.8 (causes; the two log lines), §2.10 (the documentation of each setting MUST state its memory), §2.12 (metrics: syncer_workers_busy against throughput tells a slow store from a starved syncer), §1.3 error table and RFC 4 §4.8 (the closed error set), §2.6 and RFC 4 §4.3 (the acknowledgement), RFC 4 §4.7 (the probe)."
+  },
+  "rules": {
+    "items": [
+      "An upload is reported stored only on the store's acknowledgement. An unknown outcome is a failure.",
+      "No fetched [[chunk]] reaches a caller before it has been checked against its hash.",
+      "Every transfer ends in bounded time, and no transfer retries forever.",
+      "The pool of workers is the only concurrency limit, and nothing queues without bound.",
+      "A reader goes before uploads, and uploads before guesses. An upload failure never refuses a read."
+    ],
+    "notes": "§6 Invariants: S5 and S6, S10, S4, S1 to S3, S13 and S14. The full list runs to S28."
+  },
+  "nongoals": {
+    "title": "What the [[syncer]] does not do",
+    "items": [
+      "It does not decide what to move, when, or why. That is the [[engine]]'s policy.",
+      "It names no [[block]], and does not know how a block is encoded. The remote tier's code beneath it decodes each chunk and checks its hash before the syncer hands it on.",
+      "It deletes nothing of its own accord, and persists nothing.",
+      "It does not know what a file or a [[share]] is, nor which files a block's chunks came from."
+    ],
+    "footer": "It also never splits one block across several requests, as S3's multipart upload does. A block is 4 MiB by default, about 5 MiB at most, and the pool already keeps the link busy across blocks.",
+    "notes": "§1.1 Non-goals (MUST NOT decide what, when or why; decide or perform deletes, GC's sweep calls the remote tier directly; derive a block's name; know encoding, transforms or verification, which are RFC 4's codec beneath it; persist anything; know files, extents or segments), §3.4 (MUST NOT use multipart; a block is its target plus one chunk, about 5 MiB)."
+  },
+  "openQuestions": {
+    "questions": [
+      "**The fixed values.** The probe interval, the floor, the attempt counts and the rest were chosen from arithmetic for a 4 MiB block on a working link, not measured on a real service. They stay proposals until benchmarks measure them. Halving the throttle limit and the quarter used to spot a bad connection are the least measured."
+    ],
+    "settled": "Settled: the two pools get no shared cap, and a direction changes state only on two probe results in a row, so its health does not flip back and forth. Left for later, until a measurement asks: sending a second request for a slow read, a bandwidth cap per direction, and spreading connections across a service's addresses.",
+    "notes": "§9 Open questions: one open (none of the values is a setting, so changing one is a release, not a migration), two settled (no joint cap for the pools: they already share the store's connection pool, RFC 4 §4.10; probe flapping) and three deferred (hedged cold reads, a bandwidth cap per direction, spreading connections). The decision marker under §2.10 lists what would move each value."
+  },
+  "scenes": {
+    "cast": {
+      "prewarm": "pre-warm",
+      "engine": "engine",
+      "decides": "decides",
+      "fetcher": "fetcher",
+      "workers128": "128 workers",
+      "bucket": "bucket",
+      "journal": "journal",
+      "offered": "offered bytes",
+      "plan": "plan only",
+      "worker": "worker",
+      "uploader": "uploader",
+      "firstReader": "first reader",
+      "others": "19 more readers",
+      "oneFetch": "one fetch",
+      "oneWorker": "one worker",
+      "mints": "mints a name",
+      "syncer": "syncer",
+      "orphans": "finds orphans",
+      "reads": "reads",
+      "writes": "writes",
+      "getDir": "download",
+      "putDir": "upload"
+    },
+    "queue": {
+      "steps": [
+        "At 08:55 the [[engine]] turns the pre-warm of `builds/` into 12,800 whole-block prefetches. They are [[speculation]]: nobody is waiting for them.",
+        "At 09:00 alice's cold read arrives. With one first-come queue it would wait behind every prefetch: 100 rounds of 200 ms, about 20 seconds.",
+        "The [[syncer]] serves a waiting reader first instead. alice's fetch is [[demand]], so it takes the next worker that frees, about 200 ms away.",
+        "The [[fetcher]] asks the bucket for her 256 KiB [[chunk]] only, checks it against its hash, and hands it to the engine. The engine answers Windows and may [[fill]] the journal."
+      ],
+      "guesses": "12,800 guesses",
+      "demandFirst": "demand first",
+      "verified": "verified chunk"
+    },
+    "reference": {
+      "steps": [
+        "The [[engine]] assembles [[block]] K7 from alice's [[chunk|chunks]] and asks the [[uploader]] to upload it, on the `profiles` [[flow]].",
+        "While K7 waits for a worker, it holds a [[block-plan|plan]]: for each chunk, its hash and where its bytes sit in the [[journal]]. No bytes are copied.",
+        "alice overwrites one of those chunks meanwhile. The journal keeps the bytes as they were [[offer|offered]] until the upload returns, so the plan still reads them.",
+        "A worker streams K7 as one upload of the whole block. It reads the offered bytes and checks each chunk's hash again as it goes.",
+        "The bucket acknowledges, and only then is K7 reported stored. The block metadata records it, not the [[syncer]]. alice's newer bytes go out in a later block."
+      ],
+      "noCopy": "no bytes copied",
+      "newWrite": "new write",
+      "kept": "offered bytes kept",
+      "rehash": "re-hashes each chunk",
+      "acked": "acknowledged"
+    },
+    "join": {
+      "steps": [
+        "Twenty users open the same installer in `builds/` at once. The first read starts a fetch of the cold [[chunk]].",
+        "The other nineteen [[joined-fetch|join]] that fetch. A reader who joins takes no worker of its own: the fetch keeps its starter's.",
+        "The first user gives up. That does not cancel the fetch for the other nineteen.",
+        "A reader whose client stops taking the data for 5 s is detached, so it cannot hold the others back. It fetches again, or reads what a [[fill]] left.",
+        "One request to the bucket and one worker serve all twenty readers."
+      ],
+      "noWorker": "no new worker",
+      "goesOn": "keeps going",
+      "detached": "detached after 5 s",
+      "oneGet": "1 request"
+    },
+    "unknown": {
+      "steps": [
+        "The [[engine]] mints the name K9 for this [[put-attempt|put attempt]], records a [[put-intent|put intent]] for it, and asks the [[uploader]] to upload it.",
+        "The upload reaches the bucket, then the connection drops before the reply arrives. K9 may or may not be stored.",
+        "The [[syncer]] counts that as not stored: an [[unknown-outcome|unknown outcome]] is a failure.",
+        "Its retry uploads the same name with the same bytes, so whichever way it went, the bucket ends up with one object.",
+        "If every attempt fails, the engine offers the content again later under a new name. Any object the lost upload left behind is an orphan, and [[gc|GC]] finds it through the put intent."
+      ],
+      "intent": "put intent recorded",
+      "stored": "stored? unknown",
+      "notStored": "counted as failed",
+      "oneObject": "one object",
+      "newName": "new name, later",
+      "orphan": "orphan, if any"
+    },
+    "outage": {
+      "steps": [
+        "`dfs-data` goes dark. The download [[probe]], sent every 5 s, fails; a second probe sent at once, not 5 s later, fails too. The download direction turns unhealthy.",
+        "A read that needs the bucket now fails at once, without taking a worker and without calling the store.",
+        "Uploads are unhealthy too, but new writes still land in the [[journal]] until it fills, so writers lose nothing while it has room.",
+        "The log shows one error line per direction. Refused calls are counted, not logged.",
+        "Probes never stop. Once its re-admission backoff has run, 5 s after a first outage, two probes passing in a row make each direction healthy again, so the end of the outage is seen within about one probe interval."
+      ],
+      "refused": "refused at once",
+      "untilFull": "until it fills",
+      "oneLine": "1 line per direction"
+    }
+  }
+}
