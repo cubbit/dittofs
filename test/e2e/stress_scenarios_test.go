@@ -39,7 +39,7 @@ var stressVersions = []string{"4.1", "3"}
 //
 // decision: the mounts run as root, admitted by a grant to everyone, as
 // fixture shares that squash nobody are: the grants name no record holding
-// root's uid. The share's own admission rows are TestAdmissionNFSv3's.
+// root's uid. The share's own admission rows are TestAdmissionNFS's.
 func TestStressScenarios(t *testing.T) {
 	seeds := stressSeeds
 	if *stressSeed != 0 {
