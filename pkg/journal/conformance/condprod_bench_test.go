@@ -3,7 +3,6 @@
 package conformance
 
 import (
-	"flag"
 	"fmt"
 	"os"
 	"slices"
@@ -22,24 +21,27 @@ import (
 // Scratch experiment, never merged: loads that price the spare conditioner,
 // run as three builds picked by -cp.arm (cond, nocond, fill).
 
-// The scratch switches, as test flags because the queue passes no
-// environment: -cp.arm picks the build and -cp.benchdir stands in for the
-// bench directory's variable.
-var (
-	cpArm      = flag.String("cp.arm", "", "scratch: cond, nocond or fill")
-	cpBenchDir = flag.String("cp.benchdir", "", "scratch: the bench directory")
-	cpDiv      = flag.Int64("cp.div", 1, "scratch: divide the sustained and bulk rows' bytes, for a functional run")
-)
+// The scratch switches. ditto-run passes its flags to the build step too,
+// which refuses flags of the test binary's own, and it passes no
+// environment: so the build is picked by benchmark name (BenchmarkArm_*),
+// the bench directory falls back to ~/journal-bench-data, and only a local
+// functional run sets DITTOFS_SCRATCH_DIV to shrink the sustained and bulk
+// rows.
+var cpDiv = func() int64 {
+	if n, err := strconv.ParseInt(os.Getenv("DITTOFS_SCRATCH_DIV"), 10, 64); err == nil && n > 0 {
+		return n
+	}
+	return 1
+}()
 
 func TestMain(m *testing.M) {
-	flag.Parse()
-	if *cpArm != "" {
-		_ = os.Setenv("DITTOFS_SCRATCH_ARM", *cpArm)
+	if os.Getenv(benchDirEnv) == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			if dir := home + "/journal-bench-data"; cpIsDir(dir) {
+				_ = os.Setenv(benchDirEnv, dir)
+			}
+		}
 	}
-	if *cpBenchDir != "" {
-		_ = os.Setenv(benchDirEnv, *cpBenchDir)
-	}
-	fmt.Printf("cp-arm: %q\n", os.Getenv("DITTOFS_SCRATCH_ARM"))
 	before, ok := cpDeviceWrites()
 	code := m.Run()
 	if after, ok2 := cpDeviceWrites(); ok && ok2 {
@@ -47,6 +49,34 @@ func TestMain(m *testing.M) {
 	}
 	os.Exit(code)
 }
+
+func cpIsDir(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && st.IsDir()
+}
+
+// cpArm runs every scratch load and the J1 rows the question needs under one
+// build, set through the switch the journal reads at open and at each make.
+func cpArm(b *testing.B, arm string) {
+	b.Setenv("DITTOFS_SCRATCH_ARM", arm)
+	fmt.Printf("cp-arm: %q\n", arm)
+	b.Run("GradeSync", BenchmarkCP_GradeSync)
+	b.Run("Warm", BenchmarkCP_Warm)
+	b.Run("SustainedSync", BenchmarkCP_SustainedSync)
+	b.Run("BulkPlusCommits", BenchmarkCP_BulkPlusCommits)
+	b.Run("LargeSequential", BenchmarkJ1_LargeSequential)
+	// J1's one-stream sequential rows, the sync pattern only: a name filter
+	// one level deeper would leave the rows with no sub-benchmark unreported.
+	b.Run("WriteSequential", func(b *testing.B) {
+		jbForEachMode(b, []string{"sync"}, func(b *testing.B, spec jbSpec) {
+			jbBurst(b, jbJournalJ1(b, spec), spec)
+		})
+	})
+}
+
+func BenchmarkArm_cond(b *testing.B)   { cpArm(b, "cond") }
+func BenchmarkArm_nocond(b *testing.B) { cpArm(b, "nocond") }
+func BenchmarkArm_fill(b *testing.B)   { cpArm(b, "fill") }
 
 // cpDeviceWrites reads the sectors written so far to the block device the
 // bench directory lives on, from sysfs; false where there is none.
@@ -289,7 +319,7 @@ func BenchmarkCP_SustainedSync(b *testing.B) {
 		b.Run(c.name, func(b *testing.B) {
 			const streams = 16
 			s, win := cpOpen(b, streams, streams)
-			c.perWriter /= *cpDiv
+			c.perWriter /= cpDiv
 			b.SetBytes(c.perWriter * streams)
 			all := make([][]cpSample, streams)
 			win = win.start()
@@ -323,7 +353,7 @@ func BenchmarkCP_SustainedSync(b *testing.B) {
 // writers on the other streams each write 4 KiB and Sync in a loop.
 func BenchmarkCP_BulkPlusCommits(b *testing.B) {
 	const streams = 16
-	bulk := int64(8<<30) / *cpDiv
+	bulk := int64(8<<30) / cpDiv
 	s, win := cpOpen(b, streams, streams)
 	b.SetBytes(bulk)
 	all := make([][]cpSample, streams)
