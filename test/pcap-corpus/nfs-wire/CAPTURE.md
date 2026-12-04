@@ -56,8 +56,8 @@ their entry in `divergences.yaml` excuses: no NFS or MOUNT over UDP (RFC 21
 section 2.2), no courtesy client (section 5.1), no referral (section 7.4).
 `nfs-wire.sh diff` ends by checking the diff against the list, and fails on a
 line no entry of the script excuses and on an entry of the script no line of
-the diff holds. knfsd's answers below are from memory until the recordings
-show them; an entry's values are what the recordings show.
+the diff holds. knfsd's answers below are what the recordings on the host above show; an
+entry's values are what the recordings show.
 
 - `udp-null` needs UDP on (`udp=y`, which the recipe sets). knfsd answers both
   NULLs; DittoFS answers neither.

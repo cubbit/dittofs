@@ -1,0 +1,28 @@
+# TShark (Wireshark) 4.6.4.
+mount/mount.procedure_v3=NULL (0)
+mount/rpc.programversion
+nfs/nfs.procedure_v3=NULL (0)
+nfs/rpc.programversion
+rpc/rpc.auth.flavor=AUTH_NULL (0)
+rpc/rpc.auth.flavor=AUTH_UNIX (1)
+rpc/rpc.auth.gid
+rpc/rpc.auth.length
+rpc/rpc.auth.machinename
+rpc/rpc.auth.stamp
+rpc/rpc.auth.uid
+rpc/rpc.msgtyp=Call (0)
+rpc/rpc.msgtyp=Reply (1)
+rpc/rpc.msgtyp=Reply (1)/rpc.auth.flavor=AUTH_NULL (0)
+rpc/rpc.msgtyp=Reply (1)/rpc.auth.length
+rpc/rpc.msgtyp=Reply (1)/rpc.procedure
+rpc/rpc.msgtyp=Reply (1)/rpc.program
+rpc/rpc.msgtyp=Reply (1)/rpc.programversion
+rpc/rpc.msgtyp=Reply (1)/rpc.replystat=accepted (0)
+rpc/rpc.msgtyp=Reply (1)/rpc.state_accept=RPC executed successfully (0)
+rpc/rpc.msgtyp=Reply (1)/rpc.xid
+rpc/rpc.opaque_length
+rpc/rpc.procedure
+rpc/rpc.program
+rpc/rpc.programversion
+rpc/rpc.version
+rpc/rpc.xid

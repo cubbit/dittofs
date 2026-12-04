@@ -1,0 +1,67 @@
+# TShark (Wireshark) 4.6.4.
+nfs/nfs.main_opcode
+nfs/nfs.minorversion
+nfs/nfs.nfsstat4
+nfs/nfs.ops.count
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=FS_Locations (24)
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=FS_Locations (24)/nfs.fattr4.fs_location
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=FS_Locations (24)/nfs.fattr4.fs_location/nfs.pathname.component.count
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=FS_Locations (24)/nfs.fattr4.fs_location/nfs.pathname.component.count/nfs.pathname.component
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=FS_Locations (24)/nfs.fattr4.fs_location/nfs.pathname.component.count/rpc.fill_bytes
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=FS_Locations (24)/nfs.fattr4.fs_location/nfs.pathname.component.count/rpc.opaque_length
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=FS_Locations (24)/nfs.fattr4.fs_location/nfs.servers
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=FS_Locations (24)/nfs.fattr4.fs_location/nfs.servers/nfs.server
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=FS_Locations (24)/nfs.fattr4.fs_location/nfs.servers/rpc.array.len
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=FS_Locations (24)/nfs.fattr4.fs_location/nfs.servers/rpc.fill_bytes
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=FS_Locations (24)/nfs.fattr4.fs_location/nfs.servers/rpc.opaque_length
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=FS_Locations (24)/nfs.fattr4.fs_location/rpc.array.len
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=FS_Locations (24)/nfs.pathname.component.count
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=FS_Locations (24)/nfs.pathname.component.count/nfs.pathname.component
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=FS_Locations (24)/nfs.pathname.component.count/rpc.fill_bytes
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=FS_Locations (24)/nfs.pathname.component.count/rpc.opaque_length
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr_count
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.nfsstat4
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.status=OK (0)
+nfs/nfs.ops.count/nfs.opcode=LOOKUP (15)
+nfs/nfs.ops.count/nfs.opcode=LOOKUP (15)/nfs.nfsstat4
+nfs/nfs.ops.count/nfs.opcode=LOOKUP (15)/nfs.pathname.component
+nfs/nfs.ops.count/nfs.opcode=LOOKUP (15)/nfs.status=OK (0)
+nfs/nfs.ops.count/nfs.opcode=LOOKUP (15)/rpc.fill_bytes
+nfs/nfs.ops.count/nfs.opcode=LOOKUP (15)/rpc.opaque_length
+nfs/nfs.ops.count/nfs.opcode=PUTROOTFH (24)
+nfs/nfs.ops.count/nfs.opcode=PUTROOTFH (24)/nfs.nfsstat4
+nfs/nfs.ops.count/nfs.opcode=PUTROOTFH (24)/nfs.status=OK (0)
+nfs/nfs.procedure_v4=COMPOUND (1)
+nfs/nfs.status=OK (0)
+nfs/nfs.tag
+nfs/rpc.opaque_length
+nfs/rpc.programversion
+rpc/rpc.auth.flavor=AUTH_NULL (0)
+rpc/rpc.auth.flavor=AUTH_UNIX (1)
+rpc/rpc.auth.gid
+rpc/rpc.auth.length
+rpc/rpc.auth.machinename
+rpc/rpc.auth.stamp
+rpc/rpc.auth.uid
+rpc/rpc.fraglen
+rpc/rpc.lastfrag
+rpc/rpc.msgtyp=Call (0)
+rpc/rpc.msgtyp=Reply (1)
+rpc/rpc.msgtyp=Reply (1)/rpc.auth.flavor=AUTH_NULL (0)
+rpc/rpc.msgtyp=Reply (1)/rpc.auth.length
+rpc/rpc.msgtyp=Reply (1)/rpc.fraglen
+rpc/rpc.msgtyp=Reply (1)/rpc.lastfrag
+rpc/rpc.msgtyp=Reply (1)/rpc.procedure
+rpc/rpc.msgtyp=Reply (1)/rpc.program
+rpc/rpc.msgtyp=Reply (1)/rpc.programversion
+rpc/rpc.msgtyp=Reply (1)/rpc.replystat=accepted (0)
+rpc/rpc.msgtyp=Reply (1)/rpc.state_accept=RPC executed successfully (0)
+rpc/rpc.msgtyp=Reply (1)/rpc.xid
+rpc/rpc.opaque_length
+rpc/rpc.procedure
+rpc/rpc.program
+rpc/rpc.programversion
+rpc/rpc.version
+rpc/rpc.xid
