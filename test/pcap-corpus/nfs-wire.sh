@@ -28,7 +28,9 @@
 # referral, limited to the namespace subnet, insecure since the dropped
 # client binds no reserved port), a tmpfs at /nfswire, with --tls tlshd
 # started when it was not running, nfs-server restarted (stopped again on exit
-# when it was not running), and client 1's namespace. A trap
+# when it was not running), an INPUT rule that lets client 1's subnet reach
+# the host through the bridge alone (a host firewall drops it otherwise), and
+# client 1's namespace. A trap
 # does not run on SIGKILL: a run that finds the marker undoes what it lists
 # before anything else.
 #
@@ -112,6 +114,10 @@ restore() {
   set +e
   capture_stop 2>/dev/null
   [[ -e "$MARKER/netns" ]] && client_ns_down_all
+  if [[ -e "$MARKER/input" ]]; then
+    # shellcheck disable=SC2046 # the rule is words, as iptables takes it
+    while iptables -C $(input_rule) 2>/dev/null; do iptables -D $(input_rule) || break; done
+  fi
   [[ -e "$MARKER/tlshd" ]] && systemctl stop tlshd
   [[ -e "$MARKER/exports" ]] && rm -f "$EXPORTS"
   [[ -e "$MARKER/nfs.conf" ]] && rm -f "$NFS_CONF"
@@ -126,6 +132,10 @@ restore() {
   set -e
 }
 
+# input_rule: the INPUT rule that admits client 1's subnet, on the bridge
+# alone, to knfsd, mountd and the callback.
+input_rule() { echo "INPUT -i $NS_BRIDGE -s $NS_SUBNET.0/24 -j ACCEPT"; }
+
 # mark STEP: the marker records STEP before it is made.
 mark() { : >"$MARKER/$1"; }
 
@@ -138,7 +148,7 @@ record_mode() {
   [[ "$SUDO_UID" != 0 ]] || refuse "SUDO_UID is 0: run record through sudo from a user other than root"
   [[ $EUID -eq 0 ]] || refuse "record needs root, to set knfsd up and to capture"
   local t
-  for t in tcpdump tshark setpriv ip exportfs systemctl mountpoint go python3; do
+  for t in tcpdump tshark setpriv ip iptables exportfs systemctl mountpoint go python3; do
     command -v "$t" >/dev/null || refuse "missing: $t"
   done
   [[ -z "$tls" ]] || systemctl cat tlshd >/dev/null 2>&1 || refuse "missing: tlshd (ktls-utils)"
@@ -187,6 +197,9 @@ record_mode() {
   systemctl is-active -q nfs-server || mark nfs-server
   systemctl restart nfs-server
   exportfs -ra
+  mark input
+  # shellcheck disable=SC2046 # the rule is words, as iptables takes it
+  iptables -I $(input_rule)
   mark netns
   client_ns_up 1
 
