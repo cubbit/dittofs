@@ -109,14 +109,16 @@ func (e *Engine) replayFile(
 		})
 	}
 
-	// decision: the re-run of a skipped file applies no backlog that holds a
-	// clone marker: the rebuild of a clone is a start step, which assumes
-	// nothing is served, no write is admitted and no clone is registered, and
-	// its copies are drawn at new versions that would outrank every write the
-	// file took while held. Such a file stays held, nothing applied, and the
-	// next start, which rebuilds the clone before serving, applies it.
-	// Overturned by a rebuild that runs in a serving engine and leaves the
-	// writes taken while held on top.
+	// decision: the re-run of a skipped file applies nothing of a backlog that
+	// holds a clone marker: the rebuild of a clone is a start step, which
+	// assumes nothing is served, no write is admitted and no clone is
+	// registered, and it looks the clone's source up in the start's own share
+	// table, which a re-run does not have; its copies are drawn at new versions
+	// that would outrank every write the file took while held. The file stays
+	// held, nothing applied, taking writes and serving no read, until the next
+	// start, which rebuilds the clone before serving and applies the backlog.
+	// Overturned by an in-process rebuild that has the start's table and keeps
+	// the writes taken while held on top.
 	if below != (journal.Version{}) && slices.ContainsFunc(changes, func(c journal.Change) bool {
 		return c.Kind == journal.ChangeCloneTarget
 	}) {

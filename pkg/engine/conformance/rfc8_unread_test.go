@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -579,5 +581,118 @@ func TestRFC8A_ARefusedShareWithAnUnreadFileHoldsBackItsPossibleSources(t *testi
 
 	if got := u.f.E.Stats().Shares[u.f.Second.ID].Refused; got != nil {
 		t.Fatalf("the second share after the record reads and a restart: refused = %v, want it served", got)
+	}
+}
+
+// restartWithUnreadClone is a restart whose journal holds a clone of src into
+// dst, its marker and copies durable and its phase 1 never committed: the
+// clone reached the store and the process crashed there. Every segment then
+// fails its reads once the journal has opened, so the destination's changes
+// are unread and its backlog holds the marker.
+func restartWithUnreadClone(t *testing.T) (*unread, []byte) {
+	t.Helper()
+
+	f := enginetest.New(t)
+	dstH, dst := f.File("dst")
+	_, src := f.File("src")
+	srcBytes := bytes.Repeat([]byte("s"), unreadChunk)
+
+	write(t, f, src, 0, srcBytes)
+
+	if _, _, err := f.E.Commit(t.Context(), f.Share.ID, src, 0, 0); err != nil {
+		t.Fatalf("Commit of the source: %v", err)
+	}
+
+	if err := f.E.CommitExistence(t.Context(), f.Share.ID, src); err != nil {
+		t.Fatalf("CommitExistence of the source: %v", err)
+	}
+
+	entered, release := f.HoldNextClone()
+	cloned := make(chan error, 1)
+
+	go func() {
+		cloned <- f.E.Clone(t.Context(), f.Share.ID, src, f.Share.ID, dst, vfserr.Extent{Len: unreadChunk})
+	}()
+
+	select {
+	case <-entered:
+	case err := <-cloned:
+		t.Fatalf("Clone answered %v before its phase 1", err)
+	}
+
+	// The marker is in the journal once Since yields it, and the sync makes it
+	// durable with the copies.
+	eventually(t, "the clone's marker reaching the journal", func() bool {
+		return slices.ContainsFunc(changesOf(t, f, dst, journal.Version{}), func(c journal.Change) bool {
+			return c.Kind == journal.ChangeCloneTarget
+		})
+	})
+
+	if _, err := f.Handle().Sync(t.Context(), journal.NewFileID(dst)); err != nil {
+		t.Fatalf("journal Sync of file %v: %v", dst, err)
+	}
+
+	names, err := f.Seam.List()
+	if err != nil {
+		t.Fatalf("list the journal's files: %v", err)
+	}
+
+	f.FailReadsAfterOpen(slices.DeleteFunc(names, func(n string) bool { return !strings.HasSuffix(n, ".seg") })...)
+	f.Crash()
+	release()
+	<-cloned
+
+	return &unread{f: f, held: dstH, heldID: dst, heldBytes: srcBytes}, srcBytes
+}
+
+func TestRFC8A_AReRunLeavesABacklogCloneMarkerToTheNextStart(t *testing.T) {
+	u, srcBytes := restartWithUnreadClone(t)
+
+	refusesRead(t, u.f, u.heldID, "the skipped clone destination")
+
+	u.f.HealReads()
+
+	if !slices.ContainsFunc(changesOf(t, u.f, u.heldID, journal.VersionFromBytes(u.f.Committed(u.held).Applied)), func(c journal.Change) bool {
+		return c.Kind == journal.ChangeCloneTarget
+	}) {
+		t.Fatalf("the destination's backlog holds no clone marker above its applied version")
+	}
+
+	entered, release := u.f.HoldNextApplied()
+	advanceUntil(t, u.f, "the re-run's first attempt", func() bool {
+		select {
+		case <-entered:
+			return true
+		default:
+			return false
+		}
+	})
+
+	entered, release2 := u.f.HoldNextApplied()
+
+	release()
+	advanceUntil(t, u.f, "the re-run's second attempt", func() bool {
+		select {
+		case <-entered:
+			return true
+		default:
+			return false
+		}
+	})
+	release2()
+
+	refusesRead(t, u.f, u.heldID, "the skipped clone destination after a re-run attempt")
+
+	u.f.Restart()
+
+	got := make([]byte, unreadChunk)
+
+	eventually(t, "the rebuilt clone finishing", func() bool {
+		_, err := u.f.E.Read(t.Context(), u.f.Share.ID, u.heldID, 0, got)
+		return err == nil
+	})
+
+	if !bytes.Equal(got, srcBytes) {
+		t.Errorf("the destination after the next start differs from the source")
 	}
 }
