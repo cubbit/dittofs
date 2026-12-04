@@ -61,7 +61,10 @@ func newRecallClient(ctx context.Context, svc vfs.Service, answers bool) *recall
 		recalled: make(chan struct{}, 1), acked: make(chan error, 1), revoked: make(chan vfs.Revocation, 1)}
 }
 
-func (c *recallClient) RecallGrant(_ context.Context, _ vfs.SessionRef, _ []vfs.Principal, g vfs.CachingGrant, to vfs.GrantKind) (bool, error) {
+func (c *recallClient) RecallGrant(
+	_ context.Context, _ vfs.SessionRef, _ []vfs.Principal,
+	g vfs.CachingGrant, _ vfs.Handle, to vfs.GrantKind,
+) (bool, error) {
 	select {
 	case c.recalled <- struct{}{}:
 	default:

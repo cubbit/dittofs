@@ -15,8 +15,13 @@ type Callbacks interface {
 	// delivers it there and nowhere else. With s zero and openers given,
 	// every open of g is disconnected: the adapter sends it on one of its own
 	// sessions of the client signed in now as one of openers, or on none.
-	// sent is whether it sent.
-	RecallGrant(ctx context.Context, s SessionRef, openers []Principal, g CachingGrant, to GrantKind) (sent bool, err error)
+	// h is the handle of g's file, which CB_RECALL names: the service mints
+	// it from g's Share and File, since no adapter mints a handle; SMB
+	// ignores it. sent is whether it sent.
+	RecallGrant(
+		ctx context.Context, s SessionRef, openers []Principal,
+		g CachingGrant, h Handle, to GrantKind,
+	) (sent bool, err error)
 	// Notify delivers the changes watch w matched.
 	Notify(ctx context.Context, w WatchID, changes []Change) error
 	// Revoked is state ended without the client asking: the adapter answers

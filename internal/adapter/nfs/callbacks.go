@@ -67,6 +67,7 @@ func (c *callbacks) RecallGrant(
 	s vfs.SessionRef,
 	openers []vfs.Principal,
 	g vfs.CachingGrant,
+	h vfs.Handle,
 	to vfs.GrantKind,
 ) (bool, error) {
 	return false, errNoBackChannel
