@@ -490,7 +490,8 @@ type SettingKey struct {
 	Key   string
 }
 
-// SettingsReader is the one read settings.Read makes of the store.
+// SettingsReader is the one read settings.Read and settings.Advance make of
+// the store.
 type SettingsReader interface {
 	// AllSettings lists every scope's settings in key order, scope kind,
 	// then scope ID as bytes, then key, resuming after

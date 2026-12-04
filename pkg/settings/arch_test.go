@@ -59,6 +59,11 @@ var frozenExports = []string{
 	"type Change struct{Section string; Key string; Class Class; " +
 		"Scope entity.SettingScope}",
 	"func Diff(prev *Snapshot, cur *Snapshot) []Change",
+	"func Advance(ctx context.Context, r entity.SettingsReader, table Table, " +
+		"node entity.NodeID, prev *Snapshot, at uint64) " +
+		"(*Snapshot, *Pass, map[string]error, error)",
+	"type Pass struct{}",
+	"func (*Pass).Diff(was *Snapshot, cur *Snapshot) []Change",
 	"type Write struct{Scope entity.SettingScope; Key string}",
 	"func Put(s entity.Setting) Write",
 	"func Delete(scope entity.SettingScope, key string) Write",
@@ -115,7 +120,11 @@ func TestSettingsExports(t *testing.T) {
 		case hiddenCase:
 			var err error
 
-			dir, err = archtest.WithHidden(t.TempDir(), ".", filepath.Join("testdata", "arch", hiddenCase))
+			dir, err = archtest.WithHidden(
+				t.TempDir(),
+				".",
+				filepath.Join("testdata", "arch", hiddenCase),
+			)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -128,7 +137,11 @@ func TestSettingsExports(t *testing.T) {
 			want = append(slices.Clone(want), tc.gone)
 		}
 
-		got, err := archtest.Exports(exportImporter, "github.com/cubbit/dittofs/pkg/settings", dir, planted...)
+		got, err := archtest.Exports(
+			exportImporter,
+			"github.com/cubbit/dittofs/pkg/settings",
+			dir,
+			planted...)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
