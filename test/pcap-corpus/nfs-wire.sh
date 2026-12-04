@@ -30,10 +30,12 @@
 # client binds no reserved port), a tmpfs at /nfswire, with --tls tlshd
 # started when it was not running, nfs-server restarted (stopped again on exit
 # when it was not running), an INPUT rule that lets client 1's subnet reach
-# the host through the bridge alone (a host firewall drops it otherwise), and
-# client 1's namespace. A trap
-# does not run on SIGKILL: a run that finds the marker undoes what it lists
-# before anything else.
+# the host through the bridge alone (a host firewall drops it otherwise),
+# inserted only when the host lacks it, and client 1's namespace with the
+# bridge. A trap does not run on SIGKILL: a run that finds the marker undoes
+# what it lists before anything else. One record runs at a time, holding a
+# lock outside the marker; a namespace, the bridge or its forwarding rule
+# already there is another harness's, and record refuses it.
 #
 # Usage:
 #   sudo test/pcap-corpus/nfs-wire.sh record --script mount-null --target 10.51.0.1:2049 --out DIR
@@ -59,6 +61,9 @@ PCAP_HEADER_BYTES=24
 NFS_CONF=/etc/nfs.conf.d/nfs-wire.conf
 EXPORTS=/etc/exports.d/nfs-wire.exports
 MARKER=/var/lib/dittofs-nfs-wire
+# Held for the whole of a record run, outside the marker that restore removes,
+# so a second run refuses instead of undoing the first one's host changes.
+LOCK=/run/lock/dittofs-nfs-wire.lock
 
 usage() { grep '^#' "$0" | sed -n '3,$s/^# \{0,1\}//p' >&2; exit 2; }
 refuse() { echo "nfs-wire.sh: $*" >&2; exit 2; }
@@ -117,10 +122,10 @@ restore() {
   set +e
   capture_stop 2>/dev/null
   [[ -e "$MARKER/netns" ]] && client_ns_down_all
-  if [[ -e "$MARKER/input" ]]; then
-    # shellcheck disable=SC2046 # the rule is words, as iptables takes it
-    while iptables -C $(input_rule) 2>/dev/null; do iptables -D $(input_rule) || break; done
-  fi
+  # The marker lists the rule only when this script inserted it, so the one
+  # rule it inserted is deleted and a host's identical rule is left.
+  # shellcheck disable=SC2046 # the rule is words, as iptables takes it
+  [[ -e "$MARKER/input" ]] && iptables -D $(input_rule)
   [[ -e "$MARKER/tlshd" ]] && systemctl stop tlshd
   [[ -e "$MARKER/exports" ]] && rm -f "$EXPORTS"
   [[ -e "$MARKER/nfs.conf" ]] && rm -f "$NFS_CONF"
@@ -151,7 +156,7 @@ record_mode() {
   [[ "$SUDO_UID" != 0 ]] || refuse "SUDO_UID is 0: run record through sudo from a user other than root"
   [[ $EUID -eq 0 ]] || refuse "record needs root, to set knfsd up and to capture"
   local t
-  for t in tcpdump tshark setpriv ip iptables exportfs systemctl mountpoint go python3; do
+  for t in flock tcpdump tshark setpriv ip iptables exportfs systemctl mountpoint go python3; do
     command -v "$t" >/dev/null || refuse "missing: $t"
   done
   [[ -z "$tls" ]] || systemctl cat tlshd >/dev/null 2>&1 || refuse "missing: tlshd (ktls-utils)"
@@ -161,11 +166,21 @@ record_mode() {
   # shellcheck source=capture.sh
   source "$HERE/capture.sh"
 
+  exec {lock_fd}>"$LOCK"
+  flock -n "$lock_fd" || refuse "another record holds $LOCK: its host changes are not this run's to undo"
   restore
-  # A namespace this script did not make belongs to another run or harness,
-  # and its mounts would put a kernel client's calls in the capture.
-  ! ip netns list 2>/dev/null | grep -qw "$(ns_name 1)" ||
-    refuse "client 1's namespace $(ns_name 1) exists and is not this script's: a kernel client in it would enter the capture"
+  # A namespace, bridge or forwarding rule this script did not make belongs
+  # to another run or harness: restore tears down both namespaces, the bridge
+  # and the rule, and a kernel client's mounts would enter the capture.
+  local n
+  for n in 1 2; do
+    if grep -qw "$(ns_name "$n")" < <(ip netns list 2>/dev/null); then
+      refuse "client $n's namespace $(ns_name "$n") exists and is not this script's"
+    fi
+  done
+  ! ip link show "$NS_BRIDGE" >/dev/null 2>&1 || refuse "the bridge $NS_BRIDGE exists and is not this script's"
+  # shellcheck disable=SC2046 # the rule is words, as iptables takes it
+  ! iptables -C $(ns_forward_rule) 2>/dev/null || refuse "the rule '$(ns_forward_rule)' exists and is not this script's"
   local f
   for f in "$NFS_CONF" "$EXPORTS"; do
     [[ ! -e "$f" ]] || refuse "$f exists and is not this script's"
@@ -200,9 +215,11 @@ record_mode() {
   systemctl is-active -q nfs-server || mark nfs-server
   systemctl restart nfs-server
   exportfs -ra
-  mark input
   # shellcheck disable=SC2046 # the rule is words, as iptables takes it
-  iptables -I $(input_rule)
+  if ! iptables -C $(input_rule) 2>/dev/null; then
+    mark input
+    iptables -I $(input_rule)
+  fi
   mark netns
   client_ns_up 1
 
