@@ -599,6 +599,43 @@ func failingFS(t *testing.T) (*metadatatest.FS, *failing) {
 	return fs, st
 }
 
+// A rebind that would leave the reach as it is writes nothing, so a client
+// reconnecting on the node holding its channel queues no write behind the
+// client step; one that moves the channel, or clears Down, writes. The store
+// fails every write while fail is set.
+func TestRebindWritesOnlyAChangedReach(t *testing.T) {
+	fs, st := failingFS(t)
+	f := reopen(t, fs, &fakeClock{})
+	a := f.caller(t, nfs("host-a", 1, entity.NewUser()))
+
+	st.fail.Store(true)
+	n := st.updates.Load()
+
+	if err := f.Rebind(ctx, a, entity.NodeID{}); err != nil {
+		t.Fatalf("a rebind to the node the channel is on: %v, want nil", err)
+	}
+
+	if d := st.updates.Load() - n; d != 0 {
+		t.Errorf("a rebind to the node the channel is on asked %d writes, want 0", d)
+	}
+
+	if err := f.Rebind(ctx, a, entity.NodeID{1}); !errors.Is(err, errWrite) {
+		t.Errorf("a rebind to another node: %v, want the store's write error", err)
+	}
+
+	st.fail.Store(false)
+
+	if err := f.ChannelDown(ctx, a.Client); err != nil {
+		t.Fatal(err)
+	}
+
+	st.fail.Store(true)
+
+	if err := f.Rebind(ctx, a, entity.NodeID{}); !errors.Is(err, errWrite) {
+		t.Errorf("a rebind clearing Down: %v, want the store's write error", err)
+	}
+}
+
 // A shard whose install fails part way holds nothing of it: a retry
 // installs each persistent open once.
 func TestFailedInstallLeavesNothing(t *testing.T) {

@@ -762,7 +762,7 @@ service error has a row (those plans, D5); the one-call rule (§1.2).
   NFSv4.0 `READ`s, which no `ca_maxresponsesize` bounds, would make one reply of about 2 MiB,
   past an RPC record's 1 MiB and 4 KiB (RFC 21 §2.3). The first `READ` is answered short,
   `eof` false, which the client continues (RFC 8881 §18.22), and the second whole; three are
-  refused. The runner counts each member its room lowered in `adapter_reads_shortened_total`.
+  refused. The runner counts each member its room or the session's budget lowered in `adapter_reads_shortened_total`.
   Which rows clamp is the protocol's: `READ` and `READ_PLUS`, not `READDIR` or `LISTXATTRS`
   (RFC 21 §2.3's `decision:`), so in this epic only `testproto`'s `Read` row does (change 13).
   The reservation is held whole across every member's call, and the pool grants in arrival order with nothing passing
@@ -1720,7 +1720,7 @@ registry. Nothing else is exported.
   written once they have) and the bounds of the members after it; the compound answered
   `ErrReplyTooBig` where a member reports `ok` false, where it has no `READ` and its bounds
   pass `maxRecord`, or where its charge passes a quarter of the reply pool's ceiling; each
-  member whose bound its room lowered counted in `adapter_reads_shortened_total` (D11, R98);
+  member whose bound its room or the session's budget lowered counted in `adapter_reads_shortened_total` (D11, R98);
   one reply buffer of the bounds the clamps leave, summed, plus the compound's `ReplyLen(h)`,
   its one header counted once, through `reserveReply`; the members run
   in turn through T5.2b's checks and the chain, the `Request` carried between them, the first

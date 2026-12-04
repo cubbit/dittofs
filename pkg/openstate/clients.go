@@ -121,7 +121,9 @@ type Clients interface {
 	// record (expired as the timer would), and a record holding another ID or
 	// Boot answer ErrStaleClient; another principal, or a caller that does not
 	// prove a protected record's owner, ErrClientInUse, checked before the ID
-	// and the Boot.
+	// and the Boot. On a record without Protect another principal is refused
+	// only when c.HeldID is not the record's ID: one holding it is admitted
+	// as the owner is.
 	//
 	// A client whose Recovery is notice, read by that and never by its
 	// protocol, adopts its first state: under a zero Boot it gets its name's
@@ -190,7 +192,8 @@ type Clients interface {
 	Revoke(ctx context.Context, c entity.ClientID) error
 	// Rebind records a new back channel at node: it sets Reach.Callback and
 	// clears Reach.Down, so the client is offered grants again. Only its
-	// Owner may, where it protects its state.
+	// Owner may, where it protects its state. A rebind to the node already
+	// recorded, with Down clear, writes nothing.
 	Rebind(ctx context.Context, who Caller, node entity.NodeID) error
 	// ChannelDown records that c's back channel is lost: it sets
 	// Reach.Down, and c is offered no grant until it rebinds.
@@ -492,12 +495,20 @@ func (t *Table) connect(
 	}
 
 	rebind := rebinds(*rec, p)
+	// decision: a rebind that holds an unprotected record's ID is admitted
+	// from any principal, since NFSv4.1 enforces no state protection without
+	// it (RFC 8881 §18.35.3, §18.36.4, §18.34.3); it reaches the client's
+	// sessions and back channel, never another principal's open or lock state.
+	// A proposal and a confirm still compare principals. Compare on every
+	// rebind again if a two-step protocol is served whose rebind checks the
+	// principal without protection.
+	holds := rebind && found && !cur.Protect && cur.ID == held
 	switch {
 	case err != nil:
 		return nil, err
 	case rebind && !found:
 		return ended, ErrStaleClient // no record, or its lease lapsed: nothing is created
-	case found && (refuses(cur, rec.Owner) || cur.Protect && !proved):
+	case found && (refuses(cur, rec.Owner) && !holds || cur.Protect && !proved):
 		// the second term catches a record protected between the proposal and now
 		return nil, ErrClientInUse
 	case rebind && (cur.ID != held || cur.Boot != rec.Boot):
@@ -1144,6 +1155,8 @@ func (v clients) Rebind(ctx context.Context, who Caller, node entity.NodeID) err
 		return staleIfGone(err)
 	case rec.Protect && who.Principal != rec.Owner:
 		return ErrNotYours
+	case rec.Reach.Callback == node && !rec.Reach.Down:
+		return nil
 	}
 	_, err = t.setReach(ctx, who.Client, func(r *entity.Reach) { r.Callback, r.Down = node, false })
 	return err

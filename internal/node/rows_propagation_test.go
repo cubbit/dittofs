@@ -16,6 +16,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/identity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
+	"github.com/cubbit/dittofs/pkg/settings"
 	"github.com/cubbit/dittofs/pkg/sim"
 )
 
@@ -356,7 +357,12 @@ func TestRowNoStartRaisesAnActiveVersion(t *testing.T) {
 			)
 		}
 
+		// A format with no entry reads as its first version (RFC 13 §5.5).
 		want := map[string]float64{}
+		for f := range settings.Versions() {
+			want[f.String()] = float64(f.FirstVersion())
+		}
+
 		for f, v := range initActive {
 			want[f.String()] = float64(v)
 		}
@@ -367,7 +373,7 @@ func TestRowNoStartRaisesAnActiveVersion(t *testing.T) {
 		if !maps.Equal(gauges, want) {
 			t.Fatalf(
 				"format_active_version after restart %d: got %v; want %v, "+
-					"the store's format alone and no raise",
+					"the store's format, the other formats at their first version and no raise",
 				restart+1,
 				gauges,
 				want,

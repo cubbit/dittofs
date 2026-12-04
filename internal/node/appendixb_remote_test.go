@@ -354,6 +354,55 @@ func TestRemoteSectionsDefaults(t *testing.T) {
 	}
 }
 
+// decision: a block target stored with a leading zero before the grammar
+// refused one is not read back. Reconcile holds its whole section back, with no
+// value at all on a node where the section never ran, and another write to the
+// section is refused, naming the key, until the row is rewritten or deleted,
+// which both pass. Accepted since such a row is unlikely; a reader of the old
+// grammar beside the new one would be two grammars for one value.
+func TestRemoteSectionsLeadingZeroRow(t *testing.T) {
+	t.Parallel()
+
+	region := putAt(probeRemote, "remote.region", `"eu-west-1"`)
+	for _, tc := range []struct {
+		name string
+		fix  settings.Write
+	}{
+		{"rewritten", putAt(probeRemote, "remote.block_target", `"8MiB"`)},
+		{"deleted", settings.Delete(probeRemote, "remote.block_target")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newRemoteFixture(t)
+			f.record(t)
+			f.put(t, probeRemote, "remote.block_target", `"08MiB"`)
+			judged(t, "the region beside a leading-zero block target", f.check(t, region, false),
+				settings.ErrInvalid, "block_target")
+			judged(t, "the block target "+tc.name, f.check(t, tc.fix, false), nil)
+
+			if tc.name == "rewritten" {
+				f.put(t, probeRemote, "remote.block_target", `"8MiB"`)
+			} else {
+				del := func(tx entity.ControlPlaneTx) error {
+					cur, _, err := tx.Setting(probeRemote, "remote.block_target")
+					if err != nil {
+						return err
+					}
+
+					return tx.DeleteSetting(probeRemote, "remote.block_target", cur.Generation)
+				}
+
+				err := f.st.ControlPlane().Write(t.Context(), entity.WriteMeta{}, del)
+				if err != nil {
+					t.Fatalf("delete the block target: %v", err)
+				}
+			}
+
+			judged(t, "the region after the block target "+tc.name, f.check(t, region, false), nil)
+		})
+	}
+}
+
 // A block target out of range in the store is refused at start, through Read,
 // naming the key and the range, never clamped.
 func TestRemoteSectionsReadRefusesBlockTarget(t *testing.T) {

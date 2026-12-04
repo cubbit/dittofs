@@ -73,10 +73,20 @@ func testEntries(t *testing.T, kvo Opener) {
 			t.Errorf("%s: file %v", l.Entry.Name, l.File.ID)
 		}
 	}
+	// Records reads the named records in order, with no access decided, and
+	// answers a zero File for one not found.
+	gone := entity.NewFileID()
+	recs, err := f.s.Files().Records(ctx, f.share.ID, []entity.FileID{made["File-002"], gone, made["File-001"]})
+	must(t, err)
+	for i, want := range []entity.FileID{made["File-002"], {}, made["File-001"]} {
+		if recs[i].ID != want {
+			t.Errorf("Records[%d].ID = %v, want %v", i, recs[i].ID, want)
+		}
+	}
 	// Every entry carries its file's Number, written with the entry by each
 	// write: a create, a link and a rename.
 	must(t, ns.Link(ctx, f.admin, f.root, []byte("linked"), first))
-	_, err := ns.Rename(ctx, f.admin, f.root, []byte("File-001"), f.root, []byte("moved"))
+	_, err = ns.Rename(ctx, f.admin, f.root, []byte("File-001"), f.root, []byte("moved"))
 	must(t, err)
 	numbers["linked"], numbers["moved"] = numbers["File-000"], numbers["File-001"]
 	for l, err := range ns.Entries(ctx, f.admin, f.root, 0) {

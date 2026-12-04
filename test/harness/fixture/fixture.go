@@ -71,7 +71,7 @@ type Server struct {
 	exited  chan struct{}
 	err     error // what cmd's Wait returned, once exited is closed
 	logErr  error // the first write to dfs.log that failed, in this run or an earlier one; set as a run ends
-	killed  bool  // Kill ended cmd, which Restart may replace
+	killed  bool  // Kill or Halt ended cmd, which Restart may replace
 	api     string
 	client  *client.Client
 	session *session // the client's token source

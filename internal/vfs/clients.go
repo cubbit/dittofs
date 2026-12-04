@@ -18,11 +18,9 @@ import (
 //
 // decision: this node's sessions are recorded under the zero node ID, and a
 // session ref names node zero, as a single node has no other to tell apart;
-// each entry carries the node epoch open state raised at its start. No
-// Connect calls Rebind, since
-// on one node the back channel never moves to another and nothing calls
-// ChannelDown. Give the filesystem the node's ID, and rebind at a Connect
-// that moves the path here, with the cluster.
+// each entry carries the node epoch open state raised at its start, and an
+// NFSv4.1 Connect rebinds the back channel to node zero. Give the filesystem
+// the node's ID with the cluster.
 
 // who is the openstate caller c acts as for client cl: the principal its
 // Identity maps to, never squashed, on c's session if it has one, judged by
@@ -111,6 +109,13 @@ func (fs *Filesystem) Connect(ctx context.Context, c vfs.Call, info vfs.ClientIn
 	if err != nil {
 		return 0, 0, openErr(err)
 	}
+	// An NFSv4.1 client re-registers its back channel, before the reply.
+	if info.Recovery == vfs.RecoverStatus {
+		rebind := openstate.Caller{Client: id, Principal: who.Principal}
+		if err := fs.clients.Rebind(ctx, rebind, entity.NodeID{}); err != nil {
+			return 0, 0, openErr(err)
+		}
+	}
 	var host string
 	if info.Recovery == entity.RecoverNotice {
 		host = string(info.Name) // registered by name for its restart notice
@@ -167,6 +172,30 @@ func (fs *Filesystem) Owns(ctx context.Context, c vfs.Call, cl vfs.ClientID) (bo
 		return false, openErr(err)
 	}
 	return rec.Protect && rec.Owner == who.Principal, nil
+}
+
+// ChannelDown marks cl's back channel lost when the record names this node
+// as holding it, and changes nothing when it names another.
+func (fs *Filesystem) ChannelDown(ctx context.Context, c vfs.Call, cl vfs.ClientID) error {
+	ctx, done, err := fs.enter(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
+
+	rec, err := fs.clients.Record(ctx, cl)
+	if err != nil {
+		return openErr(err)
+	}
+	// decision: the node is read here and Down written in a second call, so
+	// a rebind through another node landing between them is marked down. One
+	// node never rebinds elsewhere, so nothing lands there. Move the check
+	// under open state's client step, beside the write, with the cluster.
+	if rec.Reach.Callback != (entity.NodeID{}) {
+		return nil
+	}
+
+	return openErr(fs.clients.ChannelDown(ctx, cl))
 }
 
 // Record reads the record of cl, changing nothing. A call with no session

@@ -3,6 +3,9 @@ package engine_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math/rand/v2"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -358,5 +361,166 @@ func TestAllocationStopsOnItsContext(t *testing.T) {
 	cancel()
 	if _, err := u.e.Allocation(ctx, u.share.ID, f, 0, 0); !errors.Is(err, context.Canceled) || calls != 0 {
 		t.Errorf("a cancelled Allocation answered %v after %d store calls; want context.Canceled and none", err, calls)
+	}
+}
+
+// allocModel is a file's allocation as its definition gives it, one class per
+// unit of bytes: committed data then a hole up to the size, each pending
+// operation then applied in version order.
+type allocModel struct {
+	hole []bool // per unit, past every operation's reach included
+	eof  int    // in units
+}
+
+func (m *allocModel) set(o, e int, hole bool) {
+	for i := o; i < e; i++ {
+		m.hole[i] = hole
+	}
+}
+
+// write makes [o, e) data, a hole filling any gap past the end of file.
+func (m *allocModel) write(o, e int) {
+	m.set(m.eof, o, true)
+	m.set(o, e, false)
+	m.eof = max(m.eof, e)
+}
+
+// deallocate makes [o, e) a hole within the file.
+func (m *allocModel) deallocate(o, e int) { m.set(o, min(e, m.eof), true) }
+
+// truncate moves the end of file to o, a hole filling any extension.
+func (m *allocModel) truncate(o int) {
+	m.set(m.eof, o, true)
+	m.eof = o
+}
+
+// span is the run of one class from off, stopping at off+limit for a limit
+// above 0, and empty at or past the end of file.
+func (m *allocModel) span(off, limit int) (n int, hole bool) {
+	if off >= m.eof {
+		return 0, true
+	}
+	stop := m.eof
+	if limit > 0 {
+		stop = min(stop, off+limit)
+	}
+	n = 1
+	for off+n < stop && m.hole[off+n] == m.hole[off] {
+		n++
+	}
+	return n, m.hole[off]
+}
+
+// Allocation answers, from every offset and for every limit, the run the
+// definition gives, over seeded sets of pending writes, deallocates and
+// truncates of a committed file: the span a write's quota charge is read
+// from stays exact however few of the pending operations reach the range
+// asked.
+func TestAllocationMatchesItsDefinitionOverPendingOperations(t *testing.T) {
+	const (
+		trials  = 40
+		units   = 24 // the file's reach, in units: small, so operations overlap often
+		unit    = kib
+		maxOps  = 12
+		maxLen  = 8 // the longest operation, in units
+		kinds   = 4 // write, write, deallocate, truncate: writes twice as often
+		seedLow = 7487
+	)
+	rng := rand.New(rand.NewPCG(seedLow, 0))
+	u := newUnit(t)
+	for trial := range trials {
+		data := rng.IntN(units / 2)
+		size := data + rng.IntN(units/2)
+		f := u.committed(t, fmt.Sprintf("f%d", trial), int64(data*unit), int64(size*unit))
+		m := &allocModel{hole: make([]bool, 2*units), eof: size}
+		m.set(data, size, true)
+		var applied []string
+		for v := range 1 + rng.IntN(maxOps) {
+			o := rng.IntN(units)
+			n := 1 + rng.IntN(maxLen)
+			switch rng.IntN(kinds) {
+			case 0, 1:
+				u.e.AddWriteOp(f, uint64(v+1), int64(o*unit), int64(n*unit))
+				m.write(o, o+n)
+				applied = append(applied, fmt.Sprintf("write [%d, %d)", o, o+n))
+			case 2:
+				u.e.AddOp(f, uint64(v+1), false, int64(o*unit), int64(n*unit))
+				m.deallocate(o, o+n)
+				applied = append(applied, fmt.Sprintf("deallocate [%d, %d)", o, o+n))
+			default:
+				u.e.AddOp(f, uint64(v+1), true, int64(o*unit), 0)
+				m.truncate(o)
+				applied = append(applied, fmt.Sprintf("truncate %d", o))
+			}
+		}
+		for off := range 2 * units {
+			for limit := range maxLen + 1 {
+				n, hole := m.span(off, limit)
+				sp, err := u.e.Allocation(t.Context(), u.share.ID, f, int64(off*unit), int64(limit*unit))
+				if err != nil {
+					t.Fatalf("trial %d: Allocation(%d, limit %d): %v", trial, off, limit, err)
+				}
+				got := sp.Class == entity.Hole
+				if sp.Offset != int64(off*unit) || sp.Length != int64(n*unit) || (n > 0 && got != hole) {
+					t.Fatalf("trial %d, data [0, %d) size %d then %v: Allocation(%d, limit %d) in units = [%d, +%d) hole %v; want +%d hole %v",
+						trial, data, size, applied, off, limit, sp.Offset/unit, sp.Length/unit, got, n, hole)
+				}
+			}
+		}
+	}
+}
+
+// allocationBytes is the bytes one Allocation over the first page of a file
+// holding n pending writes of a page allocates, averaged over calls: the
+// writes overwrite the first page when scattered is false, and each write
+// the next page when it is true.
+func (u *unit) allocationBytes(t *testing.T, n int, scattered bool) float64 {
+	const (
+		page  = 4 * kib
+		calls = 100
+	)
+	f := u.committed(t, fmt.Sprintf("f%d-%v", n, scattered), page, page)
+	for v := range n {
+		off := int64(0)
+		if scattered {
+			off = int64(v) * page
+		}
+		u.e.AddWriteOp(f, uint64(v+1), off, page)
+	}
+	// One goroutine, as testing.AllocsPerRun counts, so the figure is the
+	// calls' own.
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for range calls {
+		if _, err := u.e.Allocation(t.Context(), u.share.ID, f, 0, page); err != nil {
+			t.Fatalf("Allocation: %v", err)
+		}
+	}
+	runtime.ReadMemStats(&after)
+	return float64(after.TotalAlloc-before.TotalAlloc) / calls
+}
+
+// An Allocation over a page allocates as much for a file holding many pending
+// writes as for one holding few, whether they overwrite that page or each
+// write another: the operations are applied in place, painting only the
+// range asked, so a write's quota charge costs no copy of the file's pending
+// operations and no run list that grows with them.
+func TestAllocationAllocatesAlikeAtAnyPendingCount(t *testing.T) {
+	const (
+		few  = 10
+		many = 100 * few
+		// allowance is how many more bytes a call over many operations may
+		// allocate: the store's read is the same at both counts, so this is
+		// the runtime's noise, far below one pending operation per write.
+		allowance = 512
+	)
+	u := newUnit(t)
+	for _, scattered := range []bool{false, true} {
+		s, l := u.allocationBytes(t, few, scattered), u.allocationBytes(t, many, scattered)
+		if l > s+allowance {
+			t.Errorf("scattered %v: an Allocation over %d pending writes allocates %.0f bytes, over %d of them %.0f: want within %d",
+				scattered, many, l, few, s, allowance)
+		}
 	}
 }

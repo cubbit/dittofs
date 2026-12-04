@@ -71,8 +71,8 @@ func start(t *testing.T, ctx context.Context, bin string) *Server {
 // through the client; a user's password is set; a session the server ends
 // is signed in again; Reset recreates the share; a second dfs init over the
 // same installation is refused and changes nothing; after Kill and Restart
-// the share is still there; Stop ends it with exit 0, and Restart then
-// refuses.
+// the share is still there, and after Halt, which ends dfs with exit 0, and
+// Restart too; Stop ends it with exit 0, and Restart then refuses.
 func TestServer(t *testing.T) {
 	bin := buildDfs(t)
 	t.Setenv("DITTOFS_LOGGING_LEVEL", "error") // would hide the API's address from dt
@@ -141,6 +141,15 @@ func TestServer(t *testing.T) {
 	}
 	if after := state(t, s, "after the second dfs init"); !slices.Equal(after, before) {
 		t.Errorf("the second dfs init changed what the server holds:\nbefore %v\nafter  %v", before, after)
+	}
+	if err := s.Halt(); err != nil {
+		t.Fatalf("Halt: %v, want dfs stopped with exit 0", err)
+	}
+	if err := s.Restart(ctx); err != nil {
+		t.Fatalf("Restart after Halt: %v", err)
+	}
+	if got := configured(t, s, "after Halt and Restart", nil); got != reset {
+		t.Errorf("after Halt and Restart the share is %s, want %s, the one before", got, reset)
 	}
 	if err := s.Stop(); err != nil {
 		t.Errorf("Stop: %v, want dfs stopped with exit 0", err)

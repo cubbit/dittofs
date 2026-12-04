@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"fmt"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -17,8 +19,10 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
+	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
+	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
@@ -37,6 +41,28 @@ const (
 	floorGrant   = replyHead + sequenceLen // the grant CREATE_SESSION may give at least: 80
 	resultHeader = 8
 	readOverhead = 8 // READ's eof word and its data's length word
+
+	putFHLen       = wire.ResultHeadLen                // PUTFH's result is its head alone
+	readResultHead = wire.ResultHeadLen + readOverhead // READ's result before its data
+
+	readGrant = 512 << 10
+	// readFits is the data a grant of readGrant leaves a READ after SEQUENCE and
+	// PUTFH.
+	readFits = readGrant - replyHead - sequenceLen - putFHLen - readResultHead
+
+	// getattrLen is a GETATTR of the type and the size past its result head: the
+	// bitmap's count and its one word, the values' length, the type and the size.
+	getattrLen = 2*wire.XDRUnit + wire.XDRUnit + wire.XDRUnit + wire.XDRHyper
+	// getattrFits is the least grant, or cached size, that runs PUTFH and that
+	// GETATTR after SEQUENCE, with the head kept for a refused member's own.
+	getattrFits = replyHead + sequenceLen + putFHLen + wire.ResultHeadLen + getattrLen + wire.ResultHeadLen
+
+	// readdirGrant is a session's reply size for the READDIR tests, and readdirRoom
+	// the maxcount it leaves a READDIR after SEQUENCE and PUTFH: READDIR's bound is
+	// its maxcount, and its result head and the head kept for a refused member's
+	// own come out of the grant too.
+	readdirGrant = 4096
+	readdirRoom  = readdirGrant - replyHead - sequenceLen - putFHLen - wire.ResultHeadLen - wire.ResultHeadLen
 )
 
 // The codes of the test members: a member that declares a size, one that
@@ -330,7 +356,9 @@ type reply struct {
 	total   int // the whole record, the accepted header included
 }
 
-// parseReply reads a reply that holds only the operations this file sends.
+// parseReply reads a reply that holds only the operations this file sends. A
+// successful EXCHANGE_ID, CREATE_SESSION, GETATTR or READDIR result is taken as
+// the rest of the reply, so it must be the last.
 func parseReply(t *testing.T, b []byte) reply {
 	t.Helper()
 
@@ -359,8 +387,11 @@ func parseReply(t *testing.T, b []byte) reply {
 			case opSequence:
 				size = sequenceLen - resultHeader
 			case opReadish, opReadish2:
-				size = 8 + int(binary.BigEndian.Uint32(b[off+4:]))
-			case opExchangeID, opCreateSession:
+				size = readOverhead + int(binary.BigEndian.Uint32(b[off+wire.XDRUnit:])) // after eof
+			case codeRead:
+				data := int(binary.BigEndian.Uint32(b[off+wire.XDRUnit:])) // after eof
+				size = readOverhead + data + wire.Pad(data)
+			case opExchangeID, opCreateSession, codeGetAttr, codeReadDir:
 				size = len(b) - off
 			}
 		}
@@ -614,8 +645,8 @@ func TestTheCachedBudgetIsDebitedByEachMemberAndHeldAtTheBoundary(t *testing.T) 
 
 // SEQUENCE's own reply is held to the cached size under sa_cachethis: a grant
 // of exactly 80 bytes caches a lone SEQUENCE's reply, the 24 + 12 + 44 the
-// floor's account gives, and its resend is answered from the slot; 79 is
-// refused NFS4ERR_REP_TOO_BIG_TO_CACHE with nothing cached and the slot as it
+// floor's account gives, and its resend is answered from the slot; 79 and 10 are
+// each refused NFS4ERR_REP_TOO_BIG_TO_CACHE with nothing cached and the slot as it
 // was, so the same sequence ID then runs (RFC 8881 section 2.10.6.4).
 func TestSequenceIsHeldToTheCachedSize(t *testing.T) {
 	t.Run("80 caches", func(t *testing.T) {
@@ -635,19 +666,21 @@ func TestSequenceIsHeldToTheCachedSize(t *testing.T) {
 		}
 	})
 
-	t.Run("79 is refused", func(t *testing.T) {
-		n := budgetNode(t)
-		id := n.session(t, fore(1<<20, floorGrant-1, 8))
+	for _, cached := range []uint32{floorGrant - 1, 10} {
+		t.Run(fmt.Sprintf("%d is refused", cached), func(t *testing.T) {
+			n := budgetNode(t)
+			id := n.session(t, fore(1<<20, cached, 8))
 
-		n.do(t, "", seqOp(id, 1, true)).want(t, statusRepTooBigToCache, statusRepTooBigToCache)
+			n.do(t, "", seqOp(id, 1, true)).want(t, statusRepTooBigToCache, statusRepTooBigToCache)
 
-		sess, _ := n.h.Sessions.Get(protocol.SessionID(id))
-		if _, ok := sess.ReplyLen(0, 1); ok {
-			t.Error("the slot keeps a reply, want none")
-		}
+			sess, _ := n.h.Sessions.Get(protocol.SessionID(id))
+			if _, ok := sess.ReplyLen(0, 1); ok {
+				t.Error("the slot keeps a reply, want none")
+			}
 
-		n.do(t, "", seqOp(id, 1, false)).want(t, statusOK, statusOK)
-	})
+			n.do(t, "", seqOp(id, 1, false)).want(t, statusOK, statusOK)
+		})
+	}
 }
 
 // A session granted 8 operations refuses a COMPOUND of 9 at SEQUENCE, whose
@@ -926,5 +959,207 @@ func TestTableWrapsEveryMemberRowsBound(t *testing.T) {
 			t.Errorf("row %s (%d) decodes through %q, want wrapBound's closure",
 				row.Name, code, name)
 		}
+	}
+}
+
+// budgetFile makes a file of size bytes of pattern in the node's service and answers
+// its handle and its bytes.
+func budgetFile(t *testing.T, n *budgetServer, size int) (vfs.Handle, []byte) {
+	t.Helper()
+
+	mem := n.h.VFS.(*memory.Service)
+	mem.OpenToEveryone(t)
+
+	made, err := mem.Create(t.Context(), mem.Admin(), mem.Store.Root, []byte("f"), vfs.CreateArgs{
+		Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o644),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	data := pattern(size)
+	owner := vfs.Anonymous(made.Handle)
+
+	if _, err := mem.Write(t.Context(), mem.Admin(), owner, 0, data, vfs.FileSync); err != nil {
+		t.Fatal(err)
+	}
+
+	return made.Handle, data
+}
+
+// readCountOp is READ of count bytes from the start of the file, under the anonymous
+// stateid.
+func readCountOp(count uint32) []byte {
+	anonymous := make([]byte, wire.XDRUnit+len(stateid4{}.Other))
+
+	return append(words(codeRead), readArgsOf(anonymous, 0, count)...)
+}
+
+// getattrOp is GETATTR of the type and the size.
+func getattrOp() []byte {
+	return append(words(codeGetAttr), bitmap(bitType, bitSize)...)
+}
+
+// shortened is what adapter_reads_shortened_total counts, over every label.
+func shortened(t *testing.T, m *metrics.Registry) float64 {
+	t.Helper()
+
+	mfs, err := m.Registry().Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var sum float64
+
+	for _, mf := range mfs {
+		if mf.GetName() == "dittofs_adapter_reads_shortened_total" {
+			for _, mt := range mf.GetMetric() {
+				sum += mt.GetCounter().GetValue()
+			}
+		}
+	}
+
+	return sum
+}
+
+// The real READ is held to the session's reply size: a session of 512 KiB asked
+// 1 MiB of a file of 1 MiB answers the file's first 524184 bytes, eof false, in a
+// record of exactly 524288, the accepted header, the compound head, SEQUENCE's
+// result, the PUTFH result head and the READ's head, eof word and length word
+// taking 24 + 12 + 44 + 8 + 8 + 4 + 4 = 104 from it, and the short read is counted
+// once (RFC 8881 section 2.10.6.4; RFC 20 section 4.3).
+func TestTheRealReadIsShortenedToTheSessionsReplySize(t *testing.T) {
+	n := budgetNode(t)
+	h, data := budgetFile(t, n, 1<<20)
+	id := n.session(t, fore(readGrant, 0, 8))
+
+	got := n.do(t, "", seqOp(id, 1, false), putFHOp(h), readCountOp(1<<20))
+	got.want(t, statusOK, statusOK, statusOK, statusOK)
+
+	body := got.results[2].body
+	if eof := binary.BigEndian.Uint32(body); eof != 0 {
+		t.Errorf("eof is %d, want 0 for a read cut short", eof)
+	}
+
+	if count := binary.BigEndian.Uint32(body[wire.XDRUnit:]); count != readFits { // after eof
+		t.Errorf("the READ answered %d bytes, want %d", count, readFits)
+	}
+
+	if !bytes.Equal(body[readOverhead:], data[:readFits]) {
+		t.Errorf("the READ's bytes are not the file's first %d", readFits)
+	}
+
+	if got.total != readGrant {
+		t.Errorf("the record is %d bytes, want the grant of %d", got.total, readGrant)
+	}
+
+	if c := shortened(t, n.m); c != 1 {
+		t.Errorf("adapter_reads_shortened_total is %v, want 1", c)
+	}
+}
+
+// A GETATTR whose reply the session's grant cannot hold is refused before it runs,
+// NFS4ERR_REP_TOO_BIG: its bound is 24 for a type and a size, its result head 8 and
+// PUTFH's 8, with SEQUENCE's 80 and the head kept for a refused member's own 8, so
+// a grant of 127 refuses it and 128 runs it (RFC 8881 section 2.10.6.4; RFC 20
+// section 4.3).
+func TestAGetattrTheGrantCannotHoldIsRefusedBeforeItRuns(t *testing.T) {
+	n := budgetNode(t)
+	h, _ := budgetFile(t, n, 10)
+	faults := vfstest.Faults(n.h.VFS)
+	n.h.VFS = faults
+
+	refused := n.session(t, fore(getattrFits-1, 0, 8))
+
+	faults.Fail(vfs.OpGetAttr, vfs.ErrIO)
+
+	n.do(t, "", seqOp(refused, 1, false), putFHOp(h), getattrOp()).
+		want(t, statusRepTooBig, statusOK, statusOK, statusRepTooBig)
+
+	if unfired := faults.Disarm(); !slices.Equal(unfired, []vfs.Op{vfs.OpGetAttr}) {
+		t.Errorf("GETATTR ran: the faults left are %v, want [GetAttr]", unfired)
+	}
+
+	if c := shortened(t, n.m); c != 0 {
+		t.Errorf("adapter_reads_shortened_total is %v after a refusal, want 0", c)
+	}
+
+	fits := n.session(t, fore(getattrFits, 0, 8))
+
+	got := n.do(t, "", seqOp(fits, 1, false), putFHOp(h), getattrOp())
+	got.want(t, statusOK, statusOK, statusOK, statusOK)
+
+	if got.total > getattrFits {
+		t.Errorf("the record is %d bytes, past the grant of %d", got.total, getattrFits)
+	}
+}
+
+// The same GETATTR under sa_cachethis is held to the cached size: a cached size
+// of 127 refuses it NFS4ERR_REP_TOO_BIG_TO_CACHE before it runs and 128 runs it,
+// in a session whose grant holds it either way (RFC 8881 section 2.10.6.4).
+func TestAGetattrTheCachedSizeCannotHoldIsRefusedBeforeItRuns(t *testing.T) {
+	n := budgetNode(t)
+	h, _ := budgetFile(t, n, 10)
+	faults := vfstest.Faults(n.h.VFS)
+	n.h.VFS = faults
+
+	refused := n.session(t, fore(1<<20, getattrFits-1, 8))
+
+	faults.Fail(vfs.OpGetAttr, vfs.ErrIO)
+
+	n.do(t, "", seqOp(refused, 1, true), putFHOp(h), getattrOp()).
+		want(t, statusRepTooBigToCache, statusOK, statusOK, statusRepTooBigToCache)
+
+	if unfired := faults.Disarm(); !slices.Equal(unfired, []vfs.Op{vfs.OpGetAttr}) {
+		t.Errorf("GETATTR ran: the faults left are %v, want [GetAttr]", unfired)
+	}
+
+	fits := n.session(t, fore(1<<20, getattrFits, 8))
+
+	got := n.do(t, "", seqOp(fits, 1, true), putFHOp(h), getattrOp())
+	got.want(t, statusOK, statusOK, statusOK, statusOK)
+
+	if got.total > getattrFits {
+		t.Errorf("the record is %d bytes, past the cached size of %d", got.total, getattrFits)
+	}
+}
+
+// readdirOp is READDIR from the start of the directory, asking for the type
+// and the size of each entry, with maxcount as its reply size.
+func readdirOp(maxcount uint32) []byte {
+	return append(words(codeReadDir), readdirCall(0, 0, maxcount, bitType, bitSize)...)
+}
+
+// A READDIR whose maxcount the session's grant cannot hold is refused before it
+// runs, NFS4ERR_REP_TOO_BIG, while SEQUENCE and PUTFH answer OK: its bound is its
+// maxcount, whatever the room, so a maxcount of readdirRoom runs and one byte more
+// is refused (RFC 8881 section 2.10.6.4; RFC 20 section 4.3).
+func TestAReaddirTheGrantCannotHoldIsRefusedBeforeItRuns(t *testing.T) {
+	n := budgetNode(t)
+	budgetFile(t, n, 10)
+	root := n.h.VFS.(*memory.Service).Store.Root
+	faults := vfstest.Faults(n.h.VFS)
+	n.h.VFS = faults
+
+	sess := n.session(t, fore(readdirGrant, 0, 8))
+
+	faults.Fail(vfs.OpReadDir, vfs.ErrIO)
+
+	n.do(t, "", seqOp(sess, 1, false), putFHOp(root), readdirOp(readdirRoom+1)).
+		want(t, statusRepTooBig, statusOK, statusOK, statusRepTooBig)
+
+	if unfired := faults.Disarm(); !slices.Equal(unfired, []vfs.Op{vfs.OpReadDir}) {
+		t.Errorf("READDIR ran: the faults left are %v, want [ReadDir]", unfired)
+	}
+
+	if c := shortened(t, n.m); c != 0 {
+		t.Errorf("adapter_reads_shortened_total is %v after a refusal, want 0", c)
+	}
+
+	got := n.do(t, "", seqOp(sess, 2, false), putFHOp(root), readdirOp(readdirRoom))
+	got.want(t, statusOK, statusOK, statusOK, statusOK)
+
+	if got.total > readdirGrant {
+		t.Errorf("the record is %d bytes, past the grant of %d", got.total, readdirGrant)
 	}
 }

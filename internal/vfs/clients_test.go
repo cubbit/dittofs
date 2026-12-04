@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/metadata/kv"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/vfs"
@@ -1802,5 +1804,144 @@ func TestATwoStepConnectWithNoProposalRebindsTheHeldID(t *testing.T) {
 	_, found, _, err := s.ClientByName(ctx, as, entity.ProtocolNFSv4, gone.Name)
 	if err != nil || found {
 		t.Errorf("after the refused rebind: found %v, %v; want no record", found, err)
+	}
+}
+
+// Only the Connect of a client whose Recovery is status, an NFSv4.1 one's,
+// re-registers a back channel: an SMB client's next Connect, or an NFSv4.0
+// client's, leaves a lost channel's mark as it is.
+func TestOnlyAStatusClientsConnectClearsAChannelDown(t *testing.T) {
+	s := newShares(t, nil, nil)
+	alice := s.user(t, "alice", "1000", s.share, entity.AccessReadWrite)
+	ctx := t.Context()
+	down := func(t *testing.T, c vfs.Call, id vfs.ClientID, after string) {
+		t.Helper()
+
+		if rec, err := s.Record(ctx, c, id); err != nil || !rec.Reach.Down {
+			t.Errorf("the record after %s: Reach %+v, %v; want Down still set",
+				after, rec.Reach, err)
+		}
+	}
+
+	c := signedIn(alice.Principal, 1)
+	id, _, err := s.Connect(ctx, c, smb("alice-pc", 1), &vfstest.Callbacks{})
+	s.must(t, err)
+	s.must(t, s.ChannelDown(ctx, c, id))
+
+	again, _, err := s.Connect(ctx, signedIn(alice.Principal, 2), smb("alice-pc", 1),
+		&vfstest.Callbacks{})
+	if err != nil || again != id {
+		t.Fatalf("the SMB client's next Connect answered %v, %v; want %v", again, err, id)
+	}
+
+	down(t, c, id, "an SMB Connect")
+
+	c = s.as(t, 1000, inLab)
+	info := vfs.ClientInfo{
+		Protocol: entity.ProtocolNFSv4, Name: []byte("v40"), Boot: [8]byte{1},
+		Recovery: entity.RecoverRefusal,
+	}
+	p, err := s.Propose(ctx, c, info)
+	s.must(t, err)
+
+	info.Proposal = &p
+	id, _, err = s.Connect(ctx, c, info, &vfstest.Callbacks{})
+	s.must(t, err)
+	s.must(t, s.ChannelDown(ctx, c, id))
+
+	info.Proposal, info.HeldID = nil, id
+	if again, _, err := s.Connect(ctx, c, info, &vfstest.Callbacks{}); err != nil || again != id {
+		t.Fatalf("the NFSv4.0 client's rebinding Connect answered %v, %v; want %v", again, err, id)
+	}
+
+	down(t, c, id, "an NFSv4.0 Connect")
+}
+
+// An NFSv4.1 Connect whose rebind the store refuses answers the failure, not
+// a success with the lost channel's mark still set; once the store recovers,
+// the next Connect clears it.
+func TestAConnectWhoseRebindFailsAnswersTheFailure(t *testing.T) {
+	db := &failKV{}
+	s := startShares(t, newFixtureOver(t, Deps{}, metadatatest.NewFS(t,
+		func(tb testing.TB) kv.KV { db.KV = memKV(tb); return db })), nil)
+	s.user(t, "alice", "1000", s.share, entity.AccessReadWrite)
+	ctx := t.Context()
+	info := vfs.ClientInfo{
+		Protocol: entity.ProtocolNFSv4,
+		Name:     []byte("laptop"),
+		Boot:     [8]byte{1},
+		Recovery: entity.RecoverStatus,
+	}
+	c, _ := s.connected(t, s.as(t, 1000, inLab), info)
+	s.must(t, s.ChannelDown(ctx, c, c.Client))
+	info.HeldID = c.Client
+
+	boom := errors.New("disk gone")
+
+	db.failing(func(update bool) error {
+		if update && onStack("openstate.clients.Rebind") {
+			return boom
+		}
+
+		return nil
+	})
+
+	if _, _, err := s.Connect(ctx, c, info, &vfstest.Callbacks{}); err == nil {
+		t.Errorf("a Connect whose rebind the store refused succeeded, want it to fail")
+	}
+
+	db.failing(nil)
+
+	if rec, err := s.Record(ctx, c, c.Client); err != nil || !rec.Reach.Down {
+		t.Errorf("the record after the failed rebind: Reach %+v, %v; want Down still set",
+			rec.Reach, err)
+	}
+
+	if _, _, err := s.Connect(ctx, c, info, &vfstest.Callbacks{}); err != nil {
+		t.Fatalf("the Connect once the store recovered: %v", err)
+	}
+
+	if rec, err := s.Record(ctx, c, c.Client); err != nil || rec.Reach.Down {
+		t.Errorf("the record after the next Connect: Reach %+v, %v; want Down clear",
+			rec.Reach, err)
+	}
+}
+
+// A ChannelDown whose write the store refuses answers the failure, so the
+// node holding the channel never takes a mark that was not written for one
+// that was; the record keeps Down clear.
+func TestAChannelDownWhoseWriteFailsAnswersTheFailure(t *testing.T) {
+	db := &failKV{}
+	s := startShares(t, newFixtureOver(t, Deps{}, metadatatest.NewFS(t,
+		func(tb testing.TB) kv.KV { db.KV = memKV(tb); return db })), nil)
+	s.user(t, "alice", "1000", s.share, entity.AccessReadWrite)
+	ctx := t.Context()
+	info := vfs.ClientInfo{
+		Protocol: entity.ProtocolNFSv4,
+		Name:     []byte("laptop"),
+		Boot:     [8]byte{1},
+		Recovery: entity.RecoverStatus,
+	}
+	c, _ := s.connected(t, s.as(t, 1000, inLab), info)
+
+	boom := errors.New("disk gone")
+
+	db.failing(func(update bool) error {
+		if update && onStack("openstate.clients.ChannelDown") {
+			return boom
+		}
+
+		return nil
+	})
+
+	if err := s.ChannelDown(ctx, c, c.Client); err == nil {
+		t.Errorf("a ChannelDown whose write the store refused answered nil, want the failure")
+	}
+
+	db.failing(nil)
+
+	if rec, err := s.Record(ctx, c, c.Client); err != nil || rec.Reach.Down {
+		t.Errorf("the record after the refused ChannelDown: Reach %+v, %v; want Down clear",
+			rec.Reach, err)
 	}
 }

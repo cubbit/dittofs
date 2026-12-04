@@ -168,10 +168,12 @@ func (h *Handlers) fromRecord(
 		return createSessionRes{}, false, &vfs.StateError{Kind: vfs.StateStaleClient}
 	}
 
+	// Under SP4_MACH_CRED another principal, or a caller that does not prove
+	// the machine, is refused before AddSession, so nothing is stored for it.
 	if stored.Protect {
 		err := h.ownsClient(ctx, r.Call, stored.ID)
 		if errors.Is(err, &vfs.StateError{Kind: vfs.StateNotYours}) {
-			err = errAccess // CREATE_SESSION's status for it, not WRONG_CRED
+			err = &vfs.StateError{Kind: vfs.StateClientInUse} // CREATE_SESSION's status for it, not WRONG_CRED
 		}
 
 		if err != nil {

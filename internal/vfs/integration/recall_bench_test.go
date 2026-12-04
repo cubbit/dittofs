@@ -254,6 +254,7 @@ func benchRecallForced(b *testing.B) {
 	// The table's timer armed its first sweep when the composition started
 	// open state; this sweep leaves it armed again, its goroutine waiting.
 	f.sweep(b, clock, openstate.SweepEvery)
+	removed := f.nc.e.Stats().RemovalRuns[removalDone]
 	rec := stress.NewRecorder()
 	round := 0
 	for b.Loop() {
@@ -308,6 +309,8 @@ func benchRecallForced(b *testing.B) {
 		if err := f.svc.Destroy(ctx, holder, holder.Client); err != nil {
 			b.Fatalf("round %d: destroy the holder: %v", round, err)
 		}
+		removed++
+		f.awaitRemoved(b, round, removed)
 		round++
 		b.StartTimer()
 	}
@@ -339,6 +342,36 @@ func awaitSweep(b *testing.B, armed <-chan struct{}) {
 	case <-armed:
 	case <-time.After(recallBound):
 		b.Fatalf("no sweep armed its next within %v", recallBound)
+	}
+}
+
+// removalDone is engine_removal_runs_total's label for a removal run that
+// finished its file's removal.
+const removalDone = "done"
+
+// removalPoll is the pause between two looks at the engine's removal runs.
+const removalPoll = time.Millisecond
+
+// awaitRemoved waits, off the clock, until the engine's removal loop has
+// finished want removals, the round's file's the last, so the removal's store
+// writes are not in flight when the next round moves the clock. The engine's
+// self-fence reads the same clock: a write transaction outstanding across a
+// move of recallLeadIn reads as one outstanding that long with no commit,
+// past the fence's bound, and the fenced node refuses the next round's write
+// once the grant is revoked.
+func (f *recallFixture) awaitRemoved(b *testing.B, round int, want int64) {
+	b.Helper()
+	backstop := time.After(recallBound)
+	for {
+		got := f.nc.e.Stats().RemovalRuns[removalDone]
+		if got >= want {
+			return
+		}
+		select {
+		case <-backstop:
+			b.Fatalf("round %d: %d removals finished within %v, want %d", round, got, recallBound, want)
+		case <-time.After(removalPoll):
+		}
 	}
 }
 

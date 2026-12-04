@@ -151,6 +151,7 @@ func Run(t *testing.T, open Opener) {
 		{"RenameLoopRace", testRenameLoopRace},
 		{"RenameOverRacesCreate", testRenameOverRacesCreate},
 		{"DeleteShareMark", testDeleteShareMark},
+		{"ShareLive", testShareLive},
 		{"DeleteShareRacesRename", testDeleteShareRacesRename},
 		{"ShareTags", testShareTags},
 		{"VersionFloor", testVersionFloor},

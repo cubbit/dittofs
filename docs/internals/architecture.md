@@ -2,10 +2,11 @@
 
 This document provides a deep dive into DittoFS's architecture, design patterns, and internal implementation.
 
-> **On this branch no file protocol is served.** The node builds the NFS and SMB
-> adapters of [RFC 20](rfcs/rfc-20-adapters.md) over `vfs.Service`, but their
-> operation tables hold no file operation (see [Data path](#data-path)). The adapter
-> sections below that describe NFS and SMB state machines describe the protocol
+> **On this branch NFS is served and SMB is not.** The node builds the NFS and SMB
+> adapters of [RFC 20](rfcs/rfc-20-adapters.md) over `vfs.Service`. The NFS adapter
+> serves NFSv3 with MOUNT, NLM and NSM, and NFSv4.0 to 4.2, once enabled; SMB's
+> operation table holds no file operation yet (see [Data path](#data-path)). The
+> adapter sections below that describe SMB's state machines describe the protocol
 > design, not code this branch runs.
 
 **Storage terms used throughout** (see the [Glossary](../guide/glossary.md) for protocol and security terms):
@@ -143,8 +144,8 @@ else.
 `node.New` (`internal/node/node.go`) builds the engine and `vfs.Service` over
 it, and `vfs.Service`'s Read, Write and Commit read and write file content
 through the engine (`internal/vfs/data.go`). NFSv3's `READ`, `WRITE` and
-`COMMIT` (`internal/adapter/nfs/ops/v3`) are the first handlers that serve that
-path; a procedure a table lacks answers `PROC_UNAVAIL`, and SMB has no file
+`COMMIT` (`internal/adapter/nfs/ops/v3`) and NFSv4's (`internal/adapter/nfs/ops/v4`)
+serve that path; a procedure a table lacks answers `PROC_UNAVAIL`, and SMB has no file
 operations until RFC 20's file operations land.
 
 The journal devices come from the bootstrap's `journals`. A file that still

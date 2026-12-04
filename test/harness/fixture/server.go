@@ -623,17 +623,40 @@ func (s *Server) Kill() error {
 	return nil
 }
 
-// Restart starts dfs again over the installation a Kill left, and signs in
-// again.
+// Halt stops dfs's group as Stop does, SIGTERM and stopGrace to exit before
+// SIGKILL, but leaves its installation for Restart: a clean stop, where
+// Kill's is a crash. It returns an error, and leaves dfs not restartable,
+// when dfs had already exited on its own, as Kill does; and an error when
+// dfs did not exit zero on the signal, after which Restart may still start
+// it.
+func (s *Server) Halt() error {
+	select {
+	case <-s.exited:
+		return fmt.Errorf("dfs exited on its own before Halt (%v); its output is %s", s.err, s.log.Name())
+	default:
+	}
+	stopGroup(s.cmd, false)
+	select {
+	case <-s.exited:
+	case <-time.After(cmp.Or(s.grace, stopGrace)):
+		stopGroup(s.cmd, true)
+		<-s.exited
+	}
+	s.killed = true
+	return stopResult(false, s.err, s.log.Name())
+}
+
+// Restart starts dfs again over the installation a Kill or a Halt left, and
+// signs in again.
 //
 // ponytail: a mounted share is left as it was. The node binds a new NFS
 // port, so the mount still names the old one, as it does a dead server after
 // Kill, and Reset's new share has new handles. No cell mounts and then kills
-// or resets; remount in each once one does. It refuses a dfs that Kill didn't end, or a server Stop ended, so it
+// or resets; remount in each once one does. It refuses a dfs that neither Kill nor Halt ended, or a server Stop ended, so it
 // never leaves a dfs that nothing stops.
 func (s *Server) Restart(ctx context.Context) error {
 	if !s.killed || s.stopDone {
-		return errors.New("Restart follows a Kill, before Stop")
+		return errors.New("Restart follows a Kill or a Halt, before Stop")
 	}
 	return s.run(ctx)
 }

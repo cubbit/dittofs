@@ -162,14 +162,21 @@ func TestEveryConfigSeriesIsOnTheNodeRegistry(t *testing.T) {
 		}
 	}
 
-	if got := formatGauges(t, reg, "format_active_version"); !maps.Equal(
-		got,
-		map[string]float64{"store": float64(h.Store().Format())},
-	) {
+	// A fresh installation records no active entry, so every format but the
+	// store's reads as its first version (RFC 13 §5.5).
+	active := map[string]float64{}
+	for f := range settings.Versions() {
+		active[f.String()] = float64(f.FirstVersion())
+	}
+
+	active["store"] = float64(h.Store().Format())
+
+	if got := formatGauges(t, reg, "format_active_version"); !maps.Equal(got, active) {
 		t.Errorf(
-			"format_active_version after Start: got %v, want the store's format alone, at %d",
+			"format_active_version after Start: got %v, want the store's format and "+
+				"every other format's first version: %v",
 			got,
-			h.Store().Format(),
+			active,
 		)
 	}
 }

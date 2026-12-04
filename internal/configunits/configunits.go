@@ -5,10 +5,10 @@
 // of the code use: a value valid in the configuration is the same wherever
 // it is written, so Appendix B's units are matched exactly as listed.
 //
-// Every parse names the cause of its refusal: not a number, no unit, an
-// unknown unit, a fraction, or an overflow. No cause prints the value: the
-// caller knows which key it refused and decides, since a value is printed
-// only for a key that holds no secret.
+// Every parse names the cause of its refusal: not a number, a leading zero,
+// no unit, an unknown unit, a fraction, or an overflow. No cause prints the
+// value: the caller knows which key it refused and decides, since a value is
+// printed only for a key that holds no secret.
 package configunits
 
 import (
@@ -22,6 +22,9 @@ import (
 // ErrNotANumber refuses a value with no number in it: empty, or a sign
 // where a digit belongs.
 var ErrNotANumber = errors.New("names no number")
+
+// ErrLeadingZero refuses a size whose number starts with a zero.
+var ErrLeadingZero = errors.New("names a number with a leading zero")
 
 // ErrNoUnit refuses a value that ends after its number: a bare number in
 // the file's form, or a duration part with nothing behind it.
@@ -85,6 +88,24 @@ func leadingDigits(v string) (uint64, string, error) {
 	return n, v[i:], nil
 }
 
+// sizeDigits is leadingDigits for a size, whose number has no leading zero
+// (RFC 13 Appendix B): 0 alone is zero, 0512 is refused, before any check
+// of what follows it. A duration's parts keep leadingDigits, since 05s is a
+// valid duration.
+//
+// decision: a size stored with a leading zero before this grammar is refused,
+// not read as the number it would be: a reader of the old grammar beside the
+// new one would be two grammars for one value. Reconcile holds the stored
+// row's whole section back, with no value at all where the section never ran.
+// Accepted since such a row is unlikely.
+func sizeDigits(v string) (uint64, string, error) {
+	if len(v) > 1 && v[0] == '0' && v[1] >= '0' && v[1] <= '9' {
+		return 0, "", ErrLeadingZero
+	}
+
+	return leadingDigits(v)
+}
+
 // ParseFileSize reads a size as Appendix B writes it: one whole number and
 // one unit, exactly as listed. The whole file form travels as a string, in
 // the host's file and in a record alike. A bare number is refused, since
@@ -92,7 +113,7 @@ func leadingDigits(v string) (uint64, string, error) {
 // a byte count is valid only as a JSON number, which ParseRecordSizeBytes
 // reads; a quoted 512 reaches this function and is refused the same way.
 func ParseFileSize(v string) (uint64, error) {
-	n, rest, err := leadingDigits(v)
+	n, rest, err := sizeDigits(v)
 	if err != nil {
 		return 0, err
 	}
@@ -123,7 +144,7 @@ func ParseFileSize(v string) (uint64, error) {
 // int64. A quoted 512 never reaches this function; if it did, the record's
 // codec would have taken it for a string and handed it to ParseFileSize.
 func ParseRecordSizeBytes(v string) (uint64, error) {
-	n, rest, err := leadingDigits(v)
+	n, rest, err := sizeDigits(v)
 	if err != nil {
 		return 0, err
 	}
@@ -137,6 +158,25 @@ func ParseRecordSizeBytes(v string) (uint64, error) {
 	}
 
 	return n, nil
+}
+
+// sizeUnitsLargestFirst are the units FormatSize tries, by size, a binary
+// and a decimal unit compared alike: TiB is above TB, KiB above KB.
+var sizeUnitsLargestFirst = []string{"TiB", "TB", "GiB", "GB", "MiB", "MB", "KiB", "KB"}
+
+// FormatSize writes n as a size of RFC 13 Appendix B that ParseFileSize
+// reads back to n: the largest unit that divides it exactly, no decimal
+// point, and 0B for zero.
+func FormatSize(n uint64) string {
+	if n != 0 {
+		for _, u := range sizeUnitsLargestFirst {
+			if n%fileSizeUnits[u] == 0 {
+				return strconv.FormatUint(n/fileSizeUnits[u], 10) + u
+			}
+		}
+	}
+
+	return strconv.FormatUint(n, 10) + "B"
 }
 
 // ParseDuration reads a duration as RFC 13 Appendix B writes it: one or

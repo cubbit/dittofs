@@ -1,0 +1,23 @@
+{
+  "rfc": {
+    "number": 3,
+    "title": "the syncer",
+    "path": "docs/internals/rfcs/rfc-3-syncer.md",
+    "commit": "8e5f26c26d39acc52854893b578364860561d1e6",
+    "status": "draft"
+  },
+  "terms": {
+    "known": [
+      "share", "node", "engine", "journal", "offer", "offload", "dirty", "fill", "evict",
+      "residency", "chunk", "block", "block-plan", "block-name", "put-attempt", "put-intent",
+      "remote-tier", "remote-block-store", "namespace", "gc", "speculator", "carver", "sync"
+    ],
+    "new": [
+      "syncer", "uploader", "fetcher", "flow",
+      "worker-pool", "demand", "background", "speculation",
+      "joined-fetch", "unknown-outcome", "retry-budget", "throttle-limit",
+      "throughput-floor", "store-health", "probe", "readmission-backoff"
+    ],
+    "conflicts": ["syncer", "flow", "store-health", "background"]
+  }
+}

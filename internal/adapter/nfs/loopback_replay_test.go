@@ -1098,6 +1098,67 @@ func TestACallTheCloseCutShortRunsAgain(t *testing.T) {
 	}
 }
 
+// An NFSv4.0 COMPOUND whose one cacheable member the close cut short, the
+// member answering the context's own error, has no result either: it is never
+// kept as NFS4ERR_SERVERFAULT, and its retransmission on a new connection runs
+// the member again and is answered its success (RFC 20 section 6.5).
+func TestACompoundTheCloseCutShortRunsAgain(t *testing.T) {
+	started := make(chan struct{})
+
+	var cancelled uint32 // the code of a member that answers the close's cancel, after a Create
+
+	mem, d, srv := replaying(t, allVersions, func(s *replayShape) {
+		row := cancelledRow(s.mem, started)
+		row.Versions = core.Range{First: 0, Last: 2}
+		cancelled = s.free()
+		s.member(cancelled, row)
+	})
+	addr := serving(t, srv)
+	c1 := client(t, addr)
+
+	hits := recorded(t, d.Metrics, "adapter_replay_hits_total", "nfs3")
+	base := inFlight(t, d.Metrics)
+
+	xid := uint32(33)
+	call := compoundCall(0, cancelled)
+	call.XID = &xid
+
+	ctx := within(t)
+	first := sendAsync(ctx, t, c1, call)
+
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("the member never began")
+	}
+
+	if err := c1.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := <-first; got.err == nil {
+		t.Errorf("the abandoned call was answered %+v, want nothing", got.reply)
+	}
+
+	settled(t, d.Metrics, base)
+
+	again, err := client(t, addr).Do(within(t), call)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if again.Denied || again.Stat != 0 || len(again.Body) < 4 ||
+		binary.BigEndian.Uint32(again.Body) != 0 {
+		t.Errorf("the retransmission was answered %+v, want the COMPOUND's NFS4_OK", again)
+	}
+
+	wantCreates(t, "the compound cut short", mem, 2)
+
+	if got := recorded(t, d.Metrics, "adapter_replay_hits_total", "nfs3") - hits; got != 0 {
+		t.Errorf("the cache counted %v hits, want none", got)
+	}
+}
+
 // heldThenResent sends the AUTH_SYS NFSv3 procedure proc over an empty
 // directory anyone may change, args naming it by its handle, holds its call of
 // op at the service, closes its connection, which lets the call through to the

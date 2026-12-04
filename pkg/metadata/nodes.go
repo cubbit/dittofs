@@ -82,8 +82,9 @@ func errZeroNode() error { return merrs.NewInvalidArgumentError("a node record n
 // this start has raised it. The zero node ID, roles other than both, and a
 // version range whose minimum is above its maximum, are refused. So is an
 // active version of the installation outside node's range for its format,
-// or of a format node registers no range for, in the transaction that
-// writes the record, which is then left as it was (RFC 13 §5.5).
+// a format with no entry reading as its first version, or of a format node
+// registers no range for, in the transaction that writes the record, which
+// is then left as it was (RFC 13 §5.5).
 func (n Nodes) RegisterNode(ctx context.Context, node entity.Node) (rec entity.Node, err error) {
 	if node.ID == (entity.NodeID{}) {
 		return rec, errZeroNode()
@@ -124,10 +125,17 @@ func (n Nodes) RegisterNode(ctx context.Context, node entity.Node) (rec entity.N
 
 // admits refuses an active version outside its format's range in formats,
 // and one of a format formats holds no range for, naming the format and
-// both versions. It reads only its arguments, so a retried transaction
-// compares again what its retry read. Active never holds the store format,
-// whose version is \x00format's; an entry for it would be compared like
-// any other.
+// both versions. A format formats holds a range for and active holds no
+// entry for is compared at its first version (RFC 13 §5.5), except the
+// store format, whose version is \x00format's. It reads only its
+// arguments, so a retried transaction compares again what its retry read.
+// Active never holds the store format; an entry for it would be compared
+// like any other.
+//
+// decision: a format with no active entry is compared only when formats holds
+// a range for it, so a node that registers none passes: an absent entry alone
+// is not a refusal (RFC 13 §5.5). Ceiling: once a format exists that an older
+// binary does not know, an absent entry no longer means "no data" of it.
 //
 // ponytail: one comparison per format, on a single node. Ceiling: a second
 // node, or a format's second version. Upgrade path: the call that raises a
@@ -136,8 +144,10 @@ func admits(
 	formats map[entity.Format]entity.VersionRange,
 	active map[entity.Format]uint32,
 ) error {
-	for _, f := range slices.Sorted(maps.Keys(active)) {
-		v := active[f]
+	versions := entity.ActiveVersions(active, formats)
+
+	for _, f := range slices.Sorted(maps.Keys(versions)) {
+		v := versions[f]
 
 		r, ok := formats[f]
 		switch {
