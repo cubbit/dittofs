@@ -331,7 +331,7 @@ func repackAll(t *testing.T, f *journaltest.Fixture, scope journal.RepackScope) 
 			time.Sleep(time.Millisecond)
 		}
 	}
-	t.Fatal("repack kept freeing storage after 256 passes")
+	t.Fatal("repack at capacity bought no headroom: it kept freeing storage after 256 passes")
 	return 0
 }
 
@@ -1006,16 +1006,17 @@ func TestRFC1B_RepackAtCapacity(t *testing.T) {
 		t.Fatal("repack at capacity, over segments a third released, freed nothing")
 	}
 	// The write after the repack is the row's proof the freed storage is
-	// spendable, and under the known candidacy defect (#7260) it is not
-	// either way the defect stops: the loop churns copies to its 256-pass
-	// fatal, or it ends with the last copies holding the space the freed
-	// count claims and the headroom refuses this write. One entry one
-	// message: the known row grades the defect under the fatal's words, so
-	// the refused stop is routed under them too.
+	// spendable, and under the known candidacy defect it is not, either
+	// way that defect stops: the loop churns full copies to its 256-pass
+	// fatal, or it ends first with the last copies holding the space the
+	// freed count claims and the headroom refuses this write. Both stops
+	// share what they mean — storage freed on paper, none of it spendable
+	// — so both carry the same graded prefix and the known row matches
+	// whichever runs.
 	_, werr := tryWrite(t, f.Share(0), journaltest.File(0), 1<<30, pattern("after-repack", 128<<10))
 	var ns *journal.NoSpaceError
 	if errors.As(werr, &ns) && ns.Limit == journal.LimitHeadroom {
-		t.Fatalf("repack kept freeing storage after 256 passes (here its freed storage bought no headroom for the one write after it: %v)", werr)
+		t.Fatalf("repack at capacity bought no headroom: its freed storage did not admit the one write after it: %v", werr)
 	}
 	if werr != nil {
 		t.Fatalf("the write after a repack at capacity: %v", werr)
