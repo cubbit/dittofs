@@ -66,8 +66,8 @@ var registry = struct {
 // one per identity — and none is ever freed. Upgrade to freeing it when a
 // journal is forgotten if a process ever opens thousands.
 type dirState struct {
-	// decision: mu is a leaf mutex over gen and failed, held for a counter
-	// step or a list update and never across I/O; it is outside the six lock
+	// decision: mu is a leaf mutex over gen, failed and failedWindows, held
+	// for a counter step or a list update and never across I/O; it is outside the six lock
 	// domains.
 	mu     sync.Mutex
 	gen    uint64
@@ -79,6 +79,12 @@ type dirState struct {
 	// not the failed list: that one names sequence numbers whose loss record
 	// could not be appended and excludes them at the open's rebuild, which
 	// would drop the re-appended records of this window, sharing its numbers.
+	//
+	// ponytail: it grows by one entry per failed window for the life of the
+	// process and is never pruned, safe only because a segment id is never
+	// re-adopted, so a stale entry names no later segment. Upgrade to
+	// dropping an entry once its segment is unlinked, when a directory with a
+	// long history of failed windows shows up in a heap profile.
 	failedWindows []core.SegmentID
 
 	// pieces holds every (dropped seq, extent) a Lose or a Place on the
