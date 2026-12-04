@@ -18,8 +18,10 @@ import (
 // backCallDeadline is when a call on the back channel ends: a call
 // unanswered 35 s after its first sending is dropped and its slot retired
 // (RFC 24 section 5.1). It is checked where this node comes to touch a held
-// call again, at a bind and at a close's re-send on another connection; the
-// sweep that ends a call no one touches is the registry's.
+// call again, at a bind and at a close's re-send on another connection. A call
+// in flight on a live connection is not touched: the registry's sweep that
+// ends it is T10.6's, so until it lands a client that never answers keeps its
+// slots busy.
 const backCallDeadline = 35 * time.Second
 
 // msgTypeCall and msgTypeReply are an ONC RPC record's message-type words
@@ -291,12 +293,27 @@ func (b *BackChannel) wakeLocked() {
 }
 
 // takeLocked returns a usable slot's index, one the client's last answer
-// still allows it to send on and that is free now. A popped index the
-// client will not take any more goes to the parked list, so no usable slot
-// is lost waiting for one that is not.
+// still allows it to send on and that is free now, taken without waiting: it
+// holds the channel's mutex, and a waiting Send receives from the free slots
+// with none. A popped index the client will not take any more goes to the
+// parked list, so no usable slot is lost waiting for one that is not.
 func (b *BackChannel) takeLocked() (int, bool) {
 	for n := len(b.free); n > 0; n-- {
-		idx := <-b.free
+		if b.afterFreeLen != nil {
+			b.afterFreeLen()
+		}
+
+		var idx int
+
+		select {
+		case idx = <-b.free:
+		default:
+			// A Send waiting for a slot took it first, and a receive that
+			// blocked here would hold the channel's mutex, which that
+			// waiter needs next.
+			return 0, false
+		}
+
 		if uint32(idx) <= b.target {
 			return idx, true
 		}
@@ -394,7 +411,8 @@ func (b *BackChannel) cancelLocked(idx int) {
 //
 // decision: a send that finds no usable slot waits on its caller's goroutine
 // for a slot to free or its context to end, the free slots' buffered
-// channel handing freed slots to its waiters in arrival order; the adapter
+// channel handing a freed slot to the waiter that has waited longest, or to
+// a Send that never waited and takes it first; the adapter
 // holds a pending call in no queue of its own and gives it no goroutine,
 // so the wait ends by the caller's deadline (RFC 24 section 5.1), or
 // sooner once no slot can come: the channel turned silent or lost its last
@@ -444,6 +462,10 @@ func (b *BackChannel) open(ctx context.Context) (int, error) {
 	wake := b.waitLocked()
 
 	b.mu.Unlock()
+
+	if b.beforeWait != nil {
+		b.beforeWait()
+	}
 
 	for {
 		var idx int
@@ -545,7 +567,7 @@ func (b *BackChannel) dispatchLocked(idx int, ops []cb.Argop) error {
 
 		// The close's cleanup did not take the call first: the write fault
 		// is the sender's own, and the slot is free for the next call.
-		if b.tab[idx].call == e && e.c != nil {
+		if b.tab[idx].call == e && e.c == p.c {
 			b.cancelLocked(idx)
 		}
 

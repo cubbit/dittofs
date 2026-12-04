@@ -26,7 +26,10 @@ type BackChannel struct {
 	// cl is the client's own back-channel lock, taken by a bind before any
 	// list of its own, so a closing connection's cleanup completes before
 	// the client's next bind replaces it. A channel built outside the
-	// sessions owns its own.
+	// sessions owns its own. The order of the locks is cl, the connection's
+	// Bound.mu, mu, then Bound.xmu. Bind and Unbind call Conn.Send with cl
+	// held, which is safe because Conn.Send only queues the message on the
+	// connection's writer and never waits for it (core/writer.go, put).
 	cl     *sync.Mutex
 	conns  []backPair
 	tab    []backSlot
@@ -41,6 +44,13 @@ type BackChannel struct {
 	wake chan struct{}
 	// ended is set by the session's end, after which nothing binds.
 	ended bool
+
+	// afterFreeLen and beforeWait are set by tests only: the first runs in
+	// takeLocked between its read of the free slots' count and its receive,
+	// the second in open once a Send has registered to wait, before it
+	// receives.
+	afterFreeLen func()
+	beforeWait   func()
 }
 
 // backPair is one connection bound to the back channel: the connection, the
@@ -106,8 +116,9 @@ func NewBackChannel(
 // cleanup completes, or the bind does and the cleanup then takes what it
 // bound. A first binding of the pair takes the connection's idle-timeout
 // hold and a re-binding takes no second one; the calls the channel holds
-// from a connection that closed are dropped past their deadline and sent
-// on c before any new call, under an XID w issues.
+// from a connection that closed are dropped past their deadline and queued
+// on c once the channel's mutex is released, under an XID w issues, so a
+// new call can queue on c ahead of them, on another slot.
 //
 // decision: under SP4_NONE whoever knows a session's ID can bind a
 // connection to its back channel and so receive its recalls, since the

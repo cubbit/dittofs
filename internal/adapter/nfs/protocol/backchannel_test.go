@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/ops/cb"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 )
 
 // A back channel the client offered no slot for is no working channel: no
@@ -118,5 +121,95 @@ func TestBackChannelResendLeavesTheFirstSendingsBytes(t *testing.T) {
 
 	if got := b.callArgs(0); bytes.Equal(got[:4], want[:4]) {
 		t.Errorf("the re-sent call kept XID %x of the first connection", got[:4])
+	}
+}
+
+// A slot freed while one Send waits for it and another has just come in goes
+// to one of them and never leaves the other holding the channel's mutex: the
+// newcomer's take of the slot does not block on a receive the waiter wins, so
+// the waiter's own claim on the mutex is not left behind it (RFC 21 section
+// 3.1). The test holds the newcomer between its read of the free count and
+// its receive until the waiter has taken the slot; it fails as a hang without
+// the take being non-blocking.
+func TestBackChannelFreedSlotTakenByAWaiterLeavesTheNewcomerWaiting(t *testing.T) {
+	b := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, 1, &fakeClock{})
+	one := &core.Conn{}
+
+	if !b.Bind(one, new(Bound)) {
+		t.Fatal("Bind of the connection's state said no")
+	}
+
+	ops := []cb.Argop{{Op: cb.OpRecall}}
+
+	// S1 takes the only slot, under XID 1 of the connection's allocator.
+	if err := b.Send(context.Background(), ops); err != nil {
+		t.Fatalf("the first Send answered %v, want it sent", err)
+	}
+
+	gate := make(chan struct{})
+
+	b.pauseBeforeWait(func() { <-gate })
+
+	// S2 finds no slot and registers to wait, held before its receive.
+	second := make(chan error, 1)
+
+	go func() { second <- b.Send(context.Background(), ops) }()
+
+	deadline := time.Now().Add(5 * time.Second)
+
+	for !b.waiting() {
+		if time.Now().After(deadline) {
+			t.Fatal("the second Send never registered to wait")
+		}
+
+		time.Sleep(time.Millisecond)
+	}
+
+	// S3 is held after it reads one free slot: S2 is let go then, and takes
+	// it before S3 receives.
+	var once sync.Once
+
+	b.pauseAfterFreeLen(func() {
+		once.Do(func() {
+			close(gate)
+
+			until := time.Now().Add(2 * time.Second)
+
+			for len(b.free) > 0 && time.Now().Before(until) {
+				time.Sleep(time.Millisecond)
+			}
+		})
+	})
+
+	if !b.Reply(one, wire.Reply{XID: 1, Denied: true}) {
+		t.Fatal("Reply found no call under XID 1")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+
+	defer cancel()
+
+	third := make(chan error, 1)
+
+	go func() { third <- b.Send(ctx, ops) }()
+
+	select {
+	case err := <-second:
+		if err != nil {
+			t.Fatalf("the waiting Send answered %v, want it sent on the freed slot", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("hang: the waiting Send never got the freed slot, the newcomer holds the mutex")
+	}
+
+	cancel()
+
+	select {
+	case err := <-third:
+		if !errors.Is(err, ErrNoSlot) {
+			t.Fatalf("the newcomer answered %v, want ErrNoSlot at its context's end", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the newcomer never ended with its context")
 	}
 }
