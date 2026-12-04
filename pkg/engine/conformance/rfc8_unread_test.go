@@ -242,6 +242,43 @@ func TestRFC8A_ASkippedFileIsAppliedOnceItsRecordReads(t *testing.T) {
 	}
 }
 
+// The re-run applies the backlog and nothing at or above the version the
+// journal drew next at the start: the write the file took while held stays
+// above the applied version, for the group commit to commit, and is applied
+// once.
+func TestRFC8A_ASkippedFilesReRunLeavesTheWriteTakenWhileHeld(t *testing.T) {
+	u := restartWithUnreadRecord(t)
+
+	// A file's writes are due for the group commit ten retry intervals after
+	// they are staged, so none is committed before the checks below that the
+	// re-run left it alone.
+	settings := enginetest.Settings
+	settings.ExistenceAge = 10 * unreadableRetry
+
+	if err := u.f.E.Apply(settings); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+
+	live := bytes.Repeat([]byte("w"), unreadChunk)
+	write(t, u.f, u.heldID, unreadChunk, live)
+
+	u.f.HealReads()
+
+	advanceUntil(t, u.f, "the skipped file serving", func() bool {
+		_, err := u.f.E.Read(t.Context(), u.f.Share.ID, u.heldID, 0, make([]byte, unreadChunk))
+		return err == nil
+	})
+
+	above := changesOf(t, u.f, u.heldID, journal.VersionFromBytes(u.f.Committed(u.held).Applied))
+	if len(above) != 1 || above[0].Kind != journal.ChangeWrite || above[0].Extent.Off != unreadChunk {
+		t.Errorf("changes above the applied version after the re-run = %+v, want the one write taken while held (offset %d)", above, unreadChunk)
+	}
+
+	if got := read(t, u.f, u.heldID, 0, 2*unreadChunk); !bytes.Equal(got, append(bytes.Clone(u.heldBytes), live...)) {
+		t.Errorf("content after the re-run: backlog and the write taken while held differ from what was written")
+	}
+}
+
 // A journal read that fails for a record no bounded read returns answers a
 // Read ErrIO, not ErrUnavailable (RFC 8 §12.1).
 func TestRFC8A_AReadOfAnUnreadRecordIsErrIO(t *testing.T) {
