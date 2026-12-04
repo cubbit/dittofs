@@ -69,3 +69,42 @@ func Small() Scale {
 		Clients:   4,
 	}
 }
+
+// Full is the scale of the nightly and manual benchmark runs on the device
+// under test: up to a few gigabytes and tens of thousands of calls per
+// scenario, the restart, the sum of five of them, the largest. One run of
+// every scenario is sized to take a few minutes, so ten counts fit a nightly
+// cell; the clients scenario, whose clients churn in one shared root, is the
+// longest of them.
+//
+// ponytail: nothing offloads the journal yet, so everything a run writes
+// stays on the journal's device, beside the journal's preallocated segments,
+// until the run's directory is removed; the sizes keep the largest run well
+// below the dedicated host's data drive. Raise them once the offload part
+// composes and a run's data leaves the device as it would in production.
+func Full() Scale {
+	return Scale{
+		TreeDepth:        4,
+		TreeFanout:       4,
+		MaxFilesPerDir:   16,
+		MaxWritesPerFile: 8,
+		MaxWrite:         64 << 10,
+		MaxHole:          32 << 10,
+
+		LargeFiles:   4,
+		MaxLargeFile: 512 << 20,
+		LargeWrite:   1 << 20,
+		MaxSyncEvery: 64,
+
+		SmallFiles:   2000,
+		MaxSmallFile: 4 << 10,
+
+		OverwriteSize: 64 << 20,
+		Overwrites:    4096,
+		MaxOverwrite:  256 << 10,
+
+		ChurnDirs: 16,
+		ChurnOps:  2000,
+		Clients:   8,
+	}
+}
