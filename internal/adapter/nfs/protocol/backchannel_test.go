@@ -59,8 +59,8 @@ func TestBackChannelSendOnAClosingConnectionKeepsTheCall(t *testing.T) {
 
 // A bind that comes after the session's end binds nothing and takes no hold:
 // the end already released every connection, so no one would release a hold
-// taken after it, and the connection would never close idle (RFC 21 section
-// 3.4).
+// taken after it, and the connection would never close idle (RFC 20 section
+// 3.2).
 func TestBackChannelBindAfterTheEndBindsNothing(t *testing.T) {
 	b := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, 1, &fakeClock{})
 	one, two := &core.Conn{}, &core.Conn{}

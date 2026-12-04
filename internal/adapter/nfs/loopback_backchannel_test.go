@@ -613,8 +613,8 @@ func TestBackChannelSendPastTheSlotsEndsWithItsContext(t *testing.T) {
 	nothingRead(t, c)
 }
 
-// A Send waiting for a slot takes the one an answer frees (RFC 21 section
-// 3.4).
+// A Send waiting for a slot takes the one an answer frees, its wait bounded
+// by its context (RFC 24 section 5.1).
 func TestBackChannelWaitingSendTakesTheFreedSlot(t *testing.T) {
 	_, _, c, p := node(t, 2)
 
@@ -1168,8 +1168,8 @@ func deadlineNode(t *testing.T) (*gssClock, netip.AddrPort, *nfsclient.Client, *
 }
 
 // A held call past its callback deadline is dropped, its slot retired, and
-// never sent on the next bind; one a nanosecond inside it is (RFC 21 section
-// 3.4).
+// never sent on the next bind; one a nanosecond inside it is (RFC 24 section
+// 5.1).
 func TestBackChannelHeldCallPastItsDeadlineAtBind(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

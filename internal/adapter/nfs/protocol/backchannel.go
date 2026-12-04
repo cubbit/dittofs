@@ -255,8 +255,8 @@ type backSlot struct {
 
 // silentLocked reports whether no call of the channel can reach the client:
 // nothing was granted, every slot is retired, or the last two calls came
-// back refused at the RPC level with no answer between (RFC 21
-// section 3.4).
+// back refused at the RPC level with no answer between, which says the
+// client cannot run any callback it is sent.
 func (b *BackChannel) silentLocked() bool {
 	if b.refusals >= 2 {
 		return true
