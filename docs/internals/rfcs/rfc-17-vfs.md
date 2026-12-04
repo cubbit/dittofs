@@ -2108,7 +2108,12 @@ commit, never each hold what the other waits for.
 
 **The open-state step has two levels.** The admission lock above is the
 service's, held across a compound operation — a check and the I/O or change it
-admits. The table's own entry mutex is a leaf inside one table call or one
+admits. I/O that only reads, a read (§5.2) or a seek, holds it shared, so reads
+of one file run side by side; everything else holds it exclusive, and a call
+waiting for it exclusive holds back every later read, so reads never starve it.
+A read's check only relaxes state, so two reads do to each other only what a
+timer step may do between a check and its I/O
+([RFC 14 §3](rfc-14-open-state.md#3.%20One%20table%20per%20file%2C%20at%20one%20primary)). The table's own entry mutex is a leaf inside one table call or one
 timer step, and is never held when a call returns. Timer-driven table changes
 take the entry mutex alone, so one can land between a `CheckIO` and the write it
 admits; each only removes or relaxes state, which no admitted write depends on.

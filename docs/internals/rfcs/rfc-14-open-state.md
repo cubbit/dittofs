@@ -1437,7 +1437,15 @@ which the engine reaches only for a clone's hold, through the node's adapter
    It is what orders a conflicting grant wholly before a check or wholly after
    the I/O ([RFC 17 §4.8](rfc-17-vfs.md#4.8%20One%20primary%20per%20file)). A
    file with no state is ordered by it too: a deny-write open and an anonymous
-   write of a file nobody holds wait for each other there.
+   write of a file nobody holds wait for each other there. I/O that only reads,
+   a read or a seek, holds it shared, from its `CheckIO` to the engine's
+   answer; every other holder holds it exclusive, and one waiting for it
+   exclusive holds back every later shared holder, so a stream of reads never
+   starves it. Sharing is sound because a read's `CheckIO` only relaxes state:
+   it changes the entry under the entry mutex alone, a read keeps read and
+   handle grants, so it can only break or recall write caching, and a recall
+   never waits. Two reads do to each other only what a timer step may do
+   between a check and its I/O, below.
 2. **The entry mutex** is the table's own: a leaf lock inside one call or one
    timer step, taken under the admission lock and released before the call
    returns. A file's entry is created with its first piece of state and freed
