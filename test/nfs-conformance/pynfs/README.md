@@ -35,7 +35,13 @@ test/harness/bin/dt run pynfs/badger/0        # the nfs4.0 tree on badger
 test/harness/bin/dt run pynfs/badger/1        # the nfs4.1 tree at minor version 1
 test/harness/bin/dt run pynfs/badger          # both minor versions
 test/harness/bin/dtc run pynfs/badger         # in the Linux dev container
+test/harness/bin/dt run pynfs/badger/0 LOCK1  # only the tests named
 ```
+
+A run that names no tests selects `all`, and the flags `all` leaves out whose
+tests RFC 21 §13 expects to fail: `delegations` at minor 0, less `REBT8`, which
+needs the server restarted, and `courteous` at minor 1. Tests a run names are
+passed to pynfs as they are.
 
 CI runs the `badger` cells on pull requests. The `badger-s3` cells keep a
 share's blocks in a remote store, which no node composes yet, so CI skips them
