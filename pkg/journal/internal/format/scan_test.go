@@ -621,6 +621,57 @@ func TestScanGenuineMarkerInAPayloadIsNoSeal(t *testing.T) {
 			t.Errorf("ranges = %+v, want the one bad range %+v", got.Ranges, want)
 		}
 	})
+
+	// The header-only walk refuses no header and so never widens the
+	// span a refused record covers: where the carrier's header verifies
+	// it attaches the carrier and steps over the marker by its length,
+	// and where the header does not, a record attached past the marker
+	// refutes it as in the verifying walk.
+	t.Run("through ScanSegmentHeaders", func(t *testing.T) {
+		headers := func(seg []byte) Scan {
+			t.Helper()
+			got, err := ScanSegmentHeaders(bytes.NewReader(seg), int64(len(seg)), testIdentity, testSegment)
+			if err != nil {
+				t.Fatalf("ScanSegmentHeaders = %v, want no error", err)
+			}
+			return got
+		}
+
+		seg, at, markerOff, next := carrier(true)
+		binary.LittleEndian.PutUint64(seg[at+lengthOff:at+lengthOff+lengthSize], damagedLength)
+		got := headers(seg)
+		if got.Sealed || len(got.Records) != 3 || got.Records[2].Header.Offset != next {
+			t.Errorf("the carrier's header damaged: sealed %v at %d with records %+v, want not sealed and 3 records, the last at %d past the marker at %d",
+				got.Sealed, got.End, got.Records, next, markerOff)
+		}
+		if want := (ScanRange{Off: at, End: next, Kind: RangeBad}); len(got.Ranges) != 1 || got.Ranges[0] != want {
+			t.Errorf("the carrier's header damaged: ranges = %+v, want the one bad range %+v", got.Ranges, want)
+		}
+
+		seg, at, markerOff, _ = carrier(false)
+		seg[markerOff+SealMarkerSize+flipInTail] ^= junkByte
+		got = headers(seg)
+		if got.Sealed || len(got.Records) != 3 || got.Records[2].Header.Offset != at || len(got.Ranges) != 0 {
+			t.Errorf("the carrier's body damaged: sealed %v at %d with records %+v and ranges %+v, want not sealed, the carrier attached at %d by its header and no range: the marker at %d is stepped over by its length",
+				got.Sealed, got.End, got.Records, got.Ranges, at, markerOff)
+		}
+		if len(got.Refused) != 0 || got.End != int64(len(seg)) {
+			t.Errorf("the carrier's body damaged: refused %+v end %d, want none refused and the size %d", got.Refused, got.End, len(seg))
+		}
+
+		seg, _ = scanSegment(t, testIdentity, scanTestRecords()[:2]...)
+		damaged := int64(len(seg))
+		seg = append(seg, bytes.Repeat([]byte{junkByte}, junkTail)...)
+		seal := scanSeal(t, &seg, testIdentity, testSegment)
+		seg = append(seg, bytes.Repeat([]byte{junkByte}, junkTail)...)
+		got = headers(seg)
+		if !got.Sealed || got.End != seal {
+			t.Errorf("a marker found by search: sealed %v end %d, want sealed at the marker's %d", got.Sealed, got.End, seal)
+		}
+		if want := (ScanRange{Off: damaged, End: seal, Kind: RangeBad}); len(got.Ranges) != 1 || got.Ranges[0] != want {
+			t.Errorf("a marker found by search: ranges = %+v, want the one bad range %+v", got.Ranges, want)
+		}
+	})
 }
 
 // TestScanGenuineMarkerPastARangeHoldsAgainstDebris: a genuine seal marker
