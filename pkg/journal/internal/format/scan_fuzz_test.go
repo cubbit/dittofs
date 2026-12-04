@@ -65,6 +65,20 @@ func FuzzScan(f *testing.F) {
 		f.Add(plan, []byte{})
 	}
 
+	// A torn write's debris past a marker the search finds after a gap:
+	// the write planted past the marker keeps its header and has its first
+	// payload byte flipped, so its body fails and it refutes nothing.
+	{
+		const (
+			writeMTimeSize = 8    // a write body's modification time, before its payload
+			flip           = 0xff // the payload byte's flip
+		)
+		plan := []byte{byte(KindWrite), 0, fuzzMarkerLetter, byte(KindWrite)}
+		pl, _ := fuzzPlant(plan)
+		at := pl.records[len(pl.records)-1] + RecordHeaderSize + writeMTimeSize
+		f.Add(plan, append(binary.LittleEndian.AppendUint64(nil, uint64(at)), flip))
+	}
+
 	f.Fuzz(func(t *testing.T, plan, mutate []byte) {
 		fuzzScan(t, plan, mutate)
 	})
@@ -629,14 +643,18 @@ func fuzzAssertPlanted(t *testing.T, seg, before []byte, scan Scan, err error, p
 		}
 	}
 
-	// An untouched planted marker seals the scan at its own slot.
+	// An untouched planted marker seals the scan at its own slot, unless
+	// the forward search reached it and a record attached past it, which
+	// proves it no seal: a refused header past a genuine marker is debris,
+	// never a refutation.
 	if pl.seal >= 0 && pl.seal < end && untouched(pl.seal, int64(SealMarkerSize)) {
 		if err != nil {
 			return // a stop ended the scan before the marker was reached
 		}
-		if !scan.Sealed {
-			t.Errorf("planted: the untouched marker at %d did not seal the scan, which ended at %d", pl.seal, scan.End)
-		} else if scan.End != pl.seal {
+		refutes := slices.ContainsFunc(scan.Records, func(r ScannedRecord) bool { return r.Header.Offset > pl.seal })
+		if !scan.Sealed && !refutes {
+			t.Errorf("planted: the untouched marker at %d did not seal the scan, which ended at %d with no record attached past the marker", pl.seal, scan.End)
+		} else if scan.Sealed && scan.End != pl.seal {
 			t.Errorf("planted: sealed at %d, want the untouched marker's own slot %d", scan.End, pl.seal)
 		}
 	}

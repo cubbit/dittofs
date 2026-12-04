@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"io"
 	"slices"
 	"testing"
 
@@ -510,6 +511,219 @@ func TestScanSealMarkerInPayloadDoesNotStopTheScan(t *testing.T) {
 			t.Fatalf("ranges = %+v, want the one bad range %+v", got.Ranges, want)
 		}
 	})
+}
+
+// TestScanGenuineMarkerInAPayloadIsNoSeal: a write whose payload begins with
+// a genuine seal marker — this journal's, this segment's, naming the very
+// offset it lies at, so it verifies there — is payload, never a seal, when
+// the scan reaches it. Inside a record whose header verified and whose body
+// did not, the span the header gives covers it; reached by the forward
+// search past a header that did not verify, a record header that verifies
+// past it proves it was no seal. A marker the search finds with nothing
+// verifying past it still seals: junk past it is the footer's.
+func TestScanGenuineMarkerInAPayloadIsNoSeal(t *testing.T) {
+	const (
+		writeMTimeSize = 8          // a write body's modification time, before its payload
+		lengthOff      = 40         // a record header's length field
+		lengthSize     = 8          // its width
+		damagedLength  = 4 << 20    // a length no record in these segments has
+		payloadTail    = 64         // the payload's bytes after the marker
+		flipInTail     = 40         // a payload byte past the marker, flipped to fail the body
+		junkTail       = 64         // the junk bytes planted past a marker that seals
+		junkByte       = byte(0xa5) // what they hold
+	)
+
+	// carrier builds the segment: two records, then the write carrying the
+	// marker at its payload's first byte, then, when after is set, one more
+	// record. It returns the segment, the carrier's slot, the marker's
+	// offset, and the next record's slot (or the size).
+	carrier := func(after bool) ([]byte, int64, int64, int64) {
+		seg, _ := scanSegment(t, testIdentity, scanTestRecords()[:2]...)
+		at := int64(len(seg))
+		markerOff := at + RecordHeaderSize + writeMTimeSize
+		marker := AppendSealMarker(nil, testIdentity, SealMarker{Segment: testSegment, Offset: markerOff})
+		if _, err := DecodeSealMarker(marker, testIdentity, testSegment, markerOff); err != nil {
+			t.Fatalf("the planted marker does not verify at %d, where it lies: %v; this check proves nothing", markerOff, err)
+		}
+		h, _ := scanKindBody(KindWrite)
+		h.Extent = core.Extent{Off: testRecordFileOffset, Len: SealMarkerSize + payloadTail}
+		body := RecordBody{MTime: testWriteMTime, Payload: slices.Concat(marker, scanPayload(payloadTail))}
+		seg, _ = scanAppend(t, seg, testIdentity, scanRecord{h: h, body: body})
+		next := int64(len(seg))
+		if after {
+			seg, _ = scanAppend(t, seg, testIdentity, scanTestRecords()[1])
+		}
+		return seg, at, markerOff, next
+	}
+
+	t.Run("the carrier's header damaged, a record past it", func(t *testing.T) {
+		seg, at, markerOff, next := carrier(true)
+		binary.LittleEndian.PutUint64(seg[at+lengthOff:at+lengthOff+lengthSize], damagedLength)
+
+		got, err := ScanSegment(bytes.NewReader(seg), int64(len(seg)), testIdentity, testSegment)
+		if err != nil {
+			t.Fatalf("ScanSegment = %v, want no error", err)
+		}
+		if got.Sealed {
+			t.Fatalf("sealed at %d, want not sealed: the marker at %d lies in a payload and a record verifies past it", got.End, markerOff)
+		}
+		if n := len(got.Records); n != 3 || got.Records[2].Header.Offset != next {
+			t.Fatalf("attached %d records %+v, want 3, the last at %d past the marker", n, got.Records, next)
+		}
+		want := ScanRange{Off: at, End: next, Kind: RangeBad}
+		if len(got.Ranges) != 1 || got.Ranges[0] != want {
+			t.Errorf("ranges = %+v, want the one bad range %+v", got.Ranges, want)
+		}
+		if !got.Resynced || got.End != int64(len(seg)) {
+			t.Errorf("resynced %v end %d, want resynced and the size %d", got.Resynced, got.End, len(seg))
+		}
+	})
+
+	t.Run("the carrier's body damaged, nothing past it", func(t *testing.T) {
+		seg, at, markerOff, _ := carrier(false)
+		seg[markerOff+SealMarkerSize+flipInTail] ^= junkByte
+
+		got, err := ScanSegment(bytes.NewReader(seg), int64(len(seg)), testIdentity, testSegment)
+		if err != nil {
+			t.Fatalf("ScanSegment = %v, want no error", err)
+		}
+		if got.Sealed {
+			t.Fatalf("sealed at %d, want not sealed: the marker at %d lies inside the refused record at %d", got.End, markerOff, at)
+		}
+		if len(got.Refused) != 1 || got.Refused[0].Offset != at {
+			t.Fatalf("refused %+v, want the carrier at %d", got.Refused, at)
+		}
+		want := ScanRange{Off: at, End: int64(len(seg)), Kind: RangeBad}
+		if len(got.Ranges) != 1 || got.Ranges[0] != want {
+			t.Errorf("ranges = %+v, want the one bad range %+v", got.Ranges, want)
+		}
+		if got.End != int64(len(seg)) {
+			t.Errorf("end %d, want the size %d", got.End, len(seg))
+		}
+	})
+
+	t.Run("a marker found by search with junk past it", func(t *testing.T) {
+		seg, _ := scanSegment(t, testIdentity, scanTestRecords()[:2]...)
+		damaged := int64(len(seg))
+		seg = append(seg, bytes.Repeat([]byte{junkByte}, junkTail)...)
+		seal := scanSeal(t, &seg, testIdentity, testSegment)
+		seg = append(seg, bytes.Repeat([]byte{junkByte}, junkTail)...)
+
+		got, err := ScanSegment(bytes.NewReader(seg), int64(len(seg)), testIdentity, testSegment)
+		if err != nil {
+			t.Fatalf("ScanSegment = %v, want no error", err)
+		}
+		if !got.Sealed || got.End != seal {
+			t.Fatalf("sealed %v end %d, want sealed at the marker's %d: nothing verifies past it", got.Sealed, got.End, seal)
+		}
+		want := ScanRange{Off: damaged, End: seal, Kind: RangeBad}
+		if len(got.Ranges) != 1 || got.Ranges[0] != want {
+			t.Errorf("ranges = %+v, want the one bad range %+v", got.Ranges, want)
+		}
+	})
+
+	// The header-only walk refuses no header and so never widens the
+	// span a refused record covers: where the carrier's header verifies
+	// it attaches the carrier and steps over the marker by its length,
+	// and where the header does not, a record attached past the marker
+	// refutes it as in the verifying walk.
+	t.Run("through ScanSegmentHeaders", func(t *testing.T) {
+		headers := func(seg []byte) Scan {
+			t.Helper()
+			got, err := ScanSegmentHeaders(bytes.NewReader(seg), int64(len(seg)), testIdentity, testSegment)
+			if err != nil {
+				t.Fatalf("ScanSegmentHeaders = %v, want no error", err)
+			}
+			return got
+		}
+
+		seg, at, markerOff, next := carrier(true)
+		binary.LittleEndian.PutUint64(seg[at+lengthOff:at+lengthOff+lengthSize], damagedLength)
+		got := headers(seg)
+		if got.Sealed || len(got.Records) != 3 || got.Records[2].Header.Offset != next {
+			t.Errorf("the carrier's header damaged: sealed %v at %d with records %+v, want not sealed and 3 records, the last at %d past the marker at %d",
+				got.Sealed, got.End, got.Records, next, markerOff)
+		}
+		if want := (ScanRange{Off: at, End: next, Kind: RangeBad}); len(got.Ranges) != 1 || got.Ranges[0] != want {
+			t.Errorf("the carrier's header damaged: ranges = %+v, want the one bad range %+v", got.Ranges, want)
+		}
+
+		seg, at, markerOff, _ = carrier(false)
+		seg[markerOff+SealMarkerSize+flipInTail] ^= junkByte
+		got = headers(seg)
+		if got.Sealed || len(got.Records) != 3 || got.Records[2].Header.Offset != at || len(got.Ranges) != 0 {
+			t.Errorf("the carrier's body damaged: sealed %v at %d with records %+v and ranges %+v, want not sealed, the carrier attached at %d by its header and no range: the marker at %d is stepped over by its length",
+				got.Sealed, got.End, got.Records, got.Ranges, at, markerOff)
+		}
+		if len(got.Refused) != 0 || got.End != int64(len(seg)) {
+			t.Errorf("the carrier's body damaged: refused %+v end %d, want none refused and the size %d", got.Refused, got.End, len(seg))
+		}
+
+		seg, _ = scanSegment(t, testIdentity, scanTestRecords()[:2]...)
+		damaged := int64(len(seg))
+		seg = append(seg, bytes.Repeat([]byte{junkByte}, junkTail)...)
+		seal := scanSeal(t, &seg, testIdentity, testSegment)
+		seg = append(seg, bytes.Repeat([]byte{junkByte}, junkTail)...)
+		got = headers(seg)
+		if !got.Sealed || got.End != seal {
+			t.Errorf("a marker found by search: sealed %v end %d, want sealed at the marker's %d", got.Sealed, got.End, seal)
+		}
+		if want := (ScanRange{Off: damaged, End: seal, Kind: RangeBad}); len(got.Ranges) != 1 || got.Ranges[0] != want {
+			t.Errorf("a marker found by search: ranges = %+v, want the one bad range %+v", got.Ranges, want)
+		}
+	})
+}
+
+// TestScanGenuineMarkerPastARangeHoldsAgainstDebris: a genuine seal marker
+// the forward search finds past a range, followed by a torn write's debris —
+// a record whose header verifies and whose body does not — still seals at
+// the marker in both walks, and nothing past it attaches or comes back
+// refused: bytes after a seal marker belong to the footer, never to
+// records. Only a record attached past a candidate refutes it, so the
+// header-only walk reads the debris's body to agree with the verifying one.
+func TestScanGenuineMarkerPastARangeHoldsAgainstDebris(t *testing.T) {
+	const (
+		junkTail       = 64         // the bad bytes the range holds before the marker
+		junkByte       = byte(0xa5) // what they hold
+		writeMTimeSize = 8          // a write body's modification time, before its payload
+	)
+	seg, _ := scanSegment(t, testIdentity, scanTestRecords()[:2]...)
+	damaged := int64(len(seg))
+	seg = append(seg, bytes.Repeat([]byte{junkByte}, junkTail)...)
+	seal := scanSeal(t, &seg, testIdentity, testSegment)
+	seg, debris := scanAppend(t, seg, testIdentity, scanTestRecords()[0])
+	seg[debris+RecordHeaderSize+writeMTimeSize] ^= junkByte // the debris's payload, so its body fails
+	if _, err := DecodeRecordHeader(seg[debris:debris+RecordHeaderSize], testIdentity, testSegment, debris); err != nil {
+		t.Fatalf("the debris's header does not verify at %d: %v; this check proves nothing", debris, err)
+	}
+
+	for _, walk := range []struct {
+		name string
+		scan func(io.ReaderAt, int64, core.JournalID, core.SegmentID) (Scan, error)
+	}{
+		{"ScanSegment", ScanSegment},
+		{"ScanSegmentHeaders", ScanSegmentHeaders},
+	} {
+		t.Run(walk.name, func(t *testing.T) {
+			got, err := walk.scan(bytes.NewReader(seg), int64(len(seg)), testIdentity, testSegment)
+			if err != nil {
+				t.Fatalf("%s = %v, want no error", walk.name, err)
+			}
+			if !got.Sealed || got.End != seal {
+				t.Fatalf("sealed %v end %d, want sealed at the marker's %d: the debris at %d past it is the footer's", got.Sealed, got.End, seal, debris)
+			}
+			if n := len(got.Records); n != 2 || got.Records[n-1].Header.Offset >= seal {
+				t.Errorf("attached %d records %+v, want the 2 before the marker and none past it", n, got.Records)
+			}
+			if len(got.Refused) != 0 {
+				t.Errorf("refused %+v, want none: a header past the marker is the footer's, never a record's", got.Refused)
+			}
+			want := ScanRange{Off: damaged, End: seal, Kind: RangeBad}
+			if len(got.Ranges) != 1 || got.Ranges[0] != want {
+				t.Errorf("ranges = %+v, want the one bad range %+v", got.Ranges, want)
+			}
+		})
+	}
 }
 
 // TestScanJournalBytesInAPayloadAttachNothing: a write whose payload holds a
@@ -1032,7 +1246,7 @@ func TestScanSearchConsumesAnAllZeroWindowAsOne(t *testing.T) {
 			window:     make([]byte, min(scanWindow, size)),
 			headerOnly: true,
 		}
-		end, found, zeroRun, err := sc.search(tail)
+		end, found, zeroRun, err := sc.search(tail, tail)
 		if err != nil {
 			t.Fatalf("the search over the zero tail = %v, want no error", err)
 		}
@@ -1092,7 +1306,7 @@ func TestScanSearchConsumesAnAllZeroWindowAsOne(t *testing.T) {
 			window:     make([]byte, min(scanWindow, size)),
 			headerOnly: true,
 		}
-		end, found, zeroRun, err := sc.search(tail)
+		end, found, zeroRun, err := sc.search(tail, tail)
 		if err != nil {
 			t.Fatalf("the search over the junked zeros = %v, want no error", err)
 		}

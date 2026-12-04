@@ -480,3 +480,63 @@ func footerOf(t *testing.T, f []byte, id core.SegmentID) format.Footer {
 	}
 	return footer
 }
+
+// TestFooterlessSealCrashBetweenTheCutAndTheMarker holds the footerless
+// seal's order at a crash between its durable steps: the free tail is cut
+// to the marker's slot and made durable before the marker is written, so a
+// crash in between leaves the segment unsealed with nothing past the slot —
+// no byte a later scan could read past a marker. The next open finds the
+// records ending exactly at the file's end, no tail to cut: it classes the
+// segment intact, counts the range again, keeps every record below the
+// slot, and writes nothing to the segment.
+func TestFooterlessSealCrashBetweenTheCutAndTheMarker(t *testing.T) {
+	const tornBytes = 5 // C's last payload bytes, never written
+	endA := endAfter(tailRec(200, 0x4100))
+	endB := endAfter(tailRec(200, 0x4100), tailRec(201, 0x8100))
+	seg := buildSeg(1, syncedRec(200, 0x4100, endA), syncedRec(201, 0x8100, endB), tailRec(202, 0xc100))
+	seg[format.SegmentHeaderSize] ^= 0xff // A's record header: a range the open counts
+	seg = seg[:len(seg)-tornBytes]        // C torn mid-body: the tail the footerless seal cuts
+	r := newRig(t)
+	r.writeFormat()
+	r.plantSeg(1, seg)
+	name := format.SegmentName(1)
+	wantRange := core.NamedRange{Segment: 1, Start: format.SegmentHeaderSize, End: endA}
+	// The marker is the open's one write to the segment: failing it stops
+	// the writer past its durable cut and before any marker, the state a
+	// power loss there leaves.
+	if err := r.seam.Schedule(kit.Failing(kit.OpWrite, name, 1, syscall.EIO)); err != nil {
+		t.Fatalf("schedule: %v", err)
+	}
+
+	st := runTails(t, r)
+
+	wantFate(t, st, 1, fateTornTail, endB)
+	if !slices.Contains(st.Tails.Ranges, wantRange) {
+		t.Fatalf("the first open counted ranges %+v, want %+v among them", st.Tails.Ranges, wantRange)
+	}
+	wantRow(t, st, 1, segment.Ended, false)
+	if err := r.seam.Crash(); err != nil {
+		t.Fatalf("crash: %v", err)
+	}
+	if err := r.seam.Schedule(); err != nil {
+		t.Fatalf("disarm the fault: %v", err)
+	}
+	f := r.fileBytes(name)
+	if !bytes.Equal(f, seg[:endB]) {
+		t.Fatalf("after the crash segment 1 holds %d bytes, want the %d below the marker's slot exactly: the cut is durable before the marker is written",
+			len(f), endB)
+	}
+
+	st2 := runTails(t, r)
+
+	wantFate(t, st2, 1, fateIntact, 0)
+	if !slices.Contains(st2.Tails.Ranges, wantRange) {
+		t.Errorf("the reopen counted ranges %+v, want %+v among them: the segment is still scanned", st2.Tails.Ranges, wantRange)
+	}
+	if got := planted(st2); got != 1 {
+		t.Errorf("the reopen's index holds %d entries, want 1: B below the slot survives the crash", got)
+	}
+	if got := r.fileBytes(name); !bytes.Equal(got, seg[:endB]) {
+		t.Errorf("the reopen changed segment 1 to %d bytes, want the cut file of %d as the crash left it", len(got), endB)
+	}
+}

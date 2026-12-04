@@ -126,9 +126,9 @@ func AppendReconcile(ctx context.Context, st *State, ra ReconcileAppend) error {
 		return err
 	}
 
-	// The footerless early seal: the marker writes over nothing — the file
-	// holds the header and the record alone — and the truncation past it
-	// takes back the free tail the spare's cap allocated. A failure at any
+	// The footerless early seal: the truncation takes back the free tail the
+	// spare's cap allocated, down to the record's end, and the marker then
+	// writes past the header and the record alone. A failure at any
 	// step ends the row in the set — a failed segment, never sealed — and
 	// nothing durable is claimed for the record the failure lost; the open
 	// fails having retired nothing.
