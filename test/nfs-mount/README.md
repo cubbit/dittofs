@@ -81,7 +81,9 @@ which is correct and defeats every timing check the module makes. Another module
 ## Grading
 
 `dt` grades every test against the suite's `known.yaml`, whose entries may name the option sets
-they hold on (`where`). cthon04 is graded per program (`basic/test6`), so an entry excuses any
+they hold on (`where`). Each file lists RFC 21 §13's "Tests expected to fail" that apply to the
+suite, wontfix and citing the section that decides them, and every other failure of a v2 run as
+planned, naming its issue. cthon04 is graded per program (`basic/test6`), so an entry excuses any
 failure of that program.
 
 nfstest names each assertion `<module>/<subtest>: <message>`, e.g.
@@ -91,16 +93,16 @@ exception, not a whole subtest.
 
 ## Running
 
-In CI both run through `dt` in `.github/workflows/tests.yml`, on `badger-s3`, the production
-profile: cthon04 on every pull request, after a merge and nightly, six short cells, and nfstest
-nightly, because a v4 cell takes tens of minutes.
+In CI both run through `dt` in `.github/workflows/tests.yml`, on `badger`: cthon04 on every pull
+request, after a merge and nightly, six short cells, and nfstest nightly, because a v4 cell takes
+tens of minutes. Their `badger-s3` cells, the production profile, stay off until the node composes
+a remote store a share's blocks can reach.
 
-On a Linux host with Nix, as a user with passwordless `sudo`, and a localstack on localhost:4566
-(`docker run -d -p 4566:4566 -e SERVICES=s3 localstack/localstack:4.13.1`):
+On a Linux host with Nix, as a user with passwordless `sudo`:
 
 ```bash
-test/harness/bin/dt run cthon04/badger-s3/v4.1
-test/harness/bin/dt run nfstest/badger-s3/v3
+test/harness/bin/dt run cthon04/badger/v4.1
+test/harness/bin/dt run nfstest/badger/v3
 ```
 
 ## Comparing against knfsd

@@ -136,7 +136,8 @@ jobs:
           # served, and e2e/second-user mounts nothing. Of pjdfstest
           # only pjdfstest/badger/3 runs: its NFSv4 cells wait on their known
           # failures, and its badger-s3 cells keep their blocks in a remote
-          # store, which dt refuses. fio-verify
+          # store, which dt refuses. cthon04 and nfstest run on badger, and
+          # not on badger-s3, for the same reason. fio-verify
           # stays, since it mounts NFSv4.1 on the S3 profile; bench-smoke
           # runs, since it benchmarks a temporary directory and mounts
           # nothing. Each comes off the list with its first green test;
@@ -146,9 +147,10 @@ jobs:
           # after the skip keeps only the suites that have moved in (the
           # header), so a new suite runs only once it is named there.
           jq -c --arg suite "$SUITE" '[(.cells // [])[] | select($suite == "" or .suite == $suite)
-              | select((IN(.suite; "pynfs", "wpts", "smbtorture", "cthon04",
-                  "nfstest", "clients", "fio-verify", "system")
+              | select((IN(.suite; "pynfs", "wpts", "smbtorture",
+                  "clients", "fio-verify", "system")
                   or (.suite == "pjdfstest" and .name != "pjdfstest/badger/3")
+                  or (.name | test("^(cthon04|nfstest)/badger-s3/"))
                   or IN(.name; "unit/windows", "e2e/cross-protocol", "e2e/stress")) | not)
               | select(.job or .suite == "pynfs" or .suite == "pjdfstest" or .suite == "wpts" or .suite == "operator" or .suite == "e2e"
                 or .suite == "smbtorture" or (.suite == "system" and .place != "dedicated")
