@@ -271,6 +271,23 @@ func (s *Selector) selectSkipping(
 		}
 		b := s.ix.SegmentBytes(r.ID)
 		live := b.Held + b.Retained
+		// decision: a segment that holds payload is a candidate only when some
+		// of it is dead: records net of their headers and padding, less what
+		// is live, must be positive. A segment whose payload is all live
+		// frees nothing when copied, and its gross Unreclaimed never reaches
+		// zero, so it would be copied for ever. Two cases keep the gross rule:
+		// a segment with no payload at all (header-only records, or none) has
+		// nothing to be live, and its records are carried and its storage
+		// freed; and a segment a scope names, which the caller needs emptied
+		// whatever it holds. Ceiling: dead payload smaller than the segment's
+		// fixed part (Size less RecordBytes) is counted as dead and copies for
+		// little; a segment of live header-only records is copied each pass.
+		// Withdraw the exemptions if either shows up as churn in a profile.
+		// Selection reads the set's and the index's ledgers only, never the
+		// segment.
+		if net := r.RecordBytes - r.Overhead; len(scope.Segments) == 0 && net > 0 && net-live <= 0 {
+			continue
+		}
 		out = append(out, Candidate{ID: r.ID, Live: live, Unreclaimed: Unreclaimed(r.Size, live)})
 	}
 	// The snapshot is id-ascending, so a stable sort keeps the oldest first

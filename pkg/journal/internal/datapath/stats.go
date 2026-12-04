@@ -104,9 +104,10 @@ type Stats struct {
 // which the set does not count, and the header and padding of every record on
 // disk stay counted as backed until its segment retires. Ceiling: one record
 // header plus padding per dead record, so a segment of dead small writes or
-// dead removal records reads near zero while wholly reclaimable. Upgrade to a
-// per-record backed-bytes count once repack picks segments by this figure or
-// that error shows in a capacity decision.
+// dead removal records reads near zero while wholly reclaimable. Repack
+// candidacy uses this same net figure, so such a segment is never a
+// candidate either; upgrade both to a per-record backed-bytes count when that
+// error shows in a capacity decision.
 //
 // The components this function reads are the input of the lock test
 // (statsLocks in stats_locks_test.go), which holds every mutex they own while
