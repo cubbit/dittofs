@@ -39,6 +39,13 @@ func nfsSettings(versions settings.VersionRange) settings.NFS {
 func serve(t *testing.T, versions settings.VersionRange) netip.AddrPort {
 	t.Helper()
 
+	return serveWith(t, nfsSettings(versions))
+}
+
+// serveWith is serve under the settings s.
+func serveWith(t *testing.T, s settings.NFS) netip.AddrPort {
+	t.Helper()
+
 	b := &resources.Budgets{
 		Receive:    resources.NewWaitBudget("receive", 8<<20),
 		Reply:      resources.NewWaitBudget("reply", 8<<20),
@@ -80,7 +87,7 @@ func serve(t *testing.T, versions settings.VersionRange) netip.AddrPort {
 		t.Fatal(err)
 	}
 
-	srv, err := nfs.New(d, nfsSettings(versions))
+	srv, err := nfs.New(d, s)
 	if err != nil {
 		t.Fatal(err)
 	}
