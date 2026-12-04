@@ -159,7 +159,7 @@ expect "a diff whose entry no longer differs exits 1" 1 "the divergence udp-null
 # Against its calls alone, every reply's RPC fields are the reference's
 # alone and excused, and the reply bodies' fields, which sit under no
 # entry's field, are not.
-tshark -r "$MOUNT_NULL" -d "tcp.port==$MOUNTD_PORT,rpc" -Y 'rpc.msgtyp == 0' -w "$work/calls.pcap" 2>/dev/null
+tshark -r - -d "tcp.port==$MOUNTD_PORT,rpc" -Y 'rpc.msgtyp == 0' -w "$work/calls.pcap" <"$MOUNT_NULL" 2>/dev/null
 run diff --script udp-null --reference "$MOUNT_NULL" --candidate "$work/calls.pcap" --candidate-port "$MOUNTD_PORT" --out "$work/d5"
 expect "a diff with lines beyond its entry exits 1" 1 'no divergence excuses "-mount/mount.status=OK (0)"'
 if [[ "$err" == *'excuses "-rpc/rpc.msgtyp=Reply (1)'* || "$err" == *"udp-null rpc/rpc.msgtyp=Reply (1) no longer differs"* ]]; then

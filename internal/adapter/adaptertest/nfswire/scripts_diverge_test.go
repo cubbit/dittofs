@@ -3,7 +3,6 @@ package nfswire
 import (
 	"context"
 	"fmt"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +23,9 @@ const dittoLease = 90 * time.Second
 // generous backstop, as the sweep and the revocation it sends take
 // milliseconds.
 const expiry = time.Minute
+
+// pollPause is the pause between two polls of a condition a test waits on.
+const pollPause = 10 * time.Millisecond
 
 // TestUDPNullAgainstTheLoopbackServer runs udp-null against the adapter,
 // which serves NFS and MOUNT over TCP alone (RFC 21 section 2.2): the
@@ -75,7 +77,7 @@ func leaseOut(advance func(time.Duration), reserved func() int64) func(context.C
 			if time.Now().After(bound) {
 				return fmt.Errorf("the session still holds its charge %v past the lease", expiry)
 			}
-			runtime.Gosched()
+			time.Sleep(pollPause)
 		}
 
 		return nil

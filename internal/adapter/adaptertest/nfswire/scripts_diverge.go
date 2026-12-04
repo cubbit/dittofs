@@ -42,8 +42,8 @@ func runUDPNull(ctx context.Context, s *session) error {
 		prog, vers uint32
 		addr       netip.AddrPort
 	}{
-		{"nfs3-null-udp", progNFS, 3, s.nfsAddr},
-		{"mount-null-udp", progMount, 3, s.mountAddr},
+		{"nfs3-null-udp", progNFS, nfsV3, s.nfsAddr},
+		{"mount-null-udp", progMount, mountV3, s.mountAddr},
 	} {
 		// A socket per program: over a connected UDP socket an ICMP
 		// unreachable that one datagram provokes fails the socket's next
