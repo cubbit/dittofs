@@ -99,7 +99,7 @@ func TestScriptsAgainstTheLoopbackServer(t *testing.T) {
 			stepStatus{"lockt-conflict", st4Denied}, stepStatus{"locku", stOK},
 			stepStatus{"test-stateid", stOK}, stepStatus{"free-stateid", stOK},
 			stepStatus{"close-bad-seqid", st4BadStateid}, stepStatus{"close", stOK},
-		), unserved: "lock"},
+		)},
 		{script: "v4-readdir", want: []stepStatus{
 			{"create-dir", stOK}, {"create-a", stOK}, {"create-b", stOK}, {"create-c", stOK},
 			{"readdir", stOK}, {"readdir-one", stOK}, {"readdir-toosmall", stTooSmall},

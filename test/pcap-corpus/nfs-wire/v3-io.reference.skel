@@ -1,0 +1,89 @@
+# TShark (Wireshark) 4.6.4.
+mount/mount.flavor
+mount/mount.flavors
+mount/mount.path
+mount/mount.procedure_v3=MNT (1)
+mount/mount.status=OK (0)
+mount/rpc.opaque_length
+mount/rpc.programversion
+nfs/nfs.atime
+nfs/nfs.atime/nfs.atime.nsec
+nfs/nfs.atime/nfs.atime.sec
+nfs/nfs.attributes_follow
+nfs/nfs.count3
+nfs/nfs.createmode
+nfs/nfs.ctime
+nfs/nfs.ctime/nfs.ctime.nsec
+nfs/nfs.ctime/nfs.ctime.sec
+nfs/nfs.data
+nfs/nfs.fattr3.fileid
+nfs/nfs.fattr3.fsid
+nfs/nfs.fattr3.gid
+nfs/nfs.fattr3.nlink
+nfs/nfs.fattr3.size
+nfs/nfs.fattr3.type
+nfs/nfs.fattr3.uid
+nfs/nfs.fattr3.used
+nfs/nfs.handle_follow
+nfs/nfs.mode3
+nfs/nfs.mode3/nfs.mode3.rgrp
+nfs/nfs.mode3/nfs.mode3.roth
+nfs/nfs.mode3/nfs.mode3.rusr
+nfs/nfs.mode3/nfs.mode3.sgid
+nfs/nfs.mode3/nfs.mode3.sticky
+nfs/nfs.mode3/nfs.mode3.suid
+nfs/nfs.mode3/nfs.mode3.wgrp
+nfs/nfs.mode3/nfs.mode3.woth
+nfs/nfs.mode3/nfs.mode3.wusr
+nfs/nfs.mode3/nfs.mode3.xgrp
+nfs/nfs.mode3/nfs.mode3.xoth
+nfs/nfs.mode3/nfs.mode3.xusr
+nfs/nfs.mtime
+nfs/nfs.mtime/nfs.mtime.nsec
+nfs/nfs.mtime/nfs.mtime.sec
+nfs/nfs.name
+nfs/nfs.offset3
+nfs/nfs.procedure_v3=COMMIT (21)
+nfs/nfs.procedure_v3=CREATE (8)
+nfs/nfs.procedure_v3=MKDIR (9)
+nfs/nfs.procedure_v3=READ (6)
+nfs/nfs.procedure_v3=WRITE (7)
+nfs/nfs.read.eof
+nfs/nfs.set_it
+nfs/nfs.specdata1
+nfs/nfs.specdata2
+nfs/nfs.status3
+nfs/nfs.status=OK (0)
+nfs/nfs.wcc_attr.size
+nfs/nfs.write.committed
+nfs/nfs.write.stable
+nfs/rpc.fill_bytes
+nfs/rpc.opaque_length
+nfs/rpc.programversion
+rpc/rpc.auth.flavor=AUTH_NULL (0)
+rpc/rpc.auth.flavor=AUTH_UNIX (1)
+rpc/rpc.auth.gid
+rpc/rpc.auth.length
+rpc/rpc.auth.machinename
+rpc/rpc.auth.stamp
+rpc/rpc.auth.uid
+rpc/rpc.fraglen
+rpc/rpc.lastfrag
+rpc/rpc.msgtyp=Call (0)
+rpc/rpc.msgtyp=Reply (1)
+rpc/rpc.msgtyp=Reply (1)/rpc.auth.flavor=AUTH_NULL (0)
+rpc/rpc.msgtyp=Reply (1)/rpc.auth.length
+rpc/rpc.msgtyp=Reply (1)/rpc.fraglen
+rpc/rpc.msgtyp=Reply (1)/rpc.lastfrag
+rpc/rpc.msgtyp=Reply (1)/rpc.procedure
+rpc/rpc.msgtyp=Reply (1)/rpc.program
+rpc/rpc.msgtyp=Reply (1)/rpc.programversion
+rpc/rpc.msgtyp=Reply (1)/rpc.replystat=accepted (0)
+rpc/rpc.msgtyp=Reply (1)/rpc.state_accept=RPC executed successfully (0)
+rpc/rpc.msgtyp=Reply (1)/rpc.xid
+rpc/rpc.opaque_length
+rpc/rpc.procedure
+rpc/rpc.program
+rpc/rpc.programversion
+rpc/rpc.version
+rpc/rpc.xid
