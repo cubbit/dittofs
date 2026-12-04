@@ -1813,3 +1813,38 @@ func TestAnothersOpenCloseUnderTheKeyRefusesNoCreate(t *testing.T) {
 		t.Errorf("bob's opens and closes under the key: %d refused, the last %v; want none", bobRefused, bobErr)
 	}
 }
+
+// A grant names the share of the open it is offered on, a delegation's and
+// a lease's, and a lease a restart installs keeps it: the adapter mints the
+// handle a recall carries from it, and a grant naming another share sends
+// the recall for a file the holder never opened, so it keeps caching while
+// a writer changes the file.
+func TestOpenStateGrantCarriesItsShare(t *testing.T) {
+	f := newFixture(t)
+	n := f.caller(t, nfs("host-n", 1, entity.NewUser()))
+	z := anyFile()
+	z.Share = entity.NewShareID()
+
+	_, g := f.grantOpen(t, n, z, OpenRequest{Access: rd, Want: GrantRead})
+	if g == nil || g.Share != z.Share {
+		t.Errorf("the delegation: %+v, want one on share %v", g, z.Share)
+	}
+
+	a := f.caller(t, smbMachine("pc-a"))
+	file, r := f.fileIn(t, "doc")
+	r.Access, r.Lease, r.Want = rd, LeaseKey{5}, rh
+
+	o, g := f.grantOpen(t, a, file, keep(r, entity.DurabilityPersistent, s1, time.Minute, 1))
+	if file.Share.IsZero() || g == nil || g.Share != file.Share {
+		t.Fatalf("the lease: %+v, want one on share %v", g, file.Share)
+	}
+
+	h := f.restart(t)
+	m := ReconnectMatch{Share: file.Share, Create: [16]byte{1}, Lease: LeaseKey{5}}
+
+	back, err := h.reconnect(a, o, m, s2)
+	if err != nil || back.Grant == nil || back.Grant.Share != file.Share {
+		t.Errorf("the lease installed by a restart: %+v, %v; want one on share %v",
+			back.Grant, err, file.Share)
+	}
+}

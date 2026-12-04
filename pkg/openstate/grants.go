@@ -67,6 +67,7 @@ const (
 type grant struct {
 	id      GrantID
 	client  entity.ClientID
+	share   entity.ShareID // the share of the open it was offered on
 	key     LeaseKey
 	parent  LeaseKey // a v2 lease's parent key, kept for the adapter; zero: none
 	open    *open    // an oplock: the one open it covers; nil for a lease and a delegation
@@ -146,7 +147,10 @@ func (e *entry) openedBy(g *grant, p entity.Principal) bool {
 
 // public is g as a caller sees it, on e's file.
 func (g *grant) public(f entity.FileID) CachingGrant {
-	p := CachingGrant{ID: g.id, Client: g.client, File: f, Kind: g.fsm.Kind, Key: g.key, Epoch: g.fsm.Epoch, V2: g.fsm.V2, Parent: g.parent}
+	p := CachingGrant{
+		ID: g.id, Client: g.client, Share: g.share, File: f, Kind: g.fsm.Kind,
+		Key: g.key, Epoch: g.fsm.Epoch, V2: g.fsm.V2, Parent: g.parent,
+	}
 	if r := g.fsm.Recall; r != nil {
 		p.Recall = &Recall{To: r.To}
 	}
@@ -407,7 +411,12 @@ func (t *Table) offer(e *entry, f FileKey, who Caller, o *open, r OpenRequest, o
 	if err != nil {
 		return nil // a grant is offered, never owed: the open stands without one
 	}
-	g := &grant{id: GrantID{Shard: ref.Shard, Instance: ref.Instance, Token: ref.Token}, client: who.Client, key: r.Lease, parent: r.Parent, fsm: grantfsm.New(k, epoch), counted: true, sessioned: o.sessioned()}
+
+	g := &grant{
+		id:     GrantID{Shard: ref.Shard, Instance: ref.Instance, Token: ref.Token},
+		client: who.Client, share: o.share, key: r.Lease, parent: r.Parent,
+		fsm: grantfsm.New(k, epoch), counted: true, sessioned: o.sessioned(),
+	}
 	if who.grantsBelongToOpen() && r.Lease == (LeaseKey{}) {
 		g.open = o
 	}
