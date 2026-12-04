@@ -48,7 +48,7 @@ func TestPRTier(t *testing.T) {
 		"journal-conformance",
 		"engine-conformance", "engine-soak", "vfs-stress", "settings-scan-smoke", "reconcile-settings-smoke",
 		"adapter-conformance",
-		"integration", "integration/portmap", "integration/kerberos", "integration/mit-gss", "integration/s3-allocs",
+		"integration", "integration/portmap", "integration/kerberos", "integration/mit-gss", "integration/kdc", "integration/s3-allocs",
 		"operator",
 		"e2e/second-user", "e2e/kerberos", "e2e/cross-protocol",
 		"pjdfstest/badger/3", "pjdfstest/badger/4", "pjdfstest/badger/4.1",

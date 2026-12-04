@@ -1301,6 +1301,7 @@ Flags:
       --journal-index[=true|false]                run the suite's journal-index option
       --journal-plant[=true|false]                run the suite's journal-plant option
       --json[=true|false]                         print the run's results on stdout as dt report --format json does, once the run ends, and the rest on stderr
+      --kdc[=true|false]                          run the suite's kdc option
       --kerberos[=true|false]                     run the suite's kerberos option
       --knfsd[=true|false]                        run the suite's knfsd option
       --macos[=true|false]                        run the suite's macos option
