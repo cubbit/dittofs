@@ -58,6 +58,10 @@ DROP_FIELDS = (
     # Wireshark's request and response tracking: about the capture, not the
     # wire, and on a call only when its reply was captured too
     "rpc.repframe", "rpc.reqframe", "rpc.time",
+    # tshark's marker for an empty XDR array: an array is told empty by its
+    # missing count (rpc.array.len) and elements, so the marker would make an
+    # empty list a line of its own that a list with entries lacks
+    "rpc.array_no_values",
 )
 
 # Field names whose presence IS structural but value should be kept because the

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- An NFSv4 GETATTR reply of fs_locations, hand-written in tshark's PDML
+     shape, its locations array @LOCATIONS@: tshark's "no values" marker for
+     an empty array, or a count and one location. normalize_test.sh fills
+     the @...@ tokens. -->
+<pdml version="0" creator="hand-written">
+<packet>
+  <proto name="nfs" showname="Network File System">
+    <field name="nfs.ops.count" showname="Operations (count: 1): GETATTR" show="1" value="00000001">
+      <field name="nfs.opcode" showname="Opcode: GETATTR (9)" show="9" value="00000009">
+        <field name="nfs.attr" showname="reco_attr: FS_Locations (24)" show="24" value="00000018">
+          <field name="" show="fattr4_fs_locations" size="0" pos="0">
+            <field name="nfs.pathname.component.count" showname="pathname components: 0" show="0" value="00000000"/>
+            <field name="nfs.fattr4.fs_location" showname="fs_location4" show="" value="">
+              @LOCATIONS@
+            </field>
+          </field>
+        </field>
+      </field>
+    </field>
+  </proto>
+</packet>
+</pdml>
