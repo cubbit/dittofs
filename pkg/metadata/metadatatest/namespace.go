@@ -51,13 +51,19 @@ func setupShareFS(t testing.TB, s *metadata.Store, c *kv.Counting, sh entity.Sha
 	id := entity.Identity{Principal: admin.Principal, Privileged: true}
 	root, _, err := s.Files().Root(ctx, id, sh.ID)
 	must(t, err)
-	// Every case ends with the store's cross-record invariants holding.
+	f := &fs{t: t, s: s, c: c, share: sh, admin: id, root: root}
+	// Every case ends with the store's cross-record invariants holding. The
+	// cleanup lets go of the store once it has checked it: the testing package
+	// keeps a cleanup that has run reachable until the test ends, so a test
+	// measuring its live heap would otherwise count the whole store.
 	t.Cleanup(func() {
-		if err := s.Check(ctx); err != nil {
+		checked := s
+		s = nil
+		if err := checked.Check(ctx); err != nil {
 			t.Error(err)
 		}
 	})
-	return &fs{t: t, s: s, c: c, share: sh, admin: id, root: root}
+	return f
 }
 
 // member makes a user with a grant on the share, in the given groups.
