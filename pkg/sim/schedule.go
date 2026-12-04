@@ -62,6 +62,8 @@ type Schedule struct {
 
 	rules []scheduled
 	mu    sync.Mutex
+
+	acted int // calls a rule fired on, counted once a call however many fired
 }
 
 // scheduled is one rule and its state.
@@ -234,8 +236,19 @@ func (s *Schedule) decide(op, key string, site Site) FaultAction {
 	if chosen == nil {
 		return FaultAction{}
 	}
+	s.acted++
 
 	return *chosen
+}
+
+// Fired reports whether the schedule has acted on any call: some rule has
+// fired at least once, a call several rules fire on counting once. It lets a
+// row tell an arm that fired from one that answered no call.
+func (s *Schedule) Fired() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.acted > 0
 }
 
 // Match reports whether name matches pattern, byte by byte: a '*' in pattern

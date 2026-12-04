@@ -116,3 +116,36 @@ func TestAFaultWithoutSitesStillConsultsUnchanged(t *testing.T) {
 		t.Fatalf("callerB's write under the inline fault: got %v, want EIO", err)
 	}
 }
+
+// TestFaultFiredReportsWhetherTheArmedFaultHasActed checks the answer a row
+// discriminates a proven steal on: false after the arm and over another
+// caller's passing call, true once the armed fault has answered a call, and
+// true still after the seam's fault is cleared, for a row asks after a
+// pass that must not meet the arm.
+func TestFaultFiredReportsWhetherTheArmedFaultHasActed(t *testing.T) {
+	f := bareFixture(t, nil, FixtureSegmentCap, nil)
+	createFile(t, f, "a")
+
+	f.FailNextFrom("*journaltest.callerA*", kit.OpWrite, "*", 1)
+
+	if f.FaultFired() {
+		t.Fatal("FaultFired after the arm, before any call: got true, want false")
+	}
+	if err := callerB(f.Seam, "a"); err != nil {
+		t.Fatalf("callerB's write under a fault armed on callerA: got %v, want nil", err)
+	}
+	if f.FaultFired() {
+		t.Fatal("FaultFired after a call of another caller passed: got true, want false")
+	}
+	if err := callerA(f.Seam, "a"); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("callerA's write under the fault armed on it: got %v, want EIO", err)
+	}
+	if !f.FaultFired() {
+		t.Fatal("FaultFired after the armed fault answered a call: got false, want true")
+	}
+
+	f.Seam.SetFault(nil)
+	if !f.FaultFired() {
+		t.Fatal("FaultFired with the seam's fault cleared: got false, want true")
+	}
+}

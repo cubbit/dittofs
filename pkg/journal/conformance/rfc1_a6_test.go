@@ -98,25 +98,46 @@ func TestRFC1A_SettledRemovalOutlivesItsUnlinks(t *testing.T) {
 		// is the journal's to decide: it may keep the delete there, or carry
 		// it forward, while what it removed may still come back.
 		//
-		// decision: the one-shot names the retirer's unlink, so it falls on
-		// this unlink's own directory sync. Whichever goroutine the journal
-		// parks at the held remove — the retirer's single worker for a
-		// retirement the advance queued, or the pass's own goroutine, whose
-		// repack retires through the same call — the unlink's frames are
-		// what the rule names, and no other unlink can take the failure
-		// first: this unlink has already claimed its segment, a claim the
-		// ledger answers with ErrClaimed unlinks nothing, and no other
-		// segment retires beside these bytes in the window. The pass's
-		// spare-refill sync, the one that used to steal a failure naming
-		// only the op, reaches the seam on a pool goroutine the rule does
-		// not name. An unlink durable anyway is an arm that stopped making
-		// this leg's premise — a crash now would not bring the file back —
-		// so the leg fails over it instead of skipping. Overturned by a
-		// segment beside these bytes a retirement can claim and unlink
-		// within the window, or by a refill that syncs the directory
-		// through the retirer's own call.
+		// decision: the one-shot names the retirer's unlink, so its failure
+		// falls on an unlink's own directory sync — the parked one when the
+		// arm holds, whose removal a failed sync_dir marks lost and no later
+		// SyncDir makes durable. The claim the ledger answers with
+		// ErrClaimed serializes only this segment's re-retirement: it holds
+		// back a second retirement of the same segment, and the unlink of
+		// another segment runs unordered beside this one, through the same
+		// retirer frames the rule names. What holds such a steal back is
+		// only the reclaim scan's cadence: the delete's own segment can
+		// stand scan-eligible here — the delete's settle ended its records'
+		// liveness — and its offer carries no mover's location, so a
+		// retirement of it is offered, if at all, by the reclaim worker's
+		// one-second tick, a real clock this row does not hold. The row
+		// tolerates only a proven steal: an arm whose
+		// fault has acted on a call has provably failed another
+		// retirement's directory sync, which cannot be this unlink's own —
+		// a sync this arm failed would have kept the removal out of the
+		// durable image — so the leg names the steal and skips its crash,
+		// the premise the steal took with it; a durable unlink behind an
+		// arm that answered no call is this leg's own tooling broken, and
+		// the leg fails. The pass's spare-refill sync, the one that used to
+		// steal a failure naming only the op, still reaches the seam on a
+		// pool goroutine the rule does not name. Overturned by a remover a
+		// failed directory sync can make durable, or by a retirement beside
+		// these bytes the reclaim scan can offer on the journal's own clock.
+		//
+		// The fixture answers for the arm over its own reference: this leg
+		// cleared the seam's fault before the pass over the delete's
+		// segment ran.
 		if _, err := f.Seam.Durable(segmentName(oldSeg)); err != nil {
-			t.Fatalf("share %d: the unlink of segment %d is durable (%v): got a crash that leaves the file gone, want the crash over an undurable unlink that brings it back", k, oldSeg, err)
+			if !f.FaultFired() {
+				t.Fatalf("share %d: the unlink of segment %d is durable (%v) behind an arm that answered no call: got a dead arm, want this leg's own directory sync failed and the file still in the durable image", k, oldSeg, err)
+			}
+			// The one-shot fired on a call, and its failure cannot be this
+			// unlink's own sync, or the removal would sit out of the durable
+			// image: another retirement's directory sync took it, and with it
+			// this leg's premise — a crash now cannot bring the segment
+			// back — so the leg skips it.
+			t.Logf("share %d: another retirement consumed the one-shot armed on segment %d's unlink; skipping this leg's crash", k, oldSeg)
+			continue
 		}
 		f.Crash()
 

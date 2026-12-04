@@ -518,3 +518,58 @@ func TestConcurrentAt(t *testing.T) {
 		t.Fatalf("Count 10 failed %d of 800 concurrent calls", failed)
 	}
 }
+
+// TestFiredTellsAnArmThatActedFromOneThatAnsweredNoCall checks the answer a
+// row discriminates a proven steal on: false before the schedule has acted
+// on any call, true after one action, and true still over the later calls
+// no rule fires on.
+func TestFiredTellsAnArmThatActedFromOneThatAnsweredNoCall(t *testing.T) {
+	s := newSchedule(t, 1, Rule{Op: "read", Key: "seg-*", Count: 1, Action: eio})
+
+	if s.Fired() {
+		t.Fatal("Fired before any call: got true, want false")
+	}
+	if a := at(s, "write", "seg-7"); a != (FaultAction{}) {
+		t.Fatalf("a write under a read rule: %v, want the empty action", a)
+	}
+	if s.Fired() {
+		t.Fatal("Fired after a call no rule acted on: got true, want false")
+	}
+	if a := at(s, "read", "seg-7"); a != eio {
+		t.Fatalf("the read the rule fired on: %v, want %v", a, eio)
+	}
+	if !s.Fired() {
+		t.Fatal("Fired after the call the rule fired on: got false, want true")
+	}
+	for range 3 {
+		if a := at(s, "read", "seg-7"); a != (FaultAction{}) {
+			t.Fatalf("a later read the spent rule fired on: %v, want the empty action", a)
+		}
+		if !s.Fired() {
+			t.Fatal("Fired after later calls no rule fired on: got false, want true")
+		}
+	}
+}
+
+// TestFiredIsGuardedBesideConcurrentCalls guards against a data race only
+// when run under -race: one goroutine drives calls while another asks
+// Fired.
+func TestFiredIsGuardedBesideConcurrentCalls(t *testing.T) {
+	s := newSchedule(t, 1, Rule{Op: "read", Key: "*", Action: eio})
+
+	asked := make(chan struct{})
+	go func() {
+		defer close(asked)
+		for range 1000 {
+			_ = s.Fired()
+		}
+	}()
+	for range 100 {
+		_ = at(s, "read", "seg-1")
+	}
+	<-asked
+
+	if !s.Fired() {
+		t.Fatal("Fired after 100 calls the rule failed: got false, want true")
+	}
+}
