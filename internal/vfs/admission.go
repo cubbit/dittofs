@@ -10,9 +10,9 @@ import (
 	"github.com/cubbit/dittofs/internal/vfs/authz"
 	"github.com/cubbit/dittofs/internal/vfs/pseudofs"
 	"github.com/cubbit/dittofs/pkg/identity"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -329,7 +329,7 @@ func kerberos(from vfs.Protection) []vfs.AuthFlavor {
 }
 
 // netgroups is admission's read of a netgroup.
-type netgroups struct{ x kvstore.ShareIndex }
+type netgroups struct{ x metadata.ShareIndex }
 
 func (n netgroups) Members(ctx context.Context, name string) ([]string, bool, error) {
 	g, found, err := n.x.Netgroup(ctx, name)

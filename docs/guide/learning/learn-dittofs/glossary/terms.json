@@ -489,7 +489,7 @@
     "sourceLabel": "RFC 0 · Glossary",
     "rfcs": ["rfc-0", "rfc-16", "rfc-8"],
     "code": ["pkg/metadata", "pkg/metadata (Store, store.go)", "pkg/metadata/store/badger"],
-    "target": ["pkg/metadata/kvstore"]
+    "target": ["pkg/metadata"]
   },
   "namespace": {
     "source": "docs/internals/rfcs/rfc-0-data-lifecycle.md#glossary",
@@ -685,7 +685,7 @@
     "source": "docs/internals/rfcs/rfc-16-metadata-store.md#42-keys-per-file-per-share-content-addressed",
     "sourceLabel": "RFC 16 · §4.2 Keys",
     "rfcs": ["rfc-16"],
-    "target": ["pkg/metadata/kvstore/keys.go"]
+    "target": ["pkg/metadata/keys.go"]
   },
   "kv": {
     "source": "docs/internals/rfcs/rfc-0-data-lifecycle.md#glossary",
@@ -703,7 +703,7 @@
     "source": "docs/internals/rfcs/rfc-16-metadata-store.md#44-counters-that-many-writers-change",
     "sourceLabel": "RFC 16 · §4.4",
     "rfcs": ["rfc-16", "rfc-7"],
-    "target": ["pkg/metadata/kvstore: usage.go, dirfold.go"]
+    "target": ["pkg/metadata: usage.go, dirfold.go"]
   },
   "fold-rule": {
     "source": "docs/internals/rfcs/rfc-16-metadata-store.md#46-store-format",

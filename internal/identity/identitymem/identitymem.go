@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/internal/identity"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/secrets"
 	"github.com/cubbit/dittofs/pkg/settings"
 	"github.com/cubbit/dittofs/pkg/sim"
@@ -24,7 +24,7 @@ import (
 // ponytail: it passes no Secrets, so an NTLM SignIn answers ErrUnavailable,
 // and New holds no keytab, so a Kerberos one does too. Pass a key provider over
 // the test's own key files when a test of memory's NTLM SignIn needs one.
-func New(t testing.TB, st *kvstore.Store) *identity.Server {
+func New(t testing.TB, st *metadata.Store) *identity.Server {
 	t.Helper()
 	return WithKeytab(t, st, nil)
 }
@@ -32,7 +32,7 @@ func New(t testing.TB, st *kvstore.Store) *identity.Server {
 // WithKeytab is New with keytab, in MIT's keytab format, as the State's only
 // keytab version, so its SignIn accepts the tickets of the realm the keytab
 // is for, issued for the clock's time. Each attempt's logon event is dropped.
-func WithKeytab(t testing.TB, st *kvstore.Store, keytab []byte) *identity.Server {
+func WithKeytab(t testing.TB, st *metadata.Store, keytab []byte) *identity.Server {
 	t.Helper()
 	deps := identity.Deps{Store: st, Clock: sim.NewTestClock(time.Unix(0, 0))}
 	if keytab != nil {

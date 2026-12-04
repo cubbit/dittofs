@@ -18,8 +18,8 @@ import (
 	"github.com/cubbit/dittofs/internal/node/api/auth"
 	"github.com/cubbit/dittofs/internal/node/content"
 	"github.com/cubbit/dittofs/internal/node/nodetest"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/sim"
@@ -36,9 +36,9 @@ type served struct {
 	client *http.Client
 	reg    *metrics.Registry
 	spans  *tracetest.SpanRecorder
-	db     *kvstore.Store
-	store  kvstore.ControlPlane
-	nodes  kvstore.Nodes
+	db     *metadata.Store
+	store  metadata.ControlPlane
+	nodes  metadata.Nodes
 	log    *lockedBuffer
 	clock  *sim.TestClock
 }
@@ -98,10 +98,10 @@ func serveWith(t *testing.T, authenticate func(*http.Request) (auth.Caller, erro
 	for _, e := range edit {
 		e(&d)
 	}
-	if cp, ok := d.Store.(kvstore.ControlPlane); ok {
+	if cp, ok := d.Store.(metadata.ControlPlane); ok {
 		s.store = cp
 	}
-	if n, ok := d.Nodes.(kvstore.Nodes); ok {
+	if n, ok := d.Nodes.(metadata.Nodes); ok {
 		s.nodes = n
 	}
 	srv := api.NewWithTestRows(d)

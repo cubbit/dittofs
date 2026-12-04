@@ -16,8 +16,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cubbit/dittofs/internal/prof"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/transform/keys"
 	"github.com/cubbit/dittofs/pkg/transform/keystest"
 )
@@ -498,7 +498,7 @@ func TestAnUnescrowedKeyFileWrapsNothingWhileANamespaceEncrypts(t *testing.T) {
 	}
 }
 
-// On kvstore over Badger, 2,500 encrypting namespaces, 10⁴ records, under A;
+// On metadata over Badger, 2,500 encrypting namespaces, 10⁴ records, under A;
 // a rotation whose ctx ends at the 1,000th namespace's commit, which lands;
 // then a reopened store, a fresh provider and RotateMasterKey again: every
 // record under B, and B's count risen by exactly 10⁴. A resume that re-wraps
@@ -513,12 +513,12 @@ func TestARotationCutShortIsFinished(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	inner := openBadger(t, dir)
-	if err := kvstore.Init(ctx, inner, uuid.New()); err != nil {
-		t.Fatalf("kvstore.Init: %v", err)
+	if err := metadata.Init(ctx, inner, uuid.New()); err != nil {
+		t.Fatalf("metadata.Init: %v", err)
 	}
-	s, err := kvstore.Open(ctx, inner)
+	s, err := metadata.Open(ctx, inner)
 	if err != nil {
-		t.Fatalf("kvstore.Open: %v", err)
+		t.Fatalf("metadata.Open: %v", err)
 	}
 	r := newRotation(s.KeyRecords())
 	a, b := newMasterKey(t), newMasterKey(t)
@@ -1060,12 +1060,12 @@ func badgerRotation(t *testing.T, specs ...nsSpec) (rotation, []entity.Namespace
 	t.Helper()
 	ctx := context.Background()
 	db := openBadger(t, t.TempDir())
-	if err := kvstore.Init(ctx, db, uuid.New()); err != nil {
-		t.Fatalf("kvstore.Init: %v", err)
+	if err := metadata.Init(ctx, db, uuid.New()); err != nil {
+		t.Fatalf("metadata.Init: %v", err)
 	}
-	s, err := kvstore.Open(ctx, db)
+	s, err := metadata.Open(ctx, db)
 	if err != nil {
-		t.Fatalf("kvstore.Open: %v", err)
+		t.Fatalf("metadata.Open: %v", err)
 	}
 	r := newRotation(s.KeyRecords())
 	nss := make([]entity.NamespaceID, len(specs))

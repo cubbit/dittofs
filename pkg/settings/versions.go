@@ -9,7 +9,7 @@ import (
 // versions is the range of versions this binary reads and writes of each
 // format nodes share, the one a node registers at every start (RFC 13 §5.5).
 var versions = map[entity.Format]entity.VersionRange{
-	// kvstore.MinFormat to kvstore.MaxFormat.
+	// metadata.MinFormat to metadata.MaxFormat.
 	entity.FormatStore: {Min: 1, Max: 1},
 	// The journal's format file version, FormatVersion in
 	// pkg/journal/internal/format/formatfile.go.

@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/engine"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -20,13 +20,13 @@ const kib = 1 << 10
 // size. The journal holds none of it.
 func (u *unit) committed(t *testing.T, name string, data, size int64) entity.FileID {
 	t.Helper()
-	_, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, name, kvstore.Regular(0o644))
+	_, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, name, metadata.Regular(0o644))
 	v := made.Version.Counter()
-	ops := []kvstore.PendingOp{{Version: entity.VersionOf(v + 1), Kind: kvstore.OpWrite, Extent: entity.Extent{Length: data}, Mtime: time.Now(), Ctime: time.Now()}}
+	ops := []metadata.PendingOp{{Version: entity.VersionOf(v + 1), Kind: metadata.OpWrite, Extent: entity.Extent{Length: data}, Mtime: time.Now(), Ctime: time.Now()}}
 	if size > data {
-		ops = append(ops, kvstore.PendingOp{Version: entity.VersionOf(v + 2), Kind: kvstore.OpGrow, Size: size, Mtime: time.Now(), Ctime: time.Now()})
+		ops = append(ops, metadata.PendingOp{Version: entity.VersionOf(v + 2), Kind: metadata.OpGrow, Size: size, Mtime: time.Now(), Ctime: time.Now()})
 	}
-	failed, err := u.fs.Store.Existence().Commit(t.Context(), []kvstore.PendingExistence{{Share: u.share.ID, File: made.ID, Ops: ops}}, nil)
+	failed, err := u.fs.Store.Existence().Commit(t.Context(), []metadata.PendingExistence{{Share: u.share.ID, File: made.ID, Ops: ops}}, nil)
 	if err != nil || failed[made.ID] != nil {
 		t.Fatalf("commit: %v, %v", err, failed[made.ID])
 	}
@@ -181,20 +181,20 @@ func (c *committing) allocation(ctx context.Context, next engine.Existence, shar
 func TestAllocationReadsTheEntryAfterTheStore(t *testing.T) {
 	ce := &committing{}
 	u := newUnit(t, onAllocation(ce.allocation))
-	_, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "f", kvstore.Regular(0o644))
+	_, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "f", metadata.Regular(0o644))
 	f, v := made.ID, made.Version.Counter()
-	if failed, err := u.fs.Store.Existence().Commit(t.Context(), []kvstore.PendingExistence{{Share: u.share.ID, File: f, Ops: []kvstore.PendingOp{
-		{Version: entity.VersionOf(v + 1), Kind: kvstore.OpWrite, Extent: entity.Extent{Length: 4 * kib}, Mtime: time.Now(), Ctime: time.Now()},
+	if failed, err := u.fs.Store.Existence().Commit(t.Context(), []metadata.PendingExistence{{Share: u.share.ID, File: f, Ops: []metadata.PendingOp{
+		{Version: entity.VersionOf(v + 1), Kind: metadata.OpWrite, Extent: entity.Extent{Length: 4 * kib}, Mtime: time.Now(), Ctime: time.Now()},
 	}}}, nil); err != nil || failed[f] != nil {
 		t.Fatalf("commit: %v, %v", err, failed[f])
 	}
 	u.e.AddOp(f, v+2, true, 8*kib, 0)
 	ce.between = func() {
-		ops := []kvstore.PendingOp{
-			{Version: entity.VersionOf(v + 2), Kind: kvstore.OpGrow, Size: 8 * kib, Mtime: time.Now(), Ctime: time.Now()},
-			{Version: entity.VersionOf(v + 3), Kind: kvstore.OpWrite, Extent: entity.Extent{Offset: 2 * kib, Length: 8 * kib}, Mtime: time.Now(), Ctime: time.Now()},
+		ops := []metadata.PendingOp{
+			{Version: entity.VersionOf(v + 2), Kind: metadata.OpGrow, Size: 8 * kib, Mtime: time.Now(), Ctime: time.Now()},
+			{Version: entity.VersionOf(v + 3), Kind: metadata.OpWrite, Extent: entity.Extent{Offset: 2 * kib, Length: 8 * kib}, Mtime: time.Now(), Ctime: time.Now()},
 		}
-		if failed, err := u.fs.Store.Existence().Commit(context.Background(), []kvstore.PendingExistence{{Share: u.share.ID, File: f, Ops: ops}}, nil); err != nil || failed[f] != nil {
+		if failed, err := u.fs.Store.Existence().Commit(context.Background(), []metadata.PendingExistence{{Share: u.share.ID, File: f, Ops: ops}}, nil); err != nil || failed[f] != nil {
 			t.Errorf("commit: %v, %v", err, failed[f])
 		}
 		u.e.ClearOps(f)
@@ -210,17 +210,17 @@ func TestAllocationReadsTheEntryAfterTheStore(t *testing.T) {
 func TestAllocationReadsAgainAfterACommitBetweenItsReads(t *testing.T) {
 	ce := &committing{}
 	u := newUnit(t, onAllocation(ce.allocation))
-	_, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "f", kvstore.Regular(0o644))
+	_, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "f", metadata.Regular(0o644))
 	f, v := made.ID, made.Version.Counter()
-	if failed, err := u.fs.Store.Existence().Commit(t.Context(), []kvstore.PendingExistence{{Share: u.share.ID, File: f, Ops: []kvstore.PendingOp{
-		{Version: entity.VersionOf(v + 1), Kind: kvstore.OpWrite, Extent: entity.Extent{Length: 4 * kib}, Mtime: time.Now(), Ctime: time.Now()},
+	if failed, err := u.fs.Store.Existence().Commit(t.Context(), []metadata.PendingExistence{{Share: u.share.ID, File: f, Ops: []metadata.PendingOp{
+		{Version: entity.VersionOf(v + 1), Kind: metadata.OpWrite, Extent: entity.Extent{Length: 4 * kib}, Mtime: time.Now(), Ctime: time.Now()},
 	}}}, nil); err != nil || failed[f] != nil {
 		t.Fatalf("commit: %v, %v", err, failed[f])
 	}
 	u.e.AddWriteOp(f, v+2, 4*kib, 8*kib)
 	ce.after = func() {
-		ops := []kvstore.PendingOp{{Version: entity.VersionOf(v + 2), Kind: kvstore.OpWrite, Extent: entity.Extent{Offset: 4 * kib, Length: 8 * kib}, Mtime: time.Now(), Ctime: time.Now()}}
-		if failed, err := u.fs.Store.Existence().Commit(context.Background(), []kvstore.PendingExistence{{Share: u.share.ID, File: f, Ops: ops}}, nil); err != nil || failed[f] != nil {
+		ops := []metadata.PendingOp{{Version: entity.VersionOf(v + 2), Kind: metadata.OpWrite, Extent: entity.Extent{Offset: 4 * kib, Length: 8 * kib}, Mtime: time.Now(), Ctime: time.Now()}}
+		if failed, err := u.fs.Store.Existence().Commit(context.Background(), []metadata.PendingExistence{{Share: u.share.ID, File: f, Ops: ops}}, nil); err != nil || failed[f] != nil {
 			t.Errorf("commit: %v, %v", err, failed[f])
 		}
 		u.e.ClearOps(f)
@@ -236,17 +236,17 @@ func TestAllocationReadsAgainAfterACommitBetweenItsReads(t *testing.T) {
 func TestAllocationReadsAgainAfterAPendingDrop(t *testing.T) {
 	ce := &committing{}
 	u := newUnit(t, onAllocation(ce.allocation))
-	_, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "f", kvstore.Regular(0o644))
+	_, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "f", metadata.Regular(0o644))
 	f, v := made.ID, made.Version.Counter()
-	if failed, err := u.fs.Store.Existence().Commit(t.Context(), []kvstore.PendingExistence{{Share: u.share.ID, File: f, Ops: []kvstore.PendingOp{
-		{Version: entity.VersionOf(v + 1), Kind: kvstore.OpWrite, Extent: entity.Extent{Length: 4 * kib}, Mtime: time.Now(), Ctime: time.Now()},
+	if failed, err := u.fs.Store.Existence().Commit(t.Context(), []metadata.PendingExistence{{Share: u.share.ID, File: f, Ops: []metadata.PendingOp{
+		{Version: entity.VersionOf(v + 1), Kind: metadata.OpWrite, Extent: entity.Extent{Length: 4 * kib}, Mtime: time.Now(), Ctime: time.Now()},
 	}}}, nil); err != nil || failed[f] != nil {
 		t.Fatalf("commit: %v, %v", err, failed[f])
 	}
 	drop := u.e.AddPending(f, 4*kib, 8*kib)
 	ce.after = func() {
-		ops := []kvstore.PendingOp{{Version: entity.VersionOf(v + 2), Kind: kvstore.OpWrite, Extent: entity.Extent{Offset: 4 * kib, Length: 8 * kib}, Mtime: time.Now(), Ctime: time.Now()}}
-		if failed, err := u.fs.Store.Existence().Commit(context.Background(), []kvstore.PendingExistence{{Share: u.share.ID, File: f, Ops: ops}}, nil); err != nil || failed[f] != nil {
+		ops := []metadata.PendingOp{{Version: entity.VersionOf(v + 2), Kind: metadata.OpWrite, Extent: entity.Extent{Offset: 4 * kib, Length: 8 * kib}, Mtime: time.Now(), Ctime: time.Now()}}
+		if failed, err := u.fs.Store.Existence().Commit(context.Background(), []metadata.PendingExistence{{Share: u.share.ID, File: f, Ops: ops}}, nil); err != nil || failed[f] != nil {
 			t.Errorf("commit: %v, %v", err, failed[f])
 		}
 		drop()

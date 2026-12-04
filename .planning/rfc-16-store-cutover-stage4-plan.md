@@ -564,7 +564,6 @@ A row whose Owner reads "dropped until asked" has no owner and no issue: nothing
 
 | Deferred | Why | Owner | Trigger |
 | --- | --- | --- | --- |
-| Renaming `pkg/metadata/kvstore` to `pkg/metadata` (RFC 16 §3.2's names), D6 | 209 importing files while four lanes have open PRs against them | stage 7, the cutover (#3119) | the RFC 18, 20 and 23 lanes have no open PR against `feat/storage-v2` |
 | A converter from v1 data | route B: new installations only (#3119, 16 Oct) | dropped until asked (decided 3 Dec): reopened as a new issue on demand | demand for one |
 | deb, rpm, Homebrew and Scoop packages of the FoundationDB build (D3) | Apple publishes `foundationdb-clients` only on its GitHub releases, so a package cannot depend on it | dropped until asked (decided 3 Dec): reopened as a new issue on demand | `foundationdb-clients` reaches a distribution repository, or a user asks for a package |
 | A FoundationDB build for macOS or Windows (D3) | no release-1 user; the Go binding links Apple's per-OS client, which CI does not install | dropped until asked (decided 3 Dec): reopened as a new issue on demand | a cluster node on either OS |

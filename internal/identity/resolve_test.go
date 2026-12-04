@@ -22,11 +22,11 @@ import (
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/auth/sid"
 	pid "github.com/cubbit/dittofs/pkg/identity"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
@@ -36,8 +36,8 @@ import (
 // wrapper over a pass-through counter, with its metrics and spans recorded.
 type resolving struct {
 	srv    *identity.Server
-	st     *kvstore.Store
-	cp     kvstore.ControlPlane
+	st     *metadata.Store
+	cp     metadata.ControlPlane
 	fault  *kvtest.FaultKV
 	reads  *kv.Counting // what reached the store
 	reg    *metrics.Registry
@@ -57,12 +57,12 @@ func newResolving(t *testing.T) *resolving {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := kvstore.Init(ctx, db, uuid.New()); err != nil {
+	if err := metadata.Init(ctx, db, uuid.New()); err != nil {
 		t.Fatal(err)
 	}
 	r := &resolving{reads: &kv.Counting{KV: db}, reg: metrics.New("test", "test"), spans: tracetest.NewSpanRecorder(), logs: &bytes.Buffer{}}
 	r.fault = kvtest.NewFaultKV(r.reads)
-	st, err := kvstore.Open(ctx, r.fault)
+	st, err := metadata.Open(ctx, r.fault)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,7 +409,7 @@ func (r *resolving) grantedShare(t *testing.T, squash entity.Squash, anonymous, 
 
 // grantedShare stores a share in cp, in a namespace of its own, grants p
 // access there, and returns its policy.
-func grantedShare(t *testing.T, cp kvstore.ControlPlane, squash entity.Squash, anonymous, p entity.Principal, access entity.ShareAccess) entity.SharePolicy {
+func grantedShare(t *testing.T, cp metadata.ControlPlane, squash entity.Squash, anonymous, p entity.Principal, access entity.ShareAccess) entity.SharePolicy {
 	t.Helper()
 	ctx := context.Background()
 	pol := onShare(squash, anonymous)

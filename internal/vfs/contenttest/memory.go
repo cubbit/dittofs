@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/engine"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
@@ -33,7 +33,7 @@ type Clock interface{ Now() time.Time }
 // test's load or sizes ever show in its run time.
 type Memory struct {
 	clock Clock
-	store *kvstore.Store // nil: an existence commit is kept nowhere but here
+	store *metadata.Store // nil: an existence commit is kept nowhere but here
 	// commits serialises existence commits and releases, as the engine's
 	// file guard does, so no two take the same pending operations.
 	commits sync.Mutex
@@ -87,7 +87,7 @@ func New(clock Clock) *Memory {
 // engine's do: a filesystem over it reads a file's size and times from st once
 // its operations are no longer pending. Every file it commits must have a
 // record there.
-func NewOver(clock Clock, st *kvstore.Store) *Memory {
+func NewOver(clock Clock, st *metadata.Store) *Memory {
 	m := New(clock)
 	m.store = st
 	return m
@@ -300,15 +300,15 @@ func (m *Memory) commitExistence(ctx context.Context, s entity.ShareID, f entity
 // without chunks. Compute them once Memory keeps chunks.
 func (m *Memory) commit(ctx context.Context, s entity.ShareID, f entity.FileID, ops []op) error {
 	x, c := m.store.Existence(), m.store.Content()
-	var pending []kvstore.PendingOp
+	var pending []metadata.PendingOp
 	for _, o := range ops {
-		p := kvstore.PendingOp{Version: entity.VersionOf(o.version), Kind: kvstore.OpWrite, Extent: o.x, Ctime: o.at}
+		p := metadata.PendingOp{Version: entity.VersionOf(o.version), Kind: metadata.OpWrite, Extent: o.x, Ctime: o.at}
 		if o.mtime {
 			p.Mtime = o.at
 		}
 		switch {
 		case o.cut != 0:
-			r := kvstore.RemoveOp{Version: p.Version, Kind: o.cut, Extent: o.x, Time: o.at}
+			r := metadata.RemoveOp{Version: p.Version, Kind: o.cut, Extent: o.x, Time: o.at}
 			if !o.mtime {
 				r.Suspend = entity.TimeModify
 			}
@@ -324,14 +324,14 @@ func (m *Memory) commit(ctx context.Context, s entity.ShareID, f entity.FileID, 
 			}
 			continue
 		case o.truncate, o.grow:
-			p.Kind, p.Extent, p.Size = kvstore.OpGrow, entity.Extent{}, o.size
+			p.Kind, p.Extent, p.Size = metadata.OpGrow, entity.Extent{}, o.size
 		}
 		pending = append(pending, p)
 	}
 	if len(pending) == 0 {
 		return nil
 	}
-	failed, err := x.Commit(ctx, []kvstore.PendingExistence{{Share: s, File: f, Ops: pending}}, nil)
+	failed, err := x.Commit(ctx, []metadata.PendingExistence{{Share: s, File: f, Ops: pending}}, nil)
 	if err == nil {
 		err = failed[f]
 	}
@@ -451,7 +451,7 @@ func (m *Memory) release(ctx context.Context, s entity.ShareID, f entity.FileID)
 	m.mu.Unlock()
 	if m.store != nil {
 		err := m.commit(ctx, s, f, append(slices.Clip(ops), release))
-		if errors.Is(err, kvstore.ErrHeld) {
+		if errors.Is(err, metadata.ErrHeld) {
 			return nil, vfserr.ErrFileOpen
 		}
 		if err != nil {

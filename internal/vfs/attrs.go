@@ -8,8 +8,8 @@ import (
 	"github.com/cubbit/dittofs/internal/vfs/lockorder"
 	"github.com/cubbit/dittofs/internal/vfs/quota"
 	"github.com/cubbit/dittofs/pkg/engine"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -307,7 +307,7 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	// A change of owner or group the store refuses with ErrPerm (RFC 7 §7.4)
 	// is not rehomed, judged here by the store's own rule, so the quota of
 	// the owner or group it names neither answers it nor shows through it.
-	refused := kvstore.JudgeOwnerChange(id, f, ch.Attrs) != nil
+	refused := metadata.JudgeOwnerChange(id, f, ch.Attrs) != nil
 	applied := false
 	if mv, scopes := moved(f, ch.Attrs); len(scopes) > 0 && !refused {
 		res, err := fs.rehome(ctx, a, mv, entity.Usage{Bytes: f.Charged, Files: 1}, scopes...)
@@ -593,7 +593,7 @@ func (fs *Filesystem) xattrs(ctx context.Context, a *admitted, h vfs.Handle) ([]
 func (fs *Filesystem) SetXattr(ctx context.Context, c vfs.Call, t vfs.Target, x vfs.Xattr, m vfs.XattrMode) (vfs.WCC, error) {
 	return fs.change(ctx, c, t, vfs.OpSetXattr, entity.WriteNamedAttrs, openstate.ChangeAttrs, nil,
 		func(a *admitted, _ vfs.File) error {
-			if err := kvstore.CheckXattr(x); err != nil {
+			if err := metadata.CheckXattr(x); err != nil {
 				return storeErr(err)
 			}
 			if m != vfs.XattrEither {

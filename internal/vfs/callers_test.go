@@ -20,7 +20,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/settings"
 	"github.com/cubbit/dittofs/pkg/sim"
@@ -46,17 +46,17 @@ type caching struct {
 }
 
 func newCaching(t testing.TB) *caching {
-	return newCachingWith(t, func(*kvstoretest.FS) (identitysrv.Deps, *directory.Record) { return identitysrv.Deps{}, nil })
+	return newCachingWith(t, func(*metadatatest.FS) (identitysrv.Deps, *directory.Record) { return identitysrv.Deps{}, nil })
 }
 
 // newCachingWith is newCaching, its identity server built over the Deps
 // with, given the store, answers, beside the store, clock, tracer and
 // metrics, and naming the directory it answers in every State.
-func newCachingWith(t testing.TB, with func(*kvstoretest.FS) (identitysrv.Deps, *directory.Record)) *caching {
+func newCachingWith(t testing.TB, with func(*metadatatest.FS) (identitysrv.Deps, *directory.Record)) *caching {
 	t.Helper()
 	prof.Watch(t, prof.Options{})
 	c := &caching{clock: sim.NewTestClock(time.Unix(1_000_000, 0)), spans: tracetest.NewSpanRecorder(), reg: metrics.New("test", "test")}
-	fx := kvstoretest.NewFS(t, func(tb testing.TB) kv.KV {
+	fx := metadatatest.NewFS(t, func(tb testing.TB) kv.KV {
 		c.fault = kvtest.NewFaultKV(memKV(tb))
 		c.views.KV = c.fault
 		return &c.views

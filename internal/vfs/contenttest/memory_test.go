@@ -10,11 +10,11 @@ import (
 	"github.com/cubbit/dittofs/internal/vfs"
 	"github.com/cubbit/dittofs/internal/vfs/contenttest"
 	"github.com/cubbit/dittofs/pkg/engine"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/sim"
 	pvfs "github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
@@ -51,7 +51,7 @@ func TestMemory(t *testing.T) {
 func TestMemoryOverAStore(t *testing.T) {
 	contenttest.Run(t, func(t *testing.T) contenttest.Subject {
 		clock := sim.NewTestClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-		fs := kvstoretest.NewFS(t, memKV)
+		fs := metadatatest.NewFS(t, memKV)
 		m := contenttest.NewOver(clock, fs.Store)
 		other := entity.NewShareID()
 		m.Bind(fs.Share.ID)
@@ -61,7 +61,7 @@ func TestMemoryOverAStore(t *testing.T) {
 			Share:   fs.Share.ID,
 			Other:   other,
 			File: func(t *testing.T) entity.FileID {
-				_, f := fs.Create(t, fs.Admin, fs.Root, "f", kvstore.Regular(0o644))
+				_, f := fs.Create(t, fs.Admin, fs.Root, "f", metadata.Regular(0o644))
 				if _, err := fs.Store.Namespace().Unlink(t.Context(), fs.Admin, fs.Root, []byte("f")); err != nil {
 					t.Fatalf("Unlink: %v", err)
 				}
@@ -85,10 +85,10 @@ func TestMemoryOverAStore(t *testing.T) {
 // may, commit each staged write once: its Done is called once, and the
 // store's record holds its size.
 func TestMemoryOverAStoreCommitsEachWriteOnce(t *testing.T) {
-	fs := kvstoretest.NewFS(t, memKV)
+	fs := metadatatest.NewFS(t, memKV)
 	m := contenttest.NewOver(sim.NewTestClock(time.Unix(0, 0)), fs.Store)
 	m.Bind(fs.Share.ID)
-	h, f := fs.Create(t, fs.Admin, fs.Root, "f", kvstore.Regular(0o644))
+	h, f := fs.Create(t, fs.Admin, fs.Root, "f", metadata.Regular(0o644))
 	var dones atomic.Int32
 	const writes = 8
 	for i := range writes {
@@ -155,10 +155,10 @@ func TestMemoryCallsDonesOutsideItsLocks(t *testing.T) {
 // A write staged while an existence commit is in the store stays pending,
 // its Done uncalled, until the next commit takes it to the store.
 func TestMemoryOverAStoreKeepsAWriteStagedDuringACommit(t *testing.T) {
-	fs, held := kvstoretest.NewHeldFS(t, memKV)
+	fs, held := metadatatest.NewHeldFS(t, memKV)
 	m := contenttest.NewOver(sim.NewTestClock(time.Unix(0, 0)), fs.Store)
 	m.Bind(fs.Share.ID)
-	h, f := fs.Create(t, fs.Admin, fs.Root, "f", kvstore.Regular(0o644))
+	h, f := fs.Create(t, fs.Admin, fs.Root, "f", metadata.Regular(0o644))
 	var first, second atomic.Int32
 	write := func(off int64, dones *atomic.Int32) error {
 		_, err := m.Write(t.Context(), f.Share, f.ID, off, []byte{'x'}, engine.WriteOpts{Done: func() { dones.Add(1) }})
@@ -191,10 +191,10 @@ func TestMemoryOverAStoreKeepsAWriteStagedDuringACommit(t *testing.T) {
 // A write staged while a release is in the store is released with it: its
 // Done is called, as is that of the write the release committed.
 func TestMemoryOverAStoreReleasesAWriteStagedDuringARelease(t *testing.T) {
-	fs, held := kvstoretest.NewHeldFS(t, memKV)
+	fs, held := metadatatest.NewHeldFS(t, memKV)
 	m := contenttest.NewOver(sim.NewTestClock(time.Unix(0, 0)), fs.Store)
 	m.Bind(fs.Share.ID)
-	_, f := fs.Create(t, fs.Admin, fs.Root, "f", kvstore.Regular(0o644))
+	_, f := fs.Create(t, fs.Admin, fs.Root, "f", metadata.Regular(0o644))
 	if _, err := fs.Store.Namespace().Unlink(t.Context(), fs.Admin, fs.Root, []byte("f")); err != nil {
 		t.Fatalf("Unlink: %v", err)
 	}
@@ -219,11 +219,11 @@ func TestMemoryOverAStoreReleasesAWriteStagedDuringARelease(t *testing.T) {
 // vfserr.ErrFileOpen, the one error the filesystem's release clears its
 // releasing mark for, rather than as the store's ErrHeld.
 func TestMemoryOverAStoreAnswersAHeldReleaseFileOpen(t *testing.T) {
-	fs := kvstoretest.NewFS(t, memKV)
+	fs := metadatatest.NewFS(t, memKV)
 	m := contenttest.NewOver(sim.NewTestClock(time.Unix(0, 0)), fs.Store)
 	m.Bind(fs.Share.ID)
-	_, f := fs.Create(t, fs.Admin, fs.Root, "f", kvstore.Regular(0o644))
-	id, err := fs.Store.NextID(t.Context(), kvstore.IDOpen)
+	_, f := fs.Create(t, fs.Admin, fs.Root, "f", metadata.Regular(0o644))
+	id, err := fs.Store.NextID(t.Context(), metadata.IDOpen)
 	if err != nil {
 		t.Fatalf("NextID: %v", err)
 	}

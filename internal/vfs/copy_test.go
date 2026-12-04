@@ -9,8 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
@@ -51,7 +51,7 @@ func newCopier(t *testing.T) *copier {
 func (s *copier) file(t *testing.T, name string, owner vfs.Call, mode uint32, p string) vfs.Handle {
 	t.Helper()
 	ctx := t.Context()
-	h, _ := s.Store.Create(t, s.Store.Admin, s.Store.Root, name, kvstore.Regular(0o644))
+	h, _ := s.Store.Create(t, s.Store.Admin, s.Store.Root, name, metadata.Regular(0o644))
 	files := s.Store.Store.Files()
 	if _, err := files.SetAttrs(ctx, s.Store.Admin, h, entity.Attrs{}.WithOwner(owner.Identity.Evidence.Principal), nil, nil); err != nil {
 		t.Fatal(err)
@@ -276,7 +276,7 @@ func TestACopyOrClonePastAQuotaIsRefused(t *testing.T) {
 			if err := s.Content.CommitExistence(s.ctx, s.Store.Share.ID, fileID(t, s, dst)); err != nil {
 				t.Fatal(err)
 			}
-			old, _, err := s.Store.Store.Capacity().Quota(s.ctx, s.Store.Share.ID, kvstore.QuotaTarget{Principal: s.alice.Identity.Evidence.Principal})
+			old, _, err := s.Store.Store.Capacity().Quota(s.ctx, s.Store.Share.ID, metadata.QuotaTarget{Principal: s.alice.Identity.Evidence.Principal})
 			if err != nil {
 				t.Fatal(err)
 			}

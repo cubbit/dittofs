@@ -11,9 +11,9 @@ import (
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 
 	"github.com/cubbit/dittofs/pkg/identity"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 )
 
 // claimedUID is the map step of id's claimed uid under st: the principal
@@ -33,7 +33,7 @@ import (
 // record creates files owned by anonymous. Add a share option that mints
 // numeric principals, with a cap, when a deployment shows NFS users the store
 // cannot hold records for.
-func (s *Server) claimedUID(ctx context.Context, st *State, pr kvstore.Principals, id identity.Identity) (entity.Principal, entity.User, error) {
+func (s *Server) claimedUID(ctx context.Context, st *State, pr metadata.Principals, id identity.Identity) (entity.Principal, entity.User, error) {
 	uid := id.Claims.UID
 	if p, ok := reservedIDs[uid]; ok {
 		return p, entity.User{}, nil
@@ -63,7 +63,7 @@ func (s *Server) claimedUID(ctx context.Context, st *State, pr kvstore.Principal
 // for any of its gids, is ErrUnavailable: a directory group minted under
 // another number can hold a claimed gid, so a gid left unasked could drop a
 // group a deny entry names (RFC 18 §7.3).
-func (s *Server) claimedGroups(ctx context.Context, st *State, pr kvstore.Principals, id identity.Identity) (group entity.Principal, groups []entity.Principal, err error) {
+func (s *Server) claimedGroups(ctx context.Context, st *State, pr metadata.Principals, id identity.Identity) (group entity.Principal, groups []entity.Principal, err error) {
 	c := id.Claims
 	seen := map[uint32]bool{}
 	for i, gid := range append([]uint32{c.GID}, c.GIDs...) {
@@ -157,7 +157,7 @@ func (s *Server) claimedDir(ctx context.Context, st *State, client netip.Addr, b
 
 // byNumber is the principal holding n in scheme's index; false when none
 // does.
-func byNumber(ctx context.Context, pr kvstore.Principals, scheme entity.ProtocolScheme, n uint32) (entity.Principal, bool, error) {
+func byNumber(ctx context.Context, pr metadata.Principals, scheme entity.ProtocolScheme, n uint32) (entity.Principal, bool, error) {
 	p, err := pr.ByProtocolID(ctx, entity.ProtocolID{Scheme: scheme, Value: strconv.FormatUint(uint64(n), 10)})
 	if merrs.IsNotFoundError(err) {
 		return entity.Principal{}, false, nil

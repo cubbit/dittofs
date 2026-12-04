@@ -11,11 +11,11 @@ import (
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/node/api"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/settings"
 	"github.com/google/uuid"
@@ -113,10 +113,10 @@ func TestStoreListPassesOverABadRowOutsideAStore(t *testing.T) {
 			t.Errorf("close the KV: %v", err)
 		}
 	})
-	if err := kvstore.Init(t.Context(), db, uuid.New()); err != nil {
+	if err := metadata.Init(t.Context(), db, uuid.New()); err != nil {
 		t.Fatal(err)
 	}
-	st, err := kvstore.Open(t.Context(), db)
+	st, err := metadata.Open(t.Context(), db)
 	if err != nil {
 		t.Fatal(err)
 	}

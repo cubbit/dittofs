@@ -7,8 +7,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -23,7 +23,7 @@ var badSeqID = &vfs.StateError{Kind: vfs.StateBadSeqID}
 func TestAnOpenRefusedEarlyMovesItsOwner(t *testing.T) {
 	s, h := newHolders(t)
 	ctx := t.Context()
-	s.fs.Create(t, s.fs.Admin, s.fs.Root, "private", kvstore.Regular(0o600))
+	s.fs.Create(t, s.fs.Admin, s.fs.Root, "private", metadata.Regular(0o600))
 	v40 := s.nfs41(t, "v40", 1000, 0)
 	oo := vfs.LockOwner{Client: v40.Client, Name: []byte("oo")}
 	s.confirmed(t, v40, h, entity.ReadData)
@@ -53,7 +53,7 @@ func TestAnOpenRefusedEarlyMovesItsOwner(t *testing.T) {
 		t.Errorf("an open of a missing file at a number out of sequence: %v, want BadSeqID", err)
 	}
 	other := s.nfs41(t, "other40", 1001, 0)
-	s.fs.Create(t, s.fs.Admin, s.fs.Root, "denied", kvstore.Regular(0o666))
+	s.fs.Create(t, s.fs.Admin, s.fs.Root, "denied", metadata.Regular(0o666))
 	deny := byName(s.fs.Root, "denied", vfs.OpenExisting, entity.ReadData)
 	deny.Deny = entity.ReadData
 	if _, err := s.Open(ctx, other, deny); err != nil {

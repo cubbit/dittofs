@@ -14,8 +14,8 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -520,8 +520,8 @@ func TestDropUnderWritesWithABatchDueAsItJoinsCallsEachDoneOnce(t *testing.T) {
 	u = newUnit(t, onCommit(func(
 		ctx context.Context,
 		next engine.Existence,
-		p []kvstore.PendingExistence,
-		marks *kvstore.MarksWrite,
+		p []metadata.PendingExistence,
+		marks *metadata.MarksWrite,
 	) (map[entity.FileID]error, error) {
 		once.Do(func() {
 			close(entered)
@@ -641,8 +641,8 @@ func TestDropTakesTheSharesFilesOffTheDueSetAndNoLaterBatchCapturesOne(t *testin
 	u := newUnit(t, onCommit(func(
 		ctx context.Context,
 		next engine.Existence,
-		p []kvstore.PendingExistence,
-		marks *kvstore.MarksWrite,
+		p []metadata.PendingExistence,
+		marks *metadata.MarksWrite,
 	) (map[entity.FileID]error, error) {
 		mu.Lock()
 
@@ -714,7 +714,7 @@ func TestDropEndsAReleasesRetryWithUnavailableAndNoDone(t *testing.T) {
 	}
 
 	r.ex.mu.Lock()
-	r.ex.removeErr = kvstore.ErrConflict
+	r.ex.removeErr = metadata.ErrConflict
 	r.ex.mu.Unlock()
 
 	retry, err := r.e.Delete(ctx, r.one.ID, f)
@@ -783,7 +783,7 @@ func TestDropEndsAReleasesRetryWithUnavailableAndNoDone(t *testing.T) {
 // Drop of its share clears the condition.
 func TestDropClearsTheCommitFailingConditionOfItsFiles(t *testing.T) {
 	u := newUnit(t)
-	_, dir := u.fs.Create(t, u.fs.Admin, u.fs.Root, "d", kvstore.Dir(0o755))
+	_, dir := u.fs.Create(t, u.fs.Admin, u.fs.Root, "d", metadata.Dir(0o755))
 
 	settings := enginetest.Settings
 	settings.ExistenceAge = time.Second
@@ -931,8 +931,8 @@ func TestADeleteWhoseRetryIsPostedWhileUnbindJoinsIsEndedByDrop(t *testing.T) {
 		entity.ShareID,
 		entity.FileID,
 		uint64,
-		kvstore.RemoveOp,
-		[]kvstore.PendingOp,
+		metadata.RemoveOp,
+		[]metadata.PendingOp,
 	) error {
 		once.Do(func() {
 			close(entered)
@@ -940,7 +940,7 @@ func TestADeleteWhoseRetryIsPostedWhileUnbindJoinsIsEndedByDrop(t *testing.T) {
 
 		<-release
 
-		return kvstore.ErrConflict
+		return metadata.ErrConflict
 	}))
 
 	t.Cleanup(func() {

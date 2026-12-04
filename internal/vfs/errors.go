@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"syscall"
 
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -77,7 +77,7 @@ func storeErr(err error) error {
 		return &vfs.CrossError{Kind: vfs.CrossProject}
 	case errors.Is(err, entity.ErrDelay):
 		return &vfs.Delay{Cause: vfs.DelayFrozen}
-	case errors.Is(err, entity.ErrInconsistent), errors.Is(err, kvstore.ErrInconsistent):
+	case errors.Is(err, entity.ErrInconsistent), errors.Is(err, metadata.ErrInconsistent):
 		return fmt.Errorf("%w: %v", vfs.ErrInconsistent, err)
 	case errors.Is(err, syscall.ENOSPC): // the store's device is full
 		return fmt.Errorf("%w: %v", vfs.ErrNoSpace, err)

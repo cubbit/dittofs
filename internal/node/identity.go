@@ -8,8 +8,8 @@ import (
 
 	"github.com/cubbit/dittofs/internal/identity"
 	"github.com/cubbit/dittofs/pkg/health"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/secrets"
 	"github.com/cubbit/dittofs/pkg/settings"
@@ -62,7 +62,7 @@ var installation = entity.SettingScope{Kind: entity.ScopeInstallation}
 // refusals above report them under the generation c, so no row is reported
 // twice. Withdrawn when a component's apply no longer reads its own refused
 // section from the walk's raw snapshot.
-func (n *Node) applyIdentity(ctx context.Context, c kvstore.Counters, snap *settings.Snapshot) ([]refusal, error) {
+func (n *Node) applyIdentity(ctx context.Context, c metadata.Counters, snap *settings.Snapshot) ([]refusal, error) {
 	node := n.cfg.Bootstrap.Node.ID
 	last := n.identity.Applied()
 	var refusals []refusal

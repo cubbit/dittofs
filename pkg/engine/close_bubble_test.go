@@ -15,11 +15,11 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/sim"
 )
 
@@ -48,12 +48,12 @@ var (
 // bubbleFS opens the store on an in-memory kv.KV, wrapped by faults, with
 // bubbleJournal recorded for the bubble's device. Call it outside
 // synctest.Test.
-func bubbleFS(t *testing.T) (*kvstoretest.FS, *kvtest.FaultKV) {
+func bubbleFS(t *testing.T) (*metadatatest.FS, *kvtest.FaultKV) {
 	t.Helper()
 
 	var faults *kvtest.FaultKV
 
-	fs := kvstoretest.NewFS(t, func(tb testing.TB) kv.KV {
+	fs := metadatatest.NewFS(t, func(tb testing.TB) kv.KV {
 		faults = kvtest.NewFaultKV(memKV(tb))
 
 		return newOutsideKV(tb, faults)
@@ -167,7 +167,7 @@ type bubble struct {
 // goes through wrap when it is set.
 func newBubble(
 	t *testing.T,
-	fs *kvstoretest.FS,
+	fs *metadatatest.FS,
 	wrap func(engine.Handle) engine.Handle,
 ) *bubble {
 	t.Helper()
@@ -182,7 +182,7 @@ func newBubble(
 // no journal open. Each edit changes the engine's Deps before it is built.
 func buildBubble(
 	t *testing.T,
-	fs *kvstoretest.FS,
+	fs *metadatatest.FS,
 	wrap func(engine.Handle) engine.Handle,
 	edits ...func(*engine.Deps),
 ) *bubble {
@@ -252,7 +252,7 @@ func (b *bubble) open(
 }
 
 // bubbleShare is the store's share.
-func bubbleShare(t *testing.T, fs *kvstoretest.FS) engine.Share {
+func bubbleShare(t *testing.T, fs *metadatatest.FS) engine.Share {
 	t.Helper()
 
 	return enginetest.ShareOf(t, fs.Store, fs.Share.ID, 1<<30)
@@ -309,7 +309,7 @@ func TestAFailedBindsHandleCloseNeverReleasedIsReportedAtTheBound(t *testing.T) 
 
 // heldLoop is a bubble over fs with its share bound and a removal item held
 // in its batch on the share's journal loop.
-func heldLoop(t *testing.T, fs *kvstoretest.FS) (*bubble, engine.Share, *loopHold) {
+func heldLoop(t *testing.T, fs *metadatatest.FS) (*bubble, engine.Share, *loopHold) {
 	t.Helper()
 
 	b := newBubble(t, fs, nil)
@@ -437,7 +437,7 @@ func TestACloseWithNoDeadlineGivesUpAtThirtySecondsOfTheTestClock(t *testing.T) 
 func TestACloseNeverWaitsOnAGuardOfACutShortFile(t *testing.T) {
 	fs, _ := bubbleFS(t)
 	s := bubbleShare(t, fs)
-	_, made := fs.Create(t, fs.Admin, fs.Root, "a", kvstore.Regular(0o644))
+	_, made := fs.Create(t, fs.Admin, fs.Root, "a", metadata.Regular(0o644))
 	f := made.ID
 
 	synctest.Test(t, func(t *testing.T) {

@@ -10,8 +10,8 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -115,7 +115,7 @@ func TestCopyDeadline(t *testing.T) {
 		t.Run(fmt.Sprintf("chunk %d", k), func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			release := make(chan struct{})
-			u := copyUnit(t, onClone(func(cctx context.Context, next engine.Existence, op kvstore.CloneOp, pending []kvstore.PendingOp) error {
+			u := copyUnit(t, onClone(func(cctx context.Context, next engine.Existence, op metadata.CloneOp, pending []metadata.PendingOp) error {
 				if op.Spec.SrcOff == int64(k)*chunk {
 					cancel()
 					<-release
@@ -170,7 +170,7 @@ func (c *endsOnCue) Err() error {
 // destination past it is unchanged.
 func TestCopyDeadlineBetweenChunks(t *testing.T) {
 	ctx := &endsOnCue{Context: t.Context()}
-	u := copyUnit(t, onClone(func(cctx context.Context, next engine.Existence, op kvstore.CloneOp, pending []kvstore.PendingOp) error {
+	u := copyUnit(t, onClone(func(cctx context.Context, next engine.Existence, op metadata.CloneOp, pending []metadata.PendingOp) error {
 		if op.Spec.SrcOff == 0 {
 			ctx.end()
 		}
@@ -199,7 +199,7 @@ func TestCopyDeadlineBetweenChunks(t *testing.T) {
 // while the first runs is served, and the second chunk copies it.
 func TestCopyHoldsOneChunkOfTheSource(t *testing.T) {
 	held, release := make(chan struct{}), make(chan struct{})
-	u := copyUnit(t, onClone(func(cctx context.Context, next engine.Existence, op kvstore.CloneOp, pending []kvstore.PendingOp) error {
+	u := copyUnit(t, onClone(func(cctx context.Context, next engine.Existence, op metadata.CloneOp, pending []metadata.PendingOp) error {
 		if op.Spec.SrcOff == 0 {
 			close(held)
 			<-release

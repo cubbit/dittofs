@@ -542,7 +542,7 @@ func TestStartRefusesAJournalOfAnotherInstallation(t *testing.T) {
 // matter what the start did, so its bytes hold no evidence either way. The
 // row therefore proves the refusal changed no device and no store sibling;
 // it does not prove the store's own files were untouched. Upgrade to a
-// committed-keys before/after scan, as the kvstore Init rows do, when this
+// committed-keys before/after scan, as the metadata Init rows do, when this
 // row must prove that too.
 func TestStartRefusalLeavesEverythingByteIdentical(t *testing.T) {
 	foreign, _ := foreignJournal(t)

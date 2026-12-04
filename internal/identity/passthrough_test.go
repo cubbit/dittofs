@@ -18,8 +18,8 @@ import (
 	"github.com/cubbit/dittofs/pkg/auth/sid"
 	pid "github.com/cubbit/dittofs/pkg/identity"
 	"github.com/cubbit/dittofs/pkg/identity/identitytest"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/secrets"
 	"github.com/cubbit/dittofs/pkg/sim"
@@ -32,7 +32,7 @@ import (
 // same domain and holds alice under the SID the controller answers for her.
 type ptFixture struct {
 	s       *identity.Server
-	st      *kvstore.Store
+	st      *metadata.Store
 	d       *identitytest.DomainController
 	f       *identitytest.FaultyDomainController
 	dir     *identitytest.Directory

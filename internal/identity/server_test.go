@@ -12,15 +12,15 @@ import (
 
 	"github.com/cubbit/dittofs/internal/identity"
 	"github.com/cubbit/dittofs/internal/prof"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/sim"
 )
 
 // newStore opens an initialised in-memory metadata store, closed at the
 // test's end before the leak check runs, since cleanups run last-in first-out
 // and the check is registered first.
-func newStore(t *testing.T) *kvstore.Store {
+func newStore(t *testing.T) *metadata.Store {
 	t.Helper()
 	ctx := context.Background()
 	db, err := badgerkv.Open(badgerkv.Options{})
@@ -28,10 +28,10 @@ func newStore(t *testing.T) *kvstore.Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := kvstore.Init(ctx, db, uuid.New()); err != nil {
+	if err := metadata.Init(ctx, db, uuid.New()); err != nil {
 		t.Fatal(err)
 	}
-	st, err := kvstore.Open(ctx, db)
+	st, err := metadata.Open(ctx, db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestNewRefusesMissingDeps(t *testing.T) {
 		deps identity.Deps
 	}{
 		{"nil store", identity.Deps{Clock: clock}},
-		{"typed nil store", identity.Deps{Store: (*kvstore.Store)(nil), Clock: clock}},
+		{"typed nil store", identity.Deps{Store: (*metadata.Store)(nil), Clock: clock}},
 		{"nil clock", identity.Deps{Store: newStore(t)}},
 	} {
 		if s, err := identity.New(tc.deps); err == nil {

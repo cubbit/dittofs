@@ -15,8 +15,8 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -35,7 +35,7 @@ func readOnlyOnStaged(u *unit, h *hookedHandle, f entity.FileID, cause error, un
 
 // removeCounter counts the store's Removes.
 func removeCounter(n *atomic.Int32) func(*engine.Deps) {
-	return onRemove(func(ctx context.Context, next engine.Existence, s entity.ShareID, f entity.FileID, epoch uint64, op kvstore.RemoveOp, p []kvstore.PendingOp) error {
+	return onRemove(func(ctx context.Context, next engine.Existence, s entity.ShareID, f entity.FileID, epoch uint64, op metadata.RemoveOp, p []metadata.PendingOp) error {
 		n.Add(1)
 		return next.Remove(ctx, s, f, epoch, op, p)
 	})
@@ -302,10 +302,10 @@ func TestARetriedReleaseAReadOnlyJournalUndidFails(t *testing.T) {
 	var u *unit
 	var f entity.FileID
 	var first atomic.Bool
-	u = newUnit(t, onRemove(func(ctx context.Context, next engine.Existence, s entity.ShareID, id entity.FileID, epoch uint64, op kvstore.RemoveOp, p []kvstore.PendingOp) error {
+	u = newUnit(t, onRemove(func(ctx context.Context, next engine.Existence, s entity.ShareID, id entity.FileID, epoch uint64, op metadata.RemoveOp, p []metadata.PendingOp) error {
 		if first.CompareAndSwap(false, true) {
 			u.j.ReadOnly(syscall.EIO, journal.NewFileID(f))
-			return kvstore.ErrConflict
+			return metadata.ErrConflict
 		}
 		return next.Remove(ctx, s, id, epoch, op, p)
 	}))

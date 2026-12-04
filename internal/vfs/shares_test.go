@@ -19,10 +19,10 @@ import (
 	"github.com/cubbit/dittofs/internal/vfs/authz"
 	"github.com/cubbit/dittofs/internal/vfs/pseudofs"
 	"github.com/cubbit/dittofs/pkg/identity"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/vfs"
@@ -37,7 +37,7 @@ var (
 // control plane, and the users it is given.
 type shares struct {
 	*fixture
-	cp    kvstore.ControlPlane
+	cp    metadata.ControlPlane
 	share entity.ShareID
 }
 
@@ -85,7 +85,7 @@ func (s *shares) user(t testing.TB, name, uid string, share entity.ShareID, a en
 
 // userGeneration is the generation a write replacing or deleting user p
 // expects.
-func userGeneration(t testing.TB, st *kvstore.Store, p entity.Principal) uint64 {
+func userGeneration(t testing.TB, st *metadata.Store, p entity.Principal) uint64 {
 	t.Helper()
 	u, err := st.Principals().User(t.Context(), p)
 	if err != nil {
@@ -96,7 +96,7 @@ func userGeneration(t testing.TB, st *kvstore.Store, p entity.Principal) uint64 
 
 // grantVersion, policyVersion and quotaVersion are the version a write
 // replacing that record expects, zero when there is none.
-func grantVersion(t *testing.T, cp kvstore.ControlPlane, share entity.ShareID, p entity.Principal) uint64 {
+func grantVersion(t *testing.T, cp metadata.ControlPlane, share entity.ShareID, p entity.Principal) uint64 {
 	t.Helper()
 	g, _, err := cp.ShareGrant(t.Context(), share, p)
 	if err != nil {
@@ -105,7 +105,7 @@ func grantVersion(t *testing.T, cp kvstore.ControlPlane, share entity.ShareID, p
 	return g.Version
 }
 
-func policyVersion(t *testing.T, cp kvstore.ControlPlane, share entity.ShareID) uint64 {
+func policyVersion(t *testing.T, cp metadata.ControlPlane, share entity.ShareID) uint64 {
 	t.Helper()
 	p, err := cp.ExportPolicy(t.Context(), share)
 	if err != nil {
@@ -114,7 +114,7 @@ func policyVersion(t *testing.T, cp kvstore.ControlPlane, share entity.ShareID) 
 	return p.Version
 }
 
-func quotaVersion(t *testing.T, cp kvstore.ControlPlane, share entity.ShareID, target kvstore.QuotaTarget) uint64 {
+func quotaVersion(t *testing.T, cp metadata.ControlPlane, share entity.ShareID, target metadata.QuotaTarget) uint64 {
 	t.Helper()
 	for q, err := range cp.Quotas(t.Context(), share) {
 		if err != nil {
@@ -131,7 +131,7 @@ func quotaVersion(t *testing.T, cp kvstore.ControlPlane, share entity.ShareID, t
 func (s *shares) addShare(t testing.TB, name, path string) entity.ShareID {
 	t.Helper()
 	sh := entity.Share{ID: entity.NewShareID(), Name: name, Path: path, Root: entity.NewFileID()}
-	s.must(t, errOf(kvstoretest.CreateShare(t.Context(), s.cp, sh)))
+	s.must(t, errOf(metadatatest.CreateShare(t.Context(), s.cp, sh)))
 	s.content.Bind(sh.ID)
 	return sh.ID
 }
@@ -528,7 +528,7 @@ func TestStatFSAndQuotaReportTheShares(t *testing.T) {
 	s.must(t, errOf(s.cp.SetQuota(ctx, s.share, entity.Quota{Hard: entity.Limit{Bytes: 1 << 30}}, 0)))
 	s.must(t, errOf(s.cp.SetQuota(ctx, s.share, entity.Quota{Principal: bob.Principal, Hard: entity.Limit{Files: 7}}, 0)))
 	admin := proven(s.fs.Admin.Principal, inLab)
-	s.fs.Create(t, s.fs.Admin, s.fs.Root, "f", kvstore.Regular(0o644))
+	s.fs.Create(t, s.fs.Admin, s.fs.Root, "f", metadata.Regular(0o644))
 	info, err := s.StatFS(ctx, admin, s.fs.Root)
 	if err != nil || info.Quota.Hard.Bytes != 1<<30 || info.Share != s.share || !info.Capabilities.CaseSensitive {
 		t.Errorf("StatFS: %+v, %v", info, err)
@@ -590,7 +590,7 @@ func (n *findOpts) Find(ctx context.Context, sp identity.Spelling, o identity.Fi
 // Spell and Find reach Deps.Names and answer what it answers; Find lets the
 // directory mint only for a call proved by a secret or a ticket.
 func TestSpellAndFindPassThroughToNames(t *testing.T) {
-	store := kvstoretest.NewFS(t, memKV)
+	store := metadatatest.NewFS(t, memKV)
 	srv, err := identitysrv.New(identitysrv.Deps{Store: store.Store, Clock: sim.NewTestClock(time.Unix(0, 0))})
 	if err != nil {
 		t.Fatal(err)
@@ -628,7 +628,7 @@ func TestSpellAndFindPassThroughToNames(t *testing.T) {
 // SignIn reaches Deps.Auth and answers what it answers: a step naming no
 // user is the identity server's own ErrInvalid, not errNoIdentity.
 func TestSignInPassesThroughToAuth(t *testing.T) {
-	store := kvstoretest.NewFS(t, memKV)
+	store := metadatatest.NewFS(t, memKV)
 	srv, err := identitysrv.New(identitysrv.Deps{Store: store.Store, Clock: sim.NewTestClock(time.Unix(0, 0))})
 	if err != nil {
 		t.Fatal(err)
@@ -1231,7 +1231,7 @@ func (f *failKV) Update(ctx context.Context, fn func(kv.Txn) error) error {
 // inconsistency alike, rather than leaving the share out.
 func TestAListingFailsWithTheStore(t *testing.T) {
 	db := &failKV{}
-	fx := kvstoretest.NewFS(t, func(tb testing.TB) kv.KV { db.KV = memKV(tb); return db })
+	fx := metadatatest.NewFS(t, func(tb testing.TB) kv.KV { db.KV = memKV(tb); return db })
 	clock := sim.NewTestClock(time.Unix(0, 0))
 	tab, err := openstate.New(openstate.Deps{Records: fx.Store, Clients: fx.Store.Clients(), Opens: fx.Store.Opens(), Node: entity.NodeID{15: 1}, Clock: clock, Rand: rand.Reader})
 	s, err2 := New(Deps{Meta: fx.Store, Open: tab, Engine: contentOver(clock, fx.Store, fx.Share.ID), Identity: identitymem.New(t, fx.Store)})
@@ -1250,7 +1250,7 @@ func TestAListingFailsWithTheStore(t *testing.T) {
 	for _, c := range []struct {
 		inject error
 		want   error
-	}{{errors.New("disk gone"), vfs.ErrUnavailable}, {kvstore.ErrInconsistent, vfs.ErrInconsistent}} {
+	}{{errors.New("disk gone"), vfs.ErrUnavailable}, {metadata.ErrInconsistent, vfs.ErrInconsistent}} {
 		s.beforeShareRead = func() { db.arm(c.inject) }
 		_, err := s.ListShares(t.Context(), admin)
 		if !errors.Is(err, c.want) {
@@ -1273,7 +1273,7 @@ func (s *shares) mountShare(t *testing.T, sh entity.Share, p entity.ExportPolicy
 	t.Helper()
 	ctx := t.Context()
 	sh.ID, sh.Root = entity.NewShareID(), entity.NewFileID()
-	s.must(t, errOf(kvstoretest.CreateShare(ctx, s.cp, sh)))
+	s.must(t, errOf(metadatatest.CreateShare(ctx, s.cp, sh)))
 	s.content.Bind(sh.ID)
 	s.must(t, errOf(s.cp.SetGrant(ctx, entity.ShareGrant{Share: sh.ID, Principal: s.fs.Admin.Principal, Access: entity.AccessAdmin}, 0)))
 	p.Share = sh.ID
@@ -1553,7 +1553,7 @@ func TestTheWayUpFromAShareIsAdmitted(t *testing.T) {
 // Lookup of ".." out of a healthy share below it.
 func TestAFailingShareFailsNoPseudoDirectory(t *testing.T) {
 	db := &failKV{}
-	s := startShares(t, newFixtureOver(t, Deps{}, kvstoretest.NewFS(t, func(tb testing.TB) kv.KV { db.KV = memKV(tb); return db })), nil)
+	s := startShares(t, newFixtureOver(t, Deps{}, metadatatest.NewFS(t, func(tb testing.TB) kv.KV { db.KV = memKV(tb); return db })), nil)
 	ctx := t.Context()
 	admin := proven(s.fs.Admin.Principal, inLab)
 	_, broot := s.mountShare(t, entity.Share{Name: "b", Path: "/a/b"}, entity.ExportPolicy{})

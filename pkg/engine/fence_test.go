@@ -15,11 +15,11 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
@@ -607,7 +607,7 @@ func TestSelfFenceNotHiddenByAnotherOwnersConflict(t *testing.T) {
 		u.clock.Advance(10 * time.Second)
 		u.fault(t, sim.Rule{Op: kvtest.OpGet, Key: "*", Action: sim.FaultAction{Err: kv.ErrConflict}})
 		bctx, cancel := context.WithTimeout(prune, 50*time.Millisecond)
-		if err := ct.PruneRemovals(bctx, u.share.ID, a, entity.JournalVersion{15: 1}); !errors.Is(err, kvstore.ErrConflict) {
+		if err := ct.PruneRemovals(bctx, u.share.ID, a, entity.JournalVersion{15: 1}); !errors.Is(err, metadata.ErrConflict) {
 			cancel()
 			t.Fatalf("the prune over a conflicting store: %v", err)
 		}
@@ -662,12 +662,12 @@ func TestSelfFenceCountsAConflictRetriedToSuccess(t *testing.T) {
 	if _, err := u.tryWrite(a); err != nil {
 		t.Fatal(err)
 	}
-	var ops []kvstore.PendingOp
+	var ops []metadata.PendingOp
 	for _, op := range u.e.Pending(a) {
-		ops = append(ops, kvstore.PendingOp{Version: entity.JournalVersion(op.Version.Bytes()), Kind: kvstore.OpWrite, Extent: entity.Extent{Offset: op.Off, Length: op.Len}, Mtime: op.At, Ctime: op.At})
+		ops = append(ops, metadata.PendingOp{Version: entity.JournalVersion(op.Version.Bytes()), Kind: metadata.OpWrite, Extent: entity.Extent{Offset: op.Off, Length: op.Len}, Mtime: op.At, Ctime: op.At})
 	}
 	u.fault(t, sim.Rule{Op: kvtest.OpGet, Key: "*", Count: 2, Action: sim.FaultAction{Err: kv.ErrConflict}})
-	if failed, err := ex.Commit(ctx, []kvstore.PendingExistence{{Share: u.share.ID, File: a, Ops: ops}}, nil); err != nil || len(failed) > 0 {
+	if failed, err := ex.Commit(ctx, []metadata.PendingExistence{{Share: u.share.ID, File: a, Ops: ops}}, nil); err != nil || len(failed) > 0 {
 		t.Fatalf("the commit through two conflicts: %v %v", failed, err)
 	}
 	raiseFails()
@@ -901,7 +901,7 @@ func TestSelfFenceNotOnAnUndecodableRecordWithMarksStopped(t *testing.T) {
 	if _, err := u.tryWrite(a); err != nil {
 		t.Fatal(err)
 	}
-	u.fault(t, sim.Rule{Op: kvtest.OpGet, Key: "J‖*", Count: 1, Action: sim.FaultAction{Err: kvstore.ErrOpenGenMoved}})
+	u.fault(t, sim.Rule{Op: kvtest.OpGet, Key: "J‖*", Count: 1, Action: sim.FaultAction{Err: metadata.ErrOpenGenMoved}})
 	wait := u.holdAfterBatch(t)
 	u.commitInBackground(t, a)
 	wait()

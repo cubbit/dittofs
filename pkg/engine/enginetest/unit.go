@@ -12,11 +12,11 @@ import (
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/sim"
 )
@@ -29,7 +29,7 @@ import (
 type Unit struct {
 	E     *engine.Engine
 	J     *FakeJournal // the fake journal, under the wrapper UnitOptions.Journal set
-	FS    *kvstoretest.FS
+	FS    *metadatatest.FS
 	Clock *sim.TestClock
 	Share engine.Share // the share as the engine binds it
 	// Opens is the real open-state table, if UnitOptions.OpenState. It is the
@@ -70,7 +70,7 @@ func NewUnit(t *testing.T, o UnitOptions) *Unit {
 	if o.Journal != nil {
 		j = o.Journal(u.J)
 	}
-	u.FS = kvstoretest.NewFS(t, func(tb testing.TB) kv.KV {
+	u.FS = metadatatest.NewFS(t, func(tb testing.TB) kv.KV {
 		db, err := badgerkv.Open(badgerkv.Options{Clock: o.StoreClock})
 		if err != nil {
 			tb.Fatalf("unit: store: %v", err)
@@ -177,7 +177,7 @@ func NewUnit(t *testing.T, o UnitOptions) *Unit {
 // Create creates an empty file in the unit's share.
 func (u *Unit) Create(t *testing.T, name string) entity.FileID {
 	t.Helper()
-	_, made := u.FS.Create(t, u.FS.Admin, u.FS.Root, name, kvstore.Regular(0o644))
+	_, made := u.FS.Create(t, u.FS.Admin, u.FS.Root, name, metadata.Regular(0o644))
 	return made.ID
 }
 

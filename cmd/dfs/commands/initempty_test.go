@@ -21,9 +21,9 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
 	"github.com/cubbit/dittofs/pkg/keyprovider"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 )
 
 // initEmpty is the start option the tests below give.
@@ -252,7 +252,7 @@ func readInstallation(t *testing.T, dir string) (entity.Installation, bool) {
 		}
 	}()
 
-	st, err := kvstore.Open(t.Context(), db)
+	st, err := metadata.Open(t.Context(), db)
 	if err != nil {
 		t.Fatalf("open the store's records: %v", err)
 	}
@@ -474,7 +474,7 @@ func TestStartWithTheOptionLeavesAHalfInstallation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	initErr := kvstore.Init(t.Context(), db, [16]byte{'h', 'a', 'l', 'f'})
+	initErr := metadata.Init(t.Context(), db, [16]byte{'h', 'a', 'l', 'f'})
 	if err := errors.Join(initErr, db.Close()); err != nil {
 		t.Fatal(err)
 	}

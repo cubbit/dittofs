@@ -23,9 +23,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cubbit/dittofs/pkg/keyprovider"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/node/apiv1/client"
 	"github.com/cubbit/dittofs/test/harness/needs"
@@ -191,7 +191,7 @@ func (s *Server) seed(ctx context.Context) (err error) {
 		return fmt.Errorf("opening the metadata store to seed it: %w", err)
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
-	st, err := kvstore.Open(ctx, db)
+	st, err := metadata.Open(ctx, db)
 	if err != nil {
 		return fmt.Errorf("opening the metadata store to seed it: %w", err)
 	}

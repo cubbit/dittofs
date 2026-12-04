@@ -17,8 +17,8 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -81,11 +81,11 @@ func (u *unit) commit(t *testing.T, f entity.FileID) {
 // commitOps commits the existence of pending writes ps of f to the store.
 func (u *unit) commitOps(t *testing.T, f entity.FileID, ps []engine.PendingView) {
 	t.Helper()
-	var ops []kvstore.PendingOp
+	var ops []metadata.PendingOp
 	for _, op := range ps {
-		ops = append(ops, kvstore.PendingOp{Version: entity.JournalVersion(op.Version.Bytes()), Kind: kvstore.OpWrite, Extent: entity.Extent{Offset: op.Off, Length: op.Len}, Mtime: op.At, Ctime: op.At})
+		ops = append(ops, metadata.PendingOp{Version: entity.JournalVersion(op.Version.Bytes()), Kind: metadata.OpWrite, Extent: entity.Extent{Offset: op.Off, Length: op.Len}, Mtime: op.At, Ctime: op.At})
 	}
-	failed, err := u.fs.Store.Existence().Commit(t.Context(), []kvstore.PendingExistence{{Share: u.share.ID, File: f, Ops: ops}}, nil)
+	failed, err := u.fs.Store.Existence().Commit(t.Context(), []metadata.PendingExistence{{Share: u.share.ID, File: f, Ops: ops}}, nil)
 	if err != nil || failed[f] != nil {
 		t.Fatalf("commit: %v, %v", err, failed[f])
 	}

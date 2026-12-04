@@ -30,10 +30,10 @@ import (
 
 	"github.com/cubbit/dittofs/internal/kmip"
 	"github.com/cubbit/dittofs/internal/prof"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/transform"
 	tkeys "github.com/cubbit/dittofs/pkg/transform/keys"
 	"github.com/cubbit/dittofs/pkg/transform/transformtest"
@@ -42,7 +42,7 @@ import (
 // The rows of the key-service custody against the harness's PyKMIP server
 // (service:kmip). Each test creates the keys it uses under a Name of its own,
 // since the server's database outlives a run, and revokes and destroys them
-// when it ends. Nothing stands in for the server: the key records are kvstore
+// when it ends. Nothing stands in for the server: the key records are metadata
 // over Badger in memory, the audit is the server's own log, and the server
 // certificate's expiry is the client's injected clock.
 
@@ -308,13 +308,13 @@ func ops(text, op string) int {
 	return strings.Count(text, "Processing operation: "+op+"\n")
 }
 
-// store is kvstore's key records over Badger in memory, and the store under
+// store is metadata's key records over Badger in memory, and the store under
 // them.
 func store(t *testing.T) (KeyRecords, kv.KV) {
 	t.Helper()
 	db := openBadger(t, "")
-	if err := kvstore.Init(context.Background(), db, uuid.New()); err != nil {
-		t.Fatalf("kvstore.Init: %v", err)
+	if err := metadata.Init(context.Background(), db, uuid.New()); err != nil {
+		t.Fatalf("metadata.Init: %v", err)
 	}
 	return storeOver(t, db), db
 }

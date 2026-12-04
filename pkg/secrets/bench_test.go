@@ -8,10 +8,10 @@ import (
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/prof"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 )
 
 // genWriters is how many writers commit at once.
@@ -26,8 +26,8 @@ const genKind = entity.SecretNTHash
 // model record, which the baseline writes in place of PutSecret.
 type genRig struct {
 	db    kv.KV
-	cp    kvstore.ControlPlane
-	st    *kvstore.Store
+	cp    metadata.ControlPlane
+	st    *metadata.Store
 	p     *Provider
 	refs  [genWriters]entity.SecretRef
 	model []byte
@@ -45,7 +45,7 @@ func newGenRig(tb testing.TB) *genRig {
 	db := sealStore(tb, tb.TempDir())
 	cp := sealControlPlane(tb, db)
 
-	st, err := kvstore.Open(ctx, db)
+	st, err := metadata.Open(ctx, db)
 	if err != nil {
 		tb.Fatalf("open the store a second time: %v", err)
 	}

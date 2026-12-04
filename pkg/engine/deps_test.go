@@ -2,7 +2,7 @@ package engine
 
 import (
 	"github.com/cubbit/dittofs/pkg/journal"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
+	"github.com/cubbit/dittofs/pkg/metadata"
 )
 
 // The components the root will pass satisfy the interfaces Deps declares, so
@@ -10,8 +10,8 @@ import (
 // at the first composition. The journal's own are checked where it is
 // wrapped, in the test fixture.
 var (
-	_ Existence = kvstore.Existence{}
-	_ Lifecycle = kvstore.Lifecycle{}
-	_ Content   = kvstore.Content{}
+	_ Existence = metadata.Existence{}
+	_ Lifecycle = metadata.Lifecycle{}
+	_ Content   = metadata.Content{}
 	_ Clock     = journal.Clock(nil)
 )

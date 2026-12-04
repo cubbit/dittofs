@@ -22,7 +22,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/prometheus/client_golang/prometheus"
@@ -88,7 +88,7 @@ type nodeParams struct {
 type nodeComposition struct {
 	fs      *filesystem.Filesystem
 	e       *engine.Engine
-	store   *kvstoretest.FS
+	store   *metadatatest.FS
 	share   engine.Share
 	opens   *openstate.Table
 	journal string // the journal's directory
@@ -100,7 +100,7 @@ type nodeComposition struct {
 //
 // decision: the composition differs from node.New where the node's other
 // parts are not under test. The installation and the share are recorded by
-// kvstoretest.NewFS, journal.Init and RecordJournal rather than by dfs init
+// metadatatest.NewFS, journal.Init and RecordJournal rather than by dfs init
 // and the API; the identity server is identitymem's, the real one with no
 // secrets; no reconcile, adapter, API or sidecar runs, so the engine's
 // defaults are applied once, before the start, as the node's first reconcile
@@ -128,7 +128,7 @@ func composeNode(tb testing.TB, base string, p nodeParams) *nodeComposition {
 		tb.Fatalf("compose: journal init: %v", err)
 	}
 
-	store := kvstoretest.NewFS(tb, func(tb testing.TB) kv.KV {
+	store := metadatatest.NewFS(tb, func(tb testing.TB) kv.KV {
 		db, err := badgerkv.Open(badgerkv.Options{Dir: filepath.Join(base, "store"), NodeID: nodeID, Clock: clock.Now})
 		if err != nil {
 			tb.Fatalf("compose: store: %v", err)

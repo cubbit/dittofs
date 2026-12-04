@@ -11,9 +11,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/settings"
 )
 
@@ -55,11 +55,11 @@ func TestSettingsWalkCancelledMidWalkReadsAsAnError(t *testing.T) {
 
 	t.Cleanup(func() { _ = db.Close() })
 
-	if err := kvstore.Init(ctx, db, uuid.New()); err != nil {
+	if err := metadata.Init(ctx, db, uuid.New()); err != nil {
 		t.Fatal(err)
 	}
 
-	st, err := kvstore.Open(ctx, db)
+	st, err := metadata.Open(ctx, db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func TestSettingsWalkCancelledMidWalkReadsAsAnError(t *testing.T) {
 
 // paddedStore is a real store holding n installation settings of no section,
 // which the walk lists and no section claims.
-func paddedStore(t *testing.T, n int) *kvstore.Store {
+func paddedStore(t *testing.T, n int) *metadata.Store {
 	t.Helper()
 
 	db, err := badgerkv.Open(badgerkv.Options{})
@@ -105,11 +105,11 @@ func paddedStore(t *testing.T, n int) *kvstore.Store {
 
 	t.Cleanup(func() { _ = db.Close() })
 
-	if err := kvstore.Init(t.Context(), db, uuid.New()); err != nil {
+	if err := metadata.Init(t.Context(), db, uuid.New()); err != nil {
 		t.Fatal(err)
 	}
 
-	st, err := kvstore.Open(t.Context(), db)
+	st, err := metadata.Open(t.Context(), db)
 	if err != nil {
 		t.Fatal(err)
 	}

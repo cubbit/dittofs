@@ -17,8 +17,8 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/internal/node/content"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/settings"
 )
 
@@ -70,7 +70,7 @@ var remoteCreds = [2]entity.SecretRef{{0xc1, 15: 1}, {0xc1, 15: 2}}
 
 // remoteFixture is a control plane holding remoteCreds, for the remote
 // sections' writes to be judged over.
-type remoteFixture struct{ st *kvstore.Store }
+type remoteFixture struct{ st *metadata.Store }
 
 func newRemoteFixture(t *testing.T) remoteFixture {
 	t.Helper()

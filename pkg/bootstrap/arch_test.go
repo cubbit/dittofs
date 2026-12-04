@@ -54,7 +54,7 @@ var frozenExports = []string{
 		"KMIP struct{Endpoint string; ServerCA string; ClientCert string; ClientKey string; " +
 		"KeyUID string; Timeout time.Duration; RetiredKeyUIDs []string}}",
 	"func (WrappingKey).Provider() keyprovider.Config",
-	"func Register(ctx context.Context, store *kvstore.Store, node entity.Node, " +
+	"func Register(ctx context.Context, store *metadata.Store, node entity.Node, " +
 		"reg *metrics.Registry) error",
 }
 

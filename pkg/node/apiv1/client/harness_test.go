@@ -20,8 +20,8 @@ import (
 	"github.com/cubbit/dittofs/internal/node/api"
 	"github.com/cubbit/dittofs/internal/node/api/auth"
 	"github.com/cubbit/dittofs/internal/node/nodetest"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/node/apiv1/client"
@@ -32,8 +32,8 @@ import (
 
 // served is the API over a harness's store, reached through a front.
 type served struct {
-	store kvstore.ControlPlane
-	nodes kvstore.Nodes
+	store metadata.ControlPlane
+	nodes metadata.Nodes
 	// clock is the server's, on which a parked poll waits.
 	clock *sim.TestClock
 	front *front

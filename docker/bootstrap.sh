@@ -25,7 +25,7 @@ SHARE_NAME="export"
 # different body inside the record's life (24 h plus the sweep's lag) is
 # answered 422 idempotency_mismatch, which stops this script loudly rather
 # than provisioning a silently different thing. Their life is a detail of
-# pkg/metadata/kvstore/write.go's idempotency records.
+# pkg/metadata/write.go's idempotency records.
 KEY_NAMESPACE=compose-namespace
 KEY_SHARE=compose-share
 

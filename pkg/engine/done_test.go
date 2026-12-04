@@ -10,8 +10,8 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 )
 
 // A write a batch claimed whose window then fails leaves the batch: the size
@@ -20,7 +20,7 @@ import (
 func TestAFailedWindowTakesAWriteOutOfItsBatch(t *testing.T) {
 	u, jh := newHookedUnit(t)
 	res := enginetest.NewReservations(t)
-	h, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", kvstore.Regular(0o644))
+	h, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", metadata.Regular(0o644))
 	f := made.ID
 	for _, off := range []int64{0, 4} {
 		o, answered := res.Opts()
@@ -146,7 +146,7 @@ func TestABatchRetriesAfterADrop(t *testing.T) {
 	c := &conflicting{}
 	u, jh := newHookedUnit(t, onCommit(c.commit))
 	res := enginetest.NewReservations(t)
-	h, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", kvstore.Regular(0o644))
+	h, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", metadata.Regular(0o644))
 	f := made.ID
 	for _, off := range []int64{0, 4} {
 		o, answered := res.Opts()

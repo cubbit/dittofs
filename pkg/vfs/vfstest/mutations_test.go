@@ -7,8 +7,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
@@ -50,7 +50,7 @@ func TestMutationsRecordsEveryMethodAsItsOp(t *testing.T) {
 func TestMutationsRecordsEachMutatingCallItPasses(t *testing.T) {
 	s := memory.New(t)
 	ctx, admin := t.Context(), s.Admin()
-	h, _ := s.Store.Create(t, s.Store.Admin, s.Store.Root, "f", kvstore.Regular(0o644))
+	h, _ := s.Store.Create(t, s.Store.Admin, s.Store.Root, "f", metadata.Regular(0o644))
 	if w, err := s.Write(ctx, admin, vfs.Anonymous(h), 0, []byte("hello"), vfs.Unstable); err != nil || w.N != 5 {
 		t.Fatalf("Write: %d bytes, %v; want 5", w.N, err)
 	}
@@ -114,7 +114,7 @@ func TestMutationsRecordsADisconnectsGivenAndAnsweredGen(t *testing.T) {
 // range, and the answer the filesystem gave.
 func TestMutationsRecordsACancelLocksWaiter(t *testing.T) {
 	s := memory.New(t)
-	h, _ := s.Store.Create(t, s.Store.Admin, s.Store.Root, "f", kvstore.Regular(0o644))
+	h, _ := s.Store.Create(t, s.Store.Admin, s.Store.Root, "f", metadata.Regular(0o644))
 	ref := vfs.Anonymous(h)
 	owner := vfs.LockOwner{Client: 3, Name: []byte("owner")}
 	r := vfs.ByteRange{Offset: 10, Length: 20}
@@ -158,7 +158,7 @@ func TestMutationsKeepsStartOrderWhenCallsReturnOutOfOrder(t *testing.T) {
 	faults := vfstest.Faults(mem)
 	rec := vfstest.RecordMutations(faults)
 	ctx, admin := t.Context(), mem.Admin()
-	h, _ := mem.Store.Create(t, mem.Store.Admin, mem.Store.Root, "f", kvstore.Regular(0o644))
+	h, _ := mem.Store.Create(t, mem.Store.Admin, mem.Store.Root, "f", metadata.Regular(0o644))
 	hold := faults.Hold(vfs.OpUnlink)
 	unlinked := make(chan error, 1)
 	go func() {

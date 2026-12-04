@@ -18,11 +18,11 @@ import (
 	"github.com/cubbit/dittofs/internal/identity"
 	"github.com/cubbit/dittofs/internal/node/api"
 	"github.com/cubbit/dittofs/pkg/auth/sid"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/secrets"
 	"github.com/cubbit/dittofs/pkg/settings"
@@ -471,7 +471,7 @@ func TestKeytabSetStoresItsReference(t *testing.T) {
 	var p sealing
 
 	s := serve(t, as(entity.RoleAdmin, false), func(deps *api.Deps) {
-		p = provider(t, deps.Store.(kvstore.ControlPlane))
+		p = provider(t, deps.Store.(metadata.ControlPlane))
 		deps.Sealer = p
 		deps.Settings = settings.Table{identity.Section()}
 	})

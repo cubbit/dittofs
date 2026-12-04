@@ -19,9 +19,9 @@ import (
 	"github.com/cubbit/dittofs/pkg/auth/sid"
 	pkgidentity "github.com/cubbit/dittofs/pkg/identity"
 	"github.com/cubbit/dittofs/pkg/keyprovider"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/secrets"
@@ -58,7 +58,7 @@ func (s *sealThen) Seal(ctx context.Context, kind entity.SecretKind, owner entit
 // protocol-role secret provider and identity's join hold as Deps, the
 // write a pre-write step commits of its own going straight to the store.
 type joinEnv struct {
-	cp kvstore.ControlPlane
+	cp metadata.ControlPlane
 	d  Deps
 }
 
@@ -69,10 +69,10 @@ func newJoinEnv(t *testing.T) joinEnv {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := kvstore.Init(t.Context(), db, uuid.New()); err != nil {
+	if err := metadata.Init(t.Context(), db, uuid.New()); err != nil {
 		t.Fatal(err)
 	}
-	st, err := kvstore.Open(t.Context(), db)
+	st, err := metadata.Open(t.Context(), db)
 	if err != nil {
 		t.Fatal(err)
 	}

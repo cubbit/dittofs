@@ -9,7 +9,7 @@ import (
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 )
 
 // counted is a fixture over an in-memory store whose client records the test
@@ -22,7 +22,7 @@ type counted struct {
 func newCounted(t *testing.T) counted {
 	t.Helper()
 	var db kv.KV
-	fs := kvstoretest.NewFS(t, func(tb testing.TB) kv.KV { db = memKV(tb); return db })
+	fs := metadatatest.NewFS(t, func(tb testing.TB) kv.KV { db = memKV(tb); return db })
 	return counted{reopen(t, fs, &fakeClock{}), db}
 }
 

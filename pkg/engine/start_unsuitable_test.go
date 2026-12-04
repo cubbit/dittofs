@@ -12,8 +12,8 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -721,7 +721,7 @@ func TestALateAttachRecordsMarksUnderItsOwnOpenGeneration(t *testing.T) {
 	s.attached(t)
 
 	ctx := t.Context()
-	_, f := s.fs.Create(t, s.fs.Admin, s.fs.Root, "a", kvstore.Regular(0o644))
+	_, f := s.fs.Create(t, s.fs.Admin, s.fs.Root, "a", metadata.Regular(0o644))
 	if _, err := s.e.Write(ctx, s.one.ID, f.ID, 0, []byte{1}, engine.WriteOpts{}); err != nil {
 		t.Fatalf("write after the late attach: %v", err)
 	}

@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 )
 
 // apiAddr matches the record naming the API's bound address.
@@ -179,7 +179,7 @@ func installedNoDevice(t *testing.T) (store string, config string) {
 			t.Fatalf("close the KV: %v", err)
 		}
 	}()
-	if err := kvstore.Init(ctx, db, install); err != nil {
+	if err := metadata.Init(ctx, db, install); err != nil {
 		t.Fatalf("store init: %v", err)
 	}
 	return store, bootstrapFile{store: store, node: nodeUUID}.write(t, dir)
