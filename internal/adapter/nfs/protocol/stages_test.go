@@ -732,6 +732,18 @@ func TestTheNonCalls(t *testing.T) {
 	if st, answer, _, _ := s.errs.Map(err, nil, h.Version()); answer {
 		t.Errorf("a reply is answered with %#x, want a NoReply row", uint32(st))
 	}
+	// A message type that is neither call nor reply is no call either.
+	other := binary.BigEndian.AppendUint32(nil, 0x11223345)
+	other = binary.BigEndian.AppendUint32(other, 2)
+
+	oh, err := decode(t, s, other)
+	if oh == nil || err != nil {
+		t.Fatalf("a message of type 2: %v, %v; want its header and no error", oh, err)
+	}
+
+	if table, _, err := s.Route(oh, nil); table != nil || !errors.Is(err, errNotCall) {
+		t.Errorf("a message of type 2 is routed: %p, %v; want errNotCall", table, err)
+	}
 	if h, err := s.Decode(&resources.Buf{B: make([]byte, 7)}, 0); h != nil || !errors.Is(err, wire.ErrUnaddressable) || errors.Is(err, core.ErrDecode) {
 		t.Errorf("a seven-byte record: %v, %v; want no header and the wire's own error", h, err)
 	}

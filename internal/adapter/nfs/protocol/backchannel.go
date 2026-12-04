@@ -21,6 +21,15 @@ import (
 // ends a call in flight is the registry's.
 const backCallDeadline = 35 * time.Second
 
+// msgTypeCall and msgTypeReply are an ONC RPC record's message-type words
+// for a CALL and a REPLY (RFC 5531 section 9), read at the record's head,
+// bare of the parse whose refusal of a call allocates: call records are the
+// hot path of Route.
+const (
+	msgTypeCall  uint32 = 0
+	msgTypeReply uint32 = 1
+)
+
 // The errors a back channel's sender answers, each naming one way the
 // client cannot be called (RFC 21 sections 3.1 and 3.4).
 var (
@@ -109,6 +118,18 @@ func (b *Bound) forget(xid uint32) {
 	defer b.xmu.Unlock()
 
 	delete(b.calls, xid)
+}
+
+// issued reports the channel holding the call under xid, if the connection's
+// allocator issued one. Read without deleting: the answer that does not fit
+// the call leaves the entry where it is, so the answer that does can still
+// find it.
+func (b *Bound) issued(xid uint32) *BackChannel {
+	b.xmu.Lock()
+
+	defer b.xmu.Unlock()
+
+	return b.calls[xid]
 }
 
 // backCall is one call the client has not answered: the CB_COMPOUND's whole
