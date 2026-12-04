@@ -1854,6 +1854,117 @@ func TestEachDispositionOpensCreatesOrTruncates(t *testing.T) {
 	}
 }
 
+// An exclusive create's retry, CreateNew of the name with the verifier its
+// create stored, answers the file the create made, as made; another verifier,
+// a create with none, and the retry once the first SetAttr cleared the
+// verifier are ErrExist, a caller without the add right on the directory
+// included, before any right is decided (RFC 7 section 2.10, RFC 8881 section
+// 18.16.4). The creator's retry is granted as its create, so one asking write
+// of a file whose mode grants its creator none succeeds; another user quoting
+// the creator's verifier is decided as an open of the file and refused.
+func TestAnExclusiveOpensRetryAnswersItsCreate(t *testing.T) {
+	n := newNames(t)
+	ctx := t.Context()
+	bob := n.user(t, "bob", "", n.share, entity.AccessReadWrite)
+	eve := n.user(t, "eve", "", n.share, entity.AccessReadWrite)
+	d, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "pub", metadata.Dir(0o777))
+	c := n.smbClient(t, "pc", bob.Principal)
+	excl := func(name string, v byte, mode uint32, access vfs.Access) vfs.OpenRequest {
+		return exclusiveIn(d, name, v, mode, access)
+	}
+	locked, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "locked", metadata.Dir(0o755))
+	n.fs.Create(t, n.fs.Admin, locked, "g", metadata.Regular(0o666))
+	if _, err := n.Open(ctx, c, byName(locked, "g", vfs.CreateNew, entity.ReadData)); !errors.Is(err, vfs.ErrExist) {
+		t.Errorf("a create with no verifier, without the add right: %v, want ErrExist", err)
+	}
+	if _, err := n.Open(ctx, c, exclusiveIn(locked, "g", 1, 0o644, entity.ReadData)); !errors.Is(err, vfs.ErrExist) {
+		t.Errorf("an exclusive create, without the add right: %v, want ErrExist", err)
+	}
+	made, err := n.Open(ctx, c, excl("f", 7, 0o644, entity.ReadData))
+	n.must(t, err)
+	retry, err := n.Open(ctx, c, excl("f", 7, 0o644, entity.ReadData))
+	if err != nil || !retry.Created || retry.Dir == nil || !bytes.Equal(retry.Ref.Handle, made.Ref.Handle) {
+		t.Fatalf("the retry: %x, created %v, dir %v, %v; want %x, created, with the directory's WCC", retry.Ref.Handle, retry.Created, retry.Dir, err, made.Ref.Handle)
+	}
+	if _, err := n.Open(ctx, c, excl("f", 8, 0o644, entity.ReadData)); !errors.Is(err, vfs.ErrExist) {
+		t.Errorf("another verifier: %v, want ErrExist", err)
+	}
+	if _, err := n.Open(ctx, c, byName(d, "f", vfs.CreateNew, entity.ReadData)); !errors.Is(err, vfs.ErrExist) {
+		t.Errorf("a create with no verifier: %v, want ErrExist", err)
+	}
+	_, err = n.SetAttr(ctx, c, vfs.Target{H: made.Ref.Handle}, vfs.AttrChange{Attrs: entity.Attrs{}.WithMode(0o600)})
+	n.must(t, err)
+	if _, err := n.Open(ctx, c, excl("f", 7, 0o644, entity.ReadData)); !errors.Is(err, vfs.ErrExist) {
+		t.Errorf("the retry after a SetAttr: %v, want ErrExist", err)
+	}
+	rw := entity.ReadData | entity.WriteData
+	if _, err := n.Open(ctx, c, excl("ro", 9, 0o444, rw)); err != nil {
+		t.Fatalf("an exclusive create asking write of a mode granting none: %v", err)
+	}
+	if _, err := n.Open(ctx, c, excl("ro", 9, 0o444, rw)); err != nil {
+		t.Errorf("its retry by its creator: %v, want granted", err)
+	}
+	if _, err := n.Open(ctx, n.smbClient(t, "pce", eve.Principal), excl("ro", 9, 0o444, rw)); !errors.Is(err, vfs.ErrAccess) {
+		t.Errorf("another user quoting its verifier: %v, want ErrAccess", err)
+	}
+}
+
+// An overwrite holds only the access it asks: a read open truncating its
+// file leaves another client free to deny write. The truncate still needs
+// the write right, ErrAccess without it, and is judged a write against the
+// deny modes held, ErrShareViolation under another client's deny of write;
+// either refusal leaves the file whole.
+func TestATruncatingOpenHoldsOnlyTheAccessItAsks(t *testing.T) {
+	n := newNames(t)
+	ctx := t.Context()
+	bob := n.user(t, "bob", "", n.share, entity.AccessReadWrite)
+	eve := n.user(t, "eve", "", n.share, entity.AccessReadWrite)
+	d, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "pub", metadata.Dir(0o777))
+	cb, ce := n.smbClient(t, "pcb", bob.Principal), n.smbClient(t, "pce", eve.Principal)
+	denyWrite := func(name string) vfs.OpenRequest {
+		req := byName(d, name, vfs.OpenExisting, entity.ReadData)
+		req.Deny = entity.WriteData
+		return req
+	}
+	for _, name := range []string{"f", "ro", "held"} {
+		mode := uint32(0o666)
+		if name == "ro" {
+			mode = 0o444
+		}
+		_, f := n.fs.Create(t, n.fs.Admin, d, name, metadata.Regular(mode))
+		n.stored(t, f.ID)
+	}
+	r, err := n.Open(ctx, cb, byName(d, "f", vfs.OverwriteOrCreate, entity.ReadData))
+	if err != nil || r.File.Size != 0 {
+		t.Fatalf("a read open truncating f: size %d, %v; want 0", r.File.Size, err)
+	}
+	if _, err := n.Open(ctx, ce, denyWrite("f")); err != nil {
+		t.Errorf("another client's deny of write beside it: %v, want granted", err)
+	}
+	if _, err := n.Open(ctx, cb, byName(d, "ro", vfs.OverwriteOrCreate, entity.ReadData)); !errors.Is(err, vfs.ErrAccess) {
+		t.Errorf("a read open truncating a file its caller may not write: %v, want ErrAccess", err)
+	}
+	if _, err := n.Open(ctx, ce, denyWrite("held")); err != nil {
+		t.Fatalf("a deny of write on held: %v", err)
+	}
+	if _, err := n.Open(ctx, cb, byName(d, "held", vfs.OverwriteOrCreate, entity.ReadData)); !errors.Is(err, vfs.ErrShareViolation) {
+		t.Errorf("a read open truncating a file another client denies write: %v, want ErrShareViolation", err)
+	}
+	for _, name := range []string{"ro", "held"} {
+		if r, err := n.Open(ctx, ce, byName(d, name, vfs.OpenExisting, entity.ReadData)); err != nil || r.File.Size == 0 {
+			t.Errorf("%s after the refused truncate: size %d, %v; want its content", name, r.File.Size, err)
+		}
+	}
+}
+
+// exclusiveIn is the exclusive create of name in dir with verifier v, a
+// regular file of mode, asking access.
+func exclusiveIn(dir vfs.Handle, name string, v byte, mode uint32, access vfs.Access) vfs.OpenRequest {
+	req := byName(dir, name, vfs.CreateNew, access)
+	req.Create = vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: entity.Attrs{}.WithMode(mode), Verifier: &[8]byte{v}}
+	return req
+}
+
 // An open in the pseudo-filesystem is refused: ErrReadOnly for one that may
 // create a name there, ErrIsDir otherwise.
 func TestAnOpenInThePseudoFilesystemIsRefused(t *testing.T) {

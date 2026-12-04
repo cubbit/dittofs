@@ -7,7 +7,7 @@ type Disposition uint8
 
 const (
 	OpenExisting      Disposition = iota + 1 // open it; refused if it does not exist
-	CreateNew                                // create it; refused if it exists
+	CreateNew                                // create it; refused if it exists, but a matching Create.Verifier answers the file (RFC 7 §2.10)
 	OpenOrCreate                             // open it, or create it
 	Overwrite                                // open and truncate it; refused if it does not exist
 	OverwriteOrCreate                        // open and truncate it, or create it

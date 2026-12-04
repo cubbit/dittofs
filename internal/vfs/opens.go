@@ -1,6 +1,7 @@
 package vfs
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -116,13 +117,33 @@ func (fs *Filesystem) Open(ctx context.Context, c vfs.Call, req vfs.OpenRequest)
 // openLocked is one attempt of an open by name, seen the file the name named
 // when looked up, nil for none. It holds the directory's admission lock and
 // seen's, or, to create, the directory's create locks and the admission lock
-// of the ID the new file will take, and looks the name up again under them:
-// again is set when it moved.
+// of the ID the new file will take, or of seen for an exclusive create, and
+// looks the name up again under them: again is set when it moved. An
+// exclusive create, CreateNew with a verifier, of a name already taken is
+// ErrExist before any right is decided where the file's verifier is not the
+// request's, and otherwise still made as a create, so the store answers the
+// file it made: the retry of a create whose answer was lost (RFC 7 section
+// 2.10).
+//
+// decision: the retry is granted as the create was where the caller owns
+// the file, its creator retrying, and decided as an open of an existing file
+// otherwise, since a verifier is the client's own choice and may be guessed
+// or quoted by another caller (RFC 7 section 2.10). The check is by
+// principal alone: every caller a share squashes, a None caller among them,
+// is the share's one Anonymous principal (RFC 18 section 6.2), so the check
+// does not separate squashed callers, and any of them quoting the verifier
+// is granted as the create was. Overturned if a client is seen creating a
+// file another principal owns and failing its retry, or if squashed callers
+// must be told apart.
 func (fs *Filesystem) openLocked(ctx context.Context, a *admitted, c vfs.Call, req vfs.OpenRequest, seen *vfs.File) (_ vfs.OpenResult, again bool, _ error) {
 	id := entity.NewFileID()
+	exclusive := req.Disposition == vfs.CreateNew && req.Create.Verifier != nil
 	set := creating(req.Dir)
 	set.Admit = append(set.Admit, lockorder.Key(id))
-	if seen != nil {
+	switch {
+	case seen != nil && exclusive:
+		set.Admit[len(set.Admit)-1] = lockorder.Key(seen.ID)
+	case seen != nil:
 		k := lockorder.Key(seen.ID)
 		set = lockorder.Set{Admit: []lockorder.Key{lockorder.Key(fileOf(req.Dir)), k}}
 		if overwrites(req.Disposition) {
@@ -140,22 +161,22 @@ func (fs *Filesystem) openLocked(ctx context.Context, a *admitted, c vfs.Call, r
 	if err != nil || (f == nil) != (seen == nil) || f != nil && f.ID != seen.ID {
 		return vfs.OpenResult{}, err == nil, err
 	}
-	if f != nil {
-		if req.Disposition == vfs.CreateNew {
-			return vfs.OpenResult{}, false, vfs.ErrExist
-		}
+	switch {
+	case f != nil && req.Disposition == vfs.CreateNew && !exclusive,
+		f != nil && exclusive && !bytes.Equal(f.CreateVerifier, req.Create.Verifier[:]):
+		return vfs.OpenResult{}, false, vfs.ErrExist
+	case f != nil && !exclusive:
 		r, after, err := fs.grant(ctx, a, c, req, entity.NewHandle(a.share.ID, f.ID), *f, false)
 		undone = after
 		return r, false, err
-	}
-	if !creates(req.Disposition) {
+	case !creates(req.Disposition):
 		return vfs.OpenResult{}, false, vfs.ErrNotFound
 	}
 	cr, err := fs.createLocked(ctx, a, c, vfs.OpOpen, req.Dir, req.Name, req.Create, id)
 	if err != nil {
 		return vfs.OpenResult{}, false, err
 	}
-	r, after, err := fs.grant(ctx, a, c, req, cr.Handle, cr.File, true)
+	r, after, err := fs.grant(ctx, a, c, req, cr.Handle, cr.File, f == nil || cr.File.Owner == a.caller.Principal)
 	undone = after
 	if err == nil {
 		r.Created, r.Dir = true, &cr.Dir
@@ -201,10 +222,12 @@ func runAfter(f func()) {
 // admission lock: for a request asking a regular file alone, f's type first,
 // any other refused before anything is decided or recorded; the rights it
 // asks, decided through the directory it was resolved through, an overwrite
-// asking write data besides; for a maximal
+// deciding write data besides; for a maximal
 // open every right the caller holds besides; then open state's deny modes,
 // which a handle-caching grant over a conflict breaks first, answering
-// ErrDelay; then an overwrite's truncate, under f's accept lock. created is
+// ErrDelay, an overwrite's truncate judged against them as a write; then the
+// truncate, under f's accept lock. An overwrite holds only the access it
+// asked: write data is the truncate's, not the open's. created is
 // set for a file the open made. Over SMB the open is decided with the
 // caller's privilege only on a backup or restore intent, and the maximal
 // access it answers never with it. An open whose answer fails once open
@@ -240,9 +263,6 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 		}
 	}
 	access := req.Access &^ vfs.MaximumAllowed
-	if overwrite {
-		access |= entity.WriteData
-	}
 	cp := a.caller
 	max, err := fs.authz.Rights(ctx, cp, h, via, entity.EntryRights)
 	if err != nil {
@@ -261,7 +281,11 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 		access |= max
 	}
 	if !created {
-		if err := fs.authz.Decide(ctx, cp, vfs.OpOpen, h, via, req.Name, access); err != nil {
+		need := access
+		if overwrite {
+			need |= entity.WriteData
+		}
+		if err := fs.authz.Decide(ctx, cp, vfs.OpOpen, h, via, req.Name, need); err != nil {
 			return vfs.OpenResult{}, nil, storeErr(err)
 		}
 	}
@@ -271,6 +295,13 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 		return vfs.OpenResult{}, nil, &vfs.AccessError{Cause: vfs.AccessReadOnly}
 	}
 	who := a.who()
+	if overwrite {
+		// No byte range: the deny modes of the opens held alone judge the truncate.
+		anon := openstate.OpenRef{Kind: openstate.RefAnonymous, Handle: h}
+		if err := fs.checks.CheckIO(ctx, who, keyOf(f), anon, openstate.ByteRange{}, entity.WriteData); err != nil {
+			return vfs.OpenResult{}, nil, openErr(err)
+		}
+	}
 	a.sequenced = true // open state judges the owner's number from here on
 	// decision: the request's Conn is left empty, as vfs.Call carries no
 	// principals of the other sessions signed in on the caller's connection:

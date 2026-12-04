@@ -33,6 +33,15 @@ const (
 // openNoCreate is opentype4's OPEN4_NOCREATE.
 const openNoCreate = 0
 
+// The createmode4 values (RFC 8881 section 18.16.1), EXCLUSIVE4_1 from
+// NFSv4.1.
+const (
+	createUnchecked  = 0 // UNCHECKED4
+	createGuarded    = 1 // GUARDED4
+	createExclusive  = 2 // EXCLUSIVE4
+	createExclusive1 = 3 // EXCLUSIVE4_1
+)
+
 // The result flags OPEN answers (RFC 8881 section 18.16.2).
 const (
 	resultConfirm   = 0x2 // OPEN4_RESULT_CONFIRM
@@ -54,9 +63,13 @@ const (
 // NFS4ERR_INVAL (RFC 21 section 11.4).
 var errShareMode = errors.New("nfs4: a share_access or share_deny outside the protocol's set")
 
-// errNoCreate is an OPEN that would create the file, which this server does
-// not yet serve.
-var errNoCreate = errors.New("nfs4: an OPEN that creates")
+// errCreateHow is an OPEN4_CREATE OPEN refuses before any call, NFS4ERR_INVAL
+// (RFC 8881 section 18.16.3): one whose claim names no file, where a create
+// takes CLAIM_NULL, CLAIM_DELEGATE_CUR or CLAIM_DELEGATE_PREV alone;
+// EXCLUSIVE4_1 under NFSv4.0, whose createhow4 has no such arm (RFC 7530
+// section 16.16.2); and an EXCLUSIVE4_1 setting an attribute outside
+// suppattr_exclcreat.
+var errCreateHow = errors.New("nfs4: an OPEN4_CREATE outside the protocol's set")
 
 // openArgs is OPEN4args (RFC 8881 section 18.16.1): the open owner's seqid,
 // which NFSv4.1 ignores, the share reservation, the owner, whether and how
@@ -103,6 +116,24 @@ type createHow struct {
 type creatVerfAtt struct {
 	Verf  [8]byte
 	Attrs fattr
+}
+
+// createattrs is the createattrs f carries: an OPEN4_CREATE's UNCHECKED4,
+// GUARDED4 or EXCLUSIVE4_1 attributes, and nil for EXCLUSIVE4, which carries
+// none, and for OPEN4_NOCREATE.
+func (f *openFlag) createattrs() *fattr {
+	if f.Type == openNoCreate {
+		return nil
+	}
+	switch c := &f.Create; c.Mode {
+	case createUnchecked:
+		return &c.Unchecked
+	case createGuarded:
+		return &c.Guarded
+	case createExclusive1:
+		return &c.Both.Attrs
+	}
+	return nil
 }
 
 // openClaim is open_claim4 (RFC 8881 section 18.16.1): an arm per claim, the
@@ -218,14 +249,17 @@ func openResolve(r *core.Request, a *openArgs) error {
 }
 
 // open answers OPEN with one Open of the file its claim names, for its open
-// owner, then makes the file and the open's stateid current. Over NFSv4.0 it
-// first refuses, as a stale client ID, a client NFSv4.0 did not confirm
-// (confirmed40), and passes every other refusal it makes before the Open, a
-// failed read of the client's record among them, to Refuse, so the owner's
-// sequence advances as the service's own refusal would advance it (RFC 21
-// sections 4.2 and 5.2, RFC 7530 section 9.1.7): of the statuses RFC 7530
-// section 9.1.7 exempts, NFS4ERR_STALE_CLIENTID is the one those refusals
-// can answer. A refusal leaves the current filehandle as it was.
+// owner, creating it as its createhow4 asks, its createattrs translated by
+// createAttrs, then makes the file and the open's stateid current. Over
+// NFSv4.0 it first refuses, as a stale client ID, a client NFSv4.0 did not
+// confirm (confirmed40), and passes every other refusal it makes before the
+// Open, a failed read of the client's record among them, to Refuse, so the
+// owner's sequence advances as the service's own refusal would advance it
+// (RFC 21 sections 4.2 and 5.2, RFC 7530 section 9.1.7): of the statuses RFC
+// 7530 section 9.1.7 exempts, NFS4ERR_STALE_CLIENTID is the one those
+// refusals can answer. A refusal leaves the current filehandle as it was. An
+// OPEN that created the file answers the directory's change_info4 and the
+// createattrs set (RFC 8881 section 18.16.3).
 func (h *Handlers) open(ctx context.Context, r *core.Request, a openArgs) (openRes, error) {
 	cur := r.State.(*protocol.State).Cur.FH
 	owner := vfs.LockOwner{Client: r.Call.Client, Name: a.Owner.Owner}
@@ -241,6 +275,24 @@ func (h *Handlers) open(ctx context.Context, r *core.Request, a openArgs) (openR
 		}
 	}
 	req, err := openRequest(r.Version, cur, a)
+	set := a.How.createattrs() // the createattrs the reply answers as set
+	if err == nil && set != nil {
+		// decision: a size in createattrs is neither translated nor
+		// answered as set by the create. A create makes an empty file, the
+		// service sets a size at create only for NFSv3's unchecked create
+		// (CreateArgs.Unchecked), which OPEN never asks, and attrset names
+		// only the attributes set (RFC 8881 section 18.16.3), so leaving it
+		// out answers a client truthfully where refusing it would fail a
+		// create that can succeed. openRequest has read a size of zero as
+		// UNCHECKED4's truncation of a file that exists, answered as set
+		// below. Overturned if a client is seen relying on a nonzero size
+		// set at create.
+		size := maskOf(attrSize)
+		for i := range set.Mask {
+			set.Mask[i] &^= size[i]
+		}
+		err = h.createAttrs(ctx, r.Call, set, &req.Create)
+	}
 	if err != nil {
 		if v40 {
 			err = h.refuse40(ctx, r.Call, cur, owner, seqs, err)
@@ -260,12 +312,22 @@ func (h *Handlers) open(ctx context.Context, r *core.Request, a openArgs) (openR
 	if res.Confirm {
 		ok.Rflags |= resultConfirm
 	}
-	// decision: change_info4 is zero, atomic false, since an OPEN that
-	// creates nothing changes no directory, and RFC 8881 section 18.16.3
-	// describes cinfo as the change a create made. A client that reads it
-	// is told not to trust it. Overturned if a client is seen invalidating
-	// a directory's cache on an OPEN of an existing file.
-	//
+	// decision: change_info4 is zero, atomic false, where the OPEN created
+	// nothing, the service answering no Dir: an OPEN of a file that exists
+	// changes no directory, and RFC 8881 section 18.16.3 describes cinfo as
+	// the change a create made. A client that reads it is told not to trust
+	// it. Overturned if a client is seen invalidating a directory's cache on
+	// an OPEN of an existing file.
+	switch {
+	case res.Dir != nil:
+		ok.Cinfo = changeOf(*res.Dir)
+		if set != nil {
+			ok.Attrset = set.Mask
+		}
+	case req.Disposition == vfs.OverwriteOrCreate:
+		// UNCHECKED4's truncation of the file that exists set its size alone.
+		ok.Attrset = maskOf(attrSize)
+	}
 	// decision: the delegation is OPEN_DELEGATE_NONE whatever want part
 	// share_access carried, though RFC 8881 section 18.16.3 asks a server
 	// that supports the want flags for OPEN_DELEGATE_NONE_EXT: this server
@@ -279,10 +341,13 @@ func (h *Handlers) open(ctx context.Context, r *core.Request, a openArgs) (openR
 // name in cur, a directory, for the claims carrying a name, which
 // checkComponent judges, and by cur itself, the file, with Dir and so Via
 // zero, for the others (RFC 21 section 11.4); Reclaim for the claims that
-// reclaim; and RegularOnly always, as OPEN opens a regular file alone, the
+// reclaim; RegularOnly always, as OPEN opens a regular file alone, the
 // service refusing any other type with the TypeError the rows map (RFC 8881
-// section 18.16.4, RFC 7530 section 16.16.6). It is errShareMode for a share
-// reservation shareMode refuses, and errNoCreate for OPEN4_CREATE.
+// section 18.16.4, RFC 7530 section 16.16.6); and for OPEN4_CREATE the
+// disposition and CreateArgs createRequest gives, the createattrs left to the
+// caller. It is errShareMode for a share reservation shareMode refuses,
+// errCreateHow for a create createRequest refuses or whose claim names no
+// file.
 //
 // decision: CLAIM_DELEGATE_PREV and CLAIM_DELEG_PREV_FH, which reclaim a
 // delegation the client held before it restarted, are reclaims of the open
@@ -296,18 +361,18 @@ func (h *Handlers) open(ctx context.Context, r *core.Request, a openArgs) (openR
 // is granted yet, so no client holds one to claim through. Read it when
 // delegations are offered, the open then made under the delegation it
 // names.
-//
-// ponytail: OPEN4_CREATE is refused NFS4ERR_NOTSUPP, which RFC 8881 section
-// 15.2 does not list for OPEN, until the create is served.
 func openRequest(v core.Version, cur vfs.Handle, a openArgs) (vfs.OpenRequest, error) {
 	access, deny, err := shareMode(v, a.ShareAccess, a.ShareDeny)
 	if err != nil {
 		return vfs.OpenRequest{}, err
 	}
-	if a.How.Type != openNoCreate {
-		return vfs.OpenRequest{}, errNoCreate
-	}
 	req := vfs.OpenRequest{Disposition: vfs.OpenExisting, Access: access, Deny: deny, RegularOnly: true}
+	creates := a.How.Type != openNoCreate
+	if creates {
+		if req.Disposition, req.Create, err = createRequest(v, &a.How.Create); err != nil {
+			return vfs.OpenRequest{}, err
+		}
+	}
 	var name []byte
 	switch c := a.Claim; c.Claim {
 	case claimNull:
@@ -321,7 +386,10 @@ func openRequest(v core.Version, cur vfs.Handle, a openArgs) (vfs.OpenRequest, e
 	case claimFH, claimDelegCurFH:
 		req.H = cur
 	}
-	if req.H == nil {
+	switch {
+	case req.H != nil && creates:
+		return vfs.OpenRequest{}, errCreateHow
+	case req.H == nil:
 		if err := checkComponent(name); err != nil {
 			return vfs.OpenRequest{}, err
 		}
@@ -340,6 +408,36 @@ func (h *Handlers) refuse40(ctx context.Context, c vfs.Call, cur vfs.Handle, o v
 		return rerr
 	}
 	return err
+}
+
+// createRequest is the disposition and the CreateArgs of a regular file that
+// how asks at minor version v, the attributes left to createAttrs: UNCHECKED4
+// opens the file or creates it, and truncates a file that exists where
+// createattrs sets size to zero; GUARDED4 creates it, ErrExist where it
+// exists; EXCLUSIVE4 and EXCLUSIVE4_1 create it with their verifier, by which
+// the service answers a retry (RFC 8881 section 18.16.3, RFC 21 section
+// 11.3). It is errCreateHow for EXCLUSIVE4_1 under NFSv4.0, and for an
+// EXCLUSIVE4_1 setting an attribute outside suppattr_exclcreat, one not
+// served among them. The decode takes no other mode.
+func createRequest(v core.Version, how *createHow) (vfs.Disposition, vfs.CreateArgs, error) {
+	ca := vfs.CreateArgs{Kind: vfs.CreateRegular}
+	switch how.Mode {
+	case createUnchecked:
+		if how.Unchecked.has(attrSize) && how.Unchecked.Size == 0 {
+			return vfs.OverwriteOrCreate, ca, nil
+		}
+		return vfs.OpenOrCreate, ca, nil
+	case createGuarded:
+		return vfs.CreateNew, ca, nil
+	case createExclusive:
+		ca.Verifier = &how.Verf
+	case createExclusive1:
+		if v < from41.First || how.Both.Attrs.unserved || outside(how.Both.Attrs.Mask, exclCreat(v)) {
+			return 0, vfs.CreateArgs{}, errCreateHow
+		}
+		ca.Verifier = &how.Both.Verf
+	}
+	return vfs.CreateNew, ca, nil
 }
 
 // confirmed40 refuses client cl, named by an NFSv4.0 request, as a stale

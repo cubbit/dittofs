@@ -150,7 +150,7 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"NoReclaim":           {&vfs.StateError{Kind: vfs.StateNoReclaim}, true},
 		"ReclaimConflict":     {&vfs.StateError{Kind: vfs.StateReclaimConflict}, true},
 		"share-mode":          {errShareMode, false},
-		"no-create":           {errNoCreate, false},
+		"create-how":          {errCreateHow, false},
 		"bad-cookie":          {errBadCookie, false},
 		"cookie-not-same":     {errCookieVerf, false},
 		"too-small":           {errListTooSmall, false},

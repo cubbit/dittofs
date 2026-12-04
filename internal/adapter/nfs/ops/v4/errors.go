@@ -376,7 +376,7 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: errFBig, Status: core.Status(wire.NFS4ErrFBig)},
 		core.ErrorRow{Err: errBadStateid, Status: core.Status(wire.NFS4ErrBadStateid)},
 		core.ErrorRow{Err: errShareMode, Status: core.Status(wire.NFS4ErrInval)},
-		core.ErrorRow{Err: errNoCreate, Status: core.Status(wire.NFS4ErrNotSupp)},
+		core.ErrorRow{Err: errCreateHow, Status: core.Status(wire.NFS4ErrInval)},
 		core.ErrorRow{Err: errSetOnlyAttr, Status: core.Status(wire.NFS4ErrInval)},
 		core.ErrorRow{Err: errNotComparable, Status: core.Status(wire.NFS4ErrInval)},
 		core.ErrorRow{Err: errAttrsNotSame, Status: core.Status(wire.NFS4ErrNotSame)},
