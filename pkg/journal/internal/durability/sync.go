@@ -226,6 +226,13 @@ type Part struct {
 
 // Durability is the ledger and the workers of every stream.
 type Durability struct {
+	// probation and probated hold, under mu, the windows this layer resolved
+	// while its open had not yet been served: they reach the directory's
+	// failed-window fact only at Stand, so an open that is refused leaves
+	// none behind. Both are zero for a layer that never calls Probation.
+	probation bool
+	probated  []core.SegmentID
+
 	clock   core.Clock
 	domains Domains
 	tracer  core.Tracer

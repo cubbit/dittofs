@@ -182,9 +182,22 @@ func (e *emptying) runRetire(ctx context.Context) error {
 func (e *emptying) runEmptying(ctx context.Context) error {
 	var ended []core.SegmentID
 	for _, row := range e.st.Assembled.Set.Snapshot() {
-		if row.State == segment.Ended {
-			ended = append(ended, row.ID) // rows ascend, so ended does too
+		if row.State != segment.Ended {
+			continue
 		}
+		// decision: a segment the registry names as a failed window is emptied
+		// only once nothing holds it: held, it stands this open, spared and
+		// Ended — the live journal refused it further appends and the open
+		// does not unlink a segment whose records still serve; unheld, it is
+		// copied out and unlinked, so the bytes of a forgotten tag leave the
+		// cap. The gate reaches only registry-named rows: every other ended
+		// segment keeps the emptying's own rule above, held or not. Withdrawn
+		// if a spared window is ever ruled to stand or go regardless of
+		// liveness.
+		if slices.Contains(e.deps.FailedWindows, row.ID) && e.deps.Liveness.Held(row.ID) {
+			continue
+		}
+		ended = append(ended, row.ID) // rows ascend, so ended does too
 	}
 	// The sealed segments holding a failed record the open reserve could not
 	// take join the ended ones: each is emptied the same way, the failed

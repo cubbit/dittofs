@@ -136,7 +136,17 @@ func runAssemble(_ context.Context, deps Deps, _ *reader, st *State, _ core.Jour
 			// bit says, for the cut-and-seal phase the seal writer runs for
 			// answers the Active rows alone and the row of an ended segment is
 			// failed, never sealed.
-			if kinds[sc.ID] == fateEnded {
+			//
+			// decision: a torn tail a live window of an earlier journal in this
+			// process failed — Deps.FailedWindows, which the cut-and-seal
+			// leaves as it stands — seeds Ended too, never Active: a live row
+			// holds the records a stream still appends beside, and the
+			// process that failed this window has already refused it further
+			// appends. An Active row would also be neither sealed nor
+			// retired. A window the proof itself finds failed keeps the torn
+			// tail's row, as its own rows rule. Withdrawn if a spared window
+			// is ever ruled to take appends again.
+			if kinds[sc.ID] == fateEnded || slices.Contains(deps.FailedWindows, sc.ID) {
 				state = segment.Ended
 			}
 		case sc.Sealed:
