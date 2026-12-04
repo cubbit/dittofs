@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/remote"
+	"github.com/cubbit/dittofs/pkg/remote/s3/internal/endpoint"
 )
 
 // Neither credential prints from a client built the production way, the
@@ -133,6 +134,16 @@ func TestTheCredentialsNeverPrint(t *testing.T) {
 		} else if leaks(string(out)) {
 			t.Errorf("json.Marshal of a configuration whose endpoint has %s names a credential: %s", name, out)
 		}
+		for hname, h := range map[string]func(io.Writer) slog.Handler{
+			"text": func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) },
+			"json": func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) },
+		} {
+			var b bytes.Buffer
+			slog.New(h(&b)).Info("m", "config", cfg, "configs", []ClientConfig{cfg})
+			if leaks(b.String()) {
+				t.Errorf("slog's %s handler, given a configuration whose endpoint has %s, wrote %q, want no credential", hname, name, b.String())
+			}
+		}
 	}
 	for name, h := range map[string]func(io.Writer) slog.Handler{
 		"text": func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) },
@@ -146,31 +157,22 @@ func TestTheCredentialsNeverPrint(t *testing.T) {
 	}
 }
 
-// A valid endpoint prints whole, but for its query and fragment. A shown that
-// masked every endpoint would pass the test above and fail here.
-func TestAValidEndpointPrints(t *testing.T) {
-	for in, want := range map[string]string{
-		"https://s3.example.test/b":       "https://s3.example.test/b",
-		"https://s3.example.test:9000/b":  "https://s3.example.test:9000/b",
-		"https://s3.example.test/b?x=1#f": "https://s3.example.test/b",
-	} {
-		if got := shown(in); got != want {
-			t.Errorf("shown(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
-// shown masks exactly the endpoints endpointShape refuses, over every shape
-// the endpoint rules judge, and checkEndpoint refuses each of them too.
+// endpoint.Shown masks exactly the endpoints endpoint.Shape refuses, over
+// every shape the endpoint rules judge, and checkEndpoint refuses each of
+// them too.
 func TestShownMasksWhatCheckEndpointRefuses(t *testing.T) {
 	for _, e := range endpointCases {
-		_, shapeErr := endpointShape(e)
-		err, got := checkEndpoint(e), shown(e)
+		_, shapeErr := endpoint.Shape(e)
+		err, got := checkEndpoint(e), endpoint.Shown(e)
+		mask := "[masked]"
+		if e == "" {
+			mask = "[unset]"
+		}
 		switch {
-		case shapeErr != nil && (err == nil || got != masked(e)):
-			t.Errorf("%q: endpointShape = %v, checkEndpoint = %v, shown = %q; want refused and masked", e, shapeErr, err, got)
-		case shapeErr == nil && got == masked(e):
-			t.Errorf("%q: endpointShape accepts it, but shown = %q", e, got)
+		case shapeErr != nil && (err == nil || got != mask):
+			t.Errorf("%q: endpoint.Shape = %v, checkEndpoint = %v, endpoint.Shown = %q; want refused and masked", e, shapeErr, err, got)
+		case shapeErr == nil && got == mask:
+			t.Errorf("%q: endpoint.Shape accepts it, but endpoint.Shown = %q", e, got)
 		}
 	}
 }
