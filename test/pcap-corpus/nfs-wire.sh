@@ -53,6 +53,8 @@ GRACE_MARGIN_SECONDS=5
 EXPORT_DIR=/nfswire
 EXPORT_FSID=4242
 REFERRAL_FSID=4243
+# A pcap file's global header: what a capture of no packets holds.
+PCAP_HEADER_BYTES=24
 NFS_CONF=/etc/nfs.conf.d/nfs-wire.conf
 EXPORTS=/etc/exports.d/nfs-wire.exports
 MARKER=/var/lib/dittofs-nfs-wire
@@ -219,12 +221,18 @@ record_mode() {
     go test -tags=wirediff -run '^TestRunScript$' -count=1 ./internal/adapter/adaptertest/nfswire/) || rc=$?
   capture_stop
   [[ $rc -eq 0 ]] || { echo "nfs-wire.sh: $script failed against $target; capture kept in $pcap, no skeleton" >&2; exit "$rc"; }
+  # A script that passed sent calls, so a capture of no packets missed them.
+  [[ "$(stat -c %s "$pcap")" -gt $PCAP_HEADER_BYTES ]] || refuse "$script passed but $pcap holds no packets: the capture missed the run"
 
   local skel="$out/$script.reference.skel" cfg
   cfg="$(mktemp -d)"
+  chown "$SUDO_UID" "$cfg"
+  # tshark dissects as the user the capture belongs to: Wireshark does not
+  # support dissecting as root, and on some hosts root is refused the file.
   {
     echo "# $(tshark --version | head -n1)"
-    WIRESHARK_CONFIG_DIR="$cfg" tshark -r "$pcap" -T pdml \
+    setpriv --reuid="$SUDO_UID" --regid="${SUDO_GID:-$SUDO_UID}" --init-groups -- \
+      env WIRESHARK_CONFIG_DIR="$cfg" tshark -r "$pcap" -T pdml \
       -d "tcp.port==$MOUNTD_PORT,rpc" -d "udp.port==$MOUNTD_PORT,rpc" |
       python3 -I "$HERE/normalize.py" --proto rpc --proto nfs --proto mount
   } >"$skel.tmp" || { rm -rf "$cfg" "$skel.tmp"; refuse "no skeleton from $pcap"; }

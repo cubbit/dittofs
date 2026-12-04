@@ -6,7 +6,11 @@
 # once did, and nfs-wire.sh needs the same start and stop on its bridge, so
 # both live here. -U on purpose: a capture read before it was stopped must
 # already hold every packet that crossed the interface, and a fully buffered
-# one loses the tail. -s 0 keeps whole packets, however long. -Z makes the
+# one loses the tail. --immediate-mode for the same reason, one layer down:
+# without it the kernel hands packets over a ring block at a time, and the
+# block still filling when tcpdump is stopped is never read, so a short run
+# stopped right after its last reply records nothing at all. -s 0 keeps
+# whole packets, however long. -Z makes the
 # capture run as ${CAPTURE_USER:-root} once its output file is open, so the
 # file belongs to the user that asked for it; nfs-wire.sh sets the variable,
 # and anything else captures as root.
@@ -24,7 +28,7 @@ capture_start() {
   local log
   log="$(mktemp "${TMPDIR:-/tmp}/capture.XXXXXX.log")"
   # shellcheck disable=SC2086  # FILTER is tcpdump's argument words
-  tcpdump -U -i "$1" -s 0 -w "$3" -Z "${CAPTURE_USER:-root}" $2 2>"$log" &
+  tcpdump -U --immediate-mode -i "$1" -s 0 -w "$3" -Z "${CAPTURE_USER:-root}" $2 2>"$log" &
   capture_pid=$!
   until grep -q 'listening on' "$log"; do
     if ! kill -0 "$capture_pid" 2>/dev/null; then
