@@ -243,7 +243,8 @@ func (s *Schedule) decide(op, key string, site Site) FaultAction {
 
 // Fired reports whether the schedule has acted on any call: some rule has
 // fired at least once, a call several rules fire on counting once. It lets a
-// row tell an arm that fired from one that answered no call.
+// row tell an arm that fired from one that answered no call. An action with a
+// delay counts when the schedule decides it, before the delay is waited out.
 func (s *Schedule) Fired() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()

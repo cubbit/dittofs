@@ -120,8 +120,9 @@ func TestAFaultWithoutSitesStillConsultsUnchanged(t *testing.T) {
 // TestFaultFiredReportsWhetherTheArmedFaultHasActed checks the answer a row
 // discriminates a proven steal on: false after the arm and over another
 // caller's passing call, true once the armed fault has answered a call, and
-// true still after the seam's fault is cleared, for a row asks after a
-// pass that must not meet the arm.
+// true still after the seam's fault is cleared, for a row that asks after a
+// pass that must not meet the arm. The cleared answer also pins the reference
+// FailNext keeps: either arm answers what it armed.
 func TestFaultFiredReportsWhetherTheArmedFaultHasActed(t *testing.T) {
 	f := bareFixture(t, nil, FixtureSegmentCap, nil)
 	createFile(t, f, "a")
@@ -147,5 +148,10 @@ func TestFaultFiredReportsWhetherTheArmedFaultHasActed(t *testing.T) {
 	f.Seam.SetFault(nil)
 	if !f.FaultFired() {
 		t.Fatal("FaultFired with the seam's fault cleared: got false, want true")
+	}
+
+	f.FailNext(kit.OpWrite, "*", 1)
+	if f.FaultFired() {
+		t.Fatal("FaultFired right after FailNext's own arm, before a call: got true, want false")
 	}
 }
