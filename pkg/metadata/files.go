@@ -72,6 +72,35 @@ func (f Files) Get(ctx context.Context, id entity.Identity, h entity.Handle) (en
 	return file, err
 }
 
+// Records is the record of each file ids names in share, read in one batch,
+// in ids' order, with no access decided, as a listing reads its children; a
+// file not found answers a zero File. A caller hands it only files it has
+// already been answered.
+func (f Files) Records(ctx context.Context, share entity.ShareID, ids []entity.FileID) ([]entity.File, error) {
+	files := make([]entity.File, len(ids))
+	ks := make([][]byte, len(ids))
+	for i, id := range ids {
+		ks[i] = fileKey(share, id)
+	}
+	err := f.s.kv.View(ctx, func(r kv.Reader) error {
+		clear(files)
+		vs, err := r.GetMany(ks)
+		if err != nil {
+			return err
+		}
+		for i, v := range vs {
+			if v == nil {
+				continue
+			}
+			if files[i], err = decodeFile(share, ids[i], v); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return files, err
+}
+
 // withDeltas applies a directory's unfolded time deltas to its record: the
 // latest times and the highest version win.
 func withDeltas(r kv.Reader, d entity.File) (entity.File, error) {

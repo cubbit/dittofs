@@ -1176,3 +1176,53 @@ func TestARemovedNamesReleaseEndsAtItsCallsDeadline(t *testing.T) {
 		t.Errorf("the mark ended %v, want kept for the next start", got)
 	}
 }
+
+// A file's size and change time, read through a listing or GetAttr, are
+// never lower than a GetAttr answered before, though the file's staged write
+// is committed into its record, and so leaves the overlay, between the read's
+// overlay read and its record read.
+func TestAJoinHoldsAcrossACommitBetweenItsReads(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		read func(n *names, h vfs.Handle) (vfs.File, error)
+	}{
+		{"ReadDir", func(n *names, h vfs.Handle) (vfs.File, error) {
+			p, err := n.ReadDir(t.Context(), n.admin, n.fs.Root, 0, 0, vfs.EntryFile)
+			if err != nil || len(p.Entries) != 1 || p.Entries[0].File == nil {
+				return vfs.File{}, fmt.Errorf("listing %+v: %w", p, err)
+			}
+			return *p.Entries[0].File, nil
+		}},
+		{"GetAttr", func(n *names, h vfs.Handle) (vfs.File, error) {
+			return n.GetAttr(t.Context(), n.admin, h)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newNames(t)
+			ctx := t.Context()
+			h := n.create(t, n.admin, n.fs.Root, "f", vfs.CreateRegular).Handle
+			_, err := n.Write(ctx, n.admin, vfs.Anonymous(h), 0, []byte("staged"), vfs.Unstable)
+			n.must(t, err)
+			before, err := n.GetAttr(ctx, n.admin, h)
+			n.must(t, err)
+			committed := false
+			n.pauseJoinsWith(t, func() {
+				if !committed {
+					committed = true
+					n.must(t, n.engine.CommitExistence(ctx, h.Share(), fileOf(h)))
+				}
+			})
+			got, err := tc.read(n, h)
+			n.must(t, err)
+			if !committed {
+				t.Fatalf("%s never reached the pause between its reads", tc.name)
+			}
+			if got.Size < before.Size {
+				t.Errorf("%s size = %d after a commit between its reads, want at least GetAttr's %d", tc.name, got.Size, before.Size)
+			}
+			if got.Change.Before(before.Change) {
+				t.Errorf("%s change = %v after a commit between its reads, want no earlier than GetAttr's %v", tc.name, got.Change, before.Change)
+			}
+		})
+	}
+}

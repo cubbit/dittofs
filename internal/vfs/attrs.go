@@ -66,16 +66,87 @@ func (fs *Filesystem) GetAttr(ctx context.Context, c vfs.Call, h vfs.Handle) (vf
 	return fs.file(ctx, a, h)
 }
 
-// file is h's record joined with the engine's overlay.
+// file is h's record joined with the engine's overlay, the overlay read
+// first: a commit folds staged operations into the store before it takes
+// them out of the overlay, so what the overlay no longer holds is in a
+// record read after it. A file neither regular nor a stream answers its
+// record alone, whatever the overlay's read answered.
 func (fs *Filesystem) file(ctx context.Context, a *admitted, h vfs.Handle) (vfs.File, error) {
+	share, id, _ := h.Parse() // a handle that does not parse fails the Get
+	o, pending, oerr := fs.engine.Overlay(ctx, share, id)
+	fs.pause()
 	f, err := fs.meta.Files().Get(ctx, a.caller.Identity, h)
 	if err != nil {
 		return vfs.File{}, storeErr(err)
 	}
-	return fs.joined(ctx, f)
+	if !f.IsRegular() && !f.IsStream() {
+		return f, nil
+	}
+	if oerr != nil {
+		return vfs.File{}, storeErr(oerr)
+	}
+	return withOverlay(f, o, pending), nil
 }
 
-// joined is f with the engine's overlay applied: with nothing pending, the
+// joined is f, a record already read, joined with the engine's overlay, as
+// joinAll joins it.
+func (fs *Filesystem) joined(ctx context.Context, f vfs.File) (vfs.File, error) {
+	files := []vfs.File{f}
+	err := fs.joinAll(ctx, files)
+	return files[0], err
+}
+
+// joinAll joins each regular file and stream of files, records of one share
+// already read, with the engine's overlay: every overlay read first, then the
+// records read again in one batch, as file reads them, so a commit folding
+// staged operations into the store after the first read of a record is in
+// the second. A file gone since its first read keeps that record. Others are
+// left as they are.
+func (fs *Filesystem) joinAll(ctx context.Context, files []vfs.File) error {
+	type overlaid struct {
+		i       int
+		o       Overlay
+		pending bool
+	}
+	var reads []overlaid
+	var ids []entity.FileID
+	for i, f := range files {
+		if !f.IsRegular() && !f.IsStream() {
+			continue
+		}
+		o, pending, err := fs.engine.Overlay(ctx, f.Share, f.ID)
+		if err != nil {
+			return storeErr(err)
+		}
+		reads = append(reads, overlaid{i: i, o: o, pending: pending})
+		ids = append(ids, f.ID)
+	}
+	if len(reads) == 0 {
+		return nil
+	}
+	fs.pause()
+	again, err := fs.meta.Files().Records(ctx, files[reads[0].i].Share, ids)
+	if err != nil {
+		return storeErr(err)
+	}
+	for k, r := range reads {
+		if again[k].ID != (entity.FileID{}) {
+			files[r.i] = again[k]
+		}
+		files[r.i] = withOverlay(files[r.i], r.o, r.pending)
+	}
+	return nil
+}
+
+// pause runs the hook set between a join's overlay read and its record read,
+// none outside tests.
+func (fs *Filesystem) pause() {
+	if fs.betweenReads != nil {
+		fs.betweenReads()
+	}
+}
+
+// withOverlay is f with the overlay o applied: with nothing pending, the
 // record alone; otherwise the overlay's size when a truncate is pending, else
 // the larger of it and the record's.
 //
@@ -86,18 +157,9 @@ func (fs *Filesystem) file(ctx context.Context, a *admitted, h vfs.Handle) (vfs.
 // not overtaken by it, as SetAttr commits the writes staged before it first.
 // Overturned once metadata changes draw from the engine's version counter and
 // are replayed by the overlay in order.
-//
-// ponytail: the record and the overlay are read one after the other, not
-// under the file's commit serialisation retried as a sequence lock, so a
-// commit landing between them can answer a size or version lower than one
-// already returned. Read them under it once the engine commits.
-func (fs *Filesystem) joined(ctx context.Context, f vfs.File) (vfs.File, error) {
-	if !f.IsRegular() && !f.IsStream() {
-		return f, nil
-	}
-	o, pending, err := fs.engine.Overlay(ctx, f.Share, f.ID)
-	if err != nil || !pending {
-		return f, storeErr(err)
+func withOverlay(f vfs.File, o Overlay, pending bool) vfs.File {
+	if !pending {
+		return f
 	}
 	if o.SizeSet {
 		f.Size = o.Size
@@ -108,7 +170,7 @@ func (fs *Filesystem) joined(ctx context.Context, f vfs.File) (vfs.File, error) 
 	if f.Version.Less(o.Version) {
 		f.Version = o.Version
 	}
-	return f, nil
+	return f
 }
 
 func later(a, b time.Time) time.Time {
