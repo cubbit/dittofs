@@ -1,0 +1,16 @@
+# An NFSv4.0 COMPOUND of one TEST_STATEID, code 55, which NFSv4.1 defines (RFC
+# 8881 section 18.48), with its TEST_STATEID4args.
+0000006b  # xid
+00000000  # CALL
+00000002  # RPC version 2
+000186a3  # program NFS
+00000004  # version 4
+00000001  # procedure COMPOUND
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000000  # tag: empty
+00000000  # minor version 0
+00000001  # one operation
+00000037  # OP_TEST_STATEID
+00000001  # ts_stateids: one
+00000001 01000000 00000000 00000001  # seqid 1, other an open's

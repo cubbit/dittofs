@@ -485,6 +485,10 @@ func TestEachRefusalIsAnswered(t *testing.T) {
 			call: golden(t, "rfc-nfs4-allocate-v1-call"), want: golden(t, "rfc-nfs4-allocate-v1-reply")},
 		{name: "an NFSv4.0 COMPOUND of an EXCHANGE_ID, which NFSv4.1 defines, cut short", label: "nfs4",
 			call: golden(t, "rfc-nfs4-exchange-id-v0-call"), want: golden(t, "rfc-nfs4-exchange-id-v0-reply")},
+		{name: "an NFSv4.0 COMPOUND of a TEST_STATEID, which NFSv4.1 defines", label: "nfs4",
+			call: golden(t, "rfc-nfs4-test-stateid-v0-call"), want: golden(t, "rfc-nfs4-test-stateid-v0-reply")},
+		{name: "an NFSv4.0 COMPOUND of a FREE_STATEID, which NFSv4.1 defines", label: "nfs4",
+			call: golden(t, "rfc-nfs4-free-stateid-v0-call"), want: golden(t, "rfc-nfs4-free-stateid-v0-reply")},
 		{name: "a COMPOUND cut before its count", label: "nfs4",
 			call: golden(t, "rfc-nfs4-no-count-call"), want: golden(t, "rfc-nfs4-no-count-reply")},
 	} {

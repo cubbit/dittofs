@@ -1,5 +1,5 @@
 # The NFSv4 members' table's rows for the errors the file-handle, name,
-# attribute, I/O, OPEN, CLOSE, OPEN_CONFIRM, OPEN_DOWNGRADE and lock
+# attribute, I/O, OPEN, CLOSE, OPEN_CONFIRM, OPEN_DOWNGRADE, lock and stateid
 # operations, NFSv4.2's SEEK, DEALLOCATE, READ_PLUS, COPY and CLONE among them,
 # and READDIR and the extended attribute operations meet, for the operations
 # this server does not serve, and for the open-state errors, by hand from RFC
@@ -309,6 +309,24 @@ StaleClient         RELEASE_LOCKOWNER                                          1
 LocksHeld           RELEASE_LOCKOWNER                                          10037  -      -
 ErrDelay            RELEASE_LOCKOWNER                                          10008  -      -
 not-supp            RELEASE_LOCKOWNER                                          -      10004  10004
+# TEST_STATEID and FREE_STATEID from NFSv4.1, NFSv4.0 not defining them. A
+# stateid of a share being removed is bad there, never a stale filehandle.
+# TEST_STATEID answers an error judging a stateid as that stateid's status
+# where RFC 8881 section 18.48.3 lists it, one of a previous instance bad,
+# and any other as the operation's.
+StaleState          TEST_STATEID                                               -      10025  10025
+StaleState          FREE_STATEID                                               -      10023  10023
+OldState            TEST_STATEID,FREE_STATEID                                  -      10024  10024
+BadState            TEST_STATEID,FREE_STATEID                                  -      10025  10025
+NotYours            TEST_STATEID,FREE_STATEID                                  -      10025  10025
+NotYours(sessioned) TEST_STATEID,FREE_STATEID                                  -      10025  10025
+Revoked(admin)      TEST_STATEID                                               -      10047  10047
+Revoked             TEST_STATEID                                               -      10087  10087
+StaleClient         TEST_STATEID,FREE_STATEID                                  -      10025  10025
+LocksHeld           TEST_STATEID,FREE_STATEID                                  -      10037  10037
+ErrStale            TEST_STATEID,FREE_STATEID                                  -      10025  10025
+ErrDelay            TEST_STATEID,FREE_STATEID                                  -      10008  10008
+bad-stateid         TEST_STATEID,FREE_STATEID                                  -      10025  10025
 StaleState          *                                                          10023  10023  10023
 OldState            *                                                          10024  10024  10024
 BadState            *                                                          10025  10025  10025
