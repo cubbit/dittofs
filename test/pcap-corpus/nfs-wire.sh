@@ -19,8 +19,11 @@
 #   port N and the reference's mountd port as RPC, and leaves both captures,
 #   both skeletons (DIR/S.reference.skel, DIR/S.candidate.skel, named as
 #   record names its own) and the diff (DIR/S.diff) in DIR, a new directory
-#   under TMPDIR when not given. Exits with pcap-diff.sh's status: 0 identical,
-#   1 divergence, 2 a capture that could not be read.
+#   under TMPDIR when not given. Then requires each label S declares in both
+#   skeletons (go test -tags=wirediff -run '^TestDeclaredLabels$'): a label
+#   tshark renamed or stopped adding leaves both sides alike and the diff
+#   blind. Exits with pcap-diff.sh's status, 0 identical, 1 divergence, 2 a
+#   capture that could not be read, or 2 when a skeleton lacks a label.
 #
 # What record changes on the host, each step written under the marker
 # directory before it is made, and undone on exit: a drop-in
@@ -111,6 +114,12 @@ diff_mode() {
     --proto rpc --proto nfs --proto mount --skeleton-dir "$out" --skeleton-name "$script" \
     >"$out/$script.diff" 2>&1 || rc=$?
   cat "$out/$script.diff"
+  if [[ $rc -ne 2 ]]; then
+    (cd "$ROOT" && NFSWIRE_SCRIPT="$script" NFSWIRE_REFERENCE_SKEL="$out/$script.reference.skel" \
+      NFSWIRE_CANDIDATE_SKEL="$out/$script.candidate.skel" \
+      go test -tags=wirediff -run '^TestDeclaredLabels$' -count=1 ./internal/adapter/adaptertest/nfswire/) >&2 ||
+      { echo "nfs-wire.sh: a skeleton lacks a label $script declares" >&2; rc=2; }
+  fi
   echo "nfs-wire.sh: captures, skeletons and diff in $out" >&2
   return "$rc"
 }
