@@ -73,6 +73,14 @@ type dirState struct {
 	gen    uint64
 	failed []failedWord
 
+	// failedWindows holds the segments a live window failed — ended by a
+	// failure, its records re-appended or failed — which the next open in
+	// this process must leave as they stand rather than cut and seal. It is
+	// not the failed list: that one names sequence numbers whose loss record
+	// could not be appended and excludes them at the open's rebuild, which
+	// would drop the re-appended records of this window, sharing its numbers.
+	failedWindows []core.SegmentID
+
 	// pieces holds every (dropped seq, extent) a Lose or a Place on the
 	// directory has taken, each with the claim that took it — the taking
 	// Durability's, placed or lost alike — which retires with it when no
@@ -442,6 +450,31 @@ func (s *dirState) addFailed(seq core.Seq, d *Durability, ev uint64) {
 		r = d.reach
 	}
 	s.failed = append(s.failed, failedWord{seq: seq, r: r, ev: ev})
+}
+
+// addFailedWindow records a segment a live window failed, once.
+func (s *dirState) addFailedWindow(seg core.SegmentID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !slices.Contains(s.failedWindows, seg) {
+		s.failedWindows = append(s.failedWindows, seg)
+	}
+}
+
+// FailedWindowsFor returns, sorted, the segments of the journal the open
+// names by dir and id that a live window of an earlier journal of the same
+// identity, in this process, failed. A journal that failed none answers nil.
+// A path that names no directory answers the error of resolving it.
+func FailedWindowsFor(dir string, id core.JournalID) ([]core.SegmentID, error) {
+	st, err := stateFor(dir, id)
+	if err != nil {
+		return nil, err
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	out := slices.Clone(st.failedWindows)
+	slices.Sort(out)
+	return out, nil
 }
 
 // FailedFor returns the failed list of the journal the open names by dir

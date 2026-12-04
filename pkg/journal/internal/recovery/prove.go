@@ -172,6 +172,8 @@ func runTailProof(ctx context.Context, deps Deps, rd *reader, st *State, expect 
 	// proof judges a record torn, the second pass below replaces these scans
 	// wholesale — what survives of this loop's work settles in the torn
 	// placement set it reads, never in the scans themselves.
+	st.Proof.FailedWindows = slices.Clone(deps.FailedWindows)
+	slices.Sort(st.Proof.FailedWindows)
 	scans := make(map[core.SegmentID]*segmentScan, len(st.Rebuilt.Scans))
 	for i := range st.Rebuilt.Scans {
 		scans[st.Rebuilt.Scans[i].ID] = &st.Rebuilt.Scans[i]
@@ -242,7 +244,9 @@ func runTailProof(ctx context.Context, deps Deps, rd *reader, st *State, expect 
 			if isContextErr(serr) {
 				return serr
 			}
-			st.Proof.FailedWindows = append(st.Proof.FailedWindows, fate.ID)
+			if !slices.Contains(st.Proof.FailedWindows, fate.ID) {
+				st.Proof.FailedWindows = append(st.Proof.FailedWindows, fate.ID)
+			}
 			markerSyncOf[fate.ID] = markerSyncFailed
 			unseal()
 			continue
