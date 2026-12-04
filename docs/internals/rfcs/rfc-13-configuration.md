@@ -539,6 +539,12 @@ A setting either has a default stated in its RFC or is **required**: a record
 that omits it is refused. There is no third kind — a setting with no default
 that the code fills in is a default nobody reviewed.
 
+A section whose default in Appendix B is none, such as `identity.directory`, is
+absent while no record of it is stored. Once a record is stored, the section's
+required fields (a directory's address) and its validation apply. Deleting its
+last record makes it absent again. Every other section has no absent state: a
+required field left unset is refused.
+
 Required, because no default is safe:
 
 - a remote store's endpoint, bucket and credential reference; a namespace's
@@ -985,7 +991,7 @@ Metric names are shown without the deployment's prefix, which the exporter adds.
 
 A node whose reconciled position stays behind a live record's own for longer
 than the 5 s propagation bound ([§5](#5.%20Binding%20classes)) is a health condition of that node,
-`config_generation_behind`, which names the records behind; no metric is
+`config_generation_behind`, which names the kind behind; no metric is
 labelled by record or by secret.
 
 ## 9. Test plan
