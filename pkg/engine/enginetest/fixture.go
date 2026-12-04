@@ -133,7 +133,7 @@ type Fixture struct {
 	refuse atomic.Bool
 	// failAfterOpen names the segment whose reads fail once each open of the
 	// journal returns: see FailReadsAfterOpen.
-	failAfterOpen atomic.Pointer[string]
+	failAfterOpen atomic.Pointer[[]string]
 	// refuseSecond hands every start the second share with a zero tag, so the
 	// engine refuses it: see WithRefusedSecond.
 	refuseSecond bool
@@ -376,12 +376,27 @@ func (f *Fixture) FailNextWindow() {
 // test when no segment holds p.
 func (f *Fixture) SegmentHolding(p []byte) string {
 	f.t.Helper()
-	f.journalOnly("SegmentHolding")
+
+	names := f.SegmentsHolding(p)
+	if len(names) == 0 {
+		f.t.Fatalf("fixture: no durable segment holds the bytes")
+	}
+
+	return names[0]
+}
+
+// SegmentsHolding is the names of every durable segment of the journal that
+// holds p, oldest first.
+func (f *Fixture) SegmentsHolding(p []byte) []string {
+	f.t.Helper()
+	f.journalOnly("SegmentsHolding")
 
 	names, err := f.Seam.List()
 	if err != nil {
 		f.t.Fatalf("fixture: list the journal's files: %v", err)
 	}
+
+	var out []string
 
 	for _, name := range names {
 		if !sim.Match("*.seg", name) {
@@ -389,24 +404,22 @@ func (f *Fixture) SegmentHolding(p []byte) string {
 		}
 
 		if image, err := f.Seam.Durable(name); err == nil && bytes.Contains(image, p) {
-			return name
+			out = append(out, name)
 		}
 	}
 
-	f.t.Fatalf("fixture: no durable segment holds the bytes")
-
-	return ""
+	return out
 }
 
-// FailReadsAfterOpen makes every read of the named segment fail with the
+// FailReadsAfterOpen makes every read of the named segments fail with the
 // device's EIO from the moment each later open of the journal returns, until
 // HealReads, so the journal opens over it and the engine's start then meets
 // records no read returns. The fault is installed by the open, never before
 // it, as an open that cannot read a segment is refused instead.
-func (f *Fixture) FailReadsAfterOpen(segment string) {
+func (f *Fixture) FailReadsAfterOpen(segments ...string) {
 	f.t.Helper()
 	f.journalOnly("FailReadsAfterOpen")
-	f.failAfterOpen.Store(&segment)
+	f.failAfterOpen.Store(&segments)
 }
 
 // FailReads makes every read of the named segment fail with the device's EIO
@@ -414,9 +427,19 @@ func (f *Fixture) FailReadsAfterOpen(segment string) {
 func (f *Fixture) FailReads(segment string) {
 	f.t.Helper()
 	f.FailReadsAfterOpen(segment)
-	if err := f.watch.rules(kit.Failing(kit.OpRead, segment, 0, syscall.EIO)); err != nil {
+	if err := f.watch.rules(readFaults([]string{segment})...); err != nil {
 		f.t.Fatalf("fixture: schedule a read failure: %v", err)
 	}
+}
+
+// readFaults is a rule per segment failing every read of it with the device's EIO.
+func readFaults(segments []string) []kit.Rule {
+	rules := make([]kit.Rule, len(segments))
+	for i, seg := range segments {
+		rules[i] = kit.Failing(kit.OpRead, seg, 0, syscall.EIO)
+	}
+
+	return rules
 }
 
 // HealReads ends the fault FailReadsAfterOpen and FailReads set: later reads succeed.
@@ -1236,8 +1259,8 @@ func (f *Fixture) start() {
 			_ = j.Close()
 			return nil, err
 		}
-		if seg := f.failAfterOpen.Load(); seg != nil {
-			if err := f.watch.rules(kit.Failing(kit.OpRead, *seg, 0, syscall.EIO)); err != nil {
+		if segs := f.failAfterOpen.Load(); segs != nil {
+			if err := f.watch.rules(readFaults(*segs)...); err != nil {
 				_ = j.Close()
 				return nil, err
 			}
