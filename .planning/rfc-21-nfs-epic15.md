@@ -1,7 +1,8 @@
 # Epic 15: NFS adapter v2 integration with the node
 
 **Sources:** [RFC 20](../docs/internals/rfcs/rfc-20-adapters.md) §3.6 (changing settings while serving: the shapes, `Validate`, `Reconfigure`,
-the port's restart class) and §3.5's system rpcbind registration (pending Q1, §9);
+the port's restart class), §3.4's node build (`node.New` builds the adapter through the
+protocol's `New`) and §3.5's system rpcbind registration (Q1 (a), §9);
 [RFC 13](../docs/internals/rfcs/rfc-13-configuration.md) Appendix B's rows for NFS:
 `adapters.<protocol>.enabled`, `.port`, `.drain_timeout`, `.idle_timeout`, `.write_timeout`,
 `.handshake_timeout`, `.read_timeout`, `.disabled_operations`, `adapters.nfs.tls`,
@@ -10,7 +11,7 @@ the port's restart class) and §3.5's system rpcbind registration (pending Q1, �
 suites paragraphs; [RFC 29](../docs/internals/rfcs/rfc-29-test-harness.md) §2's R11 and §4.9 (each
 RFC names its suites, which `dt docs --check` holds to the registry) and §4.7 (the known-failure
 entries). Every citation is `develop`'s text.
-Cited, not owned: RFC 20 §3.4 (the adapter's interface and `Deps`, built by RFC 20's epics); RFC 14 §4.1 (the NFSv4 lease, fixed at 90 s); RFC 18 §4.5 (an owner no record
+Cited, not owned: RFC 14 §4.1 (the NFSv4 lease, fixed at 90 s); RFC 18 §4.5 (an owner no record
 holds answers `NFS4ERR_BADOWNER`); RFC 23's implementation plan's epic 8, its D2 (who takes each
 cell out of `tests.yml`'s data-path skip).
 **Track:** B (the plan's team epic, taken by track B).
@@ -69,14 +70,12 @@ that a failure outside it is red and E16's burn-down starts from a known, listed
 - each suite's known file lists RFC 21 §13's "Tests expected to fail" by name, with `fix: wontfix`
   and the section that decides them, and every other v2 failure of its first run with `fix:
   planned` and an epic issue (D3);
-- an NFSv3 client finds MOUNT, NLM and NSM through the host's rpcbind while NFS serves (pending
-  Q1);
+- an NFSv3 client finds MOUNT, NLM and NSM through the host's rpcbind while NFS serves;
 - RFC 21 §13's suites paragraph names the two new pynfs cells, and `dt docs --check` holds it.
 
 ### 1.1 In scope
 
-dt's fixture serving NFSv4 mounts and namespaced clients; the system rpcbind registration sidecar
-(pending Q1); the four suites' cells on `badger`,
+dt's fixture serving NFSv4 mounts and namespaced clients; the system rpcbind registration sidecar; the four suites' cells on `badger`,
 their known files rewritten for v2 and their entries in the data-path skip removed; `pynfs`'s
 fixture users for `ACL5` and `ACL10`; `pynfs`'s minor-2 and `krb5` cells, dt's Kerberos fixture for
 NFS and pynfs built with GSS; RFC 21 §13's suites paragraph amended to them.
@@ -93,7 +92,7 @@ NFS and pynfs built with GSS; RFC 21 §13's suites paragraph amended to them.
 - The port mapper sidecar, which answers `GETPORT` on a host without its own rpcbind: a row of the
   RFC 21 implementation plan's §6.6 deferral ledger ("The port mapper answering on UDP and TCP,
   rpcbind registration"), owned by the cutover; this epic takes that row's rpcbind half only
-  (pending Q1). mDNS and WS-Discovery, and the four sidecars' live enabled setting (RFC 13 Appendix B's "sidecar
+  (Q1 (a)). mDNS and WS-Discovery, and the four sidecars' live enabled setting (RFC 13 Appendix B's "sidecar
   enabled" row): RFC 20's implementation plan's ledger row for the concrete sidecars, the cutover;
   until then the runner enables every sidecar it is built with, RFC 13's default (D5).
 - The user guide's NFS pages: the RFC 21 implementation plan's §6.6 row "The user guide's NFS
@@ -156,7 +155,7 @@ that holds it on `develop`, which fails if it breaks.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R1 | The node builds the NFS adapter through the protocol's `New`, with its `NFS` shape, while the node's section for the protocol has `adapters.<protocol>.enabled` on; off by default, a node with no enabled adapter serves no file protocol | MUST | RFC 20 §3.6; RFC 13 Appendix B | none: on `develop`, held by `TestAdaptersOffByDefault` and `TestALiveSettingReachesOnlyConnectionsAcceptedAfterIt` (`internal/node`) |
+| R1 | The node builds the NFS adapter through the protocol's `New`, with its `NFS` shape, while the node's section for the protocol has `adapters.<protocol>.enabled` on; off by default, a node with no enabled adapter serves no file protocol | MUST | RFC 20 §3.4, §3.6; RFC 13 Appendix B | none: on `develop`, held by `TestAdaptersOffByDefault` and `TestALiveSettingReachesOnlyConnectionsAcceptedAfterIt` (`internal/node`) |
 | R2 | Every adapter setting is live but `port`: a live change reaches the serving adapter by `Reconfigure` and applies to connections set up afterwards; a connection loads the snapshot once, at accept | MUST | RFC 20 §3.6; RFC 13 Appendix B | none: on `develop`, held by `TestALiveSettingReachesOnlyConnectionsAcceptedAfterIt` and core's `TestALiveSettingReachesConnectionsAcceptedAfterTheChange` |
 | R3 | A changed `port` builds a new adapter, which drains and replaces the old one; `Reconfigure` refuses one with `adapter.ErrPortChanged` and leaves the adapter as it was | MUST | RFC 20 §3.6 | none: on `develop`, held by `TestPortRowMovesAdapter`, which moves SMB's port through the slot NFS shares, and core's `TestReconfigureRefusesAndLeavesTheServerAsItWas` |
 | R4 | The certificate files `adapters.nfs.tls` names are loaded by `New` and before `Reconfigure` applies; a pair that does not load is refused, and a serving adapter keeps what it ran | MUST | RFC 20 §3.6; RFC 13 Appendix B | none: on `develop`, held by `TestNewRefusesAnUnreadableCertFile` (`pkg/adapter/nfs`) for `New`; the `Reconfigure` half has no test on `develop` (§9 point 8) |
@@ -191,7 +190,7 @@ that holds it on `develop`, which fails if it breaks.
 | --- | --- | --- | --- | --- |
 | R19 | RFC 21's suites paragraph names the suites and options that cover it, and says which planned checks no suite runs yet; `dt docs --check` fails on a name that is not a suite, group or option | MUST | RFC 29 §2 (R11), §4.9; §13 (suites) | T15.7, T15.8 |
 
-**The system rpcbind registration (pending Q1)**
+**The system rpcbind registration**
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
@@ -237,7 +236,7 @@ RFC 13 Appendix B's `connection_limit` (the node's, on `develop`).
   read-write when nobody is squashed. `Unserved` keeps refusing a shares file, which RFC 22's epic 15
   takes with the SMB keys. The `decision:` at `addShare` names the new grant and its ceiling. Prior
   art: the same function's grant to everyone when nobody is squashed.
-- **D5, what the rpcbind sidecar registers (pending Q1, Q2).** RFC 20 §3.5 names "the NFS auxiliary
+- **D5, what the rpcbind sidecar registers (Q1 (a), Q2 (a)).** RFC 20 §3.5 names "the NFS auxiliary
   services": MOUNT version 3, NLM version 4 and NSM version 1, on each network their `Socket`
   carries and each address family the adapter bound (netids `tcp` and `udp` for IPv4, `tcp6` and
   `udp6` for IPv6), at the port the listener bound, with the family's unspecified address as the
@@ -362,7 +361,7 @@ docs/internals/rfcs/rfc-21-nfs.md            T15.7, T15.8          §13's suites
 - **Rules:** rule 6: the file is written here, and the subtask that turns a test green removes its
   entry; rule 7: no v1 entry survives without a v2 failure behind it.
 
-### T15.2 The system rpcbind registration (pending Q1)
+### T15.2 The system rpcbind registration
 
 **Subtask T15.2 estimate: 3 man-days.**
 
@@ -374,9 +373,10 @@ docs/internals/rfcs/rfc-21-nfs.md            T15.7, T15.8          §13's suites
     the mappings D5 names through the host's rpcbind on its local socket (RFC 1833's `RPCBPROC_SET`
     and `RPCBPROC_UNSET`, version 4), with `internal/adapter/nfs/wire`'s `AppendCall`,
     `AppendRecordMark` and `ParseReply`, and `RPCBPROC_DUMP` to read the table's mappings,
-    netid, universal address and owner, before changing one (D5); the diff and the calls in an unexported function taking
-    the mappings wanted, which the integration test calls with a test program number. Consumed by
-    `node.New`.
+    netid, universal address and owner, before changing one (D5). The program numbers MOUNT, NLM and NSM register under are an input:
+    a field of the `Sidecar`, defaulting to 100005, 100021 and 100024, set per instance from
+    `export_test.go`'s `SetPrograms`, so a test calls `Sync` itself under unused program numbers
+    and never touches a host's real mappings. Consumed by `node.New`.
   - `node.New` builds it: `sidecar.New(rpcbind.New(socket))`, the socket's path from a bootstrap
     field that defaults to `/run/rpcbind.sock`; an empty path is a host with no rpcbind socket
     (D5). `nodetest` and dt's fixture set it empty, and dt's fixture sets the host's path only
@@ -404,12 +404,18 @@ docs/internals/rfcs/rfc-21-nfs.md            T15.7, T15.8          §13's suites
     layout, in `wire/testdata/golden`'s style, not produced by the encoder (catches a wrong netid or
     universal address, which rpcbind would accept and clients would not find).
   - In `unit`: a fuzz target over the `DUMP` reply's list decoder (rule 2).
-  - In `integration/portmap`, against the host's rpcbind under an unused program number, as root
-    and as a user: set, set again, a stale mapping at the node's port replaced, a mapping at
-    another port left alone and named (catches the owner check that root defeats), the same on each
-    of `tcp`, `udp`, `tcp6` and `udp6`, the other owner's mapping set over that netid's own
-    loopback transport (catches a read blind to every netid but the local socket's), the empty set,
-    each followed by a GETPORT read (catches a registration missing, left behind or not replaced).
+  - In `integration/portmap`, against the host's rpcbind, as root and as a user: `rpcbind.New`
+    with `SetPrograms` giving three unused program numbers, then `Sync` with one `Serving` named
+    `nfs` whose `Listeners` hold TCP and UDP on IPv4 and IPv6 (catches a `Serving` turned into the
+    wrong program, version, netid or universal address). After it, GETPORT for each program and
+    version over `tcp`, `udp`, `tcp6` and `udp6` answers the port bound, and `rpcinfo -s` lists the
+    three programs at versions 3, 4 and 1 on each of the four netids (the first acceptance
+    criterion; `-s`, since `-p` asks portmap version 2, which shows no `tcp6` or `udp6`). Then
+    `Sync` with the same set again, `Sync` over a stale mapping at the node's port (replaced), over
+    a mapping at another port (left alone and named; catches the owner check that root defeats),
+    the other owner's mapping set over that netid's own loopback transport (catches a read blind to
+    every netid but the local socket's), and last `Sync(ctx, nil)`, after which GETPORT answers
+    none for each (catches a registration missing, left behind or not replaced).
   - At the consumer, through T15.5: cthon04's `lock/tlocklfs` over NFSv3 finds NLM through the host's
     rpcbind (catches a registration a kernel client cannot use).
 - **Rules:** rule 2: the `DUMP` reply's fuzz target; rule 9: D5's two `decision:` markers and its `ponytail:`; rule 11: `New` and the `Sidecar` type alone;
@@ -547,7 +553,7 @@ docs/internals/rfcs/rfc-21-nfs.md            T15.7, T15.8          §13's suites
 ```mermaid
 flowchart TD
   S7(["S7 the node serves NFS"]):::sync --> T15_1["T15.1 pynfs at minors 0 and 1"]
-  S7 --> T15_2["T15.2 rpcbind registration (pending Q1)"]
+  S7 --> T15_2["T15.2 rpcbind registration"]
   S7 --> T15_3["T15.3 Fixture: NFSv4 mounts, namespaced clients"]
   EV4(["E5, E8, E9: NFSv4 served"]):::sync --> T15_1
   EV4 --> T15_3
@@ -583,7 +589,7 @@ and T15.8: every cell runs, and E16 can size its burn-down.
 | PR | Subtasks | Man-days | After | Why together |
 | --- | --- | --- | --- | --- |
 | 1 | T15.1 | 3 | S7 | pynfs on the node, its fixture and its known file: the largest list, alone |
-| 2 | T15.2 | 3 | S7, Q1's answer | the sidecar and its setting, node code with its own tests |
+| 2 | T15.2 | 3 | S7 | the sidecar, node code with its own tests |
 | 3 | T15.3, T15.4 | 3 | S7 | the fixture's refusals withdrawn and the first suite that needs them |
 | 4 | T15.5, T15.6 | 3.5 | PR 2, PR 3 | the two mount-option suites, which share the namespaced clients and the rpcbind registration |
 | 5 | T15.7, T15.8 | 4 | PR 1 | pynfs's two new cells and the one amendment to RFC 21 §13's suites paragraph |
@@ -593,7 +599,7 @@ once.
 
 ## 9. Open points
 
-1. **Q1, who builds the system rpcbind registration (pending the user's answer).** No issue owns it:
+1. **Q1, who builds the system rpcbind registration: answered (a) in review.** No issue owns it:
    the RFC 21 implementation plan's §6.6 row gives the port mapper and rpcbind registration to the
    cutover, and E11's §1.2 says E15 turns cthon04's and nfstest's NFSv3 lock tests on "after the
    cutover's registration, never before". Without it no Linux NFSv3 client reaches NLM, on CI or in
@@ -606,23 +612,23 @@ once.
    `mountport=` and finds MOUNT only through rpcbind; the epic is 13.5 man-days;
    (c) T15.2 is dropped and the `v3` cells of `cthon04` and `nfstest` stay in the skip by name until
    the cutover registers, as E11's §1.2 reads.
-   Recommended, and written in place: (a). RFC 20 §3.5 specifies the sidecar whole, the runner is on
+   Answer: (a), written in place. RFC 20 §3.5 specifies the sidecar whole, the runner is on
    `develop` waiting for a sidecar, and an NFSv3 server whose locks no client
    finds is not the release RFC 21 §6 describes; knfsd's daemons and NFS-Ganesha register the same
    programs (from memory). Under (a), E11's §1.2 sentence needs
    amending to name T15.2, proposed in point 5.
-2. **Q2, whether NFS itself is registered too (pending the user's answer).** RFC 20 §3.5 names the
+2. **Q2, whether NFS itself is registered too: answered (a) in review.** RFC 20 §3.5 names the
    auxiliary services only (D5). knfsd registers NFS as well (from memory), which lets an NFSv3
    mount without `port=` find a server on a port other than 2049, such as the default 12049.
    Options: (a) the auxiliary services only, as written; (b) NFS versions 3 and 4 too, with RFC 20
-   §3.5's row amended. Recommended: (a), written in place: NFSv4 clients never ask rpcbind, and
+   §3.5's row amended. Answer: (a), written in place: NFSv4 clients never ask rpcbind, and
    `port=` is already needed for them on 12049; (b) costs a quarter of a man-day if chosen.
-3. **Q3, turning pynfs on while E10 is open (pending the user's answer).** E10 has eight of its nine
+3. **Q3, turning pynfs on while E10 is open: answered (a) in review.** E10 has eight of its nine
    subtasks open, so T15.1's first runs list its delegation tests as planned entries naming #6957,
    and each E10 pull request that turns one green must remove its entry in the same change (rule
    6), or its cell fails. Options: (a) T15.1 runs at S7 as written, the entries the cost of starting
    now; (b) T15.1 waits for E10 to close, so pynfs's file starts smaller and E10's pull requests
-   carry no entries. Recommended: (a): S7 is reached, a failure outside a known file is visible only
+   carry no entries. Answer: (a): S7 is reached, a failure outside a known file is visible only
    once the cell runs, and E8's and E9's last subtasks merged the same way, while their cells were off.
 4. **The estimate's least certain parts.** T15.1, T15.4, T15.5 and T15.6 size the writing of known
    files whose length is unknown until the first runs: pynfs's v1 file held 58 entries and v2 has
@@ -632,12 +638,18 @@ once.
    `.planning/rfc-21-nfs-epic15.md`. It proposes, for a follow-up the user asks for: the RFC 21
    implementation plan's E15 row and heading set to this figure (8 subtasks, 16.5 man-days, from
    "planned after S7"), and its "Plan estimate" line counting epic 15; RFC 20's implementation
-   plan's ledger row for the NFS lock grace setting closed by the RFC 21 plan's D11 (D1); and,
-   under Q1 (a), E11's §1.2 sentence on the registration, and the RFC 21 plan's §6.6 row "The port
-   mapper answering on UDP and TCP, rpcbind registration" narrowed to the port mapper, with RFC 20's
-   implementation plan's ledger row for the concrete sidecars (`.planning/rfc-20-adapters-plan.md`),
-   which names the rpcbind registration and gives it to the cutover, narrowed the same way; the RFC
-   21 plan's §1.4, which keeps the four suites off "until the cutover, when E15 rewrites their
+   plan's ledger row for the NFS lock grace setting closed by the RFC 21 plan's D11 (D1); the three
+   places Q1 (a), the decision recorded in this document's review, moves the rpcbind registration
+   from the cutover to T15.2:
+   - the RFC 21 plan's §6.6 row "The port mapper answering on UDP and TCP, rpcbind registration"
+     (`.planning/rfc-21-nfs-plan.md`, line 1404), narrowed to the port mapper;
+   - E11's §1.2 sentence "E15 turns those cells on after the cutover's registration, never before"
+     (`.planning/rfc-21-nfs-epic11.md`, line 105), naming T15.2 instead of the cutover;
+   - the RFC 20 plan's ledger row "concrete sidecars: mDNS, WS-Discovery, the port mapper, rpcbind
+     registration, with their enabled settings …" (`.planning/rfc-20-adapters-plan.md`, line 992),
+     narrowed to everything but the rpcbind registration;
+
+   the RFC 21 plan's §1.4, which keeps the four suites off "until the cutover, when E15 rewrites their
    `known.yaml`", while T15.1 turns them on at S7; and E16's §1.3 line on E15, which names
    `settings.NFS` among what E15 delivers, though it is on `develop` (D1).
 6. **The `badger-s3` cells have no owner.** They stay skipped by name until a remote store ships
