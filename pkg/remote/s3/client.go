@@ -23,10 +23,12 @@ import (
 	"github.com/aws/smithy-go/middleware"
 
 	"github.com/cubbit/dittofs/pkg/remote"
+	"github.com/cubbit/dittofs/pkg/remote/s3/internal/endpoint"
 )
 
 // ClientConfig is one store configuration's client (RFC 4 §4.2, §4.10,
-// Appendix C.3).
+// Appendix C.3). Hold it in a named field: a struct that embeds it takes over
+// its Format and MarshalJSON, which print none of the outer struct's fields.
 type ClientConfig struct {
 	Endpoint        string         // https:// only
 	Region          string         // the signing region; "" is us-east-1
@@ -55,7 +57,7 @@ func (c ClientConfig) Format(f fmt.State, _ rune) {
 	type plain ClientConfig // no methods, so printing it does not recurse
 	p := plain(c)
 	p.AccessKeyID, p.SecretAccessKey = masked(c.AccessKeyID), masked(c.SecretAccessKey)
-	p.Endpoint = shown(c.Endpoint)
+	p.Endpoint = endpoint.Shown(c.Endpoint)
 	_, _ = fmt.Fprintf(f, "%+v", p)
 }
 
@@ -66,27 +68,8 @@ func (c ClientConfig) Format(f fmt.State, _ rune) {
 func (c ClientConfig) MarshalJSON() ([]byte, error) {
 	type plain ClientConfig // no methods, so encoding it does not recurse
 	p := plain(c)
-	p.Endpoint = shown(c.Endpoint)
+	p.Endpoint = endpoint.Shown(c.Endpoint)
 	return json.Marshal(p)
-}
-
-// shown is an endpoint as the configuration prints it, failing closed: an
-// endpoint endpointShape refuses prints masked whole, since its credentials
-// may sit anywhere in it.
-//
-// decision: an endpoint endpointShape accepts prints its query and fragment
-// dropped, which NewClient refuses and where a pre-signed URL names its access
-// key; its path prints as given, since no standard credential lives in one.
-// Withdraw dropping the query if an endpoint ever needs one the SDK signs: it
-// would then print without a part the client sends. Withdraw printing the path
-// if a credential is ever carried in one.
-func shown(endpoint string) string {
-	u, err := endpointShape(endpoint)
-	if err != nil {
-		return masked(endpoint)
-	}
-	u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = "", false, "", ""
-	return u.String()
 }
 
 // masked is a credential as the configuration prints it: whether it is set,

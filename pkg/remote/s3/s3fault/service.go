@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -22,6 +21,8 @@ import (
 	"github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
+
+	"github.com/cubbit/dittofs/pkg/remote/s3/internal/endpoint"
 )
 
 // Target is the S3 service a row runs against: a production service named by the
@@ -42,11 +43,12 @@ type Target struct {
 	Admin  *s3.Client // reaches the service without the fault transport
 }
 
-// String names the target without its credentials. The credentials are
-// masked in every verb on their own, so a target printed into a failure, in
-// any verb or held in another value, leaks neither.
+// String names the target without its credentials, its endpoint as
+// endpoint.Shown prints it. The credentials are masked in every verb on their
+// own, so a target printed into a failure, in any verb or held in another
+// value, leaks neither.
 func (t Target) String() string {
-	return fmt.Sprintf("%s at %s (region %s, bucket %s)", t.Service, t.Endpoint, t.Region, t.Bucket)
+	return fmt.Sprintf("%s at %s (region %s, bucket %s)", t.Service, endpoint.Shown(t.Endpoint), t.Region, t.Bucket)
 }
 
 // GoString is String, so %#v names no credential either.
@@ -287,8 +289,8 @@ func readVars(lookup func(string) string, timeout time.Duration) (Target, error)
 			return Target{}, fmt.Errorf("%s is set but %s is not", envEndpoint, v.name)
 		}
 	}
-	if u, err := url.Parse(t.Endpoint); err != nil || u.Scheme != "https" || u.Hostname() == "" {
-		return Target{}, fmt.Errorf("%s %q is not an https URL with a host: a production run signs its requests and sends its data over it", envEndpoint, t.Endpoint)
+	if u, err := endpoint.Shape(t.Endpoint); err != nil || u.Scheme != "https" {
+		return Target{}, fmt.Errorf("%s is not an https URL with a host, or has a shape that may hold a credential: a production run signs its requests and sends its data over it", envEndpoint)
 	}
 	if strings.HasPrefix(t.Bucket, testPrefix) {
 		return Target{}, fmt.Errorf("%s %q starts with %s, which the sweep deletes: name another bucket", envBucket, t.Bucket, testPrefix)
