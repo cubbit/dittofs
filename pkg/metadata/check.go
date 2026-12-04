@@ -193,7 +193,7 @@ func (s *Store) Check(ctx context.Context) error {
 			// in the same transaction, and a release refuses a file without
 			// one, so such a file is never released, open or not. Overturned if
 			// a path ever drops the pending release while an open still holds it.
-			if f.Nlink == 0 && len(dirs) == 0 && !f.IsRoot() && !(f.IsStream() && linked[at] == f.StreamOf) && !pending[at] {
+			if f.Nlink == 0 && len(dirs) == 0 && !f.IsRoot() && (!f.IsStream() || linked[at] != f.StreamOf) && !pending[at] {
 				report("share %s: file %s has no entry and no pending release", at.share, at.id)
 			}
 		}
