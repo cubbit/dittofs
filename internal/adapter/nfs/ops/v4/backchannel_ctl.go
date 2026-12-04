@@ -80,7 +80,7 @@ func (h *Handlers) register(ctx context.Context, call vfs.Call, sess *protocol.S
 		HeldID:   sess.Client,
 	}
 
-	_, gen, err := h.VFS.Connect(ctx, call, info, h.Callbacks(sess.Client, vfs.ProtocolNFSv4))
+	_, gen, err := h.VFS.Connect(ctx, call, info, h.Callbacks(sess.Client, vfs.ProtocolNFSv4, 1))
 	if err != nil {
 		return err
 	}

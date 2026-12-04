@@ -68,7 +68,7 @@ func (h *Handlers) connect(
 	info := p.Info
 	info.Proposal = &p.Proposal
 
-	_, _, err := h.VFS.Connect(ctx, r.Call, info, h.Callbacks(cl, vfs.ProtocolNFSv4))
+	_, _, err := h.VFS.Connect(ctx, r.Call, info, h.Callbacks(cl, vfs.ProtocolNFSv4, 0))
 
 	switch {
 	case err == nil:

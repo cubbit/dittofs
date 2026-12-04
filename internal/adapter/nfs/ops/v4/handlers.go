@@ -18,8 +18,14 @@ import (
 // and the constructor of the callbacks value Connect registers per client.
 type Handlers struct {
 	VFS vfs.Service
-	// Callbacks is set by nfs.New; the value Connect registers.
-	Callbacks func(cl vfs.ClientID, p vfs.Protocol) vfs.Callbacks
+	// Callbacks is set by nfs.New; the value Connect registers, for a client
+	// connected with protocol p at NFSv4 minor version minor.
+	//
+	// decision: the minor version rides beside the protocol, since the
+	// service knows NFSv4.0 and NFSv4.1 as one protocol and only a 4.1
+	// client has CB_RECALL_ANY to be sent. Overturned if the service ever
+	// tells the two apart itself.
+	Callbacks func(cl vfs.ClientID, p vfs.Protocol, minor uint32) vfs.Callbacks
 	// Sessions holds the proposals EXCHANGE_ID answered until their confirm.
 	Sessions *protocol.Sessions
 	// Owners is the node's NFSv4.0 owners' last replies, set by nfs.New; nil

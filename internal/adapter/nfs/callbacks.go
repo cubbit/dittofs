@@ -3,7 +3,9 @@ package nfs
 import (
 	"context"
 	"errors"
+	"fmt"
 
+	"github.com/cubbit/dittofs/internal/adapter/nfs/ops/cb"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/ops/nlm"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/ops/nsm"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
@@ -21,18 +23,17 @@ import (
 // waiting-request table is read, so a test can hold a grant there while a
 // CANCEL is answered, or call the value itself.
 //
-// decision: an NFSv4 client's methods but one answer as the client not being
-// reachable, the interim answers until the back channel exists: RecallGrant
-// and RecallAny return errNoBackChannel, LockWaitOver the same, Notify
-// returns nil because NFS registers no watch. Revoked ends the client's
-// sessions when its lease expired, since the lease is what a session lives
-// under (RFC 21 section 3.3), and drops the replies kept under its open
-// owners, which a released client never quotes again (RFC 21 section 4.2);
-// its other reasons wait for the state that can be revoked. Overturned when
-// a back channel can be called.
+// An NFSv4 client's recalls go on the back channel of its session bound
+// last, waiting for a slot within the caller's context (RFC 21 section
+// 3.4); Notify sends nothing, since NFS registers no watch. Revoked ends the
+// client's sessions when its lease expired, since the lease is what a
+// session lives under (RFC 21 section 3.3), and drops the replies kept under
+// its open owners, which a released client never quotes again (RFC 21
+// section 4.2).
 type callbacks struct {
 	client   vfs.ClientID
 	protocol vfs.Protocol
+	minor    uint32
 	sessions *protocol.Sessions
 	owners   *protocol.Owners
 	nlm      *nlm.Handlers
@@ -44,24 +45,28 @@ var _ vfs.Callbacks = (*callbacks)(nil)
 // newCallbacks is the constructor of the callbacks value Connect registers
 // for a client cl connected with protocol p, over the sessions and the
 // owners' last replies the node holds.
-func newCallbacks(s *protocol.Sessions, o *protocol.Owners) func(cl vfs.ClientID, p vfs.Protocol) vfs.Callbacks {
-	return func(cl vfs.ClientID, p vfs.Protocol) vfs.Callbacks {
+func newCallbacks(
+	s *protocol.Sessions,
+	o *protocol.Owners,
+) func(cl vfs.ClientID, p vfs.Protocol, minor uint32) vfs.Callbacks {
+	return func(cl vfs.ClientID, p vfs.Protocol, minor uint32) vfs.Callbacks {
 		return &callbacks{
 			client:   cl,
 			protocol: p,
+			minor:    minor,
 			sessions: s,
 			owners:   o,
 		}
 	}
 }
 
-// errNoBackChannel reports a client that cannot be reached for a callback:
-// the adapter has no back channel to it.
-var errNoBackChannel = errors.New("nfs: client has no back channel")
-
-// RecallGrant reports the client as not answering: sent false with an error
-// naming the missing back channel, so an unanswered recall ends in the
-// service revoking the grant.
+// RecallGrant sends CB_RECALL of g, the delegation of the file h names, on
+// the back channel of the client's session bound last, whichever session s
+// names, since the client's latest bind wins (RFC 21 section 3.4). It
+// reports the recall sent once queued, after waiting for a slot within ctx;
+// not sent and no error when ctx ends first, the sink retrying; and the
+// back channel's error when none is live or it is silent, the channel's
+// loss left to the registry's sweep.
 func (c *callbacks) RecallGrant(
 	ctx context.Context,
 	s vfs.SessionRef,
@@ -70,10 +75,55 @@ func (c *callbacks) RecallGrant(
 	h vfs.Handle,
 	to vfs.GrantKind,
 ) (bool, error) {
-	return false, errNoBackChannel
+	b := c.sessions.Latest(c.client)
+	if b == nil {
+		return false, protocol.ErrNoBackChannel
+	}
+
+	seq, other, err := vfs.EncodeStateID(vfs.StateRef{
+		Type:     vfs.StateGrant,
+		Shard:    g.ID.Shard,
+		Instance: g.ID.Instance,
+		Token:    g.ID.Token,
+		Seq:      recallSeqid,
+	})
+	if err != nil {
+		return false, fmt.Errorf("nfs: the stateid of the delegation to recall: %w", err)
+	}
+
+	err = b.Send(ctx, []cb.Argop{{
+		Op: cb.OpRecall,
+		Recall: cb.RecallArgs{
+			Stateid: cb.Stateid{
+				Seqid: seq,
+				Other: other,
+			},
+			FH: h,
+		},
+	}})
+
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, protocol.ErrNoSlot):
+		return false, nil
+	default:
+		return false, err
+	}
 }
 
-// Notify reports the changes delivered, since NFS registers no watch yet.
+// recallSeqid is the seqid of a delegation's stateid: a delegation is never
+// changed in place, so its stateid keeps the seqid it was granted with
+// (RFC 21 section 5.2).
+const recallSeqid = 1
+
+// recallAnyTypes is CB_RECALL_ANY's type mask, read and write delegations:
+// RCA4_TYPE_MASK_RDATA_DLG and RCA4_TYPE_MASK_WDATA_DLG, bits 0 and 1
+// (RFC 8881 section 20.6).
+const recallAnyTypes = 1<<0 | 1<<1
+
+// Notify sends nothing and reports the changes delivered: NFS registers no
+// watch.
 func (c *callbacks) Notify(ctx context.Context, w vfs.WatchID, changes []vfs.Change) error {
 	return nil
 }
@@ -85,6 +135,13 @@ func (c *callbacks) Notify(ctx context.Context, w vfs.WatchID, changes []vfs.Cha
 // knows the client. An NLM host's puts a lost shard's SM_NOTIFY in the notice
 // table, which sends it, and returns at once, and drops the waiting requests
 // and table entries the revocation ended.
+//
+// decision: a grant's revocation and an administrator's revoke of the client
+// end nothing here: NFS holds no request pending on a grant or on revoked
+// state, a recall's slot waits for its own answer, and the client's
+// sessions, back channel and slots stay, its next SEQUENCE carrying the
+// flags and its operations the errors. Overturned if NFS ever holds a
+// request on a grant.
 func (c *callbacks) Revoked(ctx context.Context, what vfs.Revocation) {
 	if c.nlm != nil {
 		if what.Reason == vfs.RevokedShardState {
@@ -101,16 +158,19 @@ func (c *callbacks) Revoked(ctx context.Context, what vfs.Revocation) {
 }
 
 // LockWaitOver ends an NLM host's lock wait through NLM's handlers, which
-// send the grant (nlm.Handlers.LockWaitOver). Any other client is reported as
-// not answering: refused false with an error naming the missing back channel,
-// so the service keeps the lock and sends the grant again.
+// send the grant (nlm.Handlers.LockWaitOver). An NFSv4 client's sends
+// nothing and answers neither refused nor an error.
+//
+// decision: CB_NOTIFY_LOCK is not sent, since RFC 21 section 5.5 makes it
+// optional and an NFSv4 client polls for a lock it waits on. Overturned if a
+// supported client is seen waiting on it rather than polling.
 func (c *callbacks) LockWaitOver(
 	ctx context.Context,
 	w vfs.LockWaiter,
 	granted bool,
 ) (refused bool, err error) {
 	if c.nlm == nil {
-		return false, errNoBackChannel
+		return false, nil
 	}
 	if c.atWait != nil {
 		c.atWait(c, w)
@@ -118,8 +178,26 @@ func (c *callbacks) LockWaitOver(
 	return c.nlm.LockWaitOver(ctx, w, granted)
 }
 
-// RecallAny reports the client as not answering: an error naming the missing
-// back channel.
+// RecallAny sends CB_RECALL_ANY on the back channel of the client's session
+// bound last, asking it to keep at most keep read and write delegations,
+// waiting for a slot within ctx as RecallGrant does, and answering the back
+// channel's error, a context that ended first included. An NFSv4.0 client,
+// which has no CB_RECALL_ANY, is sent nothing.
 func (c *callbacks) RecallAny(ctx context.Context, keep int) error {
-	return errNoBackChannel
+	if c.minor == 0 {
+		return nil
+	}
+
+	b := c.sessions.Latest(c.client)
+	if b == nil {
+		return protocol.ErrNoBackChannel
+	}
+
+	return b.Send(ctx, []cb.Argop{{
+		Op: cb.OpRecallAny,
+		RecallAny: cb.RecallAnyArgs{
+			Keep:     uint32(keep),
+			TypeMask: [1]uint32{recallAnyTypes},
+		},
+	}})
 }

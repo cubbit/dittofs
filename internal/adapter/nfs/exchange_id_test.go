@@ -207,7 +207,7 @@ func TestLeaseExpiryDuringCreateSessionSendsTheLastDisconnect(t *testing.T) {
 		t.Fatal("the AddSession never arrived")
 	}
 
-	h.Callbacks(vfs.ClientID(cl), vfs.ProtocolNFSv4).Revoked(
+	h.Callbacks(vfs.ClientID(cl), vfs.ProtocolNFSv4, 1).Revoked(
 		t.Context(),
 		vfs.Revocation{Client: vfs.ClientID(cl), Reason: vfs.RevokedLeaseExpired},
 	)
