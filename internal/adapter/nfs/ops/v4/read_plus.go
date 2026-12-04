@@ -72,10 +72,10 @@ func readPlusBound(r *core.Request, a *readArgs, room int) (int, bool) {
 // offset is one more Seek, for data, whose answer ends one hole segment,
 // clamped to the count, at that Seek's end of file. Holes come from Seek
 // alone, so zeros written as data are read as data (RFC 7862 section 15.10,
-// RFC 17 section 5.2). An offset at or past the end, one past the largest
-// file sought from 2^63 - 1 as SEEK seeks it, is the service's ErrPastEnd,
-// answered end of file with no segment; a count of 0 is one Read of no byte,
-// answered its end of file with no segment.
+// RFC 17 section 5.2). An offset at or past the end is the service's
+// ErrPastEnd, answered end of file with no segment; a count of 0, which
+// ReadWindow answers for an offset at or past 2^63 - 1 as well, is one Read
+// of no byte, answered its end of file with no segment.
 //
 // ponytail: one segment a reply, so a file of many small holes is read a
 // segment a round trip: about 30 replies a MiB against READ's one on 64 KiB
