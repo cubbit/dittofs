@@ -544,6 +544,13 @@ suites:
     blocking: { pr: false }
     options:
       stress: { cmd: "go test -tags=e2e,stress -run ^TestStress -timeout=30m ./test/e2e/", tier: nightly }
+      # The stress scenarios of test/stress through NFSv4.1 and NFSv3 kernel mounts, a restart
+      # of the server among them, in a cell of their own. The timeout is a generous first guess,
+      # resized from the first runs.
+      stress-scenarios:
+        cmd: "go test -tags=e2e,stress -run ^TestStressScenarios -timeout=110m ./test/e2e/"
+        tier: nightly
+        timeout: { test: 110m, cell: 120m }
       # The CLI's suite from a dfsctl child run as uid 65534, to whom the node's files and the
       # bootstrap are unreadable.
       second-user:
