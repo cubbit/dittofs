@@ -639,8 +639,25 @@ func (t *Table) reinstateLease(e *entry, o *open, s ShardID, l *entity.Lease, ou
 	if err != nil {
 		return err
 	}
-	g := &grant{id: GrantID{Shard: s, Instance: ref.Instance, Token: ref.Token}, client: o.Client, key: o.lease, parent: LeaseKey(l.ParentKey),
-		fsm: grantfsm.Grant{Kind: k, Epoch: l.Epoch, V2: l.V2}, counted: k != GrantNone, sessioned: o.sessioned()}
+
+	g := &grant{
+		id: GrantID{
+			Shard:    s,
+			Instance: ref.Instance,
+			Token:    ref.Token,
+		},
+		client: o.Client,
+		share:  o.share,
+		key:    o.lease,
+		parent: LeaseKey(l.ParentKey),
+		fsm: grantfsm.Grant{
+			Kind:  k,
+			Epoch: l.Epoch,
+			V2:    l.V2,
+		},
+		counted:   k != GrantNone,
+		sessioned: o.sessioned(),
+	}
 	if e.grants == nil {
 		e.grants = map[uint64]*grant{}
 	}

@@ -26,6 +26,7 @@ const (
 type CachingGrant struct {
 	ID     GrantID
 	Client entity.ClientID
+	Share  entity.ShareID // the share of the open it was offered on
 	File   entity.FileID
 	Kind   GrantKind
 	Key    LeaseKey // zero: it covers one open, or none
