@@ -473,9 +473,10 @@ a channel is how many requests may be in flight on it at once.
   never exceeds 64 slots × 8 KiB = 512 KiB on the fore channel, whatever the
   client asks.
 - A slot keeps a reply only when the client asked for that request to be cached
-  (`sa_cachethis`), and then keeps the whole reply. A request asking to be
-  cached whose reply exceeds the cached size is answered
-  `NFS4ERR_REP_TOO_BIG_TO_CACHE` and not run (RFC 8881 §2.10.6.4).
+  (`sa_cachethis`), and then keeps the whole reply. In a request asking to be
+  cached, the operation that would take the reply past the cached size is
+  answered `NFS4ERR_REP_TOO_BIG_TO_CACHE` and not run; the operations before it
+  have run (RFC 8881 §2.10.6.4).
 - A request not asked to be cached leaves only its sequence ID in the slot. A
   retransmission of it — same slot, same sequence ID — **MUST** be answered
   `NFS4ERR_RETRY_UNCACHED_REP`, never run again and never answered from a
