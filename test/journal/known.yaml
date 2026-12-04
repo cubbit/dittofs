@@ -8,14 +8,6 @@
 # with "fixture:", or on a journal that does not yet refuse what the RFC refuses -- and any
 # other failure is graded new.
 
-- test: TestRFC1B_HeadroomIsAllocated
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the release runs; the row''s repack-until-nothing-freed loop never ends, because a sealed segment of all-live content stays a candidate: the selector counts record headers, padding, the catalog and the trailer as unreclaimed, so each pass copies a full segment into a fresh one that seals and is selected next, freeing a segment''s size each time with UnreclaimedBytes at 0. Present at the base without Release. Needs repack candidacy by the net-of-overhead figure, #7260.'
-  issue: '#7260'
-  message: 'repack at capacity bought no headroom'
-
 - test: TestRFC1B_IndexBoundRefuses
   status: fail
   fix: planned
