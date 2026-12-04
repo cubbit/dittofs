@@ -2,9 +2,6 @@ package sim
 
 import (
 	"errors"
-	"fmt"
-	"hash/fnv"
-	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -281,15 +278,16 @@ func TestTheCallerJoinsARulesHash(t *testing.T) {
 func TestARuleWithoutACallerKeepsItsOriginalHash(t *testing.T) {
 	r := Rule{Op: "put", Key: "seg-*", From: 2, Count: 3, Prob: 0.25, Action: FaultAction{Err: errors.New("boom"), Delay: 5, TearAfter: 1}}
 
-	h := fnv.New64a()
-	_, _ = fmt.Fprintf(h, "%q %q %d %d %x %q %d %d",
-		"put", "seg-*", 2, 3, math.Float64bits(0.25), "boom", 5, 1)
-	if got, want := r.hash(), h.Sum64(); got != want {
-		t.Fatalf("hash of a rule without a Caller = %x, want %x, the hash it had before Caller existed", got, want)
+	// The number these fields hashed to before Caller existed, not a
+	// recomputation of the format: a change to the format or the fields
+	// cannot leave this green.
+	const want uint64 = 0xba5a0680ab58dad3
+	if got := r.hash(); got != want {
+		t.Fatalf("hash of a rule without a Caller = %#x, want %#x, the hash it had before Caller existed", got, want)
 	}
 
 	r.Caller = "*pkg/a.*"
-	if r.hash() == h.Sum64() {
+	if r.hash() == want {
 		t.Fatal("setting a Caller left the hash unchanged")
 	}
 }
