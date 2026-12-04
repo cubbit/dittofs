@@ -665,3 +665,31 @@ func TestRFC8A_AReRunLeavesABacklogCloneMarkerToTheNextStart(t *testing.T) {
 		t.Errorf("the destination after the next start: the write taken while held, or the rest of the clone, differs")
 	}
 }
+
+// A share refused at start that holds an unread file holds back the share
+// beside it: the file's clone markers cannot be read, so a clone from the
+// served share into it cannot be ruled out. Once the record reads, the next
+// start serves the second share.
+func TestRFC8A_ARefusedShareWithAnUnreadFileHoldsBackItsPossibleSources(t *testing.T) {
+	u := restartWithUnreadRecord(t)
+
+	u.f.RefuseFirstServeSecond()
+	u.f.FailReadsAfterOpen(u.segment)
+	u.f.Restart()
+
+	stats := u.f.E.Stats().Shares
+	if stats[u.f.Share.ID].Refused == nil {
+		t.Fatalf("the first share: refused = nil, want it refused for its settings")
+	}
+
+	if got := stats[u.f.Second.ID].Refused; !errors.Is(got, vfserr.ErrUnavailable) {
+		t.Fatalf("the second share: refused = %v, want it held back (ErrUnavailable): a clone from it into the unread file cannot be ruled out", got)
+	}
+
+	u.f.HealReads()
+	u.f.Restart()
+
+	if got := u.f.E.Stats().Shares[u.f.Second.ID].Refused; got != nil {
+		t.Fatalf("the second share after the record reads and a restart: refused = %v, want it served", got)
+	}
+}
