@@ -1,6 +1,7 @@
 package codec
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/prof"
@@ -19,6 +20,9 @@ const (
 // is the codec's only per-byte cost, so hash is the floor the other two are
 // read against. Each op runs on one goroutine, so its MB/s is one core's.
 func BenchmarkCodec(b *testing.B) {
+	// A configuration line labels every result below it until another
+	// replaces it, so the S3 put's service must not label these.
+	fmt.Printf("service: none\nregion: none\nlimit: none\n")
 	prof.Watch(b, prof.Options{})
 	r := newAllocRig(b, remote.ChecksumNone, benchBlock/benchChunk, benchChunk)
 

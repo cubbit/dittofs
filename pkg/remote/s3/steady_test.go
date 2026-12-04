@@ -9,8 +9,11 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/sync/errgroup"
 
 	"github.com/cubbit/dittofs/pkg/remote"
 )
@@ -22,7 +25,7 @@ var steadyFor = flag.Duration("remote.steady", 10*time.Minute, "how long Benchma
 const (
 	steadyPool   = 8       // the row's limit, and its workers
 	steadyBlock  = 1 << 20 // each worker's block
-	steadyRounds = 3       // the planted twin's rounds
+	steadyRounds = 6       // the planted twin's rounds
 )
 
 // At a fixed pool size, steadyPool workers each put and get a block of their
@@ -43,52 +46,40 @@ func BenchmarkSteadyLoad(b *testing.B) {
 		// decision: the window is RFC 4 §7.5's measurement, not a wait for an
 		// event: the bound must hold over the whole of a steady load, and no
 		// event marks a load as steady.
-		ctx, cancel := context.WithTimeout(b.Context(), *steadyFor)
+		window, cancel := context.WithTimeout(b.Context(), *steadyFor)
 		defer cancel()
 
-		var (
-			wg   sync.WaitGroup
-			mu   sync.Mutex
-			fail error
-			ops  int64
-		)
+		var ops atomic.Int64
+		g, ctx := errgroup.WithContext(window)
 
 		b.ResetTimer()
 
 		for w := range steadyPool {
-			wg.Go(func() {
+			g.Go(func() error {
 				name := remote.Name{0: 3, 1: byte(w)}
-				for n := int64(0); ; n++ {
-					err := r.s.Put(ctx, name, bytes.NewReader(body), steadyBlock, sum)
-					if err == nil {
-						err = r.storeGet(ctx, name, remote.Range{})
+				for {
+					if err := r.s.Put(ctx, name, bytes.NewReader(body), steadyBlock, sum); err != nil {
+						return steadyErr(window, "put", w, err)
 					}
-
-					if ctx.Err() != nil || err != nil {
-						mu.Lock()
-						ops += n
-						if ctx.Err() == nil {
-							fail = cmpErr(fail, err)
-						}
-						mu.Unlock()
-
-						return
+					if err := r.storeGet(ctx, name, remote.Range{}); err != nil {
+						return steadyErr(window, "get", w, err)
 					}
+					ops.Add(1)
 				}
 			})
 		}
 
-		wg.Wait()
+		err := g.Wait()
 		b.StopTimer()
 
-		if fail != nil {
-			b.Fatal(fail)
+		if err != nil {
+			b.Fatal(err)
 		}
 
 		opened, closed := r.rec.opened.Load(), r.c.peerClosed.Load()
 		b.ReportMetric(float64(opened), "conns-opened")
 		b.ReportMetric(float64(closed), "service-closes")
-		b.ReportMetric(float64(ops), "put-get-pairs")
+		b.ReportMetric(float64(ops.Load()), "put-get-pairs")
 
 		if opened > steadyPool+closed {
 			b.Fatalf("over %v at %d workers, the client opened %d connections, want at most %d: the pool size %d plus the %d the service closed",
@@ -113,15 +104,13 @@ func BenchmarkSteadyLoad(b *testing.B) {
 		for round := range steadyRounds {
 			var (
 				held sync.WaitGroup // every worker's get holds its connection
-				wg   sync.WaitGroup
-				mu   sync.Mutex
-				fail error
+				g    errgroup.Group
 			)
 
 			held.Add(steadyPool)
 
 			for w := range steadyPool {
-				wg.Go(func() {
+				g.Go(func() error {
 					rc, _, err := r.s.Get(ctx, remote.Name{0: 4, 1: byte(w)}, remote.Range{})
 					held.Done()
 
@@ -136,17 +125,15 @@ func BenchmarkSteadyLoad(b *testing.B) {
 					}
 
 					if err != nil {
-						mu.Lock()
-						fail = cmpErr(fail, err)
-						mu.Unlock()
+						return fmt.Errorf("round %d: get by worker %d: %w", round, w, err)
 					}
+
+					return nil
 				})
 			}
 
-			wg.Wait()
-
-			if fail != nil {
-				b.Fatalf("round %d: %v", round, fail)
+			if err := g.Wait(); err != nil {
+				b.Fatal(err)
 			}
 		}
 
@@ -161,4 +148,14 @@ func BenchmarkSteadyLoad(b *testing.B) {
 				steadyPool/2, steadyPool, steadyRounds, opened, steadyPool+closed, closed)
 		}
 	})
+}
+
+// steadyErr is a worker's error from op, or nil once the window has ended,
+// since every op in flight then fails on the window's context.
+func steadyErr(window context.Context, op string, worker int, err error) error {
+	if window.Err() != nil {
+		return nil
+	}
+
+	return fmt.Errorf("%s by worker %d: %w", op, worker, err)
 }

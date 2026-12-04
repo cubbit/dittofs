@@ -29,6 +29,9 @@ func (noCalls) ConnOpened()                                       {}
 func (noCalls) ForeignKey()                                       {}
 func (noCalls) Capability(string, string, bool)                   {}
 
+// s3Limit is the connection limit of openS3's client.
+const s3Limit = 4
+
 // openS3 opens the S3 store on a fresh namespace of the target Service names,
 // every request through the target's fault transport, with each put checksum
 // stripped so the capability check chooses the ETag and the store takes no
@@ -53,7 +56,7 @@ func openS3(t testing.TB, maxBlock int64) (remote.Store, *s3fault.Transport, s3f
 		AccessKeyID:     tg.AccessKeyID.Value(),
 		SecretAccessKey: tg.SecretAccessKey.Value(),
 		TrustRoots:      tg.Transport.TLSClientConfig.RootCAs,
-		Limit:           4,
+		Limit:           s3Limit,
 		MaxBlockSize:    maxBlock,
 	}, s3.Deps{
 		Logger:    slog.New(slog.DiscardHandler),

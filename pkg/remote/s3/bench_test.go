@@ -12,10 +12,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"os"
 	"runtime"
 	"slices"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -25,6 +23,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/benchdir"
 	"github.com/cubbit/dittofs/pkg/remote"
@@ -108,37 +107,19 @@ func newBenchRig(b *testing.B, limit, idle int) *benchRig {
 	return r
 }
 
-// config is the configuration lines printed last, so each set is printed
-// once, ahead of the results it applies to.
-var config struct {
-	sync.Mutex
-	last string
-	mem  string
-}
-
 // printConfig writes the service, its region, the client's connection limit
 // and the box's memory as configuration lines benchstat and dt's go-bench
-// reader apply to every result below them, whenever they differ from the
-// last printed; go test prints goos, goarch and cpu itself.
+// reader apply to every result below them; go test prints goos, goarch and
+// cpu itself.
 func printConfig(b *testing.B, tg s3fault.Target, limit int) {
 	b.Helper()
 
-	config.Lock()
-	defer config.Unlock()
-
-	if config.mem == "" {
-		box, err := benchdir.Describe(b.TempDir())
-		if err != nil {
-			b.Fatalf("reading the box: %v", err)
-		}
-		config.mem = box.Memory
+	box, err := benchdir.Describe(b.TempDir())
+	if err != nil {
+		b.Fatalf("reading the box: %v", err)
 	}
 
-	lines := fmt.Sprintf("service: %s\nregion: %s\nlimit: %d\nmem: %s\n", tg.Service, tg.Region, limit, config.mem)
-	if lines != config.last {
-		_, _ = os.Stdout.WriteString(lines)
-		config.last = lines
-	}
+	fmt.Printf("service: %s\nregion: %s\nlimit: %d\nmem: %s\n", tg.Service, tg.Region, limit, box.Memory)
 }
 
 // sizeName is n bytes as a sub-benchmark's key: 4KiB, 1MiB.
@@ -228,58 +209,42 @@ func (r *benchRig) storeGet(ctx context.Context, name remote.Name, rg remote.Ran
 }
 
 // run runs b.N ops across workers goroutines, each taking the next op until
-// b.N are taken, and fails the benchmark on the first op that fails. It
-// reports the requests each op sent, and returns them in all.
+// b.N are taken, and fails the benchmark on the first op that fails, naming
+// the benchmark and the worker. It reports the requests each op sent, and
+// returns them in all.
 func (r *benchRig) run(b *testing.B, workers int, op func(ctx context.Context, worker int) error) int64 {
 	b.Helper()
 	b.ReportAllocs()
 
-	ctx := b.Context()
 	before := r.req.n.Load()
-
-	var (
-		next atomic.Int64
-		wg   sync.WaitGroup
-		mu   sync.Mutex
-		fail error
-	)
+	var next atomic.Int64
+	g, ctx := errgroup.WithContext(b.Context())
 
 	b.ResetTimer()
 
 	for w := range workers {
-		wg.Go(func() {
+		g.Go(func() error {
 			for next.Add(1) <= int64(b.N) {
 				if err := op(ctx, w); err != nil {
-					mu.Lock()
-					fail = cmpErr(fail, err)
-					mu.Unlock()
-
-					return
+					return fmt.Errorf("%s, worker %d: %w", b.Name(), w, err)
 				}
 			}
+
+			return nil
 		})
 	}
 
-	wg.Wait()
+	err := g.Wait()
 	b.StopTimer()
 
-	if fail != nil {
-		b.Fatal(fail)
+	if err != nil {
+		b.Fatal(err)
 	}
 
 	sent := r.req.n.Load() - before
 	b.ReportMetric(float64(sent)/float64(b.N), "requests/op")
 
 	return sent
-}
-
-// cmpErr keeps the first error.
-func cmpErr(first, err error) error {
-	if first != nil {
-		return first
-	}
-
-	return err
 }
 
 // The impls a data-path benchmark runs beside each other: the store's call,
@@ -331,7 +296,7 @@ func BenchmarkGet(b *testing.B) {
 		rg := remote.Range{Off: benchBlock / 2, Len: int64(chunk)}
 
 		for _, impl := range impls {
-			b.Run(fmt.Sprintf("block=%s/chunk=%s/impl=%s", sizeName(benchBlock), sizeName(chunk), impl), func(b *testing.B) {
+			b.Run(fmt.Sprintf("block=%s/chunk=%s/workers=1/impl=%s", sizeName(benchBlock), sizeName(chunk), impl), func(b *testing.B) {
 				b.SetBytes(int64(chunk))
 
 				lat := make([]time.Duration, b.N)
@@ -362,7 +327,7 @@ func BenchmarkGet(b *testing.B) {
 	}
 
 	for _, impl := range impls {
-		b.Run(fmt.Sprintf("block=%s/chunk=whole/impl=%s", sizeName(benchBlock), impl), func(b *testing.B) {
+		b.Run(fmt.Sprintf("block=%s/chunk=whole/workers=1/impl=%s", sizeName(benchBlock), impl), func(b *testing.B) {
 			b.SetBytes(benchBlock)
 			r.run(b, 1, func(ctx context.Context, _ int) error {
 				if impl == "raw" {
@@ -375,8 +340,8 @@ func BenchmarkGet(b *testing.B) {
 	}
 }
 
-// The health probe of each direction, with the requests each sent; E5's
-// Health row asserts the count.
+// The health probe of each direction, with the requests each sent;
+// TestHealthProbesTheHealthObject asserts the count.
 func BenchmarkHealth(b *testing.B) {
 	r := newBenchRig(b, benchLimit, 0)
 
@@ -384,7 +349,7 @@ func BenchmarkHealth(b *testing.B) {
 		name string
 		dir  remote.Direction
 	}{{"put", remote.DirPut}, {"get", remote.DirGet}} {
-		b.Run("dir="+d.name, func(b *testing.B) {
+		b.Run(fmt.Sprintf("block=%s/dir=%s", sizeName(len(healthBody)), d.name), func(b *testing.B) {
 			r.run(b, 1, func(ctx context.Context, _ int) error { return r.s.Health(ctx, d.dir) })
 		})
 	}
@@ -394,12 +359,13 @@ func BenchmarkHealth(b *testing.B) {
 const listBlocks = 100_000
 
 // A listing of 100,000 blocks in pages of the caller's n, 1,000 and 500, one
-// page an op, with the requests each page sent; E4's listing rows assert the
-// count. Before the timed pages, one walk of the whole listing fails the
+// page an op, with the requests each page sent; TestListWalksResumably
+// asserts the count. Before the timed pages, one walk of the whole listing fails the
 // benchmark when the store holds more than the page it returned, and reports
 // the peak it held.
 func BenchmarkList(b *testing.B) {
 	r := newBenchRig(b, benchLimit, 0)
+	// Once a run, whatever -count: Go runs a parent's body once and repeats only its sub-benchmarks.
 	r.seed(b, listBlocks)
 
 	for _, n := range []int{1000, 500} {
@@ -408,7 +374,7 @@ func BenchmarkList(b *testing.B) {
 			walked bool
 		)
 
-		b.Run(fmt.Sprintf("blocks=%d/n=%d", listBlocks, n), func(b *testing.B) {
+		b.Run(fmt.Sprintf("block=0B/blocks=%d/n=%d", listBlocks, n), func(b *testing.B) {
 			if !walked {
 				peak, walked = r.heldPeak(b, n), true
 			}
@@ -433,8 +399,6 @@ func BenchmarkList(b *testing.B) {
 func (r *benchRig) seed(b *testing.B, count int) {
 	b.Helper()
 
-	ctx := b.Context()
-
 	// The admin client's own transport keeps two idle connections, so 32
 	// workers on it would reopen one per put; the seeding's keeps all 32, and
 	// retries, since what it seeds is not under test.
@@ -447,15 +411,11 @@ func (r *benchRig) seed(b *testing.B, count int) {
 		o.Retryer = retry.NewStandard()
 	}
 
-	var (
-		next atomic.Int64
-		wg   sync.WaitGroup
-		mu   sync.Mutex
-		fail error
-	)
+	var next atomic.Int64
+	g, ctx := errgroup.WithContext(b.Context())
 
-	for range seeders {
-		wg.Go(func() {
+	for w := range seeders {
+		g.Go(func() error {
 			for i := next.Add(1) - 1; i < int64(count); i = next.Add(1) - 1 {
 				var n remote.Name
 				binary.BigEndian.PutUint64(n[:], uint64(i))
@@ -463,20 +423,16 @@ func (r *benchRig) seed(b *testing.B, count int) {
 				if _, err := r.tg.Admin.PutObject(ctx, &s3.PutObjectInput{
 					Bucket: &r.c.cfg.Bucket, Key: aws.String(r.s.blockKey(n)), Body: bytes.NewReader(nil),
 				}, seeding); err != nil {
-					mu.Lock()
-					fail = cmpErr(fail, err)
-					mu.Unlock()
-
-					return
+					return fmt.Errorf("seeding put of block %d, worker %d: %w", i, w, err)
 				}
 			}
+
+			return nil
 		})
 	}
 
-	wg.Wait()
-
-	if fail != nil {
-		b.Fatalf("seeding %d blocks: %v", count, fail)
+	if err := g.Wait(); err != nil {
+		b.Fatalf("seeding %d blocks: %v", count, err)
 	}
 }
 

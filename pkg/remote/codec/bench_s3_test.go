@@ -46,8 +46,8 @@ func BenchmarkCodecPut(b *testing.B) {
 		b.Fatalf("reading the box: %v", err)
 	}
 	// The configuration lines benchstat and dt's go-bench reader apply to the
-	// results below them; the put sends one request at a time.
-	fmt.Printf("service: %s\nregion: %s\nmem: %s\n", tg.Service, tg.Region, box.Memory)
+	// results below them.
+	fmt.Printf("service: %s\nregion: %s\nlimit: %d\nmem: %s\n", tg.Service, tg.Region, s3Limit, box.Memory)
 
 	rec := &series{}
 	s, err := New(st, g.s.cfg, Deps{Logger: slog.New(slog.DiscardHandler), Recorder: rec, CPU: idle{}})
