@@ -194,7 +194,7 @@ rows' own assertions are RFC 8 §15's text; a row's requirement here names the l
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R31 | When `Stats.Recovery` says a reconcile is owed, the reseed runs it | MUST | RFC 8 §2.5 step 7 | T19.10 |
+| R31 | When `Stats.Recovery` says a reconcile is owed, the reseed runs it; the interim refusal of RFC 8 §2.5's decision, which serves none of such a journal's shares until this runs, is withdrawn here (T19.10) | MUST | RFC 8 §2.5 step 7 and its interim decision | T19.10 |
 | R32 | Its scope is the files the open recovered of every tag the journal holds, attached or not, except a stranded tag's and those of a shard whose removal row reads offloaded or later; a file first appended after the open counts as visited | MUST | RFC 8 §2.5 step 7; RFC 16 §2.3.2 | T19.10 |
 | R33 | A file's visit reseeds its bits from its live and history refs before it calls `DropOlder` | MUST | RFC 8 §2.5 step 7 | T19.10 |
 | R34 | The visit splits each held extent at the boundaries `Versions` reports, one call per extent, takes per piece the highest of its versions (and `applied` past the committed size), and calls `DropOlder` with `below` that version; a piece past `size` above `applied` is kept; a file with no `File` record and no unfinished removal has all its held content dropped | MUST | RFC 8 §2.5 step 7; RFC 1 §3.3 | T19.10 |
@@ -697,7 +697,7 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
 - **Covers:** R31, R32, R33, R34, R35, R36, R37, R38.
 - **Deliverables:** `reconcile.go`: the scope from `Stats.Recovery` and the open's files; a file's
   visit (the reseed's visit, `Versions` per held extent, `DropOlder` per piece, a deleted file dropped
-  whole, the loss sequence raised for the overwrite-record case); the gate on every call of R36 through
+  whole, the loss sequence raised for the overwrite-record case); the withdrawal of RFC 8 §2.5's interim refusal, so a journal that owes a reconcile attaches its shares under R36's gate; the gate on every call of R36 through
   the reseed's asked-first queue (D4), `DelayFrozen` at the deadline; the walk under the reseed's eight
   workers; step 4's clone re-make visiting its source first. `Handle` gains `DropOlder` and `Journal`
   gains `Reconciled`, and the in-memory journal both, after 7b's suite rows. RFC 8 §2.5's `decision:`s
@@ -706,6 +706,7 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
   and `ImportRef` made real in `enginetest`. Consumed by T19.11 and T19.12.
 - **Acceptance criteria:**
   - No file in the scope serves content before its visit; its metadata serves throughout.
+  - A journal that owes a reconcile attaches its shares; none is refused by the interim decision of RFC 8 §2.5.
   - A piece below its version is dropped, the piece at it kept, a piece past `size` above `applied`
     kept, a deleted file's content dropped whole, and only the overwrite-record case raises the loss
     sequence.
