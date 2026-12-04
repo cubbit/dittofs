@@ -573,7 +573,12 @@ sessions, because a session's slots live in one node's memory (§3.2).
   the minor ID the node's own
   ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client)). The adapter reads both
   from `Deps.Server`, the installation's ID and the node's ID
-  ([RFC 20 §3.4](rfc-20-adapters.md#3.4%20Interface)).
+  ([RFC 20 §3.4](rfc-20-adapters.md#3.4%20Interface)). The 64-bit
+  `so_minor_id` is the first eight bytes, big endian, of the SHA-256 of the
+  node's 16-byte NodeID
+  ([RFC 13 §2.2](rfc-13-configuration.md#2.2%20A%20host%20holds%20only%20its%20bootstrap)):
+  the same at every restart, read with no service call, and hashed rather
+  than cut because a UUID's leading bytes may be a timestamp two nodes share.
 - **Client ID trunking** across nodes is allowed: one client ID, sessions on
   several nodes, each node's connections bound to its own sessions.
 - **Session trunking** — one session with connections to several nodes — is

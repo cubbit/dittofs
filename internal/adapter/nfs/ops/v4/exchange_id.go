@@ -328,9 +328,7 @@ func withOp(bitmap []uint32, op int) []uint32 {
 // cut: every node has one value, the same at each restart, and two nodes
 // share one only on a 64-bit collision.
 //
-// decision: RFC 21 section 3.3 asks only for a minor ID unique to the node, so
-// this derivation is the adapter's own choice. Overturned if the RFC fixes
-// another one.
+// RFC 21 section 3.3 names this derivation.
 func minorID(node [16]byte) uint64 {
 	sum := sha256.Sum256(node[:])
 
