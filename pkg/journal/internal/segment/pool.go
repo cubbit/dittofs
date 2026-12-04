@@ -997,6 +997,7 @@ func (p *Pool) recycled(id core.SegmentID, c Class) {
 	p.incoming[c]--
 	p.ready[c] = append(p.ready[c], id)
 	p.mirrorReady(c)
+	p.cond.scrRecycled.Add(1)
 	// decision: a recycled segment lands conditioned. A segment sealed full
 	// had its blocks written by its records up to its last one and by its
 	// trailer at the cap, so at most the gap the last record did not fill is
@@ -1703,8 +1704,14 @@ func (p *Pool) refill() bool {
 		// allocated spares at once.
 		if err == nil && fill {
 			id, err = p.m.makeConditioned()
+			if err == nil {
+				p.cond.scrMadeFilled.Add(1)
+			}
 		} else if err == nil {
 			id, err = p.m.Make()
+			if err == nil {
+				p.cond.scrMadeAllocated.Add(1)
+			}
 		}
 		p.mu.Lock()
 		if counted {

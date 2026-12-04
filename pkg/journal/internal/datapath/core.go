@@ -1311,6 +1311,15 @@ func (c *Core) PendingEntries() int64 { return c.cap.PendingEntries() }
 // and returned read them here.
 func (c *Core) PoolCounters() segment.PoolCounters { return c.pool.Counters() }
 
+// ScratchCounters is a scratch read, never merged: the pool's scratch
+// counters, the bytes the retirer freed and the set's segment count.
+func (c *Core) ScratchCounters() map[string]int64 {
+	m := c.pool.ScratchCounters()
+	m["freed-MiB"] = int64(c.retirer.Counters().FreedBytes >> 20)
+	m["segments"] = c.set.Counters().Segments
+	return m
+}
+
 // Retired lowers the share's figure by the retirements its segments have
 // freed since the figure last took them into account, and is what a write
 // through the retired segment's share waits on: a retry after the

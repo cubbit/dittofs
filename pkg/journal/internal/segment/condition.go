@@ -91,6 +91,10 @@ type conditioning struct {
 	// readyN mirrors len(graded) for Counters; takesConditioned and
 	// takesAllocated count the takes by the grade they were handed.
 	readyN, takesConditioned, takesAllocated atomic.Int64
+
+	// Scratch counters, never merged: every take, recycles landed, spares
+	// made zero-filled and made allocated, conditionings finished and cut short.
+	scrTakes, scrRecycled, scrMadeFilled, scrMadeAllocated, scrCondDone, scrCondCut atomic.Int64
 }
 
 // SetConditioner makes the pool condition its spares, measuring the pay-off
@@ -132,6 +136,7 @@ func (p *Pool) pickLocked(c Class) int {
 // once it has left mu. The caller holds mu.
 func (p *Pool) takeAtLocked(c Class, i int) (core.SegmentID, <-chan struct{}) {
 	id := p.removeAtLocked(c, i)
+	p.cond.scrTakes.Add(1)
 	if p.cond.clock == nil {
 		return id, nil
 	}
@@ -374,10 +379,29 @@ func (p *Pool) endConditioning(id core.SegmentID, done bool) {
 	defer p.mu.Unlock()
 	p.releaseLocked()
 	if done && !p.cond.claimed {
+		p.cond.scrCondDone.Add(1)
+	} else {
+		p.cond.scrCondCut.Add(1)
+	}
+	if done && !p.cond.claimed {
 		// Measured before the grade is counted: a reader of Counters that
 		// sees the spare conditioned sees the clock no later than its end.
 		p.cond.last = p.cond.clock.Elapsed() - p.cond.began
 		p.gradeLocked(id)
 	}
 	p.cond.id, p.cond.claimed = 0, false
+}
+
+// ScratchCounters reports the scratch counters with the pool's grade figures.
+func (p *Pool) ScratchCounters() map[string]int64 {
+	return map[string]int64{
+		"takes":             p.cond.scrTakes.Load(),
+		"takes-conditioned": p.cond.takesConditioned.Load(),
+		"takes-allocated":   p.cond.takesAllocated.Load(),
+		"recycled":          p.cond.scrRecycled.Load(),
+		"made-filled":       p.cond.scrMadeFilled.Load(),
+		"made-allocated":    p.cond.scrMadeAllocated.Load(),
+		"cond-done":         p.cond.scrCondDone.Load(),
+		"cond-cut":          p.cond.scrCondCut.Load(),
+	}
 }

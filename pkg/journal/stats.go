@@ -494,3 +494,12 @@ type TagConflict struct {
 	File FileID
 	Tags [2]ShareTag
 }
+
+// ScratchCounters is a scratch read, never merged: the spare pool's grade,
+// take, make, recycle and conditioning counts.
+func (j *Journal) ScratchCounters() map[string]int64 {
+	if j.closed.Load() || j.core == nil {
+		return nil
+	}
+	return j.core.ScratchCounters()
+}

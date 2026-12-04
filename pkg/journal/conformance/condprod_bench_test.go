@@ -14,135 +14,21 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest"
 )
 
-// Scratch experiment, not for merge: production-shaped loads to price the
-// background conditioner against client syncs.
-
-// cpSample is one synced write: when it started, from the row's start, and how
-// long write+Sync took.
-type cpSample struct{ at, took time.Duration }
-
-// cpSplit is where the report splits the start-of-traffic transient from the
-// rest.
-const cpSplit = 10 * time.Second
-
-func cpReport(b *testing.B, all [][]cpSample, prefix string) {
-	b.Helper()
-	var whole, early, late []time.Duration
-	for _, s := range slices.Concat(all...) {
-		whole = append(whole, s.took)
-		if s.at < cpSplit {
-			early = append(early, s.took)
-		} else {
-			late = append(late, s.took)
-		}
-	}
-	q := func(d []time.Duration, pct int) float64 {
-		if len(d) == 0 {
-			return 0
-		}
-		slices.Sort(d)
-		r := (pct*len(d) + 99) / 100
-		return float64(d[max(r, 1)-1]) / float64(time.Microsecond)
-	}
-	b.ReportMetric(q(whole, 50), prefix+"p50-µs")
-	b.ReportMetric(q(whole, 99), prefix+"p99-µs")
-	b.ReportMetric(q(early, 99), prefix+"p99-first10s-µs")
-	b.ReportMetric(q(late, 99), prefix+"p99-after10s-µs")
-	b.ReportMetric(float64(len(whole)), prefix+"ops")
-}
-
-// BenchmarkCP_SustainedSync: 16 writers, one per stream, each writing its
-// own file sequentially with a Sync after every write, long enough that every
-// stream rolls: a COMMIT-heavy NFS load past its first minute.
-func BenchmarkCP_SustainedSync(b *testing.B) {
-	for _, c := range []struct {
-		name      string
-		block     int
-		perWriter int64
-	}{{"64k", 64 << 10, 128 << 20}, {"256k", 256 << 10, 512 << 20}} {
-		b.Run(c.name, func(b *testing.B) {
-			const streams = 16
-			s := jbJournalOver(b, streams, streams)
-			b.SetBytes(c.perWriter * streams)
-			all := make([][]cpSample, streams)
-			b.ResetTimer()
-			for iter := range b.N {
-				start := time.Now()
-				jbParallel(b, streams, func(w int) error {
-					p := make([]byte, c.block)
-					for off := int64(0); off < c.perWriter; off += int64(c.block) {
-						t0 := time.Now()
-						if _, _, _, _, err := s.writeAll(w, int64(iter)<<36+off, p); err != nil {
-							return err
-						}
-						if err := s.sync(w); err != nil {
-							return err
-						}
-						all[w] = append(all[w], cpSample{at: t0.Sub(start), took: time.Since(t0)})
-					}
-					return nil
-				})
-			}
-			b.StopTimer()
-			cpReport(b, all, "sync-write-")
-		})
-	}
-}
-
-// BenchmarkCP_BulkPlusCommits: one bulk writer streams 8 GiB in 1 MiB writes
-// on stream 0 with no Sync until its end, rolling every segment cap, while 15
-// writers on the other streams each write 4 KiB and Sync in a loop: an ingest
-// beside interactive COMMITs. The small writers' latency is the measure; the
-// bulk's MB/s is the row's.
-func BenchmarkCP_BulkPlusCommits(b *testing.B) {
-	const (
-		streams = 16
-		bulk    = int64(8 << 30)
-	)
-	s := jbJournalOver(b, streams, streams)
-	b.SetBytes(bulk)
-	all := make([][]cpSample, streams)
-	b.ResetTimer()
-	for iter := range b.N {
-		var done atomic.Bool
-		start := time.Now()
-		jbParallel(b, streams, func(w int) error {
-			if w == 0 {
-				defer done.Store(true)
-				p := make([]byte, 1<<20)
-				for off := int64(0); off < bulk; off += int64(len(p)) {
-					if _, _, _, _, err := s.writeAll(0, int64(iter)<<36+off, p); err != nil {
-						return err
-					}
-				}
-				return s.sync(0)
-			}
-			p := make([]byte, 4<<10)
-			for off := int64(0); !done.Load(); off += int64(len(p)) {
-				t0 := time.Now()
-				if _, _, _, _, err := s.writeAll(w, int64(iter)<<36+off, p); err != nil {
-					return err
-				}
-				if err := s.sync(w); err != nil {
-					return err
-				}
-				all[w] = append(all[w], cpSample{at: t0.Sub(start), took: time.Since(t0)})
-			}
-			return nil
-		})
-	}
-	b.StopTimer()
-	cpReport(b, all, "commit-")
-}
+// Scratch experiment, never merged: loads that price the spare conditioner,
+// run as three builds picked by -cp.arm (cond, nocond, fill).
 
 // The scratch switches, as test flags because the queue passes no
-// environment: -cp.arm picks the build (cond, nocond or fill) and
-// -cp.benchdir stands in for the bench directory's variable.
+// environment: -cp.arm picks the build and -cp.benchdir stands in for the
+// bench directory's variable.
 var (
 	cpArm      = flag.String("cp.arm", "", "scratch: cond, nocond or fill")
 	cpBenchDir = flag.String("cp.benchdir", "", "scratch: the bench directory")
+	cpDiv      = flag.Int64("cp.div", 1, "scratch: divide the sustained and bulk rows' bytes, for a functional run")
 )
 
 func TestMain(m *testing.M) {
@@ -185,4 +71,293 @@ func cpDeviceWrites() (uint64, bool) {
 	}
 	n, err := strconv.ParseUint(f[writeSectors], 10, 64)
 	return n, err == nil
+}
+
+// cpSettle waits until the bench device has written nothing for cpQuiet, so
+// a timed window starts with no background zero-fill or writeback of the
+// setup still running, whatever the build. It polls the device's own write
+// counter; where there is none it returns at once. It reports how long it
+// waited.
+func cpSettle(b *testing.B) time.Duration {
+	b.Helper()
+	const (
+		cpPoll  = 250 * time.Millisecond
+		cpQuiet = 2 * time.Second
+		cpMax   = 5 * time.Minute // one generous backstop
+	)
+	start := time.Now()
+	last, ok := cpDeviceWrites()
+	if !ok {
+		return 0
+	}
+	quietSince := time.Now()
+	for time.Since(start) < cpMax {
+		time.Sleep(cpPoll) // polling the real condition: the device's write counter
+		now, _ := cpDeviceWrites()
+		if now != last {
+			last, quietSince = now, time.Now()
+			continue
+		}
+		if time.Since(quietSince) >= cpQuiet {
+			return time.Since(start)
+		}
+	}
+	b.Logf("bench: the device never went quiet within %v", cpMax)
+	return time.Since(start)
+}
+
+// cpOpen opens a journal of streams streams with writers writers placed as
+// jbJournalOver places them, takes each stream's first segment with an
+// untimed probe write and Sync per file, waits for the pool's refill and then
+// for the device to go quiet.
+func cpOpen(b *testing.B, streams, writers int) (jbJournal, cpWindow) {
+	b.Helper()
+	_, j, h, pool := jbOpen(b, streams)
+	s := jbJournal{b: b, h: h, pool: pool, refused: new(atomic.Int64)}
+	s.files = journaltest.FilesOver(writers, streams)
+	p := make([]byte, 4<<10)
+	for w := range writers {
+		if _, err := s.write(w, jbProbeOff, p); err != nil {
+			b.Fatalf("bench: probe writer %d's file: %v", w, err)
+		}
+		if err := s.sync(w); err != nil {
+			b.Fatalf("bench: sync writer %d's probe: %v", w, err)
+		}
+	}
+	if err := s.pool.WaitSpares(b.Context()); err != nil {
+		b.Fatalf("bench: the pool's refill behind the first takes: %v", err)
+	}
+	settled := cpSettle(b)
+	return s, cpWindow{j: j, settled: settled}
+}
+
+// cpWindow measures the timed window: the device bytes written inside it and
+// the scratch counters' movement across it.
+type cpWindow struct {
+	j       *journal.Journal
+	settled time.Duration
+	dev     uint64
+	devOK   bool
+	before  map[string]int64
+}
+
+// start marks the window's start, just before the timer.
+func (w cpWindow) start() cpWindow {
+	w.dev, w.devOK = cpDeviceWrites()
+	w.before = w.j.ScratchCounters()
+	return w
+}
+
+func (w cpWindow) report(b *testing.B) {
+	b.Helper()
+	if after, ok := cpDeviceWrites(); w.devOK && ok {
+		b.ReportMetric(float64((after-w.dev)/2048), "dev-write-MiB")
+	}
+	b.ReportMetric(w.settled.Seconds(), "settle-s")
+	// What the setup did before the window: the grades the probes' takes got.
+	for _, k := range []string{"takes-conditioned", "takes-allocated", "made-filled", "made-allocated"} {
+		b.ReportMetric(float64(w.before[k]), "pre-"+k)
+	}
+	after := w.j.ScratchCounters()
+	for k, v := range after {
+		if k == "segments" {
+			b.ReportMetric(float64(v), "c-segments-end")
+			continue
+		}
+		b.ReportMetric(float64(v-w.before[k]), "c-"+k)
+	}
+}
+
+// cpSample is one synced write: when it started, from the row's start, and how
+// long write+Sync took.
+type cpSample struct{ at, took time.Duration }
+
+func cpReport(b *testing.B, all [][]cpSample, prefix string, split time.Duration) {
+	b.Helper()
+	var whole, early, late []time.Duration
+	for _, s := range slices.Concat(all...) {
+		whole = append(whole, s.took)
+		if s.at < split {
+			early = append(early, s.took)
+		} else {
+			late = append(late, s.took)
+		}
+	}
+	q := func(d []time.Duration, pct int) float64 {
+		if len(d) == 0 {
+			return 0
+		}
+		slices.Sort(d)
+		r := (pct*len(d) + 99) / 100
+		return float64(d[max(r, 1)-1]) / float64(time.Microsecond)
+	}
+	b.ReportMetric(q(whole, 50), prefix+"p50-µs")
+	b.ReportMetric(q(whole, 99), prefix+"p99-µs")
+	b.ReportMetric(q(early, 99), prefix+"p99-early-µs")
+	b.ReportMetric(q(late, 99), prefix+"p99-late-µs")
+	b.ReportMetric(float64(len(whole)), prefix+"ops")
+}
+
+// BenchmarkCP_GradeSync prices one Sync into a segment by its grade on a
+// quiet device: one stream, one writer, write+Sync in a loop into the
+// stream's first segment, which the probe took from the open's stock —
+// conditioned in the cond and fill builds, allocated in nocond. Nothing
+// rolls and nothing runs in the background.
+func BenchmarkCP_GradeSync(b *testing.B) {
+	for _, c := range []struct {
+		name  string
+		block int
+		total int64
+	}{{"4k", 4 << 10, 16 << 20}, {"64k", 64 << 10, 64 << 20}} {
+		b.Run(c.name, func(b *testing.B) {
+			s, win := cpOpen(b, 1, 1)
+			b.SetBytes(c.total)
+			var all []cpSample
+			win = win.start()
+			b.ResetTimer()
+			for iter := range b.N {
+				start := time.Now()
+				p := make([]byte, c.block)
+				for off := int64(0); off < c.total; off += int64(c.block) {
+					t0 := time.Now()
+					if _, err := s.write(0, int64(iter)<<36+off, p); err != nil {
+						b.Fatalf("bench: write: %v", err)
+					}
+					if err := s.sync(0); err != nil {
+						b.Fatalf("bench: sync: %v", err)
+					}
+					all = append(all, cpSample{at: t0.Sub(start), took: time.Since(t0)})
+				}
+			}
+			b.StopTimer()
+			win.report(b)
+			cpReport(b, [][]cpSample{all}, "sync-write-", time.Second)
+		})
+	}
+}
+
+// BenchmarkCP_Warm: 16 writers, one per stream, each overwriting its own
+// 32 MiB region again and again with 256 KiB write+Sync, 1 GiB each: every
+// stream rolls several times over segments whose records the overwrites have
+// made dead, so reclamation, retirement and recycling can run — a journal
+// past its first lap. The counters say whether they did.
+func BenchmarkCP_Warm(b *testing.B) {
+	const (
+		streams   = 16
+		block     = 256 << 10
+		region    = int64(32 << 20)
+		perWriter = int64(1 << 30)
+	)
+	s, win := cpOpen(b, streams, streams)
+	b.SetBytes(perWriter * streams)
+	all := make([][]cpSample, streams)
+	var dur time.Duration
+	win = win.start()
+	b.ResetTimer()
+	for range b.N {
+		start := time.Now()
+		jbParallel(b, streams, func(w int) error {
+			p := make([]byte, block)
+			for n := int64(0); n < perWriter; n += block {
+				t0 := time.Now()
+				if _, _, _, _, err := s.writeAll(w, n%region, p); err != nil {
+					return err
+				}
+				if err := s.sync(w); err != nil {
+					return err
+				}
+				all[w] = append(all[w], cpSample{at: t0.Sub(start), took: time.Since(t0)})
+			}
+			return nil
+		})
+		dur = time.Since(start)
+	}
+	b.StopTimer()
+	win.report(b)
+	cpReport(b, all, "sync-write-", dur/2)
+}
+
+// BenchmarkCP_SustainedSync: 16 writers, one per stream, each writing its own
+// file sequentially with a Sync after every write. At 64k (128 MiB each) no
+// stream rolls; at 256k (512 MiB each) every stream rolls about twice.
+func BenchmarkCP_SustainedSync(b *testing.B) {
+	for _, c := range []struct {
+		name      string
+		block     int
+		perWriter int64
+	}{{"64k", 64 << 10, 128 << 20}, {"256k", 256 << 10, 512 << 20}} {
+		b.Run(c.name, func(b *testing.B) {
+			const streams = 16
+			s, win := cpOpen(b, streams, streams)
+			c.perWriter /= *cpDiv
+			b.SetBytes(c.perWriter * streams)
+			all := make([][]cpSample, streams)
+			win = win.start()
+			b.ResetTimer()
+			for iter := range b.N {
+				start := time.Now()
+				jbParallel(b, streams, func(w int) error {
+					p := make([]byte, c.block)
+					for off := int64(0); off < c.perWriter; off += int64(c.block) {
+						t0 := time.Now()
+						if _, _, _, _, err := s.writeAll(w, int64(iter)<<36+off, p); err != nil {
+							return err
+						}
+						if err := s.sync(w); err != nil {
+							return err
+						}
+						all[w] = append(all[w], cpSample{at: t0.Sub(start), took: time.Since(t0)})
+					}
+					return nil
+				})
+			}
+			b.StopTimer()
+			win.report(b)
+			cpReport(b, all, "sync-write-", 10*time.Second)
+		})
+	}
+}
+
+// BenchmarkCP_BulkPlusCommits: one bulk writer streams 8 GiB in 1 MiB writes
+// on stream 0 with no Sync until its end, rolling every segment cap, while 15
+// writers on the other streams each write 4 KiB and Sync in a loop.
+func BenchmarkCP_BulkPlusCommits(b *testing.B) {
+	const streams = 16
+	bulk := int64(8<<30) / *cpDiv
+	s, win := cpOpen(b, streams, streams)
+	b.SetBytes(bulk)
+	all := make([][]cpSample, streams)
+	win = win.start()
+	b.ResetTimer()
+	for iter := range b.N {
+		var done atomic.Bool
+		start := time.Now()
+		jbParallel(b, streams, func(w int) error {
+			if w == 0 {
+				defer done.Store(true)
+				p := make([]byte, 1<<20)
+				for off := int64(0); off < bulk; off += int64(len(p)) {
+					if _, _, _, _, err := s.writeAll(0, int64(iter)<<36+off, p); err != nil {
+						return err
+					}
+				}
+				return s.sync(0)
+			}
+			p := make([]byte, 4<<10)
+			for off := int64(0); !done.Load(); off += int64(len(p)) {
+				t0 := time.Now()
+				if _, _, _, _, err := s.writeAll(w, int64(iter)<<36+off, p); err != nil {
+					return err
+				}
+				if err := s.sync(w); err != nil {
+					return err
+				}
+				all[w] = append(all[w], cpSample{at: t0.Sub(start), took: time.Since(t0)})
+			}
+			return nil
+		})
+	}
+	b.StopTimer()
+	win.report(b)
+	cpReport(b, all, "commit-", 10*time.Second)
 }
