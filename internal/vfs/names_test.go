@@ -1177,12 +1177,14 @@ func TestARemovedNamesReleaseEndsAtItsCallsDeadline(t *testing.T) {
 	}
 }
 
-// A file's size and change time, read through a listing or GetAttr, are
-// never lower than a GetAttr answered before, though the file's staged write
-// is committed into its record, and so leaves the overlay, between the read's
-// overlay read and its record read.
+// A file's attributes, read through a listing or GetAttr, hold though the
+// store's record moves between the read's overlay read and its record read:
+// the answer's size is the one its version shows, as a GetAttr after it with
+// the same version answers it, and a commit of a staged write leaves the size
+// and change time no lower than a GetAttr before the read answered.
 func TestAJoinHoldsAcrossACommitBetweenItsReads(t *testing.T) {
-	for _, tc := range []struct {
+	staged := []byte("staged")
+	reads := []struct {
 		name string
 		read func(n *names, h vfs.Handle) (vfs.File, error)
 	}{
@@ -1196,33 +1198,87 @@ func TestAJoinHoldsAcrossACommitBetweenItsReads(t *testing.T) {
 		{"GetAttr", func(n *names, h vfs.Handle) (vfs.File, error) {
 			return n.GetAttr(t.Context(), n.admin, h)
 		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			n := newNames(t)
-			ctx := t.Context()
-			h := n.create(t, n.admin, n.fs.Root, "f", vfs.CreateRegular).Handle
-			_, err := n.Write(ctx, n.admin, vfs.Anonymous(h), 0, []byte("staged"), vfs.Unstable)
-			n.must(t, err)
-			before, err := n.GetAttr(ctx, n.admin, h)
-			n.must(t, err)
-			committed := false
-			n.pauseJoinsWith(t, func() {
-				if !committed {
-					committed = true
-					n.must(t, n.engine.CommitExistence(ctx, h.Share(), fileOf(h)))
+	}
+	moves := []struct {
+		name string
+		// setup runs before the GetAttr taken as before; between runs
+		// between the read's two reads.
+		setup, between func(t *testing.T, n *names, h vfs.Handle)
+		grows          bool // the move only commits what was staged
+	}{
+		{
+			name: "commit of a staged write",
+			setup: func(t *testing.T, n *names, h vfs.Handle) {
+				_, err := n.Write(t.Context(), n.admin, vfs.Anonymous(h), 0, staged, vfs.Unstable)
+				n.must(t, err)
+			},
+			between: func(t *testing.T, n *names, h vfs.Handle) {
+				n.must(t, n.engine.CommitExistence(t.Context(), h.Share(), fileOf(h)))
+			},
+			grows: true,
+		},
+		{
+			name: "shrinking truncate over a staged write",
+			setup: func(t *testing.T, n *names, h vfs.Handle) {
+				_, err := n.Write(t.Context(), n.admin, vfs.Anonymous(h), 0, staged, vfs.Unstable)
+				n.must(t, err)
+			},
+			between: func(t *testing.T, n *names, h vfs.Handle) {
+				n.must(t, n.engine.Truncate(t.Context(), h.Share(), fileOf(h), 2))
+				n.must(t, n.engine.CommitExistence(t.Context(), h.Share(), fileOf(h)))
+			},
+		},
+		{
+			name: "pending truncate committed with a later write",
+			setup: func(t *testing.T, n *names, h vfs.Handle) {
+				_, err := n.Write(t.Context(), n.admin, vfs.Anonymous(h), 0, staged, vfs.Unstable)
+				n.must(t, err)
+				n.must(t, n.engine.CommitExistence(t.Context(), h.Share(), fileOf(h)))
+				n.must(t, n.engine.Truncate(t.Context(), h.Share(), fileOf(h), 0))
+			},
+			between: func(t *testing.T, n *names, h vfs.Handle) {
+				_, err := n.engine.Write(t.Context(), h.Share(), fileOf(h), 0, staged, WriteOpts{})
+				n.must(t, err)
+				n.must(t, n.engine.CommitExistence(t.Context(), h.Share(), fileOf(h)))
+			},
+		},
+	}
+	for _, r := range reads {
+		for _, m := range moves {
+			t.Run(r.name+"/"+m.name, func(t *testing.T) {
+				n := newNames(t)
+				ctx := t.Context()
+				h := n.create(t, n.admin, n.fs.Root, "f", vfs.CreateRegular).Handle
+				m.setup(t, n, h)
+				before, err := n.GetAttr(ctx, n.admin, h)
+				n.must(t, err)
+				moved := false
+				n.pauseJoinsWith(t, func() {
+					if !moved {
+						moved = true
+						m.between(t, n, h)
+					}
+				})
+				got, err := r.read(n, h)
+				n.must(t, err)
+				if !moved {
+					t.Fatalf("%s never reached the pause between its reads", r.name)
+				}
+				after, err := n.GetAttr(ctx, n.admin, h)
+				n.must(t, err)
+				if got.Version == after.Version && got.Size != after.Size {
+					t.Errorf("%s size = %d at version %v, but GetAttr after it answers %d at the same version", r.name, got.Size, got.Version, after.Size)
+				}
+				if !m.grows {
+					return
+				}
+				if got.Size < before.Size {
+					t.Errorf("%s size = %d after a commit between its reads, want at least GetAttr's %d", r.name, got.Size, before.Size)
+				}
+				if got.Change.Before(before.Change) {
+					t.Errorf("%s change = %v after a commit between its reads, want no earlier than GetAttr's %v", r.name, got.Change, before.Change)
 				}
 			})
-			got, err := tc.read(n, h)
-			n.must(t, err)
-			if !committed {
-				t.Fatalf("%s never reached the pause between its reads", tc.name)
-			}
-			if got.Size < before.Size {
-				t.Errorf("%s size = %d after a commit between its reads, want at least GetAttr's %d", tc.name, got.Size, before.Size)
-			}
-			if got.Change.Before(before.Change) {
-				t.Errorf("%s change = %v after a commit between its reads, want no earlier than GetAttr's %v", tc.name, got.Change, before.Change)
-			}
-		})
+		}
 	}
 }

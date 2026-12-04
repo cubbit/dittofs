@@ -146,9 +146,11 @@ func (fs *Filesystem) pause() {
 	}
 }
 
-// withOverlay is f with the overlay o applied: with nothing pending, the
-// record alone; otherwise the overlay's size when a truncate is pending, else
-// the larger of it and the record's.
+// withOverlay is f with the overlay o applied: the record alone when
+// nothing is pending or the record has applied every operation the overlay
+// replayed, as when a commit or a truncate's removal folded them between the
+// overlay read and the record read; otherwise the overlay's size when a
+// truncate is pending, else the larger of it and the record's.
 //
 // decision: the times and the version are the later of the overlay's and the
 // record's, not the overlay's alone: a metadata change committed after a
@@ -158,7 +160,7 @@ func (fs *Filesystem) pause() {
 // Overturned once metadata changes draw from the engine's version counter and
 // are replayed by the overlay in order.
 func withOverlay(f vfs.File, o Overlay, pending bool) vfs.File {
-	if !pending {
+	if !pending || !f.Applied.Less(o.Version) {
 		return f
 	}
 	if o.SizeSet {
