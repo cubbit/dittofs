@@ -17,7 +17,7 @@ groups:              # `dt run GROUP` runs every suite in it
   engine: [engine-conformance, engine-soak]
   vfs: [vfs-stress]
   adapters: [adapter-conformance]
-  remote: [remote-service]
+  remote: [remote-service, remote-bench]
 
 suites:
   # Lint. `job` keeps the check names the develop ruleset requires. Every command of a list
@@ -523,6 +523,31 @@ suites:
     tier: manual
     needs: [docker, "service:localstack", "service:localstack-https"]
     timeout: { test: 370m, cell: 380m }
+  # RFC 4 §7.5's benchmarks of the remote tier, over LocalStack, or over the production service
+  # the DITTOFS_TEST_S3_* variables name: the codec's encode and decode beside the plaintext hash
+  # and its put with and without a measuring pass (codec), the put curve at 1 to 16 workers (put),
+  # the ranged and whole-block gets and the health probe (get), the listing of 100,000 blocks
+  # (list), each beside its raw SDK twin where it has one, and the steady-load row with its planted
+  # twin (steady). test/remote/bench.sh runs one test per group, writing {out}/{test}.txt for dt's
+  # go-bench reader and benchstat -col /impl; it says which counts and timeouts each group takes,
+  # and how a run against a production service is checked for credentials before it is printed.
+  # decision: blocking after a merge, unlike the other benchmark cells: a non-blocking cell's
+  # failure after a merge posts nowhere, and the ranged get's one request per chunk, the listing's
+  # one page held and the steady-load row's connection bound would guard nothing. Only a count a
+  # benchmark breaks fails the cell; throughput and latency go to dt history and never do. A count
+  # that proves noisy on shared runners is a defect in the count, not a reason to unblock.
+  # decision: format exit, not go-json: go test -json sends no pass event for a passing
+  # benchmark, which a go-json cell grades as failed.
+  # decision: no known: file. A count a benchmark breaks is what the cell exists to catch, and a
+  # flake goes to quarantine, with an issue and an expiry date.
+  remote-bench:
+    cmd: test/remote/bench.sh {test} {out}
+    tests: [codec, put, get, list, steady]
+    format: exit
+    metrics: go-bench
+    tier: merge
+    needs: [docker, "service:localstack", "service:localstack-https"]
+    timeout: { test: 65m, cell: 120m }
   operator:
     dir: k8s/dittofs-operator
     cmd:
