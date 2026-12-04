@@ -257,3 +257,76 @@ func TestRebindChecksRunInOrder(t *testing.T) {
 		})
 	}
 }
+
+// A rebind compares principals only on a record with Protect: another
+// principal holding an unprotected record's ID is admitted as the owner is,
+// and the record keeps its Owner; one naming the client without its ID, or
+// rebinding a protected record, is ErrClientInUse. A proposal or a confirm
+// from another principal is refused whatever Protect says.
+func TestRebindComparesPrincipalsOnlyUnderProtect(t *testing.T) {
+	alice, bob := entity.NewUser(), entity.NewUser()
+
+	cases := map[string]struct {
+		protect bool
+		held    func(id entity.ClientID) entity.ClientID
+		want    error
+	}{
+		"unprotected, holding the ID": {held: func(id entity.ClientID) entity.ClientID { return id }},
+		"protected, holding the ID": {
+			protect: true,
+			held:    func(id entity.ClientID) entity.ClientID { return id },
+			want:    ErrClientInUse,
+		},
+		"unprotected, holding another ID": {
+			held: func(id entity.ClientID) entity.ClientID { return id + 1 },
+			want: ErrClientInUse,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			c := nfs("a", 5, alice)
+			c.Protect = tc.protect
+			id := f.connect(t, c)
+
+			other := c
+			other.Owner = bob
+			got, _, err := f.Connect(ctx, rebinding(other, tc.held(id), 5), nil)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("bob's rebind: %v, want %v", err, tc.want)
+			}
+			if tc.want == nil && got != id {
+				t.Errorf("bob's rebind answered ID %d, want %d", got, id)
+			}
+
+			rec, err := f.Record(ctx, id)
+			if err != nil || rec.Owner != alice {
+				t.Errorf("after bob's rebind the record's Owner is %v, %v; want alice kept", rec.Owner, err)
+			}
+		})
+	}
+
+	t.Run("a proposal or a confirm from another principal", func(t *testing.T) {
+		f := newFixture(t)
+		c := nfs("a", 5, alice)
+		c.Protect = false
+		p, err := f.Propose(ctx, c, addr)
+		if err != nil {
+			t.Fatalf("alice's Propose: %v", err)
+		}
+
+		other := c
+		other.Owner = bob
+		if _, _, err := f.Connect(ctx, other, &p); !errors.Is(err, ErrClientInUse) {
+			t.Fatalf("bob's confirm of alice's proposal: %v, want ErrClientInUse", err)
+		}
+
+		if _, _, err := f.Connect(ctx, c, &p); err != nil {
+			t.Fatalf("alice's confirm: %v", err)
+		}
+
+		if _, err := f.Propose(ctx, other, addr); !errors.Is(err, ErrClientInUse) {
+			t.Errorf("bob's proposal for alice's confirmed name: %v, want ErrClientInUse", err)
+		}
+	})
+}

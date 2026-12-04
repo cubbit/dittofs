@@ -640,32 +640,6 @@ func TestCreateSessionRecordGoneBeforeTheBackChannel(t *testing.T) {
 	}
 }
 
-// Another principal's CREATE_SESSION over a live client's ID is refused when
-// its callbacks register, and leaves the sessions of that client alone.
-func TestCreateSessionOfAnotherPrincipalKeepsTheSessions(t *testing.T) {
-	rn := adaptertest.NewRunner(t)
-	n := newNode(t, rn, 7)
-	cl := n.confirmed(t, plain(rn), "c1", 5)
-	wantCreated(t, n.create(t, plain(rn), plainAsk(cl, 6), builds))
-
-	a := plainAsk(cl, 7)
-	a.flags = flagConnBackChan
-	a.sec = [][]byte{secNone()}
-
-	_, err := n.h.CreateSession(
-		t.Context(),
-		request(alice(t, rn), new(protocol.Bound)),
-		decodeAsk(t, a),
-	)
-	if !errors.Is(err, &vfs.StateError{Kind: vfs.StateClientInUse}) {
-		t.Fatalf("CREATE_SESSION answered %v, want client in use", err)
-	}
-
-	if !n.sessions.Holds(cl) {
-		t.Error("another principal's refused call ended the client's sessions")
-	}
-}
-
 // A last Disconnect the service answers with a newer entry's Gen is sent
 // again at that Gen, until the node's entry is gone: a listing made after the
 // first one, which the node's own sessions ended before, is not left behind.
@@ -1223,6 +1197,55 @@ func TestCreateSessionOtherPrincipal(t *testing.T) {
 	}
 
 	wantCreated(t, n.create(t, plain(rn), plainAsk(cl, seq), builds))
+}
+
+// A client confirmed under SP4_NONE enforces no state protection, so another
+// principal's later CREATE_SESSION naming its client ID makes a new session as
+// the owner's would and leaves the owner's session alone (RFC 8881 section
+// 18.35.3, section 18.36.4); its resend and the owner's at the same sequence ID
+// answer the stored reply. The other principal then binds the new session's
+// back channel on another connection (section 18.34.3). The session asks for a
+// back channel, so each resend registers its connection with a Connect.
+func TestCreateSessionOtherPrincipalUnprotected(t *testing.T) {
+	s := newSeqNode(t, 1, false)
+	other := alice(t, s.rn)
+
+	a := plainAsk(s.cl, s.seq+1)
+	a.flags = flagConnBackChan
+	a.sec = [][]byte{secSys(1000)}
+
+	got := s.createOn(
+		t,
+		request(other, new(protocol.Bound)),
+		a,
+		adaptertest.Expect{Completes: true, Call: vfs.OpConnect},
+	)
+	wantCreated(t, got)
+
+	sess, ok := s.sessions.Get(sessionOf(got))
+	if !ok || sess.ID == s.sess.ID {
+		t.Fatalf("the registry holds session %v (%v), want a new one beside %v", sess, ok, s.sess.ID)
+	}
+
+	if _, ok := s.sessions.Get(s.sess.ID); !ok {
+		t.Error("the other principal's CREATE_SESSION ended the owner's session")
+	}
+
+	if again := s.create(t, other, a, connects); !bytes.Equal(again, got) {
+		t.Errorf("the other principal's resend answered %x, want the first reply %x", again, got)
+	}
+
+	if owner := s.create(t, s.call, a, connects); !bytes.Equal(owner, got) {
+		t.Errorf("the owner at the same sequence ID answered %x, want the stored reply %x", owner, got)
+	}
+
+	conn := new(core.Conn)
+	bound := s.bindOn(t, other, new(protocol.Bound), conn, sess.ID, dirBack, connects)
+	wantStatus(t, bound, statusOK)
+
+	if !sess.Back.Has(conn) {
+		t.Error("the other principal's back bind left the connection off the back channel")
+	}
 }
 
 // decodeAsk and encodeRes cross a handler call over bytes, for the tests that
