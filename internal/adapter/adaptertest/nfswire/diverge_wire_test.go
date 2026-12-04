@@ -59,13 +59,11 @@ var (
 )
 
 // The waits TestRunOnNode bounds: the node's reconcile catching up with
-// the records it wrote, and nfs-wire.sh starting its capture; the pause
-// between two polls of either; and the port file's mode, readable by the
-// root that captures.
+// the records it wrote, and nfs-wire.sh starting its capture; and the
+// port file's mode, readable by the root that captures.
 const (
 	reconcileStall = 2 * time.Minute
 	captureStall   = 2 * time.Minute
-	pollPause      = 10 * time.Millisecond
 	portFileMode   = 0o644
 )
 
