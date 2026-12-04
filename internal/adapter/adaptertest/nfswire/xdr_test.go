@@ -2,6 +2,7 @@ package nfswire
 
 import (
 	"bytes"
+	"math"
 	"testing"
 )
 
@@ -132,5 +133,21 @@ func TestReaderRefusesALengthPastTheBuffer(t *testing.T) {
 		if err == nil {
 			t.Fatalf("%s reads as %x, want an error", c.name, got)
 		}
+	}
+
+	// A negative fixed length, which a length word of 2^31 or more becomes
+	// on a 32-bit int, pads to no bytes, so only its own check refuses it.
+	for _, n := range []int{-1, -lenWord, math.MinInt32} {
+		func() {
+			defer func() {
+				if p := recover(); p != nil {
+					t.Fatalf("a fixed opaque of %d bytes panics (%v), want an error", n, p)
+				}
+			}()
+			r := NewReader([]byte{1, 2, 3, 4})
+			if got, err := r.Fixed(n); err == nil {
+				t.Fatalf("a fixed opaque of %d bytes reads as %x, want an error", n, got)
+			}
+		}()
 	}
 }

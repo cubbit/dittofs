@@ -1,9 +1,11 @@
 // Package nfswire holds the XDR writer and reader the wire-diff scripts build
-// their calls with and read the few fields they chase (a file handle, a client
-// ID, a session ID, a stateid): hand-built, sharing no codec with the server
-// the scripts check (RFC 20 section 5.4), and the runner and the registry the
-// scripts run through. A script drives the protocol itself, sending exactly
-// the bytes its bytes say (RFC 20 section 8.2).
+// their calls' arguments with and read the few result fields they chase (a
+// file handle, a client ID, a session ID, a stateid), and the runner and the
+// registry the scripts run through. Only the argument and result bodies are
+// hand-built, sharing no codec with the server the scripts check (RFC 20
+// section 5.4); the RPC envelope and the record marking around them come from
+// nfsclient, over the adapter's wire package, as RFC 20 section 8.2 allows. A
+// script drives the protocol itself, sending exactly the bytes its bytes say.
 package nfswire
 
 import (
@@ -15,6 +17,11 @@ import (
 // field's byte count is a multiple of the unit, with zero fill; section 4.4:
 // an unsigned int's four bytes, big-endian; section 4.10: a variable-length
 // opaque's counted length).
+//
+// decision: the widths are declared here, not taken from the adapter's wire
+// package where the numbers rule would put them, because TestImports refuses
+// internal/adapter/nfs/wire in this package: the argument and result bodies
+// share no codec with the server they check.
 const (
 	xdrUnit  = 4 // the four-byte width every field pads to
 	lenWord  = 4 // an unsigned int's bytes: a length, a status, an enum
@@ -122,10 +129,12 @@ func (r *Reader) Uint64() (uint64, error) {
 
 // Fixed reads n bytes of fixed-length opaque data with its padding (RFC 4506
 // section 4.9): n, and enough zero fill behind it to reach the unit. What it
-// returns aliases the reader's bytes, and the padding is left unread.
+// returns aliases the reader's bytes, and the padding is left unread. A
+// negative n, as a length word of 2^31 or more becomes on a 32-bit int, is
+// refused like a length past the bytes.
 func (r *Reader) Fixed(n int) ([]byte, error) {
 	padded := padToUnit(n)
-	if padded < n || r.Len() < padded {
+	if n < 0 || padded < n || r.Len() < padded {
 		return nil, errShort
 	}
 
