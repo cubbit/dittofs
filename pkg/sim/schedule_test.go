@@ -2,6 +2,7 @@ package sim
 
 import (
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -27,6 +28,18 @@ func newSchedule(t *testing.T, seed uint64, rules ...Rule) *Schedule {
 func at(s *Schedule, op, key string) FaultAction {
 	d, tear, err := s.At(op, []byte(key))
 	return FaultAction{Delay: d, Err: err, TearAfter: tear}
+}
+
+// atSite returns the results s gives one call of op on key from site, as an
+// action.
+func atSite(s *Schedule, op, key string, site Site) FaultAction {
+	d, tear, err := s.AtSite(op, []byte(key), site)
+	return FaultAction{Delay: d, Err: err, TearAfter: tear}
+}
+
+// frame is a site naming one function.
+func frame(name string) Site {
+	return func() []string { return []string{name} }
 }
 
 // calls returns the actions s gives n calls of op on key.
@@ -163,6 +176,145 @@ func TestRulesSelectingTheSameCallsDrawIndependently(t *testing.T) {
 	if !slices.Contains(calls(s, "read", "seg-1", 200), enospc) {
 		t.Fatal("a rule behind one with the same selection never fired: the two share a stream")
 	}
+}
+
+func TestACallerRuleCountsOnlyTheCallersCalls(t *testing.T) {
+	s := newSchedule(t, 1, Rule{Op: "put", Key: "*", Caller: "*pkg/a.(*T).store*", Count: 2, Action: eio})
+
+	// Calls 1 and 2 of those that reached the seam through the named path
+	// fail; calls through another path pass and count for nothing; a wrapper
+	// frame of the named path above it still matches.
+	sequence := []struct {
+		site Site
+		want FaultAction
+	}{
+		{frame("x/pkg/a.(*T).store"), eio},
+		{frame("x/pkg/b.(*T).store"), FaultAction{}},
+		{Site(func() []string {
+			return []string{"x/pkg/a.(*T).wrap", "x/pkg/a.(*T).store"}
+		}), eio},
+		{frame("x/pkg/a.(*T).store"), FaultAction{}}, // matching call 3: Count 2 spent
+		{frame("x/pkg/b.(*T).store"), FaultAction{}},
+	}
+	for i, c := range sequence {
+		if got := atSite(s, "put", "seg-1", c.site); got != c.want {
+			t.Errorf("put %d: %v, want %v", i+1, got, c.want)
+		}
+	}
+}
+
+func TestARuleWithoutACallerCountsEveryCallBesideOneWith(t *testing.T) {
+	s := newSchedule(t, 1,
+		Rule{Op: "put", Key: "*", Caller: "*pkg/a.(*T).store*", Count: 1, Action: eio},
+		Rule{Op: "put", Key: "*", From: 2, Count: 2, Action: enospc},
+	)
+
+	// The rule without a Caller counts every put, from any path, and fires on
+	// its own; the one with counts only the puts through the named path.
+	sequence := []struct {
+		site Site
+		want FaultAction
+	}{
+		{frame("x/pkg/b.(*T).store"), FaultAction{}}, // put 1: counted, before From
+		{frame("x/pkg/b.(*T).store"), enospc},        // put 2: fires
+		{frame("x/pkg/a.(*T).store"), eio},           // put 3: both fire, the first wins
+		{frame("x/pkg/a.(*T).store"), FaultAction{}}, // put 4: both spent
+	}
+	for i, c := range sequence {
+		if got := atSite(s, "put", "seg-1", c.site); got != c.want {
+			t.Errorf("put %d: %v, want %v", i+1, got, c.want)
+		}
+	}
+}
+
+func TestACallerRuleWithProbDrawsOnlyOverItsCallersCalls(t *testing.T) {
+	a := frame("x/pkg/a.(*T).store")
+	b := frame("x/pkg/b.(*T).store")
+
+	// Prob 1 fires on every call through the named path and on no other.
+	s := newSchedule(t, 3, Rule{Op: "put", Key: "*", Caller: "*pkg/a.(*T).store*", Prob: 1, Action: eio})
+	for i := range 20 {
+		site, want := b, FaultAction{}
+		if i%2 == 0 {
+			site, want = a, eio
+		}
+		if got := atSite(s, "put", "seg-1", site); got != want {
+			t.Fatalf("interleaved call %d: %v, want %v", i+1, got, want)
+		}
+	}
+
+	// Calls through another path advance the draw stream not at all: the same
+	// matching calls give the same fires however many others sit between them.
+	half := Rule{Op: "put", Key: "*", Caller: "*pkg/a.(*T).store*", Prob: 0.5, Action: eio}
+	alone, behind := newSchedule(t, 3, half), newSchedule(t, 3, half)
+	for i := range 100 {
+		if got := atSite(behind, "put", "seg-1", b); got != (FaultAction{}) {
+			t.Fatalf("a put through another path under Prob 0.5 fired: %v", got)
+		}
+		l, r := atSite(alone, "put", "seg-1", a), atSite(behind, "put", "seg-1", a)
+		if l != r {
+			t.Fatalf("matching call %d: %v alone, %v behind a call that does not match", i+1, l, r)
+		}
+	}
+}
+
+func TestTheCallerJoinsARulesHash(t *testing.T) {
+	// Two rules alike except the Caller string, both matching the same sites:
+	// their draws must come from different streams.
+	one := newSchedule(t, 3, Rule{Op: "put", Key: "*", Caller: "*pkg/a.(*T).store*", Prob: 0.5, Action: eio})
+	two := newSchedule(t, 3, Rule{Op: "put", Key: "*", Caller: "*pkg/a.(*T).sto*", Prob: 0.5, Action: eio})
+	site := frame("x/pkg/a.(*T).store")
+
+	for range 200 {
+		l, r := atSite(one, "put", "seg-1", site), atSite(two, "put", "seg-1", site)
+		if l != r {
+			return
+		}
+	}
+	t.Fatal("two rules differing only in Caller drew the same 200 times")
+}
+
+func TestAOnlyTheOpMatchingCallerRuleDrawsTheSite(t *testing.T) {
+	draws := 0
+	site := Site(func() []string {
+		draws++
+		return []string{"x/pkg/a.(*T).store"}
+	})
+
+	// No rule names a caller: the site is never drawn.
+	s := newSchedule(t, 1, Rule{Op: "put", Key: "*", Count: 1, Action: eio})
+	for range 3 {
+		atSite(s, "put", "seg-1", site)
+	}
+	if draws != 0 {
+		t.Fatalf("the site was drawn %d times with no rule naming a caller, want 0", draws)
+	}
+
+	// Two rules do: once per call, not once per rule.
+	two := newSchedule(t, 1,
+		Rule{Op: "put", Key: "*", Caller: "*pkg/a.*", Action: eio},
+		Rule{Op: "put", Key: "*", Caller: "*(*T).store", Action: eio},
+	)
+	for range 3 {
+		atSite(two, "put", "seg-1", site)
+	}
+	if draws != 3 {
+		t.Fatalf("the site was drawn %d times over 3 calls under two caller rules, want 3, once a call", draws)
+	}
+}
+
+func TestAtPanicsWhenARuleNamesACaller(t *testing.T) {
+	s := newSchedule(t, 1, Rule{Op: "put", Key: "*", Caller: "*pkg/a.(*T).store*", Action: eio})
+
+	defer func() {
+		r := recover()
+		msg, ok := r.(string)
+		if !ok || !strings.Contains(msg, `"put"`) || !strings.Contains(msg, `*pkg/a.(*T).store*`) {
+			t.Fatalf("At panicked with %v, want a message naming op put and the rule's Caller", r)
+		}
+	}()
+	at(s, "put", "seg-1")
+	t.Fatal("At on a schedule whose rule names a caller returned")
 }
 
 func TestKeyPatterns(t *testing.T) {
