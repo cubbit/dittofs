@@ -108,22 +108,8 @@ var testOwner = map[string]string{
 	// assertion: the trailer recovery writes over a failed segment.
 	"TestRFC1C_HeaderOnlyRecordsReappended": "#7185",
 
-	// The rows whose repack-until-nothing-freed loop meets a segment of
-	// all-live content that stays a repack candidate forever. Its reseed
-	// row is not here: the row passes on some schedules and fails on
-	// others, so no row can hold it, and it is quarantined to #7260.
-	"TestRFC1B_IndexBoundRefuses":              "#7260",
-	"TestRFC1B_RemovalRecordsDroppedPerExtent": "#7260",
-	"TestRFC1B_NamedRefusal":                   "#7260",
-	"TestRFC1B_RepackAtCapacity":               "#7260",
-	"TestRFC1B_RepackBesideShareAtLimit":       "#7260",
-
 	// The seal at the limit that draws nothing, owned by its own issue.
 	"TestRFC1B_RecordsWithoutBytesAtTheLimit": "#7289",
-
-	// The flip matrix's unmark row: a corrupt unmark leaves the bit the
-	// offloaded record before it set.
-	"TestDamage_BitFlipUnmark": "#7288",
 }
 
 // owner returns the open issue that owns e's failure, and whether any table
