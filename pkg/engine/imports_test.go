@@ -29,7 +29,7 @@ var allowed = map[string][]string{
 	// The metadata store's implementation is the tests' alone, the
 	// conformance suite's tagged test files among them: the engine takes its
 	// views' types and errors from the metadata contract.
-	module + "pkg/metadata/kvstore": {"enginetest", "conformance", unitTests, internalTests},
+	module + "pkg/metadata": {"enginetest", "conformance", unitTests, internalTests},
 	// The syncer's contract alone, for the store a share names: never its
 	// implementation. pkg/syncer's TestImportRule holds the contract, through
 	// everything it reaches, to the remote tier's contract and the standard
@@ -45,16 +45,16 @@ var allowed = map[string][]string{
 	// profiler, the real store on an in-memory kv.KV, and a test clock. The
 	// unit tests' start failure tests, and the fixture's rows of the self-fence,
 	// put the fault-injecting kv.KV under that store.
-	module + "pkg/journal/journaltest":          {"enginetest", internalTests},
-	module + "pkg/journal/journaltest/kit":      {"enginetest"},
-	module + "internal/prof":                    {"enginetest", unitTests},
-	module + "pkg/metadata/kv":                  {"enginetest", unitTests},
-	module + "pkg/metadata/kv/badgerkv":         {"enginetest", unitTests},
-	module + "pkg/metadata/kv/keys":             {"enginetest", unitTests},
-	module + "pkg/metadata/kv/kvtest":           {"enginetest", unitTests},
-	module + "pkg/metadata/kvstore/kvstoretest": {"enginetest", unitTests},
-	module + "pkg/sim":                          {"enginetest", unitTests, internalTests},
-	module + "internal/archtest":                {internalTests},
+	module + "pkg/journal/journaltest":     {"enginetest", internalTests},
+	module + "pkg/journal/journaltest/kit": {"enginetest"},
+	module + "internal/prof":               {"enginetest", unitTests},
+	module + "pkg/metadata/kv":             {"enginetest", unitTests},
+	module + "pkg/metadata/kv/badgerkv":    {"enginetest", unitTests},
+	module + "pkg/metadata/kv/keys":        {"enginetest", unitTests},
+	module + "pkg/metadata/kv/kvtest":      {"enginetest", unitTests},
+	module + "pkg/metadata/metadatatest":   {"enginetest", unitTests},
+	module + "pkg/sim":                     {"enginetest", unitTests, internalTests},
+	module + "internal/archtest":           {internalTests},
 	// The operation sequence harness that the engine's fuzz target runs under.
 	module + "test/fuzz": {unitTests},
 	// The engine reads a full device's free space on Windows through the
@@ -137,7 +137,7 @@ func TestImportRuleRefusesFilesystemAndOpenState(t *testing.T) {
 		{module + "pkg/engine/enginetest", true},
 		{module + "pkg/metadata/entity", true},
 		{module + "pkg/metadata/errors", true},
-		{module + "pkg/metadata/kvstore", false},
+		{module + "pkg/metadata", false},
 		{module + "pkg/openstate", false},
 		{module + "internal/node/content", false},
 		{module + "pkg/vfs/vfserr", true},
@@ -212,12 +212,12 @@ func TestImportRuleKeepsTheCompositionInTests(t *testing.T) {
 	if why := forbidden(internalTests, module+"pkg/sim"); why != "" {
 		t.Errorf("the engine's own tests may not import the test clock: %s", why)
 	}
-	for _, path := range []string{module + "pkg/metadata/kv/badgerkv", module + "pkg/metadata/kvstore/kvstoretest"} {
+	for _, path := range []string{module + "pkg/metadata/kv/badgerkv", module + "pkg/metadata/metadatatest"} {
 		if forbidden(internalTests, path) == "" {
 			t.Errorf("the engine's own tests may import %s", path)
 		}
 	}
-	for _, path := range []string{module + "pkg/sim", module + "pkg/metadata/kv/badgerkv", module + "pkg/metadata/kvstore/kvstoretest"} {
+	for _, path := range []string{module + "pkg/sim", module + "pkg/metadata/kv/badgerkv", module + "pkg/metadata/metadatatest"} {
 		if forbidden(".", path) == "" {
 			t.Errorf("the engine may import %s", path)
 		}

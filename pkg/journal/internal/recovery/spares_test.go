@@ -328,7 +328,7 @@ func TestSparesPhaseWithholdsACandidateASyncMarkNames(t *testing.T) {
 	st, err := Run(context.Background(), r.runDeps(), core.Version{}, journalID,
 		// The mark covers nothing: its Offset sits at the header's end, the
 		// loss-free shape — a mark whose Offset lay past the header over a
-		// record-less segment would be a lost tail the marks phases refuse.
+		// record-less segment would be a lost tail the marks phases count.
 		[]core.SyncMark{{Stream: 1, Segment: uint64(marked), Through: format.SegmentHeaderSize, Offset: format.SegmentHeaderSize, Sequence: 1}})
 	if err != nil {
 		t.Fatalf("spares: the open under a sync mark: %v", err)

@@ -82,6 +82,13 @@ type Pass struct {
 	mu      sync.Mutex
 	stopped bool
 	wg      sync.WaitGroup
+
+	// beforeRepoint, when set, runs once a unit's copies are durable and
+	// before it repoints them: a test seam, nil in production.
+	beforeRepoint func(core.SegmentID)
+	// afterCopies, when set, runs once a unit's copies are durable and
+	// before its carry appends anything: a test seam, nil in production.
+	afterCopies func(core.SegmentID)
 }
 
 // PassConfig carries every piece a Pass is built over, so the constructor
@@ -292,6 +299,9 @@ func (p *Pass) Run(ctx context.Context, budget int64, scope Scope) (Outcome, err
 func (p *Pass) unit(
 	ctx context.Context, seg core.SegmentID, refused map[core.SegmentID]struct{},
 ) (bytes, freed int64, stayed bool, err error) {
+	// Whatever the unit ends in — repointed, stayed or abandoned — its
+	// copies' flight ends with it, waking the drops that wait on it.
+	defer p.cop.guard.end(seg)
 	res, err := p.cop.Copy(ctx, seg)
 	if err != nil {
 		// A copy that failed midway leaves the copies it already appended
@@ -299,6 +309,27 @@ func (p *Pass) unit(
 		// handed over like any abandoned unit's.
 		p.count(seg, res, CarryResult{})
 		return 0, 0, false, p.abandon(seg, err)
+	}
+	// decision: the copies are waited durable before the carry appends
+	// anything, rather than beside the carried records' waits after it. A
+	// deferred loss record the carry writes withholds its dropped record
+	// whole at the next open, so the kept parts of that record must already
+	// stand in these copies (RFC 1 section 3.3). Waiting after the carry
+	// leaves the order on disk to the stream: a roll between a copy and the
+	// loss record, a failed sync of the copy's segment whose window
+	// re-appends the copy, and a crash before that re-append syncs would
+	// keep the loss record and lose the kept part. The cost is one wait
+	// ahead of the carry per unit. Overturned by a carry that appends no
+	// deferred loss record, or a copy and its loss record written in one
+	// record.
+	for _, cp := range res.Copies {
+		if werr := p.wait.WaitCopy(cp.Loc); werr != nil {
+			p.count(seg, res, CarryResult{})
+			return 0, 0, false, p.abandon(seg, werr)
+		}
+	}
+	if p.afterCopies != nil {
+		p.afterCopies(seg)
 	}
 	carry, err := p.cop.Carry(ctx, seg, res)
 	if err != nil {
@@ -314,13 +345,9 @@ func (p *Pass) unit(
 	// handed to their shares when it is retired.
 	p.count(seg, res, carry)
 	// Durability before any publish: every place this unit wrote — its
-	// copies, its carried records and the deferred loss records its carry
-	// appended — is waited for before one index entry moves.
-	for _, cp := range res.Copies {
-		if werr := p.wait.WaitCopy(cp.Loc); werr != nil {
-			return 0, 0, false, p.abandon(seg, werr)
-		}
-	}
+	// copies, waited above, its carried records and the deferred loss
+	// records its carry appended — is waited for before one index entry
+	// moves.
 	for _, cr := range carry.Carried {
 		if werr := p.wait.WaitDurable(cr.Rec.Loc); werr != nil {
 			return 0, 0, false, p.abandon(seg, werr)
@@ -332,6 +359,9 @@ func (p *Pass) unit(
 		}
 	}
 
+	if p.beforeRepoint != nil {
+		p.beforeRepoint(seg)
+	}
 	// The repoint: one index step per file, in the order the facts name
 	// their files, so a reader of one file sees its pieces move together
 	// (RFC 1 §8.4). Each Copied fact moves the pieces of every source
@@ -379,7 +409,31 @@ func (p *Pass) unit(
 		// them.
 		bytes += int64(dc.Loc.Len)
 	}
+	// The sources each file's moves carry, for the cut guard's ledger: the
+	// pieces the unit read, whose places its repoint moves, recorded once
+	// per distinct piece so a unit whose placements split a straddling
+	// piece names it once.
+	srcsOf := make(map[core.FileID][]index.Piece)
+	for _, cp := range res.Copies {
+		for _, sc := range cp.Sources {
+			if !slices.ContainsFunc(srcsOf[cp.File], func(q index.Piece) bool { return q == sc }) {
+				srcsOf[cp.File] = append(srcsOf[cp.File], sc)
+			}
+		}
+	}
 	for _, file := range files {
+		// The ledger takes the file's source pieces before the repoint
+		// moves them, so a drop that reads the copy's placement in the
+		// index — made visible only by the repoint below — reads the
+		// placement it displaced after: recorded after the move, a drop
+		// consulting its ledger could read the new placement before the
+		// entry lands. A repoint that fails or moves nothing
+		// over-records, and the pieces stay where they sit: a drop
+		// consults the ledger only for placements the index no longer
+		// holds, so a piece its records still name is skipped there.
+		for _, sc := range srcsOf[file] {
+			p.cop.guard.noteMoved(file, sc)
+		}
 		_, hd, rerr := p.ix.RepointFile(file, moves[file])
 		if p.acct != nil {
 			p.acct(hd)
@@ -572,3 +626,13 @@ func (p *Pass) abandon(seg core.SegmentID, err error) error {
 	p.sel.Done(seg)
 	return fmt.Errorf("reclaim: the unit over segment %d: %w", seg, err)
 }
+
+// SetAfterCopies installs f, run as a unit holds its copies durable and has
+// appended no carried or deferred loss record yet, so a test can crash
+// between the two. It must be installed before any pass runs.
+//
+// decision: an exported setter with no production caller, because the row
+// that crashes there plants its records through the journal package's own
+// fixtures, which cannot reach this package's test files. Overturned when
+// that row moves into this package.
+func (p *Pass) SetAfterCopies(f func(core.SegmentID)) { p.afterCopies = f }

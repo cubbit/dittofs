@@ -188,6 +188,9 @@ func classifyTails(rd *reader, identity core.JournalID, named, unverified map[co
 	var out tails
 	for _, sc := range scans {
 		id := sc.ID
+		if sc.Gone {
+			continue // its file answered gone: no fact of it exists to class
+		}
 		// decision: this skip ignores sc.Ranges, so a segment whose records all
 		// rotted, its bytes not zero, goes silent too: no fate and no damage.
 		// It holds because no verifying header anywhere means nothing on the

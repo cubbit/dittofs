@@ -128,7 +128,8 @@ loopback and handler rows named in §3, and the drain test.
   among them.
 - **S2**, NFS's test foundations in CI, after E1, E2 and S0.
 - **S2b**, amendments A1 to A3 agreed, met: they are in RFC 20 and RFC 17.
-- **S4**, an NFSv4.1 session over loopback, after E3, E5 and E8.
+- **S4**, an NFSv4.1 session over loopback, after E8's T8.8, which needs E3's T3.2, E5's T5.4, T5.8
+  and T5.9, and E8's T8.6 and T8.7.
 - **S6b**, Kerberos sign-in, the RFC 18 implementation plan's epic 5, behind `SignIn`.
 - **A2**, the amendment to RFC 17 §3.1 and §3.2: `ChannelDown`, and `Connect` clearing a downed back
   channel.

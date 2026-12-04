@@ -36,7 +36,7 @@ func (f *fixture) grantOpen(t *testing.T, who Caller, file FileKey, r OpenReques
 func (f *fixture) pass(t *testing.T, d time.Duration, keep ...entity.ClientID) {
 	t.Helper()
 	for d > 0 {
-		s := min(d, sweepEvery)
+		s := min(d, SweepEvery)
 		f.clock.mu.Lock()
 		f.clock.now += s
 		f.clock.mu.Unlock()

@@ -19,8 +19,8 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 )
 
 // What the probe of the metadata store found.
@@ -86,7 +86,7 @@ func refuseV1Found(path, found string) error {
 }
 
 // v1Store is New's refusal of a v1 Badger store: the v1 sentence, still
-// kvstore.ErrV1Store and ErrForeignStore underneath.
+// metadata.ErrV1Store and ErrForeignStore underneath.
 type v1Store struct{ sentence, store error }
 
 func (e v1Store) Error() string   { return e.sentence.Error() }
@@ -187,9 +187,9 @@ func probeStore(storeDir string) (storeState, error) {
 // two would otherwise leave the start waiting for it until a signal.
 const storeReadTimeout = 30 * time.Second
 
-// probeKV classifies kvstore.Open's answer over db, a store with no
+// probeKV classifies metadata.Open's answer over db, a store with no
 // directory that its host opened, read within limit on clock: a store present;
-// kvstore.ErrNotInitialised absent; ErrForeignStore and ErrFormatRecord
+// metadata.ErrNotInitialised absent; ErrForeignStore and ErrFormatRecord
 // unidentifiable, returned with that error. Any other error, a transport's,
 // a read that outlived limit, or the backend's limits', is no verdict on the
 // store: it is returned as failed, with the state unidentifiable, and
@@ -212,13 +212,13 @@ func probeKV(ctx context.Context, db kv.KV, clock engine.Clock, limit time.Durat
 		case <-rctx.Done():
 		}
 	}()
-	_, err := kvstore.Open(rctx, db)
+	_, err := metadata.Open(rctx, db)
 	switch {
-	case err == nil, errors.Is(err, kvstore.ErrFormat):
+	case err == nil, errors.Is(err, metadata.ErrFormat):
 		return storePresent, nil, nil
-	case errors.Is(err, kvstore.ErrNotInitialised):
+	case errors.Is(err, metadata.ErrNotInitialised):
 		return storeAbsent, nil, nil
-	case errors.Is(err, kvstore.ErrForeignStore), errors.Is(err, kvstore.ErrFormatRecord):
+	case errors.Is(err, metadata.ErrForeignStore), errors.Is(err, metadata.ErrFormatRecord):
 		return storeUnidentifiable, err, nil
 	case ctx.Err() == nil && rctx.Err() != nil:
 		// The backend may answer the deadline as an error of its own.

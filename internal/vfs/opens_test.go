@@ -18,10 +18,10 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/cubbit/dittofs/internal/vfs/lockorder"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/settings"
@@ -148,7 +148,7 @@ func (s *shares) nfs41(t *testing.T, name string, uid uint32, sess uint64) vfs.C
 func TestOpenThenClose(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
-	home, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "home", kvstore.Dir(0o755))
+	home, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "home", metadata.Dir(0o755))
 	c := n.smbClient(t, "pc", n.fs.Admin.Principal)
 	r, err := n.Open(ctx, c, byName(home, "f", vfs.OpenOrCreate, entity.ReadData|entity.WriteData))
 	if err != nil || !r.Created || r.Dir == nil || r.Ref.Kind != openstate.RefOpened || r.File.ID.IsZero() {
@@ -179,13 +179,13 @@ func TestAnOverwritingOpenTruncates(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
 	c := n.smbClient(t, "pc", n.fs.Admin.Principal)
-	h, f := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", kvstore.Regular(0o644))
+	h, f := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", metadata.Regular(0o644))
 	n.stored(t, f.ID)
 	r, err := n.Open(ctx, c, byName(n.fs.Root, "f", vfs.Overwrite, entity.ReadData))
 	if err != nil || r.File.Size != 0 || !bytes.Equal(r.Ref.Handle, h) {
 		t.Errorf("an overwriting open: size %d, %v; want 0", r.File.Size, err)
 	}
-	n.fs.Create(t, n.fs.Admin, n.fs.Root, "d", kvstore.Dir(0o755))
+	n.fs.Create(t, n.fs.Admin, n.fs.Root, "d", metadata.Dir(0o755))
 	if _, err := n.Open(ctx, c, byName(n.fs.Root, "d", vfs.Overwrite, entity.ReadData)); !errors.Is(err, vfs.ErrIsDir) {
 		t.Errorf("an overwriting open of a directory: %v, want ErrIsDir", err)
 	}
@@ -215,7 +215,7 @@ func TestStartServesTheShards(t *testing.T) {
 func TestALastCloseReleasesAnUnlinkedFile(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
-	home, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "home", kvstore.Dir(0o755))
+	home, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "home", metadata.Dir(0o755))
 	c := n.smbClient(t, "pc", n.fs.Admin.Principal)
 	r, err := n.Open(ctx, c, byName(home, "f", vfs.OpenOrCreate, entity.ReadData))
 	n.must(t, err)
@@ -239,7 +239,7 @@ func TestALastCloseReleasesAnUnlinkedFile(t *testing.T) {
 func TestAPendingReleaseRunsAfterARestart(t *testing.T) {
 	f := newFixture(t, nil)
 	f.must(t, f.Start(t.Context()))
-	_, file := f.fs.Create(t, f.fs.Admin, f.fs.Root, "f", kvstore.Regular(0o644))
+	_, file := f.fs.Create(t, f.fs.Admin, f.fs.Root, "f", metadata.Regular(0o644))
 	f.stored(t, file.ID)
 	if _, err := f.fs.Store.Namespace().Unlink(t.Context(), f.fs.Admin, f.fs.Root, []byte("f")); err != nil {
 		t.Fatal(err)
@@ -272,14 +272,14 @@ func TestPendingReleasesWaitOutGrace(t *testing.T) {
 	ctx := t.Context()
 	s.user(t, "alice", "1000", s.share, entity.AccessReadWrite)
 	c := s.nfs41(t, "host", 1000, 1)
-	h, file := f.fs.Create(t, f.fs.Admin, f.fs.Root, "f", kvstore.Regular(0o666))
+	h, file := f.fs.Create(t, f.fs.Admin, f.fs.Root, "f", metadata.Regular(0o666))
 	_, err := f.Open(ctx, c, vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: entity.ReadData})
 	f.must(t, err)
 	f.stored(t, file.ID)
 	if _, err := f.Unlink(ctx, proven(f.fs.Admin.Principal, inLab), vfs.Target{H: f.fs.Root}, []byte("f")); err != nil {
 		t.Fatal(err)
 	}
-	lh, _ := f.fs.Create(t, f.fs.Admin, f.fs.Root, "l", kvstore.Regular(0o666))
+	lh, _ := f.fs.Create(t, f.fs.Admin, f.fs.Root, "l", metadata.Regular(0o666))
 	o, err := f.Open(ctx, c, vfs.OpenRequest{H: lh, Disposition: vfs.OpenExisting, Access: entity.ReadData | entity.WriteData})
 	f.must(t, err)
 	span := []openstate.LockRange{{ByteRange: openstate.ByteRange{Offset: 0, Length: 10}, Exclusive: true}}
@@ -326,7 +326,7 @@ func TestADenyModeUnderAHandleLeaseIsBrokenFirst(t *testing.T) {
 	asAlice.Client = id
 	bob := n.smbClient(t, "build01", alice.Principal)
 	nfs := n.nfs41(t, "host", 1000, 9)
-	n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", kvstore.Regular(0o666))
+	n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", metadata.Regular(0o666))
 
 	req := byName(n.fs.Root, "f", vfs.OpenExisting, entity.ReadData)
 	req.Deny, req.Lease, req.Want = entity.WriteData, vfs.LeaseKey{1}, openstate.GrantRead|openstate.GrantHandle
@@ -349,7 +349,7 @@ func TestADenyModeUnderAHandleLeaseIsBrokenFirst(t *testing.T) {
 		t.Errorf("the write open retried once the holder closed: %v", err)
 	}
 
-	n.fs.Create(t, n.fs.Admin, n.fs.Root, "g", kvstore.Regular(0o666))
+	n.fs.Create(t, n.fs.Admin, n.fs.Root, "g", metadata.Regular(0o666))
 	plain := byName(n.fs.Root, "g", vfs.OpenExisting, entity.ReadData)
 	plain.Deny = entity.WriteData
 	_, err = n.Open(ctx, asAlice, plain)
@@ -365,7 +365,7 @@ func TestAnotherClientsCloseIsNotYours(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
 	alice := n.user(t, "alice", "1000", n.share, entity.AccessReadWrite)
-	n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", kvstore.Regular(0o666))
+	n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", metadata.Regular(0o666))
 	for name, pair := range map[string][2]vfs.Call{
 		"SMB":     {n.smbClient(t, "alice-pc", alice.Principal), n.smbClient(t, "build01", alice.Principal)},
 		"NFSv4.1": {n.nfs41(t, "a-host", 1000, 1), n.nfs41(t, "b-host", 1000, 2)},
@@ -391,11 +391,11 @@ func TestAMaximalOpenGetsDeleteThroughItsParent(t *testing.T) {
 	ctx := t.Context()
 	alice := n.user(t, "alice", "", n.share, entity.AccessReadWrite)
 	bob := n.user(t, "bob", "", n.share, entity.AccessReadWrite)
-	d, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "d", kvstore.Dir(0o755))
+	d, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "d", metadata.Dir(0o755))
 	files := n.fs.Store.Files()
-	_, err := files.SetAttrs(ctx, n.fs.Admin, d, entity.Attrs{}.WithOwner(alice.Principal))
+	_, err := files.SetAttrs(ctx, n.fs.Admin, d, entity.Attrs{}.WithOwner(alice.Principal), nil, nil)
 	n.must(t, err)
-	h, _ := n.fs.Create(t, n.fs.Admin, d, "f", kvstore.Regular(0o644))
+	h, _ := n.fs.Create(t, n.fs.Admin, d, "f", metadata.Regular(0o644))
 	asAlice := n.smbClient(t, "alice-pc", alice.Principal)
 	maximal := byName(d, "f", vfs.OpenExisting, vfs.MaximumAllowed)
 	r, err := n.Open(ctx, asAlice, maximal)
@@ -408,7 +408,7 @@ func TestAMaximalOpenGetsDeleteThroughItsParent(t *testing.T) {
 	if _, err := n.Open(ctx, n.smbClient(t, "build01", n.fs.Admin.Principal), denying); !errors.Is(err, vfs.ErrShareViolation) {
 		t.Errorf("an open denying delete beside the maximal open: %v, want ErrShareViolation", err)
 	}
-	_, err = files.SetAttrs(ctx, n.fs.Admin, d, entity.Attrs{}.WithOwner(bob.Principal))
+	_, err = files.SetAttrs(ctx, n.fs.Admin, d, entity.Attrs{}.WithOwner(bob.Principal), nil, nil)
 	n.must(t, err)
 	r, err = n.Open(ctx, asAlice, maximal)
 	if err != nil || r.MaximalAccess&entity.Delete != 0 {
@@ -432,10 +432,10 @@ func TestAReadOnlyShareStripsAMaximalOpen(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
 	alice := n.user(t, "alice", "", n.share, entity.AccessReadWrite)
-	d, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "d", kvstore.Dir(0o755))
-	_, err := n.fs.Store.Files().SetAttrs(ctx, n.fs.Admin, d, entity.Attrs{}.WithOwner(alice.Principal))
+	d, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "d", metadata.Dir(0o755))
+	_, err := n.fs.Store.Files().SetAttrs(ctx, n.fs.Admin, d, entity.Attrs{}.WithOwner(alice.Principal), nil, nil)
 	n.must(t, err)
-	n.fs.Create(t, n.fs.Admin, d, "f", kvstore.Regular(0o666))
+	n.fs.Create(t, n.fs.Admin, d, "f", metadata.Regular(0o666))
 	n.must(t, errOf(n.cp.PutExportPolicy(ctx, entity.ExportPolicy{Share: n.share, ReadOnly: true}, 0)))
 	asAlice := n.smbClient(t, "alice-pc", alice.Principal)
 	const readRow = entity.ReadData | entity.ReadNamedAttrs | entity.Execute | entity.ReadAttributes | entity.ReadACL | entity.Synchronize
@@ -453,7 +453,7 @@ func TestAReadOnlyShareStripsAMaximalOpen(t *testing.T) {
 func TestACreatingOpenIntoADeletePendingDirectoryIsRefused(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
-	d, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "d", kvstore.Dir(0o777))
+	d, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "d", metadata.Dir(0o777))
 	n.markDeletePending(t, "d", d)
 	n.user(t, "u", "1000", n.share, entity.AccessReadWrite)
 	for name, c := range map[string]vfs.Call{"SMB": n.smbClient(t, "pc", n.fs.Admin.Principal), "NFSv4": n.nfs41(t, "host", 1000, 1)} {
@@ -500,7 +500,7 @@ func TestDeleteOnCloseRunsAtTheLastClose(t *testing.T) {
 // counted against NTLM.
 func TestADeleteOnCloseRunsWhileNTLMIsOff(t *testing.T) {
 	reg := metrics.New("test", "test")
-	fx := kvstoretest.NewFS(t, memKV)
+	fx := metadatatest.NewFS(t, memKV)
 	srv, err := identitysrv.New(identitysrv.Deps{Store: fx.Store, Clock: sim.NewTestClock(time.Unix(0, 0)), Metrics: reg})
 	if err != nil {
 		t.Fatal(err)
@@ -569,7 +569,7 @@ func TestADisconnectReleasesAnOrphan(t *testing.T) {
 	ctx := t.Context()
 	c := n.smbClient(t, "pc", n.fs.Admin.Principal)
 	c.Session = vfs.SessionRef{ID: 1}
-	home, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "home", kvstore.Dir(0o755))
+	home, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "home", metadata.Dir(0o755))
 	r, err := n.Open(ctx, c, byName(home, "f", vfs.OpenOrCreate, entity.ReadData))
 	n.must(t, err)
 	n.stored(t, r.File.ID)
@@ -600,7 +600,7 @@ func TestABackupDeleteOnCloseAndItsRefusal(t *testing.T) {
 	for i, tc := range []struct{ backup, immutable bool }{{true, false}, {true, true}, {false, false}} {
 		n.must(t, errOf(n.cp.SetGrant(ctx, entity.ShareGrant{Share: n.share, Principal: alice.Principal, Access: entity.AccessAdmin}, grantVersion(t, n.cp, n.share, alice.Principal))))
 		dir := n.create(t, n.admin, n.fs.Root, string(rune('a'+i)), vfs.CreateDir).Handle
-		h, _ := n.fs.Create(t, n.fs.Admin, dir, "f", kvstore.Regular(0o644))
+		h, _ := n.fs.Create(t, n.fs.Admin, dir, "f", metadata.Regular(0o644))
 		_, err := n.fs.Store.Files().SetACL(ctx, n.fs.Admin, h, locked)
 		n.must(t, err)
 		req := byName(dir, "f", vfs.OpenExisting, entity.ReadData|entity.WriteNamedAttrs|entity.Delete)
@@ -621,7 +621,7 @@ func TestABackupDeleteOnCloseAndItsRefusal(t *testing.T) {
 		}
 		n.must(t, errOf(n.cp.SetGrant(ctx, entity.ShareGrant{Share: n.share, Principal: alice.Principal, Access: entity.AccessReadWrite}, grantVersion(t, n.cp, n.share, alice.Principal))))
 		if tc.immutable {
-			_, err := n.fs.Store.Files().SetAttrs(ctx, n.fs.Admin, dir, entity.Attrs{}.WithFlags(entity.FlagImmutable))
+			_, err := n.fs.Store.Files().SetAttrs(ctx, n.fs.Admin, dir, entity.Attrs{}.WithFlags(entity.FlagImmutable), nil, nil)
 			n.must(t, err)
 		}
 		before := testutil.ToFloat64(n.refusals)
@@ -723,7 +723,7 @@ func (n *names) second(t *testing.T, alice entity.User) (entity.ShareID, vfs.Han
 	n.must(t, errOf(n.cp.SetGrant(ctx, entity.ShareGrant{Share: b, Principal: alice.Principal, Access: entity.AccessReadWrite}, 0)))
 	root, _, err := n.fs.Store.Files().Root(ctx, n.fs.Admin, b)
 	n.must(t, err)
-	h, _ := n.fs.Create(t, n.fs.Admin, root, "disk", kvstore.Regular(0o666))
+	h, _ := n.fs.Create(t, n.fs.Admin, root, "disk", metadata.Regular(0o666))
 	return b, root, h
 }
 
@@ -736,7 +736,7 @@ func TestStartServesEveryShare(t *testing.T) {
 	b, bRoot, _ := n.second(t, alice)
 	pc := n.smbClient(t, "alice-pc", alice.Principal)
 	pc.Session = vfs.SessionRef{ID: 1}
-	n.fs.Create(t, n.fs.Admin, n.fs.Root, "disk", kvstore.Regular(0o666))
+	n.fs.Create(t, n.fs.Admin, n.fs.Root, "disk", metadata.Regular(0o666))
 	opens := []struct {
 		share  entity.ShareID
 		root   vfs.Handle
@@ -770,7 +770,7 @@ func TestAShareAddedWhileServingIsServed(t *testing.T) {
 	ctx := t.Context()
 	alice := n.user(t, "alice", "", n.share, entity.AccessReadWrite)
 	pc := n.smbClient(t, "alice-pc", alice.Principal)
-	n.fs.Create(t, n.fs.Admin, n.fs.Root, "disk", kvstore.Regular(0o666))
+	n.fs.Create(t, n.fs.Admin, n.fs.Root, "disk", metadata.Regular(0o666))
 	if _, err := n.Open(ctx, pc, byName(n.fs.Root, "disk", vfs.OpenExisting, entity.ReadData)); err != nil {
 		t.Fatal(err)
 	}
@@ -801,7 +801,7 @@ func TestAReleaseIsMarkedFirst(t *testing.T) {
 	for _, held := range []bool{true, false} {
 		m := &failMark{held: held}
 		n.marks = m
-		_, f := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", kvstore.Regular(0o644))
+		_, f := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", metadata.Regular(0o644))
 		n.stored(t, f.ID)
 		_, err := n.Unlink(ctx, n.admin, vfs.Target{H: n.fs.Root}, []byte("f"))
 		n.must(t, err)
@@ -821,7 +821,7 @@ func TestAReleaseOfAnOpenFileFindsItHeld(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
 	c := n.smbClient(t, "pc", n.fs.Admin.Principal)
-	_, f := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", kvstore.Regular(0o644))
+	_, f := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", metadata.Regular(0o644))
 	n.stored(t, f.ID)
 	_, err := n.Open(ctx, c, byName(n.fs.Root, "f", vfs.OpenExisting, entity.ReadData))
 	n.must(t, err)
@@ -860,8 +860,8 @@ func TestADelegationOnNoSessionIsNotYours(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
 	n.user(t, "alice", "1000", n.share, entity.AccessReadWrite)
-	d, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "d", kvstore.Dir(0o777))
-	n.fs.Create(t, n.fs.Admin, d, "f", kvstore.Regular(0o666))
+	d, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "d", metadata.Dir(0o777))
+	n.fs.Create(t, n.fs.Admin, d, "f", metadata.Regular(0o666))
 	c := n.nfs41(t, "a-host", 1000, 1)
 	q := byName(d, "f", vfs.OpenExisting, entity.ReadData|entity.WriteData)
 	q.Want = vfs.GrantRead | vfs.GrantWrite
@@ -964,7 +964,7 @@ func TestAFailedReleaseAfterADeleteOnCloseIsNoRefusal(t *testing.T) {
 func TestAFailedOverwriteOfAnUnlinkedFileReleasesIt(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
-	h, file := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", kvstore.Regular(0o644))
+	h, file := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", metadata.Regular(0o644))
 	n.stored(t, file.ID)
 	_, err := n.fs.Store.Namespace().Unlink(ctx, n.fs.Admin, n.fs.Root, []byte("f"))
 	n.must(t, err)
@@ -1025,13 +1025,13 @@ func TestEachFailedStartStepLeavesItBuilt(t *testing.T) {
 		t.Run(step, func(t *testing.T) {
 			ctx := t.Context()
 			db := &failKV{}
-			fx := kvstoretest.NewFS(t, func(tb testing.TB) kv.KV { db.KV = memKV(tb); return db })
+			fx := metadatatest.NewFS(t, func(tb testing.TB) kv.KV { db.KV = memKV(tb); return db })
 			cp := fx.Store.ControlPlane()
 			live := entity.Share{ID: entity.NewShareID(), Name: "b", Path: "/b", Root: entity.NewFileID()}
 			clock := sim.NewTestClock(time.Unix(0, 0))
 			tab, err := openstate.New(openstate.Deps{Records: fx.Store, Clients: fx.Store.Clients(), Opens: fx.Store.Opens(), Node: entity.NodeID{15: 1}, Clock: clock, Rand: rand.Reader})
 			s, err2 := New(Deps{Meta: fx.Store, Open: tab, Engine: contentOver(clock, fx.Store, live.ID), Identity: identitymem.New(t, fx.Store)})
-			if err := errors.Join(err, err2, errOf(kvstoretest.CreateShare(t.Context(), cp, live)), cp.DeleteShare(ctx, fx.Share.ID, entity.SnapshotsRefuse, 1)); err != nil {
+			if err := errors.Join(err, err2, errOf(metadatatest.CreateShare(t.Context(), cp, live)), cp.DeleteShare(ctx, fx.Share.ID, entity.SnapshotsRefuse, 1)); err != nil {
 				t.Fatal(err)
 			}
 			if err := tab.Start(ctx, s, s.Admission); err != nil {
@@ -1093,7 +1093,7 @@ func TestAShareWhoseServeFailsFailsAlone(t *testing.T) {
 	ctx := t.Context()
 	alice := n.user(t, "alice", "", n.share, entity.AccessReadWrite)
 	pc := n.smbClient(t, "alice-pc", alice.Principal)
-	n.fs.Create(t, n.fs.Admin, n.fs.Root, "disk", kvstore.Regular(0o666))
+	n.fs.Create(t, n.fs.Admin, n.fs.Root, "disk", metadata.Regular(0o666))
 	rec := &failRecovery{Recovery: n.recovery, served: map[entity.ShareID]int{}}
 	n.recovery = rec
 	rec.set(errors.New("boom"))
@@ -1116,7 +1116,7 @@ func TestAShareWhoseServeFailsFailsAlone(t *testing.T) {
 func TestACreatingOpenTakesItsLocksInOrder(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
-	home, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "home", kvstore.Dir(0o755))
+	home, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "home", metadata.Dir(0o755))
 	c := n.smbClient(t, "pc", n.fs.Admin.Principal)
 	for i := range 300 {
 		name := fmt.Sprint("f", i)
@@ -1171,7 +1171,7 @@ func (p *probing) Open(ctx context.Context, who openstate.Caller, f openstate.Fi
 func TestACreatingOpenHoldsTheNewFilesLock(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
-	home, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "home", kvstore.Dir(0o755))
+	home, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "home", metadata.Dir(0o755))
 	p := &probing{Opens: n.opens, locks: &n.locks}
 	n.opens = p
 	c := n.smbClient(t, "pc", n.fs.Admin.Principal)
@@ -1189,7 +1189,7 @@ func TestACreatingOpenHoldsTheNewFilesLock(t *testing.T) {
 func TestAnOpenWhoseAnswerFailsIsClosed(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
-	h, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", kvstore.Regular(0o666))
+	h, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", metadata.Regular(0o666))
 	n.fail(contenttest.OpOverlay, errors.New("overlay lost"))
 	req := vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: entity.ReadData, Deny: entity.ReadData | entity.WriteData | entity.Delete}
 	if _, err := n.Open(ctx, n.smbClient(t, "pc", n.fs.Admin.Principal), req); err == nil {
@@ -1209,8 +1209,8 @@ func TestAnOpenWhoseAnswerFailsIsClosed(t *testing.T) {
 func TestAFailedOpenOfANumberingOwnerIsClosed(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
-	g, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "g", kvstore.Regular(0o666))
-	h, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "h", kvstore.Regular(0o666))
+	g, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "g", metadata.Regular(0o666))
+	h, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "h", metadata.Regular(0o666))
 	n.user(t, "carol", "4321", n.share, entity.AccessReadWrite)
 	c := n.nfs41(t, "v40", 4321, 0) // on no session, as NFSv4.0
 	owner := openstate.LockOwner{Client: c.Client, Name: []byte("open-owner")}
@@ -1238,7 +1238,7 @@ func TestAFailedOpenOfANumberingOwnerIsClosed(t *testing.T) {
 func TestAFailedReconnectIsClosed(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
-	h, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", kvstore.Regular(0o666))
+	h, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", metadata.Regular(0o666))
 	pc := n.smbClient(t, "pc", n.fs.Admin.Principal)
 	pc.Session = vfs.SessionRef{ID: 1}
 	req := vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: entity.ReadData, Deny: entity.ReadData | entity.WriteData | entity.Delete}
@@ -1291,7 +1291,7 @@ func (o *ending) Reconnect(ctx context.Context, who openstate.Caller, id entity.
 func TestAReconnectOutlivesItsCall(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
-	h, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", kvstore.Regular(0o644))
+	h, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", metadata.Regular(0o644))
 	pc := n.smbClient(t, "pc", n.fs.Admin.Principal)
 	pc.Session = vfs.SessionRef{ID: 1}
 	req := vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: entity.ReadData}
@@ -1332,7 +1332,7 @@ func TestACreatingOpenAsksSystemSecurityOfAnAdmin(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
 	alice := n.user(t, "alice", "", n.share, entity.AccessReadWrite)
-	d, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "d", kvstore.Dir(0o777))
+	d, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "d", metadata.Dir(0o777))
 	req := byName(d, "f", vfs.CreateNew, entity.ReadData|entity.SystemSecurity)
 	if _, err := n.Open(ctx, n.smbClient(t, "pc", alice.Principal), req); !errors.Is(err, vfs.ErrAccess) {
 		t.Errorf("alice's creating open asking system security: %v, want ErrAccess", err)
@@ -1351,7 +1351,7 @@ func TestACreatingOpenAsksOnlyNamedRights(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
 	bob := n.user(t, "bob", "", n.share, entity.AccessReadWrite)
-	d, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "pub", kvstore.Dir(0o777))
+	d, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "pub", metadata.Dir(0o777))
 	if _, err := n.Open(ctx, n.smbClient(t, "pc", bob.Principal), byName(d, "f", vfs.CreateNew, entity.ReadData|0x10000000)); !errors.Is(err, vfs.ErrAccess) {
 		t.Errorf("a creating open asking 0x10000000: %v, want ErrAccess", err)
 	}
@@ -1366,7 +1366,7 @@ func TestACreatingOpenAsksOnlyNamedRights(t *testing.T) {
 func TestABackupOpensMaximalAccessIsUnprivileged(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
-	h, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", kvstore.Regular(0o644))
+	h, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", metadata.Regular(0o644))
 	locked := entity.ACL{Entries: []entity.ACE{{Type: entity.ACEDeny, Mask: entity.EntryRights, Who: entity.Everyone}}}
 	_, err := n.fs.Store.Files().SetACL(ctx, n.fs.Admin, h, locked)
 	n.must(t, err)
@@ -1397,7 +1397,7 @@ func TestADeleteOnCloseWithoutIntentIsUnprivileged(t *testing.T) {
 	ctx := t.Context()
 	c := n.smbClient(t, "pc", n.fs.Admin.Principal)
 	d := n.create(t, n.admin, n.fs.Root, "d", vfs.CreateDir).Handle
-	n.fs.Create(t, n.fs.Admin, d, "f", kvstore.Regular(0o644))
+	n.fs.Create(t, n.fs.Admin, d, "f", metadata.Regular(0o644))
 	doc := byName(d, "f", vfs.OpenExisting, entity.ReadData|entity.Delete)
 	doc.DeleteOnClose = true
 	r, err := n.Open(ctx, c, doc)
@@ -1425,8 +1425,8 @@ func TestAnAdminsOpenWithoutIntentIsUnprivilegedThroughout(t *testing.T) {
 	alice := n.user(t, "alice", "", n.share, entity.AccessAdmin)
 	bob := n.user(t, "bob", "", n.share, entity.AccessReadWrite)
 	c := n.smbClient(t, "alice-pc", alice.Principal)
-	d, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "locked", kvstore.Dir(0o777))
-	n.fs.Create(t, n.fs.Admin, d, "old", kvstore.Regular(0o644))
+	d, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "locked", metadata.Dir(0o777))
+	n.fs.Create(t, n.fs.Admin, d, "old", metadata.Regular(0o644))
 	deny := entity.ACL{Entries: []entity.ACE{{Type: entity.ACEDeny, Mask: entity.EntryRights, Who: entity.Everyone}}}
 	_, err := n.fs.Store.Files().SetACL(ctx, n.fs.Admin, d, deny)
 	n.must(t, err)
@@ -1436,14 +1436,14 @@ func TestAnAdminsOpenWithoutIntentIsUnprivilegedThroughout(t *testing.T) {
 	if _, err := n.Open(ctx, c, byName(d, "old", vfs.OpenExisting, entity.ReadData)); !errors.Is(err, vfs.ErrAccess) {
 		t.Errorf("an open by name through a directory denying everyone: %v, want ErrAccess", err)
 	}
-	pub, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "pub", kvstore.Dir(0o777))
+	pub, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "pub", metadata.Dir(0o777))
 	req := byName(pub, "bobs", vfs.CreateNew, entity.ReadData)
 	req.Create.Attrs = req.Create.Attrs.WithOwner(bob.Principal)
 	if _, err := n.Open(ctx, c, req); !errors.Is(err, vfs.ErrPerm) {
 		t.Errorf("a creating open naming bob its owner: %v, want ErrPerm", err)
 	}
-	h, _ := n.fs.Create(t, n.fs.Admin, pub, "prog", kvstore.Regular(0o777))
-	_, err = n.fs.Store.Files().SetAttrs(ctx, n.fs.Admin, h, entity.Attrs{}.WithMode(0o4777))
+	h, _ := n.fs.Create(t, n.fs.Admin, pub, "prog", metadata.Regular(0o777))
+	_, err = n.fs.Store.Files().SetAttrs(ctx, n.fs.Admin, h, entity.Attrs{}.WithMode(0o4777), nil, nil)
 	n.must(t, err)
 	if _, err := n.Open(ctx, c, byName(pub, "prog", vfs.Overwrite, entity.WriteData)); err != nil {
 		t.Fatal(err)
@@ -1456,7 +1456,7 @@ func TestAnAdminsOpenWithoutIntentIsUnprivilegedThroughout(t *testing.T) {
 	if _, err := n.Open(ctx, c, in); err != nil {
 		t.Errorf("a backup-intent creating open in a directory denying everyone: %v, want granted", err)
 	}
-	locked, _ := n.fs.Create(t, n.fs.Admin, pub, "locked-file", kvstore.Regular(0o644))
+	locked, _ := n.fs.Create(t, n.fs.Admin, pub, "locked-file", metadata.Regular(0o644))
 	_, err = n.fs.Store.Files().SetACL(ctx, n.fs.Admin, locked, deny)
 	n.must(t, err)
 	if _, err := n.Open(ctx, c, vfs.OpenRequest{H: locked, Disposition: vfs.OpenExisting, Access: entity.ReadData}); !errors.Is(err, vfs.ErrAccess) {
@@ -1474,7 +1474,7 @@ func TestAnAdminsOpenWithoutIntentIsUnprivilegedThroughout(t *testing.T) {
 func TestAnNFSOpenIsDecidedWithThePrivilege(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
-	h, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", kvstore.Regular(0o644))
+	h, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", metadata.Regular(0o644))
 	locked := entity.ACL{Entries: []entity.ACE{{Type: entity.ACEDeny, Mask: entity.EntryRights, Who: entity.Everyone}}}
 	_, err := n.fs.Store.Files().SetACL(ctx, n.fs.Admin, h, locked)
 	n.must(t, err)
@@ -1512,7 +1512,7 @@ func (m *cancelling) Releasing(ctx context.Context, f openstate.FileKey) (func(b
 func TestALastClosesReleaseOutlivesItsCall(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
-	home, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "home", kvstore.Dir(0o755))
+	home, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "home", metadata.Dir(0o755))
 	c := n.smbClient(t, "pc", n.fs.Admin.Principal)
 	r, err := n.Open(ctx, c, byName(home, "f", vfs.OpenOrCreate, entity.ReadData))
 	n.must(t, err)
@@ -1552,7 +1552,7 @@ func TestALastCloseAnswersOnceItsReleaseRan(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
 	c := n.smbClient(t, "pc", n.fs.Admin.Principal)
-	home, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "home", kvstore.Dir(0o755))
+	home, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "home", metadata.Dir(0o755))
 	r, err := n.Open(ctx, c, byName(home, "f", vfs.OpenOrCreate, entity.ReadData))
 	n.must(t, err)
 	n.stored(t, r.File.ID)
@@ -1574,7 +1574,7 @@ func TestADeleteOnClosesReleaseOutlivesItsCall(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
 	c := n.smbClient(t, "pc", n.fs.Admin.Principal)
-	_, f := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", kvstore.Regular(0o666))
+	_, f := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", metadata.Regular(0o666))
 	n.stored(t, f.ID)
 	doc := byName(n.fs.Root, "f", vfs.OpenExisting, entity.ReadData|entity.Delete)
 	doc.DeleteOnClose, doc.Backup = true, true
@@ -1595,7 +1595,7 @@ func TestADeleteOnClosesReleaseOutlivesItsCall(t *testing.T) {
 func TestAnUnlinksReleaseOutlivesItsCall(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
-	_, f := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", kvstore.Regular(0o644))
+	_, f := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", metadata.Regular(0o644))
 	n.stored(t, f.ID)
 	call, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -1705,7 +1705,7 @@ func TestATimedOutDurableOpenReleasesItsUnlinkedFile(t *testing.T) {
 	ctx := t.Context()
 	alice := n.user(t, "alice", "", n.share, entity.AccessReadWrite)
 	n.second(t, alice) // "b", listed before "data"
-	h, f := n.fs.Create(t, n.fs.Admin, n.fs.Root, "disk", kvstore.Regular(0o666))
+	h, f := n.fs.Create(t, n.fs.Admin, n.fs.Root, "disk", metadata.Regular(0o666))
 	n.stored(t, f.ID)
 	pc := n.smbClient(t, "alice-pc", alice.Principal)
 	pc.Session = vfs.SessionRef{ID: 1}
@@ -1713,7 +1713,7 @@ func TestATimedOutDurableOpenReleasesItsUnlinkedFile(t *testing.T) {
 	req.Durability, req.Timeout = entity.DurabilityPersistent, time.Minute
 	_, err := n.Open(ctx, pc, req)
 	n.must(t, err)
-	_, x := n.fs.Create(t, n.fs.Admin, n.fs.Root, "x", kvstore.Regular(0o644))
+	_, x := n.fs.Create(t, n.fs.Admin, n.fs.Root, "x", metadata.Regular(0o644))
 	n.stored(t, x.ID)
 	_, err = n.fs.Store.Namespace().Unlink(ctx, n.fs.Admin, n.fs.Root, []byte("x"))
 	n.must(t, err)
@@ -1744,7 +1744,7 @@ func TestEachStartsGraceWaitsForANewCompletion(t *testing.T) {
 	ctx := t.Context()
 	s.user(t, "alice", "1000", s.share, entity.AccessReadWrite)
 	c := s.nfs41(t, "host", 1000, 1)
-	h, _ := f.fs.Create(t, f.fs.Admin, f.fs.Root, "f", kvstore.Regular(0o666))
+	h, _ := f.fs.Create(t, f.fs.Admin, f.fs.Root, "f", metadata.Regular(0o666))
 	_, err := f.Open(ctx, c, vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: entity.ReadData})
 	f.must(t, err)
 	g := f
@@ -1765,7 +1765,7 @@ func TestAnOverwritingOpenAsksWriteData(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
 	alice := n.user(t, "alice", "", n.share, entity.AccessReadWrite)
-	n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", kvstore.Regular(0o644))
+	n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", metadata.Regular(0o644))
 	truncated := false
 	n.on(contenttest.OpTruncate, func(entity.FileID) { truncated = true })
 	c := n.smbClient(t, "pc", alice.Principal)
@@ -1781,14 +1781,14 @@ func TestABackupIntentWithoutThePrivilegeGrantsNone(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
 	alice := n.user(t, "alice", "", n.share, entity.AccessReadWrite)
-	d, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "d", kvstore.Dir(0o777))
-	n.fs.Create(t, n.fs.Admin, d, "f", kvstore.Regular(0o666))
+	d, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "d", metadata.Dir(0o777))
+	n.fs.Create(t, n.fs.Admin, d, "f", metadata.Regular(0o666))
 	c := n.smbClient(t, "pc", alice.Principal)
 	req := byName(d, "f", vfs.OpenExisting, entity.ReadData|entity.Delete)
 	req.DeleteOnClose, req.Backup = true, true
 	r, err := n.Open(ctx, c, req)
 	n.must(t, err)
-	_, err = n.fs.Store.Files().SetAttrs(ctx, n.fs.Admin, d, entity.Attrs{}.WithMode(0o755))
+	_, err = n.fs.Store.Files().SetAttrs(ctx, n.fs.Admin, d, entity.Attrs{}.WithMode(0o755), nil, nil)
 	n.must(t, err)
 	before := testutil.ToFloat64(n.refusals)
 	if _, err := n.Close(ctx, c, r.Ref, vfs.Seqs{}); err != nil {
@@ -1807,7 +1807,7 @@ func TestACreatingOpenIsGrantedWhatItAsks(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
 	alice := n.user(t, "alice", "", n.share, entity.AccessReadWrite)
-	d, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "d", kvstore.Dir(0o777))
+	d, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "d", metadata.Dir(0o777))
 	c := n.smbClient(t, "pc", alice.Principal)
 	req := byName(d, "ro", vfs.CreateNew, entity.ReadData|entity.WriteData)
 	req.Create.Attrs = entity.Attrs{}.WithMode(0o444)
@@ -1822,7 +1822,7 @@ func TestACreatingOpenIsGrantedWhatItAsks(t *testing.T) {
 func TestEachDispositionOpensCreatesOrTruncates(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
-	home, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "home", kvstore.Dir(0o755))
+	home, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "home", metadata.Dir(0o755))
 	c := n.smbClient(t, "pc", n.fs.Admin.Principal)
 	for _, tc := range []struct {
 		d                  vfs.Disposition
@@ -1832,7 +1832,7 @@ func TestEachDispositionOpensCreatesOrTruncates(t *testing.T) {
 		{vfs.Overwrite, true, false}, {vfs.OverwriteOrCreate, true, true}, {vfs.Supersede, true, true},
 	} {
 		name := fmt.Sprint("f", tc.d)
-		h, f := n.fs.Create(t, n.fs.Admin, home, name, kvstore.Regular(0o644))
+		h, f := n.fs.Create(t, n.fs.Admin, home, name, metadata.Regular(0o644))
 		n.stored(t, f.ID)
 		r, err := n.Open(ctx, c, byName(home, name, tc.d, entity.ReadData))
 		switch {
@@ -1870,12 +1870,53 @@ func TestAnOpenInThePseudoFilesystemIsRefused(t *testing.T) {
 	}
 }
 
+// An open asking a regular file alone, of a directory and of a FIFO, is
+// refused for the type before open state records it: its deny holds
+// nothing, so another client's open of the same file, which asks no regular
+// file alone, is served beside it; and each refusal still moves its numbered
+// owner, whose next open at the refused number is BadSeqID and at the number
+// after it served.
+func TestAnOpenOfARegularFileAloneRecordsNoOtherType(t *testing.T) {
+	s, h := newHolders(t)
+	ctx := t.Context()
+	d, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "d", metadata.Dir(0o777))
+	fifo, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "fifo", metadata.Device(entity.FIFO, 0o666, entity.DeviceID{}))
+	v40 := s.nfs41(t, "v40", 1000, 0)
+	s.confirmed(t, v40, h, entity.ReadData) // the owner's numbers 1 and 2
+	other := s.nfs41(t, "other40", 1001, 0)
+	oo := vfs.LockOwner{Client: v40.Client, Name: []byte("oo")}
+	for i, c := range []struct {
+		name string
+		h    vfs.Handle
+		want error
+	}{{"a directory", d, &vfs.TypeError{Err: vfs.ErrIsDir}}, {"a FIFO", fifo, &vfs.TypeError{Err: vfs.ErrInvalid}}} {
+		n := uint32(3 + 2*i)
+		_, err := s.Open(ctx, v40, vfs.OpenRequest{H: c.h, Disposition: vfs.OpenExisting, Access: entity.ReadData,
+			Deny: entity.ReadData | entity.WriteData, RegularOnly: true, Owner: oo, Seqs: seqAt(n)})
+		if !errors.Is(err, c.want) {
+			t.Fatalf("an open of %s asking a regular file alone, at %d: %v, want %v", c.name, n, err, c.want)
+		}
+		if _, err := s.Open(ctx, other, vfs.OpenRequest{H: c.h, Disposition: vfs.OpenExisting, Access: entity.ReadData}); err != nil {
+			t.Errorf("another client's open of %s after the refused one denying read and write: %v, want served", c.name, err)
+		}
+		for _, at := range []struct {
+			n    uint32
+			want error
+		}{{n, badSeqID}, {n + 1, nil}} {
+			_, err := s.Open(ctx, v40, vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: entity.ReadData, Owner: oo, Seqs: seqAt(at.n)})
+			if (at.want == nil) != (err == nil) || at.want != nil && !errors.Is(err, at.want) {
+				t.Errorf("the owner's next open at %d, after its open of %s refused at %d: %v, want %v", at.n, c.name, n, err, at.want)
+			}
+		}
+	}
+}
+
 // V17: a rename over a file no open holds releases the file it replaced.
 func TestARenameOverAFileReleasesIt(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
-	n.fs.Create(t, n.fs.Admin, n.fs.Root, "a", kvstore.Regular(0o644))
-	_, dst := n.fs.Create(t, n.fs.Admin, n.fs.Root, "b", kvstore.Regular(0o644))
+	n.fs.Create(t, n.fs.Admin, n.fs.Root, "a", metadata.Regular(0o644))
+	_, dst := n.fs.Create(t, n.fs.Admin, n.fs.Root, "b", metadata.Regular(0o644))
 	n.stored(t, dst.ID)
 	if _, err := n.Rename(ctx, n.admin, vfs.Target{H: n.fs.Root}, []byte("a"), n.fs.Root, []byte("b"), false); err != nil {
 		t.Fatal(err)
@@ -1898,7 +1939,7 @@ func TestADeleteOnCloseLeavesANameThatMoved(t *testing.T) {
 	if _, err := n.Unlink(ctx, n.admin, vfs.Target{H: n.fs.Root}, []byte("f")); err != nil {
 		t.Fatal(err)
 	}
-	_, other := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", kvstore.Regular(0o644))
+	_, other := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", metadata.Regular(0o644))
 	if _, err := n.Close(ctx, c, r.Ref, vfs.Seqs{}); err != nil {
 		t.Fatal(err)
 	}
@@ -1978,8 +2019,8 @@ func TestASetIDFileIsOfferedNoWriteCaching(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
 	n.user(t, "alice", "1000", n.share, entity.AccessReadWrite)
-	n.fs.Create(t, n.fs.Admin, n.fs.Root, "plain", kvstore.Regular(0o666))
-	n.fs.Create(t, n.fs.Admin, n.fs.Root, "prog", kvstore.Regular(0o4777))
+	n.fs.Create(t, n.fs.Admin, n.fs.Root, "plain", metadata.Regular(0o666))
+	n.fs.Create(t, n.fs.Admin, n.fs.Root, "prog", metadata.Regular(0o4777))
 	c := n.nfs41(t, "a-host", 1000, 1)
 	for name, want := range map[string]bool{"plain": true, "prog": false} {
 		q := byName(n.fs.Root, name, vfs.OpenExisting, entity.ReadData|entity.WriteData)
@@ -1998,7 +2039,7 @@ func TestAnAddedShareIsServedByTheFirstCallThatSeesIt(t *testing.T) {
 	ctx := t.Context()
 	alice := n.user(t, "alice", "", n.share, entity.AccessReadWrite)
 	pc := n.smbClient(t, "alice-pc", alice.Principal)
-	n.fs.Create(t, n.fs.Admin, n.fs.Root, "disk", kvstore.Regular(0o666))
+	n.fs.Create(t, n.fs.Admin, n.fs.Root, "disk", metadata.Regular(0o666))
 	rec := &failRecovery{Recovery: n.recovery, served: map[entity.ShareID]int{}}
 	n.recovery = rec
 	b, _, _ := n.second(t, alice)
@@ -2049,7 +2090,7 @@ func TestARetryUnderWayAtStopIsRefused(t *testing.T) {
 func TestTwoReleasesOfOneFileDeleteItOnce(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
-	_, f := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", kvstore.Regular(0o644))
+	_, f := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", metadata.Regular(0o644))
 	n.stored(t, f.ID)
 	// The first Delete waits for open to close; each is counted as it
 	// passes through to the engine, whose release reaches the store.

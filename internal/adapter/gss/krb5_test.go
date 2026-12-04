@@ -69,6 +69,28 @@ func firstToken(t *testing.T, init gss.Mechanism) []byte {
 	return tok
 }
 
+// An AP-REQ that leaves mutual-required clear, as rpc.gssd's does, completes
+// in one Step with no token out and a context under the ticket's session key:
+// RFC 4120 §3.2.4 returns an AP-REP only when mutual authentication is
+// required, and an initiator that asked for none holds its context complete
+// and refuses a reply token. Catches an AP-REP sent regardless.
+func TestKerberosAnswersNoTokenWithoutMutual(t *testing.T) {
+	f := newFixture(t)
+	init, session := f.initiator(t, identitytest.TicketOpts{Client: "admin", End: now.Add(8 * time.Hour), NoMutual: true})
+	mech := gss.Kerberos(f.svc, nfsStep)
+	out, done, err := mech.Step(t.Context(), firstToken(t, init))
+	if err != nil || !done {
+		t.Fatalf("Step = done %v, %v; want done", done, err)
+	}
+	if len(out) != 0 {
+		t.Errorf("the token out = %x, want none: the initiator asked for no mutual authentication", out)
+	}
+	c := mech.Context()
+	if c == nil || !bytes.Equal(c.Keys.Session, session.KeyValue) || len(c.Keys.APRep) != 0 {
+		t.Fatalf("Context = %+v, want the ticket's session key %x and no AP-REP", c, session.KeyValue)
+	}
+}
+
 // An AP-REQ for nfs/ completes in one Step through memory's SignIn: done, an
 // AP-REP the initiator accepts, and a Context naming the ticket's principal
 // with SignIn's keys, the context key RFC 18 §3.1 names. Catches a context

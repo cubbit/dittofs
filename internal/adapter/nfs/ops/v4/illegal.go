@@ -6,8 +6,9 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/core"
 )
 
-// illegalArgs is ILLEGAL's arguments: every byte left in the COMPOUND after
-// an operation code no minor version defines.
+// illegalArgs is ILLEGAL's arguments, and those of every operation this
+// server does not serve: every byte left in the COMPOUND after its operation
+// code.
 type illegalArgs []byte
 
 // DecodeWire takes every byte it is handed.

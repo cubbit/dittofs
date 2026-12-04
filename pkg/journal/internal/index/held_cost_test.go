@@ -108,6 +108,13 @@ func TestHeldCostGrowsLogarithmically(t *testing.T) {
 	t.Logf("comparisons at 10^3: %+v", small)
 	t.Logf("comparisons at 10^6: %+v", large)
 	const ratio = 2.5
+	mid := measureHeldCosts(150_000)
+	// The RFC §3.3 example's size, held between the two: a file of about
+	// 150,000 extents is where a report that scanned the file's others
+	// would show, and its per-descent cost keeps the same absolute bound.
+	if name := "report"; mid.report > 10*1.25*math.Log2(150_000) {
+		t.Errorf("%s: %.1f comparisons at 150,000 extents, above %.1f for 10 descents", name, mid.report, 10*1.25*math.Log2(150_000))
+	}
 	for _, c := range []struct {
 		name         string
 		small, large float64

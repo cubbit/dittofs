@@ -37,6 +37,7 @@ var tools = map[string]map[string]string{
 	"dm-flakey":      {"linux": "dmsetup"},
 	"knfsd":          {"linux": "exportfs"},
 	"fio":            {"linux": "fio", "darwin": "fio"},
+	"gss-client":     {"linux": "gss-client"},
 }
 
 // debian names the Debian and Ubuntu package holding a tool's program, where
@@ -47,6 +48,7 @@ var debian = map[string]string{
 	"nfs4-acl-tools": "nfs4-acl-tools",
 	"kerberos":       "krb5-user",
 	"knfsd":          "nfs-kernel-server",
+	"gss-client":     "krb5-gss-samples",
 }
 
 // inDtc are the tools the dtc image installs.

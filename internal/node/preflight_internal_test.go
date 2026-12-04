@@ -21,11 +21,11 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/raw"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/sim"
 )
 
@@ -904,7 +904,7 @@ func setKey(t *testing.T, db kv.KV, key, value []byte) {
 	}
 }
 
-// kvRows are the KV rows: each of kvstore.Open's answers, classified.
+// kvRows are the KV rows: each of metadata.Open's answers, classified.
 func kvRows() []kvRow {
 	return []kvRow{
 		{name: "an empty store is not initialised", want: ErrNotInitialised},
@@ -923,7 +923,7 @@ func kvRows() []kvRow {
 		{
 			name: "an initialised store passes",
 			store: func(t *testing.T, db kv.KV) {
-				if err := kvstore.Init(t.Context(), db, [16]byte(kvInstall)); err != nil {
+				if err := metadata.Init(t.Context(), db, [16]byte(kvInstall)); err != nil {
 					t.Fatalf("initialise the store: %v", err)
 				}
 			},
@@ -935,9 +935,9 @@ func kvRows() []kvRow {
 			journal: true,
 			store: func(t *testing.T, db kv.KV) {
 				// codec version 1, the format, no fold rules.
-				setKey(t, db, keys.Format, append(binary.BigEndian.AppendUint64([]byte{1}, kvstore.MaxFormat+1), 0))
-				if _, err := kvstore.Open(t.Context(), db); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("format %d,", kvstore.MaxFormat+1)) {
-					t.Fatalf("kvstore.Open over the planted record: %v, want it refusing format %d", err, kvstore.MaxFormat+1)
+				setKey(t, db, keys.Format, append(binary.BigEndian.AppendUint64([]byte{1}, metadata.MaxFormat+1), 0))
+				if _, err := metadata.Open(t.Context(), db); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("format %d,", metadata.MaxFormat+1)) {
+					t.Fatalf("metadata.Open over the planted record: %v, want it refusing format %d", err, metadata.MaxFormat+1)
 				}
 			},
 		},

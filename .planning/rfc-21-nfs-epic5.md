@@ -144,7 +144,8 @@ rows named in §3.
 - **S0**, the shared test pieces of the RFC 22 implementation plan's epic 2: `vfstest.Mutations`,
   `adaptertest/golden`, the import test's call-site rules.
 - **S2**, NFS's test foundations in CI, after E2 and S0: what this epic starts from.
-- **S4**, an NFSv4.1 session over loopback, after E3, E5 and E8.
+- **S4**, an NFSv4.1 session over loopback, after E8's T8.8, which needs E3's T3.2, E5's T5.4, T5.8
+  and T5.9, and E8's T8.6 and T8.7.
 - **S6a**, `Spell`, `Find` and resolution in the service (RFC 18's implementation plan's S2),
   which already holds on `feat/storage-v2`: `SchemeUID` and `SchemeGID` answer on `memory.New`,
   while `SchemeOwner` answers `ErrInvalid` until E7's T7.2.
@@ -256,7 +257,7 @@ the numbers are not in order and no number is missing.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R51 | The all-zeros stateid, `other` and `seqid` both zero, is an anonymous open, `Read` and `Write` on `vfs.Anonymous(h)`, checked per operation against deny modes; the all-ones stateid, `other` and `seqid` both all ones, is anonymous for `READ` and for a `SETATTR` not setting `size`, as RFC 8881 has it, and refused for `WRITE` and for a `SETATTR` setting `size` (D3); any other stateid whose `other` is all zeros or all ones is `NFS4ERR_BAD_STATEID`, the current stateid (`other` zero, `seqid` one) among them until E9 serves it | MUST | RFC 21 §5.2 (special stateids), App. D; RFC 8881 §8.2.3 (read) | T5.5, T5.8 |
-| R52 | A `READ` is clamped by its row's `Bound` hook to what is left of the record cap, answered as a short read, never below one byte; in a session the hook also lowers its room by what the session's `ca_maxresponsesize`, copied into `Request.State`, falls short of the cap and by one result head, 8 bytes, per member after `SEQUENCE`, which no bound counts | MUST | RFC 21 §2.3; RFC 20 §4.3, §4.7 (`Invocation.Bound`) | T5.8 |
+| R52 | A `READ` is clamped by its row's `Bound` hook to what is left of the record cap, every member's result head counted by core, answered as a short read, never below one byte; in a session the hook also lowers its room by what the session's `ca_maxresponsesize`, copied into `Request.State`, falls short of the cap | MUST | RFC 21 §2.3; RFC 20 §4.3, §4.7 (`Invocation.Bound`) | T5.8 |
 | R53 | A `READ`'s data is its own segment of the reply, lent by `Attach`, never copied; a `WRITE`'s is a slice of the receive buffer | MUST | RFC 21 §11 (decoding); RFC 20 §5.3 | T5.8 |
 | R54 | An `UNSTABLE4` write is `Write` with unstable stability; `DATA_SYNC` and `FILE_SYNC` are both a stable write, and the reply says `FILE_SYNC`; `COMMIT` is `Commit` | MUST | RFC 21 §9.1 | T5.8 |
 | R55 | The verifier of every `WRITE` and `COMMIT` reply is the service's, passed through; a `COMMIT` after a loss carries the changed verifier and succeeds, never success under the old one | MUST | RFC 21 §9.1, §12 (N23) | T5.8 |
@@ -299,7 +300,19 @@ snapshots (§1.2).
   MOUNT's `exportnode`, is an XDR linked list (RFC 4506 §4.19). E4's T4.6 builds the generator's
   `xdr:"list,max=N"` kind (E4's D1) for MOUNT's `EXPORT` before this epic's `READDIR` needs it, so
   T5.7 tags its entries with it and builds no kind of its own; `READDIR`'s own `Bound` clamps the
-  reply to its `maxcount`. No marker here: E4's D1 leaves it at the tag.
+  reply to its `maxcount`. An entry cannot hold T5.4's `fattr` itself: the generator refuses a
+  struct whose largest encoding passes 2,147,483,647 bytes, and a `fattr`'s is 840,961,872, its
+  owner strings at 1 MiB each and `fs_locations`' lists, so a list of three entries would pass it.
+  So `entry4` is `{Cookie, Name, Mask, Vals}`: `Mask` is `fattr4`'s `attrmask` and `Vals` its
+  `attr_vals`, the `attrlist4` opaque (RFC 8881 §3.3.7), written only by `fattr`'s generated
+  encoder and bounded at every attribute a reply carries at its `attrMax`, 271,884 bytes with the
+  ACL attributes' full lists, which the handler checks before an entry joins the page. A page then
+  holds at most 7,780 entries, the most that keep `READDIR4resok` under the generator's bound, and
+  a client whose `maxcount` would hold more reads on from its cookie (a `decision:` marker at
+  `maxEntries`); the bytes are RFC 8881's `entry4`, and the tests
+  read each entry's attributes back with `GETATTR`'s decoder. A `decision:` marker at `entry4`
+  names the overturn: the generator bounding a list by its row's `Bound` rather than by a count,
+  as its list kind's own decision has it, after which the entry holds a `fattr`.
 - **D2. `fattr4` is a struct of optional fields tagged by attribute number.** A struct tagged
   `xdr:"bitmap"` holds its `attrmask` in a fixed `[3]uint32`, which holds every attribute number up
   to NFSv4.2's highest, and one value field per attribute tagged `attr=N`, never a pointer, with the
@@ -353,7 +366,8 @@ snapshots (§1.2).
   client is seen setting `size` under all ones. `NFS4ERR_BAD_STATEID` for every other value
   is rule 1's answer to a stateid never issued, and no stateid can be issued before E9's `OPEN`. E9's T9.3 owns that one function and extends it with the rest. A `decision:`
   marker at the function names, in the code's own terms, what overturns it: stateids issued by
-  `OPEN`.
+  `OPEN`. E9's T9.3 withdrew this interim answer and its marker: every other stateid reaches the
+  service as the reference its bytes name, and the current stateid is served from NFSv4.1.
 - **D4. The owner scheme is picked by the call's proof kind.** `Spell` takes no `Call`, so
   `GETATTR` asks for `SchemeOwner` when the call's proof is `Secret` or above and for `SchemeUID`
   or `SchemeGID` when it is `Claimed` or `None`, as RFC 18 §4.5 divides them; a `SETATTR` of
@@ -420,7 +434,7 @@ snapshots (§1.2).
 - **D10. `READLINK` of a non-symlink is `NFS4ERR_INVAL`, and `NFS4ERR_WRONG_TYPE` from
   NFSv4.1.** Appendix D maps `READLINK` to `GetAttr`
   and the stored target, so the adapter reads `File.Target`; a file of another type has no target
-  to encode, and RFC 7530 §16.25.4 answers it `NFS4ERR_INVAL` and RFC 8881 §18.24.3
+  to encode, and RFC 7530 §16.25.5 answers it `NFS4ERR_INVAL` and RFC 8881 §18.24.4
   `NFS4ERR_WRONG_TYPE` (both read). This reads the
   file's type to encode a reply, not to authorise it (rule 13). A `decision:` marker, overturned
   if the service gains a `Readlink` that refuses it itself.
@@ -1088,10 +1102,10 @@ internal/vfs/
 
 - **Track:** C. **Depends on:** T5.1, T5.5, T4.2.
 - **Covers:** R5, R36, R51, R52, R53, R54, R55, R56, R57, R58, R59, R60, R61, R62, R64, R73.
-- **Deliverables:** `read.go` with its `Bound` hook (R52: the room, lowered, when `Budgeted` is set, by what
-  `protocol.State`'s `Grant` falls short of the record cap and by one 8-byte result head per member after
-  `SEQUENCE`; `ok` false where the room cannot hold one byte, as RFC 20 §4.7's `Bound`
-  says) and its data a `resources.Buf` segment through `Attach` (E4's T4.2); `write.go` with
+- **Deliverables:** `read.go` with its `Bound` hook (R52: the room, in which core counts every member's
+  result head, lowered, when `Budgeted` is set, by what `protocol.State`'s `Grant` falls short of the
+  record cap; `ok` false where the room cannot hold one byte, as RFC 20 §4.7's `Bound`
+  says), its row wrapped as a clamping row (`wrapBound(row, true)`) and its data a `resources.Buf` segment through `Attach` (E4's T4.2); `write.go` with
   the stability mapping and the verifier passed through; `commit.go`, `Commit` on
   `vfs.Anonymous(h)`, drain role flush; both through T5.5's `stateid.go`; the error rows of
   `ErrLocked` and `ErrShareViolation` on I/O, `ErrIncomplete`, `ErrGrace` and a `READ`'s short read
@@ -1145,7 +1159,8 @@ internal/vfs/
 **Subtask T5.9 estimate: 2.5 man-days.**
 
 - **Track:** C. **Depends on:** T5.1, T5.2, T5.4, T5.6, T5.7, T5.8, T3.2, T3.4, T7.1, and for its
-  R63 cases E1's T1.4, `core`'s check of a member's `Versions` before its decode (§9, point 10).
+  two R63 decode-order cases E1's T1.4, `core`'s check of a member's `Versions` before its decode
+  (§9, point 10).
 - **Covers:** R10, R28, R49, R63, R65, R66, R67, R68, R71.
 - **Deliverables:** `ops/v4/loopback_test.go`, through `core` over loopback on `memory.New`, sent
   by E3's scripted client (T3.2: `nfsclient.Dial`, then `Do` under `nfsclient.AuthSys`, each
@@ -1155,9 +1170,15 @@ internal/vfs/
   a share's path, `GETATTR`, and `LOOKUPP` back to the pseudo directory; RFC 21 §13's rows of §3's
   last table; R28's own check; each NFSv4.1 code this epic adds a row for, sent under NFSv4.0,
   answered `NFS4ERR_OP_ILLEGAL`, with well-formed NFSv4.1 arguments and, for `SECINFO_NO_NAME`
-  (code 52), the one with arguments of its own, also as the last member with no argument bytes and
-  again followed by a `GETATTR`, so that a member decoded before its `Versions` is checked answers
-  `NFS4ERR_BADXDR` and fails the case. Consumed by S4; E16 reruns none of them on the composed node, since
+  (code 52), the one with arguments of its own, again with no argument bytes and a `GETATTR` after
+  it. That case shows the version's refusal only: the style takes the `GETATTR`'s code, so it
+  answers alike whichever of decode and version check comes first. The decode-order cases came
+  with E1's T1.4 (§9, point 10): `SECINFO_NO_NAME` as the last member with no argument bytes, which
+  a member decoded before its `Versions` is checked answers `NFS4ERR_BADXDR`, and
+  `SECINFO_NO_NAME` with no argument bytes followed by a `GETATTR` of a three-word bitmap, which
+  a walk that decodes every member before it checks any member's `Versions`, `core`'s before
+  T1.4, answers `GARBAGE_ARGS` (the bitmap's length is read as `ACCESS`'s code, and the bytes left
+  are trailing). Consumed by S4; E16 reruns none of them on the composed node, since
   no row asks for it (E16's §9, point 2).
 - **Acceptance criteria:**
   - "§2.3 a compound's reply under the record cap"'s NFSv4.0 steps pass on a file of 2 MiB and one
@@ -1165,15 +1186,20 @@ internal/vfs/
     regular file only through E9's `OPEN`, then written by `WRITE` under the all-zeros stateid, `adapter_reads_shortened_total` rising by
     one per short `READ`.
   - "§8 attributes"' single-node steps pass on a `posix` and a `windows` share.
-  - `PUTFH, READ(1 MiB), GETATTR(type, size)` answers the `READ` short with at least one byte and
-    the `GETATTR` whole, and `PUTFH, GETATTR` asking every attribute served is not refused (R71).
-  - `PUTROOTFH, SECINFO_NO_NAME` over NFSv4.0, with no argument bytes and with a `GETATTR` after
-    it, answers `NFS4ERR_OP_ILLEGAL` with `OP_ILLEGAL` as the result's operation (R63).
+  - On the 4 KiB file, `PUTFH, READ(1 MiB), GETATTR(type, size)` answers the `READ` short, the
+    file's 4 KiB with `eof`, and the `GETATTR` whole, and `PUTFH, GETATTR` asking every attribute
+    served is not refused (R71). On the 2 MiB file that reply fits whole; §2.3's steps shorten the
+    `READ` there.
+  - `PUTROOTFH, SECINFO_NO_NAME` over NFSv4.0, with no argument bytes and a `GETATTR` after it,
+    answers `NFS4ERR_OP_ILLEGAL` with `OP_ILLEGAL` as the result's operation (R63); as the last
+    member, and before a `GETATTR` of a three-word bitmap, it does so too, since E1's T1.4 checks
+    a member's `Versions` before its decode.
   - "App. B directory link count *(1 node)*"'s NFSv4 steps pass, the file in it made by `CREATE`
     of a symlink, since a regular file needs E9's `OPEN`, the share's root reporting 2 plus its
     subdirectories.
-  - R28: a write through an open made through the service as SMB, with its four times suspended,
-    moves `time_metadata` in an NFSv4 `GETATTR`.
+  - R28: a write through an open made through the service as SMB, with its times suspended (the
+    service's time mask carries the modify and access times only), moves `time_metadata` in an
+    NFSv4 `GETATTR`.
   - "§9.2 change info": 64 parallel `CREATE`s in one directory each answer `atomic` false.
 - **Tests:** the loopback cases above, in a test that starts with `adaptertest.CheckLeaks`, each
   failing on its assertion when the rule it guards is broken: a `READDIR` clamped like a `READ`
@@ -1213,7 +1239,7 @@ flowchart TD
   T5_1 & T5_2 & T5_4 & T5_6 & T5_7 & T5_8 --> T5_9["T5.9 Loopback rows"]
   E3 -- "T3.2, T3.4" --> T5_9
   E7 -- "T7.1" --> T5_9
-  CV -. "R63 cases" .-> T5_9
+  CV -. "R63 decode-order cases" .-> T5_9
   T5_9 --> S4(["S4 namespace half"]):::sync
   classDef sync stroke:#2c5aa0,stroke-width:3px,stroke-dasharray:4 2
 ```
@@ -1222,10 +1248,10 @@ T5.1 goes first, the blocker of E9 and S4. T5.2's service change can start besid
 `SECINFO_NO_NAME`'s row waits for T5.1's `secinfo.go`. T5.3's generator work then opens the attribute path, T5.4 to T5.6, which E6
 waits on; T5.7 and T5.8 close the operations, and T5.9 runs them over loopback. The pieces taken
 from E4 land on track B before this track reaches them, by the plan's order: T4.2 and T4.4 early,
-T4.6 before `READDIR`; T4.8 and T4.11 come later on track B than T5.5 and T5.7 here, so §9, point 3
-says who writes them if this track gets there first. Checkpoints: after T5.1, E9's `OPEN` can be
-written against the current filehandle; after T5.5, E6 can add its attributes to the struct and
-the translation, and E9 can extend `stateid.go`; after T5.9, S4's namespace half holds.
+T4.6 before `READDIR`, T4.8 and T4.11 (S2 + 22.75 and 31.75) by the time T5.5 and T5.7 start
+(22.75 and 32). §9, point 3 says who writes them if track B slips. Checkpoints: after T5.1, E9's
+`OPEN` can be written against the current filehandle; after T5.5, E6 can add its attributes to the
+struct and the translation, and E9 can extend `stateid.go`; after T5.9, S4's namespace half holds.
 
 ## 8. Suggested pull requests
 
@@ -1235,7 +1261,7 @@ the translation, and E9 can extend `stateid.go`; after T5.9, S4's namespace half
 | 2 | T5.2 | 3.25 | PR 1, the RFC pull request of §9, point 7 | the service change, reviewed by the service's owners apart from the adapter, with the one row that waits on it, `SECINFO_NO_NAME` |
 | 3 | T5.3, T5.4 | 6.5 | PR 2 | `fattr4` and its first consumer, `GETATTR`, with the allocation gate and the attribute table's golden file |
 | 4 | T5.5, T5.6 | 5.75 | PR 3, E4's T4.4, and E4's T4.8 unless T5.5 writes the table first (§9, point 3) | the attribute translation, the stateid function, and the operations that set attributes and names |
-| 5 | T5.7, T5.8, T5.9 | 8.75 | PR 1, PR 4, E4's T4.2 and T4.6, E4's T4.11 unless T5.7 writes `Fit` and the fixture first (§9, point 3), E3's T3.2 and T3.4, E7's T7.1, and for T5.9's R63 cases E1's T1.4 (§9, point 10) | listings and I/O, then every row over loopback |
+| 5 | T5.7, T5.8, T5.9 | 8.75 | PR 1, PR 4, E4's T4.2 and T4.6, E4's T4.11 unless T5.7 writes `Fit` and the fixture first (§9, point 3), E3's T3.2 and T3.4, E7's T7.1, and for T5.9's R63 decode-order cases E1's T1.4 (§9, point 10) | listings and I/O, then every row over loopback |
 
 A suggestion only: one pull request per subtask works as well. T5.2's service change can be
 reviewed while PR 1 is open; PR 2 merges after it, for `SECINFO_NO_NAME`'s row.
@@ -1276,17 +1302,17 @@ reviewed while PR 1 is open; PR 2 merges after it, for `SECINFO_NO_NAME`'s row.
      `translate.Fit` and the colliding-name fixture (T4.11, E4's D7, consumed by T5.7). T5.5's and
      T5.7's figures hold only their use of the table and of `Fit`; this epic's earlier draft
      priced a version of its own at 0.25 man-days each, which E4's fuller pieces replace. T4.8 and
-     T4.11 come late on track B: if T5.5 or T5.7 starts before its piece has landed, that subtask
-     writes the piece in `translate` as E4's D8 or D7 specifies, and the piece's own cost, about 0.5
-     or 0.75 man-days, moves from E4's figure to this one; §8's After column names the same
-     choice.
+     T4.11 land by the time T5.5 and T5.7 start (§7): if track B slips and T5.5 or T5.7 starts
+     before its piece has landed, that subtask writes the piece in `translate` as E4's D8 or D7
+     specifies, and the piece's own cost, about 0.5 or 0.75 man-days, moves from E4's figure to this
+     one; §8's After column names the same choice.
    - E3: `nfsclient.Dial`, `Do`, `AuthSys` and the reply's `Body` (T3.2), and `core`'s refusals in
      NFSv4's tables (T3.4), for T5.9.
    - E7: a `Claimed` caller resolved (T7.1), without which `memory.New` refuses an `AUTH_SYS` call
      `ErrAccess`, for T5.4's `owner` on an `AUTH_SYS` call and all of T5.9; and `SchemeOwner` and
-     `SchemeOwnerGroup` (T7.2), for T5.4's and T5.5's `name@domain` rows. Track B reaches E7 after
-     E4, later than this track needs them; E7's §9, point 1 asks to land T7.1 and T7.2 at S2. Until
-     they land, the rows that need them wait and the rest of each subtask does not.
+     `SchemeOwnerGroup` (T7.2), for T5.4's and T5.5's `name@domain` rows. Track B
+     takes T7.1 first and this track takes T7.2 before T5.4 (the plan's D12). Until they land, the
+     rows that need them wait and the rest of each subtask does not.
    - `Spell` answers `ErrUnknownPrincipal` for a principal with no owner spelling (E7's R32), which
      D4 writes `65534`.
 4. **`ErrUnavailable` off a read stays the fault.** RFC 21 §11.5 maps `ErrUnavailable` only on a
@@ -1388,7 +1414,9 @@ reviewed while PR 1 is open; PR 2 merges after it, for `SECINFO_NO_NAME`'s row.
     owns it, by an amendment to its D6, whose statement the change makes true, priced there as
     T1.4 (0.25 man-days, after E8's T8.3, whose `EXCHANGE_ID` its loopback case sends), outside
     this epic's figure; the alternative was RFC 20's plan, which owns
-    `core`. T5.9's R63 cases wait for T1.4.
+    `core`. T5.9's two decode-order cases came with T1.4: `SECINFO_NO_NAME` as the last member
+    with no argument bytes (`NFS4ERR_BADXDR` before it) and followed by a `GETATTR` of a
+    three-word bitmap (`GARBAGE_ARGS` before it); its other R63 cases did not wait for it.
 11. **Settled: what `LOOKUPP` at a share's root reads.** RFC 17 §3.0 has no rule of the service
     read `Call.Protocol` (#5726), while §5.10's `Lookup` answered `..` at a share's root by
     protocol. Decided (Marco): neither a separate `Call` field nor dropping the walk up, but one

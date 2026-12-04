@@ -182,10 +182,10 @@ func TestARegistrationHoldsBothExtents(t *testing.T) {
 	if _, err := u.e.Read(ctx, u.share.ID, src, 0, make([]byte, 4)); isDelay(err, vfserr.DelayClone) {
 		t.Errorf("a read of the source extent: %v, want served", err)
 	}
-	if _, err := u.e.Allocation(ctx, u.share.ID, dst, 9*mib); !isDelay(err, vfserr.DelayClone) {
+	if _, err := u.e.Allocation(ctx, u.share.ID, dst, 9*mib, 0); !isDelay(err, vfserr.DelayClone) {
 		t.Errorf("an allocation in the destination extent: %v, want DelayClone", err)
 	}
-	if sp, err := u.e.Allocation(ctx, u.share.ID, dst, 0); err != nil || sp.End() != 8*mib {
+	if sp, err := u.e.Allocation(ctx, u.share.ID, dst, 0, 0); err != nil || sp.End() != 8*mib {
 		t.Errorf("an allocation before the destination extent: %+v, %v; want it to stop at 8 MiB", sp, err)
 	}
 }
@@ -458,7 +458,7 @@ func TestASameFileCloneRegistersOnce(t *testing.T) {
 	if s, d := u.e.Registrations(f); s != 1 || d != 1 {
 		t.Errorf("registrations on the file: %d source, %d destination; want 1 and 1", s, d)
 	}
-	if sp, err := u.e.Allocation(t.Context(), u.share.ID, f, 0); err != nil || sp.End() != 8*mib {
+	if sp, err := u.e.Allocation(t.Context(), u.share.ID, f, 0, 0); err != nil || sp.End() != 8*mib {
 		t.Errorf("an allocation of the source extent: %+v, %v; want served, stopping at 8 MiB", sp, err)
 	}
 }

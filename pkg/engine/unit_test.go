@@ -14,11 +14,11 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
@@ -31,7 +31,7 @@ type unit struct {
 	j     *enginetest.FakeJournal
 	rec   *recJournal // the engine's view of j, which records each Share and Close
 	ev    *events     // the order the journal and its handles were closed in
-	fs    *kvstoretest.FS
+	fs    *metadatatest.FS
 	clock *sim.TestClock
 	limit uint64 // the fake journal's version limit once the unit was built
 	share engine.Share
@@ -473,7 +473,7 @@ func TestAPendingOperationHoldsNoBytes(t *testing.T) {
 }
 
 // commitFn answers an existence commit in place of the store, next.
-type commitFn func(ctx context.Context, next engine.Existence, p []kvstore.PendingExistence, marks *kvstore.MarksWrite) (map[entity.FileID]error, error)
+type commitFn func(ctx context.Context, next engine.Existence, p []metadata.PendingExistence, marks *metadata.MarksWrite) (map[entity.FileID]error, error)
 
 // commitHook is the store with its existence commits answered by f.
 type commitHook struct {
@@ -481,7 +481,7 @@ type commitHook struct {
 	f commitFn
 }
 
-func (x commitHook) Commit(ctx context.Context, p []kvstore.PendingExistence, marks *kvstore.MarksWrite) (map[entity.FileID]error, error) {
+func (x commitHook) Commit(ctx context.Context, p []metadata.PendingExistence, marks *metadata.MarksWrite) (map[entity.FileID]error, error) {
 	return x.f(ctx, x.Existence, p, marks)
 }
 
@@ -491,7 +491,7 @@ func onCommit(f commitFn) func(*engine.Deps) {
 }
 
 // removeFn answers a phase 1's Remove in place of the store, next.
-type removeFn func(ctx context.Context, next engine.Existence, s entity.ShareID, file entity.FileID, epoch uint64, op kvstore.RemoveOp, pending []kvstore.PendingOp) error
+type removeFn func(ctx context.Context, next engine.Existence, s entity.ShareID, file entity.FileID, epoch uint64, op metadata.RemoveOp, pending []metadata.PendingOp) error
 
 // removeHook is the store with its removals answered by f.
 type removeHook struct {
@@ -499,7 +499,7 @@ type removeHook struct {
 	f removeFn
 }
 
-func (x removeHook) Remove(ctx context.Context, s entity.ShareID, file entity.FileID, epoch uint64, op kvstore.RemoveOp, pending []kvstore.PendingOp) error {
+func (x removeHook) Remove(ctx context.Context, s entity.ShareID, file entity.FileID, epoch uint64, op metadata.RemoveOp, pending []metadata.PendingOp) error {
 	return x.f(ctx, x.Existence, s, file, epoch, op, pending)
 }
 
@@ -527,7 +527,7 @@ func onResume(f resumeFn) func(*engine.Deps) {
 }
 
 // allocationFn answers an Allocation in place of the store, next.
-type allocationFn func(ctx context.Context, next engine.Existence, s entity.ShareID, file entity.FileID, off int64) (entity.Extent, bool, error)
+type allocationFn func(ctx context.Context, next engine.Existence, s entity.ShareID, file entity.FileID, off, limit int64) (entity.Extent, bool, error)
 
 // allocationHook is the store with its Allocations answered by f.
 type allocationHook struct {
@@ -535,8 +535,8 @@ type allocationHook struct {
 	f allocationFn
 }
 
-func (x allocationHook) Allocation(ctx context.Context, s entity.ShareID, file entity.FileID, off int64) (entity.Extent, bool, error) {
-	return x.f(ctx, x.Existence, s, file, off)
+func (x allocationHook) Allocation(ctx context.Context, s entity.ShareID, file entity.FileID, off, limit int64) (entity.Extent, bool, error) {
+	return x.f(ctx, x.Existence, s, file, off, limit)
 }
 
 // onAllocation has f answer the unit's Allocations.

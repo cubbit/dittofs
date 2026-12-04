@@ -760,6 +760,12 @@ in a subtask (§9, gap 8).
   tests' names contain `Kerberos`, which `e2e`'s `kerberos` option selects. `tests.yml`'s data-path skip
   stops skipping `e2e/kerberos` by name if RFC 23's T8.8 or another protocol plan's Kerberos row has
   not already (RFC 23's implementation plan's epic 8, its D2). No later subtask consumes them.
+- **Already there:** a stopgap over NFSv3, which serves before NFSv4.1 does:
+  `test/e2e/admission_kerberos_test.go`'s `TestKerberosNFSv3`, in `e2e/kerberos`, mounts `krb5`
+  against the framework's KDC with the server holding the realm's keytab, and checks a mount before
+  the keytab refused with no mount left behind, the owner of a file the principal creates, and a
+  group-only file read over `krb5` and refused to the same uid over `AUTH_SYS` without the group.
+  T16.8 extends those rows to NFSv4.1.
 - **Acceptance criteria:**
   - No NFS operation field decodes from the `krb5p` capture, and its GSS service reads privacy
     (RFC 2203 §5.3.2.3 leaves the RPC header and the GSS credential in clear); no RPC field decodes

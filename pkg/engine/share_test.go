@@ -14,9 +14,9 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -184,14 +184,14 @@ func (u *unit) commitAt(t *testing.T, id entity.FileID, v entity.JournalVersion)
 	t.Helper()
 
 	now := time.Now()
-	pending := []kvstore.PendingExistence{
+	pending := []metadata.PendingExistence{
 		{
 			Share: u.share.ID,
 			File:  id,
-			Ops: []kvstore.PendingOp{
+			Ops: []metadata.PendingOp{
 				{
 					Version: v,
-					Kind:    kvstore.OpWrite,
+					Kind:    metadata.OpWrite,
 					Extent:  entity.Extent{Length: 4096},
 					Mtime:   now,
 					Ctime:   now,
@@ -220,7 +220,7 @@ func TestBindPassesTheLargerOfFloorAndLimit(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			u := newUnitWith(t, unitConfig{unbound: true})
 			ctx := t.Context()
-			_, file := u.fs.Create(t, u.fs.Admin, u.fs.Root, "f", kvstore.Regular(0o644))
+			_, file := u.fs.Create(t, u.fs.Admin, u.fs.Root, "f", metadata.Regular(0o644))
 
 			base, err := u.fs.Store.Content().VersionFloor(ctx, []entity.ShareID{u.share.ID})
 			if err != nil {
@@ -859,7 +859,7 @@ func TestTheTableUnderReadersAndBinds(t *testing.T) {
 func TestBindTakesOverTheTagsOpenHandle(t *testing.T) {
 	u := newUnitWith(t, unitConfig{unbound: true})
 	ctx := t.Context()
-	_, file := u.fs.Create(t, u.fs.Admin, u.fs.Root, "f", kvstore.Regular(0o644))
+	_, file := u.fs.Create(t, u.fs.Admin, u.fs.Root, "f", metadata.Regular(0o644))
 
 	base, err := u.fs.Store.Content().VersionFloor(ctx, []entity.ShareID{u.share.ID})
 	if err != nil {

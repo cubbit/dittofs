@@ -11,6 +11,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
 	"github.com/cubbit/dittofs/pkg/journal/internal/reclaim"
+	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 )
 
 // MarkOffloaded sets the offloaded bit of the held extents of file id that
@@ -194,7 +195,7 @@ func (c *Core) markOffloadedLocked(s *Share, id core.FileID, extents []core.Exte
 			c.headroom.Refund(draw)
 			continue
 		}
-		if err := c.appendHeader(s, id, format.KindOffloaded, e, marked[0].Newest, draw); err != nil {
+		if _, err := c.appendHeader(s.Tag, id, format.KindOffloaded, e, marked[0].Newest, draw); err != nil {
 			return err
 		}
 	}
@@ -244,7 +245,7 @@ func (c *Core) Unmark(ctx context.Context, s *Share, id core.FileID, extents []c
 			c.headroom.Refund(draw)
 			continue
 		}
-		if err := c.appendHeader(s, id, format.KindUnmark, e, cleared[0].Newest, draw); err != nil {
+		if _, err := c.appendHeader(s.Tag, id, format.KindUnmark, e, cleared[0].Newest, draw); err != nil {
 			return err
 		}
 	}
@@ -252,15 +253,16 @@ func (c *Core) Unmark(ctx context.Context, s *Share, id core.FileID, extents []c
 }
 
 // appendHeader appends one header-only offloaded or unmark record for extent
-// e of file id under s's tag, carrying version v, registers the record with
-// the liveness tracker as the removals register theirs, and spends draw. It
-// runs under the file's append domain, as the removals' append does, and
-// refunds draw on every failure before the record lands.
-func (c *Core) appendHeader(s *Share, id core.FileID, kind format.Kind, e core.Extent, v core.Version, draw capacity.Draw) error {
+// e of file id under tag, carrying version v, registers the record with the
+// liveness tracker as the removals register theirs, and spends draw. It
+// answers the record's place, which a caller that must see it durable waits
+// on. It runs under the file's append domain, as the removals' append does,
+// and refunds draw on every failure before the record lands.
+func (c *Core) appendHeader(tag core.ShareTag, id core.FileID, kind format.Kind, e core.Extent, v core.Version, draw capacity.Draw) (segment.Location, error) {
 	seq, err := c.counters.NextSeq()
 	if err != nil {
 		c.headroom.Refund(draw)
-		return err
+		return segment.Location{}, err
 	}
 	pl, err := c.streams.For(id).Append(format.RecordHeader{
 		Kind:    kind,
@@ -268,14 +270,14 @@ func (c *Core) appendHeader(s *Share, id core.FileID, kind format.Kind, e core.E
 		Extent:  e,
 		Seq:     seq,
 		Version: v,
-		Tag:     s.Tag,
+		Tag:     tag,
 	}, format.RecordBody{})
 	if err != nil {
 		c.headroom.Refund(draw)
-		return err
+		return segment.Location{}, err
 	}
 	c.headroom.Drawn(draw, pl.Loc.Segment)
-	c.cap.Landed(s.Tag, pl.Loc.Len)
+	c.cap.Landed(tag, pl.Loc.Len)
 	c.liveness.Register(reclaim.Rec{
 		Kind: kind,
 		File: id,
@@ -283,8 +285,8 @@ func (c *Core) appendHeader(s *Share, id core.FileID, kind format.Kind, e core.E
 		Ext:  e,
 		Pair: index.Numbers{Version: v, Seq: seq},
 		Seq:  seq,
-		Tag:  s.Tag,
+		Tag:  tag,
 		Loc:  pl.Loc,
 	})
-	return nil
+	return pl.Loc, nil
 }

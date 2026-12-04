@@ -19,7 +19,7 @@ import (
 // leaves it: RFC 13 §7's provider, its roles, Meta, Version and the errors.
 // A change here is a change to the frozen surface.
 var frozenExports = []string{
-	"func New(cp kvstore.ControlPlane, keys map[Role]keyprovider.KeyProvider) (*Provider, error)",
+	"func New(cp metadata.ControlPlane, keys map[Role]keyprovider.KeyProvider) (*Provider, error)",
 	"type Meta struct{KeyVersion uint32; HandedOver bool}",
 	"type Provider struct{}",
 	"func (*Provider).Delete(ctx context.Context, kind entity.SecretKind, " +
@@ -271,8 +271,8 @@ func TestSecretsExports(t *testing.T) {
 // storePackages are the packages whose symbols the freeze pins one by one,
 // not as a whole set, since the store's other exports are not this surface.
 var storePackages = map[string]string{
-	"entity":  "github.com/cubbit/dittofs/pkg/metadata/entity",
-	"kvstore": "github.com/cubbit/dittofs/pkg/metadata/kvstore",
+	"entity":   "github.com/cubbit/dittofs/pkg/metadata/entity",
+	"metadata": "github.com/cubbit/dittofs/pkg/metadata",
 }
 
 // storeSymbol prints one symbol named as package.Name or
@@ -323,15 +323,15 @@ func storeSymbol(name string) (string, bool, error) {
 // store view's settings delete and secret methods, their
 // transaction forms, and the Secret record's types with each kind's value.
 var frozenStore = map[string]string{
-	"kvstore.ControlPlane.DeleteSetting": "func (kvstore.ControlPlane).DeleteSetting(" +
+	"metadata.ControlPlane.DeleteSetting": "func (metadata.ControlPlane).DeleteSetting(" +
 		"ctx context.Context, scope entity.SettingScope, key string, expect uint64) error",
-	"kvstore.ControlPlane.Secret": "func (kvstore.ControlPlane).Secret(" +
+	"metadata.ControlPlane.Secret": "func (metadata.ControlPlane).Secret(" +
 		"ctx context.Context, id entity.SecretRef, version uint64) (entity.Secret, error)",
-	"kvstore.ControlPlane.PutSecret": "func (kvstore.ControlPlane).PutSecret(" +
+	"metadata.ControlPlane.PutSecret": "func (metadata.ControlPlane).PutSecret(" +
 		"ctx context.Context, s entity.Secret, expect uint64) error",
-	"kvstore.ControlPlane.PruneSecret": "func (kvstore.ControlPlane).PruneSecret(" +
+	"metadata.ControlPlane.PruneSecret": "func (metadata.ControlPlane).PruneSecret(" +
 		"ctx context.Context, id entity.SecretRef, below uint64) error",
-	"kvstore.ControlPlane.RegisteredStatuses": "func (kvstore.ControlPlane).RegisteredStatuses(" +
+	"metadata.ControlPlane.RegisteredStatuses": "func (metadata.ControlPlane).RegisteredStatuses(" +
 		"ctx context.Context) ([]entity.NodeStatus, error)",
 	"entity.ControlPlaneTx.DeleteSetting": "func (entity.ControlPlaneTx).DeleteSetting(" +
 		"scope entity.SettingScope, key string, expect uint64) error",
@@ -380,16 +380,16 @@ func TestStoreSurface(t *testing.T) {
 			"changed value and signature",
 			map[string]string{
 				"entity.SecretKey": "const entity.SecretKey entity.SecretKind = 7",
-				"kvstore.ControlPlane.DeleteSetting": "func (kvstore.ControlPlane).DeleteSetting(" +
+				"metadata.ControlPlane.DeleteSetting": "func (metadata.ControlPlane).DeleteSetting(" +
 					"ctx context.Context, scope entity.SettingScope, key string) error",
 			},
 			[]string{
 				"changed: entity.SecretKey: got const entity.SecretKey entity.SecretKind = 6, " +
 					"want const entity.SecretKey entity.SecretKind = 7",
-				"changed: kvstore.ControlPlane.DeleteSetting: got " +
-					"func (kvstore.ControlPlane).DeleteSetting(ctx context.Context, " +
+				"changed: metadata.ControlPlane.DeleteSetting: got " +
+					"func (metadata.ControlPlane).DeleteSetting(ctx context.Context, " +
 					"scope entity.SettingScope, key string, expect uint64) error, " +
-					"want func (kvstore.ControlPlane).DeleteSetting(ctx context.Context, " +
+					"want func (metadata.ControlPlane).DeleteSetting(ctx context.Context, " +
 					"scope entity.SettingScope, key string) error",
 			},
 		},

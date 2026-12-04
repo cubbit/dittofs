@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 )
 
 // splitStore answers an existence commit as its rules say: a file in inMap
@@ -26,9 +26,9 @@ type splitStore struct {
 }
 
 // errConflict is a conflict the store kept retrying until the call's bound.
-var errConflict = errors.Join(kvstore.ErrConflict, context.DeadlineExceeded)
+var errConflict = errors.Join(metadata.ErrConflict, context.DeadlineExceeded)
 
-func (s *splitStore) Commit(_ context.Context, p []kvstore.PendingExistence, marks *kvstore.MarksWrite) (map[entity.FileID]error, error) {
+func (s *splitStore) Commit(_ context.Context, p []metadata.PendingExistence, marks *metadata.MarksWrite) (map[entity.FileID]error, error) {
 	var call []string
 	failWhole := false
 	for _, pe := range p {
@@ -82,16 +82,16 @@ func TestTheSplit(t *testing.T) {
 			case strings.Contains(c.name, "no conflict"):
 				s.err = errors.New("a file's record does not decode")
 			case strings.Contains(c.name, "closed"):
-				s.err = kvstore.ErrClosed
+				s.err = metadata.ErrClosed
 			case strings.Contains(c.name, "answers nothing"):
 				s.err = context.DeadlineExceeded
 			}
-			var pending []kvstore.PendingExistence
+			var pending []metadata.PendingExistence
 			byName := map[string]entity.FileID{}
 			for _, n := range "abcd" {
 				f := entity.NewFileID()
 				s.names[f], byName[string(n)] = string(n), f
-				pending = append(pending, kvstore.PendingExistence{File: f})
+				pending = append(pending, metadata.PendingExistence{File: f})
 			}
 			e := &Engine{d: Deps{Existence: s}}
 			failed, alone := map[entity.FileID]error{}, map[entity.FileID]bool{}
@@ -138,21 +138,21 @@ func TestTheSplitCarriesTheMarks(t *testing.T) {
 			s := &splitStore{names: map[entity.FileID]string{}, inMap: set(c.inMap), whole: set(c.whole), err: errConflict}
 			switch c.name {
 			case "the store closed":
-				s.err = kvstore.ErrClosed
+				s.err = metadata.ErrClosed
 			case "marks not written":
-				s.marksErr = kvstore.ErrSyncMarks
+				s.marksErr = metadata.ErrSyncMarks
 			case "the open generation moved":
-				s.marksErr = kvstore.ErrOpenGenMoved
+				s.marksErr = metadata.ErrOpenGenMoved
 			}
-			var pending []kvstore.PendingExistence
+			var pending []metadata.PendingExistence
 			for _, n := range "abcd" {
 				f := entity.NewFileID()
 				s.names[f] = string(n)
-				pending = append(pending, kvstore.PendingExistence{File: f})
+				pending = append(pending, metadata.PendingExistence{File: f})
 			}
 			e := &Engine{d: Deps{Existence: s}}
 			failed, alone := map[entity.FileID]error{}, map[entity.FileID]bool{}
-			recorded, err := e.commitSplit(context.Background(), pending, &kvstore.MarksWrite{}, failed, alone)
+			recorded, err := e.commitSplit(context.Background(), pending, &metadata.MarksWrite{}, failed, alone)
 			if !slices.Equal(s.calls, c.calls) {
 				t.Errorf("calls %v, want %v", s.calls, c.calls)
 			}
@@ -175,14 +175,14 @@ func TestTheSplitCarriesTheMarks(t *testing.T) {
 // halvings, two calls each.
 func TestTheSplitIsBounded(t *testing.T) {
 	s := &splitStore{names: map[entity.FileID]string{}, whole: map[string]bool{"x": true}, err: errConflict}
-	var pending []kvstore.PendingExistence
+	var pending []metadata.PendingExistence
 	for i := range 64 {
 		f := entity.NewFileID()
 		s.names[f] = "."
 		if i == 37 {
 			s.names[f] = "x"
 		}
-		pending = append(pending, kvstore.PendingExistence{File: f})
+		pending = append(pending, metadata.PendingExistence{File: f})
 	}
 	e := &Engine{d: Deps{Existence: s}}
 	_, _ = e.commitSplit(context.Background(), pending, nil, map[entity.FileID]error{}, map[entity.FileID]bool{})

@@ -434,10 +434,10 @@ Business logic (permission checking, locking, quotas) lives in the filesystem se
 
 **Metadata Store:**
 
-The metadata store (`pkg/metadata/kvstore`) is written once, over `kv.KV`
+The metadata store (`pkg/metadata`) is written once, over `kv.KV`
 (`pkg/metadata/kv/kv.go`). A new backend implements `kv.KV` and passes
 `pkg/metadata/kv/kvtest`'s suite, and the store over it
-`pkg/metadata/kvstore/kvstoretest`'s. See
+`pkg/metadata/metadatatest`'s. See
 [IMPLEMENTING_STORES.md](implementing-stores.md#implementing-metadata-stores).
 
 **Journal (local tier):**
@@ -634,7 +634,9 @@ and deleted.
 
 ## Getting Help
 
-- Open an issue on GitHub for bugs or feature requests
+- Open an issue on GitHub for bugs or feature requests, with the Bug, Regression or Flaky test
+  form; [`issue-opening.instructions.md`](../../.github/instructions/issue-opening.instructions.md)
+  has the labels and the fields each one takes
 - Check existing issues for similar problems
 - Review the [Architecture](architecture.md) and [FAQ](../guide/faq.md) documentation
 

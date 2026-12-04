@@ -4,11 +4,11 @@ import (
 	"context"
 	"testing"
 
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -25,7 +25,7 @@ func memKV(tb testing.TB) kv.KV {
 // that decides nothing emits nothing, and a write refused by a read-only
 // narrowing is a decision.
 func TestThePolicySelectsTheEvents(t *testing.T) {
-	fs := kvstoretest.NewFS(t, memKV)
+	fs := metadatatest.NewFS(t, memKV)
 	admin := Caller{Identity: fs.Admin, Share: fs.Share.ID}
 	nobody := Caller{Identity: entity.Identity{Principal: entity.NewUser()}, Share: fs.Share.ID}
 	narrowed := admin
@@ -70,7 +70,7 @@ func TestThePolicySelectsTheEvents(t *testing.T) {
 // through, which grants delete on a file whose own mode grants none.
 func TestViaReachesTheChokepoint(t *testing.T) {
 	ctx := t.Context()
-	fs := kvstoretest.NewFS(t, memKV)
+	fs := metadatatest.NewFS(t, memKV)
 	cp := fs.Store.ControlPlane()
 	u := entity.User{Principal: entity.NewUser(), Name: "bob"}
 	if _, err := cp.PutUser(ctx, u, 0, entity.Alloc{}); err != nil {
@@ -80,11 +80,11 @@ func TestViaReachesTheChokepoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	bob := Caller{Identity: entity.Identity{Principal: u.Principal}, Share: fs.Share.ID}
-	dir, _, err := fs.Store.Namespace().Create(ctx, fs.Admin, fs.Root, []byte("pub"), kvstore.Dir(0o777))
+	dir, _, err := fs.Store.Namespace().Create(ctx, fs.Admin, fs.Root, []byte("pub"), metadata.Dir(0o777))
 	if err != nil {
 		t.Fatal(err)
 	}
-	doc, _, err := fs.Store.Namespace().Create(ctx, bob.Identity, dir, []byte("x"), kvstore.Regular(0o644))
+	doc, _, err := fs.Store.Namespace().Create(ctx, bob.Identity, dir, []byte("x"), metadata.Regular(0o644))
 	if err != nil {
 		t.Fatal(err)
 	}

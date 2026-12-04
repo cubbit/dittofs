@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/readretry"
 )
 
@@ -66,6 +67,14 @@ type Ref struct {
 	// holding a verified ref still pins its segment against a retirement
 	// by Holds (the record must survive for the next open's apply).
 	Verified bool
+	// Record, Seq and Version are the record's kind, sequence number and
+	// content version as the header or catalog entry naming it gives them:
+	// what an acknowledgement of the record decides its effect by. Zero
+	// where the marking pass knew no more than the range; a later mark
+	// carrying them fills them in, and one without never drops them.
+	Record  format.Kind
+	Seq     core.Seq
+	Version core.Version
 }
 
 // Set holds the journal's records whose bytes no read attempt returned,
@@ -104,6 +113,10 @@ type Set struct {
 	// its tag.
 	files map[core.FileID]int
 	tags  map[core.ShareTag]int
+	// pending holds the files a drop left to do in a segment an unread
+	// record pins (SetPending): each serves no read, as a file an unread
+	// header-only record gates, until a later drop does it.
+	pending map[core.FileID]bool
 	// suspect counts the segments holding a ref no read has answered, the
 	// figure Stats serves and the selector prunes; holds counts every
 	// segment holding any ref at all, verified gates included, the figure
@@ -121,6 +134,7 @@ func New(clk core.Clock) *Set {
 		entries: map[core.SegmentID]map[int64]Ref{},
 		files:   map[core.FileID]int{},
 		tags:    map[core.ShareTag]int{},
+		pending: map[core.FileID]bool{},
 		holds:   map[core.SegmentID]int{},
 		clk:     clk,
 	}
@@ -175,11 +189,28 @@ func (s *Set) Verify(ref Ref) {
 }
 
 // FilesUnread reports whether file id holds a header-only record no read
-// returned: every read of the file fails until that record reads.
+// returned, or a drop left it pending (SetPending): every read of the file
+// fails until that record reads, or that drop is done.
 func (s *Set) FilesUnread(id core.FileID) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.files[id] > 0
+	return s.files[id] > 0 || s.pending[id]
+}
+
+// SetPending makes file id unread, on, or ends that, off: the gate a drop
+// sets on a file whose extents it could not drop because an unread record
+// pins their segment. It holds no ref and pins no segment, and it is not
+// the record's to lift: a read of the pinning record leaves it standing,
+// and only the drop that finishes the file's extents clears it. Setting it
+// twice sets it once.
+func (s *Set) SetPending(id core.FileID, on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if on {
+		s.pending[id] = true
+	} else {
+		delete(s.pending, id)
+	}
 }
 
 // TagsUnread reports whether the share tag holds one of the same records:
@@ -422,6 +453,10 @@ func (s *Set) markLocked(ref Ref) {
 			held.File = ref.File
 			offs[ref.Off] = held
 			s.noteFile(held)
+		}
+		if held.Record == 0 && ref.Record != 0 {
+			held.Record, held.Seq, held.Version = ref.Record, ref.Seq, ref.Version
+			offs[ref.Off] = held
 		}
 		if held.Verified && !ref.Verified {
 			// A read that fails again after the record read is unread

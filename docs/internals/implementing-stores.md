@@ -56,7 +56,7 @@ operations yet (see [Data path](architecture.md#data-path)).
 
 ## Implementing Metadata Stores
 
-The metadata store (`pkg/metadata/kvstore`, [RFC 16](rfcs/rfc-16-metadata-store.md))
+The metadata store (`pkg/metadata`, [RFC 16](rfcs/rfc-16-metadata-store.md))
 is written once, over the ordered transactional key-value contract `kv.KV`
 (`pkg/metadata/kv/kv.go`). A new backend implements `kv.KV`, not the store:
 
@@ -64,7 +64,7 @@ is written once, over the ordered transactional key-value contract `kv.KV`
 - `pkg/metadata/kv/fdbkv/`: FoundationDB, for a cluster
 
 A backend passes `pkg/metadata/kv/kvtest`'s suite (`kvtest.Run`), and the store
-over it `pkg/metadata/kvstore/kvstoretest`'s (`kvstoretest.Run`).
+over it `pkg/metadata/metadatatest`'s (`metadatatest.Run`).
 
 The same store holds the control plane's records: shares, export policies,
 principals, grants, settings, secrets, operations, idempotency and audit
@@ -72,7 +72,7 @@ records, and each node's status. The management API (`internal/node/api`)
 writes them through the store's control-plane view, one transaction per
 write, and the node (`internal/node`) reads them to reconcile. So a backend
 carries the control plane too, with no database beside it, and
-`kvstoretest` covers those records with the file metadata.
+`metadatatest` covers those records with the file metadata.
 
 ## The journal (local tier)
 
@@ -111,7 +111,7 @@ func (k *MyKV) View(ctx context.Context, fn func(kv.Reader) error) error {
 - **Reference Implementations**:
   - Journal (local tier): `pkg/journal/`
   - Metadata backends: `pkg/metadata/kv/badgerkv/`, `pkg/metadata/kv/fdbkv/`
-- **Conformance Tests**: `pkg/metadata/kv/kvtest/` and `pkg/metadata/kvstore/kvstoretest/`
+- **Conformance Tests**: `pkg/metadata/kv/kvtest/` and `pkg/metadata/metadatatest/`
 - **Architecture**: `docs/ARCHITECTURE.md`
 - **Configuration**: `docs/CONFIGURATION.md`
 - **Contributing**: `docs/CONTRIBUTING.md`

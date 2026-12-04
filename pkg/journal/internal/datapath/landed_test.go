@@ -77,6 +77,22 @@ func TestRecordsLandedOutsideAWriteReachTheShareFigure(t *testing.T) {
 			}
 			return seg, segment.NotHeld, true
 		}},
+		{"offloaded record", tag, func(t *testing.T, c *Core, _ *kit.Seam, s *Share, f core.FileID) (core.SegmentID, segment.Reason, bool) {
+			err := c.OffloadMany(context.Background(), s, []Capture{{ID: f, Through: core.Version{Counter: 1 << 40}}}, 0, 0, func(_ context.Context, offers []Offer, report func(id core.FileID, offloaded []core.Extent) error) error {
+				for _, o := range offers {
+					// A report of the dirty write at 8192 lands one
+					// offloaded record on the file's own stream.
+					if err := report(o.ID, []core.Extent{{Off: 8192, Len: 4096}}); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatalf("the offload whose report lands the offloaded record: %v", err)
+			}
+			return recordOf(t, c, f, 8192).Record.Segment, segment.NotHeld, true
+		}},
 		{"forget", tag, func(t *testing.T, c *Core, seam *kit.Seam, s *Share, f core.FileID) (core.SegmentID, segment.Reason, bool) {
 			syncFiles(t, c, f) // the window below holds the forget record alone
 			if err := s.Close(); err != nil {

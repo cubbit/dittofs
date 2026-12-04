@@ -10,8 +10,8 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 )
 
 // Idle does not report the group commit idle while a file is due, once the
@@ -26,8 +26,8 @@ func TestIdleReturnsOnlyWhenNoBatchIsDue(t *testing.T) {
 	u := newUnit(t, onCommit(func(
 		ctx context.Context,
 		next engine.Existence,
-		p []kvstore.PendingExistence,
-		marks *kvstore.MarksWrite,
+		p []metadata.PendingExistence,
+		marks *metadata.MarksWrite,
 	) (map[entity.FileID]error, error) {
 		entered <- struct{}{}
 

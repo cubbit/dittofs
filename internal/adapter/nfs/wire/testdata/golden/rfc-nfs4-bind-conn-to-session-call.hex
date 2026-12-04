@@ -1,0 +1,16 @@
+# An NFSv4.1 COMPOUND of one BIND_CONN_TO_SESSION, code 41, with its BIND_CONN_TO_SESSION4args (RFC 8881 section 18.34.1).
+00000031  # xid
+00000000  # CALL
+00000002  # RPC version 2
+000186a3  # program NFS
+00000004  # version 4
+00000001  # procedure COMPOUND
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000005 61626364 65000000  # tag "abcde", 5 bytes and its padding
+00000001  # minor version 1
+00000001  # one operation
+00000029  # OP_BIND_CONN_TO_SESSION
+01020304 05060708 090a0b0c 0d0e0f10  # bctsa_sessid
+00000003  # bctsa_dir: CDFC4_FORE_OR_BOTH
+00000000  # bctsa_use_conn_in_rdma_mode: false

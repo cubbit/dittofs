@@ -121,12 +121,13 @@ const (
 	FlagAppendOnly
 )
 
-// Permission bits beyond rwx.
+// Permission bits beyond rwx; ModeRWX is the nine rwx bits alone.
 const (
 	ModeSetuid uint32 = 0o4000
 	ModeSetgid uint32 = 0o2000
 	ModeSticky uint32 = 0o1000
 	ModePerm   uint32 = 0o7777
+	ModeRWX    uint32 = 0o777
 )
 
 func (f File) IsDir() bool              { return f.Type == Directory }
@@ -238,6 +239,15 @@ func (a Attrs) WithModifyNow() Attrs { a.Mask |= AttrModify | AttrModifyNow; ret
 
 // Changes reports whether a changes every field in m.
 func (a Attrs) Changes(m AttrMask) bool { return a.Mask&m == m }
+
+// OnlyServerTimes reports whether a changes nothing but the access or modify
+// time, each to the server's: a touch, which write data suffices for where a
+// time the client gives asks write attributes (RFC 7 section 7.7).
+func (a Attrs) OnlyServerTimes() bool {
+	const now = AttrAccess | AttrAccessNow | AttrModify | AttrModifyNow
+	return a.Mask != 0 && a.Mask&^now == 0 &&
+		a.Changes(AttrAccess) == a.Changes(AttrAccessNow) && a.Changes(AttrModify) == a.Changes(AttrModifyNow)
+}
 
 // Apply is the File a SetAttrs of a would produce, before the store stamps
 // Change and Version, now being the store's time. A time a names is stored as

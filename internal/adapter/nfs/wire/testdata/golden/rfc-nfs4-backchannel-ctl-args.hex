@@ -1,0 +1,9 @@
+# BACKCHANNEL_CTL4args (RFC 8881 section 18.33.1), by hand: program 0x40000000, one AUTH_SYS entry.
+40000000                               # bca_cb_program
+00000001                               # bca_sec_parms<>: one entry
+00000001                               # cb_secflavor: AUTH_SYS
+00000001                               # stamp
+00000004 686f7374                      # machinename "host"
+000003e8                               # uid 1000
+000003e8                               # gid 1000
+00000000                               # gids<>: none

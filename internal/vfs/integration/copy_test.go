@@ -12,8 +12,8 @@ import (
 	filesystem "github.com/cubbit/dittofs/internal/vfs"
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -138,7 +138,7 @@ func v26(t *testing.T, opts ...enginetest.Option) {
 					t.Fatalf("bind the second share in another namespace: %v", err)
 				}
 				// The destination is g, in the second share, holding data.
-				g, _ := c.FS.Create(t, c.FS.Admin, c.SecondRoot, "g", kvstore.Regular(0o644))
+				g, _ := c.FS.Create(t, c.FS.Admin, c.SecondRoot, "g", metadata.Regular(0o644))
 				if _, err := c.fs.Write(t.Context(), c.admin, vfs.Anonymous(g), 0, data, vfs.Unstable); err != nil {
 					t.Fatal(err)
 				}
@@ -414,7 +414,7 @@ func (c *composition) secondSource(t *testing.T, b engine.Share) vfs.Handle {
 	if _, err := c.FS.Store.ControlPlane().SetGrant(t.Context(), entity.ShareGrant{Share: c.Second.ID, Principal: c.bob.Principal, Access: entity.AccessReadWrite}, 0); err != nil {
 		t.Fatal(err)
 	}
-	g, _ := c.FS.Create(t, c.FS.Admin, c.SecondRoot, "g", kvstore.Regular(0o644))
+	g, _ := c.FS.Create(t, c.FS.Admin, c.SecondRoot, "g", metadata.Regular(0o644))
 	if _, err := c.fs.Write(t.Context(), c.admin, vfs.Anonymous(g), 0, []byte("copy"), vfs.Unstable); err != nil {
 		t.Fatal(err)
 	}
@@ -529,7 +529,7 @@ type beforeCopy struct {
 	run func(ctx context.Context)
 }
 
-func (b *beforeCopy) Copy(ctx context.Context, srcShare entity.ShareID, src entity.FileID, dstShare entity.ShareID, dst entity.FileID, xs []vfs.Extent) (int64, error) {
+func (b *beforeCopy) Copy(ctx context.Context, srcShare entity.ShareID, src entity.FileID, dstShare entity.ShareID, dst entity.FileID, xs []vfs.Extent) (int64, vfs.Verifier, error) {
 	if b.run != nil {
 		b.run(ctx)
 	}

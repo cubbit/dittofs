@@ -18,6 +18,7 @@ const (
 	flagBackChan = 0x00000002 // CREATE_SESSION4_FLAG_CONN_BACK_CHAN
 	flavourNone  = 0
 	flavourSys   = 1
+	flavourGSS   = 6
 )
 
 // The shortest fore channel a session may be granted: the reply to a lone
@@ -152,35 +153,107 @@ func (h *Handlers) fromRecord(
 	stored vfs.ClientRecord,
 	a createSessionArgs,
 ) (createSessionRes, bool, error) {
+	// One counter hands out the client IDs of every protocol, so the ID may
+	// name an NLM or SMB record, which holds no NFSv4 adapter bytes to read.
+	if stored.Protocol != vfs.ProtocolNFSv4 {
+		return createSessionRes{}, false, &vfs.StateError{Kind: vfs.StateStaleClient}
+	}
+
 	rec, err := protocol.ReadRecord(stored.ID, stored.Adapter)
 	if err != nil {
 		return createSessionRes{}, false, err
 	}
 
-	switch {
-	case rec.NFS4.Minor == 0:
+	if rec.NFS4.Minor == 0 {
 		return createSessionRes{}, false, &vfs.StateError{Kind: vfs.StateStaleClient}
-	case stored.Protect && !provesMachine(r.Call.Identity):
-		return createSessionRes{}, false, errAccess
+	}
+
+	if stored.Protect {
+		err := h.ownsClient(ctx, r.Call, stored.ID)
+		if errors.Is(err, &vfs.StateError{Kind: vfs.StateNotYours}) {
+			err = errAccess // CREATE_SESSION's status for it, not WRONG_CRED
+		}
+
+		if err != nil {
+			return createSessionRes{}, false, err
+		}
 	}
 
 	switch a.Sequence {
 	case rec.NFS4.SessionSeq:
-		return replay(stored.ID, rec, r.Conn != nil && r.Conn.TLS())
+		res, again, err := replay(stored.ID, rec, r.Conn != nil && r.Conn.TLS())
+		if err != nil {
+			return res, again, err
+		}
+
+		if err := h.reattach(ctx, r, stored, res.Ok); err != nil {
+			return createSessionRes{}, false, err
+		}
+
+		return res, false, nil
 	case rec.NFS4.SessionSeq + 1:
 	default:
 		return createSessionRes{}, false, errSeqMisordered
 	}
 
-	info := vfs.ClientInfo{
+	// A proposal still held under a client the record names is spent: a
+	// Connect wrote the record and the write after it failed. It is read here,
+	// before this write, so that one made later is never the one dropped.
+	spent, _ := h.Sessions.Confirm(stored.ID)
+
+	return h.build(
+		ctx,
+		r,
+		a,
+		base{info: clientInfo(stored), prev: stored.Adapter, rec: rec, confirm: spent.Confirm},
+	)
+}
+
+// clientInfo is the client's record as Connect takes it: the fields the
+// adapter does not write are the record's own.
+func clientInfo(stored vfs.ClientRecord) vfs.ClientInfo {
+	return vfs.ClientInfo{
 		Protocol: stored.Protocol,
 		Name:     stored.Name,
 		Boot:     stored.Boot,
 		Protect:  stored.Protect,
 		Recovery: stored.Recovery,
 	}
+}
 
-	return h.build(ctx, r, a, base{info: info, prev: stored.Adapter, rec: rec})
+// reattach registers a replay's connection with the session whose back channel
+// the stored reply bound, when this node holds that session and it is the
+// client's own: a replay with no back channel, or one whose session is gone or
+// another client's, calls nothing.
+//
+// decision: a replay answers the stored reply and writes nothing (RFC 21
+// section 3.5), except where the stored reply set CONN_BACK_CHAN and this node
+// still holds the session: then it binds the connection to the session's fore
+// channel and to its back channel and calls Connect again before the reply, as
+// section 3.4 has every back channel re-register, so a client whose first
+// Connect failed gets its callbacks; a failed Connect answers its error, not
+// the stored reply. Known exception: a client confirmed before whose
+// CREATE_SESSION bound no back channel, and whose Connect after AddSession
+// failed, is answered OK on a resend with its callbacks still unregistered on
+// this node, since the record cannot tell that build from a confirm whose
+// Connect already ran; its next CREATE_SESSION registers them. Overturned when
+// the record or the service can tell the two apart.
+func (h *Handlers) reattach(
+	ctx context.Context,
+	r *core.Request,
+	stored vfs.ClientRecord,
+	ok *createSessionResOk,
+) error {
+	if ok.Flags&flagBackChan == 0 {
+		return nil
+	}
+
+	sess, held := h.Sessions.Get(protocol.SessionID(ok.SessionID))
+	if !held || sess.Client != stored.ID {
+		return nil
+	}
+
+	return h.attach(ctx, r, sess, clientInfo(stored), false)
 }
 
 // replay answers a sequence ID the record has applied with the reply it
@@ -190,13 +263,7 @@ func (h *Handlers) fromRecord(
 // clear answers a resend over TLS too, since it leaks nothing (RFC 20 section 5.5,
 // RFC 21 section 11.2).
 //
-// decision: a replay is a pure answer: it binds no connection and registers no
-// callbacks, since RFC 21 section 3.5 has a resent sequence ID answered the
-// stored reply and nothing written. The new connection reaches the fore channel
-// through SEQUENCE; BIND_CONN_TO_SESSION binds it to the back channel, and
-// BACKCHANNEL_CTL registers the callbacks again. Known exception: when attach's
-// Connect failed after AddSession, a resend is answered OK with the callbacks
-// still unregistered. Overturned when a replay re-registers them.
+// A replay writes nothing; reattach is its one exception (RFC 21 section 3.5).
 func replay(id vfs.ClientID, rec wire.ClientRec, tls bool) (createSessionRes, bool, error) {
 	if len(rec.NFS4.SessionReply) == 0 || rec.NFS4.SessionTLS && !tls {
 		return createSessionRes{}, false, errSeqMisordered
@@ -235,6 +302,7 @@ func (h *Handlers) fromProposal(
 		prev:     p.Info.Adapter,
 		rec:      rec,
 		proposal: &p.Proposal,
+		confirm:  p.Confirm,
 	})
 }
 
@@ -242,8 +310,9 @@ func (h *Handlers) fromProposal(
 // refusal for the pool is answered before the client record is touched, then
 // confirms the proposal and writes the record's sequence ID and reply, and
 // ends the session again on any failure before the record is written, which
-// returns its charge. Once the record holds the reply the session stays: a
-// replay finds it there.
+// returns its charge and a limiter no session used. Once the record holds
+// the reply the session stays: a replay finds it there, unless the client
+// proves gone when its callbacks register, which ends its sessions.
 func (h *Handlers) build(
 	ctx context.Context,
 	r *core.Request,
@@ -262,7 +331,7 @@ func (h *Handlers) build(
 
 	next, err := h.next(b.rec, a.Sequence, ok, r.Conn != nil && r.Conn.TLS())
 	if err != nil {
-		h.Sessions.End(sess.ID)
+		h.Sessions.Abort(sess.ID)
 
 		return createSessionRes{}, false, err
 	}
@@ -272,7 +341,7 @@ func (h *Handlers) build(
 	if b.proposal != nil {
 		again, err := h.confirm(ctx, r, cl, b)
 		if err != nil || again {
-			h.Sessions.End(sess.ID)
+			h.Sessions.Abort(sess.ID)
 
 			return createSessionRes{}, again, err
 		}
@@ -280,7 +349,7 @@ func (h *Handlers) build(
 
 	stored, err := h.VFS.AddSession(ctx, r.Call, cl, b.prev, next)
 	if err != nil {
-		h.Sessions.End(sess.ID)
+		h.Sessions.Abort(sess.ID)
 
 		return createSessionRes{}, errors.Is(
 			err,
@@ -288,13 +357,20 @@ func (h *Handlers) build(
 		), err
 	}
 
-	h.Sessions.Drop(cl)
+	h.Sessions.Drop(cl, b.confirm)
 
-	if err := h.settle(ctx, r, cl, sess.Ref, stored.Reach.Gen); err != nil {
+	if err := h.settle(ctx, r.Call, cl, sess.Ref, stored.Reach.Gen); err != nil {
 		return createSessionRes{}, false, err
 	}
 
 	if err := h.attach(ctx, r, sess, b.info, b.proposal != nil); err != nil {
+		// A client the service finds gone has no live session: its sessions
+		// end here, as SEQUENCE's renewal ends them.
+		var gone *vfs.StateError
+		if errors.As(err, &gone) && gone.Kind == vfs.StateStaleClient {
+			h.Sessions.EndClient(cl)
+		}
+
 		return createSessionRes{}, false, err
 	}
 
@@ -331,7 +407,7 @@ func (h *Handlers) confirm(
 		return false, err
 	}
 
-	h.Sessions.Drop(cl)
+	h.Sessions.Drop(cl, b.confirm)
 
 	return false, err
 }
@@ -348,7 +424,7 @@ func (h *Handlers) spec(a createSessionArgs, b base) protocol.Spec {
 	}
 
 	if a.Flags&flagBackChan != 0 {
-		sp.Callback = callbackOf(a)
+		sp.Callback = callbackOf(a.Program, a.SecParms)
 	}
 
 	return sp
@@ -369,12 +445,14 @@ func channelOf(c channelAttrs) protocol.Channel {
 // nothing the adapter can call.
 //
 // decision: the first AUTH_SYS entry of csa_sec_parms is taken, else the first
-// AUTH_NONE, else the back channel is refused and CONN_BACK_CHAN cleared:
-// RPCSEC_GSS handles are not used, and the client may bind a back channel
-// later with BIND_CONN_TO_SESSION (RFC 8881 section 18.36.3). Overturned when
-// the adapter calls under RPCSEC_GSS.
-func callbackOf(a createSessionArgs) *protocol.Callback {
-	for _, sp := range a.SecParms {
+// AUTH_NONE, else the back channel is refused and CONN_BACK_CHAN cleared
+// (RFC 8881 section 18.36.3): RPCSEC_GSS handles are not used. Such a session,
+// like one created without CONN_BACK_CHAN, keeps no callback and gets none
+// later: BIND_CONN_TO_SESSION and BACKCHANNEL_CTL cannot give it a back
+// channel, so the client needs a new session. Overturned when the adapter calls
+// under RPCSEC_GSS, or keeps the callback of a session created without the flag.
+func callbackOf(program uint32, secs []callbackSecParms) *protocol.Callback {
+	for _, sp := range secs {
 		if sp.Flavour != flavourSys {
 			continue
 		}
@@ -386,15 +464,15 @@ func callbackOf(a createSessionArgs) *protocol.Callback {
 
 		return &protocol.Callback{
 			Minor:   1,
-			Program: a.Program,
+			Program: program,
 			Flavour: flavourSys,
 			Cred:    buf.B,
 		}
 	}
 
-	for _, sp := range a.SecParms {
+	for _, sp := range secs {
 		if sp.Flavour == flavourNone {
-			return &protocol.Callback{Minor: 1, Program: a.Program, Flavour: flavourNone}
+			return &protocol.Callback{Minor: 1, Program: program, Flavour: flavourNone}
 		}
 	}
 
@@ -453,7 +531,9 @@ func (h *Handlers) next(
 
 // settle sends the Disconnect the service asks for when, once the record
 // lists this node, the node holds no session of the client: its last ended
-// while the call ran. It repeats while the service answers a newer entry.
+// while the call ran. It repeats while the service answers a newer entry, and
+// stops at one once the adapter has stopped: a Connect since then lists a
+// session another adapter holds, whose registry this one cannot read.
 //
 // The entry's Gen is the record's Reach.Gen: the record AddSession returns
 // lists this node last with the Gen the service just took, so the two are the
@@ -461,19 +541,23 @@ func (h *Handlers) next(
 // to read it by.
 func (h *Handlers) settle(
 	ctx context.Context,
-	r *core.Request,
+	call vfs.Call,
 	cl vfs.ClientID,
 	ref vfs.SessionRef,
 	gen uint64,
 ) error {
 	for gen != 0 && !h.Sessions.Holds(cl) {
-		next, err := h.VFS.Disconnect(ctx, r.Call, cl, ref, vfs.SessionEnd{Last: true, Gen: gen})
+		next, err := h.VFS.Disconnect(ctx, call, cl, ref, vfs.SessionEnd{Last: true, Gen: gen})
 		if errors.Is(err, &vfs.StateError{Kind: vfs.StateStaleClient}) {
 			return nil
 		}
 
 		if err != nil {
 			return err
+		}
+
+		if next != gen && h.Stopped != nil && h.Stopped() {
+			return nil
 		}
 
 		gen = next
@@ -487,7 +571,9 @@ func (h *Handlers) settle(
 // the callbacks with Connect: again, so the service sees the back channel the
 // session has, or for the first time on this node, where the client was
 // confirmed before and no Connect of this call ran. A confirm already ran its
-// Connect, so a session with no back channel makes none more (connected).
+// Connect, so a session with no back channel makes none more (connected). The
+// Connect names the client ID the session holds and creates no record: a
+// client that lapsed is answered stale client, and the caller starts over.
 func (h *Handlers) attach(
 	ctx context.Context,
 	r *core.Request,
@@ -514,6 +600,8 @@ func (h *Handlers) attach(
 	if connected && !back {
 		return nil
 	}
+
+	info.HeldID = sess.Client
 
 	_, _, err := h.VFS.Connect(ctx, r.Call, info, h.Callbacks(sess.Client, vfs.ProtocolNFSv4))
 

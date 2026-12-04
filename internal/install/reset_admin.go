@@ -12,9 +12,9 @@ import (
 
 	"github.com/cubbit/dittofs/internal/node/api/auth"
 	"github.com/cubbit/dittofs/pkg/keyprovider"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/secrets"
 )
 
@@ -40,7 +40,7 @@ type ResetDeps struct {
 	// Name is the account to reset.
 	Name string
 	// Host and Node are what the audit record names as the actor: the host
-	// the command ran on and the node identity of its bootstrap.
+	// the command ran on and its node's identity.
 	Host string
 	Node entity.NodeID
 	// Out is where the generated password is printed, once, and nothing else.
@@ -89,7 +89,7 @@ func ResetAdmin(ctx context.Context, d ResetDeps) error {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	st, err := kvstore.Open(ctx, d.KV)
+	st, err := metadata.Open(ctx, d.KV)
 	if err != nil {
 		return fmt.Errorf("install: open the metadata store: %w", err)
 	}

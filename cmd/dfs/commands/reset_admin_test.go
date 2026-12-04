@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,9 +15,9 @@ import (
 
 	"github.com/cubbit/dittofs/internal/install"
 	"github.com/cubbit/dittofs/internal/node/nodetest"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 )
 
 // badgerLocked is the text of Badger's own refusal when another process
@@ -70,7 +72,7 @@ func TestResetAdminWhileANodeHoldsTheStore(t *testing.T) {
 		t.Fatalf("reopen the store: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	st, err := kvstore.Open(ctx, db)
+	st, err := metadata.Open(ctx, db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,15 +88,8 @@ func TestResetAdminWhileANodeHoldsTheStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var recs []entity.AuditRecord
-	for r, err := range cp.AuditRecords(ctx, entity.AuditFilter{}, nil) {
-		if err != nil {
-			t.Fatalf("AuditRecords: %v", err)
-		}
-		if bytes.Contains(r.Request, []byte("dfs reset-admin")) {
-			recs = append(recs, r)
-		}
-	}
+
+	recs := resetRecords(t, cp)
 	if len(recs) != 1 {
 		t.Fatalf("the reset's audit records: got %d, want one, the refused run writing none", len(recs))
 	}
@@ -109,8 +104,11 @@ func TestResetAdminWhileANodeHoldsTheStore(t *testing.T) {
 func TestResetAdminNamesAMissingProtocolKey(t *testing.T) {
 	h := nodetest.New(t)
 	ctx := t.Context()
-	u := entity.User{Principal: entity.NewUser(), Name: "ops", Role: entity.RoleAdmin,
-		IDs: entity.ProtocolIDs{{Scheme: entity.SchemeUID, Value: "4000"}}}
+
+	u := entity.User{
+		Principal: entity.NewUser(), Name: "ops", Role: entity.RoleAdmin,
+		IDs: entity.ProtocolIDs{{Scheme: entity.SchemeUID, Value: "4000"}},
+	}
 	if _, err := h.Store().ControlPlane().PutUser(ctx, u, 0, entity.Alloc{RID: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -121,5 +119,124 @@ func TestResetAdminNamesAMissingProtocolKey(t *testing.T) {
 	out, err := runDfs("reset-admin", "--config", config, "--name", "ops")
 	if !errors.Is(err, install.ErrNoProtocolKey) || !strings.Contains(err.Error(), "keys.protocol is not set") || out != "" {
 		t.Errorf("dfs reset-admin --name ops without keys.protocol: got %q, %v; want keys.protocol named, nothing printed", out, err)
+	}
+}
+
+// resetRecords is the audit records cp holds of dfs reset-admin.
+func resetRecords(t *testing.T, cp metadata.ControlPlane) []entity.AuditRecord {
+	t.Helper()
+
+	var recs []entity.AuditRecord
+
+	for r, err := range cp.AuditRecords(t.Context(), entity.AuditFilter{}, nil) {
+		if err != nil {
+			t.Fatalf("AuditRecords: %v", err)
+		}
+
+		if bytes.Contains(r.Request, []byte("dfs reset-admin")) {
+			recs = append(recs, r)
+		}
+	}
+
+	return recs
+}
+
+// A bootstrap with no node.id over journal directories holding the copies:
+// dfs reset-admin takes the node's identity from them, and its audit record
+// names that node.
+func TestResetAdminTakesTheIdentityFromTheCopies(t *testing.T) {
+	in := installTwo(t, nodeUUID)
+	b := in.b
+	b.node = ""
+	config := withJournals(t, in.dir, b, in.first, in.second)
+
+	out, err := runDfs("reset-admin", "--config", config)
+	if err != nil || !strings.Contains(out, "generated password") {
+		t.Fatalf("dfs reset-admin with no node.id: got %q, %v; want the password printed", out, err)
+	}
+
+	db, err := badgerkv.Open(badgerkv.Options{Dir: b.store, NodeID: testNode, Clock: time.Now})
+	if err != nil {
+		t.Fatalf("reopen the store: %v", err)
+	}
+
+	t.Cleanup(func() { _ = db.Close() })
+
+	st, err := metadata.Open(t.Context(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	recs := resetRecords(t, st.ControlPlane())
+	if len(recs) != 1 || recs[0].Node != testNode {
+		t.Errorf("the reset's audit records: %+v; want one, naming node %v", recs, testNode)
+	}
+}
+
+// A node.id that differs from the copies refuses dfs reset-admin as it
+// refuses a start, naming both directories, before the store is opened.
+func TestResetAdminRefusesAnIdentityTheCopiesDoNotName(t *testing.T) {
+	in := installTwo(t, nodeUUID)
+	b := in.b
+	b.node = otherNode
+	config := withJournals(t, in.dir, b, in.first, in.second)
+	before := snapshot(t, in.dir)
+
+	out, err := runDfs("reset-admin", "--config", config)
+
+	got := fmt.Sprint(err)
+	if !strings.Contains(got, "node-id copy differs from the host file") ||
+		!strings.Contains(got, in.first) || !strings.Contains(got, in.second) || out != "" {
+		t.Errorf(
+			"dfs reset-admin under another node.id: got %q, %v; "+
+				"want the copies named, nothing printed",
+			out,
+			err,
+		)
+	}
+
+	unchanged(t, in.dir, before)
+}
+
+// A copy that cannot be read refuses dfs reset-admin. A bootstrap that no
+// longer lists that journal, keeping node.id, resets: the way out while a
+// device is failing.
+func TestResetAdminPastAnUnreadableCopy(t *testing.T) {
+	in := installTwo(t, nodeUUID)
+
+	name := filepath.Join(in.second, "node-id")
+	if err := os.Remove(name); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Mkdir(name, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	before := snapshot(t, in.dir)
+
+	out, err := runDfs("reset-admin", "--config", in.config)
+
+	got := fmt.Sprint(err)
+	if !strings.Contains(got, "node-id copy cannot be read") ||
+		!strings.Contains(got, in.second) || out != "" {
+		t.Errorf(
+			"dfs reset-admin over an unreadable copy: got %q, %v; want it named, nothing printed",
+			out,
+			err,
+		)
+	}
+
+	unchanged(t, in.dir, before)
+
+	config := withJournals(t, in.dir, in.b, in.first)
+
+	out, err = runDfs("reset-admin", "--config", config)
+	if err != nil || !strings.Contains(out, "generated password") {
+		t.Errorf(
+			"dfs reset-admin without that journal: got %q, %v; want the password printed",
+			out,
+			err,
+		)
 	}
 }

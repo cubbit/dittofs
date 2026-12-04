@@ -19,9 +19,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cubbit/dittofs/internal/prof"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/remote/memory"
 	"github.com/cubbit/dittofs/pkg/sim"
@@ -440,9 +440,9 @@ func TestAPutOverwrittenBeforeItsReadBack(t *testing.T) {
 	}
 }
 
-// On kvstore over Badger, the bucket put at the next sequence, as a claim
+// On metadata over Badger, the bucket put at the next sequence, as a claim
 // whose commit was lost after its put landed leaves it, and then a claim
-// failed beneath kvstore, which puts nothing: the next writer takes the
+// failed beneath metadata, which puts nothing: the next writer takes the
 // bucket's sequence and writes above it. A namespace locked for good by a
 // bucket ahead of its lock, or a sequence put twice, fails here.
 func TestABucketAheadOfTheKeyLock(t *testing.T) {
@@ -450,8 +450,8 @@ func TestABucketAheadOfTheKeyLock(t *testing.T) {
 
 	ctx := context.Background()
 	db := kvtest.NewFaultKV(openBadger(t, t.TempDir()))
-	if err := kvstore.Init(ctx, db, uuid.New()); err != nil {
-		t.Fatalf("kvstore.Init: %v", err)
+	if err := metadata.Init(ctx, db, uuid.New()); err != nil {
+		t.Fatalf("metadata.Init: %v", err)
 	}
 	var log bytes.Buffer
 	f := newWriterFixture(t, storeOver(t, db), Deps{Store: testStore, Logger: slog.New(slog.NewTextHandler(&log, nil))})

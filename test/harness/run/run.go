@@ -719,7 +719,7 @@ func runCell(ctx context.Context, c Cell, o Options, dir, commit string) (res re
 	// run once for all its tests without names, isn't retried.
 	for n := 1; n <= o.Retry && !interrupted && cellCtx.Err() == nil; n++ {
 		graded := slices.Clone(cases)
-		c.grade(graded)
+		c.Grade(graded)
 		var again, names []string
 		for i, tc := range graded {
 			switch {
@@ -781,7 +781,7 @@ func runCell(ctx context.Context, c Cell, o Options, dir, commit string) (res re
 	// The grades decide how the cell went. A new failure fails it: the note
 	// gives an exit suite's failing tests, or its failing commands, each with
 	// why, and a reader's by name. A flaky test passes, and is named.
-	c.grade(cases)
+	c.Grade(cases)
 	var names, flaky []string
 	for _, tc := range cases {
 		switch {
@@ -850,9 +850,9 @@ func (c Cell) limit(test string, lines map[string]plan.Line, first bool) time.Du
 	return limit
 }
 
-// grade grades the cell's results against its suite's known file, where the
+// Grade grades the cell's results against its suite's known file, where the
 // cell runs on this machine.
-func (c Cell) grade(cases []report.Test) {
+func (c Cell) Grade(cases []report.Test) {
 	known.Grade(cases, c.Unit.Known != "", c.Known, c.At(runtime.GOOS))
 }
 
@@ -1021,9 +1021,12 @@ func (t tester) run(test string, limit time.Duration) testRun {
 			printed = strings.ReplaceAll(printed, pw, "{password}")
 		}
 		_, _ = fmt.Fprintf(t.out, "[dt] $ %s\n", printed)
-		w := t.out
+		// setup.sh prints where a scenario stopped, which a failure's message
+		// keeps, since its exit status is the same for every failure.
+		stop := stopWriter{scenario: path.Base(t.vals["test"])}
+		w := io.MultiWriter(t.out, &stop)
 		if t.capture != nil {
-			w = io.MultiWriter(t.out, t.capture)
+			w = io.MultiWriter(w, t.capture)
 		}
 		start := time.Now()
 		code, err := execute(ctx, argv, dir, t.env, w, sudo)
@@ -1064,6 +1067,12 @@ func (t tester) run(test string, limit time.Duration) testRun {
 			continue
 		case code != 0:
 			step.Message = fmt.Sprintf("`%s` exited %d", firstLine(shown), code)
+			if where := stop.where; where != "" {
+				if pw := t.vals["password"]; pw != "" { // as in the command shown
+					where = strings.ReplaceAll(where, pw, "{password}")
+				}
+				step.Message += ": " + where
+			}
 			failed = append(failed, step.Message)
 		default:
 			step.Status = report.Passed

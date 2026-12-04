@@ -47,6 +47,10 @@ func (Null) ClientByName(ctx context.Context, c vfs.Call, p vfs.Protocol, name [
 	return vfs.ClientRecord{}, false, false, nil
 }
 
+func (Null) Owns(ctx context.Context, c vfs.Call, cl vfs.ClientID) (bool, error) {
+	return false, nil
+}
+
 func (Null) Renew(ctx context.Context, c vfs.Call, cl vfs.ClientID) (vfs.ClientStatus, error) {
 	return vfs.ClientStatus{}, nil
 }
@@ -117,7 +121,7 @@ func (Null) SetAttr(ctx context.Context, c vfs.Call, t vfs.Target, a vfs.AttrCha
 	return vfs.WCC{}, nil
 }
 
-func (Null) GetACL(ctx context.Context, c vfs.Call, h vfs.Handle) (vfs.ACL, error) {
+func (Null) GetACL(ctx context.Context, c vfs.Call, h vfs.Handle, parts vfs.ACLParts) (vfs.ACL, error) {
 	return vfs.ACL{}, nil
 }
 
@@ -181,8 +185,8 @@ func (Null) Deallocate(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int
 	return vfs.WCC{}, nil
 }
 
-func (Null) Seek(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, what vfs.SeekWhat) (int64, error) {
-	return 0, nil
+func (Null) Seek(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, what vfs.SeekWhat, limit int64) (int64, bool, error) {
+	return 0, false, nil
 }
 
 func (Null) Copy(ctx context.Context, c vfs.Call, a vfs.CopyArgs) (vfs.CopyResult, error) {

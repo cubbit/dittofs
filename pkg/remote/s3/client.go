@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,7 +13,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
-	"net/url"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -50,26 +50,43 @@ type ClientConfig struct {
 // credentials cleared, and a builder outside this package must hand its
 // result straight to NewClient; withdraw this if a holder keeps a
 // configuration with its credentials, by giving them a type that masks
-// itself behind a pointer, as the fault package's test targets do. An
-// endpoint with user info, which NewClient refuses, prints it masked whole,
-// a query or fragment, which it also refuses and where a pre-signed URL
-// names its access key, prints dropped, and an endpoint url.Parse refuses
-// prints masked entirely. The path prints as given: no standard credential
-// lives in one.
+// itself behind a pointer, as the fault package's test targets do.
 func (c ClientConfig) Format(f fmt.State, _ rune) {
 	type plain ClientConfig // no methods, so printing it does not recurse
 	p := plain(c)
 	p.AccessKeyID, p.SecretAccessKey = masked(c.AccessKeyID), masked(c.SecretAccessKey)
-	if u, err := url.Parse(c.Endpoint); err != nil {
-		p.Endpoint = masked(c.Endpoint) // unparsed, it may still carry user info
-	} else if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		if u.User != nil {
-			u.User = url.User("masked")
-		}
-		u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = "", false, "", ""
-		p.Endpoint = u.String()
-	}
+	p.Endpoint = shown(c.Endpoint)
 	_, _ = fmt.Fprintf(f, "%+v", p)
+}
+
+// MarshalJSON encodes the configuration with its endpoint as Format prints
+// it, for display only. The credentials are left out by their json:"-" tags,
+// not by this method, so it does not decode back into a configuration that
+// connects; keep the tags.
+func (c ClientConfig) MarshalJSON() ([]byte, error) {
+	type plain ClientConfig // no methods, so encoding it does not recurse
+	p := plain(c)
+	p.Endpoint = shown(c.Endpoint)
+	return json.Marshal(p)
+}
+
+// shown is an endpoint as the configuration prints it, failing closed: an
+// endpoint endpointShape refuses prints masked whole, since its credentials
+// may sit anywhere in it.
+//
+// decision: an endpoint endpointShape accepts prints its query and fragment
+// dropped, which NewClient refuses and where a pre-signed URL names its access
+// key; its path prints as given, since no standard credential lives in one.
+// Withdraw dropping the query if an endpoint ever needs one the SDK signs: it
+// would then print without a part the client sends. Withdraw printing the path
+// if a credential is ever carried in one.
+func shown(endpoint string) string {
+	u, err := endpointShape(endpoint)
+	if err != nil {
+		return masked(endpoint)
+	}
+	u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = "", false, "", ""
+	return u.String()
 }
 
 // masked is a credential as the configuration prints it: whether it is set,

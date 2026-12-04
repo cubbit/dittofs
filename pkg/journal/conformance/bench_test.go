@@ -214,10 +214,13 @@ func (jbClock) After(d time.Duration) <-chan struct{} {
 }
 
 // jbOpen builds a journal with streams append streams in a fresh directory,
-// waits for its first spares and returns the share's handle and the spare
-// pool's wait, which the large-file row's retry needs to tell a slow pool
-// from one that stopped; Open hands it out through WithSparesReady.
-func jbOpen(b *testing.B, streams int) (*journal.Handle, journaltest.SparesWait) {
+// waits for its first spares and returns the journal, the share's handle
+// and the spare pool's wait, which the large-file row's retry needs to tell
+// a slow pool from one that stopped; Open hands it out through
+// WithSparesReady. The journal is the caller's to close — the handle's own
+// Close leaves it open, as the journal's Close does the handle — and dir is
+// the journal's own directory, the name a reopen takes.
+func jbOpen(b *testing.B, streams int) (string, *journal.Journal, *journal.Handle, journaltest.SparesWait) {
 	b.Helper()
 
 	dir := filepath.Join(jbBase(b), "journal")
@@ -274,7 +277,7 @@ func jbOpen(b *testing.B, streams int) (*journal.Handle, journaltest.SparesWait)
 		b.Fatalf("bench: share: %v", err)
 	}
 	b.Cleanup(func() { _ = h.Close() })
-	return h, pool
+	return dir, j, h, pool
 }
 
 // jbSink is where a burst's writes go: the journal, or a file of the raw twin.
@@ -305,7 +308,7 @@ func (s jbJournal) file(w int) journal.FileID {
 
 // jbJournalOpen builds the journal sink, handle and pool wait together.
 func jbJournalOpen(b *testing.B, streams int) jbJournal {
-	h, pool := jbOpen(b, streams)
+	_, _, h, pool := jbOpen(b, streams)
 	return jbJournal{b: b, h: h, pool: pool, refused: new(atomic.Int64)}
 }
 
@@ -1100,7 +1103,7 @@ func BenchmarkJ3_WarmRead1m(b *testing.B) {
 
 	warm := jbSizes(b).warmBytes
 
-	h, _ := jbOpen(b, 16)
+	_, _, h, _ := jbOpen(b, 16)
 	id := journaltest.File(0)
 	sink := jbJournal{b: b, h: h}
 	p := make([]byte, 1<<20)

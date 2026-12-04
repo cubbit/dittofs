@@ -167,6 +167,9 @@ func NewServer(d adapter.Deps, s settings.Settings, ls ...Listener) (*Server, er
 	srv.recv = resources.NewBufPool(d.Budgets.Receive)
 	srv.reply = resources.NewBufPool(d.Budgets.Reply)
 	srv.sh = newShared(d, srv.reply)
+	if d.Budgets.Reply != nil {
+		srv.sh.replyRoom = largestReply(srv.reply)
+	}
 	srv.sh.resolveTables(tables)
 	// The server owns the Addrs alone: srv.addrs is its own copy, and Start
 	// binds that. The rest of the settings is the snapshot as New handed it,
@@ -245,7 +248,10 @@ func checkListeners(ls []Listener) error {
 // label is, unless both set Versions and the two do not overlap: a compound
 // row's Members take their table's Protocol and Versions, and may share a
 // name with that table alone; one Members table several of its rows name is
-// one table, known by its pointer (§4.7's Protocol.Tables, §10.1's op).
+// one table, known by its pointer (§4.7's Protocol.Tables, §10.1's op). It
+// refuses a compound row's Members whose EncodeResult fails to write a
+// result head, which the runner measures once and counts beside each
+// member's bound (§4.3).
 func checkTables(ls []Listener) ([]*OpTable, error) {
 	var tables []*OpTable
 	seen := map[*OpTable]bool{}
@@ -287,6 +293,10 @@ func checkTables(ls []Listener) ([]*OpTable, error) {
 			if op.Members != nil && !seen[op.Members] {
 				seen[op.Members] = true
 				all = append(all, named{t, true, lower(op.Members)})
+				var head resources.Buf
+				if err := op.Members.EncodeResult(&head, 0, 0, 0); err != nil {
+					return nil, fmt.Errorf("the members' table of %s writes no result head: %w", opNames(t), err)
+				}
 			}
 		}
 	}

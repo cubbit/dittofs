@@ -82,7 +82,8 @@ logging:
 ```
 
 Both key files are unlocked with the passphrase in the `DITTOFS_ENCRYPTION_PASSPHRASE`
-environment variable. Every `dfs` command that opens the installation needs it.
+environment variable. `dfs start` and every `dfs` command that opens the installation
+need it; `dfs config validate` does not.
 
 ## The file
 
@@ -121,9 +122,10 @@ Rules that catch people out:
 >
 > - `dfs config validate` refuses a file without `keys.protocol`, while `dfs init`
 >   and `dfs start` run without it.
-> - `dfs init`, `dfs start` and `dfs reset-admin` refuse a file without `node.id`,
->   with `node.id is not set`, because each opens the metadata store under that
->   identity before it reads a `node-id` file.
+> - `dfs init` refuses a file without `node.id`, with `node.id is not set`,
+>   because it opens the metadata store under that identity before it creates
+>   one. `dfs start` and `dfs reset-admin` take it from the journals' `node-id`
+>   files.
 > - `dfs start` fails on `metrics.listen: off`, because it tries to bind `off` as an
 >   address.
 > - `api.listen` takes one address: the node refuses to start with a second.
@@ -140,7 +142,7 @@ Every key the file accepts. `<role>` is `protocol` or `storage`, so
 
 | Key | Type | Default | What it sets |
 | --- | --- | --- | --- |
-| `node.id` | UUID | none; the journals' `node-id` files remember it | The node's identity. Generate it once and never change it. Needed today: see [above](#not-working-as-documented-yet). |
+| `node.id` | UUID | none; the journals' `node-id` files remember it | The node's identity. Generate it once and never change it. `dfs init` needs it today: see [above](#not-working-as-documented-yet). |
 | `node.roles` | list of `protocol`, `storage` | `[protocol, storage]` | The node's roles. Both is the only accepted value today; a repeated role is refused. |
 | `metadata.backend` | `badger` or `foundationdb` | `badger` | Which metadata store to use. Only the block it names is read; a key of the other block is refused. |
 | `metadata.badger.path` | path | `metadata` in the state directory | Badger's directory. |
@@ -379,10 +381,12 @@ Four `dfs config` commands read the same file `dfs start` would.
 ### `dfs config validate`
 
 Checks the file and the host without starting anything, and creates no directory.
-Beyond what a start checks, it opens both key files, and checks the roles, the
+Beyond what a start checks, it reads the ID each key file records, without the
+passphrase, to refuse two roles sharing one key, and checks the roles, the
 journals, the API certificate off loopback, the socket path and the two
-directories. So it can refuse a host that `dfs start` would still run on. It also
-misses a few things a start refuses; see
+directories. So it can refuse a host that `dfs start` would still run on. It
+unwraps no key and calls no key server, so a wrong passphrase is refused only by
+`dfs start`. It also misses a few things a start refuses; see
 [Not working as documented yet](#not-working-as-documented-yet).
 
 ```console
@@ -539,9 +543,10 @@ Every value is checked when it is written and again when the node starts, and a
 value that breaks a rule is refused, naming the key and the rule. Nothing is
 clamped or replaced by its default:
 
-- `remote.endpoint` must be `https://` with a host. User info
-  (`https://key:secret@host`), a query and a fragment are refused, so no credential
-  rides in the URL. Plain `http://` is refused: the client speaks only HTTPS.
+- `remote.endpoint` must be `https://` with a host. A literal `@` anywhere in it (user
+  info such as `https://key:secret@host` has one), an IPv6 zone (`[fe80::1%25eth0]`), an
+  empty port (`https://host:/path`), a query and a fragment are refused, so no
+  credential rides in the URL. Plain `http://` is refused: the client speaks only HTTPS.
 - `remote.region` and `remote.storage_class` may be left unset for their default,
   but an explicit empty value is refused.
 - `remote.storage_class` takes only a class whose objects can be read back without

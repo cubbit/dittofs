@@ -3,12 +3,13 @@ package engine_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/engine"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -19,13 +20,13 @@ const kib = 1 << 10
 // size. The journal holds none of it.
 func (u *unit) committed(t *testing.T, name string, data, size int64) entity.FileID {
 	t.Helper()
-	_, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, name, kvstore.Regular(0o644))
+	_, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, name, metadata.Regular(0o644))
 	v := made.Version.Counter()
-	ops := []kvstore.PendingOp{{Version: entity.VersionOf(v + 1), Kind: kvstore.OpWrite, Extent: entity.Extent{Length: data}, Mtime: time.Now(), Ctime: time.Now()}}
+	ops := []metadata.PendingOp{{Version: entity.VersionOf(v + 1), Kind: metadata.OpWrite, Extent: entity.Extent{Length: data}, Mtime: time.Now(), Ctime: time.Now()}}
 	if size > data {
-		ops = append(ops, kvstore.PendingOp{Version: entity.VersionOf(v + 2), Kind: kvstore.OpGrow, Size: size, Mtime: time.Now(), Ctime: time.Now()})
+		ops = append(ops, metadata.PendingOp{Version: entity.VersionOf(v + 2), Kind: metadata.OpGrow, Size: size, Mtime: time.Now(), Ctime: time.Now()})
 	}
-	failed, err := u.fs.Store.Existence().Commit(t.Context(), []kvstore.PendingExistence{{Share: u.share.ID, File: made.ID, Ops: ops}}, nil)
+	failed, err := u.fs.Store.Existence().Commit(t.Context(), []metadata.PendingExistence{{Share: u.share.ID, File: made.ID, Ops: ops}}, nil)
 	if err != nil || failed[made.ID] != nil {
 		t.Fatalf("commit: %v, %v", err, failed[made.ID])
 	}
@@ -41,7 +42,7 @@ type run struct {
 func (u *unit) allocations(t *testing.T, f entity.FileID, want ...run) {
 	t.Helper()
 	for _, w := range want {
-		sp, err := u.e.Allocation(t.Context(), u.share.ID, f, w.off)
+		sp, err := u.e.Allocation(t.Context(), u.share.ID, f, w.off, 0)
 		if err != nil {
 			t.Fatalf("Allocation(%d): %v", w.off, err)
 		}
@@ -142,10 +143,10 @@ func TestAllocationMapsTheStoresRefusals(t *testing.T) {
 		{errors.New("disk on fire"), func(err error) bool { return errors.Is(err, vfserr.ErrUnavailable) }},
 	} {
 		t.Run(c.err.Error(), func(t *testing.T) {
-			u := newUnit(t, onAllocation(func(context.Context, engine.Existence, entity.ShareID, entity.FileID, int64) (entity.Extent, bool, error) {
+			u := newUnit(t, onAllocation(func(context.Context, engine.Existence, entity.ShareID, entity.FileID, int64, int64) (entity.Extent, bool, error) {
 				return entity.Extent{}, false, c.err
 			}))
-			if _, err := u.e.Allocation(t.Context(), u.share.ID, entity.NewFileID(), 0); !c.want(err) {
+			if _, err := u.e.Allocation(t.Context(), u.share.ID, entity.NewFileID(), 0, 0); !c.want(err) {
 				t.Errorf("the store's %v answered %v", c.err, err)
 			}
 		})
@@ -159,12 +160,12 @@ type committing struct {
 	after   func() // runs once, after the store answers
 }
 
-func (c *committing) allocation(ctx context.Context, next engine.Existence, share entity.ShareID, file entity.FileID, off int64) (entity.Extent, bool, error) {
+func (c *committing) allocation(ctx context.Context, next engine.Existence, share entity.ShareID, file entity.FileID, off, limit int64) (entity.Extent, bool, error) {
 	if b := c.between; b != nil {
 		c.between = nil
 		b()
 	}
-	run, hole, err := next.Allocation(ctx, share, file, off)
+	run, hole, err := next.Allocation(ctx, share, file, off, limit)
 	if a := c.after; a != nil {
 		c.after = nil
 		a()
@@ -180,20 +181,20 @@ func (c *committing) allocation(ctx context.Context, next engine.Existence, shar
 func TestAllocationReadsTheEntryAfterTheStore(t *testing.T) {
 	ce := &committing{}
 	u := newUnit(t, onAllocation(ce.allocation))
-	_, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "f", kvstore.Regular(0o644))
+	_, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "f", metadata.Regular(0o644))
 	f, v := made.ID, made.Version.Counter()
-	if failed, err := u.fs.Store.Existence().Commit(t.Context(), []kvstore.PendingExistence{{Share: u.share.ID, File: f, Ops: []kvstore.PendingOp{
-		{Version: entity.VersionOf(v + 1), Kind: kvstore.OpWrite, Extent: entity.Extent{Length: 4 * kib}, Mtime: time.Now(), Ctime: time.Now()},
+	if failed, err := u.fs.Store.Existence().Commit(t.Context(), []metadata.PendingExistence{{Share: u.share.ID, File: f, Ops: []metadata.PendingOp{
+		{Version: entity.VersionOf(v + 1), Kind: metadata.OpWrite, Extent: entity.Extent{Length: 4 * kib}, Mtime: time.Now(), Ctime: time.Now()},
 	}}}, nil); err != nil || failed[f] != nil {
 		t.Fatalf("commit: %v, %v", err, failed[f])
 	}
 	u.e.AddOp(f, v+2, true, 8*kib, 0)
 	ce.between = func() {
-		ops := []kvstore.PendingOp{
-			{Version: entity.VersionOf(v + 2), Kind: kvstore.OpGrow, Size: 8 * kib, Mtime: time.Now(), Ctime: time.Now()},
-			{Version: entity.VersionOf(v + 3), Kind: kvstore.OpWrite, Extent: entity.Extent{Offset: 2 * kib, Length: 8 * kib}, Mtime: time.Now(), Ctime: time.Now()},
+		ops := []metadata.PendingOp{
+			{Version: entity.VersionOf(v + 2), Kind: metadata.OpGrow, Size: 8 * kib, Mtime: time.Now(), Ctime: time.Now()},
+			{Version: entity.VersionOf(v + 3), Kind: metadata.OpWrite, Extent: entity.Extent{Offset: 2 * kib, Length: 8 * kib}, Mtime: time.Now(), Ctime: time.Now()},
 		}
-		if failed, err := u.fs.Store.Existence().Commit(context.Background(), []kvstore.PendingExistence{{Share: u.share.ID, File: f, Ops: ops}}, nil); err != nil || failed[f] != nil {
+		if failed, err := u.fs.Store.Existence().Commit(context.Background(), []metadata.PendingExistence{{Share: u.share.ID, File: f, Ops: ops}}, nil); err != nil || failed[f] != nil {
 			t.Errorf("commit: %v, %v", err, failed[f])
 		}
 		u.e.ClearOps(f)
@@ -209,17 +210,17 @@ func TestAllocationReadsTheEntryAfterTheStore(t *testing.T) {
 func TestAllocationReadsAgainAfterACommitBetweenItsReads(t *testing.T) {
 	ce := &committing{}
 	u := newUnit(t, onAllocation(ce.allocation))
-	_, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "f", kvstore.Regular(0o644))
+	_, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "f", metadata.Regular(0o644))
 	f, v := made.ID, made.Version.Counter()
-	if failed, err := u.fs.Store.Existence().Commit(t.Context(), []kvstore.PendingExistence{{Share: u.share.ID, File: f, Ops: []kvstore.PendingOp{
-		{Version: entity.VersionOf(v + 1), Kind: kvstore.OpWrite, Extent: entity.Extent{Length: 4 * kib}, Mtime: time.Now(), Ctime: time.Now()},
+	if failed, err := u.fs.Store.Existence().Commit(t.Context(), []metadata.PendingExistence{{Share: u.share.ID, File: f, Ops: []metadata.PendingOp{
+		{Version: entity.VersionOf(v + 1), Kind: metadata.OpWrite, Extent: entity.Extent{Length: 4 * kib}, Mtime: time.Now(), Ctime: time.Now()},
 	}}}, nil); err != nil || failed[f] != nil {
 		t.Fatalf("commit: %v, %v", err, failed[f])
 	}
 	u.e.AddWriteOp(f, v+2, 4*kib, 8*kib)
 	ce.after = func() {
-		ops := []kvstore.PendingOp{{Version: entity.VersionOf(v + 2), Kind: kvstore.OpWrite, Extent: entity.Extent{Offset: 4 * kib, Length: 8 * kib}, Mtime: time.Now(), Ctime: time.Now()}}
-		if failed, err := u.fs.Store.Existence().Commit(context.Background(), []kvstore.PendingExistence{{Share: u.share.ID, File: f, Ops: ops}}, nil); err != nil || failed[f] != nil {
+		ops := []metadata.PendingOp{{Version: entity.VersionOf(v + 2), Kind: metadata.OpWrite, Extent: entity.Extent{Offset: 4 * kib, Length: 8 * kib}, Mtime: time.Now(), Ctime: time.Now()}}
+		if failed, err := u.fs.Store.Existence().Commit(context.Background(), []metadata.PendingExistence{{Share: u.share.ID, File: f, Ops: ops}}, nil); err != nil || failed[f] != nil {
 			t.Errorf("commit: %v, %v", err, failed[f])
 		}
 		u.e.ClearOps(f)
@@ -235,17 +236,17 @@ func TestAllocationReadsAgainAfterACommitBetweenItsReads(t *testing.T) {
 func TestAllocationReadsAgainAfterAPendingDrop(t *testing.T) {
 	ce := &committing{}
 	u := newUnit(t, onAllocation(ce.allocation))
-	_, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "f", kvstore.Regular(0o644))
+	_, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "f", metadata.Regular(0o644))
 	f, v := made.ID, made.Version.Counter()
-	if failed, err := u.fs.Store.Existence().Commit(t.Context(), []kvstore.PendingExistence{{Share: u.share.ID, File: f, Ops: []kvstore.PendingOp{
-		{Version: entity.VersionOf(v + 1), Kind: kvstore.OpWrite, Extent: entity.Extent{Length: 4 * kib}, Mtime: time.Now(), Ctime: time.Now()},
+	if failed, err := u.fs.Store.Existence().Commit(t.Context(), []metadata.PendingExistence{{Share: u.share.ID, File: f, Ops: []metadata.PendingOp{
+		{Version: entity.VersionOf(v + 1), Kind: metadata.OpWrite, Extent: entity.Extent{Length: 4 * kib}, Mtime: time.Now(), Ctime: time.Now()},
 	}}}, nil); err != nil || failed[f] != nil {
 		t.Fatalf("commit: %v, %v", err, failed[f])
 	}
 	drop := u.e.AddPending(f, 4*kib, 8*kib)
 	ce.after = func() {
-		ops := []kvstore.PendingOp{{Version: entity.VersionOf(v + 2), Kind: kvstore.OpWrite, Extent: entity.Extent{Offset: 4 * kib, Length: 8 * kib}, Mtime: time.Now(), Ctime: time.Now()}}
-		if failed, err := u.fs.Store.Existence().Commit(context.Background(), []kvstore.PendingExistence{{Share: u.share.ID, File: f, Ops: ops}}, nil); err != nil || failed[f] != nil {
+		ops := []metadata.PendingOp{{Version: entity.VersionOf(v + 2), Kind: metadata.OpWrite, Extent: entity.Extent{Offset: 4 * kib, Length: 8 * kib}, Mtime: time.Now(), Ctime: time.Now()}}
+		if failed, err := u.fs.Store.Existence().Commit(context.Background(), []metadata.PendingExistence{{Share: u.share.ID, File: f, Ops: ops}}, nil); err != nil || failed[f] != nil {
 			t.Errorf("commit: %v, %v", err, failed[f])
 		}
 		drop()
@@ -324,18 +325,38 @@ func TestAllocationDeallocatesToTheEndOfFile(t *testing.T) {
 	u.allocations(t, f, run{0, 2 * kib, false}, run{2 * kib, 6 * kib, true}, run{8 * kib, 0, false})
 }
 
+// A limit stops the span at off+limit, and the store is asked no further at
+// any pass: committed data [0, 4k) and a pending write [4k, 8k), asked from 0
+// for 6k, answer data [0, 6k), the store asked for [0, 6k) and then [4k, 6k).
+func TestAllocationAsksTheStoreNoFurtherThanItsLimit(t *testing.T) {
+	var asked []entity.Extent
+	u := newUnit(t, onAllocation(func(ctx context.Context, next engine.Existence, share entity.ShareID, file entity.FileID, off, limit int64) (entity.Extent, bool, error) {
+		asked = append(asked, entity.Extent{Offset: off, Length: limit})
+		return next.Allocation(ctx, share, file, off, limit)
+	}))
+	f := u.committed(t, "f", 4*kib, 4*kib)
+	u.e.AddWriteOp(f, 1, 4*kib, 4*kib)
+	sp, err := u.e.Allocation(t.Context(), u.share.ID, f, 0, 6*kib)
+	if err != nil || sp.Offset != 0 || sp.Length != 6*kib || sp.Class == entity.Hole {
+		t.Errorf("Allocation(0, limit 6k) = [%d, +%d) %v, %v; want data [0, 6k)", sp.Offset, sp.Length, sp.Class, err)
+	}
+	if want := []entity.Extent{entity.ExtentOf(0, 6*kib), entity.ExtentOf(4*kib, 6*kib)}; !slices.Equal(asked, want) {
+		t.Errorf("the store was asked for %v, want %v", asked, want)
+	}
+}
+
 // A cancelled call asks the store nothing and answers the context's error.
 func TestAllocationStopsOnItsContext(t *testing.T) {
 	// The store counts its Allocation calls and ignores the context.
 	calls := 0
-	u := newUnit(t, onAllocation(func(_ context.Context, next engine.Existence, share entity.ShareID, file entity.FileID, off int64) (entity.Extent, bool, error) {
+	u := newUnit(t, onAllocation(func(_ context.Context, next engine.Existence, share entity.ShareID, file entity.FileID, off, limit int64) (entity.Extent, bool, error) {
 		calls++
-		return next.Allocation(context.Background(), share, file, off)
+		return next.Allocation(context.Background(), share, file, off, limit)
 	}))
 	f := u.committed(t, "f", 4*kib, 4*kib)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := u.e.Allocation(ctx, u.share.ID, f, 0); !errors.Is(err, context.Canceled) || calls != 0 {
+	if _, err := u.e.Allocation(ctx, u.share.ID, f, 0, 0); !errors.Is(err, context.Canceled) || calls != 0 {
 		t.Errorf("a cancelled Allocation answered %v after %d store calls; want context.Canceled and none", err, calls)
 	}
 }

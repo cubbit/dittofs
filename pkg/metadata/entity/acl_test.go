@@ -554,15 +554,24 @@ func TestChmodMerge(t *testing.T) {
 	}
 }
 
+// Valid refuses an entry of the other list, one naming nobody, one of any
+// kind naming a special principal that is not well known (RFC 19 §2.8), and
+// a deny naming root; an allow naming root is valid.
 func TestACLValid(t *testing.T) {
-	ok := ACL{Entries: ACLFromMode(0o644, false).Entries, Audit: []ACE{{Type: ACEAlarm, Who: Everyone}}}
+	ok := ACL{Entries: append(ACLFromMode(0o644, false).Entries, ACE{Type: ACEAllow, Who: RootPrincipal}), Audit: []ACE{{Type: ACEAlarm, Who: Everyone}}}
 	if !ok.Valid() {
 		t.Error("valid ACL refused")
 	}
+	unknown := Principal{Kind: PrincipalSpecial, ID: PrincipalID{15: 0x42}}
 	for _, bad := range []ACL{
 		{Entries: []ACE{{Type: ACEAudit, Who: Everyone}}},
 		{Audit: []ACE{{Type: ACEAllow, Who: Everyone}}},
 		{Entries: []ACE{{Type: ACEAllow}}},
+		{Entries: []ACE{{Type: ACEAllow, Who: unknown}}},
+		{Entries: []ACE{{Type: ACEDeny, Who: unknown}}},
+		{Audit: []ACE{{Type: ACEAudit, Who: unknown}}},
+		{Audit: []ACE{{Type: ACEAlarm, Who: unknown}}},
+		{Entries: []ACE{{Type: ACEDeny, Who: RootPrincipal}}},
 	} {
 		if bad.Valid() {
 			t.Errorf("accepted %+v", bad)

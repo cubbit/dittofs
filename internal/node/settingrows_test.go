@@ -14,12 +14,12 @@ import (
 
 	"github.com/cubbit/dittofs/internal/node"
 	"github.com/cubbit/dittofs/internal/node/nodetest"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/settings"
 	"github.com/cubbit/dittofs/pkg/sim"
@@ -158,8 +158,8 @@ func TestWiredAppliedReadFromTheNodeThatRuns(t *testing.T) {
 	onBackends(t, func(t *testing.T, memory bool) {
 		var frozen atomic.Bool
 		var past uint64
-		reached, release := make(chan kvstore.Counters, 1), make(chan struct{})
-		w := newWiredThen(t, memory, node.NewPausing(func(c kvstore.Counters) {
+		reached, release := make(chan metadata.Counters, 1), make(chan struct{})
+		w := newWiredThen(t, memory, node.NewPausing(func(c metadata.Counters) {
 			if frozen.Load() && c.Settings > past {
 				reached <- c
 				<-release
@@ -421,7 +421,7 @@ func TestWiredAdminOnlySettingsRefusedToAnOperator(t *testing.T) {
 // rule lost with the swept operation.
 func TestWiredNTLMBackOn(t *testing.T) {
 	onBackends(t, func(t *testing.T, memory bool) {
-		var swept <-chan []kvstore.Swept
+		var swept <-chan []metadata.Swept
 		w := newWiredThen(t, memory, nil, func(h *nodetest.Harness) { swept = watchSweep(h) })
 		const ntlm = "/api/v1/settings/identity.ntlm"
 		bob, _ := w.createUser(t, w.admin.token, `{"spec":{"name":"bob","uid":5002}}`, "k-bob")

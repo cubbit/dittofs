@@ -15,8 +15,8 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -80,7 +80,7 @@ func TestRFC8A_JournalAuthority(t *testing.T) {
 
 	served := func(when string) {
 		t.Helper()
-		sp, err := f.E.Allocation(ctx, f.Share.ID, id, 0)
+		sp, err := f.E.Allocation(ctx, f.Share.ID, id, 0, 0)
 		if err != nil || sp.Class == entity.Hole || sp.Offset > 0 || sp.Offset+sp.Length < int64(len(p)) {
 			t.Errorf("%s: Allocation(0) = %+v, %v; want data over [0, %d)", when, sp, err, len(p))
 		}
@@ -202,7 +202,7 @@ func TestRFC8A_StableWriteLazyExistence(t *testing.T) {
 func TestRFC8A_AttachAboveTheFloor(t *testing.T) {
 	f := enginetest.New(t)
 	ctx := t.Context()
-	_, file := f.FS.Create(t, f.FS.Admin, f.SecondRoot, "imported", kvstore.Regular(0o644))
+	_, file := f.FS.Create(t, f.FS.Admin, f.SecondRoot, "imported", metadata.Regular(0o644))
 
 	base, err := f.FS.Store.Content().VersionFloor(ctx, []entity.ShareID{f.Second.ID})
 	if err != nil {
@@ -210,14 +210,14 @@ func TestRFC8A_AttachAboveTheFloor(t *testing.T) {
 	}
 
 	imported := entity.VersionOf(base.Counter() + 1e12)
-	pending := []kvstore.PendingExistence{
+	pending := []metadata.PendingExistence{
 		{
 			Share: f.Second.ID,
 			File:  file.ID,
-			Ops: []kvstore.PendingOp{
+			Ops: []metadata.PendingOp{
 				{
 					Version: imported,
-					Kind:    kvstore.OpWrite,
+					Kind:    metadata.OpWrite,
 					Extent:  entity.Extent{Length: 4096},
 					Mtime:   f.Clock.Now(),
 					Ctime:   f.Clock.Now(),

@@ -1,0 +1,28 @@
+name: Regression
+description: Something that worked at an earlier commit or release and no longer does
+title: "regression: <area>: <what no longer works>"
+labels: [bug, regression]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Rules: `.github/instructions/issue-opening.instructions.md`. Set the board Priority from
+        `docs/internals/priorities.md` (Bugs P1.6 unless a P0 rule matches) once the issue is open.
+  - type: textarea
+    id: fields
+    attributes:
+      label: Fields
+      description: One per line, kept in this form so a script can read them. `git bisect` between the two finds the PR.
+      value: |
+        Last good: <commit or release>
+        First bad: <commit or release>
+        Introduced by: #<PR> | unknown
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What changed
+      description: What used to happen, what happens now, and how to see it.
+    validations:
+      required: true

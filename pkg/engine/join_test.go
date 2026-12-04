@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/engine"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -313,7 +313,7 @@ func TestACopyContinuedJoinsTheRunningChunk(t *testing.T) {
 	var once sync.Once
 	let := func() { once.Do(func() { close(release) }) }
 	t.Cleanup(let)
-	u := copyUnit(t, onClone(func(cctx context.Context, next engine.Existence, op kvstore.CloneOp, pending []kvstore.PendingOp) error {
+	u := copyUnit(t, onClone(func(cctx context.Context, next engine.Existence, op metadata.CloneOp, pending []metadata.PendingOp) error {
 		if op.Spec.SrcOff == chunk {
 			cancel()
 			<-release

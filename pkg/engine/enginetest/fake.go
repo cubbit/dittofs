@@ -71,6 +71,7 @@ type FakeJournal struct {
 	undone   map[journal.FileID]bool // ReadOnly's files: every Sync naming one answers the refusal
 
 	afterRefusal func()         // AfterRefusal's action, run inside a refused WriteAt
+	pauseClone   func()         // PauseClone's wait, which the next CloneTarget takes
 	refused      map[Call]error // Refuse's errors, until cleared
 
 	sm *segModel // the opt-in segment model, nil when off
@@ -1173,10 +1174,29 @@ func (h *FakeHandle) CloneTarget(_ context.Context, id journal.FileID, spec jour
 	}
 	j := h.j
 	j.mu.Lock()
-	defer j.mu.Unlock()
 	f := j.files[id]
 	f.changes[len(f.changes)-1].Clone = &spec
+	pause := j.pauseClone
+	j.pauseClone = nil
+	j.mu.Unlock()
+	if pause != nil {
+		pause()
+	}
 	return v, nil
+}
+
+// PauseClone arms the next CloneTarget to wait once the journal has staged
+// it and released its lock, before the call answers: staged is closed when
+// it waits there, and release, which may be called again, lets it answer. It
+// is how a test acts between the journal step of a clone, or of a copy's
+// first chunk, and what follows it. The engine holds the destination's entry
+// lock across CloneTarget, so a call it makes for that file waits with it.
+func (j *FakeJournal) PauseClone() (staged <-chan struct{}, release func()) {
+	s, r := make(chan struct{}), make(chan struct{})
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.pauseClone = func() { close(s); <-r }
+	return s, sync.OnceFunc(func() { close(r) })
 }
 
 // Reserve takes n bytes and writes for a clone's copies: refused with the

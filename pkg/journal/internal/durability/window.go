@@ -61,6 +61,16 @@ type window struct {
 	// so resolving the window announces nothing and keeps the segment's
 	// failure state as it is.
 	readOnly bool
+	// deadView marks a window the worker settled over a view that can take
+	// no append again — a crash or a close closed it. Its records are lost
+	// in the ledger alone and its files marked, and the worker of a
+	// serving journal never resolves it: a resolution would announce the
+	// segment through callbacks that reach over the dead view, and the
+	// window refuses every pass so no later window resolves over that view
+	// either. The read-only pass still takes and resolves it: a read-only
+	// journal is one that can still be told its failures. failOverEndedView
+	// writes it under mu; the worker and failReadOnly read it.
+	deadView bool
 	// raised is set, under st.mu and in the step that raises it, once the
 	// generation was raised for the window: by failEntries before it fails a
 	// record, or by Corrupt before it answers the window's failure for a

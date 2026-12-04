@@ -223,10 +223,10 @@ func (f *FaultContent) Clone(ctx context.Context, srcShare entity.ShareID, src e
 	return f.inner.Clone(ctx, srcShare, src, dstShare, dst, x)
 }
 
-func (f *FaultContent) Copy(ctx context.Context, srcShare entity.ShareID, src entity.FileID, dstShare entity.ShareID, dst entity.FileID, xs []vfs.Extent) (int64, error) {
+func (f *FaultContent) Copy(ctx context.Context, srcShare entity.ShareID, src entity.FileID, dstShare entity.ShareID, dst entity.FileID, xs []vfs.Extent) (int64, vfs.Verifier, error) {
 	c := Call{Op: OpCopy, Share: dstShare, File: dst}
 	if err := f.at(ctx, c); err != nil {
-		return 0, err
+		return 0, vfs.Verifier{}, err
 	}
 	defer f.done(ctx, c)
 	return f.inner.Copy(ctx, srcShare, src, dstShare, dst, xs)
@@ -241,11 +241,11 @@ func (f *FaultContent) Overlay(ctx context.Context, s entity.ShareID, fl entity.
 	return f.inner.Overlay(ctx, s, fl)
 }
 
-func (f *FaultContent) Allocation(ctx context.Context, s entity.ShareID, fl entity.FileID, off int64) (entity.Span, error) {
+func (f *FaultContent) Allocation(ctx context.Context, s entity.ShareID, fl entity.FileID, off, limit int64) (entity.Span, error) {
 	c := Call{Op: OpAllocation, Share: s, File: fl, Extent: entity.Extent{Offset: off}}
 	if err := f.at(ctx, c); err != nil {
 		return entity.Span{}, err
 	}
 	defer f.done(ctx, c)
-	return f.inner.Allocation(ctx, s, fl, off)
+	return f.inner.Allocation(ctx, s, fl, off, limit)
 }

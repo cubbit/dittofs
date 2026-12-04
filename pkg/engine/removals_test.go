@@ -13,10 +13,10 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
@@ -277,7 +277,7 @@ func TestAFailedPruneIsCountedAndRetried(t *testing.T) {
 
 // refused has the store refuse every removal as invalid, as it refuses an
 // operation it cannot apply.
-func refused(ctx context.Context, next engine.Existence, s entity.ShareID, file entity.FileID, epoch uint64, op kvstore.RemoveOp, pending []kvstore.PendingOp) error {
+func refused(ctx context.Context, next engine.Existence, s entity.ShareID, file entity.FileID, epoch uint64, op metadata.RemoveOp, pending []metadata.PendingOp) error {
 	op.Kind = 0 // a kind the store refuses as invalid
 	return next.Remove(ctx, s, file, epoch, op, pending)
 }
@@ -288,7 +288,7 @@ func refused(ctx context.Context, next engine.Existence, s entity.ShareID, file 
 func TestARefusedPhase1EndsAndReleasesTheGuard(t *testing.T) {
 	var on atomic.Bool // every removal is refused while on
 	on.Store(true)
-	u := newUnit(t, onRemove(func(ctx context.Context, next engine.Existence, s entity.ShareID, file entity.FileID, epoch uint64, op kvstore.RemoveOp, pending []kvstore.PendingOp) error {
+	u := newUnit(t, onRemove(func(ctx context.Context, next engine.Existence, s entity.ShareID, file entity.FileID, epoch uint64, op metadata.RemoveOp, pending []metadata.PendingOp) error {
 		if on.Load() {
 			return refused(ctx, next, s, file, epoch, op, pending)
 		}
@@ -367,12 +367,12 @@ func (l *lockedBuffer) String() string {
 type endingStore struct {
 	fail      atomic.Int32
 	mu        sync.Mutex
-	committed [][]kvstore.PendingOp
+	committed [][]metadata.PendingOp
 }
 
-func (x *endingStore) commit(ctx context.Context, next engine.Existence, p []kvstore.PendingExistence, marks *kvstore.MarksWrite) (map[entity.FileID]error, error) {
+func (x *endingStore) commit(ctx context.Context, next engine.Existence, p []metadata.PendingExistence, marks *metadata.MarksWrite) (map[entity.FileID]error, error) {
 	if x.fail.Add(-1) >= 0 {
-		return nil, kvstore.ErrConflict
+		return nil, metadata.ErrConflict
 	}
 	m, err := next.Commit(ctx, p, marks)
 	if err == nil {
@@ -385,10 +385,10 @@ func (x *endingStore) commit(ctx context.Context, next engine.Existence, p []kvs
 	return m, err
 }
 
-func (x *endingStore) commits() [][]kvstore.PendingOp {
+func (x *endingStore) commits() [][]metadata.PendingOp {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	return append([][]kvstore.PendingOp(nil), x.committed...)
+	return append([][]metadata.PendingOp(nil), x.committed...)
 }
 
 // endedTruncate writes 16 bytes at 0 of a new file and commits them, appends

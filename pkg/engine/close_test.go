@@ -19,8 +19,8 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -242,7 +242,7 @@ func TestCloseRefusesEveryCallFromItsFirstStep(t *testing.T) {
 	_, readErr := u.e.Read(ctx, s, f, 0, make([]byte, 1))
 	_, _, commitErr := u.e.Commit(ctx, s, f, 0, 0)
 	_, _, overlayErr := u.e.Overlay(ctx, s, f)
-	_, allocationErr := u.e.Allocation(ctx, s, f, 0)
+	_, allocationErr := u.e.Allocation(ctx, s, f, 0, 0)
 	_, drawErr := u.e.Draw(ctx, s, f)
 	_, deleteErr := u.e.Delete(ctx, s, f)
 	cloneErr := u.e.Clone(ctx, s, f, s, f, vfserr.Extent{Len: 1})
@@ -945,8 +945,8 @@ func closeOverAHeldBatch(t *testing.T, readOnly bool) {
 	u = newUnit(t, onCommit(func(
 		ctx context.Context,
 		next engine.Existence,
-		p []kvstore.PendingExistence,
-		marks *kvstore.MarksWrite,
+		p []metadata.PendingExistence,
+		marks *metadata.MarksWrite,
 	) (map[entity.FileID]error, error) {
 		once.Do(func() {
 			close(entered)
@@ -1085,7 +1085,7 @@ func TestACloseCutsAReleasesRetryWithUnavailableAndLeavesTheMarker(t *testing.T)
 	}
 
 	r.ex.mu.Lock()
-	r.ex.removeErr = kvstore.ErrConflict
+	r.ex.removeErr = metadata.ErrConflict
 	r.ex.mu.Unlock()
 
 	retry, err := r.e.Delete(ctx, r.one.ID, f)
@@ -1240,8 +1240,8 @@ func TestTheRaiseWokenByLoopWorkDuringTheStopRunsAndIsJoinedAfterIt(t *testing.T
 			onCommit(func(
 				ctx context.Context,
 				next engine.Existence,
-				p []kvstore.PendingExistence,
-				marks *kvstore.MarksWrite,
+				p []metadata.PendingExistence,
+				marks *metadata.MarksWrite,
 			) (map[entity.FileID]error, error) {
 				if armed.Load() && u.e.RaisesStarted() > started0 {
 					select {
@@ -1393,8 +1393,8 @@ func TestAFailedBindDuringCloseWakesARaiseThatCloseJoins(t *testing.T) {
 		d.Existence = commitHook{d.Existence, func(
 			ctx context.Context,
 			next engine.Existence,
-			p []kvstore.PendingExistence,
-			marks *kvstore.MarksWrite,
+			p []metadata.PendingExistence,
+			marks *metadata.MarksWrite,
 		) (map[entity.FileID]error, error) {
 			if armed.Load() && s.e.RaisesStarted() > started0 {
 				select {
@@ -1416,7 +1416,7 @@ func TestAFailedBindDuringCloseWakesARaiseThatCloseJoins(t *testing.T) {
 
 	setLimit(t, s, s.spare.ID, l0+3*testBlock)
 
-	_, made := s.fs.Create(t, s.fs.Admin, s.fs.Root, "w", kvstore.Regular(0o644))
+	_, made := s.fs.Create(t, s.fs.Admin, s.fs.Root, "w", metadata.Regular(0o644))
 	opts := engine.WriteOpts{Done: func() {}}
 
 	if _, err := s.e.Write(t.Context(), s.one.ID, made.ID, 0, []byte("w"), opts); err != nil {

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
@@ -117,9 +118,9 @@ type codec interface {
 // first picks among every struct the generator wrote a codec for, at the
 // minor version its second names: what decodes takes no more than the bytes,
 // and re-encodes to bytes that decode, whole, to the same value, but for a
-// fattr naming an attribute not served, alone, in a SETATTR, a VERIFY or
-// GETATTR's reply, which the decode keeps for the handler to refuse and no encoder
-// writes (RFC 20 section 5.4). Seeded with every golden file for every struct. A round trip
+// fattr naming an attribute not served, alone, in a SETATTR, a VERIFY, a
+// CREATE, GETATTR's reply or an OPEN's create, which the decode keeps for the
+// handler to refuse and no encoder writes (RFC 20 section 5.4). Seeded with every golden file for every struct. A round trip
 // alone passes where encoder and decoder share a bug: the generator's runtime
 // is held to a second decoder by wire's own FuzzCodec, and these structs'
 // bytes by the golden files the loopback tests compare.
@@ -146,13 +147,20 @@ func FuzzCodec(f *testing.F) {
 		if a := heldAttrs(got); a != nil && a.unsupported() != nil {
 			return
 		}
+		// A READ's data is lent as a segment of its own, retained by the
+		// encode, so the value read back is compared with a second decode the
+		// encode never touched, and the encoding is every part, as the writer
+		// sends them.
+		want := codecTypes()[pick].(codec)
+		_, _ = want.DecodeWire(b, v)
 		out := &resources.Buf{}
 		if err := got.EncodeWire(v, out); err != nil {
 			t.Fatalf("%T at %d: a decoded value does not encode: %v", got, v, err)
 		}
+		enc := bytes.Join(out.AppendBuffers(nil), nil)
 		again := codecTypes()[pick].(codec)
-		if m, err := again.DecodeWire(out.B, v); err != nil || m != len(out.B) || !reflect.DeepEqual(again, got) {
-			t.Fatalf("%T at %d: %+v encodes to %x, which reads back as %+v (%d of %d bytes, %v)", got, v, got, out.B, again, m, len(out.B), err)
+		if m, err := again.DecodeWire(enc, v); err != nil || m != len(enc) || !reflect.DeepEqual(again, want) {
+			t.Fatalf("%T at %d: %+v encodes to %x, which reads back as %+v (%d of %d bytes, %v)", want, v, want, enc, again, m, len(enc), err)
 		}
 	})
 }
@@ -168,6 +176,22 @@ func heldAttrs(c codec) *fattr {
 	case *getattrResOk:
 		return &v.Attrs
 	case *verifyArgs:
+		return &v.Attrs
+	case *createArgs:
+		return &v.CreateAttrs
+	case *openArgs:
+		return heldAttrs(&v.How)
+	case *openFlag:
+		return heldAttrs(&v.Create)
+	case *createHow:
+		switch v.Mode {
+		case 0:
+			return &v.Unchecked
+		case 1:
+			return &v.Guarded
+		}
+		return &v.Both.Attrs
+	case *creatVerfAtt:
 		return &v.Attrs
 	}
 	return nil
@@ -239,17 +263,26 @@ func FuzzAttrs(f *testing.F) {
 }
 
 // settledAttrs is what a's translation is, read from RFC 8881 rather than
-// from attrs: errNotSettable where a names an attribute but size, mode,
-// owner, owner_group, time_access_set, time_create and time_modify_set;
-// else errFBig for a size past 2^63 - 1; else ErrInvalid for a time of a
-// billion nanoseconds or more; else every attribute set but the owner and
-// group, which Find resolves, a time_how4 of 0 as the server's time.
+// from attrs: errNotSettable where a names an attribute but size, acl, mode,
+// owner, owner_group, time_access_set, time_create, time_modify_set, dacl,
+// sacl and mode_set_masked; else errACLTwice for acl with dacl or sacl, and
+// errModeTwice for mode with mode_set_masked; else errFBig for a size past
+// 2^63 - 1; else ErrInvalid for a time of a billion nanoseconds or more; else
+// every attribute set but the owner and group and the ACLs, which Find
+// resolves, mode_set_masked's value as the mode and a time_how4 of 0 as the
+// server's time.
 func settledAttrs(a *fattr) (vfs.Attrs, error) {
-	settable := map[int]bool{4: true, 33: true, 36: true, 37: true, 48: true, 50: true, 54: true}
+	settable := map[int]bool{4: true, 12: true, 33: true, 36: true, 37: true, 48: true, 50: true, 54: true, 58: true, 59: true, 74: true}
 	for n := range 96 {
 		if a.has(n) && !settable[n] {
 			return vfs.Attrs{}, errNotSettable
 		}
+	}
+	if a.has(12) && (a.has(58) || a.has(59)) {
+		return vfs.Attrs{}, errACLTwice
+	}
+	if a.has(33) && a.has(74) {
+		return vfs.Attrs{}, errModeTwice
 	}
 	if a.has(4) && a.Size > math.MaxInt64 {
 		return vfs.Attrs{}, errFBig
@@ -266,6 +299,9 @@ func settledAttrs(a *fattr) (vfs.Attrs, error) {
 	}
 	if a.has(33) {
 		want = want.WithMode(a.Mode)
+	}
+	if a.has(74) {
+		want = want.WithMode(a.ModeSetMasked.Value)
 	}
 	if a.has(50) {
 		want = want.WithBirth(at(a.TimeCreate))
@@ -295,4 +331,142 @@ func sequenceSeed(minor uint32) []byte {
 	head := words(1, 0, 2, wire.ProgNFS, wire.VersNFS4, wire.ProcCompound, 0, 0, 0, 0)
 
 	return append(head, args...)
+}
+
+// FuzzStateid holds the stateid translation to its two invariants: any
+// stateid4 names one reference or is errBadStateid, never another error, and
+// is refused only where its type tag names no state or it is the current
+// stateid standing for a special one; a reference names what its bytes hold
+// by RFC 21 section 5.2's layout, read here by hand, with the current
+// filehandle in it, and spells back through pkg/vfs's codec to the same
+// seqid and other, the anonymous open only for the anonymous stateid or, where no data
+// changes, the bypass one. The bytes past the first stateid, where they hold
+// another, are the current stateid a member set, which the current stateid
+// names with its seqid zeroed (RFC 8881 section 8.2.3); the minor version
+// and whether data changes come from the input too (RFC 21 section 11.6).
+func FuzzStateid(f *testing.F) {
+	for _, l := range stateidLines(f) {
+		var b resources.Buf
+		if err := l.s.EncodeWire(0, &b); err != nil {
+			f.Fatal(err)
+		}
+		f.Add(b.B, uint8(0), false)
+		f.Add(b.B, uint8(1), true)
+		f.Add(b.B[:wire.XDRUnit], uint8(1), false)                          // truncated after the seqid
+		f.Add(append(bytes.Clone(b.B), b.B...), uint8(1), false)            // the same stateid set as the current one
+		f.Add(append(quote(vfs.StateRef{Seq: 1}), b.B...), uint8(2), false) // the current stateid, this one set
+	}
+	f.Add(quote(vfs.StateRef{Seq: 1}), uint8(1), false) // the current stateid with none set
+	fh := vfs.Handle("the current file")
+	kinds := map[byte]vfs.RefKind{byte(vfs.StateOpen): vfs.RefOpened, byte(vfs.StateLock): vfs.RefLocked, byte(vfs.StateGrant): vfs.RefDelegated}
+	f.Fuzz(func(t *testing.T, b []byte, minor uint8, changes bool) {
+		var s stateid4
+		n, err := s.DecodeWire(b, 0)
+		if err != nil {
+			return
+		}
+		v := core.Version(minor % (lastMinor + 1))
+		st := &protocol.State{Cur: protocol.Current{FH: fh}}
+		named, special := s, false
+		var cur stateid4
+		if _, err := cur.DecodeWire(b[n:], 0); err == nil {
+			st.Cur.Stateid, st.Cur.HasStateid = protocol.Stateid(cur), true
+			if s == currentStateid && v >= 1 {
+				named = stateid4{Other: cur.Other}
+				special = cur.Other == anonymousStateid.Other || cur.Other == bypassStateid.Other
+			}
+		}
+		ref, err := openRef(&core.Request{Version: v, State: st}, s, changes)
+		if err != nil {
+			if err != errBadStateid {
+				t.Fatalf("%x at minor %d answered %v, neither a reference nor errBadStateid", b, v, err)
+			}
+			if !special && (named == anonymousStateid || (named == bypassStateid && !changes) || kinds[named.Other[0]&otherTagMask] != 0) {
+				t.Fatalf("%x at minor %d, changes data %v, refused a stateid that names state", b, v, changes)
+			}
+			return
+		}
+		if special {
+			t.Fatalf("%x at minor %d took the special stateid set as the current one as %+v", b, v, ref)
+		}
+		if !bytes.Equal(ref.Handle, fh) {
+			t.Fatalf("%x names %+v, without the current filehandle", b, ref)
+		}
+		if ref.Kind == vfs.RefAnonymous {
+			if named != anonymousStateid && (named != bypassStateid || changes) {
+				t.Fatalf("%x at minor %d, changes data %v, names the anonymous open", b, v, changes)
+			}
+			return
+		}
+		o := named.Other
+		want := vfs.OpenRef{Kind: kinds[o[0]&otherTagMask], State: vfs.StateRef{
+			Type: vfs.StateType(o[0] & otherTagMask), Instance: o[0] >> otherTagBits,
+			Shard: vfs.ShardID(binary.BigEndian.Uint32(o[:otherTokenAt]) & (1<<otherShardBits - 1)),
+			Token: binary.BigEndian.Uint64(o[otherTokenAt:]), Seq: named.Seqid,
+		}, Handle: fh}
+		if want.Kind == 0 || !reflect.DeepEqual(ref, want) {
+			t.Fatalf("%x names %+v; its bytes hold %+v", b, ref, want)
+		}
+		if seq, other, err := vfs.EncodeStateID(ref.State); err != nil || (stateid4{Seqid: seq, Other: other}) != named {
+			t.Fatalf("%x names %+v, which spells back as %08x %x, %v", b, ref, seq, other, err)
+		}
+	})
+}
+
+// FuzzShareAccess translates any share_access and share_deny at any minor
+// version (RFC 21 section 11.6): it answers the access and the deny, or
+// errShareMode, never another error; it refuses exactly the pairs the
+// protocol does not define, read here from RFC 8881 section 18.16.1 apart
+// from the code under test; an access asked holds read data with read
+// attributes, write data with write attributes, and nothing else, a deny the
+// data rights alone, neither ever delete; and an accepted pair spells back,
+// through an inverse written here, to the same deny and to the access word's
+// share bits, its want part asking no access. Seeded with each pair of the
+// golden file at every minor version.
+func FuzzShareAccess(f *testing.F) {
+	for _, l := range shareLines(f) {
+		for minor := range uint8(lastMinor + 1) {
+			f.Add(minor, l.access, l.deny)
+		}
+	}
+	f.Fuzz(func(t *testing.T, minor uint8, access, deny uint32) {
+		v := core.Version(minor % (lastMinor + 1))
+		asked, denied, err := shareMode(v, access, deny)
+		defined := uint32(shareBits)
+		if v >= 1 {
+			defined |= wantValueMask | wantFlagBits
+		}
+		valid := access&shareBits != 0 && access&^defined == 0 && access&wantValueMask <= wantValueLast && deny&^shareBits == 0
+		if err != nil {
+			if err != errShareMode {
+				t.Fatalf("minor %d, %#x and %#x: answered %v, neither a translation nor errShareMode", v, access, deny, err)
+			}
+			if valid {
+				t.Fatalf("minor %d, %#x and %#x: refused a pair the protocol defines", v, access, deny)
+			}
+			return
+		}
+		if !valid {
+			t.Fatalf("minor %d, %#x and %#x: translated a pair the protocol does not define, to %#x and %#x", v, access, deny, asked, denied)
+		}
+		read, write := asked&vfs.ReadData != 0, asked&vfs.WriteData != 0
+		if asked&^(vfs.ReadData|vfs.ReadAttributes|vfs.WriteData|vfs.WriteAttributes) != 0 ||
+			read != (asked&vfs.ReadAttributes != 0) || write != (asked&vfs.WriteAttributes != 0) ||
+			denied&^(vfs.ReadData|vfs.WriteData) != 0 {
+			t.Fatalf("minor %d, %#x and %#x: asks %#x and denies %#x", v, access, deny, asked, denied)
+		}
+		spell := func(a vfs.Access) uint32 {
+			var w uint32
+			if a&vfs.ReadData != 0 {
+				w |= accessRead
+			}
+			if a&vfs.WriteData != 0 {
+				w |= accessWrite
+			}
+			return w
+		}
+		if spell(asked) != access&shareBits || spell(denied) != deny {
+			t.Fatalf("minor %d, %#x and %#x: %#x and %#x spell back as %#x and %#x", v, access, deny, asked, denied, spell(asked), spell(denied))
+		}
+	})
 }

@@ -1,0 +1,16 @@
+# An NFSv4.1 COMPOUND of one SET_SSV, code 54, with its SET_SSV4args (RFC 8881 section 18.47),
+# and no SEQUENCE.
+00000053  # xid
+00000000  # CALL
+00000002  # RPC version 2
+000186a3  # program NFS
+00000004  # version 4
+00000001  # procedure COMPOUND
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000000  # tag: empty
+00000001  # minor version 1
+00000001  # one operation
+00000036  # OP_SET_SSV
+00000004 01020304  # ssa_ssv, 4 bytes
+00000000  # ssa_digest, empty

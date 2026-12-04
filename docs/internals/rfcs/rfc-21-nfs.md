@@ -346,18 +346,21 @@ serves the four, and a range of only 4.x serves none of them.
 
 **NFS over TLS** (RFC 9289) is served. A client sends a `NULL` call with the
 `AUTH_TLS` flavour; the server answers and upgrades the same TCP connection to
-TLS before any other request. With `mode: opportunistic` a client that does not
-probe is served in plaintext; with `mode: require` any call before the upgrade
-but the probe is refused and the connection closed with no reply, except an
-`AUTH_TLS` call on a procedure other than `NULL`. That call is to be answered
-`MSG_DENIED` with `AUTH_ERROR` and `AUTH_BADCRED`, which RFC 9289 §4.1
-requires whatever the server's mode, and then the connection closes. The
-header's `Decode` refuses it with a typed error that an error row setting
-`CloseAfter` names, so the reply is sent before the close
+TLS before any other request. In that handshake it negotiates the ALPN protocol
+`sunrpc` and no other, as RFC 9289 §5 requires of a server. With
+`mode: opportunistic` a client that does not probe is served in plaintext; with
+`mode: require` any call before the upgrade but the probe is refused and the
+connection closed with no reply, except an `AUTH_TLS` call on a procedure other
+than `NULL`. That call is answered `MSG_DENIED` with `AUTH_ERROR` and
+`AUTH_BADCRED`, which RFC 9289 §4.1 requires whatever the server's mode, and
+then the connection closes. The header's `Decode` refuses it with a typed error
+that an error row setting `CloseAfter` names, so the reply is sent before the
+close
 ([RFC 20 §4.7](rfc-20-adapters.md#4.7%20Wiring%3A%20what%20a%20protocol%20plugs%20into%20%60core%60)).
-Until the code for this lands, the denial is not wired and that call is closed
-with no reply. RFC 9289 §4.1 is silent on the other refused calls, so local
-policy decides. The adapter loads the
+A datagram has no connection to close: over UDP such a call to a program the
+UDP listener serves is answered the same denial, and one to any other program
+is answered nothing. RFC 9289 §4.1 is silent on the other refused calls, so
+local policy decides. The adapter loads the
 certificate files `adapters.nfs.tls` names when it is built, and again before a
 `Reconfigure` that names others applies, refusing it when they do not load. The
 settings are `adapters.nfs.tls`
@@ -386,7 +389,8 @@ A reply record is held to the same cap, `Framer.MaxRecord`'s bytes. A single
 operation's reply is bounded by its class. In a `COMPOUND`, each `READ` and
 `READ_PLUS` is clamped by its row's `Bound` hook before it runs, to what is
 left of the cap after the replies before it and the bounds of the operations
-that follow it, and answered as a short read (RFC 8881 §18.22, RFC 7530
+that follow it, each operation's result head counted, and answered as a short
+read (RFC 8881 §18.22, RFC 7530
 §16.23.5, RFC 7862 §15.10.3). It is never lowered below one byte, since Linux
 turns a short read of no data with `eof` false into `EIO`: a `COMPOUND` that
 would leave one less is refused, as one whose operation after a `READ` has a
@@ -394,9 +398,8 @@ bound near the cap is
 ([RFC 20 §4.3](rfc-20-adapters.md#4.3%20A%20handler%20makes%20at%20most%20one%20mutating%20call)).
 In an NFSv4.1 session the hook also lowers the room it is handed by what the
 session's `ca_maxresponsesize` falls short of the cap, a budget the compound's
-own `SEQUENCE` copies from its session into `Request.State` (§3.1), and by one
-result head, 8 bytes, for each member after `SEQUENCE`, which no bound counts,
-so the reply stays within that budget too.
+own `SEQUENCE` copies from its session into `Request.State` (§3.1), so the
+reply stays within that budget too.
 
 > decision: a `READDIR`'s `maxcount`, and a `LISTXATTRS`'s `lxa_maxcount`
 > (RFC 8276 §8.4.3), are not clamped to the room, as a `READ`'s count is.
@@ -579,6 +582,18 @@ sessions, because a session's slots live in one node's memory (§3.2).
   `NFS4ERR_BADSESSION`. Session trunking across connections to one node is
   allowed.
 
+Every node also returns the same `eir_server_impl_id` (RFC 8881 §18.35.3):
+`nii_domain` `dittofs.io`, `nii_name` `DittoFS` and a zero `nii_date`, never a
+version, a build or a host value, since the field only names the software in
+the client's logs and any caller can read it. This goes against RFC 8881
+§3.3.21, which recommends (RECOMMENDED) a version in `nii_name`.
+
+> decision: the value is fixed, though RFC 8881 §18.35.3 says an
+> implementation MUST let the impl id be configured to any value. No setting
+> reaches the `EXCHANGE_ID` handler yet, and the follow-up issue
+> #7384 adds one under RFC 13. Overturned when an operator needs
+> another value in the client's logs, or when that setting exists.
+
 `EXCHANGE_ID` also tells the client which roles a node plays: every node sets
 `EXCHGID4_FLAG_USE_NON_PNFS`.
 
@@ -747,7 +762,15 @@ the wire:
   `csa_sequence` of the last `CREATE_SESSION` applied and its reply. It reads
   the record (`Record`) and decides, on whichever node the call reaches:
   - a `csa_sequence` **equal** to the stored one is a replay, answered with the
-    stored reply, and writes nothing;
+    stored reply, and writes nothing, except that, when the stored reply set
+    `CREATE_SESSION4_FLAG_CONN_BACK_CHAN` and this node still holds that
+    client's session, the adapter binds the connection to the session's fore
+    channel and its back channel and calls `Connect` again before the reply, as
+    §3.4 has every back channel re-register, and a `Connect` that fails is
+    answered its error, not the stored reply. A replay that binds no back
+    channel calls nothing, even for a client confirmed before whose first
+    `Connect` on this node failed: its callbacks stay unregistered on this node
+    until its next `CREATE_SESSION`;
   - one equal to the stored one **+ 1** is new: the adapter builds the session
     and its reply, and calls `AddSession` with the bytes it read and the new
     sequence and reply, which records the session and writes the new bytes in
@@ -2630,7 +2653,11 @@ NFSv3 carries, and the rules after it bind both versions. Its errors are
   [RFC 8275 §5](https://www.rfc-editor.org/rfc/rfc8275.html#section-5) keys
   it, so a parent holding only directory-inherit entries gives a new file none
   and its umask applies
-  ([RFC 19 §4.4](rfc-19-authorization.md#4.4%20Inheritance)). A create
+  ([RFC 19 §4.4](rfc-19-authorization.md#4.4%20Inheritance)). A new file
+  whose inherited list holds no effective access entry, only audit entries or
+  a new directory's inherit-only ones, gets the access list the create's mode
+  implies beside them, the umask ignored, so `mu_mode` 0666 with `mu_umask`
+  022 gives it 0666, not a mode granting nothing. A create
   carrying `acl` or `dacl` ignores it too (below). It is settable at create
   only (Appendix B).
 - **The ACL rules RFC 19 states are RFC 8881's.** The ordered walk is
@@ -2934,8 +2961,8 @@ empty list.
 | `ErrNotEmpty` | `NFS4ERR_NOTEMPTY` | `NFS3ERR_NOTEMPTY` |
 | `ErrNotDir`, `ErrIsDir` | `NFS4ERR_NOTDIR`, `NFS4ERR_ISDIR` | `NFS3ERR_NOTDIR`, `NFS3ERR_ISDIR` |
 | `ErrNotDir` as a `TypeError`: a directory the call needs, named by one of its handles, is not one ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | by operation, as RFC 8881 §15.2 and RFC 7530 §13.2 list each one's valid errors: for a symbolic link, `NFS4ERR_SYMLINK` on `LOOKUP`, `LOOKUPP` and `OPEN` on every minor version, and on `LINK` from NFSv4.1; `NFS4ERR_NOTDIR` on every other operation, `LINK` over NFSv4.0, `CREATE`, `REMOVE`, `RENAME`, `READDIR` and `SECINFO` among them, and for any other type | `NFS3ERR_NOTDIR` |
-| `ErrInvalid` as a `TypeError`: a call on content, I/O or a size set among them, on a file that holds none and is no directory | from NFSv4.1, by operation: on `READ`, `WRITE` and `COMMIT`, `NFS4ERR_SYMLINK` for a symbolic link and `NFS4ERR_WRONG_TYPE` for another type (RFC 8881 §18.22.3, §18.32.3); on a `SETATTR` of `size`, `NFS4ERR_WRONG_TYPE` for either, its valid errors holding no `NFS4ERR_SYMLINK`; on another operation, `NFS4ERR_SYMLINK` for a symbolic link where RFC 8881 §15.2 lists it for that operation, and `NFS4ERR_WRONG_TYPE` otherwise. Over NFSv4.0, `NFS4ERR_INVAL` for every type, as RFC 7530 §16.23.4 and §16.36.5 answer I/O on a file neither regular nor a directory, and its §13.2 lists no `NFS4ERR_SYMLINK` for `SETATTR`; but on `OPEN`, `NFS4ERR_SYMLINK` for every type, as RFC 7530 §16.16.5 answers an open of a file neither regular nor a directory and calls `NFS4ERR_INVAL` inappropriate there | `NFS3ERR_INVAL` |
-| `ErrIsDir` as a `TypeError`: the call's handle names a directory where it needs content, or an `OPEN` opens one | `NFS4ERR_ISDIR`, but `NFS4ERR_WRONG_TYPE` on a `SETATTR` of `size` from NFSv4.1, whose valid errors in RFC 8881 §15.2 hold no `NFS4ERR_ISDIR` | `NFS3ERR_ISDIR` |
+| `ErrInvalid` as a `TypeError`: a call on content, I/O or a size set among them, on a file that holds none and is no directory | from NFSv4.1, by operation: on `READ`, `WRITE` and `COMMIT`, `NFS4ERR_SYMLINK` for a symbolic link and `NFS4ERR_WRONG_TYPE` for another type (RFC 8881 §18.22.3, §18.32.3); on a `SETATTR` of `size`, `NFS4ERR_WRONG_TYPE` for either, its valid errors holding no `NFS4ERR_SYMLINK`; on `DEALLOCATE`, `NFS4ERR_WRONG_TYPE` for every type, as RFC 7862 §15.4.3 requires of anything but a regular file; on another operation, `NFS4ERR_SYMLINK` for a symbolic link where RFC 8881 §15.2, or RFC 7862 §11.2 for an NFSv4.2 operation (`SEEK` among them), lists it for that operation, and `NFS4ERR_WRONG_TYPE` otherwise. Over NFSv4.0, `NFS4ERR_INVAL` for every type, as RFC 7530 §16.23.4 and §16.36.5 answer I/O on a file neither regular nor a directory, and its §13.2 lists no `NFS4ERR_SYMLINK` for `SETATTR`; but on `OPEN`, `NFS4ERR_SYMLINK` for every type, as RFC 7530 §16.16.6 answers an open of a file neither regular nor a directory and calls `NFS4ERR_INVAL` inappropriate there | `NFS3ERR_INVAL` |
+| `ErrIsDir` as a `TypeError`: the call's handle names a directory where it needs content, or an `OPEN` opens one | `NFS4ERR_ISDIR`, but `NFS4ERR_WRONG_TYPE` on a `SETATTR` of `size` from NFSv4.1, whose valid errors in RFC 8881 §15.2 hold no `NFS4ERR_ISDIR`, and on `DEALLOCATE`, which RFC 7862 §15.4.3 refuses `NFS4ERR_WRONG_TYPE` for anything but a regular file | `NFS3ERR_ISDIR` |
 | `ErrAccess`, the read-only marker's refusals included, a delete's `ReadOnly` cause too ([RFC 7 §7.9](rfc-7-namespace-metadata.md#7.9%20The%20read-only%20marker%20refuses%20writes%20and%20deletes)) | `NFS4ERR_ACCESS` | `NFS3ERR_ACCES`; NLM: `NLM4_FAILED` |
 | a handle of another share than the one asked, [RFC 7 §6.3](rfc-7-namespace-metadata.md#6.3%20Staleness%20is%20reported%2C%20never%20guessed)'s `ErrWrongShare`, which the service returns as `ErrStale` | `NFS4ERR_STALE` | `NFS3ERR_STALE`; NLM: `NLM4_STALE_FH` |
 | `ErrCross` (`CrossShare`) — a `RENAME` or `LINK` between shares | `NFS4ERR_XDEV` | `NFS3ERR_XDEV` |
@@ -3017,9 +3044,12 @@ it meets an XFS project quota. A user or group quota is `DQUOT`, what
 `Errors()`) map as: `ErrNotSupported` to `PROC_UNAVAIL` in every program's
 table, NFSv4's included, for a procedure the table lacks, and to
 `NFS4ERR_NOTSUPP` in the NFSv4 members' table for an operation the minor
-version defines and the adapter does not serve; an operation code the minor version does not define,
-an NFSv4.1 code such as `SEQUENCE` sent under NFSv4.0 included, is routed to
-the `ILLEGAL` row, which answers `NFS4ERR_OP_ILLEGAL`, as develop does; `ErrVersion` to
+version defines and the adapter does not serve; an operation code no minor version defines
+is routed to the `ILLEGAL` row, which answers `NFS4ERR_OP_ILLEGAL`, as develop does, and one
+a later minor version defines, an NFSv4.1 code such as `SEQUENCE` sent under NFSv4.0, reaches
+its own row and is refused with `ErrVersion` before its arguments are decoded, which the
+members' table answers `NFS4ERR_OP_ILLEGAL` under `OP_ILLEGAL`, counted at `route` (RFC 20
+§4.7); `ErrVersion` to
 `PROG_MISMATCH` in the stages' table, for a program version the connection
 does not serve, and in NFSv4's table, for a minor version not served, to
 `NFS4ERR_MINOR_VERS_MISMATCH`, answered once for the compound before any
@@ -3454,7 +3484,7 @@ attributes that are supported, and where each is read from:
 | `change_attr_type` | `NFS4_CHANGE_TYPE_IS_UNDEFINED` (§15) |
 | `size`, `space_used` | `Size`; `Charged` ([RFC 7 §2.8](rfc-7-namespace-metadata.md#2.8%20A%20share%20is%20one%20filesystem)) |
 | `mode`, `owner`, `owner_group`, `mode_set_masked` | the File; owner strings by [RFC 18 §4.5](rfc-18-identity.md#4.5%20NFSv4%20owner%20strings) |
-| `mode_umask` (RFC 8275) | settable at create only: the mode is masked by the umask when the new file inherits no ACL entry from its parent, and the umask is ignored when it inherits one ([RFC 8275 §5](https://www.rfc-editor.org/rfc/rfc8275.html#section-5)), so an inherited ACL is narrowed only by the create mode, as an AND that never adds an entry ([RFC 7 §2.6](rfc-7-namespace-metadata.md#2.6%20ACL%2C%20and%20how%20it%20agrees%20with%20the%20mode)); a parent holding only directory-inherit entries gives a new file none, so its umask applies, and a create carrying `acl` or `dacl` ignores it (§11.3). Any other operation carrying it, a create naming it with `mode`, and a `mu_umask` with a bit set outside the nine permission bits are `NFS4ERR_INVAL` (RFC 8275 §5). Linux clients send it on NFSv4.2 instead of applying the umask themselves, which would cut an inherited grant to the mode's bits |
+| `mode_umask` (RFC 8275) | settable at create only: the mode is masked by the umask when the new file inherits no ACL entry from its parent, and the umask is ignored when it inherits one ([RFC 8275 §5](https://www.rfc-editor.org/rfc/rfc8275.html#section-5)), so an inherited ACL is narrowed only by the create mode, as an AND that never adds an entry ([RFC 7 §2.6](rfc-7-namespace-metadata.md#2.6%20ACL%2C%20and%20how%20it%20agrees%20with%20the%20mode)), but to a list inheriting no effective access entry, which gets the entries the create's mode implies (§11.3); a parent holding only directory-inherit entries gives a new file none, so its umask applies, and a create carrying `acl` or `dacl` ignores it (§11.3). Any other operation carrying it, a create naming it with `mode`, and a `mu_umask` with a bit set outside the nine permission bits are `NFS4ERR_INVAL` (RFC 8275 §5). Linux clients send it on NFSv4.2 instead of applying the umask themselves, which would cut an inherited grant to the mode's bits |
 | `acl`, `dacl`, `aclsupport` | RFC 7's ACL, spelled as §11.3 says; `aclsupport` reports allow, deny, audit and alarm |
 | `sacl` | the ACL's audit entries ([RFC 7 §2.6](rfc-7-namespace-metadata.md#2.6%20ACL%2C%20and%20how%20it%20agrees%20with%20the%20mode)); administrators only (§11.3) |
 | `archive`, `hidden`, `system` | `Flags` |
@@ -3549,7 +3579,7 @@ method then calls below is
 | --- | --- | --- |
 | `SETCLIENTID`, `EXCHANGE_ID` | `ClientByName` first, then `Propose` | an unconfirmed proposal, no state; no `Propose` under `UPD_CONFIRMED_REC_A` ([§3.5](#3.5%20Confirming%20a%20client)) |
 | `SETCLIENTID_CONFIRM` | `Connect`, naming the `Proposal` | |
-| `CREATE_SESSION` | `Record`; the first `Connect`, naming the `Proposal`, then `AddSession` (§3.5) | a replay is answered from the record's adapter bytes and calls nothing more |
+| `CREATE_SESSION` | `Record`; the first `Connect`, naming the `Proposal`, then `AddSession` (§3.5) | a replay is answered from the record's adapter bytes and calls nothing more, except `Connect` when the stored reply bound a back channel and this node holds that client's session (§3.5) |
 | `SEQUENCE` | `Renew`, at most once per renewal interval | the slot table is the adapter's |
 | `RENEW` | `Renew` | over NFSv4.0, `Record` first: a client `EXCHANGE_ID` confirmed is `NFS4ERR_STALE_CLIENTID` ([§5.2](#5.2%20Stateids)) |
 | `DESTROY_SESSION` | `Disconnect` with `Last` at the node's last session of the client; otherwise none (adapter only) | |
@@ -3564,7 +3594,7 @@ method then calls below is
 | `ACCESS` | `Access` | |
 | `CREATE` | `Create` | `acl`, `dacl` and `sacl` in its attributes are `CreateArgs.ACL`, and `mode_umask` is `CreateArgs.Umask` (§11.3) |
 | `LINK`, `REMOVE`, `RENAME` | `Link`, `Unlink`, `Rename` | `change_info4` from the `WCC` |
-| `READDIR` | `ReadDir` (and `StatFS` once per share its entries name, for a filesystem attribute, and for a share root's `mounted_on_fileid`) | |
+| `READDIR` | `GetAttr` of the directory, then `ReadDir` (and `StatFS` once per share its entries name, for a filesystem attribute, and for a share root's `mounted_on_fileid`; `Quota` once per entry for a quota attribute, after a `Find` of the claimed uid per entry for a `Claimed` caller), all read-only | the `GetAttr` answers the share's verifier (§7.2) |
 | `READLINK` | `GetAttr` | |
 | `OPEN` | `Open` | create, claim types and reclaim are `OpenRequest` fields ([RFC 17 §2.2](rfc-17-vfs.md#2.2%20Who%20owns%20open%20state%20and%20locks)); `OPEN4_RESULT_CONFIRM` is `OpenResult.Confirm`; an NFSv4.0 `OPEN` reads `Record` first, as `RENEW` does; a create's `acl`, `dacl`, `sacl` and `mode_umask` are its `CreateArgs.ACL` and `Umask` (§11.3) |
 | `OPEN_CONFIRM` | `ConfirmOpen` | NFSv4.0; the reply's stateid carries the seqid it returns |

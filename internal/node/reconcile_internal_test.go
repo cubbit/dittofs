@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
@@ -19,17 +19,17 @@ import (
 // refusal not to retry waits for its counter to move.
 func TestDue(t *testing.T) {
 	t.Parallel()
-	seen := kvstore.Counters{Settings: 5, ShareList: 5, Principals: 5}
+	seen := metadata.Counters{Settings: 5, ShareList: 5, Principals: 5}
 	for _, tc := range []struct {
 		name          string
-		c             kvstore.Counters
+		c             metadata.Counters
 		again         bool
 		shares, apply bool
 	}{
 		{"nothing moved", seen, false, false, false},
-		{"settings moved", kvstore.Counters{Settings: 6, ShareList: 5, Principals: 5}, false, true, true},
-		{"share list moved", kvstore.Counters{Settings: 5, ShareList: 6, Principals: 5}, false, true, false},
-		{"principals moved", kvstore.Counters{Settings: 5, ShareList: 5, Principals: 6}, false, false, true},
+		{"settings moved", metadata.Counters{Settings: 6, ShareList: 5, Principals: 5}, false, true, true},
+		{"share list moved", metadata.Counters{Settings: 5, ShareList: 6, Principals: 5}, false, true, false},
+		{"principals moved", metadata.Counters{Settings: 5, ShareList: 5, Principals: 6}, false, false, true},
 		{"nothing moved after a failed read or a refusal to retry", seen, true, true, true},
 	} {
 		if shares, apply := due(tc.c, seen, tc.again); shares != tc.shares || apply != tc.apply {

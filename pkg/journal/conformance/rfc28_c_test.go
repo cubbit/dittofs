@@ -1162,8 +1162,11 @@ func TestRFC28C_SourcesAgree(t *testing.T) {
 	if r.CatalogSegments != 0 {
 		t.Fatalf("recovery read %d segments by catalog with every trailer damaged", r.CatalogSegments)
 	}
-	if want := s.recovery.ScannedSegments + len(flipped); r.ScannedSegments < want {
-		t.Fatalf("recovery read %d segments by scan, want at least %d: %d before and %d trailers damaged", r.ScannedSegments, want, s.recovery.ScannedSegments, len(flipped))
+	// A flipped segment the setup's open read by scan, sealed only since,
+	// was in its scanned count already: only the ones it read by catalog
+	// move to the scan.
+	if want := s.recovery.ScannedSegments + s.recovery.CatalogSegments; r.ScannedSegments < want {
+		t.Fatalf("recovery read %d segments by scan, want at least %d: %d before and %d by catalog then, every trailer damaged now", r.ScannedSegments, want, s.recovery.ScannedSegments, s.recovery.CatalogSegments)
 	}
 	wantSameIndex(t, f, s.index)
 }

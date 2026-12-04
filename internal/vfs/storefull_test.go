@@ -9,7 +9,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -32,7 +32,7 @@ func TestACreateOnAFullStoreIsNoSpace(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	f := newFixtureOver(t, Deps{}, kvstoretest.NewFS(t, func(testing.TB) kv.KV { return db }))
+	f := newFixtureOver(t, Deps{}, metadatatest.NewFS(t, func(testing.TB) kv.KV { return db }))
 	n := namesOver(t, startShares(t, f, nil))
 
 	free.Store(0)

@@ -149,7 +149,7 @@ func TestImportCheckReportsEachSeededViolation(t *testing.T) {
 		"internal/node/nodetest/nodetest.go: imports " + module + "internal/identity/directory: only internal/node and identity's own packages import the identity server",
 		"internal/vfs/server.go: imports " + module + "internal/identity: only internal/node and identity's own packages import the identity server",
 		"pkg/identity/identitytest/srv.go: imports " + module + "internal/identity: only internal/node and identity's own packages import the identity server",
-		"pkg/identity/store.go: imports " + module + "pkg/metadata/kvstore: pkg/identity is a leaf: it imports only the standard library, entity, pkg/auth/sid, vfserr, argon2 and md4",
+		"pkg/identity/store.go: imports " + module + "pkg/metadata: pkg/identity is a leaf: it imports only the standard library, entity, pkg/auth/sid, vfserr, argon2 and md4",
 		"pkg/identity/uuid.go: imports github.com/google/uuid: pkg/identity is a leaf: it imports only the standard library, entity, pkg/auth/sid, vfserr, argon2 and md4",
 		"pkg/identity/vfs.go: imports " + module + "pkg/vfs: pkg/identity is a leaf: it imports only the standard library, entity, pkg/auth/sid, vfserr, argon2 and md4",
 		"pkg/vfs/vfstest/memory/memory.go: imports " + module + "internal/identity: only internal/node and identity's own packages import the identity server",

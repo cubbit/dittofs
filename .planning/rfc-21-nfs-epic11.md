@@ -121,7 +121,8 @@ NSM notice amendment (D11, Q1) and of an NLM record's first state (D5, Q4); the 
   back channel. **E16**, E2E green: the suites, the totality test and the end-to-end rows.
 - **S2**, NFS's test foundations in CI, after E1, E2 and the shared test pieces: what this epic starts
   from.
-- **S3**, an NFSv3 mount over loopback, after E3 and E4: what this epic's loopback rows start from.
+- **S3**, an NFSv3 mount over loopback, after E4's T4.7, which needs E3's T3.2, E4's T4.1, T4.5 and
+  T4.6 (T4.6 needs E3's T3.4) and E7's T7.1: what this epic's loopback rows start from.
 - **S5**, the composed in-process node, built outside this programme by RFC 23's implementation
   plan's epic 3 with RFC 20's epic 7: what the restart row runs on.
 - **A3**, the amendment to RFC 17 §4.9 agreed in #5166 and restated by #5726: a lock call or a share

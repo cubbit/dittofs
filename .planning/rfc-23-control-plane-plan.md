@@ -109,7 +109,7 @@ and A10 after it merged:
   turning NTLM back on kept on the installation record (`Installation.NTLMOff`, RFC 16 §2.3), which
   outlives the operations' 7-day sweep; and §3.5 says how a grant
   names a directory principal (resolve first, then grant by ID) and where the join's state is
-  read. Leaving the domain has no action until RFC 18 defines it (§6.1). This touches RFC 23 §3.5,
+  read. Leaving the domain, `leave-domain`, which RFC 18 §3.5 now defines, is in §6.1. This touches RFC 23 §3.5,
   §4.1, §4.5 (neither join, online or offline, carries an `Idempotency-Key`), §4.6 and §12, RFC 16
   §2.3 and §4.2's `IN` row, and settles the RFC 18
   plan's O5 (#4058).
@@ -259,7 +259,7 @@ each landing in the epic named:
 
 - a start on a host whose data directory holds v1's database is refused and names it (#3119, route
   B) — epic 3; a v1 key in the bootstrap is the RFC 13 plan's;
-- a second `dfs init` on a finished installation is refused (RFC 16 §3.2), and one on an interrupted
+- a second `dfs init` on a finished installation is refused (RFC 16 §3.2), except to initialise a recorded journal directory whose device an operator has acknowledged lost (RFC 13 §2.2), and one on an interrupted
   installation finishes it — epic 5;
 - a share whose binding fails to attach is reported refused, and never answered `201` with a failure
   in the log (RFC 23 Appendix B, row §2.1, §2.3) — epic 7;
@@ -871,8 +871,8 @@ func start(ctx context.Context, path string) error {
 	return n.Stop(context.Background())
 }
 
-// dfs init (epic 5), resumable: a rerun skips each step already done and refuses only a
-// finished installation (§1.4). In this order (O12): kvstore.Init; each journal's Init, then its
+// dfs init (epic 5), resumable: a rerun skips each step already done and refuses a
+// finished installation, except to initialise a recorded journal directory whose device an operator has acknowledged lost (RFC 13 §2.2) (§1.4). In this order (O12): kvstore.Init; each journal's Init, then its
 // node-id through bootstrap.InitNodeID, by RFC 13 §2.2's node-identity row, an interrupted run's
 // adoption included (A2); then RecordJournal under that ID; the administrator, its password
 // stored through identity.NewHashes (X2).
@@ -1484,8 +1484,8 @@ call against their current record.
 - the §1.4 scenarios assigned to epic 5 pass.
 
 **Expected content:**
-- `dfs init`, resumable: a rerun skips each step already done, and refuses only a finished
-  installation (§1.4):
+- `dfs init`, resumable: a rerun skips each step already done, and refuses a finished
+  installation, except to initialise a recorded journal directory whose device an operator has acknowledged lost (RFC 13 §2.2) (§1.4):
   - the installation, through `kvstore.Init`;
   - each journal's `Init`, then the node identity written beside it through the RFC 13 plan's
     `InitNodeID` (A2), which applies RFC 13 §2.2's node-identity row, an interrupted run's adoption
@@ -1747,6 +1747,7 @@ What this plan knowingly does not build. Each row indexes the section that defer
 | The snapshot resource (header, O2) | RFC 12 has no implementation | RFC 12's plan | that plan adds the resource |
 | The backup resource and `declare-lost` (header, O2) | RFC 26 and RFC 13 §2.5 have no implementation | RFC 26's plan | that plan adds the resource |
 | `acknowledge-unreadable` (header, O2) | RFC 28 §3.3 has no implementation | RFC 28's plan | that plan adds the verb |
+| The admin-only node action that writes the lost-journal acknowledgement `dfs init`'s rerun reads (RFC 13 §2.2), which RFC 8 §2.5 proposes shaped as `acknowledge-unreadable`, with its `expect JournalID` | RFC 23 §4 names no such action yet; the rerun reads the record and never writes it, so until the action lands an operator has no call that acknowledges a loss | RFC 28's plan | that plan adds `acknowledge-unreadable` |
 | `drain` (header, O2) | RFC 30 §5.2 has no implementation | RFC 30's plan | that plan adds the verb |
 | `decommission` (header, O2) | a single node has nothing to decommission | RFC 15 | a second node |
 | `raise-format` (header, O2) | each format has one version | unowned; the RFC 13 plan (#4059) defers it too | a format gains a second version |
@@ -1759,7 +1760,7 @@ What this plan knowingly does not build. Each row indexes the section that defer
 | Project quotas (RFC 7 §2.8; epic 4's T4.10) | no plan builds projects, so the routes serve a share's own quota and its users' and groups' only | unowned | a plan builds RFC 7 §2.8's projects |
 | The alert rules for rule 3's conditions (RFC 25 §7) (O2, §7) | the repository has no alert rules | RFC 25's plan | that plan |
 | The health registry beyond this plan's conditions, and the watchdog beyond the node's loops (§4.3's `ponytail:`) | only what this plan raises | RFC 25's plan | that plan |
-| Leaving the domain, which no action names (A5) | RFC 18 states no rule for it | RFC 18, then the RFC 18 plan's epic 7 (#4058) | RFC 18 defines leaving the domain |
+| Leaving the domain's runner kind, the identity steps of RFC 18 §3.5's leave; its route and `dfsctl` command are this plan's, as the RFC 18 plan's ledger records (#4515) | A5: RFC 18 §3.5 defined the leave after this plan was broken down | the RFC 18 plan's epic 7, as the join's runner kind is | #4515 is scheduled |
 | The node's adapter rows (D12) | RFC 20's plan's epic 7 | RFC 20's plan, epic 7 | S2; a settings generation reaches them once X3 is in |
 | The self-signed certificate and key the repository's launchers generate for their installs (D13) | epic 4 refuses a non-loopback API address without them (RFC 23 §5.3), and the image binds one; the image ships none; the operator mounts one | the RFC 13 plan's epic 6 (#4059) | that epic lands |
 | RFC 13 §6's port rule, checked on every node a write reaches (O7) | a cross-component rule of the settings check, which is the RFC 13 plan's | the RFC 13 plan's epic 5 (#4059), its first cross-component rule | X3 |

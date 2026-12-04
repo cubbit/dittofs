@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"net/netip"
 	"reflect"
 	"runtime"
 	"strings"
@@ -17,12 +16,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
-	"github.com/cubbit/dittofs/pkg/adapter"
-	"github.com/cubbit/dittofs/pkg/adapter/settings"
-	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/resources"
-	"github.com/cubbit/dittofs/pkg/vfs"
-	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
@@ -36,9 +30,9 @@ const (
 	statusRepTooBigToCache = 10067
 	statusTooManyOps       = 10070
 
-	opSized    = 19 // OP_OPENATTR, a code no row holds yet: a member that declares a size
-	opReadish  = 25 // OP_READ: a member that clamps its own count
-	opReadish2 = 26 // OP_READLINK: the same member under a row that does not clamp
+	opSized    = 12 // OP_LOCK, a code no row holds yet: a member that declares a size
+	opReadish  = 13 // OP_LOCKT, a code no row holds yet: a member that clamps its own count
+	opReadish2 = 46 // OP_GET_DIR_DELEGATION, a code no row holds yet: the same member under a row that does not clamp
 
 	replyHead    = 24 + 12
 	sequenceLen  = 44
@@ -63,12 +57,12 @@ func (a *sizedArgs) DecodeWire(b []byte, _ core.Version) (int, error) {
 	return 4, nil
 }
 
-// readArgs is a READ-like member's argument: the count of bytes it asks.
-type readArgs struct {
+// readishArgs is a READ-like member's argument: the count of bytes it asks.
+type readishArgs struct {
 	Count uint32
 }
 
-func (a *readArgs) DecodeWire(b []byte, _ core.Version) (int, error) {
+func (a *readishArgs) DecodeWire(b []byte, _ core.Version) (int, error) {
 	if len(b) < 4 {
 		return 0, core.ErrDecode
 	}
@@ -78,12 +72,12 @@ func (a *readArgs) DecodeWire(b []byte, _ core.Version) (int, error) {
 	return 4, nil
 }
 
-// readRes is the READ-like member's result: eof false and Count bytes.
-type readRes struct {
+// readishRes is the READ-like member's result: eof false and Count bytes.
+type readishRes struct {
 	Count uint32
 }
 
-func (r *readRes) EncodeWire(_ core.Version, out *resources.Buf) error {
+func (r *readishRes) EncodeWire(_ core.Version, out *resources.Buf) error {
 	// A member refused before it ran has no result to write.
 	if r == nil {
 		return nil
@@ -96,8 +90,8 @@ func (r *readRes) EncodeWire(_ core.Version, out *resources.Buf) error {
 	return nil
 }
 
-func (r *readRes) MaxWire(core.Version) int { return readOverhead }
-func (r *readRes) IsZero() bool             { return false }
+func (r *readishRes) MaxWire(core.Version) int { return readOverhead }
+func (r *readishRes) IsZero() bool             { return false }
 
 // sizedRow is a member that declares size bytes, makes no call and counts
 // the calls it was run for in ran.
@@ -119,20 +113,20 @@ func sizedRow(code uint32, name string, ran *atomic.Int32) *core.Op {
 }
 
 // readRow is a member that answers a READ's way: its hook clamps the count to
-// its room lowered by what the session's grant falls short of the cap, and by
-// the result head of every member after SEQUENCE, which no bound counts, and
-// reports no byte where none fits.
+// its room, in which core counts every member's result head, lowered by what
+// the session's grant falls short of the cap, and reports no byte where none
+// fits.
 func readRow(code uint32, name string, ran *atomic.Int32) *core.Op {
-	row := core.Row[readArgs, readRes](code, name, core.NeedsSession,
-		func(_ context.Context, _ *core.Request, a readArgs) (readRes, error) {
+	row := core.Row[readishArgs, readishRes](code, name, core.NeedsSession,
+		func(_ context.Context, _ *core.Request, a readishArgs) (readishRes, error) {
 			ran.Add(1)
 
-			return readRes(a), nil
+			return readishRes(a), nil
 		},
-		core.Hooks[readArgs]{
-			Bound: func(r *core.Request, a *readArgs, room int) (int, bool) {
+		core.Hooks[readishArgs]{
+			Bound: func(r *core.Request, a *readishArgs, room int) (int, bool) {
 				if st := r.State.(*protocol.State); st.Budgeted {
-					room -= wire.MaxRecord - st.Grant + int(st.SeqOps-1)*resultHeader
+					room -= wire.MaxRecord - st.Grant
 				}
 
 				room -= readOverhead
@@ -158,32 +152,24 @@ func (budgetClock) Now() time.Time {
 	return time.Now()
 }
 
-// budgetServer is a node serving NFSv4 over a socket: the handlers over the
-// in-memory service, the sessions' registry and the pipeline, the wiring of
-// nfs.New, which package v4 cannot import.
+func (budgetClock) Elapsed() time.Duration {
+	return time.Since(budgetStart)
+}
+
+// budgetStart is where budgetClock's monotonic reading counts from.
+var budgetStart = time.Now()
+
+// budgetServer is a node serveLoop started and a scripted client dialled to it.
 type budgetServer struct {
-	h    *Handlers
-	c    *nfsclient.Client
-	addr netip.AddrPort
+	*loopNode
+	c *nfsclient.Client
 }
 
 // another dials the same node again: a second connection, bound to no session.
 func (s *budgetServer) another(t *testing.T) *budgetServer {
 	t.Helper()
 
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	t.Cleanup(cancel)
-
-	c, err := nfsclient.Dial(ctx, s.addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() {
-		_ = c.Close()
-	})
-
-	return &budgetServer{h: s.h, c: c, addr: s.addr}
+	return &budgetServer{loopNode: s.loopNode, c: s.dial(t)}
 }
 
 // budgetNode serves the table with rows added to its members, before
@@ -200,67 +186,22 @@ func budgetNode(t *testing.T, rows ...*core.Op) *budgetServer {
 	held.Connection = nil
 	adaptertest.CheckLeaks(t, &held)
 
-	d := adapter.Deps{VFS: memory.New(t), Budgets: b, Metrics: metrics.New("test", "test")}
-	sessions := protocol.NewSessions(b, &clock{now: time.Now()}, &counter{})
-	h := &Handlers{
-		VFS: d.VFS,
-		Callbacks: func(vfs.ClientID, vfs.Protocol) vfs.Callbacks {
-			return &vfstest.Callbacks{}
-		},
-		Sessions: sessions,
-		Server:   Server{Installation: installation, Node: [16]byte{1}},
-	}
+	n := serveLoop(t, b, memory.New(t), func(h *Handlers) *core.OpTable {
+		ts := Table(h)
+		members := ts.Ops[wire.ProcCompound].Members
 
-	ts := Table(h)
-	members := ts.Ops[wire.ProcCompound].Members
+		for _, row := range rows {
+			if _, taken := members.Ops[row.Code]; taken {
+				t.Fatalf("the members' table holds a row at %d: pick a code no row holds", row.Code)
+			}
 
-	for _, row := range rows {
-		if _, taken := members.Ops[row.Code]; taken {
-			t.Fatalf("the members' table holds a row at %d: pick a code no row holds", row.Code)
+			members.Ops[row.Code] = row
 		}
 
-		members.Ops[row.Code] = row
-	}
-
-	st := settings.DefaultNFS()
-	st.Versions = settings.VersionRange{Min: "4.0", Max: "4.2"}
-	st.Port = 0
-	st.Addrs = []netip.Addr{netip.MustParseAddr("127.0.0.1")}
-
-	srv, err := core.NewServer(d, st, core.Listener{
-		Services: []string{"nfs"},
-		Network:  "tcp",
-		Protocol: protocol.New(protocol.Tables{V4: ts}, b, sessions, budgetClock{}),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if err := srv.Start(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() {
-		if err := srv.Stop(context.Background()); err != nil {
-			t.Errorf("Stop: %v", err)
-		}
+		return ts
 	})
 
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	t.Cleanup(cancel)
-
-	addr := srv.Addrs()[adapter.Socket{Service: "nfs", Network: "tcp"}][0]
-
-	c, err := nfsclient.Dial(ctx, addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() {
-		_ = c.Close()
-	})
-
-	return &budgetServer{h: h, c: c, addr: addr}
+	return &budgetServer{loopNode: n, c: n.dial(t)}
 }
 
 // do sends one COMPOUND of minor version 1 holding ops, under tag, and answers
@@ -331,8 +272,8 @@ func seqOp(id [16]byte, seq uint32, cache bool) []byte {
 // sizedOp is one test member that declares size bytes.
 func sizedOp(size uint32) []byte { return words(opSized, size) }
 
-// readOp25 is one READ-like member that asks count bytes.
-func readOp25(count uint32) []byte { return words(opReadish, count) }
+// readishOp is one READ-like member that asks count bytes.
+func readishOp(count uint32) []byte { return words(opReadish, count) }
 
 // result is one member's result: its operation, its status and what follows.
 type result struct {
@@ -521,7 +462,7 @@ func TestAReadReadsTheBudgetSequenceLeft(t *testing.T) {
 	n := budgetNode(t, wrapBound(readRow(opReadish, "readish", &ran), true))
 	id := n.session(t, fore(512<<10, 0, 8))
 
-	got := n.do(t, "", seqOp(id, 1, false), readOp25(1<<20))
+	got := n.do(t, "", seqOp(id, 1, false), readishOp(1<<20))
 	got.want(t, statusOK, statusOK, statusOK)
 
 	if count := binary.BigEndian.Uint32(got.results[1].body[4:]); count != 512<<10-96 {
@@ -548,7 +489,7 @@ func TestAReadReadsTheRemainderAfterAMemberDebited(t *testing.T) {
 		wrapBound(readRow(opReadish, "readish", &reads), true))
 	id := n.session(t, fore(2000, 0, 8))
 
-	got := n.do(t, "", seqOp(id, 1, false), sizedOp(100), readOp25(4000))
+	got := n.do(t, "", seqOp(id, 1, false), sizedOp(100), readishOp(4000))
 	got.want(t, statusOK, statusOK, statusOK, statusOK)
 
 	want := 2000 - 80 - 100 - 2*8 - 8
@@ -758,7 +699,7 @@ func TestAMemberAfterAClampingRowIsNotRefused(t *testing.T) {
 		wrapBound(readRow(opReadish2, "readish2", &plain), false))
 	id := n.session(t, fore(1000, 0, 8))
 
-	first := n.do(t, "", seqOp(id, 1, false), readOp25(4000), sizedOp(1), sizedOp(1))
+	first := n.do(t, "", seqOp(id, 1, false), readishOp(4000), sizedOp(1), sizedOp(1))
 	first.want(t, statusOK, statusOK, statusOK, statusOK, statusOK)
 
 	if first.total > 1000 {
@@ -795,7 +736,7 @@ func TestAMemberAfterAClampingRowIsHeldToTheCachedSize(t *testing.T) {
 		wrapBound(readRow(opReadish, "readish", &clamps), true))
 	id := n.session(t, fore(1<<20, 300, 8))
 
-	n.do(t, "", seqOp(id, 1, true), readOp25(40), sizedOp(160)).
+	n.do(t, "", seqOp(id, 1, true), readishOp(40), sizedOp(160)).
 		want(t, statusRepTooBigToCache, statusOK, statusOK, statusRepTooBigToCache)
 
 	if clamps.Load() != 1 || sized.Load() != 0 {
@@ -805,7 +746,7 @@ func TestAMemberAfterAClampingRowIsHeldToTheCachedSize(t *testing.T) {
 		)
 	}
 
-	n.do(t, "", seqOp(id, 2, true), readOp25(40), sizedOp(148)).
+	n.do(t, "", seqOp(id, 2, true), readishOp(40), sizedOp(148)).
 		want(t, statusOK, statusOK, statusOK, statusOK)
 }
 
@@ -819,14 +760,14 @@ func TestAClampingReadAloneIsHeldToTheCachedSize(t *testing.T) {
 	n := budgetNode(t, wrapBound(readRow(opReadish, "readish", &clamps), true))
 	id := n.session(t, fore(1<<20, 300, 8))
 
-	first := n.do(t, "", seqOp(id, 1, true), readOp25(4000))
+	first := n.do(t, "", seqOp(id, 1, true), readishOp(4000))
 	first.want(t, statusRepTooBigToCache, statusOK, statusRepTooBigToCache)
 
 	if clamps.Load() != 0 {
 		t.Errorf("the READ ran %d times, want 0", clamps.Load())
 	}
 
-	if resend := n.do(t, "", seqOp(id, 1, true), readOp25(4000)); !bytes.Equal(resend.raw, first.raw) {
+	if resend := n.do(t, "", seqOp(id, 1, true), readishOp(4000)); !bytes.Equal(resend.raw, first.raw) {
 		t.Errorf("the resend is %x, want %x", resend.raw, first.raw)
 	}
 }
@@ -884,14 +825,14 @@ func TestARefusedMembersHeadStaysInsideTheGrantAndTheCachedReplyIsKept(t *testin
 		wrapBound(readRow(opReadish, "readish", &reads), false))
 	id := n.session(t, fore(1000, 1000, 8))
 
-	first := n.do(t, "", seqOp(id, 1, true), readOp25(892), sizedOp(1))
+	first := n.do(t, "", seqOp(id, 1, true), readishOp(892), sizedOp(1))
 	first.want(t, statusRepTooBig, statusOK, statusOK, statusRepTooBig)
 
 	if first.total != 996 {
 		t.Errorf("the record is %d bytes, want 996 inside the grant of 1000", first.total)
 	}
 
-	resend := n.do(t, "", seqOp(id, 1, true), readOp25(892), sizedOp(1))
+	resend := n.do(t, "", seqOp(id, 1, true), readishOp(892), sizedOp(1))
 	if !bytes.Equal(resend.raw, first.raw) {
 		t.Errorf("the resend is %x, want the cached %x", resend.raw, first.raw)
 	}
@@ -929,7 +870,8 @@ func TestTheRealTablesOwnRowsAreHeldToTheBudget(t *testing.T) {
 
 // Table holds the Bound hook of every row of its members' table to the budget
 // (RFC 20 section 4.3), so no member escapes the grant. A wrapped row's Decode is
-// wrapBound's closure.
+// wrapBound's closure, under whatever number inlining gives it where Table
+// calls wrapBound itself, as it does for READ.
 func TestTableWrapsEveryMemberRowsBound(t *testing.T) {
 	members := Table(&Handlers{}).Ops[wire.ProcCompound].Members
 
@@ -940,7 +882,7 @@ func TestTableWrapsEveryMemberRowsBound(t *testing.T) {
 	for code, row := range members.Ops {
 		name := runtime.FuncForPC(reflect.ValueOf(row.Decode).Pointer()).Name()
 
-		if !strings.Contains(name, "wrapBound.func1") {
+		if !strings.Contains(name, "wrapBound.func") {
 			t.Errorf("row %s (%d) decodes through %q, want wrapBound's closure",
 				row.Name, code, name)
 		}

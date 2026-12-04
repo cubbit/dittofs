@@ -17,7 +17,7 @@ import (
 // The NFSv4 codes and status the test member answers with: OP_WRITE (RFC
 // 8881 section 18.32) and NFS4ERR_IO (RFC 8881 section 15.1).
 const (
-	opWrite   = 38
+	codeWrite = 38
 	nfs4ErrIO = 5
 )
 
@@ -46,7 +46,7 @@ func TestAnNFSv4MemberOnTheHarness(t *testing.T) {
 	members := core.NewOpTable(core.NewErrorTable(core.Status(wire.NFS4ErrServerFault),
 		core.ErrorRow{Err: core.ErrDecode, Status: core.Status(wire.NFS4ErrBadXDR)},
 		core.ErrorRow{Err: vfs.ErrIO, Status: nfs4ErrIO},
-	), false, core.Row[write4Args, write4Res](opWrite, "WRITE", core.NeedsFH, write4{svc: rn.Rec}.write))
+	), false, core.Row[write4Args, write4Res](codeWrite, "WRITE", core.NeedsFH, write4{svc: rn.Rec}.write))
 	members.ReadOp, members.EncodeResult = readOp, encodeResult
 	admin := rn.Mem.Admin()
 	made, err := rn.Mem.Create(t.Context(), admin, rn.Mem.Store.Root, []byte("f"), vfs.CreateArgs{Kind: vfs.CreateRegular})
@@ -64,13 +64,13 @@ func TestAnNFSv4MemberOnTheHarness(t *testing.T) {
 	write := adaptertest.Expect{Call: vfs.OpWrite}
 
 	t.Run("a success", func(t *testing.T) {
-		got := nfsharness.Member(t, rn, members, opWrite, request(), args.B, write)
+		got := nfsharness.Member(t, rn, members, codeWrite, request(), args.B, write)
 		verf, err := rn.Mem.Commit(t.Context(), admin, vfs.Anonymous(fh), 0, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
 		want := append([]byte{
-			0, 0, 0, opWrite, 0, 0, 0, 0, // resop OP_WRITE, NFS4_OK
+			0, 0, 0, codeWrite, 0, 0, 0, 0, // resop OP_WRITE, NFS4_OK
 			0, 0, 0, 5, // count
 			0, 0, 0, 0, // UNSTABLE4
 		}, verf[:]...)
@@ -85,8 +85,8 @@ func TestAnNFSv4MemberOnTheHarness(t *testing.T) {
 
 	t.Run("a fault on Write", func(t *testing.T) {
 		rn.Faults.Fail(vfs.OpWrite, vfs.ErrIO)
-		got := nfsharness.Member(t, rn, members, opWrite, request(), args.B, write)
-		want := []byte{0, 0, 0, opWrite, 0, 0, 0, nfs4ErrIO} // resop OP_WRITE, NFS4ERR_IO, and nothing past it
+		got := nfsharness.Member(t, rn, members, codeWrite, request(), args.B, write)
+		want := []byte{0, 0, 0, codeWrite, 0, 0, 0, nfs4ErrIO} // resop OP_WRITE, NFS4ERR_IO, and nothing past it
 		if !bytes.Equal(got, want) {
 			t.Errorf("the result is %x, want %x", got, want)
 		}

@@ -48,12 +48,21 @@ type gssNode struct {
 // at zero.
 func newGSSNode(t *testing.T) *gssNode {
 	t.Helper()
-	adaptertest.CheckLeaks(t, nil)
-	h := nodetest.New(t, nodetest.InMemory())
 	realm := identitytest.NewRealm(gssRealmName, nfsService)
+	g := newGSSNodeWith(t, realm.Keytab())
+	g.realm = realm
+	return g
+}
+
+// newGSSNodeWith is newGSSNode holding keytab, a keytab in MIT's format, as
+// identity.keytab, its harness built with opts too.
+func newGSSNodeWith(t *testing.T, keytab []byte, opts ...nodetest.Option) *gssNode {
+	t.Helper()
+	adaptertest.CheckLeaks(t, nil)
+	h := nodetest.New(t, append([]nodetest.Option{nodetest.InMemory()}, opts...)...)
 	ref := entity.SecretRef(uuid.New())
 	owner := entity.SecretOwner{Scope: installationScope, Key: "identity.keytab"}
-	seal(t, h, sealer(t, h), secrets.Protocol, entity.SecretKeytab, owner, ref, realm.Keytab())
+	seal(t, h, sealer(t, h), secrets.Protocol, entity.SecretKeytab, owner, ref, keytab)
 	rows := adapterRows("adapters.nfs", true, 0)
 	rows["identity.keytab"] = refJSON(ref)
 	putSettings(t, h, rows)
@@ -68,7 +77,7 @@ func newGSSNode(t *testing.T) *gssNode {
 		t.Fatalf("grant bob the share: %v", err)
 	}
 	started(t, h)
-	return &gssNode{h: h, realm: realm, bob: bob, root: entity.NewHandle(sh.ID, sh.Root),
+	return &gssNode{h: h, bob: bob, root: entity.NewHandle(sh.ID, sh.Root),
 		addr: nfsAt(t, h)}
 }
 
@@ -158,25 +167,22 @@ func gssWithin(t *testing.T) context.Context {
 }
 
 // RFC 18 section 10's "expiry" over sec=krb5, on the composed node: bob's
-// context, set up over a ticket ending in a few seconds, serves a GETATTR;
-// kept open past the ticket's Expires, its next request is CTXPROBLEM, the
-// expired-credential answer, and the context is gone, so the one after is
-// CREDPROBLEM. Catches a context served past its ticket.
+// context, set up over a ticket ending 30 s on by the node's clock, serves a
+// GETATTR; with the node's clock moved to the ticket's Expires, its next
+// request is CTXPROBLEM, the expired-credential answer, and the context is
+// gone, so the one after is CREDPROBLEM. Catches a context served past its
+// ticket, and one judged on any clock but the node's.
 func TestANodesGSSContextEndsAtItsTicketsExpires(t *testing.T) {
 	g := newGSSNode(t)
 	c := g.dial(t)
-	// Kerberos times are whole seconds; the end is two to three seconds on.
-	end := time.Now().Add(3 * time.Second).Truncate(time.Second)
+	// Kerberos times are whole seconds.
+	end := g.h.Clock().Now().Add(30 * time.Second).Truncate(time.Second)
 	ctx := g.setUp(t, c, end)
 	if got := g.status(t, c, ctx, "bob's GETATTR before his ticket's end"); got != nfs3OK {
 		t.Fatalf("bob's GETATTR before his ticket's end: status %d, want NFS3_OK", got)
 	}
 
-	// decision: this row waits on the wall clock. The NFS adapter judges a
-	// context's end on the host's clock, as core judges each request's, since
-	// adapter.Deps hands an adapter no clock; the node's injected clock cannot
-	// reach either. Withdraw it when Deps carries the node's clock.
-	<-time.After(time.Until(end))
+	g.h.Clock().Advance(end.Sub(g.h.Clock().Now()))
 	for _, row := range []struct {
 		what string
 		stat uint32
@@ -201,7 +207,7 @@ func TestANodesGSSContextEndsAtItsTicketsExpires(t *testing.T) {
 func TestADisabledPrincipalsGSSContextIsRefusedOnceTheStateApplies(t *testing.T) {
 	g := newGSSNode(t)
 	c := g.dial(t)
-	ctx := g.setUp(t, c, time.Now().Add(time.Hour))
+	ctx := g.setUp(t, c, g.h.Clock().Now().Add(time.Hour))
 	defer destroy(t, c, ctx)
 	for _, what := range []string{"bob's first GETATTR", "bob's second GETATTR, a cache hit"} {
 		if got := g.status(t, c, ctx, what); got != nfs3OK {

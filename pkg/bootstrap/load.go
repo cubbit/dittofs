@@ -500,15 +500,17 @@ func closestKey(key string) string {
 	return best
 }
 
-// editDistance is the Levenshtein distance between a and b, by bytes.
+// editDistance is the Levenshtein distance between a and b, by bytes. It
+// keeps two rows and swaps them, so a long name costs no row per byte.
 func editDistance(a, b string) int {
 	prev := make([]int, len(b)+1)
+	cur := make([]int, len(b)+1)
+
 	for j := range prev {
 		prev[j] = j
 	}
 
 	for i := 1; i <= len(a); i++ {
-		cur := make([]int, len(b)+1)
 		cur[0] = i
 
 		for j := 1; j <= len(b); j++ {
@@ -520,7 +522,7 @@ func editDistance(a, b string) int {
 			cur[j] = min(prev[j]+1, cur[j-1]+1, prev[j-1]+cost)
 		}
 
-		prev = cur
+		prev, cur = cur, prev
 	}
 
 	return prev[len(b)]

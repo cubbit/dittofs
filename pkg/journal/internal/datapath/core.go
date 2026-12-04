@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/capacity"
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
@@ -189,6 +190,10 @@ type coreOptions struct {
 	// afterRetarget runs in Since after a record whose segment was retired was
 	// sent to the record the index now names, before that record is read.
 	afterRetarget func()
+	// afterReportEntry runs in an offload report once its entry check and
+	// its intersection have passed, before any later check of the pass's
+	// end.
+	afterReportEntry func()
 	// takeHook is installed on the admission's decision section before any
 	// goroutine of the core starts; nil in production.
 	takeHook func()
@@ -231,6 +236,11 @@ type coreOptions struct {
 	// noLimit keeps the test helper's generous version limit off the core, so
 	// a test can hold a fresh core that issues nothing until it sets one.
 	noLimit bool
+	// noRetireStart keeps the retirement worker from being started by the
+	// build, so a test can arm its tick rhythm — or keep the tick out of
+	// what it observes — before it calls Start itself. No production path
+	// sets it.
+	noRetireStart bool
 	// clock replaces the helper's stopwatch clock, so a test can advance the
 	// sync bound's timer.
 	clock core.Clock
@@ -265,6 +275,7 @@ type Core struct {
 	shares        shareLedger
 	clock         core.Clock     // the injected clock, read for the write time a dirty write carries
 	identity      core.JournalID // the journal identity the records' headers verify against
+	fs            storage.FS     // the filesystem the durability layer observes, for the inspection pass (Verify)
 	counters      *index.Counters
 	set           *segment.Set
 	pool          *segment.Pool
@@ -281,18 +292,59 @@ type Core struct {
 	liveness      *reclaim.Tracker    // the segment liveness the retirement worker asks
 	retiring      *reclaim.Worker     // the retirement worker that turns liveness into retirements
 	repack        *reclaim.Pass       // the repack pass, over the same pieces the worker serves
+	selector      *reclaim.Selector   // the repack pass's selector, which tells a segment an unread record pins
+	cutGuard      *reclaim.CutGuard   // orders a drop's cut of a record against the pass's copies of it
+	cutWaiting    func()              // a test seam run as a cut waits out a repack flight; nil in production
+	cutHeld       func()              // a test seam run once a cut holds its records dropping; nil in production
+	dropCut       func()              // a test seam run once a drop has cut a segment's pieces, before their loss records; nil in production
 	openPayload   bool                // the set carried the open registration Continue asks the credential of
 	unread        *unread.Set         // the records no read returned, kept for the per-segment rows
 	reconcile     reconcileState      // the metadata reconcile's debt: unrecorded pieces, counted ranges, the owed flag
 	sealer        *segment.IdleSealer // the idle sealer; nil when Deps.IdleSealBytes is zero
+	// offerPins is the book of the segments running offers pin, the pins'
+	// two halves beside it; nil on a Core no constructor returned, where
+	// every offer takes every extent. See offer.go.
+	offerPins *offerPins
+
+	// openReserveLeft is the open reserve's records the open's loss pass
+	// left undrawn, which an acknowledgement before any share attaches
+	// draws on; zero on a journal no open recovered.
+	openReserveLeft atomic.Int64
+
+	// ackWaits are the acknowledgements waiting for a retirement another
+	// path holds the claim of, woken when that retirement's directory sync
+	// answers, or when the core closes.
+	ackWaits retiredWaits
+	// ackParked, when set, runs as an acknowledgement starts its wait on
+	// another path's retirement of a segment: a test seam, nil in
+	// production.
+	ackParked func(core.SegmentID)
+	// ackBeforeHolders, when set, runs between an acknowledgement's drops
+	// and its holders' retirements: a test seam, nil in production.
+	ackBeforeHolders func([]core.SegmentID)
+
+	// forgetEpoch counts the forgets the core has begun. Verify reads it
+	// around its Unindexed comparison, for a forget drops the live index's
+	// entries before the set's per-tag figures release them, and a pass
+	// whose comparison ran inside that window would report the forgotten
+	// tag's records as unindexed — the figures alone cannot tell the
+	// window from a forget that finished.
+	forgetEpoch atomic.Uint64
 
 	held, dirty, retained atomic.Int64
 	writtenBytes          atomic.Uint64
 	filledBytes           atomic.Uint64
 	fillRefused           atomic.Uint64
 	repackedBytes         atomic.Uint64
-	tracer                core.Tracer
-	accountSpy            func(index.HeldDelta)
+	// offeredBytes and markedBytes are the offload counters: the bytes the
+	// offers handed the callers and the bytes the reports marked, the
+	// figures Stats carries and the pass's span names. releasedBytes is the
+	// release counter: the bytes the journal's releases stopped holding.
+	offeredBytes  atomic.Uint64
+	markedBytes   atomic.Uint64
+	releasedBytes atomic.Uint64
+	tracer        core.Tracer
+	accountSpy    func(index.HeldDelta)
 
 	// stepSpy is a test seam that stands between Account's counter updates, so
 	// a test can read the counters with one applied and the next not.
@@ -346,6 +398,28 @@ type Core struct {
 	// afterAppend is.
 	beforeRead func()
 
+	// afterForget is a test seam that parks a forget between its index
+	// drop and its figure release — the window a concurrent Verify reads
+	// the entries dropped and the figures still charged. It is nil outside
+	// tests, for the same reason afterAppend is.
+	afterForget func()
+
+	// testSetMoved is a test seam that answers Verify's set-moved check
+	// in place of the rows' own comparison, so a row can prove the epoch
+	// path in isolation: a forget moves the rows on its own (its record's
+	// append can roll the stream), and the two withholders overlap on
+	// the same window, so a row that pins the bump's place must hold the
+	// other withholder back. It is nil in production, where the rows'
+	// comparison answers.
+	testSetMoved func() bool
+
+	// afterVerifyListing is a test seam parked between the pass's two
+	// checkpoint reads — the epoch read and the listing both done, the
+	// comparison not begun — the one place a row can put another caller
+	// deterministically inside the window the epoch guards. It is nil
+	// outside the rows that park it.
+	afterVerifyListing func()
+
 	// afterCorrupt is a test seam that holds a read or a Since between Corrupt's answer
 	// and the read of a copy it named. It is nil outside tests, for the same
 	// reason afterAppend is.
@@ -355,6 +429,14 @@ type Core struct {
 	// to the one the index now names and reading it. It is nil outside tests,
 	// for the same reason afterAppend is.
 	afterRetarget func()
+
+	// afterReportEntry is a test seam that holds an offload report past its
+	// entry check of the pass's end and its intersection, so a test can let
+	// the callback return while the report is in flight and drive each
+	// later check of the end — the ones before the file's append domain
+	// included, which no lock parks. It is nil outside tests, for the same
+	// reason afterAppend is.
+	afterReportEntry func()
 
 	// shareHook is a test seam that runs in Share between the first closed
 	// check and the registry's lock, so a test can fence the core in the
@@ -492,7 +574,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		budget = core.NewDescriptorBudget(64)
 	}
 
-	c := &Core{clock: deps.Clock, index: state.Index, counters: state.Counters, set: state.Set, segCap: state.Set.Cap(), identity: deps.Identity, tracer: deps.Tracer, accountSpy: o.accountSpy, stepSpy: o.stepSpy, betweenHeldReads: o.betweenHeldReads, statsStep: o.statsStep, afterAppend: o.afterAppend, beforeAppend: o.beforeAppend, beforeWrote: o.beforeWrote, beforeResolve: o.beforeResolve, beforeRead: o.beforeRead, afterCorrupt: o.afterCorrupt, afterRetarget: o.afterRetarget, shareHook: o.shareHook, afterSwap: o.afterSwap, rec: o.recorder, forgetting: make(map[core.ShareTag]struct{})}
+	c := &Core{clock: deps.Clock, index: state.Index, counters: state.Counters, set: state.Set, segCap: state.Set.Cap(), identity: deps.Identity, tracer: deps.Tracer, accountSpy: o.accountSpy, stepSpy: o.stepSpy, betweenHeldReads: o.betweenHeldReads, statsStep: o.statsStep, afterAppend: o.afterAppend, beforeAppend: o.beforeAppend, beforeWrote: o.beforeWrote, beforeResolve: o.beforeResolve, beforeRead: o.beforeRead, afterCorrupt: o.afterCorrupt, afterRetarget: o.afterRetarget, afterReportEntry: o.afterReportEntry, shareHook: o.shareHook, afterSwap: o.afterSwap, rec: o.recorder, forgetting: make(map[core.ShareTag]struct{})}
 	c.shares.stepSpy = o.shareStepSpy
 	tbl := newFileLocks()
 	if c.rec != nil {
@@ -618,6 +700,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	}
 	c.dur = d
 	fs := d.Observe(deps.FS)
+	c.fs = fs
 
 	// The spare maker reserves every segment it allocates against the
 	// maximum: zero keeps the maker unbounded, as the core was before the
@@ -836,6 +919,10 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		Durable: func(ret segment.Retirement) {
 			tr.SegmentRetired(ret.ID, state.Index.FilesOfSegment(ret.ID))
 			tr.RemovalDurable(ret.ID)
+			c.ackWaits.done(ret.ID, retiredDurable)
+		},
+		Undurable: func(ret segment.Retirement) {
+			c.ackWaits.done(ret.ID, retiredNotDurable)
 		},
 		Log: deps.Log,
 	})
@@ -896,8 +983,10 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	pun.Seed(state.Unread)
 	c.unread = pun
 	pins := reclaim.NewPins()
+	c.offerPins = newOfferPins(pins, tr)
+	c.selector = reclaim.NewSelector(state.Set, state.Index, pun, d, pins)
 	c.repack = reclaim.NewPass(reclaim.PassConfig{
-		Selector: reclaim.NewSelector(state.Set, state.Index, pun, d, pins),
+		Selector: c.selector,
 		Copier: reclaim.NewCopier(state.Index, state.Counters, c.streams, pun, tr, c.domains, c.isForgetting,
 			func(ctx context.Context, bad reclaim.BadSource) (reclaim.CorruptOutcome, error) {
 				out, err := d.Corrupt(ctx, durability.Corruption{
@@ -951,6 +1040,11 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		},
 		Sealer: reclaim.NewSealer(c.streams, state.Set, c.headroom.Admit, c.headroom.Drawn, c.headroom.Refund),
 	})
+	// The cut guard orders every drop's cut of a record against the pass's
+	// copies of it: every drop holds it (holdCut) before its cut, the copier
+	// opens a flight before it appends.
+	c.cutGuard = reclaim.NewCutGuard()
+	c.repack.SetCutGuard(c.cutGuard)
 
 	// The open's registration: a core continued from a rebuilt state
 	// registers every record the rebuild found still live on disk through
@@ -1014,7 +1108,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	// the records the disk still holds ride in them. Overturned by the
 	// rebuild hand-off always carrying its open payload, which would close
 	// this to every set.
-	if freshSet {
+	if freshSet && !o.noRetireStart {
 		c.retiring.Start()
 	}
 	c.addStop(c.retirer.Stop)
@@ -1140,11 +1234,16 @@ func (c *Core) Durability() *durability.Durability { return c.dur }
 // layer's own read-only check, the one the headroom's and the content
 // admission's Admit ask first.
 //
-// decision: it serves only the record calls that do not append through the
-// datapath yet — Release, MarkOffloaded, Unmark, Hold, Unhold and Stamp —
-// so each gets the refusal before its stub answers. Each of them stops
-// asking it once it appends through headroom.Admit, which asks the same
-// check, and this method goes with the last of them: two gates on one
+// decision: it serves the record calls whose read-only refusal must come
+// before anything else they answer. Hold, Unhold and Stamp do not append
+// through the datapath yet, so each gets the refusal before its stub answers.
+// MarkOffloaded, Unmark and Release do append, and their Admit asks the same
+// check per record, but only after their shape checks, their probes and, for
+// MarkOffloaded below half the headroom, a mark that appends nothing and
+// never reaches Admit: a journal that cannot append must refuse the call
+// before it names what the call would have refused, or sets a bit in memory.
+// Each stub stops asking it once its path lands; the method goes when no
+// call needs the refusal ahead of its own Admit, since two gates on one
 // append would drift apart.
 func (c *Core) ReadOnlyRefusal() error { return c.dur.Admit() }
 
@@ -1171,6 +1270,14 @@ func (c *Core) FilledBytes() uint64 { return c.filledBytes.Load() }
 // FillRefused returns how many fills were refused as stale since the core was
 // built: the fill_refused counter.
 func (c *Core) FillRefused() uint64 { return c.fillRefused.Load() }
+
+// OfferedBytes returns the dirty bytes the journal's offers have handed their
+// callbacks since the core was built: the offered_bytes counter.
+func (c *Core) OfferedBytes() uint64 { return c.offeredBytes.Load() }
+
+// MarkedBytes returns the bytes the reports inside the journal's offers have
+// marked offloaded since the core was built: the marked_bytes counter.
+func (c *Core) MarkedBytes() uint64 { return c.markedBytes.Load() }
 
 // ReservedBytes returns what open reservations hold and their records have
 // not yet filled: the gauge of the writes a limit admitted and whose pieces
@@ -1267,6 +1374,12 @@ func (c *Core) AfterRetirementTick(fn func()) { c.retiring.AfterTick(fn) }
 // decision). Drop the method with those tests, or give it a production
 // caller, once anything but a test must pause reclamation.
 func (c *Core) HoldRetirements() { c.retiring.Stop() }
+
+// SetRetireTick sets the retirement worker's tick rhythm, before the worker
+// starts. It has no production caller: a test keeps the tick's scan out of
+// what it observes, so an offer's own kick is the only thing driving the
+// passes it counts.
+func (c *Core) SetRetireTick(d time.Duration) { c.retiring.SetTickEvery(d) }
 
 // CopyHeldBytes returns the record bytes of repack copies held out of the
 // shares' tallies, whose sources are not yet retired. It reports the

@@ -29,8 +29,9 @@ captures cut into golden files, and S0's `vfstest.Mutations`; **E3**, the RPC la
 id in the subtask that takes it (§9, point 5); **E7**'s resolution of a `Claimed` caller (T7.1),
 without which `memory.New` refuses every `AUTH_SYS` call T4.7 and T4.10 send over loopback;
 **S2b**, amendment A3 agreed (met, #5166).
-**Blocks:** **S3**, an NFSv3 mount over loopback, with E3 and E7's T7.1, after T4.7, which E7's
-T7.6 and E11's loopback rows wait for; **E11**, whose NLM calls rely on T4.1's admission exemption;
+**Blocks:** **S3**, an NFSv3 mount over loopback, after E4's T4.7, which needs E3's T3.2, E4's T4.1,
+T4.5 and T4.6 (T4.6 needs E3's T3.4) and E7's T7.1; E7's T7.6 and E11's loopback rows wait for S3;
+**E11**, whose NLM calls rely on T4.1's admission exemption;
 **E5**, whose T5.8 reuses T4.2's `resources.Buf` reply segment, T5.5 T4.4's server-time choice and
 T4.8's access-mask table, and T5.7 T4.6's linked lists, T4.4's `ShareID` fold and T4.11's `Fit` and
 colliding-name fixture, unless E5 writes `Fit` and the fixture first (§9, point 2); **E6**, whose
@@ -126,7 +127,8 @@ over loopback where they name the wire.
   `vfstest.Mutations`, `adaptertest/golden`, the import test's call-site and file-size rules.
 - **S2**, NFS's test foundations in CI, after E2 and S0.
 - **S2b**, amendments A1 to A3 agreed (met, #5166).
-- **S3**, an NFSv3 mount over loopback, after E3 and this epic.
+- **S3**, an NFSv3 mount over loopback, after E4's T4.7, which needs E3's T3.2, E4's T4.1, T4.5 and
+  T4.6 (T4.6 needs E3's T3.4) and E7's T7.1.
 - **S6a**, `Spell`, `Find` and resolution in the service, from RFC 18's implementation plan.
 - **A3**, the amendment to RFC 17 §4.9 agreed in #5166 and restated by #5726: a call that sets
   `Call.HostCall` (RFC 17 §3.0) meets lowered minimums, by the method called: a lock call or a share
@@ -1019,8 +1021,9 @@ PR 3 beside PR 1.
    time, type, mode and fold functions, the access-mask table (T4.8) and `Fit` (T4.11), as RFC 20
    §4.9 places them, where the layout has the package created by E6 or the RFC 22 implementation
    plan's descriptor epic; E6's T6.2 adds RFC 19's NFSv4 functions to it; T4.4 adds the import test's
-   rule for the package, since `ops/v3` imports it first, and T6.2 only its own imports. The layout (§4.1) is edited only if the user asks. E5 reaches its uses of
-   T4.8 and T4.11 earlier on its track than this track reaches them; if E5 gets there first, its
+   rule for the package, since `ops/v3` imports it first, and T6.2 only its own imports. The layout
+   (§4.1) is edited only if the user asks. T4.8 and T4.11 land (S2 + 22.75 and 31.75) by the time
+   E5's T5.5 and T5.7 start (22.75 and 32); if this track slips and E5 gets there first, its
    subtask writes the function in `translate` as D8 or D7 specifies and T4.8 or T4.11 calls it
    rather than writing it, about 0.5 or 0.75 man-days out of this epic's figure (E5's §9, point 3);
    the same holds for R26's fixture, which E5's `READDIR` may write first in `vfstest/memory` as

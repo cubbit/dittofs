@@ -14,8 +14,8 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -601,16 +601,16 @@ func TestLateShareBindRaisesItself(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, file := s.fs.Create(t, s.fs.Admin, root, "f", kvstore.Regular(0o644))
+	_, file := s.fs.Create(t, s.fs.Admin, root, "f", metadata.Regular(0o644))
 	high := entity.VersionOf(l0 + 3*testBlock)
-	pending := []kvstore.PendingExistence{
+	pending := []metadata.PendingExistence{
 		{
 			Share: late.ID,
 			File:  file.ID,
-			Ops: []kvstore.PendingOp{
+			Ops: []metadata.PendingOp{
 				{
 					Version: high,
-					Kind:    kvstore.OpWrite,
+					Kind:    metadata.OpWrite,
 					Extent:  entity.Extent{Length: 4096},
 					Mtime:   s.clock.Now(),
 					Ctime:   s.clock.Now(),
@@ -671,7 +671,7 @@ func TestRaiseDueOnNextDraw(t *testing.T) {
 		t.Fatalf("raised to %d with %d versions left at a peak of 122 a second", got, left(s))
 	}
 
-	_, made := s.fs.Create(t, s.fs.Admin, s.fs.Root, "w", kvstore.Regular(0o644))
+	_, made := s.fs.Create(t, s.fs.Admin, s.fs.Root, "w", metadata.Regular(0o644))
 	opts := engine.WriteOpts{
 		Done: func() {
 		},
@@ -1210,7 +1210,7 @@ func TestRequestNeverWaitsForRaise(t *testing.T) {
 	}
 
 	done := make(chan struct{})
-	_, made := s.fs.Create(t, s.fs.Admin, s.fs.Root, "r", kvstore.Regular(0o644))
+	_, made := s.fs.Create(t, s.fs.Admin, s.fs.Root, "r", metadata.Regular(0o644))
 
 	go requestDuringRaise(t, s, made.ID, done)
 

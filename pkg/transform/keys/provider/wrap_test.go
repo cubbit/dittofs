@@ -20,8 +20,8 @@ import (
 
 	"github.com/cubbit/dittofs/internal/keyfile"
 	"github.com/cubbit/dittofs/internal/prof"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/transform/keys"
 	"github.com/cubbit/dittofs/pkg/transform/keystest"
 )
@@ -30,7 +30,7 @@ import (
 // importing nothing of this package.
 var (
 	_ KeyRecords = (*keystest.Records)(nil)
-	_ KeyRecords = kvstore.KeyRecords{}
+	_ KeyRecords = metadata.KeyRecords{}
 )
 
 const passphrase = "correct horse battery staple"

@@ -43,6 +43,22 @@ PR and `closedByPullRequestsReferences` on the issue read the links.
 Never mention Claude Code or
 AI tooling, and add no `Co-Authored-By` lines for AI.
 
+### A fix closes its issue
+
+A PR that fixes a defect which reached `develop` or a release closes an issue labelled `bug`,
+with `flaky` or `regression` when one of them applies: `Closes #<N>`, or `Part of #<N>` when
+it fixes the defect only in part. If there is no such issue yet, open it first, as
+[`issue-opening.instructions.md`](issue-opening.instructions.md) says, and give the issue
+the labels it lacks. That is how defects are counted, so it holds whatever the title's type:
+
+- a `fix(...)` PR names its issue, or the `PR issue` check fails it;
+- a `test(...)` PR that makes a flaky test reliable closes that test's `flaky` issue; the
+  check warns when the title or the body speaks of a flake and no `flaky` issue is named.
+
+A defect that never reached `develop`, such as one in a PR still open, needs no issue. When
+such a PR still takes `fix(...)`, as a fix of a lower PR in a stack does, give it the
+`no-bug-issue` label and say why in the body.
+
 ### Subtasks with no issue
 
 Many subtasks have no GitHub issue yet. A PR that finishes one names it instead, by RFC and

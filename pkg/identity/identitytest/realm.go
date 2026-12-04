@@ -14,6 +14,7 @@ import (
 	"github.com/jcmturner/gokrb5/v8/iana/adtype"
 	"github.com/jcmturner/gokrb5/v8/iana/asnAppTag"
 	"github.com/jcmturner/gokrb5/v8/iana/etypeID"
+	"github.com/jcmturner/gokrb5/v8/iana/flags"
 	"github.com/jcmturner/gokrb5/v8/iana/keyusage"
 	"github.com/jcmturner/gokrb5/v8/iana/nametype"
 	"github.com/jcmturner/gokrb5/v8/keytab"
@@ -117,6 +118,9 @@ type TicketOpts struct {
 	// element inside an AD-IF-RELEVANT one, as a domain controller places
 	// it (MS-PAC 3.1.5); none.
 	PAC []byte
+	// NoMutual leaves the AP-REQ's mutual-required option clear, as an
+	// initiator not asking for mutual authentication does; set by default.
+	NoMutual bool
 }
 
 // Ticket is an AP-REQ carrying a ticket under o, its authenticator encrypted
@@ -202,6 +206,9 @@ func (r *Realm) Ticket(o TicketOpts) []byte {
 	req, err := messages.NewAPReq(tkt, o.Session, auth)
 	if err != nil {
 		panic(err)
+	}
+	if !o.NoMutual {
+		types.SetFlag(&req.APOptions, flags.APOptionMutualRequired)
 	}
 	out, err := req.Marshal()
 	if err != nil {

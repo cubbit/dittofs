@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/resources"
@@ -24,15 +25,16 @@ type member struct {
 // the bytes after the compound's own arguments. It refuses a Count past the
 // row's MaxMembers with ErrTooLong before it reads a member. Each member's
 // code is read with the members table's ReadOp, which takes at least one
-// byte, and its arguments with that row's Decode, which takes no more than
-// are left; the walk moves on by the bytes each took.
+// byte, its row's Versions checked against v, and its arguments read with
+// that row's Decode, which takes no more than are left; the walk moves on by
+// the bytes each took.
 //
-// It returns the members that decoded and, where one did not or names a code
-// the table lacks, that member's index, its code where it was read, and its
-// error, the members before it to run first. With every member decoded, bytes
-// left after the last are the compound's decode error, and no member is
-// returned. A refusal of the compound whole, its cap or its trailing bytes,
-// comes back with at -1.
+// It returns the members that decoded and, where one did not, names a code
+// the table lacks or is refused for its version, that member's index, its
+// code where it was read, and its error, the members before it to run first.
+// With every member decoded, bytes left after the last are the compound's
+// decode error, and no member is returned. A refusal of the compound whole,
+// its cap or its trailing bytes, comes back with at -1.
 func members(row *Op, inv Invocation, rest []byte, v Version) (ms []member, at int, code uint32, err error) {
 	if inv.Count > row.MaxMembers {
 		return nil, -1, 0, fmt.Errorf("%w: %d members, past the cap of %d", ErrTooLong, inv.Count, row.MaxMembers)
@@ -54,6 +56,15 @@ func members(row *Op, inv Invocation, rest []byte, v Version) (ms []member, at i
 		op := tb.Ops[c]
 		if op == nil {
 			return ms, i, c, fmt.Errorf("%w: member %d's code %d", ErrNotSupported, i, c)
+		}
+		// decision: a member's version is judged before its arguments are
+		// read, so one outside its row's Versions is never decoded: it takes
+		// every byte left, as a code no version defines does, and is refused
+		// with ErrVersion, never a decode error, however its bytes read under
+		// v (§4.7). Overturned if a protocol's compound needs a member's
+		// arguments read before its version is judged.
+		if v < op.Versions.First || v > op.Versions.Last {
+			return ms, i, c, fmt.Errorf("%w: member %d's code %d at version %d", ErrVersion, i, c, v)
 		}
 		minv, m, err := op.Decode(rest, v)
 		if err == nil && (m < 0 || m > len(rest)) {
@@ -82,11 +93,14 @@ func roleOf(op *Op, inv Invocation, r *Request) Role {
 
 // judge says whether a compound runs whole while draining: each member's
 // role, its row's or its Invocation's over its decoded arguments, asked
-// before Resolve, is one the drain serves, and every member decoded. It marks
-// each member whose role is none as refused, and collects every filehandle
-// the members name, from which the drain's error is decided once for the
-// whole compound.
-func judge(ms []member, decoded bool, r *Request) (whole bool, handles []vfs.Handle) {
+// before Resolve, is one the drain serves, and decoded, whether the walk,
+// which ended in err, met no member that does not decode. A member refused
+// for its version is not one: it takes no role, and the compound is judged by
+// the members before it (§4.7). It marks each member whose role is none as
+// refused, and collects every filehandle the members name, from which the
+// drain's error is decided once for the whole compound.
+func judge(ms []member, err error, r *Request) (whole, decoded bool, handles []vfs.Handle) {
+	decoded = err == nil || errors.Is(err, ErrVersion)
 	whole = decoded
 	for i := range ms {
 		m := &ms[i]
@@ -95,23 +109,25 @@ func judge(ms []member, decoded bool, r *Request) (whole bool, handles []vfs.Han
 		}
 		handles = append(handles, handlesOf(m.inv)...)
 	}
-	return whole, handles
+	return whole, decoded, handles
 }
 
 // compound runs a compound row's request from its members' walk to out:
 // every member decoded first; each member's bound handed its room within the
-// protocol's record cap; one reply buffer of the members' bounds and the
-// compound's header and head, refused past the record cap or a quarter of
-// the reply pool's ceiling; while draining, the compound judged whole, the
-// drain read once, after that buffer is reserved and before any member runs,
-// and the drain's error its refused members get decided once; then each
-// member in turn, through the row's checks, Resolve, the drain and its chain,
-// carrying r between them, the first failure ending the reply, a NotFailure
-// row's status being none (RFC 20 §4.3), and one a NoReply row maps leaving
-// it unanswered. The head, which the compound's own Invocation encodes, goes
-// first and again, in place, with the final status and count. A compound
-// refused whole is answered its status alone, whose head, with no results,
-// its header's codec writes.
+// protocol's record cap; one reply buffer of the members' bounds, each with
+// its result head, and the compound's header and head, refused past the
+// record cap or a quarter of the reply pool's ceiling; while draining, the
+// compound judged whole, the drain read once, after that buffer is reserved
+// and before any member runs, and the drain's error its refused members get
+// decided once; then each member in turn, through the row's checks, Resolve,
+// the drain and its chain, carrying r between them, the first failure ending
+// the reply, a NotFailure row's status being none (RFC 20 §4.3), and one a
+// NoReply row maps leaving it unanswered. The head, which the compound's own
+// Invocation encodes, goes first and again, in place, with the final status
+// and count, unless the record, with the room its wrap adds, passes the cap,
+// which is refused with the reply-too-big status. A compound refused whole is
+// answered its status alone, whose head, with no results, its header's codec
+// writes.
 //
 // Its stages are timed as a request's are, its decode_args on through the
 // members' walk. route, the run of its own row checks, starts route's sum,
@@ -145,27 +161,42 @@ func (p *pipeline) compound(tr *track, h Header, r *Request, tb *OpTable, row *O
 		return
 	}
 	p.lap(tr, stageDecodeArgs)
-	// Each member's bound is first taken for the record cap less the
-	// compound's ReplyLen, as a request's is, then handed its room: what the
-	// cap leaves after ReplyLen, the members before it at their bounds and
-	// those after it. A READ's hook lowers its count to fit, one the room
-	// leaves no byte refuses the compound, and so do bounds no hook lowers
-	// that pass the cap, all before any member runs. Each hook is asked a third
-	// time just before its member runs, with the room it was handed at the
-	// second ask: what a member before it resolved, an NFSv4.1 session's reply
+	// The reply bound counts each member's result head, which the members'
+	// EncodeResult writes ahead of its reply, beside its bound. Each member's
+	// bound is first taken for the record cap less the compound's ReplyLen
+	// and its own head, as a request's is, then handed its room: what the cap
+	// leaves after ReplyLen, the members before it and their heads at their
+	// bounds, its own head, and those after it with theirs. A READ's hook
+	// lowers its count to fit, one the room leaves no byte refuses the
+	// compound, and so do bounds no hook lowers that pass the cap, all before
+	// any member runs. Each hook is asked a third time just before its member
+	// runs, with the room it was handed at the second ask, its head already
+	// counted: what a member before it resolved, an NFSv4.1 session's reply
 	// budget, is then known, a hook may only lower its count or refuse, which
 	// refuses that member alone, and the reservation below is not grown (RFC 20
 	// §4.3).
-	rl, after := p.st.Header.ReplyLen(h), 0
+	//
+	// ReplyLen holds the header, the compound's head, the room the wrap adds
+	// and one result head, the head of a member that does not decode, which
+	// no member's own head stands for: fixed is the first three, and that
+	// head is counted only where a member did not decode.
+	mts := p.sh.tables[row.Members] // resolved with its parent's, at NewServer
+	rh := mts.result                // one member's result head
+	fixed := p.st.Header.ReplyLen(h) - rh
+	rl, after := fixed, 0
+	if err != nil {
+		rl += rh
+	}
 	for i := range ms {
-		ms[i].bound, _ = ms[i].inv.Bound(r, p.l.record-rl)
-		after += ms[i].bound
+		ms[i].bound, _ = ms[i].inv.Bound(r, p.l.record-rl-rh)
+		after += rh + ms[i].bound
 	}
 	n, shortened := rl, 0
 	var big error
 	for i := range ms {
 		m := &ms[i]
-		after -= m.bound
+		after -= rh + m.bound
+		n += rh
 		m.room = p.l.record - n - after
 		b, err := m.inv.Bound(r, m.room)
 		if err != nil {
@@ -205,7 +236,6 @@ func (p *pipeline) compound(tr *track, h Header, r *Request, tb *OpTable, row *O
 		p.finish(tr, h, tb, errs, row, Invocation{}, nil, big, release, alone{p}, nil)
 		return
 	}
-	mts := p.sh.tables[row.Members] // resolved with its parent's, at NewServer
 	reply, rerr := p.sh.reserveReply(ctx, p.l.remote, n)
 	if rerr != nil {
 		if st, ok := reservationStage(rerr); ok {
@@ -221,12 +251,12 @@ func (p *pipeline) compound(tr *track, h Header, r *Request, tb *OpTable, row *O
 	// the service, so it is a new request, which the drain judges (§3.1).
 	var drained error // the drain's error, which every member it refuses gets
 	if p.draining.Load() {
-		if whole, handles := judge(ms, err == nil, r); !whole {
+		if whole, decoded, handles := judge(ms, err, r); !whole {
 			// A member that does not decode counts as refused with a NoReply
 			// row, and a compound with any member refused with one answers
 			// nothing and runs nothing; any other runs to its first refused
 			// member and is answered there (§4.7).
-			silent := err != nil
+			silent := !decoded
 			drained = ErrDraining
 			if !silent {
 				// decision: asked before any member resolves, under r.Call,
@@ -375,17 +405,22 @@ func (p *pipeline) compound(tr *track, h Header, r *Request, tb *OpTable, row *O
 	}
 
 	if err != nil && !failed && !cancelled {
-		// The member that did not decode, or names a code the table lacks,
-		// once the members before it have run, counted where a request
-		// alone's would be: a code the table lacks at route, the rest at
-		// decode_args.
-		if errors.Is(err, ErrNotSupported) {
+		// The member that did not decode, names a code the table lacks or is
+		// refused for its version, once the members before it have run,
+		// counted where a request alone's would be: a code the table lacks
+		// and a version refused at route, the rest at decode_args. A version
+		// refusal is mapped with the member's row, as a request alone's is.
+		var op *Op
+		if errors.Is(err, ErrVersion) {
+			op = mt.Ops[code]
+		}
+		if errors.Is(err, ErrNotSupported) || errors.Is(err, ErrVersion) {
 			mts.refused(stageRoute)
 		} else {
 			mts.refused(stageDecodeArgs)
 		}
 		var send bool
-		status, send, _ = p.mapped(tr, mt.Errors, err, nil, v, true)
+		status, send, _ = p.mapped(tr, mt.Errors, err, op, v, true)
 		sum.add(stageMapError, p.since(tr))
 		if !send {
 			p.unanswered(tr, h, tb, reply, err, release)
@@ -401,7 +436,31 @@ func (p *pipeline) compound(tr *track, h Header, r *Request, tb *OpTable, row *O
 		sum.add(stageEncode, p.since(tr))
 		last, count = err, count+1
 	}
-	again := &resources.Buf{B: reply.B[head : head : head+headLen]}
+	// The record the wrap sends is what the members wrote past the header and
+	// the head, and fixed, which holds those two and the room the wrap adds.
+	// One past the record cap, which only a member whose Encode wrote past its
+	// bound leaves, is refused with the reply-too-big status: its results are
+	// not sent, the compound is answered its status alone, as one refused
+	// whole, and the fault is logged at error, as an error no row maps is.
+	//
+	// decision: the refusal is answered through the compound row, which is
+	// not Cacheable, so it is neither kept for a retransmission nor committed
+	// to an NFSv4.1 slot, and a resend runs the members again, a WRITE or a
+	// SETATTR among them, the resend RFC 20 §4.3 warns of: a refusal kept in
+	// its place would answer every resend with a status that says nothing of
+	// what ran, and none could succeed. Only a bound its Encode passes reaches
+	// this. Overturned if a client is seen resending such a compound.
+	size := recordLen(reply)
+	if wrapped := size - head - headLen + fixed; wrapped > p.l.record {
+		reply.Release()
+		big := fmt.Errorf("%w: a compound's record of %d bytes, with the room its wrap adds, past the record cap of %d", ErrReplyTooBig, wrapped, p.l.record)
+		p.sh.log.LogAttrs(ctx, slog.LevelError, "a compound's members wrote past their bounds", tr.attrs(big)...)
+		p.finish(tr, h, tb, errs, row, Invocation{}, nil, big, release, alone{p}, nil)
+		return
+	}
+	// The compound's head lies in the reply's first part, which a READ's
+	// segment, lent after it, ends.
+	again := &resources.Buf{B: reply.Head()[head : head : head+headLen]}
 	if encErr := inv.EncodeHead(again, status, count, v); encErr != nil || len(again.B) != headLen {
 		reply.Release()
 		release()
@@ -434,8 +493,7 @@ func (p *pipeline) compound(tr *track, h Header, r *Request, tb *OpTable, row *O
 	if tb.Holds {
 		key = p.st.Hold.Key(h)
 	}
-	sent := len(reply.B)
-	p.end(tr, p.send(tr, h, reply, key), status, sent, last)
+	p.end(tr, p.send(tr, h, reply, key), status, size, last)
 }
 
 // member runs one member of a compound to its status: the row's checks,
@@ -530,6 +588,17 @@ func (p *pipeline) member(
 	}
 
 	return s, send && !closed, notFailure, ran, cut, closed, err
+}
+
+// recordLen is the bytes of every part of reply, a READ's lent segments among
+// them: the record the writer sends, before the wrap.
+func recordLen(reply *resources.Buf) int {
+	var parts [8][]byte
+	n := 0
+	for _, part := range reply.AppendBuffers(parts[:0]) {
+		n += len(part)
+	}
+	return n
 }
 
 // result encodes one member's result into reply: its head, then, where the

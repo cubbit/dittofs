@@ -9,12 +9,12 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/auth/sid"
 	"github.com/cubbit/dittofs/pkg/identity/identitytest"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -310,7 +310,7 @@ func (k *kerberos) ownDomain(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	own, _, err := sid.DecodeSID(kvstore.DomainSID(in.ID))
+	own, _, err := sid.DecodeSID(metadata.DomainSID(in.ID))
 	if err != nil {
 		t.Fatal(err)
 	}

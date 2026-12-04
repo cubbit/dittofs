@@ -11,8 +11,8 @@ import (
 
 	"github.com/cubbit/dittofs/internal/vfs/pseudofs"
 	"github.com/cubbit/dittofs/pkg/identity"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -24,7 +24,9 @@ const allRights = entity.EntryRights
 // call, authorises it on the share's root, and answers the root's handle
 // with the share's info; the zero ShareRef answers the pseudo-root, which
 // admits nothing. A ShareRef naming both a path and a name is ErrInvalid,
-// one naming no share ErrNotFound.
+// one naming no share ErrNotFound, and so is a host call's zero ShareRef,
+// such as MOUNT's empty path: a host reaches a share's root by its path, and
+// the pseudo-root is a place no host protocol has a use for.
 func (fs *Filesystem) Root(ctx context.Context, c vfs.Call, ref vfs.ShareRef) (vfs.Handle, vfs.ShareInfo, error) {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {
@@ -36,6 +38,8 @@ func (fs *Filesystem) Root(ctx context.Context, c vfs.Call, ref vfs.ShareRef) (v
 	switch {
 	case ref == vfs.ShareRef{} && hostRefused(c, hostMount):
 		return nil, vfs.ShareInfo{}, vfs.ErrInvalid
+	case ref == vfs.ShareRef{} && hostCall(c):
+		return nil, vfs.ShareInfo{}, vfs.ErrNotFound
 	case ref == vfs.ShareRef{}:
 		t, err := fs.tree(ctx)
 		if err != nil {
@@ -272,7 +276,7 @@ func (fs *Filesystem) StatFS(ctx context.Context, c vfs.Call, h vfs.Handle) (vfs
 	if err != nil {
 		return vfs.FilesystemInfo{}, storeErr(err)
 	}
-	q, _, err := capacity.Quota(ctx, a.share.ID, kvstore.QuotaTarget{})
+	q, _, err := capacity.Quota(ctx, a.share.ID, metadata.QuotaTarget{})
 	if err != nil {
 		return vfs.FilesystemInfo{}, storeErr(err)
 	}
@@ -281,7 +285,7 @@ func (fs *Filesystem) StatFS(ctx context.Context, c vfs.Call, h vfs.Handle) (vfs
 		return vfs.FilesystemInfo{}, storeErr(err)
 	}
 	if f.Project != 0 {
-		pq, _, err := capacity.Quota(ctx, a.share.ID, kvstore.QuotaTarget{Project: f.Project})
+		pq, _, err := capacity.Quota(ctx, a.share.ID, metadata.QuotaTarget{Project: f.Project})
 		if err != nil {
 			return vfs.FilesystemInfo{}, storeErr(err)
 		}
@@ -352,7 +356,7 @@ func (fs *Filesystem) Quota(ctx context.Context, c vfs.Call, h vfs.Handle, p vfs
 		return vfs.Usage{}, vfs.Quota{}, vfs.ErrInvalid
 	}
 	capacity := fs.meta.Capacity()
-	q, _, err := capacity.Quota(ctx, a.share.ID, kvstore.QuotaTarget{Principal: p})
+	q, _, err := capacity.Quota(ctx, a.share.ID, metadata.QuotaTarget{Principal: p})
 	if err != nil {
 		return vfs.Usage{}, vfs.Quota{}, storeErr(err)
 	}

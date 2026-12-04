@@ -1,0 +1,600 @@
+package metadata
+
+import (
+	"bytes"
+	"context"
+	"iter"
+
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
+	"github.com/cubbit/dittofs/pkg/metadata/kv"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
+)
+
+// Bounds on a file's xattrs, so the release that deletes them stays one
+// bounded transaction.
+//
+// ponytail: fixed here; they are share settings once settings reach the
+// namespace.
+const (
+	maxXattrValue = 64 << 10
+	maxXattrs     = 128
+)
+
+// changed stamps a change of f: Change advances to the later of now and
+// just past its current value, so a clock behind the last writer's never
+// moves it back, and Version is drawn above the file's.
+func changed(tx kv.Txn, f *entity.File) {
+	f.Change = entity.ServerTime(tx.Now(), f.Change)
+	f.Version = nextFileVersion(tx, f.Version)
+}
+
+// SetAttrs changes the attributes a names. Only a privileged caller changes
+// the owner or the immutable and append-only flags; the owner may change
+// the group to one it is in, the mode and the times, and a caller holding
+// write the ACL the mode's permission bits: never setuid or setgid on a
+// non-directory, and never the sticky bit, which it neither sets nor clears.
+// A chmod on a file with a stored ACL merges into the ACL, and both are
+// written together.
+//
+// modeMask, when set, makes a's mode apply only to the bits it names, the
+// stored mode keeping the rest, as a chmod of those bits: a zero mask
+// changes none. acl, when set, is applied with a in this one transaction
+// (RFC 7 §2.6): the parts it names replace the stored ones and every other
+// part is kept. A set naming the access list asks write the ACL, stores the
+// list as sent and the mode it implies for the owner the change leaves, and
+// takes only setuid, setgid and sticky from a's mode. A set naming the audit
+// list asks the system-security right, with write the ACL in the caller's
+// share grant (RFC 19 §3.5).
+//
+// decision: a non-owner holding write the ACL may chmod, though RFC 19 §4.1
+// refuses a non-owner's mode set ErrPerm: SetACL already lets it set the
+// permission bits, and the special bits are kept from it as above. Refuse it
+// ErrPerm, or amend RFC 7 §7.4 and RFC 19 §4.1, once one is agreed.
+//
+// A size change is refused: it goes through an existence commit, which
+// needs the write path.
+//
+// An explicit Modify is written to the record here, and a pending write's
+// existence commit keeps the later of it and the write's mtime, so a caller
+// setting it commits the file's pending existence first, as the filesystem's
+// SetAttr does.
+func (f Files) SetAttrs(ctx context.Context, id entity.Identity, h entity.Handle, a entity.Attrs, modeMask *uint32, acl *entity.ACLSet) (entity.File, error) {
+	if a.Changes(entity.AttrSize) {
+		return entity.File{}, merrs.NewInvalidArgumentError("a size change goes through the write path")
+	}
+	// decision: a mode mask with no mode to apply it to is refused, not
+	// ignored, since RFC 7 §11.1 gives the mask a meaning only beside a's
+	// mode. Ignore it if a protocol is found that sends one alone.
+	if modeMask != nil && !a.Changes(entity.AttrMode) {
+		return entity.File{}, merrs.NewInvalidArgumentError("a mode mask without a mode")
+	}
+	if acl != nil {
+		if err := invalidACL(acl.Check()); err != nil {
+			return entity.File{}, err
+		}
+	}
+	var out entity.File
+	err := f.s.kv.Update(ctx, func(tx kv.Txn) error {
+		share, _, err := h.Parse()
+		if err != nil {
+			return err
+		}
+		_, file, err := resolveIn(tx, share, h)
+		if err != nil {
+			return err
+		}
+		// An ACL set alone asks only its own rights; with attributes beside
+		// it, theirs too.
+		if acl == nil || a.Mask != 0 {
+			if err := mayChange(tx, id, file, a); err != nil {
+				return err
+			}
+		}
+		if acl != nil {
+			if err := maySet(tx, id, file, acl.Parts); err != nil {
+				return err
+			}
+		}
+		// A directory's unfolded deltas fold first, so a time set
+		// explicitly here is not overtaken by a later delta's on read.
+		//
+		// ponytail: it folds every unfolded delta in this transaction,
+		// unbounded; the primary's regular fold keeps them few. Fold only
+		// those before the cut the transaction read when cuts land.
+		stored := file.Version
+		if file.IsDir() {
+			if _, _, err := foldDeltas(tx, &file, -1); err != nil {
+				return err
+			}
+		}
+		// The bits a mode change names: its mask's, or all of them. The
+		// clears below touch no other bit, so a mask changes only its own
+		// (RFC 7 §2.6).
+		named := entity.ModePerm
+		if modeMask != nil {
+			a.Mode = file.Mode&^*modeMask | a.Mode&*modeMask
+			named = *modeMask
+		}
+		next := file.Apply(a, tx.Now())
+		if a.Changes(entity.AttrMode) && !file.IsDir() && next.Mode&named&entity.ModeSetgid != 0 && !id.Privileged && !id.InGroup(next.Group) {
+			next.Mode &^= entity.ModeSetgid // a non-member cannot make a setgid program of a group it is not in
+		}
+		if a.Changes(entity.AttrMode) && !id.Privileged && id.Principal != file.Owner {
+			// A write-ACL holder's chmod sets only the permission bits: one
+			// who is not the owner cannot make a setuid or setgid program
+			// that runs as the owner or the owner's group, nor set or clear
+			// the sticky bit that keeps others' entries from it. A directory's
+			// setuid and setgid pass as asked: it runs nothing, and its setgid
+			// names the group new entries take.
+			if !file.IsDir() {
+				next.Mode &^= (entity.ModeSetuid | entity.ModeSetgid) & named
+			}
+			next.Mode = next.Mode&^entity.ModeSticky | file.Mode&entity.ModeSticky
+		}
+		// With a stored ACL a chmod merges into it, refused whole past the
+		// entry limit, and the mode stored, as after a chown, is the one the
+		// ACL implies for the file's owner, the special bits kept (RFC 19
+		// §4.3). A set naming the access list stores the list as sent
+		// instead, so a mode sent beside it merges nothing and gives only
+		// its special bits.
+		if acl != nil || a.Changes(entity.AttrMode) || next.Owner != file.Owner {
+			// A file with no stored ACL holds the list its mode implies,
+			// defaulted (RFC 19 §4.1), which a set leaving the access list
+			// unnamed keeps so (RFC 7 §2.6); one naming it makes the list
+			// the client's, defaulted only if its flags say so.
+			sent := acl != nil && acl.Parts&entity.ACLAccess != 0
+			list := entity.ACLFromMode(next.Mode&entity.ModeRWX, file.IsDir())
+			if !sent {
+				list.Flags = entity.ACLDefaulted
+			}
+			b, has, err := get(tx, aclKey(share, file.ID))
+			if err != nil {
+				return err
+			}
+			if has {
+				if list, err = decodeACL(b); err != nil {
+					return err
+				}
+			}
+			if acl != nil {
+				list = acl.Over(list)
+			}
+			merged := has && a.Changes(entity.AttrMode) && !sent
+			if merged {
+				if list = list.WithMode(next.Mode&entity.ModeRWX, next.Owner, file.IsDir()); !list.Fits() {
+					return merrs.NewInvalidArgumentError("the merged ACL would hold more entries than an ACL may")
+				}
+			}
+			if acl != nil || merged {
+				if err := tx.Set(aclKey(share, file.ID), encodeACL(list)); err != nil {
+					return err
+				}
+			}
+			if has || acl != nil {
+				next.Mode = next.Mode&^entity.ModeRWX | list.Mode(next.Owner)
+			}
+		}
+		changed(tx, &next)
+		out = next
+		if err := chargeFile(tx, share, &file, &next); err != nil {
+			return err
+		}
+		return putFile(tx, stored, next)
+	})
+	return out, err
+}
+
+// invalidACL is the store's refusal of an ACL read or set entity refuses,
+// an invalid argument wrapping err; nil for none.
+func invalidACL(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &merrs.StoreError{Code: merrs.ErrInvalidArgument, Message: err.Error(), Cause: err}
+}
+
+// maySet decides whether the caller may set the parts named of f's ACL
+// (RFC 19 §3.5): the access list asks write the ACL; the audit list asks the
+// system-security right, which no entry grants, with write the ACL allowed
+// by the share grant and the file's flags, whatever the file's own ACL
+// gives the caller.
+func maySet(r kv.Reader, id entity.Identity, f entity.File, parts entity.ACLParts) error {
+	if parts&entity.ACLAccess != 0 {
+		if err := authorize(r, id, f, entity.WriteACL); err != nil {
+			return err
+		}
+	}
+	if parts&entity.ACLAudit == 0 {
+		return nil
+	}
+	if err := grantAllows(r, id, f.Share, entity.WriteACL); err != nil {
+		return err
+	}
+	if err := flagsAllow(f, entity.WriteACL); err != nil {
+		return err
+	}
+	return authorize(r, id, f, entity.SystemSecurity)
+}
+
+// JudgeOwnerChange refuses the owner and group a change a of f names that
+// the caller may not set: a different owner other than the caller only by a
+// privileged caller, a different group only by a privileged caller or by f's
+// owner in it. It reads nothing, so a caller may judge a change before
+// charging the owner and group it names.
+//
+// decision: an unprivileged caller may set the owner to itself, taking the
+// file, though this reads nothing and so does not ask the change-the-owner
+// right that RFC 7 §7.4 makes the condition of it: mayChange asks it of a
+// caller other than f's owner after this allows the change, and the owner
+// setting itself changes nothing. A caller of this alone, as the service's
+// quota rehoming is, relies on the right being asked elsewhere, as the
+// service asks it first (rightsOf). Ask it here, reading the ACL, once a path
+// judges an owner change with this alone and no rights check.
+func JudgeOwnerChange(id entity.Identity, f entity.File, a entity.Attrs) error {
+	switch {
+	case id.Privileged:
+		return nil
+	case a.Changes(entity.AttrOwner) && a.Owner != f.Owner && a.Owner != id.Principal:
+		return merrs.NewPrivilegeRequiredError("change owner")
+	case a.Changes(entity.AttrGroup) && a.Group != f.Group && (id.Principal != f.Owner || !id.InGroup(a.Group)):
+		return merrs.NewPermissionDeniedError("change group")
+	}
+	return nil
+}
+
+// mayChange decides whether the caller may make the attribute change a.
+func mayChange(r kv.Reader, id entity.Identity, f entity.File, a entity.Attrs) error {
+	// Every change is a write to the share, which a read-only grant refuses
+	// before any privilege below is considered.
+	if err := grantAllows(r, id, f.Share, entity.WriteAttributes); err != nil {
+		return err
+	}
+	const locked = entity.FlagImmutable | entity.FlagAppendOnly
+	if f.Flags&locked != 0 {
+		// The one change such a file accepts, from anyone, is a privileged
+		// caller setting or clearing those two flags.
+		if a.Mask != entity.AttrFlags || (a.Flags^f.Flags)&^locked != 0 {
+			return merrs.NewPermissionDeniedError("immutable or append-only " + f.ID.String())
+		}
+		if !id.Privileged {
+			return merrs.NewPrivilegeRequiredError("clear immutable or append-only")
+		}
+		return nil
+	}
+	if id.Privileged {
+		return nil
+	}
+	owner := id.Principal == f.Owner
+	if a.Changes(entity.AttrMode) && !owner {
+		// A chmod asks write the ACL, which the owner holds implicitly and
+		// an entry can grant to another.
+		if err := authorize(r, id, f, entity.WriteACL); err != nil {
+			return err
+		}
+		if a.Mask &^= entity.AttrMode; a.Mask == 0 {
+			return nil
+		}
+	}
+	if err := JudgeOwnerChange(id, f, a); err != nil {
+		return err
+	}
+	// A writer sets the access and modify times to the server's on write
+	// data alone, as utimensat's UTIME_NOW allows (RFC 7 §7.7); one refused
+	// write data is judged as for a time it gives, and a change naming any
+	// time the client gives, beside a server's or alone, asks what that
+	// time asks.
+	if a.OnlyServerTimes() {
+		err := authorize(r, id, f, entity.WriteData)
+		if err == nil || !merrs.IsAccessDeniedError(err) && !denied(err) {
+			return err
+		}
+	}
+	switch {
+	case a.Changes(entity.AttrFlags) && (a.Flags^f.Flags)&(entity.FlagImmutable|entity.FlagAppendOnly) != 0:
+		return merrs.NewPrivilegeRequiredError("set or clear immutable or append-only")
+	case a.Mask&^(entity.AttrOwner|entity.AttrGroup) != 0 && !owner:
+		if a.Mask&^times != 0 {
+			return merrs.NewPermissionDeniedError("only the owner changes the mode or flags")
+		}
+		// A non-owner sets a time it gives only through write attributes
+		// an ACL entry grants; one that a mode bit grants allows no set of
+		// a time the client gives.
+		ok, err := aclGrants(r, id, f, entity.WriteAttributes)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return merrs.NewPermissionDeniedError("only the owner, or write attributes in an ACL, changes the times")
+		}
+	}
+	want := entity.WriteAttributes
+	if a.Changes(entity.AttrOwner) && !owner {
+		// A non-owner's chown asks change the owner (RFC 19 §3.1), which a
+		// taker may hold without write attributes.
+		want = entity.WriteOwner
+		if a.Mask&^entity.AttrOwner != 0 {
+			want |= entity.WriteAttributes
+		}
+	}
+	return authorize(r, id, f, want)
+}
+
+// times are the attributes a non-owner may set with write attributes from
+// an ACL entry.
+const times = entity.AttrBirth | entity.AttrAccess | entity.AttrModify | entity.AttrAccessNow | entity.AttrModifyNow
+
+// ClearSetID clears setuid and setgid on a regular file, as an unprivileged
+// caller's write clears them, and changes nothing else: unlike a chmod, it
+// merges nothing into a stored ACL. It asks the right of the change that
+// clears them: write data admits a change anywhere, and append data alone
+// one that only appends, starting at or past the size, as appends says. A
+// file with neither bit is left as it is.
+func (f Files) ClearSetID(ctx context.Context, id entity.Identity, h entity.Handle, appends bool) (entity.File, error) {
+	var out entity.File
+	err := f.s.kv.Update(ctx, func(tx kv.Txn) error {
+		share, _, err := h.Parse()
+		if err != nil {
+			return err
+		}
+		_, file, err := resolveIn(tx, share, h)
+		if err != nil {
+			return err
+		}
+		err = authorize(tx, id, file, entity.WriteData)
+		if appends && (merrs.IsAccessDeniedError(err) || denied(err)) {
+			err = authorize(tx, id, file, entity.AppendData)
+		}
+		if err != nil {
+			return err
+		}
+		out = file
+		m := file.ClearSetID()
+		if m == file.Mode {
+			return nil
+		}
+		was := file.Version
+		file.Mode = m
+		changed(tx, &file)
+		out = file
+		return putFile(tx, was, file)
+	})
+	return out, err
+}
+
+// ACL is the parts named of the file's access-control list, and nothing
+// else (RFC 7 §2.6): the stored one, or the one its mode implies. The access
+// list asks read the ACL; the audit list asks the system-security right,
+// which alone suffices to read it, ACLAudit refused without it and
+// ACLAuditIfHeld leaving the list out. ACLListFlags adds the flags of each
+// list returned.
+func (f Files) ACL(ctx context.Context, id entity.Identity, h entity.Handle, parts entity.ACLParts) (entity.ACL, error) {
+	if err := invalidACL(parts.CheckRead()); err != nil {
+		return entity.ACL{}, err
+	}
+	var out entity.ACL
+	err := f.s.kv.View(ctx, func(r kv.Reader) error {
+		share, _, err := h.Parse()
+		if err != nil {
+			return err
+		}
+		_, file, err := resolveIn(r, share, h)
+		if err != nil {
+			return err
+		}
+		if parts&entity.ACLAccess != 0 {
+			if err := authorize(r, id, file, entity.ReadACL); err != nil {
+				return err
+			}
+		}
+		audit := false
+		if parts&(entity.ACLAudit|entity.ACLAuditIfHeld) != 0 {
+			switch err := authorize(r, id, file, entity.SystemSecurity); {
+			case err == nil:
+				audit = true
+			case parts&entity.ACLAudit != 0 || !merrs.IsAccessDeniedError(err):
+				return err
+			}
+		}
+		acl, err := aclOf(r, file)
+		if err != nil {
+			return err
+		}
+		flags := parts&entity.ACLListFlags != 0
+		out = entity.ACL{}
+		if parts&entity.ACLAccess != 0 {
+			out.Entries = acl.Entries
+			if flags {
+				out.Flags = acl.Flags
+			}
+		}
+		if audit {
+			out.Audit = acl.Audit
+			if flags {
+				out.AuditFlags = acl.AuditFlags
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
+// aclOf is f's stored ACL, or, where none is stored, the one its mode
+// implies, which carries the defaulted flag (RFC 19 §4.1).
+func aclOf(r kv.Reader, f entity.File) (entity.ACL, error) {
+	b, ok, err := get(r, aclKey(f.Share, f.ID))
+	if err != nil || !ok {
+		acl := entity.ACLFromMode(f.Mode&entity.ModeRWX, f.IsDir())
+		acl.Flags = entity.ACLDefaulted
+		return acl, err
+	}
+	return decodeACL(b)
+}
+
+// SetACL stores an ACL whole, both lists and their flags, and the mode it
+// implies, in one transaction, so the two always agree. Setuid, setgid and
+// sticky are kept from the file. It is refused as a set naming every part
+// would be (entity.ACLSet.Check), and asks write the ACL alone, not the
+// system-security right the audit list asks of a client: a client's set
+// goes through SetAttrs, which asks each part's own.
+func (f Files) SetACL(ctx context.Context, id entity.Identity, h entity.Handle, acl entity.ACL) (entity.File, error) {
+	if err := invalidACL(entity.ACLSet{ACL: acl, Parts: entity.ACLAccess | entity.ACLAudit | entity.ACLListFlags}.Check()); err != nil {
+		return entity.File{}, err
+	}
+	acl = acl.Stored()
+	var out entity.File
+	err := f.s.kv.Update(ctx, func(tx kv.Txn) error {
+		share, _, err := h.Parse()
+		if err != nil {
+			return err
+		}
+		_, file, err := resolveIn(tx, share, h)
+		if err != nil {
+			return err
+		}
+		if err := authorize(tx, id, file, entity.WriteACL); err != nil {
+			return err
+		}
+		was := file.Version
+		file.Mode = file.Mode&^entity.ModeRWX | acl.Mode(file.Owner)
+		changed(tx, &file)
+		if err := tx.Set(aclKey(share, file.ID), encodeACL(acl)); err != nil {
+			return err
+		}
+		out = file
+		return putFile(tx, was, file)
+	})
+	return out, err
+}
+
+// Xattrs lists a file's xattrs in name order.
+func (f Files) Xattrs(ctx context.Context, id entity.Identity, h entity.Handle) iter.Seq2[entity.Xattr, error] {
+	return func(yield func(entity.Xattr, error) bool) {
+		var xs []entity.Xattr
+		err := f.s.kv.View(ctx, func(r kv.Reader) error {
+			share, _, err := h.Parse()
+			if err != nil {
+				return err
+			}
+			_, file, err := resolveIn(r, share, h)
+			if err != nil {
+				return err
+			}
+			if err := authorize(r, id, file, entity.ReadNamedAttrs); err != nil {
+				return err
+			}
+			xs, err = xattrsOf(r, file)
+			return err
+		})
+		if err != nil {
+			yield(entity.Xattr{}, err)
+			return
+		}
+		for _, x := range xs {
+			if !yield(x, nil) {
+				return
+			}
+		}
+	}
+}
+
+func xattrsOf(r kv.Reader, f entity.File) ([]entity.Xattr, error) {
+	prefix := xattrsPrefix(f.Share, f.ID)
+	var xs []entity.Xattr
+	for row, err := range r.Scan(prefix, nil) {
+		if err != nil {
+			return nil, err
+		}
+		name, _, err := keys.ReadString(row.Key[len(prefix):])
+		if err != nil {
+			return nil, err
+		}
+		x, err := decodeXattr(f.ID, name, row.Value)
+		if err != nil {
+			return nil, err
+		}
+		xs = append(xs, x)
+	}
+	return xs, nil
+}
+
+// CheckXattr refuses an xattr whose name or value the store would not set,
+// each with an error of its own (RFC 17 §4.3), in this order: an empty name
+// or one holding a NUL ErrInvalidName, a name past maxNameBytes
+// ErrNameTooLong, a value past maxXattrValue ErrXattrTooBig. Exported so the
+// service judges them before a set's mode, as SetXattr judges them before
+// the file.
+func CheckXattr(x entity.Xattr) error {
+	if len(x.Name) == 0 || bytes.IndexByte(x.Name, 0) >= 0 {
+		return entity.ErrInvalidName
+	}
+	if len(x.Name) > maxNameBytes {
+		return entity.ErrNameTooLong
+	}
+	if len(x.Value) > maxXattrValue {
+		return entity.ErrXattrTooBig
+	}
+	return nil
+}
+
+// SetXattr sets one xattr: CheckXattr's refusals first, then a name the file
+// does not hold, on a file holding maxXattrs, no space; replacing a held name
+// adds no xattr.
+func (f Files) SetXattr(ctx context.Context, id entity.Identity, h entity.Handle, x entity.Xattr) error {
+	if err := CheckXattr(x); err != nil {
+		return err
+	}
+	return f.changeXattr(ctx, id, h, func(tx kv.Txn, file entity.File) error {
+		key := xattrKey(file.Share, file.ID, x.Name)
+		if _, ok, err := get(tx, key); err != nil {
+			return err
+		} else if !ok {
+			xs, err := xattrsOf(tx, file)
+			if err != nil {
+				return err
+			}
+			if len(xs) >= maxXattrs {
+				return &merrs.StoreError{Code: merrs.ErrNoSpace, Message: "the file holds as many xattrs as it may"}
+			}
+		}
+		return tx.Set(key, encodeXattr(x.Value))
+	})
+}
+
+// RemoveXattr removes one xattr; removing one that is not there is an
+// error, as both protocols report it.
+func (f Files) RemoveXattr(ctx context.Context, id entity.Identity, h entity.Handle, name []byte) error {
+	return f.changeXattr(ctx, id, h, func(tx kv.Txn, file entity.File) error {
+		key := xattrKey(file.Share, file.ID, name)
+		if _, ok, err := get(tx, key); err != nil {
+			return err
+		} else if !ok {
+			return merrs.NewNotFoundError(string(name), "xattr")
+		}
+		return tx.Delete(key)
+	})
+}
+
+// changeXattr runs one xattr change and stamps the file's Change and
+// Version with it.
+func (f Files) changeXattr(ctx context.Context, id entity.Identity, h entity.Handle, change func(kv.Txn, entity.File) error) error {
+	return f.s.kv.Update(ctx, func(tx kv.Txn) error {
+		share, _, err := h.Parse()
+		if err != nil {
+			return err
+		}
+		_, file, err := resolveIn(tx, share, h)
+		if err != nil {
+			return err
+		}
+		if err := authorize(tx, id, file, entity.WriteNamedAttrs); err != nil {
+			return err
+		}
+		if err := change(tx, file); err != nil {
+			return err
+		}
+		was := file.Version
+		changed(tx, &file)
+		return putFile(tx, was, file)
+	})
+}

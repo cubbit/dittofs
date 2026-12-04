@@ -13,8 +13,8 @@ import (
 	"github.com/cubbit/dittofs/internal/vfs/contenttest"
 
 	"github.com/cubbit/dittofs/internal/vfs/lockorder"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -544,7 +544,7 @@ func TestAWriteClearsSetIDBeforeItIsStaged(t *testing.T) {
 	_, err := s.Write(ctx, proven(s.fs.Admin.Principal, inLab), vfs.Anonymous(h), 0, []byte("old"), vfs.Unstable)
 	s.must(t, err)
 	files := s.fs.Store.Files()
-	_, err = files.SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithMode(0o4666))
+	_, err = files.SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithMode(0o4666), nil, nil)
 	s.must(t, err)
 	// An open taken before the flag is set holds write data, so the flags
 	// alone refuse its write below the size; one holding append data alone
@@ -552,7 +552,7 @@ func TestAWriteClearsSetIDBeforeItIsStaged(t *testing.T) {
 	bob := s.smb(t, "bob-pc", s.bob.Principal)
 	rw := s.opener(t, bob, "log", entity.WriteData|entity.AppendData)
 	ref := s.opener(t, bob, "log", entity.AppendData)
-	_, err = files.SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithFlags(entity.FlagAppendOnly))
+	_, err = files.SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithFlags(entity.FlagAppendOnly), nil, nil)
 	s.must(t, err)
 	for _, c := range []struct {
 		ref  vfs.OpenRef
@@ -648,8 +648,12 @@ func TestADataChangesWCCIsReadInOneHold(t *testing.T) {
 	}
 }
 
-// V42: Seek finds data and holes from where it is asked, the file's size
-// when it finds none before the end, and ErrPastEnd from at or past the end.
+// V42: Seek finds data and holes from where it is asked, with eof clear; the
+// file's size with eof set when it finds none before the end; with a limit
+// ending before the size and none found before it, the limit's end with eof
+// clear, and with one reaching past the size, the size with eof set; and
+// ErrPastEnd from at or past the end, whatever the limit. A negative limit is
+// ErrInvalid.
 func TestSeekFindsDataAndHoles(t *testing.T) {
 	s := newAttrs(t)
 	ctx := t.Context()
@@ -667,19 +671,25 @@ func TestSeekFindsDataAndHoles(t *testing.T) {
 	_, err = s.SetAttr(ctx, alice, vfs.Target{H: tail}, size(5))
 	s.must(t, err)
 	for _, c := range []struct {
-		h    vfs.Handle
-		off  int64
-		what vfs.SeekWhat
-		want int64
-		err  error
+		h     vfs.Handle
+		off   int64
+		what  vfs.SeekWhat
+		limit int64
+		want  int64
+		eof   bool
+		err   error
 	}{
-		{h, 0, vfs.SeekData, 0, nil}, {h, 0, vfs.SeekHole, 3, nil}, {h, 3, vfs.SeekData, 8, nil},
-		{h, 5, vfs.SeekHole, 5, nil}, {h, 8, vfs.SeekHole, 10, nil}, {tail, 2, vfs.SeekData, 5, nil},
-		{h, 10, vfs.SeekData, 0, vfs.ErrPastEnd}, {h, 10, vfs.SeekHole, 0, vfs.ErrPastEnd},
-		{h, 40, vfs.SeekData, 0, vfs.ErrPastEnd}, {h, 40, vfs.SeekHole, 0, vfs.ErrPastEnd},
+		{h, 0, vfs.SeekData, 0, 0, false, nil}, {h, 0, vfs.SeekHole, 0, 3, false, nil}, {h, 3, vfs.SeekData, 0, 8, false, nil},
+		{h, 5, vfs.SeekHole, 0, 5, false, nil}, {h, 8, vfs.SeekHole, 0, 10, true, nil}, {tail, 2, vfs.SeekData, 0, 5, true, nil},
+		{h, 3, vfs.SeekData, 2, 5, false, nil}, {h, 3, vfs.SeekData, 5, 8, false, nil}, {h, 0, vfs.SeekHole, 2, 2, false, nil},
+		{h, 8, vfs.SeekHole, 1, 9, false, nil}, {h, 8, vfs.SeekHole, 2, 10, true, nil}, {tail, 2, vfs.SeekData, 9, 5, true, nil},
+		{h, 10, vfs.SeekData, 0, 0, false, vfs.ErrPastEnd}, {h, 10, vfs.SeekHole, 0, 0, false, vfs.ErrPastEnd},
+		{h, 40, vfs.SeekData, 0, 0, false, vfs.ErrPastEnd}, {h, 40, vfs.SeekHole, 4, 0, false, vfs.ErrPastEnd},
+		{h, 0, vfs.SeekData, -1, 0, false, vfs.ErrInvalid},
 	} {
-		if got, err := s.Seek(ctx, alice, vfs.Anonymous(c.h), c.off, c.what); !errors.Is(err, c.err) || err == nil && got != c.want {
-			t.Errorf("Seek(%d, %v): %d, %v; want %d, %v", c.off, c.what, got, err, c.want, c.err)
+		got, eof, err := s.Seek(ctx, alice, vfs.Anonymous(c.h), c.off, c.what, c.limit)
+		if !errors.Is(err, c.err) || err == nil && (got != c.want || eof != c.eof) {
+			t.Errorf("Seek(%d, %v, limit %d): %d eof %v, %v; want %d eof %v, %v", c.off, c.what, c.limit, got, eof, err, c.want, c.eof, c.err)
 		}
 	}
 	buf := make([]byte, 16)
@@ -701,7 +711,7 @@ func TestAnAppendDataOpenOnlyAppends(t *testing.T) {
 	alice := proven(s.alice.Principal, inLab)
 	_, err := s.Write(ctx, alice, vfs.Anonymous(h), 0, []byte("hello"), vfs.Unstable)
 	s.must(t, err)
-	_, err = s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithMode(0o4600))
+	_, err = s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithMode(0o4600), nil, nil)
 	s.must(t, err)
 	acl := entity.ACLFromMode(0o600, false)
 	acl.Entries = append(acl.Entries, entity.ACE{Type: entity.ACEAllow, Mask: entity.ReadData | entity.AppendData, Who: s.bob.Principal})
@@ -752,7 +762,7 @@ func TestAnAnonymousAppendAsksAppendData(t *testing.T) {
 		acl.Entries = append(acl.Entries, entity.ACE{Type: entity.ACEAllow, Mask: entity.ReadData | entity.AppendData, Who: s.bob.Principal})
 		_, err = files.SetACL(ctx, s.fs.Admin, h, acl)
 		s.must(t, err)
-		_, err = files.SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithFlags(c.flags))
+		_, err = files.SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithFlags(c.flags), nil, nil)
 		s.must(t, err)
 		if _, err := s.Write(ctx, bob, vfs.Anonymous(h), 5, []byte("!"), vfs.Unstable); err != nil {
 			t.Errorf("%s: an anonymous append by a caller holding append data alone: %v", c.name, err)
@@ -848,7 +858,7 @@ func TestADelegatedWriteIsDecided(t *testing.T) {
 	if _, err := s.Write(ctx, c, ref, 0, []byte("x"), vfs.Unstable); err != nil {
 		t.Fatalf("a write through the delegation: %v", err)
 	}
-	_, err = s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithMode(0o644))
+	_, err = s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithMode(0o644), nil, nil)
 	s.must(t, err)
 	if _, err := s.Write(ctx, c, ref, 0, []byte("y"), vfs.Unstable); !errors.Is(err, vfs.ErrAccess) {
 		t.Errorf("a write through the delegation once the file is 0644: %v, want ErrAccess", err)
@@ -863,7 +873,7 @@ func TestAnImmutableFileRefusesAWriteThroughAnOpen(t *testing.T) {
 	h := s.file(t, "f", s.alice.Principal, 0o666)
 	pc := s.smb(t, "pc", s.alice.Principal)
 	ref := s.opener(t, pc, "f", entity.ReadData|entity.WriteData)
-	_, err := s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithFlags(entity.FlagImmutable))
+	_, err := s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithFlags(entity.FlagImmutable), nil, nil)
 	s.must(t, err)
 	s.on(contenttest.OpWrite, func(entity.FileID) { t.Error("a write to an immutable file was staged") })
 	if _, err := s.Write(ctx, pc, ref, 0, []byte("x"), vfs.Unstable); !errors.Is(err, vfs.ErrPerm) {
@@ -888,10 +898,10 @@ func TestTheReadOnlyMarkerRefusesWritesAndDeletes(t *testing.T) {
 	opened := s.file(t, "opened", s.alice.Principal, 0o666)
 	pc := s.smb(t, "pc", s.alice.Principal)
 	ref := s.opener(t, pc, "opened", entity.ReadData|entity.WriteData)
-	pub, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "pub", kvstore.Dir(0o777))
-	h, _ := s.fs.Create(t, s.fs.Admin, pub, "f", kvstore.Regular(0o666))
+	pub, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "pub", metadata.Dir(0o777))
+	h, _ := s.fs.Create(t, s.fs.Admin, pub, "f", metadata.Regular(0o666))
 	for _, m := range []vfs.Handle{opened, h} {
-		_, err := files.SetAttrs(ctx, s.fs.Admin, m, entity.Attrs{}.WithFlags(entity.FlagReadOnly))
+		_, err := files.SetAttrs(ctx, s.fs.Admin, m, entity.Attrs{}.WithFlags(entity.FlagReadOnly), nil, nil)
 		s.must(t, err)
 	}
 	if _, err := s.Write(ctx, pc, ref, 0, []byte("x"), vfs.Unstable); err != nil {
@@ -970,8 +980,8 @@ func TestDataNeedsContent(t *testing.T) {
 	s := newAttrs(t)
 	ctx := t.Context()
 	admin := proven(s.fs.Admin.Principal, inLab)
-	d, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "d", kvstore.Dir(0o777))
-	ln, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "ln", kvstore.Symlink("d"))
+	d, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "d", metadata.Dir(0o777))
+	ln, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "ln", metadata.Symlink("d"))
 	for _, c := range []struct {
 		h    vfs.Handle
 		want error

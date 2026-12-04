@@ -56,6 +56,12 @@ type Clients interface {
 	// the first nonzero Boot it is connected with, with no reboot, while any
 	// other change of Boot is a reboot; a Connect that keeps such a record
 	// writes the nonempty Adapter bytes it carries.
+	//
+	// A two-step client's (Recovery status or refusal) Connect with no
+	// Proposal never creates a record or reboots one: it rebinds info.HeldID,
+	// answers StateError StaleClient when the name has no record, or its
+	// record is lapsed or holds another ID or Boot, and ErrInvalid when
+	// HeldID is zero.
 	Connect(ctx context.Context, c Call, info ClientInfo, cb Callbacks) (ClientID, uint64, error)
 	// AddSession records this node's session, listing the node in the
 	// record's sessions with its entry's Gen raised, and writes next as the
@@ -75,12 +81,18 @@ type Clients interface {
 	// reads its verifier and Protect before it answers a principal. It makes
 	// no proposal and changes nothing.
 	ClientByName(ctx context.Context, c Call, p Protocol, name []byte) (rec ClientRecord, found, sameOwner bool, err error)
+	// Owns is whether cl's record has Protect set and the call's mapped
+	// principal is its Owner: NFSv4.1's SP4_MACH_CRED check, which the
+	// adapter makes after its own check of the call's proof, before each
+	// operation the client's state protection names. A record ended or gone
+	// answers StateError StaleClient. It changes nothing.
+	Owns(ctx context.Context, c Call, cl ClientID) (bool, error)
 	Renew(ctx context.Context, c Call, cl ClientID) (ClientStatus, error)
 	// Disconnect ends one session of client cl as end says: SMB LOGOFF or
 	// a failed re-authentication's teardown with Logoff, closing every open
 	// of the session; the end of its last channel without, keeping its
-	// durable opens for their Timeout; NFSv4.1 DESTROY_SESSION, whose
-	// session names no open, with Last only. Its closes run as a Close's do:
+	// durable opens for their Timeout; NFSv4.1 DESTROY_SESSION, which
+	// closes no open, with Last only. Its closes run as a Close's do:
 	// locks released, waiters served, delete-on-close and orphaned content
 	// released. Last marks this node's last session of cl: once the closes
 	// have run, it removes the node from the record's sessions in the same
@@ -142,8 +154,11 @@ type Names interface {
 // Attributes is attributes, ACLs, xattrs and streams.
 type Attributes interface {
 	GetAttr(ctx context.Context, c Call, h Handle) (File, error)
+	// SetAttr changes a's attributes, all or none, but that a size change
+	// failing after the rest applied answers a PartialError naming them.
 	SetAttr(ctx context.Context, c Call, t Target, a AttrChange) (WCC, error)
-	GetACL(ctx context.Context, c Call, h Handle) (ACL, error)
+	// GetACL is the parts named of h's ACL, and nothing else.
+	GetACL(ctx context.Context, c Call, h Handle, parts ACLParts) (ACL, error)
 	SetACL(ctx context.Context, c Call, t Target, acl ACL) (WCC, error)
 	// Xattrs answers h's xattrs, their names in byte order.
 	Xattrs(ctx context.Context, c Call, h Handle) ([]Xattr, error)
@@ -177,7 +192,11 @@ type Data interface {
 	Write(ctx context.Context, c Call, ref OpenRef, off int64, src []byte, s Stability) (WriteResult, error)
 	Commit(ctx context.Context, c Call, ref OpenRef, off, length int64) (Verifier, error)
 	Deallocate(ctx context.Context, c Call, ref OpenRef, off, length int64) (WCC, error)
-	Seek(ctx context.Context, c Call, ref OpenRef, off int64, what SeekWhat) (int64, error)
+	// Seek answers ErrPastEnd from at or past the end; otherwise the first
+	// offset found, or the size with eof when none is before it; with a
+	// limit above 0, off+limit without eof when that is below the size and
+	// none is before it.
+	Seek(ctx context.Context, c Call, ref OpenRef, off int64, what SeekWhat, limit int64) (at int64, eof bool, err error)
 	// Copy copies in bounded chunks, synchronously, and may be short.
 	Copy(ctx context.Context, c Call, a CopyArgs) (CopyResult, error)
 	// Clone is atomic.
@@ -218,7 +237,7 @@ type Locking interface {
 // Shares is shares and what they report.
 type Shares interface {
 	// Root is a share's root handle; the zero ShareRef names the
-	// pseudo-root.
+	// pseudo-root, and is ErrNotFound to a host call.
 	Root(ctx context.Context, c Call, s ShareRef) (Handle, ShareInfo, error)
 	SecInfo(ctx context.Context, c Call, dir Handle, name []byte) ([]AuthFlavor, error)
 	ListShares(ctx context.Context, c Call) ([]ShareInfo, error)
@@ -255,6 +274,7 @@ const (
 	OpAddSession
 	OpRecord
 	OpClientByName
+	OpOwns
 	OpRenew
 	OpDisconnect
 	OpDestroy
@@ -320,7 +340,7 @@ const (
 )
 
 var opNames = [...]string{
-	OpPropose: "Propose", OpConnect: "Connect", OpAddSession: "AddSession", OpRecord: "Record", OpClientByName: "ClientByName",
+	OpPropose: "Propose", OpConnect: "Connect", OpAddSession: "AddSession", OpRecord: "Record", OpClientByName: "ClientByName", OpOwns: "Owns",
 	OpRenew: "Renew", OpDisconnect: "Disconnect",
 	OpDestroy: "Destroy", OpReclaimComplete: "ReclaimComplete",
 	OpFreeState: "FreeState", OpTestState: "TestState", OpReleaseLockOwner: "ReleaseLockOwner",
@@ -355,9 +375,9 @@ func (op Op) String() string {
 // a SignIn or Find a request needs) are true for it too: the handler
 // check exempts them by the request they came in, never by their operation.
 //
-// decision: the calls that change nothing are exactly the twenty-two in the
+// decision: the calls that change nothing are exactly the twenty-three in the
 // switch below, the service contract's list of calls a handler may repeat.
-// Record, ClientByName and Spell are on it: an NFSv4 GETATTR asking for owner and
+// Record, ClientByName, Owns and Spell are on it: an NFSv4 GETATTR asking for owner and
 // owner_group spells twice, and a READDIR asking for them once per entry.
 // A call added here must change nothing, as the one-call
 // check stops seeing it.
@@ -365,7 +385,7 @@ func Mutates(op Op) bool {
 	switch op {
 	case OpPropose, OpTestState, OpLookup, OpReadDir, OpGetAttr, OpGetACL, OpXattrs, OpStreams,
 		OpAccess, OpRead, OpSeek, OpTestLock, OpRoot, OpSecInfo, OpListShares, OpStatFS, OpQuota,
-		OpSnapshots, OpMoveTarget, OpRecord, OpClientByName, OpSpell, OpNoticeCallbacks:
+		OpSnapshots, OpMoveTarget, OpRecord, OpClientByName, OpOwns, OpSpell, OpNoticeCallbacks:
 		return false
 	}
 	return true

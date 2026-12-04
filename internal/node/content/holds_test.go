@@ -7,8 +7,8 @@ import (
 	"github.com/cubbit/dittofs/internal/node/content"
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/openstate"
 )
 
@@ -57,19 +57,19 @@ func (w wiring) cloned(t *testing.T) engine.CloneSrc {
 	}
 	t.Cleanup(w.table.Stop)
 	fs := w.fs
-	_, src := fs.Create(t, fs.Admin, fs.Root, "src", kvstore.Regular(0o644))
-	_, dst := fs.Create(t, fs.Admin, fs.Root, "dst", kvstore.Regular(0o644))
+	_, src := fs.Create(t, fs.Admin, fs.Root, "src", metadata.Regular(0o644))
+	_, dst := fs.Create(t, fs.Admin, fs.Root, "dst", metadata.Regular(0o644))
 	if err := w.table.Recovery().ServeShard(ctx, fs.Share.ID, entity.ShardID(src.Shard), 1); err != nil {
 		t.Fatalf("serve shard: %v", err)
 	}
 	ex := fs.Store.Existence()
-	failed, err := ex.Commit(ctx, []kvstore.PendingExistence{{Share: fs.Share.ID, File: src.ID,
-		Ops: []kvstore.PendingOp{{Kind: kvstore.OpWrite, Version: entity.VersionOf(1), Extent: entity.ExtentOf(0, 4096)}}}}, nil)
+	failed, err := ex.Commit(ctx, []metadata.PendingExistence{{Share: fs.Share.ID, File: src.ID,
+		Ops: []metadata.PendingOp{{Kind: metadata.OpWrite, Version: entity.VersionOf(1), Extent: entity.ExtentOf(0, 4096)}}}}, nil)
 	if err == nil {
 		err = failed[src.ID]
 	}
 	if err == nil {
-		err = ex.Clone(ctx, kvstore.CloneOp{Share: fs.Share.ID, File: dst.ID, Version: entity.VersionOf(5),
+		err = ex.Clone(ctx, metadata.CloneOp{Share: fs.Share.ID, File: dst.ID, Version: entity.VersionOf(5),
 			Spec: entity.CloneSpec{SrcShare: fs.Share.ID, Src: src.ID, Len: 4096}}, nil)
 	}
 	if err != nil {

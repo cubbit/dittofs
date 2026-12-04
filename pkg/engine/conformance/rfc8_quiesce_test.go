@@ -44,9 +44,9 @@ func TestRFC8_AQuiescedShareAdmitsNothingNew(t *testing.T) {
 		{"Deallocate", func() error { return f.E.Deallocate(ctx, s, id, 0, 1) }},
 		{"Delete", func() error { _, err := f.E.Delete(ctx, s, id); return err }},
 		{"Overlay", func() error { _, _, err := f.E.Overlay(ctx, s, id); return err }},
-		{"Allocation", func() error { _, err := f.E.Allocation(ctx, s, id, 0); return err }},
+		{"Allocation", func() error { _, err := f.E.Allocation(ctx, s, id, 0, 0); return err }},
 		{"Clone", func() error { return f.E.Clone(ctx, s, id, s, dst, x) }},
-		{"Copy", func() error { _, err := f.E.Copy(ctx, s, id, s, dst, []vfserr.Extent{x}); return err }},
+		{"Copy", func() error { _, _, err := f.E.Copy(ctx, s, id, s, dst, []vfserr.Extent{x}); return err }},
 	} {
 		var d *vfserr.Delay
 		if err := c.call(); !errors.As(err, &d) || d.Cause != vfserr.DelayFrozen {

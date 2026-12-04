@@ -3,10 +3,10 @@ package entity
 
 import (
 	"example.com/lib"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
+	"github.com/cubbit/dittofs/pkg/metadata"
 )
 
 // Hash is what the carver uses.
-var Hash = kvstore.Open
+var Hash = metadata.Open
 
 var _ = lib.Sum

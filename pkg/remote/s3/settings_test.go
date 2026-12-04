@@ -66,7 +66,10 @@ func TestSettingsValidate(t *testing.T) {
 		{"http endpoint", func(s *Settings) { s.Endpoint = "http://s3.example.com" }, []string{"endpoint", "not https"}},
 		{"no scheme", func(s *Settings) { s.Endpoint = "s3.example.com" }, []string{"endpoint", "not https"}},
 		{"host-less endpoint", func(s *Settings) { s.Endpoint = "https://" }, []string{"endpoint", "no host"}},
-		{"endpoint with user info", func(s *Settings) { s.Endpoint = "https://user:pw@s3.example.com" }, []string{"endpoint", "user info"}},
+		{"endpoint with user info", func(s *Settings) { s.Endpoint = "https://user:pw@s3.example.com" }, []string{"endpoint", "holds an @"}},
+		{"endpoint with a secret after a slash", func(s *Settings) { s.Endpoint = "https://user:/pw@s3.example.com" }, []string{"endpoint", "holds an @"}},
+		{"endpoint with an IPv6 zone", func(s *Settings) { s.Endpoint = "https://[fe80::1%25eth0]/" }, []string{"endpoint", "IPv6 zone"}},
+		{"endpoint with an empty port", func(s *Settings) { s.Endpoint = "https://host:/x" }, []string{"endpoint", "empty port"}},
 		{"endpoint with a query", func(s *Settings) { s.Endpoint = "https://s3.example.com/?X-Amz-Signature=s" }, []string{"endpoint", "query"}},
 		{"endpoint with an empty query", func(s *Settings) { s.Endpoint = "https://s3.example.com?" }, []string{"endpoint", "query"}},
 		{"endpoint with a fragment", func(s *Settings) { s.Endpoint = "https://s3.example.com/#f" }, []string{"endpoint", "fragment"}},
@@ -220,11 +223,7 @@ func TestLongestSuffix(t *testing.T) {
 // accepts.
 func TestEndpointRuleSharedWithNewClient(t *testing.T) {
 	d := Deps{Logger: slog.New(slog.DiscardHandler), Recorder: &sink{}}
-	for _, endpoint := range []string{
-		"https://s3.example.com", "https://s3.example.com:9000/x", "http://s3.example.com", "s3.example.com", "https://",
-		"https://:443", "https://user:pw@s3.example.com", "https://s3.example.com/?a=b", "https://s3.example.com?",
-		"https://s3.example.com/#f", "https://s3.example.com#", "https://exa mple.com\x7f", "",
-	} {
+	for _, endpoint := range endpointCases {
 		s := good()
 		s.Endpoint = endpoint
 		verr := s.Validate()
@@ -236,6 +235,15 @@ func TestEndpointRuleSharedWithNewClient(t *testing.T) {
 			t.Errorf("endpoint %q: Validate = %v, NewClient = %v, want both to accept or both to refuse", endpoint, verr, cerr)
 		}
 	}
+}
+
+// endpointCases are endpoints of every shape the endpoint rules judge.
+var endpointCases = []string{
+	"https://s3.example.com", "https://s3.example.com:9000/x", "http://s3.example.com", "s3.example.com", "https://",
+	"https://:443", "https://user:pw@s3.example.com", "https://s3.example.com/?a=b", "https://s3.example.com?",
+	"https://s3.example.com/#f", "https://s3.example.com#", "https://exa mple.com\x7f", "", "https://s3.example.com/a@b",
+	"https://[fe80::1%25AKIA:SECRET]/", "https://[::1]:9000/x", "https://AKIA:/SECRET", "https://:443/KEY:SECRET",
+	"https://AKIAKEYK:/SECRETSS@host",
 }
 
 // The control plane and the open judge a prefix by the same rule.

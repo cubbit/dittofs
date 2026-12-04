@@ -1,14 +1,121 @@
 package entity
 
-import "slices"
+import (
+	"errors"
+	"fmt"
+	"slices"
+)
 
 // ACL is the one access-control list a file has. Audit and alarm entries
 // are kept apart from the ones that grant and deny: they never decide
-// access, they select audit events.
+// access, they select audit events. Each list has its own flags (RFC 19
+// §2.6), so a set of one list's never changes the other's.
 type ACL struct {
-	Entries []ACE
-	Flags   ACLFlags
-	Audit   []ACE
+	Entries    []ACE
+	Flags      ACLFlags // the access list's
+	Audit      []ACE
+	AuditFlags ACLFlags // the audit list's
+}
+
+// ACLParts names the parts of an ACL a read returns or a set changes (RFC 7
+// §2.6).
+type ACLParts uint8
+
+const (
+	ACLAccess      ACLParts = 1 << iota // the access list's entries
+	ACLAudit                            // the audit list's entries, which need the system-security right
+	ACLAuditIfHeld                      // a read only: the audit list's entries where the caller holds that right, left out otherwise
+	ACLListFlags                        // the flags of each list named; a set without it keeps them as stored
+)
+
+// ACLSet is a set by parts: the parts named are taken from ACL, and every
+// part not named is left as stored.
+type ACLSet struct {
+	ACL   ACL
+	Parts ACLParts
+}
+
+// ErrInvalidACL is an ACL read or set CheckRead or Check refuses.
+var ErrInvalidACL = errors.New("entity: invalid ACL read or set")
+
+// CheckRead refuses, wrapping ErrInvalidACL, a read naming neither list.
+//
+// decision: ACLAuditIfHeld alone names no list, for an administrator too,
+// though it would read the audit list for one: it qualifies a read of the
+// access list, so whether a read is valid never depends on who makes it. A
+// caller wanting the audit list alone names ACLAudit. Accept it alone if a
+// protocol is found that reads it so.
+func (p ACLParts) CheckRead() error {
+	if p&(ACLAccess|ACLAudit) == 0 {
+		return fmt.Errorf("%w: names neither list", ErrInvalidACL)
+	}
+	return nil
+}
+
+// Check refuses, wrapping ErrInvalidACL, a set that cannot be stored as
+// given: one naming the part only a read names, one naming neither list,
+// one whose lists hold an entry Valid refuses, and one past RFC 19 §2.8's
+// limit.
+//
+// decision: a set naming neither list is refused, though RFC 7 §2.6 says
+// only that the parts named are applied: it would change nothing while
+// reading as a set that was made. Accept it as a set of nothing if a caller
+// is found that sends one.
+func (s ACLSet) Check() error {
+	var detail string
+	switch sent := s.Sent(); {
+	case s.Parts&ACLAuditIfHeld != 0:
+		detail = "the audit list where held is a part of a read, not of a set"
+	case s.Parts&(ACLAccess|ACLAudit) == 0:
+		detail = "a set names neither list"
+	case !sent.Valid():
+		detail = "an entry is of the wrong list, names nobody or an unknown special principal, or denies root"
+	case !sent.Fits():
+		detail = "a list holds more entries than an ACL may"
+	default:
+		return nil
+	}
+	return fmt.Errorf("%w: %s", ErrInvalidACL, detail)
+}
+
+// Sent is the lists s names, each in the form the store keeps and with its
+// flags when s names them: what Check judges of a set.
+func (s ACLSet) Sent() ACL {
+	var out ACL
+	if s.Parts&ACLAccess != 0 {
+		out.Entries = s.ACL.Entries
+	}
+	if s.Parts&ACLAudit != 0 {
+		out.Audit = s.ACL.Audit
+	}
+	if s.Parts&ACLListFlags != 0 {
+		if s.Parts&ACLAccess != 0 {
+			out.Flags = s.ACL.Flags
+		}
+		if s.Parts&ACLAudit != 0 {
+			out.AuditFlags = s.ACL.AuditFlags
+		}
+	}
+	return out.Stored()
+}
+
+// Over is a with the parts s names replaced by s's and every other part
+// kept: the ACL a file holding a stores once s is applied.
+func (s ACLSet) Over(a ACL) ACL {
+	sent := s.Sent()
+	if s.Parts&ACLAccess != 0 {
+		a.Entries = sent.Entries
+		if s.Parts&ACLListFlags != 0 {
+			a.Flags = sent.Flags
+		}
+	}
+	if s.Parts&ACLAudit != 0 {
+		a.Audit = sent.Audit
+		if s.Parts&ACLListFlags != 0 {
+			a.AuditFlags = sent.AuditFlags
+		}
+	}
+	return a
 }
 
 type ACE struct {
@@ -58,6 +165,7 @@ type ACLFlags uint8
 const (
 	ACLProtected ACLFlags = 1 << iota
 	ACLAutoInherited
+	ACLDefaulted // the list came from a default, not from a client
 )
 
 // AccessMask holds the rights both protocols grant: NFSv4's ACE mask bits,
@@ -241,7 +349,7 @@ func (p Principal) everyoneLike() bool {
 // caller stores the result's Mode(owner), and refuses a result that does not
 // Fit.
 func (a ACL) WithMode(mode uint32, owner Principal, dir bool) ACL {
-	out := ACL{Flags: a.Flags, Audit: slices.Clone(a.Audit)}
+	out := ACL{Flags: a.Flags, Audit: slices.Clone(a.Audit), AuditFlags: a.AuditFlags}
 	masked := false
 	for _, e := range a.Entries {
 		limited := e.Mask
@@ -318,6 +426,9 @@ func (a *ACL) grant(who Principal, m AccessMask) {
 	a.Entries = append(a.Entries, ACE{Type: ACEAllow, Mask: m, Who: who})
 }
 
+// MaxACEs is RFC 19 §2.8's limit on the entries of one list.
+const MaxACEs = 128
+
 // Fits reports whether each list is within RFC 19 §2.8's limit, counted as
 // a security descriptor spells it: at most 128 entries, an effective and
 // inheritable OWNER@ or GROUP@ entry counting two. The limit's 64 KiB bound
@@ -331,7 +442,7 @@ func (a ACL) Fits() bool {
 				n++
 			}
 		}
-		if n > 128 {
+		if n > MaxACEs {
 			return false
 		}
 	}
@@ -401,7 +512,7 @@ func inherit(es []ACE, dir bool, owner, group Principal) []ACE {
 // and act only through inheritance, which turns them into effective entries
 // for the new file's owner or group.
 func (a ACL) Stored() ACL {
-	out := ACL{Flags: a.Flags, Entries: append([]ACE(nil), a.Entries...), Audit: append([]ACE(nil), a.Audit...)}
+	out := ACL{Flags: a.Flags, Entries: append([]ACE(nil), a.Entries...), Audit: append([]ACE(nil), a.Audit...), AuditFlags: a.AuditFlags}
 	for i, e := range out.Entries {
 		if e.Who.IsCreator() && e.Inheritable() {
 			out.Entries[i].Flags |= ACEInheritOnly
@@ -422,27 +533,33 @@ func (a ACL) LimitsOwner() bool {
 }
 
 // Valid reports whether every entry is of the list it sits in: allow and
-// deny in Entries, audit and alarm in Audit, each naming a principal. A deny
-// naming a special principal that is not well known, or naming root, is
-// invalid: no caller matches it, so every walk would skip it and it would
-// fail open. An allow
-// naming one is valid and grants nothing.
+// deny in Entries, audit and alarm in Audit, each naming a principal an
+// entry may hold. An entry of any kind naming a special principal that is
+// not well known is invalid (RFC 19 §2.8): no caller matches it, so a deny
+// would fail open, and any other entry has no ID to store. A deny naming
+// root is invalid too, for the same reason a deny naming the unknown one is.
 func (a ACL) Valid() bool {
 	for _, e := range a.Entries {
-		if (e.Type != ACEAllow && e.Type != ACEDeny) || e.Who.IsZero() {
+		if (e.Type != ACEAllow && e.Type != ACEDeny) || !e.Who.nameable() {
 			return false
 		}
 		// decision: a deny naming root is refused like an unknown one, since no
 		// access check matches root until resolution maps a claimed uid 0 to
 		// it. Accept it once the check matches root's callers.
-		if e.Type == ACEDeny && e.Who.Kind == PrincipalSpecial && (!e.Who.WellKnown() || e.Who == RootPrincipal) {
+		if e.Type == ACEDeny && e.Who == RootPrincipal {
 			return false
 		}
 	}
 	for _, e := range a.Audit {
-		if (e.Type != ACEAudit && e.Type != ACEAlarm) || e.Who.IsZero() {
+		if (e.Type != ACEAudit && e.Type != ACEAlarm) || !e.Who.nameable() {
 			return false
 		}
 	}
 	return true
+}
+
+// nameable reports a principal an entry may name: one that is not zero and,
+// when special, well known.
+func (p Principal) nameable() bool {
+	return !p.IsZero() && (p.Kind != PrincipalSpecial || p.WellKnown())
 }

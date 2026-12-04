@@ -8,8 +8,8 @@ import (
 	"github.com/cubbit/dittofs/internal/vfs/lockorder"
 	"github.com/cubbit/dittofs/internal/vfs/quota"
 	"github.com/cubbit/dittofs/pkg/engine"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -118,7 +118,10 @@ func later(a, b time.Time) time.Time {
 	return a
 }
 
-// SetAttr changes t's attributes as ch names them. It admits the change,
+// SetAttr changes t's attributes as ch names them, and applies the ACL set
+// ch carries with them in the store's one transaction, or neither (RFC 17
+// §3.1): the set's parts ask their own rights beside the attributes', and
+// every part it does not name is left as stored. It admits the change,
 // then, for an owner, group or mtime change, commits the file's pending existence,
 // then takes t's admission and accept locks and runs, under them, the ctime
 // guard, the rights the change asks, decided through authz, open state, for
@@ -127,7 +130,16 @@ func later(a, b time.Time) time.Time {
 // decide. A size change is the engine's Truncate, after an unprivileged
 // caller's change has cleared setuid and setgid, in a change committed
 // before the truncate is staged. DeleteOnClose, Suspend and
-// Resume go to the open t names, and nowhere else.
+// Resume go to the open t names, and nowhere else. A truncate that fails
+// once the store has applied the rest answers a PartialError naming what it
+// applied.
+//
+// decision: the store's change is applied before the truncate is staged,
+// not after, though a failed truncate then leaves it applied: a staged
+// truncate cannot be withdrawn, and the store judges the change's values
+// itself, so staging first would cut a file whose chown, chmod or time set
+// the store then refuses. Overturned once the store's rules can be judged
+// before the apply, or a staged truncate can be withdrawn.
 //
 // decision: a change through an open is decided against the file, not the
 // open's stored grant, which the store cannot be handed: a truncate through
@@ -189,6 +201,16 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	if viaOpen && (t.Open == nil || t.Open.Open == 0) {
 		return vfs.WCC{}, vfs.ErrInvalid
 	}
+	// Refused before anything is decided or recalled, as the store refuses
+	// them: an ACL set it cannot store as given and a mask with no mode.
+	if ch.ACL != nil {
+		if err := ch.ACL.Check(); err != nil {
+			return vfs.WCC{}, storeErr(err)
+		}
+	}
+	if ch.ModeMask != nil && !ch.Changes(entity.AttrMode) {
+		return vfs.WCC{}, vfs.ErrInvalid
+	}
 	size := ch.Changes(entity.AttrSize)
 	if size {
 		if err := content(f); err != nil {
@@ -198,7 +220,26 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 			return vfs.WCC{}, vfs.ErrInvalid
 		}
 	}
-	if want := rightsOf(a.caller.Identity, f, ch.Attrs); want != 0 {
+	want, touch := rightsOf(a.caller.Identity, f, ch.Attrs), false
+	if ch.ACL != nil {
+		want |= partRights(ch.ACL.Parts, entity.WriteACL)
+	} else if ch.OnlyServerTimes() {
+		// A writer sets the access and modify times to the server's on
+		// write data alone (RFC 7 §7.7), as the store judges it: a caller
+		// holding it is decided on it, one without on write attributes.
+		//
+		// ponytail: a touch reads the file's rights twice, Rights then
+		// Decide. Decide once on either right when the chokepoint takes a
+		// want any of whose rights grants, if SETATTR shows in a profile.
+		got, err := fs.authz.Rights(ctx, a.caller, t.H, nil, entity.WriteData)
+		if err != nil {
+			return vfs.WCC{}, storeErr(err)
+		}
+		if touch = got&entity.WriteData != 0; touch {
+			want = entity.WriteData
+		}
+	}
+	if want != 0 {
 		if err := fs.authz.Decide(ctx, a.caller, vfs.OpSetAttr, t.H, nil, nil, want); err != nil {
 			return vfs.WCC{}, storeErr(err)
 		}
@@ -206,7 +247,7 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	who, key := a.who(), keyOf(f)
 	// onOpen: times set by a caller other than the owner, through an open,
 	// which open state admits only on a grant holding write attributes; any
-	// other change keeps the caller's own rights.
+	// other change, a writer's touch included, keeps the caller's own rights.
 	//
 	// decision: a non-owner whose ACL entry grants write attributes is judged
 	// on the open too, so its time set through an open lacking them is refused
@@ -215,7 +256,7 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	// closed. Overturned once the store's owner rules are a read-only check
 	// this can call.
 	id := a.caller.Identity
-	onOpen := t.Open != nil && ch.Mask&^(attrTimes|entity.AttrSize) == 0 && ch.Mask&attrTimes != 0 &&
+	onOpen := t.Open != nil && !touch && ch.Mask&^(attrTimes|entity.AttrSize) == 0 && ch.Mask&attrTimes != 0 && ch.ACL == nil &&
 		!id.Privileged && id.Principal != f.Owner
 	// decision: open state is asked, and a delete-on-close mark is set,
 	// before the store's ownership rules judge the change's values, so a
@@ -226,7 +267,7 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	// call. Judge the values first, through a read-only owner check the
 	// store exposes, once a client is seen sending both together or a
 	// recall storm is traced to refused chowns.
-	if what := changeOf(ch.Attrs); what != 0 {
+	if what := changeIn(ch); what != 0 {
 		if !onOpen {
 			what &^= openstate.ChangeTimes
 		}
@@ -266,7 +307,7 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	// A change of owner or group the store refuses with ErrPerm (RFC 7 §7.4)
 	// is not rehomed, judged here by the store's own rule, so the quota of
 	// the owner or group it names neither answers it nor shows through it.
-	refused := kvstore.JudgeOwnerChange(id, f, ch.Attrs) != nil
+	refused := metadata.JudgeOwnerChange(id, f, ch.Attrs) != nil
 	applied := false
 	if mv, scopes := moved(f, ch.Attrs); len(scopes) > 0 && !refused {
 		res, err := fs.rehome(ctx, a, mv, entity.Usage{Bytes: f.Charged, Files: 1}, scopes...)
@@ -294,23 +335,66 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	}
 	rest := ch.Attrs
 	rest.Mask &^= entity.AttrSize
-	if rest.Mask != 0 {
+	if rest.Mask != 0 || ch.ACL != nil {
 		if onOpen {
 			id.Privileged = true
 		}
-		if _, err := fs.meta.Files().SetAttrs(ctx, id, t.H, rest); err != nil {
+		if _, err := fs.meta.Files().SetAttrs(ctx, id, t.H, rest, ch.ModeMask, ch.ACL); err != nil {
 			return vfs.WCC{}, storeErr(err)
 		}
 		applied = true
 	}
 	if size {
 		if err := fs.truncate(ctx, a, t.H, f, ch.Attrs, suspended); err != nil {
+			if applied {
+				return vfs.WCC{}, &vfs.PartialError{Applied: rest.Mask, Err: err}
+			}
 			return vfs.WCC{}, err
 		}
 	}
 	w := fs.wcc(ctx, a, t.H, f)
-	fs.entryChanged(ctx, a, t.Open, f, changeOf(ch.Attrs))
+	fs.entryChanged(ctx, a, t.Open, f, changeIn(ch))
 	return w, nil
+}
+
+// partRights is what the parts named of an ACL ask of the chokepoint: access,
+// read or write the ACL, for the access list, and the system-security right
+// for the audit list (RFC 19 §3.5). A set of the audit list needs write the
+// ACL in the caller's share grant too, which the store asks in the set's
+// transaction, whatever the file's ACL gives the caller.
+//
+// decision: the audit list is guarded by the part a set names, not by what
+// it carries: a set naming the access list alone keeps the stored audit list
+// for every caller, an administrator included, rather than emptying it, so a
+// tool that rebuilds the access list from scratch does not turn auditing off
+// without saying so (RFC 21 §11.3). The cost, a ceiling: a protocol that
+// cannot name the audit list apart, as NFSv4.0 cannot, gives an administrator
+// no way to empty a non-empty one; it is emptied by a set naming it, as
+// NFSv4.1's sacl or an SMB descriptor makes. Overturned if an administrator
+// is shown to need to empty it over NFSv4.0.
+func partRights(parts vfs.ACLParts, access vfs.Access) vfs.Access {
+	var want vfs.Access
+	if parts&entity.ACLAccess != 0 {
+		want |= access
+	}
+	if parts&entity.ACLAudit != 0 {
+		want |= entity.SystemSecurity
+	}
+	return want
+}
+
+// changeIn is what open state judges of ch: its attributes, the mode's bits
+// outside a mask left out, and an ACL set as a change of security.
+func changeIn(ch vfs.AttrChange) openstate.ChangeMask {
+	a := ch.Attrs
+	if ch.ModeMask != nil {
+		a.Mode &= *ch.ModeMask
+	}
+	what := changeOf(a)
+	if ch.ACL != nil {
+		what |= openstate.ChangeAttrs | openstate.ChangeSecurity
+	}
+	return what
 }
 
 // moved is whom a change of f's owner or group moves its charge to, the
@@ -350,7 +434,8 @@ const attrTimes = entity.AttrBirth | entity.AttrAccess | entity.AttrModify | ent
 // attribute its own right: a size write data; a mode write the ACL; an owner
 // change the owner, of any caller but the file's owner (RFC 19 §3.1); a group
 // change the owner, or write the ACL for the file's owner; anything else write
-// attributes.
+// attributes, which setAttr relaxes to write data for a writer setting the
+// times to the server's.
 func rightsOf(id entity.Identity, f vfs.File, a vfs.Attrs) vfs.Access {
 	var want vfs.Access
 	if a.Changes(entity.AttrSize) {
@@ -405,14 +490,27 @@ func changeOf(a vfs.Attrs) openstate.ChangeMask {
 	return what
 }
 
-// GetACL is h's ACL: the stored one, or the one its mode implies, its audit
-// list left out for a caller other than an admin.
-func (fs *Filesystem) GetACL(ctx context.Context, c vfs.Call, h vfs.Handle) (vfs.ACL, error) {
+// GetACL is the parts named of h's ACL, and nothing else: the stored one, or
+// the one its mode implies. The access list asks read the ACL and the audit
+// list the system-security right, which alone suffices to read it: ACLAudit
+// without it is ErrAccess, and ACLAuditIfHeld leaves the list out instead.
+// A read naming neither list is ErrInvalid. A pseudo directory's access list
+// is the one mode 0555 implies, and its audit list is empty.
+//
+// decision: a pseudo directory's empty audit list is read by every caller
+// naming it, not by an administrator alone, as no share grant there names
+// any caller admin, so none can be told from another; an empty list shows
+// nobody what is watched. Refuse it to a caller other than an administrator
+// once the admin flag is known outside a share.
+func (fs *Filesystem) GetACL(ctx context.Context, c vfs.Call, h vfs.Handle, parts vfs.ACLParts) (vfs.ACL, error) {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {
 		return vfs.ACL{}, err
 	}
 	defer done()
+	if err := parts.CheckRead(); err != nil {
+		return vfs.ACL{}, storeErr(err)
+	}
 	a, release, err := fs.admitHandle(ctx, c, h)
 	if err != nil {
 		return vfs.ACL{}, err
@@ -422,46 +520,38 @@ func (fs *Filesystem) GetACL(ctx context.Context, c vfs.Call, h vfs.Handle) (vfs
 		if _, err := fs.pseudoNode(ctx, h); err != nil {
 			return vfs.ACL{}, err
 		}
-		return entity.ACLFromMode(0o555, true), nil
+		var acl vfs.ACL
+		if parts&entity.ACLAccess != 0 {
+			acl = entity.ACLFromMode(0o555, true)
+			if parts&entity.ACLListFlags != 0 {
+				acl.Flags = entity.ACLDefaulted
+			}
+		}
+		return acl, nil
 	}
-	if err := fs.authz.Decide(ctx, a.caller, vfs.OpGetACL, h, nil, nil, entity.ReadACL); err != nil {
-		return vfs.ACL{}, storeErr(err)
+	if want := partRights(parts, entity.ReadACL); want != 0 {
+		if err := fs.authz.Decide(ctx, a.caller, vfs.OpGetACL, h, nil, nil, want); err != nil {
+			return vfs.ACL{}, storeErr(err)
+		}
 	}
-	acl, err := fs.meta.Files().ACL(ctx, a.caller.Identity, h)
-	if !a.caller.Admin {
-		// Reading the audit list needs system security, which only an admin
-		// holds; another caller's read-edit-write then sets the access
-		// entries alone, which SetACL takes and which keeps the stored list.
-		acl.Audit = nil
-	}
+	acl, err := fs.meta.Files().ACL(ctx, a.caller.Identity, h, parts)
 	return acl, storeErr(err)
 }
 
-// SetACL stores acl on t's file and the mode it implies. Only an admin
-// writes the audit list: another caller's set carrying audit entries is
-// ErrAccess, and one carrying none keeps the file's.
-//
-// decision: the audit list is guarded here, not by the chokepoint, which has
-// no system-security right to be asked for, so its refusal is not audited. A
-// set carrying no audit entries keeps the stored ones rather than erasing
-// them, as a set of the access list alone does over SMB. Move the guard into
-// Authorize once the store takes that right.
+// SetACL stores acl on t's file, and the mode it implies, as SetAttr's set
+// of the access list and its flags, with the audit list and its flags when
+// acl carries audit entries: their rights are partRights', a set naming no
+// audit list keeps the stored one for every caller, and one the store
+// cannot store as given is ErrInvalid before anything is held or recalled.
 func (fs *Filesystem) SetACL(ctx context.Context, c vfs.Call, t vfs.Target, acl vfs.ACL) (vfs.WCC, error) {
-	return fs.change(ctx, c, t, vfs.OpSetACL, entity.WriteACL, openstate.ChangeAttrs|openstate.ChangeSecurity,
+	set := vfs.ACLSet{ACL: acl, Parts: entity.ACLAccess | entity.ACLListFlags}
+	if len(acl.Audit) > 0 {
+		set.Parts |= entity.ACLAudit
+	}
+	check := func() error { return storeErr(set.Check()) }
+	return fs.change(ctx, c, t, vfs.OpSetACL, partRights(set.Parts, entity.WriteACL), openstate.ChangeAttrs|openstate.ChangeSecurity, check,
 		func(a *admitted, _ vfs.File) error {
-			if !a.caller.Admin {
-				if len(acl.Audit) > 0 {
-					return vfs.ErrAccess
-				}
-				sys := a.caller.Identity
-				sys.Privileged = true
-				stored, err := fs.meta.Files().ACL(ctx, sys, t.H)
-				if err != nil {
-					return storeErr(err)
-				}
-				acl.Audit = stored.Audit
-			}
-			_, err := fs.meta.Files().SetACL(ctx, a.caller.Identity, t.H, acl)
+			_, err := fs.meta.Files().SetAttrs(ctx, a.caller.Identity, t.H, entity.Attrs{}, nil, &set)
 			return storeErr(err)
 		})
 }
@@ -501,9 +591,9 @@ func (fs *Filesystem) xattrs(ctx context.Context, a *admitted, h vfs.Handle) ([]
 // does not, ErrNotFound. Both are judged under the file's accept lock, which
 // every change of its xattrs holds.
 func (fs *Filesystem) SetXattr(ctx context.Context, c vfs.Call, t vfs.Target, x vfs.Xattr, m vfs.XattrMode) (vfs.WCC, error) {
-	return fs.change(ctx, c, t, vfs.OpSetXattr, entity.WriteNamedAttrs, openstate.ChangeAttrs,
+	return fs.change(ctx, c, t, vfs.OpSetXattr, entity.WriteNamedAttrs, openstate.ChangeAttrs, nil,
 		func(a *admitted, _ vfs.File) error {
-			if err := kvstore.CheckXattr(x); err != nil {
+			if err := metadata.CheckXattr(x); err != nil {
 				return storeErr(err)
 			}
 			if m != vfs.XattrEither {
@@ -528,7 +618,7 @@ func (fs *Filesystem) SetXattr(ctx context.Context, c vfs.Call, t vfs.Target, x 
 
 // RemoveXattr removes one xattr of t's file; one not there is ErrNotFound.
 func (fs *Filesystem) RemoveXattr(ctx context.Context, c vfs.Call, t vfs.Target, name []byte) (vfs.WCC, error) {
-	return fs.change(ctx, c, t, vfs.OpRemoveXattr, entity.WriteNamedAttrs, openstate.ChangeAttrs,
+	return fs.change(ctx, c, t, vfs.OpRemoveXattr, entity.WriteNamedAttrs, openstate.ChangeAttrs, nil,
 		func(a *admitted, _ vfs.File) error {
 			return storeErr(fs.meta.Files().RemoveXattr(ctx, a.caller.Identity, t.H, name))
 		})
@@ -577,15 +667,21 @@ func (fs *Filesystem) Access(ctx context.Context, c vfs.Call, h, parent vfs.Hand
 	return got & want, storeErr(err)
 }
 
-// change is one change to t's file other than SetAttr's: held as hold holds
+// change is one change to t's file other than SetAttr's: check, when set,
+// refusing its arguments before anything is held, then held as hold holds
 // it, want decided for op, what admitted by open state, then do, answered
 // with the file's WCC.
-func (fs *Filesystem) change(ctx context.Context, c vfs.Call, t vfs.Target, op vfs.Op, want vfs.Access, what openstate.ChangeMask, do func(*admitted, vfs.File) error) (vfs.WCC, error) {
+func (fs *Filesystem) change(ctx context.Context, c vfs.Call, t vfs.Target, op vfs.Op, want vfs.Access, what openstate.ChangeMask, check func() error, do func(*admitted, vfs.File) error) (vfs.WCC, error) {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {
 		return vfs.WCC{}, err
 	}
 	defer done()
+	if check != nil {
+		if err := check(); err != nil {
+			return vfs.WCC{}, err
+		}
+	}
 	a, f, release, err := fs.hold(ctx, c, t)
 	if err != nil {
 		return vfs.WCC{}, err

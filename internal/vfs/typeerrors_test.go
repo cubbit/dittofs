@@ -16,7 +16,8 @@ import (
 // the refusal is a TypeError of the sentinel the site returns, Symlink set
 // for a symbolic link alone, and still that sentinel under errors.Is: a
 // handle that is no directory where a directory is needed is ErrNotDir, and
-// a directory or a file that holds no content where content is needed
+// a directory or a file that holds no content where content is needed, or
+// anything but a regular file where an Open asks a regular file alone,
 // ErrIsDir or ErrInvalid (RFC 17 §4.3).
 func TestATypeRefusalNamesTheHandlesType(t *testing.T) {
 	s := memory.New(t)
@@ -112,6 +113,14 @@ func TestATypeRefusalNamesTheHandlesType(t *testing.T) {
 			_, err := s.Open(ctx, admin, vfs.OpenRequest{Dir: root, Name: nameOf[string(h)], Disposition: vfs.Overwrite, Access: entity.ReadData})
 			return err
 		}},
+		{"Open of a regular file alone", noContent, func(h vfs.Handle) error {
+			_, err := s.Open(ctx, admin, vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: entity.ReadData, RegularOnly: true})
+			return err
+		}},
+		{"Open by name of a regular file alone", noContent, func(h vfs.Handle) error {
+			_, err := s.Open(ctx, admin, vfs.OpenRequest{Dir: root, Name: nameOf[string(h)], Disposition: vfs.OpenExisting, Access: entity.ReadData, RegularOnly: true})
+			return err
+		}},
 		{"Read", noContent, func(h vfs.Handle) error {
 			_, _, err := s.Read(ctx, admin, vfs.Anonymous(h), 0, make([]byte, 1))
 			return err
@@ -129,7 +138,7 @@ func TestATypeRefusalNamesTheHandlesType(t *testing.T) {
 			return err
 		}},
 		{"Seek", noContent, func(h vfs.Handle) error {
-			_, err := s.Seek(ctx, admin, vfs.Anonymous(h), 0, vfs.SeekData)
+			_, _, err := s.Seek(ctx, admin, vfs.Anonymous(h), 0, vfs.SeekData, 0)
 			return err
 		}},
 		{"SetAttr of the size", noContent, func(h vfs.Handle) error {

@@ -13,8 +13,8 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/health"
 	"github.com/cubbit/dittofs/pkg/health/monitor"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -41,7 +41,7 @@ const (
 var counterKinds = [...]string{kindSettings: "settings", kindShares: "shares", kindPrincipals: "principals"}
 
 // countersOf is c's values, indexed by their kind.
-func countersOf(c kvstore.Counters) [len(counterKinds)]uint64 {
+func countersOf(c metadata.Counters) [len(counterKinds)]uint64 {
 	return [...]uint64{kindSettings: c.Settings, kindShares: c.ShareList, kindPrincipals: c.Principals}
 }
 

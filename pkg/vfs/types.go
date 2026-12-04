@@ -19,7 +19,14 @@ type (
 	File       = entity.File
 	FileID     = entity.FileID
 	Attrs      = entity.Attrs
+	AttrMask   = entity.AttrMask
 	ACL        = entity.ACL
+	ACLParts   = entity.ACLParts
+	ACLSet     = entity.ACLSet
+	ACLFlags   = entity.ACLFlags
+	ACE        = entity.ACE
+	ACEType    = entity.ACEType
+	ACEFlags   = entity.ACEFlags
 	Xattr      = entity.Xattr
 	Principal  = entity.Principal
 	Access     = entity.AccessMask // an access mask in the store's terms
@@ -49,12 +56,25 @@ const (
 	TypeStream      = entity.Stream
 )
 
+// The attributes an Attrs' Mask names, so an adapter reads a PartialError's
+// Applied from here.
+const (
+	AttrOwner  = entity.AttrOwner
+	AttrGroup  = entity.AttrGroup
+	AttrMode   = entity.AttrMode
+	AttrBirth  = entity.AttrBirth
+	AttrAccess = entity.AttrAccess
+	AttrModify = entity.AttrModify
+	AttrSize   = entity.AttrSize
+)
+
 // The markers a File's Flags holds that a protocol reports as attributes of
 // their own, so an adapter names them from here.
 const (
-	FlagHidden  = entity.FlagHidden
-	FlagSystem  = entity.FlagSystem
-	FlagArchive = entity.FlagArchive
+	FlagHidden   = entity.FlagHidden
+	FlagSystem   = entity.FlagSystem
+	FlagArchive  = entity.FlagArchive
+	FlagReadOnly = entity.FlagReadOnly
 )
 
 // The rights an Access mask holds that an adapter asks for by name, each the
@@ -71,6 +91,58 @@ const (
 	AddSubdirectory = entity.AddSubdirectory
 	ReadNamedAttrs  = entity.ReadNamedAttrs
 	WriteNamedAttrs = entity.WriteNamedAttrs
+	ReadAttributes  = entity.ReadAttributes
+	WriteAttributes = entity.WriteAttributes
+)
+
+// The parts of an ACL a GetACL reads or an ACLSet changes, each the store's.
+const (
+	ACLAccess      = entity.ACLAccess
+	ACLAudit       = entity.ACLAudit
+	ACLAuditIfHeld = entity.ACLAuditIfHeld
+	ACLListFlags   = entity.ACLListFlags
+)
+
+// An ACL entry's kinds and flags, each list's flags, and the rights an entry
+// holds, each the store's, so a translation names them from here.
+const (
+	ACEAllow = entity.ACEAllow
+	ACEDeny  = entity.ACEDeny
+	ACEAudit = entity.ACEAudit
+	ACEAlarm = entity.ACEAlarm
+
+	ACEFileInherit      = entity.ACEFileInherit
+	ACEDirInherit       = entity.ACEDirInherit
+	ACENoPropagate      = entity.ACENoPropagate
+	ACEInheritOnly      = entity.ACEInheritOnly
+	ACESuccessfulAccess = entity.ACESuccessfulAccess
+	ACEFailedAccess     = entity.ACEFailedAccess
+	ACEInherited        = entity.ACEInherited
+
+	ACLProtected     = entity.ACLProtected
+	ACLAutoInherited = entity.ACLAutoInherited
+	ACLDefaulted     = entity.ACLDefaulted
+
+	EntryRights = entity.EntryRights
+
+	PrincipalGroup = entity.PrincipalGroup // a Principal's Kind when it names a group
+)
+
+// The well-known principals an ACL entry names, each the store's.
+var (
+	Owner              = entity.Owner
+	OwnerGroup         = entity.OwnerGroup
+	Everyone           = entity.Everyone
+	OwnerRights        = entity.OwnerRights
+	CreatorOwner       = entity.CreatorOwner
+	CreatorGroup       = entity.CreatorGroup
+	AuthenticatedUsers = entity.AuthenticatedUsers
+	Administrators     = entity.Administrators
+	System             = entity.System
+	Network            = entity.Network
+	BuiltinUsers       = entity.BuiltinUsers
+	AnonymousPrincipal = entity.AnonymousPrincipal
+	RootPrincipal      = entity.RootPrincipal
 )
 
 // The protocols an NFS request is labelled with: NFSv3 with MOUNT, NFSv4, and
@@ -283,12 +355,18 @@ type Page struct {
 
 // AttrChange is an attribute change. Guard, when set, refuses it unless the
 // file's ctime still equals it. Suspend and Resume are set only through an
-// open.
+// open. ModeMask, when set, makes Attrs' mode apply only to the bits it
+// names, the stored mode keeping the rest, as a chmod of those bits: a zero
+// mask changes none. ACL, when set, is an ACL set by its parts, applied with
+// the attributes in one transaction: a set naming the access list is stored
+// as sent, and only setuid, setgid and sticky are then taken from the mode.
 type AttrChange struct {
 	Attrs
 	Guard           *time.Time
 	DeleteOnClose   *bool
 	Suspend, Resume TimeMask
+	ModeMask        *uint32
+	ACL             *ACLSet
 }
 
 // WCC is one object's attributes either side of a mutation, from one hold of
@@ -363,7 +441,8 @@ type Capabilities struct {
 type SnapshotInfo struct{}
 
 // ClientInfo is what Propose and Connect register. Proposal is the proposal
-// Connect confirms; nil for a client that confirms in one step.
+// Connect confirms; nil for a client that confirms in one step, and for a
+// two-step client's rebind, which holds HeldID instead.
 type ClientInfo struct {
 	Protocol Protocol // the record's kind, which keys its name; no rule reads it
 	Name     []byte
@@ -373,10 +452,15 @@ type ClientInfo struct {
 	Proposal *Proposal
 	Recovery RecoveryKind // how a loss of the client's state reaches it, the adapter's pick: status for NFSv4.1, refusal for NFSv4.0, reconnect for SMB, notice for NLM; Connect refuses a zero one ErrInvalid
 	Existing bool         // for Connect of a client whose Recovery is notice: find the name's current record and create none, ErrNotFound when there is none
+	HeldID   ClientID     // the ID a two-step client's Connect with no Proposal rebinds; zero is ErrInvalid
 }
 
 // RecoveryKind is how a loss of a client's state reaches it.
 type RecoveryKind = entity.RecoveryKind
+
+// RecoverStatus is the recovery kind of an NFSv4.1 client: its loss of state
+// is told it by a status.
+const RecoverStatus = entity.RecoverStatus
 
 // AuthFlavor is a flavour a share admits.
 type AuthFlavor uint8
@@ -443,7 +527,14 @@ const (
 // of a regular file: a name already holding a regular file answers that
 // file, its size set to Attrs' where Attrs names one, and a name holding any
 // other type is still ErrExist; with any other kind, or with Verifier, it is
-// ErrInvalid.
+// ErrInvalid. Umask is a umask the protocol carries apart from the mode,
+// applied to it only when the new file inherits no entry, an audit entry
+// counting; a file inheriting only audit entries takes the mode as sent,
+// with the access list it implies. ACL, when set, is the new file's ACL set,
+// applied in the create's transaction: an access list it names takes the
+// inherited one's place and gives the file its permission bits, umask or
+// not, and naming the audit list asks the system-security right, ErrAccess
+// without it.
 type CreateArgs struct {
 	Kind      CreateKind
 	Attrs     Attrs
@@ -451,6 +542,8 @@ type CreateArgs struct {
 	Target    []byte
 	Dev       uint64
 	Unchecked bool
+	Umask     uint32
+	ACL       *ACLSet
 }
 
 // WriteResult is what Write answers.
@@ -468,9 +561,19 @@ type CopyArgs struct {
 }
 
 // CopyResult is what Copy answers; N may be short.
+//
+// decision: Verifier is the destination's write verifier as the engine
+// sampled it before the copy's first chunk was staged, or at the copy's
+// start when it stages none, as a Write's is sampled before its bytes are
+// (RFC 17 §5.8). A loss while the copy runs then shows as a later Commit's
+// verifier differing from it, and the client copies again; sampled once the
+// copy ends, it would carry the loss and hide it. An adapter with no
+// verifier to answer ignores it. Overturned by a protocol that asks for the
+// verifier a copy ends under.
 type CopyResult struct {
-	N   int64
-	WCC WCC
+	N        int64
+	Verifier Verifier
+	WCC      WCC
 }
 
 // LockReq is one lock request: every range in one step, all or none.

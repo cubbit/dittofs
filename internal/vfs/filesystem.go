@@ -22,8 +22,8 @@ import (
 	"github.com/cubbit/dittofs/internal/vfs/quota"
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/identity"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -35,7 +35,7 @@ import (
 // Replace it with RFC 25's Registry once it exists: that refuses a per-share
 // label on a counter, the cardinality a node serving many shares cannot carry.
 type Deps struct {
-	Meta    *kvstore.Store
+	Meta    *metadata.Store
 	Open    *openstate.Table // the node starts it with the filesystem as its Sink and Admission as its Order
 	Engine  Content
 	Events  vfs.Events                     // never blocks, and counts what it drops; nil: the null sink
@@ -101,14 +101,18 @@ type Content interface {
 	// shares of one namespace reaches the engine. Each runs its context's
 	// admitted hook (engine.WithAdmitted) once its admission passed and
 	// before the destination changes, or once it joins a running clone; a
-	// copy runs it per chunk, and a retry of a done clone not at all.
+	// copy runs it per chunk, and a retry of a done clone not at all. Copy
+	// answers the destination's write verifier as sampled before its first
+	// chunk is staged, or at its start when xs is empty (RFC 8 §4.1).
 	Clone(ctx context.Context, srcShare entity.ShareID, src entity.FileID, dstShare entity.ShareID, dst entity.FileID, x vfs.Extent) error
-	Copy(ctx context.Context, srcShare entity.ShareID, src entity.FileID, dstShare entity.ShareID, dst entity.FileID, xs []vfs.Extent) (int64, error)
+	Copy(ctx context.Context, srcShare entity.ShareID, src entity.FileID, dstShare entity.ShareID, dst entity.FileID, xs []vfs.Extent) (int64, vfs.Verifier, error)
 	// Overlay is the file's size, times and version as the journal's
 	// uncommitted operations leave them, replayed in version order; pending
 	// false, none is, and the File record answers alone.
 	Overlay(ctx context.Context, s entity.ShareID, f entity.FileID) (o Overlay, pending bool, err error)
-	Allocation(ctx context.Context, s entity.ShareID, f entity.FileID, off int64) (entity.Span, error)
+	// Allocation is the longest run from off that is all hole or all data;
+	// a limit above 0 stops it at off+limit.
+	Allocation(ctx context.Context, s entity.ShareID, f entity.FileID, off, limit int64) (entity.Span, error)
 	// AwaitClones answers nil once every clone or copy chunk registered on f
 	// when it is called has ended, at once when none is, or ctx's error if
 	// ctx ends first. It holds nothing while it waits.
@@ -143,7 +147,7 @@ func (s state) String() string { return states[s] }
 // sink, keeping no queue of its own, so an event is dropped, and counted, in
 // one place only: the sink.
 type Filesystem struct {
-	meta     *kvstore.Store
+	meta     *metadata.Store
 	open     *openstate.Table
 	engine   Content
 	checks   openstate.Checks

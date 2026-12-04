@@ -53,7 +53,7 @@ func record(c vfs.Call, info vfs.ClientInfo, p entity.Principal) openstate.Clien
 	return openstate.Client{ClientRecord: entity.ClientRecord{
 		Protocol: info.Protocol, Name: info.Name, Boot: info.Boot,
 		Owner: p, Protect: info.Protect, Adapter: info.Adapter, Recovery: info.Recovery,
-	}, Existing: info.Existing, From: c.Identity.Client}
+	}, Existing: info.Existing, HeldID: info.HeldID, From: c.Identity.Client}
 }
 
 func (fs *Filesystem) Propose(ctx context.Context, c vfs.Call, info vfs.ClientInfo) (vfs.Proposal, error) {
@@ -147,6 +147,26 @@ func (fs *Filesystem) ClientByName(ctx context.Context, c vfs.Call, p vfs.Protoc
 	}
 	rec, found, same, err := fs.clients.ByName(ctx, p, name, who.Principal)
 	return rec, found, same, openErr(err)
+}
+
+// Owns reads the record through open state's table and compares the call's
+// mapped principal with its Owner there, as ClientByName does, but only for a
+// record with Protect set: the NFSv4.1 SP4_MACH_CRED check.
+func (fs *Filesystem) Owns(ctx context.Context, c vfs.Call, cl vfs.ClientID) (bool, error) {
+	ctx, done, err := fs.enter(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer done()
+	who, err := fs.who(ctx, c, 0)
+	if err != nil {
+		return false, err
+	}
+	rec, err := fs.clients.Record(ctx, cl)
+	if err != nil {
+		return false, openErr(err)
+	}
+	return rec.Protect && rec.Owner == who.Principal, nil
 }
 
 // Record reads the record of cl, changing nothing. A call with no session

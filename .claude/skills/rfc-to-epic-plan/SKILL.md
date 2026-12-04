@@ -14,7 +14,8 @@ below is dropped.
 The plan has two kinds of unit of work: an **epic**, and the **subtasks** it is split into.
 No other word names them: not task, ticket, story, step, phase, stage, milestone, work
 package or work item. That holds in headings, table columns, ids and prose. (A GitHub
-milestone names a release and a roadmap epic is a GitHub issue grouping epics by release;
+milestone names a release, tracked by an issue labelled `milestone`, and a roadmap epic is a
+GitHub issue grouping epics by release, under that milestone issue;
 neither is a unit of the plan, and the plan names neither.) A subtask's id
 is `<e>.<n>`, never `E4-3`, `4-3` or `T3`. The `T` prefix is optional and only
 disambiguates, beside `E` for epics, `S` for synchronisation points and `R` for

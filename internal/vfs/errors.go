@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"syscall"
 
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -58,9 +58,16 @@ func storeErr(err error) error {
 	switch {
 	case err == nil || neutral(err):
 		return err
+	// decision: a handle the store places in another share than the call's is
+	// answered stale, not kept apart as the store keeps it, so a client drops
+	// the handle and looks the name up again. The service refuses a rename or
+	// link across shares as CrossShare before the store (same, in names.go),
+	// and admission takes the share from the handle, so the store meets one
+	// only when a handle outlived its share's binding. Withdraw it if a caller
+	// can reach the store with a share it chose apart from the handle.
 	case errors.Is(err, entity.ErrStale), errors.Is(err, entity.ErrWrongShare):
 		return fmt.Errorf("%w: %v", vfs.ErrStale, err)
-	case errors.Is(err, entity.ErrInvalidName):
+	case errors.Is(err, entity.ErrInvalidName), errors.Is(err, entity.ErrInvalidACL):
 		return fmt.Errorf("%w: %v", vfs.ErrInvalid, err)
 	case errors.Is(err, entity.ErrNameTooLong):
 		return fmt.Errorf("%w: %v", vfs.ErrNameTooLong, err)
@@ -70,7 +77,7 @@ func storeErr(err error) error {
 		return &vfs.CrossError{Kind: vfs.CrossProject}
 	case errors.Is(err, entity.ErrDelay):
 		return &vfs.Delay{Cause: vfs.DelayFrozen}
-	case errors.Is(err, entity.ErrInconsistent), errors.Is(err, kvstore.ErrInconsistent):
+	case errors.Is(err, entity.ErrInconsistent), errors.Is(err, metadata.ErrInconsistent):
 		return fmt.Errorf("%w: %v", vfs.ErrInconsistent, err)
 	case errors.Is(err, syscall.ENOSPC): // the store's device is full
 		return fmt.Errorf("%w: %v", vfs.ErrNoSpace, err)

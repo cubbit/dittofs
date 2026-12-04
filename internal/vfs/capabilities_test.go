@@ -9,8 +9,8 @@ import (
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/vfs/authz"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
@@ -55,7 +55,7 @@ func TestHostCallLowersTheMinimumsOnlyForItsCalls(t *testing.T) {
 		s := newShares(t, nil, nil)
 		ctx := t.Context()
 		bob := s.user(t, "bob", "", s.share, entity.AccessReadWrite)
-		h, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "f", kvstore.Regular(0o644))
+		h, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "f", metadata.Regular(0o644))
 		s.must(t, errOf(s.cp.PutExportPolicy(ctx, entity.ExportPolicy{Share: s.share,
 			MinProof: entity.ProofTicket, MinProtection: entity.ProtectionIntegrity}, policyVersion(t, s.cp, s.share))))
 		secret := vfs.Call{Identity: vfs.Identity{Proof: vfs.ProofSecret, Evidence: vfs.Evidence{Principal: bob.Principal}, Client: inLab}, Caps: caps}
@@ -152,7 +152,7 @@ func TestAHostCallOpenThatChangesAFileIsRefused(t *testing.T) {
 	s := newShares(t, nil, nil)
 	ctx := t.Context()
 	bob := s.user(t, "bob", "", s.share, entity.AccessReadWrite)
-	h, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "f", kvstore.Regular(0o666))
+	h, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "f", metadata.Regular(0o666))
 	s.must(t, errOf(s.cp.PutExportPolicy(ctx, entity.ExportPolicy{Share: s.share,
 		MinProof: entity.ProofTicket, MinProtection: entity.ProtectionIntegrity}, policyVersion(t, s.cp, s.share))))
 	c := vfs.Call{Identity: vfs.Identity{Proof: vfs.ProofSecret, Evidence: vfs.Evidence{Principal: bob.Principal}, Client: inLab}, Caps: vfs.NLMCaps}
@@ -186,7 +186,8 @@ func TestAHostCallOpenThatChangesAFileIsRefused(t *testing.T) {
 // The HostCall gate holds on a pseudo directory's handle as on a share's: a
 // call no mount or lock service makes, or one with a Session, is ErrInvalid
 // there too, the pseudo-root's Root included, while a host's GetAttr of it is
-// answered.
+// answered; a host's Root of the zero ShareRef, MOUNT's empty path, is
+// ErrNotFound for every host service.
 func TestAHostCallIsGatedOnAPseudoDirectory(t *testing.T) {
 	s := newShares(t, nil, nil)
 	ctx := t.Context()
@@ -211,6 +212,13 @@ func TestAHostCallIsGatedOnAPseudoDirectory(t *testing.T) {
 	if _, err := s.GetAttr(ctx, host, pseudo); err != nil {
 		t.Errorf("a HostCall GetAttr of the pseudo-root: %v, want answered", err)
 	}
+	for name, caps := range map[string]vfs.Caps{"MOUNT": vfs.MountCaps, "NLM": vfs.NLMCaps} {
+		c := proven(s.fs.Admin.Principal, inLab)
+		c.Caps = caps
+		if h, _, err := s.Root(ctx, c, vfs.ShareRef{}); !errors.Is(err, vfs.ErrNotFound) {
+			t.Errorf("a %s host's Root of the zero ShareRef: %v, %v; want ErrNotFound", name, h, err)
+		}
+	}
 }
 
 // PrivilegeOnEveryCall lets an admin's privilege count on every call.
@@ -223,10 +231,10 @@ func TestPrivilegeOnEveryCallDecidesWherePrivilegeCounts(t *testing.T) {
 	eachCase(t, vfs.PrivilegeOnEveryCall, func(t *testing.T, caps vfs.Caps, set bool) {
 		n := newNames(t)
 		ctx := t.Context()
-		h, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", kvstore.Regular(0o644))
+		h, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", metadata.Regular(0o644))
 		// bob owns f, so the admin has no owner's right to its mode.
 		bob := n.user(t, "bob", "", n.share, entity.AccessReadWrite)
-		_, err := n.fs.Store.Files().SetAttrs(ctx, n.fs.Admin, h, entity.Attrs{}.WithOwner(bob.Principal))
+		_, err := n.fs.Store.Files().SetAttrs(ctx, n.fs.Admin, h, entity.Attrs{}.WithOwner(bob.Principal), nil, nil)
 		n.must(t, err)
 		deny := entity.ACL{Entries: []entity.ACE{{Type: entity.ACEDeny, Mask: entity.EntryRights, Who: entity.Everyone}}}
 		for _, f := range []vfs.Handle{h, n.fs.Root} {
@@ -332,7 +340,7 @@ func TestAReconnectingClientMustBeProvedToConnect(t *testing.T) {
 func TestOpenHandsItsCapsToOpenState(t *testing.T) {
 	open := func(t *testing.T, caps vfs.Caps) vfs.OpenResult {
 		n := newNames(t)
-		h, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", kvstore.Regular(0o644))
+		h, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", metadata.Regular(0o644))
 		c := n.smbClient(t, "pc", n.fs.Admin.Principal)
 		c.Caps = caps
 		r, err := n.Open(t.Context(), c, vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: entity.ReadData,
@@ -421,7 +429,7 @@ func TestTheProtocolLabelChangesNothingAndReachesAReleasesEvent(t *testing.T) {
 	n := namesOver(t, newShares(t, rec, func(vfs.ShareID) authz.Policy { return authz.AuditAll }))
 	c := n.smbClient(t, "pc", n.fs.Admin.Principal)
 	for _, ctx := range []context.Context{t.Context(), vfs.WithProtocol(t.Context(), entity.ProtocolSMB)} {
-		h, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", kvstore.Regular(0o644))
+		h, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", metadata.Regular(0o644))
 		req := vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: entity.ReadData}
 		r, err := n.Open(ctx, c, req)
 		if err != nil {
@@ -431,7 +439,7 @@ func TestTheProtocolLabelChangesNothingAndReachesAReleasesEvent(t *testing.T) {
 		_, err = n.Unlink(ctx, n.admin, vfs.Target{H: n.fs.Root}, []byte("f"))
 		n.must(t, err)
 	}
-	n.fs.Create(t, n.fs.Admin, n.fs.Root, "g", kvstore.Regular(0o644))
+	n.fs.Create(t, n.fs.Admin, n.fs.Root, "g", metadata.Regular(0o644))
 	ctx := vfs.WithProtocol(t.Context(), entity.ProtocolSMB)
 	req := byName(n.fs.Root, "g", vfs.OpenExisting, entity.ReadData|entity.Delete)
 	req.DeleteOnClose, req.Backup = true, true
@@ -504,7 +512,7 @@ func TestHostCallsMeetTheRulesAndAZeroProfileMeetsTheMinimums(t *testing.T) {
 		}
 	}
 	// A host's lock of it is refused too.
-	f, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "f", kvstore.Regular(0o644))
+	f, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "f", metadata.Regular(0o644))
 	if _, err := s.TestLock(ctx, host, vfs.Anonymous(f), o, vfs.ByteRange{Length: 1}, false); !errors.Is(err, vfs.ErrAccess) {
 		t.Errorf("a host's lock of a share its rules refuse: %v, want ErrAccess", err)
 	}

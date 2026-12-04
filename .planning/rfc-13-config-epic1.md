@@ -582,9 +582,9 @@ pkg/{bootstrap,settings,secrets}/arch_test.go   T1.7  each package's exports pin
   - `Section`, `Of` and its options `WriteRole`, `Required`, `CheckTx`, `SecretRef(field, kind)` and
   `OverrideOnly(fields ...string)` (D9), with `OverrideOnly`'s exact signature frozen as part of `pkg/settings`' surface. `Of`'s sixth option, `FormatVersion(field)`, naming the field whose key holds the block
   format version, so that `Check` refuses a version past this node's range with
-  `ErrFormatVersion`, is not this subtask's: E3's T3.6 adds it with its gate and to this pin, the
-  one of the three exceptions to the freeze, with `(Table).WithMetrics` (E3's T3.9) and `Advance`
-  (E3's T3.10), which are E3's other two;
+  `ErrFormatVersion`, is not this subtask's: E3's T3.6 adds it with its gate and to this pin, one of
+  E3's exceptions to the freeze, with `(Table).WithMetrics` (E3's T3.9) and `Advance`
+  (E3's T3.10);
   - `Table`, `Snapshot`, `Read(ctx, r entity.SettingsReader, table, node)` returning the snapshot and
     the sections it refused, `Change`, and
     `Get[T any](snap *Snapshot, section string, node entity.NodeID) (T, error)` (an error for a
@@ -645,8 +645,8 @@ pkg/{bootstrap,settings,secrets}/arch_test.go   T1.7  each package's exports pin
     frozen struct, or a changed signature fails it. `pkg/settings`' pin names `OverrideOnly(fields ...string) Option`
     among its frozen symbols, so rule 11 counts it as used by the adapters' sections, not as an extra export.
   - The caller list, in the pull request's description: each frozen symbol with its first caller
-    (an E2 to E5 subtask, RFC 23's T3.10, T5.3 or T5.4, or the RFC 18 plan's epic 2), and each
-    symbol of T1.3 to T1.6's deliverables checked present. `Delete`, pinned here without a transaction, is
+    (an E2 to E5 subtask, RFC 23's epic 3 T3.10, T5.3 or T5.4, or the RFC 18 plan's epic 2),
+    and each symbol of T1.3 to T1.6's deliverables checked present. `Delete`, pinned here without a transaction, is
     provisional and listed as gaining one when E4 fills it, and `Of`'s
     `FormatVersion(field)` option, which E3's D6 adds to `pkg/settings` after the freeze, is
     listed with the section of RFC 4's plan that declares the block format version's key

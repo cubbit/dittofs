@@ -209,6 +209,27 @@ func (c *Client) DeleteStoreCredential(ctx context.Context, id, etag string) err
 	return err
 }
 
+// SetKeytab is PUT /installation/keytab: it seals value, a keytab of AES
+// keys, as the installation's keytab, which identity accepts Kerberos
+// tickets with, and returns its reference and its tag. A first set names
+// etag "*"; a set over a keytab already set is refused 409, so a keytab is
+// changed by DeleteKeytab, then SetKeytab.
+func (c *Client) SetKeytab(ctx context.Context, value []byte, etag string) (apiv1.SecretRef, string, error) {
+	rp, err := c.write(ctx, http.MethodPut, "/api/v1/installation/keytab", apiv1.Credential{Spec: apiv1.CredentialSpec{Value: value}}, etag, nil)
+	if err != nil {
+		return apiv1.SecretRef{}, "", err
+	}
+	var ref apiv1.SecretRef
+	return ref, rp.header.Get("ETag"), json.Unmarshal(rp.body, &ref)
+}
+
+// DeleteKeytab is DELETE /installation/keytab, which removes the
+// installation's keytab, whose tag is etag.
+func (c *Client) DeleteKeytab(ctx context.Context, etag string) error {
+	_, err := c.write(ctx, http.MethodDelete, "/api/v1/installation/keytab", nil, etag, nil)
+	return err
+}
+
 // Namespaces is the namespaces: List, Create, Get and Delete are GET and
 // POST /namespaces and GET and DELETE /namespaces/{id}; no route serves Put
 // or Patch.

@@ -15,8 +15,8 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -134,7 +134,7 @@ type removing struct {
 	on      func() // run before each removal reaches the store
 }
 
-func (x *removing) remove(ctx context.Context, next engine.Existence, share entity.ShareID, file entity.FileID, epoch uint64, op kvstore.RemoveOp, pending []kvstore.PendingOp) error {
+func (x *removing) remove(ctx context.Context, next engine.Existence, share entity.ShareID, file entity.FileID, epoch uint64, op metadata.RemoveOp, pending []metadata.PendingOp) error {
 	x.removes.Add(1)
 	if x.on != nil {
 		x.on()
@@ -382,7 +382,7 @@ func TestAChangeIntoARegistrationIsDelayClone(t *testing.T) {
 func TestATruncateUpIsAGrow(t *testing.T) {
 	x := &removing{}
 	u := newUnit(t, onRemove(x.remove))
-	h, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", kvstore.Regular(0o644))
+	h, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", metadata.Regular(0o644))
 	f := made.ID
 	u.clock.Advance(time.Since(u.clock.Now()) + time.Hour) // past the store's own time of the create
 	u.write(t, f, 0, fill(4, 'a'))
@@ -455,7 +455,7 @@ func TestADeallocateRecordsItsHoleAtOnce(t *testing.T) {
 	if n := u.j.Stats().NextVersion.Counter - next; n != 1 {
 		t.Errorf("a deallocate drew %d versions from the journal, want its marker's alone", n)
 	}
-	run, hole, err := u.fs.Store.Existence().Allocation(t.Context(), u.share.ID, f, 4)
+	run, hole, err := u.fs.Store.Existence().Allocation(t.Context(), u.share.ID, f, 4, 0)
 	if err != nil || !hole || run != (entity.Extent{Offset: 4, Length: 8}) {
 		t.Errorf("at 4 after phase 1: %+v hole %v, %v; want the hole [4, 12)", run, hole, err)
 	}
@@ -476,10 +476,10 @@ type conflictingRemove struct {
 	calls atomic.Int32
 }
 
-func (x *conflictingRemove) remove(ctx context.Context, next engine.Existence, share entity.ShareID, file entity.FileID, epoch uint64, op kvstore.RemoveOp, pending []kvstore.PendingOp) error {
+func (x *conflictingRemove) remove(ctx context.Context, next engine.Existence, share entity.ShareID, file entity.FileID, epoch uint64, op metadata.RemoveOp, pending []metadata.PendingOp) error {
 	x.calls.Add(1)
 	if x.on.Load() {
-		return kvstore.ErrConflict
+		return metadata.ErrConflict
 	}
 	return next.Remove(ctx, share, file, epoch, op, pending)
 }
@@ -508,8 +508,8 @@ func (u *unit) retriedTruncate(t *testing.T, x *conflictingRemove, f entity.File
 // with the runs each supersedes, as the group commit does.
 func TestARemovalsPhaseOnePassesTheRunsEachWriteSupersedes(t *testing.T) {
 	var mu sync.Mutex
-	var ops []kvstore.PendingOp // the pending operations each Remove commits
-	u := newUnit(t, onRemove(func(ctx context.Context, next engine.Existence, s entity.ShareID, file entity.FileID, epoch uint64, op kvstore.RemoveOp, pending []kvstore.PendingOp) error {
+	var ops []metadata.PendingOp // the pending operations each Remove commits
+	u := newUnit(t, onRemove(func(ctx context.Context, next engine.Existence, s entity.ShareID, file entity.FileID, epoch uint64, op metadata.RemoveOp, pending []metadata.PendingOp) error {
 		mu.Lock()
 		ops = append(ops, pending...)
 		mu.Unlock()
@@ -539,7 +539,7 @@ func TestARemovalsPhaseOnePassesTheRunsEachWriteSupersedes(t *testing.T) {
 func TestCommitAllWaitsForARemovalsGuardWithoutSpinning(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{}) // each Remove, once entered is closed, holds until release is
 	var once sync.Once
-	u := newUnit(t, onRemove(func(ctx context.Context, next engine.Existence, s entity.ShareID, file entity.FileID, epoch uint64, op kvstore.RemoveOp, pending []kvstore.PendingOp) error {
+	u := newUnit(t, onRemove(func(ctx context.Context, next engine.Existence, s entity.ShareID, file entity.FileID, epoch uint64, op metadata.RemoveOp, pending []metadata.PendingOp) error {
 		once.Do(func() { close(entered) })
 		<-release
 		return next.Remove(ctx, s, file, epoch, op, pending)
@@ -690,12 +690,12 @@ func TestTheRemovalLoopsStoreCallsCarryTheRetryingOwnerMark(t *testing.T) {
 	var on atomic.Bool // each Remove conflicts while on
 	var mu sync.Mutex
 	var marked []bool // for each Remove, whether its context carries the mark
-	u := newUnit(t, onRemove(func(ctx context.Context, next engine.Existence, s entity.ShareID, file entity.FileID, epoch uint64, op kvstore.RemoveOp, pending []kvstore.PendingOp) error {
+	u := newUnit(t, onRemove(func(ctx context.Context, next engine.Existence, s entity.ShareID, file entity.FileID, epoch uint64, op metadata.RemoveOp, pending []metadata.PendingOp) error {
 		mu.Lock()
 		marked = append(marked, engine.RetryingOwner(ctx))
 		mu.Unlock()
 		if on.Load() {
-			return kvstore.ErrConflict
+			return metadata.ErrConflict
 		}
 		return next.Remove(ctx, s, file, epoch, op, pending)
 	}))
@@ -725,7 +725,7 @@ func TestTheRemovalLoopsStoreCallsCarryTheRetryingOwnerMark(t *testing.T) {
 func TestAReleaseOfAGoneFileSucceeds(t *testing.T) {
 	for _, pending := range []bool{false, true} {
 		t.Run(fmt.Sprint("pending writes ", pending), func(t *testing.T) {
-			u := newUnit(t, onRemove(func(ctx context.Context, next engine.Existence, s entity.ShareID, file entity.FileID, epoch uint64, op kvstore.RemoveOp, pending []kvstore.PendingOp) error {
+			u := newUnit(t, onRemove(func(ctx context.Context, next engine.Existence, s entity.ShareID, file entity.FileID, epoch uint64, op metadata.RemoveOp, pending []metadata.PendingOp) error {
 				return entity.ErrStale // every Remove finds the file gone
 			}))
 			f := u.create(t, "a")

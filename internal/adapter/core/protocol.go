@@ -89,7 +89,7 @@ type HeaderCodec interface {
 	Encode(h Header, s Status, out *resources.Buf) error
 	Chain(out *resources.Buf, prev int) error // points the reply at prev to the one appended after it (SMB2's NextCommand, padded to 8); nil-op where nothing chains
 	Args(rec *resources.Buf, h Header) []byte // the arguments of the message h in rec, as Decode and Unwrap left it
-	ReplyLen(h Header) int                    // the most Encode writes for h, a status-alone body included, with Chain's padding and the transform Wrap adds in place: the pipeline reserves Bound(room) + ReplyLen(h); for a compound row's message it also covers the compound's head and one result's head
+	ReplyLen(h Header) int                    // the most Encode writes for h, a status-alone body included, with Chain's padding and the transform Wrap adds in place: the pipeline reserves Bound(room) + ReplyLen(h); for a compound row's message it also covers the compound's head and one result's head, a member's that does not decode, the runner counting each decoded member's head beside its bound
 	HasResult(s Status) bool                  // whether a reply of status s carries the row's result after Encode's bytes: false for an RPC reply other than an accepted SUCCESS
 }
 
@@ -137,11 +137,12 @@ type ReplayCache interface {
 	Store(h Header, reply *resources.Buf)
 	// Drop tells the cache that a request whose Lookup returned nil, nil
 	// ended with nothing stored: refused at Route or before its handler,
-	// ended with no reply, answered with a reply Store is not handed, or its
-	// context ended. A cache that marks a looked-up call in progress, so a
-	// retransmission arriving while the first send runs is answered with no
-	// reply through Stages.Errors, clears the mark here; one that keeps no
-	// such mark does nothing.
+	// ended with no reply, answered with a reply Store is not handed, or the
+	// connection's close or the drain's deadline ended the call itself. A
+	// cache that marks a looked-up call in progress, so a retransmission
+	// arriving while the first send runs is answered with no reply through
+	// Stages.Errors, clears the mark here; one that keeps no such mark does
+	// nothing.
 	Drop(h Header)
 }
 

@@ -7,8 +7,8 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -22,7 +22,7 @@ func windowFiles(t *testing.T) (*enginetest.Fixture, [fuzzFiles]entity.FileID) {
 
 	var ids [fuzzFiles]entity.FileID
 	for i := range fuzzFileIDs {
-		nf := kvstore.Regular(0o644)
+		nf := metadata.Regular(0o644)
 		nf.ID = fuzzFileIDs[i]
 
 		_, file := f.FS.Create(t, f.FS.Admin, f.FS.Root, fmt.Sprintf("f%d", i), nf)

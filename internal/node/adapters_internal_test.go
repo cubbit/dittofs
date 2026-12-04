@@ -135,7 +135,7 @@ func newRigLending(t *testing.T, ports *lender, taken ...uint16) *rig {
 	rg.loop = rg.watchdog.Loop(stepReconcile)
 	rg.runner = sidecar.New(rg.side)
 	log := slog.New(slog.NewTextHandler(rg.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	d := adapterDeps(memory.New(t), adapter.Server{}, b, rg.reg, log, rg.watchdog)
+	d := adapterDeps(memory.New(t), adapter.Server{}, b, rg.reg, log, rg.watchdog, nil, rg.clock)
 	if ports != nil {
 		t.Cleanup(ports.close) // after the adapters stop, registered below
 		d.Listen = ports.listen

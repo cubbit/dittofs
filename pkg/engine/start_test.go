@@ -20,11 +20,11 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
@@ -39,7 +39,7 @@ const startDevice = "dev"
 type starter struct {
 	granted map[entity.ShareID]bool // shares the admin holds a grant on, for write
 	e       *engine.Engine
-	fs      *kvstoretest.FS
+	fs      *metadatatest.FS
 	j       *logJournal
 	lc      *startLifecycle
 	logs    logRecorder
@@ -79,7 +79,7 @@ type starterConfig struct {
 	spare    bool
 	shares   int
 	deps     func(*engine.Deps)
-	store    kvstoretest.Opener
+	store    metadatatest.Opener
 	fresh    bool
 	open     bool // holds clones in a real open-state table, as withOpenState asks
 }
@@ -95,7 +95,7 @@ func noRecord() starterOption {
 }
 
 // withStore builds the starter's store over the kv.KV open returns.
-func withStore(open kvstoretest.Opener) starterOption {
+func withStore(open metadatatest.Opener) starterOption {
 	return func(c *starterConfig) {
 		c.store = open
 	}
@@ -164,13 +164,13 @@ func newStarter(t *testing.T, opts ...starterOption) *starter {
 		clock: sim.NewTestClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),
 	}
 
-	open := kvstoretest.Opener(memKV)
+	open := metadatatest.Opener(memKV)
 
 	if c.store != nil {
 		open = c.store
 	}
 
-	s.fs = kvstoretest.NewFS(t, open)
+	s.fs = metadatatest.NewFS(t, open)
 	s.lc = &startLifecycle{
 		Lifecycle: s.fs.Store.Lifecycle(),
 	}
@@ -314,7 +314,7 @@ func (s *starter) write(t *testing.T, id entity.ShareID) error {
 	s.granted[id] = true
 	s.mu.Unlock()
 
-	_, made := s.fs.Create(t, s.fs.Admin, entity.NewHandle(id, sh.Root), entity.NewFileID().String(), kvstore.Regular(0o644))
+	_, made := s.fs.Create(t, s.fs.Admin, entity.NewHandle(id, sh.Root), entity.NewFileID().String(), metadata.Regular(0o644))
 
 	opts := engine.WriteOpts{
 		Done: func() {
@@ -366,11 +366,11 @@ func (s *starter) removing(t *testing.T, name string, state entity.TagState) eng
 }
 
 // removeShare drives share sh's removal in st until its tag reads state, or
-// to its end when state is zero, as kvstoretest.RemoveShareUntil does.
-func removeShare(t *testing.T, st *kvstore.Store, sh engine.Share, state entity.TagState) {
+// to its end when state is zero, as metadatatest.RemoveShareUntil does.
+func removeShare(t *testing.T, st *metadata.Store, sh engine.Share, state entity.TagState) {
 	t.Helper()
 
-	if err := kvstoretest.RemoveShareUntil(t.Context(), st, sh.ID, sh.Shard, state); err != nil {
+	if err := metadatatest.RemoveShareUntil(t.Context(), st, sh.ID, sh.Shard, state); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -828,7 +828,7 @@ func TestStartOpensWithTheRecordedIdentityAndFloor(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			s := newStarter(t)
 			ctx := t.Context()
-			_, file := s.fs.Create(t, s.fs.Admin, s.fs.Root, "f", kvstore.Regular(0o644))
+			_, file := s.fs.Create(t, s.fs.Admin, s.fs.Root, "f", metadata.Regular(0o644))
 
 			base, err := s.fs.Store.Content().VersionFloor(ctx, []entity.ShareID{s.one.ID})
 			if err != nil {
@@ -886,7 +886,7 @@ func TestStartOpensWithTheRecordedSyncMarks(t *testing.T) {
 	// existence, which syncs the journal and records its marks.
 	commit := func(e *engine.Engine, name string, n int) {
 		t.Helper()
-		_, f := s.fs.Create(t, s.fs.Admin, s.fs.Root, name, kvstore.Regular(0o644))
+		_, f := s.fs.Create(t, s.fs.Admin, s.fs.Root, name, metadata.Regular(0o644))
 		if _, err := e.Write(ctx, s.one.ID, f.ID, 0, make([]byte, n), engine.WriteOpts{}); err != nil {
 			t.Fatalf("write %s: %v", name, err)
 		}
@@ -945,18 +945,18 @@ func TestStartOpensWithTheRecordedSyncMarks(t *testing.T) {
 
 // commitShareAt commits existence for file of share at v, so the share's
 // version floor is at least v.
-func commitShareAt(t *testing.T, fs *kvstoretest.FS, share entity.ShareID, file entity.FileID, v entity.JournalVersion) {
+func commitShareAt(t *testing.T, fs *metadatatest.FS, share entity.ShareID, file entity.FileID, v entity.JournalVersion) {
 	t.Helper()
 
 	now := time.Now()
-	pending := []kvstore.PendingExistence{
+	pending := []metadata.PendingExistence{
 		{
 			Share: share,
 			File:  file,
-			Ops: []kvstore.PendingOp{
+			Ops: []metadata.PendingOp{
 				{
 					Version: v,
-					Kind:    kvstore.OpWrite,
+					Kind:    metadata.OpWrite,
 					Extent:  entity.Extent{Length: 4096},
 					Mtime:   now,
 					Ctime:   now,

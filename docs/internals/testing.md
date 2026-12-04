@@ -96,6 +96,7 @@ To see what CI will run for your branch, `test/harness/bin/dt plan --tier pr --b
 | `engine-conformance` | the engine's conformance checks against the real journal, behind their own tag, red until the engine and journal calls they need land | pr | any machine |
 | `engine-soak` | the crash-and-restart soak over the composed engine, a short fixed list of seeds | pr | any machine |
 | `engine-bench` | the engine's benchmarks, RFC 8 §15.4's B5, B7 and B9, on a real directory and an on-disk store | manual | any machine, with `DITTOFS_BENCH_DIR` on the device under test |
+| `vfs-bench` | RFC 17 §8's per-operation benchmarks of the filesystem service, each beside the store's or the engine's own call, over the service as the node composes it; `vfs-bench/smoke` runs each once per change, non-blocking, and `vfs-bench/nightly` on the dedicated host | manual | any machine, with `DITTOFS_BENCH_DIR` on the device under test |
 | `reconcile-bench` | the reconcile pass at 10⁴ shares, cold and under share churn, against RFC 23 §8's 5 s | manual | any machine, with `DITTOFS_BENCH_DIR` |
 | `version-limit-probe-bench` | the engine's version-limit probe alone | manual | any machine |
 | `compress-bench` | the compressors' encode and decode throughput, compared with benchstat over ten counts, and their ratio and largest body against `Attempt.MaxEncodedLen`, RFC 5 §8.3 | manual | any machine, with `DITTOFS_CORPUS_DIR` for the corpus |
@@ -323,10 +324,11 @@ check it.
 ### Testing only what changed
 
 `dt run unit --changed` tests the packages with a change committed between the base and `HEAD`.
-It tests every package when `go.mod`, `go.sum` or `go.work` changed, or when a changed file is in
-no package. It doesn't test the packages that import a changed one. It sees only committed changes,
-and it needs the base fetched (`git fetch origin develop`). On a branch based on another branch,
-pass `--base origin/<that branch>`; the commit checks in `lint-repo` use the same base.
+It tests every package when `go.mod`, `go.sum` or `go.work` changed, or when a changed file outside
+`.planning/` is in no package. It doesn't test the packages that import a changed one. It sees only
+committed changes, and it needs the base fetched (`git fetch origin develop`). On a branch based on
+another branch, pass `--base origin/<that branch>`; the commit checks in `lint-repo` use the same
+base.
 
 ### Exit codes
 
@@ -365,7 +367,7 @@ Each run writes to `test/harness/results/<UTC time>-<commit>/`:
 | `report.md` | The report as Markdown, as CI shows it |
 | `junit/<cell>.xml` | JUnit, one file per cell |
 | `logs/<cell>.log` | Everything the cell printed |
-| `<cell>/` | The cell's own outputs: `dfs.log`, the tool's result files, `coverage.txt` for unit, a failed scenario's logs under `failed/` |
+| `<cell>/` | The cell's own outputs: `dfs.log`, the tool's result files, a failed scenario's logs under `failed/` |
 | `bin/`, `tools/` | The `dfs` and `dfsctl` built for the run, and the test tools it used |
 
 A run ends with its results directory and a line counting its cells by result, with the run's time:
@@ -446,6 +448,7 @@ after a merge and nightly, keeping the first attempt's record.
 test/harness/bin/dt known prune SUITE            # drop entries that matched nothing in the last runs (edits the file)
 test/harness/bin/dt known baseline smbtorture/badger-s3/shard-1   # rewrite smbtorture's baseline-results.md
 test/harness/bin/dt known import LIST.md KNOWN.yaml    # convert an old Markdown list, once
+test/harness/bin/dt known grade SUITE TEST MESSAGE    # one failure's grade, as dt run gives it (setup.sh's Slack posts)
 ```
 
 ## When a test fails
@@ -554,8 +557,8 @@ place `dedicated`.
 percentile), and a run after a merge about 23 minutes (30). The slowest `pr` cells are `unit`,
 `pynfs` and the `wpts` and `smbtorture` shards, each 10 to 20 minutes.
 
-**Coverage.** The `unit` cell's coverage profile goes to Codecov after a merge. Pull requests get
-no coverage status.
+**Coverage.** CI measures none: with `-race`, a coverage profile makes some tests many times slower.
+For one package's, run `go test -cover ./pkg/<package>`.
 
 ## Git hooks
 
@@ -653,7 +656,7 @@ whole registry when it loads, so a mistake fails fast with exit 3. The fields:
 | `format` | How results come back: `exit`, `go-json`, `junit`, `tap`, `subunit`, `trx` or `nfstest` |
 | `tier` | `pr`, `merge`, `nightly` or `manual` (default `merge`) |
 | `blocking` | Whether a failure blocks, overall or per tier (default true) |
-| `needs` | What the machine must give: `linux`, `macos`, `windows`, `root`, `docker`, `podman`, `rpcbind`, `knfsd`, `nfs-client`, `smb-client`, `smbclient`, `nfs4-acl-tools`, `kerberos`, `dm-flakey`, `fio`, `host:dedicated`, `disk:N`, `port:N`, `service:NAME` |
+| `needs` | What the machine must give: `linux`, `macos`, `windows`, `root`, `docker`, `podman`, `rpcbind`, `knfsd`, `nfs-client`, `smb-client`, `smbclient`, `nfs4-acl-tools`, `kerberos`, `dm-flakey`, `fio`, `gss-client`, `host:dedicated`, `disk:N`, `port:N`, `service:NAME` |
 | `needs_by_test` | Extra needs for the tests a glob matches, which then get a cell of their own |
 | `fixture` | What dt starts: `server` (dfs or knfsd), `profile`, `nfs`, `smb`, `shares`, `users`, `kerberos`, `clients`, `reset: each` and more |
 | `image`, `volumes`, `templates` | A container image to run the command in, its mounts, and config templates rendered into `{out}/config` |
@@ -701,6 +704,7 @@ test/harness/bin/dt services up kmip
 test/harness/bin/dt services up localstack
 test/harness/bin/dt run integration
 test/harness/bin/dt run integration --kerberos    # against a real KDC, in Docker
+test/harness/bin/dt run integration --mit-gss     # MIT's GSS initiator against the acceptor; needs gss-client
 test/harness/bin/dt run integration --portmap     # Linux, with rpcbind running
 test/harness/bin/dt run integration --ad-dc       # against a domain controller, in Docker (merge tier)
 ```
@@ -743,6 +747,7 @@ Localstack. The table comes from the registry:
 | `journal-conformance` | none | none | none | `pr` | [`test/journal/known.yaml`](../../test/journal/known.yaml) |
 | `engine-conformance` | none | none | none | `pr` | [`test/engine/known.yaml`](../../test/engine/known.yaml) |
 | `engine-soak` | none | none | none | `pr` | [`test/engine/soak-known.yaml`](../../test/engine/soak-known.yaml) |
+| `vfs-stress` | none | none | none | `pr` | [`test/vfs/stress-known.yaml`](../../test/vfs/stress-known.yaml) |
 | `adapter-conformance` | none | none | none | `pr` | [`test/adapter/known.yaml`](../../test/adapter/known.yaml) |
 | `pjdfstest` | NFS | `badger`, `badger-s3` | nfs: `3`, `4`, `4.1` | `pr` | [`test/posix/known.yaml`](../../test/posix/known.yaml) |
 | `pynfs` | NFS | `badger-s3` | minor: `0`, `1` | `pr` | [`test/nfs-conformance/pynfs/known.yaml`](../../test/nfs-conformance/pynfs/known.yaml) |
@@ -874,7 +879,11 @@ Names follow `NN-what-size.sh`, the size bounding its run time (`xs` under 10 s 
   night. It sets the `system (dedicated)` commit status.
 - **A failed scenario's logs:** under the run's `system/failed/<scenario>/`, the last 4 MiB of each
   file.
-- **Known failures:** [`test/scenarios/known.yaml`](../../test/scenarios/known.yaml).
+- **Known failures:** [`test/scenarios/known.yaml`](../../test/scenarios/known.yaml). A failed
+  scenario's message ends with where `setup.sh`'s `FAIL` line says it stopped, as `exited 1: line
+  41: smbclient //127.0.0.1/used -c 'lcd /tmp; put u.bin'`, and each entry's `message:` names that
+  line and the start of its command from the `: ` before them, as `: line 41: smbclient
+  //127.0.0.1/used`.
 - **To run one yourself,** on Linux with rootless podman 5.6 or later and bash 5:
   ```bash
   test/scenarios/setup.sh 01-*.sh
@@ -890,7 +899,7 @@ Performance is tracked, not gated: hosted runners are too noisy for a threshold.
   verification, so a verify error fails the test. Nightly.
 - **`perf-night`:** the full nightly performance run on the dedicated host.
 - **Go benchmarks:** `go test -bench=. -benchmem -run=^$ ./pkg/engine/`, and the `manual`
-  suites `engine-bench`, `reconcile-bench` and `version-limit-probe-bench`.
+  suites `engine-bench`, `vfs-bench`, `reconcile-bench` and `version-limit-probe-bench`.
 
 Writing a benchmark: measure only the operation. Do setup before `b.ResetTimer()`, call
 `b.ReportAllocs()` on hot paths, and compare with `benchstat` over `-count=10` runs on the same
@@ -1166,6 +1175,20 @@ Write a cell's results, the latest run's by default, as its baseline file (smbto
 dt known baseline SUITE/CELL [RUN]
 ```
 
+### `dt known grade`
+
+Grade a failure of TEST whose message is MESSAGE as dt run SUITE would: print its grade and issue, as "known #1234", and exit 0, or print "new" and exit 1
+
+```text
+dt known grade SUITE TEST MESSAGE [flags]
+```
+
+Flags:
+
+```text
+      --tier string   grade at tier T, or at the suite's own tier when wider, as dt run does (default "pr")
+```
+
 ### `dt known import`
 
 Convert a Markdown known-failure list into a known file, once
@@ -1267,7 +1290,7 @@ Flags:
       --base string                               compare the branch with REF wherever a command uses {base}, instead of the base dt finds: origin/develop, or in CI the event's
       --carver-allocs[=true|false]                run the suite's carver-allocs option
       --carver-rows[=true|false]                  run the suite's carver-rows option
-      --changed[=true|false]                      where a suite's packages gives patterns, test only the packages with a change committed since the base: every one without a base, when go.mod, go.sum or go.work changed, or when a changed file is in no package
+      --changed[=true|false]                      where a suite's packages gives patterns, test only the packages with a change committed since the base: every one without a base, when go.mod, go.sum or go.work changed, or when a changed file outside .planning is in no package
       --ci[=true|false]                           an unmet need fails the run instead of skipping the cell, and new failures are annotated
       --cross-protocol[=true|false]               run the suite's cross-protocol option
       --in string                                 where the run happens: host, container (dtc) or auto, which moves it to dtc when a cell needs what only the container gives (default auto, host with --ci)
@@ -1278,6 +1301,8 @@ Flags:
       --kerberos[=true|false]                     run the suite's kerberos option
       --knfsd[=true|false]                        run the suite's knfsd option
       --macos[=true|false]                        run the suite's macos option
+      --mit-gss[=true|false]                      run the suite's mit-gss option
+      --nightly[=true|false]                      run the suite's nightly option
       --no-color[=true|false]                     don't color the results, as NO_COLOR set does; without either, they're colored on a terminal
       --only strings                              run only these suites of the group
       --packages strings                          test only these packages, where a suite's commands take {packages}: they replace the patterns and --changed's selection
@@ -1292,6 +1317,7 @@ Flags:
       --skip strings                              skip these suites of the group
       --smb[=true|false]                          run the suite's smb option
       --smb21[=true|false]                        run the suite's smb21 option
+      --smoke[=true|false]                        run the suite's smoke option
       --stress[=true|false]                       run the suite's stress option
       --tier string                               run at tier T, or at a suite's own tier when wider: it sets args, env and select (default "pr")
       --transform-allocs[=true|false]             run the suite's transform-allocs option

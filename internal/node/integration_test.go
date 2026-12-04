@@ -25,12 +25,12 @@ import (
 	iidentity "github.com/cubbit/dittofs/internal/identity"
 	"github.com/cubbit/dittofs/internal/node"
 	"github.com/cubbit/dittofs/internal/node/nodetest"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/sim"
 	vfs "github.com/cubbit/dittofs/pkg/vfs"
@@ -243,8 +243,8 @@ func TestWiredBehindReadThroughHealth(t *testing.T) {
 		// change commits goes on with the old counters.
 		var frozen atomic.Bool
 		var past uint64
-		reached, release := make(chan kvstore.Counters, 1), make(chan struct{})
-		w := newWired(t, memory, node.NewPausing(func(c kvstore.Counters) {
+		reached, release := make(chan metadata.Counters, 1), make(chan struct{})
+		w := newWired(t, memory, node.NewPausing(func(c metadata.Counters) {
 			if frozen.Load() && c.Settings > past {
 				reached <- c
 				<-release
@@ -721,6 +721,12 @@ func TestWiredErrorTable(t *testing.T) {
 	})
 }
 
+// gate is a fault's clock whose every wait ends when the gate is closed,
+// whenever it was asked for.
+type gate chan struct{}
+
+func (g gate) After(time.Duration) <-chan struct{} { return g }
+
 // §8.1's store-unreachable row for a store that hangs rather than fails,
 // through the API of a wired node: with the store's reads of one share held
 // where no context reaches them, the share's GET answers 503 unavailable
@@ -733,16 +739,20 @@ func TestWiredHungStoreAnswersWithinTheBound(t *testing.T) {
 		sh := addShare(t, w.h)
 		share := "/api/v1/shares/" + sh.ID.String()
 
-		// The fault's delay waits on a clock of its own, so the node's clock
-		// passing the bound does not let a read go.
-		held := sim.NewTestClock(time.Unix(0, 0))
+		// The fault's delay waits on a gate of its own, so the node's clock
+		// passing the bound does not let a read go. The API's call and reconcile
+		// both read the share, and either can take the schedule before
+		// release drops it yet ask for its wait only after: a gate stays open
+		// once released, where a clock advanced past such a wait would hold
+		// it, and Stop with it, for good.
+		held := gate(make(chan struct{}))
 		sched, err := sim.NewSchedule(1, held, sim.Rule{Op: "*", Key: "*" + hex.EncodeToString(sh.ID[:4]) + "*", Action: sim.FaultAction{Delay: time.Hour}})
 		if err != nil {
 			t.Fatalf("fault schedule: %v", err)
 		}
 		release := sync.OnceFunc(func() {
 			w.fault.SetFault(nil)
-			held.Advance(time.Hour)
+			close(held)
 		})
 		t.Cleanup(release)
 		w.fault.SetFault(sched)

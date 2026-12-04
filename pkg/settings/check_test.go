@@ -14,12 +14,12 @@ import (
 	"github.com/cubbit/dittofs/internal/bytesize"
 	"github.com/cubbit/dittofs/internal/prof"
 	adaptersettings "github.com/cubbit/dittofs/pkg/adapter/settings"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/codec"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/settings"
 )
 
@@ -144,7 +144,7 @@ func table() settings.Table {
 // store is a control plane over its own Badger directory, and that Badger,
 // which a test writes beneath the store.
 type store struct {
-	cp kvstore.ControlPlane
+	cp metadata.ControlPlane
 	db kv.KV
 }
 
@@ -171,11 +171,11 @@ func open(t *testing.T) store {
 func openOver(t testing.TB, db kv.KV) store {
 	t.Helper()
 
-	if err := kvstore.Init(ctx, db, uuid.New()); err != nil {
+	if err := metadata.Init(ctx, db, uuid.New()); err != nil {
 		t.Fatal(err)
 	}
 
-	s, err := kvstore.Open(ctx, db)
+	s, err := metadata.Open(ctx, db)
 	if err != nil {
 		t.Fatal(err)
 	}

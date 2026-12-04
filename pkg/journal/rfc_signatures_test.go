@@ -19,6 +19,14 @@ var (
 		return Open(context.Context(nil), "", Version{}, JournalID{}, []SyncMark(nil))
 	}
 	_ = func() error { return Restamp(context.Context(nil), "", JournalID{}, InstallationID{}) }
+	_ = func() error {
+		return RebuildFormat(context.Context(nil), "", JournalID{}, InstallationID{}, uint64(0), []SegmentRange(nil))
+	}
+	_ = func() (AckResult, error) {
+		return AcknowledgeUnreadable(context.Context(nil), "", JournalID{}, []SyncMark(nil), []SegmentRange(nil))
+	}
+	_ = func(j *Journal) (AckResult, error) { return j.Acknowledge(context.Context(nil), []SegmentRange(nil)) }
+	_ = AckResult{HoldFiles: []FileID(nil), Unnamed: false}
 	_ = func(j *Journal) error { return j.Close() }
 
 	_ = func(j *Journal) (*Handle, error) { return j.Share(ShareTag(0), int64(0), Version{}) }
@@ -29,6 +37,9 @@ var (
 	_ = func(j *Journal) error { return j.SetVersionLimit(Version{}) }
 
 	_ = func(h *Handle) error { return h.Close() }
+	_ = func(h *Handle) ([]Extent, error) {
+		return h.DropSuperseded(context.Context(nil), FileID{}, []Extent(nil), Version{})
+	}
 	_ = func(h *Handle) (*Reservation, error) { return h.Reserve(int64(0), 0) }
 	_ = func(h *Handle) (Version, error) {
 		return h.WriteAt(context.Context(nil), FileID{}, int64(0), []byte(nil), int64(0))

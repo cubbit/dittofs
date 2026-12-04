@@ -10,14 +10,14 @@ import (
 
 	"github.com/cubbit/dittofs/internal/node/step"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 )
 
 // operationSteps is the runner's step table: the kinds this node drives.
-func operationSteps(nodes kvstore.Nodes) map[string]stepRow {
+func operationSteps(nodes metadata.Nodes) map[string]stepRow {
 	return map[string]stepRow{
 		string(apiv1.OpUserDelete):  {run: principalDeletion(nodes, entity.PrincipalUser), progress: deletionProgress},
 		string(apiv1.OpGroupDelete): {run: principalDeletion(nodes, entity.PrincipalGroup), progress: deletionProgress},
@@ -33,18 +33,18 @@ func operationSteps(nodes kvstore.Nodes) map[string]stepRow {
 // decision: a principal that is not marked, a target that names no
 // principal of kind, and a user whose record names a secret sealed for
 // another holder or as another kind, or one whose current version does not
-// decode (kvstore.ErrSecretUndecodable), fail the operation rather than
+// decode (metadata.ErrSecretUndecodable), fail the operation rather than
 // retry it: only the mark marks, the running operation holds its target,
 // refusing the deletion that could mark it, a secret keeps the kind and
 // owner of its current version, and nothing but a direct edit of the store
 // repairs a version that does not decode, so none changes on a retry. The
-// user stays marked, as kvstore's ownSecrets decision says. Every other
+// user stays marked, as metadata's ownSecrets decision says. Every other
 // error, kv.ErrTooLarge included, is retried on the runner's backoff, since
 // a failed deletion is never resumed and would leave the principal marked
 // and half-deleted; and a batch's size can change between turns, as its
 // quota drop reads every share. Fail a batch too large for one transaction
 // only if a batch is ever bounded by its key budget alone.
-func principalDeletion(nodes kvstore.Nodes, kind entity.PrincipalKind) step.Step {
+func principalDeletion(nodes metadata.Nodes, kind entity.PrincipalKind) step.Step {
 	target := entity.ResourceUser
 	if kind == entity.PrincipalGroup {
 		target = entity.ResourceGroup
@@ -82,7 +82,7 @@ func deletionProgress(context.Context, entity.Operation) apiv1.Progress {
 //
 // decision: a share that is not being removed, and a target that names no
 // share, fail the operation rather than retry it, as a principal's deletion
-// does. kvstore.ErrRemovalOrder, a step asked for before the removal reached
+// does. metadata.ErrRemovalOrder, a step asked for before the removal reached
 // it, is retried, as is every other error.
 func (n *Node) shareDeletion(ctx context.Context, op entity.Operation) (step.StepResult, error) {
 	if op.Target.Kind != entity.ResourceShare || len(op.Target.ID) != len(entity.ShareID{}) {
@@ -168,7 +168,7 @@ func (n *Node) dropFiles(ctx context.Context, id entity.ShareID) (moved bool, er
 // failInvalid has an invalid argument from the store, or a secret version
 // that does not decode, fail the operation.
 func failInvalid(err error) error {
-	if se, ok := errors.AsType[*merrs.StoreError](err); (ok && se.Code == merrs.ErrInvalidArgument) || errors.Is(err, kvstore.ErrSecretUndecodable) {
+	if se, ok := errors.AsType[*merrs.StoreError](err); (ok && se.Code == merrs.ErrInvalidArgument) || errors.Is(err, metadata.ErrSecretUndecodable) {
 		return fmt.Errorf("%w: %w", step.ErrStepFailed, err)
 	}
 	return err

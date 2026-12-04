@@ -19,8 +19,8 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/auth/sid"
 	"github.com/cubbit/dittofs/pkg/identity"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
@@ -247,7 +247,7 @@ func (s *Server) pacSIDs(ctx context.Context, v *pac.KerbValidationInfo) (sids, 
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: installation: %w", vfserr.ErrUnavailable, err)
 	}
-	if !ntSID(logon, 21) || bytes.Equal(sidBytes(logon), kvstore.DomainSID(in.ID)) {
+	if !ntSID(logon, 21) || bytes.Equal(sidBytes(logon), metadata.DomainSID(in.ID)) {
 		return nil, nil, logonFailure("a PAC whose logon domain is not a domain's, or is the installation's")
 	}
 	var all []sidMember
@@ -281,7 +281,7 @@ func (s *Server) filterSIDs(ctx context.Context, logon, user identity.SID, all [
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: installation: %w", vfserr.ErrUnavailable, err)
 	}
-	own, logonBin := kvstore.DomainSID(in.ID), sidBytes(logon)
+	own, logonBin := metadata.DomainSID(in.ID), sidBytes(logon)
 	for _, m := range all {
 		// decision: a SID's deny-only bit is read before its enabled bit:
 		// Windows writes a deny-only group with SE_GROUP_ENABLED clear, so

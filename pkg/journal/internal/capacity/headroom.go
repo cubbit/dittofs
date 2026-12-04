@@ -282,6 +282,25 @@ func (h *Headroom) Admit(c RecordClass) (Draw, error) {
 
 	h.mu.Lock()
 	free := total - recordsOf(h.drawn.Load())
+	// decision: an Offloaded record is answered not-appendable wherever the
+	// drawing side is below half — the exhaustion leg included, which is
+	// itself below half — never refused, so a report always marks and its
+	// extents become evictable at once: refusing it would stall offload at
+	// the one journal state that most needs the space its releases return.
+	// The dropped record costs a redundant upload after a crash, never
+	// content, the safe direction. The exhaustion leg joins the comparison
+	// explicitly — free at the reserve is below half whatever the size —
+	// so a degenerate drawing side, where half rounds to zero, answers it
+	// here too rather than falling to the refusal below, and exactly half
+	// stays appendable as everywhere else: below half is the rule, and half
+	// itself is not below. Overturned by a workload where the redundant
+	// uploads after a crash below half show up.
+	if c == Offloaded && (free <= h.reserve || free-h.reserve < half) {
+		h.mu.Unlock()
+		// The bits are set in memory only; no record is appended and
+		// nothing is drawn.
+		return Draw{Append: false}, nil
+	}
 	switch {
 	case free <= h.reserve:
 		// Exhausted for this class: only the open reserve is left, which
@@ -294,17 +313,11 @@ func (h *Headroom) Admit(c RecordClass) (Draw, error) {
 		h.mu.Unlock()
 		return Draw{}, refuseHeadroom(1)
 	case free-h.reserve < half:
-		// Below half the drawing side: what frees nothing is refused, and
-		// an Offloaded record is answered not-appendable.
+		// Below half the drawing side: what frees nothing is refused.
 		switch c {
 		case Hold, Stamp, CloneTarget:
 			h.mu.Unlock()
 			return Draw{}, refuseHeadroom(1)
-		case Offloaded:
-			h.mu.Unlock()
-			// The bits are set in memory only; no record is appended and
-			// nothing is drawn.
-			return Draw{Append: false}, nil
 		}
 	}
 	h.drawn.Add(RecordCharge)

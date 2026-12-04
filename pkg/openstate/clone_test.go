@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 )
 
 // cloned runs a clone's first phase of src's first 4 KiB onto dst, as the
@@ -16,13 +16,13 @@ import (
 func (f *fixture) cloned(t *testing.T, src, dst FileKey) CloneSource {
 	t.Helper()
 	ex := f.fs.Store.Existence()
-	failed, err := ex.Commit(ctx, []kvstore.PendingExistence{{Share: src.Share, File: src.ID,
-		Ops: []kvstore.PendingOp{{Kind: kvstore.OpWrite, Version: entity.VersionOf(1), Extent: entity.ExtentOf(0, 4096)}}}}, nil)
+	failed, err := ex.Commit(ctx, []metadata.PendingExistence{{Share: src.Share, File: src.ID,
+		Ops: []metadata.PendingOp{{Kind: metadata.OpWrite, Version: entity.VersionOf(1), Extent: entity.ExtentOf(0, 4096)}}}}, nil)
 	if err == nil {
 		err = failed[src.ID]
 	}
 	if err == nil {
-		err = ex.Clone(ctx, kvstore.CloneOp{Share: dst.Share, File: dst.ID, Version: entity.VersionOf(5),
+		err = ex.Clone(ctx, metadata.CloneOp{Share: dst.Share, File: dst.ID, Version: entity.VersionOf(5),
 			Spec: entity.CloneSpec{SrcShare: src.Share, Src: src.ID, Len: 4096}}, nil)
 	}
 	if err != nil {

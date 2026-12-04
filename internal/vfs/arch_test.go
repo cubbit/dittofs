@@ -121,7 +121,7 @@ func TestArchitectureCheckReportsEachSeededViolation(t *testing.T) {
 		"controlplane.go: calls ControlPlane",
 		"cpview.go: calls ControlPlane",
 		"grpc.go: imports network code google.golang.org/grpc",
-		"lockorder/store.go: imports " + module + "pkg/metadata/kvstore below its declared reads",
+		"lockorder/store.go: imports " + module + "pkg/metadata below its declared reads",
 		"methodvalue.go: calls Authorize outside authz",
 		"network.go: imports network code net",
 		"pkgadapter.go: imports an adapter, " + module + "pkg/adapter/nfs",

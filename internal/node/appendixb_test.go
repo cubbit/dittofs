@@ -16,9 +16,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cubbit/dittofs/internal/node/api/apisettings"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/settings"
 )
 
@@ -342,7 +342,7 @@ func TestAppendixBRFC23Rows(t *testing.T) {
 // tableStore is a fresh in-memory control plane the check reads a table
 // through: Read over it, with no row, gives every section's defaults, and
 // Check inside its Write judges a probe write.
-func tableStore(t *testing.T) *kvstore.Store {
+func tableStore(t *testing.T) *metadata.Store {
 	t.Helper()
 	db, err := badgerkv.Open(badgerkv.Options{})
 	if err != nil {
@@ -353,10 +353,10 @@ func tableStore(t *testing.T) *kvstore.Store {
 			t.Errorf("close the KV: %v", err)
 		}
 	})
-	if err := kvstore.Init(t.Context(), db, uuid.New()); err != nil {
+	if err := metadata.Init(t.Context(), db, uuid.New()); err != nil {
 		t.Fatalf("init the store: %v", err)
 	}
-	st, err := kvstore.Open(t.Context(), db)
+	st, err := metadata.Open(t.Context(), db)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -398,7 +398,7 @@ var sectionSeeds = []entity.Setting{
 
 // putBeneathCheck writes row straight to the store at the current schema,
 // as no write through Check could, to stand up a section or plant a value.
-func putBeneathCheck(t *testing.T, st *kvstore.Store, row entity.Setting) {
+func putBeneathCheck(t *testing.T, st *metadata.Store, row entity.Setting) {
 	t.Helper()
 	row.Schema = settings.Versions()[entity.FormatSettings].Max
 	err := st.ControlPlane().Write(t.Context(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
@@ -438,7 +438,7 @@ type tableKey struct {
 // skip one; an At and a PerThing at one scope accept the same kind, so the
 // probe cannot tell them apart. Withdraw the probe for a Table.Keys() export
 // if a section is declared that no seed row can stand up.
-func tableKeys(t *testing.T, st *kvstore.Store, tb settings.Table) []tableKey {
+func tableKeys(t *testing.T, st *metadata.Store, tb settings.Table) []tableKey {
 	t.Helper()
 	err := st.ControlPlane().Write(t.Context(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
 		return tx.PutSecret(seedCredential, 0)

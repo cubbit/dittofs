@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,11 +23,11 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/raw"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/sim"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -73,7 +74,7 @@ func TestCompose(t *testing.T) {
 
 // wiring is what composed built.
 type wiring struct {
-	fs    *kvstoretest.FS
+	fs    *metadatatest.FS
 	table *openstate.Table
 	deps  engine.Deps
 	e     *engine.Engine
@@ -91,7 +92,7 @@ func composed(t *testing.T) wiring {
 // composedWith is composed over the host's tracer, nil for none.
 func composedWith(t *testing.T, tr trace.Tracer) wiring {
 	t.Helper()
-	fs := kvstoretest.NewFS(t, func(tb testing.TB) kv.KV {
+	fs := metadatatest.NewFS(t, func(tb testing.TB) kv.KV {
 		db, err := badgerkv.Open(badgerkv.Options{})
 		if err != nil {
 			tb.Fatal(err)
@@ -145,7 +146,7 @@ func (f *failingClose) Close(ctx context.Context) error {
 }
 
 // epoch is the node epoch the store records for node.
-func epoch(t *testing.T, s *kvstore.Store) uint64 {
+func epoch(t *testing.T, s *metadata.Store) uint64 {
 	t.Helper()
 	rec, _, err := s.Nodes().Node(t.Context(), node)
 	if err != nil {
@@ -390,10 +391,10 @@ func TestComposeAdaptsTheTracerToTheJournal(t *testing.T) {
 // simulated beneath the journal, a record is written and synced, the power
 // lost, and the record's bytes flipped on disk. Opened with the mark its
 // sync returned, the journal knows the record was acknowledged and does not
-// cut it as a torn tail: it refuses the open, as it does for every lost
-// synced tail until its reconcile can recover what the record held. Opened
-// with no marks, the same directory opens with the record cut and no loss
-// reported, which is the open the engine made before it passed the marks.
+// cut it as a torn tail: it opens with the record recovered as a synced loss,
+// which the engine serves as Lost. Opened with no marks, the same directory
+// opens with the record cut and no loss reported, which is the open the
+// engine made before it passed the marks.
 func TestComposeOpensTheJournalWithItsMarks(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -463,7 +464,7 @@ func TestComposeOpensTheJournalWithItsMarks(t *testing.T) {
 			}
 			// The crash closed every file the seam served, so the journal
 			// the wiring opens takes the seam's storage as it is now.
-			fs := kvstoretest.NewFS(t, func(tb testing.TB) kv.KV {
+			fs := metadatatest.NewFS(t, func(tb testing.TB) kv.KV {
 				db, err := badgerkv.Open(badgerkv.Options{})
 				if err != nil {
 					tb.Fatal(err)
@@ -482,17 +483,17 @@ func TestComposeOpensTheJournalWithItsMarks(t *testing.T) {
 
 			ej, err := d.Open(ctx, dir, journal.Version{}, id, marks)
 			if c.marks {
-				if err == nil {
-					_ = ej.Close()
+				if err != nil {
+					t.Fatalf("Open with the sync's mark = %v, want the journal open with the record recovered as lost", err)
 				}
-				// Many refusals wrap ErrOpenRefused, so the check names the
-				// lost tail's own: the acknowledged record, by its segment,
-				// sequence and end, which only the mark the sync returned
-				// carries to the journal.
-				m := synced[0]
-				lost := fmt.Sprintf("segment %d: the sync's acknowledged record, sequence %d ending at %d, verifies nowhere", m.Segment, m.Sequence, m.Offset)
-				if !errors.Is(err, journal.ErrOpenRefused) || !strings.Contains(err.Error(), lost) {
-					t.Fatalf("Open with the sync's mark = %v, want ErrOpenRefused naming %q", err, lost)
+				defer func() { _ = ej.Close() }()
+				// Only the mark the sync returned proves the record synced, so
+				// only it turns the flipped record into a synced loss of its
+				// file, which the engine's replay reads as Lost.
+				if !slices.ContainsFunc(ej.Stats().Losses, func(l journal.LossEvent) bool {
+					return l.File == file && l.Synced
+				}) {
+					t.Fatalf("Open with the sync's mark reported losses %+v, want a synced loss of the flipped record's file", ej.Stats().Losses)
 				}
 				return
 			}
@@ -512,7 +513,7 @@ func TestComposeOpensTheJournalWithItsMarks(t *testing.T) {
 // logged there, with its journal and key, when the journal's marks are read.
 func TestComposeLogsASkippedMarkToTheEnginesLogger(t *testing.T) {
 	var db kv.KV
-	fs := kvstoretest.NewFS(t, func(tb testing.TB) kv.KV {
+	fs := metadatatest.NewFS(t, func(tb testing.TB) kv.KV {
 		var err error
 		if db, err = badgerkv.Open(badgerkv.Options{}); err != nil {
 			tb.Fatal(err)
@@ -522,7 +523,7 @@ func TestComposeLogsASkippedMarkToTheEnginesLogger(t *testing.T) {
 	})
 	j := [16]byte{'j'}
 	// J‖journal‖sm then one byte where the stream's four belong: J is 0x2e
-	// and sm 0x01, as kvstore's golden test pins them.
+	// and sm 0x01, as metadata's golden test pins them.
 	key := append(append([]byte{0x2e}, j[:]...), 0x01, 7)
 	if err := db.Update(t.Context(), func(tx kv.Txn) error { return tx.Set(key, []byte{1}) }); err != nil {
 		t.Fatalf("store the malformed mark key: %v", err)

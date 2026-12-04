@@ -3,56 +3,40 @@ package bootstrap
 import (
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"net"
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 
+	"github.com/cubbit/dittofs/internal/keyfile"
+	"github.com/cubbit/dittofs/internal/kmip"
 	"github.com/cubbit/dittofs/pkg/keyprovider"
 )
 
-// passphraseVar names the variable, in the environment Validate is given,
-// that holds the passphrase unwrapping the local key files.
-const passphraseVar = "DITTOFS_ENCRYPTION_PASSPHRASE"
-
-// providerLoader loads one role's key provider from its configuration and
-// a passphrase. Tests of every rule but the key files hand Validate a
-// loader that unwraps nothing, so no test does an argon2 pass it does not
-// need.
-type providerLoader func(
-	ctx context.Context,
-	cfg keyprovider.Config,
-	passphrase string,
-) (keyprovider.KeyProvider, error)
+// keyFileLimit is the most validate reads of a key file or a KMIP PEM file,
+// each a few KiB, so a large regular file named there is not read whole.
+const keyFileLimit = 64 << 10
 
 // Validate refuses a bootstrap whose facts cannot make one node: a role
 // missing, both roles naming one wrapping key, a listener off loopback with
 // no certificate, a socket path no operating system could bind, a state
 // directory another user could replace. It reads the bootstrap, the
 // directories the environ argument names and the key files the bootstrap
-// names; it creates nothing.
+// names; it creates nothing. It unwraps no key and calls no key server, so
+// it needs no passphrase and ctx is not used: a wrong passphrase, or a key
+// the server no longer holds, is the start's refusal.
 //
 // Every refusal is a line of the load's report, <where>: <key>: <rule>, and
 // all are collected in one error.
 func (b *Bootstrap) Validate(ctx context.Context, environ []string) error {
-	return b.validate(ctx, environ, keyprovider.NewProviderWithPassphrase, processUser())
-}
-
-// validate is Validate with its inputs from the host passed in: the loader
-// of the key providers, and node, the user id the state directory may
-// belong to besides root.
-func (b *Bootstrap) validate(
-	ctx context.Context,
-	environ []string,
-	load providerLoader,
-	node uint32,
-) error {
 	var rep report
 
 	b.validateFacts(&rep)
-	b.validateKeys(ctx, environ, load, &rep)
-	b.validateDirs(lookupDirs(environ), node, &rep)
+	b.validateKeys(&rep)
+	b.validateDirs(lookupDirs(environ), processUser(), &rep)
 
 	if len(rep) == 0 {
 		return nil
@@ -192,89 +176,204 @@ func (b *Bootstrap) validateSocket(rep *report) {
 	}
 }
 
-// validateKeys loads both roles' wrapping keys and refuses two roles that
-// name one: a leaked key would then open both kinds of secret. A copied key
-// file and a link to one hold the same key, so the keys are compared by the
-// current key ID the provider reports, not by path.
+// validateKeys refuses two roles that name one wrapping key, since a leaked
+// key would then open both kinds of secret, and a key the start would refuse
+// with no passphrase and no server: a field kmip needs left empty, a file
+// that cannot be read, a key file with no ID, a retired key that is the
+// current one or another retired one.
 //
-// A provider's error is turned into a fixed phrase by its sentinel, never
-// printed, so no path and no passphrase reach a report. Each provider is
-// closed as soon as its key ID is read, a load that fails after the first
-// one included: Close zeroes the key material.
-func (b *Bootstrap) validateKeys(
-	ctx context.Context,
-	environ []string,
-	load providerLoader,
-	rep *report,
-) {
-	passphrase := environMap(environ)[passphraseVar]
-
-	protocol, protocolOK := b.roleKeyID(ctx, "protocol", b.Keys.Protocol, passphrase, load, rep)
-	storage, storageOK := b.roleKeyID(ctx, "storage", b.Keys.Storage, passphrase, load, rep)
+// decision: keys are compared by ID without unwrapping them, so a copied key
+// file and a link to one are one key, as the start sees them. A local key is
+// the master_key_id its file records; a kmip key is its key_uid at its
+// endpoint, since the server names the key.
+func (b *Bootstrap) validateKeys(rep *report) {
+	protocol, protocolOK := b.roleKeyID("protocol", b.Keys.Protocol, rep)
+	storage, storageOK := b.roleKeyID("storage", b.Keys.Storage, rep)
 
 	if protocolOK && storageOK && protocol == storage {
 		rep.add(b.whereOf(), "keys.storage.kind", "names the same key as keys.protocol")
 	}
 }
 
-// roleKeyID loads one role's key and returns its current key ID, false when
-// the role's key is refused.
-func (b *Bootstrap) roleKeyID(
-	ctx context.Context,
-	role string,
-	k WrappingKey,
-	passphrase string,
-	load providerLoader,
-	rep *report,
-) (string, bool) {
+// roleKeyID returns one role's key as its kind and ID, false when the
+// role's key is refused.
+func (b *Bootstrap) roleKeyID(role string, k WrappingKey, rep *report) (string, bool) {
 	where := b.whereOf()
-	key := "keys." + role + "." + string(k.Kind)
+	key := "keys." + role + "."
 
-	switch {
-	case k.Kind == "":
-		rep.add(where, "keys."+role+".kind", "required")
+	switch k.Kind {
+	case keyprovider.KindLocal:
+		key += "local."
+
+		if k.Local.File == "" {
+			rep.add(where, key+"file", "required with local")
+
+			return "", false
+		}
+
+		raw, rule := readKeyFile(k.Local.File)
+		if rule != "" {
+			rep.add(where, key+"file", rule)
+
+			return "", false
+		}
+
+		id, err := keyfile.MasterKeyID(raw)
+		if err != nil {
+			rep.add(where, key+"file", "the key file is corrupt")
+
+			return "", false
+		}
+
+		// A retired file that cannot be read only loses its blocks at the
+		// start, which warns and goes on, so it passes here too.
+		var retired []string
+
+		for _, f := range k.Local.RetiredFiles {
+			if raw, rule := readKeyFile(f); rule == "" {
+				if id, err := keyfile.MasterKeyID(raw); err == nil {
+					retired = append(retired, id)
+				}
+			}
+		}
+
+		if !retiredApart(where, key+"retired_files", id, retired, rep) {
+			return "", false
+		}
+
+		return string(k.Kind) + "\x00" + id, true
+	case keyprovider.KindKMIP:
+		key += "kmip."
+
+		if !kmipFiles(where, key, k, rep) {
+			return "", false
+		}
+
+		uids := k.KMIP.RetiredKeyUIDs
+		if !retiredApart(where, key+"retired_key_uids", k.KMIP.KeyUID, uids, rep) {
+			return "", false
+		}
+
+		return string(k.Kind) + "\x00" + k.KMIP.Endpoint + "\x00" + k.KMIP.KeyUID, true
+	case "":
+		rep.add(where, key+"kind", "required")
 
 		return "", false
-	case k.Kind == keyprovider.KindLocal && k.Local.File == "":
-		rep.add(where, key+".file", "required with local")
+	default:
+		rep.add(where, key+"kind", "must be local or kmip")
 
 		return "", false
-	case k.Kind == keyprovider.KindLocal:
-		key += ".file"
-	case k.Kind == keyprovider.KindKMIP && k.KMIP.ServerCA == "":
-		rep.add(where, key+".server_ca", "required with kmip")
-
-		return "", false
-	case k.Kind == keyprovider.KindKMIP:
-		key += ".endpoint"
 	}
-
-	p, err := load(ctx, k.Provider(), passphrase)
-	if err != nil {
-		rep.add(where, key, loadRule(err))
-
-		return "", false
-	}
-
-	id := p.CurrentMasterKeyID()
-
-	_ = p.Close()
-
-	return id, true
 }
 
-// loadRule names why a key did not load with a fixed phrase.
-func loadRule(err error) string {
-	switch {
-	case errors.Is(err, keyprovider.ErrPassphraseMissing):
-		return "the passphrase is unset"
-	case errors.Is(err, keyprovider.ErrUnwrapFailed):
-		return "the key file does not unwrap"
-	case errors.Is(err, keyprovider.ErrKeyFileCorrupt):
-		return "the key file is corrupt"
-	default:
-		return "the key does not load"
+// kmipFiles refuses a kmip key with a field the start needs left empty, a
+// named file that cannot be read, or a certificate pair and server CA that
+// make no TLS configuration; it reports whether the key passed.
+func kmipFiles(where, key string, k WrappingKey, rep *report) bool {
+	ok := true
+
+	for _, f := range []struct{ name, value string }{
+		{"endpoint", k.KMIP.Endpoint},
+		{"key_uid", k.KMIP.KeyUID},
+		{"client_cert", k.KMIP.ClientCert},
+		{"client_key", k.KMIP.ClientKey},
+		{"server_ca", k.KMIP.ServerCA},
+	} {
+		if f.value == "" {
+			rep.add(where, key+f.name, "required with kmip")
+
+			ok = false
+		}
 	}
+
+	if !ok {
+		return false
+	}
+
+	var files [3][]byte
+
+	for i, f := range []struct{ name, path string }{
+		{"client_cert", k.KMIP.ClientCert},
+		{"client_key", k.KMIP.ClientKey},
+		{"server_ca", k.KMIP.ServerCA},
+	} {
+		raw, rule := readKeyFile(f.path)
+		if rule != "" {
+			rep.add(where, key+f.name, rule)
+
+			ok = false
+		}
+
+		files[i] = raw
+	}
+
+	if !ok {
+		return false
+	}
+
+	if _, err := kmip.TLSConfig(files[0], files[1], files[2]); err != nil {
+		rep.add(where, strings.TrimSuffix(key, "."),
+			"client_cert, client_key and server_ca make no TLS configuration")
+
+		return false
+	}
+
+	return true
+}
+
+// retiredApart refuses retired IDs that hold the current one or one another,
+// as the start does: two keys under one ID leave which one opens a block to
+// chance. It reports whether they passed.
+func retiredApart(where, key, current string, retired []string, rep *report) bool {
+	seen := map[string]bool{current: true}
+
+	for _, id := range retired {
+		if seen[id] {
+			if id == current {
+				rep.add(where, key, "holds the current key")
+			} else {
+				rep.add(where, key, "holds one key twice")
+			}
+
+			return false
+		}
+
+		seen[id] = true
+	}
+
+	return true
+}
+
+// readKeyFile reads at most keyFileLimit bytes of the file at path, and
+// returns a fixed phrase, never the path or the error, when it cannot.
+func readKeyFile(path string) ([]byte, string) {
+	// Opened without blocking, a FIFO answers the open instead of holding it
+	// until a writer comes, and is then refused as no regular file.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, "cannot be read"
+	}
+
+	// The file is only read, so its close has nothing to report.
+	defer func() {
+		_ = f.Close()
+	}()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, "cannot be read"
+	}
+
+	if !info.Mode().IsRegular() {
+		return nil, "is not a regular file"
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(f, keyFileLimit))
+	if err != nil {
+		return nil, "cannot be read"
+	}
+
+	return raw, ""
 }
 
 // validateDirs refuses the two directories when another user could replace

@@ -12,10 +12,10 @@ import (
 
 	"github.com/cubbit/dittofs/internal/vfs/contenttest"
 
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -55,7 +55,7 @@ func newQuotas(t *testing.T) (*attrs, *quotaSink) {
 }
 
 // limit sets a hard limit on target in the share; a zero one deletes it.
-func (s *attrs) limit(t *testing.T, target kvstore.QuotaTarget, l entity.Limit) {
+func (s *attrs) limit(t *testing.T, target metadata.QuotaTarget, l entity.Limit) {
 	t.Helper()
 	s.must(t, errOf(s.cp.SetQuota(t.Context(), s.share, entity.Quota{Principal: target.Principal, Project: target.Project, Hard: l}, quotaVersion(t, s.cp, s.share, target))))
 }
@@ -77,7 +77,7 @@ func TestAWriteHoldsItsReservationUntilDone(t *testing.T) {
 	ctx := t.Context()
 	h := s.file(t, "f", s.alice.Principal, 0o666)
 	alice := proven(s.alice.Principal, inLab)
-	s.limit(t, kvstore.QuotaTarget{Principal: s.alice.Principal}, entity.Limit{Bytes: 10})
+	s.limit(t, metadata.QuotaTarget{Principal: s.alice.Principal}, entity.Limit{Bytes: 10})
 	_, err := s.Write(ctx, alice, vfs.Anonymous(h), 0, []byte("0123456789"), vfs.Unstable)
 	s.must(t, err)
 	if _, err := s.Write(ctx, alice, vfs.Anonymous(h), 0, []byte("abcdefghij"), vfs.Unstable); err != nil {
@@ -90,7 +90,7 @@ func TestAWriteHoldsItsReservationUntilDone(t *testing.T) {
 	// writes' Dones: room for one byte more is then room for the byte, the
 	// reservations no longer counted beside the charge.
 	s.must(t, s.engine.CommitExistence(ctx, h.Share(), fileOf(h)))
-	s.limit(t, kvstore.QuotaTarget{Principal: s.alice.Principal}, entity.Limit{Bytes: 11})
+	s.limit(t, metadata.QuotaTarget{Principal: s.alice.Principal}, entity.Limit{Bytes: 11})
 	if _, err := s.Write(ctx, alice, vfs.Anonymous(h), 10, []byte("x"), vfs.Unstable); err != nil {
 		t.Errorf("the byte once the reservations were released by Done: %v", err)
 	}
@@ -107,13 +107,13 @@ func TestARefusedWriteHoldsNoReservation(t *testing.T) {
 	// was set, so open state admits it and the flag refuses it at step 5.
 	pc := s.smb(t, "pc", s.alice.Principal)
 	ref := s.opener(t, pc, "frozen", entity.ReadData|entity.WriteData)
-	_, err := s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, frozen, entity.Attrs{}.WithFlags(entity.FlagImmutable))
+	_, err := s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, frozen, entity.Attrs{}.WithFlags(entity.FlagImmutable), nil, nil)
 	s.must(t, err)
 	who := openstate.Caller{Client: pc.Client, Principal: s.alice.Principal, Caps: vfs.SMBCaps}
 	_, err = s.tab.Opens().Open(ctx, who, keyOf(s.record(t, leased)), openstate.OpenRequest{Access: entity.ReadData | entity.WriteData,
 		Want: openstate.GrantRead | openstate.GrantWrite, Lease: openstate.LeaseKey{1}})
 	s.must(t, err)
-	s.limit(t, kvstore.QuotaTarget{Principal: s.alice.Principal}, entity.Limit{Bytes: 5})
+	s.limit(t, metadata.QuotaTarget{Principal: s.alice.Principal}, entity.Limit{Bytes: 5})
 	bob, alice := proven(s.bob.Principal, inLab), proven(s.alice.Principal, inLab)
 	if _, err := s.Write(ctx, bob, vfs.Anonymous(leased), 0, []byte("12345"), vfs.Unstable); !errors.Is(err, vfs.ErrDelay) {
 		t.Fatalf("a write under another client's lease: %v, want ErrDelay", err)
@@ -136,20 +136,20 @@ func TestAWriteIsRefusedByEachScopeInTurn(t *testing.T) {
 	ctx := t.Context()
 	staff := entity.Group{Principal: entity.NewGroup(), Name: "staff", IDs: entity.ProtocolIDs{{Scheme: entity.SchemeGID, Value: "2000"}, {Scheme: entity.SchemeSID, Value: "sid-staff"}}}
 	s.must(t, errOf(s.cp.PutGroup(ctx, staff, 0, entity.Alloc{})))
-	tree, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "tree", kvstore.Dir(0o777))
+	tree, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "tree", metadata.Dir(0o777))
 	project, err := s.fs.Store.Files().SetProject(ctx, s.fs.Admin, tree)
 	s.must(t, err)
-	h, _ := s.fs.Create(t, s.fs.Admin, tree, "f", kvstore.Regular(0o666))
-	_, err = s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithOwner(s.alice.Principal).WithGroup(staff.Principal))
+	h, _ := s.fs.Create(t, s.fs.Admin, tree, "f", metadata.Regular(0o666))
+	_, err = s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithOwner(s.alice.Principal).WithGroup(staff.Principal), nil, nil)
 	s.must(t, err)
 	scopes := []struct {
 		scope  vfs.QuotaScope
-		target kvstore.QuotaTarget
+		target metadata.QuotaTarget
 	}{
-		{vfs.QuotaShare, kvstore.QuotaTarget{}},
-		{vfs.QuotaProject, kvstore.QuotaTarget{Project: project}},
-		{vfs.QuotaUser, kvstore.QuotaTarget{Principal: s.alice.Principal}},
-		{vfs.QuotaGroup, kvstore.QuotaTarget{Principal: staff.Principal}},
+		{vfs.QuotaShare, metadata.QuotaTarget{}},
+		{vfs.QuotaProject, metadata.QuotaTarget{Project: project}},
+		{vfs.QuotaUser, metadata.QuotaTarget{Principal: s.alice.Principal}},
+		{vfs.QuotaGroup, metadata.QuotaTarget{Principal: staff.Principal}},
 	}
 	for _, sc := range scopes {
 		s.limit(t, sc.target, entity.Limit{Bytes: 4})
@@ -181,25 +181,25 @@ func TestAWriteIsRefusedByEachScopeInTurn(t *testing.T) {
 func TestStatFSInsideAProjectReportsTheTighter(t *testing.T) {
 	s, _ := newQuotas(t)
 	ctx := t.Context()
-	tree, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "tree", kvstore.Dir(0o777))
+	tree, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "tree", metadata.Dir(0o777))
 	project, err := s.fs.Store.Files().SetProject(ctx, s.fs.Admin, tree)
 	s.must(t, err)
-	s.fs.Create(t, s.fs.Admin, tree, "f", kvstore.Regular(0o644))
-	s.limit(t, kvstore.QuotaTarget{}, entity.Limit{Bytes: 1 << 30, Files: 3})
-	s.limit(t, kvstore.QuotaTarget{Project: project}, entity.Limit{Bytes: 100, Files: 1000})
+	s.fs.Create(t, s.fs.Admin, tree, "f", metadata.Regular(0o644))
+	s.limit(t, metadata.QuotaTarget{}, entity.Limit{Bytes: 1 << 30, Files: 3})
+	s.limit(t, metadata.QuotaTarget{Project: project}, entity.Limit{Bytes: 100, Files: 1000})
 	admin := proven(s.fs.Admin.Principal, inLab)
 	info, err := s.StatFS(ctx, admin, tree)
 	if err != nil || info.Quota.Hard.Bytes != 100 || info.Quota.Hard.Files != 3 || info.Usage.Files != 3 {
 		t.Errorf("StatFS inside the project: %+v, %v; want its 100 bytes and the share's 3 files of 3", info, err)
 	}
-	s.limit(t, kvstore.QuotaTarget{Project: project}, entity.Limit{Files: 1})
+	s.limit(t, metadata.QuotaTarget{Project: project}, entity.Limit{Files: 1})
 	if info, err := s.StatFS(ctx, admin, tree); err != nil || info.Quota.Hard.Bytes != 1<<30 || info.Quota.Hard.Files != 1 || info.Usage.Files != 2 {
 		t.Errorf("StatFS inside a project limiting files alone: %+v, %v; want the share's bytes and its 2 files of 1", info, err)
 	}
 	if info, err := s.StatFS(ctx, admin, s.fs.Root); err != nil || info.Quota.Hard.Files != 3 {
 		t.Errorf("StatFS outside the project: %+v, %v; want the share's", info, err)
 	}
-	s.limit(t, kvstore.QuotaTarget{Project: project}, entity.Limit{})
+	s.limit(t, metadata.QuotaTarget{Project: project}, entity.Limit{})
 	if info, err := s.StatFS(ctx, admin, tree); err != nil || info.Quota.Hard.Bytes != 1<<30 || info.Quota.Hard.Files != 3 {
 		t.Errorf("StatFS inside the project once its quota is deleted: %+v, %v; want the share's", info, err)
 	}
@@ -212,16 +212,16 @@ func TestStatFSInsideAProjectReportsTheTighter(t *testing.T) {
 func TestACreateChargesTheNewFilesOwner(t *testing.T) {
 	s, _ := newQuotas(t)
 	ctx := t.Context()
-	dir, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "hers", kvstore.Dir(0o777))
+	dir, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "hers", metadata.Dir(0o777))
 	files := s.fs.Store.Files()
-	_, err := files.SetAttrs(ctx, s.fs.Admin, dir, entity.Attrs{}.WithOwner(s.alice.Principal))
+	_, err := files.SetAttrs(ctx, s.fs.Admin, dir, entity.Attrs{}.WithOwner(s.alice.Principal), nil, nil)
 	s.must(t, err)
 	bob := proven(s.bob.Principal, inLab)
 	regular := vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: entity.Attrs{}.WithMode(0o644)}
 	_, err = s.Create(ctx, bob, dir, []byte("first"), regular)
 	s.must(t, err)
-	s.limit(t, kvstore.QuotaTarget{Principal: s.bob.Principal}, entity.Limit{Files: 1})
-	s.limit(t, kvstore.QuotaTarget{Principal: s.alice.Principal}, entity.Limit{Files: 100})
+	s.limit(t, metadata.QuotaTarget{Principal: s.bob.Principal}, entity.Limit{Files: 1})
+	s.limit(t, metadata.QuotaTarget{Principal: s.alice.Principal}, entity.Limit{Files: 100})
 	usage := func(p entity.Principal) entity.Usage {
 		u, err := s.fs.Store.Capacity().PrincipalUsage(ctx, s.share, p)
 		s.must(t, err)
@@ -243,15 +243,15 @@ func TestACreateChargesTheNewFilesOwner(t *testing.T) {
 	// directory is setgid, and admitted before.
 	staff := entity.Group{Principal: entity.NewGroup(), Name: "staff", IDs: entity.ProtocolIDs{{Scheme: entity.SchemeGID, Value: "2000"}, {Scheme: entity.SchemeSID, Value: "sid-staff"}}}
 	s.must(t, errOf(s.cp.PutGroup(ctx, staff, 0, entity.Alloc{})))
-	shared, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "shared", kvstore.Dir(0o777))
-	_, err = files.SetAttrs(ctx, s.fs.Admin, shared, entity.Attrs{}.WithGroup(staff.Principal))
+	shared, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "shared", metadata.Dir(0o777))
+	_, err = files.SetAttrs(ctx, s.fs.Admin, shared, entity.Attrs{}.WithGroup(staff.Principal), nil, nil)
 	s.must(t, err)
-	s.limit(t, kvstore.QuotaTarget{Principal: staff.Principal}, entity.Limit{Files: 1})
+	s.limit(t, metadata.QuotaTarget{Principal: staff.Principal}, entity.Limit{Files: 1})
 	alice := proven(s.alice.Principal, inLab)
 	if _, err := s.Create(ctx, alice, shared, []byte("plain"), regular); err != nil {
 		t.Errorf("a create charged to alice's own group: %v", err)
 	}
-	_, err = files.SetAttrs(ctx, s.fs.Admin, shared, entity.Attrs{}.WithMode(0o2777))
+	_, err = files.SetAttrs(ctx, s.fs.Admin, shared, entity.Attrs{}.WithMode(0o2777), nil, nil)
 	s.must(t, err)
 	if _, err := s.Create(ctx, alice, shared, []byte("setgid"), regular); quotaScope(err) != vfs.QuotaGroup {
 		t.Errorf("a create in a setgid directory of a full group: %v, want ErrQuota (QuotaGroup)", err)
@@ -267,7 +267,7 @@ func TestAWriteReservesTheHolesItFills(t *testing.T) {
 	ctx := t.Context()
 	alice := proven(s.alice.Principal, inLab)
 	data := bytes.Repeat([]byte{'x'}, 1000)
-	ut := kvstore.QuotaTarget{Principal: s.alice.Principal}
+	ut := metadata.QuotaTarget{Principal: s.alice.Principal}
 
 	h := s.file(t, "truncated", s.alice.Principal, 0o666)
 	_, err := s.SetAttr(ctx, alice, vfs.Target{H: h}, size(1000))
@@ -313,7 +313,7 @@ func TestAWriteReservesTheHolesItFills(t *testing.T) {
 func TestACreateAddingNoFileReservesNothing(t *testing.T) {
 	s, _ := newQuotas(t)
 	ctx := t.Context()
-	dir, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "d", kvstore.Dir(0o777))
+	dir, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "d", metadata.Dir(0o777))
 	alice := proven(s.alice.Principal, inLab)
 	used := func() int64 {
 		u, err := s.fs.Store.Capacity().PrincipalUsage(ctx, s.share, s.alice.Principal)
@@ -321,7 +321,7 @@ func TestACreateAddingNoFileReservesNothing(t *testing.T) {
 		return u.Files
 	}
 	regular := vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: entity.Attrs{}.WithMode(0o644)}
-	s.limit(t, kvstore.QuotaTarget{Principal: s.alice.Principal}, entity.Limit{Files: used() + 2})
+	s.limit(t, metadata.QuotaTarget{Principal: s.alice.Principal}, entity.Limit{Files: used() + 2})
 	for _, name := range []string{"a", "b"} {
 		if _, err := s.Create(ctx, alice, dir, []byte(name), regular); err != nil {
 			t.Fatalf("create %s, the quota's room for two: %v", name, err)
@@ -332,7 +332,7 @@ func TestACreateAddingNoFileReservesNothing(t *testing.T) {
 	if _, err := s.Create(ctx, alice, dir, []byte("x"), excl); quotaScope(err) != vfs.QuotaUser {
 		t.Fatalf("an exclusive create past the inode quota: %v, want ErrQuota", err)
 	}
-	s.limit(t, kvstore.QuotaTarget{Principal: s.alice.Principal}, entity.Limit{Files: used() + 1})
+	s.limit(t, metadata.QuotaTarget{Principal: s.alice.Principal}, entity.Limit{Files: used() + 1})
 	made, err := s.Create(ctx, alice, dir, []byte("x"), excl)
 	s.must(t, err)
 	if again, err := s.Create(ctx, alice, dir, []byte("x"), excl); err != nil || again.File.ID != made.File.ID {
@@ -354,20 +354,20 @@ func TestACreateChargesItsProjectNamedOwnerAndPrimaryGroup(t *testing.T) {
 	alice, bob, admin := proven(s.alice.Principal, inLab), proven(s.bob.Principal, inLab), proven(s.fs.Admin.Principal, inLab)
 
 	// The project's quota is spent by its root alone.
-	tree, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "tree", kvstore.Dir(0o777))
+	tree, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "tree", metadata.Dir(0o777))
 	project, err := files.SetProject(ctx, s.fs.Admin, tree)
 	s.must(t, err)
-	s.limit(t, kvstore.QuotaTarget{Project: project}, entity.Limit{Files: 1})
+	s.limit(t, metadata.QuotaTarget{Project: project}, entity.Limit{Files: 1})
 	if _, err := s.Create(ctx, alice, tree, []byte("f"), regular); quotaScope(err) != vfs.QuotaProject {
 		t.Errorf("a create in a project at its inode quota: %v, want ErrQuota (QuotaProject)", err)
 	}
 
 	// bob's quota is spent by his first file; the admin creating one for him
 	// is charged to him.
-	open, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "open", kvstore.Dir(0o777))
+	open, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "open", metadata.Dir(0o777))
 	_, err = s.Create(ctx, bob, open, []byte("bobs"), regular)
 	s.must(t, err)
-	s.limit(t, kvstore.QuotaTarget{Principal: s.bob.Principal}, entity.Limit{Files: 1})
+	s.limit(t, metadata.QuotaTarget{Principal: s.bob.Principal}, entity.Limit{Files: 1})
 	forBob := regular
 	forBob.Attrs = forBob.Attrs.WithOwner(s.bob.Principal)
 	if _, err := s.Create(ctx, admin, open, []byte("given"), forBob); quotaScope(err) != vfs.QuotaUser {
@@ -382,10 +382,10 @@ func TestACreateChargesItsProjectNamedOwnerAndPrimaryGroup(t *testing.T) {
 		IDs: entity.ProtocolIDs{{Scheme: entity.SchemeUID, Value: "61999"}, {Scheme: entity.SchemeSID, Value: "sid-61999"}}}
 	s.must(t, errOf(s.cp.PutUser(ctx, carol, 0, entity.Alloc{})))
 	s.must(t, errOf(s.cp.SetGrant(ctx, entity.ShareGrant{Share: s.share, Principal: carol.Principal, Access: entity.AccessReadWrite}, 0)))
-	theirs, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "theirs", kvstore.Dir(0o777))
-	_, err = files.SetAttrs(ctx, s.fs.Admin, theirs, entity.Attrs{}.WithGroup(staff.Principal))
+	theirs, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "theirs", metadata.Dir(0o777))
+	_, err = files.SetAttrs(ctx, s.fs.Admin, theirs, entity.Attrs{}.WithGroup(staff.Principal), nil, nil)
 	s.must(t, err)
-	s.limit(t, kvstore.QuotaTarget{Principal: staff.Principal}, entity.Limit{Files: 1})
+	s.limit(t, metadata.QuotaTarget{Principal: staff.Principal}, entity.Limit{Files: 1})
 	if _, err := s.Create(ctx, proven(carol.Principal, inLab), open, []byte("carols"), regular); quotaScope(err) != vfs.QuotaGroup {
 		t.Errorf("a create by a member whose primary group is at its inode quota: %v, want ErrQuota (QuotaGroup)", err)
 	}
@@ -399,10 +399,10 @@ func fullGroup(t *testing.T) (s *attrs, sink *quotaSink, staff entity.Principal,
 	ctx := t.Context()
 	g := entity.Group{Principal: entity.NewGroup(), Name: "staff", IDs: entity.ProtocolIDs{{Scheme: entity.SchemeGID, Value: "2000"}, {Scheme: entity.SchemeSID, Value: "sid-staff"}}}
 	s.must(t, errOf(s.cp.PutGroup(ctx, g, 0, entity.Alloc{})))
-	theirs, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "theirs", kvstore.Dir(0o777))
-	_, err := s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, theirs, entity.Attrs{}.WithGroup(g.Principal))
+	theirs, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "theirs", metadata.Dir(0o777))
+	_, err := s.fs.Store.Files().SetAttrs(ctx, s.fs.Admin, theirs, entity.Attrs{}.WithGroup(g.Principal), nil, nil)
 	s.must(t, err)
-	s.limit(t, kvstore.QuotaTarget{Principal: g.Principal}, entity.Limit{Files: 1})
+	s.limit(t, metadata.QuotaTarget{Principal: g.Principal}, entity.Limit{Files: 1})
 	return s, sink, g.Principal, s.file(t, "f", s.alice.Principal, 0o644)
 }
 
@@ -452,10 +452,10 @@ func TestAChownToAnOwnerWithRoomMovesTheCharge(t *testing.T) {
 	s, _, _, h := fullGroup(t)
 	ctx := t.Context()
 	bobs := s.usage(t, s.bob.Principal)
-	s.limit(t, kvstore.QuotaTarget{Principal: s.bob.Principal}, entity.Limit{Files: bobs.Files + 1})
+	s.limit(t, metadata.QuotaTarget{Principal: s.bob.Principal}, entity.Limit{Files: bobs.Files + 1})
 	share, err := s.fs.Store.Capacity().Usage(ctx, s.share)
 	s.must(t, err)
-	s.limit(t, kvstore.QuotaTarget{}, entity.Limit{Files: share.Files})
+	s.limit(t, metadata.QuotaTarget{}, entity.Limit{Files: share.Files})
 	chown := vfs.AttrChange{Attrs: entity.Attrs{}.WithOwner(s.bob.Principal)}
 	if _, err := s.SetAttr(ctx, proven(s.fs.Admin.Principal, inLab), vfs.Target{H: h}, chown); err != nil {
 		t.Fatalf("a chown to bob, with room for the file, the share at its limit: %v", err)
@@ -470,7 +470,7 @@ func TestAChownToAnOwnerWithRoomMovesTheCharge(t *testing.T) {
 func TestAChownChangingNothingReservesNothing(t *testing.T) {
 	s, _, _, h := fullGroup(t)
 	f := s.record(t, h)
-	s.limit(t, kvstore.QuotaTarget{Principal: s.alice.Principal}, entity.Limit{Files: s.usage(t, s.alice.Principal).Files})
+	s.limit(t, metadata.QuotaTarget{Principal: s.alice.Principal}, entity.Limit{Files: s.usage(t, s.alice.Principal).Files})
 	same := vfs.AttrChange{Attrs: entity.Attrs{}.WithOwner(f.Owner).WithGroup(f.Group)}
 	if _, err := s.SetAttr(t.Context(), proven(s.fs.Admin.Principal, inLab), vfs.Target{H: h}, same); err != nil {
 		t.Errorf("a chown and chgrp to what the file has, its owner at her limit: %v", err)
@@ -489,7 +489,7 @@ func TestAnOwnersGiveAwayIsErrPermWhateverTheNewOwnersQuota(t *testing.T) {
 	if bobs.Files == 0 {
 		t.Fatal("bob owns no file, so a limit at his usage is none")
 	}
-	s.limit(t, kvstore.QuotaTarget{Principal: s.bob.Principal}, entity.Limit{Files: bobs.Files})
+	s.limit(t, metadata.QuotaTarget{Principal: s.bob.Principal}, entity.Limit{Files: bobs.Files})
 	sink.take()
 	chown := vfs.AttrChange{Attrs: entity.Attrs{}.WithOwner(s.bob.Principal)}
 	if _, err := s.SetAttr(ctx, proven(s.alice.Principal, inLab), vfs.Target{H: h}, chown); !errors.Is(err, vfs.ErrPerm) {
@@ -512,8 +512,8 @@ func TestACreateNamingAnOwnerItMayNotIsErrPermWhateverTheirQuota(t *testing.T) {
 	s, sink, staff, _ := fullGroup(t)
 	ctx := t.Context()
 	s.file(t, "g", s.bob.Principal, 0o644)
-	s.limit(t, kvstore.QuotaTarget{Principal: s.bob.Principal}, entity.Limit{Files: s.usage(t, s.bob.Principal).Files})
-	dir, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "open", kvstore.Dir(0o777))
+	s.limit(t, metadata.QuotaTarget{Principal: s.bob.Principal}, entity.Limit{Files: s.usage(t, s.bob.Principal).Files})
+	dir, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "open", metadata.Dir(0o777))
 	alice := proven(s.alice.Principal, inLab)
 	naming := func(a entity.Attrs) vfs.CreateArgs {
 		return vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: a.WithMode(0o644)}
@@ -587,7 +587,7 @@ func TestAChownCommitsStagedBytesBeforeItReserves(t *testing.T) {
 		t.Fatal(err)
 	}
 	bobs := s.usage(t, s.bob.Principal)
-	s.limit(t, kvstore.QuotaTarget{Principal: s.bob.Principal}, entity.Limit{Bytes: bobs.Bytes + int64(len(data)) - 1})
+	s.limit(t, metadata.QuotaTarget{Principal: s.bob.Principal}, entity.Limit{Bytes: bobs.Bytes + int64(len(data)) - 1})
 	chown := vfs.AttrChange{Attrs: entity.Attrs{}.WithOwner(s.bob.Principal)}
 	if _, err := s.SetAttr(ctx, proven(s.fs.Admin.Principal, inLab), vfs.Target{H: h}, chown); quotaScope(err) != vfs.QuotaUser {
 		t.Errorf("a chown of %d staged bytes to bob, %d under his limit: %v, want ErrQuota (QuotaUser)", len(data), len(data)-1, err)
@@ -606,7 +606,7 @@ func TestAWriteStagedAfterAChownsCommitCountsAgainstTheNewOwner(t *testing.T) {
 	ctx := t.Context()
 	h := s.file(t, "f", s.alice.Principal, 0o666)
 	bobs := s.usage(t, s.bob.Principal)
-	s.limit(t, kvstore.QuotaTarget{Principal: s.bob.Principal}, entity.Limit{Bytes: bobs.Bytes + 9})
+	s.limit(t, metadata.QuotaTarget{Principal: s.bob.Principal}, entity.Limit{Bytes: bobs.Bytes + 9})
 	data := []byte("0123456789")
 	wrote := make(chan error, 1)
 	// The write is staged once the commit has taken the file's pending
@@ -648,7 +648,7 @@ func TestAHoleFillStagedBeforeAChownCountsAgainstTheNewOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	bobs := s.usage(t, s.bob.Principal)
-	s.limit(t, kvstore.QuotaTarget{Principal: s.bob.Principal}, entity.Limit{Bytes: bobs.Bytes + hole - 1})
+	s.limit(t, metadata.QuotaTarget{Principal: s.bob.Principal}, entity.Limit{Bytes: bobs.Bytes + hole - 1})
 	wrote := make(chan error, 1)
 	s.engine.After(contenttest.OpCommitExistence, func(context.Context, contenttest.Call) {
 		_, err := s.Write(ctx, proven(s.alice.Principal, inLab), vfs.Anonymous(h), 0, []byte("0123456789"), vfs.Unstable)
@@ -697,16 +697,16 @@ func TestOnlyAnAdmittedChownCommitsExistence(t *testing.T) {
 // the same create, the store recovered, fits a quota with room for one.
 func TestACreateWhoseLookupFailsReservesNothing(t *testing.T) {
 	db := &failKV{}
-	s := startShares(t, newFixtureOver(t, Deps{}, kvstoretest.NewFS(t, func(tb testing.TB) kv.KV { db.KV = memKV(tb); return db })), nil)
+	s := startShares(t, newFixtureOver(t, Deps{}, metadatatest.NewFS(t, func(tb testing.TB) kv.KV { db.KV = memKV(tb); return db })), nil)
 	s.must(t, s.tab.Recovery().ServeShard(t.Context(), s.share, 0, 1))
 	ctx := t.Context()
 	alice := s.user(t, "alice", "", s.share, entity.AccessReadWrite)
 	a := &attrs{shares: s, alice: alice}
-	dir, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "hers", kvstore.Dir(0o777))
-	a.limit(t, kvstore.QuotaTarget{Principal: alice.Principal}, entity.Limit{Files: a.usage(t, alice.Principal).Files + 1})
+	dir, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "hers", metadata.Dir(0o777))
+	a.limit(t, metadata.QuotaTarget{Principal: alice.Principal}, entity.Limit{Files: a.usage(t, alice.Principal).Files + 1})
 	boom := errors.New("disk gone")
 	db.failing(func(update bool) error {
-		if !update && onStack("kvstore.Namespace.Lookup") {
+		if !update && onStack("metadata.Namespace.Lookup") {
 			return boom
 		}
 		return nil

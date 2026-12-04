@@ -21,9 +21,9 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
 	"github.com/cubbit/dittofs/pkg/keyprovider"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 )
 
 // initEmpty is the start option the tests below give.
@@ -111,11 +111,16 @@ func refusedWith(t *testing.T, config string, args ...string) (int, string, stri
 	return cmd.ProcessState.ExitCode(), stdout.String(), log.String()
 }
 
-// serveWith runs dfs start with args until it answers ready, then stops it
-// with SIGTERM, failing the test unless it exits zero; it returns the
-// standard output and the log. Readiness is polled as serveUntilSIGTERM
-// polls it: a served node raises no event a test can wait on.
-func serveWith(t *testing.T, config string, args []string, env ...string) (string, string) {
+// readyWith runs dfs start with args until it answers ready and leaves it
+// running; it returns the child, its standard output, the rest of its log and
+// the log read so far. Readiness is polled as serveUntilSIGTERM polls it: a
+// served node raises no event a test can wait on.
+func readyWith(
+	t *testing.T,
+	config string,
+	args []string,
+	env ...string,
+) (*exec.Cmd, *bytes.Buffer, io.Reader, *strings.Builder) {
 	t.Helper()
 	cmd, stdout, out := startWith(t, config, args, env...)
 	lines := bufio.NewScanner(out)
@@ -144,6 +149,16 @@ func serveWith(t *testing.T, config string, args []string, env ...string) (strin
 	for readiness(t, addr) != "ready" {
 		time.Sleep(10 * time.Millisecond)
 	}
+
+	return cmd, stdout, out, &log
+}
+
+// serveWith runs dfs start with args until it answers ready, then stops it
+// with SIGTERM, failing the test unless it exits zero; it returns the
+// standard output and the log.
+func serveWith(t *testing.T, config string, args []string, env ...string) (string, string) {
+	t.Helper()
+	cmd, stdout, out, log := readyWith(t, config, args, env...)
 
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatalf("SIGTERM: %v", err)
@@ -237,7 +252,7 @@ func readInstallation(t *testing.T, dir string) (entity.Installation, bool) {
 		}
 	}()
 
-	st, err := kvstore.Open(t.Context(), db)
+	st, err := metadata.Open(t.Context(), db)
 	if err != nil {
 		t.Fatalf("open the store's records: %v", err)
 	}
@@ -459,7 +474,7 @@ func TestStartWithTheOptionLeavesAHalfInstallation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	initErr := kvstore.Init(t.Context(), db, [16]byte{'h', 'a', 'l', 'f'})
+	initErr := metadata.Init(t.Context(), db, [16]byte{'h', 'a', 'l', 'f'})
 	if err := errors.Join(initErr, db.Close()); err != nil {
 		t.Fatal(err)
 	}

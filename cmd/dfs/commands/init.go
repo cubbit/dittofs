@@ -8,8 +8,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/cubbit/dittofs/pkg/bootstrap"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 )
 
 func newInitCmd() *cobra.Command {
@@ -73,6 +73,13 @@ func runInit(cmd *cobra.Command, _ []string) (err error) {
 	if err := checkKV(cfg); err != nil {
 		return err
 	}
+	// decision: dfs init needs node.id in the bootstrap, though RFC 13 §2.2
+	// has the initialisation generate the identity: it opens the store under
+	// it before it adopts or makes one, which takes the installation read
+	// from that store. Overturned once the identity is chosen before the open.
+	if cfg.Node.ID == [16]byte{} {
+		return errors.New("node.id is not set")
+	}
 	clock := newSystemClock()
 	open := func(ctx context.Context) (kv.KV, error) {
 		store, err := openKV(ctx, cfg, clock)
@@ -92,7 +99,7 @@ func runInit(cmd *cobra.Command, _ []string) (err error) {
 	// with the format record lost, and any store over another backend, keep
 	// ErrForeignStore's own wording: neither is v1's to clear. Only init maps
 	// it: a start's check refuses a v1 store before it could initialise one.
-	if b := cfg.Metadata.Backend; errors.Is(err, kvstore.ErrV1Store) && (b == "" || b == "badger") {
+	if b := cfg.Metadata.Backend; errors.Is(err, metadata.ErrV1Store) && (b == "" || b == "badger") {
 		return refuseV1Found(cfg.Metadata.Badger.Path, "a metadata store")
 	}
 	return err

@@ -86,6 +86,12 @@ type nfsTime struct {
 	NSeconds uint32
 }
 
+// serverImpl is the nfs_impl_id4 every EXCHANGE_ID reply carries (RFC 8881
+// section 18.35.3): this server's domain and name, which identify the
+// implementation to a client's logs. It carries no version and a zero date,
+// since the build has no release date to tell.
+var serverImpl = implID{Domain: "dittofs.io", Name: "DittoFS"}
+
 // serverOwner is server_owner4.
 type serverOwner struct {
 	MinorID uint64
@@ -122,14 +128,6 @@ const (
 // Any bit outside it is NFS4ERR_INVAL (RFC 8881 section 18.35.3), CONFIRMED_R
 // too, which the RFC says is always off in what a client sends.
 const argFlags = 0x00000103 | 0x00070000 | flagUpdConfirmedRecA
-
-// recoverStatus is the recovery kind of an NFSv4.1 client: its loss of state
-// is told it by a status.
-//
-// ponytail: the value of the open state's RecoverStatus, which pkg/vfs does
-// not export yet; a test pins the two together. Replace it by the exported
-// name when pkg/vfs has one.
-const recoverStatus vfs.RecoveryKind = 1
 
 // minorOne is the minor version byte of the boot verifier an NFSv4.1 client
 // confirms under.
@@ -200,7 +198,7 @@ func (h *Handlers) ExchangeID(
 		Boot:     bootOf(a.Owner.Verifier, minorOne),
 		Protect:  mach,
 		Adapter:  adapter,
-		Recovery: recoverStatus,
+		Recovery: vfs.RecoverStatus,
 	}
 
 	cur, found, sameOwner, err := h.VFS.ClientByName(ctx, r.Call, vfs.ProtocolNFSv4, info.Name)
@@ -371,5 +369,6 @@ func (h *Handlers) reply(id uint64, seq, flags uint32, a exchangeIDArgs) exchang
 		Protect:    protect,
 		Owner:      serverOwner{MinorID: minorID(h.Server.Node), MajorID: installation},
 		Scope:      installation,
+		ImplID:     []implID{serverImpl},
 	}}
 }

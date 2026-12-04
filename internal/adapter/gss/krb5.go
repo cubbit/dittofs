@@ -45,8 +45,8 @@ var ErrWrongMechanism = errors.New("gss: not the Kerberos mechanism")
 
 // Kerberos is the Kerberos mechanism's acceptor. It accepts one initial
 // context token: the AP-REQ inside it goes to svc.SignIn with step's Service,
-// Transport and Client, and the AP-REP SignIn returns comes back framed. It
-// checks no ticket itself.
+// Transport and Client, and the AP-REP SignIn returns comes back framed, or
+// no token when SignIn returns none. It checks no ticket itself.
 func Kerberos(svc vfs.Service, step vfs.SignInStep) Mechanism {
 	return &kerberos{svc: svc, step: step}
 }
@@ -98,6 +98,10 @@ func (k *kerberos) Step(ctx context.Context, in []byte) ([]byte, bool, error) {
 		return nil, false, logonFailure(err)
 	}
 	k.ctx = c
+	if len(res.Keys.APRep) == 0 {
+		// No mutual authentication asked: the acceptor answers no token.
+		return nil, true, nil
+	}
 	return frame(res.Keys.APRep, tokAPRep), true, nil
 }
 

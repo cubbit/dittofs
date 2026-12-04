@@ -1,11 +1,14 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/cubbit/dittofs/test/harness/registry"
 	"github.com/cubbit/dittofs/test/harness/report"
 )
 
@@ -95,5 +98,56 @@ func TestKnownBaseline(t *testing.T) {
 	}
 	if _, err := dt(t, "known", "baseline", "pjdfstest/memory"); err == nil || !strings.Contains(written(), "aaaaaaaa") {
 		t.Errorf("another suite: got %v\n%s", err, written())
+	}
+}
+
+// dt known grade grades one failure as dt run grades it: a test named by its
+// file name or its path, against the suite's known file and the quarantine
+// list, at --tier, which picks the tests it runs. It prints the grade and the
+// entry's issue and exits 0, or prints new and exits 1. A test the tier
+// doesn't run, a suite of several cells and a name that picks several tests
+// are errors, exit status 3, as is a test the suite doesn't have.
+func TestKnownGrade(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "test", "suites.yaml"), "version: 1\ndefaults: { format: exit, tier: pr, timeout: { test: 30m, cell: 60m } }\nsuites:\n"+
+		"  s: { cmd: \"true {test}\", tests: \"t/*/*.sh\", select: { pr: \"a*.sh\" }, known: k.yaml }\n"+
+		"  m: { cmd: \"true {test} {v}\", tests: \"t/*/*.sh\", matrix: { v: [\"1\", \"2\"] }, known: k.yaml }\n")
+	writeFile(t, filepath.Join(root, "k.yaml"),
+		"- { test: t/x/a.sh, status: fail, fix: planned, category: bug, reason: r, issue: '#12', message: ': line 2: x' }\n"+
+			"- { test: t/x/w.sh, status: fail, fix: wontfix, category: env, reason: r }\n")
+	writeFile(t, filepath.Join(root, filepath.FromSlash(registry.QuarantinePath)),
+		"- { suite: s, test: t/x/ab.sh, issue: '#34', expires: "+time.Now().AddDate(0, 0, 30).Format(time.DateOnly)+" }\n")
+	for _, test := range []string{"x/a.sh", "x/ab.sh", "x/w.sh", "y/w.sh"} {
+		writeFile(t, filepath.Join(root, "t", filepath.FromSlash(test)), "")
+	}
+	t.Chdir(root)
+
+	for _, c := range []struct {
+		args   []string
+		out    string
+		status exitStatus // 0 for none
+	}{
+		{[]string{"s", "a.sh", "`run` exited 1: line 2: x -y"}, "known #12\n", 0},
+		{[]string{"s", "t/x/a.sh", "`run` exited 1: line 3: x -y"}, "new\n", 1},
+		{[]string{"s", "ab.sh", "anything"}, "quarantined #34\n", 0},
+		{[]string{"--tier", "merge", "s", "t/x/w.sh", "anything"}, "known\n", 0},
+		{[]string{"m/2", "a.sh", ": line 2: x"}, "known #12\n", 0},
+	} {
+		out, err := dt(t, append([]string{"known", "grade"}, c.args...)...)
+		var status exitStatus
+		if errors.As(err, &status) != (c.status != 0) || status != c.status || out != c.out {
+			t.Errorf("dt known grade %s: %q, %v; want %q, exit status %d", strings.Join(c.args, " "), out, err, c.out, c.status)
+		}
+	}
+	for args, want := range map[string]string{
+		"s|w.sh|m":              `no test "w.sh" in s`,
+		"m|a.sh|m":              "m has 2 cells with a.sh: name one",
+		"--tier|merge|s|w.sh|m": "w.sh names 2 tests of s: name one by its path",
+		"s|z.sh|m":              `no test "z.sh" in s`,
+	} {
+		var status exitStatus
+		if _, err := dt(t, append([]string{"known", "grade"}, strings.Split(args, "|")...)...); err == nil || errors.As(err, &status) || !strings.Contains(err.Error(), want) {
+			t.Errorf("dt known grade %s: %v, want an error containing %q", strings.ReplaceAll(args, "|", " "), err, want)
+		}
 	}
 }

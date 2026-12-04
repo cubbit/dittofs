@@ -125,9 +125,9 @@ jobs:
           "$RUNNER_TEMP/dt" plan --tier "$TIER" ${BASE:+--base "$BASE"} ${QUEUE_BASE:+--docs-only-base "$QUEUE_BASE"} --json > "$RUNNER_TEMP/plan.json"
           # decision: the data path answers unavailable until the adapters run
           # on vfs.Service, so the skip drops the data-path suites, and of e2e
-          # the cells whose mounts nothing serves yet: e2e/kerberos,
-          # e2e/cross-protocol and e2e/stress. e2e itself mounts over NFSv3,
-          # which is served, and e2e/second-user mounts nothing. Of pjdfstest
+          # the cells whose mounts nothing serves yet: e2e/cross-protocol and
+          # e2e/stress. e2e itself and e2e/kerberos mount over NFSv3, which is
+          # served, and e2e/second-user mounts nothing. Of pjdfstest
           # only pjdfstest/badger/3 runs: its other cells mount NFSv4, or keep
           # their blocks in a remote store, and dt refuses both. fio-verify
           # stays, since it mounts NFSv4.1 on the S3 profile; bench-smoke
@@ -142,17 +142,18 @@ jobs:
               | select((IN(.suite; "pynfs", "wpts", "smbtorture", "cthon04",
                   "nfstest", "clients", "fio-verify", "system")
                   or (.suite == "pjdfstest" and .name != "pjdfstest/badger/3")
-                  or IN(.name; "unit/windows", "e2e/kerberos", "e2e/cross-protocol", "e2e/stress")) | not)
+                  or IN(.name; "unit/windows", "e2e/cross-protocol", "e2e/stress")) | not)
               | select(.job or .suite == "pynfs" or .suite == "pjdfstest" or .suite == "wpts" or .suite == "operator" or .suite == "e2e"
                 or .suite == "smbtorture" or (.suite == "system" and .place != "dedicated")
                 or .suite == "clients" or .suite == "cthon04" or .suite == "nfstest" or .suite == "fio-verify"
                 or .suite == "journal-conformance" or .suite == "journal-model" or .suite == "journal-soak"
                 or .suite == "engine-conformance" or .suite == "engine-soak"
+                or .suite == "vfs-stress"
                 or .suite == "adapter-conformance"
                 or .suite == "fuzz"
                 or .suite == "settings-scan-smoke"
                 or .suite == "reconcile-settings-smoke"
-                or IN(.name; "unit/windows", "integration/ad-dc", "integration/kerberos", "bench-smoke"))
+                or IN(.name; "unit/windows", "integration/ad-dc", "integration/kerberos", "integration/mit-gss", "bench-smoke", "vfs-bench/smoke"))
               | .slug = (.name | gsub("/"; "-")) | .nix = ((.tools // []) | map(".#" + .) | join(" "))
               | .job_timeout_minutes = .timeout_minutes + 15]' "$RUNNER_TEMP/plan.json" > "$RUNNER_TEMP/cells.json"
           jq . "$RUNNER_TEMP/cells.json"
@@ -286,6 +287,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y cifs-utils smbclient
+
+      # MIT's GSS sample client, for the gss-client need.
+      - name: Install MIT's GSS sample client
+        if: runner.os == 'Linux' && contains(matrix.needs, 'gss-client')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y krb5-gss-samples
 
       # fio, for the fio need.
       - name: Install fio
@@ -569,31 +577,20 @@ jobs:
 
       # decision: unit keeps a cache entry of its own. The shared one is saved
       # by whichever job misses first, usually CodeQL's Analyze (go), which
-      # builds without -race or coverage, so unit restored it, hit, never saved,
+      # builds without -race, so unit restored it, hit, never saved,
       # and recompiled every race-instrumented package on every run. Drop the
-      # flavor when the job that saves the shared entry builds with -race and
-      # -cover too, or when the cache is saved after every run, not once per key.
+      # flavor when the job that saves the shared entry builds with -race
+      # too, or when the cache is saved after every run, not once per key.
       - name: Set up Go
         id: go
         uses: ./.github/actions/go-cache
         with:
-          flavor: race-cover
+          flavor: race
       - *download
       - *build
 
-      # The runner's root mount has nobarrier, which the journal's platform
-      # check refuses, so every test that starts a journal skips there. An
-      # ext4 image mounted with the default options passes the check; TMPDIR
-      # points the tests' directories at it.
       - name: Mount a journal-grade temp directory
-        run: |
-          img="$RUNNER_TEMP/journal.img"
-          truncate -s 12G "$img"
-          mkfs.ext4 -q -F "$img"
-          sudo mkdir -p /j
-          sudo mount -o loop "$img" /j
-          sudo chown "$(id -u):$(id -g)" /j
-          echo "TMPDIR=/j" >> "$GITHUB_ENV"
+        uses: ./.github/actions/journal-tmpdir
 
       # decision: a pull request tests only the packages it changed; the merge
       # queue and a push test every one, so nothing lands untested.
@@ -601,6 +598,17 @@ jobs:
         env:
           CHANGED: ${{ github.event_name == 'pull_request' && 'true' || '' }}
         run: '"$RUNNER_TEMP/dt" run "$GITHUB_JOB" --tier "$TIER" --ci --retry "$RETRY" ${CHANGED:+"--changed"}'
+
+      # The suite has no known file, so dt reports a skip without failing the
+      # cell. An installation test that skipped on the journal's platform check
+      # means the mount above stopped passing it: the job fails instead.
+      - name: Fail on an installation test the platform check skipped
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          if grep -l "platform check refuses the mount" test/harness/results/*/unit/go-test-*.json; then
+            echo "::error::installation tests skipped: the journal's platform check refused TMPDIR's mount"
+            exit 1
+          fi
 
       # decision: the journal index's allocation checks, which skip under
       # -race, its planted split and the journal conformance's counted checks
@@ -659,19 +667,6 @@ jobs:
       - *report
       - *upload
       - *go-save
-
-      # A retry rewrites the coverage profile with the retried tests' alone,
-      # and a pull request's holds only the packages it changed, so neither
-      # uploads one.
-      - name: Upload coverage to Codecov
-        if: github.event_name != 'pull_request' && hashFiles('test/harness/results/*/unit/go-test-*-retry-*.json') == ''
-        uses: codecov/codecov-action@v7
-        with:
-          files: test/harness/results/*/unit/coverage.txt
-          flags: unittests
-          name: codecov-unit-tests
-          token: ${{ secrets.CODECOV_TOKEN }}
-        continue-on-error: true
 
   integration:
     name: Integration Tests (1.26.x)

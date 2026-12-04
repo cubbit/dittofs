@@ -8,8 +8,8 @@ import (
 	"github.com/cubbit/dittofs/internal/node/api/apisettings"
 	"github.com/cubbit/dittofs/internal/node/content"
 	asettings "github.com/cubbit/dittofs/pkg/adapter/settings"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/settings"
 )
 
@@ -52,8 +52,8 @@ func (s smbSection) Validate() error {
 
 // settingSchema opens the store to write settings rows up to the newest
 // schema the settings table reads, so no node writes a row it would refuse.
-func settingSchema() kvstore.Option {
-	return kvstore.SettingSchema(settings.Versions()[entity.FormatSettings].Max)
+func settingSchema() metadata.Option {
+	return metadata.SettingSchema(settings.Versions()[entity.FormatSettings].Max)
 }
 
 // wantAdapters reads each adapter's section from the published snapshot into

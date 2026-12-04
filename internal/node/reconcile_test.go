@@ -16,10 +16,10 @@ import (
 	"github.com/cubbit/dittofs/internal/node"
 	"github.com/cubbit/dittofs/internal/node/nodetest"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/sim"
 )
 
@@ -93,7 +93,7 @@ func inEngine(h *nodetest.Harness, id entity.ShareID) bool {
 }
 
 // counters reads the counters as another node would.
-func counters(t testing.TB, h *nodetest.Harness) kvstore.Counters {
+func counters(t testing.TB, h *nodetest.Harness) metadata.Counters {
 	t.Helper()
 	c, err := h.Store().Nodes().Counters(t.Context())
 	if err != nil {
@@ -102,7 +102,7 @@ func counters(t testing.TB, h *nodetest.Harness) kvstore.Counters {
 	return c
 }
 
-func covers(pos, c kvstore.Counters) bool {
+func covers(pos, c metadata.Counters) bool {
 	return pos.Settings >= c.Settings && pos.ShareList >= c.ShareList && pos.Principals >= c.Principals
 }
 
@@ -135,7 +135,7 @@ func caughtUp(t *testing.T, h *nodetest.Harness) {
 
 // toward is how far pos has come toward c: the sum of each position, capped
 // at c's, that covers counts.
-func toward(pos, c kvstore.Counters) uint64 {
+func toward(pos, c metadata.Counters) uint64 {
 	return min(pos.Settings, c.Settings) + min(pos.ShareList, c.ShareList) + min(pos.Principals, c.Principals)
 }
 
@@ -622,10 +622,10 @@ func TestReconcileDoesNotBindAShareDroppedMidPass(t *testing.T) {
 // context ends returns its error. The clock never moves, so only a wake
 // starts a pass.
 func TestAppliedWaitsForAPassAfterTheWrite(t *testing.T) {
-	reads := make(chan kvstore.Counters)
+	reads := make(chan metadata.Counters)
 	release := make(chan struct{})
 	done := make(chan struct{}) // closed as the test ends, so a failed test's Stop finds no pass held
-	h := nodetest.New(t, nodetest.Watch(), nodetest.WithNew(node.NewPausing(func(c kvstore.Counters) {
+	h := nodetest.New(t, nodetest.Watch(), nodetest.WithNew(node.NewPausing(func(c metadata.Counters) {
 		select {
 		case reads <- c:
 		case <-done:
@@ -636,14 +636,14 @@ func TestAppliedWaitsForAPassAfterTheWrite(t *testing.T) {
 		case <-done:
 		}
 	})))
-	pass := func(what string) kvstore.Counters {
+	pass := func(what string) metadata.Counters {
 		t.Helper()
 		select {
 		case c := <-reads:
 			return c
 		case <-time.After(10 * time.Second):
 			t.Fatalf("no reconcile pass: %s", what)
-			return kvstore.Counters{}
+			return metadata.Counters{}
 		}
 	}
 	applied := func(ctx context.Context) <-chan error {
@@ -722,8 +722,8 @@ func TestAppliedWaitsForAPassAfterTheWrite(t *testing.T) {
 // counter moving.
 func TestReconcileAppliesWhenTheSharePassFails(t *testing.T) {
 	h, f := faulted(t)
-	applies := make(chan kvstore.Counters, 64)
-	h.Node().OnApply(func(c kvstore.Counters) {
+	applies := make(chan metadata.Counters, 64)
+	h.Node().OnApply(func(c metadata.Counters) {
 		select {
 		case applies <- c:
 		default:
@@ -739,7 +739,7 @@ func TestReconcileAppliesWhenTheSharePassFails(t *testing.T) {
 		t.Fatalf("create a user: %v", err)
 	}
 	want := counters(t, h).Principals
-	appliedThrough := func(what string, reached func(kvstore.Counters) bool) {
+	appliedThrough := func(what string, reached func(metadata.Counters) bool) {
 		t.Helper()
 		deadline := time.Now().Add(30 * time.Second)
 		for {
@@ -758,7 +758,7 @@ func TestReconcileAppliesWhenTheSharePassFails(t *testing.T) {
 		}
 	}
 
-	principals := func(c kvstore.Counters) bool { return c.Principals >= want }
+	principals := func(c metadata.Counters) bool { return c.Principals >= want }
 	appliedThrough("the pass that read the principals change", principals)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second) // a backstop: Applied returns on the position moving
 	defer cancel()
@@ -778,7 +778,7 @@ func TestReconcileAppliesWhenTheSharePassFails(t *testing.T) {
 	// the share pass acts on, so its position stays while that pass fails.
 	configure(t, h, storeA)
 	settings := counters(t, h).Settings
-	appliedThrough("the pass that read the settings change", func(c kvstore.Counters) bool { return c.Settings >= settings })
+	appliedThrough("the pass that read the settings change", func(c metadata.Counters) bool { return c.Settings >= settings })
 	if got := h.Node().Positions().Settings; got >= settings {
 		t.Errorf("settings position after applying generation %d while the share pass fails: got %d, want below it", settings, got)
 	}

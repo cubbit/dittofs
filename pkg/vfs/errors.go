@@ -54,6 +54,22 @@ var (
 // value of Errors, which lists each error matching its own sentinel alone.
 var ErrGuardFailed = fmt.Errorf("vfs: the ctime guard no longer holds: %w", ErrInvalid)
 
+// PartialError answers a SetAttr that applied part of its change before a
+// later step failed: Applied names the attributes the store applied, and Err
+// is the failure. It unwraps to Err, so an adapter maps it as Err, and one
+// whose reply says what was set, NFSv4's SETATTR, reads Applied. It is no
+// value of Errors, as it matches only Err's sentinels.
+type PartialError struct {
+	Applied AttrMask
+	Err     error
+}
+
+func (e *PartialError) Error() string {
+	return fmt.Sprintf("vfs: a change applied in part (mask %#x): %v", uint16(e.Applied), e.Err)
+}
+
+func (e *PartialError) Unwrap() error { return e.Err }
+
 // The typed errors and their kinds, and the write verifier and copy extent
 // the engine shares with the service.
 type (

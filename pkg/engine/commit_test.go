@@ -13,9 +13,9 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -108,7 +108,7 @@ func TestALossDuringAWriteShowsInTheNextVerifier(t *testing.T) {
 // committedFile is a new file of the unit's share holding n committed bytes.
 func committedFile(t *testing.T, u *unit, name string, n int) entity.FileID {
 	t.Helper()
-	_, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, name, kvstore.Regular(0o644))
+	_, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, name, metadata.Regular(0o644))
 	u.write(t, made.ID, 0, make([]byte, n))
 	if err := u.e.CommitExistence(t.Context(), u.share.ID, made.ID); err != nil {
 		t.Fatal(err)
@@ -211,7 +211,7 @@ func TestCommitWaitsOnlyBelowItsSyncsVersion(t *testing.T) {
 // stalledWhile has every existence commit wait, while stalled, until
 // release is closed or its context ends.
 func stalledWhile(stalled *atomic.Bool, release chan struct{}) commitFn {
-	return func(ctx context.Context, next engine.Existence, p []kvstore.PendingExistence, marks *kvstore.MarksWrite) (map[entity.FileID]error, error) {
+	return func(ctx context.Context, next engine.Existence, p []metadata.PendingExistence, marks *metadata.MarksWrite) (map[entity.FileID]error, error) {
 		if stalled.Load() {
 			select {
 			case <-release:
@@ -413,10 +413,10 @@ func TestTheMarksWaitSyncsAgainWhenTheSegmentEnded(t *testing.T) {
 func TestAFailedMarksWriteBacksOff(t *testing.T) {
 	var on atomic.Bool // calls of marks alone fail, counted
 	var calls atomic.Int32
-	u := newUnit(t, onCommit(func(ctx context.Context, next engine.Existence, p []kvstore.PendingExistence, marks *kvstore.MarksWrite) (map[entity.FileID]error, error) {
+	u := newUnit(t, onCommit(func(ctx context.Context, next engine.Existence, p []metadata.PendingExistence, marks *metadata.MarksWrite) (map[entity.FileID]error, error) {
 		if len(p) == 0 && on.Load() {
 			calls.Add(1)
-			return nil, kvstore.ErrSyncMarks
+			return nil, metadata.ErrSyncMarks
 		}
 		return next.Commit(ctx, p, marks)
 	}))
@@ -495,7 +495,7 @@ func (x *overwritesStore) overwrites(ctx context.Context, next engine.Existence,
 // than asking it again for the extent.
 func TestACommitOverAnOverwriteReadsTheStoreOnce(t *testing.T) {
 	x := &overwritesStore{}
-	m := &refusingMarks{err: kvstore.ErrSyncMarks}
+	m := &refusingMarks{err: metadata.ErrSyncMarks}
 	u := newUnit(t, onCommit(m.commit), onOverwrites(x.overwrites))
 	f := u.create(t, "a")
 	u.write(t, f, 0, []byte("committed"))
@@ -540,7 +540,7 @@ func TestACommitWhoseOverwritesReadStallsAnswersErrDelay(t *testing.T) {
 func TestCommitExistenceCommitsThePendingWriteOnce(t *testing.T) {
 	u, counts := countedUnit(t, unitConfig{}, newUnitWith)
 	res := enginetest.NewReservations(t)
-	h, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", kvstore.Regular(0o644))
+	h, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", metadata.Regular(0o644))
 	o, answered := res.Opts()
 	_, err := u.e.Write(t.Context(), u.share.ID, made.ID, 0, []byte("four"), o)
 	answered(err)

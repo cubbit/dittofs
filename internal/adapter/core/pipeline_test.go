@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -325,6 +326,7 @@ type seam struct {
 	sh      *core.Shared
 	p       *core.Pipeline
 	client  *testproto.Client
+	peer    net.Conn // the client's end, whose read deadline a test may shorten
 	closed  chan error
 	f       core.Framer
 	stop    func(error)
@@ -397,7 +399,7 @@ func (s *seam) connect(proto core.Protocol, remote netip.Addr, set settings.Sett
 	// clock where the test runs in one, rather than holding the test to its
 	// timeout.
 	_ = conn.SetReadDeadline(time.Now().Add(time.Hour))
-	s.stop, s.client = stop, testproto.NewClient(conn)
+	s.stop, s.client, s.peer = stop, testproto.NewClient(conn), conn
 	sent := func(msg *resources.Buf, lo, hi, before uint64) error {
 		if s.sent != nil {
 			s.sent(msg)
@@ -1933,6 +1935,35 @@ func TestAnExpiredCredential(t *testing.T) {
 		{"Logoff", testproto.Msg{Op: testproto.OpLogoff, Version: 1, ID: 8, Session: 7}, testproto.StatusOK},
 	} {
 		s.serve(c.m)
+		if r := s.read(); r.Status != c.want {
+			t.Errorf("%s: answered %d, want %d", c.name, r.Status, c.want)
+		}
+	}
+}
+
+// A credential's end is judged on Deps' clock, not the host's: a session
+// whose credential ends an hour past that clock's now, a time long gone on
+// the host's, is served until the clock reaches its end, then refused the
+// expired status.
+func TestACredentialEndsOnTheDepsClock(t *testing.T) {
+	clk := newManualClock()
+	s := newSeamWith(t, testproto.New(adapter.Deps{}), 1<<20, adapter.Deps{Clock: clk})
+	end := t0.Add(time.Hour)
+	s.serve(testproto.Msg{Op: testproto.OpNegotiate, Version: 1, ID: 1})
+	s.read()
+	s.serve(testproto.Msg{Op: testproto.OpSession, Version: 1, ID: 2, Session: 7, Expires: end})
+	s.read()
+	for _, c := range []struct {
+		name    string
+		id      uint64
+		advance time.Duration
+		want    core.Status
+	}{
+		{"Tree before the clock reaches the credential's end", 3, 0, testproto.StatusOK},
+		{"Tree with the clock at the credential's end", 4, time.Hour, testproto.StatusExpired},
+	} {
+		clk.Advance(c.advance)
+		s.serve(testproto.Msg{Op: testproto.OpTree, Version: 1, ID: c.id, Session: 7, Tree: 1})
 		if r := s.read(); r.Status != c.want {
 			t.Errorf("%s: answered %d, want %d", c.name, r.Status, c.want)
 		}

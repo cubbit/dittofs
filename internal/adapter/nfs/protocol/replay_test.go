@@ -6,12 +6,14 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"math/rand/v2"
 	"net/netip"
 	"os"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
@@ -377,6 +379,93 @@ func TestTheCacheBoundsItsBytesAndItsReplies(t *testing.T) {
 	}
 }
 
+// Over replies of random sizes, some past maxReply, the cache charges exactly
+// the entries it holds, never past its bound, and a reply it refuses changes
+// nothing it charges.
+func TestTheCacheChargesExactlyWhatItHolds(t *testing.T) {
+	const (
+		stores = 4000
+		limit  = 64 << 10 // small, so most stores evict
+	)
+
+	w, _ := replayed(1 << 20)
+	w.cache.limit = limit
+	seed := rand.Uint64()
+	t.Logf("seed %d", seed)
+	rng := rand.New(rand.NewPCG(seed, 0))
+
+	for i := range stores {
+		n := rng.IntN(maxReply + 64)
+		call := sysCall(uint32(i), 0, "host", 1000, 100, nil, nil)
+
+		w.cache.mu.Lock()
+		before := w.cache.bytes
+		w.cache.mu.Unlock()
+
+		w.Store(headOf(call), &resources.Buf{B: make([]byte, n)})
+
+		w.cache.mu.Lock()
+
+		var held int64
+		for _, at := range w.cache.m {
+			held += int64(len(w.cache.entries[at].reply)) + entryOverhead
+		}
+
+		got := w.cache.bytes
+		w.cache.mu.Unlock()
+
+		if got != held || got > limit || n > maxReply && got != before {
+			t.Fatalf("store %d of %d bytes: charged %d, holds %d, before %d, bound %d",
+				i, n, got, held, before, limit)
+		}
+	}
+}
+
+// Store, Lookup and Drop from many connections at once: every hit reads back
+// the whole reply its call stored, never another's bytes. The race detector
+// judges the rest.
+func TestStoreLookupAndDropRunTogether(t *testing.T) {
+	const (
+		workers = 16
+		rounds  = 500
+		keys    = 32
+	)
+
+	w, _ := replayed(1 << 20)
+	w.cache.limit = 4 << 10 // small, so stores evict under the lookups
+
+	var wg sync.WaitGroup
+
+	for worker := range workers {
+		wg.Go(func() {
+			for i := range rounds {
+				xid := uint32((worker + i) % keys)
+				call := sysCall(xid, 0, "host", 1000, 100, nil, nil)
+				want := bytes.Repeat([]byte{byte(xid)}, 64+int(xid))
+
+				buf, err := w.Lookup(context.Background(), headOf(call))
+				switch {
+				case buf != nil:
+					if !bytes.Equal(buf.B, want) {
+						t.Errorf("call %d was answered %x", xid, buf.B)
+					}
+
+					buf.Release()
+				case err != nil: // another worker's mark: the call is running
+				case i%5 == 0:
+					w.Drop(headOf(call))
+				default:
+					reply := &resources.Buf{B: want}
+					w.Store(headOf(call), reply)
+					clear(reply.B) // the pipeline wraps its buffer in place
+				}
+			}
+		})
+	}
+
+	wg.Wait()
+}
+
 // The bound evicts by use, not by age: of two replies the older one, once a
 // retransmission read it back, is kept when a fill passes the bound, while
 // the newer one, never read, is dropped. A cache that dropped by age alone
@@ -512,6 +601,23 @@ func TestALookupAllocatesNothing(t *testing.T) {
 		}
 	}); n != 0 {
 		t.Errorf("a refused call's lookup allocates %v, want 0", n)
+	}
+}
+
+// A reply the cache refuses is never copied: its store allocates nothing.
+func TestARefusedStoreAllocatesNothing(t *testing.T) {
+	if prof.RaceEnabled {
+		t.Skip("the race detector's own bookkeeping is the count")
+	}
+
+	w, _ := replayed(1 << 20)
+	h := headOf(sysCall(0x59, 0, "host", 1000, 100, []uint32{4, 24}, nil))
+	reply := &resources.Buf{B: make([]byte, maxReply+1)}
+
+	if n := testing.AllocsPerRun(100, func() {
+		w.Store(h, reply)
+	}); n != 0 {
+		t.Errorf("a refused store allocates %v, want 0", n)
 	}
 }
 

@@ -10,16 +10,16 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cubbit/dittofs/internal/prof"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/settings"
 )
 
 // kvStore opens an initialised in-memory metadata store and returns it with
 // the KV beneath it, closed at the test's end.
-func kvStore(t *testing.T) (*kvstore.Store, kv.KV) {
+func kvStore(t *testing.T) (*metadata.Store, kv.KV) {
 	t.Helper()
 	ctx := context.Background()
 	db, err := badgerkv.Open(badgerkv.Options{})
@@ -27,10 +27,10 @@ func kvStore(t *testing.T) (*kvstore.Store, kv.KV) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := kvstore.Init(ctx, db, uuid.New()); err != nil {
+	if err := metadata.Init(ctx, db, uuid.New()); err != nil {
 		t.Fatal(err)
 	}
-	st, err := kvstore.Open(ctx, db)
+	st, err := metadata.Open(ctx, db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func rawRow(t *testing.T, db kv.KV, key string) (k, v []byte) {
 }
 
 // mustPut is an admin's putSetting that must commit.
-func mustPut(t *testing.T, cp kvstore.ControlPlane, key, value string) {
+func mustPut(t *testing.T, cp metadata.ControlPlane, key, value string) {
 	t.Helper()
 	if err := putSetting(cp, entity.RoleAdmin, key, value); err != nil {
 		t.Fatalf("put of %s = %s: %v", key, value, err)

@@ -4,8 +4,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -18,7 +18,7 @@ func TestSessionStateWithoutSessionIsNotYoursSessioned(t *testing.T) {
 	s := newShares(t, nil, nil)
 	ctx := t.Context()
 	s.user(t, "carol", "1002", s.share, entity.AccessReadWrite)
-	h, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "f", kvstore.Regular(0o666))
+	h, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "f", metadata.Regular(0o666))
 	on := s.nfs41(t, "host", 1002, 1)
 	r, err := s.Open(ctx, on, vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: entity.ReadData | entity.WriteData, Want: openstate.GrantRead | openstate.GrantWrite})
 	s.must(t, err)

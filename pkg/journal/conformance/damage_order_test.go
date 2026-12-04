@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"syscall"
 	"testing"
 
@@ -148,13 +147,12 @@ func TestDamage_OpenUnlinksAfterItsCopiesAreDurable(t *testing.T) {
 
 // TestDamage_RefusedOpenNamesAndServesNothing checks, for each class of open
 // the journal refuses or counts over a directory as it stands, that the answer
-// names what it found and serves no journal past what the rule allows: a lost
-// synced tail and a read that no bounded attempt completes refuse — naming the
-// segment and the range or mark, serving nothing, writing nothing — and a
-// range that names no record is counted: the open names it in
-// Stats.Recovery, raises the loss generation and owes its reconcile, for the
-// earlier refusal is withdrawn wherever the reconcile's own record carries the
-// debt.
+// names what it found and serves no journal past what the rule allows: a read
+// that no bounded attempt completes refuses — naming the segment and the
+// range, serving nothing, writing nothing — and a lost synced tail and a range
+// that names no record are counted: the open names each in Stats.Recovery,
+// raises the loss generation and owes its reconcile, for the reconcile's own
+// record carries the debt.
 func TestDamage_RefusedOpenNamesAndServesNothing(t *testing.T) {
 	nothingServed := func(t *testing.T, f *journaltest.Fixture, writes int) {
 		t.Helper()
@@ -191,32 +189,25 @@ func TestDamage_RefusedOpenNamesAndServesNothing(t *testing.T) {
 		}
 
 		f.Abandon()
-		writes := changingCalls(f)
 		err = f.TryReopen()
 		stub(t, "Open", err)
-		if !errors.Is(err, journal.ErrOpenRefused) {
-			t.Fatalf("the open over a synced tail the device lost returned %v, want ErrOpenRefused", err)
+		if err != nil {
+			t.Fatalf("the open over a synced tail the device lost returned %v, want it to open counting the tail", err)
 		}
 
-		// The segment's scan refuses the range from the lost record to the end
-		// of the segment file, below the acknowledged mark.
-		if want := fmt.Sprintf("segment %d: a refused range at [%d,%d) below a mark's Through", seg, loc.Offset, journaltest.FixtureSegmentCap); !strings.Contains(err.Error(), want) {
-			t.Fatalf("the refusal is %q, want it to contain %q", err, want)
+		// The segment's scan refuses the range from the lost record on,
+		// below the acknowledged mark: the open counts it as a range that
+		// names no record and owes its reconcile, and the lost write reads
+		// missing, never as anything the device did not hold.
+		rec := f.J.Stats().Recovery
+		if !rec.Owed || !slices.ContainsFunc(rec.Ranges, func(r journal.NamedRange) bool { return r.Segment == seg && r.Start == loc.Offset }) {
+			t.Fatalf("the open's counted ranges = %+v, owed %v, want the lost record's range of segment %d from %d and the reconcile owed", rec.Ranges, rec.Owed, seg, loc.Offset)
 		}
-		// The refused answer carries the counted range in its figures —
-		// the half that stands while the refusal does: the range is
-		// counted before the open refuses, so the caller reads the loss
-		// off the refused open's value, the shape the engine reads to
-		// count what its frozen device lost.
-		var ro *journal.RefusedOpen
-		if !errors.As(err, &ro) {
-			t.Fatalf("the lost-tail refusal carries no figures: %v", err)
+		buf := make([]byte, 64<<10)
+		_, missing, _, _, rerr := f.Share(0).ReadAt(t.Context(), a.id, 0, buf)
+		if rerr != nil || len(missing) != 1 || missing[0] != (journal.Extent{Off: 0, Len: 64 << 10}) {
+			t.Fatalf("ReadAt of the lost write = missing %v, %v, want the whole extent missing", missing, rerr)
 		}
-		if !slices.ContainsFunc(ro.Ranges, func(r journal.NamedRange) bool { return r.Segment == seg && r.Start == loc.Offset }) {
-			t.Fatalf("the refused open's counted ranges = %+v, want the lost record's range of segment %d", ro.Ranges, seg)
-		}
-
-		nothingServed(t, f, writes)
 	})
 
 	t.Run("range_naming_no_record", func(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"io/fs"
 	"maps"
 	"slices"
 	"strings"
@@ -462,11 +463,36 @@ func TestRFC1C_Monotonicity(t *testing.T) {
 	// Every record is in a sealed segment before the crash, release records
 	// included: a maximum read over the sealed segments alone would otherwise
 	// miss the highest ones, and the sequence check below could pass without
-	// the reopen having raised anything.
+	// the reopen having raised anything. The wait reads the disk itself and
+	// skips the pool's ready spares — zeroed files under .seg names that no
+	// seal ever caps — through the same header test spareNames applies; the
+	// trailer the disk check demands is the seal's durable mark on every
+	// segment of the journal, neither less nor an accounting row away.
 	f.Advance(2 * journaltest.IdleSealAge)
+	// The files are listed once per pass and each name's read answers for
+	// itself: a release can empty a segment and the retirement the emptying
+	// arms can unlink or rename it between this pass's listing and its read
+	// — a name that stopped existing is retired, not unsealed, so the pass
+	// skips it rather than failing on a file the journal rightly gave up,
+	// and a spare is told by its own header, not by a second walk of the
+	// directory whose listing could go stale the same way. What the pass
+	// judges is every segment that stands, spares apart: each ends in a
+	// trailer.
 	eventually(t, "the release records' segments were not sealed once idle", func() bool {
 		for _, name := range segmentFiles(t, f) {
-			if !endsInTrailer(durable(t, f, name)) {
+			b, err := f.Seam.Durable(name)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue // retired or renamed between the listing and this read
+			}
+			if err != nil {
+				t.Fatalf("read the durable image of %s: %v", name, err)
+			}
+			if len(b) >= raw.SegmentHeaderSize {
+				if _, perr := raw.ParseSegmentHeader(b[:raw.SegmentHeaderSize]); perr != nil {
+					continue // the zeroed header of a spare: no seal caps it
+				}
+			}
+			if !endsInTrailer(b) {
 				return false
 			}
 		}
@@ -1367,9 +1393,10 @@ func TestRFC1C_FileIsItsSharesShare(t *testing.T) {
 
 		// Forgetting one of the tags clears the conflict and leaves the
 		// file to the other. The fixture re-attached A's handle at the
-		// reopen, so it is closed first.
-		if err := g.Share(0).Close(); err != nil {
-			t.Fatalf("close A's re-attached handle: %v", err)
+		// reopen, and Share of A above returned that same handle, which the
+		// loop closed: a second Close answers ErrClosed.
+		if err := g.Share(0).Close(); !errors.Is(err, journal.ErrClosed) {
+			t.Fatalf("close A's re-attached handle: got %v, want ErrClosed from the handle the loop closed", err)
 		}
 		if err := g.J.Forget(t.Context(), a); err != nil {
 			stub(t, "Forget", err)
@@ -1457,11 +1484,14 @@ func TestRFC1C_CloneTargetSurvivesCrash(t *testing.T) {
 func TestRFC1C_HeaderOnlyRecordsReappended(t *testing.T) {
 	f := journaltest.New(t)
 	h := f.Share(0)
-	bid := journaltest.File(1)
+	// A and B share one append stream — both drawn from it by the journal's
+	// own hash — so the release record lands in the segment beside A's
+	// extent and one failed window can hold both records.
+	two := journaltest.FilesOnStream(2, 2, 0)
+	aid, bid := two[0], two[1]
 	const size = 64 << 10
 
 	// A's file: write and sync, so the truncate has synced bytes below it.
-	aid := journaltest.File(0)
 	write(t, h, aid, 0, distinct(0, size))
 	syncFile(t, h, aid)
 

@@ -5,13 +5,15 @@ import (
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
+	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
 // Every operation code whose ARGUMENTS XDR names CURRENT_FH reads the
 // current filehandle and answers NFS4ERR_MOVED to a move, written by hand
 // from the RFCs, not from movedOps: the operations' XDR tables (RFC 8881
-// section 18, RFC 7530 section 16) write /* CURRENT_FH: ... */ in the
-// arguments of each of these, GETFH, LOOKUPP, READLINK and SAVEFH above a void,
+// section 18, RFC 7530 section 16, RFC 7862 section 15 for the NFSv4.2
+// operations served) write /* CURRENT_FH: ... */ in the arguments of each
+// of these, GETFH, LOOKUPP, READLINK and SAVEFH above a void,
 // OPEN's and WANT_DELEGATION's claims over the file they name, SECINFO_NO_
 // NAME's own style, RECLAIM_COMPLETE's one_fs, and OPEN_CONFIRM, RFC
 // 7530's alone, which 4.1 keeps for 4.0 only. The setters and restorers
@@ -29,7 +31,7 @@ func TestMovedOpsAreEveryOperationThatReadsTheCurrentFilehandle(t *testing.T) {
 		37: "VERIFY", 38: "WRITE", 46: "GET_DIR_DELEGATION",
 		48: "GETDEVICELIST", 49: "LAYOUTCOMMIT", 50: "LAYOUTGET",
 		51: "LAYOUTRETURN", 52: "SECINFO_NO_NAME", 56: "WANT_DELEGATION",
-		58: "RECLAIM_COMPLETE",
+		58: "RECLAIM_COMPLETE", 62: "DEALLOCATE", 69: "SEEK",
 	}
 
 	table := memberErrors()
@@ -82,5 +84,23 @@ func TestTheBudgetRefusalsHaveTheirStatus(t *testing.T) {
 		if !reply || uint32(s) != c.want {
 			t.Errorf("%s answers status %d, reply %v; want status %d", c.name, s, reply, c.want)
 		}
+	}
+}
+
+// NotYours is NFS4ERR_WRONG_CRED on RECLAIM_COMPLETE alone: RFC 21 section
+// 11.5's row for it on every member (NFS4ERR_BAD_STATEID) is yet to join the
+// table, and a WRONG_CRED row naming no operation would meet it at equal rank,
+// which NewErrorTable refuses.
+func TestNotYoursIsWrongCredOnReclaimCompleteAlone(t *testing.T) {
+	notYours := &vfs.StateError{Kind: vfs.StateNotYours}
+	table := memberErrors()
+
+	s, reply, _, _ := table.Map(notYours, &core.Op{Code: opReclaimComplete}, 1)
+	if !reply || s != core.Status(wire.NFS4ErrWrongCred) {
+		t.Errorf("RECLAIM_COMPLETE answered %#x, reply %v, want NFS4ERR_WRONG_CRED", uint32(s), reply)
+	}
+
+	if s, _, _, _ := table.Map(notYours, &core.Op{Code: 25}, 1); s == core.Status(wire.NFS4ErrWrongCred) {
+		t.Errorf("READ answered NFS4ERR_WRONG_CRED, which RFC 21 section 11.5 gives NFS4ERR_BAD_STATEID or NFS4ERR_ACCESS")
 	}
 }

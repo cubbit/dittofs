@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
@@ -28,6 +28,13 @@ func span(off, n uint64, exclusive bool) []vfs.LockRange {
 func (s *shares) connected(t *testing.T, c vfs.Call, info vfs.ClientInfo) (vfs.Call, *vfstest.Callbacks) {
 	t.Helper()
 	cb := &vfstest.Callbacks{}
+
+	if info.Recovery == entity.RecoverStatus || info.Recovery == entity.RecoverRefusal {
+		p, err := s.Propose(t.Context(), c, info) // a two-step client is made by its confirm
+		s.must(t, err)
+
+		info.Proposal = &p
+	}
 	id, _, err := s.Connect(t.Context(), c, info, cb)
 	s.must(t, err)
 	c.Client = id
@@ -175,7 +182,7 @@ func TestDelegatedIOIsTheHoldersOwn(t *testing.T) {
 	alice := s.user(t, "alice", "1000", s.share, entity.AccessReadWrite)
 	s.user(t, "bob", "1001", s.share, entity.AccessReadWrite)
 	s.user(t, "carol", "1002", s.share, entity.AccessReadWrite)
-	h, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "f", kvstore.Regular(0o666))
+	h, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "f", metadata.Regular(0o666))
 	holder := s.nfs41(t, "host", 1002, 1)
 	r, err := s.Open(ctx, holder, vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: entity.ReadData | entity.WriteData, Want: openstate.GrantRead | openstate.GrantWrite})
 	s.must(t, err)
@@ -183,9 +190,9 @@ func TestDelegatedIOIsTheHoldersOwn(t *testing.T) {
 		t.Fatalf("the open was offered %+v, want a write delegation", r.Grant)
 	}
 	files := s.fs.Store.Files()
-	_, err = files.SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithOwner(alice.Principal))
+	_, err = files.SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithOwner(alice.Principal), nil, nil)
 	s.must(t, err)
-	_, err = files.SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithMode(0o644))
+	_, err = files.SetAttrs(ctx, s.fs.Admin, h, entity.Attrs{}.WithMode(0o644), nil, nil)
 	s.must(t, err)
 	ref := vfs.Delegated(r.Grant.ID, h)
 	as := func(uid uint32) vfs.Call {
@@ -231,7 +238,7 @@ func TestATestLockDuringARecallIsDelayed(t *testing.T) {
 	s := newShares(t, nil, nil)
 	ctx := t.Context()
 	s.user(t, "alice", "1000", s.share, entity.AccessReadWrite)
-	h, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "f", kvstore.Regular(0o666))
+	h, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "f", metadata.Regular(0o666))
 	holder, _ := s.connected(t, s.as(t, 1000, inLab), vfs.ClientInfo{Protocol: entity.ProtocolNFSv4, Name: []byte("host"), Boot: [8]byte{1}, Recovery: entity.RecoverStatus})
 	holder.Session = vfs.SessionRef{ID: 1}
 	r, err := s.Open(ctx, holder, vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: entity.ReadData, Want: openstate.GrantRead})
@@ -262,8 +269,8 @@ func TestAMissedRecallRevokesTheGrant(t *testing.T) {
 	s := newShares(t, nil, nil)
 	ctx := t.Context()
 	s.user(t, "alice", "1000", s.share, entity.AccessReadWrite)
-	h, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "f", kvstore.Regular(0o666))
-	s.fs.Create(t, s.fs.Admin, s.fs.Root, "g", kvstore.Regular(0o666))
+	h, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "f", metadata.Regular(0o666))
+	s.fs.Create(t, s.fs.Admin, s.fs.Root, "g", metadata.Regular(0o666))
 	holder, cb := s.connected(t, s.as(t, 1000, inLab), vfs.ClientInfo{Protocol: entity.ProtocolNFSv4, Name: []byte("host"), Boot: [8]byte{1}, Recovery: entity.RecoverStatus})
 	holder.Session = vfs.SessionRef{ID: 1}
 	r, err := s.Open(ctx, holder, vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: entity.ReadData, Want: openstate.GrantRead})
@@ -356,7 +363,7 @@ func TestLockingIsAdmittedOnEveryEntryPath(t *testing.T) {
 	s.must(t, errOf(s.cp.PutNetgroup(ctx, entity.Netgroup{Name: "lab", Members: []string{"10.0.0.0/24"}}, 0)))
 	host := s.nfs41(t, "host", 1000, 1)
 	host.Identity.Proof = vfs.ProofSecret // below the "proof" case's minimum
-	s.fs.Create(t, s.fs.Admin, s.fs.Root, "f", kvstore.Regular(0o644))
+	s.fs.Create(t, s.fs.Admin, s.fs.Root, "f", metadata.Regular(0o644))
 	at := func(addr bool) vfs.Call {
 		c := host
 		if addr {
@@ -569,7 +576,7 @@ func TestAReleaseIsNotRefusedByClientRules(t *testing.T) {
 // succeeds once the store recovers.
 func TestAReleaseFailsClosedOnANetgroupReadError(t *testing.T) {
 	db := &failKV{}
-	s := startShares(t, newFixtureOver(t, Deps{}, kvstoretest.NewFS(t, func(tb testing.TB) kv.KV { db.KV = memKV(tb); return db })), nil)
+	s := startShares(t, newFixtureOver(t, Deps{}, metadatatest.NewFS(t, func(tb testing.TB) kv.KV { db.KV = memKV(tb); return db })), nil)
 	ctx := t.Context()
 	a := &attrs{shares: s, bob: s.user(t, "bob", "", s.share, entity.AccessReadWrite)}
 	h := a.file(t, "f", a.bob.Principal, 0o666)

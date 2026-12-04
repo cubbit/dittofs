@@ -18,10 +18,10 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -67,8 +67,8 @@ type logExistence struct {
 	j *logJournal
 
 	mu        sync.Mutex
-	commits   [][]kvstore.PendingOp
-	removes   []kvstore.RemoveOp
+	commits   [][]metadata.PendingOp
+	removes   []metadata.RemoveOp
 	commitErr error
 	failedOf  map[entity.FileID]error // files the Commit answers as failed, writing nothing
 	failAt    int                     // the Commit call that fails, from 1; 0 for all
@@ -81,8 +81,8 @@ type logExistence struct {
 
 func (x *logExistence) Commit(
 	ctx context.Context,
-	pending []kvstore.PendingExistence,
-	marks *kvstore.MarksWrite,
+	pending []metadata.PendingExistence,
+	marks *metadata.MarksWrite,
 ) (map[entity.FileID]error, error) {
 	x.mu.Lock()
 
@@ -133,8 +133,8 @@ func (x *logExistence) Remove(
 	share entity.ShareID,
 	file entity.FileID,
 	epoch uint64,
-	op kvstore.RemoveOp,
-	pending []kvstore.PendingOp,
+	op metadata.RemoveOp,
+	pending []metadata.PendingOp,
 ) error {
 	_ = x.j.add("remove " + fname(file))
 
@@ -156,7 +156,7 @@ func (x *logExistence) setCommitErr(err error) {
 	x.mu.Unlock()
 }
 
-func (x *logExistence) committedOps() [][]kvstore.PendingOp {
+func (x *logExistence) committedOps() [][]metadata.PendingOp {
 	x.mu.Lock()
 
 	defer x.mu.Unlock()
@@ -311,7 +311,7 @@ func (r *rig) handle(t *testing.T, tag journal.ShareTag) engine.Handle {
 func (r *rig) newFile(t *testing.T, name string) (entity.Handle, entity.FileID) {
 	t.Helper()
 
-	h, f := r.fs.Create(t, r.fs.Admin, r.fs.Root, name, kvstore.Regular(0o644))
+	h, f := r.fs.Create(t, r.fs.Admin, r.fs.Root, name, metadata.Regular(0o644))
 
 	return h, f.ID
 }
@@ -322,14 +322,14 @@ func (r *rig) newFile(t *testing.T, name string) (entity.Handle, entity.FileID) 
 func (r *rig) commitSize(t *testing.T, sh entity.ShareID, f entity.FileID, size int64) {
 	t.Helper()
 
-	pending := []kvstore.PendingExistence{
+	pending := []metadata.PendingExistence{
 		{
 			Share: sh,
 			File:  f,
-			Ops: []kvstore.PendingOp{
+			Ops: []metadata.PendingOp{
 				{
 					Version: entity.VersionOf(1),
-					Kind:    kvstore.OpWrite,
+					Kind:    metadata.OpWrite,
 					Extent:  entity.Extent{Length: size},
 					Mtime:   committed,
 					Ctime:   committed,
@@ -526,7 +526,7 @@ func jver(v journal.Version) entity.JournalVersion {
 }
 
 // sameOp reports each field of got that differs from want.
-func sameOp(t *testing.T, i int, got, want kvstore.PendingOp) {
+func sameOp(t *testing.T, i int, got, want metadata.PendingOp) {
 	t.Helper()
 
 	if got.Version != want.Version || got.Kind != want.Kind ||
@@ -554,7 +554,7 @@ func sameOp(t *testing.T, i int, got, want kvstore.PendingOp) {
 	}
 }
 
-func sameOps(t *testing.T, got, want []kvstore.PendingOp) {
+func sameOps(t *testing.T, got, want []metadata.PendingOp) {
 	t.Helper()
 
 	if len(got) != len(want) {
@@ -634,7 +634,7 @@ func TestStartReplaysInVersionOrder(t *testing.T) {
 		t.Errorf("size %d, charged %d, want 12288 and 8192", got.Size, got.Charged)
 	}
 
-	sp, err := r.e.Allocation(t.Context(), r.one.ID, f, 4096)
+	sp, err := r.e.Allocation(t.Context(), r.one.ID, f, 4096, 0)
 	if err != nil || sp.Class != entity.Hole || sp.Offset != 4096 || sp.Length != 4096 {
 		t.Errorf("Allocation(4096) = %+v, %v, want the hole [4096, 8192)", sp, err)
 	}
@@ -685,7 +685,7 @@ func TestStartAppliesATruncateTheCrashCut(t *testing.T) {
 		t.Errorf("calls %v, want %v", c, want)
 	}
 
-	r.wantRemovals(t, got, []kvstore.UnfinishedRemoval{{File: f, Version: jver(v2)}})
+	r.wantRemovals(t, got, []metadata.UnfinishedRemoval{{File: f, Version: jver(v2)}})
 
 	if s := r.settles(0); !slices.Equal(s, []string{settleCall(f, v2)}) {
 		t.Errorf("settles %v, want exactly %q", s, settleCall(f, v2))
@@ -694,10 +694,10 @@ func TestStartAppliesATruncateTheCrashCut(t *testing.T) {
 
 // wantRemovals checks the removal records still to finish for the file's
 // shard.
-func (r *rig) wantRemovals(t *testing.T, f entity.File, want []kvstore.UnfinishedRemoval) {
+func (r *rig) wantRemovals(t *testing.T, f entity.File, want []metadata.UnfinishedRemoval) {
 	t.Helper()
 
-	var got []kvstore.UnfinishedRemoval
+	var got []metadata.UnfinishedRemoval
 
 	for u, err := range r.fs.Store.Content().UnfinishedRemovals(t.Context(), r.one.ID, f.Shard) {
 		if err != nil {
@@ -705,7 +705,7 @@ func (r *rig) wantRemovals(t *testing.T, f entity.File, want []kvstore.Unfinishe
 		}
 
 		// The listing also carries each record; only the pair is checked here.
-		got = append(got, kvstore.UnfinishedRemoval{File: u.File, Version: u.Version})
+		got = append(got, metadata.UnfinishedRemoval{File: u.File, Version: u.Version})
 	}
 
 	if !slices.Equal(got, want) {
@@ -734,12 +734,12 @@ func TestStartAppliesADeallocateTheCrashCut(t *testing.T) {
 		t.Errorf("size %d, charged %d, want 12288 and 8192", got.Size, got.Charged)
 	}
 
-	sp, err := r.e.Allocation(t.Context(), r.one.ID, f, 4096)
+	sp, err := r.e.Allocation(t.Context(), r.one.ID, f, 4096, 0)
 	if err != nil || sp.Class != entity.Hole || sp.Offset != 4096 || sp.Length != 4096 {
 		t.Errorf("Allocation(4096) = %+v, %v, want the hole [4096, 8192)", sp, err)
 	}
 
-	r.wantRemovals(t, got, []kvstore.UnfinishedRemoval{{File: f, Version: jver(v2)}})
+	r.wantRemovals(t, got, []metadata.UnfinishedRemoval{{File: f, Version: jver(v2)}})
 
 	r.wantSettled(t, f, v2)
 }
@@ -761,17 +761,17 @@ func TestStartMergesThePiecesOfOneWrite(t *testing.T) {
 		t.Fatalf("%d Commit calls, want 1", len(ops))
 	}
 
-	sameOps(t, ops[0], []kvstore.PendingOp{
+	sameOps(t, ops[0], []metadata.PendingOp{
 		{
 			Version: jver(v1),
-			Kind:    kvstore.OpWrite,
+			Kind:    metadata.OpWrite,
 			Extent:  entity.Extent{Offset: 0, Length: 12288},
 			Mtime:   writeMtime,
 			Ctime:   restartAt,
 		},
 		{
 			Version: jver(v2),
-			Kind:    kvstore.OpWrite,
+			Kind:    metadata.OpWrite,
 			Extent:  entity.Extent{Offset: 4096, Length: 4096},
 			Mtime:   otherMtime,
 			Ctime:   restartAt,
@@ -811,10 +811,10 @@ func TestStartCommitsAPartialLossInTheMiddleOfAWrite(t *testing.T) {
 		t.Fatalf("%d Commit calls, want 1", len(ops))
 	}
 
-	sameOps(t, ops[0], []kvstore.PendingOp{
+	sameOps(t, ops[0], []metadata.PendingOp{
 		{
 			Version: jver(v1),
-			Kind:    kvstore.OpWrite,
+			Kind:    metadata.OpWrite,
 			Extent:  entity.Extent{Offset: 0, Length: 12288},
 			Mtime:   writeMtime,
 			Ctime:   restartAt,
@@ -1121,7 +1121,7 @@ func TestStartReplaysEveryServedShare(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	h2, file2 := r.fs.Create(t, r.fs.Admin, root, "b", kvstore.Regular(0o644))
+	h2, file2 := r.fs.Create(t, r.fs.Admin, root, "b", metadata.Regular(0o644))
 	f2 := file2.ID
 
 	r.write(t, f1, 0, 4096, writeMtime)
@@ -1176,10 +1176,10 @@ func TestStartCommitsALossAsLost(t *testing.T) {
 		t.Fatalf("%d Commit calls, want 1", len(ops))
 	}
 
-	sameOps(t, ops[0], []kvstore.PendingOp{
+	sameOps(t, ops[0], []metadata.PendingOp{
 		{
 			Version: jver(v1),
-			Kind:    kvstore.OpWrite,
+			Kind:    metadata.OpWrite,
 			Extent:  entity.Extent{Offset: 0, Length: 4096},
 			Ctime:   restartAt,
 			Lost:    []entity.Extent{{Offset: 0, Length: 4096}},
@@ -1441,7 +1441,7 @@ func TestStartSettlesARemovalTheStoreRefuses(t *testing.T) {
 	}
 
 	// The store's own refusal of a removal it cannot take, harvested from it.
-	refused := r.fs.Store.Existence().Remove(t.Context(), r.one.ID, f, 0, kvstore.RemoveOp{}, nil)
+	refused := r.fs.Store.Existence().Remove(t.Context(), r.one.ID, f, 0, metadata.RemoveOp{}, nil)
 	if !merrs.IsInvalidArgumentError(refused) {
 		t.Fatalf("the store answered %v to an invalid removal, want a refusal", refused)
 	}
@@ -1596,7 +1596,7 @@ func TestNoFileIsServedBeforeStepThreeRuns(t *testing.T) {
 		t.Errorf("Overlay while the commit is held = %v, want ErrDelay(DelayFrozen)", err)
 	}
 
-	if _, err := r.e.Allocation(t.Context(), r.one.ID, f, 0); !isDelay(err, vfserr.DelayFrozen) {
+	if _, err := r.e.Allocation(t.Context(), r.one.ID, f, 0, 0); !isDelay(err, vfserr.DelayFrozen) {
 		t.Errorf("Allocation while the commit is held = %v, want ErrDelay(DelayFrozen)", err)
 	}
 
@@ -1847,19 +1847,19 @@ func TestStartTracksTheSizeAcrossTruncates(t *testing.T) {
 		t.Fatalf("%d Commit calls, want 2", len(ops))
 	}
 
-	sameOps(t, ops[0], []kvstore.PendingOp{
+	sameOps(t, ops[0], []metadata.PendingOp{
 		{
 			Version: jver(v1),
-			Kind:    kvstore.OpWrite,
+			Kind:    metadata.OpWrite,
 			Extent:  entity.Extent{Offset: 0, Length: 4096},
 			Mtime:   writeMtime,
 			Ctime:   restartAt,
 		},
 	})
-	sameOps(t, ops[1], []kvstore.PendingOp{
+	sameOps(t, ops[1], []metadata.PendingOp{
 		{
 			Version: jver(vs[1]),
-			Kind:    kvstore.OpGrow,
+			Kind:    metadata.OpGrow,
 			Size:    7000,
 			Mtime:   restartAt,
 			Ctime:   restartAt,
@@ -1876,7 +1876,7 @@ func TestStartTracksTheSizeAcrossTruncates(t *testing.T) {
 		t.Errorf("applied = %v, want %v", a, jver(vs[2]))
 	}
 
-	sp, err := r.e.Allocation(t.Context(), r.one.ID, f, 6144)
+	sp, err := r.e.Allocation(t.Context(), r.one.ID, f, 6144, 0)
 	if err != nil || sp.Class != entity.Hole || sp.Offset != 6144 || sp.Length != 356 {
 		t.Errorf("Allocation(6144) = %+v, %v, want the hole [6144, 6500)", sp, err)
 	}
@@ -1977,10 +1977,10 @@ func TestStartCommitsTwoLossesOfOneWriteInOffsetOrder(t *testing.T) {
 		t.Fatalf("%d Commit calls, want 1", len(ops))
 	}
 
-	sameOps(t, ops[0], []kvstore.PendingOp{
+	sameOps(t, ops[0], []metadata.PendingOp{
 		{
 			Version: jver(v1),
-			Kind:    kvstore.OpWrite,
+			Kind:    metadata.OpWrite,
 			Extent:  entity.Extent{Offset: 0, Length: 12288},
 			Mtime:   writeMtime,
 			Ctime:   restartAt,

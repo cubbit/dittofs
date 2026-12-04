@@ -49,7 +49,7 @@ func TestImportRuleRefusesImplementations(t *testing.T) {
 		allowed bool
 	}{
 		{module + "pkg/openstate", false},
-		{module + "pkg/metadata/kvstore", false},
+		{module + "pkg/metadata", false},
 		{module + "internal/vfs", false},
 		{module + "pkg/openstate/state", true},
 		{module + "pkg/metadata/entity", true},

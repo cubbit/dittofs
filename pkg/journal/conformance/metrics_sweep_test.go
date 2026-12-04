@@ -28,11 +28,13 @@ import (
 // engine exporter lands, when this sweep keeps its Stats assertions and the
 // exporter's tests assert the names.
 //
-// decision: the superseded and acknowledged loss reasons have no subtest: no
-// public call drops a superseded extent or acknowledges an unreadable one,
-// and a superseded loss has no counter to raise. Both are left unasserted
-// rather than stubbed with a drive that drives nothing. Overturned when
-// those calls land, when their subtests go in beside the others'.
+// decision: the superseded and acknowledged loss reasons have no subtest
+// here: Stats serves a counter for neither. The one figure an acknowledged
+// loss moves, the loss generation, is asserted beside the call that makes
+// it, in the journal package's acknowledgement rows, where an unread record
+// can be planted; a superseded loss raises no figure Stats serves at all.
+// Overturned by a counter Stats serves for either reason, when its subtest
+// goes in beside the others'.
 func TestMetrics_ConditionsMoveTheirMetric(t *testing.T) {
 	// A clean sync raises the sync counter and leaves the failure counter
 	// flat.

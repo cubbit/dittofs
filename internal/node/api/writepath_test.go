@@ -18,8 +18,8 @@ import (
 	"github.com/cubbit/dittofs/internal/node/api"
 	"github.com/cubbit/dittofs/internal/node/api/auth"
 	"github.com/cubbit/dittofs/pkg/keyprovider"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/secrets"
 	"github.com/cubbit/dittofs/pkg/settings"
@@ -149,7 +149,7 @@ func storeSealer(t *testing.T, d *api.Deps) credSealer {
 		keys[role] = kp
 	}
 
-	p, err := secrets.New(d.Store.(kvstore.ControlPlane), keys)
+	p, err := secrets.New(d.Store.(metadata.ControlPlane), keys)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +294,7 @@ func TestStoreBoundKeyRefusedWhileNamed(t *testing.T) {
 // write of its own, so the armed write's commit conflicts with what it read
 // and its function runs again.
 type apartStore struct {
-	kvstore.ControlPlane
+	metadata.ControlPlane
 	armed   bool
 	storeID [16]byte
 	runs    *int
@@ -334,7 +334,7 @@ func (a *apartStore) Write(
 func TestStoreBoundChangeRetries(t *testing.T) {
 	apart := &apartStore{runs: new(int)}
 	s := writeServe(t, func(d *api.Deps) {
-		apart.ControlPlane = d.Store.(kvstore.ControlPlane)
+		apart.ControlPlane = d.Store.(metadata.ControlPlane)
 		d.Store = apart
 	})
 	st := s.apiCredentialStore(

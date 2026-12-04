@@ -57,7 +57,7 @@ also live in the [NFS guide](nfs.md#glossary) and the [SMB guide](smb.md#glossar
 | **RPCSEC_GSS** | The NFS/RPC security flavor that carries GSS-API (Kerberos) authentication and optional integrity/privacy. [RFC 2203](https://www.rfc-editor.org/rfc/rfc2203) |
 | **AUTH_UNIX** | The basic NFS authentication flavor that simply asserts a UID/GID — trusted only on a trusted network. |
 | **TLS** (Transport Layer Security) | Encrypts and authenticates a network connection. DittoFS serves the management API over TLS, from the files named by `api.tls.cert_file` and `api.tls.key_file`; renewing the certificate is left to you. [RFC 8446](https://www.rfc-editor.org/rfc/rfc8446) |
-| **mTLS** (mutual TLS) | TLS where both the server *and* the client present certificates, so the server authenticates the caller by its certificate. NFS-over-TLS can require one once it is served; the management API does not support it. |
+| **mTLS** (mutual TLS) | TLS where both the server *and* the client present certificates, so the server authenticates the caller by its certificate. NFS over TLS can require one with the NFS adapter's `client_ca` setting under `mode: require`; under `opportunistic` it authenticates only clients that upgrade. The management API does not support it. |
 
 ## DittoFS terms
 

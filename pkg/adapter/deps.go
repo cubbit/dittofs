@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"time"
 
 	"go.opentelemetry.io/otel/trace"
 
@@ -58,11 +59,27 @@ type Deps struct {
 	// test hands back a listener it already holds, so no other socket takes
 	// the port between its pick and the bind.
 	Listen func(ctx context.Context, network, addr string) (net.Listener, error)
+	// Retry is the node's retrier, which outlives the adapter: it repeats
+	// call after a backoff from 1 s doubling to 30 s until call returns nil.
+	// An adapter hands it a Disconnect that keeps failing, whose call returns
+	// nil once it succeeds, once the client record is released, once a newer
+	// one for the same client replaces it, or, after the adapter has stopped,
+	// once it returns a newer Gen. The node stops it after its adapters. nil
+	// drops the call.
+	Retry func(call func(ctx context.Context) error)
 	// Server is what the node is called to an NFSv4.1 client: the
 	// installation's ID, the same on every node, and this node's ID,
 	// constant for the adapter's life.
 	Server Server
+	// Clock is the node's time, which a credential's end is judged on: an
+	// RPCSEC_GSS context's ticket and idle time, and each request's expired
+	// credential. nil: the host's. An adapter's timers and deadlines run on
+	// the host's whatever Clock is.
+	Clock Clock
 }
+
+// Clock is a source of the current time: the node's.
+type Clock interface{ Now() time.Time }
 
 // Server names a node to a client (RFC 21 section 3.3).
 type Server struct {

@@ -23,10 +23,9 @@ x-admin-password: &admin-password ${COMPOSE_ADMIN_PASSWORD:-dittofs-compose-dev-
 # dittofs services share the anchor so the two can never drift.
 x-dittofs-env: &dittofs-env
   # ponytail: the fixed node identity, passed through the environment only
-  # because no identity read exists yet; it goes when that read replaces the
-  # checkKV check of cmd/dfs/commands/kv.go, whose own ponytail names it.
-  # decision: the config file ships without node.id and that check refuses a
-  # node whose id is unset, so the services pass one fixed UUID instead.
+  # because dfs init does not generate one yet; it goes when init does.
+  # decision: the config file ships without node.id and dfs init refuses an
+  # unset one, so the services pass one fixed UUID instead.
   DITTOFS_NODE_ID: 7e18a362-d8f3-4d1a-9136-2e9a5d21f3e7
   # decision: the compose defaults are evaluation only: docker inspect shows
   # this passphrase, so the stack's ports stay on the loopback. Withdraw the

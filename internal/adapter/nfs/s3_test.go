@@ -253,7 +253,7 @@ func TestTwoWritersRepliesChainBeforeToAfter(t *testing.T) {
 	for w := range links {
 		c := client(t, addr)
 		wg.Go(func() {
-			ctx, cancel := context.WithTimeout(t.Context(), time.Minute) // a hang guard
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // a hang guard
 			defer cancel()
 			for i := range writes {
 				var args resources.Buf

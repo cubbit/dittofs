@@ -5,8 +5,8 @@ import (
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/engine"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -75,8 +75,8 @@ func TestEveryVersionIssueCountsTowardsTheRaise(t *testing.T) {
 				entity.ShareID,
 				entity.FileID,
 				uint64,
-				kvstore.RemoveOp,
-				[]kvstore.PendingOp,
+				metadata.RemoveOp,
+				[]metadata.PendingOp,
 			) error {
 				return entity.ErrStale
 			})},

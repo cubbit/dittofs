@@ -15,6 +15,7 @@ groups:              # `dt run GROUP` runs every suite in it
   perf: [fio-verify, bench-smoke, perf-night]
   journal: [journal-conformance]
   engine: [engine-conformance, engine-soak]
+  vfs: [vfs-stress]
   adapters: [adapter-conformance]
   remote: [remote-service]
 
@@ -31,7 +32,7 @@ suites:
       - go vet ./...
       # Tagged tests compile in no other check, so one could stop compiling without anything
       # going red. None of these tags excludes another.
-      - go vet -tags=e2e,integration,ad_dc,kerberos,portmap_system,stress,journal_conformance,journal_plant_split,journal_plant_truncate,journal_plant_fuzz,journal_model,journal_soak,journal_bench,engine_conformance,engine_soak,engine_bench,adapter_conformance,foundationdb,remote_service ./...
+      - go vet -tags=e2e,integration,ad_dc,kerberos,portmap_system,stress,journal_conformance,journal_plant_split,journal_plant_truncate,journal_plant_fuzz,journal_model,journal_soak,journal_bench,engine_conformance,engine_soak,engine_bench,vfs_load,adapter_conformance,foundationdb,remote_service ./...
       # The adapters run on every platform a node does, and their socket code differs by
       # platform, so they are vetted for Windows and macOS beside the host's own.
       - { sh: 'for os in windows darwin; do GOOS=$os go vet ./pkg/adapter/... ./pkg/resources/... ./internal/adapter/... || exit 1; done' }
@@ -52,6 +53,7 @@ suites:
       - test/common/known-failures_test.sh
       - test/nfs-mount/nfstest/parse-results_test.sh   # the grader the knfsd baseline keeps
       - test/scenarios/lib/slack_test.sh       # the Slack poster and its daily threads
+      - python3 -m unittest bench.ditto.score_test  # the perf harness's own scoring and posture checks
       - scripts/hotfix_test.sh                 # hotfix.sh's version and branch checks
       - scripts/release-notes_test.sh          # release notes stay under GitHub's size limit
       - scripts/release-latest_test.sh         # only the highest final tag is latest
@@ -61,6 +63,7 @@ suites:
       # workflow runs the first on a pull request's title, which the merge queue squashes under.
       - test/commit-type-matches-diff_test.sh
       - test/commit-type-matches-diff.sh {base}
+      - test/pr-bug-issue_test.sh              # pr-issue.yml's judge of a fix's linked issues
       - test/no-ai-attribution.sh {base}
       # The tests that read the docs and the RFCs. A docs-only change plans no unit cell, on its
       # pull request or in the merge queue, so they run here, on every change. A test renamed in
@@ -92,8 +95,8 @@ suites:
     job: Unit Tests (1.26.x)
     parallel: true
     format: go-json
-    # Its coverage profile goes beside the cell's results, for the coverage report.
-    cmd: go test -race {args} -timeout=25m -coverprofile={out}/coverage.txt {packages}
+    # No -coverprofile: with -race it makes some of the carver's tests many times slower.
+    cmd: go test -race {args} -timeout=25m {packages}
     packages: { patterns: [./pkg/..., ./internal/..., ./cmd/..., ./test/...] }   # dt run --changed narrows them
     args: { pr: "-short" }
     tier: pr
@@ -179,7 +182,7 @@ suites:
       - go test -run=^$ -fuzz=^FuzzGet$ -fuzztime=10m ./pkg/remote/codec/
       - go test -run=^$ -fuzz=^FuzzJournal$ -fuzztime=10m -fuzzminimizetime=0 ./pkg/journal/
       - go test -run=^$ -fuzz=^FuzzAESGCMDecode$ -fuzztime=10m ./pkg/transform/encrypt/aesgcm/
-      - go test -run=^$ -fuzz=^FuzzKeyRecordRow$ -fuzztime=10m ./pkg/metadata/kvstore/
+      - go test -run=^$ -fuzz=^FuzzKeyRecordRow$ -fuzztime=10m ./pkg/metadata/
       - go test -run=^$ -fuzz=^FuzzKeysObject$ -fuzztime=10m ./pkg/transform/keys/provider/
       - { sh: 'fs=$(git ls-files -o --exclude-standard -- ":(glob)**/testdata/fuzz/**") || exit 1; test -n "$fs" || exit 0; printf "%s\n" "$fs" | while IFS= read -r f; do mkdir -p {out}/"$(dirname "$f")" && cp "$f" {out}/"$f" || exit 1; done' }
     timeout: { test: 85m, cell: 90m }
@@ -252,7 +255,7 @@ suites:
       # The bench pattern's quotes rule out the flow style shellcheck's and engine-bench's
       # single-quoted lines use, so the entry takes the literal block the shellcheck one does.
       - sh: |
-          test -n "$DITTOFS_BENCH_DIR" || { echo "set DITTOFS_BENCH_DIR to a directory on the device under test" >&2; exit 2; }; n=10; test -z "$JOURNAL_BENCH_COUNT" || n=$JOURNAL_BENCH_COUNT; case $n in [!1-9]*|*[!0-9]*) echo "JOURNAL_BENCH_COUNT must be a number of 1 or more, without a leading zero" >&2; exit 2;; esac; go test -count=$n -benchtime=1x -timeout=290m -tags=journal_conformance,journal_bench -run ^$ -bench '^Benchmark(J[123]_|Raw)' ./pkg/journal/conformance/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; test $s -ne 0 || grep -q '^BenchmarkJ' {out}/bench.txt || { echo "no BenchmarkJ benchmark ran" >&2; exit 2; }; exit $s
+          test -n "$DITTOFS_BENCH_DIR" || { echo "set DITTOFS_BENCH_DIR to a directory on the device under test" >&2; exit 2; }; n=10; test -z "$JOURNAL_BENCH_COUNT" || n=$JOURNAL_BENCH_COUNT; case $n in [!1-9]*|*[!0-9]*) echo "JOURNAL_BENCH_COUNT must be a number of 1 or more, without a leading zero" >&2; exit 2;; esac; go test -count=$n -benchtime=1x -timeout=290m -tags=journal_conformance,journal_bench -run ^$ -bench '^Benchmark(J[12369]_|Raw)' ./pkg/journal/conformance/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; test $s -ne 0 || grep -q '^BenchmarkJ' {out}/bench.txt || { echo "no BenchmarkJ benchmark ran" >&2; exit 2; }; exit $s
     tier: manual
     timeout: { test: 300m, cell: 310m }
   # The engine's conformance checks, behind their own tag for the same reason: they run
@@ -271,7 +274,17 @@ suites:
     cmd: go test -tags=engine_conformance,engine_soak -run=^(TestSoak|TestOracle) -timeout=20m ./internal/vfs/integration/...
     known: test/engine/soak-known.yaml
     tier: pr
-  # The engine's benchmarks, RFC 8 §15.4's B5, B7 and B9, over a composition on a real directory
+  # The filesystem service's stress scenarios (test/stress) at the small scale, each over a fresh
+  # composition of the service as the node composes it, on a temporary directory with Badger on
+  # disk and the real journal, through a driver shaped as an NFSv3 client. Figures are logged,
+  # never asserted. No -race: it changes the timing the scenarios load; unit runs test/stress's
+  # own tests under it. A scenario red at landing is a known failure with its issue.
+  vfs-stress:
+    format: go-json
+    cmd: go test -tags=vfs_load -run=^TestStress -timeout=20m ./internal/vfs/integration/
+    known: test/vfs/stress-known.yaml
+    tier: pr
+  # The engine's benchmarks, RFC 8 §15.4's B5, B7 and B9, over the node's composition on a real directory
   # with an on-disk store and the real clock; run by hand on the dedicated host, gating nothing.
   # Each iteration is one run of a workload, so -benchtime=1x -count=10 gives benchstat its
   # samples, written to {out}/bench.txt; ENGINE_BENCH_COUNT=1 in the environment takes one.
@@ -443,6 +456,8 @@ suites:
     options:
       portmap:  { cmd: go test -tags=portmap_system -timeout=2m ./test/integration/portmap/..., needs: [linux, rpcbind] }
       kerberos: { cmd: go test -tags=kerberos -timeout=5m ./test/integration/kerberos/, needs: [docker] }
+      # MIT's GSS initiator against the node's Kerberos acceptor, from a ticket cache the test writes.
+      mit-gss:  { cmd: go test -tags=kerberos -timeout=5m -run=^TestMITInitiator ./internal/node/, needs: [linux, gss-client] }
       # decision: blocking after a merge and nightly, the tiers it runs in, so a failure that
       # survives the retry turns develop red and posts to the develop-status issue. The flake that
       # failed about one develop run in seven went when the fixture started the domain once.
@@ -758,22 +773,27 @@ suites:
         fixture: { profile: memory, smb: { mount: true } }
         tier: nightly
 
-  # The nightly performance run on the dedicated host: DittoFS against Samba over SMB, scored
-  # against the night's 7-day medians (bench/ditto). It posts to the scenarios' Slack channel by
-  # their rules; dt keeps its exit status, its summary and slack.txt. Until the settings table
-  # declares the remote store's section, its DittoFS setup stops at the refused store create, and
-  # the night exits 3, the one failure its known file excuses.
-  # decision: before system, so the dedicated host's nightly runs it first, on a quiet host, and
-  # the long scenarios after it.
+  # The nightly performance run on the dedicated host: DittoFS against Samba over SMB and
+  # against the kernel's NFS server over NFS, scored against the night's 7-day medians
+  # (bench/ditto). It posts one message with the aggregate and both figures to the scenarios'
+  # Slack channel by their rules; dt keeps its exit status, its summary and slack.txt. The
+  # store's settings sections are declared as of develop, so the provisioning runs whole;
+  # the known file's entry is the SMB comparison's, exited 3, until RFC 22's negotiation
+  # lands (#7230) — the NFS comparison runs and measures in full meanwhile.
+  # decision: before system, so the dedicated host's nightly runs it first, on a quiet host;
+  # journal-bench-data follows straight after it, and the long system scenarios once the night
+  # is done.
   perf-night:
     cmd: bench/ditto/night.sh
     known: bench/ditto/known.yaml
-    env: { DT_OUT: "{out}", SLACK_DIR: /etc/dittofs-perf, SCENARIO_HOST: ditto, STOP_AFTER: "10500" }
+    env: { DT_OUT: "{out}", SLACK_DIR: /etc/dittofs-perf, SCENARIO_HOST: ditto, STOP_AFTER: "21300" }
     tier: nightly
     needs: [linux, root, host:dedicated]
-    # A night of one repeat takes about 1 h 30 min, its build and lock wait included. STOP_AFTER
-    # cuts it to end 5 minutes before the limit, so it still cleans up and posts.
-    timeout: { test: 3h }
+    # A night of one repeat runs both comparisons, about twice the SMB-only night's 1 h 30 min
+    # plus bigwrite's hundreds of GB of writes, so typically about 5 h 45 min; STOP_AFTER cuts it
+    # to end 5 minutes before the limit, so it still cleans up and posts. The first nights on
+    # the host verify the estimate and loosen it if they end cut short.
+    timeout: { test: 6h }
   # journal-bench's bodies at the small sizes (DITTOFS_BENCH_SCALE=small: blocks of 4 to 64 KiB,
   # bursts of a few MiB), ten counts of one iteration, nightly on the dedicated host: dt's
   # go-bench reader puts each night's medians in the run's summary.json (results.tests[].extra
@@ -813,13 +833,66 @@ suites:
     blocking: false
     needs: [linux, host:dedicated]
     timeout: { test: 30m, cell: 100m }
+  # RFC 17 §8's benchmarks of the filesystem service, over the service as the node composes it
+  # (Badger on disk, the real journal, the wall clock) on DITTOFS_BENCH_DIR: per operation, each
+  # through the service and, where one exists, the store's or the engine's own call, so
+  # benchstat -col /via on bench.txt gives the service's overhead. By hand, at the full scale (the
+  # journal's defaults behind its mount probe), ten counts into {out}/bench.txt, the box, the
+  # scale and the concurrency printed above the first result; VFS_BENCH_COUNT=1 in the
+  # environment takes one count. Unset, DITTOFS_BENCH_DIR fails the cell before it runs, since every
+  # benchmark would skip and go test pass; a run that writes no benchmark line exits 2 as well.
+  # No -race: it changes the latency they measure. An explicit -timeout, as go test would
+  # otherwise stop a benchmark binary at 10 minutes. Every call's answer is checked, so a call
+  # that errs fails the cell; no figure does.
+  # decision: format exit, not go-json: go test -json sends no pass event for a passing
+  # benchmark, which a go-json cell grades as failed.
+  # decision: no known: file. A benchmark that refuses to run is a finding to fix.
+  # decision: after journal-bench-data in this file, so the dedicated host's night runs the
+  # nightly option after perf-night, on a quiet host.
+  vfs-bench:
+    cmd:
+      - { sh: 'test -n "$DITTOFS_BENCH_DIR" || { echo "set DITTOFS_BENCH_DIR to a directory on the device under test" >&2; exit 2; }; n=10; test -z "$VFS_BENCH_COUNT" || n=$VFS_BENCH_COUNT; case $n in [!1-9]*|*[!0-9]*) echo "VFS_BENCH_COUNT must be a number of 1 or more, without a leading zero" >&2; exit 2;; esac; DITTOFS_STRESS_SCALE=full go test -count=$n -timeout=110m -tags=vfs_load -run ^$ -bench . ./internal/vfs/integration/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; test $s -ne 0 || grep -q ^Benchmark {out}/bench.txt || { echo "no benchmark ran" >&2; exit 2; }; exit $s' }
+    tier: manual
+    timeout: { test: 120m, cell: 130m }
+    options:
+      # Every benchmark for one iteration at the small scale, on every pull request, so a change
+      # that breaks one, or makes a call it times err, fails a run rather than only a manual one.
+      # The cell's own directory is the device: the figures are not read, only the checks.
+      # decision: non-blocking on pull requests, as settings-scan-smoke is: a hosted runner's
+      # time for the composition has not settled yet. Make it blocking once it has.
+      smoke:
+        cmd:
+          - { sh: 'go test -count=1 -benchtime=1x -timeout=20m -tags=vfs_load -run ^$ -bench . ./internal/vfs/integration/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; test $s -ne 0 || grep -q ^Benchmark {out}/bench.txt || { echo "no benchmark ran" >&2; exit 2; }; exit $s' }
+        env: { DITTOFS_BENCH_DIR: "{out}", DITTOFS_STRESS_SCALE: small }
+        tier: pr
+        blocking: { pr: false }
+        timeout: { test: 25m, cell: 30m }
+      # The groups nightly on the dedicated host, one test per group, which test/vfs/bench-data.sh
+      # runs at the full scale, ten counts each, with its profiles and the box in meta.txt; dt's
+      # go-bench reader puts each night's medians in summary.json for dt history. Placed and
+      # graded as journal-bench-data is, whose comment says why; the figures are collected,
+      # never checked.
+      # decision: DITTOFS_BENCH_DIR is a directory beside journal-bench-data's on the host's data
+      # drive, which its owner is to confirm, as journal-bench-data's was.
+      nightly:
+        cmd: test/vfs/bench-data.sh {test} {out}
+        tests: [ops]
+        env: { DITTOFS_BENCH_DIR: /srv/perf/data/vfs-bench }
+        metrics: go-bench
+        tier: nightly
+        blocking: false
+        needs: [linux, host:dedicated]
+        timeout: { test: 45m, cell: 50m }
   # The system scenarios: a real server in a container, real clients, faults injected.
   # setup.sh takes a scenario by its file name, in its own directory. A run through dt is reported
   # by dt, and never posts to the scenarios' Slack channel.
   system:
     cmd: { sh: 'test/scenarios/setup.sh "$(basename {test})"' }
     tests: test/scenarios/[0-9][0-9]-*.sh
-    select: { merge: "[0-8]?-*.sh" }
+    # decision: the merge tier runs only the NFS scenarios until RFC 22 serves SMB (roadmap v1.1):
+    # v2's SMB adapter answers every command NT_STATUS_NOT_SUPPORTED, so the SMB scenarios fail at
+    # their first SMB call on every develop commit. Restore "[0-8]?-*.sh" when RFC 22's rows land.
+    select: { merge: "[0-8][0-9]-nfs-*.sh" }
     # decision: setup.sh caps a scenario at 900 s unless told otherwise, and grades a run past its
     # cap a fail even when every check passed. 10800 is the most any scenario asks for. dt's size
     # limits bound the others; xxl has none in dt, so this cap is its only one.

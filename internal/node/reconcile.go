@@ -16,8 +16,8 @@ import (
 	"github.com/cubbit/dittofs/internal/identity"
 	"github.com/cubbit/dittofs/internal/node/content"
 	"github.com/cubbit/dittofs/pkg/health/monitor"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/settings"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
@@ -61,10 +61,10 @@ type reconciler struct {
 	// set, as each write's wait for the node to apply it starts; handing,
 	// when set, with each State identity is handed, before its Apply.
 	awaited  func()
-	paused   func(kvstore.Counters)
+	paused   func(metadata.Counters)
 	binding  func(entity.Share)
 	bound    func(entity.Share)
-	applying func(kvstore.Counters)
+	applying func(metadata.Counters)
 	waiting  func()
 	passing  func()
 	handing  func(identity.State)
@@ -73,8 +73,8 @@ type reconciler struct {
 	walking func(seen int)
 
 	// Read and written by Start's steps and then by the loop alone.
-	seen  kvstore.Counters // the counters the last pass acted on
-	again bool             // a read failed, or a refusal asked to be retried: the next pass acts on every kind
+	seen  metadata.Counters // the counters the last pass acted on
+	again bool              // a read failed, or a refusal asked to be retried: the next pass acts on every kind
 	// ran is the settings each section first ran, the value its
 	// restart-class keys are read pending against. The first walk a section
 	// runs grows it; a restart-class change stays in the pending set until
@@ -89,7 +89,7 @@ type reconciler struct {
 	mu sync.Mutex
 	// pos is the counters the node has reconciled through: acted on every
 	// change up to each, applied or refused.
-	pos   kvstore.Counters
+	pos   metadata.Counters
 	moved chan struct{} // closed when pos moves, then replaced
 	// restart is the restart-pending set: each record whose restart-class
 	// key holds a value other than what its section first runs, waiting
@@ -126,7 +126,7 @@ type reconciler struct {
 // report is the counters the node has reconciled through, the records it
 // refused, the shares' first, then the applies', and the restart-pending set,
 // read together under one lock, so the whole report is of one pass.
-func (r *reconciler) report() (kvstore.Counters, []entity.RefusedRecord, []entity.ResourceRef) {
+func (r *reconciler) report() (metadata.Counters, []entity.RefusedRecord, []entity.ResourceRef) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var out []entity.RefusedRecord
@@ -140,7 +140,7 @@ func (r *reconciler) report() (kvstore.Counters, []entity.RefusedRecord, []entit
 // read notes the counters c a pass read at now: each above the position
 // reconciled through is marked so from now, unless it already was, so a
 // pass that fails leaves the lag counting from the first read.
-func (r *reconciler) read(c kvstore.Counters, now time.Duration) {
+func (r *reconciler) read(c metadata.Counters, now time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	read, pos := countersOf(c), countersOf(r.pos)
@@ -259,11 +259,11 @@ func refused(s entity.Share, retry bool, err error) refusal {
 // says, as no settings record carries the engine's values yet, and refuses
 // nothing. Read the engine's section from the pass's one walk, as identity
 // does, once a settings record carries what the engine reads.
-func (n *Node) apply(ctx context.Context, c kvstore.Counters, loop *monitor.Loop) ([]refusal, error) {
+func (n *Node) apply(ctx context.Context, c metadata.Counters, loop *monitor.Loop) ([]refusal, error) {
 	if n.rec.applying != nil {
 		n.rec.applying(c)
 	}
-	if err := n.engine.Apply(engineDefaults); err != nil {
+	if err := n.engine.Apply(content.EngineDefaults); err != nil {
 		return nil, err
 	}
 	wk, err := n.walkSettings(ctx)
@@ -325,7 +325,7 @@ func backoff(last time.Duration, again bool) time.Duration {
 // settings or the principals moved. After a read that failed, or a refusal
 // to retry, it acts on both. A refusal not to retry waits for its record's
 // counter to move.
-func due(c, seen kvstore.Counters, again bool) (shares, apply bool) {
+func due(c, seen metadata.Counters, again bool) (shares, apply bool) {
 	if again {
 		return true, true
 	}
@@ -439,15 +439,15 @@ func (n *Node) bounded(ctx context.Context, f func(context.Context) error) (runn
 }
 
 // counters reads the counters, bounded.
-func (n *Node) counters(ctx context.Context) (kvstore.Counters, error) {
-	var got *kvstore.Counters
+func (n *Node) counters(ctx context.Context) (metadata.Counters, error) {
+	var got *metadata.Counters
 	_, err := n.bounded(ctx, func(ctx context.Context) error {
 		c, err := n.meta.Nodes().Counters(ctx)
 		got = &c
 		return err
 	})
 	if err != nil {
-		return kvstore.Counters{}, err
+		return metadata.Counters{}, err
 	}
 	return *got, nil
 }

@@ -25,8 +25,8 @@ import (
 	"github.com/cubbit/dittofs/internal/identity/netlogon"
 	"github.com/cubbit/dittofs/pkg/health"
 	"github.com/cubbit/dittofs/pkg/identity"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/secrets"
 )
@@ -81,9 +81,9 @@ var _ SecretProvider = (*secrets.Provider)(nil)
 // installation record the rotation reads. Declaring it here keeps a change
 // to the store's write calls inside the store.
 type Store interface {
-	Principals() kvstore.Principals
-	Records() kvstore.Records
-	Minter() kvstore.Minter
+	Principals() metadata.Principals
+	Records() metadata.Records
+	Minter() metadata.Minter
 	Installation(ctx context.Context) (entity.Installation, error)
 }
 
@@ -97,7 +97,7 @@ type ControlPlane interface {
 	DropNTHashes(ctx context.Context, after entity.SecretRef, n int) (next entity.SecretRef, dropped int, done bool, err error)
 }
 
-var _ ControlPlane = kvstore.ControlPlane{}
+var _ ControlPlane = metadata.ControlPlane{}
 
 // Clock is the server's source of time.
 type Clock interface {

@@ -35,6 +35,7 @@ type Mutation struct {
 	Owner   vfs.LockOwner  // the lock owner of Lock, Unlock, CancelLock and ReleaseLockOwner, zero for one taken from the lock state; Refuse's owner of opens
 	Range   vfs.ByteRange  // CancelLock's waiter is its Open, Owner and Range
 	Watch   vfs.WatchID    // Unwatch's waiter
+	Refs    []vfs.GraceRef // the grace instances ReclaimComplete named
 
 	// The answer, set when the call returns.
 	Err error
@@ -127,6 +128,11 @@ func (rec *Mutations) ClientByName(ctx context.Context, c vfs.Call, p vfs.Protoc
 	return rec.s.ClientByName(ctx, c, p, name)
 }
 
+func (rec *Mutations) Owns(ctx context.Context, c vfs.Call, cl vfs.ClientID) (_ bool, err error) {
+	defer rec.start(Mutation{Op: vfs.OpOwns})(&err)
+	return rec.s.Owns(ctx, c, cl)
+}
+
 func (rec *Mutations) Renew(ctx context.Context, c vfs.Call, cl vfs.ClientID) (_ vfs.ClientStatus, err error) {
 	defer rec.start(Mutation{Op: vfs.OpRenew, Client: cl})(&err)
 	return rec.s.Renew(ctx, c, cl)
@@ -143,7 +149,7 @@ func (rec *Mutations) Destroy(ctx context.Context, c vfs.Call, cl vfs.ClientID) 
 }
 
 func (rec *Mutations) ReclaimComplete(ctx context.Context, c vfs.Call, cl vfs.ClientID, shown []vfs.GraceRef) (err error) {
-	defer rec.start(Mutation{Op: vfs.OpReclaimComplete, Client: cl})(&err)
+	defer rec.start(Mutation{Op: vfs.OpReclaimComplete, Client: cl, Refs: shown})(&err)
 	return rec.s.ReclaimComplete(ctx, c, cl, shown)
 }
 
@@ -217,9 +223,9 @@ func (rec *Mutations) SetAttr(ctx context.Context, c vfs.Call, t vfs.Target, a v
 	return rec.s.SetAttr(ctx, c, t, a)
 }
 
-func (rec *Mutations) GetACL(ctx context.Context, c vfs.Call, h vfs.Handle) (_ vfs.ACL, err error) {
+func (rec *Mutations) GetACL(ctx context.Context, c vfs.Call, h vfs.Handle, parts vfs.ACLParts) (_ vfs.ACL, err error) {
 	defer rec.start(Mutation{Op: vfs.OpGetACL})(&err)
-	return rec.s.GetACL(ctx, c, h)
+	return rec.s.GetACL(ctx, c, h, parts)
 }
 
 func (rec *Mutations) SetACL(ctx context.Context, c vfs.Call, t vfs.Target, acl vfs.ACL) (_ vfs.WCC, err error) {
@@ -297,9 +303,9 @@ func (rec *Mutations) Deallocate(ctx context.Context, c vfs.Call, ref vfs.OpenRe
 	return rec.s.Deallocate(ctx, c, ref, off, length)
 }
 
-func (rec *Mutations) Seek(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, what vfs.SeekWhat) (_ int64, err error) {
+func (rec *Mutations) Seek(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, what vfs.SeekWhat, limit int64) (_ int64, _ bool, err error) {
 	defer rec.start(Mutation{Op: vfs.OpSeek})(&err)
-	return rec.s.Seek(ctx, c, ref, off, what)
+	return rec.s.Seek(ctx, c, ref, off, what, limit)
 }
 
 func (rec *Mutations) Copy(ctx context.Context, c vfs.Call, a vfs.CopyArgs) (_ vfs.CopyResult, err error) {

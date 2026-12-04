@@ -11,8 +11,8 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -175,7 +175,7 @@ func TestRFC8A_RecoveryReappliesInVersionOrder(t *testing.T) {
 		t.Errorf("committed size %d after the restart, want 12288 (truncate at %v)", got.Size, v)
 	}
 
-	sp, err := f.E.Allocation(t.Context(), f.Share.ID, id, 4096)
+	sp, err := f.E.Allocation(t.Context(), f.Share.ID, id, 4096, 0)
 	if err != nil || sp.Class != entity.Hole || sp.Offset != 4096 || sp.Length != 4096 {
 		t.Errorf("Allocation(4096) = %+v, %v, want the hole [4096, 8192)", sp, err)
 	}
@@ -349,22 +349,22 @@ const cutCursor = 12288
 func readsRemoved(t *testing.T, f *enginetest.Fixture, id entity.FileID) {
 	t.Helper()
 
-	sp, err := f.E.Allocation(t.Context(), f.Share.ID, id, 0)
+	sp, err := f.E.Allocation(t.Context(), f.Share.ID, id, 0, 0)
 	if err != nil || sp.Offset != 0 || sp.Length != 2048 || sp.Class != entity.Uncarved {
 		t.Errorf("Allocation(0) = %+v, %v, want [0, 2048) uncarved", sp, err)
 	}
 
-	sp, err = f.E.Allocation(t.Context(), f.Share.ID, id, 4096)
+	sp, err = f.E.Allocation(t.Context(), f.Share.ID, id, 4096, 0)
 	if err != nil || sp.Offset != 4096 || sp.Length != 0 || sp.Class != entity.Hole {
 		t.Errorf("Allocation(4096) = %+v, %v, want a hole at 4096", sp, err)
 	}
 }
 
 // unfinishedOf is the removals of the share's shard not yet pruned.
-func unfinishedOf(t *testing.T, f *enginetest.Fixture) []kvstore.UnfinishedRemoval {
+func unfinishedOf(t *testing.T, f *enginetest.Fixture) []metadata.UnfinishedRemoval {
 	t.Helper()
 
-	var out []kvstore.UnfinishedRemoval
+	var out []metadata.UnfinishedRemoval
 
 	for u, err := range f.FS.Store.Content().UnfinishedRemovals(t.Context(), f.Share.ID, 0) {
 		if err != nil {

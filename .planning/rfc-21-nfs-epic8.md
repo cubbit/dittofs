@@ -42,8 +42,8 @@ row drives. **S2b**, met, for A1.
 - E11, whose T11.3 writes T8.2's NLM arm of the `Adapter` bytes and adds `nlm.Handlers`' callbacks
   field, and whose T11.4 and T11.7 fill T8.1's `LockWaitOver` and NLM `Revoked`;
 - E12, whose hold budget (T12.4) reads T8.4's granted slot count, `Session.Fore.Slots`;
-- **S4**, an NFSv4.1 session over loopback, which T8.8 opens with E3 and E5, and through it the
-  loopback rows of E6, E9, E10 and E12.
+- **S4**, an NFSv4.1 session over loopback, after E8's T8.8, which needs E3's T3.2, E5's T5.4, T5.8
+  and T5.9, and E8's T8.6 and T8.7; through it the loopback rows of E6, E9, E10 and E12.
 
 ---
 
@@ -160,7 +160,8 @@ Also in scope, since the maintainer settled them here:
 - **S2**, NFS's test foundations in CI, after E1, E2 and the shared test pieces: what this epic
   starts from.
 - **S2b**, amendments A1 to A3 agreed, met in #5166.
-- **S4**, an NFSv4.1 session over loopback, after E3, E5 and this epic.
+- **S4**, an NFSv4.1 session over loopback, after E8's T8.8, which needs E3's T3.2, E5's T5.4, T5.8
+  and T5.9, and E8's T8.6 and T8.7.
 - **A1**, the amendment to RFC 20 §4.3 and §4.7: the compound runner asks each member's `Bound`
   hook once more just before it runs. **A2**, the amendment to RFC 17 §3.1: `ChannelDown`, and
   `Connect` clearing it; E10's.
@@ -236,17 +237,17 @@ numbered so that subtasks and tests can cite them.
 | R23 | A fore channel's `ca_maxoperations` is the lesser of the ask and the compound cap of 128; a `COMPOUND` on the session longer than granted is refused `NFS4ERR_TOO_MANY_OPS` before any of its operations runs | MUST | RFC 21 §3.1, §11.5 (the compound cap) | T8.4, T8.7 |
 | R24 | `ca_maxresponsesize_cached` is the lesser of the ask and 8 KiB, so a session's fore-channel cache never exceeds 64 × 8 KiB | bound | RFC 21 §3.1, §12 (N11) | T8.4 |
 | R25 | `ca_maxrequestsize` and `ca_maxresponsesize` derive from the one transfer size: at most the record cap, `1 MiB + 4 KiB` | MUST | RFC 21 §2.3 | T8.4 |
-| R26 | `CREATE_SESSION` is sequenced by the record's one-slot replay: a `csa_sequence` equal to the stored one is answered the stored reply and writes nothing; an equal one with no stored reply, a fresh record's, is `NFS4ERR_SEQ_MISORDERED`; one more builds the session and calls `AddSession` with the bytes read and the new sequence and reply in one step, the confirming case comparing the `Pending` proposal's sequence; `RecordChanged` drops the built session and decides again over the record it was handed, at most twice per request (D3); any other is `NFS4ERR_SEQ_MISORDERED` | MUST | RFC 21 §3.5, §11.4 (`AddSession`), §11.5 (`RecordChanged`); RFC 8881 §18.36.4 | T8.4 |
+| R26 | `CREATE_SESSION` is sequenced by the record's one-slot replay: a `csa_sequence` equal to the stored one is answered the stored reply and writes nothing, except a `Connect` before the reply when the stored reply has `CREATE_SESSION4_FLAG_CONN_BACK_CHAN` and this node holds that client's session (R30); a `Connect` that fails is answered its error, not the stored reply; an equal one with no stored reply, a fresh record's, is `NFS4ERR_SEQ_MISORDERED`; one more builds the session and calls `AddSession` with the bytes read and the new sequence and reply in one step, the confirming case comparing the `Pending` proposal's sequence; `RecordChanged` drops the built session and decides again over the record it was handed, at most twice per request (D3); any other is `NFS4ERR_SEQ_MISORDERED` | MUST | RFC 21 §3.5, §11.4 (`AddSession`), §11.5 (`RecordChanged`); RFC 8881 §18.36.4 | T8.4 |
 | R74 | A `CREATE_SESSION` naming a client ID whose record or Pending entry is NFSv4.0's (`Minor` 0, a `SETCLIENTID` proposal) is `NFS4ERR_STALE_CLIENTID`, and a `SETCLIENTID_CONFIRM` naming an NFSv4.1 one (`Minor` 1, an `EXCHANGE_ID` proposal) likewise; neither writes anything | MUST | RFC 8881 §18.36.4, phase 1 (the client ID is `EXCHANGE_ID`'s); knfsd's lookup by minor version (from memory); the mirror of R50 | T8.4, T8.10 |
 | R71 | A `CREATE_SESSION` whose fore channel asks a `ca_maxoperations` of 0, or a `ca_maxresponsesize` too small for a reply holding a lone `SEQUENCE`'s result, is `NFS4ERR_TOOSMALL` and writes nothing | SHOULD | RFC 8881 §18.36.3 (the response size; `ca_maxoperations` 0 from memory) | T8.4 |
 | R27 | The reply cache is held in the memory of the node that holds the session and never written to the store or replicated; sessions are never stored | MUST NOT | RFC 21 §3.2, §12 (N3) | T8.4, T8.5 |
 | R28 | A session is bound only to this node's connections: a `BIND_CONN_TO_SESSION` or `SEQUENCE` naming a session this node does not hold, one lost with a restart included, is `NFS4ERR_BADSESSION`; binding several connections to one session here is allowed | MUST | RFC 21 §3.2, §3.3, §12 (N3) | T8.5, T8.9 |
 | R29 | The back channel's security is `AUTH_NONE` or `AUTH_SYS`, as the client asked in `csa_sec_parms`; `RPCSEC_GSS` is not offered on it | MUST | RFC 21 §3.4 | T8.4 |
-| R30 | A back channel bound by `CREATE_SESSION` with `CREATE_SESSION4_FLAG_CONN_BACK_CHAN`, by `BIND_CONN_TO_SESSION` or by `BACKCHANNEL_CTL` re-registers through `Connect` before the reply, replacing the earlier registration, and a `CREATE_SESSION` of a client confirmed before registers its callbacks the same way when it binds no back channel (single-node half) | MUST | RFC 21 §3.4, §12 (N6), App. D (`BIND_CONN_TO_SESSION`, `BACKCHANNEL_CTL`); RFC 17 §3.2 | T8.4, T8.9 |
+| R30 | A back channel bound by `CREATE_SESSION` with `CREATE_SESSION4_FLAG_CONN_BACK_CHAN`, by `BIND_CONN_TO_SESSION` or by `BACKCHANNEL_CTL` re-registers through `Connect` before the reply, replacing the earlier registration, and a `CREATE_SESSION` of a client confirmed before registers its callbacks the same way when it binds no back channel; a `CREATE_SESSION` replay whose stored reply has `CREATE_SESSION4_FLAG_CONN_BACK_CHAN` and this node holds that client's session re-registers the same way (single-node half), and a replay with no back channel does not (a known client whose first `Connect` failed waits for its next `CREATE_SESSION`, #7383) | MUST | RFC 21 §3.4, §12 (N6), App. D (`BIND_CONN_TO_SESSION`, `BACKCHANNEL_CTL`); RFC 17 §3.2 | T8.4, T8.9 |
 | R31 | On each `Connect` or `AddSession` that answers a `Gen`, the adapter decides again under its per-client step, and sends `Disconnect` with `Last` and that `Gen` if the node then holds no session of the client | MUST | RFC 21 §11.4 (`SessionEnd.Last`, `Gen`); RFC 17 §3.1 | T8.4, T8.9 |
 | R32 | `ConnInfo`'s `Session` names the NFSv4.1 sessions a connection is bound to, each as text, and is empty where none | MUST | RFC 20 §3.4 (`ConnInfo`) | T8.5 |
 | R33 | The router builds an NFSv4.1 compound's `r.Call` with the `Session` its `SEQUENCE` names and that session's `Client` | MUST | RFC 20 §4.4 (the `Call`) | T8.5 |
-| R34 | §13's "§3.5 `CREATE_SESSION` sequence"'s and "§3.5 replay through another node"'s single-node steps: a resent `CREATE_SESSION` answered its first reply with one session, `csa_sequence` two ahead `NFS4ERR_SEQ_MISORDERED`, a replay after a restart answered from the record, and two `CREATE_SESSION`s of one sequence raced over one service answered one session's reply | test row | RFC 21 §13 | T8.4 |
+| R34 | §13's "§3.5 `CREATE_SESSION` sequence"'s and "§3.5 replay through another node"'s single-node steps: a resent `CREATE_SESSION` answered its first reply with one session, `csa_sequence` two ahead `NFS4ERR_SEQ_MISORDERED`, a replay after a restart answered from the record (no `Connect`: a restart loses the session, so the replay has none to re-attach, R28), and two `CREATE_SESSION`s of one sequence raced over one service answered one session's reply | test row | RFC 21 §13 | T8.4 |
 
 **`SEQUENCE`: slots and the reply cache**
 
@@ -356,9 +357,10 @@ reclaims themselves and stale stateids (E9); the lease owner and `Reach.Sessions
   answered, the minor version, the adapter's own confirm (below), the `ClientInfo` and
   `Adapter` bytes the confirm registers, lives in the session registry of the node that answered,
   keyed by the client ID the proposal answered, with an index by owner name so a name holds one, a
-  later proposal replacing it (RFC 14 §2.9's rule 2); `Confirm` and `Drop` take the client ID, since
+  later proposal replacing it (RFC 14 §2.9's rule 2); `Confirm` takes the client ID, since
   `SETCLIENTID_CONFIRM` carries only the client ID and confirm verifier and `CREATE_SESSION` only
-  `csa_clientid`, dropped
+  `csa_clientid`, and `Drop` takes the client ID and the confirm of the proposal the confirm read, so a
+  proposal that replaced it in between is kept; the entry is dropped
   one lease period after it was made by a sweep on the registry's injected clock, which releases
   its pool charge (never lazily at the next confirm), and charged a fixed cost to the
   connection-state pool, `NFS4ERR_DELAY` when it cannot be. It is bounded by RFC 14's own caps
@@ -747,7 +749,7 @@ internal/adapter/nfs/
     func (s *Sessions) NewConfirm() [8]byte                      // drawn before Propose, from rnd (D3)
     func (s *Sessions) Propose(name []byte, p Pending) error           // replaces the name's earlier; ErrDelay of DelayResources
     func (s *Sessions) Confirm(cl vfs.ClientID) (Pending, bool) // reads it, if unexpired
-    func (s *Sessions) Drop(cl vfs.ClientID)                     // once the confirm's write succeeded
+    func (s *Sessions) Drop(cl vfs.ClientID, confirm [8]byte)    // the proposal read, once the confirm's write succeeded
     ```
   - `ops/v4/exchange_id.go`: `ClientByName` first (RFC 17 §3.1), then, for a new owner or a
     new verifier, `NewConfirm` and `Propose` with bytes carrying `SessionSeq` = its low 32 bits − 1
@@ -788,8 +790,8 @@ internal/adapter/nfs/
     `UPD_CONFIRMED_REC_A` `NFS4ERR_PERM` with the record's verifier, and with a new one
     `NFS4ERR_NOT_SAME`; none leaves a
     proposal or a mutating call, and the record and its client ID are unchanged. With a new
-    verifier the refusal is open state's, at `Propose`, at a `Connect` with no proposal and at the `Connect` that confirms a
-    proposal made before the record was protected.
+    verifier the refusal is open state's, at `Propose`, at a `Connect` with no proposal that names
+    a client ID and at the `Connect` that confirms a proposal made before the record was protected.
   - A confirmed owner's `eir_sequenceid`, with and without `UPD_CONFIRMED_REC_A`, is the record's
     `SessionSeq` + 1, and 0 after a `SessionSeq` of 0xFFFFFFFF.
   - A proposal is gone one lease period later on the injected clock, its pool charge released.
@@ -892,7 +894,9 @@ internal/adapter/nfs/
   - With the connection-state pool holding room for three slots, a session asking 64 is granted
     three; with room for none, `NFS4ERR_DELAY` and nothing written.
   - A replay of the same `csa_sequence` answers the stored reply byte for byte and calls nothing
-    that writes; two ahead is `NFS4ERR_SEQ_MISORDERED`; a confirm from another principal
+    that writes, but the `Connect` of a replay whose stored reply set
+    `CREATE_SESSION4_FLAG_CONN_BACK_CHAN` for a session this node holds (R26);
+    two ahead is `NFS4ERR_SEQ_MISORDERED`; a confirm from another principal
     `NFS4ERR_CLID_INUSE` and the proposal kept.
   - An `AddSession` answered `RecordChanged` (a second adapter applied the same sequence first) is
     answered the winner's reply, with one session.
@@ -940,9 +944,11 @@ internal/adapter/nfs/
   caller mapping to the owner, the second principal added to `memory.New` with `PutUser` (catches
   an owner check on the resolved principal alone, R15); the pool's
   `ErrDelay` row (R60), and `CREATE_SESSION` refused by a drain (R61);
-  `vfstest.Mutations` showing the confirming `Connect` before `AddSession`, and no write by a replay
-  (R10, R11); the record's bytes after `AddSession` equal to the bytes read plus the new replay
-  (catches bytes rebuilt from a copy, R4); a back channel asked under `RPCSEC_GSS` alone left unbound,
+  `vfstest.Mutations` showing the confirming `Connect` before `AddSession`, and
+  no write by a replay, a `Connect` only by the replay of a back channel
+  session this node holds, and that `Connect`'s failure answered as its error
+  (R10, R11, R26, R30); the record's bytes after `AddSession` equal to the
+  bytes read plus the new replay (catches bytes rebuilt from a copy, R4); a back channel asked under `RPCSEC_GSS` alone left unbound,
   and under `AUTH_SYS` kept (R29), with a second `Connect` before the reply (R30); a `Disconnect`
   with `Last` sent when the session ends while `AddSession` ran (R31); the callbacks value
   `Connect` received is the one `Revoked(RevokedLeaseExpired)` then ends the session through (R1);
@@ -1445,7 +1451,7 @@ text, and batch two's RFC 21 pull request Q5's. Each recommended option is writt
   RFC 18 §6), and open state compares `Owner` only in `Rebind`, `Destroy` and `ReclaimComplete`
   (`pkg/openstate/clients.go` and `recovery.go` on `feat/storage-v2`; T8.6 maps the last's
   `ErrNotYours`); `AddSession` makes no such check, and
-  `CREATE_SESSION`'s replay, `DESTROY_SESSION` short of the node's last session and
+  `CREATE_SESSION`'s replay that binds no back channel, `DESTROY_SESSION` short of the node's last session and
   `BIND_CONN_TO_SESSION` that moves no back channel make no service call at all. RFC 8881 §18.37.3
   and §18.34.3 refuse `DESTROY_SESSION` and `BIND_CONN_TO_SESSION` to another principal whatever
   the bitmap, and open state's `Destroy` refuses `DESTROY_CLIENTID` the same way (R52).

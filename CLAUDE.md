@@ -144,7 +144,7 @@ for NFS):
 
 1. **Protocol handlers handle only protocol concerns.** XDR/SMB wire encoding, framing,
    dispatch, type conversion. Permission checks, file ops, and directory traversal belong in
-   the filesystem service (`internal/vfs`) and the store (`pkg/metadata/kvstore`). Don't inline
+   the filesystem service (`internal/vfs`) and the store (`pkg/metadata`). Don't inline
    business logic into handlers.
 
 2. **The v1 adapters and their share gates are gone.** The NFS and SMB
@@ -182,7 +182,7 @@ for NFS):
    expected errors at `Debug`, unexpected at `Error`.
 
 7. **Store contracts:** a new key-value backend passes `pkg/metadata/kv/kvtest`'s suite, and the
-   store over it `pkg/metadata/kvstore/kvstoretest`'s. The block tier has no pluggable store and
+   store over it `pkg/metadata/metadatatest`'s. The block tier has no pluggable store and
    no store suite; the remote tier returns with its own contract. The journal and the engine carry their own
    conformance suites (`journal_conformance`, `engine_conformance` tags).
 
@@ -430,7 +430,7 @@ func (f Files) Granted(ctx context.Context, id entity.Identity, h, via entity.Ha
 
 They are a **debt ledger, not TODOs**: each one records a decision that was correct at the
 time along with the evidence that would overturn it. They appear throughout the codebase,
-mostly in `pkg/engine`, `pkg/journal` and `pkg/metadata/kvstore`.
+mostly in `pkg/engine`, `pkg/journal` and `pkg/metadata`.
 
 This is the one sanctioned exception to the "no external references" rule above — the
 prefix is what makes the set harvestable as a group. Keep the marker when editing nearby
@@ -483,6 +483,9 @@ in the pull request that finishes the work, never by an agent unasked. A deferra
 - Opening a PR (base, title and description, assignee, auto-merge, stacking) follows
   `.github/instructions/pr-opening.instructions.md`; review comments and replies follow
   `.github/instructions/pr-commenting.instructions.md`.
+- Opening an issue for a defect, a flaky test or a regression (labels, body fields, board
+  Priority from `docs/internals/priorities.md`) follows
+  `.github/instructions/issue-opening.instructions.md`. A fix PR closes its `bug` issue.
 - Reviewing a PR — what may block, delta-only rounds, follow-ups — follows `REVIEW.md` at
   the repo root. It binds every reviewer, human or agent.
 - Never mention Claude Code, AI tools, or add `Co-Authored-By` lines for AI.

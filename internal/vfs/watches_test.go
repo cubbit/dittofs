@@ -12,7 +12,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
@@ -477,7 +477,7 @@ func (e *endingKV) Update(ctx context.Context, fn func(kv.Txn) error) error {
 // does a chmod of a directory, changed through no open.
 func TestACommittedChangeIsReportedThoughTheCallEnds(t *testing.T) {
 	db := &endingKV{}
-	s := startShares(t, newFixtureOver(t, Deps{}, kvstoretest.NewFS(t, func(tb testing.TB) kv.KV { db.KV = memKV(tb); return db })), nil)
+	s := startShares(t, newFixtureOver(t, Deps{}, metadatatest.NewFS(t, func(tb testing.TB) kv.KV { db.KV = memKV(tb); return db })), nil)
 	alice := s.user(t, "alice", "", s.share, entity.AccessReadWrite)
 	admin := proven(s.fs.Admin.Principal, inLab)
 	d, err := s.Create(t.Context(), admin, s.fs.Root, []byte("d"), vfs.CreateArgs{Kind: vfs.CreateDir, Attrs: entity.Attrs{}.WithMode(0o755)})
@@ -584,7 +584,7 @@ func TestAClientHearsItsChangesInOrder(t *testing.T) {
 // filter takes.
 func TestAChangeNoFilterTakesCostsNothing(t *testing.T) {
 	db := &kv.Counting{}
-	s := startShares(t, newFixtureOver(t, Deps{}, kvstoretest.NewFS(t, func(tb testing.TB) kv.KV { db.KV = memKV(tb); return db })), nil)
+	s := startShares(t, newFixtureOver(t, Deps{}, metadatatest.NewFS(t, func(tb testing.TB) kv.KV { db.KV = memKV(tb); return db })), nil)
 	ctx := t.Context()
 	alice := s.user(t, "alice", "", s.share, entity.AccessReadWrite)
 	pc, _ := s.connected(t, signedIn(alice.Principal, 1), smb("alice-pc", 1))

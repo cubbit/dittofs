@@ -1,0 +1,11 @@
+# Its reply: NFS4ERR_NOTSUPP, as this server writes no application data blocks (RFC 21 Appendix
+# C).
+00000063  # xid
+00000001  # REPLY
+00000000  # MSG_ACCEPTED
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000000  # SUCCESS
+00002714  # NFS4ERR_NOTSUPP
+00000000  # tag: empty
+00000001  # one result
+00000046 00002714  # OP_WRITE_SAME, NFS4ERR_NOTSUPP

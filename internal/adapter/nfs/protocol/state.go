@@ -24,9 +24,9 @@ type State struct {
 	MaxReply   int     // the budget left after SEQUENCE, debited by each member; set while Budgeted
 	MaxCached  int     // the same of ca_maxresponsesize_cached, where Cached is set
 
-	// Grant is ca_maxresponsesize. A READ's room falls by its shortfall from the
-	// cap and by one result head, 8 bytes, per member after SEQUENCE
-	// (SeqOps-1), which no bound counts: without them the record passes the grant.
+	// Grant is ca_maxresponsesize. A READ's room, in which core counts every
+	// member's result head, falls by its shortfall from the cap, so the record
+	// stays within the grant.
 	Grant int
 
 	// Budgeted is set by SEQUENCE once it has set MaxReply, so a budget of
@@ -57,6 +57,19 @@ type State struct {
 	SeqFirst bool
 	SeqKey   uint64
 	SeqOwner *resources.Buf
+
+	// Sole is set by Route where the COMPOUND's operation count is one, so its
+	// only member is the sole operation. DESTROY_SESSION, DESTROY_CLIENTID and
+	// BIND_CONN_TO_SESSION read it: RFC 8881 has DESTROY_SESSION and
+	// DESTROY_CLIENTID without a leading SEQUENCE, and BIND_CONN_TO_SESSION
+	// always, be the only operation. False where the count could not be read.
+	Sole bool
+
+	// Last is set, just before it runs, by a member that must be the COMPOUND's
+	// last operation (DESTROY_SESSION after a SEQUENCE that names its session):
+	// no byte of the COMPOUND follows it. It is false for every other member,
+	// which never reads it.
+	Last bool
 
 	// Uncached is set by SEQUENCE when the compound is the retry of a request
 	// whose reply the slot did not keep: every member after it is answered

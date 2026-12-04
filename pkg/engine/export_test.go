@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 )
 
 // DefaultVersionBlock is the version block of an engine whose Deps leave it
@@ -872,9 +872,9 @@ func (e *Engine) StoreViews() (Existence, Content, Lifecycle) {
 // share s, with no operations, under a retrying owner of its own; it answers
 // how many files the split failed.
 func (e *Engine) CommitSplit(ctx context.Context, s entity.ShareID, files ...entity.FileID) int {
-	pending := make([]kvstore.PendingExistence, len(files))
+	pending := make([]metadata.PendingExistence, len(files))
 	for i, f := range files {
-		pending[i] = kvstore.PendingExistence{Share: s, File: f}
+		pending[i] = metadata.PendingExistence{Share: s, File: f}
 	}
 	failed := map[entity.FileID]error{}
 	_, _ = e.commitSplit(withRetryingOwner(ctx), pending, nil, failed, map[entity.FileID]bool{})

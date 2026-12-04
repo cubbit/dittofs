@@ -16,10 +16,10 @@ import (
 	dto "github.com/prometheus/client_model/go"
 
 	"github.com/cubbit/dittofs/internal/prof"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/settings"
 	"github.com/cubbit/dittofs/pkg/sim"
@@ -1079,11 +1079,11 @@ func TestCheckErrorOutsideTheListCountsNothing(t *testing.T) {
 
 	fault.SetFault(sched)
 
-	if err := kvstore.Init(context.Background(), fault, [16]byte{1}); err != nil {
+	if err := metadata.Init(context.Background(), fault, [16]byte{1}); err != nil {
 		t.Fatal(err)
 	}
 
-	st, err := kvstore.Open(context.Background(), fault)
+	st, err := metadata.Open(context.Background(), fault)
 	if err != nil {
 		t.Fatal(err)
 	}

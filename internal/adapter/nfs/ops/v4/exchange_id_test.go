@@ -77,13 +77,27 @@ func (c *counter) Read(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// clock is the pending table's time, which the test advances.
+// clock is the pending table's time, which the test advances: now is wall
+// time, mono the monotonic time the lease limiter counts.
 type clock struct {
-	now time.Time
+	now  time.Time
+	mono time.Duration
 }
 
 func (c *clock) Now() time.Time {
 	return c.now
+}
+
+// Elapsed is the monotonic time advance has moved, which the lease limiter
+// counts.
+func (c *clock) Elapsed() time.Duration {
+	return c.mono
+}
+
+// advance moves now and the monotonic time by d.
+func (c *clock) advance(d time.Duration) {
+	c.now = c.now.Add(d)
+	c.mono += d
 }
 
 // exchange is one node's EXCHANGE_ID handler over the in-memory service.
@@ -220,7 +234,7 @@ func seed(
 		Name:     []byte(owner),
 		Boot:     boot,
 		Adapter:  adapter,
-		Recovery: recoverStatus,
+		Recovery: vfs.RecoverStatus,
 	}
 
 	p, err := rn.Mem.Propose(context.Background(), call, info)
@@ -660,7 +674,7 @@ func TestExchangeIDProtectedOwner(t *testing.T) {
 		Boot:     boot2Minor1,
 		Protect:  true,
 		Adapter:  recBytes(t, 1, 7),
-		Recovery: recoverStatus,
+		Recovery: vfs.RecoverStatus,
 	}
 	call := protected(rn, vfs.ProtectionIntegrity)
 
@@ -712,7 +726,7 @@ func TestExchangeIDProtectedOwnerNewVerifier(t *testing.T) {
 		Boot:     boot1Minor1,
 		Protect:  true,
 		Adapter:  recBytes(t, 1, 7),
-		Recovery: recoverStatus,
+		Recovery: vfs.RecoverStatus,
 	}
 	call := protected(rn, vfs.ProtectionIntegrity)
 
@@ -890,13 +904,6 @@ func TestExchangeIDErrorRows(t *testing.T) {
 		if s, _, _, _ := e.members.Errors.Map(c.err, op, 1); uint32(s) != c.want {
 			t.Errorf("%s: status %d, want %d", name, s, c.want)
 		}
-	}
-}
-
-// The status of recoverStatus is open state's, by the name open state gives it.
-func TestRecoverStatusIsOpenStates(t *testing.T) {
-	if got := recoverStatus.String(); got != "status" {
-		t.Errorf("recoverStatus is named %q, want open state's \"status\"", got)
 	}
 }
 

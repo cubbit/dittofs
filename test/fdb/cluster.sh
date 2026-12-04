@@ -18,6 +18,12 @@
 #                                   The journal gets a loop-mounted ext4 made
 #                                   with sudo, or SMOKE_BLOCKS if set
 #
+# FDB_TLS=1 before any command works on a second cluster beside the first, with
+# containers, ports and data of its own, that speaks only TLS: up writes a CA,
+# one certificate and key that the servers and the client share, and a CA that
+# signed nothing (other-ca.pem), in its data directory, and test sets
+# DITTOFS_FDB_TLS_DIR to it.
+#
 # Host networking, so the cluster file's 127.0.0.1 addresses are the ones the
 # test client dials. That works on Linux only; on macOS run it inside a Linux
 # VM. The client library is x86_64 only here. Docker or podman.
@@ -29,6 +35,12 @@ RUNTIME="${CONTAINER_RUNTIME:-$(command -v docker || command -v podman)}"
 # the cost of every commit's sync.
 BASE="${DITTOFS_FDB_DIR:-$HOME/.cache/dittofs-fdb}"
 DATA="$BASE/data"
+NAME=dittofs-fdb
+PORT=4499 # process N listens on PORT+N
+TLS=""
+if [[ -n "${FDB_TLS:-}" ]]; then
+    DATA="$BASE/data-tls" NAME=dittofs-fdbtls PORT=4599 TLS=:tls
+fi
 CLIENT="$BASE/client-$VERSION"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 IMAGE="docker.io/foundationdb/foundationdb:$VERSION"
@@ -57,23 +69,43 @@ EOF
     echo "client $VERSION in $CLIENT"
 }
 
+# tls_files writes the TLS cluster's CA, the certificate and key its servers
+# and clients share, and a second CA that signed nothing, for a client that
+# must fail to verify the servers.
+tls_files() {
+    local d="$DATA" days=30
+    openssl req -x509 -newkey rsa:2048 -nodes -days "$days" -subj /CN=dittofs-fdb-ca \
+        -keyout "$d/ca.key" -out "$d/ca.pem" 2>/dev/null
+    openssl req -x509 -newkey rsa:2048 -nodes -days "$days" -subj /CN=dittofs-fdb-other-ca \
+        -keyout "$d/other-ca.key" -out "$d/other-ca.pem" 2>/dev/null
+    openssl req -newkey rsa:2048 -nodes -subj /CN=dittofs-fdb \
+        -keyout "$d/key.pem" -out "$d/cert.csr" 2>/dev/null
+    openssl x509 -req -in "$d/cert.csr" -CA "$d/ca.pem" -CAkey "$d/ca.key" -set_serial 1 \
+        -days "$days" -extfile <(echo subjectAltName=IP:127.0.0.1) -out "$d/cert.pem" 2>/dev/null
+    rm -f "$d/cert.csr" "$d/ca.key" "$d/other-ca.key"
+}
+
 process_up() {
-    local n=$1 port=$((4499 + $1))
+    local n=$1 port=$((PORT + $1)) tls=()
+    # fdbserver and the fdbcli run in its container read these.
+    [[ -n "$TLS" ]] && tls=(-e FDB_TLS_CERTIFICATE_FILE=/cluster/cert.pem
+        -e FDB_TLS_KEY_FILE=/cluster/key.pem -e FDB_TLS_CA_FILE=/cluster/ca.pem)
     mkdir -p "$DATA/p$n"
-    "$RUNTIME" run -d --name "dittofs-fdb$n" --network host \
+    "$RUNTIME" run -d --name "$NAME$n" --network host "${tls[@]}" \
         -v "$DATA:/cluster" --entrypoint /usr/bin/fdbserver "$IMAGE" \
-        --cluster-file /cluster/fdb.cluster --public-address "127.0.0.1:$port" \
-        --listen-address "127.0.0.1:$port" --datadir "/cluster/p$n" --logdir "/cluster/p$n" \
+        --cluster-file /cluster/fdb.cluster --public-address "127.0.0.1:$port$TLS" \
+        --listen-address "127.0.0.1:$port$TLS" --datadir "/cluster/p$n" --logdir "/cluster/p$n" \
         --locality-zoneid "z$n" --locality-machineid "m$n" >/dev/null
 }
 
 fdbcli() {
-    "$RUNTIME" exec dittofs-fdb1 /usr/bin/fdbcli -C /cluster/fdb.cluster --exec "$1"
+    "$RUNTIME" exec "${NAME}1" /usr/bin/fdbcli -C /cluster/fdb.cluster --exec "$1"
 }
 
 up() {
     local n=$1 coords="" mode=single
-    for i in $(seq 1 "$n"); do coords+="${coords:+,}127.0.0.1:$((4499 + i))"; done
+    for i in $(seq 1 "$n"); do coords+="${coords:+,}127.0.0.1:$((PORT + i))$TLS"; done
+    [[ -n "$TLS" ]] && tls_files
     # double, not triple: triple places logs in three zones, so three processes
     # cannot lose one. double keeps two durable copies and survives one loss.
     [[ "$n" -ge 3 ]] && mode=double
@@ -83,7 +115,7 @@ up() {
     fdbcli "configure new $mode ssd" >/dev/null
     for _ in $(seq 1 60); do
         if fdbcli "status minimal" 2>/dev/null | grep -q "available"; then
-            echo "FoundationDB $VERSION up: $n process(es), $mode replication; cluster file $DATA/fdb.cluster"
+            echo "FoundationDB $VERSION up${TLS:+ over TLS}: $n process(es), $mode replication; cluster file $DATA/fdb.cluster"
             return 0
         fi
         sleep 1
@@ -199,23 +231,27 @@ case "${1:-}" in
 client) client ;;
 up) up "${2:-1}" ;;
 down)
-    for i in 1 2 3; do "$RUNTIME" rm -f "dittofs-fdb$i" >/dev/null 2>&1 || true; done
+    for i in 1 2 3; do "$RUNTIME" rm -f "$NAME$i" >/dev/null 2>&1 || true; done
     # The processes may write as root; remove the data from inside a container.
     "$RUNTIME" run --rm -v "$DATA:/d" docker.io/library/busybox:1.37 sh -c 'rm -rf /d/*' >/dev/null 2>&1 || true
     ;;
-kill) "$RUNTIME" kill -s KILL "dittofs-fdb${2:?process number}" >/dev/null ;;
-start) "$RUNTIME" start "dittofs-fdb${2:?process number}" >/dev/null ;;
+kill) "$RUNTIME" kill -s KILL "$NAME${2:?process number}" >/dev/null ;;
+start) "$RUNTIME" start "$NAME${2:?process number}" >/dev/null ;;
 test)
     shift
     [[ -f "$CLIENT/lib/libfdb_c.so" ]] || client
     export CGO_CFLAGS="-I$CLIENT/include" CGO_LDFLAGS="-L$CLIENT/lib"
     export LD_LIBRARY_PATH="$CLIENT/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-    export DITTOFS_FDB_CLUSTER_FILE="${DITTOFS_FDB_CLUSTER_FILE:-$DATA/fdb.cluster}"
+    if [[ -n "$TLS" ]]; then
+        export DITTOFS_FDB_TLS_DIR="${DITTOFS_FDB_TLS_DIR:-$DATA}"
+    else
+        export DITTOFS_FDB_CLUSTER_FILE="${DITTOFS_FDB_CLUSTER_FILE:-$DATA/fdb.cluster}"
+    fi
     cd "$ROOT" && exec go test "$@"
     ;;
 smoke) smoke "${2:?image}" ;;
 *)
-    sed -n '2,23p' "$0"
+    sed -n '2,29p' "$0"
     exit 2
     ;;
 esac

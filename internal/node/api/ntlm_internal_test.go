@@ -8,26 +8,26 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cubbit/dittofs/internal/node/api/auth"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
 // ntlmStore is a control plane over an in-memory Badger, its installation
 // initialised.
-func ntlmStore(t *testing.T) kvstore.ControlPlane {
+func ntlmStore(t *testing.T) metadata.ControlPlane {
 	t.Helper()
 	db, err := badgerkv.Open(badgerkv.Options{NodeID: uuid.New()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := kvstore.Init(t.Context(), db, uuid.New()); err != nil {
+	if err := metadata.Init(t.Context(), db, uuid.New()); err != nil {
 		t.Fatal(err)
 	}
-	st, err := kvstore.Open(t.Context(), db)
+	st, err := metadata.Open(t.Context(), db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func TestNTLMOn(t *testing.T) {
 func TestNTLMWrite(t *testing.T) {
 	cp := ntlmStore(t)
 	scope := entity.SettingScope{Kind: entity.ScopeInstallation}
-	run := func(cp kvstore.ControlPlane, scope entity.SettingScope, key string, write func(tx entity.ControlPlaneTx) error) error {
+	run := func(cp metadata.ControlPlane, scope entity.SettingScope, key string, write func(tx entity.ControlPlaneTx) error) error {
 		return cp.Write(t.Context(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
 			return ntlmWrite(asAdmin(t), tx, func(k apiv1.OpKind, target entity.ResourceRef) error {
 				_, err := start(t.Context(), tx, k, target, opStart{})
@@ -183,7 +183,7 @@ func TestNTLMWrite(t *testing.T) {
 		}
 	}
 	putOff := put(scope, auth.NTLMKey, "false")
-	readBack := func(cp kvstore.ControlPlane) (entity.Installation, entity.Setting) {
+	readBack := func(cp metadata.ControlPlane) (entity.Installation, entity.Setting) {
 		var in entity.Installation
 		var s entity.Setting
 		if err := cp.Write(t.Context(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) (err error) {
@@ -197,7 +197,7 @@ func TestNTLMWrite(t *testing.T) {
 		}
 		return in, s
 	}
-	operations := func(cp kvstore.ControlPlane) []entity.Operation {
+	operations := func(cp metadata.ControlPlane) []entity.Operation {
 		var out []entity.Operation
 		for op, err := range cp.Operations(t.Context(), entity.OperationID{}) {
 			if err != nil {

@@ -17,8 +17,8 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -480,7 +480,7 @@ func (r *refsFault) At(op string, key []byte) (time.Duration, int, error) {
 
 	if r.on && (op == "scan" || op == "before") &&
 		strings.HasPrefix(string(key), r.prefix) {
-		return 0, 0, kvstore.ErrInconsistent
+		return 0, 0, metadata.ErrInconsistent
 	}
 
 	return 0, 0, nil
@@ -794,12 +794,12 @@ func TestRFC8A_CarvedRunFailsUnavailable(t *testing.T) {
 	// store; the engine writes no ref in this part either.
 	v := entity.VersionOf(1 << 62)
 
-	if _, err := f.FS.Store.Existence().Commit(ctx, []kvstore.PendingExistence{{
+	if _, err := f.FS.Store.Existence().Commit(ctx, []metadata.PendingExistence{{
 		Share: f.Share.ID,
 		File:  id,
-		Ops: []kvstore.PendingOp{{
+		Ops: []metadata.PendingOp{{
 			Version: v,
-			Kind:    kvstore.OpWrite,
+			Kind:    metadata.OpWrite,
 			Extent:  entity.Extent{Length: 2 * n},
 		}},
 	}}, nil); err != nil {
@@ -834,17 +834,17 @@ func TestRFC8A_CarvedRunFailsUnavailable(t *testing.T) {
 
 	chunk[31] = 1
 
-	intent := kvstore.Intent{Domain: kvstore.DomainShard}
+	intent := metadata.Intent{Domain: metadata.DomainShard}
 	if err := f.FS.Store.Content().Intend(ctx, ns, name, intent); err != nil {
 		t.Fatalf("Intend: %v", err)
 	}
 
-	res, err := f.FS.Store.Content().Commit(ctx, kvstore.BlockCommit{
+	res, err := f.FS.Store.Content().Commit(ctx, metadata.BlockCommit{
 		Namespace: ns,
 		Name:      name,
 		Size:      n,
-		Chunks:    []kvstore.ChunkAt{{Hash: chunk, Length: n}},
-		Files: []kvstore.FileCommit{{
+		Chunks:    []metadata.ChunkAt{{Hash: chunk, Length: n}},
+		Files: []metadata.FileCommit{{
 			Share: f.Share.ID,
 			File:  id,
 			Refs:  []entity.ChunkRef{{Offset: n, Length: n, Chunk: chunk, Oldest: v, Newest: v}},

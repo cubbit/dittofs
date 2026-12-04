@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"math/rand/v2"
 	"net/netip"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -44,11 +46,13 @@ type shared struct {
 	closes       map[reason]*lineLimiter     // a close at accept's line, by reason, under mu
 	addressLines map[netip.Addr]*lineLimiter // the per_address close at accept's line, by address, under mu
 	clock        clock
+	creds        adapter.Clock // Deps.Clock, or the runtime's: what expired reads
 	log          *slog.Logger
 	tracer       trace.Tracer         // nil: no spans
 	sample       uint64               // Deps.SampleRatio as sampled compares it
 	traceIDs     func() trace.TraceID // Deps.TraceIDs, or newTraceID where it is nil
 	reply        *resources.BufPool
+	replyRoom    int               // the largest reply whose charge reply's ceiling admits; MaxInt where the pool has no budget
 	shares       vfs.Shares        // Deps.VFS
 	hold         *resources.Budget // the node's hold pool; nil: none, so the floor bounds every connection's holds
 	// The floor each connection's held requests count against before the
@@ -59,12 +63,14 @@ type shared struct {
 
 // newShared is a server's shared state over reply, the pool every reply
 // buffer is taken from: its vectors registered on d.Metrics, or recording
-// nothing without one, on the runtime's clock, d.Logger, or a logger that
+// nothing without one, on the runtime's clock, judging credentials' ends on
+// d.Clock, or the runtime's, d.Logger, or a logger that
 // discards, d.Tracer, d.TraceIDs and d.VFS; held requests past a connection's
 // floor of 256 requests and 32 MiB go to d.Budgets' hold pool (§4.6).
 func newShared(d adapter.Deps, reply *resources.BufPool) *shared {
 	sh := &shared{
 		clock:         runtimeClock{},
+		creds:         d.Clock,
 		log:           d.Logger,
 		tracer:        d.Tracer,
 		shares:        d.VFS,
@@ -77,9 +83,13 @@ func newShared(d adapter.Deps, reply *resources.BufPool) *shared {
 		addressLines:  map[netip.Addr]*lineLimiter{},
 		floorRequests: 256,
 		floorBytes:    32 << 20,
+		replyRoom:     math.MaxInt,
 	}
 	if d.Budgets != nil {
 		sh.hold = d.Budgets.Hold
+	}
+	if sh.creds == nil {
+		sh.creds = runtimeClock{}
 	}
 	if sh.log == nil {
 		sh.log = slog.New(slog.DiscardHandler)
@@ -91,6 +101,19 @@ func newShared(d adapter.Deps, reply *resources.BufPool) *shared {
 	sh.holdPool = sh.fam[vHoldPoolBytes]()
 	sh.labels.Store(&map[string]*labelSeries{})
 	return sh
+}
+
+// largestReply is the most bytes one reply buffer of pool holds whose charge
+// its ceiling admits: a larger one is refused ErrTooLarge however long it
+// waits. A charge never falls as the buffer grows, so the first size past the
+// ceiling is searched for; every charge is more than its size, so it lies
+// within the ceiling's bytes, the search bounded below math.MaxInt so its end
+// never wraps. 0: the ceiling admits no reply at all, and every reply is
+// then refused, as the pool would refuse it.
+func largestReply(pool *resources.BufPool) int {
+	ceiling := pool.Ceiling()
+	end := int(min(ceiling, math.MaxInt-1)) + 1
+	return max(sort.Search(end, func(n int) bool { return pool.Charge(n) > ceiling })-1, 0)
 }
 
 // flowCap is how many requests a connection has in flight, counted at admit,
@@ -1036,9 +1059,12 @@ func (p *pipeline) message(tr *track, rec *resources.Buf, h Header, prev *Reques
 }
 
 // reserve takes the reply buffer of h's attempt through a, its wait timed
-// and its refusal counted. resolve_ids starts where it ends.
+// and its refusal counted. resolve_ids starts where it ends. The row's Bound
+// is handed the room the smaller of the record cap and the reply pool's
+// largest reply leaves past the header, so a READ cuts its count to what one
+// reply can hold rather than being refused ErrReplyTooBig.
 func (p *pipeline) reserve(tr *track, a answerer, inv Invocation, h Header, r *Request) (*resources.Buf, error) {
-	n, _ := inv.Bound(r, p.l.record-p.st.Header.ReplyLen(h))
+	n, _ := inv.Bound(r, min(p.l.record, p.sh.replyRoom)-p.st.Header.ReplyLen(h))
 	reply, err := a.reserve(tr.ctx, n+p.st.Header.ReplyLen(h))
 	if err != nil {
 		if st, ok := reservationStage(err); ok {
@@ -1094,19 +1120,22 @@ func storedReply(tr *track, op *Op, err error, errs *ErrorTable, s Status) bool 
 // cache, and handed to a; or, for a NoReply row, a's unanswered.
 // A request pd says is pending is answered
 // under Final's header. A request whose context the connection's close
-// cancelled is dropped instead: its reservations released, nothing encoded,
-// and its span ended unsent (§3.1, §6.5). Its error is still mapped, unless
-// it is the close's own cancel, or the ErrParked of a handler whose Park the
-// close dropped, which are no error.
+// cancelled is sent nothing: its reservations are released and its span ended
+// unsent (§3.1, §6.5). Where it ran on a Cacheable row and answered its own
+// result, that reply is still encoded and stored; otherwise it is dropped.
+// Its error is still mapped, unless it is the close's own cancel, or the
+// ErrParked of a handler whose Park the close dropped, which are no error.
 func (p *pipeline) finish(tr *track, h Header, tb *OpTable, errs *ErrorTable, op *Op, inv Invocation, reply *resources.Buf, err error, release func(), a answerer, pd *pending) {
 	ctx := tr.ctx
 	var s Status
-	send, notFailure := true, false
+
+	send, notFailure, byClose := true, false, false
 	switch {
 	case p.endedByClose(err), pd != nil && pd.dropped && errors.Is(err, ErrParked):
 		// Mapped by no row, counted and logged by none. An ErrParked with no
 		// Park before it is a handler's bug, mapped below as any error no row
 		// maps, whether or not the connection has closed (§4.5, §4.7).
+		byClose = true
 	case errors.Is(err, errPanicked):
 		// decision: a recovered panic is answered the fault status without
 		// Map, so it is counted once, as a panic, and never also as an error
@@ -1116,7 +1145,12 @@ func (p *pipeline) finish(tr *track, h Header, tb *OpTable, errs *ErrorTable, op
 		s, send, notFailure = p.mapped(tr, errs, err, op, h.Version(), true)
 	}
 	p.lap(tr, stageMapError)
-	if ctx.Err() != nil {
+
+	closed := ctx.Err() != nil
+	// A call the close cut short has no result and is dropped. A cacheable one
+	// that had answered its own keeps that reply, so its retransmission gets it
+	// and the call does not run twice (RFC 20 §6.5).
+	if closed && (byClose || !send || !storedReply(tr, op, err, errs, s)) {
 		if reply != nil {
 			reply.Release()
 		}
@@ -1173,6 +1207,13 @@ func (p *pipeline) finish(tr *track, h Header, tb *OpTable, errs *ErrorTable, op
 	// The place is released once the reply is kept, as RFC 20 §4.7 has it, so
 	// a retransmission that finds the place free finds the reply.
 	release()
+
+	if closed {
+		reply.Release()
+		p.end(tr, false, 0, 0, err)
+
+		return
+	}
 
 	var key uint64
 	if tb != nil && tb.Holds {
@@ -1592,10 +1633,10 @@ func (p *pipeline) check(op *Op, r *Request) error {
 	return nil
 }
 
-// expired says r's credential has ended, by the server's clock.
+// expired says r's credential has ended, by the node's clock.
 func (p *pipeline) expired(r *Request) bool {
 	end := r.Call.Identity.Evidence.Expires
-	return !end.IsZero() && !p.sh.clock.Now().Before(end)
+	return !end.IsZero() && !p.sh.creds.Now().Before(end)
 }
 
 // encode appends the reply header with status s and, where the arguments

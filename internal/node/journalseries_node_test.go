@@ -21,8 +21,8 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -406,7 +406,7 @@ func TestJournalSeriesShareWorstN(t *testing.T) {
 			t.Fatalf("grant share %s: %v", sh.Name, err)
 		}
 		var err error
-		if _, shFiles[i+1], err = h.Store().Namespace().Create(t.Context(), anAdmin, entity.NewHandle(sh.ID, sh.Root), []byte("f0"), kvstore.Regular(0o644)); err != nil {
+		if _, shFiles[i+1], err = h.Store().Namespace().Create(t.Context(), anAdmin, entity.NewHandle(sh.ID, sh.Root), []byte("f0"), metadata.Regular(0o644)); err != nil {
 			t.Fatalf("create a file in share %s: %v", sh.Name, err)
 		}
 	}

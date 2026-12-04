@@ -89,24 +89,37 @@ const (
 )
 
 // The nfsstat4 values the adapter's tables answer with (RFC 21 section 11.5),
-// from RFC 7530 section 13 and RFC 8881 section 15. NFS4ERR_REP_TOO_BIG and
-// NFS4ERR_TOO_MANY_OPS are NFSv4.1's; NFSv4.0 has neither.
+// from RFC 7530 section 13, RFC 8881 section 15 and RFC 7862 section 11.1.
+// NFS4ERR_REP_TOO_BIG and NFS4ERR_TOO_MANY_OPS are NFSv4.1's; NFSv4.0 has
+// neither. NFS4ERR_UNION_NOTSUPP is NFSv4.2's.
 const (
 	NFS4ErrPerm              uint32 = 1     // NFS4ERR_PERM
 	NFS4ErrNoEnt             uint32 = 2     // NFS4ERR_NOENT
 	NFS4ErrIO                uint32 = 5     // NFS4ERR_IO
+	NFS4ErrNXIO              uint32 = 6     // NFS4ERR_NXIO
 	NFS4ErrAccess            uint32 = 13    // NFS4ERR_ACCESS
+	NFS4ErrExist             uint32 = 17    // NFS4ERR_EXIST
+	NFS4ErrXDev              uint32 = 18    // NFS4ERR_XDEV
 	NFS4ErrNotDir            uint32 = 20    // NFS4ERR_NOTDIR
 	NFS4ErrIsDir             uint32 = 21    // NFS4ERR_ISDIR
 	NFS4ErrInval             uint32 = 22    // NFS4ERR_INVAL
 	NFS4ErrFBig              uint32 = 27    // NFS4ERR_FBIG
+	NFS4ErrNoSpc             uint32 = 28    // NFS4ERR_NOSPC
+	NFS4ErrROFS              uint32 = 30    // NFS4ERR_ROFS
 	NFS4ErrNameTooLong       uint32 = 63    // NFS4ERR_NAMETOOLONG
+	NFS4ErrNotEmpty          uint32 = 66    // NFS4ERR_NOTEMPTY
+	NFS4ErrDQuot             uint32 = 69    // NFS4ERR_DQUOT
 	NFS4ErrStale             uint32 = 70    // NFS4ERR_STALE
+	NFS4ErrBadCookie         uint32 = 10003 // NFS4ERR_BAD_COOKIE
 	NFS4ErrNotSupp           uint32 = 10004 // NFS4ERR_NOTSUPP
 	NFS4ErrTooSmall          uint32 = 10005 // NFS4ERR_TOOSMALL
 	NFS4ErrServerFault       uint32 = 10006 // NFS4ERR_SERVERFAULT
+	NFS4ErrBadType           uint32 = 10007 // NFS4ERR_BADTYPE
 	NFS4ErrDelay             uint32 = 10008 // NFS4ERR_DELAY
 	NFS4ErrSame              uint32 = 10009 // NFS4ERR_SAME
+	NFS4ErrLocked            uint32 = 10012 // NFS4ERR_LOCKED
+	NFS4ErrGrace             uint32 = 10013 // NFS4ERR_GRACE
+	NFS4ErrShareDenied       uint32 = 10015 // NFS4ERR_SHARE_DENIED
 	NFS4ErrWrongSec          uint32 = 10016 // NFS4ERR_WRONGSEC
 	NFS4ErrClientIDInUse     uint32 = 10017 // NFS4ERR_CLID_INUSE
 	NFS4ErrResource          uint32 = 10018 // NFS4ERR_RESOURCE
@@ -114,17 +127,27 @@ const (
 	NFS4ErrNoFileHandle      uint32 = 10020 // NFS4ERR_NOFILEHANDLE
 	NFS4ErrMinorVersMismatch uint32 = 10021 // NFS4ERR_MINOR_VERS_MISMATCH
 	NFS4ErrStaleClientID     uint32 = 10022 // NFS4ERR_STALE_CLIENTID
+	NFS4ErrStaleStateid      uint32 = 10023 // NFS4ERR_STALE_STATEID
+	NFS4ErrOldStateid        uint32 = 10024 // NFS4ERR_OLD_STATEID
 	NFS4ErrBadStateid        uint32 = 10025 // NFS4ERR_BAD_STATEID
+	NFS4ErrBadSeqid          uint32 = 10026 // NFS4ERR_BAD_SEQID
 	NFS4ErrNotSame           uint32 = 10027 // NFS4ERR_NOT_SAME
 	NFS4ErrSymlink           uint32 = 10029 // NFS4ERR_SYMLINK
 	NFS4ErrRestoreFH         uint32 = 10030 // NFS4ERR_RESTOREFH
 	NFS4ErrAttrNotSupp       uint32 = 10032 // NFS4ERR_ATTRNOTSUPP
+	NFS4ErrNoGrace           uint32 = 10033 // NFS4ERR_NO_GRACE
+	NFS4ErrReclaimBad        uint32 = 10034 // NFS4ERR_RECLAIM_BAD
+	NFS4ErrReclaimConflict   uint32 = 10035 // NFS4ERR_RECLAIM_CONFLICT
 	NFS4ErrBadXDR            uint32 = 10036 // NFS4ERR_BADXDR
+	NFS4ErrLocksHeld         uint32 = 10037 // NFS4ERR_LOCKS_HELD
 	NFS4ErrBadOwner          uint32 = 10039 // NFS4ERR_BADOWNER
 	NFS4ErrBadName           uint32 = 10041 // NFS4ERR_BADNAME
 	NFS4ErrOpIllegal         uint32 = 10044 // NFS4ERR_OP_ILLEGAL
+	NFS4ErrFileOpen          uint32 = 10046 // NFS4ERR_FILE_OPEN
+	NFS4ErrAdminRevoked      uint32 = 10047 // NFS4ERR_ADMIN_REVOKED
 	NFS4ErrBadSession        uint32 = 10052 // NFS4ERR_BADSESSION
 	NFS4ErrBadSlot           uint32 = 10053 // NFS4ERR_BADSLOT
+	NFS4ErrCompleteAlready   uint32 = 10054 // NFS4ERR_COMPLETE_ALREADY
 	NFS4ErrConnNotBound      uint32 = 10055 // NFS4ERR_CONN_NOT_BOUND_TO_SESSION
 	NFS4ErrSeqMisordered     uint32 = 10063 // NFS4ERR_SEQ_MISORDERED
 	NFS4ErrSequencePos       uint32 = 10064 // NFS4ERR_SEQUENCE_POS
@@ -136,7 +159,11 @@ const (
 	NFS4ErrClientIDBusy      uint32 = 10074 // NFS4ERR_CLIENTID_BUSY
 	NFS4ErrSeqFalseRetry     uint32 = 10076 // NFS4ERR_SEQ_FALSE_RETRY
 	NFS4ErrEncrAlgUnsupp     uint32 = 10079 // NFS4ERR_ENCR_ALG_UNSUPP
+	NFS4ErrNotOnlyOp         uint32 = 10081 // NFS4ERR_NOT_ONLY_OP
+	NFS4ErrWrongCred         uint32 = 10082 // NFS4ERR_WRONG_CRED
 	NFS4ErrWrongType         uint32 = 10083 // NFS4ERR_WRONG_TYPE
+	NFS4ErrDelegRevoked      uint32 = 10087 // NFS4ERR_DELEG_REVOKED
+	NFS4ErrUnionNotSupp      uint32 = 10090 // NFS4ERR_UNION_NOTSUPP
 )
 
 // The message types, reply states, accept states, reject states, auth stats

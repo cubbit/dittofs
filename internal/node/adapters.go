@@ -108,17 +108,21 @@ func listenPort(addr string) uint16 {
 
 // adapterDeps is the one Deps the node hands every adapter it builds (RFC 20
 // §3.4): the filesystem, the installation's ID and the node's own, the node's
-// budgets, registry and logger, and its watchdog, which each accept loop
-// registers with. Every other field is zero: the node hands its adapters no tracer (`Config.Tracer` is the
-// journals'), so SampleRatio samples none (RFC 25 §8.1).
+// budgets, registry, logger and clock, its watchdog, which each accept loop
+// registers with, and its retrier. Every other field is zero: the node hands
+// its adapters no tracer (`Config.Tracer` is the journals'), so SampleRatio
+// samples none (RFC 25 §8.1).
 //
 // decision: an accept loop reports idle every 10 s on the runtime's clock,
-// as Deps hands an adapter no clock (RFC 20 §3.4), while the watchdog reads
-// the node's (RFC 25 §3.5). Outside a test both are the runtime's. A test
-// that moves the node's clock past 60 s while an adapter serves finds
-// liveness failed, so the node's tests serve none while they do. Overturned
-// when a test must, and then by a clock in Deps.
-func adapterDeps(fs vfs.Service, server adapter.Server, b *resources.Budgets, m *metrics.Registry, log *slog.Logger, w *monitor.Watchdog) adapter.Deps {
+// as an adapter's timers run on the runtime's whatever Deps' clock is, which
+// judges only credentials' ends, while the watchdog reads the node's (RFC 25
+// §3.5). Outside a test both are the runtime's. A test that moves the node's
+// clock past 60 s while an adapter serves finds liveness failed, so the
+// node's tests serve none while they do. Overturned when a test must, and
+// then by an adapter's timers on Deps' clock.
+func adapterDeps(fs vfs.Service, server adapter.Server, b *resources.Budgets, m *metrics.Registry,
+	log *slog.Logger, w *monitor.Watchdog, retry func(call func(ctx context.Context) error), clk adapter.Clock,
+) adapter.Deps {
 	return adapter.Deps{
 		VFS:     fs,
 		Server:  server,
@@ -126,6 +130,8 @@ func adapterDeps(fs vfs.Service, server adapter.Server, b *resources.Budgets, m 
 		Metrics: m,
 		Logger:  log,
 		Watch:   func(loop string) adapter.Loop { return w.Loop(loop) },
+		Retry:   retry,
+		Clock:   clk,
 	}
 }
 

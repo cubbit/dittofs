@@ -1,13 +1,25 @@
-# The NFSv4 members' table's rows for the errors the file-handle, name and
-# attribute operations meet, by hand from RFC 21 section 11.5 and the nfsstat4
-# values of RFC 8881 section 15.1 and RFC 7530 section 13: one line per error
-# and the operations it is met on, then the status answered under NFSv4.0,
-# NFSv4.1 and NFSv4.2, in decimal, or "-" where the minor version does not
-# define the operation. A service error's name is pkg/vfs's, NotDir(symlink)
-# and NotDir(other) its TypeError of ErrNotDir naming a symbolic link and
-# another type, Invalid(symlink), Invalid(other) and IsDir(other) its
-# TypeError of ErrInvalid and ErrIsDir likewise; a lower-case name is a
-# refusal of the adapter's own, which no service error stands for.
+# The NFSv4 members' table's rows for the errors the file-handle, name,
+# attribute, I/O, OPEN, CLOSE, OPEN_CONFIRM and OPEN_DOWNGRADE operations,
+# NFSv4.2's SEEK and DEALLOCATE among them, and READDIR meet, for the
+# operations this server does not serve, and for the open-state errors, by
+# hand from RFC 21 section 11.5 and the nfsstat4 values of RFC 8881 section
+# 15.1, RFC 7530 section 13 and RFC 7862 section 11.1: one line per error and
+# the operations it is met on, then the status answered under NFSv4.0, NFSv4.1
+# and NFSv4.2, in decimal, or "-" where the minor version does not define the
+# operation. A service error's name is pkg/vfs's, NotDir(symlink) and
+# NotDir(other) its TypeError of ErrNotDir naming a symbolic link and another
+# type, Invalid(symlink), Invalid(other) and IsDir(other) its TypeError of
+# ErrInvalid and ErrIsDir likewise, Cross(share) and Cross(project) its
+# CrossError of those kinds, Quota(share) to Quota(group) its QuotaError of
+# each scope, ReadOnly(marker) its AccessError of the read-only marker,
+# Delay(conflict), Delay(resources), Delay(commit), Delay(clone),
+# Delay(capacity) and Delay(recall) its Delay of that cause, and StaleState,
+# OldState, BadState, NotYours, StaleClient, Revoked, BadSeqID, LocksHeld,
+# NoGrace, NoReclaim and ReclaimConflict its StateError of that kind,
+# (sessioned) and (admin) with Sessioned or Admin set; a lower-case name is a
+# refusal of the adapter's own, which no service error stands for. The
+# operation "*" is every operation not listed for the error, as the rows
+# naming no operation answer it, those no row serves yet among them.
 #
 # error             operations                                                 4.0    4.1    4.2
 ErrNotFound         PUTROOTFH,PUTPUBFH,LOOKUP,LOOKUPP,SECINFO                  2      2      2
@@ -24,8 +36,9 @@ Delay(commit)       PUTROOTFH,PUTPUBFH,LOOKUP,LOOKUPP,SECINFO,SETATTR,ACCESS   1
 ErrWrongSecurity    PUTROOTFH,PUTPUBFH,LOOKUP,LOOKUPP,SECINFO,SETATTR,ACCESS   10016  10016  10016
 expired             PUTROOTFH,PUTPUBFH,LOOKUP,LOOKUPP,SECINFO,SETATTR,ACCESS   13     13     13
 nothing-saved       RESTOREFH                                                  10030  10020  10020
-empty-name          LOOKUP,SECINFO                                             22     22     22
-dot-name            LOOKUP,SECINFO                                             10041  10041  10041
+nothing-saved       LINK,RENAME                                                10020  10020  10020
+empty-name          LOOKUP,SECINFO,CREATE,LINK,REMOVE,RENAME                   22     22     22
+dot-name            LOOKUP,SECINFO,CREATE,LINK,REMOVE,RENAME                   10041  10041  10041
 ErrNotFound         SECINFO_NO_NAME                                            -      2      2
 ErrNotDir           SECINFO_NO_NAME                                            -      20     20
 ErrAccess           SECINFO_NO_NAME                                            -      13     13
@@ -38,7 +51,7 @@ Delay(resources)    SECINFO_NO_NAME                                            -
 Delay(commit)       SECINFO_NO_NAME                                            -      10008  10008
 ErrWrongSecurity    SECINFO_NO_NAME                                            -      10016  10016
 bad-style           SECINFO_NO_NAME                                            -      22     22
-NotDir(symlink)     LOOKUP,LOOKUPP                                             10029  10029  10029
+NotDir(symlink)     LOOKUP,LOOKUPP,OPEN                                        10029  10029  10029
 NotDir(symlink)     PUTROOTFH,PUTPUBFH,SECINFO                                 20     20     20
 NotDir(symlink)     SECINFO_NO_NAME                                            -      20     20
 NotDir(other)       PUTROOTFH,PUTPUBFH,LOOKUP,LOOKUPP,SECINFO                  20     20     20
@@ -67,3 +80,214 @@ attr-not-supp       VERIFY,NVERIFY                                             1
 not-comparable      VERIFY,NVERIFY                                             22     22     22
 not-same            VERIFY                                                     10027  10027  10027
 same                NVERIFY                                                    10009  10009  10009
+ErrAccess           READ,WRITE,COMMIT                                          13     13     13
+ErrStale            READ,WRITE,COMMIT                                          70     70     70
+ErrInvalid          READ,WRITE,COMMIT                                          22     22     22
+IsDir(other)        READ,WRITE,COMMIT                                          21     21     21
+Invalid(symlink)    READ,WRITE,COMMIT                                          22     10029  10029
+Invalid(other)      READ,WRITE,COMMIT                                          22     10083  10083
+ErrDelay            READ,WRITE,COMMIT                                          10008  10008  10008
+Delay(conflict)     READ,WRITE,COMMIT                                          10008  10008  10008
+Delay(resources)    READ,WRITE,COMMIT                                          10008  10008  10008
+Delay(commit)       READ,WRITE,COMMIT                                          10008  10008  10008
+ErrWrongSecurity    READ,WRITE,COMMIT                                          10016  10016  10016
+ErrIO               READ,WRITE,COMMIT                                          5      5      5
+expired             READ,WRITE,COMMIT                                          13     13     13
+ErrLocked           READ,WRITE                                                 10012  10012  10012
+ErrShareViolation   READ,WRITE                                                 10012  10012  10012
+ErrGrace            READ,WRITE                                                 10013  10013  10013
+bad-stateid         READ,WRITE                                                 10025  10025  10025
+ErrUnavailable      READ                                                       10008  10008  10008
+ErrCorrupt          READ                                                       5      5      5
+ErrLost             READ                                                       5      5      5
+ErrIncomplete       READ                                                       5      5      5
+ErrInconsistent     WRITE                                                      5      5      5
+ErrReadOnly         WRITE                                                      30     30     30
+ErrNoSpace          WRITE                                                      28     28     28
+ErrQuota            WRITE                                                      28     28     28
+Quota(share)        WRITE                                                      28     28     28
+Quota(project)      WRITE                                                      28     28     28
+Quota(user)         WRITE                                                      69     69     69
+Quota(group)        WRITE                                                      69     69     69
+fbig                WRITE                                                      27     27     27
+# OPEN: a type neither regular nor a directory is NFS4ERR_SYMLINK over
+# NFSv4.0 (RFC 7530 section 16.16.6), NFS4ERR_WRONG_TYPE from NFSv4.1 unless
+# a symbolic link (RFC 8881 section 18.16.4); a deny conflict is
+# NFS4ERR_SHARE_DENIED.
+ErrNotFound         OPEN                                                       2      2      2
+ErrNotDir           OPEN                                                       20     20     20
+NotDir(other)       OPEN                                                       20     20     20
+Invalid(symlink)    OPEN                                                       10029  10029  10029
+Invalid(other)      OPEN                                                       10029  10083  10083
+IsDir(other)        OPEN                                                       21     21     21
+ErrAccess           OPEN                                                       13     13     13
+ErrStale            OPEN                                                       70     70     70
+ErrInvalid          OPEN                                                       22     22     22
+ErrNameTooLong      OPEN                                                       63     63     63
+ErrDelay            OPEN                                                       10008  10008  10008
+Delay(conflict)     OPEN                                                       10008  10008  10008
+Delay(resources)    OPEN                                                       10008  10008  10008
+Delay(recall)       OPEN                                                       10008  10008  10008
+ErrWrongSecurity    OPEN                                                       10016  10016  10016
+ErrReadOnly         OPEN                                                       30     30     30
+ErrShareViolation   OPEN                                                       10015  10015  10015
+ErrDeletePending    OPEN                                                       13     13     13
+ErrGrace            OPEN                                                       10013  10013  10013
+NoGrace             OPEN                                                       10033  10033  10033
+NoReclaim           OPEN                                                       10034  10034  10034
+ReclaimConflict     OPEN                                                       10035  10035  10035
+StaleClient         OPEN                                                       10022  10022  10022
+BadSeqID            OPEN                                                       10026  10026  10026
+expired             OPEN                                                       13     13     13
+empty-name          OPEN                                                       22     22     22
+dot-name            OPEN                                                       10041  10041  10041
+share-mode          OPEN                                                       22     22     22
+no-create           OPEN                                                       10004  10004  10004
+not-supp            OPENATTR,DELEGPURGE                                        10004  10004  10004
+not-supp            SET_SSV,LAYOUTGET,LAYOUTCOMMIT,LAYOUTRETURN                -      10004  10004
+not-supp            GETDEVICEINFO,GETDEVICELIST                                -      10004  10004
+not-supp            ALLOCATE,COPY_NOTIFY,IO_ADVISE,WRITE_SAME                  -      -      10004
+not-supp            LAYOUTERROR,LAYOUTSTATS                                    -      -      10004
+bad-stateid         OFFLOAD_STATUS,OFFLOAD_CANCEL                              -      -      10025
+ErrNotFound         LINK,REMOVE,RENAME                                         2      2      2
+ErrExist            CREATE,LINK,RENAME                                         17     17     17
+ErrNotEmpty         REMOVE,RENAME                                              66     66     66
+ErrNotDir           CREATE,LINK,REMOVE,RENAME                                  20     20     20
+NotDir(symlink)     LINK                                                       20     10029  10029
+NotDir(symlink)     CREATE,REMOVE,RENAME                                       20     20     20
+NotDir(other)       CREATE,LINK,REMOVE,RENAME                                  20     20     20
+IsDir(other)        LINK                                                       21     21     21
+ErrAccess           CREATE,LINK,REMOVE,RENAME,READLINK                         13     13     13
+ReadOnly(marker)    REMOVE,RENAME                                              13     13     13
+ErrStale            CREATE,LINK,REMOVE,RENAME,READLINK                         70     70     70
+ErrInvalid          LINK,REMOVE                                                10041  10041  10041
+ErrInvalid          CREATE,RENAME,READLINK                                     22     22     22
+ErrNameTooLong      CREATE,LINK,REMOVE,RENAME                                  63     63     63
+ErrReadOnly         CREATE,LINK,REMOVE,RENAME                                  30     30     30
+Cross(share)        LINK,RENAME                                                18     18     18
+Cross(project)      LINK,RENAME                                                18     18     18
+ErrNoSpace          CREATE,LINK,RENAME                                         28     28     28
+Quota(share)        CREATE,LINK,RENAME                                         28     28     28
+Quota(project)      CREATE,LINK,RENAME                                         28     28     28
+Quota(user)         CREATE,LINK,RENAME                                         69     69     69
+Quota(group)        CREATE,LINK,RENAME                                         69     69     69
+ErrInconsistent     CREATE,LINK,REMOVE,RENAME                                  5      5      5
+ErrDeletePending    CREATE,LINK,RENAME                                         13     13     13
+ErrShareViolation   REMOVE,RENAME                                              10046  10046  10046
+ErrPerm             CREATE,LINK,REMOVE,RENAME                                  1      1      1
+ErrDelay            CREATE,LINK,REMOVE,RENAME,READLINK                         10008  10008  10008
+Delay(capacity)     CREATE,LINK,REMOVE,RENAME                                  10008  10008  10008
+Delay(conflict)     CREATE,LINK,REMOVE,RENAME,READLINK                         10008  10008  10008
+Delay(resources)    CREATE,LINK,REMOVE,RENAME,READLINK                         10008  10008  10008
+Delay(commit)       CREATE,LINK,REMOVE,RENAME,READLINK                         10008  10008  10008
+ErrWrongSecurity    CREATE,LINK,REMOVE,RENAME,READLINK                         10016  10016  10016
+ErrIO               READLINK                                                   5      5      5
+ErrUnknownPrincipal CREATE                                                     10039  10039  10039
+expired             CREATE,LINK,REMOVE,RENAME,READLINK                         13     13     13
+attr-not-supp       CREATE                                                     10032  10032  10032
+not-settable        CREATE                                                     22     22     22
+bad-type            CREATE                                                     10007  10007  10007
+not-symlink         READLINK                                                   22     10083  10083
+ErrGrace            REMOVE,RENAME                                              10013  10013  10013
+ErrAccess           SEEK,DEALLOCATE                                            -      -      13
+ErrStale            SEEK,DEALLOCATE                                            -      -      70
+ErrInvalid          SEEK,DEALLOCATE                                            -      -      22
+IsDir(other)        SEEK                                                       -      -      21
+IsDir(other)        DEALLOCATE                                                 -      -      10083
+Invalid(symlink)    SEEK                                                       -      -      10029
+Invalid(symlink)    DEALLOCATE                                                 -      -      10083
+Invalid(other)      SEEK,DEALLOCATE                                            -      -      10083
+ErrDelay            SEEK,DEALLOCATE                                            -      -      10008
+Delay(conflict)     SEEK,DEALLOCATE                                            -      -      10008
+Delay(resources)    SEEK,DEALLOCATE                                            -      -      10008
+Delay(clone)        SEEK,DEALLOCATE                                            -      -      10008
+ErrWrongSecurity    SEEK,DEALLOCATE                                            -      -      10016
+ErrIO               SEEK,DEALLOCATE                                            -      -      5
+expired             SEEK,DEALLOCATE                                            -      -      13
+ErrShareViolation   SEEK,DEALLOCATE                                            -      -      10012
+ErrGrace            SEEK,DEALLOCATE                                            -      -      10013
+bad-stateid         SEEK,DEALLOCATE                                            -      -      10025
+ErrPastEnd          SEEK                                                       -      -      6
+union-not-supp      SEEK                                                       -      -      10090
+ErrLocked           DEALLOCATE                                                 -      -      10012
+ErrReadOnly         DEALLOCATE                                                 -      -      30
+fbig                DEALLOCATE                                                 -      -      27
+StaleState          SETATTR,READ,WRITE                                         10023  10023  10023
+OldState            SETATTR,READ,WRITE                                         10024  10024  10024
+BadState            SETATTR,READ,WRITE                                         10025  10025  10025
+NotYours            SETATTR,READ,WRITE                                         13     10025  10025
+NotYours(sessioned) SETATTR,READ,WRITE                                         10025  10025  10025
+# A stateid whose client's lease ended is bad there, never a stale client ID.
+StaleClient         SETATTR,READ,WRITE                                         10025  10025  10025
+Revoked(admin)      SETATTR,READ,WRITE                                         10047  10047  10047
+# A revoke at a recall deadline is a delegation's, offered only over a
+# session: NFSv4.0, lacking the status, answers the fault.
+Revoked             SETATTR,READ,WRITE                                         10006  10087  10087
+# CLOSE and OPEN_DOWNGRADE at every minor version, OPEN_CONFIRM at NFSv4.0
+# alone, NFSv4.1 refusing it before any call. A stateid whose client's lease
+# ended is bad there too, and so is every NotYours: NFS4ERR_ACCESS answers
+# the opener's principal check for I/O alone.
+StaleState          CLOSE,OPEN_DOWNGRADE                                       10023  10023  10023
+OldState            CLOSE,OPEN_DOWNGRADE                                       10024  10024  10024
+BadState            CLOSE,OPEN_DOWNGRADE                                       10025  10025  10025
+NotYours            CLOSE,OPEN_DOWNGRADE                                       10025  10025  10025
+NotYours(sessioned) CLOSE,OPEN_DOWNGRADE                                       10025  10025  10025
+StaleClient         CLOSE,OPEN_DOWNGRADE                                       10025  10025  10025
+Revoked(admin)      CLOSE,OPEN_DOWNGRADE                                       10047  10047  10047
+Revoked             CLOSE,OPEN_DOWNGRADE                                       10006  10087  10087
+BadSeqID            CLOSE,OPEN_DOWNGRADE                                       10026  10026  10026
+ErrStale            CLOSE,OPEN_DOWNGRADE                                       70     70     70
+ErrDelay            CLOSE,OPEN_DOWNGRADE                                       10008  10008  10008
+ErrWrongSecurity    CLOSE,OPEN_DOWNGRADE                                       10016  10016  10016
+bad-stateid         CLOSE,OPEN_DOWNGRADE                                       10025  10025  10025
+LocksHeld           CLOSE                                                      10037  10037  10037
+ErrInvalid          OPEN_DOWNGRADE                                             22     22     22
+share-mode          OPEN_DOWNGRADE                                             22     22     22
+StaleState          OPEN_CONFIRM                                               10023  -      -
+OldState            OPEN_CONFIRM                                               10024  -      -
+BadState            OPEN_CONFIRM                                               10025  -      -
+NotYours            OPEN_CONFIRM                                               10025  -      -
+NotYours(sessioned) OPEN_CONFIRM                                               10025  -      -
+StaleClient         OPEN_CONFIRM                                               10025  -      -
+Revoked(admin)      OPEN_CONFIRM                                               10047  -      -
+Revoked             OPEN_CONFIRM                                               10006  -      -
+BadSeqID            OPEN_CONFIRM                                               10026  -      -
+ErrStale            OPEN_CONFIRM                                               70     -      -
+ErrDelay            OPEN_CONFIRM                                               10008  -      -
+ErrWrongSecurity    OPEN_CONFIRM                                               10016  -      -
+bad-stateid         OPEN_CONFIRM                                               10025  -      -
+not-supp            OPEN_CONFIRM                                               -      10004  10004
+StaleState          *                                                          10023  10023  10023
+OldState            *                                                          10024  10024  10024
+BadState            *                                                          10025  10025  10025
+# RECLAIM_COMPLETE's NotYours is NFS4ERR_WRONG_CRED, a row of its own.
+NotYours            *                                                          10025  10025  10025
+NotYours(sessioned) *                                                          10025  10025  10025
+StaleClient         *                                                          10022  10022  10022
+Revoked(admin)      *                                                          10047  10047  10047
+Revoked             *                                                          10006  10087  10087
+BadSeqID            *                                                          10026  10026  10026
+LocksHeld           *                                                          10037  10037  10037
+NoGrace             *                                                          10033  10033  10033
+NoReclaim           *                                                          10034  10034  10034
+ReclaimConflict     *                                                          10035  10035  10035
+ErrDeletePending    *                                                          13     13     13
+share-mode          *                                                          22     22     22
+no-create           *                                                          10004  10004  10004
+ErrNotDir           READDIR                                                    20     20     20
+NotDir(symlink)     READDIR                                                    20     20     20
+NotDir(other)       READDIR                                                    20     20     20
+ErrAccess           READDIR                                                    13     13     13
+ErrStale            READDIR                                                    70     70     70
+ErrDelay            READDIR                                                    10008  10008  10008
+Delay(conflict)     READDIR                                                    10008  10008  10008
+Delay(resources)    READDIR                                                    10008  10008  10008
+ErrWrongSecurity    READDIR                                                    10016  10016  10016
+ErrIO               READDIR                                                    5      5      5
+expired             READDIR                                                    13     13     13
+set-only            READDIR                                                    22     22     22
+bad-cookie          READDIR                                                    10003  10003  10003
+cookie-not-same     READDIR                                                    10027  10027  10027
+too-small           READDIR                                                    10005  10005  10005
+unread              READDIR                                                    13     13     13
+past-bound          READDIR                                                    10006  10006  10006

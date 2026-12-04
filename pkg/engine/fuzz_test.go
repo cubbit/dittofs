@@ -14,8 +14,8 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 	"github.com/cubbit/dittofs/test/fuzz"
 )
@@ -541,7 +541,7 @@ func newEngineWorld(env *fuzz.Env) (*engineWorld, error) {
 
 	w.fix = enginetest.New(env.T, enginetest.WithSegmentCap(fuzzSegmentCap))
 	for i := range fuzzFiles {
-		nf := kvstore.Regular(0o644)
+		nf := metadata.Regular(0o644)
 		nf.ID = fuzzFileIDs[i]
 
 		h, file := w.fix.FS.Create(env.T, w.fix.FS.Admin, w.fix.FS.Root, fmt.Sprintf("f%d", i), nf)

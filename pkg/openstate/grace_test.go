@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 )
 
 // nfsAs is an NFSv4 client that recovers as k says: status for NFSv4.1,
@@ -849,9 +849,7 @@ func TestEndedClientEndsGraceEarly(t *testing.T) {
 		return err
 	}
 	xc.Boot = [8]byte{2}
-	if _, _, err := g.Connect(ctx, xc, nil); err != nil {
-		t.Fatal(err)
-	}
+	g.connect(t, xc)
 	if err := free(); !errors.Is(err, ErrGrace) {
 		t.Errorf("with y still recorded: %v, want ErrGrace", err)
 	}
@@ -1474,7 +1472,7 @@ func (f *fixture) droppedShard(s ShardID) bool {
 // is writing the restart notice with the shard out of the served set, waits
 // for the serve: the shard then comes out dropped, not served in grace.
 func TestDropShareWaitsForAServe(t *testing.T) {
-	fs, held := kvstoretest.NewHeldFS(t, memKV)
+	fs, held := metadatatest.NewHeldFS(t, memKV)
 	f := reopen(t, fs, &fakeClock{})
 	h := f.host(t, "h", 1) // a notice client in shard 1, so its serve raises the notice
 	f.mustLock(t, h, in(1), LockReq{Owner: owner(h, "lo"), Ranges: []LockRange{x(0, 10)}})
@@ -1513,7 +1511,7 @@ func TestRestartLeasesListedClients(t *testing.T) {
 	f.mustLock(t, b, in(5), LockReq{Owner: owner(b, "lo"), Ranges: []LockRange{x(0, 10)}})
 
 	g := f.restart(t)
-	g.pass(t, leasePeriod+sweepEvery, b.Client)
+	g.pass(t, leasePeriod+SweepEvery, b.Client)
 	g.sweep(ctx)
 	g.sweep(ctx)
 	if _, err := f.fs.Store.Clients().Get(ctx, a.Client); err == nil {
@@ -1568,7 +1566,12 @@ func TestServeLeasesOnlyUnleasedNFSv4Clients(t *testing.T) {
 func TestCollisionBeforeServeLeavesAStatefulClient(t *testing.T) {
 	for name, take := range map[string]func(f *fixture, c Client) error{
 		"Propose": func(f *fixture, c Client) error { _, err := f.Propose(ctx, c, addr); return err },
-		"Connect": func(f *fixture, c Client) error { _, _, err := f.Connect(ctx, c, nil); return err },
+		"Connect": func(f *fixture, c Client) error {
+			c.HeldID = 1 // a's ID, the first one given
+			_, _, err := f.Connect(ctx, c, nil)
+
+			return err
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -1578,7 +1581,7 @@ func TestCollisionBeforeServeLeavesAStatefulClient(t *testing.T) {
 			g := unstarted(t, f.fs, f.clock)
 			g.start(t, nil)
 			_ = take(g, nfs("a", 2, entity.NewUser())) // refused: the name is a's
-			g.clock.advance(leasePeriod + sweepEvery)
+			g.clock.advance(leasePeriod + SweepEvery)
 			g.sweep(ctx)
 			if got := g.sink.endedOf(a.Client); len(got) != 0 {
 				t.Errorf("a client whose shard is not served yet was expired by another principal's %s: ended %v", name, got)
@@ -1592,9 +1595,17 @@ func TestCollisionBeforeServeLeavesAStatefulClient(t *testing.T) {
 // collision arms its lease, and the name lapses a lease period later.
 func TestSilentClientsNameLapsesAfterARestart(t *testing.T) {
 	for _, restart := range []bool{false, true} {
-		for name, take := range map[string]func(f *fixture, c Client) error{
-			"Propose": func(f *fixture, c Client) error { _, err := f.Propose(ctx, c, addr); return err },
-			"Connect": func(f *fixture, c Client) error { _, _, err := f.Connect(ctx, c, nil); return err },
+		for name, tc := range map[string]struct {
+			take func(f *fixture, c Client) error
+			free error // what the call answers once the name is free
+		}{
+			"Propose": {func(f *fixture, c Client) error { _, err := f.Propose(ctx, c, addr); return err }, nil},
+			"Connect": {func(f *fixture, c Client) error {
+				c.HeldID = 1 // host-a's ID, the first one given
+				_, _, err := f.Connect(ctx, c, nil)
+
+				return err
+			}, ErrStaleClient},
 		} {
 			t.Run(fmt.Sprintf("%s restart=%v", name, restart), func(t *testing.T) {
 				f := newFixture(t)
@@ -1604,16 +1615,18 @@ func TestSilentClientsNameLapsesAfterARestart(t *testing.T) {
 				}
 				f.pass(t, 4*leasePeriod)
 				other := nfs("host-a", 2, entity.NewUser())
-				err := take(f, other)
+
+				err := tc.take(f, other)
 				if restart {
 					if !errors.Is(err, ErrClientInUse) {
 						t.Fatalf("another principal, at the name's first collision since the restart: %v, want ErrClientInUse", err)
 					}
-					f.pass(t, leasePeriod+sweepEvery)
-					err = take(f, other)
+					f.pass(t, leasePeriod+SweepEvery)
+					err = tc.take(f, other)
 				}
-				if err != nil {
-					t.Errorf("another principal, a lease period after the name went silent: %v", err)
+
+				if !errors.Is(err, tc.free) {
+					t.Errorf("another principal, a lease period on: %v, want %v", err, tc.free)
 				}
 			})
 		}

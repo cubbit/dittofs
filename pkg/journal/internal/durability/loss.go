@@ -503,6 +503,14 @@ func (d *Durability) RaiseCounted(n int) uint64 {
 // the directory sees them too.
 func (d *Durability) Failed() []core.Seq { return d.dir.failedSeqs() }
 
+// FailedForFold answers the same failed list Failed does, each entry with the
+// registry's Reported word beside its seq: the shape recovery's rebuild takes,
+// so a caller folding the records on disk in this process — Verify — feeds
+// the records a failed window dropped the same word the open would. A live
+// instance answers for its own failures; ones an earlier process left on the
+// registry reach the caller only through FailedFor, as the open's do.
+func (d *Durability) FailedForFold() []Failed { return d.dir.failedWords() }
+
 // Named reports whether a Lose or a Place already took the piece of the
 // dropped record seq over ext: a loss record that landed, one that deferred,
 // or one an earlier open found on disk. The open's loss pass asks it before

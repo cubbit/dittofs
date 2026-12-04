@@ -167,3 +167,22 @@ func Start(t *testing.T) Server {
 func call() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), time.Minute)
 }
+
+// SetKeytab sets keytab as the server's keytab, which identity accepts
+// Kerberos tickets with, and deletes it again when the test ends.
+func SetKeytab(t *testing.T, keytab []byte) {
+	t.Helper()
+	ctx, cancel := call()
+	defer cancel()
+	_, etag, err := Start(t).API.SetKeytab(ctx, keytab, "*")
+	if err != nil {
+		t.Fatalf("setting the server's keytab: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := call()
+		defer cancel()
+		if err := Start(t).API.DeleteKeytab(ctx, etag); !gone(err) {
+			t.Errorf("deleting the server's keytab: %v", err)
+		}
+	})
+}

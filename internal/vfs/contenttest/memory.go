@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/engine"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
@@ -33,7 +33,7 @@ type Clock interface{ Now() time.Time }
 // test's load or sizes ever show in its run time.
 type Memory struct {
 	clock Clock
-	store *kvstore.Store // nil: an existence commit is kept nowhere but here
+	store *metadata.Store // nil: an existence commit is kept nowhere but here
 	// commits serialises existence commits and releases, as the engine's
 	// file guard does, so no two take the same pending operations.
 	commits sync.Mutex
@@ -45,6 +45,7 @@ type Memory struct {
 	// an Allocation of it answers ErrStale, as the engine's do once phase 1
 	// has committed, rather than reading an empty file.
 	released map[entity.FileID]bool
+	pause    func() // PauseCopy's wait, which the next copy takes
 }
 
 var _ Content = (*Memory)(nil)
@@ -86,7 +87,7 @@ func New(clock Clock) *Memory {
 // engine's do: a filesystem over it reads a file's size and times from st once
 // its operations are no longer pending. Every file it commits must have a
 // record there.
-func NewOver(clock Clock, st *kvstore.Store) *Memory {
+func NewOver(clock Clock, st *metadata.Store) *Memory {
 	m := New(clock)
 	m.store = st
 	return m
@@ -116,6 +117,18 @@ func (m *Memory) Lose(s entity.ShareID, f entity.FileID) {
 		j.gen++
 		m.file(f).loss++
 	}
+}
+
+// PauseCopy arms the next copy or clone to wait once its first extent is
+// staged, holding none of Memory's locks: staged is closed when it waits
+// there, and release, which may be called again, lets it finish. It is how a
+// test puts a loss between a copy's first chunk and its answer.
+func (m *Memory) PauseCopy() (staged <-chan struct{}, release func()) {
+	s, r := make(chan struct{}), make(chan struct{})
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.pause = func() { close(s); <-r }
+	return s, sync.OnceFunc(func() { close(r) })
 }
 
 // bound is s's journal for a call naming f: the Delay of a share with no
@@ -287,15 +300,15 @@ func (m *Memory) commitExistence(ctx context.Context, s entity.ShareID, f entity
 // without chunks. Compute them once Memory keeps chunks.
 func (m *Memory) commit(ctx context.Context, s entity.ShareID, f entity.FileID, ops []op) error {
 	x, c := m.store.Existence(), m.store.Content()
-	var pending []kvstore.PendingOp
+	var pending []metadata.PendingOp
 	for _, o := range ops {
-		p := kvstore.PendingOp{Version: entity.VersionOf(o.version), Kind: kvstore.OpWrite, Extent: o.x, Ctime: o.at}
+		p := metadata.PendingOp{Version: entity.VersionOf(o.version), Kind: metadata.OpWrite, Extent: o.x, Ctime: o.at}
 		if o.mtime {
 			p.Mtime = o.at
 		}
 		switch {
 		case o.cut != 0:
-			r := kvstore.RemoveOp{Version: p.Version, Kind: o.cut, Extent: o.x, Time: o.at}
+			r := metadata.RemoveOp{Version: p.Version, Kind: o.cut, Extent: o.x, Time: o.at}
 			if !o.mtime {
 				r.Suspend = entity.TimeModify
 			}
@@ -311,14 +324,14 @@ func (m *Memory) commit(ctx context.Context, s entity.ShareID, f entity.FileID, 
 			}
 			continue
 		case o.truncate, o.grow:
-			p.Kind, p.Extent, p.Size = kvstore.OpGrow, entity.Extent{}, o.size
+			p.Kind, p.Extent, p.Size = metadata.OpGrow, entity.Extent{}, o.size
 		}
 		pending = append(pending, p)
 	}
 	if len(pending) == 0 {
 		return nil
 	}
-	failed, err := x.Commit(ctx, []kvstore.PendingExistence{{Share: s, File: f, Ops: pending}}, nil)
+	failed, err := x.Commit(ctx, []metadata.PendingExistence{{Share: s, File: f, Ops: pending}}, nil)
 	if err == nil {
 		err = failed[f]
 	}
@@ -438,7 +451,7 @@ func (m *Memory) release(ctx context.Context, s entity.ShareID, f entity.FileID)
 	m.mu.Unlock()
 	if m.store != nil {
 		err := m.commit(ctx, s, f, append(slices.Clip(ops), release))
-		if errors.Is(err, kvstore.ErrHeld) {
+		if errors.Is(err, metadata.ErrHeld) {
 			return nil, vfserr.ErrFileOpen
 		}
 		if err != nil {
@@ -458,7 +471,7 @@ func (m *Memory) release(ctx context.Context, s entity.ShareID, f entity.FileID)
 }
 
 func (m *Memory) Clone(ctx context.Context, srcShare entity.ShareID, src entity.FileID, dstShare entity.ShareID, dst entity.FileID, x vfs.Extent) error {
-	_, err := m.Copy(ctx, srcShare, src, dstShare, dst, []vfs.Extent{x})
+	_, _, err := m.Copy(ctx, srcShare, src, dstShare, dst, []vfs.Extent{x})
 	return err
 }
 
@@ -467,11 +480,13 @@ func (m *Memory) Clone(ctx context.Context, srcShare entity.ShareID, src entity.
 // hook (engine.WithAdmitted), holding none of its locks, as the engine does
 // once its admission passed. An extent whose source ends past the source's
 // size stops it, as the engine's does: ErrInvalid if it is the first, else
-// the bytes of the extents before it.
-func (m *Memory) Copy(ctx context.Context, srcShare entity.ShareID, src entity.FileID, dstShare entity.ShareID, dst entity.FileID, xs []vfs.Extent) (int64, error) {
+// the bytes of the extents before it. The verifier it answers is sampled
+// before the first extent is staged, so a loss during a copy PauseCopy holds
+// is not in it.
+func (m *Memory) Copy(ctx context.Context, srcShare entity.ShareID, src entity.FileID, dstShare entity.ShareID, dst entity.FileID, xs []vfs.Extent) (int64, vfs.Verifier, error) {
 	for _, x := range xs {
 		if invalid(x, src == dst) {
-			return 0, vfs.ErrInvalid
+			return 0, vfs.Verifier{}, vfs.ErrInvalid
 		}
 	}
 	bound := func() (*journal, error) {
@@ -487,23 +502,24 @@ func (m *Memory) Copy(ctx context.Context, srcShare entity.ShareID, src entity.F
 		err = engine.Admitted(ctx)
 	}
 	if err != nil {
-		return 0, err
+		return 0, vfs.Verifier{}, err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	j, err := bound()
 	if err != nil {
-		return 0, err
+		return 0, vfs.Verifier{}, err
 	}
+	v := verifier(j)
 	from, to := m.file(src), m.file(dst)
 	mtime := engine.Suspended(ctx)&entity.TimeModify == 0
 	var n int64
-	for _, x := range xs {
+	for i, x := range xs {
 		if x.SrcOff+x.Len > int64(len(from.b)) {
 			if n > 0 {
-				return n, nil
+				return n, v, nil
 			}
-			return 0, vfs.ErrInvalid
+			return 0, vfs.Verifier{}, vfs.ErrInvalid
 		}
 		size, end := int64(len(to.b)), x.DstOff+x.Len
 		to.grow(end)
@@ -528,8 +544,15 @@ func (m *Memory) Copy(ctx context.Context, srcShare entity.ShareID, src entity.F
 			m.stage(j, to, op{mtime: mtime})
 		}
 		n += x.Len
+		if i == 0 && m.pause != nil {
+			pause := m.pause
+			m.pause = nil
+			m.mu.Unlock()
+			pause()
+			m.mu.Lock()
+		}
 	}
-	return n, nil
+	return n, v, nil
 }
 
 // invalid reports whether x is an extent no clone moves: empty, outside a
@@ -570,10 +593,11 @@ func (m *Memory) Overlay(ctx context.Context, s entity.ShareID, f entity.FileID)
 }
 
 // Allocation is the longest run from off that is all hole or all data, a
-// written zero byte being data; at or past the end of file the span is
-// empty. A released file answers ErrStale.
-func (m *Memory) Allocation(ctx context.Context, s entity.ShareID, f entity.FileID, off int64) (entity.Span, error) {
-	if off < 0 {
+// written zero byte being data, stopping at off+limit for a limit above 0;
+// at or past the end of file the span is empty. A released file answers
+// ErrStale.
+func (m *Memory) Allocation(ctx context.Context, s entity.ShareID, f entity.FileID, off, limit int64) (entity.Span, error) {
+	if off < 0 || limit < 0 {
 		return entity.Span{}, vfs.ErrInvalid
 	}
 	m.mu.Lock()
@@ -588,8 +612,12 @@ func (m *Memory) Allocation(ctx context.Context, s entity.ShareID, f entity.File
 	if off >= int64(len(data)) {
 		return entity.Span{Extent: entity.Extent{Offset: off}, Class: entity.Hole}, nil
 	}
+	stop := int64(len(data))
+	if limit > 0 {
+		stop = min(stop, entity.Extent{Offset: off, Length: limit}.End())
+	}
 	end := off
-	for end < int64(len(data)) && data[end] == data[off] {
+	for end < stop && data[end] == data[off] {
 		end++
 	}
 	class := entity.Hole

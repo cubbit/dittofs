@@ -10,16 +10,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 )
 
 // fileKeyOf builds F‖share‖file the way the metadata store lays it out
-// (pkg/metadata/kvstore keys.go), from the key package's own pieces, so a
+// (pkg/metadata keys.go), from the key package's own pieces, so a
 // change of KindF or IDLen moves the test with them.
 func fileKeyOf(sub ...byte) []byte {
 	key := []byte{keys.KindF}
@@ -165,7 +165,7 @@ func TestTakeAndTakeTxnsShareOneReset(t *testing.T) {
 // fails here, which TestKeyClassifiers' own key builders cannot show.
 func TestTxnRecordClassifiesTheStoresOwnKeys(t *testing.T) {
 	rec := &txnRecord{}
-	fs := kvstoretest.NewFS(t, func(tb testing.TB) kv.KV {
+	fs := metadatatest.NewFS(t, func(tb testing.TB) kv.KV {
 		db, err := badgerkv.Open(badgerkv.Options{Dir: tb.TempDir()})
 		if err != nil {
 			tb.Fatalf("open the store: %v", err)
@@ -182,7 +182,7 @@ func TestTxnRecordClassifiesTheStoresOwnKeys(t *testing.T) {
 
 	rec.takeTxns()
 
-	_, made := fs.Create(t, fs.Admin, fs.Root, "f", kvstore.Regular(0o644))
+	_, made := fs.Create(t, fs.Admin, fs.Root, "f", metadata.Regular(0o644))
 	if got := countOf(rec.takeTxns()); got.size != 1 || got.existence != 0 {
 		t.Fatalf(
 			"create: %d size, %d existence transactions, want 1 and 0",
@@ -195,18 +195,18 @@ func TestTxnRecordClassifiesTheStoresOwnKeys(t *testing.T) {
 	commit := func(counter uint64) {
 		t.Helper()
 
-		op := kvstore.PendingOp{
+		op := metadata.PendingOp{
 			Version: entity.VersionOf(counter),
-			Kind:    kvstore.OpWrite,
+			Kind:    metadata.OpWrite,
 			Extent:  entity.Extent{Length: 4096},
 			Mtime:   time.Now(),
 			Ctime:   time.Now(),
 		}
 
-		failed, err := fs.Store.Existence().Commit(t.Context(), []kvstore.PendingExistence{{
+		failed, err := fs.Store.Existence().Commit(t.Context(), []metadata.PendingExistence{{
 			Share: fs.Share.ID,
 			File:  made.ID,
-			Ops:   []kvstore.PendingOp{op},
+			Ops:   []metadata.PendingOp{op},
 		}}, nil)
 		if err != nil || failed[made.ID] != nil {
 			t.Fatalf("commit existence: %v, %v", err, failed[made.ID])
@@ -259,21 +259,26 @@ func TestAppendBurstError(t *testing.T) {
 	size := txnKeys{size: true, other: true}
 
 	for _, tc := range []struct {
-		name    string
-		txns    []txnKeys
-		wantErr bool
+		name      string
+		txns      []txnKeys
+		wantMarks int
+		wantErr   bool
 	}{
-		{"nothing committed", nil, false},
-		{"one marks transaction", []txnKeys{marks}, false},
-		{"two marks transactions", []txnKeys{marks, marks}, true},
-		{"one grouped existence commit", []txnKeys{size}, true},
-		{"a marks transaction and a grouped commit", []txnKeys{marks, size}, true},
-		{"a commit per file", slices.Repeat([]txnKeys{size}, 64), true},
+		{"nothing committed", nil, 0, false},
+		{"one marks transaction", []txnKeys{marks}, 1, false},
+		{"three marks transactions", []txnKeys{marks, marks, marks}, 3, false},
+		{"one grouped existence commit", []txnKeys{size}, 0, true},
+		{"two grouped existence commits", []txnKeys{size, size}, 0, true},
+		{"a marks transaction and a grouped commit", []txnKeys{marks, size}, 1, true},
+		{"a commit per file", slices.Repeat([]txnKeys{size}, 64), 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := appendBurstError(tc.txns)
+			got, err := appendBurstError(tc.txns)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("appendBurstError = %v, want an error: %v", err, tc.wantErr)
+			}
+			if got != tc.wantMarks {
+				t.Fatalf("appendBurstError marks = %d, want %d", got, tc.wantMarks)
 			}
 		})
 	}

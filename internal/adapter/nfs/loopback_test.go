@@ -26,13 +26,16 @@ import (
 )
 
 // The numbers the loopback rows read, from RFC 5531 section 9.2 and RFC 8881
-// section 16.2.
+// section 16.2, and the first and last member codes some minor version
+// defines, of RFC 7530 section 16 and RFC 8276 section 8.
 const (
-	authBadVerf = 3 // AUTH_BADVERF
-	authDH      = 3 // the AUTH_DH flavour, which no server serves
-	unknownAuth = 99
-	opLockT     = 13 // OP_LOCKT, a code no member row holds yet
-	rpcMismatch = 0  // the reject_stat RPC_MISMATCH
+	authBadVerf    = 3 // AUTH_BADVERF
+	authDH         = 3 // the AUTH_DH flavour, which no server serves
+	unknownAuth    = 99
+	opLockT        = 13 // OP_LOCKT, a code no member row holds yet
+	rpcMismatch    = 0  // the reject_stat RPC_MISMATCH
+	opFirstDefined = 3  // OP_ACCESS
+	opLastDefined  = 75 // OP_REMOVEXATTR
 )
 
 // mutatingRow is a table's one row, NULL: a handler whose one call is a Create
@@ -206,6 +209,25 @@ func TestTheRefusedCredentialsRunNothing(t *testing.T) {
 // version, the count and the member's code.
 func compound(code uint32) []byte {
 	return words(0, 0, 1, code)
+}
+
+// spareMembers answers n member codes some minor version defines that no row
+// of members holds, from the last down. A member reaches a test's row only
+// at a defined code, any other being read as OP_ILLEGAL, and every defined
+// code is one a row will serve, so the test takes whichever are free when it
+// runs and moves off a code once a row lands there.
+func spareMembers(t *testing.T, members *core.OpTable, n int) []uint32 {
+	t.Helper()
+	var spare []uint32
+	for code := uint32(opLastDefined); code >= opFirstDefined && len(spare) < n; code-- {
+		if _, taken := members.Ops[code]; !taken {
+			spare = append(spare, code)
+		}
+	}
+	if len(spare) < n {
+		t.Fatalf("the members' table holds a row at all but %d defined codes, want %d spare", len(spare), n)
+	}
+	return spare
 }
 
 // The refusals of a call's header, over a socket, run nothing and are answered
@@ -523,18 +545,31 @@ func TestEachNewRowAnswersThroughTheServer(t *testing.T) {
 	ts.V3, ts.Mount, ts.NLM, ts.NSM = v3, mount, nlm, nsm
 
 	// NFSv4's members: the four at the fault, ErrMoved over DELEGRETURN, whose
-	// row answers NFS4ERR_MOVED, ErrMoved over DELEGPURGE, outside that row's
-	// operation list, and ErrDraining, which answer nothing. ErrDraining is
-	// over LINK's code, 11: GETATTR's row holds 9, the next in line.
+	// row answers NFS4ERR_MOVED, ErrMoved over RENEW, outside that row's
+	// operation list, and ErrDraining, which answer nothing. Each takes a
+	// code no row of the namespace, attribute and data operations holds:
+	// not_last, cancelled and failed_logon LOCK's, LOCKT's and LOCKU's, 12 to
+	// 14; the moves DELEGRETURN's, 8, and RENEW's, 30; too_many_pending and
+	// ErrDraining two spare ones (spareMembers).
 	members := ts.V4.Ops[1].Members
-	// ACCESS, code 3, has its row, so not_last takes LOCK's code, 12.
-	for _, r := range append(append(refusals("member", 12, everyMinor, []refusal{{"not_last", core.ErrNotLast}}), refusals("member", 4, everyMinor, []refusal{
-		{"too_many_pending", core.ErrTooManyPending},
-		{"cancelled", core.ErrCancelled},
-		{"failed_logon", vfs.ErrLogonFailure},
-		{"moved_over_delegpurge", core.ErrMoved},
-		{"moved_over_delegreturn", core.ErrMoved},
-	})...), refusals("member", 11, everyMinor, []refusal{{"draining", core.ErrDraining}})...) {
+	spare := spareMembers(t, members, 2)
+	opTooManyPending, opDraining := spare[0], spare[1]
+	delete(members.Ops, 30) // RENEW's own row, which the fault row replaces
+
+	var rows []*core.Op
+	for _, at := range []struct {
+		code uint32
+		rs   []refusal
+	}{
+		{12, []refusal{{"not_last", core.ErrNotLast}, {"cancelled", core.ErrCancelled}, {"failed_logon", vfs.ErrLogonFailure}}},
+		{opTooManyPending, []refusal{{"too_many_pending", core.ErrTooManyPending}}},
+		{8, []refusal{{"moved_over_delegreturn", core.ErrMoved}}},
+		{30, []refusal{{"moved_over_renew", core.ErrMoved}}},
+		{opDraining, []refusal{{"draining", core.ErrDraining}}},
+	} {
+		rows = append(rows, refusals("member", at.code, everyMinor, at.rs)...)
+	}
+	for _, r := range rows {
 		if _, taken := members.Ops[r.Code]; taken {
 			t.Fatalf("the members' table holds a row at %d: pick a code no row holds", r.Code)
 		}
@@ -608,16 +643,16 @@ func TestEachNewRowAnswersThroughTheServer(t *testing.T) {
 			accepted(50, 0, serverFault, 0, 1, 12, serverFault),
 		},
 		{
-			"an NFSv4 member's too many pending", call(51, progNFS, 4, 1, none, compound(4)...),
-			accepted(51, 0, serverFault, 0, 1, 4, serverFault),
+			"an NFSv4 member's too many pending", call(51, progNFS, 4, 1, none, compound(opTooManyPending)...),
+			accepted(51, 0, serverFault, 0, 1, opTooManyPending, serverFault),
 		},
 		{
-			"an NFSv4 member's cancelled", call(52, progNFS, 4, 1, none, compound(5)...),
-			accepted(52, 0, serverFault, 0, 1, 5, serverFault),
+			"an NFSv4 member's cancelled", call(52, progNFS, 4, 1, none, compound(13)...),
+			accepted(52, 0, serverFault, 0, 1, 13, serverFault),
 		},
 		{
-			"an NFSv4 member's failed logon", call(53, progNFS, 4, 1, none, compound(6)...),
-			accepted(53, 0, serverFault, 0, 1, 6, serverFault),
+			"an NFSv4 member's failed logon", call(53, progNFS, 4, 1, none, compound(14)...),
+			accepted(53, 0, serverFault, 0, 1, 14, serverFault),
 		},
 		{
 			"an NFSv4 member's moved over DELEGRETURN",
@@ -665,8 +700,8 @@ func TestEachNewRowAnswersThroughTheServer(t *testing.T) {
 		{"NLM's draining", call(75, progNLM, 4, 16, none)},
 		{"NSM's moved", call(76, progNSM, 1, 15, none)},
 		{"NSM's draining", call(77, progNSM, 1, 16, none)},
-		{"an NFSv4 member's moved over DELEGPURGE", call(78, progNFS, 4, 1, none, compound(7)...)},
-		{"an NFSv4 member's draining", call(79, progNFS, 4, 1, none, compound(11)...)},
+		{"an NFSv4 member's moved over RENEW", call(78, progNFS, 4, 1, none, compound(30)...)},
+		{"an NFSv4 member's draining", call(79, progNFS, 4, 1, none, compound(opDraining)...)},
 		{"NFSv4's procedure 6 moved", call(80, progNFS, 4, 6, none)},
 		{"NFSv4's procedure 7 draining", call(81, progNFS, 4, 7, none)},
 	}

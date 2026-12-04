@@ -173,11 +173,23 @@ func verifyAPReq(st *State, b []byte, svc identity.Service, tr identity.Transpor
 	if hasSubkey {
 		session = auth.SubKey
 	}
-	rep, err := apRep(auth, enc.Key)
-	if err != nil {
-		return ticket{}, logonFailure("AP-REP: %v", err)
+	ks := identity.Keys{Session: session.KeyValue}
+	// RFC 4120 §3.2.4: an AP-REP is returned only when the AP-REQ sets
+	// mutual-required. An initiator that did not ask for one, such as
+	// rpc.gssd, holds its context complete after the AP-REQ and refuses a
+	// reply token it did not expect.
+	//
+	// decision: mutual authentication is read from the AP options alone, not
+	// from the flags of RFC 4121 §4.1.1's checksum, which nothing here
+	// parses: MIT's initiator sets mutual-required exactly when it asks for
+	// GSS_C_MUTUAL_FLAG. Overturned if a client is seen asking in the
+	// checksum alone, which would then go without the AP-REP it waits for.
+	if types.IsFlagSet(&req.APOptions, flags.APOptionMutualRequired) {
+		if ks.APRep, err = apRep(auth, enc.Key); err != nil {
+			return ticket{}, logonFailure("AP-REP: %v", err)
+		}
 	}
-	return ticket{req: req, key: key, keys: identity.Keys{Session: session.KeyValue, APRep: rep}}, nil
+	return ticket{req: req, key: key, keys: ks}, nil
 }
 
 // aesEtype reports whether etype is aes128- or aes256-cts-hmac-sha1-96.

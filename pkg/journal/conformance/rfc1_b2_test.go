@@ -141,6 +141,17 @@ func segmentOf(t *testing.T, f *journaltest.Fixture, id journal.FileID, off int6
 
 // sealNow lets the journal's clock pass the idle-seal age, and returns once
 // segment seg, past the idle-seal size, is sealed.
+//
+// decision: one advance, with no wait for a pending timer first, is enough.
+// The idle sealer keeps a timer armed from its first pass on, due at most one
+// idle-seal age after any reading, so the advance always fires it; a pass the
+// advance overtakes reads the clock again after arming and walks at once; and
+// a sealer whose first pass comes after the advance reads the advanced clock.
+// So no count of pending timers is owed here, unlike the sync bound's timer,
+// which is armed only once the worker sees the record. Overturned by an append
+// that lands on the segment's stream after the advance, restamping its idle
+// time: the seal then waits an age no advance moves, and the clock must step
+// until the seal lands.
 func sealNow(t *testing.T, f *journaltest.Fixture, seg journal.SegmentID) {
 	t.Helper()
 
@@ -1162,23 +1173,46 @@ func TestRFC1B_RemovalsDoNotWaitOnOffload(t *testing.T) {
 		xSegs[e.Location.Segment] = true
 	}
 	var y journal.FileID
-	var ySegs []journal.SegmentID
+	var ySegs, yOwn []journal.SegmentID
 	for _, id := range ids {
+		var shared, mine []journal.SegmentID
 		for _, e := range indexEntries(t, f, id) {
-			if e.Kind == journal.EntryHeld && xSegs[e.Location.Segment] {
-				y = id
+			if e.Kind != journal.EntryHeld {
+				continue
 			}
-		}
-		if y == id {
-			for _, e := range indexEntries(t, f, id) {
-				if !slices.Contains(ySegs, e.Location.Segment) {
-					ySegs = append(ySegs, e.Location.Segment)
+			if xSegs[e.Location.Segment] {
+				if !slices.Contains(shared, e.Location.Segment) {
+					shared = append(shared, e.Location.Segment)
 				}
+				continue
 			}
-			break
+			if !slices.Contains(mine, e.Location.Segment) {
+				mine = append(mine, e.Location.Segment)
+			}
 		}
+		if len(shared) == 0 {
+			continue
+		}
+		// y shares a segment with the offered file, and the segments of its
+		// own beside those — whichever of the two it holds. Its own are
+		// reclaim for the repack that runs beside the parked offer, while the
+		// shared ones stay pinned by it; a candidate sharing every segment —
+		// whose every pass therefore frees nothing — is a legitimate answer
+		// too, a pass that can take nothing, which the wait below tolerates.
+		y = id
+		ySegs = shared
+		for _, e := range indexEntries(t, f, id) {
+			if e.Kind != journal.EntryHeld || xSegs[e.Location.Segment] {
+				continue
+			}
+			if !slices.Contains(ySegs, e.Location.Segment) {
+				ySegs = append(ySegs, e.Location.Segment)
+				yOwn = append(yOwn, e.Location.Segment)
+			}
+		}
+		break
 	}
-	if len(ySegs) == 0 {
+	if y == (journal.FileID{}) {
 		t.Fatal("none of eight files written interleaved with the offered one shares a segment with it")
 	}
 
@@ -1235,6 +1269,18 @@ func TestRFC1B_RemovalsDoNotWaitOnOffload(t *testing.T) {
 			if _, ok := segmentInfo(f, s); !ok {
 				t.Fatalf("segment %d, holding bytes of the parked offer, was retired under it", s)
 			}
+		}
+	}
+	// The deleted file's own segments — the ones the offered file does not
+	// pin — are reclaimed beside the parked offer when it holds any, so the
+	// pass that runs beside an offer has something to free; a candidate
+	// sharing all its segments has none, and the pass frees nothing.
+	if len(yOwn) > 0 {
+		for _, s := range yOwn {
+			if retired(f, s) {
+				continue
+			}
+			t.Fatalf("segment %d, which the offered file does not share, was not retired by the repack beside the parked offer", s)
 		}
 	}
 
@@ -1509,7 +1555,7 @@ func TestRFC1B_NoDeadlock(t *testing.T) {
 		}
 	}
 	rep, err := f.J.Inspect().Verify(t.Context())
-	stub(t, "Verify", err)
+	stub(t, "Inspect.Verify", err)
 	if err != nil {
 		t.Fatalf("verify after the concurrent run: %v", err)
 	}

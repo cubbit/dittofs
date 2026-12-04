@@ -17,13 +17,15 @@ import (
 // hole or all data, the file's pending operations applied to block
 // metadata's committed runs: a write makes data, a deallocate a hole, and a
 // truncate the end of file. It never asks the journal, which cannot tell a
-// hole from an evicted extent. Past the end of file the span is empty.
+// hole from an evicted extent. Past the end of file the span is empty. A
+// limit above 0 is how many bytes past off the caller needs: the span stops
+// at off+limit, and the store is asked no further.
 //
 // decision: a run is answered Hole for a hole and Uncarved for data, with no
 // ref, since a caller reads only hole against data. Answer Carved with its
 // ref once a caller needs where the data lives.
-func (e *Engine) Allocation(ctx context.Context, s entity.ShareID, f entity.FileID, off int64) (entity.Span, error) {
-	if off < 0 {
+func (e *Engine) Allocation(ctx context.Context, s entity.ShareID, f entity.FileID, off, limit int64) (entity.Span, error) {
+	if off < 0 || limit < 0 {
 		return entity.Span{}, vfserr.ErrInvalid
 	}
 
@@ -32,12 +34,15 @@ func (e *Engine) Allocation(ctx context.Context, s entity.ShareID, f entity.File
 		return entity.Span{}, err
 	}
 	defer b.gate.leave()
-	limit := int64(math.MaxInt64) // the start of the first destination extent a clone holds past off
+	stop := entity.EndOfFile // where the span stops: off+limit, or where a clone's destination extent starts past off
+	if limit > 0 {
+		stop = entity.Extent{Offset: off, Length: limit}.End()
+	}
 	if fe := e.files.lockOf(f); fe != nil {
 		err := fe.refuseRead(entity.Extent{Offset: off, Length: 1})
 		for _, r := range fe.regs {
 			if r.dst && r.Offset > off {
-				limit = min(limit, r.Offset)
+				stop = min(stop, r.Offset)
 			}
 		}
 		e.files.unlock(f, fe)
@@ -45,16 +50,13 @@ func (e *Engine) Allocation(ctx context.Context, s entity.ShareID, f entity.File
 			return entity.Span{}, err
 		}
 	}
-	sp, err := e.spanFrom(ctx, s, f, off)
-	if err == nil && sp.End() > limit {
-		sp.Length = limit - off // the span stops where a clone's destination extent starts
-	}
-	return sp, err
+	return e.spanFrom(ctx, s, f, off, stop)
 }
 
-// spanFrom is Allocation's span from off, f's pending operations read at each
-// pass after the store.
-func (e *Engine) spanFrom(ctx context.Context, s entity.ShareID, f entity.FileID, off int64) (entity.Span, error) {
+// spanFrom is Allocation's span from off, ending at stop at the latest, f's
+// pending operations read at each pass after the store, which is asked for
+// no run past stop.
+func (e *Engine) spanFrom(ctx context.Context, s entity.ShareID, f entity.FileID, off, stop int64) (entity.Span, error) {
 	cursor, class := off, -1 // class: -1 unset, 0 data, 1 hole
 	// ponytail: one store call per committed run a pending write spans, each
 	// loading the store's window, so N alternating runs under one write cost
@@ -65,7 +67,7 @@ func (e *Engine) spanFrom(ctx context.Context, s entity.ShareID, f entity.FileID
 			return entity.Span{}, err
 		}
 		gen := e.files.removals.Load()
-		run, hole, err := e.d.Existence.Allocation(ctx, s, f, cursor)
+		run, hole, err := e.d.Existence.Allocation(ctx, s, f, cursor, stop-cursor)
 		if err != nil {
 			return entity.Span{}, e.storeErr(err)
 		}
@@ -116,8 +118,8 @@ func (e *Engine) spanFrom(ctx context.Context, s entity.ShareID, f entity.FileID
 		// Past the committed run, what the store holds is unknown here, the
 		// end of file included: the next pass reads it.
 		runEnd := min(a.runFrom(at), end)
-		if runEnd < end || runEnd >= a.eof {
-			return span(off, min(runEnd, a.eof), class == 1), nil
+		if runEnd < end || runEnd >= a.eof || runEnd >= stop {
+			return span(off, min(runEnd, a.eof, stop), class == 1), nil
 		}
 		cursor = runEnd // the committed run ended; the next may continue this class
 	}

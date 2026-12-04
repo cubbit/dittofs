@@ -68,6 +68,7 @@ func (j *Journal) Share(tag ShareTag, limit int64, floor Version) (*Handle, erro
 	}
 	h := &Handle{j: j, s: s}
 	j.handles[s] = h
+	j.attached.Store(true)
 	return h, nil
 }
 

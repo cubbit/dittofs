@@ -1,6 +1,8 @@
 package v4
 
 import (
+	"context"
+
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
@@ -17,24 +19,63 @@ const (
 	opLast    = 75    // OP_REMOVEXATTR
 	opIllegal = 10044 // OP_ILLEGAL
 
-	opAccess        = 3  // OP_ACCESS
-	opGetAttr       = 9  // OP_GETATTR
-	opGetFH         = 10 // OP_GETFH
-	opLookup        = 15 // OP_LOOKUP
-	opLookupp       = 16 // OP_LOOKUPP
-	opNVerify       = 17 // OP_NVERIFY
-	opPutFH         = 22 // OP_PUTFH
-	opPutPubFH      = 23 // OP_PUTPUBFH
-	opPutRootFH     = 24 // OP_PUTROOTFH
-	opRestoreFH     = 31 // OP_RESTOREFH
-	opSaveFH        = 32 // OP_SAVEFH
-	opSecInfo       = 33 // OP_SECINFO
-	opSetAttr       = 34 // OP_SETATTR
-	opVerify        = 37 // OP_VERIFY
-	opExchangeID    = 42 // OP_EXCHANGE_ID
-	opCreateSession = 43 // OP_CREATE_SESSION
-	opSecInfoNoName = 52 // OP_SECINFO_NO_NAME
-	opSequence      = 53 // OP_SEQUENCE
+	opAccess            = 3  // OP_ACCESS
+	opClose             = 4  // OP_CLOSE
+	opCommit            = 5  // OP_COMMIT
+	opCreate            = 6  // OP_CREATE
+	opDelegPurge        = 7  // OP_DELEGPURGE
+	opGetAttr           = 9  // OP_GETATTR
+	opGetFH             = 10 // OP_GETFH
+	opLink              = 11 // OP_LINK
+	opLookup            = 15 // OP_LOOKUP
+	opLookupp           = 16 // OP_LOOKUPP
+	opNVerify           = 17 // OP_NVERIFY
+	opOpen              = 18 // OP_OPEN
+	opOpenAttr          = 19 // OP_OPENATTR
+	opOpenConfirm       = 20 // OP_OPEN_CONFIRM
+	opOpenDowngrade     = 21 // OP_OPEN_DOWNGRADE
+	opPutFH             = 22 // OP_PUTFH
+	opPutPubFH          = 23 // OP_PUTPUBFH
+	opPutRootFH         = 24 // OP_PUTROOTFH
+	opRead              = 25 // OP_READ
+	opReadDir           = 26 // OP_READDIR
+	opReadLink          = 27 // OP_READLINK
+	opRemove            = 28 // OP_REMOVE
+	opRename            = 29 // OP_RENAME
+	opRenew             = 30 // OP_RENEW
+	opRestoreFH         = 31 // OP_RESTOREFH
+	opSaveFH            = 32 // OP_SAVEFH
+	opSecInfo           = 33 // OP_SECINFO
+	opSetAttr           = 34 // OP_SETATTR
+	opSetClientID       = 35 // OP_SETCLIENTID
+	opSetClientIDConf   = 36 // OP_SETCLIENTID_CONFIRM
+	opVerify            = 37 // OP_VERIFY
+	opWrite             = 38 // OP_WRITE
+	opBackchannelCtl    = 40 // OP_BACKCHANNEL_CTL
+	opBindConnToSession = 41 // OP_BIND_CONN_TO_SESSION
+	opExchangeID        = 42 // OP_EXCHANGE_ID
+	opCreateSession     = 43 // OP_CREATE_SESSION
+	opDestroySession    = 44 // OP_DESTROY_SESSION
+	opGetDeviceInfo     = 47 // OP_GETDEVICEINFO
+	opGetDeviceList     = 48 // OP_GETDEVICELIST
+	opLayoutCommit      = 49 // OP_LAYOUTCOMMIT
+	opLayoutGet         = 50 // OP_LAYOUTGET
+	opLayoutReturn      = 51 // OP_LAYOUTRETURN
+	opSecInfoNoName     = 52 // OP_SECINFO_NO_NAME
+	opSequence          = 53 // OP_SEQUENCE
+	opSetSSV            = 54 // OP_SET_SSV
+	opDestroyClientID   = 57 // OP_DESTROY_CLIENTID
+	opReclaimComplete   = 58 // OP_RECLAIM_COMPLETE
+	opAllocate          = 59 // OP_ALLOCATE
+	opCopyNotify        = 61 // OP_COPY_NOTIFY
+	opDeallocate        = 62 // OP_DEALLOCATE
+	opIOAdvise          = 63 // OP_IO_ADVISE
+	opLayoutError       = 64 // OP_LAYOUTERROR
+	opLayoutStats       = 65 // OP_LAYOUTSTATS
+	opOffloadCancel     = 66 // OP_OFFLOAD_CANCEL
+	opOffloadStatus     = 67 // OP_OFFLOAD_STATUS
+	opSeek              = 69 // OP_SEEK
+	opWriteSame         = 70 // OP_WRITE_SAME
 )
 
 // lastMinor is the highest minor version the table serves: NFSv4.2.
@@ -72,7 +113,60 @@ func Table(h *Handlers) *core.OpTable {
 	verifyRow.Role = core.RoleContext
 	nverifyRow := from(0, core.Row[verifyArgs, void](opNVerify, "NVERIFY", core.NeedsFH, h.nverify))
 	nverifyRow.Role = core.RoleContext
-	members := core.NewOpTable(memberErrors(), false,
+	writeRow := from(0, core.Row[writeArgs, writeRes](opWrite, "WRITE", core.NeedsFH, h.write))
+	writeRow.Cacheable = true
+	commitRow := from(0, core.Row[commitArgs, commitRes](opCommit, "COMMIT", core.NeedsFH, h.commit))
+	commitRow.Role = core.RoleFlush
+	errs := memberErrors()
+	openRow := from(0, core.Row[openArgs, openRes](opOpen, "OPEN", core.NeedsFH, sequenced(h, errs, opOpen, openKey, false, h.open),
+		core.Hooks[openArgs]{Resolve: openResolve, Role: openRole}))
+	closeRow := from(0, core.Row[closeArgs, stateidRes](opClose, "CLOSE", core.NeedsFH, sequenced(h, errs, opClose, closeKey, true, h.close),
+		core.Hooks[closeArgs]{Resolve: byHolder[closeArgs]}))
+	closeRow.Role = core.RoleRelease
+	openConfirmRow := from(0, core.Row[openConfirmArgs, stateidRes](opOpenConfirm, "OPEN_CONFIRM", core.NeedsFH, sequenced(h, errs, opOpenConfirm, confirmKey, false, h.openConfirm),
+		core.Hooks[openConfirmArgs]{Resolve: byHolder[openConfirmArgs]}))
+	openDowngradeRow := from(0, core.Row[openDowngradeArgs, stateidRes](opOpenDowngrade, "OPEN_DOWNGRADE", core.NeedsFH, sequenced(h, errs, opOpenDowngrade, downgradeKey, false, h.openDowngrade),
+		core.Hooks[openDowngradeArgs]{Resolve: byHolder[openDowngradeArgs]}))
+	unsupported := func(first core.Version, code uint32, name string) *core.Op {
+		return from(first, core.Row[illegalArgs, void](code, name, core.NeedsNothing, h.unsupported))
+	}
+	layoutReturnRow := unsupported(1, opLayoutReturn, "LAYOUTRETURN")
+	layoutReturnRow.Role = core.RoleRelease
+	createRow := from(0, core.Row[createArgs, createRes](opCreate, "CREATE", core.NeedsFH, h.create))
+	createRow.Cacheable = true
+	linkRow := from(0, core.Row[linkArgs, linkRes](opLink, "LINK", core.NeedsFH, h.link))
+	linkRow.Cacheable = true
+	removeRow := from(0, core.Row[removeArgs, removeRes](opRemove, "REMOVE", core.NeedsFH, h.remove))
+	removeRow.Cacheable = true
+	renameRow := from(0, core.Row[renameArgs, renameRes](opRename, "RENAME", core.NeedsFH, h.rename))
+	renameRow.Cacheable = true
+	reclaimCompleteRow := from(1, core.Row[reclaimCompleteArgs, reclaimCompleteRes](opReclaimComplete, "RECLAIM_COMPLETE", core.NeedsSession, h.ReclaimComplete))
+	reclaimCompleteRow.Cacheable = true
+	// decision: SETCLIENTID is an NFSv4.0 operation, and NFSv4.1 replaced it with
+	// EXCHANGE_ID (RFC 8881 section 18.35), so a COMPOUND at minor version 1
+	// that carries it is NFS4ERR_NOTSUPP, which its handler answers; at minor
+	// version 2 it is NFS4ERR_OP_ILLEGAL, from the row's versions, as any
+	// operation the minor version does not define. Overturned by a minor
+	// version of NFSv4.1 that RFC 8881 says serves SETCLIENTID.
+	setClientIDRow := from(0, core.Row[setClientIDArgs, setClientIDRes](opSetClientID, "SETCLIENTID", core.NeedsNothing, h.SetClientID))
+	setClientIDRow.Versions.Last = 1
+	setClientIDConfirmRow := from(0, core.Row[setClientIDConfirmArgs, setClientIDConfirmRes](opSetClientIDConf, "SETCLIENTID_CONFIRM", core.NeedsNothing, h.SetClientIDConfirm))
+	setClientIDConfirmRow.Versions.Last = 1
+	// decision: RENEW is an NFSv4.0 operation too, which NFSv4.1 replaced by
+	// SEQUENCE's renewal, so it answers as SETCLIENTID does at each minor
+	// version. It is served while the node drains, so a client that holds its
+	// lease through the drain reads where the share went (RFC 21 section 7.4).
+	// Overturned by a minor version of NFSv4.1 that RFC 8881 says serves RENEW.
+	renewRow := from(0, core.Row[renewArgs, renewRes](opRenew, "RENEW", core.NeedsNothing, h.Renew))
+	renewRow.Versions.Last = 1
+	renewRow.Role = core.RoleContext
+	destroySessionRow := from(1, core.Row[destroySessionArgs, destroySessionRes](
+		opDestroySession, "DESTROY_SESSION", core.NeedsNothing, h.DestroySession))
+	destroySessionRow.Role = core.RoleRelease
+	destroyClientIDRow := from(1, core.Row[destroyClientIDArgs, destroyClientIDRes](
+		opDestroyClientID, "DESTROY_CLIENTID", core.NeedsNothing, h.DestroyClientID))
+	destroyClientIDRow.Role = core.RoleRelease
+	members := core.NewOpTable(errs, false,
 		from(0, core.Row[illegalArgs, illegalRes](opIllegal, "ILLEGAL", core.NeedsNothing, h.illegal)),
 		putFHRow,
 		from(0, core.Row[void, void](opPutRootFH, "PUTROOTFH", core.NeedsNothing, h.putRootFH)),
@@ -84,16 +178,75 @@ func Table(h *Handlers) *core.OpTable {
 		from(0, core.Row[lookupArgs, void](opLookup, "LOOKUP", core.NeedsFH, h.lookup)),
 		from(0, core.Row[void, void](opLookupp, "LOOKUPP", core.NeedsFH, h.lookupp)),
 		from(0, core.Row[secinfoArgs, secinfoRes](opSecInfo, "SECINFO", core.NeedsFH, h.secInfo)),
+		from(0, core.Row[readdirArgs, readdirRes](opReadDir, "READDIR", core.NeedsFH, h.readdir,
+			core.Hooks[readdirArgs]{Bound: readdirBound})),
 		from(1, core.Row[secinfoNoNameArgs, secinfoRes](opSecInfoNoName, "SECINFO_NO_NAME", core.NeedsFH, h.secInfoNoName)),
 		from(0, core.Row[accessArgs, accessRes](opAccess, "ACCESS", core.NeedsFH, h.access)),
 		setAttrRow,
 		verifyRow,
 		nverifyRow,
+		writeRow,
+		commitRow,
+		openRow,
+		closeRow,
+		openConfirmRow,
+		openDowngradeRow,
+		unsupported(0, opOpenAttr, "OPENATTR"),
+		unsupported(0, opDelegPurge, "DELEGPURGE"),
+		unsupported(1, opSetSSV, "SET_SSV"),
+		unsupported(1, opLayoutGet, "LAYOUTGET"),
+		unsupported(1, opLayoutCommit, "LAYOUTCOMMIT"),
+		layoutReturnRow,
+		unsupported(1, opGetDeviceInfo, "GETDEVICEINFO"),
+		unsupported(1, opGetDeviceList, "GETDEVICELIST"),
+		// decision: ALLOCATE is not served. It promises that later writes to the
+		// range will not fail for space, and nothing below this adapter reserves
+		// space: the service offers no Allocate, and the journal admits writes
+		// against its own capacity and the share's limit as they arrive, so a
+		// reservation would be a promise no layer keeps. Answering success
+		// without one is worse than refusing: an application that preallocated
+		// would still meet NFS4ERR_NOSPC mid-write, while a client falls back on
+		// NFS4ERR_NOTSUPP. Serve it when a lower layer defines a per-file
+		// reservation charged against the share's limit (RFC 21 section 9.3).
+		unsupported(2, opAllocate, "ALLOCATE"),
+		unsupported(2, opCopyNotify, "COPY_NOTIFY"),
+		unsupported(2, opIOAdvise, "IO_ADVISE"),
+		unsupported(2, opWriteSame, "WRITE_SAME"),
+		unsupported(2, opLayoutError, "LAYOUTERROR"),
+		unsupported(2, opLayoutStats, "LAYOUTSTATS"),
+		// An offload is named by the current filehandle and the stateid (RFC 7862
+		// sections 15.8.3 and 15.9.3).
+		from(2, core.Row[stateid4, void](opOffloadStatus, "OFFLOAD_STATUS", core.NeedsFH, offload)),
+		from(2, core.Row[stateid4, void](opOffloadCancel, "OFFLOAD_CANCEL", core.NeedsFH, offload)),
+		createRow,
+		linkRow,
+		removeRow,
+		renameRow,
+		from(0, core.Row[void, readlinkRes](opReadLink, "READLINK", core.NeedsFH, h.readlink)),
 		from(1, core.Row[exchangeIDArgs, exchangeIDRes](opExchangeID, "EXCHANGE_ID", core.NeedsNothing, h.ExchangeID)),
 		from(1, core.Row[createSessionArgs, createSessionRes](opCreateSession, "CREATE_SESSION", core.NeedsNothing, h.CreateSession)),
+		from(1, core.Row[backchannelCtlArgs, backchannelCtlRes](
+			opBackchannelCtl, "BACKCHANNEL_CTL", core.NeedsSession, h.BackchannelCtl)),
+		from(1, core.Row[bindConnToSessionArgs, bindConnToSessionRes](
+			opBindConnToSession, "BIND_CONN_TO_SESSION", core.NeedsNothing, h.BindConnToSession)),
+		withLast(destroySessionRow),
+		destroyClientIDRow,
 		sequenceRow,
+		// decision: DEALLOCATE, though it changes data, is not Cacheable, nor
+		// is SEEK: the column is the NFSv4.0 duplicate-request cache's, and an
+		// NFSv4.2 member runs only after SEQUENCE, whose Cacheable row hands
+		// every compound it ran in to the slot (RFC 20 section 4.7).
+		// Overturned if a minor version below 2 comes to serve either.
+		from(2, core.Row[deallocateArgs, void](opDeallocate, "DEALLOCATE", core.NeedsFH, h.deallocate)),
+		from(2, core.Row[seekArgs, seekRes](opSeek, "SEEK", core.NeedsFH, h.seek)),
+		reclaimCompleteRow,
+		setClientIDRow,
+		setClientIDConfirmRow,
+		renewRow,
 	)
 	wrapBounds(members)
+	members.Ops[opRead] = wrapBound(from(0, core.Row[readArgs, readRes](opRead, "READ", core.NeedsFH, h.read,
+		core.Hooks[readArgs]{Bound: readBound})), true)
 	members.ReadOp, members.EncodeResult = readOp, encodeResult
 	t := core.NewOpTable(compoundErrors(), false, nullRow, &core.Op{
 		Code:       wire.ProcCompound,
@@ -137,13 +290,12 @@ func wrapBounds(members *core.OpTable) {
 // wrapper holds no count of asks.
 //
 // A row that clamps its own reply, a READ, is held to the grant by its own hook,
-// which lowers the room core hands it by State.Grant's shortfall from the record
-// cap and by one result head for each member after SEQUENCE, since no bound counts
-// a member's head; once that hook has run the wrapper clears the marker, so no
-// member after it is refused for the bytes it left of the grant, a truncated
-// reply's rest being the client's next call (RFC 20 section 4.3). The cached size
-// is not lowered by a clamp: it is checked and debited for the READ and every
-// member after it.
+// which lowers the room core hands it, every member's result head counted in it,
+// by State.Grant's shortfall from the record cap; once that hook has run the
+// wrapper clears the marker, so no member after it is refused for the bytes it
+// left of the grant, a truncated reply's rest being the client's next call (RFC
+// 20 section 4.3). The cached size is not lowered by a clamp: it is checked and
+// debited for the READ and every member after it.
 //
 // decision: the debit is the bound the hook answers, the unit of the record cap,
 // not the bytes the reply then writes, which are never more. Overturned if a
@@ -212,6 +364,33 @@ func wrapBound(row *core.Op, clamps bool) *core.Op {
 	return row
 }
 
+// withLast is op, whose member learns whether it is the last of its COMPOUND:
+// the bytes its arguments leave unread are the operations after it, so a decode
+// that takes every byte it was given is the last, and the member's State says
+// so as it runs. DESTROY_SESSION reads it, to be the last after a SEQUENCE that
+// names its session; the operations that must be the only one read State.Sole,
+// which Route sets from the operation count.
+func withLast(op *core.Op) *core.Op {
+	decode := op.Decode
+	op.Decode = func(b []byte, v core.Version) (core.Invocation, int, error) {
+		inv, n, err := decode(b, v)
+		if err != nil {
+			return inv, n, err
+		}
+
+		last, call := n == len(b), inv.Call
+		inv.Call = func(ctx context.Context, r *core.Request) error {
+			r.State.(*protocol.State).Last = last
+
+			return call(ctx, r)
+		}
+
+		return inv, n, nil
+	}
+
+	return op
+}
+
 // argop is nfs_argop4's head: a member's operation code.
 type argop struct {
 	Op uint32
@@ -253,17 +432,8 @@ func readOp(b []byte) (uint32, int, error) {
 // ILLEGAL's result whether the code was undefined or refused under its minor
 // version, and for a code no minor version defines, the 0 core passes for a
 // code it could not read among them, so a result never names an operation
-// that does not exist.
-//
-// decision: core writes the row's own reply after this head, so a member a
-// row's Versions refuses is answered OP_ILLEGAL followed by that row's fail
-// arm, which is ILLEGAL4res only while the zero value, the fail arm, of every
-// reply a row's Versions can refuse encodes nothing beside a status that does
-// not select an arm. Every such nfs_resop4 holds it today; SETATTR4res, whose
-// fail arm is an empty attrsset, is served from NFSv4.0, so no Versions
-// refuses it. Overturned by a row from a later minor version whose zero reply
-// writes bytes, which its own failure vectors show; such a row would need
-// core to skip the reply under NFS4ERR_OP_ILLEGAL.
+// that does not exist. A member a row's Versions refuses is never decoded,
+// so its result is this head alone, ILLEGAL4res.
 func encodeResult(out *resources.Buf, op uint32, s core.Status, v core.Version) error {
 	if s == core.Status(wire.NFS4ErrOpIllegal) || !defined(op) {
 		op = opIllegal

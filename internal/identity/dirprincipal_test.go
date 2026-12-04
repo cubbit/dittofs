@@ -23,9 +23,9 @@ import (
 	pid "github.com/cubbit/dittofs/pkg/identity"
 	"github.com/cubbit/dittofs/pkg/identity/identitytest"
 	"github.com/cubbit/dittofs/pkg/keyprovider"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/secrets"
 	"github.com/cubbit/dittofs/pkg/sim"
@@ -36,7 +36,7 @@ import (
 // in-memory directory, reached through a fault wrapper on an injected clock.
 type dirPrincipals struct {
 	s     *identity.Server
-	st    *kvstore.Store
+	st    *metadata.Store
 	inst  uuid.UUID
 	d     *identitytest.Directory
 	f     *identitytest.FaultyDirectory
@@ -48,7 +48,7 @@ type dirPrincipals struct {
 }
 
 // dirStore is a memory KV store initialised with a fresh installation ID.
-func dirStore(t testing.TB) (*kvstore.Store, uuid.UUID) {
+func dirStore(t testing.TB) (*metadata.Store, uuid.UUID) {
 	t.Helper()
 	ctx := context.Background()
 	db, err := badgerkv.Open(badgerkv.Options{})
@@ -57,10 +57,10 @@ func dirStore(t testing.TB) (*kvstore.Store, uuid.UUID) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	inst := uuid.New()
-	if err := kvstore.Init(ctx, db, inst); err != nil {
+	if err := metadata.Init(ctx, db, inst); err != nil {
 		t.Fatal(err)
 	}
-	st, err := kvstore.Open(ctx, db)
+	st, err := metadata.Open(ctx, db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func dirStore(t testing.TB) (*kvstore.Store, uuid.UUID) {
 
 // protocolSecrets is a secrets provider over st holding a protocol-role key
 // from a key file under a temporary directory, closed when the test ends.
-func protocolSecrets(t testing.TB, st *kvstore.Store) *secrets.Provider {
+func protocolSecrets(t testing.TB, st *metadata.Store) *secrets.Provider {
 	t.Helper()
 	t.Setenv("DITTOFS_ENCRYPTION_PASSPHRASE", "directory test passphrase")
 	b, err := keyprovider.GenerateWeakKeyFile("directory test passphrase")
@@ -94,7 +94,7 @@ func protocolSecrets(t testing.TB, st *kvstore.Store) *secrets.Provider {
 
 // sealBindPassword seals pw through p as the directory's bind credential,
 // under the reference whose first byte is n, and stores it in st.
-func sealBindPassword(t testing.TB, st *kvstore.Store, p *secrets.Provider, n byte, pw []byte) entity.SecretRef {
+func sealBindPassword(t testing.TB, st *metadata.Store, p *secrets.Provider, n byte, pw []byte) entity.SecretRef {
 	t.Helper()
 
 	owner := entity.SecretOwner{
@@ -117,7 +117,7 @@ func sealBindPassword(t testing.TB, st *kvstore.Store, p *secrets.Provider, n by
 
 // newDirPrincipals builds the server over st and a directory of schema,
 // whose NetBIOS domain is KORP and realm CORP.EXAMPLE, on a test clock.
-func newDirPrincipals(t *testing.T, st *kvstore.Store, inst uuid.UUID, schema string) *dirPrincipals {
+func newDirPrincipals(t *testing.T, st *metadata.Store, inst uuid.UUID, schema string) *dirPrincipals {
 	t.Helper()
 	clock := sim.NewTestClock(time.Date(2026, 11, 19, 8, 0, 0, 0, time.UTC))
 	e := newDirPrincipalsOn(t, st, inst, schema, clock)
@@ -127,7 +127,7 @@ func newDirPrincipals(t *testing.T, st *kvstore.Store, inst uuid.UUID, schema st
 
 // newDirPrincipalsOn is newDirPrincipals' server on clock, its clock field
 // left nil.
-func newDirPrincipalsOn(t testing.TB, st *kvstore.Store, inst uuid.UUID, schema string, clock identity.Clock) *dirPrincipals {
+func newDirPrincipalsOn(t testing.TB, st *metadata.Store, inst uuid.UUID, schema string, clock identity.Clock) *dirPrincipals {
 	t.Helper()
 	e := &dirPrincipals{st: st, inst: inst, d: identitytest.NewDirectory("DC=corp,DC=example"), fault: &switched{},
 		reg: metrics.New("test", "test"), logon: &logonRecorder{}}

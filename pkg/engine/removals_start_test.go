@@ -18,9 +18,9 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -117,15 +117,15 @@ func (c *startContent) UnfinishedRemovals(
 	ctx context.Context,
 	share entity.ShareID,
 	shard uint64,
-) iter.Seq2[kvstore.UnfinishedRemoval, error] {
+) iter.Seq2[metadata.UnfinishedRemoval, error] {
 	c.mu.Lock()
 	c.listed = append(c.listed, share)
 	listErr := c.listErr
 	c.mu.Unlock()
 
 	if listErr != nil {
-		return func(yield func(kvstore.UnfinishedRemoval, error) bool) {
-			yield(kvstore.UnfinishedRemoval{}, listErr)
+		return func(yield func(metadata.UnfinishedRemoval, error) bool) {
+			yield(metadata.UnfinishedRemoval{}, listErr)
 		}
 	}
 
@@ -346,7 +346,7 @@ func (r *rig) fileIn(t *testing.T, sh engine.Share, name string) entity.FileID {
 		t.Fatal(err)
 	}
 
-	_, f := r.fs.Create(t, r.fs.Admin, root, name, kvstore.Regular(0o644))
+	_, f := r.fs.Create(t, r.fs.Admin, root, name, metadata.Regular(0o644))
 
 	return f.ID
 }
@@ -362,7 +362,7 @@ func (r *rig) truncateAt(t *testing.T, sh entity.ShareID, f entity.FileID, v ent
 		t.Fatal(err)
 	}
 
-	op := kvstore.RemoveOp{
+	op := metadata.RemoveOp{
 		Version: v,
 		Kind:    entity.RemoveTruncate,
 		Extent:  entity.Extent{Offset: size - 4096, Length: 4096},
@@ -405,7 +405,7 @@ func (r *rig) cloneInto(t *testing.T, src engine.Share, f entity.FileID, v entit
 		AsOf:     entity.VersionOf(1),
 	}
 
-	op := kvstore.CloneOp{Share: r.one.ID, File: f, Spec: spec, Version: v, Time: committed}
+	op := metadata.CloneOp{Share: r.one.ID, File: f, Spec: spec, Version: v, Time: committed}
 	if err := r.fs.Store.Existence().Clone(t.Context(), op, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -441,10 +441,10 @@ func (r *rig) sibling(t *testing.T, name string) engine.Share {
 }
 
 // listed is the unfinished removals the store lists for share one's shard.
-func (r *rig) listed(t *testing.T) []kvstore.UnfinishedRemoval {
+func (r *rig) listed(t *testing.T) []metadata.UnfinishedRemoval {
 	t.Helper()
 
-	var out []kvstore.UnfinishedRemoval
+	var out []metadata.UnfinishedRemoval
 
 	for u, err := range r.fs.Store.Content().UnfinishedRemovals(t.Context(), r.one.ID, uint64(r.one.Shard)) {
 		if err != nil {
@@ -475,7 +475,7 @@ func TestStartAppliesTheReplayThenResumesTheRemovalItCreated(t *testing.T) {
 
 	got := r.file(t, h)
 
-	r.wantRemovals(t, got, []kvstore.UnfinishedRemoval{{File: f, Version: jver(v2)}})
+	r.wantRemovals(t, got, []metadata.UnfinishedRemoval{{File: f, Version: jver(v2)}})
 
 	// The loop is held: no posted item can have run at all, so no run is
 	// counted yet; the metric moves only with the loop.
@@ -704,7 +704,7 @@ func TestARemovalCrashedBetweenBatchesResumesAndReadsRemovedThroughout(t *testin
 
 	for i, off := range []int64{4096, 12288, 20480} {
 		v := entity.VersionOf(uint64(2 + i))
-		op := kvstore.RemoveOp{
+		op := metadata.RemoveOp{
 			Version: v,
 			Kind:    entity.RemoveDeallocate,
 			Extent:  entity.Extent{Offset: off, Length: 4096},
@@ -781,12 +781,12 @@ func TestARemovalCrashedBetweenBatchesResumesAndReadsRemovedThroughout(t *testin
 func (r *rig) wantReadsRemoved(t *testing.T, f entity.FileID) {
 	t.Helper()
 
-	sp, err := r.e.Allocation(t.Context(), r.one.ID, f, 0)
+	sp, err := r.e.Allocation(t.Context(), r.one.ID, f, 0, 0)
 	if err != nil || sp.Offset != 0 || sp.Length != 2048 || sp.Class != entity.Uncarved {
 		t.Errorf("Allocation(0) = %+v, %v, want [0, 2048) uncarved", sp, err)
 	}
 
-	sp, err = r.e.Allocation(t.Context(), r.one.ID, f, 4096)
+	sp, err = r.e.Allocation(t.Context(), r.one.ID, f, 4096, 0)
 	if err != nil || sp.Offset != 4096 || sp.Length != 0 || sp.Class != entity.Hole {
 		t.Errorf("Allocation(4096) = %+v, %v, want a hole at 4096", sp, err)
 	}
@@ -826,7 +826,7 @@ func TestARemovalDoneButNotPrunedIsPrunedAtRestart(t *testing.T) {
 	r.wantRemovals(
 		t,
 		entity.File{Shard: 0},
-		[]kvstore.UnfinishedRemoval{{File: f, Version: jver(v)}},
+		[]metadata.UnfinishedRemoval{{File: f, Version: jver(v)}},
 	)
 
 	if err := r.start(t); err != nil {
@@ -899,7 +899,7 @@ func TestAPlainRemovalOlderThanAnUnfinishedCloneIsLeftPendingAndReadsWaitForTheC
 	r.wantRemovals(
 		t,
 		entity.File{Shard: 0},
-		[]kvstore.UnfinishedRemoval{{File: f, Version: entity.VersionOf(2)}, {File: f, Version: cv}},
+		[]metadata.UnfinishedRemoval{{File: f, Version: entity.VersionOf(2)}, {File: f, Version: cv}},
 	)
 
 	for _, u := range r.listed(t) {
@@ -909,7 +909,7 @@ func TestAPlainRemovalOlderThanAnUnfinishedCloneIsLeftPendingAndReadsWaitForTheC
 	}
 
 	for _, off := range []int64{0, 4096} {
-		if _, err := r.e.Allocation(t.Context(), r.one.ID, f, off); !isDelay(err, vfserr.DelayClone) {
+		if _, err := r.e.Allocation(t.Context(), r.one.ID, f, off, 0); !isDelay(err, vfserr.DelayClone) {
 			t.Errorf("Allocation(%d) = %v, want ErrDelay(DelayClone) while the clone is pending", off, err)
 		}
 	}
@@ -1094,7 +1094,7 @@ func TestAPruneThatFailsAtStartLeavesTheRemovalAndIsRetried(t *testing.T) {
 	r.wantRemovals(
 		t,
 		entity.File{Shard: 0},
-		[]kvstore.UnfinishedRemoval{{File: f, Version: jver(v)}},
+		[]metadata.UnfinishedRemoval{{File: f, Version: jver(v)}},
 	)
 
 	r.retryUntilBatch(t)
@@ -1182,7 +1182,7 @@ func TestAPruneConflictIsCountedAsAConflict(t *testing.T) {
 	}
 
 	r.content.failPrune = 1
-	r.content.pruneErr = kvstore.ErrConflict
+	r.content.pruneErr = metadata.ErrConflict
 
 	r.begin(t)
 	r.wantPosted(t, 1)

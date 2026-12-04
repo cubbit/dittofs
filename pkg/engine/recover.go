@@ -575,8 +575,8 @@ func (e *Engine) raiseAtStart(ctx context.Context, o *opened) error {
 // share on the device unattached and named, with the device and the cause,
 // and Start goes on; a lost journal raises journal_lost, a directory the
 // platform profile refuses raises journal_unsuitable, and a refusal the
-// journal makes itself at recovery — a lost synced tail, a range that names
-// no record, an unreadable range — raises journal_open_refused or
+// journal makes itself at recovery — a record its recovery cannot copy, an
+// unreadable range — raises journal_open_refused or
 // journal_range_unreadable, each left to the retried open (RFC 8 §2.5,
 // RFC 1 §3, RFC 28 §4.4). Any other error fails Start.
 //

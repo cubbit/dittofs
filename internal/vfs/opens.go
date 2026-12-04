@@ -198,8 +198,10 @@ func runAfter(f func()) {
 }
 
 // grant decides and records the open of f, which h names, holding f's
-// admission lock: the rights it asks, decided through the directory it was
-// resolved through, an overwrite asking write data besides; for a maximal
+// admission lock: for a request asking a regular file alone, f's type first,
+// any other refused before anything is decided or recorded; the rights it
+// asks, decided through the directory it was resolved through, an overwrite
+// asking write data besides; for a maximal
 // open every right the caller holds besides; then open state's deny modes,
 // which a handle-caching grant over a conflict breaks first, answering
 // ErrDelay; then an overwrite's truncate, under f's accept lock. created is
@@ -223,9 +225,16 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 	if len(req.Name) > 0 {
 		via = req.Dir
 	}
+	// f is the call's subject whether a handle names it or the name reaches
+	// it, so a refusal for its type is a TypeError either way (RFC 17 §4.3).
+	if req.RegularOnly && !f.IsRegular() {
+		sentinel := vfs.ErrInvalid
+		if f.IsDir() {
+			sentinel = vfs.ErrIsDir
+		}
+		return vfs.OpenResult{}, nil, typeErr(sentinel, f)
+	}
 	if overwrite {
-		// f is the call's subject whether a handle names it or the name
-		// reaches it, so its refusal is a TypeError either way (RFC 17 §4.3).
 		if err := content(f); err != nil {
 			return vfs.OpenResult{}, nil, err
 		}

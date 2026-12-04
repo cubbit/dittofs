@@ -10,13 +10,13 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/codec"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/settings"
 )
@@ -42,7 +42,7 @@ var wide = map[entity.Format]entity.VersionRange{
 
 // gateStore is a store on Badger under a test directory, initialised and
 // opened as the node opens it, and the KV beneath it.
-func gateStore(t *testing.T) (*kvstore.Store, kv.KV) {
+func gateStore(t *testing.T) (*metadata.Store, kv.KV) {
 	t.Helper()
 
 	ctx := context.Background()
@@ -58,11 +58,11 @@ func gateStore(t *testing.T) (*kvstore.Store, kv.KV) {
 		}
 	})
 
-	if err := kvstore.Init(ctx, db, uuid.New()); err != nil {
+	if err := metadata.Init(ctx, db, uuid.New()); err != nil {
 		t.Fatal(err)
 	}
 
-	s, err := kvstore.Open(ctx, db)
+	s, err := metadata.Open(ctx, db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func changed(before, after map[string]string) []string {
 
 // nodeRecord reads the node's record, the zero record with only its ID when
 // there is none.
-func nodeRecord(t *testing.T, s *kvstore.Store) entity.Node {
+func nodeRecord(t *testing.T, s *metadata.Store) entity.Node {
 	t.Helper()
 
 	rec, _, err := s.Nodes().Node(context.Background(), gateNode.ID)
@@ -196,7 +196,7 @@ func TestRegisterRefusesOutOfRange(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s, db := gateStore(t)
-			kvstoretest.WriteActive(t, db, map[entity.Format]uint32{
+			metadatatest.WriteActive(t, db, map[entity.Format]uint32{
 				entity.FormatJournal:  c.journal,
 				entity.FormatBlock:    c.block,
 				entity.FormatSettings: c.settings,
@@ -240,7 +240,7 @@ func TestRegisterRefusalKeepsRecord(t *testing.T) {
 
 	first := nodeRecord(t, s)
 
-	kvstoretest.WriteActive(t, db, map[entity.Format]uint32{entity.FormatJournal: 2})
+	metadatatest.WriteActive(t, db, map[entity.Format]uint32{entity.FormatJournal: 2})
 
 	again := gateNode
 	again.Address = "10.0.0.2:12049"
@@ -254,7 +254,7 @@ func TestRegisterRefusalKeepsRecord(t *testing.T) {
 	}
 
 	fresh, freshDB := gateStore(t)
-	kvstoretest.WriteActive(t, freshDB, map[entity.Format]uint32{entity.FormatJournal: 2})
+	metadatatest.WriteActive(t, freshDB, map[entity.Format]uint32{entity.FormatJournal: 2})
 
 	if err := Register(ctx, fresh, gateNode, metrics.New("v", "c")); err == nil {
 		t.Fatal("register on a new store under journal format 2: accepted, want refused")
@@ -270,7 +270,7 @@ func TestRegisterRefusalKeepsRecord(t *testing.T) {
 // changed.
 func TestRegisterKeepsActive(t *testing.T) {
 	s, db := gateStore(t)
-	kvstoretest.WriteActive(t, db, map[entity.Format]uint32{entity.FormatJournal: 1})
+	metadatatest.WriteActive(t, db, map[entity.Format]uint32{entity.FormatJournal: 1})
 
 	before := rawKeys(t, db)
 	table := map[entity.Format]entity.VersionRange{
@@ -310,7 +310,7 @@ func TestRegisterKeepsActive(t *testing.T) {
 }
 
 // A start records the binary's table, the store format's range being
-// kvstore's own bounds.
+// metadata's own bounds.
 func TestRegisterRecordsRanges(t *testing.T) {
 	s, _ := gateStore(t)
 
@@ -334,10 +334,10 @@ func TestRegisterRecordsRanges(t *testing.T) {
 		t.Errorf("node record's ranges: %v, want settings.Versions() %v", got, table)
 	}
 
-	store := entity.VersionRange{Min: kvstore.MinFormat, Max: kvstore.MaxFormat}
+	store := entity.VersionRange{Min: metadata.MinFormat, Max: metadata.MaxFormat}
 	if got[entity.FormatStore] != store {
 		t.Errorf(
-			"store format's range: %v, want kvstore's bounds %v",
+			"store format's range: %v, want metadata's bounds %v",
 			got[entity.FormatStore],
 			store,
 		)
@@ -350,7 +350,7 @@ func TestRegisterRefusesUnknownFormat(t *testing.T) {
 	ctx := context.Background()
 
 	s, db := gateStore(t)
-	kvstoretest.WriteActive(t, db, map[entity.Format]uint32{200: 1})
+	metadatatest.WriteActive(t, db, map[entity.Format]uint32{200: 1})
 
 	in, err := s.Installation(ctx)
 	if err != nil {
@@ -414,7 +414,7 @@ func TestRegisterUndecodableActive(t *testing.T) {
 	s, db := gateStore(t)
 
 	// A count of three, then one format and its version.
-	kvstoretest.WriteActiveRaw(t, db, []byte{3, byte(entity.FormatJournal), 0, 0, 0, 1})
+	metadatatest.WriteActiveRaw(t, db, []byte{3, byte(entity.FormatJournal), 0, 0, 0, 1})
 
 	err := Register(context.Background(), s, gateNode, metrics.New("v", "c"))
 	if !errors.Is(err, codec.ErrTruncated) {
@@ -438,7 +438,7 @@ func TestRegisterUndecodableActive(t *testing.T) {
 // After a start each format's gauges hold its range and its active version.
 func TestRegisterSeries(t *testing.T) {
 	s, db := gateStore(t)
-	kvstoretest.WriteActive(t, db, map[entity.Format]uint32{
+	metadatatest.WriteActive(t, db, map[entity.Format]uint32{
 		entity.FormatJournal:  3,
 		entity.FormatBlock:    6,
 		entity.FormatSettings: 8,
@@ -472,7 +472,7 @@ func TestRegisterAcceptsBounds(t *testing.T) {
 	ctx := context.Background()
 
 	s, db := gateStore(t)
-	kvstoretest.WriteActive(t, db, map[entity.Format]uint32{
+	metadatatest.WriteActive(t, db, map[entity.Format]uint32{
 		entity.FormatJournal:  2,
 		entity.FormatBlock:    7,
 		entity.FormatSettings: 5,
@@ -483,7 +483,7 @@ func TestRegisterAcceptsBounds(t *testing.T) {
 	}
 
 	actual, actualDB := gateStore(t)
-	kvstoretest.WriteActive(t, actualDB, map[entity.Format]uint32{
+	metadatatest.WriteActive(t, actualDB, map[entity.Format]uint32{
 		entity.FormatJournal:  1,
 		entity.FormatBlock:    1,
 		entity.FormatSettings: 1,

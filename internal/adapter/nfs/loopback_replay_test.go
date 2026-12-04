@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,19 +23,20 @@ import (
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
+	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
 // The procedures the replay tests address beside NFSv3's NULL: NFSv4's one
-// procedure, RFC 7530 section 16.5's COMPOUND, with its members' free test
-// codes named for the members they hold: SEQUENCE and GETATTR of RFC 8881
-// section 18, and one that answers a delay, at a code no row of the members'
-// table holds.
+// procedure, RFC 7530 section 16.5's COMPOUND, SEQUENCE's own member code,
+// of RFC 8881 section 18.46, whose real row the test standing one of its own
+// there removes first, and RECLAIM_COMPLETE's, of its section 18.51.
 const (
-	procCompound = 1
-	opSequence   = 53
-	opGetattr    = 4
-	opDelay      = 999
+	procCompound      = 1
+	opSequence        = 53
+	nfs3ErrNoEnt      = 2  // RFC 1813 section 2.6's NFS3ERR_NOENT
+	procRemove        = 12 // NFSv3's REMOVE, RFC 1813 section 3.3.12
+	opReclaimComplete = 58
 )
 
 // replayShape is what a replay test may change in the server it is given: its
@@ -174,33 +176,29 @@ func blockingRow(mem *memory.Service, started chan<- struct{}, release <-chan st
 }
 
 // abandonedRow is a cacheable mutating row that waits for its request's
-// context to end, so a test can abandon the request and watch the pipeline
-// drop it from the cache once the row returns.
+// context to end and then answers success, a call whose service had returned
+// its own result by the time its connection closed.
 func abandonedRow(mem *memory.Service, started chan<- struct{}) *core.Op {
-	row := core.Row(0, "null", core.NeedsNothing,
-		func(ctx context.Context, r *core.Request, _ void) (void, error) {
-			_, _ = mem.Create(
-				ctx,
-				r.Call,
-				mem.Store.Root,
-				[]byte("f"),
-				vfs.CreateArgs{Kind: vfs.CreateRegular},
-			)
-
-			close(started)
-			<-ctx.Done()
-
-			return void{}, nil
-		})
-	row.Cacheable = true
-	row.Versions = core.Range{First: 3, Last: 3}
-
-	return row
+	return closingRow(mem, started, func(context.Context) error {
+		return nil
+	})
 }
 
-// cancelledRow is abandonedRow whose call returns the context's own error
-// once it ends: the close's cancel as the member's answer.
+// cancelledRow is abandonedRow whose call returns the context's own error, the
+// answer of a call the connection's close cut short.
 func cancelledRow(mem *memory.Service, started chan<- struct{}) *core.Op {
+	return closingRow(mem, started, context.Context.Err)
+}
+
+// closingRow is a cacheable mutating NFSv3 row whose every call creates and
+// whose first one then announces itself on started, waits for its request's
+// context to end and answers what end returns. Later calls answer success at
+// once.
+func closingRow(
+	mem *memory.Service, started chan<- struct{}, end func(context.Context) error,
+) *core.Op {
+	var calls atomic.Int32
+
 	row := core.Row(0, "null", core.NeedsNothing,
 		func(ctx context.Context, r *core.Request, _ void) (void, error) {
 			_, _ = mem.Create(
@@ -211,10 +209,14 @@ func cancelledRow(mem *memory.Service, started chan<- struct{}) *core.Op {
 				vfs.CreateArgs{Kind: vfs.CreateRegular},
 			)
 
+			if calls.Add(1) > 1 {
+				return void{}, nil
+			}
+
 			close(started)
 			<-ctx.Done()
 
-			return void{}, ctx.Err()
+			return void{}, end(ctx)
 		})
 	row.Cacheable = true
 	row.Versions = core.Range{First: 3, Last: 3}
@@ -422,20 +424,34 @@ func settled(t *testing.T, m *metrics.Registry, base float64) {
 }
 
 // wantCreates fails t unless the service's Mutations record holds n Creates
-// and nothing else.
+// and nothing else beside the calls that belong to the harness and the lease
+// rather than to the member counted: the client a session is made under
+// connects first (OpConnect), and its first SEQUENCE claims the lease's
+// renewal (OpRenew). No other call is exempt: a Write from a member, or a
+// second Create beyond n, still fails both checks.
 func wantCreates(t *testing.T, name string, mem *memory.Service, n int) {
 	t.Helper()
 
 	ops := mem.Ops()
-	if len(ops) != n {
-		t.Errorf("%s: the service served %v, want %d Creates", name, ops, n)
+
+	kept := make([]vfs.Op, 0, len(ops))
+	for _, op := range ops {
+		if op == vfs.OpConnect || op == vfs.OpRenew {
+			continue
+		}
+
+		kept = append(kept, op)
+	}
+
+	if len(kept) != n {
+		t.Errorf("%s: the service served %v, want %d Creates", name, kept, n)
 
 		return
 	}
 
-	for _, op := range ops {
+	for _, op := range kept {
 		if op != vfs.OpCreate {
-			t.Errorf("%s: the service served %v, want Creates alone", name, ops)
+			t.Errorf("%s: the service served %v, want Creates alone", name, kept)
 		}
 	}
 }
@@ -1007,14 +1023,18 @@ func TestARetransmissionOfARunningCompoundClosesItsConnection(t *testing.T) {
 	}
 }
 
-// A request whose context the client's close cancelled runs again when its
-// call is retransmitted: nothing is left for it in the cache, not even the
-// mark, since the pipeline drops it once its handler answers, which the gauge
-// of the requests in flight returning to its baseline names.
-func TestARetransmissionOfAnAbandonedCallRunsAgain(t *testing.T) {
+// closedThenResent sends NFSv3's NULL over the row, closes its connection
+// once the row has run its Create and waits for the request to end, then sends
+// the same call again on a new connection. It answers the service, the second
+// reply and the hits the cache counted.
+func closedThenResent(
+	t *testing.T, row func(*memory.Service, chan<- struct{}) *core.Op,
+) (*memory.Service, nfsclient.Reply, float64) {
+	t.Helper()
+
 	started := make(chan struct{})
 	mem, d, srv := replaying(t, allVersions, func(s *replayShape) {
-		s.ts.V3 = s.replace(s.ts.V3, abandonedRow(s.mem, started))
+		s.ts.V3 = s.replace(s.ts.V3, row(s.mem, started))
 	})
 	addr := serving(t, srv)
 	c1 := client(t, addr)
@@ -1040,16 +1060,158 @@ func TestARetransmissionOfAnAbandonedCallRunsAgain(t *testing.T) {
 
 	settled(t, d.Metrics, base)
 
-	c2 := client(t, addr)
-	if _, err := c2.Do(within(t), call); err != nil {
+	again, err := client(t, addr).Do(within(t), call)
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	wantCreates(t, "the abandoned call", mem, 2)
+	return mem, again, recorded(t, d.Metrics, "adapter_replay_hits_total", "nfs3") - hits
+}
 
-	if got := recorded(t, d.Metrics, "adapter_replay_hits_total", "nfs3") - hits; got != 0 {
-		t.Errorf("the cache counted %v hits, want none", got)
+// A cacheable call whose service had returned its result when its connection
+// closed keeps its reply: the retransmission is answered it and the call does
+// not run twice (RFC 20 section 6.5).
+func TestARetransmissionOfAnAbandonedCallIsAnsweredFromTheCache(t *testing.T) {
+	mem, again, hits := closedThenResent(t, abandonedRow)
+
+	wantCreates(t, "the abandoned call", mem, 1)
+
+	if again.Denied || again.Stat != 0 || len(again.Body) != 0 {
+		t.Errorf("the retransmission was answered %+v, want the row's success", again)
 	}
+
+	if hits != 1 {
+		t.Errorf("the cache counted %v hits, want one", hits)
+	}
+}
+
+// A call the close cut short, which answers the context's own error, has no
+// result: nothing is kept and the retransmission runs it again (RFC 20 section
+// 6.5).
+func TestACallTheCloseCutShortRunsAgain(t *testing.T) {
+	mem, _, hits := closedThenResent(t, cancelledRow)
+
+	wantCreates(t, "the call cut short", mem, 2)
+
+	if hits != 0 {
+		t.Errorf("the cache counted %v hits, want none", hits)
+	}
+}
+
+// heldThenResent sends the AUTH_SYS NFSv3 procedure proc over an empty
+// directory anyone may change, args naming it by its handle, holds its call of
+// op at the service, closes its connection, which lets the call through to the
+// service, and sends the same call again on a new connection. It answers the
+// operations the service served for the two sends, the second reply and the
+// hits the cache counted.
+func heldThenResent(
+	t *testing.T, op vfs.Op, proc uint32, args func(dir vfs.Handle) []byte,
+) ([]vfs.Op, nfsclient.Reply, float64) {
+	t.Helper()
+
+	d := leakChecked(t)
+	mem := d.VFS.(*memory.Service)
+	faults := vfstest.Faults(mem)
+	d.VFS = faults
+	srv := serve(t, d, nfsSettings(allVersions))
+	addr := serving(t, srv)
+	exportAs(t, mem, "none", "none", "sys")
+
+	dir, err := mem.Create(t.Context(), mem.Admin(), mem.Store.Root, []byte("d"),
+		vfs.CreateArgs{
+			Kind:  vfs.CreateDir,
+			Attrs: vfs.Attrs{}.WithMode(0o777),
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	xid := uint32(0xc10)
+	call := nfsclient.Call{
+		XID:  &xid,
+		Prog: progNFS,
+		Vers: 3,
+		Proc: proc,
+		Cred: nfsclient.AuthSys(100, 100),
+		Args: args(dir.Handle),
+	}
+
+	hits := recorded(t, d.Metrics, "adapter_replay_hits_total", "nfs3")
+	base := inFlight(t, d.Metrics)
+	setup := len(mem.Ops())
+	hold := faults.Hold(op)
+	c1 := client(t, addr)
+	first := sendAsync(within(t), t, c1, call)
+
+	select {
+	case <-hold.Reached():
+	case <-within(t).Done():
+		t.Fatal("the call never reached the service")
+	}
+
+	if err := c1.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := <-first; got.err == nil {
+		t.Errorf("the abandoned call was answered %+v, want nothing", got.reply)
+	}
+
+	settled(t, d.Metrics, base)
+
+	again, err := client(t, addr).Do(within(t), call)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return mem.Ops()[setup:], again,
+		recorded(t, d.Metrics, "adapter_replay_hits_total", "nfs3") - hits
+}
+
+// answeredOnce fails t unless the service served one op for the two sends and
+// the second, answered from the cache, carries the nfsstat3 status.
+func answeredOnce(
+	t *testing.T, op vfs.Op, status uint32, ops []vfs.Op, again nfsclient.Reply, hits float64,
+) {
+	t.Helper()
+
+	if again.Denied || again.Stat != 0 || len(again.Body) < 4 ||
+		binary.BigEndian.Uint32(again.Body) != status {
+		t.Errorf("the retransmission was answered %+v, want nfsstat3 %d", again, status)
+	}
+
+	if len(ops) != 1 || ops[0] != op {
+		t.Errorf("the service served %v, want %v once", ops, op)
+	}
+
+	if hits != 1 {
+		t.Errorf("the cache counted %v hits, want one", hits)
+	}
+}
+
+// A GUARDED CREATE the service applied as its connection closed is answered its
+// first result when the client sends it again on a new connection, never
+// NFS3ERR_EXIST (RFC 21 section 11.2), and the file is created once.
+func TestARetransmittedCreateAfterTheCloseGetsItsFirstResult(t *testing.T) {
+	ops, again, hits := heldThenResent(t, vfs.OpCreate, procCreate, func(dir vfs.Handle) []byte {
+		args := append(opaque(dir), opaque([]byte("f"))...)
+
+		// createhow3 GUARDED, then a sattr3 that sets nothing.
+		return append(args, words(1, 0, 0, 0, 0, 0, 0)...)
+	})
+
+	answeredOnce(t, vfs.OpCreate, 0, ops, again, hits)
+}
+
+// An error the service answered of its own as the connection closed is the
+// call's result too: the retransmitted REMOVE of a name that is not there is
+// answered NFS3ERR_NOENT from the cache (RFC 20 section 6.5).
+func TestACallThatReturnsItsOwnErrorAfterTheCloseIsAnsweredFromTheCache(t *testing.T) {
+	ops, again, hits := heldThenResent(t, vfs.OpUnlink, procRemove, func(dir vfs.Handle) []byte {
+		return append(opaque(dir), opaque([]byte("gone"))...)
+	})
+
+	answeredOnce(t, vfs.OpUnlink, nfs3ErrNoEnt, ops, again, hits)
 }
 
 // A call a delay or a fault answered is never answered from the cache: the
@@ -1344,6 +1506,7 @@ func TestAResentCompoundIsDroppedForAHeldReplyPool(t *testing.T) {
 // member the second compound runs past does not turn it into one.
 func TestALaterMinorCompoundIsHandedToStoreThroughItsRows(t *testing.T) {
 	notes := new(replayNotes)
+	var opGetattr, opDelay uint32
 	mem, _, srv := replaying(t, allVersions, func(s *replayShape) {
 		// The real SEQUENCE row holds its code: this test stands a row of its
 		// own in its place, to see what the pipeline does with a later minor.
@@ -1353,6 +1516,8 @@ func TestALaterMinorCompoundIsHandedToStoreThroughItsRows(t *testing.T) {
 		sequence.Name = "sequence"
 		sequence.Versions = core.Range{First: 0, Last: 2}
 		s.member(opSequence, cacheable(sequence))
+		spare := spareMembers(t, s.ts.V4.Ops[procCompound].Members, 2)
+		opGetattr, opDelay = spare[0], spare[1]
 		getattr := mutatingRow(s.mem)
 		getattr.Name = "getattr"
 		getattr.Versions = core.Range{First: 0, Last: 2}
@@ -1456,7 +1621,7 @@ func TestTheAuxiliaryProgramsAndAnUncacheableRowAreNeverCached(t *testing.T) {
 func TestACompoundStartsAtItsMinorVersionsLevel(t *testing.T) {
 	const (
 		needsSession = 60
-		needsTree    = 61
+		needsTree    = 73
 		notInSession = 10071
 		fault        = 10006
 	)
@@ -1480,14 +1645,19 @@ func TestACompoundStartsAtItsMinorVersionsLevel(t *testing.T) {
 		name  string
 		minor uint32
 		code  uint32
+		body  []byte // the member's own words after its code, its true arguments
 		want  uint32
 	}{
-		{"1 needing a session", 1, needsSession, notInSession},
-		{"0 needing a session", 0, needsSession, 0},
-		{"1 needing a tree", 1, needsTree, notInSession},
-		{"0 needing a tree", 0, needsTree, fault},
+		{"1 needing a session", 1, needsSession, nil, notInSession},
+		{"0 needing a session", 0, needsSession, nil, 0},
+		{"1 needing a tree", 1, needsTree, nil, notInSession},
+		{"0 needing a tree", 0, needsTree, nil, fault},
+		{"1 reclaim complete", 1, opReclaimComplete, words(0), notInSession},
 	} {
-		rep, err := c.Do(within(t), compoundCall(tc.minor, tc.code))
+		call := compoundCall(tc.minor, tc.code)
+		call.Args = append(call.Args, tc.body...)
+
+		rep, err := c.Do(within(t), call)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1507,8 +1677,8 @@ func TestTheCoreRefusalsNoNFSv4OperationRaisesHaveARow(t *testing.T) {
 	const fault = 10006
 
 	refusals := map[uint32]error{
-		63: core.ErrNotNegotiated,
-		64: core.ErrNoTree,
+		74: core.ErrNotNegotiated,
+		75: core.ErrNoTree,
 	}
 
 	_, d, srv := replaying(t, allVersions, func(s *replayShape) {
@@ -1543,9 +1713,27 @@ func TestTheCoreRefusalsNoNFSv4OperationRaisesHaveARow(t *testing.T) {
 	}
 }
 
-// opAbandoning is the code of a member that waits for its request's context to
-// end, after a Create.
-const opAbandoning = 62
+// The operation codes some NFSv4 minor version defines, ACCESS (RFC 7530
+// section 16) through REMOVEXATTR (RFC 8276 section 8.4): only such a code
+// reaches a member's row, any other being read as OP_ILLEGAL.
+const (
+	firstOp = 3
+	lastOp  = 75
+)
+
+// free is the highest code some minor version defines that no row of the
+// members' table holds, where a stand-in member is put whichever rows have
+// landed.
+func (s *replayShape) free() uint32 {
+	members := s.ts.V4.Ops[procCompound].Members
+	for code := uint32(lastOp); code >= firstOp; code-- {
+		if _, taken := members.Ops[code]; !taken {
+			return code
+		}
+	}
+	s.t.Fatal("every code a minor version defines has a row: no stand-in member can be put")
+	return 0
+}
 
 // sessionCall is a COMPOUND of minor version 1 whose first operation is
 // SEQUENCE on sess at seq and slot, asking to cache its reply where cache is
@@ -1581,19 +1769,47 @@ func sequenceStatus(t *testing.T, rep nfsclient.Reply) uint32 {
 	return binary.BigEndian.Uint32(rep.Body[16:])
 }
 
-// newSession is a session of two fore slots on the node's sessions.
-func newSession(t *testing.T, reg *protocol.Sessions) *protocol.Session {
+// newSession is a session of two fore slots on the node's sessions, under a
+// client the service holds.
+func newSession(t *testing.T, mem *memory.Service, reg *protocol.Sessions) *protocol.Session {
 	t.Helper()
 
-	return newSessionUnder(t, reg, false)
+	return newSessionUnder(t, mem, reg, false)
 }
 
 // newSessionUnder is newSession, whose client's record is SP4_MACH_CRED where
-// protect is set.
-func newSessionUnder(t *testing.T, reg *protocol.Sessions, protect bool) *protocol.Session {
+// protect is set. The client is one the memory service holds, connected here
+// before the session is made, so the lease the session's first SEQUENCE
+// renews is a real one: a session whose client ID the service never answered
+// would be ended at that renewal as stale.
+func newSessionUnder(
+	t *testing.T, mem *memory.Service, reg *protocol.Sessions, protect bool,
+) *protocol.Session {
 	t.Helper()
 
-	sess, err := reg.Create(1, protocol.Spec{Protect: protect, Fore: protocol.Channel{
+	call := mem.Admin()
+
+	info := vfs.ClientInfo{
+		Protocol: vfs.ProtocolNFSv4,
+		Name:     []byte("loopback"),
+		Boot:     [8]byte{'l', 'o', 'o', 'p', 'b', 'a', 'c', 'k'},
+		Protect:  protect,
+		Recovery: vfs.RecoverStatus,
+	}
+
+	p, err := mem.Propose(context.Background(), call, info)
+	if err != nil {
+		t.Fatalf("the loopback client's proposal: %v", err)
+	}
+
+	info.Proposal = &p
+
+	cl, _, err := mem.Connect(context.Background(), call, info, &vfstest.Callbacks{})
+	if err != nil {
+		t.Fatalf("the loopback client's connect: %v", err)
+	}
+
+	sess, err := reg.Create(cl, protocol.Spec{Protect: protect, Fore: protocol.Channel{
 		Slots: 2, MaxRequest: 1 << 20, MaxResponse: 1 << 20, MaxCached: 4096, MaxOps: 8,
 	}})
 	if err != nil {
@@ -1614,7 +1830,7 @@ func TestASlotMovesOnAfterACachedAndAnUncachedSequence(t *testing.T) {
 	var reg *protocol.Sessions
 
 	mem, d, srv := replaying(t, allVersions, func(s *replayShape) { reg = s.reg })
-	sess := newSession(t, reg)
+	sess := newSession(t, mem, reg)
 	addr := serving(t, srv)
 	c1, c2 := client(t, addr), client(t, addr)
 
@@ -1679,8 +1895,8 @@ func TestASlotMovesOnAfterACachedAndAnUncachedSequence(t *testing.T) {
 func TestAReplayedSequenceBindsItsConnection(t *testing.T) {
 	var reg *protocol.Sessions
 
-	_, _, srv := replaying(t, allVersions, func(s *replayShape) { reg = s.reg })
-	sess := newSession(t, reg)
+	mem, _, srv := replaying(t, allVersions, func(s *replayShape) { reg = s.reg })
+	sess := newSession(t, mem, reg)
 	addr := serving(t, srv)
 	c1, c2 := client(t, addr), client(t, addr)
 
@@ -1720,7 +1936,7 @@ func TestAResentSequenceIsClosedForAHeldReplyPool(t *testing.T) {
 	var reg *protocol.Sessions
 
 	mem, d, srv := replaying(t, allVersions, func(s *replayShape) { reg = s.reg })
-	sess := newSession(t, reg)
+	sess := newSession(t, mem, reg)
 	addr := serving(t, srv)
 	c1 := client(t, addr)
 
@@ -1780,21 +1996,23 @@ func TestACompoundCancelledByItsConnectionIsStoredInItsSlot(t *testing.T) {
 			started := make(chan struct{})
 
 			var reg *protocol.Sessions
+			var abandoning uint32 // the code of a member that waits for its request's context to end, after a Create
 
 			mem, d, srv := replaying(t, allVersions, func(s *replayShape) {
 				row := abandonedRow(s.mem, started)
 				row.Versions = core.Range{First: 0, Last: 2}
-				s.member(opAbandoning, row)
+				abandoning = s.free()
+				s.member(abandoning, row)
 
 				reg = s.reg
 			})
-			sess := newSession(t, reg)
+			sess := newSession(t, mem, reg)
 			addr := serving(t, srv)
 			c1 := client(t, addr)
 			base := inFlight(t, d.Metrics)
 
 			xid := uint32(31)
-			call := sessionCall(sess, 1, 0, tc.cache, opAbandoning)
+			call := sessionCall(sess, 1, 0, tc.cache, abandoning)
 			call.XID = &xid
 
 			ctx := within(t)
@@ -1863,21 +2081,23 @@ func TestACompoundWhoseMemberAnswersTheClosesCancelIsStoredInItsSlot(t *testing.
 	started := make(chan struct{})
 
 	var reg *protocol.Sessions
+	var cancelled uint32 // the code of a member that answers the close's cancel, after a Create
 
 	mem, d, srv := replaying(t, allVersions, func(s *replayShape) {
 		row := cancelledRow(s.mem, started)
 		row.Versions = core.Range{First: 0, Last: 2}
-		s.member(opAbandoning, row)
+		cancelled = s.free()
+		s.member(cancelled, row)
 
 		reg = s.reg
 	})
-	sess := newSession(t, reg)
+	sess := newSession(t, mem, reg)
 	addr := serving(t, srv)
 	c1 := client(t, addr)
 	base := inFlight(t, d.Metrics)
 
 	xid := uint32(32)
-	call := sessionCall(sess, 1, 0, true, opAbandoning)
+	call := sessionCall(sess, 1, 0, true, cancelled)
 	call.XID = &xid
 
 	ctx := within(t)
@@ -1969,7 +2189,7 @@ func TestARetryOfAnUncachedRequestIsAnsweredSequenceOKThenRetryUncached(t *testi
 			var reg *protocol.Sessions
 
 			mem, _, srv := replaying(t, allVersions, func(s *replayShape) { reg = s.reg })
-			sess := newSession(t, reg)
+			sess := newSession(t, mem, reg)
 			c := client(t, serving(t, srv))
 
 			xid := uint32(41)
@@ -2058,11 +2278,11 @@ func TestASequenceOnAClosingConnectionBindsNothing(t *testing.T) {
 
 	var reg *protocol.Sessions
 
-	_, _, srv := replaying(t, allVersions, func(s *replayShape) {
+	mem, _, srv := replaying(t, allVersions, func(s *replayShape) {
 		reg = s.reg
 		s.wrap = func(p core.Protocol) core.Protocol { return closingProtocol{p} }
 	})
-	sess := newSession(t, reg)
+	sess := newSession(t, mem, reg)
 	c := client(t, serving(t, srv))
 
 	rep, err := c.Do(within(t), sessionCall(sess, 1, 0, false))
@@ -2093,8 +2313,8 @@ func TestARefusedSequenceLeavesItsSlot(t *testing.T) {
 
 	var reg *protocol.Sessions
 
-	_, _, srv := replaying(t, allVersions, func(s *replayShape) { reg = s.reg })
-	sess := newSessionUnder(t, reg, true)
+	mem, _, srv := replaying(t, allVersions, func(s *replayShape) { reg = s.reg })
+	sess := newSessionUnder(t, mem, reg, true)
 	c := client(t, serving(t, srv))
 
 	for range 2 {
@@ -2126,12 +2346,12 @@ func TestAClosedConnectionLeavesItsSessionsForeChannel(t *testing.T) {
 
 	var reg *protocol.Sessions
 
-	_, _, srv := replaying(t, allVersions, func(s *replayShape) {
+	mem, _, srv := replaying(t, allVersions, func(s *replayShape) {
 		reg = s.reg
 		// 64 connections hold their buffers.
 		s.budgets.Connection = resources.NewBudget("connection", 16<<20)
 	})
-	sess := newSession(t, reg)
+	sess := newSession(t, mem, reg)
 	addr := serving(t, srv)
 
 	clients := make([]*nfsclient.Client, conns)
@@ -2198,13 +2418,13 @@ func TestASlotBeyondTheTableIsRefusedWithoutHarm(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/%#x", tc.name, slot), func(t *testing.T) {
 				var reg *protocol.Sessions
 
-				_, _, srv := replaying(t, allVersions, func(s *replayShape) {
+				mem, _, srv := replaying(t, allVersions, func(s *replayShape) {
 					reg = s.reg
 					if tc.closing {
 						s.wrap = func(p core.Protocol) core.Protocol { return closingProtocol{p} }
 					}
 				})
-				sess := newSessionUnder(t, reg, tc.protect)
+				sess := newSessionUnder(t, mem, reg, tc.protect)
 				c := client(t, serving(t, srv))
 
 				for range 2 {
@@ -2231,7 +2451,7 @@ func TestASlotBeyondTheTableIsRefusedWithoutHarm(t *testing.T) {
 // a SEQUENCE row without the context role, which would make every request of a
 // draining session fail.
 func TestSequenceIsServedWhileTheServerDrains(t *testing.T) {
-	const opBlock = 59
+	const opBlock = 72
 
 	entered, release := make(chan struct{}), make(chan struct{})
 
@@ -2239,7 +2459,7 @@ func TestSequenceIsServedWhileTheServerDrains(t *testing.T) {
 
 	var reg *protocol.Sessions
 
-	_, _, srv := replaying(t, allVersions, func(s *replayShape) {
+	mem, _, srv := replaying(t, allVersions, func(s *replayShape) {
 		reg = s.reg
 		row := core.Row[void, void](opBlock, "block", core.NeedsNothing,
 			func(ctx context.Context, _ *core.Request, _ void) (void, error) {
@@ -2255,7 +2475,7 @@ func TestSequenceIsServedWhileTheServerDrains(t *testing.T) {
 		row.Versions = core.Range{First: 0, Last: 2}
 		s.member(opBlock, row)
 	})
-	sess := newSession(t, reg)
+	sess := newSession(t, mem, reg)
 	addr := serving(t, srv)
 	c, running := client(t, addr), client(t, addr)
 
@@ -2301,6 +2521,104 @@ func TestSequenceIsServedWhileTheServerDrains(t *testing.T) {
 	}
 }
 
+// reclaimCall is a COMPOUND of SEQUENCE on sess at seq and slot 1, then
+// RECLAIM_COMPLETE for the client (one_fs false).
+func reclaimCall(sess *protocol.Session, seq uint32) nfsclient.Call {
+	call := sessionCall(sess, seq, 1, false)
+	binary.BigEndian.PutUint32(call.Args[8:], 2)
+	call.Args = append(call.Args, words(opReclaimComplete, 0)...)
+
+	return call
+}
+
+// TestReclaimCompleteIsRefusedWhileTheServerDrains runs the real v4 table
+// under a drain begun while a request still runs: a COMPOUND of SEQUENCE and
+// RECLAIM_COMPLETE is refused as the drain's error, which over NFSv4 answers
+// nothing, so the client reads no reply; TestSequenceIsServedWhileTheServerDrains
+// is the neighbour where SEQUENCE alone is served. RECLAIM_COMPLETE is no way to end a session or read state
+// (RFC 21 section 11.5); a row given a role that serves while draining would
+// answer it here.
+func TestReclaimCompleteIsRefusedWhileTheServerDrains(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+
+	var once, released sync.Once
+
+	var reg *protocol.Sessions
+
+	var opBlock uint32
+
+	mem, _, srv := replaying(t, allVersions, func(s *replayShape) {
+		reg = s.reg
+		opBlock = spareMembers(t, s.ts.V4.Ops[procCompound].Members, 1)[0]
+		row := core.Row[void, void](opBlock, "block", core.NeedsNothing,
+			func(ctx context.Context, _ *core.Request, _ void) (void, error) {
+				once.Do(func() { close(entered) })
+
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+
+				return void{}, nil
+			})
+		row.Versions = core.Range{First: 0, Last: 2}
+		s.member(opBlock, row)
+	})
+	sess := newSession(t, mem, reg)
+	addr := serving(t, srv)
+	c, running := client(t, addr), client(t, addr)
+
+	// The same compound before the drain is answered: it is well formed, so
+	// the silence below is the drain's.
+	rep, err := c.Do(within(t), reclaimCall(sess, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := sequenceStatus(t, rep); got != 0 {
+		t.Fatalf("SEQUENCE before the drain answered %d, want NFS4_OK", got)
+	}
+
+	go func() { _, _ = running.Do(context.Background(), sessionCall(sess, 1, 0, false, opBlock)) }()
+
+	// The running request is held until the end, so a t.Fatal below still
+	// frees it and lets Stop return.
+	defer released.Do(func() { close(release) })
+
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the blocking member never began")
+	}
+
+	stopped := make(chan error, 1)
+
+	go func() { stopped <- srv.Stop(context.Background()) }()
+
+	ctx := within(t)
+
+	for srv.Health().State != adapter.StateDraining {
+		select {
+		case <-ctx.Done():
+			t.Fatal("the server never began to drain")
+		case <-time.After(time.Millisecond):
+		}
+	}
+
+	refused, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+
+	if rep, err := c.Do(refused, reclaimCall(sess, 2)); err == nil {
+		t.Errorf("RECLAIM_COMPLETE under the drain was answered %x, want no reply", rep.Body)
+	}
+
+	released.Do(func() { close(release) })
+
+	if err := <-stopped; err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestASecondSequenceInTheRetryOfAnUncachedRequestIsMisplaced pins what a
 // SEQUENCE after the first answers on the resend of a request whose reply was
 // not kept: its own NFS4ERR_SEQUENCE_POS, which RFC 8881 section 2.10.6.1.3
@@ -2310,8 +2628,8 @@ func TestASecondSequenceInTheRetryOfAnUncachedRequestIsMisplaced(t *testing.T) {
 
 	var reg *protocol.Sessions
 
-	_, _, srv := replaying(t, allVersions, func(s *replayShape) { reg = s.reg })
-	sess := newSession(t, reg)
+	mem, _, srv := replaying(t, allVersions, func(s *replayShape) { reg = s.reg })
+	sess := newSession(t, mem, reg)
 	c := client(t, serving(t, srv))
 
 	call := sessionCall(sess, 1, 0, false)

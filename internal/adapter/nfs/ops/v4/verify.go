@@ -32,9 +32,9 @@ var (
 const attrRdattrError = 11
 
 // uncomparable is the attributes no comparison takes: the set-only times,
-// which no reply carries, and rdattr_error, which reports a listing's failure
+// mode_set_masked and mode_umask, which no reply carries, and rdattr_error, which reports a listing's failure
 // to read an entry and is no attribute of the file.
-var uncomparable = maskOf(attrRdattrError, attrTimeAccessSet, attrTimeModifySet)
+var uncomparable = maskOf(attrRdattrError, attrTimeAccessSet, attrTimeModifySet, attrModeSetMasked, attrModeUmask)
 
 // verify answers VERIFY: NFS4_OK where the attributes sent are the file's,
 // NFS4ERR_NOT_SAME where they are not (RFC 8881 section 18.31).

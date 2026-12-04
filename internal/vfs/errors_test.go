@@ -5,15 +5,15 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
 // The store contradicting itself is ErrInconsistent, not a store failure.
 func TestAnInconsistentStoreIsErrInconsistent(t *testing.T) {
-	for _, err := range []error{entity.ErrInconsistent, fmt.Errorf("%w: refcount below zero", kvstore.ErrInconsistent)} {
+	for _, err := range []error{entity.ErrInconsistent, fmt.Errorf("%w: refcount below zero", metadata.ErrInconsistent)} {
 		if got := storeErr(err); !errors.Is(got, vfs.ErrInconsistent) {
 			t.Errorf("storeErr(%v): %v", err, got)
 		}

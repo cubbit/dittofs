@@ -1,0 +1,38 @@
+name: Flaky test
+description: A test that failed and passed on unchanged code
+title: "flaky: <TestName>: <what fails>"
+labels: [bug, flaky]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Rules: `.github/instructions/issue-opening.instructions.md`. Search first, closed issues
+        included, by the test's name. Set the board Priority from
+        `docs/internals/priorities.md` (Testing) once the issue is open.
+  - type: textarea
+    id: fields
+    attributes:
+      label: Fields
+      description: One per line, kept in this form so a script can read them. `unknown` is fine.
+      value: |
+        Test: TestName (./pkg/...)
+        Suite: unit
+        Seen: develop retry | PR CI | nightly | local, <link to the run>
+        Rate: once
+        Introduced by: #<PR> | unknown
+        Cause: time bound | sleep | shared state | counting | race in the code | unknown
+    validations:
+      required: true
+  - type: textarea
+    id: failure
+    attributes:
+      label: Failure
+      description: The failing assertion's output, trimmed to the lines that show it.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: What is known about the cause, and a link to an earlier issue if it recurs.

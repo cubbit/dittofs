@@ -484,6 +484,69 @@ func TestRefundAfterNoDrawIsNoop(t *testing.T) {
 	if _, err := h2.Admit(Release); err != nil {
 		t.Fatalf("a refund of a refused admission corrupted the drawing side: %v", err)
 	}
+
+	// An Offloaded record is never refused, the exhaustion leg included: the
+	// headroom is out for every class but Open, but a report still marks, so
+	// its record is told not to append rather than refused. The drain runs
+	// to the refusal rather than a fixed count, so the legs above it can
+	// spend what they will.
+	for {
+		_, err = h2.Admit(Release)
+		if err != nil {
+			noSpaceOrFatal(t, err)
+			break
+		}
+	}
+	off, err = h2.Admit(Offloaded)
+	if err != nil {
+		t.Fatalf("exhausted, the Offloaded record was refused: %v", err)
+	}
+	if off.Append {
+		t.Fatalf("exhausted, the Offloaded record was told to append")
+	}
+}
+
+// TestOffloadedNeverRefusedOnADegenerateDrawingSide pins the exhaustion leg
+// at the sizes where half rounds to zero: a headroom of two records holds a
+// drawing side of one, whose half is none, so the at-or-below comparison is
+// what answers the Offloaded record rather than the refusal the switch
+// below would give it.
+func TestOffloadedNeverRefusedOnADegenerateDrawingSide(t *testing.T) {
+	h, f := newFull(t, 2)
+	f.parkAtLimit()
+	// The one record of the drawing side, drawn: only the open reserve is
+	// left, the exhausted state.
+	drawWith(t, h, Delete, 1)
+	_, err := h.Admit(Delete)
+	noSpaceOrFatal(t, err)
+	off, err := h.Admit(Offloaded)
+	if err != nil {
+		t.Fatalf("exhausted, the Offloaded record was refused: %v", err)
+	}
+	if off.Append {
+		t.Fatalf("exhausted, the Offloaded record was told to append")
+	}
+}
+
+// TestOffloadedAppendableAtExactlyHalf pins the edge the below-half rule
+// refuses below, not at: with the drawing side exactly at half, an Offloaded
+// record is told to append like every other admitted class, and the one
+// record its draw spends is what moves the headroom below half.
+func TestOffloadedAppendableAtExactlyHalf(t *testing.T) {
+	h, f := newFull(t, bigRecords)
+	f.parkAtLimit()
+	drawWith(t, h, Release, 2048) // the drawing side exactly at half
+	off, err := h.Admit(Offloaded)
+	if err != nil || !off.Append {
+		t.Fatalf("an offloaded record at exactly half answered %+v, %v, want it appendable", off, err)
+	}
+	if !h.BelowHalf() {
+		t.Fatal("the offloaded record's own draw left the headroom at or above half")
+	}
+	next, err := h.Admit(Offloaded)
+	if err != nil || next.Append {
+		t.Fatalf("the second offloaded record answered %+v, %v, want none appended: the first moved the side below half", next, err)
+	}
 }
 
 func TestOpenRefusedOnceTheReserveIsUsedUp(t *testing.T) {

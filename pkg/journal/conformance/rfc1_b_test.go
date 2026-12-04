@@ -305,9 +305,13 @@ func repackAll(t *testing.T, f *journaltest.Fixture, scope journal.RepackScope) 
 
 	f.Advance(2 * journaltest.IdleSealAge)
 	var total int64
+	// deadline says when a pass that frees nothing gives up waiting for one
+	// that does; freeing counts only the passes that freed, so a parked offer
+	// holding every candidate in the scope — a pass that can take nothing —
+	// waits the window out rather than burning the cap on its empty passes.
 	deadline := time.Now().Add(backgroundWait)
 	j := f.J
-	for range 256 {
+	for freeing := 0; freeing < 256; {
 		var freed int64
 		err := within(t, f, "a repack pass", func() (err error) {
 			freed, err = j.Repack(t.Context(), journaltest.FixtureMaxBytes, scope)
@@ -318,10 +322,12 @@ func repackAll(t *testing.T, f *journaltest.Fixture, scope journal.RepackScope) 
 			t.Fatalf("repack: %v", err)
 		}
 		total += freed
-		if freed == 0 {
-			if total > 0 || time.Now().After(deadline) {
-				return total
-			}
+		switch {
+		case freed > 0:
+			freeing++
+		case total > 0, time.Now().After(deadline):
+			return total
+		default:
 			time.Sleep(time.Millisecond)
 		}
 	}
@@ -1266,9 +1272,9 @@ func TestRFC1B_OffloadedRecordsBelowHalfTheHeadroom(t *testing.T) {
 	}
 
 	err := h.Hold(t.Context(), journal.ShareID{1}, 1, map[journal.FileID]journal.Version{id: through})
-	refusal(t, err, "a hold below half the headroom", journal.LimitHeadroom)
+	refusal(t, err, "Hold below half the headroom", journal.LimitHeadroom)
 	err = h.Stamp(t.Context(), id, through, 1)
-	refusal(t, err, "a stamp below half the headroom", journal.LimitHeadroom)
+	refusal(t, err, "Stamp below half the headroom", journal.LimitHeadroom)
 	evict(t, other, ws[:2])
 	_, err = other.Truncate(t.Context(), journaltest.File(10), 0)
 	stub(t, "Truncate", err)

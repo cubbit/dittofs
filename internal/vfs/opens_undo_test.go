@@ -13,10 +13,10 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/cubbit/dittofs/internal/vfs/lockorder"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -27,14 +27,14 @@ import (
 func TestAFailedUpgradeKeepsTheOwnersOpen(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
-	g, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "g", kvstore.Regular(0o666))
+	g, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "g", metadata.Regular(0o666))
 	n.user(t, "carol", "4321", n.share, entity.AccessReadWrite)
 	c := n.nfs41(t, "v41", 4321, 1)
 	owner := openstate.LockOwner{Client: c.Client, Name: []byte("open-owner")}
-	first, err := n.Open(ctx, c, vfs.OpenRequest{H: g, Disposition: vfs.OpenExisting, Access: entity.ReadData, Deny: entity.WriteData, Owner: owner})
+	first, err := n.Open(ctx, c, vfs.OpenRequest{H: g, Disposition: vfs.OpenExisting, Access: entity.WriteData, Deny: entity.WriteData, Owner: owner})
 	n.must(t, err)
 	n.fail(contenttest.OpOverlay, errors.New("journal read failed"))
-	if _, err := n.Open(ctx, c, vfs.OpenRequest{H: g, Disposition: vfs.OpenExisting, Access: entity.ReadData | entity.WriteData, Owner: owner}); err == nil {
+	if _, err := n.Open(ctx, c, vfs.OpenRequest{H: g, Disposition: vfs.OpenExisting, Access: entity.ReadData, Owner: owner}); err == nil {
 		t.Fatal("an open whose file cannot be read was answered")
 	}
 	n.fail(contenttest.OpOverlay, nil)
@@ -43,7 +43,7 @@ func TestAFailedUpgradeKeepsTheOwnersOpen(t *testing.T) {
 	}
 	// The owner's retry is the upgrade its stateid's next sequence names,
 	// as the failed one never reached it.
-	up, err := n.Open(ctx, c, vfs.OpenRequest{H: g, Disposition: vfs.OpenExisting, Access: entity.ReadData | entity.WriteData, Owner: owner})
+	up, err := n.Open(ctx, c, vfs.OpenRequest{H: g, Disposition: vfs.OpenExisting, Access: entity.ReadData, Owner: owner})
 	n.must(t, err)
 	if want := first.Ref.State.Seq + 1; up.Ref.State.Seq != want {
 		t.Errorf("the retried upgrade's sequence: %d, want %d", up.Ref.State.Seq, want)
@@ -59,7 +59,7 @@ func TestAFailedUpgradeKeepsTheOwnersOpen(t *testing.T) {
 func TestAFailedDeleteOnCloseOpenMarksNothing(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
-	h, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", kvstore.Regular(0o666))
+	h, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", metadata.Regular(0o666))
 	a := n.smbClient(t, "pc-a", n.fs.Admin.Principal)
 	ra, err := n.Open(ctx, a, vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: entity.ReadData})
 	n.must(t, err)
@@ -109,7 +109,7 @@ func (s stalling) Overlay(ctx context.Context, _ entity.ShareID, _ entity.FileID
 func TestADrainedReconnectKeepsItsOpen(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
-	h, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", kvstore.Regular(0o644))
+	h, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", metadata.Regular(0o644))
 	pc := n.smbClient(t, "pc", n.fs.Admin.Principal)
 	pc.Session = vfs.SessionRef{ID: 1}
 	req := vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: entity.ReadData}
@@ -180,10 +180,10 @@ func (o *closeEnding) Close(ctx context.Context, who openstate.Caller, ref opens
 // runs past the call's end.
 func TestADeleteOnCloseOutlivesItsCall(t *testing.T) {
 	bound := func(tb testing.TB) kv.KV { return ctxKV{memKV(tb)} }
-	n := namesOver(t, startShares(t, newFixtureOver(t, Deps{}, kvstoretest.NewFS(t, bound)), nil))
+	n := namesOver(t, startShares(t, newFixtureOver(t, Deps{}, metadatatest.NewFS(t, bound)), nil))
 	ctx := t.Context()
 	c := n.smbClient(t, "pc", n.fs.Admin.Principal)
-	n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", kvstore.Regular(0o666))
+	n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", metadata.Regular(0o666))
 	doc := byName(n.fs.Root, "f", vfs.OpenExisting, entity.ReadData|entity.Delete)
 	doc.DeleteOnClose, doc.Backup = true, true
 	r, err := n.Open(ctx, c, doc)
@@ -224,7 +224,7 @@ func (m *stuck) Releasing(ctx context.Context, f openstate.FileKey) (func(bool),
 func TestDrainsDeadlineEndsALastClosesRelease(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
-	home, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "home", kvstore.Dir(0o755))
+	home, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "home", metadata.Dir(0o755))
 	c := n.smbClient(t, "pc", n.fs.Admin.Principal)
 	r, err := n.Open(ctx, c, byName(home, "f", vfs.OpenOrCreate, entity.ReadData))
 	n.must(t, err)
@@ -281,7 +281,7 @@ func (p *probingClose) Close(ctx context.Context, who openstate.Caller, o openst
 func TestAFailedReconnectClosesAsCloseDoes(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
-	h, f := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", kvstore.Regular(0o666))
+	h, f := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", metadata.Regular(0o666))
 	n.stored(t, f.ID)
 	pc := n.smbClient(t, "pc", n.fs.Admin.Principal)
 	pc.Session = vfs.SessionRef{ID: 1}
@@ -317,7 +317,7 @@ func TestAFailedReconnectClosesAsCloseDoes(t *testing.T) {
 func TestAFailedReclaimKeepsTheHeldOpen(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
-	g, f := n.fs.Create(t, n.fs.Admin, n.fs.Root, "g", kvstore.Regular(0o666))
+	g, f := n.fs.Create(t, n.fs.Admin, n.fs.Root, "g", metadata.Regular(0o666))
 	carol := n.user(t, "carol", "4321", n.share, entity.AccessReadWrite)
 	c := n.nfs41(t, "v41", 4321, 1)
 	owner := openstate.LockOwner{Client: c.Client, Name: []byte("open-owner")}
@@ -365,18 +365,18 @@ func TestAFailedReclaimKeepsTheHeldOpen(t *testing.T) {
 func TestAFailedUpgradeLeavesTheOwnersModesAndReference(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
-	g, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "g", kvstore.Regular(0o666))
+	g, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "g", metadata.Regular(0o666))
 	n.user(t, "carol", "4321", n.share, entity.AccessReadWrite)
 	c := n.nfs41(t, "v40", 4321, 0) // on no session, as NFSv4.0
 	owner := openstate.LockOwner{Client: c.Client, Name: []byte("open-owner")}
 	seq := func(n uint32) vfs.Seqs { return vfs.Seqs{Owner: &n} }
-	r, err := n.Open(ctx, c, vfs.OpenRequest{H: g, Disposition: vfs.OpenExisting, Access: entity.ReadData, Deny: entity.WriteData, Owner: owner, Seqs: seq(1)})
+	r, err := n.Open(ctx, c, vfs.OpenRequest{H: g, Disposition: vfs.OpenExisting, Access: entity.ReadData, Owner: owner, Seqs: seq(1)})
 	n.must(t, err)
 	ref := r.Ref
 	ref.State.Seq, err = n.ConfirmOpen(ctx, c, ref, seq(2))
 	n.must(t, err)
 	n.fail(contenttest.OpOverlay, errors.New("journal read failed"))
-	up := vfs.OpenRequest{H: g, Disposition: vfs.OpenExisting, Access: entity.ReadData | entity.WriteData, Deny: entity.ReadData | entity.WriteData, Owner: owner, Seqs: seq(3)}
+	up := vfs.OpenRequest{H: g, Disposition: vfs.OpenExisting, Access: entity.ReadData | entity.WriteData, Deny: entity.WriteData, Owner: owner, Seqs: seq(3)}
 	if _, err := n.Open(ctx, c, up); err == nil {
 		t.Fatal("an open whose file cannot be read was answered")
 	}
@@ -388,7 +388,7 @@ func TestAFailedUpgradeLeavesTheOwnersModesAndReference(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		access, deny entity.AccessMask
-	}{{"read open", entity.ReadData, 0}, {"read open denying write", entity.ReadData, entity.WriteData}} {
+	}{{"write open", entity.WriteData, 0}, {"read open denying write", entity.ReadData, entity.WriteData}} {
 		o, err := n.Open(ctx, pc, vfs.OpenRequest{H: g, Disposition: vfs.OpenExisting, Access: tc.access, Deny: tc.deny})
 		if err != nil {
 			t.Errorf("another client's %s after the failed upgrade: %v, want granted", tc.name, err)
@@ -442,10 +442,10 @@ func (o *closeArming) Close(ctx context.Context, who openstate.Caller, ref opens
 func TestADeleteOnCloseEndsAtItsCallsDeadline(t *testing.T) {
 	armed, free := new(atomic.Bool), make(chan struct{})
 	stall := func(tb testing.TB) kv.KV { return stallingKV{KV: memKV(tb), armed: armed, free: free} }
-	n := namesOver(t, startShares(t, newFixtureOver(t, Deps{}, kvstoretest.NewFS(t, stall)), nil))
+	n := namesOver(t, startShares(t, newFixtureOver(t, Deps{}, metadatatest.NewFS(t, stall)), nil))
 	ctx := t.Context()
 	c := n.smbClient(t, "pc", n.fs.Admin.Principal)
-	n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", kvstore.Regular(0o666))
+	n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", metadata.Regular(0o666))
 	doc := byName(n.fs.Root, "f", vfs.OpenExisting, entity.ReadData|entity.Delete)
 	doc.DeleteOnClose, doc.Backup = true, true
 	r, err := n.Open(ctx, c, doc)
@@ -484,8 +484,8 @@ func TestAnUndoneOpensDeferredUnlinkRuns(t *testing.T) {
 	ctx := t.Context()
 	// The unlink runs as the marker, an SMB caller without backup intent,
 	// so the directory lets anyone remove a name.
-	d, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "d", kvstore.Dir(0o777))
-	h, _ := n.fs.Create(t, n.fs.Admin, d, "f", kvstore.Regular(0o666))
+	d, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "d", metadata.Dir(0o777))
+	h, _ := n.fs.Create(t, n.fs.Admin, d, "f", metadata.Regular(0o666))
 	m := n.smbClient(t, "marker", n.fs.Admin.Principal)
 	marker := n.open(t, m, d, h, "f", entity.ReadData|entity.Delete)
 	who := openstate.Caller{Client: m.Client, Principal: n.fs.Admin.Principal, Caps: m.Caps}

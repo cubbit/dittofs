@@ -8,9 +8,9 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/sim"
 )
 
@@ -27,14 +27,14 @@ func TestACrashedProcessChangesNothingInTheStore(t *testing.T) {
 	ctx := t.Context()
 	var share entity.ShareID
 	var file entity.FileID
-	pending := []kvstore.PendingExistence{{Share: share, File: file}}
+	pending := []metadata.PendingExistence{{Share: share, File: file}}
 	if failed, err := x.Commit(ctx, pending, nil); err != nil || len(failed) != 0 {
 		t.Errorf("Commit after the crash: %v, %v; want done, with nothing written", failed, err)
 	}
-	if err := x.Remove(ctx, share, file, 0, kvstore.RemoveOp{}, nil); !errors.Is(err, errCrashed) {
+	if err := x.Remove(ctx, share, file, 0, metadata.RemoveOp{}, nil); !errors.Is(err, errCrashed) {
 		t.Errorf("Remove after the crash: %v, want errCrashed", err)
 	}
-	if err := x.Clone(ctx, kvstore.CloneOp{}, nil); !errors.Is(err, errCrashed) {
+	if err := x.Clone(ctx, metadata.CloneOp{}, nil); !errors.Is(err, errCrashed) {
 		t.Errorf("Clone after the crash: %v, want errCrashed", err)
 	}
 	if _, err := c.Resume(ctx, share, file); !errors.Is(err, errCrashed) {
@@ -93,7 +93,7 @@ func (c *armGate) After(d time.Duration) <-chan struct{} {
 
 func TestACrashKeepsTheUnsyncedWritesItsVariantKeeps(t *testing.T) {
 	f := New(t, WithSegmentCap(4<<20))
-	_, file := f.FS.Create(t, f.FS.Admin, f.FS.Root, "f", kvstore.Regular(0o644))
+	_, file := f.FS.Create(t, f.FS.Admin, f.FS.Root, "f", metadata.Regular(0o644))
 	write := func(off int64) {
 		t.Helper()
 

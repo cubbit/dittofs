@@ -519,7 +519,7 @@ type Config struct {
 type Records interface {
 	RegisterNode(ctx context.Context, n NodeRecord) error                      // §2.2 step 3: roles and version ranges, refused in the same transaction if an active version lies outside them (RFC 13 §5.5)
 	List(ctx context.Context, kind Kind, after string) iter.Seq2[Record, error] // paged (RFC 16 §3.1)
-	AllSettings(ctx context.Context, after metadata.SettingKey) iter.Seq2[metadata.Setting, error] // every scope's settings in `CFG`'s key order, resumed from a cursor like every listing (RFC 16 §3.1), in kvstore's pages of 256, one read transaction each, for the reconcile (§2.3): on every moved settings generation and on a full run
+	AllSettings(ctx context.Context, after metadata.SettingKey) iter.Seq2[metadata.Setting, error] // every scope's settings in `CFG`'s key order, resumed from a cursor like every listing (RFC 16 §3.1), in metadata's pages of 256, one read transaction each, for the reconcile (§2.3): on every moved settings generation and on a full run
 	Counters(ctx context.Context) (Counters, error)                            // settings, share list, principals, claim generation
 	PutNodeStatus(ctx context.Context, s NodeStatus) error                     // §2.4
 }
@@ -747,9 +747,10 @@ and reads every scope's settings in pages of 256 through `AllSettings` (§2.1), 
 each moved settings generation does too (every `Setting` or `Secret` change and
 every write of `Installation.Join` raise it); what bounds its rate is open (§13). Each page is its own read transaction, so
 a write can land between two, and a walk could then mix two states of the
-store. The reconcile therefore reads `CFGGEN` before the first page, reports only
-that generation as applied, and reads it again after the last page: if it moved,
-it discards the walk and starts it again at the next poll.
+store. The reconcile therefore reads `CFGGEN` before the first page and again
+after the last page: if it moved, it discards the walk and walks again in the
+same pass. The pass reports as applied only the generation it read before
+its first walk, and the next poll reports the newer one.
 
 ### 2.4 What a node reports
 
@@ -1089,9 +1090,10 @@ them and decides nothing about identity:
   hand-over write, before it writes a version; one that also meets a running
   join or rotation is answered `joined`, which a retry cannot clear, rather
   than the retryable `operation_running`. That write is refused `409`
-  `operation_running` while a `join-domain` or a `rotate-machine-password`
-  runs (§4.6), reading the running operations tracked, so no version a running
-  join or rotation did not take becomes current under it. A crash between the
+  `operation_running` while a `join-domain`, a `rotate-machine-password` or a
+  `leave-domain` runs (§4.6), reading the running operations tracked, so no
+  version a running join, rotation or leave did not take becomes current
+  under it. A crash between the
   two writes, or a refusal of the second, leaves an audited version no join
   uses; it derives no key and the secure channel never signs in with it ([RFC 18 §3.5](rfc-18-identity.md#3.5%20NTLMv2),
   as the RFC 18 plan amends it), and the next join or rotation supersedes it. The
@@ -1110,8 +1112,12 @@ them and decides nothing about identity:
   [RFC 18 §3.5](rfc-18-identity.md#3.5%20NTLMv2)'s order
   ([RFC 13 §7](rfc-13-configuration.md#7.%20Secrets)). A rotation is refused
   `409` while a join runs, and a join while a rotation runs, each reading the
-  other's running operations tracked in the write that creates its own. Leaving the domain has
-  no action until RFC 18 defines it. `test-directory` checks that every node reaches the
+  other's running operations tracked in the write that creates its own. `leave-domain` undoes the join, online with an administrator credential held
+  as the join's is, disabling the computer account or deleting it when asked,
+  or offline with none: refused `409` `not_joined` on an installation not
+  joined, and `409` `operation_running` while a join or a rotation runs, and
+  each of those, the scheduled rotation included, while it runs
+  ([RFC 18 §3.5](rfc-18-identity.md#3.5%20NTLMv2)). `test-directory` checks that every node reaches the
   directory the record names, and reports each node's answer. The join's
   state is the installation record's `Join` ([RFC 16 §2.3](rfc-16-metadata-store.md#2.3%20Server-wide%20and%20control-plane%20entities), as the RFC 18 plan
   adds it): the computer account's name and the last rotation, which outlive
@@ -1210,6 +1216,7 @@ this table is all of them:
 | `test-directory` | installation | `admin` | yes | §3.5, [RFC 18 §5.1](rfc-18-identity.md#5.1%20What%20a%20directory%20provides) |
 | `join-domain` | installation | `admin` | yes | §3.5, [RFC 18 §3.5](rfc-18-identity.md#3.5%20NTLMv2) |
 | `rotate-machine-password` | installation | `admin` | yes | §3.5, [RFC 18 §3.5](rfc-18-identity.md#3.5%20NTLMv2) |
+| `leave-domain` | installation | `admin` | yes | §3.5, [RFC 18 §3.5](rfc-18-identity.md#3.5%20NTLMv2) |
 | `cancel` | operation | the role that may start its kind | no | §4.6 |
 
 An operation's `Kind` is an `OpKind`, a closed set read from this table and
@@ -1454,8 +1461,8 @@ against, and every node computes the same digest:
   evidence for keeping each version for a record's life.
 
 **A call that carries or issues a credential keeps no idempotency record.**
-Sign-in, refresh, `POST /auth/password`, `:set-password`, API-token creation and
-`join-domain`, online or offline, **MUST NOT** carry an `Idempotency-Key` — one is refused `400` — and the server
+Sign-in, refresh, `POST /auth/password`, `:set-password`, API-token creation,
+`join-domain` and `leave-domain`, each online or offline, **MUST NOT** carry an `Idempotency-Key` — one is refused `400` — and the server
 records neither their digest nor their answer, so no token, password or digest
 of one is kept anywhere but §5.3's hashes. **Sign-out** carries no
 `Idempotency-Key` either, refused `400` the same way, for another reason: an
@@ -1482,7 +1489,12 @@ its session gone. A retry is a new call:
   new operation ID; while the first join runs, its write is refused `409`
   `operation_running` and the hold ends with the request
   ([RFC 18 §3.5](rfc-18-identity.md#3.5%20NTLMv2), as the RFC 18 plan amends it); once it has ended, the
-  retry starts a second join.
+  retry starts a second join;
+- a retried **`leave-domain`** is refused `409` `operation_running` while the
+  first leave runs, and `409` `not_joined` once the first one's first step has
+  committed; an online one's credential is handed over again under a new
+  operation ID, and the hold ends with the request
+  ([RFC 18 §3.5](rfc-18-identity.md#3.5%20NTLMv2)).
 
 > decision: credential calls are not idempotent, because replaying their answer
 > means storing a usable credential for the record's 24 h, which §5.3's
@@ -1588,7 +1600,7 @@ An error is an `application/problem+json` body (RFC 9457) with these fields:
 name, and the API adds only its own: `unauthenticated`, `forbidden`,
 `generation_mismatch`, `precondition_required`, `idempotency_mismatch`,
 `managed`, `operation_running`, `not_cancellable`, `last_admin`, `not_a_copy`,
-`joined`, `password_change_required`, `throttled`, `starting`, `unavailable`. One component
+`joined`, `not_joined`, `password_change_required`, `throttled`, `starting`, `unavailable`. One component
 error is answered by the API's own code instead of its name: a failed sign-in,
 RFC 18's `ErrLogonFailure`, is `401` `unauthenticated`, so a refused credential
 reads as any other missing or refused token and the body tells no failure
@@ -1602,7 +1614,7 @@ status, and a test proves it total (§12):
 | `401` | no valid token; a failed sign-in (`ErrLogonFailure`) |
 | `403` | the role does not permit the call; a token that may only change its password |
 | `404` | no such resource, or one the caller may not know exists |
-| `409` | the resource's state refuses it: `ErrStale`, `ErrLocked`, `ErrMoving`, `ErrDelay`, a bound setting, a managed record, an operation running, the last admin, a namespace that is not a copy, a joined installation (`joined`) |
+| `409` | the resource's state refuses it: `ErrStale`, `ErrLocked`, `ErrMoving`, `ErrDelay`, a bound setting, a managed record, an operation running, the last admin, a namespace that is not a copy, a joined installation (`joined`), an installation not joined (`not_joined`) |
 | `412`, `428` | §4.4 and §4.5 |
 | `422` | an idempotency key reused with another request |
 | `429` | sign-in throttled (§5.3), code `throttled`, so `api_sign_ins_total` counts it as that result |
@@ -2210,9 +2222,11 @@ in `e2e`, their Kerberos flavours in `e2e/kerberos`. No suite runs yet the multi
    `scan_above` case for the pass, and its `walk` case, either passing 100 ms
    brings the index back. The walk's own progress is unmeasured too: while writes
    raise the settings generation faster than a walk of many pages ends, §2.3 discards every walk and
-   the node's reconciled position stops until the writes pause. Whether the
-   restarts are bounded, and what a bounded walk falls back to, is open: one read
-   transaction over every page runs into the age past which a store aborts a
+   the node's reconciled position stops until the writes pause; since the walk
+   is taken again in the same pass, the share pass and the other positions wait
+   with it. Whether the restarts are bounded, and what a bounded walk falls back
+   to, is open: one read transaction over every page runs into the age past
+   which a store aborts a
    transaction ([RFC 16 §4.1](rfc-16-metadata-store.md#4.1%20One%20small%20interface%20per%20backend), `Limits`).
 
 ## Appendix A — prior art

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"slices"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
 	"github.com/cubbit/dittofs/pkg/journal/internal/readretry"
+	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 	"github.com/cubbit/dittofs/pkg/journal/internal/unread"
 )
 
@@ -39,6 +41,13 @@ type segmentScan struct {
 	ID      core.SegmentID
 	Records []index.Record
 	Aside   []asideRecord
+
+	// Gone marks a segment whose file answered gone at its first read —
+	// retired, recycled or unlinked between its listing and its scan. A
+	// fold beside a running journal reads one; an open cannot, for the
+	// attach pass is the directory's only linker. A gone scan holds no
+	// facts, and every later phase skips it: nothing it reads exists.
+	Gone bool
 
 	// Resynced is the walk's resync count contribution: a RangeBad range
 	// directly followed by an attached record counts the scan once, however
@@ -106,13 +115,21 @@ type segmentScan struct {
 // reads take. A read the bound did not clear comes back as itself: the
 // range the reader collected answers the open, never a verdict these bytes
 // never earned.
+//
+// scan marks the adapter the scan's record walk reads through: its windows
+// are refused on by the run they fail in (reader.ScanAt), where the footer
+// and trailer reads of the same segment name the one structure they read.
 type readerAt struct {
 	rd   *reader
 	name string
+	scan bool
 }
 
 // ReadAt reads len(p) bytes at off through the bound, as io.ReaderAt.
 func (a readerAt) ReadAt(p []byte, off int64) (int, error) {
+	if a.scan {
+		return a.rd.ScanAt(a.name, p, off)
+	}
 	return a.rd.ReadAt(a.name, p, off)
 }
 
@@ -161,7 +178,7 @@ func scanSegment(rd *reader, identity core.JournalID, info SegmentInfo) (segment
 		// slot exists, so the scan is empty and the tail phases judge it.
 		return sc, nil
 	}
-	walk, werr := format.ScanSegmentHeaders(readerAt{rd: rd, name: format.SegmentName(info.ID)},
+	walk, werr := format.ScanSegmentHeaders(readerAt{rd: rd, name: format.SegmentName(info.ID), scan: true},
 		size, identity, info.ID)
 	sc.End = walk.End
 	sc.Sealed = walk.Sealed
@@ -417,6 +434,15 @@ func asideBody(rd *reader, identity core.JournalID, h format.RecordHeader) (form
 		if isContextErr(rerr) {
 			return format.RecordBody{}, rerr
 		}
+		// A hold is for a device fault: a caller-side refusal — a segment
+		// gone, a descriptor refused — answers as itself, held by nobody,
+		// for the caller whose fold raced a reclamation reads the refusal
+		// and its own withholder, rather than a record the seam never
+		// returned. Anything the device did refuse holds the record
+		// unread below, as the open's rule does.
+		if segmentGoneClass(rerr) || errors.Is(rerr, segment.ErrNoDescriptor) {
+			return format.RecordBody{}, rerr
+		}
 		rd.hold(asideUnread(h))
 		return format.RecordBody{}, errHeldUnread
 	}
@@ -436,6 +462,9 @@ func asideUnread(h format.RecordHeader) unread.Ref {
 		Kind:         unreadKindFor(h.Kind),
 		File:         h.File,
 		Tag:          h.Tag,
+		Record:       h.Kind,
+		Seq:          h.Seq,
+		Version:      h.Version,
 	}
 }
 
@@ -458,8 +487,13 @@ func cloneSpec(rd *reader, identity core.JournalID, h format.RecordHeader) (*cor
 		// A read the bound did not clear holds the record unread — the
 		// cancellation's own error alone is returned, for it is the
 		// caller's, never a verdict over bytes the bound never returned,
-		// held or judged.
+		// held or judged. A caller-side refusal — a segment gone, a
+		// descriptor refused — answers as itself the same way asideBody's
+		// does, held by nobody.
 		if isContextErr(rerr) {
+			return nil, rerr
+		}
+		if segmentGoneClass(rerr) || errors.Is(rerr, segment.ErrNoDescriptor) {
 			return nil, rerr
 		}
 		rd.hold(asideUnread(h))
@@ -677,9 +711,23 @@ func rebuildIndex(ctx context.Context, rd *reader, identity core.JournalID, own 
 				onScanStart(own[i].ID)
 			}
 			srd := newReader(wctx, rd.fs, rd.clk, rd.log)
+			srd.acked = rd.acked
 			defer func() { _ = srd.Close() }()
 			workers[i] = srd
 			scans[i], errs[i] = readSegment(srd, identity, own[i], named, forceScan)
+			if segmentGoneErr(errs[i]) {
+				// The segment left the set under the fold: no facts of it
+				// exist anywhere a later phase reads, so its answer is a
+				// gone scan, never the open's refusal of a file that is
+				// nobody's to read. The reads the failing scans made
+				// collected nothing — a gone file is no unreadable range,
+				// and a range naming a retired segment would answer a
+				// later error path with an id nothing holds — so the
+				// reader's collections of the attempt are dropped with it.
+				srd.unread = nil
+				srd.held = nil
+				scans[i], errs[i] = segmentScan{ID: own[i].ID, Gone: true}, nil
+			}
 			if errs[i] != nil {
 				cancel() // the running workers answer their next read at the context's error
 			}
@@ -699,6 +747,7 @@ func rebuildIndex(ctx context.Context, rd *reader, identity core.JournalID, own 
 		}
 		rd.unread = append(rd.unread, srd.Unreadable()...)
 		rd.held = append(rd.held, srd.Held()...)
+		rd.ackedHit = append(rd.ackedHit, srd.AckedUnnamed()...)
 	}
 
 	// A segment's refusal or the context's error answers the phase: nothing
@@ -870,6 +919,14 @@ func rebuildIndex(ctx context.Context, rd *reader, identity core.JournalID, own 
 	out.ScanResyncs = resyncs
 	out.ByCatalog = byCatalog
 	return out, ks.kindResults, tl, nil
+}
+
+// segmentGoneErr reports whether err is the answer of a segment that left
+// the directory — its file gone or its id closed for reclamation — which
+// the fold beside a running journal reads as a segment holding no facts.
+// An open never meets one: the attach pass is its directory's only linker.
+func segmentGoneErr(err error) bool {
+	return err != nil && (errors.Is(err, segment.ErrSegmentGone) || errors.Is(err, fs.ErrNotExist))
 }
 
 // isContextErr reports a cancellation or a deadline, the errors a worker

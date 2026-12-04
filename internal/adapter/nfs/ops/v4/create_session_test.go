@@ -130,6 +130,16 @@ func (n *node) withPool(ceiling int64) *resources.Budget {
 	return b
 }
 
+// withClock is withPool over the clock the test drives, so the renewals the
+// registry counts move only when the test advances it.
+func (n *node) withClock(clk protocol.Clock) *resources.Budget {
+	b := resources.NewBudget("sessions", 1<<30)
+	n.sessions = protocol.NewSessions(&resources.Budgets{Connection: b}, clk, &counter{})
+	n.h.Sessions = n.sessions
+
+	return b
+}
+
 // request is a COMPOUND's request on a connection, with the connection's
 // session list.
 func request(call vfs.Call, bound *protocol.Bound) *core.Request {
@@ -157,6 +167,9 @@ func (n *node) createOn(t *testing.T, r *core.Request, a ask, x adaptertest.Expe
 var (
 	builds = adaptertest.Expect{Completes: true}
 	refuse = adaptertest.Expect{}
+	// renews names a SEQUENCE the client's first past its renewal interval,
+	// whose claim calls the service's Renew once.
+	renews = adaptertest.Expect{Call: vfs.OpRenew}
 )
 
 // propose runs EXCHANGE_ID as call and answers the client and the sequence
@@ -430,6 +443,22 @@ func TestCreateSessionRetryAfterAddSessionFails(t *testing.T) {
 	if !n.sessions.Holds(cl) {
 		t.Error("the resend built no session")
 	}
+
+	// The resend built over the record the first request's Connect wrote, so
+	// the proposal that request left held is spent: it and its charge go, and
+	// the pool holds what one session built at the first try holds.
+	if _, ok := n.sessions.Confirm(cl); ok {
+		t.Error("the spent proposal is held after the resend built the session")
+	}
+
+	// plainAsk's one slot caches 4 KiB.
+	if want := int64(sessionBytes + slotBytes + 4096); pool.Reserved() != want {
+		t.Errorf(
+			"the pool holds %d after the resend, want the %d of one session",
+			pool.Reserved(),
+			want,
+		)
+	}
 }
 
 // A client record that changes under every decision is read again at most
@@ -563,8 +592,9 @@ func TestCreateSessionSameNodeRace(t *testing.T) {
 }
 
 // A client record that is gone when the back channel registers its callbacks
-// is recreated by that Connect with the bytes the call holds: the owner's next
-// EXCHANGE_ID reads them, so they hold the record's sequence ID and reply.
+// is not recreated by that Connect: the call holds its client ID, which no
+// record has, so CREATE_SESSION is answered stale client and no record, and no
+// new client ID, is made for the name, and the session it built ends.
 func TestCreateSessionRecordGoneBeforeTheBackChannel(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	n := newNode(t, rn, 7)
@@ -594,25 +624,43 @@ func TestCreateSessionRecordGoneBeforeTheBackChannel(t *testing.T) {
 
 	hold.Release()
 
-	if err := <-done; err != nil {
-		t.Fatalf("CREATE_SESSION answered %v, want the session", err)
+	if err := <-done; !errors.Is(err, &vfs.StateError{Kind: vfs.StateStaleClient}) {
+		t.Fatalf("CREATE_SESSION answered %v, want stale client", err)
 	}
 
-	got := n.do(t, plain(rn), args("c1", verifier2, 0, spNone()))
-	wantStatus(t, got, statusOK)
-
-	if f := field(got, offSeq); f != 7 {
-		t.Errorf("EXCHANGE_ID answered sequence %d, want 7: the record's own", f)
+	_, found, _, err := rn.Mem.ClientByName(t.Context(), plain(rn), vfs.ProtocolNFSv4, []byte("c1"))
+	if err != nil || found {
+		t.Errorf("after the refused Connect: found %v, %v; want no record", found, err)
 	}
 
-	rec, err := rn.Mem.Record(t.Context(), plain(rn), clientID(got))
-	if err != nil {
-		t.Fatal(err)
+	if n.sessions.Holds(cl) {
+		t.Error("the client's session outlived its record, want it ended")
+	}
+}
+
+// Another principal's CREATE_SESSION over a live client's ID is refused when
+// its callbacks register, and leaves the sessions of that client alone.
+func TestCreateSessionOfAnotherPrincipalKeepsTheSessions(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	n := newNode(t, rn, 7)
+	cl := n.confirmed(t, plain(rn), "c1", 5)
+	wantCreated(t, n.create(t, plain(rn), plainAsk(cl, 6), builds))
+
+	a := plainAsk(cl, 7)
+	a.flags = flagConnBackChan
+	a.sec = [][]byte{secNone()}
+
+	_, err := n.h.CreateSession(
+		t.Context(),
+		request(alice(t, rn), new(protocol.Bound)),
+		decodeAsk(t, a),
+	)
+	if !errors.Is(err, &vfs.StateError{Kind: vfs.StateClientInUse}) {
+		t.Fatalf("CREATE_SESSION answered %v, want client in use", err)
 	}
 
-	if d := decodeRecord(t, clientID(got), rec.Adapter); d.NFS4.SessionSeq != 6 ||
-		len(d.NFS4.SessionReply) == 0 {
-		t.Errorf("the recreated record holds %+v, want sequence 6 and its reply", d.NFS4)
+	if !n.sessions.Holds(cl) {
+		t.Error("another principal's refused call ended the client's sessions")
 	}
 }
 
@@ -853,7 +901,7 @@ func TestCreateSessionRefusesV40Clients(t *testing.T) {
 		Protocol: vfs.ProtocolNFSv4,
 		Name:     []byte("c40b"),
 		Boot:     boot1Minor0,
-		Recovery: recoverStatus,
+		Recovery: vfs.RecoverStatus,
 	}
 
 	p, err := rn.Mem.Propose(t.Context(), plain(rn), info)
@@ -892,8 +940,8 @@ func TestCreateSessionRecordsRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if rec.Recovery != recoverStatus {
-		t.Errorf("the record's recovery is %v, want %v", rec.Recovery, recoverStatus)
+	if rec.Recovery != vfs.RecoverStatus {
+		t.Errorf("the record's recovery is %v, want %v", rec.Recovery, vfs.RecoverStatus)
 	}
 }
 
@@ -1135,7 +1183,7 @@ func TestCreateSessionClosedList(t *testing.T) {
 	got = n.createOn(t, request(plain(rn), open), plainAsk(cl, seq), refuse)
 
 	if ids := open.IDs(); len(ids) != 0 {
-		t.Errorf("a replay bound %x, want none: only a build binds", ids)
+		t.Errorf("a replay with no back channel bound %x, want none", ids)
 	}
 
 	_ = got
@@ -1218,4 +1266,54 @@ func encodeRes(t *testing.T, r createSessionRes) []byte {
 	}
 
 	return buf.B
+}
+
+// A CREATE_SESSION that fails after its session was made takes the session
+// back with its limiter: the client's first session never came to be, so
+// nothing of the client stays in the registry, and the resend builds one
+// session and one limiter. The limiter of a client nothing used reads as a
+// fresh one on the wire, so the registry's count is read.
+func TestCreateSessionFailureLeavesNoLimiter(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		arm  func(rn *adaptertest.Runner)
+	}{
+		{"the confirm fails", func(rn *adaptertest.Runner) {
+			rn.Faults.Fail(vfs.OpConnect, &vfs.Delay{Cause: vfs.DelayResources})
+		}},
+		{"the record is not stored", func(rn *adaptertest.Runner) {
+			rn.Faults.Fail(vfs.OpAddSession, &vfs.Delay{Cause: vfs.DelayResources})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rn := adaptertest.NewRunner(t)
+			n := newNode(t, rn, 7)
+			cl, seq := n.propose(t, plain(rn), "c1")
+
+			tc.arm(rn)
+			wantStatus(t, n.create(t, plain(rn), plainAsk(cl, seq), builds), statusDelay)
+
+			if got := n.sessions.Limiters(); got != 0 {
+				t.Errorf("the registry holds %d limiters after the failure, want 0", got)
+			}
+
+			wantCreated(t, n.create(t, plain(rn), plainAsk(cl, seq), builds))
+
+			if got := n.sessions.Limiters(); got != 1 {
+				t.Errorf("the registry holds %d limiters after the resend, want 1", got)
+			}
+		})
+	}
+}
+
+// CREATE_SESSION naming the client ID of an NLM record is NFS4ERR_STALE_CLIENTID,
+// not a server fault from reading adapter bytes it does not hold.
+func TestCreateSessionNamingAnNLMRecord(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	n := newNode(t, rn, 7)
+	call := plain(rn)
+	id := seedNLM(t, rn, call)
+
+	wantStatus(t, n.create(t, call, plainAsk(id, 1), refuse), statusStaleClient)
+	n.sawOps(t)
 }

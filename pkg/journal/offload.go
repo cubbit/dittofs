@@ -2,7 +2,11 @@ package journal
 
 import (
 	"context"
+	"fmt"
 	"io"
+
+	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/datapath"
 )
 
 // Offer is a frozen view of one file's dirty content, taken when an offload
@@ -21,9 +25,10 @@ type Offer struct {
 	// Offered reads the offered bytes at file offsets, for as long as the
 	// callback runs. A read outside the offered extents fails with
 	// ErrNotOffered, and one after the callback returns with ErrOfferEnded,
-	// rather than returning other bytes. It returns no unverified byte: before
-	// it returns any byte of a record it verifies the record's whole payload,
-	// and a record that does not verify fails the read with ErrCorrupt.
+	// rather than returning other bytes. It returns no byte it has not
+	// verified: before it returns any byte of a record it verifies the
+	// record's whole payload, and a record that does not verify fails the
+	// read with ErrCorrupt.
 	Offered io.ReaderAt
 }
 
@@ -53,8 +58,21 @@ type Capture struct {
 
 // Offload offers the dirty content of file id at or below through, and marks
 // exactly the extents reported offloaded. It is OffloadMany over one Capture.
+// A file gated by an unread content record above through answers ErrUnreadable
+// and its callback is never called, as Sync naming it does: no offload of the
+// file is made until the record reads (RFC 28 section 3.3).
 func (h *Handle) Offload(ctx context.Context, id FileID, through Version, limit, widen int64, fn func(ctx context.Context, o Offer, report func(offloaded []Extent) error) error) error {
-	return ErrNotImplemented
+	return h.OffloadMany(ctx, []Capture{{ID: id, Through: through}}, limit, widen, func(ctx context.Context, offers []Offer, report func(id FileID, offloaded []Extent) error) error {
+		if len(offers) == 0 {
+			// The one captured file was gated whole: nothing was offered,
+			// so fn has no offer to run over.
+			return fmt.Errorf("%w: file %x holds an unread record", ErrUnreadable, id.Bytes())
+		}
+		o := offers[0]
+		return fn(ctx, o, func(offloaded []Extent) error {
+			return report(o.ID, offloaded)
+		})
+	})
 }
 
 // OffloadMany offers the dirty content of the captured files in one callback,
@@ -70,7 +88,10 @@ func (h *Handle) Offload(ctx context.Context, id FileID, through Version, limit,
 // content. A version at or below Through whose stamp was lost is offered with
 // Stamped false, never skipped: skipping it would keep it from ever being
 // released, and the headroom whose exhaustion refused the stamp would never
-// come back.
+// come back. A file an unread content record above its Through gates carries
+// no offer: its offload stops alone (RFC 28 section 3.3) while the call
+// offers and syncs the rest, so a caller must handle a capture its offers do
+// not name — as Offload answers the same gate with ErrUnreadable.
 //
 // What is offered: extents whose offloaded bit is unset, in offset order,
 // until the next would pass limit, the bound on the dirty bytes offered across
@@ -89,10 +110,12 @@ func (h *Handle) Offload(ctx context.Context, id FileID, through Version, limit,
 // of a file holding n, never scanning the file's other extents. It intersects
 // what it is given with what was offered and nothing more: an extent not
 // offered is rejected with ErrNotOffered; a neighbour, or an extent superseded
-// or removed meanwhile, marks nothing. It appends an offloaded record and
-// returns that append's error, marking nothing on failure; below half the
-// reserved headroom it appends none. After fn returns, report fails with
-// ErrOfferEnded.
+// or removed meanwhile, marks nothing. It appends one offloaded record per
+// mark it will make — marks that touch stay separate, marks of one list
+// that overlap merge into one — and returns that append's error, marking
+// nothing on failure; below half the reserved headroom, and on a read-only
+// journal, it appends none and marks in memory alone. After fn returns,
+// report fails with ErrOfferEnded.
 //
 // Once fn has been called, the call returns fn's error, possibly wrapped, or
 // nil: every append happened inside report.
@@ -105,7 +128,34 @@ func (h *Handle) Offload(ctx context.Context, id FileID, through Version, limit,
 // marked, whatever fn returns, and the error fn returns covers only what was
 // not reported. No lock is held while fn runs.
 func (h *Handle) OffloadMany(ctx context.Context, files []Capture, limit, widen int64, fn func(ctx context.Context, offers []Offer, report func(id FileID, offloaded []Extent) error) error) error {
-	return ErrNotImplemented
+	caps := make([]datapath.Capture, len(files))
+	for i, f := range files {
+		caps[i] = datapath.Capture{ID: f.ID, Through: f.Through}
+	}
+	return h.j.core.OffloadMany(ctx, h.s, caps, limit, widen, func(ctx context.Context, offers []datapath.Offer, report func(id core.FileID, offloaded []core.Extent) error) error {
+		pubs := make([]Offer, len(offers))
+		for i, o := range offers {
+			pubs[i] = offerFrom(o)
+		}
+		return fn(ctx, pubs, report)
+	})
+}
+
+// offerFrom is the core's offer as the public shape carries it: the value
+// fields are one type through the aliases this package re-exports, so only
+// the extents carry over element by element.
+func offerFrom(o datapath.Offer) Offer {
+	pub := Offer{
+		ID: o.ID, Neighbours: o.Neighbours,
+		Oldest: o.Oldest, Newest: o.Newest, Offered: o.Offered,
+	}
+	for _, d := range o.Dirty {
+		pub.Dirty = append(pub.Dirty, OfferedExtent{Extent: d.Extent, Version: d.Version, Cut: d.Cut, Stamped: d.Stamped})
+	}
+	for _, s := range o.Superseded {
+		pub.Superseded = append(pub.Superseded, OfferedExtent{Extent: s.Extent, Version: s.Version, Cut: s.Cut, Stamped: s.Stamped})
+	}
+	return pub
 }
 
 // MarkOffloaded sets the offloaded bit of the held extents of file id that
@@ -138,6 +188,39 @@ func (h *Handle) Unmark(ctx context.Context, id FileID, extents []Extent) error 
 	return h.j.core.Unmark(ctx, h.s, id, extents)
 }
 
+// DropSuperseded drops the held extents of file id that extents names whose
+// content version is at or below through, so a write made after the caller
+// chose them is kept, each as a loss of reason acknowledged whose record
+// carries the synced flag (RFC 1 section 3.3). The engine calls it after an
+// operator acknowledges a range nothing names, for the held extents metadata
+// cannot show current (RFC 28 section 3.3).
+//
+// Where extents names only part of a record, the part kept is first copied,
+// as a repack of the record's segment, and the copy made durable; only then
+// is the loss record of the dropped part written, by the copy that retires
+// the segment, before the unlink. The drop works one source segment at a
+// time, so each segment gives back the repack reserve its copies spent.
+//
+// It returns in pending what it has not dropped: the extents of a call an
+// error interrupted — those whose loss is registered and not yet written
+// among them — and those in a segment an unread record pins, which is not
+// repacked. Each file with a pending extent is made unread — every read of
+// it fails — until a later call drops those extents, whether or not the
+// pinning record has read meanwhile. A repeat of a drop already done changes
+// nothing.
+//
+// The unread state is the file's, set and cleared by each call over the
+// extents that call names, and it lives in this process alone. So the caller
+// passes a file's whole pending set in one call — a call over part of it
+// clears the state while the rest is still pending — and, after any restart,
+// repeats that call before the file serves.
+func (h *Handle) DropSuperseded(ctx context.Context, id FileID, extents []Extent, through Version) (pending []Extent, err error) {
+	if err := h.readOnly(); err != nil {
+		return extents, err
+	}
+	return h.j.core.DropSuperseded(ctx, h.s, id, extents, through)
+}
+
 // Release stops holding extents of file id. It is how content is evicted, and
 // it is all or nothing: if any named extent's offloaded bit is unset, it fails
 // with a NotOffloadedError listing them, and releases nothing. The caller
@@ -152,10 +235,7 @@ func (h *Handle) Unmark(ctx context.Context, id FileID, extents []Extent) error 
 // splitting a held extent would pass the index's cap on what removals add. It
 // takes the file append domain.
 func (h *Handle) Release(ctx context.Context, id FileID, extents []Extent) error {
-	if err := h.readOnly(); err != nil {
-		return err
-	}
-	return ErrNotImplemented
+	return h.j.core.Release(ctx, h.s, id, extents)
 }
 
 // readOnly is the core's read-only refusal (see Core.ReadOnlyRefusal for

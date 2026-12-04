@@ -1,0 +1,21 @@
+name: Journal-grade TMPDIR
+description: >
+  Mount an ext4 image at /j and point TMPDIR at it for the job's later steps.
+  The runner's disks are all mounted nobarrier, which the journal's platform
+  check refuses, so every test that starts a journal under TMPDIR would skip.
+  An ext4 image mounted with the default options passes the check. It proves
+  the code paths run, not durability: the image file sits on the nobarrier disk.
+
+runs:
+  using: composite
+  steps:
+    - name: Mount a journal-grade temp directory
+      shell: bash
+      run: |
+        img="$RUNNER_TEMP/journal.img"
+        truncate -s 12G "$img"
+        mkfs.ext4 -q -F "$img"
+        sudo mkdir -p /j
+        sudo mount -o loop "$img" /j
+        sudo chown "$(id -u):$(id -g)" /j
+        echo "TMPDIR=/j" >> "$GITHUB_ENV"

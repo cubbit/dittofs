@@ -2,7 +2,11 @@ package bootstrap
 
 import (
 	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -243,6 +247,9 @@ var serviceLinkRows = []struct {
 	{"DITTOFS_API_SERVICE_HOST", "::1", true},
 	{"DITTOFS_API_SERVICE_HOST", "::", true},
 	{"DITTOFS_API_SERVICE_HOST", "fd00:0:0::a", true},
+	{"DITTOFS_API_SERVICE_HOST", "::1.2.3.4", true},
+	{"DITTOFS_METRICS_PORT", "tcp://[::1.2.3.4]:80", true},
+	{"DITTOFS_METRICS_PORT", "tcp://0.0.0.0:1", true},
 	{"DITTOFS_API_PORT_80_TCP_ADDR", "10.0.0.5", true},
 	{"DITTOFS_API_PORT_80_TCP_ADDR", "fd00::a", true},
 	{"DITTOFS_API_PORT_80_TCP_ADDR", "10.0.0.5:80", false},
@@ -552,4 +559,75 @@ func TestServiceLinkDoesNotHideADeclaredName(t *testing.T) {
 			envSetting,
 		)
 	}
+}
+
+// No name the program reads outside the declared keys fits a service link
+// form: the scan passes a pair of a link's shape before it reads anything
+// else, so a name read by a Getenv elsewhere, or an allowed or provisional
+// name, that fits a form would be read while the scan let a link's value
+// through. Every DITTOFS_ name in a string literal of the non-test Go files
+// of the program's module is taken as one the program may read; a module
+// of its own, such as the operator that writes a pod's variables, is
+// another program.
+func TestNoReadNameIsAServiceLinkName(t *testing.T) {
+	t.Parallel()
+
+	root := driftRepositoryRoot(t)
+	files := gitFiles(t, root, "*.go")
+
+	var modules []string
+
+	for _, mod := range gitFiles(t, root, "*go.mod") {
+		if dir := filepath.Dir(mod); dir != "." {
+			modules = append(modules, dir+"/")
+		}
+	}
+
+	names := slices.Concat(allowedEnvNames, provisionalEnvNames)
+	read := 0
+
+	for _, file := range files {
+		inModule := slices.ContainsFunc(modules, func(dir string) bool {
+			return strings.HasPrefix(file, dir)
+		})
+
+		if inModule || strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+
+		src, err := os.ReadFile(filepath.Join(root, file))
+		if err != nil {
+			t.Fatalf("read %s: %v", file, err)
+		}
+
+		names = append(names, goLiteralNames(src)...)
+		read++
+	}
+
+	if read == 0 {
+		t.Fatal("no Go file read")
+	}
+
+	for _, name := range names {
+		for _, form := range serviceLinkForms {
+			if form.name.MatchString(name) {
+				t.Errorf("the read name %q fits the service link form %v", name, form.name)
+			}
+		}
+	}
+}
+
+// gitFiles lists the tracked files under root that match pattern.
+func gitFiles(t *testing.T, root, pattern string) []string {
+	t.Helper()
+
+	cmd := exec.Command("git", "ls-files", "-z", "--", pattern)
+	cmd.Dir = root
+
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git ls-files %s: %v", pattern, err)
+	}
+
+	return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
 }

@@ -16,8 +16,8 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -96,7 +96,7 @@ func (u *unit) answered(t *testing.T, what string, errc <-chan error) (err error
 }
 
 // cloneFn answers a clone's phase 1 in place of the store, next.
-type cloneFn func(ctx context.Context, next engine.Existence, op kvstore.CloneOp, pending []kvstore.PendingOp) error
+type cloneFn func(ctx context.Context, next engine.Existence, op metadata.CloneOp, pending []metadata.PendingOp) error
 
 // cloneHook is the store with its clones' phase 1 answered by f.
 type cloneHook struct {
@@ -104,7 +104,7 @@ type cloneHook struct {
 	f cloneFn
 }
 
-func (x cloneHook) Clone(ctx context.Context, op kvstore.CloneOp, pending []kvstore.PendingOp) error {
+func (x cloneHook) Clone(ctx context.Context, op metadata.CloneOp, pending []metadata.PendingOp) error {
 	return x.f(ctx, x.Existence, op, pending)
 }
 
@@ -290,7 +290,7 @@ func TestACloneReservesItsCopiesAndWritesThemAboveItsVersion(t *testing.T) {
 func TestTheGuardKeepsACloneOutOfEveryBatch(t *testing.T) {
 	entered, hold := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	u := clonedUnit(t, onClone(func(ctx context.Context, next engine.Existence, op kvstore.CloneOp, pending []kvstore.PendingOp) error {
+	u := clonedUnit(t, onClone(func(ctx context.Context, next engine.Existence, op metadata.CloneOp, pending []metadata.PendingOp) error {
 		once.Do(func() { close(entered); <-hold })
 		return next.Clone(ctx, op, pending)
 	}))
@@ -537,7 +537,7 @@ type refusingClone struct {
 	entered, hold chan struct{}
 }
 
-func (x *refusingClone) clone(ctx context.Context, next engine.Existence, op kvstore.CloneOp, pending []kvstore.PendingOp) error {
+func (x *refusingClone) clone(ctx context.Context, next engine.Existence, op metadata.CloneOp, pending []metadata.PendingOp) error {
 	if x.calls.Add(1) == 2 && x.hold != nil {
 		close(x.entered)
 		<-x.hold
@@ -547,7 +547,7 @@ func (x *refusingClone) clone(ctx context.Context, next engine.Existence, op kvs
 			return x.err
 		}
 		// A store refusal, as the store answers one: a clone of nothing.
-		return next.Clone(ctx, kvstore.CloneOp{}, nil)
+		return next.Clone(ctx, metadata.CloneOp{}, nil)
 	}
 	return next.Clone(ctx, op, pending)
 }
@@ -608,7 +608,7 @@ type gatedCommit struct {
 	overtaken     atomic.Bool // cloned answered true when the held commit returned
 }
 
-func (x *gatedCommit) commit(ctx context.Context, next engine.Existence, p []kvstore.PendingExistence, marks *kvstore.MarksWrite) (map[entity.FileID]error, error) {
+func (x *gatedCommit) commit(ctx context.Context, next engine.Existence, p []metadata.PendingExistence, marks *metadata.MarksWrite) (map[entity.FileID]error, error) {
 	if !x.on.CompareAndSwap(true, false) {
 		return next.Commit(ctx, p, marks)
 	}
@@ -672,7 +672,7 @@ func TestAClonesPhase1SyncsWhatItCommits(t *testing.T) {
 	var dst entity.FileID
 	var durable atomic.Bool // the destination was durable when the store's Clone was called
 	var h *hookedHandle
-	u, h = clonedHookedUnit(t, onClone(func(ctx context.Context, next engine.Existence, op kvstore.CloneOp, pending []kvstore.PendingOp) error {
+	u, h = clonedHookedUnit(t, onClone(func(ctx context.Context, next engine.Existence, op metadata.CloneOp, pending []metadata.PendingOp) error {
 		durable.Store(u.j.Durable(journal.NewFileID(dst)))
 		return next.Clone(ctx, op, pending)
 	}))
@@ -779,7 +779,7 @@ func TestAWriteInFlightDuringPhase1IsClaimed(t *testing.T) {
 	called := make(chan struct{}) // closed once the store's Clone returned
 	h := &probeHandle{targeted: make(chan struct{}), goClone: make(chan struct{}), staged: make(chan struct{}), goWrite: make(chan struct{})}
 	u := clonedUnitWith(t, unitConfig{
-		deps: []func(*engine.Deps){onClone(func(ctx context.Context, next engine.Existence, op kvstore.CloneOp, pending []kvstore.PendingOp) error {
+		deps: []func(*engine.Deps){onClone(func(ctx context.Context, next engine.Existence, op metadata.CloneOp, pending []metadata.PendingOp) error {
 			defer close(called)
 			return next.Clone(ctx, op, pending)
 		})},
@@ -872,7 +872,7 @@ func TestAnAllocationBeforeAFarCloneIsAHole(t *testing.T) {
 	src := u.committedFile(t, "src", fill(mib, 's'))
 	dst := u.create(t, "dst")
 	release, answer := u.heldBeforePhase1(t, h, src, dst, vfserr.Extent{DstOff: 8 * mib, Len: mib})
-	sp, err := u.e.Allocation(t.Context(), u.share.ID, dst, 0)
+	sp, err := u.e.Allocation(t.Context(), u.share.ID, dst, 0, 0)
 	if err != nil || sp.Class != entity.Hole || sp.Offset != 0 || sp.End() != 8*mib {
 		t.Errorf("an allocation from 0 of the destination: %+v, %v; want a hole up to 8 MiB", sp, err)
 	}
@@ -909,7 +909,7 @@ func TestACopyPastItsReservationIsRetried(t *testing.T) {
 // A phase 1 failing on a conflict is retried without being logged as a
 // refusal, and the clone completes.
 func TestAConflictedClonePhase1IsRetriedQuietly(t *testing.T) {
-	x := &refusingClone{err: errors.Join(kvstore.ErrConflict, context.DeadlineExceeded)}
+	x := &refusingClone{err: errors.Join(metadata.ErrConflict, context.DeadlineExceeded)}
 	x.left.Store(1)
 	var logged lockedBuffer
 	u := clonedUnit(t, onClone(x.clone), func(d *engine.Deps) { d.Logger = slog.New(slog.NewTextHandler(&logged, nil)) })

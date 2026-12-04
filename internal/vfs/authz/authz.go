@@ -10,9 +10,9 @@ import (
 	"errors"
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -39,7 +39,7 @@ const (
 
 // Authz decides through the store and emits what the audit policy selects.
 type Authz struct {
-	Files  kvstore.Files
+	Files  metadata.Files
 	Policy func(vfs.ShareID) Policy               // nil: every share's is AuditOff
 	Emit   func(context.Context, vfs.AccessEvent) // never waits
 }

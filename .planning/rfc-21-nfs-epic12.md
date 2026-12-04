@@ -30,8 +30,9 @@ and its `CLOSE` (T9.6); **E8**'s session registry, which holds each session's fo
 count, `Session.Fore.Slots` (T8.4), its `SEQUENCE`, whose `Route` resolves `r.Call.Session` (T8.5),
 and A1's runner change with the session's budget, its `Grant` (T8.7); **E3**'s scripted client (T3.2) and **E7**'s
 resolution of a `Claimed` caller (T7.1), for the loopback rows, which also need **S4**.
-**Blocks:** E16, which runs this epic's rows on the composed node, the steps that need a clone
-the engine really runs among them, and RFC 21 §13's "§9.3 NFSv4.2" row with xfstests.
+**Blocks:** E14's T14.4, which needs T12.7; E16, which runs this epic's rows on the composed node,
+the steps that need a clone the engine really runs among them, and RFC 21 §13's "§9.3 NFSv4.2" row
+with xfstests.
 
 ---
 
@@ -127,7 +128,8 @@ its call sites in the operations RFC 21 §9.3 lists; the hold a held call carrie
 - **S0**, the shared test pieces of the RFC 22 implementation plan's epic 2: `vfstest.Mutations`
   keeping each call's reference and answer, `adaptertest/golden`.
 - **S2**, NFS's test foundations in CI, after E2 and S0: what this epic starts from.
-- **S4**, an NFSv4.1 session over loopback, after E3, E5 and E8.
+- **S4**, an NFSv4.1 session over loopback, after E8's T8.8, which needs E3's T3.2, E5's T5.4, T5.8
+  and T5.9, and E8's T8.6 and T8.7.
 - **S5**, the composed in-process node, on which E16 runs the rows this epic cannot.
 - **E11**, NLM, NSM and the datagram path, whose amendments share batch two's RFC pull requests.
 
@@ -305,8 +307,7 @@ subtasks and tests can cite them.
   before it, `off + limit` is answered with `eof` clear, so the store stops looking (0 for no
   limit, which `SEEK` passes), in RFC 17 §3.1 and §5.2, and T12.1 changes the service to match, so
   `SEEK` stays one `Seek`. No marker: the rule is RFC 17's. The limit passes the engine's
-  `Allocation` on its way to the store's, whose RFC 8 and RFC 6 signatures take none yet; RFC 17
-  §10 lists that gap for their owners.
+  `Allocation` on its way to the store's, both of which take it (RFC 8 §7.6, RFC 6 §10.1).
   An `sa_what` other than data or hole is `NFS4ERR_UNION_NOTSUPP`, as RFC 7862 has it (from
   memory). Prior art: knfsd sets the end flag when the answered offset equals the inode's size
   (from memory).
@@ -501,8 +502,8 @@ pkg/engine/
   and E9's extension the rest once it lands, with no change here. Also batch two's RFC 17 pull
   request, for `Seek`'s `eof` (D4, §9 point 7).
 - **Covers:** R1, R2, R3, R4, R28, R29, R30, R31, R36.
-- **Deliverables:** `wirerange.go`'s `wireRange` (D12), which `SEEK` and `DEALLOCATE` use here
-  and T12.3 after; T12.5 clamps its offset instead (D12). The service's `Seek` answering `(at int64, eof bool, err error)` and taking a limit, as RFC 17 §3.1 declares it (D4): in
+- **Deliverables:** `wirerange.go`'s `wireRange` (D12), which `DEALLOCATE` uses here and T12.3
+  after; `SEEK` here and T12.5 clamp their offset instead (D12). The service's `Seek` answering `(at int64, eof bool, err error)` and taking a limit, as RFC 17 §3.1 declares it (D4): in
   `pkg/vfs`, `internal/vfs`'s `data.go`, `eof` judged under the admission lock its size is read
   under, the limit passed to kvstore's `Allocation`, which stops widening its window once the run
   reaches it, and `vfstest`'s `Faults`, `Mutations` and `Null`, with its case in `internal/vfs`'s own

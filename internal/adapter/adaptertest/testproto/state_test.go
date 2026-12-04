@@ -358,9 +358,9 @@ func TestTheCompoundRowAndItsMembers(t *testing.T) {
 				t.Errorf("the PutFH member's handle is %q", h)
 			}
 		case OpEcho:
-			// A member's bound is its payload's 3 bytes, with its result head
-			// and its body's length, which its reply in the compound carries.
-			if b, _ := m.Bound(nil, 1<<20); m.Role(nil) != core.RoleFlush || b != 3+resultHead {
+			// A member's bound is its payload's bytes alone: the runner counts
+			// its result head, its body's length among it, beside the bound.
+			if b, _ := m.Bound(nil, 1<<20); m.Role(nil) != core.RoleFlush || b != len("pay") {
 				t.Errorf("the Echo member's role is %d and its bound %d", m.Role(nil), b)
 			}
 		}

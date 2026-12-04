@@ -12,6 +12,10 @@ import (
 // errIllegal is ILLEGAL's error: an operation code no minor version defines.
 var errIllegal = errors.New("nfs4: an operation code no minor version defines")
 
+// errNotSupp is the error of an operation a minor version defines that this
+// server does not serve.
+var errNotSupp = errors.New("nfs4: an operation this server does not serve")
+
 // The refusals EXCHANGE_ID answers that no service error stands for, each its
 // own status (RFC 8881 section 18.35.4).
 var (
@@ -23,12 +27,12 @@ var (
 	errBadFlags      = errors.New("nfs4: an eia_flags bit a client may not set")
 )
 
-// The refusals CREATE_SESSION answers that no service error stands for (RFC
-// 8881 section 18.36.4).
+// The refusals CREATE_SESSION and RENEW answer that no service error stands for
+// (RFC 8881 section 18.36.4; RFC 7530 section 16.28.5).
 var (
 	errTooSmall      = errors.New("nfs4: a fore channel too small for a SEQUENCE reply")
 	errSeqMisordered = errors.New("nfs4: a CREATE_SESSION sequence out of order")
-	errAccess        = errors.New("nfs4: a caller that does not prove the machine")
+	errAccess        = errors.New("nfs4: a caller that may not act for the client")
 )
 
 // The refusals SEQUENCE answers that no service error stands for (RFC 8881
@@ -46,9 +50,10 @@ var (
 )
 
 // The refusals the filehandle and name operations answer that no service
-// error stands for: RESTOREFH with nothing saved (RFC 8881 section 18.27.3,
-// RFC 7530 section 16.29.4), the names checkComponent refuses before any
-// call, and a SECINFO_NO_NAME style that is none (RFC 8881 section 18.45.1).
+// error stands for: RESTOREFH, LINK and RENAME with nothing saved (RFC 8881
+// sections 18.27.3 and 15.1.2.5, RFC 7530 section 16.29.4), the names
+// checkComponent refuses before any call, and a SECINFO_NO_NAME style that is
+// none (RFC 8881 section 18.45.1).
 var (
 	errBadStyle  = errors.New("nfs4: a secinfo_style4 that is no style")
 	errNoSavedFH = errors.New("nfs4: no saved filehandle")
@@ -56,24 +61,118 @@ var (
 	errDotName   = errors.New(`nfs4: "." or ".." as a name`)
 )
 
+// errUnionNotSupp is a SEEK of a data_content4 that is neither data nor a
+// hole (RFC 7862 section 11.2).
+var errUnionNotSupp = errors.New("nfs4: a data_content4 that is neither data nor a hole")
+
+// The refusals READDIR answers that no service error stands for: a cookie
+// the server never hands out, a verifier of another share's beside a
+// non-zero cookie, a maxcount too small for the fixed bytes or the first
+// collision chain, and an entry whose File the caller may not read where the
+// request does not ask for rdattr_error (RFC 8881 sections 18.23.3 and
+// 18.23.4); and an entry's attributes encoded past their bound, a fault of
+// the server's own.
+var (
+	errBadCookie      = errors.New("nfs4: a cookie the server never hands out")
+	errCookieVerf     = errors.New("nfs4: a cookie verifier of another share")
+	errListTooSmall   = errors.New("nfs4: a maxcount too small for the first entries")
+	errUnread         = errors.New("nfs4: a listed entry whose attributes the caller may not read")
+	errAttrsPastBound = errors.New("nfs4: a listed entry's attributes past their bound")
+)
+
 // nameOps are the operations whose only argument the service can refuse
 // ErrInvalid for is a name, so their ErrInvalid is NFS4ERR_BADNAME.
-var nameOps = []uint32{opLookup, opSecInfo}
+var nameOps = []uint32{opLookup, opSecInfo, opLink, opRemove}
 
 // symlinkLookups are the operations served here whose valid errors hold
 // NFS4ERR_SYMLINK for a current filehandle that is a symbolic link where a
 // directory is needed, at every minor version (RFC 8881 section 15.2, RFC
 // 7530 section 13.2).
-var symlinkLookups = []uint32{opLookup, opLookupp}
+var symlinkLookups = []uint32{opLookup, opLookupp, opOpen}
 
-// typedSetAttr is SETATTR, whose refusal for the file's type, of a size on
-// anything but a regular file, is NFS4ERR_WRONG_TYPE from NFSv4.1 and, over
-// NFSv4.0, which has none, NFS4ERR_ISDIR for a directory and NFS4ERR_INVAL
-// for another type (RFC 8881 section 15.2, RFC 7530 section 13.2).
-var typedSetAttr = []uint32{opSetAttr}
+// openOps is OPEN, whose deny mode conflict is NFS4ERR_SHARE_DENIED, and
+// whose refusal for the type of the file it opens, neither regular nor a
+// directory, is NFS4ERR_SYMLINK for a symbolic link and NFS4ERR_WRONG_TYPE
+// for another type from NFSv4.1 and, over NFSv4.0, NFS4ERR_SYMLINK for every
+// type, as RFC 7530 section 16.16.6 answers it (RFC 21 section 11.5).
+var openOps = []uint32{opOpen}
+
+// symlinkLinks is LINK, whose valid errors hold NFS4ERR_SYMLINK for a current
+// filehandle that is a symbolic link from NFSv4.1, and over NFSv4.0, whose
+// list holds none, NFS4ERR_NOTDIR (RFC 8881 section 15.2, RFC 7530 section
+// 13.2). CREATE, REMOVE and RENAME list none at any minor version.
+var symlinkLinks = []uint32{opLink}
+
+// removing is the operations that take a name an open may deny delete to:
+// REMOVE and RENAME, whose ErrShareViolation is NFS4ERR_FILE_OPEN (RFC 8881
+// section 18.25.4, RFC 21 section 11.5).
+var removing = []uint32{opRemove, opRename}
+
+// restoring is RESTOREFH, whose nothing saved is NFS4ERR_RESTOREFH over
+// NFSv4.0 (RFC 7530 section 16.29.4).
+var restoring = []uint32{opRestoreFH}
+
+// typedSetAttr are SETATTR and DEALLOCATE, whose every refusal for the
+// file's type is NFS4ERR_WRONG_TYPE from NFSv4.1: a SETATTR of a size on
+// anything but a regular file (RFC 8881 section 15.2), answered over NFSv4.0,
+// which has no NFS4ERR_WRONG_TYPE, NFS4ERR_ISDIR for a directory and
+// NFS4ERR_INVAL for another type (RFC 7530 section 13.2), and a DEALLOCATE of
+// anything but a regular file, a directory and a symbolic link among them
+// (RFC 7862 section 15.4.3).
+var typedSetAttr = []uint32{opSetAttr, opDeallocate}
+
+// ioOps are READ, WRITE, DEALLOCATE and SEEK, the I/O whose lock or share
+// mode conflict is NFS4ERR_LOCKED: SEEK's a deny-read open's refusal of the
+// read of no byte it is judged as (RFC 21 section 11.5, RFC 17 section 5.2,
+// RFC 7862 section 11.2).
+var ioOps = []uint32{opRead, opWrite, opDeallocate, opSeek}
+
+// readOps is READ, whose failures of the data after a short read are answered
+// as the client's next READ meets them (RFC 21 section 11.5).
+var readOps = []uint32{opRead}
+
+// typedIO are READ, WRITE, COMMIT and SEEK, whose refusal for the file's
+// type, of a file that holds no content and is no directory, is
+// NFS4ERR_SYMLINK for a symbolic link and NFS4ERR_WRONG_TYPE for another type
+// from NFSv4.1 and, over NFSv4.0, NFS4ERR_INVAL (RFC 8881 sections 18.22.3
+// and 18.32.3, RFC 7530 section 16.23.4, RFC 7862 section 11.2 for SEEK,
+// which only NFSv4.2 serves).
+var typedIO = []uint32{opRead, opWrite, opCommit, opSeek}
+
+// openerChecked are READ, WRITE and SETATTR, the operations that use an open
+// for I/O. Their ErrState (NotYours) over NFSv4.0, unless Sessioned, is the
+// open's principal check and answers NFS4ERR_ACCESS, every other NotYours
+// NFS4ERR_BAD_STATEID (RFC 21 sections 5.2 and 11.5).
+var openerChecked = []uint32{opRead, opWrite, opSetAttr}
+
+// stateidOnly are the operations that present a stateid and name no client:
+// I/O through an open, CLOSE, OPEN_CONFIRM and OPEN_DOWNGRADE. Their
+// StaleClient is the stateid's client gone, NFS4ERR_BAD_STATEID, never a
+// stale client ID, which names one the call sent (RFC 21 sections 5.1 and
+// 11.5).
+var stateidOnly = []uint32{opRead, opWrite, opSetAttr, opClose, opOpenConfirm, opOpenDowngrade}
 
 // from41 is NFSv4.1 and later.
 var from41 = &core.Range{First: 1, Last: lastMinor}
+
+// The refusals RECLAIM_COMPLETE answers that no service error stands for (RFC
+// 8881 section 18.51.3).
+var (
+	errNoFileHandle    = errors.New("nfs4: a per-file-system completion with no current filehandle")
+	errCompleteAlready = errors.New("nfs4: a completion the client already sent")
+)
+
+// The refusal DESTROY_SESSION, DESTROY_CLIENTID and BIND_CONN_TO_SESSION answer
+// when they are not where RFC 8881 requires them (sections 18.34.3, 18.37.3
+// and 18.50.3).
+var errNotOnlyOp = errors.New("nfs4: an operation that must be alone or last, with others")
+
+// The refusals BIND_CONN_TO_SESSION and BACKCHANNEL_CTL answer that no service
+// error stands for (RFC 8881 section 18.34.4 and section 18.33.4).
+var (
+	errBadBack    = errors.New("nfs4: a direction or callback the session cannot take")
+	errNoCallback = errors.New("nfs4: no callback security the node can call under")
+)
 
 // minor40 is NFSv4.0 alone.
 var minor40 = &core.Range{First: 0, Last: 0}
@@ -88,13 +187,13 @@ func accept(state uint32) core.Status { return core.Status(wire.StatusAccept | s
 // decision: the list is every code those two RFCs name CURRENT_FH in the
 // arguments of, whether or not its row has landed, so a later row that adds
 // such an operation does not touch this list. NFSv4.2's operations that read
-// the current filehandle (RFC 7862) are not in it: no 4.2 member row exists,
-// and the first 4.2 operation row to land carries its code into the list;
-// until then the list holds none. Overturned only by a revision moving the filehandle out
-// of an operation's arguments.
+// the current filehandle (RFC 7862 section 15) join it with their rows:
+// DEALLOCATE and SEEK are in it, and each later 4.2 row carries its code into
+// the list. Overturned only by a revision moving the filehandle out of an
+// operation's arguments.
 var movedOps = []uint32{
 	3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 25, 26,
-	27, 28, 29, 32, 33, 34, 37, 38, 46, 48, 49, 50, 51, 52, 56, 58,
+	27, 28, 29, 32, 33, 34, 37, 38, 46, 48, 49, 50, 51, 52, 56, 58, 62, 69,
 }
 
 // compoundErrors is NFSv4's table's error table, which answers a COMPOUND
@@ -155,12 +254,27 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: vfs.ErrNotFound, Status: core.Status(wire.NFS4ErrNoEnt)},
 		core.ErrorRow{Err: vfs.ErrNotDir, Status: core.Status(wire.NFS4ErrNotDir)},
 		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrNotDir, Symlink: true}, Ops: symlinkLookups, Status: core.Status(wire.NFS4ErrSymlink)},
+		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrNotDir, Symlink: true}, Ops: symlinkLinks, Versions: from41, Status: core.Status(wire.NFS4ErrSymlink)},
 		core.ErrorRow{Err: vfs.ErrIsDir, Status: core.Status(wire.NFS4ErrIsDir)},
 		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrIsDir}, Ops: typedSetAttr, Versions: from41, Status: core.Status(wire.NFS4ErrWrongType)},
 		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrInvalid}, Ops: typedSetAttr, Versions: from41, Status: core.Status(wire.NFS4ErrWrongType)},
 		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrInvalid, Symlink: true}, Ops: typedSetAttr, Versions: from41, Status: core.Status(wire.NFS4ErrWrongType)},
+		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrInvalid}, Ops: typedIO, Versions: from41, Status: core.Status(wire.NFS4ErrWrongType)},
+		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrInvalid, Symlink: true}, Ops: typedIO, Versions: from41, Status: core.Status(wire.NFS4ErrSymlink)},
+		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrInvalid}, Ops: openOps, Status: core.Status(wire.NFS4ErrSymlink)},
+		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrInvalid}, Ops: openOps, Versions: from41, Status: core.Status(wire.NFS4ErrWrongType)},
+		core.ErrorRow{Err: &vfs.TypeError{Err: vfs.ErrInvalid, Symlink: true}, Ops: openOps, Status: core.Status(wire.NFS4ErrSymlink)},
+		// The read-only marker's refusals are AccessErrors, matched here.
 		core.ErrorRow{Err: vfs.ErrAccess, Status: core.Status(wire.NFS4ErrAccess)},
 		core.ErrorRow{Err: vfs.ErrStale, Status: core.Status(wire.NFS4ErrStale)},
+		core.ErrorRow{Err: vfs.ErrExist, Status: core.Status(wire.NFS4ErrExist)},
+		core.ErrorRow{Err: vfs.ErrNotEmpty, Status: core.Status(wire.NFS4ErrNotEmpty)},
+		core.ErrorRow{Err: &vfs.CrossError{Kind: vfs.CrossShare}, Status: core.Status(wire.NFS4ErrXDev)},
+		core.ErrorRow{Err: &vfs.CrossError{Kind: vfs.CrossProject}, Status: core.Status(wire.NFS4ErrXDev)},
+		// NFS has no delete-pending status, and a client told "no such
+		// entry" would create again, so it is an access error.
+		core.ErrorRow{Err: vfs.ErrDeletePending, Status: core.Status(wire.NFS4ErrAccess)},
+		core.ErrorRow{Err: vfs.ErrShareViolation, Ops: removing, Status: core.Status(wire.NFS4ErrFileOpen)},
 		// decision: ErrInvalid names no cause, so it is answered by
 		// operation: NFS4ERR_BADNAME where the operation's only argument
 		// the service can refuse is a name, NFS4ERR_INVAL everywhere else,
@@ -172,6 +286,27 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: vfs.ErrNameTooLong, Status: core.Status(wire.NFS4ErrNameTooLong)},
 		core.ErrorRow{Err: vfs.ErrDelay, Status: core.Status(wire.NFS4ErrDelay)},
 		core.ErrorRow{Err: vfs.ErrIO, Status: core.Status(wire.NFS4ErrIO)},
+		core.ErrorRow{Err: vfs.ErrUnavailable, Ops: readOps, Status: core.Status(wire.NFS4ErrDelay)},
+		core.ErrorRow{Err: vfs.ErrCorrupt, Ops: readOps, Status: core.Status(wire.NFS4ErrIO)},
+		core.ErrorRow{Err: vfs.ErrLost, Ops: readOps, Status: core.Status(wire.NFS4ErrIO)},
+		core.ErrorRow{Err: vfs.ErrIncomplete, Status: core.Status(wire.NFS4ErrIO)},
+		core.ErrorRow{Err: vfs.ErrInconsistent, Status: core.Status(wire.NFS4ErrIO)},
+		core.ErrorRow{Err: vfs.ErrLocked, Ops: ioOps, Status: core.Status(wire.NFS4ErrLocked)},
+		core.ErrorRow{Err: vfs.ErrShareViolation, Ops: ioOps, Status: core.Status(wire.NFS4ErrLocked)},
+		core.ErrorRow{Err: vfs.ErrPastEnd, Status: core.Status(wire.NFS4ErrNXIO)},
+		core.ErrorRow{Err: vfs.ErrShareViolation, Ops: openOps, Status: core.Status(wire.NFS4ErrShareDenied)},
+		core.ErrorRow{Err: vfs.ErrGrace, Status: core.Status(wire.NFS4ErrGrace)},
+		core.ErrorRow{Err: vfs.ErrReadOnly, Status: core.Status(wire.NFS4ErrROFS)},
+		// Only a permanent capacity refusal or a logical quota is no space;
+		// a transient one is ErrDelay, above, however long it lasts. A
+		// share-wide or project quota is the mounted volume's room, a user or
+		// group quota what rquota reports against (RFC 21 section 11.5).
+		core.ErrorRow{Err: vfs.ErrNoSpace, Status: core.Status(wire.NFS4ErrNoSpc)},
+		core.ErrorRow{Err: vfs.ErrQuota, Status: core.Status(wire.NFS4ErrNoSpc)},
+		core.ErrorRow{Err: &vfs.QuotaError{Scope: vfs.QuotaShare}, Status: core.Status(wire.NFS4ErrNoSpc)},
+		core.ErrorRow{Err: &vfs.QuotaError{Scope: vfs.QuotaProject}, Status: core.Status(wire.NFS4ErrNoSpc)},
+		core.ErrorRow{Err: &vfs.QuotaError{Scope: vfs.QuotaUser}, Status: core.Status(wire.NFS4ErrDQuot)},
+		core.ErrorRow{Err: &vfs.QuotaError{Scope: vfs.QuotaGroup}, Status: core.Status(wire.NFS4ErrDQuot)},
 		// decision: ErrWrongSecurity is NFS4ERR_WRONGSEC on whatever
 		// operation meets it, though RFC 8881 section 2.6.3.1.1.7 allows it
 		// only on the put-filehandle operations, LOOKUP, LOOKUPP and OPEN:
@@ -185,23 +320,39 @@ func memberErrors() *core.ErrorTable {
 		// service's admission on every call rules out.
 		core.ErrorRow{Err: vfs.ErrWrongSecurity, Status: core.Status(wire.NFS4ErrWrongSec)},
 		core.ErrorRow{Err: errNoSavedFH, Status: core.Status(wire.NFS4ErrNoFileHandle)},
-		core.ErrorRow{Err: errNoSavedFH, Versions: minor40, Status: core.Status(wire.NFS4ErrRestoreFH)},
+		core.ErrorRow{Err: errNoSavedFH, Ops: restoring, Versions: minor40, Status: core.Status(wire.NFS4ErrRestoreFH)},
 		core.ErrorRow{Err: errEmptyName, Status: core.Status(wire.NFS4ErrInval)},
 		core.ErrorRow{Err: errDotName, Status: core.Status(wire.NFS4ErrBadName)},
 		core.ErrorRow{Err: errBadStyle, Status: core.Status(wire.NFS4ErrInval)},
+		core.ErrorRow{Err: errBadType, Status: core.Status(wire.NFS4ErrBadType)},
+		core.ErrorRow{Err: errNotSymlink, Status: core.Status(wire.NFS4ErrWrongType)},
+		core.ErrorRow{Err: errNotSymlink, Versions: minor40, Status: core.Status(wire.NFS4ErrInval)},
+		core.ErrorRow{Err: errUnionNotSupp, Status: core.Status(wire.NFS4ErrUnionNotSupp)},
 		core.ErrorRow{Err: vfs.ErrPerm, Status: core.Status(wire.NFS4ErrPerm)},
 		core.ErrorRow{Err: vfs.ErrUnknownPrincipal, Status: core.Status(wire.NFS4ErrBadOwner)},
 		core.ErrorRow{Err: errAttrNotSupp, Status: core.Status(wire.NFS4ErrAttrNotSupp)},
 		core.ErrorRow{Err: errNotSettable, Status: core.Status(wire.NFS4ErrInval)},
+		core.ErrorRow{Err: errACLTwice, Status: core.Status(wire.NFS4ErrInval)},
+		core.ErrorRow{Err: errModeTwice, Status: core.Status(wire.NFS4ErrInval)},
+		core.ErrorRow{Err: errUmaskMode, Status: core.Status(wire.NFS4ErrInval)},
+		core.ErrorRow{Err: errUmaskBits, Status: core.Status(wire.NFS4ErrInval)},
 		core.ErrorRow{Err: errFBig, Status: core.Status(wire.NFS4ErrFBig)},
 		core.ErrorRow{Err: errBadStateid, Status: core.Status(wire.NFS4ErrBadStateid)},
+		core.ErrorRow{Err: errShareMode, Status: core.Status(wire.NFS4ErrInval)},
+		core.ErrorRow{Err: errNoCreate, Status: core.Status(wire.NFS4ErrNotSupp)},
 		core.ErrorRow{Err: errSetOnlyAttr, Status: core.Status(wire.NFS4ErrInval)},
 		core.ErrorRow{Err: errNotComparable, Status: core.Status(wire.NFS4ErrInval)},
 		core.ErrorRow{Err: errAttrsNotSame, Status: core.Status(wire.NFS4ErrNotSame)},
 		core.ErrorRow{Err: errAttrsSame, Status: core.Status(wire.NFS4ErrSame)},
+		core.ErrorRow{Err: errBadCookie, Status: core.Status(wire.NFS4ErrBadCookie)},
+		core.ErrorRow{Err: errCookieVerf, Status: core.Status(wire.NFS4ErrNotSame)},
+		core.ErrorRow{Err: errListTooSmall, Status: core.Status(wire.NFS4ErrTooSmall)},
+		core.ErrorRow{Err: errUnread, Status: core.Status(wire.NFS4ErrAccess)},
+		core.ErrorRow{Err: errAttrsPastBound, Status: core.Status(wire.NFS4ErrServerFault)},
 		core.ErrorRow{Err: core.ErrNotSupported, Status: core.Status(wire.NFS4ErrNotSupp)},
 		core.ErrorRow{Err: core.ErrVersion, Status: core.Status(wire.NFS4ErrOpIllegal)},
 		core.ErrorRow{Err: errIllegal, Status: core.Status(wire.NFS4ErrOpIllegal)},
+		core.ErrorRow{Err: errNotSupp, Status: core.Status(wire.NFS4ErrNotSupp)},
 		core.ErrorRow{Err: errPerm, Status: core.Status(wire.NFS4ErrPerm)},
 		core.ErrorRow{Err: errNoEnt, Status: core.Status(wire.NFS4ErrNoEnt)},
 		core.ErrorRow{Err: errNotSame, Status: core.Status(wire.NFS4ErrNotSame)},
@@ -214,6 +365,8 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: errBadSession, Status: core.Status(wire.NFS4ErrBadSession)},
 		core.ErrorRow{Err: errBadSlot, Status: core.Status(wire.NFS4ErrBadSlot)},
 		core.ErrorRow{Err: errMisordered, Status: core.Status(wire.NFS4ErrSeqMisordered)},
+		core.ErrorRow{Err: errNoFileHandle, Status: core.Status(wire.NFS4ErrNoFileHandle)},
+		core.ErrorRow{Err: errCompleteAlready, Status: core.Status(wire.NFS4ErrCompleteAlready)},
 		core.ErrorRow{Err: errFalseRetry, Status: core.Status(wire.NFS4ErrSeqFalseRetry)},
 		core.ErrorRow{
 			Err: protocol.ErrRetryUncached, Status: core.Status(wire.NFS4ErrRetryUncachedRep),
@@ -228,6 +381,9 @@ func memberErrors() *core.ErrorTable {
 		},
 		core.ErrorRow{Err: errRepTooBigToCache, Status: core.Status(wire.NFS4ErrRepTooBigToCache)},
 		core.ErrorRow{Err: errTooManyOps, Status: core.Status(wire.NFS4ErrTooManyOps)},
+		core.ErrorRow{Err: errBadBack, Status: core.Status(wire.NFS4ErrInval)},
+		core.ErrorRow{Err: errNoCallback, Status: core.Status(wire.NFS4ErrNoEnt)},
+		core.ErrorRow{Err: errNotOnlyOp, Status: core.Status(wire.NFS4ErrNotOnlyOp)},
 		core.ErrorRow{Err: core.ErrNoSession, Status: core.Status(wire.NFS4ErrOpNotInSession)},
 		core.ErrorRow{Err: core.ErrNotNegotiated, Status: core.Status(wire.NFS4ErrServerFault)},
 		core.ErrorRow{Err: core.ErrNoTree, Status: core.Status(wire.NFS4ErrServerFault)},
@@ -243,6 +399,46 @@ func memberErrors() *core.ErrorTable {
 			Err:    &vfs.StateError{Kind: vfs.StateClientInUse},
 			Status: core.Status(wire.NFS4ErrClientIDInUse),
 		},
+		// RECLAIM_COMPLETE and the three operations that end or bind a session
+		// or a client under machine credentials: RFC 21 section 11.5 answers
+		// NotYours NFS4ERR_BAD_STATEID (NFS4ERR_ACCESS for NFSv4.0 READ, WRITE
+		// and SETATTR) on the other members, and RFC 8881's error table lists
+		// NFS4ERR_WRONG_CRED for these.
+		core.ErrorRow{
+			Err: &vfs.StateError{Kind: vfs.StateNotYours},
+			Ops: []uint32{
+				opReclaimComplete, opBindConnToSession, opDestroySession, opDestroyClientID,
+			},
+			Status: core.Status(wire.NFS4ErrWrongCred),
+		},
+		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateStaleState}, Status: core.Status(wire.NFS4ErrStaleStateid)},
+		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateOldState}, Status: core.Status(wire.NFS4ErrOldStateid)},
+		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateBadState}, Status: core.Status(wire.NFS4ErrBadStateid)},
+		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateNotYours}, Status: core.Status(wire.NFS4ErrBadStateid)},
+		core.ErrorRow{
+			Err:      &vfs.StateError{Kind: vfs.StateNotYours},
+			Ops:      openerChecked,
+			Versions: minor40,
+			Status:   core.Status(wire.NFS4ErrAccess),
+		},
+		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateNotYours, Sessioned: true}, Status: core.Status(wire.NFS4ErrBadStateid)},
+		core.ErrorRow{
+			Err:    &vfs.StateError{Kind: vfs.StateStaleClient},
+			Ops:    stateidOnly,
+			Status: core.Status(wire.NFS4ErrBadStateid),
+		},
+		// NFS4ERR_DELEG_REVOKED is NFSv4.1's, so NFSv4.0 has no row and a
+		// revoke there answers the fault. None reaches it: a revoke at a
+		// recall deadline is a grant's, which this server offers only over a
+		// session (RFC 21 section 5.3), and an NFSv4.0 call presenting one is
+		// NotYours, Sessioned.
+		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateRevoked}, Versions: from41, Status: core.Status(wire.NFS4ErrDelegRevoked)},
+		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateRevoked, Admin: true}, Status: core.Status(wire.NFS4ErrAdminRevoked)},
+		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateBadSeqID}, Status: core.Status(wire.NFS4ErrBadSeqid)},
+		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateLocksHeld}, Status: core.Status(wire.NFS4ErrLocksHeld)},
+		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateNoGrace}, Status: core.Status(wire.NFS4ErrNoGrace)},
+		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateNoReclaim}, Status: core.Status(wire.NFS4ErrReclaimBad)},
+		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateReclaimConflict}, Status: core.Status(wire.NFS4ErrReclaimConflict)},
 		core.ErrorRow{
 			Err:    &vfs.Delay{Cause: vfs.DelayResources},
 			Status: core.Status(wire.NFS4ErrDelay),

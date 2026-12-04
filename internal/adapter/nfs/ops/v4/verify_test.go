@@ -66,7 +66,7 @@ func TestVerifyAndNVerifyCompareTheFilesAttributes(t *testing.T) {
 	}
 }
 
-// A VERIFY or NVERIFY naming a set-only time or rdattr_error is
+// A VERIFY or NVERIFY naming a set-only attribute or rdattr_error is
 // NFS4ERR_INVAL, and one naming an attribute not served at the request's
 // minor version, beside mode, NFS4ERR_ATTRNOTSUPP, each before any call;
 // change_attr_type, served from NFSv4.2, is compared there (RFC 8881 sections
@@ -84,6 +84,7 @@ func TestVerifyAndNVerifyRefuseBeforeAnyCall(t *testing.T) {
 		{"time_modify_set to the server's", 0, fattrVals(serverTime, bitTimeModifySet), statusInval},
 		{"time_access_set to the server's beside mode", 1, fattrVals(append(mode, serverTime...), bitMode, bitTimeAccessSet), statusInval},
 		{"rdattr_error NFS4_OK", 2, fattrVals(words(0), bitRdattrError), statusInval},
+		{"mode_set_masked beside mode", 1, fattrVals(append(mode, words(0o777, 0o777)...), bitMode, bitModeSetMasked), statusInval},
 		{"sec_label beside mode", 2, fattrVals(append(mode, opaque([]byte("label"))...), bitMode, bitSecLabel), statusAttrNotSupp},
 		{"change_attr_type beside mode at 1", 1, fattrVals(append(mode, words(4)...), bitMode, bitChangeAttrType), statusAttrNotSupp},
 		{"a fourth word's bit beside mode", 0, fattrVals(append(mode, words(0)...), bitMode, 96), statusAttrNotSupp},
@@ -107,7 +108,7 @@ func TestVerifyAndNVerifyRefuseBeforeAnyCall(t *testing.T) {
 // is a user's, so GETATTR writes each as 65534: no scheme spells either.
 func ownedByNobody(t *testing.T, rn *adaptertest.Runner, name string) (vfs.Handle, vfs.File) {
 	t.Helper()
-	staff := rn.Mem.AddGroup(t, "staff", "3000")
+	staff := rn.Mem.AddGroup(t, "staff", 3000)
 	alice := adaptertest.OtherUser(t, rn.Mem)
 	h := newFile(t, rn, name, vfs.CreateArgs{Kind: vfs.CreateRegular})
 	setFile(t, rn, h, vfs.Attrs{}.WithOwner(staff).WithGroup(alice.Identity.Evidence.Principal))

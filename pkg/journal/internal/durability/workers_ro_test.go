@@ -161,7 +161,13 @@ func runWorkers(t *testing.T, enter bool, mutate func(*workerChecks)) (delta, ma
 		if !errors.Is(retireErr, core.ErrJournalReadOnly) || !errors.Is(retireErr, syscall.EROFS) {
 			t.Errorf("Retire in a read-only journal = %v, want core.ErrJournalReadOnly wrapping EROFS", retireErr)
 		}
-		eventually(t, "the probe's spare", func() bool { return d.ReadOnlyState().SpareMade })
+		// The tick is advanced until the spare lands: the arm count cannot
+		// tell the probe's wait from another worker's, so a tick advanced once
+		// can pass before the probe has armed.
+		eventually(t, "the probe's spare", func() bool {
+			clock.Advance(core.ProbeInterval)
+			return d.ReadOnlyState().SpareMade
+		})
 		// A refusal leaves nothing to wait for, so give the workers a bounded
 		// window to prove they stay still.
 		time.Sleep(100 * time.Millisecond)

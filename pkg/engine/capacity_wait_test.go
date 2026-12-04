@@ -11,8 +11,8 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -534,7 +534,7 @@ func TestAWaitingWriteBlocksNoRemovalOfItsFile(t *testing.T) {
 func createFile(t *testing.T, s *starter, name string) entity.FileID {
 	t.Helper()
 
-	_, made := s.fs.Create(t, s.fs.Admin, s.fs.Root, name, kvstore.Regular(0o644))
+	_, made := s.fs.Create(t, s.fs.Admin, s.fs.Root, name, metadata.Regular(0o644))
 
 	return made.ID
 }

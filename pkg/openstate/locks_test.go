@@ -669,8 +669,17 @@ func TestConnectGrantsWaitersUnderOrder(t *testing.T) {
 			f.order.mu.Lock()
 			f.order.files = nil
 			f.order.mu.Unlock()
-			if _, _, err := f.Connect(ctx, nfs("host-a", tc.boot, alice), nil); err != nil {
-				t.Fatal(err)
+
+			if tc.lapse {
+				// a rebind of the lapsed ID expires it and is stale
+				rebind := nfs("host-a", tc.boot, alice)
+
+				rebind.HeldID = a.Client
+				if _, _, err := f.Connect(ctx, rebind, nil); !errors.Is(err, ErrStaleClient) {
+					t.Fatalf("a rebind of the lapsed ID: %v, want ErrStaleClient", err)
+				}
+			} else {
+				f.connect(t, nfs("host-a", tc.boot, alice))
 			}
 			if got := granted(t, f.sink.takeWaits()); len(got) != 1 || got[0] != "h" {
 				t.Fatalf("after the connect: granted %v, want h", got)
@@ -1631,25 +1640,25 @@ func TestUnconfirmedOwner(t *testing.T) {
 
 // An owner holds one open of a file: its second open of the file is that
 // open, upgraded, its modes widened and its sequence raised, judged against
-// the other opens alone; another owner's open is another open.
+// every open of the file; another owner's open is another open.
 func TestOwnerUpgradesItsOpen(t *testing.T) {
 	f := newFixture(t)
 	a, s := f.caller(t, nfs("host-a", 1, entity.NewUser())), f.caller(t, smb("pc"))
 	file := anyFile()
 	oo := owner(a, "open-owner")
-	first := f.mustOpen(t, a, file, OpenRequest{Access: rd, Deny: wr, Owner: oo})
-	up := f.mustOpen(t, a, file, OpenRequest{Access: wr, Owner: oo})
-	if up.Ref.Token != first.Ref.Token || up.Ref.Seq != first.Ref.Seq+1 || up.Mode.Access != rd|wr || up.Mode.Deny != wr {
-		t.Fatalf("the owner's second open: %+v, want the first upgraded to read and write, denying write", up)
-	}
-	if err := f.Checks().CheckIO(ctx, a, file, refOf(first), br(0, 1), entity.WriteData); err != nil {
-		t.Errorf("a write through the upgraded open: %v", err)
-	}
+	first := f.mustOpen(t, a, file, OpenRequest{Access: wr, Deny: wr, Owner: oo})
 	if _, err := f.open(s, file, OpenRequest{Access: rd}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.open(a, file, OpenRequest{Access: rd, Deny: rd, Owner: oo}); !errors.Is(err, ErrShareViolation) {
 		t.Errorf("an upgrade denying read beside another client's reader: %v, want ErrShareViolation", err)
+	}
+	up := f.mustOpen(t, a, file, OpenRequest{Access: rd, Owner: oo})
+	if up.Ref.Token != first.Ref.Token || up.Ref.Seq != first.Ref.Seq+1 || up.Mode.Access != rd|wr || up.Mode.Deny != wr {
+		t.Fatalf("the owner's second open: %+v, want the first upgraded to read and write, denying write", up)
+	}
+	if err := f.Checks().CheckIO(ctx, a, file, refOf(first), br(0, 1), entity.ReadData); err != nil {
+		t.Errorf("a read through the upgraded open: %v", err)
 	}
 	other := f.mustOpen(t, a, file, OpenRequest{Access: rd, Owner: owner(a, "another")})
 	if other.Ref.Token == first.Ref.Token {
@@ -1657,6 +1666,45 @@ func TestOwnerUpgradesItsOpen(t *testing.T) {
 	}
 	if r := f.close(t, a, first); r.Orphan || r.Unlink != nil {
 		t.Errorf("the close of the upgraded open: %+v", r)
+	}
+}
+
+// An owner's upgrade is judged whole against its own open, as against any
+// other (RFC 8881 §9.7): asking access its open denies, or denying access its
+// open holds, is ErrShareViolation, a repeat of modes the open already holds
+// included, and the open stays as it was, its modes and its reference's
+// sequence unchanged.
+func TestAnUpgradeIsJudgedAgainstTheOwnersOwnOpen(t *testing.T) {
+	f := newFixture(t)
+	a := f.caller(t, nfs("host-a", 1, entity.NewUser()))
+	oo := owner(a, "open-owner")
+	for _, c := range []struct {
+		name      string
+		held, ask OpenRequest
+	}{
+		{"write over its own deny-write", OpenRequest{Access: rd, Deny: wr, Owner: oo}, OpenRequest{Access: wr, Owner: oo}},
+		{"deny-read over its own read", OpenRequest{Access: rd, Owner: oo}, OpenRequest{Access: rd, Deny: rd, Owner: oo}},
+		{"both denying both, again", OpenRequest{Access: rd | wr, Deny: rd | wr, Owner: oo}, OpenRequest{Access: rd | wr, Deny: rd | wr, Owner: oo}},
+		{"write it holds, again, under its own deny-write", OpenRequest{Access: rd | wr, Deny: wr, Owner: oo}, OpenRequest{Access: wr, Owner: oo}},
+		{"read it holds, again, under its own deny-read", OpenRequest{Access: rd, Deny: rd, Owner: oo}, OpenRequest{Access: rd, Owner: oo}},
+	} {
+		file := anyFile()
+		held := f.mustOpen(t, a, file, c.held)
+		if _, err := f.open(a, file, c.ask); !errors.Is(err, ErrShareViolation) {
+			t.Errorf("%s: %v, want ErrShareViolation", c.name, err)
+		}
+		recs := f.durable(t, file)
+		if len(recs) != 1 {
+			t.Fatalf("%s: after the refusal the file holds %d opens, want 1", c.name, len(recs))
+		}
+		if r := recs[0]; r.Access != held.Mode.Access || r.Deny != held.Mode.Deny || r.StateSeq != held.Ref.Seq {
+			t.Errorf("%s: after the refusal the open holds access %v, deny %v at sequence %d; want %v, %v at %d, as granted",
+				c.name, r.Access, r.Deny, r.StateSeq, held.Mode.Access, held.Mode.Deny, held.Ref.Seq)
+		}
+		if err := f.Checks().CheckIO(ctx, a, file, OpenRef{Kind: RefOpened, State: held.Ref}, br(0, 1), entity.ReadData); err != nil {
+			t.Errorf("%s: a read quoting the open's reference as granted: %v, want it current", c.name, err)
+		}
+		f.close(t, a, held)
 	}
 }
 

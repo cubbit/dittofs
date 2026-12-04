@@ -224,3 +224,35 @@ func TestCostOf(t *testing.T) {
 		t.Errorf("CostOf of bytes that are no key file = %v, want ErrCorrupt", err)
 	}
 }
+
+// MasterKeyID returns the ID a file records without unwrapping it: the ID
+// Open returns, the same ID under a wrap no passphrase opens, and ErrCorrupt
+// for a file that records no ID or does not decode.
+func TestMasterKeyID(t *testing.T) {
+	raw, err := os.ReadFile(writtenByKeyprovider)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if id, err := MasterKeyID(raw); err != nil || id != writtenID {
+		t.Errorf("MasterKeyID of the written file = %q, %v; want %q", id, err, writtenID)
+	}
+
+	kf := writtenFile(t)
+	kf.WrappedMasterKey = base64.StdEncoding.EncodeToString([]byte("no key wraps to this"))
+
+	if id, err := MasterKeyID(encode(t, kf)); err != nil || id != writtenID {
+		t.Errorf("MasterKeyID under a bad wrap = %q, %v; want %q", id, err, writtenID)
+	}
+
+	kf = writtenFile(t)
+	kf.MasterKeyID = ""
+
+	if _, err := MasterKeyID(encode(t, kf)); !errors.Is(err, ErrCorrupt) {
+		t.Errorf("MasterKeyID of a file with no ID = %v, want ErrCorrupt", err)
+	}
+
+	if _, err := MasterKeyID([]byte("not a key file")); !errors.Is(err, ErrCorrupt) {
+		t.Errorf("MasterKeyID of bytes that are no key file = %v, want ErrCorrupt", err)
+	}
+}

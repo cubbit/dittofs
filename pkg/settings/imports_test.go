@@ -16,7 +16,7 @@ import (
 // storePackages are the store's packages: pkg/settings reads the store only
 // through what its caller hands it.
 var storePackages = []string{
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore",
+	"github.com/cubbit/dittofs/pkg/metadata",
 	"github.com/cubbit/dittofs/pkg/metadata/kv",
 }
 
@@ -52,7 +52,7 @@ func storeImports(dir string, planted ...string) ([]string, error) {
 			}
 
 			if slices.ContainsFunc(storePackages, func(store string) bool {
-				return path == store || strings.HasPrefix(path, store+"/")
+				return path == store || (store != "github.com/cubbit/dittofs/pkg/metadata" && strings.HasPrefix(path, store+"/"))
 			}) {
 				bad = append(bad, filepath.Base(p)+": "+path)
 			}
@@ -75,7 +75,7 @@ func TestSettingsImportsNoStore(t *testing.T) {
 		{
 			"a file importing the store",
 			[]string{filepath.Join("testdata", "imports", "store.go")},
-			[]string{"store.go: github.com/cubbit/dittofs/pkg/metadata/kvstore"},
+			[]string{"store.go: github.com/cubbit/dittofs/pkg/metadata"},
 		},
 	} {
 		got, err := storeImports(".", tc.planted...)

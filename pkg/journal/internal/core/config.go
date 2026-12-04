@@ -35,6 +35,13 @@ type Config struct {
 	// callers set nothing, and an Open with no callback runs the same either
 	// way.
 	SparesReady func(SparesWait)
+
+	// Acknowledged names the ranges an AcknowledgeUnreadable acknowledges,
+	// for the open it runs: a read of a segment wholly inside one that no
+	// bounded attempt completes is passed over as bytes that verify as
+	// nothing, the scan resynchronising past it, rather than refusing the
+	// open. Every other caller sets nothing.
+	Acknowledged []SegmentRange
 }
 
 // SparesWait waits for the spare pool of the journal Open built. WaitSpares

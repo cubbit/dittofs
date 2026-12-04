@@ -116,6 +116,7 @@ func TestProtectedNameRefusesUnprovedDirectConnect(t *testing.T) {
 
 	u := nfs("a", 2, alice)
 	u.Proved = false
+	u.HeldID = id
 
 	if _, _, err := f.Connect(ctx, u, nil); !errors.Is(err, ErrClientInUse) {
 		t.Fatalf("unproved Connect with no proposal: %v, want ErrClientInUse", err)
@@ -167,8 +168,12 @@ func TestClientFoundByName(t *testing.T) {
 	if _, err := f.Propose(ctx, nfs("host-a", 1, bob), addr); !errors.Is(err, ErrClientInUse) {
 		t.Errorf("a proposal from another principal: %v, want ErrClientInUse", err)
 	}
-	if _, _, err := f.Connect(ctx, nfs("host-a", 1, bob), nil); !errors.Is(err, ErrClientInUse) {
-		t.Errorf("a one-step connect from another principal: %v, want ErrClientInUse", err)
+
+	other := nfs("host-a", 1, bob)
+
+	other.HeldID = id
+	if _, _, err := f.Connect(ctx, other, nil); !errors.Is(err, ErrClientInUse) {
+		t.Errorf("a connect with no proposal from another principal: %v, want ErrClientInUse", err)
 	}
 	if rec, err := f.Record(ctx, id); err != nil || rec.Pending != nil {
 		t.Errorf("after the refusals: pending %+v, %v; want none", rec.Pending, err)
@@ -275,8 +280,8 @@ func TestProposalChangesNothingUntilConfirmed(t *testing.T) {
 
 // A confirm never brings back an ID that ended after its proposal: a
 // proposal under the same Boot names the existing ID, and once that client
-// has expired, been destroyed or been replaced by a one-step reboot, the
-// confirm is ErrStaleClient and the ID stays ended.
+// has expired or been destroyed, the confirm is ErrStaleClient and the ID stays
+// ended.
 func TestConfirmAfterExpiryIsStale(t *testing.T) {
 	for name, end := range map[string]func(t *testing.T, f *fixture, c Client, id entity.ClientID){
 		"expired": func(_ *testing.T, f *fixture, _ Client, _ entity.ClientID) {
@@ -285,12 +290,6 @@ func TestConfirmAfterExpiryIsStale(t *testing.T) {
 		},
 		"destroyed": func(t *testing.T, f *fixture, c Client, id entity.ClientID) {
 			if err := f.Destroy(ctx, Caller{Client: id, Principal: c.Owner}); err != nil {
-				t.Fatal(err)
-			}
-		},
-		"rebooted in one step": func(t *testing.T, f *fixture, c Client, _ entity.ClientID) {
-			c.Boot = [8]byte{2}
-			if _, _, err := f.Connect(ctx, c, nil); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -633,6 +632,49 @@ func TestLastDisconnectLetsDestroyThrough(t *testing.T) {
 	}
 }
 
+// The last Disconnect of an NFSv4.1 client's session closes none of its
+// opens, which are the client ID's (RFC 8881 §2.10.2.2, §18.37.3): Destroy
+// is then ErrClientBusy, the session is ended, so no open attaches to it,
+// the open and its lock state serve the client's next session and keep
+// their mark, and once the open is closed Destroy succeeds.
+func TestNFSv41SessionEndKeepsItsOpens(t *testing.T) {
+	f := newFixture(t)
+	alice := entity.NewUser()
+	id := f.connect(t, nfs("laptop", 1, alice))
+	rec, err := f.AddSession(ctx, id, nodeOf(s1), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	on := Caller{Client: id, Principal: alice, Sessioned: true}
+	file := anyFile()
+	o := f.mustOpen(t, on, file, OpenRequest{Access: rd, Session: s1})
+	ls := f.mustLock(t, on, file, LockReq{Owner: owner(on, "lo"), Open: refOf(o), Ranges: []LockRange{x(0, 10)}, Seqs: Seqs{NewOwner: 1}})
+	if _, err := f.Disconnect(ctx, id, s1, SessionEnd{Last: true, Gen: rec.Reach.GenOf(nodeOf(s1))}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Destroy(ctx, Caller{Client: id, Principal: alice}); !errors.Is(err, ErrClientBusy) {
+		t.Fatalf("Destroy with the open held: %v, want ErrClientBusy", err)
+	}
+	if _, err := f.open(on, anyFile(), OpenRequest{Access: rd, Session: s1}); !errors.Is(err, ErrStaleClient) {
+		t.Errorf("an open on the ended session: %v, want ErrStaleClient", err)
+	}
+	locked := OpenRef{Kind: RefLocked, State: ls.Ref, Handle: handle(file.ID)}
+	for name, ref := range map[string]OpenRef{"open": refOf(o), "lock state": locked} {
+		if err := f.Checks().CheckIO(ctx, on, file, ref, br(0, 1), entity.ReadData); err != nil {
+			t.Errorf("I/O through the %s on the next session: %v", name, err)
+		}
+		bare := on
+		bare.Sessioned = false
+		if err := f.Checks().CheckIO(ctx, bare, file, ref, br(0, 1), entity.ReadData); !errors.Is(err, ErrNotYoursSessioned) {
+			t.Errorf("I/O through the %s with no session: %v, want ErrNotYoursSessioned", name, err)
+		}
+	}
+	f.close(t, on, o)
+	if err := f.Destroy(ctx, Caller{Client: id, Principal: alice}); err != nil {
+		t.Errorf("Destroy after the close: %v", err)
+	}
+}
+
 // A Reach.Sessions entry recorded under an earlier start's node epoch counts
 // as absent: after a restart the client's Destroy goes through, though the
 // entry is still written, and a session recorded again keeps it busy.
@@ -903,7 +945,7 @@ func TestStartAndStop(t *testing.T) {
 	}
 
 	for deadline := time.Now().Add(5 * time.Second); ; {
-		f.clock.advance(sweepEvery)
+		f.clock.advance(SweepEvery)
 		if _, err := f.Record(ctx, id); errors.Is(err, ErrStaleClient) {
 			break
 		}
@@ -926,7 +968,7 @@ func TestStartContextDoesNotStopTheTimer(t *testing.T) {
 	id := f.connect(t, nfs("host-a", 1, entity.NewUser()))
 	cancel()
 	for deadline := time.Now().Add(5 * time.Second); ; {
-		f.clock.advance(sweepEvery)
+		f.clock.advance(SweepEvery)
 		if len(f.sink.endedOf(id)) == 1 {
 			break
 		}
@@ -972,7 +1014,9 @@ func TestSinkMayCallBack(t *testing.T) {
 	f.clock.advance(leasePeriod)
 	done = make(chan struct{})
 	go func() {
-		_, _, _ = f.Connect(ctx, nfs("host-a", 1, owner), nil)
+		rebind := nfs("host-a", 1, owner)
+		rebind.HeldID = id
+		_, _, _ = f.Connect(ctx, rebind, nil)
 		close(done)
 	}()
 	select {

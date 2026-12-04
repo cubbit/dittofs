@@ -8,7 +8,7 @@ import (
 	"maps"
 
 	"github.com/cubbit/dittofs/pkg/keyprovider"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
+	"github.com/cubbit/dittofs/pkg/metadata"
 )
 
 // Provider resolves secret references to their values, under the two roles'
@@ -20,7 +20,7 @@ import (
 // version still opens, and an old role key can never leave the bootstrap.
 // Upgrade: RFC 13 §7's reseal pass, when an operator must remove a role key.
 type Provider struct {
-	cp   kvstore.ControlPlane
+	cp   metadata.ControlPlane
 	keys map[Role]keyprovider.KeyProvider
 }
 
@@ -33,7 +33,7 @@ type Provider struct {
 // provider reads DITTOFS_ENCRYPTION_PASSPHRASE, so two roles kept in
 // passphrase-protected files share one passphrase. Upgrade: a per-role
 // passphrase variable in the provider's configuration.
-func New(cp kvstore.ControlPlane, keys map[Role]keyprovider.KeyProvider) (*Provider, error) {
+func New(cp metadata.ControlPlane, keys map[Role]keyprovider.KeyProvider) (*Provider, error) {
 	return &Provider{
 		cp:   cp,
 		keys: maps.Clone(keys),

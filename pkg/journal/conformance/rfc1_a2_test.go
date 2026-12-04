@@ -2033,23 +2033,34 @@ func TestRFC1A_LossByExactRecord(t *testing.T) {
 		// Sync reached it; this advance releases it, so the write below is
 		// the only one the stream's next timer can be armed for.
 		f.Advance(journal.SyncBound)
-		v10 := write(t, h, id, 0, distinct(20+k, size))
 
 		// The timer's sync is what fails, so the write made no Sync call of
-		// its own. The reads of the segment fail too, installed before the
-		// timer runs, so the window cannot resolve first by re-appending from
-		// a copy it reads back.
+		// its own. The fault is installed before the write: when the advance
+		// above fires the earlier timer and the write lands before the woken
+		// worker's pass, Track stamps it with that pass's stale reading (the
+		// sink's stamp-early rule), and the pass's bound sync covers it at
+		// once, arming no timer for it. The reads of the segment fail too,
+		// so the window cannot resolve first by re-appending from a copy it
+		// reads back.
 		seg := segmentOf(t, f, id, 0)
 		failures := f.J.Stats().Counters.SyncFailures
 		failWindow(t, f, seg)
-		// The worker arms the bound's timer only once it observes the write,
-		// not when the write answers, and the bound runs from that
+		v10 := write(t, h, id, 0, distinct(20+k, size))
+		if got := segmentOf(t, f, id, 0); got != seg {
+			t.Fatalf("share %d: the write landed in segment %d, want the failed segment %d", k, got, seg)
+		}
+		// Otherwise the worker arms the bound's timer only once it observes
+		// the write, not when the write answers, and the bound runs from that
 		// observation: an advance landing first fires nothing, and the timer
 		// armed then is due a whole bound past the advanced clock, which the
 		// one advance below never reaches. A pending count of two is the idle
 		// sealer's timer and the write's.
-		eventually(t, fmt.Sprintf("share %d: the sync bound's timer of the write is armed", k), func() bool { return f.Pending() == 2 })
-		f.Advance(journal.SyncBound)
+		armed := func() bool { return f.Pending() == 2 }
+		failedSync := func() bool { return f.J.Stats().Counters.SyncFailures > failures }
+		eventually(t, fmt.Sprintf("share %d: the sync bound's timer of the write is armed, or its early sync failed", k), func() bool { return failedSync() || armed() })
+		if !failedSync() {
+			f.Advance(journal.SyncBound)
+		}
 		eventually(t, fmt.Sprintf("share %d: the write the timer was to sync never gained a failed sync of segment %d", k, seg), func() bool {
 			return f.J.Stats().Counters.SyncFailures > failures
 		})

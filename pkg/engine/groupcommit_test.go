@@ -13,9 +13,9 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
@@ -26,7 +26,7 @@ type callLog struct {
 	mu      sync.Mutex
 	calls   []string
 	commits [][]entity.FileID
-	marks   []*kvstore.MarksWrite // each commit's marks, nil for none
+	marks   []*metadata.MarksWrite // each commit's marks, nil for none
 }
 
 func (l *callLog) add(c string) {
@@ -47,7 +47,7 @@ func (h loggedHandle) Sync(ctx context.Context, ids ...journal.FileID) ([]entity
 
 // logCommits logs each existence commit to log, with its files and marks.
 func logCommits(log *callLog) commitFn {
-	return func(ctx context.Context, next engine.Existence, p []kvstore.PendingExistence, marks *kvstore.MarksWrite) (map[entity.FileID]error, error) {
+	return func(ctx context.Context, next engine.Existence, p []metadata.PendingExistence, marks *metadata.MarksWrite) (map[entity.FileID]error, error) {
 		var fs []entity.FileID
 		for _, pe := range p {
 			fs = append(fs, pe.File)
@@ -160,9 +160,9 @@ func TestDueFilesCommitInBoundedBatches(t *testing.T) {
 
 // closedWhile answers every existence commit with the store closed while on.
 func closedWhile(on *atomic.Bool) commitFn {
-	return func(ctx context.Context, next engine.Existence, p []kvstore.PendingExistence, marks *kvstore.MarksWrite) (map[entity.FileID]error, error) {
+	return func(ctx context.Context, next engine.Existence, p []metadata.PendingExistence, marks *metadata.MarksWrite) (map[entity.FileID]error, error) {
 		if on.Load() {
-			return nil, kvstore.ErrClosed
+			return nil, metadata.ErrClosed
 		}
 		return next.Commit(ctx, p, marks)
 	}
@@ -189,7 +189,7 @@ func TestMarksOfAFailedCallAreNotRecorded(t *testing.T) {
 // time and leaves the modification time an earlier write set.
 func TestASuspendedWriteCommitsItsChangeTimeAlone(t *testing.T) {
 	u := newUnit(t)
-	h, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", kvstore.Regular(0o644))
+	h, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", metadata.Regular(0o644))
 	f := made.ID
 	u.clock.Advance(time.Since(u.clock.Now()) + time.Hour) // past the store's own time of the create
 	first := u.clock.Now()
@@ -392,7 +392,7 @@ func TestASoonerFileWakesTheLoop(t *testing.T) {
 // cancelled and the loop joins.
 func TestCloseCancelsAStalledBatch(t *testing.T) {
 	entered := make(chan struct{}, 1)
-	u := newUnit(t, onCommit(func(ctx context.Context, next engine.Existence, p []kvstore.PendingExistence, marks *kvstore.MarksWrite) (map[entity.FileID]error, error) {
+	u := newUnit(t, onCommit(func(ctx context.Context, next engine.Existence, p []metadata.PendingExistence, marks *metadata.MarksWrite) (map[entity.FileID]error, error) {
 		select {
 		case entered <- struct{}{}:
 		default:
@@ -502,7 +502,7 @@ func TestAFailingFileFailsNoOther(t *testing.T) {
 	u := newUnit(t)
 	a := committedFile(t, u, "a", 4)
 	b := committedFile(t, u, "b", 4)
-	_, dir := u.fs.Create(t, u.fs.Admin, u.fs.Root, "d", kvstore.Dir(0o755))
+	_, dir := u.fs.Create(t, u.fs.Admin, u.fs.Root, "d", metadata.Dir(0o755))
 	d := dir.ID
 	u.write(t, a, 0, []byte("over"))
 	u.write(t, b, 0, []byte("over"))
@@ -544,10 +544,10 @@ type conflicting struct {
 	calls atomic.Int32 // the commits answered a conflict
 }
 
-func (x *conflicting) commit(ctx context.Context, next engine.Existence, p []kvstore.PendingExistence, marks *kvstore.MarksWrite) (map[entity.FileID]error, error) {
+func (x *conflicting) commit(ctx context.Context, next engine.Existence, p []metadata.PendingExistence, marks *metadata.MarksWrite) (map[entity.FileID]error, error) {
 	if x.on.Load() && len(p) > 0 {
 		x.calls.Add(1)
-		return nil, kvstore.ErrConflict
+		return nil, metadata.ErrConflict
 	}
 	return next.Commit(ctx, p, marks)
 }
@@ -598,7 +598,7 @@ func TestAFailedFileIsRetriedAlone(t *testing.T) {
 	if err := u.e.Apply(settings); err != nil {
 		t.Fatal(err)
 	}
-	_, dir := u.fs.Create(t, u.fs.Admin, u.fs.Root, "d", kvstore.Dir(0o755))
+	_, dir := u.fs.Create(t, u.fs.Admin, u.fs.Root, "d", metadata.Dir(0o755))
 	d, a, c := dir.ID, u.create(t, "a"), u.create(t, "c")
 	u.write(t, d, 0, []byte("not content"))
 	u.write(t, a, 0, []byte("a"))
@@ -682,10 +682,10 @@ func TestABatchConflictSplitsBeforeTheConflictBound(t *testing.T) {
 	// A commit holding x meets a conflict that never clears: the store
 	// retries it until the call's context ends, as it does under a steady
 	// stream of chmods on x.
-	u := newUnit(t, onCommit(func(ctx context.Context, next engine.Existence, p []kvstore.PendingExistence, marks *kvstore.MarksWrite) (map[entity.FileID]error, error) {
-		if slices.ContainsFunc(p, func(pe kvstore.PendingExistence) bool { return pe.File == x }) {
+	u := newUnit(t, onCommit(func(ctx context.Context, next engine.Existence, p []metadata.PendingExistence, marks *metadata.MarksWrite) (map[entity.FileID]error, error) {
+		if slices.ContainsFunc(p, func(pe metadata.PendingExistence) bool { return pe.File == x }) {
 			<-ctx.Done()
-			return nil, errors.Join(kvstore.ErrConflict, ctx.Err())
+			return nil, errors.Join(metadata.ErrConflict, ctx.Err())
 		}
 		return next.Commit(ctx, p, marks)
 	}))
@@ -718,10 +718,10 @@ func TestABatchConflictSplitsBeforeTheConflictBound(t *testing.T) {
 func TestASplitLeafBacksOffAtOnce(t *testing.T) {
 	var x entity.FileID // every existence commit holding x conflicts, counted
 	var calls atomic.Int32
-	u := newUnit(t, onCommit(func(ctx context.Context, next engine.Existence, p []kvstore.PendingExistence, marks *kvstore.MarksWrite) (map[entity.FileID]error, error) {
-		if slices.ContainsFunc(p, func(pe kvstore.PendingExistence) bool { return pe.File == x }) {
+	u := newUnit(t, onCommit(func(ctx context.Context, next engine.Existence, p []metadata.PendingExistence, marks *metadata.MarksWrite) (map[entity.FileID]error, error) {
+		if slices.ContainsFunc(p, func(pe metadata.PendingExistence) bool { return pe.File == x }) {
 			calls.Add(1)
-			return nil, errors.Join(kvstore.ErrConflict, context.DeadlineExceeded)
+			return nil, errors.Join(metadata.ErrConflict, context.DeadlineExceeded)
 		}
 		return next.Commit(ctx, p, marks)
 	}))
@@ -766,7 +766,7 @@ func TestAFailingFileLeftAnotherWayIsCleared(t *testing.T) {
 	for _, how := range []string{"lost whole", "share dropped"} {
 		t.Run(how, func(t *testing.T) {
 			u := newUnit(t)
-			_, dir := u.fs.Create(t, u.fs.Admin, u.fs.Root, "d", kvstore.Dir(0o755))
+			_, dir := u.fs.Create(t, u.fs.Admin, u.fs.Root, "d", metadata.Dir(0o755))
 			u.write(t, dir.ID, 0, []byte("not content"))
 			ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 			defer cancel()
@@ -1009,7 +1009,7 @@ type refusingMarks struct {
 	calls atomic.Int32
 }
 
-func (x *refusingMarks) commit(ctx context.Context, next engine.Existence, p []kvstore.PendingExistence, marks *kvstore.MarksWrite) (map[entity.FileID]error, error) {
+func (x *refusingMarks) commit(ctx context.Context, next engine.Existence, p []metadata.PendingExistence, marks *metadata.MarksWrite) (map[entity.FileID]error, error) {
 	if marks != nil && x.on.Load() {
 		x.calls.Add(1)
 		return nil, x.err
@@ -1021,7 +1021,7 @@ func (x *refusingMarks) commit(ctx context.Context, next engine.Existence, p []k
 // generation commits its files at once without them, and marks stop: no
 // later call carries them, and a Commit waiting on them answers ErrDelay.
 func TestAMovedOpenGenerationStopsTheMarks(t *testing.T) {
-	x := &refusingMarks{err: kvstore.ErrOpenGenMoved}
+	x := &refusingMarks{err: metadata.ErrOpenGenMoved}
 	x.on.Store(true)
 	u := newUnit(t, onCommit(x.commit))
 	a, b := u.create(t, "a"), u.create(t, "b")
@@ -1055,7 +1055,7 @@ func TestAMovedOpenGenerationStopsTheMarks(t *testing.T) {
 // files at once without them, and the marks are retried alone once their
 // backoff has passed.
 func TestMarksNotWrittenAreRetriedAlone(t *testing.T) {
-	x := &refusingMarks{err: kvstore.ErrSyncMarks}
+	x := &refusingMarks{err: metadata.ErrSyncMarks}
 	x.on.Store(true)
 	u := newUnit(t, onCommit(x.commit))
 	a := u.create(t, "a")
@@ -1222,7 +1222,7 @@ func TestAWriteToAFileWithPendingWritesIsRefusedAfterClose(t *testing.T) {
 func TestMarksGoAloneAfterAFailureThatIsNoConflict(t *testing.T) {
 	var failed atomic.Bool // the first call carrying marks beside files fails, with no conflict
 	log := &callLog{}
-	u := newUnitWith(t, unitConfig{deps: []func(*engine.Deps){onCommit(func(ctx context.Context, next engine.Existence, p []kvstore.PendingExistence, marks *kvstore.MarksWrite) (map[entity.FileID]error, error) {
+	u := newUnitWith(t, unitConfig{deps: []func(*engine.Deps){onCommit(func(ctx context.Context, next engine.Existence, p []metadata.PendingExistence, marks *metadata.MarksWrite) (map[entity.FileID]error, error) {
 		if marks != nil && len(p) > 0 && failed.CompareAndSwap(false, true) {
 			return nil, errors.New("the store failed the call")
 		}
@@ -1262,7 +1262,7 @@ type markedStore struct {
 	reads   []bool
 }
 
-func (x *markedStore) commit(ctx context.Context, next engine.Existence, p []kvstore.PendingExistence, marks *kvstore.MarksWrite) (map[entity.FileID]error, error) {
+func (x *markedStore) commit(ctx context.Context, next engine.Existence, p []metadata.PendingExistence, marks *metadata.MarksWrite) (map[entity.FileID]error, error) {
 	x.mu.Lock()
 	x.commits = append(x.commits, engine.RetryingOwner(ctx))
 	x.mu.Unlock()
@@ -1312,8 +1312,8 @@ func TestTheGroupCommitsStoreCallsCarryTheRetryingOwnerMark(t *testing.T) {
 // record over what each supersedes.
 func TestABatchPassesEachWritesSupersededRuns(t *testing.T) {
 	var mu sync.Mutex
-	var ops []kvstore.PendingOp // the operations of every existence commit
-	u := newUnit(t, onCommit(func(ctx context.Context, next engine.Existence, p []kvstore.PendingExistence, marks *kvstore.MarksWrite) (map[entity.FileID]error, error) {
+	var ops []metadata.PendingOp // the operations of every existence commit
+	u := newUnit(t, onCommit(func(ctx context.Context, next engine.Existence, p []metadata.PendingExistence, marks *metadata.MarksWrite) (map[entity.FileID]error, error) {
 		mu.Lock()
 		for _, pe := range p {
 			ops = append(ops, pe.Ops...)
@@ -1345,7 +1345,7 @@ func TestABatchPassesEachWritesSupersededRuns(t *testing.T) {
 // commits it: a batch that timed out is halved until one fits the bound,
 // where retrying it whole would time out for good.
 func TestABatchSlowerThanTheBoundIsHalvedUntilItCommits(t *testing.T) {
-	u := newUnit(t, onCommit(func(ctx context.Context, next engine.Existence, p []kvstore.PendingExistence, marks *kvstore.MarksWrite) (map[entity.FileID]error, error) {
+	u := newUnit(t, onCommit(func(ctx context.Context, next engine.Existence, p []metadata.PendingExistence, marks *metadata.MarksWrite) (map[entity.FileID]error, error) {
 		select { // 40 ms for each file, or until the call's context ends
 		case <-time.After(time.Duration(len(p)) * 40 * time.Millisecond):
 		case <-ctx.Done():

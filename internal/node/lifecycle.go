@@ -44,21 +44,6 @@ const (
 // per-step figure. Make it a setting once an operator needs another.
 const stopBound = 30 * time.Second
 
-// engineDefaults are the engine's settings until the settings records carry
-// them: RFC 13 Appendix B's proposed values.
-var engineDefaults = engine.Settings{
-	ExistenceAge:            time.Second,
-	GroupCommitMaxFiles:     256,
-	CloneMaxLen:             1 << 30,
-	OffloadRetryMin:         time.Second,
-	OffloadRetryMax:         time.Minute,
-	OffloadRetryMaxPressure: 5 * time.Second,
-	RemovalRescan:           time.Minute,
-	RepackThreshold:         0.10,
-	EvictionTarget:          0.85,
-	FillLowWater:            0.10,
-}
-
 // lifecycle is the node's start and stop state.
 type lifecycle struct {
 	mu       sync.Mutex // serialises Start and Stop
@@ -532,14 +517,17 @@ func (n *Node) drainBound() time.Duration {
 // stopAdapters is stop step 2 (RFC 23 §2.2): every sidecar is synced with
 // the empty set, then every adapter the slots hold is stopped at once under
 // the drains' context, which drainBound ends at the drain deadline, and then
-// the runner closes. An adapter a rebuild or a disable was still draining
-// when reconcile stopped is among them, its drain under the same context,
-// so it is joined and ends by the same deadline.
+// the runner closes and the retrier stops, so a Disconnect an adapter could
+// not finish is still repeated while the adapters stop. An adapter a rebuild
+// or a disable was still draining when reconcile stopped is among them, its
+// drain under the same context, so it is joined and ends by the same
+// deadline.
 func (n *Node) stopAdapters(context.Context) error {
 	held, _ := n.adaptersHeld()
 	err := n.sidecars.StopAll(n.drains, held)
 	n.endDrains()
 	n.sidecars.Close()
+	n.retry.Stop()
 	return err
 }
 

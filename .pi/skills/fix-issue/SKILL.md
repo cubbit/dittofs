@@ -35,6 +35,11 @@ they outlive the session and you may need to come back to one.
 gh issue view <N> --comments
 ```
 
+Check its labels against `.github/instructions/issue-opening.instructions.md`: a defect carries `bug`, and `flaky` or
+`regression` when one applies, and has a board `Priority`. Add what is missing
+before the fix lands: the labels are how defects get counted, and the fix's PR is
+counted through them.
+
 Keep three things separate:
 
 - **The observed symptom** — what someone actually saw. This is evidence.
@@ -276,6 +281,11 @@ When a check goes red, investigate the actual failure rather than re-running.
 Pull the failing job's log, find the assertion, and check whether the same job
 fails on `origin/develop` before assuming it is yours — `develop` is
 occasionally red for unrelated reasons, which is not cause for alarm.
+
+A failure that is not yours, and that passes on unchanged code, is a flaky test:
+find its issue, or open one as `.github/instructions/issue-opening.instructions.md` says, before
+anything else. It still gets fixed, never retried: on this branch when it blocks
+the PR, closing that issue, or in its own PR when it does not.
 
 A flaky SMB-conformance run is a known condition and does not block. Everything
 else that is red gets fixed, on this branch, and the loop returns to step 6.

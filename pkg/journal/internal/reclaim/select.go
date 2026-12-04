@@ -266,7 +266,7 @@ func (s *Selector) selectSkipping(
 		if len(scope.Segments) > 0 && !slices.Contains(scope.Segments, r.ID) {
 			continue
 		}
-		if s.unreadLive(r.ID) {
+		if s.UnreadLive(r.ID) {
 			continue
 		}
 		b := s.ix.SegmentBytes(r.ID)
@@ -288,7 +288,7 @@ func (s *Selector) selectSkipping(
 	return got
 }
 
-// unreadLive reports whether seg holds an unread record that something still
+// UnreadLive reports whether seg holds an unread record that something still
 // needs, so a repack of it would lose that something.
 //
 // decision: a segment recovery ended is not asked about here. Selection relies
@@ -304,14 +304,15 @@ func (s *Selector) selectSkipping(
 //
 // decision: an unread header-only record always pins. It carries no extent to
 // ask the index about, and what it says (a removal, an offloaded mark, a loss)
-// may still be the only thing that does. Revisit if the unread set learns what
-// a header-only record names.
+// may still be the only thing that does. The set knows such a record's kind
+// and version, never its extent or body. Revisit if the unread set learns
+// what a header-only record names.
 //
 // decision: an unread content record that no file of the segment names, held
 // or retained, pins nothing: its bytes back no read and no retained piece, so
 // a repack would carry nothing of it. Revisit if snapshot retention lets a
 // superseded record be reached without being retained.
-func (s *Selector) unreadLive(seg core.SegmentID) bool {
+func (s *Selector) UnreadLive(seg core.SegmentID) bool {
 	if !s.un.Holds(seg) {
 		return false
 	}

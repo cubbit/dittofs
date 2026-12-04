@@ -10,12 +10,53 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/cubbit/dittofs/test/harness/known"
+	"github.com/cubbit/dittofs/test/harness/registry"
 	"github.com/cubbit/dittofs/test/harness/report"
+	"github.com/cubbit/dittofs/test/harness/run"
 )
 
 func newKnown() *cobra.Command {
 	cmd := &cobra.Command{Use: "known", Short: "Work on the suites' known files"}
-	cmd.AddCommand(newKnownImport(), newKnownBaseline(), newKnownPrune())
+	cmd.AddCommand(newKnownImport(), newKnownBaseline(), newKnownPrune(), newKnownGrade())
+	return cmd
+}
+
+// newKnownGrade grades one failure as dt run grades it, for a script that
+// reports a suite's runs without dt, as the scenarios' setup.sh does on its
+// own runs, so that it needn't read the known file itself.
+func newKnownGrade() *cobra.Command {
+	var tier string
+	cmd := &cobra.Command{
+		Use:   "grade SUITE TEST MESSAGE",
+		Short: "Grade a failure of TEST whose message is MESSAGE as dt run SUITE would: print its grade and issue, as \"known #1234\", and exit 0, or print \"new\" and exit 1",
+		Args:  cobra.ExactArgs(3),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			root, r, err := load()
+			if err != nil {
+				return err
+			}
+			cells, err := run.Select(root, r, args[0], "", tier, nil, nil, args[1:2])
+			if err != nil {
+				return err
+			}
+			switch {
+			case len(cells) != 1: // each grades where it runs, so each could grade it otherwise
+				return fmt.Errorf("%s has %d cells with %s: name one, as dt run does", args[0], len(cells), args[1])
+			case len(cells[0].Tests) != 1:
+				return fmt.Errorf("%s names %d tests of %s: name one by its path", args[1], len(cells[0].Tests), cells[0].Name)
+			}
+			c := cells[0]
+			tests := []report.Test{{Name: c.Tests[0], Status: report.Failed, Message: args[2]}}
+			c.Grade(tests)
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), strings.TrimSpace(tests[0].Grade+" "+tests[0].Issue))
+			if tests[0].Grade == report.New {
+				return exitStatus(1)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&tier, "tier", "pr", "grade at tier T, or at the suite's own tier when wider, as dt run does")
+	_ = cmd.RegisterFlagCompletionFunc("tier", fixed(registry.Tiers...))
 	return cmd
 }
 

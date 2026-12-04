@@ -1,0 +1,32 @@
+# NFSv4 stateids -> the reference each names, and a reference the codec
+# reads back -> the same stateid, for NFSv4.0, NFSv4.1 and NFSv4.2 (RFC 21
+# section 5.2: other's byte 0 holds the type tag in its low 3 bits, 1 an open,
+# 2 a lock state, 3 a delegation, and the grace instance's low 5 bits in its
+# high 5, bytes 1-3 the shard and bytes 4-11 the token, big-endian; RFC 8881
+# section 8.2.3 for the special stateids). Written by hand, never by the code
+# under test. One stateid a line: its seqid and its other, in hex, then what
+# it names: anonymous, the anonymous open; bypass, the anonymous open where
+# no data changes, refused where data changes; current, from NFSv4.1 the
+# current stateid, refused under NFSv4.0; bad, refused at every minor
+# version; or opened, locked or delegated, then the shard, the grace instance
+# bits, the token and the seqid the reference carries, in hex. "#" begins a
+# comment.
+00000000 000000000000000000000000 anonymous
+ffffffff ffffffffffffffffffffffff bypass
+00000001 000000000000000000000000 current
+00000002 000000000000000000000000 bad                                    # another seqid beside other zero
+ffffffff 000000000000000000000000 bad
+00000000 ffffffffffffffffffffffff bad                                    # another seqid beside other all ones
+00000001 ffffffffffffffffffffffff bad
+00000001 090000010123456789abcdef opened 000001 01 0123456789abcdef 00000001
+00000002 0a0000010123456789abcdef locked 000001 01 0123456789abcdef 00000002
+00000001 0b0000010123456789abcdef delegated 000001 01 0123456789abcdef 00000001
+00000000 01000002fedcba9876543210 opened 000002 00 fedcba9876543210 00000000   # seqid 0, the current one, passed as it is
+ffffffff f9ffffff0000000000000001 opened ffffff 1f 0000000000000001 ffffffff   # the last shard and instance bits, a seqid all ones beside a real other
+00000001 010000000000000000000000 opened 000000 00 0000000000000000 00000001   # shard 0, token 0: only the tag tells it from other zero
+00000001 000000010123456789abcdef bad                                    # tag 0
+00000001 040000010123456789abcdef bad                                    # tag 4, a watch's, which no stateid carries
+00000001 050000010123456789abcdef bad                                    # tags 5 to 7, unassigned
+00000001 0e0000010123456789abcdef bad
+00000001 ff0000010123456789abcdef bad
+00000000 000000000000000000000001 bad                                    # all zeros but the token's last bit: tag 0, never the anonymous open

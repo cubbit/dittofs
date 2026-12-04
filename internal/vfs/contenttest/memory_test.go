@@ -10,11 +10,11 @@ import (
 	"github.com/cubbit/dittofs/internal/vfs"
 	"github.com/cubbit/dittofs/internal/vfs/contenttest"
 	"github.com/cubbit/dittofs/pkg/engine"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/sim"
 	pvfs "github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
@@ -35,12 +35,13 @@ func TestMemory(t *testing.T) {
 		m.Bind(share)
 		m.Bind(other)
 		return contenttest.Subject{
-			Content: m,
-			Share:   share,
-			Other:   other,
-			File:    func(*testing.T) entity.FileID { return entity.NewFileID() },
-			Clock:   clock,
-			Lose:    func(_ *testing.T, f entity.FileID) { m.Lose(share, f) },
+			Content:   m,
+			Share:     share,
+			Other:     other,
+			File:      func(*testing.T) entity.FileID { return entity.NewFileID() },
+			Clock:     clock,
+			Lose:      func(_ *testing.T, f entity.FileID) { m.Lose(share, f) },
+			PauseCopy: m.PauseCopy,
 		}
 	})
 }
@@ -50,7 +51,7 @@ func TestMemory(t *testing.T) {
 func TestMemoryOverAStore(t *testing.T) {
 	contenttest.Run(t, func(t *testing.T) contenttest.Subject {
 		clock := sim.NewTestClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-		fs := kvstoretest.NewFS(t, memKV)
+		fs := metadatatest.NewFS(t, memKV)
 		m := contenttest.NewOver(clock, fs.Store)
 		other := entity.NewShareID()
 		m.Bind(fs.Share.ID)
@@ -60,14 +61,15 @@ func TestMemoryOverAStore(t *testing.T) {
 			Share:   fs.Share.ID,
 			Other:   other,
 			File: func(t *testing.T) entity.FileID {
-				_, f := fs.Create(t, fs.Admin, fs.Root, "f", kvstore.Regular(0o644))
+				_, f := fs.Create(t, fs.Admin, fs.Root, "f", metadata.Regular(0o644))
 				if _, err := fs.Store.Namespace().Unlink(t.Context(), fs.Admin, fs.Root, []byte("f")); err != nil {
 					t.Fatalf("Unlink: %v", err)
 				}
 				return f.ID
 			},
-			Clock: clock,
-			Lose:  func(_ *testing.T, f entity.FileID) { m.Lose(fs.Share.ID, f) },
+			Clock:     clock,
+			Lose:      func(_ *testing.T, f entity.FileID) { m.Lose(fs.Share.ID, f) },
+			PauseCopy: m.PauseCopy,
 			Times: func(t *testing.T, f entity.FileID) (time.Time, time.Time) {
 				r, err := fs.Store.Files().Get(t.Context(), fs.Admin, entity.NewHandle(fs.Share.ID, f))
 				if err != nil {
@@ -83,10 +85,10 @@ func TestMemoryOverAStore(t *testing.T) {
 // may, commit each staged write once: its Done is called once, and the
 // store's record holds its size.
 func TestMemoryOverAStoreCommitsEachWriteOnce(t *testing.T) {
-	fs := kvstoretest.NewFS(t, memKV)
+	fs := metadatatest.NewFS(t, memKV)
 	m := contenttest.NewOver(sim.NewTestClock(time.Unix(0, 0)), fs.Store)
 	m.Bind(fs.Share.ID)
-	h, f := fs.Create(t, fs.Admin, fs.Root, "f", kvstore.Regular(0o644))
+	h, f := fs.Create(t, fs.Admin, fs.Root, "f", metadata.Regular(0o644))
 	var dones atomic.Int32
 	const writes = 8
 	for i := range writes {
@@ -153,10 +155,10 @@ func TestMemoryCallsDonesOutsideItsLocks(t *testing.T) {
 // A write staged while an existence commit is in the store stays pending,
 // its Done uncalled, until the next commit takes it to the store.
 func TestMemoryOverAStoreKeepsAWriteStagedDuringACommit(t *testing.T) {
-	fs, held := kvstoretest.NewHeldFS(t, memKV)
+	fs, held := metadatatest.NewHeldFS(t, memKV)
 	m := contenttest.NewOver(sim.NewTestClock(time.Unix(0, 0)), fs.Store)
 	m.Bind(fs.Share.ID)
-	h, f := fs.Create(t, fs.Admin, fs.Root, "f", kvstore.Regular(0o644))
+	h, f := fs.Create(t, fs.Admin, fs.Root, "f", metadata.Regular(0o644))
 	var first, second atomic.Int32
 	write := func(off int64, dones *atomic.Int32) error {
 		_, err := m.Write(t.Context(), f.Share, f.ID, off, []byte{'x'}, engine.WriteOpts{Done: func() { dones.Add(1) }})
@@ -189,10 +191,10 @@ func TestMemoryOverAStoreKeepsAWriteStagedDuringACommit(t *testing.T) {
 // A write staged while a release is in the store is released with it: its
 // Done is called, as is that of the write the release committed.
 func TestMemoryOverAStoreReleasesAWriteStagedDuringARelease(t *testing.T) {
-	fs, held := kvstoretest.NewHeldFS(t, memKV)
+	fs, held := metadatatest.NewHeldFS(t, memKV)
 	m := contenttest.NewOver(sim.NewTestClock(time.Unix(0, 0)), fs.Store)
 	m.Bind(fs.Share.ID)
-	_, f := fs.Create(t, fs.Admin, fs.Root, "f", kvstore.Regular(0o644))
+	_, f := fs.Create(t, fs.Admin, fs.Root, "f", metadata.Regular(0o644))
 	if _, err := fs.Store.Namespace().Unlink(t.Context(), fs.Admin, fs.Root, []byte("f")); err != nil {
 		t.Fatalf("Unlink: %v", err)
 	}
@@ -217,11 +219,11 @@ func TestMemoryOverAStoreReleasesAWriteStagedDuringARelease(t *testing.T) {
 // vfserr.ErrFileOpen, the one error the filesystem's release clears its
 // releasing mark for, rather than as the store's ErrHeld.
 func TestMemoryOverAStoreAnswersAHeldReleaseFileOpen(t *testing.T) {
-	fs := kvstoretest.NewFS(t, memKV)
+	fs := metadatatest.NewFS(t, memKV)
 	m := contenttest.NewOver(sim.NewTestClock(time.Unix(0, 0)), fs.Store)
 	m.Bind(fs.Share.ID)
-	_, f := fs.Create(t, fs.Admin, fs.Root, "f", kvstore.Regular(0o644))
-	id, err := fs.Store.NextID(t.Context(), kvstore.IDOpen)
+	_, f := fs.Create(t, fs.Admin, fs.Root, "f", metadata.Regular(0o644))
+	id, err := fs.Store.NextID(t.Context(), metadata.IDOpen)
 	if err != nil {
 		t.Fatalf("NextID: %v", err)
 	}
@@ -254,6 +256,32 @@ func TestMemoryCloneOfAHoleMovesTheTimes(t *testing.T) {
 	}
 	if o, _, err := m.Overlay(t.Context(), s, dst); err != nil || !o.Mtime.Equal(clock.Now()) || o.Size != 8 {
 		t.Errorf("Overlay after the clone: mtime %v, size %d, %v; want %v, 8", o.Mtime, o.Size, err, clock.Now())
+	}
+}
+
+// A copy answers its destination share's verifier, not its source's: after a
+// loss on one share, which leaves the other's verifier as it was, a copy from
+// the other into it answers what its Commit does. The suite cannot hold the
+// engine to this, as its subject names no file through its second share.
+func TestMemoryCopyAnswersItsDestinationsVerifier(t *testing.T) {
+	m := contenttest.New(sim.NewTestClock(time.Unix(0, 0)))
+	share, other, src, dst := entity.NewShareID(), entity.NewShareID(), entity.NewFileID(), entity.NewFileID()
+	m.Bind(share)
+	m.Bind(other)
+	if _, err := m.Write(t.Context(), other, src, 0, []byte("abcd"), engine.WriteOpts{}); err != nil {
+		t.Fatalf("Write through the other share: %v", err)
+	}
+	m.Lose(share, dst)
+	want, _, err := m.Commit(t.Context(), share, dst, 0, 0)
+	if err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	n, got, err := m.Copy(t.Context(), other, src, share, dst, []pvfs.Extent{{Len: 4}})
+	if err != nil || n != 4 {
+		t.Fatalf("Copy from the other share = %d, %v; want 4, nil", n, err)
+	}
+	if got != want {
+		t.Errorf("the copy answered verifier %x, want %x, its destination share's Commit's", got, want)
 	}
 }
 

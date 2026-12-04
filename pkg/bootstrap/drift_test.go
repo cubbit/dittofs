@@ -9,7 +9,6 @@ import (
 	"go/token"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -29,8 +28,10 @@ var testOnlyEnvNames = []string{
 	"DITTOFS_AD_DC_PAC_OUT",
 	"DITTOFS_AD_DC_NAME_PREFIX",
 	"DITTOFS_BENCH_SCALE",
+	"DITTOFS_STRESS_SCALE",
 	"DITTOFS_MIT_PAC_OUT",
 	"DITTOFS_FDB_OWN_CLUSTER",
+	"DITTOFS_FDB_TLS_DIR",
 	"DITTOFS_FUZZ_TRACE",
 	"DITTOFS_CORPUS_DIR",
 }
@@ -768,15 +769,7 @@ func TestRepositoryNamesNoRefusedVariable(t *testing.T) {
 
 	root := driftRepositoryRoot(t)
 
-	cmd := exec.Command("git", "ls-files", "-z")
-	cmd.Dir = root
-
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("git ls-files: %v", err)
-	}
-
-	files := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	files := gitFiles(t, root, ".")
 
 	result, err := scanDrift(root, files, driftLists{
 		provisional: provisionalEnvNames,

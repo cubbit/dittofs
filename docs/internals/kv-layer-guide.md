@@ -18,7 +18,7 @@ flowchart TB
     eng["engine: journal, carver, syncer"]
     gc["GC (RFC 9)"]
   end
-  subgraph kvstore["pkg/metadata/kvstore — the metadata store"]
+  subgraph metadata["pkg/metadata — the metadata store"]
     direction LR
     pr["Principals"] --- cp["ControlPlane"] --- fi["Files"] --- ns["Namespace"] --- ca["Capacity"]
     ex["Existence"] --- co["Content"] --- bl["Blocks"]
@@ -34,8 +34,8 @@ flowchart TB
   vfs --> pr & fi & ns & cp & ca
   eng --> ex & co
   gc --> bl
-  kvstore --> entity
-  kvstore --> kvi
+  metadata --> entity
+  metadata --> kvi
 ```
 
 *Callers in the top box don't exist yet. The store is a leaf: it calls nothing above it.*
@@ -48,9 +48,9 @@ The interface every backend implements (`kv.go`), the two backends (`badgerkv` e
 
 Plain structs with pure methods only: identities, files, ACLs, shares, refs, blocks, removals. No I/O, so every rule here is testable in isolation.
 
-**kvstore/**
+**metadata/**
 
-The store itself: the records, their keys and codecs, eight views that each consumer holds a narrow slice of, and `kvstoretest`, a suite any backend runs.
+The store itself: the records, their keys and codecs, eight views that each consumer holds a narrow slice of, and `metadatatest`, a suite any backend runs.
 
 ## 2. The KV contract
 
@@ -71,7 +71,7 @@ Everything above the backend talks to `kv.KV` (`pkg/metadata/kv/kv.go`). It is o
 
 > **The rule that shapes everything:** a scan is untracked. Any invariant over a range ("this directory is empty", "no share lives under this path", "no durable open names this file") must either guard the range or be restated as a point key every writer also writes. You will see both forms throughout.
 
-`Limits()` reports the backend's ceilings (key size, value size, bytes and entries per transaction, maximum age). The store derives its batch size *K* from them at open (`kvstore/budget.go`): on Badger in memory, K is 214 keys. Every operation over many records — an existence commit, a removal's batches, a usage fold — splits itself to stay under K.
+`Limits()` reports the backend's ceilings (key size, value size, bytes and entries per transaction, maximum age). The store derives its batch size *K* from them at open (`metadata/budget.go`): on Badger in memory, K is 214 keys. Every operation over many records — an existence commit, a removal's batches, a usage fold — splits itself to stay under K.
 
 `Close()` waits for the calls in flight, each of which completes as it would have. Every call after it fails with `kv.ErrClosed`, and a second `Close` does nothing.
 
@@ -175,9 +175,9 @@ Values use one frame (`kv/codec`): a version byte, then fields in fixed order. D
 
 ## 5. The store's views
 
-*One `*kvstore.Store`, eight narrow views, each for one consumer.*
+*One `*metadata.Store`, eight narrow views, each for one consumer.*
 
-`kvstore.Init(ctx, kv, install)` writes the format record, the installation identity it is given and the share-list counter in one transaction. `kvstore.Open` reads the format record before anything else and refuses a format or fold rule the binary does not implement. From the store you take views:
+`metadata.Init(ctx, kv, install)` writes the format record, the installation identity it is given and the share-list counter in one transaction. `metadata.Open` reads the format record before anything else and refuses a format or fold rule the binary does not implement. From the store you take views:
 
 | View | For | Main calls | Files |
 |---|---|---|---|
@@ -194,7 +194,7 @@ The store itself answers `VersionFloor`, `VersionLimit` and `RaiseVersionLimit` 
 
 > **Authorization lives here, not in adapters.** Every namespace and file call runs `authorize` (`auth.go`) against the file it acts on: the share grant first, then the immutable and append-only flags, then the stored ACL or the mode. Privilege skips the mode and ACL but never the grant: a read-only grant refuses a privileged caller's attribute change as it does anyone's. Changing a directory's entries (create, link, unlink, rename) needs search on it as well as write, as POSIX asks. Removal needs *delete* on the file or *delete-a-child* on the directory, checked in `mayRemove`.
 >
-> A mode bit grants its whole mapped set to whoever it applies to, so a write bit grants write attributes and a group member's `GENERIC_WRITE` open of a 0664 file succeeds; a non-owner then sets times only through write attributes an ACL entry grants. A privileged caller skips the walk but executes only what an x bit makes executable. The well-known principals have fixed IDs (fifteen zero bytes and a number) and are matched by fields of the caller's identity, never by privilege: Authenticated Users and BUILTIN\Users by `Authenticated`, Administrators by `Admin`, NETWORK by everyone, SYSTEM and the CREATOR principals by no one; an owner-rights entry takes away what ownership implies. A deny naming an unknown special principal is refused when stored, since every walk would skip it.
+> A mode bit grants its whole mapped set to whoever it applies to, so a write bit grants write attributes and a group member's `GENERIC_WRITE` open of a 0664 file succeeds; a non-owner then sets times only through write attributes an ACL entry grants. A privileged caller skips the walk but executes only what an x bit makes executable. The well-known principals have fixed IDs (fifteen zero bytes and a number) and are matched by fields of the caller's identity, never by privilege: Authenticated Users and BUILTIN\Users by `Authenticated`, Administrators by `Admin`, NETWORK by everyone, SYSTEM and the CREATOR principals by no one; an owner-rights entry takes away what ownership implies. An entry of any kind naming an unknown special principal is refused when stored (RFC 19 §2.8): a deny naming one would be skipped by every walk, and any other entry has no ID to store.
 >
 > A new file inherits its directory's inheritable entries at create (RFC 8881 §6.4.3): CREATOR OWNER and CREATOR GROUP become its owner and group in the effective copy, while a new directory keeps them inherit-only for its own children, and the requested mode limits the result but adds nothing. With nothing inherited, the mode governs and `NewFile.Umask` applies to it.
 
@@ -515,8 +515,8 @@ stateDiagram-v2
 flowchart TB
   kvt["kv/kvtest: conformance cases<br/>guards, ranges, scans, Before, limits<br/>run on badger in memory and on disk"] --> badger["badgerkv tests + group-commit benchmark"]
   ent["entity tests: pure rules<br/>names, folds, ACL merge, handles, extents"]
-  ks["kvstoretest: the store's suite, through the public API<br/>races in both orders, cost assertions,<br/>RFC 7, RFC 6 and RFC 16 rows, benchmarks"]
-  internal["kvstore internal tests: content, removals,<br/>release, clone, floor and usage"]
+  ks["metadatatest: the store's suite, through the public API<br/>races in both orders, cost assertions,<br/>RFC 7, RFC 6 and RFC 16 rows, benchmarks"]
+  internal["metadata internal tests: content, removals,<br/>release, clone, floor and usage"]
   ks --> holding["holding wrapper:<br/>runs a second op between a<br/>transaction's reads and its commit"]
   ks --> counting["kv.Counting:<br/>keys read, written, scanned, seeks"]
   ks --> check["Store.Check after every case"]
@@ -525,7 +525,7 @@ flowchart TB
   internal --> check
 ```
 
-1. **Forcing a commit order.** The `holding` wrapper (`kvstoretest/races.go`) pauses an `Update` after its function and before its commit, and runs the competing operation to completion in that pause. That deterministically makes the paused one commit second, then the test swaps roles.
+1. **Forcing a commit order.** The `holding` wrapper (`metadatatest/races.go`) pauses an `Update` after its function and before its commit, and runs the competing operation to completion in that pause. That deterministically makes the paused one commit second, then the test swaps roles.
 
 2. **Cost assertions.** `kv.Counting` counts what each operation touched, so tests assert "a create writes 6 keys and rewrites nothing", "a lookup reads 4 keys", "resolving a handle reads 1 key at any depth", "a folded directory's Get scans nothing". `NamespaceCosts` pins the reads, writes, scans and range guards of every namespace call, so a change to an operation's cost shows in review rather than in a profile.
 
@@ -537,7 +537,7 @@ flowchart TB
 
 6. **Mutation checks.** For each guard and rule, the code was edited to remove it and the test was run to confirm it fails on its assertion, then restored. Several tests passed even with their rule removed at first, and were fixed before they were committed.
 
-7. **For other packages' tests.** `kvstoretest.NewFS` gives a store, a share, an administrator and the root in one call, and `NewHeldFS` the same over a held store, whose `Race` makes two operations commit in a chosen order. `kvstore.Regular`, `Dir`, `Symlink` and `Device` build a `NewFile`. `keys.Describe` renders a key by name, as `F‖share=3fa2c1d0‖file=9b1e44a7‖op‖9‖l‖100‖4`, and a namespace call's error is an `OpError` naming the operation, the directory and the name.
+7. **For other packages' tests.** `metadatatest.NewFS` gives a store, a share, an administrator and the root in one call, and `NewHeldFS` the same over a held store, whose `Race` makes two operations commit in a chosen order. `metadata.Regular`, `Dir`, `Symlink` and `Device` build a `NewFile`. `keys.Describe` renders a key by name, as `F‖share=3fa2c1d0‖file=9b1e44a7‖op‖9‖l‖100‖4`, and a namespace call's error is an `OpError` naming the operation, the directory and the name.
 
 > **What waits on other work.** Snapshots: until cuts exist, nothing moves to history and nothing is dated by a cut. Open state (RFC 14): the store holds its durable records, but the service that holds opens, locks and grants in memory, with leases and grace, is not built. The engine: quota reservations, the scheduling of folds, and the journal's own version counter, which the store's `Version` stands in for today. Each place that waits has a `ponytail:` comment naming what it skips.
 >
@@ -547,9 +547,9 @@ flowchart TB
 
 ### Running them
 
-`go test -race ./pkg/metadata/kv/... ./pkg/metadata/entity/... ./pkg/metadata/kvstore/...` runs everything; add `-short` to skip the on-disk Badger run. `go test -bench . ./pkg/metadata/kvstore/` runs the store's benchmarks, and `go test ./pkg/metadata/kvstore/ -run '^$' -fuzz '^FuzzNamespace$' -fuzztime 60s` fuzzes the namespace beyond its seeds.
+`go test -race ./pkg/metadata/kv/... ./pkg/metadata/entity/... ./pkg/metadata/...` runs everything; add `-short` to skip the on-disk Badger run. `go test -bench . ./pkg/metadata/` runs the store's benchmarks, and `go test ./pkg/metadata/ -run '^$' -fuzz '^FuzzNamespace$' -fuzztime 60s` fuzzes the namespace beyond its seeds.
 
-On FoundationDB, `test/fdb/cluster.sh up` starts a one-process cluster in Docker or podman (`up 3` starts three), and `test/fdb/cluster.sh test -tags=foundationdb ./pkg/metadata/kv/fdbkv/... ./pkg/metadata/kvstore/` runs the backend's conformance suite and the store's suites on it, each test under a prefix of its own. `cluster.sh down` removes the cluster and its data.
+On FoundationDB, `test/fdb/cluster.sh up` starts a one-process cluster in Docker or podman (`up 3` starts three), and `test/fdb/cluster.sh test -tags=foundationdb ./pkg/metadata/kv/fdbkv/... ./pkg/metadata/` runs the backend's conformance suite and the store's suites on it, each test under a prefix of its own. `cluster.sh down` removes the cluster and its data. With `FDB_TLS=1` before each command, the script works on a second cluster beside the first that speaks only TLS, with its certificates in its data directory: `FDB_TLS=1 test/fdb/cluster.sh test -tags=foundationdb -run 'TestOpenOverTLS' ./pkg/metadata/kv/fdbkv/` runs the handshake tests on it.
 
 ## 15. Against today's store
 
@@ -591,7 +591,7 @@ A throwaway benchmark, not committed, ran the same operations through both on 13
 
 ### Design
 
-|  | Today (`store/badger` and the metadata service) | New (`kv` and `kvstore`) |
+|  | Today (`store/badger` and the metadata service) | New (`kv` and `metadata`) |
 |---|---|---|
 | Storage engine | Badger only, used directly | A small KV interface: Badger embedded, FoundationDB replicated (Linux builds) |
 | Keys | Text prefixes such as `f:<uuid>` and `c:<parent>:<name>` | Binary keys, with a key budget per transaction |

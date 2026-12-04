@@ -2617,6 +2617,10 @@ func TestPoolTakeReconcileFallsBackToTheHeadroom(t *testing.T) {
 	// reconcile spare before the second draw, which then takes it and borrows
 	// nothing, or remake the borrowed headroom spare before the count is read.
 	held := seam.Hold(t, "create", "*")
+	// Released late for a failing test: a Fatalf with the hold armed must
+	// free the parked create before the deferred Stop joins the worker,
+	// which the seam's own cleanup — run after the defers — never could.
+	defer held.Release()
 
 	// The class's own spare first: the take answers it and no headroom is
 	// borrowed.

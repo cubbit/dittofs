@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -11,16 +12,22 @@ import (
 // reason the share setup is: an adapter's tests may not import the store's
 // entity types.
 
-// AddGroup stores a group named name holding gid, and the SID a group's
-// record needs beside it, and answers its principal.
-func (s *Service) AddGroup(t *testing.T, name, gid string) vfs.Principal {
+// AddGroup adds a local group called name holding gid and a SID of the
+// installation's domain, and answers its principal.
+func (s *Service) AddGroup(t testing.TB, name string, gid uint32) vfs.Principal {
 	t.Helper()
-	g := entity.Group{Principal: entity.NewGroup(), Name: name, IDs: entity.ProtocolIDs{
-		{Scheme: entity.SchemeGID, Value: gid}, {Scheme: entity.SchemeSID, Value: "S-1-5-21-1-2-3-" + gid},
-	}}
-	_, err := s.Store.Store.ControlPlane().PutGroup(t.Context(), g, 0, entity.Alloc{})
+	g := entity.Group{Principal: entity.NewGroup(), Name: name, IDs: entity.ProtocolIDs{{Scheme: entity.SchemeGID, Value: strconv.FormatUint(uint64(gid), 10)}}}
+	_, err := s.Store.Store.ControlPlane().PutGroup(t.Context(), g, 0, entity.Alloc{RID: true})
 	must(t, err)
 	return g.Principal
+}
+
+// RemoveUser deletes the user p, so p names a deleted principal.
+func (s *Service) RemoveUser(t testing.TB, p vfs.Principal) {
+	t.Helper()
+	u, err := s.Store.Store.Principals().User(t.Context(), p)
+	must(t, err)
+	must(t, s.Store.Store.ControlPlane().DeleteUser(t.Context(), p, u.Generation))
 }
 
 // MintUnnamedUser stores a user holding uid, the SID a user's record needs

@@ -11,7 +11,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 )
 
 var ctx = context.Background()
@@ -266,7 +266,7 @@ func (s *recordingSink) endedOf(c entity.ClientID) []ended {
 type fixture struct {
 	*Table
 	Clients
-	fs    *kvstoretest.FS
+	fs    *metadatatest.FS
 	clock *fakeClock
 	sink  *recordingSink
 	order *orderLog
@@ -274,7 +274,7 @@ type fixture struct {
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	return reopen(t, kvstoretest.NewFS(t, memKV), &fakeClock{})
+	return reopen(t, metadatatest.NewFS(t, memKV), &fakeClock{})
 }
 
 // memKV is a fresh in-memory store, closed with the case.
@@ -289,14 +289,14 @@ func memKV(tb testing.TB) kv.KV {
 
 // reopen builds and starts a new table over fs's store, as a restart does:
 // the store keeps what is durable, and the table starts empty.
-func reopen(t *testing.T, fs *kvstoretest.FS, clock *fakeClock) *fixture {
+func reopen(t *testing.T, fs *metadatatest.FS, clock *fakeClock) *fixture {
 	t.Helper()
 	return reopenServing(t, fs, clock, testShards)
 }
 
 // reopenServing is reopen beginning only shards: each begun shard scans every
 // client record, which a test restarting thousands of times can't afford.
-func reopenServing(t *testing.T, fs *kvstoretest.FS, clock *fakeClock, shards []ShardID) *fixture {
+func reopenServing(t *testing.T, fs *metadatatest.FS, clock *fakeClock, shards []ShardID) *fixture {
 	t.Helper()
 	f := unstarted(t, fs, clock)
 	f.start(t, shards)
@@ -324,7 +324,7 @@ var (
 	instances  atomic.Uint64
 )
 
-func unstarted(t *testing.T, fs *kvstoretest.FS, clock *fakeClock) *fixture {
+func unstarted(t *testing.T, fs *metadatatest.FS, clock *fakeClock) *fixture {
 	t.Helper()
 	tab, err := New(Deps{Records: fs.Store, Clients: fs.Store.Clients(), Opens: fs.Store.Opens(), Node: entity.NodeID{15: 1}, Clock: clock, Rand: newSeeded(t.Name())})
 	if err != nil {

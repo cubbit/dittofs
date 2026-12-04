@@ -13,13 +13,13 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
 // refusedBubble is a bubble whose engine was started over a journal that
 // refused its directory as unsuitable, with one share it names.
-func refusedBubble(t *testing.T, fs *kvstoretest.FS) (*bubble, engine.Share) {
+func refusedBubble(t *testing.T, fs *metadatatest.FS) (*bubble, engine.Share) {
 	t.Helper()
 
 	return refusedBubbleWrapping(t, fs, nil)
@@ -29,7 +29,7 @@ func refusedBubble(t *testing.T, fs *kvstoretest.FS) (*bubble, engine.Share) {
 // opens passed through wrap, when it is set.
 func refusedBubbleWrapping(
 	t *testing.T,
-	fs *kvstoretest.FS,
+	fs *metadatatest.FS,
 	wrap func(engine.Handle) engine.Handle,
 ) (*bubble, engine.Share) {
 	t.Helper()

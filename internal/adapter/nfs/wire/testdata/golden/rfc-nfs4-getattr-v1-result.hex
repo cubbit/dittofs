@@ -1,16 +1,16 @@
 # One member's result, by hand from RFC 8881 sections 18.7.2, 3.3 and 5.8 (RFC 7862 section 12.2 and
 # RFC 8276 section 8.2 for NFSv4.2's): OP_GETATTR, NFS4_OK and the fattr4 of one file at minor
 # version 1, every attribute RFC 21's Appendix B serves there but the set-only ones, each from the
-# field RFC 21 section 11.3 reads it from. The file, its filesystem and its caller's quota are the
-# values the test builds.
+# field RFC 21 section 11.3 reads it from. The file, its filesystem, its caller's quota and its ACL
+# entries are the values the test builds.
 00000009  # resop: OP_GETATTR (9)
 00000000  # status: NFS4_OK
 00000003  # attrmask, bitmap4: 3 words
-ffffcfff  # word 0
-00bcfffe  # word 1
+ffffffff  # word 0
+0cbcfffe  # word 1
 00001800  # word 2
-0000019c  # attr_vals, attrlist4: 412 bytes
-00000003 ffffcfff 00fdfffe 00001800  # 0 supported_attrs: bitmap4: every attribute served at this minor version, the set-only ones among them
+00000234  # attr_vals, attrlist4: 564 bytes
+00000003 ffffffff 0cfdfffe 00001c00  # 0 supported_attrs: bitmap4: every attribute served at this minor version, the set-only ones among them
 00000001  # 1 type: NF4REG
 00000000  # 2 fh_expire_type: FH4_PERSISTENT
 00000000 00001234  # 3 change: Version's counter
@@ -22,6 +22,10 @@ ffffcfff  # word 0
 00000001  # 9 unique_handles: true
 0000005a  # 10 lease_time: 90 s
 00000000  # 11 rdattr_error: NFS4_OK
+00000002  # 12 acl: nfsace4<>: 2 entries, the access list's then the audit list's, no flags
+00000000 00000040 00120081 00000012 73746166 6640636f 72702e65 78616d70 6c650000  # ALLOW, ACE4_IDENTIFIER_GROUP, READ_DATA, READ_ATTRIBUTES, READ_ACL and SYNCHRONIZE, staff@corp.example
+00000002 00000020 00000002 00000009 45564552 594f4e45 40000000  # SYSTEM_AUDIT, ACE4_FAILED_ACCESS_ACE_FLAG, WRITE_DATA, EVERYONE@
+0000000f  # 13 aclsupport: ALLOW, DENY, AUDIT and ALARM
 00000001  # 14 archive: Flags
 00000001  # 15 cansettime: true
 00000001  # 16 case_insensitive: not Capabilities.CaseSensitive
@@ -60,5 +64,9 @@ ffffffff  # 28 maxlink: 2^32 - 1
 00000000 3b9aca04 0000002c  # 52 time_metadata: Change
 00000000 3b9aca03 00000021  # 53 time_modify: Modify
 11223344 55667788  # 55 mounted_on_fileid: fileid: the file is no share's root
-00000002 00000000 00410032  # 75 suppattr_exclcreat: bitmap4: mode, owner, owner_group, time_access_set, time_modify_set
+00000002 00000001  # 58 dacl: nfsacl41: ACL4_PROTECTED, 1 entry
+00000000 00000040 00120081 00000012 73746166 6640636f 72702e65 78616d70 6c650000  # the access list's entry
+00000001 00000001  # 59 sacl: nfsacl41: ACL4_AUTO_INHERIT, 1 entry
+00000002 00000020 00000002 00000009 45564552 594f4e45 40000000  # the audit list's entry
+00000002 00001000 00410032  # 75 suppattr_exclcreat: bitmap4: acl, mode, owner, owner_group, time_access_set, time_modify_set
 00000002  # 76 fs_charset_cap: FSCHARSET_CAP4_ALLOWS_ONLY_UTF8

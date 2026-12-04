@@ -47,8 +47,10 @@ type OpTable struct {
 	// Members; nil elsewhere.
 	ReadOp func(b []byte) (op uint32, n int, err error)
 	// EncodeResult writes a member's operation code and status before the
-	// member's own Encode appends its reply: NFSv4's nfs_resop4 head. Set on
-	// a compound row's Members; nil elsewhere.
+	// member's own Encode appends its reply: NFSv4's nfs_resop4 head. Its
+	// length is the same whatever the code, status and version, so the
+	// runner measures it once and counts it beside each member's bound. Set
+	// on a compound row's Members; nil elsewhere.
 	EncodeResult func(out *resources.Buf, op uint32, s Status, v Version) error
 }
 
@@ -98,7 +100,8 @@ type Invocation struct {
 	// size. A hook typed against its request reports false for ok, which Bind
 	// makes ErrReplyTooBig. Every other row
 	// ignores room and answers nil. core first calls it with the record cap
-	// less ReplyLen(h), and a compound's runner again with each member's room,
+	// less ReplyLen(h), for a call outside a compound the smaller of that cap
+	// and the reply pool's largest reply less it, and a compound's runner again with each member's room,
 	// before any member runs, and a third time with that room just before the
 	// member runs, when an error refuses that member alone, after the members
 	// before it ran; so a count is only ever lowered.
