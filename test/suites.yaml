@@ -881,7 +881,7 @@ suites:
       # drive, which its owner is to confirm, as journal-bench-data's was.
       nightly:
         cmd: test/vfs/bench-data.sh {test} {out}
-        tests: [ops, recall, admission]
+        tests: [ops, recall, contention, admission]
         env: { DITTOFS_BENCH_DIR: /srv/perf/data/vfs-bench }
         metrics: go-bench
         tier: nightly
