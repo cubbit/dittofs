@@ -67,7 +67,9 @@ type Server struct {
 	vfs     vfs.Service
 	notices vfs.Callbacks
 	owners  *protocol.Owners // NFSv4.0's owners' last replies, closed at Stop
-	tls     *tlsConfigs
+	// sessions is NFSv4's held proposals and sessions, closed at Stop.
+	sessions *protocol.Sessions
+	tls      *tlsConfigs
 	// reconf holds Reconfigure's three steps together, so a second
 	// Reconfigure cannot prune what the first is still applying.
 	reconf sync.Mutex
@@ -92,12 +94,14 @@ func (s *Server) Start(ctx context.Context) error {
 	return nil
 }
 
-// Stop stops core's server, then closes the owners' last replies, so their
-// charges leave the connection-state budget with the adapter and a request
-// the drain abandoned keeps nothing after (RFC 24 section 2.7).
+// Stop stops core's server, then closes the owners' last replies and the held
+// proposals and sessions, so their charges leave the connection-state budget
+// with the adapter and a request the drain abandoned keeps nothing after (RFC
+// 24 section 2.7).
 func (s *Server) Stop(ctx context.Context) error {
 	err := s.Server.Stop(ctx)
 	s.owners.Close()
+	s.sessions.Close()
 	return err
 }
 
@@ -202,7 +206,7 @@ func build(d adapter.Deps, s settings.NFS, w wiring) (*Server, error) {
 		return srv.Health().State == adapter.StateStopped
 	}
 
-	return &Server{Server: srv, vfs: d.VFS, notices: nh.Callbacks(0, vfs.ProtocolNLM), owners: h.Owners, tls: tls}, nil
+	return &Server{Server: srv, vfs: d.VFS, notices: nh.Callbacks(0, vfs.ProtocolNLM), owners: h.Owners, sessions: h.Sessions, tls: tls}, nil
 }
 
 // Reconfigure moves the server to what n names, loading what n's TLS names
@@ -444,9 +448,8 @@ const ownersCeiling int64 = 64 << 20
 // ponytail: nothing sweeps the proposals but the calls that touch the table,
 // since core gives a protocol no hook at Stop to end a ticker with; an idle
 // node keeps at most the 4 MiB its 4,096 proposals are charged until the next
-// EXCHANGE_ID or CREATE_SESSION, and after a Stop the charges of the proposals
-// still held never come back to the budget. Add the ticker and a release at
-// Stop when core has that hook.
+// EXCHANGE_ID or CREATE_SESSION, or until the adapter's Stop closes the table.
+// Add the ticker when core has a hook at Stop to end it with.
 func handlers(d adapter.Deps) *v4.Handlers {
 	sessions := protocol.NewSessions(d.Budgets, hostClock{}, rand.Reader)
 	owners := protocol.NewOwners(d.Budgets.Connection, ownersCeiling)

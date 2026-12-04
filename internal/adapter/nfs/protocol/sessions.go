@@ -69,6 +69,7 @@ type Sessions struct {
 	byClient map[vfs.ClientID][]*Session
 	limits   map[vfs.ClientID]*limiter
 	refs     atomic.Uint64
+	closed   bool // Close ran: Propose and Create hold and charge nothing
 }
 
 // NewSessions builds an empty pending table, charging every entry to b's
@@ -114,6 +115,10 @@ func (s *Sessions) Propose(name []byte, p Pending) error {
 	defer s.mu.Unlock()
 
 	s.sweep()
+
+	if s.closed {
+		return &vfs.Delay{Cause: vfs.DelayResources}
+	}
 
 	cl := p.Proposal.Client
 
@@ -463,6 +468,10 @@ func (s *Sessions) Create(cl vfs.ClientID, sp Spec) (*Session, error) {
 
 	defer s.mu.Unlock()
 
+	if s.closed {
+		return nil, &vfs.Delay{Cause: vfs.DelayResources}
+	}
+
 	s.sweep() // an expired proposal's charge is not a reason to delay
 
 	fore, back := grant(sp.Fore, maxForeSlots), grant(sp.Back, maxBackSlots)
@@ -685,6 +694,43 @@ func (s *Sessions) EndClient(cl vfs.ClientID) {
 
 	s.mu.Unlock()
 
+	for _, sess := range ended {
+		for _, b := range sess.conns {
+			b.drop(sess.ID)
+		}
+	}
+}
+
+// Close drops every proposal and ends every session, returning their charges
+// to the connection-state pool, and has every later Propose and Create refused
+// with a delay of resources, charging nothing, so the registry holds none of
+// the pool once its adapter has stopped, a request still running then
+// included (RFC 24 section 2.7).
+func (s *Sessions) Close() {
+	s.mu.Lock()
+
+	s.closed = true
+
+	for cl, e := range s.table {
+		delete(s.byName, e.name)
+		delete(s.table, cl)
+		e.charge.Release()
+	}
+
+	var ended []*Session
+
+	for _, sess := range s.sessions {
+		s.endLocked(sess)
+
+		ended = append(ended, sess)
+	}
+
+	clear(s.limits)
+
+	s.mu.Unlock()
+
+	// The registry's lock is released first: a connection's lock is always
+	// taken before it, as Bind does.
 	for _, sess := range ended {
 		for _, b := range sess.conns {
 			b.drop(sess.ID)

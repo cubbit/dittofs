@@ -148,3 +148,65 @@ func TestStopReturnsTheKeptRepliesCharges(t *testing.T) {
 		t.Errorf("after Stop the budget holds %d bytes, want the %d it held before the adapter", got, before)
 	}
 }
+
+// Stop closes the adapter's held proposals and sessions: an EXCHANGE_ID's
+// proposal and a session each charged to the connection-state budget leave it
+// as the adapter stops, the session off the connection it was bound to, and a
+// proposal or a session asked for after Stop is refused, charging nothing
+// (RFC 24 section 2.7).
+func TestStopReturnsTheProposalsAndSessionsCharges(t *testing.T) {
+	const (
+		cachedReply = 1024 // a fore channel slot's cached reply, charged with it
+		record      = 4096 // the fore channel's largest request and reply
+	)
+	spec := protocol.Spec{Fore: protocol.Channel{Slots: 2, MaxRequest: record, MaxResponse: record, MaxCached: cachedReply, MaxOps: 1}}
+	propose := func(srv *Server, cl vfs.ClientID, name string) error {
+		return srv.sessions.Propose([]byte(name), protocol.Pending{Proposal: vfs.Proposal{Client: cl}, Minor: 1})
+	}
+
+	d := leakChecked(t)
+	before := d.Budgets.Connection.Reserved()
+	srv := serve(t, d, nfsSettings(only4))
+	if err := propose(srv, 1, "proposed"); err != nil {
+		t.Fatalf("Propose before Stop: %v", err)
+	}
+	held := d.Budgets.Connection.Reserved()
+	if held == before {
+		t.Fatal("the held proposal charged nothing to the connection-state budget")
+	}
+	sess, err := srv.sessions.Create(2, spec)
+	if err != nil {
+		t.Fatalf("Create before Stop: %v", err)
+	}
+	if d.Budgets.Connection.Reserved() == held {
+		t.Fatal("the session charged nothing to the connection-state budget")
+	}
+	var conn protocol.Bound
+	if !srv.sessions.Bind(sess, &conn) {
+		t.Fatal("Bind before Stop bound nothing")
+	}
+
+	if err := srv.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.Budgets.Connection.Reserved(); got != before {
+		t.Errorf("after Stop the budget holds %d bytes, want the %d it held before the adapter", got, before)
+	}
+	if _, ok := srv.sessions.Get(sess.ID); ok {
+		t.Error("the session is held after Stop, want it ended")
+	}
+	if ids := conn.IDs(); len(ids) != 0 {
+		t.Errorf("the connection lists sessions %x after Stop, want none", ids)
+	}
+
+	if err := propose(srv, 3, "late"); err == nil {
+		t.Error("Propose after Stop held the proposal, want it refused")
+	}
+	if _, err := srv.sessions.Create(4, spec); err == nil {
+		t.Error("Create after Stop made a session, want it refused")
+	}
+	if got := d.Budgets.Connection.Reserved(); got != before {
+		t.Errorf("after the refused Propose and Create the budget holds %d bytes, want %d", got, before)
+	}
+}
+
