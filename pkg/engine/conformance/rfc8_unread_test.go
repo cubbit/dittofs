@@ -304,8 +304,13 @@ func TestRFC8A_AReadOfAnUnreadRecordIsErrIO(t *testing.T) {
 	}
 }
 
-// The same unread file, met by the pass that reads clones when a share is
-// refused at start, is skipped too: Start succeeds, and the file is held out.
+// The same unread file, met by the pass that reads clones when another share
+// is refused at start, keeps its share unserved: the file's clone markers are
+// unknown, so an unfinished clone into it from the refused share cannot be
+// ruled out, and serving the destination could let a rebuild read a refused
+// share. Start succeeds. Once the record reads, the next start finds no clone
+// marker in the file and serves the share: the real verdict for a file that
+// holds none.
 func TestRFC8A_StartSkipsAnUnreadFileWhileReadingCloneSources(t *testing.T) {
 	u := restartWithUnreadRecord(t, enginetest.WithRefusedSecond())
 
@@ -313,7 +318,21 @@ func TestRFC8A_StartSkipsAnUnreadFileWhileReadingCloneSources(t *testing.T) {
 		t.Fatalf("second share refused = %v, want it refused so the clone sources are read", got.Refused)
 	}
 
-	refusesRead(t, u.f, u.heldID, "the skipped file")
+	got := u.f.E.Stats().Shares[u.f.Share.ID].Refused
+	if !errors.Is(got, vfserr.ErrUnavailable) {
+		t.Fatalf("the share holding the unread file: refused = %v, want it refused (ErrUnavailable): a clone from the refused share cannot be ruled out", got)
+	}
+
+	u.f.HealReads()
+	u.f.Restart()
+
+	if got := u.f.E.Stats().Shares[u.f.Share.ID].Refused; got != nil {
+		t.Fatalf("the share after the record reads and a restart: refused = %v, want it served: the file holds no clone marker", got)
+	}
+
+	if got := read(t, u.f, u.heldID, 0, unreadChunk); !bytes.Equal(got, u.heldBytes) {
+		t.Errorf("read of the file once its record reads: content differs from what was written")
+	}
 }
 
 // A file the store no longer holds, whose journal records are unread, is
