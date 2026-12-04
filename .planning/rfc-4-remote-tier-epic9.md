@@ -166,9 +166,9 @@ tests can cite them.
 | R20 | Whole-block get: MB/s reported beside a raw client call; the proposed 10% read by hand | bound | RFC 4 §7.5 | T9.4 |
 | R21 | Put of one block with and without a measuring pass: MB/s of each reported, the gap read by hand | bound | RFC 4 §7.5 | T9.4 |
 | R22 | Health probe: exactly one request, reported here and asserted by E5's `Health` row | bound | RFC 4 §7.5; E5's T5.5 | T9.4 |
-| R23 | List of 100,000 blocks: one request per page of the caller's `n` (1,000, and 500 through `Small`), reported here and asserted by E4's listing rows; at most one page held, asserted on the peak heap; peak memory reported | bound | RFC 4 §7.5; E4's R28 and R64 | T9.4 |
+| R23 | List of 100,000 blocks: one request per page of the caller's `n` (1,000, and 500 as a plain `List` of 500), reported here and asserted by E4's listing rows; at most one page held, asserted on the peak heap; peak memory reported. The walk of 500 runs after the walk of 1,000 on the same store, whose leftover sits in its baseline, so it catches only a retention specific to small pages | bound | RFC 4 §7.5; E4's R28 and R64 | T9.4 |
 | R24 | Steady load at a fixed pool size for 10 minutes: connections opened no more than the pool size, plus one per connection the service closed, counted from the transport's close events | bound | RFC 4 §7.5 | T9.4 |
-| R25 | Idle connections kept for reuse are sized as the limit, so a connection one request releases is reused by the next rather than reopened; adopted, and held at load by R24's row failing on a smaller idle pool | SHOULD | RFC 4 §4.10 | T9.4 |
+| R25 | Idle connections kept for reuse are sized as the limit, so a connection one request releases is reused by the next rather than reopened; adopted; the planted twin, under its barrier load, is what shows an idle pool smaller than the limit breaking the bound, and R24's steady row itself catches broken connection reuse | SHOULD | RFC 4 §4.10 | T9.4 |
 
 **Fuzzing and suites**
 
