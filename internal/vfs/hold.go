@@ -18,6 +18,11 @@ import (
 // answers, so the wait holds none of them. Past the hold, at the call's
 // deadline or cancel, or at the filesystem's Stop, it answers the last
 // attempt's DelayClone; with no hold, or a zero one, it answers it at once.
+// Where the call carries a wait gate (vfs.WithWaitGate), held asks it once,
+// just before the first wait, answers the DelayClone at once when it refuses,
+// and calls its release once, as held returns, so a call that meets a clone
+// again after a wait keeps its one place and a call that never waits asks
+// nothing.
 //
 // decision: only DelayClone is waited on. A call behind a clone that waits
 // for journal space is answered DelayCapacity by the engine, which does not
@@ -47,6 +52,13 @@ func (fs *Filesystem) held(ctx context.Context, files []entity.FileID, attempt f
 			max, _ := vfs.Hold(ctx)
 			if max <= 0 {
 				return err
+			}
+			if admit, gated := vfs.WaitGate(ctx); gated {
+				release, ok := admit()
+				if !ok {
+					return err
+				}
+				defer release()
 			}
 			var cancel context.CancelFunc
 			hold, cancel = context.WithTimeout(ctx, max)

@@ -107,10 +107,16 @@ type loopNode struct {
 // stops it when the test ends, before that check runs.
 func serveLoop(t *testing.T, b *resources.Budgets, mem *memory.Service, tables func(*Handlers) *core.OpTable) *loopNode {
 	t.Helper()
-	d := adapter.Deps{VFS: mem, Budgets: b, Metrics: metrics.New("test", "test")}
+	return serveLoopOver(t, b, mem, mem, tables)
+}
+
+// serveLoopOver is serveLoop with svc, a wrapper of mem, as the node's service.
+func serveLoopOver(t *testing.T, b *resources.Budgets, svc vfs.Service, mem *memory.Service, tables func(*Handlers) *core.OpTable) *loopNode {
+	t.Helper()
+	d := adapter.Deps{VFS: svc, Budgets: b, Metrics: metrics.New("test", "test")}
 	sessions := protocol.NewSessions(b, &clock{now: time.Now()}, &counter{})
 	h := &Handlers{
-		VFS: mem,
+		VFS: svc,
 		Callbacks: func(vfs.ClientID, vfs.Protocol) vfs.Callbacks {
 			return &vfstest.Callbacks{}
 		},

@@ -409,6 +409,10 @@ type Session struct {
 
 	tab slots // the fore channel's slots, under their own mutex
 
+	// waiting is the calls waiting behind a clone that AdmitWait let in and
+	// whose release has not yet run.
+	waiting atomic.Uint32
+
 	// grace is the grace instances this session's own replies showed, which
 	// its client's RECLAIM_COMPLETE names. Guarded by graceMu, taken only
 	// while the kept status asks for a reclaim.

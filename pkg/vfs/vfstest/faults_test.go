@@ -524,3 +524,163 @@ func TestTearCutsACopysCount(t *testing.T) {
 		t.Errorf("a torn Copy inner refuses answered %d, %v; want 0, inner's refusal", r.N, err)
 	}
 }
+
+// A Hold reports the hold its call's context carried as the call arrived:
+// the bound WithHold set, a zero one included, and none on a context that
+// carries none.
+func TestHoldBoundIsTheHoldTheCallCarried(t *testing.T) {
+	for name, c := range map[string]struct {
+		ctx    context.Context
+		want   time.Duration
+		wantOK bool
+	}{
+		"a hold":      {vfs.WithHold(t.Context(), 7*time.Second), 7 * time.Second, true},
+		"a zero hold": {vfs.WithHold(t.Context(), 0), 0, true},
+		"no hold":     {t.Context(), 0, false},
+	} {
+		s := vfstest.Faults(vfstest.Null{})
+		h := s.Hold(vfs.OpWrite)
+		h.Release()
+		if _, err := s.Write(c.ctx, vfs.Call{}, vfs.OpenRef{}, 0, nil, vfs.Unstable); err != nil {
+			t.Fatalf("%s: the released Write: %v", name, err)
+		}
+		if got, ok := h.Bound(); got != c.want || ok != c.wantOK {
+			t.Errorf("%s: Bound() = %v, %v; want %v, %v", name, got, ok, c.want, c.wantOK)
+		}
+	}
+}
+
+// gate is a wait gate of places places, which counts the admits it answered
+// and the places given back: the caller's input, as an adapter's session is.
+type gate struct {
+	places            int32
+	taken, admits, in atomic.Int32
+}
+
+func (g *gate) admit() (func(), bool) {
+	g.admits.Add(1)
+	for {
+		n := g.taken.Load()
+		if n >= g.places {
+			return nil, false
+		}
+		if g.taken.CompareAndSwap(n, n+1) {
+			g.in.Add(1)
+			return func() { g.taken.Add(-1) }, true
+		}
+	}
+}
+
+// A call held by Clone waits as the service waits behind a clone: with no
+// hold or a zero one it is answered DelayClone at once and asks no gate; with
+// a gate that refuses, DelayClone at once; admitted, it holds its place until
+// Release, then passes through to inner with the place given back. A wait
+// that ends on its hold, or on its context, answers DelayClone and gives its
+// place back too.
+func TestHoldCloneWaitsThroughTheGate(t *testing.T) {
+	delay := func(err error) bool {
+		var d *vfs.Delay
+		return errors.As(err, &d) && d.Cause == vfs.DelayClone
+	}
+	write := func(ctx context.Context, s *vfstest.FaultService) <-chan error {
+		ch := make(chan error, 1)
+		go func() {
+			_, err := s.Write(ctx, vfs.Call{}, vfs.OpenRef{}, 0, nil, vfs.Unstable)
+			ch <- err
+		}()
+		return ch
+	}
+	arrived := func(t *testing.T, h *vfstest.Hold) {
+		t.Helper()
+		select {
+		case <-h.Reached():
+		case <-time.After(backstop):
+			t.Fatalf("the cloned Write never arrived within %v", backstop)
+		}
+	}
+	answer := func(t *testing.T, ch <-chan error, what string) error {
+		t.Helper()
+		select {
+		case err := <-ch:
+			return err
+		case <-time.After(backstop):
+			t.Fatalf("%s did not answer within %v", what, backstop)
+			return nil
+		}
+	}
+
+	t.Run("no hold", func(t *testing.T) {
+		for name, ctx := range map[string]context.Context{"none": t.Context(), "zero": vfs.WithHold(t.Context(), 0)} {
+			g := &gate{places: 1}
+			s := vfstest.Faults(vfstest.Null{})
+			s.Hold(vfs.OpWrite).Clone()
+			if err := answer(t, write(vfs.WithWaitGate(ctx, g.admit), s), name); !delay(err) {
+				t.Errorf("a cloned Write with %s hold answered %v, want DelayClone at once", name, err)
+			}
+			if n := g.admits.Load(); n != 0 {
+				t.Errorf("a cloned Write with %s hold asked the gate %d times, want 0", name, n)
+			}
+		}
+	})
+
+	t.Run("refused and admitted", func(t *testing.T) {
+		inner := vfstest.Faults(vfstest.Null{})
+		reach := inner.Hold(vfs.OpWrite)
+		reach.Release()
+		s := vfstest.Faults(inner)
+		g := &gate{places: 1}
+		ctx := vfs.WithWaitGate(vfs.WithHold(t.Context(), backstop), g.admit)
+
+		first := s.Hold(vfs.OpWrite).Clone()
+		s.Hold(vfs.OpWrite).Clone()
+		waited := write(ctx, s)
+		arrived(t, first)
+		if err := answer(t, write(ctx, s), "the Write past the gate's place"); !delay(err) {
+			t.Errorf("a cloned Write past the gate's place answered %v, want DelayClone at once", err)
+		}
+		if got := g.taken.Load(); got != 1 {
+			t.Errorf("places taken while one Write waits: %d, want 1", got)
+		}
+		if reached(reach) {
+			t.Error("a waiting or refused Write reached inner")
+		}
+		first.Release()
+		if err := answer(t, waited, "the admitted Write"); err != nil {
+			t.Errorf("the admitted Write once released: %v, want inner's answer", err)
+		}
+		if !reached(reach) {
+			t.Error("the released Write did not reach inner")
+		}
+		if got, admits := g.taken.Load(), g.admits.Load(); got != 0 || admits != 2 {
+			t.Errorf("after the release: %d places taken, %d admits; want 0 and 2, one per Write", got, admits)
+		}
+	})
+
+	for name, end := range map[string]func(t *testing.T) (context.Context, func()){
+		"the hold runs out": func(t *testing.T) (context.Context, func()) {
+			// No clock reaches the hold's timer: the real 20 ms hold running
+			// out within the backstop is the assertion.
+			return vfs.WithHold(t.Context(), 20*time.Millisecond), func() {}
+		},
+		"the context ends": func(t *testing.T) (context.Context, func()) {
+			ctx, cancel := context.WithCancel(t.Context())
+			return vfs.WithHold(ctx, backstop), cancel
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := vfstest.Faults(vfstest.Null{})
+			g := &gate{places: 1}
+			ctx, cancel := end(t)
+			h := s.Hold(vfs.OpWrite).Clone()
+			ch := write(vfs.WithWaitGate(ctx, g.admit), s)
+			arrived(t, h)
+			cancel()
+			if err := answer(t, ch, "the waiting Write"); !delay(err) {
+				t.Errorf("a cloned Write whose wait ended as %s answered %v, want DelayClone", name, err)
+			}
+			if got := g.taken.Load(); got != 0 {
+				t.Errorf("places taken once %s: %d, want 0", name, got)
+			}
+		})
+	}
+}
