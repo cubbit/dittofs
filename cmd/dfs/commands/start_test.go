@@ -24,11 +24,11 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
 	"github.com/cubbit/dittofs/pkg/keyprovider"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/google/uuid"
 )
 
@@ -182,7 +182,7 @@ func TestStartChild(t *testing.T) {
 			db, err := badgerkv.Open(badgerkv.Options{Dir: dir, NodeID: testNode})
 			if err == nil {
 				err = errors.Join(
-					kvstore.Init(context.Background(), db, [16]byte{'o', 't', 'h', 'e', 'r'}),
+					metadata.Init(context.Background(), db, [16]byte{'o', 't', 'h', 'e', 'r'}),
 					db.Close(),
 				)
 			}
@@ -394,10 +394,10 @@ func installation(t *testing.T, dir string) bootstrapFile {
 			t.Fatalf("close the KV: %v", err)
 		}
 	}()
-	if err := kvstore.Init(ctx, db, install); err != nil {
+	if err := metadata.Init(ctx, db, install); err != nil {
 		t.Fatalf("store init: %v", err)
 	}
-	st, err := kvstore.Open(ctx, db)
+	st, err := metadata.Open(ctx, db)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}

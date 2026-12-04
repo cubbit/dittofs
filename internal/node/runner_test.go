@@ -17,14 +17,14 @@ import (
 	"github.com/cubbit/dittofs/internal/node/step"
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/health/monitor"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/sim"
 )
@@ -42,7 +42,7 @@ type bench struct {
 	clock *sim.TestClock
 	wrap  func(kv.KV) kv.KV // what the store opens on, over Badger
 	db    *badgerkv.Store
-	store *kvstore.Store
+	store *metadata.Store
 }
 
 func newBench(t *testing.T, dir string, wrap func(kv.KV) kv.KV) *bench {
@@ -65,9 +65,9 @@ func (b *bench) open(init bool) {
 	b.db = db
 	kvs := b.wrap(db)
 	if init {
-		b.must("init the store", kvstore.Init(b.t.Context(), kvs, uuid.New()))
+		b.must("init the store", metadata.Init(b.t.Context(), kvs, uuid.New()))
 	}
-	b.store, err = kvstore.Open(b.t.Context(), kvs)
+	b.store, err = metadata.Open(b.t.Context(), kvs)
 	b.must("open the store", err)
 }
 
@@ -248,7 +248,7 @@ func TestUserDeletionResumesAcrossRestart(t *testing.T) {
 	_, err := cp.PutGroup(ctx, g, 0, groupIDs)
 	b.must("create group staff", err)
 	sh := entity.Share{ID: entity.NewShareID(), Name: "photos", Path: "/photos", Root: entity.NewFileID()}
-	_, err = kvstoretest.CreateShare(ctx, cp, sh)
+	_, err = metadatatest.CreateShare(ctx, cp, sh)
 	b.must("create share photos", err)
 	for _, p := range []entity.Principal{alice, bob} {
 		_, err = cp.SetGrant(ctx, entity.ShareGrant{Share: sh.ID, Principal: p, Access: entity.AccessRead}, 0)
@@ -666,7 +666,7 @@ func TestGroupDeletionEnds(t *testing.T) {
 // Both deletion kinds read their progress as an uncounted run of batches.
 func TestDeletionProgress(t *testing.T) {
 	t.Parallel()
-	steps := operationSteps(kvstore.Nodes{})
+	steps := operationSteps(metadata.Nodes{})
 	want := apiv1.Progress{Phase: "batches", Total: -1, Unit: "batches"}
 	for _, kind := range []apiv1.OpKind{apiv1.OpUserDelete, apiv1.OpGroupDelete} {
 		if got := steps[string(kind)].progress(t.Context(), entity.Operation{}); got != want {

@@ -76,21 +76,21 @@ func TestImportWalkRefusesImplementations(t *testing.T) {
 	g := archtest.Graph{
 		Roots: []string{m("pkg/engine")},
 		Imports: map[string][]string{
-			m("pkg/engine"):    {m("pkg/workqueue"), m("pkg/metadata/kvstore"), m("pkg/health/monitor")},
-			m("pkg/workqueue"): {m("pkg/metadata/kvstore")},
+			m("pkg/engine"):    {m("pkg/workqueue"), m("pkg/metadata"), m("pkg/health/monitor")},
+			m("pkg/workqueue"): {m("pkg/metadata")},
 		},
 	}
 
 	want := []string{
 		"pkg/engine reaches pkg/health/monitor, which row pkg/engine does not allow",
-		"pkg/engine reaches pkg/metadata/kvstore, which row pkg/engine does not allow",
+		"pkg/engine reaches pkg/metadata, which row pkg/engine does not allow",
 	}
 	if got := archtest.Check(archTable, g); !slices.Equal(got, want) {
 		t.Errorf("violations: got %q, want %q", got, want)
 	}
 
 	g.Imports[m("pkg/engine")] = []string{m("pkg/workqueue")}
-	want = []string{"pkg/engine reaches pkg/metadata/kvstore through pkg/workqueue, which row pkg/engine does not allow"}
+	want = []string{"pkg/engine reaches pkg/metadata through pkg/workqueue, which row pkg/engine does not allow"}
 	if got := archtest.Check(archTable, g); !slices.Equal(got, want) {
 		t.Errorf("violations through a permitted package: got %q, want %q", got, want)
 	}

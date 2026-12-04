@@ -9,7 +9,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -30,7 +30,7 @@ func TestAShareOfLiveBytesInAnEndedSegmentIsNoSpace(t *testing.T) {
 		t.Fatalf("Bind: %v", err)
 	}
 
-	_, file := f.FS.Create(t, f.FS.Admin, f.SecondRoot, "live", kvstore.Regular(0o644))
+	_, file := f.FS.Create(t, f.FS.Admin, f.SecondRoot, "live", metadata.Regular(0o644))
 	p := bytes.Repeat([]byte{'l'}, chunk)
 
 	put := func(off int64) error {

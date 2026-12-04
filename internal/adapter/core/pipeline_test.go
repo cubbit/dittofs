@@ -1941,6 +1941,35 @@ func TestAnExpiredCredential(t *testing.T) {
 	}
 }
 
+// A credential's end is judged on Deps' clock, not the host's: a session
+// whose credential ends an hour past that clock's now, a time long gone on
+// the host's, is served until the clock reaches its end, then refused the
+// expired status.
+func TestACredentialEndsOnTheDepsClock(t *testing.T) {
+	clk := newManualClock()
+	s := newSeamWith(t, testproto.New(adapter.Deps{}), 1<<20, adapter.Deps{Clock: clk})
+	end := t0.Add(time.Hour)
+	s.serve(testproto.Msg{Op: testproto.OpNegotiate, Version: 1, ID: 1})
+	s.read()
+	s.serve(testproto.Msg{Op: testproto.OpSession, Version: 1, ID: 2, Session: 7, Expires: end})
+	s.read()
+	for _, c := range []struct {
+		name    string
+		id      uint64
+		advance time.Duration
+		want    core.Status
+	}{
+		{"Tree before the clock reaches the credential's end", 3, 0, testproto.StatusOK},
+		{"Tree with the clock at the credential's end", 4, time.Hour, testproto.StatusExpired},
+	} {
+		clk.Advance(c.advance)
+		s.serve(testproto.Msg{Op: testproto.OpTree, Version: 1, ID: c.id, Session: 7, Tree: 1})
+		if r := s.read(); r.Status != c.want {
+			t.Errorf("%s: answered %d, want %d", c.name, r.Status, c.want)
+		}
+	}
+}
+
 // retabled is a protocol declared in the test: p, with each table p lists,
 // and each compound row's Members, copied once and each copied row handed to
 // edit, member true for a Members row. It lists the copies, and each

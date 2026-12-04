@@ -182,7 +182,7 @@ suites:
       - go test -run=^$ -fuzz=^FuzzGet$ -fuzztime=10m ./pkg/remote/codec/
       - go test -run=^$ -fuzz=^FuzzJournal$ -fuzztime=10m -fuzzminimizetime=0 ./pkg/journal/
       - go test -run=^$ -fuzz=^FuzzAESGCMDecode$ -fuzztime=10m ./pkg/transform/encrypt/aesgcm/
-      - go test -run=^$ -fuzz=^FuzzKeyRecordRow$ -fuzztime=10m ./pkg/metadata/kvstore/
+      - go test -run=^$ -fuzz=^FuzzKeyRecordRow$ -fuzztime=10m ./pkg/metadata/
       - go test -run=^$ -fuzz=^FuzzKeysObject$ -fuzztime=10m ./pkg/transform/keys/provider/
       - { sh: 'fs=$(git ls-files -o --exclude-standard -- ":(glob)**/testdata/fuzz/**") || exit 1; test -n "$fs" || exit 0; printf "%s\n" "$fs" | while IFS= read -r f; do mkdir -p {out}/"$(dirname "$f")" && cp "$f" {out}/"$f" || exit 1; done' }
     timeout: { test: 85m, cell: 90m }

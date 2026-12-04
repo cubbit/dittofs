@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
@@ -32,7 +32,7 @@ func minted(g entity.Group) entity.Group {
 
 // planOf is a plan minting want, as a lookup would: a group whose SID a
 // principal holds is bound, the rest are the batch. runs counts its runs.
-func planOf(st *kvstore.Store, runs *atomic.Int32, want ...entity.Group) func(context.Context) (entity.MintBatch, int, error) {
+func planOf(st *metadata.Store, runs *atomic.Int32, want ...entity.Group) func(context.Context) (entity.MintBatch, int, error) {
 	return func(ctx context.Context) (entity.MintBatch, int, error) {
 		runs.Add(1)
 		var b entity.MintBatch

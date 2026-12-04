@@ -11,8 +11,8 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -52,7 +52,7 @@ func TestTheLossSequence(t *testing.T) {
 // nothing, and a read of it answers ErrLost.
 func TestALossBeforeTheBatchsSyncCommitsTheWriteLost(t *testing.T) {
 	u, jh := newHookedUnit(t)
-	h, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", kvstore.Regular(0o644))
+	h, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", metadata.Regular(0o644))
 	f := made.ID
 	u.write(t, f, 0, []byte("lost"))
 	var once sync.Once
@@ -77,7 +77,7 @@ func TestALossBeforeTheBatchsSyncCommitsTheWriteLost(t *testing.T) {
 // lost, charging nothing, and its file's sequence is raised.
 func TestALossPublishedAfterItsGenerationIsDrained(t *testing.T) {
 	u := newUnit(t)
-	h, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", kvstore.Regular(0o644))
+	h, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", metadata.Regular(0o644))
 	f := made.ID
 	u.write(t, f, 0, []byte("lost"))
 	publish := u.j.LoseLater(journal.NewFileID(f), journal.Extent{Len: 4}, journal.LossCorrupt)
@@ -172,7 +172,7 @@ func TestADeviceLostWhole(t *testing.T) {
 // and commit a write that drain marks lost as written.
 func TestAConcurrentDrainWaitsForTheMarks(t *testing.T) {
 	u := newUnit(t)
-	h, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", kvstore.Regular(0o644))
+	h, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", metadata.Regular(0o644))
 	f := made.ID
 	u.write(t, f, 0, []byte("lost"))
 	u.lose(f, 0, 4)
@@ -201,7 +201,7 @@ func TestAConcurrentDrainWaitsForTheMarks(t *testing.T) {
 // under the lost extent is still committed as written, and charged.
 func TestALossMarksOnlyItsRecordsWrite(t *testing.T) {
 	u := newUnit(t)
-	h, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", kvstore.Regular(0o644))
+	h, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", metadata.Regular(0o644))
 	f := made.ID
 	u.write(t, f, 0, make([]byte, 8))
 	u.write(t, f, 0, []byte("newe"))
@@ -236,7 +236,7 @@ func TestAPartialLossMarksOnlyItsRuns(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			u, jh := newHookedUnit(t)
-			h, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", kvstore.Regular(0o644))
+			h, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", metadata.Regular(0o644))
 			f := made.ID
 			lose := func() {
 				for _, r := range c.lost {
@@ -286,7 +286,7 @@ func TestAPartialLossMarksOnlyItsRuns(t *testing.T) {
 // write lost, charging nothing, a read answers ErrLost, and Done runs once.
 func TestALossBeforeTheWritesInsertCommitsItLost(t *testing.T) {
 	u, jh := newHookedUnit(t)
-	h, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", kvstore.Regular(0o644))
+	h, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", metadata.Regular(0o644))
 	f := made.ID
 	var once sync.Once
 	jh.written.set(func() {
@@ -353,7 +353,7 @@ func TestAnUnsyncedCorruptLossDropsTheWrite(t *testing.T) {
 	for _, early := range []bool{false, true} {
 		t.Run(map[bool]string{false: "pending", true: "before the insert"}[early], func(t *testing.T) {
 			u, jh := newHookedUnit(t)
-			h, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", kvstore.Regular(0o644))
+			h, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", metadata.Regular(0o644))
 			f := made.ID
 			u.write(t, f, 0, []byte("held"))
 			if err := u.e.CommitExistence(t.Context(), u.share.ID, f); err != nil {
@@ -416,7 +416,7 @@ func TestAnUnsyncedCorruptLossDropsTheWrite(t *testing.T) {
 // the loss names lost and the rest overwriting what was there.
 func TestAPartialUnsyncedCorruptLossLosesItsRun(t *testing.T) {
 	u := newUnit(t)
-	h, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", kvstore.Regular(0o644))
+	h, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", metadata.Regular(0o644))
 	f := made.ID
 	u.write(t, f, 0, []byte("aaaaaaaa"))
 	if err := u.e.CommitExistence(t.Context(), u.share.ID, f); err != nil {
@@ -468,7 +468,7 @@ func TestUnsyncedCorruptPiecesAroundALaterWriteDropTheWrite(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			u, jh := newHookedUnit(t)
-			h, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", kvstore.Regular(0o644))
+			h, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", metadata.Regular(0o644))
 			f := made.ID
 			var dones atomic.Int32
 			if _, err := u.e.Write(t.Context(), u.share.ID, f, 0, []byte("bbbbbbbbbbbb"), engine.WriteOpts{Done: func() { dones.Add(1) }}); err != nil {

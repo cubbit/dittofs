@@ -34,9 +34,9 @@ import (
 	pid "github.com/cubbit/dittofs/pkg/identity"
 	"github.com/cubbit/dittofs/pkg/identity/identitytest"
 	"github.com/cubbit/dittofs/pkg/keyprovider"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/secrets"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
@@ -78,7 +78,7 @@ func (l *logonSink) last() string {
 // as BUILD01$.
 type signInNode struct {
 	s      *identity.Server
-	st     *kvstore.Store
+	st     *metadata.Store
 	reg    *metrics.Registry
 	logons *logonSink
 	state  identity.State
@@ -123,7 +123,7 @@ func newSignInNode(t *testing.T, dcIP string, ca []byte) *signInNode {
 // sealedStore is a Badger store in memory and a secret provider over it, the
 // directory's bind password, the administrator's, sealed under the reference
 // it answers.
-func sealedStore(t *testing.T) (*kvstore.Store, *secrets.Provider, entity.SecretRef) {
+func sealedStore(t *testing.T) (*metadata.Store, *secrets.Provider, entity.SecretRef) {
 	t.Helper()
 	ctx := context.Background()
 	db, err := badgerkv.Open(badgerkv.Options{})
@@ -131,10 +131,10 @@ func sealedStore(t *testing.T) (*kvstore.Store, *secrets.Provider, entity.Secret
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := kvstore.Init(ctx, db, uuid.New()); err != nil {
+	if err := metadata.Init(ctx, db, uuid.New()); err != nil {
 		t.Fatal(err)
 	}
-	st, err := kvstore.Open(ctx, db)
+	st, err := metadata.Open(ctx, db)
 	if err != nil {
 		t.Fatal(err)
 	}

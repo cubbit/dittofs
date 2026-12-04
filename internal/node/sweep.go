@@ -8,7 +8,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/node/api/apisettings"
 	"github.com/cubbit/dittofs/pkg/health/monitor"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/settings"
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -56,7 +56,7 @@ type sweeper struct {
 	running <-chan error
 	// turned, when set, is called at the end of each turn with what each of
 	// its Sweep calls that answered within storeBound deleted.
-	turned func([]kvstore.Swept)
+	turned func([]metadata.Swept)
 }
 
 func newSweeper() sweeper {
@@ -113,7 +113,7 @@ func (n *Node) sweepLoop(ctx context.Context, loop *monitor.Loop) {
 // condition once an operator must see a stuck sweep from the health call.
 func (n *Node) sweepTurn(ctx context.Context, loop *monitor.Loop) {
 	w := &n.sweep
-	var calls []kvstore.Swept
+	var calls []metadata.Swept
 	if w.turned != nil {
 		defer func() { w.turned(calls) }()
 	}
@@ -129,7 +129,7 @@ func (n *Node) sweepTurn(ctx context.Context, loop *monitor.Loop) {
 	}
 	for ctx.Err() == nil {
 		retention := n.auditRetain()
-		var sw kvstore.Swept
+		var sw metadata.Swept
 		running, err := n.bounded(ctx, func(ctx context.Context) error {
 			got, err := n.meta.Nodes().Sweep(ctx, retention)
 			if err == nil {
@@ -141,7 +141,7 @@ func (n *Node) sweepTurn(ctx context.Context, loop *monitor.Loop) {
 		loop.Turn()
 		w.running = running
 		if err != nil {
-			w.fault.observed(ctx, n, stepSweep, err, slog.Bool("undecodable", kvstore.SweepRowUndecodable(err)))
+			w.fault.observed(ctx, n, stepSweep, err, slog.Bool("undecodable", metadata.SweepRowUndecodable(err)))
 			return
 		}
 		calls = append(calls, sw)

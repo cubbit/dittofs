@@ -11,14 +11,14 @@ import (
 	"slices"
 
 	"github.com/cubbit/dittofs/internal/identity"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/settings"
 )
 
 // settingsPage is the rows of one page of the settings walk, RFC 23 §2.3's 256.
-// It must equal kvstore's unexported pageSize: the walk arms its bound once
+// It must equal metadata's unexported pageSize: the walk arms its bound once
 // per settingsPage rows to match one store page read, so changing only one of
 // the two shifts which reads the bound covers.
 const settingsPage = 256
@@ -217,7 +217,7 @@ func (w *settingsWalk) refusals(prefix string, err error, gen uint64) []refusal 
 // built, the sections it refused, and the walk's note of the rows it read, which
 // name each refusal.
 type settingsRead struct {
-	at      kvstore.Counters
+	at      metadata.Counters
 	snap    *settings.Snapshot
 	refused map[string]error
 	walk    *settingsWalk

@@ -7,8 +7,8 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -76,7 +76,7 @@ func TestTheSourceOfACloneIntoARefusedShareIsHeldBack(t *testing.T) {
 	}{
 		{"from its removal", func(r *rig, dst engine.Share, f, src entity.FileID) {
 			spec := entity.CloneSpec{SrcShare: r.one.ID, Src: src, Len: 4096, AsOf: entity.VersionOf(1)}
-			op := kvstore.CloneOp{Share: dst.ID, File: f, Spec: spec, Version: entity.VersionOf(7), Time: committed}
+			op := metadata.CloneOp{Share: dst.ID, File: f, Spec: spec, Version: entity.VersionOf(7), Time: committed}
 			if err := r.fs.Store.Existence().Clone(t.Context(), op, nil); err != nil {
 				t.Fatal(err)
 			}

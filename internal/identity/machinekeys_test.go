@@ -20,8 +20,8 @@ import (
 	"github.com/cubbit/dittofs/internal/prof"
 	pkgid "github.com/cubbit/dittofs/pkg/identity"
 	"github.com/cubbit/dittofs/pkg/identity/identitytest"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/secrets"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
@@ -98,7 +98,7 @@ func joinedState(confirmed uint64, versions ...secrets.Version) identity.State {
 }
 
 // machineServer is a server over store on clock.
-func machineServer(t *testing.T, store *kvstore.Store, clock *sim.TestClock) *identity.Server {
+func machineServer(t *testing.T, store *metadata.Store, clock *sim.TestClock) *identity.Server {
 	t.Helper()
 	s, err := identity.New(identity.Deps{Store: store, Clock: clock, Logons: &logonRecorder{}})
 	if err != nil {

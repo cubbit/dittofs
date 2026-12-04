@@ -167,6 +167,9 @@ func NewServer(d adapter.Deps, s settings.Settings, ls ...Listener) (*Server, er
 	srv.recv = resources.NewBufPool(d.Budgets.Receive)
 	srv.reply = resources.NewBufPool(d.Budgets.Reply)
 	srv.sh = newShared(d, srv.reply)
+	if d.Budgets.Reply != nil {
+		srv.sh.replyRoom = largestReply(srv.reply)
+	}
 	srv.sh.resolveTables(tables)
 	// The server owns the Addrs alone: srv.addrs is its own copy, and Start
 	// binds that. The rest of the settings is the snapshot as New handed it,

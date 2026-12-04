@@ -2,8 +2,12 @@ package nfs
 
 import (
 	"bytes"
+	"encoding/binary"
 	"testing"
 
+	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
+	"github.com/cubbit/dittofs/pkg/adapter"
+	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
@@ -96,5 +100,60 @@ func TestTheReplyBoundCountsEachMembersResultHead(t *testing.T) {
 	got := ask(t, c, compoundOf(20, 0, putFH(root), words(codeGetFH)))
 	if want := append(accepted(20, 0, 0, 0, 2, codePutFH, 0, codeGetFH, 0), opaque(root)...); !bytes.Equal(got, want) {
 		t.Errorf("the next COMPOUND answered %x, want %x", got, want)
+	}
+}
+
+// A 1 MiB NFSv3 READ under a reply pool too small for a 1 MiB reply is
+// answered a short read: NFS3_OK, eof false and fewer bytes than the file
+// holds past the offset, each the file's own; a second READ from where the
+// first ended reads the rest, eof true. Catches a READ whose count is cut to
+// the record cap alone, whose reply the pool then refuses as too large,
+// answered NFS3ERR_IO.
+func TestAReadPastTheReplyPoolIsShort(t *testing.T) {
+	const (
+		replyPool = 512 << 10 // under what a reply of 1 MiB is charged
+		fileSize  = 96 << 10  // past what one reply of the pool holds, within two
+		readCount = 1 << 20   // the client's rsize
+		procRead3 = 6         // NFSv3's READ, RFC 1813 section 3.3.6
+	)
+	d := leakChecked(t)
+	d.Budgets.Reply = resources.NewWaitBudget("reply", replyPool)
+	mem := d.VFS.(*memory.Service)
+	addr := serve(t, d, nfsSettings(allVersions)).Addrs()[adapter.Socket{Service: "nfs", Network: "tcp"}][0]
+	exportAs(t, mem, "none", "none", "sys")
+	file, err := mem.Create(t.Context(), mem.Admin(), mem.Store.Root, []byte("f"), vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o644)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := make([]byte, fileSize)
+	for i := range data {
+		data[i] = byte(i*7 + i/251)
+	}
+	if _, err := mem.Write(t.Context(), mem.Admin(), vfs.Anonymous(file.Handle), 0, data, vfs.Unstable); err != nil {
+		t.Fatal(err)
+	}
+	c := client(t, addr)
+	read := func(what string, off uint32) read3OK {
+		t.Helper()
+		args := append(opaque(file.Handle), words(0, off, readCount)...)
+		rep, err := c.Do(within(t), nfsclient.Call{Prog: progNFS, Vers: 3, Proc: procRead3, Cred: nfsclient.AuthSys(100, 100), Args: args})
+		if err != nil || rep.Denied || rep.Stat != 0 || len(rep.Body) < 4 {
+			t.Fatalf("%s = %+v, %v; want an accepted READ reply", what, rep, err)
+		}
+		if st := binary.BigEndian.Uint32(rep.Body); st != 0 {
+			t.Fatalf("%s: status %d, want NFS3_OK", what, st)
+		}
+		var r read3Reply
+		decodeAll(t, &r, rep.Body)
+		return r.OK
+	}
+
+	first := read("a 1 MiB READ from 0", 0)
+	if first.Count == 0 || first.Count >= fileSize || first.EOF || !bytes.Equal(first.Data, data[:first.Count]) {
+		t.Fatalf("a 1 MiB READ from 0 answered %d bytes, eof %v; want a short read of fewer than %d of the file's bytes, eof false", first.Count, first.EOF, fileSize)
+	}
+	rest := read("a 1 MiB READ from where the first ended", first.Count)
+	if int(first.Count+rest.Count) != fileSize || !rest.EOF || !bytes.Equal(rest.Data, data[first.Count:]) {
+		t.Errorf("a READ from %d answered %d bytes, eof %v; want the %d bytes left, eof true", first.Count, rest.Count, rest.EOF, fileSize-int(first.Count))
 	}
 }

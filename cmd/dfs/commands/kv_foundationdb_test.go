@@ -18,11 +18,11 @@ import (
 
 	"github.com/cubbit/dittofs/internal/install"
 	"github.com/cubbit/dittofs/pkg/bootstrap"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/fdbkv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/fdbkv/fdbkvtest"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 )
 
 // foundationDBConfig is a bootstrap selecting FoundationDB on clusterFile,
@@ -437,7 +437,7 @@ func TestStartAndInitRefuseAForeignClusterOnFoundationDB(t *testing.T) {
 	}
 	for _, command := range []string{"start", "init"} {
 		got := refusals[command]
-		if !strings.Contains(got, kvstore.ErrForeignStore.Error()) || !strings.Contains(got, string(foreign)) {
+		if !strings.Contains(got, metadata.ErrForeignStore.Error()) || !strings.Contains(got, string(foreign)) {
 			t.Errorf("dfs %s on a cluster holding %q: %q; want the foreign store's refusal naming the key", command, foreign, got)
 		} else if strings.Contains(got, "v1") {
 			t.Errorf("dfs %s on a cluster holding %q: %q; want no mention of v1", command, foreign, got)

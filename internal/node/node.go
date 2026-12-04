@@ -30,9 +30,9 @@ import (
 	"github.com/cubbit/dittofs/pkg/health/monitor"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/keyprovider"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/openstate"
@@ -75,7 +75,7 @@ type Config struct {
 // Node is one running DittoFS node.
 type Node struct {
 	cfg      Config
-	meta     *kvstore.Store
+	meta     *metadata.Store
 	open     *openstate.Table
 	engine   *engine.Engine
 	identity *identity.Server
@@ -265,7 +265,7 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 			newTable(cfg.Bootstrap.Node.ID).WithMetrics(cfg.Metrics), newReaches()),
 		sweep: newSweeper(),
 	}
-	if n.meta, err = kvstore.Open(context.Background(), cfg.KV, settingSchema()); err != nil {
+	if n.meta, err = metadata.Open(context.Background(), cfg.KV, settingSchema()); err != nil {
 		// decision: over Badger a store whose first key has one of v1's
 		// prefixes is v1's, the only program that wrote one at
 		// metadata.badger.path, so it is refused as v1. This format's records
@@ -273,7 +273,7 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 		// any store over another backend, where v1 never ran: neither is
 		// v1's to clear. Overturned if a Badger directory can hold another
 		// program's keys under v1's prefixes.
-		if b := cfg.Bootstrap.Metadata.Backend; errors.Is(err, kvstore.ErrV1Store) && (b == "" || b == "badger") {
+		if b := cfg.Bootstrap.Metadata.Backend; errors.Is(err, metadata.ErrV1Store) && (b == "" || b == "badger") {
 			return nil, v1Store{refuseV1Found(cfg.Bootstrap.Metadata.Badger.Path, "a metadata store"), err}
 		}
 		return nil, fmt.Errorf("node: metadata store: %w", err)
@@ -379,7 +379,7 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 	server := adapter.Server{Installation: inst.ID, Node: cfg.Bootstrap.Node.ID}
 	n.retry = newRetrier(cfg.Clock)
 	n.drains, n.endDrains = context.WithCancel(context.Background())
-	ad := adapterDeps(n.fs, server, n.budgets, cfg.Metrics, cfg.Logger, n.watchdog, n.retry.Retry)
+	ad := adapterDeps(n.fs, server, n.budgets, cfg.Metrics, cfg.Logger, n.watchdog, n.retry.Retry, cfg.Clock)
 	ad.DialClient = in.dialClient
 	n.nfs, n.smb = newSlots(ad, n.sidecars, addrs,
 		[]uint16{listenPort(cfg.Bootstrap.API.Listen[0]), listenPort(cfg.Bootstrap.Metrics.Listen)}, cfg.Clock, n.drains)

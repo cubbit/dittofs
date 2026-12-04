@@ -198,7 +198,7 @@ func TestTheAdaptersDepsHandCallsToTheNodesRetrier(t *testing.T) {
 	clock := sim.NewTestClock(time.Unix(0, 0))
 	r := newRetrier(clock)
 	t.Cleanup(r.Stop)
-	d := adapterDeps(nil, adapter.Server{}, nil, nil, nil, nil, r.Retry)
+	d := adapterDeps(nil, adapter.Server{}, nil, nil, nil, nil, r.Retry, nil)
 	if d.Retry == nil {
 		t.Fatal("the Deps carry no retrier")
 	}

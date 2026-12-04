@@ -20,8 +20,8 @@ import (
 	"github.com/cubbit/dittofs/pkg/health"
 	"github.com/cubbit/dittofs/pkg/identity"
 	"github.com/cubbit/dittofs/pkg/keyprovider"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/resources"
@@ -109,7 +109,7 @@ func (n *Node) Engine() *engine.Engine { return n.engine }
 func (n *Node) OpenState() *openstate.Table { return n.open }
 
 // Meta is the metadata store the node opened.
-func (n *Node) Meta() *kvstore.Store { return n.meta }
+func (n *Node) Meta() *metadata.Store { return n.meta }
 
 // Progress is op's progress, as the node's operation runner reads it.
 func (n *Node) Progress(ctx context.Context, op entity.Operation) apiv1.Progress {
@@ -118,7 +118,7 @@ func (n *Node) Progress(ctx context.Context, op entity.Operation) apiv1.Progress
 
 // NewPausing is New with paused called by each reconcile pass with the
 // counters it read, before it acts on them; the pass waits for it.
-func NewPausing(paused func(read kvstore.Counters)) func(Config) (*Node, error) {
+func NewPausing(paused func(read metadata.Counters)) func(Config) (*Node, error) {
 	return func(cfg Config) (*Node, error) {
 		n, err := New(cfg)
 		if err == nil {
@@ -131,7 +131,7 @@ func NewPausing(paused func(read kvstore.Counters)) func(Config) (*Node, error) 
 // OnReconcileRead has each reconcile pass call paused with the counters it
 // read, before it acts on them, as NewPausing does; the pass waits for it.
 // Call it before Start.
-func (n *Node) OnReconcileRead(paused func(read kvstore.Counters)) { n.rec.paused = paused }
+func (n *Node) OnReconcileRead(paused func(read metadata.Counters)) { n.rec.paused = paused }
 
 // OnAwaited has each write's wait for the node to apply it call awaited as
 // it starts. The API arms its bound on the clock before it calls the wait,
@@ -153,7 +153,7 @@ func (n *Node) OnEndLiveState(ending func(entity.ShareID)) { n.ending = ending }
 
 // OnApply has reconcile call applying with the counters each apply acts on.
 // Call it before Start.
-func (n *Node) OnApply(applying func(kvstore.Counters)) { n.rec.applying = applying }
+func (n *Node) OnApply(applying func(metadata.Counters)) { n.rec.applying = applying }
 
 // OnReconcileWait has reconcile's loop call waiting once each of its waits
 // is set on the node's clock. Call it before Start.
@@ -234,7 +234,7 @@ func (n *Node) Table() setting.Table {
 func (n *Node) Settings() *setting.Snapshot { return n.rec.snapshot.Load() }
 
 // Positions is the counters the node has reconciled through.
-func (n *Node) Positions() kvstore.Counters {
+func (n *Node) Positions() metadata.Counters {
 	n.rec.mu.Lock()
 	defer n.rec.mu.Unlock()
 	return n.rec.pos
@@ -297,7 +297,7 @@ func (n *Node) Bound(id entity.ShareID) (entity.ShareState, bool) {
 
 // OnSweep has the sweep call turned at the end of each turn with what each
 // of its Sweep calls that answered deleted. Call it before Start.
-func (n *Node) OnSweep(turned func([]kvstore.Swept)) { n.sweep.turned = turned }
+func (n *Node) OnSweep(turned func([]metadata.Swept)) { n.sweep.turned = turned }
 
 // NewAuthenticating is New with authenticate as the API's Authenticate in
 // place of the node's sign-in, and no signing key, so a write carrying an

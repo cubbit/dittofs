@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/engine"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
@@ -57,7 +57,7 @@ func TestARetryOfADoneCloneIsAnsweredAtOnce(t *testing.T) {
 // the running clones alone).
 func TestARetryOfADoneCloneIsAnsweredWhileAnotherRunsIntoItsFile(t *testing.T) {
 	entered, hold := make(chan struct{}), make(chan struct{})
-	second := func(ctx context.Context, next engine.Existence, op kvstore.CloneOp, pending []kvstore.PendingOp) error {
+	second := func(ctx context.Context, next engine.Existence, op metadata.CloneOp, pending []metadata.PendingOp) error {
 		if op.Spec.DstOff != 0 { // the second clone's phase 1 waits for the retry
 			close(entered)
 			<-hold

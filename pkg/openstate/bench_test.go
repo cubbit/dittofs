@@ -7,9 +7,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 )
 
 // BenchmarkHeapPerState reports the heap the table holds per open, per lock
@@ -67,10 +67,10 @@ func benchTable(b *testing.B) *Table {
 		b.Fatal(err)
 	}
 	b.Cleanup(func() { _ = db.Close() })
-	if err := kvstore.Init(ctx, db, uuid.New()); err != nil {
+	if err := metadata.Init(ctx, db, uuid.New()); err != nil {
 		b.Fatal(err)
 	}
-	st, err := kvstore.Open(ctx, db)
+	st, err := metadata.Open(ctx, db)
 	if err != nil {
 		b.Fatal(err)
 	}

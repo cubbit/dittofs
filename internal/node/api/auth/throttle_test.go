@@ -11,11 +11,11 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/sim"
 )
 
@@ -196,7 +196,7 @@ func TestSettleOnAnotherCount(t *testing.T) {
 type fix struct {
 	t     *testing.T
 	clk   *sim.TestClock
-	cp    kvstore.ControlPlane
+	cp    metadata.ControlPlane
 	cnt   *kv.Counting
 	fault *kvtest.FaultKV
 	users int
@@ -221,10 +221,10 @@ func stores(t *testing.T, fn func(t *testing.T, f *fix)) {
 			t.Cleanup(func() { _ = db.Close() })
 			cnt := &kv.Counting{KV: db}
 			fault := kvtest.NewFaultKV(cnt)
-			if err := kvstore.Init(t.Context(), fault, uuid.New()); err != nil {
+			if err := metadata.Init(t.Context(), fault, uuid.New()); err != nil {
 				t.Fatal(err)
 			}
-			s, err := kvstore.Open(t.Context(), fault)
+			s, err := metadata.Open(t.Context(), fault)
 			if err != nil {
 				t.Fatal(err)
 			}

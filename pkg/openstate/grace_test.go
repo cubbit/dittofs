@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 )
 
 // nfsAs is an NFSv4 client that recovers as k says: status for NFSv4.1,
@@ -1472,7 +1472,7 @@ func (f *fixture) droppedShard(s ShardID) bool {
 // is writing the restart notice with the shard out of the served set, waits
 // for the serve: the shard then comes out dropped, not served in grace.
 func TestDropShareWaitsForAServe(t *testing.T) {
-	fs, held := kvstoretest.NewHeldFS(t, memKV)
+	fs, held := metadatatest.NewHeldFS(t, memKV)
 	f := reopen(t, fs, &fakeClock{})
 	h := f.host(t, "h", 1) // a notice client in shard 1, so its serve raises the notice
 	f.mustLock(t, h, in(1), LockReq{Owner: owner(h, "lo"), Ranges: []LockRange{x(0, 10)}})

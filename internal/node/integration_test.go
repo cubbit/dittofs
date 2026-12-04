@@ -25,12 +25,12 @@ import (
 	iidentity "github.com/cubbit/dittofs/internal/identity"
 	"github.com/cubbit/dittofs/internal/node"
 	"github.com/cubbit/dittofs/internal/node/nodetest"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/sim"
 	vfs "github.com/cubbit/dittofs/pkg/vfs"
@@ -243,8 +243,8 @@ func TestWiredBehindReadThroughHealth(t *testing.T) {
 		// change commits goes on with the old counters.
 		var frozen atomic.Bool
 		var past uint64
-		reached, release := make(chan kvstore.Counters, 1), make(chan struct{})
-		w := newWired(t, memory, node.NewPausing(func(c kvstore.Counters) {
+		reached, release := make(chan metadata.Counters, 1), make(chan struct{})
+		w := newWired(t, memory, node.NewPausing(func(c metadata.Counters) {
 			if frozen.Load() && c.Settings > past {
 				reached <- c
 				<-release

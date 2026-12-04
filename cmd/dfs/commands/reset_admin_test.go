@@ -15,9 +15,9 @@ import (
 
 	"github.com/cubbit/dittofs/internal/install"
 	"github.com/cubbit/dittofs/internal/node/nodetest"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 )
 
 // badgerLocked is the text of Badger's own refusal when another process
@@ -72,7 +72,7 @@ func TestResetAdminWhileANodeHoldsTheStore(t *testing.T) {
 		t.Fatalf("reopen the store: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	st, err := kvstore.Open(ctx, db)
+	st, err := metadata.Open(ctx, db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +123,7 @@ func TestResetAdminNamesAMissingProtocolKey(t *testing.T) {
 }
 
 // resetRecords is the audit records cp holds of dfs reset-admin.
-func resetRecords(t *testing.T, cp kvstore.ControlPlane) []entity.AuditRecord {
+func resetRecords(t *testing.T, cp metadata.ControlPlane) []entity.AuditRecord {
 	t.Helper()
 
 	var recs []entity.AuditRecord
@@ -162,7 +162,7 @@ func TestResetAdminTakesTheIdentityFromTheCopies(t *testing.T) {
 
 	t.Cleanup(func() { _ = db.Close() })
 
-	st, err := kvstore.Open(t.Context(), db)
+	st, err := metadata.Open(t.Context(), db)
 	if err != nil {
 		t.Fatal(err)
 	}

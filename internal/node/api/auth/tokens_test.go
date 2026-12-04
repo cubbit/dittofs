@@ -22,11 +22,11 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/cubbit/dittofs/pkg/keyprovider"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	kvkeys "github.com/cubbit/dittofs/pkg/metadata/kv/keys"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/secrets"
 	"github.com/cubbit/dittofs/pkg/sim"
 )
@@ -54,8 +54,8 @@ type keyFix struct {
 	t     *testing.T
 	clk   *sim.TestClock
 	db    kv.KV
-	st    *kvstore.Store
-	cp    kvstore.ControlPlane
+	st    *metadata.Store
+	cp    metadata.ControlPlane
 	prov  provider
 	inst  [16]byte
 	ref   entity.SecretRef
@@ -91,10 +91,10 @@ func newKeyFix(t *testing.T) *keyFix {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	inst := uuid.New()
-	if err := kvstore.Init(t.Context(), db, inst); err != nil {
+	if err := metadata.Init(t.Context(), db, inst); err != nil {
 		t.Fatal(err)
 	}
-	s, err := kvstore.Open(t.Context(), db)
+	s, err := metadata.Open(t.Context(), db)
 	if err != nil {
 		t.Fatal(err)
 	}

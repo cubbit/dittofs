@@ -786,8 +786,8 @@ func TestImportRules(t *testing.T) {
 			}},
 		{"what dfs start imports", startImports, "start-imports",
 			[]string{
-				"cmd/dfs/commands/kv.go imports " + module + "pkg/metadata/kvstore",
-				"cmd/dfs/commands/records.go imports " + module + "pkg/metadata/kvstore",
+				"cmd/dfs/commands/kv.go imports " + module + "pkg/metadata",
+				"cmd/dfs/commands/records.go imports " + module + "pkg/metadata",
 				"cmd/dfs/commands/resetter.go imports " + module + "internal/install",
 				"cmd/dfs/commands/start.go calls initRecords, declared in cmd/dfs/commands/init.go",
 			}},
@@ -1085,7 +1085,7 @@ func exportFiles() (map[string]string, error) {
 	if prof.RaceEnabled {
 		args = append(args, "-race")
 	}
-	cmd := exec.Command("go", append(args, "./...", "../../pkg/metadata/kvstore")...)
+	cmd := exec.Command("go", append(args, "./...", "../../pkg/metadata")...)
 	cmd.Dir = node
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -1111,7 +1111,7 @@ const kvUpdate = "(" + module + "pkg/metadata/kv.KV).Update"
 // opens the KV's write transaction. Write, which commits a change with its
 // audit record, is the one write left out.
 func storeWriters() (map[string]*types.Signature, error) {
-	_, files, info, err := typeCheck(filepath.Join(moduleRoot, "pkg", "metadata", "kvstore"), module+"pkg/metadata/kvstore")
+	_, files, info, err := typeCheck(filepath.Join(moduleRoot, "pkg", "metadata"), module+"pkg/metadata")
 	if err != nil {
 		return nil, err
 	}
@@ -1257,7 +1257,7 @@ func TestAPIWritesOnlyThroughWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cp := "(" + module + "pkg/metadata/kvstore.ControlPlane)."
+	cp := "(" + module + "pkg/metadata.ControlPlane)."
 	if writers[cp+"PutShare"] == nil || writers[cp+"Shares"] != nil {
 		t.Fatalf("store writers %v: want ControlPlane's PutShare in and Shares out", slices.Sorted(maps.Keys(writers)))
 	}
@@ -1938,7 +1938,7 @@ func TestNodeComposesOnce(t *testing.T) {
 // closure must not reach: the metadata store's implementation, which it
 // reaches only through the interfaces it declares, and the key providers,
 // which only the node builds and hands to the secret provider.
-var apiClosureBanned = []string{"pkg/metadata/kvstore", "pkg/keyprovider"}
+var apiClosureBanned = []string{"pkg/metadata", "pkg/keyprovider"}
 
 // The management API's packages, followed through every import of the
 // module's own, its non-test files', reach no package apiClosureBanned

@@ -100,7 +100,8 @@ type Invocation struct {
 	// size. A hook typed against its request reports false for ok, which Bind
 	// makes ErrReplyTooBig. Every other row
 	// ignores room and answers nil. core first calls it with the record cap
-	// less ReplyLen(h), and a compound's runner again with each member's room,
+	// less ReplyLen(h), for a call outside a compound the smaller of that cap
+	// and the reply pool's largest reply less it, and a compound's runner again with each member's room,
 	// before any member runs, and a third time with that room just before the
 	// member runs, when an error refuses that member alone, after the members
 	// before it ran; so a count is only ever lowered.

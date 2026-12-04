@@ -76,7 +76,7 @@ type Store struct {
 // decision: Open writes the ceiling into whatever store it opens, so a
 // start over a v1 store — which the start check passes on its MANIFEST —
 // carries this one v2 key once Open returns. The write is kept because the
-// ceiling is the one key the metadata store disregards: kvstore.Open and Init
+// ceiling is the one key the metadata store disregards: metadata.Open and Init
 // both look past it, find the v1 keys and refuse the store as foreign, so it
 // is never served and never initialised over.
 // Withdraw it by reading the store's keys without opening it, once the

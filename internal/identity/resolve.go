@@ -15,9 +15,9 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/auth/sid"
 	"github.com/cubbit/dittofs/pkg/identity"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -405,7 +405,7 @@ func (s *Server) capped(ctx context.Context, p entity.Principal, groups []entity
 // ponytail: reads one grant per group, up to groupCap point reads on a
 // cache miss. Read the share's grant list once, under its grant-list
 // version, when a profile shows misses dominated by grant reads.
-func grant(ctx context.Context, pr kvstore.Principals, share entity.ShareID, of entity.Principal, groups []entity.Principal, authenticated bool) (entity.ShareAccess, error) {
+func grant(ctx context.Context, pr metadata.Principals, share entity.ShareID, of entity.Principal, groups []entity.Principal, authenticated bool) (entity.ShareAccess, error) {
 	if a, ok, err := pr.Grant(ctx, share, of); err != nil || ok {
 		return a, storeErr(err)
 	}
@@ -447,7 +447,7 @@ func storeErr(err error) error {
 // once, none in stop nor reached only through one. A failed read fails it
 // whole: a partial list can grant access by leaving out the group a deny
 // entry names.
-func closure(ctx context.Context, pr kvstore.Principals, p entity.Principal, stop ...entity.Principal) ([]entity.Principal, error) {
+func closure(ctx context.Context, pr metadata.Principals, p entity.Principal, stop ...entity.Principal) ([]entity.Principal, error) {
 	var out []entity.Principal
 	for g, err := range pr.Groups(ctx, p, stop...) {
 		if err != nil {
@@ -479,7 +479,7 @@ func closure(ctx context.Context, pr kvstore.Principals, p entity.Principal, sto
 // never removes a group the store records. The cost is that a parent the
 // directory meant to drop entirely still denies. Overturned if a deny-only
 // membership must not carry its parents' denies.
-func collect(ctx context.Context, pr kvstore.Principals, of entity.Principal, ev identity.Evidence, dir []entity.Principal) (groups, deny []entity.Principal, err error) {
+func collect(ctx context.Context, pr metadata.Principals, of entity.Principal, ev identity.Evidence, dir []entity.Principal) (groups, deny []entity.Principal, err error) {
 	for _, sd := range ev.DenyOnly {
 		d, ok, err := bySID(ctx, pr, sd)
 		if err != nil {
@@ -549,7 +549,7 @@ func collect(ctx context.Context, pr kvstore.Principals, of entity.Principal, ev
 }
 
 // bySID is the principal holding sd's spelling; false when none does.
-func bySID(ctx context.Context, pr kvstore.Principals, sd identity.SID) (entity.Principal, bool, error) {
+func bySID(ctx context.Context, pr metadata.Principals, sd identity.SID) (entity.Principal, bool, error) {
 	var b bytes.Buffer
 	sid.EncodeSID(&b, &sd)
 	p, err := pr.ByProtocolID(ctx, entity.ProtocolID{Scheme: entity.SchemeSID, Value: b.String()})
@@ -588,7 +588,7 @@ func forwarded(id identity.Identity) error {
 // live is p's user or machine record, refusing one disabled or deleted,
 // counted under reason when it names one; any other principal passes, with
 // the zero record.
-func live(ctx context.Context, pr kvstore.Principals, p entity.Principal, reason string) (entity.User, error) {
+func live(ctx context.Context, pr metadata.Principals, p entity.Principal, reason string) (entity.User, error) {
 	if p.Kind != entity.PrincipalUser && p.Kind != entity.PrincipalMachine {
 		return entity.User{}, nil
 	}

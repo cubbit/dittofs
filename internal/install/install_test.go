@@ -24,10 +24,10 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
 	"github.com/cubbit/dittofs/pkg/keyprovider"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/secrets"
 	"github.com/cubbit/dittofs/pkg/sim"
 )
@@ -112,9 +112,9 @@ func (f *fix) deps() install.Deps {
 
 func (f *fix) dir(i int) string { return f.b.Journals[i].Path }
 
-func (f *fix) store() *kvstore.Store {
+func (f *fix) store() *metadata.Store {
 	f.t.Helper()
-	st, err := kvstore.Open(f.t.Context(), f.db)
+	st, err := metadata.Open(f.t.Context(), f.db)
 	if err != nil {
 		f.t.Fatalf("open the store: %v", err)
 	}
@@ -296,7 +296,7 @@ func TestLeftoverDirectoryRefused(t *testing.T) {
 				if !maps.Equal(f.snapshot(), before) {
 					t.Errorf("the refused first run wrote to the store or a journal directory")
 				}
-				if _, err := kvstore.Open(ctx, f.db); !errors.Is(err, kvstore.ErrNotInitialised) {
+				if _, err := metadata.Open(ctx, f.db); !errors.Is(err, metadata.ErrNotInitialised) {
 					t.Errorf("store after the refused first run: open got %v, want it not initialised", err)
 				}
 				return
@@ -341,7 +341,7 @@ func TestDepsRefused(t *testing.T) {
 			if err := install.Run(t.Context(), d); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("Run: got %v, want a refusal naming %s", err, tc.want)
 			}
-			if _, err := kvstore.Open(t.Context(), f.db); !errors.Is(err, kvstore.ErrNotInitialised) {
+			if _, err := metadata.Open(t.Context(), f.db); !errors.Is(err, metadata.ErrNotInitialised) {
 				t.Errorf("store after the refusal: open got %v, want it not initialised", err)
 			}
 		})
@@ -390,7 +390,7 @@ func TestConcurrentInitRefusesTheFreshKey(t *testing.T) {
 			t.Errorf("StorageKey: got fresh=false, want true over a store no run initialised")
 		}
 		// The other run's Init lands between this key and this run's Init.
-		if err := kvstore.Init(ctx, f.db, other); err != nil {
+		if err := metadata.Init(ctx, f.db, other); err != nil {
 			return nil, err
 		}
 		return f.key, nil
@@ -551,7 +551,7 @@ func TestPasswordReference(t *testing.T) {
 				if !errors.Is(err, install.ErrPassword) || !strings.Contains(err.Error(), ref) {
 					t.Fatalf("Run: got %v, want ErrPassword naming %s", err, ref)
 				}
-				if _, err := kvstore.Open(t.Context(), f.db); !errors.Is(err, kvstore.ErrNotInitialised) {
+				if _, err := metadata.Open(t.Context(), f.db); !errors.Is(err, metadata.ErrNotInitialised) {
 					t.Errorf("store after the refusal: open got %v, want it not initialised", err)
 				}
 				if f.out.Len() != 0 {
@@ -611,7 +611,7 @@ func TestPasswordFileLimit(t *testing.T) {
 				if after := f.snapshot(); !maps.Equal(before, after) {
 					t.Errorf("the refused run changed the store or a journal directory: %d entries before, %d after", len(before), len(after))
 				}
-				if _, err := kvstore.Open(t.Context(), f.db); !errors.Is(err, kvstore.ErrNotInitialised) {
+				if _, err := metadata.Open(t.Context(), f.db); !errors.Is(err, metadata.ErrNotInitialised) {
 					t.Errorf("store after the refusal: open got %v, want it not initialised", err)
 				}
 				if f.out.Len() != 0 {
@@ -688,14 +688,14 @@ func TestBareAdministrator(t *testing.T) {
 func TestRerunAfterTheAdminChanged(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		change func(cp kvstore.ControlPlane, u entity.User) error
+		change func(cp metadata.ControlPlane, u entity.User) error
 	}{
-		{"renamed", func(cp kvstore.ControlPlane, u entity.User) error {
+		{"renamed", func(cp metadata.ControlPlane, u entity.User) error {
 			u.Name = "root"
 			_, err := cp.PutUser(context.Background(), u, u.Generation, entity.Alloc{})
 			return err
 		}},
-		{"deleted", func(cp kvstore.ControlPlane, u entity.User) error {
+		{"deleted", func(cp metadata.ControlPlane, u entity.User) error {
 			return cp.DeleteUser(context.Background(), u.Principal, u.Generation)
 		}},
 	} {

@@ -10,8 +10,8 @@ import (
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/node/api"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/secrets"
 	"github.com/cubbit/dittofs/pkg/settings"
@@ -521,7 +521,7 @@ func TestCredentialSetRunsTheCapabilityCheck(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := serve(t, as(entity.RoleOperator, false), func(d *api.Deps) {
 				d.Settings = settings.Table{settings.Of("remote", settings.At(entity.ScopeRemote), remoteSettings{})}
-				seal := provider(t, d.Store.(kvstore.ControlPlane))
+				seal := provider(t, d.Store.(metadata.ControlPlane))
 				seal.role = secrets.Storage
 				d.Sealer = seal
 			})

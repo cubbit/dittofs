@@ -18,12 +18,12 @@ import (
 
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/keyprovider"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	kvkeys "github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 )
 
 // resolveKey passes every call to the real provider. It counts the Unwrap
@@ -89,7 +89,7 @@ func (r *opRecorder) taken() []storeOp {
 // real role keys, each behind a resolveKey.
 type resolveFixture struct {
 	db       *kvtest.FaultKV
-	cp       kvstore.ControlPlane
+	cp       metadata.ControlPlane
 	keys     map[Role]keyprovider.KeyProvider
 	protocol *resolveKey
 	storage  *resolveKey
@@ -130,7 +130,7 @@ func (f *resolveFixture) unwraps() int {
 func resolvePut(
 	t *testing.T,
 	p *Provider,
-	cp kvstore.ControlPlane,
+	cp metadata.ControlPlane,
 	kind entity.SecretKind,
 	owner entity.SecretOwner,
 	ref entity.SecretRef,
@@ -157,7 +157,7 @@ func resolvePut(
 
 // resolveCommit commits a record built by hand, as a writer of the store
 // could.
-func resolveCommit(t *testing.T, cp kvstore.ControlPlane, s entity.Secret) {
+func resolveCommit(t *testing.T, cp metadata.ControlPlane, s entity.Secret) {
 	t.Helper()
 
 	if err := sealCommit(context.Background(), cp, s); err != nil {
@@ -165,7 +165,7 @@ func resolveCommit(t *testing.T, cp kvstore.ControlPlane, s entity.Secret) {
 	}
 }
 
-// secretKVKey is the store key of one version of a secret, as kvstore lays
+// secretKVKey is the store key of one version of a secret, as metadata lays
 // it out: the SEC kind, the reference, the version big-endian.
 func secretKVKey(ref entity.SecretRef, version uint64) []byte {
 	return kvkeys.Uint64(kvkeys.ID([]byte{kvkeys.KindSEC}, ref[:]), version)

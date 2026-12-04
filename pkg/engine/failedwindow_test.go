@@ -10,8 +10,8 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 )
 
 // failWindow fails the sync window of f's [off, off+n).
@@ -30,7 +30,7 @@ func TestAFailedWindowReachesTheNextCommit(t *testing.T) {
 	if err := u.e.Apply(settings); err != nil {
 		t.Fatal(err)
 	}
-	h, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", kvstore.Regular(0o644))
+	h, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", metadata.Regular(0o644))
 	f := made.ID
 	v, err := u.e.Write(t.Context(), u.share.ID, f, 0, []byte("lost"), engine.WriteOpts{Done: func() {}})
 	if err != nil {
@@ -97,7 +97,7 @@ func TestAFailedWindowIsSyncedAgain(t *testing.T) {
 	var mu sync.Mutex
 	var u *unit
 	var early []entity.FileID // the files committed that the journal does not hold durable
-	u = newUnit(t, onCommit(func(ctx context.Context, next engine.Existence, p []kvstore.PendingExistence, marks *kvstore.MarksWrite) (map[entity.FileID]error, error) {
+	u = newUnit(t, onCommit(func(ctx context.Context, next engine.Existence, p []metadata.PendingExistence, marks *metadata.MarksWrite) (map[entity.FileID]error, error) {
 		mu.Lock()
 		for _, pe := range p {
 			if !u.j.Durable(journal.NewFileID(pe.File)) {
@@ -143,7 +143,7 @@ func TestAFailedWindowRaisesOnce(t *testing.T) {
 // failing once its next batch finds nothing to commit.
 func TestAFailingFileWhoseWritesWereDroppedIsCleared(t *testing.T) {
 	u := newUnit(t)
-	_, dir := u.fs.Create(t, u.fs.Admin, u.fs.Root, "d", kvstore.Dir(0o755))
+	_, dir := u.fs.Create(t, u.fs.Admin, u.fs.Root, "d", metadata.Dir(0o755))
 	d := dir.ID
 	u.write(t, d, 0, []byte("not content"))
 	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
@@ -163,7 +163,7 @@ func TestAFailingFileWhoseWritesWereDroppedIsCleared(t *testing.T) {
 // excludes it, nothing is charged, and Done runs once.
 func TestAFailedWindowBeforeTheWritesInsertDropsIt(t *testing.T) {
 	u, jh := newHookedUnit(t)
-	h, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", kvstore.Regular(0o644))
+	h, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", metadata.Regular(0o644))
 	f := made.ID
 	var once sync.Once
 	jh.written.set(func() {

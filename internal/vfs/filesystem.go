@@ -22,8 +22,8 @@ import (
 	"github.com/cubbit/dittofs/internal/vfs/quota"
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/identity"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -35,7 +35,7 @@ import (
 // Replace it with RFC 25's Registry once it exists: that refuses a per-share
 // label on a counter, the cardinality a node serving many shares cannot carry.
 type Deps struct {
-	Meta    *kvstore.Store
+	Meta    *metadata.Store
 	Open    *openstate.Table // the node starts it with the filesystem as its Sink and Admission as its Order
 	Engine  Content
 	Events  vfs.Events                     // never blocks, and counts what it drops; nil: the null sink
@@ -147,7 +147,7 @@ func (s state) String() string { return states[s] }
 // sink, keeping no queue of its own, so an event is dropped, and counted, in
 // one place only: the sink.
 type Filesystem struct {
-	meta     *kvstore.Store
+	meta     *metadata.Store
 	open     *openstate.Table
 	engine   Content
 	checks   openstate.Checks

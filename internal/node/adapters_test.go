@@ -21,11 +21,11 @@ import (
 	"github.com/cubbit/dittofs/internal/node"
 	"github.com/cubbit/dittofs/internal/node/nodetest"
 	"github.com/cubbit/dittofs/pkg/adapter"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/sim"
@@ -603,7 +603,7 @@ func TestARebuildWaitingOnADrainKeepsTheNodeLive(t *testing.T) {
 	h.Node().OnDrainWait(func() { set(&drain) })
 	h.Node().OnRunnerTurn(func(context.Context) { set(&runner) })
 	h.Node().OnStatus(func(entity.NodeStatus, bool) { set(&status) })
-	h.Node().OnSweep(func([]kvstore.Swept) { set(&sweep) })
+	h.Node().OnSweep(func([]metadata.Swept) { set(&sweep) })
 	// The new port is 0, read back once bound, so no other socket can take it
 	// during the drain.
 	from := freePort(t)
@@ -1551,7 +1551,7 @@ func TestRefusedSectionKeepsRunning(t *testing.T) {
 
 	var applies atomic.Int64
 
-	h.Node().OnApply(func(kvstore.Counters) { applies.Add(1) })
+	h.Node().OnApply(func(metadata.Counters) { applies.Add(1) })
 
 	armed := armWaits(h)
 

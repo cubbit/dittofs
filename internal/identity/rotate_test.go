@@ -645,7 +645,7 @@ func (f erroringPrune) Prune(
 
 // auditRefusal is a store fault that fails the Set of an audit key, matched
 // on the audit's own key prefix so nothing else of the turn fails. It is the
-// same fault the shared kvstore test suite (pkg/metadata/kvstore/kvstoretest)
+// same fault the shared metadata test suite (pkg/metadata/metadatatest)
 // uses in its case for a prune in the caller's write,
 // testPruneSecretInTheCallersWrite.
 type auditRefusal struct{}

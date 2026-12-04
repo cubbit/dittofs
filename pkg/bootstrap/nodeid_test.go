@@ -17,9 +17,9 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 )
 
 // golden is RFC 28 §2.1's node-id layout for the identity 00..0f, written by
@@ -94,7 +94,7 @@ func bootstrapOf(host entity.NodeID, dirs ...string) *Bootstrap {
 }
 
 // newStore is the metadata store, in memory, of the installation install.
-func newStore(t *testing.T) *kvstore.Store {
+func newStore(t *testing.T) *metadata.Store {
 	t.Helper()
 
 	db, err := badgerkv.Open(badgerkv.Options{})
@@ -108,11 +108,11 @@ func newStore(t *testing.T) *kvstore.Store {
 		}
 	})
 
-	if err := kvstore.Init(context.Background(), db, install); err != nil {
+	if err := metadata.Init(context.Background(), db, install); err != nil {
 		t.Fatal(err)
 	}
 
-	s, err := kvstore.Open(context.Background(), db)
+	s, err := metadata.Open(context.Background(), db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func newStore(t *testing.T) *kvstore.Store {
 	return s
 }
 
-func record(t *testing.T, s *kvstore.Store, jid [16]byte, node entity.NodeID, dir string) {
+func record(t *testing.T, s *metadata.Store, jid [16]byte, node entity.NodeID, dir string) {
 	t.Helper()
 
 	if err := s.RecordJournal(context.Background(), jid, node, entity.JournalDir(dir)); err != nil {
@@ -137,7 +137,7 @@ func logs() (*slog.Logger, *bytes.Buffer) {
 
 func writeMissing(
 	t *testing.T,
-	s *kvstore.Store,
+	s *metadata.Store,
 	b *Bootstrap,
 	id entity.NodeID,
 	log *slog.Logger,

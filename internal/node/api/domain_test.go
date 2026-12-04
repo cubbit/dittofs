@@ -29,11 +29,11 @@ import (
 	pid "github.com/cubbit/dittofs/pkg/identity"
 	"github.com/cubbit/dittofs/pkg/identity/identitytest"
 	"github.com/cubbit/dittofs/pkg/keyprovider"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/secrets"
 	"github.com/cubbit/dittofs/pkg/settings"
@@ -100,7 +100,7 @@ func (s sealing) Seal(ctx context.Context, kind entity.SecretKind, owner entity.
 
 // provider is the secret provider over cp, each role's key a real key file
 // under the test's directory.
-func provider(t *testing.T, cp kvstore.ControlPlane) sealing {
+func provider(t *testing.T, cp metadata.ControlPlane) sealing {
 	t.Helper()
 	const passphrase = "domain test passphrase"
 	t.Setenv("DITTOFS_ENCRYPTION_PASSPHRASE", passphrase)

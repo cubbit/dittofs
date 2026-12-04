@@ -13,10 +13,10 @@ import (
 	"github.com/cubbit/dittofs/internal/install"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/keyprovider"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 )
 
 // initConfig writes a bootstrap under dir naming a store, one journal
@@ -79,7 +79,7 @@ func TestInitPasswordFileLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the store after the refusal: %v", err)
 	}
-	if _, err := kvstore.Open(t.Context(), db); !errors.Is(err, kvstore.ErrNotInitialised) {
+	if _, err := metadata.Open(t.Context(), db); !errors.Is(err, metadata.ErrNotInitialised) {
 		t.Errorf("store after the refusal: open got %v, want it not initialised", err)
 	}
 	if err := db.Close(); err != nil {
@@ -151,7 +151,7 @@ func TestInitRefusesAV1MetadataStore(t *testing.T) {
 	}
 }
 
-// Over a store kvstore.Init created that has since lost its format record,
+// Over a store metadata.Init created that has since lost its format record,
 // dfs init refuses it as foreign, never with the v1 sentence: its keys are
 // this format's records.
 func TestInitRefusesAStoreThatLostItsFormatRecord(t *testing.T) {
@@ -161,14 +161,14 @@ func TestInitRefusesAStoreThatLostItsFormatRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = kvstore.Init(t.Context(), db, [16]byte{1})
+	err = metadata.Init(t.Context(), db, [16]byte{1})
 	if err == nil {
 		err = db.Update(t.Context(), func(tx kv.Txn) error { return tx.Delete(keys.Format) })
 	}
 	if err = errors.Join(err, db.Close()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runDfs("init", "--config", config); !errors.Is(err, kvstore.ErrForeignStore) || strings.Contains(err.Error(), "from v1") {
+	if _, err := runDfs("init", "--config", config); !errors.Is(err, metadata.ErrForeignStore) || strings.Contains(err.Error(), "from v1") {
 		t.Errorf("dfs init over a store that lost its format record: got %v, want ErrForeignStore's wording, never the v1 sentence", err)
 	}
 }
@@ -371,7 +371,7 @@ func TestInitCreatesNoKeyFileOverARefusal(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := errors.Join(kvstore.Init(t.Context(), db, [16]byte{1}), db.Close()); err != nil {
+			if err := errors.Join(metadata.Init(t.Context(), db, [16]byte{1}), db.Close()); err != nil {
 				t.Fatal(err)
 			}
 			return nil

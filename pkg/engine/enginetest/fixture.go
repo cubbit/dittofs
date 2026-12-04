@@ -18,13 +18,13 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/sim"
 )
@@ -101,7 +101,7 @@ var fixtureNode = entity.NodeID{'n', 'o', 'd', 'e'}
 // so a test failing in it is never mistaken for one failing its own check.
 type Fixture struct {
 	E     *engine.Engine   // the engine running now; Restart and Crash replace it
-	FS    *kvstoretest.FS  // the store, its share and the share's root
+	FS    *metadatatest.FS // the store, its share and the share's root
 	Opens *openstate.Table // the open-state table running now, replaced with E
 	Seam  *kit.Seam
 	Clock *sim.TestClock
@@ -817,7 +817,7 @@ func newFixture(t *testing.T, wrap func(kv.KV) kv.KV, opts ...Option) *Fixture {
 		t.Fatalf("fixture: journal init: %v", err)
 	}
 
-	f.FS = kvstoretest.NewFS(t, func(tb testing.TB) kv.KV {
+	f.FS = metadatatest.NewFS(t, func(tb testing.TB) kv.KV {
 		db := memKV(tb)
 
 		if wrap != nil {
@@ -964,7 +964,7 @@ func (f *Fixture) CrashOrPlain(opts ...kit.CrashOption) (refused error) {
 // ID.
 func (f *Fixture) File(name string) (entity.Handle, entity.FileID) {
 	f.t.Helper()
-	h, file := f.FS.Create(f.t, f.FS.Admin, f.FS.Root, name, kvstore.Regular(0o644))
+	h, file := f.FS.Create(f.t, f.FS.Admin, f.FS.Root, name, metadata.Regular(0o644))
 	return h, file.ID
 }
 
@@ -1327,7 +1327,7 @@ type fencedExistence struct {
 // nothing: the store never sees it, as with a refusal, but the old engine's
 // close, whose last group commit waits for every pending file, ends rather
 // than retrying until a stop bound that runs on the fixture's clock.
-func (x fencedExistence) Commit(ctx context.Context, pending []kvstore.PendingExistence, marks *kvstore.MarksWrite) (map[entity.FileID]error, error) {
+func (x fencedExistence) Commit(ctx context.Context, pending []metadata.PendingExistence, marks *metadata.MarksWrite) (map[entity.FileID]error, error) {
 	// decision: a crashed process's existence commit answers done, not
 	// refused, so the old engine's close ends; nothing reaches the store.
 	// Withdraw it if a row reads an answer the crashed engine gave.
@@ -1350,14 +1350,14 @@ func (x fencedExistence) Commit(ctx context.Context, pending []kvstore.PendingEx
 	return failed, err
 }
 
-func (x fencedExistence) Remove(ctx context.Context, share entity.ShareID, file entity.FileID, epoch uint64, op kvstore.RemoveOp, pending []kvstore.PendingOp) error {
+func (x fencedExistence) Remove(ctx context.Context, share entity.ShareID, file entity.FileID, epoch uint64, op metadata.RemoveOp, pending []metadata.PendingOp) error {
 	if x.crashed.Load() {
 		return errCrashed
 	}
 	return x.Existence.Remove(ctx, share, file, epoch, op, pending)
 }
 
-func (x fencedExistence) Clone(ctx context.Context, op kvstore.CloneOp, pending []kvstore.PendingOp) error {
+func (x fencedExistence) Clone(ctx context.Context, op metadata.CloneOp, pending []metadata.PendingOp) error {
 	// The crash check follows the gate: a clone held across a crash and then
 	// released must not commit its phase 1 into the restarted process.
 	if err := pass(ctx, x.cloneGate); err != nil {

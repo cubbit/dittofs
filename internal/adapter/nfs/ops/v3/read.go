@@ -43,12 +43,9 @@ var readFixed = new(read3Res).MaxWire(0) - rtmax
 // readBound is READ's Bound: it clamps the count to rtmax and to what room
 // holds past the reply's fixed bytes, whole XDR units so the padding fits,
 // and answers the reply's size at that count. A count room cannot hold
-// one byte of is not ok; a count of 0 stays 0.
-//
-// decision: room is the record's, which core hands a single NFSv3 call, not
-// the reply pool's per-reply limit; a reply pool too small for 1 MiB meets
-// ErrReplyTooBig at its reservation, answered NFS3ERR_IO, rather than a short
-// read. Clamp to the pool's limit too once core folds it into room.
+// one byte of is not ok; a count of 0 stays 0. core hands room within both
+// the record cap and the reply pool's largest reply, so a pool too small for
+// 1 MiB is answered a short read.
 func readBound(_ *core.Request, a *read3Args, room int) (int, bool) {
 	a.Count = min(a.Count, rtmax)
 	if left := (room - readFixed) &^ (wire.XDRUnit - 1); int(a.Count) > left {

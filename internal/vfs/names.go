@@ -7,9 +7,9 @@ import (
 
 	"github.com/cubbit/dittofs/internal/vfs/lockorder"
 	"github.com/cubbit/dittofs/internal/vfs/pseudofs"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -405,7 +405,7 @@ func (fs *Filesystem) unlinkLocked(ctx context.Context, a *admitted, c vfs.Call,
 	}
 	var r vfs.UnlinkResult
 	r.Dir.Before = fs.before(ctx, a, dir.H)
-	orphan, err := fs.unlinkDurable(ctx, f, func(open []entity.OpenRecord) (kvstore.Orphaned, error) {
+	orphan, err := fs.unlinkDurable(ctx, f, func(open []entity.OpenRecord) (metadata.Orphaned, error) {
 		return fs.meta.Namespace().Unlink(ctx, a.caller.Identity, dir.H, name, open...)
 	})
 	if err != nil {
@@ -543,10 +543,10 @@ func (fs *Filesystem) renameLocked(ctx context.Context, a *admitted, c vfs.Call,
 	} else {
 		r.From.Before = fs.before(ctx, a, from.H)
 	}
-	rename := func(open []entity.OpenRecord) (kvstore.Orphaned, error) {
+	rename := func(open []entity.OpenRecord) (metadata.Orphaned, error) {
 		return fs.meta.Namespace().Rename(ctx, a.caller.Identity, from.H, fromName, to, toName, open...)
 	}
-	var orphan kvstore.Orphaned
+	var orphan metadata.Orphaned
 	if replaces {
 		orphan, err = fs.unlinkDurable(ctx, *dst, rename)
 	} else {
@@ -631,19 +631,19 @@ func (fs *Filesystem) addable(ctx context.Context, a *admitted, c vfs.Call, op v
 // unlinkDurable runs remove, the store's unlink or rename taking a name of
 // f, with f's opens as the records it writes durable should it take f's
 // last name, and tells open state whether it did.
-func (fs *Filesystem) unlinkDurable(ctx context.Context, f vfs.File, remove func([]entity.OpenRecord) (kvstore.Orphaned, error)) (kvstore.Orphaned, error) {
+func (fs *Filesystem) unlinkDurable(ctx context.Context, f vfs.File, remove func([]entity.OpenRecord) (metadata.Orphaned, error)) (metadata.Orphaned, error) {
 	recs, commit, err := fs.opens.Durable(ctx, keyOf(f))
 	if err != nil {
-		return kvstore.Orphaned{}, openErr(err)
+		return metadata.Orphaned{}, openErr(err)
 	}
 	orphan, err := remove(recs)
 	commit(err == nil && !orphan.File.IsZero())
 	if err != nil {
-		return kvstore.Orphaned{}, storeErr(err)
+		return metadata.Orphaned{}, storeErr(err)
 	}
 	if len(recs) > 0 {
 		// The last close releases it.
-		orphan = kvstore.Orphaned{}
+		orphan = metadata.Orphaned{}
 	}
 	return orphan, nil
 }
@@ -652,7 +652,7 @@ func (fs *Filesystem) unlinkDurable(ctx context.Context, f vfs.File, remove func
 // and no open, holding f's admission lock. The change has committed, so the
 // call succeeds whatever the release answers (RFC 17 §5.3): a failure is
 // logged, and f's pending release is left for the next start's recovery.
-func (fs *Filesystem) releaseOrphan(ctx context.Context, f vfs.File, orphan kvstore.Orphaned) {
+func (fs *Filesystem) releaseOrphan(ctx context.Context, f vfs.File, orphan metadata.Orphaned) {
 	if orphan.File.IsZero() {
 		return
 	}
@@ -806,12 +806,12 @@ var createTypes = map[vfs.CreateKind]entity.FileType{
 // 32 bits, as NFS's specdata pairs them, and ca's umask and ACL set, which
 // the store's create applies in its transaction. A symlink with no target
 // is invalid.
-func newFile(ca vfs.CreateArgs) (kvstore.NewFile, error) {
+func newFile(ca vfs.CreateArgs) (metadata.NewFile, error) {
 	t, ok := createTypes[ca.Kind]
 	if !ok || ca.Unchecked && (ca.Kind != vfs.CreateRegular || ca.Verifier != nil) || t == entity.Symlink && len(ca.Target) == 0 {
-		return kvstore.NewFile{}, vfs.ErrInvalid
+		return metadata.NewFile{}, vfs.ErrInvalid
 	}
-	nf := kvstore.NewFile{
+	nf := metadata.NewFile{
 		Type: t, Mode: ca.Attrs.Mode, Attrs: ca.Attrs, Target: ca.Target,
 		Device: entity.DeviceID{Major: uint32(ca.Dev >> 32), Minor: uint32(ca.Dev)},
 		Umask:  ca.Umask, ACL: ca.ACL,

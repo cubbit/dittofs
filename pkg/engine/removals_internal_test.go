@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/sim"
 )
 
@@ -296,9 +296,9 @@ func TestPhase2RunsAreLabelledByResult(t *testing.T) {
 	}{
 		{false, nil, runDone, itemDone},
 		{true, failed, runAdvanced, itemAdvanced},
-		{true, kvstore.ErrConflict, runAdvanced, itemAdvanced},
-		{false, kvstore.ErrConflict, runConflict, itemRetry},
-		{false, fmt.Errorf("wrapped: %w", kvstore.ErrConflict), runConflict, itemRetry},
+		{true, metadata.ErrConflict, runAdvanced, itemAdvanced},
+		{false, metadata.ErrConflict, runConflict, itemRetry},
+		{false, fmt.Errorf("wrapped: %w", metadata.ErrConflict), runConflict, itemRetry},
 		{false, failed, runError, itemRetry},
 	} {
 		res, a := phase2Result(c.advanced, c.err)

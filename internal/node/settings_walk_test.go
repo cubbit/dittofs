@@ -18,11 +18,11 @@ import (
 
 	"github.com/cubbit/dittofs/internal/node"
 	"github.com/cubbit/dittofs/internal/node/nodetest"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/settings"
 	"github.com/cubbit/dittofs/pkg/sim"
@@ -2316,7 +2316,7 @@ func TestADefaultsOnlySectionWithNoPathIsRefused(t *testing.T) {
 		applies int
 	)
 
-	h.Node().OnApply(func(kvstore.Counters) {
+	h.Node().OnApply(func(metadata.Counters) {
 		mu.Lock()
 		defer mu.Unlock()
 
@@ -2442,7 +2442,7 @@ func TestRemovedShareChangesDiscarded(t *testing.T) {
 
 	// Remove the share, driving its removal past the step that deletes its
 	// settings rows: the runner turns run its batches to the live state's
-	// end, and the shard's forgotten is recorded here as the kvstore's own
+	// end, and the shard's forgotten is recorded here as the metadata's own
 	// batch tests do, the journal's forget being the step that waits.
 	deleteShare(t, h, one)
 

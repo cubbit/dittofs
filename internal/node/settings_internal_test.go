@@ -7,15 +7,15 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cubbit/dittofs/internal/prof"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/settings"
 )
 
 // tableStoreForCheck is a store whose writes a test runs through the node's
 // table's Check, as the API's settings route does.
-func tableStoreForCheck(t *testing.T) (*kvstore.Store, entity.NodeID) {
+func tableStoreForCheck(t *testing.T) (*metadata.Store, entity.NodeID) {
 	t.Helper()
 	db, err := badgerkv.Open(badgerkv.Options{})
 	if err != nil {
@@ -24,11 +24,11 @@ func tableStoreForCheck(t *testing.T) (*kvstore.Store, entity.NodeID) {
 
 	t.Cleanup(func() { _ = db.Close() })
 
-	if err := kvstore.Init(t.Context(), db, uuid.New()); err != nil {
+	if err := metadata.Init(t.Context(), db, uuid.New()); err != nil {
 		t.Fatal(err)
 	}
 
-	st, err := kvstore.Open(t.Context(), db)
+	st, err := metadata.Open(t.Context(), db)
 	if err != nil {
 		t.Fatal(err)
 	}

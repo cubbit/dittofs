@@ -22,8 +22,8 @@ import (
 	"github.com/cubbit/dittofs/internal/identity/netlogon"
 	"github.com/cubbit/dittofs/internal/node/step"
 	pid "github.com/cubbit/dittofs/pkg/identity"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/secrets"
 )
@@ -33,7 +33,7 @@ import (
 // store in memory, the real secret provider, and the record naming the
 // controller's address explicitly.
 type joinNode struct {
-	st     *kvstore.Store
+	st     *metadata.Store
 	p      *secrets.Provider
 	rec    *directory.Record
 	in     entity.Installation

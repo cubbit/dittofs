@@ -59,7 +59,7 @@ Per-package `Benchmark*` functions (engine, journal, metadata store) run via
 
 ```sh
 go test -bench=. -benchmem -run=^$ ./pkg/engine/    # the engine's calls
-go test -bench=. -benchmem -run=^$ ./pkg/metadata/kvstore/ # the metadata store
+go test -bench=. -benchmem -run=^$ ./pkg/metadata/ # the metadata store
 ```
 
 ## Layout

@@ -38,7 +38,7 @@ func TestImportRuleRefusesImplementations(t *testing.T) {
 		path    string
 		allowed bool
 	}{
-		{module + "pkg/metadata/kvstore", false},
+		{module + "pkg/metadata", false},
 		{module + "pkg/metadata/kv", false},
 		{module + "pkg/engine", false},
 		{module + "pkg/vfs", false},

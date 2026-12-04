@@ -16,11 +16,11 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/benchdir"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore/kvstoretest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -50,7 +50,7 @@ const benchDirEnv = "DITTOFS_BENCH_DIR"
 type bench struct {
 	fs     *filesystem.Filesystem
 	e      *engine.Engine
-	store  *kvstoretest.FS
+	store  *metadatatest.FS
 	share  engine.Share
 	admin  vfs.Call
 	files  []entity.Handle
@@ -104,7 +104,7 @@ func composeBench(b *testing.B, n int, age time.Duration, heapSlack uint64) *ben
 			name := []byte(fmt.Sprintf("f%05d", i))
 			ns := store.Store.Namespace()
 
-			h, f, err := ns.Create(ctx, store.Admin, store.Root, name, kvstore.Regular(0o644))
+			h, f, err := ns.Create(ctx, store.Admin, store.Root, name, metadata.Regular(0o644))
 			if err != nil {
 				return fmt.Errorf("create file %d: %w", i, err)
 			}

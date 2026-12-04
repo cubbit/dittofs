@@ -14,8 +14,8 @@ import (
 	"github.com/cubbit/dittofs/internal/node/step"
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/health/monitor"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 )
 
@@ -50,7 +50,7 @@ type stepRow struct {
 // recorded until a later turn. Add the claim and its lapse-takeover with the
 // cluster: a record with no claim reads as lapsed, so nothing migrates.
 type runner struct {
-	cp      kvstore.ControlPlane
+	cp      metadata.ControlPlane
 	clock   engine.Clock
 	node    entity.NodeID
 	log     *slog.Logger
@@ -72,7 +72,7 @@ type runner struct {
 // the clock's Elapsed, and the wait that set it.
 type retry struct{ at, wait time.Duration }
 
-func newRunner(cp kvstore.ControlPlane, clock engine.Clock, node entity.NodeID, log *slog.Logger, steps map[string]stepRow) *runner {
+func newRunner(cp metadata.ControlPlane, clock engine.Clock, node entity.NodeID, log *slog.Logger, steps map[string]stepRow) *runner {
 	return &runner{cp: cp, clock: clock, node: node, log: log, steps: steps,
 		retries: map[entity.OperationID]retry{}, busy: map[entity.OperationID]bool{}, refused: map[string]bool{}}
 }
@@ -138,7 +138,7 @@ func (r *runner) run(ctx context.Context, loop *monitor.Loop) {
 // a share's deletion are two reads of the removal's record. Keep a cursor or
 // a wake-up per operation when that page-through shows in a profile. Back to
 // back, a large share's drop also runs its quadratic rescan (the ponytail on
-// kvstore's ContinueShardRemoval) with no pause, its store transactions
+// metadata's ContinueShardRemoval) with no pause, its store transactions
 // competing with foreground writes, and each batch's bounded store calls
 // leave two storeBound timers that cannot be stopped (the ponytail on the
 // system clock's After): cap the back-to-back time per runInterval when

@@ -4,8 +4,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/vfs/caps"
 )
 
@@ -85,7 +85,7 @@ func anyFile() FileKey { return FileKey{ID: entity.NewFileID()} }
 // request that opens it through the root.
 func (f *fixture) fileIn(t *testing.T, name string) (FileKey, OpenRequest) {
 	t.Helper()
-	_, file := f.fs.Create(t, f.fs.Admin, f.fs.Root, name, kvstore.NewFile{Type: entity.Regular, Mode: 0o644})
+	_, file := f.fs.Create(t, f.fs.Admin, f.fs.Root, name, metadata.NewFile{Type: entity.Regular, Mode: 0o644})
 	_, root, err := f.fs.Root.Parse()
 	if err != nil {
 		t.Fatal(err)

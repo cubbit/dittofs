@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kvstore"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/settings"
 )
@@ -38,7 +38,7 @@ var (
 // passed, reg's gauges hold each format's active version and range.
 func Register(
 	ctx context.Context,
-	store *kvstore.Store,
+	store *metadata.Store,
 	node entity.Node,
 	reg *metrics.Registry,
 ) error {
@@ -48,7 +48,7 @@ func Register(
 // register is Register over table in place of this binary's ranges.
 func register(
 	ctx context.Context,
-	store *kvstore.Store,
+	store *metadata.Store,
 	node entity.Node,
 	reg *metrics.Registry,
 	table map[entity.Format]entity.VersionRange,
