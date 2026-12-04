@@ -509,8 +509,9 @@ func (p *pipeline) compound(tr *track, h Header, r *Request, tb *OpTable, row *O
 // is mapped as no error. notFailure is a NotFailure row's status, past which
 // the compound runs its next member. ran says the member ran as the
 // duplicate-request cache counts it: its handler was called and answered no
-// error, or one its table maps to a status other than the fault, ErrDelay
-// and a refusal before the handler never counted among them (§4.7). Its
+// error, or one its table maps to a status other than the fault, ErrDelay,
+// the close's own cancel and a refusal before the handler never counted
+// among them (§4.7). Its
 // runs of route, resolve_ids and map_error are added to sum. closed is whether
 // the close had cancelled the request when the member ended, read once for cut
 // and send.
@@ -571,7 +572,10 @@ func (p *pipeline) member(
 		s, send, notFailure = p.mapped(tr, errs, err, m.op, v, true)
 	}
 
-	ran = called && !errors.Is(err, vfs.ErrDelay) && (err == nil || s != errs.fault)
+	// The close's own cancel is no result: a member it cut short did not run,
+	// so a compound with nothing else Cacheable that ran is dropped and its
+	// retransmission runs again (RFC 20 section 6.5).
+	ran = called && !p.endedByClose(err) && !errors.Is(err, vfs.ErrDelay) && (err == nil || s != errs.fault)
 
 	sum.add(stageMapError, p.since(tr))
 
@@ -581,7 +585,7 @@ func (p *pipeline) member(
 	// A member sees the close once: a cancel landing between two reads would
 	// have it cut and sent at the same time, or neither.
 	closed = tr.ctx.Err() != nil
-	cut = send && ran && closed && !p.endedByClose(err)
+	cut = send && ran && closed
 
 	if p.memberGap != nil {
 		p.memberGap(tr.ctx)
