@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal"
@@ -17,12 +18,17 @@ import (
 // processed one at a time, so memory holds the changes of one file, never of
 // a share.
 //
-// decision: any error a journal's Since yields fails Start, as any failing
-// step does, ErrUnreadable included: the journal yields it for a file holding
-// an unread record. RFC 8 §2.5 step 3 and step 8 skip such a file, which
-// takes writes and serves no read, and run step 3 for it again once its
-// record reads; the engine has no such re-run, so a skipped file would never
-// be applied. Overturned by a step-3 re-run for files the start skipped.
+// decision: a file whose Since yields ErrUnreadable, the journal's answer for
+// a file holding an unread record, is skipped, not failed: Start goes on, the
+// file is recorded in the engine's unapplied set, serves no read, and takes
+// writes, and a retry runs step 3 for it again every unreadable-retry
+// interval until the record reads (RFC 8 §2.5 step 3 and step 8). It holds
+// on all three paths that call Since, the replay of a file, the settling of a
+// file the store no longer holds and the listing of clone sources, so one
+// unread file never fails Start. Any other error from Since still fails
+// Start, as any failing step does. Overturned by RFC 8 making an unread file
+// fail the start, or by a journal that reports its unread files without
+// failing Since.
 //
 // ponytail: start time grows linearly with the files a journal holds, one
 // file after another, each costing a read of its applied version and a walk of
@@ -32,13 +38,28 @@ import (
 func (e *Engine) replay(ctx context.Context, o *opened) error {
 	now := e.d.Clock.Now()
 
+	// The version the journal draws next, before a live write can draw: a
+	// skipped file's later step 3 applies the backlog below it, and the group
+	// commit owns every version from it on.
+	var ceiling journal.Version
+	if o.journal != nil {
+		ceiling = o.journal.j.NextVersion()
+	}
+
 	for _, b := range o.table {
 		if b.removed {
 			continue
 		}
 
 		for id := range b.h.Files() {
-			if err := e.replayFile(ctx, o, b, id, now); err != nil {
+			err := e.replayFile(ctx, o, b, id, now, journal.Version{})
+			if errors.Is(err, journal.ErrUnreadable) {
+				e.skipUnread(o, b, id, ceiling, err)
+
+				continue
+			}
+
+			if err != nil {
 				return err
 			}
 		}
@@ -48,13 +69,17 @@ func (e *Engine) replay(ctx context.Context, o *opened) error {
 }
 
 // replayFile applies one file's changes above its applied version, settling
-// the journal after each commit.
+// the journal after each commit. A file whose Since yields ErrUnreadable
+// answers an error matching it, with nothing applied. A non-zero below
+// leaves out the changes at or above it: the re-run of a skipped file applies
+// the backlog only.
 func (e *Engine) replayFile(
 	ctx context.Context,
 	o *opened,
 	b *binding,
 	id journal.FileID,
 	now time.Time,
+	below journal.Version,
 ) error {
 	f := entity.FileID(id.Bytes())
 
@@ -72,6 +97,12 @@ func (e *Engine) replayFile(
 	changes, err := changesSince(ctx, b.h, id, from)
 	if err != nil {
 		return fmt.Errorf("engine: start: read the journal's changes of file %v: %w", f, err)
+	}
+
+	if below != (journal.Version{}) {
+		changes = slices.DeleteFunc(changes, func(c journal.Change) bool {
+			return c.Version.Compare(below) >= 0
+		})
 	}
 
 	if len(changes) == 0 {

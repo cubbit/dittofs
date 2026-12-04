@@ -274,16 +274,12 @@ func (e *Engine) noteReadOnly(ro bool, cause error) {
 }
 
 // journalReadErr is journalErr for the journal's answer to a read: the
-// device's EIO is ErrIO, answered at once and never retried here, the bytes
-// kept (RFC 17 §4.3). A write's EIO stays journalErr's ErrUnavailable.
-//
-// decision: any EIO a read returns is ErrIO. The RFC names the journal's
-// ErrUnreadable, a read its bounded retry could not complete (RFC 8 §12.1,
-// RFC 17 §4.3); the journal declares the error but no read of the running
-// journal returns it yet, and a read that fails on the device ends in EIO.
-// Match ErrUnreadable here once the journal's reads return it.
+// device's EIO, and the journal's ErrUnreadable for a read its bounded retry
+// could not complete, are ErrIO, answered at once and never retried here, the
+// bytes kept (RFC 8 §12.1, RFC 17 §4.3). A write's EIO stays journalErr's
+// ErrUnavailable.
 func (e *Engine) journalReadErr(err error) error {
-	if errors.Is(err, syscall.EIO) {
+	if errors.Is(err, syscall.EIO) || errors.Is(err, journal.ErrUnreadable) {
 		e.d.Logger.Error("journal device read failed", "err", err)
 		return fmt.Errorf("engine: %v: %w", err, vfserr.ErrIO)
 	}
