@@ -88,7 +88,11 @@ expect "record refuses root's own sudo" 2 "SUDO_UID is 0"
 vars=(SUDO_UID=1000 SUDO_USER=someone)
 run record --script mount-null --target 10.51.0.1:2049 --out "$work/rec"
 expect "record refuses without root" 2 "record needs root"
+run record --script mount-null --target node --out "$work/rec"
+expect "record on the node refuses without root" 2 "record needs root, to capture"
 vars=()
+run record --script mount-null --target node --out "$work/rec"
+expect "record on the node refuses without sudo" 2 "SUDO_UID is unset"
 if [[ -e "$work/rec" ]]; then fail "a refused record made its output directory"; else ok "a refused record makes nothing"; fi
 
 # diff's refusals.
@@ -141,6 +145,28 @@ run diff --script mount-null --reference "$MOUNT_NULL" --candidate "$NFS3" --can
 expect "a diff of two unlike recordings exits 1" 1 ""
 artifacts "$work/d2" "a red diff keeps its artifacts"
 if grep -q DIVERGENCE "$work/d2/mount-null.diff"; then ok "the diff file holds the divergence"; else fail "$work/d2/mount-null.diff holds no DIVERGENCE"; fi
+if [[ "$err" == *"mount-null: no divergence excuses"* ]]; then
+  ok "the divergence check names a line no entry excuses"
+else
+  fail "the red diff's stderr names no line the divergence check left unexcused: $err"
+fi
+
+# The divergence check, over udp-null's entry, which excuses the replies'
+# RPC fields on the reference's side. mount-null's recording against itself
+# holds udp-null's labels and no difference, so the entry no longer differs.
+run diff --script udp-null --reference "$MOUNT_NULL" --candidate "$MOUNT_NULL" --candidate-port "$MOUNTD_PORT" --out "$work/d4"
+expect "a diff whose entry no longer differs exits 1" 1 "the divergence udp-null rpc/rpc.msgtyp=Reply (1) no longer differs"
+# Against its calls alone, every reply's RPC fields are the reference's
+# alone and excused, and the reply bodies' fields, which sit under no
+# entry's field, are not.
+tshark -r "$MOUNT_NULL" -d "tcp.port==$MOUNTD_PORT,rpc" -Y 'rpc.msgtyp == 0' -w "$work/calls.pcap" 2>/dev/null
+run diff --script udp-null --reference "$MOUNT_NULL" --candidate "$work/calls.pcap" --candidate-port "$MOUNTD_PORT" --out "$work/d5"
+expect "a diff with lines beyond its entry exits 1" 1 'no divergence excuses "-mount/mount.status=OK (0)"'
+if [[ "$err" == *'excuses "-rpc/rpc.msgtyp=Reply (1)'* || "$err" == *"udp-null rpc/rpc.msgtyp=Reply (1) no longer differs"* ]]; then
+  fail "the entry did not excuse the replies' RPC fields, or was not held by them: $err"
+else
+  ok "the entry excuses and is held by the replies' RPC fields"
+fi
 
 # A truncated capture is a capture that could not be read, never a diff.
 head -c "-$CUT_BYTES" "$MOUNT_NULL" >"$work/cut.pcap"
