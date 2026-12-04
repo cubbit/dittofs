@@ -189,13 +189,11 @@ suites:
       - go test -run=^$ -fuzz=^FuzzReferenceBounds$ -fuzztime=10m ./pkg/carver/internal/carvetest/
       - go test -run=^$ -fuzz=^FuzzLZ4Decode$ -fuzztime=10m ./pkg/transform/compress/lz4/
       - go test -run=^$ -fuzz=^FuzzZstdDecode$ -fuzztime=10m ./pkg/transform/compress/zstd/
-      # Each remote target is listed first, so a renamed one fails its line rather than fuzzing nothing.
-      - { sh: 'go test -list "^FuzzGet$" ./pkg/remote/codec/ | grep -qx FuzzGet' }
-      - go test -run=^$ -fuzz=^FuzzGet$ -fuzztime=10m ./pkg/remote/codec/
-      - { sh: 'go test -list "^FuzzHeader$" ./pkg/remote/codec/ | grep -qx FuzzHeader' }
-      - go test -run=^$ -fuzz=^FuzzHeader$ -fuzztime=10m ./pkg/remote/codec/
-      - { sh: 'go test -list "^FuzzContentRange$" ./pkg/remote/s3/ | grep -qx FuzzContentRange' }
-      - go test -run=^$ -fuzz=^FuzzContentRange$ -fuzztime=10m ./pkg/remote/s3/
+      # Each remote line lists its target before fuzzing it, under one name, so a renamed
+      # target fails the line rather than fuzzing nothing.
+      - { sh: 't=FuzzGet; p=./pkg/remote/codec/; go test -list "^$t$" $p | grep -qx $t && go test -run=^$ -fuzz="^$t$" -fuzztime=10m $p' }
+      - { sh: 't=FuzzHeader; p=./pkg/remote/codec/; go test -list "^$t$" $p | grep -qx $t && go test -run=^$ -fuzz="^$t$" -fuzztime=10m $p' }
+      - { sh: 't=FuzzContentRange; p=./pkg/remote/s3/; go test -list "^$t$" $p | grep -qx $t && go test -run=^$ -fuzz="^$t$" -fuzztime=10m $p' }
       - go test -run=^$ -fuzz=^FuzzJournal$ -fuzztime=10m -fuzzminimizetime=0 ./pkg/journal/
       - go test -run=^$ -fuzz=^FuzzAESGCMDecode$ -fuzztime=10m ./pkg/transform/encrypt/aesgcm/
       - go test -run=^$ -fuzz=^FuzzKeyRecordRow$ -fuzztime=10m ./pkg/metadata/
