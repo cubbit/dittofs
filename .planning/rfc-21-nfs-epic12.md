@@ -317,11 +317,20 @@ subtasks and tests can cite them.
   (`pkg/metadata/kvstore/allocation.go`), so an unbounded `Seek` on a file with no hole would cost
   each reply the rest of the file and a whole read O(N²); with the limit it stops at the count. A hole after the offset leaves data before it: one `Read` of up to that hole,
   clamped to the count, into a segment `Attach` lends, its end of file `Read`'s. A hole at the
-  offset is followed by `Seek(off, data)`, whose answer ends the hole segment, clamped to the
-  count; in a trailing hole that second `Seek` answers the size with D4's `eof`, so a hole reaching
-  the end is answered at end of file in one reply. So each `READ_PLUS` is one `Seek` and then one
-  `Read` or one more `Seek`, neither mutating; RFC 21 Appendix D names the two calls, not how
-  often each runs. A `Seek` past the
+  offset is followed by `Seek(off, data)`, whose answer ends the hole, clamped to the count; in a
+  trailing hole that second `Seek` answers the size with D4's `eof`, so a hole reaching the end is
+  answered at end of file in one reply. The hole's range is then read with one `Read`, as data is,
+  before it is answered: `CheckIO` judges a `Seek` as I/O of no byte, so no lock refuses it and it
+  recalls no grant (RFC 17 §5.2), and a hole answered from the two `Seek`s alone would be served
+  where a `READ` of the same bytes is `NFS4ERR_LOCKED`, or answered as zeros over bytes another
+  client caches under a write grant that a `READ` recalls. The `Read` gives the hole `READ`'s
+  judgement and recall, at the cost of reading zeros up to the count; it is answered a hole
+  segment, at `Read`'s end of file, only where the `Read` fills the range with zeros, and as the
+  data segment it filled otherwise (a write landed after the `Seek`s, or the `Read` was cut
+  short). Data the second `Seek` finds at the offset itself, written there between the two
+  `Seek`s, is read as data from the offset, so no reply is a hole of no byte. So each
+  `READ_PLUS` is one `Seek` and one `Read`, or two `Seek`s and one `Read`, none mutating; RFC 21
+  Appendix D names the two calls, not how often each runs. A `Seek` past the
   end (`ErrPastEnd`) is answered end of file with no segment, as RFC 7862 answers a read there
   (from memory). The `Bound` hook is E5's `READ` hook with the count lowered by one segment's
   header, so the clamp and the session budget are one function. A `ponytail:` marker names the
