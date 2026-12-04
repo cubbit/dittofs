@@ -1,8 +1,8 @@
 package segment
 
 import (
-	"runtime"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
@@ -23,26 +23,29 @@ func slackPool(t *testing.T, content int, cap int64) *Pool {
 	pool := NewPool(maker, Targets{Content: content}, nil, nil)
 	pool.Start()
 	t.Cleanup(func() { pool.Stop() })
-	yieldFor(t, "the pool to ready its content target", func() bool {
+	waitUntil(t, "the pool to ready its content target", func() bool {
 		return pool.Counters().Spares == int64(content)
 	})
 	return pool
 }
 
-// yieldFor polls cond until it holds, over a bounded count of scheduler
-// yields: the refill runs on its own worker, so the condition is real work
-// the scheduler finishes, never time the test waits out. The bound is the
-// assertion — a condition the pool cannot reach fails the test.
-func yieldFor(t *testing.T, what string, cond func() bool) {
+// refillPoll is the pause between two reads of a condition the refill
+// worker brings about: short beside the file it makes, so the wait ends soon
+// after the condition holds.
+const refillPoll = time.Millisecond
+
+// waitUntil polls cond until it holds: the refill runs on its own worker and
+// makes real files, so the condition is real work, and the test waits for it
+// rather than for a time. hookDeadline is only the backstop that turns a
+// condition the pool cannot reach into a failure on this assertion.
+func waitUntil(t *testing.T, what string, cond func() bool) {
 	t.Helper()
 
-	for range 100000 {
-		if cond() {
-			return
+	for deadline := time.Now().Add(hookDeadline); !cond(); time.Sleep(refillPoll) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: the condition never held within %v", what, hookDeadline)
 		}
-		runtime.Gosched()
 	}
-	t.Fatalf("%s: the condition never held", what)
 }
 
 // TestHoldSlackLedger checks the borrowed slack rides the hold's own books
@@ -130,7 +133,7 @@ func TestARefusedHoldRetriesBesideOutstandingSlack(t *testing.T) {
 	defer a.Close()
 	// The goal names the reduced target beside the hold: one spare over the
 	// two the column holds, ready for the hold's own takes.
-	yieldFor(t, "the refill to serve the goal the slack hold names", func() bool {
+	waitUntil(t, "the refill to serve the goal the slack hold names", func() bool {
 		return pool.Counters().Spares == 3
 	})
 
@@ -147,7 +150,7 @@ func TestARefusedHoldRetriesBesideOutstandingSlack(t *testing.T) {
 	// The demand raises the target term back to its own ask — the slack
 	// borrows against the target, never against a refused hold's demand —
 	// and the refill makes the spares the retry needs.
-	yieldFor(t, "the refill to serve the refused hold's demand", func() bool {
+	waitUntil(t, "the refill to serve the refused hold's demand", func() bool {
 		return pool.Counters().Spares == 4
 	})
 	b, rerr := pool.Hold(2, 0)
