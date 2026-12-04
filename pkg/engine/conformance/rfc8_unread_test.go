@@ -310,7 +310,7 @@ func TestRFC8A_AReadOfAnUnreadRecordIsErrIO(t *testing.T) {
 
 // The same unread file, met by the pass that reads clones when another share
 // is refused at start, keeps its share unserved: the file's clone markers are
-// unknown, so an unfinished clone into it from the refused share cannot be
+// unreadable, so an unfinished clone into it from the refused share cannot be
 // ruled out, and serving the destination could let a rebuild read a refused
 // share. Start succeeds. Once the record reads, the next start finds no clone
 // marker in the file and serves the share: the real verdict for a file that
@@ -507,5 +507,49 @@ func TestRFC8A_ATruncateAfterTheReRunKeepsTheBacklog(t *testing.T) {
 
 	if got := u.f.Committed(u.held).Size; got != keep {
 		t.Errorf("committed size after the truncate = %d, want %d", got, keep)
+	}
+}
+
+// A clone or copy whose destination or source is a skipped file is refused
+// retry-later, and a seek of the file is refused ErrIO as a read is. Once the
+// re-run has applied the backlog the clone succeeds and the backlog is intact:
+// the destination's applied version stayed below the backlog until the re-run.
+func TestRFC8A_ACloneOfASkippedFileWaitsForItsReRun(t *testing.T) {
+	u := restartWithUnreadRecord(t)
+	share := u.f.Share.ID
+	x := vfserr.Extent{SrcOff: 0, DstOff: unreadChunk, Len: unreadChunk}
+
+	retryLater := func(what string, err error) {
+		t.Helper()
+
+		var d *vfserr.Delay
+		if !errors.As(err, &d) || d.Cause != vfserr.DelayCommit {
+			t.Fatalf("%s: got %v, want retry-later (DelayCommit)", what, err)
+		}
+	}
+
+	retryLater("Clone into the skipped file", u.f.E.Clone(t.Context(), share, u.otherID, share, u.heldID, x))
+	retryLater("Clone from the skipped file", u.f.E.Clone(t.Context(), share, u.heldID, share, u.otherID, vfserr.Extent{SrcOff: 0, DstOff: 0, Len: unreadChunk}))
+
+	_, _, err := u.f.E.Copy(t.Context(), share, u.otherID, share, u.heldID, []vfserr.Extent{x})
+	retryLater("Copy into the skipped file", err)
+
+	if _, err := u.f.E.Allocation(t.Context(), share, u.heldID, 0, 0); !errors.Is(err, vfserr.ErrIO) {
+		t.Fatalf("Allocation of the skipped file: got %v, want ErrIO", err)
+	}
+
+	u.f.HealReads()
+	advanceUntil(t, u.f, "the skipped file serving", func() bool {
+		_, err := u.f.E.Read(t.Context(), share, u.heldID, 0, make([]byte, unreadChunk))
+		return err == nil
+	})
+
+	if err := u.f.E.Clone(t.Context(), share, u.otherID, share, u.heldID, x); err != nil {
+		t.Fatalf("Clone into the file once its step 3 ran: %v", err)
+	}
+
+	want := append(bytes.Clone(u.heldBytes), u.otherBytes[:unreadChunk]...)
+	if got := read(t, u.f, u.heldID, 0, len(want)); !bytes.Equal(got, want) {
+		t.Errorf("content after the clone: the backlog or the cloned range differs from what was written")
 	}
 }

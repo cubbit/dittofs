@@ -318,7 +318,7 @@ func (e *Engine) holdBackClones(
 		// decision: a share holding a file whose journal record is unread is
 		// refused as the destination of an unfinished clone from any share
 		// refused at start, whether or not the file holds one: its clone
-		// markers cannot be read, so the clone's source is unknown, and serving
+		// markers cannot be read, so the clone's source cannot be read, and serving
 		// the destination could let a rebuild read a refused share. It fails
 		// closed. The share stays refused until the next start, as every
 		// share this pass refuses does, and that start reads the markers once
@@ -349,7 +349,7 @@ func (e *Engine) holdBackClones(
 // cloneSources is the source share of every clone not done into a file of
 // share s: from its journal markers above the file's applied version, and
 // from its clone removals not done. unread is that a file of the share was
-// left out because its journal record is unread, so its markers are unknown.
+// left out because its journal record is unread, so its markers cannot be read.
 func (e *Engine) cloneSources(ctx context.Context, j Journal, s Share, floor journal.Version) (srcs []entity.ShareID, unread bool, err error) {
 	var out []entity.ShareID
 
@@ -388,7 +388,7 @@ func (e *Engine) cloneSources(ctx context.Context, j Journal, s Share, floor jou
 
 		changes, err := changesSince(ctx, h, id, journal.VersionFromBytes(applied))
 		if errors.Is(err, journal.ErrUnreadable) {
-			// The replay skips the file too; its clone markers stay unknown
+			// The replay skips the file too; its clone markers stay unread
 			// here, which holdBackClones reads as a clone it cannot rule out.
 			unread = true
 
