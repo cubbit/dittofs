@@ -822,8 +822,10 @@ func TestClassFlightRefusesTheMatesHandOver(t *testing.T) {
 	waitCond(t, 2*time.Second, "the worker's first pass over the two candidates", func() bool {
 		return claims.Load() >= 2
 	})
-	// The claim is recorded before the hand-over's Enqueue, so the claim's
-	// wait does not cover the call the assertion counts: this wait does.
+	// The claim hook also fires on a claim the worker's own pass then
+	// refuses and requeues — a prompt-only candidate inside its grace
+	// window — so two claims promise no hand-over: this wait covers the
+	// call the assertion counts.
 	waitCond(t, 2*time.Second, "the handed-over source's Enqueue to be recorded", func() bool {
 		return exec.count() >= 1
 	})
