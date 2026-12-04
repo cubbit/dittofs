@@ -362,13 +362,33 @@ func (fs *Filesystem) seek(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off
 // judges it against every deny mode and mandatory lock held, breaking or
 // recalling what conflicts. It answers the admission lock's unlock and the
 // call's uncount apart, so a sync can run counted once the lock is dropped.
+// A write takes the lock exclusive; a read or a seek takes it shared.
+//
+// decision: I/O that only reads holds the admission lock shared, from the
+// check to the engine's answer, so reads of one file run side by side and a
+// conflicting deny mode, mandatory lock or grant still lands wholly before the
+// check or after the I/O. Sharing is sound because a read's check only relaxes
+// state: open state changes the entry under its own mutex, a read keeps read
+// and handle grants, so it only breaks or recalls write caching, and a recall
+// never waits; two reads do to each other only what RFC 14 already allows
+// between a check and its I/O. Overturned if a read's check ever adds state.
 func (fs *Filesystem) io(ctx context.Context, c vfs.Call, ref vfs.OpenRef, op vfs.Op, off, n int64, write bool) (*admitted, vfs.File, func(), func(), error) {
 	if off < 0 || n < 0 {
 		return nil, vfs.File{}, nil, nil, vfs.ErrInvalid
 	}
-	a, unlock, release, err := fs.opened(ctx, c, ref, 0)
+	a, release, err := fs.admitRef(ctx, c, ref, 0)
 	if err != nil {
 		return nil, vfs.File{}, nil, nil, err
+	}
+	k := []lockorder.Key{lockorder.Key(fileOf(ref.Handle))}
+	set := lockorder.Set{AdmitRead: k}
+	if write {
+		set = lockorder.Set{Admit: k}
+	}
+	unlock, err := fs.locks.Take(ctx, set)
+	if err != nil {
+		release()
+		return nil, vfs.File{}, nil, nil, errContended
 	}
 	f, err := fs.judge(ctx, a, ref, op, off, n, write)
 	if err != nil {
