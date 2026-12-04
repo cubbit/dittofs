@@ -356,8 +356,8 @@ so that subtasks and tests can cite them. A section cited with no RFC named is R
   §6.2, point 5).
 - **D3. The composed node's crash and faults are the journal kit's seam and the store's fault
   wrapper, below the node.** `nodetest.Faults()` builds the journal device behind a `kit.Seam` and
-  the KV behind `kvtest.FaultKV`; `Crash` fences the dead node's store and fails its later writes
-  and syncs, then stops it, which only frees its goroutines and its ports (a node abandoned
+  the KV behind `kvtest.FaultKV`; `Crash` fences the dead node's store and reports its later writes
+  and syncs done and loses them, then stops it, which only frees its goroutines and its ports (a node abandoned
   without `Stop` would keep its NFS port and leak into the next row's leak check), crashes the
   seam, which drops what no sync covered, and builds a node again over what is left, as `journaltest.Fixture`'s
   `Crash` does for a journal alone. No node-level fault seam is added: `node.Config.Fault` is a row
@@ -487,7 +487,7 @@ in a subtask (§9, gap 8).
   - `func (h *Harness) Seam() *kit.Seam` and `func (h *Harness) KV() *kvtest.FaultKV`, for a row to
     schedule a failed sync, hold a sync or a commit, fill the device, or fail an index read;
   - `func (h *Harness) Crash(t testing.TB, opts ...kit.CrashOption)`: the dead node's store fenced
-    and its writes and syncs failed, the node stopped, the seam crashed, and a node built again
+    and its writes and syncs reported done and lost, the node stopped, the seam crashed, and a node built again
     over the same directories (D3). A call a row holds on the seam must be released before `Crash`
     returns, since the dead node's stop waits for it.
   Consumed by T16.2, T16.3 and T16.14, and by RFC 22's epic 16.

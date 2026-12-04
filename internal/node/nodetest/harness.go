@@ -336,12 +336,16 @@ func (droppedTxn) GuardRange([]byte) error  { return nil }
 func (d droppedTxn) Now() time.Time         { return d.now }
 func (droppedTxn) Freeing()                 {}
 
-// afterCrash is the seam's fault from a crash on: every write and sync the
-// crashed node makes is reported done and never becomes durable, so its stop
-// changes nothing a crash keeps.
-type afterCrash struct{}
+// afterCrash is the seam's fault from a crash on: once crashed is set, every
+// write and sync the crashed node makes is reported done and never becomes
+// durable, so its stop changes nothing a crash keeps. It reads the store
+// fence's flag, so the store and the device crash at one instant.
+type afterCrash struct{ crashed *atomic.Bool }
 
-func (afterCrash) At(op string, _ []byte) (time.Duration, int, error) {
+func (f afterCrash) At(op string, _ []byte) (time.Duration, int, error) {
+	if !f.crashed.Load() {
+		return 0, 0, nil
+	}
 	switch op {
 	case kit.OpWrite, kit.OpSync, kit.OpSyncDir:
 		return 0, sim.Lose, nil
@@ -372,9 +376,9 @@ func (h *Harness) Crash(t testing.TB, opts ...kit.CrashOption) {
 	if h.seam == nil {
 		t.Fatal("nodetest: Crash of a harness built without Faults: no seam simulates the loss")
 	}
-	h.fence.crashed.Store(true)
 	h.kv.SetFault(nil)
-	h.seam.SetFault(afterCrash{})
+	h.seam.SetFault(afterCrash{&h.fence.crashed})
+	h.fence.crashed.Store(true)
 	if err := h.node.Stop(t.Context()); err != nil {
 		t.Fatalf("nodetest: stop the crashed node: %v", err)
 	}

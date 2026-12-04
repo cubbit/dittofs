@@ -84,8 +84,10 @@ func TestCrashKeepsOnlyTheSyncedWrite(t *testing.T) {
 		t.Errorf("read of synced after the crash: got %q, %v; want %q", got[:k], err, data)
 	}
 	got = make([]byte, len(data))
-	if k, _, err := fs.Read(ctx, rootCall(), vfs.Anonymous(unsynced.Handle), 0, got); bytes.Equal(got[:k], data) {
-		t.Errorf("read of unsynced after the crash: got %q, %v; want the unsynced bytes lost", got[:k], err)
+	// The write is lost whole: a store ahead of the journal, which only a
+	// crashed node's stop could leave, reads as acknowledged writes lost.
+	if k, _, err := fs.Read(ctx, rootCall(), vfs.Anonymous(unsynced.Handle), 0, got); err != nil || k != 0 {
+		t.Errorf("read of unsynced after the crash: got %q, %v; want no bytes and no error, the write lost whole", got[:k], err)
 	}
 }
 
