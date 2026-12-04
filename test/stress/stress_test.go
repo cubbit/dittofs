@@ -648,3 +648,39 @@ func TestClientsNameTheClientThatFailed(t *testing.T) {
 		t.Fatalf("clients with client %d refused every create: error %v, want one containing %q", failing, err, want)
 	}
 }
+
+// losingRestart is Dir whose Restart loses the file at lost, as a server
+// that kept everything but it would answer after a restart.
+type losingRestart struct {
+	Driver
+	root, lost string
+}
+
+func (l losingRestart) Restart(context.Context) error {
+	return os.Remove(filepath.Join(l.root, filepath.FromSlash(l.lost)))
+}
+
+// The restart scenario restarts a Restarter after the tree is built and
+// checks what the server kept: a file the restart loses fails the run.
+func TestRestartChecksWhatTheRestartKept(t *testing.T) {
+	const seed, lost = 1, "overwrite"
+	root := t.TempDir()
+	d := losingRestart{Driver: Dir(root), root: root, lost: lost}
+	_, err := Run(t.Context(), scenario(t, "restart"), []Driver{d}, NewModel(), seed, Small(), NewRecorder())
+	want := lost + ": missing, the model has it"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("restart over a server that loses %s: error %v, want one containing %q", lost, err, want)
+	}
+}
+
+// scenario is the scenario called name.
+func scenario(t *testing.T, name string) Scenario {
+	t.Helper()
+	for _, s := range Scenarios() {
+		if s.Name == name {
+			return s
+		}
+	}
+	t.Fatalf("no scenario %q", name)
+	return Scenario{}
+}
