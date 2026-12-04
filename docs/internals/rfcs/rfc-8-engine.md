@@ -866,7 +866,9 @@ tag counter above that journal's tags ([RFC 26 §2.3](rfc-26-catalog-backups.md#
    > is forgotten. The engine raises `journal_unreconciled` for the journal and arms no
    > retry for the debt: nothing clears it before the reconcile exists, so a retry
    > would find the same journal. Overturned when the reconcile below is built: from
-   > then on each file is gated as step 8 says, and the journal's shares attach.
+   > then on each file is gated as step 8 says, and the journal's shares attach. The
+   > in-place reopen of a read-only journal (below) is not covered: no epic builds it
+   > yet, and it must name this case when it is built.
 
    **When `Stats.Recovery` says a metadata reconcile is owed, the reseed also runs
    it** ([RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records)). Its **scope** is the files the open recovered
@@ -3799,7 +3801,7 @@ The engine raises these [RFC 25 §3.9](rfc-25-observability.md#3.9%20The%20condi
 `journal_unsuitable` (journal, naming the directory and what refused the latest
 open or late attach, the rule or another cause, until the late attach serves, [§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)),
 `journal_headroom_short` (journal, while `Stats.HeadroomSparesShort` is above zero, [RFC 1 §6](rfc-1-journal.md#6.%20Capacity)),
-`journal_unreconciled` (share, naming the metadata read that failed, or journal, naming the `Reconciled` refusal or a settling step the headroom refuses, while the metadata reconcile of [§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing) is retried; until that reconcile exists, for a journal that owes it and serves none of its shares, [§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)'s decision),
+`journal_unreconciled` (share, naming the metadata read that failed, or journal, naming the `Reconciled` refusal or a settling step the headroom refuses, while the metadata reconcile of [§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing) is retried; until that reconcile exists, for a journal that owes it, naming its cause, and serves none of its shares, [§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)'s decision),
 `journal_open_refused` (journal, naming the directory and the recovery rule the
 open refused, when an open at start, a retried open or a reopen is refused by
 the journal's own recovery for a cause a retry can clear, until an open stops
