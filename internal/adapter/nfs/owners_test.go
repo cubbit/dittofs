@@ -209,4 +209,3 @@ func TestStopReturnsTheProposalsAndSessionsCharges(t *testing.T) {
 		t.Errorf("after the refused Propose and Create the budget holds %d bytes, want %d", got, before)
 	}
 }
-
