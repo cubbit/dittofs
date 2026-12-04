@@ -81,8 +81,9 @@ func newContentFix(t testing.TB, wrap func(kv.KV) kv.KV) *cfix {
 	return f
 }
 
-// file writes a regular file of the given size directly: the existence
-// commit that would set it is the write path's.
+// file writes a regular file of the given size directly, with its one
+// entry in the share's root: the existence commit that would set the size
+// is the write path's.
 func (f *cfix) file(size int64) entity.FileID {
 	id := entity.NewFileID()
 	x := entity.File{ID: id, Share: f.share, Type: entity.Regular, Number: 99, Size: size, Nlink: 1, Version: entity.VersionOf(1)}
@@ -90,11 +91,33 @@ func (f *cfix) file(size int64) entity.FileID {
 		if err := putFile(tx, entity.JournalVersion{}, x); err != nil {
 			return err
 		}
+		key, root, err := f.entryOf(tx, id)
+		if err != nil {
+			return err
+		}
+		if err := tx.Set(key, encodeEntry(entity.Entry{Parent: root, Name: []byte(id.String()), Child: id, Type: x.Type, Number: x.Number})); err != nil {
+			return err
+		}
 		return chargeFile(tx, f.share, nil, &x)
 	}); err != nil {
 		f.t.Fatal(err)
 	}
 	return id
+}
+
+// entryOf is the key of the entry file writes for id, named by the ID, in
+// the share's root, and the root's ID.
+func (f *cfix) entryOf(r kv.Reader, id entity.FileID) ([]byte, entity.FileID, error) {
+	sh, err := shareIn(r, f.share)
+	if err != nil {
+		return nil, sh.Root, err
+	}
+	b, err := f.s.bound(r, f.share)
+	if err != nil {
+		return nil, sh.Root, err
+	}
+	key, err := b.entryKeyFor(f.share, sh.Root, []byte(id.String()))
+	return key, sh.Root, err
 }
 
 func (f *cfix) name() entity.BlockName {
