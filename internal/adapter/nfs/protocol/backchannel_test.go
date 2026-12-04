@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
@@ -50,5 +51,44 @@ func TestBackChannelSendOnAClosingConnectionKeepsTheCall(t *testing.T) {
 
 	if !b.PathDown() {
 		t.Error("after the Unbind the call is not held")
+	}
+}
+
+// A re-send on another connection carries its own bytes: the message the
+// first connection's writer was handed keeps its XID, since that writer may
+// still be sending it while the re-send rewrites the call's XID for the new
+// connection.
+func TestBackChannelResendLeavesTheFirstSendingsBytes(t *testing.T) {
+	b := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, 1, &fakeClock{})
+	one, two := &core.Conn{}, &core.Conn{}
+
+	if !b.Bind(one, new(Bound)) {
+		t.Fatal("Bind of the first connection's state said no")
+	}
+
+	if err := b.Send(context.Background(), []cb.Argop{{Op: cb.OpRecall}}); err != nil {
+		t.Fatalf("Send answered %v, want the call kept", err)
+	}
+
+	sent := b.callArgs(0)
+	want := bytes.Clone(sent)
+
+	// The second connection has issued one callback XID already, so its
+	// next differs from the first connection's.
+	w2 := new(Bound)
+	w2.draw()
+
+	if !b.Bind(two, w2) {
+		t.Fatal("Bind of the second connection's state said no")
+	}
+
+	b.Unbind(one)
+
+	if !bytes.Equal(sent, want) {
+		t.Errorf("the first sending's message became %x after the re-send, want %x", sent, want)
+	}
+
+	if got := b.callArgs(0); bytes.Equal(got[:4], want[:4]) {
+		t.Errorf("the re-sent call kept XID %x of the first connection", got[:4])
 	}
 }

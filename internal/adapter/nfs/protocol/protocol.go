@@ -134,7 +134,7 @@ func (p *Protocol) NewConn(c *core.Conn) core.Stages {
 	if c != nil {
 		snap := c.Settings().(settings.NFS)
 		s.served = newServed(snap.Versions, p.tables)
-		s.bound = new(Bound)
+		s.bound = &Bound{keep: c.Keep}
 		// decision: a datagram takes the TLS mode like any connection, so under
 		// require no NLM or NSM datagram is served, and only an AUTH_TLS call
 		// off NULL is answered, with its denial (RFC 9289 section 4.1): a UDP
@@ -174,7 +174,17 @@ func (p *Protocol) NewConn(c *core.Conn) core.Stages {
 
 	if s.bound != nil && p.reg != nil {
 		st.OnClose = func(context.Context) {
+			// The close unbinds the back channels after the list is closed,
+			// each keeping its outstanding calls held for its next bind
+			// (RFC 8881 section 2.10.6.2), so a bind racing the close either fails
+			// on the closed list or lands before the channels are unbound.
+			// Each unbinding holds its client's back-channel lock, as a bind
+			// does, so the client's next bind waits for it to complete.
 			p.reg.Unbound(s.bound)
+
+			for _, ch := range s.bound.unboundBacks() {
+				ch.Unbind(s.conn)
+			}
 		}
 	}
 

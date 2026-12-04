@@ -449,6 +449,10 @@ func (s *Sessions) Create(cl vfs.ClientID, sp Spec) (*Session, error) {
 
 	sess.lim = lim
 
+	if sess.Back != nil {
+		sess.Back.cl = &lim.back
+	}
+
 	return sess, nil
 }
 
@@ -511,7 +515,8 @@ func (s *Sessions) Bind(sess *Session, b *Bound) bool {
 // Unbound is the connection b's close, the one place a list is closed: it
 // closes b's list, so a bind after it binds nothing, and takes b off the fore
 // channel of each session it listed. The connection's mutex is taken before the
-// registry's, as Bind does.
+// registry's, as Bind does. The back channels the list holds are unbound by
+// OnClose after it.
 func (s *Sessions) Unbound(b *Bound) {
 	b.mu.Lock()
 

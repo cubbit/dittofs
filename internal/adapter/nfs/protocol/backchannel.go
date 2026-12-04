@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -17,8 +18,8 @@ import (
 // backCallDeadline is when a call on the back channel ends: a call
 // unanswered 35 s after its first sending is dropped and its slot retired
 // (RFC 24 section 5.1). It is checked where this node comes to touch a held
-// call again, at the next bind once no connection is bound; the sweep that
-// ends a call in flight is the registry's.
+// call again, at a bind and at a close's re-send on another connection; the
+// sweep that ends a call no one touches is the registry's.
 const backCallDeadline = 35 * time.Second
 
 // msgTypeCall and msgTypeReply are an ONC RPC record's message-type words
@@ -130,6 +131,88 @@ func (b *Bound) issued(xid uint32) *BackChannel {
 	defer b.xmu.Unlock()
 
 	return b.calls[xid]
+}
+
+// hold takes the connection's idle-timeout Keep, once for each pair a
+// channel binds with it (RFC 20 section 4.7): a bound connection is not
+// closed idle under a callback's window. The release is answered for the
+// caller to run with no lock held. A zero-value list keeps no connection and
+// answers none.
+func (b *Bound) hold() (release func()) {
+	if b.keep == nil {
+		return nil
+	}
+
+	return b.keep()
+}
+
+// heldCall is one held call the channel still holds, inside its deadline,
+// with the slot it holds.
+type heldCall struct {
+	e   *backCall
+	idx int
+}
+
+// retireHeldLocked drops the held calls past their deadline, each with its
+// slot retired, and returns those still inside it: a client that answered
+// nothing of a call for a whole callback deadline will not be asked on that
+// slot again (RFC 24 section 5.1). The caller holds the channel's mutex.
+//
+// decision: a held call goes out on its own session alone, and the flag that
+// asks the client for a new connection rides that session's SEQUENCE replies
+// (RFC 8881 section 2.10.6.2). A client with a live back channel on another
+// session that sends no SEQUENCE on this one never sees the flag, so the
+// call waits for its deadline. Overturned if a client is seen doing so, when
+// the call would also go out as a new call on the live back channel.
+func (b *BackChannel) retireHeldLocked() []heldCall {
+	var live []heldCall
+
+	for i := range b.tab {
+		s := &b.tab[i]
+		if !s.busy || s.call == nil || s.call.c != nil {
+			continue
+		}
+
+		if b.clk.Elapsed()-s.call.first < backCallDeadline {
+			live = append(live, heldCall{e: s.call, idx: i})
+
+			continue
+		}
+
+		s.busy, s.retired, s.call = false, true, nil
+	}
+
+	return live
+}
+
+// resendLocked rewrites each held call onto the pair p, under an XID p's
+// state issues: the message is the same call, with its session, slot and
+// sequence ID, so a client that read the first sending and answers the
+// re-send arrives at the same slot (RFC 8881 section 2.10.6.2). Each message is
+// copied, its XID word rewritten in the copy and the copy returned, for the
+// caller to queue on the writer with the channel's mutex released. The caller holds
+// the channel's mutex.
+func (b *BackChannel) resendLocked(held []heldCall, p backPair) [][]byte {
+	msgs := make([][]byte, len(held))
+
+	for i, h := range held {
+		e := h.e
+
+		e.c, e.w, e.resent = p.c, p.w, true
+		e.xid = p.w.draw()
+		p.w.assume(e.xid, b)
+
+		// The record's first word is its XID (RFC 5531 section 9), the only
+		// part of the message the new connection's own call number changes.
+		// The re-send rewrites a copy: the bytes an earlier sending handed a
+		// writer stay that writer's, which may still be sending them.
+		e.args = slices.Clone(e.args)
+		binary.BigEndian.PutUint32(e.args, e.xid)
+
+		msgs[i] = e.args
+	}
+
+	return msgs
 }
 
 // backCall is one call the client has not answered: the CB_COMPOUND's whole

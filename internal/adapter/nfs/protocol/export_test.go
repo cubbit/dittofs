@@ -11,3 +11,9 @@ func (o *Owners) onEvict(f func(OwnerKey, eviction)) { o.evicted = f }
 // onWait makes every Last on o call f with its key as it starts waiting for
 // the key's turn.
 func (o *Owners) onWait(f func(OwnerKey)) { o.waiting = f }
+
+// callArgs is the message of the call on slot idx as the channel holds it:
+// the bytes it last handed a connection's writer.
+func (b *BackChannel) callArgs(idx int) []byte {
+	return b.tab[idx].call.args
+}

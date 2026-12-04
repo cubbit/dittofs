@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/pkg/resources"
 )
 
 // BackChannel is one session's back channel on this node: how the client is
@@ -38,10 +39,6 @@ type BackChannel struct {
 	// wake is closed once no slot can come to a Send waiting for one, nil
 	// while no Send waits.
 	wake chan struct{}
-	// ended marks a channel whose session ended, which no later bind
-	// reopens: the end unbound its connections and its calls wait for no
-	// one (RFC 21 section 3.4).
-	ended bool
 }
 
 // backPair is one connection bound to the back channel: the connection, the
@@ -100,6 +97,24 @@ func NewBackChannel(
 // whether it did: a list its connection's close already took binds nothing,
 // since that connection's cleanup is not about to unbind what it serves
 // (RFC 21 section 3.4).
+//
+// The client's back-channel lock comes first, which a closing connection's
+// cleanup takes too, so a bind never lands on a pair being unbound: the
+// cleanup completes, or the bind does and the cleanup then takes what it
+// bound. A first binding of the pair takes the connection's idle-timeout
+// hold and a re-binding takes no second one; the calls the channel holds
+// from a connection that closed are dropped past their deadline and sent
+// on c before any new call, under an XID w issues.
+//
+// decision: under SP4_NONE whoever knows a session's ID can bind a
+// connection to its back channel and so receive its recalls, since the
+// owner is checked only under SP4_MACH_CRED. That leaks the recalled
+// stateids and handles, and a recall no one answers costs the real holder
+// its delegation at the deadline, but it grants no data: I/O under a
+// delegation stateid is authorised afresh. Overturned if a deployment is
+// seen relying on SP4_NONE sessions over a network where session IDs can
+// be read, when the bind would check the session's principal whatever the
+// state protection.
 func (b *BackChannel) Bind(c *core.Conn, w *Bound) bool {
 	b.cl.Lock()
 
@@ -107,20 +122,40 @@ func (b *BackChannel) Bind(c *core.Conn, w *Bound) bool {
 
 	w.mu.Lock()
 
-	defer w.mu.Unlock()
-
 	if w.closed {
+		w.mu.Unlock()
+
 		return false
 	}
 
 	b.mu.Lock()
 
-	defer b.mu.Unlock()
+	if i := slices.IndexFunc(b.conns, isPair(c)); i >= 0 {
+		p := b.conns[i]
+		b.conns = append(slices.Delete(b.conns, i, i+1), p)
+	} else {
+		b.conns = append(b.conns, backPair{c: c, w: w, rel: w.hold()})
 
-	b.conns = append(slices.DeleteFunc(b.conns, isPair(c)), backPair{c: c, w: w})
+		if !slices.Contains(w.backs, b) {
+			w.backs = append(w.backs, b)
+		}
+	}
 
-	if !slices.Contains(w.backs, b) {
-		w.backs = append(w.backs, b)
+	held := b.retireHeldLocked()
+	b.wakeLocked()
+
+	p := b.conns[len(b.conns)-1]
+
+	msgs := b.resendLocked(held, p)
+
+	b.mu.Unlock()
+
+	w.mu.Unlock()
+
+	for _, m := range msgs {
+		// The re-send is queued on the writer: its outcome is the
+		// connection's own, whose close holds the call again.
+		_ = p.c.Send(cbHead{}, &resources.Buf{B: m}, 0)
 	}
 
 	return true
@@ -128,18 +163,32 @@ func (b *BackChannel) Bind(c *core.Conn, w *Bound) bool {
 
 // Unbind forgets c, keeping every call it carries held: its arguments, its
 // slot and the slot's sequence ID unchanged, since a call the client may
-// have read is never sent again as a fresh one, and it reports whether no
-// connection is left (RFC 21 section 3.4). The held call goes on to the
-// channel its next bind sends it on.
+// have read is never sent again as a fresh one. It reports whether no
+// connection is left (RFC 8881 section 2.10.6.2). The pair's hold on the connection
+// is released with no lock held, the calls past their deadline are dropped
+// with their slot retired, and each call still held goes at once on the
+// connection bound last among those left. It holds the client's
+// back-channel lock throughout, as Bind does, so a bind of the client
+// waits for it to complete.
+//
+// decision: a call goes on the connection bound last that is still live, so
+// the client's latest bind wins on this node. Overturned if a client is seen
+// expecting a callback on a connection other than its latest.
 func (b *BackChannel) Unbind(c *core.Conn) (last bool) {
+	b.cl.Lock()
+
+	defer b.cl.Unlock()
+
 	b.mu.Lock()
 
 	i := slices.IndexFunc(b.conns, isPair(c))
 
 	var w *Bound
 
+	var rel func()
+
 	if i >= 0 {
-		w = b.conns[i].w
+		w, rel = b.conns[i].w, b.conns[i].rel
 		b.conns = append(b.conns[:i], b.conns[i+1:]...)
 	}
 
@@ -147,17 +196,44 @@ func (b *BackChannel) Unbind(c *core.Conn) (last bool) {
 		s := &b.tab[j]
 		if s.busy && s.call != nil && s.call.c == c {
 			// Held: no connection sends it and no reply routes to it, until
-			// a bind sends it on the connection that came.
+			// the re-send below or a bind sends it on a live connection.
+			s.call.w.forget(s.call.xid)
 			s.call.c, s.call.w, s.call.xid = nil, nil, 0
 		}
 	}
 
+	held := b.retireHeldLocked()
+
+	var msgs [][]byte
+
+	var p backPair
+
+	if len(b.conns) > 0 {
+		p = b.conns[len(b.conns)-1]
+		msgs = b.resendLocked(held, p)
+	}
+
 	last = len(b.conns) == 0
+
+	b.wakeLocked()
+
+	// The channel's own take on the connection's list of back channels ends
+	// with its last pair there: one connection's close takes every pair.
+	unlist := w != nil && !slices.ContainsFunc(b.conns, onBound(w))
 
 	b.mu.Unlock()
 
-	if w != nil {
+	if rel != nil {
+		rel()
+	}
+
+	if unlist {
 		w.unlist(b)
+	}
+
+	for _, m := range msgs {
+		// As a bind's re-send: the outcome is the connection's own.
+		_ = p.c.Send(cbHead{}, &resources.Buf{B: m}, 0)
 	}
 
 	return last
@@ -173,6 +249,20 @@ func (b *Bound) unlist(ch *BackChannel) {
 	b.backs = slices.DeleteFunc(b.backs, isBackChannel(ch))
 }
 
+// unboundBacks takes the back channels the connection is bound to, which its
+// close unbinds: every one, leaving the list empty, so a bind landing after
+// the close binds nothing (RFC 20 section 3.2).
+func (b *Bound) unboundBacks() []*BackChannel {
+	b.mu.Lock()
+
+	defer b.mu.Unlock()
+
+	gone := b.backs
+	b.backs = nil
+
+	return gone
+}
+
 // isBackChannel matches the channel ch, for slices.DeleteFunc.
 func isBackChannel(ch *BackChannel) func(*BackChannel) bool {
 	return func(x *BackChannel) bool {
@@ -183,14 +273,14 @@ func isBackChannel(ch *BackChannel) func(*BackChannel) bool {
 // Bound is one connection's list of the sessions it is bound to, in the order
 // bound, under its own mutex: the one place a close and a bind meet (RFC 21
 // section 3.4's list). The zero value is an open, empty list.
-//
-// decision: the back channels' Unbind is not called when a connection ends,
-// which the code that serves a back channel's connection adds. Overturned by
-// that code.
 type Bound struct {
 	mu     sync.Mutex
 	closed bool
 	ids    []SessionID
+
+	// keep takes the connection's idle-timeout hold, set where the node
+	// builds its own connections: a zero list keeps none.
+	keep func() func()
 
 	// xmu holds the connection's callback XID allocator and its reply table
 	// (the calls map): a leaf lock, taken by a back channel's sender under
@@ -236,5 +326,12 @@ func (b *Bound) drop(id SessionID) {
 func isPair(c *core.Conn) func(backPair) bool {
 	return func(p backPair) bool {
 		return p.c == c
+	}
+}
+
+// onBound matches every pair whose connection state is w.
+func onBound(w *Bound) func(backPair) bool {
+	return func(p backPair) bool {
+		return p.w == w
 	}
 }
