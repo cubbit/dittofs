@@ -315,6 +315,29 @@ func (e *Engine) holdBackClones(
 				break
 			}
 		}
+
+		// decision: a share refused for any reason that holds a file whose
+		// journal record is unread also holds back every other share Start was
+		// handed: the file's clone markers cannot be read, so a clone into it
+		// may read any of them, and a destination refused at start refuses its
+		// source (above). The ceiling is every handed share, whether or not any
+		// clone exists. Overturned by a journal that names the clones of an
+		// unread file.
+		for _, dst := range unreadShares {
+			if refused[dst] == nil {
+				continue
+			}
+
+			for _, src := range shares {
+				if src.ID == dst || !handed[src.ID] || refused[src.ID] != nil {
+					continue
+				}
+
+				refused[src.ID] = fmt.Errorf("engine: share %v: share %v, refused at start, holds a file whose journal record is unread, so an unfinished clone from this share cannot be ruled out: %w",
+					src.ID, dst, vfserr.ErrUnavailable)
+				added = true
+			}
+		}
 	}
 
 	return nil

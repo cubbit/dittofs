@@ -137,6 +137,10 @@ type Fixture struct {
 	// refuseSecond hands every start the second share with a zero tag, so the
 	// engine refuses it: see WithRefusedSecond.
 	refuseSecond bool
+	// refuseFirst hands every later start the first share with invalid
+	// settings, which the engine refuses, and the second share valid: see
+	// RefuseFirstServeSecond.
+	refuseFirst atomic.Bool
 
 	// fake, once set by WithFakeJournal, is the journal every process start
 	// opens in place of the one in Dir.
@@ -716,6 +720,14 @@ func WithSegmentCap(n int64) Option {
 // first share's files to hold back the shares a refused one is tied to.
 func WithRefusedSecond() Option {
 	return func(f *Fixture) { f.refuseSecond = true }
+}
+
+// RefuseFirstServeSecond hands every later start the first share with invalid
+// settings, which the engine refuses, beside the second share, valid: for a
+// start where a refused share holds the files under test and another share is
+// a candidate to serve.
+func (f *Fixture) RefuseFirstServeSecond() {
+	f.refuseFirst.Store(true)
 }
 
 // WithVersionBlock has every engine the fixture builds raise each share's
@@ -1304,6 +1316,11 @@ func (f *Fixture) start() {
 		t.Fatalf("fixture: engine settings: %v", err)
 	}
 	shares := []engine.Share{f.Share}
+	if f.refuseFirst.Load() {
+		refused := f.Share
+		refused.Settings.MaxAge = 0
+		shares = []engine.Share{refused, f.Second}
+	}
 	if f.refuseSecond {
 		refused := f.Second
 		refused.Tag = 0
