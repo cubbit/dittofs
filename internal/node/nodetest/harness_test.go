@@ -14,8 +14,15 @@ import (
 // The harness's installation is a real one, in memory too: the journal the
 // store records for the node's device is the journal in that device, and
 // opens.
-func TestTheRecordedJournalOpens(t *testing.T) {
-	h := New(t, Watch(), InMemory())
+func TestTheRecordedJournalOpens(t *testing.T) { testTheRecordedJournalOpens(t, InMemory()) }
+
+// The tests below run again under Faults with nothing scheduled, so a fault
+// wrapper that changes what the node does fails them.
+
+func TestTheRecordedJournalOpensUnderFaults(t *testing.T) { testTheRecordedJournalOpens(t, Faults()) }
+
+func testTheRecordedJournalOpens(t *testing.T, opt Option) {
+	h := New(t, Watch(), opt)
 	dev := h.cfg.Bootstrap.Journals[0].Path
 
 	id, err := h.Store().Lifecycle().JournalID(
@@ -39,8 +46,14 @@ func TestTheRecordedJournalOpens(t *testing.T) {
 // after it holds the journal recorded before it, which only the old
 // directory holds. A Restart over a fresh directory stops in the harness
 // before this, or, if it initialises one, fails here.
-func TestRestartKeepsTheInstallation(t *testing.T) {
-	h := New(t, Watch())
+func TestRestartKeepsTheInstallation(t *testing.T) { testRestartKeepsTheInstallation(t) }
+
+func TestRestartKeepsTheInstallationUnderFaults(t *testing.T) {
+	testRestartKeepsTheInstallation(t, Faults())
+}
+
+func testRestartKeepsTheInstallation(t *testing.T, opts ...Option) {
+	h := New(t, append(opts, Watch())...)
 	dev := entity.JournalDir(h.cfg.Bootstrap.Journals[0].Path)
 	jBefore, err := h.Store().Lifecycle().JournalID(t.Context(), nodeID, dev)
 	if err != nil {
@@ -55,15 +68,21 @@ func TestRestartKeepsTheInstallation(t *testing.T) {
 
 // New and Restart both build through the constructor WithNew hands them,
 // and Node is the one built last.
-func TestRestartBuildsThroughWithNew(t *testing.T) {
+func TestRestartBuildsThroughWithNew(t *testing.T) { testRestartBuildsThroughWithNew(t) }
+
+func TestRestartBuildsThroughWithNewUnderFaults(t *testing.T) {
+	testRestartBuildsThroughWithNew(t, Faults())
+}
+
+func testRestartBuildsThroughWithNew(t *testing.T, opts ...Option) {
 	var built []*node.Node
-	h := New(t, Watch(), WithNew(func(cfg node.Config) (*node.Node, error) {
+	h := New(t, append(opts, Watch(), WithNew(func(cfg node.Config) (*node.Node, error) {
 		n, err := node.New(cfg)
 		if err == nil {
 			built = append(built, n)
 		}
 		return n, err
-	}))
+	}))...)
 	h.Restart(t)
 	if len(built) != 2 {
 		t.Fatalf("nodes built through WithNew's constructor: got %d, want 2", len(built))
@@ -76,8 +95,12 @@ func TestRestartBuildsThroughWithNew(t *testing.T) {
 // The harness's installation holds the one account the initialisation step
 // creates. A node started over it once that account is deleted creates none:
 // only the initialisation step creates the administrator.
-func TestStartCreatesNoAccount(t *testing.T) {
-	h := New(t, Watch())
+func TestStartCreatesNoAccount(t *testing.T) { testStartCreatesNoAccount(t) }
+
+func TestStartCreatesNoAccountUnderFaults(t *testing.T) { testStartCreatesNoAccount(t, Faults()) }
+
+func testStartCreatesNoAccount(t *testing.T, opts ...Option) {
+	h := New(t, append(opts, Watch())...)
 	ctx := t.Context()
 	cp := h.Store().ControlPlane()
 	admin, ok, err := cp.UserNamed(ctx, install.AdminName)

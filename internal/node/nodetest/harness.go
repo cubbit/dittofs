@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,10 +22,13 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 	"github.com/cubbit/dittofs/pkg/keyprovider"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/sim"
 )
@@ -65,6 +69,10 @@ type Harness struct {
 	dir     string // Badger's directory, empty when it is in memory
 	clock   *sim.TestClock
 	store   *metadata.Store
+	db      kv.KV           // the KV the node's is over
+	seam    *kit.Seam       // the journal device's seam under Faults, else nil
+	kv      *kvtest.FaultKV // the node's KV under Faults, else nil
+	fence   *crashFence     // over kv, what the node is handed under Faults
 }
 
 // Option changes how New builds the harness.
@@ -73,6 +81,7 @@ type Option func(*options)
 type options struct {
 	watch    bool
 	inMemory bool
+	faults   bool
 	newNode  func(node.Config) (*node.Node, error)
 	password string
 	socket   string
@@ -99,6 +108,18 @@ func Watch() Option { return func(o *options) { o.watch = true } }
 // InMemory keeps Badger in memory rather than on disk. Such a harness
 // cannot Restart: nothing outlives the KV it closes.
 func InMemory() Option { return func(o *options) { o.inMemory = true } }
+
+// Faults builds the node over its storage reached through fault wrappers:
+// the journal device through a kit.Seam, which Crash crashes, and the
+// metadata KV through a kvtest.FaultKV. Seam and KV hand them to a test, to
+// fail, hold or tear the journal's file calls or the store's. With nothing
+// scheduled on either, the node behaves as without Faults. The KV is on
+// disk, so Faults cannot be given with InMemory.
+//
+// decision: a fault reaches the node only through its storage, below it, as
+// a failing disk or store would. No fault is set on the node itself. Withdraw
+// this when a row needs a fault above the storage, inside the node.
+func Faults() Option { return func(o *options) { o.faults = true } }
 
 // APISocket has the node serve its API on the local socket at path too, as
 // the bootstrap's api.socket does, for a test outside the node, which may
@@ -130,6 +151,9 @@ func New(t testing.TB, opts ...Option) *Harness {
 	for _, opt := range opts {
 		opt(&o)
 	}
+	if o.faults && o.inMemory {
+		t.Fatal("nodetest: Faults with InMemory: a crash needs the KV and the journal on disk")
+	}
 	if o.watch {
 		prof.Watch(t, prof.Options{})
 	}
@@ -159,7 +183,7 @@ func New(t testing.TB, opts ...Option) *Harness {
 		Logger:    slog.New(failOnBudget{slog.NewTextHandler(t.Output(), nil), t}),
 		Journal:   journalOptions(),
 	}
-	h.openKV(t)
+	h.openKV(t, o.faults)
 	var env string
 	if o.password != "" {
 		env = "NODETEST_ADMIN_PASSWORD"
@@ -178,6 +202,13 @@ func New(t testing.TB, opts ...Option) *Harness {
 	})
 	if err != nil {
 		t.Fatalf("nodetest: install: %v", err)
+	}
+	if o.faults {
+		// The device as the installation left it is durable: the seam
+		// follows what the node does to it from here.
+		if h.seam, err = kit.NewSeam(dev); err != nil {
+			t.Fatalf("nodetest: the device's seam: %v", err)
+		}
 	}
 	h.openStore(t)
 	h.build(t)
@@ -265,10 +296,105 @@ func (h *Harness) Restart(t testing.TB) {
 	if err := h.node.Stop(t.Context()); err != nil {
 		t.Fatalf("nodetest: stop before the restart: %v", err)
 	}
-	h.openKV(t)
+	h.openKV(t, h.kv != nil)
 	h.openStore(t)
 	h.build(t)
 }
+
+// crashFence is the node's KV under Faults: the FaultKV over Badger, until
+// Crash fences it. From then on every Update runs over a snapshot and writes
+// nothing, answered as committed, so the crashed node's stop commits nothing
+// only recovery may, and ends rather than retrying its store work until a
+// stop bound on the frozen clock.
+type crashFence struct {
+	kv.KV
+	now     func() time.Time
+	crashed atomic.Bool
+}
+
+func (f *crashFence) Update(ctx context.Context, fn func(kv.Txn) error) error {
+	// decision: a crashed node's store change answers done, not refused, so
+	// its stop ends; nothing reaches the store. Withdraw it if a row reads an
+	// answer the crashed node gave.
+	if !f.crashed.Load() {
+		return f.KV.Update(ctx, fn)
+	}
+	return f.View(ctx, func(r kv.Reader) error { return fn(droppedTxn{r, f.now()}) })
+}
+
+// droppedTxn is a crashed node's transaction: it reads the store and drops
+// every change.
+type droppedTxn struct {
+	kv.Reader
+	now time.Time
+}
+
+func (droppedTxn) Set([]byte, []byte) error { return nil }
+func (droppedTxn) Delete([]byte) error      { return nil }
+func (droppedTxn) Guard([]byte) error       { return nil }
+func (droppedTxn) GuardRange([]byte) error  { return nil }
+func (d droppedTxn) Now() time.Time         { return d.now }
+func (droppedTxn) Freeing()                 {}
+
+// afterCrash is the seam's fault from a crash on: every write and sync the
+// crashed node makes is reported done and never becomes durable, so its stop
+// changes nothing a crash keeps.
+type afterCrash struct{}
+
+func (afterCrash) At(op string, _ []byte) (time.Duration, int, error) {
+	switch op {
+	case kit.OpWrite, kit.OpSync, kit.OpSyncDir:
+		return 0, sim.Lose, nil
+	}
+	return 0, 0, nil
+}
+
+// Crash simulates a power loss under a node built with Faults and builds a
+// new one, not started, over what it left, as Restart does. The journal
+// device loses what no sync covered, or keeps what opts choose of it, as
+// kit.Seam's Crash does; the store keeps what it committed. Crash clears the
+// faults set on the Seam and the KV, and the new node's KV starts with none.
+// A call held at the Seam must be released for Crash to return: the crashed
+// node's stop waits for it, and a write or sync it then makes is lost.
+//
+// decision: the crashed node is stopped, not abandoned running, which would
+// leave its goroutines, and its listeners on ports the next node binds, to
+// the end of the test binary. From the crash on, its store changes are
+// answered done and dropped, and its writes and syncs to the device lost, so
+// its stop changes nothing the crash keeps: it frees the dead process's
+// resources only. The device is crashed once that stop returns, since a
+// journal whose files the crash closed fails its close, and a node whose
+// engine fails to close leaves its open state running. Badger keeps every
+// commit it acknowledged, though it does not sync each one; withdraw this
+// when a row needs the store's own loss in a crash.
+func (h *Harness) Crash(t testing.TB, opts ...kit.CrashOption) {
+	t.Helper()
+	if h.seam == nil {
+		t.Fatal("nodetest: Crash of a harness built without Faults: no seam simulates the loss")
+	}
+	h.fence.crashed.Store(true)
+	h.kv.SetFault(nil)
+	h.seam.SetFault(afterCrash{})
+	if err := h.node.Stop(t.Context()); err != nil {
+		t.Fatalf("nodetest: stop the crashed node: %v", err)
+	}
+	if err := h.seam.Crash(opts...); err != nil {
+		t.Fatalf("nodetest: crash the device: %v", err)
+	}
+	h.seam.SetFault(nil)
+	h.openKV(t, true)
+	h.openStore(t)
+	h.build(t)
+}
+
+// Seam is the journal device's seam under Faults, nil without: a test
+// schedules failed, held or torn file calls on it.
+func (h *Harness) Seam() *kit.Seam { return h.seam }
+
+// KV is the node's KV under Faults, nil without: a test sets a fault on it to
+// fail or stall the store's calls. Restart and Crash replace it, without the
+// fault.
+func (h *Harness) KV() *kvtest.FaultKV { return h.kv }
 
 // Node is the node built last: after Restart, the new one.
 func (h *Harness) Node() *node.Node { return h.node }
@@ -299,11 +425,11 @@ func (h *Harness) ProtocolKeyFile() string { return h.cfg.Bootstrap.Keys.Protoco
 // and read them back, as another node's would.
 func (h *Harness) Store() *metadata.Store { return h.store }
 
-// openKV opens Badger as the next node's KV and closes it when the test
-// ends, so a New or Restart failing after the open leaves nothing open.
-// Close is idempotent, so a KV its node already closed closes again
-// harmlessly.
-func (h *Harness) openKV(t testing.TB) {
+// openKV opens Badger as the next node's KV, through a FaultKV when faulted,
+// and closes it when the test ends, so a New or Restart failing after the
+// open leaves nothing open. Close is idempotent, so a KV its node already
+// closed closes again harmlessly.
+func (h *Harness) openKV(t testing.TB, faulted bool) {
 	t.Helper()
 	db, err := badgerkv.Open(badgerkv.Options{Dir: h.dir, NodeID: nodeID, Clock: h.clock.Now})
 	if err != nil {
@@ -314,12 +440,20 @@ func (h *Harness) openKV(t testing.TB) {
 			t.Errorf("nodetest: close the KV: %v", err)
 		}
 	})
-	h.cfg.KV = db
+	h.db, h.cfg.KV = db, db
+	if faulted {
+		h.kv = kvtest.NewFaultKV(db)
+		h.fence = &crashFence{KV: h.kv, now: h.clock.Now}
+		h.cfg.KV = h.fence
+	}
 }
 
+// openStore opens Store over the KV itself, not the FaultKV: the records a
+// test writes as another node would are not the node's calls a fault
+// targets.
 func (h *Harness) openStore(t testing.TB) {
 	t.Helper()
-	st, err := metadata.Open(t.Context(), h.cfg.KV)
+	st, err := metadata.Open(t.Context(), h.db)
 	if err != nil {
 		t.Fatalf("nodetest: open the store: %v", err)
 	}
@@ -330,6 +464,10 @@ func (h *Harness) openStore(t testing.TB) {
 func (h *Harness) build(t testing.TB) {
 	t.Helper()
 	h.cfg.Metrics = metrics.New("test", "test")
+	if h.seam != nil {
+		// A view per node: the one before a crash fails every call after it.
+		h.cfg.Journal = append(journalOptions(), journal.WithStorage(h.seam.FS()))
+	}
 	n, err := h.newNode(h.cfg)
 	if err != nil {
 		t.Fatalf("nodetest: build the node: %v", err)
