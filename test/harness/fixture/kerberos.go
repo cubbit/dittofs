@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/cubbit/dittofs/test/harness/needs"
@@ -23,25 +24,40 @@ const Realm = "DITTOFS.TEST"
 const KDCImage = "dittofs-dt-kdc"
 
 // kdc is a fixture's KDC: a container on the server's network that holds the
-// server's principal and {user}'s, with {password}.
+// server's principals and {user}'s, with {password}.
 type kdc struct {
 	name   string // the container's
-	dir    string // where it writes the server's keytab and krb5.conf
-	host   string // {server}, the name the server's principal holds
+	dir    string // where it writes the server's keytab, krb5.conf and {user}'s ticket cache
 	client *exec.Cmd
 	log    *os.File
 	exited chan struct{} // closed once the docker client has exited
 	err    error         // how it exited, once exited is closed
 }
 
-// principal is the server's principal, without its realm: an SMB client
-// asks for a ticket to cifs/ and the name it connects to.
-func (k *kdc) principal() string { return "cifs/" + k.host }
+// principals are the server's principals for host, without their realm: an
+// SMB client asks for a ticket to cifs/ and the name it connects to, an NFS
+// client to nfs/ and that name.
+func principals(host string) []string { return []string{"cifs/" + host, "nfs/" + host} }
+
+// The files the KDC writes into its directory: the server's keytab, the
+// realm's krb5.conf and, once ticket has run, {user}'s ticket cache.
+const (
+	keytabFile = "dittofs.keytab"
+	krb5Conf   = "krb5.conf"
+	ccacheFile = "user.ccache"
+)
+
+// kerberosPlaceholders are what a Kerberos fixture whose KDC writes into dir
+// gives a cell's commands: {realm}, {krb5-conf}, and {krb5-ccache}, the
+// ticket cache holding {user}'s ticket, as KRB5CCNAME takes it.
+func kerberosPlaceholders(dir string) map[string]string {
+	return map[string]string{"realm": Realm, "krb5-conf": filepath.Join(dir, krb5Conf), "krb5-ccache": "FILE:" + filepath.Join(dir, ccacheFile)}
+}
 
 // startKDC starts a KDC for the server named host on port, its output in
 // out/kdc.log, and waits until it answers, which it does once it has written
-// the server's keytab into dir and added {user}: starting the KDC is its
-// entrypoint's last step.
+// the keytab of the server's principals into dir and added {user}: starting
+// the KDC is its entrypoint's last step.
 func startKDC(ctx context.Context, dir, host, password string, port int, out string) (*kdc, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
@@ -52,12 +68,12 @@ func startKDC(ctx context.Context, dir, host, password string, port int, out str
 	}
 	b := make([]byte, 4)
 	_, _ = rand.Read(b)
-	k := &kdc{name: "dt-kdc-" + hex.EncodeToString(b), dir: dir, host: host, log: log, exited: make(chan struct{})}
+	k := &kdc{name: "dt-kdc-" + hex.EncodeToString(b), dir: dir, log: log, exited: make(chan struct{})}
 	// decision: -e names USER_PASSWORD without its value, which docker takes
 	// from its own environment, so {password} stays off the command line.
 	k.client = exec.Command("docker", "run", "--rm", "--name", k.name, "--network", Network(), "-v", dir+":/keytabs",
 		"-e", "KRB5_REALM="+Realm, "-e", "KDC_HOST=127.0.0.1", "-e", "KDC_PORT="+strconv.Itoa(port),
-		"-e", "DITTOFS_SPN="+k.principal(), "-e", "DITTOFS_UID="+strconv.Itoa(os.Getuid()), "-e", "DITTOFS_GID="+strconv.Itoa(os.Getgid()),
+		"-e", "DITTOFS_SPN="+strings.Join(principals(host), " "), "-e", "DITTOFS_UID="+strconv.Itoa(os.Getuid()), "-e", "DITTOFS_GID="+strconv.Itoa(os.Getgid()),
 		"-e", "USER_PRINCIPAL="+User, "-e", "USER_PASSWORD", KDCImage)
 	k.client.Env = append(needs.Environ(), "USER_PASSWORD="+password)
 	k.client.Stdout, k.client.Stderr = k.log, k.log
@@ -85,6 +101,28 @@ func startKDC(ctx context.Context, dir, host, password string, port int, out str
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
+}
+
+// ticket gets {user}'s ticket with password into the ticket cache
+// kerberosPlaceholders names, through kinit in the KDC's container, which
+// reads the password on its standard input, and gives the cache to the user
+// dt runs as. It fails unless the cache is there afterwards, so a fixture
+// whose user has no ticket fails its setup rather than running its cell
+// without one.
+func (k *kdc) ticket(ctx context.Context, password string) error {
+	// decision: kinit runs in the KDC's container, which has it, rather than
+	// on the host, which need not.
+	owner := strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid())
+	cmd := command(ctx, "docker", "exec", "-i", k.name, "sh", "-c", `kinit -c "FILE:/keytabs/$1" "$2" && chown "$3" "/keytabs/$1"`,
+		"kinit", ccacheFile, User+"@"+Realm, owner)
+	cmd.Stdin = strings.NewReader(password + "\n")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("kinit %s@%s in the KDC: %w: %s", User, Realm, err, strings.TrimSpace(string(out)))
+	}
+	if _, err := os.Stat(filepath.Join(k.dir, ccacheFile)); err != nil {
+		return fmt.Errorf("kinit %s@%s left no ticket cache: %w", User, Realm, err)
+	}
+	return nil
 }
 
 // stop removes the KDC's container, which killing its docker client would

@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -48,7 +50,8 @@ const installedText = "the installation is already initialised"
 // it through the API as f asks: the users User and User2 and the fixture's
 // users, the share Share with the grants RFC 29 gives on it, applied on the
 // node, and, for a fixture serving NFS, the NFS adapter; then it mounts the
-// share, for a fixture that mounts it over NFS. It refuses a
+// share, for a fixture that mounts it over NFS. A fixture with Kerberos
+// gets its KDC, the server its keytab, and {user} a ticket. It refuses a
 // fixture Unsupported names, before anything starts. It makes one attempt:
 // when a step fails, or ctx ends first, it stops what it started and returns
 // why. w gets dt's lines on the setup, and never a credential.
@@ -84,6 +87,9 @@ func Start(ctx context.Context, f registry.Fixture, bin, out string, w io.Writer
 	}
 	if err == nil {
 		err = s.configure(ctx)
+	}
+	if err == nil && f.Kerberos {
+		err = s.kerberos(ctx, out)
 	}
 	if err == nil && f.NFS.Mounts() {
 		err = s.mountShare(ctx, s.server, f.NFS)
@@ -505,11 +511,16 @@ func grants(f registry.Fixture) map[string]string {
 }
 
 // addShare creates the share name, admitting every client with the
-// fixture's squash, puts its grants, and waits until the node applied it.
+// fixture's squash and offering AUTH_SYS, and Kerberos too in a fixture with
+// Kerberos, puts its grants, and waits until the node applied it.
 func (s *Server) addShare(ctx context.Context, name string) error {
+	flavors := []string{"sys"}
+	if s.f.Kerberos {
+		flavors = append(flavors, "kerberos")
+	}
 	sh, err := s.client.CreateShare(ctx, apiv1.NewShare{
 		Spec:         apiv1.ShareSpec{Name: name, Path: "/" + name, Namespace: s.namespace},
-		ExportPolicy: apiv1.ExportPolicySpec{Flavors: []string{"sys"}, Squash: s.f.Squash, Clients: []apiv1.ClientRule{}},
+		ExportPolicy: apiv1.ExportPolicySpec{Flavors: flavors, Squash: s.f.Squash, Clients: []apiv1.ClientRule{}},
 	})
 	if err != nil {
 		return fmt.Errorf("creating the share %s: %w", name, err)
@@ -531,6 +542,72 @@ func (s *Server) addShare(ctx context.Context, name string) error {
 		}
 	}
 	return s.WaitApplied(ctx, sh.ID)
+}
+
+// kerberos starts the fixture's KDC, its output in out/kdc.log, with the
+// server's principals for {server}, sets the keytab it wrote as the server's
+// and waits until the node applied it, then gets {user}'s ticket.
+//
+// decision: the keytab is set through the API, as an operator sets it, since
+// the bootstrap takes none: identity reads it as a secret of the
+// installation.
+func (s *Server) kerberos(ctx context.Context, out string) error {
+	port, err := freePort()
+	if err != nil {
+		return err
+	}
+	if s.kdc, err = startKDC(ctx, filepath.Join(s.home, "kdc"), s.server, s.userPassword, port, out); err != nil {
+		return fmt.Errorf("the KDC: %w", err)
+	}
+	keytab, err := os.ReadFile(filepath.Join(s.kdc.dir, keytabFile))
+	if err != nil {
+		return fmt.Errorf("the KDC's keytab: %w", err)
+	}
+	if _, _, err := s.client.SetKeytab(ctx, keytab, "*"); err != nil {
+		return fmt.Errorf("setting the server's keytab: %w", err)
+	}
+	if err := s.waitSettingApplied(ctx, keytabSetting); err != nil {
+		return err
+	}
+	if err := s.kdc.ticket(ctx, s.userPassword); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(s.out, "[dt] fixture: KDC for %s on port %d, %s's ticket in %s\n", strings.Join(principals(s.server), " "), port, User, ccacheFile)
+	return nil
+}
+
+// keytabSetting is the installation's setting that names the keytab's
+// secret, which setting the keytab writes.
+const keytabSetting = "identity.keytab"
+
+// waitSettingApplied polls the installation's setting key until every node
+// reporting it applied it, at least one, or ctx ends.
+func (s *Server) waitSettingApplied(ctx context.Context, key string) error {
+	for {
+		st, err := s.client.Settings(client.ScopeInstallation, "").Get(ctx, key)
+		if err == nil && st.Status.Applied != nil && st.Status.Applied.Of > 0 && st.Status.Applied.Nodes == st.Status.Applied.Of {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("the setting %s was not applied (status %+v, %v): %w", key, st.Status, err, ctx.Err())
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
+// freePort is a TCP port on loopback that was free when asked.
+//
+// ponytail: another process may take the port before the KDC binds it,
+// which fails the KDC's start. Have the KDC bind port 0 and report its
+// port if that shows up.
+func freePort() (int, error) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = l.Close() }()
+	return l.Addr().(*net.TCPAddr).Port, nil
 }
 
 // WaitApplied polls the share whose ID is id until every node reporting it
@@ -605,6 +682,9 @@ func (s *Server) Placeholders() map[string]string {
 	if s.mount != "" {
 		vals["mount"] = s.mount
 	}
+	if s.kdc != nil {
+		maps.Copy(vals, kerberosPlaceholders(s.kdc.dir))
+	}
 	return vals
 }
 
@@ -671,6 +751,9 @@ func (s *Server) Stop() error {
 			s.unmount() // first, since an unmount waits on a server that is gone
 		}
 		defer func() {
+			if s.kdc != nil {
+				s.kdc.stop()
+			}
 			_ = s.log.Close()
 			_ = os.RemoveAll(s.data)
 			_ = os.RemoveAll(s.home)

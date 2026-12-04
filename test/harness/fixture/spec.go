@@ -65,6 +65,15 @@ func mountsV3(nfs registry.NFS) bool {
 
 // NotSetUp says what of fixture f dt itself doesn't set up yet on platform
 // goos, whatever the server it starts serves, or returns "".
+//
+// decision: dt sets up Kerberos on Linux only, where the KDC runs in a
+// container on the server's network, and for a server that serves SMB or
+// NFS: the KDC holds the server's cifs/ and nfs/ principals, the node reads
+// their keytab, and {user}'s ticket is in the cache {krb5-ccache} names, for
+// a cell's own client to read. It mounts no share over Kerberos, since it
+// gets no ticket for the kernel's client, so a fixture that mounts the share
+// over NFS with Kerberos is refused rather than mounted over AUTH_SYS.
+// Withdraw that refusal once dt gets the mount's ticket too.
 func NotSetUp(f *registry.Fixture, goos string) string {
 	fixed := func(s string) bool { return len(registry.Placeholders(s)) == 0 }
 	if f.Server == "knfsd" {
@@ -85,8 +94,10 @@ func NotSetUp(f *registry.Fixture, goos string) string {
 		return "dt sets up namespaced clients only on Linux yet"
 	case f.SMB.Encryption != "" && f.SMB.Encryption != "preferred" && fixed(f.SMB.Encryption):
 		return fmt.Sprintf("dt doesn't set SMB encryption %q", f.SMB.Encryption)
-	case f.Kerberos && (goos != "linux" || !f.SMB.Enabled):
-		return "dt sets up Kerberos only for SMB on Linux yet"
+	case f.Kerberos && (goos != "linux" || !f.SMB.Enabled && !f.NFS.Serves()):
+		return "dt sets up Kerberos only for SMB or NFS on Linux yet"
+	case f.Kerberos && f.NFS.Mounts():
+		return "dt mounts no share over Kerberos yet"
 	case f.Reset != "" && f.Reset != "each" && fixed(f.Reset):
 		return fmt.Sprintf("dt doesn't reset shares %q", f.Reset)
 	}
@@ -97,7 +108,7 @@ func NotSetUp(f *registry.Fixture, goos string) string {
 // {server}, {share}, {user}, {user2} and {password}, their password, {nfs-port}
 // when it serves NFS, {smb-port} when it serves SMB, {mount} when it mounts the
 // share, {bucket} on an S3 profile, {client2} with a second client, and
-// {realm} and {krb5-conf} with Kerberos.
+// {realm}, {krb5-conf} and {krb5-ccache} with Kerberos.
 func Placeholders(f registry.Fixture) []string {
 	if f.Server == "knfsd" {
 		return []string{"server", "nfs-port"} // the kernel's server has no users, and runs no {bin}
@@ -119,7 +130,7 @@ func Placeholders(f registry.Fixture) []string {
 		names = append(names, "client2")
 	}
 	if f.Kerberos {
-		names = append(names, "realm", "krb5-conf")
+		names = append(names, "realm", "krb5-conf", "krb5-ccache")
 	}
 	return names
 }

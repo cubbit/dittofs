@@ -136,8 +136,9 @@ jobs:
           # served, and e2e/second-user mounts nothing. Of pjdfstest
           # only pjdfstest/badger/3 runs: its other cells mount NFSv4, or keep
           # their blocks in a remote store, and dt refuses both. pynfs runs
-          # on badger, at minors 0 and 1, and not on badger-s3, whose blocks
-          # a remote store would keep, which no node composes yet. fio-verify
+          # on badger, at minors 0 and 1 and in its minor-2 and Kerberos
+          # options, and not on badger-s3, whose blocks a remote store would
+          # keep, which no node composes yet. fio-verify
           # stays, since it mounts NFSv4.1 on the S3 profile; bench-smoke
           # runs, since it benchmarks a temporary directory and mounts
           # nothing. Each comes off the list with its first green test;

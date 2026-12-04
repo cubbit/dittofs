@@ -117,9 +117,14 @@
         # module, which was removed in 3.13; the replacement `xdrlib3` is not in
         # nixpkgs. Moving to python3 (currently 3.13) silently breaks every test
         # at import time, so pin the interpreter rather than the alias.
+        #
+        # The wrappers run an interpreter with Python's gssapi package, which
+        # the RPCSEC_GSS client of `--security krb5` imports; without it pynfs
+        # offers no krb5 flavour at all.
         pynfs =
           let
             python = pkgs.python312;
+            runtime = python.withPackages (ps: [ ps.gssapi ]);
           in
           # stdenvNoCC: pynfs is pure Python, and a plain mkDerivation would pull
           # the whole C toolchain (on darwin, clang plus the Apple SDK — the best
@@ -162,7 +167,7 @@
               cp -a . $out/share/pynfs/
 
               for v in 4.0 4.1; do
-                makeWrapper ${python}/bin/python3 "$out/bin/pynfs-$v" \
+                makeWrapper ${runtime}/bin/python3 "$out/bin/pynfs-$v" \
                   --add-flags "$out/share/pynfs/nfs$v/testserver.py" \
                   --run "cd $out/share/pynfs/nfs$v"
               done

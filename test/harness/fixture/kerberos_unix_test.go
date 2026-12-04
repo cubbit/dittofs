@@ -63,7 +63,7 @@ func waitFile(path string) string {
 	return ""
 }
 
-// The KDC starts on the server's network, with the server's principal named
+// The KDC starts on the server's network, with the server's principals named
 // after the host it is given and {user}'s, whose password reaches it through
 // docker's environment, never on the command line, and is ready once it
 // answers on its port; stopping it removes its container. A KDC that exits
@@ -120,9 +120,6 @@ func TestStartKDC(t *testing.T) {
 				if err != nil {
 					t.Fatalf("startKDC: %v", err)
 				}
-				if got := k.principal(); got != "cifs/kdc-host.test" {
-					t.Errorf("principal %q, want cifs/kdc-host.test", got)
-				}
 				// The listener answers before the fake runs; stop it once it
 				// has, as a real KDC answers only then.
 				waitFile(filepath.Join(state, "pid"))
@@ -134,7 +131,7 @@ func TestStartKDC(t *testing.T) {
 			calls := strings.Split(strings.TrimSpace(string(data)), "\n")
 			run := regexp.MustCompile(`^run --rm --name (dt-kdc-[0-9a-f]{8}) --network ` + regexp.QuoteMeta(Network()) +
 				` -v ` + regexp.QuoteMeta(dir) + `:/keytabs -e KRB5_REALM=DITTOFS.TEST -e KDC_HOST=127.0.0.1 -e KDC_PORT=` + strconv.Itoa(port) +
-				` -e DITTOFS_SPN=cifs/kdc-host.test -e DITTOFS_UID=` + strconv.Itoa(os.Getuid()) + ` -e DITTOFS_GID=` + strconv.Itoa(os.Getgid()) +
+				` -e DITTOFS_SPN=cifs/kdc-host.test nfs/kdc-host.test -e DITTOFS_UID=` + strconv.Itoa(os.Getuid()) + ` -e DITTOFS_GID=` + strconv.Itoa(os.Getgid()) +
 				` -e USER_PRINCIPAL=dt-user -e USER_PASSWORD dittofs-dt-kdc$`).FindStringSubmatch(calls[0])
 			if run == nil || len(calls) != 2 || calls[1] != "rm -f "+run[1] {
 				t.Fatalf("docker calls:\n%s", data)

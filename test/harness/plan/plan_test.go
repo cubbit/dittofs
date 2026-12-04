@@ -32,7 +32,8 @@ func names(cells []Cell) []string {
 
 // The pr tier is today's pull-request checks, with the conformance suites on
 // the production profile, badger-s3, only, but for pjdfstest and pynfs, which run
-// badger too while no server serves badger-s3, and smbtorture over two runners.
+// badger too while no server serves badger-s3, pynfs's minor-2 and Kerberos
+// options, which run badger alone, and smbtorture over two runners.
 // With no change given, the second-user, Kerberos and cross-protocol e2e
 // runs, which have paths, are planned too, non-blocking as e2e is. A cell names the test tools
 // it takes from {tools}.
@@ -53,6 +54,7 @@ func TestPRTier(t *testing.T) {
 		"pjdfstest/badger/3", "pjdfstest/badger/4", "pjdfstest/badger/4.1",
 		"pjdfstest/badger-s3/3", "pjdfstest/badger-s3/4", "pjdfstest/badger-s3/4.1",
 		"pynfs/badger/0", "pynfs/badger/1", "pynfs/badger-s3/0", "pynfs/badger-s3/1",
+		"pynfs/minor-2/badger/2", "pynfs/kerberos/badger",
 		"wpts/badger-s3", "smbtorture/badger-s3/shard-1", "smbtorture/badger-s3/shard-2",
 		"cthon04/badger-s3/default", "cthon04/badger-s3/v3", "cthon04/badger-s3/v4.0", "cthon04/badger-s3/v4.1", "cthon04/badger-s3/v4.1-noac", "cthon04/badger-s3/v4.1-smallio",
 		"vfs-bench/smoke", "bench-smoke",
@@ -79,7 +81,8 @@ func TestPRTier(t *testing.T) {
 
 // Conformance runs the production profile, badger-s3, in every tier, its
 // options included, so each of its nightly cells needs Localstack. pjdfstest's
-// and pynfs's badger cells are the exceptions, and no other suite has one.
+// and pynfs's badger cells, its minor-2 and Kerberos options' among them, are
+// the exceptions, and no other suite has one.
 func TestConformanceRunsBadgerS3(t *testing.T) {
 	cells, err := Plan("../../..", repo(t), "nightly", nil)
 	if err != nil {
@@ -87,7 +90,8 @@ func TestConformanceRunsBadgerS3(t *testing.T) {
 	}
 	conformance := []string{"pjdfstest", "pynfs", "wpts", "smbtorture", "cthon04", "nfstest"}
 	for _, c := range cells {
-		if strings.HasPrefix(c.Name, "pjdfstest/badger/") || strings.HasPrefix(c.Name, "pynfs/badger/") {
+		if strings.HasPrefix(c.Name, "pjdfstest/badger/") || strings.HasPrefix(c.Name, "pynfs/badger/") ||
+			c.Name == "pynfs/minor-2/badger/2" || c.Name == "pynfs/kerberos/badger" {
 			continue
 		}
 		if slices.Contains(conformance, c.Suite) && !slices.Contains(c.Needs, "service:localstack") {

@@ -676,6 +676,36 @@ suites:
         fixture: { server: knfsd, nfs: export, squash: none, lease: 30s }
         tier: manual
         blocking: false
+      # The nfs4.1 tree at minor 2, which runs the NFSv4.2 tests (XATT*, ALLOC*) the minor-1
+      # cell skips. An option with its own command, as the flake builds no pynfs-4.2 for the
+      # suite's command to call. A run that names no tests selects all and courteous, as at
+      # minor 1.
+      minor-2:
+        cmd:
+          sh: >-
+            set -- {names}; if [ "$*" = all ]; then set -- all courteous; fi;
+            exec {tools}/pynfs/bin/pynfs-4.1 {server}:{nfs-port}/export --minorversion {minor}
+            --security sys --uid 0 --gid 0 --rundeps --maketree --xml {out}/junit.xml "$@"
+        matrix: { profile: [badger], minor: ["2"] }
+      # The nfs4.0 tree over krb5, which runs the RPCSEC_GSS tests (GSS*) that --security sys
+      # skips, and SEC7, which all never names. pynfs is its own client and runs on the host,
+      # so it reads {user}'s ticket from the cache KRB5CCNAME names, and finds the KDC in the
+      # fixture's krb5.conf; it asks for a ticket to nfs/{server}.
+      kerberos:
+        cmd: >-
+          {tools}/pynfs/bin/pynfs-4.0 {server}:{nfs-port}/export --minorversion 0
+          --security krb5 --rundeps --maketree --xml {out}/junit.xml {names}
+        names: all gss
+        env: { KRB5_CONFIG: "{krb5-conf}", KRB5CCNAME: "{krb5-ccache}" }
+        matrix: { profile: [badger] }
+        fixture:
+          profile: "{profile}"
+          nfs: export
+          squash: none
+          users: [1, 123,
+                  10000, 10001, 10002, 10003, 10004, 10005, 10006, 10007, 10008, 10009,
+                  10010, 10011, 10012, 10013, 10014, 10015, 10016, 10017, 10018, 10019]
+          kerberos: true
   wpts:
     format: trx
     image: mcr.microsoft.com/windowsprotocoltestsuites:fileserver-v8
