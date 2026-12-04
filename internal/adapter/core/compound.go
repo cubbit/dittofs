@@ -227,9 +227,9 @@ func (p *pipeline) compound(tr *track, h Header, r *Request, tb *OpTable, row *O
 	//
 	// ponytail: one reservation of the summed bounds, held whole while the
 	// compound runs, as §4.3 has it, so four such compounds still fill the
-	// pool until each client's turns bound its share. It is sized before
-	// SEQUENCE sets the session's reply budget: release what the third ask
-	// frees when a profile shows the pool held by it.
+	// pool until each client's turns bound its share. The reservation is
+	// sized before SEQUENCE sets the session's reply budget: release what the
+	// third ask frees when a profile shows the pool held by that excess.
 	case p.sh.reply.Charge(n) > p.sh.reply.Ceiling()/4:
 		big = fmt.Errorf("%w: a compound's reply of %d bytes", ErrReplyTooBig, n)
 	}
@@ -540,8 +540,8 @@ func (p *pipeline) member(
 			} else if b < m.bound && !m.short {
 				// decision: counted when the bound is lowered, before the member's
 				// expiry check and its handler, as the second ask counts before any
-				// member runs, so a READ refused after this still counts. Move the
-				// count past the handler if the metric must mean reads answered short.
+				// member runs, so a READ refused after this still counts. Move both
+				// counts past the handler if the metric must mean reads answered short.
 				mts.readsShortened(1)
 			}
 		}

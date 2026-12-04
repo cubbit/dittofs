@@ -56,6 +56,13 @@ const (
 	// getattrFits is the least grant, or cached size, that runs PUTFH and that
 	// GETATTR after SEQUENCE, with the head kept for a refused member's own.
 	getattrFits = replyHead + sequenceLen + putFHLen + wire.ResultHeadLen + getattrLen + wire.ResultHeadLen
+
+	// readdirGrant is a session's reply size for the READDIR tests, and readdirRoom
+	// the maxcount it leaves a READDIR after SEQUENCE and PUTFH: READDIR's bound is
+	// its maxcount, and its result head and the head kept for a refused member's
+	// own come out of the grant too.
+	readdirGrant = 4096
+	readdirRoom  = readdirGrant - replyHead - sequenceLen - putFHLen - wire.ResultHeadLen - wire.ResultHeadLen
 )
 
 // The codes of the test members: a member that declares a size, one that
@@ -342,7 +349,8 @@ type reply struct {
 }
 
 // parseReply reads a reply that holds only the operations this file sends. A
-// GETATTR's result is taken as the rest of the reply, so it must be the last.
+// successful EXCHANGE_ID, CREATE_SESSION, GETATTR or READDIR result is taken as
+// the rest of the reply, so it must be the last.
 func parseReply(t *testing.T, b []byte) reply {
 	t.Helper()
 
@@ -371,11 +379,11 @@ func parseReply(t *testing.T, b []byte) reply {
 			case opSequence:
 				size = sequenceLen - resultHeader
 			case opReadish, opReadish2:
-				size = 8 + int(binary.BigEndian.Uint32(b[off+4:]))
+				size = readOverhead + int(binary.BigEndian.Uint32(b[off+wire.XDRUnit:])) // after eof
 			case codeRead:
 				data := int(binary.BigEndian.Uint32(b[off+wire.XDRUnit:])) // after eof
 				size = readOverhead + data + wire.Pad(data)
-			case opExchangeID, opCreateSession, codeGetAttr:
+			case opExchangeID, opCreateSession, codeGetAttr, codeReadDir:
 				size = len(b) - off
 			}
 		}
@@ -981,7 +989,7 @@ func readCountOp(count uint32) []byte {
 
 // getattrOp is GETATTR of the type and the size.
 func getattrOp() []byte {
-	return append(words(codeGetAttr), bitmap(1, 4)...)
+	return append(words(codeGetAttr), bitmap(bitType, bitSize)...)
 }
 
 // shortened is what adapter_reads_shortened_total counts, over every label.
@@ -1105,5 +1113,45 @@ func TestAGetattrTheCachedSizeCannotHoldIsRefusedBeforeItRuns(t *testing.T) {
 
 	if got.total > getattrFits {
 		t.Errorf("the record is %d bytes, past the cached size of %d", got.total, getattrFits)
+	}
+}
+
+// readdirOp is READDIR from the start of the directory, asking for the type
+// and the size of each entry, with maxcount as its reply size.
+func readdirOp(maxcount uint32) []byte {
+	return append(words(codeReadDir), readdirCall(0, 0, maxcount, bitType, bitSize)...)
+}
+
+// A READDIR whose maxcount the session's grant cannot hold is refused before it
+// runs, NFS4ERR_REP_TOO_BIG, while SEQUENCE and PUTFH answer OK: its bound is its
+// maxcount, whatever the room, so a maxcount of readdirRoom runs and one byte more
+// is refused (RFC 8881 section 2.10.6.4; RFC 20 section 4.3).
+func TestAReaddirTheGrantCannotHoldIsRefusedBeforeItRuns(t *testing.T) {
+	n := budgetNode(t)
+	budgetFile(t, n, 10)
+	root := n.h.VFS.(*memory.Service).Store.Root
+	faults := vfstest.Faults(n.h.VFS)
+	n.h.VFS = faults
+
+	sess := n.session(t, fore(readdirGrant, 0, 8))
+
+	faults.Fail(vfs.OpReadDir, vfs.ErrIO)
+
+	n.do(t, "", seqOp(sess, 1, false), putFHOp(root), readdirOp(readdirRoom+1)).
+		want(t, statusRepTooBig, statusOK, statusOK, statusRepTooBig)
+
+	if unfired := faults.Disarm(); !slices.Equal(unfired, []vfs.Op{vfs.OpReadDir}) {
+		t.Errorf("READDIR ran: the faults left are %v, want [ReadDir]", unfired)
+	}
+
+	if c := shortened(t, n.m); c != 0 {
+		t.Errorf("adapter_reads_shortened_total is %v after a refusal, want 0", c)
+	}
+
+	got := n.do(t, "", seqOp(sess, 2, false), putFHOp(root), readdirOp(readdirRoom))
+	got.want(t, statusOK, statusOK, statusOK, statusOK)
+
+	if got.total > readdirGrant {
+		t.Errorf("the record is %d bytes, past the grant of %d", got.total, readdirGrant)
 	}
 }
