@@ -2,6 +2,7 @@ package v4
 
 import (
 	"bytes"
+	"slices"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
@@ -9,6 +10,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/vfs"
+	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
 )
 
 // backBuilds is a build whose back channel makes the second Connect.
@@ -79,10 +81,29 @@ func wantStatusIs(t *testing.T, got []byte, want uint32) {
 	}
 }
 
-// failedBack builds the back channel session of a client confirmed before
-// whose Connect fails after AddSession: the record holds the reply, and the
-// session is held, on first. It answers the client, its ask, the reply and
+// failedBuild builds the session of a client confirmed before, asked as mk
+// asks, whose Connect fails after AddSession: the record holds the reply, and
+// the session is held, on first. It answers the client, its ask, the reply and
 // the connection of the build.
+func (n *node) failedBuild(
+	t *testing.T,
+	rn *adaptertest.Runner,
+	owner string,
+	mk func(vfs.ClientID, uint32) ask,
+) (vfs.ClientID, ask, []byte, *core.Conn) {
+	t.Helper()
+
+	cl := n.confirmed(t, plain(rn), owner, 5)
+	a := mk(cl, 6)
+	r, first, _ := onNewConn(plain(rn))
+
+	rn.Faults.Fail(vfs.OpConnect, &vfs.Delay{Cause: vfs.DelayResources})
+	wantStatusIs(t, n.createOn(t, r, a, builds), statusDelay)
+
+	return cl, a, storedReply(t, rn, cl), first
+}
+
+// failedBack is failedBuild for a back channel session.
 func (n *node) failedBack(
 	t *testing.T,
 	rn *adaptertest.Runner,
@@ -90,14 +111,71 @@ func (n *node) failedBack(
 ) (vfs.ClientID, ask, []byte, *core.Conn) {
 	t.Helper()
 
-	cl := n.confirmed(t, plain(rn), owner, 5)
-	a := backAsk(cl, 6)
-	r, first, _ := onNewConn(plain(rn))
+	return n.failedBuild(t, rn, owner, backAsk)
+}
 
-	rn.Faults.Fail(vfs.OpConnect, &vfs.Delay{Cause: vfs.DelayResources})
-	wantStatusIs(t, n.createOn(t, r, a, builds), statusDelay)
+// namedCallbacks is a callbacks value that records the client ID the node
+// asked it for.
+type namedCallbacks struct {
+	vfstest.Callbacks
+	client vfs.ClientID
+}
 
-	return cl, a, storedReply(t, rn, cl), first
+// recordingCallbacks makes the node hand namedCallbacks values, and answers
+// every one it handed, in order.
+func (n *node) recordingCallbacks() *[]vfs.Callbacks {
+	var made []vfs.Callbacks
+
+	n.h.Callbacks = func(cl vfs.ClientID, _ vfs.Protocol, _ uint32) vfs.Callbacks {
+		cb := &namedCallbacks{client: cl}
+		made = append(made, cb)
+
+		return cb
+	}
+
+	return &made
+}
+
+// A resend of a CREATE_SESSION that asked for no back channel, for a session
+// this node holds and a client it knows, registers the client's callbacks:
+// the first Connect failed after AddSession, and nothing else would, so a
+// recall or a lease expiry would never reach the client. The connection is
+// bound to the session, the stored reply answers byte for byte, and the
+// record's adapter bytes (the replay) are not changed.
+func TestCreateSessionReplayRegistersAKnownClientsCallbacks(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	n := newNode(t, rn, 7)
+	asked := n.recordingCallbacks()
+	cl, a, reply, _ := n.failedBuild(t, rn, "c1", plainAsk)
+	id := storedSession(t, rn, cl)
+	built, before := len(*asked), rewritten(t, rn, cl)
+
+	r, _, bound := onNewConn(plain(rn))
+
+	got := n.createOn(t, r, a, connectOnly)
+	wantCreated(t, got)
+
+	if !bytes.Equal(got[headLen:], reply) {
+		t.Errorf("the resend answered %x, want the stored reply %x", got[headLen:], reply)
+	}
+
+	n.sawOps(t, vfs.OpConnect)
+
+	if ids := bound.IDs(); len(ids) != 1 || ids[0] != id {
+		t.Errorf("the resend bound the connection to %x, want [%x]", ids, id)
+	}
+
+	if len(*asked) != built+1 {
+		t.Fatalf("%d callbacks asked for, want %d", len(*asked), built+1)
+	}
+
+	if !bytes.Equal(rewritten(t, rn, cl), before) {
+		t.Error("the resend changed the record's adapter bytes")
+	}
+
+	if got := (*asked)[built].(*namedCallbacks).client; got != cl {
+		t.Errorf("the resend asked for the callbacks of client %x, want %x", got, cl)
+	}
 }
 
 // A resend of a CREATE_SESSION whose stored reply set CONN_BACK_CHAN, for a
@@ -166,39 +244,100 @@ func TestCreateSessionReplayReattachesTheBackChannel(t *testing.T) {
 
 // A Connect of the replay that fails answers its error, not the stored reply
 // that says the callbacks are registered; the session stays held, and the next
-// resend, whose Connect works, is answered.
+// resend, whose Connect works, is answered. It holds with a back channel and
+// with none.
 func TestCreateSessionReplayConnectFailureComesBack(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mk   func(vfs.ClientID, uint32) ask
+	}{
+		{"back channel", backAsk},
+		{"no back channel", plainAsk},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rn := adaptertest.NewRunner(t)
+			n := newNode(t, rn, 7)
+			cl, a, reply, _ := n.failedBuild(t, rn, "c1", tc.mk)
+			id := storedSession(t, rn, cl)
+
+			r, _, _ := onNewConn(plain(rn))
+
+			rn.Faults.Fail(vfs.OpConnect, &vfs.Delay{Cause: vfs.DelayResources})
+
+			refused := n.createOn(t, r, a, connectOnly)
+			wantStatusIs(t, refused, statusDelay)
+
+			if len(refused) != headLen {
+				t.Errorf("a failed replay answered %x, want the status alone", refused)
+			}
+
+			n.sawOps(t, vfs.OpConnect)
+
+			if _, ok := n.sessions.Get(id); !ok {
+				t.Fatalf("the session %x is gone after a failed replay", id)
+			}
+
+			r, _, _ = onNewConn(plain(rn))
+
+			got := n.createOn(t, r, a, connectOnly)
+			wantCreated(t, got)
+
+			if !bytes.Equal(got[headLen:], reply) {
+				t.Errorf(
+					"the next resend answered %x, want the stored reply %x",
+					got[headLen:],
+					reply,
+				)
+			}
+
+			n.sawOps(t, vfs.OpConnect)
+		})
+	}
+}
+
+// A resend whose Connect finds the client gone, its record lapsed, is answered
+// stale client alone, and the node ends the client's sessions, which returns
+// their pool charge: no session of a client the service forgot stays. Another
+// client's session is left as it was.
+func TestCreateSessionReplayOfALapsedClientEndsItsSessions(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	n := newNode(t, rn, 7)
-	cl, a, reply, _ := n.failedBack(t, rn, "c1")
+	pool := n.withPool(1 << 30)
+
+	other := n.confirmed(t, plain(rn), "other", 5)
+	made := n.create(t, plain(rn), plainAsk(other, 6), builds)
+	wantCreated(t, made)
+
+	otherID, held := sessionOf(made), pool.Reserved()
+
+	cl, a, _, _ := n.failedBuild(t, rn, "c1", plainAsk)
 	id := storedSession(t, rn, cl)
+
+	if pool.Reserved() == held {
+		t.Fatal("the build charged the pool nothing")
+	}
 
 	r, _, _ := onNewConn(plain(rn))
 
-	rn.Faults.Fail(vfs.OpConnect, &vfs.Delay{Cause: vfs.DelayResources})
-	refused := n.createOn(t, r, a, connectOnly)
-	wantStatusIs(t, refused, statusDelay)
-
-	if len(refused) != headLen {
-		t.Errorf("a failed replay answered %x, want the status alone", refused)
-	}
-
-	n.sawOps(t, vfs.OpConnect)
-
-	if _, ok := n.sessions.Get(id); !ok {
-		t.Fatalf("the session %x is gone after a failed replay", id)
-	}
-
-	r, _, _ = onNewConn(plain(rn))
-
+	rn.Faults.Fail(vfs.OpConnect, &vfs.StateError{Kind: vfs.StateStaleClient})
 	got := n.createOn(t, r, a, connectOnly)
-	wantCreated(t, got)
+	wantStatusIs(t, got, statusStaleClient)
 
-	if !bytes.Equal(got[headLen:], reply) {
-		t.Errorf("the next resend answered %x, want the stored reply %x", got[headLen:], reply)
+	if len(got) != headLen {
+		t.Errorf("the replay answered %x, want the status alone", got)
 	}
 
-	n.sawOps(t, vfs.OpConnect)
+	if _, ok := n.sessions.Get(id); ok {
+		t.Errorf("the session %x of the gone client is still held", id)
+	}
+
+	if pool.Reserved() != held {
+		t.Errorf("the pool holds %d, want %d", pool.Reserved(), held)
+	}
+
+	if _, ok := n.sessions.Get(otherID); !ok {
+		t.Errorf("the other client's session %x is gone", otherID)
+	}
 }
 
 // A replay whose stored reply names another client's session is answered the
@@ -258,20 +397,23 @@ func TestCreateSessionReplayOfAnotherClientsSession(t *testing.T) {
 	}
 }
 
-// A replay that binds no back channel writes nothing and calls nothing, as
-// RFC 21 section 3.5 has it: the stored reply carries no CONN_BACK_CHAN
-// (asked for none, or cleared for want of an AUTH_SYS or AUTH_NONE callback
-// flavour), the session is gone, or the reply was kept over TLS and the resend
-// is in the clear.
-func TestCreateSessionReplayWithoutBackChannelWritesNothing(t *testing.T) {
+// A replay of a session this node holds leaves the record's adapter bytes as
+// they were and registers the client's callbacks with one Connect, whether or
+// not the stored reply carries CONN_BACK_CHAN (asked for none, or cleared for
+// want of an AUTH_SYS or AUTH_NONE callback flavour), and binds its connection
+// to the session. A replay whose session is gone, or whose reply was kept over
+// TLS and is resent in the clear, calls nothing and binds nothing (RFC 21
+// section 3.5).
+func TestCreateSessionReplayWithoutBackChannel(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	n := newNode(t, rn, 7)
 	callbacks := n.countCallbacks()
 
 	for _, tc := range []struct {
-		name  string
-		build func(cl vfs.ClientID) (ask, adaptertest.Expect)
-		then  func(t *testing.T, cl vfs.ClientID, id protocol.SessionID) uint32
+		name     string
+		build    func(cl vfs.ClientID) (ask, adaptertest.Expect)
+		then     func(t *testing.T, cl vfs.ClientID, id protocol.SessionID) uint32
+		connects bool
 	}{
 		{
 			"asked for none",
@@ -279,6 +421,7 @@ func TestCreateSessionReplayWithoutBackChannelWritesNothing(t *testing.T) {
 				return plainAsk(cl, 6), builds
 			},
 			nil,
+			true,
 		},
 		{
 			"gss alone clears the flag",
@@ -289,6 +432,7 @@ func TestCreateSessionReplayWithoutBackChannelWritesNothing(t *testing.T) {
 				return a, builds
 			},
 			nil,
+			true,
 		},
 		{
 			"session gone",
@@ -302,6 +446,7 @@ func TestCreateSessionReplayWithoutBackChannelWritesNothing(t *testing.T) {
 
 				return statusOK
 			},
+			false,
 		},
 		{
 			"reply kept over tls",
@@ -336,6 +481,7 @@ func TestCreateSessionReplayWithoutBackChannelWritesNothing(t *testing.T) {
 
 				return statusSeqMisordered
 			},
+			false,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -350,10 +496,19 @@ func TestCreateSessionReplayWithoutBackChannelWritesNothing(t *testing.T) {
 				want = tc.then(t, cl, sessionOf(made))
 			}
 
-			built := *callbacks
+			built, before := *callbacks, rewritten(t, rn, cl)
 			r, _, bound := onNewConn(plain(rn))
 
-			got := n.createOn(t, r, a, refuse)
+			x, wantCalls := refuse, built
+
+			var wantBound []protocol.SessionID
+
+			if tc.connects {
+				x, wantCalls = connectOnly, built+1
+				wantBound = []protocol.SessionID{sessionOf(made)}
+			}
+
+			got := n.createOn(t, r, a, x)
 			wantStatusIs(t, got, want)
 
 			if want == statusOK && !bytes.Equal(got[headLen:], made[headLen:]) {
@@ -364,20 +519,32 @@ func TestCreateSessionReplayWithoutBackChannelWritesNothing(t *testing.T) {
 				)
 			}
 
-			n.sawOps(t)
-
-			if ids := bound.IDs(); len(ids) != 0 {
-				t.Errorf("the replay bound %x, want none", ids)
+			if tc.connects {
+				n.sawOps(t, vfs.OpConnect)
+			} else {
+				n.sawOps(t)
 			}
 
-			if *callbacks != built {
-				t.Errorf("%d callbacks asked for, want %d", *callbacks, built)
+			if ids := bound.IDs(); !slices.Equal(ids, wantBound) {
+				t.Errorf("the replay bound %x, want %x", ids, wantBound)
+			}
+
+			if *callbacks != wantCalls {
+				t.Errorf("%d callbacks asked for, want %d", *callbacks, wantCalls)
+			}
+
+			if !bytes.Equal(rewritten(t, rn, cl), before) {
+				t.Error("the replay changed the record's adapter bytes")
 			}
 		})
 	}
 }
 
-// rewritten is the Adapter bytes the service holds for the client.
+// rewritten returns the record's adapter bytes, the one-slot replay. Equal
+// bytes before and after prove the adapter wrote no new replay; they do not
+// see the record's Reach, which the service's Connect writes when the record
+// does not already name this node with its back channel up. The adapter does
+// not mark a back channel lost yet, so these tests never reach that write.
 func rewritten(t *testing.T, rn *adaptertest.Runner, cl vfs.ClientID) []byte {
 	t.Helper()
 
@@ -431,7 +598,7 @@ func TestCreateSessionReplayOfProtectedClientRefused(t *testing.T) {
 				}
 
 				if !bytes.Equal(rewritten(t, rn, cl), before) {
-					t.Error("the refused call rewrote the client's record")
+					t.Error("the refused call changed the record's adapter bytes")
 				}
 			})
 		}
