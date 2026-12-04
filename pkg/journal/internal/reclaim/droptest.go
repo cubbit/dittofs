@@ -53,8 +53,10 @@ func covered(rec Rec) core.Extent {
 //   - an offloaded or unmark record is droppable once no piece of its file
 //     over its extent, held or retained, is at or below its version;
 //   - a reconcile record is droppable once a settling reconciled record
-//     above it is durable, and a reconciled record once no reconcile record
-//     below it still is live;
+//     above it is durable; a reconciled record that names no range once
+//     every segment a reconcile record below it sat in has left the disk
+//     with its unlink or recycle durable, and one that names a range once
+//     its range's segment has (RFC 1 §7.2);
 //   - every other kind is never droppable.
 //
 // An unknown kind is never droppable either: what the tracker cannot name it
@@ -179,20 +181,56 @@ func (t *Tracker) droppableLocked(rec Rec) bool {
 	case format.KindReconcile:
 		return rec.Seq < t.settled
 	case format.KindReconciled:
-		// decision: a reconciled record — per-range or settling — is live
-		// while a reconcile record below it is, and no longer: once a
-		// settling record is durable, recovery reads every reconcile record
-		// below it settled, and a counted range only ever served the debt
-		// that settle closed. The rule is the open's own — a reopen
-		// registers neither a settled reconcile record nor any reconciled
-		// one — so a crash that keeps a settled reconcile record after its
-		// settling record dropped rebuilds the debt the open would: one
-		// more Reconciled walk, never a byte served. Overturned by a reopen
-		// that registers reconciled records, which would hold the settling
-		// record until the reconcile records it settles are gone from disk.
-		for r := range t.recs[core.FileID{}] {
-			if r.Kind == format.KindReconcile && r.Seq >= t.settled && r.Seq < rec.Seq {
-				return false
+		// decision: a reconciled record waits on segments, not on
+		// registrations (RFC 1 §7.2): one that names no range stays live
+		// while any segment holds a reconcile record below it, and one that
+		// names a range while its range's segment is on disk — each until
+		// the unlink or recycle of the last such segment is durable. A
+		// settle spends the reconcile records' registrations but leaves
+		// their bytes in their segments, so the settling record dropped at
+		// its own settle would let its segment retire and unlink while the
+		// reconcile records it settled still sat on disk: a crash between
+		// the two unlinks resurrects them unsettled, the open re-owes the
+		// reconcile, recounts the ranges it had counted — the lost tail
+		// counted twice, RFC 28 §3.3 — and re-runs steps whose records
+		// already landed. The same shape the unhold rule keeps over its
+		// hold records' segments (holdSegs): the waits end only at
+		// RemovalDurable.
+		//
+		// decision: a reopen registers neither a settled reconcile record
+		// nor any reconciled one, so this rule protects the settle's
+		// ordering over the life of the process that settled it, and a
+		// reopened journal rests on the records the fold read: a settle
+		// record unlinking before the reconcile records it settled pays
+		// the next open one more owed reconcile and one more Reconciled
+		// walk — never a served byte, for the reconcile drops only content
+		// still older. Overturned by a reopen that registers the reconciled
+		// records it reads, which would carry this rule across the
+		// process's end the way the hold kinds' registrations do.
+		if rec.RangeSeg != 0 {
+			if rec.RangeSeg == rec.Seg {
+				// The range the record names rides its own segment:
+				// one unlink ends both, and counting the segment would
+				// keep it for good — the same shared fate the unhold rule
+				// gives a hold record in its own segment.
+				return true
+			}
+			_, waiting := t.rangeSegs[rec.RangeSeg]
+			return !waiting
+		}
+		for seg, seqs := range t.reconSegs {
+			if seg == rec.Seg {
+				// A reconcile record the settling record shares its own
+				// segment with leaves the disk with it, one unlink for
+				// both, so it keeps the settling record nothing — the
+				// unhold rule's own row, and counting it would keep the
+				// segment for good (RFC 1 §7.2, §3.11).
+				continue
+			}
+			for seq := range seqs {
+				if seq < rec.Seq {
+					return false
+				}
 			}
 		}
 		return true
@@ -569,6 +607,20 @@ func (t *Tracker) RemovalDurable(seg core.SegmentID) {
 			delete(t.holdSegs, k)
 			files = append(files, core.FileID{})
 		}
+	}
+	// The durable unlink takes every reconcile record the segment held off
+	// the disk for good (RFC 1 §7.2): the settling records that waited on
+	// them, and the per-range records whose counted range names it, answer
+	// the re-test the zero file below carries — the wait ends here, at the
+	// durability the retirement's own relays waited on, never at the
+	// retirement itself, whose unlink a crash can still undo.
+	if _, ok := t.reconSegs[seg]; ok {
+		delete(t.reconSegs, seg)
+		files = append(files, core.FileID{})
+	}
+	if _, ok := t.rangeSegs[seg]; ok {
+		delete(t.rangeSegs, seg)
+		files = append(files, core.FileID{})
 	}
 	t.rm.Unlock()
 	for _, f := range files {
