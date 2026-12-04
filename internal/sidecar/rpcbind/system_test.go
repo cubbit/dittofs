@@ -286,21 +286,33 @@ func TestSyncAgainstTheHostRPCBind(t *testing.T) {
 	}
 
 	t.Run("a mapping set over its own loopback transport", func(t *testing.T) {
-		// rpcbind accepts a SET over IP only from a privileged port of a
-		// loopback address, and only when started with -L.
+		// rpcbind records a mapping set over IP from an unprivileged port as
+		// owned by "unknown", and unsets one only for its owner or the
+		// superuser. So the mapping is unset over the same loopback
+		// transport, as its owner; an UNSET over the local socket comes from
+		// this test's uid and is refused unless it runs as root.
+		over := net.JoinHostPort(loopback6, rpcbindPort)
 		local(t, procUnset, nlmProg, nlmVers, "tcp6", "")
 		t.Cleanup(func() {
-			local(t, procUnset, nlmProg, nlmVers, "tcp6", "")
 			if err := s.Sync(ctx, serving()); err != nil && !strings.Contains(err.Error(), universal(unspecified4, otherPort)) {
 				t.Errorf("Sync after the loopback case: %v", err)
 			}
 		})
-		if !change(t, "tcp", net.JoinHostPort(loopback6, rpcbindPort), procSet, nlmProg, nlmVers, "tcp6", universal(unspecified6, otherPort)) {
-			t.Skip("rpcbind refused a SET over loopback TCP: it runs without -L, or the test is not root")
+		if !change(t, "tcp", over, procSet, nlmProg, nlmVers, "tcp6", universal(unspecified6, otherPort)) {
+			t.Skip("rpcbind refused a SET over loopback TCP: it was started without accepting loopback callers")
 		}
+		// Registered after the SET's, so it runs before the Sync above.
+		t.Cleanup(func() {
+			if !change(t, "tcp", over, procUnset, nlmProg, nlmVers, "tcp6", "") {
+				t.Errorf("rpcbind refused to unset, over loopback TCP, the NLM tcp6 mapping set there")
+			}
+		})
 		err := s.Sync(ctx, serving())
 		if err == nil || !strings.Contains(err.Error(), universal(unspecified6, otherPort)) {
 			t.Errorf("Sync over a mapping set over tcp6: got %v, want an error naming %s", err, universal(unspecified6, otherPort))
+		}
+		if got := lookup(t, nlmProg, nlmVers, "tcp6"); got != otherPort {
+			t.Errorf("the mapping set over loopback on tcp6: port %d, want %d left in place", got, otherPort)
 		}
 	})
 
