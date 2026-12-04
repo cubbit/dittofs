@@ -279,7 +279,18 @@ func (s *Selector) selectSkipping(
 		// a segment with no payload at all (header-only records, or none) has
 		// nothing to be live, and its records are carried and its storage
 		// freed; and a segment a scope names, which the caller needs emptied
-		// whatever it holds. Ceilings: dead payload smaller than the segment's
+		// whatever it holds. A third case keeps it too: a segment still
+		// accounted at the cap without a full seal — one a failed append or a
+		// close during a seal ended, or one sealed early whose truncation never
+		// became durable — holds the slack between its records and the cap,
+		// which only a copy and the retirement after it return before the next
+		// open. The copy is one move: it lands in an ordinary segment, sealed
+		// full or cut to its records, which the floor keeps out of every later
+		// pass that names no segment, so the exemption cannot churn. One such
+		// segment whose records nearly fill the cap is copied once for little.
+		// Withdraw the exemption if a segment held at the cap shows up selected
+		// again after its copy, or if such a segment stops being held at the
+		// cap. Ceilings: dead payload smaller than the segment's
 		// fixed part (Size less RecordBytes) is counted as dead and copies for
 		// little; a segment of live header-only records is copied each pass;
 		// and a segment whose payload is all live, carrying dead removal or
@@ -289,7 +300,8 @@ func (s *Selector) selectSkipping(
 		// headers in a profile.
 		// Selection reads the set's and the index's ledgers only, never the
 		// segment.
-		if net := r.RecordBytes - r.Overhead; len(scope.Segments) == 0 && net > 0 && net-live <= 0 {
+		heldAtCap := r.Size == s.segs.Cap() && (r.State == segment.Ended || !s.segs.SealedFull(r.ID))
+		if net := r.RecordBytes - r.Overhead; len(scope.Segments) == 0 && !heldAtCap && net > 0 && net-live <= 0 {
 			continue
 		}
 		out = append(out, Candidate{ID: r.ID, Live: live, Unreclaimed: Unreclaimed(r.Size, live)})
