@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the night's own code, run with: python3 -m unittest bench.ditto.score_test
 
-Six things this file pins, none of them starting a server or needing root:
+Eight things this file pins, none of them starting a server or needing root:
 
 - A night whose guard trims one bigwrite point on both targets suspends exactly the
   changed area's, the figure's and the aggregate's weekly comparisons — asserted as a
@@ -14,6 +14,12 @@ Six things this file pins, none of them starting a server or needing root:
 - A week of nights whose steps failed with tonight's point sets intact suspends the
   weekly comparisons for the honest reason: the summary says no comparable value,
   not differing compositions, and the comparison's figure still scores.
+- A night with the SMB comparison off (COMPARISONS=nfs) scores the NFS figure with no
+  failure, no aggregate and no SMB line, says the comparison is off in its title, and
+  passes night.sh's own exit gate, the consumer of the summary; the same gate still fails
+  a night that ran the NFS comparison and lost its figure.
+- A COMPARISONS that names no comparison stops night.sh at its start, exit 2, before the
+  root check, so the test runs as any user.
 - The loopback_only parser, through the real function with a stubbed ss, covering every
   address form ss prints wide enough to refuse and the loopback and silent forms that
   pass, plus a present-but-erroring ss refusing closed the way the round-6 fix promised.
@@ -30,6 +36,7 @@ say so at their use.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -109,6 +116,28 @@ def score(night, env=None):
                        capture_output=True, text=True, env=environ)
     assert r.returncode == 0, r.stderr
     return r.stdout, json.load(open(os.path.join(night, "summary.json")))["results"]["extra"]
+
+
+def nfs_only(night):
+    """night as night.sh leaves it with COMPARISONS=nfs: no SMB target ran, no SMB step is
+    in steps.tsv, and the comparisons file names the one comparison that did run."""
+    for t in ("dittofs", "samba"):
+        shutil.rmtree(os.path.join(night, "r1", t))
+    with open(os.path.join(night, "steps.tsv")) as f:
+        rows = [r for r in f if r.split("\t")[1] not in ("dittofs", "samba")]
+    with open(os.path.join(night, "steps.tsv"), "w") as f:
+        f.writelines(rows)
+    with open(os.path.join(night, "comparisons"), "w") as f:
+        f.write("nfs\n")
+    return night
+
+
+def night_gate(night):
+    """night.sh's own exit gate on a scored night, its inline Python run as finish runs it:
+    0 when the summary has every figure of the comparisons it ran and no failure."""
+    src = open(os.path.join(HERE, "night.sh")).read()
+    code = next(c for c in re.findall(r"python3 -c '([^']*)'", src) if 'e["figures"]' in c)
+    return subprocess.run([sys.executable, "-c", code, os.path.join(night, "summary.json")]).returncode
 
 
 def extract_function(name):
@@ -207,6 +236,58 @@ class ScoreComparisonSuspension(unittest.TestCase):
             self.assertIn("nfs:score", extra["uncompared"])
         finally:
             shutil.rmtree(work)
+
+
+class ComparisonOff(unittest.TestCase):
+    """A comparison COMPARISONS leaves out is neither scored nor missing, and a bad value
+    stops the night."""
+
+    def test_smb_off_is_neither_failed_nor_missing(self):
+        work = tempfile.mkdtemp()
+        try:
+            score(write_night(work, "2026-11-10"), {"CALIBRATION": "yes"})
+            night = nfs_only(write_night(work, "2026-11-24"))
+            out, extra = score(night)
+            self.assertEqual(extra["failures"], [], "a comparison left off is no failure")
+            self.assertEqual(sorted(extra["figures"]), ["nfs"], "figures hold the comparisons that ran")
+            self.assertIsNotNone(extra["figures"]["nfs"]["score"])
+            self.assertIsNone(extra["score"], "no aggregate with one comparison off")
+            self.assertEqual(extra["off"], ["smb"])
+            title = out.splitlines()[0]
+            self.assertTrue(title.startswith("DittoFS at 100% of knfsd over NFS"), title)
+            self.assertTrue(title.endswith("; the SMB comparison off"), title)
+            self.assertNotIn("incomplete", out)
+            self.assertNotIn("over SMB", out)
+            self.assertEqual(open(os.path.join(night, "alert")).read(), "clear\n")
+            self.assertEqual(night_gate(night), 0, "night.sh's gate fails a night with SMB off")
+        finally:
+            shutil.rmtree(work)
+
+    def test_gate_still_fails_a_ran_comparison_without_its_figure(self):
+        work = tempfile.mkdtemp()
+        try:
+            night = nfs_only(write_night(work, "2026-11-24"))
+            with open(os.path.join(night, "steps.tsv")) as f:
+                rows = f.read().replace("files\tknfsd\t1\tok", "files\tknfsd\t1\tfail")
+            with open(os.path.join(night, "steps.tsv"), "w") as f:
+                f.write(rows)
+            _, extra = score(night)
+            self.assertIsNone(extra["figures"]["nfs"]["score"])
+            self.assertNotEqual(night_gate(night), 0, "night.sh's gate passes a night with no NFS figure")
+            both = write_night(work, "2026-11-25")
+            score(both)
+            self.assertEqual(night_gate(both), 0, "night.sh's gate fails a whole night of both comparisons")
+        finally:
+            shutil.rmtree(work)
+
+    def test_bad_comparisons_stop_the_night_at_its_start(self):
+        for value, want in (("nfs cifs", "'cifs' is no comparison"), ("nfs,smb", "'nfs,smb' is no comparison"),
+                            (" ", "names no comparison")):
+            with self.subTest(COMPARISONS=value):
+                r = subprocess.run([os.path.join(HERE, "night.sh")], capture_output=True, text=True,
+                                   env={**os.environ, "COMPARISONS": value})
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn(want, r.stderr)
 
 
 class LoopbackRowParsing(unittest.TestCase):

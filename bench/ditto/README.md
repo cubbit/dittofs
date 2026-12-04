@@ -15,13 +15,18 @@ order on odd days and its reversal on even ones — and on a calibration night t
 every repeat; which comparison runs first (SMB or NFS) swaps from one date to the next. On an
 even day the first repeat is `dittofs, samba, dittofs-nfs, knfsd` (the second, on a calibration
 night, `samba, dittofs, knfsd, dittofs-nfs`), and an odd day starts from the reversal.
+`COMPARISONS` picks the comparisons a night runs: `nfs`, `smb`, or `nfs smb`, the default. One
+left out starts no target and is neither scored nor reported missing (the night's `comparisons`
+file names what ran), so the night has no aggregate and its title says the comparison is off;
+any other word stops the night at its start with exit 2.
 
 - **SMB, DittoFS vs Samba**: SMB 3.1.1, `cache=none`, signing on, encryption and compression
   off. DittoFS is the same server as the NFS side's (a Badger metadata store and the local
   journal); Samba is its own `smbd`, from `smb.conf` here. Until RFC 22's negotiation lands,
   the node's SMB adapter offers no dialect the kernel CIFS client accepts, so this side's
   DittoFS start records the known refusal (#7230) and the comparison's figure waits; the
-  3.1.1-and-signed target is the RFC's own, not a compromise.
+  3.1.1-and-signed target is the RFC's own, not a compromise. Meanwhile the `perf-night` cell
+  runs with this comparison off (below).
 - **NFS, DittoFS vs knfsd**: NFSv3 — the node's own v4 table serves only the session and
   filehandle rows (no GETATTR, OPEN, READ or WRITE), so v4.1 cannot carry the comparison's
   data at all; v3 is the protocol its own data path runs over. `sec=sys`, 1 MiB read and
@@ -253,13 +258,21 @@ On the dedicated host, `dt` runs the night as the `perf-night` suite
 cron rather than `setup.sh cron`'s. There the checkout is `dt`'s, at develop's latest commit, so
 `night.sh` runs it as it is, with no fetch and no hand-over, and also leaves `summary.json` and
 `slack.txt` in the cell's results. A step that fails or times out, a night that can't be
-scored, or one whose summary carries any failure at all or is missing either figure, makes
-`night.sh` exit 1, which fails the cell; a flag doesn't. A night whose only failure is
-DittoFS's SMB start refused at the mount's ENOTSUP, while RFC 22's negotiation is not landed,
-with both baselines measured in every area
-and each point above zero in every repeat, exits 3, the state `known.yaml`'s entry (#7230)
-excuses; any other status its `exited 3` would match (3, or 30 to 39) leaves as 1.
+scored, or one whose summary carries any failure at all or is missing the figure of a
+comparison it ran, makes `night.sh` exit 1, which fails the cell; a flag doesn't. A night whose
+only failure is DittoFS's SMB start refused at the mount's ENOTSUP, while RFC 22's negotiation
+is not landed, with both baselines measured in every area
+and each point above zero in every repeat, exits 3, the state a `known.yaml` entry matching
+`exited 3` excuses; any other status that would match (3, or 30 to 39) leaves as 1.
 A run that never takes the lock exits 75.
+
+Until RFC 22's negotiation and data path land, the cell sets `COMPARISONS: nfs`: the SMB
+comparison would measure Samba alone beside the known refusal, which is host time for no
+DittoFS figure. Its nights post the NFS figure with "the SMB comparison off" in the title, and
+`known.yaml` stays empty, since no such night exits 3 and the refusal's entry would grade each
+passing night an unexpected pass. Once DittoFS's SMB start mounts, drop `COMPARISONS` from the
+cell's `env` to put the SMB comparison back; the limit and `STOP_AFTER` are already sized for
+both.
 
 `setup.sh remove` takes it all away again, apart from the packages, unless a run holds the lock.
 `setup.sh split-drive DEV --yes`

@@ -18,7 +18,10 @@ comparison is complete when every step feeding it finished and each of its point
 above zero on both its targets in every repeat. A night with an incomplete comparison posts the
 complete figure and says which comparison is missing; a night with no complete comparison at all
 says so, and stores no figure for later nights, though the points and areas it did measure are
-still stored and feed the later medians.
+still stored and feed the later medians. A comparison night.sh's COMPARISONS left out, which the
+night's comparisons file does not name, is off: neither scored nor reported missing, so the
+night has no aggregate, and its title says the comparison is off. A night with no such file ran
+both.
 
 Flags need a noise band, which is set once from the calibration nights (CALIBRATION=yes) and kept
 in band.json beside the nights: a point, an area, a figure or the aggregate is flagged when it
@@ -516,8 +519,13 @@ def main():
     notes = []
 
     repeats = sorted((rdir.rsplit("/r", 1)[1] for rdir in glob.glob(f"{run}/r[0-9]*")), key=int)
+    ran = list(COMPARISONS)
+    if os.path.exists(f"{run}/comparisons"):
+        named = open(f"{run}/comparisons").read().split()
+        ran = [c for c in COMPARISONS if c in named]
+    off = [c for c in COMPARISONS if c not in ran]
     figures, incomplete = {}, {}
-    for cmp_name in COMPARISONS:
+    for cmp_name in ran:
         fig, why = score_comparison(cmp_name, values, meta, steps, repeats, skipped_anywhere)
         figures[cmp_name] = fig
         incomplete[cmp_name] = why
@@ -544,7 +552,7 @@ def main():
     failures += [f"{COMPARISONS[c]['label']} {a}: incomplete, {reason}"
                  for c, why in incomplete.items() for a, reason in why.items()
                  if (c, a) not in guard_emptied]
-    score = geomean(figures[c]["score"] for c in COMPARISONS)
+    score = aggregate_of({c: fig["score"] for c, fig in figures.items()})
 
     nights = history(work, night)[-7:] if mode != "smoke" else []
     bands = band(work, nights) if mode == "night" else None
@@ -682,7 +690,7 @@ def main():
 
     harness = open(f"{run}/harness").read().strip() if os.path.exists(f"{run}/harness") else ""
     extra = {"night": night, "mode": mode, "commit": commit, "harness": harness,
-             "score": score, "figures": figures, "flags": flags, "failures": failures,
+             "score": score, "figures": figures, "off": off, "flags": flags, "failures": failures,
              "dropped": dropped, "notes": notes, "uncompared": uncompared, "uncompared_reasons": uncompared_reasons,
              "unbanded": unbanded, "drives": drive_wear(run)}
     tests = [{"name": f"{s['step']} {s['target']} r{s['repeat']}".replace(" - r-", ""), "suite": ["ditto-nightly"],
@@ -699,7 +707,7 @@ def main():
                                "extra": extra}}, f, indent=1)
 
     # The Slack summary: one post, the aggregate headline and both figures with their areas.
-    complete = [c for c in COMPARISONS if figures[c]["score"] is not None]
+    complete = [c for c in ran if figures[c]["score"] is not None]
     mark = ":warning: " if new_flags or new_failures else ""
 
     def past_aggregates(nights_which):
@@ -729,9 +737,10 @@ def main():
     elif complete:
         c = complete[0]
         cmp = COMPARISONS[c]
-        missing = [COMPARISONS[x]["label"] for x in COMPARISONS if x not in complete]
-        title = (f"{mark}DittoFS at {pct(figures[c]['score'])} of {cmp['against']} over {cmp['label']}; "
-                 f"the {' and '.join(missing)} comparison incomplete tonight")
+        missing = [COMPARISONS[x]["label"] for x in ran if x not in complete]
+        title = f"{mark}DittoFS at {pct(figures[c]['score'])} of {cmp['against']} over {cmp['label']}"
+        if missing:
+            title += f"; the {' and '.join(missing)} comparison incomplete tonight"
     else:
         why = "; ".join(f"{COMPARISONS[c]['label']} {a}: {reason}"
                         for c, areas in incomplete.items() for a, reason in areas.items())
@@ -741,11 +750,13 @@ def main():
             picked = [p.strip() for p in why.split(";")[:3]]
             why = "; ".join(picked) + f"; and {why.count(';') + 1 - len(picked)} more"
         title = f":x: Nightly performance: incomplete, no figure tonight ({why or 'no points'})"
+    if off:
+        title += f"; the {' and '.join(COMPARISONS[c]['label'] for c in off)} comparison off"
 
     lines = []
     # Every comparison with points shows its areas, complete or not: a night that only lost its
     # mailbox still has its other three areas' scores to say.
-    for c in COMPARISONS:
+    for c in ran:
         cmp = COMPARISONS[c]
         points = figures[c]["points"]
         if not points:

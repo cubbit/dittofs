@@ -3,13 +3,9 @@
 # its failure.
 # dt's message for a command's failure is its exit status alone. night.sh exits 3 only when its
 # summary's every failure is DittoFS's SMB start refused at the mount's ENOTSUP, until RFC 22's
-# negotiation lands, with both baselines measured in every area. The entry below excuses that
-# exit alone; any other failure, DittoFS's NFS start or its store create included, exits 1 and
-# is new.
-- test: bench/ditto/night.sh
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'DittoFS''s start over SMB is unmountable: the node''s SMB adapter negotiates no dialect the kernel CIFS client accepts (mount error 95, ENOTSUP at vers=3.1.1), because RFC 22''s NEGOTIATE and data-path epics are not landed. night.sh records the start ''refused'' and the night exits 3 with the SMB comparison incomplete; the NFS comparison runs and measures in full, and both baselines are measured in every area. The fix is RFC 22''s negotiation and data path landing; the entry is removed in that fix, the first night that mounts the target.'
-  issue: '#7230'
-  message: exited 3
+# negotiation lands, with both baselines measured in every area; any other failure, DittoFS's
+# NFS start or its store create included, exits 1 and is new.
+# None today: the perf-night cell runs the NFS comparison alone (COMPARISONS: nfs in
+# test/suites.yaml) until RFC 22's negotiation and data path land, so no night of it exits 3,
+# and an entry for that exit would grade each passing night an unexpected pass. A cell that
+# runs the SMB comparison before then takes the entry back, matching `exited 3`.
