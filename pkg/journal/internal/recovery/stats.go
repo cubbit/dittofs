@@ -148,14 +148,22 @@ func (st State) stands(id core.SegmentID) bool {
 // recovery found appends on the stream its records name and is never chosen
 // again: the map is the placement's whole word after a crash.
 func (st State) StreamSteads() map[core.SegmentID]uint32 {
+	out := st.HeaderStreams()
+	for id, m := range st.Marks.set {
+		out[id] = m.Stream
+	}
+	return out
+}
+
+// HeaderStreams answers the stream each segment's own verified header
+// carries: the word a segment's appender wrote, which no mark's account of a
+// copy or of a restored directory outranks when the placement is seeded.
+func (st State) HeaderStreams() map[core.SegmentID]uint32 {
 	out := make(map[core.SegmentID]uint32, len(st.Attached.Own)+len(st.Marks.set))
 	for _, seg := range st.Attached.Own {
 		if seg.Header.Stream != format.NoStream {
 			out[seg.ID] = seg.Header.Stream
 		}
-	}
-	for id, m := range st.Marks.set {
-		out[id] = m.Stream
 	}
 	return out
 }

@@ -17,16 +17,18 @@ import (
 // A file's placement is derivable from its records alone: an open seeds this
 // table from the streams the segments carrying a file's records name, so the
 // choice never reads the clock, a caller's identity, or any state a torn
-// recovery cannot rebuild. A file no record names — one the journal never
-// wrote, or one whose segment headers carry no stream number and no recorded
-// mark — falls back to the hash, which answers the same way in every process.
+// recovery cannot rebuild. A file whose records the open found, in segments
+// whose headers and recorded marks name no stream, is seeded to the hash
+// stream the placement before the room's choice gave every file, which
+// answers the same way in every process, so the open moves no recovered
+// file. A file the journal has no record of is chosen by the room, once.
 //
-// decision: the choice for a file no record names reads each stream's room
+// decision: the choice for a file the journal has no record of reads each stream's room
 // and nothing else — never who the caller is, what share the file belongs to,
 // or any cohort membership — so no workload can steer a file beside writers
 // it did not choose except by filling the room itself. Which stream that
 // leaves fullest at the moment of the choice is decided by the appends in
-// flight, and a file that syncs beside heavier readers of its room pays for
+// flight, and a file that syncs beside heavier writers of its room pays for
 // their flush with its own latency; that price is bounded by the number of
 // streams, which is configurable, and withdrawn only by a placement that
 // weighs the sync beside the room.
@@ -105,4 +107,13 @@ func (ss *Streams) SeedStream(file core.FileID, no uint32) {
 	if _, ok := ss.placed.where[file]; !ok {
 		ss.placed.where[file] = int(no)
 	}
+}
+
+// StreamOf answers the stream a file's placement has already named: seeded
+// by an open or chosen at its first interest. False when none has.
+func (ss *Streams) StreamOf(file core.FileID) (int, bool) {
+	ss.placed.mu.RLock()
+	defer ss.placed.mu.RUnlock()
+	no, ok := ss.placed.where[file]
+	return no, ok
 }
