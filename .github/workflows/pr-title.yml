@@ -6,8 +6,10 @@
 name: PR title
 
 on:
+  # A pull request stacked on another one is checked too: its base is its parent's
+  # feat/ or fix/ branch.
   pull_request:
-    branches: [develop, main]
+    branches: [develop, main, 'feat/**', 'fix/**']
     types: [opened, edited, reopened, synchronize]
   # So the check can be required: a required check a merge queue run never
   # reports holds every group until it times out. In the queue the squashed

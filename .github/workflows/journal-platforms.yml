@@ -8,8 +8,10 @@ name: Journal platforms
 on:
   push:
     branches: [develop]
+  # A pull request stacked on another one is checked too: its base is its parent's
+  # feat/ or fix/ branch.
   pull_request:
-    branches: [develop]
+    branches: [develop, 'feat/**', 'fix/**']
 
 permissions:
   contents: read

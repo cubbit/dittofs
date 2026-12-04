@@ -6,8 +6,10 @@ name: FoundationDB
 on:
   push:
     branches: [develop]
+  # A pull request stacked on another one is checked too: its base is its parent's
+  # feat/ or fix/ branch.
   pull_request:
-    branches: [develop, main]
+    branches: [develop, main, 'feat/**', 'fix/**']
 
 permissions:
   contents: read
