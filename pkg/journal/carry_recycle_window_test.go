@@ -1,7 +1,9 @@
 package journal
 
 import (
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
@@ -64,9 +66,17 @@ func TestACrashAfterItsSourcesRecycleKeepsTheCarriedRemoval(t *testing.T) {
 	if _, err := j.Repack(t.Context(), carryCycleBudget, RepackScope{Segments: []SegmentID{src}}); err != nil {
 		t.Fatalf("the repack over the leg's source: %v", err)
 	}
-	if _, err := j.core.Set().State(core.SegmentID(src)); err == nil {
-		t.Fatalf("the source %d is still in the set after the pass, want its retirement", src)
-	}
+	// The storage belongs to whichever retirement runs — the pass's own
+	// retire or the liveness-prompted worker's, which may hold the source's
+	// claim when Repack returns (reclaim/pass.go's ErrClaimed decision) — and
+	// the recycle choice is made at the retirement itself, never at the
+	// seal, so the source's leaving the set is waited for, never assumed to
+	// precede the return, and the recycled fresh id below holds for
+	// whichever claim won.
+	waitFor(t, fmt.Sprintf("the source %d to leave the set, retired by the pass or the liveness-prompted worker", src), 10*time.Second, func() bool {
+		_, err := j.core.Set().State(core.SegmentID(src))
+		return err != nil
+	})
 	namesAfter, err := seam.List()
 	if err != nil {
 		t.Fatalf("List after the pass: %v", err)
