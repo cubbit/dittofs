@@ -222,8 +222,9 @@
   },
   "syncer": {
     "name": "syncer",
-    "short": "Il componente che sposta i [[block|blocchi]] verso il [[remote-tier|remote tier]] e da lì indietro. Il suo uploader carica blocchi interi, il suo fetcher li riporta indietro.",
-    "long": "Il componente (RFC 3) che sposta i [[block|blocchi]] da e verso il [[remote-tier]]: l'uploader carica blocchi interi, il fetcher riscarica chunk o blocchi. Nonostante il nome, non è lui a fare il [[sync]] del journal."
+    "short": "Il componente che sposta il contenuto da e verso il [[remote-tier|remote tier]]. Il suo [[uploader]] carica [[block|blocchi]] interi, e il suo [[fetcher]] riscarica i chunk che servono a una lettura, oppure blocchi interi.",
+    "long": "Il componente (RFC 3) che sposta i [[block|blocchi]] da e verso il [[remote-tier]]. L'uploader carica blocchi interi, il fetcher riscarica chunk o blocchi. Non decide nulla su cosa spostare né quando, e non rende persistente nulla.",
+    "clash": "Nonostante il nome, non è lui a fare il [[sync]] del journal. Il flush di un client (NFS `COMMIT`, SMB `FLUSH`, `fsync`) fa il sync del journal e non aspetta mai il syncer."
   },
   "dirty": {
     "name": "Dirty",
@@ -1181,5 +1182,83 @@
     "name": "chunking key",
     "short": "Una chiave segreta che esiste solo in un [[namespace]] che cifra. Le sue share tagliano con un fingerprint derivato da essa, perciò il punto in cui cadono i tagli dipende dalla chiave.",
     "long": "Viene generata a caso quando si crea un namespace che cifra e non viene mai ruotata, perché una chiave nuova ritaglierebbe tutto (RFC 2 §6). Nasconde a quale file appartiene una serie di lunghezze di chunk solo a chi legge il bucket senza poter provocare scritture nel namespace e senza conoscere nulla del contenuto memorizzato. Un namespace che non cifra non ne ha, e taglia con la tabella pubblica."
+  },
+  "uploader": {
+    "name": "uploader",
+    "short": "La metà del [[syncer]] che carica nel bucket [[block|blocchi]] interi, un upload per blocco, leggendo i loro byte dal [[journal]] per riferimento.",
+    "long": "La metà del [[syncer]] che carica ogni [[block|blocco]] assemblato per intero, con un solo upload e mai con un upload multipart. Un blocco in attesa è solo un piano di hash e offset dei chunk, non una copia, e il [[journal]] mantiene stabili i byte [[offer|offerti]] finché l'upload non ritorna. Segnala un blocco come memorizzato solo dopo la conferma dello store."
+  },
+  "fetcher": {
+    "name": "fetcher",
+    "short": "La metà del [[syncer]] che riscarica dal bucket i [[chunk]] che servono a una lettura, oppure un [[block|blocco]] intero, verificando ciascuno con il suo hash.",
+    "long": "La metà del [[syncer]] che scarica i chunk presenti solo in remoto, come intervalli di un [[block|blocco]] o come blocco intero, e consegna ciascuno, già verificato, all'[[engine]], che risponde alla lettura e può fare il [[fill]] del journal. Più lettori dello stesso chunk freddo condividono un solo fetch."
+  },
+  "flow": {
+    "name": "flow",
+    "short": "Un handle legato a un solo store e a una sola coda nel [[syncer]]. L'[[engine]] ne apre uno per [[share]], mentre il [[gc|GC]] e le copie di backup aprono i propri.",
+    "long": "Ogni trasferimento arriva al [[syncer]] attraverso un flow, che lo manda allo store del flow e lo mette nella coda del flow, così una chiamata non porta con sé né uno store né una chiave. Il syncer non sa che cosa rappresenti un flow. I turni fra i flow sono divisi in modo equo.",
+    "clash": "Non è il [[flow-control|flow control]], il limite che gli slot NFS e i credit SMB mettono alle richieste di un client, né un flusso di rete fra due indirizzi. Un flow del syncer è una coda di trasferimenti verso un solo store."
+  },
+  "worker-pool": {
+    "name": "pool di worker",
+    "short": "Il numero fisso di worker di ciascuna metà del [[syncer]], 128 di default. Ogni worker richiede una quantità fissa di memoria, quindi il numero di worker limita anche la memoria, e nessun altro limite scatta prima.",
+    "long": "Ogni metà del [[syncer]] è un pool di dimensione configurata, e nient'altro limita quanti trasferimenti sono in corso insieme. Un worker ha in memoria un [[chunk]] e un header di blocco, mai un blocco intero, quindi con le dimensioni di default dei chunk la memoria è limitata dalla dimensione del pool moltiplicata per circa 2 MiB."
+  },
+  "demand": {
+    "name": "demand",
+    "short": "La prima classe di trasferimento del [[syncer]]: un fetch su cui un lettore è bloccato. Viene servita prima di ogni altra classe.",
+    "long": "Un fetch che un lettore aspetta, fatto su un flow che non è [[background]]. Passa prima degli upload e dei fetch speculativi, qualunque share li abbia avviati. Un fetch demand che trova la coda piena prende il posto del fetch [[speculation|speculativo]] accodato più di recente, di qualunque flow, se ce n'è uno. Viene rifiutato solo quando in coda non ce n'è nessuno."
+  },
+  "background": {
+    "name": "background",
+    "short": "La classe intermedia di trasferimento del [[syncer]]: ogni upload, e i fetch che il GC e le copie di backup fanno per spostare o copiare blocchi. Passa dopo la [[demand]] e prima della [[speculation]].",
+    "long": "Ogni upload è lavoro background, che sia [[offload]] o il [[gc|GC]] che sposta un blocco. Lo sono anche i fetch su un [[flow]] background, che aprono il GC, le copie di backup e i re-home (lo spostamento di una share in un namespace tutto suo). Un fetch background può aspettare finché i lettori tengono occupati i worker di fetch.",
+    "clash": "Nel linguaggio comune, e nella panoramica dell'RFC 0, l'[[offload]] gira “in background”. Qui background è una delle tre classi, e un fetch speculativo come il pre-warm appartiene alla [[speculation]], che viene dopo."
+  },
+  "speculation": {
+    "name": "speculation",
+    "short": "L'ultima classe di trasferimento del [[syncer]]: un fetch che nessuno ha ancora chiesto, come il read-ahead o il pre-warm. Non ritarda mai un lettore.",
+    "long": "Un prefetch deciso dallo [[speculator]] dell'[[engine]] ed eseguito dal [[fetcher]]. Viene servito solo quando non aspetta alcun lavoro [[demand]] o [[background]], può essere abbandonato senza far fallire nessuna lettura, ed è la prima cosa a essere scartata quando il fetch di un lettore trova la coda piena."
+  },
+  "joined-fetch": {
+    "name": "fetch condiviso",
+    "short": "Più letture dello stesso [[chunk]] freddo che condividono un solo fetch. La prima lo avvia, le altre si aggiungono senza prendere un worker proprio.",
+    "long": "Un fetch ha come chiave store, blocco e chunk. Un lettore che si aggiunge riceve i chunk ancora da arrivare. Se uno se ne va, il fetch non viene annullato per gli altri, e un lettore che non prende nessun chunk per 5 s viene staccato. Un fallimento raggiunge ogni chiamante e non viene ricordato. Una [[demand]] che si aggiunge a un fetch [[speculation|speculativo]] lo promuove."
+  },
+  "unknown-outcome": {
+    "name": "esito sconosciuto",
+    "short": "Un upload la cui richiesta è stata inviata e la cui risposta si è persa, così il blocco potrebbe essere memorizzato oppure no. Il [[syncer]] lo conta come fallimento.",
+    "long": "Un retry dentro lo stesso [[put-attempt|put attempt]] carica lo stesso nome con gli stessi byte, quindi ogni stato possibile finisce con un solo oggetto. Dopo il tentativo l'[[engine]] offre di nuovo il contenuto con un nome nuovo, e un eventuale oggetto rimasto è un orfano che il [[gc|GC]] trova tramite il suo [[put-intent|put intent]]."
+  },
+  "retry-budget": {
+    "name": "budget di retry",
+    "short": "Una riserva di token di retry gestita per store e per direzione, separando upload e download. Un tentativo fallito viene ritentato solo finché restano token, e solo i retry che qualcuno aspetta possono usare l'ultimo quarto.",
+    "long": "Una riserva di token grande quanto il [[worker-pool|pool]] della metà, ricaricata di un decimo di token per ogni trasferimento riuscito senza retry. Un quarto è riservato ai trasferimenti che qualcuno aspetta, cioè il fetch di un lettore o un upload di [[offload]]. I retry per throttling, quelli per la coda lenta e l'unico nuovo fetch di un chunk che non ha passato la verifica non consumano token."
+  },
+  "throttle-limit": {
+    "name": "limite di throttling",
+    "short": "Il numero massimo di worker che uno store può occupare in una direzione dopo aver chiesto di ricevere meno traffico. Si dimezza a ogni risposta di throttling e risale di uno per ogni trasferimento che non la riceve, fino al tetto dello store, tre quarti del pool.",
+    "long": "Parte dal tetto dello store, tre quarti del pool, e non lo supera mai. Una risposta di throttling lo dimezza, mai sotto uno, e ogni trasferimento completato senza throttling lo alza di uno. Il throttling non è un fallimento, quindi non consuma token di retry e non toglie mai lo store dallo stato in salute."
+  },
+  "throughput-floor": {
+    "name": "soglia minima di throughput",
+    "short": "La velocità minima con cui uno store può muovere byte in una direzione, 64 KiB/s su 30 s sommando tutti i suoi trasferimenti, prima che i suoi trasferimenti falliscano.",
+    "long": "Sostituisce una scadenza fissa per trasferimento. Tanti trasferimenti che condividono un link lento non falliscono uno per uno, ma un trasferimento che non muove neanche un byte per 30 s, o che va a meno di un quarto della media per trasferimento del suo store, fallisce comunque. Solo un fallimento con l'intero store sotto la soglia conta contro la sua salute."
+  },
+  "store-health": {
+    "name": "salute dello store",
+    "short": "Se uno store remoto accetta gli upload e se serve i download, due stati distinti. Una direzione non in salute rifiuta subito le chiamate.",
+    "long": "Ogni direzione di ogni store è in salute oppure no, a giudicare dai suoi [[probe]] e da una finestra di trasferimenti falliti, e conserva la causa che l'ha fatta uscire dallo stato in salute: una quota, un accesso negato, un limite di dimensione, uno store irraggiungibile, upload che continuano ad arrivare danneggiati, o un'impostazione del bucket cambiata. Non viene mai memorizzata come flag. I probe continuano finché non si riprende, e una direzione senza probe torna in salute quando è trascorso il suo [[readmission-backoff|backoff di riammissione]].",
+    "clash": "Non è la salute di una [[share]], che l'[[engine]] ricava dalla salute del suo store e dagli esiti dei propri offload, né le condizioni di salute che un [[node|nodo]] segnala agli operatori."
+  },
+  "probe": {
+    "name": "probe",
+    "short": "Una piccola richiesta che il [[syncer]] invia ogni 5 s in ogni direzione che sonda, in salute o no, per scoprire se quella direzione funziona. Gli store con lo stesso endpoint, le stesse credenziali e lo stesso bucket ne condividono uno.",
+    "long": "Un solo round trip limitato nel namespace dello store stesso, che non conserva stato. Due fallimenti di fila tolgono una direzione dallo stato in salute. Due successi ce la riportano una volta trascorso il suo [[readmission-backoff|backoff di riammissione]], con il secondo probe inviato subito. Un probe che non torna in tempo è fallito."
+  },
+  "readmission-backoff": {
+    "name": "backoff di riammissione",
+    "short": "Quanto aspetta una direzione di uno store non in salute prima che il syncer le mandi di nuovo lavoro. È di 5 s la prima volta, raddoppia ogni volta che la direzione fallisce di nuovo entro un minuto dalla riammissione o viene respinta con un diniego, e arriva al massimo a 15 minuti.",
+    "long": "L'intervallo di probe × 2^(n−1), al massimo 15 minuti. n cresce quando la direzione esce di nuovo dallo stato in salute entro 60 s dalla riammissione, o ne esce per un diniego di qualunque causa, e torna a uno dopo un trasferimento riuscito. Smorza uno store che oscilla, e non si arrende mai del tutto."
   }
 }

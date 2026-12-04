@@ -241,8 +241,8 @@
     "source": "docs/internals/rfcs/rfc-0-data-lifecycle.md#glossary",
     "sourceLabel": "RFC 0 · Glossary",
     "rfcs": ["rfc-0", "rfc-3", "rfc-8"],
-    "code": [],
-    "target": ["pkg/syncer"]
+    "code": ["pkg/syncer"],
+    "target": ["pkg/syncer/pool"]
   },
   "dirty": {
     "source": "docs/internals/rfcs/rfc-0-data-lifecycle.md#glossary",
@@ -1289,5 +1289,108 @@
     "source": "docs/internals/rfcs/rfc-2-carver.md#6-boundaries-are-public",
     "sourceLabel": "RFC 2 §6",
     "rfcs": ["rfc-2", "rfc-5"]
+  },
+  "uploader": {
+    "source": "docs/internals/rfcs/rfc-0-data-lifecycle.md#glossary",
+    "sourceLabel": "RFC 0 · Glossary",
+    "rfcs": ["rfc-0", "rfc-3"],
+    "code": ["pkg/syncer"],
+    "target": ["pkg/syncer/pool"]
+  },
+  "fetcher": {
+    "source": "docs/internals/rfcs/rfc-0-data-lifecycle.md#glossary",
+    "sourceLabel": "RFC 0 · Glossary",
+    "rfcs": ["rfc-0", "rfc-3"],
+    "code": ["pkg/syncer"],
+    "target": ["pkg/syncer/pool"]
+  },
+  "flow": {
+    "source": "docs/internals/rfcs/rfc-0-data-lifecycle.md#glossary",
+    "sourceLabel": "RFC 0 · Glossary",
+    "rfcs": ["rfc-0", "rfc-3", "rfc-8", "rfc-9"],
+    "code": ["pkg/syncer"],
+    "target": ["pkg/syncer/pool"]
+  },
+  "worker-pool": {
+    "source": "docs/internals/rfcs/rfc-0-data-lifecycle.md#glossary",
+    "sourceLabel": "RFC 0 · Glossary",
+    "rfcs": ["rfc-0", "rfc-3"],
+    "code": [],
+    "target": ["pkg/syncer/pool"]
+  },
+  "demand": {
+    "source": "docs/internals/rfcs/rfc-0-data-lifecycle.md#glossary",
+    "sourceLabel": "RFC 0 · Glossary",
+    "rfcs": ["rfc-0", "rfc-3", "rfc-8"],
+    "code": [],
+    "target": ["pkg/syncer/pool"]
+  },
+  "background": {
+    "source": "docs/internals/rfcs/rfc-0-data-lifecycle.md#glossary",
+    "sourceLabel": "RFC 0 · Glossary",
+    "rfcs": ["rfc-0", "rfc-3", "rfc-9"],
+    "code": [],
+    "target": ["pkg/syncer/pool"]
+  },
+  "speculation": {
+    "source": "docs/internals/rfcs/rfc-0-data-lifecycle.md#glossary",
+    "sourceLabel": "RFC 0 · Glossary",
+    "rfcs": ["rfc-0", "rfc-3", "rfc-8"],
+    "code": [],
+    "target": ["pkg/syncer/pool"]
+  },
+  "joined-fetch": {
+    "source": "docs/internals/rfcs/rfc-3-syncer.md#43-concurrent-demand-for-one-chunk-is-one-fetch",
+    "sourceLabel": "RFC 3 §4.3",
+    "rfcs": ["rfc-3"],
+    "code": [],
+    "target": ["pkg/syncer/pool"]
+  },
+  "unknown-outcome": {
+    "source": "docs/internals/rfcs/rfc-3-syncer.md#25-an-unknown-outcome-is-not-a-success",
+    "sourceLabel": "RFC 3 §2.5",
+    "rfcs": ["rfc-3", "rfc-8", "rfc-9"]
+  },
+  "retry-budget": {
+    "source": "docs/internals/rfcs/rfc-3-syncer.md#24-every-transfer-terminates-and-reports",
+    "sourceLabel": "RFC 3 §2.4",
+    "rfcs": ["rfc-3"],
+    "code": [],
+    "target": ["pkg/syncer/pool"]
+  },
+  "throttle-limit": {
+    "source": "docs/internals/rfcs/rfc-3-syncer.md#24-every-transfer-terminates-and-reports",
+    "sourceLabel": "RFC 3 §2.4",
+    "rfcs": ["rfc-3"],
+    "code": [],
+    "target": ["pkg/syncer/pool"]
+  },
+  "throughput-floor": {
+    "source": "docs/internals/rfcs/rfc-3-syncer.md#24-every-transfer-terminates-and-reports",
+    "sourceLabel": "RFC 3 §2.4",
+    "rfcs": ["rfc-3"],
+    "code": [],
+    "target": ["pkg/syncer/pool"]
+  },
+  "store-health": {
+    "source": "docs/internals/rfcs/rfc-0-data-lifecycle.md#glossary",
+    "sourceLabel": "RFC 0 · Glossary",
+    "rfcs": ["rfc-0", "rfc-3", "rfc-4", "rfc-8"],
+    "code": ["pkg/syncer"],
+    "target": ["pkg/syncer/pool"]
+  },
+  "probe": {
+    "source": "docs/internals/rfcs/rfc-3-syncer.md#28-an-unhealthy-store-refuses-work",
+    "sourceLabel": "RFC 3 §2.8",
+    "rfcs": ["rfc-3", "rfc-4"],
+    "code": ["pkg/syncer"],
+    "target": ["pkg/syncer/pool"]
+  },
+  "readmission-backoff": {
+    "source": "docs/internals/rfcs/rfc-3-syncer.md#28-an-unhealthy-store-refuses-work",
+    "sourceLabel": "RFC 3 §2.8",
+    "rfcs": ["rfc-3"],
+    "code": [],
+    "target": ["pkg/syncer/pool"]
   }
 }
