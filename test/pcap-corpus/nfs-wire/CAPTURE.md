@@ -96,23 +96,28 @@ refuses a write retry-later, which NFSv3 answers `NFS3ERR_JUKEBOX`, so
 opportunistically on a certificate of its own, as `tls-probe` needs; no other
 script probes, so no other answer changes.
 
-Each script run on the node without a capture (`TestRunOnNode`, every script
-passing its own checks, under `-race`) and the diff of its capture against its
-knfsd recording. A difference outside `divergences.yaml` is reported to the
-epic that owns its area, never added as an entry.
+Each script was run on the node without a capture (`TestRunOnNode`, every
+script passing its own checks, under `-race`), then recorded with `record
+--target node` on the host above and diffed against its knfsd recording.
+"Clean" is `diff` exiting 0: every difference is an entry's and each of the
+script's entries holds. A difference outside `divergences.yaml` is reported
+to the epic that owns its area, never added as an entry. `tls-probe` diffs
+clean against the recording made without `tlshd`: the skeleton keeps the
+reply verifier's flavour, `AUTH_NULL` on both sides, and drops its body,
+which holds `STARTTLS` on the node alone; the script itself checks the body.
 
 | Script | On the node | Diff against knfsd |
 | --- | --- | --- |
-| `mount-null` | passes | not yet recorded |
-| `v3-names` | passes | not yet recorded |
-| `v3-attrs` | passes | not yet recorded |
-| `v3-io` | passes | not yet recorded |
-| `v3-readdir` | passes | not yet recorded |
-| `v41-session` | passes | not yet recorded |
-| `v41-open-lock` | passes | not yet recorded |
-| `v4-readdir` | passes | not yet recorded |
-| `v4-notsupp` | passes | not yet recorded |
-| `tls-probe` | passes: `STARTTLS` | not yet recorded; the reference was made without `tlshd` (above), so it is recorded again with `--tls` first |
-| `udp-null` | passes | no knfsd recording yet |
-| `courtesy-lease` | passes | no knfsd recording yet |
-| `referral` | passes | no knfsd recording yet |
+| `mount-null` | passes | red: `MNT` of a path no share has is `ERR_NOENT (2)`, knfsd's `ERR_ACCESS (13)` (RFC 21 §11.5 maps not-found to `MNT3ERR_NOENT`); `EXPORT` lists the share with no group, knfsd with the export's client (RFC 21 §6.3, epic 4) |
+| `v3-names` | passes | red: no directory `wcc_data` carries `before` (`nfs.wcc_attr.size` on knfsd's side alone), as RFC 21 §9.2 rules |
+| `v3-attrs` | passes | clean |
+| `v3-io` | passes | clean |
+| `v3-readdir` | passes | red: the directory `before` as in `v3-names`; a mismatched cookie verifier is `ERR_BAD_COOKIE (10003)` (RFC 21 §7.2), where knfsd ignores it; a `count` one byte short of the first entry is `ERR_TOOSMALL (10005)`, where knfsd answers past the `count` RFC 1813 §3.3.16 bounds the reply by |
+| `v41-session` | passes | clean |
+| `v41-open-lock` | passes | red: `OPEN` with `WANT_NO_DELEG` is `OPEN_DELEGATE_NONE`, knfsd's `OPEN_DELEGATE_NONE_EXT` with its reason (RFC 8881 §18.16.3), which epic 10's delegations answer |
+| `v4-readdir` | passes | clean |
+| `v4-notsupp` | passes | clean |
+| `tls-probe` | passes: `STARTTLS` | clean |
+| `udp-null` | passes | clean: the entry holds |
+| `courtesy-lease` | passes | red: the entry holds; the `OPEN` before the wait differs as `v41-open-lock`'s |
+| `referral` | passes | clean: the entry holds, once `normalize.py` drops `tshark`'s marker of the empty location list |
