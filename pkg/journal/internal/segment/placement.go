@@ -35,10 +35,9 @@ type placement struct {
 	where map[core.FileID]int
 }
 
-// index wires the placement's table into the streams it places over.
-
 // pick names the stream a file no record names appends on: the stream whose
-// active segment holds the most room. Ties break to the lowest number, so
+// first record would find the most room — RoomForPick, the room a stream that
+// never took a segment opens at its first roll beside the active segment's. Ties break to the lowest number, so
 // files that arrive one after another spread across the streams as each
 // append takes its room from the stream before it, and files whose first
 // interest arrives together — the shape a burst of writers makes — read the
@@ -49,7 +48,7 @@ type placement struct {
 func (ss *Streams) pick(file core.FileID) int {
 	best, bestRoom, seen := 0, int64(0), false
 	for i, s := range ss.s {
-		if r := s.Room(); !seen || r > bestRoom {
+		if r := s.RoomForPick(); !seen || r > bestRoom {
 			best, bestRoom, seen = i, r, true
 		}
 	}
