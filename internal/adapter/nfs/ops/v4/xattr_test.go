@@ -341,10 +341,6 @@ func TestSetxattrRefusalsHaveTheirOwnStatus(t *testing.T) {
 	}
 }
 
-// An extended attribute set by an SMB client through the service is read by
-// GETXATTR under the same name, and names set over NFS are stored as sent,
-// byte for byte: "foo" and "FOO" are two, each GETXATTR answering its own
-// value and an SMB client's Xattrs listing both (RFC 21 section 9.3, RFC 8276
 // listing is the service with its Xattrs calls counted, each passed through
 // unchanged.
 type listing struct {
@@ -357,11 +353,12 @@ func (s *listing) Xattrs(ctx context.Context, c vfs.Call, h vfs.Handle) ([]vfs.X
 	return s.Service.Xattrs(ctx, c, h)
 }
 
-// GETXATTR of a name SETXATTR is refused for is refused the same status,
-// before Xattrs: an empty name and one holding a NUL NFS4ERR_INVAL, and a
-// name past 255 bytes NFS4ERR_NAMETOOLONG, never NFS4ERR_NOXATTR; a name of
-// exactly 255 bytes is looked up, absent (RFC 8276 section 8.4.5).
-func TestGetxattrRefusesTheNamesSetxattrRefuses(t *testing.T) {
+// GETXATTR and REMOVEXATTR of a name SETXATTR is refused for are refused the
+// same status, GETXATTR before Xattrs: an empty name and one holding a NUL
+// NFS4ERR_INVAL, and a name past 255 bytes NFS4ERR_NAMETOOLONG, never
+// NFS4ERR_NOXATTR; a name of exactly 255 bytes is looked up, absent (RFC 8276
+// section 8.4.5).
+func TestGetxattrAndRemovexattrRefuseTheNamesSetxattrRefuses(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	admin := rn.Mem.Admin()
 	h := newFile(t, rn, "f", vfs.CreateArgs{Kind: vfs.CreateRegular})
@@ -378,6 +375,9 @@ func TestGetxattrRefusesTheNamesSetxattrRefuses(t *testing.T) {
 		if got, want := xattr42(t, rn, admin, h, codeGetXattr, opaque([]byte(c.key)), adaptertest.Expect{}), opHead(codeGetXattr, c.status); !bytes.Equal(got, want) || set != c.status {
 			t.Errorf("GETXATTR of %s answered %x, SETXATTR of Replace %d; want both %d", c.name, got, set, c.status)
 		}
+		if got, want := xattr42(t, rn, admin, h, codeRemoveXattr, opaque([]byte(c.key)), dueRemoveXattr), opHead(codeRemoveXattr, c.status); !bytes.Equal(got, want) {
+			t.Errorf("REMOVEXATTR of %s answered %x, want %x, as SETXATTR answers it", c.name, got, want)
+		}
 		if c.status == statusNoXattr {
 			continue
 		}
@@ -391,6 +391,10 @@ func TestGetxattrRefusesTheNamesSetxattrRefuses(t *testing.T) {
 	}
 }
 
+// An extended attribute set by an SMB client through the service is read by
+// GETXATTR under the same name, and names set over NFS are stored as sent,
+// byte for byte: "foo" and "FOO" are two, each GETXATTR answering its own
+// value and an SMB client's Xattrs listing both (RFC 21 section 9.3, RFC 8276
 // section 8.1).
 func TestXattrNamesAreTheRecordsSMBReaches(t *testing.T) {
 	rn := adaptertest.NewRunner(t)

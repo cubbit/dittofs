@@ -616,10 +616,15 @@ func (fs *Filesystem) SetXattr(ctx context.Context, c vfs.Call, t vfs.Target, x 
 		})
 }
 
-// RemoveXattr removes one xattr of t's file; one not there is ErrNotFound.
+// RemoveXattr removes one xattr of t's file. A name SetXattr refuses is
+// refused as SetXattr refuses it, ErrInvalid or ErrNameTooLong, since no
+// such name is stored; one not there is ErrNotFound.
 func (fs *Filesystem) RemoveXattr(ctx context.Context, c vfs.Call, t vfs.Target, name []byte) (vfs.WCC, error) {
 	return fs.change(ctx, c, t, vfs.OpRemoveXattr, entity.WriteNamedAttrs, openstate.ChangeAttrs, nil,
 		func(a *admitted, _ vfs.File) error {
+			if err := metadata.CheckXattr(vfs.Xattr{Name: name}); err != nil {
+				return storeErr(err)
+			}
 			return storeErr(fs.meta.Files().RemoveXattr(ctx, a.caller.Identity, t.H, name))
 		})
 }
