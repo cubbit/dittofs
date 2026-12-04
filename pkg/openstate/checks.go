@@ -42,6 +42,15 @@ type Checks interface {
 	// ErrGrace while the grace still waits for a client that can reclaim a
 	// deny mode.
 	CheckChange(ctx context.Context, who Caller, f FileKey, via *OpenRef, what ChangeMask) error
+	// CheckMode judges only the mode o lends, before the caller's rights are
+	// decided: through a delegation, once it resolves as CheckIO resolves it,
+	// a want that writes (WriteData, AppendData) is ErrOpenMode unless the
+	// delegation caches writes. A size change is judged as WriteData. A want
+	// that does not write, and any other reference, is nil here without
+	// resolving, judged later by CheckIO or CheckChange. It only reads: it
+	// recalls, refuses on deny modes or locks, and waits on grace for
+	// nothing.
+	CheckMode(ctx context.Context, who Caller, f FileKey, o OpenRef, want entity.AccessMask) error
 }
 
 type checks struct{ t *Table }
@@ -154,6 +163,39 @@ func (v checks) CheckIO(ctx context.Context, who Caller, f FileKey, o OpenRef, r
 	}
 	out.raise(t, sink)
 	return err
+}
+
+func (v checks) CheckMode(
+	_ context.Context, who Caller, f FileKey, o OpenRef, want entity.AccessMask,
+) error {
+	t := v.t
+	if _, err := t.running(); err != nil {
+		return err
+	}
+
+	if o.Kind != RefDelegated || conflict.Of(want)&conflict.Write == 0 {
+		return nil
+	}
+
+	if o.State.Shard != f.Shard {
+		return ErrBadState
+	}
+
+	who, err := t.judge(who, o)
+	if err != nil {
+		return err
+	}
+
+	return t.throughGrant(who, o, false, func(e *entry, _ func(*grant) bool) error {
+		switch {
+		case e.file != f.ID:
+			return ErrBadState
+		case e.grants[o.State.Token].fsm.Kind&GrantWrite == 0:
+			return ErrOpenMode
+		}
+
+		return nil
+	})
 }
 
 // throughGrant runs fn, as I/O through the delegation ref names, once it is

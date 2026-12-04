@@ -241,6 +241,7 @@ const (
 	StateCreateInUse                          // an SMB create naming a create ID another open of its client holds
 	StateNotYours                             // state another client or principal holds
 	StateRevoked                              // state in its client's revoked set, not yet freed
+	StateOpenMode                             // a write or a size change through a read delegation
 
 	stateKindEnd
 )
@@ -251,6 +252,7 @@ var stateKinds = [...]string{
 	StateOldState: "old state", StateBadState: "bad state", StateNoReclaim: "no reclaim", StateNoGrace: "no grace",
 	StateReclaimConflict: "reclaim conflict", StateLocksHeld: "locks held", StateBadSeqID: "bad seqid",
 	StateNoRecall: "no recall", StateCreateInUse: "create in use", StateNotYours: "not yours", StateRevoked: "revoked",
+	StateOpenMode: "open mode",
 }
 
 // Valid reports whether k is a declared kind.

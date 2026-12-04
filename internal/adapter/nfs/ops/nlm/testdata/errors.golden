@@ -70,6 +70,7 @@ vfs: state cannot be used as given: no recall -> NLM4_FAILED
 vfs: state cannot be used as given: create in use -> NLM4_FAILED
 vfs: state cannot be used as given: not yours -> NLM4_FAILED
 vfs: state cannot be used as given: revoked -> NLM4_FAILED
+vfs: state cannot be used as given: open mode -> NLM4_FAILED
 vfs: state cannot be used as given: revoked by an administrator -> NLM4_FAILED
 vfs: state cannot be used as given: not yours, created on a session, presented without one -> NLM4_FAILED
 vfs: call spans what cannot be spanned: namespace -> NLM4_FAILED

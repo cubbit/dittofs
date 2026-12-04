@@ -1113,6 +1113,7 @@ func TestEveryOpenStateErrorIsMapped(t *testing.T) {
 		{openstate.ErrClientInUse, state(vfs.StateClientInUse)},
 		{openstate.ErrClientBusy, state(vfs.StateClientBusy)},
 		{openstate.ErrNoRecall, state(vfs.StateNoRecall)},
+		{openstate.ErrOpenMode, state(vfs.StateOpenMode)},
 		{openstate.ErrNoReclaim, state(vfs.StateNoReclaim)},
 		{openstate.ErrNoGrace, state(vfs.StateNoGrace)},
 		{openstate.ErrReclaimConflict, state(vfs.StateReclaimConflict)},
