@@ -28,8 +28,14 @@ func testNodeEpochAcrossStarts(t *testing.T, kvo Opener) {
 	}{{"raise then register", false}, {"register then raise", true}} {
 		id := entity.NodeID(uuid.New())
 		for start := uint64(1); start <= 2; start++ {
-			reg := entity.Node{ID: id, Address: "10.0.0.1:12049", Roles: bothRoles, Binary: "v1", Domain: "a", Epoch: 99,
-				Formats: map[entity.Format]entity.VersionRange{1: {Min: 1, Max: 2}, 2: {Min: 3, Max: 3}}}
+			reg := entity.Node{
+				ID: id, Address: "10.0.0.1:12049", Roles: bothRoles, Binary: "v1", Domain: "a",
+				Epoch: 99,
+				Formats: map[entity.Format]entity.VersionRange{
+					1: {Min: 1, Max: 2},
+					2: {Min: 1, Max: 3},
+				},
+			}
 			var epoch uint64
 			var rec entity.Node
 			var err error
