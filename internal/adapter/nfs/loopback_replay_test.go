@@ -1680,19 +1680,18 @@ func TestACompoundStartsAtItsMinorVersionsLevel(t *testing.T) {
 func TestTheCoreRefusalsNoNFSv4OperationRaisesHaveARow(t *testing.T) {
 	const fault = 10006
 
-	refusals := map[uint32]error{
-		74: core.ErrNotNegotiated,
-		75: core.ErrNoTree,
-	}
+	refusals := map[uint32]error{} // each stand-in member's code, and the refusal it raises
 
 	_, d, srv := replaying(t, allVersions, func(s *replayShape) {
-		for code, refusal := range refusals {
+		for _, refusal := range []error{core.ErrNotNegotiated, core.ErrNoTree} {
 			row := core.Row(0, "refusing", core.NeedsNothing,
 				func(context.Context, *core.Request, void) (void, error) {
 					return void{}, refusal
 				})
 			row.Versions = core.Range{First: 0, Last: 2}
+			code := s.free()
 			s.member(code, row)
+			refusals[code] = refusal
 		}
 	})
 	c := client(t, serving(t, srv))
@@ -2455,7 +2454,7 @@ func TestASlotBeyondTheTableIsRefusedWithoutHarm(t *testing.T) {
 // a SEQUENCE row without the context role, which would make every request of a
 // draining session fail.
 func TestSequenceIsServedWhileTheServerDrains(t *testing.T) {
-	const opBlock = 72
+	var opBlock uint32 // the code of the stand-in member that blocks until released
 
 	entered, release := make(chan struct{}), make(chan struct{})
 
@@ -2465,7 +2464,7 @@ func TestSequenceIsServedWhileTheServerDrains(t *testing.T) {
 
 	mem, _, srv := replaying(t, allVersions, func(s *replayShape) {
 		reg = s.reg
-		row := core.Row[void, void](opBlock, "block", core.NeedsNothing,
+		row := core.Row[void, void](0, "block", core.NeedsNothing,
 			func(ctx context.Context, _ *core.Request, _ void) (void, error) {
 				once.Do(func() { close(entered) })
 
@@ -2477,6 +2476,7 @@ func TestSequenceIsServedWhileTheServerDrains(t *testing.T) {
 				return void{}, nil
 			})
 		row.Versions = core.Range{First: 0, Last: 2}
+		opBlock = s.free()
 		s.member(opBlock, row)
 	})
 	sess := newSession(t, mem, reg)

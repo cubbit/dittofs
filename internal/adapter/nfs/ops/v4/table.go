@@ -79,6 +79,10 @@ const (
 	opSeek              = 69 // OP_SEEK
 	opWriteSame         = 70 // OP_WRITE_SAME
 	opClone             = 71 // OP_CLONE
+	opGetXattr          = 72 // OP_GETXATTR
+	opSetXattr          = 73 // OP_SETXATTR
+	opListXattrs        = 74 // OP_LISTXATTRS
+	opRemoveXattr       = 75 // OP_REMOVEXATTR
 )
 
 // lastMinor is the highest minor version the table serves: NFSv4.2.
@@ -169,6 +173,10 @@ func Table(h *Handlers) *core.OpTable {
 	destroyClientIDRow := from(1, core.Row[destroyClientIDArgs, destroyClientIDRes](
 		opDestroyClientID, "DESTROY_CLIENTID", core.NeedsNothing, h.DestroyClientID))
 	destroyClientIDRow.Role = core.RoleRelease
+	setXattrRow := from(2, core.Row[setxattrArgs, setxattrRes](opSetXattr, "SETXATTR", core.NeedsFH, h.setxattr))
+	setXattrRow.Cacheable = true
+	removeXattrRow := from(2, core.Row[removexattrArgs, removexattrRes](opRemoveXattr, "REMOVEXATTR", core.NeedsFH, h.removexattr))
+	removeXattrRow.Cacheable = true
 	members := core.NewOpTable(errs, false,
 		from(0, core.Row[illegalArgs, illegalRes](opIllegal, "ILLEGAL", core.NeedsNothing, h.illegal)),
 		putFHRow,
@@ -218,7 +226,8 @@ func Table(h *Handlers) *core.OpTable {
 		unsupported(2, opLayoutError, "LAYOUTERROR"),
 		unsupported(2, opLayoutStats, "LAYOUTSTATS"),
 		// An offload is named by the current filehandle and the stateid (RFC 7862
-		// sections 15.8.3 and 15.9.3).
+		// sections 15.8.3 and 15.9.3), though section 11.2 lists no
+		// NFS4ERR_NOFILEHANDLE for either operation.
 		from(2, core.Row[stateid4, void](opOffloadStatus, "OFFLOAD_STATUS", core.NeedsFH, offload)),
 		from(2, core.Row[stateid4, void](opOffloadCancel, "OFFLOAD_CANCEL", core.NeedsFH, offload)),
 		createRow,
@@ -252,6 +261,11 @@ func Table(h *Handlers) *core.OpTable {
 		// sections 15.2.3 and 15.13.3).
 		from(2, core.Row[copyArgs, copyRes](opCopy, "COPY", core.NeedsFH, h.copy)),
 		from(2, core.Row[cloneArgs, void](opClone, "CLONE", core.NeedsFH, h.clone)),
+		from(2, core.Row[getxattrArgs, getxattrRes](opGetXattr, "GETXATTR", core.NeedsFH, h.getxattr)),
+		setXattrRow,
+		from(2, core.Row[listxattrsArgs, listxattrsRes](opListXattrs, "LISTXATTRS", core.NeedsFH, h.listxattrs,
+			core.Hooks[listxattrsArgs]{Bound: listxattrsBound})),
+		removeXattrRow,
 	)
 	wrapBounds(members)
 	members.Ops[opRead] = wrapBound(from(0, core.Row[readArgs, readRes](opRead, "READ", core.NeedsFH, h.read,

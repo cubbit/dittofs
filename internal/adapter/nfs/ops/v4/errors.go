@@ -80,6 +80,27 @@ var (
 	errAttrsPastBound = errors.New("nfs4: a listed entry's attributes past their bound")
 )
 
+// The refusals the extended attribute operations answer that no service
+// error stands for (RFC 8276 sections 8.4.2 to 8.4.4): a GETXATTR of a name
+// Xattrs does not list, a value past what GETXATTR's bound holds, a
+// setxattr_option4 that is no option, and a LISTXATTRS whose lxa_maxcount
+// holds no name.
+var (
+	errNoXattr      = errors.New("nfs4: a name the file holds no extended attribute of")
+	errXattr2Big    = errors.New("nfs4: an extended attribute's value past GETXATTR's bound")
+	errBadOption    = errors.New("nfs4: a setxattr_option4 that is no option")
+	errTooSmallList = errors.New("nfs4: an lxa_maxcount too small for one name")
+)
+
+// xattrChanges are SETXATTR and REMOVEXATTR, whose ErrNotFound is the name
+// alone, NFS4ERR_NOXATTR: a file removed under the call is ErrStale (RFC 21
+// section 11.5, RFC 8276 section 8.4).
+var xattrChanges = []uint32{opSetXattr, opRemoveXattr}
+
+// xattrSets is SETXATTR, whose ErrInvalid of cause TooBig, a value past the
+// share's bound, is NFS4ERR_XATTR2BIG (RFC 21 section 11.5).
+var xattrSets = []uint32{opSetXattr}
+
 // nameOps are the operations whose only argument the service can refuse
 // ErrInvalid for is a name, so their ErrInvalid is NFS4ERR_BADNAME.
 var nameOps = []uint32{opLookup, opSecInfo, opLink, opRemove}
@@ -194,14 +215,15 @@ func accept(state uint32) core.Status { return core.Status(wire.StatusAccept | s
 // decision: the list is every code those two RFCs name CURRENT_FH in the
 // arguments of, whether or not its row has landed, so a later row that adds
 // such an operation does not touch this list. NFSv4.2's operations that read
-// the current filehandle (RFC 7862 section 15) join it with their rows:
-// COPY, DEALLOCATE, READ_PLUS, SEEK and CLONE are in it, and each later 4.2
-// row carries its code into the list. Overturned only by a revision moving the
+// the current filehandle (RFC 7862 section 15, RFC 8276 section 8.4) join it
+// with their rows: COPY, DEALLOCATE, READ_PLUS, SEEK, CLONE and the extended
+// attribute operations are in it, and each later 4.2 row carries its code into
+// the list. Overturned only by a revision moving the
 // filehandle out of an operation's arguments.
 var movedOps = []uint32{
 	3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 25, 26,
 	27, 28, 29, 32, 33, 34, 37, 38, 46, 48, 49, 50, 51, 52, 56, 58, 60, 62,
-	68, 69, 71,
+	68, 69, 71, 72, 73, 74, 75,
 }
 
 // compoundErrors is NFSv4's table's error table, which answers a COMPOUND
@@ -290,6 +312,12 @@ func memberErrors() *core.ErrorTable {
 		// Overturned when the service tells a refused name from another
 		// invalid argument.
 		core.ErrorRow{Err: vfs.ErrInvalid, Ops: nameOps, Status: core.Status(wire.NFS4ErrBadName)},
+		core.ErrorRow{Err: vfs.ErrNotFound, Ops: xattrChanges, Status: core.Status(wire.NFS4ErrNoXattr)},
+		core.ErrorRow{Err: &vfs.InvalidError{Cause: vfs.TooBig}, Ops: xattrSets, Status: core.Status(wire.NFS4ErrXattr2Big)},
+		core.ErrorRow{Err: errNoXattr, Status: core.Status(wire.NFS4ErrNoXattr)},
+		core.ErrorRow{Err: errXattr2Big, Status: core.Status(wire.NFS4ErrXattr2Big)},
+		core.ErrorRow{Err: errBadOption, Status: core.Status(wire.NFS4ErrInval)},
+		core.ErrorRow{Err: errTooSmallList, Status: core.Status(wire.NFS4ErrTooSmall)},
 		core.ErrorRow{Err: vfs.ErrInvalid, Status: core.Status(wire.NFS4ErrInval)},
 		core.ErrorRow{Err: vfs.ErrNameTooLong, Status: core.Status(wire.NFS4ErrNameTooLong)},
 		core.ErrorRow{Err: vfs.ErrDelay, Status: core.Status(wire.NFS4ErrDelay)},
