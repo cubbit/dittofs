@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -435,6 +436,91 @@ func TestSyncedReadsTheSegmentsSyncedPoint(t *testing.T) {
 	} {
 		if got := synced(tc.loc, rows); got != tc.want {
 			t.Errorf("synced(%+v) for %s = %v, want %v", tc.loc, tc.name, got, tc.want)
+		}
+	}
+}
+
+// capacityWrite is a write long enough that a few of them roll the model's
+// segments through the pool's spares.
+var capacityWrite = model.Step{Op: model.OpWrite, Len: ModelSegmentCap / 2, Byte: 1}
+
+// capacityTarget opens a target whose device refuses every spare the pool
+// creates from here on: a fault over the real seam, so the pool that settles
+// short is the real one, idle with fewer spares than its targets name once a
+// roll has taken one.
+func capacityTarget(t *testing.T) (*fixtureTarget, func() Reach) {
+	t.Helper()
+	open, reached := ModelTargets(t)
+	tgt, done, err := open()
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(done)
+	x := tgt.(*fixtureTarget)
+	if err := x.f.Seam.Schedule(kit.Failing(kit.OpCreate, "*.spare.tmp", 0, syscall.ENOSPC)); err != nil {
+		t.Fatalf("schedule the full device: %v", err)
+	}
+	return x, reached
+}
+
+// writesToCapacity writes through r until the pool answers its idle-and-short
+// refusal, and returns how many writes that took. A write the pool can still
+// serve is never refused, so the sequence stays one the model has a rule for.
+func writesToCapacity(t *testing.T, x *fixtureTarget, r *model.Run) int {
+	t.Helper()
+	const bound = 64
+	for n := range bound {
+		if err := x.f.spares.WaitSpares(t.Context()); atCapacity(err) {
+			return n
+		}
+		if err := r.Step(capacityWrite); err != nil {
+			t.Fatalf("write %d: %v", n, err)
+		}
+	}
+	t.Fatalf("the pool was never short after %d writes", bound)
+	return 0
+}
+
+// A write that waits for the spare pool, once the pool is idle and short,
+// ends its sequence as stopped at capacity: the step answers
+// model.ErrStoppedAtCapacity and Reach counts the ending.
+func TestAWritePastASparePoolAtCapacityStopsTheStep(t *testing.T) {
+	x, reached := capacityTarget(t)
+	r := model.StartRun(t.Context(), x, model.New(), true)
+	writesToCapacity(t, x, r)
+
+	if err := r.Step(model.Step{Op: model.OpTornWrite, Off: 1}); err != nil {
+		t.Fatalf("arming the write fault: %v", err)
+	}
+	if err := r.Step(capacityWrite); !errors.Is(err, model.ErrStoppedAtCapacity) {
+		t.Fatalf("the armed write returned %v, want an error matching model.ErrStoppedAtCapacity", err)
+	}
+	if got := reached().Capacity; got != 1 {
+		t.Fatalf("Reach.Capacity = %d, want 1", got)
+	}
+}
+
+// The ending is keyed on the pool's idle-and-short refusal alone: the spare
+// limit's NoSpaceError, however wrapped, and no other error.
+func TestOnlyThePoolsIdleShortRefusalIsCapacity(t *testing.T) {
+	short := &journal.NoSpaceError{Limit: journal.LimitSpare, Missing: 1, Unit: journal.UnitSegments}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"the spare refusal", short, true},
+		{"the spare refusal wrapped", fmt.Errorf("wait: %w", short), true},
+		{"no error", nil, false},
+		{"the headroom limit", &journal.NoSpaceError{Limit: journal.LimitHeadroom, Missing: 1, Unit: journal.UnitSegments}, false},
+		{"the version limit", &journal.NoSpaceError{Limit: journal.LimitVersion, Missing: 1, Unit: journal.UnitSegments}, false},
+		{"a cancelled context", context.Canceled, false},
+		{"an expired context", context.DeadlineExceeded, false},
+		{"a closed journal", journal.ErrClosed, false},
+		{"a device error", syscall.EIO, false},
+	} {
+		if got := atCapacity(tc.err); got != tc.want {
+			t.Errorf("atCapacity(%s) = %t, want %t", tc.name, got, tc.want)
 		}
 	}
 }

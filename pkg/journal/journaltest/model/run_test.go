@@ -470,3 +470,30 @@ func TestRestartsAreUnlimitedByDefault(t *testing.T) {
 func (s *spy) crashes() []string {
 	return slices.DeleteFunc(slices.Clone(s.events), func(e string) bool { return e != "crash" })
 }
+
+// capacityCrash is a played journal whose crash is answered as the target
+// answers it: an error wrapping err, in place of the restart.
+type capacityCrash struct {
+	*played
+	err error
+}
+
+func (c capacityCrash) Crash(CrashKind, uint64) error { return fmt.Errorf("crash: %w", c.err) }
+
+// A target that answers stopped-at-capacity ends the sequence at that step,
+// cleanly: the steps before it ran, the ones after do not, and no error is
+// returned. Any other error from the same call fails the run.
+func TestAStepStoppedAtCapacityEndsTheSequenceWithoutAnError(t *testing.T) {
+	steps, err := parseCorpus([]byte("write len=4\ncrash\nwrite len=4\n"))
+	ok(t, err)
+
+	ran, _, err := runCounting(t.Context(), capacityCrash{newPlayed(t), ErrStoppedAtCapacity}, steps)
+	if err != nil || ran != 1 {
+		t.Fatalf("ran %d steps and returned %v, want the crash step to end the sequence after 1 step with no error", ran, err)
+	}
+
+	other := errors.New("device error")
+	if _, _, err := runCounting(t.Context(), capacityCrash{newPlayed(t), other}, steps); !errors.Is(err, other) {
+		t.Fatalf("a crash answering %v returned %v, want it reported as the target's error", other, err)
+	}
+}

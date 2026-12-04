@@ -120,6 +120,14 @@ type ReopenError struct{ Err error }
 func (e ReopenError) Error() string { return "the journal did not open again: " + e.Err.Error() }
 func (e ReopenError) Unwrap() error { return e.Err }
 
+// ErrStoppedAtCapacity is a target's word that its journal's spare pool is
+// idle and short, so the step it answers cannot make progress: the sequence
+// ends there, cleanly, rather than diverging or failing the run. The model
+// keeps no byte ledger, so only the target can tell this from a pool that
+// starves while room remains, and it answers this only for the pool's
+// idle-and-short refusal.
+var ErrStoppedAtCapacity = errors.New("model: stopped at capacity")
+
 // tagOf returns the tag share i of a Target is attached under.
 func tagOf(i int) journal.ShareTag { return journal.ShareTag(i + 1) }
 
@@ -303,6 +311,9 @@ func runMode(ctx context.Context, tgt Target, steps []Step, dataPath bool) (ran 
 		}
 		r.s = stubs{}
 		err := r.Step(s)
+		if errors.Is(err, ErrStoppedAtCapacity) {
+			return i, idle{}, nil
+		}
 		if err == nil {
 			err = r.Compare()
 		}
@@ -371,6 +382,9 @@ func (r *Run) sync(i int, id journal.FileID) error {
 func (r *Run) write(h Handle, tag journal.ShareTag, id journal.FileID, off int64, p []byte, mtime int64) error {
 	before := r.m.Issued().Counter
 	v, err := h.WriteAt(r.ctx, id, off, p, mtime)
+	if errors.Is(err, ErrStoppedAtCapacity) {
+		return err
+	}
 	if mis := r.spent(); mis != nil {
 		return mis
 	}
