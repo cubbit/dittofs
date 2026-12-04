@@ -851,8 +851,15 @@ func TestReopenAssembled_EqualityOfUsedBytes(t *testing.T) {
 // names. It returns the offsets the records landed at, in the order the
 // records were given.
 func plantSealedAt(t *testing.T, seam *kit.Seam, identity core.JournalID, id core.SegmentID, recs ...raw.Record) []uint32 {
+	return plantSealedStreamAt(t, seam, identity, id, format.NoStream, recs...)
+}
+
+// plantSealedStreamAt plants the sealed segment as plantSealedAt does, with
+// the header naming the stream that took it, as a running journal's segment
+// files do — the word an open reads a file's stream from beside its records.
+func plantSealedStreamAt(t *testing.T, seam *kit.Seam, identity core.JournalID, id core.SegmentID, stream uint32, recs ...raw.Record) []uint32 {
 	t.Helper()
-	b := raw.SegmentHeader{Identity: identity, ID: uint64(id)}.Bytes()
+	b := raw.SegmentHeader{Identity: identity, ID: uint64(id), Stream: stream}.Bytes()
 	offs := make([]uint32, len(recs))
 	for i := range recs {
 		recs[i].Identity = identity

@@ -31,6 +31,9 @@ import (
 // streams, which is configurable, and withdrawn only by a placement that
 // weighs the sync beside the room.
 type placement struct {
+	// decision: mu is a leaf: every critical section is map and atomic
+	// loads alone — each stream's room figures arrive through atomics that no
+	// lock of the journal guards — so no other lock is taken with it held.
 	mu    sync.RWMutex
 	where map[core.FileID]int
 }

@@ -148,6 +148,16 @@ func TestSecondConcurrentCloseWaitsForFirst(t *testing.T) {
 	other := journaltest.File(1)
 	ctx := context.Background()
 
+	// The probe file's own record names its stream first, so the write the
+	// hold lands appends on another: placed together, both meet on the stream
+	// the freshest rooms tie to, and the probe would park behind the hold's
+	// in-flight roll gate until the test released the hold it holds only
+	// once the probe answered — a cycle the test's hold makes, not the
+	// journal, for the gate parks only behind a roll in flight.
+	if _, err := h.WriteAt(ctx, other, 0, []byte("own record"), 1); err != nil {
+		t.Fatalf("the probe file's first record: %v", err)
+	}
+
 	hold := f.Seam.HoldFirst(t, kit.OpWrite, "*")
 	wrote := make(chan writeOutcome, 1)
 	go func() {

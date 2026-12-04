@@ -282,6 +282,11 @@ func TestStatsSyncMarksAfterAReopenedCopy(t *testing.T) {
 	withLimit(t, j)
 	h := shareOf(t, j, 1)
 	id := fileOf(4)
+	// The copy-target stream must differ from the mark's, and the mark's
+	// stream from 0 so a wrongly handed entry shows: the journal's own
+	// placement puts a first file on stream 0, so the file is named on
+	// stream 1 the way an open names a recovered file's records.
+	j.core.Streams().SeedStream(core.FileID(id), 1)
 
 	writeReady(t, h, id, strings.Repeat("the durable half ", 256))
 	if _, err := h.Sync(context.Background(), id); err != nil {
