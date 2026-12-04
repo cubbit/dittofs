@@ -500,6 +500,25 @@ func TestAWritePastASparePoolAtCapacityStopsTheStep(t *testing.T) {
 	}
 }
 
+// A wait site fed a pool answer that is not its idle-and-short refusal still
+// fails the sequence, as before, rather than ending it: a stopped pool answers
+// ErrClosed to the same wait the capacity row ends on.
+func TestAWaitSiteFedAClosedPoolFailsAndDoesNotEndTheSequence(t *testing.T) {
+	x, _ := capacityTarget(t)
+	if err := x.f.J.Close(); err != nil {
+		t.Fatalf("close the journal: %v", err)
+	}
+
+	var got error
+	failed := x.tb.guard(func() { got = x.f.waitSparesOrCapacity() })
+	if failed == nil || !errors.Is(failed, journal.ErrClosed) {
+		t.Fatalf("the wait on a closed pool failed with %v, want the fixture's failure wrapping journal.ErrClosed", failed)
+	}
+	if errors.Is(failed, model.ErrStoppedAtCapacity) || errors.Is(got, model.ErrStoppedAtCapacity) {
+		t.Fatalf("the wait on a closed pool answered the capacity ending: failure %v, answer %v", failed, got)
+	}
+}
+
 // The ending is keyed on the pool's idle-and-short refusal alone: the spare
 // limit's NoSpaceError, however wrapped, and no other error.
 func TestOnlyThePoolsIdleShortRefusalIsCapacity(t *testing.T) {

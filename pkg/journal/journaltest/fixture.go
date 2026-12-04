@@ -1226,17 +1226,24 @@ func (f *Fixture) waitSpares() error {
 // its targets name.
 //
 // decision: this is the only answer a model sequence treats as the journal
-// having no more room to give, and it is keyed on that arm alone. The
-// pool's context errors, its closed answer and every other error class are
-// failures, as is a pool that settles short at an open, which WaitSpares
-// still fails the test on. The model keeps no byte ledger by design, so it
-// cannot tell a full device from a pool that starves while room remains;
+// having no more room to give, and it is keyed on the NoSpaceError of the
+// spare limit alone. That type is shared by arms of the pool that are not
+// the idle-and-short refusal: the not-started arm and the roll path's
+// refusals answer the same value, as does a refill a fault keeps failing.
+// The keying is exact only because of where it runs: atCapacity is applied
+// solely to the result of WaitSpares on an opened journal (a crash's or a
+// reopen's wait, and the wait before an armed write), where a started pool
+// answers this type only from its idle-and-short arm. Calling it on any
+// other call's error, or on a wait before the pool starts, makes it wrong.
+// Context errors, the closed answer and every other error class fail the
+// test, as does a pool that settles short at an open, which WaitSpares
+// still fails on. The model keeps no byte ledger by design, so it cannot
+// tell a full device from a pool that starves while room remains;
 // tolerance on its side would hide that starvation, and the one place that
-// can read the pool's own word is here. The arm carries the same value for a
-// refill a fault keeps failing, so the sweep arms no spare-create fault
-// that could reach this wait. Withdraw it, and fail a sequence on this
-// refusal as on any other, if the sweep ever wants a pool that is short
-// to count as a divergence.
+// can read the pool's own word is here. The sweep arms no spare-create
+// fault that could reach these waits. Withdraw it, and fail a sequence on
+// this refusal as on any other, if the sweep ever wants a pool that is
+// short to count as a divergence, or if another caller needs the check.
 func atCapacity(err error) bool {
 	var ns *core.NoSpaceError
 	return errors.As(err, &ns) && ns.Limit == core.LimitSpare
