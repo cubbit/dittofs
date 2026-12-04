@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"time"
 
 	"go.opentelemetry.io/otel/trace"
 
@@ -70,7 +71,15 @@ type Deps struct {
 	// installation's ID, the same on every node, and this node's ID,
 	// constant for the adapter's life.
 	Server Server
+	// Clock is the node's time, which a credential's end is judged on: an
+	// RPCSEC_GSS context's ticket and idle time, and each request's expired
+	// credential. nil: the host's. An adapter's timers and deadlines run on
+	// the host's whatever Clock is.
+	Clock Clock
 }
+
+// Clock is a source of the current time: the node's.
+type Clock interface{ Now() time.Time }
 
 // Server names a node to a client (RFC 21 section 3.3).
 type Server struct {

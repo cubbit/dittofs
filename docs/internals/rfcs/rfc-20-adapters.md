@@ -1136,7 +1136,15 @@ type Deps struct {
 		Installation [16]byte
 		Node         [16]byte
 	}
+	// Clock is the node's time, which a credential's end is judged on: an
+	// RPCSEC_GSS context's ticket and each request's expired credential
+	// (§4.4 step 2). nil is the host's. An adapter's timers and deadlines run
+	// on the host's whatever Clock is.
+	Clock Clock
 }
+
+// Clock is a source of the current time: the node's.
+type Clock interface{ Now() time.Time }
 
 // Loop is one watched loop (RFC 25 §3.5).
 type Loop interface {
@@ -2614,7 +2622,9 @@ type Invocation struct {
 	// count in its request sizes, returns the directory class's 64 KiB, or
 	// room where that is less (RFC 21 §6.3). Every other row ignores room and
 	// answers nil. core first calls it with Framer.MaxRecord's bytes less ReplyLen(h),
-	// and a compound's runner again with each member's room, before any
+	// for a call outside a compound the smaller of that cap and the reply
+	// pool's largest reply less it, and a compound's runner again with each
+	// member's room, before any
 	// member runs, and a third time with that room just before the member
 	// runs, when an error refuses that member alone, after the members before
 	// it ran (§4.3); so a count is only ever lowered.
@@ -2900,7 +2910,7 @@ tbl, r, err := stages.Router.Route(h, prev) // prev: the member before a related
 op := tbl.Ops[h.Op()]               // absent: not supported
 err = check(op, h, r)               // Versions, Needs (§4.2)
 inv, _, err := op.Decode(stages.Header.Args(rec, h), h.Version()) // err is the codec's own, which the pipeline wraps in ErrDecode; the bytes consumed matter to the compound runner only (below)
-n, _ := inv.Bound(r, maxRecord-stages.Header.ReplyLen(h)) // a compound's members are handed their own room (§4.3)
+n, _ := inv.Bound(r, min(maxRecord, replyRoom)-stages.Header.ReplyLen(h)) // replyRoom: the reply pool's largest reply; a compound's members are handed their own room (§4.3)
 err = reserveReply(ctx, n+stages.Header.ReplyLen(h)) // RFC 24 §3.3
 err = inv.Resolve(r)
 role := op.Role
