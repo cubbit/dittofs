@@ -14,8 +14,11 @@ Two captures live here:
 
 ```bash
 ../pcap-diff.sh --reference reference.pcap --candidate dittofs-krb5-sample.pcap \
-  --proto nfs --candidate-port 12049
+  --proto nfs --candidate-port 12049 --candidate-dissector rpc
 ```
+
+`--candidate-port` alone decodes the port as SMB: NFS needs
+`--candidate-dissector rpc`.
 
 Note the captures exercise different op sets (the reference is a focused
 `getfacl`/`setfacl`; the sample is a full mount+create flow), so a raw diff

@@ -53,6 +53,7 @@ suites:
       - test/common/known-failures_test.sh
       - test/nfs-mount/nfstest/parse-results_test.sh   # the grader the knfsd baseline keeps
       - test/pcap-corpus/normalize_test.sh     # the skeleton the wire diffs compare
+      - test/pcap-corpus/pcap-diff_test.sh     # a capture that cannot be read never diffs
       - test/scenarios/lib/slack_test.sh       # the Slack poster and its daily threads
       - python3 -m unittest bench.ditto.score_test  # the perf harness's own scoring and posture checks
       - scripts/hotfix_test.sh                 # hotfix.sh's version and branch checks

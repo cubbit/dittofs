@@ -45,14 +45,26 @@ command, tshark filter) so it is reproducible.
 
 ```bash
 # Compare a fresh DittoFS capture against the stored reference.
-# DittoFS uses non-standard ports, so pass --candidate-port for SMB/NFS.
 test/pcap-corpus/pcap-diff.sh \
   --reference test/pcap-corpus/kerberos/reference.pcap \
   --candidate /tmp/dittofs-krb.pcap \
   --proto kerberos --proto spnego
+
+# DittoFS uses non-standard ports, so pass --candidate-port for SMB and NFS.
+# The port is decoded as SMB (nbss) unless --candidate-dissector says
+# otherwise: NFS and MOUNT need rpc, or nothing of the candidate decodes.
+test/pcap-corpus/pcap-diff.sh \
+  --reference test/pcap-corpus/nfs3/reference.pcap \
+  --candidate /tmp/dittofs-nfs3.pcap \
+  --candidate-port 12049 --candidate-dissector rpc \
+  --proto rpc --proto nfs --proto mount
 ```
 
-Exit `0` = structurally identical, `1` = divergence (unified diff printed).
+Exit `0` = structurally identical, `1` = divergence (unified diff printed),
+`2` = a capture missing, `tshark` failing on one, or a capture with no field of
+the asked protocols. `--reference-port N`, repeatable, decodes a reference port
+that is not the well-known one (knfsd's `mountd`) with the same dissector, and
+`--skeleton-dir DIR` keeps both skeletons there.
 
 Cut one message out of a capture into a golden file the wire packages' tests
 read, with its framing stripped: `rpc` (RFC 5531's record mark; a record of

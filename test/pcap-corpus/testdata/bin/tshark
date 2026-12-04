@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# A tshark stand-in for the corpus scripts' tests, put first on PATH where
+# tshark is not installed. Each "capture" it is given is PDML already: it logs
+# its arguments and whether WIRESHARK_CONFIG_DIR is an empty directory to
+# $TSHARK_LOG, prints the -r file, and fails as tshark does on a truncated
+# capture when TSHARK_FAIL is set.
+cfg="unset"
+if [[ -n "${WIRESHARK_CONFIG_DIR:-}" ]]; then
+  cfg=used
+  [[ -d "$WIRESHARK_CONFIG_DIR" && -z "$(command ls -A "$WIRESHARK_CONFIG_DIR")" ]] && cfg=empty
+fi
+printf '%s|%s\n' "$cfg" "$*" >>"${TSHARK_LOG:-/dev/null}"
+while [[ $# -gt 0 && "$1" != -r ]]; do shift; done
+cat "$2"
+if [[ -n "${TSHARK_FAIL:-}" ]]; then
+  echo "tshark: the file appears to have been cut short" >&2
+  exit 2
+fi
