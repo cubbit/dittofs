@@ -1522,9 +1522,17 @@ func TestEdge_RecordsWithoutBytesAtMaximum(t *testing.T) {
 	write(t, f.Share(0), journaltest.File(12), 0, pattern("deleted", 64<<10))
 	ws := fillUntilRefused(t, f, []int{0, 1}, 0, chunk)
 	h0, h1 := f.Share(0), f.Share(1)
-	fillTails(t, []*journal.Handle{h0, h1}, 20, func(err error) {
-		wantNoSpace(t, err, journal.LimitJournal, "a small write at the journal's maximum")
-	})
+	// Tail writes refuse per stream once their own stream's active is too
+	// full for them, so one batch of eight packs only the roomier active
+	// the placement gathers it on, leaving the other's leftover. A second
+	// batch then places on that other stream — the first made it the
+	// roomiest left — and packs it too, so no active holds room even for a
+	// header-only record and the records below must roll.
+	for _, first := range []int{20, 28} {
+		fillTails(t, []*journal.Handle{h0, h1}, first, func(err error) {
+			wantNoSpace(t, err, journal.LimitJournal, "a small write at the journal's maximum")
+		})
+	}
 	s := f.J.Stats()
 	atCapacity(t, s)
 	draws := s.Counters.HeadroomDraws

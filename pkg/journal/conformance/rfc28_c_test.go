@@ -457,10 +457,16 @@ func TestRFC28C_Rebuild(t *testing.T) {
 // the generation raised, the file is told once by its Sync, and the file is
 // not wedged, a later Sync of it reporting nothing.
 func TestRFC28C_AFailedWindowAtTheMaximumIsFailedWhole(t *testing.T) {
+	// The fill runs through the casualty file itself, so the record the
+	// failed window costs shares its placement: a second file's first
+	// interest takes the other stream — the only stream with room a
+	// never-taken one reads — and there is no spare for its segment at the
+	// maximum, when the row's premise needs the record in the filled
+	// stream's own active tail.
 	g := journaltest.NewUnwatched(t)
-	filled := fillUntilRefused(t, g, []int{1}, 2, 256<<10)
+	filled := fillUntilRefused(t, g, []int{0}, 0, 256<<10)
 	for _, w := range filled {
-		syncFiles(t, g.Share(1), w.id)
+		syncFiles(t, g.Share(0), w.id)
 	}
 	if s := g.J.Stats(); s.UsedBytes != s.MaxBytes {
 		t.Fatalf("UsedBytes = %d of the maximum %d, want the journal refusing at exactly it", s.UsedBytes, s.MaxBytes)
@@ -469,7 +475,10 @@ func TestRFC28C_AFailedWindowAtTheMaximumIsFailedWhole(t *testing.T) {
 	// The record lands in the active segment's free tail: the only place a
 	// write still fits at the maximum, and a place a failed sync leaves
 	// stranded behind a segment whose resolution needs a new one.
-	r := writeRec(t, g, 0, 0, 4<<20, 64<<10)
+	// The record sits far past every extent the fill wrote, so its offset
+	// belongs to the record alone and a whole-window loss leaves it missing
+	// rather than falling back to the superseded bytes of the fill below.
+	r := writeRec(t, g, 0, 0, 1<<40, 64<<10)
 	before := g.J.Stats().LossGeneration
 	g.FailNext(kit.OpSync, "*.seg", 1)
 	synced := make(chan error, 1)

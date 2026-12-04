@@ -562,15 +562,23 @@ func TestRFC28A_UnprovenTailVerifiedAtOpen(t *testing.T) {
 	// At the maximum: the re-append draws on the repack reserve, never on a
 	// share's limit, so the open succeeds. The fills are synced, so B is the
 	// only record the open has to re-append.
+	//
+	// The fills run through A and B's own file, superseding their offsets
+	// last: the placement puts the first file on one stream and every other
+	// file's first interest on the other, so filling a second file would
+	// take that other stream and spend the opening spare its first roll
+	// holds back — the one spare the exhausted journal has left for this
+	// open's re-append. One file, filled, synced and then written with A and
+	// B, keeps the whole journal on the one stream and the spare standing.
 	g := journaltest.NewUnwatched(t)
-	u = writeUnproven(t, g)
 	filled := map[journal.FileID]bool{}
-	for _, w := range fillUntilRefused(t, g, []int{1}, 2, 256<<10) {
+	for _, w := range fillUntilRefused(t, g, []int{0}, 0, 256<<10) {
 		filled[w.id] = true
 	}
 	for id := range filled {
-		syncFiles(t, g.Share(1), id)
+		syncFiles(t, g.Share(0), id)
 	}
+	u = writeUnproven(t, g)
 	g.Drop(kit.OpSync, u.name)
 	g.Kill()
 	g.Seam.SetFault(nil)
