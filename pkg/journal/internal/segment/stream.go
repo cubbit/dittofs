@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -1490,8 +1489,11 @@ func (s *Stream) roll(hasPayload bool, r Roll, opening bool) (err error) {
 	// decision: the entries keep their capacity across the roll, so the
 	// completions of the new segment append under appendMu without regrowing
 	// the slice from nothing — a regrowth copies every entry so far under the
-	// lock, once per doubling, each segment. The seal cloned the entries
-	// before this reset, so nothing aliases the reused array. The array is
+	// lock, once per doubling, each segment. The seal may read the entries
+	// from this array as it orders them — sealSortedEntries hands it over
+	// without a clone when it already ascends — but it returns before a
+	// successor installs, so the footer's bytes are written by the time the
+	// reset recycles the array. The array is
 	// kept only when the ended segment held no more records than a segment of
 	// the smallest pooled record class can, cap >> minRecordClass: every
 	// record of a 4 KiB or larger write is bigger than 1<<minRecordClass, so a
@@ -1970,14 +1972,17 @@ func (s *Stream) sealLocked(early bool) (SealResult, error) {
 	}
 
 	// The marker sits at the stream's next free slot: every record below it
-	// has completed. The entries are cloned and sorted, for the footer's
-	// reader takes them ascending by offset while the stream kept them in
-	// completion order. The id and the ref are the pair the seal read
-	// before the drain's park — the same segment it took, whose ref the
-	// close racing the park may already have cleared from the stream.
+	// has completed. The entries are ordered for the footer's reader — it
+	// takes them ascending by offset while the stream kept them in
+	// completion order — by sealSortedEntries, which hands the stream's own
+	// slice over when it is already ascending: the drain has every append
+	// out, and the successor installs only once this seal returned, so
+	// nothing reads or refills the slice until the footer's bytes are
+	// written. The id and the ref are the pair the seal read before the
+	// drain's park — the same segment it took, whose ref the close racing
+	// the park may already have cleared from the stream.
 	marker := s.next
-	entries := slices.Clone(s.entries)
-	sortSealEntries(entries)
+	entries := sealSortedEntries(s.entries)
 	id, ref := sealedID, sealedRef
 	s.appendMu.Unlock()
 
