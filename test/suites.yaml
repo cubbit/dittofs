@@ -157,6 +157,10 @@ suites:
       # under -race.
       remote-allocs:
         cmd: go test -timeout=5m -run=^TestAllocs ./internal/node/content/ ./pkg/remote/codec/
+      # The filesystem service's payload allocation gate, which skips under -race and -short:
+      # a Write and a Read of 1 MiB allocate as many objects as of 4 KiB (RFC 17 §8).
+      vfs-allocs:
+        cmd: go test -timeout=5m -run=^TestAllocs ./internal/vfs/
       # The architecture rules, the CLI reference check and the scan for environment names the
       # start refuses read the whole module, so a change anywhere can break them, and the OpenAPI
       # document check reads openapi.json, a file that is no Go package's; with no {packages},
@@ -856,13 +860,14 @@ suites:
     timeout: { test: 120m, cell: 130m }
     options:
       # Every benchmark for one iteration at the small scale, on every pull request, so a change
-      # that breaks one, or makes a call it times err, fails a run rather than only a manual one.
+      # that breaks one, or makes a call it times err, fails a run rather than only a manual one;
+      # then admission's, BenchmarkAdmissionCallers, over its own fixture in ./internal/vfs/.
       # The cell's own directory is the device: the figures are not read, only the checks.
       # decision: non-blocking on pull requests, as settings-scan-smoke is: a hosted runner's
       # time for the composition has not settled yet. Make it blocking once it has.
       smoke:
         cmd:
-          - { sh: 'go test -count=1 -benchtime=1x -timeout=20m -tags=vfs_load -run ^$ -bench . ./internal/vfs/integration/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; test $s -ne 0 || grep -q ^Benchmark {out}/bench.txt || { echo "no benchmark ran" >&2; exit 2; }; exit $s' }
+          - { sh: 'go test -count=1 -benchtime=1x -timeout=20m -tags=vfs_load -run ^$ -bench . ./internal/vfs/integration/ > {out}/bench.txt; s=$?; go test -count=1 -benchtime=1x -timeout=5m -run ^$ -bench ^BenchmarkAdmissionCallers$ ./internal/vfs/ >> {out}/bench.txt || s=1; cat {out}/bench.txt; test $s -ne 0 || grep -q ^BenchmarkAdmissionCallers {out}/bench.txt || { echo "no admission benchmark ran" >&2; exit 2; }; test $s -ne 0 || grep -q ^BenchmarkRecall {out}/bench.txt || { echo "no benchmark of the composition ran" >&2; exit 2; }; exit $s' }
         env: { DITTOFS_BENCH_DIR: "{out}", DITTOFS_STRESS_SCALE: small }
         tier: pr
         blocking: { pr: false }
@@ -876,7 +881,7 @@ suites:
       # drive, which its owner is to confirm, as journal-bench-data's was.
       nightly:
         cmd: test/vfs/bench-data.sh {test} {out}
-        tests: [ops]
+        tests: [ops, recall, admission]
         env: { DITTOFS_BENCH_DIR: /srv/perf/data/vfs-bench }
         metrics: go-bench
         tier: nightly

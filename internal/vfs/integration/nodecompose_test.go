@@ -78,6 +78,10 @@ type nodeParams struct {
 	// clients is how many users are made, each granted read and write on
 	// the share and handed back as a call.
 	clients int
+	// clock is the node's clock, read by the journal, the store, open state,
+	// the engine and the filesystem; nil is the wall clock, as dfs start
+	// builds it.
+	clock engine.Clock
 }
 
 // nodeComposition is the filesystem service composed as node.New and the
@@ -112,7 +116,10 @@ type nodeComposition struct {
 func composeNode(tb testing.TB, base string, p nodeParams) *nodeComposition {
 	tb.Helper()
 	ctx := tb.Context()
-	clock := newWallClock()
+	var clock engine.Clock = newWallClock()
+	if p.clock != nil {
+		clock = p.clock
+	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 
 	jopts := []journal.Option{journal.WithSettings(p.journal)}
