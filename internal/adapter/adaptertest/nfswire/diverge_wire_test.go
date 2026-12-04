@@ -15,7 +15,6 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
 	"github.com/cubbit/dittofs/internal/node/nodetest"
 	"github.com/cubbit/dittofs/pkg/adapter/settings"
-	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 )
 
@@ -223,7 +222,7 @@ func nodeReady(t *testing.T, h *nodetest.Harness) uint16 {
 		t.Fatalf("read the counters: %v", err)
 	}
 	for bound := time.Now().Add(reconcileStall); ; {
-		port := servingPort(t, h, c)
+		port := servingPort(t, h, c.Settings, c.ShareList, c.Principals)
 		spares := journalSpares(t, h)
 		if port != 0 && spares >= nodetest.JournalSpares {
 			return port
@@ -239,14 +238,15 @@ func nodeReady(t *testing.T, h *nodetest.Harness) uint16 {
 
 // servingPort is the TCP port the node's status record shows its NFS
 // adapter serving on, once the record shows it reconciled through the
-// counters c, and zero before.
-func servingPort(t *testing.T, h *nodetest.Harness, c metadata.Counters) uint16 {
+// settings generation, share list version and principals generation given,
+// and zero before.
+func servingPort(t *testing.T, h *nodetest.Harness, settings, shareList, principals uint64) uint16 {
 	t.Helper()
 	for st, err := range h.Store().Nodes().NodeStatuses(t.Context(), entity.NodeID{}) {
 		if err != nil {
 			t.Fatalf("read the node's status: %v", err)
 		}
-		if st.Node != h.NodeID() || st.Settings < c.Settings || st.ShareList < c.ShareList || st.Principals < c.Principals {
+		if st.Node != h.NodeID() || st.Settings < settings || st.ShareList < shareList || st.Principals < principals {
 			continue
 		}
 		for _, a := range st.Adapters {
