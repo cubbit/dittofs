@@ -277,7 +277,7 @@ type tableSeries struct {
 	result                                int             // a member's result head, as its EncodeResult writes it; 0 off a Members
 	chains                                map[uint32]Call // by operation code
 	heldRequests, heldBytes, holdRefusals adder
-	shortened                             adder                  // a compound's members whose bound their room lowered
+	shortened                             adder                  // a compound's members whose bound their room, or the session's reply size, lowered
 	panics                                map[uint32]adder       // by operation code
 	panicLines                            map[uint32]*frameLines // by operation code
 	names                                 map[uint32]string      // the request span's name, by operation code
@@ -300,7 +300,7 @@ func (t *tableSeries) holdRefused()     { t.holdRefusals.Add(1) }
 func (s *protocolSeries) split(r split) { s.splits[r].Add(1) }
 
 // readsShortened counts n members of a compound whose bound their room, or the
-// session's reply size, lowered: its reads answered short (§4.3).
+// session's reply size, lowered, whether or not they then answer short (§4.3).
 func (t *tableSeries) readsShortened(n int) { t.shortened.Add(float64(n)) }
 
 // panicked counts op's panic. An op outside the table counts nothing: a

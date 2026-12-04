@@ -315,6 +315,12 @@ func TestAReadShortenedAtItsThirdAskIsCountedOnce(t *testing.T) {
 				bound := inv.Bound
 				inv.Bound = func(r *core.Request, room int) (int, error) {
 					n, err := bound(r, room)
+					if asks >= len(tc.drops) {
+						t.Errorf("the hook was asked more than %d times", len(tc.drops))
+
+						return n, err
+					}
+
 					n -= tc.drops[asks]
 					asks++
 
