@@ -182,7 +182,7 @@ type part struct {
 // covering lookup's answer is the committed end of file.
 func (e *Engine) resolve(ctx context.Context, s entity.ShareID, f entity.FileID, m journal.Extent, ops []pendingOp, asOf entity.JournalVersion) ([]part, error) {
 	end := m.Off + m.Len
-	a := allocation{eof: math.MaxInt64}
+	a := allocation{eof: math.MaxInt64, lo: m.Off, hi: end}
 	var applied entity.JournalVersion
 	var spans []entity.Span
 	covered := m.Off
