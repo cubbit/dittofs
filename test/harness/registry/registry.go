@@ -41,6 +41,12 @@ var ToolDirs = map[string]string{"cthon04": "share/cthon04", "nfstest": ".", "pj
 // special/op_chmod is where the server's handling of that write stays visible.
 var ToolCopies = []string{"cthon04"}
 
+// BinPackages maps each program a suite may name as {bin}/NAME to the Go
+// package dt builds into {bin} for it. A root suite's commands all run under
+// sudo, so a program of the checkout other than dfs and dfsctl is built as the
+// user before the commands run, never by root.
+var BinPackages = map[string]string{"dfs": "./cmd/dfs", "dfsctl": "./cmd/dfsctl", "fsfuzz": "./test/fsfuzz/cmd/fsfuzz"}
+
 // Registry is the whole file.
 type Registry struct {
 	Version  int                 `yaml:"version"`
