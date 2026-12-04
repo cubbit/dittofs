@@ -322,15 +322,50 @@ func TestRFC8A_StartSkipsAnUnreadFileTheStoreNoLongerHolds(t *testing.T) {
 	}
 }
 
-// Close ends the retry of a skipped file that is still waiting: the stop
-// returns, and the fixture's leak check finds no goroutine left once the test
-// ends.
+// Close waits for the retry of a skipped file that is inside its step 3: the
+// store read the re-run makes first is held, and does not end on the retry's
+// cancellation, Close is called, and it does not return until the read is
+// released, so no re-run outlives the engine it runs in.
 func TestRFC8A_CloseJoinsTheRetryOfASkippedFile(t *testing.T) {
 	u := restartWithUnreadRecord(t)
 
 	refusesRead(t, u.f, u.heldID, "the skipped file")
 
-	u.f.Restart()
+	u.f.HealReads()
 
-	refusesRead(t, u.f, u.heldID, "the file a clean restart skips again")
+	entered, release := u.f.HoldNextApplied()
+
+	// The clock moves until the retry's read reaches the store: a tick before
+	// the retry has armed its timer is replaced by the next.
+	advanceUntil(t, u.f, "the re-run's read reaching the store", func() bool {
+		select {
+		case <-entered:
+			return true
+		default:
+			return false
+		}
+	})
+
+	closed := make(chan error, 1)
+
+	go func() { closed <- u.f.E.Close(t.Context()) }()
+
+	// No clock reaches the join: a bounded wait is the assertion that Close does
+	// not return while the re-run is inside its read.
+	select {
+	case err := <-closed:
+		t.Fatalf("Close returned %v while the retry of a skipped file was inside its read, want it waiting for the retry", err)
+	case <-time.After(heldWait):
+	}
+
+	release()
+
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Errorf("Close after the retry's read was released: %v", err)
+		}
+	case <-time.After(30 * time.Second): // backstop: the release lets the retry end, so Close returns at once
+		t.Fatal("Close did not return within 30s of the retry's read being released")
+	}
 }
