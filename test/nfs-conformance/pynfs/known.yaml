@@ -5,7 +5,8 @@
 # no epic owns the area; the burn-down replaces it with a defect's own issue when it files one.
 # The skips pynfs makes itself come from its source at the pinned commit: the tests whose
 # flags the run's selection doesn't name, and those whose dependency fails. A run that names no
-# tests selects all, delegations at minor 0 without REBT8, and courteous at minor 1.
+# tests selects all, delegations and writedelegations at minor 0 without REBT8, and courteous
+# at minor 1.
 # RFC 21 §13 "Tests expected to fail", by name, each citing the section whose decision fails it.
 - test: DELEG*
   status: fail
@@ -44,24 +45,6 @@
   category: env
   reason: 'pynfs omits it: the reboot tests'' flags (reboot) don''t include all, which the run selects, and the run excludes REBT8, which delegations names; each needs the server restarted while it runs, and no suite runs them yet (RFC 21 §13, suites)'
   where: {minor: ["0", "1"]}
-- test: DELEG11
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'No delegations to NFSv4.0 clients (RFC 21 §5.3). pynfs omits it: the write delegation tests'' flags (writedelegations) don''t include all or delegations, which the run selects'
-  where: {minor: ["0"]}
-- test: DELEG12
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'No delegations to NFSv4.0 clients (RFC 21 §5.3). pynfs omits it: the write delegation tests'' flags (writedelegations) don''t include all or delegations, which the run selects'
-  where: {minor: ["0"]}
-- test: DELEG13?
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'No delegations to NFSv4.0 clients (RFC 21 §5.3). pynfs omits it: the write delegation tests'' flags (writedelegations) don''t include all or delegations, which the run selects'
-  where: {minor: ["0"]}
 - test: GSS*
   status: skip
   fix: wontfix

@@ -642,13 +642,14 @@ suites:
   pynfs:
     format: junit
     # A run that names no tests selects all, and the flags all leaves out whose tests RFC 21 §13
-    # expects to fail, so they fail by decision rather than being skipped: delegations in the
-    # nfs4.0 tree, courteous in the nfs4.1 one. Each tree refuses the other's flag. A leading no
-    # excludes a code: REBT8, a delegation test, needs the server restarted while it runs.
+    # expects to fail, so they fail by decision rather than being skipped: delegations and
+    # writedelegations in the nfs4.0 tree, courteous in the nfs4.1 one. Each tree refuses the
+    # other's flags. A leading no excludes a code: REBT8, a delegation test, needs the server
+    # restarted while it runs.
     cmd:
       sh: >-
         set -- {names}; if [ "$*" = all ]; then case {minor} in
-        0) set -- all delegations noREBT8 ;; 1) set -- all courteous ;; esac; fi;
+        0) set -- all delegations writedelegations noREBT8 ;; 1) set -- all courteous ;; esac; fi;
         exec {tools}/pynfs/bin/pynfs-4.{minor} {server}:{nfs-port}/export --minorversion {minor}
         --security sys --uid 0 --gid 0 --rundeps --maketree --xml {out}/junit.xml "$@"
     names: all                          # what {names} holds when a run names no tests

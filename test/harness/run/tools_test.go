@@ -300,7 +300,7 @@ func TestRegistryNamesItsTools(t *testing.T) {
 			}
 			minor := c.Matrix["minor"]
 			selections := []struct{ names, want string }{
-				{c.Unit.Names, map[string]string{"0": "all delegations noREBT8", "1": "all courteous"}[minor]},
+				{c.Unit.Names, map[string]string{"0": "all delegations writedelegations noREBT8", "1": "all courteous"}[minor]},
 				{"LOCK1 OPEN2", "LOCK1 OPEN2"},
 			}
 			for _, sel := range selections {
