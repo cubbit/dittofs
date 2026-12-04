@@ -213,7 +213,7 @@ func (n *joinNode) ticket(t *testing.T, krb5Conf, spn string) {
 	t.Helper()
 	cl := adLogin(t, krb5Conf, adUserAlice, adUserPass)
 	tkt, key := adTicket(t, cl, spn)
-	b, _ := adAPReq(t, cl, tkt, key)
+	b, _ := adAPReq(t, cl, tkt, key, true)
 	_, err := n.s.SignIn(context.Background(), pid.SignInStep{Kerberos: b, Service: pid.ServiceCIFS, Transport: pid.TransportSMB,
 		Client: netip.MustParseAddr("192.0.2.51")})
 	if err != nil || n.logons.last() != "ok" {

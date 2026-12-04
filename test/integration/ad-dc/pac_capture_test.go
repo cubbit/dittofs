@@ -17,6 +17,7 @@ import (
 	krb5config "github.com/jcmturner/gokrb5/v8/config"
 	"github.com/jcmturner/gokrb5/v8/credentials"
 	"github.com/jcmturner/gokrb5/v8/iana/adtype"
+	"github.com/jcmturner/gokrb5/v8/iana/flags"
 	"github.com/jcmturner/gokrb5/v8/keytab"
 	"github.com/jcmturner/gokrb5/v8/messages"
 	"github.com/jcmturner/gokrb5/v8/types"
@@ -171,7 +172,7 @@ func aliceAPReq(t *testing.T, dcIP string, kt *keytab.Keytab) ([]byte, time.Time
 	if err := tkt.DecryptEncPart(kt, nil); err != nil {
 		t.Fatalf("decrypt alice's %s ticket under the service keytab: %v", adSMBSPNShort, err)
 	}
-	return adAPReq(t, cl, tkt, key)
+	return adAPReq(t, cl, tkt, key, true)
 }
 
 // adLogin signs name in with password through gokrb5's client, under the
@@ -201,8 +202,10 @@ func adTicket(t *testing.T, cl *client.Client, spn string) (messages.Ticket, typ
 }
 
 // adAPReq is cl's AP-REQ presenting tkt with a fresh authenticator, and the
-// authenticator's time.
-func adAPReq(t *testing.T, cl *client.Client, tkt messages.Ticket, key types.EncryptionKey) ([]byte, time.Time) {
+// authenticator's time. With mutual it sets mutual-required, as an SMB client
+// does, so the acceptor answers with an AP-REP; without it the acceptor sends
+// none.
+func adAPReq(t *testing.T, cl *client.Client, tkt messages.Ticket, key types.EncryptionKey, mutual bool) ([]byte, time.Time) {
 	t.Helper()
 	auth, err := types.NewAuthenticator(cl.Credentials.Domain(), cl.Credentials.CName())
 	if err != nil {
@@ -211,6 +214,9 @@ func adAPReq(t *testing.T, cl *client.Client, tkt messages.Ticket, key types.Enc
 	req, err := messages.NewAPReq(tkt, key, auth)
 	if err != nil {
 		t.Fatalf("%s's AP-REQ: %v", cl.Credentials.UserName(), err)
+	}
+	if mutual {
+		types.SetFlag(&req.APOptions, flags.APOptionMutualRequired)
 	}
 	b, err := req.Marshal()
 	if err != nil {
