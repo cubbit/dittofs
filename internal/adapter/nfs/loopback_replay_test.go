@@ -1620,23 +1620,27 @@ func TestTheAuxiliaryProgramsAndAnUncacheableRowAreNeverCached(t *testing.T) {
 // does, is the fault at the session level; before it, it lacks the session first.
 func TestACompoundStartsAtItsMinorVersionsLevel(t *testing.T) {
 	const (
-		needsSession = 60
-		needsTree    = 73
 		notInSession = 10071
 		fault        = 10006
 	)
 
+	var needsSession, needsTree uint32 // the free codes the stand-in members take
+
 	_, _, srv := replaying(t, allVersions, func(s *replayShape) {
-		for code, needs := range map[uint32]core.Needs{
-			needsSession: core.NeedsSession,
-			needsTree:    core.NeedsTree,
+		for _, m := range []struct {
+			code  *uint32
+			needs core.Needs
+		}{
+			{&needsSession, core.NeedsSession},
+			{&needsTree, core.NeedsTree},
 		} {
-			row := core.Row(0, "level", needs,
+			row := core.Row(0, "level", m.needs,
 				func(context.Context, *core.Request, void) (void, error) {
 					return void{}, nil
 				})
 			row.Versions = core.Range{First: 0, Last: 2}
-			s.member(code, row)
+			*m.code = s.free()
+			s.member(*m.code, row)
 		}
 	})
 	c := client(t, serving(t, srv))

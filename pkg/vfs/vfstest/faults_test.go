@@ -335,8 +335,20 @@ func TestHoldEndsWithTheCallsContext(t *testing.T) {
 }
 
 // filled is a Service whose Read fills dst with its offsets and answers all
-// of it, at the end; every other call is Null's.
+// of it, at the end, and whose Copy answers every byte of its extents copied
+// under copiedVerifier; every other call is Null's.
 type filled struct{ vfstest.Null }
+
+// copiedVerifier is the verifier filled's Copy answers.
+var copiedVerifier = vfs.Verifier{1, 2, 3, 4, 5, 6, 7, 8}
+
+func (filled) Copy(_ context.Context, _ vfs.Call, a vfs.CopyArgs) (vfs.CopyResult, error) {
+	var n int64
+	for _, x := range a.Extents {
+		n += x.Len
+	}
+	return vfs.CopyResult{N: n, Verifier: copiedVerifier}, nil
+}
 
 func (filled) Read(_ context.Context, _ vfs.Call, _ vfs.OpenRef, _ int64, dst []byte) (int, bool, error) {
 	for i := range dst {
@@ -471,5 +483,44 @@ func TestHoldEndsInAnArmedAnswerOrError(t *testing.T) {
 				t.Error("the held Renew reached inner, want the armed answer in its place")
 			}
 		})
+	}
+}
+
+// A torn Copy reaches inner and answers at most n of the bytes inner copied,
+// inner's verifier kept, with the tear's error, nil for the short count a copy
+// ended at its deadline answers; the Copy after it passes through whole. A
+// Copy inner refuses answers the refusal.
+func TestTearCutsACopysCount(t *testing.T) {
+	const copied = 8 // the bytes the extent below asks filled to copy
+	extent := vfs.CopyArgs{Extents: []vfs.Extent{{Len: copied}}}
+	for _, c := range []struct {
+		name  string
+		n     int
+		err   error
+		wantN int64
+	}{
+		{"short of the copy, at its deadline", 3, nil, 3},
+		{"short of the copy, failing after", 3, errFault, 3},
+		{"past the copy", 100, nil, copied},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := vfstest.Faults(filled{})
+			s.Tear(vfs.OpCopy, c.n, c.err)
+			r, err := s.Copy(t.Context(), vfs.Call{}, extent)
+			if r.N != c.wantN || r.Verifier != copiedVerifier || err != c.err {
+				t.Errorf("the torn Copy answered %d, verifier %x, %v; want %d, inner's verifier %x, %v", r.N, r.Verifier, err, c.wantN, copiedVerifier, c.err)
+			}
+			if r, err := s.Copy(t.Context(), vfs.Call{}, extent); r.N != copied || err != nil {
+				t.Errorf("the Copy after it answered %d, %v; want %d, nil", r.N, err, copied)
+			}
+		})
+	}
+
+	inner := vfstest.Faults(filled{})
+	inner.Fail(vfs.OpCopy, vfs.ErrAccess)
+	s := vfstest.Faults(inner)
+	s.Tear(vfs.OpCopy, 3, nil)
+	if r, err := s.Copy(t.Context(), vfs.Call{}, extent); r.N != 0 || err != vfs.ErrAccess {
+		t.Errorf("a torn Copy inner refuses answered %d, %v; want 0, inner's refusal", r.N, err)
 	}
 }

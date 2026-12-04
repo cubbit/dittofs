@@ -35,8 +35,9 @@ var _ vfs.Service = (*FaultService)(nil)
 
 // Faults is a Service that passes every call to inner, arguments and results
 // unchanged, until a test arms a fault: Fail answers a call an error in
-// inner's place, Tear cuts a Read's answer short, Hold keeps a call until the
-// test releases it, and the Answer cues give a call a result in inner's place.
+// inner's place, Tear cuts a Read's or a Copy's answer short, Hold keeps a call
+// until the test releases it, and the Answer cues give a call a result in
+// inner's place.
 // Each fault fires once, on the next call of its method, and every other call
 // passes through, so inner serves exactly the calls no fault answered. Where
 // several faults are armed on one method, the one armed first fires on its
@@ -55,20 +56,24 @@ func (f *FaultService) Fail(op vfs.Op, err error) {
 	f.arm(&fault{op: op, err: err})
 }
 
-// Tear makes the next call of op, which must be Read, reach inner and answer
-// at most the first n bytes of inner's answer, not at the end, and err in
-// place of inner's nil: a read whose chunk after those bytes failed. A call
-// inner refuses answers inner's refusal. Tear on any other method panics, as
-// no other answer is bytes.
+// Tear makes the next call of op, which must be Read or Copy, reach inner and
+// answer at most the first n bytes of inner's answer, and err in place of
+// inner's nil. A torn Read is not at the end: a read whose chunk after those
+// bytes failed. A torn Copy keeps inner's verifier and WCC, and inner has
+// written every byte it copied, past n too: only the count answered is short,
+// where a real short copy leaves the rest unwritten. A nil err so answers the
+// short count the service answers a copy ended at its deadline. A call inner
+// refuses answers inner's refusal.
+// Tear on any other method panics, as no other answer is a count of bytes.
 func (f *FaultService) Tear(op vfs.Op, n int, err error) {
-	if op != vfs.OpRead {
-		panic("vfstest: Tear of " + op.String() + ", whose answer is no bytes")
+	if op != vfs.OpRead && op != vfs.OpCopy {
+		panic("vfstest: Tear of " + op.String() + ", whose answer is no count of bytes")
 	}
 	f.arm(&fault{op: op, err: &tear{n: n, err: err}})
 }
 
-// tear is the error a torn Read's fault fires with: the bytes to keep and the
-// error to answer after them.
+// tear is the error a torn Read's or Copy's fault fires with: the bytes to
+// keep and the error to answer after them.
 type tear struct {
 	n   int
 	err error
@@ -528,7 +533,16 @@ func (f *FaultService) Seek(ctx context.Context, c vfs.Call, ref vfs.OpenRef, of
 
 func (f *FaultService) Copy(ctx context.Context, c vfs.Call, a vfs.CopyArgs) (vfs.CopyResult, error) {
 	if err := f.at(ctx, vfs.OpCopy); err != nil {
-		return vfs.CopyResult{}, err
+		t, ok := err.(*tear)
+		if !ok {
+			return vfs.CopyResult{}, err
+		}
+		r, err := f.inner.Copy(ctx, c, a)
+		if err != nil {
+			return r, err
+		}
+		r.N = min(r.N, int64(t.n))
+		return r, t.err
 	}
 	return f.inner.Copy(ctx, c, a)
 }

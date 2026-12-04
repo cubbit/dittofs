@@ -418,12 +418,12 @@ func TestSeekAndDeallocateOnAFileWithNoContent(t *testing.T) {
 	}
 }
 
-// SEEK and DEALLOCATE are rows of NFSv4.2 alone, so their codes under NFSv4.0
-// and NFSv4.1 are refused by their rows' versions and answered as ILLEGAL;
-// each needs the current filehandle and is refused while draining, and
-// neither is cacheable, since SEQUENCE's row, which runs before either,
-// already hands the compound to the slot (RFC 7862 section 15, RFC 21 section
-// 11.5, RFC 20 section 4.7).
+// SEEK, DEALLOCATE, COPY and CLONE are rows of NFSv4.2 alone, so their codes
+// under NFSv4.0 and NFSv4.1 are refused by their rows' versions and answered
+// as ILLEGAL; each needs the current filehandle and is refused while
+// draining, and none is cacheable, since SEQUENCE's row, which runs before
+// each, already hands the compound to the slot (RFC 7862 section 15, RFC 21
+// section 11.5, RFC 20 section 4.7).
 func TestTheHoleRowsColumns(t *testing.T) {
 	members := Table(&Handlers{}).Ops[wire.ProcCompound].Members
 	for _, c := range []struct {
@@ -432,6 +432,8 @@ func TestTheHoleRowsColumns(t *testing.T) {
 	}{
 		{codeSeek, "SEEK"},
 		{codeDeallocate, "DEALLOCATE"},
+		{codeCopy, "COPY"},
+		{codeClone, "CLONE"},
 	} {
 		op := members.Ops[c.code]
 		if op == nil {

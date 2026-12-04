@@ -56,15 +56,15 @@ func errorLines(t *testing.T) []errorLine {
 }
 
 // Each error the file-handle, name, attribute, I/O, OPEN, CLOSE, OPEN_CONFIRM
-// and OPEN_DOWNGRADE operations, NFSv4.2's SEEK and DEALLOCATE among them, and
-// READDIR meet, the operations this server does not serve, and each open-state
-// error, is answered, under each of NFSv4.0, NFSv4.1 and NFSv4.2 that defines
-// the operation, by the status the golden table gives it, RFC 21 section
-// 11.5's row: the members' table maps it so, and a service error injected on
-// the call an operation is due is answered so, with nothing past the status
-// but SETATTR's empty attrsset, a mutating call made and refused; an error
-// listed for every operation is mapped with none (RFC 21 section 11.6, RFC 20
-// section 4.5).
+// and OPEN_DOWNGRADE operations, NFSv4.2's SEEK, DEALLOCATE, COPY and CLONE
+// among them, and READDIR meet, the operations this server does not serve, and
+// each open-state error, is answered, under each of NFSv4.0, NFSv4.1 and
+// NFSv4.2 that defines the operation, by the status the golden table gives it,
+// RFC 21 section 11.5's row: the members' table maps it so, and a service error
+// injected on the call an operation is due is answered so, with nothing past
+// the status but SETATTR's empty attrsset, a mutating call made and refused; an
+// error listed for every operation is mapped with none (RFC 21 section 11.6,
+// RFC 20 section 4.5).
 func TestEachErrorHasItsRow(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	saved := newFile(t, rn, "saved", vfs.CreateArgs{Kind: vfs.CreateRegular})
@@ -128,6 +128,7 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"Quota(project)":      {&vfs.QuotaError{Scope: vfs.QuotaProject}, true},
 		"Quota(user)":         {&vfs.QuotaError{Scope: vfs.QuotaUser}, true},
 		"Quota(group)":        {&vfs.QuotaError{Scope: vfs.QuotaGroup}, true},
+		"Cross(namespace)":    {&vfs.CrossError{Kind: vfs.CrossNamespace}, true},
 		"not-supp":            {errNotSupp, false},
 		"ErrDeletePending":    {vfs.ErrDeletePending, true},
 		"Delay(capacity)":     {&vfs.Delay{Cause: vfs.DelayCapacity}, true},
@@ -189,6 +190,8 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"CLOSE":           {codeClose, vfs.OpClose, closeArgsOf(1, anOpen), rn.Mem.Store.Root, nil, nil},
 		"OPEN_CONFIRM":    {codeOpenConfirm, vfs.OpConfirmOpen, confirmArgsOf(anOpen, 1), rn.Mem.Store.Root, nil, nil},
 		"OPEN_DOWNGRADE":  {codeOpenDowngrade, vfs.OpDowngrade, downgradeArgsOf(anOpen, 1, accessRead, denyNone), rn.Mem.Store.Root, nil, nil},
+		"COPY":            {codeCopy, vfs.OpCopy, copyArgsOf(anonymous, anonymous, 0, 0, 1), rn.Mem.Store.Root, nil, rn.Mem.Store.Root},
+		"CLONE":           {codeClone, vfs.OpClone, cloneArgsOf(anonymous, anonymous, 0, 0, 1), rn.Mem.Store.Root, nil, rn.Mem.Store.Root},
 		"OPENATTR":        {code: codeOpenAttr},
 		"DELEGPURGE":      {code: codeDelegPurge},
 		"SET_SSV":         {code: codeSetSSV},
