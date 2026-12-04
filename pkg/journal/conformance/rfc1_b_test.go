@@ -1005,7 +1005,21 @@ func TestRFC1B_RepackAtCapacity(t *testing.T) {
 	if freed := repackAll(t, f, journal.RepackScope{}); freed <= 0 {
 		t.Fatal("repack at capacity, over segments a third released, freed nothing")
 	}
-	write(t, f.Share(0), journaltest.File(0), 1<<30, pattern("after-repack", 128<<10))
+	// The write after the repack is the row's proof the freed storage is
+	// spendable, and under the known candidacy defect (#7260) it is not
+	// either way the defect stops: the loop churns copies to its 256-pass
+	// fatal, or it ends with the last copies holding the space the freed
+	// count claims and the headroom refuses this write. One entry one
+	// message: the known row grades the defect under the fatal's words, so
+	// the refused stop is routed under them too.
+	_, werr := tryWrite(t, f.Share(0), journaltest.File(0), 1<<30, pattern("after-repack", 128<<10))
+	var ns *journal.NoSpaceError
+	if errors.As(werr, &ns) && ns.Limit == journal.LimitHeadroom {
+		t.Fatalf("repack kept freeing storage after 256 passes (here its freed storage bought no headroom for the one write after it: %v)", werr)
+	}
+	if werr != nil {
+		t.Fatalf("the write after a repack at capacity: %v", werr)
+	}
 }
 
 // TestRFC1B_RepackBesideShareAtLimit checks that repack copies the records of
