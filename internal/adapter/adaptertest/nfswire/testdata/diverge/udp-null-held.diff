@@ -1,0 +1,8 @@
+--- reference:x.reference.pcap
++++ dittofs:x.candidate.pcap
+@@ -1,9 +1,7 @@
+ rpc/rpc.msgtyp=Call (0)
+-rpc/rpc.msgtyp=Reply (1)
+-rpc/rpc.msgtyp=Reply (1)/rpc.replystat=accepted (0)
+-rpc/rpc.msgtyp=Reply (1)/rpc.xid
+DIVERGENCE: DittoFS wire structure differs from reference (see -/+ above)

@@ -114,91 +114,23 @@ func runV41OpenLock(ctx context.Context, s *session) error {
 		return err
 	}
 
-	// OPEN4args (section 18.16.1): seqid, share access and deny, the open
-	// owner, openflag4, open_claim4.
-	open := func(step string, access, how uint32) (stateid, *Reader, error) {
-		o := c.sequenced(c.next())
-		o.op(op4PutRootFH)
-		o.op(op4Lookup).String(exportName)
-		w := o.op(op4Open)
-		w.Uint32(0)
-		w.Uint32(access | wantNoDeleg)
-		w.Uint32(shareDenyNone)
-		w.Uint64(c.clientID)
-		w.String(openOwnerName)
-		w.Uint32(how)
-		if how == openCreate {
-			w.Uint32(createUnchecked4)
-			fattr4Mode(w, modeFile)
-		}
-		w.Uint32(claimNull)
-		w.String(openFile)
-		o.op(op4GetFH)
-		r, err := c.sendOK(ctx, step, &o, op4PutRootFH, op4Lookup)
-		if err != nil {
-			return stateid{}, nil, err
-		}
-		if err := resultOK(r, step, op4Open); err != nil {
-			return stateid{}, nil, err
-		}
-		sid, err := openResult(r, step)
-
-		return sid, r, err
-	}
-	if _, _, err := open("open-create", shareAccessBoth, openCreate); err != nil {
+	if _, _, err := c.open(ctx, "open-create", openFile, shareAccessBoth, openCreate); err != nil {
 		return err
 	}
-	opened, r, err := open("open", shareAccessRead, openNoCreate)
-	if err != nil {
-		return err
-	}
-	if err := resultOK(r, "open", op4GetFH); err != nil {
-		return err
-	}
-	fh, err := readOpaque(r, "open")
+	opened, fh, err := c.open(ctx, "open", openFile, shareAccessRead, openNoCreate)
 	if err != nil {
 		return err
 	}
 
-	// onFile starts a sequenced COMPOUND whose current filehandle is the
-	// file's.
-	onFile := func() ops {
-		o := c.sequenced(c.next())
-		o.op(op4PutFH).Opaque(fh)
-
-		return o
-	}
-
-	// LOCK4args (section 18.10.1): a write lock, no reclaim, the range,
-	// and a new lock owner's open_to_lock_owner4.
-	o := onFile()
-	w := o.op(op4Lock)
-	w.Uint32(writeLock)
-	w.Uint32(0)
-	w.Uint64(0)
-	w.Uint64(lockLen)
-	w.Uint32(1)
-	w.Uint32(0)
-	opened.put(w)
-	w.Uint32(0)
-	w.Uint64(c.clientID)
-	w.String(lockOwnerName)
-	r, err = c.sendOK(ctx, "lock", &o, op4PutFH)
-	if err != nil {
-		return err
-	}
-	if err := resultOK(r, "lock", op4Lock); err != nil {
-		return err
-	}
-	locked, err := readStateid(r, "lock")
+	locked, err := c.lock(ctx, "lock", fh, opened)
 	if err != nil {
 		return err
 	}
 
 	// LOCKT4args (section 18.11.1): the range of the lock, by another lock
 	// owner of the same client: NFS4ERR_DENIED.
-	o = onFile()
-	w = o.op(op4LockT)
+	o := c.onFile(fh)
+	w := o.op(op4LockT)
 	w.Uint32(writeLock)
 	w.Uint64(0)
 	w.Uint64(lockLen)
@@ -209,14 +141,14 @@ func runV41OpenLock(ctx context.Context, s *session) error {
 	}
 
 	// LOCKU4args (section 18.12.1): type, seqid, the lock stateid, range.
-	o = onFile()
+	o = c.onFile(fh)
 	w = o.op(op4LockU)
 	w.Uint32(writeLock)
 	w.Uint32(0)
 	locked.put(w)
 	w.Uint64(0)
 	w.Uint64(lockLen)
-	r, err = c.sendOK(ctx, "locku", &o, op4PutFH)
+	r, err := c.sendOK(ctx, "locku", &o, op4PutFH)
 	if err != nil {
 		return err
 	}
@@ -256,7 +188,7 @@ func runV41OpenLock(ctx context.Context, s *session) error {
 		{"close-bad-seqid", ahead},
 		{"close", opened},
 	} {
-		o = onFile()
+		o = c.onFile(fh)
 		w = o.op(op4Close)
 		w.Uint32(0)
 		cl.sid.put(w)
@@ -266,6 +198,83 @@ func runV41OpenLock(ctx context.Context, s *session) error {
 	}
 
 	return c.destroy(ctx)
+}
+
+// open sends OPEN of name in the export with access, creating it under how
+// at modeFile, then GETFH, and answers the open stateid and the file's
+// handle (RFC 8881 section 18.16). OPEN4args (section 18.16.1): seqid,
+// share access and deny, the open owner, openflag4, open_claim4.
+func (c *client41) open(ctx context.Context, step, name string, access, how uint32) (stateid, []byte, error) {
+	o := c.sequenced(c.next())
+	o.op(op4PutRootFH)
+	o.op(op4Lookup).String(exportName)
+	w := o.op(op4Open)
+	w.Uint32(0)
+	w.Uint32(access | wantNoDeleg)
+	w.Uint32(shareDenyNone)
+	w.Uint64(c.clientID)
+	w.String(openOwnerName)
+	w.Uint32(how)
+	if how == openCreate {
+		w.Uint32(createUnchecked4)
+		fattr4Mode(w, modeFile)
+	}
+	w.Uint32(claimNull)
+	w.String(name)
+	o.op(op4GetFH)
+	r, err := c.sendOK(ctx, step, &o, op4PutRootFH, op4Lookup)
+	if err != nil {
+		return stateid{}, nil, err
+	}
+	if err := resultOK(r, step, op4Open); err != nil {
+		return stateid{}, nil, err
+	}
+	sid, err := openResult(r, step)
+	if err != nil {
+		return stateid{}, nil, err
+	}
+	if err := resultOK(r, step, op4GetFH); err != nil {
+		return stateid{}, nil, err
+	}
+	fh, err := readOpaque(r, step)
+
+	return sid, fh, err
+}
+
+// onFile starts a sequenced COMPOUND whose current filehandle is fh.
+func (c *client41) onFile(fh []byte) ops {
+	o := c.sequenced(c.next())
+	o.op(op4PutFH).Opaque(fh)
+
+	return o
+}
+
+// lock sends a write LOCK of the first lockLen bytes of fh by a new lock
+// owner from opened, and answers the lock stateid. LOCK4args (RFC 8881
+// section 18.10.1): the type, no reclaim, the range, and a new lock
+// owner's open_to_lock_owner4.
+func (c *client41) lock(ctx context.Context, step string, fh []byte, opened stateid) (stateid, error) {
+	o := c.onFile(fh)
+	w := o.op(op4Lock)
+	w.Uint32(writeLock)
+	w.Uint32(0)
+	w.Uint64(0)
+	w.Uint64(lockLen)
+	w.Uint32(1)
+	w.Uint32(0)
+	opened.put(w)
+	w.Uint32(0)
+	w.Uint64(c.clientID)
+	w.String(lockOwnerName)
+	r, err := c.sendOK(ctx, step, &o, op4PutFH)
+	if err != nil {
+		return stateid{}, err
+	}
+	if err := resultOK(r, step, op4Lock); err != nil {
+		return stateid{}, err
+	}
+
+	return readStateid(r, step)
 }
 
 // openResult reads OPEN4resok (RFC 8881 section 18.16.2) and answers its

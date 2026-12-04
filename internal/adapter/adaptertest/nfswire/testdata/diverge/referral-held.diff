@@ -1,0 +1,8 @@
+--- reference:x.reference.pcap
++++ dittofs:x.candidate.pcap
+@@ -1,9 +1,7 @@
+ nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=FS_Locations (24)
+-nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=FS_Locations (24)/nfs.fs_location4
+-nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=FS_Locations (24)/nfs.fs_location4/nfs.server
+-nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=FS_Locations (24)/nfs.fs_root/nfs.pathname.component
+DIVERGENCE: DittoFS wire structure differs from reference (see -/+ above)

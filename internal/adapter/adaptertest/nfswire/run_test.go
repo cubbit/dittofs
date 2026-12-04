@@ -45,6 +45,16 @@ func serve(t *testing.T, versions settings.VersionRange) netip.AddrPort {
 // serveWith is serve under the settings s.
 func serveWith(t *testing.T, s settings.NFS) netip.AddrPort {
 	t.Helper()
+	addr, _, _ := serveOver(t, s)
+
+	return addr
+}
+
+// serveOver is serveWith answering the filesystem and the budgets too, for
+// a test that adds to the share's tree, advances its clock or waits on a
+// charge.
+func serveOver(t *testing.T, s settings.NFS) (netip.AddrPort, *memory.Service, *resources.Budgets) {
+	t.Helper()
 
 	b := &resources.Budgets{
 		Receive:    resources.NewWaitBudget("receive", 8<<20),
@@ -100,7 +110,7 @@ func serveWith(t *testing.T, s settings.NFS) netip.AddrPort {
 		}
 	})
 
-	return srv.Addrs()[adapter.Socket{Service: "nfs", Network: "tcp"}][0]
+	return srv.Addrs()[adapter.Socket{Service: "nfs", Network: "tcp"}][0], mem, b
 }
 
 // TestRunMountNullAgainstTheLoopbackServer runs the whole mount-null script

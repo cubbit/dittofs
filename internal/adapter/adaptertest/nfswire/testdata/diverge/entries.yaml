@@ -1,0 +1,20 @@
+# The three entries' shapes, for check's tests: the committed list is
+# tested on its own, so editing it moves none of these.
+- script: courtesy-lease
+  field: "nfs/nfs.ops.count/nfs.opcode=SEQUENCE (53)"
+  reference: "OK (0)"
+  dittofs: "ERR_BADSESSION (10052)"
+  rule: "RFC 21 §5.1"
+  note: a courtesy client kept by the reference, none by DittoFS
+- script: referral
+  field: "nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=FS_Locations (24)"
+  reference: present
+  dittofs: absent
+  rule: "RFC 21 §7.4"
+  note: a location listed by the reference, none by DittoFS
+- script: udp-null
+  field: "rpc/rpc.msgtyp=Reply (1)"
+  reference: present
+  dittofs: absent
+  rule: "RFC 21 §2.2"
+  note: a reply over UDP from the reference, none from DittoFS
