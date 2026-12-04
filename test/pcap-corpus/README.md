@@ -66,7 +66,9 @@ Exit `0` = structurally identical, `1` = divergence (unified diff printed),
 `2` = a capture missing, `tshark` failing on one, or a capture with no field of
 the asked protocols. `--reference-port N`, repeatable, decodes a reference port
 that is not the well-known one (knfsd's `mountd`) with the same dissector, and
-`--skeleton-dir DIR` keeps both skeletons there.
+`--skeleton-dir DIR` keeps both skeletons there, as `reference.skel` and
+`candidate.skel`, or as `N.reference.skel` and `N.candidate.skel` with
+`--skeleton-name N`; `nfs-wire.sh diff` names them after its script.
 
 Cut one message out of a capture into a golden file the wire packages' tests
 read, with its framing stripped: `rpc` (RFC 5531's record mark; a record of

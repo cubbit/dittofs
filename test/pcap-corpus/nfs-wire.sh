@@ -17,8 +17,9 @@
 # diff --script S --reference F --candidate F --candidate-port N [--out DIR]
 #   Diffs two recordings of S with pcap-diff.sh, decoding the candidate's
 #   port N and the reference's mountd port as RPC, and leaves both captures,
-#   both skeletons and the diff (DIR/S.diff) in DIR, a new directory under
-#   TMPDIR when not given. Exits with pcap-diff.sh's status: 0 identical,
+#   both skeletons (DIR/S.reference.skel, DIR/S.candidate.skel, named as
+#   record names its own) and the diff (DIR/S.diff) in DIR, a new directory
+#   under TMPDIR when not given. Exits with pcap-diff.sh's status: 0 identical,
 #   1 divergence, 2 a capture that could not be read.
 #
 # What record changes on the host, each step written under the marker
@@ -102,7 +103,7 @@ diff_mode() {
   bash "$HERE/pcap-diff.sh" --reference "$out/$script.reference.pcap" \
     --candidate "$out/$script.candidate.pcap" --candidate-port "$cand_port" \
     --candidate-dissector rpc --reference-port "$MOUNTD_PORT" \
-    --proto rpc --proto nfs --proto mount --skeleton-dir "$out" \
+    --proto rpc --proto nfs --proto mount --skeleton-dir "$out" --skeleton-name "$script" \
     >"$out/$script.diff" 2>&1 || rc=$?
   cat "$out/$script.diff"
   echo "nfs-wire.sh: captures, skeletons and diff in $out" >&2

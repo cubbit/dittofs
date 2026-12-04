@@ -17,20 +17,27 @@
 # Usage:
 #   pcap-diff.sh --reference ref.pcap --candidate dittofs.pcap --proto kerberos \
 #                [--candidate-port 12445] [--candidate-dissector nbss] \
-#                [--reference-port 20048 ...] [--skeleton-dir DIR] [--proto ldap ...]
+#                [--reference-port 20048 ...] [--skeleton-dir DIR [--skeleton-name N]] \
+#                [--proto ldap ...]
 #
 # DittoFS runs SMB/NFS on non-standard ports; pass --candidate-port so tshark
 # applies a dissector to the candidate capture's port: --candidate-dissector
 # names it, nbss (SMB) by default, rpc for NFS and MOUNT. --reference-port,
 # repeatable, hints the same dissector on a reference port that is not the
 # protocol's well-known one, such as knfsd's mountd. --skeleton-dir keeps the
-# two skeletons there, as reference.skel and candidate.skel. tshark runs with
+# two skeletons there, as reference.skel and candidate.skel, or as
+# N.reference.skel and N.candidate.skel with --skeleton-name N, so diffs of
+# several scripts can share one directory. tshark runs with
 # an empty configuration directory, so no user preference changes a field.
 
 set -euo pipefail
 
-REF="" CAND="" CAND_PORT="" DISSECTOR="nbss" SKEL_DIR="" REF_PORTS=() PROTOS=()
+REF="" CAND="" CAND_PORT="" DISSECTOR="nbss" SKEL_DIR="" SKEL_NAME="" REF_PORTS=() PROTOS=()
 while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help) grep '^#' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  esac
+  [[ $# -ge 2 ]] || { echo "$1 needs a value" >&2; exit 2; }
   case "$1" in
     --reference) REF="$2"; shift 2 ;;
     --candidate) CAND="$2"; shift 2 ;;
@@ -38,8 +45,8 @@ while [[ $# -gt 0 ]]; do
     --candidate-dissector) DISSECTOR="$2"; shift 2 ;;
     --reference-port) REF_PORTS+=("$2"); shift 2 ;;
     --skeleton-dir) SKEL_DIR="$2"; shift 2 ;;
+    --skeleton-name) SKEL_NAME="$2."; shift 2 ;;
     --proto) PROTOS+=("--proto" "$2"); shift 2 ;;
-    -h|--help) grep '^#' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
 done
@@ -70,7 +77,7 @@ trap 'rm -rf "$work"' EXIT
 mkdir "$work/wireshark"
 if [[ -n "$SKEL_DIR" ]]; then
   mkdir -p "$SKEL_DIR"
-  ref_skel="$SKEL_DIR/reference.skel" cand_skel="$SKEL_DIR/candidate.skel"
+  ref_skel="$SKEL_DIR/${SKEL_NAME}reference.skel" cand_skel="$SKEL_DIR/${SKEL_NAME}candidate.skel"
 else
   ref_skel="$work/reference.skel" cand_skel="$work/candidate.skel"
 fi

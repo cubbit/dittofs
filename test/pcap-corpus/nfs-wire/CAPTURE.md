@@ -4,7 +4,8 @@ Each `<script>.reference.pcap` is one wire script of
 `internal/adapter/adaptertest/nfswire` run against the Linux kernel NFS server
 (knfsd), recorded by `../nfs-wire.sh record`, and `<script>.reference.skel` is
 its skeleton. `nfs-wire.sh diff` compares a candidate's run of the same script
-against them.
+against them, leaving `<script>.reference.skel` and `<script>.candidate.skel` in
+its `--out`.
 
 ## Host
 

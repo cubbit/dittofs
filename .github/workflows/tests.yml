@@ -519,6 +519,13 @@ jobs:
           go-version-file: go.mod
           cache: false
 
+      # The pcap-corpus tests decode the corpus's captures with tshark, and
+      # exit 75 (ran nothing) where it is missing.
+      - name: Install tshark
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tshark
+
       - *build
       - *suite
       - *report
