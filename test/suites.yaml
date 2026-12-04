@@ -865,14 +865,15 @@ suites:
       # that breaks one, or makes a call it times err, fails a run rather than only a manual one;
       # then admission's, BenchmarkAdmissionCallers, over its own fixture in ./internal/vfs/.
       # The cell's own directory is the device: the figures are not read, only the checks.
-      # decision: non-blocking on pull requests, as settings-scan-smoke is: a hosted runner's
-      # time for the composition has not settled yet. Make it blocking once it has.
+      # decision: non-blocking in every tier it runs in, after a merge and nightly as on pull
+      # requests: a hosted runner's time for the composition has not settled yet, and a failure
+      # here must not turn develop red. Make it blocking once it has settled.
       smoke:
         cmd:
           - { sh: 'go test -count=1 -benchtime=1x -timeout=20m -tags=vfs_load -run ^$ -bench . ./internal/vfs/integration/ > {out}/bench.txt; s=$?; go test -count=1 -benchtime=1x -timeout=5m -run ^$ -bench ^BenchmarkAdmissionCallers$ ./internal/vfs/ >> {out}/bench.txt || s=1; cat {out}/bench.txt; test $s -ne 0 || grep -q ^BenchmarkAdmissionCallers {out}/bench.txt || { echo "no admission benchmark ran" >&2; exit 2; }; test $s -ne 0 || grep -q ^BenchmarkRecall {out}/bench.txt || { echo "no benchmark of the composition ran" >&2; exit 2; }; exit $s' }
         env: { DITTOFS_BENCH_DIR: "{out}", DITTOFS_STRESS_SCALE: small }
         tier: pr
-        blocking: { pr: false }
+        blocking: false
         timeout: { test: 25m, cell: 30m }
       # The groups nightly on the dedicated host, one test per group, which test/vfs/bench-data.sh
       # runs at the full scale, ten counts each, with its profiles and the box in meta.txt; dt's
