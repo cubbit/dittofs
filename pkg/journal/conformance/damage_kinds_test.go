@@ -12,8 +12,27 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/raw"
 )
 
+// The kind codes RFC 28 §2.3's record table spells, one constant per kind the
+// flip matrix visits: the byte the raw header carries and the raw fixtures
+// compare, named here because the conformance checks may not import the
+// journal's internal packages.
+const (
+	kindRelease   uint8 = 3
+	kindOffloaded uint8 = 8
+	kindUnmark    uint8 = 9
+	kindHold      uint8 = 11
+	kindUnhold    uint8 = 12
+	kindStamp     uint8 = 13
+)
+
+// cutBodyBytes is the width of the cut a hold, unhold or stamp record's
+// body carries, the bytes the flip matrix visits beside the header's words.
+const cutBodyBytes = 8
+
 // kindSite is one header-only kind of the flip matrix: the record it
-// appends over a synced write of file 0, and whether its body carries a cut.
+// appends over a synced write of file 0, and its body's width in bytes —
+// cutBodyBytes where the record's body carries a cut, zero where it has
+// none.
 type kindSite struct {
 	name string
 	kind uint8
@@ -22,25 +41,25 @@ type kindSite struct {
 }
 
 var flipKinds = []kindSite{
-	{"release", 3, 0, func(t *testing.T, h *journal.Handle, id journal.FileID, v journal.Version) {
+	{"release", kindRelease, 0, func(t *testing.T, h *journal.Handle, id journal.FileID, v journal.Version) {
 		mark(t, h, id, ext(0, 4096), v)
 		release(t, h, id, ext(0, 4096))
 	}},
-	{"offloaded", 8, 0, func(t *testing.T, h *journal.Handle, id journal.FileID, v journal.Version) {
+	{"offloaded", kindOffloaded, 0, func(t *testing.T, h *journal.Handle, id journal.FileID, v journal.Version) {
 		mark(t, h, id, ext(0, 4096), v)
 	}},
-	{"unmark", 9, 0, func(t *testing.T, h *journal.Handle, id journal.FileID, v journal.Version) {
+	{"unmark", kindUnmark, 0, func(t *testing.T, h *journal.Handle, id journal.FileID, v journal.Version) {
 		mark(t, h, id, ext(0, 4096), v)
 		unmark(t, h, id, ext(0, 4096))
 	}},
-	{"hold", 11, 8, func(t *testing.T, h *journal.Handle, id journal.FileID, v journal.Version) {
+	{"hold", kindHold, cutBodyBytes, func(t *testing.T, h *journal.Handle, id journal.FileID, v journal.Version) {
 		hold(t, h, 7, id, v)
 	}},
-	{"unhold", 12, 8, func(t *testing.T, h *journal.Handle, id journal.FileID, v journal.Version) {
+	{"unhold", kindUnhold, cutBodyBytes, func(t *testing.T, h *journal.Handle, id journal.FileID, v journal.Version) {
 		hold(t, h, 7, id, v)
 		unhold(t, h, 7)
 	}},
-	{"stamp", 13, 8, func(t *testing.T, h *journal.Handle, id journal.FileID, v journal.Version) {
+	{"stamp", kindStamp, cutBodyBytes, func(t *testing.T, h *journal.Handle, id journal.FileID, v journal.Version) {
 		if err := h.Stamp(t.Context(), id, v, 7); err != nil {
 			t.Fatalf("stamp: %v", err)
 		}
@@ -87,7 +106,7 @@ func recordOf(t *testing.T, f *journaltest.Fixture, kind uint8) (string, int64) 
 // checksum decides, which would need every bit of it flipped.
 func TestDamage_BitFlipHeaderOnlyKinds(t *testing.T) {
 	for _, k := range flipKinds {
-		if k.kind != 9 {
+		if k.kind != kindUnmark {
 			flipKindMatrix(t, k)
 		}
 	}
@@ -100,7 +119,7 @@ func TestDamage_BitFlipHeaderOnlyKinds(t *testing.T) {
 // never let the offloaded record before it set the bit again.
 func TestDamage_BitFlipUnmark(t *testing.T) {
 	for _, k := range flipKinds {
-		if k.kind == 9 {
+		if k.kind == kindUnmark {
 			flipKindMatrix(t, k)
 		}
 	}
@@ -169,7 +188,7 @@ func flipKindRecord(t *testing.T, k kindSite, scanned bool, off int) {
 			t.Fatalf("the read after %s served byte %d as %#x, want the %#x written or the byte missing", where, i, got[i], p[i])
 		}
 	}
-	if k.kind == 8 || k.kind == 9 {
+	if k.kind == kindOffloaded || k.kind == kindUnmark {
 		for _, e := range entries(t, f, id) {
 			if e.Kind == journal.EntryHeld && e.Offloaded {
 				t.Fatalf("after %s the extent %+v reads offloaded, want it dirty: a lost %s record costs a redundant offload, never a bit no record sets", where, e.Extent, k.name)
