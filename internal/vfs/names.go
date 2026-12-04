@@ -113,6 +113,7 @@ func (fs *Filesystem) ReadDir(ctx context.Context, c vfs.Call, dir vfs.Handle, a
 		list = ns.EntriesPlus
 	}
 	page := vfs.Page{EOF: true}
+	var files []vfs.File // each entry's record, when want asks for it
 	for l, err := range list(ctx, a.caller.Identity, dir, uint64(after)) {
 		if err != nil {
 			return vfs.Page{}, fs.notDir(ctx, a, dir, storeErr(err))
@@ -129,14 +130,17 @@ func (fs *Filesystem) ReadDir(ctx context.Context, c vfs.Call, dir vfs.Handle, a
 			e.Handle = entity.NewHandle(a.share.ID, l.Entry.Child)
 		}
 		if want&vfs.EntryFile != 0 {
-			f, err := fs.joined(ctx, l.File)
-			if err != nil {
-				return vfs.Page{}, err
-			}
-			e.File = &f
+			files = append(files, l.File)
 		}
 		page.Entries = append(page.Entries, e)
 		page.Next = e.Cursor
+	}
+	// The page's records are joined once it is read, in one batch.
+	if err := fs.joinAll(ctx, files); err != nil {
+		return vfs.Page{}, err
+	}
+	for i := range files {
+		page.Entries[i].File = &files[i]
 	}
 	return page, nil
 }
@@ -688,10 +692,7 @@ func (fs *Filesystem) before(ctx context.Context, a *admitted, dir vfs.Handle) *
 // committed and a retry of a name change does not do it again. Overturned if
 // a reply is found that must refuse rather than omit its attributes.
 func (fs *Filesystem) attrs(ctx context.Context, a *admitted, h vfs.Handle) vfs.File {
-	f, err := fs.meta.Files().Get(ctx, a.caller.Identity, h)
-	if err == nil {
-		f, err = fs.joined(ctx, f)
-	}
+	f, err := fs.file(ctx, a, h)
 	if err != nil {
 		return vfs.File{}
 	}
