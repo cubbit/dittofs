@@ -56,6 +56,89 @@ if printf '%s\n' "$KNOWN_LOGINS" | grep -qvE '^[A-Za-z0-9-]+$'; then
 	exit 1
 fi
 
+# has_label NAMES LABEL: yes when LABEL is one of NAMES, the label names a
+# pull request's labels call returned. The whole name matches, and only it.
+has_label() {
+	if printf '%s\n' "$1" | grep -qxF -- "$2"; then
+		echo yes
+	else
+		echo no
+	fi
+}
+
+# decide ITEM KNOWN_LOGINS: prints post, skip or malformed for one item and
+# says why on stderr. Reads only its arguments, so the test's table covers
+# the whole judgement without a stand-in for GitHub.
+decide() {
+	local item=$1 known=$2 number login user_type
+	if ! jq -e 'type == "object"' <<<"$item" >/dev/null; then
+		echo "item is malformed, not a JSON object: $item" >&2
+		echo malformed
+		return 0
+	fi
+	number=$(jq -r '.number? // empty' <<<"$item")
+	login=$(jq -r '.user.login? // empty' <<<"$item")
+	user_type=$(jq -r '.user.type? // empty' <<<"$item")
+	if [ -z "$number" ] || [ -z "$login" ] || [ -z "$(jq -r '.html_url? // empty' <<<"$item")" ]; then
+		echo "item is malformed, no number, author or link: $item" >&2
+		echo malformed
+		return 0
+	fi
+	# The number and the author shape what follows, in every mode: the
+	# exact checks, not line ones, so a value holding a line break, with
+	# which no GitHub payload arrives, matches nothing and fails red.
+	if ! [[ $number =~ ^[0-9]+$ ]] || ! [[ $login =~ ^[A-Za-z0-9-]{1,39}(\[bot\])?$ ]]; then
+		echo "item is malformed, its number or author is not one: $item" >&2
+		echo malformed
+		return 0
+	fi
+	# decision: a bot is told by its user type alone, which the event
+	# payload holds in practice though GitHub does not promise it. A
+	# payload without it would post one false notice, the safe direction;
+	# take both this and the logins list off GitHub if bots ever file
+	# like users here.
+	if [ "$user_type" = Bot ]; then
+		echo "skip #$number: $login is a bot" >&2
+		echo skip
+		return 0
+	fi
+	if printf '%s\n' "$known" | grep -qixF -e "$login"; then
+		echo "skip #$number: $login is on the team" >&2
+		echo skip
+		return 0
+	fi
+	echo post
+}
+
+# after_post STATUS SIZE HTTP: prints delivered, unmark or keep for one curl
+# answer. Only three outcomes prove the message was not delivered: nothing
+# was uploaded, a redirect the post did not follow, or a 4xx of Slack's own.
+# Those unmark, so the next sweep tries again; every other failure keeps the
+# mark, so a possibly delivered post cannot be posted twice. 303 keeps the
+# mark: it is the one redirect an answer that did take the body could send.
+# Pure: reads only its arguments.
+after_post() {
+	local status=$1 size=$2 http=$3
+	if [ "$status" -eq 0 ] && [[ $http == 2* ]]; then
+		echo delivered
+		return 0
+	fi
+	if [ "${size:-x}" = 0 ]; then
+		echo unmark
+		return 0
+	fi
+	case "$http" in
+	301|302|307|308|4*) echo unmark ;;
+	*) echo keep ;;
+	esac
+}
+
+# query REPO SINCE: the search that finds the sweep's pull requests, built
+# here so the test checks every filter without a stand-in for gh.
+query() {
+	printf 'repo:%s is:pr is:open created:>=%s -label:%s' "$1" "$2" "$LABEL"
+}
+
 # notify_stdin: issue- and pull-request-shaped objects on stdin, one per line;
 # each posted item's number to stdout. A pull request is told by its
 # pull_request key, which the search API adds and the issue event never does.
@@ -65,43 +148,16 @@ notify_stdin() {
 	FAILED=0
 	while IFS= read -r item || [ -n "$item" ]; do
 		[ -n "$item" ] || continue
-		if ! jq -e 'type == "object"' <<<"$item" >/dev/null; then
-			echo "item is malformed, not a JSON object: $item" >&2
-			FAILED=1
-			continue
-		fi
+		decision=$(decide "$item" "$KNOWN_LOGINS")
+		case "$decision" in
+			malformed) FAILED=1; continue ;;
+			skip) continue ;;
+		esac
 		number=$(jq -r '.number? // empty' <<<"$item")
 		title=$(jq -r '.title? // empty' <<<"$item")
 		login=$(jq -r '.user.login? // empty' <<<"$item")
-		user_type=$(jq -r '.user.type? // empty' <<<"$item")
 		url=$(jq -r '.html_url? // empty' <<<"$item")
 		kind=$(jq -r 'if has("pull_request") then "pull request" else "issue" end' <<<"$item")
-		if [ -z "$number" ] || [ -z "$login" ] || [ -z "$url" ]; then
-			echo "item is malformed, no number, author or link: $item" >&2
-			FAILED=1
-			continue
-		fi
-		# The number and the author shape what follows, in every mode: the
-		# exact checks, not line ones, so a value holding a line break, with
-		# which no GitHub payload arrives, matches nothing and fails red.
-		if ! [[ $number =~ ^[0-9]+$ ]] || ! [[ $login =~ ^[A-Za-z0-9-]{1,39}(\[bot\])?$ ]]; then
-			echo "item is malformed, its number or author is not one: $item" >&2
-			FAILED=1
-			continue
-		fi
-		# decision: a bot is told by its user type alone, which the event
-		# payload holds in practice though GitHub does not promise it. A
-		# payload without it would post one false notice, the safe direction;
-		# take both this and the logins list off GitHub if bots ever file
-		# like users here.
-		if [ "$user_type" = Bot ]; then
-			echo "skip #$number: $login is a bot" >&2
-			continue
-		fi
-		if printf '%s\n' "$KNOWN_LOGINS" | grep -qixF -e "$login"; then
-			echo "skip #$number: $login is on the team" >&2
-			continue
-		fi
 		if [ -z "${SLACK_WEBHOOK_URL:-}" ]; then
 			echo "no webhook configured; not posting #$number" >&2
 			continue
@@ -117,7 +173,7 @@ notify_stdin() {
 				FAILED=1
 				continue
 			fi
-			if printf '%s\n' "$already" | grep -qxF "$LABEL"; then
+			if [ "$(has_label "$already" "$LABEL")" = yes ]; then
 				echo "skip #$number: it already wears the notification label" >&2
 				continue
 			fi
@@ -143,16 +199,10 @@ notify_stdin() {
 		# The reply is captured and judged, so the red job says why Slack
 		# refused: --fail-with-body is what hands the body over with the
 		# failure, where plain --fail would swallow it, and --write-out adds
-		# the bytes sent and the answer's code to both answers, so a 3xx a
-		# near-miss secret answers -- which curl alone calls success -- is
-		# judged too. No attempt is ever retried: a retry whose last try
-		# failed differently than its first made a delivered post look
-		# refused, so the next sweep is the retry. Of the outcomes, three
-		# prove the post was not delivered: nothing was uploaded at all, or
-		# the answer's code was a 3xx -- a redirect the post did not follow
-		# -- or a 4xx of Slack's own. The mark is taken back for those only;
-		# every other failure (a 5xx, a reset, a silence) keeps the mark, so
-		# the next sweep does not post it again; the red run is the trace.
+		# the bytes sent and the answer's code, which after_post reads. No
+		# attempt is ever retried: a retry whose last try failed differently
+		# than its first made a delivered post look refused, so the next
+		# sweep is the retry.
 		reply=""
 		post_status=0
 		reply=$(printf '%s' "$payload" | curl --silent --show-error --fail-with-body \
@@ -165,36 +215,27 @@ notify_stdin() {
 		metrics=$(printf '%s\n' "$reply" | grep -E '^[0-9]{1,7} [0-9]{3}$' | tail -n1 || true)
 		size=${metrics% *}
 		http=${metrics#* }
-		delivered=no
-		case "$http" in
-		2*) [ "$post_status" -eq 0 ] && delivered=yes ;;
-		esac
-		if [ "$delivered" = no ]; then
+		outcome=$(after_post "$post_status" "$size" "$http")
+		if [ "$outcome" != delivered ]; then
 			# The reply is flattened before it reaches the log: its body is
 			# the webhook host's word, and a line of it could otherwise
 			# masquerade as a workflow command.
 			flat=${reply//$'\n'/ | }
 			echo "posting #$number did not reach Slack: $flat" >&2
-			proof=no
-			[ "${size:-x}" = 0 ] && proof=yes
-			# A redirect the post did not follow is proof it landed nowhere --
-			# 303 excepted, the one redirect an answer that did take the body
-			# could send, which Slack never does: it keeps the mark instead,
-			# so a host that both delivers and redirects cannot re-post.
-			case "$http" in
-			301|302|307|308|4*) proof=yes ;;
-			esac
 			if [ "${LABEL_ON_POST:-}" = 1 ]; then
-				if [ "$proof" = yes ]; then
+				case "$outcome" in
+				unmark)
 					# Take the mark back, so the failed post is tried again
 					# next sweep; a mark that outlives its delivery would
 					# hold its item back.
 					if ! gh api -X DELETE "repos/$REPO/issues/$number/labels/$LABEL" >/dev/null </dev/null; then
 						echo "unmarking #$number failed: the post was refused and the mark still holds it back; removing the mark by hand re-queues it" >&2
 					fi
-				else
+					;;
+				keep)
 					echo "keeping #$number's mark: the failed post may have been delivered; removing the mark by hand re-queues it" >&2
-				fi
+					;;
+				esac
 			fi
 			FAILED=1
 			continue
@@ -220,21 +261,27 @@ event() {
 # no more, red runs along the way its only trace.
 sweep() {
 	[ -n "${REPO:-}" ] || { echo "sweep needs REPO" >&2; exit 1; }
-	local since complete
+	local since complete q
 	since=$(date -u -d "-$LOOKBACK_DAYS days" +%F)
+	q=$(query "$REPO" "$since")
 	# The search pages through more than one hundred open pull requests, so a
 	# louder window drops nobody, and a first, cheap search asks whether
 	# GitHub could finish thinking over the window at all -- its word for a
 	# timed-out search, which a two-day window does not meet but a busy day
 	# might, and posting some of an unfinished answer is worse than going
 	# red. The same window, since, fixes this look and the real one alike.
-	complete=$(gh api -X GET search/issues -f q="repo:$REPO is:pr is:open created:>=$since -label:$LABEL" \
+	complete=$(gh api -X GET search/issues -f q="$q" \
 		-F per_page=1 --jq '.incomplete_results' </dev/null)
 	[ "$complete" = false ] || { echo "the search could not return its whole window" >&2; exit 1; }
 	LABEL_ON_POST=1
-	gh api -X GET search/issues -f q="repo:$REPO is:pr is:open created:>=$since -label:$LABEL" \
+	gh api -X GET search/issues -f q="$q" \
 		-F per_page=100 --paginate --jq '.items[]' | notify_stdin
 }
+
+# Sourced by the test for its pure decisions; only a direct run has a mode.
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+	return 0
+fi
 
 case "${1:-}" in
 event)  [ $# -eq 2 ] || usage; event "$2" ;;

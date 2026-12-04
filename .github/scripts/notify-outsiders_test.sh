@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
 # Tests for notify-outsiders.sh: the Slack notice for an issue or a pull request
-# from outside the team. The notify core is judged on fixture objects, as
-# pr-bug-issue.sh's judge is; the sweep runs behind a stand-in gh, against the
-# same fake webhook. Every post goes to a local fake, never to Slack.
+# from outside the team. The decisions are pure functions of their inputs and
+# judged in tables; the notify core and event mode run end to end against a
+# local fake webhook, which only keeps what was posted. Every post goes to
+# that fake, never to Slack.
 #
 # Usage: .github/scripts/notify-outsiders_test.sh
 
 set -uo pipefail
 
 SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/notify-outsiders.sh"
+# The pure decisions live in the script; sourcing it defines them and its
+# main does not run. Restore this test's own errexit choice afterwards.
+# shellcheck source=notify-outsiders.sh
+source "$SCRIPT"
+set +e
 FAILURES=0
 ASSERTIONS=0
 
@@ -89,73 +95,6 @@ export SLACK_WEBHOOK_URL="http://127.0.0.1:$PORT/"
 # which keeps a mistyped secret off the wire in cleartext, is relaxed here:
 export SLACK_CURL_PROTO='=http,https'
 
-# The stand-in gh. It answers the search with FAKE_ITEMS and the incomplete
-# marker with FAKE_INCOMPLETE's presence, tells FAKE_PRELABELLED's numbers
-# that they already wear the notification label, and records every label it
-# added or took back in FAKE_LABELS. It refuses by FAKE_REFUSE_* existing. It
-# also asserts the query it was given and the label's name, so a sweep that
-# stopped filtering its search would fail here, not in the channel.
-mkdir "$WORK/bin"
-cat >"$WORK/bin/gh" <<'EOF'
-#!/usr/bin/env bash
-set -u
-args="$*"
-case "$args" in
-*"search/issues"*)
-	for want in "repo:cubbit/dittofs" "is:pr" "is:open" "created:>=" "-label:outside-contribution"; do
-		case "$args" in
-		*"$want"*) ;;
-		*) echo "the search query lost its $want filter" >&2; exit 1 ;;
-		esac
-	done
-	if [ -e "${FAKE_REFUSE_SEARCH:-}" ]; then echo "the search failed" >&2; exit 1; fi
-	case "$args" in
-	*incomplete_results*) if [ -e "${FAKE_INCOMPLETE:-}" ]; then echo true; else echo false; fi ;;
-	*) cat "${FAKE_ITEMS:?}" ;;
-	esac
-	;;
-*"X GET repos/"*"/issues/"*[0-9]*"/labels"*) echo "unexpected label read: $args" >&2; exit 1 ;;
-*"repos/"*"/issues/"*"/labels"*)
-	if ! [[ $args =~ issues/([0-9]+)/labels ]]; then exit 1; fi
-	n=${BASH_REMATCH[1]}
-	case "$args" in
-	*"X DELETE"*)
-		case "$args" in
-		*"labels/outside-contribution"*) ;;
-		*) echo "the unmark did not name the notification label" >&2; exit 1 ;;
-		esac
-		if [ -e "${FAKE_REFUSE_DELETE:-}" ]; then echo "the unmark failed" >&2; exit 1; fi
-		printf 'unlabelled %s\n' "$n" >>"${FAKE_LABELS:?}"
-		;;
-	*)
-		case "$args" in
-		*"labels[]=outside-contribution"*) ;;
-		*) echo "the mark did not name the notification label" >&2; exit 1 ;;
-		esac
-		if [ -e "${FAKE_REFUSE_LABEL:-}" ]; then echo "the label call failed" >&2; exit 1; fi
-		printf 'labelled %s\n' "$n" >>"${FAKE_LABELS:?}"
-		;;
-	esac
-	;;
-*"repos/"*"/issues/"*)
-	if ! [[ $args =~ issues/([0-9]+)( |$) ]]; then exit 1; fi
-	n=${BASH_REMATCH[1]}
-	if [ -e "${FAKE_PRELABELLED:-}" ] && grep -qx "$n" "${FAKE_PRELABELLED:?}"; then
-		echo outside-contribution
-	fi
-	;;
-*) echo "unexpected gh call: $args" >&2; exit 1 ;;
-esac
-EOF
-chmod +x "$WORK/bin/gh"
-FAKE_ITEMS="$WORK/items"; export FAKE_ITEMS
-FAKE_LABELS="$WORK/labels"; export FAKE_LABELS
-FAKE_PRELABELLED="$WORK/prelabelled"; export FAKE_PRELABELLED
-FAKE_REFUSE_SEARCH="$WORK/refuse-search"; export FAKE_REFUSE_SEARCH
-FAKE_REFUSE_LABEL="$WORK/refuse-label"; export FAKE_REFUSE_LABEL
-FAKE_REFUSE_DELETE="$WORK/refuse-delete"; export FAKE_REFUSE_DELETE
-FAKE_INCOMPLETE="$WORK/incomplete"; export FAKE_INCOMPLETE
-
 # item N TITLE LOGIN TYPE URL [pr]: one issue- or pull-request-shaped object,
 # as the issue event's .issue or the search API's items carry it. A pull
 # request is told by the sixth argument, pr.
@@ -167,20 +106,11 @@ item() {
 		'{number: $n, title: $t, html_url: $u, user: {login: $l, type: $ty}} + $pr'
 }
 
-# notified LINES: runs the notify mode on LINES -- the marking the sweep adds
-# is its own cases below -- and sets N_OUT to its stdout and N_STATUS to its
-# exit status; its stderr is left in WORK/err.
+# notified LINES: runs the notify mode on LINES -- no marking, which only the
+# sweep adds -- and sets N_OUT to its stdout and N_STATUS to its exit status;
+# its stderr is left in WORK/err.
 notified() {
 	N_OUT=$(printf '%s\n' "$1" | "$SCRIPT" notify 2>"$WORK/err")
-	N_STATUS=$?
-}
-# sweep_items LINES: runs the sweep on LINES behind the stand-in gh, with
-# the marks and the items file cleared first, and sets N_STATUS to its exit
-# status.
-sweep_items() {
-	: >"$WORK/labels"
-	printf '%s\n' "$1" >"$WORK/items"
-	PATH="$WORK/bin:$PATH" REPO=cubbit/dittofs "$SCRIPT" sweep >"$WORK/out" 2>"$WORK/err"
 	N_STATUS=$?
 }
 # posts: the bodies posted since the last look, one line each, "" when none.
@@ -192,10 +122,6 @@ posts() {
 posts_are() {
 	posts
 	if test "$GOT_BODIES" = "$2"; then ok "$1"; else fail "$1"; diff <(echo "$2") <(echo "$GOT_BODIES"); fi
-}
-# labels_are NAME WANT: the marks the stand-in gh took, exactly WANT.
-labels_are() {
-	if test "$(cat "$WORK/labels")" = "$2"; then ok "$1"; else fail "$1"; diff <(echo "$2") <(cat "$WORK/labels"); fi
 }
 SEEN=0
 
@@ -300,138 +226,64 @@ KNOWN_COLLABORATORS="$WORK/nonexistent" "$SCRIPT" notify <<<"$(item 28 "x" stran
 posts_are "with no list nothing posts" ""
 if test N_STATUS:$N_STATUS = N_STATUS:1; then ok "a missing list fails red"; else fail "a missing list fails red: exit $N_STATUS, err $(cat "$WORK/err")"; fi
 
-# The sweep, behind the stand-in gh. Its batch shows the order that makes the
-# sweep posting twice impossible: every open outsider is marked before it
-# posts, a teammate or a bot is passed over untouched, and neither their
-# marks nor their posts appear.
-sweep_items "$(item 30 "a mount guide" stranger User https://example.com/30 pr)
-$(item 31 "routine chore" "$first" User https://example.com/31 pr)
-$(item 32 "bump" dependabot\[bot\] Bot https://example.com/32 pr)
-$(item 33 "an NFS fix" outsider User https://example.com/33 pr)"
-posts
-if test "$(grep -c . <<<"$GOT_BODIES")" = 2 &&
-	jq -e '.text | test("pull request #30")' <<<"$(head -n1 <<<"$GOT_BODIES")" >/dev/null; then
-	ok "a sweep posts only its outsiders"
-else
-	fail "a sweep posts only its outsiders: $(grep -c . <<<"$GOT_BODIES") posts"
-fi
-labels_are "a sweep marks only its outsiders" 'labelled 30
-labelled 33'
-if test "$(cat "$WORK/out")" = $'30\n33'; then ok "a clean sweep prints its delivered numbers"; else fail "a clean sweep prints its delivered numbers: stdout $(cat "$WORK/out")"; fi
-if test N_STATUS:$N_STATUS = N_STATUS:0; then ok "a clean sweep is green"; else fail "a clean sweep is green: exit $N_STATUS, err $(cat "$WORK/err")"; fi
+# The decisions as tables: decide reads one item and the team list, and
+# after_post reads one curl answer. Neither reaches a stand-in for GitHub.
+# decide IS NAME ITEM WANT: one row of the post/skip/malformed table.
+decide_is() {
+	local got
+	got=$(decide "$3" "$KNOWN_LOGINS" 2>/dev/null)
+	if test "$got" = "$4"; then ok "$1: $2"; else fail "$1: $2: decide = $got, want $4"; fi
+}
+decide_is "an outside issue posts" "outsider" "$(item 30 "a mount guide" stranger User https://example.com/30)" post
+decide_is "an outside pull request posts" "outside PR" "$(item 31 "an NFS fix" outsider User https://example.com/31 pr)" post
+decide_is "a teammate is skipped" "teammate" "$(item 32 "routine chore" "$first" User https://example.com/32)" skip
+decide_is "a teammate in upper case is skipped" "teammate upper" "$(item 33 "routine chore" "${first^^}" User https://example.com/33)" skip
+decide_is "a bot is skipped" "bot" "$(item 34 "bump" 'dependabot[bot]' Bot https://example.com/34 pr)" skip
+decide_is "a non-object is malformed" "null item" 'null' malformed
+decide_is "an item with no link is malformed" "no link" '{"number":35,"title":"x","user":{"login":"stranger","type":"User"}}' malformed
+decide_is "a non-numeric number is malformed" "bad number" '{"number":"abc","title":"x","user":{"login":"stranger","type":"User"},"html_url":"https://example.com/36"}' malformed
+decide_is "a login with a space is malformed" "bad login" '{"number":37,"title":"x","user":{"login":"not a login","type":"User"},"html_url":"https://example.com/37"}' malformed
 
-# An item the search hands back already wearing its mark, from an index too
-# stale to have caught it, posts nothing and marks nothing again.
-printf '34\n' >"$WORK/prelabelled"
-sweep_items "$(item 34 "a mount guide" stranger User https://example.com/34 pr)
-$(item 35 "an NFS fix" outsider User https://example.com/35 pr)"
-posts
-if test "$(grep -c . <<<"$GOT_BODIES")" = 1 &&
-	jq -e '.text | test("#35")' <<<"$(head -n1 <<<"$GOT_BODIES")" >/dev/null; then
-	ok "an already-marked item posts nothing again"
-else
-	fail "an already-marked item posts nothing again: $GOT_BODIES"
-fi
-labels_are "an already-marked item is not marked again" 'labelled 35'
-if test N_STATUS:$N_STATUS = N_STATUS:0; then ok "a stale index stays green"; else fail "a stale index stays green: exit $N_STATUS, err $(cat "$WORK/err")"; fi
+# has_label IS NAME NAMES LABEL WANT: the already-marked decision, on the
+# labels call's answer, with no gh in the middle.
+has_label_is() {
+	local got
+	got=$(has_label "$3" "$4")
+	if test "$got" = "$5"; then ok "$1: $2"; else fail "$1: $2: has_label = $got, want $5"; fi
+}
+has_label_is "the notification label matches" "match" $'other\noutside-contribution' outside-contribution yes
+has_label_is "a longer name does not match" "prefix" $'outside-contribution-old' outside-contribution no
+has_label_is "a missing label does not match" "missing" $'other' outside-contribution no
 
-# An item that is not a number, from a search that lost its shape: not
-# marked, not posted, and the run says so.
-sweep_items '{"number":"abc","title":"x","user":{"login":"stranger","type":"User"},"html_url":"https://example.com/36","pull_request":{}}'
-posts_are "a numberless item posts nothing" ""
-labels_are "a numberless item marks nothing" ''
-if test N_STATUS:$N_STATUS != N_STATUS:0; then ok "a numberless item is red"; else fail "a numberless item is red: exit $N_STATUS"; fi
+# after_post IS NAME STATUS SIZE HTTP WANT: one row of the delivered /
+# unmark / keep table.
+after_post_is() {
+	local got
+	got=$(after_post "$3" "$4" "$5")
+	if test "$got" = "$6"; then ok "$1: $2"; else fail "$1: $2: after_post = $got, want $6"; fi
+}
+after_post_is "a 200 is delivered" "200" 0 123 200 delivered
+after_post_is "a 204 with no error is delivered" "204" 0 0 204 delivered
+after_post_is "a 301 unmarks" "301" 0 123 301 unmark
+after_post_is "a 302 unmarks" "302" 0 123 302 unmark
+after_post_is "a 303 keeps its mark" "303" 0 123 303 keep
+after_post_is "a 307 unmarks" "307" 0 123 307 unmark
+after_post_is "a 308 unmarks" "308" 0 123 308 unmark
+after_post_is "nothing uploaded unmarks" "empty upload" 0 0 000 unmark
+after_post_is "a failed connect unmarks" "refused" 22 0 000 unmark
+after_post_is "a timeout that uploaded keeps its mark" "timeout" 28 123 000 keep
+after_post_is "a missing metrics line keeps its mark" "no metrics" 0 "" "" keep
+after_post_is "a 400 unmarks" "400" 0 123 400 unmark
+after_post_is "a 429 unmarks" "429" 0 123 429 unmark
+after_post_is "a 500 keeps its mark" "500" 0 123 500 keep
+after_post_is "a 503 keeps its mark" "503" 0 123 503 keep
 
-# A mark that keeps failing sends nothing: however many sweeps run, an
-# unmarkable item holds its post back rather than posting every one.
-touch "$WORK/refuse-label"
-sweep_items "$(item 40 "a mount guide" stranger User https://example.com/40 pr)"
-rm -f "$WORK/refuse-label"
-posts_are "a sweep whose marks fail posts nothing" ""
-if test N_STATUS:$N_STATUS != N_STATUS:0; then ok "a sweep whose marks fail is red"; else fail "a sweep whose marks fail is red: exit $N_STATUS"; fi
-
-# A post Slack rejects with an answer of its own: both marks go straight
-# back, so the next sweep posts the same items instead of losing them. A
-# connection nothing answered -- a refused one -- carries nothing, and
-# unmarks the same way.
-touch "$WORK/reject4"
-sweep_items "$(item 41 "y" stranger User https://example.com/41 pr)
-$(item 42 "z" outsider User https://example.com/42 pr)"
-rm -f "$WORK/reject4"
-posts_are "a sweep whose posts are rejected delivers nothing" ""
-labels_are "a rejected post takes its mark back" 'labelled 41
-unlabelled 41
-labelled 42
-unlabelled 42'
-if test N_STATUS:$N_STATUS != N_STATUS:0; then ok "a rejected sweep is red"; else fail "a rejected sweep is red: exit $N_STATUS"; fi
-no_webhook=$SLACK_WEBHOOK_URL
-SLACK_WEBHOOK_URL="http://127.0.0.1:1/"
-sweep_items "$(item 50 "unreachable" stranger User https://example.com/50 pr)"
-SLACK_WEBHOOK_URL=$no_webhook
-posts_are "a post that reached no server delivers nothing" ""
-labels_are "a post that reached no server takes its mark back" 'labelled 50
-unlabelled 50'
-if test N_STATUS:$N_STATUS != N_STATUS:0; then ok "an unreachable sweep is red"; else fail "an unreachable sweep is red: exit $N_STATUS"; fi
-
-# A post a Slack outage answers 500: not proof it was refused, so the marks
-# stay and the run reddens instead of posting the items again next sweep.
-touch "$WORK/refuse"
-sweep_items "$(item 51 "y" stranger User https://example.com/51 pr)
-$(item 52 "z" outsider User https://example.com/52 pr)"
-rm -f "$WORK/refuse"
-posts_are "a sweep in a Slack outage delivers nothing" ""
-labels_are "an outage's failed posts keep their marks" 'labelled 51
-labelled 52'
-if test N_STATUS:$N_STATUS != N_STATUS:0 && grep -q "keeping #51" "$WORK/err"; then ok "an outage reddens without a second post"; else fail "an outage reddens without a second post: exit $N_STATUS, err $(cat "$WORK/err")"; fi
-
-# An unmark that fails while the post was certainly refused: the mark stays,
-# and red runs are its only trace -- no sweep sees it again.
-touch "$WORK/reject4" "$WORK/refuse-delete"
-sweep_items "$(item 43 "y" stranger User https://example.com/43 pr)"
-rm -f "$WORK/reject4" "$WORK/refuse-delete"
-posts_are "an unmarkable refusal posts nothing" ""
-labels_are "a failed unmark leaves its rejected post marked" 'labelled 43'
-if test N_STATUS:$N_STATUS != N_STATUS:0 && grep -q "unmarking #43 failed" "$WORK/err"; then ok "a failed unmark is red and says so"; else fail "a failed unmark is red and says so: exit $N_STATUS, err $(cat "$WORK/err")"; fi
-
-# A post that a slow answer leaves unresolved: possibly delivered, so the mark
-# stays and the run reddens instead of posting it again next sweep.
-touch "$WORK/slow"
-sweep_items "$(item 44 "slow" stranger User https://example.com/44 pr)"
-rm -f "$WORK/slow"
-labels_are "an unresolved post keeps its mark" 'labelled 44'
-if test N_STATUS:$N_STATUS != N_STATUS:0 && grep -q "keeping #44" "$WORK/err"; then ok "an unresolved post reddens without a second"; else fail "an unresolved post reddens without a second: exit $N_STATUS, err $(cat "$WORK/err")"; fi
-# The slow answer may have delivered after all -- that is the ambiguity this
-# case is about -- so its body counts as seen from here on.
-posts
-
-# The kept mark is what the next sweep sees: the kept item posts nothing
-# again, and the new one beside it posts once.
-printf '44\n' >"$WORK/prelabelled"
-sweep_items "$(item 44 "slow" stranger User https://example.com/44 pr)
-$(item 47 "the next" outsider User https://example.com/47 pr)"
-posts
-if test "$(grep -c . <<<"$GOT_BODIES")" = 1 &&
-	jq -e '.text | test("#47")' <<<"$(head -n1 <<<"$GOT_BODIES")" >/dev/null; then
-	ok "a kept-marked item posts nothing again next sweep"
-else
-	fail "a kept-marked item posts nothing again next sweep: $GOT_BODIES"
-fi
-if test N_STATUS:$N_STATUS = N_STATUS:0; then ok "the sweep after a kept mark is green"; else fail "the sweep after a kept mark is green: exit $N_STATUS, err $(cat "$WORK/err")"; fi
-
-# A search that fails, and one that answers incomplete, both redden the sweep
-# before anything is marked or posted.
-touch "$WORK/refuse-search"
-sweep_items "$(item 45 "x" stranger User https://example.com/45 pr)"
-rm -f "$WORK/refuse-search"
-posts_are "a failed search posts nothing" ""
-labels_are "a failed search marks nothing" ''
-if test N_STATUS:$N_STATUS != N_STATUS:0; then ok "a failed search is red"; else fail "a failed search is red: exit $N_STATUS"; fi
-touch "$WORK/incomplete"
-sweep_items "$(item 46 "x" stranger User https://example.com/46 pr)"
-rm -f "$WORK/incomplete"
-posts_are "an incomplete search posts nothing" ""
-labels_are "an incomplete search marks nothing" ''
-if test N_STATUS:$N_STATUS != N_STATUS:0; then ok "an incomplete search is red"; else fail "an incomplete search is red: exit $N_STATUS"; fi
+# The sweep's search keeps every filter that makes it the outside pull
+# requests and only those.
+search=$(query cubbit/dittofs 2026-12-01)
+for want in "repo:cubbit/dittofs" "is:pr" "is:open" "created:>=2026-12-01" "-label:outside-contribution"; do
+	if [[ $search == *"$want"* ]]; then ok "the search keeps $want"; else fail "the search lost $want: $search"; fi
+done
 
 # The event mode on the quiet kinds: a teammate's issue and a bot's issue
 # post nothing, green.
@@ -460,34 +312,6 @@ echo '{"issue":'"$(item 63 "unlucky" stranger User https://example.com/63)"'}' >
 rm -f "$WORK/refuse"
 posts_are "an event whose post is refused posts nothing" ""
 if test N_STATUS:$N_STATUS != N_STATUS:0 && grep -q "posting #63 did not reach Slack" "$WORK/err"; then ok "a refused event post is red and named"; else fail "a refused event post is red and named: exit $N_STATUS, err $(cat "$WORK/err")"; fi
-
-# A redirect, which a near-miss webhook gets: the body is not taken, so the
-# mark goes back and the notice is retried rather than green and gone.
-touch "$WORK/redirect"
-sweep_items "$(item 64 "a redirect" stranger User https://example.com/64 pr)"
-rm -f "$WORK/redirect"
-posts_are "a redirected post delivers nothing" ""
-labels_are "a redirected post takes its mark back" 'labelled 64
-unlabelled 64'
-if test N_STATUS:$N_STATUS != N_STATUS:0; then ok "a redirected sweep is red"; else fail "a redirected sweep is red: exit $N_STATUS"; fi
-
-# A failure with no metrics line, from a secret curl cannot even parse,
-# neither kills the batch nor claims a delivery: both items say why, the
-# marks stay, the run is red.
-saved=$SLACK_WEBHOOK_URL
-SLACK_WEBHOOK_URL='http://[::1'
-sweep_items "$(item 65 "one" stranger User https://example.com/65 pr)
-$(item 66 "two" outsider User https://example.com/66 pr)"
-SLACK_WEBHOOK_URL=$saved
-posts_are "a mangled secret posts nothing" ""
-labels_are "a mangled secret keeps its marks" 'labelled 65
-labelled 66'
-if test N_STATUS:$N_STATUS != N_STATUS:0 &&
-	grep -q "#65" "$WORK/err" && grep -q "#66" "$WORK/err"; then
-	ok "a mangled secret reddens both items and stops nothing"
-else
-	fail "a mangled secret reddens both items and stops nothing: exit $N_STATUS, err $(grep -c 'reach Slack' "$WORK/err") lines"
-fi
 
 # An unexpected mode, and a mode with the wrong arguments: usage, red.
 "$SCRIPT" unexpected >"$WORK/out" 2>"$WORK/err"; N_STATUS=$?

@@ -12,26 +12,16 @@
 # (assign-reviewers.yml moved off the trigger rather than asking). Plain
 # pull_request gives a fork's pull request no secrets, so it could not post.
 # The sweep runs from the default branch with the webhook, reads only API
-# data, and marks each pull request the moment before it posts, once, with
-# no attempt retried -- the next sweep is the retry. Only three outcomes
-# give the mark back: nothing was uploaded, the answer was a redirect a
-# near-miss secret gets, or Slack answered with a 4xx of its own; every
-# other failure keeps the mark and reddens the run, so no pull request is
-# posted twice by the sweep, and each notice that is lost -- a post failed
-# without proof either way, an unmark that failed too, a mark whose add
-# was reported failed but landed -- is named in a red run, where taking
-# the mark off by hand recovers it; a run killed between mark and post is
-# the one loss whose red names nothing. A notice arrives on the next run
-# that fires --
-# GitHub may delay or skip a scheduled one, and the two-day lookback holds
-# the pull requests meanwhile, and ages out any item that never succeeds.
-# A pull request closed or merged inside that gap is never posted: whoever
-# closed it saw it; an outsider closing their own, or closing and
-# reopening past the lookback, loses the notice, traded for not echoing
-# the drive-by pull requests a quick close answers. The mark a posted
-# notice leaves on the pull request names an outsider to whoever triages.
-# Move to an opened-event trigger if an event policy ever allows
-# pull_request_target here.
+# data, and marks each pull request the moment before it posts; the mark and
+# outcome rules, and the ways a notice is lost, are in notify-outsiders.sh's
+# header. The two-day lookback holds an item across delayed or skipped
+# scheduled runs and ages out one that never succeeds. A pull request closed
+# or merged inside that gap is never posted: whoever closed it saw it; an
+# outsider closing their own, or closing and reopening past the lookback,
+# loses the notice, traded for not echoing the drive-by pull requests a
+# quick close answers. The mark a posted notice leaves names an outsider to
+# whoever triages. Move to an opened-event trigger if an event policy ever
+# allows pull_request_target here.
 #
 # decision: "outside" means not in known-collaborators.txt, not GitHub's
 # author_association. MEMBER covers anyone in the organisation, not only this
@@ -47,15 +37,11 @@
 # maintaining a second credential is judged worse than containing a leak.
 #
 # decision: a post or a label that fails reddens the run: a silent notice,
-# whose only purpose is to be seen, is worse than a red job. The sweep marks
-# before it posts, so a mark that keeps failing sends nothing, and the mark
-# comes back only on an outcome that proves the post was not delivered --
-# nothing was uploaded, the answer was a redirect a near-miss secret gets,
-# or Slack answered with a 4xx of its own. Every other failure keeps it
-# reddening the run, so no post the sweep itself makes is ever made twice.
-# A refusing secret mark-and-unmarks its window's pull requests on every
-# sweep, a red run each time, until the secret is fixed. An outsider who
-# opens many issues causes many posts -- one per event is what the issue
+# whose only purpose is to be seen, is worse than a red job. The script's
+# mark-before-post rule keeps one sweep from posting what another already
+# did; a refusing secret mark-and-unmarks its window's pull requests on
+# every sweep, a red run each time, until the secret is fixed. An outsider
+# who opens many issues causes many posts -- one per event is what the issue
 # asks for. The mark is the re-queue trigger: whoever triages by removing
 # it re-posts its notice, so leave it standing. This workflow is the
 # repository's own: on any other repository, including a fork with Actions
