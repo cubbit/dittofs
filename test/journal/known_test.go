@@ -119,14 +119,8 @@ var testOwner = map[string]string{
 	"TestRFC1B_RepackBesideShareAtLimit":       "#7260",
 	"TestRFC1B_HeadroomIsAllocated":            "#7260",
 
-	// The rows that run past MarkOffloaded and Release and stop on a premise
-	// the landed journal does not keep — the spare pool's classes and take
-	// order, an append resumed in a segment the reopen left — and the seal
-	// at the limit that draws nothing, owned by its own issue.
-	"TestRFC1A_RecycledSegmentKeepsNewRecords":         "#3379",
-	"TestRFC1B_RecordsWithoutBytesAtTheLimit":          "#7289",
-	"TestRFC28C_RetiredSegmentsAreRecycled":            "#3379",
-	"TestRFC28C_RecycledSegmentsOldCatalogIsNeverRead": "#3379",
+	// The seal at the limit that draws nothing, owned by its own issue.
+	"TestRFC1B_RecordsWithoutBytesAtTheLimit": "#7289",
 
 	// The flip matrix's unmark row: a corrupt unmark leaves the bit the
 	// offloaded record before it set.

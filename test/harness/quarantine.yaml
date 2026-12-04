@@ -9,6 +9,7 @@
 
 - { suite: unit, test: TestPassACopyFailureCountsTheCopiesItLanded, issue: "#5202", expires: 2027-02-18 }
 - { suite: journal-conformance, test: TestModel, issue: "#7186", expires: 2026-12-17 }
+- { suite: journal-conformance, test: TestRFC1B_RemovalRecordsDroppedPerExtent, issue: "#7260", expires: 2026-12-31 }
 - { suite: journal-conformance, test: TestRFC1C_ReseedAfterRepack, issue: "#7260", expires: 2026-12-31 }
 - { suite: engine-soak, test: TestSoak/seed=1, issue: "#3596", expires: 2027-02-15 }
 - { suite: engine-soak, test: TestSoak/seed=2, issue: "#4771", expires: 2027-02-15 }
