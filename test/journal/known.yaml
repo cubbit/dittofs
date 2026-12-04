@@ -113,29 +113,6 @@
   issue: '#3596'
   message: 'the scan through the copied marker: TornTails = 1, ScanResyncs = 1, want 0 and 1'
 
-- test: TestRFC28C_RetiredSegmentsAreRecycled
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens, the release runs and the recycle keeps the blocks its file had, measured on that file apart from the carried record''s copy; after the crash the row wants the pool to hold the recycled spare alone, but the open re-adopts the spares of every class — the reconcile, repack-reserve and headroom spares beside the content ones — and refills the content pool to its target, so the directory lists several spares. Needs the row''s spare check scoped to the content class and to the take order the graded pool keeps.'
-  issue: '#3379'
-  message: 'the open made spares for a short pool'
-
-- test: TestRFC28C_RecycledSegmentsOldCatalogIsNeverRead
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the release runs; the pool still holds the spares made before spare-making was parked, so the roll after the recycle takes one of them, not the recycled segment. Needs the row to empty the pool before the recycle.'
-  issue: '#3379'
-  message: 'want the recycled'
-
-- test: TestRFC1A_RecycledSegmentKeepsNewRecords
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the release runs; each round now parks spare-making across its retirement, so the first round recycles, and the new life survives the reopen and the crash. The open does not resume appending into the recycled segment, so B, written after them, lands in another segment and the failed-append leg cannot run on the recycled one. Needs that leg on a recycled segment of its own, before any reopen.'
-  issue: '#3379'
-  message: 'want the recycled segment'
 
 - test: TestDamage_BitFlipUnmark
   status: fail
