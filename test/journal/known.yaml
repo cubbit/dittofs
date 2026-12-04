@@ -52,9 +52,8 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the release runs; the row''s repack-until-nothing-freed loop never ends, because a sealed segment of all-live content stays a candidate: the selector counts record headers, padding, the catalog and the trailer as unreclaimed, so each pass copies a full segment into a fresh one that seals and is selected next, freeing a segment''s size each time with UnreclaimedBytes at 0. Present at the base without Release. Needs repack candidacy by the net-of-overhead figure, #7260.'
+  reason: 'The journal opens and the release runs; the row''s repack-until-nothing-freed loop never ends, because a sealed segment of all-live content stays a candidate: the selector counts record headers, padding, the catalog and the trailer as unreclaimed, so each pass copies a full segment into a fresh one that seals and is selected next, freeing a segment''s size each time with UnreclaimedBytes at 0. Present at the base without Release. #7474: the defect surfaces two ways — the loop runs to its 256-pass fatal, or a pass ends first and the row''s write after the repack is refused by the headroom limit, for the loop''s copies hold the very space the freed count claims (the two messages share no substring, and one entry carries one message, so the entry names no message and grades either stop). Needs repack candidacy by the net-of-overhead figure, #7260.'
   issue: '#7260'
-  message: 'repack kept freeing storage after 256 passes'
 
 - test: TestRFC1B_RepackBesideShareAtLimit
   status: fail
