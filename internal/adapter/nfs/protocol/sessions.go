@@ -298,7 +298,7 @@ type BackChannel struct {
 	Program uint32
 	Flavour uint32
 	Cred    []byte
-	Slots   uint32
+	Slots   uint32 // the callbacks in flight at once, at most maxBackSlots
 
 	mu    sync.Mutex
 	conns []*core.Conn
@@ -391,7 +391,7 @@ type Session struct {
 	Ref       vfs.SessionRef
 	Client    vfs.ClientID
 	Fore      Channel
-	BackAttrs Channel      // the back channel's attributes as granted, bound or not
+	BackAttrs Channel      // the back channel's attributes as answered, bound or not
 	Back      *BackChannel // nil: none the client can be called on
 
 	Protect     bool
@@ -434,7 +434,8 @@ func cost(n, cached uint32) int64 {
 }
 
 // Create registers a session of client cl asked for as sp says, granting the
-// lesser of each value asked and its cap (RFC 21 section 3.1), and charges it
+// lesser of each value asked and its cap, but for the back channel's slots and
+// operations, answered as offered (RFC 21 section 3.1), and charges it
 // to the connection-state pool: the session's cost, and each slot's with its
 // cache. Where the pool cannot charge the slots asked, the back channel gives
 // way first, down to none, then the fore channel down to one slot; where it
@@ -468,7 +469,7 @@ func (s *Sessions) Create(cl vfs.ClientID, sp Spec) (*Session, error) {
 
 	backSlots := uint32(0)
 	if sp.Callback != nil {
-		backSlots = back.Slots
+		backSlots = min(sp.Back.Slots, maxBackSlots)
 	}
 
 	foreSlots := fore.Slots
@@ -479,13 +480,14 @@ func (s *Sessions) Create(cl vfs.ClientID, sp Spec) (*Session, error) {
 	}
 
 	fore.Slots = foreSlots
-	if sp.Callback != nil {
-		// The reply's attributes keep the one slot of grant, charged to
-		// nothing here: a back channel the pool left no slot for is none, which
-		// the unset CONN_BACK_CHAN flag and a nil Back say, and a client reads
-		// no attributes of a channel it was not given.
-		back.Slots = max(backSlots, 1) // a back channel with no slot is none
-	}
+
+	// The back channel's slots and operations are answered as offered, since
+	// the server MUST NOT change them (RFC 8881 section 18.36.3). They bound
+	// nothing the node keeps: its callbacks in flight are Back.Slots, the
+	// lesser of the offer and maxBackSlots and fewer where the pool cannot
+	// charge them, none where the client offered none or the pool charges
+	// none, which the unset CONN_BACK_CHAN flag and a nil Back say.
+	back.Slots, back.MaxOps = sp.Back.Slots, sp.Back.MaxOps
 
 	sess := &Session{
 		tab:         slots{s: make([]slot, fore.Slots)},
