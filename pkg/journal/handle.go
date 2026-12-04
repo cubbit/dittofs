@@ -372,6 +372,15 @@ func (h *Handle) Since(ctx context.Context, id FileID, from Version) iter.Seq2[C
 // a held extent, appends nothing and is not persisted: recovery rebuilds the
 // markers, and the caller settles again. Settling before the change is
 // recorded is the caller's error.
+//
+// v is also the caller's word that the existence of every version of id up
+// to v has committed. The word ends the keep of an existence-committed
+// version whose successor's Stamp was lost or refused: a version is kept
+// until a stamp or this word reaches its successor (RFC 1 §3.11). The word
+// is not persisted either: a reopen re-derives the keep from the stamps on
+// disk, so after a restart the caller settles again (RFC 1 §3.10), a quiet
+// file included, or the kept version stays retained until it does. A word
+// never keeps anything.
 func (h *Handle) Settle(id FileID, v Version) { h.j.core.Settle(h.s, id, v) }
 
 // Extents returns the extents of file id the journal holds, in offset order.

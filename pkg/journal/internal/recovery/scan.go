@@ -851,7 +851,12 @@ func rebuildIndex(ctx context.Context, rd *reader, identity core.JournalID, own 
 	// superseded pieces a mark covers and drops the rest the running
 	// journal's durable lift would have (RFC 28 §3.1, RFC 1 §3.11).
 	for _, h := range ks.Holds {
-		if err := b.HoldMark(h.File, index.HoldMark{Cut: h.Cut, Version: h.Version}); err != nil {
+		if err := b.HoldMark(h.File, index.HoldMark{Tag: h.Tag, Cut: h.Cut, Version: h.Version}); err != nil {
+			return rebuilt{}, kindResults{}, tails{}, err
+		}
+	}
+	for _, st := range ks.Stamps {
+		if err := b.Stamp(st.File, index.Stamp{Through: st.Through, Cut: st.Cut}); err != nil {
 			return rebuilt{}, kindResults{}, tails{}, err
 		}
 	}

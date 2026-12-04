@@ -12,7 +12,11 @@ import (
 
 // fileShards is the number of shards the file map is split into: 1<<6, the
 // top six bits of a FileID's hash.
-const fileShards = 64
+const fileShards = 1 << fileShardBits
+
+// fileShardBits is the count of hash bits that name a shard, log2 of
+// fileShards: a FileID's hash reaches its shard as hashID(id) >> (64-fileShardBits).
+const fileShardBits = 6
 
 // floorBuckets is the number of floor buckets: 1<<12, the top twelve bits of
 // a FileID's hash.
@@ -240,8 +244,8 @@ type file struct {
 	// consulted to answer a read.
 	retained retainedSet
 	// holds are the file's live snapshot hold marks, folded over the hold,
-	// unhold and stamp records on disk at rebuild and kept by the hold path
-	// while the journal runs: content at or below one whose offloaded bit
+	// unhold and stamp records on disk at rebuild and moved by the hold,
+	// unhold and forget calls while the journal runs: content at or below one whose offloaded bit
 	// is unset is kept past what supersedes it (RFC 1 §3.11). The consults
 	// the runtime makes: the rebuild's fold retains a covered piece (its
 	// own decision beside it names the offloaded over-retention); the
@@ -250,10 +254,19 @@ type file struct {
 	// its residual drop keeps a covered piece the window's superseder took
 	// over, so the keeping shows as retention there and never as the
 	// reconcile's own; DropOlder takes covered dirty pieces as
-	// reconcile-retained, the settle's gate. The write path's own
-	// retainCut retains every superseded piece until its sync's lift
-	// decides, which is the covered piece's own keeping.
+	// reconcile-retained, the settle's gate; a removal retains a covered
+	// dirty piece it cuts. The write path's own retainCut retains every
+	// superseded piece until its sync's lift decides, which is the covered
+	// piece's own keeping.
 	holds []HoldMark
+	// stamps are the file's stamps in the order they were recorded, each
+	// the cut an existence commit read for the versions up to its Through:
+	// what an offer carries as each extent's cut (RFC 1 §3.11).
+	stamps []Stamp
+	// word is the highest version a report's caller said its existence
+	// commit covered (RecordCommitted): committed existence beside the
+	// stamps', kept in memory alone.
+	word core.Version
 	// change is the file's change version. The zero Version means the file
 	// has no change version of its own, which is also the case for a file
 	// holding only filled content, since a fill changes no version: either
@@ -325,7 +338,7 @@ func hashID(id core.FileID) uint64 {
 
 // shard returns the shard holding id.
 func (fs *files) shard(id core.FileID) *fileShard {
-	return &fs.shards[hashID(id)>>(64-6)]
+	return &fs.shards[hashID(id)>>(64-fileShardBits)]
 }
 
 // bucketOf returns the index of id's floor bucket.
@@ -634,7 +647,9 @@ func (f *file) counted(fs *files, before, admitted int64) {
 // record keeps its segment noted, so the segments alone already keep the
 // entry, unless a caller notes that segment gone too early. Then this guard
 // keeps superseded content an offload has still to offer from being dropped
-// with the entry.
+// with the entry. A live hold mark keeps the entry too: the mark is the
+// hold's in-memory word, which only an unhold or the tag's forget ends,
+// and a write after the file emptied must still find it.
 //
 // When the change-version entry drops — while retained content, a segment or
 // nothing at all keeps the map entry — the file's bucket is raised to the
@@ -654,7 +669,7 @@ func (f *file) settle(fs *files, s *fileShard, id core.FileID) {
 	// this same set, and a dirty write after it must still be timed. An empty
 	// tree holds no bytes, so its byte counters are already zero.
 	f.held = heldSet{of: f, acct: f.held.acct, times: f.held.times}
-	if len(f.segs) > 0 || f.retained.len() > 0 {
+	if len(f.segs) > 0 || f.retained.len() > 0 || len(f.holds) > 0 {
 		return
 	}
 	if f.rivalled {

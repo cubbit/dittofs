@@ -68,8 +68,8 @@ func TestReadOnlyRefusesTheAppendingCalls(t *testing.T) {
 		{"Release", func() error { return h.Release(ctx, a, ext) }},
 		{"MarkOffloaded", func() error { return h.MarkOffloaded(ctx, a, ext, journal.Version{}, journal.Version{}) }},
 		{"Unmark", func() error { return h.Unmark(ctx, a, ext) }},
-		{"Hold", func() error { return h.Hold(ctx, journal.ShareID{}, journal.SnapshotCut(0), nil) }},
-		{"Unhold", func() error { return h.Unhold(ctx, journal.ShareID{}, journal.SnapshotCut(0)) }},
+		{"Hold", func() error { return h.Hold(ctx, journal.SnapshotCut(0), nil) }},
+		{"Unhold", func() error { return h.Unhold(ctx, journal.SnapshotCut(0)) }},
 		{"Stamp", func() error { return h.Stamp(ctx, a, journal.Version{}, journal.SnapshotCut(0)) }},
 		// The reconciler's cut is RFC 1 §5.4's one exception among the
 		// refusals: it answers ErrJournalReadOnly like the rest, its drop

@@ -93,6 +93,12 @@ type markBuf struct {
 	m    HoldMark
 }
 
+// stampBuf is one buffered stamp, with its file.
+type stampBuf struct {
+	file core.FileID
+	s    Stamp
+}
+
 // rebuildShard is one shard of a rebuilder: the files hashing to it, each
 // with its buffered records, and the retained pieces waiting for their
 // files, behind one mutex held only to look up or append. Two shards never
@@ -114,6 +120,10 @@ type rebuildShard struct {
 	// reads them at each file's replay, so a write's supersede keeps the
 	// pieces a mark covers (RFC 1 §3.11).
 	marks []markBuf
+	// stamps are the stamps buffered for this shard's files, in the order
+	// the open fed them — the records' sequence order — which each file's
+	// replay keeps as the order its lookups read.
+	stamps []stampBuf
 }
 
 // rebuilder turns the records recovery finds on disk into the index,
@@ -200,7 +210,7 @@ func (r *Rebuilder) Retain(id core.FileID, p Retained) error { return r.b.Retain
 // mark arriving after the shard replayed names a file whose retained pieces
 // were pruned without it.
 func (r *Rebuilder) HoldMark(id core.FileID, m HoldMark) error {
-	s := r.b.shards[hashID(id)>>(64-6)]
+	s := r.b.shards[hashID(id)>>(64-fileShardBits)]
 	s.mu.Lock()
 	if s.drained {
 		s.mu.Unlock()
@@ -208,6 +218,21 @@ func (r *Rebuilder) HoldMark(id core.FileID, m HoldMark) error {
 	}
 	s.marks = append(s.marks, markBuf{file: id, m: m})
 	s.mu.Unlock()
+	return nil
+}
+
+// Stamp buffers one stamp for id, the fact of one effective stamp record on
+// disk. The open feeds a file's stamps in their records' sequence order, the
+// order the file's existence commits made them. Once Finish has begun it is
+// refused with errRebuilt, as HoldMark is.
+func (r *Rebuilder) Stamp(id core.FileID, st Stamp) error {
+	s := r.b.shards[hashID(id)>>(64-fileShardBits)]
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.drained {
+		return errRebuilt
+	}
+	s.stamps = append(s.stamps, stampBuf{file: id, s: st})
 	return nil
 }
 
@@ -275,7 +300,7 @@ func (b *rebuilder) Feed(r Record) error {
 	if r.Numbers.Seq == 0 {
 		return fmt.Errorf("%w: a kind %d record with seq 0, below every number issued", core.ErrUnknownFormat, r.Kind)
 	}
-	s := b.shards[hashID(r.File)>>(64-6)]
+	s := b.shards[hashID(r.File)>>(64-fileShardBits)]
 	s.mu.Lock()
 	// A feeder that read finishing before the claim, then waited on this
 	// lock while Finish drained the shard, is refused here: the drain
@@ -330,7 +355,7 @@ func (b *rebuilder) Feed(r Record) error {
 // Once Finish has begun the piece is refused with errRebuilt: a piece the
 // shard has already drained would never reach the file it names.
 func (b *rebuilder) Retain(id core.FileID, r Retained) error {
-	s := b.shards[hashID(id)>>(64-6)]
+	s := b.shards[hashID(id)>>(64-fileShardBits)]
 	s.mu.Lock()
 	// The drained check is the whole lifetime: before Finish drains the
 	// shard it admits, and a keep appended while Finish is between its
@@ -423,8 +448,14 @@ func (b *rebuilder) replayShard(s *rebuildShard) error {
 	bufs := s.bufs
 	keeps := s.keeps
 	marks := s.marks
-	s.bufs, s.keeps, s.marks = nil, nil, nil
+	stamps := s.stamps
+	s.bufs, s.keeps, s.marks, s.stamps = nil, nil, nil, nil
 	s.mu.Unlock()
+
+	stampsBy := make(map[core.FileID][]Stamp)
+	for _, sb := range stamps {
+		stampsBy[sb.file] = append(stampsBy[sb.file], sb.s)
+	}
 
 	byFile := make(map[core.FileID][]Retained)
 	for _, k := range keeps {
@@ -439,6 +470,7 @@ func (b *rebuilder) replayShard(s *rebuildShard) error {
 		// falls while Finish runs.
 		delete(bufs, id)
 		if _, err := b.fs.update(id, func(f *file) error {
+			f.stamps = stampsBy[id]
 			return b.replayFile(f, id, recs, byFile[id], marksBy[id])
 		}); err != nil {
 			return err
@@ -451,6 +483,7 @@ func (b *rebuilder) replayShard(s *rebuildShard) error {
 	// caller gave it: no mark of this replay reaches a retained piece.
 	for id, pieces := range byFile {
 		if _, err := b.fs.update(id, func(f *file) error {
+			f.stamps = stampsBy[id]
 			return b.replayFile(f, id, nil, pieces, marksBy[id])
 		}); err != nil {
 			return err
@@ -531,9 +564,9 @@ func (b *rebuilder) replayFile(f *file, id core.FileID, recs []bufRec, retained 
 	// is retained, the bytes a snapshot still needs (RFC 1 §3.11, RFC 28
 	// §3.1); everything else a write supersedes the running journal's
 	// durable lift would drop, and the rebuild — which has no window to
-	// read — retains nothing for. The marks the stamp records carried
-	// prune nothing: the mark's version is the hold record's own word, and
-	// a stamp never ends a piece a mark keeps (RFC 1 §3.3).
+	// read — retains nothing for, beside what the stamps keep for an
+	// uncommitted successor (keeps). A stamp ends no piece a mark keeps:
+	// the mark's version is the hold record's own word.
 	f.holds = marks
 
 	// The injected retained pieces go in with the bits their caller
@@ -571,19 +604,19 @@ func (b *rebuilder) replayFile(f *file, id core.FileID, recs []bufRec, retained 
 // or a repack ever treats the two copies differently, such as a copy in a
 // segment marked untrusted on disk.
 //
-// decision: the marks reach the held set only, never retained pieces.
-// A mark names the bytes its record offered or unmarked, which are
-// held or filled, and a retained piece overlaps newer content by
-// construction: the v7 record says nothing about the v3 bytes it
-// superseded, and setting the older piece's bit would be the unsafe
-// direction — a later hold or offload reading the bit as a commit could
-// drop the piece before its snapshot's upload happens. At run time a
-// retained piece's bit is fixed at supersede time, when writeRetain
-// copies the bit of the content it keeps, and nothing marks one after;
-// the Retain caller sets the bits of the pieces it hands over.
-// Overturned by a journal rule that reports an offload commit for a
-// superseded version directly, which would reach retained pieces by
-// its own window and make the rebuild apply it here.
+// decision: an offloaded record reaches a retained piece of exactly its
+// own version, never one below it. A mark names the bytes its record
+// offered, at the version the offer carried there: the report of a
+// superseded version a hold kept names that version, and so the rebuild
+// sets that piece's bit and drops it as the running journal's report did
+// (RFC 1 §3.11: recovery rebuilds the retained extents from the offloaded
+// records too). A record of a newer version says nothing about the older
+// bytes it superseded, and setting their bit would be the unsafe direction
+// — the piece dropped before its snapshot's upload — so the held set's
+// at-or-below rule stops at the held set. An unmark reaches no retained
+// piece, as the running journal's unmark does not. Overturned by a mark
+// that names several versions of one retained byte, which would need the
+// range its record cannot carry.
 func (f *file) fold(recs []bufRec) ([]bufRec, error) {
 	// B. Precedence order, a total order, so the replay below never
 	// depends on the feed order.
@@ -622,20 +655,24 @@ func (f *file) fold(recs []bufRec) ([]bufRec, error) {
 			// recovery fills the times in from the records. Overturned by
 			// a reader of the oldest dirty time that runs before recovery
 			// has done so.
-			// decision: the fold keeps a mark-covered piece whatever its
-			// offloaded bit, where the runtime keeps only the ones whose
-			// bit is unset (RFC 1 §3.11): a bit the fold cannot interpret
-			// (an offload commit that ended the piece's cut beside a bit a
-			// fill set), the over-retention costs the segment's retained
-			// counters alone until the hold ends and never serves a byte —
-			// the safe direction, kept small by the mark's own coverage.
-			// Withdrawn when the fold learns the cuts an offload committed
-			// from the stamp and unmark records beside the pieces.
-			if len(f.holds) > 0 {
+			// decision: the fold keeps a covered piece whatever its bit,
+			// since the bits are applied in D below, after the replay. D's
+			// offloaded records of the piece's own version then mark it and
+			// drop it, as the running journal's report or its lift did; a
+			// piece whose bit a newer version's record set before the
+			// supersede stays retained, for D's records reach retained
+			// pieces at their own version only — an over-retention that
+			// costs the segment's retained counters until the hold ends and
+			// never serves a byte. The stamps keep what the running lift
+			// kept for an uncommitted successor, read in their final state:
+			// a successor a later stamp reached was dropped at that stamp.
+			// Overturned by a rebuild that replays bits before content,
+			// which would let this consult skip an offloaded piece.
+			if len(f.holds) > 0 || len(f.stamps) > 0 {
 				f.held.noteOver(e, r.numbers.Version)
 				f.held.visit(e, func(p Piece) bool {
-					if f.markCovers(p.Version) {
-						f.retained.add(Retained{Piece: clip(p, e), By: r.numbers.Version})
+					if f.keeps(p.Version, r.numbers.Version, false) {
+						f.retained.add(Retained{Piece: clip(p, e), By: r.numbers.Version, KeptBySnapshot: true})
 					}
 					return true
 				})
@@ -712,8 +749,12 @@ func (f *file) fold(recs []bufRec) ([]bufRec, error) {
 			f.held.unmark(e, v)
 		} else {
 			f.held.markOffloaded(e, core.Version{}, v)
+			f.retained.markOffloaded(e, v, v)
 		}
 	}
+	// A kept piece whose offload commit a record reported leaves, as the
+	// report's marking dropped it at run time.
+	f.retained.drop(whole, func(r Retained) bool { return r.KeptBySnapshot && !r.Reconcile && r.Offloaded }, nil)
 	return recs, nil
 }
 

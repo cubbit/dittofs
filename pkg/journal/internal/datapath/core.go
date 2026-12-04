@@ -1235,9 +1235,9 @@ func (c *Core) Durability() *durability.Durability { return c.dur }
 // admission's Admit ask first.
 //
 // decision: it serves the record calls whose read-only refusal must come
-// before anything else they answer. Hold, Unhold and Stamp do not append
-// through the datapath yet, so each gets the refusal before its stub answers.
-// MarkOffloaded, Unmark and Release do append, and their Admit asks the same
+// before anything else they answer. Hold, Unhold and Stamp ask it first, as
+// their only gate ahead of their shape checks. MarkOffloaded, Unmark
+// and Release do append, and their Admit asks the same
 // check per record, but only after their shape checks, their probes and, for
 // MarkOffloaded below half the headroom, a mark that appends nothing and
 // never reaches Admit: a journal that cannot append must refuse the call

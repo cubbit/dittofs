@@ -29,7 +29,7 @@ func TestMarksNothingCountsOnlyTheMarksOwnVersion(t *testing.T) {
 	// The newer version's own piece is marked, as an earlier report of the
 	// same pass would have left it: the only unmarked piece in the range is
 	// now the old version's.
-	if _, _, err := ix.MarkOffered(testFile, ext(0, 280), ver(2), ver(2)); err != nil {
+	if _, _, _, err := ix.MarkOffered(testFile, ext(0, 280), ver(2), ver(2), true); err != nil {
 		t.Fatalf("marking the newer piece: %v", err)
 	}
 

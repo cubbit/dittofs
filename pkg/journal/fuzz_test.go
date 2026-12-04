@@ -375,10 +375,10 @@ func journalTarget() fuzz.Target[*world, *model.Model] {
 		Key:    func(m *model.Model) string { return fmt.Sprint(m) },
 		Covers: []fuzz.Surface{fuzz.Interface[*journal.Handle](), fuzz.Interface[*journal.Journal](), fuzz.Interface[*journal.Reservation]()},
 		Uncovered: []fuzz.Omission{
-			{Name: "journal.Handle.Hold", Why: "stub: returns ErrNotImplemented"},
-			{Name: "journal.Handle.Unhold", Why: "stub: returns ErrNotImplemented"},
-			{Name: "journal.Handle.Held", Why: "stub: returns ErrNotImplemented"},
-			{Name: "journal.Handle.Stamp", Why: "stub: returns ErrNotImplemented"},
+			{Name: "journal.Handle.Hold", Why: "implemented, but the model alphabet has no hold step and no offer step: what a mark keeps shows only in an offer's Superseded and the retained set, neither of which the model decides"},
+			{Name: "journal.Handle.Unhold", Why: "implemented, but the model alphabet has no hold step, so there is no mark for an unhold to release"},
+			{Name: "journal.Handle.Held", Why: "implemented, but it reads the share's retained figure, which no state the model owns decides"},
+			{Name: "journal.Handle.Stamp", Why: "implemented, but a stamp shows only in an offer's Cut and Stamped, and the model alphabet has no offer step"},
 			{Name: "journal.Handle.Offload", Why: "implemented, but the model alphabet has no offload step and no offer the fuzzer could drive: the report's marks reach no observation the model decides"},
 			{Name: "journal.Handle.OffloadMany", Why: "implemented, but the model alphabet has no offload step and no offer the fuzzer could drive: the report's marks reach no observation the model decides"},
 			{Name: "journal.Handle.MarkOffloaded", Why: "stub: returns ErrNotImplemented"},
@@ -386,7 +386,7 @@ func journalTarget() fuzz.Target[*world, *model.Model] {
 			{Name: "journal.Handle.Release", Why: "implemented, but the model alphabet has no release step, and its offloaded bits are set by no step the fuzzer drives: nothing it could release would succeed"},
 			{Name: "journal.Handle.DropSuperseded", Why: "the model holds no acknowledged drop: no rule for the kept part's copy, the loss of the dropped part or a file left pending, so its answers have no oracle here; the drop's rows run in the journal package's own tests"},
 
-			{Name: "journal.Journal.Strand", Why: "Strand only fills an in-memory set that no read, eviction, offer or release path consults (Core.Stranded is read by tests alone), so no answer differs for a model to decide; the effect share.go promises is not built"},
+			{Name: "journal.Journal.Strand", Why: "implemented — a stranded tag's offers, releases and offloaded marks are refused with ErrStranded — but the model alphabet has no offload, release or mark step, the only calls whose answers it changes"},
 			{Name: "journal.Journal.Inspect", Why: "read by Compare after every step; Compare is its only reader and no operation drives it"},
 			{Name: "journal.Journal.Stats", Why: "read by the invariants only: boundedStorage the segment count, lossesOnce the loss events; the other figures have no state the model owns"},
 			{Name: "journal.Journal.Acknowledge", Why: "the alphabet fails no read, so no record is ever unread and every range it could name acknowledges nothing; the acknowledgement's rows plant their unread records through a fault in the journal package's own tests"},

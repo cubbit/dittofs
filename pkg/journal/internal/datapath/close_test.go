@@ -13,6 +13,7 @@ import (
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
+	"github.com/cubbit/dittofs/pkg/journal/internal/index"
 	"github.com/cubbit/dittofs/pkg/journal/internal/reclaim"
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 	"github.com/cubbit/dittofs/pkg/journal/internal/storage"
@@ -222,9 +223,25 @@ func TestCallsWhileAWriteIsHeldAtItsAppend(t *testing.T) {
 	})
 	s := mustShare(t, c, 1)
 	f := testFile(1)
+	// A stamped version under the warm-up, so the Settle below through the
+	// warm-up's version ends a keep — the leg that moves bytes, which must
+	// run aside rather than wait on the held write's domain.
+	v0, err := c.WriteAt(context.Background(), s, f, 0, []byte("cold"), 1)
+	if err != nil {
+		t.Fatalf("the stamped write: %v", err)
+	}
+	if err := c.Stamp(context.Background(), s, f, v0, 1); err != nil {
+		t.Fatalf("Stamp: %v", err)
+	}
 	warmV, err := c.WriteAt(context.Background(), s, f, 0, []byte("warm"), 1)
 	if err != nil {
 		t.Fatalf("the warm-up write: %v", err)
+	}
+	// The warm-up's sync lifts what it superseded: the stamped version stays,
+	// KeptBySnapshot, for the warm-up's uncommitted existence.
+	syncFiles(t, c, f)
+	if !slices.ContainsFunc(c.Index().Retained(f), func(r index.Retained) bool { return r.Version == v0 && r.KeptBySnapshot }) {
+		t.Fatalf("the stamped version is not kept past the warm-up's sync: %+v", c.Index().Retained(f))
 	}
 	// A failure between the park and the release must not leave the write
 	// parked for the core's cleanup to wait on.
@@ -312,6 +329,11 @@ func TestCallsWhileAWriteIsHeldAtItsAppend(t *testing.T) {
 	if got.v == (core.Version{}) {
 		t.Fatal("the held write returned no version")
 	}
+	// The Settle's ending ran once the write let the domain go: the stamped
+	// version, kept only for the warm-up's uncommitted existence, is gone.
+	waitIn(t, 5*time.Second, "the Settle's word to end the stamped version's keep", func() bool {
+		return !slices.ContainsFunc(c.Index().Retained(f), func(r index.Retained) bool { return r.Version == v0 })
+	})
 }
 
 // seamOps is every operation name the seam counts, so a test can hold all of

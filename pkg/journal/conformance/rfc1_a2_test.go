@@ -1560,8 +1560,12 @@ func TestRFC1A_RepackVerifiesWholeSource(t *testing.T) {
 
 // TestRFC1A_RetainedExtentsSurviveRepack checks that a snapshot hold keeps
 // superseded content through the repack of its segment: after the repack and
-// a crash the next offer still carries the held version in Superseded, and
-// it leaves the index only once the offer reports that extent offloaded.
+// a crash an offer still carries the held version in Superseded, and it
+// leaves the index only once the offer reports that extent offloaded. An
+// offer carries one version of each byte — its reader and its report name
+// bytes by offset alone — so the held version is offered once the newer
+// version over the same bytes is offloaded: the first offer carries v2 in
+// Dirty, its report marks it, and the next carries v1 in Superseded.
 //
 // decision: the hold stays on across the offer. Content under a mark is
 // offered as superseded until it is offloaded; releasing the hold first
@@ -1576,9 +1580,8 @@ func TestRFC1A_RetainedExtentsSurviveRepack(t *testing.T) {
 		v1 := write(t, h, id, 0, distinct(k, mib))
 		v1Seg := heldEntry(t, f, id).Location.Segment
 
-		share := journal.ShareID{byte(k + 1)}
 		cut := journal.SnapshotCut(k + 1)
-		err := h.Hold(t.Context(), share, cut, map[journal.FileID]journal.Version{id: v1})
+		err := h.Hold(t.Context(), cut, map[journal.FileID]journal.Version{id: v1})
 		stub(t, "Hold", err)
 		if err != nil {
 			t.Fatalf("share %d: hold: %v", k, err)
@@ -1593,9 +1596,28 @@ func TestRFC1A_RetainedExtentsSurviveRepack(t *testing.T) {
 			t.Fatalf("share %d: the newer version reads missing %+v or other bytes after the repack of the held one", k, missing)
 		}
 
+		// The live version is offered first, over the bytes the held one
+		// shares, and its report makes it offloaded.
+		offload(t, h, id, v2, journaltest.FixtureMaxBytes, 0, func(o journal.Offer, report func([]journal.Extent) error) error {
+			var put []journal.Extent
+			for _, d := range o.Dirty {
+				if d.Version != v2 {
+					t.Fatalf("share %d: the first offer carries %+v in Dirty, want only v2 %v", k, d, v2)
+				}
+				put = append(put, d.Extent)
+			}
+			if len(o.Superseded) != 0 {
+				t.Fatalf("share %d: the first offer carries %+v in Superseded beside v2 over the same bytes", k, o.Superseded)
+			}
+			if err := report(put); err != nil {
+				return called("report", err)
+			}
+			return nil
+		})
+
 		// The retained version came through with the hold still on it and is
-		// offered as superseded; reporting that extent retires it from the
-		// index.
+		// offered as superseded, unstamped — no stamp was recorded — and
+		// reporting that extent retires it from the index.
 		var superseded []journal.OfferedExtent
 		offload(t, h, id, v2, journaltest.FixtureMaxBytes, 0, func(o journal.Offer, report func([]journal.Extent) error) error {
 			superseded = o.Superseded
@@ -1613,6 +1635,9 @@ func TestRFC1A_RetainedExtentsSurviveRepack(t *testing.T) {
 		var foundV1 bool
 		for _, se := range superseded {
 			foundV1 = foundV1 || se.Version == v1
+			if se.Stamped {
+				t.Fatalf("share %d: the superseded extent %+v reads stamped, but no stamp was recorded", k, se)
+			}
 		}
 		if !foundV1 {
 			t.Fatalf("share %d: the offer under the hold carries nothing of the superseded version %v: %+v", k, v1, superseded)
@@ -1713,9 +1738,8 @@ func TestRFC1A_RemovalDroppedByVersion(t *testing.T) {
 			v1Seg := heldEntry(t, f, id).Location.Segment
 			sealNow(t, f, v1Seg)
 
-			share := journal.ShareID{byte(k + 1)}
 			cut := journal.SnapshotCut(k + 1)
-			err := h.Hold(t.Context(), share, cut, map[journal.FileID]journal.Version{id: v1})
+			err := h.Hold(t.Context(), cut, map[journal.FileID]journal.Version{id: v1})
 			stub(t, "Hold", err)
 			if err != nil {
 				t.Fatalf("share %d: hold: %v", k, err)
@@ -1773,7 +1797,7 @@ func TestRFC1A_RemovalDroppedByVersion(t *testing.T) {
 			// The hold is released and the marker settled, as the row's steps
 			// have them: nothing pins the removal any more but its own reach —
 			// the copy's record is still on disk, below the truncate's pair.
-			err = h.Unhold(t.Context(), share, cut)
+			err = h.Unhold(t.Context(), cut)
 			stub(t, "Unhold", err)
 			if err != nil {
 				t.Fatalf("share %d: unhold: %v", k, err)
@@ -1820,9 +1844,8 @@ func TestRFC1A_DropsDecidedAfterCopies(t *testing.T) {
 		syncFile(t, h, id)
 		v1Seg := heldEntry(t, f, id).Location.Segment
 
-		share := journal.ShareID{byte(k + 1)}
 		cut := journal.SnapshotCut(k + 1)
-		err := h.Hold(t.Context(), share, cut, map[journal.FileID]journal.Version{id: v1})
+		err := h.Hold(t.Context(), cut, map[journal.FileID]journal.Version{id: v1})
 		stub(t, "Hold", err)
 		if err != nil {
 			t.Fatalf("share %d: hold: %v", k, err)

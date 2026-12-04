@@ -73,11 +73,10 @@
 // tests that own it. Add one here when the model-based test needs to drive
 // it.
 //
-// decision: Strand is left out for want of an effect, not of a rule. It adds
-// the tag to a set in memory that only Core.Stranded reads, and no read,
-// eviction, offer or release consults the set, so no answer of the journal
-// differs after it and a model of it would assert nothing. Drive it when a
-// read path or the offload path starts to consult the set: the model then
-// needs the share graph to decide a read of one tag's file through another
-// share's handle, and the set dropped at Reopen like the limit.
+// decision: Strand has an effect but no step yet. A stranded tag's offers,
+// releases and offloaded marks are refused with ErrStranded while its reads
+// and writes answer as before, so a Strand step would turn the model's
+// offload and release steps of the tag into refusals until the next Reopen
+// drops the set, like the limit. The step is left to the next change of the
+// model's alphabet; until it lands the conformance tests own the rule.
 package model

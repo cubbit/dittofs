@@ -92,14 +92,14 @@ func drawCase(t *testing.T, r *rand.Rand, scale int) *openCase {
 		}
 	}
 
-	// A stamp record, a kind no drop rule of the tracker covers: the open
-	// registers what it cannot answer about, and the record counts its
+	// A hold record, a kind no narrow drop rule of the tracker covers: the
+	// open registers what it cannot answer about, and the record counts its
 	// segment held.
 	stamp := c.f.takeIn(t)
 	c.segs = append(c.segs, stamp)
 	seq++
 	register(Rec{
-		Kind: format.KindStamp, File: fid(9), Seg: stamp,
+		Kind: format.KindHold, File: fid(9), Seg: stamp,
 		Ext:  core.Extent{Off: 0, Len: 4096},
 		Pair: index.Numbers{Version: ver(8), Seq: core.Seq(seq)}, Seq: core.Seq(seq),
 	})
@@ -252,14 +252,14 @@ func TestRegisterAtOpen_AnyOrder(t *testing.T) {
 				}
 			}
 			for _, l := range c.located {
-				if l.Kind != format.KindStamp {
+				if l.Kind != format.KindHold {
 					continue
 				}
 				if got := open.Droppable(l); got {
-					t.Fatalf("Droppable of a stamp record, a kind no drop rule covers = %v, want false: the open fails closed", got)
+					t.Fatalf("Droppable of a hold record, a kind no narrow drop rule covers = %v, want false: the open fails closed", got)
 				}
 				if got := open.Held(l.Seg); !got {
-					t.Fatalf("Held of the stamp record's segment = %v, want true: the open registers what it cannot answer about", got)
+					t.Fatalf("Held of the hold record's segment = %v, want true: the open registers what it cannot answer about", got)
 				}
 			}
 		})

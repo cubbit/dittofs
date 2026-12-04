@@ -185,7 +185,21 @@ func (f *file) cloneTarget(spec core.CloneSpec, v core.Version) error {
 // API's job, at the call that takes it from the caller, as it is for writes.
 // A truncate to MaxInt64 removes nothing and keeps a marker of length 0,
 // which Since still yields so metadata learns the size.
+//
+// A removal retains, KeptBySnapshot, the dirty content it cuts that a live rule keeps
+// (RFC 1 §3.11: held content is not dropped when a truncate or a deallocate
+// supersedes it, nor an existence-committed version before the removal's
+// own existence commits), superseded by the removal's version; a loss
+// retains nothing, for its content is gone.
 func (f *file) remove(m marker) {
+	if m.kind != core.ChangeLoss && (len(f.holds) > 0 || len(f.stamps) > 0) {
+		f.held.visit(m.extent, func(p Piece) bool {
+			if p.Version.Compare(m.version) < 0 && f.keeps(p.Version, m.version, p.Offloaded) {
+				f.retained.add(Retained{Piece: clip(p, m.extent), By: m.version, KeptBySnapshot: true})
+			}
+			return true
+		})
+	}
 	f.held.cutBelow(m.extent, m.version)
 	// decision: a removal whose identical marker already stands is not
 	// inserted twice. Two synced loss records can leave the same removal

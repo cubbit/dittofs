@@ -35,7 +35,8 @@ func shareFigureIsTheSets(t *testing.T, c *Core, when string, tag core.ShareTag)
 
 // TestRecordsLandedOutsideAWriteReachTheShareFigure runs each writer of a
 // tagged record that holds no grant — a failed window's re-append, a loss
-// record, a removal, a forget whose sync fails — on a real core, and checks
+// record, a removal, a hold and its unhold, a stamp, a forget whose sync
+// fails — on a real core, and checks
 // the share's figure equals the set's own settled bytes for the tag while the
 // record's segment stands and, for every row but the forget, after it retires
 // through the core's retirement hook. The forget row cannot retire: a failed
@@ -90,6 +91,28 @@ func TestRecordsLandedOutsideAWriteReachTheShareFigure(t *testing.T) {
 			})
 			if err != nil {
 				t.Fatalf("the offload whose report lands the offloaded record: %v", err)
+			}
+			return recordOf(t, c, f, 8192).Record.Segment, segment.NotHeld, true
+		}},
+		{"hold and unhold", tag, func(t *testing.T, c *Core, _ *kit.Seam, s *Share, f core.FileID) (core.SegmentID, segment.Reason, bool) {
+			before := c.set.ShareBytes(tag)
+			if err := c.Hold(context.Background(), s, 1, map[core.FileID]core.Version{f: {Counter: 1}}); err != nil {
+				t.Fatalf("Hold: %v", err)
+			}
+			if err := c.Unhold(context.Background(), s, 1); err != nil {
+				t.Fatalf("Unhold: %v", err)
+			}
+			if got := c.set.ShareBytes(tag); got <= before {
+				t.Fatalf("the hold and unhold left %d record bytes of the tag in the set, was %d: neither record landed", got, before)
+			}
+			// Both records stay live while the marks they spell ride their
+			// segments, so no retirement follows: the standing figures are
+			// what this row checks.
+			return 0, 0, false
+		}},
+		{"stamp", tag, func(t *testing.T, c *Core, _ *kit.Seam, s *Share, f core.FileID) (core.SegmentID, segment.Reason, bool) {
+			if err := c.Stamp(context.Background(), s, f, core.Version{Counter: 1}, 1); err != nil {
+				t.Fatalf("Stamp: %v", err)
 			}
 			return recordOf(t, c, f, 8192).Record.Segment, segment.NotHeld, true
 		}},

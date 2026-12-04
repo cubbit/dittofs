@@ -31,6 +31,7 @@ var taggedWriters = map[string]struct {
 	"internal/datapath/release.go":    {1, "Capacity.Landed", []string{"TestRecordsLandedOutsideAWriteReachTheShareFigure"}},
 	"internal/datapath/forget.go":     {1, "Capacity.Landed", []string{"TestRecordsLandedOutsideAWriteReachTheShareFigure"}},
 	"internal/datapath/offload.go":    {1, "Capacity.Landed", []string{"TestMarkOffloadedAppendsARecordAboveHalf"}},
+	"internal/datapath/holds.go":      {2, "Capacity.Landed", []string{"TestRecordsLandedOutsideAWriteReachTheShareFigure"}},
 	"internal/datapath/reconcile.go":  {1, "none: the journal's own reconciled record, tag 0, which no share's figure owns — the tally-relevant appends of this file ride durability's Config.Landed through RecordSuperseded", []string{"TestAReconciledRecordReachesNoShareFigure"}},
 	"internal/durability/reappend.go": {1, "durability Config.Landed", []string{"TestRecordsLandedOutsideAWriteReachTheShareFigure"}},
 	"internal/durability/loss.go":     {1, "durability Config.Landed", []string{"TestRecordsLandedOutsideAWriteReachTheShareFigure"}},

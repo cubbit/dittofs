@@ -8,22 +8,6 @@
 # with "fixture:", or on a journal that does not yet refuse what the RFC refuses -- and any
 # other failure is graded new.
 
-- test: TestRFC1A_LostStampIsOffered
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens, but not all of what the check exercises is written yet. Needs stamps, offers of unstamped versions, release and repack.'
-  issue: '#3379'
-  message: 'stub: Stamp'
-
-- test: TestRFC1A_OfferStopsAtThrough
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs sync, offload and release.'
-  issue: '#3379'
-  message: 'stub: Stamp'
-
 - test: TestRFC1B_HeadroomIsAllocated
   status: fail
   fix: planned
@@ -47,14 +31,6 @@
   reason: 'The journal opens and the release runs; the row''s repack-until-nothing-freed loop never ends, because a sealed segment of all-live content stays a candidate: the selector counts record headers, padding, the catalog and the trailer as unreclaimed, so each pass copies a full segment into a fresh one that seals and is selected next, freeing a segment''s size each time with UnreclaimedBytes at 0. Present at the base without Release. Needs repack candidacy by the net-of-overhead figure, #7260.'
   issue: '#7260'
   message: 'repack kept freeing storage after 256 passes'
-
-- test: TestRFC1B_OffloadedRecordsBelowHalfTheHeadroom
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'Stats serves HeadroomBytes; the check now stops on a stub call after it reads it. Needs the data path, the headroom half rule, offload, holds, stamps and recovery of offloaded bits.'
-  issue: '#3379'
-  message: 'stub: Hold below half the headroom'
 
 - test: TestRFC1B_RecordsWithoutBytesAtTheLimit
   status: fail
@@ -225,14 +201,6 @@
   issue: '#3379'
   message: 'was removed 0 times and renamed 0 times'
 
-- test: TestRFC1A_DropsDecidedAfterCopies
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs repack ordering its drops after its copies, holds, Settle and recovery.'
-  issue: '#3379'
-  message: 'stub: Hold'
-
 - test: TestRFC1A_RecycledSegmentKeepsNewRecords
   status: fail
   fix: planned
@@ -240,30 +208,6 @@
   reason: 'The journal opens and the release runs; every retirement meets the spare pool at its target of one, refilled after each roll, so each full segment is unlinked and none is recycled across the row''s 33 rounds. Needs the row to hold the pool short at a retirement, as the RFC 28 recycle rows hold spare-making.'
   issue: '#3379'
   message: 'no retired full segment was recycled over'
-
-- test: TestRFC1A_RemovalDroppedByVersion
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; every failing leg of the check fails on a stub call. Needs holds, repack ordering its drops after removals, Settle and recovery.'
-  issue: '#3379'
-  message: 'stub: Hold'
-
-- test: TestRFC1A_RemovalDroppedByVersion/share_1
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; every failing leg of the check fails on a stub call. Needs holds, repack ordering its drops after removals, Settle and recovery.'
-  issue: '#3379'
-  message: 'stub: Hold'
-
-- test: TestRFC1A_RemovalDroppedByVersion/share_0
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; every failing leg of the check fails on a stub call. Needs holds, repack ordering its drops after removals, Settle and recovery.'
-  issue: '#3379'
-  message: 'stub: Hold'
 
 - test: TestRFC1A_RemovalRecordsCarriedForward
   status: fail
@@ -273,10 +217,3 @@
   issue: '#3379'
   message: 'the truncate''s own segment still owns what it held after the pass over it'
 
-- test: TestRFC1A_RetainedExtentsSurviveRepack
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs retained extents kept by repack and released once their hold goes.'
-  issue: '#3379'
-  message: 'stub: Hold'
