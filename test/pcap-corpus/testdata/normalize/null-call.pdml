@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- An NFSv3 NULL call whose reply was not captured, hand-written in
+     tshark's PDML shape. null-call-reply.pdml is the same call with its
+     reply. -->
+<pdml version="0" creator="hand-written">
+<packet>
+  <proto name="rpc" showname="Remote Procedure Call, Type:Call XID:0x00000003">
+    <field name="rpc.xid" showname="XID: 0x00000003 (3)" show="0x00000003" value="00000003"/>
+    <field name="rpc.msgtyp" showname="Message Type: Call (0)" show="0" value="00000000"/>
+    <field name="rpc.version" showname="RPC Version: 2" show="2" value="00000002"/>
+    <field name="rpc.program" showname="Program: NFS (100003)" show="100003" value="000186a3"/>
+    <field name="rpc.programversion" showname="Program Version: 3" show="3" value="00000003"/>
+    <field name="rpc.procedure" showname="Procedure: NULL (0)" show="0" value="00000000"/>
+    <field name="" show="Credentials" size="24">
+      <field name="rpc.auth.flavor" showname="Flavor: AUTH_UNIX (1)" show="1" value="00000001"/>
+      <field name="rpc.auth.uid" showname="UID: 4242" show="4242" value="00001092"/>
+    </field>
+    <field name="" show="Verifier" size="8">
+      <field name="rpc.auth.flavor" showname="Flavor: AUTH_NULL (0)" show="0" value="00000000"/>
+    </field>
+  </proto>
+</packet>
+</pdml>

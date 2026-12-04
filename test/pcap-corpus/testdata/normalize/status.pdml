@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Four replies, hand-written in tshark's PDML shape, each carrying one
+     status normalize_test.sh fills: an RPC reply's accept state (@ACCEPT@),
+     an NFSv3 LOOKUP's status (@NFS3@), a MOUNT MNT's status (@MOUNT@) and an
+     NFSv4 COMPOUND's status (@NFS4@). -->
+<pdml version="0" creator="hand-written">
+<packet>
+  <proto name="rpc" showname="Remote Procedure Call, Type:Reply XID:0x00000001">
+    <field name="rpc.xid" showname="XID: 0x00000001 (1)" show="0x00000001" value="00000001"/>
+    <field name="rpc.msgtyp" showname="Message Type: Reply (1)" show="1" value="00000001"/>
+    <field name="rpc.replystat" showname="Reply State: accepted (0)" show="0" value="00000000"/>
+    <field name="rpc.state_accept" showname="Accept State: @ACCEPT@" show="0" value="00000000"/>
+  </proto>
+  <proto name="nfs" showname="Network File System, LOOKUP Reply">
+    <field name="nfs.procedure_v3" showname="V3 Procedure: LOOKUP (3)" show="3" value="00000003"/>
+    <field name="nfs.status3" showname="Status: @NFS3@" show="0" value="00000000"/>
+    <field name="nfs.status" showname="Status: @NFS3@" show="0" value="00000000" hide="yes"/>
+  </proto>
+</packet>
+<packet>
+  <proto name="mount" showname="Mount Service">
+    <field name="mount.procedure_v3" showname="V3 Procedure: MNT (1)" show="1" value="00000001"/>
+    <field name="mount.status" showname="Status: @MOUNT@" show="0" value="00000000"/>
+    <field name="nfs.fhandle" showname="fhandle: 01000100" show="01:00:01:00" value="01000100"/>
+  </proto>
+</packet>
+<packet>
+  <proto name="nfs" showname="Network File System, Ops(1): PUTROOTFH">
+    <field name="nfs.procedure_v4" showname="Procedure: COMPOUND (1)" show="1" value="00000001"/>
+    <field name="nfs.nfsstat4" showname="Status: @NFS4@" show="0" value="00000000"/>
+    <field name="nfs.status" showname="Status: @NFS4@" show="0" value="00000000" hide="yes"/>
+    <field name="nfs.ops.count" showname="Operations (count: 1)" show="1" value="00000001">
+      <field name="nfs.opcode" showname="Opcode: PUTROOTFH (24)" show="24" value="00000018"/>
+    </field>
+  </proto>
+</packet>
+</pdml>

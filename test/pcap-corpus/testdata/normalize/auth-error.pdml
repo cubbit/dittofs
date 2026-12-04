@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- An RPC reply denied with AUTH_ERROR, hand-written in tshark's PDML
+     shape; normalize_test.sh fills the auth_stat reason (@REASON@). -->
+<pdml version="0" creator="hand-written">
+<packet>
+  <proto name="rpc" showname="Remote Procedure Call, Type:Reply XID:0x00000002">
+    <field name="rpc.xid" showname="XID: 0x00000002 (2)" show="0x00000002" value="00000002"/>
+    <field name="rpc.msgtyp" showname="Message Type: Reply (1)" show="1" value="00000001"/>
+    <field name="rpc.replystat" showname="Reply State: denied (1)" show="1" value="00000001"/>
+    <field name="rpc.state_reject" showname="Reject State: AUTH_ERROR (1)" show="1" value="00000001"/>
+    <field name="rpc.state_auth" showname="Auth State: @REASON@" show="1" value="00000001"/>
+  </proto>
+</packet>
+</pdml>

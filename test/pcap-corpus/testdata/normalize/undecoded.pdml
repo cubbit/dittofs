@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A capture in which nothing decoded past TCP: an NFS server on a port
+     tshark was not told about. -->
+<pdml version="0" creator="hand-written">
+<packet>
+  <proto name="tcp" showname="Transmission Control Protocol">
+    <field name="tcp.srcport" showname="Source Port: 12049" show="12049" value="2f11"/>
+    <field name="tcp.payload" showname="TCP payload (44 bytes)" show="80:00:00:28" value="80000028"/>
+  </proto>
+</packet>
+</pdml>
