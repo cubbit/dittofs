@@ -34,7 +34,6 @@ import (
 func TestRFC1A_SettledRemovalOutlivesItsUnlinks(t *testing.T) {
 	f := journaltest.NewWithSegmentCap(t, recordCap, nil)
 	const size = recordCap / 2
-	skipped := 0
 
 	for k := range 2 {
 		h, id := f.Share(k), journaltest.File(k)
@@ -73,7 +72,7 @@ func TestRFC1A_SettledRemovalOutlivesItsUnlinks(t *testing.T) {
 		case <-time.After(backgroundWait):
 			t.Fatalf("share %d: segment %d holding only dead bytes was never unlinked", k, oldSeg)
 		}
-		f.FailNext(kit.OpSyncDir, "*", 1)
+		f.FailNextFrom("*segment.(*Retirer).unlink*", kit.OpSyncDir, "*", 1)
 		unlink.Release()
 		eventually(t, fmt.Sprintf("segment %d was not retired", oldSeg), func() bool { return retired(f, oldSeg) })
 		if err := <-passed; err != nil {
@@ -99,28 +98,29 @@ func TestRFC1A_SettledRemovalOutlivesItsUnlinks(t *testing.T) {
 		// is the journal's to decide: it may keep the delete there, or carry
 		// it forward, while what it removed may still come back.
 		//
-		// decision: the one-shot failure can be consumed before the
-		// retirement's own sync — the pass's carry takes a spare whose
-		// refill syncs the same directory, and a retirement the advance
-		// kicked beside these bytes does too — and then the unlink this
-		// leg holds undurable lands durable through no wrong of the
-		// journal's: the one window all these calls share cannot be
-		// scoped to one caller. The leg skips only what its own
-		// diagnostic proves vacuous, the crash over a durable unlink, and
-		// never fails over it; both legs skipped names an arm that stopped
-		// working, and fails as such. Overturned by a seam whose fault can
-		// name the caller, not only the op.
+		// decision: the one-shot names the retirer's unlink, so it falls on
+		// this unlink's own directory sync. Whichever goroutine the journal
+		// parks at the held remove — the retirer's single worker for a
+		// retirement the advance queued, or the pass's own goroutine, whose
+		// repack retires through the same call — the unlink's frames are
+		// what the rule names, and no other unlink can take the failure
+		// first: this unlink has already claimed its segment, a claim the
+		// ledger answers with ErrClaimed unlinks nothing, and no other
+		// segment retires beside these bytes in the window. The pass's
+		// spare-refill sync, the one that used to steal a failure naming
+		// only the op, reaches the seam on a pool goroutine the rule does
+		// not name. An unlink durable anyway is an arm that stopped making
+		// this leg's premise — a crash now would not bring the file back —
+		// so the leg fails over it instead of skipping. Overturned by a
+		// segment beside these bytes a retirement can claim and unlink
+		// within the window, or by a refill that syncs the directory
+		// through the retirer's own call.
 		if _, err := f.Seam.Durable(segmentName(oldSeg)); err != nil {
-			skipped++
-			t.Logf("share %d: the unlink of segment %d was durable (%v): the leg skips its crash, for a crash would not bring the file back", k, oldSeg, err)
-			continue
+			t.Fatalf("share %d: the unlink of segment %d is durable (%v): got a crash that leaves the file gone, want the crash over an undurable unlink that brings it back", k, oldSeg, err)
 		}
 		f.Crash()
 
 		r := read(t, f.Share(k), id, 0, size)
 		wantMissing(t, r, 0, []journal.Extent{ext(0, size)}, "the settled deleted file after a crash undid its old segment's unlink")
-	}
-	if skipped == 2 {
-		t.Fatalf("both legs skipped: each run's one-shot directory-sync failure was consumed before the retirement's own, so the arm no longer makes this leg's premise")
 	}
 }
