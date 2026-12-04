@@ -406,3 +406,83 @@ func TestRFC8A_CloseJoinsTheRetryOfASkippedFile(t *testing.T) {
 		t.Fatal("Close did not return within 30s of the retry's read being released")
 	}
 }
+
+// removalOps are the calls that commit existence through a removal's first
+// phase: each names the file and answers its error.
+var removalOps = []struct {
+	name string
+	run  func(t *testing.T, f *enginetest.Fixture, id entity.FileID) error
+}{
+	{"Truncate", func(t *testing.T, f *enginetest.Fixture, id entity.FileID) error {
+		return f.E.Truncate(t.Context(), f.Share.ID, id, unreadChunk/2)
+	}},
+	{"Deallocate", func(t *testing.T, f *enginetest.Fixture, id entity.FileID) error {
+		return f.E.Deallocate(t.Context(), f.Share.ID, id, 0, unreadChunk/4)
+	}},
+	{"Delete", func(t *testing.T, f *enginetest.Fixture, id entity.FileID) error {
+		// A release the store refuses while the file keeps a name; the second
+		// call's unlink finds none, and is of no matter.
+		_, _ = f.FS.Store.Namespace().Unlink(t.Context(), f.FS.Admin, f.FS.Root, []byte("held"))
+
+		_, err := f.E.Delete(t.Context(), f.Share.ID, id)
+		return err
+	}},
+}
+
+// A removal of a skipped file is refused retry-later until its step 3 has run,
+// as a held file commits no existence (RFC 8 §2.5 step 3): the removal's
+// phase 1 would raise applied past the backlog the re-run has yet to apply,
+// and the backlog would be lost. Once the re-run applies, the removal succeeds.
+func TestRFC8A_ARemovalOfASkippedFileWaitsForItsReRun(t *testing.T) {
+	for _, op := range removalOps {
+		t.Run(op.name, func(t *testing.T) {
+			u := restartWithUnreadRecord(t)
+
+			var d *vfserr.Delay
+			if err := op.run(t, u.f, u.heldID); !errors.As(err, &d) || d.Cause != vfserr.DelayCommit {
+				t.Fatalf("%s of the skipped file: got %v, want retry-later (DelayCommit)", op.name, err)
+			}
+
+			u.f.HealReads()
+			advanceUntil(t, u.f, "the skipped file serving", func() bool {
+				_, err := u.f.E.Read(t.Context(), u.f.Share.ID, u.heldID, 0, make([]byte, unreadChunk))
+				return err == nil
+			})
+
+			if err := op.run(t, u.f, u.heldID); err != nil {
+				t.Fatalf("%s of the file once its step 3 ran: %v", op.name, err)
+			}
+		})
+	}
+}
+
+// A truncate of the file after its re-run keeps the backlog below the new
+// size: the size the truncate reads includes the backlog, and the bytes below
+// it serve.
+func TestRFC8A_ATruncateAfterTheReRunKeepsTheBacklog(t *testing.T) {
+	u := restartWithUnreadRecord(t)
+
+	u.f.HealReads()
+	advanceUntil(t, u.f, "the skipped file serving", func() bool {
+		_, err := u.f.E.Read(t.Context(), u.f.Share.ID, u.heldID, 0, make([]byte, unreadChunk))
+		return err == nil
+	})
+
+	if got := u.f.Committed(u.held).Size; got != unreadChunk {
+		t.Fatalf("committed size after the re-run = %d, want %d: the backlog", got, unreadChunk)
+	}
+
+	const keep = unreadChunk / 2
+
+	if err := u.f.E.Truncate(t.Context(), u.f.Share.ID, u.heldID, keep); err != nil {
+		t.Fatalf("Truncate to %d: %v", keep, err)
+	}
+
+	if got := read(t, u.f, u.heldID, 0, keep); !bytes.Equal(got, u.heldBytes[:keep]) {
+		t.Errorf("the %d bytes below the truncate differ from the backlog written", keep)
+	}
+
+	if got := u.f.Committed(u.held).Size; got != keep {
+		t.Errorf("committed size after the truncate = %d, want %d", got, keep)
+	}
+}
