@@ -166,14 +166,22 @@ func loopWithin(t *testing.T) context.Context {
 // operation code and its arguments, encoded by the generated struct of the
 // operation, or laid out from RFC 8881 where this server generates none.
 type loopCompound struct {
-	t     *testing.T
-	minor uint32
-	codes []uint32
-	ops   resources.Buf
+	t        *testing.T
+	minor    uint32
+	codes    []uint32
+	ops      resources.Buf
+	uid, gid uint32
 }
 
 func newLoopCompound(t *testing.T, minor uint32) *loopCompound {
-	return &loopCompound{t: t, minor: minor}
+	return &loopCompound{t: t, minor: minor, uid: adminUID, gid: adminUID}
+}
+
+// as sends the COMPOUND under AUTH_SYS claiming uid and gid rather than the
+// administrator's.
+func (c *loopCompound) as(uid, gid uint32) *loopCompound {
+	c.uid, c.gid = uid, gid
+	return c
 }
 
 // op appends a member of code, its arguments args, none for an operation
@@ -197,7 +205,8 @@ func (c *loopCompound) raw(code uint32, args []byte) *loopCompound {
 	return c
 }
 
-// call is the COMPOUND as an AUTH_SYS call of the administrator's uid.
+// call is the COMPOUND as an AUTH_SYS call of its uid and gid, the
+// administrator's unless as named others.
 func (c *loopCompound) call() nfsclient.Call {
 	c.t.Helper()
 	var b resources.Buf
@@ -206,7 +215,7 @@ func (c *loopCompound) call() nfsclient.Call {
 	}
 	return nfsclient.Call{
 		Prog: wire.ProgNFS, Vers: wire.VersNFS4, Proc: wire.ProcCompound,
-		Cred: nfsclient.AuthSys(adminUID, adminUID),
+		Cred: nfsclient.AuthSys(c.uid, c.gid),
 		Args: append(b.B, c.ops.B...),
 	}
 }
@@ -221,6 +230,7 @@ type loopResult struct {
 	read       readResOk
 	write      writeResOk
 	cinfo      changeInfo
+	set        [3]uint32 // SETATTR's attrsset, which both its arms carry
 }
 
 // String is the result's operation and status, which a failure prints.
@@ -258,6 +268,11 @@ func (c *loopCompound) decode(rep nfsclient.Reply) loopReply {
 		var rh resultHead
 		off = c.read(&rh, b, off)
 		res := loopResult{op: rh.Op, status: rh.Status}
+		if rh.Op == codeSetAttr {
+			var sr setattrRes
+			off = c.read(&sr, b, off)
+			res.set = sr.Attrsset
+		}
 		if rh.Status == statusOK {
 			switch rh.Op {
 			case codeGetFH:
@@ -284,6 +299,8 @@ func (c *loopCompound) decode(rep nfsclient.Reply) loopReply {
 				off = c.read(&renameResOk{}, b, off)
 			case codeReadDir:
 				off = c.read(&readdirResOk{}, b, off)
+			case opSequence:
+				off = c.read(&sequenceResOk{}, b, off)
 			case codeSecInfoNoName:
 				off = c.read(&secinfoResOk{}, b, off)
 			}
