@@ -37,14 +37,20 @@ stack of its own (below).
 
 The server runs on the host. `dt`'s fixture puts each client in a network namespace of its own
 (`client: namespace`), with a private `/run`, its own hostname, and its own `rpcbind` and
-`rpc.statd`, and registers DittoFS's MOUNT and NLM services with the host's rpcbind
-(`rpcbind: host`). nfstest gets a second client, which it reaches over ssh (`clients: 2`). A client
+`rpc.statd`. DittoFS itself, not `dt`, registers its MOUNT, NLM and NSM services with the host's
+rpcbind while NFS serves (`rpcbind: host` gives it the host's socket), and unregisters them when it
+stops. nfstest gets a second client, which it reaches over ssh (`clients: 2`). A client
 that shared the server's stack would fall short in three ways:
 - Its lockd would take over DittoFS's NLM registration in their shared rpcbind, so a v3 lock would
   reach the client's own kernel.
 - nfstest could not tell client traffic from server traffic in a capture with `127.0.0.1` at both
   ends.
 - A second client would be the same NFSv4 client to the server.
+
+A host that serves NFSv3 locks runs no `rpc.statd` of its own. Where one runs, it holds NSM in the
+host's rpcbind: DittoFS registers MOUNT and NLM, leaves NSM to it, and reports `sidecar_failed`
+naming the holder. A client's reboot notice then reaches the host's `rpc.statd`, not DittoFS, which
+keeps the locks that client held before it rebooted.
 
 Only the mount is root's; the tests run as the user `dt` runs as (`users: [self]`), which gets a
 read-write grant. The export squashes root, and the fixture grants everyone read on it, so the

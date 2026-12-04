@@ -1151,8 +1151,8 @@ func TestLoadMissingDefault(t *testing.T) {
 		t.Fatalf("LoadWithSources with no default file: %v", err)
 	}
 
-	if len(b.Source) != 42 {
-		t.Errorf("sources: got %d keys, want 42", len(b.Source))
+	if len(b.Source) != 43 {
+		t.Errorf("sources: got %d keys, want 43", len(b.Source))
 	}
 
 	for key, src := range b.Source {
@@ -1174,8 +1174,8 @@ func TestLoadEmptyAndNamedFiles(t *testing.T) {
 	}
 
 	b := loads(t, "", nil)
-	if len(b.Source) != 42 {
-		t.Errorf("sources: got %d keys, want 42", len(b.Source))
+	if len(b.Source) != 43 {
+		t.Errorf("sources: got %d keys, want 43", len(b.Source))
 	}
 
 	for key, src := range b.Source {
@@ -1216,8 +1216,8 @@ func TestLoadWithSources(t *testing.T) {
 		}
 	}
 
-	if len(b.Source) != 42 {
-		t.Errorf("sources: got %d keys, want 42", len(b.Source))
+	if len(b.Source) != 43 {
+		t.Errorf("sources: got %d keys, want 43", len(b.Source))
 	}
 
 	bad := writeFile(t, "logging:\n  level: verbose\n")
@@ -1239,6 +1239,7 @@ func TestLoadEveryKey(t *testing.T) {
 		"api:\n  listen: [\"127.0.0.1:8080\", \"[::1]:8080\"]\n" +
 		"  tls:\n    cert_file: /a/api.crt\n    key_file: /a/api.key\n  socket: /run/d/dfs.sock\n" +
 		"metrics:\n  listen: \"127.0.0.1:9091\"\n" +
+		"sidecars:\n  rpcbind:\n    socket: /r/rpcbind.sock\n" +
 		"logging:\n  level: debug\n  format: json\n  output: /l/d.log\n" +
 		"  rotation:\n    max_size: \"2MiB\"\n    max_backups: 3\n    max_age: \"48h\"\n" +
 		"    compress: true\n"
@@ -1266,6 +1267,7 @@ func TestLoadEveryKey(t *testing.T) {
 		b.API.TLS.KeyFile = "/a/api.key"
 		b.API.Socket = "/run/d/dfs.sock"
 		b.Metrics.Listen = "127.0.0.1:9091"
+		b.Sidecars.RPCBind.Socket = "/r/rpcbind.sock"
 		b.Logging = LoggingConfig{
 			Level:  "debug",
 			Format: "json",
@@ -1325,7 +1327,7 @@ func TestLoadEveryKey(t *testing.T) {
 			"badger and local",
 			common + "metadata:\n  backend: badger\n  badger:\n    path: /m/badger\n" +
 				"keys:\n" + local("protocol") + local("storage"),
-			badger, 24,
+			badger, 25,
 		},
 		{
 			"foundationdb and kmip",
@@ -1333,7 +1335,7 @@ func TestLoadEveryKey(t *testing.T) {
 				"    cluster_file: /m/fdb.cluster\n    tls:\n      cert_file: /m/fdb.crt\n" +
 				"      key_file: /m/fdb.key\n      ca_file: /m/fdb-ca.crt\n" +
 				"keys:\n" + kmip("protocol") + kmip("storage"),
-			fdb, 37,
+			fdb, 38,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

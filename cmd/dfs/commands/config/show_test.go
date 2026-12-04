@@ -170,7 +170,7 @@ func TestShowPaths(t *testing.T) {
 }
 
 // Each key's source is the one the load chose: the file, a variable, the
-// default, for all 42 keys of RFC 13 Appendix C.
+// default, for all 43 keys of RFC 13 Appendix C.
 func TestShowSources(t *testing.T) {
 	t.Parallel()
 
@@ -189,8 +189,8 @@ func TestShowSources(t *testing.T) {
 		}
 	}
 
-	if sources, _ := m["sources"].(map[string]any); len(sources) != 42 {
-		t.Errorf("show's sources: got %d keys, want 42", len(sources))
+	if sources, _ := m["sources"].(map[string]any); len(sources) != 43 {
+		t.Errorf("show's sources: got %d keys, want 43", len(sources))
 	}
 }
 
