@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal"
-	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
 )
 
@@ -112,11 +111,11 @@ type stormTrace struct {
 	arrivals []syncArrival
 }
 
-// tracer installs as the journal's tracer (core.SpanSync the one span it
-// keeps): every sync the journal's workers issue opens one span whose
+// tracer installs as the journal's tracer (journal.SpanSync the one span
+// it keeps): every sync the journal's workers issue opens one span whose
 // attributes name the stream.
 func (t *stormTrace) tracer(ctx context.Context, op journal.SpanOp, attrs ...slog.Attr) (context.Context, func(error)) {
-	if op != core.SpanSync {
+	if op != journal.SpanSync {
 		return ctx, nil
 	}
 	var stream uint64
