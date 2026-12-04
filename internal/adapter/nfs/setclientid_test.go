@@ -27,7 +27,6 @@ const (
 	statusNotSupp    = 10004
 	statusInUse      = 10017
 	statusStale      = 10022
-	statusOpIllegal  = 10044
 )
 
 // setClientIDArgs is SETCLIENTID4args (RFC 7530 section 16.33.2) for the owner
@@ -70,8 +69,8 @@ func uaddr(a net.Addr) string {
 // NFSv4.0's client operations work through a socket: SETCLIENTID, its confirm
 // and RENEW of a client are each answered NFS4_OK in order, a client that
 // never asks for a callback connection is never dialled, and the same three
-// operations in a COMPOUND of minor version 1 are NFS4ERR_NOTSUPP and at minor
-// version 2 NFS4ERR_OP_ILLEGAL.
+// operations in a COMPOUND of minor version 1 or 2 are NFS4ERR_NOTSUPP, not
+// NFS4ERR_OP_ILLEGAL, since NFSv4.2 keeps their codes as must-not-implement.
 func TestNFSv40ClientOperationsOverTheWire(t *testing.T) {
 	d := leakChecked(t)
 	adaptertest.OtherUser(t, d.VFS.(*memory.Service))
@@ -157,12 +156,10 @@ func TestNFSv40ClientOperationsOverTheWire(t *testing.T) {
 		{opSetClientIDCnf, append(bytes.Clone(id), confirm...)},
 		{opRenew, id},
 	} {
-		if st := binary.BigEndian.Uint32(do(1, c.op, c.args)[replyStatus:]); st != statusNotSupp {
-			t.Errorf("operation %d at minor version 1 answered %d, want NOTSUPP", c.op, st)
-		}
-
-		if st := binary.BigEndian.Uint32(do(2, c.op, c.args)[replyStatus:]); st != statusOpIllegal {
-			t.Errorf("operation %d at minor version 2 answered %d, want OP_ILLEGAL", c.op, st)
+		for _, minor := range []uint32{1, 2} {
+			if st := binary.BigEndian.Uint32(do(minor, c.op, c.args)[replyStatus:]); st != statusNotSupp {
+				t.Errorf("operation %d at minor version %d answered %d, want NOTSUPP", c.op, minor, st)
+			}
 		}
 	}
 

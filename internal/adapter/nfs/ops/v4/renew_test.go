@@ -198,8 +198,8 @@ func TestRenewOwingAReclaimIsStale(t *testing.T) {
 	wantStatus(t, e.renew(t, plain(rn), id, renewsOnce), statusStaleClient)
 }
 
-// At minor version 1 RENEW is NFS4ERR_NOTSUPP and touches nothing; each of the
-// three NFSv4.0 rows serves minor versions 0 and 1, and RENEW alone is served
+// At minor versions 1 and 2 RENEW is NFS4ERR_NOTSUPP and touches nothing; each
+// of the three NFSv4.0 rows serves every minor version, and RENEW alone is served
 // while the node drains.
 func TestNFSv40ClientRows(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
@@ -224,16 +224,18 @@ func TestNFSv40ClientRows(t *testing.T) {
 			t.Errorf("%s has role %v, want %v", c.name, row.Role, c.role)
 		}
 
-		if row.Versions != (core.Range{First: 0, Last: 1}) {
-			t.Errorf("%s serves minors %+v, want 0 to 1", c.name, row.Versions)
+		if row.Versions != (core.Range{First: 0, Last: lastMinor}) {
+			t.Errorf("%s serves minors %+v, want 0 to %d", c.name, row.Versions, lastMinor)
 		}
 	}
 
-	r := &core.Request{Call: plain(rn), Version: 1, State: &protocol.State{}}
-	_, err := e.h.Renew(t.Context(), r, renewArgs{ClientID: 1})
+	for _, minor := range []core.Version{1, lastMinor} {
+		r := &core.Request{Call: plain(rn), Version: minor, State: &protocol.State{}}
+		_, err := e.h.Renew(t.Context(), r, renewArgs{ClientID: 1})
 
-	if err != core.ErrNotSupported {
-		t.Errorf("RENEW at minor version 1 answered %v, want NOTSUPP", err)
+		if err != core.ErrNotSupported {
+			t.Errorf("RENEW at minor version %d answered %v, want NOTSUPP", minor, err)
+		}
 	}
 }
 
