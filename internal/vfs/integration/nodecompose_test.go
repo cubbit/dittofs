@@ -85,6 +85,14 @@ type nodeParams struct {
 	clock engine.Clock
 }
 
+// nodeClock is p's clock, or a wall clock started now when it names none.
+func (p nodeParams) nodeClock() engine.Clock {
+	if p.clock != nil {
+		return p.clock
+	}
+	return newWallClock()
+}
+
 // nodeComposition is the filesystem service composed as node.New and the
 // node's start compose it: the metadata store on Badger on disk, open state
 // and the engine's dependencies from content.Compose, the engine with the
@@ -148,10 +156,7 @@ func (r *reopenable) reopen() error {
 func composeNode(tb testing.TB, base string, p nodeParams) *nodeComposition {
 	tb.Helper()
 	ctx := tb.Context()
-	var clock engine.Clock = newWallClock()
-	if p.clock != nil {
-		clock = p.clock
-	}
+	clock := p.nodeClock()
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 
 	jopts := []journal.Option{journal.WithSettings(p.journal)}
@@ -217,7 +222,7 @@ func composeNode(tb testing.TB, base string, p nodeParams) *nodeComposition {
 func (c *nodeComposition) start(tb testing.TB) {
 	tb.Helper()
 	ctx := tb.Context()
-	clock := newWallClock()
+	clock := c.p.nodeClock()
 	meta := c.store.Store
 	jopts := []journal.Option{journal.WithSettings(c.p.journal)}
 	if c.p.suitable {
