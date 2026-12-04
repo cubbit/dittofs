@@ -195,13 +195,13 @@ func accept(state uint32) core.Status { return core.Status(wire.StatusAccept | s
 // arguments of, whether or not its row has landed, so a later row that adds
 // such an operation does not touch this list. NFSv4.2's operations that read
 // the current filehandle (RFC 7862 section 15) join it with their rows:
-// COPY, DEALLOCATE, SEEK and CLONE are in it, and each later 4.2 row carries
-// its code into the list. Overturned only by a revision moving the filehandle out of an
-// operation's arguments.
+// COPY, DEALLOCATE, READ_PLUS, SEEK and CLONE are in it, and each later 4.2
+// row carries its code into the list. Overturned only by a revision moving the
+// filehandle out of an operation's arguments.
 var movedOps = []uint32{
 	3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 25, 26,
 	27, 28, 29, 32, 33, 34, 37, 38, 46, 48, 49, 50, 51, 52, 56, 58, 60, 62,
-	69, 71,
+	68, 69, 71,
 }
 
 // compoundErrors is NFSv4's table's error table, which answers a COMPOUND

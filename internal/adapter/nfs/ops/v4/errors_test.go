@@ -31,8 +31,8 @@ func TestMovedOpsAreEveryOperationThatReadsTheCurrentFilehandle(t *testing.T) {
 		37: "VERIFY", 38: "WRITE", 46: "GET_DIR_DELEGATION",
 		48: "GETDEVICELIST", 49: "LAYOUTCOMMIT", 50: "LAYOUTGET",
 		51: "LAYOUTRETURN", 52: "SECINFO_NO_NAME", 56: "WANT_DELEGATION",
-		58: "RECLAIM_COMPLETE", 60: "COPY", 62: "DEALLOCATE", 69: "SEEK",
-		71: "CLONE",
+		58: "RECLAIM_COMPLETE", 60: "COPY", 62: "DEALLOCATE", 68: "READ_PLUS",
+		69: "SEEK", 71: "CLONE",
 	}
 
 	table := memberErrors()
