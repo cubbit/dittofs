@@ -33,6 +33,13 @@ flock -o -w 3600 /run/lock/dittofs-run.lock \
 run leaves behind holds the lock (the canary takes it the same way). A full needs about
 two hours at count 10: start it early enough to finish before the 18:00 scenario canary.
 
+A run's first row sweeps the stale `journal-bench-*` directories an earlier killed run
+left under the bench root: a killed test binary never reaches its cleanup, and one such
+directory holds whole spares — gigabytes — that change the next run's free-space state. So
+nothing the sweep does goes to waste, runs against one bench root must stay serialised (the
+run lock does that wherever one is taken), because the sweep would take a concurrent run's
+own directory with the stale ones.
+
 The suite's `bench.txt` carries the
 box lines the run prints (commit, memory, device, filesystem, mount options, kernel, the device's
 own figure, the p50 and p99 of 64 overwrites of 4 KiB in a prefilled, synced span, each flushed as

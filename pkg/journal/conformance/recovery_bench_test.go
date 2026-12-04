@@ -387,12 +387,19 @@ func BenchmarkJ9_SmallFileCommit(b *testing.B) {
 	size := 4096
 	p := make([]byte, size)
 	commits := make([]time.Duration, 0, files*b.N)
+	// Each file's ID made before the timer: the timed loop's write and sync
+	// name one file per commit, and journaltest.File formats a string on
+	// every call, a cost no raw twin of the row carries.
+	ids := make([]journal.FileID, files)
+	for i := range ids {
+		ids[i] = journaltest.File(i)
+	}
 
 	b.SetBytes(int64(files * size))
 	b.ResetTimer()
 	for range b.N {
 		for i := range files {
-			id := journaltest.File(i)
+			id := ids[i]
 			start := time.Now()
 			if _, err := h.WriteAt(b.Context(), id, 0, p, 0); err != nil {
 				b.Fatalf("bench: write file %d: %v", i, err)
