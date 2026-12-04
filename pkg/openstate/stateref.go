@@ -6,6 +6,7 @@ import (
 	"io"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/openstate/sequence"
 )
 
 // ShardID names the shard a file's state is held under: the store's, whose
@@ -22,6 +23,7 @@ type refKey struct {
 type revokedRef struct {
 	client    entity.ClientID
 	principal entity.Principal // as holder's
+	owner     sequence.Owner   // the owner that numbers the requests on the state: an open's owner of opens, a lock state's owner of locks; zero for state no owner numbers
 	typ       StateType
 	cause     RevokeReason
 	sessioned bool // as holder's

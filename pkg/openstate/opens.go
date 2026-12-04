@@ -226,9 +226,9 @@ type Opens interface {
 	// sequence and outside the exempt kinds, NotYours among them, Next
 	// moves; otherwise nothing changes. An owner with no Sequence stays new.
 	// o is the owner of opens an open names; zero, ref names the open or the
-	// lock state whose owner numbers the request, which who must be able to
-	// use. A number out of sequence is ErrBadSeqID, as the step answers it
-	// first.
+	// lock state whose owner numbers the request, a revoked one's as its
+	// revoked entry keeps it, which who must be able to use. A number out of
+	// sequence is ErrBadSeqID, as the step answers it first.
 	Refused(ctx context.Context, who Caller, ref OpenRef, o LockOwner, q Seqs, cause error) error
 	// Abandon undoes an open whose answer never reached its client, quoting
 	// no owner number: an open the owner held goes back to prior, and a new
@@ -1093,14 +1093,14 @@ func (t *Table) withOpen(who Caller, ref OpenRef, q *uint32, req seqReq, fn func
 	ref.State.Seq = 0
 	f, _, err := t.findOpen(who, ref)
 	if err != nil {
-		return err
+		return t.answerRevoked(who, ref, sequence.Opens, q, err)
 	}
 	return t.step(f, func(e *entry) error {
 		// Found again under the step, so the sequence judged is the one the
 		// change applies to.
 		_, k, err := t.findOpen(who, ref)
 		if err != nil {
-			return err
+			return t.answerRevoked(who, ref, sequence.Opens, q, err)
 		}
 		o := e.opens[k.token]
 		if o == nil || o.parked != 0 || o.Clone != nil {
@@ -1129,6 +1129,19 @@ const (
 
 func opensOwner(o LockOwner) sequence.Owner {
 	return sequence.Owner{Client: o.Client, Kind: sequence.Opens, Name: string(o.Name)}
+}
+
+// numberedBy is the owner that numbers the requests on the state ref names
+// on e, under its step: an open's owner of opens, a lock state's owner of
+// locks, and none for other state.
+func (e *entry) numberedBy(ref StateRef) sequence.Owner {
+	switch {
+	case ref.Type == StateOpen && e.opens[ref.Token] != nil:
+		return opensOwner(e.opens[ref.Token].Owner)
+	case ref.Type == StateLock && e.lstates[ref.Token] != nil:
+		return locksOwner(e.lstates[ref.Token].owner)
+	}
+	return sequence.Owner{}
 }
 
 // sequenced runs fn as owner o's request numbered n, or as an unnumbered one
@@ -1222,14 +1235,14 @@ func (v opens) Refused(ctx context.Context, who Caller, ref OpenRef, o LockOwner
 		return nil
 	}
 	ref.State.Seq = 0
-	// decision: a request presenting a revoked reference advances no owner,
-	// though RFC 14 §2.8 counts ErrRevoked among the answers that advance:
-	// the revoked set keeps the reference, its shard and its principal (RFC
-	// 14 §5.3), and no owner, so none is found to move. The step refuses such
-	// a request before its owner's check alike. Keep the owner in the revoked
-	// entry once RFC 14 says so, or if a client is seen answered
-	// NFS4ERR_BAD_SEQID after NFS4ERR_ADMIN_REVOKED.
 	h, err := t.resolve(who, f, ref.State)
+	if errors.Is(err, ErrRevoked) {
+		k := sequence.Opens
+		if ref.Kind == RefLocked {
+			k = sequence.Locks
+		}
+		return t.refusedRevoked(who, ref.State, k, *q.Owner)
+	}
 	if err != nil {
 		return nil // a refused reference names no owner the request may move
 	}
@@ -1278,6 +1291,38 @@ func (t *Table) refused(o sequence.Owner, n uint32, open bool) error {
 	}
 	t.seqs.Answer(o, n, sequence.Refused)
 	return nil
+}
+
+// refusedRevoked is refused for the request numbered n presenting s, a
+// revoked reference: it moves the owner of kind k its revoked entry keeps,
+// the one that numbers the requests on its state (RFC 14 §2.8 and §5.3). An
+// entry keeping no such owner moves nothing, nor does a request from a
+// principal who may not act on the state, as one on held state is
+// ErrNotYours.
+func (t *Table) refusedRevoked(who Caller, s StateRef, k sequence.Kind, n uint32) error {
+	t.idx.Lock()
+	r, ok := t.revoked[refKey{s.Shard, s.Token}]
+	ok = ok && r.owner.Kind == k && t.mayAct(r.client, r.principal, who)
+	t.idx.Unlock()
+	if !ok {
+		return nil
+	}
+	return t.refused(r.owner, n, false)
+}
+
+// answerRevoked is err, a refusal of the request numbered n (nil:
+// unnumbered) presenting ref, made where the reference is resolved, before
+// its owner's check: a revoked ref first moves the owner of kind k its
+// revoked entry keeps (refusedRevoked), and that sequence's own refusal,
+// ErrBadSeqID or ErrDelay, is answered in err's place.
+func (t *Table) answerRevoked(who Caller, ref OpenRef, k sequence.Kind, n *uint32, err error) error {
+	if n == nil || !errors.Is(err, ErrRevoked) {
+		return err
+	}
+	if serr := t.refusedRevoked(who, ref.State, k, *n); serr != nil {
+		return serr
+	}
+	return err
 }
 
 // confirmed reports whether o's owner has confirmed itself, or numbers no
@@ -1331,7 +1376,7 @@ func (v opens) Downgrade(ctx context.Context, who Caller, ref OpenRef, q Seqs, a
 	}
 	who, err := t.judge(who, ref)
 	if err != nil {
-		return 0, err
+		return 0, t.answerRevoked(who, ref, sequence.Opens, q.Owner, err)
 	}
 	var seq uint32
 	err = t.withOpen(who, ref, q.Owner, seqOther, func(e *entry, o *open) (err error) {
@@ -1398,7 +1443,7 @@ func (v opens) ConfirmOpen(ctx context.Context, who Caller, ref OpenRef, q Seqs)
 	}
 	who, err := t.judge(who, ref)
 	if err != nil {
-		return 0, err
+		return 0, t.answerRevoked(who, ref, sequence.Opens, q.Owner, err)
 	}
 	var seq uint32
 	err = t.withOpen(who, ref, q.Owner, seqConfirm, func(e *entry, o *open) error {
@@ -1432,7 +1477,7 @@ func (v opens) Close(ctx context.Context, who Caller, ref OpenRef, q Seqs) (Clos
 		return CloseResult{}, err
 	}
 	if who, err = t.judge(who, ref); err != nil {
-		return CloseResult{}, err
+		return CloseResult{}, t.answerRevoked(who, ref, sequence.Opens, q.Owner, err)
 	}
 	var res CloseResult
 	var out outbox

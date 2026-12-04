@@ -713,8 +713,12 @@ func (v locks) Lock(ctx context.Context, who Caller, f FileKey, r LockReq) (Lock
 	if !r.StateOwner && r.Owner.Client != who.Client {
 		return LockResult{}, ErrNotYours
 	}
+	numbered := sequence.Locks
+	if r.Open.Kind == RefOpened {
+		numbered = sequence.Opens // a lock under an open is numbered by the open's owner (below)
+	}
 	if who, err = t.judge(who, r.Open); err != nil {
-		return LockResult{}, err
+		return LockResult{}, t.answerRevoked(who, r.Open, numbered, r.Seqs.Owner, err)
 	}
 	if len(r.Ranges) > 1 || r.Reclaim {
 		r.Wait = WaitNone
@@ -725,7 +729,7 @@ func (v locks) Lock(ctx context.Context, who Caller, f FileKey, r LockReq) (Lock
 		op, ls, cur, err := t.lockTarget(e, who, r.Open)
 		switch {
 		case err != nil:
-			return err
+			return t.answerRevoked(who, r.Open, numbered, r.Seqs.Owner, err)
 		case r.StateOwner && ls == nil:
 			return ErrBadState // the mark takes its owner from a lock state alone
 		case r.StateOwner:
@@ -1114,7 +1118,7 @@ func (v locks) Unlock(ctx context.Context, who Caller, f FileKey, ref OpenRef, o
 		return 0, ErrNotYours
 	}
 	if who, err = t.judge(who, ref); err != nil {
-		return 0, err
+		return 0, t.answerRevoked(who, ref, sequence.Locks, q.Owner, err)
 	}
 	var seq uint32
 	var out outbox
@@ -1123,7 +1127,7 @@ func (v locks) Unlock(ctx context.Context, who Caller, f FileKey, ref OpenRef, o
 		var owner LockOwner
 		switch {
 		case err != nil:
-			return err
+			return t.answerRevoked(who, ref, sequence.Locks, q.Owner, err)
 		case o == nil && ls == nil:
 			return ErrBadState // a nil owner is the lock state's alone
 		case o == nil:

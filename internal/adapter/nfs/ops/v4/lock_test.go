@@ -697,9 +697,12 @@ func TestTheLockOperationsAreGatedAtTheirOwnCall(t *testing.T) {
 }
 
 // lockRevoked40 checks that an NFSv4.0 request of code, due call and
-// presenting a lock state an administrator revoked as args spell it, answers
-// NFS4ERR_ADMIN_REVOKED, freeing the lock state, then NFS4ERR_BAD_STATEID
-// (RFC 21 section 5.1).
+// presenting a lock state an administrator revoked as args spell it, at the
+// lock owner's seqid 1, answers NFS4ERR_ADMIN_REVOKED, freeing the lock
+// state, then NFS4ERR_BAD_STATEID (RFC 21 section 5.1), and that the first
+// answer advanced the lock owner, which locked again after the revoke: its
+// LOCKU of its new lock state at seqid 2 is served (RFC 21 section 4.2, RFC
+// 14 sections 2.8 and 5.3).
 func lockRevoked40(t *testing.T, code uint32, call vfs.Op, args func(lock []byte) []byte) {
 	t.Helper()
 	rn := adaptertest.NewRunner(t)
@@ -707,6 +710,7 @@ func lockRevoked40(t *testing.T, code uint32, call vfs.Op, args func(lock []byte
 	cl := nfs40(t, rn, "c40")
 	_, lock := introduced40(t, rn, cl, f)
 	rn.Mem.Revoke(t, cl)
+	_, again := introduced40(t, rn, cl, f) // the owners start again: their sequences ended with the revoke
 	revoked := args(lock)
 	if got := member(t, rn, rn.Mem.Admin(), 0, f, code, revoked, adaptertest.Expect{Call: call, FreesRevoked: true}); !bytes.Equal(got, opHead(code, statusAdminRevoked)) {
 		t.Errorf("the revoked lock state answered %x, want NFS4ERR_ADMIN_REVOKED", got)
@@ -714,12 +718,15 @@ func lockRevoked40(t *testing.T, code uint32, call vfs.Op, args func(lock []byte
 	if got := member(t, rn, rn.Mem.Admin(), 0, f, code, revoked, adaptertest.Expect{Call: call}); !bytes.Equal(got, opHead(code, statusBadStateid)) {
 		t.Errorf("the freed lock state answered %x, want NFS4ERR_BAD_STATEID", got)
 	}
+	if got := member(t, rn, rn.Mem.Admin(), 0, f, codeLockU, lockuArgsOf(typeWrite, 2, again, 0, 10), unlockDue); statusOf(got) != statusOK {
+		t.Errorf("the lock owner's LOCKU of its new lock state at seqid 2, after NFS4ERR_ADMIN_REVOKED at 1: answered %x, want NFS4_OK", got)
+	}
 }
 
 // An NFSv4.0 LOCK and LOCKU of lock state an administrator revoked answer
 // NFS4ERR_ADMIN_REVOKED once, the adapter freeing it on the client's behalf,
-// NFSv4.0 having no FREE_STATEID, then NFS4ERR_BAD_STATEID (RFC 21 section
-// 5.1).
+// NFSv4.0 having no FREE_STATEID, then NFS4ERR_BAD_STATEID, the first
+// answer advancing the lock owner (RFC 21 sections 4.2 and 5.1).
 func TestARevokedLockStateIsAnsweredOnceThenBad(t *testing.T) {
 	t.Run("LOCK", func(t *testing.T) {
 		lockRevoked40(t, codeLock, vfs.OpLock, func(lock []byte) []byte { return existArgsOf(typeWrite, 20, 1, lock, 1) })
@@ -732,9 +739,11 @@ func TestARevokedLockStateIsAnsweredOnceThenBad(t *testing.T) {
 // An NFSv4.0 LOCK introducing a lock owner under an open an administrator
 // revoked answers NFS4ERR_ADMIN_REVOKED once, the adapter freeing the open as
 // the client the lock owner names, then NFS4ERR_BAD_STATEID (RFC 21 section
-// 5.1). The same LOCK from another client, naming a lock owner of its own,
-// is NFS4ERR_BAD_STATEID and frees nothing, so the holder is still told of
-// the revoke (RFC 21 section 5.2 rule 4).
+// 5.1); the first answer advances the open owner, which opened again after
+// the revoke, so its CLOSE of its new open at the next seqid is served (RFC
+// 21 section 4.2). The same LOCK from another client, naming a lock owner of
+// its own, is NFS4ERR_BAD_STATEID and frees nothing, so the holder is still
+// told of the revoke (RFC 21 section 5.2 rule 4).
 func TestARevokedOpenIntroducingALockOwnerIsAnsweredOnceThenBad(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	f := newFile(t, rn, "f", regularFile)
@@ -742,6 +751,7 @@ func TestARevokedOpenIntroducingALockOwnerIsAnsweredOnceThenBad(t *testing.T) {
 	admin := rn.Mem.Admin()
 	open := quote(opened40(t, rn, cl, "oo", f).State)
 	rn.Mem.Revoke(t, cl)
+	again := quote(opened40(t, rn, cl, "oo", f).State) // oo's seqids 1 and 2 again: its sequence ended with the revoke
 	if got := member(t, rn, admin, 0, f, codeLock, newOwnerArgsOf(typeWrite, 0, 10, 3, open, 0, other, "lo"), lockDue); !bytes.Equal(got, opHead(codeLock, statusBadStateid)) {
 		t.Errorf("another client's LOCK under the revoked open answered %x, want NFS4ERR_BAD_STATEID", got)
 	}
@@ -751,6 +761,9 @@ func TestARevokedOpenIntroducingALockOwnerIsAnsweredOnceThenBad(t *testing.T) {
 	}
 	if got := member(t, rn, admin, 0, f, codeLock, revoked, lockDue); !bytes.Equal(got, opHead(codeLock, statusBadStateid)) {
 		t.Errorf("the holder's LOCK under the freed open answered %x, want NFS4ERR_BAD_STATEID", got)
+	}
+	if got := member(t, rn, admin, 0, f, codeClose, closeArgsOf(4, again), closeDue); statusOf(got) != statusOK {
+		t.Errorf("oo's CLOSE of its new open at seqid 4, after NFS4ERR_ADMIN_REVOKED at 3: answered %x, want NFS4_OK", got)
 	}
 }
 

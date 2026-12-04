@@ -274,3 +274,44 @@ func TestAnExemptRefusalOfTheServicesOwnMovesNoOwner(t *testing.T) {
 		n += 2
 	}
 }
+
+// A numbered close presenting an open an administrator revoked moves the
+// owner of opens its revoked entry keeps, whether open state's step refuses
+// it Revoked or the adapter refuses it before any call (Refuse): the owner,
+// opening again after the revoke, is BadSeqID at each refused number and
+// served at the one after it (RFC 14 §2.8 and §5.3).
+func TestARevokedCloseMovesItsOwner(t *testing.T) {
+	s, h := newHolders(t)
+	ctx := t.Context()
+	v40 := s.nfs41(t, "v40", 1000, 0)
+	revoked := s.confirmed(t, v40, h, entity.ReadData|entity.WriteData)
+	if err := s.tab.Clients().Revoke(ctx, v40.Client); err != nil {
+		t.Fatal(err)
+	}
+	ref := s.confirmed(t, v40, h, entity.ReadData|entity.WriteData) // at 1 and 2 again: the owner's sequence ended with the revoke
+	downgrade := func(n uint32) error {
+		_, err := s.Downgrade(ctx, v40, ref, seqAt(n), entity.ReadData|entity.WriteData, 0)
+		return err
+	}
+	alice := byHolder(s.as(t, 1000, inLab))
+
+	if _, err := s.Close(ctx, alice, revoked, seqAt(3)); !errors.Is(err, &vfs.StateError{Kind: vfs.StateRevoked, Admin: true}) {
+		t.Fatalf("a marked close of the revoked open at 3: %v, want Revoked", err)
+	}
+	if err := downgrade(3); !errors.Is(err, badSeqID) {
+		t.Errorf("the owner's request at 3, the number its close of the revoked open took: %v, want BadSeqID", err)
+	}
+	if err := downgrade(4); err != nil {
+		t.Errorf("the owner's request at 4: %v, want served", err)
+	}
+
+	if err := s.Refuse(ctx, alice, revoked, vfs.LockOwner{}, seqAt(5), vfs.RefusedInvalid); err != nil {
+		t.Fatalf("Refuse at 5 for a marked close of the revoked open: %v", err)
+	}
+	if err := downgrade(5); !errors.Is(err, badSeqID) {
+		t.Errorf("the owner's request at 5, the number Refuse took: %v, want BadSeqID", err)
+	}
+	if err := downgrade(6); err != nil {
+		t.Errorf("the owner's request at 6: %v, want served", err)
+	}
+}
