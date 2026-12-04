@@ -245,9 +245,10 @@ func (c *Core) Forget(ctx context.Context, tag core.ShareTag) error {
 		return err
 	}
 
-	// From here a failed window's re-append skips the tag's records below the
-	// forget record's sequence number: a copy of one would sit in a segment
-	// the record's liveness snapshot never named.
+	// From here a failed window's re-append skips the tag's content records
+	// below the forget record's sequence number: a copy of one would sit in a
+	// segment the record's liveness snapshot never named. Header-only records
+	// are not skipped; NoteForgotten says why none needs to be.
 	c.dur.NoteForgotten(tag, seq)
 
 	// The epoch moves first, before the index's entries drop: a pass

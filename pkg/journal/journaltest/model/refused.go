@@ -23,9 +23,11 @@ import "slices"
 // modeled as the reserved write it is (see Reservation). The record carries
 // the whole payload, and the search accepts any prefix of it; no version
 // above the first one issued after the crash is allowed, as for any record a
-// crash leaves uncertain. Withdraw it if the journal ever drops an unnamed
-// piece before a restart can scan it, or reports the extent a refused write
-// held.
+// crash leaves uncertain. Its ceiling: refused fill, truncate and deallocate
+// attempts are not modeled, so a crash state that keeps one of their pieces
+// shows as a false divergence of the sweep, never as a bug the model hides.
+// Withdraw it if the journal ever drops an unnamed piece before a restart can
+// scan it, or reports the extent a refused write held.
 func (m *Model) WriteRefused(tag shareTag, id fileID, off int64, p []byte, mtime int64, v version) {
 	if len(p) == 0 {
 		return

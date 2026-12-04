@@ -381,7 +381,14 @@ func (d *Durability) reappendEntry(st *stream, w *window, e entry) error {
 }
 
 // NoteForgotten records that the forget of tag, whose record carries seq, is
-// durable, so a window's re-append never copies a record of the tag below seq.
+// durable, so a window's re-append never copies a content record (a write or
+// a fill) of the tag below seq.
+//
+// decision: the gate covers content records alone. A removal is durable when
+// its call returns, so none sits in a window formed after the forget is
+// durable; an offloaded, unmark or release record names no file a rebuild
+// would bring back. Overturned by a header-only kind that a rebuild turns
+// into a file, or a removal that returns before it is durable.
 func (d *Durability) NoteForgotten(tag core.ShareTag, seq core.Seq) { d.forgets.Store(tag, seq) }
 
 // forgotten reports whether the forget of w's tag, durable, covers the record
@@ -404,8 +411,10 @@ func (d *Durability) forgotten(w segment.Written) bool {
 // barrier already places the records that raced it (a copy before the
 // barrier carries a sequence number below the forget's, and the forgetting
 // mark abandons the rest); this closes the window the forget's drop leaves
-// open after the barrier. The settle writes no loss record, as a forgotten
-// tag owns none, matching the forget's own deferral end. The ceiling is the
+// open after the barrier. The settle writes no loss record because only a
+// record that read again whole reaches it, and such a record never enters the
+// loss arm; a forgotten tag's record that fails its re-read takes the failure
+// arms instead, and its loss record is written there. The ceiling is the
 // whole span of the forget, from its below snapshot to its durable return,
 // which is wider than the wait for durability: a copy of the tag's record
 // appended or still syncing in that span lands in a segment the forget's

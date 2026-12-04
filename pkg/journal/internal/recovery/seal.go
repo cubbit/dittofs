@@ -546,10 +546,15 @@ func planOpenLosses(st State, named, unsynced func(seq core.Seq, ext core.Extent
 		// no reserve: it carries no content, so no piece of the plan is keyed
 		// by its seq and the Lose the draw buys appends nothing. A corrupt
 		// unmark or offloaded never reaches this list from the catalogue —
-		// the catalogue feeds those kinds on the entry's word — and a scanned
-		// corrupt header names no kind, so only a catalogue entry decides the
-		// exclusion and a scanned drop keeps its draw. Overturned by a loss
-		// event that ever answers a header-only record's seq.
+		// the catalogue feeds those kinds on the entry's word. Only a
+		// catalogue entry decides the exclusion: a drop the catalogue made
+		// carries the entry, whose RecordOffset is never 0 since every record
+		// starts past the segment header, while a scanned drop carries a
+		// header and a zero entry. A scanned corrupt hold, unhold or stamp
+		// whose header verified does name its kind, and keeps its draw: the
+		// draw buys a Lose that appends nothing, so it costs reserve and no
+		// record. Overturned by a loss event that ever answers a header-only
+		// record's seq.
 		if c.Drop.Entry.RecordOffset != 0 && headerOnlyAside(c.Drop.Entry.Kind) {
 			continue
 		}
