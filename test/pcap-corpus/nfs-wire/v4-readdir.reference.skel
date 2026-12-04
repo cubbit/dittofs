@@ -1,0 +1,97 @@
+# TShark (Wireshark) 4.6.4.
+nfs/nfs.main_opcode
+nfs/nfs.minorversion
+nfs/nfs.nfsstat4
+nfs/nfs.ops.count
+nfs/nfs.ops.count/nfs.opcode=CREATE (6)
+nfs/nfs.ops.count/nfs.opcode=CREATE (6)/nfs.attr_mask
+nfs/nfs.ops.count/nfs.opcode=CREATE (6)/nfs.attr_mask/nfs.attr=Mode (33)
+nfs/nfs.ops.count/nfs.opcode=CREATE (6)/nfs.attr_mask/nfs.attr=Mode (33)/nfs.mode
+nfs/nfs.ops.count/nfs.opcode=CREATE (6)/nfs.attr_mask/nfs.attr=Mode (33)/nfs.mode/nfs.mode.exec_group
+nfs/nfs.ops.count/nfs.opcode=CREATE (6)/nfs.attr_mask/nfs.attr=Mode (33)/nfs.mode/nfs.mode.exec_other
+nfs/nfs.ops.count/nfs.opcode=CREATE (6)/nfs.attr_mask/nfs.attr=Mode (33)/nfs.mode/nfs.mode.exec_owner
+nfs/nfs.ops.count/nfs.opcode=CREATE (6)/nfs.attr_mask/nfs.attr=Mode (33)/nfs.mode/nfs.mode.name
+nfs/nfs.ops.count/nfs.opcode=CREATE (6)/nfs.attr_mask/nfs.attr=Mode (33)/nfs.mode/nfs.mode.read_group
+nfs/nfs.ops.count/nfs.opcode=CREATE (6)/nfs.attr_mask/nfs.attr=Mode (33)/nfs.mode/nfs.mode.read_other
+nfs/nfs.ops.count/nfs.opcode=CREATE (6)/nfs.attr_mask/nfs.attr=Mode (33)/nfs.mode/nfs.mode.read_owner
+nfs/nfs.ops.count/nfs.opcode=CREATE (6)/nfs.attr_mask/nfs.attr=Mode (33)/nfs.mode/nfs.mode.save_swap_text
+nfs/nfs.ops.count/nfs.opcode=CREATE (6)/nfs.attr_mask/nfs.attr=Mode (33)/nfs.mode/nfs.mode.set_group_id
+nfs/nfs.ops.count/nfs.opcode=CREATE (6)/nfs.attr_mask/nfs.attr=Mode (33)/nfs.mode/nfs.mode.set_user_id
+nfs/nfs.ops.count/nfs.opcode=CREATE (6)/nfs.attr_mask/nfs.attr=Mode (33)/nfs.mode/nfs.mode.write_group
+nfs/nfs.ops.count/nfs.opcode=CREATE (6)/nfs.attr_mask/nfs.attr=Mode (33)/nfs.mode/nfs.mode.write_other
+nfs/nfs.ops.count/nfs.opcode=CREATE (6)/nfs.attr_mask/nfs.attr=Mode (33)/nfs.mode/nfs.mode.write_owner
+nfs/nfs.ops.count/nfs.opcode=CREATE (6)/nfs.attr_mask/nfs.attr_count
+nfs/nfs.ops.count/nfs.opcode=CREATE (6)/nfs.change_info.atomic
+nfs/nfs.ops.count/nfs.opcode=CREATE (6)/nfs.changeid4.after
+nfs/nfs.ops.count/nfs.opcode=CREATE (6)/nfs.changeid4.before
+nfs/nfs.ops.count/nfs.opcode=CREATE (6)/nfs.nfs_ftype4
+nfs/nfs.ops.count/nfs.opcode=CREATE (6)/nfs.nfsstat4
+nfs/nfs.ops.count/nfs.opcode=CREATE (6)/nfs.pathname.component
+nfs/nfs.ops.count/nfs.opcode=CREATE (6)/nfs.status=OK (0)
+nfs/nfs.ops.count/nfs.opcode=CREATE (6)/rpc.fill_bytes
+nfs/nfs.ops.count/nfs.opcode=CREATE (6)/rpc.opaque_length
+nfs/nfs.ops.count/nfs.opcode=GETFH (10)
+nfs/nfs.ops.count/nfs.opcode=GETFH (10)/nfs.nfsstat4
+nfs/nfs.ops.count/nfs.opcode=GETFH (10)/nfs.status=OK (0)
+nfs/nfs.ops.count/nfs.opcode=LOOKUP (15)
+nfs/nfs.ops.count/nfs.opcode=LOOKUP (15)/nfs.nfsstat4
+nfs/nfs.ops.count/nfs.opcode=LOOKUP (15)/nfs.pathname.component
+nfs/nfs.ops.count/nfs.opcode=LOOKUP (15)/nfs.status=OK (0)
+nfs/nfs.ops.count/nfs.opcode=LOOKUP (15)/rpc.fill_bytes
+nfs/nfs.ops.count/nfs.opcode=LOOKUP (15)/rpc.opaque_length
+nfs/nfs.ops.count/nfs.opcode=PUTFH (22)
+nfs/nfs.ops.count/nfs.opcode=PUTFH (22)/nfs.nfsstat4
+nfs/nfs.ops.count/nfs.opcode=PUTFH (22)/nfs.status=OK (0)
+nfs/nfs.ops.count/nfs.opcode=PUTROOTFH (24)
+nfs/nfs.ops.count/nfs.opcode=PUTROOTFH (24)/nfs.nfsstat4
+nfs/nfs.ops.count/nfs.opcode=PUTROOTFH (24)/nfs.status=OK (0)
+nfs/nfs.ops.count/nfs.opcode=READDIR (26)
+nfs/nfs.ops.count/nfs.opcode=READDIR (26)/nfs.cookie4
+nfs/nfs.ops.count/nfs.opcode=READDIR (26)/nfs.cookie_verf4
+nfs/nfs.ops.count/nfs.opcode=READDIR (26)/nfs.dircount
+nfs/nfs.ops.count/nfs.opcode=READDIR (26)/nfs.dirlist4.eof
+nfs/nfs.ops.count/nfs.opcode=READDIR (26)/nfs.maxcount
+nfs/nfs.ops.count/nfs.opcode=READDIR (26)/nfs.name
+nfs/nfs.ops.count/nfs.opcode=READDIR (26)/nfs.name/nfs.cookie4
+nfs/nfs.ops.count/nfs.opcode=READDIR (26)/nfs.name/nfs.entry_name
+nfs/nfs.ops.count/nfs.opcode=READDIR (26)/nfs.name/nfs.value_follows
+nfs/nfs.ops.count/nfs.opcode=READDIR (26)/nfs.name/rpc.fill_bytes
+nfs/nfs.ops.count/nfs.opcode=READDIR (26)/nfs.name/rpc.opaque_length
+nfs/nfs.ops.count/nfs.opcode=READDIR (26)/nfs.nfsstat4
+nfs/nfs.ops.count/nfs.opcode=READDIR (26)/nfs.status=ERR_TOOSMALL (10005)
+nfs/nfs.ops.count/nfs.opcode=READDIR (26)/nfs.status=OK (0)
+nfs/nfs.ops.count/nfs.opcode=READDIR (26)/nfs.value_follows
+nfs/nfs.ops.count/nfs.opcode=READDIR (26)/nfs.verifier4
+nfs/nfs.procedure_v4=COMPOUND (1)
+nfs/nfs.status=ERR_TOOSMALL (10005)
+nfs/nfs.status=OK (0)
+nfs/nfs.tag
+nfs/rpc.opaque_length
+nfs/rpc.programversion
+rpc/rpc.auth.flavor=AUTH_NULL (0)
+rpc/rpc.auth.flavor=AUTH_UNIX (1)
+rpc/rpc.auth.gid
+rpc/rpc.auth.length
+rpc/rpc.auth.machinename
+rpc/rpc.auth.stamp
+rpc/rpc.auth.uid
+rpc/rpc.fraglen
+rpc/rpc.lastfrag
+rpc/rpc.msgtyp=Call (0)
+rpc/rpc.msgtyp=Reply (1)
+rpc/rpc.msgtyp=Reply (1)/rpc.auth.flavor=AUTH_NULL (0)
+rpc/rpc.msgtyp=Reply (1)/rpc.auth.length
+rpc/rpc.msgtyp=Reply (1)/rpc.fraglen
+rpc/rpc.msgtyp=Reply (1)/rpc.lastfrag
+rpc/rpc.msgtyp=Reply (1)/rpc.procedure
+rpc/rpc.msgtyp=Reply (1)/rpc.program
+rpc/rpc.msgtyp=Reply (1)/rpc.programversion
+rpc/rpc.msgtyp=Reply (1)/rpc.replystat=accepted (0)
+rpc/rpc.msgtyp=Reply (1)/rpc.state_accept=RPC executed successfully (0)
+rpc/rpc.msgtyp=Reply (1)/rpc.xid
+rpc/rpc.opaque_length
+rpc/rpc.procedure
+rpc/rpc.program
+rpc/rpc.programversion
+rpc/rpc.version
+rpc/rpc.xid

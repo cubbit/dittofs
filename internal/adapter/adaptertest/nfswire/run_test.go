@@ -12,6 +12,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/adapter/settings"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/resources"
+	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
@@ -36,6 +37,13 @@ func nfsSettings(versions settings.VersionRange) settings.NFS {
 // the share every call names at exportPath and the script's uid granted on
 // it, and answers its NFS addresses.
 func serve(t *testing.T, versions settings.VersionRange) netip.AddrPort {
+	t.Helper()
+
+	return serveWith(t, nfsSettings(versions))
+}
+
+// serveWith is serve under the settings s.
+func serveWith(t *testing.T, s settings.NFS) netip.AddrPort {
 	t.Helper()
 
 	b := &resources.Budgets{
@@ -71,7 +79,15 @@ func serve(t *testing.T, versions settings.VersionRange) netip.AddrPort {
 		t.Fatal(err)
 	}
 
-	srv, err := nfs.New(d, nfsSettings(versions))
+	// The recipe exports a tmpfs of mode 0777, root's: the share's root is
+	// the same, so the script's uid makes its tree in it on both servers.
+	root := vfs.Target{H: mem.Store.Root}
+	chmod := vfs.AttrChange{Attrs: vfs.Attrs{}.WithMode(0o777)}
+	if _, err := mem.SetAttr(t.Context(), mem.Admin(), root, chmod); err != nil {
+		t.Fatal(err)
+	}
+
+	srv, err := nfs.New(d, s)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -36,3 +36,33 @@ func TestRunScript(t *testing.T) {
 		t.Fatalf("the script failed: %v", err)
 	}
 }
+
+// TestDeclaredLabels holds both skeletons of one diff to the labels the
+// script declares, as nfs-wire.sh diff runs it: NFSWIRE_SCRIPT the script,
+// NFSWIRE_REFERENCE_SKEL and NFSWIRE_CANDIDATE_SKEL the two skeletons
+// pcap-diff.sh just built. A label either lacks means tshark renamed a
+// field or stopped labelling a status, which would leave both sides alike
+// and the diff blind, so the run fails, naming the skeleton and the labels.
+func TestDeclaredLabels(t *testing.T) {
+	name := os.Getenv("NFSWIRE_SCRIPT")
+	if name == "" {
+		t.Fatal("NFSWIRE_SCRIPT is unset: the script whose labels to check must be named")
+	}
+	s, ok := scripts[name]
+	if !ok {
+		t.Fatalf("NFSWIRE_SCRIPT %q names no registered script", name)
+	}
+	for _, v := range []string{"NFSWIRE_REFERENCE_SKEL", "NFSWIRE_CANDIDATE_SKEL"} {
+		path := os.Getenv(v)
+		if path == "" {
+			t.Fatalf("%s is unset: the skeleton to check must be named", v)
+		}
+		skel, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("%s: %v", v, err)
+		}
+		if missing := missingLabels(skel, s.labels); len(missing) > 0 {
+			t.Errorf("%s %s lacks %s's labels %q", v, path, name, missing)
+		}
+	}
+}

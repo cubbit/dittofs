@@ -20,6 +20,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 NFS_WIRE="$HERE/nfs-wire.sh"
 MOUNT_NULL="$HERE/nfs-wire/mount-null.reference.pcap"
 NFS3="$HERE/nfs3/reference.pcap"
+NFS40="$HERE/nfs40/reference.pcap"
 # knfsd's mountd port in the recording, which the candidate hint names too so
 # both sides decode it alike.
 MOUNTD_PORT=20048
@@ -115,6 +116,13 @@ artifacts() {
   done
   if [[ ${#missing[@]} -eq 0 ]]; then ok "$2"; else fail "$2: $1 lacks ${missing[*]}"; fi
 }
+
+# A diff whose skeletons lack a label the script declares exits 2, though
+# the two are identical: tshark left both sides alike and the diff blind.
+# NFSv4.0's recording holds no MOUNT call, so neither side has mount-null's
+# MNT (1).
+run diff --script mount-null --reference "$NFS40" --candidate "$NFS40" --candidate-port "$MOUNTD_PORT" --out "$work/d0"
+expect "a diff whose skeletons lack mount-null's labels exits 2" 2 "lacks a label mount-null declares"
 
 # A diff of one recording against itself is identical and leaves its
 # artifacts. The candidate's port is decoded as RPC: given as mountd's, the

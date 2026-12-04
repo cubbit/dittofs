@@ -28,3 +28,17 @@ cp /var/tmp/<dir>/<script>.reference.{pcap,skel} test/pcap-corpus/nfs-wire/
 `--out` must be under `/tmp` or `/var/tmp` on Ubuntu: its AppArmor profile for
 `tshark` reads only files its user owns there. `record` sets knfsd up through
 drop-ins it owns, records the run, writes the skeleton, and restores the host.
+
+## Each script recorded twice
+
+Every script was recorded twice, in two runs of `record` on the same host, and
+the two skeletons of each are identical.
+
+## Gap: `tls-probe` without `tlshd`
+
+The recording host runs no `tlshd` (ktls-utils is not installed), so knfsd
+cannot offer TLS. It answers `tls-probe`'s `NULL` call with the `AUTH_TLS`
+flavour as an accepted call (`RPC executed successfully`) whose verifier is an
+empty `AUTH_NULL`, not the `AUTH_NONE` verifier holding `STARTTLS` that RFC 9289
+§4.1 has a server that supports TLS send. `tls-probe.reference.skel` is that
+answer; the script stays registered.
