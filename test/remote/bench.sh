@@ -3,9 +3,9 @@
 # the target s3fault.Service names, LocalStack unless the DITTOFS_TEST_S3_* variables name a
 # production service, and writes OUTDIR/GROUP.txt for dt's go-bench reader and benchstat. Every
 # group but steady runs ten counts; steady runs once at -benchtime=1x, its row being a ten-minute
-# window and a count of ten passing the merge tier's budget. A group that writes no benchmark line
-# exits 2, since a run where every benchmark skipped is no pass. A count a benchmark breaks fails
-# it through its b.Fatalf; no throughput or latency figure does.
+# window and a count of ten passing the merge tier's budget. A group where any of its benchmarks
+# wrote no result line, as one that skipped writes none, exits 2: a skip is no pass. A count a
+# benchmark breaks fails it through its b.Fatalf; no throughput or latency figure does.
 #
 # Against a production service the file is printed only once a grep of it finds neither
 # credential, raw or URL-encoded, no signature and no DITTOFS_TEST_S3_PLANT, as remote-service's
@@ -22,14 +22,20 @@ count=10
 benchtime=1s
 timeout=30m
 case $group in
-codec) pattern='^BenchmarkCodec(Put)?$' pkg=./pkg/remote/codec/ ;;
-put) pattern='^BenchmarkPut$' ;;
-get) pattern='^Benchmark(Get|Health)$' ;;
+codec) pattern='^BenchmarkCodec(Put)?$' ran='BenchmarkCodec BenchmarkCodecPut' pkg=./pkg/remote/codec/ ;;
+put) pattern='^BenchmarkPut$' ran=BenchmarkPut ;;
+get) pattern='^Benchmark(Get|Health)$' ran='BenchmarkGet BenchmarkHealth' ;;
 # Seeding 100,000 blocks takes minutes on LocalStack and longer on a service.
-list) pattern='^BenchmarkList$' timeout=60m ;;
-steady) pattern='^BenchmarkSteadyLoad$' count=1 benchtime=1x ;;
+list) pattern='^BenchmarkList$' ran=BenchmarkList timeout=60m ;;
+steady) pattern='^BenchmarkSteadyLoad$' ran=BenchmarkSteadyLoad count=1 benchtime=1x ;;
 *) echo "bench.sh: unknown group $group" >&2; exit 2 ;;
 esac
+
+# dt passes a service need's variables to a go-json cell's go test only, so this exit-format cell
+# reads LocalStack's endpoint from its own environment, defaulting to the address dt's
+# localstack-https need checks.
+LOCALSTACK_HTTPS_ENDPOINT=${LOCALSTACK_HTTPS_ENDPOINT:-https://localhost.localstack.cloud:4566}
+export LOCALSTACK_HTTPS_ENDPOINT
 
 mkdir -p "$out" || exit 2
 file=$out/$group.txt
@@ -61,5 +67,9 @@ fi
 checked=1
 
 cat "$file"
-test $status -ne 0 || grep -q '^Benchmark' "$file" || { echo "bench.sh: group $group ran no benchmark" >&2; exit 2; }
-exit $status
+# A benchmark that skipped wrote no result line, and go test still passes.
+test $status -ne 0 && exit $status
+for b in $ran; do
+	grep -q "^$b/" "$file" || { echo "bench.sh: $b of group $group ran no benchmark" >&2; exit 2; }
+done
+exit 0
