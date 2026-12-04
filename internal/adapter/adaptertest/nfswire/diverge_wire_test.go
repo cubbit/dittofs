@@ -3,6 +3,7 @@
 package nfswire
 
 import (
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"net/netip"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
 	"github.com/cubbit/dittofs/internal/node/nodetest"
+	"github.com/cubbit/dittofs/pkg/adapter/settings"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 )
 
@@ -69,7 +72,9 @@ const (
 // TestRunOnNode runs the script NFSWIRE_SCRIPT against DittoFS: the
 // composed node, serving NFS on loopback at a port the system picks, over
 // the two shares the recipe exports, the script's uid a user granted both,
-// and the referral's share holding an ordinary directory of its name. With
+// and the referral's share holding an ordinary directory of its name, NFS
+// over TLS offered on a certificate of its own, and the journal's spares
+// made before the first call. With
 // NFSWIRE_PORT_FILE set, as nfs-wire.sh record --target node sets it, it
 // writes the port there and waits for NFSWIRE_CAPTURING_FILE to exist,
 // written once the capture on that port has started; without, it runs at
@@ -124,7 +129,7 @@ func TestRunOnNode(t *testing.T) {
 	}
 }
 
-// nodeSetUp writes the records the run needs and starts the node: NFS enabled at port 0, the remote store
+// nodeSetUp writes the records the run needs and starts the node: NFS enabled at port 0 and offering TLS, the remote store
 // the shares' namespaces name, the shares, everyone granted read and write
 // on each, no squash, so the tree is laid out as root as knfsd's is, and
 // the script's uid and gid.
@@ -132,9 +137,19 @@ func nodeSetUp(t *testing.T, h *nodetest.Harness) {
 	t.Helper()
 	cp := h.Store().ControlPlane()
 	shares := make([]entity.Share, len(nodeShares))
-	err := cp.Write(t.Context(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
+	// NFS over TLS offered, as tls-probe's AUTH_TLS probe needs and the
+	// recipe's tlshd offers it: opportunistic, so no other script's calls,
+	// none of which probe, are answered otherwise.
+	offer := settings.TLS{Mode: "opportunistic"}
+	offer.CertFile, offer.KeyFile = writeSelfSigned(t)
+	b, err := json.Marshal(offer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tlsOn := string(b)
+	err = cp.Write(t.Context(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
 		inst := entity.SettingScope{Kind: entity.ScopeInstallation}
-		for k, v := range map[string]string{"adapters.nfs.enabled": "true", "adapters.nfs.port": "0"} {
+		for k, v := range map[string]string{"adapters.nfs.enabled": "true", "adapters.nfs.port": "0", "adapters.nfs.tls": tlsOn} {
 			if _, err := tx.PutSetting(entity.Setting{Scope: inst, Key: k, Value: []byte(v)}, 0); err != nil {
 				return err
 			}
@@ -195,9 +210,14 @@ func nodeSetUp(t *testing.T, h *nodetest.Harness) {
 
 // nodeReady advances the node's clock a second at a time until its status
 // record, which it writes each second of its clock, shows it reconciled
-// through the counters as they are now and its NFS adapter serving, and
-// answers the TCP port that adapter bound. Polling the record, with a short
-// pause for the passes the advance released, waits on the condition itself.
+// through the counters as they are now and its NFS adapter serving, and its
+// journal's pool holds every spare it keeps, and answers the TCP port that
+// adapter bound. A pool still making its first spares after the node starts
+// refuses a write retry-later, which NFSv3 answers NFS3ERR_JUKEBOX, so a
+// script run before then would diff against knfsd on a WRITE no client would
+// see refused once the node had settled. Polling the record and the series,
+// with a short pause for the passes the advance released, waits on the
+// conditions themselves.
 func nodeReady(t *testing.T, h *nodetest.Harness) uint16 {
 	t.Helper()
 	c, err := h.Store().Nodes().Counters(t.Context())
@@ -205,50 +225,88 @@ func nodeReady(t *testing.T, h *nodetest.Harness) uint16 {
 		t.Fatalf("read the counters: %v", err)
 	}
 	for bound := time.Now().Add(reconcileStall); ; {
-		for st, err := range h.Store().Nodes().NodeStatuses(t.Context(), entity.NodeID{}) {
-			if err != nil {
-				t.Fatalf("read the node's status: %v", err)
-			}
-			if st.Node != h.NodeID() || st.Settings < c.Settings || st.ShareList < c.ShareList || st.Principals < c.Principals {
-				continue
-			}
-			for _, a := range st.Adapters {
-				if a.Protocol == "nfs" && a.State == entity.AdapterServing && a.Port != 0 {
-					return a.Port
-				}
-			}
+		port := servingPort(t, h, c)
+		spares := journalSpares(t, h)
+		if port != 0 && spares >= nodetest.JournalSpares {
+			return port
 		}
 		if time.Now().After(bound) {
-			t.Fatalf("the node did not report the counters %+v reconciled and NFS serving in %v", c, reconcileStall)
+			t.Fatalf("the node did not report the counters %+v reconciled, NFS serving (port %d) and %d of %d journal spares ready in %v",
+				c, port, spares, nodetest.JournalSpares, reconcileStall)
 		}
 		h.Clock().Advance(time.Second)
 		time.Sleep(pollPause)
 	}
 }
 
+// servingPort is the TCP port the node's status record shows its NFS
+// adapter serving on, once the record shows it reconciled through the
+// counters c, and zero before.
+func servingPort(t *testing.T, h *nodetest.Harness, c metadata.Counters) uint16 {
+	t.Helper()
+	for st, err := range h.Store().Nodes().NodeStatuses(t.Context(), entity.NodeID{}) {
+		if err != nil {
+			t.Fatalf("read the node's status: %v", err)
+		}
+		if st.Node != h.NodeID() || st.Settings < c.Settings || st.ShareList < c.ShareList || st.Principals < c.Principals {
+			continue
+		}
+		for _, a := range st.Adapters {
+			if a.Protocol == "nfs" && a.State == entity.AdapterServing && a.Port != 0 {
+				return a.Port
+			}
+		}
+	}
+
+	return 0
+}
+
 // connectionReserved is the bytes the node's connection-state pool holds,
 // as its memory_pool_reserved_bytes series reports them.
 func connectionReserved(t *testing.T, h *nodetest.Harness) int64 {
+	t.Helper()
+	v, ok := gauge(t, h, "dittofs_memory_pool_reserved_bytes", "pool", "connection")
+	if !ok {
+		t.Fatal("the node reports no connection pool's reserved bytes")
+	}
+
+	return int64(v)
+}
+
+// journalSpares is the content spares the pool of the node's one journal
+// holds, as its journal_spares series reports them: zero while the node
+// reports no journal series.
+func journalSpares(t *testing.T, h *nodetest.Harness) int {
+	t.Helper()
+	v, _ := gauge(t, h, "dittofs_journal_spares", "", "")
+	return int(v)
+}
+
+// gauge is the value of the node's gauge series name, the one carrying the
+// label key at value when key is set, and false when none is reported.
+func gauge(t *testing.T, h *nodetest.Harness, name, key, value string) (float64, bool) {
 	t.Helper()
 	families, err := h.Metrics().Registry().Gather()
 	if err != nil {
 		t.Fatalf("gather the node's series: %v", err)
 	}
 	for _, f := range families {
-		if f.GetName() != "dittofs_memory_pool_reserved_bytes" {
+		if f.GetName() != name {
 			continue
 		}
 		for _, m := range f.GetMetric() {
+			if key == "" {
+				return m.GetGauge().GetValue(), true
+			}
 			for _, l := range m.GetLabel() {
-				if l.GetName() == "pool" && l.GetValue() == "connection" {
-					return int64(m.GetGauge().GetValue())
+				if l.GetName() == key && l.GetValue() == value {
+					return m.GetGauge().GetValue(), true
 				}
 			}
 		}
 	}
-	t.Fatal("the node reports no connection pool's reserved bytes")
 
-	return 0
+	return 0, false
 }
 
 // op4SetAttr is SETATTR's operation code (RFC 7530 section 16.32), and

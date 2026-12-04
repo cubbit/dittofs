@@ -84,3 +84,35 @@ and `ref` an ordinary directory in `wire-ref`, and captures that port's TCP
 and UDP. A lease wait advances the node's clock rather than sleeping. The
 diff exits 0 only when every difference is an entry's and each of the
 script's entries holds.
+
+## Every script on the node
+
+`TestRunOnNode` waits, before the first call, for the node's journal to hold
+every spare its pool keeps (`nodetest.JournalSpares`, read off the
+`dittofs_journal_spares` series): a pool still making its first spares
+refuses a write retry-later, which NFSv3 answers `NFS3ERR_JUKEBOX`, so
+`v3-io`'s first `WRITE` run straight after the node started was answered
+10008 where knfsd answers `OK`. The node also offers NFS over TLS,
+opportunistically on a certificate of its own, as `tls-probe` needs; no other
+script probes, so no other answer changes.
+
+Each script run on the node without a capture (`TestRunOnNode`, every script
+passing its own checks, under `-race`) and the diff of its capture against its
+knfsd recording. A difference outside `divergences.yaml` is reported to the
+epic that owns its area, never added as an entry.
+
+| Script | On the node | Diff against knfsd |
+| --- | --- | --- |
+| `mount-null` | passes | not yet recorded |
+| `v3-names` | passes | not yet recorded |
+| `v3-attrs` | passes | not yet recorded |
+| `v3-io` | passes | not yet recorded |
+| `v3-readdir` | passes | not yet recorded |
+| `v41-session` | passes | not yet recorded |
+| `v41-open-lock` | passes | not yet recorded |
+| `v4-readdir` | passes | not yet recorded |
+| `v4-notsupp` | passes | not yet recorded |
+| `tls-probe` | passes: `STARTTLS` | not yet recorded; the reference was made without `tlshd` (above), so it is recorded again with `--tls` first |
+| `udp-null` | passes | no knfsd recording yet |
+| `courtesy-lease` | passes | no knfsd recording yet |
+| `referral` | passes | no knfsd recording yet |

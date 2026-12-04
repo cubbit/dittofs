@@ -37,6 +37,11 @@ var nodeID = entity.NodeID{'n', 'o', 'd', 'e'}
 // segmentCap is the size of every segment of the harness's journal.
 const segmentCap = 1 << 20
 
+// JournalSpares is the content spares the pool of the harness's journal
+// keeps ready, one per stream: until it holds them, a write that needs a
+// spare is refused retry-later.
+const JournalSpares = 2
+
 // journalOptions is what the harness opens its journals with, at the
 // install's journal init and at every open: a suitable mount, two append
 // streams, and segments of segmentCap rather than the format's 256 MiB. An
@@ -49,7 +54,7 @@ const segmentCap = 1 << 20
 // replaces it. A fresh slice each call, so a test appending to one aliases no
 // other.
 func journalOptions() []journal.Option {
-	s := journal.Settings{Streams: 2, IdleSealBytes: segmentCap / 16}
+	s := journal.Settings{Streams: 2, SpareTarget: JournalSpares, IdleSealBytes: segmentCap / 16}
 	journaltest.SetSegmentCap(&s, segmentCap)
 	return []journal.Option{journaltest.SuitableMount(), journal.WithSettings(s)}
 }
