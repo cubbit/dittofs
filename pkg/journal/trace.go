@@ -9,3 +9,8 @@ type (
 	Tracer = core.Tracer
 	SpanOp = core.SpanOp
 )
+
+// SpanSync is the span a tracer wanting only the journal's syncs selects on:
+// it covers one sync the journal issues, whether a caller asked for it or
+// the sync bound's timer called for it.
+const SpanSync SpanOp = core.SpanSync
