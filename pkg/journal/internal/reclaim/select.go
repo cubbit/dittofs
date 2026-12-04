@@ -279,10 +279,14 @@ func (s *Selector) selectSkipping(
 		// a segment with no payload at all (header-only records, or none) has
 		// nothing to be live, and its records are carried and its storage
 		// freed; and a segment a scope names, which the caller needs emptied
-		// whatever it holds. Ceiling: dead payload smaller than the segment's
+		// whatever it holds. Ceilings: dead payload smaller than the segment's
 		// fixed part (Size less RecordBytes) is counted as dead and copies for
-		// little; a segment of live header-only records is copied each pass.
-		// Withdraw the exemptions if either shows up as churn in a profile.
+		// little; a segment of live header-only records is copied each pass;
+		// and a segment whose payload is all live, carrying dead removal or
+		// loss headers, is a candidate only in a pass that names it, never in
+		// one that names no segment. Withdraw the exemptions, or lift a
+		// ceiling, if any of these shows up as churn or as unreclaimed
+		// headers in a profile.
 		// Selection reads the set's and the index's ledgers only, never the
 		// segment.
 		if net := r.RecordBytes - r.Overhead; len(scope.Segments) == 0 && net > 0 && net-live <= 0 {
