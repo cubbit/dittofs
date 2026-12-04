@@ -86,7 +86,10 @@ skel() { # <pcap> <skeleton> <extra tshark args...>
   local pcap="$1" out="$2" status
   shift 2
   set +e
-  WIRESHARK_CONFIG_DIR="$work/wireshark" tshark -r "$pcap" -T pdml "$@" 2>"$work/tshark.err" \
+  # The capture comes on stdin: Ubuntu's AppArmor profile for tshark lets it
+  # open only files its user owns under /tmp or /var/tmp, so a capture in a
+  # checkout under /home is refused by name but read through the shell's fd.
+  WIRESHARK_CONFIG_DIR="$work/wireshark" tshark -r - -T pdml "$@" <"$pcap" 2>"$work/tshark.err" \
     | python3 -I "${HERE}/normalize.py" "${PROTOS[@]}" >"$out"
   status=("${PIPESTATUS[@]}")
   set -e
