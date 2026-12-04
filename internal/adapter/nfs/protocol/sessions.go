@@ -580,12 +580,17 @@ func (s *Sessions) end(id SessionID, abort bool) (last bool) {
 	}
 
 	conns := sess.conns
+	back := sess.Back
 	s.mu.Unlock()
 
 	// The registry's lock is released first: a connection's lock is always
 	// taken before it, as Bind does.
 	for _, b := range conns {
 		b.drop(id)
+	}
+
+	if back != nil {
+		back.unbindAll()
 	}
 
 	return last
@@ -611,6 +616,10 @@ func (s *Sessions) EndClient(cl vfs.ClientID) {
 	for _, sess := range ended {
 		for _, b := range sess.conns {
 			b.drop(sess.ID)
+		}
+
+		if sess.Back != nil {
+			sess.Back.unbindAll()
 		}
 	}
 }

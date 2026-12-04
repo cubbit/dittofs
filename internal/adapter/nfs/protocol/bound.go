@@ -39,6 +39,8 @@ type BackChannel struct {
 	// wake is closed once no slot can come to a Send waiting for one, nil
 	// while no Send waits.
 	wake chan struct{}
+	// ended is set by the session's end, after which nothing binds.
+	ended bool
 }
 
 // backPair is one connection bound to the back channel: the connection, the
@@ -95,8 +97,9 @@ func NewBackChannel(
 // Bind makes c, whose connection state is w, the connection the channel's
 // calls go on, moving it to the end when it was bound already, and reports
 // whether it did: a list its connection's close already took binds nothing,
-// since that connection's cleanup is not about to unbind what it serves
-// (RFC 21 section 3.4).
+// since that connection's cleanup is not about to unbind what it serves, and
+// neither does a channel whose session has ended, since its end released
+// every connection already (RFC 20 section 3.2).
 //
 // The client's back-channel lock comes first, which a closing connection's
 // cleanup takes too, so a bind never lands on a pair being unbound: the
@@ -129,6 +132,13 @@ func (b *BackChannel) Bind(c *core.Conn, w *Bound) bool {
 	}
 
 	b.mu.Lock()
+
+	if b.ended {
+		b.mu.Unlock()
+		w.mu.Unlock()
+
+		return false
+	}
 
 	if i := slices.IndexFunc(b.conns, isPair(c)); i >= 0 {
 		p := b.conns[i]
@@ -237,6 +247,31 @@ func (b *BackChannel) Unbind(c *core.Conn) (last bool) {
 	}
 
 	return last
+}
+
+// unbindAll is the session's end on its back channel: every connection is
+// forgotten and its idle-timeout hold released, with no lock held, and no
+// later Bind binds one, so a connection the ended session held closes at its
+// idle deadline as any other. The calls held stay where they are, with no
+// re-send.
+func (b *BackChannel) unbindAll() {
+	b.mu.Lock()
+
+	b.ended = true
+	gone := b.conns
+	b.conns = nil
+
+	b.wakeLocked()
+
+	b.mu.Unlock()
+
+	for _, p := range gone {
+		p.w.unlist(b)
+
+		if p.rel != nil {
+			p.rel()
+		}
+	}
 }
 
 // unlist takes the channel out of the connection's own back-channel list,

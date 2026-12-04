@@ -54,6 +54,34 @@ func TestBackChannelSendOnAClosingConnectionKeepsTheCall(t *testing.T) {
 	}
 }
 
+// A bind that comes after the session's end binds nothing and takes no hold:
+// the end already released every connection, so no one would release a hold
+// taken after it, and the connection would never close idle (RFC 21 section
+// 3.4).
+func TestBackChannelBindAfterTheEndBindsNothing(t *testing.T) {
+	b := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, 1, &fakeClock{})
+	one, two := &core.Conn{}, &core.Conn{}
+	w1, w2 := new(Bound), new(Bound)
+
+	if !b.Bind(one, w1) {
+		t.Fatal("Bind of an open connection's state said no")
+	}
+
+	b.unbindAll()
+
+	if b.Bind(two, w2) {
+		t.Error("Bind after the session's end said yes, want no")
+	}
+
+	if len(w2.backs) != 0 {
+		t.Errorf("the late connection lists %d back channels, want 0", len(w2.backs))
+	}
+
+	if len(w1.backs) != 0 {
+		t.Errorf("the ended connection lists %d back channels, want 0", len(w1.backs))
+	}
+}
+
 // A re-send on another connection carries its own bytes: the message the
 // first connection's writer was handed keeps its XID, since that writer may
 // still be sending it while the re-send rewrites the call's XID for the new
