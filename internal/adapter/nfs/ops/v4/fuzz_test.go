@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"math"
+	"math/bits"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -467,6 +468,95 @@ func FuzzShareAccess(f *testing.F) {
 		}
 		if spell(asked) != access&shareBits || spell(denied) != deny {
 			t.Fatalf("minor %d, %#x and %#x: %#x and %#x spell back as %#x and %#x", v, access, deny, asked, denied, spell(asked), spell(denied))
+		}
+	})
+}
+
+// FuzzLockReq translates any LOCK4args at any minor version into the LockReq
+// the service is asked (RFC 21 section 11.6): bytes that decode answer a
+// request or errLockRange, never another error; the range is refused exactly
+// when RFC 8881 section 18.10.3 refuses it, its length 0, or other than all
+// ones with a sum past 2^64-1, worked out here with a carry; an accepted LOCK
+// is one range, the wire's, its type, reclaim and owner spelled back through
+// an inverse written here, a new lock owner under the clientid over NFSv4.0
+// and the session's client from NFSv4.1, numbered over NFSv4.0 alone; and
+// the request spelled back to wire bytes decodes to the same request. Seeded
+// with each line of the golden file, the captured LOCK, a copy of it cut
+// inside its length and one whose type is past WRITEW_LT.
+func FuzzLockReq(f *testing.F) {
+	for _, l := range lockLines(f) {
+		f.Add(l.args(), uint8(l.minor))
+	}
+	captured := golden(f, "knfsd-nfs4-nfs40-lock-call")[captureLockArgs:]
+	f.Add(captured, uint8(0))
+	f.Add(captured, uint8(1))
+	f.Add(captured[:newOwnerAt-wire.XDRUnit], uint8(0))
+	f.Add(with(captured, lockTypeAt, typeWriteW+1), uint8(0))
+	f.Fuzz(func(t *testing.T, b []byte, minor uint8) {
+		v := core.Version(minor % (lastMinor + 1))
+		a, req, decoded, err := translated(b, v)
+		if !decoded {
+			return
+		}
+		_, carry := bits.Add64(a.Offset, a.Length, 0)
+		refused := a.Length == 0 || a.Length != toEnd && carry != 0
+		if err != nil {
+			if err != errLockRange || !refused {
+				t.Fatalf("%x at minor %d answered %v, want a request", b, v, err)
+			}
+			return
+		}
+		if refused {
+			t.Fatalf("%x at minor %d translated a range RFC 8881 refuses, %#x+%#x", b, v, a.Offset, a.Length)
+		}
+		typ, reclaim, off, length, owner := spelledBack(req)
+		if len(req.Ranges) != 1 || typ != a.Type.Type || reclaim != a.Reclaim || off != a.Offset || length != a.Length || req.Owner.Stack {
+			t.Fatalf("%x at minor %d translated to %+v", b, v, req)
+		}
+		v40 := v < 1
+		var client vfs.ClientID
+		var want vfs.Seqs
+		switch a.Locker.New {
+		case 0:
+			if !req.StateOwner || req.Owner.Client != 0 || req.Owner.Name != nil {
+				t.Fatalf("%x at minor %d: an existing lock owner asked for %+v", b, v, req.Owner)
+			}
+			if v40 {
+				want.Owner = &a.Locker.Exist.LockSeqid
+			}
+		default:
+			client = sessionClient
+			if v40 {
+				client = vfs.ClientID(a.Locker.Open.LockOwner.ClientID)
+				want = vfs.Seqs{Owner: &a.Locker.Open.OpenSeqid, NewOwner: a.Locker.Open.LockSeqid}
+			}
+			if req.StateOwner || req.Owner.Client != client || !bytes.Equal(owner, a.Locker.Open.LockOwner.Owner) {
+				t.Fatalf("%x at minor %d: a new lock owner asked for %+v", b, v, req.Owner)
+			}
+		}
+		if !reflect.DeepEqual(req.Seqs, want) {
+			t.Fatalf("%x at minor %d numbered %+v, want %+v", b, v, req.Seqs, want)
+		}
+		back := lockArgs{Type: lockType{Type: typ}, Reclaim: reclaim, Offset: off, Length: length}
+		if req.StateOwner {
+			back.Locker.Exist = existLockOwner{LockStateid: a.Locker.Exist.LockStateid}
+			if req.Seqs.Owner != nil {
+				back.Locker.Exist.LockSeqid = *req.Seqs.Owner
+			}
+		} else {
+			back.Locker.New = 1
+			back.Locker.Open = openToLockOwner{OpenStateid: a.Locker.Open.OpenStateid, LockSeqid: req.Seqs.NewOwner,
+				LockOwner: stateOwner{ClientID: uint64(req.Owner.Client), Owner: owner}}
+			if req.Seqs.Owner != nil {
+				back.Locker.Open.OpenSeqid = *req.Seqs.Owner
+			}
+		}
+		var out resources.Buf
+		if err := back.EncodeWire(uint32(v), &out); err != nil {
+			t.Fatalf("%x at minor %d: %+v spells back to no bytes: %v", b, v, req, err)
+		}
+		if _, again, _, err := translated(out.B, v); err != nil || !reflect.DeepEqual(again, req) {
+			t.Fatalf("%x at minor %d: %+v spells back as %x, which translates to %+v, %v", b, v, req, out.B, again, err)
 		}
 	})
 }

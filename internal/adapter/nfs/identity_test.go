@@ -60,7 +60,7 @@ func (rc *recorder) take() []seen {
 }
 
 // recording serves NFSv3's GETATTR, MOUNT's MNT, UMNT and EXPORT, NLM's TEST,
-// NSM's SM_NOTIFY and, as NFSv4 COMPOUND's member at opLockT, a recording row
+// NSM's SM_NOTIFY and, as NFSv4 COMPOUND's member at opSpare, a recording row
 // each; it returns the recorder and the address to dial.
 func recording(t *testing.T) (*recorder, netip.AddrPort) {
 	t.Helper()
@@ -79,11 +79,11 @@ func recording(t *testing.T) (*recorder, netip.AddrPort) {
 	ts.NSM = build(ts.NSM, rc.row(6, "sm_notify", 1))
 
 	members := ts.V4.Ops[1].Members
-	if _, taken := members.Ops[opLockT]; taken {
-		t.Fatalf("the members' table holds a row at %d: pick a code no row holds", opLockT)
+	if _, taken := members.Ops[opSpare]; taken {
+		t.Fatalf("the members' table holds a row at %d: pick a code no row holds", opSpare)
 	}
 
-	members.Ops[opLockT] = rc.row(opLockT, "lockt", 0)
+	members.Ops[opSpare] = rc.row(opSpare, "spare", 0)
 
 	srv, err := core.NewServer(d, nfsSettings(allVersions), core.Listener{
 		Services: []string{
@@ -167,7 +167,7 @@ func TestAHandlerReceivesTheCallersIdentity(t *testing.T) {
 			Vers: 4,
 			Proc: 1,
 			Cred: cred,
-			Args: words(0, 0, 2, opLockT, opLockT),
+			Args: words(0, 0, 2, opSpare, opSpare),
 		},
 	)
 
@@ -225,7 +225,7 @@ var calls = []struct {
 	},
 	{
 		"a COMPOUND's member",
-		nfsclient.Call{Prog: progNFS, Vers: 4, Proc: 1, Args: words(0, 0, 1, opLockT)},
+		nfsclient.Call{Prog: progNFS, Vers: 4, Proc: 1, Args: words(0, 0, 1, opSpare)},
 		vfs.ProtocolNFSv4, vfs.NFSv4Caps,
 	},
 }

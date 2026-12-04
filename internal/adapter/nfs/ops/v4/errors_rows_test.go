@@ -55,16 +55,16 @@ func errorLines(t *testing.T) []errorLine {
 	return lines
 }
 
-// Each error the file-handle, name, attribute, I/O, OPEN, CLOSE, OPEN_CONFIRM
-// and OPEN_DOWNGRADE operations, NFSv4.2's SEEK, DEALLOCATE, COPY, CLONE and
-// READ_PLUS among them, and READDIR meet, the operations this server does not
-// serve, and each open-state error, is answered, under each of NFSv4.0,
-// NFSv4.1 and NFSv4.2 that defines the operation, by the status the golden
-// table gives it, RFC 21 section 11.5's row: the members' table maps it so,
-// and a service error
-// injected on the call an operation is due, and READ_PLUS's on its Read as on
-// its Seek, is answered so, with nothing past
-// the status but SETATTR's empty attrsset, a mutating call made and refused; an
+// Each error the file-handle, name, attribute, I/O, OPEN, CLOSE,
+// OPEN_CONFIRM, OPEN_DOWNGRADE and lock operations, NFSv4.2's SEEK,
+// DEALLOCATE, COPY, CLONE and READ_PLUS among them, and READDIR meet, the
+// operations this server does not serve, and each open-state error, is
+// answered, under each of NFSv4.0, NFSv4.1 and NFSv4.2 that defines the
+// operation, by the status the golden table gives it, RFC 21 section 11.5's
+// row: the members' table maps it so, and a service error injected on the
+// call an operation is due, and READ_PLUS's on its Read as on its Seek, is
+// answered so, with nothing past the status but SETATTR's empty attrsset and
+// the LOCK4denied of a lock conflict, a mutating call made and refused; an
 // error listed for every operation is mapped with none (RFC 21 section 11.6,
 // RFC 20 section 4.5).
 func TestEachErrorHasItsRow(t *testing.T) {
@@ -161,6 +161,8 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"xattr2big":           {errXattr2Big, false},
 		"bad-option":          {errBadOption, false},
 		"too-small-list":      {errTooSmallList, false},
+		"ErrRangeNotLocked":   {vfs.ErrRangeNotLocked, true},
+		"lock-range":          {errLockRange, false},
 	}
 	cl := nfs40(t, rn, "c40") // OPEN's owner over NFSv4.0, a client it confirmed
 	ops := map[string]struct {
@@ -222,6 +224,14 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"OFFLOAD_CANCEL":  {code: codeOffloadCancel},
 		"READDIR":         {codeReadDir, vfs.OpReadDir, readdirCall(0, 0, 4096, 1), rn.Mem.Store.Root, nil, nil},
 		"*":               {}, // every operation: mapped with none, and no member run
+
+		// LOCK naming a new lock owner, so its StaleClient keeps the stale
+		// client ID; LOCKT over NFSv4.0 reads the record of cl, which NFSv4.0
+		// confirmed, before its call.
+		"LOCK":              {codeLock, vfs.OpLock, newOwnerArgsOf(typeWrite, 0, 1, 1, anOpen, 0, cl, "lo"), rn.Mem.Store.Root, nil, nil},
+		"LOCKT":             {codeLockT, vfs.OpTestLock, locktArgsOf(typeWrite, 0, 1, cl, "lo"), rn.Mem.Store.Root, nil, nil},
+		"LOCKU":             {codeLockU, vfs.OpUnlock, lockuArgsOf(typeWrite, 1, aLock, 0, 1), rn.Mem.Store.Root, nil, nil},
+		"RELEASE_LOCKOWNER": {codeReleaseLockOwner, vfs.OpReleaseLockOwner, releaseArgsOf(cl, "lo"), nil, nil, nil},
 	}
 	// READ_PLUS's errors are met on its Read as on its Seek: injected again
 	// on the Read of a READ_PLUS from 0 of a file of data, which reaches it.
@@ -261,12 +271,15 @@ func TestEachErrorHasItsRow(t *testing.T) {
 				c.state().Cur.FH, c.state().Saved.FH = op.in, op.save
 				rn.Faults.Fail(op.call, e.err)
 				wantResult := append(opHead(op.code, want), op.fail...)
+				if want == statusDenied { // the LOCK4denied of the range and type LOCK and LOCKT ask, no holder named
+					wantResult = deniedAs(op.code, 0, 1, typeWrite, 0, "")
+				}
 				var due adaptertest.Expect
 				if vfs.Mutates(op.call) { // the operation's one mutating call, made and refused
 					due.Call = op.call
 				}
 				switch op.call {
-				case vfs.OpClose, vfs.OpConfirmOpen, vfs.OpDowngrade: // a revoked open then freed over NFSv4.0
+				case vfs.OpClose, vfs.OpConfirmOpen, vfs.OpDowngrade, vfs.OpLock, vfs.OpUnlock: // a revoked open or lock state then freed over NFSv4.0
 					due.FreesRevoked = true
 				}
 				if got := nfsharness.Member(t, rn, c.members, op.code, c.r, op.args, due); !bytes.Equal(got, wantResult) {

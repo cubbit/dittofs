@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -22,18 +23,14 @@ import (
 )
 
 // The numbers of the budget tests, written from the RFCs and not read back from
-// the code: the statuses (RFC 8881 section 15.1), the codes of the two test
-// members, and the bytes a reply carries before its first result (the accepted
-// RPC reply 24, the COMPOUND head with an empty tag 12), after SEQUENCE's own
-// result of 44 (create_session.go's account of the floor).
+// the code: the statuses (RFC 8881 section 15.1), and the bytes a reply
+// carries before its first result (the accepted RPC reply 24, the COMPOUND
+// head with an empty tag 12), after SEQUENCE's own result of 44
+// (create_session.go's account of the floor).
 const (
 	statusRepTooBig        = 10066
 	statusRepTooBigToCache = 10067
 	statusTooManyOps       = 10070
-
-	opSized    = 12 // OP_LOCK, a code no row holds yet: a member that declares a size
-	opReadish  = 13 // OP_LOCKT, a code no row holds yet: a member that clamps its own count
-	opReadish2 = 46 // OP_GET_DIR_DELEGATION, a code no row holds yet: the same member under a row that does not clamp
 
 	replyHead    = 24 + 12
 	sequenceLen  = 44
@@ -41,6 +38,30 @@ const (
 	resultHeader = 8
 	readOverhead = 8 // READ's eof word and its data's length word
 )
+
+// The codes of the test members: a member that declares a size, one that
+// clamps its own count, and the same member under a row that does not clamp,
+// each at a code some minor version defines and no row of the table holds.
+var opSized, opReadish, opReadish2 = spareCodes()
+
+// spareCodes answers three codes some minor version defines that no row of
+// the members' table holds, from the last down. A member reaches a test's row
+// only at a defined code, any other being read as OP_ILLEGAL, and every
+// defined code is one a row will serve, so the tests take whichever are free
+// and move off a code once a row lands there.
+func spareCodes() (uint32, uint32, uint32) {
+	members := Table(&Handlers{}).Ops[wire.ProcCompound].Members
+	var spare []uint32
+	for code := uint32(opLast); code >= opFirst && len(spare) < 3; code-- {
+		if _, taken := members.Ops[code]; !taken {
+			spare = append(spare, code)
+		}
+	}
+	if len(spare) < 3 {
+		panic("the members' table holds a row at all but " + strconv.Itoa(len(spare)) + " defined codes, want 3 spare")
+	}
+	return spare[0], spare[1], spare[2]
+}
 
 // sizedArgs is the test member's argument: the bytes its reply is declared to
 // take, which its row's Bound answers.

@@ -27,6 +27,9 @@ const (
 	opGetAttr           = 9  // OP_GETATTR
 	opGetFH             = 10 // OP_GETFH
 	opLink              = 11 // OP_LINK
+	opLock              = 12 // OP_LOCK
+	opLockT             = 13 // OP_LOCKT
+	opLockU             = 14 // OP_LOCKU
 	opLookup            = 15 // OP_LOOKUP
 	opLookupp           = 16 // OP_LOOKUPP
 	opNVerify           = 17 // OP_NVERIFY
@@ -51,6 +54,7 @@ const (
 	opSetClientIDConf   = 36 // OP_SETCLIENTID_CONFIRM
 	opVerify            = 37 // OP_VERIFY
 	opWrite             = 38 // OP_WRITE
+	opReleaseLockOwner  = 39 // OP_RELEASE_LOCKOWNER
 	opBackchannelCtl    = 40 // OP_BACKCHANNEL_CTL
 	opBindConnToSession = 41 // OP_BIND_CONN_TO_SESSION
 	opExchangeID        = 42 // OP_EXCHANGE_ID
@@ -134,6 +138,9 @@ func Table(h *Handlers) *core.OpTable {
 		core.Hooks[openConfirmArgs]{Resolve: byHolder[openConfirmArgs]}))
 	openDowngradeRow := from(0, core.Row[openDowngradeArgs, stateidRes](opOpenDowngrade, "OPEN_DOWNGRADE", core.NeedsFH, sequenced(h, errs, opOpenDowngrade, downgradeKey, false, h.openDowngrade),
 		core.Hooks[openDowngradeArgs]{Resolve: byHolder[openDowngradeArgs]}))
+	lockURow := from(0, core.Row[lockuArgs, stateidRes](opLockU, "LOCKU", core.NeedsFH, sequenced(h, errs, opLockU, lockuKey, false, h.locku),
+		core.Hooks[lockuArgs]{Resolve: byHolder[lockuArgs]}))
+	lockURow.Role = core.RoleRelease
 	unsupported := func(first core.Version, code uint32, name string) *core.Op {
 		return from(first, core.Row[illegalArgs, void](code, name, core.NeedsNothing, h.unsupported))
 	}
@@ -200,6 +207,22 @@ func Table(h *Handlers) *core.OpTable {
 		closeRow,
 		openConfirmRow,
 		openDowngradeRow,
+		// decision: LOCK's drain role is none, the row's default, as RFC 21
+		// section 11.5 makes a LOCK a flush only when "its explicit stateid
+		// names state under a delegation or a recall", and a LOCK carries only
+		// an open or a lock stateid, whose recall the service answers no call
+		// to read. The ceiling: a LOCK a client sends to keep a delegated lock
+		// local while its delegation is recalled on a draining node is refused
+		// and retried elsewhere, the recall waiting on it until the lease ends.
+		// Overturned by a service read of a reference's recall state, if a
+		// client is seen held up that way.
+		from(0, core.Row[lockArgs, lockRes](opLock, "LOCK", core.NeedsFH, sequenced(h, errs, opLock, lockKey, false, h.lock),
+			core.Hooks[lockArgs]{Resolve: lockResolve})),
+		from(0, core.Row[locktArgs, locktRes](opLockT, "LOCKT", core.NeedsFH, h.lockt,
+			core.Hooks[locktArgs]{Resolve: locktResolve})),
+		lockURow,
+		from(0, core.Row[releaseLockOwnerArgs, void](opReleaseLockOwner, "RELEASE_LOCKOWNER", core.NeedsNothing, h.releaseLockOwner,
+			core.Hooks[releaseLockOwnerArgs]{Resolve: releaseLockOwnerResolve})),
 		unsupported(0, opOpenAttr, "OPENATTR"),
 		unsupported(0, opDelegPurge, "DELEGPURGE"),
 		unsupported(1, opSetSSV, "SET_SSV"),

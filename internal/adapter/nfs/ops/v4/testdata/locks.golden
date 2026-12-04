@@ -1,0 +1,56 @@
+# LOCK's type, reclaim, range and locker, with lock_owner4 -> the LockReq the
+# service is asked, for NFSv4.0, NFSv4.1 and NFSv4.2 (RFC 7530 section
+# 16.10.2 and RFC 8881 section 18.10.1 for the wire: nfs_lock_type4 READ_LT 1,
+# WRITE_LT 2, READW_LT 3, WRITEW_LT 4; reclaim a bool; open_to_lock_owner4's
+# open owner seqid, lock owner seqid and lock_owner4, exist_lock_owner4's lock
+# owner seqid; RFC 8881 section 18.10.3 for the ranges: a length of 0, or one
+# other than all ones whose sum with the offset passes 2^64-1, is
+# NFS4ERR_INVAL, and from NFSv4.1 the seqids and the clientid are ignored, the
+# session naming the client; RFC 21 sections 4.2, 5.5 and 11.4 for the
+# request: one range, exclusive for a write lock, a poll for a type that
+# waits, a new lock owner its owner bytes under the call's client, numbered
+# by the open owner's seqid beside its own first, an existing one the lock
+# state's owner, numbered by its own). Written by hand, never by the code
+# under test. One LOCK a line: the minor version; the type in decimal;
+# reclaim; the offset and the length in hex; the locker, new/<open seqid>/
+# <lock seqid>/<clientid in hex>/<owner> or exist/<lock seqid>, an owner in
+# hex, "-" for none, or <byte>*<count> for one byte repeated; then the
+# request: shared or exclusive, none or poll, reclaim, the range as
+# <offset>+<length> in hex, the owner as <client in hex>/<owner> or state,
+# and the seqs as <owner>/<new owner>, <owner>, or "-" for none; or "inval",
+# NFS4ERR_INVAL, or "badxdr", which fails decoding. The session's client of
+# an NFSv4.1 or NFSv4.2 line is 41. "#" begins a comment.
+0 1 0 0 a                   new/3/0/7/6c6f                    shared    none 0 0+a                   7/6c6f       3/0
+0 2 0 0 a                   new/3/0/7/6c6f                    exclusive none 0 0+a                   7/6c6f       3/0
+0 3 0 0 a                   new/3/0/7/6c6f                    shared    poll 0 0+a                   7/6c6f       3/0
+0 4 0 0 a                   new/3/0/7/6c6f                    exclusive poll 0 0+a                   7/6c6f       3/0
+0 2 1 0 a                   new/3/0/7/6c6f                    exclusive none 1 0+a                   7/6c6f       3/0     # a reclaim
+0 4 1 0 a                   new/3/0/7/6c6f                    exclusive poll 1 0+a                   7/6c6f       3/0     # a reclaim of a type that waits: the service, not the adapter, waits none
+0 2 0 0 a                   new/ffffffff/ffffffff/ffffffffffffffff/6c6f exclusive none 0 0+a        ffffffffffffffff/6c6f ffffffff/ffffffff
+0 2 0 0 a                   new/3/5/7/6c6f                    exclusive none 0 0+a                   7/6c6f       3/5     # a lock owner first numbered 5
+0 1 0 64 ffffffffffffffff   exist/5                           shared    none 0 64+ffffffffffffffff   state        5
+0 4 0 0 1                   exist/ffffffff                    exclusive poll 0 0+1                   state        ffffffff
+0 2 0 0 a                   new/3/0/7/-                       exclusive none 0 0+a                   7/-          3/0     # an empty owner
+0 2 0 0 a                   new/3/0/7/6f*1024                 exclusive none 0 0+a                   7/6f*1024    3/0     # NFS4_OPAQUE_LIMIT's owner
+0 2 0 0 a                   new/3/0/7/6f*1025                 badxdr                                                        # past it
+0 2 0 0 a                   new/3/0/0/6c6f                    exclusive none 0 0+a                   0/6c6f       3/0     # client ID 0, which the service refuses
+1 2 0 0 a                   new/3/0/7/6c6f                    exclusive none 0 0+a                   41/6c6f      -
+1 3 0 0 a                   new/0/0/0/6c6f                    shared    poll 0 0+a                   41/6c6f      -
+1 2 0 0 a                   new/3/5/7/6c6f                    exclusive none 0 0+a                   41/6c6f      -
+1 1 1 0 a                   exist/5                           shared    none 1 0+a                   state        -
+2 4 0 0 a                   new/3/0/7/6c6f                    exclusive poll 0 0+a                   41/6c6f      -
+2 2 0 0 a                   exist/0                           exclusive none 0 0+a                   state        -
+0 2 0 0 ffffffffffffffff    exist/1                           exclusive none 0 0+ffffffffffffffff    state        1       # to the last byte from 0
+0 2 0 5 ffffffffffffffff    exist/1                           exclusive none 0 5+ffffffffffffffff    state        1       # and from past 0
+0 2 0 ffffffffffffffff ffffffffffffffff exist/1               exclusive none 0 ffffffffffffffff+ffffffffffffffff state 1 # the last byte alone
+0 2 0 fffffffffffffffe 1    exist/1                           exclusive none 0 fffffffffffffffe+1    state        1       # the sum 2^64-1
+1 2 0 fffffffffffffffe 1    exist/1                           exclusive none 0 fffffffffffffffe+1    state        -
+0 2 0 7 0                   exist/1                           inval                                                         # length 0
+1 2 0 7 0                   new/3/0/7/6c6f                    inval
+0 2 0 ffffffffffffffff 1    exist/1                           inval                                                         # the sum 2^64
+0 2 0 ffffffffffffffff 2    exist/1                           inval
+0 2 0 fffffffffffffffe 2    exist/1                           inval                                                         # the sum 2^64, ending on the last byte
+0 0 0 0 a                   exist/1                           badxdr                                                        # no type 0
+0 5 0 0 a                   exist/1                           badxdr                                                        # past WRITEW_LT
+1 4294967295 0 0 a          new/3/0/7/6c6f                    badxdr
+0 2 2 0 a                   exist/1                           badxdr                                                        # reclaim 2, no bool

@@ -21,8 +21,10 @@ type stateid4 struct {
 // seqid beside an all-zeros or all-ones other that no special stateid has,
 // the current stateid where none is set, where the one set is a special
 // stateid, or under NFSv4.0, which has none, a type tag no stateid carries,
-// or the all-ones stateid where data changes: NFS4ERR_BAD_STATEID, refused
-// before any call (RFC 8881 section 8.2.3, RFC 21 section 5.2).
+// the all-ones stateid where data changes, or a type its place does not take,
+// anything but an open in LOCK's open_to_lock_owner4: NFS4ERR_BAD_STATEID,
+// refused before any call (RFC 8881 sections 8.2.3 and 8.2.4, RFC 21 section
+// 5.2).
 var errBadStateid = errors.New("nfs4: a stateid that names no state")
 
 // The special stateids, each matched by its seqid and other together (RFC
@@ -56,11 +58,22 @@ func openRef(r *core.Request, s stateid4, changesData bool) (vfs.OpenRef, error)
 // the current stateid stands for the one r's state holds with its seqid
 // kept, as RFC 8881 section 8.2.3 substitutes it for CLOSE and
 // OPEN_DOWNGRADE, so the open is judged at the seqid the member before
-// returned; the anonymous and bypass stateids, which name no open, are
-// errBadStateid, as is any stateid stateRef refuses. Whether the state the
-// codec reads is an open, held, stale or bad, is the service's to answer.
+// returned. It is namedRef with the seqid kept.
 func openedRef(r *core.Request, s stateid4) (vfs.OpenRef, error) {
-	s, err := held(r, s, true)
+	return namedRef(r, s, true)
+}
+
+// namedRef is the state s names on r's current filehandle, for an operation
+// that acts on an open or a lock state itself, CLOSE, OPEN_DOWNGRADE,
+// OPEN_CONFIRM, LOCK and LOCKU: the current stateid stands for the one r's
+// state holds as held reads it, its seqid zeroed unless keepSeq; the anonymous
+// and bypass stateids, which name no open, are errBadStateid, as is any
+// stateid stateRef refuses. Whether the state the codec reads is an open or a
+// lock state, held, stale or bad, is the service's to answer, but where the
+// operation takes one type alone, as LOCK's new lock owner takes an open
+// (lock).
+func namedRef(r *core.Request, s stateid4, keepSeq bool) (vfs.OpenRef, error) {
+	s, err := held(r, s, keepSeq)
 	if err != nil {
 		return vfs.OpenRef{}, err
 	}
@@ -191,7 +204,12 @@ func (h *Handlers) refuseRef40(ctx context.Context, c vfs.Call, ref vfs.OpenRef,
 // revoke by an administrator has freed ref on its holder's behalf: NFSv4.0
 // has no FREE_STATEID, so the stateid is answered NFS4ERR_ADMIN_REVOKED once
 // and its next use NFS4ERR_BAD_STATEID (RFC 21 section 5.1). The FreeState
-// is outside the one-call rule (RFC 20 section 4.3).
+// is outside the one-call rule (RFC 20 section 4.3). It names the call's own
+// client, so it is judged as the call that met the revoke was: by the holder
+// where the call names no client, an operation naming only a stateid, and as
+// the client it names otherwise, a LOCK's new lock owner's or an OPEN's
+// before it in the COMPOUND. A call judged as another client than the holder
+// meets NotYours, never the revoke, so it frees nothing of another client's.
 //
 // decision: a FreeState that fails is not answered, the client told the
 // revoke as the call met it; its next use of the stateid meets the revoke
@@ -199,7 +217,7 @@ func (h *Handlers) refuseRef40(ctx context.Context, c vfs.Call, ref vfs.OpenRef,
 // NFS4ERR_ADMIN_REVOKED again for a stateid it was told was revoked.
 func (h *Handlers) revoked40(ctx context.Context, r *core.Request, ref vfs.OpenRef, err error) error {
 	if r.Version < from41.First && errors.Is(err, &vfs.StateError{Kind: vfs.StateRevoked, Admin: true}) {
-		_ = h.VFS.FreeState(ctx, r.Call, 0, ref.State)
+		_ = h.VFS.FreeState(ctx, r.Call, r.Call.Client, ref.State)
 	}
 	return err
 }

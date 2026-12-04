@@ -118,6 +118,7 @@ const (
 	NFS4ErrBadType           uint32 = 10007 // NFS4ERR_BADTYPE
 	NFS4ErrDelay             uint32 = 10008 // NFS4ERR_DELAY
 	NFS4ErrSame              uint32 = 10009 // NFS4ERR_SAME
+	NFS4ErrDenied            uint32 = 10010 // NFS4ERR_DENIED
 	NFS4ErrLocked            uint32 = 10012 // NFS4ERR_LOCKED
 	NFS4ErrGrace             uint32 = 10013 // NFS4ERR_GRACE
 	NFS4ErrShareDenied       uint32 = 10015 // NFS4ERR_SHARE_DENIED
