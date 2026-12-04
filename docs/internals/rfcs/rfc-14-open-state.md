@@ -967,7 +967,9 @@ Every in-sequence answer advances `Next`, refusals included, except
 not hold, or state another client or principal holds, therefore never advances
 an owner's sequence. A refusal the service makes before the step, and one an
 adapter makes before any call because a request's arguments do not translate,
-advance it as the step's own answer would, through `Opens.Refused` (§11.3). The adapter maps the protocol's own exempt
+advance it as the step's own answer would, through `Opens.Refused` (§11.3). A
+request presenting a revoked reference is numbered by the owner its revoked
+entry keeps (§5.3). The adapter maps the protocol's own exempt
 list onto these ([RFC 21 §4.2](rfc-21-nfs.md#4.2%20Owner%20sequence%20IDs)).
 
 **No refused request creates a `Sequence`**, of either kind: the first granted
@@ -2006,10 +2008,22 @@ revoked, starts no fence, and a late delivery caused by the server's own
 backlog never counts against the client.
 
 **The revoked set.** A primary keeps, per client, the references it revoked:
-the client's **revoked set**, (reference, shard, principal) of each, volatile
-with the client's other state there. The principal is the one the revoked open
-was granted to, a lock state's open's for a lock state, and none for a grant,
-which no principal holds (§2.4). Until the client frees one with `FreeState`,
+the client's **revoked set**, (reference, shard, principal, owner) of each,
+volatile with the client's other state there. The principal is the one the
+revoked open was granted to, a lock state's open's for a lock state, and none
+for a grant, which no principal holds (§2.4). The owner is the one whose
+`Sequence` numbers the requests on the revoked state (§2.8): the owner of opens
+for an open, the owner of locks for a lock state, and none for a grant, which
+no owner numbers. A numbered request presenting a revoked reference **MUST** be
+answered in that owner's sequence, as §2.8 answers `ErrRevoked`: in sequence it
+advances `Next`, whether the step answers it or a refusal before the step
+(`Opens.Refused`), and out of sequence it is `ErrBadSeqID`. It advances nothing
+when the entry keeps no owner of the kind that numbers the request, or when its
+principal is neither the entry's nor, for a call its `Protect` names, the
+client's `Owner`, as such a request on held state is `ErrNotYours`. Were no
+owner kept, such a request would move none, and an owner that opened again
+after the revoke would meet `ErrBadSeqID` on its next request from a client
+that counted the answer. Until the client frees one with `FreeState`,
 which answers success and removes it, the reference is answered `ErrRevoked`;
 the renewal flag clears when the set is empty. A call judged by its holder
 (`Caller.ByHolder`, §11.3) that presents a revoked reference is judged as the
