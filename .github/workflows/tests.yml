@@ -65,6 +65,10 @@ concurrency:
 env:
   TIER: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'pr' || github.event_name == 'push' && 'merge' || github.event_name == 'schedule' && 'nightly' || inputs.tier }}
   RETRY: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && '1' || '0' }}
+  # A module the proxy fails to serve is fetched from its origin. Go's default list, comma
+  # separated, falls back only when the proxy answers 404 or 410, so a dropped stream from
+  # it failed the jobs that download modules uncached (the dt build, the operator's tools).
+  GOPROXY: https://proxy.golang.org|direct
 
 # Every run step in bash, whatever shell its runner would pick.
 defaults:
