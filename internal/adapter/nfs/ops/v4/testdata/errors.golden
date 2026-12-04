@@ -344,9 +344,9 @@ ErrNotFound         SETXATTR,REMOVEXATTR                                       -
 ErrNotFound         GETXATTR,LISTXATTRS                                        -      -      2
 ErrAccess           GETXATTR,SETXATTR,LISTXATTRS,REMOVEXATTR                   -      -      13
 ErrStale            GETXATTR,SETXATTR,LISTXATTRS,REMOVEXATTR                   -      -      70
-ErrInvalid          SETXATTR                                                   -      -      22
+ErrInvalid          GETXATTR,SETXATTR                                          -      -      22
 Invalid(too-big)    SETXATTR                                                   -      -      10096
-ErrNameTooLong      SETXATTR                                                   -      -      63
+ErrNameTooLong      GETXATTR,SETXATTR                                          -      -      63
 ErrNoSpace          SETXATTR                                                   -      -      28
 ErrExist            SETXATTR                                                   -      -      17
 ErrReadOnly         SETXATTR,REMOVEXATTR                                       -      -      30

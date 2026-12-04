@@ -6,6 +6,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
+	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
 // maxXattrValue is the largest value GETXATTR answers: RFC 13's bound on an
@@ -39,10 +40,10 @@ type getxattrResOk struct {
 }
 
 // getxattr is one Xattrs of the current filehandle, answering the value of
-// the name sent, its bytes compared as sent; a name the file does not hold is
-// errNoXattr, NFS4ERR_NOXATTR, and a value past maxXattrValue errXattr2Big,
-// NFS4ERR_XATTR2BIG (RFC 8276 section 8.4.2, RFC 21 Appendix D and section
-// 11.5).
+// the name sent, its bytes compared as sent; a name xattrName refuses makes
+// no call, a name the file does not hold is errNoXattr, NFS4ERR_NOXATTR, and
+// a value past maxXattrValue errXattr2Big, NFS4ERR_XATTR2BIG (RFC 8276
+// sections 8.4.1 and 8.4.5, RFC 21 Appendix D and section 11.5).
 //
 // ponytail: Xattrs answers every name with its value, so one GETXATTR of a
 // 4-byte value reads every value the file holds, up to 8 MiB at the store's
@@ -51,6 +52,9 @@ type getxattrResOk struct {
 // values, once a profile of an xattr-heavy workload shows Xattrs' bytes, or
 // the bounds become share settings a share raises.
 func (h *Handlers) getxattr(ctx context.Context, r *core.Request, a getxattrArgs) (getxattrRes, error) {
+	if err := xattrName(a.Name); err != nil {
+		return getxattrRes{}, err
+	}
 	xs, err := h.VFS.Xattrs(ctx, r.Call, r.State.(*protocol.State).Cur.FH)
 	if err != nil {
 		return getxattrRes{}, err
@@ -65,4 +69,25 @@ func (h *Handlers) getxattr(ctx context.Context, r *core.Request, a getxattrArgs
 		return getxattrRes{Ok: &getxattrResOk{Value: x.Value}}, nil
 	}
 	return getxattrRes{}, errNoXattr
+}
+
+// xattrName refuses a name SetXattr refuses, so GETXATTR answers it as
+// SETXATTR does: empty or holding a NUL vfs.ErrInvalid, NFS4ERR_INVAL, and
+// past maxListedName bytes vfs.ErrNameTooLong, NFS4ERR_NAMETOOLONG, both
+// among GETXATTR's valid errors (RFC 8276 section 8.4.5).
+//
+// decision: this repeats the store's check of an xattr's name, which
+// SetXattr applies through the service, because GETXATTR's one call, Xattrs,
+// takes no name and the adapter cannot reach the store's check. A test holds
+// GETXATTR's answer to SETXATTR's for each refused name, so the two cannot
+// drift apart unseen. Overturned when the service reads one xattr by name,
+// the upgrade getxattr's marker names, and judges the name there.
+func xattrName(name []byte) error {
+	switch {
+	case len(name) == 0 || bytes.IndexByte(name, 0) >= 0:
+		return vfs.ErrInvalid
+	case len(name) > maxListedName:
+		return vfs.ErrNameTooLong
+	}
+	return nil
 }
