@@ -426,11 +426,18 @@ func TestSignInKerberos(t *testing.T) {
 	krb5Conf := writeADKrb5Conf(t, dcIP)
 	from := netip.MustParseAddr("192.0.2.41")
 
-	// apReq is a step presenting tkt with a fresh authenticator.
+	// apReqWith is a step presenting tkt with a fresh authenticator, asking
+	// for mutual authentication when mutual is set.
+	apReqWith := func(t *testing.T, cl *client.Client, tkt messages.Ticket, key types.EncryptionKey, mutual bool) pid.SignInStep {
+		t.Helper()
+		b, _ := adAPReq(t, cl, tkt, key, mutual)
+		return pid.SignInStep{Kerberos: b, Service: pid.ServiceCIFS, Transport: pid.TransportSMB, Client: from}
+	}
+	// apReq is the step an SMB client sends: it asks for mutual
+	// authentication.
 	apReq := func(t *testing.T, cl *client.Client, tkt messages.Ticket, key types.EncryptionKey) pid.SignInStep {
 		t.Helper()
-		b, _ := adAPReq(t, cl, tkt, key)
-		return pid.SignInStep{Kerberos: b, Service: pid.ServiceCIFS, Transport: pid.TransportSMB, Client: from}
+		return apReqWith(t, cl, tkt, key, true)
 	}
 	refused := func(t *testing.T, what string, step pid.SignInStep) {
 		t.Helper()
@@ -471,6 +478,19 @@ func TestSignInKerberos(t *testing.T) {
 		}
 		if !bytes.Equal(res.Keys.Session, aliceKey.KeyValue) || len(res.Keys.APRep) == 0 {
 			t.Errorf("session key %x, AP-REP of %d bytes; want the ticket's session key %x and an AP-REP",
+				res.Keys.Session, len(res.Keys.APRep), aliceKey.KeyValue)
+		}
+	})
+
+	// RFC 4120 §3.2.4: an AP-REQ that does not set mutual-required signs in
+	// all the same, and gets no AP-REP back.
+	t.Run("domain user without mutual authentication", func(t *testing.T) {
+		res, oc, err := n.signIn(apReqWith(t, alice, aliceTkt, aliceKey, false))
+		if err != nil || oc != "ok" {
+			t.Fatalf("alice's ticket without mutual-required: %v, outcome %q; want ok", err, oc)
+		}
+		if !bytes.Equal(res.Keys.Session, aliceKey.KeyValue) || len(res.Keys.APRep) != 0 {
+			t.Errorf("session key %x, AP-REP of %d bytes; want the ticket's session key %x and no AP-REP",
 				res.Keys.Session, len(res.Keys.APRep), aliceKey.KeyValue)
 		}
 	})
