@@ -162,7 +162,7 @@ set for it.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R25 | A live setting written through the API runs on the node within 5 s of its commit, and a node whose position stays behind longer reports `config_generation_behind`, naming the records | MUST | RFC 13 §5, §8, §9 | T6.6 |
+| R25 | A live setting written through the API runs on the node within 5 s of its commit, and a node whose position stays behind longer reports `config_generation_behind`, naming the kind | MUST | RFC 13 §5, §8, §9 | T6.6 |
 | R26 | On a single node, a binary upgraded without a raise keeps writing the old active versions, and the old binary still starts on the store: no start raises an active version (D6); E2's T2.8 tests the `Register` half | MUST | RFC 13 §5.5, §9 | T6.6 |
 
 **Launchers (RFC 13's plan, D7, epic 6)**
@@ -458,13 +458,13 @@ docs/guide/install.md            T6.9  the two steps
   - A live setting written through the API runs in its component within 5 s of the commit on the
     injected clock, on Badger, which offers no watch.
   - With the node's reads frozen through `kvtest`'s fault wrapper, `config_generation_behind` names
-    the node's records after 5 s, and clears when the reads return. On `feat/storage-v2`,
+    the `settings` kind after 5 s, and clears when the reads return. On `feat/storage-v2`,
     `TestStatusRaisesBehindOnAFrozenApply` (`internal/node/status_test.go`) already freezes a pass
     after its read and asserts the condition at 5 s and its clearing; this row freezes the reads
     instead, as RFC 13 §9's row words it.
   - After `dfs init` and three restarts, every active version, read from the store and from the
     `format_active_version` series, equals the first version (`dfs init` writes no entry) or what a raise wrote, and the last restart serves (D6).
-- **Tests:** the first at 4 s (still behind) and past 5 s (catches a node that never polls); the
+- **Tests:** the first caught up by 5 s (catches a node that never polls); the
   second at 4 s (no condition) and past 5 s (catches a condition that never fires over frozen
   reads, which the test above does not freeze); the third through
   `Restart`. E2's T2.8 tests `Register` keeping an older active version, over a store written
@@ -565,7 +565,7 @@ docs/guide/install.md            T6.9  the two steps
     `systemctl enable --now dfs` (Scoop has no unit).
   - A `docker run … start` of the built image after `docker run … init`, with a mounted pair,
     reads `healthy` from `docker inspect --format '{{.State.Health.Status}}'` (R44).
-- **Tests:** the file assertions (a Dockerfile `CMD ["init"]`, a `COPY` of a `.pem`, a fourth
+- **Tests:** the file assertions (a Dockerfile `CMD ["init"]`, a `COPY` of a `.pem`, a sixth
   volume or a unit running `init` fails them). R44 and the guide's text are checked by hand and by
   review, until a `dt` suite builds the image.
 - **Rules:** rule 12.

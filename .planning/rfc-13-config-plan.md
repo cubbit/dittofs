@@ -852,7 +852,8 @@ var Settings = settings.Table{
 
 // pkg/settings. Scope is At, PerThing (the thing a "scope, per thing" form is per, RFC 13 §3: "node,
 // per journal") or Override. Options: WriteRole, the lowest role that may write the section (operator
-// by default); Required, the keys with no default, which a snapshot missing one refuses (RFC 13 §4.2);
+// by default); Required, the keys with no default, which a snapshot missing one refuses (RFC 13 §4.2),
+// unless the section's default is none and no row of it is stored, when neither Required nor Validate runs;
 // SecretRef, a field holding a reference, with the kind it must name (D10); OverrideOnly(fields ...string),
 // under an Override scope, only the named Go fields take the narrower scope's value (the adapters' Port); CheckTx[T](func(
 // entity.ControlPlaneTx, settings.Write, T) error), a check that reads store state beyond settings,

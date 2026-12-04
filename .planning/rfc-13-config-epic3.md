@@ -41,7 +41,8 @@ by the component's own rules before it commits, and classifies each change for r
 - `Read` builds a snapshot of every section from one scan, each section decoded strictly on its
   own, so one bad row stops only its section, and `Get` hands a component its value;
 - `Check` refuses, inside the write's transaction, an unknown key, a wrong scope, a newer schema, a
-  caller below the section's write role, a required key left unset, an invalid value, a bound
+  caller below the section's write role, a required key left unset or an invalid value (neither
+  when the write leaves no row of a section whose default is none, R7), a bound
   change while content exists, a store location's change, a refusal by the section's own
   `CheckTx`, a reference naming no `Secret` or one to another kind's or owner's secret, and a
   block format version past this node's range;
@@ -150,7 +151,7 @@ Every obligation RFC 13, RFC 16 and RFC 23 place on this epic, and those RFC 13'
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R7 | A setting has a default or is required; a snapshot or a write that leaves a required key unset is refused | MUST | RFC 13 §4.2 | T3.2, T3.4, T3.5 |
+| R7 | A setting has a default or is required; a snapshot or a write that leaves a required key unset is refused, unless the section's default is none and no row of it is stored: that section is absent, and neither its required keys nor its `Validate` refuse it | MUST | RFC 13 §4.2 | T3.2, T3.4, T3.5 |
 | R8 | Every field of a section declares its class: live, restart, next write or bound; one left unclassified panics at `Of` | MUST | RFC 13 §5 | T3.2 |
 | R9 | The sections Appendix B gives to `admin` alone (`identity.oidc`, `api.oidc_role_map`, `api.password_sign_in`, `identity.directory`, `audit.retention`, `api.session_lifetime`, `api.token_max_lifetime`) are written by `admin` only, first value included; roles compare by an explicit rank, an empty or unknown one ranking lowest | MUST | RFC 13 Appendix B; RFC 23 §5.2; RFC 13's plan, A1 | T3.2, T3.5 |
 | R10 | `Of` panics on a field without a class tag, on a class that is not one of the four (`class:"restar"`), on a field with no explicit `json` name, on two fields that share a name after flattening, and on a `Required`, `SecretRef`, `OverrideOnly` or `FormatVersion` name that is no field, on a `FormatVersion` field that is not an integer, on an unknown `location` tag value and on `OverrideOnly` outside an `Override` scope (E1's D9; the plan's `Of` sketch), and on an unknown write role; `Table` panics on two sections declaring the same prefix and on a section whose prefix consumes a field key another section generates, as an `identity` section's field `oidc` beside an `identity.oidc` section, which the longest-prefix match would make unreachable; a key belongs to the longest section prefix on a dot boundary | invariant | RFC 13's plan, epic 3; E1's D9 for the class tag and the field names | T3.2, T3.6 (`FormatVersion`, `location`) |
@@ -533,7 +534,9 @@ internal/node (reconcile)               T3.10 walkSettings calls Advance, routeS
   delete of the override brings it back; on a section declared with `OverrideOnly("Port")`, a node
   row of the port wins and a node row of another field changes no value and refuses nothing (R3); a
   per-journal value read for two journals; a required key unset refuses the
-  section (RFC 13 §9's "§6 refused" at the library's layer); an invalid value refuses and no
+  section (RFC 13 §9's "§6 refused" at the library's layer), except a section whose
+  default is none and that has no row, which reads as absent with no refusal even when
+  its defaults fail its `Validate`; an invalid value refuses and no
   default is returned for it; a
   newer-schema row, which the scan returns as it is (D2), refuses its section only (RFC 13 §9's
   "§2.3 schema"); a row written at an older
@@ -600,7 +603,9 @@ internal/node (reconcile)               T3.10 walkSettings calls Advance, routeS
     makes it retry, a sibling key of its own section included, and a write straight to another
     section's row or to another thing's row (another share, another journal) does not.
 - **Tests:** on Badger under `t.TempDir()`, through `Write`: RFC 13 §9's "§6 unknown field" row,
-  one misspelled field per declared section; a delete that leaves a required key unset refused;
+  one misspelled field per declared section; a delete that leaves a required key unset refused,
+  unless it removes the last row of a section whose default is none, which passes even when
+  that section's defaults fail its `Validate`;
   the role gates, every refusal asserted with `errors.Is(err, ErrForbidden)`: an `operator`'s
   first put to an `admin`-only section refused as its later change is, and an `admin`'s passing,
   a `viewer`'s, an empty role's and an unknown one such as `"Admin"` refused too (catches a rank
