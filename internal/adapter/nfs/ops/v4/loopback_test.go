@@ -237,6 +237,8 @@ type loopResult struct {
 	write      writeResOk
 	cinfo      changeInfo
 	set        [3]uint32 // SETATTR's attrsset, which both its arms carry
+	readPlus   readPlusResOk
+	copied     copyResOk
 }
 
 // String is the result's operation and status, which a failure prints.
@@ -309,6 +311,10 @@ func (c *loopCompound) decode(rep nfsclient.Reply) loopReply {
 				off = c.read(&sequenceResOk{}, b, off)
 			case codeSecInfoNoName:
 				off = c.read(&secinfoResOk{}, b, off)
+			case codeReadPlus:
+				off = c.read(&res.readPlus, b, off)
+			case codeCopy:
+				off = c.read(&res.copied, b, off)
 			}
 		}
 		r.results = append(r.results, res)
