@@ -173,6 +173,9 @@ type coreOptions struct {
 	tracer core.Tracer
 	// state is the State newCore continues from; the zero State builds fresh.
 	state State
+	// targets replaces the pool's spare targets; the zero value keeps the
+	// content spares alone.
+	targets segment.Targets
 	// afterAppend runs in WriteAt right after a record is appended and before
 	// it is published, with the file's append domain held.
 	afterAppend func()
@@ -1499,6 +1502,11 @@ func (c *Core) TakeReserve(ctx context.Context, floor core.SegmentID) (core.Segm
 		return id, err
 	}
 	if werr := c.pool.WaitReserveSpare(ctx); werr != nil {
+		// Only the pool's own refusal draws the headroom: a wait the caller's
+		// context ended, or a closed pool, answers its own error.
+		if !errors.Is(werr, core.ErrNoSpace) {
+			return 0, werr
+		}
 		if hid, herr := c.pool.TakeHeadroomAbove(floor); herr == nil {
 			c.pool.BorrowHeadroomSpares(1)
 			return hid, nil

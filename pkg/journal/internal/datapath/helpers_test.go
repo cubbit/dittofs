@@ -81,6 +81,10 @@ func buildCore(t testing.TB, o coreOptions) (*Core, *kit.Seam) {
 		t.Fatalf("the seam could not be made: %v", err)
 	}
 
+	targets := segment.Targets{Content: 2 * testStreams}
+	if o.targets != (segment.Targets{}) {
+		targets = o.targets
+	}
 	segCap := testSegmentCap
 	if o.segmentCap != 0 {
 		segCap = o.segmentCap
@@ -103,7 +107,7 @@ func buildCore(t testing.TB, o coreOptions) (*Core, *kit.Seam) {
 		ExtentLimit: 1 << 20,
 		Descriptors: core.NewDescriptorBudget(64),
 		Tracer:      o.tracer,
-		Targets:     segment.Targets{Content: 2 * testStreams},
+		Targets:     targets,
 		Check:       o.check,
 	}, o.state, o)
 	if err != nil {
