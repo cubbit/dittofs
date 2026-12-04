@@ -1028,12 +1028,16 @@ func (r *Run) restart(s Step) error {
 	}
 	r.restarts++
 
-	if err := m.Crash(); err != nil {
+	kind, arg := CrashLost, uint64(0)
+	if s.Op == OpCrash {
+		kind, arg = s.crash()
+	}
+	if err := m.CrashOf(kind); err != nil {
 		return err
 	}
 	var err error
 	if s.Op == OpCrash {
-		err = r.tgt.Crash(s.crash())
+		err = r.tgt.Crash(kind, arg)
 	} else {
 		err = r.tgt.Reopen()
 	}

@@ -174,6 +174,9 @@ type Model struct {
 	// crashed is set between Crash and Reopen.
 	crashed bool
 
+	// crashKind is the kind of the crash that set crashed.
+	crashKind CrashKind
+
 	// readOnly is set once the journal refused a call as read-only, and
 	// cleared by Reopen: the journal enters that state for good, and only
 	// closing and opening it again leaves it.
