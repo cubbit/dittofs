@@ -23,8 +23,11 @@ func fuzzFiles(t *testing.T, c *Core) []core.FileID {
 		fileWith(byte(tagB), 0x01), fileWith(byte(tagA), 0x02),
 		fileWith(0x21, 0x21), fileWith(0x23, 0x22),
 	}
-	if c.Streams().For(files[0]) == c.Streams().For(files[2]) {
-		t.Fatal("the tag-carrying ids sit on one stream; they no longer span both")
+	// The ids span both streams: their first interests would read one room
+	// and take one stream, so each names its own, the way the open names a
+	// recovered file's.
+	for i, f := range files {
+		c.Streams().SeedStream(f, uint32(i%2))
 	}
 	return files
 }

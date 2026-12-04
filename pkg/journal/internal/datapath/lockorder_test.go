@@ -555,27 +555,20 @@ func TestRecorder_FileMapHeldOnlyAcrossALookup(t *testing.T) {
 // and none meets an entry the fixture seeded; the four are asserted
 // distinct before the run uses them.
 func recordedFiles(c *Core) [4]core.FileID {
-	var out [4]core.FileID
-	s0 := c.streams.IndexFor(fid(1))
-	s1 := c.streams.IndexFor(fileOnOtherStream(c, fid(1)))
-	for i := range out {
-		stream := s0
-		if i%2 == 1 {
-			stream = s1
-		}
-		for k := uint64(1000 + 4*i); ; k++ {
-			if id := fid(k); c.streams.IndexFor(id) == stream {
-				out[i] = id
-				break
-			}
+	// Two files of each stream, named the way the open names a recovered
+	// file's: a file's first interest takes the stream the room gives it
+	// without taking room, so a search walks every candidate onto one
+	// stream and never ends. Seeded ids need no collision pass.
+	c.streams.IndexFor(fid(1))
+	streams := []int{0, int(c.streams.IndexFor(fileOnOtherStream(c, fid(1))))}
+	for _, want := range streams {
+		if want < 0 {
+			panic("recordedFiles has a stream below the count")
 		}
 	}
+	var out [4]core.FileID
 	for i := range out {
-		for j := range i {
-			if out[j] == out[i] {
-				panic("recordedFiles picked colliding ids")
-			}
-		}
+		out[i] = streamFileID(c, streams[i%2])
 	}
 	return out
 }

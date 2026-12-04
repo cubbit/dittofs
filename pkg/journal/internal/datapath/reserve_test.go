@@ -10,6 +10,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/capacity"
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 )
 
 // reserve takes a reservation of bytes in writes through the core and fails the
@@ -579,11 +580,14 @@ func TestReserveAhead_EntriesHandedOverAsPublished(t *testing.T) {
 	}
 
 	// A plain write fits the one entry the bound's slack holds: the held figure
-	// fell, so it is not refused for entries the reservation already published.
-	if room := c.Streams().For(testFile(20)).Room(); room != 0 {
-		t.Fatalf("the plain write's stream has a room of %d, want a fresh stream's 0", room)
+	// fell, so it is not refused for entries the reservation already
+	// published. Its file names a stream no record has taken, which answers
+	// the whole room a first roll opens.
+	plain := freshStreamFile(t, c)
+	if room := c.Streams().For(plain).Room(); room != segment.EmptyRoom(testSegmentCap) {
+		t.Fatalf("the plain write's stream has a room of %d, want the whole room a first roll opens: %d", room, segment.EmptyRoom(testSegmentCap))
 	}
-	if _, err := c.WriteAt(context.Background(), s, testFile(20), 0, []byte("p"), 1); err != nil {
+	if _, err := c.WriteAt(context.Background(), s, plain, 0, []byte("p"), 1); err != nil {
 		t.Fatalf("the plain write beside a partly published reservation: %v", err)
 	}
 
@@ -761,12 +765,16 @@ func TestReserveAhead_RoomlessWriteCountsItsSparesAlone(t *testing.T) {
 		o.contentSpares = spares + 3
 	})
 	s := mustShare(t, c, 1)
-	if got := c.Streams().For(testFile(1)).Room(); got != 0 {
-		t.Fatalf("the stream's room = %d, want a roomless stream's 0", got)
+	// A stream no record has taken answers the whole room a first roll opens,
+	// so the two-piece write's file names one and each piece draws its whole
+	// spare alone.
+	roomless := freshStreamFile(t, c)
+	if got := c.Streams().For(roomless).Room(); got != segment.EmptyRoom(testSegmentCap) {
+		t.Fatalf("the stream's room = %d, want the whole room an untaken stream answers: %d", got, segment.EmptyRoom(testSegmentCap))
 	}
 	r := reserve(t, c, s, capacity.WriteCharge(int64(len(payload)), testSegmentCap), 1)
 	defer r.Release()
-	if _, err := c.WriteAt(context.Background(), s, testFile(1), 0, payload, 1); err != nil {
+	if _, err := c.WriteAt(context.Background(), s, roomless, 0, payload, 1); err != nil {
 		t.Fatalf("the roomless two-piece write beside the reservation = %v, want it admitted", err)
 	}
 
@@ -790,11 +798,30 @@ func sameStreamAs(t *testing.T, c *Core, anchor, avoid core.FileID) core.FileID 
 	want := c.Streams().IndexFor(anchor)
 	for i := 0; i < 256; i++ {
 		f := core.NewFileID([16]byte{byte(i), 0xee})
-		if f != avoid && c.Streams().IndexFor(f) == want {
+		if f != avoid {
+			// A file's first interest takes the stream the room gives it,
+			// so a search reads one room for every candidate; the partner
+			// names the anchor's stream the way the open names a recovered
+			// file's.
+			c.Streams().SeedStream(f, uint32(want))
 			return f
 		}
 	}
-	t.Fatalf("no file id on stream %d of anchor %v", want, anchor)
+	t.Fatalf("no file id to name stream %d beside anchor %v", want, anchor)
+	return core.FileID{}
+}
+
+// freshStreamFile returns a file id naming a stream no record has taken,
+// over the stream's own open book: a fresh stream answers the whole room a
+// first roll opens, so a write of such a file draws its whole spare alone.
+func freshStreamFile(t *testing.T, c *Core) core.FileID {
+	t.Helper()
+	for i := 0; i < c.Streams().Len(); i++ {
+		if _, ok := c.Streams().Stream(i).OpenSegment(); !ok {
+			return streamFileID(c, i)
+		}
+	}
+	t.Fatal("every stream has taken a segment; no fresh stream left")
 	return core.FileID{}
 }
 
