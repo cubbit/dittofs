@@ -1606,6 +1606,42 @@ func (s *Stream) leaveDrain() {
 // order moves with it.
 var appendParkHook func()
 
+// LeaveEnded rolls the stream onto a fresh segment when the one it appends to
+// is ended, and does nothing otherwise: the stream's handle on an ended
+// segment stays until a roll installs a successor, so a retirement of the
+// ended segment parks on the descriptor drain until one does. It is the roll
+// an append would make, taken for a caller whose records all settled with no
+// append of their own. A roll another caller already runs is waited out, and
+// a refusal of the roll — no spare — is returned, leaving the stream as it
+// was.
+func (s *Stream) LeaveEnded() error {
+	s.appendMu.Lock()
+	if s.closed || s.sealState != sealEnded {
+		s.appendMu.Unlock()
+		return nil
+	}
+	if s.rolling != nil {
+		gate := s.rolling
+		s.appendMu.Unlock()
+		<-gate
+		return nil
+	}
+	s.inflight.Add(1)
+	defer s.inflight.Done()
+	s.rolling = make(chan struct{})
+	s.started = true
+	opening := !s.opened
+	s.appendMu.Unlock()
+	rerr := s.roll(true, Roll{}, opening)
+	if rerr == nil && s.rolledHook != nil {
+		s.rolledHook()
+	}
+	s.appendMu.Lock()
+	s.rollSettle()
+	s.appendMu.Unlock()
+	return rerr
+}
+
 // Room returns the payload bytes the active segment can still take, the same
 // figure the stream's own fit test draws for one more record: the cap less the
 // bytes the records took and the header before them, less the seal's reserve

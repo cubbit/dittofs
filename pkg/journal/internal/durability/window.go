@@ -71,6 +71,10 @@ type window struct {
 	// journal is one that can still be told its failures. failOverEndedView
 	// writes it under mu; the worker and failReadOnly read it.
 	deadView bool
+	// settledForgotten marks a window that settled a record of a forgotten
+	// tag in the ledger alone, so resolving it may leave the stream on the
+	// ended segment with nothing appended to roll it away.
+	settledForgotten bool
 	// raised is set, under st.mu and in the step that raises it, once the
 	// generation was raised for the window: by failEntries before it fails a
 	// record, or by Corrupt before it answers the window's failure for a

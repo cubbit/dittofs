@@ -6,6 +6,7 @@ import (
 	"io"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
@@ -652,5 +653,40 @@ func TestEndAddRecordServesAnEndedSegment(t *testing.T) {
 	}
 	if got := s.ShareBytes(tag); got != 100 {
 		t.Fatalf("the share holds %d after the ended segment retired, want the active segment's 100 alone", got)
+	}
+}
+
+// TestEndLeaveEndedRollsOffAnEndedSegmentSoItsCloseDrains checks that a
+// stream on an ended segment, with no append coming, leaves it on request: the
+// stream's own handle on the ended segment is released at the roll, so the
+// descriptor close a retirement makes returns; on an open segment the call is
+// a no-op that rolls nothing.
+func TestEndLeaveEndedRollsOffAnEndedSegmentSoItsCloseDrains(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	e := endFailedAppendEnv(t)
+	if err := e.s.LeaveEnded(); err != nil {
+		t.Fatalf("LeaveEnded of the ended segment = %v, want the roll made", err)
+	}
+	open, ok := e.s.OpenSegment()
+	if !ok || open == 1 {
+		t.Fatalf("OpenSegment = %d, %v after LeaveEnded, want a successor of the ended segment 1", open, ok)
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- e.cache.Close(1) }()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatalf("Close of the ended segment = %v, want nil", err)
+		}
+	case <-time.After(10 * time.Second): // backstop: the drain parks forever while the stream keeps its handle
+		t.Fatalf("Close of the ended segment did not return: the stream still holds its handle after LeaveEnded")
+	}
+
+	if err := e.s.LeaveEnded(); err != nil {
+		t.Fatalf("LeaveEnded of an open segment = %v, want nil", err)
+	}
+	if again, _ := e.s.OpenSegment(); again != open {
+		t.Fatalf("OpenSegment = %d after LeaveEnded of an open segment, want it unchanged at %d", again, open)
 	}
 }

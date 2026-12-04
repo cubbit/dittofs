@@ -232,6 +232,9 @@ type Durability struct {
 	log     *slog.Logger
 
 	index *index.Index
+	// forgets maps a tag whose forget returned durable to that record's
+	// sequence number, for the window re-append to read: see NoteForgotten.
+	forgets sync.Map
 	// undo is Config.Undo: the in-memory undo of a header-only record a
 	// read-only journal fails.
 	undo func(segment.Written) index.HeldDelta

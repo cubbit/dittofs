@@ -41,6 +41,28 @@ func (d *Durability) resolveWindows(st *stream) {
 		empty := len(w.entries) == 0
 		st.mu.Unlock()
 		if empty && !w.deadView {
+			if w.settledForgotten {
+				// decision: the stream leaves the ended segment before the
+				// window resolves, because a window whose records all
+				// settled appended nothing, and the stream's own handle on
+				// the ended segment stays until a roll, so the retirement
+				// the resolution lets through would park on the descriptor
+				// drain until some append came. A roll refused for want of
+				// a spare keeps the window unresolved, ending the pass as
+				// a refused re-append does: the spare's landing wakes the
+				// worker, and the segment stays out of every retirement
+				// until the roll is made. Overturned by a stream that
+				// releases an ended segment's handle at its end.
+				if err := st.s.LeaveEnded(); err != nil {
+					if w.refused {
+						d.log.Debug("journal still cannot roll off the segment a failed window ended", "stream", st.no, "window", w.id, "err", err)
+					} else {
+						d.log.Error("journal could not roll off the segment a failed window ended", "stream", st.no, "window", w.id, "err", err)
+						w.refused = true
+					}
+					return
+				}
+			}
 			d.resolve(st, w)
 		}
 		if refused {
@@ -320,6 +342,13 @@ func (d *Durability) reappendEntry(st *stream, w *window, e entry) error {
 	if err != nil {
 		return err
 	}
+	// A record that read again whole and belongs to a forgotten tag is
+	// settled, never copied; one that did not verify keeps the failure arms
+	// every window record has.
+	if isContent(e.w) && d.forgotten(e.w) {
+		d.settleForgotten(st, w, e)
+		return nil
+	}
 	// A record Corrupt took out of the window while it was read again is
 	// Corrupt's to drop and report: no copy of it is appended.
 	st.mu.Lock()
@@ -342,6 +371,48 @@ func (d *Durability) reappendEntry(st *stream, w *window, e entry) error {
 	st.leaveWindowLocked(w, e, p.Loc)
 	st.mu.Unlock()
 	return nil
+}
+
+// NoteForgotten records that the forget of tag, whose record carries seq, is
+// durable, so a window's re-append never copies a record of the tag below seq.
+func (d *Durability) NoteForgotten(tag core.ShareTag, seq core.Seq) { d.forgets.Store(tag, seq) }
+
+// forgotten reports whether the forget of w's tag, durable, covers the record
+// w: one of the tag below the forget record's sequence number.
+func (d *Durability) forgotten(w segment.Written) bool {
+	seq, ok := d.forgets.Load(w.Tag)
+	return ok && w.Seq < seq.(core.Seq)
+}
+
+// settleForgotten settles the content record e of window w, which read again whole, in the ledger
+// alone: it leaves the window and reads lost, with no copy appended, no loss
+// record written and no index change.
+//
+// decision: a window never re-appends a content record of a tag whose forget
+// is durable and whose sequence number is below the forget record's, because
+// the copy would keep that sequence number in a segment the forget's liveness
+// snapshot never named: the repack may then retire the segment holding the
+// forget record, and a reopen would find nothing withholding the orphan and
+// rebuild a file the forget says recovery never rebuilds. The forget's
+// barrier already places the records that raced it (a copy before the
+// barrier carries a sequence number below the forget's, and the forgetting
+// mark abandons the rest); this closes the window the forget's drop leaves
+// open after the barrier. The settle writes no loss record, as a forgotten
+// tag owns none, matching the forget's own deferral end. The ceiling is the
+// forget's own wait for durability: a window resolved between the record's
+// append and its durable return is not covered. Overturned by evidence that
+// a window re-append must serve a record whose tag's forget returned durable.
+func (d *Durability) settleForgotten(st *stream, w *window, e entry) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	i := slices.IndexFunc(w.entries, func(o entry) bool { return o.w.Loc == e.w.Loc })
+	if i < 0 {
+		return
+	}
+	w.entries = slices.Delete(w.entries, i, i+1)
+	w.settledForgotten = true
+	st.lost[e.w.Loc] = lostRecord{err: w.err}
+	st.d.notifyAll()
 }
 
 // appendAgain appends the verified record h, body to the stream's current
