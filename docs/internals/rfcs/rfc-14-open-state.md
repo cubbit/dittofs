@@ -185,7 +185,7 @@ type ClientRecord struct {
 	Protocol protocol.Kind // NFSv4, NLM or SMB: the protocol that names it
 	Name     []byte       // the client's own stable name; indexed with Protocol, so a known client is found again
 	Boot     [8]byte      // the instance under Name: a new Boot is a reboot, and the old ID expires once the new one is confirmed; a client whose Recovery is notice held under a zero Boot takes the first nonzero one with no reboot (§4.5)
-	Owner    Principal    // who may act for it: another principal naming Name is refused; zero: none (a machine, a host, or an anonymous mapping)
+	Owner    Principal    // who may act for it: another principal naming Name is refused, and one rebinding a two-step client's ID only under Protect (§2.9); zero: none (a machine, a host, or an anonymous mapping)
 	Protect  bool         // state protection: Owner may act on any of its state, and alone may Destroy or Rebind it
 	Recovery RecoveryKind // how a loss of its state reaches it, and when it has finished reclaiming (§4.4)
 	Lease    ClientLease  // who renews and expires it (§4.1); not an SMB lease, which is a CachingGrant (§2.4)
@@ -261,7 +261,9 @@ notice, which adopts its first state and is ended by a restart notice rather
 than by a `Connect` (§4.5); a two-step client's `Connect` with no proposal
 never reboots (§2.9); from another principal, where the record has an `Owner`,
 it is refused with `ErrClientInUse`, so a client cannot take over another's
-name.
+name. The one exception is a two-step client's rebind, which holds the
+client ID rather than naming the client: it compares principals only when the
+record has `Protect` (§2.9).
 
 **`Owner` is a mapped principal, never a squashed one.** `Owner`, and every
 principal later compared with it, is the caller's principal as the one identity
@@ -1066,12 +1068,18 @@ confirmed record is found, not lapsed, holds the client ID the caller passes in
 that passes no ID is `ErrInvalid`, and reads no record. A name with no
 confirmed record answers `ErrStaleClient` and writes none. A lapsed record is
 then expired as the lease timer would expire it, and the call answers
-`ErrStaleClient`. A call from another principal is next refused
-`ErrClientInUse`, as the principal check of §2.1 has it, and so is a call that
-does not prove a protected record's owner. Last, the held ID and the `Boot` are
-compared: a different ID, or a different `Boot`, answers `ErrStaleClient`. A
-one-step client (a notice client, or an SMB client that reconnects) keeps the
-rules of §2.1 and §4.5.
+`ErrStaleClient`. The principal is checked next, and only as `Protect` asks:
+on a record with `Protect`, a call from another principal, or one that does not
+prove the owner, is refused `ErrClientInUse`; on a record without it, another
+principal is refused `ErrClientInUse` only when the ID it holds is not the
+record's, since it then names the client without holding it, and one that
+holds the record's ID is admitted as the owner is. Last, the held ID and the
+`Boot` are compared: a different ID, or a different `Boot`, answers
+`ErrStaleClient`. A `Connect` with a proposal, a confirm, is accepted only from
+`Pending.Owner`, as above, and a proposal for a name a confirmed record holds
+under another principal stays refused, whatever `Protect` says. A one-step
+client (a notice client, or an SMB client that reconnects) keeps the rules of
+§2.1 and §4.5.
 
 > decision: a two-step client's `Connect` with no proposal never creates or
 > reboots, for two reasons. RFC 8881 §18.36.4's first phase looks the client up
@@ -1080,6 +1088,25 @@ rules of §2.1 and §4.5.
 > take over a newer confirmed client that has the same `Boot`: that client is
 > reached only by its own confirm, which names its new ID. Revisit if a two-step
 > protocol is found that rebinds without carrying its client ID.
+
+> decision: a two-step client's rebind compares principals only on a record
+> with `Protect`, because NFSv4.1 enforces none without it. RFC 8881 §18.35.3
+> has the server not enforce state protection for an `SP4_NONE` client ID
+> ("MUST NOT enforce state protection for the returned client ID"); §18.36.4
+> skips the confirmation phase, which holds the `NFS4ERR_CLID_INUSE` check, for
+> every `CREATE_SESSION` after the first; and §18.34.3 lets any principal bind a
+> connection to an `SP4_NONE` client's session. The principal check stays on
+> the calls that make or take a client: a proposal naming a confirmed record,
+> and the confirm, from `Pending.Owner`. NFSv4.0's `SETCLIENTID_CONFIRM` is such
+> a confirm, a `Connect` with a proposal, and its retransmission calls no
+> `Connect` ([RFC 21 §3.5](rfc-21-nfs.md#3.5%20Confirming%20a%20client)), so
+> another principal's stays `NFS4ERR_CLID_INUSE` (RFC 7530 §16.34.5). A
+> `ClientID` is not random (§2.11), so a principal that learns one can attach to
+> an unprotected client: it reaches the client's sessions, lease and back
+> channel, which the protocol leaves open, and none of its open or lock state,
+> which stays its opener's (§2.2). Compare principals on every rebind again if
+> a two-step protocol is served whose rebind checks the principal without
+> protection, or a rebind is shown to reach another principal's state.
 
 > decision: a proposal is a state of the client, `Client.Pending`, held only by
 > the node that answered and out of the (protocol, name) index, so a name has
@@ -1292,10 +1319,13 @@ else to prove it is the presenter's — a stateid, which names an open
 (`Open.Token`), a lock state (`LockState.ID`) or a grant (`GrantID`), and a
 confirm verifier (§2.9) — carries at least 64 random bits; a client that sees
 one cannot derive another's. An ID with no room for them is unique but not
-random: `ClientID` and `OpenID`. Neither is honoured on its own: a `ClientID` is
-accepted only under its principal or session, and an `OpenID` only within the
-session and for the principal it was opened by (§2.2). Every call naming any of
-them is also checked against its holder and the caller's principal.
+random: `ClientID` and `OpenID`. An `OpenID` is never honoured on its own: only
+within the session and for the principal it was opened by (§2.2). A `ClientID`
+is accepted under its principal or session, and on its own only where the
+protocol asks no principal of it: a two-step client's rebind on a record
+without `Protect` (§2.9), which reaches the client's sessions and back channel
+but none of its open or lock state. Every call using the state any of them
+names is also checked against its holder and the caller's principal.
 
 > decision: 64 random bits is the floor because it is what a 12-byte stateid
 > `other` holds beside what `StateRef` carries, and a guesser answered at a
@@ -3178,7 +3208,7 @@ type FileKey struct {
 
 type Clients interface {
 	Propose(ctx, c Client, from netip.Addr) (Proposal, error)               // §2.9; changes no state; ErrDelay past the node's or the source's cap
-	Connect(ctx, c Client, p *Proposal) (id ClientID, gen uint64, err error) // nil p: confirmed in one step, except a two-step client (Recovery status or refusal), which is a rebind only: it succeeds when the record under the name is found, not lapsed, holds c.HeldID and has the same Boot; no record under the name answers ErrStaleClient, a lapsed record is expired and answers ErrStaleClient, a different ID or Boot answers ErrStaleClient, no HeldID is ErrInvalid, and ErrClientInUse is for another principal, or a caller that does not prove a protected record's owner (§2.9); a new Boot under a known name is a reboot only through a confirm for a two-step client (§2.9), and for a notice client is a reboot under §4.5; a notice client's zero Boot finds its record, and its record under 0 adopts the first nonzero Boot (§4.5); c.Existing: find only, ErrNotFound when the name has none; SMB: lists the calling node in Reach.Sessions, replacing an older-epoch entry, and returns its Gen (§2.1)
+	Connect(ctx, c Client, p *Proposal) (id ClientID, gen uint64, err error) // nil p: confirmed in one step, except a two-step client (Recovery status or refusal), which is a rebind only: it succeeds when the record under the name is found, not lapsed, holds c.HeldID and has the same Boot; no record under the name answers ErrStaleClient, a lapsed record is expired and answers ErrStaleClient, a different ID or Boot answers ErrStaleClient, no HeldID is ErrInvalid, and ErrClientInUse is for another principal (on a record without Protect, only one whose c.HeldID is not the record's ID), or a caller that does not prove a protected record's owner (§2.9); a new Boot under a known name is a reboot only through a confirm for a two-step client (§2.9), and for a notice client is a reboot under §4.5; a notice client's zero Boot finds its record, and its record under 0 adopts the first nonzero Boot (§4.5); c.Existing: find only, ErrNotFound when the name has none; SMB: lists the calling node in Reach.Sessions, replacing an older-epoch entry, and returns its Gen (§2.1)
 	Record(ctx, c ClientID) (Client, error)                                 // the record as written, Adapter included; changes nothing
 	ByName(ctx, p protocol.Kind, name []byte, who Principal) (c Client, found, sameOwner bool, err error) // the confirmed record under (p, name), through the table's index as Propose reads it, never a pending proposal; found false when there is none; sameOwner is whether who, the caller's mapped principal (§2.1), is the record's Owner or the record has none, the record returned either way so the caller can answer a verifier first; changes nothing: RFC 17's ClientByName
 	AddSession(ctx, c ClientID, node NodeID, prev, next []byte) (Client, error) // records node's session, listing node in Reach.Sessions as Connect does, and writes next as Adapter if it still equals prev; else ErrRecordChanged with the current record
@@ -3504,8 +3534,8 @@ Deleted numbers are not reused.
 | L23c | A rename replacing a file is refused `ErrAccess` while any open of the target is held, a clone's hold excepted, for a caller stating `OpenFilesKeepNames`; for any other caller only §7's deny-delete refuses it. | Hold an NFS open of T sharing delete: an SMB rename of S over T (`ChangeRemove|ChangeReplace` on T) is `ErrAccess` and both names stay; an NFS `RENAME` of S over T succeeds. |
 | L23b | A rename or remove is refused by every open that denies delete except the one it comes through. | Open a file over SMB with `DELETE` access sharing nothing: an SMB rename through that open succeeds; with it held, an NFS `RENAME` of the same file is refused `ErrShareViolation`. |
 | L24 | A reclaim restores only modes, locks and grants the client held where a record shows them — the state a shard that lost nothing still holds — and otherwise what an eligible client claims (§4.2's decision), in both cases authorised like a new open against the file as it is now; it never grants more than the record or the authorisation allows. Only a reclaim of volatile state is ever refused for memory ([RFC 24 §4.6](rfc-24-resources.md#4.6%20Open%20state)). | Open read-only with deny-none; fail over another shard, so this one lost nothing. Reclaim read-write with deny-write while the client still owes the other shard's reclaims: `ErrNoReclaim`, nothing changed. Fail this shard over: the same reclaim by the same eligible client is granted when the principal may open the file read-write, and refused by the service's authorisation when it may only read. Remove the principal's read access, fail over, reclaim the original: refused. Reclaim exactly what was held: granted. Fill the pool past its allowance: a volatile reclaim is `ErrDelay` (`DelayResources`), a persistent open's reconnect succeeds. |
-| L25 | A client record is found by (protocol, name); where it has an `Owner`, the same name from another principal is refused `ErrClientInUse`, and the record keeps its `Boot`, `Owner` and `Protect` durably. An SMB record, and one whose owner maps to the anonymous principal, holds no `Owner`. A two-step client's `Connect` with no proposal never creates or reboots its record: it rebinds the ID the caller holds, or answers `ErrStaleClient`, and `ErrInvalid` when it holds none (§2.9). | Connect a name, again with the same `Boot` through another node: the same ID; with a new `Boot`, confirmed through a proposal: a new ID and the old state released; from another principal: refused; after a restart: the same ID. Two principals negotiate one SMB name: one record, no `Owner`; the second presenting or reconnecting the first's open is refused. Two hosts whose uids map to nobody propose different names: two clients, neither able to `Destroy` or `Rebind` the other. |
-| L26 | Every call using an open or lock state is refused unless its caller is the opener's principal, or the client's `Owner` with `Protect`; every bearer ID with room carries at least 64 random bits, and an ID without room is honoured only with its principal and session. | Mint 2¹⁶ references from a seeded `Deps.Rand` and flip each of the 64 random bits of each: no flip names a record. A counter fails at the low bits. The opener-only half is RFC 17 V18. |
+| L25 | A client record is found by (protocol, name); where it has an `Owner`, the same name from another principal is refused `ErrClientInUse`, except a two-step client's rebind that holds the record's ID on a record without `Protect` (§2.9), and the record keeps its `Boot`, `Owner` and `Protect` durably. An SMB record, and one whose owner maps to the anonymous principal, holds no `Owner`. A two-step client's `Connect` with no proposal never creates or reboots its record: it rebinds the ID the caller holds, or answers `ErrStaleClient`, and `ErrInvalid` when it holds none (§2.9). | Connect a name, again with the same `Boot` through another node: the same ID; with a new `Boot`, confirmed through a proposal: a new ID and the old state released; from another principal: refused; a two-step client's rebind holding its ID from another principal: the same ID without `Protect`, `ErrClientInUse` with it; after a restart: the same ID. Two principals negotiate one SMB name: one record, no `Owner`; the second presenting or reconnecting the first's open is refused. Two hosts whose uids map to nobody propose different names: two clients, neither able to `Destroy` or `Rebind` the other. |
+| L26 | Every call using an open or lock state is refused unless its caller is the opener's principal, or the client's `Owner` with `Protect`; every bearer ID with room carries at least 64 random bits, and an ID without room is honoured only with its principal or session, except a two-step client's `ClientID`, which a rebind on a record without `Protect` holds from any principal (§2.9). | Mint 2¹⁶ references from a seeded `Deps.Rand` and flip each of the 64 random bits of each: no flip names a record. A counter fails at the low bits. Another principal rebinds an unprotected two-step client by its ID: the client's opens and locks are still refused to it. The opener-only half is RFC 17 V18. |
 | L27 | A reference's sequence and an open-owner's confirmation are held as state and change in the step that applies the request; until its confirm, an owner's open is replaced by its next open and usable by nothing else; no refused request creates a `Sequence`. | Upgrade an open, then `Downgrade` with the pre-upgrade seqid: `ErrOldState`, and `TestState` with it too. A new NFSv4.0 open-owner's read before `ConfirmOpen`: `ErrBadState`, no advance; after it: accepted. A second open from the unconfirmed owner with any seqid: granted, the first released, `Confirm` set again. `ConfirmOpen` twice: the second `ErrBadState`. A reclaim open and an open offered a delegation: `Confirm` clear. A first open refused `ErrShareViolation`: no `Sequence`, and its retry with the same seqid is checked as a first open. |
 | L28 | (cluster) One node, the lease owner, renews and expires each client; no primary expires a client on its own. Recalls route to the client's back-channel node, and a lost one is signalled until the client rebinds. | A client holds state at two primaries and talks only to the first for two lease periods: the second does not expire it, and the lease owner receives at most one activity report per renewal interval from each serving node, however many requests arrive; kill the client: it is expired once and both release. Kill its back-channel node: `Reach.Down` is reported through another node, no grant is offered until `Rebind`, and a recall then reaches the new node. |
 | L28b | (cluster) A partition between the lease owner and a gateway never expires a client that gateway still serves. | Partition the lease owner from the client's only gateway, not from the store, for two lease periods: the client is not expired while the gateway receives its renewals, and the gateway answers its open-state requests `ErrUnavailable` from half a lease on. |
@@ -3551,7 +3581,7 @@ Deleted numbers are not reused.
 | L70 | `CloneClose` returns once the hold is closed, and the freed file is served after the clone is answered. | Clone a 4 KiB extent while an open waits on the source: the clone is answered first and the waiter is served after it, both within 1 s. |
 | L71 | A client whose `Recovery` is notice adopts its first state: a `Connect` under a zero `Boot` returns its name's record, created under 0 only without `Existing`, and a record under 0 takes the first nonzero `Boot` with no reboot; any other change of `Boot` is a reboot. | Connect a notice client under 0, then under 5: one ID, its opens kept, `Boot` 5. Under 5 then 6: a reboot, the old ID's locks released. Under 5 then 0: the record returned unchanged. With `Existing` and no record: `ErrNotFound` and no record written. A `Connect` under 5 with new `Adapter` bytes: the record holds them. |
 | L72 | A restart notice ends a record held under another state and never creates or adopts one. | `Restarted` with 7 for a record under 5, and for one under 0: each ended, `ClientEnded` raised, its locks released. With 5 for a record under 5: nothing ends. For a name with no record: no record written. |
-| L73 | A two-step client (`Recovery` status or refusal) is created or rebooted only by a confirm; its `Connect` with no proposal is checked in order: no ID, no record, lapse, principal and a protected record's proof, then held ID and `Boot` (§2.9). | A status client confirmed as ID 1 under `Boot` 5: a `Connect` with no proposal that holds ID 1 under 0, or under 6, or under 5 once that record has ended and a later confirm under 5 made ID 2 current, is `ErrStaleClient` and writes nothing; so is one that holds ID 1 when the name has no confirmed record; holding no ID is `ErrInvalid`; holding ID 1 under 5 is a rebind with no reboot; after its lease lapsed, the call expires the record and is `ErrStaleClient`; from another principal, or on a protected record from a caller that does not prove its owner, `ErrClientInUse`. |
+| L73 | A two-step client (`Recovery` status or refusal) is created or rebooted only by a confirm; its `Connect` with no proposal is checked in order: no ID, no record, lapse, principal (on a protected record any other principal and the owner's proof, on one without `Protect` only another principal whose held ID is not the record's), then held ID and `Boot` (§2.9). | A status client confirmed as ID 1 under `Boot` 5: a `Connect` with no proposal that holds ID 1 under 0, or under 6, or under 5 once that record has ended and a later confirm under 5 made ID 2 current, is `ErrStaleClient` and writes nothing; so is one that holds ID 1 when the name has no confirmed record; holding no ID is `ErrInvalid`; holding ID 1 under 5 is a rebind with no reboot; after its lease lapsed, the call expires the record and is `ErrStaleClient`; on a protected record, from another principal or from a caller that does not prove its owner, `ErrClientInUse`; on a record without `Protect`, from another principal holding ID 1 under 5, a rebind, and holding ID 9, `ErrClientInUse`. |
 
 ## 13. Conformance
 
@@ -3809,6 +3839,7 @@ views; the v1 `pkg/metadata/lock` is deleted, not ported.
 | no deadlock detection is specified | `deadlock.go` |
 | directory delegations are not offered ([§2.5](#2.5%20Watch)) | `dir_delegation.go` |
 | the table is serialised per file ([§3](#3.%20One%20table%20per%20file%2C%20at%20one%20primary)) | one `sync.RWMutex` over `map[string][]*UnifiedLock` (`manager.go:744`) |
+| a two-step client's rebind compares principals only under `Protect` ([§2.9](#2.9%20Clients%20pending%20confirmation)) | `connect` refuses another principal whatever `Protect` says (`pkg/openstate/clients.go`), so a later NFSv4.1 `CREATE_SESSION` under `SP4_NONE` is refused after its session is stored |
 
 **How it is built**, in slices, each closing rows of this table and of §12;
 RFC 17 §9 orders them with the service's:
