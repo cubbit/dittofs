@@ -20,13 +20,12 @@ import (
 // sections 15.1, 5.6 and 5.7): bitNotServed is an attribute this server
 // serves at no minor version, the first past the mask's three words.
 const (
-	modeUnchecked        = 0
-	modeGuarded          = 1
-	modeExclusive        = 2
-	modeExclusive1       = 3
-	bitTimeCreate        = 50
-	bitSuppattrExclcreat = 75
-	bitNotServed         = 96
+	modeUnchecked  = 0
+	modeGuarded    = 1
+	modeExclusive  = 2
+	modeExclusive1 = 3
+	bitTimeCreate  = 50
+	bitNotServed   = 96
 )
 
 // openCreateArgs is OPEN4args by hand as openArgsOf spells it, but

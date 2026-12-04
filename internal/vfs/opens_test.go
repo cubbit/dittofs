@@ -1867,13 +1867,13 @@ func TestAnExclusiveOpensRetryAnswersItsCreate(t *testing.T) {
 	ctx := t.Context()
 	bob := n.user(t, "bob", "", n.share, entity.AccessReadWrite)
 	eve := n.user(t, "eve", "", n.share, entity.AccessReadWrite)
-	d, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "pub", kvstore.Dir(0o777))
+	d, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "pub", metadata.Dir(0o777))
 	c := n.smbClient(t, "pc", bob.Principal)
 	excl := func(name string, v byte, mode uint32, access vfs.Access) vfs.OpenRequest {
 		return exclusiveIn(d, name, v, mode, access)
 	}
-	locked, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "locked", kvstore.Dir(0o755))
-	n.fs.Create(t, n.fs.Admin, locked, "g", kvstore.Regular(0o666))
+	locked, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "locked", metadata.Dir(0o755))
+	n.fs.Create(t, n.fs.Admin, locked, "g", metadata.Regular(0o666))
 	if _, err := n.Open(ctx, c, byName(locked, "g", vfs.CreateNew, entity.ReadData)); !errors.Is(err, vfs.ErrExist) {
 		t.Errorf("a create with no verifier, without the add right: %v, want ErrExist", err)
 	}
@@ -1919,7 +1919,7 @@ func TestATruncatingOpenHoldsOnlyTheAccessItAsks(t *testing.T) {
 	ctx := t.Context()
 	bob := n.user(t, "bob", "", n.share, entity.AccessReadWrite)
 	eve := n.user(t, "eve", "", n.share, entity.AccessReadWrite)
-	d, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "pub", kvstore.Dir(0o777))
+	d, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "pub", metadata.Dir(0o777))
 	cb, ce := n.smbClient(t, "pcb", bob.Principal), n.smbClient(t, "pce", eve.Principal)
 	denyWrite := func(name string) vfs.OpenRequest {
 		req := byName(d, name, vfs.OpenExisting, entity.ReadData)
@@ -1931,7 +1931,7 @@ func TestATruncatingOpenHoldsOnlyTheAccessItAsks(t *testing.T) {
 		if name == "ro" {
 			mode = 0o444
 		}
-		_, f := n.fs.Create(t, n.fs.Admin, d, name, kvstore.Regular(mode))
+		_, f := n.fs.Create(t, n.fs.Admin, d, name, metadata.Regular(mode))
 		n.stored(t, f.ID)
 	}
 	r, err := n.Open(ctx, cb, byName(d, "f", vfs.OverwriteOrCreate, entity.ReadData))
