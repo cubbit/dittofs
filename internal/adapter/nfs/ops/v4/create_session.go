@@ -583,13 +583,18 @@ func (h *Handlers) attach(
 	info vfs.ClientInfo,
 	connected bool,
 ) error {
-	if st, ok := r.State.(*protocol.State); ok && st.Bound != nil {
-		h.Sessions.Bind(sess, st.Bound)
+	var bound *protocol.Bound
+	if st, ok := r.State.(*protocol.State); ok {
+		bound = st.Bound
 	}
 
-	back := sess.Back != nil && r.Conn != nil
+	if bound != nil {
+		h.Sessions.Bind(sess, bound)
+	}
+
+	back := sess.Back != nil && r.Conn != nil && bound != nil
 	if back {
-		sess.Back.Bind(r.Conn)
+		sess.Back.Bind(r.Conn, bound)
 	}
 
 	// decision: a known client's CREATE_SESSION makes a Connect after its

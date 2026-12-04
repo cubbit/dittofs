@@ -1042,7 +1042,7 @@ func TestCreateSessionBackChannel(t *testing.T) {
 			// The call's connection is bound: a second one joins it, and
 			// leaving again finds the first still listed.
 			other := &core.Conn{}
-			sess.Back.Bind(other)
+			sess.Back.Bind(other, new(protocol.Bound))
 
 			if sess.Back.Unbind(other) {
 				t.Errorf("%s: the call's connection is not bound to the back channel", tc.name)
