@@ -70,7 +70,7 @@ func TestAppendReconcileLandsTheRecordInAReconcileSpare(t *testing.T) {
 		t.Fatalf("the state does not owe the reconcile its own record keeps")
 	}
 	// The file: the header and the record, then the marker and nothing past
-	// it — the footerless early seal, which truncates past the marker.
+	// it — the footerless early seal, which cuts the tail before the marker.
 	b := r.fileBytes(format.SegmentName(spare))
 	wantRecord := format.SegmentHeaderSize + format.RecordHeader{Kind: format.KindReconcile}.Size()
 	wantEnd := wantRecord + format.SealMarkerSize

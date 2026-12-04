@@ -324,17 +324,19 @@ func sortSealEntries(entries []format.CatalogEntry) {
 // the open ran its reconcile into: a catalog written over it would name only
 // the records that verify, and a later open reading it would never find the
 // range again. It is the writer half of the format's footerless seal: the
-// marker made durable after the records, then the truncation, both steps
-// reporting through synced as WriteSeal's do, both failures ending the
-// segment in the ledger exactly as a full seal's do.
+// records made durable, then the free tail cut to the marker's slot and
+// made durable, then the marker written and made durable, so the file ends
+// with the marker; every step's failure ends the segment in the ledger
+// exactly as a full seal's do.
 //
-// decision: the truncation runs inside the seal rather than after it — and
-// its sync failure ends the segment where WriteSeal's third step leaves the
-// seal standing with TailErr — because a file left standing at its cap
-// past a marker answers the next open with the very bytes the open cut as
-// debris, and a caller of this seal has no second step of its own to take
-// them away. Overturned by a footerless-seal caller that owns the free tail
-// itself.
+// decision: the truncation runs inside the seal and before the marker —
+// where WriteSeal's third step cuts after its marker and leaves the seal
+// standing with TailErr — because a byte left standing past a footerless
+// marker is one the scan may read: "bytes after a seal marker belong to the
+// footer, never to records", and with no footer there is nothing for them
+// to belong to. A crash between the cut and the marker leaves the segment
+// unsealed with its tail already cut, which the next open seals again.
+// Overturned by a footerless-seal caller that owns the free tail itself.
 func WriteSealNoFooter(set *Set, ref Ref, identity core.JournalID, id core.SegmentID,
 	marker int64, synced func(core.SegmentID, int64)) error {
 	if synced == nil {
@@ -360,9 +362,29 @@ func WriteSealNoFooter(set *Set, ref Ref, identity core.JournalID, id core.Segme
 	}
 	synced(id, marker)
 
-	// Step 2: the marker alone, written then durable, the seal the next
-	// open trusts: the marker's own offset is the file's end once this
-	// step's sync returns, before the truncation below.
+	// Step 2: the free tail cut to the marker's slot and made durable, the
+	// order recovery cuts a torn tail in before it seals: no byte stands past
+	// the slot when the marker lands, so nothing past a footerless marker
+	// can ever verify as a record and overturn it. A failure here ends the
+	// segment before any marker is written: the next open finds it
+	// unsealed, its tail already cut, and seals it again.
+	if err := ref.Truncate(marker); err != nil {
+		set.OweEnd(id)
+		if unerr := set.End(id); unerr != nil {
+			err = errors.Join(err, unerr)
+		}
+		return fmt.Errorf("%w: cutting the free tail: %w", ErrSegmentEnded, recordsDurable{err})
+	}
+	if err := ref.Sync(); err != nil {
+		set.OweEnd(id)
+		if unerr := set.End(id); unerr != nil {
+			err = errors.Join(err, unerr)
+		}
+		return fmt.Errorf("%w: making the cut durable: %w", ErrSegmentEnded, recordsDurable{err})
+	}
+
+	// Step 3: the marker alone, written then durable, the seal the next open
+	// trusts: the file ends with the marker once this step's sync returns.
 	m := format.AppendSealMarker(nil, identity, format.SealMarker{Segment: id, Offset: marker})
 	if err := writeWhole(ref, m, marker); err != nil {
 		set.OweEnd(id)
@@ -381,27 +403,7 @@ func WriteSealNoFooter(set *Set, ref Ref, identity core.JournalID, id core.Segme
 	if err := set.Seal(id, false); err != nil {
 		return fmt.Errorf("%w: %w", ErrLedgerDisagrees, err)
 	}
-
-	// Step 3: the free tail, cut past the marker and made durable: the
-	// file ends with the marker, the shape a footerless seal holds. A
-	// failure here ends the segment — see the marker above — for the
-	// bytes left standing are the debris a second crash would lose an
-	// acknowledged write behind.
 	end := marker + format.SealMarkerSize
-	if err := ref.Truncate(end); err != nil {
-		set.OweEnd(id)
-		if unerr := set.End(id); unerr != nil {
-			return errors.Join(err, unerr)
-		}
-		return err
-	}
-	if err := ref.Sync(); err != nil {
-		set.OweEnd(id)
-		if unerr := set.End(id); unerr != nil {
-			return errors.Join(err, unerr)
-		}
-		return err
-	}
 	synced(id, end)
 	if err := set.Shrink(id, end); err != nil {
 		return fmt.Errorf("%w: %w", ErrLedgerDisagrees, err)
