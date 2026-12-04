@@ -399,9 +399,19 @@ func (d *Durability) forgotten(w segment.Written) bool {
 // mark abandons the rest); this closes the window the forget's drop leaves
 // open after the barrier. The settle writes no loss record, as a forgotten
 // tag owns none, matching the forget's own deferral end. The ceiling is the
-// forget's own wait for durability: a window resolved between the record's
-// append and its durable return is not covered. Overturned by evidence that
-// a window re-append must serve a record whose tag's forget returned durable.
+// whole span of the forget, from its below snapshot to its durable return,
+// which is wider than the wait for durability: a copy of the tag's record
+// appended or still syncing in that span lands in a segment the forget's
+// liveness set never names, since the window append holds no file domain and
+// a copy's bytes enter the tag's set counters only at its sync. The index
+// orderings stay clean, because the repoint and the forget's drop share the
+// file's append domain, so a repoint that loses the race moves nothing. On
+// disk the copy is withheld only by the forget record itself, and reclaim is
+// unordered between the copy's bytes and the forget record's home segment, so
+// a crash in that gap rebuilds the forgotten file. Overturned by the forget's
+// liveness covering the copies raced in its span, through a set extended
+// after the record is durable or a provisional forget note taken before the
+// snapshot.
 func (d *Durability) settleForgotten(st *stream, w *window, e entry) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
