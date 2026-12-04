@@ -10,7 +10,7 @@ import (
 )
 
 // maxXattrValue is the largest value GETXATTR answers: RFC 13's bound on an
-// extended attribute's value, 64 KiB, Linux's own.
+// extended attribute's value, 64 KiB.
 const maxXattrValue = 64 << 10
 
 // getxattrArgs is GETXATTR4args (RFC 8276 section 8.4.2): the name.

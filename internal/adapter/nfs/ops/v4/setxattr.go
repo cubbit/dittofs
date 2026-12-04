@@ -58,10 +58,10 @@ func xattrMode(option uint32) (vfs.XattrMode, error) {
 // RFC 8276 names carry no namespace prefix, nor do SMB's extended attributes,
 // and RFC 8276 section 8.1 forbids the server to interpret an xattrkey4, so
 // "foo" and "FOO" set over NFS are two records. The ceiling: a share both
-// protocols write can hold two extended attributes Windows treats as one, and
-// a security-namespace label, were one ever stored, would be listed and
-// writable over NFS like any other name. Overturned if SMB's case fold moves
-// into the service for every caller.
+// protocols write can hold two extended attributes a client that folds case
+// treats as one, and a security-namespace label, were one ever stored, would
+// be listed and writable over NFS like any other name. Overturned if SMB's
+// case fold moves into the service for every caller.
 func (h *Handlers) setxattr(ctx context.Context, r *core.Request, a setxattrArgs) (setxattrRes, error) {
 	m, err := xattrMode(a.Option)
 	if err != nil {

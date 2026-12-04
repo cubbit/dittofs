@@ -18,8 +18,8 @@ const (
 	// byte filling RFC 21 section 2.3's transfer size.
 	maxListedNames = transferSize / xattrKeyMin
 	// maxListedName is the longest name a reply carries: the store's bound
-	// on an extended attribute's name, Linux's XATTR_NAME_MAX, past which
-	// SetXattr refuses a name, so none is stored.
+	// on an extended attribute's name, 255 bytes, past which SetXattr
+	// refuses a name, so none is stored.
 	maxListedName = 255
 )
 
