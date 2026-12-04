@@ -1,0 +1,13 @@
+# An offload waits for durability over what its offer reads and its marks
+# append, so it answers the failed sync window the file's unreported write is
+# owed, naming the file exactly as a Sync must, and the offer ends with
+# nothing reported. Drawn from TestModelManySeeds seed 74 over the
+# offload-and-release alphabet and shrunk from 200 to 8 steps.
+write s=1 f=3 off=51 len=1 b=148 pick=41
+write s=1 f=1 off=216 len=1 b=157 pick=174
+sync s=1 f=3 off=97 len=1 b=169 pick=162
+write s=1 f=3 off=121 len=1 b=99 pick=24
+fail_window s=1 f=1 off=30 len=1 b=215 pick=78
+write s=1 f=1 off=113 len=1 b=1 pick=168
+sync s=1 f=3 off=91 len=1 b=187 pick=148
+offload s=1 f=1 off=187 len=1 b=78 pick=243

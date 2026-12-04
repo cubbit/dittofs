@@ -52,6 +52,15 @@ type Rec struct {
 	Tag        core.ShareTag
 	Synced     bool
 	Superseded bool
+	// Cut is the snapshot cut a hold or unhold record's body names, zero for
+	// every other kind: the hold's key beside its file and tag, which the
+	// drop test asks the index's marks and the registered holds by.
+	Cut core.SnapshotCut
+	// RangeSeg is the segment a per-range reconciled record's counted range
+	// names, zero for the settling one and every other kind: the segment
+	// whose unlink or recycle the per-range record waits on, which the drop
+	// test reads from the segment registry the registration fills.
+	RangeSeg core.SegmentID
 	// Loc is where the record's own bytes sit, the placement its append
 	// reported. Zero is tolerated — a registration without one keys,
 	// releases and drops exactly like any other — and a carry reaching a
@@ -77,6 +86,8 @@ type recId struct {
 	Tag        core.ShareTag
 	Synced     bool
 	Superseded bool
+	Cut        core.SnapshotCut
+	RangeSeg   core.SegmentID
 }
 
 // identityOf returns rec's identity: the record wherever its copies sit.
@@ -91,6 +102,8 @@ func identityOf(rec Rec) recId {
 		Tag:        rec.Tag,
 		Synced:     rec.Synced,
 		Superseded: rec.Superseded,
+		Cut:        rec.Cut,
+		RangeSeg:   rec.RangeSeg,
 	}
 }
 
@@ -257,6 +270,33 @@ type Tracker struct {
 	// gone rebuilds no ranges of, and one it still finds named is retired
 	// and dropped again there.
 	pendingGone map[core.SegmentID][]core.FileID
+	// holdSegs is, per cut of a share, the segments a hold record of the cut
+	// was registered in, each kept until RemovalDurable reports its unlink
+	// durable — the record's release leaves its bytes in place, so only the
+	// durable unlink takes them off the disk. The unhold rule reads it: an
+	// unhold record stays live while its cut names any segment here.
+	// Guarded by rm, like recs.
+	holdSegs map[cutKey]map[core.SegmentID]struct{}
+	// reconSegs is, per segment, the sequence numbers of the reconcile
+	// records registered in it, each kept until RemovalDurable reports the
+	// segment's unlink or recycle durable — the settle that answered the
+	// record drops its registration but not its bytes, so only the durable
+	// unlink takes the record off the disk. The settling rule reads it: a
+	// reconciled record that names no range stays live while any segment
+	// here holds a reconcile record below it (RFC 1 §7.2). Guarded by rm,
+	// like holdSegs.
+	reconSegs map[core.SegmentID]map[core.Seq]struct{}
+	// rangeSegs is the segments a live per-range reconciled record's counted
+	// range names, each kept until RemovalDurable reports its unlink or
+	// recycle durable: a per-range record is live while its range's segment
+	// is on disk (RFC 1 §7.2), so the entry exists exactly while the open
+	// that scanned that segment could count its range again. Guarded by rm,
+	// like holdSegs.
+	rangeSegs map[core.SegmentID]struct{}
+	// settled is the highest sequence number of a settling reconciled record
+	// ReconcileSettled reported durable, zero before any: the reconcile
+	// records below it are settled on disk. Guarded by rm, like recs.
+	settled core.Seq
 
 	// mu serialises creating states: a leaf lock, held only while the state
 	// table is copied, never across the index or a candidate call.
@@ -292,6 +332,13 @@ type Tracker struct {
 	// MarksRecorded — and the segment a hold keeps waits for its own
 	// proof, untouched by the releases of another hold's copies.
 	holds map[core.SegmentID][]endedHold
+}
+
+// cutKey names one snapshot cut of one share: the key every hold and unhold
+// record of the cut carries beside its body.
+type cutKey struct {
+	tag core.ShareTag
+	cut core.SnapshotCut
 }
 
 // endedHold is one hold registered on an ended segment: the segment the
@@ -485,6 +532,44 @@ func (t *Tracker) addLocked(rec Rec) (crossed []core.SegmentID) {
 	st.mu.Lock()
 	st.files[rec.File] = struct{}{}
 	st.mu.Unlock()
+	if rec.Kind == format.KindHold {
+		k := cutKey{tag: rec.Tag, cut: rec.Cut}
+		if t.holdSegs == nil {
+			t.holdSegs = make(map[cutKey]map[core.SegmentID]struct{})
+		}
+		if t.holdSegs[k] == nil {
+			t.holdSegs[k] = make(map[core.SegmentID]struct{})
+		}
+		t.holdSegs[k][rec.Seg] = struct{}{}
+	}
+	// A reconcile record's placement enters reconSegs whatever its own drop
+	// rule later answers of it — settled or not, its bytes keep the segment
+	// on disk until the durable unlink, and the settling records above it
+	// wait on that (RFC 1 §7.2), not on the registration its settle spent.
+	if rec.Kind == format.KindReconcile {
+		if t.reconSegs == nil {
+			t.reconSegs = make(map[core.SegmentID]map[core.Seq]struct{})
+		}
+		if t.reconSegs[rec.Seg] == nil {
+			t.reconSegs[rec.Seg] = make(map[core.Seq]struct{})
+		}
+		t.reconSegs[rec.Seg][rec.Seq] = struct{}{}
+	}
+	// A per-range reconciled record's range names the one segment whose
+	// unlink or recycle it waits on (RFC 1 §7.2), an entry held past the
+	// record's own release like every wait the durable unlinks end. A
+	// segment whose removal is already durable — the range's segment can
+	// leave between the open that counted it and the record this
+	// registration answers — enters nothing, exactly as RegisterForget prunes
+	// a snapshot of a segment already gone: the wait it would name has no
+	// second durable unlink to end it, and the record registers already
+	// droppable instead.
+	if rec.Kind == format.KindReconciled && rec.RangeSeg != 0 && t.inSet(rec.RangeSeg) {
+		if t.rangeSegs == nil {
+			t.rangeSegs = make(map[core.SegmentID]struct{})
+		}
+		t.rangeSegs[rec.RangeSeg] = struct{}{}
+	}
 	id := identityOf(rec)
 	if t.identities[id] == nil {
 		t.identities[id] = make(map[core.SegmentID]map[Rec]struct{})

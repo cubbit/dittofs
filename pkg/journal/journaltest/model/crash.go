@@ -60,6 +60,11 @@ func (m *Model) Crash() error {
 		r.Lose()
 	}
 	for _, f := range m.files {
+		// A tear's record may lie on the disk whole or torn, so it joins the
+		// records the crash leaves uncertain, taken or not by the states
+		// below; absent from recs until now, nothing reads it first.
+		f.recs = append(f.recs, f.torn...)
+		f.torn = nil
 		// A record a failed window dropped does not come back. The Sync that
 		// fails the window returns only once the loss records naming the
 		// dropped records are durable, and the failed segment holds no write a

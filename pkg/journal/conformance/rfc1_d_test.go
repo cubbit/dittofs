@@ -87,12 +87,20 @@ func TestRFC1D_WedgeIsVisibleDirty(t *testing.T) {
 // return the very storage this check needs to see unreclaimed; a segment that
 // still holds something is not retired, and only repack recovers the rest.
 // The clock never moves, so no background pass runs on a timer either.
+//
+// decision: the fill writes 256 KiB extents, so the marks and the releases
+// fit the fixture's headroom. A mark appends one offloaded record per extent
+// until the headroom falls below half and none after, and every release
+// appends one record however low it is, so the extents released must fit
+// the half the marks leave: of the fixture's 1,024 records, the open
+// reserve keeps 512, the marks of 256 extents draw at most 256 of the rest
+// and their releases 171, where 512 extents of 128 KiB would release 341.
 func TestRFC1D_WedgeIsVisibleUnreclaimed(t *testing.T) {
 	f := journaltest.New(t)
-	ws := fillUntilRefused(t, f, []int{0, 1}, 0, 128<<10)
+	ws := fillUntilRefused(t, f, []int{0, 1}, 0, 256<<10)
 
-	// Each share marks its file offloaded in one call, so the marks take
-	// little of the headroom the releases need.
+	// Each share marks its file offloaded in one call; the call appends a
+	// record per extent only while the headroom is above half.
 	byFile := map[journal.FileID][]written{}
 	for _, w := range ws {
 		byFile[w.id] = append(byFile[w.id], w)

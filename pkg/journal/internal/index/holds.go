@@ -364,6 +364,40 @@ func (ix *Index) StampLive(id core.FileID, through core.Version) bool {
 	return live
 }
 
+// HoldMarked reports whether id carries the hold mark of cut under tag: a
+// hold record is live exactly while the mark it records stands (RFC 1
+// §3.11). It takes the file's lock shared and creates no entry.
+func (ix *Index) HoldMarked(id core.FileID, tag core.ShareTag, cut core.SnapshotCut) bool {
+	var marked bool
+	ix.fs.view(id, func(f *file) {
+		marked = slices.ContainsFunc(f.holds, func(m HoldMark) bool { return m.Tag == tag && m.Cut == cut })
+	})
+	return marked
+}
+
+// BitDecided reports whether an offloaded or unmark record of id over e at
+// version v still decides a bit: some piece the file holds or retains over
+// e is at or below v, the pieces the rebuild's bit pass applies such a
+// record to. Once none is, the record decides nothing a reopen would fold.
+// It takes the file's lock shared and creates no entry.
+func (ix *Index) BitDecided(id core.FileID, e core.Extent, v core.Version) bool {
+	var decided bool
+	ix.fs.view(id, func(f *file) {
+		f.held.visit(e, func(p Piece) bool {
+			decided = p.Version.Compare(v) <= 0
+			return !decided
+		})
+		if decided {
+			return
+		}
+		end := e.Off + e.Len
+		decided = slices.ContainsFunc(f.retained.pieces, func(r Retained) bool {
+			return r.Extent.Off < end && e.Off < r.Extent.Off+r.Extent.Len && r.Version.Compare(v) <= 0
+		})
+	})
+	return decided
+}
+
 // oldestVersion returns the oldest content version the file holds or
 // retains, and false when it holds nothing.
 func (f *file) oldestVersion() (core.Version, bool) {

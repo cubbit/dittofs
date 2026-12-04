@@ -69,7 +69,7 @@ rfc1 / 9.4 / A / "offered bytes verified":
 rfc1 / 9.4 / A / "repack verifies the whole source":
   tests: [TestRFC1A_RepackVerifiesWholeSource]
 rfc1 / 9.4 / A / "retained extents survive repack":
-  tests: [TestRFC1A_RetainedExtentsSurviveRepack, TestRFC1A_OverwriteUnderACut, TestRFC1A_UnholdKeepsWhatAnotherCutCovers, TestRFC1A_HoldSurvivesACrash, TestRFC1A_ExistenceCommittedVersionOutlivesItsSuccessor, TestRFC1A_AReportedSupersededVersionStaysOffloadedAcrossACrash, TestRFC1A_AnOfferThroughTheSuccessorEndsAStampKeep, TestRFC1A_ASettleThroughARemovalEndsAStampKeep, TestRFC1A_AReportThatMarksNothingStillCarriesItsWord, TestRFC1A_TheCallersWordKeepsNothing, TestRFC1A_AReopenOwesTheWordAgain]
+  tests: [TestRFC1A_RetainedExtentsSurviveRepack, TestRFC1A_OverwriteUnderACut, TestRFC1A_UnholdKeepsWhatAnotherCutCovers, TestRFC1A_HoldSurvivesACrash, TestRFC1A_ExistenceCommittedVersionOutlivesItsSuccessor, TestRFC1A_AReportedSupersededVersionStaysOffloadedAcrossACrash, TestRFC1A_AnOfferThroughTheSuccessorEndsAStampKeep, TestRFC1A_ASettleThroughARemovalEndsAStampKeep, TestRFC1A_AReportThatMarksNothingStillCarriesItsWord, TestRFC1A_TheCallersWordKeepsNothing, TestRFC1A_AReopenOwesTheWordAgain, TestRFC1A_AnEndedCutPinsNoSegment, TestRFC1A_AnEndedCutsReleasedStorageIsReclaimed]
 rfc1 / 9.4 / A / "removal dropped by version":
   tests: [TestRFC1A_RemovalDroppedByVersion]
 rfc1 / 9.4 / A / "drops decided after the pass's copies":
@@ -348,7 +348,7 @@ rfc1 / 9.7 / "report cost":
   reason: 'needs offload over the index''s counters'
 
 rfc28 / 4.4 / "Bit corruption":
-  tests: [TestDamage_BitFlip]
+  tests: [TestDamage_BitFlip, TestDamage_BitFlipHeaderOnlyKinds, TestDamage_BitFlipUnmark]
 rfc28 / 4.4 / "Crashes":
   tests: [TestDamage_LostWrites, TestDamage_TornWrites, TestDamage_ReorderedWrites, TestDamage_SuccessorTakenAfterSealSync, TestDamage_OpenUnlinksAfterItsCopiesAreDurable, TestDamage_RefusedOpenNamesAndServesNothing, TestModel_DataPathCrashes]
 rfc28 / 4.4 / "Edits from outside":
@@ -375,7 +375,7 @@ rfc28 / 4.4 / edit / "one old segment of this journal restored":
 rfc1 / 9.1 / "Model-based":
   tests: [TestModel, TestModel_DataPath, TestModelDataPathFindsPlantedSupersession,
           TestModel_RepackAndForget, TestModel_RepackHeavyDraws, TestModelManySeeds,
-          TestModelManySeedsFindsPlantedTruncate, TestModel_FailedWindow,
+          TestModelManySeedsFindsPlantedTruncate, TestModelManySeedsFindsPlantedRelease, TestModel_FailedWindow,
           TestModel_TornWritesAndTheTimer]
 
 rfc1 / 9.1 / "Soak":

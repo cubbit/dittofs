@@ -231,11 +231,10 @@ type kindResults struct {
 	// no retirement unlinks a segment whose hold record a later open would
 	// fold a live mark from — or whose unhold record it would need to keep
 	// the mark released, or whose stamp record an offer still reads its cut
-	// from. The tracker answers hold and unhold never droppable
-	// (reclaim/droptest.go's default), so a segment carrying one is held
-	// until a forget or a loss covering the record drops it from the fold;
-	// a stamp record drops once no version of its file at or below its
-	// Through remains.
+	// from. Each carries its cut, the key the drop test reads: a hold
+	// record drops once its mark no longer stands, an unhold once no other
+	// segment holding a hold record of its cut remains, and a stamp record
+	// once no version of its file at or below its Through remains.
 	HoldRecs []reclaim.Rec
 
 	// ReconcileRecs holds one reclaim.Rec per attached reconcile record no
@@ -621,8 +620,8 @@ func decodeAsides(rd *reader, identity core.JournalID, failed []durability.Faile
 			// segment's unlink would leave a hold a later open folds as live
 			// with no unhold to release it — or an unhold alone,
 			// resurrecting nothing, but costing the fold its word the same
-			// way. The tracker holds both kinds until the hold calls
-			// release them.
+			// way. The registration carries the cut, the key both kinds'
+			// drop rules read.
 			ks.HoldRecs = append(ks.HoldRecs, reclaim.Rec{
 				Kind: d.h.Kind,
 				File: d.h.File,
@@ -630,6 +629,7 @@ func decodeAsides(rd *reader, identity core.JournalID, failed []durability.Faile
 				Pair: index.Numbers{Seq: d.h.Seq},
 				Seq:  d.h.Seq,
 				Tag:  d.h.Tag,
+				Cut:  d.b.Cut,
 				Loc:  segment.Location{Segment: d.h.Segment, Off: d.h.Offset, Len: d.h.Size()},
 			})
 			events = append(events, dh[i])

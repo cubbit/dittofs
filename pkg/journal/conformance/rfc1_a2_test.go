@@ -634,8 +634,14 @@ func TestRFC1A_RemovalOutlivesItsSegment(t *testing.T) {
 // the removed records but the oldest was repacked away, the records still
 // live in that oldest segment, and a truncate whose own marker is repacked
 // with its segment is still yielded by Since after a crash.
+//
+// decision: the idle-seal threshold sits below the truncate leg's own
+// segment — its marker and a 4 KiB probe write — so the clock the repack
+// advances seals that segment idle and the pass can select it: at the
+// default threshold it stays active, and no repack reaches an active
+// segment.
 func TestRFC1A_RemovalRecordsCarriedForward(t *testing.T) {
-	f := journaltest.NewWithSegmentCap(t, recordCap, nil)
+	f := journaltest.NewWithSegmentCap(t, recordCap, func(s *journal.Settings) { s.IdleSealBytes = 4096 })
 	const size = 256 << 10
 
 	names := []string{"truncate", "delete", "deallocate"}
@@ -1237,6 +1243,12 @@ func TestRFC1A_RecycledSegmentKeepsNewRecords(t *testing.T) {
 			if round > 32 {
 				t.Fatalf("share %d: no retired full segment was recycled over %d retirements, so no write can land in a recycled segment", k, round)
 			}
+			// Spare-making is parked across the round, as the RFC 28 recycle
+			// rows park it: the roll that seals the round's segment takes the
+			// pool's one spare, and the retirement meets the pool short of
+			// its target, where a refill racing it would find it whole and
+			// unlink.
+			held := f.Seam.Hold(t, kit.OpCreate, "*.spare.tmp")
 			write(t, h, id, off, pattern(fmt.Sprint("old", k, off), size))
 			seg := heldEntry(t, f, id).Location.Segment
 			for o := off + size; ; o += size {
@@ -1266,6 +1278,7 @@ func TestRFC1A_RecycledSegmentKeepsNewRecords(t *testing.T) {
 			name := segmentName(seg)
 			renames := f.Seam.CallsFor(kit.OpRename, name)
 			repackAll(t, f, journal.RepackScope{Segments: []journal.SegmentID{seg}})
+			held.Release()
 			f.Seam.SetFault(nil)
 			if f.Seam.CallsFor(kit.OpRename, name) <= renames {
 				continue // this retirement unlinked; the pool is full again
@@ -1308,8 +1321,16 @@ func TestRFC1A_RecycledSegmentKeepsNewRecords(t *testing.T) {
 		// index holds, and the loop is bounded by what nothing can outlast:
 		// the stream cannot pass two fills without serving the spare.
 		rolledAt := int64(0)
+		// The new life starts at the first probe's version: a write can
+		// straddle the roll, its tail in the recycled segment below the
+		// offset rolledAt names, so the old life is told by version, never
+		// by offset.
+		var newLife journal.Version
 		for next := off + size; next <= off+2*2*recordCap; next += size {
-			write(t, h, id, next, pattern(fmt.Sprint("roll", k, next), size))
+			v := write(t, h, id, next, pattern(fmt.Sprint("roll", k, next), size))
+			if newLife == (journal.Version{}) {
+				newLife = v
+			}
 			if segmentName(segmentOf(t, f, id, next)) == recycledName {
 				rolledAt = next
 				break
@@ -1335,7 +1356,7 @@ func TestRFC1A_RecycledSegmentKeepsNewRecords(t *testing.T) {
 			}
 			rolledSeg := segmentOf(t, f, id, rolledAt+size)
 			for _, en := range entries(t, f, id) {
-				if en.Kind == journal.EntryHeld && en.Location.Segment == rolledSeg && en.Extent.Off < rolledAt {
+				if en.Kind == journal.EntryHeld && en.Location.Segment == rolledSeg && en.Version.Compare(newLife) < 0 {
 					t.Fatalf("share %d: an extent of the recycled segment's old life is held: %+v", k, en)
 				}
 			}
@@ -1544,13 +1565,17 @@ func TestRFC1A_RepackVerifiesWholeSource(t *testing.T) {
 		r := read(t, h, id, 0, mib)
 		wantMissing(t, r, 0, []journal.Extent{ext(0, mib)}, "the record whose released middle rotted")
 
-		var lost bool
-		for _, l := range f.J.Stats().Losses {
-			lost = lost || (l.File == id && l.Reason == journal.LossCorrupt)
+		// The drop counts the loss at once and its worker publishes the event
+		// after, so the event is waited for rather than read once.
+		lost := func() bool {
+			for _, l := range f.J.Stats().Losses {
+				if l.File == id && l.Reason == journal.LossCorrupt {
+					return true
+				}
+			}
+			return false
 		}
-		if !lost {
-			t.Fatalf("share %d: no loss event names the record the repack found corrupt: %+v", k, f.J.Stats().Losses)
-		}
+		eventually(t, fmt.Sprintf("share %d: no loss event named the record the repack found corrupt", k), lost)
 
 		f.Crash()
 		r = read(t, f.Share(k), id, 0, mib)

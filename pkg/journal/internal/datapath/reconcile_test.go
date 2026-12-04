@@ -12,6 +12,9 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/durability"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
+	"github.com/cubbit/dittofs/pkg/journal/internal/index"
+	"github.com/cubbit/dittofs/pkg/journal/internal/reclaim"
+	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 )
 
@@ -402,7 +405,7 @@ func TestThePerRangeRecordsShareOneSync(t *testing.T) {
 	})
 	// The zero file's stream opens its segment on its first record; one
 	// warm-up record puts it in place before the count starts.
-	if err := c.appendReconciled(ctx, core.NamedRange{Segment: 9, Start: 64, End: 200}); err != nil {
+	if _, err := c.appendReconciled(ctx, core.NamedRange{Segment: 9, Start: 64, End: 200}); err != nil {
 		t.Fatalf("the warm-up record: %v", err)
 	}
 	home, ok := c.Streams().For(core.FileID{}).OpenSegment()
@@ -422,6 +425,69 @@ func TestThePerRangeRecordsShareOneSync(t *testing.T) {
 	}
 	if got := seam.CallsFor(kit.OpSync, name) - before; got != 2 {
 		t.Fatalf("Reconciled synced the records' segment %d times, want 2: one for the three per-range records, one for the settling record", got)
+	}
+}
+
+// TestTheSettleKeepsThePerRangeRecordsTillTheirRangeLeftDurably checks the
+// reconcile kinds' lifetimes at run time (RFC 1 §7.2): the reconcile record
+// the open registered is droppable once the settle is durable, and the
+// per-range records Reconciled appends hold their own segment while the
+// counted range's segment is still on disk — the settle alone frees nothing
+// — and give it up at the range's durable unlink or recycle. A settling
+// record sharing the reconcile record's own segment shares its unlink too,
+// so it needs no wait of its own.
+func TestTheSettleKeepsThePerRangeRecordsTillTheirRangeLeftDurably(t *testing.T) {
+	c, seam := newTestCore(t)
+	ctx := context.Background()
+	// A real spare takes the counted range's segment's place, so the durable
+	// unlink that ends the per-range record's wait is one the tracker's
+	// retirement relays reach. It draws above every id the core's own pool
+	// took, so it lands nowhere it owns.
+	names, err := seam.FS().List()
+	if err != nil {
+		t.Fatalf("listing the journal directory for its highest id: %v", err)
+	}
+	maker := segment.NewMaker(seam.FS(), c.set, 1<<62, segment.HighestID(names), nil)
+	rangeSeg, err := maker.Make()
+	if err != nil {
+		t.Fatalf("the maker could not make the range's spare: %v", err)
+	}
+	if err := c.set.Take(rangeSeg); err != nil {
+		t.Fatalf("Take: %v", err)
+	}
+	// The warm-up record opens the zero file's stream, as an open's own
+	// reconcile record does, and names the same range: one wait to end.
+	if _, err := c.appendReconciled(ctx, core.NamedRange{Segment: rangeSeg, Start: 64, End: 200}); err != nil {
+		t.Fatalf("the warm-up record: %v", err)
+	}
+	home, ok := c.Streams().For(core.FileID{}).OpenSegment()
+	if !ok {
+		t.Fatal("the zero file's stream holds no open segment after its first record")
+	}
+	owed := reclaim.Rec{Kind: format.KindReconcile, Seg: home, Pair: index.Numbers{Seq: 1}, Seq: 1}
+	c.liveness.Register(owed)
+	c.SetReconcileOwed(true, []core.NamedRange{{Segment: rangeSeg, Start: 64, End: 200}})
+	if !c.liveness.Held(home) {
+		t.Fatal("precondition: the segment holding an unsettled reconcile record is not held")
+	}
+	if err := c.Reconciled(ctx); err != nil {
+		t.Fatalf("Reconciled: %v", err)
+	}
+	if !c.liveness.Droppable(owed) {
+		t.Fatal("the reconcile record is not droppable once its settle is durable")
+	}
+	if !c.liveness.Held(home) {
+		t.Fatalf("segment %d stopped holding at the settle: the per-range records wait on their range's segment %d (RFC 1 §7.2)", home, rangeSeg)
+	}
+	// The range's segment retires, its unlink durable only then: the open
+	// could no longer count the range again once the removal is durable.
+	c.liveness.SegmentRetired(rangeSeg, nil)
+	if !c.liveness.Held(home) {
+		t.Fatalf("segment %d stopped holding before the range's segment left durably, want it held through the retirement (RFC 1 §7.2)", home)
+	}
+	c.liveness.RemovalDurable(rangeSeg)
+	if c.liveness.Held(home) {
+		t.Fatalf("segment %d, holding only the settled debt's records, is still held after the range's segment left durably", home)
 	}
 }
 

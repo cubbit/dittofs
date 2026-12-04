@@ -718,7 +718,13 @@ func TestRFC1C_CancelledCallChangesNothingOrCompletes(t *testing.T) {
 			t.Fatalf("the refused WriteAt left %d entries after the crash: %+v", len(es), es)
 		}
 		wantBytes(t, f.Share(0), id, 0, distinct(0, size), "the extent of the refused Release")
-		wantBytes(t, f.Share(0), qid, 0, qp, "the content of the refused Forget")
+		// Q's content is still Q's, read through Q's own share: the refused
+		// Forget handed the file to no one.
+		qh, err = f.J.Share(qt, 0, f.Floor())
+		if err != nil {
+			t.Fatalf("attach Q after the crash: %v", err)
+		}
+		wantBytes(t, qh, qid, 0, qp, "the content of the refused Forget")
 	})
 
 	t.Run("cancelled after the append completes", func(t *testing.T) {
@@ -1255,17 +1261,20 @@ func TestRFC1C_FileIsItsSharesShare(t *testing.T) {
 			t.Fatalf("G's index entry survived its release: %+v", es)
 		}
 
+		// G's records still sit in its active segment, which nothing retires
+		// while it is active: the file stays A's.
 		err := bh.Fill(t.Context(), gid, 0, sentinels(size), w, draw(t, f))
 		wantOtherShare(t, err, "Fill", gid, b, a)
-		f.Reopen()
-		err = f.Share(1).Fill(t.Context(), gid, 0, sentinels(size), w, draw(t, f))
-		wantOtherShare(t, err, "Fill after the reopen", gid, b, a)
 
-		bh = f.Share(1)
-		repackAll(t, f, journal.RepackScope{})
+		// The reopen seals the segment, and the open retires every sealed
+		// segment nothing holds before it serves: the write is released, and
+		// neither the offloaded record, deciding the bit of no piece, nor the
+		// release record, outranking nothing elsewhere, keeps it.
+		f.Reopen()
 		if listed(t, f, segmentName(gseg)) {
-			t.Fatalf("the segment holding G's records survived the repack, so a record of G is still on disk")
+			t.Fatalf("the segment holding only G's released records survived the reopen, so a record of G is still on disk")
 		}
+		bh = f.Share(1)
 		if _, err := bh.WriteAt(t.Context(), gid, 0, distinct(2, size), 0); err != nil {
 			stub(t, "WriteAt", err)
 			t.Fatalf("the write of G through B once no segment holds its record: %v", err)

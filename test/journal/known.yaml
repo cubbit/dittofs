@@ -36,8 +36,8 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the five records each draw on the headroom; the idle seal at the limit draws nothing, since only a share-scoped repack''s seal is admitted on the headroom, so headroom_draws moves by five where the row wants a sixth for the seal and its footer. Needs the idle seal at the limit counted as a draw.'
-  issue: '#3379'
+  reason: 'The journal opens and the five records each draw on the headroom; the seal the row counts draws nothing, for neither a roll''s seal nor an idle seal is admitted on the headroom — only a share-scoped repack''s seal is — so headroom_draws moves by five where RFC 1 section 6 counts the seal marker and footer too. Needs every seal at the limit counted as a draw, #7289.'
+  issue: '#7289'
   message: 'over five records and a seal at the limit, want at least 6'
 
 - test: TestRFC1B_RemovalRecordsDroppedPerExtent
@@ -64,22 +64,6 @@
   issue: '#7260'
   message: 'repack kept freeing storage after 256 passes'
 
-- test: TestRFC1C_CancelledCallChangesNothingOrCompletes/done_context_appends_nothing
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the refused calls run; the leg''s closing read of the forgotten share''s file through another share is refused, a cross-share answer the row does not expect. Needs the row''s closing read reconciled with the file''s surviving ownership, or the tag-conflict recovery it rides on.'
-  issue: '#3379'
-  message: 'belongs to share tag 9, not 1'
-
-- test: TestRFC1C_FileIsItsSharesShare/offloaded_content_stays_A's_until_reclaimed
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The leg releases and repacks G and then asks B to write it; the carried never-droppable offloaded record keeps G''s entry and its tag claim alive, so no record of G reaches the directory''s absence the leg waits for. Needs the droptest ruling #7186.'
-  issue: '#7186'
-  message: 'belongs to share tag 1, not 2'
-
 - test: TestRFC1C_HeaderOnlyRecordsReappended
   status: fail
   fix: planned
@@ -87,14 +71,6 @@
   reason: 'The journal opens and the release runs; after the failed window''s re-append and a clean reopen, recovery seals the failed segment - its failed fact lives only in the process that ended it - and writes the trailer the row forbids. Needs the recovery ruling #7185.'
   issue: '#7185'
   message: 'the failed segment ends in a trailer'
-
-- test: TestRFC1D_WedgeIsVisibleUnreclaimed
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; MarkOffloaded appends one offloaded record per extent until the headroom is below half, so the two one-call marks draw half the headroom, and the releases that follow exhaust the rest before two thirds of the extents are released. Needs the row''s marks and releases sized to the headroom.'
-  issue: '#3379'
-  message: 'release an offloaded extent: journal: no space: refused by the headroom limit'
 
 - test: TestRFC28A_AZeroSlotIsNotTheEnd
   status: fail
@@ -181,9 +157,9 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the release runs; the retirement is a repack of the segment with its last record kept, and that record''s copy into the stream''s active segment allocates its blocks, so Allocated rises across the recycle though the recycled file itself keeps exactly the blocks it had. Needs the row to measure the recycle apart from the copy.'
+  reason: 'The journal opens, the release runs and the recycle keeps the blocks its file had, measured on that file apart from the carried record''s copy; after the crash the row wants the pool to hold the recycled spare alone, but the open re-adopts the spares of every class — the reconcile, repack-reserve and headroom spares beside the content ones — and refills the content pool to its target, so the directory lists several spares. Needs the row''s spare check scoped to the content class and to the take order the graded pool keeps.'
   issue: '#3379'
-  message: 'a recycle allocates nothing'
+  message: 'the open made spares for a short pool'
 
 - test: TestRFC28C_RecycledSegmentsOldCatalogIsNeverRead
   status: fail
@@ -193,27 +169,18 @@
   issue: '#3379'
   message: 'want the recycled'
 
-- test: TestRFC28C_StaleExtent
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the release runs; the records meant to fill B''s segment to the roll belong to a file that maps to the other stream, so B''s segment stays active and no repack can select it. Needs the row to fill B''s segment through a file on B''s stream.'
-  issue: '#3379'
-  message: 'was removed 0 times and renamed 0 times'
-
 - test: TestRFC1A_RecycledSegmentKeepsNewRecords
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the release runs; every retirement meets the spare pool at its target of one, refilled after each roll, so each full segment is unlinked and none is recycled across the row''s 33 rounds. Needs the row to hold the pool short at a retirement, as the RFC 28 recycle rows hold spare-making.'
+  reason: 'The journal opens and the release runs; each round now parks spare-making across its retirement, so the first round recycles, and the new life survives the reopen and the crash. The open does not resume appending into the recycled segment, so B, written after them, lands in another segment and the failed-append leg cannot run on the recycled one. Needs that leg on a recycled segment of its own, before any reopen.'
   issue: '#3379'
-  message: 'no retired full segment was recycled over'
+  message: 'want the recycled segment'
 
-- test: TestRFC1A_RemovalRecordsCarriedForward
+- test: TestDamage_BitFlipUnmark
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the release runs; the truncate leg''s own segment, holding the truncate marker and a small probe write, stays under the idle-seal threshold, so it never seals idle, repack cannot select an active segment, and the scoped pass waits its window out with nothing to retire. Needs the row to seal that segment, or the rule of #5263 that lets repack reach an active segment.'
-  issue: '#3379'
-  message: 'the truncate''s own segment still owns what it held after the pass over it'
-
+  reason: 'Every flip of the unmark record, catalogued or scanned, makes the open drop it as corrupt, and the offloaded record before it then sets the extent''s bit again: a bit no record justifies, where RFC 28 section 3.3 clears the bit an unread unmark decided. Needs the corrupt unmark''s rule, #7288.'
+  issue: '#7288'
+  message: 'reads offloaded, want it dirty: a lost unmark record'

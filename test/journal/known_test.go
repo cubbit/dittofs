@@ -45,7 +45,8 @@ var openOwners = map[string]string{
 	"#7135": "the spare grades against the seam's sparse allocation",
 	"#6315": "the engine's start-time reconcile that gates a journal owing one",
 	"#7185": "recovery's trailer over a segment its process failed",
-	"#7186": "the carried offloaded record's hold on a released file's tag",
+	"#7288": "the rule of an unmark record that fails its checksum",
+	"#7289": "the seal at the limit that draws nothing on the headroom",
 	"#7260": "repack candidacy by the net-of-overhead figure",
 }
 
@@ -113,13 +114,9 @@ var testOwner = map[string]string{
 	// removed, so the row waits on the same gate.
 	"TestRFC28C_ALostTruncateNeverServesWhatItRemoved": "#6315",
 
-	// The release rows that run past the landed Release and fail on their
-	// own assertions: the cross-share answer the cancelled call's closing
-	// read meets, the trailer recovery writes over a failed segment, and the
-	// tag claim a carried offloaded record keeps.
-	"TestRFC1C_CancelledCallChangesNothingOrCompletes/done_context_appends_nothing": "#3379",
-	"TestRFC1C_HeaderOnlyRecordsReappended":                                         "#7185",
-	"TestRFC1C_FileIsItsSharesShare/offloaded_content_stays_A's_until_reclaimed":    "#7186",
+	// The release row that runs past the landed Release and fails on its own
+	// assertion: the trailer recovery writes over a failed segment.
+	"TestRFC1C_HeaderOnlyRecordsReappended": "#7185",
 
 	// The rows whose repack-until-nothing-freed loop meets a segment of
 	// all-live content that stays a repack candidate forever. Its reseed
@@ -133,16 +130,17 @@ var testOwner = map[string]string{
 	"TestRFC1B_HeadroomIsAllocated":            "#7260",
 
 	// The rows that run past MarkOffloaded and Release and stop on a premise
-	// the landed journal does not keep: an active segment repack cannot
-	// select, a pool at its target, a seal that draws nothing, marks that
-	// draw per extent, a copy's allocation, a stream another file maps to.
-	"TestRFC1A_RemovalRecordsCarriedForward":           "#3379",
+	// the landed journal does not keep — the spare pool's classes and take
+	// order, an append resumed in a segment the reopen left — and the seal
+	// at the limit that draws nothing, owned by its own issue.
 	"TestRFC1A_RecycledSegmentKeepsNewRecords":         "#3379",
-	"TestRFC1B_RecordsWithoutBytesAtTheLimit":          "#3379",
-	"TestRFC1D_WedgeIsVisibleUnreclaimed":              "#3379",
+	"TestRFC1B_RecordsWithoutBytesAtTheLimit":          "#7289",
 	"TestRFC28C_RetiredSegmentsAreRecycled":            "#3379",
 	"TestRFC28C_RecycledSegmentsOldCatalogIsNeverRead": "#3379",
-	"TestRFC28C_StaleExtent":                           "#3379",
+
+	// The flip matrix's unmark row: a corrupt unmark leaves the bit the
+	// offloaded record before it set.
+	"TestDamage_BitFlipUnmark": "#7288",
 }
 
 // owner returns the open issue that owns e's failure, and whether any table

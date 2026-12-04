@@ -3,6 +3,7 @@
 package conformance
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -236,6 +237,12 @@ type soakLog struct {
 	// healthy journal.
 	truncates, deletes, wedged int
 
+	// offloads are the offload-and-release operations the mix drew,
+	// released the bytes their releases stopped holding, and unreleased the
+	// releases a limit refused, whose extents stay held and offloaded.
+	offloads, unreleased int
+	released             int64
+
 	// maxV is the highest version the run issued, and fixture the journal
 	// it issued them on, still open: a caller's after-the-run checks — the
 	// removals leg's drain — settle and judge the same journal the loop
@@ -330,9 +337,10 @@ func soakRun(t *testing.T, cfg soakCfg) *soakLog {
 	wr := 0
 	// The mix carves the removals' fourteen out of the walk first — eight
 	// truncates and six deletes, the operations whose space the retire
-	// worker and the drain must see come back — then the walker's writes,
-	// syncs and settles over the remaining eighty-six: writes below 71 of
-	// a hundred, syncs below 86, settles over the rest.
+	// worker and the drain must see come back — then four offloads with
+	// their releases, then the walker's writes, syncs and settles over the
+	// remaining eighty-two: writes below 71 of a hundred, syncs below 86,
+	// settles over the rest.
 	writeCut, syncCut := 71, 86
 	soakOp := func(op int) (landed bool) {
 		file := wr % soakFileCount
@@ -363,6 +371,14 @@ func soakRun(t *testing.T, cfg soakCfg) *soakLog {
 				return false
 			}
 			log.deletes++
+
+		case n < 18: // offload and release, ~4%: the walker's file
+			// offloaded through the highest version issued, the report
+			// taking everything offered, and each reported extent then
+			// released — the eviction the engine runs — so release records
+			// and released storage join the churn the retire worker and the
+			// repacks reclaim, beside the overwrites and the removals.
+			soakEvict(t, f, log, file, maxV)
 
 		case n < writeCut: // write, over the walker's slot
 			off := int64(slot) * soakSlot
@@ -603,6 +619,42 @@ func soakRemove(t *testing.T, f *journaltest.Fixture, log *soakLog, maxV *journa
 			log.reclaimed++
 		default:
 			t.Fatalf("soak: the %s of file %d was refused by a limit the soak does not press (%v): %v", what, i, ns.Limit, err)
+		}
+	}
+}
+
+// soakEvict offloads file i through v, reporting every extent offered, and
+// releases each reported extent. A release the headroom refuses leaves its
+// extent held and offloaded, the journal's answer at its limit, counted and
+// not retried: the next draw of the file offers nothing new for it, and a
+// later one releases it once the headroom refills.
+func soakEvict(t *testing.T, f *journaltest.Fixture, log *soakLog, i int, v journal.Version) {
+	t.Helper()
+
+	h, id := f.Share(i%2), journaltest.File(i)
+	var reported []journal.Extent
+	err := h.Offload(t.Context(), id, v, soakMaxBytes, 0, func(_ context.Context, o journal.Offer, report func([]journal.Extent) error) error {
+		for _, d := range o.Dirty {
+			reported = append(reported, d.Extent)
+		}
+		if len(reported) == 0 {
+			return nil
+		}
+		return report(reported)
+	})
+	if err != nil {
+		t.Fatalf("soak: offload file %d through %v: %v", i, v, err)
+	}
+	log.offloads++
+	for _, e := range reported {
+		err := h.Release(t.Context(), id, []journal.Extent{e})
+		switch {
+		case errors.Is(err, journal.ErrNoSpace):
+			log.unreleased++
+		case err != nil:
+			t.Fatalf("soak: release %+v of file %d: %v", e, i, err)
+		default:
+			log.released += e.Len
 		}
 	}
 }

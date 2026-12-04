@@ -56,3 +56,13 @@ func blockSize(dir string) (int64, error) {
 	}
 	return int64(st.Bsize), nil
 }
+
+// allocatedOf returns the storage the filesystem has allocated to the file
+// name of dir, in bytes.
+func allocatedOf(dir, name string) (int64, error) {
+	var st syscall.Stat_t
+	if err := syscall.Stat(filepath.Join(dir, name), &st); err != nil {
+		return 0, err
+	}
+	return st.Blocks * 512, nil
+}

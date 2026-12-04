@@ -1,0 +1,9 @@
+# A write after a torn one in the same segment, never synced, survives the
+# crash the reopen makes: the journal serves the un-synced record at the
+# version it was written, where every crash view holds nothing there. Drawn
+# from TestModelManySeeds seed 25 over the offload-and-release alphabet and
+# shrunk from 200 to 4 steps.
+write f=2 off=29 len=1 b=75 pick=193
+torn_write s=1 f=3 off=200 b=175 pick=64
+write f=2 off=68 len=29 b=34 pick=216
+reopen s=1 f=3 off=212 len=1 b=80 pick=196

@@ -62,6 +62,43 @@ func TestHoldKeepsWhatItCoversUntilUnhold(t *testing.T) {
 	}
 }
 
+// TestAnUnholdReleasesItsHoldRecords: the segment a cut's hold record rides
+// is held while the mark stands and released by the unhold itself, in this
+// process, not at the next open: the unhold re-tests the files whose marks
+// it dropped, and its own record, which keeps nothing once no other segment
+// holds a hold record of its cut.
+func TestAnUnholdReleasesItsHoldRecords(t *testing.T) {
+	c, _ := newTestCore(t)
+	s := mustShare(t, c, 1)
+	f := testFile(1)
+	ctx := context.Background()
+	v1 := publish(t, c, f, 0, "0123456789abcdef")
+	syncFiles(t, c, f)
+	g := testFile(2)
+	if err := c.Hold(ctx, s, 7, map[core.FileID]core.Version{g: v1}); err != nil {
+		t.Fatalf("Hold: %v", err)
+	}
+	seg, ok := c.Streams().For(g).OpenSegment()
+	if !ok {
+		t.Fatal("the hold's stream holds no open segment after its record")
+	}
+	if c.Index().SegmentBytes(seg) != (index.SegmentBytes{}) {
+		t.Fatalf("precondition: segment %d holds content beside the hold record", seg)
+	}
+	if !c.liveness.Held(seg) {
+		t.Fatalf("segment %d, holding the hold record of a standing mark, is not held", seg)
+	}
+	if err := c.Unhold(ctx, s, 7); err != nil {
+		t.Fatalf("Unhold: %v", err)
+	}
+	if other, _ := c.Streams().For(core.FileID{}).OpenSegment(); other != seg {
+		t.Fatalf("precondition: the unhold landed in segment %d, not the hold's %d", other, seg)
+	}
+	if c.liveness.Held(seg) {
+		t.Fatalf("segment %d, holding only the ended cut's records, is still held after the unhold", seg)
+	}
+}
+
 // TestHoldRefusesTheShapesItCannotRecord: a zero cut, no marks and a zero
 // version are refused before anything is appended, and raise no mark.
 func TestHoldRefusesTheShapesItCannotRecord(t *testing.T) {
@@ -328,5 +365,33 @@ func TestAnOffloadReportedWithNoRecordLeavesTheReconcileOwed(t *testing.T) {
 	}
 	if !c.ReconcileOwed() {
 		t.Fatal("the reconcile settled over an ending that appended no record")
+	}
+}
+
+// TestAHoldRegistersItsRecordAfterItsMark: the re-test another cut's
+// unhold runs — after its own unlock, free to land between any two steps of
+// a racing hold — spends no hold record. Registered before its mark is
+// raised, the record answers the !HoldMarked rule at exactly that re-test
+// and drops, and the mark then stands over a record nothing registered: once
+// the segment seals and retires, the fold of a crash rebuilds no hold the
+// caller was answered success, with the content it covered. The mark is
+// raised before the record registers, so the re-test reads the two as one
+// or finds the record not registered at all.
+func TestAHoldRegistersItsRecordAfterItsMark(t *testing.T) {
+	c, _ := newTestCore(t)
+	s := mustShare(t, c, 1)
+	f := testFile(1)
+	ctx := context.Background()
+	v1 := publish(t, c, f, 0, "0123456789abcdef")
+	syncFiles(t, c, f)
+	before := c.liveness.LiveRecords()
+	c.SetHoldBetween(func(id core.FileID) {
+		c.liveness.Retest(id) // the re-test a concurrent cut's unhold runs, landed between the two steps
+	})
+	if err := c.Hold(ctx, s, 7, map[core.FileID]core.Version{f: v1}); err != nil {
+		t.Fatalf("Hold: %v", err)
+	}
+	if got, want := c.liveness.LiveRecords()-before, 1; got != want {
+		t.Fatalf("live records added by the hold = %d, want %d: the re-test between the record's append and its mark must find no registration to spend", got, want)
 	}
 }

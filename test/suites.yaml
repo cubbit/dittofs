@@ -32,7 +32,7 @@ suites:
       - go vet ./...
       # Tagged tests compile in no other check, so one could stop compiling without anything
       # going red. None of these tags excludes another.
-      - go vet -tags=e2e,integration,ad_dc,kerberos,portmap_system,stress,journal_conformance,journal_plant_split,journal_plant_truncate,journal_plant_fuzz,journal_model,journal_soak,journal_bench,engine_conformance,engine_soak,engine_bench,vfs_load,adapter_conformance,foundationdb,remote_service ./...
+      - go vet -tags=e2e,integration,ad_dc,kerberos,portmap_system,stress,journal_conformance,journal_plant_split,journal_plant_truncate,journal_plant_release,journal_plant_fuzz,journal_model,journal_soak,journal_bench,engine_conformance,engine_soak,engine_bench,vfs_load,adapter_conformance,foundationdb,remote_service ./...
       # The adapters run on every platform a node does, and their socket code differs by
       # platform, so they are vetted for Windows and macOS beside the host's own.
       - { sh: 'for os in windows darwin; do GOOS=$os go vet ./pkg/adapter/... ./pkg/resources/... ./internal/adapter/... || exit 1; done' }
@@ -115,8 +115,9 @@ suites:
           - go test -timeout=5m -run=^(TestReadOfALargeRecordAllocatesFlat|TestRFC1D_StatsCostIsFlat)$ ./pkg/journal/internal/datapath/
           - go test -timeout=5m -run=^(TestDescriptorsHitAllocatesNothing|TestStreamReservationAllocatesNothing)$ ./pkg/journal/internal/segment/
           - go test -timeout=5m -run=^TestRegisterUnregisterAllocations$ ./pkg/journal/internal/reclaim/
-      # The index built with a bug planted in its split and the truncate marker with one planted
-      # past its size, which the model fuzz and the model's runs must find. The planted builds
+      # The index built with a bug planted in its split, the truncate marker with one planted
+      # past its size and the release cut with one stopping at half the extent, which the model
+      # fuzz and the model's runs must find. The planted builds
       # break the packages' other tests by design, so only these tests run. The journal fuzz's
       # planted row wraps the model target's view to flip a read-back byte after a sync, and
       # needs its tag only to keep that file out of untagged runs.
@@ -125,6 +126,7 @@ suites:
           - go test -tags=journal_plant_split -timeout=2m -run=^TestFuzzFindsPlantedSplit$ ./pkg/journal/internal/index/
           - go test -tags=journal_plant_split,journal_conformance -timeout=10m -run=^TestModelDataPathFindsPlantedSupersession$ ./pkg/journal/conformance/
           - go test -tags=journal_plant_truncate,journal_conformance,journal_model -timeout=10m -run=^TestModelManySeedsFindsPlantedTruncate$ ./pkg/journal/conformance/
+          - go test -tags=journal_plant_release,journal_conformance,journal_model -timeout=10m -run=^TestModelManySeedsFindsPlantedRelease$ ./pkg/journal/conformance/
           - go test -tags=journal_plant_fuzz -count=1 -timeout=2m -run=^TestJournalFuzzFindsPlantedBug$ ./pkg/journal/
           - go test -tags=journal_plant_fuzz -count=1 -timeout=6m -run=^TestJournalFuzzInvariantsFindPlantedFaults$ ./pkg/journal/
       # The journal's allocation checks, which the race detector makes unmeasurable, so the race
@@ -236,8 +238,13 @@ suites:
     # Mandatory, and above the soak's own 2h run: the registry's default cell timeout (60m)
     # would kill the soak with its drift unmeasured; the test limit stops a hung one.
     timeout: { test: 150m, cell: 160m }
-  # RFC 1's J1 to J3, the journal's write path, scaling and point lookups, written to
-  # {out}/bench.txt for benchstat. Interpretable only beside the raw figures of the same
+  # RFC 1's J-benchmarks, written to {out}/bench.txt for benchstat:
+  # J1 to J3, the journal's write path, scaling and point lookups; J4 the offload offer
+  # and the index insertion beside it, with the pin-bound row; J5 reclamation under
+  # load; J8 the eviction-heavy cage's repack write amplification; and J7, the reseed
+  # after a reopen, shared with RFC 28 §4.3, whose stub-marks twin
+  # BenchmarkJ7_ReseedPlantedBits lives on its own unmerged row, while the row here
+  # measures the reseed against real recorded marks. Interpretable only beside the raw figures of the same
   # device, so run by hand with DITTOFS_BENCH_DIR on it, gating nothing, as engine-bench:
   # JOURNAL_BENCH_COUNT=1 in the environment takes one count. The pattern takes the raw
   # twins (BenchmarkRaw*) with the J rows, since a J row is read only as a fraction of its
@@ -259,7 +266,7 @@ suites:
       # The bench pattern's quotes rule out the flow style shellcheck's and engine-bench's
       # single-quoted lines use, so the entry takes the literal block the shellcheck one does.
       - sh: |
-          test -n "$DITTOFS_BENCH_DIR" || { echo "set DITTOFS_BENCH_DIR to a directory on the device under test" >&2; exit 2; }; n=10; test -z "$JOURNAL_BENCH_COUNT" || n=$JOURNAL_BENCH_COUNT; case $n in [!1-9]*|*[!0-9]*) echo "JOURNAL_BENCH_COUNT must be a number of 1 or more, without a leading zero" >&2; exit 2;; esac; go test -count=$n -benchtime=1x -timeout=290m -tags=journal_conformance,journal_bench -run ^$ -bench '^Benchmark(J[12369]_|Raw)' ./pkg/journal/conformance/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; test $s -ne 0 || grep -q '^BenchmarkJ' {out}/bench.txt || { echo "no BenchmarkJ benchmark ran" >&2; exit 2; }; exit $s
+          test -n "$DITTOFS_BENCH_DIR" || { echo "set DITTOFS_BENCH_DIR to a directory on the device under test" >&2; exit 2; }; n=10; test -z "$JOURNAL_BENCH_COUNT" || n=$JOURNAL_BENCH_COUNT; case $n in [!1-9]*|*[!0-9]*) echo "JOURNAL_BENCH_COUNT must be a number of 1 or more, without a leading zero" >&2; exit 2;; esac; go test -count=$n -benchtime=1x -timeout=290m -tags=journal_conformance,journal_bench -run ^$ -bench '^Benchmark(J[1-9]_|Raw)' ./pkg/journal/conformance/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; test $s -ne 0 || grep -q '^BenchmarkJ' {out}/bench.txt || { echo "no BenchmarkJ benchmark ran" >&2; exit 2; }; exit $s
     tier: manual
     timeout: { test: 300m, cell: 310m }
   # The engine's conformance checks, behind their own tag for the same reason: they run
