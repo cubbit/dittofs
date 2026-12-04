@@ -120,7 +120,7 @@ func appendixCKeys(t *testing.T) []string {
 	return keys
 }
 
-// The schema's leaves are Appendix C's keys, all 42, under the file's own
+// The schema's leaves are Appendix C's keys, all 43, under the file's own
 // lower-case names.
 func TestSchemaPropertiesAreAppendixC(t *testing.T) {
 	t.Parallel()
@@ -139,8 +139,8 @@ func TestSchemaPropertiesAreAppendixC(t *testing.T) {
 		t.Errorf("schema leaves:\ngot  %q\nwant %q (RFC 13 Appendix C)", got, want)
 	}
 
-	if len(want) != 42 {
-		t.Errorf("RFC 13 Appendix C: got %d keys, want 42", len(want))
+	if len(want) != 43 {
+		t.Errorf("RFC 13 Appendix C: got %d keys, want 43", len(want))
 	}
 
 	for name := range s["properties"].(map[string]any) {
