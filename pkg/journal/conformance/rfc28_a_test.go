@@ -42,6 +42,22 @@ func writeSynced(t *testing.T, f *journaltest.Fixture, s, i int, off int64, size
 	return rec{s, id, journal.Extent{Off: off, Len: int64(size)}, v, p}
 }
 
+// joinStream places each file of files on the stream with the most room by a
+// small synced record far from offset 0, so the file's later writes follow
+// it there whatever the rooms are by then. The caller leaves that stream the
+// roomiest.
+func joinStream(t *testing.T, f *journaltest.Fixture, files ...int) {
+	t.Helper()
+
+	const (
+		far  = 1 << 30 // clear of every extent the checks write
+		mark = 32
+	)
+	for _, i := range files {
+		writeSynced(t, f, 0, i, far, mark)
+	}
+}
+
 // fmtTag names a write by its share, file and offset, so no two writes of a
 // check share a pattern.
 func fmtTag(kind string, s, i int, off int64) string {
@@ -184,8 +200,13 @@ func TestRFC28A_AZeroSlotIsNotTheEnd(t *testing.T) {
 
 	f := journaltest.New(t)
 	h := f.Share(0)
-	other := writeSynced(t, f, 1, 1, 0, size)
+	// Files 0, 2, 3, 4 and 5 share A's stream: a first interest takes the
+	// stream with the most room, so the other file's records, written after
+	// A and twice its size, leave A's stream the roomier for the small
+	// first records that place the files whose own first writes come later.
 	a := writeSynced(t, f, 0, 0, 0, size)
+	other := writeSynced(t, f, 1, 1, 0, 2*size)
+	joinStream(t, f, 3, 4, 5)
 	name := segmentName(entryAt(t, f, a.id, 0).Location.Segment)
 
 	// The middle write parks at its storage call, and the third, made while
@@ -290,6 +311,7 @@ func TestRFC28A_AZeroSlotIsNotTheEnd(t *testing.T) {
 	// what is reported, as for a header flipped in a scanned segment.
 	g := journaltest.NewUnwatched(t)
 	za := writeSynced(t, g, 0, 0, 0, size)
+	writeSynced(t, g, 1, 1, 0, size) // equal rooms: B's first interest follows A's stream
 	zb := writeSynced(t, g, 0, 2, 0, size)
 	loc := entryAt(t, g, za.id, 0).Location
 
@@ -314,6 +336,8 @@ func TestRFC28A_AZeroSlotIsNotTheEnd(t *testing.T) {
 	k := journaltest.NewUnwatched(t)
 	kh := k.Share(0)
 	base := writeSynced(t, k, 0, 0, 0, size)
+	writeSynced(t, k, 1, 1, 0, 2*size)
+	joinStream(t, k, 3, 4)
 	seg := entryAt(t, k, base.id, 0).Location.Segment
 	segName := segmentName(seg)
 

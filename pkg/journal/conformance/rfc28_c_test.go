@@ -2736,24 +2736,27 @@ func TestRFC28C_StaleExtent(t *testing.T) {
 	const size = 64 << 10
 
 	// A and its offloaded record in segment 1, with file 2's records
-	// filling it to the roll; a copy of it taken once sealed.
+	// filling it to the roll; a copy of it taken once sealed. A first
+	// interest takes the stream with the most room, so the other file's
+	// record, four times A's size and written before file 2's first, leaves
+	// A's stream the roomier and file 2 and file 4 after it join A there.
 	a := writeSynced(t, f, 0, 0, 0, size)
 	mark(t, h, a.id, a.extent, a.version)
 	syncFiles(t, h, a.id)
 	seg1 := entryAt(t, f, id, 0).Location.Segment
+	other := writeSynced(t, f, 1, 1, 0, 4*size)
 	fill1, first := fillSegment(t, f, 0, 2, size)
 	if first != seg1 {
 		t.Fatalf("file 2's records landed in segment %d, want A's segment %d filled to the roll", first, seg1)
 	}
-	other := writeSynced(t, f, 1, 1, 0, size)
 	syncFiles(t, h, journaltest.File(2))
 	copied := durable(t, f, segmentName(seg1))
 
 	// B over A in segment 2, with its offloaded and release records, and
 	// file 4's records filling it to the roll, so everything that outranks
-	// A goes with that segment. File 4 maps to A's stream as file 2 does;
-	// file 3 maps to the other, whose records would leave segment 2 active,
-	// where no repack reaches it.
+	// A goes with that segment. File 4's first interest takes the
+	// stream with the most room: A's, whose segment 2 holds only B's record
+	// while the other stream's holds four times A's.
 	b := writeSynced(t, f, 0, 0, 0, size)
 	seg2 := entryAt(t, f, id, 0).Location.Segment
 	if seg2 == seg1 {
