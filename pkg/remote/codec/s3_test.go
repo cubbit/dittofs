@@ -32,8 +32,9 @@ func (noCalls) Capability(string, string, bool)                   {}
 // openS3 opens the S3 store on a fresh namespace of the target Service names,
 // every request through the target's fault transport, with each put checksum
 // stripped so the capability check chooses the ETag and the store takes no
-// checksum, as the codec's put needs.
-func openS3(t *testing.T) (remote.Store, *s3fault.Transport) {
+// checksum, as the codec's put needs. The client takes blocks of up to
+// maxBlock bytes; it returns the target too.
+func openS3(t testing.TB, maxBlock int64) (remote.Store, *s3fault.Transport, s3fault.Target) {
 	t.Helper()
 	// The target before the watch: its first connection to the endpoint, on
 	// some platforms, leaves a descriptor open for the life of the process.
@@ -53,7 +54,7 @@ func openS3(t *testing.T) (remote.Store, *s3fault.Transport) {
 		SecretAccessKey: tg.SecretAccessKey.Value(),
 		TrustRoots:      tg.Transport.TLSClientConfig.RootCAs,
 		Limit:           4,
-		MaxBlockSize:    256 << 10,
+		MaxBlockSize:    maxBlock,
 	}, s3.Deps{
 		Logger:    slog.New(slog.DiscardHandler),
 		Dial:      tg.Transport.DialContext,
@@ -80,14 +81,14 @@ func openS3(t *testing.T) (remote.Store, *s3fault.Transport) {
 	if got := st.Checksum(); got != remote.ChecksumNone {
 		t.Fatalf("the store takes checksum kind %v, want ChecksumNone, the ETag", got)
 	}
-	return st, tr
+	return st, tr, tg
 }
 
 // A byte flipped past the envelope in a ranged get's reply from the S3 store
 // fails the chunk ErrCorrupt, counted as a hash failure, and yields no chunk;
 // the same get without the flip yields the chunk.
 func TestRangedGetOfAFlippedBodyOverS3(t *testing.T) {
-	st, tr := openS3(t)
+	st, tr, _ := openS3(t, 256<<10)
 
 	recs := &records{m: map[remote.Name][]transform.Encoded{}, missing: fmt.Errorf("no block record: %w", remote.ErrNotFound)}
 	ch := newChain(t, keystest.NewMemory())
