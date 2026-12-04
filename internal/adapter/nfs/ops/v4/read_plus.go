@@ -70,7 +70,9 @@ func readPlusBound(r *core.Request, a *readArgs, room int) (int, bool) {
 // the count, answered as one data segment at Read's end of file, its read
 // errors after verified bytes a short read as READ answers them; a hole at the
 // offset is one more Seek, for data, whose answer ends one hole segment,
-// clamped to the count, at that Seek's end of file. Holes come from Seek
+// clamped to the count, at that Seek's end of file; data that Seek finds at
+// the offset, written there between the two Seeks, is read as data from the
+// offset, so no reply is an empty hole. Holes come from Seek
 // alone, so zeros written as data are read as data (RFC 7862 section 15.10,
 // RFC 17 section 5.2). An offset at or past the end is the service's
 // ErrPastEnd, answered end of file with no segment; a count of 0, which
@@ -100,25 +102,30 @@ func (h *Handlers) readPlus(ctx context.Context, r *core.Request, a readArgs) (r
 	if err != nil {
 		return pastEnd(err)
 	}
-	if hole > off {
-		dst := make([]byte, min(hole, end)-off)
-		n, eof, err := translate.ShortRead(h.VFS.Read(ctx, r.Call, ref, off, dst))
+	if hole <= off {
+		data, eof, err := h.VFS.Seek(ctx, r.Call, ref, off, vfs.SeekData, int64(count))
 		if err != nil {
-			return readPlusRes{}, err
+			return pastEnd(err)
 		}
-		ok := &readPlusResOk{EOF: eof}
-		if n > 0 {
-			ok.Contents = []readPlusContent{{What: contentData, Data: readPlusData{Offset: uint64(off), Data: &resources.Buf{B: dst[:n]}}}}
+		if data > off {
+			return readPlusRes{Ok: &readPlusResOk{EOF: eof, Contents: []readPlusContent{
+				{What: contentHole, Hole: readPlusHole{Offset: uint64(off), Length: uint64(min(data, end) - off)}},
+			}}}, nil
 		}
-		return readPlusRes{Ok: ok}, nil
+		// Data at the offset was written there after the first Seek: read it
+		// as data, up to the count.
+		hole = end
 	}
-	data, eof, err := h.VFS.Seek(ctx, r.Call, ref, off, vfs.SeekData, int64(count))
+	dst := make([]byte, min(hole, end)-off)
+	n, eof, err := translate.ShortRead(h.VFS.Read(ctx, r.Call, ref, off, dst))
 	if err != nil {
-		return pastEnd(err)
+		return readPlusRes{}, err
 	}
-	return readPlusRes{Ok: &readPlusResOk{EOF: eof, Contents: []readPlusContent{
-		{What: contentHole, Hole: readPlusHole{Offset: uint64(off), Length: uint64(min(data, end) - off)}},
-	}}}, nil
+	ok := &readPlusResOk{EOF: eof}
+	if n > 0 {
+		ok.Contents = []readPlusContent{{What: contentData, Data: readPlusData{Offset: uint64(off), Data: &resources.Buf{B: dst[:n]}}}}
+	}
+	return readPlusRes{Ok: ok}, nil
 }
 
 // pastEnd is a READ_PLUS's answer to a Seek's err: ErrPastEnd, an offset at

@@ -398,3 +398,53 @@ func replyBytes(b *testing.B, code uint32, res []byte) uint64 {
 	}
 	return word(armLenAt)
 }
+
+// racing is the service with one write made through mem after its nth Seek
+// answers: a write that lands between the calls one READ_PLUS makes.
+type racing struct {
+	vfs.Service
+	mem   *memory.Service
+	h     vfs.Handle
+	nth   int
+	at    int64
+	data  []byte
+	seeks int
+	err   error
+}
+
+func (s *racing) Seek(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, what vfs.SeekWhat, limit int64) (int64, bool, error) {
+	pos, eof, err := s.Service.Seek(ctx, c, ref, off, what, limit)
+	if s.seeks++; s.seeks == s.nth {
+		_, s.err = s.mem.Write(ctx, s.mem.Admin(), vfs.Anonymous(s.h), s.at, s.data, vfs.FileSync)
+	}
+	return pos, eof, err
+}
+
+// A write landing at a hole's offset after a READ_PLUS's first Seek, so the
+// second finds data there, is answered one data segment from the offset to
+// the count, never a hole of no byte (RFC 7862 section 15.10).
+func TestReadPlusAnswersAWriteRacingIntoTheHole(t *testing.T) {
+	const count = 100
+	rn := adaptertest.NewRunner(t)
+	x := []byte("xyz")
+	for _, c := range []struct {
+		name string
+		nth  int
+		at   int64
+		want []byte
+	}{
+		{"at the offset, between the Seeks", 1, block, slices.Concat(x, make([]byte, count-len(x)))},
+	} {
+		h, _ := holed(t, rn, c.name)
+		svc := &racing{Service: rn.Rec, mem: rn.Mem, h: h, nth: c.nth, at: c.at, data: x}
+		members := Table(&Handlers{VFS: svc}).Ops[wire.ProcCompound].Members
+		r := &core.Request{Call: rn.Mem.Admin(), Version: 2, State: &protocol.State{Cur: protocol.Current{FH: h}}}
+		got := nfsharness.Member(t, rn, members, codeReadPlus, r, readPlusArgsOf(anonymous, block, count), adaptertest.Expect{})
+		if svc.err != nil {
+			t.Fatalf("%s: the racing write: %v", c.name, svc.err)
+		}
+		if want := dataSegment(block, c.want, false); !bytes.Equal(got, want) {
+			t.Errorf("%s: READ_PLUS answered %s, want %s", c.name, short(got), short(want))
+		}
+	}
+}
