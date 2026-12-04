@@ -337,10 +337,12 @@ func TestAnNFSv40CloseIsJudgedByTheHolder(t *testing.T) {
 
 // State an administrator revoked is NFS4ERR_ADMIN_REVOKED to an NFSv4.0
 // CLOSE, OPEN_CONFIRM and OPEN_DOWNGRADE once, the adapter then freeing it on
-// the client's behalf, so its next use is NFS4ERR_BAD_STATEID; over NFSv4.1,
-// which frees it by FREE_STATEID, CLOSE and OPEN_DOWNGRADE answer
-// NFS4ERR_ADMIN_REVOKED each time (RFC 21 sections 5.1 and 11.5, RFC 8881
-// section 8.2.4).
+// the client's behalf, so its next use is NFS4ERR_BAD_STATEID; the first
+// answer advances the open owner, which opened again after the revoke, so
+// its CLOSE of its new open at the next seqid is served. Over NFSv4.1, which
+// frees it by FREE_STATEID, CLOSE and OPEN_DOWNGRADE answer
+// NFS4ERR_ADMIN_REVOKED each time (RFC 21 sections 4.2, 5.1 and 11.5, RFC
+// 8881 section 8.2.4, RFC 14 sections 2.8 and 5.3).
 func TestARevokedOpenIsAdminRevokedOnceOverNFSv40(t *testing.T) {
 	ops := []struct {
 		name string
@@ -379,7 +381,9 @@ func TestARevokedOpenIsAdminRevokedOnceOverNFSv40(t *testing.T) {
 
 // adminRevoked40 checks that an NFSv4.0 request of code, due call and
 // presenting an open an administrator revoked as args spell it, answers
-// NFS4ERR_ADMIN_REVOKED, freeing the open, then NFS4ERR_BAD_STATEID.
+// NFS4ERR_ADMIN_REVOKED, freeing the open, then NFS4ERR_BAD_STATEID, and
+// that the first answer advanced the open's owner: its CLOSE of the open it
+// made after the revoke, at the next seqid, is served.
 func adminRevoked40(t *testing.T, code uint32, call vfs.Op, args func(stateid []byte, seqid uint32) []byte) {
 	t.Helper()
 	rn := adaptertest.NewRunner(t)
@@ -396,12 +400,16 @@ func adminRevoked40(t *testing.T, code uint32, call vfs.Op, args func(stateid []
 		t.Fatalf("Open: %v", err)
 	}
 	rn.Mem.Revoke(t, cl)
-	revoked := args(quote(r.Ref.State), 2)
+	again := opened40(t, rn, cl, "oo", f) // the owner's seqids 1 and 2 again: its sequence ended with the revoke
+	revoked := args(quote(r.Ref.State), 3)
 	if got := member(t, rn, rn.Mem.Admin(), 0, f, code, revoked, adaptertest.Expect{Call: call, FreesRevoked: true}); !bytes.Equal(got, opHead(code, statusAdminRevoked)) {
 		t.Errorf("the revoked open answered %x, want NFS4ERR_ADMIN_REVOKED", got)
 	}
 	if got := member(t, rn, rn.Mem.Admin(), 0, f, code, revoked, adaptertest.Expect{Call: call}); !bytes.Equal(got, opHead(code, statusBadStateid)) {
 		t.Errorf("the freed open answered %x, want NFS4ERR_BAD_STATEID", got)
+	}
+	if got := member(t, rn, rn.Mem.Admin(), 0, f, codeClose, closeArgsOf(4, quote(again.State)), closeDue); statusOf(got) != statusOK {
+		t.Errorf("the owner's CLOSE of its new open at seqid 4, after NFS4ERR_ADMIN_REVOKED at 3: answered %x, want NFS4_OK", got)
 	}
 }
 

@@ -580,12 +580,10 @@ internal/vfs/
     owner in the adapter's cause's place: `ErrAccess` advances it, and `BadState`, through a pseudo
     directory's handle, advances nothing.
   - A numbered `Close` refused `Revoked`, which is outside the exempt kinds, advances its owner,
-    whether the reference's lookup or the step raised it. Not met by T9.2: RFC 14 §5.3's revoked
-    set keeps (reference, shard, principal) and no owner, so no owner can be found for a request
-    presenting a revoked reference, while RFC 14 §2.8 counts `Revoked` among the answers that
-    advance. After a revoke the owner opens again and holds a `Sequence`, and such a `Close`
-    leaves its `Next` where it was. It waits on an RFC 14 amendment (§9, point 11); the
-    `decision:` at `Refused` names the gap.
+    whether the reference's lookup or the step raised it. Met once RFC 14 §5.3's revoked entry
+    keeps the owner that numbers the requests on its state (§9, point 11): a request presenting a
+    revoked reference moves that owner where the table resolves the reference, before the
+    owner's check, and through `Refused` for a refusal before the step; `Lock` and `Unlock` alike.
 - **Tests:** in `internal/vfs`'s tests on `memory.New`'s stores: each criterion above, read back
   by the owner's next request at the next number, served (catches a refusal that advances nothing,
   R26) and at the same number, `BadSeqID` (catches a double advance); the exempt kinds, each by its
@@ -795,7 +793,7 @@ internal/vfs/
   `OPEN_CONFIRM` and `OPEN_DOWNGRADE` of state an administrator revoked through the service,
   `NFS4ERR_ADMIN_REVOKED` once, then `NFS4ERR_BAD_STATEID` (catches a revoked stateid flagged
   forever, R14), and after the revoked `CLOSE` the owner's `CLOSE` of its other open at the next
-  seqid, served (catches `ADMIN_REVOKED` treated as exempt, R26), a step that waits on §9 point 11;
+  seqid, served (catches `ADMIN_REVOKED` treated as exempt, R26), met once §9 point 11 landed;
   an `OPEN_DOWNGRADE` with an
   unknown `share_access` bit, under NFSv4.1 a want flag and under NFSv4.0 a want value, each
   `NFS4ERR_INVAL`, the NFSv4.1 ones with no call, then the owner's next request at the next seqid,
@@ -1201,17 +1199,23 @@ A suggestion only: one pull request per subtask works as well. PRs 1 and 2 can b
     and batch two's RFC 17 pull request changed none of them, so T9.1 keeps the rule as the RFCs
     write it and NFSv4.0's 0 is current too. Judging it as an ordinary number needs an amendment
     of RFC 14 §2.2 and RFC 21 §5.2 rule 3 and §11.4 first.
-11. **A request presenting a revoked reference advances no owner, found while building T9.2.**
-    RFC 14 §2.8 counts `ErrRevoked` among the answers that advance an owner's sequence, and R26
-    has `NFS4ERR_ADMIN_REVOKED` advance it, but RFC 14 §5.3's revoked set keeps (reference,
-    shard, principal) and no owner, so neither the step nor `Refused` can find the owner to move.
-    An administrator's revoke ends the client's owners' sequences with its state, and an owner
-    that opens again holds a new one; a numbered request of it presenting the revoked stateid
-    then leaves `Next` where it was, and a client that counted `NFS4ERR_ADMIN_REVOKED` is
-    answered `NFS4ERR_BAD_SEQID` on that owner's next request. An RFC 14 amendment is asked:
-    the revoked entry keeps the owner that numbers the requests on its state, or §2.8 exempts
-    `ErrRevoked`. Until then T9.2's `Revoked` criterion is not met, nor T9.6's step after a
-    revoked `CLOSE`.
+11. **A request presenting a revoked reference advanced no owner, found while building T9.2,
+    settled: (a).** RFC 14 §2.8 counts `ErrRevoked` among the answers that advance an owner's
+    sequence, and R26 has `NFS4ERR_ADMIN_REVOKED` advance it, but RFC 14 §5.3's revoked set kept
+    (reference, shard, principal) and no owner, so neither the step nor `Refused` could find the
+    owner to move. An administrator's revoke ends the client's owners' sequences with its state,
+    and an owner that opens again holds a new one; a numbered request of it presenting the
+    revoked stateid then left `Next` where it was, and a client that counted
+    `NFS4ERR_ADMIN_REVOKED` was answered `NFS4ERR_BAD_SEQID` on that owner's next request. The
+    options were (a) the revoked entry keeps the owner that numbers the requests on its state,
+    and (b) §2.8 exempts `ErrRevoked`, against R26. Decided 4 Dec: (a). T9.2's follow-up pull
+    request amends RFC 14 §5.3's revoked set to (reference, shard, principal, owner), the owner
+    of opens for an open, the owner of locks for a lock state and none for a grant, with a
+    pointer from §2.8; `pkg/openstate` keeps the owner when a revoke makes the entry, and moves
+    it, in sequence, for a numbered `Close`, `Downgrade`, `ConfirmOpen`, `Lock` or `Unlock`
+    presenting a revoked reference and for `Refused`, and the `decision:` at `Refused` naming
+    the gap is gone. T9.2's `Revoked` criterion and T9.6's step after a revoked `CLOSE` are met;
+    no adapter code changes, since `revoked40` answers what the service returns.
 12. **An expired credential's NFSv4.0 `OPEN`, `OPEN_CONFIRM` or `OPEN_DOWNGRADE` advances no
     owner, found while reviewing T9.6.** Their rows have role none and set no `Expired` column, so
     core refuses an expired credential with `ErrExpired`, answered `NFS4ERR_ACCESS`, before the

@@ -1066,15 +1066,25 @@ func (t *Table) revoke(ctx context.Context, c entity.ClientID, out *outbox) erro
 		t.known[c] = k
 	}
 	t.cmu.Unlock()
-	// ponytail: it scans every reference the table holds, of every client.
-	// Index references by client when a revoke is seen slow on a busy primary.
-	t.idx.Lock()
-	for k, h := range t.refs {
-		if h.client == c {
-			t.revoked[k] = revokedRef{client: c, principal: h.principal, typ: h.typ, cause: RevokedByAdmin, sessioned: h.sessioned}
-		}
+	// Each entry is made under its file's step, where the owner that numbers
+	// the requests on its state is read (RFC 14 §5.3).
+	//
+	// ponytail: it scans every reference the table holds, of every client,
+	// and steps each of c's files once per reference before releaseClient
+	// steps them again. Index references by client, and make each entry in
+	// the step that releases its state, when a revoke is seen slow on a busy
+	// primary.
+	for _, h := range t.heldBy(c) {
+		_ = t.step(h.file, func(e *entry) error {
+			t.idx.Lock()
+			defer t.idx.Unlock()
+			k := refKey{h.ref.Shard, h.ref.Token}
+			if r, ok := t.refs[k]; ok {
+				t.revoked[k] = revokedRef{client: c, principal: r.principal, owner: e.numberedBy(h.ref), typ: r.typ, cause: RevokedByAdmin, sessioned: r.sessioned}
+			}
+			return nil
+		})
 	}
-	t.idx.Unlock()
 	t.releaseClient(ctx, c, out)
 	t.unreclaim(c)
 	return nil
