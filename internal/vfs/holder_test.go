@@ -286,7 +286,7 @@ func TestAChangeThroughALockStateOrADelegation(t *testing.T) {
 		t.Errorf("another principal's size set through the lock state: %v, size %d; want NotYours and 3", err, sizeOf(h))
 	}
 
-	g, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "g", kvstore.Regular(0o600))
+	g, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "g", metadata.Regular(0o600))
 	rights := entity.ReadData | entity.WriteData | entity.ReadAttributes
 	_, err = s.SetACL(ctx, proven(s.fs.Admin.Principal, inLab), vfs.Target{H: g}, entity.ACL{Entries: []entity.ACE{
 		{Type: entity.ACEAllow, Mask: rights, Who: alice.Identity.Evidence.Principal},
