@@ -369,6 +369,7 @@ func (r *Run) sync(i int, id journal.FileID) error {
 // write writes p at off of file id through h and applies the answer to the
 // model: a write the armed fault tore is the tear's to decide.
 func (r *Run) write(h Handle, tag journal.ShareTag, id journal.FileID, off int64, p []byte, mtime int64) error {
+	before := r.m.Issued().Counter
 	v, err := h.WriteAt(r.ctx, id, off, p, mtime)
 	if mis := r.spent(); mis != nil {
 		return mis
@@ -381,6 +382,16 @@ func (r *Run) write(h Handle, tag journal.ShareTag, id journal.FileID, off int64
 			r.note = "torn"
 			return r.m.WriteTorn(tag, id, off, p, mtime, err)
 		}
+	}
+	// Each version the call drew below its own, or below the counter a refused
+	// call left, belongs to an attempt the target retried: the call draws one
+	// version per attempt and nothing draws between its steps.
+	spentTo := r.m.Issued().Counter + 1
+	if err == nil {
+		spentTo = v.Counter
+	}
+	for c := before + 1; c < spentTo; c++ {
+		r.m.WriteRefused(tag, id, off, p, mtime, version{Counter: c})
 	}
 	return r.m.WriteAt(tag, id, off, p, mtime, v, err)
 }

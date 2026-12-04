@@ -121,7 +121,8 @@ type file struct {
 
 	recs []*record
 
-	// torn are the records of writes the fault tore, no sync covered and no
+	// torn are the records of writes the fault tore, and of the pieces a
+	// refused attempt of a retried write left (WriteRefused), no sync covered and no
 	// read or count shows: the index never named them, so they stay apart
 	// from recs until a crash. Crash folds each into recs as uncertain: the
 	// tear cut the call after the bytes it landed, so the record may lie on

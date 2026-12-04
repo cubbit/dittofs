@@ -112,6 +112,11 @@ type spendOnce struct {
 	armed bool
 	// draws is how many versions the armed attempt draws before it is refused.
 	draws int
+	// prefix, when above zero, is how many bytes of the armed write the
+	// attempt appends and syncs, as a refused multi-piece write leaves its
+	// first piece on disk, before it is refused: the attempt draws its one
+	// version by that append instead of by a bare draw.
+	prefix int
 }
 
 func (x *spendOnce) Share(i int) model.Handle {
@@ -127,6 +132,19 @@ func (h spendingHandle) WriteAt(ctx context.Context, id journal.FileID, off int6
 	err = h.retry(func() error {
 		if h.x.armed {
 			h.x.armed = false
+			if h.x.prefix > 0 {
+				// A real append of the prefix, then a sync that makes it
+				// durable: a fault over the real journal. The journal's
+				// own refused write leaves the same record, unnamed by the
+				// index; here the retry that follows covers it at once.
+				if _, err := h.Handle.WriteAt(ctx, id, off, p[:h.x.prefix], mtime); err != nil {
+					return err
+				}
+				if _, err := h.Handle.Sync(ctx, id); err != nil {
+					return err
+				}
+				return &journal.NoSpaceError{Limit: journal.LimitSpare, Missing: 1, Unit: journal.UnitSegments}
+			}
 			for range max(h.x.draws, 1) {
 				if _, err := h.f.J.Draw(); err != nil {
 					return err
@@ -227,6 +245,22 @@ func (r spendingReservation) WriteAt(ctx context.Context, id journal.FileID, off
 		return err
 	})
 	return v, err
+}
+
+// A write whose first attempt appended its first piece and was then refused
+// for want of a spare leaves that piece on disk at the version the attempt
+// drew, while the retry's whole write carries a later one. A crash that loses
+// the retry and keeps the synced piece shows the piece's bytes at the burned
+// version, which the model allows: the journal appended it, though no call
+// returned it.
+func TestACrashMayKeepTheFirstPieceOfARefusedWrite(t *testing.T) {
+	x, r := spending(t)
+	x.prefix = 4
+	x.armed = true
+	steps(t, r, plainWrite, model.Step{Op: model.OpCrash}, model.Step{Op: model.OpReopen})
+	if err := r.Compare(); err != nil {
+		t.Fatalf("compare after a crash that kept a refused write's first piece: %v, want a state the crash allows", err)
+	}
 }
 
 // spending runs steps through a spendOnce over a fresh fixture journal.
