@@ -105,11 +105,3 @@
   issue: '#3596'
   message: 'the scan through the copied marker: TornTails = 1, ScanResyncs = 1, want 0 and 1'
 
-
-- test: TestDamage_BitFlipUnmark
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'Every flip of the unmark record, catalogued or scanned, makes the open drop it as corrupt, and the offloaded record before it then sets the extent''s bit again: a bit no record justifies, where RFC 28 section 3.3 clears the bit an unread unmark decided. Needs the corrupt unmark''s rule, #7288.'
-  issue: '#7288'
-  message: 'reads offloaded, want it dirty: a lost unmark record'

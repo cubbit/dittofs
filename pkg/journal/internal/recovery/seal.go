@@ -542,6 +542,17 @@ func planOpenLosses(st State, named, unsynced func(seq core.Seq, ext core.Extent
 		})
 	}
 	for _, c := range st.Tails.Corrupt {
+		// decision: a corrupt hold, unhold or stamp the catalogue named draws
+		// no reserve: it carries no content, so no piece of the plan is keyed
+		// by its seq and the Lose the draw buys appends nothing. A corrupt
+		// unmark or offloaded never reaches this list from the catalogue —
+		// the catalogue feeds those kinds on the entry's word — and a scanned
+		// corrupt header names no kind, so only a catalogue entry decides the
+		// exclusion and a scanned drop keeps its draw. Overturned by a loss
+		// event that ever answers a header-only record's seq.
+		if c.Drop.Entry.RecordOffset != 0 && headerOnlyAside(c.Drop.Entry.Kind) {
+			continue
+		}
 		l := corruptLoss(c)
 		k := pieceKey{seq: l.Seq, ext: l.Extent}
 		// The failed leg's own piece, or a record the disk already names:
@@ -568,6 +579,13 @@ func planOpenLosses(st State, named, unsynced func(seq core.Seq, ext core.Extent
 		plan = append(plan, l)
 	}
 	return plan, past
+}
+
+// headerOnlyAside reports whether k is a catalogued kind whose record carries
+// no content and whose seq no placed piece answers to: a hold, an unhold or
+// a stamp.
+func headerOnlyAside(k format.Kind) bool {
+	return k == format.KindHold || k == format.KindUnhold || k == format.KindStamp
 }
 
 // rangeIn answers whether the open counted any range of segment id.

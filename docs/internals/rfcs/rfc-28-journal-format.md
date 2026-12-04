@@ -1218,6 +1218,19 @@ before its successor existed, so it has been truncated or damaged since, and is
 reported as damaged. A torn
 footer after the seal marker is only "no footer" ([§2.4](#2.4%20The%20segment%20catalog)).
 
+**An unmark that does not verify is ruled like any other record.** A scanned
+header that fails its checksum names neither its kind nor its file, so nothing
+in it can be applied: where no later record, sync mark or seal proves it synced
+it is the torn tail above, treated as never written, and the offloaded record
+before it justifies the bit; where a proof covers it, the corruption rule above
+is the whole answer — the range counted, the segment damaged and the metadata
+reconcile owed — for an unmark as for every kind. The open **MUST NOT** clear
+the bit segment by segment: an unmark can outrank an offloaded record in a
+different segment, so a segment-local clear cannot be complete, and the reseed
+([§3.2](#3.2%20Offload%20state%20after%20recovery)) clears only a bit no ref justifies. A catalogued
+segment's unmark whose header does not verify is fed on its entry's word, as
+the catalog feeds every content kind, so the extent reads dirty.
+
 #### The response is to stop holding the extent
 
 When a record is found not to verify, the journal **MUST** remove the extents it
