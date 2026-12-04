@@ -418,21 +418,30 @@ func jbEvictor(j *journal.Journal, h *journal.Handle, id journal.FileID, done <-
 // jbEvictorStart starts jbEvictor on id and answers the func that stops it,
 // logs the loop's own count of rounds and released bytes, and reports its
 // errors, which the caller defers so the loop runs beside the whole timed
-// region.
+// region. The stop closes done and then WAITS for the loop's goroutine to
+// exit before it closes and drains errs: a round already past done's check
+// can still send what it met, and closing errs ahead of that exit would
+// have the send land on a closed channel while the round keeps using a
+// journal the timed region is otherwise done with.
 func jbEvictorStart(b *testing.B, j *journal.Journal, h *journal.Handle, id journal.FileID, repackEvery int) (stop func()) {
 	b.Helper()
 
 	done, errs := make(chan struct{}), make(chan error, 16)
 	notes := make(chan string, 1)
-	go jbEvictor(j, h, id, done, repackEvery, errs, notes)
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		jbEvictor(j, h, id, done, repackEvery, errs, notes)
+	}()
 	return func() {
 		close(done)
+		<-exited
 		close(errs)
 		for err := range errs {
 			b.Errorf("bench: the eviction loop: %v", err)
 		}
-		// The loop's goroutine answers once its present round or poll
-		// returns, so the note is waited for, briefly.
+		// The loop's goroutine answered its exit above, so its note is
+		// already sent; the wait below is a backstop only.
 		select {
 		case note := <-notes:
 			b.Logf("bench: the eviction loop stopped: %s", note)
