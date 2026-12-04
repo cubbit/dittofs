@@ -157,6 +157,12 @@ func jbBase(b *testing.B) string {
 	if err := benchdir.Refusal(root); err != nil {
 		b.Fatalf("bench: %s: %v", benchDirEnv, err)
 	}
+	// Runs against one bench root must be serialised (the run lock does this
+	// where one is taken): the sweep would take a concurrent run's own
+	// directory with the stale ones.
+	if err := benchdir.SweepStaleOnce(root); err != nil {
+		b.Fatalf("bench: sweep stale %s* directories under %s: %v", benchdir.StalePrefix, benchDirEnv, err)
+	}
 	jbPrintBox(b, root)
 
 	dir, err := os.MkdirTemp(root, "journal-bench-")
@@ -292,18 +298,35 @@ type jbJournal struct {
 	b    *testing.B
 	h    *journal.Handle
 	pool journaltest.SparesWait
-	// files names writer w's file; nil is journaltest.File(w).
+	// files names writer w's file; nil is the jbFiles table.
 	files []journal.FileID
 	// refused counts the writes the journal refused for want of a spare,
 	// each retried; nil counts nothing.
 	refused *atomic.Int64
 }
 
+// jbMaxWriters is the most writers or files any row runs on one journal at
+// once: J2's widest scaling row.
+const jbMaxWriters = 64
+
+// jbFiles holds writer w's ID, computed once before any timer. A row's nil
+// files must not pay journaltest.File per timed write or sync: it formats a
+// string on every call, a cost the raw twin — whose files are opened once —
+// never pays, so the row's journal side carried it. A row wider than the
+// table fails on its index, loudly, rather than carrying the cost again.
+var jbFiles = func() []journal.FileID {
+	f := make([]journal.FileID, jbMaxWriters)
+	for w := range f {
+		f[w] = journaltest.File(w)
+	}
+	return f
+}()
+
 func (s jbJournal) file(w int) journal.FileID {
 	if s.files != nil {
 		return s.files[w]
 	}
-	return journaltest.File(w)
+	return jbFiles[w]
 }
 
 // jbJournalOpen builds the journal sink, handle and pool wait together.
