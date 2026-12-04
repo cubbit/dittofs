@@ -1996,9 +1996,10 @@ with every result.
 
 **Suites.** §7.1's rows against the in-memory store and §7.3's codec tests run in `unit`, and every
 §7.1 row whose setting the local emulator holds runs against it under §7.2's fault transport in
-`integration`. No suite runs yet the nightly pass against each production service, the
-per-service lab rows, §7.5's benchmarks or fuzzing past the seed corpus; the codec's fuzz targets
-join the shared nightly fuzz suite once the carver's plan registers it.
+`integration`. `remote-service` runs §7.1's rows and the real-bucket rows against one production
+service, by hand, with that service's credentials. `remote-bench` runs §7.5's benchmarks against
+the local emulator after each merge. `fuzz` fuzzes the codec's and the store's decoders nightly,
+past the seed corpus. No suite runs yet the nightly pass against each production service.
 
 ## 8. Decisions and open questions
 

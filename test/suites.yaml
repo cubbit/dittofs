@@ -189,13 +189,19 @@ suites:
       - go test -run=^$ -fuzz=^FuzzReferenceBounds$ -fuzztime=10m ./pkg/carver/internal/carvetest/
       - go test -run=^$ -fuzz=^FuzzLZ4Decode$ -fuzztime=10m ./pkg/transform/compress/lz4/
       - go test -run=^$ -fuzz=^FuzzZstdDecode$ -fuzztime=10m ./pkg/transform/compress/zstd/
+      # Each remote target is listed first, so a renamed one fails its line rather than fuzzing nothing.
+      - { sh: 'go test -list "^FuzzGet$" ./pkg/remote/codec/ | grep -qx FuzzGet' }
       - go test -run=^$ -fuzz=^FuzzGet$ -fuzztime=10m ./pkg/remote/codec/
+      - { sh: 'go test -list "^FuzzHeader$" ./pkg/remote/codec/ | grep -qx FuzzHeader' }
+      - go test -run=^$ -fuzz=^FuzzHeader$ -fuzztime=10m ./pkg/remote/codec/
+      - { sh: 'go test -list "^FuzzContentRange$" ./pkg/remote/s3/ | grep -qx FuzzContentRange' }
+      - go test -run=^$ -fuzz=^FuzzContentRange$ -fuzztime=10m ./pkg/remote/s3/
       - go test -run=^$ -fuzz=^FuzzJournal$ -fuzztime=10m -fuzzminimizetime=0 ./pkg/journal/
       - go test -run=^$ -fuzz=^FuzzAESGCMDecode$ -fuzztime=10m ./pkg/transform/encrypt/aesgcm/
       - go test -run=^$ -fuzz=^FuzzKeyRecordRow$ -fuzztime=10m ./pkg/metadata/
       - go test -run=^$ -fuzz=^FuzzKeysObject$ -fuzztime=10m ./pkg/transform/keys/provider/
       - { sh: 'fs=$(git ls-files -o --exclude-standard -- ":(glob)**/testdata/fuzz/**") || exit 1; test -n "$fs" || exit 0; printf "%s\n" "$fs" | while IFS= read -r f; do mkdir -p {out}/"$(dirname "$f")" && cp "$f" {out}/"$f" || exit 1; done' }
-    timeout: { test: 85m, cell: 90m }
+    timeout: { test: 105m, cell: 110m }
   # The journal's conformance checks, behind their own tag: they fail until the journal they
   # check is written, and each failure is a known one, so the unit suite would turn red on them.
   journal-conformance:
