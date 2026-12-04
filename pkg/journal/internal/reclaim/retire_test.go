@@ -822,6 +822,11 @@ func TestClassFlightRefusesTheMatesHandOver(t *testing.T) {
 	waitCond(t, 2*time.Second, "the worker's first pass over the two candidates", func() bool {
 		return claims.Load() >= 2
 	})
+	// The claim is recorded before the hand-over's Enqueue, so the claim's
+	// wait does not cover the call the assertion counts: this wait does.
+	waitCond(t, 2*time.Second, "the handed-over source's Enqueue to be recorded", func() bool {
+		return exec.count() >= 1
+	})
 	if got := exec.count(); got != 1 {
 		t.Fatalf("Enqueue called %d times over one class's two placements, want 1: one hand-over per class while the first is in flight", got)
 	}
