@@ -1,5 +1,9 @@
-# pjdfstest's known failures against the v2 node, each as a run showed it. Only the NFSv3 cell
-# on the badger profile runs; the NFSv4 cells' entries are written when those cells first run.
+# pjdfstest's known failures against the v2 node, each as a run showed it. The badger profile's
+# cells run at NFSv3, v4.0 and v4.1, and each entry's where names the versions it fails at.
+# RFC 21 §13's "Tests expected to fail" names no pjdfstest test, so no entry cites it: each
+# cites the section whose decision fails it, or is planned and names its issue, a defect's own
+# or the open issue of the RFC 21 epic whose area fails, or epic 16's, #6959, when that epic is
+# closed or no epic owns the area; the burn-down replaces it with a defect's own when it files one.
 # Each message is part of the suite's line for one failing case of the file. An entry excuses
 # its file while any case fails with that text, so a second case failing the same way is not
 # seen; a file that passes fails the run until its entry is removed.
