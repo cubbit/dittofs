@@ -56,7 +56,7 @@ func BenchmarkSteadyLoad(b *testing.B) {
 
 		for w := range steadyPool {
 			g.Go(func() error {
-				name := remote.Name{0: 3, 1: byte(w)}
+				name := remote.Name{0: byte(w)}
 				for {
 					if err := r.s.Put(ctx, name, bytes.NewReader(body), steadyBlock, sum); err != nil {
 						return steadyErr(window, "put", w, err)
@@ -94,7 +94,7 @@ func BenchmarkSteadyLoad(b *testing.B) {
 		ctx := b.Context()
 
 		for w := range steadyPool {
-			if err := r.s.Put(ctx, remote.Name{0: 4, 1: byte(w)}, bytes.NewReader(body), steadyBlock, sum); err != nil {
+			if err := r.s.Put(ctx, remote.Name{0: byte(w)}, bytes.NewReader(body), steadyBlock, sum); err != nil {
 				b.Fatalf("putting worker %d's block: %v", w, err)
 			}
 		}
@@ -111,7 +111,7 @@ func BenchmarkSteadyLoad(b *testing.B) {
 
 			for w := range steadyPool {
 				g.Go(func() error {
-					rc, _, err := r.s.Get(ctx, remote.Name{0: 4, 1: byte(w)}, remote.Range{})
+					rc, _, err := r.s.Get(ctx, remote.Name{0: byte(w)}, remote.Range{})
 					held.Done()
 
 					if err == nil {

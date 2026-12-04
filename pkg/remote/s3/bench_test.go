@@ -266,7 +266,7 @@ func BenchmarkPut(b *testing.B) {
 			b.Run(fmt.Sprintf("block=%s/workers=%d/impl=%s", sizeName(benchBlock), workers, impl), func(b *testing.B) {
 				b.SetBytes(benchBlock)
 				r.run(b, workers, func(ctx context.Context, w int) error {
-					name := remote.Name{0: 1, 1: byte(w)}
+					name := remote.Name{0: byte(w)}
 					if impl == "raw" {
 						return r.rawPut(ctx, r.s.blockKey(name), body, sum)
 					}
@@ -286,7 +286,7 @@ func BenchmarkGet(b *testing.B) {
 	r := newBenchRig(b, benchLimit, 0)
 
 	body := randomBytes(benchBlock)
-	name := remote.Name{0: 2}
+	name := remote.Name{}
 	if err := r.s.Put(b.Context(), name, bytes.NewReader(body), benchBlock, r.sum(body)); err != nil {
 		b.Fatalf("putting the block the gets read: %v", err)
 	}
