@@ -643,8 +643,20 @@ suites:
     format: junit
     cmd: "{tools}/pynfs/bin/pynfs-4.{minor} {server}:{nfs-port}/export --minorversion {minor} --security sys --uid 0 --gid 0 --rundeps --maketree --xml {out}/junit.xml {names}"
     names: all                          # what {names} holds when a run names no tests
-    matrix: { profile: [badger-s3], minor: ["0", "1"] }
-    fixture: { profile: "{profile}", nfs: export, squash: none, lease: 30s, users: [1] }   # uid 1 is pynfs's second client
+    # decision: badger is here though conformance runs the production profile, badger-s3, alone:
+    # the server dt starts serves no S3 profile yet, so badger is the one profile a cell can run
+    # on. Drop badger once a badger-s3 cell runs.
+    matrix: { profile: [badger, badger-s3], minor: ["0", "1"] }
+    # uid 1 is pynfs's second client; ACL5 and ACL10 set an ACL naming uids 123 and 10000 to
+    # 10019, and an owner no user record holds is refused. The node's lease is 90 s, which it
+    # takes no setting for.
+    fixture:
+      profile: "{profile}"
+      nfs: export
+      squash: none
+      users: [1, 123,
+              10000, 10001, 10002, 10003, 10004, 10005, 10006, 10007, 10008, 10009,
+              10010, 10011, 10012, 10013, 10014, 10015, 10016, 10017, 10018, 10019]
     known: test/nfs-conformance/pynfs/known.yaml
     tier: pr
     needs: [linux]

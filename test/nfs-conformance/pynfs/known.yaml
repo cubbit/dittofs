@@ -1,74 +1,59 @@
-- test: WRT18
-  status: fail
+# pynfs's known failures and expected skips against the v2 node, at minor versions 0 and 1.
+# Each entry RFC 21 §13 lists in "Tests expected to fail" is wontfix and cites the section
+# whose decision fails it. Every other failure of a v2 run is planned, and names the open
+# issue of the RFC 21 epic whose area fails, or epic 16's, #6959, when that epic is closed or
+# no epic owns the area; the burn-down replaces it with a defect's own issue when it files one.
+# The skips pynfs makes itself come from its source at the pinned commit: the tests whose
+# flags the run's selection, all, doesn't name, and those whose dependency fails.
+# RFC 21 §13 "Tests expected to fail", by name, each citing the section whose decision fails it.
+- test: DELEG*
+  status: skip
   fix: wontfix
   category: feature
-  reason: write-session freeze deliberately holds ctime, so change cannot advance
+  reason: 'No delegations to NFSv4.0 clients (RFC 21 §5.3). pynfs omits them today: their flags (delegations, writedelegations) don''t include all, which the run selects.'
   where: {minor: ["0"]}
 - test: DELEG24
   status: fail
   fix: wontfix
-  category: proto
-  reason: 'knfsd fails this too: needs FATTR4_OPEN_ARGUMENTS (v4.2)'
+  category: feature
+  reason: 'No CB_GETATTR and no open_arguments attribute (RFC 21 §5.3).'
   where: {minor: ["1"]}
 - test: DELEG25
   status: fail
   fix: wontfix
-  category: proto
-  reason: 'knfsd fails this too: needs FATTR4_OPEN_ARGUMENTS (v4.2)'
+  category: feature
+  reason: 'No CB_GETATTR and no open_arguments attribute (RFC 21 §5.3).'
   where: {minor: ["1"]}
-# The skips the runs give that no row of the Markdown list holds.
-- test: DELEG*
-  status: skip
-  fix: planned
-  category: env
-  reason: 'pynfs omits it: the delegation tests'' flags (delegations or writedelegations) don''t include all, which the run selects'
-  issue: '#2996'
-  where: {minor: ["0"]}
-- test: REBT*
-  status: skip
-  fix: planned
-  category: env
-  reason: 'pynfs omits it: the reboot tests'' flags (reboot) don''t include all, which the run selects; each needs the server restarted while it runs'
-  issue: '#2996'
-- test: LOCK18
-  status: skip
-  fix: planned
-  category: env
-  reason: 'pynfs omits it: the blocking-lock fairness tests'' flags (fairlocks) don''t include all, which the run selects'
-  issue: '#2996'
-  where: {minor: ["0"]}
-- test: LOCK19
-  status: skip
-  fix: planned
-  category: env
-  reason: 'pynfs omits it: the blocking-lock fairness tests'' flags (fairlocks) don''t include all, which the run selects'
-  issue: '#2996'
-  where: {minor: ["0"]}
-- test: LOCK21
-  status: skip
-  fix: planned
-  category: env
-  reason: 'pynfs omits it: the blocking-lock fairness tests'' flags (fairlocks) don''t include all, which the run selects'
-  issue: '#2996'
-  where: {minor: ["0"]}
-- test: LOCK22
-  status: skip
-  fix: planned
-  category: env
-  reason: 'pynfs omits it: the blocking-lock fairness tests'' flags (fairlocks) don''t include all, which the run selects'
-  issue: '#2996'
-  where: {minor: ["0"]}
-- test: FSLOC*
+- test: COUR1
   status: skip
   fix: wontfix
   category: feature
-  reason: 'pynfs omits it: the fs_locations tests'' flags (fslocations) don''t include all, which the run selects; DittoFS has no fs_locations referrals'
-  where: {minor: ["0"]}
+  reason: 'No courtesy clients (RFC 21 §5.1): the client''s lease expires with no conflicting client, and its lock is then used. pynfs omits it: its flags (courteous) don''t include all, which the run selects.'
+  where: {minor: ["1"]}
+- test: EID50
+  status: skip
+  fix: wontfix
+  category: feature
+  reason: 'SP4_SSV refused (RFC 21 §3.3). pynfs omits it: its flags (exchange_id) don''t include all, which the run selects.'
+  where: {minor: ["1"]}
+# The skips pynfs makes itself: the tests the run does not select, and those whose dependency fails.
+- test: REBT*
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: the reboot tests'' flags (reboot) don''t include all, which the run selects; each needs the server restarted while it runs, and no suite runs them yet (RFC 21 §13, suites)'
+  where: {minor: ["0", "1"]}
 - test: GSS*
   status: skip
   fix: wontfix
   category: env
   reason: 'pynfs omits it: its dependency _using_gss fails, as the run uses --security sys'
+  where: {minor: ["0"]}
+- test: FSLOC*
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: the fs_locations tests'' flags (fslocations) don''t include all, which the run selects'
   where: {minor: ["0"]}
 - test: SPOOF*
   status: skip
@@ -76,18 +61,125 @@
   category: env
   reason: 'pynfs omits it: the user spoofing tests'' flags (spoof) don''t include all, which the run selects'
   where: {minor: ["0"]}
+- test: ALLOC*
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it at minor version 1: the ALLOCATE tests are NFSv4.2 tests'
+  where: {minor: ["1"]}
+- test: XATT*
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it at minor version 1: the extended attribute tests are NFSv4.2 tests'
+  where: {minor: ["1"]}
+- test: BLOCK*
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: the pNFS block layout tests'' flags (block) don''t include all, which the run selects'
+  where: {minor: ["1"]}
+- test: FF*
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: the pNFS flexfile layout tests'' flags (flex) don''t include all, which the run selects'
+  where: {minor: ["1"]}
+- test: GETLAYOUT*
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: the LAYOUTGET tests'' flags (pnfs, or none) don''t include all, which the run selects'
+  where: {minor: ["1"]}
+- test: LAYOUTRET*
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: the LAYOUTRETURN tests'' flags (pnfs) don''t include all, which the run selects'
+  where: {minor: ["1"]}
+- test: DSESS900?
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: the DESTROY_SESSION 900x tests'' flags (destroy_session, some with ganesha) don''t include all, which the run selects'
+  where: {minor: ["1"]}
+- test: CALLBACK1
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: its flags (callback) don''t include all, which the run selects'
+  where: {minor: ["1"]}
 - test: CIDCF2
   status: skip
   fix: wontfix
   category: env
   reason: 'pynfs omits it: its flags (ganesha) don''t include all, which the run selects'
   where: {minor: ["0"]}
+- test: COMP3
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: its flags (compound, ganesha, utf8) don''t include all, which the run selects'
+- test: COPY5
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: its flags (copy) don''t include all, which the run selects'
+  where: {minor: ["1"]}
+- test: COUR7
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: its flags (courteous) don''t include all, which the run selects'
+  where: {minor: ["1"]}
+- test: CSESS20
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: its flags (ganesha) don''t include all, which the run selects'
+  where: {minor: ["1"]}
+- test: CSESS21
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: its flags (ganesha) don''t include all, which the run selects'
+  where: {minor: ["1"]}
+- test: CSID7
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: its flags (currentstateid, pnfs) don''t include all, which the run selects'
+  where: {minor: ["1"]}
+- test: GETDINFO1
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: its flags (pnfs) don''t include all, which the run selects'
+  where: {minor: ["1"]}
+- test: GETDLIST1
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: its flags (pnfs) don''t include all, which the run selects'
+  where: {minor: ["1"]}
+- test: LAYOUTCOMMIT1
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: its flags (pnfs) don''t include all, which the run selects'
+  where: {minor: ["1"]}
 - test: LINK8
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (link, utf8, ganesha) don''t include all, which the run selects'
+  reason: 'pynfs omits it: its flags (ganesha, link, utf8) don''t include all, which the run selects'
   where: {minor: ["0"]}
+- test: LKPP4
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: its flags (special) don''t include all, which the run selects'
+  where: {minor: ["1"]}
 - test: LKU6c
   status: skip
   fix: wontfix
@@ -106,6 +198,30 @@
   category: env
   reason: 'pynfs omits it: its flags (ganesha) don''t include all, which the run selects'
   where: {minor: ["0"]}
+- test: LOCK18
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: its flags (fairlocks) don''t include all, which the run selects'
+  where: {minor: ["0"]}
+- test: LOCK19
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: its flags (fairlocks) don''t include all, which the run selects'
+  where: {minor: ["0"]}
+- test: LOCK21
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: its flags (fairlocks) don''t include all, which the run selects'
+  where: {minor: ["0"]}
+- test: LOCK22
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: its flags (fairlocks) don''t include all, which the run selects'
+  where: {minor: ["0"]}
 - test: LOCK8c
   status: skip
   fix: wontfix
@@ -116,7 +232,7 @@
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (lookup, utf8, ganesha) don''t include all, which the run selects'
+  reason: 'pynfs omits it: its flags (ganesha, lookup, utf8) don''t include all, which the run selects'
   where: {minor: ["0"]}
 - test: LOOKP5
   status: skip
@@ -128,19 +244,19 @@
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (special, ganesha) don''t include all, which the run selects'
+  reason: 'pynfs omits it: its flags (ganesha, special) don''t include all, which the run selects'
   where: {minor: ["0"]}
 - test: OPEN13
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (open, utf8, ganesha) don''t include all, which the run selects'
+  reason: 'pynfs omits it: its flags (ganesha, open, utf8) don''t include all, which the run selects'
   where: {minor: ["0"]}
 - test: PUTFH3
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (putfh, ganesha) don''t include all, which the run selects'
+  reason: 'pynfs omits it: its flags (ganesha, putfh) don''t include all, which the run selects'
   where: {minor: ["0"]}
 - test: RD12
   status: skip
@@ -170,8 +286,18 @@
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (remove, utf8, ganesha) don''t include all, which the run selects'
+  reason: 'pynfs omits it: its flags (ganesha, remove, utf8) don''t include all, which the run selects'
   where: {minor: ["0"]}
+- test: RNM8
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: its flags (ganesha, rename, utf8) don''t include all, which the run selects'
+- test: RNM9
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: its flags (ganesha, rename, utf8) don''t include all, which the run selects'
 - test: SATT1a
   status: skip
   fix: wontfix
@@ -182,25 +308,25 @@
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (setattr, socketall, ganesha) don''t include all, which the run selects'
+  reason: 'pynfs omits it: its flags (ganesha, setattr, socketall) don''t include all, which the run selects'
   where: {minor: ["0"]}
 - test: SATT9
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (setattr, utf8, ganesha) don''t include all, which the run selects'
+  reason: 'pynfs omits it: its flags (ganesha, setattr, utf8) don''t include all, which the run selects'
   where: {minor: ["0"]}
 - test: SEC6
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (secinfo, utf8, ganesha) don''t include all, which the run selects'
+  reason: 'pynfs omits it: its flags (ganesha, secinfo, utf8) don''t include all, which the run selects'
   where: {minor: ["0"]}
 - test: SEC7
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (secinfo, gss) don''t include all, which the run selects'
+  reason: 'pynfs omits it: its flags (gss, secinfo) don''t include all, which the run selects'
   where: {minor: ["0"]}
 - test: WRT10g
   status: skip
@@ -212,140 +338,11 @@
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (write, ganesha) don''t include all, which the run selects'
+  reason: 'pynfs omits it: its flags (ganesha, write) don''t include all, which the run selects'
   where: {minor: ["0"]}
 - test: WRT17
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (write, ganesha) don''t include all, which the run selects'
+  reason: 'pynfs omits it: its flags (ganesha, write) don''t include all, which the run selects'
   where: {minor: ["0"]}
-- test: COMP3
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: its flags (compound, utf8, ganesha) don''t include all, which the run selects'
-- test: RNM8
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: its flags (rename, utf8, ganesha) don''t include all, which the run selects'
-- test: RNM9
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: its flags (rename, utf8, ganesha) don''t include all, which the run selects'
-- test: ALLOC*
-  status: skip
-  fix: wontfix
-  category: proto
-  reason: 'pynfs omits it at minor version 1: the ALLOCATE tests are NFSv4.2 tests'
-  where: {minor: ["1"]}
-- test: XATT*
-  status: skip
-  fix: wontfix
-  category: proto
-  reason: 'pynfs omits it at minor version 1: the extended attribute tests are NFSv4.2 tests'
-  where: {minor: ["1"]}
-- test: BLOCK*
-  status: skip
-  fix: wontfix
-  category: feature
-  reason: 'pynfs omits it: the pNFS block layout tests'' flags (block) don''t include all, which the run selects; DittoFS serves no pNFS layouts'
-  where: {minor: ["1"]}
-- test: FF*
-  status: skip
-  fix: wontfix
-  category: feature
-  reason: 'pynfs omits it: the pNFS flexfile layout tests'' flags (flex) don''t include all, which the run selects; DittoFS serves no pNFS layouts'
-  where: {minor: ["1"]}
-- test: GETLAYOUT*
-  status: skip
-  fix: wontfix
-  category: feature
-  reason: 'pynfs omits it: the LAYOUTGET tests'' flags (pnfs, or none) don''t include all, which the run selects; DittoFS serves no pNFS layouts'
-  where: {minor: ["1"]}
-- test: LAYOUTRET*
-  status: skip
-  fix: wontfix
-  category: feature
-  reason: 'pynfs omits it: the LAYOUTRETURN tests'' flags (pnfs) don''t include all, which the run selects; DittoFS serves no pNFS layouts'
-  where: {minor: ["1"]}
-- test: CSID7
-  status: skip
-  fix: wontfix
-  category: feature
-  reason: 'pynfs omits it: its flags (currentstateid, pnfs) don''t include all, which the run selects; DittoFS serves no pNFS layouts'
-  where: {minor: ["1"]}
-- test: GETDINFO1
-  status: skip
-  fix: wontfix
-  category: feature
-  reason: 'pynfs omits it: its flags (pnfs) don''t include all, which the run selects; DittoFS serves no pNFS layouts'
-  where: {minor: ["1"]}
-- test: GETDLIST1
-  status: skip
-  fix: wontfix
-  category: feature
-  reason: 'pynfs omits it: its flags (pnfs) don''t include all, which the run selects; DittoFS serves no pNFS layouts'
-  where: {minor: ["1"]}
-- test: LAYOUTCOMMIT1
-  status: skip
-  fix: wontfix
-  category: feature
-  reason: 'pynfs omits it: its flags (pnfs) don''t include all, which the run selects; DittoFS serves no pNFS layouts'
-  where: {minor: ["1"]}
-- test: DSESS900?
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: the DESTROY_SESSION 900x tests'' flags (destroy_session, some with ganesha) don''t include all, which the run selects'
-  where: {minor: ["1"]}
-- test: CALLBACK1
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: its flags (callback) don''t include all, which the run selects'
-  where: {minor: ["1"]}
-- test: COPY5
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: its flags (copy) don''t include all, which the run selects'
-  where: {minor: ["1"]}
-- test: COUR1
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: its flags (courteous) don''t include all, which the run selects'
-  where: {minor: ["1"]}
-- test: COUR7
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: its flags (courteous) don''t include all, which the run selects'
-  where: {minor: ["1"]}
-- test: CSESS20
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: its flags (ganesha) don''t include all, which the run selects'
-  where: {minor: ["1"]}
-- test: CSESS21
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: its flags (ganesha) don''t include all, which the run selects'
-  where: {minor: ["1"]}
-- test: EID50
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: its flags (exchange_id) don''t include all, which the run selects'
-  where: {minor: ["1"]}
-- test: LKPP4
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: its flags (special) don''t include all, which the run selects'
-  where: {minor: ["1"]}
