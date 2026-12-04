@@ -121,7 +121,9 @@ type Clients interface {
 	// record (expired as the timer would), and a record holding another ID or
 	// Boot answer ErrStaleClient; another principal, or a caller that does not
 	// prove a protected record's owner, ErrClientInUse, checked before the ID
-	// and the Boot.
+	// and the Boot. On a record without Protect another principal is refused
+	// only when c.HeldID is not the record's ID: one holding it is admitted
+	// as the owner is.
 	//
 	// A client whose Recovery is notice, read by that and never by its
 	// protocol, adopts its first state: under a zero Boot it gets its name's
@@ -492,12 +494,20 @@ func (t *Table) connect(
 	}
 
 	rebind := rebinds(*rec, p)
+	// decision: a rebind that holds an unprotected record's ID is admitted
+	// from any principal, since NFSv4.1 enforces no state protection without
+	// it (RFC 8881 §18.35.3, §18.36.4, §18.34.3); it reaches the client's
+	// sessions and back channel, never another principal's open or lock state.
+	// A proposal and a confirm still compare principals. Compare on every
+	// rebind again if a two-step protocol is served whose rebind checks the
+	// principal without protection.
+	holds := rebind && found && !cur.Protect && cur.ID == held
 	switch {
 	case err != nil:
 		return nil, err
 	case rebind && !found:
 		return ended, ErrStaleClient // no record, or its lease lapsed: nothing is created
-	case found && (refuses(cur, rec.Owner) || cur.Protect && !proved):
+	case found && (refuses(cur, rec.Owner) && !holds || cur.Protect && !proved):
 		// the second term catches a record protected between the proposal and now
 		return nil, ErrClientInUse
 	case rebind && (cur.ID != held || cur.Boot != rec.Boot):
