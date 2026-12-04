@@ -391,8 +391,10 @@ func rewritten(t *testing.T, rn *adaptertest.Runner, cl vfs.ClientID) []byte {
 
 // A client that asked for machine credential protection is served no
 // CREATE_SESSION, new or replayed, for a caller that does not prove the machine
-// or is not the principal that made the client: the refusal carries no stored
-// reply, and nothing is bound, called or written.
+// or is not the principal that made the client: the refusal is
+// NFS4ERR_CLID_INUSE with no stored reply, and nothing is bound, called or
+// written (RFC 21 section 3.5). The owner's at the next sequence ID then gets a
+// new session.
 func TestCreateSessionReplayOfProtectedClientRefused(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	n := newNode(t, rn, 7)
@@ -416,8 +418,8 @@ func TestCreateSessionReplayOfProtectedClientRefused(t *testing.T) {
 				r, _, bound := onNewConn(call)
 
 				got := n.createOn(t, r, a, refuse)
-				if len(got) != headLen || status(got) != statusAccess {
-					t.Errorf("answered %x, want status %d alone", got, statusAccess)
+				if len(got) != headLen || status(got) != statusInUse {
+					t.Errorf("answered %x, want status %d alone", got, statusInUse)
 				}
 
 				if ids := bound.IDs(); len(ids) != 0 {
@@ -444,6 +446,15 @@ func TestCreateSessionReplayOfProtectedClientRefused(t *testing.T) {
 		}
 	}
 
-	// the owner proved is still served its replay
+	// the owner proved is still served its replay, and a new session at the
+	// sequence ID the others were refused
 	wantCreated(t, n.create(t, owner, backAsk(cl, seq), connectOnly))
+
+	next := n.create(t, owner, backAsk(cl, seq+1), backBuilds)
+	wantCreated(t, next)
+
+	if sess, ok := n.sessions.Get(sessionOf(next)); !ok || sess.Client != cl {
+		t.Errorf("the owner's CREATE_SESSION at %d holds session %v (%v), want a new one of %v",
+			seq+1, sess, ok, cl)
+	}
 }

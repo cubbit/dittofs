@@ -988,6 +988,33 @@ func TestSecInfoAtAMountRunsTheClientRules(t *testing.T) {
 	}
 }
 
+// SecInfo on a pseudo directory above two shares leaves out the flavours of
+// the one whose client rules refuse the caller and still lists the other's;
+// a caller both admit gets both shares' flavours (RFC 21 §7.4).
+func TestSecInfoAboveTwoSharesLeavesOutTheOneRefusingTheClient(t *testing.T) {
+	s := newShares(t, nil, nil)
+	ctx := t.Context()
+	s.mountShare(t, entity.Share{Name: "open", Path: "/lab/open"}, entity.ExportPolicy{Flavors: []entity.AuthFlavor{entity.FlavorKerberos}})
+	s.mountShare(t, entity.Share{Name: "closed", Path: "/lab/closed"}, entity.ExportPolicy{Flavors: []entity.AuthFlavor{entity.FlavorSys},
+		Clients: []entity.ClientRule{{Match: entity.ClientMatch{CIDR: netip.MustParsePrefix("10.0.0.0/8")}, Access: entity.AccessReadWrite}}})
+	krb := []vfs.AuthFlavor{vfs.FlavorKrb5p, vfs.FlavorKrb5i, vfs.FlavorKrb5}
+	for _, c := range []struct {
+		what string
+		at   netip.Addr
+		want []vfs.AuthFlavor
+	}{
+		{"a client the closed share's rules refuse", outside, krb},
+		{"a client both shares admit", inLab, append([]vfs.AuthFlavor{vfs.FlavorSys}, krb...)},
+	} {
+		call := proven(s.fs.Admin.Principal, c.at)
+		root, _, err := s.Root(ctx, call, vfs.ShareRef{})
+		s.must(t, err)
+		if got, err := s.SecInfo(ctx, call, root, []byte("lab")); err != nil || !sameSet(got, c.want) {
+			t.Errorf(`SecInfo of "lab" for %s: %v, %v; want %v in any order`, c.what, got, err, c.want)
+		}
+	}
+}
+
 // A cursor past every entry of a pseudo directory lists nothing, the last
 // cursor a uint64 holds included.
 func TestAPseudoCursorPastTheEndListsNothing(t *testing.T) {

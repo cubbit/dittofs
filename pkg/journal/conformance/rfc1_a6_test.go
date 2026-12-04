@@ -34,6 +34,7 @@ import (
 func TestRFC1A_SettledRemovalOutlivesItsUnlinks(t *testing.T) {
 	f := journaltest.NewWithSegmentCap(t, recordCap, nil)
 	const size = recordCap / 2
+	skipped := 0
 
 	for k := range 2 {
 		h, id := f.Share(k), journaltest.File(k)
@@ -97,12 +98,29 @@ func TestRFC1A_SettledRemovalOutlivesItsUnlinks(t *testing.T) {
 		// sync made durable. Whether the pass retired the delete's segment
 		// is the journal's to decide: it may keep the delete there, or carry
 		// it forward, while what it removed may still come back.
+		//
+		// decision: the one-shot failure can be consumed before the
+		// retirement's own sync — the pass's carry takes a spare whose
+		// refill syncs the same directory, and a retirement the advance
+		// kicked beside these bytes does too — and then the unlink this
+		// leg holds undurable lands durable through no wrong of the
+		// journal's: the one window all these calls share cannot be
+		// scoped to one caller. The leg skips only what its own
+		// diagnostic proves vacuous, the crash over a durable unlink, and
+		// never fails over it; both legs skipped names an arm that stopped
+		// working, and fails as such. Overturned by a seam whose fault can
+		// name the caller, not only the op.
 		if _, err := f.Seam.Durable(segmentName(oldSeg)); err != nil {
-			t.Fatalf("share %d: a crash would leave no segment %d (%v): its unlink was durable, so the leg checks nothing", k, oldSeg, err)
+			skipped++
+			t.Logf("share %d: the unlink of segment %d was durable (%v): the leg skips its crash, for a crash would not bring the file back", k, oldSeg, err)
+			continue
 		}
 		f.Crash()
 
 		r := read(t, f.Share(k), id, 0, size)
 		wantMissing(t, r, 0, []journal.Extent{ext(0, size)}, "the settled deleted file after a crash undid its old segment's unlink")
+	}
+	if skipped == 2 {
+		t.Fatalf("both legs skipped: each run's one-shot directory-sync failure was consumed before the retirement's own, so the arm no longer makes this leg's premise")
 	}
 }

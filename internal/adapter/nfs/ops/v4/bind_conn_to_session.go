@@ -131,7 +131,12 @@ func (h *Handlers) BindConnToSession(
 	}
 
 	if wantBack {
-		sess.Back.Bind(r.Conn)
+		// A connection with no state of its own carries no allocator for a
+		// callback's XIDs, so it binds no back channel: the session is
+		// answered the same as one it does not hold.
+		if st.Bound == nil || !sess.Back.Bind(r.Conn, st.Bound) {
+			return bindConnToSessionRes{}, errBadSession
+		}
 
 		if err := h.register(ctx, r.Call, sess); err != nil {
 			sess.Back.Unbind(r.Conn)

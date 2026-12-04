@@ -49,16 +49,18 @@ DittoFS separates the two. A single server process:
 - Keeps file content in an on-disk **journal** on the node's own devices.
 - Runs **entirely in userspace**: no FUSE, no kernel modules, no special privileges.
 
-> **This version is a rebuild (v2), in progress.** It serves no NFS or SMB yet, so a
-> share cannot be mounted, and has no remote (S3) store wired yet. The protocol rows in
-> [Features](#features) describe the released server. The [Quick Start](#quick-start)
-> shows what runs today.
+> **This version is a rebuild (v2), in progress.** It serves NFS (v3, v4.0, v4.1 and
+> v4.2) once the NFS adapter is enabled; SMB has no file operations yet, and no remote
+> (S3) store is wired, so file content stays in the node's journal. The protocol rows in
+> [Features](#features) describe the released server: on this version NFS has no
+> embedded portmapper, so a mount names `mountport=`, and offers no delegations. The
+> [Quick Start](#quick-start) shows what runs today.
 
 Two programs drive it:
 
 | Program | Role |
 |---------|------|
-| **`dfs`** | The server. `dfs init` creates an installation; `dfs start` runs its node in the foreground: the management API and, once they are served, the NFS and SMB adapters. |
+| **`dfs`** | The server. `dfs init` creates an installation; `dfs start` runs its node in the foreground: the management API and the adapters enabled through it, NFS today (SMB has no file operations yet). |
 | **`dfsctl`** | The client of the management API. It manages users, groups, shares, stores and adapters on a running node. |
 
 ## Features
@@ -75,7 +77,7 @@ Two programs drive it:
 | **SMB leases & oplocks** | Leases V2 with directory leasing; oplocks; byte-range locks |
 | **SMB durable handles** | V1 and V2 for session resilience |
 | **SMB security descriptors** | Windows ACL mapping via a shared cross-protocol ACL model |
-| **Authentication** | AUTH_UNIX for NFS (Kerberos over RPCSEC_GSS not served yet); NTLM + Kerberos (SPNEGO) for SMB |
+| **Authentication** | AUTH_UNIX and Kerberos over RPCSEC_GSS (`krb5`, `krb5i`, `krb5p`, over TCP) for NFS; NTLM + Kerberos (SPNEGO) for SMB |
 | **Active Directory** | Kerberos service keytab for AD-issued tickets; optional machine account (offline or online domain join) for NTLM pass-through; LDAP idmap (`idmap_ad` / `idmap_rid`) maps AD users and nested groups to the same Unix UID/GID over SMB and NFS |
 | **Cross-protocol coordination** | Bidirectional lease/delegation breaks between SMB and NFS |
 | **Metadata stores** | BadgerDB, on disk — one per node. FoundationDB, in the `-foundationdb` image and tarballs; still one node per installation today |
@@ -181,25 +183,43 @@ dfsctl user create alice --uid "$(id -u)"
 Write `127.0.0.1`, not `localhost`: over plain `http`, `dfsctl` talks only to a
 loopback IP address.
 
-### Where it stops today
+### 5. Create a share and mount it over NFS
 
-You cannot mount a share yet. A share lives in a namespace on a remote store. The
-node takes the store, the namespace and the share, but it does not read or write the
-bucket yet and it serves no NFS or SMB:
+A share keeps its files in a **namespace**, and a namespace lives on a **remote
+store**. The node records the store but does not read or write its bucket yet, so the
+endpoint is never dialled and file content stays in the journal:
 
-```console
-$ dfsctl store create \
+```bash
+dfsctl store create \
     --setting remote.endpoint=https://s3.example.com \
     --setting remote.bucket=dittofs-data \
-    --credential-file s3-credential.json
-ID                                    ENDPOINT                CREDENTIAL                               SETTINGS
-a657a552-ee39-4455-9d20-1455ea309791  https://s3.example.com  cdb0c685-b97d-4f7b-92d7-ddadc408f65b v1  remote.bucket,remote.endpoint
+    --credential-file s3-credential.json                 # prints the store's ID
+dfsctl namespace create --store <store-id> --setting remote.prefix=archive/   # prints the namespace's ID
+dfsctl share create archive --namespace <namespace-id> --path /archive \
+    --flavor sys --client 0.0.0.0/0=read-write
+dfsctl grant set archive --user alice --access read-write
+# The kernel mounts as root, which holds no account: let everyone read
+dfsctl grant set archive --principal-id 00000000-0000-0000-0000-000000000003 --access read
+dfsctl adapter set nfs --enabled
 ```
 
 `s3-credential.json` holds the bucket's access key
-([Configuration](docs/guide/configuration.md#the-credential)).
-[Getting Started](docs/guide/getting-started.md#once-shares-can-be-created) shows how a
-share is created, and how it will be mounted once NFS and SMB are served.
+([Configuration](docs/guide/configuration.md#the-credential)). Then mount it, naming
+the MOUNT port, since this version has no portmapper, and `nolock`, since a client
+finds NLM through one:
+
+```bash
+sudo mkdir -p /mnt/archive
+sudo mount -t nfs -o vers=3,tcp,port=12049,mountport=12049,nolock 127.0.0.1:/archive /mnt/archive
+# or NFSv4.1 or 4.2, which need neither
+sudo mount -t nfs -o vers=4.1,port=12049 127.0.0.1:/archive /mnt/archive
+```
+
+### Where it stops today
+
+A new share's root belongs to `nobody` with mode `0755`: the mount lists it, but no
+client can create a file in it yet. SMB serves no file operation, and no remote store
+is read or written.
 
 ### Default ports
 
@@ -207,7 +227,7 @@ share is created, and how it will be mounted once NFS and SMB are served.
 |------|---------|
 | `8080`  | Management API and health checks, on `127.0.0.1` (`api.listen`) |
 | `9090`  | Prometheus metrics, on `127.0.0.1` (`metrics.listen`) |
-| `12049` | NFS, once the NFS adapter is served |
+| `12049` | NFS, once the NFS adapter is enabled (`dfsctl adapter set nfs --enabled`) |
 | `12445` | SMB, once the SMB adapter is served |
 
 The API also listens on a local socket, `dfs.sock` in the runtime directory
@@ -293,12 +313,12 @@ the benchmarks, [bench/README.md](bench/README.md).
 
 DittoFS is experimental and has not been professionally audited.
 
-- **Authentication:** AUTH_UNIX for NFS (Kerberos over RPCSEC_GSS is not served yet); NTLM and Kerberos
+- **Authentication:** AUTH_UNIX and Kerberos over RPCSEC_GSS (`krb5`, `krb5i`, `krb5p`) for NFS; NTLM and Kerberos
   (SPNEGO) for SMB. AD domain users can authenticate directly against a directory —
   see [docs/guide/identity.md](docs/guide/identity.md).
 - **Transport encryption:** SMB3 encrypts its transport (AES-GCM/CCM). NFS-over-TLS
-  (RFC 9289) is a setting of the NFS adapter, off by default. Kerberos privacy (`krb5p`)
-  is not served yet, so without TLS run NFS over a VPN or a trusted network.
+  (RFC 9289) is a setting of the NFS adapter, off by default, and Kerberos privacy
+  (`krb5p`) seals each call. With neither, run NFS over a VPN or a trusted network.
 - **At rest:** file content and metadata are not encrypted on this version. Put the journal
   devices and the metadata directory on an encrypted filesystem (LUKS, FileVault). The node's
   own secrets, such as password hashes, are sealed under its key files. See

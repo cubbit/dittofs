@@ -374,7 +374,8 @@ func TestRegisterRefusesUnknownFormat(t *testing.T) {
 }
 
 // A new store records no active version: a start passes, writes nothing
-// but its node record, and reports the store format's active version only.
+// but its node record, and reports the store format's version and every
+// other format's first version.
 func TestRegisterNoActiveEntry(t *testing.T) {
 	s, db := gateStore(t)
 	reg := metrics.New("v", "c")
@@ -402,9 +403,87 @@ func TestRegisterNoActiveEntry(t *testing.T) {
 		t.Errorf("node record's ranges: %v, want %v", got, settings.Versions())
 	}
 
-	got, want := gauges(t, reg, "format_active_version"), map[string]float64{"store": 1}
+	got, want := gauges(t, reg, "format_active_version"), perFormat(1, 1, 1, 1)
 	if !maps.Equal(got, want) {
 		t.Errorf("format_active_version: %v, want %v", got, want)
+	}
+}
+
+// A format with no active entry reads as its first version, 1, so a range
+// above it refuses, naming the format, the node record left as it was and
+// no gauge set; a refusal of the last format is reached past the absent
+// formats before it, which are in range.
+func TestRegisterRefusesAbsentBelowRange(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		table map[entity.Format]entity.VersionRange
+		want  string
+	}{
+		{
+			"journal", wide,
+			"version gate: journal format 1 is active, this node reads 2 to 4",
+		},
+		{
+			"settings after journal and block",
+			map[entity.Format]entity.VersionRange{
+				entity.FormatStore:    {Min: 1, Max: 1},
+				entity.FormatJournal:  {Min: 1, Max: 3},
+				entity.FormatBlock:    {Min: 1, Max: 3},
+				entity.FormatSettings: {Min: 5, Max: 9},
+			},
+			"version gate: settings format 1 is active, this node reads 5 to 9",
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, _ := gateStore(t)
+			reg := metrics.New("v", "c")
+
+			err := register(context.Background(), s, gateNode, reg, c.table)
+			if err == nil || err.Error() != c.want {
+				t.Errorf("register with no active entry: error %v, want %q", err, c.want)
+			}
+
+			if rec := nodeRecord(t, s); !reflect.DeepEqual(rec, entity.Node{ID: gateNode.ID}) {
+				t.Errorf("node record after the refusal: %+v, want none", rec)
+			}
+
+			if got := gauges(t, reg, "format_active_version"); len(got) != 0 {
+				t.Errorf("format_active_version after the refusal: %v, want no sample", got)
+			}
+		})
+	}
+}
+
+// The store format's version is the store's own, never an active entry, so
+// a store range above the first version passes with no entry.
+func TestRegisterAbsentStoreEntry(t *testing.T) {
+	s, _ := gateStore(t)
+	table := map[entity.Format]entity.VersionRange{
+		entity.FormatStore:    {Min: 2, Max: 2},
+		entity.FormatJournal:  {Min: 1, Max: 1},
+		entity.FormatBlock:    {Min: 1, Max: 1},
+		entity.FormatSettings: {Min: 1, Max: 1},
+	}
+
+	err := register(context.Background(), s, gateNode, metrics.New("v", "c"), table)
+	if err != nil {
+		t.Errorf("register with a store range from 2 and no entry: %v, want accepted", err)
+	}
+}
+
+// A format with no entry is compared only when the node registers a range
+// for it, so a node that registers none for the journal passes.
+func TestRegisterAbsentUnregisteredFormat(t *testing.T) {
+	s, _ := gateStore(t)
+	table := map[entity.Format]entity.VersionRange{
+		entity.FormatStore:    {Min: 1, Max: 1},
+		entity.FormatBlock:    {Min: 1, Max: 1},
+		entity.FormatSettings: {Min: 1, Max: 1},
+	}
+
+	err := register(context.Background(), s, gateNode, metrics.New("v", "c"), table)
+	if err != nil {
+		t.Errorf("register with no journal range and no entry: %v, want accepted", err)
 	}
 }
 
@@ -461,6 +540,30 @@ func TestRegisterSeries(t *testing.T) {
 		if got := gauges(t, reg, c.name); !maps.Equal(got, c.want) {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// A raised entry beside absent ones: the gauge holds the raised version for
+// its format and the first version, not the range's top, for the others.
+func TestRegisterSeriesRaisedBesideAbsent(t *testing.T) {
+	s, db := gateStore(t)
+	metadatatest.WriteActive(t, db, map[entity.Format]uint32{entity.FormatJournal: 2})
+
+	table := map[entity.Format]entity.VersionRange{
+		entity.FormatStore:    {Min: 1, Max: 1},
+		entity.FormatJournal:  {Min: 1, Max: 2},
+		entity.FormatBlock:    {Min: 1, Max: 3},
+		entity.FormatSettings: {Min: 1, Max: 1},
+	}
+	reg := metrics.New("v", "c")
+
+	if err := register(context.Background(), s, gateNode, reg, table); err != nil {
+		t.Fatal(err)
+	}
+
+	got, want := gauges(t, reg, "format_active_version"), perFormat(1, 2, 1, 1)
+	if !maps.Equal(got, want) {
+		t.Errorf("format_active_version: %v, want %v", got, want)
 	}
 }
 

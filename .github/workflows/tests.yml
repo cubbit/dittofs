@@ -158,6 +158,7 @@ jobs:
                 or .suite == "adapter-conformance"
                 or .suite == "fuzz"
                 or .suite == "settings-scan-smoke"
+                or .suite == "remote-bench"
                 or .suite == "reconcile-settings-smoke"
                 or IN(.name; "unit/windows", "integration/ad-dc", "integration/kerberos", "integration/mit-gss", "bench-smoke", "vfs-bench/smoke"))
               | .slug = (.name | gsub("/"; "-")) | .nix = ((.tools // []) | map(".#" + .) | join(" "))

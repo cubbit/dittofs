@@ -23,7 +23,7 @@ func TestGradeCoversAKnownRowWithNoisyOutput(t *testing.T) {
 	// (TestRFC28C_TrailerTorn, "stub: Inspect.Verify") green too, so the pin
 	// moved again the same way. Re-pin it whenever the row it names lands.
 	const row = "TestRFC1B_IndexBoundRefuses"
-	const why = "repack kept freeing storage after 256 passes"
+	const why = "repack at capacity bought no headroom"
 
 	data, err := os.ReadFile("../../../test/journal/known.yaml")
 	if err != nil {

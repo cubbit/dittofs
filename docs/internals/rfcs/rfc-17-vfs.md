@@ -2108,7 +2108,12 @@ commit, never each hold what the other waits for.
 
 **The open-state step has two levels.** The admission lock above is the
 service's, held across a compound operation — a check and the I/O or change it
-admits. The table's own entry mutex is a leaf inside one table call or one
+admits. I/O that only reads, a read (§5.2) or a seek, holds it shared, so reads
+of one file run side by side; everything else holds it exclusive, and a call
+waiting for it exclusive holds back every later read, so reads never starve it.
+A read's check only relaxes state, so two reads do to each other only what a
+timer step may do between a check and its I/O
+([RFC 14 §3](rfc-14-open-state.md#3.%20One%20table%20per%20file%2C%20at%20one%20primary)). The table's own entry mutex is a leaf inside one table call or one
 timer step, and is never held when a call returns. Timer-driven table changes
 take the entry mutex alone, so one can land between a `CheckIO` and the write it
 admits; each only removes or relaxes state, which no admitted write depends on.
@@ -3345,7 +3350,8 @@ service benchmark is the adapter's own cost:
 `nfstest`, and the cross-protocol checks through both adapters run in `e2e/cross-protocol`, on
 the pull requests §9 names, beside the landed slices' system scenarios. The stress scenarios
 (test/stress) run at the small scale over the service as the node composes it in `vfs-stress`,
-the group `vfs`, on every pull request. §8's per-operation, overhead, contention and recall
+the group `vfs`, on every pull request, and nightly through NFSv4.1 and NFSv3 kernel mounts of
+the node, a server restart among them, in `e2e/stress-scenarios`. §8's per-operation, overhead, contention and recall
 benchmarks, and the stress scenarios at the full scale, run over that composition in `vfs-bench`:
 by hand on the device under test, the contention sweep over every N among them, once per change in
 its option `vfs-bench/smoke`, and nightly on the dedicated host in `vfs-bench/nightly`, contention

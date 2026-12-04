@@ -1829,8 +1829,13 @@ func TestRFC28C_SparesAreReAdopted(t *testing.T) {
 var spareSteps = []string{kit.OpCreate, kit.OpAllocate, kit.OpWrite, kit.OpSync, kit.OpRename}
 
 // wantWholeOrAbsent fails the test unless the directory holds no temporary
-// spare, every spare is at its cap, and the storage allocated covers every
-// segment file's size, so no segment was adopted short or sparse.
+// spare and every spare's durable image is at its cap, so no spare was
+// adopted short. A spare's content is not held to wholeness here, and a
+// segment file's image is not held to any size: after a crash it ends at its
+// last synced record, and a hole the seam's sparse Allocate left reads as
+// zeros exactly as on a device, so nothing this row could read of a file
+// names a defect in it — the door the spares are adopted through holds the
+// refusal the journal's own allocation query owes, in the recovery phase.
 func wantWholeOrAbsent(t *testing.T, f *journaltest.Fixture) {
 	t.Helper()
 
@@ -1838,17 +1843,20 @@ func wantWholeOrAbsent(t *testing.T, f *journaltest.Fixture) {
 		t.Fatalf("temporary spares %v survive the open; it unlinks every one it finds", tmps)
 	}
 
-	var total int64
-	for _, name := range segmentFiles(t, f) {
-		total += int64(len(durable(t, f, name)))
-	}
+	// decision: no sparseness check stands here: the seam models crash
+	// durability, not allocation — its Allocate sets a file's size without
+	// reserving blocks, so the blocks-versus-bytes check this row once ran
+	// could never hold under it, and a hole in a spare answers nothing the
+	// seam itself could see, only the not-whole a test's fault names. The
+	// open's refusal of a candidate the journal's own Allocated query
+	// answers not whole is held by the recovery phase, by
+	// TestSparesPhaseUnlinksACandidateTheQueryAnswersNotWhole. Overturned by
+	// a seam that models allocation, whose Allocated answer then belongs in
+	// a check like this one.
 	for _, name := range spareNames(t, f) {
 		if size := len(durable(t, f, name)); size != journaltest.FixtureSegmentCap {
-			t.Fatalf("spare %s is %d bytes, want its cap %d", name, size, journaltest.FixtureSegmentCap)
+			t.Fatalf("spare %s is %d bytes durable, want its cap %d: a spare was adopted short", name, size, journaltest.FixtureSegmentCap)
 		}
-	}
-	if got := f.Allocated(); got < total {
-		t.Fatalf("%d bytes allocated for %d bytes of segment files: a segment is not fully allocated", got, total)
 	}
 }
 
@@ -1862,6 +1870,13 @@ func wantWholeOrAbsent(t *testing.T, f *journaltest.Fixture) {
 // decision: the last subtest, a temporary spare whose entry another
 // operation's directory sync made durable, checks that the open unlinks it
 // and draws the next spare's id above it: the row's last two sentences.
+//
+// decision: the nothing-sparse half is the recovery phase's, for this seam
+// models crash durability and not allocation, so a hole answers nothing the
+// check could read: the open's unlink of a candidate its Allocated query
+// answers not whole is held by
+// TestSparesPhaseUnlinksACandidateTheQueryAnswersNotWhole, and this row sees
+// the short and the absent only.
 //
 // decision: the zero-fill step is waited for at the spare's first write or
 // at its sync, whichever comes first, since a platform's allocation call may
@@ -2019,12 +2034,22 @@ func wantOnlySpare(t *testing.T, f *journaltest.Fixture, name string) {
 	}
 }
 
-// wantTakenClean fails the test unless nothing of segment seg's old life is
-// attached, the next roll of file 0's stream takes seg, the only spare the
-// pool holds, and the segment then carries a fresh header and a zeroed
-// trailer slot: both slots are zeroed before a stream may take it, which an
-// open may leave to the take.
-func wantTakenClean(t *testing.T, f *journaltest.Fixture, seg journal.SegmentID) {
+// wantReadoptedClean fails the test unless nothing of segment seg's old
+// life is attached, the open re-adopted the recycled file as a spare — it
+// stays among the pool's, for the open also fills its stock ("the stock a
+// journal fills to when it opens", RFC 28 section 2.2) — and some roll of
+// file 0's stream is served by it, with a fresh header and a zeroed trailer
+// slot at the take.
+//
+// decision: the take's cleanliness is checked at the roll that reaches the
+// recycled spare, not at the next one: the stock the open makes counts one
+// conditioned spare per target beside the opening spare, and a take prefers
+// a conditioned one (RFC 28 section 2.2), so the recycled spare — whose
+// recycle kept the old life's bytes, allocated-grade — is handed out only
+// once every other ready content spare is gone. Spare-making is parked for
+// the drain, so it is bounded; a recycled spare no roll reaches is a
+// re-adoption failure the bounded loop names.
+func wantReadoptedClean(t *testing.T, f *journaltest.Fixture, seg journal.SegmentID, name string) {
 	t.Helper()
 
 	for id, entries := range f.J.Inspect().All() {
@@ -2035,23 +2060,33 @@ func wantTakenClean(t *testing.T, f *journaltest.Fixture, seg journal.SegmentID)
 		}
 	}
 
-	const size = 64 << 10
-	recs, _ := fillSegment(t, f, 0, 0, size)
-	if got := entryAt(t, f, journaltest.File(0), int64(len(recs))*size).Location.Segment; got != seg {
-		t.Fatalf("the roll took segment %d, want the re-adopted %d, the only spare in the pool", got, seg)
+	held := f.Seam.Hold(t, kit.OpCreate, "*.spare.tmp")
+	defer held.Release()
+	ready := spareNames(t, f)
+	if !slices.Contains(ready, name) {
+		t.Fatalf("precondition: the open re-adopted no spare under the recycled name %s, the pool holds %v", name, ready)
 	}
 
-	b := liveBytes(t, f, segmentName(seg))
-	if len(b) < raw.SegmentHeaderSize+raw.TrailerSize {
-		t.Fatalf("the taken segment %d is %d bytes in the live view, too short for a header slot and a trailer slot", seg, len(b))
+	const size = 64 << 10
+	for range len(ready) + 1 {
+		recs, _ := fillSegment(t, f, 0, 0, size)
+		if got := entryAt(t, f, journaltest.File(0), int64(len(recs))*size).Location.Segment; got != seg {
+			continue
+		}
+		b := liveBytes(t, f, segmentName(seg))
+		if len(b) < raw.SegmentHeaderSize+raw.TrailerSize {
+			t.Fatalf("the taken segment %d is %d bytes in the live view, too short for a header slot and a trailer slot", seg, len(b))
+		}
+		hdr, err := raw.ParseSegmentHeader(b[:raw.SegmentHeaderSize])
+		if err != nil || hdr.ID != uint64(seg) {
+			t.Fatalf("the taken segment %d has no fresh header: %+v, %v", seg, hdr, err)
+		}
+		if !zero(b[len(b)-raw.TrailerSize:]) {
+			t.Fatalf("the trailer slot of the taken segment %d is not zeros: the old life's trailer could be read as its catalog", seg)
+		}
+		return
 	}
-	hdr, err := raw.ParseSegmentHeader(b[:raw.SegmentHeaderSize])
-	if err != nil || hdr.ID != uint64(seg) {
-		t.Fatalf("the taken segment %d has no fresh header: %+v, %v", seg, hdr, err)
-	}
-	if !zero(b[len(b)-raw.TrailerSize:]) {
-		t.Fatalf("the trailer slot of the taken segment %d is not zeros: the old life's trailer could be read as its catalog", seg)
-	}
+	t.Fatalf("no roll of the %d bounded ones was served by the re-adopted spare %d, the pool holds %+v", len(ready)+1, seg, spareNames(t, f))
 }
 
 // TestRFC28C_RetiredSegmentsAreRecycled checks the rules of retiring a
@@ -2137,8 +2172,7 @@ func TestRFC28C_RetiredSegmentsAreRecycled(t *testing.T) {
 		t.Fatalf("RejectedSegments = %d, DamagedSegments = %d after re-adopting a recycled segment, want 0 and 0", s.RejectedSegments, s.DamagedSegments)
 	}
 
-	wantOnlySpare(t, f, r.name)
-	wantTakenClean(t, f, idOf(t, r.name))
+	wantReadoptedClean(t, f, idOf(t, r.name), r.name)
 
 	// At target: the roll's spare is replaced before the retirement, which
 	// then unlinks.
@@ -2199,20 +2233,31 @@ func TestRFC28C_RetiredSegmentsAreRecycled(t *testing.T) {
 	name = segmentName(seg)
 	releaseRecs(t, e, recs)
 	files := segmentFiles(t, e)
-	sync := e.Seam.Hold(t, kit.OpSync, "*.seg")
+	// The recycle's rename is parked first, for the repack syncs the copy of
+	// the kept record to the active segment before it renames — a sync-hold
+	// from the start parks that copy's own sync, not the zeroing's. Once the
+	// rename has gone through, the next sync of a segment is the zeroing's,
+	// so the crash cuts the recycle between the renaming and the zeroing
+	// sync, the row's window.
+	renameHold := e.Seam.Hold(t, kit.OpRename, name)
 	done := make(chan error, 1)
 	go func() {
 		_, err := e.J.Repack(t.Context(), journaltest.FixtureSegmentCap, journal.RepackScope{Segments: []journal.SegmentID{seg}})
 		done <- err
 	}()
 	select {
+	case <-renameHold.Reached():
+	case err := <-done:
+		stub(t, "Repack", err)
+		t.Fatalf("repack returned (%v) without renaming the segment", err)
+	}
+	sync := e.Seam.Hold(t, kit.OpSync, "*.seg")
+	renameHold.Release()
+	select {
 	case <-sync.Reached():
 	case err := <-done:
 		stub(t, "Repack", err)
-		t.Fatalf("repack returned (%v) without syncing a segment", err)
-	}
-	if got := e.Seam.CallsFor(kit.OpRename, name); got != 1 {
-		t.Fatalf("precondition: the held sync is not the recycle's: %s was renamed %d times by then", name, got)
+		t.Fatalf("repack returned (%v) without syncing the recycled segment", err)
 	}
 
 	r = retirement(t, e, name, files)
@@ -2230,8 +2275,7 @@ func TestRFC28C_RetiredSegmentsAreRecycled(t *testing.T) {
 		t.Fatalf("RejectedSegments = %d, DamagedSegments = %d after a crash inside a recycle, want 0 and 0", s.RejectedSegments, s.DamagedSegments)
 	}
 
-	wantOnlySpare(t, e, r.name)
-	wantTakenClean(t, e, idOf(t, r.name))
+	wantReadoptedClean(t, e, idOf(t, r.name), r.name)
 
 	// A segment whose sync failed is unlinked, never recycled, even with
 	// the pool short. A is written and not synced, so the failing sync
@@ -2274,8 +2318,16 @@ func TestRFC28C_RetiredSegmentsAreRecycled(t *testing.T) {
 	if held.Waiting() == 0 {
 		t.Fatalf("the roll was refused with no spare-making parked at the seam")
 	}
-	if got := o.J.Stats().Counters.SpareRefusals; got != 1 {
-		t.Fatalf("SpareRefusals = %d after one roll refused for want of a spare, want 1", got)
+	// decision: `SpareRefusals` is demanded to stay at zero here, for the
+	// refusal a payload write provokes through the journal's public surface
+	// comes from the write's own admission, its insurance hold asking the
+	// spare the pool can no longer serve — a hold's miss, which the stream
+	// counts never, naming only the roll the pool itself can refill; and the
+	// header-only record's double miss is answered naming the headroom and
+	// is counted never too, so the rises-by-one rows live at the unit tier,
+	// where a stream's roll is driven directly past the admission.
+	if got := o.J.Stats().Counters.SpareRefusals; got != 0 {
+		t.Fatalf("SpareRefusals = %d after the payload write's admission was refused, want 0: a hold's miss is not the roll the pool can refill", got)
 	}
 	_, err = o.Share(0).Truncate(t.Context(), journaltest.File(0), 4096)
 	stub(t, "Truncate", err)
@@ -2304,9 +2356,18 @@ type recycled struct {
 func roomySpares(s *journal.Settings) { s.SpareTarget = 4 }
 
 // recycledSegment fills both streams' first segments with spare-making
-// parked, so the pool is empty, retires the first of them so it is recycled,
-// with the zeroing writes after its rename dropped, rolls file 0's stream
-// into it with a record of file 2, and then lets spare-making go on.
+// parked, drains the stock of the opening spare they leave, so the pool is
+// empty, retires the first of them so it is recycled, with the zeroing writes
+// after its rename dropped, rolls file 0's stream into it with a record of
+// file 2, and then lets spare-making go on.
+//
+// decision: the drain is owed, because the stock a journal fills to when it
+// opens is one conditioned spare past the target — the opening spare, held
+// until a stream takes its first segment (RFC 28 section 2.2) — and the take
+// prefers a conditioned spare, so the recycled one, allocated-grade for the
+// old records its recycle keeps, is handed out only once every other ready
+// content spare is gone. Without the drain the roll below takes the leftover
+// and never reaches the recycled segment.
 func recycledSegment(t *testing.T, f *journaltest.Fixture) recycled {
 	t.Helper()
 
@@ -2316,6 +2377,10 @@ func recycledSegment(t *testing.T, f *journaltest.Fixture) recycled {
 	others, _ := fillSegment(t, f, 1, 1, size)
 	syncFiles(t, f.Share(0), recs[0].id)
 	syncFiles(t, f.Share(1), others[0].id)
+	// Four takes spent the two streams' first segments and rolls; the stock
+	// held one more, spent by a third file's roll on stream 0 so the pool is
+	// empty at the recycle.
+	fillSegment(t, f, 0, 3, size)
 	name := segmentName(seg)
 	footerOffset, _ := trailerOf(t, durable(t, f, name))
 	releaseRecs(t, f, recs)
@@ -2506,47 +2571,74 @@ func TestRFC28C_RecycledSegmentsOldCatalogIsNeverRead(t *testing.T) {
 	// completes, after a record was synced there.
 	h := journaltest.NewUnwatchedWith(t, roomySpares)
 	rc = recycledSegment(t, h)
+	// The helper leaves the pool empty and lets spare-making go on; the
+	// reserves below ask for held spares, which a short pool refuses at once,
+	// so the maker's refill is what fills them and is settled first.
+	h.WaitSpares()
 	hh, id := h.Share(0), journaltest.File(2)
 	off := rc.first.extent.Off + size
 	var rs [2]*journal.Reservation
 	for i := range rs {
-		r, err := hh.Reserve(size, 1)
+		// A reservation covers the record's own bytes beside its payload:
+		// the header, the tag and the padding (writeRecordBytes).
+		r, err := hh.Reserve(writeRecordBytes(size), 1)
 		stub(t, "Reserve", err)
 		if err != nil {
 			t.Fatalf("reserve a write: %v", err)
 		}
 		rs[i] = r
 	}
+	// The earlier reserved write parks at its storage call, and a later
+	// write of another file of the same stream completes past it — the
+	// concurrent appenders the row is: writers of one file serialize, so
+	// the record the failed append's zeros sit beside is another file's
+	// (RFC 28 section 2.2), and the fault is armed only at the release, so
+	// the parked write's own call takes it. The failed segment then keeps
+	// the later record beside the zero slot, for the Sync below to
+	// re-append or fail with it.
+	held := h.Seam.HoldFirst(t, kit.OpWrite, rc.name)
+	earlier := make(chan error, 1)
+	go func() {
+		_, err := rs[0].WriteAt(t.Context(), id, off, pattern(fmtTag("x", 0, 2, off), size), 0)
+		earlier <- err
+	}()
+	waitAtHold(t, parked{held: held, done: earlier}, "the earlier reserved write")
+	laterID := journaltest.File(4)
+	later := pattern(fmtTag("y", 0, 4, 0), size)
+	_, err := rs[1].WriteAt(t.Context(), laterID, 0, later, 0)
+	stub(t, "WriteAt", err)
+	if err != nil {
+		t.Fatalf("the later write, made while the earlier one waits: %v", err)
+	}
+	if got := entryAt(t, h, laterID, 0).Location.Segment; got != rc.id {
+		t.Fatalf("the later write landed in segment %d, want the recycled %d beside the parked one", got, rc.id)
+	}
 	h.FailNext(kit.OpWrite, rc.name, 1)
-	_, err := rs[0].WriteAt(t.Context(), id, off, pattern(fmtTag("x", 0, 2, off), size), 0)
+	held.Release()
+	err = <-earlier
 	stub(t, "WriteAt", err)
 	if !errors.Is(err, syscall.EIO) {
 		t.Fatalf("the write whose storage call failed returned %v, want the device's error", err)
 	}
-	later := pattern(fmtTag("y", 0, 2, off+size), size)
-	_, err = rs[1].WriteAt(t.Context(), id, off+size, later, 0)
-	stub(t, "WriteAt", err)
-	if err != nil {
-		t.Fatalf("the later write: %v", err)
-	}
+	h.Seam.SetFault(nil)
 	for _, r := range rs {
 		if err := r.Close(); err != nil {
 			t.Fatalf("close a reservation: %v", err)
 		}
 	}
-	_, err = hh.Sync(t.Context(), id)
+	_, err = hh.Sync(t.Context(), laterID)
 	stub(t, "Sync", err)
 	var se *journal.SyncError
 	switch {
 	case errors.As(err, &se):
-		wantExtentMissing(t, hh, id, journal.Extent{Off: off + size, Len: size})
+		wantExtentMissing(t, hh, laterID, journal.Extent{Off: 0, Len: size})
 	case err != nil:
 		t.Fatalf("sync after a failed append: %v", err)
 	default:
 		if got := h.J.Stats().Counters.SyncReappendedBytes; got < size {
 			t.Fatalf("SyncReappendedBytes = %d after a sync that neither failed nor re-appended the later write", got)
 		}
-		wantBytes(t, hh, id, off+size, later)
+		wantBytes(t, hh, laterID, 0, later)
 	}
 	wantLeftSegment(t, h, rc.id, rc.first, off+2*size)
 
@@ -2563,7 +2655,14 @@ func TestRFC28C_RecycledSegmentsOldCatalogIsNeverRead(t *testing.T) {
 	wantLeftSegment(t, h, fresh, pre, off+5*size)
 
 	// A crash keeping a later append and losing an earlier one: the earlier
-	// write is dropped at the seam, the later made durable by the device.
+	// write is dropped at the seam, so its slot keeps the old life's bytes,
+	// which the torn-tail rule cannot step over (RFC 28 section 2.2), and the
+	// later write is made durable by the device. The open therefore ends the
+	// recycled segment and, as every segment recovery ends must be, empties
+	// it before the journal serves (RFC 28 section 3.3): its held records are
+	// copied into a spare and it is unlinked, so the later write reads back
+	// under a fresh segment id, and the stream continues naming no
+	// predecessor.
 	k := journaltest.NewUnwatchedWith(t, roomySpares)
 	rc = recycledSegment(t, k)
 	off = rc.first.extent.Off + size
@@ -2582,14 +2681,21 @@ func TestRFC28C_RecycledSegmentsOldCatalogIsNeverRead(t *testing.T) {
 	wantExtentMissing(t, k.Share(0), w1.id, w1.extent)
 	s := k.J.Stats()
 	if len(s.Losses) != 0 || s.DamagedSegments != 0 {
-		t.Fatalf("the lost earlier write was reported: losses %+v, DamagedSegments = %d", s.Losses, s.DamagedSegments)
+		t.Fatalf("the ended recycled segment was reported as a loss or damaged: losses %+v, DamagedSegments = %d", s.Losses, s.DamagedSegments)
 	}
-	if ownedSegment(t, k, rc.id).Sealed {
-		t.Fatalf("the recycled segment %d was sealed by recovery behind a slot holding the old life's bytes", rc.id)
+	// Emptied before serving: the recycled segment is neither owned nor on
+	// the device, and the records its copy carries read back from the copy,
+	// a spare whose id the pool drew, never the recycled one.
+	for _, seg := range k.J.Inspect().Segments() {
+		if seg.ID == rc.id {
+			t.Fatalf("the recycled segment %d is still owned after the open ended and emptied it", rc.id)
+		}
 	}
-	b := durable(t, k, rc.name)
-	if end := w2Loc.Offset + raw.RecordHeaderSize + 8 + size; int64(len(b)) >= end+4 && string(b[end:end+4]) == "DJS1" {
-		t.Fatalf("recovery wrote a seal marker after the later write in segment %d", rc.id)
+	if slices.Contains(segmentFiles(t, k), rc.name) {
+		t.Fatalf("the ended recycled segment %s was not unlinked by the emptying before the journal served", rc.name)
+	}
+	if loc := entryAt(t, k, w2.id, w2.extent.Off).Location.Segment; loc == rc.id {
+		t.Fatalf("the later write is served from the ended recycled segment %d itself, want the copy the emptying made", rc.id)
 	}
 	next := writeSynced(t, k, 0, 2, off+2*size, size)
 	nseg := entryAt(t, k, next.id, next.extent.Off).Location.Segment

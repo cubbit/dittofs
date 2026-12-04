@@ -16,7 +16,6 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/adapter"
 	"github.com/cubbit/dittofs/pkg/vfs"
-	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
 // What the lease expiry test sends and reads: OP_OPEN, OPEN4_SHARE_ACCESS_READ,
@@ -98,22 +97,10 @@ func TestALeaseExpiryDropsTheClientsKeptReplies(t *testing.T) {
 		t.Fatal("the kept OPEN charged nothing to the connection-state budget")
 	}
 
-	clock, bound := rn.Mem.Clock, time.Now().Add(time.Minute)
-	for clock.Pending() == 0 {
-		if time.Now().After(bound) {
-			t.Fatal("the service armed no sweep")
-		}
-		runtime.Gosched()
-	}
-	swept := clock.Armed(memory.SweepEvery)
-	clock.Advance(leaseFor + time.Second)
-	select {
-	case <-swept:
-	case <-time.After(time.Minute):
-		t.Fatal("no sweep ran past the lease")
-	}
+	leaseRunOut(t, rn.Mem)
 	// The revocation reaches the callbacks value on its own goroutine: wait
 	// for the kept reply's charge to leave the budget.
+	bound := time.Now().Add(time.Minute)
 	for d.Budgets.Connection.Reserved() != 0 {
 		if time.Now().After(bound) {
 			t.Fatalf("the budget still holds %d bytes after the lease ran out, want the kept reply dropped", d.Budgets.Connection.Reserved())

@@ -20,6 +20,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/keyprovider"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/secrets"
 	"github.com/cubbit/dittofs/pkg/settings"
@@ -63,9 +64,10 @@ func (n namespaceFields) Validate() error {
 }
 
 // shareFields is a share-scope section as these tests declare it: one bound
-// key, held at the share's creation.
+// key, held at the share's creation, and a next-write key.
 type shareFields struct {
 	Digest string `json:"digest" class:"bound"`
+	Note   string `json:"note"   class:"next write"`
 }
 
 func (shareFields) Validate() error {
@@ -442,6 +444,168 @@ func TestShareBoundKeyRefused(t *testing.T) {
 	shareScope := entity.SettingScope{Kind: entity.ScopeShare, ID: share}
 	if v, ok := s.settingRow(t, shareScope, "sh.digest"); ok {
 		t.Errorf("sh.digest %q stored by a refused write, want no row", v)
+	}
+}
+
+// shareWrites are the setting writes on share's path a share's state is
+// judged by: a put and a delete of the next-write key, and a put of the
+// bound one; tag is the stored note's ETag. An empty tag is a share with no
+// note: its puts carry If-None-Match: *, so they reach the share, and no
+// delete is sent, since a delete of a row that is not there is refused 412
+// before anything looks at the share.
+func (s *served) shareWrites(t *testing.T, share entity.ShareID, tag string) []reply {
+	t.Helper()
+
+	path := "/api/v1/shares/" + uuid.UUID(share).String() + "/settings/"
+	note := `{"spec":{"value":"later"}}`
+	digest := `{"spec":{"value":"blake3"}}`
+
+	if tag == "" {
+		return []reply{
+			s.do(t, http.MethodPut, path+"sh.note", note, "If-None-Match", "*"),
+			s.do(t, http.MethodPut, path+"sh.digest", digest, "If-None-Match", "*"),
+		}
+	}
+
+	return []reply{
+		s.do(t, http.MethodPut, path+"sh.note", note, "If-Match", tag),
+		s.do(t, http.MethodDelete, path+"sh.note", "", "If-Match", tag, "Idempotency-Key", "del"),
+		s.do(t, http.MethodPut, path+"sh.digest", digest, "If-None-Match", "*"),
+	}
+}
+
+// putNote stores share's next-write key and returns its ETag.
+func (s *served) putNote(t *testing.T, share entity.ShareID) string {
+	t.Helper()
+
+	path := "/api/v1/shares/" + uuid.UUID(share).String() + "/settings/sh.note"
+
+	r := s.do(t, http.MethodPut, path, `{"spec":{"value":"first"}}`, "If-None-Match", "*")
+	if r.status/100 != 2 {
+		t.Fatalf("PUT sh.note on a live share: answered %d %s, want 2xx", r.status, r.body)
+	}
+
+	return r.header.Get("ETag")
+}
+
+// A setting written on a share that does not exist is refused 404, the
+// bound key's as the others', and the store keeps no row and no new
+// settings generation.
+func TestShareSettingAbsentShare(t *testing.T) {
+	s := writeServe(t)
+	share := entity.NewShareID()
+
+	before, err := s.nodes.Counters(t.Context())
+	if err != nil {
+		t.Fatalf("read the counters: %v", err)
+	}
+
+	for _, r := range s.shareWrites(t, share, "") {
+		if r.status != http.StatusNotFound {
+			t.Errorf("%s on a share that does not exist: answered %d %s, want 404",
+				r.req, r.status, r.body)
+		}
+	}
+
+	if after, err := s.nodes.Counters(t.Context()); err != nil || after != before {
+		t.Errorf("the refused writes moved the counters: got %v after %v, %v", after, before, err)
+	}
+
+	shareScope := entity.SettingScope{Kind: entity.ScopeShare, ID: share}
+	for _, key := range []string{"sh.note", "sh.digest"} {
+		if v, ok := s.settingRow(t, shareScope, key); ok {
+			t.Errorf("%s %q stored on a share that does not exist, want no row", key, v)
+		}
+	}
+}
+
+// The removing and retired rows are one test here, since the shares tests'
+// server declares no share section.
+//
+// A setting written on a share being removed or retired is refused 409
+// stale, the bound key's too: the share's state answers before the table's
+// bound rule, and a retired share is no unknown one.
+func TestShareSettingRemovedShare(t *testing.T) {
+	for _, retired := range []bool{false, true} {
+		name := map[bool]string{false: "removing", true: "retired"}[retired]
+		t.Run(name, func(t *testing.T) {
+			s := writeServe(t)
+			share, _ := s.createShare(t, "data", s.namespace(t))
+
+			tag := s.putNote(t, share)
+			if retired {
+				sh, _ := s.share(t, share)
+
+				err := metadatatest.RemoveShareUntil(t.Context(), s.db, share, sh.Shard, 0)
+				if err != nil {
+					t.Fatalf("retire the share: %v", err)
+				}
+			} else {
+				s.removing(t, share)
+			}
+
+			before, err := s.nodes.Counters(t.Context())
+			if err != nil {
+				t.Fatalf("read the counters: %v", err)
+			}
+
+			shareScope := entity.SettingScope{Kind: entity.ScopeShare, ID: share}
+
+			note, noted := s.settingRow(t, shareScope, "sh.note")
+			for _, r := range s.shareWrites(t, share, tag) {
+				if p := r.problem(t); r.status != http.StatusConflict || p.Code != "stale" {
+					t.Errorf("%s on a %s share: answered %d %q, want 409 stale",
+						r.req, name, r.status, p.Code)
+				}
+			}
+
+			if after, err := s.nodes.Counters(t.Context()); err != nil || after != before {
+				t.Errorf("the refused writes moved the counters: got %v after %v, %v",
+					after, before, err)
+			}
+
+			if v, ok := s.settingRow(t, shareScope, "sh.note"); v != note || ok != noted {
+				t.Errorf("sh.note after the refused writes: %q, %v; want %q, %v",
+					v, ok, note, noted)
+			}
+
+			if v, ok := s.settingRow(t, shareScope, "sh.digest"); ok {
+				t.Errorf("sh.digest %q stored on a %s share, want no row", v, name)
+			}
+		})
+	}
+}
+
+// A quiesced share still takes a setting write: its next-write key is put
+// and deleted, and its bound key is refused as a live share's, 409
+// bound_setting, never delay.
+func TestShareSettingQuiescedShare(t *testing.T) {
+	s := writeServe(t)
+	share, _ := s.createShare(t, "data", s.namespace(t))
+	tag := s.putNote(t, share)
+
+	err := s.store.SetShareState(t.Context(), share, entity.ShareEnabled, entity.ShareQuiesced)
+	if err != nil {
+		t.Fatalf("quiesce the share: %v", err)
+	}
+
+	path := "/api/v1/shares/" + uuid.UUID(share).String() + "/settings/"
+	put := s.do(t, http.MethodPut, path+"sh.note", `{"spec":{"value":"later"}}`, "If-Match", tag)
+
+	del := s.do(t, http.MethodDelete, path+"sh.note", "", "If-Match", put.header.Get("ETag"),
+		"Idempotency-Key", "del")
+	for _, r := range []reply{put, del} {
+		if r.status/100 != 2 {
+			t.Errorf("%s on a quiesced share: answered %d %s, want 2xx", r.req, r.status, r.body)
+		}
+	}
+
+	bound := s.do(t, http.MethodPut, path+"sh.digest", `{"spec":{"value":"blake3"}}`,
+		"If-None-Match", "*")
+	if p := bound.problem(t); bound.status != http.StatusConflict || p.Code != "bound_setting" ||
+		p.Field != "sh.digest" {
+		t.Errorf("PUT sh.digest on a quiesced share: answered %d %q field %q, "+
+			"want 409 bound_setting naming sh.digest", bound.status, p.Code, p.Field)
 	}
 }
 

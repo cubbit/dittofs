@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"crypto/tls"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -356,7 +357,29 @@ func (s *stage) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.R
 	}
 	_, probe := h.(probeHeader)
 	c := hd.call()
-	if _, err := wire.ParseCall(c); errors.Is(err, wire.ErrNotCall) {
+	// A reply is not a call (RFC 5531 section 9): one this connection issued
+	// goes to the back channel that holds the call, and every other, a
+	// client's, a stray's or a malformed's, is dropped with no answer of its
+	// own, as a call that is not one is (RFC 20 section 4.1). The type word
+	// is read before the parse: ParseReply refuses a call by allocating, and
+	// this is the path of every call.
+	if len(c) >= wire.XIDLen+wire.XDRUnit &&
+		binary.BigEndian.Uint32(c[wire.XIDLen:]) == msgTypeReply {
+		// A reply this record names, malformed or not, is never answered:
+		// the record holds no call, and a malformed one names no call of
+		// ours (RFC 20 section 4.1).
+		if rep, err := wire.ParseReply(c); err == nil {
+			if ch := s.bound.issued(rep.XID); ch != nil {
+				ch.Reply(s.conn, rep)
+			}
+		}
+
+		return nil, nil, errNotCall
+	}
+	// A message of any other type is no call either, and is dropped the
+	// same way (RFC 20 section 4.1).
+	if len(c) >= wire.XIDLen+wire.XDRUnit &&
+		binary.BigEndian.Uint32(c[wire.XIDLen:]) != msgTypeCall {
 		return nil, nil, errNotCall
 	}
 	if s.dgram && !s.served.has(c.Program()) {

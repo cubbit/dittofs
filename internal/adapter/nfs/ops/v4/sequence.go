@@ -39,13 +39,15 @@ type sequenceResOk struct {
 }
 
 // The SEQ4_STATUS bits of the reply's status flags (RFC 8881 section 18.46.3):
-// the three this node reports, read from the status its client's last lease
-// renewal answered. The callback channel's faults, whose bits they neighbour
-// in the table, are not reported by this node yet.
+// three read from the status its client's last lease renewal answered, and the
+// session's back channel path down, read from the back channel itself. The
+// other callback channel faults, whose bits they neighbour in the table, are
+// not reported by this node yet.
 const (
 	seqStatusAdminRevoked      uint32 = 0x20
 	seqStatusRecallableRevoked uint32 = 0x40
 	seqStatusReclaimNeeded     uint32 = 0x100
+	seqStatusCBPathDownSession uint32 = 0x200
 )
 
 // Sequence answers SEQUENCE (RFC 8881 section 18.46; RFC 21 section 3.1): it
@@ -233,6 +235,13 @@ func (h *Handlers) Sequence(
 	} else if kept != nil {
 		flags = statusFlags(kept)
 		sess.Shown(kept)
+	}
+
+	// A call the back channel holds with no connection to send it on waits for
+	// the client to bind one, which the flag asks it to do (RFC 8881 section
+	// 2.10.6.2).
+	if sess.Back != nil && sess.Back.PathDown() {
+		flags |= seqStatusCBPathDownSession
 	}
 
 	highest := sess.Fore.Slots - 1

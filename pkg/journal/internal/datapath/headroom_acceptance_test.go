@@ -100,6 +100,11 @@ func TestEdge_RecordsWithoutBytesAtMaximum(t *testing.T) {
 		t.Fatalf("Schedule: %v", err)
 	}
 	_, err := c.WriteAt(context.Background(), s, f, 1<<20, make([]byte, roomAfter(recordBytes(1))+1), 1)
+	// The fault dies with the refused write it exists for: left armed, a
+	// background write — an idle seal's marker, a refill's zero-fill — can
+	// fail a second segment after it, latching the stream's read-only
+	// verdict before the admission the row must find still open.
+	seam.SetFault(nil)
 	if !errors.Is(err, syscall.ENOSPC) || errors.Is(err, core.ErrNoSpace) {
 		t.Fatalf("the write = %v, want the device's ENOSPC and not ErrNoSpace", err)
 	}

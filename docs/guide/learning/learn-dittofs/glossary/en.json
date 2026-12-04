@@ -222,8 +222,9 @@
   },
   "syncer": {
     "name": "syncer",
-    "short": "The component that moves [[block|blocks]] to and from the [[remote-tier|remote tier]]. Its uploader puts whole blocks, and its fetcher gets them back.",
-    "long": "The component (RFC 3) that moves [[block|blocks]] to and from the [[remote-tier]]: its uploader puts whole blocks, its fetcher gets chunks or blocks back. Despite the name, it is not what [[sync|syncs]] the journal."
+    "short": "The component that moves content to and from the [[remote-tier|remote tier]]. Its [[uploader]] uploads whole [[block|blocks]], and its [[fetcher]] gets back the chunks a read needs, or whole blocks.",
+    "long": "The component (RFC 3) that moves [[block|blocks]] to and from the [[remote-tier]]: its uploader puts whole blocks, its fetcher gets chunks or blocks back. It decides nothing about what to move or when, and persists nothing.",
+    "clash": "Despite the name, it is not what [[sync|syncs]] the journal. A client's flush (NFS `COMMIT`, SMB `FLUSH`, `fsync`) syncs the journal and never waits for the syncer."
   },
   "dirty": {
     "name": "Dirty",
@@ -1181,5 +1182,83 @@
     "name": "chunking key",
     "short": "A secret key that only an encrypting [[namespace]] has. Its shares cut with a fingerprint derived from it, so where the cuts fall depends on the key.",
     "long": "Drawn at random when an encrypting namespace is created, and never rotated, since a new key would re-cut everything (RFC 2 §6). It hides which file a run of chunk lengths belongs to only from a bucket reader who can cause no write into the namespace and knows none of its stored content. A non-encrypting namespace has none and cuts under the public table."
+  },
+  "uploader": {
+    "name": "uploader",
+    "short": "The half of the [[syncer]] that uploads whole [[block|blocks]] to the bucket, one upload per block, reading their bytes from the [[journal]] by reference.",
+    "long": "The [[syncer]]'s half that puts each assembled [[block]] whole, with one upload and never a multipart one. A waiting block holds a plan of chunk hashes and offsets, not a copy, and the [[journal]] keeps the [[offer|offered]] bytes stable until the upload returns. It reports a block stored only on the store's acknowledgement."
+  },
+  "fetcher": {
+    "name": "fetcher",
+    "short": "The half of the [[syncer]] that gets back from the bucket the [[chunk|chunks]] a read needs, or a whole [[block]], each checked against its hash.",
+    "long": "The [[syncer]]'s half that gets chunks held only remotely, as ranges of one [[block]] or as the whole block, and yields each one verified to the [[engine]], which answers the read and may [[fill]] the journal. Readers of one cold chunk share one fetch."
+  },
+  "flow": {
+    "name": "flow",
+    "short": "A handle tied to one store and to one queue in the [[syncer]]. The [[engine]] opens one per [[share]]; [[gc|GC]] and backup copies open their own.",
+    "long": "Every transfer reaches the [[syncer]] through a flow, which sends it to that flow's store and queues it in that flow's queue, so a call carries neither a store nor a key. The syncer does not know what a flow stands for. Turns among flows are shared fairly.",
+    "clash": "Not [[flow-control|flow control]], the limit NFS slots and SMB credits put on a client's requests, nor a network flow between two addresses. A syncer flow is a queue of transfers to one store."
+  },
+  "worker-pool": {
+    "name": "worker pool",
+    "short": "The fixed number of workers each half of the [[syncer]] has, 128 by default. Each worker needs a fixed amount of memory, so the number of workers also bounds the memory, and no other limit binds before it.",
+    "long": "Each half of the [[syncer]] is a pool of a configured size, and nothing else limits how many transfers run at once. A worker holds one [[chunk]] and one block header, never a whole block, so the pool size times about 2 MiB bounds the memory at the default chunk sizes."
+  },
+  "demand": {
+    "name": "demand",
+    "short": "The [[syncer]]'s first class of transfer: a fetch that a reader is blocked on. It is served before every other class.",
+    "long": "A fetch a reader waits on, made on a flow that is not [[background]]. It goes before uploads and guesses, whichever share issued them. A demand that finds its queue full pushes out the youngest queued [[speculation|speculative]] fetch, of any flow, if there is one; only when none is queued is the demand refused."
+  },
+  "background": {
+    "name": "background",
+    "short": "The [[syncer]]'s middle class of transfer: every upload, and the fetches GC and backup copies make to move or copy blocks. It goes after [[demand]] and before [[speculation]].",
+    "long": "Every upload is background work, whether it is [[offload]] or [[gc|GC]] moving a block; so are the fetches on a background [[flow]], which GC, backup copies and re-homes (moving one share into a namespace of its own) open. A background fetch can wait as long as readers keep the fetch workers busy.",
+    "clash": "In everyday speech, and in RFC 0's overview, [[offload]] runs \"in the background\". Here background is one class of three, and a guess such as pre-warm is [[speculation]], below it."
+  },
+  "speculation": {
+    "name": "speculation",
+    "short": "The [[syncer]]'s last class of transfer: a fetch nobody has asked for yet, such as read-ahead or pre-warm. It never delays a reader.",
+    "long": "A prefetch that the [[engine]]'s [[speculator]] decides and the [[fetcher]] runs. It is served only when no [[demand]] or [[background]] work waits, may be abandoned without failing any read, and is the first thing pushed out when a reader's fetch finds its queue full."
+  },
+  "joined-fetch": {
+    "name": "joined fetch",
+    "short": "Several reads of one cold [[chunk]] sharing a single fetch. The first starts it; the others join it and take no worker of their own.",
+    "long": "A fetch is keyed by store, block and chunk. A reader who joins gets the chunks still to come; one leaving does not cancel it for the others; a reader that takes no chunk for 5 s is detached; a failure reaches every caller and is not remembered. A [[demand]] joining a [[speculation|speculative]] fetch promotes it."
+  },
+  "unknown-outcome": {
+    "name": "unknown outcome",
+    "short": "An upload whose request was sent and whose reply was lost, so the block may or may not be stored. The [[syncer]] counts it as a failure.",
+    "long": "A retry within the same [[put-attempt|put attempt]] uploads the same name with the same bytes, so every possible state ends as one object. After the attempt, the [[engine]] offers the content again under a new name, and any object left behind is an orphan [[gc|GC]] finds through its [[put-intent|put intent]]."
+  },
+  "retry-budget": {
+    "name": "retry budget",
+    "short": "A supply of retry tokens kept per store and per direction, uploads and downloads apart. A failed attempt is retried only while tokens remain, and only retries someone waits on may spend the last quarter.",
+    "long": "A bucket of tokens the size of the half's [[worker-pool|pool]], refilled a tenth of a token per transfer that succeeds without a retry. A quarter is kept for transfers someone waits on: a reader's fetch, or an [[offload]] upload. Throttled retries, slow-tail retries and the one re-fetch of a chunk that failed its check take no token."
+  },
+  "throttle-limit": {
+    "name": "throttle limit",
+    "short": "The most workers a store may hold in one direction after it asked to be sent less. It halves on each throttling reply and grows back by one per transfer that is not throttled, up to the store's cap of three quarters of the pool.",
+    "long": "Starts at the store's cap of three quarters of the pool and is never above it. A throttling reply halves it, never below one; each transfer completed without throttling raises it by one. Throttling is not a failure: it spends no retry token and never makes the store unhealthy."
+  },
+  "throughput-floor": {
+    "name": "throughput floor",
+    "short": "The slowest a store may move bytes in one direction, 64 KiB/s over 30 s, summed over all its transfers, before its transfers fail.",
+    "long": "It replaces a fixed per-transfer deadline. Many transfers sharing a slow link are not failed one by one; but a transfer that moves no byte for 30 s, or under a quarter of its store's average per transfer, fails anyway. Only a failure with the whole store below the floor counts against its health."
+  },
+  "store-health": {
+    "name": "store health",
+    "short": "Whether a remote store accepts uploads, and whether it serves downloads: two states, kept apart. An unhealthy direction refuses calls at once.",
+    "long": "Each direction of each store is healthy or unhealthy, judged from its [[probe|probes]] and from a window of failed transfers, and kept with the cause that turned it: a quota, access, a size limit, an unreachable store, uploads that keep arriving damaged, or a drifted bucket setting. It is never stored as a flag: probes go on until it recovers, and a direction with no probe turns healthy once its [[readmission-backoff|re-admission backoff]] has run.",
+    "clash": "Not a [[share]]'s health, which the [[engine]] derives from its store's health and its own offload outcomes, nor the health conditions a [[node]] reports to operators."
+  },
+  "probe": {
+    "name": "probe",
+    "short": "A small request the [[syncer]] sends every 5 s in each direction it probes, healthy or not, to find out whether that direction works. Stores on the same endpoint, credential and bucket share one.",
+    "long": "One bounded round trip against the store's own namespace, keeping no state. Two failures in a row make a direction unhealthy; two successes make it healthy again once its [[readmission-backoff|re-admission backoff]] has run, the second probe sent at once. A probe that does not return in time has failed."
+  },
+  "readmission-backoff": {
+    "name": "re-admission backoff",
+    "short": "How long an unhealthy direction of a store waits before the syncer sends it work again: 5 s at first, doubling each time it fails again within a minute of being let back in or is refused with a denial, up to 15 minutes.",
+    "long": "The probe interval × 2^(n−1), at most 15 minutes. n rises when the direction turns unhealthy within 60 s of being let back in, or turns unhealthy with a denial of any cause, and returns to one after a successful transfer. It damps a store that flaps, and never gives up for good."
   }
 }

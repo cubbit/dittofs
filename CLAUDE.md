@@ -8,8 +8,8 @@ conventions, and playbooks.
 
 DittoFS is an experimental modular virtual filesystem in Go. NFSv3/v4.0/v4.1 + SMB2/3 servers
 in userspace (no FUSE), with pluggable metadata stores. `develop` is the v2 line, and on it `dfs` serves
-no file protocol yet (rule 2 below); the released v1 line lives at the release tags on `main`
-(v0.37.0 is the last v1 release). **Not production ready.**
+NFS through RFC 20's v2 adapter, while SMB has no file operations yet (rules 2 and 4 below); the
+released v1 line lives at the release tags on `main` (v0.37.0 is the last v1 release). **Not production ready.**
 
 Two binaries: `dfs` (server, `cmd/dfs/`) and `dfsctl` (REST client, `cmd/dfsctl/`). Both use Cobra.
 
@@ -148,7 +148,7 @@ for NFS):
    business logic into handlers.
 
 2. **The v1 adapters and their share gates are gone.** The NFS and SMB
-   adapters and their `AuthContext` builders were deleted; nothing serves a file protocol.
+   adapters and their `AuthContext` builders were deleted.
    Admission is `internal/vfs/admit` (RFC 18 and RFC 19), with the gates mapped above, and
    RFC 20's v2 adapters reach the filesystem only through `vfs.Service`. The v1 description
    of this rule lives at the v1 release tags (v0.37.0 and earlier).

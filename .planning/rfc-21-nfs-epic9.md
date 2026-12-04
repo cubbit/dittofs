@@ -472,10 +472,10 @@ internal/adapter/nfs/
     teststateid.go, freestateid.go   T9.10
     errors.go                  T9.3, T9.4, T9.6, T9.8  the open-state errors' rows
     fuzz_test.go               T9.3, T9.4, T9.8  FuzzStateid, FuzzShareAccess, FuzzLockReq
-    loopback_test.go           T9.11
   protocol/
     owners.go                  T9.7  NFSv4.0 owners' last replies (D3)
   callbacks.go                 T9.7  (E8's) Revoked for opens and locks (D9)
+  loopback_state_test.go       T9.11  the RFC's rows through the adapter's own wiring, which ops/v4 cannot import
   wire/testdata/golden/
     rfc-nfs4-*.hex             T9.3, T9.4, T9.6, T9.8, T9.10  where no capture holds the operation or the row
 pkg/vfs/vfstest/memory/
@@ -1045,10 +1045,13 @@ internal/vfs/
 
 - **Track:** C. **Depends on:** T9.5, T9.9, T9.10, T3.2, T7.1, T8.9, T8.10, S4.
 - **Covers:** R2, R49, R50, R51, R52, R53, R54, R55, R56.
-- **Deliverables:** `loopback_test.go`'s rows by the scripted client through `core` to
-  `memory.New`: NFSv4.0 over E8's `SETCLIENTID` and its confirm (T8.10), NFSv4.1 after S4; the
-  lease run out on `memory.Service.Clock`, already exported. Consumed by E16, which runs pynfs's tests of the same
-  rows.
+- **Deliverables:** `internal/adapter/nfs/loopback_state_test.go`'s rows by the scripted client
+  through `core` to `memory.New`, in the adapter's package because they drive its unexported
+  wiring (`handlers()`, `tables()`, the callbacks value, `leakChecked`) and package `nfs` imports
+  `ops/v4`: NFSv4.0 over E8's `SETCLIENTID` and its confirm (T8.10), NFSv4.1 after S4; the lease
+  run out on `memory.Service.Clock`, already exported, on which the rows rebuild the node's
+  sessions in place of the host clock `nfs.New` gives them, so a row moves past the renewal
+  interval with no sleep. Consumed by E16, which runs pynfs's tests of the same rows.
 - **Acceptance criteria:**
   - "§4.2 v4.0 owners *(1 node)*"'s scripted-client steps (R49).
   - "§5.2 stateids *(1 node)*"'s steps but pynfs's and the recall timeout (R50).

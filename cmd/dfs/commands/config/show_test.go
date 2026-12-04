@@ -389,6 +389,18 @@ func TestShowUnits(t *testing.T) {
 			"250MiB",
 			"48h",
 		},
+		{
+			"a size in the largest unit that divides it",
+			"logging:\n  rotation:\n    max_size: \"1024MiB\"\n",
+			"1GiB",
+			"720h",
+		},
+		{
+			"a size written in KiB",
+			"logging:\n  rotation:\n    max_size: \"1048576KiB\"\n",
+			"1GiB",
+			"720h",
+		},
 	} {
 		path := writeConfig(t, tc.body)
 

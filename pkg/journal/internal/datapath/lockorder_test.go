@@ -846,3 +846,205 @@ func TestRFC1B_NoDeadlockRecorded(t *testing.T) {
 	// assertions, this one closes the set.
 	assertHeldNone(t, rec, "the test goroutine")
 }
+
+// TestRecorder_OffloadCallbackHoldsNoLock checks no lock is held across the
+// offload callback, RFC 1 §8.3's rule, and that a removal issued while the
+// callback holds control completes: the callback parks on a channel after
+// reporting its offers offloaded, and each of the four removals — truncate,
+// deallocate, delete and a clone target, every one of which waits for its
+// record to be durable under no lock the callback may hold — runs to its
+// answer while the park holds. One that waited on a lock the parked
+// callback holds hangs past the watchdog, which dumps every goroutine's
+// stack and fails the test rather than waiting out the suite's timeout.
+// The pass's own books: the callback's entry check must find nothing held
+// (the test fails on the consult count before it if the check is dropped),
+// no violation may record, and the offload goroutine that reported — whose
+// reports appended offloaded records — must hold nothing once its call
+// returns.
+func TestRecorder_OffloadCallbackHoldsNoLock(t *testing.T) {
+	c, rec, shares := newRecordedCore(t)
+	ctx := context.Background()
+	s := shares[0]
+	files := recordedFiles(c)
+	// One published file per removal kind, written through the share that
+	// offloads them, with the version each write drew saved for its capture.
+	// All four go through the one share deliberately: a pass is called on
+	// one share, so every captured file must carry its tag — recordedFiles'
+	// stream split serves the run that drives both shares, not this one.
+	// The fixtures' sizes, named so each removal's shape is checkable: each
+	// file is written offeredBytes, the truncate cuts it at its half, the
+	// deallocation unholds a quarter at the quarter mark, and the clone
+	// targets a half's worth of an untouched range.
+	const (
+		offeredBytes  = 512
+		truncateAt    = offeredBytes / 2
+		deallocateOff = offeredBytes / 4
+		deallocateLen = offeredBytes / 4
+		cloneRangeLen = offeredBytes / 2
+	)
+	throughs := make([]core.Version, len(files))
+	for i := range files {
+		v, err := c.WriteAt(ctx, s, files[i], 0, make([]byte, offeredBytes), 1)
+		if err != nil {
+			t.Fatalf("WriteAt of file %d: %v", i, err)
+		}
+		throughs[i] = v
+	}
+	caps := make([]Capture, len(files))
+	for i := range files {
+		caps[i] = Capture{ID: files[i], Through: throughs[i]}
+	}
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseCallback := func() { releaseOnce.Do(func() { close(release) }) }
+	// A failed check before the release must not leave the callback parked:
+	// the core's cleanup waits for it.
+	t.Cleanup(releaseCallback)
+	offloaded := make(chan error, 1)
+	go func() {
+		err := c.OffloadMany(ctx, s, caps, 0, 0, func(_ context.Context, offers []Offer, report func(id core.FileID, offloaded []core.Extent) error) error {
+			dirty := false
+			for _, o := range offers {
+				if len(o.Dirty) == 0 {
+					continue
+				}
+				dirty = true
+				exts := make([]core.Extent, 0, len(o.Dirty))
+				for _, d := range o.Dirty {
+					exts = append(exts, d.Extent)
+				}
+				if err := report(o.ID, exts); err != nil {
+					return err
+				}
+			}
+			if !dirty {
+				t.Error("the callback saw nothing dirty: the run would pass hollow")
+			}
+			close(entered)
+			<-release
+			return nil
+		})
+		// The held-set check runs before the answer is sent: the channel is
+		// buffered, so a deferred check past the send could fire after the
+		// test has finished — a t.Errorf that names no failing run.
+		assertHeldNone(t, rec, "the offload goroutine")
+		offloaded <- err
+	}()
+	select {
+	case <-entered:
+	case err := <-offloaded:
+		t.Fatalf("OffloadMany returned before the callback parked: %v", err)
+	case <-time.After(recordedWatchdog):
+		recordedDump(t, "the offload callback")
+		abandonRecorded(t, c)
+		// The callback's reports take the file append domains before it
+		// parks, so a hang here is a report blocked on a lock held across
+		// the callback — the entry check booked that lock, and the dump
+		// cannot name it; the violations can.
+		assertNoRecordedViolations(t, rec, "the parked-callback arm")
+		t.Fatalf("the offload callback did not reach its mark within %s", recordedWatchdog)
+	}
+	if got := rec.Checks("offload callback"); got < 1 {
+		t.Fatalf("offload callback checks = %d, want >= 1: the callback's assertion was never consulted", got)
+	}
+	assertNoRecordedViolations(t, rec, "the parked offload callback")
+
+	// Each removal kind on its own file, each joined through the watchdog:
+	// any of them waiting on a lock the parked callback holds hangs past
+	// it, and the dump names the lock.
+	truncated := make(chan error, 1)
+	go func() {
+		_, err := c.Truncate(ctx, s, files[0], truncateAt)
+		truncated <- err
+	}()
+	if err := recordedJoin(t, c, "the recorded truncate under the parked callback", truncated); err != nil {
+		t.Fatalf("Truncate under the parked offload callback: %v", err)
+	}
+	deallocated := make(chan error, 1)
+	go func() {
+		_, err := c.Deallocate(ctx, s, files[1], core.Extent{Off: deallocateOff, Len: deallocateLen})
+		deallocated <- err
+	}()
+	if err := recordedJoin(t, c, "the recorded deallocate under the parked callback", deallocated); err != nil {
+		t.Fatalf("Deallocate under the parked offload callback: %v", err)
+	}
+	deleted := make(chan error, 1)
+	go func() {
+		_, err := c.Delete(ctx, s, files[2])
+		deleted <- err
+	}()
+	if err := recordedJoin(t, c, "the recorded delete under the parked callback", deleted); err != nil {
+		t.Fatalf("Delete under the parked offload callback: %v", err)
+	}
+	cloned := make(chan error, 1)
+	go func() {
+		// The spec is names the record carries alone — the source share
+		// and the snapshot-cut version resolve nothing before the marker —
+		// so any free tag and version serve, as the removals' own tests'.
+		spec := core.CloneSpec{SrcShare: core.ShareID{0: 3}, Src: files[0], DstOff: 0, Len: cloneRangeLen, AsOf: ver(1)}
+		_, err := c.CloneTarget(ctx, s, files[3], spec)
+		cloned <- err
+	}()
+	if err := recordedJoin(t, c, "the recorded clone target under the parked callback", cloned); err != nil {
+		t.Fatalf("CloneTarget under the parked offload callback: %v", err)
+	}
+
+	releaseCallback()
+	if err := recordedJoin(t, c, "the recorded offload pass", offloaded); err != nil {
+		t.Fatalf("OffloadMany: %v", err)
+	}
+	assertNoRecordedViolations(t, rec, "the recorded offload pass")
+}
+
+// TestRecorderWiring_CallbackUnderHeldAppendReported proves the callback's
+// check can fail through the real core: a hand-held, ranked file-append
+// mutex — no file's own domain, the rank alone, not a lock any core step
+// could wait on — sits on the goroutine's books while the same goroutine
+// runs an offload pass to its callback, and the callback is entered, so
+// the check ran with the rank on the books. A dropped assertion or a
+// recorder the core never installed each fails here rather than everywhere.
+func TestRecorderWiring_CallbackUnderHeldAppendReported(t *testing.T) {
+	c, rec, shares := newRecordedCore(t)
+	s := shares[0]
+	f := streamFileID(c, c.streams.IndexFor(fid(1)))
+	v, err := c.WriteAt(context.Background(), s, f, 0, []byte("record"), 1)
+	if err != nil {
+		t.Fatalf("WriteAt of the offered file: %v", err)
+	}
+	before := len(rec.Violations())
+
+	var gate lockorder.Mutex
+	gate.Init(lockorder.FileAppend, rec)
+	gate.Lock()
+	ran := false
+	err = c.OffloadMany(context.Background(), s, []Capture{{ID: f, Through: v}}, 0, 0, func(context.Context, []Offer, func(core.FileID, []core.Extent) error) error {
+		ran = true
+		return nil
+	})
+	gate.Unlock()
+	if err != nil {
+		t.Fatalf("OffloadMany under a held append domain: %v", err)
+	}
+	if !ran {
+		t.Fatalf("the callback never ran: the probe proved nothing past the sync")
+	}
+
+	vs := rec.Violations()
+	var sawCallback bool
+	for _, v := range vs[before:] {
+		switch {
+		case v.Kind == lockorder.HeldAtCallback && v.Where == "offload callback":
+			sawCallback = true
+		case v.Kind == lockorder.OutOfOrder, v.Kind == lockorder.SameDomain:
+			// the ordinary out-of-order reports every ranked acquisition
+			// under the probe makes
+		default:
+			t.Errorf("offload under a held append domain reported %s of %s over %v, an unexpected rule:\n%s", v.Kind, v.Rank, v.Held, v.Stack)
+		}
+	}
+	if !sawCallback {
+		t.Fatalf("no HeldAtCallback report under a held append domain: the callback's check never fired:\n%+v", vs[before:])
+	}
+}

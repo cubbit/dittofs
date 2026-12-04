@@ -1,0 +1,14 @@
+# The DittoFS team, one GitHub login per line. assign-reviewers.yml filters its
+# inherited reviewers through this file and falls back to it for an author
+# outside the pools; notify-outsiders.yml posts to Slack for anyone who opens
+# an issue or a pull request without being on it. Leaving the team is also a
+# second edit: the reviewer pools in assign-reviewers.yml name who reviews
+# whom. A login freed by a rename makes whoever registers it count as inside:
+# rename in this file as part of the rename.
+didimelli
+llucian-iws
+rif
+viquitorreis
+marmos91
+simonebaracchi
+AntonioBusillo

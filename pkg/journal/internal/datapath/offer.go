@@ -399,6 +399,23 @@ func (c *Core) OffloadMany(ctx context.Context, s *Share, files []Capture, limit
 	if oc.offered > 0 {
 		c.offeredBytes.Add(uint64(oc.offered))
 	}
+	// The callback takes control for seconds, so it is handed no lock:
+	// no lock may be held across the offload callback (RFC 1 section 8.3),
+	// checked the moment control passes. With no recorder installed —
+	// production — the call costs one call and no allocation.
+	//
+	// decision: this check sees only this goroutine's own ranked locks, so a
+	// lock another goroutine holds across the callback cannot be caught by it —
+	// the callback blocking on such a lock is what makes that hold a deadlock.
+	// The pass's segment pins are not locks the recorder knows at all: each
+	// holds a segment out of a repack pass's selection and of the retirement
+	// worker's reach, and nothing this core runs waits until an offer unpins,
+	// so they cannot make the callback wait. Withdraw the pin's exemption if
+	// any path ever blocks until an offer pin is released. The share's
+	// in-flight call count also spans the callback, and holds nothing back
+	// from it: only a Close waits for it, as the close's own decision on its
+	// unbounded drain accepts.
+	c.rec.AssertNoneHeld("offload callback")
 	err = fn(ctx, offers, func(id core.FileID, offloaded []core.Extent) error {
 		return oc.report(id, offloaded)
 	})

@@ -8,7 +8,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
@@ -294,100 +293,6 @@ type Spec struct {
 	MustAllow   []uint32
 }
 
-// BackChannel is one session's back channel on this node: how the client is
-// called and the connections it is bound to, in the order bound. The latest
-// bound is the one called on.
-type BackChannel struct {
-	ID      SessionID
-	Minor   uint32
-	Program uint32
-	Flavour uint32
-	Cred    []byte
-	Slots   uint32 // the callbacks in flight at once, at most maxBackSlots
-
-	mu    sync.Mutex
-	conns []*core.Conn
-}
-
-// NewBackChannel builds the back channel of session id, called as program prog
-// of minor version minor under flavour and cred, with slots slots.
-func NewBackChannel(
-	id SessionID,
-	minor, prog, flavour uint32,
-	cred []byte,
-	slots uint32,
-) *BackChannel {
-	return &BackChannel{
-		ID:      id,
-		Minor:   minor,
-		Program: prog,
-		Flavour: flavour,
-		Cred:    cred,
-		Slots:   slots,
-	}
-}
-
-// Bind makes c the connection calls go on, moving it to the end when it was
-// bound already.
-func (b *BackChannel) Bind(c *core.Conn) {
-	b.mu.Lock()
-
-	defer b.mu.Unlock()
-
-	b.conns = append(slices.DeleteFunc(b.conns, isConn(c)), c)
-}
-
-// Unbind forgets c and reports whether no connection is left.
-func (b *BackChannel) Unbind(c *core.Conn) (last bool) {
-	b.mu.Lock()
-
-	defer b.mu.Unlock()
-
-	b.conns = slices.DeleteFunc(b.conns, isConn(c))
-
-	return len(b.conns) == 0
-}
-
-// Bound is one connection's list of the sessions it is bound to, in the order
-// bound, under its own mutex: the one place a close and a bind meet (RFC 21
-// section 3.4's list). The zero value is an open, empty list.
-//
-// decision: the back channels' Unbind is not called when a connection ends,
-// which the code that serves a back channel's connection adds. Overturned by
-// that code.
-type Bound struct {
-	mu     sync.Mutex
-	closed bool
-	ids    []SessionID
-}
-
-// IDs is the sessions the connection is bound to, in the order bound.
-func (b *Bound) IDs() []SessionID {
-	b.mu.Lock()
-
-	defer b.mu.Unlock()
-
-	return slices.Clone(b.ids)
-}
-
-// Has reports whether the connection is bound to the session id names.
-func (b *Bound) Has(id SessionID) bool {
-	b.mu.Lock()
-
-	defer b.mu.Unlock()
-
-	return slices.Contains(b.ids, id)
-}
-
-// drop takes id off the list.
-func (b *Bound) drop(id SessionID) {
-	b.mu.Lock()
-
-	defer b.mu.Unlock()
-
-	b.ids = slices.DeleteFunc(b.ids, isID(id))
-}
-
 // Session is one session of a client on this node: its channels as granted,
 // the client record's protection and bitmaps as they were at CREATE_SESSION,
 // and the pool charge it holds until it ends.
@@ -529,7 +434,7 @@ func (s *Sessions) Create(cl vfs.ClientID, sp Spec) (*Session, error) {
 
 	if sp.Callback != nil && backSlots > 0 {
 		c := sp.Callback
-		sess.Back = NewBackChannel(sess.ID, c.Minor, c.Program, c.Flavour, c.Cred, backSlots)
+		sess.Back = NewBackChannel(sess.ID, c.Minor, c.Program, c.Flavour, c.Cred, backSlots, s.clk)
 	}
 
 	s.sessions[sess.ID] = sess
@@ -543,6 +448,10 @@ func (s *Sessions) Create(cl vfs.ClientID, sp Spec) (*Session, error) {
 	}
 
 	sess.lim = lim
+
+	if sess.Back != nil {
+		sess.Back.cl = &lim.back
+	}
 
 	return sess, nil
 }
@@ -606,7 +515,8 @@ func (s *Sessions) Bind(sess *Session, b *Bound) bool {
 // Unbound is the connection b's close, the one place a list is closed: it
 // closes b's list, so a bind after it binds nothing, and takes b off the fore
 // channel of each session it listed. The connection's mutex is taken before the
-// registry's, as Bind does.
+// registry's, as Bind does. The back channels the list holds are unbound by
+// OnClose after it.
 func (s *Sessions) Unbound(b *Bound) {
 	b.mu.Lock()
 
@@ -670,12 +580,17 @@ func (s *Sessions) end(id SessionID, abort bool) (last bool) {
 	}
 
 	conns := sess.conns
+	back := sess.Back
 	s.mu.Unlock()
 
 	// The registry's lock is released first: a connection's lock is always
 	// taken before it, as Bind does.
 	for _, b := range conns {
 		b.drop(id)
+	}
+
+	if back != nil {
+		back.unbindAll()
 	}
 
 	return last
@@ -701,6 +616,10 @@ func (s *Sessions) EndClient(cl vfs.ClientID) {
 	for _, sess := range ended {
 		for _, b := range sess.conns {
 			b.drop(sess.ID)
+		}
+
+		if sess.Back != nil {
+			sess.Back.unbindAll()
 		}
 	}
 }
@@ -770,13 +689,6 @@ func (s *Sessions) endLocked(sess *Session) {
 	}
 
 	s.byClient[sess.Client] = left
-}
-
-// isConn matches the connection c, for slices.DeleteFunc.
-func isConn(c *core.Conn) func(*core.Conn) bool {
-	return func(x *core.Conn) bool {
-		return x == c
-	}
 }
 
 // isID matches the session ID id, for slices.DeleteFunc.

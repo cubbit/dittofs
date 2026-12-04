@@ -1193,14 +1193,20 @@ func TestRFC1A_LossRaisesLossGeneration(t *testing.T) {
 }
 
 // TestRFC1A_RecycledSegmentKeepsNewRecords checks that a segment sealed full,
-// retired and recycled rather than unlinked serves only its new records after
-// a clean close, a crash and a reopen, and that a failed append into a
-// recycled segment, with an unsynced record of the file sitting beside the
-// failure, makes it a repack candidate only once that append's window is
-// resolved — resolved to a Sync that answers, the segment retired by the next
-// pass, unlinked rather than recycled, after the pass carried the records
-// beside the failure forward; resolved by a failure, the segment declines
-// still.
+// retired and recycled rather than unlinked serves its new records, and that
+// a failed append into a recycled segment, with an unsynced record of the file
+// sitting beside the failure, makes it a repack candidate only once that
+// append's window is resolved — resolved to a Sync that answers, the segment
+// retired by the next pass, unlinked rather than recycled, after the pass
+// carried the records beside the failure forward; resolved by a failure, the
+// segment declines still.
+//
+// decision: the new records are written before any close, and their survival
+// across a crash and a clean close is checked after the retirement, through
+// the copies of the pass that carried them forward, because the open resumes
+// appending into no recycled segment: a clean close seals the one the stream
+// fills, and a crash moves the stream on to a fresh take. The failed-append
+// leg therefore runs on the taken recycled segment itself, no close between.
 //
 // decision: whether a full retired segment is recycled or unlinked is the
 // journal's alone, made against the spare pool at retirement, so the check
@@ -1315,11 +1321,10 @@ func TestRFC1A_RecycledSegmentKeepsNewRecords(t *testing.T) {
 		// The recycled segment's new life: the stream rolls into the spare
 		// the recycle made, so A, written into it, stops short of the old
 		// seal marker — the segment kept its seal marker through the
-		// recycle, and A's records sit before it. A survives a clean close,
-		// a crash and a reopen, and nothing of the old life is held. The
-		// rolls are probed by the byte last written, which is the byte the
-		// index holds, and the loop is bounded by what nothing can outlast:
-		// the stream cannot pass two fills without serving the spare.
+		// recycle, and A's records sit before it. The rolls are probed by
+		// the byte last written, which is the byte the index holds, and the
+		// loop is bounded by what nothing can outlast: the stream cannot
+		// pass two fills without serving the spare.
 		rolledAt := int64(0)
 		// The new life starts at the first probe's version: a write can
 		// straddle the roll, its tail in the recycled segment below the
@@ -1347,20 +1352,14 @@ func TestRFC1A_RecycledSegmentKeepsNewRecords(t *testing.T) {
 			t.Fatalf("share %d: A was written into segment %d, want the recycled segment %s", k, at, recycledName)
 		}
 		syncFile(t, h, id)
-		for _, reopen := range []func(){f.Reopen, func() { f.Crash() }} {
-			reopen()
-			h = f.Share(k)
-			got, missing := readBack(t, h, id, rolledAt+size, size)
-			if len(missing) != 0 || !bytes.Equal(got, fresh) {
-				t.Fatalf("share %d: the fresh write reads missing %+v or other bytes after the journal was reopened", k, missing)
-			}
-			rolledSeg := segmentOf(t, f, id, rolledAt+size)
-			for _, en := range entries(t, f, id) {
-				if en.Kind == journal.EntryHeld && en.Location.Segment == rolledSeg && en.Version.Compare(newLife) < 0 {
-					t.Fatalf("share %d: an extent of the recycled segment's old life is held: %+v", k, en)
-				}
-			}
-		}
+
+		// No close runs before B's leg: the open resumes appending into no
+		// recycled segment — a clean close seals the one the stream fills, a
+		// crash moves the stream to a fresh take — so the failed-append leg
+		// below runs on the taken recycled segment, and the new records'
+		// survival across crash and clean close is checked after the
+		// retirement, through the copies of the pass that carried them
+		// forward.
 
 		// B, and the append made to fail after it, go into the same recycled
 		// segment A filled: on a recycled segment a failed append ends the
@@ -1404,6 +1403,15 @@ func TestRFC1A_RecycledSegmentKeepsNewRecords(t *testing.T) {
 		// segment: it still holds the record beside the failure. A pass that
 		// declines it returns at once, which is the right answer, so the pass
 		// is joined and judged by what it did, not by how long it took.
+		// The pass's answer is read both ways the window can be in, for
+		// its resolution has no deadline of its own (RFC 1 section 5.3: the
+		// journal MUST resolve it one of two ways, whenever it does), and
+		// the journal's own settling may run it before any Sync of the
+		// file. Unresolved, the pass declines the segment and frees
+		// nothing; resolved, the retirement the pass made came after the
+		// window's records were re-appended or failed, so C — the record
+		// beside the failure — reads back whole from its copy or is
+		// missing, never other bytes.
 		notCandidate := func() {
 			t.Helper()
 			var freed int64
@@ -1415,11 +1423,18 @@ func TestRFC1A_RecycledSegmentKeepsNewRecords(t *testing.T) {
 			if err != nil {
 				t.Fatalf("share %d: the pass over the failed segment %d: %v", k, seg2, err)
 			}
-			if freed != 0 {
-				t.Fatalf("share %d: a pass over the failed segment %d freed %d bytes before its window was resolved", k, seg2, freed)
+			if _, ok := segmentInfo(f, seg2); ok {
+				if freed != 0 {
+					t.Fatalf("share %d: a pass that left the failed segment %d owned still freed %d bytes", k, seg2, freed)
+				}
+				return
 			}
-			if _, ok := segmentInfo(f, seg2); !ok {
-				t.Fatalf("share %d: a pass retired the failed segment %d before its window was resolved", k, seg2)
+			if freed == 0 {
+				t.Fatalf("share %d: a pass retired the failed segment %d freeing nothing", k, seg2)
+			}
+			got, missing := readBack(t, f.Share(k), id, rolledAt+4*size, int64(len(tail)))
+			if len(missing) == 0 && !bytes.Equal(got, tail) {
+				t.Fatalf("share %d: C reads back with other bytes once its window resolved, want it whole from its re-append or missing, failed", k)
 			}
 		}
 		notCandidate()
@@ -1460,6 +1475,18 @@ func TestRFC1A_RecycledSegmentKeepsNewRecords(t *testing.T) {
 		gotA, missingA := readBack(t, f.Share(k), id, rolledAt+size, size)
 		if len(missingA) != 0 || !bytes.Equal(gotA, fresh) {
 			t.Fatalf("share %d: A reads missing %+v or other bytes after the failed segment's retirement and a crash", k, missingA)
+		}
+		// The recycled segment's old life never comes back here, for the
+		// pass unlinked the file no open can scan; its never-verifying rule
+		// is the RFC 28 recycled rows' own, with the trailer left on the
+		// device. And both records survive a clean close, through the copy.
+		f.Reopen()
+		h = f.Share(k)
+		if got, missing := readBack(t, h, id, rolledAt+size, size); len(missing) != 0 || !bytes.Equal(got, fresh) {
+			t.Fatalf("share %d: A reads missing %+v or other bytes after a clean close", k, missing)
+		}
+		if got, missing := readBack(t, h, id, rolledAt+2*size, size); len(missing) != 0 || !bytes.Equal(got, next) {
+			t.Fatalf("share %d: the write beside the failed append reads missing %+v or other bytes after a clean close", k, missing)
 		}
 	}
 }

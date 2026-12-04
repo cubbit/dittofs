@@ -17,7 +17,7 @@ groups:              # `dt run GROUP` runs every suite in it
   engine: [engine-conformance, engine-soak]
   vfs: [vfs-stress]
   adapters: [adapter-conformance]
-  remote: [remote-service]
+  remote: [remote-service, remote-bench]
 
 suites:
   # Lint. `job` keeps the check names the develop ruleset requires. Every command of a list
@@ -67,6 +67,7 @@ suites:
       - test/commit-type-matches-diff_test.sh
       - test/commit-type-matches-diff.sh {base}
       - test/pr-bug-issue_test.sh              # pr-issue.yml's judge of a fix's linked issues
+      - .github/scripts/notify-outsiders_test.sh   # the Slack notice for an issue or pull request from outside the team
       - test/no-ai-attribution.sh {base}
       # The tests that read the docs and the RFCs. A docs-only change plans no unit cell, on its
       # pull request or in the merge queue, so they run here, on every change. A test renamed in
@@ -482,13 +483,11 @@ suites:
   # named by the DITTOFS_TEST_S3_* variables, in disposable namespaces of DITTOFS_TEST_S3_BUCKET
   # and a fresh bucket for each row that sets a bucket setting, beside the rows that pin a fact of
   # LocalStack's, which stay on it. Without DITTOFS_TEST_S3_ENDPOINT it exits 2 naming it. The
-  # run holds real credentials, so go test writes only to {out}/remote-service.txt, printed once
-  # a grep of {out} finds neither credential, raw or URL-encoded, no signature and no
-  # DITTOFS_TEST_S3_PLANT. On a hit it prints the files' names alone, deletes them and fails, so
-  # nothing reaches the cell's log first. The patterns reach grep on its standard input, never
-  # its arguments, which other users of the host can read; an empty variable gives no pattern,
-  # since an empty one matches every line. A run stopped before the grep deletes the output it
-  # never checked. -count=1, as the test cache keys on the variables and a cached run reaches no
+  # run holds real credentials, so go test writes to a private temporary file, moved into
+  # {out}/remote-service.txt and printed only once test/remote/credgrep.sh finds neither
+  # credential, raw or URL-encoded, no signature and no DITTOFS_TEST_S3_PLANT in it. On a hit it
+  # prints the file's name alone, and the file is deleted, so nothing reaches the cell's log or
+  # {out} unchecked, even from a run killed before the grep. -count=1, as the test cache keys on the variables and a cached run reaches no
   # service and sweeps nothing; -v, as without it go test drops a passing row's t.Log, which the
   # grep must see. The -timeout stays under 11 h 50 min, the longest s3fault.Service accepts.
   # decision: manual, so it guards no change. Running it nightly needs, per service, a credential
@@ -498,31 +497,43 @@ suites:
     cmd:
       - sh: |
           test -n "$DITTOFS_TEST_S3_ENDPOINT" || { echo "set DITTOFS_TEST_S3_ENDPOINT, and the other DITTOFS_TEST_S3_* variables, to the production service to run against" >&2; exit 2; }
-          out={out}; checked=
-          trap 'test -n "$checked" || rm -f "$out/remote-service.txt"' EXIT
+          out={out}; umask 077; tmp=$(mktemp) || exit 2
+          trap 'rm -f "$tmp"' EXIT
           trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
-          go test -tags=integration,remote_service -p 1 -count=1 -v -timeout=6h ./pkg/remote/... ./internal/node/content/ > "$out/remote-service.txt" 2>&1; s=$?
-          patterns() {
-            printf '%s\n' Signature= SignatureProvided
-            for v in "$DITTOFS_TEST_S3_ACCESS_KEY_ID" "$DITTOFS_TEST_S3_SECRET_ACCESS_KEY" "$DITTOFS_TEST_S3_PLANT"; do
-              test -n "$v" || continue
-              printf '%s\n' "$v"
-              printf '%s\n' "$v" | sed 's/%/%25/g; s/+/%2B/g; s|/|%2F|g; s/=/%3D/g'
-              printf '%s\n' "$v" | sed 's/%/%25/g; s/+/%2b/g; s|/|%2f|g; s/=/%3d/g'
-            done
-          }
-          hits=$(patterns | grep -rlF -f - "$out"); g=$?
-          checked=1
-          case $g in
-            0) echo "a credential, a signature or the planted string is in these files of $out, deleted unprinted:" >&2
-               printf '%s\n' "$hits" | while IFS= read -r f; do echo "$f" >&2; rm -f "$f"; done; exit 1;;
-            1) ;;
-            *) echo "the grep of $out for credentials failed, so its output is deleted unprinted" >&2; rm -f "$out/remote-service.txt"; exit 2;;
-          esac
+          go test -tags=integration,remote_service -p 1 -count=1 -v -timeout=6h ./pkg/remote/... ./internal/node/content/ > "$tmp" 2>&1; s=$?
+          test/remote/credgrep.sh "$tmp" remote-service.txt || exit $?
+          mv "$tmp" "$out/remote-service.txt" || exit 2
           cat "$out/remote-service.txt"; exit $s
     tier: manual
     needs: [docker, "service:localstack", "service:localstack-https"]
     timeout: { test: 370m, cell: 380m }
+  # RFC 4 §7.5's benchmarks of the remote tier, over LocalStack, or over the production service
+  # the DITTOFS_TEST_S3_* variables name: the codec's encode and decode beside the plaintext hash
+  # and its put with and without a measuring pass (codec), the put curve at 1 to 16 workers (put),
+  # the ranged and whole-block gets and the health probe (get), the listing of 100,000 blocks
+  # (list), each beside its raw SDK twin where it has one, and the steady-load row with its planted
+  # twin (steady). test/remote/bench.sh runs one test per group, writing {out}/{test}.txt for dt's
+  # go-bench reader and benchstat -col /impl; it says which counts and timeouts each group takes,
+  # and how a run against a production service is checked for credentials before it is printed.
+  # decision: blocking after a merge, unlike the other benchmark cells: a non-blocking cell's
+  # failure after a merge posts nowhere, and the ranged get's one request per chunk, the listing's
+  # one page held and the steady-load row's connection bound would guard nothing. A count a
+  # benchmark breaks fails the cell, and so does an op that errs (a 503, a reset), since the
+  # store's client does not retry; throughput and latency go to dt history and never fail it. A
+  # count that proves noisy on shared runners is a defect in the count, not a reason to unblock.
+  # decision: format exit, not go-json: go test -json sends no pass event for a passing
+  # benchmark, which a go-json cell grades as failed.
+  # decision: no known: file. A count a benchmark breaks is what the cell exists to catch, and a
+  # flake goes to quarantine, with an issue and an expiry date.
+  remote-bench:
+    cmd: test/remote/bench.sh {test} {out}
+    tests: [codec, put, get, list, steady]
+    format: exit
+    metrics: go-bench
+    tier: merge
+    needs: [docker, "service:localstack", "service:localstack-https"]
+    # The cell's limit is the sum of bench.sh's go test timeouts, 120 minutes, and some.
+    timeout: { test: 50m, cell: 130m }
   operator:
     dir: k8s/dittofs-operator
     cmd:
@@ -547,6 +558,13 @@ suites:
     blocking: { pr: false }
     options:
       stress: { cmd: "go test -tags=e2e,stress -run ^TestStress -timeout=30m ./test/e2e/", tier: nightly }
+      # The stress scenarios of test/stress through NFSv4.1 and NFSv3 kernel mounts, a restart
+      # of the server among them, in a cell of their own. The timeout is a generous first guess,
+      # resized from the first runs.
+      stress-scenarios:
+        cmd: "go test -tags=e2e,stress -run ^TestStressScenarios -timeout=110m ./test/e2e/"
+        tier: nightly
+        timeout: { test: 110m, cell: 120m }
       # The CLI's suite from a dfsctl child run as uid 65534, to whom the node's files and the
       # bootstrap are unreadable.
       second-user:

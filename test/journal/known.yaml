@@ -14,7 +14,7 @@
   category: feature
   reason: 'The journal opens and the release runs; the row''s repack-until-nothing-freed loop never ends, because a sealed segment of all-live content stays a candidate: the selector counts record headers, padding, the catalog and the trailer as unreclaimed, so each pass copies a full segment into a fresh one that seals and is selected next, freeing a segment''s size each time with UnreclaimedBytes at 0. Present at the base without Release. Needs repack candidacy by the net-of-overhead figure, #7260.'
   issue: '#7260'
-  message: 'repack kept freeing storage after 256 passes'
+  message: 'repack at capacity bought no headroom'
 
 - test: TestRFC1B_IndexBoundRefuses
   status: fail
@@ -22,7 +22,7 @@
   category: feature
   reason: 'The journal opens and the release runs; the row''s repack-until-nothing-freed loop never ends, because a sealed segment of all-live content stays a candidate: the selector counts record headers, padding, the catalog and the trailer as unreclaimed, so each pass copies a full segment into a fresh one that seals and is selected next, freeing a segment''s size each time with UnreclaimedBytes at 0. Present at the base without Release. Needs repack candidacy by the net-of-overhead figure, #7260.'
   issue: '#7260'
-  message: 'repack kept freeing storage after 256 passes'
+  message: 'repack at capacity bought no headroom'
 
 - test: TestRFC1B_NamedRefusal
   status: fail
@@ -30,7 +30,7 @@
   category: feature
   reason: 'The journal opens and the release runs; the row''s repack-until-nothing-freed loop never ends, because a sealed segment of all-live content stays a candidate: the selector counts record headers, padding, the catalog and the trailer as unreclaimed, so each pass copies a full segment into a fresh one that seals and is selected next, freeing a segment''s size each time with UnreclaimedBytes at 0. Present at the base without Release. Needs repack candidacy by the net-of-overhead figure, #7260.'
   issue: '#7260'
-  message: 'repack kept freeing storage after 256 passes'
+  message: 'repack at capacity bought no headroom'
 
 - test: TestRFC1B_RecordsWithoutBytesAtTheLimit
   status: fail
@@ -46,15 +46,15 @@
   category: feature
   reason: 'The journal opens and the release runs; the row''s repack-until-nothing-freed loop never ends, because a sealed segment of all-live content stays a candidate: the selector counts record headers, padding, the catalog and the trailer as unreclaimed, so each pass copies a full segment into a fresh one that seals and is selected next, freeing a segment''s size each time with UnreclaimedBytes at 0. Present at the base without Release. Needs repack candidacy by the net-of-overhead figure, #7260.'
   issue: '#7260'
-  message: 'repack kept freeing storage after 256 passes'
+  message: 'repack at capacity bought no headroom'
 
 - test: TestRFC1B_RepackAtCapacity
   status: fail
   fix: planned
   category: feature
-  reason: 'The journal opens and the release runs; the row''s repack-until-nothing-freed loop never ends, because a sealed segment of all-live content stays a candidate: the selector counts record headers, padding, the catalog and the trailer as unreclaimed, so each pass copies a full segment into a fresh one that seals and is selected next, freeing a segment''s size each time with UnreclaimedBytes at 0. Present at the base without Release. Needs repack candidacy by the net-of-overhead figure, #7260.'
+  reason: 'The journal opens and the release runs; the row''s repack-until-nothing-freed loop never ends, because a sealed segment of all-live content stays a candidate: the selector counts record headers, padding, the catalog and the trailer as unreclaimed, so each pass copies a full segment into a fresh one that seals and is selected next, freeing a segment''s size each time with UnreclaimedBytes at 0. Present at the base without Release. #7474: the defect surfaces two ways — the loop runs to its 256-pass fatal, or a pass ends first and the freed count''s copies hold the space the row''s last write needs, so the headroom refuses it; both stops carry the graded prefix they share — storage freed on paper, none of it spendable — so the one message this entry carries matches either run. Needs repack candidacy by the net-of-overhead figure, #7260.'
   issue: '#7260'
-  message: 'repack kept freeing storage after 256 passes'
+  message: 'repack at capacity bought no headroom'
 
 - test: TestRFC1B_RepackBesideShareAtLimit
   status: fail
@@ -62,7 +62,7 @@
   category: feature
   reason: 'The journal opens and the release runs; the row''s repack-until-nothing-freed loop never ends, because a sealed segment of all-live content stays a candidate: the selector counts record headers, padding, the catalog and the trailer as unreclaimed, so each pass copies a full segment into a fresh one that seals and is selected next, freeing a segment''s size each time with UnreclaimedBytes at 0. Present at the base without Release. Needs repack candidacy by the net-of-overhead figure, #7260.'
   issue: '#7260'
-  message: 'repack kept freeing storage after 256 passes'
+  message: 'repack at capacity bought no headroom'
 
 - test: TestRFC1C_HeaderOnlyRecordsReappended
   status: fail
@@ -113,69 +113,6 @@
   issue: '#3596'
   message: 'the scan through the copied marker: TornTails = 1, ScanResyncs = 1, want 0 and 1'
 
-- test: TestRFC28C_SpareIsWholeOrAbsent/create
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check fails on its own assertion: an allocated-grade spare covers blocks the seam''s sparse Allocate never wrote. Routed to #7135.'
-  issue: '#7135'
-  message: 'a segment is not fully allocated'
-
-- test: TestRFC28C_SpareIsWholeOrAbsent/allocate
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check fails on its own assertion: an allocated-grade spare covers blocks the seam''s sparse Allocate never wrote. Routed to #7135.'
-  issue: '#7135'
-  message: 'a segment is not fully allocated'
-
-- test: TestRFC28C_SpareIsWholeOrAbsent/write
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check fails on its own assertion: an allocated-grade spare covers blocks the seam''s sparse Allocate never wrote. Routed to #7135.'
-  issue: '#7135'
-  message: 'a segment is not fully allocated'
-
-- test: TestRFC28C_SpareIsWholeOrAbsent/sync
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check fails on its own assertion: an allocated-grade spare covers blocks the seam''s sparse Allocate never wrote. Routed to #7135.'
-  issue: '#7135'
-  message: 'a segment is not fully allocated'
-
-- test: TestRFC28C_SpareIsWholeOrAbsent/rename
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check fails on its own assertion: an allocated-grade spare covers blocks the seam''s sparse Allocate never wrote. Routed to #7135.'
-  issue: '#7135'
-  message: 'a segment is not fully allocated'
-
-- test: TestRFC28C_RetiredSegmentsAreRecycled
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens, the release runs and the recycle keeps the blocks its file had, measured on that file apart from the carried record''s copy; after the crash the row wants the pool to hold the recycled spare alone, but the open re-adopts the spares of every class — the reconcile, repack-reserve and headroom spares beside the content ones — and refills the content pool to its target, so the directory lists several spares. Needs the row''s spare check scoped to the content class and to the take order the graded pool keeps.'
-  issue: '#3379'
-  message: 'the open made spares for a short pool'
-
-- test: TestRFC28C_RecycledSegmentsOldCatalogIsNeverRead
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the release runs; the pool still holds the spares made before spare-making was parked, so the roll after the recycle takes one of them, not the recycled segment. Needs the row to empty the pool before the recycle.'
-  issue: '#3379'
-  message: 'want the recycled'
-
-- test: TestRFC1A_RecycledSegmentKeepsNewRecords
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the release runs; each round now parks spare-making across its retirement, so the first round recycles, and the new life survives the reopen and the crash. The open does not resume appending into the recycled segment, so B, written after them, lands in another segment and the failed-append leg cannot run on the recycled one. Needs that leg on a recycled segment of its own, before any reopen.'
-  issue: '#3379'
-  message: 'want the recycled segment'
 
 - test: TestDamage_BitFlipUnmark
   status: fail

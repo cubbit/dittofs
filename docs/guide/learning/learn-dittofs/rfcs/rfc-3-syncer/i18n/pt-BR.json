@@ -1,0 +1,539 @@
+{
+  "title": "RFC 3 — o syncer",
+  "cover": {
+    "kicker": "Aprenda DittoFS · RFC 3",
+    "title": "O [[syncer|syncer]]",
+    "lead": "Entre o journal de um nó e o bucket, alguém precisa levar os bytes, os blocos na ida e os chunks na volta. Este deck explica como essa equipe é dimensionada, quem ela atende primeiro e como avisa quando não consegue concluir uma transferência.",
+    "built": "Baseado no RFC 3, commit {commit}",
+    "notes": "Fonte: docs/internals/rfcs/rfc-3-syncer.md, commit {commit}. O RFC especifica um comportamento, não o código atual. Teclas: → avançar, S notas do apresentador, ? ajuda. Clique num termo sublinhado para ver a definição."
+  },
+  "intro": {
+    "twoTitle": "O RFC 3 em duas frases",
+    "two": "O [[syncer]] move conteúdo entre o [[journal]] e o bucket, enviando [[block|blocos]] inteiros e buscando de volta os [[chunk|chunks]] de que uma leitura precisa, cada um conferido com o seu hash. Não decide o que mover nem quando. Executa as transferências que o [[engine]] lhe entrega, com um número fixo de workers, atende primeiro um leitor que está esperando e informa como terminou cada transferência.",
+    "twoNotes": "De 'Start here · In plain words', 'In short' e §1 Purpose ('Move chunks between the journal and the remote tier, in both directions, under a bound: out as whole blocks, back as the chunks that are needed').",
+    "knownLead": "Estes termos vêm do glossário do RFC 0 e dos RFCs em que este se apoia: o journal (RFC 1), o carver (RFC 2) e o engine (RFC 8). Clique num deles para ver a definição.",
+    "knownNotes": "Cada definição retoma a linha do glossário do RFC 0, que é a definição oficial.",
+    "newNotes": "De 'Start here · The words you need' (uploader, fetcher, flow, worker pool, demand, background, speculation, health) e das linhas do glossário do RFC 0 para as mesmas palavras; o fetch compartilhado (§4.3), o resultado desconhecido (§2.5), o orçamento de novas tentativas, o limite de throttling e o piso de vazão (§2.4), a sonda e o backoff de readmissão (§2.8).",
+    "clashNotes": "Syncer: a linha do glossário do RFC 0 para sync (o flush de um cliente faz o sync do journal). Flow: o enquadramento é do próprio deck, em comparação com o flow control do RFC 20 e com um fluxo de rede. Saúde do store: §2.8, em comparação com a saúde da share do RFC 8 §11.1. Segundo plano: a classe da §2.9, em comparação com o sentido comum, em que todo o offload e a especulação rodam 'em segundo plano'."
+  },
+  "problem": {
+    "title": "Uma fila só, e um login congelado",
+    "c1Title": "08:55, um pre-warm",
+    "c1": "O nó N1 serve duas [[share|shares]], `profiles` e `builds`, a partir do bucket `dfs-data`. Um operador faz o pre-warm de `builds/` para que a compilação da manhã leia do disco local. São 50 GB, cerca de 12.800 [[block|blocos]], cada um buscado inteiro, e ninguém está esperando por eles.",
+    "c2Title": "09:00, uma leitura a frio",
+    "c2": "A alice faz login no alice-pc. O Windows lê o cabeçalho do disco de perfil dela, que foi [[evict|removido]] do disco local durante a noite, e um [[chunk]] de 256 KiB precisa voltar do bucket. Com uma única fila por ordem de chegada, a leitura dela espera atrás de todos os prefetches.",
+    "answer": "O lado dos fetches tem 128 workers, e buscar um bloco de 4 MiB leva cerca de 200 ms. Os 12.800 blocos são buscados 128 de cada vez, em 100 lotes de cerca de 200 ms cada, o que dá cerca de 20 segundos de login congelado. Em vez disso, o [[syncer]] atende primeiro quem está esperando para ler.",
+    "notes": "'Start here · The problem, in one example': N1, as shares profiles e builds, o bucket dfs-data, 128 workers de fetch, 200 ms por bloco de 4 MiB, o pre-warm das 08:55 de 50 GB (cerca de 12.800 blocos, prefetches de blocos inteiros decididos pelo engine), o login da alice às 09:00 lendo ODFC_alice.vhdx, 100 rodadas e cerca de 20 segundos."
+  },
+  "queue": {
+    "title": "A mesma manhã, atendida por classe",
+    "notes": "'Start here · The problem, in one example' e o seu diagrama: primeiro a demanda, depois o segundo plano (offload e realocação), depois a especulação, como o pre-warm, qualquer que seja a share que pediu; o fetch da alice fica com o próximo worker que se liberar; um único get com intervalo do chunk dela, não do bloco inteiro; conferido com o seu hash; entregue ao engine, que responde ao Windows e pode fazer um fill no journal. §2.9 (classes), §4.1 (um fetch, dois consumidores)."
+  },
+  "promises": {
+    "title": "O que o RFC promete",
+    "items": [
+      "Um upload só conta como armazenado depois que o bucket o confirma. Se a resposta se perde, essa tentativa conta como falha, e a nova tentativa envia o mesmo bloco com o mesmo nome.",
+      "Nenhum byte de um [[chunk]] buscado chega a ninguém antes de o chunk ser conferido com o seu hash.",
+      "Toda transferência termina num tempo limitado, com sucesso ou com uma falha informada a quem a pediu.",
+      "A memória é limitada pelo tamanho dos dois pools de workers, um para uploads e outro para fetches. Quando todos os workers estão ocupados, quem pediu uma transferência espera ou é recusado, e nada se acumula sem limite."
+    ],
+    "notes": "'Start here · What this RFC promises', itens 1 a 4; §2.6, §4.1, §2.4, §2.2 e §2.3. Os limites exatos de tempo aparecem mais adiante no deck (o slide 'A lentidão se julga pela vazão').",
+    "title2": "O que o RFC promete, continuação",
+    "items2": [
+      "Quem espera para ler vem antes do [[offload]], e o offload vem antes de palpites como o pre-warm.",
+      "Muitos leitores de um mesmo [[chunk]] frio compartilham um único fetch.",
+      "Um store que recusa escritas continua servindo leituras, e informa se recusa por uma quota, por uma permissão de acesso ou por estar inacessível.",
+      "Quando um bloco é copiado para um backup, a cópia sai exatamente como ele está armazenado, byte a byte, e por isso nunca precisa das chaves que o abririam."
+    ],
+    "notes2": "'Start here · What this RFC promises', itens 5 e 6; §2.9, §4.3, §2.8 (saúde por direção e a sua causa), §1.3 (transferências raw, RFC 26 §2.4.2). O offload e a realocação dividem a classe de segundo plano."
+  },
+  "model": {
+    "kicker": "O modelo"
+  },
+  "courier": {
+    "title": "Uma transportadora com frota fixa",
+    "analogyTitle": "Analogia",
+    "analogy": "Imagine uma transportadora com uma frota fixa de vans. Ela nunca escolhe o que levar nem quando. Os clientes lhe entregam pacotes, e ela conta a eles como foi cada entrega. Mais pacotes significam uma fila mais longa, nunca mais vans, e um pacote urgente passa à frente dos outros.",
+    "stopsTitle": "Onde a analogia falha",
+    "stops": "Uma transportadora mantém um registro do que entregou, e o [[syncer]] não mantém nenhum. Ele informa cada resultado ao [[engine]], que o registra nos metadados que guarda sobre os blocos. E, ao contrário de uma van, um worker nunca leva um pacote inteiro de uma vez, porque transmite cada bloco um [[chunk]] de cada vez.",
+    "notes": "A analogia e o seu primeiro limite são do próprio RFC: 'Start here · In plain words' ('Think of a courier with a fixed fleet: more parcels make a longer queue, never more vans. Unlike a courier, it keeps no ledger of what it delivered; block metadata does'). Um chunk por worker: §1.3 ('Both directions stream, one chunk at a time') e §2.2. Informar, e não gravar: §2.7."
+  },
+  "halves": {
+    "title": "Duas metades que não compartilham nada",
+    "table": [
+      [
+        "",
+        "[[uploader|Uploader]]",
+        "[[fetcher|Fetcher]]"
+      ],
+      [
+        "Começa quando",
+        "o [[engine]] montou um [[block|bloco]] para enviar",
+        "uma leitura precisa de bytes que só o bucket tem, ou um palpite os pede antes da hora"
+      ],
+      [
+        "Move",
+        "um bloco inteiro por transferência, num único upload",
+        "os [[chunk|chunks]] pedidos, como intervalos de bytes dentro de um bloco, ou o bloco inteiro"
+      ],
+      [
+        "Lê",
+        "do [[journal]], por referência",
+        "do bucket"
+      ],
+      [
+        "Entrega",
+        "ao bucket",
+        "ao engine, que responde à leitura e pode fazer um [[fill]] no journal"
+      ],
+      [
+        "O seu trabalho",
+        "é conhecido de antemão, e cada bloco é enviado uma vez",
+        "vem dos leitores, e dois deles podem pedir os mesmos bytes"
+      ]
+    ],
+    "footer": "Cada metade tem o seu próprio [[worker-pool|pool de workers]], as suas filas e os seus contadores. Os uploads são limitados pelo uplink e pela velocidade com que os blocos são montados, e os fetches pela latência e por quantos leitores esperam, por isso os dois pools são dimensionados separadamente.",
+    "notes": "§1.2 Two halves, one component, a sua tabela resumida ('Limited by: its own worker pool' virou a primeira frase do rodapé). A segunda frase do rodapé é o parágrafo depois da tabela: 'they saturate on different things — uploads on the uplink and on how fast blocks are assembled, fetches on latency and on how many readers are blocked'. Trabalho 'demanded, and may be duplicated'. O porquê da assimetria: §1 Purpose (um bloco é a unidade de armazenamento, um chunk a unidade de verificação)."
+  },
+  "flows": {
+    "title": "Um syncer por processo, um [[flow]] por share",
+    "items": [
+      "Um store é um lugar do [[remote-tier|remote tier]] onde ficam blocos, como o bucket `dfs-data`. Um nó executa um único [[syncer]], qualquer que seja o número de stores, e registra cada store nele uma vez.",
+      "O trabalho chega ao syncer por um [[flow]], um handle ligado a um store e a uma fila. Uma transferência feita num flow vai para o store desse flow, então não tem como chegar ao store errado.",
+      "O [[engine]] abre um flow por [[share]]. O [[gc|GC]], que tira os dados vivos de blocos quase totalmente mortos, abre um por store, e as cópias de backup também.",
+      "Por que um único syncer? Porque a memória se esgota para o processo como um todo, e a saúde de um store vem de todo o tráfego que ele recebe. Com um syncer por share, nenhum ponto único conseguiria limitar nem uma coisa nem outra."
+    ],
+    "footer": "Cada store é julgado em duas direções, uploads e downloads, sempre mantidas separadas. O syncer conhece stores, flows e blocos, mas não sabe nada de shares, arquivos ou usuários.",
+    "notes": "§1.3 ('There is one syncer per process', flows, Flow.Close; 'The syncer does not know what a flow stands for'; o flow do engine por share; o flow de segundo plano do GC por store em que ele realoca; cópias de backup e re-homes, RFC 26 §2.4.3, RFC 27 §2.7; 'One syncer is what the bounds need'). 'Tirar os dados vivos de blocos quase totalmente mortos' é a compactação do GC, que realoca esses blocos (RFC 9 §4.2)."
+  },
+  "quizDecide": {
+    "question": "O bucket confirma o upload do bloco K7. Quem guarda o registro de que o K7 está armazenado?",
+    "options": [
+      "O syncer, num registro próprio, para saber depois de um reinício o que já entregou.",
+      "Os metadados do bloco, a partir do resultado que o syncer informa ao engine.",
+      "Ninguém, porque uma leitura posterior que encontra o K7 no bucket é a prova."
+    ],
+    "why": [
+      "O [[syncer]] não grava nada de forma durável. Um registro próprio seria um terceiro registro ao lado dos metadados dos blocos e do [[journal]], e nada conseguiria resolver uma divergência entre três registros depois de um crash.",
+      "O syncer informa o que observou, e os metadados do bloco o registram. É o único lugar que uma leitura posterior consulta.",
+      "Uma leitura posterior não prova nada, porque pode ser servida por um cache no caminho até o bucket que o próprio upload preencheu. Só a confirmação conta, e os metadados do bloco a registram."
+    ],
+    "notes": "§2.7 (MUST NOT gravar o que foi armazenado; o RFC 6 registra isso; 'nothing resolves a three-way disagreement after a crash'), §2.6 (uma leitura posterior não é prova), 'Start here · In plain words' (os metadados dos blocos são o registro)."
+  },
+  "how": {
+    "kicker": "Como funciona"
+  },
+  "pool": {
+    "title": "Os workers são o único limite",
+    "items": [
+      "Cada metade tem um número fixo de workers, 128 por padrão, e nenhum outro limite pode entrar em ação antes dele. O teto de um store e o seu [[throttle-limit|limite de throttling]] são frações do pool, nunca maiores que ele.",
+      "Um worker transmite um [[chunk]] de cada vez. Ele guarda o chunk como está armazenado (comprimido ou criptografado, por exemplo), o mesmo chunk decodificado e o header do [[block|bloco]], mas nunca um bloco inteiro.",
+      "Com as configurações padrão, um chunk tem no máximo 1 MiB, então um worker precisa de cerca de 2 MiB. O número de workers vezes isso limita a memória de cada metade. O fetcher pode ocupar até outro tanto com leitores lentos demais para acompanhar, como mostra um slide mais adiante."
+    ],
+    "rule": "Se houvesse um segundo limite ao lado do número de workers, como uma profundidade de fila ou uma taxa, qualquer um dos dois poderia ser o que segura a vazão. Um operador não saberia dizer qual, e poderia ajustar justamente o que não é a causa.",
+    "notes": "§2.1 (o pool MUST ser a única coisa que limita as transferências em andamento; MUST NOT acrescentar uma profundidade de fila, um rate limit ou um token bucket cuja interação não esteja declarada; os tetos são frações fixas do pool; o orçamento de novas tentativas, o limite de throttling e o token de CPU de segundo plano são permitidos com a interação declarada), §2.2 (por worker = Max + MaxDecodeLen(Max) + teto do header, cerca de 2 MiB com o Max padrão de 1 MiB, RFC 2 §3.2, cerca de 32 MiB no teto de 16 MiB; pico = pool × por worker + buffers desligados, no máximo o dobro disso; leitores desligados: §4.3), §2.10 (128 é uma proposta)."
+  },
+  "reference": {
+    "title": "Um upload guarda uma referência, não uma cópia",
+    "notes": "'Start here · Scenarios', um bloco do disco da alice sai enquanto ela continua escrevendo nele; §3.1 (disparado pelo engine), §3.2 (um plano de hashes e offsets dentro da versão oferecida; uma cópia no momento de enfileirar faria a memória acompanhar a profundidade da fila, uma referência acompanha o tamanho do pool), §3.3 (o journal mantém estáveis os bytes oferecidos até o callback de offload retornar; um requisito sobre o RFC 1), §3.4 (um único put do bloco inteiro; sem multipart), §3.5 (src recalcula o hash de cada chunk; uma divergência é um put recusado, não um bloco com nome errado), §2.6, §2.7."
+  },
+  "backpressure": {
+    "title": "Quando o bucket fica lento, as escritas são recusadas",
+    "steps": [
+      "O bucket fica lento.",
+      "Todos os workers de upload estão ocupados, então os uploads novos esperam na fila.",
+      "O [[offload]] trava, e os bytes [[dirty|Dirty]] ficam no [[journal]].",
+      "O journal vai enchendo até chegar perto do seu limite.",
+      "As escritas novas são recusadas. É esse o resultado que o projeto pede."
+    ],
+    "unbounded": "Basta uma fila sem limite em qualquer ponto dessa cadeia para a recusa nunca chegar. Em vez disso, a memória cresce até o processo morrer, sem nunca recusar trabalho.",
+    "notes": "§2.3 Backpressure propagates; it does not buffer: a cadeia 'remote slows → the pool saturates → offload stalls → dirty extents are not released → the journal approaches capacity → writes are refused (RFC 0 §10.1)'; MUST NOT aceitar trabalho numa fila sem limite; 'Refusing a write is the specified outcome'."
+  },
+  "sched": {
+    "kicker": "Quem vai primeiro"
+  },
+  "classes": {
+    "title": "Três classes, atendidas em ordem",
+    "table": [
+      [
+        "Classe",
+        "O que é",
+        "Exemplos"
+      ],
+      [
+        "[[demand|Demanda]]",
+        "um fetch pelo qual um leitor está bloqueado esperando",
+        "a leitura a frio da alice"
+      ],
+      [
+        "[[background|Segundo plano]]",
+        "todos os uploads, e os fetches que movem e copiam blocos",
+        "[[offload]], o [[gc|GC]] movendo blocos, cópias de backup"
+      ],
+      [
+        "[[speculation|Especulação]]",
+        "um fetch que ninguém pediu ainda",
+        "read-ahead, pre-warm"
+      ]
+    ],
+    "footer": "Quando um worker fica livre, ele vai para a classe mais alta que tem trabalho esperando. Um leitor nunca espera atrás de um upload ou de um palpite, qualquer que seja a share que os pediu. A divisão justa só decide entre transferências da mesma classe.",
+    "notes": "§2.9 'Classes first, then fairness within a class' (demanda: Fetch num flow que não é de segundo plano; segundo plano: todo Upload, e Fetch num flow de segundo plano; especulação: Prefetch). O uploader só tem trabalho de segundo plano, então para ele as classes não mudam nada. Read-ahead e pre-warm: §4.5, RFC 0 §2.3."
+  },
+  "fair": {
+    "title": "Turnos justos dentro de uma classe",
+    "items": [
+      "Cada [[flow]] tem a sua própria fila. Os turnos passam de flow em flow, e cada turno é medido pelo tempo em que uma transferência ocupa um worker, não em requisições nem em bytes.",
+      "Os turnos se dividem primeiro entre os stores, e depois entre os flows de um mesmo store. Oito shares num store lento não conseguem tomar o pool inteiro de uma share num store rápido.",
+      "É esse o papel do teto. Nenhum store e nenhum flow pode ocupar mais de três quartos dos workers enquanto outro tiver trabalho esperando.",
+      "Uma fila cheia recusa a próxima chamada. Mas uma [[demand|demanda]] que seria recusada expulsa da fila o [[speculation|palpite]] mais recente, se houver um, e quem é recusado é quem pediu esse palpite."
+    ],
+    "notes": "§2.9: Deficit Round Robin (Shreedhar e Varghese, 1995) em tempo de worker (uma estimativa no despacho, corrigida quando a transferência termina); dois níveis, primeiro stores e depois flows; o teto de três quartos (§2.10), aplicado só enquanto outro tiver trabalho esperando; a regra da parte justa; filas por flow de quatro vezes o pool por classe, um limite de espera de oito vezes o pool por metade com uma parte justa por flow ('displaced'); uma demanda expulsa a entrada especulativa mais recente na fila ('evicted'), nunca uma que voltou à fila depois de um throttling."
+  },
+  "join": {
+    "title": "Vinte leitores, um fetch",
+    "notes": "'Start here · Scenarios', vinte usuários leem o mesmo chunk frio de um instalador em builds/; §4.3 (chave por store, bloco e chunk; quem entra não ocupa um worker próprio; a saída de quem chamou não cancela; desligado depois do limite de 5 s, §2.10; uma falha chega a todos os que chamaram e não fica guardada; uma demanda que entra num fetch especulativo o promove; quem chega tarde, depois que o seu chunk já passou, inicia um fetch novo)."
+  },
+  "quizEvict": {
+    "question": "As filas de fetch estão cheias de prefetches do pre-warm quando chega a leitura a frio da alice. O que acontece com o fetch de [[demand|demanda]] dela?",
+    "options": [
+      "É recusado porque a fila está cheia, e o alice-pc tem que tentar de novo.",
+      "Entra no fim da fila e espera os prefetches que estão na frente dele.",
+      "Expulsa da fila o prefetch mais recente, e quem pediu esse prefetch é recusado."
+    ],
+    "why": [
+      "Uma demanda só é recusada quando não há na fila nenhum palpite que ela possa expulsar. Aqui há muitos, então ela toma o lugar do mais recente.",
+      "Um leitor nunca espera atrás de um palpite. A classe de demanda é atendida antes da especulação, então um prefetch na fila não tem como atrasar a alice.",
+      "A especulação é a classe que pode ser descartada sem fazer nenhuma leitura falhar. Quem pediu o palpite é recusado e pode pedir de novo mais tarde. A demanda da alice toma o lugar dele, e o próximo worker livre vai para ela."
+    ],
+    "notes": "§2.9 (uma demanda que seria recusada expulsa a entrada especulativa mais recente na fila, de qualquer flow; uma demanda só é recusada quando não há nenhuma especulação na fila), §4.4 (a especulação MUST NOT atrasar a demanda e MUST poder ser abandonada sem fazer nenhuma leitura falhar)."
+  },
+  "fail": {
+    "kicker": "Quando algo falha"
+  },
+  "unknown": {
+    "title": "A resposta de um upload se perde",
+    "notes": "'Start here · Scenarios', a conexão cai depois que um put foi enviado; §2.5 (um resultado desconhecido MUST ser tratado como não armazenado; uma nova tentativa dentro da mesma tentativa de envio reutiliza o nome, e a codificação determinística faz todo estado convergir para um único objeto; depois da tentativa o engine cria um nome novo, RFC 8 §6.6; o órfão é encontrado pelo seu put intent, nunca por um palpite a partir de uma listagem), RFC 2 §4.2 (um put attempt)."
+  },
+  "evidence": {
+    "title": "O que não prova que um bloco está armazenado",
+    "table": [
+      [
+        "Não é prova",
+        "Por que parece prova"
+      ],
+      [
+        "a chamada retornou",
+        "ela retornou de um buffer, não do armazenamento"
+      ],
+      [
+        "nenhum erro apareceu",
+        "um erro que nunca foi entregue não é a ausência de erro"
+      ],
+      [
+        "todos os bytes foram enviados",
+        "enviado não é armazenado"
+      ],
+      [
+        "já passou tempo suficiente",
+        "tempo não é confirmação"
+      ],
+      [
+        "uma leitura posterior deu certo",
+        "ela pode ter vindo de um cache no caminho que o próprio upload preencheu"
+      ]
+    ],
+    "footer": "Só a confirmação do bucket conta, e cada tipo de store, inclusive o S3, tem uma única regra fixa para o que conta como confirmação. Nenhuma configuração permite que um store guarde blocos com menos segurança.",
+    "notes": "§2.6 A stored block is observed, never inferred: a sua tabela; 'On every store an acknowledgement means stored, and what counts as one is fixed per backend by RFC 4 §4.3; there is no setting that declares a store to keep blocks less safely.' §3.4: um put que não se completa MUST NOT deixar o bloco recuperável."
+  },
+  "retries": {
+    "title": "As novas tentativas têm dois limites",
+    "items": [
+      "Uma transferência faz no máximo quatro tentativas, a primeira e mais três. Depois disso, ela informa a falha.",
+      "Cada store tem um [[retry-budget|orçamento de novas tentativas]] para cada direção, uploads e downloads. Uma tentativa que falha só é repetida enquanto o orçamento tem tokens, e cada transferência que dá certo na primeira tentativa devolve um décimo de token. Assim, um store que está falhando não é inundado de novas tentativas.",
+      "Um quarto de cada orçamento fica reservado para transferências pelas quais alguém espera, ou seja, o fetch de um leitor ou um upload de [[offload]], que quem escreve passa a esperar quando o journal enche.",
+      "Antes de cada nova tentativa há uma pausa aleatória, para que transferências que falharam juntas não tentem de novo ao mesmo tempo."
+    ],
+    "notes": "§2.4 (só ErrTransient, ErrThrottled, o ErrCorrupt de um put e o ErrCorrupt de um fetch uma vez são repetidos; no máximo quatro tentativas; um bucket por store e direção com o tamanho do pool em tokens, reabastecido com 0,1 por transferência que dá certo sem uma nova tentativa por erro; um quarto reservado para novas tentativas de demanda, que na direção de put são uploads em flows que não são de segundo plano; full jitter, uniforme em [0, min(5 s, 100 ms × 2^attempt)]; uma nova tentativa de fetch retoma depois do último chunk entregue; um chunk que falha na verificação é buscado de novo uma vez). A tabela da §2.10."
+  },
+  "floor": {
+    "title": "A lentidão se julga pela vazão, não por prazo",
+    "items": [
+      "O [[throughput-floor|piso de vazão]] vale para o store como um todo. Uma transferência só falha por ele se o store mover menos de 64 KiB/s naquela direção durante 30 s, somando todas as suas transferências. Muitas transferências dividindo um link lento não falham uma a uma por serem lentas.",
+      "Uma transferência que não move nenhum byte por 30 s está travada, e falha.",
+      "Uma transferência que move menos de um quarto da média por transferência do seu store é uma conexão ruim no meio de conexões boas, e falha.",
+      "Uma transferência que não recebe o primeiro byte em 10 s falha. Se o primeiro byte chega mais tarde do que em nove de cada dez transferências recentes, a transferência pode ser repetida uma vez numa conexão nova, desde que essas repetições não passem de cerca de 5% das transferências do store."
+    ],
+    "footer": "Um prazo fixo seria curto demais para um bloco grande num link lento, e exageradamente longo para uma conexão que já parou de transferir.",
+    "notes": "§2.4 (o piso: 64 KiB/s em 30 s, julgado sobre o agregado do store por direção; as regras de travamento e de fio d'água; o limite de 10 s para o primeiro byte, e do último byte de um put até a sua confirmação; novas tentativas de cauda lenta além do percentil 90 dos últimos 60 s, no máximo uma por transferência e o maior entre um e 5% das transferências do store; todo limite lê os bytes no fio que o codec informa a um Meter). O hedging fica para depois (§9)."
+  },
+  "throttle": {
+    "title": "O bucket pede ao N1 que vá mais devagar",
+    "steps": [
+      "Durante o [[offload]] da noite, há 96 uploads em andamento para o `dfs-data`. Vários voltam com throttling, o jeito de o bucket dizer \"mande menos\".",
+      "Cada flow que recebeu throttling espera uma pausa aleatória de no máximo 5 s. O [[throttle-limit|limite de throttling]] do store cai para a metade dos workers que ele ocupa, ou seja, 48, e cai pela metade de novo se o throttling continuar.",
+      "Uma tentativa com throttling não gasta nenhum token de nova tentativa e não conta entre as quatro tentativas. Ela tem um limite próprio de oito.",
+      "Cada upload que termina depois disso sem throttling sobe o limite em um, até voltar ao teto do store, de três quartos do pool."
+    ],
+    "outcome": "O store continua saudável o tempo todo, porque o throttling é o store pedindo menos tráfego, e não uma falha. O N1 passa a fazer menos uploads ao mesmo tempo, em vez de reenviar os 96 depois de uma pausa.",
+    "notes": "'Start here · Scenarios', o bucket pede ao N1 que vá mais devagar durante o offload da noite; §2.4 (um store com throttling recebe menos workers, não só uma pausa; o limite de throttling cai pela metade, nunca abaixo de um, e sobe um por transferência concluída sem throttling, até o teto do store; oito tentativas com throttling, a oitava informada como ErrThrottled), §2.8 (o throttling nunca conta para a saúde)."
+  },
+  "health": {
+    "kicker": "Saúde do store"
+  },
+  "outage": {
+    "title": "O `dfs-data` fica fora do ar por dois minutos",
+    "notes": "'Start here · Scenarios', dfs-data goes dark for two minutes; §2.8 (uma sonda por direção a cada 5 s; duas falhas seguidas, a segunda na hora, deixam uma direção não saudável; uma direção não saudável recusa na hora, antes de ocupar um worker e sem chamar o store; uma escrita ainda chega ao journal e é recusada quando ele enche, RFC 0 §10.1; duas linhas de log por interrupção; as sondas nunca param), 'What an unhealthy store logs'. O resultado: a interrupção é percebida em cerca de um intervalo de sonda, e o fim dela também."
+  },
+  "directions": {
+    "title": "A saúde é mantida por direção",
+    "items": [
+      "A [[store-health|saúde]] de um store é mantida em duas partes, uma para uploads e outra para downloads, julgadas separadamente. Um store que recusa escritas, por uma quota ou por uma permissão revogada, continua servindo leituras.",
+      "Uma direção também fica não saudável se todas as transferências nela falham durante 30 s com um erro que aponta para o store, enquanto a sua [[probe|sonda]] continua dando certo. É o que acontece, por exemplo, quando muda a permissão de uma pasta.",
+      "Uma direção não saudável só é readmitida depois que o seu [[readmission-backoff|backoff de readmissão]] termina. Ele começa em 5 s, dobra cada vez que a direção volta a falhar menos de um minuto depois de readmitida ou é recusada com uma negação, e não passa de 15 minutos."
+    ],
+    "latch": "A saúde nunca é uma flag de \"store fora do ar\" que interrompe todas as tentativas. Se as tentativas parassem, nada jamais veria o store voltar, e uma interrupção de cinco minutos ficaria permanente. As sondas continuam rodando, com o store saudável ou não.",
+    "notes": "§2.8 (por direção; uma falha de put MUST NOT deixar o store não saudável para get, nem o contrário; a janela de falhas de 30 s, §2.10, só se recupera com evidência própria; o backoff de readmissão: o intervalo de sonda × 2^(n−1), no máximo 15 minutos, com n subindo quando a direção cai de novo até 60 s depois da readmissão ou com ErrDenied; 'Health is probed, never stored as a flag'). Um store sem sonda de put, como um local de backup imutável, é julgado pelas suas transferências e volta a ficar saudável quando o seu backoff termina. A condição de drift de um store deixa a sua direção de put não saudável."
+  },
+  "cause": {
+    "title": "Um store não saudável diz por quê",
+    "table": [
+      [
+        "Causa",
+        "O que significa",
+        "Passa sozinha?"
+      ],
+      [
+        "quota",
+        "o store diz que está cheio",
+        "não, alguém precisa liberar espaço ou aumentar a quota"
+      ],
+      [
+        "acesso",
+        "uma permissão recusa uploads ou leituras",
+        "não, alguém precisa corrigir a permissão"
+      ],
+      [
+        "tamanho",
+        "um limite de tamanho das requisições recusa uploads de blocos",
+        "não, alguém precisa mudar o limite"
+      ],
+      [
+        "inacessível",
+        "o store não responde, ou travou",
+        "sim, é uma interrupção que quem escreve pode esperar passar"
+      ],
+      [
+        "desvio",
+        "uma configuração do bucket mudou sem o DittoFS saber, e os uploads param",
+        "não, a configuração precisa ser verificada de novo"
+      ]
+    ],
+    "footer": "O [[engine]] precisa da causa, e não só do estado. As escritas que esperam um store cheio recebem como resposta falta de espaço, enquanto um store inacessível é uma interrupção que elas esperam passar. O log mostra uma linha por direção quando ela fica não saudável e outra quando se recupera, e as chamadas recusadas são contadas, não registradas no log.",
+    "notes": "§2.8 'Each unhealthy direction has a cause': ErrDenied com a sua causa (quota; size, só put, 'a body limit refused a block put'; access nos outros casos, em qualquer direção, §8.3), ErrTransient, ErrCorrupt para puts que continuam falhando no caminho (não mostrado), ErrDrift (levantado pelo GC a partir de um Recheck que viu mudar o versionamento, o object lock ou uma regra de lifecycle, RFC 9 §7.5, RFC 4 §4.11; só a direção de put; nenhuma sonda o limpa). O engine precisa da causa: o RFC 8 §10.2 responde ErrNoSpace na hora para as causas que dependem do operador quando o journal está cheio, e ErrDelay enquanto dura uma causa ErrTransient. 'What an unhealthy store logs': duas linhas por interrupção e por direção."
+  },
+  "quizQuota": {
+    "question": "O `dfs-data` começa a recusar uploads porque a quota chegou ao limite. Um usuário abre em `profiles` um arquivo [[evict|removido]] do disco local. O que acontece com a leitura?",
+    "options": [
+      "É atendida, porque só os uploads são recusados, e os fetches continuam como antes.",
+      "Falha na hora, já que o store não está saudável e recusa todo trabalho.",
+      "Espera até a quota ser liberada, e depois é buscada normalmente."
+    ],
+    "why": [
+      "A saúde é mantida por direção. Uma quota deixa o store não saudável só para uploads, então a direção de download continua saudável e a leitura é buscada.",
+      "Isso seria um único estado de saúde para as duas direções, o que o RFC proíbe. Uma falha de upload nunca deve fazer o store recusar leituras.",
+      "Nada espera pela quota. A direção da leitura está saudável, então o fetch roda na hora, e só os uploads são recusados até uma sonda ver que a quota foi liberada."
+    ],
+    "notes": "§2.8 (uma falha de put MUST NOT deixar o store não saudável para get; 'A put-unhealthy store still serves fetches'), último parágrafo de 'Start here · The problem' (quota atingida: uploads recusados na hora, leituras intactas, escritas chegando ao journal até ele encher), tabela da §8.3 (permissão de escrita revogada ou quota atingida)."
+  },
+  "other": {
+    "kicker": "Outras transferências"
+  },
+  "copies": {
+    "title": "Cópias e chamadas pequenas também passam por ele",
+    "items": [
+      "Uma cópia de backup leva cada [[block|bloco]] byte a byte, no tamanho exato registrado, sem as chaves que o abririam. Ela confere os bytes com o checksum armazenado na origem, quando a origem informa um, e registra o número de versão que o bucket de backup deu à cópia.",
+      "A maioria das outras chamadas num local de backup, como ler um pequeno objeto de progresso ou uma página de uma listagem, são chamadas pequenas. Elas são repetidas, sofrem throttling e são recusadas por um store não saudável como qualquer transferência.",
+      "O que as cópias e o [[gc|GC]] guardam entre ler um bloco e gravá-lo de novo não é uma transferência, então os workers não o limitam. Isso tem um orçamento fixo só seu, abaixo de 0,5 GiB com os valores padrão, e o que passar dele vai para um disco local reservado para isso, nunca para o dispositivo de um journal."
+    ],
+    "footer": "Todas são transferências de [[background|segundo plano]] e ficam atrás de qualquer leitor. O syncer nunca apaga nada por conta própria. Um delete só chega a um store através dele quando quem chama o envia como uma dessas chamadas pequenas.",
+    "notes": "§1.3 transferências raw (FetchRaw, UploadRaw: bytes opacos de tamanho exato, o checksum armazenado na origem, a versão que o store registrou; RFC 26 §2.4.2), FetchVersion, Small (30 s por tentativa, corpos de no máximo 256 KiB), §2.2 (um orçamento de staging por processo, nos padrões 96 × cerca de 5 MiB, abaixo de 0,5 GiB; o excedente vai para backups.spill_path, limitado por backups.spill_max), §1.1 (um delete só dentro de uma chamada Small de quem chama)."
+  },
+  "numbers": {
+    "n1": "128 + 128",
+    "w1": "workers de upload e de fetch por padrão, as duas únicas configurações",
+    "n2": "cerca de 2 MiB",
+    "w2": "a memória de que um worker precisa, com os tamanhos de [[chunk]] padrão",
+    "n3": "4 + 8",
+    "w3": "no máximo 4 tentativas por transferência, mais até 8 com throttling",
+    "n4": "64 KiB/s",
+    "w4": "a vazão mínima de um store, medida ao longo de 30 s, abaixo da qual as transferências falham",
+    "n5": "10 s",
+    "w5": "o máximo que uma transferência pode esperar pelo primeiro byte",
+    "n6": "5 s",
+    "w6": "a cada quanto tempo cada direção de cada store é sondada, saudável ou não",
+    "notes": "§2.10 (upload_workers e fetch_workers, 128 cada, uma proposta; todos os outros valores fixos), §2.2 (cerca de 2 MiB por worker com o Max padrão de 1 MiB, cerca de 32 MiB no teto de 16 MiB), §2.4 (quatro tentativas, oito com throttling; o piso; o limite do primeiro byte), §2.8 (intervalo de sonda, backoff de readmissão limitado a 15 minutos)."
+  },
+  "settings": {
+    "title": "Duas configurações, e todo o resto fixo",
+    "table": [
+      [
+        "Configuração",
+        "Dimensiona",
+        "Padrão"
+      ],
+      [
+        "`upload_workers`",
+        "o pool do [[uploader]]",
+        "128"
+      ],
+      [
+        "`fetch_workers`",
+        "o pool do [[fetcher]]",
+        "128"
+      ]
+    ],
+    "footer": "O número acompanha a rede, não a CPU. Um bloco de 4 MiB leva cerca de 200 ms, então um worker move cerca de 20 MiB/s, e 128 deles chegam a cerca de 2,5 GiB/s, mais do que a maioria dos links. Todos os outros valores, do intervalo das sondas ao piso, são fixos. Um valor que se mostre errado para algum store é um bug a corrigir, não um ajuste.",
+    "notes": "§2.10 (exatamente duas configurações, válidas para o processo inteiro; lei de Little: workers ≈ vazão × tempo por transferência ÷ tamanho do bloco; nenhuma das duas acompanha o número de CPUs, o que faria a memória crescer com os núcleos e daria poucos workers a uma VM pequena num link rápido; a documentação de cada configuração MUST declarar a memória que ela implica; o decision marker sobre os valores fixos), §2.11 (os tamanhos são medidos uma vez, por uma ferramenta, e os pools não se adaptam em tempo de execução)."
+  },
+  "tests": {
+    "kicker": "Testes"
+  },
+  "testable": {
+    "title": "Testado com um store em memória e um relógio",
+    "items": [
+      "O [[syncer]] depende de quatro coisas, todas passadas a ele: um store de onde ler, uma função que faz um upload, um relógio e um logger. Ele não precisa de journal, carver, engine, disco nem rede.",
+      "Os testes o rodam sobre um store em memória com um wrapper de falhas que pode atrasar, aplicar throttling, corromper, interromper um upload no meio, ou armazenar um bloco e depois perder a resposta.",
+      "O tempo é virtual. Uma verificação do backoff de 15 minutos roda em microssegundos e dá sempre a mesma resposta.",
+      "A memória é verificada segurando todas as chamadas com todos os pools cheios e então medindo o heap."
+    ],
+    "kill": "Um store que responde na hora não pode ser usado para verificar o pool, o escalonamento ou a prioridade. Sem latência, os workers nunca são o limite, então toda verificação desse tipo passa sem testar nada.",
+    "notes": "§1.4 (quatro dependências; o store em memória do RFC 4, sujeito à suíte de conformidade do RFC 4, e o seu wrapper de falhas; tempo virtual; segurar, depois medir), §7.3 (um backend que responde na hora MUST NOT ser usado para a §2 ou a §4.4), §8.1 (nenhum teste de crash: o syncer não grava nada, S7), §8.4 (a CI decide por contagens, nunca por tempos)."
+  },
+  "whom": {
+    "engTitle": "Quem desenvolve o engine",
+    "eng": "Abra um [[flow]] por [[share]] e rode cada upload dentro do callback de offload do journal, para que os bytes que ele lê fiquem estáveis até o upload retornar. Trate um upload que falhou como motivo para oferecer o conteúdo de novo com um nome novo, e leia a causa de uma direção, não só o seu estado.",
+    "ops": "Há dois números para definir, `upload_workers` e `fetch_workers`, e cada um é tanto um orçamento de memória quanto um limite de concorrência. Uma interrupção aparece como uma linha de log quando começa e outra quando termina, e as métricas mostram o resto.",
+    "storeTitle": "Quem escreve stores",
+    "store": "Associe cada falha a um dos tipos fixos de erro do remote tier (não encontrado, negado, throttling, transitório, corrompido), e só confirme um upload depois que o bloco estiver armazenado. Uma sonda por direção é uma única ida e volta com tempo limitado, que não guarda estado.",
+    "notes": "§1.3 (flows, Upload, Flow.Health), §3.3, §2.5 e RFC 8 §6.6 (uma falha é oferecida de novo com um nome novo), §2.8 (causas; as duas linhas de log), §2.10 (a documentação de cada configuração MUST declarar a sua memória), §2.12 (métricas: syncer_workers_busy comparado com a vazão distingue um store lento de um syncer sem recursos), tabela de erros da §1.3 e RFC 4 §4.8 (o conjunto fechado de erros), §2.6 e RFC 4 §4.3 (a confirmação), RFC 4 §4.7 (a sonda)."
+  },
+  "rules": {
+    "items": [
+      "Um upload só é informado como armazenado com a confirmação do store. Um resultado desconhecido é uma falha.",
+      "Nenhum [[chunk]] buscado chega a quem chamou antes de ser conferido com o seu hash.",
+      "Toda transferência termina em tempo limitado, e nenhuma transferência fica tentando de novo para sempre.",
+      "O pool de workers é o único limite de concorrência, e nada se acumula numa fila sem limite.",
+      "Um leitor vem antes dos uploads, e os uploads antes dos palpites. Uma falha de upload nunca faz uma leitura ser recusada."
+    ],
+    "notes": "§6 Invariants: S5 e S6, S10, S4, S1 a S3, S13 e S14. A lista completa vai até S28."
+  },
+  "nongoals": {
+    "title": "O que o [[syncer]] não faz",
+    "items": [
+      "Ele não decide o que mover, quando nem por quê. Essa é a política do [[engine]].",
+      "Ele não dá nome a nenhum [[block|bloco]] e não sabe como um bloco é codificado. O código do remote tier abaixo dele decodifica cada chunk e confere o seu hash antes de o syncer repassá-lo.",
+      "Ele não apaga nada por iniciativa própria, e não grava nada de forma durável.",
+      "Ele não sabe o que é um arquivo ou uma [[share]], nem de que arquivos vieram os chunks de um bloco."
+    ],
+    "footer": "Ele também nunca divide um bloco em várias requisições, como faz o multipart upload do S3. Um bloco tem 4 MiB por padrão, cerca de 5 MiB no máximo, e o pool já mantém o link ocupado com vários blocos ao mesmo tempo.",
+    "notes": "§1.1 Non-goals (MUST NOT decidir o quê, quando ou por quê; decidir ou executar deletes, o sweep do GC chama o remote tier diretamente; derivar o nome de um bloco; conhecer codificação, transformações ou verificação, que são do codec do RFC 4 abaixo dele; gravar qualquer coisa; conhecer arquivos, extents ou segments), §3.4 (MUST NOT usar multipart; um bloco é o seu alvo mais um chunk, cerca de 5 MiB)."
+  },
+  "openQuestions": {
+    "questions": [
+      "**Os valores fixos.** O intervalo das sondas, o piso, as contagens de tentativas e o resto foram escolhidos por cálculo para um bloco de 4 MiB num link que funciona, e não medidos num serviço real. Continuam sendo propostas até que benchmarks os meçam. Os menos medidos são o corte pela metade do limite de throttling e o quarto usado para identificar uma conexão ruim."
+    ],
+    "settled": "Já está resolvido que os dois pools não têm teto conjunto, e que uma direção só muda de estado depois de dois resultados seguidos das sondas, para que a sua saúde não fique oscilando. Até que uma medição os justifique, ficam para depois o envio de uma segunda requisição para uma leitura lenta, um teto de banda por direção e a distribuição das conexões entre os endereços de um serviço.",
+    "notes": "§9 Open questions: uma aberta (nenhum dos valores é uma configuração, então mudar um deles é uma release, não uma migração), duas resolvidas (nenhum teto conjunto para os pools, que já compartilham o pool de conexões do store, RFC 4 §4.10; oscilação das sondas) e três adiadas (hedging de leituras a frio, um teto de banda por direção, distribuir as conexões). O decision marker na §2.10 lista o que faria mudar cada valor."
+  },
+  "scenes": {
+    "cast": {
+      "prewarm": "pre-warm",
+      "engine": "engine",
+      "decides": "decide",
+      "fetcher": "fetcher",
+      "workers128": "128 workers",
+      "bucket": "bucket",
+      "journal": "journal",
+      "offered": "bytes oferecidos",
+      "plan": "só o plano",
+      "worker": "worker",
+      "uploader": "uploader",
+      "firstReader": "primeiro leitor",
+      "others": "mais 19 leitores",
+      "oneFetch": "um fetch",
+      "oneWorker": "um worker",
+      "mints": "cria um nome",
+      "syncer": "syncer",
+      "orphans": "acha órfãos",
+      "reads": "lê",
+      "writes": "escreve",
+      "getDir": "download",
+      "putDir": "upload"
+    },
+    "queue": {
+      "steps": [
+        "Às 08:55 o [[engine]] transforma o pre-warm de `builds/` em 12.800 prefetches de blocos inteiros. Eles são [[speculation|especulação]], porque ninguém está esperando por eles.",
+        "Às 09:00 chega a leitura a frio da alice. Com uma única fila por ordem de chegada, ela esperaria atrás de todos os prefetches por 100 rodadas de 200 ms, ou seja, cerca de 20 segundos.",
+        "Em vez disso, o [[syncer]] atende primeiro quem está esperando para ler. O fetch da alice é [[demand|demanda]], então fica com o próximo worker que se liberar, daqui a cerca de 200 ms.",
+        "O [[fetcher]] pede ao bucket só o [[chunk]] de 256 KiB dela, confere o hash e o entrega ao engine. O engine responde ao Windows e pode fazer um [[fill]] no journal."
+      ],
+      "guesses": "12.800 palpites",
+      "demandFirst": "demanda primeiro",
+      "verified": "chunk conferido"
+    },
+    "reference": {
+      "steps": [
+        "O [[engine]] monta o [[block|bloco]] K7 com os [[chunk|chunks]] da alice e pede ao [[uploader]] que o envie, pelo [[flow]] de `profiles`.",
+        "Enquanto o K7 espera um worker, ele guarda só um [[block-plan|plano]], com o hash de cada chunk e o lugar do [[journal]] onde estão os seus bytes. Nenhum byte é copiado.",
+        "Enquanto isso, a alice sobrescreve um desses chunks. O journal mantém os bytes como estavam quando foram [[offer|oferecidos]] até o upload retornar, então o plano ainda os lê.",
+        "Um worker transmite o K7 como um único upload do bloco inteiro. Ele lê os bytes oferecidos e confere de novo o hash de cada chunk à medida que avança.",
+        "O bucket confirma, e só então o K7 é informado como armazenado. Quem o registra são os metadados do bloco, não o [[syncer]]. Os bytes mais novos da alice saem num bloco posterior."
+      ],
+      "noCopy": "nenhum byte copiado",
+      "newWrite": "escrita nova",
+      "kept": "bytes oferecidos mantidos",
+      "rehash": "recalcula o hash de cada chunk",
+      "acked": "confirmado"
+    },
+    "join": {
+      "steps": [
+        "Vinte usuários abrem o mesmo instalador em `builds/` ao mesmo tempo. A primeira leitura inicia um fetch do [[chunk]] frio.",
+        "Os outros dezenove [[joined-fetch|entram]] nesse fetch. Um leitor que entra não ocupa um worker próprio, porque o fetch continua com o worker de quem o iniciou.",
+        "O primeiro usuário desiste. Isso não cancela o fetch para os outros dezenove.",
+        "Um leitor cujo cliente para de receber os dados por 5 s é desligado do fetch, para não atrasar os outros. Ele busca de novo, ou lê o que um [[fill]] deixou.",
+        "Uma requisição ao bucket e um worker atendem os vinte leitores."
+      ],
+      "noWorker": "nenhum worker novo",
+      "goesOn": "continua",
+      "detached": "desligado após 5 s",
+      "oneGet": "1 requisição"
+    },
+    "unknown": {
+      "steps": [
+        "O [[engine]] cria o nome K9 para esta [[put-attempt|tentativa de envio]], registra um [[put-intent|put intent]] para ele e pede ao [[uploader]] que o envie.",
+        "O upload chega ao bucket, e a conexão cai antes de a resposta chegar. O K9 pode estar armazenado ou não.",
+        "O [[syncer]] conta isso como não armazenado, porque um [[unknown-outcome|resultado desconhecido]] é uma falha.",
+        "A nova tentativa envia o mesmo nome com os mesmos bytes, então, seja qual for o desfecho, o bucket fica com um único objeto.",
+        "Se todas as tentativas falham, o engine oferece o conteúdo de novo mais tarde com um nome novo. Qualquer objeto que o upload perdido tenha deixado é um órfão, e o [[gc|GC]] o encontra pelo put intent."
+      ],
+      "intent": "put intent registrado",
+      "stored": "armazenado? não se sabe",
+      "notStored": "contado como falha",
+      "oneObject": "um objeto",
+      "newName": "nome novo, depois",
+      "orphan": "órfão, se houver"
+    },
+    "outage": {
+      "steps": [
+        "O `dfs-data` sai do ar. A [[probe|sonda]] de download, enviada a cada 5 s, falha, e uma segunda sonda, enviada na hora e não 5 s depois, também falha. A direção de download fica não saudável.",
+        "Uma leitura que precisa do bucket agora falha na hora, sem ocupar um worker e sem chamar o store.",
+        "Os uploads também ficam não saudáveis, mas as escritas novas continuam chegando ao [[journal]] até ele encher, então quem escreve não perde nada enquanto houver espaço.",
+        "O log mostra uma linha de erro por direção. As chamadas recusadas são contadas, não registradas no log.",
+        "As sondas nunca param. Depois que o backoff de readmissão termina, 5 s depois de uma primeira interrupção, duas sondas seguidas que dão certo deixam cada direção saudável de novo, então o fim da interrupção é percebido em cerca de um intervalo de sonda."
+      ],
+      "refused": "recusado na hora",
+      "untilFull": "até encher",
+      "oneLine": "1 linha por direção"
+    }
+  }
+}

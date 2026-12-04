@@ -402,14 +402,16 @@ func (r *replayer) commit(ctx context.Context) error {
 
 	ops := make([]entity.PendingOp, len(r.batch))
 
+	var w earlier
 	for i, op := range r.batch {
 		ops[i] = storeOp(op, r.mtimes[i])
+		over := w.over(op)
 
 		if op.kind != opWrite {
 			continue
 		}
 
-		ops[i].Over = superseded(r.batch, i)
+		ops[i].Over = over
 	}
 
 	if err := r.sync(ctx); err != nil {

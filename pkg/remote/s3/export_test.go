@@ -15,3 +15,12 @@ func (c *Client) setCheckSources(clk clock, rand io.Reader) {
 		c.rand = rand
 	}
 }
+
+// capIdle keeps at most n of the client's idle connections for reuse, below
+// the limit NewClient sizes the idle pool to, so the steady-load row's planted
+// twin can show its bound breaking. It is called before the client's first
+// request.
+func (c *Client) capIdle(n int) {
+	c.tr.MaxIdleConnsPerHost = n
+	c.tr.MaxIdleConns = n
+}

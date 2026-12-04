@@ -195,6 +195,9 @@ type Filesystem struct {
 
 	clock Clock
 	retry time.Duration // grantRetry but in tests
+	// betweenReads, set from tests, runs between a join's overlay read and
+	// its record read.
+	betweenReads func()
 }
 
 // Clock is the part of the node's clock the filesystem reads: the waits

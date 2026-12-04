@@ -4,9 +4,27 @@ import (
 	"errors"
 	"math"
 	"math/big"
+	"regexp"
 	"strconv"
+	"strings"
 	"testing"
 )
+
+// leadingZero matches a size whose number has a leading zero.
+var leadingZero = regexp.MustCompile(`^0[0-9]`)
+
+// unitBytes is each size unit's bytes, written apart from the parser's table.
+var unitBytes = map[string]uint64{
+	"B":   1,
+	"KB":  1000,
+	"MB":  1000 * 1000,
+	"GB":  1000 * 1000 * 1000,
+	"TB":  1000 * 1000 * 1000 * 1000,
+	"KiB": 1 << 10,
+	"MiB": 1 << 20,
+	"GiB": 1 << 30,
+	"TiB": 1 << 40,
+}
 
 // sizeFactors splits a size into its digits and its unit factor, as big
 // integers, recomputing it independently of the package's own arithmetic. A
@@ -37,10 +55,11 @@ func sizeFactors(v string) (digits, factor *big.Int, ok bool) {
 }
 
 // FuzzParse reads strings no one at DittoFS wrote, as hostile configuration
-// would: no parse panics, every refusal names one of the five causes, a
-// record's number of bytes reads back exactly, an accepted size is its
-// digits times its unit against the largest uint64, and no accepted
-// duration lands outside its range.
+// would: no parse panics, every refusal names exactly one cause, a
+// record's number of bytes reads back exactly and prints in the largest
+// unit that divides it, an accepted size is its digits times its unit
+// against the largest uint64, and no accepted duration lands outside its
+// range.
 func FuzzParse(f *testing.F) {
 	for _, v := range []string{
 		"1B", "2KB", "3MB", "4GB", "5TB", "1KiB", "1MiB", "1GiB", "1TiB",
@@ -54,6 +73,8 @@ func FuzzParse(f *testing.F) {
 		"0s", "250ms", "30s", "5m", "1h", "1h30m", "23h60m", "86400000ms",
 		"5124096h", "2562047h2562047h", "99999999999999999999s", "7",
 		"30", "30s30", "1.5h", "1.0s", "36H", "5µs", "-24h", "1h30", "h",
+		"0512MiB", "00B", "0B", "0", "0512", "+512MiB", "-0", "5E2", "512.0",
+		"05s", "1h05m", "+5s", "1500", "1048577", "1024000", "1000000000000",
 	} {
 		f.Add(v)
 	}
@@ -71,7 +92,8 @@ func FuzzParse(f *testing.F) {
 			var causes int
 
 			for _, cause := range []error{
-				ErrNotANumber, ErrNoUnit, ErrUnknownUnit, ErrFraction, ErrOverflow,
+				ErrNotANumber, ErrLeadingZero, ErrNoUnit, ErrUnknownUnit, ErrFraction,
+				ErrOverflow,
 			} {
 				if errors.Is(err, cause) {
 					causes++
@@ -116,6 +138,32 @@ func FuzzParse(f *testing.F) {
 			want, err := strconv.ParseUint(v, 10, 64)
 			if err != nil || want != rb {
 				t.Errorf("ParseRecordSizeBytes(%q): got %d, want %d", v, rb, want)
+			}
+		}
+
+		// A size with a leading zero is refused for it, in either form,
+		// whatever follows it.
+		if leadingZero.MatchString(v) {
+			if !errors.Is(errFile, ErrLeadingZero) || !errors.Is(errBytes, ErrLeadingZero) {
+				t.Errorf("parse of %q: got %v and %v, want a leading zero refused",
+					v, errFile, errBytes)
+			}
+		}
+
+		// Every count the record form reads prints as a size that parses
+		// back to it, in a unit no larger one that divides it would replace.
+		if errBytes == nil {
+			printed := FormatSize(rb)
+			if back, err := ParseFileSize(printed); err != nil || back != rb {
+				t.Errorf("ParseFileSize(FormatSize(%d)) = %d, %v, want %d",
+					rb, back, err, rb)
+			}
+
+			used := unitBytes[strings.TrimLeft(printed, "0123456789")]
+			for unit, size := range unitBytes {
+				if rb != 0 && size > used && rb%size == 0 {
+					t.Errorf("FormatSize(%d) = %q, want %s, which divides it", rb, printed, unit)
+				}
 			}
 		}
 

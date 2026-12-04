@@ -9,31 +9,39 @@ import (
 	"github.com/cubbit/dittofs/test/e2e/helpers"
 )
 
-// Every admission row over an NFSv3 mount by the kernel's client, each
-// account presenting its uid and its groups' gids over AUTH_SYS: a share
-// created through the API refuses alice until she is granted; alice granted
-// none is refused though her group holds read, and reads, without writing,
-// once her own grant is deleted; and the bootstrap administrator, as uid 0,
-// and an account of each role are refused a share they hold no grant on.
-// One mount serves a row's steps, so a grant written or deleted between two
-// steps must reach a client that mounted before it.
+// Every admission row over an NFSv3 and an NFSv4.1 mount by the kernel's
+// client, each account presenting its uid and its groups' gids over AUTH_SYS:
+// a share created through the API refuses alice until she is granted; alice
+// granted none is refused though her group holds read, and reads, without
+// writing, once her own grant is deleted; and the bootstrap administrator, as
+// uid 0, and an account of each role are refused a share they hold no grant
+// on. One mount serves a row's steps, so a grant written or deleted between
+// two steps must reach a client that mounted before it.
 //
 // decision: a refusal is asserted at the account's first access through the
 // mount, never at the mount itself. The server refuses a caller no grant
-// admits at MNT as at every later call, but a kernel client sends MNT with
-// the credentials of the process running mount, which is root whatever
-// account then uses the share, so no mount carries alice's uid. The mount is
-// made by root holding the mount group, which every share grants read, and
-// "refused" means the account cannot list the share's root, the first thing
-// a client reaches. Assert the mount's own refusal once a client is found
-// that sends MNT as the account.
-func TestAdmissionNFSv3(t *testing.T) {
+// admits at MNT as at every later call, but a kernel client sends MNT with the
+// credentials of the process running mount, which is root whatever account
+// then uses the share, so no mount carries alice's uid. NFSv4.1 has no MNT:
+// the client opens its session and walks to the share with the same root
+// credentials, so its mount carries no account's uid either. The mount is made
+// by root holding the mount group, which every share grants read, and
+// "refused" means the account cannot list the share's root, the first thing a
+// client reaches. Assert the mount's own refusal once a client is found that
+// mounts as the account.
+func TestAdmissionNFS(t *testing.T) {
+	for _, vers := range []string{"3", "4.1"} {
+		t.Run("nfs"+vers, func(t *testing.T) { admissionRows(t, vers) })
+	}
+}
+
+func admissionRows(t *testing.T, vers string) {
 	for _, c := range helpers.Admission() {
 		t.Run(c.Row, func(t *testing.T) {
 			sh, steps := c.Arrange(t)
-			m, err := helpers.MountNFS(t, sh, "3", "sys")
+			m, err := helpers.MountNFS(t, sh, vers, "sys")
 			if err != nil {
-				t.Fatalf("mounting %s over NFSv3 as root in the mount group, which the share grants read: %v", sh.Name, err)
+				t.Fatalf("mounting %s over NFSv%s as root in the mount group, which the share grants read: %v", sh.Name, vers, err)
 			}
 			openRoot(t, sh, m)
 			for _, st := range steps {
@@ -42,8 +50,8 @@ func TestAdmissionNFSv3(t *testing.T) {
 				}
 				for _, e := range st.Want {
 					if got := helpers.Reach(t, m, e.Who); got != e.Want {
-						t.Errorf("%s: %s, uid %d with gids %v, reaches %s over NFSv3 as %q, want %q",
-							st.Name, e.Who.Name, e.Who.UID, e.Who.GIDs, sh.Name, got, e.Want)
+						t.Errorf("%s: %s, uid %d with gids %v, reaches %s over NFSv%s as %q, want %q",
+							st.Name, e.Who.Name, e.Who.UID, e.Who.GIDs, sh.Name, vers, got, e.Want)
 					}
 					if e.Who.ID == "" { // the bootstrap administrator, which the table gives no record
 						noSpelling(t, sh, e.Who.Name)

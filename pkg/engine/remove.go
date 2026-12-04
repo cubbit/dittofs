@@ -727,7 +727,9 @@ func (e *Engine) held(r *removal) []entity.PendingOp {
 	fe := e.files.lockFor(r.f)
 	defer e.files.unlock(r.f, fe)
 	var out []entity.PendingOp
-	for i, op := range fe.ops {
+	var w earlier
+	for _, op := range fe.ops {
+		over := w.over(op)
 		if !op.held || op.dropped {
 			continue
 		}
@@ -736,7 +738,7 @@ func (e *Engine) held(r *removal) []entity.PendingOp {
 			mtime = op.at
 		}
 		ps := storeOp(op, mtime)
-		ps.Over = superseded(fe.ops, i)
+		ps.Over = over
 		out = append(out, ps)
 	}
 	return out

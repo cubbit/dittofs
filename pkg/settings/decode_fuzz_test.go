@@ -42,6 +42,7 @@ var fuzzSeeds = []string{
 	`"1 MiB"`, `"512MiB "`, `"1e3"`, "\"1KiB\"", `"17179869184GiB"`,
 	`"18446744073709551616B"`, `"18446744073709551615TB"`, `"18446744073709551616"`,
 	`"18446744073709551616KB"`, `"18446744073709551616kb"`, `18446744073709551616`,
+	`"0512MiB"`, `"00B"`, `0512`,
 	`"250ms"`, `"30s"`, `"5m"`, `"1h"`, `"1h30m"`, `"0s"`, `"1500ms"`, `"90s"`, `"1s1h"`,
 	`"2562047h"`, `"2562047h47m16s"`, `30`, `0`, `"30"`, `"0"`, `"30s30"`, `" 30s "`,
 	`"-5s"`, `"+5s"`, `"1.5s"`, `"30S"`, "\"5µs\"", "\"5μs\"", `"5ns"`, `"5us"`,
@@ -209,8 +210,9 @@ func checkReencoded(t *testing.T, sec Section, key, value string, got any, encod
 	}
 }
 
-// fileSize is Appendix B's file form of a size, whole number and unit.
-var fileSize = regexp.MustCompile(`^([0-9]+)(B|KB|MB|GB|TB|KiB|MiB|GiB|TiB)$`)
+// fileSize is Appendix B's file form of a size, whole number with no
+// leading zero and unit.
+var fileSize = regexp.MustCompile(`^(0|[1-9][0-9]*)(B|KB|MB|GB|TB|KiB|MiB|GiB|TiB)$`)
 
 // unitFactor is each listed unit's bytes, recomputed apart from the parser.
 var unitFactor = map[string]int64{

@@ -91,16 +91,6 @@ var testOwner = map[string]string{
 	"TestRFC28A_AZeroSlotIsNotTheEnd":     "#3596",
 	"TestRFC28A_FooterIsNotAuthoritative": "#5227",
 
-	// The spare rows whose segment files outgrow what the journal allocated
-	// at the crash: each fails on its own assertion past the mark — an
-	// allocated-grade spare covers blocks the seam's sparse Allocate never
-	// wrote — owned by the spare-grades issue, not the open epic.
-	"TestRFC28C_SpareIsWholeOrAbsent/create":   "#7135",
-	"TestRFC28C_SpareIsWholeOrAbsent/allocate": "#7135",
-	"TestRFC28C_SpareIsWholeOrAbsent/write":    "#7135",
-	"TestRFC28C_SpareIsWholeOrAbsent/sync":     "#7135",
-	"TestRFC28C_SpareIsWholeOrAbsent/rename":   "#7135",
-
 	// The copied-marker row's marker half is green; it fails on the torn
 	// tail the open counts for the other stream's unsealed zero tail, the
 	// shape the zero-slot row owes as well.
@@ -129,14 +119,8 @@ var testOwner = map[string]string{
 	"TestRFC1B_RepackBesideShareAtLimit":       "#7260",
 	"TestRFC1B_HeadroomIsAllocated":            "#7260",
 
-	// The rows that run past MarkOffloaded and Release and stop on a premise
-	// the landed journal does not keep — the spare pool's classes and take
-	// order, an append resumed in a segment the reopen left — and the seal
-	// at the limit that draws nothing, owned by its own issue.
-	"TestRFC1A_RecycledSegmentKeepsNewRecords":         "#3379",
-	"TestRFC1B_RecordsWithoutBytesAtTheLimit":          "#7289",
-	"TestRFC28C_RetiredSegmentsAreRecycled":            "#3379",
-	"TestRFC28C_RecycledSegmentsOldCatalogIsNeverRead": "#3379",
+	// The seal at the limit that draws nothing, owned by its own issue.
+	"TestRFC1B_RecordsWithoutBytesAtTheLimit": "#7289",
 
 	// The flip matrix's unmark row: a corrupt unmark leaves the bit the
 	// offloaded record before it set.
