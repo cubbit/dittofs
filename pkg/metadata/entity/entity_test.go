@@ -172,6 +172,39 @@ func TestShareStateGate(t *testing.T) {
 	}
 }
 
+// A format a node holds a range for and the installation records no version
+// of reads as its first one; the store format is never filled in, and the
+// entries the installation holds stay as they are, the map it got unchanged.
+func TestActiveVersions(t *testing.T) {
+	active := map[Format]uint32{FormatJournal: 2}
+	formats := map[Format]VersionRange{
+		FormatStore:   {1, 1},
+		FormatJournal: {1, 2},
+		FormatBlock:   {1, 1},
+	}
+
+	got := ActiveVersions(active, formats)
+	want := map[Format]uint32{FormatJournal: 2, FormatBlock: FormatBlock.FirstVersion()}
+
+	if len(got) != len(want) {
+		t.Fatalf("ActiveVersions = %v, want %v", got, want)
+	}
+
+	for f, v := range want {
+		if got[f] != v {
+			t.Errorf("ActiveVersions[%s] = %d, want %d", f, got[f], v)
+		}
+	}
+
+	if len(active) != 1 {
+		t.Errorf("ActiveVersions changed its input: %v", active)
+	}
+
+	if got := ActiveVersions(nil, nil); len(got) != 0 {
+		t.Errorf("ActiveVersions(nil, nil) = %v, want none", got)
+	}
+}
+
 func TestClientRuleValid(t *testing.T) {
 	cidr := ClientMatch{CIDR: netip.MustParsePrefix("10.0.0.0/8")}
 	for _, c := range []struct {

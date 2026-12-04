@@ -471,11 +471,8 @@ func TestRegisterAbsentStoreEntry(t *testing.T) {
 	}
 }
 
-// decision: a format with no entry is compared only when the node registers
-// a range for it, so a node that registers none for the journal passes.
-// RFC 13 §5.5 reads "a format whose entry is absent reads as its first
-// version"; the plan (epic 2, decision D6) reads "a registered format with no Active
-// entry". A gate over every known format would refuse this node.
+// A format with no entry is compared only when the node registers a range
+// for it, so a node that registers none for the journal passes.
 func TestRegisterAbsentUnregisteredFormat(t *testing.T) {
 	s, _ := gateStore(t)
 	table := map[entity.Format]entity.VersionRange{

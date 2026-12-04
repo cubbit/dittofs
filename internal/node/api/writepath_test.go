@@ -449,17 +449,28 @@ func TestShareBoundKeyRefused(t *testing.T) {
 
 // shareWrites are the setting writes on share's path a share's state is
 // judged by: a put and a delete of the next-write key, and a put of the
-// bound one; tag is the stored note's ETag, or any for a share with none.
+// bound one; tag is the stored note's ETag. An empty tag is a share with no
+// note: its puts carry If-None-Match: *, so they reach the share, and no
+// delete is sent, since a delete of a row that is not there is refused 412
+// before anything looks at the share.
 func (s *served) shareWrites(t *testing.T, share entity.ShareID, tag string) []reply {
 	t.Helper()
 
 	path := "/api/v1/shares/" + uuid.UUID(share).String() + "/settings/"
+	note := `{"spec":{"value":"later"}}`
+	digest := `{"spec":{"value":"blake3"}}`
+
+	if tag == "" {
+		return []reply{
+			s.do(t, http.MethodPut, path+"sh.note", note, "If-None-Match", "*"),
+			s.do(t, http.MethodPut, path+"sh.digest", digest, "If-None-Match", "*"),
+		}
+	}
 
 	return []reply{
-		s.do(t, http.MethodPut, path+"sh.note", `{"spec":{"value":"later"}}`, "If-Match", tag),
+		s.do(t, http.MethodPut, path+"sh.note", note, "If-Match", tag),
 		s.do(t, http.MethodDelete, path+"sh.note", "", "If-Match", tag, "Idempotency-Key", "del"),
-		s.do(t, http.MethodPut, path+"sh.digest", `{"spec":{"value":"blake3"}}`,
-			"If-None-Match", "*"),
+		s.do(t, http.MethodPut, path+"sh.digest", digest, "If-None-Match", "*"),
 	}
 }
 
@@ -489,7 +500,7 @@ func TestShareSettingAbsentShare(t *testing.T) {
 		t.Fatalf("read the counters: %v", err)
 	}
 
-	for _, r := range s.shareWrites(t, share, `"1"`) {
+	for _, r := range s.shareWrites(t, share, "") {
 		if r.status != http.StatusNotFound {
 			t.Errorf("%s on a share that does not exist: answered %d %s, want 404",
 				r.req, r.status, r.body)

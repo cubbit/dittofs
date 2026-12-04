@@ -264,11 +264,12 @@ func TestDecodeSize(t *testing.T) {
 	}
 
 	const (
-		notANumber = "storage.cache.size: must start with a number with no leading zero, got "
-		noUnit     = "storage.cache.size: must end with a unit, got "
-		unknown    = "storage.cache.size: must end with a unit as Appendix B lists it, got "
-		fraction   = "storage.cache.size: must be a whole number, got "
-		overflow   = "storage.cache.size: must fit 18446744073709551615 bytes, got "
+		notANumber  = "storage.cache.size: must start with a number, got "
+		leadingZero = "storage.cache.size: must have no leading zero, got "
+		noUnit      = "storage.cache.size: must end with a unit, got "
+		unknown     = "storage.cache.size: must end with a unit as Appendix B lists it, got "
+		fraction    = "storage.cache.size: must be a whole number, got "
+		overflow    = "storage.cache.size: must fit 18446744073709551615 bytes, got "
 	)
 
 	// JSON refuses a number with a leading zero before the size parser
@@ -289,8 +290,8 @@ func TestDecodeSize(t *testing.T) {
 		{`"-1"`, notANumber},
 		{`-1`, notANumber},
 		{`1e3`, notANumber},
-		{`"0512MiB"`, notANumber},
-		{`"00B"`, notANumber},
+		{`"0512MiB"`, leadingZero},
+		{`"00B"`, leadingZero},
 		{`"512"`, noUnit},
 		{`"100"`, noUnit},
 		{`"1.5GiB"`, fraction},

@@ -5,10 +5,10 @@
 // of the code use: a value valid in the configuration is the same wherever
 // it is written, so Appendix B's units are matched exactly as listed.
 //
-// Every parse names the cause of its refusal: not a number, no unit, an
-// unknown unit, a fraction, or an overflow. No cause prints the value: the
-// caller knows which key it refused and decides, since a value is printed
-// only for a key that holds no secret.
+// Every parse names the cause of its refusal: not a number, a leading zero,
+// no unit, an unknown unit, a fraction, or an overflow. No cause prints the
+// value: the caller knows which key it refused and decides, since a value is
+// printed only for a key that holds no secret.
 package configunits
 
 import (
@@ -19,9 +19,12 @@ import (
 	"time"
 )
 
-// ErrNotANumber refuses a value with no number in it: empty, a sign where
-// a digit belongs, or a size whose number starts with a zero.
+// ErrNotANumber refuses a value with no number in it: empty, or a sign
+// where a digit belongs.
 var ErrNotANumber = errors.New("names no number")
+
+// ErrLeadingZero refuses a size whose number starts with a zero.
+var ErrLeadingZero = errors.New("names a number with a leading zero")
 
 // ErrNoUnit refuses a value that ends after its number: a bare number in
 // the file's form, or a duration part with nothing behind it.
@@ -89,9 +92,15 @@ func leadingDigits(v string) (uint64, string, error) {
 // (RFC 13 Appendix B): 0 alone is zero, 0512 is refused, before any check
 // of what follows it. A duration's parts keep leadingDigits, since 05s is a
 // valid duration.
+//
+// decision: a size stored with a leading zero before this grammar is refused,
+// not read as the number it would be: a reader of the old grammar beside the
+// new one would be two grammars for one value. Reconcile holds the stored
+// row's whole section back, with no value at all where the section never ran.
+// Accepted since such a row is unlikely.
 func sizeDigits(v string) (uint64, string, error) {
 	if len(v) > 1 && v[0] == '0' && v[1] >= '0' && v[1] <= '9' {
-		return 0, "", ErrNotANumber
+		return 0, "", ErrLeadingZero
 	}
 
 	return leadingDigits(v)

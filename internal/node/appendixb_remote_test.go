@@ -355,10 +355,11 @@ func TestRemoteSectionsDefaults(t *testing.T) {
 }
 
 // decision: a block target stored with a leading zero before the grammar
-// refused one is not read back, so another write to its section is refused,
-// naming the key, until the row is rewritten or deleted, which both pass.
-// Accepted since such a row is unlikely; a reader of the old grammar beside
-// the new one would be two grammars for one value.
+// refused one is not read back. Reconcile holds its whole section back, with no
+// value at all on a node where the section never ran, and another write to the
+// section is refused, naming the key, until the row is rewritten or deleted,
+// which both pass. Accepted since such a row is unlikely; a reader of the old
+// grammar beside the new one would be two grammars for one value.
 func TestRemoteSectionsLeadingZeroRow(t *testing.T) {
 	t.Parallel()
 

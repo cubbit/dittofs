@@ -139,10 +139,10 @@ type ControlPlaneTx interface {
 	Quota(share ShareID, p Principal) (Quota, bool, error)
 	Share(id ShareID) (Share, bool, error)
 	// ShareLive reports whether a share-scoped setting may be written: false
-	// for a share that does not exist, ErrStale for one being removed or
-	// retired, true for an enabled or quiesced one. It reads the share's
-	// state row, tracked, so a removal that marks the share before the write
-	// commits conflicts with it.
+	// for a share that does not exist, true for an enabled or quiesced one,
+	// ErrStale for one in any other state, being removed or retired among
+	// them. It reads the share's state row, tracked, so a removal that marks
+	// the share before the write commits conflicts with it.
 	ShareLive(id ShareID) (bool, error)
 	// ExportPolicy is the share's export policy; the default one, version
 	// zero, when none is stored.

@@ -132,6 +132,11 @@ func (n Nodes) RegisterNode(ctx context.Context, node entity.Node) (rec entity.N
 // Active never holds the store format; an entry for it would be compared
 // like any other.
 //
+// decision: a format with no active entry is compared only when formats holds
+// a range for it, so a node that registers none passes: an absent entry alone
+// is not a refusal (RFC 13 §5.5). Ceiling: once a format exists that an older
+// binary does not know, an absent entry no longer means "no data" of it.
+//
 // ponytail: one comparison per format, on a single node. Ceiling: a second
 // node, or a format's second version. Upgrade path: the call that raises a
 // version (RFC 13 §5.5), refused while a registered node's range lags.
@@ -139,17 +144,7 @@ func admits(
 	formats map[entity.Format]entity.VersionRange,
 	active map[entity.Format]uint32,
 ) error {
-	versions := maps.Clone(active)
-	if versions == nil {
-		versions = map[entity.Format]uint32{}
-	}
-
-	for f := range formats {
-		_, ok := versions[f]
-		if !ok && f != entity.FormatStore {
-			versions[f] = f.FirstVersion()
-		}
-	}
+	versions := entity.ActiveVersions(active, formats)
 
 	for _, f := range slices.Sorted(maps.Keys(versions)) {
 		v := versions[f]

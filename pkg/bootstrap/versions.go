@@ -75,14 +75,8 @@ func register(
 	}
 
 	active := reg.Gauge(activeVersion)
-	for f, v := range in.Active {
+	for f, v := range entity.ActiveVersions(in.Active, table) {
 		active.WithLabelValues(f.String()).Set(float64(v))
-	}
-
-	for f := range table {
-		if _, ok := in.Active[f]; !ok && f != entity.FormatStore {
-			active.WithLabelValues(f.String()).Set(float64(f.FirstVersion()))
-		}
 	}
 
 	active.WithLabelValues(entity.FormatStore.String()).Set(float64(store.Format()))

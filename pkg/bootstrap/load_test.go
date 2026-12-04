@@ -521,14 +521,19 @@ func TestLoadRefusesValues(t *testing.T) {
 		})
 	}
 
-	for _, v := range []string{
-		`"100"`, `"100mib"`, `"1.5MiB"`, `"1Gi"`, `"10m"`, `"1g"`, `"0512MiB"`,
-	} {
+	for _, v := range []string{`"100"`, `"100mib"`, `"1.5MiB"`, `"1Gi"`, `"10m"`, `"1g"`} {
 		rows = append(rows, refusalRow{
 			name: "size " + v, content: rotation("max_size", v),
 			want: []string{sizeType + "a string"},
 		})
 	}
+
+	rows = append(rows, refusalRow{
+		name: "a size with a leading zero", content: rotation("max_size", `"0100MiB"`),
+		want: []string{
+			`P: logging.rotation.max_size: must be a size such as "100MiB" with no leading zero`,
+		},
+	})
 
 	runRefusals(t, rows)
 }

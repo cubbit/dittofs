@@ -90,6 +90,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A size written with a leading zero is refused.** `"0512MiB"` or `"00B"` is
+  no longer read, in the configuration file or in a setting. Write the number
+  without the zero. A stored setting written that way holds its whole section
+  back until the row is rewritten or deleted.
+
+- **Writing a share setting on a share that does not exist is answered 404.**
+
 - **The journal's open now reports what it recovered of each append stream.**
   `Stats.SyncMarks` names, per stream, the end and sequence number of the
   stream's last verifying record — a record the open re-appended counted at
