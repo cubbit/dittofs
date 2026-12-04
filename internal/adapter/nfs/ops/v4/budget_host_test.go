@@ -241,7 +241,15 @@ func budgetNodeOver(t *testing.T, svc vfs.Service, mem *memory.Service, rows ...
 func (s *budgetServer) do(t *testing.T, tag string, ops ...[]byte) reply {
 	t.Helper()
 
-	body := append(opaque([]byte(tag)), words(1, uint32(len(ops)))...)
+	return parseReply(t, s.send(t, 1, tag, ops...))
+}
+
+// send sends one COMPOUND of the minor version given holding ops, under tag,
+// and answers the bytes of its reply.
+func (s *budgetServer) send(t *testing.T, minor uint32, tag string, ops ...[]byte) []byte {
+	t.Helper()
+
+	body := append(opaque([]byte(tag)), words(minor, uint32(len(ops)))...)
 	for _, op := range ops {
 		body = append(body, op...)
 	}
@@ -256,7 +264,7 @@ func (s *budgetServer) do(t *testing.T, tag string, ops ...[]byte) reply {
 		t.Fatal(err)
 	}
 
-	return parseReply(t, rep.Body)
+	return rep.Body
 }
 
 // session proposes a client, confirms it and answers the session it was given,

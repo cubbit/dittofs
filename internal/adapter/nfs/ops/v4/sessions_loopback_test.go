@@ -2,37 +2,26 @@ package v4
 
 import (
 	"bytes"
-	"context"
 	"encoding/binary"
 	"fmt"
 	"testing"
-	"time"
 
-	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
-// The operation codes and statuses below are written from RFC 8881 sections 18
-// and 15.1, not read back from the code.
+// The numbers below are the ones no other test of the package names, written
+// from RFC 8881 sections 15.1 and 5 and RFC 21 section 3.1, not read back from
+// the code: NFS4ERR_RETRY_UNCACHED_REP, the layout attributes and mdsthreshold,
+// and the two sizes the cached reply is tested against.
 const (
-	s4GetAttr   = 9
-	s4Lookup    = 15
-	s4PutRootFH = 24
-	s4Remove    = 28
-
-	s4NotSupp      = 10004
 	s4RetryUncache = 10068
-	s4OpIllegal    = 10044
 
-	s4TypeDir       = 2
-	s4AttrType      = 1
-	s4AttrFH        = 19
-	s4AttrSupported = 0
-	s4FirstLayout   = 62 // fs_layout_type, the first of the layout attributes
-	s4LastLayout    = 66 // layout_alignment
-	s4OneMiB        = 1 << 20
-	s4CachedCap     = 8192
+	s4FirstLayout  = 62 // fs_layout_types, the first of the layout attributes
+	s4LastLayout   = 66 // layout_alignment
+	s4MDSThreshold = 68 // pNFS-only too, and not served (RFC 21 appendix B)
+	s4OneMiB       = 1 << 20
+	s4CachedCap    = 8192
 )
 
 // s4Result is one member's result: its operation, its status and, for a
@@ -76,11 +65,11 @@ func s4OkResult(op uint32) interface {
 		return new(exchangeIDResOk)
 	case opCreateSession:
 		return new(createSessionResOk)
-	case s4GetAttr:
+	case codeGetAttr:
 		return new(getattrResOk)
-	case s4Remove:
+	case codeRemove:
 		return new(removeResOk)
-	case s4PutRootFH, s4Lookup:
+	case codePutRootFH, codeLookup:
 		return new(void)
 	}
 
@@ -160,22 +149,7 @@ func (r s4Reply) wantStatuses(t *testing.T, status uint32, results ...uint32) {
 func s4Send(t *testing.T, n *budgetServer, minor uint32, ops ...[]byte) s4Reply {
 	t.Helper()
 
-	body := append(opaque(nil), words(minor, uint32(len(ops)))...)
-	for _, op := range ops {
-		body = append(body, op...)
-	}
-
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-
-	rep, err := n.c.Do(ctx, nfsclient.Call{
-		Prog: 100003, Vers: 4, Proc: 1, Cred: nfsclient.AuthSys(100, 100), Args: body,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return s4Parse(t, rep.Body)
+	return s4Parse(t, n.send(t, minor, "", ops...))
 }
 
 // s4SeqSlot is SEQUENCE4args for the slot given, the highest slot the same,
@@ -188,15 +162,15 @@ func s4SeqSlot(id [16]byte, seq, slot uint32) []byte {
 // the share and change it, with their arguments (RFC 8881 sections 18.21, 18.13
 // and 18.25).
 func s4PutRoot() []byte {
-	return words(s4PutRootFH)
+	return words(codePutRootFH)
 }
 
 func s4LookupOp(name string) []byte {
-	return append(words(s4Lookup), opaque([]byte(name))...)
+	return append(words(codeLookup), opaque([]byte(name))...)
 }
 
 func s4RemoveOp(name string) []byte {
-	return append(words(s4Remove), opaque([]byte(name))...)
+	return append(words(codeRemove), opaque([]byte(name))...)
 }
 
 // s4Share is a node whose share "data", the in-memory service's own, admits
@@ -211,7 +185,7 @@ func s4Node(t *testing.T) *s4Share {
 	t.Helper()
 
 	n := budgetNode(t)
-	mem := n.h.VFS.(*memory.Service)
+	mem := n.mem
 	share, root := mem.Store.Share.ID, mem.Store.Root
 	mem.Admit(t, share, memory.Policy{Flavors: []string{"sys"}})
 
@@ -240,11 +214,22 @@ type s4Session struct {
 	id     [16]byte
 	flags  uint32 // eir_flags
 	cached uint32 // the granted ca_maxresponsesize_cached of the fore channel
+	slots  uint32 // the granted ca_maxrequests of the fore channel
+	last   uint32 // the sequence ID of slot 0 most recently handed out by seq
+}
+
+// seq answers the next sequence ID of slot 0, so a subtest run alone takes the
+// ID its place in the session gives it and not the one its index in a table
+// does.
+func (s *s4Session) seq() uint32 {
+	s.last++
+
+	return s.last
 }
 
 // s4Open makes a client and a session of the fore channel given, over minor
 // version 1.
-func s4Open(t *testing.T, n *budgetServer, fore []byte) s4Session {
+func s4Open(t *testing.T, n *budgetServer, fore []byte) *s4Session {
 	t.Helper()
 
 	got := s4Send(t, n, 1, append(words(opExchangeID), args("c1", verifier2, 0, spNone())...))
@@ -258,7 +243,7 @@ func s4Open(t *testing.T, n *budgetServer, fore []byte) s4Session {
 		back:   chanArgs(4096, 4096, 0, 2, 1),
 		sec:    [][]byte{secNone()},
 	}
-	s := s4Session{flags: eid.Flags}
+	s := &s4Session{flags: eid.Flags}
 
 	got = s4Send(t, n, 1, append(words(opCreateSession), a.bytes()...))
 	got.wantStatuses(t, statusOK, statusOK)
@@ -266,6 +251,7 @@ func s4Open(t *testing.T, n *budgetServer, fore []byte) s4Session {
 	cs := s4Ok[createSessionResOk](t, got, 0)
 	s.id = cs.SessionID
 	s.cached = cs.Fore.MaxCached
+	s.slots = cs.Fore.MaxReqs
 
 	return s
 }
@@ -279,9 +265,9 @@ func TestASessionOverASocketReachesTheShare(t *testing.T) {
 	n := s4Node(t)
 	s := s4Open(t, n.budgetServer, fore(s4OneMiB, 4096, 8))
 
-	attrs := words(s4GetAttr, 1, 1<<s4AttrType|1<<s4AttrFH)
+	attrs := words(codeGetAttr, 1, 1<<bitType|1<<bitFilehandle)
 	got := s4Send(t, n.budgetServer, 1,
-		seqOp(s.id, 1, false), s4PutRoot(), s4LookupOp("data"), attrs)
+		seqOp(s.id, s.seq(), false), s4PutRoot(), s4LookupOp("data"), attrs)
 	got.wantStatuses(t, statusOK, statusOK, statusOK, statusOK, statusOK)
 
 	seq := s4Ok[sequenceResOk](t, got, 0)
@@ -291,7 +277,7 @@ func TestASessionOverASocketReachesTheShare(t *testing.T) {
 
 	// The attributes returned are the two asked for, and their values.
 	attr := s4Ok[getattrResOk](t, got, 3).Attrs
-	if want := [3]uint32{1<<s4AttrType | 1<<s4AttrFH}; attr.Mask != want {
+	if want := [3]uint32{1<<bitType | 1<<bitFilehandle}; attr.Mask != want {
 		t.Errorf(
 			"GETATTR returned the bitmap %x, want only the type and the filehandle, %x",
 			attr.Mask,
@@ -299,8 +285,8 @@ func TestASessionOverASocketReachesTheShare(t *testing.T) {
 		)
 	}
 
-	if attr.Type != s4TypeDir {
-		t.Errorf("the share's root has type %d, want %d, a directory", attr.Type, s4TypeDir)
+	if attr.Type != typeDir {
+		t.Errorf("the share's root has type %d, want %d, a directory", attr.Type, typeDir)
 	}
 
 	if !bytes.Equal(attr.Filehandle, n.root) {
@@ -320,6 +306,11 @@ func TestASessionOverASocketReachesTheShare(t *testing.T) {
 func TestAResentRemoveIsAnsweredItsKeptReplyAndRunsOnce(t *testing.T) {
 	n := s4Node(t)
 	s := s4Open(t, n.budgetServer, chanArgs(s4OneMiB, s4OneMiB, 4096, 8, 2))
+
+	// The last send uses slot 1.
+	if s.slots < 2 {
+		t.Fatalf("the session was granted %d slots, want at least 2", s.slots)
+	}
 
 	n.create(t, "f")
 
@@ -346,11 +337,11 @@ func TestAResentRemoveIsAnsweredItsKeptReplyAndRunsOnce(t *testing.T) {
 		seqOp(s.id, 2, false), s4PutRoot(), s4LookupOp("data"), s4LookupOp("f"))
 	next.wantStatuses(t, statusOK, statusOK, statusOK, statusOK, statusOK)
 
-	if next.results[3].op != s4Lookup {
+	if next.results[3].op != codeLookup {
 		t.Errorf(
 			"sequence ID 2 was answered operation %d last, want LOOKUP, %d",
 			next.results[3].op,
-			s4Lookup,
+			codeLookup,
 		)
 	}
 
@@ -359,11 +350,12 @@ func TestAResentRemoveIsAnsweredItsKeptReplyAndRunsOnce(t *testing.T) {
 		wantStatuses(t, statusOK, statusOK, statusOK, statusOK, statusOK)
 }
 
-// A resend whose reply the server did not keep is not answered from a guess:
-// the session's cached reply is capped at 8192 bytes whatever a client asks,
-// SEQUENCE answers its own result and the member after it
-// NFS4ERR_RETRY_UNCACHED_REP, so the name recreated after the first send stays
-// (RFC 8881 section 2.10.6.1.3, RFC 21 section 3.1).
+// A resend whose reply the server did not keep, because the first send did not
+// set cachethis, is not answered from a guess: SEQUENCE answers its own result
+// and the member after it NFS4ERR_RETRY_UNCACHED_REP, so the name recreated
+// after the first send stays. Apart from that, the session's cached reply is
+// capped at 8192 bytes whatever a client asks (RFC 8881 section 2.10.6.1.3, RFC
+// 21 section 3.1).
 func TestAResentRequestWhoseReplyWasNotKeptIsRefused(t *testing.T) {
 	n := s4Node(t)
 	s := s4Open(t, n.budgetServer, chanArgs(s4OneMiB, s4OneMiB, s4OneMiB, 8, 1))
@@ -401,11 +393,11 @@ func TestAResentRequestWhoseReplyWasNotKeptIsRefused(t *testing.T) {
 			again.head.Status, got, s4RetryUncache, s4RetryUncache)
 	}
 
-	if len(again.results) > 1 && again.results[1].op != s4PutRootFH {
+	if len(again.results) > 1 && again.results[1].op != codePutRootFH {
 		t.Errorf(
 			"the refusal is on operation %d, want PUTROOTFH, %d",
 			again.results[1].op,
-			s4PutRootFH,
+			codePutRootFH,
 		)
 	}
 
@@ -416,47 +408,66 @@ func TestAResentRequestWhoseReplyWasNotKeptIsRefused(t *testing.T) {
 
 // The server offers no pNFS: its EXCHANGE_ID says it is a non-metadata server
 // and no more, its supported attributes hold none of the layout
-// attributes, and every layout and device operation, sent inside a session, is
+// attributes and no mdsthreshold, and every layout and device operation, sent inside a session, is
 // NFS4ERR_NOTSUPP (RFC 21 section 3.3, RFC 8881 sections 13.1 and 18.35).
 func TestTheServerOffersNoPNFS(t *testing.T) {
 	n := s4Node(t)
 	s := s4Open(t, n.budgetServer, fore(s4OneMiB, 4096, 8))
 
-	if s.flags&0x00070000 != flagsNonPNFS {
+	if s.flags&(flagsNonPNFS|flagsPNFSBits) != flagsNonPNFS {
 		t.Errorf(
-			"EXCHANGE_ID flags are %#x, want only the non-pNFS role bit, 0x10000, "+
-				"among the three role bits (0x70000)",
+			"EXCHANGE_ID flags are %#x, want only the non-pNFS role bit, %#x, "+
+				"among the three role bits (%#x)",
 			s.flags,
+			flagsNonPNFS,
+			flagsNonPNFS|flagsPNFSBits,
 		)
 	}
 
 	got := s4Send(t, n.budgetServer, 1,
-		seqOp(s.id, 1, false), s4PutRoot(), words(s4GetAttr, 1, 1<<s4AttrSupported))
+		seqOp(s.id, s.seq(), false), s4PutRoot(), words(codeGetAttr, 1, 1<<bitSupportedAttrs))
 	got.wantStatuses(t, statusOK, statusOK, statusOK, statusOK)
 
 	supported := s4Ok[getattrResOk](t, got, 2).Attrs.SupportedAttrs
 
-	has := func(bit int) bool {
-		return bit/32 < len(supported) && supported[bit/32]&(1<<(bit%32)) != 0
-	}
-
-	if !has(s4AttrSupported) {
+	if !inMask(supported[:], bitSupportedAttrs) {
 		t.Errorf("supported_attrs %x does not list supported_attrs", supported)
 	}
 
+	pnfsOnly := []int{s4MDSThreshold}
 	for bit := s4FirstLayout; bit <= s4LastLayout; bit++ {
-		if has(bit) {
-			t.Errorf("supported_attrs lists the layout attribute %d", bit)
+		pnfsOnly = append(pnfsOnly, bit)
+	}
+
+	for _, bit := range pnfsOnly {
+		if inMask(supported[:], bit) {
+			t.Errorf("supported_attrs lists the pNFS attribute %d", bit)
 		}
 	}
 
-	for i, op := range []uint32{47, 48, 49, 50, 51} {
-		t.Run(fmt.Sprintf("operation %d", op), func(t *testing.T) {
-			got := s4Send(t, n.budgetServer, 1, seqOp(s.id, uint32(2+i), false), words(op))
-			got.wantStatuses(t, s4NotSupp, statusOK, s4NotSupp)
+	// Each with the arguments RFC 8881 section 18 gives it, as the minor 0
+	// test of loopback_test.go builds them.
+	for _, row := range []struct {
+		name string
+		op   uint32
+		args []byte
+	}{
+		{"GETDEVICEINFO", codeGetDeviceInfo, join(make([]byte, deviceIDSize), words(layoutFiles, 0, 0))},
+		{"GETDEVICELIST", codeGetDeviceList,
+			join(words(layoutFiles, 0), hyper(0), make([]byte, verifierSize))},
+		{"LAYOUTCOMMIT", codeLayoutCommit,
+			join(hyper(0), hyper(0), words(xdrFalse), anonymous, words(xdrFalse, xdrFalse, layoutFiles), opaque(nil))},
+		{"LAYOUTGET", codeLayoutGet,
+			join(words(xdrFalse, layoutFiles, iomodeRead), hyper(0), hyper(0), hyper(0), anonymous, words(0))},
+		{"LAYOUTRETURN", codeLayoutReturn, words(xdrFalse, layoutFiles, iomodeRead, returnAll)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			got := s4Send(t, n.budgetServer, 1,
+				seqOp(s.id, s.seq(), false), append(words(row.op), row.args...))
+			got.wantStatuses(t, statusNotSupp, statusOK, statusNotSupp)
 
-			if got.results[1].op != op {
-				t.Errorf("the refusal is on operation %d, want %d", got.results[1].op, op)
+			if got.results[1].op != row.op {
+				t.Errorf("the refusal is on operation %d, want %d", got.results[1].op, row.op)
 			}
 		})
 	}
@@ -473,29 +484,28 @@ func TestEachMinorVersionServesOnlyItsOwnOperations(t *testing.T) {
 	var sessionID [16]byte
 
 	for _, row := range []struct {
+		name string
 		op   uint32
 		args []byte
 	}{
-		{40, append(words(callbackProgram, 1), secNone()...)},
-		{41, append(append([]byte(nil), sessionID[:]...), words(1, 0)...)},
-		{42, args("c1", verifier2, 0, spNone())},
-		{43, plainAsk(1, 1).bytes()},
-		{44, sessionID[:]},
-		{53, append(append([]byte(nil), sessionID[:]...), words(1, 0, 0, 0)...)},
-		{57, binary.BigEndian.AppendUint64(nil, 1)},
-		{58, words(0)},
+		{"BACKCHANNEL_CTL", opBackchannelCtl, append(words(callbackProgram, 1), secNone()...)},
+		{"BIND_CONN_TO_SESSION", opBindConnToSession, append(append([]byte(nil), sessionID[:]...), words(1, 0)...)},
+		{"EXCHANGE_ID", opExchangeID, args("c1", verifier2, 0, spNone())},
+		{"CREATE_SESSION", opCreateSession, plainAsk(1, 1).bytes()},
+		{"DESTROY_SESSION", opDestroySession, sessionID[:]},
+		{"SEQUENCE", opSequence, append(append([]byte(nil), sessionID[:]...), words(1, 0, 0, 0)...)},
+		{"DESTROY_CLIENTID", opDestroyClientID, binary.BigEndian.AppendUint64(nil, 1)},
+		{"RECLAIM_COMPLETE", opReclaimComplete, words(0)},
 	} {
-		op := row.op
+		t.Run("minor 0, "+row.name, func(t *testing.T) {
+			got := s4Send(t, n.budgetServer, 0, append(words(row.op), row.args...))
+			got.wantStatuses(t, statusOpIllegal, statusOpIllegal)
 
-		t.Run(fmt.Sprintf("minor 0, operation %d", op), func(t *testing.T) {
-			got := s4Send(t, n.budgetServer, 0, append(words(op), row.args...))
-			got.wantStatuses(t, s4OpIllegal, s4OpIllegal)
-
-			if got.results[0].op != s4OpIllegal {
+			if got.results[0].op != codeIllegal {
 				t.Errorf(
 					"the result is for operation %d, want OP_ILLEGAL, %d",
 					got.results[0].op,
-					s4OpIllegal,
+					codeIllegal,
 				)
 			}
 		})
@@ -505,7 +515,7 @@ func TestEachMinorVersionServesOnlyItsOwnOperations(t *testing.T) {
 	client := binary.BigEndian.AppendUint64(nil, 1)
 	confirm := append(append([]byte(nil), client...), verifier1[:]...)
 
-	for i, row := range []struct {
+	for _, row := range []struct {
 		name string
 		op   uint32
 		args []byte
@@ -516,8 +526,8 @@ func TestEachMinorVersionServesOnlyItsOwnOperations(t *testing.T) {
 	} {
 		t.Run("minor 1, "+row.name, func(t *testing.T) {
 			got := s4Send(t, n.budgetServer, 1,
-				seqOp(s.id, uint32(1+i), false), append(words(row.op), row.args...))
-			got.wantStatuses(t, s4NotSupp, statusOK, s4NotSupp)
+				seqOp(s.id, s.seq(), false), append(words(row.op), row.args...))
+			got.wantStatuses(t, statusNotSupp, statusOK, statusNotSupp)
 
 			if got.results[1].op != row.op {
 				t.Errorf("the refusal is on operation %d, want %d", got.results[1].op, row.op)
