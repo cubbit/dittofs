@@ -1,17 +1,17 @@
 nfs/nfs.access_check
-nfs/nfs.access_check/nfs.access_delete
-nfs/nfs.access_check/nfs.access_execute
-nfs/nfs.access_check/nfs.access_extend
-nfs/nfs.access_check/nfs.access_lookup
-nfs/nfs.access_check/nfs.access_modify
-nfs/nfs.access_check/nfs.access_read
+nfs/nfs.access_check/nfs.access_delete=True
+nfs/nfs.access_check/nfs.access_execute=True
+nfs/nfs.access_check/nfs.access_extend=True
+nfs/nfs.access_check/nfs.access_lookup=True
+nfs/nfs.access_check/nfs.access_modify=True
+nfs/nfs.access_check/nfs.access_read=True
 nfs/nfs.access_rights
-nfs/nfs.access_rights/nfs.access_delete
-nfs/nfs.access_rights/nfs.access_execute
-nfs/nfs.access_rights/nfs.access_extend
-nfs/nfs.access_rights/nfs.access_lookup
-nfs/nfs.access_rights/nfs.access_modify
-nfs/nfs.access_rights/nfs.access_read
+nfs/nfs.access_rights/nfs.access_delete=True
+nfs/nfs.access_rights/nfs.access_execute=False
+nfs/nfs.access_rights/nfs.access_extend=True
+nfs/nfs.access_rights/nfs.access_lookup=True
+nfs/nfs.access_rights/nfs.access_modify=True
+nfs/nfs.access_rights/nfs.access_read=True
 nfs/nfs.atime
 nfs/nfs.atime/nfs.atime.nsec
 nfs/nfs.atime/nfs.atime.sec
@@ -69,54 +69,35 @@ nfs/nfs.name
 nfs/nfs.nfsstat4
 nfs/nfs.offset3
 nfs/nfs.ops.count
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Allowed: RD LU MD XT DL]
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Allowed: RD LU MD XT DL]/nfs.access_rights
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Allowed: RD LU MD XT DL]/nfs.access_rights/nfs.access_delete
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Allowed: RD LU MD XT DL]/nfs.access_rights/nfs.access_extend
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Allowed: RD LU MD XT DL]/nfs.access_rights/nfs.access_lookup
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Allowed: RD LU MD XT DL]/nfs.access_rights/nfs.access_modify
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Allowed: RD LU MD XT DL]/nfs.access_rights/nfs.access_read
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Allowed: RD LU MD XT DL]/nfs.access_supported
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Allowed: RD LU MD XT DL]/nfs.access_supported/nfs.access_supp_delete
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Allowed: RD LU MD XT DL]/nfs.access_supported/nfs.access_supp_extend
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Allowed: RD LU MD XT DL]/nfs.access_supported/nfs.access_supp_lookup
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Allowed: RD LU MD XT DL]/nfs.access_supported/nfs.access_supp_modify
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Allowed: RD LU MD XT DL]/nfs.access_supported/nfs.access_supp_read
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Allowed: RD LU MD XT DL]/nfs.nfsstat4
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Allowed: RD LU MD XT DL]/nfs.status=OK (0)
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Check: RD LU MD XT DL]
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Check: RD LU MD XT DL]/nfs.access_check
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Check: RD LU MD XT DL]/nfs.access_check/nfs.access_delete
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Check: RD LU MD XT DL]/nfs.access_check/nfs.access_extend
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Check: RD LU MD XT DL]/nfs.access_check/nfs.access_lookup
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Check: RD LU MD XT DL]/nfs.access_check/nfs.access_modify
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Check: RD LU MD XT DL]/nfs.access_check/nfs.access_read
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Check: RD MD XT DL XE]
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Check: RD MD XT DL XE]/nfs.access_check
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Check: RD MD XT DL XE]/nfs.access_check/nfs.access_delete
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Check: RD MD XT DL XE]/nfs.access_check/nfs.access_execute
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Check: RD MD XT DL XE]/nfs.access_check/nfs.access_extend
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Check: RD MD XT DL XE]/nfs.access_check/nfs.access_modify
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Check: RD MD XT DL XE]/nfs.access_check/nfs.access_read
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [NOT Supported: DL], [Access Denied: XE], [Allowed: RD MD XT]
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [NOT Supported: DL], [Access Denied: XE], [Allowed: RD MD XT]/nfs.access_rights
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [NOT Supported: DL], [Access Denied: XE], [Allowed: RD MD XT]/nfs.access_rights/nfs.access_execute
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [NOT Supported: DL], [Access Denied: XE], [Allowed: RD MD XT]/nfs.access_rights/nfs.access_extend
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [NOT Supported: DL], [Access Denied: XE], [Allowed: RD MD XT]/nfs.access_rights/nfs.access_modify
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [NOT Supported: DL], [Access Denied: XE], [Allowed: RD MD XT]/nfs.access_rights/nfs.access_read
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [NOT Supported: DL], [Access Denied: XE], [Allowed: RD MD XT]/nfs.access_supported
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [NOT Supported: DL], [Access Denied: XE], [Allowed: RD MD XT]/nfs.access_supported/nfs.access_supp_execute
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [NOT Supported: DL], [Access Denied: XE], [Allowed: RD MD XT]/nfs.access_supported/nfs.access_supp_extend
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [NOT Supported: DL], [Access Denied: XE], [Allowed: RD MD XT]/nfs.access_supported/nfs.access_supp_modify
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [NOT Supported: DL], [Access Denied: XE], [Allowed: RD MD XT]/nfs.access_supported/nfs.access_supp_read
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [NOT Supported: DL], [Access Denied: XE], [Allowed: RD MD XT]/nfs.nfsstat4
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [NOT Supported: DL], [Access Denied: XE], [Allowed: RD MD XT]/nfs.status=OK (0)
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_check
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_check/nfs.access_delete=True
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_check/nfs.access_execute=True
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_check/nfs.access_extend=True
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_check/nfs.access_lookup=True
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_check/nfs.access_modify=True
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_check/nfs.access_read=True
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_rights
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_rights/nfs.access_delete=True
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_rights/nfs.access_execute=False
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_rights/nfs.access_extend=True
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_rights/nfs.access_lookup=True
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_rights/nfs.access_modify=True
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_rights/nfs.access_read=True
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_supported
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_supported/nfs.access_supp_delete=True
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_supported/nfs.access_supp_execute=True
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_supported/nfs.access_supp_extend=True
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_supported/nfs.access_supp_lookup=True
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_supported/nfs.access_supp_modify=True
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_supported/nfs.access_supp_read=True
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.nfsstat4
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.status=OK (0)
 nfs/nfs.ops.count/nfs.opcode=CLOSE (4)
-nfs/nfs.ops.count/nfs.opcode=CLOSE (4)/_ws.expert
-nfs/nfs.ops.count/nfs.opcode=CLOSE (4)/_ws.expert/_ws.expert.group
-nfs/nfs.ops.count/nfs.opcode=CLOSE (4)/_ws.expert/_ws.expert.message
-nfs/nfs.ops.count/nfs.opcode=CLOSE (4)/_ws.expert/_ws.expert.severity
 nfs/nfs.ops.count/nfs.opcode=CLOSE (4)/nfs.nfsstat4
+nfs/nfs.ops.count/nfs.opcode=CLOSE (4)/nfs.stateid
+nfs/nfs.ops.count/nfs.opcode=CLOSE (4)/nfs.stateid/nfs.stateid.seqid=1
+nfs/nfs.ops.count/nfs.opcode=CLOSE (4)/nfs.stateid/nfs.stateid.seqid=2
 nfs/nfs.ops.count/nfs.opcode=CLOSE (4)/nfs.status=OK (0)
 nfs/nfs.ops.count/nfs.opcode=CREATE_SESSION (43)
 nfs/nfs.ops.count/nfs.opcode=CREATE_SESSION (43)/nfs.cb_program
@@ -407,10 +388,15 @@ nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open_rflags/nfs.open_rflags.confirm
 nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open_rflags/nfs.open_rflags.locktype_posix
 nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open_rflags/nfs.open_rflags.may_notify_lock
 nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open_rflags/nfs.open_rflags.preserve_unlinked
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.stateid
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.stateid/nfs.stateid.seqid=1
 nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.status=OK (0)
 nfs/nfs.ops.count/nfs.opcode=OPEN (18)/rpc.opaque_length
 nfs/nfs.ops.count/nfs.opcode=OPEN_CONFIRM (20)
 nfs/nfs.ops.count/nfs.opcode=OPEN_CONFIRM (20)/nfs.nfsstat4
+nfs/nfs.ops.count/nfs.opcode=OPEN_CONFIRM (20)/nfs.stateid
+nfs/nfs.ops.count/nfs.opcode=OPEN_CONFIRM (20)/nfs.stateid/nfs.stateid.seqid=1
+nfs/nfs.ops.count/nfs.opcode=OPEN_CONFIRM (20)/nfs.stateid/nfs.stateid.seqid=2
 nfs/nfs.ops.count/nfs.opcode=OPEN_CONFIRM (20)/nfs.status=OK (0)
 nfs/nfs.ops.count/nfs.opcode=PUTFH (22)
 nfs/nfs.ops.count/nfs.opcode=PUTFH (22)/nfs.nfsstat4
@@ -425,6 +411,9 @@ nfs/nfs.ops.count/nfs.opcode=READ (25)/nfs.eof
 nfs/nfs.ops.count/nfs.opcode=READ (25)/nfs.nfsstat4
 nfs/nfs.ops.count/nfs.opcode=READ (25)/nfs.offset4
 nfs/nfs.ops.count/nfs.opcode=READ (25)/nfs.read.data_length
+nfs/nfs.ops.count/nfs.opcode=READ (25)/nfs.stateid
+nfs/nfs.ops.count/nfs.opcode=READ (25)/nfs.stateid/nfs.stateid.seqid=0
+nfs/nfs.ops.count/nfs.opcode=READ (25)/nfs.stateid/nfs.stateid.seqid=1
 nfs/nfs.ops.count/nfs.opcode=READ (25)/nfs.status=OK (0)
 nfs/nfs.ops.count/nfs.opcode=READ (25)/rpc.fill_bytes
 nfs/nfs.ops.count/nfs.opcode=READ (25)/rpc.opaque_length
@@ -485,6 +474,9 @@ nfs/nfs.ops.count/nfs.opcode=WRITE (38)/nfs.data
 nfs/nfs.ops.count/nfs.opcode=WRITE (38)/nfs.nfsstat4
 nfs/nfs.ops.count/nfs.opcode=WRITE (38)/nfs.offset4
 nfs/nfs.ops.count/nfs.opcode=WRITE (38)/nfs.stable_how4
+nfs/nfs.ops.count/nfs.opcode=WRITE (38)/nfs.stateid
+nfs/nfs.ops.count/nfs.opcode=WRITE (38)/nfs.stateid/nfs.stateid.seqid=0
+nfs/nfs.ops.count/nfs.opcode=WRITE (38)/nfs.stateid/nfs.stateid.seqid=2
 nfs/nfs.ops.count/nfs.opcode=WRITE (38)/nfs.status=OK (0)
 nfs/nfs.ops.count/nfs.opcode=WRITE (38)/nfs.verifier4
 nfs/nfs.ops.count/nfs.opcode=WRITE (38)/nfs.write.data_length
@@ -496,8 +488,18 @@ nfs/nfs.pathconf.chown_restricted
 nfs/nfs.pathconf.linkmax
 nfs/nfs.pathconf.name_max
 nfs/nfs.pathconf.no_trunc
-nfs/nfs.procedure_v3
-nfs/nfs.procedure_v4
+nfs/nfs.procedure_v3=ACCESS (4)
+nfs/nfs.procedure_v3=CREATE (8)
+nfs/nfs.procedure_v3=FSINFO (19)
+nfs/nfs.procedure_v3=GETATTR (1)
+nfs/nfs.procedure_v3=LOOKUP (3)
+nfs/nfs.procedure_v3=NULL (0)
+nfs/nfs.procedure_v3=PATHCONF (20)
+nfs/nfs.procedure_v3=READ (6)
+nfs/nfs.procedure_v3=REMOVE (12)
+nfs/nfs.procedure_v3=WRITE (7)
+nfs/nfs.procedure_v4=COMPOUND (1)
+nfs/nfs.procedure_v4=NULL (0)
 nfs/nfs.read.eof
 nfs/nfs.set_it
 nfs/nfs.set_size
@@ -524,7 +526,9 @@ nfs/rpc.authgss.window
 nfs/rpc.fill_bytes
 nfs/rpc.opaque_length
 nfs/rpc.programversion
-rpc/rpc.auth.flavor
+rpc/rpc.auth.flavor=AUTH_NULL (0)
+rpc/rpc.auth.flavor=AUTH_UNIX (1)
+rpc/rpc.auth.flavor=RPCSEC_GSS (6)
 rpc/rpc.auth.gid
 rpc/rpc.auth.length
 rpc/rpc.auth.machinename
@@ -544,14 +548,24 @@ rpc/rpc.continuation_data
 rpc/rpc.fill_bytes
 rpc/rpc.fraglen
 rpc/rpc.lastfrag
-rpc/rpc.msgtyp
+rpc/rpc.msgtyp=Call (0)
+rpc/rpc.msgtyp=Reply (1)
+rpc/rpc.msgtyp=Reply (1)/rpc.auth.flavor=AUTH_NULL (0)
+rpc/rpc.msgtyp=Reply (1)/rpc.auth.flavor=RPCSEC_GSS (6)
+rpc/rpc.msgtyp=Reply (1)/rpc.auth.length
+rpc/rpc.msgtyp=Reply (1)/rpc.authgss.token
+rpc/rpc.msgtyp=Reply (1)/rpc.authgss.token/rpc.authgss.token_length
+rpc/rpc.msgtyp=Reply (1)/rpc.fraglen
+rpc/rpc.msgtyp=Reply (1)/rpc.lastfrag
+rpc/rpc.msgtyp=Reply (1)/rpc.procedure
+rpc/rpc.msgtyp=Reply (1)/rpc.program
+rpc/rpc.msgtyp=Reply (1)/rpc.programversion
+rpc/rpc.msgtyp=Reply (1)/rpc.replystat=accepted (0)
+rpc/rpc.msgtyp=Reply (1)/rpc.state_accept=RPC executed successfully (0)
+rpc/rpc.msgtyp=Reply (1)/rpc.xid
 rpc/rpc.opaque_length
 rpc/rpc.procedure
 rpc/rpc.program
 rpc/rpc.programversion
-rpc/rpc.repframe
-rpc/rpc.replystat
-rpc/rpc.state_accept
-rpc/rpc.time
 rpc/rpc.version
 rpc/rpc.xid

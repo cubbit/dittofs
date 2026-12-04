@@ -26,6 +26,7 @@ pcap-corpus/
   normalize.py        # tshark PDML -> canonical structural skeleton
   cut-golden.sh       # one frame's message -> a golden .hex file (tshark)
   nfs-record.sh       # records the NFS areas below against knfsd (root)
+  nfs-wire.sh         # records a wire script against knfsd, or diffs a candidate's run (root)
   kerberos/           # AS-REQ/AP-REQ / SPNEGO / PAC reference
   ldap/               # RFC2307 query reference
   nfsv4-acl/          # fattr4_acl get/set reference
@@ -33,6 +34,7 @@ pcap-corpus/
   nfs40/ nfs41/ nfs42/  # knfsd: NFSv4.0, NFSv4.1, NFSv4.2, with callbacks
   nfs4readdir/        # knfsd: NFSv4.0 and NFSv4.1 READDIR, plain, readdirplus and unsearchable
   nfs-gss/            # knfsd: RPCSEC_GSS at krb5, krb5i, krb5p, with its test keytab
+  nfs-wire/           # knfsd: each wire script's run, <script>.reference.{pcap,skel}
   smb-sd/             # SMB2 SECURITY_DESCRIPTOR query/set reference
 ```
 

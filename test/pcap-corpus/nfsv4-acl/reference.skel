@@ -2,48 +2,46 @@ nfs/nfs.main_opcode
 nfs/nfs.minorversion
 nfs/nfs.nfsstat4
 nfs/nfs.ops.count
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Allowed: RD LU MD XT DL]
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Allowed: RD LU MD XT DL]/nfs.access_rights
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Allowed: RD LU MD XT DL]/nfs.access_rights/nfs.access_delete
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Allowed: RD LU MD XT DL]/nfs.access_rights/nfs.access_extend
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Allowed: RD LU MD XT DL]/nfs.access_rights/nfs.access_lookup
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Allowed: RD LU MD XT DL]/nfs.access_rights/nfs.access_modify
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Allowed: RD LU MD XT DL]/nfs.access_rights/nfs.access_read
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Allowed: RD LU MD XT DL]/nfs.access_supported
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Allowed: RD LU MD XT DL]/nfs.access_supported/nfs.access_supp_delete
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Allowed: RD LU MD XT DL]/nfs.access_supported/nfs.access_supp_extend
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Allowed: RD LU MD XT DL]/nfs.access_supported/nfs.access_supp_lookup
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Allowed: RD LU MD XT DL]/nfs.access_supported/nfs.access_supp_modify
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Allowed: RD LU MD XT DL]/nfs.access_supported/nfs.access_supp_read
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Allowed: RD LU MD XT DL]/nfs.nfsstat4
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Allowed: RD LU MD XT DL]/nfs.status=OK (0)
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Check: RD LU MD XT DL]
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Check: RD LU MD XT DL]/nfs.access_check
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Check: RD LU MD XT DL]/nfs.access_check/nfs.access_delete
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Check: RD LU MD XT DL]/nfs.access_check/nfs.access_extend
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Check: RD LU MD XT DL]/nfs.access_check/nfs.access_lookup
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Check: RD LU MD XT DL]/nfs.access_check/nfs.access_modify
-nfs/nfs.ops.count/nfs.opcode=ACCESS (3), [Check: RD LU MD XT DL]/nfs.access_check/nfs.access_read
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_check
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_check/nfs.access_delete=True
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_check/nfs.access_extend=True
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_check/nfs.access_lookup=True
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_check/nfs.access_modify=True
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_check/nfs.access_read=True
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_rights
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_rights/nfs.access_delete=True
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_rights/nfs.access_extend=True
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_rights/nfs.access_lookup=True
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_rights/nfs.access_modify=True
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_rights/nfs.access_read=True
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_supported
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_supported/nfs.access_supp_delete=True
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_supported/nfs.access_supp_extend=True
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_supported/nfs.access_supp_lookup=True
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_supported/nfs.access_supp_modify=True
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_supported/nfs.access_supp_read=True
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.nfsstat4
+nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.status=OK (0)
 nfs/nfs.ops.count/nfs.opcode=GETATTR (9)
 nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask
 nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACL (12)
-nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACL (12) (3 ACEs)
-nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACL (12) (3 ACEs)/nfs.acetype4
-nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACL (12) (3 ACEs)/nfs.acetype4/nfs.aceflags4
-nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACL (12) (3 ACEs)/nfs.acetype4/nfs.aceflags4/nfs.aceflag4.dir_inherit
-nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACL (12) (3 ACEs)/nfs.acetype4/nfs.aceflags4/nfs.aceflag4.failed_access
-nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACL (12) (3 ACEs)/nfs.acetype4/nfs.aceflags4/nfs.aceflag4.file_inherit
-nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACL (12) (3 ACEs)/nfs.acetype4/nfs.aceflags4/nfs.aceflag4.id_group
-nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACL (12) (3 ACEs)/nfs.acetype4/nfs.aceflags4/nfs.aceflag4.inherit_only
-nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACL (12) (3 ACEs)/nfs.acetype4/nfs.aceflags4/nfs.aceflag4.inherited_ace
-nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACL (12) (3 ACEs)/nfs.acetype4/nfs.aceflags4/nfs.aceflag4.no_prop_inherit
-nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACL (12) (3 ACEs)/nfs.acetype4/nfs.aceflags4/nfs.aceflag4.successful_access
-nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACL (12) (3 ACEs)/nfs.acetype4/nfs.acemask4
-nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACL (12) (3 ACEs)/nfs.acetype4/nfs.acemask4/nfs.ace_perm4
-nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACL (12) (3 ACEs)/nfs.acetype4/nfs.who
-nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACL (12) (3 ACEs)/nfs.acetype4/rpc.fill_bytes
-nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACL (12) (3 ACEs)/nfs.acetype4/rpc.opaque_length
-nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACL (12) (3 ACEs)/nfs.num_aces
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACL (12)/nfs.acetype4
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACL (12)/nfs.acetype4/nfs.aceflags4
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACL (12)/nfs.acetype4/nfs.aceflags4/nfs.aceflag4.dir_inherit
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACL (12)/nfs.acetype4/nfs.aceflags4/nfs.aceflag4.failed_access
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACL (12)/nfs.acetype4/nfs.aceflags4/nfs.aceflag4.file_inherit
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACL (12)/nfs.acetype4/nfs.aceflags4/nfs.aceflag4.id_group
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACL (12)/nfs.acetype4/nfs.aceflags4/nfs.aceflag4.inherit_only
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACL (12)/nfs.acetype4/nfs.aceflags4/nfs.aceflag4.inherited_ace
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACL (12)/nfs.acetype4/nfs.aceflags4/nfs.aceflag4.no_prop_inherit
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACL (12)/nfs.acetype4/nfs.aceflags4/nfs.aceflag4.successful_access
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACL (12)/nfs.acetype4/nfs.acemask4
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACL (12)/nfs.acetype4/nfs.acemask4/nfs.ace_perm4
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACL (12)/nfs.acetype4/nfs.who
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACL (12)/nfs.acetype4/rpc.fill_bytes
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACL (12)/nfs.acetype4/rpc.opaque_length
+nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACL (12)/nfs.num_aces
 nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACLSupport (13)
 nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACLSupport (13)/nfs.fattr4.aclsupport
 nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=ACLSupport (13)/nfs.fattr4.aclsupport/nfs.fattr4.aclsupport.alarm_acl
@@ -286,25 +284,27 @@ nfs/nfs.ops.count/nfs.opcode=READDIR (26)/nfs.verifier4
 nfs/nfs.ops.count/nfs.opcode=SETATTR (34)
 nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask
 nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask/nfs.attr=ACL (12)
-nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask/nfs.attr=ACL (12) (4 ACEs)
-nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask/nfs.attr=ACL (12) (4 ACEs)/nfs.acetype4
-nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask/nfs.attr=ACL (12) (4 ACEs)/nfs.acetype4/nfs.aceflags4
-nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask/nfs.attr=ACL (12) (4 ACEs)/nfs.acetype4/nfs.aceflags4/nfs.aceflag4.dir_inherit
-nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask/nfs.attr=ACL (12) (4 ACEs)/nfs.acetype4/nfs.aceflags4/nfs.aceflag4.failed_access
-nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask/nfs.attr=ACL (12) (4 ACEs)/nfs.acetype4/nfs.aceflags4/nfs.aceflag4.file_inherit
-nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask/nfs.attr=ACL (12) (4 ACEs)/nfs.acetype4/nfs.aceflags4/nfs.aceflag4.id_group
-nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask/nfs.attr=ACL (12) (4 ACEs)/nfs.acetype4/nfs.aceflags4/nfs.aceflag4.inherit_only
-nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask/nfs.attr=ACL (12) (4 ACEs)/nfs.acetype4/nfs.aceflags4/nfs.aceflag4.inherited_ace
-nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask/nfs.attr=ACL (12) (4 ACEs)/nfs.acetype4/nfs.aceflags4/nfs.aceflag4.no_prop_inherit
-nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask/nfs.attr=ACL (12) (4 ACEs)/nfs.acetype4/nfs.aceflags4/nfs.aceflag4.successful_access
-nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask/nfs.attr=ACL (12) (4 ACEs)/nfs.acetype4/nfs.acemask4
-nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask/nfs.attr=ACL (12) (4 ACEs)/nfs.acetype4/nfs.acemask4/nfs.ace_perm4
-nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask/nfs.attr=ACL (12) (4 ACEs)/nfs.acetype4/nfs.who
-nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask/nfs.attr=ACL (12) (4 ACEs)/nfs.acetype4/rpc.fill_bytes
-nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask/nfs.attr=ACL (12) (4 ACEs)/nfs.acetype4/rpc.opaque_length
-nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask/nfs.attr=ACL (12) (4 ACEs)/nfs.num_aces
+nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask/nfs.attr=ACL (12)/nfs.acetype4
+nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask/nfs.attr=ACL (12)/nfs.acetype4/nfs.aceflags4
+nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask/nfs.attr=ACL (12)/nfs.acetype4/nfs.aceflags4/nfs.aceflag4.dir_inherit
+nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask/nfs.attr=ACL (12)/nfs.acetype4/nfs.aceflags4/nfs.aceflag4.failed_access
+nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask/nfs.attr=ACL (12)/nfs.acetype4/nfs.aceflags4/nfs.aceflag4.file_inherit
+nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask/nfs.attr=ACL (12)/nfs.acetype4/nfs.aceflags4/nfs.aceflag4.id_group
+nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask/nfs.attr=ACL (12)/nfs.acetype4/nfs.aceflags4/nfs.aceflag4.inherit_only
+nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask/nfs.attr=ACL (12)/nfs.acetype4/nfs.aceflags4/nfs.aceflag4.inherited_ace
+nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask/nfs.attr=ACL (12)/nfs.acetype4/nfs.aceflags4/nfs.aceflag4.no_prop_inherit
+nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask/nfs.attr=ACL (12)/nfs.acetype4/nfs.aceflags4/nfs.aceflag4.successful_access
+nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask/nfs.attr=ACL (12)/nfs.acetype4/nfs.acemask4
+nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask/nfs.attr=ACL (12)/nfs.acetype4/nfs.acemask4/nfs.ace_perm4
+nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask/nfs.attr=ACL (12)/nfs.acetype4/nfs.who
+nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask/nfs.attr=ACL (12)/nfs.acetype4/rpc.fill_bytes
+nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask/nfs.attr=ACL (12)/nfs.acetype4/rpc.opaque_length
+nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask/nfs.attr=ACL (12)/nfs.num_aces
 nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.attr_mask/nfs.attr_count
 nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.nfsstat4
+nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.stateid
+nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.stateid/nfs.stateid.other=00:00:00:00:00:00:00:00:00:00:00:00
+nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.stateid/nfs.stateid.seqid=0
 nfs/nfs.ops.count/nfs.opcode=SETATTR (34)/nfs.status=OK (0)
 nfs/nfs.ops.count/nfs.opcode=SETCLIENTID (35)
 nfs/nfs.ops.count/nfs.opcode=SETCLIENTID (35)/nfs.callback.ident
@@ -322,7 +322,8 @@ nfs/nfs.ops.count/nfs.opcode=SETCLIENTID_CONFIRM (36)
 nfs/nfs.ops.count/nfs.opcode=SETCLIENTID_CONFIRM (36)/nfs.nfsstat4
 nfs/nfs.ops.count/nfs.opcode=SETCLIENTID_CONFIRM (36)/nfs.status=OK (0)
 nfs/nfs.ops.count/nfs.opcode=SETCLIENTID_CONFIRM (36)/nfs.verifier4
-nfs/nfs.procedure_v4
+nfs/nfs.procedure_v4=COMPOUND (1)
+nfs/nfs.procedure_v4=NULL (0)
 nfs/nfs.status=OK (0)
 nfs/nfs.tag
 nfs/rpc.opaque_length
