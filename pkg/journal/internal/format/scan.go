@@ -478,7 +478,12 @@ func (sc *scanner) examineBody(h RecordHeader, off int64) slot {
 // A writer seals only at a record slot past the last record, never inside a
 // record, so a marker a verified header's span covers is payload: a client's
 // bytes, which may hold a genuine marker planted at the very offset it
-// names. A candidate the search finds after damage no span settles, so the
+// names. A header that verifies but whose record overruns the segment is not
+// refused (scanner.examineRecord) and so widens no span: a segment allocated
+// at its full size never holds one, for no writer reserves past its cap, and
+// in one truncated short of a record the bytes past the cut are gone with or
+// without a seal, and the range before the marker still covers that header.
+// A candidate the search finds after damage no span settles, so the
 // search keeps reading past it: a record attached past it — header and body
 // both verifying, the header-only walk reading that one body to agree — or
 // a stop proves it was not a seal, for "bytes after a seal marker belong to
