@@ -32,7 +32,7 @@ suites:
       - go vet ./...
       # Tagged tests compile in no other check, so one could stop compiling without anything
       # going red. None of these tags excludes another.
-      - go vet -tags=e2e,integration,ad_dc,kerberos,portmap_system,stress,journal_conformance,journal_plant_split,journal_plant_truncate,journal_plant_release,journal_plant_fuzz,journal_model,journal_soak,journal_bench,engine_conformance,engine_soak,engine_bench,vfs_load,adapter_conformance,foundationdb,remote_service ./...
+      - go vet -tags=e2e,integration,ad_dc,kerberos,portmap_system,stress,journal_conformance,journal_plant_split,journal_plant_truncate,journal_plant_release,journal_plant_fuzz,journal_model,journal_soak,journal_bench,engine_conformance,engine_soak,engine_bench,vfs_load,adapter_conformance,wirediff,foundationdb,remote_service ./...
       # The adapters run on every platform a node does, and their socket code differs by
       # platform, so they are vetted for Windows and macOS beside the host's own.
       - { sh: 'for os in windows darwin; do GOOS=$os go vet ./pkg/adapter/... ./pkg/resources/... ./internal/adapter/... || exit 1; done' }
@@ -54,6 +54,7 @@ suites:
       - test/nfs-mount/nfstest/parse-results_test.sh   # the grader the knfsd baseline keeps
       - test/pcap-corpus/normalize_test.sh     # the skeleton the wire diffs compare
       - test/pcap-corpus/pcap-diff_test.sh     # a capture that cannot be read never diffs
+      - test/pcap-corpus/nfs-wire_test.sh      # the wire recorder's refusals and its diff
       - test/scenarios/lib/slack_test.sh       # the Slack poster and its daily threads
       - python3 -m unittest bench.ditto.score_test  # the perf harness's own scoring and posture checks
       - scripts/hotfix_test.sh                 # hotfix.sh's version and branch checks
