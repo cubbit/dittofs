@@ -5,6 +5,7 @@ package integration
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -288,14 +289,21 @@ func BenchmarkReadPath(b *testing.B) {
 }
 
 // dropCache asks the kernel to drop every file under dir from the page
-// cache.
+// cache. A file gone by the time the walk reaches it, such as a spare the
+// journal renames into place while the walk runs, has nothing left to drop.
 func dropCache(b *testing.B, dir string) {
 	b.Helper()
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
 		if err != nil || d.IsDir() {
 			return err
 		}
 		fh, err := os.Open(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
