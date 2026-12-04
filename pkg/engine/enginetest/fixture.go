@@ -150,6 +150,9 @@ type Fixture struct {
 	cloneGate atomic.Pointer[gate]
 	// commitGate, once set by HoldNextCommit, holds the next existence commit.
 	commitGate atomic.Pointer[gate]
+	// appliedGate, once set by HoldNextApplied, holds the next read of an
+	// applied version.
+	appliedGate atomic.Pointer[gate]
 	// startGate, once set by HoldNextStart, holds the next engine start.
 	startGate atomic.Pointer[gate]
 	handles   sync.Map                          // journal.ShareTag → the handle the running engine opened on it
@@ -207,6 +210,15 @@ func (f *Fixture) HoldNextClone() (entered <-chan struct{}, release func()) {
 // test's cleanup releases it.
 func (f *Fixture) HoldNextCommit() (entered <-chan struct{}, release func()) {
 	return f.holdNext(&f.commitGate)
+}
+
+// HoldNextApplied holds the store's next read of a file's applied version
+// until release is called; entered is closed once it arrives. Unlike the other
+// holds it does not end when the caller's context does, as a store call that
+// does not observe cancellation does not: a test pins a caller inside the
+// store with it, and only release frees it. A test's cleanup releases it.
+func (f *Fixture) HoldNextApplied() (entered <-chan struct{}, release func()) {
+	return f.holdNext(&f.appliedGate)
 }
 
 // HoldNextStart holds the next raise of the shards' incarnations at the
@@ -1237,12 +1249,13 @@ func (f *Fixture) start() {
 		return wj, nil
 	}
 	d.Existence = fencedExistence{
-		Existence:  d.Existence,
-		crashed:    f.crashed,
-		stalled:    &f.stalled,
-		cloneGate:  &f.cloneGate,
-		commitGate: &f.commitGate,
-		stored:     f.store,
+		Existence:   d.Existence,
+		crashed:     f.crashed,
+		stalled:     &f.stalled,
+		cloneGate:   &f.cloneGate,
+		commitGate:  &f.commitGate,
+		appliedGate: &f.appliedGate,
+		stored:      f.store,
 	}
 	d.Content = fencedContent{Content: d.Content, crashed: f.crashed}
 	d.Lifecycle = gatedLifecycle{Lifecycle: d.Lifecycle, startGate: &f.startGate}
@@ -1405,13 +1418,25 @@ var errCrashed = errors.New("fixture: the process crashed: its engine commits no
 // recovery.
 type fencedExistence struct {
 	engine.Existence
-	crashed    *atomic.Bool
-	stalled    *atomic.Bool
-	cloneGate  *atomic.Pointer[gate]
-	commitGate *atomic.Pointer[gate]
+	crashed     *atomic.Bool
+	stalled     *atomic.Bool
+	cloneGate   *atomic.Pointer[gate]
+	commitGate  *atomic.Pointer[gate]
+	appliedGate *atomic.Pointer[gate]
 	// stored takes the marks of each commit the store acknowledged; nil for
 	// none.
 	stored func([]entity.SyncMark)
+}
+
+// Applied waits out a hold set by HoldNextApplied, ignoring ctx, then reads
+// the applied version.
+func (x fencedExistence) Applied(ctx context.Context, share entity.ShareID, file entity.FileID) (entity.JournalVersion, error) {
+	if g := x.appliedGate.Swap(nil); g != nil {
+		close(g.entered)
+		<-g.release
+	}
+
+	return x.Existence.Applied(ctx, share, file)
 }
 
 // Commit answers a crashed process's existence commit as done and writes
