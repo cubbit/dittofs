@@ -35,6 +35,11 @@ type limiter struct {
 	rc sync.Mutex // one completion at a time, over its service call
 	by uint64     // the caller key of the accepted completion, under rc
 
+	// back is the client's back-channel lock: taken by a bind before any
+	// list of its own and by a closing connection's cleanup, so a pair
+	// being unbound is never re-bound from under the cleanup.
+	back sync.Mutex
+
 	mu   sync.Mutex
 	done []vfs.GraceRef // the instances the client's accepted completions ended
 }

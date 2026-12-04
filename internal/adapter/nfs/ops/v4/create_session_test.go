@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"net"
 	"reflect"
 	"slices"
 	"testing"
@@ -1042,7 +1043,7 @@ func TestCreateSessionBackChannel(t *testing.T) {
 			// The call's connection is bound: a second one joins it, and
 			// leaving again finds the first still listed.
 			other := &core.Conn{}
-			sess.Back.Bind(other)
+			sess.Back.Bind(other, new(protocol.Bound))
 
 			if sess.Back.Unbind(other) {
 				t.Errorf("%s: the call's connection is not bound to the back channel", tc.name)
@@ -1064,6 +1065,54 @@ func TestCreateSessionBackChannel(t *testing.T) {
 		if connects != tc.calls {
 			t.Errorf("%s: %d Connect calls, want %d", tc.name, connects, tc.calls)
 		}
+	}
+}
+
+// A CREATE_SESSION whose connection's list the close already took registers
+// no back channel: no Connect is made for a callback path the client can
+// never be reached on, and the call is refused, so the client's retry binds
+// a live connection instead.
+func TestCreateSessionRefusesTheClosedListForTheBackChannel(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	n := newNode(t, rn, 7)
+	cl, seq := n.propose(t, plain(rn), "c1")
+
+	closed := new(protocol.Bound)
+	n.sessions.Unbound(closed)
+
+	a := plainAsk(cl, seq)
+	a.flags = flagConnBackChan
+	a.sec = [][]byte{secNone()}
+
+	rn.Rec.Reset()
+
+	if _, err := n.h.CreateSession(
+		t.Context(),
+		request(plain(rn), closed),
+		decodeAsk(t, a),
+	); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("a CREATE_SESSION over a closed list answered %v, want the connection's end", err)
+	}
+
+	var connect, added bool // a Connect after the AddSession the refusal follows
+
+	for _, op := range rn.Rec.Ops() {
+		switch op {
+		case vfs.OpAddSession:
+			added = true
+		case vfs.OpConnect:
+			if added {
+				connect = true
+			}
+		}
+	}
+
+	if connect {
+		t.Error("a Connect was made for a back channel that was never bound")
+	}
+
+	if ids := closed.IDs(); len(ids) != 0 {
+		t.Errorf("the closed list holds %x, want none", ids)
 	}
 }
 

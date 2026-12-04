@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
@@ -583,13 +584,26 @@ func (h *Handlers) attach(
 	info vfs.ClientInfo,
 	connected bool,
 ) error {
-	if st, ok := r.State.(*protocol.State); ok && st.Bound != nil {
-		h.Sessions.Bind(sess, st.Bound)
+	var bound *protocol.Bound
+	if st, ok := r.State.(*protocol.State); ok {
+		bound = st.Bound
 	}
 
-	back := sess.Back != nil && r.Conn != nil
+	if bound != nil {
+		h.Sessions.Bind(sess, bound)
+	}
+
+	back := sess.Back != nil && r.Conn != nil && bound != nil
 	if back {
-		sess.Back.Bind(r.Conn)
+		// A list its connection's close already took, or a channel whose
+		// session ended, binds nothing and is answered the connection's
+		// end: no Connect registers a back channel the client can never be
+		// reached on, and the client's retry on a live connection binds one.
+		back = sess.Back.Bind(r.Conn, bound)
+
+		if !back {
+			return net.ErrClosed
+		}
 	}
 
 	// decision: a known client's CREATE_SESSION makes a Connect after its
