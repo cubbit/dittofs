@@ -762,6 +762,23 @@ the wire:
   session (§5.2 rule 5). A confirm that finds the record but comes from another
   principal is `NFS4ERR_CLID_INUSE` (`ErrState` (`ClientInUse`); RFC 7530 §16.34.5,
   RFC 8881 §18.36.4) and leaves the record in place for its own principal.
+- **A later `CREATE_SESSION` compares principals only under `SP4_MACH_CRED`.**
+  Once the client is confirmed, a `CREATE_SESSION` is no confirm: RFC 8881
+  §18.36.4 skips the confirmation phase, which holds the `NFS4ERR_CLID_INUSE`
+  check, and §18.35.3 forbids enforcing state protection for an `SP4_NONE`
+  client ID. Under `SP4_NONE` (`Protect` clear), one from another principal
+  naming the client ID **MUST** be served as the owner's would be: a new
+  session and the next `csa_sequence` stored, its retransmission answered the
+  same reply, and the owner's at that same sequence answered the stored reply,
+  as any replay. Its `Connect` holds the client ID (`HeldID`), which
+  [RFC 14 §2.9](rfc-14-open-state.md#2.9%20Clients%20pending%20confirmation)
+  admits from another principal on a record without `Protect`. Under
+  `SP4_MACH_CRED` one from another principal, or from a caller that fails the
+  proof check above, **MUST** be `NFS4ERR_CLID_INUSE` (`ErrState`
+  (`ClientInUse`)), refused before `AddSession` so that no session and no
+  sequence is stored for it. `BIND_CONN_TO_SESSION` and `BACKCHANNEL_CTL`
+  rebind the same way: under `SP4_NONE` from any principal (RFC 8881
+  §18.34.3), under `SP4_MACH_CRED` only from the owner (§11.4).
 - **`CREATE_SESSION` is sequenced by the adapter's record.** The NFS adapter
   keeps a one-slot replay in the client record's `Adapter` bytes (§3.3): the
   `csa_sequence` of the last `CREATE_SESSION` applied and its reply. It reads
@@ -3352,6 +3369,7 @@ UDP (§2.2), no courtesy clients (§5.1), no referrals (§7.4).
 | §3.1, §3.2 sessions *(1 node)* | pynfs `nfs4.1` session, slot and `SEQUENCE` replay tests, on one node, no node killed. | a replay run twice on one session |
 | §4.2 v4.0 owners *(1 node)* | pynfs `nfs4.0` open-owner and lock-owner replay tests; a first `LOCK` of a new lock owner advances its open owner's seqid, and the open owner's next `CLOSE` is accepted. | a new lock owner's `LOCK` sequenced against the lock owner only |
 | §3.5 confirm *(1 node)* | `SETCLIENTID` then the confirm from another principal: `NFS4ERR_CLID_INUSE`; `EXCHANGE_ID` then `CREATE_SESSION` from another principal: `NFS4ERR_CLID_INUSE`. `EXCHANGE_ID` for a confirmed owner from another principal: `NFS4ERR_CLID_INUSE`. A confirmed NFSv4.0 client repeats `SETCLIENTID` with its own verifier and a new callback, then `SETCLIENTID_CONFIRM`: assert the confirm accepted, the client ID and its locks unchanged, and the new callback taken. | a same-verifier `SETCLIENTID` answered with no record to confirm |
+| §3.5 a later `CREATE_SESSION` *(1 node)* | Confirm an NFSv4.1 client under `SP4_NONE`; a second principal sends `CREATE_SESSION` with its client ID and the next sequence ID: assert `NFS4_OK` and a new session; it resends the same request: assert the same reply; the owner sends `CREATE_SESSION` with that same sequence ID: assert the stored reply, not a new session. The second principal's `BIND_CONN_TO_SESSION` binding the back channel: assert `NFS4_OK` and its callbacks registered. Confirm one under `SP4_MACH_CRED` (`krb5i`); a second principal's `CREATE_SESSION` at the next sequence ID: assert `NFS4ERR_CLID_INUSE`, no session stored, and the owner's `CREATE_SESSION` at that sequence ID a new session. | a session stored behind a refusal, or a rebind refused under `SP4_NONE` |
 | §5.1 destroy *(1 node)* | A client holding an open sends `DESTROY_SESSION` then `DESTROY_CLIENTID`: assert `NFS4ERR_CLIENTID_BUSY` and the open intact; close it and assert the destroy succeeds. | state released to make `DESTROY_CLIENTID` succeed |
 | §5.2 stateids *(1 node)* | pynfs `TEST_STATEID`, `FREE_STATEID`, bad- and old-stateid tests. Let a client's lease expire and `READ` under its stateid: assert `NFS4ERR_BAD_STATEID`, never `NFS4ERR_STALE_CLIENTID`. Quote a stateid never issued, under the shard's current grace instance: assert `NFS4ERR_BAD_STATEID`. Time out a recall and `TEST_STATEID` the delegation's stateid: assert `NFS4ERR_DELEG_REVOKED`, and success for its `FREE_STATEID`. Remove a share while a client holds opens in it: assert `TEST_STATEID` and `FREE_STATEID` of them answer `NFS4ERR_BAD_STATEID`, `SEQUENCE` sets no revoked-state flag, and the client's next `SEQUENCE` is not followed by a `TEST_STATEID` loop. | a removed share's stateids flagged until freed, which nothing can free |
 | §5.1 administrator's revoke *(1 node)* | An NFSv4.1 client holds an open, a lock and a delegation; revoke it by administrator. Assert its next `SEQUENCE` succeeds on the same session with `SEQ4_STATUS_ADMIN_STATE_REVOKED` and without `SEQ4_STATUS_RECALLABLE_STATE_REVOKED`; `READ` under the open's stateid and `TEST_STATEID` of the lock's and the delegation's are each `NFS4ERR_ADMIN_REVOKED`; after `FREE_STATEID` of each the flag clears and a new `OPEN` under the same client ID succeeds, with no `NFS4ERR_STALE_CLIENTID` and no retry loop. Over NFSv4.0: a `READ` under the revoked open's stateid is `NFS4ERR_ADMIN_REVOKED` once, then `NFS4ERR_BAD_STATEID`, and the client reopens. | an administrator's revoke purging the client, so its reopen loops on `NFS4ERR_STALE_CLIENTID`, or an admin-revoked delegation answered as a missed recall |
