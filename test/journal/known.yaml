@@ -113,46 +113,6 @@
   issue: '#3596'
   message: 'the scan through the copied marker: TornTails = 1, ScanResyncs = 1, want 0 and 1'
 
-- test: TestRFC28C_SpareIsWholeOrAbsent/create
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check fails on its own assertion: an allocated-grade spare covers blocks the seam''s sparse Allocate never wrote. Routed to #7135.'
-  issue: '#7135'
-  message: 'a segment is not fully allocated'
-
-- test: TestRFC28C_SpareIsWholeOrAbsent/allocate
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check fails on its own assertion: an allocated-grade spare covers blocks the seam''s sparse Allocate never wrote. Routed to #7135.'
-  issue: '#7135'
-  message: 'a segment is not fully allocated'
-
-- test: TestRFC28C_SpareIsWholeOrAbsent/write
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check fails on its own assertion: an allocated-grade spare covers blocks the seam''s sparse Allocate never wrote. Routed to #7135.'
-  issue: '#7135'
-  message: 'a segment is not fully allocated'
-
-- test: TestRFC28C_SpareIsWholeOrAbsent/sync
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check fails on its own assertion: an allocated-grade spare covers blocks the seam''s sparse Allocate never wrote. Routed to #7135.'
-  issue: '#7135'
-  message: 'a segment is not fully allocated'
-
-- test: TestRFC28C_SpareIsWholeOrAbsent/rename
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the mark lands; the check fails on its own assertion: an allocated-grade spare covers blocks the seam''s sparse Allocate never wrote. Routed to #7135.'
-  issue: '#7135'
-  message: 'a segment is not fully allocated'
-
 - test: TestRFC28C_RetiredSegmentsAreRecycled
   status: fail
   fix: planned

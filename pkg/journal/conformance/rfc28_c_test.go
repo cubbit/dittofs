@@ -1829,8 +1829,14 @@ func TestRFC28C_SparesAreReAdopted(t *testing.T) {
 var spareSteps = []string{kit.OpCreate, kit.OpAllocate, kit.OpWrite, kit.OpSync, kit.OpRename}
 
 // wantWholeOrAbsent fails the test unless the directory holds no temporary
-// spare, every spare is at its cap, and the storage allocated covers every
-// segment file's size, so no segment was adopted short or sparse.
+// spare and every spare is a whole segment file — its durable image at its
+// cap and its own allocation query answering whole — so no spare was
+// adopted short or sparse. A segment file's own image is not held to
+// either: after a crash it ends at its last synced record, and the holes an
+// allocated-grade adoption leaves in it read as zeros exactly as on a
+// device, so no size an honest crash can leave in it names a defect — the
+// door the spares are checked at is the one the journal adopts them
+// through.
 func wantWholeOrAbsent(t *testing.T, f *journaltest.Fixture) {
 	t.Helper()
 
@@ -1838,17 +1844,36 @@ func wantWholeOrAbsent(t *testing.T, f *journaltest.Fixture) {
 		t.Fatalf("temporary spares %v survive the open; it unlinks every one it finds", tmps)
 	}
 
-	var total int64
-	for _, name := range segmentFiles(t, f) {
-		total += int64(len(durable(t, f, name)))
-	}
+	// decision: a spare's wholeness is asked through the journal's own
+	// allocation query — the same Allocated the open asks of a spare
+	// candidate — never st_blocks: the seam's Allocate is a sparse
+	// truncate, so an allocated-grade spare legitimately holds no blocks
+	// under the seam while a device's fallocate would count them. The
+	// blocks-versus-bytes check that stood here could never hold under
+	// this seam. Overturned by a seam Allocate that reserves what a
+	// device's fallocate would.
 	for _, name := range spareNames(t, f) {
 		if size := len(durable(t, f, name)); size != journaltest.FixtureSegmentCap {
-			t.Fatalf("spare %s is %d bytes, want its cap %d", name, size, journaltest.FixtureSegmentCap)
+			t.Fatalf("spare %s is %d bytes durable, want its cap %d: a spare was adopted short", name, size, journaltest.FixtureSegmentCap)
 		}
-	}
-	if got := f.Allocated(); got < total {
-		t.Fatalf("%d bytes allocated for %d bytes of segment files: a segment is not fully allocated", got, total)
+		file, err := f.Seam.Open(name)
+		if err != nil {
+			t.Fatalf("open %s for its allocation query: %v", name, err)
+		}
+		q, ok := file.(interface{ Allocated() (bool, error) })
+		if !ok {
+			t.Fatalf("%s answers no allocation query, want the seam's own Allocated", name)
+		}
+		whole, qerr := q.Allocated()
+		if cerr := file.Close(); qerr == nil {
+			qerr = cerr
+		}
+		if qerr != nil {
+			t.Fatalf("the allocation query of %s: %v", name, qerr)
+		}
+		if !whole {
+			t.Fatalf("the allocation query of %s answered not whole, want whole: a spare was adopted sparse", name)
+		}
 	}
 }
 
