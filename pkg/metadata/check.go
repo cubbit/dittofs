@@ -25,7 +25,11 @@ import (
 //     files' Charged and count say, for the share, every principal and
 //     every project;
 //   - every durable open has exactly one entry in its share's durable-open
-//     index, in whichever shard, and every entry names an open.
+//     index, in whichever shard, and every entry names an open;
+//   - every entry names a file, every file's Nlink is the entries naming it,
+//     a directory's one entry is in its Parent, and a file with no entry is
+//     a share's root, a named stream its file links, or held by a pending
+//     release.
 //
 // Tests end with it, and so can a crash-recovery check.
 //
@@ -49,6 +53,14 @@ func (s *Store) Check(ctx context.Context) error {
 			id   uint64
 		}
 		opens := map[entity.ShareID]map[openAt]bool{}
+		type fileAt struct {
+			share entity.ShareID
+			id    entity.FileID
+		}
+		nodes := map[fileAt]entity.File{}
+		named := map[fileAt][]entity.FileID{} // each file to the directories whose entries name it
+		linked := map[fileAt]entity.FileID{}  // each named stream to the file linking it
+		pending := map[fileAt]bool{}          // pending releases
 		for row, err := range r.Scan([]byte{keys.KindF}, nil) {
 			if err != nil {
 				return err
@@ -69,6 +81,18 @@ func (s *Store) Check(ctx context.Context) error {
 				}
 				floor[share][string(floorKey(share, id, f.Version))] = true
 				files[share].charge(f, f.Charged, 1)
+				nodes[fileAt{share, id}] = f
+			case sub[0] == keys.FE:
+				e, err := decodeEntry(id, row.Value)
+				if err != nil {
+					return err
+				}
+				at := fileAt{share, e.Child}
+				named[at] = append(named[at], id)
+			case len(sub) == 1+keys.IDLen && sub[0] == keys.FS:
+				linked[fileAt{share, entity.FileID(sub[1:])}] = id
+			case len(sub) == 1 && sub[0] == keys.FRel:
+				pending[fileAt{share, id}] = true
 			case sub[0] == keys.FT:
 				d, err := decodeDelta(row.Value)
 				if err != nil {
@@ -148,6 +172,29 @@ func (s *Store) Check(ctx context.Context) error {
 			}
 			if (blk.Live == 0) != (blk.State != entity.BlockLive) {
 				report("block %x in %x: live %d in state %v", name, ns, blk.Live, blk.State)
+			}
+		}
+
+		for at, dirs := range named {
+			if _, ok := nodes[at]; !ok {
+				report("share %s: entries in %v name file %s, which does not exist", at.share, dirs, at.id)
+			}
+		}
+		for at, f := range nodes {
+			dirs := named[at]
+			if int(f.Nlink) != len(dirs) {
+				report("share %s: file %s has Nlink %d, %d entries name it", at.share, at.id, f.Nlink, len(dirs))
+			}
+			if f.IsDir() && len(dirs) == 1 && dirs[0] != f.Parent {
+				report("share %s: directory %s has Parent %s, its entry is in %s", at.share, at.id, f.Parent, dirs[0])
+			}
+			// decision: an open alone does not excuse a file with no entry.
+			// The unlink that takes the last entry writes the pending release
+			// in the same transaction, and a release refuses a file without
+			// one, so such a file is never released, open or not. Overturned if
+			// a path ever drops the pending release while an open still holds it.
+			if f.Nlink == 0 && len(dirs) == 0 && !f.IsRoot() && !(f.IsStream() && linked[at] == f.StreamOf) && !pending[at] {
+				report("share %s: file %s has no entry and no pending release", at.share, at.id)
 			}
 		}
 

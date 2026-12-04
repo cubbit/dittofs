@@ -27,6 +27,13 @@ func (f *cfix) unlinkedIn(file entity.FileID, shard uint64) {
 		if err := tx.Set(fileKey(f.share, file), encodeFile(x)); err != nil {
 			return err
 		}
+		key, _, err := f.entryOf(tx, file)
+		if err != nil {
+			return err
+		}
+		if err := tx.Delete(key); err != nil {
+			return err
+		}
 		return putRelease(tx, f.share, x.Shard, file)
 	}); err != nil {
 		f.t.Fatal(err)
