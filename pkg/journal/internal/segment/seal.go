@@ -119,7 +119,17 @@ func WriteSeal(set *Set, ref Ref, identity core.JournalID, id core.SegmentID,
 	// that run from the marker's own offset; footer names its entry bytes
 	// alone, for the trailer's CRC.
 	footerOff := marker + format.SealMarkerSize
-	markerAndFooter := format.AppendSealMarker(nil, identity, format.SealMarker{Segment: id, Offset: marker})
+	// The buffer starts sized for the whole footer. Grown from nil it
+	// doubles to that size, each doubling copying the footer's bytes built
+	// so far under the seal: at a segment-full of the smallest records the
+	// footer holds tens of thousands of entries and the copies cost more
+	// than the entries' own encoding — a null-filesystem roll measured the
+	// encode at 3.3 ms with the growth and 0.95 ms without it (62,836
+	// entries). checkSeal above has already refused a footer that does not
+	// fit.
+	markerAndFooter := format.AppendSealMarker(
+		make([]byte, 0, format.SealMarkerSize+format.CatalogEntrySize*len(entries)),
+		identity, format.SealMarker{Segment: id, Offset: marker})
 	for _, e := range entries {
 		markerAndFooter = format.AppendCatalogEntry(markerAndFooter, e)
 	}
