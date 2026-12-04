@@ -23,7 +23,8 @@
 # minutes of its deadline, skips it). Each comparison's two targets
 # take turns going first — one order on odd days and its reversal on even ones — and on a
 # calibration night both pairs swap again on every repeat; which comparison runs first (SMB
-# or NFS) swaps from one date to the next.
+# or NFS) swaps from one date to the next. COMPARISONS can leave one comparison out: the other
+# then runs alone, its targets taking turns as before.
 #
 # score.py then compares the two targets of each comparison point by point and posts one
 # message, with the aggregate and both figures, through the scenarios' Slack library
@@ -46,6 +47,10 @@
 # Environment:
 #   CALIBRATION=yes  every point three times, and no Slack post: the first week, whose spread sets
 #                    each point's noise band
+#   COMPARISONS      the comparisons the night runs, nfs, smb or both (default "nfs smb"). One left
+#                    out starts no target, and score.py neither scores it nor reports it missing:
+#                    the night's comparisons file names what ran. Any other word stops the night
+#                    at its start, exit 2, before it takes the lock
 #   SLACK_DIR        the bot's slack-token and slack-channel; without them nothing posts
 #   LOCK             the lock the scenario runs take (default /var/tmp/dittofs-scenarios)
 #   STOP_AT          the hard stop, HH:MM local time (default 05:45): steps are cut to end before it
@@ -63,11 +68,12 @@
 #                    bytes over it, so a smaller floor gives a slower host more room to finish
 #   MIN_FREE_GB      free space each target's data needs at its start, GiB (default 80)
 # A step that fails or times out, a night that can't be scored, or one whose summary carries
-# any failure at all or is missing either figure, makes the exit status 1, so dt's cell fails;
-# a flag is no failure, Slack gets it. A night whose only failure is DittoFS's SMB start
-# refused at the mount's ENOTSUP, while RFC 22's negotiation is not landed, exits 3 instead,
-# which known.yaml's entry (#7230) excuses (see finish). A run that never takes the lock exits 75 instead; barring that, the
-# cell and the summary agree.
+# any failure at all or is missing the figure of a comparison it ran, makes the exit status 1,
+# so dt's cell fails; a flag is no failure, Slack gets it. A night whose only failure is
+# DittoFS's SMB start refused at the mount's ENOTSUP, while RFC 22's negotiation is not landed,
+# exits 3 instead (see finish), the status a known.yaml entry excuses whenever dt's cell runs
+# the SMB comparison before then. A run that never takes the lock exits 75 instead; barring
+# that, the cell and the summary agree.
 # Results: /var/tmp/dittofs-perf/<date>/ (a smoke run: smoke-<date>-<time>/), kept 30 days.
 set -euo pipefail
 
@@ -874,6 +880,20 @@ build | start | setup_boot | matrix | mailbox | files | bigwrite | post) "$@"; e
 *) echo "usage: night.sh" >&2; exit 2 ;;
 esac
 
+# The comparisons the night runs, checked before anything else a night does: a word that
+# names none stops it here rather than measuring less than asked. The list is rewritten
+# space-separated, the form the comparison loop matches each comparison's name in.
+: "${COMPARISONS:=nfs smb}"
+read -ra _cmps <<<"$COMPARISONS"
+test "${#_cmps[@]}" -gt 0 || { echo "night.sh: COMPARISONS='$COMPARISONS' names no comparison: nfs, smb or both" >&2; exit 2; }
+for _c in "${_cmps[@]}"; do
+    case "$_c" in
+    nfs | smb) ;;
+    *) echo "night.sh: COMPARISONS='$COMPARISONS': '$_c' is no comparison, nfs or smb" >&2; exit 2 ;;
+    esac
+done
+COMPARISONS="${_cmps[*]}"
+
 test "$(id -u)" -eq 0 || { echo "night.sh: run it as root" >&2; exit 2; }
 # After the subcommand dispatch, so a post, a step child or a test running one (the Slack
 # library's own test posts a night through it) never trips what only a night itself needs:
@@ -918,9 +938,10 @@ mkdir -p "$NIGHT"
 export NIGHT RUN="$WORK/run" CALIBRATION
 date +%s >"$NIGHT/started"
 echo "$HARNESS" >"$NIGHT/harness"
+echo "$COMPARISONS" >"$NIGHT/comparisons"
 echo "night.sh: $NIGHT"
 exec >>"$NIGHT/night.log" 2>&1
-log "start: harness $HARNESS, calibration $CALIBRATION, smoke $SMOKE, $REPEATS repeat(s), matrix files $FILE_SIZE, hard stop $(date -d "@$DEADLINE" '+%F %T')"
+log "start: harness $HARNESS, comparisons $COMPARISONS, calibration $CALIBRATION, smoke $SMOKE, $REPEATS repeat(s), matrix files $FILE_SIZE, hard stop $(date -d "@$DEADLINE" '+%F %T')"
 printf 'step\ttarget\trepeat\tstatus\tseconds\n' >"$NIGHT/steps.tsv"
 
 # step NAME TARGET REPEAT BOX [ARGS]: runs night.sh NAME [ARGS] in a time box cut to end before the
@@ -1057,10 +1078,12 @@ finish() {
         test -s "$WORK/trend.csv" || head -1 "$NIGHT/points.csv" >"$WORK/trend.csv"
         tail -n +2 "$NIGHT/points.csv" >>"$WORK/trend.csv"
     fi
-    # A failed or timed-out step fails the night, and so does a night missing either figure or
-    # carrying any failure at all in its summary — the cell and the summary never disagree.
+    # A failed or timed-out step fails the night, and so does a night missing the figure of a
+    # comparison it ran or carrying any failure at all in its summary: the cell and the
+    # summary never disagree. The summary's figures are the comparisons the night ran, so a
+    # comparison COMPARISONS left out is never a missing figure.
     if test "$rc" -eq 0 && { awk -F'\t' 'NR > 1 && ($4 == "fail" || $4 == "timeout") { f = 1 } END { exit !f }' "$NIGHT/steps.tsv" ||
-        ! python3 -c 'import json, sys; e = json.load(open(sys.argv[1]))["results"]["extra"]; sys.exit(e["score"] is None or bool(e.get("failures")))' "$NIGHT/summary.json"; }; then
+        ! python3 -c 'import json, sys; e = json.load(open(sys.argv[1]))["results"]["extra"]; f = e["figures"]; sys.exit(not f or any(x["score"] is None for x in f.values()) or bool(e.get("failures")))' "$NIGHT/summary.json"; }; then
         rc=1
         # decision: the night exits 3 only when its summary lists at least one failure, every one
         # of them DittoFS's SMB start refused at the mount's ENOTSUP while RFC 22's negotiation
@@ -1158,6 +1181,9 @@ if test -x "$WORK/build/bin/dfs"; then
         test $(((DAY + repeat) % 2)) -eq 1 || { smb=(samba dittofs); nfs=(knfsd dittofs-nfs); }
         if test $((DAY % 2)) -eq 1; then pairs=(nfs smb); else pairs=(smb nfs); fi
         for pair in "${pairs[@]}"; do
+            # A comparison COMPARISONS leaves out keeps no place in the order: the one left
+            # runs alone, its targets still taking their turns.
+            case " $COMPARISONS " in *" $pair "*) ;; *) continue ;; esac
             case "$pair" in
             smb) order=("${smb[@]}") && steps="matrix mailbox files" ;;
             nfs) order=("${nfs[@]}") && steps="matrix files bigwrite" ;;
