@@ -60,6 +60,31 @@ func planCorrupt(seg, seq uint64) corruptRecord {
 	}
 }
 
+// planCataloguedAside is one corrupt drop of a header-only aside kind the
+// catalogue named: the entry carries the kind, and the header it names no
+// verified bytes of.
+func planCataloguedAside(seg, seq uint64, kind format.Kind) corruptRecord {
+	return corruptRecord{
+		Segment: core.SegmentID(seg),
+		Drop: droppedRecord{
+			Entry: format.CatalogEntry{
+				Kind:         kind,
+				File:         core.NewFileID([16]byte{1}),
+				Extent:       planExtent(seq),
+				Seq:          core.Seq(seq),
+				Version:      core.Version{Counter: seq},
+				Tag:          1,
+				RecordOffset: planCataloguedAt,
+			},
+			Synced: true,
+		},
+	}
+}
+
+// planCataloguedAt is the offset the catalogue's entry names its record at:
+// any non-zero value, for zero means a scanned drop.
+const planCataloguedAt = 4096
+
 // TestPlanOpenLossesSpendsTheReserveOnce holds the planner's one accounting
 // of the open reserve — the records the failed leg planned, the corrupt
 // drops after them, nothing twice:
@@ -181,6 +206,33 @@ func TestPlanOpenLossesSpendsTheReserveOnce(t *testing.T) {
 			reserve:  1,
 			named:    []core.Seq{10},
 			unsynced: []core.Seq{10},
+		},
+		{
+			// The reserve of one goes to the drop that can append
+			// — the corrupt catalogued hold plans nothing, so the corrupt
+			// write after it is an append, not a deferral.
+			name:    "a corrupt catalogued hold draws no reserve",
+			corrupt: []corruptRecord{planCataloguedAside(951, 11, format.KindHold), planCorrupt(951, 12)},
+			reserve: 1,
+			want:    []wanted{{12, false, true, 0}},
+		},
+		{
+			// The reserve of one goes to the drop that can append
+			// — the corrupt catalogued unhold plans nothing, so the corrupt
+			// write after it is an append, not a deferral.
+			name:    "a corrupt catalogued unhold draws no reserve",
+			corrupt: []corruptRecord{planCataloguedAside(951, 11, format.KindUnhold), planCorrupt(951, 12)},
+			reserve: 1,
+			want:    []wanted{{12, false, true, 0}},
+		},
+		{
+			// The reserve of one goes to the drop that can append
+			// — the corrupt catalogued stamp plans nothing, so the corrupt
+			// write after it is an append, not a deferral.
+			name:    "a corrupt catalogued stamp draws no reserve",
+			corrupt: []corruptRecord{planCataloguedAside(951, 11, format.KindStamp), planCorrupt(951, 12)},
+			reserve: 1,
+			want:    []wanted{{12, false, true, 0}},
 		},
 		{
 			name: "the same corrupt piece twice plans one entry",

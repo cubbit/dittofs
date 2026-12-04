@@ -181,10 +181,18 @@ func TestDamage_BitFlipUnmarkCatalogued(t *testing.T) {
 			if len(missing) != 0 || !slices.Equal(got, p) {
 				t.Fatalf("the read after bit %d of byte %d of the unmark record = %d bytes missing %v, want the %d bytes written", w%8, w, len(got), missing, len(p))
 			}
+			held := 0
 			for _, e := range entries(t, f, id) {
-				if e.Kind == journal.EntryHeld && e.Offloaded {
+				if e.Kind != journal.EntryHeld {
+					continue
+				}
+				held++
+				if e.Offloaded {
 					t.Fatalf("after bit %d of byte %d of the unmark record the extent %+v reads offloaded, want it dirty: the unmark's entry stands for its rotted header", w%8, w, e.Extent)
 				}
+			}
+			if held == 0 {
+				t.Fatalf("after bit %d of byte %d of the unmark record the file holds %d extents, want at least one held for the dirty claim to judge", w%8, w, held)
 			}
 		})
 	}
