@@ -244,11 +244,12 @@ func TestTheTablesReadClampsItsOwnReply(t *testing.T) {
 	}
 }
 
-// READ's reply data and WRITE's argument data are each held to transferSize
-// by their xdr tag's max=, which a tag cannot spell as the constant.
+// READ's and READ_PLUS's reply data and WRITE's argument data are each held
+// to transferSize by their xdr tag's max=, which a tag cannot spell as the
+// constant.
 func TestTheDataTagsAreTheTransferSize(t *testing.T) {
 	want := fmt.Sprintf("max=%d", transferSize)
-	for _, typ := range []reflect.Type{reflect.TypeFor[readResOk](), reflect.TypeFor[writeArgs]()} {
+	for _, typ := range []reflect.Type{reflect.TypeFor[readResOk](), reflect.TypeFor[readPlusData](), reflect.TypeFor[writeArgs]()} {
 		f, ok := typ.FieldByName("Data")
 		if !ok || !slices.Contains(strings.Split(f.Tag.Get("xdr"), ","), want) {
 			t.Errorf("%s.Data tag = %q, want %s", typ.Name(), f.Tag.Get("xdr"), want)

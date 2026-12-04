@@ -1,0 +1,10 @@
+# One member's result, by hand from RFC 7862 sections 15.10.2 and 11.1: OP_READ_PLUS, NFS4_OK and
+# read_plus_res4 for a READ_PLUS of 4096 bytes from 0 of an 8192-byte file holding no data: one
+# hole segment reaching the count, before the file's end.
+00000044  # resop: OP_READ_PLUS (68)
+00000000  # status: NFS4_OK
+00000000  # rpr_eof: FALSE
+00000001  # rpr_contents: one read_plus_content
+00000001  # rpc_content: NFS4_CONTENT_HOLE
+00000000 00000000  # di_offset: 0
+00000000 00001000  # di_length: 4096

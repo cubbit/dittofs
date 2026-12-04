@@ -1,0 +1,10 @@
+# One member's result, by hand from RFC 7862 sections 15.10.2 and 11.1: OP_READ_PLUS, NFS4_OK and
+# read_plus_res4 for a READ_PLUS of 4096 bytes from 0 of a file holding the five bytes "hello",
+# all data: one data segment of the five bytes, at the file's end.
+00000044  # resop: OP_READ_PLUS (68)
+00000000  # status: NFS4_OK
+00000001  # rpr_eof: TRUE
+00000001  # rpr_contents: one read_plus_content
+00000000  # rpc_content: NFS4_CONTENT_DATA
+00000000 00000000  # d_offset: 0
+00000005 68656c6c 6f000000  # d_data: "hello", 5 bytes, and its padding

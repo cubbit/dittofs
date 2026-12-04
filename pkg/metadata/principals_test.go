@@ -26,7 +26,7 @@ func openStore(t *testing.T) *Store {
 }
 
 // rows writes raw records, standing in for the control plane's writers.
-func rows(t *testing.T, s *Store, kvs ...[]byte) {
+func rows(t testing.TB, s *Store, kvs ...[]byte) {
 	t.Helper()
 	set := func(tx kv.Txn) error {
 		for i := 0; i < len(kvs); i += 2 {

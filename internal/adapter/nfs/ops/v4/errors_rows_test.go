@@ -56,11 +56,12 @@ func errorLines(t *testing.T) []errorLine {
 }
 
 // Each error the file-handle, name, attribute, I/O, OPEN, CLOSE, OPEN_CONFIRM
-// and OPEN_DOWNGRADE operations, NFSv4.2's SEEK, DEALLOCATE, COPY and CLONE
-// among them, and READDIR meet, the operations this server does not serve, and
-// each open-state error, is answered, under each of NFSv4.0, NFSv4.1 and
-// NFSv4.2 that defines the operation, by the status the golden table gives it,
-// RFC 21 section 11.5's row: the members' table maps it so, and a service error
+// and OPEN_DOWNGRADE operations, NFSv4.2's SEEK, DEALLOCATE, COPY, CLONE and
+// READ_PLUS among them, and READDIR meet, the operations this server does not
+// serve, and each open-state error, is answered, under each of NFSv4.0,
+// NFSv4.1 and NFSv4.2 that defines the operation, by the status the golden
+// table gives it, RFC 21 section 11.5's row: the members' table maps it so,
+// and a service error
 // injected on the call an operation is due is answered so, with nothing past
 // the status but SETATTR's empty attrsset, a mutating call made and refused; an
 // error listed for every operation is mapped with none (RFC 21 section 11.6,
@@ -192,6 +193,7 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"OPEN_DOWNGRADE":  {codeOpenDowngrade, vfs.OpDowngrade, downgradeArgsOf(anOpen, 1, accessRead, denyNone), rn.Mem.Store.Root, nil, nil},
 		"COPY":            {codeCopy, vfs.OpCopy, copyArgsOf(anonymous, anonymous, 0, 0, 1), rn.Mem.Store.Root, nil, rn.Mem.Store.Root},
 		"CLONE":           {codeClone, vfs.OpClone, cloneArgsOf(anonymous, anonymous, 0, 0, 1), rn.Mem.Store.Root, nil, rn.Mem.Store.Root},
+		"READ_PLUS":       {codeReadPlus, vfs.OpSeek, readPlusArgsOf(anonymous, 0, 4), rn.Mem.Store.Root, nil, nil},
 		"OPENATTR":        {code: codeOpenAttr},
 		"DELEGPURGE":      {code: codeDelegPurge},
 		"SET_SSV":         {code: codeSetSSV},

@@ -16,7 +16,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 )
 
-func newShare(t *testing.T, s *Store) entity.ShareID {
+func newShare(t testing.TB, s *Store) entity.ShareID {
 	t.Helper()
 	sh := entity.Share{ID: entity.NewShareID(), Name: "s", Path: "/s", Root: entity.NewFileID()}
 	if _, err := createShare(s.ControlPlane(), sh); err != nil {

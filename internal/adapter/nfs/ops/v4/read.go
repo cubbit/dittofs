@@ -36,25 +36,31 @@ type readResOk struct {
 // encoding less transferSize's.
 var readFixed = new(readRes).MaxWire(0) - transferSize
 
-// readBound is READ's Bound. Where SEQUENCE has set the session's budget, it
-// lowers room by what the grant, ca_maxresponsesize, falls short of the record
-// cap; room already counts every member's result head. It clamps the count to
-// transferSize and to what room then holds past the reply's fixed bytes, whole
-// XDR units so the padding fits, and answers the reply's size at that count. A
-// count room cannot hold one byte of is not ok; a count of 0 stays 0 (RFC 21
-// section 2.3, RFC 20 sections 4.3 and 4.7).
+// readBound is READ's Bound: clampRead over READ's fixed bytes.
 func readBound(r *core.Request, a *readArgs, room int) (int, bool) {
+	return clampRead(r, &a.Count, room, readFixed)
+}
+
+// clampRead is the Bound of a read whose reply is fixed bytes and the data.
+// Where SEQUENCE has set the session's budget, it lowers room by what the
+// grant, ca_maxresponsesize, falls short of the record cap; room already
+// counts every member's result head. It clamps *count to transferSize and to
+// what room then holds past fixed, whole XDR units so the padding fits, and
+// answers the reply's size at that count. A count room cannot hold one byte
+// of is not ok; a count of 0 stays 0 (RFC 21 section 2.3, RFC 20 sections 4.3
+// and 4.7).
+func clampRead(r *core.Request, count *uint32, room, fixed int) (int, bool) {
 	if st := r.State.(*protocol.State); st.Budgeted {
 		room -= wire.MaxRecord - st.Grant
 	}
-	a.Count = min(a.Count, transferSize)
-	if left := (room - readFixed) &^ (wire.XDRUnit - 1); int(a.Count) > left {
+	*count = min(*count, transferSize)
+	if left := (room - fixed) &^ (wire.XDRUnit - 1); int(*count) > left {
 		if left < wire.XDRUnit {
-			return readFixed, false
+			return fixed, false
 		}
-		a.Count = uint32(left)
+		*count = uint32(left)
 	}
-	return readFixed + (int(a.Count)+wire.XDRUnit-1)&^(wire.XDRUnit-1), true
+	return fixed + (int(*count)+wire.XDRUnit-1)&^(wire.XDRUnit-1), true
 }
 
 // read answers READ: the stateid read as openRef reads it for an operation
