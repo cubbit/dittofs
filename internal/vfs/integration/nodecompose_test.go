@@ -15,6 +15,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/identity/identitymem"
 	"github.com/cubbit/dittofs/internal/node/content"
+	"github.com/cubbit/dittofs/internal/prof"
 	filesystem "github.com/cubbit/dittofs/internal/vfs"
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/journal"
@@ -182,7 +183,7 @@ func composeNode(tb testing.TB, base string, p nodeParams) *nodeComposition {
 			tb.Fatalf("compose: store: %v", err)
 		}
 		// Registered first, so it runs after the composition's own stop.
-		tb.Cleanup(func() { _ = c.db.Close() })
+		prof.Cleanup(tb, func() { _ = c.db.Close() })
 		c.kv = c.db
 		if p.wrap != nil {
 			c.kv = p.wrap(c.db)
@@ -199,7 +200,9 @@ func composeNode(tb testing.TB, base string, p nodeParams) *nodeComposition {
 	}
 	c.share = content.Binding(sh, p.limit)
 
-	tb.Cleanup(func() { c.stop(tb) })
+	// Through prof.Cleanup, so a watch's heap check does not count the stopped
+	// composition this closes over.
+	prof.Cleanup(tb, func() { c.stop(tb) })
 	c.start(tb)
 
 	if p.clients > 0 {

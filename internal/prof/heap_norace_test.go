@@ -4,6 +4,7 @@ package prof
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -96,5 +97,60 @@ func TestLiveHeapSeesARetainedAllocation(t *testing.T) {
 	runtime.KeepAlive(garbage)
 	if d := after - before; d < 30<<20 || d > 32<<20+2<<20 {
 		t.Fatalf("LiveHeap saw %d bytes at a 32 MiB buffer kept alive beside 16 MiB of garbage dropped", d)
+	}
+}
+
+// heldByCleanup is what the child test's cleanup closes over: enough that
+// the watch's heap check fails while the cleanup still holds it.
+const heldByCleanup = 64 << 20
+
+// childCleanup runs, in a fresh process, a watched test whose cleanup closes
+// over heldByCleanup bytes, registered through Cleanup when through is set
+// and through t.Cleanup otherwise. The real testing package runs the
+// cleanups, since what it keeps after a cleanup has run is what is checked;
+// a recorder would keep what it chose.
+func childCleanup(t *testing.T, name string, through bool) (out []byte, failed bool) {
+	t.Helper()
+
+	if os.Getenv("PROF_CLEANUP_CHILD") != "" {
+		Watch(t, Options{})
+		held := make([]byte, heldByCleanup)
+		for i := 0; i < len(held); i += 4096 {
+			held[i] = 1
+		}
+		hold := func() { runtime.KeepAlive(held) }
+		if through {
+			Cleanup(t, hold)
+		} else {
+			t.Cleanup(hold)
+		}
+		return nil, false
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^"+name+"$", "-test.timeout=0")
+	cmd.Env = append(os.Environ(), "PROF_CLEANUP_CHILD=1")
+	out, err := cmd.CombinedOutput()
+	return out, err != nil
+}
+
+// A cleanup registered through Cleanup holds nothing once it has run, so a
+// watched test whose stop closes over a large structure passes the heap
+// check.
+func TestCleanupLetsGoOnceItHasRun(t *testing.T) {
+	out, failed := childCleanup(t, "TestCleanupLetsGoOnceItHasRun", true)
+	if failed {
+		t.Fatalf("a watched test whose cleanup, registered through Cleanup, held %d bytes failed:\n%s", heldByCleanup, out)
+	}
+}
+
+// decision: a plain t.Cleanup keeps what it closes over reachable at the
+// watch's check, which is why Cleanup exists. When this fails, the testing
+// package lets go of a cleanup once it has run, and Cleanup can go.
+func TestAPlainCleanupHoldsOnAfterItRuns(t *testing.T) {
+	out, failed := childCleanup(t, "TestAPlainCleanupHoldsOnAfterItRuns", false)
+	if os.Getenv("PROF_CLEANUP_CHILD") != "" {
+		return
+	}
+	if !failed || !strings.Contains(string(out), "live heap grew") {
+		t.Fatalf("a watched test whose plain t.Cleanup held %d bytes passed the heap check, want it to fail on the heap:\n%s", heldByCleanup, out)
 	}
 }
