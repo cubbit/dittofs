@@ -30,7 +30,8 @@ func rfAll(err error) []rfNamed {
 // one bad row of a per-instance section names its own share alone, beside a
 // fine share; two bad rows are named in scope order; an unknown key comes
 // bare, as the row wrote it, so PrefixOf answers it; a value its section's
-// Validate refused is named once, at its scope and the section's prefix.
+// Validate refused with a rule that opens with no member's name is named
+// once, at its scope and the section's prefix.
 func TestRefusalsNamesEachRefusedScopeAndKey(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 

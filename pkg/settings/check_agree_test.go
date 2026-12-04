@@ -63,6 +63,15 @@ func TestCheckAgreesWithRead(t *testing.T) {
 		settings.Of("journal", settings.PerThing(entity.ScopeNode, "journal"), cappedJournal{}),
 	}
 
+	members := settings.Table{
+		settings.Of("test.span", settings.At(entity.ScopeInstallation), memberSettings{Hi: 5}),
+		settings.Of(
+			"journal",
+			settings.PerThing(entity.ScopeNode, "journal"),
+			memberSettings{Hi: 5},
+		),
+	}
+
 	cases := []struct {
 		name    string
 		tb      settings.Table
@@ -90,6 +99,18 @@ func TestCheckAgreesWithRead(t *testing.T) {
 			"per thing Validate refuses", journal, "journal",
 			setting(nodeA, "journal."+journalID+".spare_target", "11"), settings.ErrInvalid,
 		},
+		{
+			"Validate names the member", members, "test.span",
+			setting(installation, "test.span.hi", "11"), settings.ErrInvalid,
+		},
+		{
+			"Validate names the member of a thing", members, "journal",
+			setting(nodeA, "journal."+journalID+".hi", "11"), settings.ErrInvalid,
+		},
+		{
+			"Validate names no member", members, "test.span",
+			setting(installation, "test.span.lo", "6"), settings.ErrInvalid,
+		},
 		{"newer schema", table(), "test.port", entity.Setting{
 			Scope:  installation,
 			Key:    "test.port.port",
@@ -98,22 +119,26 @@ func TestCheckAgreesWithRead(t *testing.T) {
 		}, settings.ErrNewerSchema},
 	}
 
+	// Each case runs in its own subtest, so its store closes before the next
+	// opens and the heap watch sees one store at a time.
 	for _, c := range cases {
-		s := open(t)
+		t.Run(c.name, func(t *testing.T) {
+			s := open(t)
 
-		checkErr := s.check(c.tb, entity.RoleOperator, settings.Put(c.row))
-		s.raw(t, c.row.Scope, c.row.Key, rowValue(string(c.row.Value), 1, c.row.Schema))
-		readErr := s.readRefused(t, c.tb)[c.section]
+			checkErr := s.check(c.tb, entity.RoleOperator, settings.Put(c.row))
+			s.raw(t, c.row.Scope, c.row.Key, rowValue(string(c.row.Value), 1, c.row.Schema))
+			readErr := s.readRefused(t, c.tb)[c.section]
 
-		if !errors.Is(checkErr, c.want) || !errors.Is(readErr, c.want) {
-			t.Errorf("%s: Check %v, Read %v, want both %v", c.name, checkErr, readErr, c.want)
+			if !errors.Is(checkErr, c.want) || !errors.Is(readErr, c.want) {
+				t.Errorf("%s: Check %v, Read %v, want both %v", c.name, checkErr, readErr, c.want)
 
-			continue
-		}
+				return
+			}
 
-		if checkErr.Error() != readErr.Error() {
-			t.Errorf("%s: Check %q, Read %q, want one line", c.name, checkErr, readErr)
-		}
+			if checkErr.Error() != readErr.Error() {
+				t.Errorf("%s: Check %q, Read %q, want one line", c.name, checkErr, readErr)
+			}
+		})
 	}
 }
 

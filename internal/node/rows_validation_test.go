@@ -40,6 +40,8 @@ type rowFixture struct {
 	named    string // the text naming the field in the status detail, where it is not the key
 	none     string // why no value of this kind exists, when value is empty
 	applied  bool   // refused by identity's own apply: its kept value is the component's
+	detail   string // text the API's detail holds, where the field alone does not tell the refusal
+	differs  string // why the status detail does not end with the API's rule, when it does not
 }
 
 // rowValue is one key of the row's table, with its two values.
@@ -51,6 +53,13 @@ type rowValue struct {
 	out     rowFixture
 	wrong   rowFixture
 }
+
+// byRoute and bySeal are why the API answers no rule for a value the node's
+// status refuses with one: the API refuses it before the table judges it.
+const (
+	byRoute = "the API refuses the key by the route that owns it, before the table judges the value"
+	bySeal  = "the API's seal refuses a value that is no JSON string before the table judges it"
+)
 
 // validationStore and validationNamespace are the remote store and the
 // namespace on it the row seeds whole, whose keys it writes.
@@ -95,11 +104,12 @@ func is(value, fragment string) rowFixture {
 	return rowFixture{value: value, fragment: fragment}
 }
 
-// under is a fixture value of a section whose Validate names no row, so the
-// reconcile reports its refusal under the prefix instead of the row's key
-// (pkg/settings/read.go, finish; internal/node/identity.go, refusedRows). named
-// is the text that names the field in the detail, which the row requires
-// beside the rule: RFC 13 section 6, an error naming the field and the rule.
+// under is a fixture value of a section whose Validate rule opens with no
+// member's name, so it names no row and the reconcile reports its refusal
+// under the prefix instead of the row's key (pkg/settings/read.go, finish;
+// internal/node/identity.go, refusedRows). named is the text that names the
+// field in the detail, which the row requires beside the rule: RFC 13
+// section 6, an error naming the field and the rule.
 func under(prefix, named, value, fragment string) rowFixture {
 	return rowFixture{value: value, fragment: fragment, recKey: prefix, named: named}
 }
@@ -111,17 +121,16 @@ func under(prefix, named, value, fragment string) rowFixture {
 // wording. directory_stale_grace holds no own Validate fragment either: the
 // duration decode itself refuses a leading minus (pkg/settings/decode.go,
 // durationRule), so the negative never reaches the section's rule and the
-// record names the row. bind_credential holds no out-of-range entry: a reference
-// naming no secret passes the reconcile today, the password is resolved only at
-// each dial, and the API cannot build one, so the row asserts nothing the
-// develop tree fails over code this test does not own. The remote store's
-// credential holds none either: no client holds it, so no pass reads it, and
-// the API cannot build a reference naming no secret. Its endpoint and credential
-// are refused at the API by the setting route itself, which leaves both to
-// the store's own routes, as the keytab's is.
+// record names the row. bind_credential's out-of-range value is a reference
+// naming no secret: the API's seal refuses it as no JSON string, and the
+// reconcile's secrets pass refuses the stored row, since its version does not
+// open. The remote store's credential holds no such entry: no client holds it,
+// so no pass reads it, and the API cannot build a reference naming no secret.
+// Its endpoint and credential are refused at the API by the setting route
+// itself, which leaves both to the store's own routes, as the keytab's is.
 // Every other key of the remote store is refused by its section's Validate,
-// which names the field by its json name and never the row, so the detail is
-// asked for that name; the bucket's and the prefix's rules are judged before
+// whose rule opens with the field's json name, so the detail is asked for
+// that name; the bucket's and the prefix's rules are judged before
 // the gates that refuse a change of a location key.
 var validationRows = []rowValue{
 	{
@@ -138,12 +147,7 @@ var validationRows = []rowValue{
 	},
 	{
 		section: "identity", key: "identity.id_range",
-		out: under(
-			"identity",
-			"id_range: ",
-			`{"lo":200,"hi":100}`,
-			"low end 200 above high end 100",
-		),
+		out:   is(`{"lo":200,"hi":100}`, "low end 200 above high end 100"),
 		wrong: is(`7`, "must be an object"),
 	},
 	{
@@ -153,18 +157,13 @@ var validationRows = []rowValue{
 	},
 	{
 		section: "identity", key: "identity.netbios_name",
-		out: under(
-			"identity",
-			"netbios_name: ",
-			`"THIS-NETBIOS-NAME-IS-TOO-LONG"`,
-			"is longer than 15 bytes",
-		),
+		out:   is(`"THIS-NETBIOS-NAME-IS-TOO-LONG"`, "is longer than 15 bytes"),
 		wrong: is(`7`, "must be a string"),
 	},
 	{
 		section: "identity", key: "identity.keytab",
-		out:   rowFixture{value: `[26,0,0,0,0,0,0,0,0,0,0,0,0,0,0,26]`},
-		wrong: is(`7`, "must be a secret reference"),
+		out:   rowFixture{value: `[26,0,0,0,0,0,0,0,0,0,0,0,0,0,0,26]`, differs: byRoute},
+		wrong: rowFixture{value: `7`, fragment: "must be a secret reference", differs: byRoute},
 	},
 	{
 		section: "identity", key: "identity.directory_stale_grace",
@@ -175,7 +174,7 @@ var validationRows = []rowValue{
 	},
 	{
 		section: "identity", key: "identity.nfs4_domain",
-		out:   under("identity", "nfs4_domain: ", `"has@at"`, "outside [A-Za-z0-9.-]"),
+		out:   is(`"has@at"`, "outside [A-Za-z0-9.-]"),
 		wrong: is(`7`, "must be a string"),
 	},
 	{
@@ -205,10 +204,13 @@ var validationRows = []rowValue{
 	},
 	{
 		section: "identity.directory", key: "identity.directory.bind_credential",
-		out: rowFixture{none: "a reference naming no secret passes the reconcile today " +
-			"(the password is resolved only at each dial, and the API cannot build one)"},
+		out: rowFixture{
+			value: `[26,0,0,0,0,0,0,0,0,0,0,0,0,0,0,26]`, field: "spec.value",
+			detail: "as a JSON string", differs: bySeal,
+		},
 		wrong: rowFixture{
 			value: `7`, fragment: "must be a secret reference", field: "spec.value",
+			detail: "as a JSON string", differs: bySeal,
 		},
 	},
 	{
@@ -228,7 +230,11 @@ var validationRows = []rowValue{
 	},
 	{
 		section: "identity.directory", key: "identity.directory.netbios_domain",
-		out:   rowFixture{value: `"testname"`, fragment: "netbios_domain", applied: true},
+		out: rowFixture{
+			value: `"testname"`, fragment: "netbios_domain", applied: true,
+			differs: "the clash is judged by identity's own apply, which words it apart " +
+				"from the table's rule the API runs",
+		},
 		wrong: is(`7`, "must be a string"),
 	},
 	{
@@ -364,8 +370,11 @@ var validationRows = []rowValue{
 	},
 	{
 		section: "remote", key: "remote.endpoint", at: entity.ScopeRemote,
-		out:   rowFixture{value: `"http://store.invalid"`, fragment: "is not https", named: "endpoint: "},
-		wrong: is(`7`, "must be a string"),
+		out: rowFixture{
+			value: `"http://store.invalid"`, fragment: "is not https", named: "endpoint: ",
+			differs: byRoute,
+		},
+		wrong: rowFixture{value: `7`, fragment: "must be a string", differs: byRoute},
 	},
 	{
 		section: "remote", key: "remote.region", at: entity.ScopeRemote,
@@ -384,15 +393,17 @@ var validationRows = []rowValue{
 	},
 	{
 		section: "remote", key: "remote.storage_class", at: entity.ScopeRemote,
-		out: rowFixture{value: `"GLACIER"`, fragment: "is not a class whose gets need no restore",
-			named: "storage_class: "},
+		out: rowFixture{
+			value: `"GLACIER"`, fragment: "is not a class whose gets need no restore",
+			named: "storage_class: ",
+		},
 		wrong: is(`7`, "must be a string"),
 	},
 	{
 		section: "remote", key: "remote.credential", at: entity.ScopeRemote,
 		out: rowFixture{none: "a reference naming no secret passes the reconcile today " +
 			"(no client holds a store's credential, so no pass reads it, and the API cannot build one)"},
-		wrong: is(`7`, "must be a secret reference"),
+		wrong: rowFixture{value: `7`, fragment: "must be a secret reference", differs: byRoute},
 	},
 	{
 		section: "remote", key: "remote.block_target", at: entity.ScopeRemote,
@@ -530,6 +541,11 @@ func TestSettingsValidationFixtureRefusesEveryValue(t *testing.T) {
 				want = f.field
 			}
 
+			if f.detail != "" && !strings.Contains(p.Detail, f.detail) {
+				t.Errorf("PUT %s %s: the refusal's detail %q holds no %q, the rule it broke",
+					e.key, f.value, p.Detail, f.detail)
+			}
+
 			if p.Field != want {
 				t.Errorf("PUT %s %s: the refusal names field %q, want %q",
 					e.key, f.value, p.Field, want)
@@ -585,6 +601,19 @@ func TestSettingsValidationFixtureRefusedAtReconcile(t *testing.T) {
 				continue
 			}
 
+			// The API's answer to the same value, refused and writing
+			// nothing, is the rule the node's status must print.
+			r := w.putSetting(t, w.admin, e.path(w.h), f.value)
+
+			if r.status != http.StatusBadRequest {
+				t.Errorf("PUT %s %s: answered %d %s, want 400, the API's refusal the "+
+					"status is held against", e.key, f.value, r.status, r.body)
+
+				continue
+			}
+
+			api := r.problem(t)
+
 			gen := putRowGen(t, w.h, scope, e.key, []byte(f.value))
 
 			caughtUp(t, w.h)
@@ -626,6 +655,34 @@ func TestSettingsValidationFixtureRefusedAtReconcile(t *testing.T) {
 				if !strings.Contains(p.Detail, f.named) {
 					t.Errorf("%s %s: the refusal's detail %q does not name the field by %q",
 						e.key, f.value, p.Detail, f.named)
+				}
+
+				sameRule := api.Rule != "" && strings.HasSuffix(p.Detail, ": "+api.Rule)
+
+				switch {
+				case f.differs == "" && !sameRule:
+					t.Errorf("%s %s: the refusal's detail %q does not end with the rule %q "+
+						"the API answered for the same value", e.key, f.value, p.Detail, api.Rule)
+				// A rule that opens with the member's name names the key and
+				// drops the name; one that opens with none names the section
+				// and holds the field itself.
+				case f.differs == "" && f.recKey == "" &&
+					!strings.HasSuffix(p.Detail, e.key+": "+api.Rule) &&
+					!strings.HasSuffix(p.Detail, e.section+": "+api.Rule):
+					t.Errorf("%s %s: the refusal's detail %q ends with neither %q nor %q, "+
+						"the key or the section once and then the API's rule", e.key, f.value,
+						p.Detail, e.key+": "+api.Rule, e.section+": "+api.Rule)
+				case f.differs != "" && sameRule:
+					t.Errorf("%s %s: the refusal's detail %q ends with the API's rule %q, "+
+						"want the exception gone: %s", e.key, f.value, p.Detail, api.Rule,
+						f.differs)
+				case f.differs != "" && !f.applied && api.Rule != "":
+					t.Errorf("%s %s: the API answered the rule %q, want none, the value "+
+						"refused before the table judges it: %s", e.key, f.value, api.Rule,
+						f.differs)
+				case f.differs != "" && f.applied && api.Rule == "":
+					t.Errorf("%s %s: the API answered no rule, want the table's own, "+
+						"the value judged by the table: %s", e.key, f.value, f.differs)
 				}
 			}
 

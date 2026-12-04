@@ -409,9 +409,10 @@ func overlay(sec *Section, base outcome, at *level) outcome {
 }
 
 // finish refuses got for a required key no row of rows holds, each named in
-// declaration order, and then for its Validate's refusal, printed under the
-// section's prefix since Validate names no field. A refusal is never
-// replaced by the defaults.
+// declaration order, and then for its Validate's refusal, under the member's
+// key when the rule opens with a member's name, as Check names it, and under
+// the section's prefix otherwise. A refusal is never replaced by the
+// defaults.
 func finish(sec *Section, got outcome, rows []entity.Setting, scope entity.SettingScope) outcome {
 	if got.err != nil {
 		return got
@@ -442,12 +443,17 @@ func finish(sec *Section, got outcome, rows []entity.Setting, scope entity.Setti
 	}
 
 	if err := got.value.(interface{ Validate() error }).Validate(); err != nil {
+		key, rule := sec.prefix, err.Error()
+		if declared, rest, ok := sec.member(rule); ok {
+			key, rule = declared, rest
+		}
+
 		return outcome{
 			err: &refusal{
 				scope: scope,
-				key:   sec.prefix,
+				key:   key,
 				fault: fault{
-					rule: err.Error(),
+					rule: rule,
 				},
 				kind: ErrInvalid,
 			},
@@ -571,9 +577,9 @@ func (s *Snapshot) Stored(section string) bool {
 
 // RefusedRows is the scope and key of each row err refuses, err being a
 // refusal Read or Get answered, in err's order, each key as its row stores
-// it. A refusal the section's Validate made names no row, as Validate names
-// no field, and is listed under the section's prefix. An error holding no
-// refusal lists none.
+// it. A refusal the section's Validate made whose rule opens with a member's
+// name lists that member's row; any other names no row and is listed under
+// the section's prefix. An error holding no refusal lists none.
 func RefusedRows(err error) []entity.SettingKey {
 	switch e := err.(type) {
 	case *refusal:

@@ -166,18 +166,10 @@ func (t Table) check(
 			key += "." + thing
 		}
 
-		// A rule that opens with one of the section's members and a colon
-		// is that member's: the refusal names the member's key and prints
-		// the rule alone, whichever key the write judged. Any other rule
-		// judges the section whole, under its key.
-		//
-		// ponytail: the member is read from the rule's text, so a rule that
-		// opens with a member's name for another reason lands under that
-		// key, and one a section wraps stays under the section. Give
-		// Validate a typed error naming its field, read with errors.As,
-		// when a section's rewording misnames a refusal.
-		if name, rest, ok := strings.Cut(rule, ": "); ok && sec.declares(sec.prefix+"."+name) {
-			key, rule = sec.written(sec.prefix+"."+name, thing), rest
+		// A member's rule names the member's key, whichever key the write
+		// judged; any other judges the section whole, under its key.
+		if declared, rest, ok := sec.member(rule); ok {
+			key, rule = sec.written(declared, thing), rest
 		}
 
 		return sec, refuse(w.Scope, key, rule, ErrInvalid)
@@ -415,6 +407,25 @@ func writers(role entity.APIRole) string {
 	}
 
 	return "operator or admin"
+}
+
+// member splits a Validate rule that opens with one of the section's
+// members and a colon into that member's declared key and the rule alone,
+// so Check and Read name the same key and print the same line. Any other
+// rule is the section's whole.
+//
+// ponytail: the member is read from the rule's text, so a rule that opens
+// with a member's name for another reason lands under that key, and one a
+// section wraps stays under the section. Give Validate a typed error naming
+// its field, read with errors.As, when a section's rewording misnames a
+// refusal.
+func (sec *Section) member(rule string) (declared, rest string, ok bool) {
+	name, rest, ok := strings.Cut(rule, ": ")
+	if !ok || !sec.declares(sec.prefix+"."+name) {
+		return "", "", false
+	}
+
+	return sec.prefix + "." + name, rest, true
 }
 
 // declares reports whether key is one of the section's fields, as declared.
