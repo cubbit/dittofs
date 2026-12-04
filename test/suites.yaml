@@ -840,7 +840,9 @@ suites:
   # RFC 17 §8's benchmarks of the filesystem service, over the service as the node composes it
   # (Badger on disk, the real journal, the wall clock) on DITTOFS_BENCH_DIR: per operation, each
   # through the service and, where one exists, the store's or the engine's own call, so
-  # benchstat -col /via on bench.txt gives the service's overhead. By hand, at the full scale (the
+  # benchstat -col /via on bench.txt gives the service's overhead; and the stress scenarios
+  # (BenchmarkStress), one run of each a count over a fresh composition, checked against its
+  # model at its end, about 3.2 minutes a count at the full scale. By hand, at the full scale (the
   # journal's defaults behind its mount probe), ten counts into {out}/bench.txt, the box, the
   # scale and the concurrency printed above the first result; VFS_BENCH_COUNT=1 in the
   # environment takes one count. Unset, DITTOFS_BENCH_DIR fails the cell before it runs, since every
@@ -855,9 +857,9 @@ suites:
   # nightly option after perf-night, on a quiet host.
   vfs-bench:
     cmd:
-      - { sh: 'test -n "$DITTOFS_BENCH_DIR" || { echo "set DITTOFS_BENCH_DIR to a directory on the device under test" >&2; exit 2; }; n=10; test -z "$VFS_BENCH_COUNT" || n=$VFS_BENCH_COUNT; case $n in [!1-9]*|*[!0-9]*) echo "VFS_BENCH_COUNT must be a number of 1 or more, without a leading zero" >&2; exit 2;; esac; DITTOFS_STRESS_SCALE=full go test -count=$n -timeout=110m -tags=vfs_load -run ^$ -bench . ./internal/vfs/integration/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; test $s -ne 0 || grep -q ^Benchmark {out}/bench.txt || { echo "no benchmark ran" >&2; exit 2; }; exit $s' }
+      - { sh: 'test -n "$DITTOFS_BENCH_DIR" || { echo "set DITTOFS_BENCH_DIR to a directory on the device under test" >&2; exit 2; }; n=10; test -z "$VFS_BENCH_COUNT" || n=$VFS_BENCH_COUNT; case $n in [!1-9]*|*[!0-9]*) echo "VFS_BENCH_COUNT must be a number of 1 or more, without a leading zero" >&2; exit 2;; esac; DITTOFS_STRESS_SCALE=full go test -count=$n -timeout=150m -tags=vfs_load -run ^$ -bench . ./internal/vfs/integration/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; test $s -ne 0 || grep -q ^Benchmark {out}/bench.txt || { echo "no benchmark ran" >&2; exit 2; }; exit $s' }
     tier: manual
-    timeout: { test: 120m, cell: 130m }
+    timeout: { test: 160m, cell: 170m }
     options:
       # Every benchmark for one iteration at the small scale, on every pull request, so a change
       # that breaks one, or makes a call it times err, fails a run rather than only a manual one;
@@ -881,13 +883,17 @@ suites:
       # drive, which its owner is to confirm, as journal-bench-data's was.
       nightly:
         cmd: test/vfs/bench-data.sh {test} {out}
-        tests: [ops, recall, contention, admission]
+        tests: [ops, recall, contention, admission, scenarios]
         env: { DITTOFS_BENCH_DIR: /srv/perf/data/vfs-bench }
         metrics: go-bench
         tier: nightly
         blocking: false
         needs: [linux, host:dedicated]
-        timeout: { test: 45m, cell: 50m }
+        # decision: the scenarios group runs each scenario once a count at the full scale, about
+        # 3.2 minutes a count on an NVMe desktop, so 32 minutes for ten, inside bench-data.sh's
+        # 40-minute go test timeout and the 45-minute test timeout. The cell adds that test's 45
+        # minutes to the 50 the other groups had. Size it from dt history once the host has run it.
+        timeout: { test: 45m, cell: 95m }
   # The system scenarios: a real server in a container, real clients, faults injected.
   # setup.sh takes a scenario by its file name, in its own directory. A run through dt is reported
   # by dt, and never posts to the scenarios' Slack channel.

@@ -3346,9 +3346,10 @@ service benchmark is the adapter's own cost:
 the pull requests §9 names, beside the landed slices' system scenarios. The stress scenarios
 (test/stress) run at the small scale over the service as the node composes it in `vfs-stress`,
 the group `vfs`, on every pull request. §8's per-operation, overhead, contention and recall
-benchmarks run over that composition in `vfs-bench`: by hand on the device under test, the
-contention sweep over every N among them, once per change in its option `vfs-bench/smoke`, and
-nightly on the dedicated host in `vfs-bench/nightly`, contention at 16 callers; its admission
+benchmarks, and the stress scenarios at the full scale, run over that composition in `vfs-bench`:
+by hand on the device under test, the contention sweep over every N among them, once per change in
+its option `vfs-bench/smoke`, and nightly on the dedicated host in `vfs-bench/nightly`, contention
+at 16 callers; its admission
 benchmark runs over admission's own fixture in the same two options, and by hand in
 `caller-cache-bench`. The data path's allocation bound is a gate in `unit/vfs-allocs`, which
 runs without the race detector. No suite runs yet the multi-node tier, or the nightly long

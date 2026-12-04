@@ -20,7 +20,8 @@ mutex_fraction=100
 # caller-cache-bench says; ops over the composition, for go test's default second. Recall runs a
 # fixed 2000 recalls a count, so every night's median comes from the same number of samples
 # rather than from however many fit in a second on that night's box. Contention runs its legs at
-# 16 callers alone; the manual cell runs the sweep over every N.
+# 16 callers alone; the manual cell runs the sweep over every N. Scenarios runs each scenario once
+# a count, over a fresh composition, its figures from that one run.
 pkg=./internal/vfs/integration/
 benchtime=1s
 case $group in
@@ -28,6 +29,7 @@ ops) pattern='^BenchmarkOps$' ;;
 recall) pattern='^BenchmarkRecall$' benchtime=2000x ;;
 contention) pattern='^BenchmarkContention$/./^n=16$' ;;
 admission) pattern='^BenchmarkAdmissionCallers$' pkg=./internal/vfs/ benchtime=20s ;;
+scenarios) pattern='^BenchmarkStress$' benchtime=1x ;;
 *) echo "bench-data.sh: unknown group $group" >&2; exit 2 ;;
 esac
 
