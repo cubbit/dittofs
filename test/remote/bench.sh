@@ -7,64 +7,54 @@
 # wrote no result line, as one that skipped writes none, exits 2: a skip is no pass. A count a
 # benchmark breaks fails it through its b.Fatalf; no throughput or latency figure does.
 #
-# Against a production service the file is printed only once a grep of it finds neither
-# credential, raw or URL-encoded, no signature and no DITTOFS_TEST_S3_PLANT, as remote-service's
-# command does; on a hit it prints the file's name alone, deletes it and fails. The patterns
-# reach grep on its standard input, never its arguments, which other users of the host can read.
-# On LocalStack the credentials are public and the grep is skipped.
+# Against a production service the output is written to a private temporary file and moved into
+# OUTDIR, then printed, only once test/remote/credgrep.sh finds no credential in it; a run killed
+# before that leaves nothing unchecked in OUTDIR. On LocalStack the credentials are public and
+# the grep is skipped.
 set -u
 
 group=$1
 out=$2
 
+# Each group's benchmarks, its package and its go test -timeout; the cell's limit in
+# test/suites.yaml stays above their sum.
 pkg=./pkg/remote/s3/
 count=10
 benchtime=1s
-timeout=30m
 case $group in
-codec) pattern='^BenchmarkCodec(Put)?$' ran='BenchmarkCodec BenchmarkCodecPut' pkg=./pkg/remote/codec/ ;;
-put) pattern='^BenchmarkPut$' ran=BenchmarkPut ;;
-get) pattern='^Benchmark(Get|Health)$' ran='BenchmarkGet BenchmarkHealth' ;;
+codec) ran='BenchmarkCodec BenchmarkCodecPut' pkg=./pkg/remote/codec/ timeout=15m ;;
+put) ran=BenchmarkPut timeout=20m ;;
+get) ran='BenchmarkGet BenchmarkHealth' timeout=20m ;;
 # Seeding 100,000 blocks takes minutes on LocalStack and longer on a service.
-list) pattern='^BenchmarkList$' ran=BenchmarkList timeout=60m ;;
-steady) pattern='^BenchmarkSteadyLoad$' ran=BenchmarkSteadyLoad count=1 benchtime=1x ;;
+list) ran=BenchmarkList timeout=45m ;;
+# The row's window is ten minutes.
+steady) ran=BenchmarkSteadyLoad count=1 benchtime=1x timeout=20m ;;
 *) echo "bench.sh: unknown group $group" >&2; exit 2 ;;
 esac
+pattern="^($(echo "$ran" | tr ' ' '|'))\$"
 
-# dt passes a service need's variables to a go-json cell's go test only, so this exit-format cell
-# reads LocalStack's endpoint from its own environment, defaulting to the address dt's
-# localstack-https need checks.
+# ponytail: dt passes a service need's variables to a go-json cell's go test only, so this
+# exit-format cell defaults LocalStack's endpoint itself, a copy of the address
+# test/harness/needs/needs.go gives the localstack-https need. Drop it once dt passes service
+# variables to exit-format cells too.
 LOCALSTACK_HTTPS_ENDPOINT=${LOCALSTACK_HTTPS_ENDPOINT:-https://localhost.localstack.cloud:4566}
 export LOCALSTACK_HTTPS_ENDPOINT
 
+umask 077
 mkdir -p "$out" || exit 2
 file=$out/$group.txt
-checked=
-trap 'test -n "$checked" || rm -f "$file"' EXIT
+tmp=$(mktemp) || exit 2
+trap 'rm -f "$tmp"' EXIT
 trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 
 # An explicit -timeout, as go test would otherwise stop a benchmark binary at 10 minutes.
-go test -tags=integration -count=$count -benchtime=$benchtime -timeout=$timeout -run '^$' -bench "$pattern" "$pkg" > "$file" 2>&1
+go test -tags=integration -count=$count -benchtime=$benchtime -timeout=$timeout -run '^$' -bench "$pattern" "$pkg" > "$tmp" 2>&1
 status=$?
 
 if [ -n "${DITTOFS_TEST_S3_ENDPOINT:-}" ]; then
-	patterns() {
-		printf '%s\n' Signature= SignatureProvided
-		for v in "${DITTOFS_TEST_S3_ACCESS_KEY_ID:-}" "${DITTOFS_TEST_S3_SECRET_ACCESS_KEY:-}" "${DITTOFS_TEST_S3_PLANT:-}"; do
-			test -n "$v" || continue
-			printf '%s\n' "$v"
-			printf '%s\n' "$v" | sed 's/%/%25/g; s/+/%2B/g; s|/|%2F|g; s/=/%3D/g'
-			printf '%s\n' "$v" | sed 's/%/%25/g; s/+/%2b/g; s|/|%2f|g; s/=/%3d/g'
-		done
-	}
-	patterns | grep -qF -f - "$file"
-	case $? in
-	0) echo "bench.sh: a credential, a signature or the planted string is in $file, deleted unprinted" >&2; exit 1 ;;
-	1) ;;
-	*) echo "bench.sh: the grep of $file for credentials failed, so it is deleted unprinted" >&2; exit 2 ;;
-	esac
+	test/remote/credgrep.sh "$tmp" "$group.txt" || exit $?
 fi
-checked=1
+mv "$tmp" "$file" || exit 2
 
 cat "$file"
 # A benchmark that skipped wrote no result line, and go test still passes.
