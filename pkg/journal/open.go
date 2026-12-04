@@ -352,6 +352,16 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 		if err != nil {
 			return nil, err
 		}
+
+		// The streams the recovered segments belong to enter the ledger's
+		// report the same way a running stream's own take names its
+		// segment: adopted segments otherwise answer no stream, and both
+		// the placement's seed and every record's reported stream read the
+		// zero of none.
+		steads := st.StreamSteads()
+		for seg, no := range steads {
+			st.Assembled.Set.SetStream(seg, no)
+		}
 		found := openedFigures{reporting: st.Reporting(), took: cfg.Clock.Elapsed() - started, unnamed: st.Unnamed}
 		deps, state := continueFrom(st, datapath.Deps{
 			FS:              cfg.Storage,
