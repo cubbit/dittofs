@@ -1,0 +1,188 @@
+# TShark (Wireshark) 4.6.4.
+nfs/nfs.main_opcode
+nfs/nfs.minorversion
+nfs/nfs.nfsstat4
+nfs/nfs.ops.count
+nfs/nfs.ops.count/nfs.opcode=CREATE_SESSION (43)
+nfs/nfs.ops.count/nfs.opcode=CREATE_SESSION (43)/nfs.cb_program
+nfs/nfs.ops.count/nfs.opcode=CREATE_SESSION (43)/nfs.create_session_flags
+nfs/nfs.ops.count/nfs.opcode=CREATE_SESSION (43)/nfs.create_session_flags/nfs.create_session.flags.conn_back_chan
+nfs/nfs.ops.count/nfs.opcode=CREATE_SESSION (43)/nfs.create_session_flags/nfs.create_session.flags.conn_rdma
+nfs/nfs.ops.count/nfs.opcode=CREATE_SESSION (43)/nfs.create_session_flags/nfs.create_session.flags.persist
+nfs/nfs.ops.count/nfs.opcode=CREATE_SESSION (43)/nfs.flavor4
+nfs/nfs.ops.count/nfs.opcode=CREATE_SESSION (43)/nfs.maxops4
+nfs/nfs.ops.count/nfs.opcode=CREATE_SESSION (43)/nfs.maxreqs4
+nfs/nfs.ops.count/nfs.opcode=CREATE_SESSION (43)/nfs.maxreqsize4
+nfs/nfs.ops.count/nfs.opcode=CREATE_SESSION (43)/nfs.maxrespsize4
+nfs/nfs.ops.count/nfs.opcode=CREATE_SESSION (43)/nfs.maxrespsizecached4
+nfs/nfs.ops.count/nfs.opcode=CREATE_SESSION (43)/nfs.nfsstat4
+nfs/nfs.ops.count/nfs.opcode=CREATE_SESSION (43)/nfs.padsize4
+nfs/nfs.ops.count/nfs.opcode=CREATE_SESSION (43)/nfs.session_id4
+nfs/nfs.ops.count/nfs.opcode=CREATE_SESSION (43)/nfs.status=OK (0)
+nfs/nfs.ops.count/nfs.opcode=EXCHANGE_ID (42)
+nfs/nfs.ops.count/nfs.opcode=EXCHANGE_ID (42)/nfs.data
+nfs/nfs.ops.count/nfs.opcode=EXCHANGE_ID (42)/nfs.exchange_id.call_flags
+nfs/nfs.ops.count/nfs.opcode=EXCHANGE_ID (42)/nfs.exchange_id.call_flags/nfs.exchange_id.flags.bind_princ
+nfs/nfs.ops.count/nfs.opcode=EXCHANGE_ID (42)/nfs.exchange_id.call_flags/nfs.exchange_id.flags.confirmed_r
+nfs/nfs.ops.count/nfs.opcode=EXCHANGE_ID (42)/nfs.exchange_id.call_flags/nfs.exchange_id.flags.confirmed_rec_a
+nfs/nfs.ops.count/nfs.opcode=EXCHANGE_ID (42)/nfs.exchange_id.call_flags/nfs.exchange_id.flags.moved_migr
+nfs/nfs.ops.count/nfs.opcode=EXCHANGE_ID (42)/nfs.exchange_id.call_flags/nfs.exchange_id.flags.moved_refer
+nfs/nfs.ops.count/nfs.opcode=EXCHANGE_ID (42)/nfs.exchange_id.call_flags/nfs.exchange_id.flags.non_pnfs
+nfs/nfs.ops.count/nfs.opcode=EXCHANGE_ID (42)/nfs.exchange_id.call_flags/nfs.exchange_id.flags.pnfs_ds
+nfs/nfs.ops.count/nfs.opcode=EXCHANGE_ID (42)/nfs.exchange_id.call_flags/nfs.exchange_id.flags.pnfs_mds
+nfs/nfs.ops.count/nfs.opcode=EXCHANGE_ID (42)/nfs.exchange_id.reply_flags
+nfs/nfs.ops.count/nfs.opcode=EXCHANGE_ID (42)/nfs.exchange_id.reply_flags/nfs.exchange_id.flags.bind_princ
+nfs/nfs.ops.count/nfs.opcode=EXCHANGE_ID (42)/nfs.exchange_id.reply_flags/nfs.exchange_id.flags.confirmed_r
+nfs/nfs.ops.count/nfs.opcode=EXCHANGE_ID (42)/nfs.exchange_id.reply_flags/nfs.exchange_id.flags.confirmed_rec_a
+nfs/nfs.ops.count/nfs.opcode=EXCHANGE_ID (42)/nfs.exchange_id.reply_flags/nfs.exchange_id.flags.moved_migr
+nfs/nfs.ops.count/nfs.opcode=EXCHANGE_ID (42)/nfs.exchange_id.reply_flags/nfs.exchange_id.flags.moved_refer
+nfs/nfs.ops.count/nfs.opcode=EXCHANGE_ID (42)/nfs.exchange_id.reply_flags/nfs.exchange_id.flags.non_pnfs
+nfs/nfs.ops.count/nfs.opcode=EXCHANGE_ID (42)/nfs.exchange_id.reply_flags/nfs.exchange_id.flags.pnfs_ds
+nfs/nfs.ops.count/nfs.opcode=EXCHANGE_ID (42)/nfs.exchange_id.reply_flags/nfs.exchange_id.flags.pnfs_mds
+nfs/nfs.ops.count/nfs.opcode=EXCHANGE_ID (42)/nfs.exchange_id.state_protect
+nfs/nfs.ops.count/nfs.opcode=EXCHANGE_ID (42)/nfs.majorid4
+nfs/nfs.ops.count/nfs.opcode=EXCHANGE_ID (42)/nfs.minorid4
+nfs/nfs.ops.count/nfs.opcode=EXCHANGE_ID (42)/nfs.nfsstat4
+nfs/nfs.ops.count/nfs.opcode=EXCHANGE_ID (42)/nfs.nfstime4.nseconds
+nfs/nfs.ops.count/nfs.opcode=EXCHANGE_ID (42)/nfs.nfstime4.seconds
+nfs/nfs.ops.count/nfs.opcode=EXCHANGE_ID (42)/nfs.nii_domain4
+nfs/nfs.ops.count/nfs.opcode=EXCHANGE_ID (42)/nfs.nii_name4
+nfs/nfs.ops.count/nfs.opcode=EXCHANGE_ID (42)/nfs.scope
+nfs/nfs.ops.count/nfs.opcode=EXCHANGE_ID (42)/nfs.status=OK (0)
+nfs/nfs.ops.count/nfs.opcode=EXCHANGE_ID (42)/nfs.verifier4
+nfs/nfs.ops.count/nfs.opcode=EXCHANGE_ID (42)/rpc.fill_bytes
+nfs/nfs.ops.count/nfs.opcode=EXCHANGE_ID (42)/rpc.opaque_length
+nfs/nfs.ops.count/nfs.opcode=GETFH (10)
+nfs/nfs.ops.count/nfs.opcode=GETFH (10)/nfs.nfsstat4
+nfs/nfs.ops.count/nfs.opcode=GETFH (10)/nfs.status=OK (0)
+nfs/nfs.ops.count/nfs.opcode=LOCK (12)
+nfs/nfs.ops.count/nfs.opcode=LOCK (12)/nfs.length4
+nfs/nfs.ops.count/nfs.opcode=LOCK (12)/nfs.lock.locker.new_lock_owner
+nfs/nfs.ops.count/nfs.opcode=LOCK (12)/nfs.lock.reclaim
+nfs/nfs.ops.count/nfs.opcode=LOCK (12)/nfs.lock_owner4
+nfs/nfs.ops.count/nfs.opcode=LOCK (12)/nfs.lock_seqid
+nfs/nfs.ops.count/nfs.opcode=LOCK (12)/nfs.locktype4
+nfs/nfs.ops.count/nfs.opcode=LOCK (12)/nfs.nfsstat4
+nfs/nfs.ops.count/nfs.opcode=LOCK (12)/nfs.offset4
+nfs/nfs.ops.count/nfs.opcode=LOCK (12)/nfs.stateid
+nfs/nfs.ops.count/nfs.opcode=LOCK (12)/nfs.stateid/nfs.stateid.seqid=1
+nfs/nfs.ops.count/nfs.opcode=LOCK (12)/nfs.status=OK (0)
+nfs/nfs.ops.count/nfs.opcode=LOCK (12)/rpc.fill_bytes
+nfs/nfs.ops.count/nfs.opcode=LOCK (12)/rpc.opaque_length
+nfs/nfs.ops.count/nfs.opcode=LOOKUP (15)
+nfs/nfs.ops.count/nfs.opcode=LOOKUP (15)/nfs.nfsstat4
+nfs/nfs.ops.count/nfs.opcode=LOOKUP (15)/nfs.pathname.component
+nfs/nfs.ops.count/nfs.opcode=LOOKUP (15)/nfs.status=OK (0)
+nfs/nfs.ops.count/nfs.opcode=LOOKUP (15)/rpc.fill_bytes
+nfs/nfs.ops.count/nfs.opcode=LOOKUP (15)/rpc.opaque_length
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.attr_mask
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.attr_mask/nfs.attr=Mode (33)
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.attr_mask/nfs.attr_count
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.change_info.atomic
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.changeid4.after
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.changeid4.before
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.nfsstat4
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open.claim_type
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open.claim_type/nfs.pathname.component
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open.claim_type/rpc.fill_bytes
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open.claim_type/rpc.opaque_length
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open.delegation_type
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open.delegation_type/nfs.open.why_no_delegation
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open.opentype
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open.opentype/nfs.attr_mask
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open.opentype/nfs.attr_mask/nfs.attr=Mode (33)
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open.opentype/nfs.attr_mask/nfs.attr=Mode (33)/nfs.mode
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open.opentype/nfs.attr_mask/nfs.attr=Mode (33)/nfs.mode/nfs.mode.exec_group
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open.opentype/nfs.attr_mask/nfs.attr=Mode (33)/nfs.mode/nfs.mode.exec_other
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open.opentype/nfs.attr_mask/nfs.attr=Mode (33)/nfs.mode/nfs.mode.exec_owner
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open.opentype/nfs.attr_mask/nfs.attr=Mode (33)/nfs.mode/nfs.mode.name
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open.opentype/nfs.attr_mask/nfs.attr=Mode (33)/nfs.mode/nfs.mode.read_group
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open.opentype/nfs.attr_mask/nfs.attr=Mode (33)/nfs.mode/nfs.mode.read_other
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open.opentype/nfs.attr_mask/nfs.attr=Mode (33)/nfs.mode/nfs.mode.read_owner
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open.opentype/nfs.attr_mask/nfs.attr=Mode (33)/nfs.mode/nfs.mode.save_swap_text
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open.opentype/nfs.attr_mask/nfs.attr=Mode (33)/nfs.mode/nfs.mode.set_group_id
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open.opentype/nfs.attr_mask/nfs.attr=Mode (33)/nfs.mode/nfs.mode.set_user_id
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open.opentype/nfs.attr_mask/nfs.attr=Mode (33)/nfs.mode/nfs.mode.write_group
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open.opentype/nfs.attr_mask/nfs.attr=Mode (33)/nfs.mode/nfs.mode.write_other
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open.opentype/nfs.attr_mask/nfs.attr=Mode (33)/nfs.mode/nfs.mode.write_owner
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open.opentype/nfs.attr_mask/nfs.attr_count
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open.opentype/nfs.createmode4
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open4.share_access
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open4.share_deny
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open_owner4
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open_rflags
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open_rflags/nfs.open_rflags.confirm
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open_rflags/nfs.open_rflags.locktype_posix
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open_rflags/nfs.open_rflags.may_notify_lock
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.open_rflags/nfs.open_rflags.preserve_unlinked
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.stateid
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.stateid/nfs.stateid.seqid=1
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.status=OK (0)
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/nfs.want
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/rpc.fill_bytes
+nfs/nfs.ops.count/nfs.opcode=OPEN (18)/rpc.opaque_length
+nfs/nfs.ops.count/nfs.opcode=PUTFH (22)
+nfs/nfs.ops.count/nfs.opcode=PUTFH (22)/nfs.nfsstat4
+nfs/nfs.ops.count/nfs.opcode=PUTFH (22)/nfs.status=OK (0)
+nfs/nfs.ops.count/nfs.opcode=PUTROOTFH (24)
+nfs/nfs.ops.count/nfs.opcode=PUTROOTFH (24)/nfs.nfsstat4
+nfs/nfs.ops.count/nfs.opcode=PUTROOTFH (24)/nfs.status=OK (0)
+nfs/nfs.ops.count/nfs.opcode=RECLAIM_COMPLETE (58)
+nfs/nfs.ops.count/nfs.opcode=RECLAIM_COMPLETE (58)/nfs.nfsstat4
+nfs/nfs.ops.count/nfs.opcode=RECLAIM_COMPLETE (58)/nfs.reclaim_one_fs4
+nfs/nfs.ops.count/nfs.opcode=RECLAIM_COMPLETE (58)/nfs.status=OK (0)
+nfs/nfs.ops.count/nfs.opcode=SEQUENCE (53)
+nfs/nfs.ops.count/nfs.opcode=SEQUENCE (53)/nfs.cachethis4
+nfs/nfs.ops.count/nfs.opcode=SEQUENCE (53)/nfs.high_slotid
+nfs/nfs.ops.count/nfs.opcode=SEQUENCE (53)/nfs.nfsstat4
+nfs/nfs.ops.count/nfs.opcode=SEQUENCE (53)/nfs.sequence.flags
+nfs/nfs.ops.count/nfs.opcode=SEQUENCE (53)/nfs.sequence.flags/nfs.sequence.flags.admin_state_revoked
+nfs/nfs.ops.count/nfs.opcode=SEQUENCE (53)/nfs.sequence.flags/nfs.sequence.flags.backchannel_fault
+nfs/nfs.ops.count/nfs.opcode=SEQUENCE (53)/nfs.sequence.flags/nfs.sequence.flags.cb_gss_contexts_expired
+nfs/nfs.ops.count/nfs.opcode=SEQUENCE (53)/nfs.sequence.flags/nfs.sequence.flags.cb_gss_contexts_expiring
+nfs/nfs.ops.count/nfs.opcode=SEQUENCE (53)/nfs.sequence.flags/nfs.sequence.flags.cb_path_down
+nfs/nfs.ops.count/nfs.opcode=SEQUENCE (53)/nfs.sequence.flags/nfs.sequence.flags.cb_path_down_session
+nfs/nfs.ops.count/nfs.opcode=SEQUENCE (53)/nfs.sequence.flags/nfs.sequence.flags.devid_changed
+nfs/nfs.ops.count/nfs.opcode=SEQUENCE (53)/nfs.sequence.flags/nfs.sequence.flags.devid_deleted
+nfs/nfs.ops.count/nfs.opcode=SEQUENCE (53)/nfs.sequence.flags/nfs.sequence.flags.expired_all_state_revoked
+nfs/nfs.ops.count/nfs.opcode=SEQUENCE (53)/nfs.sequence.flags/nfs.sequence.flags.expired_some_state_revoked
+nfs/nfs.ops.count/nfs.opcode=SEQUENCE (53)/nfs.sequence.flags/nfs.sequence.flags.lease_moved
+nfs/nfs.ops.count/nfs.opcode=SEQUENCE (53)/nfs.sequence.flags/nfs.sequence.flags.recallable_state_revoked
+nfs/nfs.ops.count/nfs.opcode=SEQUENCE (53)/nfs.sequence.flags/nfs.sequence.flags.restart_reclaim_needed
+nfs/nfs.ops.count/nfs.opcode=SEQUENCE (53)/nfs.session_id4
+nfs/nfs.ops.count/nfs.opcode=SEQUENCE (53)/nfs.slotid
+nfs/nfs.ops.count/nfs.opcode=SEQUENCE (53)/nfs.status=OK (0)
+nfs/nfs.ops.count/nfs.opcode=SEQUENCE (53)/nfs.target_high_slotid
+nfs/nfs.procedure_v4=COMPOUND (1)
+nfs/nfs.status=OK (0)
+nfs/nfs.tag
+nfs/rpc.opaque_length
+nfs/rpc.programversion
+rpc/rpc.auth.flavor=AUTH_NULL (0)
+rpc/rpc.auth.flavor=AUTH_UNIX (1)
+rpc/rpc.auth.gid
+rpc/rpc.auth.length
+rpc/rpc.auth.machinename
+rpc/rpc.auth.stamp
+rpc/rpc.auth.uid
+rpc/rpc.fraglen
+rpc/rpc.lastfrag
+rpc/rpc.msgtyp=Call (0)
+rpc/rpc.msgtyp=Reply (1)
+rpc/rpc.msgtyp=Reply (1)/rpc.auth.flavor=AUTH_NULL (0)
+rpc/rpc.msgtyp=Reply (1)/rpc.auth.length
+rpc/rpc.msgtyp=Reply (1)/rpc.fraglen
+rpc/rpc.msgtyp=Reply (1)/rpc.lastfrag
+rpc/rpc.msgtyp=Reply (1)/rpc.procedure
+rpc/rpc.msgtyp=Reply (1)/rpc.program
+rpc/rpc.msgtyp=Reply (1)/rpc.programversion
+rpc/rpc.msgtyp=Reply (1)/rpc.replystat=accepted (0)
+rpc/rpc.msgtyp=Reply (1)/rpc.state_accept=RPC executed successfully (0)
+rpc/rpc.msgtyp=Reply (1)/rpc.xid
+rpc/rpc.opaque_length
+rpc/rpc.procedure
+rpc/rpc.program
+rpc/rpc.programversion
+rpc/rpc.version
+rpc/rpc.xid

@@ -1,0 +1,5 @@
+- script: referral
+  field: nfs
+  reference: "OK (0)"
+  dittofs: absent
+  rule: "RFC 21 §7.4"

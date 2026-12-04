@@ -3,15 +3,21 @@
 package nfswire
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"testing"
+	"time"
 )
 
 // TestRunScript runs the script the environment names against the target the
 // environment names, the recipe of record (RFC 20 section 8.1): NFSWIRE_SCRIPT
 // the script, NFSWIRE_TARGET the host:port its NFS and, when set,
-// NFSWIRE_MOUNT_TARGET the host:port its MOUNT, else the NFS one.
+// NFSWIRE_MOUNT_TARGET the host:port its MOUNT, else the NFS one, and
+// NFSWIRE_LEASE the server's lease, a Go duration, for a script that waits
+// one out.
 func TestRunScript(t *testing.T) {
 	name := os.Getenv("NFSWIRE_SCRIPT")
 	if name == "" {
@@ -32,7 +38,7 @@ func TestRunScript(t *testing.T) {
 		}
 	}
 
-	if _, err := run(t.Context(), addr, mount, name); err != nil {
+	if _, err := runWaiting(t.Context(), addr, mount, name, sleepLease); err != nil {
 		t.Fatalf("the script failed: %v", err)
 	}
 }
@@ -64,5 +70,34 @@ func TestDeclaredLabels(t *testing.T) {
 		if missing := missingLabels(skel, s.labels); len(missing) > 0 {
 			t.Errorf("%s %s lacks %s's labels %q", v, path, name, missing)
 		}
+	}
+}
+
+// leaseRounds is how many leases a wait on a remote server sleeps: one for
+// the lease to run out, and one for knfsd's laundromat, which runs at most
+// a lease apart, to find it out and keep the client as a courtesy one.
+const leaseRounds = 2
+
+// sleepLease is the lease wait against a remote server, NFSWIRE_LEASE
+// slept leaseRounds times.
+//
+// ponytail: a real sleep, so a run that waits a lease takes leaseRounds
+// leases, and the wait is the assertion that the lease ran out, since no
+// clock reaches a remote server. Replace it if the reference ever offers a
+// way to end a client's lease on cue.
+func sleepLease(ctx context.Context) error {
+	v := os.Getenv("NFSWIRE_LEASE")
+	if v == "" {
+		return errors.New("NFSWIRE_LEASE is unset: the server's lease the script waits out must be named")
+	}
+	lease, err := time.ParseDuration(v)
+	if err != nil {
+		return fmt.Errorf("NFSWIRE_LEASE %q: %w", v, err)
+	}
+	select {
+	case <-time.After(leaseRounds * lease):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }

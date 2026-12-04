@@ -33,6 +33,7 @@ var outsideTests = []string{
 	"go.opentelemetry.io/otel/sdk/trace",           // the tracing SDK, whose provider records the spans a test reads
 	"go.opentelemetry.io/otel/sdk/trace/tracetest", // the SDK's span recorder, the sink those spans end in
 	"go.opentelemetry.io/otel/trace/noop",          // a tracer drawing no trace ID, as tracing off does
+	"gopkg.in/yaml.v3",                             // the NFS divergence list the wire scripts' tests read
 }
 
 // fileIO is the standard library a wire package may not import, each with the
@@ -227,6 +228,16 @@ func forbiddenToAnAdapter(dir, name string, test bool, imp string) string {
 			return ""
 		}
 		return "an adapter imports, from outside the module, only what its list names"
+	// decision: a wire package's test files may start the composed node,
+	// nodetest, and write the records its run needs with the store's entity
+	// types, since a wire script's DittoFS side runs against the node the
+	// way its reference side runs against knfsd. It is test-only, and the
+	// harnesses and scripted clients do not carry it. Withdraw it if nodetest
+	// gains the setup a wire run needs, or a wire test reaches past the
+	// records into the node.
+	case test && local && strings.HasSuffix(path.Base(dir), "wire") && harnessOf(dir, test) != "" &&
+		(p == "internal/node/nodetest" || p == "pkg/metadata/entity"):
+		return ""
 	case under(p, "pkg/vfs/vfstest"), under(p, "internal/prof"):
 		if test || name == "adaptertest" {
 			return ""
@@ -568,6 +579,8 @@ func TestImportCheckReportsEachSeededViolation(t *testing.T) {
 		"internal/adapter/adaptertest/nfswire/serve.go: imports github.com/cubbit/dittofs/internal/adapter/nfs: an adapter never imports another adapter",
 		"internal/adapter/adaptertest/nfswire/serve.go: imports github.com/cubbit/dittofs/internal/adapter/nfs/wire: an adapter never imports another adapter",
 		"internal/adapter/adaptertest/nfswire/gss_test.go: imports github.com/cubbit/dittofs/internal/adapter/gss: a protocol's harness or scripted client imports only its own protocol's packages",
+		"internal/adapter/adaptertest/nfswire/node.go: imports github.com/cubbit/dittofs/internal/node/nodetest: an adapter imports, of the module, only pkg/vfs, pkg/adapter, pkg/adapter/settings, pkg/resources, pkg/metrics, internal/tlsconfig, core and its own packages",
+		"internal/adapter/adaptertest/nfsharness/node_test.go: imports github.com/cubbit/dittofs/internal/node/nodetest: an adapter imports, of the module, only pkg/vfs, pkg/adapter, pkg/adapter/settings, pkg/resources, pkg/metrics, internal/tlsconfig, core and its own packages",
 		"internal/adapter/common/doc.go: a package at internal/adapter/common, a path the first adapters used",
 		"internal/adapter/adaptertest/nfsharness/smb.go: imports github.com/cubbit/dittofs/internal/adapter/smb/wire: a protocol's harness or scripted client imports only its own protocol's packages",
 		"internal/adapter/core/metadata.go: imports github.com/cubbit/dittofs/pkg/metadata: an adapter imports, of the module, only pkg/vfs, pkg/adapter, pkg/adapter/settings, pkg/resources, pkg/metrics, internal/tlsconfig, core and its own packages",

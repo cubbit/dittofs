@@ -2,7 +2,9 @@ package nfswire
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/netip"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
 )
@@ -51,9 +53,25 @@ func register(s script) struct{} {
 // programs' listeners and the credential every call carries, collecting the
 // steps sent.
 type session struct {
-	nfs, mount *nfsclient.Client
-	cred       nfsclient.Auth
-	sent       []step
+	nfs, mount         *nfsclient.Client
+	nfsAddr, mountAddr netip.AddrPort
+	cred               nfsclient.Auth
+	sent               []step
+	// leaseWait waits out the server's lease, as the runner's caller sets
+	// it: the bytes a script sends are the same on either server, and only
+	// the wait differs.
+	leaseWait func(context.Context) error
+}
+
+// WaitLease waits until the server's lease on the session's client has
+// run out, through the wait the runner's caller set; a run given none
+// fails, naming the script's step that needed it.
+func (s *session) WaitLease(ctx context.Context) error {
+	if s.leaseWait == nil {
+		return errors.New("nfswire: the script waits out a lease and the run sets no lease wait")
+	}
+
+	return s.leaseWait(ctx)
 }
 
 // step is one call a script sent: its name, program, version and procedure,

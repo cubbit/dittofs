@@ -1,0 +1,12 @@
+--- reference:x.reference.pcap
++++ dittofs:x.candidate.pcap
+@@ -1,9 +1,7 @@
+ nfs/nfs.ops.count/nfs.opcode=SEQUENCE (53)
+-nfs/nfs.ops.count/nfs.opcode=SEQUENCE (53)/nfs.highest_slotid
+-nfs/nfs.ops.count/nfs.opcode=SEQUENCE (53)/nfs.seqid
+-nfs/nfs.ops.count/nfs.opcode=SEQUENCE (53)/nfs.status=OK (0)
++nfs/nfs.ops.count/nfs.opcode=SEQUENCE (53)/nfs.status=ERR_BADSESSION (10052)
+-nfs/nfs.status=OK (0)
++nfs/nfs.status=ERR_BADSESSION (10052)
++rpc/rpc.auth.flavor=AUTH_NULL (0)
+DIVERGENCE: DittoFS wire structure differs from reference (see -/+ above)

@@ -1,0 +1,10 @@
+- script: referral
+  field: "nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=FS_Locations (24)"
+  reference: present
+  dittofs: absent
+  rule: "RFC 21 §7.4"
+- script: referral
+  field: "nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=FS_Locations (24)"
+  reference: "OK (0)"
+  dittofs: absent
+  rule: "RFC 21 §7.4"

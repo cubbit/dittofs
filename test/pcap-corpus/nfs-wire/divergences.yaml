@@ -1,0 +1,46 @@
+# The NFS divergence list (RFC 20 section 8.4, RFC 21 section 13): each
+# entry excuses one operation's path in one wire script, the reference's
+# side (knfsd's, the "-" lines of nfs-wire.sh diff) by `reference` and
+# DittoFS's (the "+" lines) by `dittofs`, because the RFC 21 rule `rule`
+# makes DittoFS differ. A side is a label, as normalize.py cuts it,
+# `present` (that side has lines under `field` and the other none) or
+# `absent` (that side has none). nfs-wire.sh diff fails on a line no entry
+# excuses and on an entry no line holds; the rules are diverge.go's.
+# A difference outside these three is a bug report against the area's
+# owner, never a new entry.
+
+- script: udp-null
+  field: "rpc/rpc.msgtyp=Reply (1)"
+  reference: present
+  dittofs: absent
+  rule: "RFC 21 §2.2"
+  note: >-
+    NFS and MOUNT are served over TCP alone, so DittoFS answers neither
+    NULL sent over UDP. knfsd, with UDP switched on, answers both, as RFC
+    1813 allows: no departure from the specification.
+
+- script: courtesy-lease
+  field: "nfs/nfs.ops.count/nfs.opcode=SEQUENCE (53)"
+  reference: "OK (0)"
+  dittofs: "ERR_BADSESSION (10052)"
+  rule: "RFC 21 §5.1"
+  note: >-
+    A client whose lease ran out holding an open and a lock, with no
+    conflict, sends SEQUENCE alone. DittoFS keeps no courtesy client: the
+    lapsed client's sessions are gone, and SEQUENCE is answered
+    BADSESSION. knfsd (5.19 and later) keeps it as a courtesy client and
+    answers OK, which RFC 8881 section 8.3 permits: no departure from the
+    specification.
+
+- script: referral
+  field: "nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=FS_Locations (24)"
+  reference: present
+  dittofs: absent
+  rule: "RFC 21 §7.4"
+  note: >-
+    GETATTR of fs_locations alone on a directory knfsd exports with
+    refer=: knfsd lists the location and an fs_root naming its path;
+    DittoFS serves no referral and every other time lists no location
+    and no fs_root component. RFC 7530 sections 8.3.1 and 8.7.1 keep
+    every other answer alike: no GETFH follows the LOOKUP and the mask
+    holds fs_locations alone. No departure from the specification.
