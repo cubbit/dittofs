@@ -17,6 +17,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsharness"
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -337,6 +338,56 @@ func TestSetxattrRefusalsHaveTheirOwnStatus(t *testing.T) {
 	got := xattr42(t, rn, admin, h, codeGetXattr, opaque([]byte("whole")), adaptertest.Expect{})
 	if want := append(opHead(codeGetXattr, statusOK), opaque([]byte(whole))...); !bytes.Equal(got, want) {
 		t.Errorf("GETXATTR of the 64 KiB value answered %s, want %s", short(got), short(want))
+	}
+}
+
+// listing is the service with its Xattrs calls counted, each passed through
+// unchanged.
+type listing struct {
+	vfs.Service
+	calls int
+}
+
+func (s *listing) Xattrs(ctx context.Context, c vfs.Call, h vfs.Handle) ([]vfs.Xattr, error) {
+	s.calls++
+	return s.Service.Xattrs(ctx, c, h)
+}
+
+// GETXATTR and REMOVEXATTR of a name SETXATTR is refused for are refused the
+// same status, GETXATTR before Xattrs: an empty name and one holding a NUL
+// NFS4ERR_INVAL, and a name past 255 bytes NFS4ERR_NAMETOOLONG, never
+// NFS4ERR_NOXATTR; a name of exactly 255 bytes is looked up, absent (RFC 8276
+// section 8.4.5).
+func TestGetxattrAndRemovexattrRefuseTheNamesSetxattrRefuses(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	admin := rn.Mem.Admin()
+	h := newFile(t, rn, "f", vfs.CreateArgs{Kind: vfs.CreateRegular})
+	for _, c := range []struct {
+		name, key string
+		status    uint32
+	}{
+		{"an empty name", "", statusInval},
+		{"a name holding a NUL", "a\x00b", statusInval},
+		{"a name past the bound", strings.Repeat("a", storeNameMax+1), statusNameTooLong},
+		{"a name at the bound", strings.Repeat("a", storeNameMax), statusNoXattr},
+	} {
+		set := statusOf(xattr42(t, rn, admin, h, codeSetXattr, setxattrOf(optionReplace, c.key, "v"), dueSetXattr))
+		if got, want := xattr42(t, rn, admin, h, codeGetXattr, opaque([]byte(c.key)), adaptertest.Expect{}), opHead(codeGetXattr, c.status); !bytes.Equal(got, want) || set != c.status {
+			t.Errorf("GETXATTR of %s answered %x, SETXATTR of Replace %d; want both %d", c.name, got, set, c.status)
+		}
+		if got, want := xattr42(t, rn, admin, h, codeRemoveXattr, opaque([]byte(c.key)), dueRemoveXattr), opHead(codeRemoveXattr, c.status); !bytes.Equal(got, want) {
+			t.Errorf("REMOVEXATTR of %s answered %x, want %x, as SETXATTR answers it", c.name, got, want)
+		}
+		if c.status == statusNoXattr {
+			continue
+		}
+		svc := &listing{Service: rn.Rec}
+		members := Table(&Handlers{VFS: svc}).Ops[wire.ProcCompound].Members
+		r := &core.Request{Call: admin, Version: 2, State: &protocol.State{Cur: protocol.Current{FH: h}}}
+		nfsharness.Member(t, rn, members, codeGetXattr, r, opaque([]byte(c.key)), adaptertest.Expect{})
+		if svc.calls != 0 {
+			t.Errorf("GETXATTR of %s made %d Xattrs calls, want none", c.name, svc.calls)
+		}
 	}
 }
 

@@ -398,3 +398,120 @@ func replyBytes(b *testing.B, code uint32, res []byte) uint64 {
 	}
 	return word(armLenAt)
 }
+
+// racing is the service with one write made through mem after its nth Seek
+// answers: a write that lands between the calls one READ_PLUS makes.
+type racing struct {
+	vfs.Service
+	mem   *memory.Service
+	h     vfs.Handle
+	nth   int
+	at    int64
+	data  []byte
+	seeks int
+	err   error
+}
+
+func (s *racing) Seek(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, what vfs.SeekWhat, limit int64) (int64, bool, error) {
+	pos, eof, err := s.Service.Seek(ctx, c, ref, off, what, limit)
+	if s.seeks++; s.seeks == s.nth {
+		_, s.err = s.mem.Write(ctx, s.mem.Admin(), vfs.Anonymous(s.h), s.at, s.data, vfs.FileSync)
+	}
+	return pos, eof, err
+}
+
+// A write landing in a hole while a READ_PLUS answers it is answered as data,
+// never as a hole over bytes no longer zero: written at the offset after the
+// first Seek, so the second finds data there, it is one data segment from the
+// offset to the count, never a hole of no byte; written inside the hole after
+// the second Seek, it is the data segment the hole's Read filled (RFC 7862
+// section 15.10).
+func TestReadPlusAnswersAWriteRacingIntoTheHole(t *testing.T) {
+	const count = 100
+	rn := adaptertest.NewRunner(t)
+	x := []byte("xyz")
+	for _, c := range []struct {
+		name string
+		nth  int
+		at   int64
+		want []byte
+	}{
+		{"at the offset, between the Seeks", 1, block, slices.Concat(x, make([]byte, count-len(x)))},
+		{"inside the hole, after the Seeks", 2, block + 10, slices.Concat(make([]byte, 10), x, make([]byte, count-10-len(x)))},
+	} {
+		h, _ := holed(t, rn, c.name)
+		svc := &racing{Service: rn.Rec, mem: rn.Mem, h: h, nth: c.nth, at: c.at, data: x}
+		members := Table(&Handlers{VFS: svc}).Ops[wire.ProcCompound].Members
+		r := &core.Request{Call: rn.Mem.Admin(), Version: 2, State: &protocol.State{Cur: protocol.Current{FH: h}}}
+		got := nfsharness.Member(t, rn, members, codeReadPlus, r, readPlusArgsOf(anonymous, block, count), adaptertest.Expect{})
+		if svc.err != nil {
+			t.Fatalf("%s: the racing write: %v", c.name, svc.err)
+		}
+		if want := dataSegment(block, c.want, false); !bytes.Equal(got, want) {
+			t.Errorf("%s: READ_PLUS answered %s, want %s", c.name, short(got), short(want))
+		}
+	}
+}
+
+// smbHoled is holed's file, mode 0666 so alice may open it, and alice's SMB
+// call.
+func smbHoled(t *testing.T, rn *adaptertest.Runner) (vfs.Handle, []byte, vfs.Call) {
+	t.Helper()
+	h := newFile(t, rn, "f", vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o666)})
+	data := pattern(3 * block)
+	put(t, rn, h, 0, data)
+	if _, err := rn.Mem.Deallocate(t.Context(), rn.Mem.Admin(), vfs.Anonymous(h), block, block); err != nil {
+		t.Fatalf("Deallocate: %v", err)
+	}
+	return h, data, smbClientAs(t, rn, grantedUser(t, rn))
+}
+
+// A hole another owner holds a mandatory lock over is refused NFS4ERR_LOCKED
+// by READ_PLUS as by READ, since the hole is read before it is answered; the
+// data before the lock is served (RFC 7862 section 15.10, RFC 17 section 5.2).
+func TestReadPlusOfALockedHoleIsLocked(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	h, data, alice := smbHoled(t, rn)
+	owner := vfs.LockOwner{Client: alice.Client, Name: []byte("pc"), Stack: true}
+	open, err := rn.Mem.Open(t.Context(), alice, vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: vfs.ReadData | vfs.WriteData, Owner: owner})
+	if err != nil {
+		t.Fatalf("alice's SMB open: %v", err)
+	}
+	if _, err := rn.Mem.Lock(t.Context(), alice, open.Ref, vfs.LockReq{
+		Owner:  owner,
+		Ranges: []vfs.LockRange{{ByteRange: vfs.ByteRange{Offset: block, Length: block}, Exclusive: true}},
+	}); err != nil {
+		t.Fatalf("alice's Lock of the hole: %v", err)
+	}
+	admin := rn.Mem.Admin()
+	if got, want := member(t, rn, admin, 2, h, codeRead, readArgsOf(anonymous, block, 100), adaptertest.Expect{}), opHead(codeRead, statusLocked); !bytes.Equal(got, want) {
+		t.Errorf("READ of the locked hole answered %s, want %x", short(got), want)
+	}
+	if got, want := member(t, rn, admin, 2, h, codeReadPlus, readPlusArgsOf(anonymous, block, 100), adaptertest.Expect{}), opHead(codeReadPlus, statusLocked); !bytes.Equal(got, want) {
+		t.Errorf("READ_PLUS of the locked hole answered %s, want %x", short(got), want)
+	}
+	if got, want := member(t, rn, admin, 2, h, codeReadPlus, readPlusArgsOf(anonymous, 0, 100), adaptertest.Expect{}), dataSegment(0, data[:100], false); !bytes.Equal(got, want) {
+		t.Errorf("READ_PLUS of the data before the lock answered %s, want %s", short(got), short(want))
+	}
+}
+
+// A hole of a file another client caches writes for is recalled by
+// READ_PLUS as by READ, each NFS4ERR_DELAY while the recall is out, since the
+// hole is read before it is answered (RFC 7862 section 15.10, RFC 17 section
+// 5.2).
+func TestReadPlusOfAHoleRecallsAWriteGrant(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	h, _, alice := smbHoled(t, rn)
+	r, err := rn.Mem.Open(t.Context(), alice, vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: vfs.ReadData | vfs.WriteData,
+		Want: vfs.GrantRead | vfs.GrantWrite, Owner: vfs.LockOwner{Client: alice.Client, Name: []byte("pc"), Stack: true}})
+	if err != nil || r.Grant == nil {
+		t.Fatalf("alice's SMB open asking read and write caching answered %+v, %v", r.Grant, err)
+	}
+	admin := rn.Mem.Admin()
+	if got, want := member(t, rn, admin, 2, h, codeRead, readArgsOf(anonymous, block, 100), adaptertest.Expect{}), opHead(codeRead, statusDelay); !bytes.Equal(got, want) {
+		t.Errorf("READ of the cached hole answered %s, want %x", short(got), want)
+	}
+	if got, want := member(t, rn, admin, 2, h, codeReadPlus, readPlusArgsOf(anonymous, block, 100), adaptertest.Expect{}), opHead(codeReadPlus, statusDelay); !bytes.Equal(got, want) {
+		t.Errorf("READ_PLUS of the cached hole answered %s, want %x", short(got), want)
+	}
+}

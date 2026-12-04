@@ -68,13 +68,19 @@ func readPlusBound(r *core.Request, a *readArgs, room int) (int, bool) {
 // with the count as its limit, so the service looks no further than the reply
 // can reach. Data before the hole is one Read of up to the hole, clamped to
 // the count, answered as one data segment at Read's end of file, its read
-// errors after verified bytes a short read as READ answers them; a hole at the
-// offset is one more Seek, for data, whose answer ends one hole segment,
-// clamped to the count, at that Seek's end of file. Holes come from Seek
-// alone, so zeros written as data are read as data (RFC 7862 section 15.10,
-// RFC 17 section 5.2). An offset at or past the end, one past the largest
-// file sought from 2^63 - 1 as SEEK seeks it, is the service's ErrPastEnd,
-// answered end of file with no segment; a count of 0 is one Read of no byte,
+// errors after verified bytes a short read as READ answers them. A hole at the
+// offset is one more Seek, for data, whose answer ends the hole, clamped to
+// the count; the hole's range is then read as data is, so it meets READ's lock
+// judgement and recalls what READ recalls, and is answered one hole segment
+// at that Read's end of file only where the Read answers every byte of it,
+// each zero. Bytes a write made data after the Seeks, or a Read cut short, are
+// answered as the data segment the Read filled; and data the second Seek
+// finds at the offset, written there between the two Seeks, is read as data
+// from the offset, so no reply is an empty hole. Holes come from Seek alone,
+// so zeros written as data are read as data (RFC 7862 section 15.10, RFC 17
+// section 5.2). An offset at or past the end is the service's ErrPastEnd,
+// answered end of file with no segment; a count of 0, which ReadWindow
+// answers for an offset at or past 2^63 - 1 as well, is one Read of no byte,
 // answered its end of file with no segment.
 //
 // ponytail: one segment a reply, so a file of many small holes is read a
@@ -100,25 +106,42 @@ func (h *Handlers) readPlus(ctx context.Context, r *core.Request, a readArgs) (r
 	if err != nil {
 		return pastEnd(err)
 	}
-	if hole > off {
-		dst := make([]byte, min(hole, end)-off)
-		n, eof, err := translate.ShortRead(h.VFS.Read(ctx, r.Call, ref, off, dst))
+	isHole := hole <= off
+	if isHole {
+		data, _, err := h.VFS.Seek(ctx, r.Call, ref, off, vfs.SeekData, int64(count))
 		if err != nil {
-			return readPlusRes{}, err
+			return pastEnd(err)
 		}
-		ok := &readPlusResOk{EOF: eof}
-		if n > 0 {
-			ok.Contents = []readPlusContent{{What: contentData, Data: readPlusData{Offset: uint64(off), Data: &resources.Buf{B: dst[:n]}}}}
+		// Data the second Seek finds at the offset was written there after
+		// the first: it is read as data, up to the count.
+		hole, isHole = data, data > off
+		if !isHole {
+			hole = end
 		}
-		return readPlusRes{Ok: ok}, nil
 	}
-	data, eof, err := h.VFS.Seek(ctx, r.Call, ref, off, vfs.SeekData, int64(count))
+	dst := make([]byte, min(hole, end)-off)
+	n, eof, err := translate.ShortRead(h.VFS.Read(ctx, r.Call, ref, off, dst))
 	if err != nil {
-		return pastEnd(err)
+		return readPlusRes{}, err
 	}
-	return readPlusRes{Ok: &readPlusResOk{EOF: eof, Contents: []readPlusContent{
-		{What: contentHole, Hole: readPlusHole{Offset: uint64(off), Length: uint64(min(data, end) - off)}},
-	}}}, nil
+	ok := &readPlusResOk{EOF: eof}
+	switch {
+	case isHole && n == len(dst) && zeros(dst):
+		ok.Contents = []readPlusContent{{What: contentHole, Hole: readPlusHole{Offset: uint64(off), Length: uint64(n)}}}
+	case n > 0:
+		ok.Contents = []readPlusContent{{What: contentData, Data: readPlusData{Offset: uint64(off), Data: &resources.Buf{B: dst[:n]}}}}
+	}
+	return readPlusRes{Ok: ok}, nil
+}
+
+// zeros is whether every byte of b is zero.
+func zeros(b []byte) bool {
+	for _, c := range b {
+		if c != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // pastEnd is a READ_PLUS's answer to a Seek's err: ErrPastEnd, an offset at

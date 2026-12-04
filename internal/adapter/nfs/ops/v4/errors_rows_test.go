@@ -62,7 +62,8 @@ func errorLines(t *testing.T) []errorLine {
 // NFSv4.1 and NFSv4.2 that defines the operation, by the status the golden
 // table gives it, RFC 21 section 11.5's row: the members' table maps it so,
 // and a service error
-// injected on the call an operation is due is answered so, with nothing past
+// injected on the call an operation is due, and READ_PLUS's on its Read as on
+// its Seek, is answered so, with nothing past
 // the status but SETATTR's empty attrsset, a mutating call made and refused; an
 // error listed for every operation is mapped with none (RFC 21 section 11.6,
 // RFC 20 section 4.5).
@@ -222,6 +223,11 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"READDIR":         {codeReadDir, vfs.OpReadDir, readdirCall(0, 0, 4096, 1), rn.Mem.Store.Root, nil, nil},
 		"*":               {}, // every operation: mapped with none, and no member run
 	}
+	// READ_PLUS's errors are met on its Read as on its Seek: injected again
+	// on the Read of a READ_PLUS from 0 of a file of data, which reaches it.
+	data := newFile(t, rn, "data", vfs.CreateArgs{Kind: vfs.CreateRegular})
+	put(t, rn, data, 0, []byte("data"))
+	reads := map[string]vfs.Handle{"READ_PLUS": data}
 	lines := errorLines(t)
 	if len(lines) == 0 {
 		t.Fatal("errors.golden holds no line")
@@ -265,6 +271,13 @@ func TestEachErrorHasItsRow(t *testing.T) {
 				}
 				if got := nfsharness.Member(t, rn, c.members, op.code, c.r, op.args, due); !bytes.Equal(got, wantResult) {
 					t.Errorf("minor %d: %s meeting %s answered %x, want %x", minor, name, l.err, got, wantResult)
+				}
+				if h, ok := reads[name]; ok {
+					c.state().Cur.FH = h
+					rn.Faults.Fail(vfs.OpRead, e.err)
+					if got := nfsharness.Member(t, rn, c.members, op.code, c.r, op.args, due); !bytes.Equal(got, wantResult) {
+						t.Errorf("minor %d: %s meeting %s on its Read answered %x, want %x", minor, name, l.err, got, wantResult)
+					}
 				}
 			}
 		}
