@@ -63,7 +63,7 @@ type Schedule struct {
 	rules []scheduled
 	mu    sync.Mutex
 
-	acted int // calls a rule fired on, counted once a call however many fired
+	acted bool // set on the first call a rule fires on, once a call however many fired
 }
 
 // scheduled is one rule and its state.
@@ -236,7 +236,7 @@ func (s *Schedule) decide(op, key string, site Site) FaultAction {
 	if chosen == nil {
 		return FaultAction{}
 	}
-	s.acted++
+	s.acted = true
 
 	return *chosen
 }
@@ -249,7 +249,7 @@ func (s *Schedule) Fired() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return s.acted > 0
+	return s.acted
 }
 
 // Match reports whether name matches pattern, byte by byte: a '*' in pattern

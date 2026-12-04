@@ -100,12 +100,7 @@ func TestEdge_RecordsWithoutBytesAtMaximum(t *testing.T) {
 	// itself makes: Core.WriteAt is on the stack of that write alone, never
 	// of an idle seal's marker or a spare refill's zero-fill, so the fault
 	// stays armed to the row's own write path and no background write
-	// consumes it. With the rule unscoped and the disarm gone, fifty race
-	// runs of this row here stayed green: the driven clock never ages a
-	// stream to an idle seal and a pool settled at its target refills
-	// nothing, so no background write reached the seam inside the row — the
-	// scoping holds the residual closed by construction, not by a run that
-	// caught it.
+	// consumes it.
 	rule := kit.Failing(kit.OpWrite, "*", 0, syscall.ENOSPC)
 	rule.Caller = "*datapath.(*Core).WriteAt*"
 	if err := seam.Schedule(rule); err != nil {

@@ -292,7 +292,7 @@ func TestARuleWithoutACallerKeepsItsOriginalHash(t *testing.T) {
 	}
 }
 
-func TestAOnlyTheOpMatchingCallerRuleDrawsTheSite(t *testing.T) {
+func TestOnlyAnOpAndKeyMatchingCallerRuleDrawsTheSite(t *testing.T) {
 	draws := 0
 	site := Site(func() []string {
 		draws++
