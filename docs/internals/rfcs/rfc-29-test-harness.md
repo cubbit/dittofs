@@ -495,7 +495,7 @@ suites:
   unit:
     job: Unit Tests (1.26.x)            # the name the ruleset requires, until it requires the gate (§4.8)
     format: go-json
-    cmd: go test -race {args} -timeout=25m -coverprofile={out}/coverage.txt {packages}   # the profile Codecov gets (§4.8)
+    cmd: go test -race {args} -timeout=25m {packages}   # no profile on a change; the weekly coverage run adds one (§4.8)
     packages: { patterns: [./pkg/..., ./internal/..., ./cmd/..., ./test/...] }   # dt run --changed narrows them (§4.4)
     args: { pr: "-short" }              # pull requests run the short suite, as today
     tier: pr
@@ -1060,6 +1060,7 @@ dt plan --tier T [--base REF] [--shard I/N]    the cells a tier runs, each with 
    [--estimate [--ci] [--last N]]              and the tier's runner-minutes, from dt history
 dt run SUITE|GROUP[/CELL] [--OPTION] [TEST...] run, grade and write results; exit status below
    [--tier T] [--only A,B] [--skip A,B] [--parallel N] [--base REF] [--changed]
+   [--coverage]                                write and merge a profile for a go-json cell's first pass; drops -race
    [--packages P,...]                          overrides both: only these packages, in every cell that takes {packages}
    [--json] [--no-color]                       the run on stdout as `dt report --format json` prints it; no colors
 dt run --tier T --place P                      the cells of tier T that dt plan gives place P (the dedicated host)
@@ -1232,6 +1233,7 @@ workflow's.
 | `--base REF` | the ref `{base}` stands for in the commands that use it, instead of the base dt finds (`origin/develop` here, the event's in CI); a ref that names no commit in the checkout stops the run before any cell starts |
 | `--changed` | where a cell's `packages` gives patterns and each of its commands takes `{packages}`, `{packages}` holds only the packages they match with a file committed since `{base}` (`git diff BASE...HEAD`; edits not committed don't count): a Go file counts for its own directory's package, and any other file, or one under a directory Go doesn't build (`testdata`, or a name that begins with `.` or `_`), for the nearest package above it, as an embedded file does. A package outside the patterns, one the change deletes or one whose files all need a build tag isn't tested; every package is, with no `{base}`, with `go.mod`, `go.sum` or `go.work` changed, or with a changed file that no package is above, since any test may read it, as `cmd/dt`'s read its scripts and `cmd/gendocs`'s walk `docs/`. With none changed, the commands are skipped and the cell passes, as without `{base}` (§4.8); a diff that fails leaves it not run. A change to a package doesn't test the packages that import it: the merge queue's full run does, and the push's after it |
 | `--packages` | holds only the packages given, in every cell whose `packages` gives patterns and each of whose commands takes `{packages}`, whatever `--changed` and `{base}` would have picked: a caller that picks its own packages — the pre-push hook — never pays the widening to every package that a changed file in no package brings. A cell that doesn't take `{packages}` keeps its own commands. A package that fails to build fails the cell, as a pattern's does |
+| `--coverage` | a go-json cell that runs as the user writes one profile per command on the first pass, in set mode over `./pkg/...` and `./internal/...`, and dt merges them into the cell's `{out}/coverage.txt`; drops `-race`. A retry adds nothing to the profile. Refused for a non-go-json cell, a cell that runs as root, a cell with a `dir`, or a suite that plans more than one cell |
 
 | Exit status | Meaning |
 |---|---|
@@ -1556,7 +1558,7 @@ cell exit 1, and as an error only what makes it exit 2.
   summaries and PR comments from it. No CI service reads it natively yet.
 
 So `summary.json` is CTRF, with our grading in its `extra` fields. The JUnit files are generated
-from it for whatever reads JUnit: Codecov, for one, which the unit job already uploads coverage to.
+from it for whatever reads JUnit: Codecov, for one, which the weekly coverage run uploads to.
 CTRF is at version 0.1.0, so `dt` writes one pinned version (§7).
 
 **In CI**, a step after `dt run` that runs even when it failed or was stopped (`if: always()`)
@@ -1832,15 +1834,15 @@ One workflow, `tests.yml`, runs every registered suite:
   `Integration Tests (1.26.x)` starts its services with `dt services up kmip`, and runs
   `integration`'s Kerberos and portmap options as steps after the suite, each even when one
   before it failed, as the old job ran them, rather than as `run` cells, which only `gate` waits
-  for. `Unit Tests (1.26.x)` uploads the coverage profile `unit` writes to its `{out}` to Codecov, as
-  the unit job did, unless a retry rewrote it with the retried tests' alone. Codecov sets no status,
-  comment or annotation (`codecov.yml`) while the code moves fast, so the upload only keeps the
-  coverage history for when its checks come back on. `Unit Tests (1.26.x)`
-  runs `unit` with `--changed` on a pull request, from a checkout with the whole history so its
-  base resolves, and uploads no coverage then; the merge queue and a push run every package. A
-  fixed job's
-  artifact is `dt-run-SUITE-ATTEMPT`, and `gate` needs every fixed job, so its report has theirs
-  too. On a push to develop,
+  for. `.github/workflows/coverage.yml` runs the go-json suites that feed the component cards
+  once a week with `dt run --coverage`, merges their profiles and uploads the result under the
+  `full` flag; no pull request or merge-group job measures coverage, and no status, comment or
+  annotation gates a change (`codecov.yml`), so the upload only keeps the per-component trend.
+  A week whose suite wrote no profile is recorded as partial and uploaded not at all.
+  `Unit Tests (1.26.x)` runs `unit` with `--changed` on a pull request, from a checkout with the
+  whole history so its base resolves; the merge queue and a push run every package. No job
+  uploads coverage for a change. A fixed job's artifact is `dt-run-SUITE-ATTEMPT`, and `gate`
+  needs every fixed job, so its report has theirs too. On a push to develop,
   `{base}` is the commit before the push, so the commit checks still cover commits pushed straight
   to develop. The merge queue squashes a pull request under its title, so `pr-title.yml` runs
   `commit-type-matches-diff.sh` with the title (`PR_TITLE`) against the branch's whole diff, on

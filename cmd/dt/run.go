@@ -36,6 +36,7 @@ func newRun() *cobra.Command {
 	var tier, results, place, in, base string
 	var only, skip []string
 	var ci, changed, asJSON, noColor bool
+	var coverage bool
 	var retry, parallel int
 	var packages []string
 	options := map[string]bool{}
@@ -92,6 +93,40 @@ func newRun() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if coverage {
+				if changed || len(packages) > 0 {
+					return errors.New("--coverage needs every package: it cannot combine with --changed or --packages")
+				}
+				if in == "container" {
+					return errors.New("--coverage runs on the host: the profile path is the host's")
+				}
+				perSuite := map[string]int{}
+				for _, c := range cells {
+					perSuite[c.Suite]++
+					if c.Unit.Format != "go-json" {
+						return fmt.Errorf("--coverage needs a go-json cell: %s is %s", c.Name, c.Unit.Format)
+					}
+					if slices.Contains(c.Unit.Needs, "root") {
+						return fmt.Errorf("--coverage needs a cell that runs as the user: %s runs as root, and its -cover build is not wired yet", c.Name)
+					}
+					if c.Unit.Dir != "" {
+						return fmt.Errorf("--coverage's -coverpkg is relative to the checkout: %s runs in %s", c.Name, c.Unit.Dir)
+					}
+					for _, command := range c.Unit.Cmd {
+						text := command.Line + " " + command.Sh
+						for _, flag := range []string{"-coverprofile", "--coverprofile", "-coverpkg", "--coverpkg", "-covermode", "--covermode"} {
+							if strings.Contains(text, flag) {
+								return fmt.Errorf("--coverage owns %s, and %s already carries it", flag, c.Name)
+							}
+						}
+					}
+				}
+				for suite, n := range perSuite {
+					if n > 1 {
+						return fmt.Errorf("--coverage writes one profile per suite: %s plans %d cells", suite, n)
+					}
+				}
+			}
 			// With --json, stdout holds the JSON alone, and the rest goes to stderr.
 			out := cmd.OutOrStdout()
 			if asJSON {
@@ -105,7 +140,7 @@ func newRun() *cobra.Command {
 				return dtc(cmd, out, root, again(cmd, args))
 			}
 			color := painter(colorOn(noColor, os.Getenv("NO_COLOR"), terminal(out)))
-			return runCells(cmd, root, cells, color, asJSON, run.Options{Root: root, Results: resultsDir(root, results), CI: ci, Out: out, Tier: tier, Retry: retry, Place: place, Parallel: parallel, Base: base, Changed: changed, Packages: packages})
+			return runCells(cmd, root, cells, color, asJSON, run.Options{Root: root, Results: resultsDir(root, results), CI: ci, Out: out, Tier: tier, Retry: retry, Place: place, Parallel: parallel, Base: base, Changed: changed, Packages: packages, Coverage: coverage})
 		},
 		ValidArgsFunction: completeRun,
 	}
@@ -119,6 +154,7 @@ func newRun() *cobra.Command {
 	cmd.Flags().StringVar(&place, "place", "", "run the cells of the tier that dt plan gives place P, as the dedicated host does; that place's host need is met")
 	cmd.Flags().StringVar(&base, "base", "", "compare the branch with REF wherever a command uses {base}, instead of the base dt finds: origin/develop, or in CI the event's")
 	cmd.Flags().BoolVar(&changed, "changed", false, "where a suite's packages gives patterns, test only the packages with a change committed since the base: every one without a base, when go.mod, go.sum or go.work changed, or when a changed file outside .planning is in no package")
+	cmd.Flags().BoolVar(&coverage, "coverage", false, "write one profile per go-json cell's first pass, in set mode over ./pkg/... and ./internal/..., and merge it to <out>/coverage.txt; drops -race and runs on the host")
 	cmd.Flags().StringSliceVar(&packages, "packages", nil, "test only these packages, where a suite's commands take {packages}: they replace the patterns and --changed's selection")
 	cmd.Flags().StringVar(&in, "in", "", "where the run happens: host, container (dtc) or auto, which moves it to dtc when a cell needs what only the container gives (default auto, host with --ci)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print the run's results on stdout as dt report --format json does, once the run ends, and the rest on stderr")

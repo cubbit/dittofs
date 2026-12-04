@@ -72,6 +72,7 @@ type Options struct {
 	Base     string    // --base: the ref {base} stands for; empty leaves it to the event (see base)
 	Changed  bool      // --changed: {packages} of patterns holds only the packages changed since the base
 	Packages []string  // --packages: runs only these packages, in place of a suite's patterns and of --changed's
+	Coverage bool      // --coverage: write a profile for a go-json cell's first pass, under one mode and whole-tree scope
 	start    startFunc // a fixture's start; nil is startFixture, and dt's own tests pass their own
 }
 
@@ -88,6 +89,18 @@ var minute = time.Minute
 // the cells are done. Cancelling ctx stops the cells running and the ones
 // after them.
 func Run(ctx context.Context, cells []Cell, o Options) (Report, error) {
+	if o.Coverage {
+		for _, c := range cells {
+			switch {
+			case c.Unit == nil || c.Unit.Format != "go-json":
+				return Report{}, fmt.Errorf("%s: --coverage needs a go-json cell", c.Name)
+			case asRoot(c):
+				return Report{}, fmt.Errorf("%s: --coverage needs a cell that runs as the user", c.Name)
+			case c.Unit.Dir != "":
+				return Report{}, fmt.Errorf("%s: --coverage's -coverpkg is relative to the checkout, not %s", c.Name, c.Unit.Dir)
+			}
+		}
+	}
 	commit, branch, dirty := gitState(o.Root)
 	// Absolute, so {out} means the same from any directory a command runs in.
 	results, err := filepath.Abs(o.Results)
@@ -560,7 +573,7 @@ func runCell(ctx context.Context, c Cell, o Options, dir, commit string) (res re
 		}
 	}
 	setupDone()
-	t := tester{cell: c, ctx: cellCtx, root: o.Root, dir: workdir, inside: inside, podman: podman, env: append(needs.Environ(), own...), own: own, vals: vals, lists: lists, paths: paths, lines: lines, server: server, out: w, log: log}
+	t := tester{cell: c, ctx: cellCtx, root: o.Root, dir: workdir, inside: inside, podman: podman, env: append(needs.Environ(), own...), own: own, vals: vals, lists: lists, paths: paths, lines: lines, server: server, out: w, log: log, coverage: o.Coverage}
 	if c.Unit.Format == "go-json" {
 		result, note, tests := t.goJSON(c.Tests, o.Retry)
 		return report.Cell{Name: c.Name, Result: result, Note: note, Log: logName, Tests: tests}
@@ -916,6 +929,7 @@ type tester struct {
 	server   fixtureServer        // the cell's fixture, which may run the commands on its client
 	out, log io.Writer
 	capture  io.Writer // also gets the commands' output, for a reader
+	coverage bool      // --coverage: the first pass writes profiles under one mode
 }
 
 // testRun is how one test's commands went.
