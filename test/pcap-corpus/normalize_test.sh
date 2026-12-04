@@ -18,6 +18,9 @@ NORMALIZE="$HERE/normalize.py"
 FIXTURES="$HERE/testdata/normalize"
 FAILURES=0
 
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
 ok()   { echo "ok: $1"; }
 fail() { FAILURES=$((FAILURES + 1)); echo "FAIL: $1"; }
 
@@ -76,15 +79,19 @@ lacks "the stateid's hashes are dropped" "$seq1a" 'hash'
 
 # ACCESS: the opcode's annotation and the ACL's ACE count are cut from the
 # label, and the granted bits are compared as values instead.
-access() { render access.pdml "ANNOTATION=$1" "RD=$2" "LU=$3" "ACES=$4" | skel nfs; }
-acc="$(access ', [Allowed: RD LU]' 1 1 ' (3 ACEs)')"
-same "an ACCESS annotation and an ACE count are cut" "$acc" "$(access ', [Access Denied: LU], [Allowed: RD]' 1 1 ' (4 ACEs)')"
+# bit SHOW: the bit tshark shows as SHOW, True or False.
+bit() { if [[ $1 == True ]]; then echo 1; else echo 0; fi; }
+access() {
+  render access.pdml "ANNOTATION=$1" "RD=$2" "RDBIT=$(bit "$2")" "LU=$3" "LUBIT=$(bit "$3")" "ACES=$4" | skel nfs
+}
+acc="$(access ', [Allowed: RD LU]' True True ' (3 ACEs)')"
+same "an ACCESS annotation and an ACE count are cut" "$acc" "$(access ', [Access Denied: LU], [Allowed: RD]' True True ' (4 ACEs)')"
 has "the ACCESS label ends at its number" "$acc" "nfs/nfs.ops.count/nfs.opcode=ACCESS (3)"
 has "the ACL label ends at its number" "$acc" "nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr=ACL (12)"
-granted="$(access ', [Allowed: RD]' 1 0 ' (3 ACEs)')"
+granted="$(access ', [Allowed: RD]' True False ' (3 ACEs)')"
 differ "two ACCESS replies granting different rights differ" "$acc" "$granted"
 has "a denied bit is labelled with its value" "$granted" \
-  "nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_rights/nfs.access_lookup=0"
+  "nfs/nfs.ops.count/nfs.opcode=ACCESS (3)/nfs.access_rights/nfs.access_lookup=False"
 
 # Each status a reply carries is compared: RPC's accept state, NFSv3's,
 # MOUNT's (an MNT answered OK against one refused) and a COMPOUND's.
@@ -139,9 +146,9 @@ fi
 
 # A capture in which nothing of the asked protocol decoded fails, rather than
 # giving an empty skeleton that equals another empty one.
-out="$(skel nfs <"$FIXTURES/undecoded.pdml" 2>"${TMPDIR:-/tmp}/normalize_test.$$")"
+out="$(skel nfs <"$FIXTURES/undecoded.pdml" 2>"$work/err")"
 rc=$?
-err="$(cat "${TMPDIR:-/tmp}/normalize_test.$$")"; rm -f "${TMPDIR:-/tmp}/normalize_test.$$"
+err="$(cat "$work/err")"
 if [[ $rc -ne 0 && -z "$out" && "$err" == *"no field of nfs"* ]]; then
   ok "an empty skeleton fails"
 else

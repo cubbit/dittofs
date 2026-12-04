@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- An NFSv4 COMPOUND reply to ACCESS and to GETATTR of an ACL, hand-written
      in tshark's PDML shape: the ACCESS opcode's annotation (@ANNOTATION@), the
-     granted read and lookup bits (@RD@, @LU@) and the ACL's ACE count
-     (@ACES@). normalize_test.sh fills the @...@ tokens. -->
+     granted read and lookup bits as tshark 4.6.4 shows them (@RD@, @LU@:
+     True or False) and as their bit (@RDBIT@, @LUBIT@: 1 or 0), and the
+     ACL's ACE count (@ACES@). normalize_test.sh fills the @...@ tokens. -->
 <pdml version="0" creator="hand-written">
 <packet>
   <proto name="nfs" showname="Network File System">
@@ -11,12 +12,12 @@
       <field name="nfs.opcode" showname="Opcode: ACCESS (3)@ANNOTATION@" show="3" value="00000003">
         <field name="nfs.status" showname="Status: NFS4_OK (0)" show="0" value="00000000" hide="yes"/>
         <field name="nfs.access_supported" showname="Supported types (of requested): 0x0000001f" show="0x0000001f" value="0000001f">
-          <field name="nfs.access_supp_read" showname=".... ...1 = 0x001 READ: allowed?" show="1" value="1"/>
-          <field name="nfs.access_supp_lookup" showname=".... ..1. = 0x002 LOOKUP: allowed?" show="1" value="1"/>
+          <field name="nfs.access_supp_read" showname=".... ...1 = 0x001 READ: allowed?" show="True" value="1"/>
+          <field name="nfs.access_supp_lookup" showname=".... ..1. = 0x002 LOOKUP: allowed?" show="True" value="1"/>
         </field>
         <field name="nfs.access_rights" showname="Access rights (of requested)" show="0x00000003" value="00000003">
-          <field name="nfs.access_read" showname=".... ...@RD@ = 0x001 READ: allowed?" show="@RD@" value="@RD@"/>
-          <field name="nfs.access_lookup" showname=".... ..@LU@. = 0x002 LOOKUP: allowed?" show="@LU@" value="@LU@"/>
+          <field name="nfs.access_read" showname=".... ...@RDBIT@ = 0x001 READ: allowed" show="@RD@" value="@RDBIT@"/>
+          <field name="nfs.access_lookup" showname=".... ..@LUBIT@. = 0x002 LOOKUP: allowed" show="@LU@" value="@LUBIT@"/>
         </field>
       </field>
       <field name="nfs.opcode" showname="Opcode: GETATTR (9)" show="9" value="00000009">
