@@ -445,6 +445,27 @@ func TestAFailedChangeIsReportedNowhere(t *testing.T) {
 	}
 }
 
+// A SetAttr through an open whose truncate fails once the store has applied
+// the rest reports what it applied: a watch hears the mode change.
+func TestAPartialSetAttrReportsWhatItApplied(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	alice, cb := s.connected(t, signedIn(s.alice.Principal, 1), smb("alice-pc", 1))
+	s.file(t, "f", s.alice.Principal, 0o644)
+	o := s.opener(t, alice, "f", entity.ReadData|entity.WriteData|entity.WriteAttributes)
+	_, err := s.Watch(ctx, alice, vfs.WatchSpec{Dir: s.fs.Root, Filter: openstate.ChangeAttrs})
+	s.must(t, err)
+	s.fail(contenttest.OpTruncate, vfs.ErrIO)
+	_, err = s.SetAttr(ctx, alice, vfs.Target{H: o.Handle, Open: &o}, vfs.AttrChange{Attrs: entity.Attrs{}.WithSize(3).WithMode(0o600)})
+	var p *vfs.PartialError
+	if !errors.As(err, &p) {
+		t.Fatalf("a size and mode whose truncate fails: %v, want a PartialError", err)
+	}
+	if what := heard(t, s, cb, "f")["f"]; what&openstate.ChangeAttrs == 0 {
+		t.Errorf("the partial SetAttr was reported as %b, want ChangeAttrs among it", what)
+	}
+}
+
 // endingKV is a store whose reads honour their context, and which runs
 // after, once set, when an update has committed, then clears it.
 type endingKV struct {
