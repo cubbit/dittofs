@@ -43,7 +43,7 @@ const (
 
 // exchangeIDCall is a COMPOUND of minor version 1 holding the one EXCHANGE_ID
 // of the golden arguments, under AUTH_SYS uid.
-func exchangeIDCall(t *testing.T, uid uint32) nfsclient.Call {
+func exchangeIDCall(t testing.TB, uid uint32) nfsclient.Call {
 	t.Helper()
 
 	args := append(words(0, 1, 1, opExchangeID), golden(t, "rfc-nfs4-exchange-id-args")...)

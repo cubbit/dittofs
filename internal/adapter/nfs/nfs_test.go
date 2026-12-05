@@ -562,7 +562,7 @@ func TestFragmentsUpToTheCaps(t *testing.T) {
 }
 
 // golden reads one of the wire package's golden records, hex with # comments.
-func golden(t *testing.T, name string) []byte {
+func golden(t testing.TB, name string) []byte {
 	t.Helper()
 	data, err := os.ReadFile("wire/testdata/golden/" + name + ".hex")
 	if err != nil {

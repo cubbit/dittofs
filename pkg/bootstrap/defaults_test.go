@@ -22,6 +22,7 @@ func TestGetDefaultConfig(t *testing.T) {
 	want.API.Listen = []string{"127.0.0.1:8080"}
 	want.API.Socket = filepath.Join(dirs.runtime, "dfs.sock")
 	want.Metrics.Listen = "127.0.0.1:9090"
+	want.Sidecars.RPCBind.Socket = "/run/rpcbind.sock"
 	want.Logging = LoggingConfig{
 		Level:  "info",
 		Format: "text",

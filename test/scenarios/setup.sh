@@ -111,6 +111,8 @@ mkdir -p /etc/dittofs /var/lib/dittofs/journal ~/.config/dittofs
 { set +x; } 2>/dev/null
 scenario-keygen "$(cat /etc/dittofs/passphrase)" /etc/dittofs/storage.key /etc/dittofs/protocol.key
 set -x
+# The rpcbind socket never exists: the scenarios mount NFSv3 with mountport=, and the node
+# registers nothing with a host's rpcbind.
 cat >~/.config/dittofs/config.yaml <<CONFIG
 node: { id: $(cat /proc/sys/kernel/random/uuid) }
 journals: [ { path: /var/lib/dittofs/journal } ]
@@ -119,6 +121,7 @@ keys:
   protocol: { kind: local, local: { file: /etc/dittofs/protocol.key } }
 api: { listen: ['127.0.0.1:0'] }
 metrics: { listen: '127.0.0.1:0' }
+sidecars: { rpcbind: { socket: /nonexistent/rpcbind.sock } }
 CONFIG
 { set +x; } 2>/dev/null
 (umask 077 && DITTOFS_ENCRYPTION_PASSPHRASE="$(cat /etc/dittofs/passphrase)" dfs init >/etc/dittofs/init.out)

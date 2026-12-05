@@ -254,6 +254,10 @@ func (v view) SyncDir() error                           { return v.s.syncDirFrom
 // fs.ErrClosed before f is consulted, so it never counts in a rule. f is
 // called without the seam's lock held, so a delay stalls only its own call.
 // The delay is one f has already waited out, so the seam applies it as passed.
+// A fault may also decide on the call sites the seam reached it through: one
+// that is a sim.SiteFault is asked through AtSite, with the journal-side
+// function names of the frames between the seam and the journal's edge, most
+// recent first, as aboveSeam draws them; any other fault keeps its At.
 //
 // How the seam applies the results:
 //   - Zero, or a delay alone: performs the operation.
@@ -307,7 +311,9 @@ func (a action) torn(n int) bool { return a.tearAfter > 0 && a.tearAfter < n }
 
 // consult asks the seam's fault what to do with op on key, and panics on
 // results the seam cannot apply to op. The caller must not hold mu, because a
-// delay waits inside At.
+// delay waits inside At. A fault that takes call sites is asked through
+// AtSite, with this call's site as aboveSeam draws it; any other fault is
+// asked through At, as before.
 func (s *Seam) consult(op, key string) action {
 	s.mu.Lock()
 	f := s.fault
@@ -318,7 +324,13 @@ func (s *Seam) consult(op, key string) action {
 		return action{marked: marked}
 	}
 
-	_, tearAfter, err := f.At(op, []byte(key))
+	var tearAfter int
+	var err error
+	if site, ok := f.(sim.SiteFault); ok {
+		_, tearAfter, err = site.AtSite(op, []byte(key), aboveSeam())
+	} else {
+		_, tearAfter, err = f.At(op, []byte(key))
+	}
 	switch {
 	case tearAfter > 0 && op != OpWrite:
 		panic(fmt.Sprintf("journaltest: a tear on %s is not supported", op))
