@@ -179,7 +179,7 @@ func spMach(enforce, allow []uint32) []byte {
 func (e *exchange) do(t *testing.T, call vfs.Call, a []byte) []byte {
 	t.Helper()
 
-	r := &core.Request{Call: call, Version: 1, State: &protocol.State{}}
+	r := &core.Request{Call: call, Version: 1, State: &protocol.State{Sole: true}}
 
 	return nfsharness.Member(
 		t,
@@ -970,4 +970,16 @@ func TestExchangeIDReadsTheOwnerBeforeItProposes(t *testing.T) {
 			)
 		})
 	}
+}
+
+// Outside a session EXCHANGE_ID is the COMPOUND's only operation: with others
+// and no SEQUENCE first it is NFS4ERR_NOT_ONLY_OP, and no proposal is made
+// (RFC 8881 section 18.35.4).
+func TestExchangeIDWithOthersAndNoSequence(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	e := newExchange(t, rn, 7)
+
+	r := &core.Request{Call: plain(rn), Version: 1, State: &protocol.State{}}
+	got := nfsharness.Member(t, e.rn, e.members, opExchangeID, r, args("client-with-others", verifier1, 0, spNone()), adaptertest.Expect{})
+	wantStatus(t, got, statusNotOnlyOp)
 }

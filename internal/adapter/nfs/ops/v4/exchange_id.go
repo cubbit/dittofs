@@ -159,8 +159,13 @@ func (h *Handlers) ExchangeID(
 	a exchangeIDArgs,
 ) (exchangeIDRes, error) {
 	mach := a.Protect.How == sp4MachCred
+	st := r.State.(*protocol.State)
 
 	switch {
+	case !st.SeqFirst && !st.Sole:
+		// Outside a session EXCHANGE_ID is the COMPOUND's only operation
+		// (RFC 8881 section 18.35.4).
+		return exchangeIDRes{}, errNotOnlyOp
 	case a.Flags&^argFlags != 0:
 		return exchangeIDRes{}, errBadFlags
 	case a.Protect.How == sp4SSV:
