@@ -134,6 +134,15 @@
             version = "2026-03-27";
             src = pynfs-src;
 
+            # sec_auth_gss.py's `import gss_type` is a Python 2 implicit
+            # relative import; under Python 3 it looks for a top-level module
+            # and fails, so rpc.rpc drops the gss flavour and --security krb5
+            # is rejected. Rewrite it as a relative import.
+            postPatch = ''
+              substituteInPlace nfs4.0/lib/rpc/rpcsec/sec_auth_gss.py \
+                --replace-fail "import gss_type" "from . import gss_type"
+            '';
+
             nativeBuildInputs = [
               python
               python.pkgs.ply
@@ -149,7 +158,10 @@
               ${python}/bin/python3 setup.py build
               for f in nfs4.1/xdrdef/nfs4_const.py \
                        nfs4.1/xdrdef/nfs4_pack.py \
-                       nfs4.1/xdrdef/nfs3_const.py; do
+                       nfs4.1/xdrdef/nfs3_const.py \
+                       nfs4.0/lib/rpc/rpcsec/gss_const.py \
+                       nfs4.0/lib/rpc/rpcsec/gss_pack.py \
+                       nfs4.0/lib/rpc/rpcsec/gss_type.py; do
                 if [ ! -f "$f" ]; then
                   echo "pynfs: XDR generation did not produce $f" >&2
                   exit 1
