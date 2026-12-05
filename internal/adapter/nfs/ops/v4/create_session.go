@@ -599,7 +599,7 @@ func (h *Handlers) attach(
 		// session ended, binds nothing and is answered the connection's
 		// end: no Connect registers a back channel the client can never be
 		// reached on, and the client's retry on a live connection binds one.
-		back = sess.Back.Bind(r.Conn, bound)
+		back = !errors.Is(sess.Back.Bind(r.Conn, bound), protocol.ErrBindClosed)
 
 		if !back {
 			return net.ErrClosed

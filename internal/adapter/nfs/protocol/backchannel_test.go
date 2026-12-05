@@ -36,7 +36,7 @@ func TestBackChannelSendOnAClosingConnectionKeepsTheCall(t *testing.T) {
 	b := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, 1, &fakeClock{})
 	one := &core.Conn{}
 
-	if !b.Bind(one, new(Bound)) {
+	if b.Bind(one, new(Bound)) != nil {
 		t.Fatal("Bind of an open connection's state said no")
 	}
 
@@ -66,13 +66,13 @@ func TestBackChannelBindAfterTheEndBindsNothing(t *testing.T) {
 	one, two := &core.Conn{}, &core.Conn{}
 	w1, w2 := new(Bound), new(Bound)
 
-	if !b.Bind(one, w1) {
+	if b.Bind(one, w1) != nil {
 		t.Fatal("Bind of an open connection's state said no")
 	}
 
 	b.unbindAll()
 
-	if b.Bind(two, w2) {
+	if b.Bind(two, w2) == nil {
 		t.Error("Bind after the session's end said yes, want no")
 	}
 
@@ -85,6 +85,73 @@ func TestBackChannelBindAfterTheEndBindsNothing(t *testing.T) {
 	}
 }
 
+// Bind answers its cases in order: a closed list and an ended channel bind
+// nothing, whether or not the channel is silent; a silent channel binds the
+// connection and answers ErrChannelSilent, so the handler skips Connect; a
+// working channel binds it with no error (RFC 21 section 3.4).
+func TestBindCasesInOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		closed bool
+		ended  bool
+		// slots is the back slots granted: none makes the channel silent.
+		slots uint32
+		want  error
+		bound bool
+	}{
+		{
+			name:   "closed list",
+			closed: true,
+			slots:  1,
+			want:   ErrBindClosed,
+		},
+		{
+			name:   "closed list on a silent channel",
+			closed: true,
+			want:   ErrBindClosed,
+		},
+		{
+			name:  "ended channel",
+			ended: true,
+			slots: 1,
+			want:  ErrBindClosed,
+		},
+		{
+			name:  "ended silent channel",
+			ended: true,
+			want:  ErrBindClosed,
+		},
+		{
+			name:  "silent channel",
+			want:  ErrChannelSilent,
+			bound: true,
+		},
+		{
+			name:  "working channel",
+			slots: 1,
+			bound: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, tc.slots, &fakeClock{})
+			if tc.ended {
+				b.unbindAll()
+			}
+
+			c, w := &core.Conn{}, new(Bound)
+			w.closed = tc.closed
+
+			if err := b.Bind(c, w); !errors.Is(err, tc.want) {
+				t.Errorf("Bind answered %v, want %v", err, tc.want)
+			}
+
+			if got := b.Has(c); got != tc.bound {
+				t.Errorf("the channel holds the connection %v, want %v", got, tc.bound)
+			}
+		})
+	}
+}
+
 // A re-send on another connection carries its own bytes: the message the
 // first connection's writer was handed keeps its XID, since that writer may
 // still be sending it while the re-send rewrites the call's XID for the new
@@ -93,7 +160,7 @@ func TestBackChannelResendLeavesTheFirstSendingsBytes(t *testing.T) {
 	b := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, 1, &fakeClock{})
 	one, two := &core.Conn{}, &core.Conn{}
 
-	if !b.Bind(one, new(Bound)) {
+	if b.Bind(one, new(Bound)) != nil {
 		t.Fatal("Bind of the first connection's state said no")
 	}
 
@@ -109,7 +176,7 @@ func TestBackChannelResendLeavesTheFirstSendingsBytes(t *testing.T) {
 	w2 := new(Bound)
 	w2.draw()
 
-	if !b.Bind(two, w2) {
+	if b.Bind(two, w2) != nil {
 		t.Fatal("Bind of the second connection's state said no")
 	}
 
@@ -136,7 +203,7 @@ func TestBackChannelFreedSlotTakenByAWaiterLeavesTheNewcomerWaiting(t *testing.T
 	b := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, 1, &fakeClock{})
 	one := &core.Conn{}
 
-	if !b.Bind(one, new(Bound)) {
+	if b.Bind(one, new(Bound)) != nil {
 		t.Fatal("Bind of the connection's state said no")
 	}
 
@@ -218,5 +285,81 @@ func TestBackChannelFreedSlotTakenByAWaiterLeavesTheNewcomerWaiting(t *testing.T
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the newcomer never ended with its context")
+	}
+}
+
+// A channel two refusals made silent sends its held call on no connection,
+// neither on one a bind adds nor on the one left when another unbinds: the
+// call stays held for the sweep to drop at its deadline, since an answer to
+// it would end the silence. The bind still answers ErrChannelSilent.
+func TestSilentChannelResendsNoHeldCall(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		unbind bool
+	}{
+		{name: "bind"},
+		{name: "unbind", unbind: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, 2, &fakeClock{})
+			one, two := &core.Conn{}, &core.Conn{}
+
+			// Under unbind, two is bound first, so the calls go on one, the
+			// connection bound last, and two is left when one unbinds.
+			if tc.unbind && b.Bind(two, new(Bound)) != nil {
+				t.Fatal("Bind of the second connection's state said no")
+			}
+
+			if b.Bind(one, new(Bound)) != nil {
+				t.Fatal("Bind of the first connection's state said no")
+			}
+
+			// The first recall takes slot 0 under XID 1 and the second slot 1
+			// under XID 2; the third takes slot 0 again under XID 3 once the
+			// first refusal frees it, and the second refusal silences the
+			// channel.
+			ops := []cb.Argop{{Op: cb.OpRecall}}
+			for i := range 2 {
+				if err := b.Send(context.Background(), ops); err != nil {
+					t.Fatalf("Send %d answered %v, want it sent", i+1, err)
+				}
+			}
+
+			if !b.Reply(one, wire.Reply{XID: 1, Denied: true}) {
+				t.Fatal("Reply found no call under XID 1")
+			}
+
+			if err := b.Send(context.Background(), ops); err != nil {
+				t.Fatalf("Send 3 answered %v, want it sent", err)
+			}
+
+			if !b.Reply(one, wire.Reply{XID: 3, Denied: true}) {
+				t.Fatal("Reply found no call under XID 3")
+			}
+
+			b.Unbind(one)
+
+			if !tc.unbind {
+				if err := b.Bind(two, new(Bound)); !errors.Is(err, ErrChannelSilent) {
+					t.Errorf("Bind on the silent channel answered %v, want ErrChannelSilent", err)
+				}
+			}
+
+			b.mu.Lock()
+			e := b.tab[1].call
+			b.mu.Unlock()
+
+			if e == nil {
+				t.Fatal("slot 1 holds no call, want the second recall held")
+			}
+
+			if e.c != nil || e.resent {
+				t.Errorf(
+					"the second recall was re-sent (on %p, resent %v), want it held",
+					e.c,
+					e.resent,
+				)
+			}
+		})
 	}
 }

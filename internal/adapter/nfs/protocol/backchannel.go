@@ -49,6 +49,9 @@ var (
 	// ErrChannelSilent: no slot was granted, every slot is retired, or the
 	// last two calls were refused at the RPC level with no answer between.
 	ErrChannelSilent = errors.New("nfs: the client answers no call on the back channel")
+	// ErrBindClosed: the connection's list was taken by its close, or the
+	// channel's session has ended, so a bind binds nothing.
+	ErrBindClosed = errors.New("nfs: the connection or the session has closed")
 )
 
 // cbHead is the header of a call on the back channel, which the GSS stage
@@ -548,6 +551,17 @@ func (b *BackChannel) dispatchLocked(idx int, ops []cb.Argop) error {
 	}
 
 	return b.deliver(idx, e, p)
+}
+
+// Silent reports whether no call of the channel can reach the client, which
+// its session's SEQUENCE answers SEQ4_STATUS_BACKCHANNEL_FAULT for (RFC 8881
+// section 18.46.3).
+func (b *BackChannel) Silent() bool {
+	b.mu.Lock()
+
+	defer b.mu.Unlock()
+
+	return b.silentLocked()
 }
 
 // PathDown reports whether the channel's path is down: one call of the

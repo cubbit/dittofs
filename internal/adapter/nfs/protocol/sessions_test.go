@@ -821,8 +821,8 @@ func calledOn(b *BackChannel) *core.Conn {
 func TestBackChannelBindUnbind(t *testing.T) {
 	b := NewBackChannel(SessionID{1}, 1, 0x40000000, 1, []byte{1}, 4, &fakeClock{})
 	one, two := &core.Conn{}, &core.Conn{}
-	b.Bind(one, new(Bound))
-	b.Bind(two, new(Bound))
+	_ = b.Bind(one, new(Bound))
+	_ = b.Bind(two, new(Bound))
 
 	if got := calledOn(b); got != two {
 		t.Errorf("the connection called on is %p, want the one bound last, %p", got, two)

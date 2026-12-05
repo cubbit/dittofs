@@ -49,6 +49,7 @@ const (
 	seqStatusRecallableRevoked uint32 = 0x40
 	seqStatusReclaimNeeded     uint32 = 0x100
 	seqStatusCBPathDownSession uint32 = 0x200
+	seqStatusBackchannelFault  uint32 = 0x400
 )
 
 // Sequence answers SEQUENCE (RFC 8881 section 18.46; RFC 21 section 3.1): it
@@ -253,6 +254,13 @@ func (h *Handlers) Sequence(
 	// 2.10.6.2).
 	if sess.Back != nil && sess.Back.PathDown() {
 		flags |= seqStatusCBPathDownSession
+	}
+
+	// A silent back channel stays silent: the flag asks the client for a new
+	// session, whose back channel starts with fresh slots (RFC 8881 section
+	// 18.46.3).
+	if sess.Back != nil && sess.Back.Silent() {
+		flags |= seqStatusBackchannelFault
 	}
 
 	highest := sess.Fore.Slots - 1
