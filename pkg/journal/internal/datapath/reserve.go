@@ -37,6 +37,14 @@ func (c *Core) Reserve(ctx context.Context, s *Share, bytes int64, writes int) (
 	})
 }
 
+// WriteCharge is capacity.WriteCharge at the core's segment cap: the record
+// bytes a write of payload bytes can append into any room its stream's active
+// segment has, the split at the cap and the one record a split straddling a
+// partly filled segment appends included.
+func (c *Core) WriteCharge(payload int64) int64 {
+	return capacity.WriteCharge(payload, c.segCap)
+}
+
 // WriteReserved appends p at off of file id as a write record drawn from the
 // reservation r, under s's tag, and returns the version it carries. A
 // reservation is owned by one goroutine at a time — its draws, its writes and
