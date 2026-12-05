@@ -3,6 +3,7 @@ package v4
 import (
 	"math"
 
+	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -121,6 +122,29 @@ func want(minor, access uint32) vfs.GrantKind {
 	default:
 		return vfs.GrantNone
 	}
+}
+
+// recallOps is the operations of one recall: CB_SEQUENCE and CB_RECALL.
+const recallOps = 2
+
+// canRecall reports whether the back channel of r's session can carry a
+// recall, one CB_COMPOUND of recallOps operations, within the
+// ca_maxoperations the client offered for it (RFC 21 section 3.1). A call
+// with no session is not judged.
+//
+// decision: a session whose back channel offered fewer operations than a
+// recall holds is offered no delegation, as a channel that cannot recall: the
+// client would refuse the recall, and a conflicting open would wait the
+// whole recall deadline before the revoke. Overturned if CREATE_SESSION
+// comes to refuse such a back channel or to grant it none.
+func (h *Handlers) canRecall(r *core.Request) bool {
+	if h.Sessions == nil {
+		return true
+	}
+
+	sess := h.Sessions.ByRef(r.Call.Client, r.Call.Session)
+
+	return sess == nil || sess.BackAttrs.MaxOps >= recallOps
 }
 
 // delegation is the open_delegation4 OPEN answers for the grant g the open

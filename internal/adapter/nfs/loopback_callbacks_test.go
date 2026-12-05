@@ -7,9 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
 	"github.com/cubbit/dittofs/internal/adapter/core"
@@ -430,8 +430,8 @@ func TestRecallGrantWithTheSlotBusyQueuesNothing(t *testing.T) {
 
 	readCall(t, c)
 
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer cancel()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
 
 	sent, err := v.RecallGrant(ctx, vfs.SessionRef{}, nil, g, h, vfs.GrantNone)
 	if sent || err != nil {
@@ -500,8 +500,8 @@ func TestRecallAnyWithNoBackChannelFails(t *testing.T) {
 }
 
 // A back channel the client refused twice in a row is silent: a recall fails
-// with it, and the value makes no service call, ChannelDown included, which
-// the registry's sweep makes (RFC 21 section 3.4).
+// with it, and the value makes no service call, ChannelDown included (RFC 21
+// section 3.4).
 func TestRecallGrantOnASilentChannelFails(t *testing.T) {
 	n := newCallbackNode(t)
 	c, p, v := n.peer(t, 1)
@@ -591,7 +591,7 @@ func TestRecallAnsweredBadStateidOrDelayIsHeld(t *testing.T) {
 	for _, status := range []uint32{cbBadStateid, cbDelay} {
 		t.Run(statusName(status), func(t *testing.T) {
 			n := newCallbackNode(t)
-			c, p, v := n.peer(t, 1)
+			c, p, v := n.peer(t, 2)
 			g, h := n.grant(t, p.sess, "f")
 			other, oh := n.grant(t, p.sess, "other")
 			held := []cb.RecallArgs{{
@@ -614,6 +614,12 @@ func TestRecallAnsweredBadStateidOrDelayIsHeld(t *testing.T) {
 				}
 
 				answer(t, c, recallReply(t, rec, step.status))
+
+				if seq == 0 {
+					// Its answer names target 0, so every later recall waits
+					// for slot 0: only this first answer can be overtaken.
+					waitHeld(t, p.sess, held)
+				}
 			}
 
 			mustRecall(t, v, other, oh)
@@ -650,6 +656,8 @@ func TestHeldRecallsStayWithinTheSlotCount(t *testing.T) {
 					Stateid: stateidOf(t, g),
 					FH:      h,
 				})
+
+				waitHeld(t, p.sess, held[max(0, len(held)-tc.slots):])
 			}
 
 			g, h := n.grant(t, p.sess, "last")
@@ -668,6 +676,32 @@ func statusName(status uint32) string {
 	}
 
 	return "bad stateid"
+}
+
+// waitHeld waits until sess's back channel holds exactly the recalls want,
+// which shows the server applied the client's last answer: Reply holds the
+// recall and frees its slot under one lock, so a recall sent after the wait
+// finds the slot free. Reading the answer is not enough, since the client's
+// write returns before the server applies it.
+func waitHeld(t *testing.T, sess *protocol.Session, want []cb.RecallArgs) {
+	t.Helper()
+
+	ctx := within(t)
+
+	for {
+		got := sess.Back.Overtaken()
+		if slices.EqualFunc(got, want, func(a, b cb.RecallArgs) bool {
+			return a.Stateid == b.Stateid && string(a.FH) == string(b.FH)
+		}) {
+			return
+		}
+
+		if ctx.Err() != nil {
+			t.Fatalf("the back channel holds the recalls %+v, want %+v", got, want)
+		}
+
+		runtime.Gosched()
+	}
 }
 
 // wantHeld fails t unless sess's back channel holds exactly the recalls want.

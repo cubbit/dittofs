@@ -55,6 +55,7 @@ const (
 	aliceUID   = 1001
 	malloryUID = 1002
 	fewOps     = 8
+	backOps    = 2 // a back channel's operations a callback: CB_SEQUENCE and one more
 )
 
 // The argument values the state rows send (RFC 7530 sections 16.10, 16.16 and
@@ -332,10 +333,16 @@ func (cl *v4client) exchangeID(name string, boot byte) (uint64, uint32) {
 // createSession confirms cl's client with CREATE_SESSION at sequence ID seq,
 // and makes the session cl's compounds then take.
 func (cl *v4client) createSession(seq, maxOps uint32) {
+	cl.createSessionBack(seq, maxOps, backOps)
+}
+
+// createSessionBack is createSession whose back channel takes up to bOps
+// operations a callback.
+func (cl *v4client) createSessionBack(seq, maxOps, bOps uint32) {
 	t := cl.n.t
 	t.Helper()
 
-	r := cl.lone(createSession4(cl.id, seq, maxOps))
+	r := cl.lone(createSession4(cl.id, seq, maxOps, bOps))
 	r.want(t, "CREATE_SESSION", nfs4OK)
 
 	b := r.body(0)
@@ -632,12 +639,12 @@ func exchangeID4(name string, boot byte) []byte {
 
 // createSession4 is CREATE_SESSION (RFC 8881 section 18.36) of client id at
 // sequence ID seq: a fore channel of one slot taking maxOps operations a
-// compound and 1 MiB each way, a back channel of one slot, and a callback
-// under AUTH_NONE.
-func createSession4(id uint64, seq, maxOps uint32) []byte {
+// compound and 1 MiB each way, a back channel of one slot taking up to bOps
+// operations a callback, and a callback under AUTH_NONE.
+func createSession4(id uint64, seq, maxOps, bOps uint32) []byte {
 	b := append(appendHyper(words(opCreateSession), id), words(seq, 0)...)
 	b = append(b, words(0, 1<<20, 1<<20, 4<<10, maxOps, 1, 0)...) // the fore channel
-	b = append(b, words(0, 4<<10, 4<<10, 0, 2, 1, 0)...)          // the back channel
+	b = append(b, words(0, 4<<10, 4<<10, 0, bOps, 1, 0)...)       // the back channel
 
 	return append(b, words(cbProgram, 1, authNone)...)
 }

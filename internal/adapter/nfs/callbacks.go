@@ -66,7 +66,7 @@ func newCallbacks(
 // reports the recall sent once queued, after waiting for a slot within ctx;
 // not sent and no error when ctx ends first, the sink retrying; and the
 // back channel's error when none is live or it is silent, the channel's
-// loss left to the registry's sweep.
+// loss left to the registry, which makes no service call for it here.
 func (c *callbacks) RecallGrant(
 	ctx context.Context,
 	s vfs.SessionRef,

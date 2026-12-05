@@ -18,11 +18,9 @@ const (
 	nfs4ErrDelay  = 10008  // NFS4ERR_DELAY
 	wantReadDeleg = 0x0100 // OPEN4_SHARE_ACCESS_WANT_READ_DELEG
 	wndNotWanted  = 0      // WND4_NOT_WANTED
-	fattr4Mode    = 33     // FATTR4_MODE, in the bitmap's second word
-	bitsPerWord   = 32
-	changedMode   = 0o600 // the mode a SETATTR row sets
-	ownerWrites   = 0o644 // a file only its owner may write
-	fileMode      = 0o666 // the mode stateNode.file makes a file of
+	changedMode   = 0o600  // the mode a SETATTR row sets
+	ownerWrites   = 0o644  // a file only its owner may write
+	fileMode      = 0o666  // the mode stateNode.file makes a file of
 )
 
 // delegated is the client of uid on its own connection as a scripted client
@@ -183,6 +181,35 @@ func TestLoopbackRecall(t *testing.T) {
 
 	b.do(root, open4(0, shareAccessBoth, b.id, "ob", false, "f")).
 		want(t, "B's OPEN once the delegation is returned", nfs4OK, nfs4OK)
+}
+
+// An NFSv4.1 client whose back channel offered one operation a callback is
+// offered no delegation, since a recall is CB_SEQUENCE and CB_RECALL, two;
+// one whose back channel offered two is offered a read delegation (RFC 21
+// section 3.1). Catches a delegation offered where its recall is refused and
+// a conflicting open waits out the recall deadline.
+func TestLoopbackNoDelegOnASmallBackChannel(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ops  uint32
+		want uint32
+	}{{"one operation", 1, delegateNone}, {"two operations", 2, delegateRead}} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newCallbackNode(t)
+			n.file("f", nil)
+
+			cl := n.conn(plainUID, 1)
+			id, seq := cl.exchangeID("small", 1)
+			cl.id = id
+			cl.createSessionBack(seq, fewOps, tc.ops)
+
+			typ, _, _ := cl.openOffered(n.mem.Store.Root, "f", "o", shareAccessRead)
+			if typ != tc.want {
+				t.Errorf("an OPEN for read on a back channel of %s offered delegation type %d, "+
+					"want %d", tc.name, typ, tc.want)
+			}
+		})
+	}
 }
 
 // An NFSv4.0 client is offered no delegation, for a read OPEN or for a write
