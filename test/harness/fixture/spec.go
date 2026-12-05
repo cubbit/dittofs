@@ -28,7 +28,9 @@ func Unsupported(f *registry.Fixture, goos string) string {
 // settings are written only through the settings API, which refuses them
 // while the node's settings table declares no section at a share's scope.
 // Each such cell would otherwise run against a server answering none of its
-// tests. A fixture that serves NFS, mounted at any version dt mounts or not
+// tests. A fixture with namespaced clients that serves no NFS is refused too,
+// before Start changes the host's network for clients with nothing to reach.
+// A fixture that serves NFS, mounted at any version dt mounts or not
 // at all, from this machine or from namespaced clients, starts, with its
 // users, on every other profile. Withdraw each refusal once its part serves.
 func Unserved(f *registry.Fixture) string {
@@ -41,6 +43,8 @@ func Unserved(f *registry.Fixture) string {
 		return "dt seeds no remote store yet, so it sets up no S3 profile"
 	case f.Shares != "":
 		return "dt sets no share settings yet, so it reads no shares file"
+	case f.Client != "" && !f.NFS.Serves():
+		return "dt sets up namespaced clients only for a server that serves NFS"
 	}
 	return ""
 }

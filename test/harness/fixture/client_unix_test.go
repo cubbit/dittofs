@@ -274,7 +274,9 @@ func TestStartServesNamespacedClients(t *testing.T) {
 			t.Skipf("%s: %v", n, err)
 		}
 	}
-	for _, tool := range []string{"sshd", "ssh", "nsenter", "unshare", "setpriv", "tc", "rpcbind", "rpc.statd"} {
+	// Every tool the clients' setup cannot go without; iptables is left out,
+	// since the setup goes on without its FORWARD rule.
+	for _, tool := range []string{"sshd", "ssh", "ssh-keygen", "nsenter", "unshare", "setpriv", "tc", "rpcbind", "rpc.statd", "rpcinfo", "ip", "mount", "umount", "hostname"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			if _, err := exec.LookPath("/usr/sbin/" + tool); err != nil {
 				t.Skipf("%s: %v", tool, err)
