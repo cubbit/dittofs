@@ -2567,10 +2567,28 @@ func TestRFC28C_RecycledSegmentsOldCatalogIsNeverRead(t *testing.T) {
 		recs = append(recs, writeSynced(t, g, 0, 2, rc.first.extent.Off+int64(n+1)*size, size))
 	}
 	unreclaimed, info = g.J.Stats().UnreclaimedBytes, ownedSegment(t, g, rc.id)
+	// Every unsealed segment holding records ends in a torn tail the open
+	// cuts: the recycled one past its new records, and each other stream's
+	// active segment past its own. One that a stream took and wrote nothing
+	// into holds no record the open could cut below, and the open leaves it
+	// to the spares. The recycled segment must be among the cut ones, and
+	// its old life must add no tail of its own.
+	var unsealed uint64
+	recycledUnsealed := false
+	for _, si := range g.J.Inspect().Segments() {
+		if si.Sealed || !slices.ContainsFunc(durable(t, g, segmentName(si.ID))[raw.SegmentHeaderSize:], func(b byte) bool { return b != 0 }) {
+			continue
+		}
+		unsealed++
+		recycledUnsealed = recycledUnsealed || si.ID == rc.id
+	}
+	if !recycledUnsealed {
+		t.Fatalf("precondition: the recycled segment %d is sealed before the crash, want it the active segment of its stream", rc.id)
+	}
 	g.Crash()
 	wantNewLifeOnly(t, g, rc, recs, unreclaimed, info)
-	if got := g.J.Stats().Counters.TornTails; got != 1 {
-		t.Fatalf("TornTails = %d after a crash left the old life's bytes past the new records, want 1", got)
+	if got := g.J.Stats().Counters.TornTails; got != unsealed {
+		t.Fatalf("TornTails = %d after a crash left the old life's bytes past the new records, want %d, one per unsealed segment holding records", got, unsealed)
 	}
 	if got := int64(len(durable(t, g, rc.name))); got >= rc.marker {
 		t.Fatalf("the recycled segment is %d bytes after recovery, want it cut below the old seal marker at %d", got, rc.marker)
