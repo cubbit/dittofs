@@ -197,10 +197,10 @@ func testModeBitRights(t *testing.T, kvo Opener) {
 	pub, _ := f.create(f.admin, f.root, "pub", directory(0o777))
 	h, _ := f.create(alice, pub, "doc", metadata.NewFile{Type: entity.Regular, Mode: 0o664, Attrs: entity.Attrs{}.WithGroup(staff)})
 	const genericWrite = entity.WriteData | entity.AppendData | entity.WriteNamedAttrs | entity.WriteAttributes | entity.Synchronize
-	if err := files.Authorize(ctx, bob, h, nil, genericWrite|entity.ReadData); err != nil {
+	if err := files.Authorize(ctx, bob, h, nil, nil, genericWrite|entity.ReadData); err != nil {
 		t.Errorf("a group member's GENERIC_READ and GENERIC_WRITE open of a 0664 file: %v", err)
 	}
-	if err := files.Authorize(ctx, carol, h, nil, genericWrite); err == nil {
+	if err := files.Authorize(ctx, carol, h, nil, nil, genericWrite); err == nil {
 		t.Error("an outsider's GENERIC_WRITE open of a 0664 file was granted")
 	}
 	at := time.Unix(1_900_000_000, 0)
@@ -221,11 +221,11 @@ func testModeBitRights(t *testing.T, kvo Opener) {
 
 	plain, _ := f.create(f.admin, pub, "plain", regular(0o644))
 	prog, _ := f.create(f.admin, pub, "prog", regular(0o744))
-	if err := files.Authorize(ctx, f.admin, plain, nil, entity.Execute); err == nil {
+	if err := files.Authorize(ctx, f.admin, plain, nil, nil, entity.Execute); err == nil {
 		t.Error("a privileged caller executes a file with no x bit")
 	}
 	for name, x := range map[string]entity.Handle{"a file with an x bit": prog, "a directory": pub} {
-		if err := files.Authorize(ctx, f.admin, x, nil, entity.Execute); err != nil {
+		if err := files.Authorize(ctx, f.admin, x, nil, nil, entity.Execute); err != nil {
 			t.Errorf("a privileged caller executes %s: %v", name, err)
 		}
 	}
@@ -1152,7 +1152,7 @@ func testCreateWithACL(t *testing.T, kvo Opener) {
 	if got, want := f.acl(h), (entity.ACL{Entries: entity.ACLFromMode(0o666, false).Entries, Flags: entity.ACLDefaulted, Audit: inherited}); made.Mode != 0o666 || !reflect.DeepEqual(got, want) {
 		t.Errorf("a create with mode 0666 and umask 022 inheriting only an audit entry: mode %o and ACL %+v; want 666 and %+v", made.Mode, got, want)
 	}
-	if err := files.Authorize(ctx, alice, h, nil, entity.ReadData|entity.WriteData); err != nil {
+	if err := files.Authorize(ctx, alice, h, nil, nil, entity.ReadData|entity.WriteData); err != nil {
 		t.Errorf("the owner's read and write of her file inheriting only an audit entry: %v", err)
 	}
 
@@ -1212,13 +1212,13 @@ func testCreateUnderFileInheritEntries(t *testing.T, kvo Opener) {
 	if got := f.acl(d); made.Mode&entity.ModeRWX != 0o750 || !reflect.DeepEqual(got.Entries, want) || got.Flags != 0 {
 		t.Errorf("a directory with mode 0750 and umask 077 inheriting only inherit-only entries: mode %o, entries %+v and flags %b; want 750, %+v and none, holding inherited entries", made.Mode, got.Entries, got.Flags, want)
 	}
-	if err := files.Authorize(ctx, alice, d, nil, entity.AddFile|entity.ListDirectory); err != nil {
+	if err := files.Authorize(ctx, alice, d, nil, nil, entity.AddFile|entity.ListDirectory); err != nil {
 		t.Errorf("the owner's add a file and list of her directory: %v", err)
 	}
 	// Mode 0660 gives bob, in no group, nothing: only the entry for him the
 	// directory kept inherit-only grants him the file.
 	h, _ := f.create(alice, d, "f", regular(0o660))
-	if err := files.Authorize(ctx, bob, h, nil, entity.ReadData|entity.WriteData); err != nil {
+	if err := files.Authorize(ctx, bob, h, nil, nil, entity.ReadData|entity.WriteData); err != nil {
 		t.Errorf("bob's read and write of a file the entry kept inherit-only reaches: %v", err)
 	}
 }

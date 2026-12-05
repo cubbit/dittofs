@@ -54,6 +54,7 @@ func Run(t *testing.T, open Opener) {
 		{"DenyOnlyPrincipals", testDenyOnlyPrincipals},
 		{"Inheritance", testInheritance},
 		{"DeleteThroughParent", testDeleteThroughParent},
+		{"DeleteThroughNamedEntry", testDeleteThroughNamedEntry},
 		{"PrivilegeGrantsOnlyEntryRights", testPrivilegeGrantsOnlyEntryRights},
 		{"RevokedGrantRefusesNextCall", testRevokedGrantRefusesNextCall},
 		{"DefaultGrants", testDefaultGrants},

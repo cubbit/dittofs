@@ -94,7 +94,7 @@ func effective(t *testing.T, s *metadata.Store, share entity.ShareID, p entity.P
 		return entity.AccessNone
 	}
 	must(t, err)
-	err = s.Files().Authorize(ctx, id, root, nil, entity.WriteData)
+	err = s.Files().Authorize(ctx, id, root, nil, nil, entity.WriteData)
 	if isDenied(err) {
 		return entity.AccessRead
 	}
