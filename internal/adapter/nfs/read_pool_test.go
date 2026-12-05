@@ -2,6 +2,7 @@ package nfs
 
 import (
 	"bytes"
+	"encoding/binary"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
@@ -18,12 +19,14 @@ import (
 // file A answers A's bytes; NFSv3 READs of file B, whose bytes differ, then
 // draw the pool's buffers and the reply pool's again; the COMPOUND's
 // retransmission is answered the reply it was first answered, A's bytes; and
-// once the server stops, the read pool holds no reservation. Catches a data
-// buffer returned to its pool before its reply went out, which under the
-// race detector is sent poisoned, and otherwise B's bytes; a slot that keeps
-// its reply by reference to a buffer that went back to its pool, answered
-// another reply's bytes or the poison; and a buffer whose handler's
-// reference is never released, left reserved.
+// an NFSv3 READ of a directory, refused after its buffer was drawn, leaves
+// nothing reserved; and once the server stops, the read pool holds no
+// reservation. Catches a data buffer returned to its pool before its reply
+// went out, deterministically only under the race detector, which sends it
+// poisoned, and otherwise only when a READ of B reuses it first; a slot that
+// keeps its reply by reference to a buffer that went back to its pool,
+// answered another reply's bytes or the poison; and a buffer whose handler's
+// reference is never released, on success or on a refusal, left reserved.
 func TestAReadsPooledBufferIsReusedOnlyOnceNothingHoldsIt(t *testing.T) {
 	const (
 		size      = 1 << 10 // within the session's cached reply of 4 KiB
@@ -31,6 +34,7 @@ func TestAReadsPooledBufferIsReusedOnlyOnceNothingHoldsIt(t *testing.T) {
 		procRead3 = 6       // NFSv3's READ, RFC 1813 section 3.3.6
 		eofTrue   = 1
 		tail      = 16 // the bytes of a reply's end a failure prints
+		xdrStatus = 4  // nfsstat3, the reply's first word
 	)
 	d := leakChecked(t)
 	reads := resources.NewWaitBudget("read", 8<<20)
@@ -99,6 +103,10 @@ func TestAReadsPooledBufferIsReusedOnlyOnceNothingHoldsIt(t *testing.T) {
 		if r.Status != 0 || !bytes.Equal(r.OK.Data, dataB) {
 			t.Fatalf("NFSv3 READ %d of B answered status %d and %d bytes ending %x, want NFS3_OK and B's %d bytes, ending %x", i, r.Status, len(r.OK.Data), r.OK.Data[max(len(r.OK.Data)-tail, 0):], size, dataB[size-tail:])
 		}
+	}
+	refused := do("an NFSv3 READ of a directory", nfsclient.Call{Prog: progNFS, Vers: 3, Proc: procRead3, Cred: nfsclient.AuthSys(plainUID, plainUID), Args: append(opaque(mem.Store.Root), words(0, 0, size)...)})
+	if len(refused) < xdrStatus || binary.BigEndian.Uint32(refused) == 0 {
+		t.Errorf("an NFSv3 READ of a directory answered %x, want a status other than NFS3_OK", refused)
 	}
 	if again := do("the COMPOUND's retransmission", readA); !bytes.Equal(again, first) {
 		t.Errorf("the COMPOUND's retransmission answered %d bytes ending %x, want the %d bytes it was first answered, ending %x", len(again), again[max(len(again)-tail, 0):], len(first), first[len(first)-tail:])

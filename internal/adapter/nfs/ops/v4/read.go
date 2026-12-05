@@ -81,6 +81,7 @@ func (h *Handlers) read(ctx context.Context, r *core.Request, a readArgs) (readR
 	off, count := translate.ReadWindow(a.Offset, a.Count)
 	buf := translate.ReadBuffer(h.Reads, count)
 	n, eof, err := translate.ShortRead(h.VFS.Read(ctx, r.Call, ref, off, buf.B))
+	// ShortRead answers an error with no byte read, so Lend releases buf.
 	data := translate.Lend(buf, n)
 	if err != nil {
 		return readRes{}, h.revoked40(ctx, r, ref, err)
