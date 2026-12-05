@@ -62,17 +62,17 @@ type refusalSeries struct {
 
 // WithMetrics returns a copy of t whose sections carry the two refusal
 // series, registered under m: config_refused_total counts a refusal once per
-// refused write in Check and once per refused section per pass in Read, and
-// config_bound_refusals_total, bound at zero here since it holds no label,
-// counts the bound gate's refusals of changes. The receiver is not changed:
-// a table this was never called on counts nothing and never panics. Called
-// twice on one registry, the second copy shares the first's series.
+// refused write in Check and once per refused section per pass in Read and
+// Advance, and config_bound_refusals_total, bound at zero here since it holds
+// no label, counts the bound gate's refusals of changes. The receiver is not
+// changed: a table this was never called on counts nothing and never panics.
+// Called twice on one registry, the second copy shares the first's series.
 func (t Table) WithMetrics(m *metrics.Registry) Table {
 	s := &refusalSeries{
 		refused: m.Counter(metrics.Spec{
 			Name: "config_refused_total",
-			Help: "Records refused, by component and reason. Read counts a " +
-				"refused section once per pass, so a section that stays refused " +
+			Help: "Records refused, by component and reason. Read and Advance " +
+				"count a refused section once per pass, so a section that stays refused " +
 				"counts again on every read: it counts passes, not refusals. " +
 				"Check counts once per refused write.",
 			Labels: []string{"component", "reason"},
@@ -118,13 +118,13 @@ func (t Table) count(sec *Section, err error) {
 	s.raise(component, err)
 }
 
-// raise counts one refusal Read answered for this section, err its entry's
-// refusal, the errors of every refused instance joined: counted once, under
-// the section's prefix and the first reason in the reasons table's order the
-// join wraps, so a section refused in several instances, for several causes,
-// counts once. Read never raises the bound series: a bound refusal answers a
-// write, which Read does not judge. A table WithMetrics never bound counts
-// nothing, raise reading a nil series.
+// raise counts one refusal Read or Advance answered for this section, err
+// its entry's refusal, the errors of every refused instance joined: counted
+// once, under the section's prefix and the first reason in the reasons
+// table's order the join wraps, so a section refused in several instances,
+// for several causes, counts once. Read and Advance never raise the bound
+// series: a bound refusal answers a write, which neither judges. A table
+// WithMetrics never bound counts nothing, raise reading a nil series.
 func (sec *Section) raise(err error) {
 	sec.series.raise(sec.prefix, err)
 }

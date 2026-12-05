@@ -1216,3 +1216,105 @@ func TestAStoreCredentialThatDoesNotOpenStopsNoStore(t *testing.T) {
 		t.Errorf("the node reports %d secrets held, want none: no client holds a store's credential", len(got))
 	}
 }
+
+// The next pass starts from the snapshot the last walk built, before the
+// pass held anything back in it: a section the walk refused is refused
+// again, its row reported, by a pass that walks with no settings write; and
+// a change held because its secret did not open runs once the secret is
+// fixed, with no settings write either.
+func TestNextPassStartsFromTheWalksSnapshot(t *testing.T) {
+	t.Run("a refusal stays", func(t *testing.T) {
+		h := nodetest.New(t, nodetest.Watch())
+		declareSections(t, h)
+		armed := armWaits(h)
+		started(t, h)
+
+		node := entity.SettingScope{Kind: entity.ScopeNode, ID: h.NodeID()}
+
+		walkAt(t, h, node, "alpha", 3)
+		caughtUp(t, h)
+		waitsSettled(t, armed)
+
+		walkAt(t, h, node, "alpha", 150) // its Validate refuses
+		walkTurn(t, h, armed)
+
+		want := entity.SettingRef(node, "alpha.level")
+		if refused := h.Node().Refused(); len(refused) != 1 || !hasRef(rowsOf(refused), want) {
+			t.Fatalf("refused records after the refusing pass: got %s, want alpha's row alone",
+				describe(refused))
+		}
+
+		// A principals write walks the settings again, no settings row moved.
+		putUser(t, h, "bob")
+		caughtUp(t, h)
+
+		if refused := h.Node().Refused(); len(refused) != 1 || !hasRef(rowsOf(refused), want) {
+			t.Errorf(
+				"refused records after a pass with no settings write: got %s, want alpha's row",
+				describe(refused),
+			)
+		}
+
+		if got, err := runLevel(t, h, h.Node().Settings(), "alpha"); err != nil || got != 3 {
+			t.Errorf(
+				"alpha after the second pass: level %d, %v; want 3, the value it last ran",
+				got,
+				err,
+			)
+		}
+	})
+
+	t.Run("a held change runs once its secret opens", func(t *testing.T) {
+		h := nodetest.New(t, nodetest.Watch())
+		c := &passSecret{}
+		declaredPass(t, h, c)
+		started(t, h)
+
+		owner := entity.SecretOwner{Scope: installationScope, Key: "pass.token"}
+
+		first := entity.SecretRef(uuid.New())
+		seal(t, h, c.p, secrets.Storage, entity.SecretPassword, owner, first, []byte("held-first"))
+		putSetting(t, h, "pass.token", refJSON(first))
+		caughtUp(t, h)
+
+		// The row moves to a reference no secret is stored under yet, so it
+		// does not open and the change is held.
+		second := entity.SecretRef(uuid.New())
+
+		putSetting(t, h, "pass.token", refJSON(second))
+		caughtUp(t, h)
+
+		want := entity.SettingRef(installationScope, "pass.token")
+		if refused := h.Node().Refused(); len(refused) != 1 || !hasRef(rowsOf(refused), want) {
+			t.Fatalf("refused records under the missing secret: got %s, want the row %s alone",
+				describe(refused), want)
+		}
+
+		if got := c.passValues(); len(got) != 1 {
+			t.Fatalf(
+				"the component under the missing secret: resolved %q, want its first value alone",
+				got,
+			)
+		}
+
+		// The secret is stored, a Secret write alone.
+		seal(
+			t,
+			h,
+			c.p,
+			secrets.Storage,
+			entity.SecretPassword,
+			owner,
+			second,
+			[]byte("held-second"),
+		)
+		caughtUp(t, h)
+
+		if got := c.passValues(); len(got) != 2 || string(got[1]) != "held-second" {
+			t.Errorf(
+				"the component once its secret opens: resolved %q, want the fixed value second",
+				got,
+			)
+		}
+	})
+}

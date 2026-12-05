@@ -55,15 +55,17 @@ func Diff(prev, cur *Snapshot) []Change {
 			was = prev.sections[prefix]
 		}
 
-		out = append(out, diffEntry(was, cur.sections[prefix], cur.node)...)
+		out = append(out, diffEntry(was, cur.sections[prefix], cur.node, nil)...)
 	}
 
 	return out
 }
 
 // diffEntry is the changes of one section from was, nil when the previous
-// snapshot does not hold it, to e.
-func diffEntry(was, e *entry, node entity.NodeID) []Change {
+// snapshot does not hold it, to e. A non-nil only limits them to the
+// instances and things of the scope IDs it holds, the section's own value
+// left out.
+func diffEntry(was, e *entry, node entity.NodeID, only map[[16]byte]bool) []Change {
 	sec := e.section
 
 	var wasBase *outcome
@@ -75,7 +77,7 @@ func diffEntry(was, e *entry, node entity.NodeID) []Change {
 
 	// The base of a section with one value per instance or per thing is the
 	// defaults, which no row changes, and it names no instance.
-	if !perInstance(sec.scope.wide) && sec.scope.form != formPerThing {
+	if only == nil && !perInstance(sec.scope.wide) && sec.scope.form != formPerThing {
 		out = changes(sec, baseScope(sec, node), "", values{
 			prev: wasBase,
 			cur:  e.base,
@@ -97,6 +99,12 @@ func diffEntry(was, e *entry, node entity.NodeID) []Change {
 		if _, ok := e.instances[id]; !ok {
 			ids = append(ids, id)
 		}
+	}
+
+	if only != nil {
+		ids = slices.DeleteFunc(ids, func(id [16]byte) bool {
+			return !only[id]
+		})
 	}
 
 	slices.SortFunc(ids, func(a, b [16]byte) int {
@@ -122,6 +130,12 @@ func diffEntry(was, e *entry, node entity.NodeID) []Change {
 		if _, ok := e.things[k]; !ok {
 			things = append(things, k)
 		}
+	}
+
+	if only != nil {
+		things = slices.DeleteFunc(things, func(k thingAt) bool {
+			return !only[k.id]
+		})
 	}
 
 	slices.SortFunc(things, func(a, b thingAt) int {

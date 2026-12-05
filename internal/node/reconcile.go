@@ -85,6 +85,14 @@ type reconciler struct {
 	// the walks alone: Start's first and then the loop's.
 	ran     *settings.Snapshot
 	ranOnce map[string]bool
+	// raw is the snapshot the last published walk's Advance built, before
+	// any Keep, and at the settings generation it was read at: the next
+	// walk starts from them, so it decodes only the scopes that changed
+	// since, and a section that walk refused is refused again. Written by
+	// keepSettings once it published, so a pass that fails before decodes
+	// its scopes again.
+	raw *settings.Snapshot
+	at  uint64
 
 	mu sync.Mutex
 	// pos is the counters the node has reconciled through: acted on every
