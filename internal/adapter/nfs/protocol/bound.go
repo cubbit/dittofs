@@ -6,7 +6,6 @@ import (
 	"sync/atomic"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
-	"github.com/cubbit/dittofs/internal/adapter/nfs/ops/cb"
 	"github.com/cubbit/dittofs/pkg/resources"
 )
 
@@ -48,7 +47,7 @@ type BackChannel struct {
 	ended bool
 	// overtaken holds the recalls the client answered NFS4ERR_DELAY or
 	// NFS4ERR_BAD_STATEID, each once, at most one per slot, oldest first.
-	overtaken []cb.RecallArgs
+	overtaken []heldRecall
 	// stamp orders the client's binds across its sessions: the value binds
 	// gave this channel's latest bind, 0 before any.
 	stamp uint64

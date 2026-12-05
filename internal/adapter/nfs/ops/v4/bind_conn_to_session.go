@@ -139,7 +139,7 @@ func (h *Handlers) BindConnToSession(
 		}
 
 		if err := h.register(ctx, r.Call, sess); err != nil {
-			sess.Back.Unbind(r.Conn)
+			h.Sessions.UnbindFailed(sess.Back, r.Conn)
 
 			return bindConnToSessionRes{}, err
 		}
