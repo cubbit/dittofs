@@ -868,6 +868,7 @@
   issue: '#6959'
   where: {minor: ["2"]}
   message: 'OP_CREATE_SESSION should return NFS4ERR_INVAL, instead got NFS4_OK'
+# The skips pynfs makes itself: the tests the run does not select, and those whose dependency fails.
 - test: REBT*
   status: skip
   fix: wontfix
