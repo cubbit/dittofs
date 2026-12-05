@@ -1235,6 +1235,52 @@ func TestSilentRebindStaysDown(t *testing.T) {
 	}
 }
 
+// A recall held when its session's only back connection closed survives the
+// session's end: the sweep after the client's next session with a back
+// channel sends it as a new call, on that session's first slot at sequence
+// ID 1, and the client's DELEGRETURN of it is served: the delegation is
+// returned, not revoked (RFC 8881 sections 2.10.6.1 and 18.36.4; RFC 21
+// section 3.4).
+func TestHeldRecallSurvivesSessionEnd(t *testing.T) {
+	n := newDownNode(t)
+
+	a := client(t, n.addr)
+	sess := n.session(t, a, nil)
+
+	f := client(t, n.addr)
+	bindOK(t, f, sess, bindFore)
+
+	g, h := n.grant(t, sess, "f")
+	mustRecall(t, n.last(t), g, h)
+	readCall(t, a)
+
+	_ = a.Close()
+
+	n.closeMarked(t, 1)
+
+	wantCompound(t, "DESTROY_SESSION", f, loneCall(opDestroySession, sess.ID[:]), 0, 1)
+
+	c := client(t, n.addr)
+	fresh := n.session(t, c, sess)
+
+	n.tick(t, protocol.SweepPeriod)
+
+	rec := callOn(t, c, "C, the new session's back connection")
+	recalled(t, rec, h)
+
+	at := seqAt(rec)
+	if got := protocol.SessionID(rec[at-sessionIDLen : at]); got != fresh.ID {
+		t.Errorf("the held recall went on session %x, want the new session %x", got, fresh.ID)
+	}
+
+	wantSlotSeq(t, "the held recall", rec, 0, 1)
+	answer(t, c, recallReply(t, rec, 0))
+
+	sid := sidOf(recalled(t, rec, h))
+	n.v4(c, &peer{sess: fresh, seq: 1}).do(putFH(h), delegReturn4(sid)).
+		want(t, "the DELEGRETURN of the held recall's delegation", nfs4OK, nfs4OK)
+}
+
 // A recall the client answers NFS4ERR_DELAY or NFS4ERR_BAD_STATEID is sent
 // again by the next sweep, as a new call on the slot's next sequence ID, and
 // not by the one after, however it is answered: that sweep sends only a
@@ -1585,4 +1631,435 @@ func TestCloseEndsTheSweepsChannelDown(t *testing.T) {
 		hold.Release()
 		t.Fatal("Close waited for the sweep's ChannelDown in flight")
 	}
+}
+
+// heldAtClose is a session of a fresh client with its back channel on its
+// own connection and its fore channel bound to f too, holding the recall of
+// a fresh grant read on the back connection when that connection closed.
+func (n *downNode) heldAtClose(t *testing.T, f *nfsclient.Client) *protocol.Session {
+	t.Helper()
+
+	a := client(t, n.addr)
+	sess := n.session(t, a, nil)
+	bindOK(t, f, sess, bindFore)
+
+	g, h := n.grant(t, sess, "f")
+	mustRecall(t, n.last(t), g, h)
+	readCall(t, a)
+
+	_ = a.Close()
+
+	n.closeMarked(t, 1)
+
+	return sess
+}
+
+// A recall the client carries from an ended session keeps the deadline of
+// its first sending: the first sweep past it drops the recall rather than
+// send it on the client's next session, whose slot stays free for the next
+// recall (RFC 24 section 5.1; RFC 8881 section 2.10.6.2).
+func TestCarriedRecallDroppedAtItsDeadline(t *testing.T) {
+	n := newDownNode(t)
+
+	f := client(t, n.addr)
+	sess := n.heldAtClose(t, f)
+
+	n.tick(t, callDeadline-protocol.SweepPeriod)
+
+	wantCompound(t, "DESTROY_SESSION", f, loneCall(opDestroySession, sess.ID[:]), 0, 1)
+
+	c := client(t, n.addr)
+	fresh := n.session(t, c, sess)
+
+	n.tick(t, protocol.SweepPeriod)
+
+	nothingRead(t, c)
+
+	g, h := n.grant(t, fresh, "g")
+	mustRecall(t, n.last(t), g, h)
+
+	rec := callOn(t, c, "C, the new session's back connection")
+	recalled(t, rec, h)
+	wantSlotSeq(t, "the next recall", rec, 0, 1)
+	answer(t, c, recallReply(t, rec, 0))
+}
+
+// A carried recall sent on the client's next session keeps the deadline of
+// its first sending there too: unanswered, its slot is retired once that
+// deadline passes, and not a whole deadline after it was carried, so the new
+// session's SEQUENCE answers SEQ4_STATUS_BACKCHANNEL_FAULT (RFC 24 section
+// 5.1; RFC 8881 section 18.46.3).
+func TestCarriedRecallKeepsItsDeadline(t *testing.T) {
+	n := newDownNode(t)
+
+	f := client(t, n.addr)
+	sess := n.heldAtClose(t, f)
+
+	n.tick(t, callDeadline-2*protocol.SweepPeriod)
+
+	wantCompound(t, "DESTROY_SESSION", f, loneCall(opDestroySession, sess.ID[:]), 0, 1)
+
+	c := client(t, n.addr)
+	fresh := &peer{
+		sess: n.session(t, c, sess),
+		seq:  1,
+	}
+
+	n.tick(t, protocol.SweepPeriod)
+
+	readCall(t, c)
+
+	n.tick(t, protocol.SweepPeriod)
+
+	if got := fresh.sequence(t, c); got&backchannelFault == 0 {
+		t.Errorf("SEQUENCE past the carried recall's first deadline answered flags %#x, "+
+			"want SEQ4_STATUS_BACKCHANNEL_FAULT", got)
+	}
+}
+
+// A session's end sends its held recall at once on the back channel of
+// another session of the client still bound, with no sweep: on that
+// session's first slot at sequence ID 1 (RFC 8881 sections 2.10.6.1 and
+// 18.36.4).
+func TestHeldRecallGoesToAnotherBoundSessionAtTheEnd(t *testing.T) {
+	n := newDownNode(t)
+
+	b := client(t, n.addr)
+	other := n.session(t, b, nil)
+
+	a := client(t, n.addr)
+	sess := n.session(t, a, other)
+
+	f := client(t, n.addr)
+	bindOK(t, f, sess, bindFore)
+
+	g, h := n.grant(t, sess, "f")
+	mustRecall(t, n.last(t), g, h)
+	readCall(t, a)
+
+	_ = a.Close()
+
+	unbound(t, sess)
+
+	wantCompound(t, "DESTROY_SESSION", f, loneCall(opDestroySession, sess.ID[:]), 0, 1)
+
+	rec := callOn(t, b, "B, the other session's back connection")
+	recalled(t, rec, h)
+
+	at := seqAt(rec)
+	if got := protocol.SessionID(rec[at-sessionIDLen : at]); got != other.ID {
+		t.Errorf("the held recall went on session %x, want the other session %x", got, other.ID)
+	}
+
+	wantSlotSeq(t, "the held recall", rec, 0, 1)
+	answer(t, b, recallReply(t, rec, 0))
+}
+
+// A recall still on a connection bound when its session ends is not carried
+// to the client's next session: the client can still answer it there
+// (RFC 8881 section 2.10.6.2).
+func TestRecallInFlightAtTheEndIsNotCarried(t *testing.T) {
+	n := newDownNode(t)
+
+	a := client(t, n.addr)
+	sess := n.session(t, a, nil)
+
+	f := client(t, n.addr)
+	bindOK(t, f, sess, bindFore)
+
+	g, h := n.grant(t, sess, "f")
+	mustRecall(t, n.last(t), g, h)
+	readCall(t, a)
+
+	wantCompound(t, "DESTROY_SESSION", f, loneCall(opDestroySession, sess.ID[:]), 0, 1)
+
+	c := client(t, n.addr)
+	n.session(t, c, sess)
+
+	n.tick(t, protocol.SweepPeriod)
+
+	nothingRead(t, c)
+}
+
+// A recall the client answered NFS4ERR_DELAY, held for the sweep to send
+// again, is carried when its session ends: the sweep after the client's
+// next session sends it on that session's first slot at sequence ID 1
+// (RFC 8881 sections 2.10.6.1, 18.36.4 and 20.2.4).
+func TestRecallAnsweredDelayIsCarried(t *testing.T) {
+	n := newDownNode(t)
+
+	a := client(t, n.addr)
+	sess := n.session(t, a, nil)
+
+	f := client(t, n.addr)
+	bindOK(t, f, sess, bindFore)
+
+	g, h := n.grant(t, sess, "f")
+	mustRecall(t, n.last(t), g, h)
+	answer(t, a, recallReply(t, readCall(t, a), cbDelay))
+	heldN(t, sess.Back, 1)
+
+	wantCompound(t, "DESTROY_SESSION", f, loneCall(opDestroySession, sess.ID[:]), 0, 1)
+
+	c := client(t, n.addr)
+	n.session(t, c, sess)
+
+	n.tick(t, protocol.SweepPeriod)
+
+	rec := callOn(t, c, "C, the new session's back connection")
+	recalled(t, rec, h)
+	wantSlotSeq(t, "the carried recall", rec, 0, 1)
+	answer(t, c, recallReply(t, rec, 0))
+}
+
+// A session's end sends nothing on the client's other session whose back
+// channel two refusals made silent, though its slot is free: a silent
+// channel is never sent on again (RFC 21 section 3.4).
+func TestHeldRecallNotSentOnASilentSession(t *testing.T) {
+	n := newDownNode(t)
+
+	f := client(t, n.addr)
+	sess := n.heldAtClose(t, f)
+
+	b := client(t, n.addr)
+	p := &peer{
+		sess: n.session(t, b, sess),
+		seq:  1,
+	}
+
+	for range 2 {
+		p.mustSend(t)
+		answer(t, b, unavailReply(t, readCall(t, b)))
+		p.sequence(t, b)
+	}
+
+	wantCompound(t, "DESTROY_SESSION", f, loneCall(opDestroySession, sess.ID[:]), 0, 1)
+
+	nothingRead(t, b)
+}
+
+// A recall carried from an ended session while the client's other session
+// has every back slot busy goes out on the wire in the first slot the client
+// frees, at that slot's next sequence ID, before a recall already waiting
+// for a slot there (RFC 8881 section 2.10.6.1).
+func TestCarriedRecallTakesTheFirstFreedSlotOnTheWire(t *testing.T) {
+	n := newDownNode(t)
+
+	b := client(t, n.addr)
+	other := n.session(t, b, nil)
+
+	a := client(t, n.addr)
+	sess := n.session(t, a, other)
+
+	f := client(t, n.addr)
+	bindOK(t, f, sess, bindFore)
+
+	g, h := n.grant(t, sess, "f")
+	mustRecall(t, n.last(t), g, h)
+	readCall(t, a)
+
+	if err := other.Back.Send(within(t), recall(t)); err != nil {
+		t.Fatalf("Send on the other session answered %v, want nil", err)
+	}
+
+	busy := callOn(t, b, "B, the other session's back connection")
+
+	_ = a.Close()
+
+	unbound(t, sess)
+
+	wantCompound(t, "DESTROY_SESSION", f, loneCall(opDestroySession, sess.ID[:]), 0, 1)
+
+	done := make(chan error, 1)
+
+	go func() { done <- other.Back.Send(within(t), recall(t)) }()
+
+	sendWaits(t)
+
+	answer(t, b, recallReply(t, busy, 0))
+
+	// No hook reaches the delivery from here, so the bounded read is the
+	// assertion: a carried recall never written fails it with this name.
+	rec := callOn(t, b, "B, where the freed slot must carry the held recall")
+	recalled(t, rec, h)
+	wantSlotSeq(t, "the carried recall", rec, 0, 2)
+	answer(t, b, recallReply(t, rec, 0))
+
+	next := callOn(t, b, "B, where the waiting recall goes once the slot is free again")
+	wantSlotSeq(t, "the waiting recall", next, 0, 3)
+	answer(t, b, recallReply(t, next, 0))
+
+	if err := <-done; err != nil {
+		t.Errorf("the waiting Send answered %v, want nil", err)
+	}
+}
+
+// twoSlotSession is a session of a fresh client made by CREATE_SESSION with
+// its back channel on c and two back slots.
+func (n *downNode) twoSlotSession(t *testing.T, c *nfsclient.Client) *protocol.Session {
+	t.Helper()
+
+	const slots = 2
+
+	rep, err := c.Do(within(t), exchangeIDCall(t, plainUID))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cl := binary.BigEndian.Uint64(rep.Body[replyClientID:])
+	seq := binary.BigEndian.Uint32(rep.Body[replySeqID:])
+
+	rep, err = c.Do(within(t), backSessionCall(plainUID, cl, seq, slots, flavourNone, nil))
+	if err != nil || len(rep.Body) != createReplyLen {
+		t.Fatalf("CREATE_SESSION answered %x (%v)", rep.Body, err)
+	}
+
+	n.created = seq
+
+	sess, ok := n.reg.Get(protocol.SessionID(rep.Body[replySession : replySession+16]))
+	if !ok {
+		t.Fatal("the node holds no session of the CREATE_SESSION")
+	}
+
+	n.held = append(n.held, sess.Client)
+
+	return sess
+}
+
+// A recall held on a back channel two refusals made silent is not sent on a
+// back bind to it, which still binds, and is carried when the client then
+// destroys the session: the sweep after the client's next session sends it
+// there, on that session's first slot at sequence ID 1 (RFC 8881 sections
+// 2.10.6.1 and 18.36.4).
+func TestSilentChannelsHeldRecallGoesToTheNextSession(t *testing.T) {
+	n := newDownNode(t)
+
+	a := client(t, n.addr)
+	sess := n.twoSlotSession(t, a)
+
+	f := client(t, n.addr)
+	bindOK(t, f, sess, bindFore)
+
+	g, h := n.grant(t, sess, "f")
+	mustRecall(t, n.last(t), g, h)
+	readCall(t, a)
+
+	// Two recalls on the other slot, each refused at the RPC level, make the
+	// channel silent with the grant's recall still on A.
+	p := &peer{
+		sess: sess,
+		seq:  1,
+	}
+
+	for range 2 {
+		p.mustSend(t)
+		answer(t, a, unavailReply(t, readCall(t, a)))
+		p.sequence(t, a)
+	}
+
+	_ = a.Close()
+
+	unbound(t, sess)
+
+	b := client(t, n.addr)
+	if calls := bindOK(t, b, sess, bindBack); len(calls) != 0 {
+		t.Fatalf("the back bind to the silent channel sent %d calls, want none", len(calls))
+	}
+
+	nothingRead(t, b)
+
+	wantCompound(t, "DESTROY_SESSION", f, loneCall(opDestroySession, sess.ID[:]), 0, 1)
+
+	c := client(t, n.addr)
+	n.session(t, c, sess)
+
+	n.tick(t, protocol.SweepPeriod)
+
+	rec := callOn(t, c, "C, the new session's back connection")
+	recalled(t, rec, h)
+	wantSlotSeq(t, "the carried recall", rec, 0, 1)
+	answer(t, c, recallReply(t, rec, 0))
+}
+
+// A recall in flight on a connection the sweep unbinds from a channel two
+// refusals made silent, the connection left open since the client carries
+// its fore channel there, is held by the silencing and carried when the
+// client destroys the session: the sweep after the client's next session
+// sends it there, on that session's first slot at sequence ID 1 (RFC 8881
+// sections 2.10.6.1 and 18.36.4; RFC 21 section 3.4).
+func TestSilencedInFlightRecallGoesToTheNextSession(t *testing.T) {
+	n := newDownNode(t)
+
+	a := client(t, n.addr)
+	sess := n.twoSlotSession(t, a)
+
+	f := client(t, n.addr)
+	bindOK(t, f, sess, bindFore)
+
+	g, h := n.grant(t, sess, "f")
+	mustRecall(t, n.last(t), g, h)
+	readCall(t, a)
+
+	p := &peer{
+		sess: sess,
+		seq:  1,
+	}
+
+	for range 2 {
+		p.mustSend(t)
+		answer(t, a, unavailReply(t, readCall(t, a)))
+		p.sequence(t, a)
+	}
+
+	n.tick(t, protocol.SweepPeriod)
+
+	unbound(t, sess)
+
+	wantCompound(t, "DESTROY_SESSION", f, loneCall(opDestroySession, sess.ID[:]), 0, 1)
+
+	c := client(t, n.addr)
+	n.session(t, c, sess)
+
+	n.tick(t, protocol.SweepPeriod)
+
+	rec := callOn(t, c, "C, the new session's back connection")
+	recalled(t, rec, h)
+	wantSlotSeq(t, "the carried recall", rec, 0, 1)
+	answer(t, c, recallReply(t, rec, 0))
+}
+
+// A recall the client answered NFS4ERR_DELAY, sent again by the sweep and
+// then answered NFS4_OK, is not carried when its session ends: the client
+// has it and owes the DELEGRETURN (RFC 8881 section 20.2.4), so its next
+// session gets no second recall of the same delegation.
+func TestResentDelayedRecallIsNotCarried(t *testing.T) {
+	n := newDownNode(t)
+
+	a := client(t, n.addr)
+	sess := n.session(t, a, nil)
+
+	f := client(t, n.addr)
+	bindOK(t, f, sess, bindFore)
+
+	g, h := n.grant(t, sess, "f")
+	mustRecall(t, n.last(t), g, h)
+	answer(t, a, recallReply(t, readCall(t, a), cbDelay))
+	heldN(t, sess.Back, 1)
+
+	n.tick(t, protocol.SweepPeriod)
+
+	rec := readCall(t, a)
+	recalled(t, rec, h)
+	answer(t, a, recallReply(t, rec, 0))
+
+	nothingRead(t, a)
+
+	wantCompound(t, "DESTROY_SESSION", f, loneCall(opDestroySession, sess.ID[:]), 0, 1)
+
+	c := client(t, n.addr)
+	n.session(t, c, sess)
+
+	n.tick(t, protocol.SweepPeriod)
+
+	nothingRead(t, c)
 }
