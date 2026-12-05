@@ -79,7 +79,7 @@ func recording(t *testing.T) (*recorder, netip.AddrPort) {
 	ts.NSM = build(ts.NSM, rc.row(6, "sm_notify", 1))
 
 	members := ts.V4.Ops[1].Members
-	if _, taken := members.Ops[opSpare]; taken {
+	if !spareFree(members) {
 		t.Fatalf("the members' table holds a row at %d: pick a code no row holds", opSpare)
 	}
 

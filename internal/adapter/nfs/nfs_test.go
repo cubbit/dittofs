@@ -471,6 +471,16 @@ func TestEachRefusalIsAnswered(t *testing.T) {
 			call: golden(t, "rfc-nfs4-io-advise-call"), want: golden(t, "rfc-nfs4-io-advise-reply")},
 		{name: "a COMPOUND of a WRITE_SAME, not supported", label: "nfs4", served: true,
 			call: golden(t, "rfc-nfs4-write-same-call"), want: golden(t, "rfc-nfs4-write-same-reply")},
+		{
+			name: "a COMPOUND of a GET_DIR_DELEGATION with no current filehandle", label: "nfs4",
+			call: golden(t, "rfc-nfs4-get-dir-delegation-call"),
+			want: golden(t, "rfc-nfs4-get-dir-delegation-reply"),
+		},
+		{
+			name: "a COMPOUND of a WANT_DELEGATION, not supported", label: "nfs4", served: true,
+			call: golden(t, "rfc-nfs4-want-delegation-call"),
+			want: golden(t, "rfc-nfs4-want-delegation-reply"),
+		},
 		{name: "a COMPOUND of a LAYOUTERROR, not supported", label: "nfs4", served: true,
 			call: golden(t, "rfc-nfs4-layouterror-call"), want: golden(t, "rfc-nfs4-layouterror-reply")},
 		{name: "a COMPOUND of a LAYOUTSTATS, not supported", label: "nfs4", served: true,

@@ -1,0 +1,20 @@
+# An NFSv4.1 COMPOUND of one GET_DIR_DELEGATION, code 46, with its GET_DIR_DELEGATION4args
+# (RFC 8881 section 18.39.1).
+0000002e  # xid
+00000000  # CALL
+00000002  # RPC version 2
+000186a3  # program NFS
+00000004  # version 4
+00000001  # procedure COMPOUND
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000000  # tag: empty
+00000001  # minor version 1
+00000001  # one operation
+0000002e  # OP_GET_DIR_DELEGATION
+00000000  # gdda_signal_deleg_avail: false
+00000000  # gdda_notification_types: no word
+00000000 00000000 00000000  # gdda_child_attr_delay: 0 s, 0 ns
+00000000 00000000 00000000  # gdda_dir_attr_delay: 0 s, 0 ns
+00000000  # gdda_child_attributes: no word
+00000000  # gdda_dir_attributes: no word
