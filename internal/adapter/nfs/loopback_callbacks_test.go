@@ -46,6 +46,7 @@ type callbackNode struct {
 
 	faults  *vfstest.FaultService
 	metrics *metrics.Registry
+	srv     *core.Server // the node's server, which a drain row stops
 
 	mu   sync.Mutex
 	vals []vfs.Callbacks
@@ -88,6 +89,7 @@ func newCallbackNode(t *testing.T) *callbackNode {
 
 	start(t, srv)
 
+	n.srv = srv
 	n.stateNode = &stateNode{
 		t:    t,
 		mem:  mem,

@@ -594,6 +594,9 @@ func skipResult(r *xdrReader, op, status uint32) {
 		r.bitmap()
 	case op == codeGetFH:
 		r.opaque()
+	case op == opGetattr:
+		r.bitmap() // the fattr4's attrmask, then its attr_vals
+		r.opaque()
 	case op == opTestStateid:
 		r.take(wire.XDRUnit * int(r.word()))
 	case op == codePutFH, op == opSaveFH, op == opLockT, op == opRenew, op == opFreeStateid,
