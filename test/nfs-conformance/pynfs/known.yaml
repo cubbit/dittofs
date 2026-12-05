@@ -45,6 +45,358 @@
   category: feature
   reason: 'ALLOCATE not served: answered NFS4ERR_NOTSUPP (RFC 21 §9.3).'
   where: {minor: ["2"]}
+- test: RPLY8
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A replayed LOCKU answers NFS4ERR_BAD_STATEID where a replay must return the first result or NFS4ERR_EXPIRED.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'Call to be replayed should return NFS4_OK or NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
+- test: RPLY10
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A replayed CLOSE answers NFS4ERR_BAD_STATEID where a replay must return the first result or NFS4ERR_EXPIRED.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'Call to be replayed should return NFS4_OK or NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
+- test: WRT2
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A WRITE under the all-ones special stateid answers NFS4ERR_BAD_STATEID, not NFS4_OK.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'WRITE with stateid=ones and DATA_SYNC4 should return NFS4_OK, instead got NFS4ERR_BAD_STATEID'
+- test: WRT11
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A WRITE under a stale stateid answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_STALE_STATEID.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'WRITE with stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
+- test: WRT1
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A READ after a WRITE returns EOF, so the bytes just written are missing.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'READ returned EOF after getting b''write data'', expected b''write data\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00'''
+- test: WRT8
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A WRITE on a file opened for reading answers NFS4ERR_ACCESS where it must answer NFS4ERR_OPENMODE.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'WRITE with file opened in READ mode should return NFS4ERR_OPENMODE, instead got NFS4ERR_ACCESS'
+- test: WRT5a
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A maximum-size WRITE resets the connection instead of answering.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'ConnectionResetError: [Errno 104] Connection reset by peer'
+- test: WRT14
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A large WRITE resets the connection instead of answering.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'ConnectionResetError: [Errno 104] Connection reset by peer'
+- test: WRT18
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Consecutive WRITEs do not advance the change attribute.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'consecutive WRITE''s don''t change change attribute'
+- test: CID2
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'SETCLIENTID with the same client id answers NFS4ERR_CLID_INUSE where it must return NFS4_OK.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'SETCLIENTID with same nfs_client_id.id should return NFS4_OK, instead got NFS4ERR_CLID_INUSE'
+- test: CID1
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A stateid held before SETCLIENTID_CONFIRM purged the old client answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_EXPIRED.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'Trying to use old stateid after SETCLIENTID_CONFIRM purges state should return NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
+- test: SATT4
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'SETATTR of the size on a file opened for reading answers NFS4ERR_ACCESS where it must answer NFS4ERR_OPENMODE.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'SETATTR(_SIZE) on file with _ACCESS_READ should return NFS4ERR_OPENMODE, instead got NFS4ERR_ACCESS'
+- test: SATT8
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'An invalid attribute in SETATTR resets the connection: pynfs reads EOF instead of the error.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'EOFError'
+- test: SATT7
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'An invalid attribute in SETATTR resets the connection: pynfs reads EOF instead of the error.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'EOFError'
+- test: SATT16
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'SETATTR with an empty owner answers NFS4ERR_BADOWNER where it must answer NFS4ERR_INVAL.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'Setting empty owner should return NFS4ERR_INVAL, instead got NFS4ERR_BADOWNER'
+- test: SATT17
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'SETATTR with an empty owner_group answers NFS4ERR_BADOWNER where it must answer NFS4ERR_INVAL.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'Setting empty owner_group should return NFS4ERR_INVAL, instead got NFS4ERR_BADOWNER'
+- test: SEC3
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'SECINFO on a file that does not exist returns NFS4_OK where it must answer NFS4ERR_NOENT.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'SECINFO on nonexistant file b''SEC3-1''/vapor should return NFS4ERR_NOENT, instead got NFS4_OK'
+- test: SEC2
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'SECINFO whose current filehandle is a file returns NFS4_OK where it must answer NFS4ERR_NOTDIR.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'SECINFO with cfh a file should return NFS4ERR_NOTDIR, instead got NFS4_OK'
+- test: RENEW3
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'RENEW with an expired lease answers NFS4ERR_STALE_CLIENTID where it must answer NFS4ERR_EXPIRED.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'RENEW with expired lease should return NFS4ERR_EXPIRED, instead got NFS4ERR_STALE_CLIENTID'
+- test: RNM19
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'RENAME of a file onto itself advances the change attribute where it must do nothing.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'RENAME of file b''RNM19-1'' into itself should do nothing, but cinfo was changed'
+- test: RNM18
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'RENAME of a directory onto itself advances the change attribute where it must do nothing.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'RENAME of dir b''RNM18-1'' into itself should do nothing, but cinfo was changed'
+- test: RNM20
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'RENAME of a file onto one of its hard links advances the change attribute where it must do nothing.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'RENAME of file into its hard link should do nothing, but cinfo was changed'
+- test: RD10
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A READ under a stale stateid answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_STALE_STATEID.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'READ with stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
+- test: PUTFH2
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'PUTFH with a malformed filehandle returns NFS4_OK where it must answer NFS4ERR_BADHANDLE.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'PUTFH with bad filehandle=''abc'' should return NFS4ERR_BADHANDLE, instead got NFS4_OK'
+- test: OPDG6
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'OPENDOWNGRADE under a stale stateid answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_STALE_STATEID.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'OPENDOWNGRADE with stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
+- test: OPDG3
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'OPENDOWNGRADE to a mode the file was never opened in returns NFS4_OK where it must answer NFS4ERR_INVAL.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'OPENDOWNGRADE to never opened mode should return NFS4ERR_INVAL, instead got NFS4_OK'
+- test: OPDG2
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'OPENDOWNGRADE to a mode the file was never opened in returns NFS4_OK where it must answer NFS4ERR_INVAL.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'OPENDOWNGRADE to never opened mode should return NFS4ERR_INVAL, instead got NFS4_OK'
+- test: OPCF6
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'OPEN_CONFIRM under a stale state answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_STALE_STATEID.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'OPEN_CONFIRM with a stale state should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
+- test: OPEN23b
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A READ of a file opened access_write answers NFS4ERR_ACCESS, not NFS4_OK.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'Read an access_write file should return NFS4_OK, instead got NFS4ERR_ACCESS'
+- test: OPEN2
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'OPEN creating a file with a size attribute leaves the size 0 where it must be 32.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'Checking attrs on creation: For size expected 32, got 0'
+- test: LOOK4
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'LOOKUP of a component past the name limit answers NFS4ERR_NOENT where it must answer NFS4ERR_NAMETOOLONG.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'LOOKUP with very long component should return NFS4ERR_NAMETOOLONG, instead got NFS4ERR_NOENT'
+- test: LKU10
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A LOCKU after the lease timed out answers NFS4ERR_BAD_STATEID where it may answer NFS4ERR_EXPIRED or NFS4_OK.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'Try to unlock file after timed out should return NFS4ERR_EXPIRED or NFS4_OK, instead got NFS4ERR_BAD_STATEID'
+- test: LOCK24
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A LOCK of a new lock owner answers NFS4ERR_BAD_SEQID where it must return NFS4_OK.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'OP_LOCK should return NFS4_OK, instead got NFS4ERR_BAD_SEQID'
+- test: GATT4s
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'GETATTR naming an attribute the server does not know answers NFS4ERR_BADXDR where it must return NFS4_OK with the attributes it knows.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'GETTATTR with unknown attr should return NFS4_OK, instead got NFS4ERR_BADXDR'
+- test: GATT4a
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'GETATTR naming an attribute the server does not know answers NFS4ERR_BADXDR where it must return NFS4_OK with the attributes it knows.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'GETTATTR with unknown attr should return NFS4_OK, instead got NFS4ERR_BADXDR'
+- test: GATT4r
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'GETATTR naming an attribute the server does not know answers NFS4ERR_BADXDR where it must return NFS4_OK with the attributes it knows.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'GETTATTR with unknown attr should return NFS4_OK, instead got NFS4ERR_BADXDR'
+- test: GATT4f
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'GETATTR naming an attribute the server does not know answers NFS4ERR_BADXDR where it must return NFS4_OK with the attributes it knows.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'GETTATTR with unknown attr should return NFS4_OK, instead got NFS4ERR_BADXDR'
+- test: GATT4d
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'GETATTR naming an attribute the server does not know answers NFS4ERR_BADXDR where it must return NFS4_OK with the attributes it knows.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'GETTATTR with unknown attr should return NFS4_OK, instead got NFS4ERR_BADXDR'
+- test: GATT4c
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'GETATTR naming an attribute the server does not know answers NFS4ERR_BADXDR where it must return NFS4_OK with the attributes it knows.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'GETTATTR with unknown attr should return NFS4_OK, instead got NFS4ERR_BADXDR'
+- test: GATT4b
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'GETATTR naming an attribute the server does not know answers NFS4ERR_BADXDR where it must return NFS4_OK with the attributes it knows.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'GETTATTR with unknown attr should return NFS4_OK, instead got NFS4ERR_BADXDR'
+- test: CR14
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Creating a directory whose name holds a slash answers NFS4ERR_INVAL where it must answer NFS4ERR_BADNAME or NFS4ERR_BADCHAR.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'Creation of dir named ''b''CR14-1''/foo'' should return NFS4ERR_BADNAME or NFS4ERR_BADCHAR, instead got NFS4ERR_INVAL'
+- test: CLOSE9
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'CLOSE after the lease timed out with a lock held answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_EXPIRED.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'CLOSE after lease timeout with lock held should return NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
+- test: CLOSE8
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'CLOSE after the lease timed out answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_EXPIRED.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'CLOSE after lease timeout should return NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
+- test: CLOSE6
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'CLOSE under a stale stateid answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_STALE_STATEID.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'CLOSE with a stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
 # The skips pynfs makes itself: the tests the run does not select, and those whose dependency fails.
 - test: REBT*
   status: skip
