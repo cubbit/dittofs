@@ -209,6 +209,13 @@ func (j *FakeJournal) NextVersion() journal.Version {
 	return journal.Version{Counter: j.last + 1}
 }
 
+// WriteCharge is the record bytes a write of n payload bytes charges. The
+// fake places each record whole in a segment and splits none at the cap, so a
+// write is one record whatever room its segment has.
+func (j *FakeJournal) WriteCharge(n int64) int64 {
+	return fakeRecordBytes(n)
+}
+
 // Draw issues the next version.
 func (j *FakeJournal) Draw() (journal.Version, error) {
 	j.mu.Lock()
@@ -1288,9 +1295,9 @@ func (r *fakeReservation) WriteAt(ctx context.Context, id journal.FileID, off in
 	return v, err
 }
 
-// fakeRecordBytes is what one write of n payload bytes charges the journal,
-// the whole record the engine reserves for a copy run of that size: header,
-// payload and padding together, rounded to the record grid.
+// fakeRecordBytes is what one write of n payload bytes charges the journal:
+// its whole record, header, payload and padding together, rounded to the
+// record grid.
 func fakeRecordBytes(n int64) int64 { return (96 + 8 + n + 7) &^ 7 }
 
 // Close gives back what the reservation did not use: the bytes its writes

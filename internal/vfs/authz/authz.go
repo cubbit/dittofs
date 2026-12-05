@@ -56,7 +56,7 @@ type Authz struct {
 // ACL selecting the decision, so SelectedByEntry is never emitted; emit it
 // once the chokepoint reports one.
 func (a Authz) Decide(ctx context.Context, c Caller, op vfs.Op, h, via vfs.Handle, name []byte, want vfs.Access) error {
-	err := a.Files.Authorize(ctx, c.Identity, h, via, want)
+	err := a.Files.Authorize(ctx, c.Identity, h, via, name, want)
 	allowed := err == nil
 	if !allowed && !Refused(err) {
 		return err

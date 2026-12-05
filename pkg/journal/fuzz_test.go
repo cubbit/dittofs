@@ -409,6 +409,7 @@ func journalTarget() fuzz.Target[*world, *model.Model] {
 			{Name: "journal.Journal.Stats", Why: "read by the invariants only: boundedStorage the segment count, lossesOnce the loss events; the other figures have no state the model owns"},
 			{Name: "journal.Journal.Acknowledge", Why: "the alphabet fails no read, so no record is ever unread and every range it could name acknowledges nothing; the acknowledgement's rows plant their unread records through a fault in the journal package's own tests"},
 			{Name: "journal.Journal.Losses", Why: "not driven: a read marks the events served, which changes what a reopen publishes and so what the journal answers, and the model has no such state; lossesOnce reads the same events through Stats, which marks none"},
+			{Name: "journal.Journal.WriteCharge", Why: "a pure figure over its inputs, with no journal state to decide it: the model's own recordBytes restates the same layout, and the reservation steps judge the bytes a write draws"},
 		},
 		Invariants: []fuzz.Invariant[*world]{boundedStorage, lossesOnce},
 		MaxSteps:   64,
