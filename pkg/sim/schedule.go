@@ -17,19 +17,28 @@ type Waiter interface {
 }
 
 var (
-	_ Waiter = (*TestClock)(nil)
-	_ Fault  = (*Schedule)(nil)
+	_ Waiter    = (*TestClock)(nil)
+	_ Fault     = (*Schedule)(nil)
+	_ SiteFault = (*Schedule)(nil)
 )
 
 // Rule selects some of a seam's calls and the action to take on them.
 //
-// A call matches a rule when its op matches Op and its key matches Key. Every
-// call that matches is counted, from 1, whether or not the rule fires on it.
-// The rule fires on the matching calls numbered From to From+Count-1, and on
+// A call matches a rule when its op matches Op and its key matches Key, and,
+// when Caller is set, its site names a function matching Caller. Every call
+// that matches is counted, from 1, whether or not the rule fires on it. The
+// rule fires on the matching calls numbered From to From+Count-1, and on
 // each of those only with probability Prob when Prob is set.
 type Rule struct {
 	Op  string // a Match pattern over the op name; "*" matches every op
 	Key string // a Match pattern over the key; "*" matches every key, "" included
+	// Caller is a Match pattern over the call's site names; empty matches
+	// every call, and with it set only AtSite can serve the rule.
+	//
+	// decision: "*" here matches every named call site, narrower than Key's
+	// "*": a call whose site is nil or returns no names has nothing to match,
+	// so no Caller rule counts it. Leave Caller empty to select every call.
+	Caller string
 
 	From  int     // the first matching call the rule fires on; 0 means 1
 	Count int     // how many calls, from From, it fires on; 0 means every one
@@ -53,6 +62,8 @@ type Schedule struct {
 
 	rules []scheduled
 	mu    sync.Mutex
+
+	acted bool // set on the first call a rule fires on, once a call however many fired
 }
 
 // scheduled is one rule and its state.
@@ -119,18 +130,32 @@ func (r Rule) hash() uint64 {
 	_, _ = fmt.Fprintf(h, "%q %q %d %d %x %q %d %d",
 		r.Op, r.Key, r.From, r.Count, math.Float64bits(r.Prob),
 		msg, r.Action.Delay, r.Action.TearAfter)
+
+	// Appended only when set, so a rule without a Caller keeps the stream it
+	// drew before the field existed.
+	if r.Caller != "" {
+		_, _ = fmt.Fprintf(h, " %q", r.Caller)
+	}
 	return h.Sum64()
 }
 
 // At returns the results for one call of op on key. A delay it first waits
 // out on the schedule's clock, without holding the schedule, so other calls
-// are decided meanwhile.
+// are decided meanwhile. It panics when a scheduled rule names a caller,
+// which a call through At can never match: that is a mistake in the test, not
+// a storage fault; AtSite carries the call's site.
 //
 // decision: At waits the delay itself, and returns it only to say so, because
 // the seams it drives take no clock of their own; a seam applies a returned
 // delay as already elapsed.
 func (s *Schedule) At(op string, key []byte) (delay time.Duration, tearAfter int, err error) {
-	a := s.decide(op, string(key))
+	for i := range s.rules {
+		if r := &s.rules[i]; r.Caller != "" {
+			panic(fmt.Sprintf("sim: At(%q, %q): rule %d (Op %q, Key %q) names Caller %q, which only AtSite can match", op, key, i, r.Op, r.Key, r.Caller))
+		}
+	}
+
+	a := s.decide(op, string(key), nil)
 	if a.Delay > 0 {
 		<-s.clock.After(a.Delay)
 	}
@@ -138,17 +163,60 @@ func (s *Schedule) At(op string, key []byte) (delay time.Duration, tearAfter int
 	return a.Delay, a.TearAfter, a.Err
 }
 
-// decide selects the FaultAction for a call of op on key according to the rules.
-// It does not wait for any Delay; that is handled by At.
-func (s *Schedule) decide(op, key string) FaultAction {
+// AtSite returns the results for one call of op on key that reached the seam
+// through the code site names. A delay it first waits out on the schedule's
+// clock, like At's.
+func (s *Schedule) AtSite(op string, key []byte, site Site) (delay time.Duration, tearAfter int, err error) {
+	a := s.decide(op, string(key), site)
+	if a.Delay > 0 {
+		<-s.clock.After(a.Delay)
+	}
+
+	return a.Delay, a.TearAfter, a.Err
+}
+
+// decide selects the FaultAction for a call of op on key according to the
+// rules, with site naming the code the call came through. It does not wait
+// for any Delay; that is handled by At and AtSite. The site is drawn at most
+// once, and only when a rule that names a caller first matches op and key.
+func (s *Schedule) decide(op, key string, site Site) FaultAction {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	// ponytail: the site is drawn under s.mu, so a draw serializes every
+	// concurrent decision for its cost. Draw it before taking the lock, or
+	// cache it per call, when a site's cost shows in a profile.
+	var names []string
+	drawn := false
+	siteNames := func() []string {
+		if !drawn {
+			// A nil site, like one that returns no names, names no call site.
+			if site != nil {
+				names = site()
+			}
+			drawn = true
+		}
+		return names
+	}
 
 	var chosen *FaultAction
 	for i := range s.rules {
 		r := &s.rules[i]
 		if !Match(r.Op, op) || !Match(r.Key, key) {
 			continue
+		}
+
+		if r.Caller != "" {
+			matched := false
+			for _, name := range siteNames() {
+				if Match(r.Caller, name) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
 		}
 
 		r.calls++
@@ -168,8 +236,20 @@ func (s *Schedule) decide(op, key string) FaultAction {
 	if chosen == nil {
 		return FaultAction{}
 	}
+	s.acted = true
 
 	return *chosen
+}
+
+// Fired reports whether the schedule has acted on any call: some rule has
+// fired at least once, a call several rules fire on counting once. It lets a
+// row tell an arm that fired from one that answered no call. An action with a
+// delay counts when the schedule decides it, before the delay is waited out.
+func (s *Schedule) Fired() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.acted
 }
 
 // Match reports whether name matches pattern, byte by byte: a '*' in pattern

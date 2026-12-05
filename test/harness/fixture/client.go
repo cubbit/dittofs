@@ -37,6 +37,10 @@ type clients struct {
 	userSSHConfig string
 }
 
+// nfsProgram is NFS's ONC RPC program number (RFC 1813), which rpcinfo asks
+// the server for.
+const nfsProgram = "100003"
+
 // currentUser is the user dt runs as; the tests replace it.
 var currentUser = user.Current
 
@@ -48,7 +52,7 @@ var clientWaits = [2]time.Duration{10 * time.Second, 500 * time.Millisecond}
 func (c *clients) name(i int) string { return c.bridge + "-" + strconv.Itoa(i) }
 func (c *clients) addr(i int) string { return c.subnet + "." + strconv.Itoa(i+1) }
 
-// server is the host's address on the bridge, {server} from a client.
+// server is the host's address on the bridge, each client's route out.
 func (c *clients) server() string { return c.subnet + ".1" }
 
 // in is argv run as root in client i's namespaces, in directory wd when it
@@ -82,13 +86,13 @@ func (c *clients) asUser(argv []string, dir string, env []string) ([]string, err
 	return c.in(1, dir, append(append(who, env...), argv...)...), nil
 }
 
-// upClients sets up n namespaced clients, which reach the server on port at
-// the bridge's address, and with two, the second one's sshd, which the user dt
+// upClients sets up n namespaced clients, which reach the server's NFS at
+// server:port through the bridge, and with two, the second one's sshd, which the user dt
 // runs as reaches from the first with a key of the fixture's own; its output
 // goes to sshd-client2.log in logs. It first removes the clients of a dt that
 // died without removing them. On an error, what was set up stays for down to
 // remove.
-func upClients(ctx context.Context, n, port int, logs string, out io.Writer) (*clients, error) {
+func upClients(ctx context.Context, n int, server string, port int, logs string, out io.Writer) (*clients, error) {
 	c := &clients{n: n, out: out}
 	var err error
 	// decision: the directory is under /tmp, not the temporary directory the
@@ -161,8 +165,8 @@ func upClients(ctx context.Context, n, port int, logs string, out io.Writer) (*c
 		if err := c.identify(ctx, i); err != nil {
 			return c, err
 		}
-		if err := c.retry(ctx, c.in(i, "", "rpcinfo", "-n", strconv.Itoa(port), "-t", c.server(), "100003")); err != nil {
-			return c, fmt.Errorf("client %s doesn't reach the server's NFS at %s:%d: %w", c.name(i), c.server(), port, err)
+		if err := c.retry(ctx, c.in(i, "", "rpcinfo", "-n", strconv.Itoa(port), "-t", server, nfsProgram)); err != nil {
+			return c, fmt.Errorf("client %s doesn't reach the server's NFS at %s:%d: %w", c.name(i), server, port, err)
 		}
 	}
 	if n == 2 {

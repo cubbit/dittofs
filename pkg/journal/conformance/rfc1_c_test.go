@@ -1490,14 +1490,53 @@ func TestRFC1C_CloneTargetSurvivesCrash(t *testing.T) {
 // they describe still read missing before and after a reopen, and the
 // failed segment never gains the seal marker its re-appended records would
 // have needed to be read back from it.
+// probePairOnStream returns two distinct file IDs whose first records the
+// journal placed on one stream, discovered as the placement names it: a
+// small record written far past the test's span places the file, and its
+// sync's mark names the stream. Sequential probes spread as each record
+// takes its room from the stream before it, so pairs sit two candidates apart.
+func probePairOnStream(t *testing.T, h *journal.Handle) (journal.FileID, journal.FileID) {
+	t.Helper()
+
+	// The probe record sits far past any span the test writes, mirroring the
+	// placed rows' own probe offset.
+	const probeOff = 1 << 40
+
+	first, second := journal.FileID{}, journal.FileID{}
+	zero := journal.FileID{}
+	seen := make(map[uint32]int) // a stream's first candidate: its index
+	for i := 0; i < 64 && second == zero; i++ {
+		id := journaltest.File(i)
+		write(t, h, id, probeOff, make([]byte, 64))
+		marks, err := h.Sync(t.Context(), id)
+		if err != nil {
+			t.Fatalf("sync candidate %d's probe: %v", i, err)
+		}
+		if len(marks) != 1 {
+			t.Fatalf("candidate %d's probe sync returned %d marks, want the one stream its record holds", i, len(marks))
+		}
+		no := marks[0].Stream
+		if j, ok := seen[no]; !ok {
+			seen[no] = i
+		} else if first == zero {
+			first, second = journaltest.File(j), id
+		}
+	}
+	if second == zero {
+		t.Fatalf("no two probe candidates met on one stream")
+	}
+	return first, second
+}
+
 func TestRFC1C_HeaderOnlyRecordsReappended(t *testing.T) {
 	f := journaltest.New(t)
 	h := f.Share(0)
-	// A and B share one append stream — both drawn from it by the journal's
-	// own hash — so the release record lands in the segment beside A's
-	// extent and one failed window can hold both records.
-	two := journaltest.FilesOnStream(2, 2, 0)
-	aid, bid := two[0], two[1]
+	// A and B share one append stream, placed so by the journal's own
+	// placement: a record written to each candidate names its stream through
+	// its sync's mark, and the first pair that met on one stream serves, so
+	// the release record lands in the segment beside A's extent and one
+	// failed window can hold both records.
+	aid, bid := probePairOnStream(t, h)
 	const size = 64 << 10
 
 	// A's file: write and sync, so the truncate has synced bytes below it.

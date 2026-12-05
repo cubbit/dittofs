@@ -21,6 +21,7 @@ import (
 	"github.com/cubbit/dittofs/internal/node/api/auth"
 	"github.com/cubbit/dittofs/internal/node/content"
 	"github.com/cubbit/dittofs/internal/sidecar"
+	"github.com/cubbit/dittofs/internal/sidecar/rpcbind"
 	"github.com/cubbit/dittofs/internal/tlsconfig"
 	"github.com/cubbit/dittofs/internal/vfs"
 	"github.com/cubbit/dittofs/pkg/adapter"
@@ -371,7 +372,7 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 	steps[string(apiv1.OpNTHashDelete)] = stepRow{run: n.identity.NTHashDeleteStep, progress: n.identity.NTHashDeleteProgress}
 	n.runner = newRunner(n.meta.ControlPlane(), cfg.Clock, cfg.Bootstrap.Node.ID, cfg.Logger, steps)
 	n.watchdog = monitor.NewWatchdog(cfg.Clock)
-	n.sidecars = sidecar.New()
+	n.sidecars = sidecar.New(rpcbind.New(cfg.Bootstrap.Sidecars.RPCBind.Socket))
 	inst, err := n.meta.Installation(context.Background())
 	if err != nil {
 		return nil, fmt.Errorf("node: %w", err)

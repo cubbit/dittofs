@@ -96,15 +96,17 @@ func TestRFC1B_RecordsWithoutBytesAtTheLimit_Admission(t *testing.T) {
 // admitted beside it.
 func TestEdge_RecordsWithoutBytesAtMaximum(t *testing.T) {
 	c, seam, s, f := atTheLimit(t)
-	if err := seam.Schedule(kit.Failing(kit.OpWrite, "*", 0, syscall.ENOSPC)); err != nil {
+	// The rule's Caller scopes its refusal to the content write this row
+	// itself makes: Core.WriteAt is on the stack of that write alone, never
+	// of an idle seal's marker or a spare refill's zero-fill, so the fault
+	// stays armed to the row's own write path and no background write
+	// consumes it.
+	rule := kit.Failing(kit.OpWrite, "*", 0, syscall.ENOSPC)
+	rule.Caller = "*datapath.(*Core).WriteAt*"
+	if err := seam.Schedule(rule); err != nil {
 		t.Fatalf("Schedule: %v", err)
 	}
 	_, err := c.WriteAt(context.Background(), s, f, 1<<20, make([]byte, roomAfter(recordBytes(1))+1), 1)
-	// The fault dies with the refused write it exists for: left armed, a
-	// background write — an idle seal's marker, a refill's zero-fill — can
-	// fail a second segment after it, latching the stream's read-only
-	// verdict before the admission the row must find still open.
-	seam.SetFault(nil)
 	if !errors.Is(err, syscall.ENOSPC) || errors.Is(err, core.ErrNoSpace) {
 		t.Fatalf("the write = %v, want the device's ENOSPC and not ErrNoSpace", err)
 	}

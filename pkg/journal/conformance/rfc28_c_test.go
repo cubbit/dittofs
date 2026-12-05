@@ -457,10 +457,16 @@ func TestRFC28C_Rebuild(t *testing.T) {
 // the generation raised, the file is told once by its Sync, and the file is
 // not wedged, a later Sync of it reporting nothing.
 func TestRFC28C_AFailedWindowAtTheMaximumIsFailedWhole(t *testing.T) {
+	// The fill runs through the casualty file itself, so the record the
+	// failed window costs shares its placement: a second file's first
+	// interest takes the other stream — the only stream with room a
+	// never-taken one reads — and there is no spare for its segment at the
+	// maximum, when the row's premise needs the record in the filled
+	// stream's own active tail.
 	g := journaltest.NewUnwatched(t)
-	filled := fillUntilRefused(t, g, []int{1}, 2, 256<<10)
+	filled := fillUntilRefused(t, g, []int{0}, 0, 256<<10)
 	for _, w := range filled {
-		syncFiles(t, g.Share(1), w.id)
+		syncFiles(t, g.Share(0), w.id)
 	}
 	if s := g.J.Stats(); s.UsedBytes != s.MaxBytes {
 		t.Fatalf("UsedBytes = %d of the maximum %d, want the journal refusing at exactly it", s.UsedBytes, s.MaxBytes)
@@ -469,7 +475,10 @@ func TestRFC28C_AFailedWindowAtTheMaximumIsFailedWhole(t *testing.T) {
 	// The record lands in the active segment's free tail: the only place a
 	// write still fits at the maximum, and a place a failed sync leaves
 	// stranded behind a segment whose resolution needs a new one.
-	r := writeRec(t, g, 0, 0, 4<<20, 64<<10)
+	// The record sits far past every extent the fill wrote, so its offset
+	// belongs to the record alone and a whole-window loss leaves it missing
+	// rather than falling back to the superseded bytes of the fill below.
+	r := writeRec(t, g, 0, 0, 1<<40, 64<<10)
 	before := g.J.Stats().LossGeneration
 	g.FailNext(kit.OpSync, "*.seg", 1)
 	synced := make(chan error, 1)
@@ -2016,24 +2025,6 @@ func writeUntilRefused(t *testing.T, f *journaltest.Fixture, from int64) error {
 	return nil
 }
 
-// wantOnlySpare fails the test unless the pool holds the spare name alone.
-//
-// decision: a leg that crashes with the pool empty but for a recycled
-// segment, and then needs the next roll to take that segment, depends on the
-// open making no spare for a short pool, which RFC 28 section 2.2 reads
-// as: a new spare is made at Init, when the maximum is raised, or when no
-// full-size retired segment is to hand. No design that
-// drives the take through the seam alone avoids that dependence, so a
-// journal that refills the pool at open fails here, named, and the rule is
-// a question for the RFC's owner.
-func wantOnlySpare(t *testing.T, f *journaltest.Fixture, name string) {
-	t.Helper()
-
-	if got := spareNames(t, f); len(got) != 1 || got[0] != name {
-		t.Fatalf("precondition: the pool holds %v after the open, want the re-adopted %s alone: the open made spares for a short pool", got, name)
-	}
-}
-
 // wantReadoptedClean fails the test unless nothing of segment seg's old
 // life is attached, the open re-adopted the recycled file as a spare — it
 // stays among the pool's, for the open also fills its stock ("the stock a
@@ -2181,6 +2172,11 @@ func TestRFC28C_RetiredSegmentsAreRecycled(t *testing.T) {
 	syncFiles(t, g.Share(0), recs[0].id)
 	g.Reopen()
 	releaseRecs(t, g, recs)
+	// The open re-adopts the spares on disk and refills behind them, and the
+	// marks releaseRecs writes can roll the stream and take another. Both
+	// refills are asynchronous: settle them, or the retirement reads a pool
+	// one short and the UsedBytes check below races the replacement's landing.
+	g.WaitSpares()
 	used := g.J.Stats().UsedBytes
 	if r := retire(t, g, seg); r.recycled {
 		t.Fatalf("segment %d was recycled as %s with the pool at its target, want it unlinked", seg, r.name)
@@ -2199,6 +2195,10 @@ func TestRFC28C_RetiredSegmentsAreRecycled(t *testing.T) {
 	awaitSpare(t, k, held.Release)
 	k.Reopen()
 	releaseRecs(t, k, recs)
+	// As above: the open's refill and the take releaseRecs may make settle
+	// before the retirement reads the pool, so the leg's premise — the pool
+	// whole at the retirement — holds.
+	k.WaitSpares()
 	if r := retire(t, k, seg); r.recycled {
 		t.Fatalf("segment %d was recycled as %s: the pool was short at its seal and whole at its retirement", seg, r.name)
 	}
@@ -2558,10 +2558,28 @@ func TestRFC28C_RecycledSegmentsOldCatalogIsNeverRead(t *testing.T) {
 		recs = append(recs, writeSynced(t, g, 0, 2, rc.first.extent.Off+int64(n+1)*size, size))
 	}
 	unreclaimed, info = g.J.Stats().UnreclaimedBytes, ownedSegment(t, g, rc.id)
+	// Every unsealed segment holding records ends in a torn tail the open
+	// cuts: the recycled one past its new records, and each other stream's
+	// active segment past its own. One that a stream took and wrote nothing
+	// into holds no record the open could cut below, and the open leaves it
+	// to the spares. The recycled segment must be among the cut ones, and
+	// its old life must add no tail of its own.
+	var unsealed uint64
+	recycledUnsealed := false
+	for _, si := range g.J.Inspect().Segments() {
+		if si.Sealed || !slices.ContainsFunc(durable(t, g, segmentName(si.ID))[raw.SegmentHeaderSize:], func(b byte) bool { return b != 0 }) {
+			continue
+		}
+		unsealed++
+		recycledUnsealed = recycledUnsealed || si.ID == rc.id
+	}
+	if !recycledUnsealed {
+		t.Fatalf("precondition: the recycled segment %d is sealed before the crash, want it the active segment of its stream", rc.id)
+	}
 	g.Crash()
 	wantNewLifeOnly(t, g, rc, recs, unreclaimed, info)
-	if got := g.J.Stats().Counters.TornTails; got != 1 {
-		t.Fatalf("TornTails = %d after a crash left the old life's bytes past the new records, want 1", got)
+	if got := g.J.Stats().Counters.TornTails; got != unsealed {
+		t.Fatalf("TornTails = %d after a crash left the old life's bytes past the new records, want %d, one per unsealed segment holding records", got, unsealed)
 	}
 	if got := int64(len(durable(t, g, rc.name))); got >= rc.marker {
 		t.Fatalf("the recycled segment is %d bytes after recovery, want it cut below the old seal marker at %d", got, rc.marker)
@@ -2727,24 +2745,27 @@ func TestRFC28C_StaleExtent(t *testing.T) {
 	const size = 64 << 10
 
 	// A and its offloaded record in segment 1, with file 2's records
-	// filling it to the roll; a copy of it taken once sealed.
+	// filling it to the roll; a copy of it taken once sealed. A first
+	// interest takes the stream with the most room, so the other file's
+	// record, four times A's size and written before file 2's first, leaves
+	// A's stream the roomier and file 2 and file 4 after it join A there.
 	a := writeSynced(t, f, 0, 0, 0, size)
 	mark(t, h, a.id, a.extent, a.version)
 	syncFiles(t, h, a.id)
 	seg1 := entryAt(t, f, id, 0).Location.Segment
+	other := writeSynced(t, f, 1, 1, 0, 4*size)
 	fill1, first := fillSegment(t, f, 0, 2, size)
 	if first != seg1 {
 		t.Fatalf("file 2's records landed in segment %d, want A's segment %d filled to the roll", first, seg1)
 	}
-	other := writeSynced(t, f, 1, 1, 0, size)
 	syncFiles(t, h, journaltest.File(2))
 	copied := durable(t, f, segmentName(seg1))
 
 	// B over A in segment 2, with its offloaded and release records, and
 	// file 4's records filling it to the roll, so everything that outranks
-	// A goes with that segment. File 4 maps to A's stream as file 2 does;
-	// file 3 maps to the other, whose records would leave segment 2 active,
-	// where no repack reaches it.
+	// A goes with that segment. File 4's first interest takes the
+	// stream with the most room: A's, whose segment 2 holds only B's record
+	// while the other stream's holds four times A's.
 	b := writeSynced(t, f, 0, 0, 0, size)
 	seg2 := entryAt(t, f, id, 0).Location.Segment
 	if seg2 == seg1 {

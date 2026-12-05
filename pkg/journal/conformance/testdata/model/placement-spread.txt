@@ -1,0 +1,18 @@
+# Two files created one after another spread over two streams and stay held
+# to the sequence's end; a third file's writes roll its stream's segments,
+# and deleting it frees the segments its records held, so no live record
+# keeps a stream the sequence reached off the table.
+write s=0 f=0 len=64 b=1
+sync
+write s=0 f=1 len=64 b=2
+sync
+write s=0 f=2 len=1024 b=3
+write s=0 f=2 off=1024 len=1024 b=4
+write s=0 f=2 off=2048 len=1024 b=5
+sync
+delete s=0 f=2
+settle
+repack
+reopen
+read s=0 f=1 len=64
+read s=0 f=0 len=64

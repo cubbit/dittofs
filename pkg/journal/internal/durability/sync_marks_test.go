@@ -114,13 +114,7 @@ func (r *rig) wantMark(t *testing.T, what string, m core.SyncMark, loc segment.L
 func filesOnEachStream(t *testing.T, r *rig) (core.FileID, core.FileID) {
 	t.Helper()
 	f := file(1)
-	for b := byte(2); b != 0; b++ {
-		if g := file(b); r.streams.IndexFor(g) != r.streams.IndexFor(f) {
-			return f, g
-		}
-	}
-	t.Fatal("no file lands on a stream other than the first file's")
-	return f, f
+	return f, r.fileOn(t, int(^r.streams.IndexFor(f)&1))
 }
 
 // TestSyncReturnsAMarkPerStreamCoveringTheNewestNamedRecord covers: two files

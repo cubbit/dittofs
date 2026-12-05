@@ -289,6 +289,15 @@ func headroomSpares(t *testing.T, f *journaltest.Fixture) int {
 func TestEveryStreamRollsIntoTheHeadroomAtTheMaximum(t *testing.T) {
 	f := journaltest.NewWith(t, func(s *journal.Settings) { s.Streams = headroomStreams })
 	h := f.Share(0)
+	// Every removal's record must roll on its own stream, so each file
+	// names one before the journal fills: the sixteen placed one after
+	// another alternate across the four streams' fullest rooms, and the
+	// removals below meet one active segment to roll per stream.
+	for k := range 4 * headroomStreams {
+		if _, err := h.WriteAt(t.Context(), journaltest.File(100+k), 0, []byte("a name for a stream"), 0); err != nil {
+			t.Fatalf("file %d's naming record: %v", 100+k, err)
+		}
+	}
 	fillToMaximum(t, h, journaltest.File(0))
 	// Files enough to land on every stream: each fills its stream's tail
 	// until a write is refused at the maximum, so the removals below roll.

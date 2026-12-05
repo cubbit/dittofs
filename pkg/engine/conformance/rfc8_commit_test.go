@@ -90,8 +90,12 @@ func TestRFC8A_StalledStore(t *testing.T) {
 // transactions for each file a chmod made conflict.
 func TestRFC8A_GroupCommit(t *testing.T) {
 	// The writers flush until the storm has split batches often enough to
-	// show the split's cost, at most rounds times each.
-	const rounds, splitsWanted, deadline = 200, 32, 2 * time.Second
+	// show the split's cost. How many flushes that takes depends on how often
+	// a chmod lands inside a flush's window, which a host's speed sets, so
+	// the writers are bounded by budget rather than by a count of rounds: no
+	// clock can be injected into how the scheduler interleaves them, and
+	// reaching budget short of splitsWanted is the assertion's failure.
+	const splitsWanted, deadline, budget = 32, 2 * time.Second, time.Minute
 	f := enginetest.New(t)
 	type file struct {
 		h  entity.Handle
@@ -130,12 +134,14 @@ func TestRFC8A_GroupCommit(t *testing.T) {
 			}
 		}
 	}()
+	giveUp, stopGivingUp := context.WithTimeout(t.Context(), budget)
+	defer stopGivingUp()
 	var flushes sync.WaitGroup
 	for _, fl := range files {
 		flushes.Add(1)
 		go func() {
 			defer flushes.Done()
-			for n := 0; n < rounds && f.E.Stats().GroupCommitSplits-before < splitsWanted; n++ {
+			for n := 0; giveUp.Err() == nil && f.E.Stats().GroupCommitSplits-before < splitsWanted; n++ {
 				write(t, f, fl.id, 0, []byte(fmt.Sprintf("overwrite%d", n%10)))
 				ctx, cancel := context.WithTimeout(t.Context(), deadline)
 				_, _, err := f.E.Commit(ctx, f.Share.ID, fl.id, 0, 10)

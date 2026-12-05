@@ -798,17 +798,33 @@ func TestAFailedApplyKeepsTheHeldVersion(t *testing.T) {
 	c.mu.Unlock()
 
 	// The failed applies left reconcile on its backoff, whose wait only the
-	// node's clock releases: wake it, as a write does, and await the pass the
-	// wake handed it end, so the status turns that follow carry what it
-	// applied, never the scan outrunning the pass's last write.
-	moved := h.Node().Moved()
-	h.Node().Wake()
+	// node's clock releases: wake it, as a write does, until a pass ends with
+	// the row no longer refused. One wake is not enough: a pass already
+	// running when fail was cleared may have resolved under it, and it ends
+	// the first Moved, refusal and all, before the pass the wake released
+	// starts.
+	row := entity.SettingRef(installationScope, "pass.token")
+	deadline := time.Now().Add(30 * time.Second)
 
-	select {
-	case <-moved:
-	case <-time.After(30 * time.Second):
-		t.Fatal("no reconcile pass ended within 30 s of the wake with the refusal cleared")
+	for hasRef(rowsOf(h.Node().Refused()), row) {
+		if time.Now().After(deadline) {
+			t.Fatalf("refused records 30 s after the refusal was cleared: got %s, want %s gone",
+				describe(h.Node().Refused()), row)
+		}
+
+		moved := h.Node().Moved()
+		h.Node().Wake()
+
+		select {
+		case <-moved:
+		case <-time.After(30 * time.Second):
+			t.Fatal("no reconcile pass ended within 30 s of the wake with the refusal cleared")
+		}
 	}
+
+	// The turns the earlier advances released still carry the refusal: drop
+	// them, so the ten turns below are all taken after the apply passed.
+	drain(ch)
 
 	turnAt(t, h, ch, "the status once the apply passes", func(tr statusTurn) bool {
 		got, reported := statusSecretOf(tr.s, ref)

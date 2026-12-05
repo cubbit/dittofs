@@ -32,6 +32,11 @@ import (
 	"github.com/google/uuid"
 )
 
+// noRPCBind is the rpcbind socket the node is given: a path that never
+// exists, so its rpcbind registration finds no rpcbind and leaves the host's
+// alone.
+const noRPCBind = "/nonexistent/rpcbind.sock"
+
 // childEnv, when set, makes TestStartChild run dfs with the arguments it
 // holds, one per line, as the dfs binary's main would.
 const childEnv = "DFS_START_CHILD_ARGS"
@@ -335,7 +340,10 @@ metrics:
   listen: '127.0.0.1:0'
 adapters:
   listen: ['127.0.0.1']
-`, cmp.Or(b.api, "127.0.0.1:0"))
+sidecars:
+  rpcbind:
+    socket: '%s'
+`, cmp.Or(b.api, "127.0.0.1:0"), noRPCBind)
 	path := filepath.Join(dir, "config.yaml")
 	if err := os.WriteFile(path, []byte(body.String()), 0o600); err != nil {
 		t.Fatal(err)

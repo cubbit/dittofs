@@ -80,6 +80,9 @@ umask 077
 # installation and dies with $WORK when the run cleans it.
 printf '%s' "$PW" > "$WORK/state/admin-password"
 printf 'username=admin\npassword=%s\n' "$PW" > "$WORK/state/cifs-credentials"
+# No sidecars.rpcbind.socket: the server runs in its own namespace over a private /run, so
+# the default /run/rpcbind.sock is that namespace's own rpcbind, which it must register with
+# for the clients to find its NLM; the host's rpcbind is never reached.
 cat > "$WORK/config.yaml" <<CFG
 logging: {level: info, format: text, output: stdout}
 metadata:

@@ -18,26 +18,31 @@ import (
 // counts one spare per stream. A device that cannot make that many refuses
 // the open before any record lands, and never parks it.
 
-// Two files the fixture's two streams hash apart: fileOf(7) appends on one
-// stream and fileOf(8) on the other. The landing row checks the premise
-// against the opened journal's own stream choice; the refusing row plants
-// the same pair.
+// Two files the planted segments name on the fixture's two streams: fileOf(7)
+// appends on the stream one planted segment's header names, fileOf(8) on the
+// other's. The landing row checks the premise against the opened journal's
+// own stream choice; the refusing row plants the same pair.
 var twoStreamFiles = [2]byte{7, 8}
 
-// plantTwoStreamDrops plants one sealed segment holding, for each of the two
-// files, an older record and a newer one whose header is rotted: one corrupt
-// drop per stream for the open's loss pass to answer.
+// plantTwoStreamDrops plants two sealed segments — one per append stream,
+// each header naming the stream that took it as a running journal's segment
+// files do — holding, for each of the two files, an older record and a newer
+// one whose header is rotted: one corrupt drop per stream for the open's loss
+// pass to answer, and a stream for each file the open's own placement derives
+// from the records.
 func plantTwoStreamDrops(t *testing.T, f *assembledJournal, id core.SegmentID) {
 	t.Helper()
 	a, b := fileOf(twoStreamFiles[0]), fileOf(twoStreamFiles[1])
-	offs := plantSealedAt(t, f.seam, f.id, id,
+	offsA := plantSealedStreamAt(t, f.seam, f.id, id, 0,
 		plantRecord(1, ownerTag, a, 10, 10, 0, 32),
 		plantRecord(1, ownerTag, a, 11, 11, 0, 32),
+	)
+	offsB := plantSealedStreamAt(t, f.seam, f.id, id+1, 1,
 		plantRecord(1, ownerTag, b, 12, 12, 0, 32),
 		plantRecord(1, ownerTag, b, 13, 13, 0, 32),
 	)
-	f.rotHeader(t, format.SegmentName(id), int64(offs[1]))
-	f.rotHeader(t, format.SegmentName(id), int64(offs[3]))
+	f.rotHeader(t, format.SegmentName(id), int64(offsA[1]))
+	f.rotHeader(t, format.SegmentName(id+1), int64(offsB[1]))
 }
 
 // openAnswer runs the public Open in the background and answers what it

@@ -19,6 +19,7 @@ type SegmentHeader struct {
 	Identity    [16]byte
 	ID          uint64 // the segment's id, the one in its file name
 	Predecessor uint64 // the id of the segment its stream sealed before it, or 0 for none
+	Stream      uint32 // the append stream that opened it, as the journal's own headers carry it
 }
 
 // Bytes returns the header's 48 bytes.
@@ -32,6 +33,7 @@ func (h SegmentHeader) Bytes() []byte {
 	copy(b[8:24], h.Identity[:])
 	binary.LittleEndian.PutUint64(b[24:32], h.ID)
 	binary.LittleEndian.PutUint64(b[32:40], h.Predecessor)
+	binary.LittleEndian.PutUint32(b[40:44], h.Stream)
 	binary.LittleEndian.PutUint32(b[44:48], crc32c(b[0:44]))
 	return b
 }

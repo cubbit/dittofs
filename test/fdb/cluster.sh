@@ -174,6 +174,7 @@ smoke() {
     echo "smoke: journal directory $blocks is on $(findmnt -no FSTYPE,OPTIONS -T "$blocks")"
     mkdir -p "$conf"
     cp "$DATA/fdb.cluster" "$conf/fdb.cluster"
+    # An rpcbind socket that never exists: the smoke run registers nothing with a host's rpcbind.
     cat >"$conf/config.yaml" <<EOF
 logging:
   output: stderr
@@ -196,6 +197,9 @@ metrics:
   listen: '127.0.0.1:0'
 adapters:
   listen: ['127.0.0.1']
+sidecars:
+  rpcbind:
+    socket: /nonexistent/rpcbind.sock
 EOF
     chmod 0755 "$conf"
     chmod 0644 "$conf"/*
