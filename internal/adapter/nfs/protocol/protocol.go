@@ -3,6 +3,7 @@ package protocol
 import (
 	"context"
 	"crypto/tls"
+	"log/slog"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
@@ -36,6 +37,7 @@ type Protocol struct {
 	svc     vfs.Service                    // what an INIT signs in through
 	dgram   bool                           // a UDP listener's: no cache, no RPCSEC_GSS, a program not served answered nothing
 	tls     func(settings.TLS) *tls.Config // the configuration a snapshot's TLS names, nil where none is loaded
+	log     *slog.Logger                   // where a connection's drops are written; discards unless Logger set one
 }
 
 // Option changes how New builds the protocol.
@@ -68,6 +70,17 @@ func SignIn(svc vfs.Service) Option {
 	return func(p *Protocol) { p.svc = svc }
 }
 
+// Logger sets where the protocol writes its log, which discards when log is
+// nil: a back channel reply it drops is reported at Debug with the session and
+// the XID, never the connection's address.
+func Logger(log *slog.Logger) Option {
+	return func(p *Protocol) {
+		if log != nil {
+			p.log = log
+		}
+	}
+}
+
 // Datagram makes the protocol a UDP listener's (RFC 21 section 2.2): no
 // duplicate-request cache, which holds NFSv3's and NFSv4.0's replies alone; no
 // RPCSEC_GSS stage, contexts or control procedures, so an RPCSEC_GSS call is
@@ -92,7 +105,10 @@ func Datagram() Option {
 // c for their idle time and their tickets' ends; with no such budget every
 // context's charge is refused.
 func New(t Tables, b *resources.Budgets, reg *Sessions, c Clock, opts ...Option) *Protocol {
-	p := &Protocol{tables: t, errs: newErrors(), reg: reg, limit: replayBytes, maxGSS: gssMaxContexts}
+	p := &Protocol{
+		tables: t, errs: newErrors(), reg: reg, limit: replayBytes, maxGSS: gssMaxContexts,
+		log: slog.New(slog.DiscardHandler),
+	}
 	for _, o := range opts {
 		o(p)
 	}
@@ -130,7 +146,7 @@ func (p *Protocol) Framer() core.Framer { return framer{} }
 // core's defaults; the replay stage is built over the connection's own
 // address and the shared cache, so one cache answers every connection.
 func (p *Protocol) NewConn(c *core.Conn) core.Stages {
-	s := &stage{errs: p.errs, conn: c, sessions: p.reg, control: p.control, dgram: p.dgram}
+	s := &stage{errs: p.errs, conn: c, sessions: p.reg, control: p.control, dgram: p.dgram, log: p.log}
 	if c != nil {
 		snap := c.Settings().(settings.NFS)
 		s.served = newServed(snap.Versions, p.tables)
