@@ -3,6 +3,7 @@
 package rpcbind_test
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/internal/sidecar/rpcbind"
@@ -21,6 +23,11 @@ import (
 
 // hostSocket is the host rpcbind's local socket.
 const hostSocket = "/run/rpcbind.sock"
+
+// stallBound bounds each exchange the test has with rpcbind, a call over a
+// socket or one rpcinfo run, so a stalled rpcbind fails the step that waited
+// on it rather than the whole test's timeout.
+const stallBound = 10 * time.Second
 
 // Program numbers from RFC 5531's transient range, which no host service
 // registers, under which the test registers MOUNT, NLM and NSM.
@@ -121,6 +128,9 @@ func call(t *testing.T, network, addr string, vers, proc uint32, args []byte) ([
 		return nil, err
 	}
 	defer func() { _ = nc.Close() }()
+	if err := nc.SetDeadline(time.Now().Add(stallBound)); err != nil {
+		return nil, err
+	}
 	stream := network != "udp"
 	msg := wire.AppendCall(nil, 1, rpcbProg, vers, proc, wire.Auth{Flavour: wire.AuthNone}, wire.Auth{Flavour: wire.AuthNone})
 	msg = append(msg, args...)
@@ -338,11 +348,16 @@ func TestSyncAgainstTheHostRPCBind(t *testing.T) {
 // 2, which shows no tcp6 or udp6.
 func checkRPCInfo(t *testing.T) {
 	t.Helper()
-	out, err := exec.Command("rpcinfo", "-s").Output()
+	ctx, cancel := context.WithTimeout(t.Context(), stallBound)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "rpcinfo", "-s").Output()
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
 			err = fmt.Errorf("%w: %s", err, exit.Stderr)
+		}
+		if ctx.Err() != nil {
+			err = fmt.Errorf("%w (%v)", err, ctx.Err())
 		}
 		t.Errorf("rpcinfo -s: %v", err)
 		return

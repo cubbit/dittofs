@@ -33,6 +33,7 @@ const (
 	procSet   = 1      // RPCBPROC_SET
 	procUnset = 2      // RPCBPROC_UNSET
 	procDump  = 4      // RPCBPROC_DUMP
+	accepted  = 1      // a SET's or UNSET's bool result when rpcbind made the change
 )
 
 // XDR's widths, as the rpcb structure and the DUMP reply's list use them.
@@ -67,9 +68,26 @@ var defaultPrograms = []program{
 	{service: "nsm", prog: 100024, vers: 1},
 }
 
+// The address families a mapping is registered for, as indexes of a netids
+// entry.
+const (
+	famIPv4  = iota // a netid of IPv4 addresses
+	famIPv6         // a netid of IPv6 addresses
+	families        // how many families a network is registered on
+)
+
 // netids are the networks a mapping is registered on, by a Socket's network
 // and the address family bound.
-var netids = map[string][2]string{"tcp": {"tcp", "tcp6"}, "udp": {"udp", "udp6"}}
+var netids = map[string][families]string{"tcp": {famIPv4: "tcp", famIPv6: "tcp6"}, "udp": {famIPv4: "udp", famIPv6: "udp6"}}
+
+// registrable is every netid a mapping is registered on, from netids.
+var registrable = func() []string {
+	var all []string
+	for _, ids := range netids {
+		all = append(all, ids[:]...)
+	}
+	return all
+}()
 
 // Sidecar registers the NFS auxiliary services with the host's rpcbind
 // through the local socket at socket.
@@ -198,6 +216,11 @@ func (m rpcb) key() key { return key{m.prog, m.vers, m.netid} }
 // and address family its service is bound on, at the port bound, with the
 // family's unspecified address as the universal address.
 //
+// decision: a listener on :: registers only the IPv6 netid, since the
+// adapter binds each address on its family's network, tcp6 or udp6, which
+// sets IPV6_V6ONLY: an IPv4 client cannot reach it. Register the IPv4 netid
+// too if the adapter ever binds :: as one dual-stack socket.
+//
 // ponytail: one universal address per netid, whatever Addrs holds, since
 // rpcbind keys a mapping by program, version and network and a client asks
 // for a port. Register per address if a client is seen to need it.
@@ -206,18 +229,18 @@ func wanted(programs []program, serving []adapter.Serving) ([]rpcb, ports) {
 	at := ports{}
 	for _, sv := range serving {
 		for _, p := range programs {
-			for _, network := range []string{"tcp", "udp"} {
+			for _, network := range slices.Sorted(maps.Keys(netids)) {
 				addrs := slices.Clone(sv.Listeners[adapter.Socket{Service: p.service, Network: network}])
 				slices.SortFunc(addrs, netip.AddrPort.Compare)
-				var done [2]bool
+				var done [families]bool
 				for _, ap := range addrs {
 					if at[p.prog] == nil {
 						at[p.prog] = map[uint16]bool{}
 					}
 					at[p.prog][ap.Port()] = true
-					fam, unspec := 0, netip.IPv4Unspecified()
+					fam, unspec := famIPv4, netip.IPv4Unspecified()
 					if !ap.Addr().Unmap().Is4() {
-						fam, unspec = 1, netip.IPv6Unspecified()
+						fam, unspec = famIPv6, netip.IPv6Unspecified()
 					}
 					if done[fam] {
 						continue
@@ -263,7 +286,7 @@ func plan(programs []program, table, want []rpcb, own ports) (unset, set, held [
 	matched, blocked := map[key]bool{}, map[key]bool{}
 	for _, m := range table {
 		k := m.key()
-		if !slices.Contains([]string{"tcp", "tcp6", "udp", "udp6"}, k.netid) || !managed(k) {
+		if !slices.Contains(registrable, k.netid) || !managed(k) {
 			continue
 		}
 		w, ok := wants[k]
@@ -437,7 +460,7 @@ func (c *conn) change(proc uint32, m rpcb) error {
 	if err != nil {
 		return err
 	}
-	if len(body) < xdrWord || binary.BigEndian.Uint32(body) != 1 {
+	if len(body) < xdrWord || binary.BigEndian.Uint32(body) != accepted {
 		verb := "set"
 		if proc == procUnset {
 			verb = "unset"

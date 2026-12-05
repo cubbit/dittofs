@@ -32,13 +32,13 @@ import (
 	"github.com/google/uuid"
 )
 
-// childEnv, when set, makes TestStartChild run dfs with the arguments it
-// holds, one per line, as the dfs binary's main would.
 // noRPCBind is the rpcbind socket the node is given: a path that never
 // exists, so its rpcbind registration finds no rpcbind and leaves the host's
 // alone.
 const noRPCBind = "/nonexistent/rpcbind.sock"
 
+// childEnv, when set, makes TestStartChild run dfs with the arguments it
+// holds, one per line, as the dfs binary's main would.
 const childEnv = "DFS_START_CHILD_ARGS"
 
 // signalAtEnv, when set to one of runStart's stages, makes the child send
