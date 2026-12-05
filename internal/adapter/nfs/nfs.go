@@ -163,7 +163,7 @@ func build(d adapter.Deps, s settings.NFS, w wiring) (*Server, error) {
 		Network:  "tcp",
 		Port:     s.Port,
 		Protocol: protocol.New(t, d.Budgets, h.Sessions, gssClock,
-			protocol.SignIn(d.VFS), protocol.TLSConfigs(tls.get)),
+			protocol.SignIn(d.VFS), protocol.TLSConfigs(tls.get), protocol.Logger(d.Logger)),
 	}, core.Listener{
 		// decision: NLM has no duplicate-request cache over UDP, as over TCP,
 		// so a datagram duplicated or retransmitted runs again. TEST, UNLOCK,

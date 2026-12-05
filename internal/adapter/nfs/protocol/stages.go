@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"sync/atomic"
 
@@ -143,6 +144,7 @@ type stage struct {
 	mode        tlsMode
 	cfg         *tls.Config
 	readFirst   bool
+	log         *slog.Logger // where a dropped back channel reply is written; never nil
 }
 
 // Decode reads the call at offset 0 in rec, the only one an RPC record holds:
@@ -370,7 +372,21 @@ func (s *stage) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.R
 		// ours (RFC 20 section 4.1).
 		if rep, err := wire.ParseReply(c); err == nil {
 			if ch := s.bound.issued(rep.XID); ch != nil {
-				ch.Reply(s.conn, rep)
+				if ch.Reply(s.conn, rep) {
+					return nil, nil, errNotCall
+				}
+
+				// The reply named another session, slot or sequence ID, or
+				// a call the channel no longer holds: dropped whole, and the
+				// answer its call waits for can still come. The session and
+				// XID alone: never the connection's address (RFC 25 §5.4).
+				s.log.Debug("nfs: dropped a back channel reply",
+					"session", fmt.Sprintf("%x", ch.ID), "xid", rep.XID)
+			} else {
+				// No call of this connection's outstanding calls is under
+				// the XID, so no channel and no session is known: the XID
+				// alone, never the connection's address (RFC 25 §5.4).
+				s.log.Debug("nfs: dropped a back channel reply", "xid", rep.XID)
 			}
 		}
 
