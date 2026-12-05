@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/ops/cb"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
+	"github.com/cubbit/dittofs/pkg/resources"
 )
 
 // A back channel the client offered no slot for is no working channel: no
@@ -36,7 +38,7 @@ func TestBackChannelSendOnAClosingConnectionKeepsTheCall(t *testing.T) {
 	b := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, 1, &fakeClock{})
 	one := &core.Conn{}
 
-	if !b.Bind(one, new(Bound)) {
+	if b.Bind(one, new(Bound)) != nil {
 		t.Fatal("Bind of an open connection's state said no")
 	}
 
@@ -66,13 +68,13 @@ func TestBackChannelBindAfterTheEndBindsNothing(t *testing.T) {
 	one, two := &core.Conn{}, &core.Conn{}
 	w1, w2 := new(Bound), new(Bound)
 
-	if !b.Bind(one, w1) {
+	if b.Bind(one, w1) != nil {
 		t.Fatal("Bind of an open connection's state said no")
 	}
 
 	b.unbindAll()
 
-	if b.Bind(two, w2) {
+	if b.Bind(two, w2) == nil {
 		t.Error("Bind after the session's end said yes, want no")
 	}
 
@@ -85,6 +87,73 @@ func TestBackChannelBindAfterTheEndBindsNothing(t *testing.T) {
 	}
 }
 
+// Bind answers its cases in order: a closed list and an ended channel bind
+// nothing, whether or not the channel is silent; a silent channel binds the
+// connection and answers ErrChannelSilent, so the handler skips Connect; a
+// working channel binds it with no error (RFC 21 section 3.4).
+func TestBindCasesInOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		closed bool
+		ended  bool
+		// slots is the back slots granted: none makes the channel silent.
+		slots uint32
+		want  error
+		bound bool
+	}{
+		{
+			name:   "closed list",
+			closed: true,
+			slots:  1,
+			want:   ErrBindClosed,
+		},
+		{
+			name:   "closed list on a silent channel",
+			closed: true,
+			want:   ErrBindClosed,
+		},
+		{
+			name:  "ended channel",
+			ended: true,
+			slots: 1,
+			want:  ErrBindClosed,
+		},
+		{
+			name:  "ended silent channel",
+			ended: true,
+			want:  ErrBindClosed,
+		},
+		{
+			name:  "silent channel",
+			want:  ErrChannelSilent,
+			bound: true,
+		},
+		{
+			name:  "working channel",
+			slots: 1,
+			bound: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, tc.slots, &fakeClock{})
+			if tc.ended {
+				b.unbindAll()
+			}
+
+			c, w := &core.Conn{}, new(Bound)
+			w.closed = tc.closed
+
+			if err := b.Bind(c, w); !errors.Is(err, tc.want) {
+				t.Errorf("Bind answered %v, want %v", err, tc.want)
+			}
+
+			if got := b.Has(c); got != tc.bound {
+				t.Errorf("the channel holds the connection %v, want %v", got, tc.bound)
+			}
+		})
+	}
+}
+
 // A re-send on another connection carries its own bytes: the message the
 // first connection's writer was handed keeps its XID, since that writer may
 // still be sending it while the re-send rewrites the call's XID for the new
@@ -93,7 +162,7 @@ func TestBackChannelResendLeavesTheFirstSendingsBytes(t *testing.T) {
 	b := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, 1, &fakeClock{})
 	one, two := &core.Conn{}, &core.Conn{}
 
-	if !b.Bind(one, new(Bound)) {
+	if b.Bind(one, new(Bound)) != nil {
 		t.Fatal("Bind of the first connection's state said no")
 	}
 
@@ -109,7 +178,7 @@ func TestBackChannelResendLeavesTheFirstSendingsBytes(t *testing.T) {
 	w2 := new(Bound)
 	w2.draw()
 
-	if !b.Bind(two, w2) {
+	if b.Bind(two, w2) != nil {
 		t.Fatal("Bind of the second connection's state said no")
 	}
 
@@ -136,7 +205,7 @@ func TestBackChannelFreedSlotTakenByAWaiterLeavesTheNewcomerWaiting(t *testing.T
 	b := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, 1, &fakeClock{})
 	one := &core.Conn{}
 
-	if !b.Bind(one, new(Bound)) {
+	if b.Bind(one, new(Bound)) != nil {
 		t.Fatal("Bind of the connection's state said no")
 	}
 
@@ -218,5 +287,440 @@ func TestBackChannelFreedSlotTakenByAWaiterLeavesTheNewcomerWaiting(t *testing.T
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the newcomer never ended with its context")
+	}
+}
+
+// recallOf is a CB_RECALL of the stateid whose other field starts with id.
+func recallOf(id byte) cb.Argop {
+	return cb.Argop{
+		Op:     cb.OpRecall,
+		Recall: cb.RecallArgs{Stateid: cb.Stateid{Other: [12]byte{id}}},
+	}
+}
+
+// carrying is a list of carried calls, a CB_RECALL for each id in order, all
+// first sent at the clock's start.
+func carrying(ids ...byte) *carryList {
+	l := new(carryList)
+	for _, id := range ids {
+		l.calls = append(l.calls, carriedCall{op: recallOf(id)})
+	}
+
+	return l
+}
+
+// onSlot is the id of the CB_RECALL slot idx of b holds, 0 when it holds
+// none.
+func onSlot(b *BackChannel, idx int) byte {
+	b.mu.Lock()
+
+	defer b.mu.Unlock()
+
+	if e := b.tab[idx].call; e != nil {
+		return e.op.Recall.Stateid.Other[0]
+	}
+
+	return 0
+}
+
+// carriedLeft is how many calls b's carried list holds.
+func carriedLeft(b *BackChannel) int {
+	b.carry.mu.Lock()
+
+	defer b.carry.mu.Unlock()
+
+	return len(b.carry.calls)
+}
+
+// answered is the client's answer under xid to the call on slot of b at
+// sequence ID 1: CB_SEQUENCE answered status, naming the target highest slot
+// target.
+func answered(t *testing.T, b *BackChannel, xid, slot, status, target uint32) wire.Reply {
+	t.Helper()
+
+	res := cb.CompoundRes{Res: []cb.Resop{{
+		Op: cb.OpSequence,
+		Sequence: cb.SequenceRes{
+			Status: status,
+			Ok: cb.SequenceResOk{
+				SessionID:     b.ID,
+				SequenceID:    1,
+				SlotID:        slot,
+				HighestSlot:   slot,
+				TargetHighest: target,
+			},
+		},
+	}}}
+
+	var buf resources.Buf
+	if err := res.EncodeWire(cb.Vers, &buf); err != nil {
+		t.Fatalf("encoding the answer: %v", err)
+	}
+
+	return wire.Reply{
+		XID:  xid,
+		Body: buf.B,
+	}
+}
+
+// waitingSend starts a Send of a recall on b, whose every slot is busy, and
+// returns once it waits for one: its answer comes on the channel, after the
+// cancel ends its wait if no slot reaches it.
+func waitingSend(t *testing.T, b *BackChannel) (<-chan error, context.CancelFunc) {
+	t.Helper()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	done := make(chan error, 1)
+
+	go func() {
+		done <- b.Send(ctx, []cb.Argop{recallOf(9)})
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for !b.waiting() {
+		if time.Now().After(deadline) {
+			t.Fatal("the Send never registered to wait for a slot")
+		}
+
+		runtime.Gosched()
+	}
+
+	return done, cancel
+}
+
+// wantStillWaiting fails t unless the Send whose answer comes on done got no
+// slot: ended by cancel, it answers ErrNoSlot.
+func wantStillWaiting(t *testing.T, done <-chan error, cancel context.CancelFunc) {
+	t.Helper()
+
+	cancel()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrNoSlot) {
+			t.Errorf("the waiting Send answered %v, want ErrNoSlot: a carried call goes first", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the waiting Send never ended with its context")
+	}
+}
+
+// A slot an answer frees goes to the client's oldest carried call ahead of a
+// Send already waiting for one, whatever the answer: a refusal, an answer, a
+// status that carries no result, or a re-sent call's NFS4ERR_RETRY_UNCACHED_REP;
+// the younger carried call waits for the next free slot (RFC 8881 section
+// 2.10.6.2).
+func TestFreedSlotGoesToACarriedCallFirst(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		resent bool
+		reply  func(t *testing.T, b *BackChannel, xid uint32) wire.Reply
+	}{
+		{
+			name: "refused",
+			reply: func(_ *testing.T, _ *BackChannel, xid uint32) wire.Reply {
+				return wire.Reply{
+					XID:    xid,
+					Denied: true,
+				}
+			},
+		},
+		{
+			name: "answered",
+			reply: func(t *testing.T, b *BackChannel, xid uint32) wire.Reply {
+				return answered(t, b, xid, 0, 0, 0)
+			},
+		},
+		{
+			name: "answered NFS4ERR_DELAY",
+			reply: func(t *testing.T, b *BackChannel, xid uint32) wire.Reply {
+				return answered(t, b, xid, 0, wire.NFS4ErrDelay, 0)
+			},
+		},
+		{
+			name:   "re-sent and answered NFS4ERR_RETRY_UNCACHED_REP",
+			resent: true,
+			reply: func(t *testing.T, b *BackChannel, xid uint32) wire.Reply {
+				return answered(t, b, xid, 0, wire.NFS4ErrRetryUncachedRep, 0)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, 1, &fakeClock{})
+			b.carry = carrying(7, 8)
+			on := &core.Conn{}
+
+			if b.Bind(on, new(Bound)) != nil {
+				t.Fatal("Bind of the connection's state said no")
+			}
+
+			if err := b.Send(context.Background(), []cb.Argop{recallOf(1)}); err != nil {
+				t.Fatalf("the first Send answered %v, want it sent", err)
+			}
+
+			// Unbinding the first connection with a second bound re-sends
+			// the call there.
+			if tc.resent {
+				two := &core.Conn{}
+				if b.Bind(two, new(Bound)) != nil {
+					t.Fatal("Bind of the second connection's state said no")
+				}
+
+				b.Unbind(on)
+				on = two
+			}
+
+			b.mu.Lock()
+			xid := b.tab[0].call.xid
+			b.mu.Unlock()
+
+			done, cancel := waitingSend(t, b)
+
+			if !b.Reply(on, tc.reply(t, b, xid)) {
+				t.Fatalf("Reply found no call under XID %d", xid)
+			}
+
+			if got := onSlot(b, 0); got != 7 {
+				t.Errorf("the freed slot holds recall %d, want the oldest carried recall 7", got)
+			}
+
+			if n := carriedLeft(b); n != 1 {
+				t.Errorf("the carried list holds %d calls, want 1, the younger 8", n)
+			}
+
+			wantStillWaiting(t, done, cancel)
+		})
+	}
+}
+
+// A slot the client's answer lets back after a lower target parked it goes
+// to a carried call too, as the answered slot does, so two carried calls
+// take both slots ahead of a waiting Send; while parked, no carried call is
+// put on it (RFC 8881 section 20.9.3).
+func TestSlotLetBackGoesToACarriedCallFirst(t *testing.T) {
+	b := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, 2, &fakeClock{})
+	b.carry = carrying(7, 8)
+	one := &core.Conn{}
+
+	if b.Bind(one, new(Bound)) != nil {
+		t.Fatal("Bind of the connection's state said no")
+	}
+
+	for id := range byte(2) {
+		if err := b.Send(context.Background(), []cb.Argop{recallOf(id + 1)}); err != nil {
+			t.Fatalf("Send %d answered %v, want it sent", id+1, err)
+		}
+	}
+
+	// The answer to slot 1 lowers the target to 0: slot 1 is parked.
+	if !b.Reply(one, answered(t, b, 2, 1, 0, 0)) {
+		t.Fatal("Reply found no call under XID 2")
+	}
+
+	if got, n := onSlot(b, 1), carriedLeft(b); got != 0 || n != 2 {
+		t.Fatalf("the parked slot holds recall %d with %d carried left, want none and 2", got, n)
+	}
+
+	done, cancel := waitingSend(t, b)
+
+	// The answer to slot 0 raises the target to 1: slot 1 comes back.
+	if !b.Reply(one, answered(t, b, 1, 0, 0, 1)) {
+		t.Fatal("Reply found no call under XID 1")
+	}
+
+	if s0, s1 := onSlot(b, 0), onSlot(b, 1); s0 == 0 || s1 == 0 || s0 == 9 || s1 == 9 {
+		t.Errorf("the slots hold recalls %d and %d, want the carried 7 and 8", s0, s1)
+	}
+
+	if n := carriedLeft(b); n != 0 {
+		t.Errorf("the carried list holds %d calls, want 0", n)
+	}
+
+	wantStillWaiting(t, done, cancel)
+}
+
+// A freed slot carries nothing where the channel cannot send: the answer
+// that frees it made the channel silent, or the session ended and left no
+// connection bound. The carried call stays for a live channel.
+func TestFreedSlotCarriesNothingWhereTheChannelCannotSend(t *testing.T) {
+	t.Run("silent", func(t *testing.T) {
+		b := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, 2, &fakeClock{})
+		one := &core.Conn{}
+
+		if b.Bind(one, new(Bound)) != nil {
+			t.Fatal("Bind of the connection's state said no")
+		}
+
+		for id := range byte(2) {
+			if err := b.Send(context.Background(), []cb.Argop{recallOf(id + 1)}); err != nil {
+				t.Fatalf("Send %d answered %v, want it sent", id+1, err)
+			}
+		}
+
+		b.Reply(one, wire.Reply{
+			XID:    1,
+			Denied: true,
+		})
+
+		b.carry = carrying(7)
+
+		// The second refusal in a row makes the channel silent.
+		b.Reply(one, wire.Reply{
+			XID:    2,
+			Denied: true,
+		})
+
+		if got, n := onSlot(b, 1), carriedLeft(b); got != 0 || n != 1 {
+			t.Errorf("the silent channel's slot holds recall %d with %d carried left, "+
+				"want none and 1", got, n)
+		}
+	})
+
+	t.Run("ended", func(t *testing.T) {
+		b := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, 1, &fakeClock{})
+		b.carry = carrying(7)
+		one := &core.Conn{}
+
+		if b.Bind(one, new(Bound)) != nil {
+			t.Fatal("Bind of the connection's state said no")
+		}
+
+		if err := b.Send(context.Background(), []cb.Argop{recallOf(1)}); err != nil {
+			t.Fatalf("Send answered %v, want it sent", err)
+		}
+
+		b.unbindAll()
+
+		if !b.Reply(one, wire.Reply{
+			XID:    1,
+			Denied: true,
+		}) {
+			t.Fatal("Reply found no call under XID 1")
+		}
+
+		if got, n := onSlot(b, 0), carriedLeft(b); got != 0 || n != 1 {
+			t.Errorf("the ended channel's slot holds recall %d with %d carried left, "+
+				"want none and 1", got, n)
+		}
+	})
+}
+
+// A session's end carries its held calls with those the client carries
+// already, oldest first by their first sending, and no more than the ended
+// channel's slot count, the oldest dropped past it.
+func TestCarriedCallsOldestFirstWithinTheSlotCount(t *testing.T) {
+	clk := &fakeClock{}
+	ended := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, 2, clk)
+	one := &core.Conn{}
+
+	if ended.Bind(one, new(Bound)) != nil {
+		t.Fatal("Bind of the connection's state said no")
+	}
+
+	for id := range byte(2) {
+		clk.advance(10 * time.Second)
+
+		if err := ended.Send(context.Background(), []cb.Argop{recallOf(id + 1)}); err != nil {
+			t.Fatalf("Send %d answered %v, want it sent", id+1, err)
+		}
+	}
+
+	ended.Unbind(one)
+
+	lim := new(limiter)
+	lim.carried.calls = []carriedCall{{
+		op:    recallOf(3),
+		first: 15 * time.Second,
+	}}
+
+	new(Sessions).carryLocked(0, lim, ended)
+
+	var got []byte
+	for _, c := range lim.carried.calls {
+		got = append(got, c.op.Recall.Stateid.Other[0])
+	}
+
+	// First sent at 10 s, 20 s and 15 s: two slots keep 15 s then 20 s.
+	if want := []byte{3, 2}; !bytes.Equal(got, want) {
+		t.Errorf("the client carries recalls %v, want %v", got, want)
+	}
+}
+
+// A channel two refusals made silent sends its held call on no connection,
+// neither on one a bind adds nor on the one left when another unbinds: the
+// call stays held for the session's end, which carries it, or for the sweep
+// to drop it at its deadline, since an answer to it would end the silence.
+// The bind still answers ErrChannelSilent.
+func TestSilentChannelResendsNoHeldCall(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		unbind bool
+	}{
+		{name: "bind"},
+		{name: "unbind", unbind: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, 2, &fakeClock{})
+			one, two := &core.Conn{}, &core.Conn{}
+
+			// Under unbind, two is bound first, so the calls go on one, the
+			// connection bound last, and two is left when one unbinds.
+			if tc.unbind && b.Bind(two, new(Bound)) != nil {
+				t.Fatal("Bind of the second connection's state said no")
+			}
+
+			if b.Bind(one, new(Bound)) != nil {
+				t.Fatal("Bind of the first connection's state said no")
+			}
+
+			// The first recall takes slot 0 under XID 1 and the second slot 1
+			// under XID 2; the third takes slot 0 again under XID 3 once the
+			// first refusal frees it, and the second refusal silences the
+			// channel.
+			ops := []cb.Argop{{Op: cb.OpRecall}}
+			for i := range 2 {
+				if err := b.Send(context.Background(), ops); err != nil {
+					t.Fatalf("Send %d answered %v, want it sent", i+1, err)
+				}
+			}
+
+			if !b.Reply(one, wire.Reply{XID: 1, Denied: true}) {
+				t.Fatal("Reply found no call under XID 1")
+			}
+
+			if err := b.Send(context.Background(), ops); err != nil {
+				t.Fatalf("Send 3 answered %v, want it sent", err)
+			}
+
+			if !b.Reply(one, wire.Reply{XID: 3, Denied: true}) {
+				t.Fatal("Reply found no call under XID 3")
+			}
+
+			b.Unbind(one)
+
+			if !tc.unbind {
+				if err := b.Bind(two, new(Bound)); !errors.Is(err, ErrChannelSilent) {
+					t.Errorf("Bind on the silent channel answered %v, want ErrChannelSilent", err)
+				}
+			}
+
+			b.mu.Lock()
+			e := b.tab[1].call
+			b.mu.Unlock()
+
+			if e == nil {
+				t.Fatal("slot 1 holds no call, want the second recall held")
+			}
+
+			if e.c != nil || e.resent {
+				t.Errorf(
+					"the second recall was re-sent (on %p, resent %v), want it held",
+					e.c,
+					e.resent,
+				)
+			}
+		})
 	}
 }

@@ -58,6 +58,14 @@ func (h *Handlers) BackchannelCtl(
 
 	sess.Back.Reset(cb.Program, cb.Flavour, cb.Cred)
 
+	// A silent channel stays silent: no Connect clears the client's path
+	// down for it, which stays down until a back channel is available, and
+	// SEQUENCE has the client destroy the session (RFC 8881 section
+	// 18.46.3).
+	if sess.Back.Silent() {
+		return backchannelCtlRes{}, nil
+	}
+
 	return backchannelCtlRes{}, h.register(ctx, r.Call, sess)
 }
 
@@ -84,6 +92,10 @@ func (h *Handlers) register(ctx context.Context, call vfs.Call, sess *protocol.S
 	if err != nil {
 		return err
 	}
+
+	// The registration cleared the client's back channel lost, which the
+	// status its last renewal kept may still show.
+	h.Sessions.Rebound(sess)
 
 	return h.settle(ctx, call, sess.Client, sess.Ref, gen)
 }

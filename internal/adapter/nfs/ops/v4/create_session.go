@@ -599,7 +599,7 @@ func (h *Handlers) attach(
 		// session ended, binds nothing and is answered the connection's
 		// end: no Connect registers a back channel the client can never be
 		// reached on, and the client's retry on a live connection binds one.
-		back = sess.Back.Bind(r.Conn, bound)
+		back = !errors.Is(sess.Back.Bind(r.Conn, bound), protocol.ErrBindClosed)
 
 		if !back {
 			return net.ErrClosed
@@ -620,6 +620,13 @@ func (h *Handlers) attach(
 	info.HeldID = sess.Client
 
 	_, _, err := h.VFS.Connect(ctx, r.Call, info, h.Callbacks(sess.Client, vfs.ProtocolNFSv4, 1))
+	if err != nil {
+		return err
+	}
 
-	return err
+	// The registration cleared the client's back channel lost, which the
+	// status its last renewal kept may still show.
+	h.Sessions.Rebound(sess)
+
+	return nil
 }

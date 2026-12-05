@@ -118,7 +118,7 @@ func TestBindConnToSessionDirections(t *testing.T) {
 			}
 
 			if c.before&backBound != 0 {
-				sess.Back.Bind(conn, b)
+				_ = sess.Back.Bind(conn, b)
 			}
 
 			e := refuse

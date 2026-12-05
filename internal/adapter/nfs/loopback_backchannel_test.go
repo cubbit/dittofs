@@ -1149,8 +1149,16 @@ func TestBackChannelPathDownFlag(t *testing.T) {
 	c2 := client(t, addr)
 	bindOK(t, c2, p.sess, bindFore)
 
-	if flags := p.sequence(t, c2); flags != cbPathDown {
-		t.Errorf("SEQUENCE with the path down answered flags %#x, want %#x", flags, cbPathDown)
+	// The session flag is set before the close's cleanup tells the service,
+	// so wait for the client flag before the exact comparison.
+	pathDown(t, c2, p)
+
+	if flags := p.sequence(t, c2); flags != cbPathDown|cbPathDownClient {
+		t.Errorf(
+			"SEQUENCE with the path down answered flags %#x, want %#x",
+			flags,
+			cbPathDown|cbPathDownClient,
+		)
 	}
 
 	// A connection bound to the fore channel is refused a back-only bind, so
