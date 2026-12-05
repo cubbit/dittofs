@@ -167,9 +167,13 @@
               cp -a . $out/share/pynfs/
 
               for v in 4.0 4.1; do
-                makeWrapper ${runtime}/bin/python3 "$out/bin/pynfs-$v" \
+                # The env's own interpreter, wrapped again, loses its
+                # site-packages, so gssapi reaches pynfs through PYTHONPATH,
+                # as nfstest's modules do.
+                makeWrapper ${python}/bin/python3 "$out/bin/pynfs-$v" \
                   --add-flags "$out/share/pynfs/nfs$v/testserver.py" \
-                  --run "cd $out/share/pynfs/nfs$v"
+                  --run "cd $out/share/pynfs/nfs$v" \
+                  --prefix PYTHONPATH : "${runtime}/${python.sitePackages}"
               done
               runHook postInstall
             '';
