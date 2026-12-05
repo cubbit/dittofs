@@ -649,10 +649,32 @@ suites:
     parallel: true   # each cell has its own ports, S3 prefix and mount point: three at once checked
   pynfs:
     format: junit
-    cmd: "{tools}/pynfs/bin/pynfs-4.{minor} {server}:{nfs-port}/export --minorversion {minor} --security sys --uid 0 --gid 0 --rundeps --maketree --xml {out}/junit.xml {names}"
+    # A run that names no tests selects all, and the flags all leaves out whose tests RFC 21 §13
+    # expects to fail, so they fail by decision rather than being skipped: delegations and
+    # writedelegations in the nfs4.0 tree, courteous in the nfs4.1 one. Each tree refuses the
+    # other's flags. A leading no excludes a code: REBT8, a delegation test, needs the server
+    # restarted while it runs.
+    cmd:
+      sh: >-
+        set -- {names}; if [ "$*" = all ]; then case {minor} in
+        0) set -- all delegations writedelegations noREBT8 ;; 1) set -- all courteous ;; esac; fi;
+        exec {tools}/pynfs/bin/pynfs-4.{minor} {server}:{nfs-port}/export --minorversion {minor}
+        --security sys --uid 0 --gid 0 --rundeps --maketree --xml {out}/junit.xml "$@"
     names: all                          # what {names} holds when a run names no tests
-    matrix: { profile: [badger-s3], minor: ["0", "1"] }
-    fixture: { profile: "{profile}", nfs: export, squash: none, lease: 30s, users: [1] }   # uid 1 is pynfs's second client
+    # decision: badger is here though conformance runs the production profile, badger-s3, alone:
+    # the server dt starts serves no S3 profile yet, so badger is the one profile a cell can run
+    # on. Drop badger once a badger-s3 cell runs.
+    matrix: { profile: [badger, badger-s3], minor: ["0", "1"] }
+    # uid 1 is pynfs's second client; ACL5 and ACL10 set an ACL naming uids 123 and 10000 to
+    # 10019, and an owner no user record holds is refused. The node's lease is 90 s, which it
+    # takes no setting for.
+    fixture:
+      profile: "{profile}"
+      nfs: export
+      squash: none
+      users: [1, 123,
+              10000, 10001, 10002, 10003, 10004, 10005, 10006, 10007, 10008, 10009,
+              10010, 10011, 10012, 10013, 10014, 10015, 10016, 10017, 10018, 10019]
     known: test/nfs-conformance/pynfs/known.yaml
     tier: pr
     needs: [linux]

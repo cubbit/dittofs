@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -61,8 +62,8 @@ func fakeTools(t *testing.T, dir string) string {
 		"pjdfstest/share/pjdfstest/tests/chmod/01.t":     test,
 		"pjdfstest/share/pjdfstest/tests/chmod/notes.md": "",
 		"pjdfstest/share/pjdfstest/tests/open/00.t":      test + "exit 1\n",
-		"pynfs/bin/pynfs-4.0":                            "#!/bin/sh\necho \"pynfs-4.0 $1\" >> " + calls + "\n",
-		"pynfs/bin/pynfs-4.1":                            "#!/bin/sh\necho \"pynfs-4.1 $1\" >> " + calls + "\n",
+		"pynfs/bin/pynfs-4.0":                            "#!/bin/sh\necho \"pynfs-4.0 $*\" >> " + calls + "\n",
+		"pynfs/bin/pynfs-4.1":                            "#!/bin/sh\necho \"pynfs-4.1 $*\" >> " + calls + "\n",
 	}
 	for name, body := range files {
 		p := filepath.Join(dir, name)
@@ -266,14 +267,16 @@ func TestToolsCopyCthon04(t *testing.T) {
 }
 
 // The registry's pjdfstest and pynfs cells each name the one tool they use,
-// and pynfs's command runs pynfs-4.{minor} from it.
+// and pynfs's command runs pynfs-4.{minor} from it, selecting all and the
+// flags of the tests RFC 21 §13 expects to fail that its minor's tree holds,
+// or the tests a run names, unchanged.
 func TestRegistryNamesItsTools(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the tools are laid out where they run")
 	}
 	dtcTools = t.TempDir()
 	t.Cleanup(func() { dtcTools = "/opt" })
-	fakeTools(t, dtcTools)
+	calls := fakeTools(t, dtcTools)
 	t.Setenv("DT_IN_CONTAINER", "1")
 	tools := t.TempDir()
 	if err := layOutTools(context.Background(), t.TempDir(), tools, []string{"pynfs"}, &bytes.Buffer{}); err != nil {
@@ -295,16 +298,31 @@ func TestRegistryNamesItsTools(t *testing.T) {
 			if suite != "pynfs" {
 				continue
 			}
-			vals := map[string]string{"tools": tools, "server": "10.0.0.1", "nfs-port": "12049", "out": "/out", "minor": c.Matrix["minor"]}
-			argv, err := fill(c.Unit.Cmd[0], vals, map[string][]string{"names": strings.Fields(c.Unit.Names)})
-			if err != nil {
-				t.Fatal(err)
+			minor := c.Matrix["minor"]
+			selections := []struct{ names, want string }{
+				{c.Unit.Names, map[string]string{"0": "all delegations writedelegations noREBT8", "1": "all courteous"}[minor]},
+				{"LOCK1 OPEN2", "LOCK1 OPEN2"},
 			}
-			if want := filepath.Join(tools, "pynfs", "bin", "pynfs-4."+c.Matrix["minor"]); argv[0] != want {
-				t.Errorf("%s runs %q, want %q", c.Name, argv[0], want)
-			}
-			if _, err := os.Stat(argv[0]); err != nil {
-				t.Errorf("%s: %s isn't there: %v", c.Name, argv[0], err)
+			for _, sel := range selections {
+				vals := map[string]string{"tools": tools, "server": "10.0.0.1", "nfs-port": "12049", "out": "/out", "minor": minor}
+				argv, err := fill(c.Unit.Cmd[0], vals, map[string][]string{"names": strings.Fields(sel.names)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(calls); err != nil && !os.IsNotExist(err) {
+					t.Fatal(err)
+				}
+				if out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput(); err != nil {
+					t.Fatalf("%s: %v: %s", c.Name, err, out)
+				}
+				data, err := os.ReadFile(calls)
+				if err != nil {
+					t.Fatalf("%s didn't run pynfs: %v", c.Name, err)
+				}
+				prefix := "pynfs-4." + minor + " 10.0.0.1:12049/export --minorversion " + minor + " "
+				if got := strings.TrimSpace(string(data)); !strings.HasPrefix(got, prefix) || !strings.HasSuffix(got, "/out/junit.xml "+sel.want) {
+					t.Errorf("%s naming %q ran %q, want pynfs-4.%s selecting %q", c.Name, sel.names, got, minor, sel.want)
+				}
 			}
 		}
 	}
