@@ -13,13 +13,13 @@ import (
 	"github.com/cubbit/dittofs/pkg/keyprovider"
 )
 
-// benchDataMount is the isolated data volume `dfsbench setup --data-volume-gb`
-// attaches (see cloud.attachAndMountDataVolume). Kept in sync with that const.
 // noRPCBind is the rpcbind socket the bench node is given: a path that
 // never exists, so its rpcbind registration leaves the host's rpcbind alone.
 // The bench mounts with mountport= and nolock, so it needs no registration.
 const noRPCBind = "/nonexistent/rpcbind.sock"
 
+// benchDataMount is the isolated data volume `dfsbench setup --data-volume-gb`
+// attaches (see cloud.attachAndMountDataVolume). Kept in sync with that const.
 const benchDataMount = "/bench-data"
 
 // benchDataMarker is the file the mount script drops after a successful mount
