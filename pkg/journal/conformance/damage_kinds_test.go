@@ -163,12 +163,29 @@ func TestDamage_BitFlipUnmarkCatalogued(t *testing.T) {
 			mark(t, h, id, ext(0, 4096), v)
 			unmark(t, h, id, ext(0, 4096))
 			syncFile(t, h, id)
-			_, seg := fillSegment(t, f, 0, 2, 64<<10)
+			// Fill the unmark's own stream until it rolls: a filler file
+			// placed by the room would land on the other stream and leave
+			// the unmark active.
+			unmarkSeg := entryAt(t, f, id, 0).Location.Segment
+			const size = 64 << 10
+			fillBase := int64(1 << 20)
+			rolled := false
+			for n := 0; n <= 2*journaltest.FixtureSegmentCap/size; n++ {
+				off := fillBase + int64(n)*int64(size)
+				write(t, h, id, off, pattern(fmtTag("fill", 0, 0, off), size))
+				if entryAt(t, f, id, off).Location.Segment != unmarkSeg {
+					rolled = true
+					break
+				}
+			}
+			if !rolled {
+				t.Fatalf("the unmark's segment %d never rolled", unmarkSeg)
+			}
 			f.Shutdown()
 
 			name, at := recordOf(t, f, kindUnmark)
-			if name != segmentName(seg) {
-				t.Fatalf("precondition: the unmark is in %s, want the sealed segment %s", name, segmentName(seg))
+			if name != segmentName(unmarkSeg) {
+				t.Fatalf("precondition: the unmark is in %s, want the sealed segment %s", name, segmentName(unmarkSeg))
 			}
 			flipBit(t, f, name, at+int64(w), uint(w%8))
 			if err := f.TryReopen(); err != nil {
