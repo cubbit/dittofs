@@ -1623,11 +1623,25 @@ var appendParkHook func()
 // the stream read again, and a refusal of the roll — no spare — is returned,
 // leaving the stream as it was.
 func (s *Stream) LeaveEnded() error {
+	return s.leaveEnded(0)
+}
+
+// LeaveEndedFor is LeaveEnded for one segment: it rolls the stream only when
+// seg is still its current segment. A window of a segment the stream already
+// left needs no roll, and must not wait on a newer ended one.
+func (s *Stream) LeaveEndedFor(seg core.SegmentID) error {
+	return s.leaveEnded(seg)
+}
+
+// leaveEnded rolls the stream off its ended segment; when only is non-zero
+// it does so only if that segment is still the stream's current one. A roll
+// another caller already runs is waited out and the stream read again: a roll
+// refused for want of a spare leaves it on the ended segment, and this caller
+// then makes its own roll, whose refusal it returns.
+func (s *Stream) leaveEnded(only core.SegmentID) error {
 	s.appendMu.Lock()
-	// Another caller's roll is waited out, then the stream is read again: a
-	// roll refused for want of a spare leaves it on the ended segment, and
-	// this caller then makes its own roll, whose refusal it returns.
-	for s.rolling != nil && !s.closed && s.sealState == sealEnded {
+	for s.rolling != nil && !s.closed && s.stopped == nil && s.sealState == sealEnded &&
+		(only == 0 || s.id == only) {
 		gate := s.rolling
 		s.appendMu.Unlock()
 		if s.leaveParkHook != nil {
@@ -1636,7 +1650,11 @@ func (s *Stream) LeaveEnded() error {
 		<-gate
 		s.appendMu.Lock()
 	}
-	if s.closed || s.sealState != sealEnded {
+	// decision: a stopped stream takes no new segment, so it keeps the
+	// ended one. Its stop makes the journal read-only, which refuses the
+	// retirement the roll would have let through, so the resolution can
+	// proceed without it.
+	if s.closed || s.stopped != nil || s.sealState != sealEnded || (only != 0 && s.id != only) {
 		s.appendMu.Unlock()
 		return nil
 	}

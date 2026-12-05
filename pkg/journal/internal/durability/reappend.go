@@ -35,46 +35,58 @@ func (d *Durability) resolveWindows(st *stream) {
 	}
 	ws := slices.Clone(st.windows)
 	st.mu.Unlock()
+	refused := false
 	for _, w := range ws {
-		refused := d.reappendWindow(st, w)
+		// A refusal stops the re-appends of every later window, so a record
+		// never lands ahead of one that came before it, but an empty window
+		// has no record to order and still resolves below.
+		if !refused {
+			refused = d.reappendWindow(st, w)
+		}
 		st.mu.Lock()
 		empty := len(w.entries) == 0
+		dead := w.deadView
 		st.mu.Unlock()
-		if empty && !w.deadView {
-			if w.settledForgotten {
-				// decision: the stream leaves the ended segment before the
-				// window resolves, because a window whose records all
-				// settled appended nothing, and the stream's own handle on
-				// the ended segment stays until a roll, so the retirement
-				// the resolution lets through would park on the descriptor
-				// drain until some append came. A roll refused for want of
-				// a spare keeps the window unresolved, ending the pass as
-				// a refused re-append does: the spare's landing wakes the
-				// worker, and the segment stays out of every retirement
-				// until the roll is made. Overturned by a stream that
-				// releases an ended segment's handle at its end.
-				// A spare shortage is expected and clears on its own, so it
-				// logs at Debug; any other failure of the roll logs at Error
-				// once, and at Debug on each pass after.
-				if err := st.s.LeaveEnded(); err != nil {
-					var ns *core.NoSpaceError
-					switch {
-					case errors.As(err, &ns):
-						d.log.Debug("journal has no spare to roll off the segment a failed window ended", "stream", st.no, "window", w.id, "err", err)
-					case w.refused:
-						d.log.Debug("journal still cannot roll off the segment a failed window ended", "stream", st.no, "window", w.id, "err", err)
-					default:
-						d.log.Error("journal could not roll off the segment a failed window ended", "stream", st.no, "window", w.id, "err", err)
-						w.refused = true
-					}
-					return
-				}
-			}
-			d.resolve(st, w)
-		}
-		if refused {
+		// A dead view resolves nothing more, here or in any later window:
+		// the resolution would announce a segment over a view that can
+		// take no append again.
+		if refused && dead {
 			return
 		}
+		if !empty || dead {
+			continue
+		}
+		// decision: a window resolves only once the stream has left the
+		// ended segment, because the stream's own handle on it stays until
+		// a roll, so the retirement the resolution lets through would park
+		// on the descriptor drain until some append came. A window a
+		// re-append emptied rolled the stream already; one empty when it
+		// was taken, or whose records all settled without an append, still
+		// needs the roll when the stream is still on it. A window of a
+		// segment the stream already left needs none, and must not wait on
+		// a newer ended one. A roll refused for want of a spare keeps the
+		// window unresolved: the spare's landing wakes the worker, and the
+		// segment stays out of every retirement until the roll is made.
+		// Overturned by a stream that releases an ended segment's handle
+		// at its end.
+		// A spare shortage is expected and clears on its own, so it logs
+		// at Debug; any other failure of the roll logs at Error once, and
+		// at Debug on each pass after. A later empty window still resolves
+		// in this pass: it has no record to order behind the refusal.
+		if err := st.s.LeaveEndedFor(w.seg); err != nil {
+			var ns *core.NoSpaceError
+			switch {
+			case errors.As(err, &ns):
+				d.log.Debug("journal has no spare to roll off the segment a failed window ended", "stream", st.no, "window", w.id, "err", err)
+			case w.refused:
+				d.log.Debug("journal still cannot roll off the segment a failed window ended", "stream", st.no, "window", w.id, "err", err)
+			default:
+				d.log.Error("journal could not roll off the segment a failed window ended", "stream", st.no, "window", w.id, "err", err)
+				w.refused = true
+			}
+			continue
+		}
+		d.resolve(st, w)
 	}
 }
 
@@ -436,7 +448,6 @@ func (d *Durability) settleForgotten(st *stream, w *window, e entry) {
 		return
 	}
 	w.entries = slices.Delete(w.entries, i, i+1)
-	w.settledForgotten = true
 	st.lost[e.w.Loc] = lostRecord{err: w.err}
 	st.d.notifyAll()
 }
