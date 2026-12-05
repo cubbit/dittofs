@@ -80,6 +80,10 @@ type opened struct {
 	// files: their registrations and the destination's guard and entry. A
 	// start step that fails after a rebuild runs it, so Start can run again.
 	undoRebuilds []func()
+
+	// unapplied are the files step 3 skipped for an unread record, held out
+	// of service once the table is published.
+	unapplied []unappliedFile
 }
 
 // openJournal is start step 1 for the one device (RFC 8 §2.5): it reads the
@@ -243,6 +247,7 @@ func (e *Engine) holdBackClones(
 ) error {
 	handed := map[entity.ShareID]bool{}
 	var edges []cloneEdge
+	var unreadShares []entity.ShareID // shares holding a file whose clone markers could not be read
 
 	for _, s := range shares {
 		if _, gone := removed[s.ID]; gone {
@@ -251,9 +256,13 @@ func (e *Engine) holdBackClones(
 
 		handed[s.ID] = true
 
-		srcs, err := e.cloneSources(ctx, j, s, floor)
+		srcs, unread, err := e.cloneSources(ctx, j, s, floor)
 		if err != nil {
 			return err
+		}
+
+		if unread {
+			unreadShares = append(unreadShares, s.ID)
 		}
 
 		for _, src := range srcs {
@@ -279,6 +288,56 @@ func (e *Engine) holdBackClones(
 
 			added = true
 		}
+
+		// decision: a share holding a file whose journal record is unread is
+		// refused as the destination of an unfinished clone from any share
+		// refused at start, whether or not the file holds one: its clone
+		// markers cannot be read, so the clone's source cannot be read, and serving
+		// the destination could let a rebuild read a refused share. It fails
+		// closed. The share stays refused until the next start, as every
+		// share this pass refuses does, and that start reads the markers once
+		// the record reads and refuses it only for a clone it finds. Overturned
+		// by a retry that re-evaluates a refused share within the process.
+		for _, dst := range unreadShares {
+			if refused[dst] != nil {
+				continue
+			}
+
+			for _, src := range shares {
+				if src.ID == dst || !handed[src.ID] || refused[src.ID] == nil {
+					continue
+				}
+
+				refused[dst] = fmt.Errorf("engine: share %v: a file's journal record is unread, so an unfinished clone into it from share %v, refused at start, cannot be ruled out: %w",
+					dst, src.ID, vfserr.ErrUnavailable)
+				added = true
+
+				break
+			}
+		}
+
+		// decision: a share refused for any reason that holds a file whose
+		// journal record is unread also holds back every other share Start was
+		// handed: the file's clone markers cannot be read, so a clone into it
+		// may read any of them, and a destination refused at start refuses its
+		// source (above). The ceiling is every handed share, whether or not any
+		// clone exists. Overturned by a journal that names the clones of an
+		// unread file.
+		for _, dst := range unreadShares {
+			if refused[dst] == nil {
+				continue
+			}
+
+			for _, src := range shares {
+				if src.ID == dst || !handed[src.ID] || refused[src.ID] != nil {
+					continue
+				}
+
+				refused[src.ID] = fmt.Errorf("engine: share %v: share %v, refused at start, holds a file whose journal record is unread, so an unfinished clone from this share cannot be ruled out: %w",
+					src.ID, dst, vfserr.ErrUnavailable)
+				added = true
+			}
+		}
 	}
 
 	return nil
@@ -286,13 +345,14 @@ func (e *Engine) holdBackClones(
 
 // cloneSources is the source share of every clone not done into a file of
 // share s: from its journal markers above the file's applied version, and
-// from its clone removals not done.
-func (e *Engine) cloneSources(ctx context.Context, j Journal, s Share, floor journal.Version) ([]entity.ShareID, error) {
+// from its clone removals not done. unread is that a file of the share was
+// left out because its journal record is unread, so its markers cannot be read.
+func (e *Engine) cloneSources(ctx context.Context, j Journal, s Share, floor journal.Version) (srcs []entity.ShareID, unread bool, err error) {
 	var out []entity.ShareID
 
 	for u, err := range e.d.Content.UnfinishedRemovals(ctx, s.ID, uint64(s.Shard)) {
 		if err != nil {
-			return nil, fmt.Errorf("engine: start: list the unfinished removals of share %v: %w", s.ID, err)
+			return nil, false, fmt.Errorf("engine: start: list the unfinished removals of share %v: %w", s.ID, err)
 		}
 
 		if u.Removal.Kind == entity.RemoveClone && !u.Removal.Done && u.Removal.Clone != nil {
@@ -301,12 +361,12 @@ func (e *Engine) cloneSources(ctx context.Context, j Journal, s Share, floor jou
 	}
 
 	if s.Tag == 0 || s.Limit < 0 {
-		return out, nil
+		return out, false, nil
 	}
 
 	h, err := j.Share(s.Tag, s.Limit, floor)
 	if err != nil {
-		return nil, fmt.Errorf("engine: start: open share %v to read its clones: %w", s.ID, err)
+		return nil, false, fmt.Errorf("engine: start: open share %v to read its clones: %w", s.ID, err)
 	}
 
 	defer func() { _ = h.Close() }()
@@ -320,12 +380,20 @@ func (e *Engine) cloneSources(ctx context.Context, j Journal, s Share, floor jou
 		}
 
 		if err != nil {
-			return nil, fmt.Errorf("engine: start: read the applied version of file %v: %w", f, err)
+			return nil, false, fmt.Errorf("engine: start: read the applied version of file %v: %w", f, err)
 		}
 
 		changes, err := changesSince(ctx, h, id, journal.VersionFromBytes(applied))
+		if errors.Is(err, journal.ErrUnreadable) {
+			// The replay skips the file too; its clone markers stay unread
+			// here, which holdBackClones reads as a clone it cannot rule out.
+			unread = true
+
+			continue
+		}
+
 		if err != nil {
-			return nil, fmt.Errorf("engine: start: read the journal's changes of file %v: %w", f, err)
+			return nil, false, fmt.Errorf("engine: start: read the journal's changes of file %v: %w", f, err)
 		}
 
 		for _, c := range changes {
@@ -335,7 +403,7 @@ func (e *Engine) cloneSources(ctx context.Context, j Journal, s Share, floor jou
 		}
 	}
 
-	return out, nil
+	return out, unread, nil
 }
 
 // retryUnsuitable is the retried open of a journal Start refused — as

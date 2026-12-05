@@ -44,7 +44,6 @@ var openOwners = map[string]string{
 	"#5227": "the RFC 28 ruling on a footer entry its record contradicts",
 	"#7135": "the spare grades against the seam's sparse allocation",
 	"#6315": "the engine's start-time reconcile that gates a journal owing one",
-	"#7185": "recovery's trailer over a segment its process failed",
 	"#7288": "the rule of an unmark record that fails its checksum",
 	"#7289": "the seal at the limit that draws nothing on the headroom",
 	"#7260": "repack candidacy by the net-of-overhead figure",
@@ -103,10 +102,6 @@ var testOwner = map[string]string{
 	// reconcile; only the engine's start reconcile finds what a lost removal
 	// removed, so the row waits on the same gate.
 	"TestRFC28C_ALostTruncateNeverServesWhatItRemoved": "#6315",
-
-	// The release row that runs past the landed Release and fails on its own
-	// assertion: the trailer recovery writes over a failed segment.
-	"TestRFC1C_HeaderOnlyRecordsReappended": "#7185",
 
 	// The rows whose repack-until-nothing-freed loop meets a segment of
 	// all-live content that stays a repack candidate forever. Its reseed

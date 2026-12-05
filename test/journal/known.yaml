@@ -56,14 +56,6 @@
   issue: '#7260'
   message: 'repack at capacity bought no headroom'
 
-- test: TestRFC1C_HeaderOnlyRecordsReappended
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the release runs; after the failed window''s re-append and a clean reopen, recovery seals the failed segment - its failed fact lives only in the process that ended it - and writes the trailer the row forbids. Needs the recovery ruling #7185.'
-  issue: '#7185'
-  message: 'the failed segment ends in a trailer'
-
 - test: TestRFC28A_AZeroSlotIsNotTheEnd
   status: fail
   fix: planned

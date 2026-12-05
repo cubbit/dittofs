@@ -36,6 +36,11 @@ type Deps struct {
 	// list.
 	Failed []durability.Failed
 
+	// FailedWindows is the segments a live window of an earlier journal in
+	// this process failed: the open seeds the proof's failed windows with
+	// them, so the cut-and-seal leaves each as it stands. Nil is none.
+	FailedWindows []core.SegmentID
+
 	// Acked names the ranges an acknowledgement this open runs for covers:
 	// a read inside one that no bounded attempt completes is passed over,
 	// the scan resynchronising past it, rather than refusing the open. Nil

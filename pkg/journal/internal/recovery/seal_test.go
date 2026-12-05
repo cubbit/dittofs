@@ -366,6 +366,45 @@ func TestSealSyncFailureLeavesFailedSegment(t *testing.T) {
 	})
 }
 
+// TestSeededFailedWindowSurvivesTheTornTailFate holds the seed the open hands
+// recovery: a segment a live window of an earlier journal failed in this
+// process, planted with the torn tail the cut would otherwise truncate and
+// seal, is left exactly as its bytes stand — no truncation, no seal marker —
+// while the same planting without the seed is cut and sealed.
+func TestSeededFailedWindowSurvivesTheTornTailFate(t *testing.T) {
+	full := buildSeg(2, tailRec(200, 0x4100), tailRec(201, 0x8100))
+	planted := full[:len(full)-5]
+	plant := func() *rig {
+		r := newRig(t)
+		r.writeFormat()
+		r.plantSeg(2, planted)
+		return r
+	}
+
+	r := plant()
+	deps := r.runDeps()
+	deps.FailedWindows = []core.SegmentID{2}
+	st, err := Run(context.Background(), deps, core.Version{}, journalID, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !slices.Contains(st.Proof.FailedWindows, 2) {
+		t.Errorf("FailedWindows got %v, want the seeded segment 2", st.Proof.FailedWindows)
+	}
+	wantRow(t, st, 2, segment.Ended, false)
+	if got := r.fileBytes(format.SegmentName(2)); !bytes.Equal(got, planted) {
+		t.Errorf("the seeded failed window's segment changed on disk, got %d bytes, want the %d it began with: no truncate, no seal", len(got), len(planted))
+	}
+
+	// Without the seed the same bytes are cut and sealed, so the assertion
+	// above is the seed's doing.
+	unseeded := plant()
+	runTails(t, unseeded)
+	if got := unseeded.fileBytes(format.SegmentName(2)); bytes.Equal(got, planted) {
+		t.Errorf("the unseeded torn tail was left as planted, want it cut and sealed")
+	}
+}
+
 // TestEndedSegmentTakesNoMarker holds the ended cut's rule: a segment the
 // open ends — here over
 // a torn slot a later record survives, the tail past it torn — is truncated at

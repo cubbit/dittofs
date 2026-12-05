@@ -253,6 +253,21 @@ func (e *Engine) Clone(ctx context.Context, srcShare entity.ShareID, src entity.
 		return err
 	}
 	defer db.gate.leave()
+	// decision: a clone or copy whose source or destination is a file whose
+	// start step 3 was skipped for an unread record is answered retry-later
+	// (DelayCommit) before anything registers. The destination commits existence
+	// through the clone's phase 1, which would raise its applied version past
+	// the backlog the re-run has yet to apply, and the source is read for its
+	// size and extents from existence that lacks the backlog; RFC 8 §2.5 step 3
+	// says a held file serves no read and commits no existence. Nothing rebuilds
+	// into a held destination today: a start cannot read the marker of an unread
+	// file, and the re-run refuses a backlog that holds one. The guard's
+	// exemption for a clone's own removal exists for the rebuild a later start
+	// makes. A copy rides Clone. Overturned by a clone that waits for the re-run
+	// instead of being refused.
+	if e.unapplied.has(unappliedKey{share: srcShare, file: src}) || e.unapplied.has(unappliedKey{share: dstShare, file: dst}) {
+		return &vfserr.Delay{Cause: vfserr.DelayCommit}
+	}
 	st := e.settings.Load()
 	switch {
 	case st == nil:

@@ -51,6 +51,9 @@ type window struct {
 	cause   segment.EndCause
 	err     error   // why the segment ended
 	entries []entry // moved from the ledger, in Track order
+	// uncovered says the window held a record no sync covered when it was
+	// taken; entries empties as the window resolves, this does not.
+	uncovered bool
 
 	// refusedAt is the place of the record whose refusal the worker last
 	// logged at Error, valid when refused is set. Only the worker reads it.
@@ -207,6 +210,7 @@ func (d *Durability) takeWindow(st *stream, ev segment.EndEvent) {
 	st.removeLocked(func(e *entry) bool {
 		return e.w.Loc.Segment == ev.Segment && !st.covered(e.w.Loc)
 	}, func(e entry) { w.entries = append(w.entries, e) })
+	w.uncovered = len(w.entries) > 0
 	first, dup := st.failed[ev.Segment]
 	if dup {
 		// The sync's own error stands over the one a seal found after it,
@@ -269,6 +273,30 @@ func (d *Durability) takeWindow(st *stream, ev segment.EndEvent) {
 // and settle adds it there in the same critical section that removes it from
 // the window.
 func (d *Durability) resolve(st *stream, w *window) {
+	// decision: a resolved window that held an uncovered record names its
+	// segment to the next open in this process, whatever the end's cause,
+	// because the rule is the EndCause type's own: each cause is
+	// failure-borne (a record's write that failed or landed short, a seal
+	// that found or met a failure, an End requested after a failed sync), and
+	// a clean roll ends by its seal marker, never by an end event. It is named
+	// at the resolution and not at the end: a process that dies with the
+	// window pending leaves the next open nothing resolved, and that open
+	// proves the tail from the bytes as a crash does. A window with no
+	// uncovered record has nothing to spare, so a failure after every record
+	// was synced (a seal whose marker sync failed) leaves a tail the open's
+	// cut and seal handle as a torn tail. A failed-append window joins the
+	// fact as a failed-sync one does. Withdrawn if a segment can end with no
+	// failure, which the cause would then have to tell apart.
+	if w.uncovered && !w.readOnly {
+		d.mu.Lock()
+		if d.probation {
+			d.probated = append(d.probated, w.seg)
+			d.mu.Unlock()
+		} else {
+			d.mu.Unlock()
+			d.dir.addFailedWindow(w.seg)
+		}
+	}
 	st.mu.Lock()
 	st.windows = slices.DeleteFunc(st.windows, func(o *window) bool { return o == w })
 	delete(st.told, w.id)
@@ -330,4 +358,32 @@ func (d *Durability) WindowOpen(seg core.SegmentID) bool {
 		}
 	}
 	return false
+}
+
+// Probation holds back the failed windows this layer resolves from the
+// directory's registry until Stand, for the open that built it may still be
+// refused.
+//
+// decision: the registry fact is for windows the process completed resolving
+// in an open it stands behind. A refused open's layer resolves windows on its
+// worker as long as the open runs, in a race with the open's own failure, so
+// recording them at once would make the next open's seal rule depend on that
+// scheduling. Withdrawn if a refused open's resolutions are ruled to count.
+func (d *Durability) Probation() {
+	d.mu.Lock()
+	d.probation = true
+	d.mu.Unlock()
+}
+
+// Stand ends the probation: the open is served, so the windows resolved
+// during it reach the registry and later resolutions reach it directly.
+func (d *Durability) Stand() {
+	d.mu.Lock()
+	d.probation = false
+	held := d.probated
+	d.probated = nil
+	d.mu.Unlock()
+	for _, seg := range held {
+		d.dir.addFailedWindow(seg)
+	}
 }

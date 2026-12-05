@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -93,11 +94,12 @@ func (e *Engine) rebuildMarker(ctx context.Context, o *opened, b *binding, f ent
 	if err != nil {
 		return fmt.Errorf("engine: start: rebuild the clone into file %v: %w", f, err)
 	}
+	var inserted []journal.Version // the versions of the operations this rebuild put on the entry
 	o.undoRebuilds = append(o.undoRebuilds, func() {
 		fe := e.files.lockFor(f)
-		// The replay commits through the store and leaves nothing on an
-		// entry, so every operation here is the rebuild's.
-		fe.ops = nil
+		// Only the rebuild's own operations go: a file that took writes
+		// meanwhile keeps them.
+		fe.ops = slices.DeleteFunc(fe.ops, func(op pendingOp) bool { return slices.Contains(inserted, op.version) })
 		fe.unguard()
 		e.files.unlock(f, fe)
 	})
@@ -107,6 +109,7 @@ func (e *Engine) rebuildMarker(ctx context.Context, o *opened, b *binding, f ent
 
 	fe := e.files.lockFor(f)
 	fe.insert(pendingOp{version: v, kind: opClone, extent: dx, at: r.at})
+	inserted = append(inserted, v)
 
 	for _, s := range above {
 		// A destination with a clone running takes no removal and no write
@@ -124,6 +127,7 @@ func (e *Engine) rebuildMarker(ctx context.Context, o *opened, b *binding, f ent
 		// carries none; see WithSuspended.
 		fe.insert(pendingOp{version: s.version, kind: opWrite, extent: s.extent, at: r.at,
 			setsMtime: true, lost: s.lost, over: s.over, copy: copied})
+		inserted = append(inserted, s.version)
 
 		if copied {
 			c.kept = append(c.kept, keptRuns(s, spec)...)

@@ -226,6 +226,13 @@ type Part struct {
 
 // Durability is the ledger and the workers of every stream.
 type Durability struct {
+	// probation and probated hold, under mu, the windows this layer resolved
+	// while its open had not yet been served: they reach the directory's
+	// failed-window fact only at Stand, so an open that is refused leaves
+	// none behind. Both are zero for a layer that never calls Probation.
+	probation bool
+	probated  []core.SegmentID
+
 	clock   core.Clock
 	domains Domains
 	tracer  core.Tracer
@@ -425,13 +432,13 @@ type Durability struct {
 	// path the stop took.
 	readOnly func(cause error)
 
-	// mu guards made, started and stopped. It is not held across a stream
+	// mu guards made, madeView, started, stopped, probation and probated. It is not held across a stream
 	// call, except that Start registers the layer's end and stop consumers under it:
 	// nothing takes mu below a stream's own locks, so that cannot deadlock.
 	//
-	// decision: mu is a leaf mutex outside the six lock domains, never held
-	// across I/O. Start's registration takes each stream's segment append
-	// lock inside it, and nothing takes mu while holding that lock. That is
+	// decision: mu is a leaf mutex outside the six lock domains over made,
+	// madeView, probation and probated, never held across I/O. Start's
+	// registration takes each stream's segment append lock inside it, and nothing takes mu while holding that lock. That is
 	// an unranked lock held above a ranked one, which the lock recorder
 	// cannot see.
 	mu   sync.Mutex

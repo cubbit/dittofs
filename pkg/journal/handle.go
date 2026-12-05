@@ -357,11 +357,10 @@ func (h *Handle) CloneTarget(ctx context.Context, id FileID, spec CloneSpec) (Ve
 // iteration with an error rather than being skipped. A cancelled ctx ends the
 // iteration with its error; an I/O error ends it with that error.
 //
-// decision: Since has no unread-file state to refuse on: the journal records
-// none yet, so ErrUnreadable cannot be yielded, and a file whose records do
-// not verify is handled by the corruption rule above. Withdraw this once an
-// open can leave a file unread, which Since must then answer with
-// ErrUnreadable and nothing else.
+// A file holding an unread record, one no read returned the bytes of, is
+// answered with one yield carrying ErrUnreadable and nothing else: the
+// record's effect cannot be told without its bytes. Each call tests the gate
+// again, so a record that reads by then clears it.
 func (h *Handle) Since(ctx context.Context, id FileID, from Version) iter.Seq2[Change, error] {
 	return h.j.core.Since(ctx, h.s, id, from)
 }
