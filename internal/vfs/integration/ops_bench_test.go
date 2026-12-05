@@ -158,6 +158,11 @@ func composeOps(b *testing.B) *opsFixture {
 		name := opsName("read", size)
 		h := f.create(b, root, name, vfs.CreateRegular)
 		ref := vfs.Anonymous(h.h)
+		// A write the journal finds no spare segment for is answered retry
+		// shortly, so the setup waits for the spare pool as each timed leg does.
+		if err := nc.awaitSpares(ctx, f.spares); err != nil {
+			b.Fatalf("bench: the journal's spares before writing %s: %v", name, err)
+		}
 		if _, err := f.svc.Write(ctx, f.call, ref, 0, opsContent(size, opsReadSeed), vfs.Unstable); err != nil {
 			b.Fatalf("bench: write %s: %v", name, err)
 		}
