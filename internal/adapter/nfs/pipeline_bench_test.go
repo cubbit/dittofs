@@ -10,9 +10,11 @@ import (
 	"os"
 	"runtime"
 	rtmetrics "runtime/metrics"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
@@ -58,8 +60,14 @@ const (
 	fattr4Numlinks = 35  // FATTR4_NUMLINKS
 	fattr4Modify   = 53  // FATTR4_TIME_MODIFY
 	bitsPerWord    = 32  // a bitmap4 word's bits
+	bitmapWords    = 2   // the GETATTR bitmap4's words, FATTR4_TIME_MODIFY in the second
+	compoundOps    = 3   // the COMPOUND's operations: SEQUENCE, PUTFH, GETATTR
 	rpcHeaderMax   = 512 // a reply's RPC header and verifier, at most
 )
+
+// replyBound bounds each run's wait for its reply, so a server that stops
+// answering fails the run that waited rather than the test binary's timeout.
+const replyBound = 10 * time.Second
 
 // benchFH is the filehandle each request names: the null service admits any
 // handle, and PUTFH keeps it unparsed.
@@ -111,7 +119,7 @@ func sequencePutFHGetattr(tb testing.TB, c *nfsclient.Client) (nfsclient.Call, i
 	var w nfswire.Writer
 	w.Opaque(nil) // the tag
 	w.Uint32(benchMinor)
-	w.Uint32(3) // SEQUENCE, PUTFH, GETATTR
+	w.Uint32(compoundOps)
 	w.Uint32(opSequence)
 	w.Fixed(rep.Body[replySession : replySession+sessionIDLen])
 	seqAt := len(w.Bytes())
@@ -122,7 +130,7 @@ func sequencePutFHGetattr(tb testing.TB, c *nfsclient.Client) (nfsclient.Call, i
 	w.Uint32(opPutFH)
 	w.Opaque(benchFH)
 	w.Uint32(opGetattr)
-	w.Uint32(2) // the bitmap's words
+	w.Uint32(bitmapWords)
 	w.Uint32(1<<fattr4Type | 1<<fattr4Change | 1<<fattr4Size | 1<<fattr4FileID)
 	w.Uint32(1<<(fattr4Mode-bitsPerWord) | 1<<(fattr4Numlinks-bitsPerWord) | 1<<(fattr4Modify-bitsPerWord))
 	return nfsclient.Call{Prog: progNFS, Vers: 4, Proc: procCompound4, Cred: nfsclient.AuthSys(benchUID, benchUID), Args: w.Bytes()}, seqAt, 1
@@ -241,10 +249,12 @@ func newBenchConn(tb testing.TB, c pipelineCase, b *resources.Budgets, tracing a
 // decision: the request's end is read off its budgets, the reply pool back at
 // zero and the receive budget back at its idle reservation, not off the
 // pipeline's count of what runs, which core's tests reach and this package
-// cannot. A request's goroutine releases its record as the last thing before
-// the pipeline counts it done, so what is left uncounted is that count's
-// decrement and the goroutine's return, neither of which allocates.
-// Overturned if core gains an exported way to read that count.
+// cannot. It relies on core keeping the request's receive buffer reserved
+// until the request's goroutine ends, releasing it as that goroutine's last
+// step before the pipeline counts it done, so what is left uncounted is that
+// count's decrement and the goroutine's return, neither of which allocates.
+// If core releases the buffer earlier, the wait stops meaning the request
+// ended. Overturned if core gains an exported way to read that count.
 func (bc *benchConn) run() error {
 	bc.xid++
 	binary.BigEndian.PutUint32(bc.req[markLen:], bc.xid)
@@ -253,6 +263,9 @@ func (bc *benchConn) run() error {
 		bc.seq++
 	}
 	if _, err := bc.nc.Write(bc.req); err != nil {
+		return err
+	}
+	if err := bc.nc.SetReadDeadline(time.Now().Add(replyBound)); err != nil {
 		return err
 	}
 	if _, err := io.ReadFull(bc.nc, bc.buf[:markLen]); err != nil {
@@ -418,6 +431,11 @@ func TestPipelineAllocs(t *testing.T) {
 		}
 		if n := c.allocs(t, b, unsampled); n != off {
 			t.Errorf("%s unsampled at ratio 0.01 allocates %v times per request, %v with tracing off; want the same", c.name, n, off)
+		}
+	}
+	for name := range want {
+		if !slices.ContainsFunc(pipelineCases, func(c pipelineCase) bool { return c.name == name }) {
+			t.Errorf("testdata/pipeline-allocs.txt has a number for %s, which is no case of pipelineCases: remove it", name)
 		}
 	}
 }
