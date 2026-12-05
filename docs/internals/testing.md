@@ -1306,6 +1306,7 @@ Flags:
       --nfs-pipeline-bench[=true|false]           run the suite's nfs-pipeline-bench option
       --nightly[=true|false]                      run the suite's nightly option
       --no-color[=true|false]                     don't color the results, as NO_COLOR set does; without either, they're colored on a terminal
+      --node-clone[=true|false]                   run the suite's node-clone option
       --only strings                              run only these suites of the group
       --packages strings                          test only these packages, where a suite's commands take {packages}: they replace the patterns and --changed's selection
       --parallel int                              run up to N cells at once; cells that conflict, as two on one fixed port, still run one at a time (default 1)

@@ -307,6 +307,14 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 			want = entity.WriteData
 		}
 	}
+	// A size change through a read delegation is refused before rights are
+	// decided and before CheckChange recalls another client's grant for it.
+	if size && t.Open != nil {
+		err := fs.checks.CheckMode(ctx, a.who(), keyOf(f), *t.Open, entity.WriteData)
+		if err != nil {
+			return vfs.WCC{}, openErr(err)
+		}
+	}
 	if want != 0 {
 		if err := fs.authz.Decide(ctx, a.caller, vfs.OpSetAttr, t.H, nil, nil, want); err != nil {
 			return vfs.WCC{}, storeErr(err)

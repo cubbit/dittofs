@@ -425,6 +425,14 @@ so that subtasks and tests can cite them. A section cited with no RFC named is R
   a pcap of one port and `framework.TsharkFields` decodes fields with a display filter; T16.7 reads
   `NFS4ERR_BADSESSION` with them and T16.8 shows `krb5p` and TLS traffic unreadable. Prior art:
   `test/pcap-corpus/pcap-diff.sh` already depends on `tshark`.
+- **D9. R61's Lost run cloned is held at the engine, not on the composed node.** The composed
+  node's seams cannot make a run Lost: a failed window drops a pending write whole, and a torn
+  record loses nothing, so a node row would need a journal hook that reports a corrupt, synced loss,
+  built for this one row. The engine's `TestAnUncarvedSourceRunReadsLostInTheDestination`
+  (`pkg/engine/cloned_test.go`) clones a source with a Lost run and reads the run as `ErrLost` in
+  the destination, never zeros, and `internal/adapter/translate` and NFSv4's `READ` tests map
+  `ErrLost` to a short read or `NFS4ERR_IO`. A `decision:` marker in `nfs_clone_test.go` says so;
+  a fault seam that can report a synced loss brings the node row back.
 
 ## 5. Target tree
 
@@ -643,8 +651,8 @@ in a subtask (§9, gap 8).
 - **Deliverables:** `internal/node/nfs_clone_test.go`: the NFSv3 write into a running `CLONE`'s
   source; `READ_PLUS` over a sparse file and `ALLOCATE`; the running-clone steps E12's document
   hands here: the `WRITE` held behind a 512 MiB `CLONE`, the 4 GiB `COPY` under a writer and cut by
-  its deadline, a Lost run cloned, a crash mid-clone through T16.1's `Crash`, and the NFSv4.1 hold
-  budget on sessions of 16 and 2 slots. A running clone is held by an event, not by its size: a
+  its deadline, a crash mid-clone through T16.1's `Crash`, and the NFSv4.1 hold
+  budget on sessions of 16 and 2 slots; a Lost run cloned is the engine's (D9). A running clone is held by an event, not by its size: a
   `Seam().HoldFirst` on the journal write its copy makes (D3), since `Hold` would park every write
   it matches, the held `WRITE`s' own included; the held `WRITE`s are sent once the hold is reached,
   and the hold is released only once the pipeline's `Runs()` counts them in progress with no reply
@@ -669,7 +677,7 @@ in a subtask (§9, gap 8).
   and answered after it (catches it refused at once for want of a session, R41); zeros in the holes and `NFS4ERR_NOTSUPP` (R42); the write's answer after the clone's, and
   the destination read before it (catches a write let into a running clone, or refused at once,
   R61, R64); a source write sent while a `COPY` chunk's hold is reached answered before that hold
-  is released (catches a copy freezing the whole source, R61); the Lost run read back (catches it copied as zeros, R61); the destination after the
+  is released (catches a copy freezing the whole source, R61); the destination after the
   crash (catches a mix of old and new, R61); the held calls counted per session (catches a budget
   rounding to 0, R63); the large steps under too little free space (catches a full disk read as a
   clone failure). Each ends with the leak check.

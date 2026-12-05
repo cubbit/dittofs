@@ -50,6 +50,7 @@ var (
 	ErrLocksHeld      = errors.New("openstate: the owner or lock state still holds locks")
 	ErrCreateInUse    = errors.New("openstate: create ID names another open of the client")                                          // an SMB create's CreateGuid, held by an open its create did not make
 	ErrRevoked        = errors.New("openstate: state revoked, by a recall past its deadline or an administrator, and not yet freed") // as *RevokedError, naming the cause
+	ErrOpenMode       = errors.New("openstate: a write or a size change through a read delegation")
 
 	// ErrInstanceVersion is a create refused because the open of its app
 	// instance it would replace carries a version not below its own; it is

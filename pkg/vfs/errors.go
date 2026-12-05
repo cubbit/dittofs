@@ -130,6 +130,7 @@ const (
 	StateCreateInUse     = vfserr.StateCreateInUse
 	StateNotYours        = vfserr.StateNotYours
 	StateRevoked         = vfserr.StateRevoked
+	StateOpenMode        = vfserr.StateOpenMode
 )
 
 const (

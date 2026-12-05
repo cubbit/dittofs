@@ -107,7 +107,7 @@ func TestConformanceRunsBadgerS3(t *testing.T) {
 // filesystem service's nightly benchmarks run after the night, on the same host.
 func TestDedicatedHost(t *testing.T) {
 	r := repo(t)
-	want := map[string][]string{"merge": {"system"}, "nightly": {"perf-night", "journal-bench-data", "vfs-bench/nightly", "system", "system/dedicated"}}
+	want := map[string][]string{"merge": {"system"}, "nightly": {"unit/node-clone", "perf-night", "journal-bench-data", "vfs-bench/nightly", "system", "system/dedicated"}}
 	for _, tier := range []string{"pr", "merge", "nightly"} {
 		cells, err := Plan("../../..", r, tier, nil)
 		if err != nil {

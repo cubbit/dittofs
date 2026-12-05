@@ -31,7 +31,7 @@ func TestCallbackFaultsFailOnCue(t *testing.T) {
 		},
 		Refuse: true,
 	}
-	g := vfs.CachingGrant{}
+	g, h := vfs.CachingGrant{}, vfs.Handle("h")
 	w := vfs.LockWaiter{Wait: vfs.WaitCallback}
 	if refused, err := cb.LockWaitOver(ctx, w, true); !refused || err != nil {
 		t.Errorf("LockWaitOver = %v, %v; want refused, nil", refused, err)
@@ -39,10 +39,13 @@ func TestCallbackFaultsFailOnCue(t *testing.T) {
 	if err := cb.RecallAny(ctx, 2); err != failed {
 		t.Errorf("RecallAny = %v, want %v", err, failed)
 	}
-	if sent, err := cb.RecallGrant(ctx, gone, nil, g, vfs.GrantNone); sent || err != failed {
+
+	if sent, err := cb.RecallGrant(ctx, gone, nil, g, h, vfs.GrantNone); sent || err != failed {
 		t.Errorf("a recall on the failing session = %v, %v; want unsent, %v", sent, err, failed)
 	}
-	if sent, err := cb.RecallGrant(ctx, vfs.SessionRef{}, []vfs.Principal{alice}, g, vfs.GrantNone); !sent || err != nil {
+
+	sent, err := cb.RecallGrant(ctx, vfs.SessionRef{}, []vfs.Principal{alice}, g, h, vfs.GrantNone)
+	if !sent || err != nil {
 		t.Errorf("a recall to alice's sessions = %v, %v; want sent, nil", sent, err)
 	}
 	if err := cb.Notify(ctx, vfs.WatchID{}, nil); err != nil {
@@ -51,8 +54,14 @@ func TestCallbackFaultsFailOnCue(t *testing.T) {
 	want := []vfstest.Callback{
 		{Method: "LockWaitOver", Args: []any{w, true}},
 		{Method: "RecallAny", Args: []any{2}},
-		{Method: "RecallGrant", Args: []any{gone, []vfs.Principal(nil), g, vfs.GrantNone}, Session: gone},
-		{Method: "RecallGrant", Args: []any{vfs.SessionRef{}, []vfs.Principal{alice}, g, vfs.GrantNone}, Session: vfs.SessionRef{ID: 3}},
+		{
+			Method: "RecallGrant", Session: gone,
+			Args: []any{gone, []vfs.Principal(nil), g, h, vfs.GrantNone},
+		},
+		{
+			Method: "RecallGrant", Session: vfs.SessionRef{ID: 3},
+			Args: []any{vfs.SessionRef{}, []vfs.Principal{alice}, g, h, vfs.GrantNone},
+		},
 		{Method: "Notify", Args: []any{vfs.WatchID{}, []vfs.Change(nil)}},
 	}
 	if got := inner.Delivered(); !reflect.DeepEqual(got, want) {
@@ -78,7 +87,10 @@ func TestCallbackFaultsFailOnThePickedSession(t *testing.T) {
 			return nil
 		},
 	}
-	if sent, err := cb.RecallGrant(ctx, vfs.SessionRef{}, []vfs.Principal{alice}, vfs.CachingGrant{}, vfs.GrantNone); sent || err != failed {
+
+	sent, err := cb.RecallGrant(ctx, vfs.SessionRef{}, []vfs.Principal{alice},
+		vfs.CachingGrant{}, nil, vfs.GrantNone)
+	if sent || err != failed {
 		t.Errorf("a recall to alice's sessions, failed on session %v = %v, %v; want unsent, %v", picked, sent, err, failed)
 	}
 }
@@ -95,7 +107,8 @@ func TestCallbacksKeepsWhatWasDelivered(t *testing.T) {
 	cb.SignIn(vfs.SessionRef{ID: 2}, alice)
 	cb.SignIn(vfs.SessionRef{ID: 1}, bob)
 	cb.SignOff(vfs.SessionRef{ID: 2})
-	g := vfs.CachingGrant{}
+
+	g, h := vfs.CachingGrant{}, vfs.Handle("h")
 	w := vfs.LockWaiter{Wait: vfs.WaitCallback}
 	changes := []vfs.Change{{}}
 	watch := vfs.WatchID{Token: 4}
@@ -105,13 +118,15 @@ func TestCallbacksKeepsWhatWasDelivered(t *testing.T) {
 		sent bool
 	}{
 		{"a recall on a named session", func() (bool, error) {
-			return cb.RecallGrant(ctx, vfs.SessionRef{ID: 7}, nil, g, vfs.GrantNone)
+			return cb.RecallGrant(ctx, vfs.SessionRef{ID: 7}, nil, g, h, vfs.GrantNone)
 		}, true},
 		{"a recall to alice's sessions", func() (bool, error) {
-			return cb.RecallGrant(ctx, vfs.SessionRef{}, []vfs.Principal{alice}, g, vfs.GrantNone)
+			to := []vfs.Principal{alice}
+			return cb.RecallGrant(ctx, vfs.SessionRef{}, to, g, h, vfs.GrantNone)
 		}, true},
 		{"a recall to no session's principal", func() (bool, error) {
-			return cb.RecallGrant(ctx, vfs.SessionRef{}, []vfs.Principal{stranger}, g, vfs.GrantNone)
+			to := []vfs.Principal{stranger}
+			return cb.RecallGrant(ctx, vfs.SessionRef{}, to, g, h, vfs.GrantNone)
 		}, false},
 		{"Notify", func() (bool, error) { return true, cb.Notify(ctx, watch, changes) }, true},
 		{"Revoked", func() (bool, error) { cb.Revoked(ctx, vfs.Revocation{}); return true, nil }, true},
@@ -126,9 +141,18 @@ func TestCallbacksKeepsWhatWasDelivered(t *testing.T) {
 		}
 	}
 	want := []vfstest.Callback{
-		{Method: "RecallGrant", Args: []any{vfs.SessionRef{ID: 7}, []vfs.Principal(nil), g, vfs.GrantNone}, Session: vfs.SessionRef{ID: 7}},
-		{Method: "RecallGrant", Args: []any{vfs.SessionRef{}, []vfs.Principal{alice}, g, vfs.GrantNone}, Session: vfs.SessionRef{ID: 3}},
-		{Method: "RecallGrant", Args: []any{vfs.SessionRef{}, []vfs.Principal{stranger}, g, vfs.GrantNone}},
+		{
+			Method: "RecallGrant", Session: vfs.SessionRef{ID: 7},
+			Args: []any{vfs.SessionRef{ID: 7}, []vfs.Principal(nil), g, h, vfs.GrantNone},
+		},
+		{
+			Method: "RecallGrant", Session: vfs.SessionRef{ID: 3},
+			Args: []any{vfs.SessionRef{}, []vfs.Principal{alice}, g, h, vfs.GrantNone},
+		},
+		{
+			Method: "RecallGrant",
+			Args:   []any{vfs.SessionRef{}, []vfs.Principal{stranger}, g, h, vfs.GrantNone},
+		},
 		{Method: "Notify", Args: []any{watch, changes}},
 		{Method: "Revoked", Args: []any{vfs.Revocation{}}},
 		{Method: "LockWaitOver", Args: []any{w, true}},
@@ -170,8 +194,11 @@ func TestCallbackFaultsFailSeesTheSessionInnerKept(t *testing.T) {
 		}
 	}()
 	const recalls = 4000
+
+	to := []vfs.Principal{alice}
 	for range recalls {
-		if _, err := cb.RecallGrant(ctx, vfs.SessionRef{}, []vfs.Principal{alice}, vfs.CachingGrant{}, vfs.GrantNone); err != nil {
+		_, err := cb.RecallGrant(ctx, vfs.SessionRef{}, to, vfs.CachingGrant{}, nil, vfs.GrantNone)
+		if err != nil {
 			t.Fatal(err)
 		}
 	}

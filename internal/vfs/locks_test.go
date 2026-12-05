@@ -334,7 +334,7 @@ func TestDrainLeavesAPendingBreak(t *testing.T) {
 	if _, err := s.Write(ctx, proven(s.bob.Principal, inLab), vfs.Anonymous(h), 0, []byte("x"), vfs.Unstable); !errors.Is(err, vfs.ErrDelay) {
 		t.Fatalf("a write against the lease: %v, want ErrDelay", err)
 	}
-	to := calls(t, cb, 1)[0].Args[3].(vfs.GrantKind)
+	to := calls(t, cb, 1)[0].Args[4].(vfs.GrantKind)
 	s.must(t, s.Drain(ctx))
 	time.Sleep(50 * time.Millisecond)
 	if got := cb.Delivered(); len(got) != 1 {
@@ -347,6 +347,37 @@ func TestDrainLeavesAPendingBreak(t *testing.T) {
 	who := openstate.Caller{Client: pc.Client, Principal: s.alice.Principal, Caps: vfs.SMBCaps, Sessioned: true}
 	if err := s.tab.Grants().AckRecall(ctx, who, r.Grant.ID, to); err != nil {
 		t.Errorf("the break's answer after Drain: %v, want it still in flight", err)
+	}
+}
+
+// A recall names the handle of the grant's file, the one its holder opened
+// it by: one naming another file leaves the holder caching while a writer
+// changes this one.
+func TestSinkRecallNamesTheGrantsHandle(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	s.file(t, "other", s.alice.Principal, 0o666)
+	h := s.file(t, "f", s.alice.Principal, 0o666)
+	pc, cb := s.connected(t, signedIn(s.alice.Principal, 1), smb("alice-pc", 1))
+	req := byName(s.fs.Root, "f", vfs.OpenExisting, entity.ReadData)
+	req.Lease = vfs.LeaseKey{1}
+	req.Want = openstate.GrantRead | openstate.GrantWrite | openstate.GrantHandle
+
+	if r, err := s.Open(ctx, pc, req); err != nil || r.Grant == nil {
+		t.Fatalf("the leased open: %+v, %v", r.Grant, err)
+	}
+
+	bob := proven(s.bob.Principal, inLab)
+
+	_, err := s.Write(ctx, bob, vfs.Anonymous(h), 0, []byte("x"), vfs.Unstable)
+	if !errors.Is(err, vfs.ErrDelay) {
+		t.Fatalf("a write against the lease: %v, want ErrDelay", err)
+	}
+
+	got := calls(t, cb, 1)[0]
+	if len(got.Args) != 5 || !reflect.DeepEqual(got.Args[3], h) ||
+		got.Args[4] != openstate.GrantNone {
+		t.Errorf("the recall saw %v, want the handle %v and the kind none", got.Args, h)
 	}
 }
 

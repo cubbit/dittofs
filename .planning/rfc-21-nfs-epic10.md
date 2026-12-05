@@ -654,8 +654,8 @@ internal/adapter/adaptertest/nfsclient/
   - `RecallGrant`: `CB_RECALL` of the delegation's stateid and file handle (D1, D7) through the
     latest bound session's `BackChannel` (D2), answering `sent` once queued, after waiting for a
     slot within its context; `sent` false and a nil error when the context ends first (D4); a
-    `CB_RECALL` result of `NFS4ERR_DELAY` or `NFS4ERR_BAD_STATEID` held for one resend (D3); the
-    error when no back channel is
+    `CB_RECALL` result of `NFS4ERR_DELAY` or `NFS4ERR_BAD_STATEID` held, its one resend T10.6's
+    (D3); the error when no back channel is
     live or it is silent (R3, D4), `ErrChannelSilent` with no service call, the `ChannelDown` left
     to the sweep (D15).
   - `RecallAny`: `CB_RECALL_ANY` with `craa_objects_to_keep` the service's `keep` and the read and
@@ -679,8 +679,8 @@ internal/adapter/adaptertest/nfsclient/
   - A session granted one back-channel slot, eight delegations recalled at once through the
     service: all eight `CB_RECALL`s arrive, each as soon as the one before it is answered, with the
     service's clock never advanced.
-  - A `CB_RECALL` answered `NFS4ERR_BAD_STATEID` arrives once more after one sweep period, and not
-    a third time; one answered `NFS4_OK` does not arrive again.
+  - A `CB_RECALL` answered `NFS4ERR_BAD_STATEID` or `NFS4ERR_DELAY` is held by the back channel; one
+    answered `NFS4_OK` is not.
   - `RecallAny(2048)` sends `CB_RECALL_ANY` keeping 2048; for an NFSv4.0 client it answers nil.
   - `Revoked` of either reason leaves the client's sessions, back channel and slots as they were.
 - **Tests:** over loopback after S4, on `memory.New`, each method called through the `vfs.Callbacks`
@@ -691,8 +691,8 @@ internal/adapter/adaptertest/nfsclient/
   `memory.New`'s service, at the eight `CB_RECALL`s the scripted client reads, the clock not
   advanced (catches a `Send` that refuses at once and leaves the rest to the sink's 10 s retries,
   revoking a healthy client's delegations, or a freed slot that wakes no waiter, D4); the
-  `NFS4ERR_BAD_STATEID` answer, the clock advanced one sweep period, then two (catches a recall that
-  overtook its `OPEN` reply counted as delivered, or resent forever, D3);
+  `NFS4ERR_BAD_STATEID` and `NFS4ERR_DELAY` answers held, and an `NFS4_OK` answer not (catches a
+  recall that overtook its `OPEN` reply counted as delivered, D3);
   `RecallAny` for both minor
   versions (catch a wrong keep count, or a call to an NFSv4.0 client, R20); `Revoked` of a grant and
   of the client by administrator, followed by a `SEQUENCE` on the same session that succeeds
@@ -850,6 +850,8 @@ internal/adapter/adaptertest/nfsclient/
     session with a back channel, `BIND_CONN_TO_SESSION` re-binding the only back-channel connection
     as fore channel only, and a client that leaves every recall on its live connection unanswered
     past the callback deadline.
+  - A `CB_RECALL` answered `NFS4ERR_BAD_STATEID` arrives once more after one sweep period, and not
+    a third time; one answered `NFS4_OK` does not arrive again (D3).
 - **Tests:** over loopback after S4 on `memory.New`, the scripted client holding two connections of
   one session (the layer that reads the flag and the offer): the close and the next `SEQUENCE`
   (catches `ChannelDown` never called, R28, or the flag not set, R31); the `OPEN` while down (catches
@@ -875,7 +877,9 @@ internal/adapter/adaptertest/nfsclient/
   so it flaps, D4). A recall outstanding when the only back-channel connection closes, the client
   recovering with `DESTROY_SESSION` and `CREATE_SESSION` with a back channel: the recall arrives on
   the new session's back channel as a new call, slot 0 and sequence ID 1, and its `DELEGRETURN`
-  leaves the delegation returned, not revoked (catches a recall lost with its session, D3). The
+  leaves the delegation returned, not revoked (catches a recall lost with its session, D3). A
+  `CB_RECALL` answered `NFS4ERR_BAD_STATEID`, the clock advanced one sweep period, then two: it
+  arrives once more and not a third time (catches a recall resent forever, D3). The
   generation: a renewal's `Renew` held by `vfstest.Faults`' delay, this node's `ChannelDown` made
   meanwhile, then the delay released: the next `SEQUENCE` carries `SEQ4_STATUS_CB_PATH_DOWN`
   (catches a renewal begun before the drop storing a stale status, D5). `Stop`
