@@ -23,7 +23,6 @@ import (
 	v4 "github.com/cubbit/dittofs/internal/adapter/nfs/ops/v4"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/rpcclient"
-	"github.com/cubbit/dittofs/internal/adapter/translate"
 	"github.com/cubbit/dittofs/internal/tlsconfig"
 	"github.com/cubbit/dittofs/pkg/adapter"
 	"github.com/cubbit/dittofs/pkg/adapter/settings"
@@ -463,6 +462,6 @@ func handlers(d adapter.Deps) *v4.Handlers {
 		Server:    v4.Server(d.Server),
 		Retry:     d.Retry,
 		Log:       d.Logger,
-		Reads:     translate.NewReadPool(),
+		Reads:     protocol.NewReadPool(),
 	}
 }

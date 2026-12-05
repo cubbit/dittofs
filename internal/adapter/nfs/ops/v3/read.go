@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/internal/adapter/translate"
 	"github.com/cubbit/dittofs/pkg/resources"
@@ -67,10 +68,10 @@ func readBound(_ *core.Request, a *read3Args, room int) (int, bool) {
 func (h *Handlers) read(ctx context.Context, r *core.Request, a read3Args) (read3Res, error) {
 	fh, _ := a.File.handle()
 	off, count := translate.ReadWindow(a.Offset, a.Count)
-	buf := translate.ReadBuffer(h.Reads, count)
+	buf := protocol.ReadBuffer(h.Reads, count)
 	n, eof, err := translate.ShortRead(h.VFS.Read(ctx, r.Call, vfs.Anonymous(fh), off, buf.B))
 	// ShortRead answers an error with no byte read, so Lend releases buf.
-	data := translate.Lend(buf, n)
+	data := protocol.Lend(buf, n)
 	if err != nil {
 		return read3Res{}, err
 	}
