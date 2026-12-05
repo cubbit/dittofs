@@ -758,6 +758,7 @@ suites:
     fixture:
       profile: "{profile}"
       nfs: { options: "{mount-options}" }    # mounted at {mount}, at the version vers= gives
+      squash: none                      # root keeps its privileges, so dt can make the share root writable for self
       users: [self]
       client: namespace
       rpcbind: host
