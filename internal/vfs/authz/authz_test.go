@@ -92,7 +92,7 @@ func TestViaReachesTheChokepoint(t *testing.T) {
 	if err := a.Decide(ctx, bob, vfs.OpOpen, doc, nil, nil, entity.Delete); !Refused(err) {
 		t.Errorf("delete with no parent: %v", err)
 	}
-	if err := a.Decide(ctx, bob, vfs.OpOpen, doc, dir, nil, entity.Delete); err != nil {
+	if err := a.Decide(ctx, bob, vfs.OpOpen, doc, dir, []byte("x"), entity.Delete); err != nil {
 		t.Errorf("delete through the writable parent: %v", err)
 	}
 	if got, err := a.Rights(ctx, bob, doc, dir, entity.Delete); err != nil || got != entity.Delete {

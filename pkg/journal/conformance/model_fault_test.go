@@ -52,7 +52,7 @@ func TestModel_TornWritesAndTheTimer(t *testing.T) {
 			w(0, 0, 32, 1), tear(8), w(1, 0, 32, 2), read(1), w(0, 32, 32, 3), read(0), sync(0), sync(1),
 		}, true},
 		{"unsynced writes before a tear are synced by the sync after it", []model.Step{
-			w(0, 0, 32, 1), w(2, 0, 32, 2), tear(8), w(0, 32, 32, 3), sync(0), sync(2), crash, read(0), read(2),
+			w(0, 0, 32, 1), w(1, 0, 32, 4), w(2, 0, 32, 2), tear(8), w(0, 32, 32, 3), sync(0), sync(2), crash, read(0), read(2),
 		}, true},
 		{"a tear then a failed window", []model.Step{
 			w(0, 0, 32, 1), tear(8), w(0, 32, 32, 2), w(0, 64, 32, 3), arm, sync(0), read(0), sync(0), crash, read(0),

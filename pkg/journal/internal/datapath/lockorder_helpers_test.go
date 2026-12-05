@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
@@ -162,27 +163,33 @@ func newRecordedCoreOpts(t *testing.T, opts ...func(*coreOptions)) (*Core, *lock
 }
 
 // fileOnOtherStream picks a file id the core's streams place on a stream
-// other than f's.
+// other than f's. The answer is seeded, not searched for: a file's first
+// interest takes the stream the room gives it, takes no room, and two
+// interests with no appends between them read the same room, so every
+// candidate a search looks at lands on one stream. Behind its records, the
+// way the open names a recovered file's stream, the second fixture file
+// takes the other one.
 func fileOnOtherStream(c *Core, f core.FileID) core.FileID {
-	fid0 := c.streams.IndexFor(f)
-	for n := uint64(1); ; n++ {
-		id := fid(n)
-		if c.streams.IndexFor(id) != fid0 {
-			return id
-		}
-	}
+	c.streams.IndexFor(f)
+	id := fid(2)
+	c.streams.SeedStream(id, 1)
+	return id
 }
 
 // streamFileID picks a fresh file id the core's streams place on stream n,
 // beyond the ids the fixture published: it searches from a base no fixture
-// file uses, so the id names a file no entry holds yet.
+// file uses, so the id names a file no entry holds yet. The id names its
+// stream the way the open names a recovered file's: a file's first interest
+// takes the stream the room gives it without taking room, so a search reads
+// one room for every candidate it looks at and finds them all on one stream.
 func streamFileID(c *Core, n int) core.FileID {
-	for k := uint64(1000); ; k++ {
-		if id := fid(k); c.streams.IndexFor(id) == n {
-			return id
-		}
-	}
+	id := fid(1000 + streamFileSeq.Add(1))
+	c.streams.SeedStream(id, uint32(n))
+	return id
 }
+
+// streamFileSeq hands each streamFileID call a rank no earlier call used.
+var streamFileSeq atomic.Uint64
 
 // TestRecordedCoreFixture proves the recorder's wiring end to end: the
 // fixture's own publishes record no violation, and a probe that holds a rank

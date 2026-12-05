@@ -54,7 +54,7 @@ import (
 // header names the source's stream; overturned by a field open that reports
 // a stream's entry lower than its last record where a copy holds it.
 func (st State) SyncMarks() []core.SyncMark {
-	steads := st.streamSteads()
+	steads := st.StreamSteads()
 
 	// One mark per stream, the highest sequence number the stream's verifying
 	// records carried.
@@ -137,21 +137,33 @@ func (st State) stands(id core.SegmentID) bool {
 	return err == nil
 }
 
-// streamSteads answers the append stream each segment's bytes name: the one
+// StreamSteads answers the append stream each segment's bytes name: the one
 // a caller's recorded mark answers first — the only word on a copy target,
 // whose header the copier writes with no stream number, and a torn header
 // slot's recovery beside it — and the one the segment's own verified header
 // carries otherwise. A segment the map leaves out is one whose stream nothing
 // the run reads can name.
-func (st State) streamSteads() map[core.SegmentID]uint32 {
+//
+// The open seeds the streams' placement from it, so a file whose records the
+// recovery found appends on the stream its records name and is never chosen
+// again: the map is the placement's whole word after a crash.
+func (st State) StreamSteads() map[core.SegmentID]uint32 {
+	out := st.HeaderStreams()
+	for id, m := range st.Marks.set {
+		out[id] = m.Stream
+	}
+	return out
+}
+
+// HeaderStreams answers the stream each segment's own verified header
+// carries: the word a segment's appender wrote, which no mark's account of a
+// copy or of a restored directory outranks when the placement is seeded.
+func (st State) HeaderStreams() map[core.SegmentID]uint32 {
 	out := make(map[core.SegmentID]uint32, len(st.Attached.Own)+len(st.Marks.set))
 	for _, seg := range st.Attached.Own {
 		if seg.Header.Stream != format.NoStream {
 			out[seg.ID] = seg.Header.Stream
 		}
-	}
-	for id, m := range st.Marks.set {
-		out[id] = m.Stream
 	}
 	return out
 }

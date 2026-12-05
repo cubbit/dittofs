@@ -37,9 +37,17 @@ type clients struct {
 	userSSHConfig string
 }
 
-// nfsProgram is NFS's ONC RPC program number (RFC 1813), which rpcinfo asks
-// the server for.
+// nfsProgram is NFS's ONC RPC program number (RFC 1813), which rpcinfo pings
+// at the server's NFS port.
 const nfsProgram = "100003"
+
+// uaddr is the universal address of host's TCP port (RFC 5665 section 5.2.3.3):
+// the host, then the port's high and low bytes, each a decimal field.
+// rpcinfo -a takes it; its -n is ignored by -t, which then asks the server's
+// rpcbind, where the node registers nothing.
+func uaddr(host string, port int) string {
+	return fmt.Sprintf("%s.%d.%d", host, port>>8, port&0xff)
+}
 
 // currentUser is the user dt runs as; the tests replace it.
 var currentUser = user.Current
@@ -165,7 +173,7 @@ func upClients(ctx context.Context, n int, server string, port int, logs string,
 		if err := c.identify(ctx, i); err != nil {
 			return c, err
 		}
-		if err := c.retry(ctx, c.in(i, "", "rpcinfo", "-n", strconv.Itoa(port), "-t", server, nfsProgram)); err != nil {
+		if err := c.retry(ctx, c.in(i, "", "rpcinfo", "-a", uaddr(server, port), "-T", "tcp", nfsProgram)); err != nil {
 			return c, fmt.Errorf("client %s doesn't reach the server's NFS at %s:%d: %w", c.name(i), server, port, err)
 		}
 	}

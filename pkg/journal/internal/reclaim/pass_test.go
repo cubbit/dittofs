@@ -140,8 +140,13 @@ func TestPassSplitPlacementRepointsEveryFact(t *testing.T) {
 	// stream's next active segment.
 	p.f.waitSpares(t)
 	// The filler's own file keeps the stream's active segment nearly whole,
-	// so the pass's run cannot land in one placement.
-	fillerFile := passFileOnStream(p.f, p.f.core.Streams().IndexFor(file), file)
+	// so the pass's run cannot land in one placement. Its name seeds onto the
+	// run's own stream the way the open names a recovered file, for the
+	// streams a walk of candidate names finds are the placement's answers
+	// and follow the room, not the file the test wants beside the run.
+	stream := uint32(p.f.core.Streams().IndexFor(file))
+	fillerFile := copyFile(9)
+	p.f.core.Streams().SeedStream(fillerFile, stream)
 	p.f.plantAt(t, copyTag, fillerFile, core.Extent{Off: 1 << 20, Len: fillerLen}, filler, 6, v)
 	p.f.waitSpares(t)
 
@@ -1394,18 +1399,15 @@ func TestPassFreedWaitsForTheRetiresDirSync(t *testing.T) {
 	p.retainActivity(t, p.f.core.Streams().IndexFor(fa), fa)
 	// The filler record of the stream's active segment is the other file the
 	// held reclamation must not stop a read of.
-	var other core.FileID
-	var otherOff int64 = 1 << 20
-	for b := byte(1); b != 0; b++ {
-		if f := copyFile(b); f != fa && p.f.core.Streams().IndexFor(f) == p.f.core.Streams().IndexFor(fa) {
-			other = f
-			p.f.plantAt(t, copyTag, other, core.Extent{Off: otherOff, Len: 48}, []byte("the other file's bytes, read under the held sync"), 0, core.Version{Counter: 7})
-			break
-		}
-	}
-	if other == (core.FileID{}) {
-		t.Fatal("no second file on the source's stream to read under the held sync")
-	}
+	// The filler record of the stream's active segment is the other file the
+	// held reclamation must not stop a read of: a fresh name seeded onto the
+	// source's stream the way an open names a recovered file's records, for
+	// the room answers a walk of candidate names finds name another stream
+	// than the one holding the source's records.
+	other := freshCopyFile()
+	p.f.core.Streams().SeedStream(other, uint32(p.f.core.Streams().IndexFor(fa)))
+	otherOff := int64(1) << 20
+	p.f.plantAt(t, copyTag, other, core.Extent{Off: otherOff, Len: 48}, []byte("the other file's bytes, read under the held sync"), 0, core.Version{Counter: 7})
 	p.f.waitSpares(t)
 
 	inUse := func() int64 {

@@ -344,7 +344,8 @@ type Stream struct {
 	// it equals what the lock-held formula gives — except between a roll's
 	// install and the roller's own reservation (rollerFirst), where it is
 	// zero: that room is the roller's record's before anyone else's.
-	room atomic.Int64
+	room  atomic.Int64
+	fresh atomic.Bool
 
 	// idleClock is the clock the idle sealer installed, boxed so the
 	// pointer's loads and stores are lock-free reads before a sealer exists.
@@ -494,6 +495,10 @@ func NewStream(no uint32, identity core.JournalID, set *Set, pool *Pool, cache *
 	}
 	s := &Stream{no: no, identity: identity, set: set, pool: pool, cache: cache, sink: sink, failedAt: -1}
 	s.drained = sync.NewCond(&s.appendMu)
+	// The stream is fresh: it has taken no segment yet, so Room answers
+	// zero — no active segment holds room — while the placement answers the
+	// whole room a first roll opens (RoomForPick).
+	s.fresh.Store(true)
 	// The pool keeps an opening spare beside its target until its first
 	// stream takes a first segment, so that stream's first roll still finds
 	// the target in stock.
@@ -1052,6 +1057,7 @@ func (s *Stream) AppendRoll(h format.RecordHeader, body format.RecordBody, r Rol
 		}
 		s.count++
 		s.room.Store(WriteRoom(s.set.cap, s.next, s.count))
+		s.fresh.Store(false)
 		// The reservation names its segment to the end's notifier: the
 		// completion below is the one that clears the name, and the event
 		// waits for it. The stream is already started by this point — the
@@ -1623,6 +1629,21 @@ var appendParkHook func()
 // seal or an end stores zero before its section releases the lock, so no
 // load after it returns the sealed segment's room.
 func (s *Stream) Room() int64 {
+	return s.room.Load()
+}
+
+// RoomForPick answers the placement's own question, which Room's figure must
+// not answer: the room a file's first record would find on this stream. A
+// stream that has taken no segment holds no active segment whose room to
+// read — Room answers zero, and the capacity admission credits none of what
+// is not there — while the placement reads the whole room the stream's first
+// roll opens from the pool's spare, for a stream never written is room,
+// never full. Once the first append publishes the active segment's own room,
+// the two answers are the same figure for the rest of the stream's life.
+func (s *Stream) RoomForPick() int64 {
+	if s.fresh.Load() {
+		return EmptyRoom(s.set.Cap())
+	}
 	return s.room.Load()
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/translate"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
@@ -119,19 +120,33 @@ func (h *Handlers) readPlus(ctx context.Context, r *core.Request, a readArgs) (r
 			hole = end
 		}
 	}
-	dst := make([]byte, min(hole, end)-off)
-	n, eof, err := translate.ShortRead(h.VFS.Read(ctx, r.Call, ref, off, dst))
+	buf := protocol.ReadBuffer(h.Reads, int(min(hole, end)-off))
+	n, eof, err := translate.ShortRead(h.VFS.Read(ctx, r.Call, ref, off, buf.B))
 	if err != nil {
+		buf.Release()
 		return readPlusRes{}, err
 	}
 	ok := &readPlusResOk{EOF: eof}
-	switch {
-	case isHole && n == len(dst) && zeros(dst):
+	if isHole && n == len(buf.B) && zeros(buf.B) {
+		buf.Release()
 		ok.Contents = []readPlusContent{{What: contentHole, Hole: readPlusHole{Offset: uint64(off), Length: uint64(n)}}}
-	case n > 0:
-		ok.Contents = []readPlusContent{{What: contentData, Data: readPlusData{Offset: uint64(off), Data: &resources.Buf{B: dst[:n]}}}}
+	} else if data := protocol.Lend(buf, n); data != nil {
+		ok.Contents = []readPlusContent{{What: contentData, Data: readPlusData{Offset: uint64(off), Data: data}}}
 	}
 	return readPlusRes{Ok: ok}, nil
+}
+
+// Release drops the handler's reference to the data segment's buffer, which
+// core calls once the request has its final answer.
+func (res *readPlusRes) Release() {
+	if res.Ok == nil {
+		return
+	}
+	for _, c := range res.Ok.Contents {
+		if c.Data.Data != nil {
+			c.Data.Data.Release()
+		}
+	}
 }
 
 // zeros is whether every byte of b is zero.

@@ -139,6 +139,10 @@ type Fixture struct {
 	// journal whose pool is still filling in the background. Open's own
 	// callback sets it; nil until the first open.
 	spares core.SparesWait
+
+	// armedFault is the schedule the last FailNext or FailNextFrom armed,
+	// which FaultFired answers over after the seam's fault is gone too.
+	armedFault *sim.Schedule
 }
 
 // New initialises a journal in a new temporary directory and opens it, with
@@ -757,7 +761,38 @@ func (f *Fixture) FailNext(op, key string, n int) {
 	if err != nil {
 		f.tb.Fatalf("fixture: fail %s on %s: %v", op, key, err)
 	}
+	f.armedFault = fault
 	f.Seam.SetFault(fault)
+}
+
+// FailNextFrom is FailNext over the calls of one caller: the next n calls of
+// op on a file matching key fail with EIO, and every call of another caller
+// passes without counting, whatever its op and key. caller is a pattern
+// over the journal-side function names the seam saw the call come through,
+// as sim.Match takes it — "*segment.(*Retirer).unlink*" names the
+// retirement's own directory sync.
+func (f *Fixture) FailNextFrom(caller, op, key string, n int) {
+	f.tb.Helper()
+
+	fault, err := sim.NewSchedule(1, f.clock, sim.Rule{
+		Op: op, Key: key, Caller: caller, Count: n,
+		Action: sim.FaultAction{Err: syscall.EIO},
+	})
+	if err != nil {
+		f.tb.Fatalf("fixture: fail %s on %s from %s: %v", op, key, caller, err)
+	}
+	f.armedFault = fault
+	f.Seam.SetFault(fault)
+}
+
+// FaultFired reports whether the last armed FailNext or FailNextFrom fault
+// has acted on a call, and false when none is armed. The ceiling: it answers
+// over the fixture's own reference to the arm's schedule, so a fault the row
+// replaced with a direct Seam.SetFault — or cleared, as a row does before a
+// pass that must not meet the arm — is no longer asked; the reference still
+// answers for what the armed fault did while the seam carried it.
+func (f *Fixture) FaultFired() bool {
+	return f.armedFault != nil && f.armedFault.Fired()
 }
 
 // FailNextWindow makes the segment that holds the journal's newest held write

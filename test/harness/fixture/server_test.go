@@ -86,7 +86,8 @@ func TestStopResult(t *testing.T) {
 
 // What the node serves of a fixture: NFS without a mount or mounted at any
 // version, from this machine or from namespaced clients, with its users, on
-// any profile but the S3 one; not SMB, the S3 profile or a shares file.
+// any profile but the S3 one; not SMB, the S3 profile, a shares file or
+// namespaced clients without NFS.
 func TestUnserved(t *testing.T) {
 	for _, tc := range []struct {
 		f    registry.Fixture
@@ -109,6 +110,7 @@ func TestUnserved(t *testing.T) {
 		{registry.Fixture{Profile: "badger-s3", NFS: registry.NFS{Version: "export"}}, "no remote store"},
 		{registry.Fixture{Profile: "badger", Shares: "shares.yaml"}, "no shares file"},
 		{registry.Fixture{Profile: "badger", NFS: registry.NFS{Options: "vers=4.1", FromOptions: true}, Client: "namespace", Shares: "shares.yaml"}, "no shares file"},
+		{registry.Fixture{Profile: "badger", Users: []string{"self"}, Client: "namespace", Clients: 2}, "only for a server that serves NFS"},
 	} {
 		if got := Unserved(&tc.f); (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
 			t.Errorf("%+v: Unserved %q, want %q", tc.f, got, tc.want)
@@ -128,6 +130,7 @@ func TestStartRefusesUnsupported(t *testing.T) {
 		{registry.Fixture{Profile: "badger-s3", NFS: registry.NFS{Version: "export"}, Users: []string{"1"}}, "no remote store"},
 		{registry.Fixture{Profile: "memory", Shares: "shares.yaml"}, "no shares file"},
 		{registry.Fixture{Profile: "badger-gcs"}, `the "badger-gcs" profile`},
+		{registry.Fixture{Profile: "memory", Client: "namespace"}, "only for a server that serves NFS"},
 	} {
 		out := t.TempDir()
 		_, err := Start(t.Context(), tc.f, t.TempDir(), out, &strings.Builder{})

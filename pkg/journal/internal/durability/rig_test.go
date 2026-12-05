@@ -96,6 +96,10 @@ type rig struct {
 	// sinks are the sinks the streams were built over, so a test can call
 	// Track and Synced on one directly.
 	sinks map[uint32]segment.Sink
+	// onStream hands each fileOn caller a candidate no earlier caller
+	// looked at, for a file's first interest is its placement, and one
+	// looked-at file takes the stream the room gave it for good.
+	onStream byte
 	// ix is the index the layer lifts and fails records through, and acct
 	// every delta the layer handed to Config.Account.
 	ix   *index.Index

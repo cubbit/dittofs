@@ -1,0 +1,5 @@
+# Allocations per request of TestPipelineAllocs' cases, over vfstest.Null,
+# with tracing off and every log line dropped. A number may only fall (RFC 20
+# §6.10).
+nfs3-getattr 25
+nfs41-sequence-putfh-getattr 77

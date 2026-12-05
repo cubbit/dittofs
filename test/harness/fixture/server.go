@@ -512,7 +512,8 @@ func fixtureUser(u string) string { return "dt-uid-" + u }
 // default share, {user} holds read-write when the fixture mounts it over SMB,
 // since the mount is {user}'s; otherwise {user} and {user2} hold none of
 // their own. Beside them, everyone holds read-write on a share that squashes
-// nobody and read on one that squashes root, for the reason addShare gives.
+// nobody and read on one with any other squash (root, all or unset), for the
+// reason addShare gives.
 func grants(f registry.Fixture) map[string]string {
 	g := map[string]string{}
 	for _, u := range f.Users {
@@ -545,10 +546,11 @@ func (s *Server) addShare(ctx context.Context, name string) error {
 	for user, access := range grants(s.f) {
 		id := s.users[user]
 		// decision: everyone holds read-write on a share that squashes
-		// nobody, and read on one that squashes root. A suite on a share
-		// that squashes nobody runs as root, and may act as anonymous; on
-		// one that squashes root, root is mapped to anonymous, and the
-		// kernel mounts the share as root. No record a grant could name
+		// nobody, and read on one with any other squash: root, all, or
+		// unset, which squashes root. A suite on a share that squashes
+		// nobody runs as root, and may act as anonymous; on any other,
+		// root is mapped to anonymous, and the kernel mounts the share as
+		// root. No record a grant could name
 		// holds root's or anonymous's number, so the group is the one grant
 		// that admits them. Root's privileges come from the squash, not
 		// from the grant. Its ceiling: every caller no record names, on any
