@@ -77,6 +77,8 @@ type Sessions struct {
 	down     vfs.Service
 	log      *slog.Logger
 	stopping atomic.Bool
+
+	sweeps *sweeper // the sweep Run started, nil before
 }
 
 // NewSessions builds an empty pending table, charging every entry to b's
@@ -639,12 +641,15 @@ func (s *Sessions) EndClient(cl vfs.ClientID) {
 	}
 }
 
-// Close drops every proposal and ends every session, returning their charges
-// to the connection-state pool, and has every later Propose and Create refused
-// with a delay of resources, charging nothing, so the registry holds none of
-// the pool once its adapter has stopped, a request still running then
-// included (RFC 24 section 2.7).
+// Close ends the sweep Run started, a run in progress first, then drops every
+// proposal and ends every session, returning their charges to the
+// connection-state pool, and has every later Propose and Create refused with
+// a delay of resources, charging nothing, so the registry holds none of the
+// pool once its adapter has stopped, a request still running then included
+// (RFC 24 section 2.7).
 func (s *Sessions) Close() {
+	s.halt()
+
 	s.mu.Lock()
 
 	s.closed = true

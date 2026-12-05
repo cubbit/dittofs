@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"net"
 	"slices"
 	"time"
 
@@ -18,11 +17,12 @@ import (
 // backCallDeadline is when a call on the back channel ends: a call
 // unanswered 35 s after its first sending is dropped and its slot retired:
 // the recall deadline of RFC 14 section 5.3, which RFC 24 section 5.1 makes
-// the bound of a callback to a client. It is checked where this node comes to touch a held
-// call again, at a bind and at a close's re-send on another connection. A call
-// in flight on a live connection is not touched here: a sweep over the
-// callback registry's calls ends it, and the channel runs none of its own, so
-// without that sweep a client that never answers keeps its slots busy.
+// the bound of a callback to a client. It is checked where this node comes to
+// touch a held call again, at a bind and at a close's re-send on another
+// connection, and on every call, held or in flight, by the registry's sweep,
+// so a client that never answers keeps its slots busy usually one sweep
+// period past it, more while the client keeps binding: the sweep skips a
+// client whose bind holds its back-channel lock.
 const backCallDeadline = 35 * time.Second
 
 // backRefusalLimit is how many calls in a row, with no answer between, the
@@ -539,52 +539,15 @@ func (b *BackChannel) open(ctx context.Context) (int, error) {
 // bind; any other write fault gives the slot back with its sequence ID
 // unchanged, since the client saw nothing.
 func (b *BackChannel) dispatchLocked(idx int, ops []cb.Argop) error {
-	p := b.conns[len(b.conns)-1]
-
-	xid := p.w.draw()
-
-	e := &backCall{
-		xid: xid,
-		c:   p.c,
-		w:   p.w,
-		seq: b.tab[idx].seq,
-		op:  ops[0],
-	}
-
-	e.first = b.clk.Elapsed()
-	b.tab[idx].busy, b.tab[idx].call = true, e
-	p.w.assume(xid, b)
-
-	if err := b.encodeLocked(uint32(idx), xid, ops); err != nil {
-		b.cancelLocked(idx)
-
-		b.mu.Unlock()
-
-		return fmt.Errorf("nfs: encode the callback to send: %w", err)
-	}
-
-	args := e.args
+	e, p, err := b.placeLocked(idx, ops)
 
 	b.mu.Unlock()
 
-	switch err := p.c.Send(cbHead{}, &resources.Buf{B: args}, 0); {
-	case err == nil:
-		return nil
-	case errors.Is(err, net.ErrClosed):
-		return nil
-	default:
-		b.mu.Lock()
-
-		defer b.mu.Unlock()
-
-		// The close's cleanup did not take the call first: the write fault
-		// is the sender's own, and the slot is free for the next call.
-		if b.tab[idx].call == e && e.c == p.c {
-			b.cancelLocked(idx)
-		}
-
+	if err != nil {
 		return err
 	}
+
+	return b.deliver(idx, e, p)
 }
 
 // PathDown reports whether the channel's path is down: one call of the
@@ -680,7 +643,7 @@ func (b *BackChannel) Reply(c *core.Conn, r wire.Reply) bool {
 		// names and the sequence ID one past the call it answers
 		// (RFC 8881 section 20.9).
 		b.retargetLocked(seq.Ok.TargetHighest)
-		b.holdOvertakenLocked(e.op, res.Res[1:])
+		b.holdOvertakenLocked(e, res.Res[1:])
 		b.tab[idx].seq++
 		b.tab[idx].busy, b.tab[idx].call = false, nil
 		b.offerLocked(idx)
@@ -724,46 +687,6 @@ func (b *BackChannel) Reply(c *core.Conn, r wire.Reply) bool {
 	}
 }
 
-// holdOvertakenLocked holds the recall op when the client's result for it,
-// the first of rest, is NFS4ERR_DELAY or NFS4ERR_BAD_STATEID, to be sent
-// again as a new call: a recall answered NFS4ERR_DELAY is not complete
-// (RFC 8881 section 20.2.4), and with no referring calls named,
-// NFS4ERR_BAD_STATEID is most often a recall that overtook the reply
-// granting the delegation. Any other result counts as delivered. The caller
-// holds the channel's mutex.
-//
-// decision: a recall is held once however often the client answers it so,
-// matched by its stateid, and the channel holds at most one recall per slot,
-// the slot count being the bound on a channel's calls; when full it drops
-// the one held longest, in the order the client's answers arrived.
-// Overturned if a re-send needs to know how many times a recall was
-// answered so.
-//
-// ponytail: nothing sends a held recall again or drops it at its callback
-// deadline yet; it stays until newer ones push it out. Overturned when the
-// registry's sweep resends and expires held calls, which then takes them
-// from here (Overtaken and the hold tests read the list as it stands).
-func (b *BackChannel) holdOvertakenLocked(op cb.Argop, rest []cb.Resop) {
-	if op.Op != cb.OpRecall || len(rest) == 0 || rest[0].Op != cb.OpRecall {
-		return
-	}
-
-	if st := rest[0].Recall.Status; st != wire.NFS4ErrDelay && st != wire.NFS4ErrBadStateid {
-		return
-	}
-
-	for _, r := range b.overtaken {
-		if r.Stateid.Other == op.Recall.Stateid.Other {
-			return
-		}
-	}
-
-	b.overtaken = append(b.overtaken, op.Recall)
-	if len(b.overtaken) > len(b.tab) {
-		b.overtaken = slices.Delete(b.overtaken, 0, 1)
-	}
-}
-
 // Conns is the number of connections bound to the channel.
 func (b *BackChannel) Conns() int {
 	b.mu.Lock()
@@ -771,19 +694,4 @@ func (b *BackChannel) Conns() int {
 	defer b.mu.Unlock()
 
 	return len(b.conns)
-}
-
-// Overtaken is a copy of the recalls the channel holds to send again, in
-// the order first held.
-//
-// decision: it has no caller in production until the re-send of a held
-// recall exists: the tests of the NFS adapter that a
-// recall answered NFS4ERR_DELAY or NFS4ERR_BAD_STATEID is held can see it
-// only here. Overturned when the re-send reads the recalls itself.
-func (b *BackChannel) Overtaken() []cb.RecallArgs {
-	b.mu.Lock()
-
-	defer b.mu.Unlock()
-
-	return slices.Clone(b.overtaken)
 }

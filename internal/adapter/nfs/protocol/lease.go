@@ -41,6 +41,11 @@ type limiter struct {
 	// and taken by the next registration, which clears the mark.
 	marked atomic.Bool
 
+	// owed is set, under back, while a ChannelDown waits for the sweep to
+	// make it: one the service failed, a silent channel's, or the one a back
+	// bind whose registration failed leaves.
+	owed bool
+
 	rc sync.Mutex // one completion at a time, over its service call
 	by uint64     // the caller key of the accepted completion, under rc
 
@@ -102,8 +107,11 @@ type Ticket struct {
 // before the drop keeps nothing when it settles, though a later claim may take
 // the same reading of a clock that has not moved.
 func (s *Sessions) ForgetStatus(sess *Session) {
-	lim := sess.lim
+	s.forget(sess.lim)
+}
 
+// forget is ForgetStatus of the client whose limiter is lim.
+func (s *Sessions) forget(lim *limiter) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 

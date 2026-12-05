@@ -67,8 +67,10 @@ type Server struct {
 	vfs     vfs.Service
 	notices vfs.Callbacks
 	owners  *protocol.Owners // NFSv4.0's owners' last replies, closed at Stop
-	// sessions is NFSv4's held proposals and sessions, closed at Stop.
+	// sessions is NFSv4's held proposals and sessions, swept on ticks from
+	// Start and closed at Stop.
 	sessions *protocol.Sessions
+	ticks    protocol.Ticker
 	tls      *tlsConfigs
 	// reconf holds Reconfigure's three steps together, so a second
 	// Reconfigure cannot prune what the first is still applying.
@@ -81,12 +83,16 @@ type Server struct {
 // The adapter's own face is core's plus its notices and TLS loads.
 var _ adapter.Adapter = (*Server)(nil)
 
-// Start starts core's server, then registers the notice Callbacks, which
-// delivers the reports the service held for want of them.
+// Start starts core's server and the sessions' sweep, which Stop ends, then
+// registers the notice Callbacks, which delivers the reports the service held
+// for want of them.
 func (s *Server) Start(ctx context.Context) error {
 	if err := s.Server.Start(ctx); err != nil {
 		return err
 	}
+
+	s.sessions.Run(s.ticks)
+
 	if err := s.vfs.NoticeCallbacks(ctx, s.notices); err != nil {
 		// A Start that fails leaves nothing serving.
 		return errors.Join(err, s.Stop(ctx))
@@ -95,10 +101,10 @@ func (s *Server) Start(ctx context.Context) error {
 }
 
 // Stop has the sessions mark no back channel down for its closes, stops
-// core's server, then closes the owners' last replies and the held
-// proposals and sessions, so their charges leave the connection-state budget
-// with the adapter and a request the drain abandoned keeps nothing after (RFC
-// 24 section 2.7).
+// core's server, then closes the owners' last replies and the held proposals
+// and sessions, their sweep ended first, so their charges leave the
+// connection-state budget with the adapter and a request the drain abandoned
+// keeps nothing after (RFC 24 section 2.7).
 func (s *Server) Stop(ctx context.Context) error {
 	s.sessions.Stopping()
 	err := s.Server.Stop(ctx)
@@ -214,6 +220,7 @@ func build(d adapter.Deps, s settings.NFS, w wiring) (*Server, error) {
 		notices:  nh.Callbacks(0, vfs.ProtocolNLM, 0),
 		owners:   h.Owners,
 		sessions: h.Sessions,
+		ticks:    w.ticks,
 		tls:      tls,
 	}, nil
 }
@@ -454,13 +461,9 @@ const ownersCeiling int64 = 64 << 20
 // value ends and drops at a lease's expiry, what the node is called to a
 // client, and the node's retrier and logger, which repeat and report the
 // Disconnect of a session's end, the sessions telling the service and the
-// logger of a client left with no back channel.
-//
-// ponytail: nothing sweeps the proposals but the calls that touch the table,
-// since core gives a protocol no hook at Stop to end a ticker with; an idle
-// node keeps at most the 4 MiB its 4,096 proposals are charged until the next
-// EXCHANGE_ID or CREATE_SESSION, or until the adapter's Stop closes the table.
-// Add the ticker when core has a hook at Stop to end it with.
+// logger of a client left with no back channel. The sessions' sweep, which
+// drops the proposals past their lease among its steps, is started by the
+// adapter's Start and ended by its Stop.
 func handlers(d adapter.Deps) *v4.Handlers {
 	sessions := protocol.NewSessions(
 		d.Budgets,
