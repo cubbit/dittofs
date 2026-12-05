@@ -179,17 +179,12 @@ func TestASyncWaitsForAFailureInFlightOnItsOwnStream(t *testing.T) {
 // report it, its mark being cleared.
 func TestASyncThatEndsEarlyStillReportsTheMarksItTook(t *testing.T) {
 	prof.Watch(t, prof.Options{})
-	r, f, g, resolved := failOnTwoStreams(t, nil, nil)
+	r, f, _, resolved := failOnTwoStreams(t, nil, nil)
 	eventually(t, "both windows to be failed", func() bool { return len(resolved.all()) == 2 })
 	// g's stream closes under a record of another file, h, that no sync
-	// reached and that owes no failure.
-	var h core.FileID
-	for b := 1; b < 255; b++ {
-		if c := file(byte(b)); c != g && r.streams.For(c) == r.streams.Stream(1) {
-			h = c
-			break
-		}
-	}
+	// reached and that owes no failure: a fresh candidate of the stream,
+	// never looked at before, so it is not one of the sync's files.
+	h := r.fileOn(t, 1)
 	r.publish(t, h, 4, "hhhh")
 	st1 := r.d.made[1]
 	st1.mu.Lock()

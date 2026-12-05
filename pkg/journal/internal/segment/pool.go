@@ -565,6 +565,23 @@ func (p *Pool) Take(c Class) (core.SegmentID, error) {
 // nor handed out twice. Overturned by a rebuild that verifies payloads,
 // which would let a copy below its twin win and the floor go.
 func (p *Pool) TakeReserveAbove(floor core.SegmentID) (core.SegmentID, error) {
+	return p.takeClassAbove(Reserve, floor)
+}
+
+// TakeHeadroomAbove draws one spare of the headroom class under Take's own
+// no-other-class rule's one exception: the headroom is the reserve's
+// fallback, the fallback the capacity rules give the open's copies beside
+// every record of theirs, so this take answers a reserve-exhausted copy and
+// nothing else. The floor and the rename rule it shares with the reserve's
+// take above.
+func (p *Pool) TakeHeadroomAbove(floor core.SegmentID) (core.SegmentID, error) {
+	return p.takeClassAbove(Headroom, floor)
+}
+
+// takeClassAbove draws, for the reserve or the headroom class the open's
+// copies draw from, one spare whose id is above floor: TakeReserveAbove and
+// TakeHeadroomAbove share its shape.
+func (p *Pool) takeClassAbove(c Class, floor core.SegmentID) (core.SegmentID, error) {
 	defer p.Kick()
 
 	p.mu.Lock()
@@ -572,18 +589,18 @@ func (p *Pool) TakeReserveAbove(floor core.SegmentID) (core.SegmentID, error) {
 		p.mu.Unlock()
 		return 0, core.ErrClosed
 	}
-	if !p.started || len(p.ready[Reserve]) == 0 {
+	if !p.started || len(p.ready[c]) == 0 {
 		p.mu.Unlock()
 		return 0, &core.NoSpaceError{Limit: core.LimitSpare, Missing: 1, Unit: core.UnitSegments}
 	}
 	var id core.SegmentID
 	var claimed <-chan struct{}
-	if i := slices.IndexFunc(p.ready[Reserve], func(r core.SegmentID) bool { return r > floor }); i >= 0 {
-		id, claimed = p.takeAtLocked(Reserve, i)
+	if i := slices.IndexFunc(p.ready[c], func(r core.SegmentID) bool { return r > floor }); i >= 0 {
+		id, claimed = p.takeAtLocked(c, i)
 	}
 	low := core.SegmentID(0)
 	if id == 0 {
-		low, claimed = p.popLocked(Reserve)
+		low, claimed = p.popLocked(c)
 	}
 	p.mu.Unlock()
 	awaitRelease(claimed)
@@ -1060,6 +1077,12 @@ func (p *Pool) ReadyContent() int {
 // reports at most this many, and the count only falls as the headroom
 // refills. It is called once, before Start.
 func (p *Pool) BorrowHeadroom(n int) { p.borrowed.Store(int64(n)) }
+
+// BorrowHeadroomSpares adds n to the headroom spares an open took through
+// the reserve's fallback after its open began: the figure HeadroomShort
+// caps itself at, so a later drawing open rides the same count the
+// continuation wired without overwriting one another.
+func (p *Pool) BorrowHeadroomSpares(n int) { p.borrowed.Add(int64(n)) }
 
 // HeadroomShort is how many of the spares an open borrowed from the headroom
 // are still to make again: the headroom's shortfall against its target, read

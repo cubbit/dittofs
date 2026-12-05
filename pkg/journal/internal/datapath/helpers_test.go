@@ -49,6 +49,15 @@ func newTestCore(t testing.TB, opts ...func(*coreOptions)) (*Core, *kit.Seam) {
 		f(&o)
 	}
 	c, seam := buildCore(t, o)
+	// The test files say the stream each appends on the way an open names
+	// a recovered file's: a file's first interest takes the stream the room
+	// gives it, so walks that search for a file of one stream or another
+	// would place every candidate on the same one and never end. Seeded
+	// round-robin over the streams instead, the same-distance bounds the
+	// search patterns always had.
+	for b := 1; b < 256; b++ {
+		c.Streams().SeedStream(testFile(byte(b)), uint32(b%int(c.Streams().Len())))
+	}
 	if o.state.Counters == nil && !o.noLimit {
 		// A fresh core issues no version until a limit is set, so a test that
 		// writes through one without naming a limit gets a generous one here.
@@ -72,6 +81,10 @@ func buildCore(t testing.TB, o coreOptions) (*Core, *kit.Seam) {
 		t.Fatalf("the seam could not be made: %v", err)
 	}
 
+	targets := segment.Targets{Content: 2 * testStreams}
+	if o.targets != (segment.Targets{}) {
+		targets = o.targets
+	}
 	segCap := testSegmentCap
 	if o.segmentCap != 0 {
 		segCap = o.segmentCap
@@ -94,7 +107,7 @@ func buildCore(t testing.TB, o coreOptions) (*Core, *kit.Seam) {
 		ExtentLimit: 1 << 20,
 		Descriptors: core.NewDescriptorBudget(64),
 		Tracer:      o.tracer,
-		Targets:     segment.Targets{Content: 2 * testStreams},
+		Targets:     targets,
 		Check:       o.check,
 	}, o.state, o)
 	if err != nil {

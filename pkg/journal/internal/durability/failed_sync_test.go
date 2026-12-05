@@ -58,16 +58,21 @@ func (r *rig) predecessorOf(t *testing.T, seg core.SegmentID) core.SegmentID {
 	return h.Predecessor
 }
 
-// fileOn returns a file that lives on stream i.
+// fileOn returns a file that lives on stream i. The answer is seeded, not
+// searched for: a file's first interest takes the stream the room gives it
+// for good, so searching for one both poisons every candidate the search
+// looked at and finds only the streams with room to give. A fresh candidate,
+// never looked at, says which stream it lives on the way the journal's own
+// open does for the files its records name.
 func (r *rig) fileOn(t *testing.T, i int) core.FileID {
 	t.Helper()
-	for b := 1; b < 255; b++ {
-		if f := file(byte(b)); r.streams.For(f) == r.streams.Stream(i) {
-			return f
-		}
+	if r.onStream < 11 {
+		r.onStream = 11
 	}
-	t.Fatalf("no file maps to stream %d", i)
-	return core.FileID{}
+	f := file(r.onStream)
+	r.onStream++
+	r.streams.SeedStream(f, uint32(i))
+	return f
 }
 
 // TestFailedSyncEndsItsSegmentAndTheNextAppendRollsToAFreshOne covers R13: the

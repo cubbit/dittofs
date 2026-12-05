@@ -352,6 +352,16 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 		if err != nil {
 			return nil, err
 		}
+
+		// The streams the recovered segments belong to enter the ledger's
+		// report the same way a running stream's own take names its
+		// segment: adopted segments otherwise answer no stream, and both
+		// the placement's seed and every record's reported stream read the
+		// zero of none.
+		steads := st.StreamSteads()
+		for seg, no := range steads {
+			st.Assembled.Set.SetStream(seg, no)
+		}
 		found := openedFigures{reporting: st.Reporting(), took: cfg.Clock.Elapsed() - started, unnamed: st.Unnamed}
 		deps, state := continueFrom(st, datapath.Deps{
 			FS:              cfg.Storage,
@@ -648,8 +658,13 @@ func continueFrom(st recovery.State, deps datapath.Deps) (datapath.Deps, datapat
 	for i, a := range st.Spares.Adopted {
 		spares[i] = datapath.AdoptedSpare{ID: a.ID, Class: a.Class, Grade: a.Grade}
 	}
+	// SegmentStreams names the stream each recovered segment belongs to,
+	// so the core seeds the streams' placement from the files' records and
+	// an existing file's next append meets its stream.
+	segmentStreams := st.StreamSteads()
 	return deps, datapath.State{
 		Index: st.Rebuilt.Index, Counters: st.Rebuilt.Counters, Set: st.Assembled.Set, Unread: st.Unread,
+		SegmentStreams: segmentStreams, HeaderStreams: st.HeaderStreams(),
 		Open: &datapath.OpenState{Live: st.Assembled.Live, Forgets: st.Assembled.Forgets,
 			Unsynced: st.Assembled.Unsynced, Dirty: dirtySeed(st.Rebuilt.Index), Spares: spares,
 			BorrowedHeadroom: st.Spares.Borrowed},

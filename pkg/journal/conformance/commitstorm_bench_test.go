@@ -46,6 +46,17 @@ const (
 	// flushDevsEnv lists the block devices (names in /proc/diskstats) whose
 	// flush and write counters CommitStorm reports per storm, on Linux.
 	flushDevsEnv = "DITTOFS_BENCH_FLUSHDEVS"
+
+	// warmEnv switches the probe phase's shape, which places the storm's
+	// files: the default warms each file alone, one after another, so the
+	// files spread as each file's record takes its room from the stream
+	// before it — the shape an inventory of existing files makes — while
+	// "burst" releases every probe writer together, so the files' first
+	// interest arrives before any of their records moves the room and the
+	// cohort meets on the stream the placement gathers it on — the shape a
+	// create-and-commit burst makes.
+	warmEnv  = "DITTOFS_BENCH_STORMWARM"
+	burstVal = "burst"
 	// traceEnv, when set to any non-empty value, turns the storm's join
 	// observable on: the journal is opened with a tracer, and the row
 	// reports the arrivals' spread and in-flight fraction beside the counts.
@@ -229,12 +240,51 @@ func stormRow(b *testing.B, n, streams int, files []journal.FileID) {
 	// record per file far past the storms' span, synced alone, then the
 	// pool's refill waited out, so no first take lands in the timed region.
 	probe := make([]byte, stormProbe)
-	for w := range files {
-		if _, err := s.write(w, jbProbeOff, probe); err != nil {
-			b.Fatalf("bench: probe file %d: %v", w, err)
+	// Each probe sync's marks name the stream the file landed on, so the
+	// row reports how many streams the cohort met on: one says the placement
+	// gathered the storm, and the stream count says it spread.
+	onStreams := make(map[uint32]struct{})
+	note := func(marks []journal.SyncMark) {
+		for _, m := range marks {
+			onStreams[m.Stream] = struct{}{}
 		}
-		if err := s.sync(w); err != nil {
-			b.Fatalf("bench: sync file %d's probe: %v", w, err)
+	}
+	if os.Getenv(warmEnv) == burstVal {
+		var marks sync.Map
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for w := range files {
+			wg.Go(func() {
+				<-start
+				if _, err := s.write(w, jbProbeOff, probe); err != nil {
+					b.Errorf("bench: probe file %d: %v", w, err)
+					return
+				}
+				ms, err := s.h.Sync(b.Context(), files[w])
+				if err != nil {
+					b.Errorf("bench: sync file %d's probe: %v", w, err)
+					return
+				}
+				marks.Store(w, ms)
+			})
+		}
+		close(start)
+		wg.Wait()
+		for w := range files {
+			if ms, ok := marks.Load(w); ok {
+				note(ms.([]journal.SyncMark))
+			}
+		}
+	} else {
+		for w := range files {
+			if _, err := s.write(w, jbProbeOff, probe); err != nil {
+				b.Fatalf("bench: probe file %d: %v", w, err)
+			}
+			ms, err := s.h.Sync(b.Context(), files[w])
+			if err != nil {
+				b.Fatalf("bench: sync file %d's probe: %v", w, err)
+			}
+			note(ms)
 		}
 	}
 	if err := s.pool.WaitSpares(b.Context()); err != nil {
@@ -286,6 +336,10 @@ func stormRow(b *testing.B, n, streams int, files []journal.FileID) {
 		wg.Wait()
 	}
 	b.StopTimer()
+	// cohort-streams, reported with the row: the count of streams the storm's
+	// files met on at their placement (reported once after the reset clears
+	// the warm-up's line).
+	b.ReportMetric(float64(len(onStreams)), "cohort-streams")
 	disk1 := readDiskstats(b, devs)
 	for w, err := range errs {
 		if err != nil {

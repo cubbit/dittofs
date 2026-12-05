@@ -327,17 +327,13 @@ func TestReserveAhead_CopyBesideARollingWriter(t *testing.T) {
 // does, so a test can put a family of files on one append stream.
 func onStream(t *testing.T, c *Core, stream int, f core.FileID) core.FileID {
 	t.Helper()
-	if c.Streams().IndexFor(f) == stream {
-		return f
+	// A file's first interest takes the stream the room gives it, so a
+	// search walks onto one; the id names the stream the way the open
+	// names a recovered file's.
+	if c.Streams().IndexFor(f) != stream {
+		c.Streams().SeedStream(f, uint32(stream))
 	}
-	for i := 0; i < 512; i++ {
-		g := core.NewFileID([16]byte{byte(i), 0x5c, byte(stream)})
-		if c.Streams().IndexFor(g) == stream {
-			return g
-		}
-	}
-	t.Fatalf("no file id on stream %d", stream)
-	return core.FileID{}
+	return f
 }
 
 // TestReserveAhead_OwnStraddlesStayWithinTheRemainingNeed checks what the
