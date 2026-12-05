@@ -133,10 +133,10 @@ jobs:
           # on vfs.Service, so the skip drops the data-path suites, and of e2e
           # the cells whose mounts nothing serves yet: e2e/cross-protocol and
           # e2e/stress. e2e itself and e2e/kerberos mount over NFSv3, which is
-          # served, and e2e/second-user mounts nothing. Of pjdfstest
-          # only pjdfstest/badger/3 runs: its NFSv4 cells wait on their known
-          # failures, and its badger-s3 cells keep their blocks in a remote
-          # store, which dt refuses. fio-verify
+          # served, and e2e/second-user mounts nothing. pjdfstest's badger
+          # cells run at NFSv3, v4.0 and v4.1; its badger-s3 cells keep their
+          # blocks in a remote store, which dt refuses, so the skip names them
+          # until a remote store ships. fio-verify
           # stays, since it mounts NFSv4.1 on the S3 profile; bench-smoke
           # runs, since it benchmarks a temporary directory and mounts
           # nothing. Each comes off the list with its first green test;
@@ -148,8 +148,8 @@ jobs:
           jq -c --arg suite "$SUITE" '[(.cells // [])[] | select($suite == "" or .suite == $suite)
               | select((IN(.suite; "pynfs", "wpts", "smbtorture", "cthon04",
                   "nfstest", "clients", "fio-verify", "system")
-                  or (.suite == "pjdfstest" and .name != "pjdfstest/badger/3")
-                  or IN(.name; "unit/windows", "e2e/cross-protocol", "e2e/stress")) | not)
+                  or IN(.name; "unit/windows", "e2e/cross-protocol", "e2e/stress",
+                    "pjdfstest/badger-s3/3", "pjdfstest/badger-s3/4", "pjdfstest/badger-s3/4.1")) | not)
               | select(.job or .suite == "pynfs" or .suite == "pjdfstest" or .suite == "wpts" or .suite == "operator" or .suite == "e2e"
                 or .suite == "smbtorture" or (.suite == "system" and .place != "dedicated")
                 or .suite == "clients" or .suite == "cthon04" or .suite == "nfstest" or .suite == "fio-verify"
