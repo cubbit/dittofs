@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -17,6 +18,8 @@ import (
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
@@ -185,13 +188,39 @@ func replyOf(t *testing.T, ch <-chan rpcAnswer, what string) []byte {
 	t.Helper()
 	select {
 	case a := <-ch:
-		if a.err != nil || a.rep.Denied || a.rep.Stat != 0 {
-			t.Fatalf("%s: reply %+v, %v; want an accepted reply", what, a.rep, a.err)
-		}
-		return a.rep.Body
+		return bodyOf(t, a, what)
 	case <-time.After(heldBackstop):
 		t.Fatalf("%s: no reply within %v", what, heldBackstop)
 		return nil
+	}
+}
+
+// bodyOf is an accepted reply's body, failing the test naming what on anything
+// else.
+func bodyOf(t *testing.T, a rpcAnswer, what string) []byte {
+	t.Helper()
+	if a.err != nil || a.rep.Denied || a.rep.Stat != 0 {
+		t.Fatalf("%s: reply %+v, %v; want an accepted reply", what, a.rep, a.err)
+	}
+	return a.rep.Body
+}
+
+// firstAnswer waits until the first of chs answers and answers its index and
+// the reply it carried. The channels must be empty when it is called, so the
+// index is the order the answers came in.
+func firstAnswer(t *testing.T, chs ...<-chan rpcAnswer) (int, rpcAnswer) {
+	t.Helper()
+	cases := make([]reflect.SelectCase, len(chs)+1)
+	for i, ch := range chs {
+		cases[i] = reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(ch)}
+	}
+	cases[len(chs)] = reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(time.After(heldBackstop))}
+	switch chosen, v, _ := reflect.Select(cases); chosen {
+	case len(chs):
+		t.Fatalf("no answer within %v", heldBackstop)
+		return 0, rpcAnswer{}
+	default:
+		return chosen, v.Interface().(rpcAnswer)
 	}
 }
 
@@ -647,7 +676,11 @@ func TestNFSv3WriteIntoARunningClonesSourceIsHeld(t *testing.T) {
 	unanswered(t, wrote, "the NFSv3 WRITE into the running clone's source")
 	hold.Release()
 
-	if st := status4(t, replyOf(t, cloned, "the CLONE"), "the CLONE"); st != nfsOK {
+	// The WRITE's answer comes after the clone's: of the two answers now due,
+	// the clone's must be the first, or the write was answered before it.
+	if i, a := firstAnswer(t, cloned, wrote); i != 0 {
+		t.Fatalf("the NFSv3 WRITE into the running clone's source answered before the CLONE: reply %+v, %v; the write's answer must come after the clone's", a.rep, a.err)
+	} else if st := status4(t, bodyOf(t, a, "the CLONE"), "the CLONE"); st != nfsOK {
 		t.Errorf("the CLONE: status %d, want NFS4_OK", st)
 	}
 	body := replyOf(t, wrote, "the NFSv3 WRITE")
@@ -713,6 +746,9 @@ func TestNFSReadPlusReadsZerosInTheHolesAndAllocateIsNotSupp(t *testing.T) {
 	if !bytes.Equal(got, want) {
 		t.Errorf("READ_PLUS over the sparse file: %d bytes, equal to its data and zeros in the hole: %t; want %d", len(got), bytes.Equal(got, want), len(want))
 	}
+	// The row asks only that the client reads zeros where the hole is, not
+	// how the server chose to answer it: a hole may come back as a hole
+	// segment or as a run of zero data, so the holes are logged, not asserted.
 	t.Logf("READ_PLUS answered %d hole segments", holes)
 
 	if st, _ := s.do(t, 0, "ALLOCATE", putFH(f), allocate4(0, run)); st != nfs4ErrNotSupp {
@@ -929,6 +965,11 @@ const (
 	copyChunkSize  = 64 << 20
 )
 
+// copyCutDeadline is the adapter's per-attempt deadline, core's attemptDeadline
+// of 30 s, plus a second: advancing the test clock past it cuts a COPY's
+// attempt.
+const copyCutDeadline = 30*time.Second + time.Second
+
 // RFC 21 section 13's "copy and clone", the 512 MiB step, and N22's held I/O
 // on one node: a WRITE into the source of a running 512 MiB CLONE is held,
 // counted in flight with no reply, until the CLONE may go on, then answered
@@ -957,7 +998,12 @@ func TestNFSCloneLargeWriteIntoARunningCloneIsHeld(t *testing.T) {
 	}
 	hold.Release()
 
-	if st := status4(t, replyOf(t, cloned, "the large CLONE"), "the large CLONE"); st != nfsOK {
+	// The WRITEs' answers come after the clone's: of every answer now due,
+	// the clone's must be the first, or a write was answered before it.
+	all := append([]<-chan rpcAnswer{cloned}, writes...)
+	if i, a := firstAnswer(t, all...); i != 0 {
+		t.Fatalf("WRITE %d into the running clone's source answered before the large CLONE: reply %+v, %v; the writes' answers must come after the clone's", i-1, a.rep, a.err)
+	} else if st := status4(t, bodyOf(t, a, "the large CLONE"), "the large CLONE"); st != nfsOK {
 		t.Errorf("the large CLONE: status %d, want NFS4_OK", st)
 	}
 	for i, w := range writes {
@@ -1003,9 +1049,12 @@ func TestNFSCloneLargeCopyUnderAWriterIsCutByItsDeadline(t *testing.T) {
 	hold.Release()
 
 	// The first chunk lands before the deadline is passed; the clock then
-	// cuts the COPY, which answers the chunks done.
+	// cuts the COPY, which answers the chunks done. Still running when the
+	// deadline passes, it cannot have been cut short by a capacity refusal
+	// before it, so the short count is the deadline's.
 	n.awaitSize(t, dst, copyChunkSize, "the COPY's first chunk")
-	n.h.Clock().Advance(31 * time.Second)
+	unanswered(t, copied, "the COPY before its deadline")
+	n.h.Clock().Advance(copyCutDeadline)
 	body := replyOf(t, copied, "the COPY")
 	st, r := result4(t, body, "the COPY")
 	if st != nfsOK {
@@ -1052,9 +1101,37 @@ func TestNFSCloneLargeCopyUnderAWriterIsCutByItsDeadline(t *testing.T) {
 // read tests answer ErrLost as a short read or NFS4ERR_IO. Add the row here
 // once a fault seam can report a synced loss of a pending write.
 
-// RFC 21 section 13's "copy and clone": a crash mid-clone leaves the
-// destination all old or all new, equal to the source at the clone's point,
-// never a mix.
+// cloneCommitKey is the destination file's record key, the record the clone's
+// metadata commit writes, as the store's fault wrapper names it.
+func cloneCommitKey(t *testing.T, dst vfs.Handle) string {
+	t.Helper()
+	share, file, err := dst.Parse()
+	if err != nil {
+		t.Fatalf("parse the destination's handle: %v", err)
+	}
+	return keys.Describe(keys.ID(keys.ID([]byte{keys.KindF}, share[:]), file[:]))
+}
+
+// commitFault refuses every write of the one record it names and closes fired
+// on the first, so a row knows the commit it faults was attempted and refused
+// before it crashes.
+type commitFault struct {
+	key   string
+	fired chan struct{}
+	once  sync.Once
+}
+
+func (f *commitFault) At(op string, key []byte) (time.Duration, int, error) {
+	if op != kvtest.OpSet || string(key) != f.key {
+		return 0, 0, nil
+	}
+	f.once.Do(func() { close(f.fired) })
+	return 0, 0, errInjected
+}
+
+// RFC 21 section 13's "copy and clone": a crash at the clone's metadata
+// commit, with the commit refused, leaves the destination all new once its
+// journal marker is rebuilt, never a mix and never the old content.
 func TestNFSCrashMidCloneLeavesTheDestinationWhole(t *testing.T) {
 	n := newCloneNode(t)
 	const size = 4 << 20
@@ -1066,7 +1143,14 @@ func TestNFSCrashMidCloneLeavesTheDestinationWhole(t *testing.T) {
 	n.fill(t, dst, 0, size, 'O')
 
 	hold, _ := n.runningHeld(t, "the CLONE", func() <-chan rpcAnswer { return s.clone(t, src, dst, size) })
+	f := &commitFault{key: cloneCommitKey(t, dst), fired: make(chan struct{})}
+	n.h.KV().SetFault(f)
 	hold.Release()
+	select {
+	case <-f.fired:
+	case <-time.After(heldBackstop):
+		t.Fatalf("the CLONE's metadata commit was not attempted within %v", heldBackstop)
+	}
 	n.h.Crash(t)
 	if err := n.h.Node().Start(t.Context()); err != nil {
 		t.Fatalf("Start after the crash: %v", err)
@@ -1075,8 +1159,40 @@ func TestNFSCrashMidCloneLeavesTheDestinationWhole(t *testing.T) {
 
 	after := n.session(t, "crash-after", 1)
 	got := after.read(t, 0, dst, 0, size, "the destination after the crash")
-	old, fresh := fillPattern(0, size, 'O'), fillPattern(0, size, 'N')
-	if !bytes.Equal(got, old) && !bytes.Equal(got, fresh) {
-		t.Errorf("the destination after the crash: %d bytes, equal to the old content: %t, to the new: %t; want all old or all new, never a mix", len(got), bytes.Equal(got, old), bytes.Equal(got, fresh))
+	if fresh := fillPattern(0, size, 'N'); !bytes.Equal(got, fresh) {
+		t.Errorf("the destination after a crash at its clone's refused metadata commit: %d bytes, equal to the new content: %t; want the new content, the journal's clone marker rebuilt at the next start", len(got), bytes.Equal(got, fresh))
+	}
+}
+
+// RFC 21 section 13's "copy and clone": a crash after the clone's metadata
+// commit succeeded leaves the destination all new, never the old content and
+// never a mix.
+func TestNFSCrashAfterAClonesCommitLeavesAllNew(t *testing.T) {
+	n := newCloneNode(t)
+	const size = 4 << 20
+	src := n.file(t, "after-src", nil)
+	dst := n.file(t, "after-dst", nil)
+	s := n.session(t, "after", 1)
+	n.spared(t, s)
+	n.fill(t, src, 0, size, 'N')
+	n.fill(t, dst, 0, size, 'O')
+
+	hold, cloned := n.runningHeld(t, "the CLONE", func() <-chan rpcAnswer { return s.clone(t, src, dst, size) })
+	hold.Release()
+	// The clone's answer means its metadata commit landed and its phase 2
+	// ran; the crash then finds the destination already the clone's.
+	if st := status4(t, replyOf(t, cloned, "the CLONE"), "the CLONE"); st != nfsOK {
+		t.Fatalf("the CLONE: status %d, want NFS4_OK", st)
+	}
+	n.h.Crash(t)
+	if err := n.h.Node().Start(t.Context()); err != nil {
+		t.Fatalf("Start after the crash: %v", err)
+	}
+	caughtUp(t, n.h)
+
+	after := n.session(t, "after-crash", 1)
+	got := after.read(t, 0, dst, 0, size, "the destination after the crash")
+	if fresh := fillPattern(0, size, 'N'); !bytes.Equal(got, fresh) {
+		t.Errorf("the destination after a crash past its clone's commit: %d bytes, equal to the new content: %t; want the new content", len(got), bytes.Equal(got, fresh))
 	}
 }
