@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -101,6 +102,15 @@ type State struct {
 	// off the registration, the dirty seed and the worker start below — the
 	// behaviour of a caller seeding the index and set by hand.
 	Open *OpenState
+	// SegmentStreams names the stream each recovered segment belongs to —
+	// the header's own word on it, a recorded mark's beside it — so the
+	// core can seed the streams' placement from the files' records and an
+	// existing file's next append meets its stream. Nil leaves an empty
+	// journal, whose files are all unplaced.
+	SegmentStreams map[core.SegmentID]uint32
+	// HeaderStreams is the part of SegmentStreams that is the segment's own
+	// header's word, which the seed reads before the marks' accounts.
+	HeaderStreams map[core.SegmentID]uint32
 	// Unread holds the records the open met unread — a verifying header or
 	// a catalog named each, and no bounded read returned its bytes. The
 	// core's unread set is seeded with them: their extents stay held, their
@@ -167,6 +177,9 @@ type coreOptions struct {
 	tracer core.Tracer
 	// state is the State newCore continues from; the zero State builds fresh.
 	state State
+	// targets replaces the pool's spare targets; the zero value keeps the
+	// content spares alone.
+	targets segment.Targets
 	// afterAppend runs in WriteAt right after a record is appended and before
 	// it is published, with the file's append domain held.
 	afterAppend func()
@@ -852,6 +865,18 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		SegmentCap:     state.Set.Cap(),
 	})
 	c.streams = segment.NewStreams(deps.Streams, deps.Identity, state.Set, c.pool, c.cache, d.Sink)
+	var unnamed []core.SegmentID
+	for _, row := range state.Set.Snapshot() {
+		if _, named := state.SegmentStreams[row.ID]; !named {
+			unnamed = append(unnamed, row.ID)
+		}
+	}
+	seedPlacement(placementSeed{
+		Header: state.HeaderStreams, Named: state.SegmentStreams, Unnamed: unnamed,
+		FilesOf: state.Index.FilesOfSegment, Seeded: c.streams.StreamOf, Seed: c.streams.SeedStream,
+		Hash: func(f core.FileID) uint32 { return uint32(segment.StreamIndex(f, c.streams.Len())) },
+		Log:  deps.Log,
+	})
 	if c.rec != nil {
 		// With the streams built and nothing started, the admission and its
 		// headroom table can be told now too: every injected fact they read
@@ -1470,12 +1495,28 @@ func (c *Core) TakeReconcileSpare(ctx context.Context) (core.SegmentID, bool, er
 // error when none can be made and the refill stopped. It is the one shape the
 // open hands the emptying step's copies: the drawn spare enters the set as
 // the segment the copy makes of it, sealed by the step that took it.
+//
+// A reserve the wait refused answers one spare short: the headroom's, drawn
+// the same way and answered the pool's accounting of a borrowed headroom
+// spare, the fallback the capacity rules give the open's copies beside every
+// record of theirs — a re-appending open takes the headroom behind the
+// reserve, and the emptying's copies are that open's too. Both refused, the
+// pool's error stands as it did.
 func (c *Core) TakeReserve(ctx context.Context, floor core.SegmentID) (core.SegmentID, error) {
 	id, err := c.pool.TakeReserveAbove(floor)
 	if err == nil || !errors.Is(err, core.ErrNoSpace) {
 		return id, err
 	}
 	if werr := c.pool.WaitReserveSpare(ctx); werr != nil {
+		// Only the pool's own refusal draws the headroom: a wait the caller's
+		// context ended, or a closed pool, answers its own error.
+		if !errors.Is(werr, core.ErrNoSpace) {
+			return 0, werr
+		}
+		if hid, herr := c.pool.TakeHeadroomAbove(floor); herr == nil {
+			c.pool.BorrowHeadroomSpares(1)
+			return hid, nil
+		}
 		return 0, werr
 	}
 	return c.pool.TakeReserveAbove(floor)
@@ -1545,4 +1586,54 @@ func HeadroomSpares(records, streams int, segCap int64) int {
 	sealReserve := int64(streams) * (format.SealMarkerSize + format.CatalogEntrySize + format.TrailerSize)
 	k := int((int64(records)*capacity.RecordCharge + sealReserve + segCap - 1) / segCap)
 	return k + max(streams, 1) - 1
+}
+
+// placementSeed is what seedPlacement reads: the streams the open's segments
+// name — Header the part their own verified headers word, Named every one —
+// the segments nothing names, how the index answers a segment's files, and
+// the placement's own two ends.
+type placementSeed struct {
+	Header, Named map[core.SegmentID]uint32
+	Unnamed       []core.SegmentID
+	FilesOf       func(core.SegmentID) []core.FileID
+	Seeded        func(core.FileID) (int, bool)
+	Seed          func(core.FileID, uint32)
+	Hash          func(core.FileID) uint32
+	Log           *slog.Logger
+}
+
+// seedPlacement tells the streams' placement the stream every file the open
+// recovered already appends on, so no recovered file is chosen again. The
+// order is fixed: segments by id, the ones whose own header names a stream
+// before those only a mark names, and the first word a file meets stands. A
+// file the two words disagree on keeps the earlier one and is logged. The
+// files of a segment nothing names — no verified header stream, no mark —
+// take the hash stream the placement before the room's choice gave every
+// file, so they are not moved.
+func seedPlacement(in placementSeed) {
+	seed := func(streams, skip map[core.SegmentID]uint32) {
+		segs := make([]core.SegmentID, 0, len(streams))
+		for seg := range streams {
+			if _, own := skip[seg]; !own {
+				segs = append(segs, seg)
+			}
+		}
+		slices.Sort(segs)
+		for _, seg := range segs {
+			for _, f := range in.FilesOf(seg) {
+				if at, ok := in.Seeded(f); ok && at != int(streams[seg]) && in.Log != nil {
+					in.Log.Warn("journal placement: a segment names a stream other than the one a file's earlier records seeded",
+						"segment", seg, "file", f, "seeded", at, "named", streams[seg])
+				}
+				in.Seed(f, streams[seg])
+			}
+		}
+	}
+	seed(in.Header, nil)
+	seed(in.Named, in.Header)
+	for _, seg := range in.Unnamed {
+		for _, f := range in.FilesOf(seg) {
+			in.Seed(f, in.Hash(f))
+		}
+	}
 }

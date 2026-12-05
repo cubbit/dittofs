@@ -23,6 +23,11 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal"
 )
 
+// noRPCBind is the rpcbind socket the node is given: a path that never
+// exists, so its rpcbind registration finds no rpcbind and leaves the host's
+// alone.
+const noRPCBind = "/nonexistent/rpcbind.sock"
+
 // The fixed facts the tests' children run with, each the way the compose
 // services get it: the node identity and the passphrase as environment
 // variables of the shell that calls the helper, the password in a file.
@@ -189,7 +194,8 @@ metadata: { badger: { path: %q } }
 journals: [%s]
 keys: { storage: { kind: local, local: { file: %q } } }
 api: { listen: ['127.0.0.1:0'] }
-`, logOut, i.metadata, strings.Join(entries, ", "), i.keyFile)
+sidecars: { rpcbind: { socket: %q } }
+`, logOut, i.metadata, strings.Join(entries, ", "), i.keyFile, noRPCBind)
 	if err := os.WriteFile(i.config, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}

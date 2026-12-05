@@ -145,9 +145,17 @@ suites:
       journal-conformance-norace:
         cmd: go test -timeout=5m -tags=journal_conformance -run=^(TestCounted_AllocationsPerCall|TestRFC1D_StatsCostIsFlat|TestStatsAfterOpenWalksNoLock) ./pkg/journal/conformance/
         tier: pr
-      # The adapters' allocation gates, which skip under -race.
+      # The adapters' allocation gates, which skip under -race, NFS's pipeline gate among them.
       adapter-allocs:
-        cmd: go test -timeout=5m ./internal/adapter/adaptertest/testproto/ ./internal/adapter/core/ ./internal/adapter/gss/ ./internal/adapter/nfs/ops/v3/ ./internal/adapter/nfs/ops/v4/ ./internal/adapter/nfs/protocol/ ./pkg/resources/ ./internal/adapter/nfs/wire/ ./internal/adapter/smb/protocol/ ./internal/adapter/smb/wire/
+        cmd: go test -timeout=5m ./internal/adapter/adaptertest/testproto/ ./internal/adapter/core/ ./internal/adapter/gss/ ./internal/adapter/nfs/ ./internal/adapter/nfs/ops/v3/ ./internal/adapter/nfs/ops/v4/ ./internal/adapter/nfs/protocol/ ./pkg/resources/ ./internal/adapter/nfs/wire/ ./internal/adapter/smb/protocol/ ./internal/adapter/smb/wire/
+      # NFS's pipeline micro-benchmark, NFSv3 and NFSv4.1 over loopback against a null service,
+      # reporting ns and allocations per request on every change, without -race; ns gates nothing
+      # until a baseline is checked in, and adapter-allocs gates the allocations.
+      # decision: format exit, not go-json: go test -json sends no pass event for a passing
+      # benchmark, which a go-json cell grades as failed.
+      nfs-pipeline-bench:
+        cmd: go test -timeout=5m -run=^$ -bench=^BenchmarkPipeline$ -benchtime=1000x ./internal/adapter/nfs/
+        format: exit
       # The carver's allocation counts, which skip under -race: every test named TestAllocs under
       # pkg/carver and in internal/blake3, its hasher, so a new count joins by its name.
       carver-allocs:
@@ -473,7 +481,7 @@ suites:
     tier: pr
     needs: [docker, "service:kmip", "service:localstack", "service:localstack-https"]
     options:
-      portmap:  { cmd: go test -tags=portmap_system -timeout=2m ./test/integration/portmap/..., needs: [linux, rpcbind] }
+      portmap:  { cmd: go test -tags=portmap_system -timeout=2m ./internal/sidecar/rpcbind/, needs: [linux, rpcbind] }
       kerberos: { cmd: go test -tags=kerberos -timeout=5m ./test/integration/kerberos/, needs: [docker] }
       # MIT's GSS initiator against the node's Kerberos acceptor, from a ticket cache the test writes.
       mit-gss:  { cmd: go test -tags=kerberos -timeout=5m -run=^TestMITInitiator ./internal/node/, needs: [linux, gss-client] }
@@ -802,7 +810,6 @@ suites:
     fixture:
       profile: "{profile}"
       nfs: { options: "{mount-options}" }    # mounted at {mount}, at the version vers= gives
-      shares: test/nfs-mount/shares.yaml
       users: [self]
       client: namespace
       rpcbind: host
@@ -824,7 +831,7 @@ suites:
         - v4.1: { nfs: "4.1", mtopts: hard }
         - v4.1-noac: { nfs: "4.1", mtopts: "hard,noac" }
         - v4.1-smallio: { nfs: "4.1", mtopts: "hard,rsize=32768,wsize=32768" }
-    fixture: { profile: "{profile}", nfs: export, shares: test/nfs-mount/shares.yaml, users: [self], client: namespace, clients: 2, rpcbind: host }
+    fixture: { profile: "{profile}", nfs: export, users: [self], client: namespace, clients: 2, rpcbind: host }
     known: test/nfs-mount/nfstest/known.yaml
     timeout: { test: 20m }
     tier: nightly

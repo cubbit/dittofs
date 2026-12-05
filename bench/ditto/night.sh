@@ -318,6 +318,8 @@ start_dittofs() {
     # gets a user that must not reach it. The metrics listener takes a loopback port the kernel
     # picks: nothing scrapes it, its default port may be held on this shared host, and "off"
     # does not turn it off yet: the node's start binds it as an address and fails.
+    # The node gets an rpcbind socket that never exists: the v3 mounts name mountport= and
+    # nolock, so it needs no registration, and the host's rpcbind holds knfsd's.
     cat >"$RUN/config.yaml" <<EOF
 logging: { level: info, format: text, output: stdout }
 metadata:
@@ -337,6 +339,7 @@ api:
   listen: ["0.0.0.0:$PORT_API"]
   tls: { cert_file: "$data/state/api-cert.pem", key_file: "$data/state/api-key.pem" }
 metrics: { listen: "127.0.0.1:0" }
+sidecars: { rpcbind: { socket: "/nonexistent/rpcbind.sock" } }
 EOF
     # The first start installs: it runs in a network namespace of its own (setup_boot), where the
     # API's pair is written, the init recorded by its marker runs once, and the stores, the user,

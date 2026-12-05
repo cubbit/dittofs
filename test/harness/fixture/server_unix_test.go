@@ -86,7 +86,10 @@ func TestServer(t *testing.T) {
 		t.Errorf("Restart of a running dfs: accepted, want it refused")
 	}
 
-	first := configured(t, s, "after the start", nil) // RFC 29 §4.2: no grant on the default share
+	// RFC 29 §4.2: no user's grant on the default share; everyone reads it,
+	// since it squashes root.
+	squashed := map[string]string{everyone: "read"}
+	first := configured(t, s, "after the start", squashed)
 	// A password is sealed with an NT hash under the protocol key, which
 	// the fixture's bootstrap must name for the write to be accepted.
 	if err := s.client.Users().SetPassword(ctx, s.users[User], []byte(secret())); err != nil {
@@ -101,7 +104,7 @@ func TestServer(t *testing.T) {
 	if err := s.Reset(ctx, strings.TrimPrefix(Share, "/")); err != nil {
 		t.Fatalf("Reset: %v", err)
 	}
-	reset := configured(t, s, "after Reset", nil)
+	reset := configured(t, s, "after Reset", squashed)
 	if reset == first {
 		t.Errorf("after Reset the share is still %s, want it recreated under a new ID", first)
 	}
@@ -117,7 +120,7 @@ func TestServer(t *testing.T) {
 	if err := s.Reset(ctx, strings.TrimPrefix(Share, "/")); err != nil {
 		t.Fatalf("Reset of a share already removing: %v", err)
 	}
-	again := configured(t, s, "after Reset of a share already removing", nil)
+	again := configured(t, s, "after Reset of a share already removing", squashed)
 	if again == reset {
 		t.Errorf("after Reset of a share already removing the share is still %s, want it recreated", reset)
 	}
@@ -136,7 +139,7 @@ func TestServer(t *testing.T) {
 	if err := s.Restart(ctx); err != nil {
 		t.Fatalf("Restart: %v", err)
 	}
-	if got := configured(t, s, "after Kill and Restart", nil); got != reset {
+	if got := configured(t, s, "after Kill and Restart", squashed); got != reset {
 		t.Errorf("after Kill and Restart the share is %s, want %s, the one before", got, reset)
 	}
 	if after := state(t, s, "after the second dfs init"); !slices.Equal(after, before) {
@@ -148,7 +151,7 @@ func TestServer(t *testing.T) {
 	if err := s.Restart(ctx); err != nil {
 		t.Fatalf("Restart after Halt: %v", err)
 	}
-	if got := configured(t, s, "after Halt and Restart", nil); got != reset {
+	if got := configured(t, s, "after Halt and Restart", squashed); got != reset {
 		t.Errorf("after Halt and Restart the share is %s, want %s, the one before", got, reset)
 	}
 	if err := s.Stop(); err != nil {
@@ -190,7 +193,7 @@ func TestServerServesNFS(t *testing.T) {
 		t.Errorf("the metadata store %s is %q from the data directory %s (%v), want it outside", s.store(), rel, s.data, err)
 	}
 	served(t, s, "after the start")
-	want := map[string]string{"dt-uid-1": "read-write"}
+	want := map[string]string{"dt-uid-1": "read-write", everyone: "read"}
 	configured(t, s, "after the start", want)
 
 	uids := map[string]uint32{}
@@ -271,7 +274,7 @@ func TestServerCrash(t *testing.T) {
 
 // configured checks, through the client, that the server holds User and
 // User2 with their UIDs, the share Share alone, applied on the node, and
-// exactly the grants want on it, access by user name, and returns the
+// exactly the grants want on it, access by user name or everyone, and returns the
 // share's ID.
 func configured(t *testing.T, s *Server, when string, want map[string]string) string {
 	t.Helper()
@@ -286,6 +289,7 @@ func configured(t *testing.T, s *Server, when string, want map[string]string) st
 		}
 		ids[u.ID] = u.Spec.Name
 	}
+	ids[entity.Everyone.ID.String()] = everyone
 	for name, uid := range map[string]uint32{User: UserUID, User2: User2UID} {
 		if got, ok := uids[name]; !ok || got != uid {
 			t.Errorf("%s: the user %s has UID %d (held: %v), want %d", when, name, got, ok, uid)
@@ -524,13 +528,13 @@ func TestEnvIsolates(t *testing.T) {
 }
 
 // A fixture whose share squashes nobody grants everyone read-write on it,
-// so root and anonymous, whom no record names, are admitted; a fixture that
-// squashes holds no such grant. Catches a suite run as root refused at its
-// mount.
-func TestServerGrantsEveryoneOnAShareThatSquashesNobody(t *testing.T) {
+// so root and anonymous, whom no record names, are admitted; one whose share
+// squashes root, by default or by name, grants everyone read, so a squashed
+// root can mount it. Catches a suite run as root refused at its mount.
+func TestServerGrantsEveryone(t *testing.T) {
 	bin := buildDfs(t)
 	t.Setenv("DITTOFS_LOGGING_LEVEL", "error") // would hide the API's address from dt
-	for squash, want := range map[string]string{"none": "read-write", "": ""} {
+	for squash, want := range map[string]string{"none": "read-write", "": "read", "root": "read"} {
 		t.Run("squash "+cmp.Or(squash, "unset"), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 			defer cancel()

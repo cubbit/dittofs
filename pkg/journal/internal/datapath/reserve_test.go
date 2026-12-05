@@ -790,11 +790,16 @@ func sameStreamAs(t *testing.T, c *Core, anchor, avoid core.FileID) core.FileID 
 	want := c.Streams().IndexFor(anchor)
 	for i := 0; i < 256; i++ {
 		f := core.NewFileID([16]byte{byte(i), 0xee})
-		if f != avoid && c.Streams().IndexFor(f) == want {
+		if f != avoid {
+			// A file's first interest takes the stream the room gives it,
+			// so a search reads one room for every candidate; the partner
+			// names the anchor's stream the way the open names a recovered
+			// file's.
+			c.Streams().SeedStream(f, uint32(want))
 			return f
 		}
 	}
-	t.Fatalf("no file id on stream %d of anchor %v", want, anchor)
+	t.Fatalf("no file id to name stream %d beside anchor %v", want, anchor)
 	return core.FileID{}
 }
 

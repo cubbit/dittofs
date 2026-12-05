@@ -512,7 +512,7 @@ suites:
     tier: pr
     needs: [docker, "service:kmip"]
     options:
-      portmap:  { cmd: go test -tags=portmap_system -timeout=2m ./test/integration/portmap/..., needs: [linux, rpcbind] }
+      portmap:  { cmd: go test -tags=portmap_system -timeout=2m ./internal/sidecar/rpcbind/, needs: [linux, rpcbind] }
       kerberos: { cmd: go test -tags=kerberos -timeout=5m ./test/integration/kerberos/, needs: [docker] }
       ad-dc:    { cmd: go test -tags=ad_dc -timeout=20m ./test/integration/ad-dc/, needs: [linux, docker, smbclient], tier: merge }
   operator:                             # its own Go module; the kustomize render check becomes a make target
@@ -649,7 +649,6 @@ suites:
     fixture:
       profile: "{profile}"
       nfs: { options: "{mount-options}" }    # mounted at {mount}, at the version vers= gives
-      shares: test/nfs-mount/shares.yaml     # everyone reads /export, as a squashed root must to mount it
       users: [self]
       client: namespace
       rpcbind: host
@@ -670,7 +669,7 @@ suites:
         - v4.1: { nfs: "4.1", mtopts: hard }
         - v4.1-noac: { nfs: "4.1", mtopts: "hard,noac" }
         - v4.1-smallio: { nfs: "4.1", mtopts: "hard,rsize=32768,wsize=32768" }
-    fixture: { profile: "{profile}", nfs: export, shares: test/nfs-mount/shares.yaml, users: [self], client: namespace, clients: 2, rpcbind: host }
+    fixture: { profile: "{profile}", nfs: export, users: [self], client: namespace, clients: 2, rpcbind: host }
     known: test/nfs-mount/nfstest/known.yaml
     timeout: { test: 20m }
     tier: nightly

@@ -520,9 +520,11 @@ func TestANewAdapterThatStoppedEndsARepeatAtANewerGen(t *testing.T) {
 }
 
 // A COMPOUND without a SEQUENCE whose first operation is not the ending
-// operation, as [EXCHANGE_ID, X], is NFS4ERR_NOT_ONLY_OP for X: it is not the
-// COMPOUND's sole operation, even though nothing follows it (RFC 8881
-// sections 18.34.3, 18.37.3 and 18.50.3). Nothing is bound or ended and the
+// operation, as [CREATE_SESSION, X], is NFS4ERR_NOT_ONLY_OP for X: it is not
+// the COMPOUND's sole operation, even though nothing follows it (RFC 8881
+// sections 18.34.3, 18.37.3 and 18.50.3). CREATE_SESSION leads because it is
+// the one operation that may open a COMPOUND without a SEQUENCE and be
+// answered NFS4_OK beside others: EXCHANGE_ID there is NOT_ONLY_OP itself. Nothing is bound or ended and the
 // service sees no ending call. Catches a check that asks whether X is the last
 // operation and not whether it is the only one.
 func TestAnEndingOperationBehindAnotherIsNotOnlyOp(t *testing.T) {
@@ -546,19 +548,38 @@ func TestAnEndingOperationBehindAnotherIsNotOnlyOp(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			mem, reg, addr := endingNode(t)
 			owner := client(t, addr)
-			sess := open(t, owner, reg, plainUID)
+
+			rep, err := owner.Do(within(t), exchangeIDCall(t, plainUID))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			cl := binary.BigEndian.Uint64(rep.Body[replyClientID:])
+			seq := binary.BigEndian.Uint32(rep.Body[replySeqID:])
+
+			if rep, err = owner.Do(within(t), createSessionCall(plainUID, cl, seq)); err != nil {
+				t.Fatal(err)
+			}
+
+			sess, ok := reg.Get(protocol.SessionID(rep.Body[replySession : replySession+16]))
+			if !ok {
+				t.Fatal("the node holds no session of the CREATE_SESSION answered")
+			}
+
+			t.Cleanup(func() { reg.EndClient(sess.Client) })
 
 			bound := reg.Conns(sess)
 
 			mem.Reset()
 
-			call := exchangeIDCall(t, plainUID)
-			head := len(words(0, 1, 1, opExchangeID))
-			call.Args = append(words(0, 1, 2, opExchangeID), call.Args[head:]...)
+			// The next CREATE_SESSION of the client, a second session, then X.
+			call := createSessionCall(plainUID, cl, seq+1)
+			head := len(words(0, 1, 1, opCreateSession))
+			call.Args = append(words(0, 1, 2, opCreateSession), call.Args[head:]...)
 			call.Args = append(call.Args, words(tc.code)...)
 			call.Args = append(call.Args, tc.args(sess)...)
 
-			wantCompound(t, "[EXCHANGE_ID, "+tc.name+"]", owner, call, statusNotOnlyOp, 2)
+			wantCompound(t, "[CREATE_SESSION, "+tc.name+"]", owner, call, statusNotOnlyOp, 2)
 
 			if _, ok := reg.Get(sess.ID); !ok {
 				t.Error("the registry lost the session")

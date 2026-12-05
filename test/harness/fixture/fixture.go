@@ -40,10 +40,10 @@ const stopGrace = 10 * time.Second
 // as its administrator, the share it mounts, over NFS or SMB, the
 // namespaced clients it mounts it from, and its KDC.
 //
-// decision: the SMB mount, the namespaced clients and the S3 bucket stay
-// on Server, though no fixture reaches them yet (Unserved),
-// because a fixture serving a protocol through the node reuses them. Delete
-// them if that fixture lands without them.
+// decision: the SMB mount and the S3 bucket stay on Server, though no
+// fixture reaches them yet (Unserved), because a fixture serving a protocol
+// through the node reuses them. Delete them if that fixture lands without
+// them.
 type Server struct {
 	f       registry.Fixture
 	data    string

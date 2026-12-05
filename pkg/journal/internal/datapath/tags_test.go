@@ -35,8 +35,13 @@ func twoHandles(t *testing.T, c *Core) (a, b *Share) {
 func twoFilesOnTwoStreams(t *testing.T, c *Core) (f1, f2 core.FileID) {
 	t.Helper()
 	f1, f2 = fileWith(0x22, 0x01), fileWith(0x11, 0x01)
+	// The ids carry each other's bytes, so the pair is fixed; their first
+	// interests would read one room and take one stream, so each names its
+	// own the way the open names a recovered file's.
+	c.Streams().SeedStream(f1, 0)
+	c.Streams().SeedStream(f2, 1)
 	if c.Streams().For(f1) == c.Streams().For(f2) {
-		t.Fatal("the two files share one stream; pick ids the streams differ on")
+		t.Fatal("the two files share one stream; the fixture seeds two")
 	}
 	return f1, f2
 }
@@ -552,13 +557,16 @@ func (l lockSignal) Lock(id core.FileID) func() {
 // until a pair's two ids sit on two streams before handing the pair out.
 func racePairPicker(t *testing.T, c *Core) func() (core.FileID, core.FileID) {
 	t.Helper()
-	// The ids start past the bytes the other subtests name.
+	// The ids start past the bytes the other subtests name. A file's first
+	// interest takes the stream the room gives it without taking room, so
+	// searching ranks for a pair on two streams places every candidate on
+	// one; the pair names its streams the way the open names a recovered
+	// file's, consecutive ranks over the streams.
 	n := 31
 	return func() (core.FileID, core.FileID) {
-		for c.Streams().For(pickRaceFile(n)) == c.Streams().For(pickRaceFile(n+1)) {
-			n++
-		}
 		fa, fb := pickRaceFile(n), pickRaceFile(n+1)
+		c.Streams().SeedStream(fa, uint32(n%int(c.Streams().Len())))
+		c.Streams().SeedStream(fb, uint32((n+1)%int(c.Streams().Len())))
 		n += 2
 		return fa, fb
 	}

@@ -117,7 +117,6 @@ var testOwner = map[string]string{
 	"TestRFC1B_NamedRefusal":                   "#7260",
 	"TestRFC1B_RepackAtCapacity":               "#7260",
 	"TestRFC1B_RepackBesideShareAtLimit":       "#7260",
-	"TestRFC1B_HeadroomIsAllocated":            "#7260",
 
 	// The seal at the limit that draws nothing, owned by its own issue.
 	"TestRFC1B_RecordsWithoutBytesAtTheLimit": "#7289",

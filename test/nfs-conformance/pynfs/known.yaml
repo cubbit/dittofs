@@ -27,18 +27,169 @@
   category: feature
   reason: 'No CB_GETATTR and no open_arguments attribute (RFC 21 §5.3).'
   where: {minor: ["1", "2"]}
-- test: COUR1
+- test: DELEG1
   status: fail
-  fix: wontfix
-  category: feature
-  reason: 'No courtesy clients (RFC 21 §5.1): the client''s lease expires with no conflicting client, and its lock is then used.'
+  fix: planned
+  category: bug
+  reason: 'An OPEN that asks for a delegation is answered with none, so the test could not get one.'
+  issue: '#6957'
   where: {minor: ["1"]}
+  message: 'Could not get delegation'
+- test: DELEG2
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'An OPEN that asks for a delegation is answered with none, so the test could not get one.'
+  issue: '#6957'
+  where: {minor: ["1"]}
+  message: 'Could not get delegation'
+- test: DELEG3
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'An OPEN that asks for a delegation is answered with none, so the test could not get one.'
+  issue: '#6957'
+  where: {minor: ["1"]}
+  message: 'Could not get delegation'
+- test: DELEG5
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'An OPEN that asks for a delegation is answered with none, so the test could not get one.'
+  issue: '#6957'
+  where: {minor: ["1"]}
+  message: 'Could not get delegation'
+- test: DELEG6
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'An OPEN that asks for a delegation is answered with none, so the test could not get one.'
+  issue: '#6957'
+  where: {minor: ["1"]}
+  message: 'Could not get delegation'
+- test: DELEG7
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'An OPEN that asks for a delegation is answered with none, so the test could not get one.'
+  issue: '#6957'
+  where: {minor: ["1"]}
+  message: 'Could not get delegation'
+- test: DELEG8
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'An OPEN that asks for a delegation is answered with none, so the test could not get one.'
+  issue: '#6957'
+  where: {minor: ["1"]}
+  message: 'Could not get delegation'
+- test: DELEG23
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'An OPEN that asks for a delegation is answered with none, so the test could not get one.'
+  issue: '#6957'
+  where: {minor: ["1"]}
+  message: 'Could not get delegation'
+- test: DELEG4
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'An OPEN that asks for a delegation answers OPEN_DELEGATE_NONE where the test expects OPEN_DELEGATE_NONE_EXT.'
+  issue: '#6957'
+  where: {minor: ["1"]}
+  message: 'Got no delegation, expected OPEN_DELEGATE_NONE_EXT'
+- test: DELEG26
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'An OPEN that asks for a delegation is answered with none, so the test failed to get one.'
+  issue: '#6957'
+  where: {minor: ["1"]}
+  message: 'Failed to get delegation'
 - test: EID50
   status: skip
   fix: wontfix
   category: feature
   reason: 'SP4_SSV refused (RFC 21 §3.3). pynfs omits it: its flags (exchange_id) don''t include all, which the run selects.'
   where: {minor: ["1", "2"]}
+- test: EID2
+  status: fail
+  fix: wontfix
+  category: env
+  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design.'
+  where: {minor: ["1"]}
+  message: 'OP_EXCHANGE_ID should return NFS4_OK, instead got NFS4ERR_DELAY'
+- test: EID5a
+  status: fail
+  fix: wontfix
+  category: env
+  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design.'
+  where: {minor: ["1"]}
+  message: 'OP_EXCHANGE_ID should return NFS4_OK, instead got NFS4ERR_DELAY'
+- test: EID5b
+  status: fail
+  fix: wontfix
+  category: env
+  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design.'
+  where: {minor: ["1"]}
+  message: 'OP_EXCHANGE_ID should return NFS4_OK, instead got NFS4ERR_DELAY'
+- test: EID5c
+  status: fail
+  fix: wontfix
+  category: env
+  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design.'
+  where: {minor: ["1"]}
+  message: 'OP_EXCHANGE_ID should return NFS4_OK, instead got NFS4ERR_DELAY'
+- test: EID5d
+  status: fail
+  fix: wontfix
+  category: env
+  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design.'
+  where: {minor: ["1"]}
+  message: 'OP_EXCHANGE_ID should return NFS4_OK, instead got NFS4ERR_DELAY'
+- test: EID5e
+  status: fail
+  fix: wontfix
+  category: env
+  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design.'
+  where: {minor: ["1"]}
+  message: 'OP_EXCHANGE_ID should return NFS4_OK, instead got NFS4ERR_DELAY'
+- test: EID5f
+  status: fail
+  fix: wontfix
+  category: env
+  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design.'
+  where: {minor: ["1"]}
+  message: 'OP_EXCHANGE_ID should return NFS4_OK, instead got NFS4ERR_DELAY'
+- test: EID5fb
+  status: fail
+  fix: wontfix
+  category: env
+  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design.'
+  where: {minor: ["1"]}
+  message: 'OP_EXCHANGE_ID should return NFS4_OK, instead got NFS4ERR_DELAY'
+- test: EID5g
+  status: fail
+  fix: wontfix
+  category: env
+  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design.'
+  where: {minor: ["1"]}
+  message: 'OP_EXCHANGE_ID should return NFS4_OK, instead got NFS4ERR_DELAY'
+- test: EID5h
+  status: fail
+  fix: wontfix
+  category: env
+  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design.'
+  where: {minor: ["1"]}
+  message: 'OP_EXCHANGE_ID should return NFS4_OK, instead got NFS4ERR_DELAY'
+- test: EID9
+  status: fail
+  fix: wontfix
+  category: env
+  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design.'
+  where: {minor: ["1"]}
+  message: 'OP_EXCHANGE_ID should return NFS4_OK, instead got NFS4ERR_DELAY'
 - test: ALLOC*
   status: fail
   fix: wontfix
@@ -203,23 +354,23 @@
   category: bug
   reason: 'RENAME of a file onto itself advances the change attribute where it must do nothing.'
   issue: '#6959'
-  where: {minor: ["0", "2"]}
-  message: 'RENAME of file b''RNM19'
+  where: {minor: ["0", "1", "2"]}
+  message: 'RENAME of file b'''
 - test: RNM18
   status: fail
   fix: planned
   category: bug
   reason: 'RENAME of a directory onto itself advances the change attribute where it must do nothing.'
   issue: '#6959'
-  where: {minor: ["0", "2"]}
-  message: 'RENAME of dir b''RNM18'
+  where: {minor: ["0", "1", "2"]}
+  message: 'RENAME of dir b'''
 - test: RNM20
   status: fail
   fix: planned
   category: bug
   reason: 'RENAME of a file onto one of its hard links advances the change attribute where it must do nothing.'
   issue: '#6959'
-  where: {minor: ["0", "2"]}
+  where: {minor: ["0", "1", "2"]}
   message: 'RENAME of file into its hard link should do nothing, but cinfo was changed'
 - test: RD10
   status: fail
@@ -235,7 +386,7 @@
   category: bug
   reason: 'PUTFH with a malformed filehandle returns NFS4_OK where it must answer NFS4ERR_BADHANDLE.'
   issue: '#6959'
-  where: {minor: ["0", "2"]}
+  where: {minor: ["0", "1", "2"]}
   message: 'PUTFH with bad filehandle=''abc'' should return NFS4ERR_BADHANDLE, instead got NFS4_OK'
 - test: OPDG6
   status: fail
@@ -397,6 +548,103 @@
   issue: '#6959'
   where: {minor: ["0"]}
   message: 'CLOSE with a stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
+- test: SEQ6
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A LOOKUP whose reply would exceed the maximum compound size answers NFS4ERR_NOENT where it must answer NFS4ERR_REQ_TOO_BIG.'
+  issue: '#6959'
+  where: {minor: ["1"]}
+  message: 'OP_LOOKUP should return NFS4ERR_REQ_TOO_BIG, instead got NFS4ERR_NOENT'
+- test: SEQ11
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'PUTROOTFH outside a session answers NFS4_OK where it must answer NFS4ERR_OP_NOT_IN_SESSION.'
+  issue: '#6959'
+  where: {minor: ["1"]}
+  message: 'OP_PUTROOTFH should return NFS4ERR_OP_NOT_IN_SESSION, instead got NFS4_OK'
+- test: RECC3
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A GETFH before the grace period ends answers NFS4_OK where it must answer NFS4ERR_GRACE.'
+  issue: '#6959'
+  where: {minor: ["1"]}
+  message: 'OP_GETFH should return NFS4ERR_GRACE, instead got NFS4_OK'
+- test: DESCID1
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'DESTROY_CLIENTID answers NFS4ERR_STALE_CLIENTID where it must answer NFS4_OK.'
+  issue: '#6959'
+  where: {minor: ["1"]}
+  message: 'OP_DESTROY_CLIENTID should return NFS4_OK, instead got NFS4ERR_STALE_CLIENTID'
+- test: DESCID2
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'DESTROY_CLIENTID answers NFS4ERR_STALE_CLIENTID where it must answer NFS4_OK.'
+  issue: '#6959'
+  where: {minor: ["1"]}
+  message: 'OP_DESTROY_CLIENTID should return NFS4_OK, instead got NFS4ERR_STALE_CLIENTID'
+- test: DESCID8
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'DESTROY_CLIENTID answers NFS4ERR_STALE_CLIENTID where it must answer NFS4_OK.'
+  issue: '#6959'
+  where: {minor: ["1"]}
+  message: 'OP_DESTROY_CLIENTID should return NFS4_OK, instead got NFS4ERR_STALE_CLIENTID'
+- test: CSESS28
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'CREATE_SESSION with a too-small fore channel answers NFS4_OK where it must answer NFS4ERR_TOOSMALL.'
+  issue: '#6959'
+  where: {minor: ["1"]}
+  message: 'OP_CREATE_SESSION should return NFS4ERR_TOOSMALL, instead got NFS4_OK'
+- test: CSESS29
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'CREATE_SESSION with a too-small fore channel answers NFS4_OK where it must answer NFS4ERR_TOOSMALL.'
+  issue: '#6959'
+  where: {minor: ["1"]}
+  message: 'OP_CREATE_SESSION should return NFS4ERR_TOOSMALL, instead got NFS4_OK'
+- test: CSESS5a
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A replayed CREATE_SESSION answers NFS4ERR_SEQ_MISORDERED where it must return NFS4_OK.'
+  issue: '#6959'
+  where: {minor: ["1"]}
+  message: 'OP_CREATE_SESSION should return NFS4_OK, instead got NFS4ERR_SEQ_MISORDERED'
+- test: CSESS5b
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A replayed CREATE_SESSION answers NFS4ERR_SEQ_MISORDERED where it must return NFS4_OK.'
+  issue: '#6959'
+  where: {minor: ["1"]}
+  message: 'OP_CREATE_SESSION should return NFS4_OK, instead got NFS4ERR_SEQ_MISORDERED'
+- test: CSESS23
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'PUTROOTFH as the only operation in a session answers NFS4_OK where it must answer NFS4ERR_NOT_ONLY_OP.'
+  issue: '#6959'
+  where: {minor: ["1"]}
+  message: 'OP_PUTROOTFH should return NFS4ERR_NOT_ONLY_OP, instead got NFS4_OK'
+- test: CSESS15
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'CREATE_SESSION with an invalid argument answers NFS4_OK where it must answer NFS4ERR_INVAL.'
+  issue: '#6959'
+  where: {minor: ["1"]}
+  message: 'OP_CREATE_SESSION should return NFS4ERR_INVAL, instead got NFS4_OK'
+# The skips pynfs makes itself: the tests the run does not select, and those whose dependency fails.
 - test: COUR7
   status: fail
   fix: wontfix

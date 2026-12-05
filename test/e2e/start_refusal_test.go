@@ -18,6 +18,11 @@ import (
 	"github.com/google/uuid"
 )
 
+// noRPCBind is the rpcbind socket the node is given: a path that never
+// exists, so its rpcbind registration finds no rpcbind and leaves the host's
+// alone.
+const noRPCBind = "/nonexistent/rpcbind.sock"
+
 // A start whose configuration names a protocol key file that does not exist
 // refuses, naming the key, and prints no panic: an operator who moved the
 // file, or named the wrong path, reads one sentence instead of a stack
@@ -55,7 +60,8 @@ journals: [ { path: %q } ]
 keys: { storage: { kind: local, local: { file: %q } }, protocol: { kind: local, local: { file: %q } } }
 api: { listen: ['127.0.0.1:0'] }
 metrics: { listen: '127.0.0.1:0' }
-`, id, filepath.Join(root, "store"), journal, storageKey, protocol)
+sidecars: { rpcbind: { socket: %q } }
+`, id, filepath.Join(root, "store"), journal, storageKey, protocol, noRPCBind)
 		if err := os.WriteFile(config, []byte(text), 0o600); err != nil {
 			t.Fatalf("writing the configuration: %v", err)
 		}
