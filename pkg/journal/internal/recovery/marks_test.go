@@ -462,8 +462,8 @@ func TestLostTailWithCachedCopyReappends(t *testing.T) {
 // are a range that names no record below the mark's Through: the open counts
 // it once — the lost tail behind it is the same loss — owes the reconcile and
 // serves, the slot's bytes kept below the cut. What the truncate dropped
-// serving again is the journal's exposure until the engine's start gates on
-// the reconcile, which the conformance suite's own row holds red.
+// serving again is the journal's exposure until the engine runs the reconcile
+// at start, which the conformance suite's own row holds red.
 func TestATornTruncateBelowItsMarkOwesTheReconcile(t *testing.T) {
 	r := newRig(t)
 	r.writeFormat()

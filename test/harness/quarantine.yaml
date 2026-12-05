@@ -11,8 +11,8 @@
 - { suite: journal-conformance, test: TestModel, issue: "#7186", expires: 2026-12-17 }
 - { suite: journal-conformance, test: TestRFC1B_RemovalRecordsDroppedPerExtent, issue: "#7260", expires: 2026-12-31 }
 - { suite: journal-conformance, test: TestRFC1C_ReseedAfterRepack, issue: "#7260", expires: 2026-12-31 }
-- { suite: engine-soak, test: TestSoak/seed=1, issue: "#3596", expires: 2027-02-15 }
-- { suite: engine-soak, test: TestSoak/seed=2, issue: "#4771", expires: 2027-02-15 }
+- { suite: engine-soak, test: TestSoak/seed=1, issue: "#6315", expires: 2027-02-15 }
+- { suite: engine-soak, test: TestSoak/seed=2, issue: "#6315", expires: 2027-02-15 }
 - { suite: unit, test: TestTheJournalLoggerNamesTheJournal, issue: "#5654", expires: 2027-02-24 }
 - { suite: cthon04, test: lock/tlocklfs, issue: "#7594", expires: 2026-12-31 }
 - { suite: cthon04, test: lock/tlock64, issue: "#7594", expires: 2026-12-31 }
