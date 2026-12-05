@@ -67,6 +67,7 @@ vfs: state cannot be used as given: no recall -> SYSTEM_ERR
 vfs: state cannot be used as given: create in use -> SYSTEM_ERR
 vfs: state cannot be used as given: not yours -> SYSTEM_ERR
 vfs: state cannot be used as given: revoked -> SYSTEM_ERR
+vfs: state cannot be used as given: open mode -> SYSTEM_ERR
 vfs: state cannot be used as given: revoked by an administrator -> SYSTEM_ERR
 vfs: state cannot be used as given: not yours, created on a session, presented without one -> SYSTEM_ERR
 vfs: call spans what cannot be spanned: namespace -> SYSTEM_ERR

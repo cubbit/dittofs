@@ -320,10 +320,10 @@ reclaims themselves and stale stateids (E9); the lease owner and `Reach.Sessions
 
 - **D1. The callbacks value, and how a handler reaches it.** `nfs/callbacks.go` holds one
   unexported type, a client's ID, its `ClientInfo.Protocol` and the session registry, built by a
-  constructor `nfs.go` sets on `v4.Handlers` (`Callbacks func(vfs.ClientID, vfs.Protocol)
-  vfs.Callbacks`), the protocol being the one the handler puts in the `ClientInfo` it connects, so
-  that E11's arms answer an NLM host and the NFSv4 arms an NFSv4 client (no rule of the service
-  reads the kind, RFC 17 §3.0), since `nfs.go` imports every
+  constructor `nfs.go` sets on `v4.Handlers` (`Callbacks func(vfs.ClientID, vfs.Protocol, uint32)
+  vfs.Callbacks`, the last argument the NFSv4 minor version), the protocol being the one the handler
+  puts in the `ClientInfo` it connects, so that E11's arms answer an NLM host and the NFSv4 arms an
+  NFSv4 client (no rule of the service reads the kind, RFC 17 §3.0), since `nfs.go` imports every
   `ops/` package and a handler cannot import the root package's type; one implementation, so no
   interface (RFC 20 §2.5's rule 4). Until its epic, each method answers as a client that cannot be
   reached: `RecallGrant` an error naming no back channel, which the service takes as
@@ -647,7 +647,7 @@ internal/adapter/nfs/
 - **Deliverables:** `nfs/callbacks.go`: an unexported type implementing `vfs.Callbacks` for one
   client (D1), asserted with `var _ vfs.Callbacks`; `v4.Handlers` gains
   ```go
-  Callbacks func(cl vfs.ClientID, p vfs.Protocol) vfs.Callbacks // set by nfs.New; the value Connect registers
+  Callbacks func(cl vfs.ClientID, p vfs.Protocol, minor uint32) vfs.Callbacks // set by nfs.New; the value Connect registers
   ```
   set by `nfs.go`. `Revoked`'s `RevokedLeaseExpired` arm calls T8.4's registry, so it lands in T8.4's
   pull request. Consumed by T8.4's and T8.10's `Connect` calls, E9 (`Revoked` for opens and locks),

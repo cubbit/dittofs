@@ -206,7 +206,8 @@ func (fs *Filesystem) RecallGrant(g openstate.CachingGrant) {
 				fs.counted("RecallGrant", r.cb)
 			}
 			if r.cb != nil && !r.same(tried) {
-				sent, err := r.cb.RecallGrant(ctx, r.sess, r.openers, g, to)
+				sent, err := r.cb.RecallGrant(ctx, r.sess, r.openers, g,
+					entity.NewHandle(g.Share, g.File), to)
 				switch {
 				case sent && err == nil:
 					return

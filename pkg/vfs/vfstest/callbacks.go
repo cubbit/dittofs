@@ -68,16 +68,21 @@ func (cb *Callbacks) keep(c Callback) {
 
 // RecallGrant keeps the recall with the session it goes on: s, or with s
 // zero and openers given, the one picked, none leaving it unsent.
-func (cb *Callbacks) RecallGrant(_ context.Context, s vfs.SessionRef, openers []vfs.Principal, g vfs.CachingGrant, to vfs.GrantKind) (bool, error) {
-	_, sent := cb.recall(s, openers, g, to)
+func (cb *Callbacks) RecallGrant(
+	_ context.Context, s vfs.SessionRef, openers []vfs.Principal,
+	g vfs.CachingGrant, h vfs.Handle, to vfs.GrantKind,
+) (bool, error) {
+	_, sent := cb.recall(s, openers, g, h, to)
 	return sent, nil
 }
 
 // recall keeps a RecallGrant on the session it goes on, picked once, and
 // returns the callback kept and whether it was sent.
-func (cb *Callbacks) recall(s vfs.SessionRef, openers []vfs.Principal, g vfs.CachingGrant, to vfs.GrantKind) (Callback, bool) {
+func (cb *Callbacks) recall(
+	s vfs.SessionRef, openers []vfs.Principal, g vfs.CachingGrant, h vfs.Handle, to vfs.GrantKind,
+) (Callback, bool) {
 	on, picks := cb.on(s, openers)
-	c := Callback{Method: "RecallGrant", Args: []any{s, openers, g, to}, Session: on}
+	c := Callback{Method: "RecallGrant", Args: []any{s, openers, g, h, to}, Session: on}
 	cb.keep(c)
 	return c, !picks || on != (vfs.SessionRef{})
 }
@@ -148,7 +153,10 @@ func (f *CallbackFaults) fail(ctx context.Context, c Callback) error {
 }
 
 // RecallGrant answers unsent when the fault fails it.
-func (f *CallbackFaults) RecallGrant(ctx context.Context, s vfs.SessionRef, openers []vfs.Principal, g vfs.CachingGrant, to vfs.GrantKind) (bool, error) {
+func (f *CallbackFaults) RecallGrant(
+	ctx context.Context, s vfs.SessionRef, openers []vfs.Principal,
+	g vfs.CachingGrant, h vfs.Handle, to vfs.GrantKind,
+) (bool, error) {
 	// A *Callbacks picks the session once, so Fail sees the one it kept even
 	// when a sign-in lands during the call.
 	var (
@@ -157,10 +165,10 @@ func (f *CallbackFaults) RecallGrant(ctx context.Context, s vfs.SessionRef, open
 		err  error
 	)
 	if cb, ok := f.Inner.(*Callbacks); ok {
-		c, sent = cb.recall(s, openers, g, to)
+		c, sent = cb.recall(s, openers, g, h, to)
 	} else {
-		sent, err = f.Inner.RecallGrant(ctx, s, openers, g, to)
-		c = Callback{Method: "RecallGrant", Args: []any{s, openers, g, to}, Session: s}
+		sent, err = f.Inner.RecallGrant(ctx, s, openers, g, h, to)
+		c = Callback{Method: "RecallGrant", Args: []any{s, openers, g, h, to}, Session: s}
 	}
 	if ferr := f.fail(ctx, c); ferr != nil {
 		return false, ferr

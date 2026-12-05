@@ -76,7 +76,13 @@ func TestALeaseExpiryDropsTheClientsKeptReplies(t *testing.T) {
 		t.Fatal(err)
 	}
 	info.Proposal = &p
-	cl, _, err := rn.Mem.Connect(t.Context(), admin, info, h.Callbacks(p.Client, vfs.ProtocolNFSv4))
+
+	cl, _, err := rn.Mem.Connect(
+		t.Context(),
+		admin,
+		info,
+		h.Callbacks(p.Client, vfs.ProtocolNFSv4, 0),
+	)
 	if err != nil {
 		t.Fatal(err)
 	}

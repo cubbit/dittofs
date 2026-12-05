@@ -418,6 +418,11 @@ func (fs *Filesystem) judge(ctx context.Context, a *admitted, ref vfs.OpenRef, o
 	if write {
 		want = entity.WriteData
 	}
+	// A write through a read delegation is refused open mode before the
+	// caller's rights are decided, so it never reads as an access refusal.
+	if err := fs.checks.CheckMode(ctx, a.who(), keyOf(f), ref, want); err != nil {
+		return fail(openErr(err))
+	}
 	if ref.Kind == openstate.RefAnonymous || ref.Kind == openstate.RefDelegated {
 		ask := want
 		if write && off >= f.Size {

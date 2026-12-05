@@ -156,6 +156,17 @@ suites:
       nfs-pipeline-bench:
         cmd: go test -timeout=5m -run=^$ -bench=^BenchmarkPipeline$ -benchtime=1000x ./internal/adapter/nfs/
         format: exit
+      # The large clone and copy steps: 512 MiB and 4 GiB through the journal,
+      # which skip under -race and -short, so they never share unit's raced run.
+      # They run without -race and nightly, on the dedicated host.
+      # decision: disk:12 is the ceiling a 4 GiB copy's source and destination,
+      # the 512 MiB clone's two and the journal's room need; it is provisional,
+      # measured on this cell's first nights. host:dedicated places the cell on
+      # the team's test box, since disk:12 alone is under a hosted runner's disk.
+      node-clone:
+        cmd: go test -timeout=30m -run ^TestNFSCloneLarge ./internal/node/
+        tier: nightly
+        needs: [disk:12, host:dedicated]
       # The carver's allocation counts, which skip under -race: every test named TestAllocs under
       # pkg/carver and in internal/blake3, its hasher, so a new count joins by its name.
       carver-allocs:
@@ -798,8 +809,11 @@ suites:
     tests: test/nfs-mount/cthon04/tests.txt   # each program on its own, with its command line
     cmd: "{test-args}"
     dir: "{tools}/cthon04"
+    # decision: badger is here though the mount suites run the production profile, badger-s3,
+    # alone: the server dt starts serves no S3 profile yet, so badger is the one profile a cell
+    # can run on. Drop badger once a badger-s3 cell runs.
     matrix:
-      profile: [badger-s3]
+      profile: [badger, badger-s3]
       mount-options:
         - default: ""                   # none: the kernel negotiates NFSv4.2 against DittoFS
         - v3: vers=3,tcp,mountproto=tcp
@@ -810,6 +824,7 @@ suites:
     fixture:
       profile: "{profile}"
       nfs: { options: "{mount-options}" }    # mounted at {mount}, at the version vers= gives
+      squash: none                      # root keeps its privileges, so dt can make the share root writable for self
       users: [self]
       client: namespace
       rpcbind: host
@@ -822,8 +837,11 @@ suites:
     tests: test/nfs-mount/nfstest/tests.txt   # the modules, each with the sets it runs on
     # nfstest mounts by itself, at the version it's told, so a set gives its flags.
     cmd: "{tools}/nfstest/bin/nfstest_{test} --server {server} --port {nfs-port} --export /export --nfsversion {nfs} --mtpoint /tmp/dittofs-test --mtopts {mtopts} --rmtraces --notty {test-args}"
+    # decision: badger is here though the mount suites run the production profile, badger-s3,
+    # alone: the server dt starts serves no S3 profile yet, so badger is the one profile a cell
+    # can run on. Drop badger once a badger-s3 cell runs.
     matrix:
-      profile: [badger-s3]
+      profile: [badger, badger-s3]
       mount-options:
         - default: { nfs: "4.2", mtopts: hard }
         - v3: { nfs: "3", mtopts: "hard,tcp,mountproto=tcp" }

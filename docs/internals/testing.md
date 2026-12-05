@@ -758,8 +758,8 @@ Localstack. The table comes from the registry:
 | `wpts` | SMB | `badger-s3` | none | `pr` | [`test/smb-conformance/known.yaml`](../../test/smb-conformance/known.yaml) |
 | `smbtorture` | SMB | `badger-s3` | none | `pr` | [`test/smb-conformance/smbtorture/known.yaml`](../../test/smb-conformance/smbtorture/known.yaml) |
 | `smbtorture/kerberos` | SMB | `badger-s3` | none | `merge` | [`test/smb-conformance/smbtorture/known-kerberos.yaml`](../../test/smb-conformance/smbtorture/known-kerberos.yaml) |
-| `cthon04` | NFS | `badger-s3` | mount-options: `default`, `v3`, `v4.0`, `v4.1`, `v4.1-noac`, `v4.1-smallio` | `pr` | [`test/nfs-mount/cthon04/known.yaml`](../../test/nfs-mount/cthon04/known.yaml) |
-| `nfstest` | NFS | `badger-s3` | mount-options: `default`, `v3`, `v4.0`, `v4.1`, `v4.1-noac`, `v4.1-smallio` | `nightly` | [`test/nfs-mount/nfstest/known.yaml`](../../test/nfs-mount/nfstest/known.yaml) |
+| `cthon04` | NFS | `badger`, `badger-s3` | mount-options: `default`, `v3`, `v4.0`, `v4.1`, `v4.1-noac`, `v4.1-smallio` | `pr` | [`test/nfs-mount/cthon04/known.yaml`](../../test/nfs-mount/cthon04/known.yaml) |
+| `nfstest` | NFS | `badger`, `badger-s3` | mount-options: `default`, `v3`, `v4.0`, `v4.1`, `v4.1-noac`, `v4.1-smallio` | `nightly` | [`test/nfs-mount/nfstest/known.yaml`](../../test/nfs-mount/nfstest/known.yaml) |
 | `perf-night` | none | none | none | `nightly` | [`bench/ditto/known.yaml`](../../bench/ditto/known.yaml) |
 | `system` | none | none | none | `merge` | [`test/scenarios/known.yaml`](../../test/scenarios/known.yaml) |
 
@@ -846,8 +846,8 @@ the options that caused it.
   and `delegation` on the v4 sets, with a second client; 20 minutes per test. Nightly.
 
 ```bash
-test/harness/bin/dt run cthon04/badger-s3/v4.1     # a Linux host, as an ordinary user with passwordless sudo
-test/harness/bin/dt run nfstest/badger-s3/v3
+test/harness/bin/dt run cthon04/badger/v4.1         # a Linux host, as an ordinary user with passwordless sudo
+test/harness/bin/dt run nfstest/badger/v3
 ```
 
 Known failures: [`cthon04/known.yaml`](../../test/nfs-mount/cthon04/known.yaml) and
@@ -1310,6 +1310,7 @@ Flags:
       --nfs-pipeline-bench[=true|false]           run the suite's nfs-pipeline-bench option
       --nightly[=true|false]                      run the suite's nightly option
       --no-color[=true|false]                     don't color the results, as NO_COLOR set does; without either, they're colored on a terminal
+      --node-clone[=true|false]                   run the suite's node-clone option
       --only strings                              run only these suites of the group
       --packages strings                          test only these packages, where a suite's commands take {packages}: they replace the patterns and --changed's selection
       --parallel int                              run up to N cells at once; cells that conflict, as two on one fixed port, still run one at a time (default 1)

@@ -96,7 +96,12 @@ func (g *nlmRig) tell(t *testing.T, addr netip.Addr, state uint32) time.Duration
 		t.Fatal(err)
 	}
 	at := time.Now()
-	g.nlm.Callbacks(0, vfs.ProtocolNLM).Revoked(t.Context(), vfs.Revocation{Reason: vfs.RevokedShardState, Adapter: rec, State: state})
+
+	g.nlm.Callbacks(0, vfs.ProtocolNLM, 0).Revoked(t.Context(), vfs.Revocation{
+		Reason:  vfs.RevokedShardState,
+		Adapter: rec,
+		State:   state,
+	})
 	return time.Since(at)
 }
 

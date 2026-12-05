@@ -1,6 +1,10 @@
 package protocol
 
-import "github.com/cubbit/dittofs/pkg/vfs"
+import (
+	"slices"
+
+	"github.com/cubbit/dittofs/pkg/vfs"
+)
 
 // Get is the session id names.
 func (s *Sessions) Get(id SessionID) (*Session, bool) {
@@ -53,6 +57,38 @@ func (s *Sessions) Conns(sess *Session) int {
 	defer s.mu.Unlock()
 
 	return len(sess.conns)
+}
+
+// Latest is the back channel of cl's sessions bound last that a connection
+// is still bound to, nil when none is: where a callback of the client goes.
+// The registry's lock is released before any channel's is taken.
+func (s *Sessions) Latest(cl vfs.ClientID) *BackChannel {
+	s.mu.Lock()
+	sessions := slices.Clone(s.byClient[cl])
+	s.mu.Unlock()
+
+	var (
+		latest *BackChannel
+		high   uint64
+	)
+
+	for _, sess := range sessions {
+		b := sess.Back
+		if b == nil {
+			continue
+		}
+
+		b.mu.Lock()
+		stamp := b.stamp
+		live := len(b.conns) > 0
+		b.mu.Unlock()
+
+		if live && stamp > high {
+			latest, high = b, stamp
+		}
+	}
+
+	return latest
 }
 
 // Limiters is the number of clients whose limiter the registry holds.

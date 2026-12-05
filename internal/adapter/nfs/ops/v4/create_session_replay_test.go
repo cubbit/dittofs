@@ -33,10 +33,10 @@ func (n *node) countCallbacks() *int {
 	var count int
 
 	next := n.h.Callbacks
-	n.h.Callbacks = func(cl vfs.ClientID, p vfs.Protocol) vfs.Callbacks {
+	n.h.Callbacks = func(cl vfs.ClientID, p vfs.Protocol, minor uint32) vfs.Callbacks {
 		count++
 
-		return next(cl, p)
+		return next(cl, p, minor)
 	}
 
 	return &count

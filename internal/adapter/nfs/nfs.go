@@ -163,7 +163,7 @@ func build(d adapter.Deps, s settings.NFS, w wiring) (*Server, error) {
 		Network:  "tcp",
 		Port:     s.Port,
 		Protocol: protocol.New(t, d.Budgets, h.Sessions, gssClock,
-			protocol.SignIn(d.VFS), protocol.TLSConfigs(tls.get)),
+			protocol.SignIn(d.VFS), protocol.TLSConfigs(tls.get), protocol.Logger(d.Logger)),
 	}, core.Listener{
 		// decision: NLM has no duplicate-request cache over UDP, as over TCP,
 		// so a datagram duplicated or retransmitted runs again. TEST, UNLOCK,
@@ -206,7 +206,14 @@ func build(d adapter.Deps, s settings.NFS, w wiring) (*Server, error) {
 		return srv.Health().State == adapter.StateStopped
 	}
 
-	return &Server{Server: srv, vfs: d.VFS, notices: nh.Callbacks(0, vfs.ProtocolNLM), owners: h.Owners, sessions: h.Sessions, tls: tls}, nil
+	return &Server{
+		Server:   srv,
+		vfs:      d.VFS,
+		notices:  nh.Callbacks(0, vfs.ProtocolNLM, 0),
+		owners:   h.Owners,
+		sessions: h.Sessions,
+		tls:      tls,
+	}, nil
 }
 
 // Reconfigure moves the server to what n names, loading what n's TLS names
@@ -371,7 +378,8 @@ func tablesWith(d adapter.Deps, h *v4.Handlers, w wiring) (protocol.Tables, *nlm
 	}
 	rpc := rpcclient.New(d.DialClient, w.clock, conns)
 	nh := &nlm.Handlers{VFS: d.VFS, RPC: rpc, Results: rpcclient.NewQueue(rpc, w.results), Notices: rpcclient.NewNotices(d.DialClient, w.ticks)}
-	nh.Callbacks = func(cl vfs.ClientID, p vfs.Protocol) vfs.Callbacks {
+
+	nh.Callbacks = func(cl vfs.ClientID, p vfs.Protocol, _ uint32) vfs.Callbacks {
 		return &callbacks{client: cl, protocol: p, sessions: h.Sessions, nlm: nh, atWait: w.atWait}
 	}
 	if w.built != nil {

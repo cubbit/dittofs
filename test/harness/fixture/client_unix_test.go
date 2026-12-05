@@ -168,7 +168,7 @@ func TestClients(t *testing.T) {
 		if run < 0 || rpcbind < run || statd < rpcbind {
 			t.Errorf("client %d: /run at %d, rpcbind at %d, rpc.statd at %d:\n%s", i, run, rpcbind, statd, strings.Join(in, "\n"))
 		}
-		for _, call := range []string{"hostname " + name, "mount --bind " + filepath.Join(c.dir, "hosts") + " /etc/hosts", "rpcinfo -n 40001 -t 192.0.2.10 100003"} {
+		for _, call := range []string{"hostname " + name, "mount --bind " + filepath.Join(c.dir, "hosts") + " /etc/hosts", "rpcinfo -a 192.0.2.10.156.65 -T tcp 100003"} {
 			if !has(in, call) {
 				t.Errorf("client %d: no %q in:\n%s", i, call, strings.Join(in, "\n"))
 			}

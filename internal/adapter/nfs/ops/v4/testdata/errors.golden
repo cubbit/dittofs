@@ -17,9 +17,9 @@
 # Delay(conflict), Delay(resources), Delay(commit), Delay(clone),
 # Delay(capacity) and Delay(recall) its Delay of that cause, and StaleState,
 # OldState, BadState, NotYours, StaleClient, Revoked, BadSeqID, LocksHeld,
-# NoGrace, NoReclaim and ReclaimConflict its StateError of that kind,
-# (sessioned) and (admin) with Sessioned or Admin set, and Invalid(too-big) its
-# InvalidError of cause TooBig; a lower-case name is a refusal of the adapter's
+# NoGrace, NoReclaim, ReclaimConflict, OpenMode and NoRecall its StateError
+# of that kind, (sessioned) and (admin) with Sessioned or Admin set, and
+# Invalid(too-big) its InvalidError of cause TooBig; a lower-case name is a refusal of the adapter's
 # own, which no service error stands for. The operation "*" is every operation
 # not listed for the error, as the rows naming no operation answer it, those no
 # row serves yet among them. error operations 4.0 4.1 4.2
@@ -215,6 +215,8 @@ union-not-supp      SEEK                                                       -
 ErrLocked           DEALLOCATE,READ_PLUS                                       -      -      10012
 ErrReadOnly         DEALLOCATE                                                 -      -      30
 fbig                DEALLOCATE                                                 -      -      27
+# A read delegation's stateid presented for a write or a size change.
+OpenMode            DEALLOCATE                                                 -      -      10038
 StaleState          SETATTR,READ,WRITE                                         10023  10023  10023
 OldState            SETATTR,READ,WRITE                                         10024  10024  10024
 BadState            SETATTR,READ,WRITE                                         10025  10025  10025
@@ -226,6 +228,7 @@ Revoked(admin)      SETATTR,READ,WRITE                                         1
 # A revoke at a recall deadline is a delegation's, offered only over a
 # session: NFSv4.0, lacking the status, answers the fault.
 Revoked             SETATTR,READ,WRITE                                         10006  10087  10087
+OpenMode            SETATTR,WRITE                                              10038  10038  10038
 # CLOSE and OPEN_DOWNGRADE at every minor version, OPEN_CONFIRM at NFSv4.0
 # alone, NFSv4.1 refusing it before any call. A stateid whose client's lease
 # ended is bad there too, and so is every NotYours: NFS4ERR_ACCESS answers
@@ -268,6 +271,7 @@ NotYours(sessioned) COPY,CLONE                                                 -
 StaleClient         COPY,CLONE                                                 -      -      10025
 Revoked(admin)      COPY,CLONE                                                 -      -      10047
 Revoked             COPY,CLONE                                                 -      -      10087
+OpenMode            COPY,CLONE                                                 -      -      10038
 # LOCK, LOCKT and LOCKU at every minor version, RELEASE_LOCKOWNER at NFSv4.0
 # alone, NFSv4.1 refusing it before any call. A conflict is NFS4ERR_DENIED for
 # LOCK and LOCKT. LOCK here names a new lock owner, whose client ID a stale
@@ -341,6 +345,9 @@ LocksHeld           *                                                          1
 NoGrace             *                                                          10033  10033  10033
 NoReclaim           *                                                          10034  10034  10034
 ReclaimConflict     *                                                          10035  10035  10035
+OpenMode            *                                                          10038  10038  10038
+# NoRecall is never met: a delegation's unasked DELEGRETURN is a return.
+NoRecall            *                                                          10006  10006  10006
 ErrDeletePending    *                                                          13     13     13
 share-mode          *                                                          22     22     22
 create-how          *                                                          22     22     22
