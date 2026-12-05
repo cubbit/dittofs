@@ -713,6 +713,75 @@ func TestDelegationIsItsClients(t *testing.T) {
 	}
 }
 
+// A write through a delegation that does not cache writes is ErrOpenMode,
+// judged once the reference resolves: a foreign client's, a bad and a revoked
+// reference keep their own error, and one used on a file or a shard other
+// than its delegation's is ErrBadState. A read, a write delegation and any
+// other reference pass, a read without resolving, so even a bad reference is
+// left to CheckIO. The check recalls nothing (RFC 21 §5.3).
+func TestCheckMode(t *testing.T) {
+	f := newFixture(t)
+	a := f.caller(t, nfs("host-a", 1, entity.NewUser()))
+	b := f.caller(t, nfs("host-b", 1, entity.NewUser()))
+	file, wfile := anyFile(), anyFile()
+	o, d := f.grantOpen(t, a, file, OpenRequest{Access: rd, Want: GrantRead})
+	_, w := f.grantOpen(t, a, wfile, OpenRequest{Access: rd | wr, Want: rw})
+	bad := delegated(d, file)
+	bad.State.Token++
+	byRead, byWrite := delegated(d, file), delegated(w, wfile)
+
+	anon := OpenRef{Kind: RefAnonymous, Handle: handle(file.ID)}
+	for _, c := range []struct {
+		name string
+		who  Caller
+		file FileKey
+		o    OpenRef
+		want entity.AccessMask
+		err  error
+	}{
+		{"a write through a read delegation", a, file, byRead, entity.WriteData, ErrOpenMode},
+		{"an append through a read delegation", a, file, byRead, entity.AppendData, ErrOpenMode},
+		{"a read through a read delegation", a, file, byRead, entity.ReadData, nil},
+		{"a write through a write delegation", a, wfile, byWrite, entity.WriteData, nil},
+		{"another client's write through it", b, file, byRead, entity.WriteData, ErrNotYours},
+		{"a write naming no grant", a, file, bad, entity.WriteData, ErrBadState},
+		{"a read naming no grant, left to CheckIO", a, file, bad, entity.ReadData, nil},
+		{"a write on another file through it", a, wfile, byRead, entity.WriteData, ErrBadState},
+		{
+			"a write on another shard through it",
+			a,
+			FileKey{Shard: file.Shard + 1, ID: file.ID},
+			byRead,
+			entity.WriteData,
+			ErrBadState,
+		},
+		{"an anonymous write", a, file, anon, entity.WriteData, nil},
+		{"a write through an open", a, file, refOf(o), entity.WriteData, nil},
+	} {
+		err := f.Checks().CheckMode(ctx, c.who, c.file, c.o, c.want)
+		if !errors.Is(err, c.err) || (c.err == nil) != (err == nil) {
+			t.Errorf("%s: CheckMode = %v, want %v", c.name, err, c.err)
+		}
+	}
+
+	if r := f.sink.takeRecalls(); len(r) != 0 {
+		t.Errorf("CheckMode recalled %+v, want nothing", r)
+	}
+
+	if _, err := f.open(b, file, OpenRequest{Access: wr}); delayedFor(err) != DelayRecall {
+		t.Fatalf("a conflicting open: %v, want ErrDelay(DelayRecall)", err)
+	}
+
+	f.sink.takeRecalls()
+	f.pass(t, leasePeriod, a.Client, b.Client)
+	f.mustOpen(t, b, file, OpenRequest{Access: wr})
+
+	err := f.Checks().CheckMode(ctx, a, file, byRead, entity.WriteData)
+	if !errors.Is(err, ErrRevoked) {
+		t.Errorf("a write through the revoked read delegation: %v, want ErrRevoked", err)
+	}
+}
+
 // A change through a delegation is judged as a change through no open, the
 // delegation lending no access: its holder's change is admitted and recalls
 // nothing, a time set on its grant is ErrAccess, and another client naming

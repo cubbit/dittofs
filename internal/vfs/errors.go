@@ -120,6 +120,7 @@ var openCodes = []struct {
 	{openstate.ErrClientInUse, &vfs.StateError{Kind: vfs.StateClientInUse}},
 	{openstate.ErrClientBusy, &vfs.StateError{Kind: vfs.StateClientBusy}},
 	{openstate.ErrNoRecall, &vfs.StateError{Kind: vfs.StateNoRecall}},
+	{openstate.ErrOpenMode, &vfs.StateError{Kind: vfs.StateOpenMode}},
 	{openstate.ErrNoReclaim, &vfs.StateError{Kind: vfs.StateNoReclaim}},
 	{openstate.ErrNoGrace, &vfs.StateError{Kind: vfs.StateNoGrace}},
 	{openstate.ErrReclaimConflict, &vfs.StateError{Kind: vfs.StateReclaimConflict}},

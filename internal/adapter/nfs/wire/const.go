@@ -142,6 +142,7 @@ const (
 	NFS4ErrReclaimConflict   uint32 = 10035 // NFS4ERR_RECLAIM_CONFLICT
 	NFS4ErrBadXDR            uint32 = 10036 // NFS4ERR_BADXDR
 	NFS4ErrLocksHeld         uint32 = 10037 // NFS4ERR_LOCKS_HELD
+	NFS4ErrOpenMode          uint32 = 10038 // NFS4ERR_OPENMODE
 	NFS4ErrBadOwner          uint32 = 10039 // NFS4ERR_BADOWNER
 	NFS4ErrBadName           uint32 = 10041 // NFS4ERR_BADNAME
 	NFS4ErrOpIllegal         uint32 = 10044 // NFS4ERR_OP_ILLEGAL

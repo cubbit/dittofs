@@ -1322,3 +1322,53 @@ func TestAReadOnlyShareRefusesTheOwnersChown(t *testing.T) {
 		}
 	}
 }
+
+// A size change through a read delegation is refused open mode before
+// another client's delegation is recalled: alice's truncate under her read
+// delegation recalls nothing, bob's read delegation on the file stays served,
+// and the file keeps its bytes.
+func TestSizeSetAttrNoRecall(t *testing.T) {
+	s := newShares(t, nil, nil)
+	ctx := t.Context()
+	s.user(t, "alice", "1000", s.share, entity.AccessReadWrite)
+	s.user(t, "bob", "1001", s.share, entity.AccessReadWrite)
+	h, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "f", metadata.Regular(0o666))
+	_, err := s.Write(ctx, s.as(t, 1000, inLab), vfs.Anonymous(h), 0, []byte("abc"), vfs.Unstable)
+	s.must(t, err)
+
+	read := func(c vfs.Call) *vfs.CachingGrant {
+		t.Helper()
+
+		q := vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: entity.ReadData}
+		q.Want = openstate.GrantRead
+		r, err := s.Open(ctx, c, q)
+		s.must(t, err)
+
+		if r.Grant == nil || r.Grant.Kind != openstate.GrantRead {
+			t.Fatalf("the read open was offered %+v, want a read delegation", r.Grant)
+		}
+
+		return r.Grant
+	}
+	alice := s.nfs41(t, "a-host", 1000, 1)
+	mine := vfs.Delegated(read(alice).ID, h)
+	info := vfs.ClientInfo{Protocol: entity.ProtocolNFSv4, Name: []byte("b-host"), Boot: [8]byte{1}}
+	info.Recovery = entity.RecoverStatus
+	bob, cb := s.connected(t, s.as(t, 1001, inLab), info)
+	bob.Caps, bob.Session = vfs.NFSv4Caps, vfs.SessionRef{ID: 2}
+	theirs := read(bob)
+
+	_, err = s.SetAttr(ctx, alice, vfs.Target{H: h, Open: &mine}, size(0))
+	if !stateKind(err, vfs.StateOpenMode) {
+		t.Errorf("a size change through a read delegation: %v, want StateError OpenMode", err)
+	}
+
+	none(t, s.Filesystem, "bob's client", cb)
+
+	buf := make([]byte, 3)
+
+	n, _, err := s.Read(ctx, bob, vfs.Delegated(theirs.ID, h), 0, buf)
+	if err != nil || string(buf[:n]) != "abc" {
+		t.Errorf("bob's read through his delegation: %q, %v; want abc", buf[:n], err)
+	}
+}
