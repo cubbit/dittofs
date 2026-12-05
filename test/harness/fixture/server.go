@@ -101,6 +101,9 @@ func Start(ctx context.Context, f registry.Fixture, bin, out string, w io.Writer
 			_, _ = fmt.Fprintf(w, "[dt] fixture: %d namespaced clients at %s, the server at %s\n", n, s.clients.addr(1), s.server)
 		}
 	}
+	if err == nil && needsWritableRoot(f) {
+		err = s.writableRoot(ctx)
+	}
 	if err == nil && f.NFS.Mounts() {
 		err = s.mountShare(ctx, s.server, f.NFS)
 	}

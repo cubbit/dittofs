@@ -156,6 +156,28 @@ func TestMountShareRootWritableForSelf(t *testing.T) {
 	}
 }
 
+// A fixture that serves NFS over Kerberos without mounting it mounts the
+// share once as root over AUTH_SYS, makes its root world-writable, and
+// unmounts it, since that is the only reach dt has to the root.
+func TestWritableRoot(t *testing.T) {
+	calls := fakeMounts(t)
+	t.Setenv("DT_FAKE_VERS", "4.1")
+	var w bytes.Buffer
+	s := &Server{f: registry.Fixture{Kerberos: true, NFS: registry.NFS{Version: "export"}}, nfsPort: 40001, server: "10.0.0.9", out: &w}
+	if err := s.writableRoot(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	mount := "mount -t nfs -o vers=4.1,port=40001 10.0.0.9:/export " + s.mount
+	unmount := "umount " + s.mount
+	want := []string{"sudo -n " + mount, mount, "sudo -n chmod 0777 " + s.mount, "sudo -n " + unmount, unmount}
+	if got := calls(); !slices.Equal(got, want) {
+		t.Errorf("calls %q, want %q", got, want)
+	}
+	if _, mounted, _ := mountedAt(s.mount); mounted {
+		t.Errorf("the share stays mounted at %s", s.mount)
+	}
+}
+
 // Each system's own client mounts the first share, as {user}, on the
 // server's SMB port, and must report SMB 3.1.1: mount.cifs through sudo -n,
 // asked for that dialect, with the password in a credentials file only the
