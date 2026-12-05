@@ -385,7 +385,7 @@ func (m *Model) compareFile(ctx context.Context, f *file, v View) error {
 		}
 	}()
 	fixed, shownLost := decide(f, obs)
-	if d := prefixBroken(f, fixed, shownLost); d != "" {
+	if d := prefixBroken(f, fixed, shownLost, m.crashKind); d != "" {
 		return m.mismatch(op, f.id, "%s", d)
 	}
 	var items []*record

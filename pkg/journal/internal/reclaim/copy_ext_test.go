@@ -678,6 +678,7 @@ func TestCopyWholeRecord(t *testing.T) {
 	}
 	const mtime = 12345
 	rec, seq, v := f.plant(t, copyTag, file, payload, mtime)
+	f.plantDead(t, file)
 	f.sealSource(t, file)
 
 	cs := f.selector().Select(reclaim.Scope{}, 1)
@@ -752,6 +753,7 @@ func TestCopyCancelledBeforeStart(t *testing.T) {
 	f := newCopyFixture(t)
 	file := copyFile(1)
 	rec, _, _ := f.plant(t, copyTag, file, []byte("payload bytes"), 1)
+	f.plantDead(t, file)
 	f.sealSource(t, file)
 
 	cs := f.selector().Select(reclaim.Scope{}, 1)

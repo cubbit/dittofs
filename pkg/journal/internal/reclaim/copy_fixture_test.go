@@ -248,6 +248,34 @@ func (f *copyFixture) plantAt(t *testing.T, tag core.ShareTag, file core.FileID,
 	return first, firstSeq
 }
 
+// deadFileByte seeds the file plantDead's records name.
+const deadFileByte = 0xEE
+
+// plantDead appends one write record, on file's stream, of a file of its own
+// that nothing indexes: dead payload in the segment it lands in, which a
+// selection that names no segment needs before it offers the segment. The
+// record names another file so that a rebuild of the index leaves file's
+// extents as they were.
+func (f *copyFixture) plantDead(t *testing.T, file core.FileID) {
+	t.Helper()
+	v, err := f.counters.Draw()
+	if err != nil {
+		t.Fatalf("Draw: %v", err)
+	}
+	seq, err := f.counters.NextSeq()
+	if err != nil {
+		t.Fatalf("NextSeq: %v", err)
+	}
+	dead := []byte("a record nothing names")
+	if _, err := f.core.Streams().For(file).Append(format.RecordHeader{
+		Kind: format.KindWrite, File: copyFile(deadFileByte),
+		Extent: core.Extent{Len: int64(len(dead))},
+		Seq:    seq, Version: v, Tag: copyTag,
+	}, format.RecordBody{Payload: dead}); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+}
+
 // sealSource seals the segment the file's records landed in the way the
 // writer's own seal does, so the segment becomes a selection candidate.
 func (f *copyFixture) sealSource(t *testing.T, file core.FileID) {

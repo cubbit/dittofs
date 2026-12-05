@@ -38,6 +38,11 @@ func TestPassMovesAndFrees(t *testing.T) {
 	file := journal.NewFileID([16]byte{0x11})
 	first := bytes.Repeat([]byte{1}, 16<<10)
 	second := bytes.Repeat([]byte{2}, 16<<10)
+	// A write the first one overwrites whole leaves dead payload in the
+	// segment, which the pass needs to select it.
+	if _, err := h.WriteAt(t.Context(), file, 0, bytes.Repeat([]byte{9}, len(first)), 1); err != nil {
+		t.Fatalf("the overwritten write: %v", err)
+	}
 	if _, err := h.WriteAt(t.Context(), file, 0, first, 1); err != nil {
 		t.Fatalf("the first write: %v", err)
 	}
@@ -373,7 +378,13 @@ func TestPassASkippedSourceGivesWayToTheNextCandidate(t *testing.T) {
 func TestPassContextRefused(t *testing.T) {
 	p := newPassFixture(t)
 	file := copyFile(5)
-	src := p.plantSealed(t, file, []byte("the write the refused pass must not move"))
+	// plantSealed, with dead payload beside the write so a pass naming no
+	// segment selects it.
+	rec, _, _ := p.f.plant(t, copyTag, file, []byte("the write the refused pass must not move"), 0)
+	src := rec.Segment
+	p.f.plantDead(t, file)
+	p.f.sealSource(t, file)
+	p.f.waitSpares(t)
 	before := p.f.core.Stats()
 
 	ctx, cancel := context.WithCancel(context.Background())

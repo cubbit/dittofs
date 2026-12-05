@@ -161,9 +161,12 @@ func offerFrom(o datapath.Offer) Offer {
 // MarkOffloaded sets the offloaded bit of the held extents of file id that
 // extents names, for content whose versions lie between oldest and newest,
 // the versions recorded on the ref that covers it. It never clears a bit. It
-// appends a record so the bits survive a restart, except below half the
+// appends a record so the bits can survive a restart, except below half the
 // reserved headroom, where it sets the bits and appends none, so a crash
-// loses them. It may be called on any file at any time.
+// loses them. It returns before the record is durable: durability arrives
+// with the file's later Sync, whose marks are the proof a reopen needs to
+// see the record, and an unproven one is a torn tail the open treats as never
+// written. It may be called on any file at any time.
 //
 // decision: a read-only journal refuses MarkOffloaded with ErrJournalReadOnly,
 // as RFC 1 §5.4 refuses every call that would append a record, though its
@@ -179,8 +182,11 @@ func (h *Handle) MarkOffloaded(ctx context.Context, id FileID, extents []Extent,
 }
 
 // Unmark clears the offloaded bit of the held extents of file id that extents
-// names, and appends a record so the change survives a restart. It may be
-// called on any file at any time.
+// names, and appends a record for the change. It returns before the record
+// is durable: durability arrives with the file's later Sync, whose marks are
+// the proof a reopen that must see the unmark has to hold. An unproven unmark
+// is a torn tail (RFC 28 section 3.3), and the offloaded bit stands until
+// then. It may be called on any file at any time.
 func (h *Handle) Unmark(ctx context.Context, id FileID, extents []Extent) error {
 	if err := h.readOnly(); err != nil {
 		return err

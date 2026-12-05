@@ -120,6 +120,14 @@ type ReopenError struct{ Err error }
 func (e ReopenError) Error() string { return "the journal did not open again: " + e.Err.Error() }
 func (e ReopenError) Unwrap() error { return e.Err }
 
+// ErrStoppedAtCapacity is a target's word that its journal's spare pool is
+// idle and short, so the step it answers cannot make progress: the sequence
+// ends there, cleanly, rather than diverging or failing the run. The model
+// keeps no byte ledger, so only the target can tell this from a pool that
+// starves while room remains, and it answers this only for the pool's
+// idle-and-short refusal.
+var ErrStoppedAtCapacity = errors.New("model: stopped at capacity")
+
 // tagOf returns the tag share i of a Target is attached under.
 func tagOf(i int) journal.ShareTag { return journal.ShareTag(i + 1) }
 
@@ -303,6 +311,9 @@ func runMode(ctx context.Context, tgt Target, steps []Step, dataPath bool) (ran 
 		}
 		r.s = stubs{}
 		err := r.Step(s)
+		if errors.Is(err, ErrStoppedAtCapacity) {
+			return i, idle{}, nil
+		}
 		if err == nil {
 			err = r.Compare()
 		}
@@ -369,7 +380,11 @@ func (r *Run) sync(i int, id journal.FileID) error {
 // write writes p at off of file id through h and applies the answer to the
 // model: a write the armed fault tore is the tear's to decide.
 func (r *Run) write(h Handle, tag journal.ShareTag, id journal.FileID, off int64, p []byte, mtime int64) error {
+	before := r.m.Issued().Counter
 	v, err := h.WriteAt(r.ctx, id, off, p, mtime)
+	if errors.Is(err, ErrStoppedAtCapacity) {
+		return err
+	}
 	if mis := r.spent(); mis != nil {
 		return mis
 	}
@@ -381,6 +396,16 @@ func (r *Run) write(h Handle, tag journal.ShareTag, id journal.FileID, off int64
 			r.note = "torn"
 			return r.m.WriteTorn(tag, id, off, p, mtime, err)
 		}
+	}
+	// Each version the call drew below its own, or below the counter a refused
+	// call left, belongs to an attempt the target retried: the call draws one
+	// version per attempt and nothing draws between its steps.
+	spentTo := r.m.Issued().Counter + 1
+	if err == nil {
+		spentTo = v.Counter
+	}
+	for c := before + 1; c < spentTo; c++ {
+		r.m.WriteRefused(tag, id, off, p, mtime, version{Counter: c})
 	}
 	return r.m.WriteAt(tag, id, off, p, mtime, v, err)
 }
@@ -1028,12 +1053,16 @@ func (r *Run) restart(s Step) error {
 	}
 	r.restarts++
 
-	if err := m.Crash(); err != nil {
+	kind, arg := CrashLost, uint64(0)
+	if s.Op == OpCrash {
+		kind, arg = s.crash()
+	}
+	if err := m.CrashOf(kind); err != nil {
 		return err
 	}
 	var err error
 	if s.Op == OpCrash {
-		err = r.tgt.Crash(s.crash())
+		err = r.tgt.Crash(kind, arg)
 	} else {
 		err = r.tgt.Reopen()
 	}

@@ -330,3 +330,91 @@ func TestSuspectUnread(t *testing.T) {
 func (f *selFixture) over(un *unread.Set, pins *Pins) *Selector {
 	return NewSelector(f.set, f.ix, un, nil, pins)
 }
+
+// TestSelectFloorsOnNetDeadPayload checks that a segment holding payload is a
+// candidate only when some of it is dead: an all-live one never is, whatever
+// its gross figure says. A segment with no payload keeps the gross rule, and
+// a scope that names a segment overrides the floor.
+func TestSelectFloorsOnNetDeadPayload(t *testing.T) {
+	const (
+		records  = 100
+		overhead = 10
+		payload  = records - overhead
+	)
+	f := newSelFixture(t)
+	if err := f.set.Seal(f.seg, false); err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	// seg takes one record of records bytes, overhead of them header and
+	// padding, and live bytes of live payload.
+	seg := func(file byte, live int64) core.SegmentID {
+		s := f.takeIn(t)
+		if err := f.set.AddRecord(s, selTag, records, overhead); err != nil {
+			t.Fatalf("AddRecord: %v", err)
+		}
+		if err := f.set.Seal(s, false); err != nil {
+			t.Fatalf("Seal: %v", err)
+		}
+		// An early seal cuts its free tail: the segment is accounted at its
+		// records alone, as the seal writer leaves it once the cut is durable.
+		if err := f.set.Shrink(s, records); err != nil {
+			t.Fatalf("Shrink: %v", err)
+		}
+		f.live(t, s, file, live)
+		return s
+	}
+	allLive := seg(1, payload)
+	oneDead := seg(2, payload-1)
+
+	sel := f.selector()
+	got := ids(sel.Select(Scope{}, 100))
+	if want := []core.SegmentID{f.seg, oneDead}; !slices.Equal(got, want) {
+		t.Fatalf("candidates = %v, want %v: the segment with one dead payload byte and the empty segment %d are, the all-live segment %d is not",
+			got, want, f.seg, allLive)
+	}
+	sel.Done(got...)
+	named := ids(sel.Select(Scope{Segments: []core.SegmentID{allLive}}, 100))
+	if want := []core.SegmentID{allLive}; !slices.Equal(named, want) {
+		t.Fatalf("a scope naming the all-live segment selected %v, want %v", named, want)
+	}
+}
+
+// TestSelectFloorExemptsSegmentsHeldAtCap checks that an all-live segment
+// still accounted at the cap without a full seal is a candidate in a pass
+// that names no segment: one a failed append ended, and one sealed early
+// whose truncation never became durable. Copying either frees the slack
+// between its records and the cap, which no later pass could free otherwise.
+// A segment sealed full at the cap holds no such slack and keeps the floor.
+func TestSelectFloorExemptsSegmentsHeldAtCap(t *testing.T) {
+	const (
+		records  = 100
+		overhead = 10
+		payload  = records - overhead
+	)
+	f := newSelFixture(t)
+	if err := f.set.Seal(f.seg, false); err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	// seg takes one record of records bytes, overhead of them header and
+	// padding, closes the segment with close, and plants all its payload live.
+	seg := func(file byte, close func(core.SegmentID) error) core.SegmentID {
+		s := f.takeIn(t)
+		if err := f.set.AddRecord(s, selTag, records, overhead); err != nil {
+			t.Fatalf("AddRecord: %v", err)
+		}
+		if err := close(s); err != nil {
+			t.Fatalf("closing segment %d: %v", s, err)
+		}
+		f.live(t, s, file, payload)
+		return s
+	}
+	ended := seg(1, f.set.End)
+	uncut := seg(2, func(s core.SegmentID) error { return f.set.Seal(s, false) })
+	full := seg(3, func(s core.SegmentID) error { return f.set.Seal(s, true) })
+
+	got := ids(f.selector().Select(Scope{}, 100))
+	if want := []core.SegmentID{f.seg, ended, uncut}; !slices.Equal(got, want) {
+		t.Fatalf("candidates = %v, want %v: the ended segment %d and the uncut early seal %d are held at the cap with all payload live and are candidates, the full seal %d is not",
+			got, want, ended, uncut, full)
+	}
+}

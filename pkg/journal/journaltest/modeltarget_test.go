@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -112,6 +113,11 @@ type spendOnce struct {
 	armed bool
 	// draws is how many versions the armed attempt draws before it is refused.
 	draws int
+	// prefix, when above zero, is how many bytes of the armed write the
+	// attempt appends and syncs, as a refused multi-piece write leaves its
+	// first piece on disk, before it is refused: the attempt draws its one
+	// version by that append instead of by a bare draw.
+	prefix int
 }
 
 func (x *spendOnce) Share(i int) model.Handle {
@@ -127,6 +133,19 @@ func (h spendingHandle) WriteAt(ctx context.Context, id journal.FileID, off int6
 	err = h.retry(func() error {
 		if h.x.armed {
 			h.x.armed = false
+			if h.x.prefix > 0 {
+				// A real append of the prefix, then a sync that makes it
+				// durable: a fault over the real journal. The journal's
+				// own refused write leaves the same record, unnamed by the
+				// index; here the retry that follows covers it at once.
+				if _, err := h.Handle.WriteAt(ctx, id, off, p[:h.x.prefix], mtime); err != nil {
+					return err
+				}
+				if _, err := h.Handle.Sync(ctx, id); err != nil {
+					return err
+				}
+				return &journal.NoSpaceError{Limit: journal.LimitSpare, Missing: 1, Unit: journal.UnitSegments}
+			}
 			for range max(h.x.draws, 1) {
 				if _, err := h.f.J.Draw(); err != nil {
 					return err
@@ -227,6 +246,22 @@ func (r spendingReservation) WriteAt(ctx context.Context, id journal.FileID, off
 		return err
 	})
 	return v, err
+}
+
+// A write whose first attempt appended its first piece and was then refused
+// for want of a spare leaves that piece on disk at the version the attempt
+// drew, while the retry's whole write carries a later one. A crash that loses
+// the retry and keeps the synced piece shows the piece's bytes at the burned
+// version, which the model allows: the journal appended it, though no call
+// returned it.
+func TestACrashMayKeepTheFirstPieceOfARefusedWrite(t *testing.T) {
+	x, r := spending(t)
+	x.prefix = 4
+	x.armed = true
+	steps(t, r, plainWrite, model.Step{Op: model.OpCrash}, model.Step{Op: model.OpReopen})
+	if err := r.Compare(); err != nil {
+		t.Fatalf("compare after a crash that kept a refused write's first piece: %v, want a state the crash allows", err)
+	}
 }
 
 // spending runs steps through a spendOnce over a fresh fixture journal.
@@ -401,6 +436,110 @@ func TestSyncedReadsTheSegmentsSyncedPoint(t *testing.T) {
 	} {
 		if got := synced(tc.loc, rows); got != tc.want {
 			t.Errorf("synced(%+v) for %s = %v, want %v", tc.loc, tc.name, got, tc.want)
+		}
+	}
+}
+
+// capacityWrite is a write long enough that a few of them roll the model's
+// segments through the pool's spares.
+var capacityWrite = model.Step{Op: model.OpWrite, Len: ModelSegmentCap / 2, Byte: 1}
+
+// capacityTarget opens a target whose device refuses every spare the pool
+// creates from here on: a fault over the real seam, so the pool that settles
+// short is the real one, idle with fewer spares than its targets name once a
+// roll has taken one.
+func capacityTarget(t *testing.T) (*fixtureTarget, func() Reach) {
+	t.Helper()
+	open, reached := ModelTargets(t)
+	tgt, done, err := open()
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(done)
+	x := tgt.(*fixtureTarget)
+	if err := x.f.Seam.Schedule(kit.Failing(kit.OpCreate, "*.spare.tmp", 0, syscall.ENOSPC)); err != nil {
+		t.Fatalf("schedule the full device: %v", err)
+	}
+	return x, reached
+}
+
+// writesToCapacity writes through r until the pool answers its idle-and-short
+// refusal, and returns how many writes that took. A write the pool can still
+// serve is never refused, so the sequence stays one the model has a rule for.
+func writesToCapacity(t *testing.T, x *fixtureTarget, r *model.Run) int {
+	t.Helper()
+	const bound = 64
+	for n := range bound {
+		if err := x.f.spares.WaitSpares(t.Context()); atCapacity(err) {
+			return n
+		}
+		if err := r.Step(capacityWrite); err != nil {
+			t.Fatalf("write %d: %v", n, err)
+		}
+	}
+	t.Fatalf("the pool was never short after %d writes", bound)
+	return 0
+}
+
+// A write that waits for the spare pool, once the pool is idle and short,
+// ends its sequence as stopped at capacity: the step answers
+// model.ErrStoppedAtCapacity and Reach counts the ending.
+func TestAWritePastASparePoolAtCapacityStopsTheStep(t *testing.T) {
+	x, reached := capacityTarget(t)
+	r := model.StartRun(t.Context(), x, model.New(), true)
+	writesToCapacity(t, x, r)
+
+	if err := r.Step(model.Step{Op: model.OpTornWrite, Off: 1}); err != nil {
+		t.Fatalf("arming the write fault: %v", err)
+	}
+	if err := r.Step(capacityWrite); !errors.Is(err, model.ErrStoppedAtCapacity) {
+		t.Fatalf("the armed write returned %v, want an error matching model.ErrStoppedAtCapacity", err)
+	}
+	if got := reached().Capacity; got != 1 {
+		t.Fatalf("Reach.Capacity = %d, want 1", got)
+	}
+}
+
+// A wait site fed a pool answer that is not its idle-and-short refusal still
+// fails the sequence, as before, rather than ending it: a stopped pool answers
+// ErrClosed to the same wait the capacity row ends on.
+func TestAWaitSiteFedAClosedPoolFailsAndDoesNotEndTheSequence(t *testing.T) {
+	x, _ := capacityTarget(t)
+	if err := x.f.J.Close(); err != nil {
+		t.Fatalf("close the journal: %v", err)
+	}
+
+	var got error
+	failed := x.tb.guard(func() { got = x.f.waitSparesOrCapacity() })
+	if failed == nil || !errors.Is(failed, journal.ErrClosed) {
+		t.Fatalf("the wait on a closed pool failed with %v, want the fixture's failure wrapping journal.ErrClosed", failed)
+	}
+	if errors.Is(failed, model.ErrStoppedAtCapacity) || errors.Is(got, model.ErrStoppedAtCapacity) {
+		t.Fatalf("the wait on a closed pool answered the capacity ending: failure %v, answer %v", failed, got)
+	}
+}
+
+// The ending is keyed on the pool's idle-and-short refusal alone: the spare
+// limit's NoSpaceError, however wrapped, and no other error.
+func TestOnlyThePoolsIdleShortRefusalIsCapacity(t *testing.T) {
+	short := &journal.NoSpaceError{Limit: journal.LimitSpare, Missing: 1, Unit: journal.UnitSegments}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"the spare refusal", short, true},
+		{"the spare refusal wrapped", fmt.Errorf("wait: %w", short), true},
+		{"no error", nil, false},
+		{"the headroom limit", &journal.NoSpaceError{Limit: journal.LimitHeadroom, Missing: 1, Unit: journal.UnitSegments}, false},
+		{"the version limit", &journal.NoSpaceError{Limit: journal.LimitVersion, Missing: 1, Unit: journal.UnitSegments}, false},
+		{"a cancelled context", context.Canceled, false},
+		{"an expired context", context.DeadlineExceeded, false},
+		{"a closed journal", journal.ErrClosed, false},
+		{"a device error", syscall.EIO, false},
+	} {
+		if got := atCapacity(tc.err); got != tc.want {
+			t.Errorf("atCapacity(%s) = %t, want %t", tc.name, got, tc.want)
 		}
 	}
 }

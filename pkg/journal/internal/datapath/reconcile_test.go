@@ -656,6 +656,40 @@ func TestACancelledDropOlderKeepsTheCutsDebt(t *testing.T) {
 	}
 }
 
+// TestACancelledPlaceNamesTheRangesAlreadyAppended pins step 2's
+// unexpected-error path: a context cancelled on the second range's place
+// still waits the first range's appended record, so the run subtracts it and
+// the retry places only the range the cancellation refused — never the placed
+// one again, which would draw its headroom twice.
+func TestACancelledPlaceNamesTheRangesAlreadyAppended(t *testing.T) {
+	c, _ := newTestCore(t)
+	ctx := context.Background()
+	first := core.NamedRange{Segment: 1, Start: 64, End: 200}
+	second := core.NamedRange{Segment: 2, Start: 64, End: 200}
+	c.SetReconcileOwed(true, []core.NamedRange{first, second})
+	// Err is read once at Reconciled's entry and once per range's place:
+	// after: 2 lands the first place and refuses the second.
+	cctx := &cancelAfterCtx{base: ctx, after: 2}
+	if rerr := c.Reconciled(cctx); !errors.Is(rerr, context.Canceled) {
+		t.Fatalf("Reconciled over the cancelled context = %v, want context.Canceled", rerr)
+	}
+	c.reconcile.mu.Lock()
+	left := slices.Clone(c.reconcile.ranges)
+	c.reconcile.mu.Unlock()
+	if len(left) != 1 || left[0] != second {
+		t.Fatalf("the cancelled run left ranges %+v, want only the refused second range %+v: the appended first one is named and must not be placed again", left, second)
+	}
+	if !c.ReconcileOwed() {
+		t.Fatal("the cancelled run cleared the debt, want it standing")
+	}
+	if rerr := c.Reconciled(ctx); rerr != nil {
+		t.Fatalf("Reconciled retry: %v", rerr)
+	}
+	if c.ReconcileOwed() {
+		t.Fatal("the retry left the debt owed, want it settled")
+	}
+}
+
 // cancelAfterCtx is a context that answers ctx.Err() until its Nth read,
 // the shape a cancellation landing mid-step takes: the counter is read once
 // at Reconciled's entry and once per piece's record, so `after` names the
