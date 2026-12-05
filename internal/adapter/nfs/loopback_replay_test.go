@@ -62,10 +62,10 @@ func (s *replayShape) replace(old *core.OpTable, rows ...*core.Op) *core.OpTable
 }
 
 // member puts row at the compound members' code, refusing a code the table
-// already holds.
+// already holds but opSpare's stand-in.
 func (s *replayShape) member(code uint32, row *core.Op) {
 	members := s.ts.V4.Ops[procCompound].Members
-	if _, taken := members.Ops[code]; taken {
+	if _, taken := members.Ops[code]; taken && (code != opSpare || !spareFree(members)) {
 		s.t.Fatalf("the members' table holds a row at %d: pick a code no row holds", code)
 	}
 
@@ -101,7 +101,7 @@ func replaying(
 	member.Versions = core.Range{First: 0, Last: 2}
 
 	members := ts.V4.Ops[procCompound].Members
-	if _, taken := members.Ops[opSpare]; taken {
+	if !spareFree(members) {
 		t.Fatalf("the members' table holds a row at %d: pick a code no row holds", opSpare)
 	}
 

@@ -1,0 +1,17 @@
+# An NFSv4.1 COMPOUND of one WANT_DELEGATION, code 56, with its WANT_DELEGATION4args
+# (RFC 8881 section 18.49.1).
+00000038  # xid
+00000000  # CALL
+00000002  # RPC version 2
+000186a3  # program NFS
+00000004  # version 4
+00000001  # procedure COMPOUND
+00000000 00000000  # credential: AUTH_NONE, no body
+00000000 00000000  # verifier: AUTH_NONE, no body
+00000000  # tag: empty
+00000001  # minor version 1
+00000001  # one operation
+00000038  # OP_WANT_DELEGATION
+00000100  # wda_want: OPEN4_SHARE_ACCESS_WANT_READ_DELEG
+00000000  # wda_claim: CLAIM_NULL
+00000001 66000000  # its file name "f", 1 byte and its padding
