@@ -25,28 +25,22 @@ func TestAForgottenTagsRecordInAFailedWindowIsNeverRebuiltAfterTheForgetRecordRe
 		budget     = int64(8 * (1 << 20))
 	)
 	j, seam, dir, id, clock := openDeferralJournal(t)
-	d := j.core.Durability()
-	zero := d.StreamIndex(core.FileID{})
-	// The forgotten file and a filler of the other tag share one stream; the
-	// forget record's stream is the other one, so the forget's own wait
-	// syncs nothing of the file's stream.
-	var fo, ft, fu, fz FileID
-	for b := byte(1); b < 200 && (fo == FileID{} || ft == FileID{} || fu == FileID{} || fz == FileID{}); b++ {
-		f := fileOf(b)
-		switch s := d.StreamIndex(core.FileID(f)); {
-		case s == zero && fz == FileID{}:
-			fz = f
-		case s != zero && fo == FileID{}:
-			fo = f
-		case s != zero && ft == FileID{}:
-			ft = f
-		case s != zero && fu == FileID{}:
-			fu = f
-		}
+	// Placement follows a stream's room, so seed the two streams as an open
+	// seeds a recovered file: the forgotten tag's old content, its unsynced
+	// record and the other tag's filler share one stream, while the forget
+	// record's zero file and the filler that rolls its home closed use the
+	// other.
+	streams := j.core.Streams()
+	if _, placed := streams.StreamOf(core.FileID{}); !placed {
+		streams.SeedStream(core.FileID{}, 0)
 	}
-	if fo == (FileID{}) || ft == (FileID{}) || fu == (FileID{}) || fz == (FileID{}) {
-		t.Fatalf("no files of the two streams among the candidates: %v %v %v", ft, fu, fz)
+	forgetStream, _ := streams.StreamOf(core.FileID{})
+	fileStream := (forgetStream + 1) % streams.Len()
+	fo, ft, fu, fz := fileOf(1), fileOf(2), fileOf(3), fileOf(4)
+	for _, f := range []FileID{fo, ft, fu} {
+		streams.SeedStream(core.FileID(f), uint32(fileStream))
 	}
+	streams.SeedStream(core.FileID(fz), uint32(forgetStream))
 	th, err := j.Share(tagT, 0, Version{})
 	if err != nil {
 		t.Fatalf("attach the forgotten tag: %v", err)
