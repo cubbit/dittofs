@@ -368,7 +368,7 @@ Each run writes to `test/harness/results/<UTC time>-<commit>/`:
 | `report.md` | The report as Markdown, as CI shows it |
 | `junit/<cell>.xml` | JUnit, one file per cell |
 | `logs/<cell>.log` | Everything the cell printed |
-| `<cell>/` | The cell's own outputs: `dfs.log`, the tool's result files, a failed scenario's logs under `failed/` |
+| `<cell>/` | The cell's own outputs: `dfs.log`, the tool's result files, a failed scenario's logs under `failed/`, and, under `--coverage`, each command's `coverage-N.txt` and the merged `coverage.txt` |
 | `bin/`, `tools/` | The `dfs` and `dfsctl` built for the run, and the test tools it used |
 
 A run ends with its results directory and a line counting its cells by result, with the run's time:
@@ -558,8 +558,13 @@ place `dedicated`.
 percentile), and a run after a merge about 23 minutes (30). The slowest `pr` cells are `unit`,
 `pynfs` and the `wpts` and `smbtorture` shards, each 10 to 20 minutes.
 
-**Coverage.** CI measures none: with `-race`, a coverage profile makes some tests many times slower.
-For one package's, run `go test -cover ./pkg/<package>`.
+**Coverage.** One scheduled run a week, `.github/workflows/coverage.yml`, instruments the go-json
+suites behind `dt run --coverage` and uploads the merged profile, under `codecov.yml`'s `full`
+flag, to the component cards. It is a trend, not a gate, and no pull request or merge-group run
+measures coverage: with `-race` a profile made some tests many times slower. `--coverage` drops
+`-race` to write a `set` profile, so tests that skip under the race detector can run in that job;
+it is a coverage feed, not the race gate. For one package's coverage, run
+`go test -cover ./pkg/<package>`.
 
 ## Git hooks
 
@@ -1081,6 +1086,43 @@ Flags:
       --no-descriptions[=true|false]   disable completion descriptions
 ```
 
+### `dt coverage`
+
+Merge Go coverage profiles and summarise them by their component cards
+
+```text
+dt coverage
+```
+
+### `dt coverage merge`
+
+Union coverage profiles, which must share a mode, into one profile
+
+```text
+dt coverage merge FILES... [flags]
+```
+
+Flags:
+
+```text
+  -o, --output string   where to write the merged profile
+```
+
+### `dt coverage summary`
+
+Print the total and each component card's statement coverage, as Markdown or Slack text
+
+```text
+dt coverage summary FILE [flags]
+```
+
+Flags:
+
+```text
+      --config string   the codecov.yml whose component cards name the summary's rows (default "codecov.yml")
+      --format string   md for the job summary, slack for the channel's text (default "md")
+```
+
 ### `dt docs`
 
 Write the testing guide's suite table from the registry and its command reference from dt's commands, or check them; check the RFCs' suites paragraphs; exit 1 on a difference
@@ -1293,6 +1335,7 @@ Flags:
       --carver-rows[=true|false]                  run the suite's carver-rows option
       --changed[=true|false]                      where a suite's packages gives patterns, test only the packages with a change committed since the base: every one without a base, when go.mod, go.sum or go.work changed, or when a changed file outside .planning is in no package
       --ci[=true|false]                           an unmet need fails the run instead of skipping the cell, and new failures are annotated
+      --coverage[=true|false]                     write one profile per go-json cell's first pass, in set mode over ./pkg/... and ./internal/..., and merge it to <out>/coverage.txt; drops -race and runs on the host
       --cross-protocol[=true|false]               run the suite's cross-protocol option
       --in string                                 where the run happens: host, container (dtc) or auto, which moves it to dtc when a cell needs what only the container gives (default auto, host with --ci)
       --journal-conformance-norace[=true|false]   run the suite's journal-conformance-norace option

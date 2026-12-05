@@ -1,11 +1,105 @@
-# decision: no coverage status, comment or annotation while the code moves fast,
-# since they were noise on every PR. CI uploads no coverage either, since measuring
-# it with -race slows the unit tests. Revisit when the version is being
-# stabilized.
+# decision: coverage is a weekly full run on the weekend, over the whole
+# suite, and the one data source behind these component cards. There is no
+# per-pull-request coverage and no gate: a coverage profile under -race slows
+# the tests it instruments, and a percentage judged against a commit is
+# frequently a known failure becoming a test while components are replaced
+# whole. Enforce a component floor only once a stabilised release needs one,
+# and only on a component whose known failures are gone.
 coverage:
+  precision: 2
+  round: down
+  range: "50...80"
+
   status:
-    project: off
-    patch: off
-comment: false
+    project: off                # a repo-wide % hides per-component moves, and a
+                                # test landing before its code reads as a drop
+    patch: off                  # no per-pull-request coverage at all
+
+flags:
+  full:                         # the weekly scheduled run's five base cells
+    carryforward: false         # every suite must have written a profile; a week
+                                # that missed one is recorded, never merged into
+                                # the trend. A red suite's profile still counts.
+
+component_management:
+  individual_components:
+    - component_id: engine
+      name: engine + journal
+      flag_regexes: ['^full$']
+      paths: [pkg/engine/**, pkg/journal/**]
+    - component_id: remote
+      name: remote tier + syncer
+      flag_regexes: ['^full$']
+      paths: [pkg/remote/**, pkg/syncer/**]
+    - component_id: carver
+      name: carver
+      flag_regexes: ['^full$']
+      paths: [pkg/carver/**, internal/blake3/**]
+    - component_id: transform
+      name: transform + workqueue
+      flag_regexes: ['^full$']
+      paths: [pkg/transform/**, pkg/workqueue/**]
+    - component_id: vfs
+      name: vfs
+      flag_regexes: ['^full$']
+      paths: [pkg/vfs/**, internal/vfs/**]
+    - component_id: openstate
+      name: open state
+      flag_regexes: ['^full$']
+      paths: [pkg/openstate/**]
+    - component_id: metadata
+      name: metadata
+      flag_regexes: ['^full$']
+      paths: [pkg/metadata/**]
+    - component_id: controlplane
+      name: control plane
+      flag_regexes: ['^full$']
+      paths: [pkg/node/**, pkg/settings/**, internal/node/**]
+    - component_id: bootstrap
+      name: bootstrap + keys
+      flag_regexes: ['^full$']
+      paths: [pkg/bootstrap/**, pkg/secrets/**, pkg/keyprovider/**, internal/kmip/**, internal/keyfile/**]
+    - component_id: identity
+      name: identity
+      flag_regexes: ['^full$']
+      paths: [pkg/identity/**, internal/identity/**, pkg/auth/**]
+    - component_id: adapter-core
+      name: adapter core
+      flag_regexes: ['^full$']
+      paths: [internal/adapter/core/**]
+    - component_id: adapters-nfs
+      name: adapters/nfs
+      flag_regexes: ['^full$']
+      paths: [internal/adapter/nfs/**, pkg/adapter/nfs/**]
+    - component_id: adapters-smb
+      name: adapters/smb
+      flag_regexes: ['^full$']
+      paths: [internal/adapter/smb/**, pkg/adapter/smb/**]
+    # deliberate overlap with the other adapter cards: this card is the whole
+    # adapter tree (internal/adapter's core, nfs, smb and the rest, pkg/adapter,
+    # resources and the sidecar), so its trend is the protocols' and the
+    # plumbing's together. Name its directories alone if it needs a figure of
+    # its own.
+    - component_id: adapters-plumbing
+      name: adapters + plumbing
+      flag_regexes: ['^full$']
+      paths: [internal/adapter/**, pkg/adapter/**, pkg/resources/**, internal/sidecar/**]
+    - component_id: shared
+      name: shared libraries
+      flag_regexes: ['^full$']
+      paths: [internal/archtest/**, internal/bytesize/**, internal/cli/**, internal/configunits/**, internal/dfsbench/**, internal/install/**, internal/logger/**, internal/pathutil/**, internal/prof/**, internal/tlsconfig/**, pkg/health/**, pkg/internal/**, pkg/metrics/**, pkg/sim/**]
+
+comment: false                  # the weekly run's own message is the only
+                                # coverage surface
 github_checks:
   annotations: false
+
+ignore:
+  - "cmd/**"                    # CLI wiring; the commands' tests are the gates
+  - "test/**"
+  - "docs/**"
+  - "bench/**"
+  - "scripts/**"
+  - "k8s/**"
+  - "**/*.pb.go"
+  - "**/zz_generated*"
