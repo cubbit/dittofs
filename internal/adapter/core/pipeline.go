@@ -956,6 +956,7 @@ func (p *pipeline) message(tr *track, rec *resources.Buf, h Header, prev *Reques
 	}
 	if r != nil {
 		r.trace = tr.id
+		tr.r = r
 		if r.Protocol != 0 {
 			// The request's one context takes the label, so every call it makes,
 			// each member of a compound's included, carries it.
@@ -1255,6 +1256,7 @@ type track struct {
 	unmapped  bool // no row mapped its error, so its result is unmapped (§4.5)
 	notLast   bool // refused ErrNotLast in place of a held error, its result that error (§4.7)
 	op        *Op
+	r         *Request // from Route on: the request whose held replies end releases
 	refused   bool
 	stage     stage    // the stage that refused it
 	up        *upgrade // the TLS upgrade its header asked for; nil for none
@@ -1507,6 +1509,9 @@ func (p *pipeline) end(tr *track, sent bool, s Status, reply int, err error) {
 	if tr.up != nil && !tr.up.queued {
 		// No reply left for TLS, so the reader goes on in plaintext.
 		p.l.withdraw(tr.up)
+	}
+	if tr.r != nil {
+		tr.r.releaseHeld()
 	}
 	tr.req.runs.observe(tr)
 	if tr.flight {

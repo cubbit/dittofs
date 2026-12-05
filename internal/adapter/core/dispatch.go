@@ -194,6 +194,12 @@ func Bind[Req, Rep any](
 			Call: func(ctx context.Context, r *Request) error {
 				var err error
 				rep, err = h(ctx, r, req)
+				// A reply holding a buffer, a READ's data, keeps the handler's
+				// reference until the request ends: its encoder lends the buffer
+				// to the reply, which retains it until sent (RFC 20 §5.3).
+				if held, ok := any(rep).(interface{ Release() }); ok && rep != nil {
+					r.held = append(r.held, held)
+				}
 				return err
 			},
 			Encode: func(out *resources.Buf, v Version) error { return enc(rep, v, out) },
@@ -465,6 +471,21 @@ type Request struct {
 	callEnd   time.Time
 	trace     trace.TraceID // every log line for the request carries it
 	pd        *pending      // its record in a table that holds, which Park parks; nil elsewhere
+	// the replies its calls returned that hold a buffer of their own, a READ's
+	// data: each is released once the request has its final answer
+	held []interface{ Release() }
+}
+
+// releaseHeld releases each reply the request's calls returned holding a
+// buffer, once: its final answer was encoded, or dropped, by then, so a
+// buffer lent to the reply stays retained by the reply alone until the
+// writer sent it.
+func (r *Request) releaseHeld() {
+	for _, rep := range r.held {
+		rep.Release()
+	}
+	clear(r.held)
+	r.held = r.held[:0]
 }
 
 // Park holds the request until done: core sends the interim, and answers
