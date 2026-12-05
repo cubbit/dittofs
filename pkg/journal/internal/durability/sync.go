@@ -234,6 +234,12 @@ type Durability struct {
 	index *index.Index
 	// forgets maps a tag whose forget returned durable to that record's
 	// sequence number, for the window re-append to read: see NoteForgotten.
+	//
+	// ponytail: it grows by one entry per forgotten tag for the life of the
+	// process and is never pruned, safe because sequence numbers only rise, so
+	// a stale entry gates no record written after its forget. Upgrade to
+	// dropping an entry once no live window can hold a record below its
+	// sequence, when a process forgetting many tags shows up in a heap profile.
 	forgets sync.Map
 	// undo is Config.Undo: the in-memory undo of a header-only record a
 	// read-only journal fails.

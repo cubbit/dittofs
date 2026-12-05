@@ -422,11 +422,11 @@ func (d *Durability) forgotten(w segment.Written) bool {
 // rebuild a file the forget says recovery never rebuilds. The forget's
 // barrier already places the records that raced it (a copy before the
 // barrier carries a sequence number below the forget's, and the forgetting
-// mark abandons the rest); this closes the window the forget's drop leaves
-// open after the barrier. The settle writes no loss record because only a
-// record that read again whole reaches it, and such a record never enters the
-// loss arm; a forgotten tag's record that fails its re-read takes the failure
-// arms instead, and its loss record is written there. The ceiling is the
+// mark abandons the rest); the window the forget's drop leaves open after the
+// barrier is narrowed, not closed. The settle writes no loss record because
+// only a record that read again whole reaches it, and such a record never
+// enters the loss arm; a forgotten tag's record that fails its re-read takes
+// the failure arms instead, and its loss record is written there. The ceiling is the
 // whole span of the forget, from its below snapshot to its durable return,
 // which is wider than the wait for durability: a copy of the tag's record
 // appended or still syncing in that span lands in a segment the forget's
