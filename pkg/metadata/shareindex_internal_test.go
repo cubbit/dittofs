@@ -121,7 +121,7 @@ func TestGrantedLeavesOutWhatTheGrantWithholds(t *testing.T) {
 		if err != nil || got != c.got {
 			t.Errorf("%s: Granted %#x, %v, want %#x", c.name, got, err, c.got)
 		}
-		err = s.Files().Authorize(ctx, id, h, nil, entity.WriteData)
+		err = s.Files().Authorize(ctx, id, h, nil, nil, entity.WriteData)
 		var se *merrs.StoreError
 		if c.write == 0 && err != nil || c.write != 0 && (!errors.As(err, &se) || se.Code != c.write) {
 			t.Errorf("%s: Authorize of a write: %v, want code %v", c.name, err, c.write)
