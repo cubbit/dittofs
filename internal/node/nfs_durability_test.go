@@ -860,14 +860,10 @@ func (n *durNode) committed(t *testing.T, f vfs.CreateResult, p []byte) {
 	}
 }
 
-// appends is how many FILE_SYNC appends "§9.1 stability" makes with the
-// store stalled.
-const appends = 10_000
-
 // appendLen is each append's bytes.
 const appendLen = 16
 
-// "§9.1 stability": with the metadata store committing nothing, 10^4
+// "§9.1 stability": with the metadata store committing nothing, appends
 // FILE_SYNC appends to a new file are each answered OK: a stability reply
 // never waits for an append's existence commit, which recovery makes from
 // the journal after a crash. An append waiting on a metadata transaction is
@@ -940,6 +936,10 @@ type callReply struct {
 // runtime's clock, which the node's test clock does not move: the wait for
 // each answer is that deadline itself, so the four calls wait out one
 // together.
+//
+// ponytail: the test waits out the adapter's real 30 s deadline, since the
+// adapter takes no clock from the node. Advance an injected clock instead
+// once the adapter's pipeline takes the node's.
 func TestAStableOverwriteWaitsForItsExistenceCommit(t *testing.T) {
 	n := newDurNode(t, nil)
 	old, overwrite := []byte("committed bytes, overwritten"), []byte("new bytes over committed ones")
