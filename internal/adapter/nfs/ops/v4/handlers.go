@@ -11,6 +11,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
+	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -37,6 +38,9 @@ type Handlers struct {
 	// Log is where a call the retrier repeated, and failed for good, is
 	// written; nil discards.
 	Log *slog.Logger
+	// Reads is the pool READ and READ_PLUS draw their data's buffers from;
+	// nil: a fresh one per read.
+	Reads *resources.BufPool
 
 	ends endings
 }

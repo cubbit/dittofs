@@ -24,8 +24,8 @@ func testImmutableAndAppendOnly(t *testing.T, kvo Opener) {
 
 	for name, e := range map[string]error{
 		"chmod":  errOf(files.SetAttrs(ctx, alice, h, entity.Attrs{}.WithMode(0o600), nil, nil)),
-		"write":  files.Authorize(ctx, alice, h, nil, entity.WriteData),
-		"append": files.Authorize(ctx, alice, h, nil, entity.AppendData),
+		"write":  files.Authorize(ctx, alice, h, nil, nil, entity.WriteData),
+		"append": files.Authorize(ctx, alice, h, nil, nil, entity.AppendData),
 		"xattr":  files.SetXattr(ctx, alice, h, entity.Xattr{Name: []byte("k"), Value: []byte("v")}),
 		"link":   ns.Link(ctx, alice, pub, []byte("y"), h),
 	} {
@@ -51,10 +51,10 @@ func testImmutableAndAppendOnly(t *testing.T, kvo Opener) {
 	must(t, errOf(files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithFlags(entity.FlagAppendOnly), nil, nil)))
 
 	// Append-only: appends, no overwrite, no removal.
-	if e := files.Authorize(ctx, alice, h, nil, entity.AppendData); e != nil {
+	if e := files.Authorize(ctx, alice, h, nil, nil, entity.AppendData); e != nil {
 		t.Errorf("append to an append-only file: %v", e)
 	}
-	if e := files.Authorize(ctx, alice, h, nil, entity.WriteData); !isPerm(e) {
+	if e := files.Authorize(ctx, alice, h, nil, nil, entity.WriteData); !isPerm(e) {
 		t.Errorf("overwrite of an append-only file: %v", e)
 	}
 	if _, e := ns.Unlink(ctx, alice, pub, []byte("x")); !isPerm(e) {
@@ -122,17 +122,17 @@ func testReadOnlyMarker(t *testing.T, kvo Opener) {
 		mark(h, entity.FlagReadOnly)
 
 		for _, want := range []entity.AccessMask{entity.WriteData, entity.AppendData, entity.ReadData | entity.WriteData} {
-			if e := files.Authorize(ctx, who, h, nil, want); !isDenied(e) || errors.Is(e, entity.ErrReadOnlyMarker) {
+			if e := files.Authorize(ctx, who, h, nil, nil, want); !isDenied(e) || errors.Is(e, entity.ErrReadOnlyMarker) {
 				t.Errorf("%s: %#x asked of a marked file: %v, want access denied with no cause", c.name, want, e)
 			}
 		}
 		if got := granted(who, h, nil, entity.EntryRights); got != plain&^writes {
 			t.Errorf("%s: granted %#x on a marked file, want %#x", c.name, got, plain&^writes)
 		}
-		if e := files.Authorize(ctx, who, h, nil, entity.ReadData); e != nil {
+		if e := files.Authorize(ctx, who, h, nil, nil, entity.ReadData); e != nil {
 			t.Errorf("%s: read of a marked file: %v", c.name, e)
 		}
-		if e := files.Authorize(ctx, who, h, dir, entity.Delete); e != nil {
+		if e := files.Authorize(ctx, who, h, dir, []byte("x"), entity.Delete); e != nil {
 			t.Errorf("%s: delete through its directory, as an open renaming a marked file asks: %v", c.name, e)
 		}
 		if got := granted(who, h, dir, entity.Delete); got != entity.Delete {
@@ -162,14 +162,14 @@ func testReadOnlyMarker(t *testing.T, kvo Opener) {
 				t.Errorf("%s: %s of a marked file: %v", c.name, name, e)
 			}
 		}
-		if e := files.Authorize(ctx, who, h, nil, entity.WriteData); e != nil {
+		if e := files.Authorize(ctx, who, h, nil, nil, entity.WriteData); e != nil {
 			t.Errorf("%s: write once the marker is cleared: %v", c.name, e)
 		}
 
 		empty, _ := f.create(alice, dir, "e", directory(0o755))
 		plainDir := granted(who, empty, nil, entity.EntryRights)
 		mark(empty, entity.FlagReadOnly)
-		if e := files.Authorize(ctx, who, empty, nil, writes); e != nil {
+		if e := files.Authorize(ctx, who, empty, nil, nil, writes); e != nil {
 			t.Errorf("%s: write data and append, adding entries, on a marked directory: %v", c.name, e)
 		}
 		if got := granted(who, empty, nil, entity.EntryRights); got != plainDir {
@@ -235,16 +235,16 @@ func testStoredACLDecides(t *testing.T, kvo Opener) {
 		{Type: entity.ACEAllow, Mask: entity.ReadData | entity.Delete, Who: staff},
 	}})
 	must(t, e)
-	if e := files.Authorize(ctx, carol, h, nil, entity.ReadData); e != nil {
+	if e := files.Authorize(ctx, carol, h, nil, nil, entity.ReadData); e != nil {
 		t.Errorf("group allow: %v", e)
 	}
-	if e := files.Authorize(ctx, bob, h, nil, entity.ReadData); !isDenied(e) {
+	if e := files.Authorize(ctx, bob, h, nil, nil, entity.ReadData); !isDenied(e) {
 		t.Errorf("deny before the group allow: %v", e)
 	}
-	if e := files.Authorize(ctx, alice, h, nil, entity.ReadData); !isDenied(e) {
+	if e := files.Authorize(ctx, alice, h, nil, nil, entity.ReadData); !isDenied(e) {
 		t.Errorf("no entry for alice: %v", e)
 	}
-	if e := files.Authorize(ctx, carol, h, nil, entity.WriteData); !isDenied(e) {
+	if e := files.Authorize(ctx, carol, h, nil, nil, entity.WriteData); !isDenied(e) {
 		t.Errorf("a right no entry grants: %v", e)
 	}
 	// The ACL decides read the ACL and synchronize as it decides any right,
@@ -258,10 +258,10 @@ func testStoredACLDecides(t *testing.T, kvo Opener) {
 	}})
 	must(t, e)
 	for _, r := range []entity.AccessMask{entity.ReadACL, entity.Synchronize} {
-		if e := files.Authorize(ctx, bob, m, nil, r); !isDenied(e) {
+		if e := files.Authorize(ctx, bob, m, nil, nil, r); !isDenied(e) {
 			t.Errorf("a deny of %#x ahead of the allow: %v", r, e)
 		}
-		if e := files.Authorize(ctx, carol, m, nil, r); e != nil {
+		if e := files.Authorize(ctx, carol, m, nil, nil, r); e != nil {
 			t.Errorf("the allow of %#x: %v", r, e)
 		}
 	}
@@ -403,18 +403,18 @@ func testDefaultGrants(t *testing.T, kvo Opener) {
 	must(t, errOf(cp.PutUser(ctx, dave, 0, entity.Alloc{})))
 	claimed := entity.Identity{Principal: dave.Principal}
 	proven := entity.Identity{Principal: dave.Principal, Authenticated: true}
-	if e := files.Authorize(ctx, proven, pub, nil, entity.ReadData); !isDenied(e) {
+	if e := files.Authorize(ctx, proven, pub, nil, nil, entity.ReadData); !isDenied(e) {
 		t.Errorf("no grant at all: %v", e)
 	}
 	must(t, errOf(cp.SetGrant(ctx, entity.ShareGrant{Share: f.share.ID, Principal: entity.Everyone, Access: entity.AccessRead}, 0)))
 	must(t, errOf(cp.SetGrant(ctx, entity.ShareGrant{Share: f.share.ID, Principal: entity.AuthenticatedUsers, Access: entity.AccessReadWrite}, 0)))
-	if e := files.Authorize(ctx, claimed, pub, nil, entity.ReadData); e != nil {
+	if e := files.Authorize(ctx, claimed, pub, nil, nil, entity.ReadData); e != nil {
 		t.Errorf("everyone's read grant, read: %v", e)
 	}
-	if e := files.Authorize(ctx, claimed, pub, nil, entity.WriteData); !isDenied(e) {
+	if e := files.Authorize(ctx, claimed, pub, nil, nil, entity.WriteData); !isDenied(e) {
 		t.Errorf("an unauthenticated caller took authenticated users' read-write: %v", e)
 	}
-	if e := files.Authorize(ctx, proven, pub, nil, entity.WriteData); e != nil {
+	if e := files.Authorize(ctx, proven, pub, nil, nil, entity.WriteData); e != nil {
 		t.Errorf("authenticated users' read-write, write: %v", e)
 	}
 	if a, ok, err := f.s.Principals().Grant(ctx, f.share.ID, dave.Principal); err != nil || ok || a != entity.AccessNone {
@@ -424,7 +424,7 @@ func testDefaultGrants(t *testing.T, kvo Opener) {
 	must(t, cp.AddMember(ctx, entity.Membership{Group: staff, Member: dave.Principal}))
 	must(t, errOf(cp.SetGrant(ctx, entity.ShareGrant{Share: f.share.ID, Principal: staff, Access: entity.AccessRead}, 0)))
 	inStaff := entity.Identity{Principal: dave.Principal, Groups: []entity.Principal{staff}, Authenticated: true}
-	if e := files.Authorize(ctx, inStaff, pub, nil, entity.WriteData); !isDenied(e) {
+	if e := files.Authorize(ctx, inStaff, pub, nil, nil, entity.WriteData); !isDenied(e) {
 		t.Errorf("a group's read grant gave way to authenticated users': %v", e)
 	}
 	if _, e := cp.SetGrant(ctx, entity.ShareGrant{Share: f.share.ID, Principal: entity.Owner, Access: entity.AccessRead}, 0); !isCode(e, merrs.ErrInvalidArgument) {
@@ -453,14 +453,14 @@ func testDefaultGrants(t *testing.T, kvo Opener) {
 	// A grant of none is stored and blocks, a user's and a group's alike,
 	// where the defaults would admit.
 	must(t, errOf(cp.SetGrant(ctx, entity.ShareGrant{Share: f.share.ID, Principal: staff, Access: entity.AccessNone}, grantVersion(t, cp, f.share.ID, staff))))
-	if e := files.Authorize(ctx, inStaff, pub, nil, entity.ReadData); !isDenied(e) {
+	if e := files.Authorize(ctx, inStaff, pub, nil, nil, entity.ReadData); !isDenied(e) {
 		t.Errorf("a group's grant of none gave way to the defaults: %v", e)
 	}
 	// The widest of the caller's groups' grants decides, in either order.
 	readers := f.group("readers")
 	must(t, errOf(cp.SetGrant(ctx, entity.ShareGrant{Share: f.share.ID, Principal: readers, Access: entity.AccessRead}, 0)))
 	for _, gs := range [][]entity.Principal{{readers, staff}, {staff, readers}} {
-		if e := files.Authorize(ctx, entity.Identity{Principal: dave.Principal, Groups: gs}, pub, nil, entity.ReadData); e != nil {
+		if e := files.Authorize(ctx, entity.Identity{Principal: dave.Principal, Groups: gs}, pub, nil, nil, entity.ReadData); e != nil {
 			t.Errorf("groups %v granted read and none: %v", gs, e)
 		}
 	}
@@ -468,12 +468,12 @@ func testDefaultGrants(t *testing.T, kvo Opener) {
 	must(t, errOf(cp.PutUser(ctx, erin, 0, entity.Alloc{})))
 	must(t, errOf(cp.SetGrant(ctx, entity.ShareGrant{Share: f.share.ID, Principal: erin.Principal, Access: entity.AccessNone}, grantVersion(t, cp, f.share.ID, erin.Principal))))
 	for _, id := range []entity.Identity{{Principal: erin.Principal}, {Principal: erin.Principal, Authenticated: true}} {
-		if e := files.Authorize(ctx, id, pub, nil, entity.ReadData); !isDenied(e) {
+		if e := files.Authorize(ctx, id, pub, nil, nil, entity.ReadData); !isDenied(e) {
 			t.Errorf("a user's grant of none gave way to the defaults (%+v): %v", id, e)
 		}
 	}
 	must(t, cp.DeleteGrant(ctx, f.share.ID, erin.Principal, grantVersion(t, cp, f.share.ID, erin.Principal)))
-	if e := files.Authorize(ctx, entity.Identity{Principal: erin.Principal}, pub, nil, entity.ReadData); e != nil {
+	if e := files.Authorize(ctx, entity.Identity{Principal: erin.Principal}, pub, nil, nil, entity.ReadData); e != nil {
 		t.Errorf("everyone's read grant after removing the user's none: %v", e)
 	}
 }
@@ -509,20 +509,20 @@ func testWellKnownPrincipals(t *testing.T, kvo Opener) {
 		{entity.AnonymousPrincipal, anonymous, bob, "anonymous", "a caller acting as itself"},
 	} {
 		must(t, set(entity.ACE{Type: entity.ACEAllow, Mask: read, Who: c.who}))
-		if err := files.Authorize(ctx, c.yes, h, nil, read); err != nil {
+		if err := files.Authorize(ctx, c.yes, h, nil, nil, read); err != nil {
 			t.Errorf("%s did not match its caller: %v", c.name, err)
 		}
-		if err := files.Authorize(ctx, c.no, h, nil, read); err == nil {
+		if err := files.Authorize(ctx, c.no, h, nil, nil, read); err == nil {
 			t.Errorf("%s matched %s", c.name, c.reason)
 		}
 	}
 	must(t, set(entity.ACE{Type: entity.ACEAllow, Mask: read, Who: entity.Network}))
-	if err := files.Authorize(ctx, bob, h, nil, read); err != nil {
+	if err := files.Authorize(ctx, bob, h, nil, nil, read); err != nil {
 		t.Errorf("NETWORK did not match every caller: %v", err)
 	}
 	for _, who := range []entity.Principal{entity.System, entity.CreatorOwner} {
 		must(t, set(entity.ACE{Type: entity.ACEAllow, Mask: read, Who: who}))
-		if err := files.Authorize(ctx, admin, h, nil, read); err == nil {
+		if err := files.Authorize(ctx, admin, h, nil, nil, read); err == nil {
 			t.Errorf("%v matched a caller", who)
 		}
 	}
@@ -554,13 +554,13 @@ func testWellKnownPrincipals(t *testing.T, kvo Opener) {
 	// owner-rights entry withdraws that (RFC 19 §3.1, step 5).
 	must(t, set(entity.ACE{Type: entity.ACEAllow, Mask: read, Who: entity.OwnerRights}))
 	for _, r := range []entity.AccessMask{entity.ReadACL, entity.WriteACL} {
-		if err := files.Authorize(ctx, alice, h, nil, r); err == nil {
+		if err := files.Authorize(ctx, alice, h, nil, nil, r); err == nil {
 			t.Errorf("an owner-rights entry left the owner its implicit %#x", r)
 		}
 	}
 	must(t, errOf(files.SetACL(ctx, f.admin, h, entity.ACL{Entries: []entity.ACE{{Type: entity.ACEAllow, Mask: read, Who: entity.Owner}}})))
 	for _, r := range []entity.AccessMask{entity.ReadACL, entity.WriteACL} {
-		if err := files.Authorize(ctx, alice, h, nil, r); err != nil {
+		if err := files.Authorize(ctx, alice, h, nil, nil, r); err != nil {
 			t.Errorf("without owner rights the owner lost its implicit %#x: %v", r, err)
 		}
 	}
@@ -611,13 +611,13 @@ func testDenyOnlyPrincipals(t *testing.T, kvo Opener) {
 		{"mode 0604, group finance", file("mode-0604", 0o604), false, false},
 		{"mode 0644, group finance", file("mode-0644", 0o644), true, true},
 	} {
-		if err := files.Authorize(ctx, member, c.h, nil, read); (err == nil) != c.memberOK {
+		if err := files.Authorize(ctx, member, c.h, nil, nil, read); (err == nil) != c.memberOK {
 			t.Errorf("%s, read by a finance member: %v, want allowed %v", c.name, err, c.memberOK)
 		}
-		if err := files.Authorize(ctx, denyOnly, c.h, nil, read); (err == nil) != c.denyOnlyOK {
+		if err := files.Authorize(ctx, denyOnly, c.h, nil, nil, read); (err == nil) != c.denyOnlyOK {
 			t.Errorf("%s, read by a caller holding finance deny-only: %v, want allowed %v", c.name, err, c.denyOnlyOK)
 		}
-		if err := files.Authorize(ctx, both, c.h, nil, read); (err == nil) != c.denyOnlyOK {
+		if err := files.Authorize(ctx, both, c.h, nil, nil, read); (err == nil) != c.denyOnlyOK {
 			t.Errorf("%s, read by a caller holding finance both as a group and deny-only: %v, want allowed %v", c.name, err, c.denyOnlyOK)
 		}
 		for _, g := range []struct {
@@ -640,10 +640,10 @@ func testDenyOnlyPrincipals(t *testing.T, kvo Opener) {
 	dave := user("dave")
 	must(t, errOf(cp.PutUser(ctx, dave, 0, entity.Alloc{})))
 	must(t, errOf(cp.SetGrant(ctx, entity.ShareGrant{Share: f.share.ID, Principal: finance, Access: entity.AccessRead}, 0)))
-	if e := files.Authorize(ctx, entity.Identity{Principal: dave.Principal, Groups: []entity.Principal{finance}}, pub, nil, read); e != nil {
+	if e := files.Authorize(ctx, entity.Identity{Principal: dave.Principal, Groups: []entity.Principal{finance}}, pub, nil, nil, read); e != nil {
 		t.Errorf("a finance member under finance's share grant: %v", e)
 	}
-	if e := files.Authorize(ctx, entity.Identity{Principal: dave.Principal, DenyOnly: []entity.Principal{finance}}, pub, nil, read); !isDenied(e) {
+	if e := files.Authorize(ctx, entity.Identity{Principal: dave.Principal, DenyOnly: []entity.Principal{finance}}, pub, nil, nil, read); !isDenied(e) {
 		t.Errorf("a caller holding finance deny-only under finance's share grant: %v, want access denied", e)
 	}
 }
@@ -696,7 +696,7 @@ func testInheritance(t *testing.T, kvo Opener) {
 			t.Errorf("finance lost modify: %+v", acl.Entries)
 		}
 	}
-	if err := files.Authorize(ctx, bob, doc, nil, entity.WriteData|entity.Delete); err != nil {
+	if err := files.Authorize(ctx, bob, doc, nil, nil, entity.WriteData|entity.Delete); err != nil {
 		t.Errorf("bob cannot write or delete his own file: %v", err)
 	}
 
@@ -732,17 +732,21 @@ func testDeleteThroughParent(t *testing.T, kvo Opener) {
 	doc, _ := f.create(bob, dir, "report.txt", regular(0o644))
 	sub, _ := f.create(bob, dir, "drafts", directory(0o755))
 
-	if err := files.Authorize(ctx, bob, doc, nil, entity.Delete); !isDenied(err) {
+	if err := files.Authorize(ctx, bob, doc, nil, nil, entity.Delete); !isDenied(err) {
 		t.Errorf("delete on a 0644 file with no parent: %v", err)
 	}
-	for _, h := range []entity.Handle{doc, sub} {
-		if err := files.Authorize(ctx, bob, h, dir, entity.Delete); err != nil {
+	for _, c := range []struct {
+		h    entity.Handle
+		name []byte
+	}{{doc, []byte("report.txt")}, {sub, []byte("drafts")}} {
+		h, name := c.h, c.name
+		if err := files.Authorize(ctx, bob, h, dir, name, entity.Delete); err != nil {
 			t.Errorf("delete through the group-writable directory holding it: %v", err)
 		}
 		if got, err := files.Granted(ctx, bob, h, dir, entity.Delete|entity.ReadAttributes); err != nil || got != entity.Delete|entity.ReadAttributes {
 			t.Errorf("Granted through the directory holding it: %#x, %v", got, err)
 		}
-		if err := files.Authorize(ctx, bob, h, other, entity.Delete); !isDenied(err) {
+		if err := files.Authorize(ctx, bob, h, other, name, entity.Delete); !isDenied(err) {
 			t.Errorf("delete through a writable directory not holding it: %v", err)
 		}
 		if got, _ := files.Granted(ctx, bob, h, other, entity.Delete); got != 0 {
@@ -754,13 +758,13 @@ func testDeleteThroughParent(t *testing.T, kvo Opener) {
 	if _, err := f.s.Namespace().Unlink(ctx, bob, dir, []byte("drafts")); err != nil {
 		t.Fatal(err)
 	}
-	if err := files.Authorize(ctx, bob, sub, dir, entity.Delete); !isDenied(err) {
+	if err := files.Authorize(ctx, bob, sub, dir, []byte("drafts"), entity.Delete); !isDenied(err) {
 		t.Errorf("delete of a removed directory through its old parent: %v", err)
 	}
 
 	narrowed := bob
 	narrowed.ReadOnly = entity.NarrowedByClient
-	if err := files.Authorize(ctx, narrowed, doc, dir, entity.Delete); !isCode(err, merrs.ErrReadOnly) {
+	if err := files.Authorize(ctx, narrowed, doc, dir, []byte("report.txt"), entity.Delete); !isCode(err, merrs.ErrReadOnly) {
 		t.Errorf("a caller narrowed to read-only deletes through the directory holding it: %v", err)
 	}
 	if got, err := files.Granted(ctx, narrowed, doc, dir, entity.Delete); err != nil || got != 0 {
@@ -768,10 +772,10 @@ func testDeleteThroughParent(t *testing.T, kvo Opener) {
 	}
 
 	must(t, errOf(files.SetAttrs(ctx, f.admin, dir, entity.Attrs{}.WithMode(0o1775), nil, nil)))
-	if err := files.Authorize(ctx, carol, doc, dir, entity.Delete); !isDenied(err) {
+	if err := files.Authorize(ctx, carol, doc, dir, []byte("report.txt"), entity.Delete); !isDenied(err) {
 		t.Errorf("carol deletes bob's file through a sticky directory: %v", err)
 	}
-	if err := files.Authorize(ctx, bob, doc, dir, entity.Delete); err != nil {
+	if err := files.Authorize(ctx, bob, doc, dir, []byte("report.txt"), entity.Delete); err != nil {
 		t.Errorf("bob deletes his own file through a sticky directory: %v", err)
 	}
 
@@ -784,11 +788,43 @@ func testDeleteThroughParent(t *testing.T, kvo Opener) {
 	if d, err := files.Get(ctx, f.admin, dir); err != nil || d.Mode&entity.ModeSticky == 0 {
 		t.Fatalf("the directory after its ACL was set: mode %o, %v", d.Mode, err)
 	}
-	if err := files.Authorize(ctx, carol, doc, dir, entity.Delete); !isDenied(err) {
+	if err := files.Authorize(ctx, carol, doc, dir, []byte("report.txt"), entity.Delete); !isDenied(err) {
 		t.Errorf("carol deletes bob's file through a sticky directory whose ACL grants her group delete-a-child: %v", err)
 	}
-	if err := files.Authorize(ctx, bob, doc, dir, entity.Delete); err != nil {
+	if err := files.Authorize(ctx, bob, doc, dir, []byte("report.txt"), entity.Delete); err != nil {
 		t.Errorf("bob deletes his own file through the sticky directory with an ACL: %v", err)
+	}
+}
+
+// A delete-through is answered from the entry its name gives, not from a
+// scan: a file named in a directory of many entries is granted through it,
+// and one the directory does not name, never did or under that name since a
+// rename, is refused.
+func testDeleteThroughNamedEntry(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldIdentity)
+	files, ns := f.s.Files(), f.s.Namespace()
+	team := f.group("team")
+	bob := f.member("bob", entity.Principal{}, team)
+	shared := metadata.NewFile{Type: entity.Directory, Mode: 0o775, Attrs: entity.Attrs{}.WithGroup(team)}
+	dir, _ := f.create(f.admin, f.root, "team", shared)
+	other, _ := f.create(f.admin, f.root, "other", shared)
+	const otherEntries = 64
+	for i := range otherEntries {
+		f.create(bob, dir, fmt.Sprintf("f%d", i), regular(0o644))
+	}
+	doc, _ := f.create(bob, dir, "report.txt", regular(0o644))
+
+	if err := files.Authorize(ctx, bob, doc, dir, []byte("report.txt"), entity.Delete); err != nil {
+		t.Errorf("delete through the directory of %d entries naming the file: %v", otherEntries, err)
+	}
+	if err := files.Authorize(ctx, bob, doc, other, []byte("report.txt"), entity.Delete); !isDenied(err) {
+		t.Errorf("delete through a directory not naming the file: %v", err)
+	}
+	if _, err := ns.Rename(ctx, bob, dir, []byte("report.txt"), dir, []byte("renamed.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := files.Authorize(ctx, bob, doc, dir, []byte("report.txt"), entity.Delete); !isDenied(err) {
+		t.Errorf("delete through the directory under a name a rename took away: %v", err)
 	}
 }
 
@@ -805,7 +841,7 @@ func testPrivilegeGrantsOnlyEntryRights(t *testing.T, kvo Opener) {
 	}
 	const genericAll, maximal = 0x10000000, 0x02000000
 	for _, bit := range []entity.AccessMask{genericAll, maximal, entity.SystemSecurity} {
-		if err := files.Authorize(ctx, f.admin, h, nil, bit); !isDenied(err) {
+		if err := files.Authorize(ctx, f.admin, h, nil, nil, bit); !isDenied(err) {
 			t.Errorf("a privileged caller asking %#x: %v", bit, err)
 		}
 	}
@@ -813,7 +849,7 @@ func testPrivilegeGrantsOnlyEntryRights(t *testing.T, kvo Opener) {
 	narrowed := admin
 	narrowed.ReadOnly = entity.NarrowedByShare
 	for _, id := range []entity.Identity{admin, narrowed} {
-		if err := files.Authorize(ctx, id, h, nil, entity.SystemSecurity); err != nil {
+		if err := files.Authorize(ctx, id, h, nil, nil, entity.SystemSecurity); err != nil {
 			t.Errorf("an administrator asking system security, narrowed %v: %v", id.ReadOnly, err)
 		}
 	}

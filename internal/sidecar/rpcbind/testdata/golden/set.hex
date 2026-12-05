@@ -1,0 +1,16 @@
+# RPCBPROC_SET, rpcbind version 4 (RFC 1833 section 2.2), MOUNT version 3 on
+# tcp at 0.0.0.0 port 12049, owner "1000", xid 1, written by hand.
+80000054                    # record mark: last fragment, 84 bytes
+00000001                    # xid
+00000000                    # CALL
+00000002                    # RPC version 2
+000186a0                    # RPCBPROG, 100000
+00000004                    # RPCBVERS4
+00000001                    # RPCBPROC_SET
+00000000 00000000           # cred: AUTH_NONE, empty
+00000000 00000000           # verf: AUTH_NONE, empty
+000186a5                    # r_prog: MOUNT, 100005
+00000003                    # r_vers: 3
+00000003 74637000           # r_netid: "tcp", one byte of padding
+0000000d 302e302e 302e302e 34372e31 37000000  # r_addr: "0.0.0.0.47.17", port 47*256+17 = 12049
+00000004 31303030           # r_owner: "1000"

@@ -764,17 +764,24 @@ func TestBackChannelSendWithNoConnection(t *testing.T) {
 }
 
 // An outstanding call holds no goroutine of its own (RFC 24 section 6.1).
+//
+// decision: the count is the whole process's, so a goroutine the setup
+// started may still be ending when the first count is taken; the check
+// fails on growth only. A goroutine per call would add one for each of
+// the sixteen, which no setup goroutine ending can hide.
 func TestBackChannelCallsHoldNoGoroutine(t *testing.T) {
-	_, _, _, p := node(t, 16)
+	const calls = 16
+
+	_, _, _, p := node(t, calls)
 
 	before := runtime.NumGoroutine()
 
-	for range 16 {
+	for range calls {
 		p.mustSend(t)
 	}
 
-	if after := runtime.NumGoroutine(); after != before {
-		t.Errorf("16 outstanding calls left %d goroutines, want %d", after, before)
+	if after := runtime.NumGoroutine(); after > before {
+		t.Errorf("%d outstanding calls left %d goroutines, want at most the %d before them", calls, after, before)
 	}
 }
 

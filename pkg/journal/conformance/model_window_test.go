@@ -22,8 +22,11 @@ import (
 // yields, and no crash of any kind brings a dropped write back, while a crash
 // forgets who is owed the report.
 //
-// Files 0 and 2 append to one stream and file 1 to the other, so a window
-// armed behind a write of file 0 or 2 holds the unsynced writes of both.
+// Files 0 and 2 append to one stream and file 1 to the other: a file's
+// first interest lands on the stream with the most room, and file 1's first
+// write, placed between the other two's, leaves the rooms equal so file 2's
+// follows file 0's onto its stream. A window armed behind a write of file 0
+// or 2 holds the unsynced writes of both.
 func TestModel_FailedWindow(t *testing.T) {
 	w := func(file int, off, n int64, b byte) model.Step {
 		return model.Step{Op: model.OpWrite, File: file, Share: file % 2, Off: off, Len: n, Byte: b}
@@ -42,7 +45,7 @@ func TestModel_FailedWindow(t *testing.T) {
 		lost  bool // the row drops a write: the window fails whole
 	}{
 		{"a window drops the writes of its stream and serves what they superseded", []model.Step{
-			w(1, 0, 32, 4), w(0, 0, 64, 1), sync(0), w(0, 0, 32, 2), w(2, 0, 32, 3),
+			w(0, 0, 64, 1), w(1, 0, 32, 4), sync(0), w(2, 0, 32, 3), w(0, 0, 32, 2),
 			arm, sync(0), read(0), read(2), read(1), since(0), since(2),
 		}, true},
 		{"a window reports itself once to each file that lost a write", []model.Step{
@@ -62,7 +65,7 @@ func TestModel_FailedWindow(t *testing.T) {
 			w(0, 0, 1024, 1), arm, w(0, 0, 1024, 2), w(0, 0, 1024, 3), sync(0), sync(0), read(0), since(0),
 		}, false},
 		{"no crash after the failure brings a dropped write back", []model.Step{
-			w(0, 0, 64, 1), sync(0), w(0, 0, 32, 2), w(2, 0, 32, 3), arm, sync(0), crash, read(0), read(2), sync(0), sync(2),
+			w(0, 0, 64, 1), w(1, 0, 32, 4), sync(0), w(2, 0, 32, 3), w(0, 0, 32, 2), arm, sync(0), crash, read(0), read(2), sync(0), sync(2),
 		}, true},
 		{"no torn crash after the failure brings a dropped write back", []model.Step{
 			w(0, 0, 64, 1), w(2, 0, 64, 2), arm, sync(2), torn, read(0), read(2),
@@ -77,10 +80,10 @@ func TestModel_FailedWindow(t *testing.T) {
 			w(0, 0, 32, 1), arm, sync(0), crash, w(0, 0, 16, 2), arm, sync(0), read(0), sync(0),
 		}, true},
 		{"forgetting the share's tag keeps the report a failed window owes", []model.Step{
-			w(0, 0, 32, 1), arm, w(2, 0, 32, 2), sync(2), {Op: model.OpForget}, sync(0), sync(0),
+			w(0, 0, 32, 1), w(1, 0, 32, 4), w(2, 0, 32, 2), arm, sync(2), {Op: model.OpForget}, sync(0), sync(0),
 		}, true},
 		{"a window holding a forgotten file's write drops it and reports it", []model.Step{
-			w(0, 0, 32, 1), arm, w(2, 0, 32, 2), {Op: model.OpForget}, {Op: model.OpSync, File: 2, Share: 1}, sync(0), sync(0), {Op: model.OpSync, File: 2, Share: 1},
+			w(0, 0, 32, 1), w(1, 0, 32, 4), w(2, 0, 32, 2), arm, {Op: model.OpForget}, {Op: model.OpSync, File: 2, Share: 1}, sync(0), sync(0), {Op: model.OpSync, File: 2, Share: 1},
 		}, true},
 		{"a failed segment a restart takes for a spare serves the writes after it", []model.Step{
 			w(0, 1814, 1, 1), arm, w(1, 101, 1, 2), sync(0), arm, crash, w(1, 182, 21, 3), read(1),
@@ -100,7 +103,7 @@ func TestModel_FailedWindow(t *testing.T) {
 			steps []model.Step
 			lost  bool
 		}{fmt.Sprintf("no reordered crash brings a dropped write back, seed %d", seed), []model.Step{
-			w(0, 0, 8, 1), w(0, 16, 8, 2), w(2, 0, 8, 3), w(2, 16, 8, 4), arm, sync(2),
+			w(0, 0, 8, 1), w(0, 16, 8, 2), w(1, 0, 8, 5), w(2, 0, 8, 3), w(2, 16, 8, 4), arm, sync(2),
 			model.CrashStep(model.CrashReordered, seed), read(0), read(2),
 		}, true})
 	}
@@ -121,7 +124,9 @@ func TestModel_FailedWindow(t *testing.T) {
 // that segment before it returns, so no crash of any kind, nor a clean reopen,
 // brings a dropped write back, though the failed segment's own writes may still
 // be there for a crash to keep. Each restart starts from a fresh journal and
-// the same window, over two files of one stream.
+// the same window, over two files of one stream, kept there by a write to a
+// third file between theirs: the rooms stand equal at the second file's first
+// interest, and it follows the first onto its stream.
 func TestFailedWindow_LossRecordsAreDurableOnReturn(t *testing.T) {
 	restarts := map[string]func(*journaltest.Fixture){
 		"a crash that loses every unsynced write": func(f *journaltest.Fixture) { f.Crash() },
@@ -145,6 +150,7 @@ func TestFailedWindow_LossRecordsAreDurableOnReturn(t *testing.T) {
 			h := f.Share(0)
 			first, second := journaltest.File(0), journaltest.File(2)
 			write(t, h, first, 0, pattern("first", 64))
+			write(t, h, journaltest.File(1), 0, pattern("mid", 64))
 			write(t, h, second, 0, pattern("second", 64))
 			failed, armed := f.FailNextWindow()
 			if !armed {

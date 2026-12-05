@@ -40,8 +40,9 @@ const (
 // read-only marker, then the file's ACL, or its mode when it has none. via
 // is the directory the caller resolved h through, or nil: delete is granted
 // when the file grants it or removing the file from via is allowed, as
-// throughParent decides.
-func (f Files) Authorize(ctx context.Context, id entity.Identity, h, via entity.Handle, want entity.AccessMask) error {
+// throughParent decides. name is the entry in via that names h, empty when
+// the caller acts on a handle alone.
+func (f Files) Authorize(ctx context.Context, id entity.Identity, h, via entity.Handle, name []byte, want entity.AccessMask) error {
 	return f.s.kv.View(ctx, func(r kv.Reader) error {
 		share, _, err := h.Parse()
 		if err != nil {
@@ -52,7 +53,7 @@ func (f Files) Authorize(ctx context.Context, id entity.Identity, h, via entity.
 			return err
 		}
 		if want&entity.Delete != 0 {
-			if ok, err := throughParent(r, id, via, file); err != nil {
+			if ok, err := f.throughParent(r, id, via, file, name); err != nil {
 				return err
 			} else if ok {
 				want &^= entity.Delete
@@ -69,17 +70,9 @@ func (f Files) Authorize(ctx context.Context, id entity.Identity, h, via entity.
 // directory of the file's share holding it, grants nothing, so a caller
 // cannot pass any directory it may write as the parent. The entry is looked
 // for only once mayRemove allows the removal, so a caller it refuses pays no
-// scan.
-//
-// ponytail: a file other than a directory is found in via by scanning its
-// entries, O(entries), as no index maps a file to the directories naming it.
-// The scan runs inside the call's one read transaction, which FoundationDB
-// aborts after 5 s (RFC 16 decision 10), so a directory too large to scan in
-// that time fails the call outright: add an index, or take the entry's name
-// beside via, before directories approach that size. No decision is cached:
-// a cache of one made through via must key on via's record version as well
-// as the file's.
-func throughParent(r kv.Reader, id entity.Identity, via entity.Handle, file entity.File) (bool, error) {
+// read. name is the entry's name in via, empty when the caller knows none; a
+// named entry is one point read, the unnamed fallback scans.
+func (f Files) throughParent(r kv.Reader, id entity.Identity, via entity.Handle, file entity.File, name []byte) (bool, error) {
 	if len(via) == 0 {
 		return false, nil
 	}
@@ -96,7 +89,7 @@ func throughParent(r kv.Reader, id entity.Identity, via entity.Handle, file enti
 	}
 	switch err := mayRemove(r, id, dir, file); {
 	case err == nil:
-		return names(r, dir, file)
+		return f.names(r, dir, file, name)
 	case merrs.IsAccessDeniedError(err) || denied(err):
 		return false, nil
 	default:
@@ -105,26 +98,54 @@ func throughParent(r kv.Reader, id entity.Identity, via entity.Handle, file enti
 }
 
 // names reports whether dir has an entry naming file: a directory's one
-// entry is in its parent until it is removed, any other file's is found by
-// scanning dir.
-func names(r kv.Reader, dir, file entity.File) (bool, error) {
+// entry is in its parent until it is removed, and any other file's is the
+// entry called name, whose key is its folded bytes under dir. An empty name
+// is a caller that knows no entry name; it scans dir instead.
+func (f Files) names(r kv.Reader, dir, file entity.File, name []byte) (bool, error) {
 	if file.IsDir() {
 		return file.Parent == dir.ID && file.Nlink > 0, nil
 	}
-	prefix := entriesPrefix(dir.Share, dir.ID)
-	for row, err := range r.Scan(prefix, nil) {
-		if err != nil {
-			return false, err
+	if len(name) == 0 {
+		// decision: a caller with no name, such as a maximal-access question
+		// that holds only a directory, still scans, as no key is known to
+		// read; the delete and rename paths carry the entry's name and read
+		// one key. Withdraw the scan once every caller names its entry.
+		//
+		// ponytail: the fallback reads O(entries) of dir. Give Granted's
+		// callers a name, or index a file to the directories naming it, when
+		// a no-name question over a large directory shows in a profile.
+		prefix := entriesPrefix(dir.Share, dir.ID)
+		for row, err := range r.Scan(prefix, nil) {
+			if err != nil {
+				return false, err
+			}
+			e, err := decodeEntry(dir.ID, row.Value)
+			if err != nil {
+				return false, err
+			}
+			if e.Child == file.ID {
+				return true, nil
+			}
 		}
-		e, err := decodeEntry(dir.ID, row.Value)
-		if err != nil {
-			return false, err
-		}
-		if e.Child == file.ID {
-			return true, nil
-		}
+		return false, nil
 	}
-	return false, nil
+	b, err := f.s.bound(r, dir.Share)
+	if err != nil {
+		return false, err
+	}
+	key, err := b.entryKeyFor(dir.Share, dir.ID, name)
+	if err != nil {
+		return false, err
+	}
+	v, ok, err := get(r, key)
+	if err != nil || !ok {
+		return false, err
+	}
+	e, err := decodeEntry(dir.ID, v)
+	if err != nil {
+		return false, err
+	}
+	return e.Child == file.ID, nil
 }
 
 // Granted is the part of want the caller would be granted on the file, the
@@ -147,7 +168,9 @@ func (f Files) Granted(ctx context.Context, id entity.Identity, h, via entity.Ha
 			return err
 		}
 		if want&entity.Delete != 0 {
-			if ok, err := throughParent(r, id, via, file); err != nil {
+			// Granted names no entry: a maximal-access caller holds the file
+			// and its directory, not the name it was reached by.
+			if ok, err := f.throughParent(r, id, via, file, nil); err != nil {
 				return err
 			} else if ok {
 				got, want = entity.Delete, want&^entity.Delete

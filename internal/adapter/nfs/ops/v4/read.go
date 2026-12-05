@@ -65,34 +65,34 @@ func clampRead(r *core.Request, count *uint32, room, fixed int) (int, bool) {
 
 // read answers READ: the stateid read as openRef reads it for an operation
 // that changes no data, then one Read of the current filehandle through that
-// open, lock state or delegation, its bytes into a buffer lent to the reply
-// as its data, at the window translate.ReadWindow gives its offset and count.
-// Over NFSv4.0 the call is judged as the holder of the state the stateid
-// names (byHolder), and a revoke by an administrator is answered once
-// (revoked40).
-//
-// ponytail: the data's buffer is a fresh slice per READ, outside the pools;
-// its bytes are charged once, by the reply reservation core takes at the
-// row's Bound, which counts the data. Take it from the reply pool when core
-// releases the handler's reference once the reply is encoded, and a profile
-// shows the allocation.
+// open, lock state or delegation, its bytes into a buffer from the handlers'
+// read pool lent to the reply as its data, at the window translate.ReadWindow
+// gives its offset and count. Over NFSv4.0 the call is judged as the holder
+// of the state the stateid names (byHolder), and a revoke by an administrator
+// is answered once (revoked40). The buffer's bytes are charged once, by the
+// reply reservation core takes at the row's Bound, which counts the data;
+// core releases the handler's reference once the request has its final
+// answer, and the reply's own once it is sent.
 func (h *Handlers) read(ctx context.Context, r *core.Request, a readArgs) (readRes, error) {
 	ref, err := openRef(r, a.Stateid, false)
 	if err != nil {
 		return readRes{}, err
 	}
 	off, count := translate.ReadWindow(a.Offset, a.Count)
-	var dst []byte
-	if count > 0 {
-		dst = make([]byte, count)
-	}
-	n, eof, err := translate.ShortRead(h.VFS.Read(ctx, r.Call, ref, off, dst))
+	buf := protocol.ReadBuffer(h.Reads, count)
+	n, eof, err := translate.ShortRead(h.VFS.Read(ctx, r.Call, ref, off, buf.B))
+	// ShortRead answers an error with no byte read, so Lend releases buf.
+	data := protocol.Lend(buf, n)
 	if err != nil {
 		return readRes{}, h.revoked40(ctx, r, ref, err)
 	}
-	ok := &readResOk{EOF: eof}
-	if n > 0 {
-		ok.Data = &resources.Buf{B: dst[:n]}
+	return readRes{Ok: &readResOk{EOF: eof, Data: data}}, nil
+}
+
+// Release drops the handler's reference to the data's buffer, which core
+// calls once the request has its final answer.
+func (res *readRes) Release() {
+	if res.Ok != nil && res.Ok.Data != nil {
+		res.Ok.Data.Release()
 	}
-	return readRes{Ok: ok}, nil
 }

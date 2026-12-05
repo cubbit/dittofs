@@ -2,6 +2,7 @@ package reclaim_test
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -121,30 +122,41 @@ func (p *passFixture) retainActivity(t *testing.T, stream int, file core.FileID)
 	p.f.waitSpares(t)
 }
 
+// copyFileFresh hands the pass fixtures a file name no test spells by
+// hand: the ids from here on name only the writers the fixtures plant
+// beside a test's own files, so two helpers never hand one name to two
+// writers of the one test.
+var copyFileFresh atomic.Uint32
+
+func freshCopyFile() core.FileID {
+	return copyFile(byte(0xD1 + copyFileFresh.Add(1)%13))
+}
+
 // passFileOnStream returns a file that appends on stream, and is not file.
+// The name seeds onto the stream the way an open names a recovered file's
+// records, for the stream a walk of candidate names finds is the
+// placement's own room answer, and the room answers name another stream
+// than the one holding records, whose room the first interest spent.
 func passFileOnStream(f *copyFixture, stream int, file core.FileID) core.FileID {
-	for b := byte(1); b != 0; b++ {
-		other := copyFile(b)
-		if other != file && f.core.Streams().IndexFor(other) == stream {
-			return other
-		}
-	}
-	panic("reclaim: the test found no second file of the stream")
+	other := freshCopyFile()
+	f.core.Streams().SeedStream(other, uint32(stream))
+	return other
 }
 
 // passFilesOnDistinctStreams returns two files that append on different
 // streams, so two planted writes land in two segments the pass treats
-// independently.
+// independently. The names seed onto the streams the way an open names a
+// recovered file's records, for a walk of candidate names finds the
+// placement's own room answer, and every room answer names the one stream
+// until an append spends another's room.
 func passFilesOnDistinctStreams(f *copyFixture) (core.FileID, core.FileID) {
-	for a := byte(1); a != 0; a++ {
-		for b := byte(a + 1); b != 0; b++ {
-			fa, fb := copyFile(a), copyFile(b)
-			if f.core.Streams().IndexFor(fa) != f.core.Streams().IndexFor(fb) {
-				return fa, fb
-			}
-		}
+	if copyStreams < 2 {
+		panic("reclaim: the test found no two streams for its files")
 	}
-	panic("reclaim: the test found no two files on distinct streams")
+	fa, fb := freshCopyFile(), freshCopyFile()
+	f.core.Streams().SeedStream(fa, 0)
+	f.core.Streams().SeedStream(fb, 1)
+	return fa, fb
 }
 
 // freedGain returns how much the retirer has freed since the snapshot was

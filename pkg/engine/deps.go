@@ -67,6 +67,10 @@ type Journal interface {
 	// transaction recorded.
 	MarksRecorded(marks []entity.SyncMark)
 	NextVersion() journal.Version
+	// WriteCharge is the record bytes a write of n payload bytes can append,
+	// whatever room its stream finds: the split at the journal's segment cap
+	// and the record a split straddling a partly filled segment adds.
+	WriteCharge(n int64) int64
 	Draw() (journal.Version, error)
 	SetVersionLimit(mark journal.Version) error
 	Repack(ctx context.Context, budget int64, scope journal.RepackScope) (freed int64, err error)

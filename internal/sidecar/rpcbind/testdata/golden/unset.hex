@@ -1,0 +1,16 @@
+# RPCBPROC_UNSET, rpcbind version 4 (RFC 1833 section 2.2), NLM version 4 on
+# udp6, an empty address, owner "1000", xid 2, written by hand.
+80000044                    # record mark: last fragment, 68 bytes
+00000002                    # xid
+00000000                    # CALL
+00000002                    # RPC version 2
+000186a0                    # RPCBPROG, 100000
+00000004                    # RPCBVERS4
+00000002                    # RPCBPROC_UNSET
+00000000 00000000           # cred: AUTH_NONE, empty
+00000000 00000000           # verf: AUTH_NONE, empty
+000186b5                    # r_prog: NLM, 100021
+00000004                    # r_vers: 4
+00000004 75647036           # r_netid: "udp6"
+00000000                    # r_addr: "", which UNSET ignores
+00000004 31303030           # r_owner: "1000"

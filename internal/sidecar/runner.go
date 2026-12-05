@@ -1,8 +1,8 @@
 // Package sidecar is the runner that drives the node's sidecars: it wraps
 // each adapter's lifecycle calls with the Syncs of the sidecars serving it,
 // in the order RFC 20 section 3.5 states, and retries a sidecar whose Sync
-// failed until one succeeds. The concrete sidecars, one package each under
-// this one, are later epics'; nothing here imports an adapter.
+// failed until one succeeds. The concrete sidecars are one package each
+// under this one; nothing here imports an adapter.
 package sidecar
 
 import (

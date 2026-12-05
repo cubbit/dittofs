@@ -49,7 +49,7 @@ rfc1 / 9.4 / A / "`Settle` drops by version, never content":
 rfc1 / 9.4 / A / "no resurrection":
   tests: [TestRFC1A_NoResurrection]
 rfc1 / 9.4 / A / "removal outlives its segment":
-  tests: [TestRFC1A_RemovalOutlivesItsSegment, TestRFC1A_SettledRemovalOutlivesItsUnlinks]
+  tests: [TestRFC1A_RemovalOutlivesItsSegment, TestRFC1A_SettledRemovalOutlivesItsUnlinks, TestRFC1A_AnotherRetirementsDirectorySyncTakesTheOneShot]
 rfc1 / 9.4 / A / "removal during offload":
   tests: [TestRFC1A_RemovalDuringOffload]
 rfc1 / 9.4 / A / "neighbours are frozen":
@@ -153,6 +153,8 @@ rfc1 / 9.4 / C / "reseed after repack":
   tests: [TestRFC1C_ReseedAfterRepack]
 rfc1 / 9.4 / C / "release survives restart":
   tests: [TestRFC1C_ReleaseSurvivesRestart, TestStats_TheEndedFigureSurvivesAReopen]
+rfc1 / 9.4 / C / "a reopened file keeps its stream":
+  tests: [TestPlacement_ReopenKeepsAFilesStream]
 rfc1 / 9.4 / C / "release record lost":
   tests: [TestRFC1C_ReleaseRecordLost]
 rfc1 / 9.4 / C / "fill beats an older write":

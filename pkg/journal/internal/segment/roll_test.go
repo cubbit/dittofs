@@ -1189,25 +1189,13 @@ func TestRollTwoFilesOnTwoStreamsNeverBlockEachOther(t *testing.T) {
 	// cache exactly as a stream does.
 	e.s = ss.Stream(0)
 
-	// Two files whose streams differ.
-	var fa, fb core.FileID
-	// The search is bounded, so a degenerate For — one that hands every
-	// file the same stream — fails here on the assertion rather than
-	// spinning to the package's timeout.
-	for i := 0; i < 64; i++ {
-		f := streamFileID(i)
-		if fa == (core.FileID{}) {
-			fa = f
-			continue
-		}
-		if ss.For(f) != ss.For(fa) {
-			fb = f
-			break
-		}
-	}
-	if fb == (core.FileID{}) {
-		t.Fatal("64 distinct files all map to one stream")
-	}
+	// Two files whose streams differ, seeded as the open seeds a file its
+	// records name: a file's first interest takes the stream the room gives
+	// it, and two interests that arrive together read the same room, so
+	// searching for a pair only places the candidates on one stream.
+	fa, fb := streamFileID(0), streamFileID(1)
+	ss.SeedStream(fa, 0)
+	ss.SeedStream(fb, 1)
 	sa, sb := ss.For(fa), ss.For(fb)
 	if sa == sb {
 		t.Fatal("two files whose stream indices differ hold the same stream")
@@ -1275,10 +1263,14 @@ func TestRollTwoFilesOnTwoStreamsNeverBlockEachOther(t *testing.T) {
 		t.Fatal("For is not stable for one file")
 	}
 
-	// Every stream is chosen at least once across 64 distinct files.
+	// Every stream takes a file whose first interest it is: listings spread
+	// by the room, so a fresh journal places interests that arrive one after
+	// another over the streams, and seeding rounds the spread over 64 into
+	// every stream whatever data the room would give them.
 	per := make(map[*segment.Stream]int)
 	for i := range 64 {
-		per[ss.For(streamFileID(i))]++
+		ss.SeedStream(streamFileID(i+2), uint32(i%ss.Len()))
+		per[ss.For(streamFileID(i+2))]++
 	}
 	if len(per) != ss.Len() {
 		t.Fatalf("64 distinct files chose %d streams, want all %d", len(per), ss.Len())
@@ -1322,6 +1314,13 @@ func TestRollSixteenAppendersOverFourStreamsWithTheRefillUnderRace(t *testing.T)
 
 	const appenders = 16
 	const perAppender = 24
+	// The appenders spread over every stream, seeded as the open seeds a
+	// file its records name: their first interests arrive together, so the
+	// room they read is one room and the round they would all take is the
+	// same one.
+	for i := range appenders {
+		ss.SeedStream(streamFileID(i), uint32(i%(ss.Len())))
+	}
 	type result struct {
 		p       segment.Placed
 		payload []byte

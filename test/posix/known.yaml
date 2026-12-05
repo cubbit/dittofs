@@ -1,5 +1,9 @@
-# pjdfstest's known failures against the v2 node, each as a run showed it. Only the NFSv3 cell
-# on the badger profile runs; the NFSv4 cells' entries are written when those cells first run.
+# pjdfstest's known failures against the v2 node, each as a run showed it. The badger profile's
+# cells run at NFSv3, v4.0 and v4.1, and each entry's where names the versions it fails at.
+# RFC 21 §13's "Tests expected to fail" names no pjdfstest test, so no entry cites it: each
+# cites the section whose decision fails it, or is planned and names its issue, a defect's own
+# or the open issue of the RFC 21 epic whose area fails, or epic 16's, #6959, when that epic is
+# closed or no epic owns the area; the burn-down replaces it with a defect's own when it files one.
 # Each message is part of the suite's line for one failing case of the file. An entry excuses
 # its file while any case fails with that text, so a second case failing the same way is not
 # seen; a file that passes fails the run until its entry is removed.
@@ -9,7 +13,7 @@
   category: bug
   reason: 'A chown or lchown to a uid or gid no user or group record holds answers EINVAL: the fixture holds records for uid 65532 and 65533 and no group.'
   issue: '#7171'
-  where: {nfs: ["3"]}
+  where: {nfs: ["3", "4", "4.1"]}
   message: 'expected 0, got EINVAL'
 - test: chown/05.t
   status: fail
@@ -17,7 +21,7 @@
   category: bug
   reason: 'A chown or lchown to a uid or gid no user or group record holds answers EINVAL: the fixture holds records for uid 65532 and 65533 and no group.'
   issue: '#7171'
-  where: {nfs: ["3"]}
+  where: {nfs: ["3", "4", "4.1"]}
   message: 'expected 0, got EINVAL'
 - test: chown/07.t
   status: fail
@@ -25,7 +29,7 @@
   category: bug
   reason: 'A chown or lchown to a uid or gid no user or group record holds answers EINVAL: the fixture holds records for uid 65532 and 65533 and no group.'
   issue: '#7171'
-  where: {nfs: ["3"]}
+  where: {nfs: ["3", "4", "4.1"]}
   message: 'expected EPERM, got EINVAL'
 - test: link/00.t
   status: fail
@@ -33,7 +37,7 @@
   category: bug
   reason: 'A chown or lchown to a uid or gid no user or group record holds answers EINVAL: the fixture holds records for uid 65532 and 65533 and no group.'
   issue: '#7171'
-  where: {nfs: ["3"]}
+  where: {nfs: ["3", "4", "4.1"]}
   message: 'expected 0, got EINVAL'
 - test: rename/09.t
   status: fail
@@ -41,7 +45,7 @@
   category: bug
   reason: 'A chown or lchown to a uid or gid no user or group record holds answers EINVAL: the fixture holds records for uid 65532 and 65533 and no group.'
   issue: '#7171'
-  where: {nfs: ["3"]}
+  where: {nfs: ["3", "4", "4.1"]}
   message: 'expected 0, got EINVAL'
 - test: rename/10.t
   status: fail
@@ -49,7 +53,7 @@
   category: bug
   reason: 'A chown or lchown to a uid or gid no user or group record holds answers EINVAL: the fixture holds records for uid 65532 and 65533 and no group.'
   issue: '#7171'
-  where: {nfs: ["3"]}
+  where: {nfs: ["3", "4", "4.1"]}
   message: 'expected 0, got EINVAL'
 - test: rmdir/11.t
   status: fail
@@ -57,7 +61,7 @@
   category: bug
   reason: 'A chown or lchown to a uid or gid no user or group record holds answers EINVAL: the fixture holds records for uid 65532 and 65533 and no group.'
   issue: '#7171'
-  where: {nfs: ["3"]}
+  where: {nfs: ["3", "4", "4.1"]}
   message: 'expected 0, got EINVAL'
 - test: unlink/11.t
   status: fail
@@ -65,7 +69,7 @@
   category: bug
   reason: 'A chown or lchown to a uid or gid no user or group record holds answers EINVAL: the fixture holds records for uid 65532 and 65533 and no group.'
   issue: '#7171'
-  where: {nfs: ["3"]}
+  where: {nfs: ["3", "4", "4.1"]}
   message: 'expected 0, got EINVAL'
 - test: chmod/00.t
   status: fail
@@ -73,7 +77,7 @@
   category: bug
   reason: 'A caller who is not the owner changes a mode or sets an explicit time, and the node answers EACCES where POSIX answers EPERM.'
   issue: '#7172'
-  where: {nfs: ["3"]}
+  where: {nfs: ["3", "4", "4.1"]}
   message: 'expected EPERM, got EACCES'
 - test: chmod/07.t
   status: fail
@@ -81,7 +85,7 @@
   category: bug
   reason: 'A caller who is not the owner changes a mode or sets an explicit time, and the node answers EACCES where POSIX answers EPERM.'
   issue: '#7172'
-  where: {nfs: ["3"]}
+  where: {nfs: ["3", "4", "4.1"]}
   message: 'expected EPERM, got EACCES'
 - test: utimensat/07.t
   status: fail
@@ -89,7 +93,7 @@
   category: bug
   reason: 'A caller who is not the owner changes a mode or sets an explicit time, and the node answers EACCES where POSIX answers EPERM.'
   issue: '#7172'
-  where: {nfs: ["3"]}
+  where: {nfs: ["3", "4", "4.1"]}
   message: 'expected EPERM, got EACCES'
 - test: unlink/14.t
   status: fail
@@ -105,3 +109,266 @@
   reason: 'NFSv3 carries a time as 32-bit seconds, so a time at or past 2^32 (the year 2106) comes back as the largest it holds.'
   where: {nfs: ["3"]}
   message: 'expected 4294967296, got 4294967295'
+- test: chown/02.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown answers EINVAL even to uid and gid 65534 or 0, which NFSv3 takes, so root keeps the file and every case after it that needs a file 65534 owns fails.'
+  issue: '#7171'
+  where: {nfs: ["4", "4.1"]}
+  message: "65534 65534', expected 0, got EINVAL"
+- test: chown/03.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown answers EINVAL even to uid and gid 65534 or 0, which NFSv3 takes, so root keeps the file and every case after it that needs a file 65534 owns fails.'
+  issue: '#7171'
+  where: {nfs: ["4", "4.1"]}
+  message: "65534 65534', expected 0, got EINVAL"
+- test: ftruncate/05.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown answers EINVAL even to uid and gid 65534 or 0, which NFSv3 takes, so root keeps the file and every case after it that needs a file 65534 owns fails.'
+  issue: '#7171'
+  where: {nfs: ["4", "4.1"]}
+  message: "65534 65534', expected 0, got EINVAL"
+- test: ftruncate/06.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown answers EINVAL even to uid and gid 65534 or 0, which NFSv3 takes, so root keeps the file and every case after it that needs a file 65534 owns fails.'
+  issue: '#7171'
+  where: {nfs: ["4", "4.1"]}
+  message: "65534 65534', expected 0, got EINVAL"
+- test: link/06.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown answers EINVAL even to uid and gid 65534 or 0, which NFSv3 takes, so root keeps the file and every case after it that needs a file 65534 owns fails.'
+  issue: '#7171'
+  where: {nfs: ["4", "4.1"]}
+  message: "65534 65534', expected 0, got EINVAL"
+- test: link/07.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown answers EINVAL even to uid and gid 65534 or 0, which NFSv3 takes, so root keeps the file and every case after it that needs a file 65534 owns fails.'
+  issue: '#7171'
+  where: {nfs: ["4", "4.1"]}
+  message: "65534 65534', expected 0, got EINVAL"
+- test: link/11.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown answers EINVAL even to uid and gid 65534 or 0, which NFSv3 takes, so root keeps the file and every case after it that needs a file 65534 owns fails.'
+  issue: '#7171'
+  where: {nfs: ["4", "4.1"]}
+  message: "65534 65534', expected 0, got EINVAL"
+- test: mkdir/00.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown answers EINVAL even to uid and gid 65534 or 0, which NFSv3 takes, so root keeps the file and every case after it that needs a file 65534 owns fails.'
+  issue: '#7171'
+  where: {nfs: ["4", "4.1"]}
+  message: "65534 65534', expected 0, got EINVAL"
+- test: mkdir/05.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown answers EINVAL even to uid and gid 65534 or 0, which NFSv3 takes, so root keeps the file and every case after it that needs a file 65534 owns fails.'
+  issue: '#7171'
+  where: {nfs: ["4", "4.1"]}
+  message: "65534 65534', expected 0, got EINVAL"
+- test: mkdir/06.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown answers EINVAL even to uid and gid 65534 or 0, which NFSv3 takes, so root keeps the file and every case after it that needs a file 65534 owns fails.'
+  issue: '#7171'
+  where: {nfs: ["4", "4.1"]}
+  message: "65534 65534', expected 0, got EINVAL"
+- test: mkfifo/00.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown answers EINVAL even to uid and gid 65534 or 0, which NFSv3 takes, so root keeps the file and every case after it that needs a file 65534 owns fails.'
+  issue: '#7171'
+  where: {nfs: ["4", "4.1"]}
+  message: "65534 65534', expected 0, got EINVAL"
+- test: mkfifo/05.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown answers EINVAL even to uid and gid 65534 or 0, which NFSv3 takes, so root keeps the file and every case after it that needs a file 65534 owns fails.'
+  issue: '#7171'
+  where: {nfs: ["4", "4.1"]}
+  message: "65534 65534', expected 0, got EINVAL"
+- test: mkfifo/06.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown answers EINVAL even to uid and gid 65534 or 0, which NFSv3 takes, so root keeps the file and every case after it that needs a file 65534 owns fails.'
+  issue: '#7171'
+  where: {nfs: ["4", "4.1"]}
+  message: "65534 65534', expected 0, got EINVAL"
+- test: mknod/00.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown answers EINVAL even to uid and gid 65534 or 0, which NFSv3 takes, so root keeps the file and every case after it that needs a file 65534 owns fails.'
+  issue: '#7171'
+  where: {nfs: ["4", "4.1"]}
+  message: "65534 65534', expected 0, got EINVAL"
+- test: mknod/05.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown answers EINVAL even to uid and gid 65534 or 0, which NFSv3 takes, so root keeps the file and every case after it that needs a file 65534 owns fails.'
+  issue: '#7171'
+  where: {nfs: ["4", "4.1"]}
+  message: "65534 65534', expected 0, got EINVAL"
+- test: mknod/06.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown answers EINVAL even to uid and gid 65534 or 0, which NFSv3 takes, so root keeps the file and every case after it that needs a file 65534 owns fails.'
+  issue: '#7171'
+  where: {nfs: ["4", "4.1"]}
+  message: "65534 65534', expected 0, got EINVAL"
+- test: mknod/11.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown answers EINVAL even to uid and gid 65534 or 0, which NFSv3 takes, so root keeps the file and every case after it that needs a file 65534 owns fails.'
+  issue: '#7171'
+  where: {nfs: ["4", "4.1"]}
+  message: "0 0', expected 0, got EINVAL"
+- test: open/00.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown answers EINVAL even to uid and gid 65534 or 0, which NFSv3 takes, so root keeps the file and every case after it that needs a file 65534 owns fails.'
+  issue: '#7171'
+  where: {nfs: ["4", "4.1"]}
+  message: "65534 65534', expected 0, got EINVAL"
+- test: open/05.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown answers EINVAL even to uid and gid 65534 or 0, which NFSv3 takes, so root keeps the file and every case after it that needs a file 65534 owns fails.'
+  issue: '#7171'
+  where: {nfs: ["4", "4.1"]}
+  message: "65534 65534', expected 0, got EINVAL"
+- test: open/06.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown answers EINVAL even to uid and gid 65534 or 0, which NFSv3 takes, so root keeps the file and every case after it that needs a file 65534 owns fails.'
+  issue: '#7171'
+  where: {nfs: ["4", "4.1"]}
+  message: "65534 65534', expected 0, got EINVAL"
+- test: open/07.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown answers EINVAL even to uid and gid 65534 or 0, which NFSv3 takes, so root keeps the file and every case after it that needs a file 65534 owns fails.'
+  issue: '#7171'
+  where: {nfs: ["4", "4.1"]}
+  message: "65534 65534', expected 0, got EINVAL"
+- test: rename/04.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown answers EINVAL even to uid and gid 65534 or 0, which NFSv3 takes, so root keeps the file and every case after it that needs a file 65534 owns fails.'
+  issue: '#7171'
+  where: {nfs: ["4", "4.1"]}
+  message: "65534 65534', expected 0, got EINVAL"
+- test: rename/05.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown answers EINVAL even to uid and gid 65534 or 0, which NFSv3 takes, so root keeps the file and every case after it that needs a file 65534 owns fails.'
+  issue: '#7171'
+  where: {nfs: ["4", "4.1"]}
+  message: "65534 65534', expected 0, got EINVAL"
+- test: rmdir/07.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown answers EINVAL even to uid and gid 65534 or 0, which NFSv3 takes, so root keeps the file and every case after it that needs a file 65534 owns fails.'
+  issue: '#7171'
+  where: {nfs: ["4", "4.1"]}
+  message: "65534 65534', expected 0, got EINVAL"
+- test: rmdir/08.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown answers EINVAL even to uid and gid 65534 or 0, which NFSv3 takes, so root keeps the file and every case after it that needs a file 65534 owns fails.'
+  issue: '#7171'
+  where: {nfs: ["4", "4.1"]}
+  message: "65534 65534', expected 0, got EINVAL"
+- test: symlink/05.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown answers EINVAL even to uid and gid 65534 or 0, which NFSv3 takes, so root keeps the file and every case after it that needs a file 65534 owns fails.'
+  issue: '#7171'
+  where: {nfs: ["4", "4.1"]}
+  message: "65534 65534', expected 0, got EINVAL"
+- test: symlink/06.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown answers EINVAL even to uid and gid 65534 or 0, which NFSv3 takes, so root keeps the file and every case after it that needs a file 65534 owns fails.'
+  issue: '#7171'
+  where: {nfs: ["4", "4.1"]}
+  message: "65534 65534', expected 0, got EINVAL"
+- test: truncate/05.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown answers EINVAL even to uid and gid 65534 or 0, which NFSv3 takes, so root keeps the file and every case after it that needs a file 65534 owns fails.'
+  issue: '#7171'
+  where: {nfs: ["4", "4.1"]}
+  message: "65534 65534', expected 0, got EINVAL"
+- test: truncate/06.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown answers EINVAL even to uid and gid 65534 or 0, which NFSv3 takes, so root keeps the file and every case after it that needs a file 65534 owns fails.'
+  issue: '#7171'
+  where: {nfs: ["4", "4.1"]}
+  message: "65534 65534', expected 0, got EINVAL"
+- test: unlink/05.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown answers EINVAL even to uid and gid 65534 or 0, which NFSv3 takes, so root keeps the file and every case after it that needs a file 65534 owns fails.'
+  issue: '#7171'
+  where: {nfs: ["4", "4.1"]}
+  message: "65534 65534', expected 0, got EINVAL"
+- test: unlink/06.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown answers EINVAL even to uid and gid 65534 or 0, which NFSv3 takes, so root keeps the file and every case after it that needs a file 65534 owns fails.'
+  issue: '#7171'
+  where: {nfs: ["4", "4.1"]}
+  message: "65534 65534', expected 0, got EINVAL"
+- test: unlink/14.t
+  status: fail
+  fix: wontfix
+  category: proto
+  reason: 'NFSv4 silly rename: unlinking an open file renames it, so its link count stays 1.'
+  where: {nfs: ["4", "4.1"]}
+  message: "fstat 0 nlink"
+- test: utimensat/06.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown answers EINVAL even to uid and gid 65534 or 0, which NFSv3 takes, so root keeps the file and every case after it that needs a file 65534 owns fails.'
+  issue: '#7171'
+  where: {nfs: ["4", "4.1"]}
+  message: "65534 65534', expected 0, got EINVAL"

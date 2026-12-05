@@ -9,7 +9,7 @@ import (
 )
 
 // Streams is the journal's append streams: Len of them, the stream of a file
-// chosen by a hash of its FileID. All of them share one ledger, one spare
+// chosen once by the room of each (placement.go). All of them share one ledger, one spare
 // pool and one descriptor cache, each keeping its own active segment and
 // sealing and rolling on its own.
 //
@@ -20,6 +20,9 @@ import (
 // over the slice.
 type Streams struct {
 	s []*Stream
+	// placed is the placement table: the one owner of which stream a file's
+	// records append on, chosen once per file (placement.go).
+	placed placement
 }
 
 // NewStreams returns n append streams over the ledger set, taking their
@@ -42,7 +45,7 @@ func NewStreams(n int, identity core.JournalID, set *Set, pool *Pool, cache *Des
 	if sink == nil {
 		panic("segment: the streams need a function that builds each one's durability sink")
 	}
-	ss := &Streams{s: make([]*Stream, n)}
+	ss := &Streams{s: make([]*Stream, n), placed: placement{where: make(map[core.FileID]int)}}
 	for i := range ss.s {
 		ss.s[i] = NewStream(uint32(i), identity, set, pool, cache, sink(uint32(i)))
 	}
@@ -58,16 +61,18 @@ func (ss *Streams) SetRecorder(rec *lockorder.Recorder) {
 	}
 }
 
-// For returns the stream the file's appends belong to: the hash of its
-// FileID over the streams. A file's records stay ordered on the one stream,
-// so the file's append serialisation needs no cross-stream order.
+// For returns the stream the file's appends belong to, once per file: the
+// placement's one answer (placement.go), first chosen from the streams' room
+// and then kept for the file's life. A file's records stay ordered on the one
+// stream, so the file's append serialisation needs no cross-stream order.
 //
-// ponytail: the hash chooses one stream per file, so one hot file cannot use
-// more than one stream while others idle. Upgrade to a per-file stream
-// choice that spreads a hot file, once a profile shows one stream saturated
-// while others sit idle. Nor does the hash look at what is being written now,
-// so files written at the same time can land on one stream and share its one
-// segment file, whose buffered writes a filesystem may serialise per file:
+// ponytail: one stream per file, so one hot file cannot use more than one
+// stream while others idle. Upgrade to a per-file stream choice that spreads
+// a hot file, once a profile shows one stream saturated while others sit
+// idle. The room choice looks at what is written now only through the
+// streams' room, so files written at the same time can land on one stream and
+// share its one segment file, whose buffered writes a filesystem may
+// serialise per file; the hash placement before it showed the cost:
 // on ext4, 16 writers into one file ran at under half the rate of 16 files
 // raw, and the journal on one stream at 0.44 to 0.85 of four streams (no
 // sync; with a sync per write one stream was faster). Many concurrent files
@@ -82,11 +87,13 @@ func (ss *Streams) For(file core.FileID) *Stream {
 }
 
 // IndexFor returns the number of the stream the file's appends belong to:
-// the same hash For draws, exposed so a caller that keys its own per-stream
-// state beside the stream — the admission's room grant among them — can
-// never name a stream other than the one the appends land on.
+// the same choice For draws, so a caller that keys its own per-stream state
+// beside the stream — the admission's room grant among them — can never name
+// a stream other than the one the appends land on. The choice is made here,
+// once: the first interest the journal takes in a file places it, and the
+// answer stands for the file's life.
 func (ss *Streams) IndexFor(file core.FileID) int {
-	return StreamIndex(file, len(ss.s))
+	return ss.place(file)
 }
 
 // StreamIndex is IndexFor's hash over a journal of streams streams, for a

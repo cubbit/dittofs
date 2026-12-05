@@ -28,6 +28,30 @@ func streamRoomOf(cap, next, n int64) int64 {
 		(int64(format.RecordHeaderSize) + format.RecordHeader{Kind: format.KindWrite}.BodySize())
 }
 
+// TestStreamRoomForPickHandsOverWithTheFirstAppend checks the placement's own
+// figure beside Room's: a stream that never took a segment answers RoomForPick
+// the whole room a first roll opens — never the none Room answers — and hands
+// the real figure over once the stream's first append publishes it.
+func TestStreamRoomForPickHandsOverWithTheFirstAppend(t *testing.T) {
+	t.Parallel()
+
+	e := streamOver(t, streamCap, func(streamEnv) {})
+	if got, want := e.s.RoomForPick(), segment.EmptyRoom(streamCap); got != want {
+		t.Fatalf("a fresh stream answers RoomForPick = %d, want the whole first room %d", got, want)
+	}
+
+	fid := streamFileID(1)
+	h, body := streamWriteHeader(fid, 0, make([]byte, 1000), 0, core.Version{Counter: 1})
+	first := streamAppendWrite(t, e, h, body)
+	want := streamRoomOf(streamCap, format.SegmentHeaderSize+first.Loc.Len, 2)
+	if got := e.s.RoomForPick(); got != want {
+		t.Fatalf("after the first record, RoomForPick = %d, want Room's own figure %d", got, want)
+	}
+	if got, room := e.s.RoomForPick(), e.s.Room(); got != room {
+		t.Fatalf("after the handoff, RoomForPick = %d, want Room's %d: the two answers are one figure", got, room)
+	}
+}
+
 // TestStreamRoom checks the stream's read of the room its active segment holds
 // for one more record: zero before the first append installs one, the very
 // figure the stream's own fit test draws after a record lands, a figure that

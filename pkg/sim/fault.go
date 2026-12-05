@@ -24,6 +24,26 @@ type Fault interface {
 // Lose is the tearAfter that loses a write or a sync.
 const Lose = -1
 
+// Site names the code that reached the seam with a call, as function names.
+// It is drawn at most once per call, and only when a rule that names a caller
+// also matches the call's op and key, so a seam may leave drawing it expensive.
+// Each name is matched against a rule's Caller as Match takes patterns; the
+// names are the seam's to define, and their order is the seam's to choose. A
+// nil Site, or one that returns no names, names no call site, so a rule that
+// names a caller never matches a call that names none; At refuses such rules
+// outright instead.
+type Site func() []string
+
+// SiteFault is a Fault whose rules may match also the code a call reached the
+// seam through. A seam that can name the calling path calls AtSite instead of
+// At, with a Site naming it, and a Schedule satisfies this interface as is.
+// The site is drawn at most once per call; the results mean what Fault.At's
+// mean.
+type SiteFault interface {
+	Fault
+	AtSite(op string, key []byte, site Site) (delay time.Duration, tearAfter int, err error)
+}
+
 // FaultAction is what a Schedule's rule decides for one operation: the three
 // results of Fault.At.
 //

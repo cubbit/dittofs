@@ -80,6 +80,14 @@ type Bootstrap struct {
 		Listen string `mapstructure:"listen" yaml:"listen"`
 	} `mapstructure:"metrics" yaml:"metrics"`
 
+	// Sidecars holds what the node's sidecars reach on the host: the local
+	// socket of the host's rpcbind, which the rpcbind registration calls.
+	Sidecars struct {
+		RPCBind struct {
+			Socket string `mapstructure:"socket" yaml:"socket"`
+		} `mapstructure:"rpcbind" yaml:"rpcbind"`
+	} `mapstructure:"sidecars" yaml:"sidecars"`
+
 	// Keys names each role's wrapping key for Secret records.
 	Keys struct {
 		Protocol WrappingKey `mapstructure:"protocol" yaml:"protocol" jsonschema:"required"`
