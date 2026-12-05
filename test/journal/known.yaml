@@ -64,4 +64,3 @@
   reason: 'The marker half is green: the scan steps past the genuine marker the payload carries, the record past it attaches, the carrier''s range counts and resyncs once. The row now fails on its torn-tail count alone, which fails the same with no marker in the payload: the open counts a torn tail for the other stream''s unsealed newest segment, whose one synced record is followed by nothing but zeros, as a plain crash over that one write counts one too. The zero-tail rule the zero-slot row waits on owns it.'
   issue: '#3596'
   message: 'the scan through the copied marker: TornTails = 1, ScanResyncs = 1, want 0 and 1'
-
