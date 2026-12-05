@@ -83,6 +83,7 @@ vfs: state cannot be used as given: no recall -> NFS3ERR_SERVERFAULT
 vfs: state cannot be used as given: create in use -> NFS3ERR_SERVERFAULT
 vfs: state cannot be used as given: not yours -> NFS3ERR_SERVERFAULT
 vfs: state cannot be used as given: revoked -> NFS3ERR_SERVERFAULT
+vfs: state cannot be used as given: open mode -> NFS3ERR_SERVERFAULT
 vfs: state cannot be used as given: revoked by an administrator -> NFS3ERR_SERVERFAULT
 vfs: state cannot be used as given: not yours, created on a session, presented without one -> NFS3ERR_SERVERFAULT
 vfs: call spans what cannot be spanned: namespace -> NFS3ERR_SERVERFAULT

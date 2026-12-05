@@ -59,6 +59,7 @@ var wantErrors = append(slices.Clone(sentinels),
 	&vfs.StateError{Kind: vfs.StateCreateInUse},
 	&vfs.StateError{Kind: vfs.StateNotYours},
 	&vfs.StateError{Kind: vfs.StateRevoked},
+	&vfs.StateError{Kind: vfs.StateOpenMode},
 	&vfs.StateError{Kind: vfs.StateRevoked, Admin: true},
 	&vfs.StateError{Kind: vfs.StateNotYours, Sessioned: true},
 

@@ -23,7 +23,7 @@ func TestHandlersCarryACallbacksConstructorForTheClientAsked(t *testing.T) {
 		t.Fatal("h.Callbacks = nil, want a constructor")
 	}
 
-	a := h.Callbacks(7, vfs.ProtocolNFSv4)
+	a := h.Callbacks(7, vfs.ProtocolNFSv4, 1)
 
 	ca, ok := a.(*callbacks)
 	if !ok {
@@ -38,7 +38,7 @@ func TestHandlersCarryACallbacksConstructorForTheClientAsked(t *testing.T) {
 		t.Errorf("ca.protocol = %d, want ProtocolNFSv4 (%d)", ca.protocol, vfs.ProtocolNFSv4)
 	}
 
-	b := h.Callbacks(9, vfs.ProtocolNLM)
+	b := h.Callbacks(9, vfs.ProtocolNLM, 0)
 
 	cb, ok := b.(*callbacks)
 	if !ok {
@@ -97,7 +97,7 @@ func TestRevokedLeaseExpiryEndsTheClientsSessions(t *testing.T) {
 
 			before := d.Budgets.Connection.Reserved()
 
-			h.Callbacks(7, vfs.ProtocolNFSv4).Revoked(
+			h.Callbacks(7, vfs.ProtocolNFSv4, 1).Revoked(
 				t.Context(),
 				vfs.Revocation{Client: 7, Reason: tc.reason},
 			)
@@ -198,7 +198,7 @@ func TestSequenceAnswersBadSessionAfterTheCallbacksEndedTheLease(t *testing.T) {
 		t.Fatalf("the SEQUENCE before the lease ended answered %d, want NFS4_OK", got)
 	}
 
-	h.Callbacks(vfs.ClientID(cl), vfs.ProtocolNFSv4).Revoked(
+	h.Callbacks(vfs.ClientID(cl), vfs.ProtocolNFSv4, 1).Revoked(
 		t.Context(),
 		vfs.Revocation{Client: vfs.ClientID(cl), Reason: vfs.RevokedLeaseExpired},
 	)

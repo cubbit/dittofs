@@ -22,7 +22,7 @@ import (
 // (share.go).
 type Handlers struct {
 	VFS       vfs.Service
-	Callbacks func(vfs.ClientID, vfs.Protocol) vfs.Callbacks
+	Callbacks func(vfs.ClientID, vfs.Protocol, uint32) vfs.Callbacks
 	RPC       *rpcclient.Client
 	Results   *rpcclient.Queue
 	Notices   *rpcclient.Notices
@@ -252,7 +252,8 @@ func (h *Handlers) connect(ctx context.Context, r *core.Request, caller, name []
 		Recovery: recoverNotice,
 		Existing: existing,
 	}
-	id, _, err := h.VFS.Connect(ctx, r.Call, info, h.Callbacks(0, vfs.ProtocolNLM))
+
+	id, _, err := h.VFS.Connect(ctx, r.Call, info, h.Callbacks(0, vfs.ProtocolNLM, 0))
 	if err != nil {
 		return 0, err
 	}

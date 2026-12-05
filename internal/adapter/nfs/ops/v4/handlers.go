@@ -3,7 +3,7 @@
 // section 4.8, RFC 21 section 11).
 package v4
 
-//go:generate go run ../../wire/gen -o codec_gen.go -types codec_types_gen_test.go access.go acl.go attrs.go backchannel_ctl.go bind_conn_to_session.go clone.go close.go commit.go compound.go copy.go create.go create_session.go deallocate.go destroy_clientid.go destroy_session.go exchange_id.go freestateid.go getattr.go getfh.go getxattr.go illegal.go link.go listxattrs.go lock.go lockt.go locku.go lookup.go null.go open.go openconfirm.go opendowngrade.go putfh.go read.go read_plus.go readdir.go readlink.go reclaim_complete.go releaselockowner.go remove.go removexattr.go rename.go renew.go secinfo.go seek.go sequence.go setattr.go setclientid.go setclientid_confirm.go setxattr.go stateid.go table.go teststateid.go verify.go write.go
+//go:generate go run ../../wire/gen -o codec_gen.go -types codec_types_gen_test.go access.go acl.go attrs.go backchannel_ctl.go bind_conn_to_session.go clone.go close.go commit.go compound.go copy.go create.go create_session.go deallocate.go delegreturn.go destroy_clientid.go destroy_session.go exchange_id.go freestateid.go getattr.go getfh.go getxattr.go illegal.go link.go listxattrs.go lock.go lockt.go locku.go lookup.go null.go open.go open_deleg.go openconfirm.go opendowngrade.go putfh.go read.go read_plus.go readdir.go readlink.go reclaim_complete.go releaselockowner.go remove.go removexattr.go rename.go renew.go secinfo.go seek.go sequence.go setattr.go setclientid.go setclientid_confirm.go setxattr.go stateid.go table.go teststateid.go verify.go write.go
 
 import (
 	"context"
@@ -19,8 +19,14 @@ import (
 // and the constructor of the callbacks value Connect registers per client.
 type Handlers struct {
 	VFS vfs.Service
-	// Callbacks is set by nfs.New; the value Connect registers.
-	Callbacks func(cl vfs.ClientID, p vfs.Protocol) vfs.Callbacks
+	// Callbacks is set by nfs.New; the value Connect registers, for a client
+	// connected with protocol p at NFSv4 minor version minor.
+	//
+	// decision: the minor version rides beside the protocol, since the
+	// service knows NFSv4.0 and NFSv4.1 as one protocol and only a 4.1
+	// client has CB_RECALL_ANY to be sent. Overturned if the service ever
+	// tells the two apart itself.
+	Callbacks func(cl vfs.ClientID, p vfs.Protocol, minor uint32) vfs.Callbacks
 	// Sessions holds the proposals EXCHANGE_ID answered until their confirm.
 	Sessions *protocol.Sessions
 	// Owners is the node's NFSv4.0 owners' last replies, set by nfs.New; nil

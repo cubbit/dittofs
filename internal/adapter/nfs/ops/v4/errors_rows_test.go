@@ -151,6 +151,8 @@ func TestEachErrorHasItsRow(t *testing.T) {
 		"NoGrace":             {&vfs.StateError{Kind: vfs.StateNoGrace}, true},
 		"NoReclaim":           {&vfs.StateError{Kind: vfs.StateNoReclaim}, true},
 		"ReclaimConflict":     {&vfs.StateError{Kind: vfs.StateReclaimConflict}, true},
+		"OpenMode":            {&vfs.StateError{Kind: vfs.StateOpenMode}, true},
+		"NoRecall":            {&vfs.StateError{Kind: vfs.StateNoRecall}, true},
 		"share-mode":          {errShareMode, false},
 		"create-how":          {errCreateHow, false},
 		"bad-cookie":          {errBadCookie, false},

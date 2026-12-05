@@ -510,6 +510,21 @@ func memberErrors() *core.ErrorTable {
 		// NotYours, Sessioned.
 		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateRevoked}, Versions: from41, Status: core.Status(wire.NFS4ErrDelegRevoked)},
 		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateRevoked, Admin: true}, Status: core.Status(wire.NFS4ErrAdminRevoked)},
+		// A read delegation's stateid presented for a write or a size change,
+		// on every operation that writes through a stateid: WRITE, SETATTR
+		// of size, DEALLOCATE, and the destination of COPY and CLONE (RFC 21
+		// section 11.5, RFC 8881 section 9.1.2).
+		core.ErrorRow{
+			Err:    &vfs.StateError{Kind: vfs.StateOpenMode},
+			Status: core.Status(wire.NFS4ErrOpenMode),
+		},
+		// Never met: an acknowledgement of a grant with no recall in flight is
+		// a lease's or an oplock's, and a delegation's unasked DELEGRETURN is a
+		// return, so the fault answers it (RFC 21 section 11.5).
+		core.ErrorRow{
+			Err:    &vfs.StateError{Kind: vfs.StateNoRecall},
+			Status: core.Status(wire.NFS4ErrServerFault),
+		},
 		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateBadSeqID}, Status: core.Status(wire.NFS4ErrBadSeqid)},
 		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateLocksHeld}, Status: core.Status(wire.NFS4ErrLocksHeld)},
 		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateNoGrace}, Status: core.Status(wire.NFS4ErrNoGrace)},
