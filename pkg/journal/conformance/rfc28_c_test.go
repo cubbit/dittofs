@@ -2016,24 +2016,6 @@ func writeUntilRefused(t *testing.T, f *journaltest.Fixture, from int64) error {
 	return nil
 }
 
-// wantOnlySpare fails the test unless the pool holds the spare name alone.
-//
-// decision: a leg that crashes with the pool empty but for a recycled
-// segment, and then needs the next roll to take that segment, depends on the
-// open making no spare for a short pool, which RFC 28 section 2.2 reads
-// as: a new spare is made at Init, when the maximum is raised, or when no
-// full-size retired segment is to hand. No design that
-// drives the take through the seam alone avoids that dependence, so a
-// journal that refills the pool at open fails here, named, and the rule is
-// a question for the RFC's owner.
-func wantOnlySpare(t *testing.T, f *journaltest.Fixture, name string) {
-	t.Helper()
-
-	if got := spareNames(t, f); len(got) != 1 || got[0] != name {
-		t.Fatalf("precondition: the pool holds %v after the open, want the re-adopted %s alone: the open made spares for a short pool", got, name)
-	}
-}
-
 // wantReadoptedClean fails the test unless nothing of segment seg's old
 // life is attached, the open re-adopted the recycled file as a spare — it
 // stays among the pool's, for the open also fills its stock ("the stock a
@@ -2181,6 +2163,11 @@ func TestRFC28C_RetiredSegmentsAreRecycled(t *testing.T) {
 	syncFiles(t, g.Share(0), recs[0].id)
 	g.Reopen()
 	releaseRecs(t, g, recs)
+	// The open re-adopts the spares on disk and refills behind them, and the
+	// marks releaseRecs writes can roll the stream and take another. Both
+	// refills are asynchronous: settle them, or the retirement reads a pool
+	// one short and the UsedBytes check below races the replacement's landing.
+	g.WaitSpares()
 	used := g.J.Stats().UsedBytes
 	if r := retire(t, g, seg); r.recycled {
 		t.Fatalf("segment %d was recycled as %s with the pool at its target, want it unlinked", seg, r.name)
@@ -2199,6 +2186,10 @@ func TestRFC28C_RetiredSegmentsAreRecycled(t *testing.T) {
 	awaitSpare(t, k, held.Release)
 	k.Reopen()
 	releaseRecs(t, k, recs)
+	// As above: the open's refill and the take releaseRecs may make settle
+	// before the retirement reads the pool, so the leg's premise — the pool
+	// whole at the retirement — holds.
+	k.WaitSpares()
 	if r := retire(t, k, seg); r.recycled {
 		t.Fatalf("segment %d was recycled as %s: the pool was short at its seal and whole at its retirement", seg, r.name)
 	}

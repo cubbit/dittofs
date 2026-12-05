@@ -732,6 +732,31 @@ func retirable(t *testing.T, d *driven) (string, journal.SegmentID, *kit.Hold) {
 	return segmentName(seg), seg, spares
 }
 
+// dirtySpareSlots writes a nonzero byte into each slot of name and syncs it,
+// so the open's zeroing of the re-adopted segment cannot be skipped as
+// already clean. The journal is dead, so the write is the crash's leftover,
+// not a live segment's.
+func dirtySpareSlots(t *testing.T, f *journaltest.Fixture, name string) {
+	t.Helper()
+
+	file, err := f.Seam.Open(name)
+	if err != nil {
+		t.Fatalf("open %s to dirty its slots: %v", name, err)
+	}
+	if _, err := file.WriteAt([]byte{1}, 0); err != nil {
+		t.Fatalf("dirty the header slot of %s: %v", name, err)
+	}
+	if _, err := file.WriteAt([]byte{1}, journaltest.FixtureSegmentCap-raw.TrailerSize); err != nil {
+		t.Fatalf("dirty the trailer slot of %s: %v", name, err)
+	}
+	if err := file.Sync(); err != nil {
+		t.Fatalf("sync the dirtied %s: %v", name, err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatalf("close the dirtied %s: %v", name, err)
+	}
+}
+
 // zeroSlots returns the precondition that the live bytes of the segment file
 // name carry zeros in both its header slot and its trailer slot, as they do
 // at the sync of a zeroing and at no sync of a seal or a take.
@@ -749,47 +774,6 @@ func zeroSlots(t *testing.T, d *driven, name string) func() string {
 		}
 		return ""
 	}
-}
-
-// takeParked drives file 0's stream into the re-adopted segment name with
-// writes of file 2 made on a goroutine, until one parks at zero, the hold on
-// the segment's sync. The writes that returned before it are applied to the
-// model on the test's goroutine once the parked one is released; the parked
-// one, which the crash takes, is not.
-func takeParked(t *testing.T, d *driven, zero *kit.Hold, name string) parked {
-	t.Helper()
-
-	const size = 64 << 10
-	id := journaltest.File(2)
-	results := make(chan []wrote, 1)
-	done := make(chan error, 1)
-
-	go func() {
-		var ws []wrote
-		for n := range 2 * journaltest.FixtureSegmentCap / size {
-			off := int64(n) * size
-			v, err := d.f.Share(0).WriteAt(t.Context(), id, off, pattern(fmtTag("z", 0, 2, off), size), 0)
-			ws = append(ws, wrote{v, err})
-			if err != nil {
-				break
-			}
-		}
-		results <- ws
-		done <- ws[len(ws)-1].err
-	}()
-
-	mirror := func() {
-		for n, w := range <-results {
-			if w.err != nil {
-				return
-			}
-
-			off := int64(n) * size
-			d.mirrorWrite(0, 2, off, pattern(fmtTag("z", 0, 2, off), size), w)
-		}
-	}
-
-	return parked{held: zero, done: done, check: zeroSlots(t, d, name), mirror: mirror}
 }
 
 // syncPoints are the sync points of RFC 28 section 4.4, each a function that
@@ -1121,10 +1105,13 @@ var syncPoints = []struct {
 	}},
 	{"open_spare_zeroing", parkedSpares, func(t *testing.T, d *driven) parked {
 		name := recycleCrashed(t, d)
+		// The open re-adopts the segment and zeroes both its slots, and that
+		// zeroing's sync is the point. Dirtying the slots makes the zeroing
+		// unconditional: a crash that left them clean would let the open skip
+		// its sync, and the check would fall through to a pool state it cannot
+		// assert.
+		dirtySpareSlots(t, d.f, name)
 
-		// The open after the crash re-adopts the segment and zeroes both its
-		// slots, or leaves that to the take, in which case the stream is
-		// driven into it.
 		zero := d.f.Seam.Hold(d.tb, kit.OpSync, name)
 		opened := make(chan error, 1)
 		go func() { opened <- d.f.TryCrash() }()
@@ -1136,10 +1123,9 @@ var syncPoints = []struct {
 			if err != nil {
 				t.Fatalf("the open after the recycle's crash: %v", err)
 			}
+			t.Fatalf("the open after the recycle's crash did not zero %s", name)
 		}
-
-		wantOnlySpare(t, d.f, name)
-		return takeParked(t, d, zero, name)
+		return parked{}
 	}},
 	{"recycle_rename", parkedSpares, func(t *testing.T, d *driven) parked {
 		// A recycle renames the retired segment and syncs the directory
