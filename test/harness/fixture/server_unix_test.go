@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +23,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
+	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfswire"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
@@ -650,4 +653,155 @@ func TestLogFailureOutlivesACleanRun(t *testing.T) {
 	if !errors.Is(s.logErr, os.ErrClosed) {
 		t.Errorf("after a run whose log write failed and a clean run: logErr %v, want the first run's os.ErrClosed", s.logErr)
 	}
+}
+
+// The NFSv3 procedures and status the spare test drives.
+const (
+	nfs3Prog      = 100003
+	nfs3Vers      = 3
+	nfs3Create    = 8
+	nfs3Write     = 7
+	nfs3OK        = 0
+	mount3Prog    = 100005
+	mount3Vers    = 3
+	mount3MNT     = 1
+	writeUnstable = 0
+)
+
+// A fixture's Start returns only once the node's journal holds every content
+// spare its pool keeps: a write through the node's NFS adapter is then not
+// refused for want of a spare.
+func TestServerWaitsForJournalSpares(t *testing.T) {
+	bin := buildDfs(t)
+	t.Setenv("DITTOFS_LOGGING_LEVEL", "error") // would hide the API's address from dt
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	out := t.TempDir()
+	var w strings.Builder
+	s, err := Start(ctx, registry.Fixture{Profile: "badger", NFS: registry.NFS{Version: "export"}, Squash: "none"}, bin, out, &w)
+	if err != nil {
+		log, _ := os.ReadFile(filepath.Join(out, "dfs.log"))
+		t.Fatalf("Start: %v\n%s\ndfs.log:\n%s", err, w.String(), log)
+	}
+	t.Cleanup(func() { _ = s.Stop() })
+	got, err := s.spares(ctx)
+	if err != nil {
+		t.Fatalf("reading the journal's spares: %v", err)
+	}
+	if got < journalSpareTarget {
+		t.Errorf("after Start the journal holds %d content spares, want its target %d", got, journalSpareTarget)
+	}
+	if status := writeThroughServer(t, s); status != nfs3OK {
+		t.Errorf("a WRITE through the started server answered NFS3 status %d, want OK (0): the journal refused it for want of a spare", status)
+	}
+}
+
+// writeThroughServer creates a file in the fixture's share and writes one
+// byte to it over NFSv3, and returns the WRITE's status.
+func writeThroughServer(t *testing.T, s *Server) uint32 {
+	t.Helper()
+	vals := s.Placeholders()
+	addr, err := netip.ParseAddrPort(net.JoinHostPort(vals["server"], vals["nfs-port"]))
+	if err != nil {
+		t.Fatalf("the NFS address: %v", err)
+	}
+	c, err := nfsclient.Dial(t.Context(), addr)
+	if err != nil {
+		t.Fatalf("dialling the NFS adapter: %v", err)
+	}
+	defer func() { _ = c.Close() }()
+	// The share squashes nobody, so root keeps root and may create at its
+	// root, which a new share leaves owned by root and not world-writable.
+	cred := nfsclient.AuthSys(0, 0)
+	fh := createOverNFS(t, c, cred, mountRoot(t, c, cred, Share), "spares-write")
+	var w nfswire.Writer
+	w.Opaque(fh)
+	w.Uint64(0)
+	w.Uint32(1)
+	w.Uint32(writeUnstable)
+	w.Opaque([]byte("x"))
+	reply, err := c.Do(t.Context(), nfsclient.Call{Prog: nfs3Prog, Vers: nfs3Vers, Proc: nfs3Write, Cred: cred, Args: w.Bytes()})
+	if err != nil {
+		t.Fatalf("WRITE: %v", err)
+	}
+	if reply.Denied || reply.Stat != 0 {
+		t.Fatalf("WRITE: denied=%v accept stat=%d", reply.Denied, reply.Stat)
+	}
+	r := nfswire.NewReader(reply.Body)
+	status, err := r.Uint32()
+	if err != nil {
+		t.Fatalf("reading the WRITE's status: %v", err)
+	}
+	return status
+}
+
+// mountRoot returns the file handle MOUNT gives path.
+func mountRoot(t *testing.T, c *nfsclient.Client, cred nfsclient.Auth, path string) []byte {
+	t.Helper()
+	var w nfswire.Writer
+	w.String(path)
+	reply, err := c.Do(t.Context(), nfsclient.Call{Prog: mount3Prog, Vers: mount3Vers, Proc: mount3MNT, Cred: cred, Args: w.Bytes()})
+	if err != nil {
+		t.Fatalf("MOUNT %s: %v", path, err)
+	}
+	if reply.Denied || reply.Stat != 0 {
+		t.Fatalf("MOUNT %s: denied=%v accept stat=%d", path, reply.Denied, reply.Stat)
+	}
+	r := nfswire.NewReader(reply.Body)
+	status, err := r.Uint32()
+	if err != nil {
+		t.Fatalf("reading MOUNT %s's status: %v", path, err)
+	}
+	if status != 0 {
+		t.Fatalf("MOUNT %s: status %d, want 0", path, status)
+	}
+	fh, err := r.Opaque()
+	if err != nil {
+		t.Fatalf("reading MOUNT %s's handle: %v", path, err)
+	}
+	return fh
+}
+
+// createOverNFS creates name in dir over NFSv3 and returns the new file's
+// handle.
+func createOverNFS(t *testing.T, c *nfsclient.Client, cred nfsclient.Auth, dir []byte, name string) []byte {
+	t.Helper()
+	var w nfswire.Writer
+	w.Opaque(dir)
+	w.String(name)
+	w.Uint32(0) // UNCHECKED
+	w.Uint32(1) // set the mode
+	w.Uint32(0o644)
+	w.Uint32(0) // no owner
+	w.Uint32(0) // no group
+	w.Uint32(0) // no size
+	w.Uint32(0) // no access time
+	w.Uint32(0) // no modification time
+	reply, err := c.Do(t.Context(), nfsclient.Call{Prog: nfs3Prog, Vers: nfs3Vers, Proc: nfs3Create, Cred: cred, Args: w.Bytes()})
+	if err != nil {
+		t.Fatalf("CREATE %s: %v", name, err)
+	}
+	if reply.Denied || reply.Stat != 0 {
+		t.Fatalf("CREATE %s: denied=%v accept stat=%d", name, reply.Denied, reply.Stat)
+	}
+	r := nfswire.NewReader(reply.Body)
+	status, err := r.Uint32()
+	if err != nil {
+		t.Fatalf("reading CREATE %s's status: %v", name, err)
+	}
+	if status != nfs3OK {
+		t.Fatalf("CREATE %s: status %d, want 0", name, status)
+	}
+	follows, err := r.Uint32()
+	if err != nil {
+		t.Fatalf("reading CREATE %s's handle flag: %v", name, err)
+	}
+	if follows == 0 {
+		t.Fatalf("CREATE %s: the reply carries no handle", name)
+	}
+	fh, err := r.Opaque()
+	if err != nil {
+		t.Fatalf("reading CREATE %s's handle: %v", name, err)
+	}
+	return fh
 }
