@@ -28,9 +28,10 @@ type BackChannel struct {
 	// list of its own, so a closing connection's cleanup completes before
 	// the client's next bind replaces it. A channel built outside the
 	// sessions owns its own. The order of the locks is cl, the connection's
-	// Bound.mu, mu, then Bound.xmu. Bind and Unbind call Conn.Send with cl
-	// held, which is safe because Conn.Send only queues the message on the
-	// connection's writer and never waits for it (core/writer.go, put).
+	// Bound.mu, mu, Bound.xmu, then the client's carried calls' carry.mu.
+	// Bind and Unbind call Conn.Send with cl held, which is safe because
+	// Conn.Send only queues the message on the connection's writer and never
+	// waits for it (core/writer.go, put).
 	cl     *sync.Mutex
 	conns  []backPair
 	tab    []backSlot
@@ -48,6 +49,9 @@ type BackChannel struct {
 	// overtaken holds the recalls the client answered NFS4ERR_DELAY or
 	// NFS4ERR_BAD_STATEID, each once, at most one per slot, oldest first.
 	overtaken []heldRecall
+	// carry is the client's carried calls, which a freed slot sends first,
+	// nil for a channel built outside the sessions.
+	carry *carryList
 	// stamp orders the client's binds across its sessions: the value binds
 	// gave this channel's latest bind, 0 before any.
 	stamp uint64
@@ -136,7 +140,8 @@ func NewBackChannel(
 // on c once the channel's mutex is released, under an XID w issues, so a
 // new call can queue on c ahead of them, on another slot. A silent channel
 // queues none: an answer to one would end its silence, so its held calls
-// wait for the sweep to drop them at their deadline.
+// wait for the session's end, which carries them, or for the sweep to drop
+// them at their deadline.
 //
 // decision: under SP4_NONE whoever knows a session's ID can bind a
 // connection to its back channel and so receive its recalls, since the

@@ -83,7 +83,8 @@ type sweptClient struct {
 // slow store never delays them; then, for each client whose back-channel
 // lock is free now, the steps in memory on each back channel (calls past
 // their deadline dropped, held recalls sent again, a silent channel unbound
-// and its client's ChannelDown made owed); then the owed ChannelDowns, one at
+// and its client's ChannelDown made owed, the calls an ended session left
+// sent on the latest live channel); then the owed ChannelDowns, one at
 // a time under one context, each under its client's lock as a close's is. The
 // registry's lock is held only to collect the clients, never across a service
 // call, and a client busy, a bind of it running, is left to the next run.
@@ -128,6 +129,8 @@ func (s *Sessions) tick(ctx context.Context) {
 				c.lim.owed = true
 			}
 		}
+
+		s.sendCarriedLocked(c.id, c.lim)
 
 		c.lim.back.Unlock()
 	}
@@ -212,13 +215,7 @@ func (b *BackChannel) sweepLocked() (silenced bool) {
 		return len(gone) > 0
 	}
 
-	type placed struct {
-		idx int
-		e   *backCall
-		p   backPair
-	}
-
-	var out []placed
+	var out []placedCall
 
 	for i := range b.overtaken {
 		r := &b.overtaken[i]
@@ -236,7 +233,11 @@ func (b *BackChannel) sweepLocked() (silenced bool) {
 		e, p, err := b.placeLocked(idx, []cb.Argop{{Op: cb.OpRecall, Recall: r.args}})
 		if err == nil {
 			e.first = r.first
-			out = append(out, placed{idx: idx, e: e, p: p})
+			out = append(out, placedCall{
+				idx: idx,
+				e:   e,
+				p:   p,
+			})
 		}
 	}
 

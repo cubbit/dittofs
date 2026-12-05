@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/nfs/ops/cb"
@@ -15,6 +16,25 @@ import (
 // The calls a back channel holds past their first send: recalls overtaken by
 // their grant's reply, calls carried to another connection or session, and the
 // placing of a held call on a free slot.
+
+// giveLocked gives the freed slot idx to the client's oldest carried call
+// when the channel can send it, adding the call placed to out for the caller
+// to deliver with the mutex released, and otherwise as offerLocked does: a
+// carried call goes ahead of new calls as slots free, a Send waiting for a
+// slot among them.
+func (b *BackChannel) giveLocked(idx int, out *[]placedCall) {
+	if uint32(idx) <= b.target && len(b.conns) > 0 && !b.silentLocked() {
+		if x, took := b.carryOnLocked(idx); took {
+			if x.e != nil {
+				*out = append(*out, x)
+			}
+
+			return
+		}
+	}
+
+	b.offerLocked(idx)
+}
 
 // placeLocked records the call of ops on the slot idx, on the connection
 // bound last, under an XID that connection's allocator draws, and encodes its
@@ -78,6 +98,160 @@ type heldRecall struct {
 	args  cb.RecallArgs
 	first time.Duration
 	sent  bool
+}
+
+// carriedCall is one call a session's end left held, kept by the client's
+// limiter: the operation it carries past CB_SEQUENCE and its first
+// sending's reading on the sessions' clock, which its deadline counts from.
+type carriedCall struct {
+	op    cb.Argop
+	first time.Duration
+}
+
+// carryList is the calls a client's ended sessions left held, oldest first,
+// for the client's live back channels to send as new calls. Its mutex is the
+// last lock of all, taken under a channel's: a slot that frees on an answer
+// takes from it there.
+type carryList struct {
+	mu    sync.Mutex
+	calls []carriedCall
+}
+
+// placedCall is one call recorded on a slot under the channel's mutex, for
+// deliver to queue once it is released.
+type placedCall struct {
+	idx int
+	e   *backCall
+	p   backPair
+}
+
+// heldLocked takes the calls of the ended channel that no connection sends,
+// held on their slot or held to be sent again, within their deadline, for
+// the client's next back channel: the session's end leaves no way to retry
+// them over it (RFC 8881 section 2.10.6.2). The caller holds the client's
+// back-channel lock.
+//
+// decision: a call in flight on a connection still bound at the session's
+// end is not carried, since the client may have read it and answer it, and
+// a recall the client answered stays answered. Overturned if a client is
+// seen dropping a recall it read on a session it then destroyed.
+func (b *BackChannel) heldLocked() []carriedCall {
+	b.mu.Lock()
+
+	defer b.mu.Unlock()
+
+	now := b.clk.Elapsed()
+
+	var out []carriedCall
+
+	for i := range b.tab {
+		e := b.tab[i].call
+		if b.tab[i].busy && e != nil && e.c == nil && now-e.first < backCallDeadline {
+			out = append(out, carriedCall{
+				op:    e.op,
+				first: e.first,
+			})
+		}
+	}
+
+	for _, r := range b.overtaken {
+		if !r.sent && now-r.first < backCallDeadline {
+			out = append(out, carriedCall{
+				op:    cb.Argop{Op: cb.OpRecall, Recall: r.args},
+				first: r.first,
+			})
+		}
+	}
+
+	b.overtaken = nil
+
+	return out
+}
+
+// carryOnLocked puts the client's oldest carried call inside its deadline on
+// the free slot idx, as a new call with the slot's own sequence ID that keeps
+// its first sending's reading, so its deadline still counts from it, and
+// drops the carried calls past theirs (RFC 24 section 5.1). It reports
+// whether it took the slot: x is the call placed, for the caller to deliver
+// with the mutex released, or holds none when its encoding failed, which gave
+// the slot back. The caller holds the channel's mutex.
+func (b *BackChannel) carryOnLocked(idx int) (x placedCall, took bool) {
+	if b.carry == nil {
+		return placedCall{}, false
+	}
+
+	now := b.clk.Elapsed()
+
+	b.carry.mu.Lock()
+
+	b.carry.calls = slices.DeleteFunc(b.carry.calls, func(c carriedCall) bool {
+		return now-c.first >= backCallDeadline
+	})
+
+	if len(b.carry.calls) == 0 {
+		b.carry.mu.Unlock()
+
+		return placedCall{}, false
+	}
+
+	c := b.carry.calls[0]
+	b.carry.calls = slices.Delete(b.carry.calls, 0, 1)
+
+	b.carry.mu.Unlock()
+
+	e, p, err := b.placeLocked(idx, []cb.Argop{c.op})
+	if err != nil {
+		return placedCall{}, true
+	}
+
+	e.first = c.first
+
+	return placedCall{
+		idx: idx,
+		e:   e,
+		p:   p,
+	}, true
+}
+
+// sendCarried sends the client's carried calls, oldest first, each on a slot
+// free now, never waiting for one: a slot taken with none left to carry goes
+// back. A silent channel, or one with no connection bound, sends none. The
+// caller holds the client's back-channel lock.
+func (b *BackChannel) sendCarried() {
+	b.mu.Lock()
+
+	if b.silentLocked() || len(b.conns) == 0 {
+		b.mu.Unlock()
+
+		return
+	}
+
+	var out []placedCall
+
+	for {
+		idx, ok := b.takeLocked()
+		if !ok {
+			break
+		}
+
+		x, took := b.carryOnLocked(idx)
+		if !took {
+			b.offerLocked(idx)
+
+			break
+		}
+
+		if x.e != nil {
+			out = append(out, x)
+		}
+	}
+
+	b.mu.Unlock()
+
+	for _, x := range out {
+		// As a bind's re-send: the outcome is the connection's own.
+		_ = b.deliver(x.idx, x.e, x.p)
+	}
 }
 
 // holdOvertakenLocked holds the recall of e when the client's result for it,

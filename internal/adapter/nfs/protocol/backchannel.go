@@ -347,21 +347,27 @@ func (b *BackChannel) offerLocked(idx int) {
 }
 
 // retargetLocked takes the highest slot ID the client's answer allows and
-// gives the parked slots it lets back: a client that lowers its target stops
-// the slots above it being sent on, and one that raises it again lets the
-// calls waiting for a slot take them.
-func (b *BackChannel) retargetLocked(target uint32) {
+// gives the parked slots it lets back, each as giveLocked does, a carried
+// call placed on one added to out: a client that lowers its target stops the
+// slots above it being sent on, and one that raises it again lets the calls
+// waiting for a slot take them.
+func (b *BackChannel) retargetLocked(target uint32, out *[]placedCall) {
 	b.target = target
 
-	for i := 0; i < len(b.parked); i++ {
-		if b.parked[i] > int(target) {
-			continue
+	var back []int
+
+	b.parked = slices.DeleteFunc(b.parked, func(idx int) bool {
+		if idx > int(target) {
+			return false
 		}
 
-		b.free <- b.parked[i]
+		back = append(back, idx)
 
-		b.parked = append(b.parked[:i], b.parked[i+1:]...)
-		i--
+		return true
+	})
+
+	for _, idx := range back {
+		b.giveLocked(idx, out)
 	}
 }
 
@@ -603,13 +609,27 @@ func (b *BackChannel) PathDown() bool {
 func (b *BackChannel) Reply(c *core.Conn, r wire.Reply) bool {
 	b.mu.Lock()
 
-	defer b.mu.Unlock()
+	found, out := b.replyLocked(c, r)
 
+	b.mu.Unlock()
+
+	for _, x := range out {
+		// As a bind's re-send: the outcome is the connection's own.
+		_ = b.deliver(x.idx, x.e, x.p)
+	}
+
+	return found
+}
+
+// replyLocked is Reply with the channel's mutex held: each slot the answer
+// frees goes to a carried call first, answered in out for Reply to deliver
+// once the mutex is released.
+func (b *BackChannel) replyLocked(c *core.Conn, r wire.Reply) (found bool, out []placedCall) {
 	idx := slices.IndexFunc(b.tab, func(s backSlot) bool {
 		return s.busy && s.call != nil && s.call.c == c && s.call.xid == r.XID
 	})
 	if idx < 0 {
-		return false
+		return false, nil
 	}
 
 	e := b.tab[idx].call
@@ -623,19 +643,19 @@ func (b *BackChannel) Reply(c *core.Conn, r wire.Reply) bool {
 		b.refusals++
 
 		b.tab[idx].busy, b.tab[idx].call = false, nil
-		b.offerLocked(idx)
+		b.giveLocked(idx, &out)
 		b.wakeLocked()
 
-		return true
+		return true, out
 	}
 
 	var res cb.CompoundRes
 	if _, err := res.DecodeWire(r.Body, cb.Vers); err != nil {
-		return false
+		return false, nil
 	}
 
 	if len(res.Res) < 1 || res.Res[0].Op != cb.OpSequence {
-		return false
+		return false, nil
 	}
 
 	seq := res.Res[0].Sequence
@@ -646,7 +666,7 @@ func (b *BackChannel) Reply(c *core.Conn, r wire.Reply) bool {
 			seq.Ok.SequenceID != e.seq {
 			// The reply names another call, not this one: dropped whole,
 			// and the answer this call waits for can still come.
-			return false
+			return false, nil
 		}
 
 		e.w.forget(e.xid)
@@ -656,13 +676,13 @@ func (b *BackChannel) Reply(c *core.Conn, r wire.Reply) bool {
 		// The answer itself allows the next use of the slot: the target it
 		// names and the sequence ID one past the call it answers
 		// (RFC 8881 section 20.9).
-		b.retargetLocked(seq.Ok.TargetHighest)
+		b.retargetLocked(seq.Ok.TargetHighest, &out)
 		b.holdOvertakenLocked(e, res.Res[1:])
 		b.tab[idx].seq++
 		b.tab[idx].busy, b.tab[idx].call = false, nil
-		b.offerLocked(idx)
+		b.giveLocked(idx, &out)
 
-		return true
+		return true, out
 	case seq.Status == wire.NFS4ErrBadSlot, seq.Status == wire.NFS4ErrSeqMisordered:
 		// The client refuses the slot's use: retired, never sent on again,
 		// so the two sides cannot disagree on where its sequence stands
@@ -673,7 +693,7 @@ func (b *BackChannel) Reply(c *core.Conn, r wire.Reply) bool {
 		b.tab[idx].busy, b.tab[idx].call, b.tab[idx].retired = false, nil, true
 		b.wakeLocked()
 
-		return true
+		return true, out
 	case seq.Status == wire.NFS4ErrRetryUncachedRep && e.resent:
 		// A re-sent call the client answers with the answer of the one
 		// before it: the slot advances as the answer it names would have
@@ -683,9 +703,9 @@ func (b *BackChannel) Reply(c *core.Conn, r wire.Reply) bool {
 		b.refusals = 0
 		b.tab[idx].seq++
 		b.tab[idx].busy, b.tab[idx].call = false, nil
-		b.offerLocked(idx)
+		b.giveLocked(idx, &out)
 
-		return true
+		return true, out
 	default:
 		// Any other status carries no result: the call is freed with its
 		// sequence ID unchanged, and the client's next use of the slot
@@ -695,9 +715,9 @@ func (b *BackChannel) Reply(c *core.Conn, r wire.Reply) bool {
 
 		b.refusals = 0
 		b.tab[idx].busy, b.tab[idx].call = false, nil
-		b.offerLocked(idx)
+		b.giveLocked(idx, &out)
 
-		return true
+		return true, out
 	}
 }
 

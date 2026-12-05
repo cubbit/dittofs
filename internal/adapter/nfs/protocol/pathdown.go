@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -83,7 +84,10 @@ func (s *Sessions) unbound(ch *BackChannel, c *core.Conn) *Session {
 // Destroy ends the session id names as End does, for DESTROY_SESSION, and
 // where it was not the client's last on this node and held the client's only
 // bound back channel, marks the channel down. The last session's end makes
-// no mark: its handler disconnects the client instead.
+// no mark: its handler disconnects the client instead. The calls the session
+// held go to the client's limiter, sent at once on the client's latest live
+// back channel, or as a live channel's slots free, or by the sweep once one is
+// bound.
 func (s *Sessions) Destroy(ctx context.Context, id SessionID) (last bool) {
 	s.mu.Lock()
 	sess, ok := s.sessions[id]
@@ -100,11 +104,77 @@ func (s *Sessions) Destroy(ctx context.Context, id SessionID) (last bool) {
 	bound := sess.Back != nil && sess.Back.Conns() > 0
 
 	last = s.End(id)
+
+	if sess.Back != nil {
+		s.carryLocked(sess.Client, sess.lim, sess.Back)
+	}
+
 	if !last && bound && s.down != nil {
 		s.downLocked(ctx, sess.Client, sess.lim)
 	}
 
 	return last
+}
+
+// carryLocked keeps the calls the ended channel held on lim, the
+// client's limiter, oldest first, then sends what lim carries. The caller
+// holds the client's back-channel lock.
+//
+// decision: the limiter carries at most as many calls as the ended channel
+// had slots, the bound on one channel's calls, dropping the oldest past it,
+// and keeps them past the session that held them, until each one's deadline
+// or the client's end. Overturned if a client is seen ending sessions faster
+// than its calls' deadline with more calls held than one channel's slots.
+func (s *Sessions) carryLocked(cl vfs.ClientID, lim *limiter, ended *BackChannel) {
+	held := ended.heldLocked()
+
+	lim.carried.mu.Lock()
+
+	lim.carried.calls = append(lim.carried.calls, held...)
+	slices.SortStableFunc(lim.carried.calls, func(x, y carriedCall) int {
+		return cmp.Compare(x.first, y.first)
+	})
+
+	if over := len(lim.carried.calls) - len(ended.tab); over > 0 {
+		lim.carried.calls = slices.Delete(lim.carried.calls, 0, over)
+	}
+
+	lim.carried.mu.Unlock()
+
+	s.sendCarriedLocked(cl, lim)
+}
+
+// sendCarriedLocked sends the calls lim carries on the latest live back
+// channel of client cl, if any, as new calls on its free slots; those past
+// their deadline are dropped as they come to be sent. The caller holds the
+// client's back-channel lock.
+//
+// decision: a carried call is sent by the session's end, where another back
+// channel of the client is live, by a slot of a live channel freeing, and
+// otherwise by the first sweep after a bind, never by the bind itself:
+// CREATE_SESSION binds its back channel before the client reads the reply
+// naming the session, so a call queued then names a session the client does
+// not know yet. That window is narrowed, not closed: a sweep that runs
+// between the CREATE_SESSION's bind and the client's read of its reply, while
+// its Connect runs, sends the call into it all the same. Nor is the sweep's
+// period a hard bound on the wait, since the sweep skips a client whose bind
+// holds its back-channel lock, so the wait can run to two periods, 10 s, or
+// more. That a client answers such a call NFS4ERR_BADSESSION and loses the
+// recall is taken from memory of the Linux server and client, not verified.
+// Overturned if a client is seen losing a recall so: the first SEQUENCE on
+// the new session would then send the carried calls instead.
+func (s *Sessions) sendCarriedLocked(cl vfs.ClientID, lim *limiter) {
+	lim.carried.mu.Lock()
+	n := len(lim.carried.calls)
+	lim.carried.mu.Unlock()
+
+	if n == 0 {
+		return
+	}
+
+	if b := s.Latest(cl); b != nil {
+		b.sendCarried()
+	}
 }
 
 // downLocked marks the back channel of client cl, whose limiter is lim,

@@ -468,6 +468,7 @@ func (s *Sessions) Create(cl vfs.ClientID, sp Spec) (*Session, error) {
 
 	if sess.Back != nil {
 		sess.Back.cl = &lim.back
+		sess.Back.carry = &lim.carried
 	}
 
 	return sess, nil
