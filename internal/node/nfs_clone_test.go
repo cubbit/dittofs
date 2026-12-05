@@ -1044,6 +1044,14 @@ func TestNFSCloneLargeCopyUnderAWriterIsCutByItsDeadline(t *testing.T) {
 	s.wantPattern(t, 2, dst, copyLargeSize-1<<20, 1<<20, 'C', "the destination's last bytes")
 }
 
+// decision: no row here clones a source with a Lost run. The composed node's
+// seams cannot make one: a failed window drops a pending write whole, and a
+// torn record loses nothing. The engine's
+// TestAnUncarvedSourceRunReadsLostInTheDestination clones a Lost run and
+// reads it as ErrLost in the destination, never zeros, and the adapters'
+// read tests answer ErrLost as a short read or NFS4ERR_IO. Add the row here
+// once a fault seam can report a synced loss of a pending write.
+
 // RFC 21 section 13's "copy and clone": a crash mid-clone leaves the
 // destination all old or all new, equal to the source at the clone's point,
 // never a mix.
