@@ -21,7 +21,10 @@ import (
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
-const cbPathDownClient = 0x1 // SEQ4_STATUS_CB_PATH_DOWN
+const (
+	cbPathDownClient = 0x1   // SEQ4_STATUS_CB_PATH_DOWN
+	backchannelFault = 0x400 // SEQ4_STATUS_BACKCHANNEL_FAULT
+)
 
 // downNode is a callbackNode whose sessions tell the service when a client
 // has no back channel left on the node, over Mutations of Faults of memory:
@@ -1144,6 +1147,91 @@ func TestSilentClientDownsThePath(t *testing.T) {
 	if typ, _, _ := n.offered(n.v4(a, p), "o"); typ != delegateNone {
 		t.Errorf("an OPEN for read of the silent client was offered type %d, "+
 			"want OPEN_DELEGATE_NONE", typ)
+	}
+}
+
+// A silent back channel stays silent: a back bind to it and a BACKCHANNEL_CTL
+// make no Connect, so the path stays down and the session's SEQUENCE answers
+// both SEQ4_STATUS_BACKCHANNEL_FAULT and SEQ4_STATUS_CB_PATH_DOWN, with no
+// second ChannelDown, and an OPEN is offered no delegation; the session's end
+// and a new session with fresh slots clear both, and an OPEN there is offered
+// one (RFC 8881 section 18.46.3; RFC 21 section 3.4).
+func TestSilentRebindStaysDown(t *testing.T) {
+	n := newDownNode(t)
+
+	a := client(t, n.addr)
+	sess := n.session(t, a, nil)
+
+	f := client(t, n.addr)
+	bindOK(t, f, sess, bindFore)
+
+	p := &peer{
+		sess: sess,
+		seq:  1,
+	}
+	if got := p.sequence(t, f); got&backchannelFault != 0 {
+		t.Fatalf("SEQUENCE on a working back channel answered flags %#x, want no fault", got)
+	}
+
+	g, h := n.grant(t, sess, "f")
+	mustRecall(t, n.last(t), g, h)
+	readCall(t, a)
+
+	n.tick(t, callDeadline+protocol.SweepPeriod)
+
+	from := len(n.rec.Calls())
+
+	bindOK(t, client(t, n.addr), sess, bindBack)
+
+	args := words(cbProgram, 1, flavourNone)
+	wantCompound(t, "BACKCHANNEL_CTL", f, endingCall(sess, p.seq, opBackchannelCtl, args), 0, 2)
+	p.seq++
+
+	for _, m := range n.rec.Calls()[from:] {
+		if m.Op == vfs.OpConnect {
+			t.Errorf("a bind to the silent channel made the calls %+v, want no Connect",
+				n.rec.Calls()[from:])
+
+			break
+		}
+	}
+
+	const both = backchannelFault | cbPathDownClient
+	if got := p.sequence(t, f); got&both != both {
+		t.Errorf("SEQUENCE on the silent session answered flags %#x, want %#x set", got, both)
+	}
+
+	cl := n.v4(f, p)
+	if typ, _, _ := n.offered(cl, "silent"); typ != delegateNone {
+		t.Errorf("an OPEN for read on the silent session was offered type %d, "+
+			"want OPEN_DELEGATE_NONE", typ)
+	}
+
+	p.seq = cl.seq
+
+	// The sweep unbinds the rebound connection again, but the client is
+	// marked down already: no second ChannelDown.
+	n.tick(t, protocol.SweepPeriod)
+
+	if d := downs(n.rec); len(d) != 1 {
+		t.Errorf("the sweep after the rebind left the ChannelDowns %+v, want one", d)
+	}
+
+	wantCompound(t, "DESTROY_SESSION", f, loneCall(opDestroySession, sess.ID[:]), 0, 1)
+
+	c := client(t, n.addr)
+	fresh := &peer{
+		sess: n.session(t, c, sess),
+		seq:  1,
+	}
+
+	if got := fresh.sequence(t, c); got&both != 0 {
+		t.Errorf("SEQUENCE on the new session answered flags %#x, want neither of %#x", got, both)
+	}
+
+	if typ, _, _ := n.offered(n.v4(c, fresh), "fresh"); typ != delegateRead {
+		t.Errorf("an OPEN for read on the new session was offered type %d, want a read delegation",
+			typ)
 	}
 }
 

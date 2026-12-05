@@ -117,11 +117,15 @@ func NewBackChannel(
 }
 
 // Bind makes c, whose connection state is w, the connection the channel's
-// calls go on, moving it to the end when it was bound already, and reports
-// whether it did: a list its connection's close already took binds nothing,
-// since that connection's cleanup is not about to unbind what it serves, and
-// neither does a channel whose session has ended, since its end released
-// every connection already (RFC 20 section 3.2).
+// calls go on, moving it to the end when it was bound already. A list its
+// connection's close already took binds nothing, since that connection's
+// cleanup is not about to unbind what it serves, and neither does a channel
+// whose session has ended, since its end released every connection already
+// (RFC 20 section 3.2): both answer ErrBindClosed. A silent channel binds c
+// and answers ErrChannelSilent, on which the handler skips Connect's
+// registration, so the client's path stays down until a back channel is
+// available, the session's SEQUENCE having the client destroy it (RFC 8881
+// section 18.46.3).
 //
 // The client's back-channel lock comes first, which a closing connection's
 // cleanup takes too, so a bind never lands on a pair being unbound: the
@@ -130,7 +134,9 @@ func NewBackChannel(
 // hold and a re-binding takes no second one; the calls the channel holds
 // from a connection that closed are dropped past their deadline and queued
 // on c once the channel's mutex is released, under an XID w issues, so a
-// new call can queue on c ahead of them, on another slot.
+// new call can queue on c ahead of them, on another slot. A silent channel
+// queues none: an answer to one would end its silence, so its held calls
+// wait for the sweep to drop them at their deadline.
 //
 // decision: under SP4_NONE whoever knows a session's ID can bind a
 // connection to its back channel and so receive its recalls, since the
@@ -147,7 +153,7 @@ func NewBackChannel(
 // that client waits for the mark and its own Connect then clears it; only
 // that client's binds wait. Overturned if a bind is seen waiting on a slow
 // ChannelDown in a profile.
-func (b *BackChannel) Bind(c *core.Conn, w *Bound) bool {
+func (b *BackChannel) Bind(c *core.Conn, w *Bound) error {
 	b.cl.Lock()
 
 	defer b.cl.Unlock()
@@ -157,7 +163,7 @@ func (b *BackChannel) Bind(c *core.Conn, w *Bound) bool {
 	if w.closed {
 		w.mu.Unlock()
 
-		return false
+		return ErrBindClosed
 	}
 
 	b.mu.Lock()
@@ -166,7 +172,7 @@ func (b *BackChannel) Bind(c *core.Conn, w *Bound) bool {
 		b.mu.Unlock()
 		w.mu.Unlock()
 
-		return false
+		return ErrBindClosed
 	}
 
 	if i := slices.IndexFunc(b.conns, isPair(c)); i >= 0 {
@@ -187,7 +193,12 @@ func (b *BackChannel) Bind(c *core.Conn, w *Bound) bool {
 
 	p := b.conns[len(b.conns)-1]
 
-	msgs := b.resendLocked(held, p)
+	silent := b.silentLocked()
+
+	var msgs [][]byte
+	if !silent {
+		msgs = b.resendLocked(held, p)
+	}
 
 	b.mu.Unlock()
 
@@ -199,7 +210,11 @@ func (b *BackChannel) Bind(c *core.Conn, w *Bound) bool {
 		_ = p.c.Send(cbHead{}, &resources.Buf{B: m}, 0)
 	}
 
-	return true
+	if silent {
+		return ErrChannelSilent
+	}
+
+	return nil
 }
 
 // Unbind forgets c, keeping every call it carries held: its arguments, its
@@ -209,10 +224,10 @@ func (b *BackChannel) Bind(c *core.Conn, w *Bound) bool {
 // is released with no lock held, the calls past their deadline are dropped
 // with their slot retired, and each call still held is queued on the
 // connection bound last among those left once the channel's mutex is
-// released, so a new call can queue there ahead of it, on another slot. It
-// holds the client's
-// back-channel lock throughout, as Bind does, so a bind of the client
-// waits for it to complete.
+// released, so a new call can queue there ahead of it, on another slot; on a
+// silent channel none is queued, as Bind queues none there. It holds the
+// client's back-channel lock throughout, as Bind does, so a bind of the
+// client waits for it to complete.
 //
 // decision: a call goes on the connection bound last that is still live, so
 // the client's latest bind wins on this node. Overturned if a client is seen
@@ -257,7 +272,7 @@ func (b *BackChannel) unbindLocked(c *core.Conn) (last bool) {
 
 	var p backPair
 
-	if len(b.conns) > 0 {
+	if len(b.conns) > 0 && !b.silentLocked() {
 		p = b.conns[len(b.conns)-1]
 		msgs = b.resendLocked(held, p)
 	}

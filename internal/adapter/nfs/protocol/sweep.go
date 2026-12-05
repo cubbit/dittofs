@@ -122,7 +122,9 @@ func (s *Sessions) tick(ctx context.Context) {
 		}
 
 		for _, b := range c.backs {
-			if b.sweepLocked() {
+			// A client marked already, whose silent channel a bind gave a
+			// connection again, owes no second ChannelDown.
+			if b.sweepLocked() && !c.lim.marked.Load() {
 				c.lim.owed = true
 			}
 		}
