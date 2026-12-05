@@ -16,6 +16,7 @@ import (
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/durability"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/platform/platformtest"
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
@@ -610,6 +611,14 @@ func (f *Fixture) Shutdown() {
 	f.J = nil
 }
 
+// FailedWindows returns the segments the process's registry names as failed
+// windows of this fixture's journal: what the next open in this process will
+// spare, and what a crash with ForgettingRegistry drops.
+func (f *Fixture) FailedWindows() ([]journal.SegmentID, error) {
+	f.tb.Helper()
+	return durability.FailedWindowsFor(f.Dir, f.id)
+}
+
 // TryCrash is Crash returning the seam's refusal, or Open's error, instead
 // of failing the test: after an error the journal is shut, J is nil, until a
 // later open succeeds. It is for a check that holds a call of the open after
@@ -622,6 +631,13 @@ func (f *Fixture) TryCrash(opts ...kit.CrashOption) error {
 		return err
 	}
 	f.dropDead()
+	// The old journal is closed and joined, so nothing of it can write the
+	// registry after the drop: the reopen starts as a new process would.
+	if kit.ForgetsRegistry(opts) {
+		if err := durability.ForgetProcess(f.Dir, f.id); err != nil {
+			return err
+		}
+	}
 	return f.tryOpen(f.id, true)
 }
 

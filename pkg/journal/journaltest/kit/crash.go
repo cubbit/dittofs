@@ -15,14 +15,15 @@ import (
 type CrashOption func(*crashConfig)
 
 type crashConfig struct {
-	torn      bool
-	tornBytes int
-	tornName  string // TornIn: the only file Torn picks from
-	tornEnd   bool   // TornEnd: tornBytes counts from the end of the write
-	reordered bool
-	seed      uint64
-	keeping   bool
-	mask      uint64
+	torn               bool
+	tornBytes          int
+	tornName           string // TornIn: the only file Torn picks from
+	tornEnd            bool   // TornEnd: tornBytes counts from the end of the write
+	reordered          bool
+	seed               uint64
+	keeping            bool
+	mask               uint64
+	forgettingRegistry bool
 }
 
 // ErrCrashRefused is wrapped by the error of a Crash refused for its options:
@@ -101,6 +102,29 @@ func Reordered(seed uint64) CrashOption {
 	return func(c *crashConfig) {
 		c.reordered, c.seed = true, seed
 	}
+}
+
+// ForgettingRegistry makes the crash the last act of the process it ends:
+// the fixture drops the journal's per-process registry state — the failed
+// list, the failed windows, the generation, the claims and the deferred
+// losses — before it opens the journal again, as a new process would find
+// it. It is for a check of what the next open decides from the bytes alone.
+// Crash and TryCrash apply it: they close the old journal, so nothing of it
+// can write the registry after the drop. CrashInFlight does not, since the
+// journal it abandons leaves goroutines that can.
+func ForgettingRegistry() CrashOption {
+	return func(c *crashConfig) { c.forgettingRegistry = true }
+}
+
+// ForgetsRegistry reports whether opts include ForgettingRegistry. The
+// fixture reads it, since the registry key is the directory and the journal
+// identity, which the seam does not hold.
+func ForgetsRegistry(opts []CrashOption) bool {
+	var cfg crashConfig
+	for _, o := range opts {
+		o(&cfg)
+	}
+	return cfg.forgettingRegistry
 }
 
 // Crash simulates a power loss: it closes every open file, puts every file
