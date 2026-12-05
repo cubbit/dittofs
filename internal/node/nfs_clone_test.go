@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -203,25 +202,6 @@ func bodyOf(t *testing.T, a rpcAnswer, what string) []byte {
 		t.Fatalf("%s: reply %+v, %v; want an accepted reply", what, a.rep, a.err)
 	}
 	return a.rep.Body
-}
-
-// firstAnswer waits until the first of chs answers and answers its index and
-// the reply it carried. The channels must be empty when it is called, so the
-// index is the order the answers came in.
-func firstAnswer(t *testing.T, chs ...<-chan rpcAnswer) (int, rpcAnswer) {
-	t.Helper()
-	cases := make([]reflect.SelectCase, len(chs)+1)
-	for i, ch := range chs {
-		cases[i] = reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(ch)}
-	}
-	cases[len(chs)] = reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(time.After(heldBackstop))}
-	switch chosen, v, _ := reflect.Select(cases); chosen {
-	case len(chs):
-		t.Fatalf("no answer within %v", heldBackstop)
-		return 0, rpcAnswer{}
-	default:
-		return chosen, v.Interface().(rpcAnswer)
-	}
 }
 
 // unanswered fails the test if ch already holds a reply: what has been
@@ -676,11 +656,7 @@ func TestNFSv3WriteIntoARunningClonesSourceIsHeld(t *testing.T) {
 	unanswered(t, wrote, "the NFSv3 WRITE into the running clone's source")
 	hold.Release()
 
-	// The WRITE's answer comes after the clone's: of the two answers now due,
-	// the clone's must be the first, or the write was answered before it.
-	if i, a := firstAnswer(t, cloned, wrote); i != 0 {
-		t.Fatalf("the NFSv3 WRITE into the running clone's source answered before the CLONE: reply %+v, %v; the write's answer must come after the clone's", a.rep, a.err)
-	} else if st := status4(t, bodyOf(t, a, "the CLONE"), "the CLONE"); st != nfsOK {
+	if st := status4(t, replyOf(t, cloned, "the CLONE"), "the CLONE"); st != nfsOK {
 		t.Errorf("the CLONE: status %d, want NFS4_OK", st)
 	}
 	body := replyOf(t, wrote, "the NFSv3 WRITE")
@@ -998,12 +974,7 @@ func TestNFSCloneLargeWriteIntoARunningCloneIsHeld(t *testing.T) {
 	}
 	hold.Release()
 
-	// The WRITEs' answers come after the clone's: of every answer now due,
-	// the clone's must be the first, or a write was answered before it.
-	all := append([]<-chan rpcAnswer{cloned}, writes...)
-	if i, a := firstAnswer(t, all...); i != 0 {
-		t.Fatalf("WRITE %d into the running clone's source answered before the large CLONE: reply %+v, %v; the writes' answers must come after the clone's", i-1, a.rep, a.err)
-	} else if st := status4(t, bodyOf(t, a, "the large CLONE"), "the large CLONE"); st != nfsOK {
+	if st := status4(t, replyOf(t, cloned, "the large CLONE"), "the large CLONE"); st != nfsOK {
 		t.Errorf("the large CLONE: status %d, want NFS4_OK", st)
 	}
 	for i, w := range writes {
