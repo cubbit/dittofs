@@ -222,13 +222,16 @@ func buildConstraint(f *ast.File) constraint.Expr {
 }
 
 // goTestCells reads each unit's go test commands that run without -race in
-// the pr or merge tier, so a gate is enforced on the change that adds it, not
-// first by a nightly run. A sh: command is not read, so a test it alone runs
-// counts as unenforced.
+// the pr or merge tier, and in the nightly tier on the dedicated host where
+// RFC 29 §4.10 places the gates that skip under -race and -short, so a gate
+// is enforced on the change that adds it, or nightly for one too costly for a
+// change. A sh: command is not read, so a test it alone runs counts as
+// unenforced.
 func goTestCells(units []*Suite) []goTestCell {
 	var out []goTestCell
 	for _, u := range units {
-		if u.Tier != "pr" && u.Tier != "merge" {
+		dedicated := u.Tier == "nightly" && slices.Contains(u.Needs, "host:dedicated")
+		if u.Tier != "pr" && u.Tier != "merge" && !dedicated {
 			continue
 		}
 		for _, c := range u.Cmd {
@@ -416,5 +419,11 @@ func TestUnenforced(t *testing.T) {
 		if got != c.want {
 			t.Errorf("%s: %q enforced %t, want %t", c.name, c.line, got, c.want)
 		}
+	}
+	// A nightly cell on the dedicated host enforces a gate too costly for a
+	// change, as RFC 29 section 4.10 places the gates that skip under -race.
+	u := &Suite{Name: "s", Tier: "nightly", Needs: []string{"host:dedicated"}, Cmd: Commands{{Line: "go test ./pkg/x/"}}}
+	if got := len(unenforced([]raceSkip{skip}, goTestCells([]*Suite{u}))) == 0; !got {
+		t.Errorf("a nightly cell on the dedicated host does not enforce a gate")
 	}
 }

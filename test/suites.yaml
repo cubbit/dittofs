@@ -156,6 +156,17 @@ suites:
       nfs-pipeline-bench:
         cmd: go test -timeout=5m -run=^$ -bench=^BenchmarkPipeline$ -benchtime=1000x ./internal/adapter/nfs/
         format: exit
+      # The large clone and copy steps: 512 MiB and 4 GiB through the journal,
+      # which skip under -race and -short, so they never share unit's raced run.
+      # They run without -race and nightly, on the dedicated host.
+      # decision: disk:12 is the ceiling a 4 GiB copy's source and destination,
+      # the 512 MiB clone's two and the journal's room need; it is provisional,
+      # measured on this cell's first nights. host:dedicated places the cell on
+      # the team's test box, since disk:12 alone is under a hosted runner's disk.
+      node-clone:
+        cmd: go test -timeout=30m -run ^TestNFSCloneLarge ./internal/node/
+        tier: nightly
+        needs: [disk:12, host:dedicated]
       # The carver's allocation counts, which skip under -race: every test named TestAllocs under
       # pkg/carver and in internal/blake3, its hasher, so a new count joins by its name.
       carver-allocs:
