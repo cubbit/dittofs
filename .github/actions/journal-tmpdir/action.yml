@@ -15,7 +15,19 @@ runs:
         img="$RUNNER_TEMP/journal.img"
         truncate -s 12G "$img"
         mkfs.ext4 -q -F "$img"
+        # The loop device reads and writes the image with direct I/O. A
+        # buffered loop device turns every flush of the ext4 inside it into
+        # an fsync of the whole image file, which writes back every dirty
+        # page the other test packages left in it: under the unit suite's
+        # load one test's fsync then waits tens of seconds, and a node's
+        # 8 s call bound or 30 s stop bound runs out. With direct I/O the
+        # writes reach the disk as they are made and a flush has little to
+        # write.
+        dev=$(sudo losetup --direct-io=on --find --show "$img")
+        if [ "$(cat "/sys/block/${dev#/dev/}/loop/dio")" != 1 ]; then
+          echo "::warning::$dev runs without direct I/O: fsyncs under /j may stall under load"
+        fi
         sudo mkdir -p /j
-        sudo mount -o loop "$img" /j
+        sudo mount "$dev" /j
         sudo chown "$(id -u):$(id -g)" /j
         echo "TMPDIR=/j" >> "$GITHUB_ENV"
