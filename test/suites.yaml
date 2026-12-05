@@ -754,8 +754,11 @@ suites:
     tests: test/nfs-mount/cthon04/tests.txt   # each program on its own, with its command line
     cmd: "{test-args}"
     dir: "{tools}/cthon04"
+    # decision: badger is here though the mount suites run the production profile, badger-s3,
+    # alone: the server dt starts serves no S3 profile yet, so badger is the one profile a cell
+    # can run on. Drop badger once a badger-s3 cell runs.
     matrix:
-      profile: [badger-s3]
+      profile: [badger, badger-s3]
       mount-options:
         - default: ""                   # none: the kernel negotiates NFSv4.2 against DittoFS
         - v3: vers=3,tcp,mountproto=tcp
@@ -766,6 +769,7 @@ suites:
     fixture:
       profile: "{profile}"
       nfs: { options: "{mount-options}" }    # mounted at {mount}, at the version vers= gives
+      squash: none                      # root keeps its privileges, so dt can make the share root writable for self
       users: [self]
       client: namespace
       rpcbind: host
@@ -778,8 +782,11 @@ suites:
     tests: test/nfs-mount/nfstest/tests.txt   # the modules, each with the sets it runs on
     # nfstest mounts by itself, at the version it's told, so a set gives its flags.
     cmd: "{tools}/nfstest/bin/nfstest_{test} --server {server} --port {nfs-port} --export /export --nfsversion {nfs} --mtpoint /tmp/dittofs-test --mtopts {mtopts} --rmtraces --notty {test-args}"
+    # decision: badger is here though the mount suites run the production profile, badger-s3,
+    # alone: the server dt starts serves no S3 profile yet, so badger is the one profile a cell
+    # can run on. Drop badger once a badger-s3 cell runs.
     matrix:
-      profile: [badger-s3]
+      profile: [badger, badger-s3]
       mount-options:
         - default: { nfs: "4.2", mtopts: hard }
         - v3: { nfs: "3", mtopts: "hard,tcp,mountproto=tcp" }

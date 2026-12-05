@@ -73,6 +73,18 @@ func (s *Server) mountShare(ctx context.Context, server string, nfs registry.NFS
 		return fmt.Errorf("%s is mounted with vers=%s, not vers=%s", s.mount, versOf(opts), want)
 	}
 	_, _ = fmt.Fprintf(s.out, "[dt] fixture: NFS vers=%s mounted at %s\n", versOf(opts), s.mount)
+	// A suite that runs as the ordinary user dt runs as writes at the share's
+	// root, which a new share leaves owned by nobody, so the user can't. Make
+	// it world-writable, as knfsd's export directory is. The chmod must run as
+	// a privileged caller, so such a fixture's share squashes nobody; a share
+	// that squashes root refuses it and the fixture stops here.
+	if slices.Contains(s.f.Users, "self") {
+		argv := s.root("chmod", "0777", s.mount)
+		_, _ = fmt.Fprintf(s.out, "[dt] fixture: $ %s\n", strings.Join(argv, " "))
+		if err := runFor(ctx, 0, argv); err != nil {
+			return fmt.Errorf("making the share's root writable at %s: %w", s.mount, err)
+		}
+	}
 	return nil
 }
 
