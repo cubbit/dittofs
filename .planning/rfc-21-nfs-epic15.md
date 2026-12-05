@@ -282,8 +282,9 @@ RFC 13 Appendix B's `connection_limit` (the node's, on `develop`).
   `kerberos` option, an option with its own command.
 - **D7, `pynfs`'s Kerberos cell.** An option with its own command, `nfs4.0` with `--security krb5`
   and `all gss`, on a fixture with `kerberos: true`. dt's KDC holds the `nfs/` principal of
-  `{server}` beside the `cifs/` one, the node reads the keytab through its bootstrap, as
-  `e2e/kerberos` already does, and dt puts `{user}`'s ticket in a credential cache pynfs reads
+  `{server}` beside the `cifs/` one, the node takes the keytab as the `identity.keytab` setting
+  through the API's `SetKeytab`, as `e2e/kerberos` already does, not through its bootstrap,
+  which has no keytab key, and dt puts `{user}`'s ticket in a credential cache pynfs reads
   through `KRB5CCNAME`, with `KRB5_CONFIG` naming `{krb5-conf}`, since pynfs runs on the host, not in
   an image. pynfs is built with Python's `gssapi` package, which its RPCSEC_GSS client imports.
   `NotSetUp`'s `decision:` is narrowed to what is left. Prior art: pynfs's `--security krb5` uses the
@@ -533,8 +534,8 @@ docs/internals/rfcs/rfc-21-nfs.md            T15.7, T15.8          §13's suites
 - **Deliverables:**
   - dt's Kerberos fixture for NFS (D7), the first caller of `startKDC` on the node's path, which
     nothing calls on `develop`: `NotSetUp` stops refusing Kerberos without SMB on Linux; the
-    KDC holds `nfs/{server}`; the node's bootstrap names its keytab; `{user}`'s ticket in a cache
-    the cell's command reads. Consumed by this cell.
+    KDC holds `nfs/{server}`; the node takes its keytab through the API's `SetKeytab`;
+    `{user}`'s ticket in a cache the cell's command reads. Consumed by this cell.
   - `flake.nix`: pynfs built with `gssapi`.
   - A `pynfs` option, `nfs4.0` with `--security krb5` and `all gss`, `kerberos: true`, on `badger`;
     its entries in `known.yaml`: the minor-0 skips of `GSS*` and `SEC7` no longer apply to it, and

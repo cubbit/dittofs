@@ -37,13 +37,13 @@ const (
 const stopGrace = 10 * time.Second
 
 // Server is a DittoFS fixture: the dfs it started, the API client signed in
-// as its administrator, the share it mounts, over NFS or SMB, and the
-// namespaced clients it mounts it from.
+// as its administrator, the share it mounts, over NFS or SMB, the
+// namespaced clients it mounts it from, and its KDC.
 //
-// decision: the SMB mount, the KDC and the S3 bucket stay on Server, though
-// no fixture reaches them yet (Unserved), because a fixture serving a
-// protocol through the node reuses them. Delete them if that fixture lands
-// without them.
+// decision: the SMB mount and the S3 bucket stay on Server, though no
+// fixture reaches them yet (Unserved), because a fixture serving a protocol
+// through the node reuses them. Delete them if that fixture lands without
+// them.
 type Server struct {
 	f       registry.Fixture
 	data    string
@@ -53,6 +53,7 @@ type Server struct {
 	smbPort int       // 0 when the fixture serves no SMB
 	mount   string    // {mount}, once the fixture makes it
 	clients *clients  // its namespaced clients, when it has them
+	kdc     *kdc      // its KDC, when it has Kerberos
 	out     io.Writer // dt's lines on the setup and the teardown
 
 	bin          string            // the directory holding dfs

@@ -31,12 +31,32 @@ pynfs is a suite of `test/suites.yaml`, and `dt` runs it: it builds pynfs from
 it with `--xml`, and grades each test against `known.yaml`.
 
 ```bash
-test/harness/bin/dt run pynfs/badger-s3/1     # NFSv4.1 on badger-s3
-test/harness/bin/dt run pynfs                 # both minor versions
-test/harness/bin/dtc run pynfs                # in the Linux dev container
+test/harness/bin/dt run pynfs/badger/0        # the nfs4.0 tree on badger
+test/harness/bin/dt run pynfs/badger/1        # the nfs4.1 tree at minor version 1
+test/harness/bin/dt run pynfs/badger          # both minor versions
+test/harness/bin/dtc run pynfs/badger         # in the Linux dev container
+test/harness/bin/dt run pynfs/badger/0 LOCK1  # only the tests named
+test/harness/bin/dt run pynfs --minor-2       # the nfs4.1 tree at minor version 2
+test/harness/bin/dt run pynfs --kerberos      # the nfs4.0 tree over krb5 (Linux, docker)
 ```
 
-`badger-s3` needs Localstack (`dt services up localstack`). Each run writes
+A run that names no tests selects `all`, and the flags `all` leaves out whose
+tests RFC 21 §13 expects to fail: `delegations` and `writedelegations` at minor
+0, less `REBT8`, which needs the server restarted, and `courteous` at minors 1
+and 2. Tests a run names are passed to pynfs as they are.
+
+The `minor-2` option runs the `nfs4.1` tree at minor version 2, where its
+NFSv4.2 tests, `XATT*` and `ALLOC*`, run. The `kerberos` option runs the
+`nfs4.0` tree with `--security krb5`, selecting `all` and `gss`, so the
+RPCSEC_GSS tests (`GSS*`) and `SEC7` run. Its fixture starts a KDC in docker
+that holds the server's `nfs/{server}` principal and `{user}`'s; the node gets
+the keytab through the API, and pynfs reads `{user}`'s ticket from the cache
+`KRB5CCNAME` names, finding the KDC through the `krb5.conf` `KRB5_CONFIG`
+names.
+
+CI runs the `badger` cells, and both options, on pull requests. The `badger-s3` cells keep a
+share's blocks in a remote store, which no node composes yet, so CI skips them
+by name, and they need Localstack (`dt services up localstack`). Each run writes
 `test/harness/results/RUN/`: `summary.json`, the JUnit files, `report.md`, the
 logs, and the cell's directory, with pynfs's `junit.xml` and the server's
 `dfs.log`. `dt report` shows the latest run.
@@ -72,4 +92,13 @@ of DittoFS's alone. Run it with:
 ```bash
 test/harness/bin/dt run pynfs --knfsd                       # Linux, passwordless sudo, the in-kernel nfsd
 gh workflow run tests.yml -f tier=manual -f suite=pynfs     # or from CI, beside DittoFS's own cells
+```
+
+A run's failures and skips that no entry describes are listed from its
+`summary.json`, which is how the planned entries are written:
+
+```bash
+jq -r '.results.tests[] | select(.extra.grade == "new" or .extra.grade == "unexpected_skip"
+  or .extra.grade == "unexpected_pass") | "\(.suite[0:3] | join("/")) \(.name) \(.extra.grade) \(.message // "")"' \
+  test/harness/results/RUN/summary.json
 ```

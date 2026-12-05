@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cubbit/dittofs/test/harness/fixture"
 	"github.com/cubbit/dittofs/test/harness/registry"
 	"github.com/cubbit/dittofs/test/harness/report"
 )
@@ -61,8 +63,8 @@ func fakeTools(t *testing.T, dir string) string {
 		"pjdfstest/share/pjdfstest/tests/chmod/01.t":     test,
 		"pjdfstest/share/pjdfstest/tests/chmod/notes.md": "",
 		"pjdfstest/share/pjdfstest/tests/open/00.t":      test + "exit 1\n",
-		"pynfs/bin/pynfs-4.0":                            "#!/bin/sh\necho \"pynfs-4.0 $1\" >> " + calls + "\n",
-		"pynfs/bin/pynfs-4.1":                            "#!/bin/sh\necho \"pynfs-4.1 $1\" >> " + calls + "\n",
+		"pynfs/bin/pynfs-4.0":                            "#!/bin/sh\necho \"pynfs-4.0 $*\" >> " + calls + "\n",
+		"pynfs/bin/pynfs-4.1":                            "#!/bin/sh\necho \"pynfs-4.1 $*\" >> " + calls + "\n",
 	}
 	for name, body := range files {
 		p := filepath.Join(dir, name)
@@ -266,14 +268,19 @@ func TestToolsCopyCthon04(t *testing.T) {
 }
 
 // The registry's pjdfstest and pynfs cells each name the one tool they use,
-// and pynfs's command runs pynfs-4.{minor} from it.
+// and pynfs's command runs pynfs-4.{minor} from it, selecting all and the
+// flags of the tests RFC 21 §13 expects to fail that its minor's tree holds,
+// or the tests a run names, unchanged. Its minor-2 option runs pynfs-4.1 at
+// minor 2 as minor 1 selects; its Kerberos option runs pynfs-4.0 over krb5
+// selecting all and gss, with KRB5_CONFIG and KRB5CCNAME naming the
+// fixture's krb5.conf and {user}'s ticket cache.
 func TestRegistryNamesItsTools(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the tools are laid out where they run")
 	}
 	dtcTools = t.TempDir()
 	t.Cleanup(func() { dtcTools = "/opt" })
-	fakeTools(t, dtcTools)
+	calls := fakeTools(t, dtcTools)
 	t.Setenv("DT_IN_CONTAINER", "1")
 	tools := t.TempDir()
 	if err := layOutTools(context.Background(), t.TempDir(), tools, []string{"pynfs"}, &bytes.Buffer{}); err != nil {
@@ -283,28 +290,76 @@ func TestRegistryNamesItsTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, suite := range []string{"pjdfstest", "pynfs"} {
-		cells, err := Select("../../..", r, suite, "", "pr", nil, nil, nil)
+	// What each pynfs cell runs, by its option and minor: the pynfs it
+	// calls, the minor version it asks for, its security flavour and what a
+	// run naming no tests selects.
+	type pynfs struct{ bin, minor, security, all string }
+	want := map[string]pynfs{
+		"/0":        {"pynfs-4.0", "0", "sys", "all delegations writedelegations noREBT8"},
+		"/1":        {"pynfs-4.1", "1", "sys", "all courteous"},
+		"minor-2/2": {"pynfs-4.1", "2", "sys", "all courteous"},
+		"kerberos/": {"pynfs-4.0", "0", "krb5", "all gss"},
+	}
+	for _, unit := range []struct{ suite, option string }{{"pjdfstest", ""}, {"pynfs", ""}, {"pynfs", "minor-2"}, {"pynfs", "kerberos"}} {
+		cells, err := Select("../../..", r, unit.suite, unit.option, "pr", nil, nil, nil)
 		if err != nil || len(cells) == 0 {
-			t.Fatalf("%s: %+v, %v", suite, cells, err)
+			t.Fatalf("%s %s: %+v, %v", unit.suite, unit.option, cells, err)
 		}
 		for _, c := range cells {
-			if got := c.Unit.Tools(); !slices.Equal(got, []string{suite}) {
+			if got := c.Unit.Tools(); !slices.Equal(got, []string{unit.suite}) {
 				t.Errorf("%s names the tools %q", c.Name, got)
 			}
-			if suite != "pynfs" {
+			if unit.suite != "pynfs" {
 				continue
 			}
-			vals := map[string]string{"tools": tools, "server": "10.0.0.1", "nfs-port": "12049", "out": "/out", "minor": c.Matrix["minor"]}
-			argv, err := fill(c.Unit.Cmd[0], vals, map[string][]string{"names": strings.Fields(c.Unit.Names)})
+			w, ok := want[unit.option+"/"+c.Matrix["minor"]]
+			if !ok {
+				t.Errorf("%s: no pynfs cell expected at option %q, minor %q", c.Name, unit.option, c.Matrix["minor"])
+				continue
+			}
+			matrix := c.Unit.Matrix.Fill(c.Matrix)
+			spec, err := cellFixture(*c.Unit.Fixture, matrix)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if want := filepath.Join(tools, "pynfs", "bin", "pynfs-4."+c.Matrix["minor"]); argv[0] != want {
-				t.Errorf("%s runs %q, want %q", c.Name, argv[0], want)
+			vals := map[string]string{"tools": tools, "out": "/out"}
+			maps.Copy(vals, matrix)
+			for _, k := range fixture.Placeholders(spec) {
+				vals[k] = "/fixture/" + k
 			}
-			if _, err := os.Stat(argv[0]); err != nil {
-				t.Errorf("%s: %s isn't there: %v", c.Name, argv[0], err)
+			vals["server"], vals["nfs-port"] = "10.0.0.1", "12049"
+			for _, sel := range []struct{ names, want string }{{c.Unit.Names, w.all}, {"LOCK1 OPEN2", "LOCK1 OPEN2"}} {
+				argv, err := fill(c.Unit.Cmd[0], vals, map[string][]string{"names": strings.Fields(sel.names)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(calls); err != nil && !os.IsNotExist(err) {
+					t.Fatal(err)
+				}
+				if out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput(); err != nil {
+					t.Fatalf("%s: %v: %s", c.Name, err, out)
+				}
+				data, err := os.ReadFile(calls)
+				if err != nil {
+					t.Fatalf("%s didn't run pynfs: %v", c.Name, err)
+				}
+				prefix := w.bin + " 10.0.0.1:12049/export --minorversion " + w.minor + " "
+				got := strings.TrimSpace(string(data))
+				if !strings.HasPrefix(got, prefix) || !strings.Contains(got, " --security "+w.security+" ") || !strings.HasSuffix(got, "/out/junit.xml "+sel.want) {
+					t.Errorf("%s naming %q ran %q, want %s at minor %s over %s selecting %q", c.Name, sel.names, got, w.bin, w.minor, w.security, sel.want)
+				}
+			}
+			if w.security != "krb5" {
+				continue
+			}
+			env, err := suiteEnv(c.Unit, c.Tier, vals, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, kv := range []string{"KRB5_CONFIG=/fixture/krb5-conf", "KRB5CCNAME=/fixture/krb5-ccache"} {
+				if !slices.Contains(env, kv) {
+					t.Errorf("%s's environment %q, want %s", c.Name, env, kv)
+				}
 			}
 		}
 	}
