@@ -235,7 +235,7 @@ func TestACloneReservesItsCopiesAndWritesThemAboveItsVersion(t *testing.T) {
 	h.cloneTarget.set(func() { reserved.Store(u.j.Stats().ReservedBytes) })
 	u.clone(t, src, dst, vfserr.Extent{Len: 4*mib + mib/2})
 
-	if n, want := reserved.Load(), 2*engine.RecordBytes(mib)+engine.RecordBytes(mib/2); n != want {
+	if n, want := reserved.Load(), 2*u.j.WriteCharge(mib)+u.j.WriteCharge(mib/2); n != want {
 		t.Errorf("reserved %d bytes at the journal step, want %d", n, want)
 	}
 	if n := u.j.Stats().ReservedBytes; n != 0 {
