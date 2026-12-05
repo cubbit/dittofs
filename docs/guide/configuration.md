@@ -157,6 +157,7 @@ Every key the file accepts. `<role>` is `protocol` or `storage`, so
 | `api.tls.key_file` | path | required off loopback | The key of the API's certificate. Required in the same cases as `api.tls.cert_file`. |
 | `api.socket` | path | `dfs.sock` in the runtime directory | The API's local socket, created with mode `0600`. `dfsctl login --server` takes this path. A path longer than the system's socket limit (about 104 to 108 bytes) is refused. |
 | `metrics.listen` | `ip:port`, or `off` | `127.0.0.1:9090` | The Prometheus metrics address. Off loopback it is served over the API's TLS. `off` is the only way to turn it off, in the file and in the environment, since a YAML null and an empty variable both mean not set; but see [above](#not-working-as-documented-yet). |
+| `sidecars.rpcbind.socket` | path | `/run/rpcbind.sock` | The host rpcbind's local socket. While NFS serves, the node registers MOUNT 3, NLM 4 and NSM 1 there, so an NFSv3 client finds them, and unregisters them when NFS stops. No socket at the path means the host runs no rpcbind, and nothing is registered. A mapping another process holds is left alone and named in the `sidecar_failed` condition: a host that serves NFSv3 locks must not run its own `rpc.statd`, which holds NSM. |
 | `logging.level` | `debug`, `info`, `warn`, `error` | `info` | The log level, in lower case. |
 | `logging.format` | `text` or `json` | `text` | The log format. |
 | `logging.output` | `stdout`, `stderr` or a path | `dittofs.log` in the state directory | Where logs go. |

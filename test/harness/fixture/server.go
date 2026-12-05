@@ -139,6 +139,14 @@ func (s *Server) install(ctx context.Context) error {
 	}
 	s.node = uuid.New()
 	s.config = filepath.Join(s.data, "config.yaml")
+	// decision: only a fixture with rpcbind: host has the node register with
+	// the host's rpcbind, which the registry keeps to one cell at a time.
+	// Every other names a socket no process binds, a host with no rpcbind to
+	// the node, since the bootstrap refuses an empty path.
+	rpcbind := filepath.Join(s.home, "no-rpcbind.sock")
+	if s.f.RPCBind == "host" {
+		rpcbind = "/run/rpcbind.sock"
+	}
 	// decision: dfs logs to standard error, which dfs.log keeps, since the
 	// API's bound address is read from that output.
 	config := fmt.Sprintf(`logging: { output: stderr }
@@ -149,7 +157,8 @@ keys: { storage: { kind: local, local: { file: %q } }, protocol: { kind: local, 
 api: { listen: ['127.0.0.1:0'] }
 metrics: { listen: '127.0.0.1:0' }
 adapters: { listen: [%q] }
-`, uuid.UUID(s.node), s.store(), journal, filepath.Join(s.data, "storage.key"), filepath.Join(s.data, "protocol.key"), s.server)
+sidecars: { rpcbind: { socket: %q } }
+`, uuid.UUID(s.node), s.store(), journal, filepath.Join(s.data, "storage.key"), filepath.Join(s.data, "protocol.key"), s.server, rpcbind)
 	if err := os.WriteFile(s.config, []byte(config), 0o600); err != nil {
 		return err
 	}
