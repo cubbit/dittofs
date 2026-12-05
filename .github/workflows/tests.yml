@@ -254,10 +254,10 @@ jobs:
           sudo mount -o loop "$img" /tmp/dittofs-e2e
           sudo chmod 755 /tmp/dittofs-e2e
 
-      # The same for the server dt starts for pjdfstest, whose data is under
-      # the cell's results. lost+found goes, so the results hold only runs.
+      # The same for the server dt starts for pjdfstest and pynfs, whose data
+      # is under the cell's results. lost+found goes, so the results hold only runs.
       - name: Mount a journal-grade directory for the fixture server's data
-        if: matrix.suite == 'pjdfstest'
+        if: matrix.suite == 'pjdfstest' || matrix.suite == 'pynfs'
         run: |
           img="$RUNNER_TEMP/results.img"
           truncate -s 12G "$img"
