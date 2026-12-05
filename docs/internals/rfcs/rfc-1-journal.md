@@ -2903,6 +2903,16 @@ before ([§5.3](#5.3%20A%20failed%20sync)); one recovery ends is emptied and unl
 candidate, and its copy carries that loss record ([§6](#6.%20Capacity)). A segment a pass has selected takes no new pin until the pass ends
 with it.
 
+A segment that holds payload, and whose live payload accounts for its every
+record byte — whose dead payload, net of the per-record overhead the index does
+not count, is zero — is never a candidate in a pass that names no segment: a
+copy of it frees nothing the next pass would not copy again. A segment held at
+its cap and not sealed full is exempt from that floor: its storage holds more
+than its records, so the one copy that retires it repays its budget, and the
+segment the copy lands in is floored as any other. The failed append above is
+this exemption's ended case at the cap; an ended segment below the cap keeps
+the floor. A pass that names segments takes what it names.
+
 **Content preservation.** Repack **MUST** preserve the set of held extents and of
 retained extents ([§3.11](#3.11%20Snapshot%20holds)), the bytes they produce, and their offloaded bits. Resetting an offloaded bit would make
 offloaded content look dirty and cause it to be re-uploaded; setting one would make

@@ -21,6 +21,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 	"github.com/cubbit/dittofs/pkg/journal/internal/storage"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest/model"
 	"github.com/cubbit/dittofs/pkg/sim"
 )
 
@@ -904,11 +905,14 @@ func (f *Fixture) WriteFaulted() bool {
 // fault is armed: see Quiesce. A write the journal re-appends in the
 // background after a segment ended would take the fault otherwise, and fail a
 // window the model decides nothing about. It does nothing while none is armed.
-func (f *Fixture) QuiesceForWrite() {
+func (f *Fixture) QuiesceForWrite() error {
 	if f.writeArmed.Load() {
-		f.WaitSpares()
+		if err := f.waitSparesOrCapacity(); err != nil {
+			return err
+		}
 		f.Quiesce()
 	}
+	return nil
 }
 
 // QuiesceForSync waits as QuiesceForWrite does, for the fsync an armed window
@@ -1200,11 +1204,65 @@ func (f *Fixture) AllocatedOf(name string) int64 {
 func (f *Fixture) WaitSpares() {
 	f.tb.Helper()
 
-	if f.spares == nil {
-		f.tb.Fatalf("fixture: the open handed over no spare-pool wait")
-		return
-	}
-	if err := f.spares.WaitSpares(f.tb.Context()); err != nil {
+	if err := f.waitSpares(); err != nil {
 		f.tb.Fatalf("fixture: the journal's pool did not reach its spares: %v", err)
 	}
+}
+
+// waitSpares is the wait WaitSpares fails the test on: nil, or the pool's
+// answer. A fixture without the wait fails the test at once.
+func (f *Fixture) waitSpares() error {
+	f.tb.Helper()
+
+	if f.spares == nil {
+		f.tb.Fatalf("fixture: the open handed over no spare-pool wait")
+	}
+	return f.spares.WaitSpares(f.tb.Context())
+}
+
+// atCapacity reports whether err is the pool's idle-and-short refusal: a
+// NoSpaceError of the spare limit, the one answer the pool gives when no
+// refill is running, queued or landing and the ready spares are fewer than
+// its targets name.
+//
+// decision: this is the only answer a model sequence treats as the journal
+// having no more room to give, and it is keyed on the NoSpaceError of the
+// spare limit alone. That type is shared by arms of the pool that are not
+// the idle-and-short refusal: the not-started arm and the roll path's
+// refusals answer the same value, as does a refill a fault keeps failing.
+// The keying is exact only because of where it runs: atCapacity is applied
+// solely to the result of WaitSpares on an opened journal (a crash's or a
+// reopen's wait, and the wait before an armed write), where a started pool
+// answers this type only from its idle-and-short arm. Calling it on any
+// other call's error, or on a wait before the pool starts, makes it wrong.
+// Context errors, the closed answer and every other error class fail the
+// test, as does a pool that settles short at an open, which WaitSpares
+// still fails on. The model keeps no byte ledger by design, so it cannot
+// tell a full device from a pool that starves while room remains;
+// tolerance on its side would hide that starvation, and the one place that
+// can read the pool's own word is here. The sweep arms no spare-create
+// fault that could reach these waits. Withdraw it, and fail a sequence on
+// this refusal as on any other, if the sweep ever wants a pool that is
+// short to count as a divergence, or if another caller needs the check.
+func atCapacity(err error) bool {
+	var ns *core.NoSpaceError
+	return errors.As(err, &ns) && ns.Limit == core.LimitSpare
+}
+
+// waitSparesOrCapacity waits as WaitSpares does, but answers
+// model.ErrStoppedAtCapacity, wrapping the pool's refusal, when the pool's
+// answer is its idle-and-short refusal: see atCapacity. Any other answer
+// fails the test.
+func (f *Fixture) waitSparesOrCapacity() error {
+	f.tb.Helper()
+
+	err := f.waitSpares()
+	switch {
+	case err == nil:
+		return nil
+	case atCapacity(err):
+		return fmt.Errorf("%w: %w", model.ErrStoppedAtCapacity, err)
+	}
+	f.tb.Fatalf("fixture: the journal's pool did not reach its spares: %v", err)
+	return err
 }

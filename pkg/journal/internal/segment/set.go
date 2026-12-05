@@ -1032,6 +1032,10 @@ type Row struct {
 	// segment that predates this process.
 	Stream uint32
 	Tags   map[core.ShareTag]int64
+	// RecordBytes is the gross bytes of the segment's records, headers and
+	// padding included; Overhead is the part of them that is not payload.
+	RecordBytes int64
+	Overhead    int64
 }
 
 // Snapshot lists every segment of the set, spares excluded, in ascending id
@@ -1044,7 +1048,7 @@ func (s *Set) Snapshot() []Row {
 
 	rows := make([]Row, 0, len(s.segs))
 	for id, e := range s.segs {
-		rows = append(rows, Row{ID: id, State: e.state, Size: e.size, Stream: e.stream, Tags: maps.Clone(e.tags)})
+		rows = append(rows, Row{ID: id, State: e.state, Size: e.size, Stream: e.stream, Tags: maps.Clone(e.tags), RecordBytes: e.held, Overhead: overSum(e.over)})
 	}
 	slices.SortFunc(rows, func(a, b Row) int { return cmp.Compare(a.ID, b.ID) })
 	return rows
@@ -1062,7 +1066,7 @@ func (s *Set) Row(id core.SegmentID) (Row, bool) {
 	if !ok {
 		return Row{}, false
 	}
-	return Row{ID: id, State: e.state, Size: e.size, Stream: e.stream, Tags: maps.Clone(e.tags)}, true
+	return Row{ID: id, State: e.state, Size: e.size, Stream: e.stream, Tags: maps.Clone(e.tags), RecordBytes: e.held, Overhead: overSum(e.over)}, true
 }
 
 // Claim takes a retirement's claim on a segment of the set that no stream

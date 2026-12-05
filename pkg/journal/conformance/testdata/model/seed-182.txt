@@ -1,0 +1,17 @@
+# A forgotten tag's unsynced record, held in the window a torn write opened,
+# is never re-appended: the repack retires the segment holding the forget
+# record, and a reopen would otherwise rebuild a file the durable forget says
+# recovery never rebuilds. Drawn from TestModelManySeeds seed 182 over the
+# offload-and-release alphabet and shrunk to 12 steps.
+write s=1 f=3 off=519 len=1014 b=166 pick=191
+write s=1 f=1 off=183 len=20 b=114 pick=113
+write f=2 off=86 len=12 b=151 pick=221
+torn_write s=1 f=3 off=83 b=232 pick=149
+forget f=2 off=64 len=11 b=253 pick=25
+truncate s=1 f=1 off=39 len=2 b=142 pick=99
+write off=173 len=13 b=173 pick=223
+write s=1 f=1 off=25 len=52 b=212 pick=100
+fill s=1 f=1 off=142 len=14 b=50 pick=132
+release s=1 off=96 len=32 b=53 pick=210
+repack s=1 f=1 off=214 len=1 b=184 pick=221
+crash s=1 f=3 off=83 b=18

@@ -53,6 +53,9 @@ type Reach struct {
 	// Tears is the writes an armed fault tore: the writes that failed with the
 	// device's error. A write the fault fired on but kept whole is not one.
 	Tears int
+	// Capacity is the sequences a write, crash or reopen ended because the
+	// spare pool was at capacity: see model.ErrStoppedAtCapacity.
+	Capacity int
 }
 
 // recorder counts what the calls through the handles reached — the distinct
@@ -295,7 +298,8 @@ func (x *fixtureTarget) Crash(kind model.CrashKind, arg uint64) error {
 	x.reach.Crashes++
 	x.countRecorded()
 	x.f.DisarmFault()
-	return reopened(x.tb.guard(func() {
+	var capped error
+	err := reopened(x.tb.guard(func() {
 		err := x.f.TryCrash(opts...)
 		if errors.Is(err, kit.ErrCrashRefused) {
 			// decision: a torn or reordered crash the seam refuses for want of
@@ -315,18 +319,32 @@ func (x *fixtureTarget) Crash(kind model.CrashKind, arg uint64) error {
 		// capacity state the model has no rule for. The wait is the
 		// target's, not a rule the model owes the journal: no operation the
 		// sequences drive names it.
-		x.f.WaitSpares()
+		// A pool at capacity ends the sequence.
+		capped = x.f.waitSparesOrCapacity()
 	}))
+	return x.capped(err, capped)
 }
 
 func (x *fixtureTarget) Reopen() error {
 	x.countRecorded()
 	x.f.DisarmFault()
-	return reopened(x.tb.guard(func() {
+	var capped error
+	err := reopened(x.tb.guard(func() {
 		x.f.Reopen()
 		// As for a crash: the pool settles before the sequence runs on.
-		x.f.WaitSpares()
+		capped = x.f.waitSparesOrCapacity()
 	}))
+	return x.capped(err, capped)
+}
+
+// capped returns err, the failure of a crash or a reopen, or else the
+// capacity ending its wait for spares answered, counting it in Reach.
+func (x *fixtureTarget) capped(err, capped error) error {
+	if err == nil && capped != nil {
+		x.reach.Capacity++
+		return capped
+	}
+	return err
 }
 
 // countRecorded counts a restart the fixture opens with recorded marks.
@@ -593,7 +611,10 @@ func (h spareRetry) WriteAt(ctx context.Context, id journal.FileID, off int64, p
 	h.saw(id)
 	// The armed write fault fires only while a write of a model handle runs,
 	// once the journal's own goroutines are still.
-	h.f.QuiesceForWrite()
+	if err := h.f.QuiesceForWrite(); err != nil {
+		h.rec.reach.Capacity++
+		return journal.Version{}, err
+	}
 	h.f.inWrite.Store(true)
 	defer h.f.inWrite.Store(false)
 	err = h.retry(func() error { v, err = h.Handle.WriteAt(ctx, id, off, p, mtime); return err })

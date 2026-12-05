@@ -618,3 +618,57 @@ func TestBytesUnderALaterRecordOfTheVersionDoNotBreakTheOrder(t *testing.T) {
 	ok(t, m.Reopen(ver(10)))
 	ok(t, m.Compare(t.Context(), shareA, modelView{j, shareA}))
 }
+
+// reorderedFillTail returns a model that crashed as kind with an unsynced fill
+// of 'f' over [0,10), and the journal state that kept only the fill's tail
+// [5,10): the fill's later piece without its earlier one.
+func reorderedFillTail(t *testing.T, kind CrashKind) (*Model, *Model) {
+	t.Helper()
+	m := New()
+	ok(t, m.WriteAt(shareB, fid(2), 0, fill('x', 1), 0, ver(1), nil))
+	ok(t, m.Sync(shareB, []journal.FileID{fid(2)}, nil))
+	ok(t, m.Fill(shareA, fid(1), 0, fill('f', 10), journal.Version{}, ver(50), nil))
+	j := clone(m)
+	ok(t, m.CrashOf(kind))
+	ok(t, m.Reopen(ver(100)))
+	f := j.files[fid(1)]
+	for i, r := range f.recs {
+		if r.kind == kindFill {
+			f.recs[i] = r.piece(5, 10)
+		}
+	}
+	return m, j
+}
+
+// A crash that may reorder the storage's writes keeps a fill's later piece
+// without its earlier one: the pieces are independent writes.
+func TestCrashPrefixAcceptsReorderedFillTail(t *testing.T) {
+	for _, kind := range []CrashKind{CrashReordered, CrashTorn} {
+		m, j := reorderedFillTail(t, kind)
+		if err := m.Compare(t.Context(), shareA, modelView{j, shareA}); err != nil {
+			t.Errorf("%s crash keeping a fill's tail piece without its head: Compare = %v, want accepted", kind, err)
+		}
+	}
+}
+
+// The relaxation is narrow: a plain crash still holds a fill's pieces to the
+// prefix order, and so does a reordered crash a plain write's.
+func TestCrashPrefixStillBindsPlainCrash(t *testing.T) {
+	m, j := reorderedFillTail(t, CrashLost)
+	diverged(t, m.Compare(t.Context(), shareA, modelView{j, shareA}))
+
+	w := New()
+	ok(t, w.WriteAt(shareB, fid(2), 0, fill('x', 1), 0, ver(1), nil))
+	ok(t, w.Sync(shareB, []journal.FileID{fid(2)}, nil))
+	ok(t, w.WriteAt(shareA, fid(1), 0, fill('w', 10), 0, ver(50), nil))
+	k := clone(w)
+	ok(t, w.CrashOf(CrashReordered))
+	ok(t, w.Reopen(ver(100)))
+	f := k.files[fid(1)]
+	for i, r := range f.recs {
+		if r.kind == kindWrite {
+			f.recs[i] = r.piece(5, 10)
+		}
+	}
+	diverged(t, w.Compare(t.Context(), shareA, modelView{k, shareA}))
+}

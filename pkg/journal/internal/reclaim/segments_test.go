@@ -168,6 +168,9 @@ func TestSegmentRows_SplitWriteRepacks(t *testing.T) {
 		if !slices.Contains(planted, rec.Segment) {
 			planted = append(planted, rec.Segment)
 		}
+		// Every planted segment holds dead payload beside its write, or no
+		// selection offers it.
+		f.plantDead(t, file)
 	}
 	f.sealSource(t, file)
 	// The repacks run until the core's worker retires every segment the

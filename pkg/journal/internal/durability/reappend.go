@@ -35,17 +35,58 @@ func (d *Durability) resolveWindows(st *stream) {
 	}
 	ws := slices.Clone(st.windows)
 	st.mu.Unlock()
+	refused := false
 	for _, w := range ws {
-		refused := d.reappendWindow(st, w)
+		// A refusal stops the re-appends of every later window, so a record
+		// never lands ahead of one that came before it, but an empty window
+		// has no record to order and still resolves below.
+		if !refused {
+			refused = d.reappendWindow(st, w)
+		}
 		st.mu.Lock()
 		empty := len(w.entries) == 0
+		dead := w.deadView
 		st.mu.Unlock()
-		if empty && !w.deadView {
-			d.resolve(st, w)
-		}
-		if refused {
+		// A dead view resolves nothing more, here or in any later window:
+		// the resolution would announce a segment over a view that can
+		// take no append again.
+		if refused && dead {
 			return
 		}
+		if !empty || dead {
+			continue
+		}
+		// decision: a window resolves only once the stream has left the
+		// ended segment, because the stream's own handle on it stays until
+		// a roll, so the retirement the resolution lets through would park
+		// on the descriptor drain until some append came. A window a
+		// re-append emptied rolled the stream already; one empty when it
+		// was taken, or whose records all settled without an append, still
+		// needs the roll when the stream is still on it. A window of a
+		// segment the stream already left needs none, and must not wait on
+		// a newer ended one. A roll refused for want of a spare keeps the
+		// window unresolved: the spare's landing wakes the worker, and the
+		// segment stays out of every retirement until the roll is made.
+		// Overturned by a stream that releases an ended segment's handle
+		// at its end.
+		// A spare shortage is expected and clears on its own, so it logs
+		// at Debug; any other failure of the roll logs at Error once, and
+		// at Debug on each pass after. A later empty window still resolves
+		// in this pass: it has no record to order behind the refusal.
+		if err := st.s.LeaveEndedFor(w.seg); err != nil {
+			var ns *core.NoSpaceError
+			switch {
+			case errors.As(err, &ns):
+				d.log.Debug("journal has no spare to roll off the segment a failed window ended", "stream", st.no, "window", w.id, "err", err)
+			case w.refused:
+				d.log.Debug("journal still cannot roll off the segment a failed window ended", "stream", st.no, "window", w.id, "err", err)
+			default:
+				d.log.Error("journal could not roll off the segment a failed window ended", "stream", st.no, "window", w.id, "err", err)
+				w.refused = true
+			}
+			continue
+		}
+		d.resolve(st, w)
 	}
 }
 
@@ -320,6 +361,13 @@ func (d *Durability) reappendEntry(st *stream, w *window, e entry) error {
 	if err != nil {
 		return err
 	}
+	// A record that read again whole and belongs to a forgotten tag is
+	// settled, never copied; one that did not verify keeps the failure arms
+	// every window record has.
+	if isContent(e.w) && d.forgotten(e.w) {
+		d.settleForgotten(st, w, e)
+		return nil
+	}
 	// A record Corrupt took out of the window while it was read again is
 	// Corrupt's to drop and report: no copy of it is appended.
 	st.mu.Lock()
@@ -342,6 +390,66 @@ func (d *Durability) reappendEntry(st *stream, w *window, e entry) error {
 	st.leaveWindowLocked(w, e, p.Loc)
 	st.mu.Unlock()
 	return nil
+}
+
+// NoteForgotten records that the forget of tag, whose record carries seq, is
+// durable, so a window's re-append never copies a content record (a write or
+// a fill) of the tag below seq.
+//
+// decision: the gate covers content records alone. A removal is durable when
+// its call returns, so none sits in a window formed after the forget is
+// durable; an offloaded, unmark or release record names no file a rebuild
+// would bring back. Overturned by a header-only kind that a rebuild turns
+// into a file, or a removal that returns before it is durable.
+func (d *Durability) NoteForgotten(tag core.ShareTag, seq core.Seq) { d.forgets.Store(tag, seq) }
+
+// forgotten reports whether the forget of w's tag, durable, covers the record
+// w: one of the tag below the forget record's sequence number.
+func (d *Durability) forgotten(w segment.Written) bool {
+	seq, ok := d.forgets.Load(w.Tag)
+	return ok && w.Seq < seq.(core.Seq)
+}
+
+// settleForgotten settles the content record e of window w, which read again whole, in the ledger
+// alone: it leaves the window and reads lost, with no copy appended, no loss
+// record written and no index change.
+//
+// decision: a window never re-appends a content record of a tag whose forget
+// is durable and whose sequence number is below the forget record's, because
+// the copy would keep that sequence number in a segment the forget's liveness
+// snapshot never named: the repack may then retire the segment holding the
+// forget record, and a reopen would find nothing withholding the orphan and
+// rebuild a file the forget says recovery never rebuilds. The forget's
+// barrier already places the records that raced it (a copy before the
+// barrier carries a sequence number below the forget's, and the forgetting
+// mark abandons the rest); the window the forget's drop leaves open after the
+// barrier is narrowed, not closed. The settle writes no loss record because
+// only a record that read again whole reaches it, and such a record never
+// enters the loss arm; a forgotten tag's record that fails its re-read takes
+// the failure arms instead, and its loss record is written there. The ceiling is the
+// whole span of the forget, from its below snapshot to its durable return,
+// which is wider than the wait for durability: a copy of the tag's record
+// appended or still syncing in that span lands in a segment the forget's
+// liveness set never names, since the window append holds no file domain and
+// a copy's bytes enter the tag's set counters only at its sync. The index
+// orderings stay clean, because the repoint and the forget's drop share the
+// file's append domain, so a repoint that loses the race moves nothing. On
+// disk the copy is withheld only by the forget record itself, and reclaim is
+// unordered between the copy's bytes and the forget record's home segment, so
+// a crash in that gap rebuilds the forgotten file. Overturned by the forget's
+// liveness covering the copies raced in its span, through a set extended
+// after the record is durable or a provisional forget note taken before the
+// snapshot.
+func (d *Durability) settleForgotten(st *stream, w *window, e entry) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	i := slices.IndexFunc(w.entries, func(o entry) bool { return o.w.Loc == e.w.Loc })
+	if i < 0 {
+		return
+	}
+	w.entries = slices.Delete(w.entries, i, i+1)
+	st.lost[e.w.Loc] = lostRecord{err: w.err}
+	st.d.notifyAll()
 }
 
 // appendAgain appends the verified record h, body to the stream's current

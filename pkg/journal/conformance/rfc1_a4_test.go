@@ -255,3 +255,46 @@ func TestRepackUnitsRunOnePerReserve(t *testing.T) {
 	}
 	wantReadable(t, f.Share(0), live, "after the passes")
 }
+
+// TestRepackFullLive checks that a journal whose every record is live is
+// never repacked: the headers, padding, catalog and trailer a sealed segment
+// carries are not dead payload, so repack passes over it copy nothing and
+// free nothing, however many run.
+func TestRepackFullLive(t *testing.T) {
+	const (
+		writeLen = 64 << 10
+		writes   = 3 * journaltest.FixtureSegmentCap / writeLen
+		passes   = 4
+	)
+	f := journaltest.New(t)
+	h, id := f.Share(0), journaltest.File(0)
+	var ws []liveWrite
+	for i := range int64(writes) {
+		p := pattern(fmt.Sprint("live", i), writeLen)
+		write(t, h, id, i*writeLen, p)
+		ws = append(ws, liveWrite{id, i * writeLen, p})
+	}
+	syncNow(t, h, id)
+	f.Advance(2 * journaltest.IdleSealAge)
+	f.WaitSpares()
+
+	before := f.J.Stats().Counters.RepackedBytes
+	for pass := range passes {
+		var freed int64
+		err := within(t, f, "a repack pass", func() (err error) {
+			freed, err = f.J.Repack(t.Context(), journaltest.FixtureMaxBytes, journal.RepackScope{})
+			return err
+		})
+		stub(t, "Repack", err)
+		if err != nil {
+			t.Fatalf("repack pass %d: %v", pass, err)
+		}
+		if freed != 0 {
+			t.Fatalf("repack pass %d freed %d bytes of an all-live journal, want 0", pass, freed)
+		}
+		if moved := f.J.Stats().Counters.RepackedBytes - before; moved != 0 {
+			t.Fatalf("repack passes through %d copied %d bytes of an all-live journal, want 0", pass, moved)
+		}
+	}
+	wantReadable(t, h, ws, "an all-live journal after repack passes")
+}

@@ -1,0 +1,174 @@
+package durability
+
+import (
+	"context"
+	"errors"
+	"syscall"
+	"testing"
+
+	"github.com/cubbit/dittofs/internal/prof"
+	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/format"
+	"github.com/cubbit/dittofs/pkg/journal/internal/index"
+	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
+)
+
+// publishTagged is publish under the share tag given, not the rig's own.
+func (r *rig) publishTagged(t *testing.T, f core.FileID, tag core.ShareTag, off int64, payload string) (segment.Location, core.Version) {
+	t.Helper()
+	v, err := r.d.counters.Draw()
+	if err != nil {
+		t.Fatalf("Draw: %v", err)
+	}
+	seq, err := r.d.counters.NextSeq()
+	if err != nil {
+		t.Fatalf("NextSeq: %v", err)
+	}
+	x := core.Extent{Off: off, Len: int64(len(payload))}
+	r.lastSeq.Store(uint64(seq))
+	unlock := r.domains.Lock(f)
+	defer unlock()
+	p, err := r.streams.For(f).Append(format.RecordHeader{
+		Kind: format.KindWrite, File: f, Extent: x, Seq: seq, Version: v, Tag: tag,
+	}, format.RecordBody{Payload: []byte(payload), MTime: 1})
+	if err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+	placed := index.Placed{Extent: x, Record: index.RecordAt{Segment: p.Loc.Segment, Offset: uint32(p.Loc.Off)}, Version: v}
+	if _, err := r.ix.WriteRetain(tag, f, placed, seq); err != nil {
+		t.Fatalf("WriteRetain: %v", err)
+	}
+	return p.Loc, v
+}
+
+// TestAFailedWindowNeverReappendsAForgottenFilesRecord covers a window whose
+// segment's sync failed after the forget of one tag returned durable: the
+// tag's record below the forget's sequence number is settled in the ledger
+// without a copy, while a record of another tag beside it is re-appended as
+// ever.
+func TestAFailedWindowNeverReappendsAForgottenFilesRecord(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	fr := newFailRig(t, nil)
+	forgotten, kept := file(1), file(2)
+	const forgottenTag, keptTag = core.ShareTag(7), core.ShareTag(8)
+	a, _ := fr.publishTagged(t, forgotten, forgottenTag, 0, "aaaa")
+	seqForgotten := core.Seq(fr.lastSeq.Load())
+	_, _ = fr.publishTagged(t, kept, keptTag, 0, "bbbb")
+	seqKept := core.Seq(fr.lastSeq.Load())
+	fr.d.NoteForgotten(forgottenTag, seqKept+1)
+	fr.failSyncKeepingPages(t, a.Segment, errors.New("sync boom"))
+	ch := fr.syncAsync(context.Background(), kept)
+	fr.awaitResolved(t)
+	if err := mustReturn(t, "Sync of the kept file", ch); err != nil {
+		t.Fatalf("Sync of the kept file = %v, want nil: its record is re-appended", err)
+	}
+
+	outside := fr.writesOutside(t, a.Segment)
+	if _, ok := outside[seqForgotten]; ok {
+		t.Errorf("seq %d of the forgotten tag was re-appended, want it settled without a copy", seqForgotten)
+	}
+	if _, ok := outside[seqKept]; !ok {
+		t.Errorf("seq %d of the other tag was not re-appended, want it re-appended", seqKept)
+	}
+	if fr.ledgerHolds(forgotten, seqForgotten) {
+		t.Errorf("the ledger still holds seq %d of the forgotten tag, want it settled", seqForgotten)
+	}
+}
+
+// forgetDrop applies a forget's drop of tag to f in the index, the half of a
+// forget that follows its durable record.
+func forgetDrop(t *testing.T, ix *index.Index, f core.FileID, tag core.ShareTag, below core.Seq) {
+	t.Helper()
+	if _, _, err := ix.ForgetFile(f, below, tag); err != nil {
+		t.Fatalf("ForgetFile: %v", err)
+	}
+	if err := ix.ForgetTagMarks(f, tag); err != nil {
+		t.Fatalf("ForgetTagMarks: %v", err)
+	}
+}
+
+// TestAFailedRecordOfAForgottenFileDropsThroughTheIndexAndIsNotCopied covers
+// the failure arm a window's unverified record takes when its tag's forget
+// has dropped the file: the record is not re-appended, the index holds
+// nothing to serve, and the loss is named once by the record's header extent,
+// as it is for every failed record.
+func TestAFailedRecordOfAForgottenFileDropsThroughTheIndexAndIsNotCopied(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	fr, seam := newRereadRig(t)
+	f := file(1)
+	a, _ := fr.publish(t, f, 0, "aaaa")
+	seq := core.Seq(fr.lastSeq.Load())
+	seam.set(a, func([]byte) (int, error) { return 0, syscall.EIO })
+	forgetDrop(t, fr.ix, f, 1, seq+1)
+	fr.failSyncOf(t, a.Segment, errors.New("sync boom"))
+	wantSyncError(t, mustReturn(t, "Sync", fr.syncAsync(context.Background(), f)), a.Segment, f)
+	fr.awaitResolved(t)
+
+	if out := fr.writesOutside(t, a.Segment); len(out) != 0 {
+		t.Errorf("a failed record of the forgotten file was re-appended: %+v", out)
+	}
+	if p, ok := fr.ix.Lookup(f, 0); ok {
+		t.Errorf("the index serves %+v of the forgotten file after its record failed, want nothing", p)
+	}
+	if recs := fr.lossRecordsOnDisk(t); len(recs) != 1 || recs[0].Dropped != 1 {
+		t.Errorf("durable loss records = %+v, want the one the failed record is named by", recs)
+	}
+}
+
+// TestEnteringReadOnlyDropsAForgottenFilesRecordWithoutACopyOrALossRecord
+// covers the read-only pass over an unsynced record of a file whose tag's
+// forget dropped it: nothing is written, no copy is appended, no loss record
+// reaches the disk, and the index serves nothing.
+func TestEnteringReadOnlyDropsAForgottenFilesRecordWithoutACopyOrALossRecord(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	r, _ := newRORig(t, 1, "")
+	f := r.fileOn(t, 0)
+	loc, _ := r.publish(t, f, 0, "aaaa")
+	seq := core.Seq(r.lastSeq.Load())
+	forgetDrop(t, r.ix, f, 1, seq+1)
+	before := r.seam.CallsFor(kit.OpWrite, format.SegmentName(loc.Segment))
+
+	r.d.Enter(syscall.EROFS)
+	wantReadOnlySyncError(t, "Sync of the forgotten file", mustReturn(t, "Sync", r.syncAsync(context.Background(), f)), f)
+
+	if got := r.seam.CallsFor(kit.OpWrite, format.SegmentName(loc.Segment)) - before; got != 0 {
+		t.Errorf("%d writes reached the segment after entry, want none", got)
+	}
+	if recs := r.lossRecordsOnDisk(t); len(recs) != 0 {
+		t.Errorf("durable loss records %+v, want none from a read-only pass", recs)
+	}
+	if p, ok := r.ix.Lookup(f, 0); ok {
+		t.Errorf("the index serves %+v of the forgotten file, want nothing", p)
+	}
+}
+
+// TestAHeldRecordOfAForgottenFileIsLetGoWithoutAReappend covers the held-copy
+// arm for an owed record whose file the forget dropped: the index names
+// neither the record nor its copy, so the record is let go with no re-append
+// and no loss, while the other file's record is re-appended as ever.
+func TestAHeldRecordOfAForgottenFileIsLetGoWithoutAReappend(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	l := newLanding(false)
+	cr := newCorruptRig(t, l.install)
+	f, g := file(1), file(2)
+	rs := cr.reappendTogether(t, f, g)
+	cr.register(rs...)
+	seg := rs[0].orig.Segment
+	if !cr.set.Claim(seg) {
+		t.Fatal("the repack could not claim the segment")
+	}
+	cr.useCopy(t, rs[0])
+	cr.useCopy(t, rs[1])
+	forgetDrop(t, cr.ix, f, 1, core.Seq(1<<30))
+
+	cr.set.Release(seg)
+	cr.tickUntil(t, "the hold to be let go", func() bool { return !cr.holdOf(seg).held })
+	if got := cr.awaitResolved(t); got != seg {
+		t.Fatalf("resolved segment %d, want %d", got, seg)
+	}
+	if got := l.all(); len(got) != 1 || got[0].c.Seq != rs[1].c.Seq {
+		t.Fatalf("re-appended %+v, want only the other file's record", got)
+	}
+	cr.wantNoLoss(t)
+}

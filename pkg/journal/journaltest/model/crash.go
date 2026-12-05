@@ -33,7 +33,11 @@ const maxUncertain = 16
 // uncertain than the model can search. Writes and fills are decided from the
 // bytes, except where the search is needed beside a record of the same
 // version; Compare reports a file that still leaves too many undecided.
-func (m *Model) Crash() error {
+func (m *Model) Crash() error { return m.CrashOf(CrashLost) }
+
+// CrashOf is Crash for a crash of the given kind: the kind says which orders
+// the storage may keep the writes in, and so which states Compare allows.
+func (m *Model) CrashOf(kind CrashKind) error {
 	var errs []error
 	for _, f := range m.files {
 		n := 0
@@ -51,6 +55,7 @@ func (m *Model) Crash() error {
 	}
 
 	m.crashed = true
+	m.crashKind = kind
 	m.offers = nil
 	// A restart forgets which files are owed the report of a failed window:
 	// the marks live in memory.
@@ -284,9 +289,28 @@ func classify(f *file, r *record, o *observation, i int) evidence {
 	return undecided
 }
 
+// reorders reports whether a crash of kind k may keep an unsynced write
+// without an earlier one: a reordered crash keeps any subset, and a torn one
+// keeps a record whole, which reaches the same state.
+func (k CrashKind) reorders() bool { return k == CrashReordered || k == CrashTorn }
+
 // prefixBroken returns how the settled pieces break the order a write
 // survives in, or "" when they do not: a piece the journal shows lost before
 // a piece of the same write it kept, or that is durable.
+//
+// The order is an artifact of seals: a roll splits a write across segments,
+// and a later piece's segment is taken only once the earlier piece's was
+// sealed and synced. Pieces a fill splits at a hole it leaves, one record
+// each in one segment, have no seal between them and are independent writes,
+// so a crash that reorders the storage's writes may keep a later one without
+// an earlier one.
+//
+// decision: a fill's pieces are exempt from the order under a crash kind that
+// reorders (CrashKind.reorders), and nothing else is: a plain write cannot be
+// split into two records of one segment today, so its pieces stay ordered
+// under every kind, and so do a fill's under a plain crash. Withdraw the
+// exemption for writes the day a writer splits one write at a gap into one
+// segment, and add it for them with the same kind test.
 //
 // ponytail: the order is checked on the pieces the journal's bytes settle,
 // not on the search's candidates. A piece left to the search is served at its
@@ -295,7 +319,7 @@ func classify(f *file, r *record, o *observation, i int) evidence {
 // lost; so no candidate the search adopts differs from an ordered one in
 // anything the journal shows. Check candidates too if the search ever decides
 // a piece whose survival shows.
-func prefixBroken(f *file, settled, shownLost map[*record]bool) string {
+func prefixBroken(f *file, settled, shownLost map[*record]bool, kind CrashKind) string {
 	firstLost := map[uint64]*record{}
 	for _, r := range f.recs {
 		if shownLost[r] && (firstLost[r.seq] == nil || r.ext.Off < firstLost[r.seq].ext.Off) {
@@ -304,7 +328,7 @@ func prefixBroken(f *file, settled, shownLost map[*record]bool) string {
 	}
 	for _, r := range f.recs {
 		l := firstLost[r.seq]
-		if l == nil || r.data == nil || r.ext.Off < l.ext.Off {
+		if l == nil || r.data == nil || r.ext.Off < l.ext.Off || r.kind == kindFill && kind.reorders() {
 			continue
 		}
 		if survived, ok := settled[r]; ok && survived || !r.uncertain {
