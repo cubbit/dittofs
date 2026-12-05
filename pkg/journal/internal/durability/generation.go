@@ -120,6 +120,29 @@ type dirState struct {
 	deferred map[core.SegmentID][]Loss
 }
 
+// ForgetProcess drops the registry's state for dir and id, as a process
+// that ended would take it: the generation, the failed list, the failed
+// windows, the claims and the deferred losses. The next open starts with
+// none of them, so it judges the bytes as a new process would.
+//
+// decision: only a test calls it, through the fixture's ForgettingRegistry
+// crash option. The registry's entries are deliberately never removed — a
+// dead identity's entry answers nothing a later journal at the path asks —
+// and a test that models a process restart must drop the whole entry, not
+// one field, since a new process loses all of it. Overturned by a harness
+// that can reopen in a fresh process, which would let this go.
+func ForgetProcess(dir string, id core.JournalID) error {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	k := dirKey{path: filepath.Clean(abs), id: id}
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	delete(registry.dirs, k)
+	return nil
+}
+
 // stateFor returns the state of dir, made on first use, keyed by its cleaned
 // absolute path so two spellings of one directory share it.
 func stateFor(dir string, id core.JournalID) (*dirState, error) {
