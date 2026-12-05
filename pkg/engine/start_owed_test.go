@@ -35,7 +35,7 @@ func lateShare(t *testing.T, s *starter) engine.Share {
 
 // A journal that opens owing the metadata reconcile is kept open and serves
 // none of its shares: Start succeeds, Stats names each share refused and
-// raises journal_unreconciled, and a write answers retry-later, so content a
+// raises journal_unreconciled, and a write and a read answer retry-later, so content a
 // lost range replaced is never read as current (RFC 8 §2.5).
 func TestStartRefusesTheSharesOfAJournalThatOwesAReconcile(t *testing.T) {
 	s := owedStarter(t)
@@ -59,6 +59,11 @@ func TestStartRefusesTheSharesOfAJournalThatOwesAReconcile(t *testing.T) {
 
 		if err := s.write(t, sh.ID); !isDelay(err, vfserr.DelayFrozen) {
 			t.Errorf("a write on share %v = %v, want ErrDelay(DelayFrozen)", sh.ID, err)
+		}
+
+		// enter refuses before any file is looked up, so no file need exist.
+		if _, err := s.e.Read(t.Context(), sh.ID, entity.NewFileID(), 0, make([]byte, 1)); !isDelay(err, vfserr.DelayFrozen) {
+			t.Errorf("a read on share %v = %v, want ErrDelay(DelayFrozen)", sh.ID, err)
 		}
 
 		if !warned(s.logs, sh.ID, startDevice) {

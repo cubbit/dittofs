@@ -171,7 +171,7 @@ func (e *Engine) Bind(ctx context.Context, s Share) error {
 		e.health.Shares[s.ID] = ShareStats{Device: e.d.Devices[0], Refused: errReconcileOwed}
 		e.mu.Unlock()
 
-		return fmt.Errorf("engine: share %v: %w: %w", s.ID, errReconcileOwed, vfserr.ErrUnavailable)
+		return fmt.Errorf("share %v: %w: %w", s.ID, errReconcileOwed, vfserr.ErrUnavailable)
 	case b == nil && len(e.journals) > 0 && e.health.Shares[s.ID].Refused != nil:
 		e.mu.Unlock()
 
