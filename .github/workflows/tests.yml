@@ -134,8 +134,9 @@ jobs:
           # the cells whose mounts nothing serves yet: e2e/cross-protocol and
           # e2e/stress. e2e itself and e2e/kerberos mount over NFSv3, which is
           # served, and e2e/second-user mounts nothing. Of pjdfstest
-          # only pjdfstest/badger/3 runs: its other cells mount NFSv4, or keep
-          # their blocks in a remote store, and dt refuses both. fio-verify
+          # only pjdfstest/badger/3 runs: its NFSv4 cells wait on their known
+          # failures, and its badger-s3 cells keep their blocks in a remote
+          # store, which dt refuses. fio-verify
           # stays, since it mounts NFSv4.1 on the S3 profile; bench-smoke
           # runs, since it benchmarks a temporary directory and mounts
           # nothing. Each comes off the list with its first green test;

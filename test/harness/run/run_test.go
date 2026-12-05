@@ -919,8 +919,10 @@ func TestContainer(t *testing.T) {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
 	}
-	if Container([]Cell{nfs}, missing("linux")) {
-		t.Errorf("an NFS mount the server can't serve yet moves the run to dtc, want it kept here")
+	unserved := cell("linux", "nfs-client")
+	unserved.Unit.Fixture = &registry.Fixture{Profile: "badger-s3", NFS: registry.NFS{Version: "4.1"}}
+	if Container([]Cell{unserved}, missing("linux")) {
+		t.Errorf("an NFS mount on a profile the server can't serve yet moves the run to dtc, want it kept here")
 	}
 }
 

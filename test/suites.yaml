@@ -747,7 +747,6 @@ suites:
     fixture:
       profile: "{profile}"
       nfs: { options: "{mount-options}" }    # mounted at {mount}, at the version vers= gives
-      shares: test/nfs-mount/shares.yaml
       users: [self]
       client: namespace
       rpcbind: host
@@ -769,7 +768,7 @@ suites:
         - v4.1: { nfs: "4.1", mtopts: hard }
         - v4.1-noac: { nfs: "4.1", mtopts: "hard,noac" }
         - v4.1-smallio: { nfs: "4.1", mtopts: "hard,rsize=32768,wsize=32768" }
-    fixture: { profile: "{profile}", nfs: export, shares: test/nfs-mount/shares.yaml, users: [self], client: namespace, clients: 2, rpcbind: host }
+    fixture: { profile: "{profile}", nfs: export, users: [self], client: namespace, clients: 2, rpcbind: host }
     known: test/nfs-mount/nfstest/known.yaml
     timeout: { test: 20m }
     tier: nightly

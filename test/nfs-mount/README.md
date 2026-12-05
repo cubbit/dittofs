@@ -53,7 +53,8 @@ naming the holder. A client's reboot notice then reaches the host's `rpc.statd`,
 keeps the locks that client held before it rebooted.
 
 Only the mount is root's; the tests run as the user `dt` runs as (`users: [self]`), which gets a
-read-write grant. The export squashes root, and everyone else reads ([`shares.yaml`](shares.yaml)).
+read-write grant. The export squashes root, and the fixture grants everyone read on it, so the
+squashed root can mount it.
 nfstest needs that user to have passwordless `sudo`, which is how it expects to run: it stops its
 packet captures with `sudo kill` on every process the capture started.
 
