@@ -13,11 +13,3 @@
   issue: "#3097"
   message: "tools/cthon04/special/op_chmod` exited 1"
   where: {mount-options: [v3]}
-- test: lock/tlocklfs
-  status: fail
-  fix: planned
-  category: bug
-  reason: NFSv4.0 only, the parent's blocking re-LOCK on its existing lock state is answered a stateid or seqid error after the child releases the range, and the client reports EIO
-  issue: "#6959"
-  message: "lock/tlocklfs -r /tmp/dt"
-  where: {mount-options: [v4.0]}
