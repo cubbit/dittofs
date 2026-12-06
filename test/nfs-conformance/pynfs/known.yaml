@@ -45,77 +45,77 @@
   status: fail
   fix: wontfix
   category: env
-  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design.'
+  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design (RFC 21 §13 "Tests expected to fail", the 16-per-source cap of RFC 14 §2.9).'
   where: {minor: ["1", "2"]}
   message: 'OP_EXCHANGE_ID should return NFS4_OK, instead got NFS4ERR_DELAY'
 - test: EID5a
   status: fail
   fix: wontfix
   category: env
-  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design.'
+  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design (RFC 21 §13 "Tests expected to fail", the 16-per-source cap of RFC 14 §2.9).'
   where: {minor: ["1", "2"]}
   message: 'OP_EXCHANGE_ID should return NFS4_OK, instead got NFS4ERR_DELAY'
 - test: EID5b
   status: fail
   fix: wontfix
   category: env
-  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design.'
+  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design (RFC 21 §13 "Tests expected to fail", the 16-per-source cap of RFC 14 §2.9).'
   where: {minor: ["1", "2"]}
   message: 'OP_EXCHANGE_ID should return NFS4_OK, instead got NFS4ERR_DELAY'
 - test: EID5c
   status: fail
   fix: wontfix
   category: env
-  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design.'
+  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design (RFC 21 §13 "Tests expected to fail", the 16-per-source cap of RFC 14 §2.9).'
   where: {minor: ["1", "2"]}
   message: 'OP_EXCHANGE_ID should return NFS4_OK, instead got NFS4ERR_DELAY'
 - test: EID5d
   status: fail
   fix: wontfix
   category: env
-  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design.'
+  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design (RFC 21 §13 "Tests expected to fail", the 16-per-source cap of RFC 14 §2.9).'
   where: {minor: ["1", "2"]}
   message: 'OP_EXCHANGE_ID should return NFS4_OK, instead got NFS4ERR_DELAY'
 - test: EID5e
   status: fail
   fix: wontfix
   category: env
-  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design.'
+  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design (RFC 21 §13 "Tests expected to fail", the 16-per-source cap of RFC 14 §2.9).'
   where: {minor: ["1", "2"]}
   message: 'OP_EXCHANGE_ID should return NFS4_OK, instead got NFS4ERR_DELAY'
 - test: EID5f
   status: fail
   fix: wontfix
   category: env
-  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design.'
+  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design (RFC 21 §13 "Tests expected to fail", the 16-per-source cap of RFC 14 §2.9).'
   where: {minor: ["1", "2"]}
   message: 'OP_EXCHANGE_ID should return NFS4_OK, instead got NFS4ERR_DELAY'
 - test: EID5fb
   status: fail
   fix: wontfix
   category: env
-  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design.'
+  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design (RFC 21 §13 "Tests expected to fail", the 16-per-source cap of RFC 14 §2.9).'
   where: {minor: ["1", "2"]}
   message: 'OP_EXCHANGE_ID should return NFS4_OK, instead got NFS4ERR_DELAY'
 - test: EID5g
   status: fail
   fix: wontfix
   category: env
-  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design.'
+  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design (RFC 21 §13 "Tests expected to fail", the 16-per-source cap of RFC 14 §2.9).'
   where: {minor: ["1", "2"]}
   message: 'OP_EXCHANGE_ID should return NFS4_OK, instead got NFS4ERR_DELAY'
 - test: EID5h
   status: fail
   fix: wontfix
   category: env
-  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design.'
+  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design (RFC 21 §13 "Tests expected to fail", the 16-per-source cap of RFC 14 §2.9).'
   where: {minor: ["1", "2"]}
   message: 'OP_EXCHANGE_ID should return NFS4_OK, instead got NFS4ERR_DELAY'
 - test: EID9
   status: fail
   fix: wontfix
   category: env
-  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design.'
+  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design (RFC 21 §13 "Tests expected to fail", the 16-per-source cap of RFC 14 §2.9).'
   where: {minor: ["1", "2"]}
   message: 'OP_EXCHANGE_ID should return NFS4_OK, instead got NFS4ERR_DELAY'
 - test: ALLOC*
