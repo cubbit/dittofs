@@ -37,7 +37,7 @@ var _ = register(udpNull)
 
 // runUDPNull sends the udp-null script over s.
 func runUDPNull(ctx context.Context, s *session) error {
-	for _, n := range []struct {
+	for i, n := range []struct {
 		name       string
 		prog, vers uint32
 		addr       netip.AddrPort
@@ -53,7 +53,10 @@ func runUDPNull(ctx context.Context, s *session) error {
 			return fmt.Errorf("nfswire: %s: %w", n.name, err)
 		}
 		wait, cancel := context.WithTimeout(ctx, udpWait)
-		call := nfsclient.Call{Prog: n.prog, Vers: n.vers, Proc: procNull, Cred: s.cred}
+		// One XID per probe: both may reach one port, and a second call
+		// carrying the first's XID reads as a retransmission of it.
+		xid := uint32(i + 1)
+		call := nfsclient.Call{XID: &xid, Prog: n.prog, Vers: n.vers, Proc: procNull, Cred: s.cred}
 		reply, err := c.Do(wait, call)
 		cancel()
 		_ = c.Close()
