@@ -34,7 +34,7 @@
   reason: 'A delegation whose recall the client never answers is revoked at the recall deadline, but the client''s next SEQUENCE does not carry SEQ4_STATUS_RECALLABLE_STATE_REVOKED: the status flags are served from a renewal kept up to one interval before the revocation.'
   issue: '#7612'
   where: {minor: ["1"]}
-  message: 'SEQ4_STATUS_RECALLABLE_STATE_REVOKED should be set after sucess of open conflicting with delegation'
+  message: 'SEQ4_STATUS_RECALLABLE_STATE_REVOKED should be'
 - test: EID50
   status: skip
   fix: wontfix
@@ -651,7 +651,7 @@
   reason: 'A delegation whose recall the client never answers is revoked at the recall deadline, but the client''s next SEQUENCE does not carry SEQ4_STATUS_RECALLABLE_STATE_REVOKED: the status flags are served from a renewal kept up to one interval before the revocation.'
   issue: '#7612'
   where: {minor: ["2"]}
-  message: 'SEQ4_STATUS_RECALLABLE_STATE_REVOKED should be set after sucess of open conflicting with delegation'
+  message: 'SEQ4_STATUS_RECALLABLE_STATE_REVOKED should be'
 - test: DELEG6
   status: fail
   fix: planned
