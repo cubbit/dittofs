@@ -271,7 +271,8 @@ func TestToolsCopyCthon04(t *testing.T) {
 // and pynfs's command runs pynfs-4.{minor} from it, selecting all and the
 // flags of the tests RFC 21 §13 expects to fail that its minor's tree holds,
 // or the tests a run names, unchanged. Its minor-2 option runs pynfs-4.1 at
-// minor 2 as minor 1 selects.
+// minor 2 as minor 1 selects, and its Kerberos option runs pynfs-4.0 over krb5,
+// leaving GSS6 out.
 func TestRegistryNamesItsTools(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the tools are laid out where they run")
@@ -296,8 +297,9 @@ func TestRegistryNamesItsTools(t *testing.T) {
 		"/0":        {"pynfs-4.0", "0", "sys", "all delegations writedelegations noREBT8"},
 		"/1":        {"pynfs-4.1", "1", "sys", "all courteous"},
 		"minor-2/2": {"pynfs-4.1", "2", "sys", "all courteous"},
+		"kerberos/": {"pynfs-4.0", "0", "krb5", "all gss noGSS6"},
 	}
-	for _, unit := range []struct{ suite, option string }{{"pjdfstest", ""}, {"pynfs", ""}, {"pynfs", "minor-2"}} {
+	for _, unit := range []struct{ suite, option string }{{"pjdfstest", ""}, {"pynfs", ""}, {"pynfs", "minor-2"}, {"pynfs", "kerberos"}} {
 		cells, err := Select("../../..", r, unit.suite, unit.option, "pr", nil, nil, nil)
 		if err != nil || len(cells) == 0 {
 			t.Fatalf("%s %s: %+v, %v", unit.suite, unit.option, cells, err)

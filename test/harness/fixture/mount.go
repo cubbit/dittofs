@@ -74,18 +74,51 @@ func (s *Server) mountShare(ctx context.Context, server string, nfs registry.NFS
 	}
 	_, _ = fmt.Fprintf(s.out, "[dt] fixture: NFS vers=%s mounted at %s\n", versOf(opts), s.mount)
 	// A suite that runs as the ordinary user dt runs as writes at the share's
-	// root, which a new share leaves owned by nobody, so the user can't. Make
-	// it world-writable, as knfsd's export directory is. The chmod must run as
-	// a privileged caller, so such a fixture's share squashes nobody; a share
-	// that squashes root refuses it and the fixture stops here.
+	// root, which a new share leaves owned by nobody, so the user can't. The
+	// chmod must run as a privileged caller, so such a fixture's share squashes
+	// nobody; a share that squashes root refuses it and the fixture stops here.
 	if slices.Contains(s.f.Users, "self") {
-		argv := s.root("chmod", "0777", s.mount)
-		_, _ = fmt.Fprintf(s.out, "[dt] fixture: $ %s\n", strings.Join(argv, " "))
-		if err := runFor(ctx, 0, argv); err != nil {
-			return fmt.Errorf("making the share's root writable at %s: %w", s.mount, err)
-		}
+		return s.chmodRoot(ctx)
 	}
 	return nil
+}
+
+// chmodRoot makes the share's root world-writable through {mount}: a new
+// share's root is owned by nobody at 0755, so the suite's user can't create
+// there, and running the chmod as root needs the share to squash nobody.
+//
+// ponytail: makes it world-writable as knfsd's export directory is, since a
+// new share's root has no owner; replace it with the share's own owner when
+// `share create --owner/--group/--mode` can set one.
+func (s *Server) chmodRoot(ctx context.Context) error {
+	argv := s.root("chmod", "0777", s.mount)
+	_, _ = fmt.Fprintf(s.out, "[dt] fixture: $ %s\n", strings.Join(argv, " "))
+	if err := runFor(ctx, 0, argv); err != nil {
+		return fmt.Errorf("making the share's root writable at %s: %w", s.mount, err)
+	}
+	return nil
+}
+
+// needsWritableRoot reports whether dt must mount the share once to make its
+// root writable: it serves NFS over Kerberos without mounting it, so no suite
+// mount would otherwise chmod the root, and dt has no ticket for the mount
+// itself, so it does it over AUTH_SYS as root.
+func needsWritableRoot(f registry.Fixture) bool {
+	return f.Kerberos && f.NFS.Serves() && !f.NFS.Mounts()
+}
+
+// writableRoot mounts the share once as root over AUTH_SYS, makes its root
+// world-writable, and unmounts it, for a fixture that serves NFS over
+// Kerberos without mounting it.
+func (s *Server) writableRoot(ctx context.Context) error {
+	nfs := registry.NFS{Version: "4.1"}
+	opts, err := s.mountAt(ctx, "nfs", mountOptions(nfs, s.nfsPort, s.clients != nil), s.server+":"+Share)
+	if err != nil {
+		return err
+	}
+	defer s.unmount()
+	_, _ = fmt.Fprintf(s.out, "[dt] fixture: NFS vers=%s mounted at %s\n", versOf(opts), s.mount)
+	return s.chmodRoot(ctx)
 }
 
 // mountAt mounts source as root, with a file system of type fstype and
