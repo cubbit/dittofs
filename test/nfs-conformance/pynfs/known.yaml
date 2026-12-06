@@ -129,7 +129,7 @@
   fix: planned
   category: bug
   reason: 'A replayed LOCKU answers NFS4ERR_BAD_STATEID where a replay must return the first result or NFS4ERR_EXPIRED.'
-  issue: '#6959'
+  issue: '#7620'
   where: {minor: ["0"]}
   message: 'Call to be replayed should return NFS4_OK or NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
 - test: RPLY10
@@ -137,7 +137,7 @@
   fix: planned
   category: bug
   reason: 'A replayed CLOSE answers NFS4ERR_BAD_STATEID where a replay must return the first result or NFS4ERR_EXPIRED.'
-  issue: '#6959'
+  issue: '#7620'
   where: {minor: ["0"]}
   message: 'Call to be replayed should return NFS4_OK or NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
 - test: WRT2
@@ -145,7 +145,7 @@
   fix: planned
   category: bug
   reason: 'A WRITE under the all-ones special stateid answers NFS4ERR_BAD_STATEID, not NFS4_OK.'
-  issue: '#6959'
+  issue: '#7623'
   where: {minor: ["0"]}
   message: 'WRITE with stateid=ones and DATA_SYNC4 should return NFS4_OK, instead got NFS4ERR_BAD_STATEID'
 - test: WRT11
@@ -153,7 +153,7 @@
   fix: planned
   category: bug
   reason: 'A WRITE under a stale stateid answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_STALE_STATEID.'
-  issue: '#6959'
+  issue: '#7623'
   where: {minor: ["0"]}
   message: 'WRITE with stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
 - test: WRT1
@@ -161,7 +161,7 @@
   fix: planned
   category: bug
   reason: 'A READ after a WRITE returns EOF, so the bytes just written are missing.'
-  issue: '#6959'
+  issue: '#7621'
   where: {minor: ["0"]}
   message: 'READ returned EOF after getting b''write data'', expected b''write data\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00'''
 - test: WRT8
@@ -169,7 +169,7 @@
   fix: planned
   category: bug
   reason: 'A WRITE on a file opened for reading answers NFS4ERR_ACCESS where it must answer NFS4ERR_OPENMODE.'
-  issue: '#6959'
+  issue: '#7625'
   where: {minor: ["0"]}
   message: 'WRITE with file opened in READ mode should return NFS4ERR_OPENMODE, instead got NFS4ERR_ACCESS'
 - test: WRT5a
@@ -177,7 +177,7 @@
   fix: planned
   category: bug
   reason: 'A maximum-size WRITE resets the connection instead of answering.'
-  issue: '#6959'
+  issue: '#7622'
   where: {minor: ["0"]}
   message: 'ConnectionResetError: [Errno 104] Connection reset by peer'
 - test: WRT14
@@ -185,7 +185,7 @@
   fix: planned
   category: bug
   reason: 'A large WRITE resets the connection instead of answering.'
-  issue: '#6959'
+  issue: '#7622'
   where: {minor: ["0"]}
   message: 'ConnectionResetError: [Errno 104] Connection reset by peer'
 - test: WRT18
@@ -209,7 +209,7 @@
   fix: planned
   category: bug
   reason: 'A stateid held before SETCLIENTID_CONFIRM purged the old client answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_EXPIRED.'
-  issue: '#6959'
+  issue: '#7624'
   where: {minor: ["0"]}
   message: 'Trying to use old stateid after SETCLIENTID_CONFIRM purges state should return NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
 - test: SATT4
@@ -217,7 +217,7 @@
   fix: planned
   category: bug
   reason: 'SETATTR of the size on a file opened for reading answers NFS4ERR_ACCESS where it must answer NFS4ERR_OPENMODE.'
-  issue: '#6959'
+  issue: '#7625'
   where: {minor: ["0"]}
   message: 'SETATTR(_SIZE) on file with _ACCESS_READ should return NFS4ERR_OPENMODE, instead got NFS4ERR_ACCESS'
 - test: SATT8
@@ -225,7 +225,7 @@
   fix: planned
   category: bug
   reason: 'An invalid attribute in SETATTR resets the connection: pynfs reads EOF instead of the error.'
-  issue: '#6959'
+  issue: '#7622'
   where: {minor: ["0"]}
   message: 'EOFError'
 - test: SATT7
@@ -233,7 +233,7 @@
   fix: planned
   category: bug
   reason: 'An invalid attribute in SETATTR resets the connection: pynfs reads EOF instead of the error.'
-  issue: '#6959'
+  issue: '#7622'
   where: {minor: ["0"]}
   message: 'EOFError'
 - test: SATT16
@@ -273,7 +273,7 @@
   fix: planned
   category: bug
   reason: 'RENEW with an expired lease answers NFS4ERR_STALE_CLIENTID where it must answer NFS4ERR_EXPIRED.'
-  issue: '#6959'
+  issue: '#7624'
   where: {minor: ["0"]}
   message: 'RENEW with expired lease should return NFS4ERR_EXPIRED, instead got NFS4ERR_STALE_CLIENTID'
 - test: RNM19
@@ -305,7 +305,7 @@
   fix: planned
   category: bug
   reason: 'A READ under a stale stateid answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_STALE_STATEID.'
-  issue: '#6959'
+  issue: '#7623'
   where: {minor: ["0"]}
   message: 'READ with stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
 - test: PUTFH2
@@ -321,7 +321,7 @@
   fix: planned
   category: bug
   reason: 'OPENDOWNGRADE under a stale stateid answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_STALE_STATEID.'
-  issue: '#6959'
+  issue: '#7623'
   where: {minor: ["0"]}
   message: 'OPENDOWNGRADE with stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
 - test: OPDG3
@@ -345,7 +345,7 @@
   fix: planned
   category: bug
   reason: 'OPEN_CONFIRM under a stale state answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_STALE_STATEID.'
-  issue: '#6959'
+  issue: '#7623'
   where: {minor: ["0"]}
   message: 'OPEN_CONFIRM with a stale state should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
 - test: OPEN23b
@@ -353,7 +353,7 @@
   fix: planned
   category: bug
   reason: 'A READ of a file opened access_write answers NFS4ERR_ACCESS, not NFS4_OK.'
-  issue: '#6959'
+  issue: '#7625'
   where: {minor: ["0"]}
   message: 'Read an access_write file should return NFS4_OK, instead got NFS4ERR_ACCESS'
 - test: OPEN2
@@ -377,7 +377,7 @@
   fix: planned
   category: bug
   reason: 'A LOCKU after the lease timed out answers NFS4ERR_BAD_STATEID where it may answer NFS4ERR_EXPIRED or NFS4_OK.'
-  issue: '#6959'
+  issue: '#7624'
   where: {minor: ["0"]}
   message: 'Try to unlock file after timed out should return NFS4ERR_EXPIRED or NFS4_OK, instead got NFS4ERR_BAD_STATEID'
 - test: LOCK24
@@ -393,7 +393,7 @@
   fix: planned
   category: bug
   reason: 'GETATTR naming an attribute the server does not know answers NFS4ERR_BADXDR where it must return NFS4_OK with the attributes it knows.'
-  issue: '#6959'
+  issue: '#7626'
   where: {minor: ["0"]}
   message: 'GETTATTR with unknown attr should return NFS4_OK, instead got NFS4ERR_BADXDR'
 - test: GATT4a
@@ -401,7 +401,7 @@
   fix: planned
   category: bug
   reason: 'GETATTR naming an attribute the server does not know answers NFS4ERR_BADXDR where it must return NFS4_OK with the attributes it knows.'
-  issue: '#6959'
+  issue: '#7626'
   where: {minor: ["0"]}
   message: 'GETTATTR with unknown attr should return NFS4_OK, instead got NFS4ERR_BADXDR'
 - test: GATT4r
@@ -409,7 +409,7 @@
   fix: planned
   category: bug
   reason: 'GETATTR naming an attribute the server does not know answers NFS4ERR_BADXDR where it must return NFS4_OK with the attributes it knows.'
-  issue: '#6959'
+  issue: '#7626'
   where: {minor: ["0"]}
   message: 'GETTATTR with unknown attr should return NFS4_OK, instead got NFS4ERR_BADXDR'
 - test: GATT4f
@@ -417,7 +417,7 @@
   fix: planned
   category: bug
   reason: 'GETATTR naming an attribute the server does not know answers NFS4ERR_BADXDR where it must return NFS4_OK with the attributes it knows.'
-  issue: '#6959'
+  issue: '#7626'
   where: {minor: ["0"]}
   message: 'GETTATTR with unknown attr should return NFS4_OK, instead got NFS4ERR_BADXDR'
 - test: GATT4d
@@ -425,7 +425,7 @@
   fix: planned
   category: bug
   reason: 'GETATTR naming an attribute the server does not know answers NFS4ERR_BADXDR where it must return NFS4_OK with the attributes it knows.'
-  issue: '#6959'
+  issue: '#7626'
   where: {minor: ["0"]}
   message: 'GETTATTR with unknown attr should return NFS4_OK, instead got NFS4ERR_BADXDR'
 - test: GATT4c
@@ -433,7 +433,7 @@
   fix: planned
   category: bug
   reason: 'GETATTR naming an attribute the server does not know answers NFS4ERR_BADXDR where it must return NFS4_OK with the attributes it knows.'
-  issue: '#6959'
+  issue: '#7626'
   where: {minor: ["0"]}
   message: 'GETTATTR with unknown attr should return NFS4_OK, instead got NFS4ERR_BADXDR'
 - test: GATT4b
@@ -441,7 +441,7 @@
   fix: planned
   category: bug
   reason: 'GETATTR naming an attribute the server does not know answers NFS4ERR_BADXDR where it must return NFS4_OK with the attributes it knows.'
-  issue: '#6959'
+  issue: '#7626'
   where: {minor: ["0"]}
   message: 'GETTATTR with unknown attr should return NFS4_OK, instead got NFS4ERR_BADXDR'
 - test: CR14
@@ -457,7 +457,7 @@
   fix: planned
   category: bug
   reason: 'CLOSE after the lease timed out with a lock held answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_EXPIRED.'
-  issue: '#6959'
+  issue: '#7624'
   where: {minor: ["0"]}
   message: 'CLOSE after lease timeout with lock held should return NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
 - test: CLOSE8
@@ -465,7 +465,7 @@
   fix: planned
   category: bug
   reason: 'CLOSE after the lease timed out answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_EXPIRED.'
-  issue: '#6959'
+  issue: '#7624'
   where: {minor: ["0"]}
   message: 'CLOSE after lease timeout should return NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
 - test: CLOSE6
@@ -473,7 +473,7 @@
   fix: planned
   category: bug
   reason: 'CLOSE under a stale stateid answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_STALE_STATEID.'
-  issue: '#6959'
+  issue: '#7623'
   where: {minor: ["0"]}
   message: 'CLOSE with a stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
 - test: SEQ6
@@ -481,7 +481,7 @@
   fix: planned
   category: bug
   reason: 'A LOOKUP whose reply would exceed the maximum compound size answers NFS4ERR_NOENT where it must answer NFS4ERR_REQ_TOO_BIG.'
-  issue: '#6959'
+  issue: '#7627'
   where: {minor: ["1"]}
   message: 'OP_LOOKUP should return NFS4ERR_REQ_TOO_BIG, instead got NFS4ERR_NOENT'
 - test: SEQ11
@@ -489,7 +489,7 @@
   fix: planned
   category: bug
   reason: 'PUTROOTFH outside a session answers NFS4_OK where it must answer NFS4ERR_OP_NOT_IN_SESSION.'
-  issue: '#6959'
+  issue: '#7627'
   where: {minor: ["1"]}
   message: 'OP_PUTROOTFH should return NFS4ERR_OP_NOT_IN_SESSION, instead got NFS4_OK'
 - test: RECC3
@@ -497,7 +497,7 @@
   fix: planned
   category: bug
   reason: 'A GETFH before the grace period ends answers NFS4_OK where it must answer NFS4ERR_GRACE.'
-  issue: '#6959'
+  issue: '#7627'
   where: {minor: ["1"]}
   message: 'OP_GETFH should return NFS4ERR_GRACE, instead got NFS4_OK'
 - test: DESCID1
@@ -505,7 +505,7 @@
   fix: planned
   category: bug
   reason: 'DESTROY_CLIENTID answers NFS4ERR_STALE_CLIENTID where it must answer NFS4_OK.'
-  issue: '#6959'
+  issue: '#7627'
   where: {minor: ["1"]}
   message: 'OP_DESTROY_CLIENTID should return NFS4_OK, instead got NFS4ERR_STALE_CLIENTID'
 - test: DESCID2
@@ -513,7 +513,7 @@
   fix: planned
   category: bug
   reason: 'DESTROY_CLIENTID answers NFS4ERR_STALE_CLIENTID where it must answer NFS4_OK.'
-  issue: '#6959'
+  issue: '#7627'
   where: {minor: ["1"]}
   message: 'OP_DESTROY_CLIENTID should return NFS4_OK, instead got NFS4ERR_STALE_CLIENTID'
 - test: DESCID8
@@ -521,7 +521,7 @@
   fix: planned
   category: bug
   reason: 'DESTROY_CLIENTID answers NFS4ERR_STALE_CLIENTID where it must answer NFS4_OK.'
-  issue: '#6959'
+  issue: '#7627'
   where: {minor: ["1"]}
   message: 'OP_DESTROY_CLIENTID should return NFS4_OK, instead got NFS4ERR_STALE_CLIENTID'
 - test: CSESS28
@@ -529,7 +529,7 @@
   fix: planned
   category: bug
   reason: 'CREATE_SESSION with a too-small fore channel answers NFS4_OK where it must answer NFS4ERR_TOOSMALL.'
-  issue: '#6959'
+  issue: '#7627'
   where: {minor: ["1"]}
   message: 'OP_CREATE_SESSION should return NFS4ERR_TOOSMALL, instead got NFS4_OK'
 - test: CSESS29
@@ -537,7 +537,7 @@
   fix: planned
   category: bug
   reason: 'CREATE_SESSION with a too-small fore channel answers NFS4_OK where it must answer NFS4ERR_TOOSMALL.'
-  issue: '#6959'
+  issue: '#7627'
   where: {minor: ["1"]}
   message: 'OP_CREATE_SESSION should return NFS4ERR_TOOSMALL, instead got NFS4_OK'
 - test: CSESS5a
@@ -545,7 +545,7 @@
   fix: planned
   category: bug
   reason: 'A replayed CREATE_SESSION answers NFS4ERR_SEQ_MISORDERED where it must return NFS4_OK.'
-  issue: '#6959'
+  issue: '#7627'
   where: {minor: ["1"]}
   message: 'OP_CREATE_SESSION should return NFS4_OK, instead got NFS4ERR_SEQ_MISORDERED'
 - test: CSESS5b
@@ -553,7 +553,7 @@
   fix: planned
   category: bug
   reason: 'A replayed CREATE_SESSION answers NFS4ERR_SEQ_MISORDERED where it must return NFS4_OK.'
-  issue: '#6959'
+  issue: '#7627'
   where: {minor: ["1"]}
   message: 'OP_CREATE_SESSION should return NFS4_OK, instead got NFS4ERR_SEQ_MISORDERED'
 - test: CSESS23
@@ -561,7 +561,7 @@
   fix: planned
   category: bug
   reason: 'PUTROOTFH as the only operation in a session answers NFS4_OK where it must answer NFS4ERR_NOT_ONLY_OP.'
-  issue: '#6959'
+  issue: '#7627'
   where: {minor: ["1"]}
   message: 'OP_PUTROOTFH should return NFS4ERR_NOT_ONLY_OP, instead got NFS4_OK'
 - test: CSESS15
@@ -569,7 +569,7 @@
   fix: planned
   category: bug
   reason: 'CREATE_SESSION with an invalid argument answers NFS4_OK where it must answer NFS4ERR_INVAL.'
-  issue: '#6959'
+  issue: '#7627'
   where: {minor: ["1"]}
   message: 'OP_CREATE_SESSION should return NFS4ERR_INVAL, instead got NFS4_OK'
 - test: XATT7
@@ -577,7 +577,7 @@
   fix: planned
   category: bug
   reason: 'GETXATTR answers NFS4ERR_REP_TOO_BIG where it must return the value.'
-  issue: '#6959'
+  issue: '#7628'
   where: {minor: ["2"]}
   message: 'OP_GETXATTR should return NFS4_OK, instead got NFS4ERR_REP_TOO_BIG'
 - test: XATT10
@@ -585,7 +585,7 @@
   fix: planned
   category: bug
   reason: 'LISTXATTRS answers NFS4ERR_REP_TOO_BIG where it must return the names.'
-  issue: '#6959'
+  issue: '#7628'
   where: {minor: ["2"]}
   message: 'OP_LISTXATTRS should return NFS4_OK, instead got NFS4ERR_REP_TOO_BIG'
 - test: XATT11
@@ -593,7 +593,7 @@
   fix: planned
   category: bug
   reason: 'LISTXATTRS answers NFS4ERR_REP_TOO_BIG where it must return the names.'
-  issue: '#6959'
+  issue: '#7628'
   where: {minor: ["2"]}
   message: 'OP_LISTXATTRS should return NFS4_OK, instead got NFS4ERR_REP_TOO_BIG'
 - test: XATT2
@@ -601,7 +601,7 @@
   fix: planned
   category: bug
   reason: 'GETXATTR of a name with no value answers NFS4ERR_REP_TOO_BIG where it must answer NFS4ERR_NOXATTR.'
-  issue: '#6959'
+  issue: '#7628'
   where: {minor: ["2"]}
   message: 'OP_GETXATTR should return NFS4ERR_NOXATTR, instead got NFS4ERR_REP_TOO_BIG'
 - test: XATT4
@@ -609,7 +609,7 @@
   fix: planned
   category: bug
   reason: 'GETXATTR answers NFS4ERR_REP_TOO_BIG where it must return the value.'
-  issue: '#6959'
+  issue: '#7628'
   where: {minor: ["2"]}
   message: 'OP_GETXATTR should return NFS4_OK, instead got NFS4ERR_REP_TOO_BIG'
 - test: XATT3
@@ -617,7 +617,7 @@
   fix: planned
   category: bug
   reason: 'GETXATTR answers NFS4ERR_REP_TOO_BIG where it must return the value.'
-  issue: '#6959'
+  issue: '#7628'
   where: {minor: ["2"]}
   message: 'OP_GETXATTR should return NFS4_OK, instead got NFS4ERR_REP_TOO_BIG'
 - test: DELEG2
@@ -689,7 +689,7 @@
   fix: planned
   category: bug
   reason: 'A LOOKUP past the session request limit answers NFS4ERR_NOENT where it must answer NFS4ERR_REQ_TOO_BIG.'
-  issue: '#6959'
+  issue: '#7627'
   where: {minor: ["2"]}
   message: 'OP_LOOKUP should return NFS4ERR_REQ_TOO_BIG, instead got NFS4ERR_NOENT'
 - test: SEQ11
@@ -697,7 +697,7 @@
   fix: planned
   category: bug
   reason: 'PUTROOTFH outside a SEQUENCE returns NFS4_OK where it must answer NFS4ERR_OP_NOT_IN_SESSION.'
-  issue: '#6959'
+  issue: '#7627'
   where: {minor: ["2"]}
   message: 'OP_PUTROOTFH should return NFS4ERR_OP_NOT_IN_SESSION, instead got NFS4_OK'
 - test: RECC3
@@ -705,7 +705,7 @@
   fix: planned
   category: bug
   reason: 'A GETFH before the client RECLAIM_COMPLETE returns NFS4_OK where it must answer NFS4ERR_GRACE.'
-  issue: '#6959'
+  issue: '#7627'
   where: {minor: ["2"]}
   message: 'OP_GETFH should return NFS4ERR_GRACE, instead got NFS4_OK'
 - test: DESCID1
@@ -713,7 +713,7 @@
   fix: planned
   category: bug
   reason: 'DESTROY_CLIENTID answers NFS4ERR_STALE_CLIENTID where it must return NFS4_OK.'
-  issue: '#6959'
+  issue: '#7627'
   where: {minor: ["2"]}
   message: 'OP_DESTROY_CLIENTID should return NFS4_OK, instead got NFS4ERR_STALE_CLIENTID'
 - test: DESCID2
@@ -721,7 +721,7 @@
   fix: planned
   category: bug
   reason: 'DESTROY_CLIENTID answers NFS4ERR_STALE_CLIENTID where it must return NFS4_OK.'
-  issue: '#6959'
+  issue: '#7627'
   where: {minor: ["2"]}
   message: 'OP_DESTROY_CLIENTID should return NFS4_OK, instead got NFS4ERR_STALE_CLIENTID'
 - test: DESCID8
@@ -729,7 +729,7 @@
   fix: planned
   category: bug
   reason: 'DESTROY_CLIENTID answers NFS4ERR_STALE_CLIENTID where it must return NFS4_OK.'
-  issue: '#6959'
+  issue: '#7627'
   where: {minor: ["2"]}
   message: 'OP_DESTROY_CLIENTID should return NFS4_OK, instead got NFS4ERR_STALE_CLIENTID'
 - test: CSESS28
@@ -737,7 +737,7 @@
   fix: planned
   category: bug
   reason: 'CREATE_SESSION with a channel too small answers NFS4_OK where it must answer NFS4ERR_TOOSMALL.'
-  issue: '#6959'
+  issue: '#7627'
   where: {minor: ["2"]}
   message: 'OP_CREATE_SESSION should return NFS4ERR_TOOSMALL, instead got NFS4_OK'
 - test: CSESS5b
@@ -745,7 +745,7 @@
   fix: planned
   category: bug
   reason: 'A replayed CREATE_SESSION answers NFS4ERR_SEQ_MISORDERED where it must return the stored reply.'
-  issue: '#6959'
+  issue: '#7627'
   where: {minor: ["2"]}
   message: 'OP_CREATE_SESSION should return NFS4_OK, instead got NFS4ERR_SEQ_MISORDERED'
 - test: CSESS5a
@@ -753,7 +753,7 @@
   fix: planned
   category: bug
   reason: 'A replayed CREATE_SESSION answers NFS4ERR_SEQ_MISORDERED where it must return the stored reply.'
-  issue: '#6959'
+  issue: '#7627'
   where: {minor: ["2"]}
   message: 'OP_CREATE_SESSION should return NFS4_OK, instead got NFS4ERR_SEQ_MISORDERED'
 - test: CSESS23
@@ -761,7 +761,7 @@
   fix: planned
   category: bug
   reason: 'CREATE_SESSION with another operation in its compound returns NFS4_OK where it must answer NFS4ERR_NOT_ONLY_OP.'
-  issue: '#6959'
+  issue: '#7627'
   where: {minor: ["2"]}
   message: 'OP_PUTROOTFH should return NFS4ERR_NOT_ONLY_OP, instead got NFS4_OK'
 - test: CSESS29
@@ -769,7 +769,7 @@
   fix: planned
   category: bug
   reason: 'CREATE_SESSION with a channel too small answers NFS4_OK where it must answer NFS4ERR_TOOSMALL.'
-  issue: '#6959'
+  issue: '#7627'
   where: {minor: ["2"]}
   message: 'OP_CREATE_SESSION should return NFS4ERR_TOOSMALL, instead got NFS4_OK'
 - test: CSESS15
@@ -777,7 +777,7 @@
   fix: planned
   category: bug
   reason: 'CREATE_SESSION with an invalid flag returns NFS4_OK where it must answer NFS4ERR_INVAL.'
-  issue: '#6959'
+  issue: '#7627'
   where: {minor: ["2"]}
   message: 'OP_CREATE_SESSION should return NFS4ERR_INVAL, instead got NFS4_OK'
 # The skips pynfs makes itself: the tests the run does not select, and those whose dependency fails.
