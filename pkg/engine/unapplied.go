@@ -1,0 +1,232 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+
+	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
+)
+
+// unappliedKey names a file whose start step 3 was skipped.
+type unappliedKey struct {
+	share entity.ShareID
+	file  entity.FileID
+}
+
+// unappliedFile is a file whose step 3 a start skipped because its journal
+// record is unread, with the version the journal drew next at that start.
+type unappliedFile struct {
+	key     unappliedKey
+	id      journal.FileID
+	ceiling journal.Version
+}
+
+// unappliedSet is the files whose step 3 waits for their record to read. It
+// is read on every Read and every group commit capture, so the empty case is
+// one atomic load. It outlives Close, which clears nothing: an engine is never
+// started again after Close, and the next process skips the files again from
+// the journal.
+type unappliedSet struct {
+	n atomic.Int64 // len(files), read without mu
+
+	mu      sync.RWMutex
+	files   map[unappliedKey]unappliedFile
+	running bool                  // the retry goroutine is running
+	failing map[unappliedKey]bool // files whose last re-run failed otherwise than unread, logged once until one succeeds
+}
+
+// failed notes that the re-run of k failed otherwise than unread and reports
+// whether it is the first since one succeeded, which is logged.
+func (u *unappliedSet) failed(k unappliedKey) (first bool) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+
+	if u.failing == nil {
+		u.failing = map[unappliedKey]bool{}
+	}
+
+	first = !u.failing[k]
+	u.failing[k] = true
+
+	return first
+}
+
+// has reports whether k is held out of service.
+func (u *unappliedSet) has(k unappliedKey) bool {
+	if u.n.Load() == 0 {
+		return false
+	}
+
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+
+	_, ok := u.files[k]
+
+	return ok
+}
+
+// skipUnread records the file whose Since yielded err, an ErrUnreadable, as
+// skipped by o's start, and logs it once. The file is held out of service when
+// o is published.
+func (e *Engine) skipUnread(o *opened, b *binding, id journal.FileID, ceiling journal.Version, err error) {
+	f := entity.FileID(id.Bytes())
+
+	e.d.Logger.Warn(
+		"start skipped a file whose journal record is unread: it serves no read until the record reads",
+		"share", b.share.ID, "file", f, "err", err,
+	)
+
+	o.unapplied = append(o.unapplied, unappliedFile{
+		key:     unappliedKey{share: b.share.ID, file: f},
+		id:      id,
+		ceiling: ceiling,
+	})
+}
+
+// holdUnapplied adds the files a start skipped to the set and starts the retry
+// that runs their step 3 again, if none runs. The caller holds mu.
+func (e *Engine) holdUnapplied(files []unappliedFile) {
+	if len(files) == 0 || e.closed.Load() {
+		return
+	}
+
+	u := &e.unapplied
+
+	u.mu.Lock()
+	defer u.mu.Unlock()
+
+	if u.files == nil {
+		u.files = map[unappliedKey]unappliedFile{}
+	}
+
+	for _, f := range files {
+		u.files[f.key] = f
+	}
+
+	u.n.Store(int64(len(u.files)))
+
+	if !u.running {
+		u.running = true
+
+		e.retrying.wg.Add(1)
+
+		go e.retryUnapplied()
+	}
+}
+
+// retryUnapplied is the retry of step 3 for the files a start skipped, one
+// goroutine for the engine: every unreadableRetry it runs the step again for
+// each, until none is left or Close cancels it. The journal re-tests an unread
+// file's gate on every Since, so the step's own call is the probe and no timer
+// retries a record itself (RFC 28 §3.3).
+func (e *Engine) retryUnapplied() {
+	defer e.retrying.wg.Done()
+
+	for {
+		select {
+		case <-e.d.Clock.After(unreadableRetry):
+		case <-e.retrying.ctx.Done():
+			return
+		}
+
+		if e.rerunUnapplied(e.retrying.ctx) {
+			return
+		}
+	}
+}
+
+// rerunUnapplied runs step 3 once for every file in the set and reports
+// whether the set is empty, which ends the retry, or ctx ended.
+func (e *Engine) rerunUnapplied(ctx context.Context) bool {
+	u := &e.unapplied
+
+	u.mu.RLock()
+
+	files := make([]unappliedFile, 0, len(u.files))
+	for _, f := range u.files {
+		files = append(files, f)
+	}
+
+	u.mu.RUnlock()
+
+	for _, f := range files {
+		if ctx.Err() != nil {
+			return true
+		}
+
+		if e.rerunFile(ctx, f) {
+			u.mu.Lock()
+			delete(u.files, f.key)
+			delete(u.failing, f.key)
+			u.n.Store(int64(len(u.files)))
+			u.mu.Unlock()
+		}
+	}
+
+	u.mu.Lock()
+	defer u.mu.Unlock()
+
+	if len(u.files) == 0 {
+		u.running = false
+
+		return true
+	}
+
+	return ctx.Err() != nil
+}
+
+// rerunFile is step 3 for one skipped file, under its share's gate so the
+// share's handle stays open, and reports whether the file is settled: applied,
+// or no longer the engine's because its share was removed. A file still
+// unread, a share not serving now, or a failure is kept for the next run.
+//
+// decision: the re-run applies the backlog only: the changes below the
+// version the journal drew next at the start that skipped the file. A write
+// the file took while held is above it and is the group commit's, which
+// leaves the file alone until this run applies, so no version is applied
+// twice and none is committed below the applied version, where the store
+// would skip it as already committed. Overturned by a re-run that must also
+// apply writes taken while held, which would need the group commit to commit
+// them in version order with the backlog.
+func (e *Engine) rerunFile(ctx context.Context, f unappliedFile) bool {
+	b, err := e.enter(f.key.share)
+	if err != nil {
+		return errors.Is(err, errRemoved)
+	}
+	defer b.gate.leave()
+
+	var o opened
+
+	err = e.replayFile(ctx, &o, b, f.id, e.d.Clock.Now(), f.ceiling)
+	if err != nil {
+		for i := len(o.undoRebuilds) - 1; i >= 0; i-- {
+			o.undoRebuilds[i]()
+		}
+
+		// Logged once per file until a re-run succeeds, as the group commit logs
+		// a failing commit once and its clearing once, so a store outage does
+		// not log every minute for every held file.
+		if !errors.Is(err, journal.ErrUnreadable) && ctx.Err() == nil && e.unapplied.failed(f.key) {
+			e.d.Logger.Warn(
+				"step 3 of a file the start skipped failed, retried later",
+				"share", f.key.share, "file", f.key.file, "err", err,
+			)
+		}
+
+		return false
+	}
+
+	// What the replay rebuilt is posted as publishOpened posts it.
+	for _, q := range o.removals {
+		q.b.gc.removals.enqueue(q.it)
+	}
+
+	for _, run := range o.rebuilt {
+		run()
+	}
+
+	return true
+}

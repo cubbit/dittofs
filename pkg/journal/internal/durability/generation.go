@@ -66,12 +66,26 @@ var registry = struct {
 // one per identity — and none is ever freed. Upgrade to freeing it when a
 // journal is forgotten if a process ever opens thousands.
 type dirState struct {
-	// decision: mu is a leaf mutex over gen and failed, held for a counter
-	// step or a list update and never across I/O; it is outside the six lock
-	// domains.
+	// decision: mu is a leaf mutex over gen, failed and failedWindows, held
+	// for a counter step or a list update and never across I/O; it is outside
+	// the six lock domains.
 	mu     sync.Mutex
 	gen    uint64
 	failed []failedWord
+
+	// failedWindows holds the segments a live window failed — ended by a
+	// failure, its records re-appended or failed — which the next open in
+	// this process must leave as they stand rather than cut and seal. It is
+	// not the failed list: that one names sequence numbers whose loss record
+	// could not be appended and excludes them at the open's rebuild, which
+	// would drop the re-appended records of this window, sharing its numbers.
+	//
+	// ponytail: it grows by one entry per failed window for the life of the
+	// process and is never pruned, safe only because a segment id is never
+	// re-adopted, so a stale entry names no later segment. Upgrade to
+	// dropping an entry once its segment is unlinked, when a directory with a
+	// long history of failed windows shows up in a heap profile.
+	failedWindows []core.SegmentID
 
 	// pieces holds every (dropped seq, extent) a Lose or a Place on the
 	// directory has taken, each with the claim that took it — the taking
@@ -104,6 +118,29 @@ type dirState struct {
 	// registry reader below, before any instance is built. An entry leaves
 	// on EndDeferral alone.
 	deferred map[core.SegmentID][]Loss
+}
+
+// ForgetProcess drops the registry's state for dir and id, as a process
+// that ended would take it: the generation, the failed list, the failed
+// windows, the claims and the deferred losses. The next open starts with
+// none of them, so it judges the bytes as a new process would.
+//
+// decision: only a test calls it, through the fixture's ForgettingRegistry
+// crash option. The registry's entries are deliberately never removed — a
+// dead identity's entry answers nothing a later journal at the path asks —
+// and a test that models a process restart must drop the whole entry, not
+// one field, since a new process loses all of it. Overturned by a harness
+// that can reopen in a fresh process, which would let this go.
+func ForgetProcess(dir string, id core.JournalID) error {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	k := dirKey{path: filepath.Clean(abs), id: id}
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	delete(registry.dirs, k)
+	return nil
 }
 
 // stateFor returns the state of dir, made on first use, keyed by its cleaned
@@ -442,6 +479,31 @@ func (s *dirState) addFailed(seq core.Seq, d *Durability, ev uint64) {
 		r = d.reach
 	}
 	s.failed = append(s.failed, failedWord{seq: seq, r: r, ev: ev})
+}
+
+// addFailedWindow records a segment a live window failed, once.
+func (s *dirState) addFailedWindow(seg core.SegmentID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !slices.Contains(s.failedWindows, seg) {
+		s.failedWindows = append(s.failedWindows, seg)
+	}
+}
+
+// FailedWindowsFor returns, sorted, the segments of the journal the open
+// names by dir and id that a live window of an earlier journal of the same
+// identity, in this process, failed. A journal that failed none answers nil.
+// A path that names no directory answers the error of resolving it.
+func FailedWindowsFor(dir string, id core.JournalID) ([]core.SegmentID, error) {
+	st, err := stateFor(dir, id)
+	if err != nil {
+		return nil, err
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	out := slices.Clone(st.failedWindows)
+	slices.Sort(out)
+	return out, nil
 }
 
 // FailedFor returns the failed list of the journal the open names by dir

@@ -408,7 +408,12 @@ func (g *groupCommit) commitAll(b *stopBound) bool {
 
 			g.mu.Lock()
 
-			if d := g.due[f]; d != nil {
+			// decision: a file whose start step 3 was skipped for an unread
+			// record is not asked for: its writes are left in the journal for the
+			// next start, as a guarded file's are, since nothing commits them
+			// before the retry applies the backlog below them. Overturned by a
+			// retry that applies the backlog and the writes together.
+			if d := g.due[f]; d != nil && !g.e.unapplied.has(unappliedKey{share: d.b.share.ID, file: f}) {
 				d.now, asked = true, true
 				if !cleared[f] {
 					cleared[f] = true
@@ -883,7 +888,17 @@ func (e *Engine) failAnswer(b *binding, f entity.FileID) error {
 // rests on the skip (the check under the lock below is what does), which only spares a retried phase 1 a batch claiming
 // beside it: the stop at the removal is what keeps applied and every Settle
 // below it.
+//
+// decision: a file whose start step 3 was skipped for an unread record is held
+// the same way: committing the writes it took meanwhile would raise applied
+// above the backlog the retry has still to apply, and the store skips a
+// version at or below applied as already committed. The file is asked again
+// one existence_age later, until the retry applies it. Overturned by a retry
+// that applies the backlog and the writes together.
 func (e *Engine) capture(b *binding, f entity.FileID) (c captured, ok, held bool) {
+	if e.unapplied.has(unappliedKey{share: b.share.ID, file: f}) {
+		return captured{}, false, true
+	}
 	if fe := e.files.entryOf(f); fe != nil && fe.guarded.Load() {
 		return captured{}, false, true
 	}

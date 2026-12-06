@@ -335,18 +335,28 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 		if err != nil {
 			return nil, err
 		}
+		// decision: only a window an earlier journal of this identity failed in
+		// this process is spared the cut and the seal; a reopen in a new
+		// process cannot know and stays on the crash doctrine, which reads
+		// the tail from the bytes. Withdrawn if the registry is ever
+		// persisted.
+		failedWindows, err := durability.FailedWindowsFor(dir, ff.Identity)
+		if err != nil {
+			return nil, err
+		}
 		started := cfg.Clock.Elapsed()
 		recoveryDeps := recovery.Deps{
-			FS:           cfg.Storage,
-			Clock:        cfg.Clock,
-			Tracer:       cfg.Tracer,
-			Log:          cfg.Logger,
-			Failed:       failed,
-			ExtentLimit:  s.ExtentLimit,
-			SegmentCap:   core.SegmentCapOf(s),
-			SpareTargets: buildTargets(s),
-			Dir:          dir,
-			Acked:        cfg.Acknowledged,
+			FS:            cfg.Storage,
+			Clock:         cfg.Clock,
+			Tracer:        cfg.Tracer,
+			Log:           cfg.Logger,
+			Failed:        failed,
+			FailedWindows: failedWindows,
+			ExtentLimit:   s.ExtentLimit,
+			SegmentCap:    core.SegmentCapOf(s),
+			SpareTargets:  buildTargets(s),
+			Dir:           dir,
+			Acked:         cfg.Acknowledged,
 		}
 		st, err := recovery.Run(ctx, recoveryDeps, floor, expect, marks)
 		if err != nil {
@@ -436,6 +446,11 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 			// before any retirement can fire under the open's own steps, so a
 			// retired segment's row keeps the retired flag the count survives
 			// on.
+			// decision: probation by call order is safe because no window forms
+			// before the first append and every append runs inside this
+			// continuation, after this call. Overturned if the core can ever
+			// form a window outside an open's continuation.
+			c.Durability().Probation()
 			c.Durability().DamagedAtOpen(st.Tails.Damaged)
 			// The reconcile record first, before the loss records and before
 			// any retirement: the open that found a range that names no
@@ -538,6 +553,7 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 		if err != nil {
 			return nil, err
 		}
+		c.Durability().Stand()
 		// The reconcile append runs inside the continuation above, after
 		// the recovery's own pass folded the state: an open whose counted
 		// range appended its record owes the reconcile that record keeps,

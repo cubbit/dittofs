@@ -45,7 +45,23 @@ type removal struct {
 // registering while the mark is set waits until the removal's phase 1 ends.
 // Withdraw it only with a clone that reads the source through the journal's
 // own snapshot.
+//
+// decision: a truncate, deallocate or release of a file whose start step 3 was
+// skipped for an unread record is answered retry-later (DelayCommit, the
+// answer for existence that is not landing) before anything is taken. RFC 8
+// §2.5 step 3 says such a file takes writes, serves no read and commits no
+// existence, and a removal's phase 1 commits existence: it would raise the
+// file's applied version past the backlog the re-run has yet to apply, which
+// the store then skips as already committed, and a truncate would size the
+// file from existence that lacks the backlog. The re-run of step 3 lifts the
+// refusal and the caller retries. A clone's own guard is not a removal and
+// passes: the re-run rebuilds a clone marker through it. Overturned by a
+// removal that waits for the re-run instead of being refused.
 func (e *Engine) guard(ctx context.Context, b *binding, f entity.FileID, kind entity.RemovalKind, x entity.Extent) (*removal, error) {
+	if kind != entity.RemoveClone && e.unapplied.has(unappliedKey{share: b.share.ID, file: f}) {
+		return nil, &vfserr.Delay{Cause: vfserr.DelayCommit}
+	}
+
 	fe := e.files.lockFor(f)
 	for {
 		// The registrations are checked before any wait, so a removal of a

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -130,6 +131,16 @@ type Fixture struct {
 	// refuse makes the engine's Open answer as a journal does for a
 	// directory the platform profile refuses.
 	refuse atomic.Bool
+	// failAfterOpen names the segment whose reads fail once each open of the
+	// journal returns: see FailReadsAfterOpen.
+	failAfterOpen atomic.Pointer[[]string]
+	// refuseSecond hands every start the second share with a zero tag, so the
+	// engine refuses it: see WithRefusedSecond.
+	refuseSecond bool
+	// refuseFirst hands every later start the first share with invalid
+	// settings, which the engine refuses, and the second share valid: see
+	// RefuseFirstServeSecond.
+	refuseFirst atomic.Bool
 
 	// fake, once set by WithFakeJournal, is the journal every process start
 	// opens in place of the one in Dir.
@@ -143,6 +154,9 @@ type Fixture struct {
 	cloneGate atomic.Pointer[gate]
 	// commitGate, once set by HoldNextCommit, holds the next existence commit.
 	commitGate atomic.Pointer[gate]
+	// appliedGate, once set by HoldNextApplied, holds the next read of an
+	// applied version.
+	appliedGate atomic.Pointer[gate]
 	// startGate, once set by HoldNextStart, holds the next engine start.
 	startGate atomic.Pointer[gate]
 	handles   sync.Map                          // journal.ShareTag → the handle the running engine opened on it
@@ -200,6 +214,15 @@ func (f *Fixture) HoldNextClone() (entered <-chan struct{}, release func()) {
 // test's cleanup releases it.
 func (f *Fixture) HoldNextCommit() (entered <-chan struct{}, release func()) {
 	return f.holdNext(&f.commitGate)
+}
+
+// HoldNextApplied holds the store's next read of a file's applied version
+// until release is called; entered is closed once it arrives. Unlike the other
+// holds it does not end when the caller's context does, as a store call that
+// does not observe cancellation does not: a test pins a caller inside the
+// store with it, and only release frees it. A test's cleanup releases it.
+func (f *Fixture) HoldNextApplied() (entered <-chan struct{}, release func()) {
+	return f.holdNext(&f.appliedGate)
 }
 
 // HoldNextStart holds the next raise of the shards' incarnations at the
@@ -349,6 +372,87 @@ func (f *Fixture) FailNextWindow() {
 
 	if err := f.watch.rules(kit.Failing(kit.OpSync, target, 1, errors.New("fixture: an injected sync failure"))); err != nil {
 		f.t.Fatalf("fixture: schedule a sync failure: %v", err)
+	}
+}
+
+// SegmentHolding is the name of the journal's durable segment holding p, the
+// segment a fault on its reads leaves the record of p unread. It fails the
+// test when no segment holds p.
+func (f *Fixture) SegmentHolding(p []byte) string {
+	f.t.Helper()
+
+	names := f.SegmentsHolding(p)
+	if len(names) == 0 {
+		f.t.Fatalf("fixture: no durable segment holds the bytes")
+	}
+
+	return names[0]
+}
+
+// SegmentsHolding is the names of every durable segment of the journal that
+// holds p, oldest first.
+func (f *Fixture) SegmentsHolding(p []byte) []string {
+	f.t.Helper()
+	f.journalOnly("SegmentsHolding")
+
+	names, err := f.Seam.List()
+	if err != nil {
+		f.t.Fatalf("fixture: list the journal's files: %v", err)
+	}
+
+	var out []string
+
+	for _, name := range names {
+		if !sim.Match("*.seg", name) {
+			continue
+		}
+
+		if image, err := f.Seam.Durable(name); err == nil && bytes.Contains(image, p) {
+			out = append(out, name)
+		}
+	}
+
+	return out
+}
+
+// FailReadsAfterOpen makes every read of the named segments fail with the
+// device's EIO from the moment each later open of the journal returns, until
+// HealReads, so the journal opens over it and the engine's start then meets
+// records no read returns. The fault is installed by the open, never before
+// it, as an open that cannot read a segment is refused instead.
+func (f *Fixture) FailReadsAfterOpen(segments ...string) {
+	f.t.Helper()
+	f.journalOnly("FailReadsAfterOpen")
+	f.failAfterOpen.Store(&segments)
+}
+
+// FailReads makes every read of the named segment fail with the device's EIO
+// from now until HealReads, in the running journal as well as in a later open.
+func (f *Fixture) FailReads(segment string) {
+	f.t.Helper()
+	f.FailReadsAfterOpen(segment)
+	if err := f.watch.rules(readFaults([]string{segment})...); err != nil {
+		f.t.Fatalf("fixture: schedule a read failure: %v", err)
+	}
+}
+
+// readFaults is a rule per segment failing every read of it with the device's EIO.
+func readFaults(segments []string) []kit.Rule {
+	rules := make([]kit.Rule, len(segments))
+	for i, seg := range segments {
+		rules[i] = kit.Failing(kit.OpRead, seg, 0, syscall.EIO)
+	}
+
+	return rules
+}
+
+// HealReads ends the fault FailReadsAfterOpen and FailReads set: later reads succeed.
+func (f *Fixture) HealReads() {
+	f.t.Helper()
+	f.journalOnly("HealReads")
+	f.failAfterOpen.Store(nil)
+	if err := f.watch.rules(); err != nil {
+		f.t.Fatalf("fixture: clear the read failure: %v", err)
 	}
 }
 
@@ -609,6 +713,21 @@ func WithSegmentCap(n int64) Option {
 		journaltest.SetSegmentCap(&f.settings, n)
 		f.settings.IdleSealBytes = n / 16
 	}
+}
+
+// WithRefusedSecond hands every start the second share beside the first with
+// a zero tag, which the engine refuses, so a start reads the clones of the
+// first share's files to hold back the shares a refused one is tied to.
+func WithRefusedSecond() Option {
+	return func(f *Fixture) { f.refuseSecond = true }
+}
+
+// RefuseFirstServeSecond hands every later start the first share with invalid
+// settings, which the engine refuses, beside the second share, valid: for a
+// start where a refused share holds the files under test and another share is
+// a candidate to serve.
+func (f *Fixture) RefuseFirstServeSecond() {
+	f.refuseFirst.Store(true)
 }
 
 // WithVersionBlock has every engine the fixture builds raise each share's
@@ -1137,6 +1256,13 @@ func (f *Fixture) start() {
 		}
 		f.handedIn.Store(&marks)
 		f.store(marks)
+		if f.failAfterOpen.Load() != nil {
+			// The fault of the process before ends here: this open reads the
+			// device, and the fault returns when it has.
+			if err := f.watch.rules(); err != nil {
+				return nil, err
+			}
+		}
 		j, err := open(ctx, dir, floor, expect, marks)
 		if err != nil {
 			return nil, err
@@ -1145,6 +1271,12 @@ func (f *Fixture) start() {
 			_ = j.Close()
 			return nil, err
 		}
+		if segs := f.failAfterOpen.Load(); segs != nil {
+			if err := f.watch.rules(readFaults(*segs)...); err != nil {
+				_ = j.Close()
+				return nil, err
+			}
+		}
 
 		opened := func(tag journal.ShareTag, h engine.Handle) { f.handles.Store(tag, h) }
 		wj := wrapJournal(j, crashed, opened, f.synced)
@@ -1152,12 +1284,13 @@ func (f *Fixture) start() {
 		return wj, nil
 	}
 	d.Existence = fencedExistence{
-		Existence:  d.Existence,
-		crashed:    f.crashed,
-		stalled:    &f.stalled,
-		cloneGate:  &f.cloneGate,
-		commitGate: &f.commitGate,
-		stored:     f.store,
+		Existence:   d.Existence,
+		crashed:     f.crashed,
+		stalled:     &f.stalled,
+		cloneGate:   &f.cloneGate,
+		commitGate:  &f.commitGate,
+		appliedGate: &f.appliedGate,
+		stored:      f.store,
 	}
 	d.Content = fencedContent{Content: d.Content, crashed: f.crashed}
 	d.Lifecycle = gatedLifecycle{Lifecycle: d.Lifecycle, startGate: &f.startGate}
@@ -1182,7 +1315,18 @@ func (f *Fixture) start() {
 	if err := e.Apply(Settings); err != nil {
 		t.Fatalf("fixture: engine settings: %v", err)
 	}
-	if err := content.Start(ctx, f.Opens, e, sink, order, []engine.Share{f.Share}); err != nil {
+	shares := []engine.Share{f.Share}
+	if f.refuseFirst.Load() {
+		refused := f.Share
+		refused.Settings.MaxAge = 0
+		shares = []engine.Share{refused, f.Second}
+	}
+	if f.refuseSecond {
+		refused := f.Second
+		refused.Tag = 0
+		shares = append(shares, refused)
+	}
+	if err := content.Start(ctx, f.Opens, e, sink, order, shares); err != nil {
 		t.Fatalf("fixture: start: %v", err)
 	}
 	f.E = e
@@ -1314,13 +1458,25 @@ var errCrashed = errors.New("fixture: the process crashed: its engine commits no
 // recovery.
 type fencedExistence struct {
 	engine.Existence
-	crashed    *atomic.Bool
-	stalled    *atomic.Bool
-	cloneGate  *atomic.Pointer[gate]
-	commitGate *atomic.Pointer[gate]
+	crashed     *atomic.Bool
+	stalled     *atomic.Bool
+	cloneGate   *atomic.Pointer[gate]
+	commitGate  *atomic.Pointer[gate]
+	appliedGate *atomic.Pointer[gate]
 	// stored takes the marks of each commit the store acknowledged; nil for
 	// none.
 	stored func([]entity.SyncMark)
+}
+
+// Applied waits out a hold set by HoldNextApplied, ignoring ctx, then reads
+// the applied version.
+func (x fencedExistence) Applied(ctx context.Context, share entity.ShareID, file entity.FileID) (entity.JournalVersion, error) {
+	if g := x.appliedGate.Swap(nil); g != nil {
+		close(g.entered)
+		<-g.release
+	}
+
+	return x.Existence.Applied(ctx, share, file)
 }
 
 // Commit answers a crashed process's existence commit as done and writes
