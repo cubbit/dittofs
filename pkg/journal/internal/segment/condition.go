@@ -380,4 +380,5 @@ func (p *Pool) endConditioning(id core.SegmentID, done bool) {
 		p.gradeLocked(id)
 	}
 	p.cond.id, p.cond.claimed = 0, false
+	p.settled.Broadcast() // WaitIdle reads the conditioning's end
 }

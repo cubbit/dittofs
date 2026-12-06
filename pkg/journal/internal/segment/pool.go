@@ -1303,6 +1303,43 @@ func (p *Pool) WaitSpares(ctx context.Context) error {
 	return p.wait(ctx, p.readyShortLocked, p.shortAtLocked)
 }
 
+// WaitIdle blocks until the pool writes nothing in the background: no refill
+// pass running or queued, no make or recycle in flight, and, in a pool that
+// conditions, every ready spare conditioned. WaitSpares answers once the
+// ready counts reach the goal, which a make started for a refused Hold's
+// ask can outlive: the goal falls back when the hold's retry is served, and
+// the spare still lands, and is conditioned, after. It returns nil once
+// idle, ErrClosed once the pool stopped, and the context's error once it is
+// done; idleness is read before the context, so a done context still
+// answers nil from an idle pool.
+//
+// decision: a test-facing surface only, for a measurement that must not
+// time the pool's own writes; nothing in the journal waits on it. A
+// conditioning that fails leaves its spare allocated and the pool never
+// idle, so the caller bounds the wait with its context.
+func (p *Pool) WaitIdle(ctx context.Context) error {
+	stop := context.AfterFunc(ctx, func() {
+		p.mu.Lock()
+		p.settled.Broadcast()
+		p.mu.Unlock()
+	})
+	defer stop()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for {
+		switch {
+		case p.stopped:
+			return core.ErrClosed
+		case !p.filling && p.making == 0 && p.recyclingLocked() == 0 &&
+			(p.cond.clock == nil || (p.cond.id == 0 && p.nextToConditionLocked() == 0)):
+			return nil
+		case ctx.Err() != nil:
+			return ctx.Err()
+		}
+		p.settled.Wait()
+	}
+}
+
 // WaitRecordSpares blocks until the pool holds n spares a header-only
 // record's roll can take — unreserved content spares and headroom ones, the
 // two classes drawSpare tries — and answers as WaitSpares does otherwise: the
