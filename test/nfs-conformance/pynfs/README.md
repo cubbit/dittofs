@@ -37,6 +37,7 @@ test/harness/bin/dt run pynfs/badger          # both minor versions
 test/harness/bin/dtc run pynfs/badger         # in the Linux dev container
 test/harness/bin/dt run pynfs/badger/0 LOCK1  # only the tests named
 test/harness/bin/dt run pynfs --minor-2       # the nfs4.1 tree at minor version 2
+test/harness/bin/dt run pynfs --kerberos      # the nfs4.0 tree over krb5 (Linux, docker)
 ```
 
 A run that names no tests selects `all`, and the flags `all` leaves out whose
@@ -45,9 +46,18 @@ tests RFC 21 §13 expects to fail: `delegations` and `writedelegations` at minor
 and 2. Tests a run names are passed to pynfs as they are.
 
 The `minor-2` option runs the `nfs4.1` tree at minor version 2, where its
-NFSv4.2 tests, `XATT*` and `ALLOC*`, run.
+NFSv4.2 tests, `XATT*` and `ALLOC*`, run. The `kerberos` option runs the
+`nfs4.0` tree with `--security krb5`, selecting `all` and `gss` and excluding
+`GSS6` with `noGSS6`, so the RPCSEC_GSS tests (`GSS*` except GSS6) and `SEC7`
+run. GSS6 is left out because its `MAXSEQ` call ends the client's GSS context,
+and every later test in the same pynfs process would then run on a dead handle;
+`internal/adapter/nfs/nfs_gss_test.go` pins that behaviour. Its fixture starts
+a KDC in docker that holds the server's `nfs/{server}` principal and
+`{user}`'s; the node gets the keytab through the API, and pynfs reads
+`{user}`'s ticket from the cache `KRB5CCNAME` names, finding the KDC through
+the `krb5.conf` `KRB5_CONFIG` names.
 
-CI runs the `badger` cells, and the minor-2 option, on pull requests. The `badger-s3` cells keep a
+CI runs the `badger` cells, and both options, on pull requests. The `badger-s3` cells keep a
 share's blocks in a remote store, which no node composes yet, so CI skips them
 by name, and they need Localstack (`dt services up localstack`). Each run writes
 `test/harness/results/RUN/`: `summary.json`, the JUnit files, `report.md`, the
