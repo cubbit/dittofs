@@ -60,7 +60,9 @@ the diff holds. knfsd's answers below are what the recordings on the host above 
 entry's values are what the recordings show.
 
 - `udp-null` needs UDP on (`udp=y`, which the recipe sets). knfsd answers both
-  NULLs; DittoFS answers neither.
+  NULLs; DittoFS answers neither. The two NULLs carry distinct XIDs: the node
+  serves NFS and MOUNT on one port, where a second call with the first's XID
+  reads as its retransmission.
 - `courtesy-lease` waits two leases (30 s at the recipe's lease) before its
   last SEQUENCE: one for the lease to run out, one for knfsd's laundromat to
   keep the client as a courtesy client. It needs a kernel of 5.19 or later.
@@ -119,5 +121,5 @@ which holds `STARTTLS` on the node alone; the script itself checks the body.
 | `v4-notsupp` | passes | clean |
 | `tls-probe` | passes: `STARTTLS` | clean |
 | `udp-null` | passes | clean: the entry holds |
-| `courtesy-lease` | passes | red: the entry holds; the `OPEN` before the wait differs as `v41-open-lock`'s |
+| `courtesy-lease` | passes | clean: the entry holds |
 | `referral` | passes | clean: the entry holds, once `normalize.py` drops `tshark`'s marker of the empty location list |
