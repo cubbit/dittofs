@@ -799,7 +799,8 @@ jobs:
   # schedule only on the default branch, develop): dt report --post
   # writes the new failures and unexpected passes of every job gate waits for,
   # and the cells that failed or didn't run, to the develop-status issue, and
-  # gives a test failing 2 runs in a row an issue of its own. Waiting for gate
+  # gives a test failing 2 runs in a row an issue of its own, and a flaky test
+  # one at once, or the run counted on the one open for it. Waiting for gate
   # covers its jobs, whichever they are. The token can write issues and nothing
   # else. A cancelled run posts nothing, as it has no result. It runs when plan
   # or gate failed too, and fails when it has nothing to post. A failed post

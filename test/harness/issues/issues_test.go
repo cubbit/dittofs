@@ -1,6 +1,7 @@
 package issues
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,15 +12,16 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/test/harness/report"
 )
 
 // tracker answers the calls Post makes as GitHub's REST API does: it lists
-// issues by label and state a page at a time, creates, edits and comments,
-// and refuses a request without the token, a write with a token that can only
-// read, a body or a title longer than GitHub allows, and a comment on a locked
-// issue.
+// issues by label and state a page at a time, creates, edits the fields a
+// request gives and comments, and refuses a request without the token, a write
+// with a token that can only read, a body or a title longer than GitHub allows,
+// and a comment on a locked issue.
 type tracker struct {
 	issues   []*tracked // issue N is issues[N-1]
 	comments map[int][]string
@@ -83,7 +85,7 @@ func newTracker(t *testing.T) (*tracker, Client) {
 			out = g.issues[len(g.issues)-1].issue
 		case r.Method == http.MethodPatch && n > 0:
 			is := g.issues[n-1]
-			is.Body, is.State = in.Body, in.State
+			is.Body, is.State = cmp.Or(in.Body, is.Body), cmp.Or(in.State, is.State)
 			out = is.issue
 		case r.Method == http.MethodPost && strings.HasSuffix(path, "/comments"):
 			g.comments[n] = append(g.comments[n], in.Body)
@@ -114,8 +116,10 @@ func (g *tracker) titled(title string) []*tracked {
 	return out
 }
 
+// run is a run of develop named name, which begins with when it started.
 func run(name, tier string, cells ...report.Cell) report.Run {
-	return report.Run{Name: name, Commit: name[len(name)-8:], Branch: "develop", Tier: tier, Cells: cells}
+	start, _ := time.Parse("20060102T150405Z", name[:min(16, len(name))])
+	return report.Run{Name: name, Start: start, Commit: name[len(name)-8:], Branch: "develop", Tier: tier, Cells: cells}
 }
 
 func newFailure(name, message string) report.Test {
@@ -127,13 +131,13 @@ func newFailure(name, message string) report.Test {
 // The first post creates it, closed while only a cell not run once is in the
 // set. A new failure, an unexpected pass and a cell that failed with no test to
 // name open it, while known, quarantined, flaky and expected-skip results never
-// appear. While it stays open, a change of the alerting set adds one comment. A
-// run of another tier keeps the entries of the cells it doesn't have, a cell
-// that didn't run keeps its tests' entries, and a job re-run by hand counts
-// from its last attempt. It closes when the set is empty. A cell that didn't
-// run alerts only on its second run in a row, remembered while the issue is
-// closed. Closed by hand, it drops the entries it held, as one whose cell is
-// gone.
+// appear: the flaky one gets an issue of its own instead. While it stays open,
+// a change of the alerting set adds one comment. A run of another tier keeps
+// the entries of the cells it doesn't have, a cell that didn't run keeps its
+// tests' entries, and a job re-run by hand counts from its last attempt. It
+// closes when the set is empty. A cell that didn't run alerts only on its
+// second run in a row, remembered while the issue is closed. Closed by hand, it
+// drops the entries it held, as one whose cell is gone.
 func TestStatusIssue(t *testing.T) {
 	g, c := newTracker(t)
 	for range 100 {
@@ -194,7 +198,7 @@ func TestStatusIssue(t *testing.T) {
 	is = post(run("20261022T220000Z-aaaaaaa2", "nightly", pjdfstest, nfstest))
 	check("a nightly run adds a failure", is, "open", 1,
 		"| `nfstest/badger-s3/v3` | `cache: open` | new | 1 |  |",
-		"| `pjdfstest/badger-s3/4.1` | `chmod/12.t` | new | 2 | #103 |",
+		"| `pjdfstest/badger-s3/4.1` | `chmod/12.t` | new | 2 | #104 |",
 		"| `pjdfstest/badger-s3/4.1` | `open/00.t` | unexpected_pass | 2 |  |",
 		"| `unit` |  | failed | 1 |  |")
 	if comment := g.comments[is.Number][0]; comment != "The failing set changed at aaaaaaa2 (https://ci.example/runs/7):\n\n- now failing: `nfstest/badger-s3/v3` `cache: open`, new\n" {
@@ -212,7 +216,7 @@ func TestStatusIssue(t *testing.T) {
 		"| `nfstest/badger-s3/v3` | `cache: open` | new | 1 |  |",
 		"| `nfstest/badger-s3/v3` |  | not run | 1 |  |")
 	is = post(run("20261024T220000Z-aaaaaaa5", "nightly", nfstest))
-	check("the cell runs again, still failing", is, "open", 2, "| `nfstest/badger-s3/v3` | `cache: open` | new | 2 | #104 |")
+	check("the cell runs again, still failing", is, "open", 2, "| `nfstest/badger-s3/v3` | `cache: open` | new | 2 | #105 |")
 
 	rerun := run("20261025T230000Z-aaaaaaa6-a2", "nightly", green("nfstest/badger-s3/v3"))
 	is = post(rerun, run("20261025T220000Z-aaaaaaa6", "nightly", notRun("nfstest/badger-s3/v3")))
@@ -297,6 +301,214 @@ func TestTestIssues(t *testing.T) {
 	post(run("20261022T150000Z-bbbbbbb6", "merge", report.Cell{Name: "pynfs/badger-s3/0", Result: report.Passed}))
 	if len(g.issues) != issues {
 		t.Errorf("a run without the failing cell opened %d issues", len(g.issues)-issues)
+	}
+}
+
+// flaky is a result that failed, then passed on a retry.
+func flaky(name, message string) report.Test {
+	return report.Test{Name: name, Status: report.Passed, Flaky: true, Retries: 1, Message: message}
+}
+
+// flakyMark is the comment a flaky test's issue keeps after workflow run id
+// posted to it, the test's flake in runs runs since 22 Oct.
+func flakyMark(id string, runs int) string {
+	return fmt.Sprintf(`<!-- dt flaky: {"run":%q,"runs":%d,"since":"2026-10-22","seen":"develop retry, https://ci.example/runs/%s"} -->`, id, runs, id)
+}
+
+// postAs posts runs of develop at merge as workflow run id, whose page is
+// https://ci.example/runs/ID.
+func postAs(t *testing.T, c Client, id string, runs ...report.Run) {
+	t.Helper()
+	c.Run, c.Log = id, "https://ci.example/runs/"+id
+	if err := c.Post(context.Background(), runs, nil, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A flaky test, one that failed on develop and passed on its retry, gets an
+// issue of its own at once, as the rules for opening one ask: titled by the
+// test and what failed, labelled bug and flaky, never develop-red, its fields
+// first, then the cell, the commit, the failing line and the test's last
+// issue closed. Each later run it flakes in edits the issue's Seen and Rate,
+// once however often that run is posted, and keeps what a person wrote, after
+// dt's comment too; nothing comments. A pull request labelled flaky is no
+// issue of the test's. It never enters the develop-status issue: a run that
+// is green but for a flaky test leaves develop green.
+func TestFlakyIssues(t *testing.T) {
+	g, c := newTracker(t)
+	g.add("flaky: TestA: an old failure", "closed")
+	g.issues[0].labels = flakyLabels
+	g.add("unit pkg TestA is flaky on develop", "open") // labelled develop-red, by hand
+	g.add("fix: TestA waits on its timer", "open")
+	g.issues[2].labels, g.issues[2].PullRequest = flakyLabels, &struct{}{}
+	a := flaky("TestA", "\n  a_test.go:12: want 1, got 2  \nthe second line")
+	a.Suite = []string{"github.com/o/r/pkg"}
+	unit := report.Cell{Name: "unit", Result: report.Passed, Note: "1 flaky: pkg TestA", Tests: []report.Test{
+		a, a, // a name with several results
+		{Name: "TestB", Suite: a.Suite, Status: report.Passed},
+	}}
+
+	postAs(t, c, "7", run("20261022T100000Z-kkkkkkk1", "merge", unit))
+	if len(g.issues) != 4 {
+		t.Fatalf("after one flaky run: %d issues", len(g.issues))
+	}
+	is := g.issues[3]
+	want := "Test: TestA (./pkg)\nSuite: unit\nSeen: develop retry, https://ci.example/runs/7\nRate: 1 develop run since 2026-10-22\nIntroduced by: unknown\nCause: unknown\n\n" +
+		"`TestA` failed in `unit` at kkkkkkk1 on develop, then passed on a retry, so develop stayed green. The failing line:\n\n    a_test.go:12: want 1, got 2\n\n" +
+		"Recurs after #1.\n\n" +
+		"dt keeps Seen and Rate current: each later flake on develop updates them, and notifies no one.\n\n" + flakyMark("7", 1) + "\n"
+	if is.Title != "flaky: TestA: want 1, got 2" || !slices.Equal(is.labels, []string{"bug", "flaky"}) || is.Body != want {
+		t.Fatalf("the flaky test's issue: %q, %v,\n%s", is.Title, is.labels, is.Body)
+	}
+	if len(g.titled(statusTitle)) != 0 {
+		t.Errorf("a green run with a flaky test opened the develop-status issue")
+	}
+	postAs(t, c, "7", run("20261022T110000Z-kkkkkkk1-a2", "merge", unit))
+	if len(g.issues) != 4 || is.Body != want {
+		t.Errorf("the run posted again: %d issues, the body\n%s", len(g.issues), is.Body)
+	}
+
+	// A person sets the cause, and writes a note after dt's comment.
+	is.Body = strings.Replace(is.Body, "Cause: unknown", "Cause: time bound", 1) + "\nThe timer is 1s.\n"
+	postAs(t, c, "8", run("20261022T120000Z-kkkkkkk2", "merge", unit))
+	postAs(t, c, "8", run("20261022T130000Z-kkkkkkk2-a2", "merge", unit))
+	want = strings.NewReplacer(
+		"runs/7\n", "runs/8\n",
+		"Rate: 1 develop run since", "Rate: 2 develop runs since",
+		"Cause: unknown", "Cause: time bound",
+		flakyMark("7", 1), flakyMark("8", 2),
+	).Replace(want) + "\nThe timer is 1s.\n"
+	if len(g.issues) != 4 || is.Body != want || is.State != "open" {
+		t.Errorf("the next run, posted twice: %d issues, %s with the body\n%s", len(g.issues), is.State, is.Body)
+	}
+
+	red := report.Cell{Name: "pynfs/badger-s3/0", Result: report.Failed, Tests: []report.Test{newFailure("OPEN1", "FAIL")}}
+	postAs(t, c, "9", run("20261022T140000Z-kkkkkkk3", "merge", unit, red))
+	status := g.titled(statusTitle)
+	if len(status) != 1 || status[0].State != "open" || strings.Count(status[0].Body, "\n| `") != 1 || !strings.Contains(status[0].Body, "| `pynfs/badger-s3/0` | `OPEN1` | new | 1 |") {
+		t.Fatalf("a red run with a flaky test: %d develop-status issues: %+v", len(status), status)
+	}
+	red.Result, red.Tests = report.Passed, nil
+	postAs(t, c, "10", run("20261022T150000Z-kkkkkkk4", "merge", unit, red))
+	if st := status[0]; st.State != "closed" || !strings.HasPrefix(st.Body, "develop is green.\n") || strings.Contains(st.Body, "TestA") {
+		t.Errorf("a run green but for a flaky test: %s,\n%s", st.State, st.Body)
+	}
+	if len(g.issues) != 5 || len(g.comments) != 0 || !strings.Contains(is.Body, "\nRate: 4 develop runs since 2026-10-22\n") {
+		t.Errorf("%d issues, comments %v, the flaky test's body\n%s", len(g.issues), g.comments, is.Body)
+	}
+}
+
+// A flaky test's issue opened by hand gets the test's later flakes when its
+// title names the test, or the top-level test of a subtest, however it is
+// worded. The Seen and Rate a person wrote keep their values, the run's going
+// after them, also in a body with CRLF line ends, and a body without them gets
+// them first. A test whose name only begins the one a title names gets an
+// issue of its own.
+func TestFlakyIssuesOpenedByHand(t *testing.T) {
+	g, c := newTracker(t)
+	for _, is := range []struct{ title, body string }{
+		{"flaky: TestJournalClose hangs: Close and a write wait on each other", "Test: TestJournalClose (./pkg/journal)\r\nSeen: PR CI, https://ci.example/runs/1\r\nRate: once\r\nCause: unknown\r\n\r\nIt hangs.\r\n"},
+		{"test(journal): TestRemoval's repack pass overruns 10s under -race", "It overruns."},
+		{"flaky: TestSoak: a seed fails", ""},
+		{"flaky: TestRaceWithClose: a write lands after Close", ""},
+	} {
+		g.add(is.title, "open")
+		g.issues[len(g.issues)-1].labels, g.issues[len(g.issues)-1].Body = flakyLabels, is.body
+	}
+	cell := report.Cell{Name: "unit", Result: report.Passed, Tests: []report.Test{
+		flaky("TestJournalClose", ""), flaky("TestRemoval", ""), flaky("TestSoak", ""), flaky("TestSoak/seed=2", ""),
+		flaky("TestRace", "race_test.go:40: a pass missed its bound"),
+	}}
+	postAs(t, c, "7", run("20261022T100000Z-nnnnnnn1", "merge", cell))
+	postAs(t, c, "8", run("20261022T110000Z-nnnnnnn2", "merge", cell))
+
+	seen, rate := "develop retry, https://ci.example/runs/8", "2 develop runs since 2026-10-22"
+	for i, want := range []string{
+		"Test: TestJournalClose (./pkg/journal)\r\nSeen: PR CI, https://ci.example/runs/1; " + seen + "\r\nRate: once; " + rate + "\r\nCause: unknown\r\n\r\nIt hangs.\n\n" + flakyMark("8", 2) + "\n",
+		"Seen: " + seen + "\nRate: " + rate + "\nIt overruns.\n\n" + flakyMark("8", 2) + "\n",
+		"Seen: " + seen + "\nRate: " + rate + "\n\n" + flakyMark("8", 2) + "\n",
+		"",
+	} {
+		if got := g.issues[i].Body; got != want {
+			t.Errorf("#%d, %s:\n%q, want\n%q", i+1, g.issues[i].Title, got, want)
+		}
+	}
+	if len(g.issues) != 5 || g.issues[4].Title != "flaky: TestRace: a pass missed its bound" || len(g.comments) != 0 {
+		t.Errorf("%d issues, the last %q, comments %v", len(g.issues), g.issues[len(g.issues)-1].Title, g.comments)
+	}
+}
+
+// A retry runs a Go test again whole, so the test is flaky with each subtest
+// that failed: the subtest gets the issue when one failed alone, the test when
+// several did. A script suite's tests whose names hold a / get one each, and a
+// test flaky in two cells gets one, from the first cell.
+func TestFlakySubtests(t *testing.T) {
+	g, c := newTracker(t)
+	unit := report.Cell{Name: "unit", Result: report.Passed, Tests: []report.Test{
+		flaky("TestA", "--- FAIL: TestA/one"), flaky("TestA/one", "a_test.go:5: one failed"), {Name: "TestA/two", Status: report.Passed},
+		flaky("TestB", "b_test.go:9: x and y failed"), flaky("TestB/x", "x failed"), flaky("TestB/y", "y failed"),
+	}}
+	windows := report.Cell{Name: "unit/windows", Result: report.Passed, Tests: []report.Test{flaky("TestA", ""), flaky("TestA/one", "")}}
+	cthon := report.Cell{Name: "cthon/badger-s3/4.0", Result: report.Passed, Tests: []report.Test{
+		flaky("lock/tlocklfs", "EIO"), flaky("lock/tlock64", "EIO"),
+	}}
+	postAs(t, c, "7", run("20261022T100000Z-ppppppp1", "merge", windows, unit, cthon))
+	var titles []string
+	for _, is := range g.issues {
+		titles = append(titles, is.Title)
+	}
+	if want := []string{"flaky: TestA/one: one failed", "flaky: TestB: x and y failed", "flaky: lock/tlock64: EIO", "flaky: lock/tlocklfs: EIO"}; !slices.Equal(titles, want) {
+		t.Errorf("the issues: %q, want %q", titles, want)
+	}
+	if !strings.Contains(g.issues[0].Body, "\nSuite: unit\n") || !strings.Contains(g.issues[0].Body, " failed in `unit` at ") {
+		t.Errorf("TestA/one's issue:\n%s", g.issues[0].Body)
+	}
+}
+
+// A tier run with more than 10 flaky tests broke something systemic: it opens
+// no flaky test's issue and edits none, and says so on its output. One with 10
+// posts each, counting a test with its flaky subtest once.
+func TestFlakyIssuesStopAt10(t *testing.T) {
+	g, c := newTracker(t)
+	cell := report.Cell{Name: "unit", Result: report.Passed}
+	for i := range 10 {
+		name := "Test" + strconv.Itoa(i)
+		cell.Tests = append(cell.Tests, flaky(name, ""), flaky(name+"/sub", ""))
+	}
+	var out strings.Builder
+	if err := c.Post(context.Background(), []report.Run{run("20261022T100000Z-lllllll1", "merge", cell)}, nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(g.issues) != 10 {
+		t.Fatalf("10 flaky tests opened %d issues", len(g.issues))
+	}
+	cell.Tests = append(cell.Tests, flaky("Test10", ""))
+	out.Reset()
+	if err := c.Post(context.Background(), []report.Run{run("20261022T110000Z-lllllll2", "merge", cell)}, nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(g.issues) != 10 || !strings.Contains(g.issues[0].Body, "\nRate: 1 develop run since") || !strings.Contains(out.String(), "11 tests are flaky, more than 10") {
+		t.Errorf("11 flaky tests: %d issues, the first's body\n%s\noutput %q", len(g.issues), g.issues[0].Body, out.String())
+	}
+}
+
+// A flaky test's issue GitHub refuses to edit, as one whose body would grow
+// past what GitHub allows, doesn't stop the post: the other flaky tests'
+// issues and the develop-status issue are still written, and Post returns the
+// error.
+func TestFlakyIssueErrorsDontStopThePost(t *testing.T) {
+	g, c := newTracker(t)
+	g.add("flaky: TestFull: its log fills the body", "open")
+	g.issues[0].labels, g.issues[0].Body = flakyLabels, strings.Repeat("x", 65500)
+	cell := report.Cell{Name: "unit", Result: report.Failed, Tests: []report.Test{flaky("TestFull", ""), flaky("TestNext", ""), newFailure("TestRed", "boom")}}
+	if err := c.Post(context.Background(), []report.Run{run("20261022T100000Z-mmmmmmm1", "merge", cell)}, nil, io.Discard); err == nil || !strings.Contains(err.Error(), "too long") {
+		t.Errorf("a refused edit: %v", err)
+	}
+	if next := g.titled("flaky: TestNext: fails, then passes on a retry"); len(next) != 1 || !slices.Equal(next[0].labels, flakyLabels) {
+		t.Errorf("the next flaky test's issue: %+v", next)
+	}
+	if status := g.titled(statusTitle); len(status) != 1 || !strings.Contains(status[0].Body, "| `unit` | `TestRed` | new | 1 |") {
+		t.Errorf("the develop-status issue: %+v", status)
 	}
 }
 

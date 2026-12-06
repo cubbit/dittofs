@@ -1,8 +1,9 @@
 // Package issues posts develop's runs to GitHub: the develop-status issue,
 // which holds develop's failing set and is open while an entry of it alerts,
-// an issue for each test that fails 2 runs in a row, and a commit status for
-// a run that doesn't run in a workflow, as the dedicated host's
-// (docs/internals/rfcs/rfc-29-test-harness.md).
+// an issue for each test that fails 2 runs in a row, an issue labelled flaky
+// for each test that fails and then passes on a retry, which develop's set
+// never holds, and a commit status for a run that doesn't run in a workflow,
+// as the dedicated host's (docs/internals/rfcs/rfc-29-test-harness.md).
 package issues
 
 import (
@@ -13,17 +14,20 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/cubbit/dittofs/test/harness/report"
 )
 
-// label marks the develop-status issue and each test's issue, and statusTitle
-// names the develop-status issue. A test's issue is titled "CELL TEST fails on
-// develop".
+// label marks the develop-status issue and each failing test's issue, and
+// statusTitle names the develop-status issue. A failing test's issue is titled
+// "CELL TEST fails on develop".
 //
 // decision: an issue is found by its label and its title. The label alone
 // also marks the issues the earlier alarm opened and issues people label by
@@ -34,11 +38,29 @@ const (
 	statusTitle = "develop is red"
 )
 
+// flakyLabels label a flaky test's issue, titled "flaky: TEST: WHAT FAILS", as
+// .github/instructions/issue-opening.instructions.md asks of every flaky
+// test's issue; flakyLabel finds it.
+//
+// decision: no area label, as nothing in a result names its area reliably; the
+// person who triages the issue adds it with its priority.
+var flakyLabels = []string{"bug", flakyLabel}
+
+const flakyLabel = "flaky"
+
 const (
 	// maxFailing is the most new failing tests a tier run may have and still
 	// post an issue for each: more means something systemic broke, and the
 	// develop-status issue is the one place they go.
 	maxFailing = 10
+	// maxFlaky is the most flaky tests a tier run may have and still post an
+	// issue for each: more means something systemic broke, such as a starved
+	// machine.
+	//
+	// decision: past it the post says so on its output only, since the
+	// develop-status issue holds only what turns develop red. Give the count a
+	// place there if a run past it goes unnoticed.
+	maxFlaky = 10
 	// maxEntries is the most entries the develop-status issue keeps.
 	//
 	// decision: 50 keep its body under the 65,536 characters GitHub allows
@@ -50,10 +72,18 @@ const (
 	// and maxTitle the most of a title, which GitHub refuses longer.
 	maxLine  = 200
 	maxTitle = 256
+	// maxFlakyTitle is the most characters of a flaky test's issue's title.
+	//
+	// decision: the rules ask for about 80, and a test's name alone takes up
+	// to 60 of them, which would leave the failing line a few words.
+	maxFlakyTitle = 100
 	// marker begins the last run posted and the failing set, as JSON, in a
 	// comment at the end of the develop-status issue's body, where the next
 	// post reads them.
 	marker = "<!-- dt failing set: "
+	// flakyMarker begins what a flaky test's issue keeps for the next post, a
+	// flake as JSON, in a comment in its body.
+	flakyMarker = "<!-- dt flaky: "
 )
 
 // Client posts to a repository's issues through GitHub's REST API.
@@ -234,11 +264,14 @@ func next(old []entry, cells map[string]report.Cell) []entry {
 // the failing set.
 // Unless more than maxFailing tests failed anew, each new failure that has
 // failed 2 runs in a row gets an issue of its own, or a comment on the one open
-// for it, once: the develop-status issue links it from then on. A test's issue
-// GitHub refuses doesn't stop the rest: Post returns its error with any
-// other. Post refuses any run but develop's merge and nightly runs, and says
-// on out what it posted. A re-run of a tier run already posted, the same Run,
-// posts nothing: the run counts once.
+// for it, once: the develop-status issue links it from then on. Unless more
+// than maxFlaky tests are flaky, each flaky test, one that failed and then
+// passed on a retry, gets an issue of its own at once, or the one open for it
+// counts the run; it stays out of the failing set, so develop stays green. A
+// test's issue GitHub refuses doesn't stop the rest: Post returns its error
+// with any other. Post refuses any run but develop's merge and nightly runs,
+// and says on out what it posted. A re-run of a tier run already posted, the
+// same Run, posts nothing: the run counts once.
 func (c Client) Post(ctx context.Context, runs []report.Run, planned []string, out io.Writer) error {
 	runs = slices.SortedFunc(slices.Values(runs), func(a, b report.Run) int { return strings.Compare(a.Name, b.Name) })
 	cells := map[string]report.Cell{}
@@ -269,7 +302,7 @@ func (c Client) Post(ctx context.Context, runs []report.Run, planned []string, o
 		}
 	}
 
-	labelled, err := c.labelled(ctx)
+	labelled, err := c.labelled(ctx, label, "all")
 	if err != nil {
 		return err
 	}
@@ -320,7 +353,7 @@ func (c Client) Post(ctx context.Context, runs []report.Run, planned []string, o
 			continue
 		}
 		title := cut(e.Cell+" "+e.Test+" fails on develop", maxTitle)
-		text := c.testText(e, t, last)
+		text := c.issueText(fmt.Sprintf("%s in %s has failed %d runs in a row on develop.", report.Code(e.Test), report.Code(e.Cell), e.Runs), t, last)
 		n, did := open[title], "commented"
 		if n != 0 {
 			err = c.call(ctx, http.MethodPost, fmt.Sprintf("/issues/%d/comments", n), map[string]string{"body": text}, nil)
@@ -336,7 +369,258 @@ func (c Client) Post(ctx context.Context, runs []report.Run, planned []string, o
 		set[i].Issue = n
 		_, _ = fmt.Fprintf(out, "#%d: %s, %s\n", n, did, title)
 	}
+	errs = append(errs, c.postFlaky(ctx, cells, last, id, out))
 	return errors.Join(append(errs, c.writeStatus(ctx, status, old, set, more, last, id, out))...)
+}
+
+// postFlaky gives each flaky test in cells an issue of its own, labelled
+// flakyLabels, with the fields the rules for a flaky test's issue ask for, the
+// commit and the failing line of the attempt that failed. A test with an issue
+// open already gets the run counted there instead: its Seen field links the
+// run and its Rate field counts the runs it flaked in. The body keeps the run
+// that last posted to it, so a run counts once.
+//
+// decision: a later flake edits the issue's body and never comments, since an
+// edit notifies no one: the issue's opening is its one notice, so a test that
+// flakes in every run can't flood its watchers or a channel that follows the
+// label. Comment, once a day at most, if a flake recurring on an open issue
+// goes unnoticed.
+//
+// decision: a flake GitHub refused isn't posted again for its run. While the
+// develop-status issue names the run, a re-post stops before reaching here,
+// so the test's next flake posts it.
+func (c Client) postFlaky(ctx context.Context, cells map[string]report.Cell, last report.Run, id string, out io.Writer) error {
+	flaky := map[string]report.Test{}
+	in := map[string]string{} // the cell each flaky test is posted from
+	for _, name := range slices.Sorted(maps.Keys(cells)) {
+		for _, t := range flakes(cells[name]) {
+			if _, ok := flaky[t.Name]; !ok {
+				flaky[t.Name], in[t.Name] = t, name
+			}
+		}
+	}
+	if len(flaky) > maxFlaky {
+		_, _ = fmt.Fprintf(out, "%d tests are flaky, more than %d: something systemic broke, so none gets an issue\n", len(flaky), maxFlaky)
+		return nil
+	}
+	if len(flaky) == 0 {
+		return nil
+	}
+	labelled, err := c.labelled(ctx, flakyLabel, "all")
+	if err != nil {
+		return err
+	}
+	seen := "develop retry, " + cmp.Or(c.Log, "run "+last.Name)
+	if last.Tier == "nightly" {
+		seen = "nightly, " + cmp.Or(c.Log, "run "+last.Name)
+	}
+	today := last.Start.UTC().Format(time.DateOnly)
+	var errs []error
+	for _, name := range slices.Sorted(maps.Keys(flaky)) {
+		is, recurs := naming(labelled, name)
+		was, _, _ := lastFlake(is.Body)
+		did := "updated"
+		switch {
+		case is.Number == 0:
+			t := flaky[name]
+			title := cut("flaky: "+name+": "+cmp.Or(what(t.Message), "fails, then passes on a retry"), maxFlakyTitle)
+			body := c.flakyBody(t, in[name], last, flake{Run: id, Runs: 1, Since: today, Seen: seen}, recurs)
+			err = c.call(ctx, http.MethodPost, "/issues", map[string]any{"title": title, "body": body, "labels": flakyLabels}, &is)
+			did = "opened"
+		case was.Run == id:
+			_, _ = fmt.Fprintf(out, "#%d: run %s is posted already, %s\n", is.Number, id, is.Title)
+			continue
+		default:
+			now := flake{Run: id, Runs: was.Runs + 1, Since: cmp.Or(was.Since, today), Seen: seen}
+			body := setField(setField(is.Body, "Rate", was.rate(), now.rate()), "Seen", was.Seen, now.Seen)
+			err = c.call(ctx, http.MethodPatch, fmt.Sprintf("/issues/%d", is.Number), map[string]string{"body": withFlake(body, now)}, nil)
+		}
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		_, _ = fmt.Fprintf(out, "#%d: %s, %s\n", is.Number, did, is.Title)
+	}
+	return errors.Join(errs...)
+}
+
+// flakes are c's flaky tests to post, each once. A Go test is flaky with each
+// of its subtests that failed, as a retry runs the whole test again: the
+// subtest stands for it when one failed alone, and the test when several did,
+// as the rules title a flaky test's issue. A test whose name holds a / with no
+// result for what comes before it, as a script suite's, stands for itself.
+func flakes(c report.Cell) []report.Test {
+	groups := map[string][]report.Test{} // by package and top-level name
+	var order []string
+	for _, t := range c.Tests {
+		if !t.Flaky {
+			continue
+		}
+		top, _, _ := strings.Cut(t.Name, "/")
+		k := strings.Join(append(slices.Clone(t.Suite), top), " ")
+		if groups[k] == nil {
+			order = append(order, k)
+		}
+		groups[k] = append(groups[k], t)
+	}
+	var out []report.Test
+	for _, k := range order {
+		g := groups[k]
+		var leaves []report.Test
+		for _, t := range g {
+			sub := func(u report.Test) bool { return strings.HasPrefix(u.Name, t.Name+"/") }
+			same := func(u report.Test) bool { return u.Name == t.Name }
+			if !slices.ContainsFunc(g, sub) && !slices.ContainsFunc(leaves, same) {
+				leaves = append(leaves, t)
+			}
+		}
+		top, _, _ := strings.Cut(g[0].Name, "/")
+		if i := slices.IndexFunc(g, func(t report.Test) bool { return t.Name == top }); i >= 0 && len(leaves) > 1 {
+			leaves = g[i : i+1]
+		}
+		out = append(out, leaves...)
+	}
+	return out
+}
+
+// naming is the oldest open issue of issues whose title names the test name,
+// or else its top-level test, and the number of the newest closed one, 0 when
+// none does.
+//
+// decision: a title names a test when it holds the name with no letter,
+// digit, _ or / on either side, however a person titled the issue, so an issue
+// opened by hand gets the test's later flakes. Two packages' tests of one name
+// share an issue, as its title names no package: name the package in the
+// title if that happens.
+func naming(issues []issue, name string) (open issue, closed int) {
+	top, _, _ := strings.Cut(name, "/")
+	for _, n := range slices.Compact([]string{name, top}) {
+		names := regexp.MustCompile(`(^|[^\w/])` + regexp.QuoteMeta(n) + `($|[^\w/])`)
+		for _, is := range issues {
+			switch {
+			case !names.MatchString(is.Title):
+			case is.State != "open":
+				closed = max(closed, is.Number)
+			case open.Number == 0 || is.Number < open.Number:
+				open = is
+			}
+		}
+		if open.Number != 0 {
+			break
+		}
+	}
+	return open, closed
+}
+
+// fileLine is the file and line a Go test's failing line begins with.
+var fileLine = regexp.MustCompile(`^[\w.-]+\.go:\d+: `)
+
+// what is what a failing message says failed: its first line, without the
+// file and line.
+func what(message string) string {
+	return fileLine.ReplaceAllString(report.FirstLine(message), "")
+}
+
+// flakyBody is a new flaky test's issue's body: the fields the rules ask for,
+// one a line, so a script can read them, then the cell and the commit it
+// failed at, its failing line and the test's last issue closed before, when it
+// had one; then f, for the next post. As in issueText, nothing else, since
+// issues are public.
+func (c Client) flakyBody(t report.Test, cell string, last report.Run, f flake, recurs int) string {
+	test := t.Name
+	if pkg := strings.Join(t.Suite, " "); pkg != "" {
+		if rest, ok := strings.CutPrefix(pkg, "github.com/"+c.Repo); ok && (rest == "" || rest[0] == '/') {
+			pkg = "." + rest
+		}
+		test += " (" + pkg + ")"
+	}
+	suite, _, _ := strings.Cut(cell, "/")
+	var b strings.Builder
+	_, _ = fmt.Fprintf(&b, "Test: %s\nSuite: %s\nSeen: %s\nRate: %s\nIntroduced by: unknown\nCause: unknown\n\n", test, suite, f.Seen, f.rate())
+	_, _ = fmt.Fprintf(&b, "%s failed in %s at %s on develop, then passed on a retry, so develop stayed green. The failing line:\n\n    %s\n\n",
+		report.Code(t.Name), report.Code(cell), last.Commit, cut(report.FirstLine(t.Message), maxLine))
+	if recurs != 0 {
+		_, _ = fmt.Fprintf(&b, "Recurs after #%d.\n\n", recurs)
+	}
+	b.WriteString("dt keeps Seen and Rate current: each later flake on develop updates them, and notifies no one.\n\n")
+	b.WriteString(flakeMark(f) + "\n")
+	return b.String()
+}
+
+// flake is what a flaky test's issue keeps for the next post: the run that
+// last posted to it, in how many runs the test flaked since when, and the Seen
+// value dt wrote last.
+type flake struct {
+	Run   string `json:"run"`
+	Runs  int    `json:"runs"`
+	Since string `json:"since"`
+	Seen  string `json:"seen"`
+}
+
+// rate is the Rate value f gives, "" before any run posted.
+func (f flake) rate() string {
+	switch f.Runs {
+	case 0:
+		return ""
+	case 1:
+		return "1 develop run since " + f.Since
+	}
+	return fmt.Sprintf("%d develop runs since %s", f.Runs, f.Since)
+}
+
+// setField sets the value of body's first line "name: value": now goes in
+// place of was, what dt wrote there last, or after what a person wrote, so
+// theirs stays. A body without the line gets it first.
+func setField(body, name, was, now string) string {
+	prefix := name + ": "
+	start := strings.Index("\n"+body, "\n"+prefix)
+	if start < 0 {
+		return prefix + now + "\n" + body
+	}
+	line, _, _ := strings.Cut(body[start:], "\n")
+	line = strings.TrimSuffix(line, "\r")
+	value := strings.TrimSpace(line[len(prefix):])
+	switch {
+	case was != "" && strings.Contains(value, was):
+		value = strings.Replace(value, was, now, 1)
+	case value == "":
+		value = now
+	default:
+		value += "; " + now
+	}
+	return body[:start] + prefix + value + body[start+len(line):]
+}
+
+// flakeMark is the comment that keeps f in a body. JSON escapes < and >, so
+// nothing in f ends the comment.
+func flakeMark(f flake) string {
+	data, _ := json.Marshal(f)
+	return flakyMarker + string(data) + " -->"
+}
+
+// lastFlake is what body keeps for the next post, nothing when it keeps
+// nothing, and where the comment that keeps it is: body[at:end], at -1 when
+// there is none.
+func lastFlake(body string) (f flake, at, end int) {
+	at = strings.LastIndex(body, flakyMarker)
+	if at < 0 {
+		return f, -1, -1
+	}
+	data, _, ok := strings.Cut(body[at+len(flakyMarker):], " -->")
+	if !ok {
+		return f, -1, -1
+	}
+	_ = json.Unmarshal([]byte(data), &f)
+	return f, at, at + len(flakyMarker) + len(data) + len(" -->")
+}
+
+// withFlake is body keeping f: in place of the comment that kept the last
+// one, so what a person wrote after it stays, or else at its end.
+func withFlake(body string, f flake) string {
+	if _, at, end := lastFlake(body); at >= 0 {
+		return body[:at] + flakeMark(f) + body[end:]
+	}
+	return strings.TrimRight(body, "\r\n") + "\n\n" + flakeMark(f) + "\n"
 }
 
 // writeStatus writes the failing set to the develop-status issue, creating the
@@ -456,13 +740,14 @@ func changes(old, set []entry) string {
 	return b.String()
 }
 
-// testText is what a test's issue and its comment say: the test, the commit,
-// where the logs are and its failing line, and nothing else, since issues are
-// public. The line is an indented code block, which Markdown shows as it is.
-func (c Client) testText(e entry, t report.Test, last report.Run) string {
+// issueText is what a test's issue and each comment on it say: head, which
+// names the test, then the commit, where the logs are and t's failing line, and
+// nothing else, since issues are public. The line is an indented code block,
+// which Markdown shows as it is.
+func (c Client) issueText(head string, t report.Test, last report.Run) string {
 	line := cut(report.FirstLine(t.Message), maxLine)
-	return fmt.Sprintf("%s in %s has failed %d runs in a row on develop.\n\n- Commit: %s\n- Log: %s\n\nThe failing line:\n\n    %s\n",
-		report.Code(e.Test), report.Code(e.Cell), e.Runs, last.Commit, cmp.Or(c.Log, "run "+last.Name), line)
+	return fmt.Sprintf("%s\n\n- Commit: %s\n- Log: %s\n\nThe failing line:\n\n    %s\n",
+		head, last.Commit, cmp.Or(c.Log, "run "+last.Name), line)
 }
 
 // cut keeps s to n characters, and says when it dropped the rest.
@@ -475,21 +760,23 @@ func cut(s string, n int) string {
 
 // issue is an issue as GitHub's API gives it, with the fields Post reads.
 type issue struct {
-	Number int    `json:"number"`
-	Title  string `json:"title"`
-	State  string `json:"state"`
-	Body   string `json:"body"`
+	Number      int       `json:"number"`
+	Title       string    `json:"title"`
+	State       string    `json:"state"`
+	Body        string    `json:"body"`
+	PullRequest *struct{} `json:"pull_request,omitempty"` // set when it is a pull request
 }
 
-// labelled lists every issue with label, open or closed.
-func (c Client) labelled(ctx context.Context) ([]issue, error) {
+// labelled lists every issue labelled name in state: open, closed or all. The
+// API lists pull requests among them, which it leaves out.
+func (c Client) labelled(ctx context.Context, name, state string) ([]issue, error) {
 	var all []issue
 	for page := 1; ; page++ {
 		var got []issue
-		if err := c.call(ctx, http.MethodGet, fmt.Sprintf("/issues?labels=%s&state=all&per_page=100&page=%d", label, page), nil, &got); err != nil {
+		if err := c.call(ctx, http.MethodGet, fmt.Sprintf("/issues?labels=%s&state=%s&per_page=100&page=%d", name, state, page), nil, &got); err != nil {
 			return nil, err
 		}
-		all = append(all, got...)
+		all = append(all, slices.DeleteFunc(slices.Clone(got), func(is issue) bool { return is.PullRequest != nil })...)
 		if len(got) < 100 {
 			return all, nil
 		}
