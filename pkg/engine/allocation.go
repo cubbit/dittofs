@@ -34,6 +34,11 @@ func (e *Engine) Allocation(ctx context.Context, s entity.ShareID, f entity.File
 		return entity.Span{}, err
 	}
 	defer b.gate.leave()
+	// A held file answers SEEK_DATA and SEEK_HOLE as Read answers: its committed
+	// metadata lacks the backlog the re-run has yet to apply.
+	if e.unapplied.has(unappliedKey{share: s, file: f}) {
+		return entity.Span{}, vfserr.ErrIO
+	}
 	stop := entity.EndOfFile // where the span stops: off+limit, or where a clone's destination extent starts past off
 	if limit > 0 {
 		stop = entity.Extent{Offset: off, Length: limit}.End()

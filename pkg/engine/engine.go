@@ -137,6 +137,10 @@ type Engine struct {
 		latest map[entity.ShareID]Share
 	}
 
+	// unapplied is the files whose step 3 a start skipped for an unread
+	// record, held out of reads until a retry applies them.
+	unapplied unappliedSet
+
 	// cloneRemoval, a test's stand-in for the clone's rebuild, is called by
 	// start step 4 for each clone removal not done the shard's
 	// unfinished-removal index lists, with the share, the file and the
@@ -313,6 +317,9 @@ func (e *Engine) Start(ctx context.Context, shares []Share) error {
 // posted to their loops, as is the rebuild of each clone. It is Start's last
 // step and a late attach's, and the caller holds mu.
 func (e *Engine) publishOpened(o *opened) {
+	// Held before the table is published, so no read reaches a skipped file.
+	e.holdUnapplied(o.unapplied)
+
 	t := make(bindings, len(e.table())+len(o.table))
 	maps.Copy(t, e.table())
 	maps.Copy(t, o.table)

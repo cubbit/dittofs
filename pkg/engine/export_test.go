@@ -1090,3 +1090,7 @@ func (e *Engine) DoneClones() int {
 	defer e.doneMu.Unlock()
 	return e.done.Len()
 }
+
+// JournalReadErr is journalReadErr: how the engine answers an error the
+// journal's read returned.
+func (e *Engine) JournalReadErr(err error) error { return e.journalReadErr(err) }
