@@ -67,8 +67,8 @@ var registry = struct {
 // journal is forgotten if a process ever opens thousands.
 type dirState struct {
 	// decision: mu is a leaf mutex over gen, failed and failedWindows, held
-	// for a counter step or a list update and never across I/O; it is outside the six lock
-	// domains.
+	// for a counter step or a list update and never across I/O; it is outside
+	// the six lock domains.
 	mu     sync.Mutex
 	gen    uint64
 	failed []failedWord

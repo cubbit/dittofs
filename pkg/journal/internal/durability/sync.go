@@ -441,15 +441,16 @@ type Durability struct {
 	// path the stop took.
 	readOnly func(cause error)
 
-	// mu guards made, madeView, started, stopped, probation and probated. It is not held across a stream
-	// call, except that Start registers the layer's end and stop consumers under it:
-	// nothing takes mu below a stream's own locks, so that cannot deadlock.
+	// mu guards made, madeView, started, stopped, probation and probated. It
+	// is not held across a stream call, except that Start registers the
+	// layer's end and stop consumers under it: nothing takes mu below a
+	// stream's own locks, so that cannot deadlock.
 	//
 	// decision: mu is a leaf mutex outside the six lock domains over made,
 	// madeView, probation and probated, never held across I/O. Start's
-	// registration takes each stream's segment append lock inside it, and nothing takes mu while holding that lock. That is
-	// an unranked lock held above a ranked one, which the lock recorder
-	// cannot see.
+	// registration takes each stream's segment append lock inside it, and
+	// nothing takes mu while holding that lock. That is an unranked lock held
+	// above a ranked one, which the lock recorder cannot see.
 	mu   sync.Mutex
 	made map[uint32]*stream
 	// madeView is the list of made, replaced by Sink under mu and read
