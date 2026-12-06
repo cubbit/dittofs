@@ -138,7 +138,7 @@ jobs:
           # blocks in a remote store, which dt refuses, so the skip names them
           # until a remote store ships. cthon04 and nfstest run on badger, and
           # not on badger-s3, for the same reason. pynfs runs on badger, at
-          # minors 0 and 1 and in its minor-2 and Kerberos options, and not on
+          # minors 0 and 1 and in its minor-2 option, and not on
           # badger-s3, for the same reason. fio-verify
           # stays, since it mounts NFSv4.1 on the S3 profile; bench-smoke
           # runs, since it benchmarks a temporary directory and mounts
