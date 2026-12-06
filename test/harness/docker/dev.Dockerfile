@@ -46,8 +46,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         # gawk becomes /usr/bin/awk, for regex intervals: bookworm's mawk
         # 1.3.4-20200120 has none
         gawk \
-        # pynfs (Python 3.11 still ships xdrlib)
-        python3 python3-ply python3-setuptools \
+        # pynfs (Python 3.11 still ships xdrlib), and python3-gssapi for its
+        # RPCSEC_GSS tests over krb5
+        python3 python3-ply python3-setuptools python3-gssapi \
         # cthon04 compiles its general tests on the mount; nfstest captures
         # packets and drives its second client over ssh, with sudo as an
         # ordinary user, which the suites that run as the user dt runs as need
