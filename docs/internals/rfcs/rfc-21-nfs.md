@@ -3412,6 +3412,7 @@ expects these and the one cluster entry below the table.
 | pynfs `nfs4.1` `CB_GETATTR` tests (`DELEG24`, `DELEG25`) | no `CB_GETATTR` and no `open_arguments` attribute (§5.3) |
 | pynfs and cthon tests of `OPENATTR` and named attributes | no named attributes (§8.2) |
 | pynfs courtesy-client tests: each test that lets a client's lease expire with no conflicting client and then uses its open or lock, listed by its pynfs code in the harness's known-failure list | no courtesy clients (§5.1) |
+| pynfs `EXCHANGE_ID` tests that leave more than 16 unconfirmed clients from one source (`EID2`, `EID5a`–`EID5h`, `EID9`) | at most 16 pending proposals per source address, past which an `EXCHANGE_ID` is answered `NFS4ERR_DELAY` ([RFC 14 §2.9](rfc-14-open-state.md#2.9%20Clients%20pending%20confirmation)) |
 | pynfs directory-delegation and `CB_NOTIFY` tests (`GET_DIR_DELEGATION`) | no directory delegations (§5.3) |
 | pynfs `SP4_SSV` state-protection tests | `SP4_SSV` refused (§3.3) |
 | pynfs and xfstests `ALLOCATE` / `fallocate` reservation tests | `ALLOCATE` not served (§9.3) |
@@ -3447,8 +3448,8 @@ steps of its other single-node rows that check what a kernel client does run
 against a real server in `e2e`, those reaching one file over NFS and SMB in
 `e2e/cross-protocol` and those under Kerberos in `e2e/kerberos`. A row with
 both kinds of step is split that way. No suite runs yet xfstests (§9.3),
-pynfs's reboot tests, the wire tests against a reference NFS server, or any
-row's cluster steps.
+pynfs's reboot tests, pynfs over Kerberos, the wire tests against a reference
+NFS server, or any row's cluster steps.
 
 ## 14. Observability
 
