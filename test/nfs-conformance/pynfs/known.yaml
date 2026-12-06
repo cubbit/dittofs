@@ -27,86 +27,14 @@
   category: feature
   reason: 'No CB_GETATTR and no open_arguments attribute (RFC 21 §5.3).'
   where: {minor: ["1", "2"]}
-- test: DELEG1
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'An OPEN that asks for a delegation is answered with none, so the test could not get one.'
-  issue: '#6957'
-  where: {minor: ["1"]}
-  message: 'Could not get delegation'
-- test: DELEG2
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'An OPEN that asks for a delegation is answered with none, so the test could not get one.'
-  issue: '#6957'
-  where: {minor: ["1"]}
-  message: 'Could not get delegation'
-- test: DELEG3
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'An OPEN that asks for a delegation is answered with none, so the test could not get one.'
-  issue: '#6957'
-  where: {minor: ["1"]}
-  message: 'Could not get delegation'
-- test: DELEG5
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'An OPEN that asks for a delegation is answered with none, so the test could not get one.'
-  issue: '#6957'
-  where: {minor: ["1"]}
-  message: 'Could not get delegation'
-- test: DELEG6
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'An OPEN that asks for a delegation is answered with none, so the test could not get one.'
-  issue: '#6957'
-  where: {minor: ["1"]}
-  message: 'Could not get delegation'
-- test: DELEG7
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'An OPEN that asks for a delegation is answered with none, so the test could not get one.'
-  issue: '#6957'
-  where: {minor: ["1"]}
-  message: 'Could not get delegation'
 - test: DELEG8
   status: fail
   fix: planned
   category: bug
-  reason: 'An OPEN that asks for a delegation is answered with none, so the test could not get one.'
-  issue: '#6957'
+  reason: 'A delegation whose recall the client never answers is revoked at the recall deadline, but the client''s next SEQUENCE does not carry SEQ4_STATUS_RECALLABLE_STATE_REVOKED: the status flags are served from a renewal kept up to one interval before the revocation.'
+  issue: '#7612'
   where: {minor: ["1"]}
-  message: 'Could not get delegation'
-- test: DELEG23
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'An OPEN that asks for a delegation is answered with none, so the test could not get one.'
-  issue: '#6957'
-  where: {minor: ["1"]}
-  message: 'Could not get delegation'
-- test: DELEG4
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'An OPEN that asks for a delegation answers OPEN_DELEGATE_NONE where the test expects OPEN_DELEGATE_NONE_EXT.'
-  issue: '#6957'
-  where: {minor: ["1"]}
-  message: 'Got no delegation, expected OPEN_DELEGATE_NONE_EXT'
-- test: DELEG26
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'An OPEN that asks for a delegation is answered with none, so the test failed to get one.'
-  issue: '#6957'
-  where: {minor: ["1"]}
-  message: 'Failed to get delegation'
+  message: 'SEQ4_STATUS_RECALLABLE_STATE_REVOKED should be set after sucess of open conflicting with delegation'
 - test: EID50
   status: skip
   fix: wontfix
@@ -695,83 +623,67 @@
 - test: DELEG2
   status: fail
   fix: planned
-  category: feature
-  reason: 'No delegation is offered to an NFSv4.1 client, so the test cannot get one.'
-  issue: '#6957'
+  category: bug
+  reason: 'A CB_COMPOUND for a minor-2 session carries minorversion 1, so pynfs rejects it as NFS4ERR_MINOR_VERS_MISMATCH and never parses the CB_RECALL; the recall hook never runs.'
+  issue: '#7611'
   where: {minor: ["2"]}
-  message: 'Could not get delegation'
+  message: "AttributeError: 'Event' object has no attribute 'stateid'"
 - test: DELEG23
   status: fail
   fix: planned
-  category: feature
-  reason: 'No delegation is offered to an NFSv4.1 client, so the test cannot get one.'
-  issue: '#6957'
+  category: bug
+  reason: 'A CB_COMPOUND for a minor-2 session carries minorversion 1, so pynfs rejects it as NFS4ERR_MINOR_VERS_MISMATCH and never parses the CB_RECALL; the recall hook never runs.'
+  issue: '#7611'
   where: {minor: ["2"]}
-  message: 'Could not get delegation'
+  message: 'delegation break not received'
 - test: DELEG1
   status: fail
   fix: planned
-  category: feature
-  reason: 'No delegation is offered to an NFSv4.1 client, so the test cannot get one.'
-  issue: '#6957'
+  category: bug
+  reason: 'A CB_COMPOUND for a minor-2 session carries minorversion 1, so pynfs rejects it as NFS4ERR_MINOR_VERS_MISMATCH and never parses the CB_RECALL; the recall hook never runs.'
+  issue: '#7611'
   where: {minor: ["2"]}
-  message: 'Could not get delegation'
-- test: DELEG4
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'No delegation is offered to an NFSv4.1 client, so the test cannot get one.'
-  issue: '#6957'
-  where: {minor: ["2"]}
-  message: 'Got no delegation, expected OPEN_DELEGATE_NONE_EXT'
+  message: "AttributeError: 'Event' object has no attribute 'stateid'"
 - test: DELEG8
   status: fail
   fix: planned
-  category: feature
-  reason: 'No delegation is offered to an NFSv4.1 client, so the test cannot get one.'
-  issue: '#6957'
+  category: bug
+  reason: 'A delegation whose recall the client never answers is revoked at the recall deadline, but the client''s next SEQUENCE does not carry SEQ4_STATUS_RECALLABLE_STATE_REVOKED: the status flags are served from a renewal kept up to one interval before the revocation.'
+  issue: '#7612'
   where: {minor: ["2"]}
-  message: 'Could not get delegation'
-- test: DELEG26
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'No delegation is offered to an NFSv4.1 client, so the test cannot get one.'
-  issue: '#6957'
-  where: {minor: ["2"]}
-  message: 'Failed to get delegation'
+  message: 'SEQ4_STATUS_RECALLABLE_STATE_REVOKED should be set after sucess of open conflicting with delegation'
 - test: DELEG6
   status: fail
   fix: planned
-  category: feature
-  reason: 'No delegation is offered to an NFSv4.1 client, so the test cannot get one.'
-  issue: '#6957'
+  category: bug
+  reason: 'A CB_COMPOUND for a minor-2 session carries minorversion 1, so pynfs rejects it as NFS4ERR_MINOR_VERS_MISMATCH and never parses the CB_RECALL; the recall hook never runs.'
+  issue: '#7611'
   where: {minor: ["2"]}
-  message: 'Could not get delegation'
+  message: "AttributeError: 'Event' object has no attribute 'stateid'"
 - test: DELEG7
   status: fail
   fix: planned
-  category: feature
-  reason: 'No delegation is offered to an NFSv4.1 client, so the test cannot get one.'
-  issue: '#6957'
+  category: bug
+  reason: 'A CB_COMPOUND for a minor-2 session carries minorversion 1, so pynfs rejects it as NFS4ERR_MINOR_VERS_MISMATCH and never parses the CB_RECALL; the recall hook never runs.'
+  issue: '#7611'
   where: {minor: ["2"]}
-  message: 'Could not get delegation'
+  message: "AttributeError: 'Event' object has no attribute 'stateid'"
 - test: DELEG5
   status: fail
   fix: planned
-  category: feature
-  reason: 'No delegation is offered to an NFSv4.1 client, so the test cannot get one.'
-  issue: '#6957'
+  category: bug
+  reason: 'A CB_COMPOUND for a minor-2 session carries minorversion 1, so pynfs rejects it as NFS4ERR_MINOR_VERS_MISMATCH and never parses the CB_RECALL; the recall hook never runs.'
+  issue: '#7611'
   where: {minor: ["2"]}
-  message: 'Could not get delegation'
+  message: "AttributeError: 'Event' object has no attribute 'stateid'"
 - test: DELEG3
   status: fail
   fix: planned
-  category: feature
-  reason: 'No delegation is offered to an NFSv4.1 client, so the test cannot get one.'
-  issue: '#6957'
+  category: bug
+  reason: 'A CB_COMPOUND for a minor-2 session carries minorversion 1, so pynfs rejects it as NFS4ERR_MINOR_VERS_MISMATCH and never parses the CB_RECALL; the recall hook never runs.'
+  issue: '#7611'
   where: {minor: ["2"]}
-  message: 'Could not get delegation'
+  message: "AttributeError: 'Event' object has no attribute 'stateid'"
 - test: SEQ6
   status: fail
   fix: planned
