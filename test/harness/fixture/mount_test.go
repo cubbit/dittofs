@@ -42,6 +42,27 @@ func TestMountedVersion(t *testing.T) {
 	}
 }
 
+// A fixture that serves NFS over Kerberos without mounting it has no mount
+// of its own to chmod through, so dt makes it writable that way; a
+// non-Kerberos fixture, a Kerberos one that mounts its share, and one that
+// serves no NFS don't.
+func TestNeedsWritableRoot(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		f    registry.Fixture
+		want bool
+	}{
+		{"a Kerberos export", registry.Fixture{Kerberos: true, NFS: registry.NFS{Version: "export"}}, true},
+		{"a non-Kerberos export", registry.Fixture{NFS: registry.NFS{Version: "export"}}, false},
+		{"a Kerberos fixture that mounts its share", registry.Fixture{Kerberos: true, NFS: registry.NFS{Version: "4.1"}}, false},
+		{"a Kerberos fixture that serves no NFS", registry.Fixture{Kerberos: true}, false},
+	} {
+		if got := needsWritableRoot(tc.f); got != tc.want {
+			t.Errorf("%s: writable root %t, want %t", tc.name, got, tc.want)
+		}
+	}
+}
+
 // A mount whose version its options give takes them first as they are, with
 // MOUNT on the NFS port for NFSv3; a namespaced client's NFSv3 mount has no
 // nolock, since its locks reach the server. The kernel must then report the
