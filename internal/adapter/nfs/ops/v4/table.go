@@ -62,6 +62,7 @@ const (
 	opCreateSession     = 43 // OP_CREATE_SESSION
 	opDestroySession    = 44 // OP_DESTROY_SESSION
 	opFreeStateid       = 45 // OP_FREE_STATEID
+	opGetDirDelegation  = 46 // OP_GET_DIR_DELEGATION
 	opGetDeviceInfo     = 47 // OP_GETDEVICEINFO
 	opGetDeviceList     = 48 // OP_GETDEVICELIST
 	opLayoutCommit      = 49 // OP_LAYOUTCOMMIT
@@ -71,6 +72,7 @@ const (
 	opSequence          = 53 // OP_SEQUENCE
 	opSetSSV            = 54 // OP_SET_SSV
 	opTestStateid       = 55 // OP_TEST_STATEID
+	opWantDelegation    = 56 // OP_WANT_DELEGATION
 	opDestroyClientID   = 57 // OP_DESTROY_CLIENTID
 	opReclaimComplete   = 58 // OP_RECLAIM_COMPLETE
 	opAllocate          = 59 // OP_ALLOCATE
@@ -243,6 +245,9 @@ func Table(h *Handlers) *core.OpTable {
 		testStateidRow,
 		freeStateidRow,
 		delegReturnRow,
+		from(1, core.Row[getDirDelegArgs, getDirDelegRes](opGetDirDelegation, "GET_DIR_DELEGATION",
+			core.NeedsFH, h.getDirDeleg)),
+		unsupported(1, opWantDelegation, "WANT_DELEGATION"),
 		unsupported(0, opOpenAttr, "OPENATTR"),
 		unsupported(0, opDelegPurge, "DELEGPURGE"),
 		unsupported(1, opSetSSV, "SET_SSV"),

@@ -39,6 +39,7 @@ func TestShareSeal_AtLimit(t *testing.T) {
 	p := &passFixture{f: newCopyFixtureBounded(t, nil, sealMax, copyHeadroomRecords)}
 	file := copyFile(1)
 	rec, _, _ := p.f.plant(t, copyTag, file, []byte("unreclaimed bytes in an active segment"), 0)
+	p.f.plantDead(t, file)
 	p.f.waitSpares(t)
 	atLimit(t, p)
 	if st, _ := p.f.set.State(rec.Segment); st != segment.Active {
@@ -72,6 +73,7 @@ func TestShareSeal_HeadroomAtHalf(t *testing.T) {
 	for round := range 4 {
 		file := copyFile(1)
 		rec, _, _ := p.f.plant(t, copyTag, file, []byte("unreclaimed bytes in an active segment"), 0)
+		p.f.plantDead(t, file)
 		p.f.waitSpares(t)
 		atLimit(t, p)
 		if _, err := p.f.core.Repack(t.Context(), copySegCap, reclaim.Scope{Share: copyTag}); err != nil {

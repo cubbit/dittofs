@@ -230,7 +230,6 @@ func (d *Durability) takeWindow(st *stream, ev segment.EndEvent) {
 		st.lastFail.Store(&failStamp{SyncFailure: SyncFailure{Err: ev.Err, At: failedAt}, mono: failedMono})
 	}
 	st.d.notifyAll()
-	empty := len(w.entries) == 0
 	st.mu.Unlock()
 
 	if ev.Cause == segment.EndRequested {
@@ -238,10 +237,9 @@ func (d *Durability) takeWindow(st *stream, ev segment.EndEvent) {
 	} else {
 		d.log.Error("journal segment ended", "stream", st.no, "segment", ev.Segment, "cause", ev.Cause, "err", ev.Err)
 	}
-	if empty {
-		// Nothing is held from the segment, so there is nothing to fail.
-		d.resolve(st, w)
-	}
+	// An empty window stays for resolveWindows, which rolls the stream off
+	// the ended segment before resolving it: resolving here would let a
+	// repack retire a segment the stream still holds.
 }
 
 // resolve marks the window's records no longer pending: it drops the window
@@ -250,10 +248,11 @@ func (d *Durability) takeWindow(st *stream, ev segment.EndEvent) {
 // segment are held, whose hold then announces it when it ends. It runs on the
 // worker.
 //
-// decision: a window is resolved when it holds no record: at once when it is
-// taken with none, when resolveWindows has failed or re-appended its last
-// record, or when resolveWindows or failReadOnly finds a Corrupt took the last
-// record out before it ran. A content record leaves the window only once the
+// decision: a window is resolved when it holds no record and its stream has
+// left the ended segment: in the worker pass that takes it, once
+// resolveWindows has failed or re-appended its last record, or when
+// resolveWindows or failReadOnly finds a Corrupt took the last record out
+// before it ran. A content record leaves the window only once the
 // index is repointed to its copy, so a resolved segment backs no extent of a
 // re-appended record; its original is registered in the copy table only once
 // the copy's sync completes. A window whose record could not be re-appended

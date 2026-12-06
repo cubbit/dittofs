@@ -70,11 +70,11 @@ const (
 // each at a code some minor version defines and no row of the table holds.
 var opSized, opReadish, opReadish2 = spareCodes()
 
-// standIns are the codes of NFSv4.2's LAYOUTSTATS and LAYOUTERROR, whose
-// rows answer NFS4ERR_NOTSUPP and which no budget test calls (RFC 7862
-// section 15): once too few defined codes are free of rows, a test member
-// takes one, its real row replaced.
-var standIns = []uint32{opLayoutStats, opLayoutError}
+// standIns are the codes of NFSv4.2's LAYOUTSTATS, LAYOUTERROR and
+// WRITE_SAME, whose rows answer NFS4ERR_NOTSUPP and which no budget test
+// calls (RFC 7862 section 15): once too few defined codes are free of rows, a
+// test member takes one, its real row replaced.
+var standIns = []uint32{opLayoutStats, opLayoutError, opWriteSame}
 
 // spareCodes answers three codes some minor version defines that no row of
 // the members' table holds, from the last down, then the stand-ins. A member

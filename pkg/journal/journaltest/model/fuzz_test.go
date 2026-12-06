@@ -273,7 +273,7 @@ func (d *driver) crash() {
 	d.both(func(m *Model) error { return m.Crash() })
 	d.both(func(m *Model) error { return m.Reopen(floor) })
 
-	loseUnsynced(d.journal, rand.New(rand.NewPCG(uint64(d.next()), uint64(d.next()))))
+	loseUnsynced(d.journal, rand.New(rand.NewPCG(uint64(d.next()), uint64(d.next()))), CrashLost)
 
 	// Issue a version before the model compares the files the crash left
 	// uncertain, on a file no crash touches, so the bound it sets on them is
@@ -310,6 +310,7 @@ func (d *driver) compare() {
 func clone(m *Model) *Model {
 	c := New()
 	c.seq, c.issued, c.maxSeen, c.floor, c.crashed = m.seq, m.issued, m.maxSeen, m.floor, m.crashed
+	c.crashKind = m.crashKind
 	for id, f := range m.files {
 		g := &file{id: f.id, tag: f.tag, unresolved: f.unresolved}
 		for _, r := range f.recs {

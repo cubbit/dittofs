@@ -160,11 +160,9 @@ func runMarksRaise(ctx context.Context, _ Deps, _ *reader, st *State, _ core.Jou
 					// never the write under it. The ceiling is a lost
 					// removal — a truncate, deallocate, delete or clone the
 					// range held — whose effect only the engine's start-time
-					// reconcile can find, so the content it removed serves
-					// again until that start gates a journal owed a
-					// reconcile on running it. Overturned the day the
-					// engine's start gates the shares of a journal owed a
-					// reconcile on that reconcile.
+					// reconcile can find, so the engine serves no share of a
+					// journal owed a reconcile until it runs one. Withdrawn
+					// when the engine runs the reconcile at start.
 					countRange(&st.Tails, st.Kinds.Ranges, s, r.Off, r.End)
 				}
 			}
@@ -308,18 +306,8 @@ func runMarksLostTail(ctx context.Context, _ Deps, _ *reader, st *State, _ core.
 		// reconcile and appends its reconcile record before it retires or
 		// empties anything; the raise comes with that append.
 		//
-		// decision: a lost synced tail opens rather than refusing, the
-		// loss counted, because the reconcile the counted range keeps owed
-		// resolves what the lost record superseded as lost from metadata:
-		// a lost write over a synced one reads Lost, never the older
-		// write, and a record the tail's proof judged corrupt below the
-		// mark is a synced loss of its own. The ceiling is a lost removal
-		// — a truncate, deallocate, delete or clone the tail held — whose
-		// effect only the engine's start-time reconcile can find, so the
-		// content it removed serves again until that start gates a journal
-		// owed a reconcile on running it. Overturned the day the engine's
-		// start gates the shares of a journal owed a reconcile on that
-		// reconcile.
+		// The decision at the counted range in runMarksRaise, to open rather
+		// than refuse, governs this range too.
 		// A range the raise counted below the mark's Through from this end
 		// on is the same loss — the torn head of the record the device lost
 		// the rest of — so it is counted once.

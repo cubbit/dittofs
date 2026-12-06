@@ -1,0 +1,4 @@
+# WANT_DELEGATION's result, by hand (RFC 8881 section 18.49.2): the
+# operation and NFS4ERR_NOTSUPP, whose arm is void.
+00000038                               # resop: OP_WANT_DELEGATION (56)
+00002714                               # wdr_status: NFS4ERR_NOTSUPP (10004)

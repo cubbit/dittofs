@@ -80,7 +80,7 @@ func limitOffer(o journal.Offer, limit int64) journal.Offer {
 // and reopened, a random one of those the crash allows: each uncertain write
 // or fill split at a random point, and each piece and uncertain record kept or
 // lost.
-func loseUnsynced(j *Model, rng *rand.Rand) {
+func loseUnsynced(j *Model, rng *rand.Rand, kind CrashKind) {
 	for _, id := range sortedIDs(j) {
 		f := j.files[id]
 		if !f.unresolved {
@@ -102,7 +102,7 @@ func loseUnsynced(j *Model, rng *rand.Rand) {
 			durable[r] = !r.uncertain // adopt makes the pieces it keeps durable
 		}
 		candidate{items: f.items(), mask: rng.Uint32()}.adopt(f)
-		keepPrefixes(f, before, durable)
+		keepPrefixes(f, before, durable, kind)
 	}
 }
 
@@ -110,8 +110,9 @@ func loseUnsynced(j *Model, rng *rand.Rand) {
 // back as a prefix of itself, since a later piece's segment is taken only once
 // the earlier piece's was sealed and synced. Of the pieces in before, the
 // state f was resolved from, every piece after one that was lost goes too,
-// except one durable before the crash.
-func keepPrefixes(f *file, before []*record, durable map[*record]bool) {
+// except one durable before the crash. A crash that reorders keeps a fill's
+// pieces independently, as prefixBroken allows.
+func keepPrefixes(f *file, before []*record, durable map[*record]bool, kind CrashKind) {
 	have := map[*record]bool{}
 	for _, r := range f.recs {
 		have[r] = true
@@ -124,6 +125,8 @@ func keepPrefixes(f *file, before []*record, durable map[*record]bool) {
 			continue
 		}
 		switch {
+		case r.kind == kindFill && kind.reorders():
+			// A fill's pieces are independent writes under this crash.
 		case durable[r]:
 			// Durable before the crash, and so is every piece before it.
 		case cut[r.seq]:
@@ -220,21 +223,21 @@ func (p *played) lose(tag journal.ShareTag) {
 	}
 }
 
-func (p *played) Share(i int) Handle                  { return playedHandle{p, tagOf(i)} }
-func (p *played) View(i int) View                     { return modelView{p.j, tagOf(i)} }
-func (p *played) Floor() journal.Version              { return p.floor }
-func (p *played) Reopen() error                       { return p.restart(0) }
-func (p *played) Crash(_ CrashKind, arg uint64) error { return p.restart(arg) }
+func (p *played) Share(i int) Handle                     { return playedHandle{p, tagOf(i)} }
+func (p *played) View(i int) View                        { return modelView{p.j, tagOf(i)} }
+func (p *played) Floor() journal.Version                 { return p.floor }
+func (p *played) Reopen() error                          { return p.restart(CrashLost, 0) }
+func (p *played) Crash(kind CrashKind, arg uint64) error { return p.restart(kind, arg) }
 
 // restart crashes the journal and reopens it with a floor above every version
 // issued, keeping a state the crash allows that seed chooses.
-func (p *played) restart(seed uint64) error {
+func (p *played) restart(kind CrashKind, seed uint64) error {
 	p.armed, p.ring, p.torn = false, nil, false
 	p.lose(0)
-	p.must(p.j.Crash())
+	p.must(p.j.CrashOf(kind))
 	p.floor = journal.Version{Counter: p.j.issued.Counter + 1}
 	p.must(p.j.Reopen(p.floor))
-	loseUnsynced(p.j, rand.New(rand.NewPCG(seed, ^seed)))
+	loseUnsynced(p.j, rand.New(rand.NewPCG(seed, ^seed)), kind)
 	return nil
 }
 

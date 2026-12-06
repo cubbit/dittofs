@@ -20,6 +20,14 @@ func (s *Stream) SetRolledHook(f func()) { s.rolledHook = f }
 // behind a roller whose new segment awaits the roller's record.
 func (s *Stream) SetRollerFirstHook(f func()) { s.rollerFirstHook = f }
 
+// SetRollStartHook sets the instance's hook that runs as a roll begins,
+// before its spare take, holding no lock.
+func (s *Stream) SetRollStartHook(f func()) { s.rollStartHook = f }
+
+// SetLeaveParkHook sets the instance's hook that runs, with no lock held, when
+// LeaveEnded parks on another caller's roll.
+func (s *Stream) SetLeaveParkHook(f func()) { s.leaveParkHook = f }
+
 // SetPinnedHook sets the instance's hook that runs once an append has left the
 // drain with its record pinned, holding no lock: where a seal can first run.
 func (s *Stream) SetPinnedHook(f func()) { s.pinnedHook = f }

@@ -1,0 +1,6 @@
+# GET_DIR_DELEGATION's result, by hand (RFC 8881 section 18.39.2): the
+# operation, NFS4_OK, GDD4_UNAVAIL and will_signal_deleg_avail false.
+0000002e                               # resop: OP_GET_DIR_DELEGATION (46)
+00000000                               # gddr_status: NFS4_OK
+00000001                               # gddrnf_status: GDD4_UNAVAIL
+00000000                               # gddrnf_will_signal_deleg_avail: false

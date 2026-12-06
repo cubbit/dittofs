@@ -30,7 +30,7 @@ rfc1 / 9.4 / A / "partial release keeps the record whole":
 rfc1 / 9.4 / A / "release frees nothing inside a segment":
   tests: [TestRFC1A_ReleaseFreesNothingInsideSegment]
 rfc1 / 9.4 / A / "repack copies the live part":
-  tests: [TestRFC1A_RepackCopiesLivePart]
+  tests: [TestRFC1A_RepackCopiesLivePart, TestRepackFullLive]
 rfc1 / 9.4 / A / "crash mid-repack":
   tests: [TestRFC1A_CrashMidRepack, TestRFC1A_CrashAfterARemovalRecordCarriedToItsCopy, TestRFC1A_CrashWhileARemovalRecordsUnlinkIsNotDurable, TestRFC1A_CrashWhileARemovalRecordsCopyWaitsItsSync]
 rfc1 / 9.4 / A / "unlink under read":
@@ -350,7 +350,7 @@ rfc1 / 9.7 / "report cost":
   reason: 'needs offload over the index''s counters'
 
 rfc28 / 4.4 / "Bit corruption":
-  tests: [TestDamage_BitFlip, TestDamage_BitFlipHeaderOnlyKinds, TestDamage_BitFlipUnmark]
+  tests: [TestDamage_BitFlip, TestDamage_BitFlipHeaderOnlyKinds, TestDamage_BitFlipUnmark, TestDamage_BitFlipUnmarkProven, TestDamage_BitFlipUnmarkCatalogued]
 rfc28 / 4.4 / "Crashes":
   tests: [TestDamage_LostWrites, TestDamage_TornWrites, TestDamage_ReorderedWrites, TestDamage_SuccessorTakenAfterSealSync, TestDamage_OpenUnlinksAfterItsCopiesAreDurable, TestDamage_RefusedOpenNamesAndServesNothing, TestModel_DataPathCrashes]
 rfc28 / 4.4 / "Edits from outside":
@@ -541,6 +541,6 @@ rfc28 / 4.2 / C / "`Reconciled` with no headroom":
 rfc28 / 4.2 / C / "a lost synced tail":
   tests: [TestRFC28C_ALostWriteOverASyncedOneNeverServesItOnceTheCutRuns, TestRFC28C_ALostTruncateNeverServesWhatItRemoved]
   owner: epic 7
-  reason: 'the open counts a mark-proven lost tail and owes the reconcile, a lost write over a synced one never serving the older one once the reconcile''s cut runs, before the settle and across a crash; a lost removal stays red until the engine''s start gates on the reconcile. The row''s two-stream, idle-stream, restart-with-a-stream-fewer, sealed-mark, repack-retired and fresh-spare legs are not built here.'
+  reason: 'the open counts a mark-proven lost tail and owes the reconcile, a lost write over a synced one never serving the older one once the reconcile''s cut runs, before the settle and across a crash; a lost removal stays red until the engine runs the reconcile at start. The row''s two-stream, idle-stream, restart-with-a-stream-fewer, sealed-mark, repack-retired and fresh-spare legs are not built here.'
 rfc28 / 4.2 / C / "a partly superseded record is still checked":
   tests: [TestRFC28C_APartlySupersededRecordIsStillChecked]

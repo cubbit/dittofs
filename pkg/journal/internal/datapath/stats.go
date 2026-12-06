@@ -104,8 +104,10 @@ type Stats struct {
 // which the set does not count, and the header and padding of every record on
 // disk stay counted as backed until its segment retires. Ceiling: one record
 // header plus padding per dead record, so a segment of dead small writes or
-// dead removal records reads near zero while wholly reclaimable. Upgrade to a
-// per-record backed-bytes count once repack picks segments by this figure or
+// dead removal records reads near zero while wholly reclaimable. Repack
+// candidacy shares one narrower ceiling with it: dead header-only records
+// beside payload that is all live never make a segment a candidate in a pass
+// that names no segment. Upgrade both to a per-record backed-bytes count when
 // that error shows in a capacity decision.
 //
 // The components this function reads are the input of the lock test

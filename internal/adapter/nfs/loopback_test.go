@@ -72,7 +72,7 @@ func mutating(t *testing.T, versions settings.VersionRange) (*memory.Service, ne
 	v3.Protocol = "nfs3"
 
 	members := ts.V4.Ops[1].Members
-	if _, taken := members.Ops[opSpare]; taken {
+	if !spareFree(members) {
 		t.Fatalf("the members' table holds a row at %d: pick a code no row holds", opSpare)
 	}
 
@@ -214,7 +214,9 @@ func compound(code uint32) []byte {
 // opSpare is the lowest member code some minor version defines that no row
 // of NFSv4's default members' table holds, where a test installs a row of its
 // own, moving off a code once a row lands there; spareMembers takes codes
-// from the last down, so the two meet only once one code is left.
+// from the last down, so the two meet only once one code is left. Once every
+// defined code holds a row, it is spareStandIn's, whose real row a test
+// replaces.
 var opSpare = func() uint32 {
 	members := v4.Table(&v4.Handlers{}).Ops[procCompound].Members
 	for code := uint32(opFirstDefined); code <= opLastDefined; code++ {
@@ -222,8 +224,24 @@ var opSpare = func() uint32 {
 			return code
 		}
 	}
-	panic("the members' table holds a row at every defined code")
+
+	return spareStandIn.code
 }()
+
+// spareStandIn is NFSv4.2's WRITE_SAME, whose row answers NFS4ERR_NOTSUPP and
+// which no test that installs a row at opSpare calls (RFC 7862 section 15),
+// apart from standInMembers' codes, which spareMembers takes.
+var spareStandIn = struct {
+	code uint32
+	name string
+}{70, "WRITE_SAME"}
+
+// spareFree reports whether members holds no row at opSpare but
+// spareStandIn's real one, which a test's row replaces.
+func spareFree(members *core.OpTable) bool {
+	row, taken := members.Ops[opSpare]
+	return !taken || opSpare == spareStandIn.code && row.Name == spareStandIn.name
+}
 
 // standInMembers are the codes and names of NFSv4.2's LAYOUTSTATS and
 // LAYOUTERROR, whose rows answer NFS4ERR_NOTSUPP and which no test that puts

@@ -21,9 +21,11 @@ func TestGradeCoversAKnownRowWithNoisyOutput(t *testing.T) {
 	// of the known file and the pin moved to a failure the journal still
 	// serves. Landed Verify has since turned the row it named next
 	// (TestRFC28C_TrailerTorn, "stub: Inspect.Verify") green too, so the pin
-	// moved again the same way. Re-pin it whenever the row it names lands.
-	const row = "TestRFC1B_IndexBoundRefuses"
-	const why = "repack at capacity bought no headroom"
+	// moved again the same way. The net-of-overhead candidacy floor turned the
+	// row it named next (TestRFC1B_IndexBoundRefuses) green too, so the pin
+	// moved again. Re-pin it whenever the row it names lands.
+	const row = "TestRFC1B_RecordsWithoutBytesAtTheLimit"
+	const why = "over five records and a seal at the limit, want at least 6"
 
 	data, err := os.ReadFile("../../../test/journal/known.yaml")
 	if err != nil {
