@@ -1392,7 +1392,7 @@
   status: fail
   fix: wontfix
   category: env
-  reason: 'SETATTR changing the owner needs root, and the Kerberos client is not root.'
+  reason: 'Changing the owner needs root; the Kerberos client is not root. The same test passes as root at minor 0.'
   where: {option: [kerberos]}
   message: 'Changing size from 0 to 10 and owner to b''65534'' using stateid=0 should return NFS4_OK, instead got NFS4ERR_PERM'
 - test: SATT8
@@ -1453,23 +1453,26 @@
   message: 'RENEW with expired lease should return NFS4ERR_EXPIRED, instead got NFS4ERR_STALE_CLIENTID'
 - test: RNM19
   status: fail
-  fix: wontfix
-  category: env
-  reason: 'the Kerberos run answers this as the minor-0 cell does.'
+  fix: planned
+  category: bug
+  issue: '#6959'
+  reason: 'RENAME of a file onto itself advances the change attribute where it must do nothing.'
   where: {option: [kerberos]}
   message: 'RENAME of file b''RNM19-1'' into itself should do nothing, but cinfo was changed'
 - test: RNM18
   status: fail
-  fix: wontfix
-  category: env
-  reason: 'the Kerberos run answers this as the minor-0 cell does.'
+  fix: planned
+  category: bug
+  issue: '#6959'
+  reason: 'RENAME of a directory onto itself advances the change attribute where it must do nothing.'
   where: {option: [kerberos]}
   message: 'RENAME of dir b''RNM18-1'' into itself should do nothing, but cinfo was changed'
 - test: RNM20
   status: fail
-  fix: wontfix
-  category: env
-  reason: 'the Kerberos run answers this as the minor-0 cell does.'
+  fix: planned
+  category: bug
+  issue: '#6959'
+  reason: 'RENAME of a file onto one of its hard links advances the change attribute where it must do nothing.'
   where: {option: [kerberos]}
   message: 'RENAME of file into its hard link should do nothing, but cinfo was changed'
 - test: RD10
@@ -1482,9 +1485,10 @@
   message: 'READ with stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
 - test: PUTFH2
   status: fail
-  fix: wontfix
-  category: env
-  reason: 'the Kerberos run answers this as the minor-0 cell does.'
+  fix: planned
+  category: bug
+  issue: '#6959'
+  reason: 'PUTFH with a malformed filehandle returns NFS4_OK where it must answer NFS4ERR_BADHANDLE.'
   where: {option: [kerberos]}
   message: 'PUTFH with bad filehandle=''abc'' should return NFS4ERR_BADHANDLE, instead got NFS4_OK'
 - test: OPDG6
@@ -1547,14 +1551,14 @@
   status: fail
   fix: wontfix
   category: env
-  reason: 'LOOKUP of the test tree''s block/character node: --maketree makes the tree as the Kerberos client, which is not root, so the node is absent.'
+  reason: 'LOOKUP of the test tree''s character node: --maketree makes the tree as the Kerberos client, which is not root, so the node is absent. The same test passes as root at minor 0.'
   where: {option: [kerberos]}
   message: 'LOOKUP of /b''export/tree/char'' should return NFS4_OK, instead got NFS4ERR_NOENT'
 - test: LOOKBLK
   status: fail
   fix: wontfix
   category: env
-  reason: 'LOOKUP of the test tree''s block/character node: --maketree makes the tree as the Kerberos client, which is not root, so the node is absent.'
+  reason: 'LOOKUP of the test tree''s block node: --maketree makes the tree as the Kerberos client, which is not root, so the node is absent. The same test passes as root at minor 0.'
   where: {option: [kerberos]}
   message: 'LOOKUP of /b''export/tree/block'' should return NFS4_OK, instead got NFS4ERR_NOENT'
 - test: LKU10
