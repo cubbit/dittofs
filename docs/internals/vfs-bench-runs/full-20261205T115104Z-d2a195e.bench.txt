@@ -1,0 +1,563 @@
+goos: linux
+goarch: amd64
+pkg: github.com/cubbit/dittofs/internal/vfs/integration
+cpu: AMD Ryzen 7 PRO 8700GE w/ Radeon 780M Graphics 
+commit: d2a195e
+memory: 64926820 kB
+device: /dev/md2
+filesystem: ext4
+mount-options: rw,relatime
+kernel: linux 7.0.0-44-generic
+device-raw: write-4KiB-overwrite-flush p50=2.55196ms p99=3.484575ms
+scale: full
+concurrency: 1
+BenchmarkContention/leg=writers-one-file/n=1-16         	   10000	    221477 ns/op	      4515 ops/s	      1324 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=1-16         	   10000	    181925 ns/op	      5497 ops/s	       995.9 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=1-16         	   11482	    448353 ns/op	      2230 ops/s	       635.2 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=1-16         	   10000	    204856 ns/op	      4881 ops/s	       729.2 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=1-16         	   10000	    185553 ns/op	      5389 ops/s	      1334 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=1-16         	   10000	    219527 ns/op	      4555 ops/s	      1356 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=1-16         	   10000	    184085 ns/op	      5432 ops/s	      1020 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=1-16         	   10000	    180170 ns/op	      5550 ops/s	      1143 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=1-16         	   10000	    182814 ns/op	      5470 ops/s	      1342 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=1-16         	   10000	    181225 ns/op	      5518 ops/s	       850.3 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=4-16         	   10000	    181725 ns/op	      5503 ops/s	      4675 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=4-16         	   10000	    180279 ns/op	      5547 ops/s	      4367 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=4-16         	   10000	    185327 ns/op	      5396 ops/s	      4582 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=4-16         	   10000	    183886 ns/op	      5438 ops/s	      4238 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=4-16         	   10000	    182361 ns/op	      5484 ops/s	      4257 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=4-16         	   10000	    183503 ns/op	      5450 ops/s	      4862 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=4-16         	   10000	    186858 ns/op	      5352 ops/s	      4954 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=4-16         	   10000	    180458 ns/op	      5541 ops/s	      4167 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=4-16         	   10000	    181599 ns/op	      5507 ops/s	      4408 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=4-16         	   10000	    179788 ns/op	      5562 ops/s	      4648 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=16-16        	   10000	    191700 ns/op	      5216 ops/s	     25573 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=16-16        	   10000	    200250 ns/op	      4994 ops/s	     26941 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=16-16        	   10000	    189007 ns/op	      5291 ops/s	     24994 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=16-16        	   10000	    194867 ns/op	      5132 ops/s	     28486 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=16-16        	   10000	    197973 ns/op	      5051 ops/s	     29462 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=16-16        	   10000	    200044 ns/op	      4999 ops/s	     28365 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=16-16        	   10000	    199432 ns/op	      5014 ops/s	     29920 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=16-16        	   10000	    199733 ns/op	      5007 ops/s	     28422 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=16-16        	   10000	    193572 ns/op	      5166 ops/s	     26558 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=16-16        	   10000	    202232 ns/op	      4945 ops/s	     27397 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=64-16        	   10000	    218320 ns/op	      4580 ops/s	    162057 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=64-16        	   10000	    220449 ns/op	      4536 ops/s	    162567 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=64-16        	   10000	    220155 ns/op	      4542 ops/s	    156514 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=64-16        	   10000	    221320 ns/op	      4518 ops/s	    167249 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=64-16        	   10000	    219437 ns/op	      4557 ops/s	    165880 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=64-16        	   10000	    220332 ns/op	      4539 ops/s	    157038 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=64-16        	   10000	    221099 ns/op	      4523 ops/s	    163723 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=64-16        	   10000	    221478 ns/op	      4515 ops/s	    164254 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=64-16        	   10000	    218722 ns/op	      4572 ops/s	    166856 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=writers-one-file/n=64-16        	   10000	    219244 ns/op	      4561 ops/s	    155389 p99-µs	         0 spare-waits/op
+BenchmarkContention/leg=openers-one-file/n=1-16         	   24248	     47726 ns/op	     20953 ops/s	        56.72 p99-µs
+BenchmarkContention/leg=openers-one-file/n=1-16         	   23710	     48186 ns/op	     20753 ops/s	        57.51 p99-µs
+BenchmarkContention/leg=openers-one-file/n=1-16         	   24385	     47703 ns/op	     20963 ops/s	        55.14 p99-µs
+BenchmarkContention/leg=openers-one-file/n=1-16         	   23145	     48858 ns/op	     20467 ops/s	        57.68 p99-µs
+BenchmarkContention/leg=openers-one-file/n=1-16         	   23827	     49206 ns/op	     20323 ops/s	        57.00 p99-µs
+BenchmarkContention/leg=openers-one-file/n=1-16         	   24307	     47857 ns/op	     20896 ops/s	        54.41 p99-µs
+BenchmarkContention/leg=openers-one-file/n=1-16         	   23449	     47499 ns/op	     21053 ops/s	        55.51 p99-µs
+BenchmarkContention/leg=openers-one-file/n=1-16         	   23641	     47613 ns/op	     21003 ops/s	        55.90 p99-µs
+BenchmarkContention/leg=openers-one-file/n=1-16         	   22136	     48137 ns/op	     20774 ops/s	        57.07 p99-µs
+BenchmarkContention/leg=openers-one-file/n=1-16         	   23902	     48703 ns/op	     20533 ops/s	        57.75 p99-µs
+BenchmarkContention/leg=openers-one-file/n=4-16         	   22971	     48810 ns/op	     20488 ops/s	       670.4 p99-µs
+BenchmarkContention/leg=openers-one-file/n=4-16         	   22485	     49726 ns/op	     20110 ops/s	       711.2 p99-µs
+BenchmarkContention/leg=openers-one-file/n=4-16         	   22986	     49898 ns/op	     20041 ops/s	       736.0 p99-µs
+BenchmarkContention/leg=openers-one-file/n=4-16         	   22747	     50478 ns/op	     19811 ops/s	       726.7 p99-µs
+BenchmarkContention/leg=openers-one-file/n=4-16         	   23906	     50736 ns/op	     19710 ops/s	       720.4 p99-µs
+BenchmarkContention/leg=openers-one-file/n=4-16         	   23017	     48216 ns/op	     20740 ops/s	       660.8 p99-µs
+BenchmarkContention/leg=openers-one-file/n=4-16         	   23582	     50171 ns/op	     19932 ops/s	       702.7 p99-µs
+BenchmarkContention/leg=openers-one-file/n=4-16         	   23126	     50029 ns/op	     19988 ops/s	       713.4 p99-µs
+BenchmarkContention/leg=openers-one-file/n=4-16         	   23398	     48548 ns/op	     20598 ops/s	       678.0 p99-µs
+BenchmarkContention/leg=openers-one-file/n=4-16         	   22744	     48421 ns/op	     20652 ops/s	       670.0 p99-µs
+BenchmarkContention/leg=openers-one-file/n=16-16        	   19896	     53713 ns/op	     18618 ops/s	      4545 p99-µs
+BenchmarkContention/leg=openers-one-file/n=16-16        	   21351	     54723 ns/op	     18274 ops/s	      4633 p99-µs
+BenchmarkContention/leg=openers-one-file/n=16-16        	   22146	     51779 ns/op	     19313 ops/s	      4326 p99-µs
+BenchmarkContention/leg=openers-one-file/n=16-16        	   22562	     53189 ns/op	     18801 ops/s	      4439 p99-µs
+BenchmarkContention/leg=openers-one-file/n=16-16        	   22042	     53610 ns/op	     18653 ops/s	      4492 p99-µs
+BenchmarkContention/leg=openers-one-file/n=16-16        	   21469	     54998 ns/op	     18183 ops/s	      4547 p99-µs
+BenchmarkContention/leg=openers-one-file/n=16-16        	   22182	     53676 ns/op	     18630 ops/s	      4499 p99-µs
+BenchmarkContention/leg=openers-one-file/n=16-16        	   21769	     52826 ns/op	     18930 ops/s	      4255 p99-µs
+BenchmarkContention/leg=openers-one-file/n=16-16        	   22230	     55645 ns/op	     17971 ops/s	      4683 p99-µs
+BenchmarkContention/leg=openers-one-file/n=16-16        	   21595	     52673 ns/op	     18985 ops/s	      4395 p99-µs
+BenchmarkContention/leg=openers-one-file/n=64-16        	   17818	     56484 ns/op	     17704 ops/s	     15757 p99-µs
+BenchmarkContention/leg=openers-one-file/n=64-16        	   21166	     54425 ns/op	     18374 ops/s	     15319 p99-µs
+BenchmarkContention/leg=openers-one-file/n=64-16        	   20709	     53780 ns/op	     18594 ops/s	     14811 p99-µs
+BenchmarkContention/leg=openers-one-file/n=64-16        	   22162	     54916 ns/op	     18210 ops/s	     15385 p99-µs
+BenchmarkContention/leg=openers-one-file/n=64-16        	   20791	     56436 ns/op	     17719 ops/s	     15717 p99-µs
+BenchmarkContention/leg=openers-one-file/n=64-16        	   21522	     55803 ns/op	     17920 ops/s	     15902 p99-µs
+BenchmarkContention/leg=openers-one-file/n=64-16        	   21319	     52616 ns/op	     19006 ops/s	     14448 p99-µs
+BenchmarkContention/leg=openers-one-file/n=64-16        	   20868	     55560 ns/op	     17998 ops/s	     15256 p99-µs
+BenchmarkContention/leg=openers-one-file/n=64-16        	   20972	     54125 ns/op	     18476 ops/s	     14975 p99-µs
+BenchmarkContention/leg=openers-one-file/n=64-16        	   20998	     53851 ns/op	     18570 ops/s	     14782 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=1-16    	     358	   3680038 ns/op	       271.7 ops/s	      5439 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=1-16    	     292	   3760269 ns/op	       265.9 ops/s	      7047 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=1-16    	     367	   3706273 ns/op	       269.8 ops/s	      4753 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=1-16    	     336	   3762581 ns/op	       265.8 ops/s	      7015 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=1-16    	     296	   3829021 ns/op	       261.2 ops/s	      6679 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=1-16    	     367	   3430095 ns/op	       291.5 ops/s	      6614 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=1-16    	     283	   4329278 ns/op	       231.0 ops/s	     14457 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=1-16    	     260	   4545000 ns/op	       220.0 ops/s	      8893 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=1-16    	     274	   4391259 ns/op	       227.7 ops/s	      9041 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=1-16    	     289	   4472829 ns/op	       223.6 ops/s	      8800 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=4-16    	     272	   4622475 ns/op	       216.3 ops/s	    100390 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=4-16    	     268	   4511053 ns/op	       221.7 ops/s	     65722 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=4-16    	     282	   4410682 ns/op	       226.7 ops/s	    102960 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=4-16    	     290	   4305583 ns/op	       232.3 ops/s	     88838 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=4-16    	     290	   4373870 ns/op	       228.6 ops/s	     87164 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=4-16    	     271	   4465975 ns/op	       223.9 ops/s	     73991 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=4-16    	     290	   4288101 ns/op	       233.2 ops/s	     78397 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=4-16    	     282	   4311459 ns/op	       231.9 ops/s	    108223 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=4-16    	     300	   4414525 ns/op	       226.5 ops/s	     61936 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=4-16    	     295	   4236522 ns/op	       236.0 ops/s	     62051 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=16-16   	     314	   3941150 ns/op	       253.7 ops/s	    361316 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=16-16   	     298	   3957571 ns/op	       252.7 ops/s	    398524 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=16-16   	     296	   3702680 ns/op	       270.1 ops/s	    375646 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=16-16   	     307	   3345378 ns/op	       298.9 ops/s	    404897 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=16-16   	     307	   3998315 ns/op	       250.1 ops/s	    319076 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=16-16   	     295	   3640588 ns/op	       274.7 ops/s	    349339 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=16-16   	     322	   3885932 ns/op	       257.3 ops/s	    365939 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=16-16   	     296	   3809981 ns/op	       262.5 ops/s	    354452 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=16-16   	     286	   3879203 ns/op	       257.8 ops/s	    270533 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=16-16   	     307	   3874476 ns/op	       258.1 ops/s	    375433 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=64-16   	     292	   3875520 ns/op	       258.0 ops/s	   1096015 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=64-16   	     304	   4046385 ns/op	       247.1 ops/s	    953883 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=64-16   	     295	   3921601 ns/op	       255.0 ops/s	   1016872 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=64-16   	     321	   3835063 ns/op	       260.8 ops/s	   1028709 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=64-16   	     337	   4038314 ns/op	       247.6 ops/s	   1117782 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=64-16   	     298	   3914977 ns/op	       255.4 ops/s	   1015468 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=64-16   	     315	   4133464 ns/op	       241.9 ops/s	   1032237 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=64-16   	     308	   4094372 ns/op	       244.2 ops/s	   1187839 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=64-16   	     308	   3957659 ns/op	       252.7 ops/s	    835453 p99-µs
+BenchmarkContention/leg=creates-one-directory/n=64-16   	     340	   4118882 ns/op	       242.8 ops/s	   1090145 p99-µs
+BenchmarkOps/op=GetAttr/via=service-16                  	   77870	     14282 ns/op	   13721 B/op	     246 allocs/op
+BenchmarkOps/op=GetAttr/via=service-16                  	   82179	     14264 ns/op	   13721 B/op	     246 allocs/op
+BenchmarkOps/op=GetAttr/via=service-16                  	   80457	     14356 ns/op	   13720 B/op	     246 allocs/op
+BenchmarkOps/op=GetAttr/via=service-16                  	   85698	     14121 ns/op	   13720 B/op	     246 allocs/op
+BenchmarkOps/op=GetAttr/via=service-16                  	   77568	     13977 ns/op	   13720 B/op	     246 allocs/op
+BenchmarkOps/op=GetAttr/via=service-16                  	   83300	     14646 ns/op	   13721 B/op	     246 allocs/op
+BenchmarkOps/op=GetAttr/via=service-16                  	   83089	     14219 ns/op	   13721 B/op	     246 allocs/op
+BenchmarkOps/op=GetAttr/via=service-16                  	   79972	     14123 ns/op	   13720 B/op	     246 allocs/op
+BenchmarkOps/op=GetAttr/via=service-16                  	   87402	     14138 ns/op	   13720 B/op	     246 allocs/op
+BenchmarkOps/op=GetAttr/via=service-16                  	   79862	     14235 ns/op	   13720 B/op	     246 allocs/op
+BenchmarkOps/op=GetAttr/via=direct-16                   	  631288	      1982 ns/op	    2416 B/op	      33 allocs/op
+BenchmarkOps/op=GetAttr/via=direct-16                   	  643256	      1955 ns/op	    2416 B/op	      33 allocs/op
+BenchmarkOps/op=GetAttr/via=direct-16                   	  610604	      1989 ns/op	    2416 B/op	      33 allocs/op
+BenchmarkOps/op=GetAttr/via=direct-16                   	  607592	      1973 ns/op	    2416 B/op	      33 allocs/op
+BenchmarkOps/op=GetAttr/via=direct-16                   	  632491	      2030 ns/op	    2416 B/op	      33 allocs/op
+BenchmarkOps/op=GetAttr/via=direct-16                   	  652426	      1997 ns/op	    2416 B/op	      33 allocs/op
+BenchmarkOps/op=GetAttr/via=direct-16                   	  616219	      1966 ns/op	    2416 B/op	      33 allocs/op
+BenchmarkOps/op=GetAttr/via=direct-16                   	  623157	      1979 ns/op	    2416 B/op	      33 allocs/op
+BenchmarkOps/op=GetAttr/via=direct-16                   	  631058	      1996 ns/op	    2416 B/op	      33 allocs/op
+BenchmarkOps/op=GetAttr/via=direct-16                   	  646560	      1958 ns/op	    2416 B/op	      33 allocs/op
+BenchmarkOps/op=Lookup/via=service-16                   	   57894	     20170 ns/op	   37489 B/op	     317 allocs/op
+BenchmarkOps/op=Lookup/via=service-16                   	   56605	     20109 ns/op	   37489 B/op	     317 allocs/op
+BenchmarkOps/op=Lookup/via=service-16                   	   58710	     20233 ns/op	   37489 B/op	     317 allocs/op
+BenchmarkOps/op=Lookup/via=service-16                   	   49263	     20598 ns/op	   37490 B/op	     317 allocs/op
+BenchmarkOps/op=Lookup/via=service-16                   	   50196	     20357 ns/op	   37489 B/op	     317 allocs/op
+BenchmarkOps/op=Lookup/via=service-16                   	   53966	     20622 ns/op	   37490 B/op	     317 allocs/op
+BenchmarkOps/op=Lookup/via=service-16                   	   58590	     20131 ns/op	   37490 B/op	     317 allocs/op
+BenchmarkOps/op=Lookup/via=service-16                   	   59088	     19982 ns/op	   37489 B/op	     317 allocs/op
+BenchmarkOps/op=Lookup/via=service-16                   	   58892	     20142 ns/op	   37489 B/op	     317 allocs/op
+BenchmarkOps/op=Lookup/via=service-16                   	   59066	     20210 ns/op	   37489 B/op	     317 allocs/op
+BenchmarkOps/op=Lookup/via=direct-16                    	  202744	      5273 ns/op	   23424 B/op	      64 allocs/op
+BenchmarkOps/op=Lookup/via=direct-16                    	  216607	      5214 ns/op	   23424 B/op	      64 allocs/op
+BenchmarkOps/op=Lookup/via=direct-16                    	  222273	      5341 ns/op	   23424 B/op	      64 allocs/op
+BenchmarkOps/op=Lookup/via=direct-16                    	  235473	      5229 ns/op	   23424 B/op	      64 allocs/op
+BenchmarkOps/op=Lookup/via=direct-16                    	  216033	      5276 ns/op	   23424 B/op	      64 allocs/op
+BenchmarkOps/op=Lookup/via=direct-16                    	  203605	      5266 ns/op	   23424 B/op	      64 allocs/op
+BenchmarkOps/op=Lookup/via=direct-16                    	  224035	      5295 ns/op	   23424 B/op	      64 allocs/op
+BenchmarkOps/op=Lookup/via=direct-16                    	  218122	      5272 ns/op	   23424 B/op	      64 allocs/op
+BenchmarkOps/op=Lookup/via=direct-16                    	  224677	      5380 ns/op	   23424 B/op	      64 allocs/op
+BenchmarkOps/op=Lookup/via=direct-16                    	  216759	      5253 ns/op	   23424 B/op	      64 allocs/op
+BenchmarkOps/op=Read/size=4KiB/via=service-16           	   64916	     17998 ns/op	 227.58 MB/s	   14739 B/op	     267 allocs/op
+BenchmarkOps/op=Read/size=4KiB/via=service-16           	   63016	     18188 ns/op	 225.20 MB/s	   14739 B/op	     267 allocs/op
+BenchmarkOps/op=Read/size=4KiB/via=service-16           	   69784	     17924 ns/op	 228.52 MB/s	   14739 B/op	     267 allocs/op
+BenchmarkOps/op=Read/size=4KiB/via=service-16           	   56654	     17912 ns/op	 228.67 MB/s	   14739 B/op	     267 allocs/op
+BenchmarkOps/op=Read/size=4KiB/via=service-16           	   60812	     17768 ns/op	 230.53 MB/s	   14739 B/op	     267 allocs/op
+BenchmarkOps/op=Read/size=4KiB/via=service-16           	   57390	     18740 ns/op	 218.57 MB/s	   14739 B/op	     267 allocs/op
+BenchmarkOps/op=Read/size=4KiB/via=service-16           	   67567	     17871 ns/op	 229.20 MB/s	   14739 B/op	     267 allocs/op
+BenchmarkOps/op=Read/size=4KiB/via=service-16           	   67851	     17824 ns/op	 229.80 MB/s	   14738 B/op	     267 allocs/op
+BenchmarkOps/op=Read/size=4KiB/via=service-16           	   66200	     17962 ns/op	 228.03 MB/s	   14739 B/op	     267 allocs/op
+BenchmarkOps/op=Read/size=4KiB/via=service-16           	   65122	     18004 ns/op	 227.51 MB/s	   14738 B/op	     267 allocs/op
+BenchmarkOps/op=Read/size=4KiB/via=direct-16            	  653697	      1826 ns/op	2243.35 MB/s	     128 B/op	       2 allocs/op
+BenchmarkOps/op=Read/size=4KiB/via=direct-16            	  640872	      1805 ns/op	2269.66 MB/s	     128 B/op	       2 allocs/op
+BenchmarkOps/op=Read/size=4KiB/via=direct-16            	  643416	      1812 ns/op	2259.98 MB/s	     128 B/op	       2 allocs/op
+BenchmarkOps/op=Read/size=4KiB/via=direct-16            	  665115	      1799 ns/op	2277.02 MB/s	     128 B/op	       2 allocs/op
+BenchmarkOps/op=Read/size=4KiB/via=direct-16            	  620486	      1843 ns/op	2222.75 MB/s	     128 B/op	       2 allocs/op
+BenchmarkOps/op=Read/size=4KiB/via=direct-16            	  656880	      1808 ns/op	2265.24 MB/s	     128 B/op	       2 allocs/op
+BenchmarkOps/op=Read/size=4KiB/via=direct-16            	  637704	      1793 ns/op	2284.49 MB/s	     128 B/op	       2 allocs/op
+BenchmarkOps/op=Read/size=4KiB/via=direct-16            	  662998	      1802 ns/op	2273.08 MB/s	     128 B/op	       2 allocs/op
+BenchmarkOps/op=Read/size=4KiB/via=direct-16            	  658885	      1844 ns/op	2220.84 MB/s	     128 B/op	       2 allocs/op
+BenchmarkOps/op=Read/size=4KiB/via=direct-16            	  640298	      1816 ns/op	2256.11 MB/s	     128 B/op	       2 allocs/op
+BenchmarkOps/op=Read/size=1MiB/via=service-16           	   10000	    104334 ns/op	10050.14 MB/s	   14952 B/op	     267 allocs/op
+BenchmarkOps/op=Read/size=1MiB/via=service-16           	   10000	    104688 ns/op	10016.24 MB/s	   15058 B/op	     267 allocs/op
+BenchmarkOps/op=Read/size=1MiB/via=service-16           	   10000	    103868 ns/op	10095.23 MB/s	   14741 B/op	     267 allocs/op
+BenchmarkOps/op=Read/size=1MiB/via=service-16           	   10000	    104404 ns/op	10043.41 MB/s	   14952 B/op	     267 allocs/op
+BenchmarkOps/op=Read/size=1MiB/via=service-16           	   10000	    103210 ns/op	10159.64 MB/s	   14951 B/op	     267 allocs/op
+BenchmarkOps/op=Read/size=1MiB/via=service-16           	   10000	    105554 ns/op	9934.06 MB/s	   14952 B/op	     267 allocs/op
+BenchmarkOps/op=Read/size=1MiB/via=service-16           	   10000	    104640 ns/op	10020.78 MB/s	   14952 B/op	     267 allocs/op
+BenchmarkOps/op=Read/size=1MiB/via=service-16           	   10000	    107858 ns/op	9721.85 MB/s	   14955 B/op	     267 allocs/op
+BenchmarkOps/op=Read/size=1MiB/via=service-16           	   10000	    105551 ns/op	9934.35 MB/s	   14962 B/op	     268 allocs/op
+BenchmarkOps/op=Read/size=1MiB/via=service-16           	   10000	    104146 ns/op	10068.29 MB/s	   14853 B/op	     281 allocs/op
+BenchmarkOps/op=Read/size=1MiB/via=direct-16            	   15265	     78594 ns/op	13341.76 MB/s	     199 B/op	       2 allocs/op
+BenchmarkOps/op=Read/size=1MiB/via=direct-16            	   15346	     78089 ns/op	13428.00 MB/s	     198 B/op	       2 allocs/op
+BenchmarkOps/op=Read/size=1MiB/via=direct-16            	   15270	     78478 ns/op	13361.34 MB/s	     198 B/op	       2 allocs/op
+BenchmarkOps/op=Read/size=1MiB/via=direct-16            	   15390	     77964 ns/op	13449.46 MB/s	     198 B/op	       2 allocs/op
+BenchmarkOps/op=Read/size=1MiB/via=direct-16            	   15253	     78631 ns/op	13335.39 MB/s	     200 B/op	       2 allocs/op
+BenchmarkOps/op=Read/size=1MiB/via=direct-16            	   15303	     78461 ns/op	13364.26 MB/s	     129 B/op	       2 allocs/op
+BenchmarkOps/op=Read/size=1MiB/via=direct-16            	   15402	     77867 ns/op	13466.24 MB/s	     198 B/op	       2 allocs/op
+BenchmarkOps/op=Read/size=1MiB/via=direct-16            	   15279	     78489 ns/op	13359.46 MB/s	     198 B/op	       2 allocs/op
+BenchmarkOps/op=Read/size=1MiB/via=direct-16            	   15283	     78453 ns/op	13365.71 MB/s	     130 B/op	       2 allocs/op
+BenchmarkOps/op=Read/size=1MiB/via=direct-16            	   15378	     78147 ns/op	13418.04 MB/s	     199 B/op	       2 allocs/op
+BenchmarkOps/op=Write/size=4KiB/via=service-16          	    9916	    182336 ns/op	  22.46 MB/s	         0 spare-waits/op	   31401 B/op	     446 allocs/op
+BenchmarkOps/op=Write/size=4KiB/via=service-16          	    5690	    210067 ns/op	  19.50 MB/s	         0 spare-waits/op	   35332 B/op	     545 allocs/op
+BenchmarkOps/op=Write/size=4KiB/via=service-16          	    7125	    190647 ns/op	  21.48 MB/s	         0 spare-waits/op	   35922 B/op	     555 allocs/op
+BenchmarkOps/op=Write/size=4KiB/via=service-16          	    7902	    204856 ns/op	  19.99 MB/s	         0 spare-waits/op	   35227 B/op	     541 allocs/op
+BenchmarkOps/op=Write/size=4KiB/via=service-16          	    6631	    193662 ns/op	  21.15 MB/s	         0 spare-waits/op	   35981 B/op	     557 allocs/op
+BenchmarkOps/op=Write/size=4KiB/via=service-16          	    9597	    204175 ns/op	  20.06 MB/s	         0 spare-waits/op	   35598 B/op	     548 allocs/op
+BenchmarkOps/op=Write/size=4KiB/via=service-16          	   10000	    199165 ns/op	  20.57 MB/s	         0 spare-waits/op	   35637 B/op	     547 allocs/op
+BenchmarkOps/op=Write/size=4KiB/via=service-16          	   10000	    193886 ns/op	  21.13 MB/s	         0 spare-waits/op	   36197 B/op	     547 allocs/op
+BenchmarkOps/op=Write/size=4KiB/via=service-16          	   10000	    204945 ns/op	  19.99 MB/s	         0 spare-waits/op	   35204 B/op	     548 allocs/op
+BenchmarkOps/op=Write/size=4KiB/via=service-16          	   10000	    199995 ns/op	  20.48 MB/s	         0 spare-waits/op	   35188 B/op	     548 allocs/op
+BenchmarkOps/op=Write/size=4KiB/via=direct-16           	   91832	    142567 ns/op	  28.73 MB/s	         0 spare-waits/op	    6461 B/op	      32 allocs/op
+BenchmarkOps/op=Write/size=4KiB/via=direct-16           	   29708	    303464 ns/op	  13.50 MB/s	         0 spare-waits/op	    5429 B/op	      48 allocs/op
+BenchmarkOps/op=Write/size=4KiB/via=direct-16           	   10000	    128278 ns/op	  31.93 MB/s	         0 spare-waits/op	    6414 B/op	      47 allocs/op
+BenchmarkOps/op=Write/size=4KiB/via=direct-16           	   65400	    166247 ns/op	  24.64 MB/s	         0 spare-waits/op	    5292 B/op	      37 allocs/op
+BenchmarkOps/op=Write/size=4KiB/via=direct-16           	   40270	    193241 ns/op	  21.20 MB/s	         0 spare-waits/op	    5702 B/op	      42 allocs/op
+BenchmarkOps/op=Write/size=4KiB/via=direct-16           	   52910	     87491 ns/op	  46.82 MB/s	         0 spare-waits/op	    4975 B/op	      29 allocs/op
+BenchmarkOps/op=Write/size=4KiB/via=direct-16           	   10000	    905342 ns/op	   4.52 MB/s	         0 spare-waits/op	    5001 B/op	      32 allocs/op
+BenchmarkOps/op=Write/size=4KiB/via=direct-16           	   44325	    104862 ns/op	  39.06 MB/s	         0 spare-waits/op	    5911 B/op	      53 allocs/op
+BenchmarkOps/op=Write/size=4KiB/via=direct-16           	   52826	    179707 ns/op	  22.79 MB/s	         0 spare-waits/op	    5192 B/op	      35 allocs/op
+BenchmarkOps/op=Write/size=4KiB/via=direct-16           	   35784	    168732 ns/op	  24.28 MB/s	         0 spare-waits/op	    5162 B/op	      40 allocs/op
+BenchmarkOps/op=Write/size=1MiB/via=service-16          	    3526	   1713802 ns/op	 611.84 MB/s	         0 spare-waits/op	   39177 B/op	     578 allocs/op
+BenchmarkOps/op=Write/size=1MiB/via=service-16          	     636	   2172463 ns/op	 482.67 MB/s	         0 spare-waits/op	   38742 B/op	     543 allocs/op
+BenchmarkOps/op=Write/size=1MiB/via=service-16          	    4736	   1724632 ns/op	 608.00 MB/s	         0 spare-waits/op	   38872 B/op	     549 allocs/op
+BenchmarkOps/op=Write/size=1MiB/via=service-16          	     630	   2374231 ns/op	 441.65 MB/s	         0 spare-waits/op	   39305 B/op	     557 allocs/op
+BenchmarkOps/op=Write/size=1MiB/via=service-16          	    2863	   1699695 ns/op	 616.92 MB/s	         0 spare-waits/op	   36744 B/op	     549 allocs/op
+BenchmarkOps/op=Write/size=1MiB/via=service-16          	    2823	   2318561 ns/op	 452.25 MB/s	         0 spare-waits/op	   37035 B/op	     552 allocs/op
+BenchmarkOps/op=Write/size=1MiB/via=service-16          	    3104	   4504747 ns/op	 232.77 MB/s	         0 spare-waits/op	   39409 B/op	     552 allocs/op
+BenchmarkOps/op=Write/size=1MiB/via=service-16          	    4556	   4849988 ns/op	 216.20 MB/s	         0 spare-waits/op	   39353 B/op	     552 allocs/op
+BenchmarkOps/op=Write/size=1MiB/via=service-16          	    2768	   3677884 ns/op	 285.10 MB/s	         0 spare-waits/op	   37086 B/op	     551 allocs/op
+BenchmarkOps/op=Write/size=1MiB/via=service-16          	     862	   3462552 ns/op	 302.83 MB/s	         0 spare-waits/op	   39334 B/op	     550 allocs/op
+BenchmarkOps/op=Write/size=1MiB/via=direct-16           	    3108	   4097654 ns/op	 255.90 MB/s	         0 spare-waits/op	    7431 B/op	      42 allocs/op
+BenchmarkOps/op=Write/size=1MiB/via=direct-16           	    3330	   2532033 ns/op	 414.12 MB/s	         0 spare-waits/op	    6559 B/op	      44 allocs/op
+BenchmarkOps/op=Write/size=1MiB/via=direct-16           	    3160	   3305669 ns/op	 317.21 MB/s	         0 spare-waits/op	    6852 B/op	      42 allocs/op
+BenchmarkOps/op=Write/size=1MiB/via=direct-16           	    3556	   4362745 ns/op	 240.35 MB/s	         0 spare-waits/op	    6731 B/op	      44 allocs/op
+BenchmarkOps/op=Write/size=1MiB/via=direct-16           	    3792	   2415987 ns/op	 434.02 MB/s	         0 spare-waits/op	    8019 B/op	      42 allocs/op
+BenchmarkOps/op=Write/size=1MiB/via=direct-16           	    3032	   2376558 ns/op	 441.22 MB/s	         0 spare-waits/op	    8052 B/op	      41 allocs/op
+BenchmarkOps/op=Write/size=1MiB/via=direct-16           	    3176	   3010908 ns/op	 348.26 MB/s	         0 spare-waits/op	    7088 B/op	      43 allocs/op
+BenchmarkOps/op=Write/size=1MiB/via=direct-16           	    3536	   3492474 ns/op	 300.24 MB/s	         0 spare-waits/op	    6512 B/op	      43 allocs/op
+BenchmarkOps/op=Write/size=1MiB/via=direct-16           	    3385	   3780710 ns/op	 277.35 MB/s	         0 spare-waits/op	    8311 B/op	      42 allocs/op
+BenchmarkOps/op=Write/size=1MiB/via=direct-16           	    3535	   2086525 ns/op	 502.55 MB/s	         0 spare-waits/op	    7221 B/op	      41 allocs/op
+BenchmarkOps/op=Open/via=service-16                     	   17982	     72024 ns/op	   77951 B/op	     643 allocs/op
+BenchmarkOps/op=Open/via=service-16                     	   10000	    127607 ns/op	   77944 B/op	     643 allocs/op
+BenchmarkOps/op=Open/via=service-16                     	   10000	    258118 ns/op	   77943 B/op	     643 allocs/op
+BenchmarkOps/op=Open/via=service-16                     	   10000	    124878 ns/op	   77939 B/op	     643 allocs/op
+BenchmarkOps/op=Open/via=service-16                     	   21446	     56540 ns/op	   77939 B/op	     643 allocs/op
+BenchmarkOps/op=Open/via=service-16                     	   20036	     58051 ns/op	   77938 B/op	     643 allocs/op
+BenchmarkOps/op=Open/via=service-16                     	   21320	     57119 ns/op	   77937 B/op	     643 allocs/op
+BenchmarkOps/op=Open/via=service-16                     	   20259	     59573 ns/op	   77937 B/op	     643 allocs/op
+BenchmarkOps/op=Open/via=service-16                     	   18572	     62973 ns/op	   77939 B/op	     643 allocs/op
+BenchmarkOps/op=Open/via=service-16                     	   19351	     60658 ns/op	   77941 B/op	     643 allocs/op
+BenchmarkOps/op=ReadDir/via=service-16                  	    3860	    299667 ns/op	  675122 B/op	    4238 allocs/op
+BenchmarkOps/op=ReadDir/via=service-16                  	    4192	    296637 ns/op	  675122 B/op	    4238 allocs/op
+BenchmarkOps/op=ReadDir/via=service-16                  	    4292	    301606 ns/op	  675129 B/op	    4238 allocs/op
+BenchmarkOps/op=ReadDir/via=service-16                  	    4140	    301191 ns/op	  675122 B/op	    4238 allocs/op
+BenchmarkOps/op=ReadDir/via=service-16                  	    4234	    297979 ns/op	  675121 B/op	    4238 allocs/op
+BenchmarkOps/op=ReadDir/via=service-16                  	    3924	    299734 ns/op	  675123 B/op	    4238 allocs/op
+BenchmarkOps/op=ReadDir/via=service-16                  	    4215	    306406 ns/op	  675129 B/op	    4238 allocs/op
+BenchmarkOps/op=ReadDir/via=service-16                  	    4038	    299275 ns/op	  675122 B/op	    4238 allocs/op
+BenchmarkOps/op=ReadDir/via=service-16                  	    4291	    295410 ns/op	  675122 B/op	    4238 allocs/op
+BenchmarkOps/op=ReadDir/via=service-16                  	    4228	    301418 ns/op	  675123 B/op	    4238 allocs/op
+BenchmarkOps/op=ReadDir/via=direct-16                   	    8128	    149418 ns/op	  302663 B/op	    2253 allocs/op
+BenchmarkOps/op=ReadDir/via=direct-16                   	    8704	    146137 ns/op	  302661 B/op	    2253 allocs/op
+BenchmarkOps/op=ReadDir/via=direct-16                   	    8767	    146527 ns/op	  302661 B/op	    2253 allocs/op
+BenchmarkOps/op=ReadDir/via=direct-16                   	    8716	    147623 ns/op	  302663 B/op	    2253 allocs/op
+BenchmarkOps/op=ReadDir/via=direct-16                   	    8587	    146083 ns/op	  302661 B/op	    2253 allocs/op
+BenchmarkOps/op=ReadDir/via=direct-16                   	    8826	    143926 ns/op	  302661 B/op	    2253 allocs/op
+BenchmarkOps/op=ReadDir/via=direct-16                   	    8630	    145614 ns/op	  302661 B/op	    2253 allocs/op
+BenchmarkOps/op=ReadDir/via=direct-16                   	    8901	    146807 ns/op	  302662 B/op	    2253 allocs/op
+BenchmarkOps/op=ReadDir/via=direct-16                   	    8584	    143896 ns/op	  302660 B/op	    2253 allocs/op
+BenchmarkOps/op=ReadDir/via=direct-16                   	    8854	    141915 ns/op	  302660 B/op	    2253 allocs/op
+BenchmarkReadPath/via=engine-cold/seq-pass-16           	       3	 349470707 ns/op	 768.12 MB/s
+BenchmarkReadPath/via=engine-cold/seq-pass-16           	       3	 347548646 ns/op	 772.37 MB/s
+BenchmarkReadPath/via=engine-cold/seq-pass-16           	       3	 345939283 ns/op	 775.96 MB/s
+BenchmarkReadPath/via=engine-cold/seq-pass-16           	       3	 349796079 ns/op	 767.41 MB/s
+BenchmarkReadPath/via=engine-cold/seq-pass-16           	       3	 355024282 ns/op	 756.10 MB/s
+BenchmarkReadPath/via=engine-cold/seq-pass-16           	       3	 346259992 ns/op	 775.24 MB/s
+BenchmarkReadPath/via=engine-cold/seq-pass-16           	       3	 346184172 ns/op	 775.41 MB/s
+BenchmarkReadPath/via=engine-cold/seq-pass-16           	       3	 346243648 ns/op	 775.28 MB/s
+BenchmarkReadPath/via=engine-cold/seq-pass-16           	       3	 352822653 ns/op	 760.82 MB/s
+BenchmarkReadPath/via=engine-cold/seq-pass-16           	       3	 345524905 ns/op	 776.89 MB/s
+BenchmarkReadPath/via=engine-warm/seq-pass-16           	       4	 250299660 ns/op	1072.46 MB/s
+BenchmarkReadPath/via=engine-warm/seq-pass-16           	       4	 250119938 ns/op	1073.23 MB/s
+BenchmarkReadPath/via=engine-warm/seq-pass-16           	       4	 250070401 ns/op	1073.44 MB/s
+BenchmarkReadPath/via=engine-warm/seq-pass-16           	       5	 249603379 ns/op	1075.45 MB/s
+BenchmarkReadPath/via=engine-warm/seq-pass-16           	       4	 250008354 ns/op	1073.71 MB/s
+BenchmarkReadPath/via=engine-warm/seq-pass-16           	       4	 250556002 ns/op	1071.36 MB/s
+BenchmarkReadPath/via=engine-warm/seq-pass-16           	       4	 250504110 ns/op	1071.58 MB/s
+BenchmarkReadPath/via=engine-warm/seq-pass-16           	       4	 250060379 ns/op	1073.48 MB/s
+BenchmarkReadPath/via=engine-warm/seq-pass-16           	       4	 251901993 ns/op	1065.63 MB/s
+BenchmarkReadPath/via=engine-warm/seq-pass-16           	       4	 250173458 ns/op	1073.00 MB/s
+BenchmarkReadPath/via=engine-par/rand-16                	   38011	     31101 ns/op	2107.21 MB/s	     215 B/op	       2 allocs/op
+BenchmarkReadPath/via=engine-par/rand-16                	   38482	     31750 ns/op	2064.15 MB/s	     488 B/op	       2 allocs/op
+BenchmarkReadPath/via=engine-par/rand-16                	   38754	     31013 ns/op	2113.20 MB/s	     422 B/op	       2 allocs/op
+BenchmarkReadPath/via=engine-par/rand-16                	   37708	     31830 ns/op	2058.95 MB/s	     157 B/op	       2 allocs/op
+BenchmarkReadPath/via=engine-par/rand-16                	   38120	     31474 ns/op	2082.25 MB/s	     231 B/op	       2 allocs/op
+BenchmarkReadPath/via=engine-par/rand-16                	   37903	     31627 ns/op	2072.15 MB/s	     211 B/op	       2 allocs/op
+BenchmarkReadPath/via=engine-par/rand-16                	   37659	     31855 ns/op	2057.34 MB/s	     156 B/op	       2 allocs/op
+BenchmarkReadPath/via=engine-par/rand-16                	   37448	     31903 ns/op	2054.25 MB/s	     233 B/op	       2 allocs/op
+BenchmarkReadPath/via=engine-par/rand-16                	   38136	     31828 ns/op	2059.05 MB/s	     255 B/op	       2 allocs/op
+BenchmarkReadPath/via=engine-par/rand-16                	   38078	     31657 ns/op	2070.21 MB/s	     198 B/op	       2 allocs/op
+BenchmarkReadPath/via=service-par/rand-16               	   26738	     44338 ns/op	1478.08 MB/s	   17357 B/op	     285 allocs/op
+BenchmarkReadPath/via=service-par/rand-16               	   25700	     45022 ns/op	1455.64 MB/s	   17495 B/op	     285 allocs/op
+BenchmarkReadPath/via=service-par/rand-16               	   28687	     45040 ns/op	1455.06 MB/s	   17626 B/op	     285 allocs/op
+BenchmarkReadPath/via=service-par/rand-16               	   27310	     44275 ns/op	1480.21 MB/s	   17455 B/op	     285 allocs/op
+BenchmarkReadPath/via=service-par/rand-16               	   28428	     44381 ns/op	1476.68 MB/s	   17539 B/op	     285 allocs/op
+BenchmarkReadPath/via=service-par/rand-16               	   26042	     44909 ns/op	1459.30 MB/s	   17400 B/op	     283 allocs/op
+BenchmarkReadPath/via=service-par/rand-16               	   27609	     46089 ns/op	1421.95 MB/s	   17730 B/op	     285 allocs/op
+BenchmarkReadPath/via=service-par/rand-16               	   28676	     44268 ns/op	1480.44 MB/s	   17784 B/op	     285 allocs/op
+BenchmarkReadPath/via=service-par/rand-16               	   26295	     46439 ns/op	1411.23 MB/s	   17318 B/op	     284 allocs/op
+BenchmarkReadPath/via=service-par/rand-16               	   28050	     45256 ns/op	1448.11 MB/s	   17581 B/op	     285 allocs/op
+BenchmarkReadPath/via=engine/seq-16                     	   19489	     61453 ns/op	1066.44 MB/s	     130 B/op	       2 allocs/op
+BenchmarkReadPath/via=engine/seq-16                     	   19576	     61281 ns/op	1069.44 MB/s	     187 B/op	       2 allocs/op
+BenchmarkReadPath/via=engine/seq-16                     	   19720	     61022 ns/op	1073.96 MB/s	     129 B/op	       2 allocs/op
+BenchmarkReadPath/via=engine/seq-16                     	   19695	     61175 ns/op	1071.29 MB/s	     187 B/op	       2 allocs/op
+BenchmarkReadPath/via=engine/seq-16                     	   19708	     61072 ns/op	1073.10 MB/s	     186 B/op	       2 allocs/op
+BenchmarkReadPath/via=engine/seq-16                     	   19690	     61080 ns/op	1072.95 MB/s	     187 B/op	       2 allocs/op
+BenchmarkReadPath/via=engine/seq-16                     	   19696	     61086 ns/op	1072.84 MB/s	     129 B/op	       2 allocs/op
+BenchmarkReadPath/via=engine/seq-16                     	   19599	     61303 ns/op	1069.06 MB/s	     187 B/op	       2 allocs/op
+BenchmarkReadPath/via=engine/seq-16                     	   19646	     61235 ns/op	1070.23 MB/s	     129 B/op	       2 allocs/op
+BenchmarkReadPath/via=engine/seq-16                     	   19646	     61211 ns/op	1070.65 MB/s	     187 B/op	       2 allocs/op
+BenchmarkReadPath/via=service-sys/seq-16                	   12367	     96705 ns/op	 677.69 MB/s	   20605 B/op	     370 allocs/op
+BenchmarkReadPath/via=service-sys/seq-16                	   12842	     93082 ns/op	 704.07 MB/s	   20283 B/op	     370 allocs/op
+BenchmarkReadPath/via=service-sys/seq-16                	   12842	     93006 ns/op	 704.64 MB/s	   20680 B/op	     370 allocs/op
+BenchmarkReadPath/via=service-sys/seq-16                	   12780	     96185 ns/op	 681.35 MB/s	   20579 B/op	     370 allocs/op
+BenchmarkReadPath/via=service-sys/seq-16                	   12818	     93943 ns/op	 697.62 MB/s	   20530 B/op	     370 allocs/op
+BenchmarkReadPath/via=service-sys/seq-16                	   12763	     93746 ns/op	 699.08 MB/s	   20283 B/op	     370 allocs/op
+BenchmarkReadPath/via=service-sys/seq-16                	   12552	     95314 ns/op	 687.58 MB/s	   20282 B/op	     370 allocs/op
+BenchmarkReadPath/via=service-sys/seq-16                	   12544	     94794 ns/op	 691.35 MB/s	   20384 B/op	     370 allocs/op
+BenchmarkReadPath/via=service-sys/seq-16                	   12854	     94869 ns/op	 690.81 MB/s	   20614 B/op	     370 allocs/op
+BenchmarkReadPath/via=service-sys/seq-16                	   12805	     93135 ns/op	 703.66 MB/s	   20283 B/op	     370 allocs/op
+BenchmarkReadPath/via=service/seq-16                    	   13070	     91212 ns/op	 718.50 MB/s	   20252 B/op	     355 allocs/op
+BenchmarkReadPath/via=service/seq-16                    	   12800	     92854 ns/op	 705.79 MB/s	   20453 B/op	     355 allocs/op
+BenchmarkReadPath/via=service/seq-16                    	   12901	     92134 ns/op	 711.31 MB/s	   20483 B/op	     355 allocs/op
+BenchmarkReadPath/via=service/seq-16                    	   12817	     94166 ns/op	 695.96 MB/s	   20371 B/op	     355 allocs/op
+BenchmarkReadPath/via=service/seq-16                    	   13018	     91741 ns/op	 714.36 MB/s	   20444 B/op	     355 allocs/op
+BenchmarkReadPath/via=service/seq-16                    	   12940	     92289 ns/op	 710.12 MB/s	   20251 B/op	     355 allocs/op
+BenchmarkReadPath/via=service/seq-16                    	   12970	     91739 ns/op	 714.38 MB/s	   20359 B/op	     355 allocs/op
+BenchmarkReadPath/via=service/seq-16                    	   13093	     93426 ns/op	 701.48 MB/s	   20347 B/op	     355 allocs/op
+BenchmarkReadPath/via=service/seq-16                    	   13270	     92517 ns/op	 708.37 MB/s	   20422 B/op	     355 allocs/op
+BenchmarkReadPath/via=service/seq-16                    	   12781	     93626 ns/op	 699.97 MB/s	   20381 B/op	     355 allocs/op
+BenchmarkReadPath/via=engine/rand-16                    	   16782	     71494 ns/op	 916.67 MB/s	     130 B/op	       2 allocs/op
+BenchmarkReadPath/via=engine/rand-16                    	   16624	     71875 ns/op	 911.81 MB/s	     129 B/op	       2 allocs/op
+BenchmarkReadPath/via=engine/rand-16                    	   16765	     71498 ns/op	 916.61 MB/s	     197 B/op	       2 allocs/op
+BenchmarkReadPath/via=engine/rand-16                    	   16789	     71462 ns/op	 917.07 MB/s	     197 B/op	       2 allocs/op
+BenchmarkReadPath/via=engine/rand-16                    	   16764	     71483 ns/op	 916.81 MB/s	     197 B/op	       2 allocs/op
+BenchmarkReadPath/via=engine/rand-16                    	   16779	     71487 ns/op	 916.76 MB/s	     130 B/op	       2 allocs/op
+BenchmarkReadPath/via=engine/rand-16                    	   16774	     71547 ns/op	 915.99 MB/s	     197 B/op	       2 allocs/op
+BenchmarkReadPath/via=engine/rand-16                    	   16737	     71611 ns/op	 915.16 MB/s	     198 B/op	       2 allocs/op
+BenchmarkReadPath/via=engine/rand-16                    	   16840	     71231 ns/op	 920.04 MB/s	     197 B/op	       2 allocs/op
+BenchmarkReadPath/via=engine/rand-16                    	   16839	     71201 ns/op	 920.43 MB/s	     129 B/op	       2 allocs/op
+BenchmarkReadPath/via=service-sys/rand-16               	   10000	    109099 ns/op	 600.70 MB/s	   20456 B/op	     370 allocs/op
+BenchmarkReadPath/via=service-sys/rand-16               	   10000	    104069 ns/op	 629.74 MB/s	   20410 B/op	     370 allocs/op
+BenchmarkReadPath/via=service-sys/rand-16               	   10000	    104673 ns/op	 626.10 MB/s	   20284 B/op	     370 allocs/op
+BenchmarkReadPath/via=service-sys/rand-16               	   10000	    104790 ns/op	 625.41 MB/s	   20437 B/op	     370 allocs/op
+BenchmarkReadPath/via=service-sys/rand-16               	   10000	    105561 ns/op	 620.83 MB/s	   20283 B/op	     370 allocs/op
+BenchmarkReadPath/via=service-sys/rand-16               	   10000	    105507 ns/op	 621.15 MB/s	   20450 B/op	     370 allocs/op
+BenchmarkReadPath/via=service-sys/rand-16               	   10000	    105351 ns/op	 622.07 MB/s	   20423 B/op	     370 allocs/op
+BenchmarkReadPath/via=service-sys/rand-16               	   10000	    106908 ns/op	 613.01 MB/s	   20286 B/op	     370 allocs/op
+BenchmarkReadPath/via=service-sys/rand-16               	   10000	    102512 ns/op	 639.30 MB/s	   20283 B/op	     370 allocs/op
+BenchmarkReadPath/via=service-sys/rand-16               	   10000	    104584 ns/op	 626.64 MB/s	   20449 B/op	     370 allocs/op
+BenchmarkReadPath/via=service/rand-16                   	   10000	    102857 ns/op	 637.16 MB/s	   20252 B/op	     355 allocs/op
+BenchmarkReadPath/via=service/rand-16                   	   10000	    102600 ns/op	 638.75 MB/s	   20252 B/op	     355 allocs/op
+BenchmarkReadPath/via=service/rand-16                   	   10000	    103830 ns/op	 631.19 MB/s	   20251 B/op	     355 allocs/op
+BenchmarkReadPath/via=service/rand-16                   	   10000	    104320 ns/op	 628.22 MB/s	   20457 B/op	     355 allocs/op
+BenchmarkReadPath/via=service/rand-16                   	   10000	    102366 ns/op	 640.21 MB/s	   20478 B/op	     355 allocs/op
+BenchmarkReadPath/via=service/rand-16                   	   10000	    103176 ns/op	 635.19 MB/s	   20252 B/op	     355 allocs/op
+BenchmarkReadPath/via=service/rand-16                   	   10000	    102901 ns/op	 636.88 MB/s	   20531 B/op	     355 allocs/op
+BenchmarkReadPath/via=service/rand-16                   	   10000	    103291 ns/op	 634.48 MB/s	   20444 B/op	     355 allocs/op
+BenchmarkReadPath/via=service/rand-16                   	   10000	    103268 ns/op	 634.62 MB/s	   20372 B/op	     355 allocs/op
+BenchmarkReadPath/via=service/rand-16                   	   10000	    103369 ns/op	 634.00 MB/s	   20358 B/op	     355 allocs/op
+BenchmarkReadPath/via=nfs3-null/depth=1-16              	   37561	     32110 ns/op	    1883 B/op	      23 allocs/op
+BenchmarkReadPath/via=nfs3-null/depth=1-16              	   38516	     31269 ns/op	    1883 B/op	      23 allocs/op
+BenchmarkReadPath/via=nfs3-null/depth=1-16              	   37986	     31666 ns/op	    1883 B/op	      23 allocs/op
+BenchmarkReadPath/via=nfs3-null/depth=1-16              	   38169	     31371 ns/op	    1883 B/op	      23 allocs/op
+BenchmarkReadPath/via=nfs3-null/depth=1-16              	   36720	     31807 ns/op	    1883 B/op	      23 allocs/op
+BenchmarkReadPath/via=nfs3-null/depth=1-16              	   38542	     31557 ns/op	    1883 B/op	      23 allocs/op
+BenchmarkReadPath/via=nfs3-null/depth=1-16              	   37240	     31830 ns/op	    1883 B/op	      23 allocs/op
+BenchmarkReadPath/via=nfs3-null/depth=1-16              	   38048	     31886 ns/op	    1884 B/op	      23 allocs/op
+BenchmarkReadPath/via=nfs3-null/depth=1-16              	   39405	     31160 ns/op	    1883 B/op	      23 allocs/op
+BenchmarkReadPath/via=nfs3-null/depth=1-16              	   38241	     31983 ns/op	    1883 B/op	      23 allocs/op
+BenchmarkReadPath/via=nfs3-null/depth=8-16              	  121135	      9967 ns/op	    1764 B/op	      21 allocs/op
+BenchmarkReadPath/via=nfs3-null/depth=8-16              	  117922	      9992 ns/op	    1765 B/op	      21 allocs/op
+BenchmarkReadPath/via=nfs3-null/depth=8-16              	  119340	      9890 ns/op	    1765 B/op	      21 allocs/op
+BenchmarkReadPath/via=nfs3-null/depth=8-16              	  119524	      9915 ns/op	    1765 B/op	      21 allocs/op
+BenchmarkReadPath/via=nfs3-null/depth=8-16              	  119690	      9920 ns/op	    1765 B/op	      21 allocs/op
+BenchmarkReadPath/via=nfs3-null/depth=8-16              	  118275	      9914 ns/op	    1765 B/op	      21 allocs/op
+BenchmarkReadPath/via=nfs3-null/depth=8-16              	  120087	      9940 ns/op	    1764 B/op	      21 allocs/op
+BenchmarkReadPath/via=nfs3-null/depth=8-16              	  117750	      9991 ns/op	    1765 B/op	      21 allocs/op
+BenchmarkReadPath/via=nfs3-null/depth=8-16              	  117426	      9964 ns/op	    1765 B/op	      21 allocs/op
+BenchmarkReadPath/via=nfs3-null/depth=8-16              	  118254	      9951 ns/op	    1765 B/op	      21 allocs/op
+BenchmarkReadPath/via=nfs3-null/depth=32-16             	  140760	      8427 ns/op	    1753 B/op	      20 allocs/op
+BenchmarkReadPath/via=nfs3-null/depth=32-16             	  141112	      8414 ns/op	    1752 B/op	      20 allocs/op
+BenchmarkReadPath/via=nfs3-null/depth=32-16             	  138216	      8437 ns/op	    1753 B/op	      20 allocs/op
+BenchmarkReadPath/via=nfs3-null/depth=32-16             	  141042	      8414 ns/op	    1752 B/op	      20 allocs/op
+BenchmarkReadPath/via=nfs3-null/depth=32-16             	  140505	      8396 ns/op	    1752 B/op	      20 allocs/op
+BenchmarkReadPath/via=nfs3-null/depth=32-16             	  139003	      8419 ns/op	    1752 B/op	      20 allocs/op
+BenchmarkReadPath/via=nfs3-null/depth=32-16             	  137926	      8442 ns/op	    1752 B/op	      20 allocs/op
+BenchmarkReadPath/via=nfs3-null/depth=32-16             	  137600	      8429 ns/op	    1752 B/op	      20 allocs/op
+BenchmarkReadPath/via=nfs3-null/depth=32-16             	  137703	      8419 ns/op	    1752 B/op	      20 allocs/op
+BenchmarkReadPath/via=nfs3-null/depth=32-16             	  138060	      8429 ns/op	    1752 B/op	      20 allocs/op
+BenchmarkReadPath/via=nfs3/depth=1/seq-16               	    5847	    192299 ns/op	 340.80 MB/s	   22869 B/op	     403 allocs/op
+BenchmarkReadPath/via=nfs3/depth=1/seq-16               	    6207	    190828 ns/op	 343.43 MB/s	   23515 B/op	     403 allocs/op
+BenchmarkReadPath/via=nfs3/depth=1/seq-16               	    5840	    193800 ns/op	 338.16 MB/s	   22606 B/op	     403 allocs/op
+BenchmarkReadPath/via=nfs3/depth=1/seq-16               	    5695	    190555 ns/op	 343.92 MB/s	   22605 B/op	     403 allocs/op
+BenchmarkReadPath/via=nfs3/depth=1/seq-16               	    6032	    190443 ns/op	 344.12 MB/s	   23738 B/op	     403 allocs/op
+BenchmarkReadPath/via=nfs3/depth=1/seq-16               	    6445	    186247 ns/op	 351.88 MB/s	   23481 B/op	     403 allocs/op
+BenchmarkReadPath/via=nfs3/depth=1/seq-16               	    5354	    187229 ns/op	 350.03 MB/s	   22607 B/op	     403 allocs/op
+BenchmarkReadPath/via=nfs3/depth=1/seq-16               	    5811	    196167 ns/op	 334.08 MB/s	   22609 B/op	     403 allocs/op
+BenchmarkReadPath/via=nfs3/depth=1/seq-16               	    6061	    190069 ns/op	 344.80 MB/s	   22913 B/op	     403 allocs/op
+BenchmarkReadPath/via=nfs3/depth=1/seq-16               	    5833	    193997 ns/op	 337.82 MB/s	   22881 B/op	     403 allocs/op
+BenchmarkReadPath/via=nfs3/depth=1/rand-16              	    5634	    207074 ns/op	 316.49 MB/s	   24045 B/op	     403 allocs/op
+BenchmarkReadPath/via=nfs3/depth=1/rand-16              	    5643	    204902 ns/op	 319.84 MB/s	   22820 B/op	     403 allocs/op
+BenchmarkReadPath/via=nfs3/depth=1/rand-16              	    5712	    206185 ns/op	 317.85 MB/s	   22833 B/op	     403 allocs/op
+BenchmarkReadPath/via=nfs3/depth=1/rand-16              	    5882	    206031 ns/op	 318.09 MB/s	   23976 B/op	     403 allocs/op
+BenchmarkReadPath/via=nfs3/depth=1/rand-16              	    5530	    204112 ns/op	 321.08 MB/s	   22980 B/op	     403 allocs/op
+BenchmarkReadPath/via=nfs3/depth=1/rand-16              	    5733	    206089 ns/op	 318.00 MB/s	   24183 B/op	     403 allocs/op
+BenchmarkReadPath/via=nfs3/depth=1/rand-16              	    5700	    208067 ns/op	 314.98 MB/s	   22835 B/op	     403 allocs/op
+BenchmarkReadPath/via=nfs3/depth=1/rand-16              	    5623	    205965 ns/op	 318.19 MB/s	   23330 B/op	     403 allocs/op
+BenchmarkReadPath/via=nfs3/depth=1/rand-16              	    5847	    203725 ns/op	 321.69 MB/s	   22605 B/op	     403 allocs/op
+BenchmarkReadPath/via=nfs3/depth=1/rand-16              	    5670	    203208 ns/op	 322.51 MB/s	   22605 B/op	     403 allocs/op
+BenchmarkReadPath/via=nfs3/depth=8/seq-16               	   22003	     53289 ns/op	1229.82 MB/s	   19836 B/op	     325 allocs/op
+BenchmarkReadPath/via=nfs3/depth=8/seq-16               	   21844	     53352 ns/op	1228.36 MB/s	   19579 B/op	     326 allocs/op
+BenchmarkReadPath/via=nfs3/depth=8/seq-16               	   22332	     53662 ns/op	1221.27 MB/s	   19865 B/op	     326 allocs/op
+BenchmarkReadPath/via=nfs3/depth=8/seq-16               	   22668	     54330 ns/op	1206.26 MB/s	   19746 B/op	     327 allocs/op
+BenchmarkReadPath/via=nfs3/depth=8/seq-16               	   22562	     52919 ns/op	1238.41 MB/s	   20108 B/op	     327 allocs/op
+BenchmarkReadPath/via=nfs3/depth=8/seq-16               	   21576	     52958 ns/op	1237.51 MB/s	   19555 B/op	     326 allocs/op
+BenchmarkReadPath/via=nfs3/depth=8/seq-16               	   21472	     52830 ns/op	1240.51 MB/s	   19941 B/op	     326 allocs/op
+BenchmarkReadPath/via=nfs3/depth=8/seq-16               	   21432	     52985 ns/op	1236.87 MB/s	   19924 B/op	     327 allocs/op
+BenchmarkReadPath/via=nfs3/depth=8/seq-16               	   22677	     55364 ns/op	1183.73 MB/s	   19645 B/op	     325 allocs/op
+BenchmarkReadPath/via=nfs3/depth=8/seq-16               	   22341	     53644 ns/op	1221.68 MB/s	   19822 B/op	     325 allocs/op
+BenchmarkReadPath/via=nfs3/depth=8/rand-16              	   19898	     58155 ns/op	1126.92 MB/s	   19817 B/op	     328 allocs/op
+BenchmarkReadPath/via=nfs3/depth=8/rand-16              	   20344	     59326 ns/op	1104.67 MB/s	   20139 B/op	     328 allocs/op
+BenchmarkReadPath/via=nfs3/depth=8/rand-16              	   19812	     59164 ns/op	1107.71 MB/s	   19819 B/op	     327 allocs/op
+BenchmarkReadPath/via=nfs3/depth=8/rand-16              	   19576	     58557 ns/op	1119.19 MB/s	   20093 B/op	     328 allocs/op
+BenchmarkReadPath/via=nfs3/depth=8/rand-16              	   20802	     57349 ns/op	1142.75 MB/s	   19936 B/op	     328 allocs/op
+BenchmarkReadPath/via=nfs3/depth=8/rand-16              	   20552	     59450 ns/op	1102.36 MB/s	   19634 B/op	     327 allocs/op
+BenchmarkReadPath/via=nfs3/depth=8/rand-16              	   20624	     58409 ns/op	1122.02 MB/s	   20219 B/op	     328 allocs/op
+BenchmarkReadPath/via=nfs3/depth=8/rand-16              	   19911	     58763 ns/op	1115.25 MB/s	   19819 B/op	     328 allocs/op
+BenchmarkReadPath/via=nfs3/depth=8/rand-16              	   19696	     58153 ns/op	1126.96 MB/s	   20095 B/op	     328 allocs/op
+BenchmarkReadPath/via=nfs3/depth=8/rand-16              	   19816	     58247 ns/op	1125.13 MB/s	   19735 B/op	     328 allocs/op
+BenchmarkReadPath/via=nfs3/depth=32/seq-16              	   19906	     60282 ns/op	1087.15 MB/s	   19262 B/op	     314 allocs/op
+BenchmarkReadPath/via=nfs3/depth=32/seq-16              	   20692	     60757 ns/op	1078.65 MB/s	   19201 B/op	     311 allocs/op
+BenchmarkReadPath/via=nfs3/depth=32/seq-16              	   20607	     61566 ns/op	1064.48 MB/s	   19225 B/op	     311 allocs/op
+BenchmarkReadPath/via=nfs3/depth=32/seq-16              	   20442	     61600 ns/op	1063.90 MB/s	   19338 B/op	     312 allocs/op
+BenchmarkReadPath/via=nfs3/depth=32/seq-16              	   20550	     60131 ns/op	1089.90 MB/s	   19345 B/op	     312 allocs/op
+BenchmarkReadPath/via=nfs3/depth=32/seq-16              	   20292	     59848 ns/op	1095.04 MB/s	   19252 B/op	     312 allocs/op
+BenchmarkReadPath/via=nfs3/depth=32/seq-16              	   19437	     59328 ns/op	1104.64 MB/s	   18708 B/op	     313 allocs/op
+BenchmarkReadPath/via=nfs3/depth=32/seq-16              	   19651	     59636 ns/op	1098.94 MB/s	   18766 B/op	     313 allocs/op
+BenchmarkReadPath/via=nfs3/depth=32/seq-16              	   19365	     59966 ns/op	1092.89 MB/s	   18875 B/op	     314 allocs/op
+BenchmarkReadPath/via=nfs3/depth=32/seq-16              	   19783	     58701 ns/op	1116.44 MB/s	   18882 B/op	     314 allocs/op
+BenchmarkReadPath/via=nfs3/depth=32/rand-16             	   19632	     66613 ns/op	 983.84 MB/s	   19405 B/op	     314 allocs/op
+BenchmarkReadPath/via=nfs3/depth=32/rand-16             	   19566	     66802 ns/op	 981.05 MB/s	   19886 B/op	     314 allocs/op
+BenchmarkReadPath/via=nfs3/depth=32/rand-16             	   19501	     68634 ns/op	 954.87 MB/s	   19417 B/op	     312 allocs/op
+BenchmarkReadPath/via=nfs3/depth=32/rand-16             	   19578	     67481 ns/op	 971.18 MB/s	   19561 B/op	     314 allocs/op
+BenchmarkReadPath/via=nfs3/depth=32/rand-16             	   19482	     68160 ns/op	 961.50 MB/s	   19565 B/op	     312 allocs/op
+BenchmarkReadPath/via=nfs3/depth=32/rand-16             	   19629	     68423 ns/op	 957.81 MB/s	   19697 B/op	     312 allocs/op
+BenchmarkReadPath/via=nfs3/depth=32/rand-16             	   18751	     64049 ns/op	1023.22 MB/s	   19710 B/op	     315 allocs/op
+BenchmarkReadPath/via=nfs3/depth=32/rand-16             	   19048	     68393 ns/op	 958.22 MB/s	   19583 B/op	     314 allocs/op
+BenchmarkReadPath/via=nfs3/depth=32/rand-16             	   20034	     67780 ns/op	 966.89 MB/s	   19491 B/op	     312 allocs/op
+BenchmarkReadPath/via=nfs3/depth=32/rand-16             	   19249	     68165 ns/op	 961.43 MB/s	   19950 B/op	     313 allocs/op
+BenchmarkRecall/leg=acknowledged-16                     	    4825	    212613 ns/op	       209.6 p50-µs	       343.6 p99-µs
+BenchmarkRecall/leg=acknowledged-16                     	    5184	    212078 ns/op	       207.6 p50-µs	       345.3 p99-µs
+BenchmarkRecall/leg=acknowledged-16                     	    5048	    213064 ns/op	       205.5 p50-µs	       334.2 p99-µs
+BenchmarkRecall/leg=acknowledged-16                     	    5266	    218470 ns/op	       208.7 p50-µs	       333.7 p99-µs
+BenchmarkRecall/leg=acknowledged-16                     	    5574	    213807 ns/op	       209.2 p50-µs	       333.6 p99-µs
+BenchmarkRecall/leg=acknowledged-16                     	    4897	    207804 ns/op	       201.5 p50-µs	       330.1 p99-µs
+BenchmarkRecall/leg=acknowledged-16                     	    4995	    216880 ns/op	       207.0 p50-µs	       340.1 p99-µs
+BenchmarkRecall/leg=acknowledged-16                     	    4845	    208081 ns/op	       201.7 p50-µs	       332.4 p99-µs
+BenchmarkRecall/leg=acknowledged-16                     	    4974	    215282 ns/op	       206.3 p50-µs	       336.7 p99-µs
+BenchmarkRecall/leg=acknowledged-16                     	    5220	    221835 ns/op	       207.4 p50-µs	       339.7 p99-µs
+BenchmarkRecall/leg=forced-16                           	    7086	    185584 ns/op	       178.5 p50-µs	       304.3 p99-µs
+BenchmarkRecall/leg=forced-16                           	    6316	    183770 ns/op	       176.2 p50-µs	       294.1 p99-µs
+BenchmarkRecall/leg=forced-16                           	    6592	    185386 ns/op	       175.3 p50-µs	       292.4 p99-µs
+BenchmarkRecall/leg=forced-16                           	    6441	    182749 ns/op	       174.0 p50-µs	       293.2 p99-µs
+BenchmarkRecall/leg=forced-16                           	    7942	    187272 ns/op	       180.4 p50-µs	       301.4 p99-µs
+BenchmarkRecall/leg=forced-16                           	    6976	    184674 ns/op	       176.4 p50-µs	       291.1 p99-µs
+BenchmarkRecall/leg=forced-16                           	    6658	    181600 ns/op	       174.9 p50-µs	       293.9 p99-µs
+BenchmarkRecall/leg=forced-16                           	    6578	    181705 ns/op	       174.7 p50-µs	       292.2 p99-µs
+BenchmarkRecall/leg=forced-16                           	    6898	    177658 ns/op	       172.3 p50-µs	       290.4 p99-µs
+BenchmarkRecall/leg=forced-16                           	    7639	    181402 ns/op	       173.1 p50-µs	       288.4 p99-µs
+BenchmarkStress/tree/clients=1/seed=1-16         	       1	43668017893 ns/op	   8302124 B/s	       449.8 calls/s	         0.08000 close-p50-µs	         0.3200 close-p99-µs	      4186 create-p50-µs	     31986 create-p99-µs	  99192688 live-heap-B	      4480 mkdir-p50-µs	     26722 mkdir-p99-µs	 192161856 peak-heap-B	      2947 sync-p50-µs	     27533 sync-p99-µs	        73.54 write-p50-µs	      7628 write-p99-µs
+BenchmarkStress/tree/clients=1/seed=1-16         	       1	41741175703 ns/op	   8691124 B/s	       470.8 calls/s	         0.1100 close-p50-µs	         0.3200 close-p99-µs	      4227 create-p50-µs	     24889 create-p99-µs	 101965160 live-heap-B	      4105 mkdir-p50-µs	     26310 mkdir-p99-µs	 197167288 peak-heap-B	      2977 sync-p50-µs	     26253 sync-p99-µs	        73.27 write-p50-µs	      8174 write-p99-µs
+BenchmarkStress/tree/clients=1/seed=1-16         	       1	45100338167 ns/op	   8030154 B/s	       435.0 calls/s	         0.08000 close-p50-µs	         0.3100 close-p99-µs	      4101 create-p50-µs	     31280 create-p99-µs	 102009872 live-heap-B	      4028 mkdir-p50-µs	    124581 mkdir-p99-µs	 197297736 peak-heap-B	      2866 sync-p50-µs	     26457 sync-p99-µs	        72.54 write-p50-µs	      5754 write-p99-µs
+BenchmarkStress/tree/clients=1/seed=1-16         	       1	47820576502 ns/op	   7571358 B/s	       410.2 calls/s	         0.08000 close-p50-µs	         0.3300 close-p99-µs	      4354 create-p50-µs	     33514 create-p99-µs	 101958768 live-heap-B	      4415 mkdir-p50-µs	     22869 mkdir-p99-µs	 198213992 peak-heap-B	      3013 sync-p50-µs	     27071 sync-p99-µs	        73.03 write-p50-µs	      8955 write-p99-µs
+BenchmarkStress/tree/clients=1/seed=1-16         	       1	43684824815 ns/op	   8297561 B/s	       449.5 calls/s	         0.09000 close-p50-µs	         0.3290 close-p99-µs	      4140 create-p50-µs	     28610 create-p99-µs	 101785592 live-heap-B	      3940 mkdir-p50-µs	     17674 mkdir-p99-µs	 197247376 peak-heap-B	      2971 sync-p50-µs	     24236 sync-p99-µs	        73.28 write-p50-µs	      6027 write-p99-µs
+BenchmarkStress/tree/clients=1/seed=1-16         	       1	41636646226 ns/op	   8721882 B/s	       472.5 calls/s	         0.08000 close-p50-µs	         0.3100 close-p99-µs	      4176 create-p50-µs	     32546 create-p99-µs	 101998224 live-heap-B	      4018 mkdir-p50-µs	     28412 mkdir-p99-µs	 198480184 peak-heap-B	      2933 sync-p50-µs	     24139 sync-p99-µs	        74.22 write-p50-µs	      6003 write-p99-µs
+BenchmarkStress/tree/clients=1/seed=1-16         	       1	43911599466 ns/op	   8252586 B/s	       447.1 calls/s	         0.1400 close-p50-µs	         0.3290 close-p99-µs	      4273 create-p50-µs	     32007 create-p99-µs	 101995416 live-heap-B	      4297 mkdir-p50-µs	     39374 mkdir-p99-µs	 197125224 peak-heap-B	      2984 sync-p50-µs	     26659 sync-p99-µs	        74.18 write-p50-µs	      7374 write-p99-µs
+BenchmarkStress/tree/clients=1/seed=1-16         	       1	41979170896 ns/op	   8629255 B/s	       467.5 calls/s	         0.1400 close-p50-µs	         0.3400 close-p99-µs	      4284 create-p50-µs	     30738 create-p99-µs	 102015848 live-heap-B	      4060 mkdir-p50-µs	     36143 mkdir-p99-µs	 197371504 peak-heap-B	      3013 sync-p50-µs	     26312 sync-p99-µs	        73.15 write-p50-µs	      8584 write-p99-µs
+BenchmarkStress/tree/clients=1/seed=1-16         	       1	46966694840 ns/op	   7712578 B/s	       417.8 calls/s	         0.08000 close-p50-µs	         0.3100 close-p99-µs	      3983 create-p50-µs	     22207 create-p99-µs	 101945624 live-heap-B	      3961 mkdir-p50-µs	     21069 mkdir-p99-µs	 197025752 peak-heap-B	      2861 sync-p50-µs	     28348 sync-p99-µs	        72.28 write-p50-µs	      5167 write-p99-µs
+BenchmarkStress/tree/clients=1/seed=1-16         	       1	43616860025 ns/op	   8299190 B/s	       449.6 calls/s	         0.1400 close-p50-µs	         0.3200 close-p99-µs	      4389 create-p50-µs	     28012 create-p99-µs	 102107096 live-heap-B	      4358 mkdir-p50-µs	     24990 mkdir-p99-µs	 198130328 peak-heap-B	      3073 sync-p50-µs	     26844 sync-p99-µs	        74.78 write-p50-µs	      8932 write-p99-µs
+BenchmarkStress/large/clients=1/seed=1-16        	       1	12170193649 ns/op	 152455236 B/s	       151.9 calls/s	         0.1500 close-p50-µs	         0.1700 close-p99-µs	      5250 create-p50-µs	      6025 create-p99-µs	  92912184 live-heap-B	      6319 mkdir-p50-µs	      6319 mkdir-p99-µs	 173606032 peak-heap-B	     78022 sync-p50-µs	   1044005 sync-p99-µs	       242.2 write-p50-µs	       796.7 write-p99-µs
+BenchmarkStress/large/clients=1/seed=1-16        	       1	12621899382 ns/op	 147307970 B/s	       146.8 calls/s	         0.1500 close-p50-µs	         0.2400 close-p99-µs	      4403 create-p50-µs	     10537 create-p99-µs	  96413712 live-heap-B	      7370 mkdir-p50-µs	      7370 mkdir-p99-µs	 178517184 peak-heap-B	     59479 sync-p50-µs	   1151938 sync-p99-µs	       244.2 write-p50-µs	       698.7 write-p99-µs
+BenchmarkStress/large/clients=1/seed=1-16        	       1	12871408179 ns/op	 144016194 B/s	       143.5 calls/s	         0.1600 close-p50-µs	         0.2100 close-p99-µs	      7556 create-p50-µs	     21520 create-p99-µs	 102627208 live-heap-B	     12515 mkdir-p50-µs	     12515 mkdir-p99-µs	 178238368 peak-heap-B	     86564 sync-p50-µs	   1037632 sync-p99-µs	       245.1 write-p50-µs	       725.5 write-p99-µs
+BenchmarkStress/large/clients=1/seed=1-16        	       1	11266377085 ns/op	 165308244 B/s	       164.7 calls/s	         0.1510 close-p50-µs	         0.1510 close-p99-µs	      4513 create-p50-µs	      6893 create-p99-µs	  98527848 live-heap-B	      8688 mkdir-p50-µs	      8688 mkdir-p99-µs	 179232120 peak-heap-B	     80827 sync-p50-µs	    589006 sync-p99-µs	       244.1 write-p50-µs	       735.4 write-p99-µs
+BenchmarkStress/large/clients=1/seed=1-16        	       1	12061671894 ns/op	 154019181 B/s	       153.5 calls/s	         0.1500 close-p50-µs	         0.2400 close-p99-µs	      5605 create-p50-µs	     12254 create-p99-µs	  96408992 live-heap-B	      7917 mkdir-p50-µs	      7917 mkdir-p99-µs	 178480176 peak-heap-B	     67137 sync-p50-µs	    537481 sync-p99-µs	       243.7 write-p50-µs	       729.5 write-p99-µs
+BenchmarkStress/large/clients=1/seed=1-16        	       1	7798058206 ns/op	 243809320 B/s	       242.9 calls/s	         0.1400 close-p50-µs	         0.1500 close-p99-µs	      4345 create-p50-µs	      8453 create-p99-µs	 100528088 live-heap-B	     12665 mkdir-p50-µs	     12665 mkdir-p99-µs	 178144472 peak-heap-B	     44381 sync-p50-µs	    442223 sync-p99-µs	       242.6 write-p50-µs	       753.9 write-p99-µs
+BenchmarkStress/large/clients=1/seed=1-16        	       1	11069182156 ns/op	 168377078 B/s	       167.8 calls/s	         0.1500 close-p50-µs	         0.2000 close-p99-µs	      5807 create-p50-µs	     13796 create-p99-µs	 101651848 live-heap-B	      6584 mkdir-p50-µs	      6584 mkdir-p99-µs	 177815248 peak-heap-B	     48213 sync-p50-µs	   1099767 sync-p99-µs	       244.2 write-p50-µs	       762.7 write-p99-µs
+BenchmarkStress/large/clients=1/seed=1-16        	       1	9160271598 ns/op	 205427477 B/s	       204.7 calls/s	         0.1500 close-p50-µs	         0.2000 close-p99-µs	      4537 create-p50-µs	      9878 create-p99-µs	 101656896 live-heap-B	      6407 mkdir-p50-µs	      6407 mkdir-p99-µs	 177447512 peak-heap-B	     50757 sync-p50-µs	    462025 sync-p99-µs	       241.4 write-p50-µs	       765.8 write-p99-µs
+BenchmarkStress/large/clients=1/seed=1-16        	       1	11128225289 ns/op	 167654478 B/s	       167.1 calls/s	         0.1500 close-p50-µs	         0.2900 close-p99-µs	      6124 create-p50-µs	     13817 create-p99-µs	 100586744 live-heap-B	      6398 mkdir-p50-µs	      6398 mkdir-p99-µs	 177518848 peak-heap-B	     76923 sync-p50-µs	   1172848 sync-p99-µs	       246.2 write-p50-µs	       711.3 write-p99-µs
+BenchmarkStress/large/clients=1/seed=1-16        	       1	8365467928 ns/op	 227583125 B/s	       226.8 calls/s	         0.1490 close-p50-µs	         0.1500 close-p99-µs	      4572 create-p50-µs	     11189 create-p99-µs	 100557432 live-heap-B	      8388 mkdir-p50-µs	      8388 mkdir-p99-µs	 178244928 peak-heap-B	     56467 sync-p50-µs	    493475 sync-p99-µs	       244.8 write-p50-µs	       599.0 write-p99-µs
+BenchmarkStress/small-files/clients=1/seed=1-16  	       1	35579018093 ns/op	    115839 B/s	       226.2 calls/s	         0.1600 close-p50-µs	         0.3500 close-p99-µs	      5744 create-p50-µs	     53087 create-p99-µs	  96949192 live-heap-B	      6491 mkdir-p50-µs	      6491 mkdir-p99-µs	 186594736 peak-heap-B	      3178 sync-p50-µs	     28091 sync-p99-µs	       179.5 write-p50-µs	     18979 write-p99-µs
+BenchmarkStress/small-files/clients=1/seed=1-16  	       1	37039445052 ns/op	    111193 B/s	       217.2 calls/s	         0.1600 close-p50-µs	         0.3500 close-p99-µs	      5750 create-p50-µs	     28400 create-p99-µs	  99524088 live-heap-B	      8662 mkdir-p50-µs	      8662 mkdir-p99-µs	 192905968 peak-heap-B	      3142 sync-p50-µs	     22731 sync-p99-µs	       173.1 write-p50-µs	     10010 write-p99-µs
+BenchmarkStress/small-files/clients=1/seed=1-16  	       1	32826920037 ns/op	    125679 B/s	       245.5 calls/s	         0.1500 close-p50-µs	         0.3200 close-p99-µs	      5592 create-p50-µs	     34722 create-p99-µs	  99524560 live-heap-B	      6826 mkdir-p50-µs	      6826 mkdir-p99-µs	 192735408 peak-heap-B	      3088 sync-p50-µs	     26894 sync-p99-µs	       164.7 write-p50-µs	     19191 write-p99-µs
+BenchmarkStress/small-files/clients=1/seed=1-16  	       1	38904900058 ns/op	    105834 B/s	       206.7 calls/s	         0.1600 close-p50-µs	         0.3400 close-p99-µs	      6030 create-p50-µs	     57898 create-p99-µs	  99489392 live-heap-B	      6474 mkdir-p50-µs	      6474 mkdir-p99-µs	 191690480 peak-heap-B	      3179 sync-p50-µs	     27635 sync-p99-µs	       178.1 write-p50-µs	     18626 write-p99-µs
+BenchmarkStress/small-files/clients=1/seed=1-16  	       1	37302543051 ns/op	    110326 B/s	       215.5 calls/s	         0.1600 close-p50-µs	         0.3500 close-p99-µs	      5775 create-p50-µs	     34681 create-p99-µs	  99531720 live-heap-B	      7039 mkdir-p50-µs	      7039 mkdir-p99-µs	 192343936 peak-heap-B	      3100 sync-p50-µs	     24445 sync-p99-µs	       175.8 write-p50-µs	     15617 write-p99-µs
+BenchmarkStress/small-files/clients=1/seed=1-16  	       1	35177689477 ns/op	    117134 B/s	       228.8 calls/s	         0.1600 close-p50-µs	         0.3600 close-p99-µs	      5749 create-p50-µs	     30563 create-p99-µs	  99549440 live-heap-B	      8553 mkdir-p50-µs	      8553 mkdir-p99-µs	 192308392 peak-heap-B	      3103 sync-p50-µs	     18992 sync-p99-µs	       168.0 write-p50-µs	      7946 write-p99-µs
+BenchmarkStress/small-files/clients=1/seed=1-16  	       1	38897056014 ns/op	    105807 B/s	       206.6 calls/s	         0.1600 close-p50-µs	         0.3300 close-p99-µs	      5734 create-p50-µs	     42667 create-p99-µs	  99545448 live-heap-B	      7584 mkdir-p50-µs	      7584 mkdir-p99-µs	 192056536 peak-heap-B	      3133 sync-p50-µs	     27684 sync-p99-µs	       175.3 write-p50-µs	     18041 write-p99-µs
+BenchmarkStress/small-files/clients=1/seed=1-16  	       1	35860308968 ns/op	    114949 B/s	       224.5 calls/s	         0.1400 close-p50-µs	         0.3600 close-p99-µs	      5704 create-p50-µs	     60950 create-p99-µs	  99562392 live-heap-B	      6366 mkdir-p50-µs	      6366 mkdir-p99-µs	 192574432 peak-heap-B	      3102 sync-p50-µs	     30809 sync-p99-µs	       162.1 write-p50-µs	     21858 write-p99-µs
+BenchmarkStress/small-files/clients=1/seed=1-16  	       1	43740753427 ns/op	     94065 B/s	       183.7 calls/s	         0.1600 close-p50-µs	         0.3400 close-p99-µs	      6272 create-p50-µs	     67519 create-p99-µs	  99554664 live-heap-B	      7093 mkdir-p50-µs	      7093 mkdir-p99-µs	 192389784 peak-heap-B	      3184 sync-p50-µs	     33588 sync-p99-µs	       169.6 write-p50-µs	     33501 write-p99-µs
+BenchmarkStress/small-files/clients=1/seed=1-16  	       1	49023211444 ns/op	     83905 B/s	       163.9 calls/s	         0.1690 close-p50-µs	         0.3500 close-p99-µs	      5994 create-p50-µs	     61222 create-p99-µs	  99541768 live-heap-B	      7177 mkdir-p50-µs	      7177 mkdir-p99-µs	 192767072 peak-heap-B	      3202 sync-p50-µs	     27605 sync-p99-µs	       179.3 write-p50-µs	     33112 write-p99-µs
+BenchmarkStress/overwrite/clients=1/seed=1-16    	       1	19054315852 ns/op	  20975101 B/s	       215.5 calls/s	         0.1900 close-p50-µs	         0.1900 close-p99-µs	      6901 create-p50-µs	      6901 create-p99-µs	  92307912 live-heap-B	 181508904 peak-heap-B	      7703 sync-p50-µs	      7703 sync-p99-µs	     10723 truncate-p50-µs	     35552 truncate-p99-µs	       253.7 write-p50-µs	     23869 write-p99-µs
+BenchmarkStress/overwrite/clients=1/seed=1-16    	       1	18393000865 ns/op	  21741705 B/s	       223.4 calls/s	         0.2000 close-p50-µs	         0.2000 close-p99-µs	      8139 create-p50-µs	      8139 create-p99-µs	  94843696 live-heap-B	 186513904 peak-heap-B	      7788 sync-p50-µs	      7788 sync-p99-µs	     10503 truncate-p50-µs	     33698 truncate-p99-µs	       264.0 write-p50-µs	     22033 write-p99-µs
+BenchmarkStress/overwrite/clients=1/seed=1-16    	       1	17623946707 ns/op	  22675746 B/s	       233.0 calls/s	         0.1400 close-p50-µs	         0.1400 close-p99-µs	     12443 create-p50-µs	     12443 create-p99-µs	  98079152 live-heap-B	 186775536 peak-heap-B	     10887 sync-p50-µs	     10887 sync-p99-µs	     10592 truncate-p50-µs	     32731 truncate-p99-µs	       255.2 write-p50-µs	     22517 write-p99-µs
+BenchmarkStress/overwrite/clients=1/seed=1-16    	       1	17331328673 ns/op	  23073886 B/s	       237.0 calls/s	         0.07000 close-p50-µs	         0.07000 close-p99-µs	      6314 create-p50-µs	      6314 create-p99-µs	  97959832 live-heap-B	 187094592 peak-heap-B	     10997 sync-p50-µs	     10997 sync-p99-µs	     10318 truncate-p50-µs	     35966 truncate-p99-µs	       262.4 write-p50-µs	     21859 write-p99-µs
+BenchmarkStress/overwrite/clients=1/seed=1-16    	       1	17789592198 ns/op	  22468566 B/s	       230.8 calls/s	         0.06000 close-p50-µs	         0.06000 close-p99-µs	      6669 create-p50-µs	      6669 create-p99-µs	  97946280 live-heap-B	 187346720 peak-heap-B	     10798 sync-p50-µs	     10798 sync-p99-µs	     10677 truncate-p50-µs	     35539 truncate-p99-µs	       253.8 write-p50-µs	     20843 write-p99-µs
+BenchmarkStress/overwrite/clients=1/seed=1-16    	       1	17569604440 ns/op	  22746819 B/s	       233.7 calls/s	         0.1400 close-p50-µs	         0.1400 close-p99-µs	      8329 create-p50-µs	      8329 create-p99-µs	  97969760 live-heap-B	 186687792 peak-heap-B	      7977 sync-p50-µs	      7977 sync-p99-µs	     10568 truncate-p50-µs	     33453 truncate-p99-µs	       253.8 write-p50-µs	     20052 write-p99-µs
+BenchmarkStress/overwrite/clients=1/seed=1-16    	       1	16759971455 ns/op	  23848391 B/s	       245.0 calls/s	         0.1400 close-p50-µs	         0.1400 close-p99-µs	     12222 create-p50-µs	     12222 create-p99-µs	  97929376 live-heap-B	 186393472 peak-heap-B	      7927 sync-p50-µs	      7927 sync-p99-µs	     10275 truncate-p50-µs	     30764 truncate-p99-µs	       247.9 write-p50-µs	     19811 write-p99-µs
+BenchmarkStress/overwrite/clients=1/seed=1-16    	       1	15205221116 ns/op	  26289640 B/s	       270.1 calls/s	         0.1500 close-p50-µs	         0.1500 close-p99-µs	      6557 create-p50-µs	      6557 create-p99-µs	  97961672 live-heap-B	 187654208 peak-heap-B	      7343 sync-p50-µs	      7343 sync-p99-µs	      9992 truncate-p50-µs	     26519 truncate-p99-µs	       252.2 write-p50-µs	     16713 write-p99-µs
+BenchmarkStress/overwrite/clients=1/seed=1-16    	       1	17348736448 ns/op	  23036364 B/s	       236.7 calls/s	         0.07000 close-p50-µs	         0.07000 close-p99-µs	      6701 create-p50-µs	      6701 create-p99-µs	  97936992 live-heap-B	 186877728 peak-heap-B	      7125 sync-p50-µs	      7125 sync-p99-µs	     10235 truncate-p50-µs	     33320 truncate-p99-µs	       252.4 write-p50-µs	     22226 write-p99-µs
+BenchmarkStress/overwrite/clients=1/seed=1-16    	       1	16682417705 ns/op	  23953870 B/s	       246.1 calls/s	         0.07000 close-p50-µs	         0.07000 close-p99-µs	      6844 create-p50-µs	      6844 create-p99-µs	  96082976 live-heap-B	 188162656 peak-heap-B	      7389 sync-p50-µs	      7389 sync-p99-µs	     10238 truncate-p50-µs	     32273 truncate-p99-µs	       249.9 write-p50-µs	     19639 write-p99-µs
+BenchmarkStress/churn/clients=1/seed=1-16        	       1	36203586727 ns/op	   2461783 B/s	       170.2 calls/s	         0.08000 close-p50-µs	         0.3200 close-p99-µs	      4031 create-p50-µs	     41622 create-p99-µs	  93957128 live-heap-B	      6402 mkdir-p50-µs	     12182 mkdir-p99-µs	 180797408 peak-heap-B	     13403 remove-p50-µs	     86589 remove-p99-µs	      9599 rename-p50-µs	    354903 rename-p99-µs	      2880 sync-p50-µs	     25344 sync-p99-µs	        74.49 write-p50-µs	      1757 write-p99-µs
+BenchmarkStress/churn/clients=1/seed=1-16        	       1	33888000278 ns/op	   2630019 B/s	       181.8 calls/s	         0.1500 close-p50-µs	         0.3400 close-p99-µs	      4291 create-p50-µs	     62709 create-p99-µs	  96517528 live-heap-B	      3441 mkdir-p50-µs	      6990 mkdir-p99-µs	 186219824 peak-heap-B	     15380 remove-p50-µs	     41049 remove-p99-µs	      9828 rename-p50-µs	    122008 rename-p99-µs	      2937 sync-p50-µs	     20538 sync-p99-µs	        73.96 write-p50-µs	      1091 write-p99-µs
+BenchmarkStress/churn/clients=1/seed=1-16        	       1	35315292967 ns/op	   2525359 B/s	       174.6 calls/s	         0.1600 close-p50-µs	         0.3300 close-p99-µs	      5539 create-p50-µs	     52335 create-p99-µs	  96519016 live-heap-B	      4217 mkdir-p50-µs	      6883 mkdir-p99-µs	 186108560 peak-heap-B	     16982 remove-p50-µs	     55841 remove-p99-µs	     10385 rename-p50-µs	    253430 rename-p99-µs	      3075 sync-p50-µs	     21927 sync-p99-µs	        74.59 write-p50-µs	       336.3 write-p99-µs
+BenchmarkStress/churn/clients=1/seed=1-16        	       1	34645001206 ns/op	   2572778 B/s	       177.8 calls/s	         0.1600 close-p50-µs	         0.3310 close-p99-µs	      4476 create-p50-µs	    123492 create-p99-µs	  96280296 live-heap-B	      3789 mkdir-p50-µs	      7102 mkdir-p99-µs	 185914864 peak-heap-B	     16223 remove-p50-µs	     53605 remove-p99-µs	     10751 rename-p50-µs	    130580 rename-p99-µs	      3055 sync-p50-µs	     15669 sync-p99-µs	        73.35 write-p50-µs	       319.9 write-p99-µs
+BenchmarkStress/churn/clients=1/seed=1-16        	       1	32946828272 ns/op	   2705026 B/s	       187.0 calls/s	         0.1600 close-p50-µs	         0.3400 close-p99-µs	      4545 create-p50-µs	    147059 create-p99-µs	  96048496 live-heap-B	      4028 mkdir-p50-µs	      7219 mkdir-p99-µs	 186478360 peak-heap-B	     15657 remove-p50-µs	    275832 remove-p99-µs	     10186 rename-p50-µs	     47349 rename-p99-µs	      3003 sync-p50-µs	     17625 sync-p99-µs	        73.03 write-p50-µs	       341.0 write-p99-µs
+BenchmarkStress/churn/clients=1/seed=1-16        	       1	33045212521 ns/op	   2697064 B/s	       186.4 calls/s	         0.1600 close-p50-µs	         0.3500 close-p99-µs	      4647 create-p50-µs	    112476 create-p99-µs	  95998488 live-heap-B	      4196 mkdir-p50-µs	      7840 mkdir-p99-µs	 186179208 peak-heap-B	     16413 remove-p50-µs	    151442 remove-p99-µs	     10603 rename-p50-µs	     75775 rename-p99-µs	      3008 sync-p50-µs	     19706 sync-p99-µs	        72.43 write-p50-µs	       342.5 write-p99-µs
+BenchmarkStress/churn/clients=1/seed=1-16        	       1	38344450971 ns/op	   2324227 B/s	       160.7 calls/s	         0.1600 close-p50-µs	         0.3300 close-p99-µs	      4686 create-p50-µs	     77158 create-p99-µs	  96518752 live-heap-B	      3845 mkdir-p50-µs	     10664 mkdir-p99-µs	 186109792 peak-heap-B	     15358 remove-p50-µs	     63199 remove-p99-µs	      9535 rename-p50-µs	     49975 rename-p99-µs	      2952 sync-p50-µs	     27810 sync-p99-µs	        75.56 write-p50-µs	      1673 write-p99-µs
+BenchmarkStress/churn/clients=1/seed=1-16        	       1	34539037924 ns/op	   2580450 B/s	       178.4 calls/s	         0.1600 close-p50-µs	         0.3200 close-p99-µs	      4388 create-p50-µs	     63685 create-p99-µs	  96556488 live-heap-B	      3943 mkdir-p50-µs	      8665 mkdir-p99-µs	 185629280 peak-heap-B	     15520 remove-p50-µs	     41618 remove-p99-µs	     10049 rename-p50-µs	    274325 rename-p99-µs	      2969 sync-p50-µs	     22965 sync-p99-µs	        74.11 write-p50-µs	       344.0 write-p99-µs
+BenchmarkStress/churn/clients=1/seed=1-16        	       1	37891252392 ns/op	   2351998 B/s	       162.6 calls/s	         0.1600 close-p50-µs	         0.3100 close-p99-µs	      4572 create-p50-µs	     50540 create-p99-µs	  96387960 live-heap-B	      4229 mkdir-p50-µs	      7149 mkdir-p99-µs	 185768952 peak-heap-B	     16116 remove-p50-µs	     39861 remove-p99-µs	      9967 rename-p50-µs	    291100 rename-p99-µs	      2975 sync-p50-µs	     17528 sync-p99-µs	        73.24 write-p50-µs	      1663 write-p99-µs
+BenchmarkStress/churn/clients=1/seed=1-16        	       1	35440540296 ns/op	   2514710 B/s	       173.8 calls/s	         0.1500 close-p50-µs	         0.3300 close-p99-µs	      4442 create-p50-µs	     59139 create-p99-µs	  96016152 live-heap-B	      3508 mkdir-p50-µs	      7320 mkdir-p99-µs	 186329320 peak-heap-B	     15549 remove-p50-µs	     81268 remove-p99-µs	      9749 rename-p50-µs	    259468 rename-p99-µs	      2913 sync-p50-µs	     30068 sync-p99-µs	        73.76 write-p50-µs	       456.0 write-p99-µs
+BenchmarkStress/clients/clients=8/seed=1-16      	       1	200225416995 ns/op	   3821532 B/s	       256.3 calls/s	         0.09000 close-p50-µs	         0.3200 close-p99-µs	     33514 create-p50-µs	    452231 create-p99-µs	 102499696 live-heap-B	     16209 mkdir-p50-µs	    873131 mkdir-p99-µs	 214882976 peak-heap-B	     40590 remove-p50-µs	    401200 remove-p99-µs	     75722 rename-p50-µs	    457781 rename-p99-µs	      6915 sync-p50-µs	     40057 sync-p99-µs	        78.11 write-p50-µs	     34449 write-p99-µs
+BenchmarkStress/clients/clients=8/seed=1-16      	       1	204190389993 ns/op	   3747075 B/s	       251.3 calls/s	         0.1000 close-p50-µs	         0.3110 close-p99-µs	     32884 create-p50-µs	    421899 create-p99-µs	 104915872 live-heap-B	     17487 mkdir-p50-µs	   1002031 mkdir-p99-µs	 219650392 peak-heap-B	     39169 remove-p50-µs	    406046 remove-p99-µs	     74815 rename-p50-µs	    453109 rename-p99-µs	      6894 sync-p50-µs	     46860 sync-p99-µs	        78.18 write-p50-µs	     36397 write-p99-µs
+BenchmarkStress/clients/clients=8/seed=1-16      	       1	207847146916 ns/op	   3681537 B/s	       246.9 calls/s	         0.1000 close-p50-µs	         0.3100 close-p99-µs	     34336 create-p50-µs	    498844 create-p99-µs	 104916072 live-heap-B	     24361 mkdir-p50-µs	    906835 mkdir-p99-µs	 219300704 peak-heap-B	     40533 remove-p50-µs	    423037 remove-p99-µs	     76672 rename-p50-µs	    451742 rename-p99-µs	      6960 sync-p50-µs	     63497 sync-p99-µs	        77.70 write-p50-µs	     39718 write-p99-µs
+BenchmarkStress/clients/clients=8/seed=1-16      	       1	203662833345 ns/op	   3757110 B/s	       251.9 calls/s	         0.09100 close-p50-µs	         0.3200 close-p99-µs	     32925 create-p50-µs	    452380 create-p99-µs	 104983136 live-heap-B	     17442 mkdir-p50-µs	   2693329 mkdir-p99-µs	 219780208 peak-heap-B	     39574 remove-p50-µs	    454894 remove-p99-µs	     75518 rename-p50-µs	    454718 rename-p99-µs	      6925 sync-p50-µs	     46508 sync-p99-µs	        78.57 write-p50-µs	     32304 write-p99-µs
+BenchmarkStress/clients/clients=8/seed=1-16      	       1	202771641624 ns/op	   3773304 B/s	       253.0 calls/s	         0.1000 close-p50-µs	         0.3290 close-p99-µs	     34351 create-p50-µs	    413334 create-p99-µs	 105001328 live-heap-B	     15579 mkdir-p50-µs	    648519 mkdir-p99-µs	 219313928 peak-heap-B	     41981 remove-p50-µs	    382767 remove-p99-µs	     74875 rename-p50-µs	    469608 rename-p99-µs	      6924 sync-p50-µs	     55421 sync-p99-µs	        77.59 write-p50-µs	     37647 write-p99-µs
+BenchmarkStress/clients/clients=8/seed=1-16      	       1	204242019213 ns/op	   3746733 B/s	       251.2 calls/s	         0.1000 close-p50-µs	         0.3200 close-p99-µs	     35655 create-p50-µs	    454169 create-p99-µs	 104866480 live-heap-B	     22454 mkdir-p50-µs	    954304 mkdir-p99-µs	 219432872 peak-heap-B	     42837 remove-p50-µs	    410157 remove-p99-µs	     76869 rename-p50-µs	    463337 rename-p99-µs	      6938 sync-p50-µs	     56501 sync-p99-µs	        77.67 write-p50-µs	     36052 write-p99-µs
+BenchmarkStress/clients/clients=8/seed=1-16      	       1	197533184936 ns/op	   3873420 B/s	       259.7 calls/s	         0.09100 close-p50-µs	         0.3100 close-p99-µs	     33947 create-p50-µs	    436270 create-p99-µs	 104995952 live-heap-B	     14403 mkdir-p50-µs	    816354 mkdir-p99-µs	 219812104 peak-heap-B	     42049 remove-p50-µs	    405321 remove-p99-µs	     75161 rename-p50-µs	    460682 rename-p99-µs	      6905 sync-p50-µs	     42705 sync-p99-µs	        77.79 write-p50-µs	     31551 write-p99-µs
+BenchmarkStress/clients/clients=8/seed=1-16      	       1	207860451059 ns/op	   3680877 B/s	       246.8 calls/s	         0.1000 close-p50-µs	         0.3290 close-p99-µs	     35754 create-p50-µs	    448507 create-p99-µs	 104954376 live-heap-B	     14219 mkdir-p50-µs	    889701 mkdir-p99-µs	 302410632 peak-heap-B	     41652 remove-p50-µs	    459927 remove-p99-µs	     76901 rename-p50-µs	    488257 rename-p99-µs	      6935 sync-p50-µs	     46799 sync-p99-µs	        77.66 write-p50-µs	     34000 write-p99-µs
+BenchmarkStress/clients/clients=8/seed=1-16      	       1	205855251782 ns/op	   3717600 B/s	       249.3 calls/s	         0.1000 close-p50-µs	         0.3100 close-p99-µs	     34822 create-p50-µs	    463206 create-p99-µs	 105082128 live-heap-B	     18495 mkdir-p50-µs	    958126 mkdir-p99-µs	 220173688 peak-heap-B	     42798 remove-p50-µs	    431217 remove-p99-µs	     76829 rename-p50-µs	    455765 rename-p99-µs	      6892 sync-p50-µs	     63735 sync-p99-µs	        77.84 write-p50-µs	     44371 write-p99-µs
+BenchmarkStress/clients/clients=8/seed=1-16      	       1	208173642551 ns/op	   3675318 B/s	       246.5 calls/s	         0.09000 close-p50-µs	         0.3200 close-p99-µs	     32962 create-p50-µs	    471680 create-p99-µs	 104954144 live-heap-B	     15781 mkdir-p50-µs	    792344 mkdir-p99-µs	 219578120 peak-heap-B	     40263 remove-p50-µs	    421149 remove-p99-µs	     74695 rename-p50-µs	    450812 rename-p99-µs	      6905 sync-p50-µs	     48623 sync-p99-µs	        78.28 write-p50-µs	     37207 write-p99-µs
+BenchmarkStress/restart/clients=1/seed=1-16      	       1	125546231174 ns/op	  20775227 B/s	       316.1 calls/s	         0.1500 close-p50-µs	         0.3200 close-p99-µs	      4898 create-p50-µs	     25882 create-p99-µs	 116416536 live-heap-B	      4222 mkdir-p50-µs	    285157 mkdir-p99-µs	 214356256 peak-heap-B	     15693 remove-p50-µs	     47861 remove-p99-µs	     11502 rename-p50-µs	     39505 rename-p99-µs	      3050 sync-p50-µs	     39552 sync-p99-µs	     10023 truncate-p50-µs	     29344 truncate-p99-µs	        94.75 write-p50-µs	     10410 write-p99-µs
+BenchmarkStress/restart/clients=1/seed=1-16      	       1	124700371914 ns/op	  20919947 B/s	       318.3 calls/s	         0.09000 close-p50-µs	         0.3200 close-p99-µs	      4707 create-p50-µs	     25669 create-p99-µs	 119006928 live-heap-B	      4019 mkdir-p50-µs	     17361 mkdir-p99-µs	 218300816 peak-heap-B	     16160 remove-p50-µs	     35094 remove-p99-µs	     10716 rename-p50-µs	     37348 rename-p99-µs	      3019 sync-p50-µs	     30639 sync-p99-µs	     10258 truncate-p50-µs	     30647 truncate-p99-µs	        94.93 write-p50-µs	     11621 write-p99-µs
+BenchmarkStress/restart/clients=1/seed=1-16      	       1	130900106416 ns/op	  19884524 B/s	       302.5 calls/s	         0.1600 close-p50-µs	         0.3300 close-p99-µs	      5175 create-p50-µs	     28797 create-p99-µs	 119008576 live-heap-B	      4309 mkdir-p50-µs	     28468 mkdir-p99-µs	 219521200 peak-heap-B	     15489 remove-p50-µs	     43954 remove-p99-µs	     11323 rename-p50-µs	     33615 rename-p99-µs	      3088 sync-p50-µs	     40399 sync-p99-µs	     10196 truncate-p50-µs	     27340 truncate-p99-µs	        93.47 write-p50-µs	     12217 write-p99-µs
+BenchmarkStress/restart/clients=1/seed=1-16      	       1	130719343712 ns/op	  19912273 B/s	       302.9 calls/s	         0.1400 close-p50-µs	         0.3300 close-p99-µs	      4811 create-p50-µs	     26143 create-p99-µs	 118962920 live-heap-B	      4270 mkdir-p50-µs	     27162 mkdir-p99-µs	 220944528 peak-heap-B	     14291 remove-p50-µs	     28097 remove-p99-µs	     10511 rename-p50-µs	     26624 rename-p99-µs	      3033 sync-p50-µs	     60355 sync-p99-µs	     11569 truncate-p50-µs	     47529 truncate-p99-µs	        95.33 write-p50-µs	     21061 write-p99-µs
+BenchmarkStress/restart/clients=1/seed=1-16      	       1	125918965673 ns/op	  20683018 B/s	       314.7 calls/s	         0.1500 close-p50-µs	         0.3400 close-p99-µs	      4887 create-p50-µs	     25841 create-p99-µs	 118990376 live-heap-B	      4131 mkdir-p50-µs	     34499 mkdir-p99-µs	 219073400 peak-heap-B	     16137 remove-p50-µs	     37586 remove-p99-µs	     10947 rename-p50-µs	     34804 rename-p99-µs	      3053 sync-p50-µs	     35016 sync-p99-µs	     10108 truncate-p50-µs	     32073 truncate-p99-µs	        95.22 write-p50-µs	     11625 write-p99-µs
+BenchmarkStress/restart/clients=1/seed=1-16      	       1	128956803637 ns/op	  20189827 B/s	       307.2 calls/s	         0.1400 close-p50-µs	         0.3200 close-p99-µs	      5216 create-p50-µs	     27420 create-p99-µs	 118981632 live-heap-B	      3936 mkdir-p50-µs	     87696 mkdir-p99-µs	 218716016 peak-heap-B	     16004 remove-p50-µs	     39296 remove-p99-µs	     11270 rename-p50-µs	     40370 rename-p99-µs	      3063 sync-p50-µs	     34090 sync-p99-µs	     10182 truncate-p50-µs	     32342 truncate-p99-µs	        94.90 write-p50-µs	     11411 write-p99-µs
+BenchmarkStress/restart/clients=1/seed=1-16      	       1	128199071162 ns/op	  20309959 B/s	       309.0 calls/s	         0.1500 close-p50-µs	         0.3200 close-p99-µs	      4776 create-p50-µs	     27194 create-p99-µs	 118976744 live-heap-B	      4376 mkdir-p50-µs	     37765 mkdir-p99-µs	 218675232 peak-heap-B	     15311 remove-p50-µs	     34492 remove-p99-µs	     10926 rename-p50-µs	     28430 rename-p99-µs	      3046 sync-p50-µs	     36229 sync-p99-µs	     10774 truncate-p50-µs	     36685 truncate-p99-µs	        95.57 write-p50-µs	     14294 write-p99-µs
+BenchmarkStress/restart/clients=1/seed=1-16      	       1	127191643436 ns/op	  20484993 B/s	       311.7 calls/s	         0.1500 close-p50-µs	         0.3200 close-p99-µs	      4943 create-p50-µs	     27227 create-p99-µs	 118992904 live-heap-B	      4679 mkdir-p50-µs	     28872 mkdir-p99-µs	 220139112 peak-heap-B	     15415 remove-p50-µs	     39219 remove-p99-µs	     10924 rename-p50-µs	     33773 rename-p99-µs	      3068 sync-p50-µs	     32012 sync-p99-µs	     10591 truncate-p50-µs	     41448 truncate-p99-µs	        95.23 write-p50-µs	     13884 write-p99-µs
+BenchmarkStress/restart/clients=1/seed=1-16      	       1	127010639224 ns/op	  20517744 B/s	       312.2 calls/s	         0.1500 close-p50-µs	         0.3300 close-p99-µs	      5268 create-p50-µs	     28697 create-p99-µs	 120068312 live-heap-B	      4597 mkdir-p50-µs	     27081 mkdir-p99-µs	 219691984 peak-heap-B	     15588 remove-p50-µs	     34681 remove-p99-µs	     11317 rename-p50-µs	     34628 rename-p99-µs	      3111 sync-p50-µs	     38751 sync-p99-µs	     10075 truncate-p50-µs	     31486 truncate-p99-µs	        96.46 write-p50-µs	     12348 write-p99-µs
+BenchmarkStress/restart/clients=1/seed=1-16      	       1	131703185136 ns/op	  19765144 B/s	       300.7 calls/s	         0.09000 close-p50-µs	         0.3300 close-p99-µs	      5078 create-p50-µs	     26107 create-p99-µs	 118999144 live-heap-B	      4256 mkdir-p50-µs	     22197 mkdir-p99-µs	 219841728 peak-heap-B	     15627 remove-p50-µs	     38526 remove-p99-µs	     11056 rename-p50-µs	     38592 rename-p99-µs	      3063 sync-p50-µs	     36584 sync-p99-µs	     10840 truncate-p50-µs	     43293 truncate-p99-µs	        95.68 write-p50-µs	     14378 write-p99-µs
