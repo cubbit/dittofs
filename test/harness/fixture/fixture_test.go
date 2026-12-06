@@ -57,9 +57,9 @@ func TestNetwork(t *testing.T) {
 
 // What dt itself sets up in fixtures, and what it doesn't yet.
 func TestUnsupported(t *testing.T) {
-	mountsHere, kerberosHere := "only on Linux", "Kerberos only for SMB on Linux"
+	mountsHere, kerberosHere, kerberosMount := "only on Linux", "Kerberos only for SMB or NFS on Linux", "only on Linux"
 	if runtime.GOOS == "linux" {
-		mountsHere, kerberosHere = "", ""
+		mountsHere, kerberosHere, kerberosMount = "", "", "no share over Kerberos"
 	}
 	for _, tc := range []struct {
 		f    registry.Fixture
@@ -79,7 +79,9 @@ func TestUnsupported(t *testing.T) {
 		{registry.Fixture{Profile: "memory", SMB: registry.SMB{Enabled: true, Mount: true}}, ""},
 		{registry.Fixture{Profile: "memory", SMB: registry.SMB{Enabled: true, Mount: true}, NFS: registry.NFS{Version: "4.1"}}, "both NFS and SMB"},
 		{registry.Fixture{Profile: "memory", SMB: registry.SMB{Enabled: true}, Kerberos: true}, kerberosHere},
-		{registry.Fixture{Profile: "memory", Kerberos: true}, "Kerberos only for SMB"},
+		{registry.Fixture{Profile: "memory", Kerberos: true}, "Kerberos only for SMB or NFS"},
+		{registry.Fixture{Profile: "badger", NFS: registry.NFS{Version: "export"}, Kerberos: true}, kerberosHere},
+		{registry.Fixture{Profile: "badger", NFS: registry.NFS{Version: "3"}, Kerberos: true}, kerberosMount},
 		{registry.Fixture{Profile: "memory", Reset: "once"}, `reset shares "once"`},
 	} {
 		if got := NotSetUp(&tc.f, runtime.GOOS); (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {

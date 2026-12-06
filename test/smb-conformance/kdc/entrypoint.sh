@@ -2,7 +2,8 @@
 # KDC bootstrap for SMB conformance testing.
 #
 # Creates a self-contained MIT Kerberos realm with:
-#   - Service principal  cifs/dittofs@$REALM (random key, exported to keytab)
+#   - Service principals $DITTOFS_SPN@$REALM, cifs/dittofs by default (random
+#     keys, exported to one keytab)
 #   - User principal     wpts-admin@$REALM   (password TestPassword01!)
 #
 # The keytab is written to /keytabs/dittofs.keytab on a shared volume so the
@@ -97,11 +98,15 @@ if [ ! -f /var/lib/krb5kdc/principal ]; then
     # confirmation in non-password-file mode).
     printf 'masterpassword\nmasterpassword\n' | kdb5_util create -s -r "$REALM"
 
-    log "Adding service principal $DITTOFS_SPN@$REALM"
-    kadmin.local -q "addprinc -randkey $DITTOFS_SPN@$REALM"
+    # DITTOFS_SPN names one service principal, or several separated by spaces,
+    # as cifs/ and nfs/ of one host: each joins the one keytab.
+    for spn in $DITTOFS_SPN; do
+        log "Adding service principal $spn@$REALM"
+        kadmin.local -q "addprinc -randkey $spn@$REALM"
 
-    log "Exporting keytab to $keytab"
-    kadmin.local -q "ktadd -k $keytab $DITTOFS_SPN@$REALM"
+        log "Exporting $spn@$REALM to keytab $keytab"
+        kadmin.local -q "ktadd -k $keytab $spn@$REALM"
+    done
     # The keytab contains long-lived secret keys; restrict to the dittofs
     # container's non-root UID and owner-read only.
     chown "$DITTOFS_UID:$DITTOFS_GID" "$keytab"

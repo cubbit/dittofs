@@ -1,74 +1,803 @@
-- test: WRT18
+# pynfs's known failures and expected skips against the v2 node, at minor versions 0, 1 and
+# 2 (the minor-2 option).
+# Each entry RFC 21 §13 lists in "Tests expected to fail" is wontfix and cites the section
+# whose decision fails it. Every other failure of a v2 run is planned, and names the open
+# issue of the RFC 21 epic whose area fails, or epic 16's, #6959, when that epic is closed or
+# no epic owns the area; the burn-down replaces it with a defect's own issue when it files one.
+# The skips pynfs makes itself come from its source at the pinned commit: the tests whose
+# flags the run's selection doesn't name, and those whose dependency fails. A run that names no
+# tests selects all, delegations and writedelegations at minor 0 without REBT8, courteous at
+# minors 1 and 2.
+# RFC 21 §13 "Tests expected to fail", by name, each citing the section whose decision fails it.
+- test: DELEG*
   status: fail
   fix: wontfix
   category: feature
-  reason: write-session freeze deliberately holds ctime, so change cannot advance
+  reason: 'No delegations to NFSv4.0 clients (RFC 21 §5.3).'
   where: {minor: ["0"]}
 - test: DELEG24
   status: fail
   fix: wontfix
-  category: proto
-  reason: 'knfsd fails this too: needs FATTR4_OPEN_ARGUMENTS (v4.2)'
-  where: {minor: ["1"]}
+  category: feature
+  reason: 'No CB_GETATTR and no open_arguments attribute (RFC 21 §5.3).'
+  where: {minor: ["1", "2"]}
 - test: DELEG25
   status: fail
   fix: wontfix
-  category: proto
-  reason: 'knfsd fails this too: needs FATTR4_OPEN_ARGUMENTS (v4.2)'
+  category: feature
+  reason: 'No CB_GETATTR and no open_arguments attribute (RFC 21 §5.3).'
+  where: {minor: ["1", "2"]}
+- test: DELEG8
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A delegation whose recall the client never answers is revoked at the recall deadline, but the client''s next SEQUENCE does not carry SEQ4_STATUS_RECALLABLE_STATE_REVOKED: the status flags are served from a renewal kept up to one interval before the revocation.'
+  issue: '#7612'
   where: {minor: ["1"]}
-# The skips the runs give that no row of the Markdown list holds.
-- test: DELEG*
-  status: skip
-  fix: planned
-  category: env
-  reason: 'pynfs omits it: the delegation tests'' flags (delegations or writedelegations) don''t include all, which the run selects'
-  issue: '#2996'
-  where: {minor: ["0"]}
-- test: REBT*
-  status: skip
-  fix: planned
-  category: env
-  reason: 'pynfs omits it: the reboot tests'' flags (reboot) don''t include all, which the run selects; each needs the server restarted while it runs'
-  issue: '#2996'
-- test: LOCK18
-  status: skip
-  fix: planned
-  category: env
-  reason: 'pynfs omits it: the blocking-lock fairness tests'' flags (fairlocks) don''t include all, which the run selects'
-  issue: '#2996'
-  where: {minor: ["0"]}
-- test: LOCK19
-  status: skip
-  fix: planned
-  category: env
-  reason: 'pynfs omits it: the blocking-lock fairness tests'' flags (fairlocks) don''t include all, which the run selects'
-  issue: '#2996'
-  where: {minor: ["0"]}
-- test: LOCK21
-  status: skip
-  fix: planned
-  category: env
-  reason: 'pynfs omits it: the blocking-lock fairness tests'' flags (fairlocks) don''t include all, which the run selects'
-  issue: '#2996'
-  where: {minor: ["0"]}
-- test: LOCK22
-  status: skip
-  fix: planned
-  category: env
-  reason: 'pynfs omits it: the blocking-lock fairness tests'' flags (fairlocks) don''t include all, which the run selects'
-  issue: '#2996'
-  where: {minor: ["0"]}
-- test: FSLOC*
+  message: 'SEQ4_STATUS_RECALLABLE_STATE_REVOKED should be'
+- test: EID50
   status: skip
   fix: wontfix
   category: feature
-  reason: 'pynfs omits it: the fs_locations tests'' flags (fslocations) don''t include all, which the run selects; DittoFS has no fs_locations referrals'
+  reason: 'SP4_SSV refused (RFC 21 §3.3). pynfs omits it: its flags (exchange_id) don''t include all, which the run selects.'
+  where: {minor: ["1", "2"]}
+- test: EID2
+  status: fail
+  fix: wontfix
+  category: env
+  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design (RFC 21 §13 "Tests expected to fail", the 16-per-source cap of RFC 14 §2.9).'
+  where: {minor: ["1", "2"]}
+  message: 'OP_EXCHANGE_ID should return NFS4_OK, instead got NFS4ERR_DELAY'
+- test: EID5a
+  status: fail
+  fix: wontfix
+  category: env
+  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design (RFC 21 §13 "Tests expected to fail", the 16-per-source cap of RFC 14 §2.9).'
+  where: {minor: ["1", "2"]}
+  message: 'OP_EXCHANGE_ID should return NFS4_OK, instead got NFS4ERR_DELAY'
+- test: EID5b
+  status: fail
+  fix: wontfix
+  category: env
+  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design (RFC 21 §13 "Tests expected to fail", the 16-per-source cap of RFC 14 §2.9).'
+  where: {minor: ["1", "2"]}
+  message: 'OP_EXCHANGE_ID should return NFS4_OK, instead got NFS4ERR_DELAY'
+- test: EID5c
+  status: fail
+  fix: wontfix
+  category: env
+  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design (RFC 21 §13 "Tests expected to fail", the 16-per-source cap of RFC 14 §2.9).'
+  where: {minor: ["1", "2"]}
+  message: 'OP_EXCHANGE_ID should return NFS4_OK, instead got NFS4ERR_DELAY'
+- test: EID5d
+  status: fail
+  fix: wontfix
+  category: env
+  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design (RFC 21 §13 "Tests expected to fail", the 16-per-source cap of RFC 14 §2.9).'
+  where: {minor: ["1", "2"]}
+  message: 'OP_EXCHANGE_ID should return NFS4_OK, instead got NFS4ERR_DELAY'
+- test: EID5e
+  status: fail
+  fix: wontfix
+  category: env
+  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design (RFC 21 §13 "Tests expected to fail", the 16-per-source cap of RFC 14 §2.9).'
+  where: {minor: ["1", "2"]}
+  message: 'OP_EXCHANGE_ID should return NFS4_OK, instead got NFS4ERR_DELAY'
+- test: EID5f
+  status: fail
+  fix: wontfix
+  category: env
+  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design (RFC 21 §13 "Tests expected to fail", the 16-per-source cap of RFC 14 §2.9).'
+  where: {minor: ["1", "2"]}
+  message: 'OP_EXCHANGE_ID should return NFS4_OK, instead got NFS4ERR_DELAY'
+- test: EID5fb
+  status: fail
+  fix: wontfix
+  category: env
+  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design (RFC 21 §13 "Tests expected to fail", the 16-per-source cap of RFC 14 §2.9).'
+  where: {minor: ["1", "2"]}
+  message: 'OP_EXCHANGE_ID should return NFS4_OK, instead got NFS4ERR_DELAY'
+- test: EID5g
+  status: fail
+  fix: wontfix
+  category: env
+  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design (RFC 21 §13 "Tests expected to fail", the 16-per-source cap of RFC 14 §2.9).'
+  where: {minor: ["1", "2"]}
+  message: 'OP_EXCHANGE_ID should return NFS4_OK, instead got NFS4ERR_DELAY'
+- test: EID5h
+  status: fail
+  fix: wontfix
+  category: env
+  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design (RFC 21 §13 "Tests expected to fail", the 16-per-source cap of RFC 14 §2.9).'
+  where: {minor: ["1", "2"]}
+  message: 'OP_EXCHANGE_ID should return NFS4_OK, instead got NFS4ERR_DELAY'
+- test: EID9
+  status: fail
+  fix: wontfix
+  category: env
+  reason: 'pynfs leaves more unconfirmed clients from one address than the node holds proposals for one source (16), so further EXCHANGE_IDs from it are answered NFS4ERR_DELAY by design (RFC 21 §13 "Tests expected to fail", the 16-per-source cap of RFC 14 §2.9).'
+  where: {minor: ["1", "2"]}
+  message: 'OP_EXCHANGE_ID should return NFS4_OK, instead got NFS4ERR_DELAY'
+- test: ALLOC*
+  status: fail
+  fix: wontfix
+  category: feature
+  reason: 'ALLOCATE not served: answered NFS4ERR_NOTSUPP (RFC 21 §9.3).'
+  where: {minor: ["2"]}
+- test: RPLY8
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A replayed LOCKU answers NFS4ERR_BAD_STATEID where a replay must return the first result or NFS4ERR_EXPIRED.'
+  issue: '#6959'
   where: {minor: ["0"]}
+  message: 'Call to be replayed should return NFS4_OK or NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
+- test: RPLY10
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A replayed CLOSE answers NFS4ERR_BAD_STATEID where a replay must return the first result or NFS4ERR_EXPIRED.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'Call to be replayed should return NFS4_OK or NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
+- test: WRT2
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A WRITE under the all-ones special stateid answers NFS4ERR_BAD_STATEID, not NFS4_OK.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'WRITE with stateid=ones and DATA_SYNC4 should return NFS4_OK, instead got NFS4ERR_BAD_STATEID'
+- test: WRT11
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A WRITE under a stale stateid answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_STALE_STATEID.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'WRITE with stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
+- test: WRT1
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A READ after a WRITE returns EOF, so the bytes just written are missing.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'READ returned EOF after getting b''write data'', expected b''write data\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00'''
+- test: WRT8
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A WRITE on a file opened for reading answers NFS4ERR_ACCESS where it must answer NFS4ERR_OPENMODE.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'WRITE with file opened in READ mode should return NFS4ERR_OPENMODE, instead got NFS4ERR_ACCESS'
+- test: WRT5a
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A maximum-size WRITE resets the connection instead of answering.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'ConnectionResetError: [Errno 104] Connection reset by peer'
+- test: WRT14
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A large WRITE resets the connection instead of answering.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'ConnectionResetError: [Errno 104] Connection reset by peer'
+- test: WRT18
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Consecutive WRITEs do not advance the change attribute.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'consecutive WRITE''s don''t change change attribute'
+- test: CID2
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'SETCLIENTID with the same client id answers NFS4ERR_CLID_INUSE where it must return NFS4_OK.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'SETCLIENTID with same nfs_client_id.id should return NFS4_OK, instead got NFS4ERR_CLID_INUSE'
+- test: CID1
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A stateid held before SETCLIENTID_CONFIRM purged the old client answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_EXPIRED.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'Trying to use old stateid after SETCLIENTID_CONFIRM purges state should return NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
+- test: SATT4
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'SETATTR of the size on a file opened for reading answers NFS4ERR_ACCESS where it must answer NFS4ERR_OPENMODE.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'SETATTR(_SIZE) on file with _ACCESS_READ should return NFS4ERR_OPENMODE, instead got NFS4ERR_ACCESS'
+- test: SATT8
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'An invalid attribute in SETATTR resets the connection: pynfs reads EOF instead of the error.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'EOFError'
+- test: SATT7
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'An invalid attribute in SETATTR resets the connection: pynfs reads EOF instead of the error.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'EOFError'
+- test: SATT16
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'SETATTR with an empty owner answers NFS4ERR_BADOWNER where it must answer NFS4ERR_INVAL.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'Setting empty owner should return NFS4ERR_INVAL, instead got NFS4ERR_BADOWNER'
+- test: SATT17
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'SETATTR with an empty owner_group answers NFS4ERR_BADOWNER where it must answer NFS4ERR_INVAL.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'Setting empty owner_group should return NFS4ERR_INVAL, instead got NFS4ERR_BADOWNER'
+- test: SEC3
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'SECINFO on a file that does not exist returns NFS4_OK where it must answer NFS4ERR_NOENT.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'SECINFO on nonexistant file b''SEC3-1''/vapor should return NFS4ERR_NOENT, instead got NFS4_OK'
+- test: SEC2
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'SECINFO whose current filehandle is a file returns NFS4_OK where it must answer NFS4ERR_NOTDIR.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'SECINFO with cfh a file should return NFS4ERR_NOTDIR, instead got NFS4_OK'
+- test: RENEW3
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'RENEW with an expired lease answers NFS4ERR_STALE_CLIENTID where it must answer NFS4ERR_EXPIRED.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'RENEW with expired lease should return NFS4ERR_EXPIRED, instead got NFS4ERR_STALE_CLIENTID'
+- test: RNM19
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'RENAME of a file onto itself advances the change attribute where it must do nothing.'
+  issue: '#6959'
+  where: {minor: ["0", "1", "2"]}
+  message: 'RENAME of file b'''
+- test: RNM18
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'RENAME of a directory onto itself advances the change attribute where it must do nothing.'
+  issue: '#6959'
+  where: {minor: ["0", "1", "2"]}
+  message: 'RENAME of dir b'''
+- test: RNM20
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'RENAME of a file onto one of its hard links advances the change attribute where it must do nothing.'
+  issue: '#6959'
+  where: {minor: ["0", "1", "2"]}
+  message: 'RENAME of file into its hard link should do nothing, but cinfo was changed'
+- test: RD10
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A READ under a stale stateid answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_STALE_STATEID.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'READ with stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
+- test: PUTFH2
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'PUTFH with a malformed filehandle returns NFS4_OK where it must answer NFS4ERR_BADHANDLE.'
+  issue: '#6959'
+  where: {minor: ["0", "1", "2"]}
+  message: 'PUTFH with bad filehandle=''abc'' should return NFS4ERR_BADHANDLE, instead got NFS4_OK'
+- test: OPDG6
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'OPENDOWNGRADE under a stale stateid answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_STALE_STATEID.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'OPENDOWNGRADE with stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
+- test: OPDG3
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'OPENDOWNGRADE to a mode the file was never opened in returns NFS4_OK where it must answer NFS4ERR_INVAL.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'OPENDOWNGRADE to never opened mode should return NFS4ERR_INVAL, instead got NFS4_OK'
+- test: OPDG2
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'OPENDOWNGRADE to a mode the file was never opened in returns NFS4_OK where it must answer NFS4ERR_INVAL.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'OPENDOWNGRADE to never opened mode should return NFS4ERR_INVAL, instead got NFS4_OK'
+- test: OPCF6
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'OPEN_CONFIRM under a stale state answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_STALE_STATEID.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'OPEN_CONFIRM with a stale state should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
+- test: OPEN23b
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A READ of a file opened access_write answers NFS4ERR_ACCESS, not NFS4_OK.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'Read an access_write file should return NFS4_OK, instead got NFS4ERR_ACCESS'
+- test: OPEN2
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'OPEN creating a file with a size attribute leaves the size 0 where it must be 32.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'Checking attrs on creation: For size expected 32, got 0'
+- test: LOOK4
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'LOOKUP of a component past the name limit answers NFS4ERR_NOENT where it must answer NFS4ERR_NAMETOOLONG.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'LOOKUP with very long component should return NFS4ERR_NAMETOOLONG, instead got NFS4ERR_NOENT'
+- test: LKU10
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A LOCKU after the lease timed out answers NFS4ERR_BAD_STATEID where it may answer NFS4ERR_EXPIRED or NFS4_OK.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'Try to unlock file after timed out should return NFS4ERR_EXPIRED or NFS4_OK, instead got NFS4ERR_BAD_STATEID'
+- test: LOCK24
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A LOCK of a new lock owner answers NFS4ERR_BAD_SEQID where it must return NFS4_OK.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'OP_LOCK should return NFS4_OK, instead got NFS4ERR_BAD_SEQID'
+- test: GATT4s
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'GETATTR naming an attribute the server does not know answers NFS4ERR_BADXDR where it must return NFS4_OK with the attributes it knows.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'GETTATTR with unknown attr should return NFS4_OK, instead got NFS4ERR_BADXDR'
+- test: GATT4a
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'GETATTR naming an attribute the server does not know answers NFS4ERR_BADXDR where it must return NFS4_OK with the attributes it knows.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'GETTATTR with unknown attr should return NFS4_OK, instead got NFS4ERR_BADXDR'
+- test: GATT4r
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'GETATTR naming an attribute the server does not know answers NFS4ERR_BADXDR where it must return NFS4_OK with the attributes it knows.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'GETTATTR with unknown attr should return NFS4_OK, instead got NFS4ERR_BADXDR'
+- test: GATT4f
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'GETATTR naming an attribute the server does not know answers NFS4ERR_BADXDR where it must return NFS4_OK with the attributes it knows.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'GETTATTR with unknown attr should return NFS4_OK, instead got NFS4ERR_BADXDR'
+- test: GATT4d
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'GETATTR naming an attribute the server does not know answers NFS4ERR_BADXDR where it must return NFS4_OK with the attributes it knows.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'GETTATTR with unknown attr should return NFS4_OK, instead got NFS4ERR_BADXDR'
+- test: GATT4c
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'GETATTR naming an attribute the server does not know answers NFS4ERR_BADXDR where it must return NFS4_OK with the attributes it knows.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'GETTATTR with unknown attr should return NFS4_OK, instead got NFS4ERR_BADXDR'
+- test: GATT4b
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'GETATTR naming an attribute the server does not know answers NFS4ERR_BADXDR where it must return NFS4_OK with the attributes it knows.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'GETTATTR with unknown attr should return NFS4_OK, instead got NFS4ERR_BADXDR'
+- test: CR14
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Creating a directory whose name holds a slash answers NFS4ERR_INVAL where it must answer NFS4ERR_BADNAME or NFS4ERR_BADCHAR.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'Creation of dir named ''b''CR14-1''/foo'' should return NFS4ERR_BADNAME or NFS4ERR_BADCHAR, instead got NFS4ERR_INVAL'
+- test: CLOSE9
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'CLOSE after the lease timed out with a lock held answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_EXPIRED.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'CLOSE after lease timeout with lock held should return NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
+- test: CLOSE8
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'CLOSE after the lease timed out answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_EXPIRED.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'CLOSE after lease timeout should return NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
+- test: CLOSE6
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'CLOSE under a stale stateid answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_STALE_STATEID.'
+  issue: '#6959'
+  where: {minor: ["0"]}
+  message: 'CLOSE with a stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
+- test: SEQ6
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A LOOKUP whose reply would exceed the maximum compound size answers NFS4ERR_NOENT where it must answer NFS4ERR_REQ_TOO_BIG.'
+  issue: '#6959'
+  where: {minor: ["1"]}
+  message: 'OP_LOOKUP should return NFS4ERR_REQ_TOO_BIG, instead got NFS4ERR_NOENT'
+- test: SEQ11
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'PUTROOTFH outside a session answers NFS4_OK where it must answer NFS4ERR_OP_NOT_IN_SESSION.'
+  issue: '#6959'
+  where: {minor: ["1"]}
+  message: 'OP_PUTROOTFH should return NFS4ERR_OP_NOT_IN_SESSION, instead got NFS4_OK'
+- test: RECC3
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A GETFH before the grace period ends answers NFS4_OK where it must answer NFS4ERR_GRACE.'
+  issue: '#6959'
+  where: {minor: ["1"]}
+  message: 'OP_GETFH should return NFS4ERR_GRACE, instead got NFS4_OK'
+- test: DESCID1
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'DESTROY_CLIENTID answers NFS4ERR_STALE_CLIENTID where it must answer NFS4_OK.'
+  issue: '#6959'
+  where: {minor: ["1"]}
+  message: 'OP_DESTROY_CLIENTID should return NFS4_OK, instead got NFS4ERR_STALE_CLIENTID'
+- test: DESCID2
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'DESTROY_CLIENTID answers NFS4ERR_STALE_CLIENTID where it must answer NFS4_OK.'
+  issue: '#6959'
+  where: {minor: ["1"]}
+  message: 'OP_DESTROY_CLIENTID should return NFS4_OK, instead got NFS4ERR_STALE_CLIENTID'
+- test: DESCID8
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'DESTROY_CLIENTID answers NFS4ERR_STALE_CLIENTID where it must answer NFS4_OK.'
+  issue: '#6959'
+  where: {minor: ["1"]}
+  message: 'OP_DESTROY_CLIENTID should return NFS4_OK, instead got NFS4ERR_STALE_CLIENTID'
+- test: CSESS28
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'CREATE_SESSION with a too-small fore channel answers NFS4_OK where it must answer NFS4ERR_TOOSMALL.'
+  issue: '#6959'
+  where: {minor: ["1"]}
+  message: 'OP_CREATE_SESSION should return NFS4ERR_TOOSMALL, instead got NFS4_OK'
+- test: CSESS29
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'CREATE_SESSION with a too-small fore channel answers NFS4_OK where it must answer NFS4ERR_TOOSMALL.'
+  issue: '#6959'
+  where: {minor: ["1"]}
+  message: 'OP_CREATE_SESSION should return NFS4ERR_TOOSMALL, instead got NFS4_OK'
+- test: CSESS5a
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A replayed CREATE_SESSION answers NFS4ERR_SEQ_MISORDERED where it must return NFS4_OK.'
+  issue: '#6959'
+  where: {minor: ["1"]}
+  message: 'OP_CREATE_SESSION should return NFS4_OK, instead got NFS4ERR_SEQ_MISORDERED'
+- test: CSESS5b
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A replayed CREATE_SESSION answers NFS4ERR_SEQ_MISORDERED where it must return NFS4_OK.'
+  issue: '#6959'
+  where: {minor: ["1"]}
+  message: 'OP_CREATE_SESSION should return NFS4_OK, instead got NFS4ERR_SEQ_MISORDERED'
+- test: CSESS23
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'PUTROOTFH as the only operation in a session answers NFS4_OK where it must answer NFS4ERR_NOT_ONLY_OP.'
+  issue: '#6959'
+  where: {minor: ["1"]}
+  message: 'OP_PUTROOTFH should return NFS4ERR_NOT_ONLY_OP, instead got NFS4_OK'
+- test: CSESS15
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'CREATE_SESSION with an invalid argument answers NFS4_OK where it must answer NFS4ERR_INVAL.'
+  issue: '#6959'
+  where: {minor: ["1"]}
+  message: 'OP_CREATE_SESSION should return NFS4ERR_INVAL, instead got NFS4_OK'
+- test: XATT7
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'GETXATTR answers NFS4ERR_REP_TOO_BIG where it must return the value.'
+  issue: '#6959'
+  where: {minor: ["2"]}
+  message: 'OP_GETXATTR should return NFS4_OK, instead got NFS4ERR_REP_TOO_BIG'
+- test: XATT10
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'LISTXATTRS answers NFS4ERR_REP_TOO_BIG where it must return the names.'
+  issue: '#6959'
+  where: {minor: ["2"]}
+  message: 'OP_LISTXATTRS should return NFS4_OK, instead got NFS4ERR_REP_TOO_BIG'
+- test: XATT11
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'LISTXATTRS answers NFS4ERR_REP_TOO_BIG where it must return the names.'
+  issue: '#6959'
+  where: {minor: ["2"]}
+  message: 'OP_LISTXATTRS should return NFS4_OK, instead got NFS4ERR_REP_TOO_BIG'
+- test: XATT2
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'GETXATTR of a name with no value answers NFS4ERR_REP_TOO_BIG where it must answer NFS4ERR_NOXATTR.'
+  issue: '#6959'
+  where: {minor: ["2"]}
+  message: 'OP_GETXATTR should return NFS4ERR_NOXATTR, instead got NFS4ERR_REP_TOO_BIG'
+- test: XATT4
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'GETXATTR answers NFS4ERR_REP_TOO_BIG where it must return the value.'
+  issue: '#6959'
+  where: {minor: ["2"]}
+  message: 'OP_GETXATTR should return NFS4_OK, instead got NFS4ERR_REP_TOO_BIG'
+- test: XATT3
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'GETXATTR answers NFS4ERR_REP_TOO_BIG where it must return the value.'
+  issue: '#6959'
+  where: {minor: ["2"]}
+  message: 'OP_GETXATTR should return NFS4_OK, instead got NFS4ERR_REP_TOO_BIG'
+- test: DELEG2
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A CB_COMPOUND for a minor-2 session carries minorversion 1, so pynfs rejects it as NFS4ERR_MINOR_VERS_MISMATCH and never parses the CB_RECALL; the recall hook never runs.'
+  issue: '#7611'
+  where: {minor: ["2"]}
+  message: "AttributeError: 'Event' object has no attribute 'stateid'"
+- test: DELEG23
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A CB_COMPOUND for a minor-2 session carries minorversion 1, so pynfs rejects it as NFS4ERR_MINOR_VERS_MISMATCH and never parses the CB_RECALL; the recall hook never runs.'
+  issue: '#7611'
+  where: {minor: ["2"]}
+  message: 'delegation break not received'
+- test: DELEG1
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A CB_COMPOUND for a minor-2 session carries minorversion 1, so pynfs rejects it as NFS4ERR_MINOR_VERS_MISMATCH and never parses the CB_RECALL; the recall hook never runs.'
+  issue: '#7611'
+  where: {minor: ["2"]}
+  message: "AttributeError: 'Event' object has no attribute 'stateid'"
+- test: DELEG8
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A delegation whose recall the client never answers is revoked at the recall deadline, but the client''s next SEQUENCE does not carry SEQ4_STATUS_RECALLABLE_STATE_REVOKED: the status flags are served from a renewal kept up to one interval before the revocation.'
+  issue: '#7612'
+  where: {minor: ["2"]}
+  message: 'SEQ4_STATUS_RECALLABLE_STATE_REVOKED should be'
+- test: DELEG6
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A CB_COMPOUND for a minor-2 session carries minorversion 1, so pynfs rejects it as NFS4ERR_MINOR_VERS_MISMATCH and never parses the CB_RECALL; the recall hook never runs.'
+  issue: '#7611'
+  where: {minor: ["2"]}
+  message: "AttributeError: 'Event' object has no attribute 'stateid'"
+- test: DELEG7
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A CB_COMPOUND for a minor-2 session carries minorversion 1, so pynfs rejects it as NFS4ERR_MINOR_VERS_MISMATCH and never parses the CB_RECALL; the recall hook never runs.'
+  issue: '#7611'
+  where: {minor: ["2"]}
+  message: "AttributeError: 'Event' object has no attribute 'stateid'"
+- test: DELEG5
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A CB_COMPOUND for a minor-2 session carries minorversion 1, so pynfs rejects it as NFS4ERR_MINOR_VERS_MISMATCH and never parses the CB_RECALL; the recall hook never runs.'
+  issue: '#7611'
+  where: {minor: ["2"]}
+  message: "AttributeError: 'Event' object has no attribute 'stateid'"
+- test: DELEG3
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A CB_COMPOUND for a minor-2 session carries minorversion 1, so pynfs rejects it as NFS4ERR_MINOR_VERS_MISMATCH and never parses the CB_RECALL; the recall hook never runs.'
+  issue: '#7611'
+  where: {minor: ["2"]}
+  message: "AttributeError: 'Event' object has no attribute 'stateid'"
+- test: SEQ6
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A LOOKUP past the session request limit answers NFS4ERR_NOENT where it must answer NFS4ERR_REQ_TOO_BIG.'
+  issue: '#6959'
+  where: {minor: ["2"]}
+  message: 'OP_LOOKUP should return NFS4ERR_REQ_TOO_BIG, instead got NFS4ERR_NOENT'
+- test: SEQ11
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'PUTROOTFH outside a SEQUENCE returns NFS4_OK where it must answer NFS4ERR_OP_NOT_IN_SESSION.'
+  issue: '#6959'
+  where: {minor: ["2"]}
+  message: 'OP_PUTROOTFH should return NFS4ERR_OP_NOT_IN_SESSION, instead got NFS4_OK'
+- test: RECC3
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A GETFH before the client RECLAIM_COMPLETE returns NFS4_OK where it must answer NFS4ERR_GRACE.'
+  issue: '#6959'
+  where: {minor: ["2"]}
+  message: 'OP_GETFH should return NFS4ERR_GRACE, instead got NFS4_OK'
+- test: DESCID1
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'DESTROY_CLIENTID answers NFS4ERR_STALE_CLIENTID where it must return NFS4_OK.'
+  issue: '#6959'
+  where: {minor: ["2"]}
+  message: 'OP_DESTROY_CLIENTID should return NFS4_OK, instead got NFS4ERR_STALE_CLIENTID'
+- test: DESCID2
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'DESTROY_CLIENTID answers NFS4ERR_STALE_CLIENTID where it must return NFS4_OK.'
+  issue: '#6959'
+  where: {minor: ["2"]}
+  message: 'OP_DESTROY_CLIENTID should return NFS4_OK, instead got NFS4ERR_STALE_CLIENTID'
+- test: DESCID8
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'DESTROY_CLIENTID answers NFS4ERR_STALE_CLIENTID where it must return NFS4_OK.'
+  issue: '#6959'
+  where: {minor: ["2"]}
+  message: 'OP_DESTROY_CLIENTID should return NFS4_OK, instead got NFS4ERR_STALE_CLIENTID'
+- test: CSESS28
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'CREATE_SESSION with a channel too small answers NFS4_OK where it must answer NFS4ERR_TOOSMALL.'
+  issue: '#6959'
+  where: {minor: ["2"]}
+  message: 'OP_CREATE_SESSION should return NFS4ERR_TOOSMALL, instead got NFS4_OK'
+- test: CSESS5b
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A replayed CREATE_SESSION answers NFS4ERR_SEQ_MISORDERED where it must return the stored reply.'
+  issue: '#6959'
+  where: {minor: ["2"]}
+  message: 'OP_CREATE_SESSION should return NFS4_OK, instead got NFS4ERR_SEQ_MISORDERED'
+- test: CSESS5a
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'A replayed CREATE_SESSION answers NFS4ERR_SEQ_MISORDERED where it must return the stored reply.'
+  issue: '#6959'
+  where: {minor: ["2"]}
+  message: 'OP_CREATE_SESSION should return NFS4_OK, instead got NFS4ERR_SEQ_MISORDERED'
+- test: CSESS23
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'CREATE_SESSION with another operation in its compound returns NFS4_OK where it must answer NFS4ERR_NOT_ONLY_OP.'
+  issue: '#6959'
+  where: {minor: ["2"]}
+  message: 'OP_PUTROOTFH should return NFS4ERR_NOT_ONLY_OP, instead got NFS4_OK'
+- test: CSESS29
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'CREATE_SESSION with a channel too small answers NFS4_OK where it must answer NFS4ERR_TOOSMALL.'
+  issue: '#6959'
+  where: {minor: ["2"]}
+  message: 'OP_CREATE_SESSION should return NFS4ERR_TOOSMALL, instead got NFS4_OK'
+- test: CSESS15
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'CREATE_SESSION with an invalid flag returns NFS4_OK where it must answer NFS4ERR_INVAL.'
+  issue: '#6959'
+  where: {minor: ["2"]}
+  message: 'OP_CREATE_SESSION should return NFS4ERR_INVAL, instead got NFS4_OK'
+# The skips pynfs makes itself: the tests the run does not select, and those whose dependency fails.
+- test: REBT*
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: the reboot tests'' flags (reboot) don''t include all, which the run selects, and the run excludes REBT8, which delegations names; each needs the server restarted while it runs, and no suite runs them yet (RFC 21 §13, suites)'
+  where: {minor: ["0", "1", "2"]}
 - test: GSS*
   status: skip
   fix: wontfix
   category: env
   reason: 'pynfs omits it: its dependency _using_gss fails, as the run uses --security sys'
+  where: {minor: ["0"]}
+- test: FSLOC*
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: the fs_locations tests'' flags (fslocations) don''t include all, which the run selects'
   where: {minor: ["0"]}
 - test: SPOOF*
   status: skip
@@ -76,18 +805,119 @@
   category: env
   reason: 'pynfs omits it: the user spoofing tests'' flags (spoof) don''t include all, which the run selects'
   where: {minor: ["0"]}
+- test: ALLOC*
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it at minor version 1: the ALLOCATE tests are NFSv4.2 tests'
+  where: {minor: ["1"]}
+- test: XATT*
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it at minor version 1: the extended attribute tests are NFSv4.2 tests'
+  where: {minor: ["1"]}
+- test: BLOCK*
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: the pNFS block layout tests'' flags (block) don''t include all, which the run selects'
+  where: {minor: ["1", "2"]}
+- test: FF*
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: the pNFS flexfile layout tests'' flags (flex) don''t include all, which the run selects'
+  where: {minor: ["1", "2"]}
+- test: GETLAYOUT*
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: the LAYOUTGET tests'' flags (pnfs, or none) don''t include all, which the run selects'
+  where: {minor: ["1", "2"]}
+- test: LAYOUTRET*
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: the LAYOUTRETURN tests'' flags (pnfs) don''t include all, which the run selects'
+  where: {minor: ["1", "2"]}
+- test: DSESS900?
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: the DESTROY_SESSION 900x tests'' flags (destroy_session, some with ganesha) don''t include all, which the run selects'
+  where: {minor: ["1", "2"]}
+- test: CALLBACK1
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: its flags (callback) don''t include all, which the run selects'
+  where: {minor: ["1", "2"]}
 - test: CIDCF2
   status: skip
   fix: wontfix
   category: env
   reason: 'pynfs omits it: its flags (ganesha) don''t include all, which the run selects'
   where: {minor: ["0"]}
+- test: COMP3
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: its flags (compound, ganesha, utf8) don''t include all, which the run selects'
+- test: COPY5
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: its flags (copy) don''t include all, which the run selects'
+  where: {minor: ["1", "2"]}
+- test: CSESS20
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: its flags (ganesha) don''t include all, which the run selects'
+  where: {minor: ["1", "2"]}
+- test: CSESS21
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: its flags (ganesha) don''t include all, which the run selects'
+  where: {minor: ["1", "2"]}
+- test: CSID7
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: its flags (currentstateid, pnfs) don''t include all, which the run selects'
+  where: {minor: ["1", "2"]}
+- test: GETDINFO1
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: its flags (pnfs) don''t include all, which the run selects'
+  where: {minor: ["1", "2"]}
+- test: GETDLIST1
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: its flags (pnfs) don''t include all, which the run selects'
+  where: {minor: ["1", "2"]}
+- test: LAYOUTCOMMIT1
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: its flags (pnfs) don''t include all, which the run selects'
+  where: {minor: ["1", "2"]}
 - test: LINK8
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (link, utf8, ganesha) don''t include all, which the run selects'
+  reason: 'pynfs omits it: its flags (ganesha, link, utf8) don''t include all, which the run selects'
   where: {minor: ["0"]}
+- test: LKPP4
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: its flags (special) don''t include all, which the run selects'
+  where: {minor: ["1", "2"]}
 - test: LKU6c
   status: skip
   fix: wontfix
@@ -106,6 +936,30 @@
   category: env
   reason: 'pynfs omits it: its flags (ganesha) don''t include all, which the run selects'
   where: {minor: ["0"]}
+- test: LOCK18
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: its flags (fairlocks) don''t include all, which the run selects'
+  where: {minor: ["0"]}
+- test: LOCK19
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: its flags (fairlocks) don''t include all, which the run selects'
+  where: {minor: ["0"]}
+- test: LOCK21
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: its flags (fairlocks) don''t include all, which the run selects'
+  where: {minor: ["0"]}
+- test: LOCK22
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: its flags (fairlocks) don''t include all, which the run selects'
+  where: {minor: ["0"]}
 - test: LOCK8c
   status: skip
   fix: wontfix
@@ -116,7 +970,7 @@
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (lookup, utf8, ganesha) don''t include all, which the run selects'
+  reason: 'pynfs omits it: its flags (ganesha, lookup, utf8) don''t include all, which the run selects'
   where: {minor: ["0"]}
 - test: LOOKP5
   status: skip
@@ -128,19 +982,19 @@
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (special, ganesha) don''t include all, which the run selects'
+  reason: 'pynfs omits it: its flags (ganesha, special) don''t include all, which the run selects'
   where: {minor: ["0"]}
 - test: OPEN13
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (open, utf8, ganesha) don''t include all, which the run selects'
+  reason: 'pynfs omits it: its flags (ganesha, open, utf8) don''t include all, which the run selects'
   where: {minor: ["0"]}
 - test: PUTFH3
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (putfh, ganesha) don''t include all, which the run selects'
+  reason: 'pynfs omits it: its flags (ganesha, putfh) don''t include all, which the run selects'
   where: {minor: ["0"]}
 - test: RD12
   status: skip
@@ -170,8 +1024,18 @@
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (remove, utf8, ganesha) don''t include all, which the run selects'
+  reason: 'pynfs omits it: its flags (ganesha, remove, utf8) don''t include all, which the run selects'
   where: {minor: ["0"]}
+- test: RNM8
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: its flags (ganesha, rename, utf8) don''t include all, which the run selects'
+- test: RNM9
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: its flags (ganesha, rename, utf8) don''t include all, which the run selects'
 - test: SATT1a
   status: skip
   fix: wontfix
@@ -182,25 +1046,25 @@
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (setattr, socketall, ganesha) don''t include all, which the run selects'
+  reason: 'pynfs omits it: its flags (ganesha, setattr, socketall) don''t include all, which the run selects'
   where: {minor: ["0"]}
 - test: SATT9
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (setattr, utf8, ganesha) don''t include all, which the run selects'
+  reason: 'pynfs omits it: its flags (ganesha, setattr, utf8) don''t include all, which the run selects'
   where: {minor: ["0"]}
 - test: SEC6
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (secinfo, utf8, ganesha) don''t include all, which the run selects'
+  reason: 'pynfs omits it: its flags (ganesha, secinfo, utf8) don''t include all, which the run selects'
   where: {minor: ["0"]}
 - test: SEC7
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (secinfo, gss) don''t include all, which the run selects'
+  reason: 'pynfs omits it: its flags (gss, secinfo) don''t include all, which the run selects'
   where: {minor: ["0"]}
 - test: WRT10g
   status: skip
@@ -212,140 +1076,11 @@
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (write, ganesha) don''t include all, which the run selects'
+  reason: 'pynfs omits it: its flags (ganesha, write) don''t include all, which the run selects'
   where: {minor: ["0"]}
 - test: WRT17
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (write, ganesha) don''t include all, which the run selects'
+  reason: 'pynfs omits it: its flags (ganesha, write) don''t include all, which the run selects'
   where: {minor: ["0"]}
-- test: COMP3
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: its flags (compound, utf8, ganesha) don''t include all, which the run selects'
-- test: RNM8
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: its flags (rename, utf8, ganesha) don''t include all, which the run selects'
-- test: RNM9
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: its flags (rename, utf8, ganesha) don''t include all, which the run selects'
-- test: ALLOC*
-  status: skip
-  fix: wontfix
-  category: proto
-  reason: 'pynfs omits it at minor version 1: the ALLOCATE tests are NFSv4.2 tests'
-  where: {minor: ["1"]}
-- test: XATT*
-  status: skip
-  fix: wontfix
-  category: proto
-  reason: 'pynfs omits it at minor version 1: the extended attribute tests are NFSv4.2 tests'
-  where: {minor: ["1"]}
-- test: BLOCK*
-  status: skip
-  fix: wontfix
-  category: feature
-  reason: 'pynfs omits it: the pNFS block layout tests'' flags (block) don''t include all, which the run selects; DittoFS serves no pNFS layouts'
-  where: {minor: ["1"]}
-- test: FF*
-  status: skip
-  fix: wontfix
-  category: feature
-  reason: 'pynfs omits it: the pNFS flexfile layout tests'' flags (flex) don''t include all, which the run selects; DittoFS serves no pNFS layouts'
-  where: {minor: ["1"]}
-- test: GETLAYOUT*
-  status: skip
-  fix: wontfix
-  category: feature
-  reason: 'pynfs omits it: the LAYOUTGET tests'' flags (pnfs, or none) don''t include all, which the run selects; DittoFS serves no pNFS layouts'
-  where: {minor: ["1"]}
-- test: LAYOUTRET*
-  status: skip
-  fix: wontfix
-  category: feature
-  reason: 'pynfs omits it: the LAYOUTRETURN tests'' flags (pnfs) don''t include all, which the run selects; DittoFS serves no pNFS layouts'
-  where: {minor: ["1"]}
-- test: CSID7
-  status: skip
-  fix: wontfix
-  category: feature
-  reason: 'pynfs omits it: its flags (currentstateid, pnfs) don''t include all, which the run selects; DittoFS serves no pNFS layouts'
-  where: {minor: ["1"]}
-- test: GETDINFO1
-  status: skip
-  fix: wontfix
-  category: feature
-  reason: 'pynfs omits it: its flags (pnfs) don''t include all, which the run selects; DittoFS serves no pNFS layouts'
-  where: {minor: ["1"]}
-- test: GETDLIST1
-  status: skip
-  fix: wontfix
-  category: feature
-  reason: 'pynfs omits it: its flags (pnfs) don''t include all, which the run selects; DittoFS serves no pNFS layouts'
-  where: {minor: ["1"]}
-- test: LAYOUTCOMMIT1
-  status: skip
-  fix: wontfix
-  category: feature
-  reason: 'pynfs omits it: its flags (pnfs) don''t include all, which the run selects; DittoFS serves no pNFS layouts'
-  where: {minor: ["1"]}
-- test: DSESS900?
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: the DESTROY_SESSION 900x tests'' flags (destroy_session, some with ganesha) don''t include all, which the run selects'
-  where: {minor: ["1"]}
-- test: CALLBACK1
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: its flags (callback) don''t include all, which the run selects'
-  where: {minor: ["1"]}
-- test: COPY5
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: its flags (copy) don''t include all, which the run selects'
-  where: {minor: ["1"]}
-- test: COUR1
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: its flags (courteous) don''t include all, which the run selects'
-  where: {minor: ["1"]}
-- test: COUR7
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: its flags (courteous) don''t include all, which the run selects'
-  where: {minor: ["1"]}
-- test: CSESS20
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: its flags (ganesha) don''t include all, which the run selects'
-  where: {minor: ["1"]}
-- test: CSESS21
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: its flags (ganesha) don''t include all, which the run selects'
-  where: {minor: ["1"]}
-- test: EID50
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: its flags (exchange_id) don''t include all, which the run selects'
-  where: {minor: ["1"]}
-- test: LKPP4
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: its flags (special) don''t include all, which the run selects'
-  where: {minor: ["1"]}

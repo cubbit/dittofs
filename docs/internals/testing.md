@@ -112,7 +112,7 @@ To see what CI will run for your branch, `test/harness/bin/dt plan --tier pr --b
 | `operator` | the Kubernetes operator: `make test`, `make lint`, manifests, kustomize | pr | any machine with `make` and `kubectl` |
 | `e2e` | `-tags=e2e` tests through real kernel NFS and SMB mounts, as root | merge | Linux, or dtc |
 | `pjdfstest` | POSIX semantics over an NFS mount, on NFSv3, v4 and v4.1 | pr | Linux, or dtc |
-| `pynfs` | NFSv4.0 and v4.1 protocol conformance | pr | Linux, or dtc |
+| `pynfs` | NFSv4.0, v4.1 and v4.2 protocol conformance | pr | Linux, or dtc |
 | `wpts` | the SMB2 build verification tests of Microsoft's Windows Protocol Test Suites | pr | Linux with Docker, or dtc |
 | `smbtorture` | SMB2 protocol torture tests, in two shards | pr | Linux with Docker, or dtc |
 | `cthon04` | Connectathon over the kernel NFS client, once per mount-option set | pr | a Linux host only |
@@ -751,8 +751,9 @@ Localstack. The table comes from the registry:
 | `vfs-stress` | none | none | none | `pr` | [`test/vfs/stress-known.yaml`](../../test/vfs/stress-known.yaml) |
 | `adapter-conformance` | none | none | none | `pr` | [`test/adapter/known.yaml`](../../test/adapter/known.yaml) |
 | `pjdfstest` | NFS | `badger`, `badger-s3` | nfs: `3`, `4`, `4.1` | `pr` | [`test/posix/known.yaml`](../../test/posix/known.yaml) |
-| `pynfs` | NFS | `badger-s3` | minor: `0`, `1` | `pr` | [`test/nfs-conformance/pynfs/known.yaml`](../../test/nfs-conformance/pynfs/known.yaml) |
+| `pynfs` | NFS | `badger`, `badger-s3` | minor: `0`, `1` | `pr` | [`test/nfs-conformance/pynfs/known.yaml`](../../test/nfs-conformance/pynfs/known.yaml) |
 | `pynfs/knfsd` | NFS | none | minor: `0`, `1` | `manual` | [`test/nfs-conformance/pynfs/known.yaml`](../../test/nfs-conformance/pynfs/known.yaml) |
+| `pynfs/minor-2` | NFS | `badger` | minor: `2` | `pr` | [`test/nfs-conformance/pynfs/known.yaml`](../../test/nfs-conformance/pynfs/known.yaml) |
 | `wpts` | SMB | `badger-s3` | none | `pr` | [`test/smb-conformance/known.yaml`](../../test/smb-conformance/known.yaml) |
 | `smbtorture` | SMB | `badger-s3` | none | `pr` | [`test/smb-conformance/smbtorture/known.yaml`](../../test/smb-conformance/smbtorture/known.yaml) |
 | `smbtorture/kerberos` | SMB | `badger-s3` | none | `merge` | [`test/smb-conformance/smbtorture/known-kerberos.yaml`](../../test/smb-conformance/smbtorture/known-kerberos.yaml) |
@@ -1299,9 +1300,11 @@ Flags:
       --journal-index[=true|false]                run the suite's journal-index option
       --journal-plant[=true|false]                run the suite's journal-plant option
       --json[=true|false]                         print the run's results on stdout as dt report --format json does, once the run ends, and the rest on stderr
+      --kdc[=true|false]                          run the suite's kdc option
       --kerberos[=true|false]                     run the suite's kerberos option
       --knfsd[=true|false]                        run the suite's knfsd option
       --macos[=true|false]                        run the suite's macos option
+      --minor-2[=true|false]                      run the suite's minor-2 option
       --mit-gss[=true|false]                      run the suite's mit-gss option
       --nfs-pipeline-bench[=true|false]           run the suite's nfs-pipeline-bench option
       --nightly[=true|false]                      run the suite's nightly option

@@ -452,7 +452,7 @@ test/posix/known.yaml                     T8.9  rewritten for v2
   - Each NFS flavour's rows pass on the `e2e/kerberos` cell, and the cell is green on
     `feat/storage-v2`.
 - **Tests:** the rows, broken as T8.6a's are, once per mechanism (catches an admission check one
-  flavour skips); `fixture/kerberos_unix_test.go` reads the keytab back and finds both principals,
+  flavour skips); `fixture/kerberos_kdc_test.go` reads the keytab back and finds both principals,
   and `fixture_test.go`'s `NotSetUp` case for Kerberos over NFS alone expects no refusal (catches a
   keytab holding `cifs/` only, which fails every `krb5` mount).
 
