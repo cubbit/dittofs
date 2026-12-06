@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -44,15 +46,31 @@ type Target struct {
 }
 
 // String names the target without its credentials, its endpoint as
-// endpoint.Shown prints it. The credentials are masked in every verb on their
-// own, so a target printed into a failure, in any verb or held in another
-// value, leaks neither.
+// endpoint.Shown prints it.
 func (t Target) String() string {
 	return fmt.Sprintf("%s at %s (region %s, bucket %s)", t.Service, endpoint.Shown(t.Endpoint), t.Region, t.Bucket)
 }
 
-// GoString is String, so %#v names no credential either.
-func (t Target) GoString() string { return t.String() }
+// Format prints String whatever the verb, so a target printed into a
+// failure, held in another value too, names neither credential nor an
+// endpoint that may hold one.
+//
+// decision: a target held in an unexported field of another value still
+// prints its endpoint whole under %v, since fmt calls no method on a value it
+// reaches that way; its credentials stay masked, being secrets behind a
+// pointer. readVars refuses every endpoint Shown would mask, so only a
+// hand-built target can hold one; withdraw this if one is ever read from
+// elsewhere, by giving the endpoint a type that masks itself as secret does.
+func (t Target) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, t.String()) }
+
+// MarshalJSON encodes the target with its endpoint as String prints it, for
+// display only; the credentials encode as {}, and the transport is left out.
+func (t Target) MarshalJSON() ([]byte, error) {
+	type plain Target // no methods, so encoding it does not recurse
+	p := plain(t)
+	p.Endpoint = endpoint.Shown(t.Endpoint)
+	return json.Marshal(p)
+}
 
 // LogValue is String, so a log record names no credential under any handler.
 func (t Target) LogValue() slog.Value { return slog.StringValue(t.String()) }
@@ -231,9 +249,9 @@ const (
 // when LocalStack's endpoint is unset.
 func Emulator(tb testing.TB) Target {
 	tb.Helper()
-	endpoint, transport := LocalStack(tb)
+	at, transport := LocalStack(tb)
 	t := Target{
-		Service: "localstack", Endpoint: endpoint, Region: emulatorRegion,
+		Service: "localstack", Endpoint: at, Region: emulatorRegion,
 		AccessKeyID: newSecret(emulatorKeyID), SecretAccessKey: newSecret(emulatorSecret), Transport: transport(),
 	}
 	t.Admin = adminClient(tb, t)
@@ -269,7 +287,7 @@ func (t Target) Namespace(tb testing.TB) string {
 // LocalStack's to fill; with any set, all six are required, since a half-set
 // run is a mistake, not an absent service, and a misspelled endpoint must
 // not send a production run to LocalStack. A production target also needs an
-// https endpoint, and a run whose -timeout, timeout, checkTimeout accepts.
+// endpoint endpoint.Check accepts, and a run whose -timeout, timeout, checkTimeout accepts.
 func readVars(lookup func(string) string, timeout time.Duration) (Target, error) {
 	t := Target{
 		Service: lookup(envService), Endpoint: lookup(envEndpoint), Region: lookup(envRegion),
@@ -289,8 +307,8 @@ func readVars(lookup func(string) string, timeout time.Duration) (Target, error)
 			return Target{}, fmt.Errorf("%s is set but %s is not", envEndpoint, v.name)
 		}
 	}
-	if u, err := endpoint.Shape(t.Endpoint); err != nil || u.Scheme != "https" {
-		return Target{}, fmt.Errorf("%s is not an https URL with a host, or has a shape that may hold a credential: a production run signs its requests and sends its data over it", envEndpoint)
+	if err := endpoint.Check(t.Endpoint); err != nil {
+		return Target{}, fmt.Errorf("%s %w: a production run signs its requests and sends its data over it", envEndpoint, err)
 	}
 	if strings.HasPrefix(t.Bucket, testPrefix) {
 		return Target{}, fmt.Errorf("%s %q starts with %s, which the sweep deletes: name another bucket", envBucket, t.Bucket, testPrefix)

@@ -22,7 +22,7 @@ var table = []archtest.Row{
 	{Pkg: "pkg/remote/memory/...", Reach: []string{"pkg/remote", "pkg/sim", "pkg/remote/memory/..."}},
 	{Pkg: "pkg/remote/remotetest", Reach: []string{"pkg/remote", "internal/prof"}},
 	{Pkg: "pkg/remote/s3/...", Reach: []string{"pkg/remote", "pkg/remote/s3/..."}, But: []string{"pkg/remote/s3/s3fault/..."}, Libs: aws},
-	{Pkg: "pkg/remote/s3/s3fault/...", Reach: []string{"pkg/remote/s3/s3fault/..."}, Libs: aws},
+	{Pkg: "pkg/remote/s3/s3fault/...", Reach: []string{"pkg/remote/s3/s3fault/...", "pkg/remote/s3/internal/endpoint"}, Libs: aws},
 }
 
 // Every package under pkg/remote reaches, through its production code, only

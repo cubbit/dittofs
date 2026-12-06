@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cubbit/dittofs/pkg/remote/s3/internal/endpoint"
 )
 
 // LocalStack returns LocalStack's HTTPS endpoint, from
@@ -29,19 +31,19 @@ import (
 // it fails, so a cell that lost its LocalStack can't stay green with every
 // test that needs it skipped. A root cell's sudo passes no CI, so this holds
 // only for a suite that doesn't run as root, as integration doesn't.
-func LocalStack(tb testing.TB) (endpoint string, transport func() *http.Transport) {
+func LocalStack(tb testing.TB) (raw string, transport func() *http.Transport) {
 	tb.Helper()
-	endpoint = os.Getenv("LOCALSTACK_HTTPS_ENDPOINT")
-	if endpoint == "" {
+	raw = os.Getenv("LOCALSTACK_HTTPS_ENDPOINT")
+	if raw == "" {
 		const why = "LOCALSTACK_HTTPS_ENDPOINT isn't set: run it under dt run integration, or set it, to https://localhost.localstack.cloud:4566 for dt services up localstack"
 		if os.Getenv("CI") != "" {
 			tb.Fatal(why)
 		}
 		tb.Skip(why)
 	}
-	u, err := url.Parse(endpoint)
+	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
-		tb.Fatalf("LOCALSTACK_HTTPS_ENDPOINT %q isn't an https URL", endpoint)
+		tb.Fatalf("LOCALSTACK_HTTPS_ENDPOINT %q isn't an https URL", endpoint.Shown(raw))
 	}
 	// decision: this one handshake records the served certificate without
 	// verifying it, since it is what every later connection verifies
@@ -57,14 +59,14 @@ func LocalStack(tb testing.TB) (endpoint string, transport func() *http.Transpor
 	}
 	defer func() { _ = conn.Close() }()
 	if peer, ok := conn.RemoteAddr().(*net.TCPAddr); !ok || !peer.IP.IsLoopback() {
-		tb.Fatalf("LOCALSTACK_HTTPS_ENDPOINT %s reached %v, not loopback, whose certificate isn't trusted on first use", endpoint, conn.RemoteAddr())
+		tb.Fatalf("LOCALSTACK_HTTPS_ENDPOINT %s reached %v, not loopback, whose certificate isn't trusted on first use", endpoint.Shown(raw), conn.RemoteAddr())
 	}
 	// A completed handshake always carries the server's certificate.
 	leaf := conn.ConnectionState().PeerCertificates[0]
 	roots := x509.NewCertPool()
 	roots.AddCert(leaf)
 	dial := pinnedDial(addr, conn.RemoteAddr().String())
-	return endpoint, func() *http.Transport {
+	return raw, func() *http.Transport {
 		return &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}, DialContext: dial}
 	}
 }

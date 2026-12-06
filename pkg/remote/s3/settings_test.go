@@ -243,7 +243,7 @@ var endpointCases = []string{
 	"https://:443", "https://user:pw@s3.example.com", "https://s3.example.com/?a=b", "https://s3.example.com?",
 	"https://s3.example.com/#f", "https://s3.example.com#", "https://exa mple.com\x7f", "", "https://s3.example.com/a@b",
 	"https://[fe80::1%25AKIA:SECRET]/", "https://[::1]:9000/x", "https://AKIA:/SECRET", "https://:443/KEY:SECRET",
-	"https://AKIAKEYK:/SECRETSS@host",
+	"https://AKIAKEYK:/SECRETSS@host", "https://s3.example.com/a%40b", "https://s3.example.com/a%40", "https://AKIA：SECRET＠s3.example.com",
 }
 
 // The control plane and the open judge a prefix by the same rule.

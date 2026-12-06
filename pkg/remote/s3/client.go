@@ -56,7 +56,7 @@ type ClientConfig struct {
 func (c ClientConfig) Format(f fmt.State, _ rune) {
 	type plain ClientConfig // no methods, so printing it does not recurse
 	p := plain(c)
-	p.AccessKeyID, p.SecretAccessKey = masked(c.AccessKeyID), masked(c.SecretAccessKey)
+	p.AccessKeyID, p.SecretAccessKey = endpoint.Mask(c.AccessKeyID), endpoint.Mask(c.SecretAccessKey)
 	p.Endpoint = endpoint.Shown(c.Endpoint)
 	_, _ = fmt.Fprintf(f, "%+v", p)
 }
@@ -70,15 +70,6 @@ func (c ClientConfig) MarshalJSON() ([]byte, error) {
 	p := plain(c)
 	p.Endpoint = endpoint.Shown(c.Endpoint)
 	return json.Marshal(p)
-}
-
-// masked is a credential as the configuration prints it: whether it is set,
-// never its value.
-func masked(s string) string {
-	if s == "" {
-		return "[unset]"
-	}
-	return "[masked]"
 }
 
 // Deps are what the root injects (RFC 25 §8.1).
@@ -132,7 +123,7 @@ const (
 // largest block below 1, and a nil logger or recorder with ErrInvalid, before
 // any connection is opened.
 func NewClient(cfg ClientConfig, d Deps) (*Client, error) {
-	switch err := checkEndpoint(cfg.Endpoint); {
+	switch err := endpoint.Check(cfg.Endpoint); {
 	case err != nil:
 		return nil, fmt.Errorf("remote/s3: endpoint %v: %w", err, remote.ErrInvalid)
 	case cfg.Bucket == "":

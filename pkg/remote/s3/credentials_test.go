@@ -106,8 +106,13 @@ func TestTheCredentialsNeverPrint(t *testing.T) {
 	// or not url.Parse accepts it, and so does one with no host, where the
 	// credentials parse as an opaque part or a path, and one whose secret
 	// starts with a slash, which parses as a host and a path, and one whose
-	// credentials sit in an IPv6 zone or before an empty port.
-	for name, endpoint := range map[string]string{
+	// credentials sit in an IPv6 zone or before an empty port, or around an
+	// escaped or a full-width @.
+	handlers := map[string]func(io.Writer) slog.Handler{
+		"text": func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) },
+		"json": func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) },
+	}
+	for name, ep := range map[string]string{
 		"user info":             "https://" + key + ":" + secret + "@s3.example.test",
 		"user info, bad escape": "https://" + key + ":" + secret + "@s3.example.test/%zz",
 		"user info, bad port":   "https://" + key + ":" + secret + "@s3.example.test:port",
@@ -122,8 +127,10 @@ func TestTheCredentialsNeverPrint(t *testing.T) {
 		"a port, no host name":  "https://:443/" + key + ":" + secret,
 		"an IPv6 zone":          "https://[fe80::1%25" + key + ":" + secret + "]/",
 		"an empty port, no @":   "https://" + key + ":/" + secret,
+		"an escaped @":          "https://s3.example.test/" + key + "%3A" + secret + "%40b",
+		"a full-width @":        "https://" + key + "：" + secret + "＠s3.example.test",
 	} {
-		cfg := ClientConfig{Endpoint: endpoint}
+		cfg := ClientConfig{Endpoint: ep}
 		for _, verb := range verbs {
 			if out := fmt.Sprintf(verb, cfg); leaks(out) {
 				t.Errorf("Sprintf(%q) of a configuration whose endpoint has %s names a credential: %q", verb, name, out)
@@ -134,10 +141,7 @@ func TestTheCredentialsNeverPrint(t *testing.T) {
 		} else if leaks(string(out)) {
 			t.Errorf("json.Marshal of a configuration whose endpoint has %s names a credential: %s", name, out)
 		}
-		for hname, h := range map[string]func(io.Writer) slog.Handler{
-			"text": func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) },
-			"json": func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) },
-		} {
+		for hname, h := range handlers {
 			var b bytes.Buffer
 			slog.New(h(&b)).Info("m", "config", cfg, "configs", []ClientConfig{cfg})
 			if leaks(b.String()) {
@@ -145,10 +149,7 @@ func TestTheCredentialsNeverPrint(t *testing.T) {
 			}
 		}
 	}
-	for name, h := range map[string]func(io.Writer) slog.Handler{
-		"text": func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) },
-		"json": func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) },
-	} {
+	for name, h := range handlers {
 		var b bytes.Buffer
 		slog.New(h(&b)).Info("m", "client", c, "store", rs, "config", cfg, "configs", []ClientConfig{cfg})
 		if leaks(b.String()) {
@@ -158,19 +159,15 @@ func TestTheCredentialsNeverPrint(t *testing.T) {
 }
 
 // endpoint.Shown masks exactly the endpoints endpoint.Shape refuses, over
-// every shape the endpoint rules judge, and checkEndpoint refuses each of
+// every shape the endpoint rules judge, and endpoint.Check refuses each of
 // them too.
-func TestShownMasksWhatCheckEndpointRefuses(t *testing.T) {
+func TestShownMasksWhatCheckRefuses(t *testing.T) {
 	for _, e := range endpointCases {
 		_, shapeErr := endpoint.Shape(e)
-		err, got := checkEndpoint(e), endpoint.Shown(e)
-		mask := "[masked]"
-		if e == "" {
-			mask = "[unset]"
-		}
+		err, got, mask := endpoint.Check(e), endpoint.Shown(e), endpoint.Mask(e)
 		switch {
 		case shapeErr != nil && (err == nil || got != mask):
-			t.Errorf("%q: endpoint.Shape = %v, checkEndpoint = %v, endpoint.Shown = %q; want refused and masked", e, shapeErr, err, got)
+			t.Errorf("%q: endpoint.Shape = %v, endpoint.Check = %v, endpoint.Shown = %q; want refused and masked", e, shapeErr, err, got)
 		case shapeErr == nil && got == mask:
 			t.Errorf("%q: endpoint.Shape accepts it, but endpoint.Shown = %q", e, got)
 		}

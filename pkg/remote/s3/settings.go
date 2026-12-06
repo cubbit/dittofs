@@ -48,13 +48,13 @@ type Settings struct {
 	StorageClass string `json:"storage_class" class:"next write"`
 }
 
-// Validate refuses an endpoint checkEndpoint refuses, an empty region, bucket
+// Validate refuses an endpoint endpoint.Check refuses, an empty region, bucket
 // or storage class, a storage class whose gets may need a restore, and trust
 // roots checkTrustRoots refuses. Each error names the field and the rule, never
 // the endpoint or the PEM text, and nothing is clamped or defaulted: an
 // explicit empty value is neither the default nor a value.
 func (s Settings) Validate() error {
-	if err := checkEndpoint(s.Endpoint); err != nil {
+	if err := endpoint.Check(s.Endpoint); err != nil {
 		return fmt.Errorf("endpoint: %w", err)
 	}
 	if s.Region == "" {
@@ -93,29 +93,6 @@ type NamespaceSettings struct {
 // section's one key is the prefix, and its refusal line names it.
 func (s NamespaceSettings) Validate() error {
 	return checkPrefix(s.Prefix)
-}
-
-// checkEndpoint refuses an endpoint that is not an https URL with a host
-// (RFC 4 C.3), one endpoint.Shape refuses, and one carrying a query or a
-// fragment: user info, a secret that parses as a path, or a pre-signed query
-// would put a credential in a setting that is no secret (RFC 13 §7), and the
-// client builds every request URL from the endpoint. Its error never holds
-// the endpoint, which url.Parse's would.
-func checkEndpoint(raw string) error {
-	u, err := endpoint.Shape(raw)
-	switch {
-	case u == nil:
-		return err
-	case u.Scheme != "https":
-		return errors.New("is not https")
-	case err != nil:
-		return err
-	case u.RawQuery != "" || u.ForceQuery:
-		return errors.New("holds a query")
-	case strings.Contains(raw, "#"):
-		return errors.New("holds a fragment")
-	}
-	return nil
 }
 
 // keyLimit is the longest object key S3 accepts, in bytes of UTF-8.

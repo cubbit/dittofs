@@ -23,6 +23,8 @@ func TestShapeRefusesWhereACredentialMaySit(t *testing.T) {
 		"https://:443/KEY:SECRET":            "names no host",
 		"https://KEY:SECRET@s3.example.test": "holds an @",
 		"https://s3.example.test/a@b":        "holds an @",
+		"https://s3.example.test/KEY%3a%40b": "holds an @",
+		"https://KEY：SECRET＠s3.example.test": "holds a character outside ASCII",
 		"https://[fe80::1%25KEY:SECRET]/":    "holds a % (an IPv6 zone)",
 		"https://KEY:/SECRET":                "holds an empty port",
 		"https://exa mple.com\x7f":           "is not a URL",
@@ -36,5 +38,27 @@ func TestShapeRefusesWhereACredentialMaySit(t *testing.T) {
 	}
 	if got := Shown(""); got != "[unset]" {
 		t.Errorf("Shown(\"\") = %q, want [unset]", got)
+	}
+}
+
+// Check refuses what Shape refuses, a scheme other than https, a query and a
+// fragment, naming the rule; it accepts an https endpoint Shape accepts.
+func TestCheck(t *testing.T) {
+	for in, rule := range map[string]string{
+		"https://s3.example.test/b":                     "",
+		"http://s3.example.test":                        "is not https",
+		"https://KEY:SECRET@s3.example.test":            "holds an @",
+		"https://s3.example.test/?X-Amz-Credential=KEY": "holds a query",
+		"https://s3.example.test?":                      "holds a query",
+		"https://s3.example.test/#KEY":                  "holds a fragment",
+		"https://s3.example.test#":                      "holds a fragment",
+	} {
+		got := ""
+		if err := Check(in); err != nil {
+			got = err.Error()
+		}
+		if got != rule {
+			t.Errorf("Check(%q) = %q, want %q", in, got, rule)
+		}
 	}
 }

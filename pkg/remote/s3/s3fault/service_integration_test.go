@@ -17,6 +17,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+
+	"github.com/cubbit/dittofs/pkg/remote/s3/internal/endpoint"
 )
 
 // These rows run on whatever target Service names: LocalStack in
@@ -76,7 +78,7 @@ func TestEmulatorIgnoresTheVariables(t *testing.T) {
 func TestFreshBucketsAreDistinctAndRemoved(t *testing.T) {
 	target := Service(t)
 	if want := os.Getenv(envEndpoint); want != "" && (target.Endpoint != want || !target.Production()) {
-		t.Fatalf("Service with %s=%s: %s, production %v; want that endpoint, production", envEndpoint, want, target, target.Production())
+		t.Fatalf("Service with %s=%s: %s, production %v; want that endpoint, production", envEndpoint, endpoint.Shown(want), target, target.Production())
 	}
 	var names []string
 	t.Run("two", func(t *testing.T) {
