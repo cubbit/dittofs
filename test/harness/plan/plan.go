@@ -200,8 +200,7 @@ func UnitCells(root string, u *registry.Suite, tier string, allValues bool) ([]C
 
 // fixtureNeeds are the needs fixture f implies at one point of its matrix,
 // on place, for its own steps: a service for an S3 profile, root and the
-// client for a mount, and for the one mount that makes a Kerberos export's
-// root writable, root and the port for SMB on a set port, and docker for
+// client for a mount, root and the port for SMB on a set port, and docker for
 // Kerberos's KDC. An SMB mount on the macos and windows places needs no root,
 // since the user's own client mounts it there.
 func fixtureNeeds(f *registry.Fixture, values map[string]string, place string) []string {
@@ -225,7 +224,7 @@ func fixtureNeeds(f *registry.Fixture, values map[string]string, place string) [
 	if fill(f.Profile) == "badger-s3" {
 		out = append(out, "service:localstack")
 	}
-	if nfs := (registry.NFS{Version: fill(f.NFS.Version), FromOptions: f.NFS.FromOptions}); nfs.Mounts() || f.Client != "" || f.Kerberos && nfs.Serves() {
+	if nfs := (registry.NFS{Version: fill(f.NFS.Version), FromOptions: f.NFS.FromOptions}); nfs.Mounts() || f.Client != "" {
 		out = append(out, "root", "nfs-client")
 	}
 	if f.RPCBind != "" {
