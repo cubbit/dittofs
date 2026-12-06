@@ -23,6 +23,11 @@ runs:
         # 8 s call bound or 30 s stop bound runs out. With direct I/O the
         # writes reach the disk as they are made and a flush has little to
         # write.
+        # decision: a losetup that refuses --direct-io fails the step rather
+        # than falling back to a buffered device, since a buffered /j brings
+        # back the stalls above. Only a kernel that accepts the flag but leaves
+        # dio at 0 gets the warning below. Fall back instead if a runner image
+        # the suites need ever refuses the flag.
         dev=$(sudo losetup --direct-io=on --find --show "$img")
         if [ "$(cat "/sys/block/${dev#/dev/}/loop/dio")" != 1 ]; then
           echo "::warning::$dev runs without direct I/O: fsyncs under /j may stall under load"
