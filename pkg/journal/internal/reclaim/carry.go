@@ -93,11 +93,12 @@ type DeferredCopy struct {
 // domain and appends on the zero file's deterministic stream. A file whose
 // tag the forgetting mark answers is skipped whole, exactly as the content
 // half skips it; a record the drop test answers droppable under the domain
-// — a settle racing the walk may have made it dead weight — is re-tested
-// and skipped. Any read, decode or verify failure abandons the unit: the
-// error answers with nothing appended after it and nothing dropped, so a
-// rotten header-only record is never silently left behind while the pass
-// retires its source segment.
+// — a settle racing the walk may have made it dead weight — has its own
+// registrations taken and is skipped, without a re-test of its whole file.
+// Any read, decode or verify failure abandons the unit: the error answers
+// with nothing appended after it and nothing dropped, so a rotten
+// header-only record is never silently left behind while the pass retires
+// its source segment.
 func (c *Copier) Carry(ctx context.Context, seg core.SegmentID, res Result) (CarryResult, error) {
 	if err := ctx.Err(); err != nil {
 		return CarryResult{}, err
@@ -304,11 +305,15 @@ func (c *Copier) carryFile(ctx context.Context, file core.FileID, recs []Rec, ou
 		return nil
 	}
 	for _, rec := range recs {
-		if c.tracker.Droppable(rec) {
+		if c.tracker.Drop(rec) {
 			// A settle or a retirement racing the walk may have made the
-			// record dead weight: the re-test takes the registration whose
-			// drop already stands, and nothing is carried for it.
-			c.tracker.Retest(file)
+			// record dead weight: the drop takes the registrations of it
+			// still live, and nothing is carried for it. It takes this
+			// record alone, not a re-test of the whole file: the event that
+			// made it droppable re-tested the file already, often taking
+			// every record of the walk before it reaches them, and a
+			// re-test per visited record walks all of the file's records
+			// once for each, a pass quadratic in a heavy file's records.
 			continue
 		}
 		cr, err := c.carryRecord(ctx, rec)
@@ -336,8 +341,9 @@ func (c *Copier) carryForgetRecs(ctx context.Context, recs []Rec, out *CarryResu
 		if c.forgetting != nil && c.forgetting(rec.Tag) {
 			continue
 		}
-		if c.tracker.Droppable(rec) {
-			c.tracker.Retest(rec.File)
+		if c.tracker.Drop(rec) {
+			// The walk's race guard, as carryFile's: the drop takes this
+			// record's registrations alone.
 			continue
 		}
 		cr, err := c.carryRecord(ctx, rec)

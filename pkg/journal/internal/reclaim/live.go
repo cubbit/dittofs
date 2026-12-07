@@ -144,6 +144,10 @@ type Tracker struct {
 	// reaches only the record it names, whose registrations sit here under
 	// the sequence number the loss carries.
 	recs map[core.FileID]map[Rec]int
+	// retested counts the records the re-test walks have visited, one per
+	// registered record a walk asks the drop test of: the cost of the
+	// re-tests, read from tests to bound how often a caller walks a file.
+	retested atomic.Int64
 	// identities is each registered record's set of live placements, keyed
 	// by the record's identity (identityOf), then by the SEGMENT each
 	// placement sits in — holding the whole Rec of every placement still
