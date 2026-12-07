@@ -22,9 +22,11 @@ import (
 
 // Targets of RFC 2 §10.5, as ratios of medians.
 //
-// decision: each ratio pairs sub-benchmarks of one function at one Target,
-// which one pass runs seconds apart in one process, so a drifting host moves
-// both sides. A ratio cannot see a regression that slows BLAKE3 and Cut
+// decision: each ratio is the median of one sub-benchmark's rate over the
+// median of its sibling's, both of one function at one Target, which each pass
+// runs seconds apart in one process; so a host that drifts across the run
+// moves both medians alike, and its drift cancels on average, not pass by
+// pass. A ratio cannot see a regression that slows BLAKE3 and Cut
 // together, a backing losing its assembly path or a toolchain regression: the
 // absolute medians dt history keeps for each night are where a row more than
 // 10 % worse than the last reference-box result is read, by hand.
@@ -70,7 +72,10 @@ func main() {
 //
 // ponytail: repeats the parsing of the harness's go-bench reader
 // (test/harness/run/gobench.go), since the harness's package is not the
-// carver's to import. Share the reader if a third copy is ever needed.
+// carver's to import, but not its two failure checks: a --- FAIL line, and one
+// benchmark name run in two packages. bench.sh stops on a failing pass and the
+// two packages' names are disjoint, so neither reaches the cell. Share the
+// reader if a third copy is ever needed, or the checker is run on other files.
 func medians(r io.Reader) (map[string]float64, string, error) {
 	runs := map[string][]float64{}
 	var arches []string

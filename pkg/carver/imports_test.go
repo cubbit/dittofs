@@ -21,8 +21,9 @@ import (
 // test may reach the architecture tests' support and carvetest, the carver's
 // test components, which no production row admits; carvetest reaches the
 // standard library alone, and its tests BLAKE3,
-// internal/blake3 and internal/prof besides; the ratio checker, a command,
-// carvetest alone. A row is an upper bound: a
+// internal/blake3 and internal/prof besides. The ratio checker, a command no
+// binary builds, is the one non-test package that reaches carvetest, and it
+// reaches nothing else. A row is an upper bound: a
 // package that reaches less passes.
 var table = []archtest.Row{
 	{Pkg: "pkg/carver", Reach: []string{"pkg/carver/internal/params", "pkg/metadata/entity"}, Libs: archtest.EntityLibs(), Tests: carverTests},

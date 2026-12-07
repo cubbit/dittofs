@@ -18,7 +18,7 @@ const benchBytes = 64 << 20
 // seeded random bytes, hashing included, and BLAKE3 the same bytes through the
 // keyed hash alone in Target-sized pieces, K2's baseline; Zeros and Period64
 // are Cut over repetitive input. The names, BenchmarkCut/<Target>/<kind>, are
-// a fixed contract for the check that is to hold them to RFC 2 §10.5.
+// a fixed contract for the check that holds them to RFC 2 §10.5.
 func BenchmarkCut(b *testing.B) {
 	key := [32]byte{0: 1}
 	inputs := map[string][]byte{
@@ -63,6 +63,7 @@ func BenchmarkCut(b *testing.B) {
 
 // hashPieces times data hashed under key in pieces of n bytes, as Cut hashes
 // chunks of Target bytes on average.
+// BenchmarkNextBoundary's BLAKE3 in the chunker's tests is the same loop.
 func hashPieces(b *testing.B, key *[32]byte, data []byte, n int) {
 	b.SetBytes(int64(len(data)))
 	b.ReportAllocs()

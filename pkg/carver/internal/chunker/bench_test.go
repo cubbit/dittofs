@@ -36,6 +36,7 @@ func BenchmarkNextBoundary(b *testing.B) {
 					}
 				}
 			})
+			// The same loop as carve's hashPieces, BenchmarkCut's BLAKE3.
 			b.Run("BLAKE3", func(b *testing.B) {
 				b.SetBytes(int64(len(p)))
 				b.ReportAllocs()

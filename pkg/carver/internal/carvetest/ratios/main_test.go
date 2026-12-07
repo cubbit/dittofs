@@ -96,10 +96,24 @@ func TestCheck(t *testing.T) {
 			want: []string{"K3 at Target 65536: BenchmarkCut/65536/Period64 is 0.49 of BenchmarkCut/65536/Random's rate, want at least 0.5"},
 		},
 		{
+			name: "Zeros at 0.49 of Random", goarch: "amd64",
+			edit: set("BenchmarkCut/262144/Zeros", 931),
+			want: []string{"K3 at Target 262144: BenchmarkCut/262144/Zeros is 0.49 of BenchmarkCut/262144/Random's rate, want at least 0.5"},
+		},
+		{
+			name: "K1 exactly at its target", goarch: "amd64",
+			edit: set("BenchmarkNextBoundary/65536/Search", 20000),
+		},
+		{
+			// The median, 21000, is 10.5 × BLAKE3; the mean, about 18910, is
+			// under 9.5 ×.
 			name: "one sample of ten far below the rest", goarch: "amd64",
 			edit: func(pass int, n string, s *sample) bool {
-				if pass == 3 && n == "BenchmarkNextBoundary/65536/Search" {
-					s.mbps = 100
+				if n == "BenchmarkNextBoundary/65536/Search" {
+					s.mbps = 21000
+					if pass == 3 {
+						s.mbps = 100
+					}
 				}
 				return true
 			},
