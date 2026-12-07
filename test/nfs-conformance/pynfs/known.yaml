@@ -348,14 +348,6 @@
   issue: '#7625'
   where: {minor: ["0"]}
   message: 'Read an access_write file should return NFS4_OK, instead got NFS4ERR_ACCESS'
-- test: OPEN2
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'OPEN creating a file with a size attribute leaves the size 0 where it must be 32.'
-  issue: '#6959'
-  where: {minor: ["0"]}
-  message: 'Checking attrs on creation: For size expected 32, got 0'
 - test: LOOK4
   status: fail
   fix: planned
@@ -1515,14 +1507,6 @@
   issue: '#7625'
   where: {option: [kerberos]}
   message: 'Read an access_write file should return NFS4_OK, instead got NFS4ERR_ACCESS'
-- test: OPEN2
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'OPEN creating a file with a size attribute leaves the size 0 where it must be 32.'
-  issue: '#6959'
-  where: {option: [kerberos]}
-  message: 'Checking attrs on creation: For size expected 32, got 0'
 - test: LOOK4
   status: fail
   fix: planned
