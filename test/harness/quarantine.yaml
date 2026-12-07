@@ -15,8 +15,6 @@
 - { suite: unit, test: TestBackChannelTwoRefusalsMakeItSilent, issue: "#7610", expires: 2026-12-31 }
 - { suite: unit, test: TestJournalCloseFencesThenDrains, issue: "#7602", expires: 2026-12-31 }
 - { suite: unit, test: TestServer, issue: "#7406", expires: 2026-12-31 }
-- { suite: cthon04, test: lock/tlocklfs, issue: "#7594", expires: 2026-12-31 }
-- { suite: cthon04, test: lock/tlock64, issue: "#7594", expires: 2026-12-31 }
 - { suite: cthon04, test: special/op_chmod, issue: "#7595", expires: 2026-12-31 }
 - { suite: journal-conformance, test: TestRFC1A_AnotherRetirementsDirectorySyncTakesTheOneShot, issue: "#7593", expires: 2026-12-19 }
 - { suite: pynfs, test: CSESS24, issue: "#7613", expires: 2026-12-31 }
