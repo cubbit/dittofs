@@ -1077,9 +1077,10 @@ func TestClientRefreshesAndReplays(t *testing.T) {
 	// Each call's bound on its answer runs on that clock too, so the clock
 	// moves only while no call holds a slot: a parked poll gives its slot
 	// back before it parks, but the poll refused 401, the refresh and the
-	// replay each hold one while they run, and a second moved past one that
-	// runs slow would answer it 503 for a bound it never reached. A call
-	// admitted between the check and the move loses at most one of its
+	// replay each hold one while they run, and seconds moved while one runs
+	// slow add up to its bound and answer it 503 though it never ran that
+	// long. A call admitted between the check and the move, or one whose
+	// slot is given back just before its answer, loses about one of its
 	// eight seconds.
 	var w waited
 	deadline := time.After(30 * time.Second)
