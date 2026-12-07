@@ -81,15 +81,6 @@ func (c *check) index(ns entity.NamespaceID, rows []Row) {
 	c.refs[ns] = refs
 }
 
-// indexSet is index over set, ns's installed records.
-func (c *check) indexSet(ns entity.NamespaceID, set map[slot]*entry) {
-	rows := make([]Row, 0, len(set))
-	for _, e := range set {
-		rows = append(rows, e.row)
-	}
-	c.index(ns, rows)
-}
-
 // toRead is the master keys a check reads the state of: the primary, and at
 // open every master key a record names, a destroyed record's kept ID
 // included, so a marking cut short under a key that is not the primary
@@ -114,7 +105,7 @@ func (c *check) toRead(atOpen bool) []string {
 }
 
 // stale reports whether a live record names a master key other than
-// primary that owned says this provider holds. c.mu must be held.
+// primary that owned says is the custody's. c.mu must be held.
 func (c *check) stale(primary []byte, owned func([]byte) bool) bool {
 	for _, refs := range c.refs {
 		for _, r := range refs {
@@ -126,23 +117,24 @@ func (c *check) stale(primary []byte, owned func([]byte) bool) bool {
 	return false
 }
 
-// set records st as id's last state read, and reports whether it starts a
-// marking: id read destroyed for the first time since it was last reported.
-func (c *check) set(id string, st masterState) bool {
+// set records st as id's last state read. Destroyed is final in this
+// process: once id has read destroyed, a later answer leaves it so, and a
+// marking under way goes on, since a server that purges a destroyed key then
+// answers it not found, which reads unavailable. A first destroyed answer
+// starts id's marking.
+func (c *check) set(id string, st masterState) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.states[id] == masterDestroyed {
+		return
+	}
 	c.states[id] = st
-	if st != masterDestroyed {
-		return false
+	if st == masterDestroyed {
+		c.marking[id] = struct{}{}
 	}
-	if _, done := c.destroyed[id]; done {
-		return false
-	}
-	c.marking[id] = struct{}{}
-	return true
 }
 
-// marking reports whether id is a master key whose marking is under way.
+// isMarking reports whether id is a master key whose marking is under way.
 func (c *check) isMarking(id []byte) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -159,21 +151,6 @@ func (p *Provider) markedUnderway(row Row) bool {
 	}
 	rec, err := decodeKeyRecord(row.Record)
 	return err == nil && len(rec.masterKeyID) > 0 && p.check.isMarking(rec.masterKeyID)
-}
-
-// ownsID reports whether masterKeyID names a master key this provider's
-// custody answers for: under a key file one it holds; under a key service
-// one qualified by the server it reaches. Another's key is never read, so
-// its answer never refuses a Pin or marks a record here.
-func (p *Provider) ownsID(masterKeyID []byte) bool {
-	if p.kf != nil {
-		return p.kf.holds(masterKeyID)
-	}
-	if ks, ok := p.custody.(*keyService); ok {
-		q, _, err := splitID(masterKeyID)
-		return err == nil && q == ks.conn.Load().qualifier
-	}
-	return true
 }
 
 // readState reads the state of the master key id names: an error only when
@@ -271,9 +248,10 @@ func (p *Provider) checkMasterKeys(ctx context.Context, atOpen bool) error {
 		p.log.WarnContext(ctx, "primary master key version read failed; nothing is re-wrapped, and it is read again at the next check", "err", perr)
 	}
 
-	var found []string
 	for _, id := range ids {
-		if !p.ownsID([]byte(id)) {
+		// A master key the custody does not own is never read, so its answer
+		// never refuses a Pin or marks a record; Status names it unavailable.
+		if !p.custody.owns([]byte(id)) {
 			continue
 		}
 		st, err := p.readState(ctx, []byte(id))
@@ -284,20 +262,33 @@ func (p *Provider) checkMasterKeys(ctx context.Context, atOpen bool) error {
 			p.log.WarnContext(ctx, "master key state read got no answer; its last state stays in force", "master_key", fmt.Sprintf("%x", id), "err", err)
 			continue
 		}
-		if c.set(id, st) {
-			found = append(found, id)
-		}
+		c.set(id, st)
 	}
 
 	if perr == nil && p.rotationNeeded != nil {
 		c.mu.Lock()
-		stale := c.stale(primary, p.ownsID)
+		stale := c.stale(primary, p.custody.owns)
 		c.mu.Unlock()
 		if stale {
 			p.rotationNeeded(bytes.Clone(primary))
 		}
 	}
-	for _, id := range found {
+	// Every marking under way is resumed, a cut one included, whatever this
+	// read answered.
+	//
+	// decision: across a restart, a marking cut short is resumed only while
+	// the server still answers its key destroyed. The process forgets which
+	// keys it read destroyed, and a key the server has since purged reads not
+	// found, unavailable; the only trace left is the master key ID the
+	// committed marks keep, and a data key destroyed on its own keeps the same
+	// ID, so a kept ID cannot tell a cut master-key marking from a single
+	// destroy. Until then, the namespaces the cut marking reached answer
+	// destroyed while the rest serve. Persist the keys read destroyed, a row
+	// per key, if a purge can come between a cut marking and the next start.
+	c.mu.Lock()
+	marking := slices.Sorted(maps.Keys(c.marking))
+	c.mu.Unlock()
+	for _, id := range marking {
 		if err := p.mark(ctx, id); err != nil {
 			p.log.ErrorContext(ctx, "destroyed master key's marking was cut short; Pins under it stay refused as unavailable and the next check resumes it", "master_key", fmt.Sprintf("%x", id), "err", err)
 		}
@@ -307,7 +298,8 @@ func (p *Provider) checkMasterKeys(ctx context.Context, atOpen bool) error {
 
 // learnMasterKeys loads every namespace of the configuration once and
 // indexes the master keys their records name, and learns from them whether
-// the configuration encrypts, for the escrow gate.
+// the configuration encrypts, for the escrow gate, by the rule every load
+// applies.
 //
 // ponytail: one Load per namespace of the configuration at every open. Index
 // the records by master key ID when an open over the namespaces shows the
@@ -323,27 +315,41 @@ func (p *Provider) learnMasterKeys(ctx context.Context) error {
 			return err
 		}
 		p.check.index(ns, rows)
-		if owned, err := p.ownsAny(ns, rows); err == nil && owned && slices.ContainsFunc(rows, func(r Row) bool { return encryptingKind(r.Kind) }) {
-			p.encrypting.Store(true)
-		}
+		p.noteEncrypting(rows)
 	}
 	return nil
 }
 
-// mark marks destroyed every key record of every namespace of the
-// configuration whose wrap names the master key id, one Update per
-// namespace, keeping id in the mark (RFC 16 §4.2), then reports it: Pin and
+// mark marks destroyed every key record of the configuration whose wrap
+// names the master key id, one Update per namespace whose records name it,
+// keeping id in the mark (RFC 16 §4.2), then reports it: Pin and
 // a marked record's Get turn from unavailable to destroyed, the notice names
 // every data key and chunking key marked under id, and Status names id. A
 // namespace holding a mark under id whose current export key still serves is
 // queued for Run's repair pass, which puts its keys object. A record already
 // destroyed is left as it is, so marking again writes nothing; an error leaves
 // id's marking under way, for the next check to resume.
+//
+// The namespaces are those the check's index says name id: the walk at New
+// indexed every namespace of the configuration, and every load and commit
+// since keeps it current.
+//
+// ponytail: each open marks again every master key a destroyed record's
+// kept ID still reads destroyed, so with k such keys an open makes one
+// Update, writing nothing, in each namespace naming one of them, and Run then
+// one write with no change each, about k × those namespaces calls. Persist
+// the keys whose marking completed, and skip them at open, when an open over
+// many destroyed master keys shows the cost.
 func (p *Provider) mark(ctx context.Context, id string) error {
-	nss, err := p.records.Namespaces(ctx, p.store)
-	if err != nil {
-		return fmt.Errorf("provider: list the namespaces of the configuration: %w", err)
+	var nss []entity.NamespaceID
+	p.check.mu.Lock()
+	for ns, refs := range p.check.refs {
+		if slices.ContainsFunc(refs, func(r masterRef) bool { return r.id == id }) {
+			nss = append(nss, ns)
+		}
 	}
+	p.check.mu.Unlock()
+	slices.SortFunc(nss, func(a, b entity.NamespaceID) int { return bytes.Compare(a[:], b[:]) })
 	var found []keys.MaterialID
 	var lagging []entity.NamespaceID
 	for _, ns := range nss {
@@ -425,10 +431,12 @@ func (p *Provider) mark(ctx context.Context, id string) error {
 
 // Run reads the master keys' primary version and states every check period,
 // 5 minutes, on Deps.After, until ctx ends, and runs the repair pass that
-// puts each namespace's keys object a destroy's marks left behind, retried
-// until it succeeds or ctx ends. It returns nil once ctx ends and every
-// repair pass it started has stopped. The content wiring runs one per
-// provider.
+// puts each namespace's keys object a destroy's marks left behind, tried
+// again each period until it succeeds. It returns nil once ctx ends and
+// every repair pass it started has stopped. The content wiring runs one per
+// provider, started before the provider serves: a destroy New finds only
+// queues its repair passes, and nothing puts those keys objects until Run
+// starts.
 func (p *Provider) Run(ctx context.Context) error {
 	var wg sync.WaitGroup
 	defer wg.Wait()
@@ -467,43 +475,35 @@ func (p *Provider) startRepairs(ctx context.Context, wg *sync.WaitGroup) {
 	}
 }
 
-// repair runs a write with no change on ns, which puts its committed records
-// over a bucket behind the key lock, until it succeeds, waiting the check
-// period between tries, or ctx ends, which leaves ns queued for the next
-// Run. A namespace whose current export key is destroyed is dropped: the
-// writer refuses it for good.
+// repair runs one write with no change on ns, which puts its committed
+// records over a bucket behind the key lock. A failure leaves ns queued, for
+// Run to start again at the next period. A namespace whose current export
+// key is destroyed is dropped: the writer refuses it for good.
 func (p *Provider) repair(ctx context.Context, ns entity.NamespaceID) {
+	err := p.write(ctx, ns, func([]Row) ([]Row, error) { return nil, nil })
 	c := &p.check
-	for {
-		err := p.write(ctx, ns, func([]Row) ([]Row, error) { return nil, nil })
-		if err == nil || errors.Is(err, keys.ErrMaterialDestroyed) {
-			if err != nil {
-				p.log.WarnContext(ctx, "keys object repair stopped: the namespace's current export key is destroyed", "namespace", ns.String(), "err", err)
-			}
-			c.mu.Lock()
-			delete(c.repairs, ns)
-			c.mu.Unlock()
-			return
-		}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch {
+	case err == nil:
+		delete(c.repairs, ns)
+	case errors.Is(err, keys.ErrMaterialDestroyed):
+		p.log.WarnContext(ctx, "keys object repair stopped: the namespace's current export key is destroyed", "namespace", ns.String(), "err", err)
+		delete(c.repairs, ns)
+	default:
 		if ctx.Err() == nil {
-			p.log.WarnContext(ctx, "keys object repair failed; trying again", "namespace", ns.String(), "after", checkPeriod, "err", err)
-			select {
-			case <-p.after(checkPeriod):
-				continue
-			case <-ctx.Done():
-			}
+			p.log.WarnContext(ctx, "keys object repair failed; it is tried again at the next check", "namespace", ns.String(), "err", err)
 		}
-		c.mu.Lock()
 		c.repairs[ns] = false
-		c.mu.Unlock()
-		return
 	}
 }
 
 // masterKeysStatus is Status's master keys: those it cannot use, and those
-// found destroyed, each sorted. A failed primary-version read names the last
-// primary read, or, before any answered, every owned master key a live
-// record names.
+// found destroyed, each sorted, a key in one list never in the other. A key
+// it cannot use is one read unavailable, one whose marking is under way, one
+// a live record names that the custody does not own, which is never read,
+// and, after a failed primary-version read, the last primary read or, before
+// any answered, every owned master key a live record names.
 func (p *Provider) masterKeysStatus() (unavailable, destroyed [][]byte) {
 	c := &p.check
 	c.mu.Lock()
@@ -515,10 +515,17 @@ func (p *Provider) masterKeysStatus() (unavailable, destroyed [][]byte) {
 		} else {
 			for _, refs := range c.refs {
 				for _, r := range refs {
-					if r.state != stateDestroyed && p.ownsID([]byte(r.id)) {
+					if r.state != stateDestroyed && p.custody.owns([]byte(r.id)) {
 						un[r.id] = struct{}{}
 					}
 				}
+			}
+		}
+	}
+	for _, refs := range c.refs {
+		for _, r := range refs {
+			if r.state != stateDestroyed && !p.custody.owns([]byte(r.id)) {
+				un[r.id] = struct{}{}
 			}
 		}
 	}
@@ -529,6 +536,9 @@ func (p *Provider) masterKeysStatus() (unavailable, destroyed [][]byte) {
 	}
 	for id := range c.marking {
 		un[id] = struct{}{}
+	}
+	for id := range c.destroyed {
+		delete(un, id)
 	}
 	for _, id := range slices.Sorted(maps.Keys(un)) {
 		unavailable = append(unavailable, []byte(id))

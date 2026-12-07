@@ -431,8 +431,8 @@ func silentEndpoint(t *testing.T) string {
 }
 
 // A state read of an ID another server qualifies is not sent: the same UID
-// there may name another key. It gets no answer, neither unavailable nor
-// destroyed, and names both qualifiers.
+// there may name another key. It is unavailable, never destroyed, and names
+// both qualifiers.
 func TestStateOfAForeignQualifier(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -441,8 +441,8 @@ func TestStateOfAForeignQualifier(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = ks.state(context.Background(), []byte("old-kms:5696/3"))
-	if err == nil || errors.Is(err, keys.ErrMaterialUnavailable) || errors.Is(err, keys.ErrMaterialDestroyed) {
-		t.Fatalf("state of another server's ID = %v, want an error wrapping neither sentinel", err)
+	if !isOnly(err, keys.ErrMaterialUnavailable) {
+		t.Fatalf("state of another server's ID = %v, want ErrMaterialUnavailable, never destroyed", err)
 	}
 	if msg := err.Error(); !strings.Contains(msg, "old-kms:5696") || strings.Contains(msg, "dial") {
 		t.Errorf("state of another server's ID = %q, want it refused before any dial, naming old-kms:5696", msg)

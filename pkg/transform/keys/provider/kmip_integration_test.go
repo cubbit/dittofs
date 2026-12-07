@@ -621,8 +621,8 @@ func TestKMIPOpenFailures(t *testing.T) {
 		t.Helper()
 		_, err := New(ctx, Config{KMIP: cfg}, Deps{Store: testStore, KeysObjects: newBuckets().objects, Records: records, Rand: rand.Reader, Now: now})
 		seen = append(seen, err)
-		if err == nil || errors.Is(err, tkeys.ErrMaterialDestroyed) {
-			t.Errorf("New with the master key's state unreadable = %v, want an error and not ErrMaterialDestroyed", err)
+		if err == nil || errors.Is(err, tkeys.ErrMaterialDestroyed) || !strings.Contains(err.Error(), "read the state of master key") {
+			t.Errorf("New with the master key's state unreadable = %v, want the state read's error, not ErrMaterialDestroyed", err)
 		}
 	}
 	opens := func(t *testing.T, p *Provider, ns entity.NamespaceID) {

@@ -34,6 +34,10 @@ type custody interface {
 	// when the read gets no answer, so the caller keeps the state it last
 	// read.
 	state(ctx context.Context, masterKeyID []byte) error
+	// owns reports whether masterKeyID names a master key of this custody,
+	// one it unwraps and reads the state of: every decision on whose key a
+	// record is, a rotation's, the check's and Status's, asks it.
+	owns(masterKeyID []byte) bool
 }
 
 // fileCustody is the key-file custody: the master keys read from the store
@@ -105,6 +109,9 @@ func (*fileCustody) kind() byte { return kindKeyFile }
 func (k *fileCustody) primary(context.Context) ([]byte, error) {
 	return bytes.Clone(k.current().id[:]), nil
 }
+
+// owns reports whether masterKeyID names a key a held key file holds.
+func (k *fileCustody) owns(masterKeyID []byte) bool { return k.holds(masterKeyID) }
 
 // state is nil for a master key the custody holds, which is active while the
 // provider holds it, and unavailable for any other ID.

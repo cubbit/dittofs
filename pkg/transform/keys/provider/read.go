@@ -119,7 +119,7 @@ func (p *Provider) Current(ctx context.Context, ns entity.NamespaceID, kind stri
 		p.missUnlessCancelled(ctx, keys.MaterialID{Namespace: ns})
 		return keys.MaterialID{}, err
 	}
-	cur, err := p.currentOf(ns, set, kind)
+	cur, err := p.servedCurrent(ns, set, kind)
 	if err != nil {
 		return keys.MaterialID{}, err
 	}
@@ -127,7 +127,7 @@ func (p *Provider) Current(ctx context.Context, ns entity.NamespaceID, kind stri
 		if set, err = p.load(ctx, ns); err != nil {
 			return keys.MaterialID{}, err
 		}
-		if cur, err = p.currentOf(ns, set, kind); err != nil {
+		if cur, err = p.servedCurrent(ns, set, kind); err != nil {
 			return keys.MaterialID{}, err
 		}
 	}
@@ -148,10 +148,10 @@ func (p *Provider) Current(ctx context.Context, ns entity.NamespaceID, kind stri
 	return keys.MaterialID{Namespace: ns, Kind: kind, ID: cur.row.ID, Fingerprint: fp}, nil
 }
 
-// currentOf is currentOf's answer, with a kind whose current record is
+// servedCurrent is currentOf's answer, with a kind whose current record is
 // destroyed under a master key whose marking is under way answered
 // unavailable, so no destroyed answer outruns the marking.
-func (p *Provider) currentOf(ns entity.NamespaceID, set map[slot]*entry, kind string) (*entry, error) {
+func (p *Provider) servedCurrent(ns entity.NamespaceID, set map[slot]*entry, kind string) (*entry, error) {
 	cur, err := currentOf(ns, set, kind)
 	if errors.Is(err, keys.ErrMaterialDestroyed) {
 		for s, e := range set {
@@ -310,7 +310,7 @@ func (p *Provider) load(ctx context.Context, ns entity.NamespaceID) (map[slot]*e
 		if p.cache.epochs[ns] == epoch {
 			set := newSet(rows, p.cache.sets[ns])
 			p.cache.sets[ns] = set
-			p.noteEncrypting(set)
+			p.noteEncrypting(rows)
 			p.check.index(ns, rows)
 			p.cache.mu.Unlock()
 			return set, nil
@@ -416,9 +416,14 @@ func (p *Provider) commit(ctx context.Context, ns entity.NamespaceID, fn func(se
 		}
 		return err
 	}
-	p.cache.sets[ns] = newSet(append(seen[:len(seen):len(seen)], out...), p.cache.sets[ns])
-	p.noteEncrypting(p.cache.sets[ns])
-	p.check.indexSet(ns, p.cache.sets[ns])
+	set := newSet(append(seen[:len(seen):len(seen)], out...), p.cache.sets[ns])
+	p.cache.sets[ns] = set
+	rows := make([]Row, 0, len(set))
+	for _, e := range set {
+		rows = append(rows, e.row)
+	}
+	p.noteEncrypting(rows)
+	p.check.index(ns, rows)
 	return nil
 }
 
@@ -628,18 +633,50 @@ func encryptingKind(kind string) bool {
 }
 
 // noteEncrypting records that a namespace of the configuration encrypts once
-// set, one namespace's records, holds a data or chunking key.
-//
-// The check at New learns it too, from its walk of every namespace of the
-// configuration, so a fresh provider gates its first wrap as one that has
+// rows, one namespace's records, show it does, by encryptsRows. Every load
+// and commit applies it, and so does the check at New to every namespace of
+// the configuration, so a fresh provider gates its first wrap as one that has
 // opened every namespace.
 //
 // decision: the latch, Provider.encrypting, is per process, sticky and never
 // persisted: a namespace's first data key committed by another provider after
 // this one's walk is learned here only once its records are loaded. It holds
 // while one provider serves one configuration.
-func (p *Provider) noteEncrypting(set map[slot]*entry) {
-	if encrypts(set) {
+func (p *Provider) noteEncrypting(rows []Row) {
+	if p.encryptsRows(rows) {
 		p.encrypting.Store(true)
 	}
+}
+
+// encryptsRows reports whether rows, one namespace's records, are an
+// encrypting namespace of this configuration: they hold a data or chunking
+// key, in any state, and are not wholly another custody's, every record that
+// holds a wrap naming a master key the custody does not own. A record that
+// does not decode, or a namespace whose every wrap is destroyed, counts as
+// this configuration's, so the escrow gate fails closed.
+//
+// decision: another configuration's deleted namespace, which the listing
+// reaches until its drain, shuts no gate here, so its data keys do not hold a
+// non-encrypting configuration's key file to an escrow pass. Count it too if
+// a namespace's records can name only another custody's keys while being
+// this configuration's.
+func (p *Provider) encryptsRows(rows []Row) bool {
+	if !slices.ContainsFunc(rows, func(r Row) bool { return encryptingKind(r.Kind) }) {
+		return false
+	}
+	wrapped := false
+	for _, row := range rows {
+		rec, err := decodeKeyRecord(row.Record)
+		if err != nil {
+			return true
+		}
+		if row.State == stateDestroyed || len(rec.masterKeyID) == 0 {
+			continue
+		}
+		if p.custody.owns(rec.masterKeyID) {
+			return true
+		}
+		wrapped = true
+	}
+	return !wrapped
 }

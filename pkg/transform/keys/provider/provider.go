@@ -290,7 +290,7 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Provider, error) {
 }
 
 // openProvider is New, its custody wrapped by wrap, when set, before the check
-// at open.
+// at open. New passes a nil wrap; only the tests' hook sets one.
 func openProvider(ctx context.Context, cfg Config, deps Deps, wrap func(custody) custody) (*Provider, error) {
 	if err := ValidateConfig(cfg); err != nil {
 		return nil, err
