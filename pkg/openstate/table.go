@@ -300,7 +300,8 @@ func (t *Table) Recovery() Recovery { return recovery{t} }
 // plus the running sweep's time late, since until its expiry the client's
 // opens refuse conflicting ones; under leases ending a moment apart the timer
 // then sweeps once per expiryGrain, each sweep and each wait scanning every
-// lease. Replace it with the deadline heap, one (kind, ref, generation) entry
+// lease, and a client whose expiry keeps failing is retried at each of those
+// sweeps. Replace it with the deadline heap, one (kind, ref, generation) entry
 // per deadline, which drops both scans, when a profile shows the sweep or a
 // deadline must fire on the instant.
 const SweepEvery = 10 * time.Second
