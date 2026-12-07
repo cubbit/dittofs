@@ -570,19 +570,26 @@ suites:
     tier: pr
   e2e:
     format: go-json
-    cmd: go test -tags=e2e -timeout=30m ./test/e2e/...
+    # The restart rows run in options of their own: each restarts the server under kernel clients,
+    # the NFSv4 ones waiting out a grace of at least the 90 s lease, which would crowd the cell's
+    # 30 minutes.
+    cmd: go test -tags=e2e -skip Restart -timeout=30m ./test/e2e/...
     env:
       DITTOFS_E2E_REQUIRE_NLM: "1"
       DITTOFS_E2E_REQUIRE_KERBEROS: "1"
       # decision: no DITTOFS_E2E_NIGHTLY yet. The two dedup tests it turns on fail in their
       # setup, so it comes back, under nightly, with their fix or their known-failure entries.
-    needs: [linux, root, nfs-client, smb-client, nfs4-acl-tools, "service:localstack"]
+    needs: [linux, root, nfs-client, smb-client, nfs4-acl-tools, tcpdump, tshark, "service:localstack"]
     # decision: non-blocking on pull requests only, so a failure from outside the code, such as a
     # change to the machine it runs on, can't hold every merge while it's fixed; after a merge and
     # nightly it blocks, so a red e2e makes develop red and posts. Drop this after a week with no
     # e2e failure on develop.
     blocking: { pr: false }
     options:
+      # A kernel client's tar across a restart that drains the node (RFC 20 §7.5's drain, after
+      # every merge), and the recoveries of NFSv4.1 and NFSv4.0 clients holding locks across one.
+      restart-drain: { cmd: "go test -tags=e2e -run ^TestNFSRestartDrain -timeout=15m ./test/e2e/", tier: merge }
+      restart: { cmd: "go test -tags=e2e -run Restart -skip ^TestNFSRestartDrain -timeout=30m ./test/e2e/", tier: nightly }
       stress: { cmd: "go test -tags=e2e,stress -run ^TestStress -timeout=30m ./test/e2e/", tier: nightly }
       # The stress scenarios of test/stress through NFSv4.1 and NFSv3 kernel mounts, a restart
       # of the server among them, in a cell of their own. The timeout is a generous first guess,
