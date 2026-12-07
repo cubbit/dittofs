@@ -30,42 +30,51 @@ for i in 1 2 3 4 5 6 7 8 9 10; do
 done
 cat "$out/speed.txt"
 
-# decision: the record is what go test heads its output with (goos, goarch, cpu), the commit in
-# dt's own summary, and meta.txt: the toolchain, the kernel, the memory, the GOMAXPROCS in effect,
-# the CPU, the SIMD extensions lukechampine.com/blake3/guts dispatches on, and that module's
-# version. guts picks AVX-512 (avx512f with avx512vl), else AVX2, else SSE4.1 (sse4_1 with ssse3)
-# on amd64, and runs its NEON assembly on every arm64 CPU. No device, filesystem or mount option
-# is recorded: the inputs are built in memory before the timer starts and nothing measured touches
-# a device. Withdraw that exemption if a carver benchmark ever reads a file.
-{
+# decision: the record is what go test heads its output with (goos, goarch, cpu) and meta.txt:
+# the commit, since a hand run has no dt summary to hold it, the toolchain, the kernel, the
+# memory, the GOMAXPROCS in effect, the CPU, the SIMD extensions lukechampine.com/blake3/guts
+# dispatches on, and that module's version. guts picks AVX-512 (avx512f with avx512vl), else
+# AVX2, else SSE4.1 (sse4_1 with ssse3) on amd64, and runs its NEON assembly on every arm64 CPU.
+# No device, filesystem or mount option is recorded: the inputs are built in memory before the
+# timer starts and nothing measured touches a device. Withdraw that exemption if a carver
+# benchmark ever reads a file.
+# Any command that fails fails the script, so a run never stands on a partial record.
+(
+	set -e
+	commit=$(git rev-parse HEAD)
+	echo "commit: $commit"
 	go version
 	uname -srm
-	case $(uname -s) in
-	Linux)
+	case $(uname -s)/$(uname -m) in
+	Linux/*)
 		grep -m1 '^MemTotal' /proc/meminfo
-		echo "cpu: $(grep -m1 '^model name' /proc/cpuinfo | sed 's/^[^:]*: //')"
-		flags=$(grep -m1 -E '^(flags|Features)' /proc/cpuinfo | sed 's/^[^:]*://')
+		cpu=$(lscpu | sed -n 's/^Model name: *//p')
+		test -n "$cpu"
+		echo "cpu: $cpu"
 		;;
-	Darwin)
-		echo "MemTotal: $(sysctl -n hw.memsize) B"
-		echo "cpu: $(sysctl -n machdep.cpu.brand_string)"
-		flags=$(sysctl -n machdep.cpu.features machdep.cpu.leaf7_features 2>/dev/null | tr 'A-Z.' 'a-z_')
+	Darwin/*)
+		mem=$(sysctl -n hw.memsize)
+		cpu=$(sysctl -n machdep.cpu.brand_string)
+		echo "MemTotal: $mem B"
+		echo "cpu: $cpu"
 		;;
 	*)
-		flags=
+		echo "bench.sh: no record of the box for $(uname -s)" >&2
+		exit 1
 		;;
 	esac
 	echo "GOMAXPROCS: 1 (go test -cpu=1)"
-	case $(uname -m) in
-	x86_64 | amd64)
+	case $(uname -s)/$(uname -m) in
+	Linux/x86_64)
+		flags=$(grep -m1 '^flags' /proc/cpuinfo)
 		simd=
 		for f in avx512f avx512vl avx2 sse4_1 ssse3; do
-			case " $flags " in *" $f "*) simd="$simd $f" ;; esac
+			case "$flags " in *" $f "*) simd="$simd $f" ;; esac
 		done
 		echo "simd:${simd:- none}"
 		;;
-	arm64 | aarch64) echo "simd: neon (guts' arm64 assembly, on every arm64 CPU)" ;;
-	*) echo "simd: none (guts' generic Go)" ;;
+	*/arm64 | */aarch64) echo "simd: neon (guts' arm64 assembly, on every arm64 CPU)" ;;
+	*) echo "simd: not recorded on $(uname -m)" ;;
 	esac
 	go list -m lukechampine.com/blake3
-} > "$out/meta.txt"
+) > "$out/meta.txt"
