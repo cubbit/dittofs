@@ -21,9 +21,16 @@ type Settings struct {
 	OffloadRetryMax         time.Duration // offload.retry_max: its cap
 	OffloadRetryMaxPressure time.Duration // offload.retry_max_pressure: its cap under capacity pressure
 	RemovalRescan           time.Duration // removal.rescan: how often each served shard's unfinished removals are read again
-	RepackThreshold         float64       // eviction.repack_threshold: the unreclaimed fraction of a journal's capacity that requests a repack
-	EvictionTarget          float64       // the eviction occupancy target: the fraction of a journal's maximum footprint eviction frees down to
-	FillLowWater            float64       // the fill low-water mark: the free fraction of a journal's maximum footprint below which a demanded extent is not filled
+	// decision: RepackThreshold and EvictionTarget are validated but read by
+	// nothing yet: their reader is the eviction loop, which comes with
+	// offload, and until then a journal repacks only when a write is refused
+	// (relieve). A loop of its own for repack alone would need settling what
+	// capacity means for an unbounded journal and when to stop repacking
+	// bytes a repack cannot free. Wire it ahead of offload if refusals are
+	// seen spending repack time on the write path.
+	RepackThreshold float64 // eviction.repack_threshold: the unreclaimed fraction of a journal's capacity that requests a repack
+	EvictionTarget  float64 // the eviction occupancy target: the fraction of a journal's maximum footprint eviction frees down to
+	FillLowWater    float64 // the fill low-water mark: the free fraction of a journal's maximum footprint below which a demanded extent is not filled
 }
 
 // Share is one share's storage binding, as Start and Bind take it.

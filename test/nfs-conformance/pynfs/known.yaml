@@ -126,34 +126,30 @@
   where: {minor: ["2"]}
 - test: RPLY8
   status: fail
-  fix: planned
-  category: bug
-  reason: 'A replayed LOCKU answers NFS4ERR_BAD_STATEID where a replay must return the first result or NFS4ERR_EXPIRED.'
-  issue: '#7620'
+  fix: wontfix
+  category: proto
+  reason: 'No courtesy clients: RFC 21 §13, Tests expected to fail, the courtesy-client row (§5.1).'
   where: {minor: ["0"]}
   message: 'Call to be replayed should return NFS4_OK or NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
 - test: RPLY10
   status: fail
-  fix: planned
-  category: bug
-  reason: 'A replayed CLOSE answers NFS4ERR_BAD_STATEID where a replay must return the first result or NFS4ERR_EXPIRED.'
-  issue: '#7620'
+  fix: wontfix
+  category: proto
+  reason: 'No courtesy clients: RFC 21 §13, Tests expected to fail, the courtesy-client row (§5.1).'
   where: {minor: ["0"]}
   message: 'Call to be replayed should return NFS4_OK or NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
 - test: WRT2
   status: fail
-  fix: planned
-  category: bug
-  reason: 'A WRITE under the all-ones special stateid answers NFS4ERR_BAD_STATEID, not NFS4_OK.'
-  issue: '#7623'
+  fix: wontfix
+  category: proto
+  reason: 'The all-ones stateid is refused where data changes: RFC 21 §13, Tests expected to fail, the WRT2 row (§5.2, against RFC 8881 §8.2.3).'
   where: {minor: ["0"]}
   message: 'WRITE with stateid=ones and DATA_SYNC4 should return NFS4_OK, instead got NFS4ERR_BAD_STATEID'
 - test: WRT11
   status: fail
-  fix: planned
-  category: bug
-  reason: 'A WRITE under a stale stateid answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_STALE_STATEID.'
-  issue: '#7623'
+  fix: wontfix
+  category: proto
+  reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {minor: ["0"]}
   message: 'WRITE with stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
 - test: WRT1
@@ -190,10 +186,9 @@
   message: 'SETCLIENTID with same nfs_client_id.id should return NFS4_OK, instead got NFS4ERR_CLID_INUSE'
 - test: CID1
   status: fail
-  fix: planned
-  category: bug
-  reason: 'A stateid held before SETCLIENTID_CONFIRM purged the old client answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_EXPIRED.'
-  issue: '#7624'
+  fix: wontfix
+  category: proto
+  reason: 'NFS4ERR_EXPIRED is never answered: RFC 21 §13, Tests expected to fail, the NFS4ERR_EXPIRED row (§5.1).'
   where: {minor: ["0"]}
   message: 'Trying to use old stateid after SETCLIENTID_CONFIRM purges state should return NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
 - test: SATT4
@@ -238,10 +233,9 @@
   message: 'SECINFO with cfh a file should return NFS4ERR_NOTDIR, instead got NFS4_OK'
 - test: RENEW3
   status: fail
-  fix: planned
-  category: bug
-  reason: 'RENEW with an expired lease answers NFS4ERR_STALE_CLIENTID where it must answer NFS4ERR_EXPIRED.'
-  issue: '#7624'
+  fix: wontfix
+  category: proto
+  reason: 'NFS4ERR_EXPIRED is never answered: RFC 21 §13, Tests expected to fail, the NFS4ERR_EXPIRED row (§5.1).'
   where: {minor: ["0"]}
   message: 'RENEW with expired lease should return NFS4ERR_EXPIRED, instead got NFS4ERR_STALE_CLIENTID'
 - test: RNM19
@@ -270,10 +264,9 @@
   message: 'RENAME of file into its hard link should do nothing, but cinfo was changed'
 - test: RD10
   status: fail
-  fix: planned
-  category: bug
-  reason: 'A READ under a stale stateid answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_STALE_STATEID.'
-  issue: '#7623'
+  fix: wontfix
+  category: proto
+  reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {minor: ["0"]}
   message: 'READ with stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
 - test: PUTFH2
@@ -286,10 +279,9 @@
   message: 'PUTFH with bad filehandle=''abc'' should return NFS4ERR_BADHANDLE, instead got NFS4_OK'
 - test: OPDG6
   status: fail
-  fix: planned
-  category: bug
-  reason: 'OPENDOWNGRADE under a stale stateid answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_STALE_STATEID.'
-  issue: '#7623'
+  fix: wontfix
+  category: proto
+  reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {minor: ["0"]}
   message: 'OPENDOWNGRADE with stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
 - test: OPDG3
@@ -310,10 +302,9 @@
   message: 'OPENDOWNGRADE to never opened mode should return NFS4ERR_INVAL, instead got NFS4_OK'
 - test: OPCF6
   status: fail
-  fix: planned
-  category: bug
-  reason: 'OPEN_CONFIRM under a stale state answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_STALE_STATEID.'
-  issue: '#7623'
+  fix: wontfix
+  category: proto
+  reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {minor: ["0"]}
   message: 'OPEN_CONFIRM with a stale state should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
 - test: OPEN23b
@@ -342,10 +333,9 @@
   message: 'LOOKUP with very long component should return NFS4ERR_NAMETOOLONG, instead got NFS4ERR_NOENT'
 - test: LKU10
   status: fail
-  fix: planned
-  category: bug
-  reason: 'A LOCKU after the lease timed out answers NFS4ERR_BAD_STATEID where it may answer NFS4ERR_EXPIRED or NFS4_OK.'
-  issue: '#7624'
+  fix: wontfix
+  category: proto
+  reason: 'NFS4ERR_EXPIRED is never answered: RFC 21 §13, Tests expected to fail, the NFS4ERR_EXPIRED row (§5.1).'
   where: {minor: ["0"]}
   message: 'Try to unlock file after timed out should return NFS4ERR_EXPIRED or NFS4_OK, instead got NFS4ERR_BAD_STATEID'
 - test: LOCK24
@@ -366,26 +356,23 @@
   message: 'Creation of dir named ''b''CR14-1''/foo'' should return NFS4ERR_BADNAME or NFS4ERR_BADCHAR, instead got NFS4ERR_INVAL'
 - test: CLOSE9
   status: fail
-  fix: planned
-  category: bug
-  reason: 'CLOSE after the lease timed out with a lock held answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_EXPIRED.'
-  issue: '#7624'
+  fix: wontfix
+  category: proto
+  reason: 'NFS4ERR_EXPIRED is never answered: RFC 21 §13, Tests expected to fail, the NFS4ERR_EXPIRED row (§5.1).'
   where: {minor: ["0"]}
   message: 'CLOSE after lease timeout with lock held should return NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
 - test: CLOSE8
   status: fail
-  fix: planned
-  category: bug
-  reason: 'CLOSE after the lease timed out answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_EXPIRED.'
-  issue: '#7624'
+  fix: wontfix
+  category: proto
+  reason: 'NFS4ERR_EXPIRED is never answered: RFC 21 §13, Tests expected to fail, the NFS4ERR_EXPIRED row (§5.1).'
   where: {minor: ["0"]}
   message: 'CLOSE after lease timeout should return NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
 - test: CLOSE6
   status: fail
-  fix: planned
-  category: bug
-  reason: 'CLOSE under a stale stateid answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_STALE_STATEID.'
-  issue: '#7623'
+  fix: wontfix
+  category: proto
+  reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {minor: ["0"]}
   message: 'CLOSE with a stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
 - test: SEQ6
@@ -1206,34 +1193,30 @@
 # nodes: --maketree makes it as the client, which is not root over krb5.
 - test: RPLY8
   status: fail
-  fix: planned
-  category: bug
-  reason: 'A replayed LOCKU answers NFS4ERR_BAD_STATEID where a replay must return the first result or NFS4ERR_EXPIRED.'
-  issue: '#7620'
+  fix: wontfix
+  category: proto
+  reason: 'No courtesy clients: RFC 21 §13, Tests expected to fail, the courtesy-client row (§5.1).'
   where: {option: [kerberos]}
   message: 'Call to be replayed should return NFS4_OK or NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
 - test: RPLY10
   status: fail
-  fix: planned
-  category: bug
-  reason: 'A replayed CLOSE answers NFS4ERR_BAD_STATEID where a replay must return the first result or NFS4ERR_EXPIRED.'
-  issue: '#7620'
+  fix: wontfix
+  category: proto
+  reason: 'No courtesy clients: RFC 21 §13, Tests expected to fail, the courtesy-client row (§5.1).'
   where: {option: [kerberos]}
   message: 'Call to be replayed should return NFS4_OK or NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
 - test: WRT2
   status: fail
-  fix: planned
-  category: bug
-  reason: 'A WRITE under the all-ones special stateid answers NFS4ERR_BAD_STATEID, not NFS4_OK.'
-  issue: '#7623'
+  fix: wontfix
+  category: proto
+  reason: 'The all-ones stateid is refused where data changes: RFC 21 §13, Tests expected to fail, the WRT2 row (§5.2, against RFC 8881 §8.2.3).'
   where: {option: [kerberos]}
   message: 'WRITE with stateid=ones and DATA_SYNC4 should return NFS4_OK, instead got NFS4ERR_BAD_STATEID'
 - test: WRT11
   status: fail
-  fix: planned
-  category: bug
-  reason: 'A WRITE under a stale stateid answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_STALE_STATEID.'
-  issue: '#7623'
+  fix: wontfix
+  category: proto
+  reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {option: [kerberos]}
   message: 'WRITE with stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
 - test: WRT1
@@ -1270,10 +1253,9 @@
   message: 'SETCLIENTID with same nfs_client_id.id should return NFS4_OK, instead got NFS4ERR_CLID_INUSE'
 - test: CID1
   status: fail
-  fix: planned
-  category: bug
-  reason: 'A stateid held before SETCLIENTID_CONFIRM purged the old client answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_EXPIRED.'
-  issue: '#7624'
+  fix: wontfix
+  category: proto
+  reason: 'NFS4ERR_EXPIRED is never answered: RFC 21 §13, Tests expected to fail, the NFS4ERR_EXPIRED row (§5.1).'
   where: {option: [kerberos]}
   message: 'Trying to use old stateid after SETCLIENTID_CONFIRM purges state should return NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
 - test: SATT4
@@ -1325,10 +1307,9 @@
   message: 'SECINFO with cfh a file should return NFS4ERR_NOTDIR, instead got NFS4_OK'
 - test: RENEW3
   status: fail
-  fix: planned
-  category: bug
-  reason: 'RENEW with an expired lease answers NFS4ERR_STALE_CLIENTID where it must answer NFS4ERR_EXPIRED.'
-  issue: '#7624'
+  fix: wontfix
+  category: proto
+  reason: 'NFS4ERR_EXPIRED is never answered: RFC 21 §13, Tests expected to fail, the NFS4ERR_EXPIRED row (§5.1).'
   where: {option: [kerberos]}
   message: 'RENEW with expired lease should return NFS4ERR_EXPIRED, instead got NFS4ERR_STALE_CLIENTID'
 - test: RNM19
@@ -1357,10 +1338,9 @@
   message: 'RENAME of file into its hard link should do nothing, but cinfo was changed'
 - test: RD10
   status: fail
-  fix: planned
-  category: bug
-  reason: 'A READ under a stale stateid answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_STALE_STATEID.'
-  issue: '#7623'
+  fix: wontfix
+  category: proto
+  reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {option: [kerberos]}
   message: 'READ with stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
 - test: PUTFH2
@@ -1373,10 +1353,9 @@
   message: 'PUTFH with bad filehandle=''abc'' should return NFS4ERR_BADHANDLE, instead got NFS4_OK'
 - test: OPDG6
   status: fail
-  fix: planned
-  category: bug
-  reason: 'OPENDOWNGRADE under a stale stateid answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_STALE_STATEID.'
-  issue: '#7623'
+  fix: wontfix
+  category: proto
+  reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {option: [kerberos]}
   message: 'OPENDOWNGRADE with stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
 - test: OPDG3
@@ -1397,10 +1376,9 @@
   message: 'OPENDOWNGRADE to never opened mode should return NFS4ERR_INVAL, instead got NFS4_OK'
 - test: OPCF6
   status: fail
-  fix: planned
-  category: bug
-  reason: 'OPEN_CONFIRM under a stale state answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_STALE_STATEID.'
-  issue: '#7623'
+  fix: wontfix
+  category: proto
+  reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {option: [kerberos]}
   message: 'OPEN_CONFIRM with a stale state should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
 - test: OPEN23b
@@ -1443,10 +1421,9 @@
   message: 'LOOKUP of /b''export/tree/block'' should return NFS4_OK, instead got NFS4ERR_NOENT'
 - test: LKU10
   status: fail
-  fix: planned
-  category: bug
-  reason: 'A LOCKU after the lease timed out answers NFS4ERR_BAD_STATEID where it may answer NFS4ERR_EXPIRED or NFS4_OK.'
-  issue: '#7624'
+  fix: wontfix
+  category: proto
+  reason: 'NFS4ERR_EXPIRED is never answered: RFC 21 §13, Tests expected to fail, the NFS4ERR_EXPIRED row (§5.1).'
   where: {option: [kerberos]}
   message: 'Try to unlock file after timed out should return NFS4ERR_EXPIRED or NFS4_OK, instead got NFS4ERR_BAD_STATEID'
 - test: LOCK24
@@ -1467,26 +1444,23 @@
   message: 'Creation of dir named ''b''CR14-1''/foo'' should return NFS4ERR_BADNAME or NFS4ERR_BADCHAR, instead got NFS4ERR_INVAL'
 - test: CLOSE9
   status: fail
-  fix: planned
-  category: bug
-  reason: 'CLOSE after the lease timed out with a lock held answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_EXPIRED.'
-  issue: '#7624'
+  fix: wontfix
+  category: proto
+  reason: 'NFS4ERR_EXPIRED is never answered: RFC 21 §13, Tests expected to fail, the NFS4ERR_EXPIRED row (§5.1).'
   where: {option: [kerberos]}
   message: 'CLOSE after lease timeout with lock held should return NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
 - test: CLOSE8
   status: fail
-  fix: planned
-  category: bug
-  reason: 'CLOSE after the lease timed out answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_EXPIRED.'
-  issue: '#7624'
+  fix: wontfix
+  category: proto
+  reason: 'NFS4ERR_EXPIRED is never answered: RFC 21 §13, Tests expected to fail, the NFS4ERR_EXPIRED row (§5.1).'
   where: {option: [kerberos]}
   message: 'CLOSE after lease timeout should return NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
 - test: CLOSE6
   status: fail
-  fix: planned
-  category: bug
-  reason: 'CLOSE under a stale stateid answers NFS4ERR_BAD_STATEID where it must answer NFS4ERR_STALE_STATEID.'
-  issue: '#7623'
+  fix: wontfix
+  category: proto
+  reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {option: [kerberos]}
   message: 'CLOSE with a stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
 - test: WRT6c
