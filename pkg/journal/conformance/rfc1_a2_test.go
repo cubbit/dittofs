@@ -282,9 +282,19 @@ func TestRFC1A_CrashAfterARemovalRecordCarriedToItsCopy(t *testing.T) {
 	// leaves between releasing its selection's claim and its own retire;
 	// the pass then answers that refusal with nothing freed and the
 	// worker's retirement takes the source instead (the pass's refused
-	// hand-over decision). Either way the unlink comes after the copy is
-	// durable, so the row waits for the source's removal to be durable,
-	// whichever retirement made it, before it crashes.
+	// hand-over decision). That claim of the worker's only requeues an
+	// offer younger than one of its ticks, so its hand-over comes on a later
+	// tick of its real-time ticker, up to two ticks on. Either way the
+	// unlink comes after the copy is durable, so the row polls for the
+	// source's removal to be durable, whichever retirement made it, before
+	// it crashes.
+	//
+	// decision: the backstop is callWait, not backgroundWait, because the
+	// worker's ticker runs in real time and no clock the fixture advances
+	// moves it: two ticks and the unlink's directory sync must fit inside the
+	// bound on a loaded machine. Overturned once the fixture can hold the
+	// retirement worker off, when the pass is the only retirer and the row
+	// can again require the retirement in its own run.
 	freed, err := f.J.Repack(t.Context(), journaltest.FixtureMaxBytes, journal.RepackScope{Segments: []journal.SegmentID{seg}})
 	stub(t, "Repack", err)
 	if err != nil {
@@ -293,10 +303,15 @@ func TestRFC1A_CrashAfterARemovalRecordCarriedToItsCopy(t *testing.T) {
 	if freed < 0 {
 		t.Fatalf("the pass over the truncation's segment freed %d bytes, want none or more", freed)
 	}
-	eventually(t, "the truncation's source was not durably retired after the pass that carried its record", func() bool {
+	gone := func() bool {
 		_, err := f.Seam.Durable(segmentName(seg))
 		return retired(f, seg) && errors.Is(err, fs.ErrNotExist)
-	})
+	}
+	for deadline := time.Now().Add(callWait); !gone(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the truncation's source was not durably retired within %v of the pass that carried its record (freed %d, retired=%v)", callWait, freed, retired(f, seg))
+		}
+	}
 	f.Crash()
 
 	h := f.Share(0)
