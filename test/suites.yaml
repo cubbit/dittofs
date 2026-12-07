@@ -18,7 +18,7 @@ groups:              # `dt run GROUP` runs every suite in it
   vfs: [vfs-stress]
   adapters: [adapter-conformance]
   remote: [remote-service, remote-bench]
-  carver: [carver-bench]
+  carver: [carver-bench, carver-fault-sweep]
 
 suites:
   # Lint. `job` keeps the check names the develop ruleset requires. Every command of a list
@@ -1062,6 +1062,21 @@ suites:
           - go run ./pkg/carver/internal/carvetest/ratios -record {out}/speed.txt
         needs: [macos]
         timeout: { test: 50m, cell: 60m }
+  # RFC 2 §10.3's fault sweep at full size, nightly: TestFaultSweep with -carver.sweep-full fails
+  # the reader at every byte offset of its stretch, where the raced unit runs sample a few hundred.
+  # No race detector, which a sweep over Cut's output needs none of.
+  # decision: a suite of its own, not an option of carver-bench, which would inherit its tests:
+  # [speed] and its go-bench reader and read a speed.txt the sweep never writes.
+  # decision: format exit, so the command fails a run where TestFaultSweep's own PASS line is
+  # absent: go test -run matching nothing exits 0, and a renamed test would pass every night. The
+  # pattern is anchored at the line's start and the parenthesis, so a subtest's line never counts.
+  carver-fault-sweep:
+    cmd:
+      - sh: |
+          go test -v -timeout=55m -run='^TestFaultSweep$' ./pkg/carver/carve/ -args -carver.sweep-full > {out}/sweep.txt; s=$?; tail -n 40 {out}/sweep.txt; test $s -ne 0 || grep -q '^--- PASS: TestFaultSweep (' {out}/sweep.txt || { echo "TestFaultSweep did not run" >&2; exit 2; }; exit $s
+    tier: nightly
+    needs: [linux]
+    timeout: { test: 60m, cell: 70m }
   # The system scenarios: a real server in a container, real clients, faults injected.
   # setup.sh takes a scenario by its file name, in its own directory. A run through dt is reported
   # by dt, and never posts to the scenarios' Slack channel.

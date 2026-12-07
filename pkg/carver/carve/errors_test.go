@@ -351,6 +351,11 @@ func TestFaultSweep(t *testing.T) {
 			offsets = append(offsets, n)
 		}
 	}
+	// Without the flag the sweep stays reduced, so the raced runs never take
+	// the full sweep's every offset.
+	if !*sweepFull && len(offsets) > 1024 {
+		t.Fatalf("the reduced sweep has %d offsets, want at most 1024 of the %d a full sweep takes", len(offsets), len(data)+1)
+	}
 
 	for _, n := range offsets {
 		name := fmt.Sprintf("the reader failing having served %d bytes", n)

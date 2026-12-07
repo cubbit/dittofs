@@ -1448,9 +1448,9 @@ run nightly on the reference box in `carver-bench`, the `carver` group's suite, 
 §10.5 ratio against BLAKE3 alone over the same bytes in the same run, every figure recorded with
 the box, the toolchain and the SIMD extensions. The golden vectors on a second CPU architecture
 run nightly in `carver-bench/arm64`, on an arm64 runner: the carver's tests once, then the speed
-group with its figures recorded and not held to a ratio. §10.3's fault sweep at full size is
-planned to run nightly, and K4 and K5 by hand, in the carver's suites. Neither planned check is
-registered yet; until each is, no suite runs it.
+group with its figures recorded and not held to a ratio. §10.3's fault sweep at full size runs
+nightly in `carver-fault-sweep`, the `carver` group's second suite, beside `carver-bench`. K4 and
+K5 are planned to run by hand in `carver-bench`; until they are registered, no suite runs them.
 
 ## 11. Open questions
 
