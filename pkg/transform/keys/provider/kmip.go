@@ -426,17 +426,32 @@ func (ks *keyService) unwrap(ctx context.Context, stored, aad []byte) ([]byte, e
 	return resp.Data, nil
 }
 
+// owns reports whether masterKeyID is a key-service master key ID,
+// qualifier/UID, whatever its qualifier: unwrap opens any of them by its
+// UID through the server the custody reaches now, so a record under an ID
+// of an endpoint since respelled or failed over is this custody's, and stale
+// until a rotation re-wraps it.
+//
+// ponytail: so another key service's deleted namespace still counts as
+// owned. Compare the qualifier with the custody's once two key services
+// share one metadata store.
+func (*keyService) owns(masterKeyID []byte) bool {
+	_, _, err := splitID(masterKeyID)
+	return err == nil && printable(string(masterKeyID))
+}
+
 // state reads the state of the master key masterKeyID names. A UID that is
 // a storage key's is refused before any call, as unwrap refuses it.
 //
 // decision: an ID qualified by another server than the one the custody
 // reaches now is not read: the same UID there may name another key, whose
-// Destroyed would mark this server's records lost. Its read gets no answer,
-// so the caller keeps the state it last read. The ceiling: a node that
-// restarts between a qualifier change and the end of the re-wrap has no
-// last state for the old IDs, so its Pins under them are refused until the
-// re-wrap finishes. Withdraw it if KMIP servers ever report a stable server
-// identity to check.
+// Destroyed would mark this server's records lost. It is answered
+// unavailable, before any call, so its data keys pin nothing, it is never
+// marked destroyed, and the check reports it in Status while a rotation, which
+// the check asks for since the ID is not the primary, re-wraps it under the
+// current server's ID. The ceiling: after an endpoint is respelled or fails
+// over, Pins under the old IDs are refused until that re-wrap finishes.
+// Withdraw it if KMIP servers ever report a stable server identity to check.
 func (ks *keyService) state(ctx context.Context, masterKeyID []byte) error {
 	conn := ks.conn.Load()
 	qualifier, uid, err := splitID(masterKeyID)
@@ -444,7 +459,7 @@ func (ks *keyService) state(ctx context.Context, masterKeyID []byte) error {
 		return unavailable(conn, "state read", err)
 	}
 	if qualifier != conn.qualifier {
-		return fmt.Errorf("provider: state of master key %q: no answer: the custody reaches %s, not %s", masterKeyID, conn.qualifier, qualifier)
+		return fmt.Errorf("provider: state of master key %q: the custody reaches %s, not %s: %w", masterKeyID, conn.qualifier, qualifier, keys.ErrMaterialUnavailable)
 	}
 	if err := notStorage(uid, ks.storage); err != nil {
 		return unavailable(conn, "state read", err)

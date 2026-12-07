@@ -119,7 +119,7 @@ func (p *Provider) Current(ctx context.Context, ns entity.NamespaceID, kind stri
 		p.missUnlessCancelled(ctx, keys.MaterialID{Namespace: ns})
 		return keys.MaterialID{}, err
 	}
-	cur, err := currentOf(ns, set, kind)
+	cur, err := p.servedCurrent(ns, set, kind)
 	if err != nil {
 		return keys.MaterialID{}, err
 	}
@@ -127,7 +127,15 @@ func (p *Provider) Current(ctx context.Context, ns entity.NamespaceID, kind stri
 		if set, err = p.load(ctx, ns); err != nil {
 			return keys.MaterialID{}, err
 		}
-		if cur, err = currentOf(ns, set, kind); err != nil {
+		if cur, err = p.servedCurrent(ns, set, kind); err != nil {
+			return keys.MaterialID{}, err
+		}
+	}
+	// A data key is pinned only while the master key wrapping it was last
+	// read active (RFC 5 §3.1, Appendix B.1); a decode, through Get, is not
+	// refused for it.
+	if kind == keys.KindDataKey {
+		if err := p.stateRefusal(ns, cur.row); err != nil {
 			return keys.MaterialID{}, err
 		}
 	}
@@ -138,6 +146,21 @@ func (p *Provider) Current(ctx context.Context, ns entity.NamespaceID, kind stri
 	}
 	clear(key)
 	return keys.MaterialID{Namespace: ns, Kind: kind, ID: cur.row.ID, Fingerprint: fp}, nil
+}
+
+// servedCurrent is currentOf's answer, with a kind whose current record is
+// destroyed under a master key whose marking is under way answered
+// unavailable, so no destroyed answer outruns the marking.
+func (p *Provider) servedCurrent(ns entity.NamespaceID, set map[slot]*entry, kind string) (*entry, error) {
+	cur, err := currentOf(ns, set, kind)
+	if errors.Is(err, keys.ErrMaterialDestroyed) {
+		for s, e := range set {
+			if s.kind == kind && p.markedUnderway(e.row) {
+				return nil, fmt.Errorf("provider: the current %s of namespace %s is being marked destroyed: %w", kind, ns, keys.ErrMaterialUnavailable)
+			}
+		}
+	}
+	return cur, err
 }
 
 // currentOf is the one current record of kind in set, the records of ns.
@@ -287,7 +310,8 @@ func (p *Provider) load(ctx context.Context, ns entity.NamespaceID) (map[slot]*e
 		if p.cache.epochs[ns] == epoch {
 			set := newSet(rows, p.cache.sets[ns])
 			p.cache.sets[ns] = set
-			p.noteEncrypting(set)
+			p.noteEncrypting(rows)
+			p.check.index(ns, rows)
 			p.cache.mu.Unlock()
 			return set, nil
 		}
@@ -392,8 +416,14 @@ func (p *Provider) commit(ctx context.Context, ns entity.NamespaceID, fn func(se
 		}
 		return err
 	}
-	p.cache.sets[ns] = newSet(append(seen[:len(seen):len(seen)], out...), p.cache.sets[ns])
-	p.noteEncrypting(p.cache.sets[ns])
+	set := newSet(append(seen[:len(seen):len(seen)], out...), p.cache.sets[ns])
+	p.cache.sets[ns] = set
+	rows := make([]Row, 0, len(set))
+	for _, e := range set {
+		rows = append(rows, e.row)
+	}
+	p.noteEncrypting(rows)
+	p.check.index(ns, rows)
 	return nil
 }
 
@@ -437,6 +467,9 @@ func (p *Provider) newWrapsHeld(ns entity.NamespaceID, rows, out []Row) error {
 func (p *Provider) serve(ctx context.Context, ns entity.NamespaceID, set map[slot]*entry, e *entry) ([]byte, [32]byte, error) {
 	id := keys.MaterialID{Namespace: ns, Kind: e.row.Kind, ID: e.row.ID}
 	if e.row.State == stateDestroyed {
+		if p.markedUnderway(e.row) {
+			return nil, [32]byte{}, fmt.Errorf("provider: %s %x of namespace %s is being marked destroyed: %w", e.row.Kind, e.row.ID, ns, keys.ErrMaterialUnavailable)
+		}
 		p.misses.settle(id)
 		return nil, [32]byte{}, fmt.Errorf("provider: %s %x of namespace %s: %w", e.row.Kind, e.row.ID, ns, keys.ErrMaterialDestroyed)
 	}
@@ -600,23 +633,50 @@ func encryptingKind(kind string) bool {
 }
 
 // noteEncrypting records that a namespace of the configuration encrypts once
-// set, one namespace's records, holds a data or chunking key.
+// rows, one namespace's records, show it does, by encryptsRows. Every load
+// and commit applies it, and so does the check at New to every namespace of
+// the configuration, so a fresh provider gates its first wrap as one that has
+// opened every namespace.
 //
-// decision: this is the only place the provider learns that the
-// configuration encrypts, so a fresh provider learns it of a namespace only
-// once that namespace's records are loaded or committed. The latch,
-// Provider.encrypting, is per process, sticky and never persisted, so two
-// providers over one configuration gate a wrap differently until each has
-// loaded an encrypting namespace: one that has loaded none, after a restart,
-// wraps a salvage key ungated while the other refuses it. Until then wrapGate
-// lets a wrap for a non-encrypting namespace through under a key with no
-// passed escrow check, though another namespace already holds a data key. It
-// holds because the content wiring opens each namespace at start, before
-// serving. Withdraw it, with a walk at New that loads every namespace of the
-// configuration and sets encrypting before the first wrap, if a namespace
-// can be served, or a wrap made, before it has been opened.
-func (p *Provider) noteEncrypting(set map[slot]*entry) {
-	if encrypts(set) {
+// decision: the latch, Provider.encrypting, is per process, sticky and never
+// persisted: a namespace's first data key committed by another provider after
+// this one's walk is learned here only once its records are loaded. It holds
+// while one provider serves one configuration.
+func (p *Provider) noteEncrypting(rows []Row) {
+	if p.encryptsRows(rows) {
 		p.encrypting.Store(true)
 	}
+}
+
+// encryptsRows reports whether rows, one namespace's records, are an
+// encrypting namespace of this configuration: they hold a data or chunking
+// key, in any state, and are not wholly another custody's, every record that
+// holds a wrap naming a master key the custody does not own. A record that
+// does not decode, or a namespace whose every wrap is destroyed, counts as
+// this configuration's, so the escrow gate fails closed.
+//
+// decision: another configuration's deleted namespace, which the listing
+// reaches until its drain, shuts no gate here, so its data keys do not hold a
+// non-encrypting configuration's key file to an escrow pass. Count it too if
+// a namespace's records can name only another custody's keys while being
+// this configuration's.
+func (p *Provider) encryptsRows(rows []Row) bool {
+	if !slices.ContainsFunc(rows, func(r Row) bool { return encryptingKind(r.Kind) }) {
+		return false
+	}
+	wrapped := false
+	for _, row := range rows {
+		rec, err := decodeKeyRecord(row.Record)
+		if err != nil {
+			return true
+		}
+		if row.State == stateDestroyed || len(rec.masterKeyID) == 0 {
+			continue
+		}
+		if p.custody.owns(rec.masterKeyID) {
+			return true
+		}
+		wrapped = true
+	}
+	return !wrapped
 }

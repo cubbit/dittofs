@@ -347,7 +347,7 @@ func (p *Provider) listsServed(ctx context.Context, served, nss []entity.Namespa
 }
 
 // unowned counts the rows of rows, ns's records, holding a wrap the custody
-// does not own, by owns, and returns the distinct master key IDs those wraps
+// does not own, by its owns, and returns the distinct master key IDs those wraps
 // name, in hex, in the order first met.
 //
 // decision: a row that does not decode is skipped here, since only the Warn
@@ -358,7 +358,7 @@ func (p *Provider) unowned(ns entity.NamespaceID, rows []Row) (int, []string) {
 	var ids []string
 	for _, row := range rows {
 		rec, live, err := liveWrap(ns, row)
-		if err != nil || !live || p.owns(rec) {
+		if err != nil || !live || p.custody.owns(rec.masterKeyID) {
 			continue
 		}
 		n++
@@ -491,7 +491,7 @@ func (p *Provider) wrapAgain(ctx context.Context, ns entity.NamespaceID, rows []
 // key other than primary that the custody opens, and returns its record. A
 // clear key and a destroyed record are never stale.
 //
-// decision: a record the custody does not own, by owns, is not stale and is
+// decision: a record the custody does not own, by its owns, is not stale and is
 // skipped, RotateMasterKey logging its namespace at Warn and returning nil: it is most often a
 // record of another configuration, which the listing reaches when its
 // namespace record is gone, and this provider must never wrap it under its
@@ -506,37 +506,21 @@ func (p *Provider) stale(ns entity.NamespaceID, row Row, primary []byte) (bool, 
 	if err != nil || !live {
 		return false, rec, err
 	}
-	if bytes.Equal(rec.masterKeyID, primary) || !p.owns(rec) {
+	if bytes.Equal(rec.masterKeyID, primary) || !p.custody.owns(rec.masterKeyID) {
 		return false, rec, nil
 	}
 	return true, rec, nil
 }
 
-// owns reports whether rec, a record holding a wrap, is the custody's to
-// open: under a key file, one a held key file's master key wraps; under a key
-// service, a key-service wrap.
-//
-// ponytail: under a key service the custody kind alone decides, so another
-// key service's deleted namespace still counts as owned. Compare the master
-// key ID's qualifier with the custody's once two key services share one
-// metadata store.
-func (p *Provider) owns(rec keyRecord) bool {
-	if p.kf != nil {
-		return p.kf.holds(rec.masterKeyID)
-	}
-	s, err := parseStoredWrap(rec.key)
-	return err == nil && s.kind == p.custody.kind()
-}
-
 // ownsAny reports whether a live wrap of rows, ns's records, is the
-// custody's, by owns.
+// custody's, by its owns.
 func (p *Provider) ownsAny(ns entity.NamespaceID, rows []Row) (bool, error) {
 	for _, row := range rows {
 		rec, live, err := liveWrap(ns, row)
 		if err != nil {
 			return false, err
 		}
-		if live && p.owns(rec) {
+		if live && p.custody.owns(rec.masterKeyID) {
 			return true, nil
 		}
 	}
