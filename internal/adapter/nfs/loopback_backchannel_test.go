@@ -260,7 +260,8 @@ func (p *peer) sequence(t *testing.T, c *nfsclient.Client) uint32 {
 // record read before it, a callback's answer among them, has run yet: core
 // releases a record's receive charge only once it has, so with an answer
 // read after them, an empty receive budget is the sign that every one was
-// applied.
+// applied. A request the node holds keeps its charge, so a test that holds
+// one does not call it.
 func (p *peer) applied(t *testing.T) {
 	t.Helper()
 
