@@ -14,7 +14,8 @@ import (
 
 // framer is RFC 5531 section 11's record marking: a record comes in fragments,
 // each after a mark giving its length and whether it ends the record, at most
-// RFC 21 section 2.3's 64 fragments and 1 MiB and 4 KiB together.
+// RFC 21 section 2.3's 1 MiB and 4 KiB together, in as many fragments as that
+// cap has XDR units.
 type framer struct{}
 
 func (framer) HeaderLen() int                         { return wire.RecordMarkLen }

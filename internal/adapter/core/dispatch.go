@@ -65,6 +65,21 @@ type Op struct {
 	Role      Role                                                            // what the operation always does to state; per request: Invocation.Role
 	Expired   bool                                                            // runs on an expired credential: re-authentication, logoff
 	Decode    func(body []byte, v Version) (inv Invocation, n int, err error) // n: the bytes of body it consumed
+	// Fail writes the reply body a member still carries when its arguments
+	// did not decode, nil where the result's failure arm is void. Row sets it
+	// for every row from the reply's zero value, the fail arm the Encoder
+	// contract writes for a nil reply: NFSv4's SETATTR4res is a struct, its
+	// status then its attrsset, so its refusal carries the empty bitmap, and a
+	// void arm writes nothing.
+	Fail func(out *resources.Buf, v Version) error
+	// FailBound is the bytes Fail writes at v, which Row measures from the
+	// zero reply: the reply's MaxWire would count its success arm too, a
+	// malformed READ's void failure then reserving a megabyte it never writes.
+	// A compound counts it with the member's result head, so a failure body is
+	// always part of the reply's reservation and of the record-cap check,
+	// wherever the body is written. nil where there is no Fail, as on a
+	// compound row built by hand.
+	FailBound func(v Version) int
 	// Members is non-nil on a compound row (NFSv4's COMPOUND): its members'
 	// table, which the runner decodes from after the bytes Decode consumed.
 	//
@@ -295,6 +310,23 @@ func Row[Req, Rep any, PReq Decoder[Req], PRep Encoder[Rep]](
 		Code:  code,
 		Name:  name,
 		Needs: needs,
+		// A member whose arguments did not decode carries its reply's fail
+		// arm, the zero value's: the Encoder contract writes it for a nil
+		// reply, and a void arm writes nothing. FailBound measures the bytes
+		// it writes, which a compound reserves beside the member's result
+		// head.
+		Fail: func(out *resources.Buf, v Version) error {
+			var rep PRep = new(Rep)
+			return rep.EncodeWire(v, out)
+		},
+		FailBound: func(v Version) int {
+			var rep PRep = new(Rep)
+			var out resources.Buf
+			if err := rep.EncodeWire(v, &out); err != nil {
+				return rep.MaxWire(v)
+			}
+			return len(out.B)
+		},
 		Decode: Bind(
 			func(b []byte, v Version, req *Req) (n int, err error) {
 				return PReq(req).DecodeWire(b, v)

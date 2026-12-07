@@ -19,6 +19,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/adapter"
 	"github.com/cubbit/dittofs/pkg/adapter/settings"
 	"github.com/cubbit/dittofs/pkg/metrics"
@@ -530,8 +531,9 @@ func TestEachRefusalIsAnswered(t *testing.T) {
 	}
 }
 
-// A record in fragments is read whole up to RFC 21 section 2.3's 64 fragments
-// and 1 MiB and 4 KiB together, and answered; past either, the connection
+// A record in fragments is read whole up to the server's fragment cap
+// (wire.MaxFragments) and RFC 21 section 2.3's 1 MiB and 4 KiB together, and
+// answered; past either, the connection
 // closes with nothing answered (RFC 20 section 4.7's Framer).
 func TestFragmentsUpToTheCaps(t *testing.T) {
 	d := leakChecked(t)
@@ -548,8 +550,8 @@ func TestFragmentsUpToTheCaps(t *testing.T) {
 		answer bool
 	}{
 		{"a call in 2 fragments", fragments(refusal, 2), true},
-		{"a call in 64 fragments", fragments(refusal, 64), true},
-		{"a call in 65 fragments", fragments(refusal, 65), false},
+		{"a call in the cap's fragments", fragments(refusal, wire.MaxFragments), true},
+		{"a call in one fragment past the cap", fragments(refusal, wire.MaxFragments+1), false},
 		{"a call of the cap in 2 fragments", fragments(padded(maxRecord), 2), true},
 		// The second fragment's body is not sent: the reader closes at its mark.
 		{"a call a byte past the cap in 2 fragments", fragments(padded(maxRecord+1), 2)[:4+(maxRecord+1)/2+4], false},

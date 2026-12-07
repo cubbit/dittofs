@@ -172,22 +172,6 @@
   issue: '#7625'
   where: {minor: ["0"]}
   message: 'WRITE with file opened in READ mode should return NFS4ERR_OPENMODE, instead got NFS4ERR_ACCESS'
-- test: WRT5a
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'A maximum-size WRITE resets the connection instead of answering.'
-  issue: '#7622'
-  where: {minor: ["0"]}
-  message: 'ConnectionResetError: [Errno 104] Connection reset by peer'
-- test: WRT14
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'A large WRITE resets the connection instead of answering.'
-  issue: '#7622'
-  where: {minor: ["0"]}
-  message: 'ConnectionResetError: [Errno 104] Connection reset by peer'
 - test: WRT18
   status: fail
   fix: planned
@@ -220,22 +204,6 @@
   issue: '#7625'
   where: {minor: ["0"]}
   message: 'SETATTR(_SIZE) on file with _ACCESS_READ should return NFS4ERR_OPENMODE, instead got NFS4ERR_ACCESS'
-- test: SATT8
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'An invalid attribute in SETATTR resets the connection: pynfs reads EOF instead of the error.'
-  issue: '#7622'
-  where: {minor: ["0"]}
-  message: 'EOFError'
-- test: SATT7
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'An invalid attribute in SETATTR resets the connection: pynfs reads EOF instead of the error.'
-  issue: '#7622'
-  where: {minor: ["0"]}
-  message: 'EOFError'
 - test: SATT16
   status: fail
   fix: planned
@@ -1284,22 +1252,6 @@
   issue: '#7625'
   where: {option: [kerberos]}
   message: 'WRITE with file opened in READ mode should return NFS4ERR_OPENMODE, instead got NFS4ERR_ACCESS'
-- test: WRT5a
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'A maximum-size WRITE resets the connection instead of answering.'
-  issue: '#7622'
-  where: {option: [kerberos]}
-  message: 'ConnectionResetError: [Errno 104] Connection reset by peer'
-- test: WRT14
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'A large WRITE resets the connection instead of answering.'
-  issue: '#7622'
-  where: {option: [kerberos]}
-  message: 'ConnectionResetError: [Errno 104] Connection reset by peer'
 - test: WRT18
   status: fail
   fix: planned
@@ -1339,22 +1291,6 @@
   reason: 'Changing the owner needs root; the Kerberos client is not root. The same test passes as root at minor 0.'
   where: {option: [kerberos]}
   message: 'Changing size from 0 to 10 and owner to b''65534'' using stateid=0 should return NFS4_OK, instead got NFS4ERR_PERM'
-- test: SATT8
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'An invalid attribute in SETATTR resets the connection: pynfs reads EOF instead of the error.'
-  issue: '#7622'
-  where: {option: [kerberos]}
-  message: 'EOFError'
-- test: SATT7
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'An invalid attribute in SETATTR resets the connection: pynfs reads EOF instead of the error.'
-  issue: '#7622'
-  where: {option: [kerberos]}
-  message: 'EOFError'
 - test: SATT16
   status: fail
   fix: planned

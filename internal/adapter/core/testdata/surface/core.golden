@@ -192,6 +192,10 @@ type Op struct {
 	Expired   bool
 	Decode    func(body []byte, v Version) (inv Invocation, n int, err error)
 
+	Fail func(out *resources.Buf, v Version) error
+
+	FailBound func(v Version) int
+
 	Members *OpTable
 
 	MaxMembers int

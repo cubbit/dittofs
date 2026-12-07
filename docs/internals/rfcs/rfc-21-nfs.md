@@ -382,9 +382,14 @@ the class a 1 MiB `READ`'s reply is drawn from. The preferred directory-read
 size (`dtpref`) is 64 KiB; the largest file (`maxfilesize`) is 2^63 − 1.
 
 A record, its fragments together, is at most the transfer class's capacity, 1
-MiB and 4 KiB, in at most 64 fragments: a record mark that would take it past
-either closes the connection ([RFC 20 §5.2](rfc-20-adapters.md#5.2%20Decoding%20is%20bounded),
+MiB and 4 KiB. A record mark that would take it past that closes the
+connection ([RFC 20 §5.2](rfc-20-adapters.md#5.2%20Decoding%20is%20bounded),
 [RFC 24 §3.2](rfc-24-resources.md#3.2%20Receive%3A%20charged%20at%20frame%2C%20and%20the%20reader%20waits)).
+RFC 5531 §11 lets a fragment be any length, 0 bytes up, so the number of
+fragments is not the protocol's to cap: a record of 1-byte fragments is legal.
+This server's own ceiling is one fragment per XDR unit of that cap, plus an
+empty last, which no record split at a unit or coarser passes; a mark past it
+closes the connection as one past the cap does.
 A reply record is held to the same cap, `Framer.MaxRecord`'s bytes. A single
 operation's reply is bounded by its class. In a `COMPOUND`, each `READ` and
 `READ_PLUS` is clamped by its row's `Bound` hook before it runs, to what is
@@ -413,10 +418,6 @@ reply stays within that budget too.
 > in their `Bound` hooks too, since a client resumes from its cookie, once a
 > client is seen sending one beside an operation whose bound passes the cap's
 > header room.
-
-> ponytail: 64 fragments let a record of the cap arrive in fragments of just
-> over 16 KiB (1028 KiB over 64) and more; common clients send one. Raise it
-> when a client is seen sending smaller ones.
 
 The size is fixed, not a setting ([RFC 13](rfc-13-configuration.md)). A client
 negotiates down, never up, so a value that differs between nodes breaks a client
