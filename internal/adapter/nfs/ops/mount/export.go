@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
-	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -115,10 +114,10 @@ func (h *Handlers) logCut(ctx context.Context, left int) {
 // lists an export the same way, so the list is never narrower than admission
 // but may be wider. Withdrawn if a client is found to act on a listed group
 // instead of on its own mount attempt's refusal.
-func clientGroups(rules []entity.ClientRule) ([]groupNode, bool) {
+func clientGroups(rules []vfs.ClientRule) ([]groupNode, bool) {
 	var groups []groupNode
 	for _, r := range rules {
-		if r.Access == entity.AccessNone {
+		if r.Access == vfs.ClientNone {
 			continue
 		}
 		var name string
