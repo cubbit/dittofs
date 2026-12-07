@@ -156,14 +156,6 @@
   issue: '#7623'
   where: {minor: ["0"]}
   message: 'WRITE with stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
-- test: WRT1
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'A READ after a WRITE returns EOF, so the bytes just written are missing.'
-  issue: '#7621'
-  where: {minor: ["0"]}
-  message: 'READ returned EOF after getting b''write data'', expected b''write data\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00'''
 - test: WRT8
   status: fail
   fix: planned
@@ -1324,14 +1316,6 @@
   issue: '#7623'
   where: {option: [kerberos]}
   message: 'WRITE with stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
-- test: WRT1
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'A READ after a WRITE returns EOF, so the bytes just written are missing.'
-  issue: '#7621'
-  where: {option: [kerberos]}
-  message: 'READ returned EOF after getting b''write data'', expected b''write data\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00'''
 - test: WRT8
   status: fail
   fix: planned
