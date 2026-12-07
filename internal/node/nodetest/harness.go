@@ -437,9 +437,14 @@ func (h *Harness) Store() *metadata.Store { return h.store }
 // openKV opens Badger as the next node's KV, through a FaultKV when faulted,
 // and closes it when the test ends, so a New or Restart failing after the
 // open leaves nothing open. Close is idempotent, so a KV its node already
-// closed closes again harmlessly.
+// closed closes again harmlessly. It first waits for the previous KV's lock
+// on the directory to be released, which the kernel may do after that KV's
+// close returns.
 func (h *Harness) openKV(t testing.TB, faulted bool) {
 	t.Helper()
+	if h.dir != "" {
+		h.awaitStoreUnlocked(t)
+	}
 	db, err := badgerkv.Open(badgerkv.Options{Dir: h.dir, NodeID: nodeID, Clock: h.clock.Now})
 	if err != nil {
 		t.Fatalf("nodetest: open the KV: %v", err)
