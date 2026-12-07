@@ -50,12 +50,19 @@ type idNode struct {
 // node's stop.
 func newIDNode(t *testing.T, seed func(d *identitytest.Directory)) *idNode {
 	t.Helper()
+	return newIDNodeWith(t, seed, nodetest.InMemory())
+}
+
+// newIDNodeWith is newIDNode over the store and journal the options name: a
+// row that faults the store replaces InMemory with Faults.
+func newIDNodeWith(t *testing.T, seed func(d *identitytest.Directory), opts ...nodetest.Option) *idNode {
+	t.Helper()
 	adaptertest.CheckLeaks(t, nil)
 	d := identitytest.NewDirectory("DC=corp,DC=example")
 	if seed != nil {
 		seed(d)
 	}
-	h := nodetest.New(t, nodetest.InMemory(), nodetest.WithNew(node.NewWithDirectory(d.Dial, nil)))
+	h := nodetest.New(t, append(opts, nodetest.WithNew(node.NewWithDirectory(d.Dial, nil)))...)
 	p := sealer(t, h)
 	putSettings(t, h, adapterRows("adapters.nfs", true, 0))
 	configure(t, h, storeA)
