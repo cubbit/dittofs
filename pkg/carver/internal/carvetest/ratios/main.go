@@ -149,6 +149,9 @@ func check(m map[string]float64, goarch string, targets []int, record bool) []st
 				continue
 			}
 			rate[name] = v
+			// The BLAKE3 baseline's allocations are not the carver's: a
+			// baseline that slows, by allocating or otherwise, is read by
+			// hand from the absolute medians, as the decision above says.
 			if strings.HasSuffix(name, "/BLAKE3") {
 				continue
 			}
