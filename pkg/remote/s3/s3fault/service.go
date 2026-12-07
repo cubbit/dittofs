@@ -89,11 +89,12 @@ func newSecret(s string) secret {
 	return secret{&s}
 }
 
-// Format prints the mask whatever the verb.
+// Format prints the mask whatever the verb, or [unset] when the secret is
+// empty: whether it is set, never its value.
 func (s secret) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, endpoint.Mask(s.Value())) }
 
-// LogValue is the mask, so a log record holding a credential alone names
-// none either.
+// LogValue is what Format prints, so a log record holding a credential alone
+// names none either.
 func (s secret) LogValue() slog.Value { return slog.StringValue(endpoint.Mask(s.Value())) }
 
 // Value is the credential itself, for a client built from the target.

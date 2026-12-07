@@ -240,6 +240,7 @@ func TestEndpointRuleSharedWithNewClient(t *testing.T) {
 // endpointCases are endpoints of every shape the endpoint rules judge.
 var endpointCases = []string{
 	"https://AKIA%EF%BC%9ASECRET%EF%BC%A0s3.example.com/", "https://AKIA:123456789012/", "https://s3.example.com:65535",
+	"https://s3.example.com/AKIA%EF%BC%9ASECRET%EF%BC%A0b", "https://minioadmin:00012345/",
 	"https://s3.example.com", "https://s3.example.com:9000/x", "http://s3.example.com", "s3.example.com", "https://",
 	"https://:443", "https://user:pw@s3.example.com", "https://s3.example.com/?a=b", "https://s3.example.com?",
 	"https://s3.example.com/#f", "https://s3.example.com#", "https://exa mple.com\x7f", "", "https://s3.example.com/a@b",

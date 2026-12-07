@@ -317,3 +317,18 @@ func TestATargetMasksAnEndpointHoldingACredential(t *testing.T) {
 		}
 	}
 }
+
+// A secret prints whether it is set, never its value: [masked] when set and
+// [unset] when empty, in every verb and as a log value.
+func TestASecretPrintsOnlyWhetherItIsSet(t *testing.T) {
+	for want, s := range map[string]secret{"[masked]": newSecret("secret-canary"), "[unset]": newSecret("")} {
+		for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%d", "%x"} {
+			if got := fmt.Sprintf(verb, s); got != want {
+				t.Errorf("Sprintf(%q) of a secret = %q, want %q", verb, got, want)
+			}
+		}
+		if got := s.LogValue().String(); got != want {
+			t.Errorf("LogValue of a secret = %q, want %q", got, want)
+		}
+	}
+}
