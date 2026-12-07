@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"time"
 
 	"github.com/cubbit/dittofs/internal/vfs/authz"
@@ -39,38 +38,8 @@ var errSnapshotOpen = fmt.Errorf("vfs: no snapshot is served: %w", vfs.ErrInvali
 // sequence (owed). A refused open of a client whose record goes once it holds
 // nothing, an NLM host's, drops the record if it holds nothing, however early
 // the refusal: a host's first share reservation refused at admission or for
-// its rights leaves no record. An open that created its file and names a
-// size sets it once the open has answered, as Create does for an unchecked
-// create: a SetAttr under the new open, judged as one, so the answer's File
-// shows whether it took.
-//
-// decision: a size the SetAttr refuses, an open for read alone among the
-// causes, leaves the open granted and the file empty rather than failing an
-// open already recorded, whose state the caller would never learn of; the
-// caller reads the File to tell, as NFSv4's attrset names only what was set
-// (RFC 8881 section 18.16.3). Fail the open, closing what it recorded, if a
-// client is seen relying on the size of a file it opened for read alone.
-func (fs *Filesystem) Open(ctx context.Context, c vfs.Call, req vfs.OpenRequest) (vfs.OpenResult, error) {
-	r, err := fs.openUnsized(ctx, c, req)
-	if err != nil || !r.Created || !req.Create.Attrs.Changes(entity.AttrSize) || r.File.Size == req.Create.Attrs.Size {
-		return r, err
-	}
-	ref := r.Ref
-	// The times the create set go again with the size, which would otherwise
-	// move the modify time past the one asked.
-	sized := req.Create.Attrs
-	sized.Mask &= entity.AttrSize | entity.AttrAccess | entity.AttrModify | entity.AttrAccessNow | entity.AttrModifyNow
-	w, serr := fs.SetAttr(ctx, c, vfs.Target{H: ref.Handle, Open: &ref}, vfs.AttrChange{Attrs: sized})
-	if serr != nil {
-		slog.DebugContext(ctx, "vfs: the created file's size was not set", "size", req.Create.Attrs.Size, "error", serr)
-		return r, nil
-	}
-	r.File = w.After
-	return r, nil
-}
-
-// openUnsized is Open but a created file's size.
-func (fs *Filesystem) openUnsized(ctx context.Context, c vfs.Call, req vfs.OpenRequest) (_ vfs.OpenResult, err error) {
+// its rights leaves no record.
+func (fs *Filesystem) Open(ctx context.Context, c vfs.Call, req vfs.OpenRequest) (_ vfs.OpenResult, err error) {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {
 		return vfs.OpenResult{}, err
@@ -353,7 +322,7 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 		return vfs.OpenResult{}, nil, openErr(err)
 	}
 	ref := vfs.OpenRef{Kind: openstate.RefOpened, State: o.Open.Ref, Open: o.Open.ID, Handle: h}
-	file, err := fs.openedFile(ctx, a, h, f, overwrite)
+	file, err := fs.openedFile(ctx, a, h, f, overwrite, createdSize(req, f, created))
 	if err != nil {
 		// No client holds the open's reference to undo it, so it is undone
 		// here, on a context the call's end does not cancel, though Drain's
@@ -381,16 +350,43 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 }
 
 // openedFile is the file an open of f, which h names, answers: truncated first
-// for an overwrite, then read again.
-func (fs *Filesystem) openedFile(ctx context.Context, a *admitted, h vfs.Handle, f vfs.File, overwrite bool) (vfs.File, error) {
-	if !overwrite {
+// for an overwrite, or extended to sized.Size for a file the open created
+// with one, then read again. The create's times stand: the open being made
+// has suspended no time yet, and an extension leaves alone a modify or access
+// time the create set.
+func (fs *Filesystem) openedFile(ctx context.Context, a *admitted, h vfs.Handle, f vfs.File, overwrite bool, sized *vfs.Attrs) (vfs.File, error) {
+	switch {
+	case overwrite:
+		if err := fs.truncate(ctx, a, h, f, entity.Attrs{}.WithSize(0), 0); err != nil {
+			return vfs.File{}, err
+		}
+	case sized != nil:
+		var kept entity.TimeMask
+		if sized.Changes(entity.AttrModify) {
+			kept |= entity.TimeModify
+		}
+		if sized.Changes(entity.AttrAccess) {
+			kept |= entity.TimeAccess
+		}
+		if err := fs.truncate(ctx, a, h, f, entity.Attrs{}.WithSize(sized.Size), kept); err != nil {
+			return vfs.File{}, err
+		}
+	default:
 		return fs.joined(ctx, f)
 	}
-	// The open being made has suspended no time yet.
-	if err := fs.truncate(ctx, a, h, f, entity.Attrs{}.WithSize(0), 0); err != nil {
-		return vfs.File{}, err
-	}
 	return fs.file(ctx, a, h)
+}
+
+// createdSize is the attributes of req's create when the open created f and
+// they name a size f does not have, nil otherwise. NFSv4's OPEN sets a size
+// its createattrs name on the file it creates, as knfsd does; the open sets it
+// before it answers, so an NFSv4.0 open the owner has yet to confirm is
+// extended as any other.
+func createdSize(req vfs.OpenRequest, f vfs.File, created bool) *vfs.Attrs {
+	if !created || !req.Create.Attrs.Changes(entity.AttrSize) || req.Create.Attrs.Size == f.Size {
+		return nil
+	}
+	return &req.Create.Attrs
 }
 
 // reconnect attaches the durable open req names to the call's session, as

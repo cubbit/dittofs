@@ -304,14 +304,6 @@ func (h *Handlers) open(ctx context.Context, r *core.Request, a openArgs) (openR
 		ok.Cinfo = changeOf(*res.Dir)
 		if set != nil {
 			ok.Attrset = set.Mask
-			if set.has(attrSize) && res.File.Size != int64(set.Size) {
-				// The service created the file but left the size unset
-				// (vfs.Filesystem.Open), so attrset does not name it.
-				size := maskOf(attrSize)
-				for i := range ok.Attrset {
-					ok.Attrset[i] &^= size[i]
-				}
-			}
 		}
 	case req.Disposition == vfs.OverwriteOrCreate:
 		// UNCHECKED4's truncation of the file that exists set its size alone.
