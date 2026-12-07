@@ -23,7 +23,6 @@ const (
 	op4Create   = 6
 	op4Lookup   = 15
 	op4GetAttr  = 9
-	op4GetFH    = 10
 	op4Open     = 18
 	op4SetAttr  = 34
 	nfs4NoEnt   = 2
@@ -34,7 +33,6 @@ const (
 	nf4reg      = 1 // NF4REG in createtype4
 	authSys     = 1 // AUTH_SYS
 	authDH      = 3 // AUTH_DH, which no adapter serves
-	authNone    = 0
 	authBadCred = 1 // AUTH_BADCRED, an RPC denial's auth_stat
 )
 
@@ -485,13 +483,6 @@ func openCreate4(clientID uint64, owner, name string) []byte {
 	w.Uint32(0) // its attribute list: empty
 	w.Uint32(0) // CLAIM_NULL
 	w.String(name)
-	return w.Bytes()
-}
-
-// getFH4 is GETFH4args (RFC 8881 section 18.11.1): no arguments.
-func getFH4() []byte {
-	var w nfswire.Writer
-	w.Uint32(op4GetFH)
 	return w.Bytes()
 }
 
