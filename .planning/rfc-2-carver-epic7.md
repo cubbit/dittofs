@@ -230,7 +230,8 @@ E5). §10.1's "no crash test, no soak and no concurrency test" describes the des
   `{out}/meta.txt` once per run, as `test/journal/bench-data.sh` does (checked): `go version`; the
   kernel (`uname -srm`); the memory (`MemTotal` on Linux, `sysctl -n hw.memsize` on macOS);
   `GOMAXPROCS`, the `-cpu` value `bench.sh` passed, which is the one in effect for the rows, since neither `Cut` nor the boundary search starts a
-  goroutine; the CPU, from `lscpu`'s `Model name` on Linux, which arm64 Linux fills too, and
+  goroutine; the CPU, from `lscpu`'s `Model name` on Linux, or, where an arm64 CPU leaves it `-`, the implementer and
+  part from `/proc/cpuinfo`, and
   `sysctl -n machdep.cpu.brand_string` on macOS; the SIMD paths the backing E4's T4.1 picks
   dispatches on, read from that backing's source once it is picked, which T7.1 writes down: were it
   `lukechampine.com/blake3`, AVX-512F and AVX2 on amd64, from `/proc/cpuinfo` (`avx512f`, `avx2`),
