@@ -45,7 +45,11 @@ func (s *Server) Start(ctx context.Context) error
 
 func (s *Server) Stop(ctx context.Context) error
 
+func (t *ErrorTable) Gaps(errs []error, ops map[uint32]*Op, none Range) []Gap
+
 func (t *ErrorTable) Map(err error, op *Op, v Version) (s Status, reply, closeAfter, notFailure bool)
+
+func (t *ErrorTable) NotFailures() []ErrorRow
 
 func Bind[Req, Rep any](
 	dec func(b []byte, v Version, req *Req) (n int, err error),
@@ -116,6 +120,12 @@ type Framer interface {
 	MaxRecord() (bytes, fragments int)
 
 	Frame(dst []byte, body int) []byte
+}
+
+type Gap struct {
+	Err     error
+	Op      *Op
+	Version Version
 }
 
 type Handler[Req, Rep any] func(ctx context.Context, r *Request, req *Req) (*Rep, error)

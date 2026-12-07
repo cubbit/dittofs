@@ -2877,6 +2877,21 @@ func NewErrorTable(fault Status, rows ...ErrorRow) *ErrorTable
 // errors.Join(pairErr, err) or a pair's error wrapping a service one does, so
 // a failure is never answered as none.
 func (t *ErrorTable) Map(err error, op *Op, v Version) (s Status, reply, closeAfter, notFailure bool)
+// Gap is an error a table answers by no row, for Op (nil: with no operation)
+// at Version: Map answers it the fault status, as unmapped (§4.5).
+type Gap struct {
+	Err     error
+	Op      *Op
+	Version Version
+}
+// Gaps is the check a protocol's totality test runs (§7.3): each error of
+// errs that no row matches, with no operation at each version of none, and
+// for each operation of ops at each version it serves. A row answering the
+// fault status is a row.
+func (t *ErrorTable) Gaps(errs []error, ops map[uint32]*Op, none Range) []Gap
+// NotFailures is the table's NotFailure rows, which each protocol's totality
+// test pins to the pairs its protocol RFC lists (§7.3).
+func (t *ErrorTable) NotFailures() []ErrorRow
 ```
 
 A command is one file holding its structs and its handler, and one line in
