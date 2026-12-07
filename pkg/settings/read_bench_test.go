@@ -90,6 +90,28 @@ func benchTable() settings.Table {
 	return table
 }
 
+// benchOverrideTable is benchTable with the first share section taking its
+// installation-wide value under each share's, so one installation row makes
+// Advance rebuild every share's instance, though each share's own rows hide
+// the installation's value. Only the one_override_key case reads with it,
+// over a fixture of its own, so benchTable's cases and their figures stay as
+// they are.
+func benchOverrideTable() settings.Table {
+	table := settings.Table{
+		settings.Of(benchInstall, settings.At(entity.ScopeInstallation), benchFive{}),
+		settings.Of(benchNode, settings.At(entity.ScopeNode), benchFive{}),
+		settings.Of(benchJournal, settings.PerThing(entity.ScopeNode, "journal"), benchFive{}),
+		settings.Of(benchPrefixes[0],
+			settings.Override(entity.ScopeInstallation, entity.ScopeShare), benchFive{}),
+	}
+
+	for _, prefix := range benchPrefixes[1:] {
+		table = append(table, settings.Of(prefix, settings.At(entity.ScopeShare), benchFive{}))
+	}
+
+	return table
+}
+
 // benchSeeded are the share sections the share with index i seeds: all four
 // dense, the first i%5 sparse, so a share holds 10 rows on average and 20 at
 // most.
@@ -134,6 +156,8 @@ type benchFixture struct {
 	all    []settings.Change
 	prev   *settings.Snapshot
 	cur    *settings.Snapshot
+	atPrev uint64
+	atCur  uint64
 }
 
 // seedBench opens a Badger under tb's TempDir, seeds it as the node's own
@@ -322,6 +346,8 @@ func seedBench(tb testing.TB, shares int, dense bool) benchFixture {
 		tb.Fatal(err)
 	}
 
+	f.atPrev = f.at(tb)
+
 	// The one change every timed Diff answers: share 1's replicas, a section
 	// both the sparse and the dense case seed for it.
 	flip := entity.Setting{
@@ -360,6 +386,8 @@ func seedBench(tb testing.TB, shares int, dense bool) benchFixture {
 		tb.Fatal(err)
 	}
 
+	f.atCur = f.at(tb)
+
 	f.one = settings.Diff(f.prev, f.cur)
 	if err := benchGuardDiff(f.one, []settings.Change{{
 		Section: benchPrefixes[0],
@@ -374,6 +402,76 @@ func seedBench(tb testing.TB, shares int, dense bool) benchFixture {
 	}
 
 	return f
+}
+
+// at is the store's settings generation, the position a snapshot read now is
+// read at.
+func (f benchFixture) at(tb testing.TB) uint64 {
+	tb.Helper()
+
+	c, err := f.nodes.Counters(context.Background())
+	if err != nil {
+		tb.Fatal(err)
+	}
+
+	return c.Settings
+}
+
+// write runs fn in one control-plane write, failing tb on its error.
+func (f benchFixture) write(tb testing.TB, fn func(tx entity.ControlPlaneTx) error) {
+	tb.Helper()
+
+	if err := f.cp.Write(context.Background(), entity.WriteMeta{}, fn); err != nil {
+		tb.Fatal(err)
+	}
+}
+
+// put writes row over the one its scope and key hold, if any.
+func (f benchFixture) put(tx entity.ControlPlaneTx, row entity.Setting) error {
+	old, _, err := tx.Setting(row.Scope, row.Key)
+	if err != nil {
+		return err
+	}
+
+	_, err = tx.PutSetting(row, old.Generation)
+
+	return err
+}
+
+// base reads the snapshot a writing case starts from, and its position,
+// refusing to run on an unhealthy store.
+func (f benchFixture) base(tb testing.TB) (*settings.Snapshot, uint64) {
+	tb.Helper()
+
+	at := f.at(tb)
+
+	snap, refused, err := settings.Read(context.Background(), f.nodes, f.table, f.node)
+	if err != nil {
+		tb.Fatal(err)
+	}
+
+	if err := benchGuardRead(snap, refused); err != nil {
+		tb.Fatal(err)
+	}
+
+	return snap, at
+}
+
+// changed is what Read and Diff answer after a writing case's write: the
+// changes from base to the store as it is now.
+func (f benchFixture) changed(tb testing.TB, base *settings.Snapshot) []settings.Change {
+	tb.Helper()
+
+	after, refused, err := settings.Read(context.Background(), f.nodes, f.table, f.node)
+	if err != nil {
+		tb.Fatal(err)
+	}
+
+	if err := benchGuardRead(after, refused); err != nil {
+		tb.Fatal(err)
+	}
+
+	return settings.Diff(base, after)
 }
 
 // raw writes value straight under the row key of scope and key, for rows the
@@ -460,19 +558,52 @@ func benchGuardDiff(got, want []settings.Change) error {
 	return nil
 }
 
+// benchWalk counts the setting rows r's walk yields, decoding none: the store
+// walk every pass holds, alone.
+func benchWalk(ctx context.Context, r entity.SettingsReader) (int, error) {
+	rows := 0
+
+	for _, err := range r.AllSettings(ctx, entity.SettingKey{}) {
+		if err != nil {
+			return rows, err
+		}
+
+		rows++
+	}
+
+	return rows, nil
+}
+
+// benchGuardWalk is the benchmark's own check of the walk: it counted the
+// fixture's rows, want, no more and no fewer.
+func benchGuardWalk(got, want int) error {
+	if got != want {
+		return fmt.Errorf("the walk counted %d rows, want %d", got, want)
+	}
+
+	return nil
+}
+
 // BenchmarkReconcileScan times the reconcile's own walk and diff at
 // benchShares shares' settings on a Badger under b.TempDir(): `sparse`, the
 // fixture's own arithmetic, about 10^5 rows, and `dense`, every share's
-// every field, 2x10^5 rows. Each case times only Read through Nodes and
-// Diff: `read` one scan, `diff_one_key` the diff of the one change, and
-// `diff_first` the first reconcile's diff over no previous snapshot, and
-// `scan` the scan and the diff together, the reconcile's own shape, the
-// figure the one-scan marker's 100 ms trigger is read against. The fixture
-// is seeded and both snapshots read before the case runs; each
-// sub-benchmark fails itself when Read refuses a section or Diff lists
-// another key set than the one it answers, so a bad run fails rather than
-// timing a wrong reconcile. Run it as its suite does, with -race off: it
-// changes the figure.
+// every field, 2x10^5 rows. Each case times only the reads through Nodes and
+// the diffs: `read` one scan, `diff_one_key` the diff of the one change,
+// `diff_first` the first reconcile's diff over no previous snapshot, `scan`
+// Read and Diff together, `walk` the store walk alone with no decode, and
+// `scan_above` Advance and its pass's Diff, the reconcile's own shape: `none`
+// from the snapshot after the one change, `one_share_key` over that change,
+// `one_override_key` over one installation row of a section each share
+// overrides, on a fixture of its own read with benchOverrideTable, and
+// `every_field` over every share's every field. The fixture is seeded and
+// both snapshots read before the cases run; each writing case runs from its
+// own snapshot read before its write, outside the timed region, the shared
+// fixture's last.
+// Each sub-benchmark fails itself when Read or Advance refuses a section,
+// the walk counts another number of rows than the fixture holds, or a diff
+// lists another key set than the one it answers, so a bad run fails rather
+// than timing a wrong reconcile. Run it as its suite does, with -race off:
+// it changes the figure.
 func BenchmarkReconcileScan(b *testing.B) {
 	for _, c := range []struct {
 		name  string
@@ -562,7 +693,132 @@ func BenchmarkReconcileScan(b *testing.B) {
 					b.Fatal(err)
 				}
 			})
+
+			b.Run("walk", func(b *testing.B) {
+				b.ReportAllocs()
+
+				var rows int
+
+				var walkErr error
+
+				for b.Loop() {
+					rows, walkErr = benchWalk(b.Context(), f.nodes)
+				}
+
+				if walkErr != nil {
+					b.Fatalf("walk: %v", walkErr)
+				}
+
+				if err := benchGuardWalk(rows, len(f.all)); err != nil {
+					b.Fatal(err)
+				}
+			})
+
+			b.Run("scan_above", func(b *testing.B) {
+				b.Run("none", func(b *testing.B) {
+					benchAdvance(b, f, f.cur, f.atCur, nil)
+				})
+
+				b.Run("one_share_key", func(b *testing.B) {
+					benchAdvance(b, f, f.prev, f.atPrev, f.one)
+				})
+
+				b.Run("one_override_key", func(b *testing.B) {
+					o := seedBench(b, benchShares, c.dense)
+					o.table = benchOverrideTable()
+					base, at := o.base(b)
+
+					o.write(b, func(tx entity.ControlPlaneTx) error {
+						return o.put(tx, entity.Setting{
+							Scope:  entity.SettingScope{Kind: entity.ScopeInstallation},
+							Key:    benchPrefixes[0] + ".replicas",
+							Value:  []byte("7"),
+							Schema: 1,
+						})
+					})
+
+					benchAdvance(b, o, base, at, o.changed(b, base))
+				})
+
+				b.Run("every_field", func(b *testing.B) {
+					base, at := f.base(b)
+
+					for i, share := range f.shares {
+						f.write(b, func(tx entity.ControlPlaneTx) error {
+							for _, prefix := range benchSeeded(i, c.dense) {
+								for _, name := range benchFields {
+									if err := f.put(tx, entity.Setting{
+										Scope: entity.SettingScope{
+											Kind: entity.ScopeShare,
+											ID:   share.ID,
+										},
+										Key:    prefix + "." + name,
+										Value:  []byte(benchValue(name, i+1)),
+										Schema: 1,
+									}); err != nil {
+										return err
+									}
+								}
+							}
+
+							return nil
+						})
+					}
+
+					benchAdvance(b, f, base, at, f.changed(b, base))
+				})
+			})
 		})
+	}
+}
+
+// benchAdvance times Advance from base, read at at, and its pass's Diff from
+// base, and fails unless they answer as Read and Diff do: no refused section
+// and exactly the changes want names.
+func benchAdvance(
+	b *testing.B,
+	f benchFixture,
+	base *settings.Snapshot,
+	at uint64,
+	want []settings.Change,
+) {
+	b.Helper()
+	b.ReportAllocs()
+
+	var snap *settings.Snapshot
+
+	var refused map[string]error
+
+	var changes []settings.Change
+
+	var advErr error
+
+	for b.Loop() {
+		var pass *settings.Pass
+
+		snap, pass, refused, advErr = settings.Advance(
+			b.Context(),
+			f.nodes,
+			f.table,
+			f.node,
+			base,
+			at,
+		)
+		if advErr == nil {
+			changes = pass.Diff(base, snap)
+		}
+	}
+
+	if advErr != nil {
+		b.Fatalf("Advance: %v", advErr)
+	}
+
+	if err := benchGuardRead(snap, refused); err != nil {
+		b.Fatal(err)
+	}
+
+	if err := benchGuardDiff(changes, want); err != nil {
+		b.Fatal(err)
 	}
 }
 
@@ -695,9 +951,10 @@ func TestReconcileFixtureShape(t *testing.T) {
 	}
 }
 
-// The benchmark's guards fail: a refused read, and a Diff that lists an
-// extra change, a missing one, a wrong key at the right count, or the right
-// key of the wrong share; the right answers pass.
+// The benchmark's guards fail: a refused read, a walk that counted one row
+// fewer or one more than the fixture holds, and a Diff that lists an extra
+// change, a missing one, a wrong key at the right count, or the right key of
+// the wrong share; the right answers pass.
 func TestReconcileGuardsFail(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -714,6 +971,21 @@ func TestReconcileGuardsFail(t *testing.T) {
 
 	if err := benchGuardDiff(settings.Diff(f.prev, f.cur), f.one); err != nil {
 		t.Errorf("the diff guard refused the one change: %v", err)
+	}
+
+	rows, err := benchWalk(context.Background(), f.nodes)
+	if err != nil {
+		t.Fatalf("walk the store: %v", err)
+	}
+
+	if err := benchGuardWalk(rows, len(f.all)); err != nil {
+		t.Errorf("the walk guard refused the fixture's %d rows: %v", rows, err)
+	}
+
+	for _, wrong := range []int{rows - 1, rows + 1} {
+		if err := benchGuardWalk(wrong, len(f.all)); err == nil {
+			t.Errorf("the walk guard passed %d rows, want a failure at %d", wrong, len(f.all))
+		}
 	}
 
 	f.raw(t, entity.SettingScope{

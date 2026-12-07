@@ -144,7 +144,7 @@ func (n *Node) secretsPass(ctx context.Context, wk settingsRead) secretsRead {
 
 		// The double Keep holds the section whole, as routeSettings does for
 		// the sections it withholds: one Keep alone would leave a per-instance
-		// section's other instances, which Read refused nothing of, running
+		// section's other instances, which Advance refused nothing of, running
 		// their new values while the broken reference's is held back.
 		for _, prefix := range slices.Sorted(maps.Keys(out.refused)) {
 			out.snap = out.snap.Keep(prefix, nil).Keep(prefix, prev)

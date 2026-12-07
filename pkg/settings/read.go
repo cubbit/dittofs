@@ -18,6 +18,19 @@ import (
 type Snapshot struct {
 	node     entity.NodeID
 	sections map[string]*entry
+	// scopes is each scope instance the walk that built the snapshot read a
+	// row of, in key order, with its row count, and refused is the sections
+	// that walk refused: what Advance starts its next pass from. Only Read
+	// and Advance set them; a snapshot Keep made carries neither.
+	scopes  []scopeRows
+	refused map[string]error
+}
+
+// scopeRows is one scope instance a walk read and how many rows it read of
+// it, a row that does not decode included.
+type scopeRows struct {
+	scope entity.SettingScope
+	rows  int
 }
 
 // entry is one section in a snapshot. A section with one value holds it in
@@ -92,66 +105,21 @@ func Read(
 	newest := Versions()[entity.FormatSettings].Max
 	levels := make(map[*Section]map[levelKey]*level, len(table))
 
-	// ponytail: one walk of every setting row per call, so each reconcile
-	// costs a scan of the whole settings range. Read only the records above
-	// the reconciled position, through an index by position, once the scan
-	// takes more than 100 ms, a tenth of the one-second poll.
+	var scopes []scopeRows
+
 	for s, err := range r.AllSettings(ctx, entity.SettingKey{}) {
 		if err != nil && !errors.Is(err, entity.ErrBadRow) {
 			return nil, nil, err
 		}
 
-		sec, ok := x.lookup(s.Key)
-		if !ok || !reads(sec, s) {
-			continue
-		}
-
-		key := levelKey{
-			scope: s.Scope,
-		}
-
-		// A per-thing row is kept under its thing and its key as the section
-		// declares it; one whose key carries no thing is skipped, as above.
-		if sec.scope.form == formPerThing {
-			key.thing, s.Key, ok = splitThing(sec.prefix, s.Key)
-			if !ok {
-				continue
-			}
-		}
-
-		at := levelOf(levels, sec, key)
-
-		switch {
-		case err != nil:
-			at.refused = append(at.refused, &refusal{
-				scope: s.Scope,
-				key:   s.Key,
-				fault: fault{
-					rule: "the stored row does not decode",
-				},
-				kind: ErrInvalid,
-			})
-		case s.Schema > newest:
-			at.refused = append(at.refused, &refusal{
-				scope: s.Scope,
-				key:   s.Key,
-				fault: fault{
-					rule: fmt.Sprintf(
-						"schema %d is newer than this node reads, up to %d",
-						s.Schema,
-						newest,
-					),
-				},
-				kind: ErrNewerSchema,
-			})
-		default:
-			at.rows = append(at.rows, s)
-		}
+		scopes = countRow(scopes, s)
+		classify(levels, x, newest, s, err != nil)
 	}
 
 	snap := &Snapshot{
 		node:     node,
 		sections: make(map[string]*entry, len(table)),
+		scopes:   scopes,
 	}
 	refused := make(map[string]error)
 
@@ -172,7 +140,89 @@ func Read(
 		}
 	}
 
+	snap.refused = maps.Clone(refused)
+
 	return snap, refused, nil
+}
+
+// countRow is scopes with row s counted under its scope instance, the last
+// one when s is of it, since a walk yields one scope's rows together. A row
+// whose key does not parse names no scope and is not counted, nor does it end
+// the run of the scope it sits in.
+func countRow(scopes []scopeRows, s entity.Setting) []scopeRows {
+	if s.Scope.Kind == 0 {
+		return scopes
+	}
+
+	if n := len(scopes); n > 0 && scopes[n-1].scope == s.Scope {
+		scopes[n-1].rows++
+
+		return scopes
+	}
+
+	return append(scopes, scopeRows{
+		scope: s.Scope,
+		rows:  1,
+	})
+}
+
+// classify puts row s, bad when it does not decode, into its section's level
+// in levels: kept as a row, or refused when it does not decode or holds a
+// schema newer than newest. A row no section of x claims, or one its section
+// does not read, is skipped.
+func classify(
+	levels map[*Section]map[levelKey]*level,
+	x index,
+	newest uint32,
+	s entity.Setting,
+	bad bool,
+) {
+	sec, ok := x.lookup(s.Key)
+	if !ok || !reads(sec, s) {
+		return
+	}
+
+	key := levelKey{
+		scope: s.Scope,
+	}
+
+	// A per-thing row is kept under its thing and its key as the section
+	// declares it; one whose key carries no thing is skipped, as above.
+	if sec.scope.form == formPerThing {
+		key.thing, s.Key, ok = splitThing(sec.prefix, s.Key)
+		if !ok {
+			return
+		}
+	}
+
+	at := levelOf(levels, sec, key)
+
+	switch {
+	case bad:
+		at.refused = append(at.refused, &refusal{
+			scope: s.Scope,
+			key:   s.Key,
+			fault: fault{
+				rule: "the stored row does not decode",
+			},
+			kind: ErrInvalid,
+		})
+	case s.Schema > newest:
+		at.refused = append(at.refused, &refusal{
+			scope: s.Scope,
+			key:   s.Key,
+			fault: fault{
+				rule: fmt.Sprintf(
+					"schema %d is newer than this node reads, up to %d",
+					s.Schema,
+					newest,
+				),
+			},
+			kind: ErrNewerSchema,
+		})
+	default:
+		at.rows = append(at.rows, s)
+	}
 }
 
 // reads reports whether sec keeps row s: s's scope kind is one of sec's and,
@@ -394,6 +444,10 @@ func overlay(sec *Section, base outcome, at *level) outcome {
 		return outcome{
 			err: errors.Join(at.refused...),
 		}
+	}
+
+	if sec.decoded != nil {
+		sec.decoded(sec.prefix, at.scope)
 	}
 
 	v, err := sec.decodeAny(sec, base.value, at.scope, at.rows)

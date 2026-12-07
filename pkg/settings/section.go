@@ -96,6 +96,10 @@ type Section struct {
 	// selfKey marks a section whose one field's key is the prefix itself,
 	// declared with the SelfKey option.
 	selfKey bool
+	// decoded, set only by a test's copy of the table, is called with the
+	// section's prefix and the scope instance each time a level of its rows
+	// is decoded.
+	decoded func(prefix string, scope entity.SettingScope)
 }
 
 // field is one key of a section: its binding class, whether it names how to
