@@ -226,8 +226,9 @@ func TestFixtureStepsShareTheLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o := rep.Outcomes[0]; o.Result != report.NotRun || o.Note != "the fixture wasn't set up within 1s, and isn't retried; the image: context deadline exceeded" || len(*asked) != 1 || !strings.Contains(out.String(), "[dt] $ docker pull x\n") {
-		t.Errorf("outcome %+v, started %d times\n%s", o, len(*asked), out.String())
+	const spent = "the fixture wasn't set up within 1s, and isn't retried; the image: context deadline exceeded"
+	if o := rep.Outcomes[0]; o.Result != report.NotRun || o.Note != spent || len(*asked) != 1 || !strings.Contains(out.String(), "[dt] $ docker pull x\n") {
+		t.Errorf("note %q, want %q; result %s, started %d times\n%s", o.Note, spent, o.Result, len(*asked), out.String())
 	}
 	if data, err := os.ReadFile(log); err == nil {
 		t.Errorf("docker ran after the start used up the limit:\n%s", data)
