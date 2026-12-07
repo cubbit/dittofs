@@ -49,6 +49,13 @@ func TestPassMovesAndFrees(t *testing.T) {
 	if _, err := h.WriteAt(t.Context(), file, 512<<10, second, 2); err != nil {
 		t.Fatalf("the second write: %v", err)
 	}
+	// The overwritten payload stays retained, not dead, until the write that
+	// superseded it is synced, and a seal does not wait for that lift: a
+	// pass that ran first would see the segment's payload all live and
+	// select nothing. Sync returns only once the lift has run.
+	if _, err := h.Sync(t.Context(), file); err != nil {
+		t.Fatalf("Sync after the writes: %v", err)
+	}
 	f.Advance(2 * journaltest.IdleSealAge)
 	// The sealer runs on the journal's own goroutine, so the seal is waited
 	// for as the condition itself, the copy family's wait as the backstop.
