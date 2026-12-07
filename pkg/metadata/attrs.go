@@ -331,6 +331,20 @@ const times = entity.AttrBirth | entity.AttrAccess | entity.AttrModify | entity.
 // one that only appends, starting at or past the size, as appends says. A
 // file with neither bit is left as it is.
 func (f Files) ClearSetID(ctx context.Context, id entity.Identity, h entity.Handle, appends bool) (entity.File, error) {
+	return f.clearSetID(ctx, id, h, appends, false)
+}
+
+// ClearSetIDOpened is ClearSetID for a change the client checked at its open,
+// as AuthorizeOpened is for the access itself: the file's owner clears setuid
+// and setgid whatever the mode or a stored ACL says, since the write or
+// truncate that clears them was allowed on that same access, and a chmod after
+// the open must not turn it into a refusal.
+func (f Files) ClearSetIDOpened(ctx context.Context, id entity.Identity, h entity.Handle, appends bool) (entity.File, error) {
+	return f.clearSetID(ctx, id, h, appends, true)
+}
+
+// clearSetID is ClearSetID, or ClearSetIDOpened when opened is set.
+func (f Files) clearSetID(ctx context.Context, id entity.Identity, h entity.Handle, appends bool, opened bool) (entity.File, error) {
 	var out entity.File
 	err := f.s.kv.Update(ctx, func(tx kv.Txn) error {
 		share, _, err := h.Parse()
@@ -341,9 +355,9 @@ func (f Files) ClearSetID(ctx context.Context, id entity.Identity, h entity.Hand
 		if err != nil {
 			return err
 		}
-		err = authorize(tx, id, file, entity.WriteData)
+		err = authorizeAs(tx, id, file, entity.WriteData, opened)
 		if appends && (merrs.IsAccessDeniedError(err) || denied(err)) {
-			err = authorize(tx, id, file, entity.AppendData)
+			err = authorizeAs(tx, id, file, entity.AppendData, opened)
 		}
 		if err != nil {
 			return err

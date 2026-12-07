@@ -521,17 +521,17 @@ func flagsRefuse(f vfs.File, off int64, appendable bool) bool {
 // cleared either. appends says the change starts at or past the size, which
 // append data admits as well as write data.
 //
-// decision: the clear is decided against the file as the caller is now, not
-// against the open the change came through, which the store cannot be
-// handed: a write through an open whose caller has since lost the right it
-// wants, write data, or append data for an append, on a setuid file is
-// refused, as is one through an open of a setuid file that has since taken
-// the read-only marker. Overturned once ClearSetID takes an open's grant.
+// decision: the clear takes the change's own access, as the write or truncate
+// that clears the bits does: AuthorizeOpened judges it, so a file's owner
+// clears setid after a chmod as the change itself is allowed, and a caller
+// that has since lost write data is refused as the change is. The share, the
+// flags and the read-only marker still decide. Overturned once the store
+// judges a write through an open by the open's stored grant.
 func (fs *Filesystem) clearSetID(ctx context.Context, a *admitted, h vfs.Handle, f vfs.File, appends bool) (bool, error) {
 	if a.caller.Privileged || f.ClearSetID() == f.Mode {
 		return false, nil
 	}
-	if _, err := fs.meta.Files().ClearSetID(ctx, a.caller.Identity, h, appends); err != nil {
+	if _, err := fs.meta.Files().ClearSetIDOpened(ctx, a.caller.Identity, h, appends); err != nil {
 		return false, storeErr(err)
 	}
 	return true, nil
