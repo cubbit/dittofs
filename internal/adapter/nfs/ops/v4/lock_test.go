@@ -199,9 +199,10 @@ func introduced40(t *testing.T, rn *adaptertest.Runner, cl vfs.ClientID, h vfs.H
 }
 
 // leaseRunOut runs rn's client leases out on the service's clock, a second
-// past their end, the sweep that ends their state not yet run: one sweep
-// runs a second before the lease ends and arms the next, which the second
-// past the end does not reach.
+// past their end, their state not ended: the sweep the end wakes finds each
+// client lapsed and is refused its record's delete, so each stays known with
+// its lease ended, as between a lease's end and the sweep that ends it. That
+// sweep, judging no lease still to end, arms its next at SweepEvery.
 func leaseRunOut(t *testing.T, rn *adaptertest.Runner) {
 	t.Helper()
 	clock, bound := rn.Mem.Clock, time.Now().Add(time.Minute)
@@ -211,14 +212,14 @@ func leaseRunOut(t *testing.T, rn *adaptertest.Runner) {
 		}
 		runtime.Gosched()
 	}
+	rn.Mem.FailClientDeletes(t)
 	armed := clock.Armed(memory.SweepEvery)
-	clock.Advance(leaseSeconds*time.Second - time.Second)
+	clock.Advance(leaseSeconds*time.Second + time.Second)
 	select {
 	case <-armed:
 	case <-time.After(time.Minute):
-		t.Fatalf("no sweep armed its next of %v", memory.SweepEvery)
+		t.Fatalf("the sweep past the lease armed no next of %v", memory.SweepEvery)
 	}
-	clock.Advance(2 * time.Second)
 }
 
 // current is the stateid quoted at seqid 0, which over NFSv4.1 names the
