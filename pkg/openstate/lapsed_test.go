@@ -77,6 +77,7 @@ func TestNextSweep(t *testing.T) {
 		want time.Duration
 	}{
 		{"no lease", nil, SweepEvery},
+		{"a lease that never ends", []time.Duration{0}, SweepEvery},
 		{"a lease ending past SweepEvery", []time.Duration{now + leasePeriod}, SweepEvery},
 		{"a lease ending within SweepEvery", []time.Duration{now + 3*time.Second, now + leasePeriod}, 3 * time.Second},
 		{"a lease ending within expiryGrain", []time.Duration{now + expiryGrain/2}, expiryGrain},

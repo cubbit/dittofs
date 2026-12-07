@@ -296,10 +296,13 @@ func (t *Table) Recovery() Recovery { return recovery{t} }
 // file holding a poll waiter or a recall handed to the Sink, and a poll
 // waiter or a recall is expired up to one interval after its deadline: a
 // 35 s recall up to 45 s, still within the 60 s an SMB adapter holds the
-// request it delays. A lease alone is waited for, up to expiryGrain late,
-// since until its expiry the client's opens refuse conflicting ones. Replace
-// it with the deadline heap, one (kind, ref, generation) entry per deadline,
-// when a profile shows the sweep or a deadline must fire on the instant.
+// request it delays. A lease alone is waited for, expired up to expiryGrain
+// plus the running sweep's time late, since until its expiry the client's
+// opens refuse conflicting ones; under leases ending a moment apart the timer
+// then sweeps once per expiryGrain, each sweep and each wait scanning every
+// lease. Replace it with the deadline heap, one (kind, ref, generation) entry
+// per deadline, which drops both scans, when a profile shows the sweep or a
+// deadline must fire on the instant.
 const SweepEvery = 10 * time.Second
 
 // expiryGrain is the shortest wait between two sweeps, so leases ending a
