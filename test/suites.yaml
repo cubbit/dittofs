@@ -600,7 +600,13 @@ suites:
       # every merge), and the recoveries of NFSv4.1 and NFSv4.0 clients holding locks across one.
       restart-drain: { cmd: "go test -tags=e2e -run ^TestNFSRestartDrain -timeout=15m ./test/e2e/", tier: merge }
       restart: { cmd: "go test -tags=e2e -run Restart -skip ^TestNFSRestartDrain -timeout=30m ./test/e2e/", tier: nightly }
-      stress: { cmd: "go test -tags=e2e,stress -run ^TestStress -timeout=30m ./test/e2e/", tier: nightly }
+      # The NFS soak: kernel NFSv3 and NFSv4.1 mounts under fio and untars, then the node's
+      # metrics. -run names the soak alone, since ^TestStress would take in the scenarios, which
+      # have their own cell below.
+      stress:
+        cmd: "go test -tags=e2e,stress -run ^TestStressNFS -timeout=30m ./test/e2e/"
+        tier: nightly
+        needs: [linux, root, nfs-client, fio]
       # The stress scenarios of test/stress through NFSv4.1 and NFSv3 kernel mounts, a restart
       # of the server among them, in a cell of their own. The timeout is a generous first guess,
       # resized from the first runs.

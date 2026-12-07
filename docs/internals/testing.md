@@ -501,11 +501,11 @@ of its own with `dt run CELL --ci`. A new suite in the registry reaches CI with 
 - **Blocking or not:** `e2e`'s options, `bench-smoke` and `unit/windows` don't block a pull
   request. Everything else does.
 - **The data-path skip:** until the adapters serve the data path, `tests.yml` skips the suites
-  that need it, on every run, a PR stacked on another branch included: the suites `pynfs`, `wpts`,
-  `smbtorture`, `cthon04`, `nfstest`, `clients`, `fio-verify` and `system`, every `pjdfstest` cell
-  but `pjdfstest/badger/3`, and the cells `e2e/kerberos`, `e2e/cross-protocol`, `e2e/stress` and
-  `unit/windows`. The `e2e` cell and `pjdfstest/badger/3` run: they mount over NFSv3, which the
-  node serves. `bench-smoke` runs too: it mounts nothing.
+  that need it, on every run, a PR stacked on another branch included: the suites `wpts`,
+  `smbtorture`, `clients`, `fio-verify` and `system`, the `badger-s3` cells of `pjdfstest`,
+  `pynfs`, `cthon04` and `nfstest`, and the cells `e2e/cross-protocol` and `unit/windows`. The
+  other `e2e` cells and the `badger` cells run: the node serves what they mount. `bench-smoke`
+  runs too: it mounts nothing.
 
 **Required to merge** into `develop`:
 

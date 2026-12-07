@@ -41,6 +41,7 @@ type Server struct {
 	Addr    string         // the address an NFS client mounts from
 	NFSPort int            // 0 while the node names no NFS port
 	API     *client.Client // signed in as the bootstrap administrator
+	Metrics string         // the node's metrics listener, host and port
 }
 
 // Run is a package's TestMain: it builds dfs into a directory every user can
@@ -160,7 +161,7 @@ func Start(t *testing.T) Server {
 	}
 	p := served.Placeholders()
 	nfs, _ := strconv.Atoi(p["nfs-port"])
-	return Server{Addr: p["server"], NFSPort: nfs, API: served.Client()}
+	return Server{Addr: p["server"], NFSPort: nfs, API: served.Client(), Metrics: served.Metrics()}
 }
 
 // Restart stops the server cleanly and starts it again over what it kept,

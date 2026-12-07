@@ -106,6 +106,10 @@ func (s *Server) Client() *client.Client { return s.client }
 // Namespace is the ID of the namespace the fixture's shares are in.
 func (s *Server) Namespace() string { return s.namespace }
 
+// Metrics is the address of the node's metrics listener, as dfs logged it at
+// its last start, empty when it logged none.
+func (s *Server) Metrics() string { return s.metrics }
+
 // secret returns 32 random hex digits.
 func secret() string {
 	b := make([]byte, 16)
