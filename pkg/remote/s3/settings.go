@@ -8,12 +8,12 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"net/url"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/cubbit/dittofs/pkg/remote"
+	"github.com/cubbit/dittofs/pkg/remote/s3/internal/endpoint"
 )
 
 // Settings is a store configuration's settings (RFC 13 Appendix B) that the S3
@@ -48,13 +48,13 @@ type Settings struct {
 	StorageClass string `json:"storage_class" class:"next write"`
 }
 
-// Validate refuses an endpoint checkEndpoint refuses, an empty region, bucket
+// Validate refuses an endpoint endpoint.Check refuses, an empty region, bucket
 // or storage class, a storage class whose gets may need a restore, and trust
 // roots checkTrustRoots refuses. Each error names the field and the rule, never
 // the endpoint or the PEM text, and nothing is clamped or defaulted: an
 // explicit empty value is neither the default nor a value.
 func (s Settings) Validate() error {
-	if err := checkEndpoint(s.Endpoint); err != nil {
+	if err := endpoint.Check(s.Endpoint); err != nil {
 		return fmt.Errorf("endpoint: %w", err)
 	}
 	if s.Region == "" {
@@ -93,57 +93,6 @@ type NamespaceSettings struct {
 // section's one key is the prefix, and its refusal line names it.
 func (s NamespaceSettings) Validate() error {
 	return checkPrefix(s.Prefix)
-}
-
-// checkEndpoint refuses an endpoint that is not an https URL with a host
-// (RFC 4 C.3), one endpointShape refuses, and one carrying a query or a
-// fragment: user info, a secret that parses as a path, or a pre-signed query
-// would put a credential in a setting that is no secret (RFC 13 §7), and the
-// client builds every request URL from the endpoint. Its error never holds
-// the endpoint, which url.Parse's would.
-func checkEndpoint(endpoint string) error {
-	u, err := endpointShape(endpoint)
-	switch {
-	case u == nil:
-		return err
-	case u.Scheme != "https":
-		return errors.New("is not https")
-	case err != nil:
-		return err
-	case u.RawQuery != "" || u.ForceQuery:
-		return errors.New("holds a query")
-	case strings.Contains(endpoint, "#"):
-		return errors.New("holds a fragment")
-	}
-	return nil
-}
-
-// endpointShape parses endpoint, refusing a shape that may hold a credential
-// outside its query and fragment: no host, a literal @ anywhere (user info, or
-// a secret that parses as a path), an IPv6 zone, which may hold any text, or
-// an empty port, which a pasted KEY:/SECRET leaves once its @host is lost.
-// It returns the parsed URL beside a refusal, so checkEndpoint can judge the
-// scheme first; checkEndpoint refuses each of these, and shown masks each
-// whole.
-//
-// decision: an @ is refused in the path too, though a path may legally hold
-// one. Withdraw that if a supported service ever needs an @ in its endpoint's
-// path.
-func endpointShape(endpoint string) (*url.URL, error) {
-	u, err := url.Parse(endpoint)
-	switch {
-	case err != nil:
-		return nil, errors.New("is not a URL")
-	case u.Hostname() == "":
-		return u, errors.New("names no host")
-	case strings.Contains(endpoint, "@"):
-		return u, errors.New("holds an @")
-	case strings.Contains(u.Host, "%"):
-		return u, errors.New("holds a % (an IPv6 zone)")
-	case strings.HasSuffix(u.Host, ":"):
-		return u, errors.New("holds an empty port")
-	}
-	return u, nil
 }
 
 // keyLimit is the longest object key S3 accepts, in bytes of UTF-8.

@@ -32,6 +32,11 @@ func TestReadVars(t *testing.T) {
 		}
 		return m
 	}
+	withEndpoint := func(e string) map[string]string {
+		m := without(envEndpoint)
+		m[envEndpoint] = e
+		return m
+	}
 	prod := Target{
 		Service: "scaleway-fr-par", Endpoint: "https://s3.fr-par.scw.cloud", Region: "fr-par",
 		AccessKeyID: newSecret("AKIDFAKE"), SecretAccessKey: newSecret("fake-secret"), Bucket: "runner-bucket",
@@ -65,21 +70,35 @@ func TestReadVars(t *testing.T) {
 			m[envEndpoint] = "http://s3.fr-par.scw.cloud"
 			return m
 		}(),
-			Target{}, envEndpoint + ` "http://s3.fr-par.scw.cloud" is not an https URL`},
+			Target{}, envEndpoint + " is not https"},
 		{"an https URL with no host", func() map[string]string { m := without(envEndpoint); m[envEndpoint] = "https:s3.example.com"; return m }(),
-			Target{}, envEndpoint + ` "https:s3.example.com" is not an https URL`},
+			Target{}, envEndpoint + " names no host"},
 		{"an https URL with an empty host", func() map[string]string { m := without(envEndpoint); m[envEndpoint] = "https:///"; return m }(),
-			Target{}, envEndpoint + ` "https:///" is not an https URL`},
+			Target{}, envEndpoint + " names no host"},
 		{"an https URL with a port and no host name", func() map[string]string { m := without(envEndpoint); m[envEndpoint] = "https://:443"; return m }(),
-			Target{}, envEndpoint + ` "https://:443" is not an https URL`},
+			Target{}, envEndpoint + " names no host"},
 		{"an https URL with user info and a port and no host name", func() map[string]string { m := without(envEndpoint); m[envEndpoint] = "https://@:443"; return m }(),
-			Target{}, envEndpoint + ` "https://@:443" is not an https URL`},
+			Target{}, envEndpoint + " names no host"},
+		{"an endpoint with credentials as user info", withEndpoint("https://AKIDCANARY:secret-canary@s3.example.com"),
+			Target{}, envEndpoint + " holds an @"},
+		{"an endpoint with credentials in an IPv6 zone", withEndpoint("https://[fe80::1%25AKIDCANARY:secret-canary]/"),
+			Target{}, envEndpoint + " holds a % in its host"},
+		{"an endpoint with credentials after an empty port", withEndpoint("https://AKIDCANARY:/secret-canary"),
+			Target{}, envEndpoint + " holds an empty port"},
+		{"an endpoint with a pre-signed query", withEndpoint("https://s3.example.com/?X-Amz-Credential=AKIDCANARY&X-Amz-Signature=secret-canary"),
+			Target{}, envEndpoint + " holds a query"},
+		{"an endpoint with credentials in a fragment", withEndpoint("https://s3.example.com/#AKIDCANARY:secret-canary"),
+			Target{}, envEndpoint + " holds a fragment"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got, err := readVars(func(k string) string { return c.vars[k] }, time.Hour)
 			if c.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), c.wantErr) {
 					t.Fatalf("readVars error %v, want one containing %q", err, c.wantErr)
+				}
+				// The refusal never echoes a credential the endpoint holds.
+				if strings.Contains(err.Error(), "AKIDCANARY") || strings.Contains(err.Error(), "secret-canary") {
+					t.Errorf("readVars error %q names a credential the endpoint holds", err)
 				}
 				return
 			}
@@ -256,6 +275,45 @@ func TestATargetWithAnEmptyCredentialIsRefused(t *testing.T) {
 	}{{"no access key ID", "", "k"}, {"no secret access key", "AKIDFAKE", ""}} {
 		if _, err := (maskedCredentials{newSecret(c.id), newSecret(c.key)}).Retrieve(t.Context()); err == nil {
 			t.Errorf("Retrieve with %s: no error, want a refusal", c.name)
+		}
+	}
+}
+
+// A hand-built target whose endpoint holds a credential prints it masked in
+// every verb, by value, pointer or in a slice, under encoding/json and under
+// either of slog's handlers. A target held in an unexported field is left
+// out: fmt reaches it without its methods (see Target.Format), and readVars
+// and LocalStack refuse such an endpoint.
+func TestATargetMasksAnEndpointHoldingACredential(t *testing.T) {
+	const key, sec = "AKIDCANARY", "secret-canary-value"
+	leaks := func(out string) bool { return strings.Contains(out, key) || strings.Contains(out, sec) }
+	handlers := map[string]func(io.Writer) slog.Handler{
+		"text": func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) },
+		"json": func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) },
+	}
+	for _, e := range []string{
+		"https://" + key + ":" + sec + "@s3.example.com",
+		"https://[fe80::1%25" + key + ":" + sec + "]/",
+		"https://" + key + ":/" + sec,
+		"https://s3.example.com/?X-Amz-Credential=" + key + "&X-Amz-Signature=" + sec,
+	} {
+		tg := Target{Service: "s", Endpoint: e, Region: "r", Bucket: "b"}
+		for _, v := range []any{tg, &tg, []Target{tg}} {
+			for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%d", "%x", "%X", "%t", "%c", "%U", "%e", "%f", "%g", "%z", "%b", "%o"} {
+				if out := fmt.Sprintf(verb, v); leaks(out) {
+					t.Errorf("Sprintf(%q, %T) with endpoint %q = %q, want the endpoint masked", verb, v, e, out)
+				}
+			}
+			if out, err := json.Marshal(v); err != nil || leaks(string(out)) {
+				t.Errorf("json.Marshal(%T) with endpoint %q = %s, %v; want no error and the endpoint masked", v, e, out, err)
+			}
+		}
+		for name, h := range handlers {
+			var b bytes.Buffer
+			slog.New(h(&b)).Info("m", "target", tg, "targets", []Target{tg})
+			if leaks(b.String()) {
+				t.Errorf("slog's %s handler with endpoint %q wrote %q, want the endpoint masked", name, e, b.String())
+			}
 		}
 	}
 }
