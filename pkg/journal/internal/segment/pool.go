@@ -1767,6 +1767,9 @@ func (p *Pool) refill() bool {
 		}
 		p.mu.Lock()
 		if counted {
+			// No broadcast here: a make runs only inside this fill pass, and
+			// the pass's settleLocked is what wakes WaitIdle. A make started
+			// outside a pass would need its own broadcast.
 			p.making--
 		}
 		if p.stopped {
