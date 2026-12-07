@@ -443,12 +443,21 @@ grants. The owner's implicit rights are not removable by a deny, and the ceiling
 still narrows them, so the owner of a file on a read share cannot rewrite its
 ACL.
 
-Four kinds of call take a different path through the sequence:
+Five kinds of call take a different path through the sequence:
 
 - **A call through an open** replaces steps 3–7 with the open's stored grant
   (§3.4): `G` is that grant, less what step 8's flags refuse, within the `C` of
   this call. Steps 2, 8, 9 and 10 run on every call, so a grant removed after
   the open, or a narrowing to read-only, takes effect at the next call.
+- **A data access the client checked at its open, which the server cannot tie
+  to one** — NFSv3's `READ`, `WRITE` and a size `SETATTR`, I/O through a
+  delegation, and any size or server-time `SETATTR` the walk decides after an
+  open — grants the file's owner read, write and append data whatever steps 5–7
+  answer: the client checked at its open, and a later `chmod` or ACL change
+  must not lose it, as knfsd's `NFSD_MAY_OWNER_OVERRIDE` returns before its ACL
+  walk. The ceiling, the share, the flags and the read-only marker still decide,
+  so a read share, an immutable file and the marker still refuse. Prior art:
+  knfsd's `nfsd_open`.
 - **An open that creates the file** is granted its request within `C`: the
   file did not exist, so its ACL and mode cannot refuse the creator, and
   `open(O_CREAT|O_WRONLY, 0444)` must succeed. The gate is the parent's add a
