@@ -2,6 +2,7 @@ package node_test
 
 import (
 	"context"
+	"fmt"
 	"net/netip"
 	"testing"
 	"time"
@@ -481,5 +482,180 @@ func TestNFSv4MachineCredentialUnderKerberos(t *testing.T) {
 	}
 	if st, _ := m1.do(t, v4Call(minor1, rootSys, destroyClientID4(clientID)), "the first machine's DESTROY_CLIENTID"); st != nfsOK {
 		t.Errorf("the first machine's DESTROY_CLIENTID of its own client: status %d, want NFS4_OK", st)
+	}
+}
+
+// The ACL attributes and their entries' numbers (RFC 8881 sections 5.8 and
+// 6.2.1).
+const (
+	fattr4ACL      = 12
+	fattr4SACL     = 59
+	ace4Allow      = 0    // ACE4_ACCESS_ALLOWED_ACE_TYPE
+	ace4Audit      = 2    // ACE4_SYSTEM_AUDIT_ACE_TYPE
+	ace4Successful = 0x10 // ACE4_SUCCESSFUL_ACCESS_ACE_FLAG
+	mask4Read      = 0x1  // ACE4_READ_DATA
+	mask4Write     = 0x2  // ACE4_WRITE_DATA
+	minor0         = 0    // NFSv4.0, whose COMPOUND carries no SEQUENCE
+	aclFlagsNone   = 0    // an aclflag4 with no flag set
+	whoOwner       = "OWNER@"
+	whoEveryone    = "EVERYONE@"
+)
+
+// ace4 is an nfsace4.
+type ace4 struct {
+	typ, flag, mask uint32
+	who             string
+}
+
+// getattrBit4 is GETATTR4args of the attribute bit alone.
+func getattrBit4(bit int) []byte {
+	var w nfswire.Writer
+	w.Uint32(op4GetAttr)
+	bitmap4(&w, bit)
+	return w.Bytes()
+}
+
+// setattrACL4 is SETATTR4args setting the ACL attribute bit, acl or sacl, to
+// aces, sacl's flags none.
+func setattrACL4(bit int, aces []ace4) []byte {
+	var attrs nfswire.Writer
+	if bit == fattr4SACL {
+		attrs.Uint32(aclFlagsNone)
+	}
+	attrs.Uint32(uint32(len(aces)))
+	for _, a := range aces {
+		attrs.Uint32(a.typ)
+		attrs.Uint32(a.flag)
+		attrs.Uint32(a.mask)
+		attrs.String(a.who)
+	}
+	var w nfswire.Writer
+	w.Uint32(op4SetAttr)
+	anonymous(&w)
+	bitmap4(&w, bit)
+	w.Opaque(attrs.Bytes())
+	return w.Bytes()
+}
+
+// acesOf reads the entries of the acl or sacl, as bit says, a GETATTR's
+// result r holds.
+func acesOf(t *testing.T, r *nfswire.Reader, bit int, what string) []ace4 {
+	t.Helper()
+	words := u32(t, r, what+": the attribute bitmap's words")
+	if _, err := r.Fixed(int(words) * xdrWord); err != nil {
+		t.Fatalf("%s: the attribute bitmap: %v", what, err)
+	}
+	attrs, err := r.Opaque()
+	if err != nil {
+		t.Fatalf("%s: the attribute list: %v", what, err)
+	}
+	a := nfswire.NewReader(attrs)
+	if bit == fattr4SACL {
+		u32(t, a, what+": the sacl's flags")
+	}
+	n := u32(t, a, what+": the entry count")
+	var out []ace4
+	for range n {
+		e := ace4{typ: u32(t, a, what+": an entry's type"), flag: u32(t, a, what+": an entry's flags"), mask: u32(t, a, what+": an entry's mask")}
+		who, err := a.Opaque()
+		if err != nil {
+			t.Fatalf("%s: an entry's who: %v", what, err)
+		}
+		e.who = string(who)
+		out = append(out, e)
+	}
+	return out
+}
+
+// hasAudit reports whether aces holds an audit entry.
+func hasAudit(aces []ace4) bool {
+	for _, a := range aces {
+		if a.typ == ace4Audit {
+			return true
+		}
+	}
+	return false
+}
+
+// v4At is a COMPOUND of ops at minor: over NFSv4.0 as it is, over NFSv4.1
+// after s's SEQUENCE.
+func v4At(s *v4Session, minor uint32, ops ...[]byte) nfsclient.Call {
+	if minor == minor0 {
+		return v4Call(minor0, rootSys, ops...)
+	}
+	return s.call(rootSys, ops...)
+}
+
+// RFC 21 section 13's "§11.3 audit entries", its administrator step and the
+// owner's refusals, over sec=krb5 on NFSv4.0 and NFSv4.1 on the composed
+// node. Carol, granted admin, SETATTRs acl holding an audit entry, NFS4_OK,
+// and her GETATTR of acl shows it; alice, the file's owner without the
+// grant, sees the access list alone. Carol's SETATTR of acl holding no audit
+// entry keeps the stored one. Over NFSv4.1, alice's GETATTR of sacl is
+// NFS4ERR_ACCESS, carol's shows the audit entry, and carol's SETATTR of an
+// empty sacl empties the audit list. Catches the system-security right
+// withheld from a proven administrator, granted to the owner, or gated on
+// one minor version only.
+func TestNFSv4AuditEntriesAdministrator(t *testing.T) {
+	k := newKrbNode(t, func(d *identitytest.Directory) {
+		d.AddUser(t, "alice", uidNumber(5000))
+		d.AddUser(t, "carol", uidNumber(1500))
+	})
+	aliceP := k.find(t, "alice")
+	k.grant(t, map[entity.Principal]entity.ShareAccess{k.find(t, "carol"): entity.AccessAdmin})
+	s := newV4Session(t, k.idNode, minor1, "audit-entries")
+	carol := k.krb(t, host(1), "carol")
+	alice := k.krb(t, host(2), "alice")
+	access := ace4{typ: ace4Allow, mask: mask4Read | mask4Write, who: whoOwner}
+	audit := ace4{typ: ace4Audit, flag: ace4Successful, mask: mask4Read, who: whoEveryone}
+
+	for _, minor := range []uint32{minor0, minor1} {
+		f := k.file(t, fmt.Sprintf("audited%d", minor), 0o644, entity.Principal{}).Handle
+		k.give(t, f, aliceP)
+		aclOf := func(who *krbCaller, name string) []ace4 {
+			t.Helper()
+			what := fmt.Sprintf("minor %d: %s's GETATTR of acl", minor, name)
+			st, r := who.do(t, v4At(s, minor, putFH(f), getattrBit4(fattr4ACL)), what)
+			if st != nfsOK {
+				t.Fatalf("%s: status %d, want NFS4_OK", what, st)
+			}
+			return acesOf(t, r, fattr4ACL, what)
+		}
+
+		if st, _ := carol.do(t, v4At(s, minor, putFH(f), setattrACL4(fattr4ACL, []ace4{access, audit})), "carol's SETATTR of acl"); st != nfsOK {
+			t.Fatalf("minor %d: the administrator's SETATTR of acl holding an audit entry: status %d, want NFS4_OK", minor, st)
+		}
+		if got := aclOf(carol, "carol"); !hasAudit(got) {
+			t.Errorf("minor %d: the administrator's GETATTR of acl: %+v, want the audit entry among them", minor, got)
+		}
+		if got := aclOf(alice, "alice"); hasAudit(got) || len(got) == 0 {
+			t.Errorf("minor %d: the owner's GETATTR of acl: %+v, want the access list alone", minor, got)
+		}
+		if st, _ := carol.do(t, v4At(s, minor, putFH(f), setattrACL4(fattr4ACL, []ace4{access})), "carol's SETATTR of acl without audit"); st != nfsOK {
+			t.Fatalf("minor %d: the administrator's SETATTR of acl holding no audit entry: status %d, want NFS4_OK", minor, st)
+		}
+		if got := aclOf(carol, "carol"); !hasAudit(got) {
+			t.Errorf("minor %d: the administrator's GETATTR of acl after an acl set holding no audit entry: %+v, want the stored audit entry kept", minor, got)
+		}
+		if minor == minor0 {
+			continue
+		}
+
+		if st, _ := alice.do(t, v4At(s, minor, putFH(f), getattrBit4(fattr4SACL)), "alice's GETATTR of sacl"); st != nfs4Access {
+			t.Errorf("minor %d: the owner's GETATTR of sacl: status %d, want NFS4ERR_ACCESS", minor, st)
+		}
+		st, r := carol.do(t, v4At(s, minor, putFH(f), getattrBit4(fattr4SACL)), "carol's GETATTR of sacl")
+		if st != nfsOK {
+			t.Fatalf("minor %d: the administrator's GETATTR of sacl: status %d, want NFS4_OK", minor, st)
+		}
+		if got := acesOf(t, r, fattr4SACL, "carol's GETATTR of sacl"); len(got) != 1 || got[0] != audit {
+			t.Errorf("minor %d: the administrator's GETATTR of sacl: %+v, want [%+v]", minor, got, audit)
+		}
+		if st, _ := carol.do(t, v4At(s, minor, putFH(f), setattrACL4(fattr4SACL, nil)), "carol's SETATTR of sacl"); st != nfsOK {
+			t.Fatalf("minor %d: the administrator's SETATTR of an empty sacl: status %d, want NFS4_OK", minor, st)
+		}
+		if got := aclOf(carol, "carol"); hasAudit(got) {
+			t.Errorf("minor %d: the administrator's GETATTR of acl after an empty sacl: %+v, want no audit entry", minor, got)
+		}
 	}
 }
