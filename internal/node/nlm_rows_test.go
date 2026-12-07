@@ -48,6 +48,8 @@ var nlmCookie = []byte("ck01")
 type nlmNode struct {
 	h     *nodetest.Harness
 	addr  netip.AddrPort
+	sh    entity.Share
+	root  vfs.Handle
 	f, g  []byte
 	mu    sync.Mutex
 	hosts []*nfsclient.Host
@@ -84,6 +86,7 @@ func newNLMNode(t *testing.T) *nlmNode {
 	caughtUp(t, n.h)
 	n.addr = netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), port)
 	root := entity.NewHandle(sh.ID, sh.Root)
+	n.sh, n.root = sh, root
 	for name, p := range map[string]*[]byte{"f": &n.f, "g": &n.g} {
 		r, err := n.h.Node().Service().Create(t.Context(), rootCall(), root, []byte(name), vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: entity.Attrs{}.WithMode(0o666)})
 		if err != nil {
