@@ -159,6 +159,12 @@ var copyOps = []uint32{opCopy, opClone}
 // 11.5).
 var readOps = []uint32{opRead, opReadPlus}
 
+// unavailableRetry are the operations an unavailable store answers as the
+// client's retry: the reads whose torn data RFC 21 section 11.5 defers, and
+// the creates and attribute changes whose admission resolves a claimed
+// caller, whose store failure RFC 18 section 10 has answered retryably.
+var unavailableRetry = []uint32{opCreate, opOpen, opSetAttr, opRead, opReadPlus}
+
 // typedIO are READ, WRITE, COMMIT, SEEK, READ_PLUS, LOCK and LOCKT, whose
 // refusal for the file's type, of a file that holds no content and is no
 // directory, is NFS4ERR_SYMLINK for a symbolic link and NFS4ERR_WRONG_TYPE for
@@ -335,7 +341,7 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: vfs.ErrNameTooLong, Status: core.Status(wire.NFS4ErrNameTooLong)},
 		core.ErrorRow{Err: vfs.ErrDelay, Status: core.Status(wire.NFS4ErrDelay)},
 		core.ErrorRow{Err: vfs.ErrIO, Status: core.Status(wire.NFS4ErrIO)},
-		core.ErrorRow{Err: vfs.ErrUnavailable, Ops: readOps, Status: core.Status(wire.NFS4ErrDelay)},
+		core.ErrorRow{Err: vfs.ErrUnavailable, Ops: unavailableRetry, Status: core.Status(wire.NFS4ErrDelay)},
 		core.ErrorRow{Err: vfs.ErrCorrupt, Ops: readOps, Status: core.Status(wire.NFS4ErrIO)},
 		core.ErrorRow{Err: vfs.ErrLost, Ops: readOps, Status: core.Status(wire.NFS4ErrIO)},
 		core.ErrorRow{Err: vfs.ErrIncomplete, Status: core.Status(wire.NFS4ErrIO)},
