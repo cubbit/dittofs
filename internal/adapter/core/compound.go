@@ -180,13 +180,21 @@ func (p *pipeline) compound(tr *track, h Header, r *Request, tb *OpTable, row *O
 	// ReplyLen holds the header, the compound's head, the room the wrap adds
 	// and one result head, the head of a member that does not decode, which
 	// no member's own head stands for: fixed is the first three, and that
-	// head is counted only where a member did not decode.
+	// head, with its row's failure body, is counted only where a member did
+	// not decode.
 	mts := p.sh.tables[row.Members] // resolved with its parent's, at NewServer
 	rh := mts.result                // one member's result head
 	fixed := p.st.Header.ReplyLen(h) - rh
 	rl, after := fixed, 0
 	if err != nil {
+		// The member that did not decode is answered a result head and,
+		// unless its version refused it, its row's failure body. Both are
+		// counted here, so the cap check and the reservation below hold them;
+		// a version refusal's result is ILLEGAL's, void.
 		rl += rh
+		if !errors.Is(err, ErrVersion) {
+			rl += failBound(row.Members, code, v)
+		}
 	}
 	for i := range ms {
 		ms[i].bound, _ = ms[i].inv.Bound(r, p.l.record-rl-rh)
@@ -385,7 +393,17 @@ func (p *pipeline) compound(tr *track, h Header, r *Request, tb *OpTable, row *O
 				}
 
 				status, _, _, _ = mt.Errors.Map(vfs.ErrDelay, next, v)
-				if encErr := p.result(mt, reply, code, status, failBody(mt, code), v); encErr != nil {
+				// The next member's counted bound is its reply's largest
+				// encoding, or a READ's clamp to the room, whose failure arm is
+				// void, so the bound holds the failure body written here too. A
+				// member that did not decode writes its row's body, counted
+				// with its result head above, but not when its version refused
+				// it: that result is ILLEGAL's, void, as the walk's ending is.
+				var fail func(*resources.Buf, Version) error
+				if i+1 < len(ms) || !errors.Is(err, ErrVersion) {
+					fail = failBody(mt, code)
+				}
+				if encErr := p.result(mt, reply, code, status, fail, v); encErr != nil {
 					reply.Release()
 					p.st.Replay.Drop(h)
 					release()
@@ -640,4 +658,13 @@ func failBody(mt *OpTable, code uint32) func(*resources.Buf, Version) error {
 		return row.Fail
 	}
 	return nil
+}
+
+// failBound is the most bytes a member's failure body writes at v: the row's
+// FailBound, or 0 where the code names no row or the row writes none.
+func failBound(mt *OpTable, code uint32, v Version) int {
+	if row := mt.Ops[code]; row != nil && row.FailBound != nil {
+		return row.FailBound(v)
+	}
+	return 0
 }

@@ -1815,7 +1815,10 @@ service calls, admitted separately
   each member's result head, which `Members.EncodeResult` writes ahead of its
   reply, beside its bound; the one result head `ReplyLen` holds is the head of
   a member that does not decode, counted only where one does not (§4.7's
-  `ReplyLen`). Each member's bound is first taken for `Framer.MaxRecord`'s
+  `ReplyLen`). That member's result also carries its row's failure body, so the
+  runner counts the row's `FailBound` with its head, and the reservation and
+  the cap check hold both; a result refused for its version is `ILLEGAL`'s,
+  void, and counts no body. Each member's bound is first taken for `Framer.MaxRecord`'s
   bytes less `ReplyLen` of the compound's header and its own result head, as
   every request's is (§4.7's `Invocation.Bound`). Before a `READ` or
   `READ_PLUS` runs, its row's `Bound` hook is handed its room, what is left of
@@ -2598,10 +2601,18 @@ type Op struct {
 	Expired   bool  // runs on an expired credential: re-authentication, logoff (§4.4; RFC 18 §3.8)
 	Decode    func(body []byte, v Version) (inv Invocation, n int, err error) // n: the bytes of body it consumed; err is the codec's own, which the pipeline wraps (ErrDecode)
 	// Fail writes the body a member's result carries when its arguments did
-	// not decode, nil where the result's failure arm is void. NFSv4's
-	// SETATTR4res is a struct, status then attrsset, so its refusal carries
-	// the empty bitmap (RFC 21 §11.5).
+	// not decode, nil where the result's failure arm is void. Row derives it
+	// for every row from the reply's zero value, the fail arm the Encoder
+	// contract writes for a nil reply: NFSv4's SETATTR4res is a struct, status
+	// then attrsset, so its refusal carries the empty bitmap (RFC 21 §11.5),
+	// and a void arm writes nothing.
 	Fail      func(out *Buf, v Version) error
+	// FailBound is the bytes Fail writes at v, which Row measures from the
+	// zero reply; MaxWire would count the success arm too. A compound counts it
+	// with the member's result head, so a failure body is part of the reply's
+	// reservation and record-cap check wherever one is written (§4.3). nil
+	// where there is no Fail.
+	FailBound func(v Version) int
 	Members   *OpTable // non-nil on a compound row (NFSv4's COMPOUND): its members' table, which the runner decodes from after n (below)
 	// MaxMembers is a compound row's cap (§4.3): the runner refuses an
 	// Invocation.Count past it with ErrTooLong before it decodes any member.
@@ -2709,7 +2720,10 @@ func Bind[Req, Rep any](
 // protocol's fail arm, never the status alone: an XDR fail arm has a body even
 // when the handler filled none (WRITE3resfail's wcc_data, two FALSEs when
 // empty), so the encoder writes the arm whole from the reply the handler
-// returned beside its error, or an empty one; SMB2 answers a failure with its
+// returned beside its error, or an empty one; Row derives Fail and FailBound
+// from that same zero value, measuring the arm it writes, so a compound member
+// whose arguments did not decode carries the same arm, a void one writing
+// nothing; SMB2 answers a failure with its
 // ERROR body, which the header codec writes, not Rep, but for RFC 22 §16.5's
 // exceptions, which it tells from the command and the status. Rep is the
 // operation's result past the status, its zero value its fail arm: an arm its
@@ -2961,7 +2975,8 @@ malformed, or a code its table has no row for, which RFC 21 answers from its
 `ILLEGAL` row — or that is refused for its version is answered with that error once the members before it have
 run; nothing past it runs, and the reply ends there. A member whose result
 carries a body beside its status even on failure writes that body through the
-row's `Fail`, so NFSv4's SETATTR refusal still carries its empty attrsset. An SMB chain
+row's `Fail`, which `Row` derives from every reply's zero value, so NFSv4's
+SETATTR refusal still carries its empty attrsset and a void arm writes nothing. An SMB chain
 reaches the same runner from one record, each member with its own header at
 its own offset (`Decode(rec, off)`, `Header.Next`). For a single-reply
 compound, its members' `Decode` and `reserveReply` run once, covering every

@@ -194,6 +194,8 @@ type Op struct {
 
 	Fail func(out *resources.Buf, v Version) error
 
+	FailBound func(v Version) int
+
 	Members *OpTable
 
 	MaxMembers int
