@@ -330,3 +330,40 @@ func TestRebindComparesPrincipalsOnlyUnderProtect(t *testing.T) {
 		}
 	})
 }
+
+// A renewal reports the back channel's loss as the table reads it: clear for a
+// client never marked, set once ChannelDown marks it, clear again once a
+// rebind clears it, and set for a record loaded Down after a restart.
+func TestRenewReportsChannelDown(t *testing.T) {
+	f := newFixture(t)
+	a := f.caller(t, nfs("host-a", 1, entity.NewUser()))
+
+	renew := func(g *fixture, when string, want bool) {
+		t.Helper()
+
+		st, err := g.Renew(ctx, a.Client)
+		if err != nil || st.ChannelDown != want {
+			t.Errorf("%s: ChannelDown %v, %v; want %v, nil", when, st.ChannelDown, err, want)
+		}
+	}
+
+	renew(f, "a new client", false)
+
+	if err := f.ChannelDown(ctx, a.Client); err != nil {
+		t.Fatal(err)
+	}
+
+	renew(f, "after ChannelDown", true)
+
+	if err := f.Rebind(ctx, a, entity.NodeID{1}); err != nil {
+		t.Fatal(err)
+	}
+
+	renew(f, "after the rebind", false)
+
+	if err := f.ChannelDown(ctx, a.Client); err != nil {
+		t.Fatal(err)
+	}
+
+	renew(reopen(t, f.fs, f.clock), "a record loaded Down after a restart", true)
+}

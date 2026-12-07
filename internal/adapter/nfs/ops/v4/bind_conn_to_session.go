@@ -2,6 +2,7 @@ package v4
 
 import (
 	"context"
+	"errors"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
@@ -134,14 +135,27 @@ func (h *Handlers) BindConnToSession(
 		// A connection with no state of its own carries no allocator for a
 		// callback's XIDs, so it binds no back channel: the session is
 		// answered the same as one it does not hold.
-		if st.Bound == nil || !sess.Back.Bind(r.Conn, st.Bound) {
+		if st.Bound == nil {
 			return bindConnToSessionRes{}, errBadSession
 		}
 
-		if err := h.register(ctx, r.Call, sess); err != nil {
-			sess.Back.Unbind(r.Conn)
+		err := sess.Back.Bind(r.Conn, st.Bound)
+		if errors.Is(err, protocol.ErrBindClosed) {
+			return bindConnToSessionRes{}, errBadSession
+		}
 
-			return bindConnToSessionRes{}, err
+		// A silent channel stays silent, so no Connect clears the client's
+		// path down for it: the bind is answered done, and SEQUENCE answers
+		// SEQ4_STATUS_BACKCHANNEL_FAULT, on which the client must destroy
+		// the session, with the path down flag kept until a back channel is
+		// available (RFC 8881 section 18.46.3).
+		if err == nil {
+			err = h.register(ctx, r.Call, sess)
+			if err != nil {
+				h.Sessions.UnbindFailed(sess.Back, r.Conn)
+
+				return bindConnToSessionRes{}, err
+			}
 		}
 	}
 

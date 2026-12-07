@@ -39,15 +39,17 @@ type sequenceResOk struct {
 }
 
 // The SEQ4_STATUS bits of the reply's status flags (RFC 8881 section 18.46.3):
-// three read from the status its client's last lease renewal answered, and the
+// four read from the status its client's last lease renewal answered, and the
 // session's back channel path down, read from the back channel itself. The
 // other callback channel faults, whose bits they neighbour in the table, are
 // not reported by this node yet.
 const (
+	seqStatusCBPathDown        uint32 = 0x1
 	seqStatusAdminRevoked      uint32 = 0x20
 	seqStatusRecallableRevoked uint32 = 0x40
 	seqStatusReclaimNeeded     uint32 = 0x100
 	seqStatusCBPathDownSession uint32 = 0x200
+	seqStatusBackchannelFault  uint32 = 0x400
 )
 
 // Sequence answers SEQUENCE (RFC 8881 section 18.46; RFC 21 section 3.1): it
@@ -202,6 +204,16 @@ func (h *Handlers) Sequence(
 	// status; a client is served the flags the last claim kept meanwhile.
 	// Overturned by a client shown to break state its lease's owner revoked
 	// within the interval.
+	//
+	// decision: the client's back channel lost, SEQ4_STATUS_CB_PATH_DOWN, is
+	// read from the same renewal. On one node it is current in the common
+	// case: this node's mark of the loss and its clearing by a bind drop the
+	// kept status, and a renewal out across the drop keeps nothing. A bind
+	// whose registration crosses a mark made on another path of the same
+	// client can leave the kept status stale, shown at most one renewal
+	// interval late, as every other flag is. Another node's mark is not
+	// seen here until the open state refreshes its copy from the record.
+	// Overturned by the cluster, whose nodes mark one another's clients.
 	var flags uint32
 
 	if owed, at, kept := h.Sessions.Claim(sess); owed {
@@ -244,6 +256,13 @@ func (h *Handlers) Sequence(
 		flags |= seqStatusCBPathDownSession
 	}
 
+	// A silent back channel stays silent: the flag asks the client for a new
+	// session, whose back channel starts with fresh slots (RFC 8881 section
+	// 18.46.3).
+	if sess.Back != nil && sess.Back.Silent() {
+		flags |= seqStatusBackchannelFault
+	}
+
 	highest := sess.Fore.Slots - 1
 
 	return sequenceRes{Ok: &sequenceResOk{
@@ -271,6 +290,10 @@ func statusFlags(st *vfs.ClientStatus) uint32 {
 
 	if st.ReclaimNeeded {
 		f |= seqStatusReclaimNeeded
+	}
+
+	if st.ChannelDown {
+		f |= seqStatusCBPathDown
 	}
 
 	return f
