@@ -2,7 +2,6 @@ package nodetest
 
 import (
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -70,9 +69,14 @@ func recordedJournal(t *testing.T, h *Harness) [16]byte {
 }
 
 // dupDescriptorsOf duplicates every descriptor of the process open on dir,
-// Badger's locked one among them, and returns the duplicates.
+// Badger's locked one among them, and returns the duplicates. A descriptor is
+// matched by device and inode, so a symlink in dir's path matches too.
 func dupDescriptorsOf(t *testing.T, dir string) []int {
 	t.Helper()
+	var want unix.Stat_t
+	if err := unix.Stat(dir, &want); err != nil {
+		t.Fatalf("stat the store directory: %v", err)
+	}
 	ents, err := os.ReadDir("/proc/self/fd")
 	if err != nil {
 		t.Fatalf("list the process's descriptors: %v", err)
@@ -83,9 +87,9 @@ func dupDescriptorsOf(t *testing.T, dir string) []int {
 		if err != nil {
 			continue
 		}
-		target, err := os.Readlink(filepath.Join("/proc/self/fd", e.Name()))
-		if err != nil || target != dir {
-			continue
+		var st unix.Stat_t
+		if unix.Fstat(fd, &st) != nil || st.Dev != want.Dev || st.Ino != want.Ino {
+			continue // closed since the listing, or another file
 		}
 		dup, err := unix.FcntlInt(uintptr(fd), unix.F_DUPFD_CLOEXEC, 0)
 		if err != nil {
@@ -96,12 +100,20 @@ func dupDescriptorsOf(t *testing.T, dir string) []int {
 	return dups
 }
 
-// lockWaitedOn reports whether /proc/locks lists a request blocked on a lock
-// of dir's inode: its line carries "->" before the lock's kind.
+// lockWaitedOn reports whether /proc/locks lists a request of this process
+// blocked on a lock of dir's inode: its line carries "->" before the lock's
+// kind, then the requester's PID. Only this process's requests count, so
+// another process's waiter on a file of the same inode number elsewhere does
+// not.
 func lockWaitedOn(dir string) bool {
+	pid := strconv.Itoa(os.Getpid())
 	for _, line := range strings.Split(lockHolders(dir), "; ") {
-		if strings.Contains(line, "->") {
-			return true
+		fields := strings.Fields(line)
+		for i, f := range fields {
+			// "N: -> FLOCK ADVISORY WRITE PID MAJ:MIN:INODE START END"
+			if f == "->" && i+4 < len(fields) && fields[i+4] == pid {
+				return true
+			}
 		}
 	}
 	return false
