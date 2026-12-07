@@ -31,8 +31,8 @@ Eleven things this file pins, none of them starting a server or needing root:
 - An nfs_night.sh night is scored as its one comparison, apart from night.sh's: its
   four areas and figure, no aggregate, nothing off, and a night slower than its week
   flagged below the 7-day median on its figure and every area.
-- A night missing any one of the small operations', throughput or latency points on
-  both targets, its steps all ok, leaves that point's area incomplete and the night
+- A night missing any one of the small operations', throughput, latency or untar points
+  on both targets, its steps all ok, leaves that point's area incomplete and the night
   without its figure, rather than scored on fewer points.
 - Every step nfs_night.sh records against a target is one score.py maps to areas, so
   a step renamed in the script is never scored as nothing.
@@ -360,6 +360,7 @@ NFS_NIGHT_POINTS = {
     "throughput": ("throughput", [f"v{v}-{rw}-n{n}" for v in ("3", "41") for rw in ("read", "write")
                                   for n in (1, 4)]),
     "latency under load": ("latency", ["write-p99"]),
+    "untar": ("untar", ["untar-wall"]),
 }
 
 
@@ -392,8 +393,9 @@ def write_nfs_night(work, date, slower=1.0, drop=None):
             with open(os.path.join(b, rel + ".json"), "w") as f:
                 json.dump(doc, f)
         os.makedirs(os.path.join(b, "untar"))
-        with open(os.path.join(b, "untar", "wall.tsv"), "w") as f:
-            f.write(f"untar-wall\t{80 * k:.3f}\n")
+        if drop != "untar-wall":
+            with open(os.path.join(b, "untar", "wall.tsv"), "w") as f:
+                f.write(f"untar-wall\t{80 * k:.3f}\n")
     return night
 
 

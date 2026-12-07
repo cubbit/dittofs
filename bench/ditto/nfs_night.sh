@@ -19,7 +19,8 @@
 #   dt run --tier nightly --place dedicated   on the dedicated host, as the nfs-night suite
 #   SMOKE=yes nfs_night.sh                    one short pass of each step, a few minutes
 #
-# The tree it sits in is what runs: dfs is built from its HEAD, nfsops from the checkout.
+# The tree it sits in is what runs: dfs and nfsops are built from its HEAD, the commit the night
+# records.
 # Environment: CALIBRATION, SMOKE, STOP_AFTER, LOCK, PERF_DATA, PERF_MNT, PERF_WORK, MIN_FREE_GB
 # and DT_OUT as night.sh reads them, and LOCK_WAIT, the seconds it waits for the lock (default
 # 600, which count in the cell's timeout). A step that fails, times out or is skipped, or a night
@@ -59,12 +60,17 @@ listening() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 # The steps run in time boxes as this script again, nfs_night.sh STEP TARGET, which reads the
 # target's mount point from DIR and its results directory from RES.
 
-# build: dfs and its tools by night.sh's build, then nfsops.
+# build: dfs and its tools by night.sh's build, which records the commit it builds in the night's
+# commit file, then nfsops from an archive of that same commit.
 build() {
+    local src="$WORK/build/nfsops-src"
     "$HERE/night.sh" build
-    cd "$REPO"
+    mkdir -p "$src"
+    git -C "$REPO" archive "$(cat "$NIGHT/commit")" | tar -x -C "$src"
+    cd "$src"
     CGO_ENABLED=0 GOFLAGS=-buildvcs=false GOTOOLCHAIN=auto GOPATH="$WORK/go" GOMODCACHE="$WORK/go/mod" \
         GOCACHE="$WORK/go/build" go build -o "$WORK/build/bin/nfsops" ./bench/ditto/nfsops
+    rm -rf "$src"
 }
 
 # start TARGET: night.sh's start of TARGET, its NFSv3 mount taken away again, since the steps
@@ -304,7 +310,7 @@ step() {
         test "$box" -le "$left" || box="$left"
         log "$name $target r$repeat: box ${box}s"
         timeout --kill-after=30 "$box" "$HERE/nfs_night.sh" "$name" "$target" || rc=$?
-        case "$rc" in 0) ;; 124 | 137) status=timeout ;; *) status=fail ;; esac
+        case "$rc" in 0) ;; 124 | 137) status="timeout" ;; *) status=fail ;; esac
     fi
     awk -v OFS='\t' -v n="$name" -v t="$target" -v r="$repeat" -v s="$status" -v a="$t0" -v b="$EPOCHREALTIME" \
         'BEGIN { print n, t, r, s, sprintf("%.1f", b - a) }' >>"$NIGHT/steps.tsv"
@@ -313,12 +319,15 @@ step() {
 }
 
 # finish: stops what runs, scores the night and exits 1 for a failure in its summary, which lists
-# every step not ok, or for a night without its figure.
+# every step not ok, or for a night without its figure. Only a run that took the lock stops
+# servers or removes the build and the run's state: until it does, they are the lock holder's.
 finish() {
     local rc=$?
     set +e
-    test -z "$STARTED" || stop "$STARTED"
-    rm -rf "$WORK/build" "$RUN"
+    if test -n "$LOCKED"; then
+        test -z "$STARTED" || stop "$STARTED"
+        rm -rf "$WORK/build" "$RUN"
+    fi
     if python3 "$HERE/score.py" "$NIGHT" "$REPO" >"$NIGHT/slack.txt"; then
         if test "$SMOKE" = no && test -s "$NIGHT/points.csv"; then
             test -s "$NIGHTS/trend.csv" || head -1 "$NIGHT/points.csv" >"$NIGHTS/trend.csv"
@@ -333,7 +342,7 @@ finish() {
     log "end ($rc): $(head -1 "$NIGHT/slack.txt")"
     exit "$rc"
 }
-STARTED=""
+STARTED="" LOCKED=""
 trap finish EXIT
 
 find "$NIGHTS" -mindepth 1 -maxdepth 1 -type d \( -name '20??-??-??*' -o -name 'smoke-*' \) -mtime +30 -exec rm -rf {} +
@@ -344,6 +353,7 @@ if ! flock -w "${LOCK_WAIT:-600}" 9; then
     log "not run: $LOCK stayed locked"
     exit 75
 fi
+LOCKED=yes
 # What a run killed at its timeout left, which skipped its trap: its mounts, its servers and the
 # kernel's export.
 stop dittofs-nfs

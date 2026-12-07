@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
+	"io"
 	"net"
 	"net/netip"
 	"strings"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
 	"github.com/cubbit/dittofs/internal/adapter/nfs"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/adapter"
 	"github.com/cubbit/dittofs/pkg/adapter/settings"
 	"github.com/cubbit/dittofs/pkg/metrics"
@@ -197,8 +200,97 @@ func TestARefusedCallFailsTheRun(t *testing.T) {
 	stale := func() nfsclient.Call {
 		return nfsclient.Call{Prog: progNFS, Vers: vers3, Proc: procGetattr, Cred: asRoot, Args: []byte{0, 0, 0, 4, 's', 't', 'a', 'l'}}
 	}
-	if _, err := keep(t.Context(), c, 2, time.Now().Add(time.Second), stale); err == nil || !strings.Contains(err.Error(), "status") {
+	if _, err := keep(t.Context(), c, 2, time.Now().Add(time.Second), stale, accepted); err == nil || !strings.Contains(err.Error(), "status") {
 		t.Errorf("GETATTRs of a handle no file has answered %v, want a status other than NFS3_OK", err)
+	}
+}
+
+// A record's mark, its length and last-fragment bit (RFC 5531 section 11),
+// and a WRITE3resok's last fields: the count, the committed flag and the
+// verifier (RFC 1813 section 3.3.7).
+const (
+	recordMark   = 4
+	lastFragment = 1 << 31
+	countLen     = 4
+	stableHowLen = 4
+	writeVerfLen = 8
+	countFromEnd = countLen + stableHowLen + writeVerfLen
+)
+
+// shortWrites is a fault on a connection to the real server: the WRITE
+// replies whose cue fires come back with their count one byte short, as a
+// server that took less than it was sent answers. A connection of nfsops
+// carries WRITEs alone or none, so every reply on one that sent a WRITE is a
+// WRITE's. The cue sees the most WRITEs the connection ever had in flight:
+// the load's depth, or the probe's one.
+type shortWrites struct {
+	net.Conn
+	cue      func(most int) bool
+	inFlight int
+	most     int
+	unread   []byte
+}
+
+func (c *shortWrites) Write(b []byte) (int, error) {
+	if len(b) > recordMark {
+		if call, err := wire.ParseCall(b[recordMark:]); err == nil && call.Procedure() == procWrite {
+			c.inFlight++
+			c.most = max(c.most, c.inFlight)
+		}
+	}
+	return c.Conn.Write(b)
+}
+
+func (c *shortWrites) Read(b []byte) (int, error) {
+	if len(c.unread) == 0 {
+		rec := make([]byte, recordMark)
+		if _, err := io.ReadFull(c.Conn, rec); err != nil {
+			return 0, err
+		}
+		rec = append(rec, make([]byte, binary.BigEndian.Uint32(rec)&^lastFragment)...)
+		if _, err := io.ReadFull(c.Conn, rec[recordMark:]); err != nil {
+			return 0, err
+		}
+		if c.inFlight > 0 {
+			c.inFlight--
+			if c.cue(c.most) {
+				count := rec[len(rec)-countFromEnd:]
+				binary.BigEndian.PutUint32(count, binary.BigEndian.Uint32(count)-1)
+			}
+		}
+		c.unread = rec
+	}
+	n := copy(b, c.unread)
+	c.unread = c.unread[n:]
+	return n, nil
+}
+
+// A WRITE the server took less of than it was sent fails the run, naming
+// the count, whether the load's write or the probe's comes back short.
+func TestAShortWriteFailsTheRun(t *testing.T) {
+	addr := serve(t)
+	for _, tc := range []struct {
+		name string
+		cue  func(most int) bool
+	}{
+		{"load", func(most int) bool { return most > 1 }},
+		{"probe", func(most int) bool { return most == 1 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := optionsFor(addr, "write", 1, 4)
+			o.dial = func(ctx context.Context, addr netip.AddrPort) (*nfsclient.Client, error) {
+				var d net.Dialer
+				conn, err := d.DialContext(ctx, "tcp", addr.String())
+				if err != nil {
+					return nil, err
+				}
+				return nfsclient.Over(&shortWrites{Conn: conn, cue: tc.cue}), nil
+			}
+			want := "WRITE took 4095 of 4096 bytes"
+			if err := run(t.Context(), &bytes.Buffer{}, o); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("a run whose %s's WRITEs came back a byte short answered %v, want %q", tc.name, err, want)
+			}
+		})
 	}
 }
 

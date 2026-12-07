@@ -981,6 +981,14 @@ suites:
     blocking: false
     needs: [linux, root, host:dedicated, knfsd, fio]
     timeout: { test: 45m }
+    options:
+      # The calibration week's nights, three repeats each, about 1 h 20 min; STOP_AFTER leaves the
+      # limit's last 10 minutes to the cleanup and the score. bench/ditto/README.md says how the
+      # week runs.
+      calibration:
+        env: { DT_OUT: "{out}", CALIBRATION: "yes", STOP_AFTER: "6000" }
+        tier: manual
+        timeout: { test: 110m }
   # RFC 17 §8's benchmarks of the filesystem service, over the service as the node composes it
   # (Badger on disk, the real journal, the wall clock) on DITTOFS_BENCH_DIR: per operation, each
   # through the service and, where one exists, the store's or the engine's own call, so

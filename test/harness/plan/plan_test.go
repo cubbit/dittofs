@@ -106,7 +106,8 @@ func TestConformanceRunsBadgerS3(t *testing.T) {
 // the performance night on a host quiet for it, then every scenario, the long
 // ones in a cell of their own. No scenario runs anywhere else, and no pull
 // request sends a cell there. The performance night and the NFS night each stop
-// themselves before dt's limit, which kills them with no cleanup and no score.
+// themselves before dt's limit, which kills them with no cleanup and no score,
+// in every cell they have, the NFS night's calibration included.
 // The journal's small-size bench cell, the NFS night, the filesystem service's
 // nightly benchmarks and the carver's speed cell run after the night, on the
 // same host.
@@ -125,16 +126,18 @@ func TestDedicatedHost(t *testing.T) {
 			} else if c.Suite == "system" {
 				t.Errorf("%s: %s runs on %s", tier, c.Name, c.Place)
 			}
-			if c.Name == "perf-night" || c.Name == "nfs-night" {
-				limit, _ := time.ParseDuration(c.TestTimeout)
-				stop, _ := strconv.Atoi(r.Suite(c.Name).Env.All["STOP_AFTER"])
-				if stop == 0 || time.Duration(stop)*time.Second >= limit {
-					t.Errorf("%s stops after %ds, but dt's limit is %s", c.Name, stop, c.TestTimeout)
-				}
-			}
 		}
 		if !slices.Equal(got, want[tier]) {
 			t.Errorf("%s: the dedicated host's cells %v, want %v", tier, got, want[tier])
+		}
+	}
+	for _, night := range []string{"perf-night", "nfs-night"} {
+		for _, u := range r.Units(r.Suite(night)) {
+			limit, _ := time.ParseDuration(u.Timeout.Test)
+			stop, _ := strconv.Atoi(u.Env.All["STOP_AFTER"])
+			if stop == 0 || time.Duration(stop)*time.Second >= limit {
+				t.Errorf("%s stops after %ds, but dt's limit is %s", u.Name, stop, u.Timeout.Test)
+			}
 		}
 	}
 }

@@ -29,12 +29,13 @@ any other word stops the night at its start with exit 2.
   DittoFS start records the known refusal (#7230) and the comparison's figure waits; the
   3.1.1-and-signed target is the RFC's own, not a compromise. Meanwhile the `perf-night` cell
   runs with this comparison off (below).
-- **NFS, DittoFS vs knfsd**: NFSv3 — the node's own v4 table serves only the session and
-  filehandle rows (no GETATTR, OPEN, READ or WRITE), so v4.1 cannot carry the comparison's
-  data at all; v3 is the protocol its own data path runs over. `sec=sys`, 1 MiB read and
+- **NFS, DittoFS vs knfsd**: NFSv3 alone, as the comparison's history is; `nfs_night.sh`
+  measures NFSv4.1, whose data operations the node now serves too
+  ([below](#the-nfs-end-to-end-night)). `sec=sys`, 1 MiB read and
   write sizes, no `suid` or device files, `nolock` (fio takes no locks), DittoFS's adapter
   bound to loopback on its own port and the kernel server on its
-  standard 2049. `knfsd` exports its data directory by its real path (v3 has no v4 pseudoroot)
+  standard 2049. `knfsd` exports its data directory by its real path, which a v3 mount names
+  (`nfs_night.sh` exports it again as the root of the v4 namespace, `fsid=0`),
   on the same data file system, so both targets hit
   the same disk. Both sides take the root NFS mount as root — `knfsd` through `no_root_squash`
   limited to loopback from reserved ports, DittoFS through the share's `--squash none` with
@@ -193,7 +194,7 @@ to it. `night.sh` itself is unchanged. On each target, every step in its own box
 | Step | What | Points |
 |---|---|---|
 | `smallops` | `nfsops` (`nfsops/`), the scripted NFS client, never a kernel mount, whose attribute cache would answer most calls itself: GETATTR of the share's root and LOOKUP of one file in it for 20 s, 32 calls in flight on each connection, on one connection and on 8 | 4 |
-| `latency` | `nfsops`'s 4 KiB WRITE probe, one at a time on its own connection, for 20 s while a second connection keeps 32 WRITEs in flight, half the cap of 64 a connection holds (RFC 20 §6.3); the probes' 99th percentile | 1 |
+| `latency` | `nfsops`'s 4 KiB WRITE probe, one at a time on its own connection, for 20 s while a second connection keeps 32 WRITEs in flight, half the request budget a client reaches: RFC 20 §6.3 caps a connection at 64 requests in flight, the most one client's connection can hold (a `decision:` in `nfs_night.sh`); the probes' 99th percentile | 1 |
 | `throughput` | fio, 1 MiB sequential read and write, direct, 4 threads for 20 s over files of 1 GiB laid out once, on an NFSv3 and an NFSv4.1 mount with `nconnect` 1 and 4, one mount at a time, since the client shares one set of connections among a server's mounts | 8 |
 | `untar` | a tar of 40,000 files of 512 B to 8 KiB, 100 to a directory, made once beside the runs, extracted onto the NFSv4.1 mount with one connection and timed until a sync of the mount returns | 1 |
 
@@ -216,10 +217,17 @@ to finish inside the limit. A run killed at the limit skips its cleanup, so each
 taking down what one left: its mounts, its servers and `knfsd`'s export.
 
 `CALIBRATION=yes` runs each target three times, the order swapped on every repeat, about 1 h 20
-min, past the cell's limit: the calibration week runs by hand or from cron, as root,
-`CALIBRATION=yes STOP_AFTER=6000 bench/ditto/nfs_night.sh`, before the cell's nights flag
-anything. `SMOKE=yes bench/ditto/nfs_night.sh` runs every step once, short, in a few minutes. The
-host needs what `night.sh`'s NFS comparison needs, and a kernel whose `nfsd` serves 4.1.
+min, past the cell's limit. The cell's `calibration` option, `nfs-night/calibration`, runs it
+under `dt` with `STOP_AFTER=6000` and a 110-minute limit, and is `manual`, so no tier runs it
+unasked. A calibration night has to be the date's only NFS night: a second run the same day
+goes beside the first and is not read into the history the noise band is built from. So for the
+calibration week, before the cell's nights flag anything, swap the two tiers in
+`test/suites.yaml`, the option's to `nightly` and the cell's own to `manual` (and
+`TestDedicatedHost`'s list with them), and swap them back after the seventh night: the host's
+nightly run then runs the calibration in the cell's place, one cell at a time with the others,
+so it never meets a night on the lock. `SMOKE=yes bench/ditto/nfs_night.sh` runs every step
+once, short, in a few minutes. The host needs what `night.sh`'s NFS comparison needs, and a
+kernel whose `nfsd` serves 4.1.
 
 ## Results
 

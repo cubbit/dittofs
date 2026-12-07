@@ -13,7 +13,8 @@
 // the calls answered and the seconds they took, and for write the probes'
 // count and their 99th percentile latency. Every call goes out as AUTH_SYS
 // root from a reserved port, which a server exporting with secure requires.
-// A reply other than NFS3_OK fails the run.
+// A reply other than NFS3_OK fails the run, as does a WRITE the server took
+// less of than it was sent.
 //
 //	nfsops -nfs 127.0.0.1:2049 -mount 127.0.0.1:20048 -export /srv/data -op getattr -conns 8 -depth 32 -for 20s
 package main
@@ -83,6 +84,16 @@ const (
 const (
 	writeSize = 4 << 10
 	writeSpan = 64 << 20
+)
+
+// The attributes a WRITE's wcc_data may hold before its count, each behind a
+// flag saying whether it follows: a pre_op_attr's wcc_attr, its size, mtime
+// and ctime, and a post_op_attr's fattr3 (RFC 1813 sections 2.6 and 3.3.7).
+const (
+	size3Len    = 8
+	nfstime3Len = 8
+	wccAttrLen  = size3Len + 2*nfstime3Len
+	fattr3Len   = 84
 )
 
 // The reserved ports a connection is made from, the highest free first, as
@@ -282,6 +293,40 @@ func ok(rep nfsclient.Reply) (*nfswire.Reader, error) {
 	return r, nil
 }
 
+// accepted is ok's verdict on rep alone, for a call whose results nfsops
+// does not read.
+func accepted(rep nfsclient.Reply) error {
+	_, err := ok(rep)
+	return err
+}
+
+// wrote is ok's verdict on a WRITE's rep, and a short write's refusal: the
+// count of bytes the server took, which follows the file's wcc_data, must be
+// every byte sent.
+func wrote(rep nfsclient.Reply) error {
+	r, err := ok(rep)
+	if err != nil {
+		return err
+	}
+	for _, attrs := range []int{wccAttrLen, fattr3Len} {
+		follows, err := r.Uint32()
+		if err == nil && follows != 0 {
+			_, err = r.Fixed(attrs)
+		}
+		if err != nil {
+			return fmt.Errorf("WRITE's wcc_data: %w", err)
+		}
+	}
+	count, err := r.Uint32()
+	if err != nil {
+		return fmt.Errorf("WRITE's count: %w", err)
+	}
+	if count != writeSize {
+		return fmt.Errorf("WRITE took %d of %d bytes", count, writeSize)
+	}
+	return nil
+}
+
 // rate keeps o.depth calls of proc over args in flight on each of o.conns
 // connections, all dialed before the clock starts, for o.length, and answers
 // the calls answered and the time they took, the last ones' drain included.
@@ -307,7 +352,7 @@ func rate(ctx context.Context, o options, proc uint32, args []byte) (result, err
 	errs := make([]error, len(conns))
 	var wg sync.WaitGroup
 	for i, c := range conns {
-		wg.Go(func() { calls[i], errs[i] = keep(ctx, c, o.depth, start.Add(o.length), next) })
+		wg.Go(func() { calls[i], errs[i] = keep(ctx, c, o.depth, start.Add(o.length), next, accepted) })
 	}
 	wg.Wait()
 	if err := errors.Join(errs...); err != nil {
@@ -322,8 +367,8 @@ func rate(ctx context.Context, o options, proc uint32, args []byte) (result, err
 
 // keep holds depth calls in flight on c, each the next of next, sending one
 // as each reply comes until until, then waits out the rest, and answers how
-// many were answered. A reply other than NFS3_OK ends it with an error.
-func keep(ctx context.Context, c *nfsclient.Client, depth int, until time.Time, next func() nfsclient.Call) (int, error) {
+// many were answered. A reply check refuses ends it with an error.
+func keep(ctx context.Context, c *nfsclient.Client, depth int, until time.Time, next func() nfsclient.Call, check func(nfsclient.Reply) error) (int, error) {
 	var xid uint32
 	send := func() error {
 		xid++
@@ -343,7 +388,7 @@ func keep(ctx context.Context, c *nfsclient.Client, depth int, until time.Time, 
 		}
 		rep, err := nfsclient.Decode(rec)
 		if err == nil {
-			_, err = ok(rep)
+			err = check(rep)
 		}
 		if err != nil {
 			return answered, fmt.Errorf("call %d: %w", rep.XID, err)
@@ -392,7 +437,7 @@ func writeUnderLoad(ctx context.Context, o options, root []byte) (result, error)
 	var calls int
 	var loadErr error
 	var wg sync.WaitGroup
-	wg.Go(func() { calls, loadErr = keep(ctx, load, o.depth, until, writes(loadFH)) })
+	wg.Go(func() { calls, loadErr = keep(ctx, load, o.depth, until, writes(loadFH), wrote) })
 	var took []time.Duration
 	var probeErr error
 	next := writes(probeFH)
@@ -400,7 +445,7 @@ func writeUnderLoad(ctx context.Context, o options, root []byte) (result, error)
 		t0 := time.Now()
 		var rep nfsclient.Reply
 		if rep, probeErr = probe.Do(ctx, next()); probeErr == nil {
-			_, probeErr = ok(rep)
+			probeErr = wrote(rep)
 		}
 		took = append(took, time.Since(t0))
 	}

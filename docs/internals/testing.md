@@ -908,6 +908,8 @@ Performance is tracked, not gated: hosted runners are too noisy for a threshold.
   (`bench/ditto/nfsops`), fio's 1 MiB sequential throughput on NFSv3 and NFSv4.1 with `nconnect`
   1 and 4, a 4 KiB write's p99 under load, and an untar of 40,000 files, scored apart from
   `perf-night`'s figure against its own 7-day medians. Nightly, non-blocking; a flag fails nothing.
+  Its `calibration` option, manual, runs the nights of the calibration week its noise band is
+  built from; `bench/ditto/README.md` says how.
 - **Go benchmarks:** `go test -bench=. -benchmem -run=^$ ./pkg/engine/`, and the `manual`
   suites `engine-bench`, `vfs-bench`, `reconcile-bench` and `version-limit-probe-bench`.
 
@@ -1298,6 +1300,7 @@ Flags:
       --ad-dc[=true|false]                        run the suite's ad-dc option
       --adapter-allocs[=true|false]               run the suite's adapter-allocs option
       --base string                               compare the branch with REF wherever a command uses {base}, instead of the base dt finds: origin/develop, or in CI the event's
+      --calibration[=true|false]                  run the suite's calibration option
       --carver-allocs[=true|false]                run the suite's carver-allocs option
       --carver-rows[=true|false]                  run the suite's carver-rows option
       --changed[=true|false]                      where a suite's packages gives patterns, test only the packages with a change committed since the base: every one without a base, when go.mod, go.sum or go.work changed, or when a changed file outside .planning is in no package
