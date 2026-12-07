@@ -68,6 +68,7 @@ suites:
       - test/commit-type-matches-diff.sh {base}
       - test/pr-bug-issue_test.sh              # pr-issue.yml's judge of a fix's linked issues
       - .github/scripts/notify-outsiders_test.sh   # the Slack notice for an issue or pull request from outside the team
+      - .github/scripts/p0-alerts_test.sh   # the Slack notice for an issue set to P0 on the board
       - test/no-ai-attribution.sh {base}
       # The tests that read the docs and the RFCs. A docs-only change plans no unit cell, on its
       # pull request or in the merge queue, so they run here, on every change. A test renamed in
