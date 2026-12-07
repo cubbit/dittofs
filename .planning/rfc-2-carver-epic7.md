@@ -108,7 +108,7 @@ title and not copied.
 | rule 4, profiling | T7.1, T7.3 | the checker fails a K1 to K3 line with an allocation or with no allocation figure, so the nightly run counts allocations at 64 MiB too; T7.3 runs the allocation counts on arm64 |
 | rule 5, public interface and internals ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | T7.1 | the gate reads the very file `dt` records, so the gate and the series cannot disagree |
 | rule 6, known failures shrink | none | `carver-bench` and `carver-fault-sweep` keep no `known.yaml`: a missed ratio or target is a finding, as `journal-bench` decides |
-| rule 7, v2 ignores v1, and imports only what RFC 0 §1.2 allows | T7.1, T7.2 | `ratios` imports the standard library and `carvetest`, a row in E1's import test; `carve`'s test row admits `pkg/carver/corpus`; `BenchmarkNextBoundary` moves to `package chunker_test` (D2), whose row admits `carve` and so `internal/blake3` (E3's D6), while the row of `package chunker`'s test files, which admits no BLAKE3 (E3's §3), is unchanged. v1's measurements are not read |
+| rule 7, v2 ignores v1, and imports only what RFC 0 §1.2 allows | T7.1, T7.2 | `ratios` imports the standard library and `carvetest`, a row in E1's import test; `carve`'s test row admits `pkg/carver/corpus`; `BenchmarkNextBoundary` moves to `package chunker_test` (D2); the chunker's test row, which every chunker test file shares, already admits `internal/blake3` and `carve`, so the row is unchanged. v1's measurements are not read |
 | rule 8, real dependencies for properties of those dependencies | all | the speed ratios on the reference box and a real arm64 machine, the golden vectors on that machine's BLAKE3 path, K4 and K5 on real files |
 | rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T7.1, T7.3 | `decision:` markers for D1 at the checker's targets, D3 at the script's record, D5 in the `arm64` option's comment; `ponytail:` at `medians` (D1). D6's `decision:` at the flag is E4's |
 | rule 10, a test must be able to fail | all | each cell is seen red on a planted break before its pull request opens: a full-chunk warm-up for K1, a vector byte for arm64, a part-built chunk emitted for the sweep, fixed-size cuts for K4 |
@@ -218,22 +218,24 @@ E5). §10.1's "no crash test, no soak and no concurrency test" describes the des
   spells its names exactly so; E3's T3.2 has one level, in `package chunker` (E3's D6), which
   T7.1 moves to `package chunker_test` and splits into `Search`, E3's body unchanged, and
   `BLAKE3`, the same bytes through `internal/blake3`'s keyed hash in `Target`-sized pieces, as
-  E4's baseline. The move is what lets the sibling hash: the external test package may import
-  `carve` and what it reaches, while `package chunker`'s import row admits no BLAKE3 (E3's §3);
-  the body needs only `params.New` and `NextBoundary`, both exported. `bench.sh` passes `-cpu=1`, so `go test` adds no `-N`
+  E4's baseline. The import rule does not force the move: the chunker's test row admits
+  `internal/blake3` for in-package test files too. It moves because the body needs only
+  `params.New` and `NextBoundary`, both exported, so the benchmark times the chunker through the
+  surface its caller uses. `bench.sh` passes `-cpu=1`, so `go test` adds no `-N`
   suffix in the cell or in a hand run. A benchmark spelled otherwise fails the checker by name. Prior art: `go test`'s
   sub-benchmark naming (from memory). Applied by T7.1.
 
 - **D3, the record: what `go test` prints, plus `meta.txt`.** `go test -bench` heads its output with
-  `goos`, `goarch` and `cpu`, and `dt`'s summary holds the commit. `bench.sh` writes
+  `goos`, `goarch` and `cpu`, and `meta.txt` holds the commit, since a hand run has no `dt` summary. `bench.sh` writes
   `{out}/meta.txt` once per run, as `test/journal/bench-data.sh` does (checked): `go version`; the
   kernel (`uname -srm`); the memory (`MemTotal` on Linux, `sysctl -n hw.memsize` on macOS);
   `GOMAXPROCS`, the `-cpu` value `bench.sh` passed, which is the one in effect for the rows, since neither `Cut` nor the boundary search starts a
-  goroutine; the CPU, from `/proc/cpuinfo`'s `model name` on Linux and
+  goroutine; the CPU, from `lscpu`'s `Model name` on Linux, which arm64 Linux fills too, and
   `sysctl -n machdep.cpu.brand_string` on macOS; the SIMD paths the backing E4's T4.1 picks
   dispatches on, read from that backing's source once it is picked, which T7.1 writes down: were it
   `lukechampine.com/blake3`, AVX-512F and AVX2 on amd64, from `/proc/cpuinfo` (`avx512f`, `avx2`),
-  and none on arm64, which it runs as generic Go (read the code, `guts/cpu.go`); and the backing's
+  and NEON on arm64, whose assembly `lukechampine.com/blake3` v1.5.3 runs on every arm64 CPU
+  (read the code, `guts/cpu_amd64.go` and `guts/compress_arm64.s`); and the backing's
   module and version, from `go list -m`, since which path it takes depends on both. The device, the filesystem and its mount options are not
   recorded: the inputs are built in memory before the timer starts and nothing measured touches a
   device. A `decision:` at the record says so, and that it is withdrawn if a carver benchmark ever
@@ -413,7 +415,13 @@ docs/internals/testing.md         T7.1, T7.2, T7.3, T7.4  regenerated by dt docs
   - On a Linux amd64 machine, `bench.sh speed OUT` writes ten samples of every sub-benchmark of D2
     at every `Target` and `meta.txt` with every field of D3, and `ratios` passes over it.
   - With E3's warm-up replaced by one from the chunk's start, `ratios` fails over the new run,
-    naming K1 at every `Target`.
+    naming K1 at every `Target`. Until the K1 and K2 targets are settled this check is vacuous,
+    since K1 already fails over the unbroken code (about 0.62 × BLAKE3 measured against 10 ×,
+    and the planted warm-up lowers it about 25 %, not tenfold); it is redone against the settled
+    constants.
+  - The cell lands `blocking: false`: it reports the ratios, and fails on a missed one, without
+    blocking the host's night until the K1 and K2 targets are settled from the reference box,
+    when it turns blocking.
   - Each settled target equals max(proposed, 90 % of the lowest measured median), rounded down to
     two significant figures, with the spread of the runs beside it, and `ratios` passes the
     reference box's runs against the settled constants. Where 90 % of a measurement fell
