@@ -19,6 +19,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/nfs/ops/cb"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
+	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
 )
@@ -35,7 +36,7 @@ const (
 // sessions and the address to dial.
 func backNode(
 	t *testing.T, clk protocol.Clock, idle time.Duration,
-) (*vfstest.FaultService, *protocol.Sessions, netip.AddrPort) {
+) (*vfstest.FaultService, *protocol.Sessions, netip.AddrPort, *resources.WaitBudget) {
 	t.Helper()
 
 	d := leakChecked(t)
@@ -67,7 +68,7 @@ func backNode(
 
 	start(t, srv)
 
-	return faults, h.Sessions, serving(t, srv)
+	return faults, h.Sessions, serving(t, srv), d.Budgets.Receive
 }
 
 // backSessionCall is createSessionCall asking the connection it comes on to
@@ -157,7 +158,7 @@ func TestASessionsEndReleasesItsBackChannelsConnection(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, reg, addr := backNode(t, nil, time.Second)
+			_, reg, addr, _ := backNode(t, nil, time.Second)
 			a := client(t, addr)
 			sess := backSession(t, a, reg, plainUID, 1, flavourNone, nil)
 
@@ -225,15 +226,16 @@ func recall(t *testing.T) []cb.Argop {
 }
 
 // peer is a session the test holds, with the next sequence ID of its one
-// fore slot.
+// fore slot and the receive budget of the node that serves it.
 type peer struct {
 	sess *protocol.Session
 	seq  uint32
+	recv *resources.WaitBudget
 }
 
 // sequence sends a SEQUENCE alone on c and answers its sr_status_flags,
-// failing t unless it is NFS4_OK. Its answer read is also the sign that every
-// record c sent before it was taken.
+// failing t unless it is NFS4_OK. On its return every record c sent before
+// it was applied: see applied.
 func (p *peer) sequence(t *testing.T, c *nfsclient.Client) uint32 {
 	t.Helper()
 
@@ -248,7 +250,28 @@ func (p *peer) sequence(t *testing.T, c *nfsclient.Client) uint32 {
 		t.Fatalf("SEQUENCE answered %d in %d bytes, want NFS4_OK", st, len(rep.Body))
 	}
 
+	p.applied(t)
+
 	return binary.BigEndian.Uint32(rep.Body[seqFlags:])
+}
+
+// applied waits for the node to hold no record it read. Core runs each
+// record on a goroutine of its own, so the answer to a call does not say a
+// record read before it, a callback's answer among them, has run yet: core
+// releases a record's receive charge only once it has, so with an answer
+// read after them, an empty receive budget is the sign that every one was
+// applied.
+func (p *peer) applied(t *testing.T) {
+	t.Helper()
+
+	ctx := within(t)
+	for p.recv.Reserved() != 0 {
+		if ctx.Err() != nil {
+			t.Fatalf("the node still holds %d bytes of records read", p.recv.Reserved())
+		}
+
+		runtime.Gosched()
+	}
 }
 
 // sendCall sends the golden's CB_RECALL on p's back channel within d.
@@ -477,12 +500,13 @@ func node(
 ) (*protocol.Sessions, netip.AddrPort, *nfsclient.Client, *peer) {
 	t.Helper()
 
-	_, reg, addr := backNode(t, nil, 0)
+	_, reg, addr, recv := backNode(t, nil, 0)
 	c := client(t, addr)
 
 	return reg, addr, c, &peer{
 		sess: backSession(t, c, reg, plainUID, slots, flavourNone, nil),
 		seq:  1,
+		recv: recv,
 	}
 }
 
@@ -514,9 +538,9 @@ func TestBackChannelCallIsKnfsdsCall(t *testing.T) {
 		{"AUTH_NONE", flavourNone, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, reg, addr := backNode(t, nil, 0)
+			_, reg, addr, recv := backNode(t, nil, 0)
 			c := client(t, addr)
-			p := &peer{sess: backSession(t, c, reg, uid, 2, tc.flavour, tc.cred), seq: 1}
+			p := &peer{sess: backSession(t, c, reg, uid, 2, tc.flavour, tc.cred), seq: 1, recv: recv}
 
 			p.mustSend(t)
 
@@ -544,9 +568,9 @@ func TestBackChannelCallIsKnfsdsCall(t *testing.T) {
 // BACKCHANNEL_CTL's credential is the one the next callback goes under, not
 // the one CREATE_SESSION named (RFC 8881 section 18.33; RFC 21 section 3.4).
 func TestBackChannelCallTakesBackchannelCtlsCredential(t *testing.T) {
-	_, reg, addr := backNode(t, nil, 0)
+	_, reg, addr, recv := backNode(t, nil, 0)
 	c := client(t, addr)
-	p := &peer{sess: backSession(t, c, reg, 1000, 2, flavourSys, sysCred(t, 1000, 1000)), seq: 1}
+	p := &peer{sess: backSession(t, c, reg, 1000, 2, flavourSys, sysCred(t, 1000, 1000)), seq: 1, recv: recv}
 
 	ctl := words(0, 0, 2000, 3000, 0) // stamp, empty machine name, uid, gid, no gids
 	args := append(words(cbProgram, 1, flavourSys), ctl...)
@@ -791,9 +815,9 @@ func TestBackChannelCallsHoldNoGoroutine(t *testing.T) {
 // real time: B's close is the event waited on, its read's deadline the
 // bound (RFC 20 section 4.7).
 func TestBackChannelHoldsItsConnectionOpenWhenIdle(t *testing.T) {
-	faults, reg, addr := backNode(t, nil, time.Second)
+	faults, reg, addr, recv := backNode(t, nil, time.Second)
 	a := client(t, addr)
-	p := &peer{sess: backSession(t, a, reg, plainUID, 1, flavourNone, nil), seq: 1}
+	p := &peer{sess: backSession(t, a, reg, plainUID, 1, flavourNone, nil), seq: 1, recv: recv}
 
 	b := client(t, addr)
 
@@ -1173,10 +1197,10 @@ func deadlineNode(t *testing.T) (*gssClock, netip.AddrPort, *nfsclient.Client, *
 	t.Helper()
 
 	clk := &gssClock{}
-	_, reg, addr := backNode(t, clk, 0)
+	_, reg, addr, recv := backNode(t, clk, 0)
 	a := client(t, addr)
 
-	return clk, addr, a, &peer{sess: backSession(t, a, reg, plainUID, 1, flavourNone, nil), seq: 1}
+	return clk, addr, a, &peer{sess: backSession(t, a, reg, plainUID, 1, flavourNone, nil), seq: 1, recv: recv}
 }
 
 // A held call past its callback deadline is dropped, its slot retired, and
@@ -1282,7 +1306,7 @@ func TestBackChannelHeldCallPastItsDeadlineAtClose(t *testing.T) {
 // One connection bound to two sessions' back channels: each answer frees its
 // own session's slot, and an answer naming the other session frees nothing.
 func TestBackChannelTwoSessionsOneConnection(t *testing.T) {
-	_, reg, addr := backNode(t, nil, 0)
+	_, reg, addr, recv := backNode(t, nil, 0)
 	c := client(t, addr)
 
 	rep, err := c.Do(within(t), exchangeIDCall(t, plainUID))
@@ -1313,7 +1337,7 @@ func TestBackChannelTwoSessionsOneConnection(t *testing.T) {
 			t.Fatal("the node holds no session of the CREATE_SESSION answered")
 		}
 
-		sessions[i] = &peer{sess: sess, seq: 1}
+		sessions[i] = &peer{sess: sess, seq: 1, recv: recv}
 	}
 
 	t.Cleanup(func() {

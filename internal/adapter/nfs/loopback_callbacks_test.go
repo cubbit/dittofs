@@ -17,6 +17,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/metrics"
+	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
@@ -46,7 +47,8 @@ type callbackNode struct {
 
 	faults  *vfstest.FaultService
 	metrics *metrics.Registry
-	srv     *core.Server // the node's server, which a drain row stops
+	recv    *resources.WaitBudget // the node's receive budget
+	srv     *core.Server          // the node's server, which a drain row stops
 
 	mu   sync.Mutex
 	vals []vfs.Callbacks
@@ -66,7 +68,7 @@ func newCallbackNode(t *testing.T) *callbackNode {
 	h.Sessions = protocol.NewSessions(d.Budgets, mem.Clock, rand.Reader)
 	t.Cleanup(h.Owners.Close)
 
-	n := &callbackNode{faults: faults, metrics: d.Metrics}
+	n := &callbackNode{faults: faults, metrics: d.Metrics, recv: d.Budgets.Receive}
 	made := newCallbacks(h.Sessions, h.Owners)
 	h.Callbacks = func(cl vfs.ClientID, p vfs.Protocol, minor uint32) vfs.Callbacks {
 		v := made(cl, p, minor)
@@ -130,6 +132,7 @@ func (n *callbackNode) peer(t *testing.T, slots uint32) (*nfsclient.Client, *pee
 	p := &peer{
 		sess: backSession(t, c, n.reg, plainUID, slots, flavourNone, nil),
 		seq:  1,
+		recv: n.recv,
 	}
 
 	return c, p, n.last(t)
