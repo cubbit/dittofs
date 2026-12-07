@@ -1443,6 +1443,11 @@ func (c *Core) ShareFigure(tag core.ShareTag) int64 { return c.cap.ShareFigure(t
 // refill and never by time.
 func (c *Core) WaitSpares(ctx context.Context) error { return c.pool.WaitSpares(ctx) }
 
+// WaitIdle blocks until the pool writes nothing in the background: the
+// other half of the same hook, for a caller that must not time the pool's
+// makes and conditioning beside its own writes.
+func (c *Core) WaitIdle(ctx context.Context) error { return c.pool.WaitIdle(ctx) }
+
 // WaitRecordSpares blocks until the pool holds n spares a header-only
 // record's roll can take, or reports the pool's word for why it stopped
 // filling: the wait the open's loss pass takes before the first record it

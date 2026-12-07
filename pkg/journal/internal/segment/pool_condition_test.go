@@ -385,3 +385,72 @@ func TestWriteZerosStopsBetweenChunksOnceCancelled(t *testing.T) {
 		t.Fatalf("WriteZeros made %d writes after a cancel during its first, want only that one", got)
 	}
 }
+
+// TestWaitIdleWaitsOutTheConditioningWaitSparesDoesNot adopts one allocated
+// spare into a pool whose targets the adoption already meets, and holds the
+// conditioner's first write into it: WaitSpares answers at once, the pool
+// being at its goal, while WaitIdle, its context already done, answers the
+// context's error, for the pool is still writing. Released, the conditioning
+// ends and WaitIdle answers nil with the spare counted conditioned.
+func TestWaitIdleWaitsOutTheConditioningWaitSparesDoesNot(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	seam, p, _ := conditioningPool(t, segment.Targets{}, segCap, 10)
+	const id = core.SegmentID(3)
+	plantSpare(t, seam, id, segCap)
+	if err := p.Adopt(id, segment.Content, segment.Allocated); err != nil {
+		t.Fatalf("Adopt(%d, allocated): %v", id, err)
+	}
+	held := seam.HoldFirst(t, kit.OpWrite, format.SegmentName(id))
+	p.Start()
+	awaitHold(t, "the allocated spare's first write", held)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second) // backstop only
+	defer cancel()
+	if err := p.WaitSpares(ctx); err != nil {
+		t.Fatalf("WaitSpares with the pool at its goal: %v, want nil", err)
+	}
+	done, stop := context.WithCancel(t.Context())
+	stop()
+	if err := p.WaitIdle(done); !errors.Is(err, context.Canceled) {
+		t.Fatalf("WaitIdle with a conditioning write held = %v, want context.Canceled: it answered while the pool still writes", err)
+	}
+
+	held.Release()
+	if err := p.WaitIdle(ctx); err != nil {
+		t.Fatalf("WaitIdle once the conditioning was released: %v, want nil", err)
+	}
+	if got := p.Counters().ReadyConditioned; got != 1 {
+		t.Errorf("ReadyConditioned when WaitIdle answered = %d, want 1: it answered before the conditioning ended", got)
+	}
+}
+
+// TestWaitIdleWaitsOutAMake holds a pool's first make at its allocate: a
+// WaitIdle whose context is already done answers the context's error, for the
+// make is in flight, and once the make is released WaitIdle answers nil with
+// the spare ready.
+func TestWaitIdleWaitsOutAMake(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	seam, _, _, p := poolOf(t, segment.Targets{Content: 1}, noMax, 0, nil)
+	t.Cleanup(p.Stop)
+	held := seam.HoldFirst(t, kit.OpAllocate, format.SpareName(1))
+	p.Start()
+	awaitHold(t, "the first make's allocate", held)
+
+	done, stop := context.WithCancel(t.Context())
+	stop()
+	if err := p.WaitIdle(done); !errors.Is(err, context.Canceled) {
+		t.Fatalf("WaitIdle with a make held = %v, want context.Canceled: it answered while the pool still writes", err)
+	}
+
+	held.Release()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second) // backstop only
+	defer cancel()
+	if err := p.WaitIdle(ctx); err != nil {
+		t.Fatalf("WaitIdle once the make was released: %v, want nil", err)
+	}
+	if got := p.Counters().Spares; got != 1 {
+		t.Errorf("Spares when WaitIdle answered = %d, want 1: it answered before the make landed", got)
+	}
+}

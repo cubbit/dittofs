@@ -64,6 +64,10 @@ type window struct {
 	// so resolving the window announces nothing and keeps the segment's
 	// failure state as it is.
 	readOnly bool
+	// failedReadOnly marks a window failReadOnly failed whole, whether it
+	// made the window or found it pending: none of its records is
+	// re-appended, so its segment is not named to the next open.
+	failedReadOnly bool
 	// deadView marks a window the worker settled over a view that can take
 	// no append again — a crash or a close closed it. Its records are lost
 	// in the ledger alone and its files marked, and the worker of a
@@ -286,7 +290,16 @@ func (d *Durability) resolve(st *stream, w *window) {
 	// cut and seal handle as a torn tail. A failed-append window joins the
 	// fact as a failed-sync one does. Withdrawn if a segment can end with no
 	// failure, which the cause would then have to tell apart.
-	if w.uncovered && !w.readOnly {
+	//
+	// decision: a window the read-only entry failed whole is never named,
+	// whether that entry made it or found it pending: the fact exists for a
+	// window's re-appended records, a read-only journal re-appends none, and
+	// its failed records already reach the next open through the failed
+	// list. Naming the windows it found pending would make the next open's
+	// rule depend on whether a failed sync's end reached the worker before
+	// the read-only entry did. Withdrawn if a read-only journal ever
+	// re-appends.
+	if w.uncovered && !w.readOnly && !w.failedReadOnly {
 		d.mu.Lock()
 		if d.probation {
 			d.probated = append(d.probated, w.seg)
