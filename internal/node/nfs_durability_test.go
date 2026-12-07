@@ -886,13 +886,17 @@ func TestStableAppendsAreAnsweredWithTheStoreStalled(t *testing.T) {
 	// Each version's client appends on a goroutine of its own, the two at
 	// once; each answers the first append that failed.
 	failed := make([]error, len(cs))
+	// One backstop for the whole append phase: a per-append context would leave
+	// every call's cleanup and timer live until the test ends, growing the heap
+	// the leak check sees by more than its slack.
+	ctx := durWithin(t)
 	var wg sync.WaitGroup
 	for i, c := range cs {
 		wg.Go(func() {
 			f := &files[i]
 			for k := range appends {
 				p := pattern(fmt.Sprint(c.version(), k), appendLen)
-				st, _, err := c.write(durWithin(t), f.fh, uint64(k*appendLen), p, fileSync)
+				st, _, err := c.write(ctx, f.fh, uint64(k*appendLen), p, fileSync)
 				if err != nil || st != nfsOK {
 					failed[i] = fmt.Errorf("FILE_SYNC append %d over %s with the store stalled: %s, %v; want OK", k, c.version(), statusName(st), err)
 					return
