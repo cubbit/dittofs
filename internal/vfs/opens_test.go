@@ -1965,6 +1965,36 @@ func exclusiveIn(dir vfs.Handle, name string, v byte, mode uint32, access vfs.Ac
 	return req
 }
 
+// A creating open naming a size extends only a file it made: an unprivileged
+// creator's setuid file keeps the bit through the extension, and an
+// exclusive create's retry by the file's owner, which finds the file made,
+// leaves its size alone.
+func TestACreatingOpensSizeKeepsSetuidAndSparesAnExclusiveRetry(t *testing.T) {
+	const size = 32
+	n := newNames(t)
+	ctx := t.Context()
+	bob := n.user(t, "bob", "", n.share, entity.AccessReadWrite)
+	d, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "pub", metadata.Dir(0o777))
+	c := n.smbClient(t, "pc", bob.Principal)
+
+	req := byName(d, "prog", vfs.CreateNew, entity.WriteData)
+	req.Create.Attrs = entity.Attrs{}.WithMode(0o4755).WithSize(size)
+	r, err := n.Open(ctx, c, req)
+	n.must(t, err)
+	if r.File.Size != size || r.File.Mode&entity.ModeSetuid == 0 {
+		t.Errorf("a sized create of mode 4755: size %d, mode %o; want size %d and setuid kept", r.File.Size, r.File.Mode, size)
+	}
+
+	made, err := n.Open(ctx, c, exclusiveIn(d, "ex", 7, 0o644, entity.WriteData))
+	n.must(t, err)
+	retry := exclusiveIn(d, "ex", 7, 0o644, entity.WriteData)
+	retry.Create.Attrs = retry.Create.Attrs.WithSize(size)
+	again, err := n.Open(ctx, c, retry)
+	if err != nil || again.File.Size != made.File.Size {
+		t.Errorf("an exclusive retry naming size %d: size %d, %v; want %d, as made", size, again.File.Size, err, made.File.Size)
+	}
+}
+
 // An open in the pseudo-filesystem is refused: ErrReadOnly for one that may
 // create a name there, ErrIsDir otherwise.
 func TestAnOpenInThePseudoFilesystemIsRefused(t *testing.T) {
