@@ -138,14 +138,43 @@ func serve(t *testing.T, config string, env ...string) *child {
 	}
 	poll(t, c, "its API answered ready", func(ctx context.Context) (string, error) { return ready(ctx, a) },
 		func(word string) bool { return word == "ready" })
-	tk, err := bare.SignIn(t.Context(), "admin", []byte(adminPassword))
-	if err != nil {
-		t.Fatalf("sign in as admin: %v\n%s", err, c.output())
-	}
+	tk := signIn(t, c, bare)
 	if c.api, err = client.New("http://"+a, client.WithTokenSource(accessToken(tk.Access))); err != nil {
 		t.Fatal(err)
 	}
 	return c
+}
+
+// signInPace is the wait between two sign-ins signIn sends, the client's own
+// wait after a retryable refusal, so a host slow enough to refuse one is not
+// handed a password check every few milliseconds.
+const signInPace = time.Second
+
+// signIn signs in as the administrator through bare, sending the sign-in
+// again every signInPace for as long as the node refuses it as retryable, and
+// fails on any other error at once. The client sends a sign-in only once,
+// since a second sending opens a second session; a crash row does not mind
+// one more. A node whose store is slow to answer refuses a sign-in that
+// outlasts its call bound 503, retryable, while that sign-in still runs, so
+// a loaded host can be answered such a refusal after the node reads ready.
+// The child's bound, which ends its API, ends the wait.
+func signIn(t *testing.T, c *child, bare *client.Client) apiv1.Tokens {
+	t.Helper()
+	for {
+		tk, err := bare.SignIn(t.Context(), "admin", []byte(adminPassword))
+		if err == nil {
+			return tk
+		}
+		var p *apiv1.Problem
+		if !errors.As(err, &p) || !p.Retryable {
+			t.Fatalf("sign in as admin: %v\n%s", err, c.output())
+		}
+		select {
+		case <-c.ended:
+			t.Fatalf("dfs start ended before it signed the administrator in (last refusal %v):\n%s", err, c.output())
+		case <-time.After(signInPace):
+		}
+	}
 }
 
 // ready asks the API's readiness probe at addr once and returns its word.
