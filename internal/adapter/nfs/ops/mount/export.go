@@ -103,6 +103,18 @@ func (h *Handlers) logCut(ctx context.Context, left int) {
 // groupnode's 255 bytes or more than the list's 1024: such a share is left
 // out rather than listed with a group set that claims a client it does not
 // name may not mount.
+//
+// Only a share the caller would be admitted to reaches here, as ListShares
+// answers no other: so a policy that refuses every client by its rules, every
+// one of them none, is never listed, and the empty answer is the policy with
+// no rule at all, which admits every client.
+//
+// decision: a refusing rule before a broader one is left out, so the groups
+// can claim a client admission refuses, as a deny of 10.0.0.5 before an allow
+// of 10.0.0.0/24 lists the /24: ex_groups cannot say "except", and knfsd
+// lists an export the same way, so the list is never narrower than admission
+// but may be wider. Withdrawn if a client is found to act on a listed group
+// instead of on its own mount attempt's refusal.
 func clientGroups(rules []entity.ClientRule) ([]groupNode, bool) {
 	var groups []groupNode
 	for _, r := range rules {
@@ -113,7 +125,7 @@ func clientGroups(rules []entity.ClientRule) ([]groupNode, bool) {
 		if r.Match.CIDR.IsValid() {
 			name = r.Match.CIDR.Addr().String()
 			if bits := r.Match.CIDR.Bits(); bits != r.Match.CIDR.Addr().BitLen() {
-				name = r.Match.CIDR.String()
+				name = r.Match.CIDR.Masked().String()
 			}
 		} else {
 			name = r.Match.Netgroup

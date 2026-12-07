@@ -357,7 +357,9 @@ func TestExportListsTheSharesClientRules(t *testing.T) {
 	tab := Table(&Handlers{VFS: rn.Rec})
 	mountsAt(t, rn, "/clients")
 	rn.Mem.Admit(t, rn.Mem.Store.Share.ID, memory.Policy{Clients: []netip.Prefix{
-		netip.MustParsePrefix("10.51.0.0/24"),
+		// Stored unmasked, as an operator may write it: the group names the
+		// network it matches, never 10.51.0.7/24.
+		netip.MustParsePrefix("10.51.0.7/24"),
 		netip.MustParsePrefix("127.0.0.1/32"),
 	}})
 
