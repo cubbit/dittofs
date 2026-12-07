@@ -49,6 +49,10 @@ cat "$out/speed.txt"
 	Linux/*)
 		grep -m1 '^MemTotal' /proc/meminfo
 		cpu=$(lscpu | sed -n 's/^Model name: *//p')
+		# lscpu prints "-" for an arm64 CPU it cannot name; /proc/cpuinfo still has its IDs.
+		if [ -z "$cpu" ] || [ "$cpu" = - ]; then
+			cpu=$(awk -F': *' '/^CPU implementer/ { i = $2 } /^CPU part/ { p = $2 } END { if (i != "") print "implementer " i ", part " p }' /proc/cpuinfo)
+		fi
 		test -n "$cpu"
 		echo "cpu: $cpu"
 		;;

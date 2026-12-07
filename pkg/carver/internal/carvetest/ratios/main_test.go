@@ -156,6 +156,18 @@ func TestCheck(t *testing.T) {
 			want: []string{"BenchmarkNextBoundary/262144/Search makes 2 allocs/op, want 0"},
 		},
 		{
+			name: "a BLAKE3 baseline that allocates, or has no allocs/op", goarch: "amd64",
+			edit: func(_ int, n string, s *sample) bool {
+				switch n {
+				case "BenchmarkNextBoundary/65536/BLAKE3":
+					s.allocs = "3"
+				case "BenchmarkCut/262144/BLAKE3":
+					s.allocs = "-"
+				}
+				return true
+			},
+		},
+		{
 			name: "a K line with no allocs/op", goarch: "amd64",
 			edit: func(_ int, n string, s *sample) bool {
 				if n == "BenchmarkCut/262144/Random" {
