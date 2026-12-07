@@ -7,19 +7,16 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 )
 
-// errorTable is one error table New's adapter answers by: its name in a
-// failure, the operations it answers for and the versions it answers with no
-// operation.
+// errorTable is one error table New's adapter answers by, and its name in a
+// failure.
 type errorTable struct {
 	name string
 	errs *core.ErrorTable
-	ops  map[uint32]*core.Op
-	none core.Range
 }
 
 // nfsErrorTables is every error table New builds: each operation table the
 // protocol routes to, each compound row's members' table, and the stages'
-// table, which answers with no operation at every version any table serves.
+// table.
 func nfsErrorTables(t *testing.T) []errorTable {
 	t.Helper()
 	d := leakChecked(t)
@@ -29,7 +26,7 @@ func nfsErrorTables(t *testing.T) []errorTable {
 	var all []errorTable
 	var add func(name string, ot *core.OpTable)
 	add = func(name string, ot *core.OpTable) {
-		all = append(all, errorTable{name, ot.Errors, ot.Ops, span(ot.Ops)})
+		all = append(all, errorTable{name, ot.Errors})
 		for _, op := range ot.Ops {
 			if op.Members != nil {
 				add(name+" "+op.Name+"'s members", op.Members)
@@ -39,12 +36,7 @@ func nfsErrorTables(t *testing.T) []errorTable {
 	for _, ot := range p.Tables() {
 		add(ot.Protocol+" "+tableOf(ot), ot)
 	}
-	every := all[0].none
-	for _, tb := range all {
-		every.First = min(every.First, tb.none.First)
-		every.Last = max(every.Last, tb.none.Last)
-	}
-	return append(all, errorTable{name: "the stages'", errs: p.NewConn(nil).Errors, none: every})
+	return append(all, errorTable{name: "the stages'", errs: p.NewConn(nil).Errors})
 }
 
 // tableOf names ot by one of its rows, the lowest code's, since tables of one
@@ -60,22 +52,6 @@ func tableOf(ot *core.OpTable) string {
 		return "(empty)"
 	}
 	return "(" + low.Name + "'s table)"
-}
-
-// span is the versions ops serve together, from the first any serves to the
-// last.
-func span(ops map[uint32]*core.Op) core.Range {
-	var r core.Range
-	first := true
-	for _, op := range ops {
-		if first {
-			r, first = op.Versions, false
-			continue
-		}
-		r.First = min(r.First, op.Versions.First)
-		r.Last = max(r.Last, op.Versions.Last)
-	}
-	return r
 }
 
 // No NFS error table has a NotFailure row: NFS has no status that is not a
