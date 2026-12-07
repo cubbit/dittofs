@@ -388,62 +388,6 @@
   issue: '#6959'
   where: {minor: ["0"]}
   message: 'OP_LOCK should return NFS4_OK, instead got NFS4ERR_BAD_SEQID'
-- test: GATT4s
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'GETATTR naming an attribute the server does not know answers NFS4ERR_BADXDR where it must return NFS4_OK with the attributes it knows.'
-  issue: '#7626'
-  where: {minor: ["0"]}
-  message: 'GETTATTR with unknown attr should return NFS4_OK, instead got NFS4ERR_BADXDR'
-- test: GATT4a
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'GETATTR naming an attribute the server does not know answers NFS4ERR_BADXDR where it must return NFS4_OK with the attributes it knows.'
-  issue: '#7626'
-  where: {minor: ["0"]}
-  message: 'GETTATTR with unknown attr should return NFS4_OK, instead got NFS4ERR_BADXDR'
-- test: GATT4r
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'GETATTR naming an attribute the server does not know answers NFS4ERR_BADXDR where it must return NFS4_OK with the attributes it knows.'
-  issue: '#7626'
-  where: {minor: ["0"]}
-  message: 'GETTATTR with unknown attr should return NFS4_OK, instead got NFS4ERR_BADXDR'
-- test: GATT4f
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'GETATTR naming an attribute the server does not know answers NFS4ERR_BADXDR where it must return NFS4_OK with the attributes it knows.'
-  issue: '#7626'
-  where: {minor: ["0"]}
-  message: 'GETTATTR with unknown attr should return NFS4_OK, instead got NFS4ERR_BADXDR'
-- test: GATT4d
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'GETATTR naming an attribute the server does not know answers NFS4ERR_BADXDR where it must return NFS4_OK with the attributes it knows.'
-  issue: '#7626'
-  where: {minor: ["0"]}
-  message: 'GETTATTR with unknown attr should return NFS4_OK, instead got NFS4ERR_BADXDR'
-- test: GATT4c
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'GETATTR naming an attribute the server does not know answers NFS4ERR_BADXDR where it must return NFS4_OK with the attributes it knows.'
-  issue: '#7626'
-  where: {minor: ["0"]}
-  message: 'GETTATTR with unknown attr should return NFS4_OK, instead got NFS4ERR_BADXDR'
-- test: GATT4b
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'GETATTR naming an attribute the server does not know answers NFS4ERR_BADXDR where it must return NFS4_OK with the attributes it knows.'
-  issue: '#7626'
-  where: {minor: ["0"]}
-  message: 'GETTATTR with unknown attr should return NFS4_OK, instead got NFS4ERR_BADXDR'
 - test: CR14
   status: fail
   fix: planned
@@ -1577,46 +1521,6 @@
   issue: '#6959'
   where: {option: [kerberos]}
   message: 'OP_LOCK should return NFS4_OK, instead got NFS4ERR_BAD_SEQID'
-- test: GATT4s
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'GETATTR naming an attribute the server does not know answers NFS4ERR_BADXDR where it must return NFS4_OK with the attributes it knows.'
-  issue: '#7626'
-  where: {option: [kerberos]}
-  message: 'GETTATTR with unknown attr should return NFS4_OK, instead got NFS4ERR_BADXDR'
-- test: GATT4a
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'GETATTR naming an attribute the server does not know answers NFS4ERR_BADXDR where it must return NFS4_OK with the attributes it knows.'
-  issue: '#7626'
-  where: {option: [kerberos]}
-  message: 'GETTATTR with unknown attr should return NFS4_OK, instead got NFS4ERR_BADXDR'
-- test: GATT4r
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'GETATTR naming an attribute the server does not know answers NFS4ERR_BADXDR where it must return NFS4_OK with the attributes it knows.'
-  issue: '#7626'
-  where: {option: [kerberos]}
-  message: 'GETTATTR with unknown attr should return NFS4_OK, instead got NFS4ERR_BADXDR'
-- test: GATT4f
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'GETATTR naming an attribute the server does not know answers NFS4ERR_BADXDR where it must return NFS4_OK with the attributes it knows.'
-  issue: '#7626'
-  where: {option: [kerberos]}
-  message: 'GETTATTR with unknown attr should return NFS4_OK, instead got NFS4ERR_BADXDR'
-- test: GATT4d
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'GETATTR naming an attribute the server does not know answers NFS4ERR_BADXDR where it must return NFS4_OK with the attributes it knows.'
-  issue: '#7626'
-  where: {option: [kerberos]}
-  message: 'GETTATTR with unknown attr should return NFS4_OK, instead got NFS4ERR_BADXDR'
 - test: CR14
   status: fail
   fix: planned
