@@ -942,7 +942,9 @@ func (t *Table) lock(ctx context.Context, e *entry, s ShardID, r LockReq, op *op
 			}
 			ls.dropOffers(rg.ByteRange) // this answer supersedes the callback's: its refusal releases nothing
 		}
-		if !minted {
+		// A lock state no answer has named yet is new to its client, whose
+		// first lock stateid has seqid one (RFC 7530 §9.1.4.2), as minted.
+		if !minted && !ls.unnamed {
 			var err error
 			if ls.ref.Seq, err = t.advance(e, ls.ref); err != nil {
 				return LockResult{}, err

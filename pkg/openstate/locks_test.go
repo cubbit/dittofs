@@ -1982,6 +1982,9 @@ func TestLockRetryOfANewOwnerRefusedWhileWaiting(t *testing.T) {
 	if granted.Ref.Token == 0 {
 		t.Fatalf("the waiter's grant: got no lock state, want its own")
 	}
+	if granted.Ref.Seq != 1 {
+		t.Errorf("the waiter's first lock stateid: got seqid %d, want 1", granted.Ref.Seq)
+	}
 	// The grant named the lock state, so the owner named new once more is
 	// out of sequence again.
 	if _, err := f.lock(a, file, LockReq{Owner: waiter, Open: refOf(o), Ranges: []LockRange{x(0, 1)}, Seqs: newOwner(7)}); !errors.Is(err, ErrBadSeqID) {
