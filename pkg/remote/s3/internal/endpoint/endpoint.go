@@ -7,6 +7,7 @@ package endpoint
 import (
 	"errors"
 	"net/url"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -14,9 +15,10 @@ import (
 // Shape parses endpoint, refusing a shape that may hold a credential
 // outside its query and fragment: no host, an @ anywhere, literal or escaped
 // as %40 (user info, or a secret that parses as a path), a character outside
-// ASCII (a full-width ＠ or ：, which no rule here sees as one), an IPv6 zone,
-// which may hold any text, or an empty port, which a pasted KEY:/SECRET leaves
-// once its @host is lost.
+// ASCII, as written or escaped into the host (a full-width ＠ or ：, which no
+// rule here sees as one), a % in the host (an IPv6 zone may hold any text), or
+// an empty port or one outside 1-65535, which a pasted KEY:/SECRET or an
+// all-digit KEY:SECRET leaves once its @host is lost.
 // It returns the parsed URL beside a refusal, so a caller can judge the
 // scheme first. The store's settings refuse each of these, and Shown masks
 // each whole.
@@ -33,16 +35,25 @@ func Shape(endpoint string) (*url.URL, error) {
 		return nil, errors.New("is not a URL")
 	case u.Hostname() == "":
 		return u, errors.New("names no host")
-	case strings.Contains(endpoint, "@") || strings.Contains(strings.ToUpper(endpoint), "%40"):
+	case strings.Contains(endpoint, "@") || strings.Contains(endpoint, "%40"):
 		return u, errors.New("holds an @")
-	case strings.ContainsFunc(endpoint, func(r rune) bool { return r > unicode.MaxASCII }):
+	case strings.ContainsFunc(endpoint+u.Host, func(r rune) bool { return r > unicode.MaxASCII }):
 		return u, errors.New("holds a character outside ASCII")
 	case strings.Contains(u.Host, "%"):
-		return u, errors.New("holds a % (an IPv6 zone)")
+		return u, errors.New("holds a % in its host")
 	case strings.HasSuffix(u.Host, ":"):
 		return u, errors.New("holds an empty port")
+	case u.Port() != "" && !validPort(u.Port()):
+		return u, errors.New("holds a port outside 1-65535")
 	}
 	return u, nil
+}
+
+// validPort reports whether p, the digits url.Parse accepted as a port, names
+// one in 1-65535.
+func validPort(p string) bool {
+	n, err := strconv.Atoi(p)
+	return err == nil && n >= 1 && n <= 65535
 }
 
 // Check refuses an endpoint that is not an https URL, one Shape refuses, and

@@ -41,10 +41,10 @@ func LocalStack(tb testing.TB) (raw string, transport func() *http.Transport) {
 		}
 		tb.Skip(why)
 	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
-		tb.Fatalf("LOCALSTACK_HTTPS_ENDPOINT %q isn't an https URL", endpoint.Shown(raw))
+	if err := endpoint.Check(raw); err != nil {
+		tb.Fatalf("LOCALSTACK_HTTPS_ENDPOINT %v", err)
 	}
+	u, _ := url.Parse(raw) // Check parsed it
 	// decision: this one handshake records the served certificate without
 	// verifying it, since it is what every later connection verifies
 	// against. Trusting it on first use is sound only on loopback, so any

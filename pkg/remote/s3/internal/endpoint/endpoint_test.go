@@ -20,14 +20,18 @@ func TestAValidEndpointPrints(t *testing.T) {
 // masked, naming the rule it breaks.
 func TestShapeRefusesWhereACredentialMaySit(t *testing.T) {
 	for in, rule := range map[string]string{
-		"https://:443/KEY:SECRET":            "names no host",
-		"https://KEY:SECRET@s3.example.test": "holds an @",
-		"https://s3.example.test/a@b":        "holds an @",
-		"https://s3.example.test/KEY%3a%40b": "holds an @",
-		"https://KEY：SECRET＠s3.example.test": "holds a character outside ASCII",
-		"https://[fe80::1%25KEY:SECRET]/":    "holds a % (an IPv6 zone)",
-		"https://KEY:/SECRET":                "holds an empty port",
-		"https://exa mple.com\x7f":           "is not a URL",
+		"https://:443/KEY:SECRET":                             "names no host",
+		"https://KEY:SECRET@s3.example.test":                  "holds an @",
+		"https://s3.example.test/a@b":                         "holds an @",
+		"https://s3.example.test/KEY%3a%40b":                  "holds an @",
+		"https://KEY：SECRET＠s3.example.test":                  "holds a character outside ASCII",
+		"https://[fe80::1%25KEY:SECRET]/":                     "holds a % in its host",
+		"https://KEY%EF%BC%9ASECRET%EF%BC%A0s3.example.test/": "holds a character outside ASCII",
+		"https://AKIA:123456789012/":                          "holds a port outside 1-65535",
+		"https://s3.example.test:0/":                          "holds a port outside 1-65535",
+		"https://s3.example.test:65536/":                      "holds a port outside 1-65535",
+		"https://KEY:/SECRET":                                 "holds an empty port",
+		"https://exa mple.com\x7f":                            "is not a URL",
 	} {
 		if _, err := Shape(in); err == nil || err.Error() != rule {
 			t.Errorf("Shape(%q) = %v, want %q", in, err, rule)

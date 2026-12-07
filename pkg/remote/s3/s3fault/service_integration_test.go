@@ -28,15 +28,15 @@ import (
 // With every variable unset, Service is LocalStack's endpoint and transport,
 // with its dial pinned there, and a bucket that exists there.
 func TestServiceWithoutTheVariablesIsLocalStack(t *testing.T) {
-	endpoint, _ := LocalStack(t)
+	at, _ := LocalStack(t)
 	for _, k := range []string{envService, envEndpoint, envRegion, envKeyID, envSecret, envBucket} {
 		t.Setenv(k, "")
 	}
 
 	got := Service(t)
-	if got.Endpoint != endpoint || got.Transport == nil || got.Production() {
+	if got.Endpoint != at || got.Transport == nil || got.Production() {
 		t.Fatalf("Service with the variables unset: endpoint %q, transport %v, production %v; want LocalStack's %q, its transport, not production",
-			got.Endpoint, got.Transport != nil, got.Production(), endpoint)
+			got.Endpoint, got.Transport != nil, got.Production(), at)
 	}
 	if !exists(t, got.Admin, got.Bucket) {
 		t.Fatalf("bucket %s on LocalStack: missing, want the target's bucket to exist", got.Bucket)
@@ -54,7 +54,7 @@ func TestServiceWithoutTheVariablesIsLocalStack(t *testing.T) {
 // Emulator, and FreshBucket on it, reach LocalStack with a production
 // service's variables set.
 func TestEmulatorIgnoresTheVariables(t *testing.T) {
-	endpoint, _ := LocalStack(t)
+	at, _ := LocalStack(t)
 	for k, v := range map[string]string{
 		envService: "elsewhere", envEndpoint: "https://s3.invalid", envRegion: "elsewhere-1",
 		envKeyID: "AKIDFAKE", envSecret: "fake-secret", envBucket: "elsewhere",
@@ -63,8 +63,8 @@ func TestEmulatorIgnoresTheVariables(t *testing.T) {
 	}
 
 	e := Emulator(t)
-	if e.Endpoint != endpoint || e.Production() {
-		t.Fatalf("Emulator with the variables set: endpoint %q, production %v; want LocalStack's %q, not production", e.Endpoint, e.Production(), endpoint)
+	if e.Endpoint != at || e.Production() {
+		t.Fatalf("Emulator with the variables set: endpoint %q, production %v; want LocalStack's %q, not production", e.Endpoint, e.Production(), at)
 	}
 	b := FreshBucket(t, e)
 	if !exists(t, e.Admin, b.Name) {

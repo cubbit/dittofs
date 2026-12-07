@@ -107,28 +107,31 @@ func TestTheCredentialsNeverPrint(t *testing.T) {
 	// credentials parse as an opaque part or a path, and one whose secret
 	// starts with a slash, which parses as a host and a path, and one whose
 	// credentials sit in an IPv6 zone or before an empty port, or around an
-	// escaped or a full-width @.
+	// escaped or a full-width @, or a full-width @ escaped, or before a port out of
+	// range.
 	handlers := map[string]func(io.Writer) slog.Handler{
 		"text": func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) },
 		"json": func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) },
 	}
 	for name, ep := range map[string]string{
-		"user info":             "https://" + key + ":" + secret + "@s3.example.test",
-		"user info, bad escape": "https://" + key + ":" + secret + "@s3.example.test/%zz",
-		"user info, bad port":   "https://" + key + ":" + secret + "@s3.example.test:port",
-		"pre-signed query":      "https://s3.example.test/b?X-Amz-Credential=" + key + "%2F20261202&X-Amz-Signature=" + secret,
-		"fragment":              "https://s3.example.test/b#" + key + ":" + secret,
-		"query and fragment":    "https://s3.example.test/b?X-Amz-Credential=" + key + "#" + secret,
-		"an opaque part":        "https:" + key + ":" + secret + "@s3.example.test",
-		"a rooted path":         "https:/" + key + ":" + secret + "@s3.example.test",
-		"an empty host":         "https:///" + key + ":" + secret + "@s3.example.test",
-		"a secret after a /":    "https://" + key + ":/" + secret + "@s3.example.test",
-		"a port before a /":     "https://" + key + ":1234/" + secret + "@s3.example.test",
-		"a port, no host name":  "https://:443/" + key + ":" + secret,
-		"an IPv6 zone":          "https://[fe80::1%25" + key + ":" + secret + "]/",
-		"an empty port, no @":   "https://" + key + ":/" + secret,
-		"an escaped @":          "https://s3.example.test/" + key + "%3A" + secret + "%40b",
-		"a full-width @":        "https://" + key + "：" + secret + "＠s3.example.test",
+		"user info":               "https://" + key + ":" + secret + "@s3.example.test",
+		"user info, bad escape":   "https://" + key + ":" + secret + "@s3.example.test/%zz",
+		"user info, bad port":     "https://" + key + ":" + secret + "@s3.example.test:port",
+		"pre-signed query":        "https://s3.example.test/b?X-Amz-Credential=" + key + "%2F20261202&X-Amz-Signature=" + secret,
+		"fragment":                "https://s3.example.test/b#" + key + ":" + secret,
+		"query and fragment":      "https://s3.example.test/b?X-Amz-Credential=" + key + "#" + secret,
+		"an opaque part":          "https:" + key + ":" + secret + "@s3.example.test",
+		"a rooted path":           "https:/" + key + ":" + secret + "@s3.example.test",
+		"an empty host":           "https:///" + key + ":" + secret + "@s3.example.test",
+		"a secret after a /":      "https://" + key + ":/" + secret + "@s3.example.test",
+		"a port before a /":       "https://" + key + ":1234/" + secret + "@s3.example.test",
+		"a port, no host name":    "https://:443/" + key + ":" + secret,
+		"an IPv6 zone":            "https://[fe80::1%25" + key + ":" + secret + "]/",
+		"an empty port, no @":     "https://" + key + ":/" + secret,
+		"an escaped @":            "https://s3.example.test/" + key + "%3A" + secret + "%40b",
+		"a full-width @":          "https://" + key + "：" + secret + "＠s3.example.test",
+		"an escaped full-width @": "https://" + key + "%EF%BC%9A" + secret + "%EF%BC%A0s3.example.test",
+		"an all-digit port":       "https://" + key + ":123456789012/",
 	} {
 		cfg := ClientConfig{Endpoint: ep}
 		for _, verb := range verbs {

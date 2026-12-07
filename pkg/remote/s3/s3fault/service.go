@@ -58,8 +58,8 @@ func (t Target) String() string {
 // decision: a target held in an unexported field of another value still
 // prints its endpoint whole under %v, since fmt calls no method on a value it
 // reaches that way; its credentials stay masked, being secrets behind a
-// pointer. readVars refuses every endpoint Shown would mask, so only a
-// hand-built target can hold one; withdraw this if one is ever read from
+// pointer. readVars and LocalStack refuse every endpoint Shown would mask, so
+// only a hand-built target can hold one; withdraw this if one is ever read from
 // elsewhere, by giving the endpoint a type that masks itself as secret does.
 func (t Target) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, t.String()) }
 
@@ -90,11 +90,11 @@ func newSecret(s string) secret {
 }
 
 // Format prints the mask whatever the verb.
-func (secret) Format(f fmt.State, _ rune) { _, _ = f.Write([]byte("[masked]")) }
+func (s secret) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, endpoint.Mask(s.Value())) }
 
 // LogValue is the mask, so a log record holding a credential alone names
 // none either.
-func (secret) LogValue() slog.Value { return slog.StringValue("[masked]") }
+func (s secret) LogValue() slog.Value { return slog.StringValue(endpoint.Mask(s.Value())) }
 
 // Value is the credential itself, for a client built from the target.
 func (s secret) Value() string {

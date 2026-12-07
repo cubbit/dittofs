@@ -68,7 +68,7 @@ func TestSettingsValidate(t *testing.T) {
 		{"host-less endpoint", func(s *Settings) { s.Endpoint = "https://" }, []string{"endpoint", "no host"}},
 		{"endpoint with user info", func(s *Settings) { s.Endpoint = "https://user:pw@s3.example.com" }, []string{"endpoint", "holds an @"}},
 		{"endpoint with a secret after a slash", func(s *Settings) { s.Endpoint = "https://user:/pw@s3.example.com" }, []string{"endpoint", "holds an @"}},
-		{"endpoint with an IPv6 zone", func(s *Settings) { s.Endpoint = "https://[fe80::1%25eth0]/" }, []string{"endpoint", "IPv6 zone"}},
+		{"endpoint with an IPv6 zone", func(s *Settings) { s.Endpoint = "https://[fe80::1%25eth0]/" }, []string{"endpoint", "holds a % in its host"}},
 		{"endpoint with an empty port", func(s *Settings) { s.Endpoint = "https://host:/x" }, []string{"endpoint", "empty port"}},
 		{"endpoint with a query", func(s *Settings) { s.Endpoint = "https://s3.example.com/?X-Amz-Signature=s" }, []string{"endpoint", "query"}},
 		{"endpoint with an empty query", func(s *Settings) { s.Endpoint = "https://s3.example.com?" }, []string{"endpoint", "query"}},
@@ -239,6 +239,7 @@ func TestEndpointRuleSharedWithNewClient(t *testing.T) {
 
 // endpointCases are endpoints of every shape the endpoint rules judge.
 var endpointCases = []string{
+	"https://AKIA%EF%BC%9ASECRET%EF%BC%A0s3.example.com/", "https://AKIA:123456789012/", "https://s3.example.com:65535",
 	"https://s3.example.com", "https://s3.example.com:9000/x", "http://s3.example.com", "s3.example.com", "https://",
 	"https://:443", "https://user:pw@s3.example.com", "https://s3.example.com/?a=b", "https://s3.example.com?",
 	"https://s3.example.com/#f", "https://s3.example.com#", "https://exa mple.com\x7f", "", "https://s3.example.com/a@b",

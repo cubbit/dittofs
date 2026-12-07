@@ -82,7 +82,7 @@ func TestReadVars(t *testing.T) {
 		{"an endpoint with credentials as user info", withEndpoint("https://AKIDCANARY:secret-canary@s3.example.com"),
 			Target{}, envEndpoint + " holds an @"},
 		{"an endpoint with credentials in an IPv6 zone", withEndpoint("https://[fe80::1%25AKIDCANARY:secret-canary]/"),
-			Target{}, envEndpoint + " holds a % (an IPv6 zone)"},
+			Target{}, envEndpoint + " holds a % in its host"},
 		{"an endpoint with credentials after an empty port", withEndpoint("https://AKIDCANARY:/secret-canary"),
 			Target{}, envEndpoint + " holds an empty port"},
 		{"an endpoint with a pre-signed query", withEndpoint("https://s3.example.com/?X-Amz-Credential=AKIDCANARY&X-Amz-Signature=secret-canary"),
@@ -282,10 +282,15 @@ func TestATargetWithAnEmptyCredentialIsRefused(t *testing.T) {
 // A hand-built target whose endpoint holds a credential prints it masked in
 // every verb, by value, pointer or in a slice, under encoding/json and under
 // either of slog's handlers. A target held in an unexported field is left
-// out: fmt reaches it without its methods (see Target.Format).
+// out: fmt reaches it without its methods (see Target.Format), and readVars
+// and LocalStack refuse such an endpoint.
 func TestATargetMasksAnEndpointHoldingACredential(t *testing.T) {
 	const key, sec = "AKIDCANARY", "secret-canary-value"
 	leaks := func(out string) bool { return strings.Contains(out, key) || strings.Contains(out, sec) }
+	handlers := map[string]func(io.Writer) slog.Handler{
+		"text": func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) },
+		"json": func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) },
+	}
 	for _, e := range []string{
 		"https://" + key + ":" + sec + "@s3.example.com",
 		"https://[fe80::1%25" + key + ":" + sec + "]/",
@@ -303,10 +308,7 @@ func TestATargetMasksAnEndpointHoldingACredential(t *testing.T) {
 				t.Errorf("json.Marshal(%T) with endpoint %q = %s, %v; want no error and the endpoint masked", v, e, out, err)
 			}
 		}
-		for name, h := range map[string]func(io.Writer) slog.Handler{
-			"text": func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) },
-			"json": func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) },
-		} {
+		for name, h := range handlers {
 			var b bytes.Buffer
 			slog.New(h(&b)).Info("m", "target", tg, "targets", []Target{tg})
 			if leaks(b.String()) {
