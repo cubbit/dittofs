@@ -25,8 +25,8 @@ type Status struct {
 	CurrentSince map[entity.NamespaceID]time.Time // encryption_current_key_age_seconds
 	// MasterKeysUnavailable are the master keys, by their IDs as the
 	// custody reports them, that the provider cannot use now: last read in a
-	// state but active or destroyed, read destroyed with their records'
-	// marking under way, or, after a failed primary-version read, the primary
+	// state but active or destroyed, named by a live record with no state
+	// read yet, read destroyed with their records' marking under way, or, after a failed primary-version read, the primary
 	// last read. material_unavailable.
 	MasterKeysUnavailable [][]byte
 	// MasterKeysDestroyed are the master keys read destroyed whose records

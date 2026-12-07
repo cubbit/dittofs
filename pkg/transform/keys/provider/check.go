@@ -502,7 +502,8 @@ func (p *Provider) repair(ctx context.Context, ns entity.NamespaceID) {
 // found destroyed, each sorted, a key in one list never in the other. A key
 // it cannot use is one read unavailable, one whose marking is under way, one
 // a live record names that the custody does not own, which is never read,
-// and, after a failed primary-version read, the last primary read or, before
+// an owned one a live record names whose state read got no answer yet, which
+// Pin refuses, and, after a failed primary-version read, the last primary read or, before
 // any answered, every owned master key a live record names.
 func (p *Provider) masterKeysStatus() (unavailable, destroyed [][]byte) {
 	c := &p.check
@@ -524,7 +525,7 @@ func (p *Provider) masterKeysStatus() (unavailable, destroyed [][]byte) {
 	}
 	for _, refs := range c.refs {
 		for _, r := range refs {
-			if r.state != stateDestroyed && !p.custody.owns([]byte(r.id)) {
+			if r.state != stateDestroyed && (!p.custody.owns([]byte(r.id)) || c.states[r.id] == masterUnread) {
 				un[r.id] = struct{}{}
 			}
 		}

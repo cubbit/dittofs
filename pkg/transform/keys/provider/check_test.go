@@ -494,6 +494,44 @@ func TestAKeyFirstUsedAfterOpenPins(t *testing.T) {
 	}
 }
 
+// A key first used after a Reconfigure swap to an escrowed B, whose state
+// read gets no answer: Pin of a namespace created under B is refused
+// ErrMaterialUnavailable, and Status.MasterKeysUnavailable names B, until a
+// period reads B active, when both clear. A refusal that Status does not
+// name, or a name kept after the read, fails here.
+func TestAnUnreadMasterKeyIsNamedInStatus(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	a, b := newMasterKey(t), newMasterKey(t)
+	r := newCheckRig(keystest.NewRecords())
+	p, cue := r.open(t, configOf(a, []masterKey{b}, a.pass, b.pass), nil)
+	if err := p.Reconfigure(ctx, configOf(b, []masterKey{a}, a.pass, b.pass)); err != nil {
+		t.Fatalf("Reconfigure to B: %v", err)
+	}
+	cue.answer(b.id, errNoAnswer)
+	ns := entity.NewNamespaceID()
+	r.create(t, p, ns, true)
+	if got := masterKeyOf(t, r.records, ns)[keys.KindDataKey]; !bytes.Equal(got, b.id[:]) {
+		t.Fatalf("control: data key wrapped under %x, want B %x", got, b.id)
+	}
+	if err := pinErr(t, p, ns); !isOnly(err, keys.ErrMaterialUnavailable) {
+		t.Fatalf("control: Pin with B's state read unanswered = %v, want ErrMaterialUnavailable", err)
+	}
+	if got := p.Status().MasterKeysUnavailable; !sameIDs(got, b.id) {
+		t.Errorf("Status().MasterKeysUnavailable with B's state read unanswered = %x, want B %x", got, b.id)
+	}
+
+	cue.answer(b.id, nil)
+	r.run(t, p).period()
+	if err := pinErr(t, p, ns); err != nil {
+		t.Errorf("Pin after a period read B active = %v, want nil", err)
+	}
+	if got := p.Status().MasterKeysUnavailable; len(got) != 0 {
+		t.Errorf("Status().MasterKeysUnavailable after a period read B active = %x, want none", got)
+	}
+}
+
 // The primary-version read failing, then failing as ambiguous, two periods
 // each: nothing is reported, a Pin still pins, and
 // Status.MasterKeysUnavailable names the primary last read each period. A
