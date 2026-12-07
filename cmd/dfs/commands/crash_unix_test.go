@@ -145,14 +145,19 @@ func serve(t *testing.T, config string, env ...string) *child {
 	return c
 }
 
+// signInPace is the wait between two sign-ins signIn sends, the client's own
+// wait after a retryable refusal, so a host slow enough to refuse one is not
+// handed a password check every few milliseconds.
+const signInPace = time.Second
+
 // signIn signs in as the administrator through bare, sending the sign-in
-// again for as long as the node refuses it as retryable, and fails on any
-// other refusal at once. The client sends a sign-in only once, since a second
-// sending opens a second session; a crash row does not mind one more. A node
-// whose store is slow to sync answers a sign-in that outlasts its call bound
-// 503, retryable, while that sign-in still runs, so a loaded host can be
-// answered such a refusal after the node reads ready. The child's bound,
-// which ends its API, ends the wait.
+// again every signInPace for as long as the node refuses it as retryable, and
+// fails on any other error at once. The client sends a sign-in only once,
+// since a second sending opens a second session; a crash row does not mind
+// one more. A node whose store is slow to answer refuses a sign-in that
+// outlasts its call bound 503, retryable, while that sign-in still runs, so
+// a loaded host can be answered such a refusal after the node reads ready.
+// The child's bound, which ends its API, ends the wait.
 func signIn(t *testing.T, c *child, bare *client.Client) apiv1.Tokens {
 	t.Helper()
 	for {
@@ -167,7 +172,7 @@ func signIn(t *testing.T, c *child, bare *client.Client) apiv1.Tokens {
 		select {
 		case <-c.ended:
 			t.Fatalf("dfs start ended before it signed the administrator in (last refusal %v):\n%s", err, c.output())
-		case <-time.After(20 * time.Millisecond):
+		case <-time.After(signInPace):
 		}
 	}
 }
