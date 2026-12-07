@@ -46,7 +46,8 @@ type bucket struct {
 	*memory.Wrapper
 	mu      sync.Mutex
 	puts    []uint64
-	failPut error // when set, every keys object put fails with it, reaching no store
+	bodies  [][]byte // every keys object put that reached the store, in order
+	failPut error    // when set, every keys object put fails with it, reaching no store
 }
 
 func newBuckets() *buckets { return &buckets{stores: make(map[entity.NamespaceID]*bucket)} }
@@ -86,6 +87,7 @@ func (s *bucket) PutControl(ctx context.Context, role remote.Role, body []byte) 
 	}
 	s.mu.Lock()
 	s.puts = append(s.puts, binary.BigEndian.Uint64(body[seqAt:]))
+	s.bodies = append(s.bodies, bytes.Clone(body))
 	s.mu.Unlock()
 	return nil
 }
@@ -136,6 +138,11 @@ func newWriterFixture(t *testing.T, records KeyRecords, deps Deps) writerFixture
 	t.Helper()
 	f := writerFixture{cfg: escrowedConfig(t), records: records, buckets: newBuckets()}
 	deps.Records, deps.KeysObjects = records, f.buckets.objects
+	w := newLeakWatch(t)
+	w.objects(f.buckets)
+	if deps.Logger == nil {
+		deps.Logger = w.log
+	}
 	if deps.Rand == nil {
 		deps.Rand = rand.Reader
 	}
@@ -144,6 +151,7 @@ func newWriterFixture(t *testing.T, records KeyRecords, deps Deps) writerFixture
 		t.Fatalf("New: %v", err)
 	}
 	f.p = p
+	w.watch(p)
 	return f
 }
 

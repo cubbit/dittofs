@@ -84,6 +84,7 @@ type checkRig struct {
 	buckets *buckets
 	clock   *sim.TestClock
 	store   [16]byte
+	leaks   *leakWatch // every provider the rig opens logs to it and is searched
 
 	mu        sync.Mutex
 	rotations [][]byte
@@ -111,8 +112,10 @@ func (r *checkRig) takeAsked() map[entity.NamespaceID]int {
 	return out
 }
 
-func newCheckRig(records KeyRecords) *checkRig {
-	return &checkRig{records: records, buckets: newBuckets(), clock: sim.NewTestClock(time.Unix(0, 0)), store: uuid.New()}
+func newCheckRig(t *testing.T, records KeyRecords) *checkRig {
+	r := &checkRig{records: records, buckets: newBuckets(), clock: sim.NewTestClock(time.Unix(0, 0)), store: uuid.New(), leaks: newLeakWatch(t)}
+	r.leaks.objects(r.buckets)
+	return r
 }
 
 // openWith is New of cfg over r, its custody wrapped in an onCue that cue,
@@ -120,7 +123,7 @@ func newCheckRig(records KeyRecords) *checkRig {
 func (r *checkRig) openWith(cfg Config, cue func(*onCue)) (*Provider, *onCue, error) {
 	var c *onCue
 	p, err := newWrapped(context.Background(), cfg, Deps{
-		Records: r.records, Rand: rand.Reader, KeysObjects: r.objects, Store: r.store, After: r.clock.After,
+		Records: r.records, Rand: rand.Reader, KeysObjects: r.objects, Store: r.store, After: r.clock.After, Logger: r.leaks.log,
 		RotationNeeded: func(id []byte) {
 			r.mu.Lock()
 			defer r.mu.Unlock()
@@ -133,7 +136,11 @@ func (r *checkRig) openWith(cfg Config, cue func(*onCue)) (*Provider, *onCue, er
 		}
 		return c
 	})
-	return p, c, err
+	if err != nil {
+		return nil, c, r.leaks.err(err)
+	}
+	r.leaks.watch(p)
+	return p, c, nil
 }
 
 // open is openWith, failing the test on an error.
@@ -231,13 +238,16 @@ func (g *running) stop() {
 	}
 }
 
-// pinErr is the error of a Pin of ns through an aes-gcm chain over p.
+// pinErr is the error of a Pin of ns through an aes-gcm chain over p, which
+// must hold none of p's secrets.
 func pinErr(t *testing.T, p *Provider, ns entity.NamespaceID) error {
 	t.Helper()
 	a, err := encrypting(t, p).Pin(context.Background(), ns)
 	if err == nil {
 		a.Release()
+		return nil
 	}
+	searchSecrets(t, secretsOf(p), map[string]string{"Pin's error": errText(err)})
 	return err
 }
 
@@ -405,7 +415,7 @@ func TestRotationNeededAtOpenAndEachPeriod(t *testing.T) {
 
 	ctx := context.Background()
 	a, b := newMasterKey(t), newMasterKey(t)
-	r := newCheckRig(keystest.NewRecords())
+	r := newCheckRig(t, keystest.NewRecords())
 	creator, _ := r.open(t, configOf(a, nil, a.pass), nil)
 	r.create(t, creator, entity.NewNamespaceID(), true)
 	if got := r.takeRotations(); len(got) != 0 {
@@ -451,7 +461,7 @@ func TestNewReadsTheMasterKeys(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	a := newMasterKey(t)
-	r := newCheckRig(keystest.NewRecords())
+	r := newCheckRig(t, keystest.NewRecords())
 	creator, _ := r.open(t, configOf(a, nil, a.pass), nil)
 	r.create(t, creator, entity.NewNamespaceID(), true)
 
@@ -473,7 +483,7 @@ func TestAKeyFirstUsedAfterOpenPins(t *testing.T) {
 
 	ctx := context.Background()
 	a, b := newMasterKey(t), newMasterKey(t)
-	r := newCheckRig(keystest.NewRecords())
+	r := newCheckRig(t, keystest.NewRecords())
 	p, _ := r.open(t, configOf(a, []masterKey{b}, a.pass, b.pass), nil)
 	first := entity.NewNamespaceID()
 	r.create(t, p, first, true)
@@ -504,7 +514,7 @@ func TestAnUnreadMasterKeyIsNamedInStatus(t *testing.T) {
 
 	ctx := context.Background()
 	a, b := newMasterKey(t), newMasterKey(t)
-	r := newCheckRig(keystest.NewRecords())
+	r := newCheckRig(t, keystest.NewRecords())
 	p, cue := r.open(t, configOf(a, []masterKey{b}, a.pass, b.pass), nil)
 	if err := p.Reconfigure(ctx, configOf(b, []masterKey{a}, a.pass, b.pass)); err != nil {
 		t.Fatalf("Reconfigure to B: %v", err)
@@ -541,7 +551,7 @@ func TestAFailedPrimaryReadChangesNothing(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	a, b := newMasterKey(t), newMasterKey(t)
-	r := newCheckRig(keystest.NewRecords())
+	r := newCheckRig(t, keystest.NewRecords())
 	creator, _ := r.open(t, configOf(a, nil, a.pass), nil)
 	ns := entity.NewNamespaceID()
 	r.create(t, creator, ns, true)
@@ -582,7 +592,7 @@ func TestAStateRefusalReachesPin(t *testing.T) {
 
 	ctx := context.Background()
 	a := newMasterKey(t)
-	r := newCheckRig(keystest.NewRecords())
+	r := newCheckRig(t, keystest.NewRecords())
 	p, cue := r.open(t, configOf(a, nil, a.pass), nil)
 	ns := entity.NewNamespaceID()
 	r.create(t, p, ns, true)
@@ -628,7 +638,7 @@ type destroyRig struct {
 
 func newDestroyRig(t *testing.T, records KeyRecords) *destroyRig {
 	t.Helper()
-	d := &destroyRig{checkRig: newCheckRig(records), a: newMasterKey(t), b: newMasterKey(t),
+	d := &destroyRig{checkRig: newCheckRig(t, records), a: newMasterKey(t), b: newMasterKey(t),
 		before: make(map[entity.NamespaceID][]Row), data: make(map[entity.NamespaceID]string), chunker: make(map[entity.NamespaceID]string)}
 	creator, _ := d.open(t, configOf(d.a, nil, d.a.pass), nil)
 	for range 3 {
@@ -747,7 +757,7 @@ func TestADestroyedPrimaryIsMarkedOnce(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	view := &countedUpdates{KeyRecords: keystest.NewRecords()}
-	r := newCheckRig(view)
+	r := newCheckRig(t, view)
 	a := newMasterKey(t)
 	p, cue := r.open(t, configOf(a, nil, a.pass), nil)
 	ns := entity.NewNamespaceID()
@@ -807,7 +817,7 @@ func TestASecondDestroyKeepsTheFirstReported(t *testing.T) {
 	a, b, c := newMasterKey(t), newMasterKey(t), newMasterKey(t)
 	underA, underC := entity.NewNamespaceID(), entity.NewNamespaceID()
 	view := &pausing{KeyRecords: keystest.NewRecords(), ns: underC, reached: make(chan struct{}), resume: make(chan struct{})}
-	r := newCheckRig(view)
+	r := newCheckRig(t, view)
 	creatorA, _ := r.open(t, configOf(a, nil, a.pass), nil)
 	r.create(t, creatorA, underA, true)
 	creatorC, _ := r.open(t, configOf(c, nil, c.pass), nil)
@@ -899,7 +909,7 @@ func TestACutMarkingIsResumedAtOpen(t *testing.T) {
 	if err := metadata.Init(ctx, db, uuid.New()); err != nil {
 		t.Fatalf("metadata.Init: %v", err)
 	}
-	r := newCheckRig(storeOver(t, db))
+	r := newCheckRig(t, storeOver(t, db))
 	a, b := newMasterKey(t), newMasterKey(t)
 	creator, _ := r.open(t, configOf(a, nil, a.pass), nil)
 	nss := []entity.NamespaceID{entity.NewNamespaceID(), entity.NewNamespaceID()}
@@ -1011,7 +1021,7 @@ func TestACutMarkingOfANonEncryptingNamespaceResumesAtThePeriod(t *testing.T) {
 	if err := metadata.Init(ctx, db, uuid.New()); err != nil {
 		t.Fatalf("metadata.Init: %v", err)
 	}
-	r := newCheckRig(storeOver(t, db))
+	r := newCheckRig(t, storeOver(t, db))
 	a, b := newMasterKey(t), newMasterKey(t)
 	creator, _ := r.open(t, configOf(a, nil, a.pass), nil)
 	ns := entity.NewNamespaceID()
@@ -1125,7 +1135,7 @@ func TestTheOpenWalkShutsTheEscrowGate(t *testing.T) {
 		{"no data or chunking key", nil, false},
 	} {
 		records := keystest.NewRecords()
-		r := newCheckRig(records)
+		r := newCheckRig(t, records)
 		creator, _ := r.open(t, configOf(a, nil, a.pass), nil)
 		ns := entity.NewNamespaceID()
 		if tc.row == nil {
@@ -1159,7 +1169,7 @@ func TestAnUnownedMasterKeyIsReportedNotRead(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	a, c := newMasterKey(t), newMasterKey(t)
-	r := newCheckRig(keystest.NewRecords())
+	r := newCheckRig(t, keystest.NewRecords())
 	other, _ := r.open(t, configOf(c, nil, c.pass), nil)
 	ns := entity.NewNamespaceID()
 	r.create(t, other, ns, true)
@@ -1199,7 +1209,7 @@ func TestDestroyedIsFinalForAMarking(t *testing.T) {
 	if err := metadata.Init(ctx, db, uuid.New()); err != nil {
 		t.Fatalf("metadata.Init: %v", err)
 	}
-	r := newCheckRig(storeOver(t, db))
+	r := newCheckRig(t, storeOver(t, db))
 	a, b := newMasterKey(t), newMasterKey(t)
 	creator, _ := r.open(t, configOf(a, nil, a.pass), nil)
 	nss := []entity.NamespaceID{entity.NewNamespaceID(), entity.NewNamespaceID()}

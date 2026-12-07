@@ -64,13 +64,17 @@ func newRotation(records KeyRecords) rotation {
 	return rotation{records: records, buckets: newBuckets(), store: uuid.New()}
 }
 
-// provider is a provider of cfg over r.
+// provider is a provider of cfg over r, whose log, Status and keys objects
+// are searched for its secrets when t ends.
 func (r rotation) provider(t *testing.T, cfg Config) *Provider {
 	t.Helper()
-	p, err := New(context.Background(), cfg, Deps{Records: r.records, Rand: rand.Reader, KeysObjects: r.buckets.objects, Store: r.store})
+	leaks := newLeakWatch(t)
+	leaks.objects(r.buckets)
+	p, err := New(context.Background(), cfg, Deps{Records: r.records, Rand: rand.Reader, KeysObjects: r.buckets.objects, Store: r.store, Logger: leaks.log})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	leaks.watch(p)
 	return p
 }
 
