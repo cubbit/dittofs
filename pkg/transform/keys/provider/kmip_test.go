@@ -341,8 +341,9 @@ func TestValidateConfigKMIP(t *testing.T) {
 	}
 }
 
-// New over a key service loads the certificate and dials nothing, so it
-// succeeds with nothing listening; the escrow gate passes, since the master
+// New over a key service loads the certificate and, with no record naming a
+// master key, reads only the primary version, whose failure Status reports,
+// so it succeeds with nothing listening; the escrow gate passes, since the master
 // key lives off the host, and VerifyEscrow has no key file to check.
 func TestNewOverAKeyService(t *testing.T) {
 	prof.Watch(t, prof.Options{})
@@ -713,6 +714,10 @@ func TestKeyServiceTLSClock(t *testing.T) {
 		p, err := New(context.Background(), Config{KMIP: cfg}, Deps{Store: testStore, KeysObjects: newBuckets().objects, Records: keystest.NewRecords(), Rand: rand.Reader, Now: func() time.Time { return tc.now }})
 		if err != nil {
 			t.Fatal(err)
+		}
+		// New's check reads the primary version once, under the same clock.
+		if hs := handshake(t, handshakes); (hs == nil) == tc.expired {
+			t.Errorf("the server's handshake of New's check under the client clock of %s = %v; want it failed: %v", tc.name, hs, tc.expired)
 		}
 		_, err = p.custody.(*keyService).primary(context.Background())
 		var invalid x509.CertificateInvalidError

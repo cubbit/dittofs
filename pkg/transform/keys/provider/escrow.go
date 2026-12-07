@@ -184,8 +184,8 @@ func (p *Provider) escrowed() (*fileKey, error) {
 // decision: the gate shuts on a namespace's encrypting: until one holds a
 // data key, a key file's loss strands nothing a bucket reader could not read,
 // and a wrap needs no escrowed copy. The provider learns a namespace encrypts
-// from every load and commit of its records, so the content wiring opening
-// each namespace at start teaches it. Catalog backups join the gate with the
+// from New's walk of every namespace of the configuration, and from every
+// load and commit of its records since. Catalog backups join the gate with the
 // backup locations; withdraw the exemption then.
 //
 // It returns the key-file master key it judged, under which the caller wraps

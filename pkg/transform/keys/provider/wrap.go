@@ -103,7 +103,8 @@ func (p *Provider) wrap(ctx context.Context, in ...sealIn) ([][]byte, error) {
 // wrapOpened wraps each key of in as wrapWith does under mk, then opens each wrap once
 // and requires the key it sealed, so a custody that seals but cannot open,
 // such as a key service whose primary version encrypts but does not decrypt,
-// is caught before any record holds the wrap. It costs one unwrap per key.
+// is caught before any record holds the wrap. It costs one unwrap per key,
+// and a state read of a master key with none read yet.
 func (p *Provider) wrapOpened(ctx context.Context, mk *fileKey, in ...sealIn) ([][]byte, error) {
 	wraps, err := p.wrapWith(ctx, mk, in...)
 	if err != nil {
@@ -120,6 +121,7 @@ func (p *Provider) wrapOpened(ctx context.Context, mk *fileKey, in ...sealIn) ([
 			return nil, fmt.Errorf("provider: a new wrap opens to another key than it sealed: %w", keys.ErrMaterialUnavailable)
 		}
 	}
+	p.readUnread(ctx, wraps)
 	return wraps, nil
 }
 

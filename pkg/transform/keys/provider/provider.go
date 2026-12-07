@@ -131,6 +131,11 @@ type Deps struct {
 	// without an error and lists only namespaces whose record is gone, so a
 	// walk over it would report every namespace done.
 	Store [16]byte
+	// RotationNeeded, when set, is called at open and at every check period
+	// with the custody's primary master key while a key record names another
+	// master key the provider holds, so a rotate-master-key operation can be
+	// started unless one runs. It is called from the check and must not block.
+	RotationNeeded func(masterKeyID []byte)
 }
 
 // Provider is the material provider of one store configuration. It is safe
@@ -154,6 +159,9 @@ type Provider struct {
 	calls      atomic.Uint64 // Current and Get calls, failing ones included
 	misses     misses
 	notice     notice
+	check      check
+	// rotationNeeded is Deps.RotationNeeded.
+	rotationNeeded func(masterKeyID []byte)
 
 	// custody holds the master key: kf for a key file, or a key service.
 	custody custody
@@ -173,6 +181,9 @@ type Provider struct {
 	// beforeCommit, nil but in tests, runs in a write after its read-back
 	// matched and before the change's commit.
 	beforeCommit func()
+	// waiting, nil but in tests, runs in Run once its wait for the next
+	// check period is set.
+	waiting func()
 }
 
 // config is a Config with the key-file master key current under it and the
@@ -269,9 +280,18 @@ func ValidateConfig(cfg Config) error {
 // master key from it and from every retired key file cfg names, and fails if
 // it cannot, so a store whose master keys are unreadable does not open; it
 // refuses a master key that is one of the storage keys in deps. With a key
-// service, it loads the client's certificates and dials nothing: the service
-// is first reached as a namespace opens.
+// service, it loads the client's certificates. Then it walks every namespace
+// of the configuration and reads the custody's primary version and the state
+// of every master key a record names, and fails if a state read gets no
+// answer, as a provider unreachable at start fails; a failed primary-version
+// read is reported in Status instead (RFC 5 Appendix B.1).
 func New(ctx context.Context, cfg Config, deps Deps) (*Provider, error) {
+	return openProvider(ctx, cfg, deps, nil)
+}
+
+// openProvider is New, its custody wrapped by wrap, when set, before the check
+// at open.
+func openProvider(ctx context.Context, cfg Config, deps Deps, wrap func(custody) custody) (*Provider, error) {
 	if err := ValidateConfig(cfg); err != nil {
 		return nil, err
 	}
@@ -281,29 +301,35 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Provider, error) {
 	if deps.Store == ([16]byte{}) {
 		return nil, errors.New("provider: Deps needs Store, the remote store's scope ID")
 	}
+	var p *Provider
 	if cfg.KMIP.Endpoint != "" {
 		c, err := newKeyService(cfg.KMIP, deps.StorageKeys, deps.Now)
 		if err != nil {
 			return nil, err
 		}
-		p := over(c, deps)
+		p = over(c, deps)
 		p.setConfig(cfg, nil)
-		return p, nil
-	}
+	} else {
+		set, key, err := openKeys(cfg, deps.StorageKeys)
+		if err != nil {
+			return nil, err
+		}
+		defer clear(key)
 
-	set, key, err := openKeys(cfg, deps.StorageKeys)
-	if err != nil {
+		p = overKeys(set, deps)
+		var inc [4]byte
+		if _, err := io.ReadFull(deps.Rand, inc[:]); err != nil {
+			return nil, fmt.Errorf("provider: draw the notice's incarnation: %w", err)
+		}
+		p.notice.incarnation = binary.BigEndian.Uint32(inc[:])
+		p.setConfig(cfg, key)
+	}
+	if wrap != nil {
+		p.custody = wrap(p.custody)
+	}
+	if err := p.checkMasterKeys(ctx, true); err != nil {
 		return nil, err
 	}
-	defer clear(key)
-
-	p := overKeys(set, deps)
-	var inc [4]byte
-	if _, err := io.ReadFull(deps.Rand, inc[:]); err != nil {
-		return nil, fmt.Errorf("provider: draw the notice's incarnation: %w", err)
-	}
-	p.notice.incarnation = binary.BigEndian.Uint32(inc[:])
-	p.setConfig(cfg, key)
 	return p, nil
 }
 
@@ -392,7 +418,7 @@ func overKeys(set *keySet, deps Deps) *Provider {
 
 // over is the provider over c and deps.
 func over(c custody, deps Deps) *Provider {
-	p := &Provider{records: deps.Records, rand: deps.Rand, log: deps.Logger, now: deps.Now, after: deps.After, writeRetries: deps.WriteRetries, objects: deps.KeysObjects, store: deps.Store, custody: c}
+	p := &Provider{records: deps.Records, rand: deps.Rand, log: deps.Logger, now: deps.Now, after: deps.After, writeRetries: deps.WriteRetries, objects: deps.KeysObjects, store: deps.Store, custody: c, rotationNeeded: deps.RotationNeeded}
 	if p.writeRetries <= 0 {
 		p.writeRetries = defaultWriteRetries
 	}
@@ -411,6 +437,11 @@ func over(c custody, deps Deps) *Provider {
 	p.misses.unavailable = make(map[keys.MaterialID]struct{})
 	p.notice.listed = make(map[keys.MaterialID]struct{})
 	p.writers.held = make(map[entity.NamespaceID]chan struct{})
+	p.check.states = make(map[string]masterState)
+	p.check.refs = make(map[entity.NamespaceID][]masterRef)
+	p.check.marking = make(map[string]struct{})
+	p.check.destroyed = make(map[string]struct{})
+	p.check.repairs = make(map[entity.NamespaceID]bool)
 	// A placeholder until setConfig stores the real one, so a provider
 	// built here never loads a nil config. Its cur is nil until then, so
 	// every reader of cur checks it, and over a key file the escrow gate

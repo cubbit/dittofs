@@ -553,8 +553,10 @@ func TestKMIPWrapBindsTheKeyWrapAAD(t *testing.T) {
 
 // Each way the custody cannot reach the master key fails a namespace's Open
 // with ErrMaterialUnavailable, never destroyed, and the chain over it pins
-// nothing, so no body is written without encryption; each refusal stands
-// beside a control that opens. A Name nobody created and the revoked
+// nothing, so no body is written without encryption; a way that leaves the
+// record's master key unreadable at the server the custody reaches refuses
+// New itself, never as destroyed. Each refusal stands beside a control that
+// opens. A Name nobody created and the revoked
 // dittofs-deactivated cannot stop an Open, which unwraps by the UID a stored
 // wrap names, so those rows refuse CreateKeys instead, beside a control that
 // creates. No error any row returns carries the planted key's bytes in any
@@ -612,6 +614,17 @@ func TestKMIPOpenFailures(t *testing.T) {
 			t.Errorf("a body through aes-gcm = %v, want ErrMaterialUnavailable from Pin", err)
 		}
 	}
+	// notBuilt holds a provider that reaches the server and cannot read the
+	// state of the master key a record names to the row: New refuses it, as
+	// a provider unreachable at start, and never as destroyed.
+	notBuilt := func(t *testing.T, cfg KMIPConfig, now func() time.Time) {
+		t.Helper()
+		_, err := New(ctx, Config{KMIP: cfg}, Deps{Store: testStore, KeysObjects: newBuckets().objects, Records: records, Rand: rand.Reader, Now: now})
+		seen = append(seen, err)
+		if err == nil || errors.Is(err, tkeys.ErrMaterialDestroyed) {
+			t.Errorf("New with the master key's state unreadable = %v, want an error and not ErrMaterialDestroyed", err)
+		}
+	}
 	opens := func(t *testing.T, p *Provider, ns entity.NamespaceID) {
 		t.Helper()
 		if err := p.Open(ctx, ns); err != nil {
@@ -643,6 +656,8 @@ func TestKMIPOpenFailures(t *testing.T) {
 		}
 	})
 
+	// Another endpoint qualifies the master key ID otherwise, so New reads
+	// no state of the record's key and builds; its Pin is refused for that.
 	t.Run("an endpoint nobody listens on", func(t *testing.T) {
 		cfg := l.config(name)
 		cfg.Endpoint = closedEndpoint(t)
@@ -653,7 +668,7 @@ func TestKMIPOpenFailures(t *testing.T) {
 		caPath, _ := issue(t, nil, nil, time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
 		cfg := l.config(name)
 		cfg.ServerCA = caPath
-		refused(t, newKMIP(t, cfg, records), ns)
+		notBuilt(t, cfg, nil)
 	})
 
 	t.Run("an expired client certificate", func(t *testing.T) {
@@ -665,7 +680,7 @@ func TestKMIPOpenFailures(t *testing.T) {
 
 		cert, key = l.signed(t, now.Add(-48*time.Hour), now.Add(-time.Hour))
 		cfg.ClientCert, cfg.ClientKey = cert, key
-		refused(t, newKMIP(t, cfg, records), ns)
+		notBuilt(t, cfg, nil)
 	})
 
 	t.Run("the server's certificate expired on the client's clock", func(t *testing.T) {
@@ -678,7 +693,7 @@ func TestKMIPOpenFailures(t *testing.T) {
 			return p
 		}
 		opens(t, at(time.Now()), ns)
-		refused(t, at(time.Now().AddDate(1, 0, 0)), ns)
+		notBuilt(t, l.config(name), func() time.Time { return time.Now().AddDate(1, 0, 0) })
 	})
 
 	t.Run("a revoked key", func(t *testing.T) {
