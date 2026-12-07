@@ -60,7 +60,8 @@ const installedText = "the installation is already initialised"
 // Start initialises an installation under out/dfs with dfs init from bin,
 // starts it there with dfs start, its output in out/dfs.log, and configures
 // it through the API as f asks: the users User and User2 and the fixture's
-// users, the share Share with the grants RFC 29 gives on it, applied on the
+// users, a remote store and the namespace on it, the share Share in that
+// namespace with the grants RFC 29 gives on it, applied on the
 // node, and, for a fixture serving NFS, the NFS adapter; then it brings up
 // the fixture's namespaced clients, which reach {server} through their
 // bridge, and mounts the share, for a fixture that mounts it over NFS, from
@@ -560,10 +561,11 @@ func (s *Server) configure(ctx context.Context) error {
 // addNamespace creates, through the API, the remote store and the
 // namespace on it that the fixture's shares are in.
 //
-// decision: the store's endpoint and credential reach nothing, since no
-// node composes a remote store yet and a memory or badger profile reads no
-// block from it. Give an S3 profile a real store here once the node dials
-// one.
+// decision: the API checks and seals the credential, but nothing dials the
+// store's endpoint, since no node composes a remote store yet and a memory
+// or badger profile reads no block from it. Give the fixture a real store
+// once the store's capability check is built, since that check dials the
+// endpoint and would fail every start here, and an S3 profile with it.
 func (s *Server) addNamespace(ctx context.Context) error {
 	cred, err := json.Marshal(map[string]string{"access_key_id": "dt", "secret_access_key": secret()})
 	if err != nil {
@@ -572,7 +574,7 @@ func (s *Server) addNamespace(ctx context.Context) error {
 	store, err := s.client.Stores().Create(ctx, apiv1.StoreSpec{
 		Settings: map[string]json.RawMessage{
 			"remote.endpoint": json.RawMessage(`"https://store.invalid"`),
-			"remote.bucket":   json.RawMessage(`"dt"`),
+			"remote.bucket":   json.RawMessage(`"dt-fixture"`),
 		},
 		Credential: &apiv1.StoreCredential{Value: cred},
 	})
@@ -763,7 +765,7 @@ func applied(st apiv1.ShareStatus) bool {
 // one is created on the same namespace, which races that deletion once the
 // share holds files. A fixture must therefore serve no files through a reset
 // share until a share's deletion ends; once one does, each reset gets a
-// namespace of its own, as addNamespace makes one.
+// namespace of its own on the fixture's store.
 func (s *Server) Reset(ctx context.Context, name string) error {
 	id, ok := s.shareIDs[name]
 	if !ok {

@@ -252,8 +252,8 @@ docs/guide/metadata-store-migration.md     T7.7  deleted
   the client; the users `User` and `User2` with their UIDs, the shares, and the grants
   [RFC 29 §4.2](../docs/internals/rfcs/rfc-29-test-harness.md) gives (none on `/export` unless the fixture mounts
   it over SMB, then `{user}`'s `read-write`; `{user}`'s `admin` on a shares file's shares; none for
-  `{user2}`), created through the client (namespaces, remote stores and adapters seeded per
-  D3); `Reset` recreating the share and its grants; stop by `SIGTERM`, the group killed after
+  `{user2}`), created through the client (the namespace and its remote store too, since T7.5; the
+  adapters seeded per D3); `Reset` recreating the share and its grants; stop by `SIGTERM`, the group killed after
   `stopGrace`; `Kill` and `Restart`. `ErrNoServer` and `run`'s refusal deleted; the start injected
   through the runner (D8). Consumed by E8.
 - **Acceptance criteria:**
@@ -490,9 +490,9 @@ PR 4 can be open beside any other. A suggestion only: one pull request per subta
     the section requiring it, and a store's first credential on the capability check. E6's refusal rows for
     the store's and the namespace's writes are flipped to success. dt's fixture creates its
     remote store and namespace through the API (`addNamespace`); D3's seeding through the store
-    stays in T7.3's rows and in the CLI suite's `putStore`. dt's fixture enables no adapter through the
-    API yet, so its NFS and SMB cells stay refused (`fixture.Unserved`); that is the harness's
-    work, not a row. So this subtask's acceptance criterion "no fixture or row seeds through the
+    stays in T7.3's rows and in the CLI suite's `putStore`. dt's fixture enables the NFS adapter through the
+    API; it enables no SMB adapter, so its SMB cells stay refused (`fixture.Unserved`); that is
+    the harness's work, not a row. So this subtask's acceptance criterion "no fixture or row seeds through the
     store" is not met; it is met when a section at a share's scope lands and the rows create their stores and
     namespaces through the API, and the issue stays open until then.
   - R17, R18 and R21 run through the API over sections the test declares (`node.DeclareSections`)
