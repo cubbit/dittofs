@@ -266,8 +266,9 @@ on another box is compared only with that box's own earlier runs.
 ## Bottlenecks
 
 Each row below is among the five slowest or most variable in the baseline. The figures say what
-is slow; the CPU, heap, mutex and block profiles decide why, so each is marked awaiting its
-profiles, and each gets a follow-up issue against the component the profiles name.
+is slow. The CPU, heap, mutex and block profiles of the five rows, one run each at `-count=10` on
+the dedicated box on 6 December (commit `cec874d6`), say why; each finding below is a follow-up
+issue against the component the profiles name.
 
 1. **`Stress/clients/clients=8` — 204.2 s ± 2% a run, 251.2 calls/s.** The shared root is where
    the calls queue: create p99 452.3 ms, mkdir p99 898.3 ms, remove p99 415.7 ms and rename p99
@@ -293,3 +294,36 @@ profiles, and each gets a follow-up issue against the component the profiles nam
    variable row in the baseline; its work is open state's admission and grant, and each timed
    loop closes the open off the clock, so the close cannot explain it. Rerun alone:
    `-bench '^BenchmarkOps$/^op=Open$/^via=service$'`.
+
+### What the profiles say
+
+Taken with the rows above, at full scale, ten counts each:
+
+- **`Stress/clients/clients=8`.** The CPU is the metadata read path: the Badger skiplist's
+  `Iterator.Key` is 11.3% of samples and its `Value`/`UniIterator.Value` another 11%, under
+  `metadata.withDeltas` (20.7% cumulative) and `applyDelta`. The heap shows why it costs so much:
+  `badger/y.SafeCopy` is 45.7% and `metadata/kv/codec.NewReader` 33.7% of the bytes allocated —
+  each read copies the stored value and then decodes it. The block profile puts the queue on the
+  shared root: `lockorder.(*Locks).Take` holds 3.01 h of the 29.04 h blocked, most of it under
+  `Rename` and `Create`, with the journal's `durability.run` goroutine 8.84 h (30%); the rest is
+  wait, not work, with the CPU only 43.6% busy over the run.
+- **`Contention/leg=creates-one-directory`.** The creates serialise on `Locks.Take` /
+  `table.acquire`, 1104.7 s of 4719.8 s blocked (23.4%), and the journal's `durability.run`
+  another 26.7%; the CPU is 21% busy and 26% of its samples are syscalls. The flat throughput
+  from 1 to 64 callers is the directory lock, not the file work.
+- **`Stress/large`.** 56% of CPU samples are syscalls and 5.8% crc32, and the block profile puts
+  35.3% of blocked time in `journal/internal/durability.(*Durability).run`: the sync, not the
+  write, is the run, as the figures said. Part of the measured CPU is the benchmark's own
+  `test/stress.Fill.Bytes` (15.3% cumulative), so a rerun that pre-generates its data would
+  separate box from test.
+- **`Ops/op=Write/size=1MiB/via=service`.** 65.5% of CPU samples are syscalls, 12.9% crc32, and
+  the block profile puts 35.9% of blocked time in the journal's durability goroutine: the call
+  waits on the device, and the wide spread is that wait, not a refused spare.
+- **`Ops/op=Open/via=service`.** Every open allocates a fresh `blake3.newHasher` (42.7% of heap
+  bytes) and a copy of the metadata it reads (`badger/y.SafeCopy`, `Txn.Get`), with
+  `vfs.(*Filesystem).check` 20.5% of the heap cumulative and `runtime.mallocgc` 19% of CPU. The
+  allocations, not open state's own work, are the row's cost.
+
+The profiles themselves are kept with the run on the dedicated box, under
+`/home/radu-fericean/t1410profiles/<row>/` (`.cpu`, `.heap`, `.mutex`, `.block`), beside the
+go-test text that carries the figures.
