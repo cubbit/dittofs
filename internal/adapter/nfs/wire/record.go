@@ -6,8 +6,10 @@ import (
 	"fmt"
 )
 
-// MaxFragments is the most fragments one record comes in (RFC 21 section 2.3).
-const MaxFragments = 64
+// MaxFragments is the most fragments one record comes in: one mark per XDR
+// unit a record of MaxRecord holds, plus a last fragment that may be empty
+// (RFC 5531 section 11, RFC 21 section 2.3).
+const MaxFragments = MaxRecord/XDRUnit + 1
 
 // MaxRecord is the most a record may be: the transfer class's capacity, 1 MiB
 // and its 4 KiB of header room, its fragments together (RFC 21 section 2.3).

@@ -125,6 +125,9 @@ func Table(h *Handlers) *core.OpTable {
 	sequenceRow.Role = core.RoleContext
 	setAttrRow := from(0, core.Row[setattrArgs, setattrRes](opSetAttr, "SETATTR", core.NeedsFH, h.setattr,
 		core.Hooks[setattrArgs]{Resolve: byHolder[setattrArgs]}))
+	setAttrRow.Fail = func(out *resources.Buf, v core.Version) error {
+		return (&setattrRes{}).EncodeWire(v, out)
+	}
 	setAttrRow.Cacheable = true
 	verifyRow := from(0, core.Row[verifyArgs, void](opVerify, "VERIFY", core.NeedsFH, h.verify))
 	verifyRow.Role = core.RoleContext

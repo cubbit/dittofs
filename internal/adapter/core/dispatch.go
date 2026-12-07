@@ -65,6 +65,12 @@ type Op struct {
 	Role      Role                                                            // what the operation always does to state; per request: Invocation.Role
 	Expired   bool                                                            // runs on an expired credential: re-authentication, logoff
 	Decode    func(body []byte, v Version) (inv Invocation, n int, err error) // n: the bytes of body it consumed
+	// Fail writes the reply body a member still carries when its arguments
+	// did not decode, and nil where the result's failure arm is void, as most
+	// operations' are. NFSv4's SETATTR4res is a struct, its status then its
+	// attrsset, so a SETATTR whose attributes did not decode answers the
+	// empty bitmap rather than a result that stops at its head.
+	Fail func(out *resources.Buf, v Version) error
 	// Members is non-nil on a compound row (NFSv4's COMPOUND): its members'
 	// table, which the runner decodes from after the bytes Decode consumed.
 	//

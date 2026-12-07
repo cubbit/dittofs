@@ -2597,6 +2597,11 @@ type Op struct {
 	Role      Role  // what the operation always does to state (§3.1, §4.4); per request: Invocation.Role
 	Expired   bool  // runs on an expired credential: re-authentication, logoff (§4.4; RFC 18 §3.8)
 	Decode    func(body []byte, v Version) (inv Invocation, n int, err error) // n: the bytes of body it consumed; err is the codec's own, which the pipeline wraps (ErrDecode)
+	// Fail writes the body a member's result carries when its arguments did
+	// not decode, nil where the result's failure arm is void. NFSv4's
+	// SETATTR4res is a struct, status then attrsset, so its refusal carries
+	// the empty bitmap (RFC 21 §11.5).
+	Fail      func(out *Buf, v Version) error
 	Members   *OpTable // non-nil on a compound row (NFSv4's COMPOUND): its members' table, which the runner decodes from after n (below)
 	// MaxMembers is a compound row's cap (§4.3): the runner refuses an
 	// Invocation.Count past it with ErrTooLong before it decodes any member.
@@ -2954,7 +2959,9 @@ takes the bytes after a code no version defines, and is refused with
 cannot parse gets the version refusal, never a decode error. Outside a drain, a member k that does not decode — its arguments
 malformed, or a code its table has no row for, which RFC 21 answers from its
 `ILLEGAL` row — or that is refused for its version is answered with that error once the members before it have
-run; nothing past it runs, and the reply ends there. An SMB chain
+run; nothing past it runs, and the reply ends there. A member whose result
+carries a body beside its status even on failure writes that body through the
+row's `Fail`, so NFSv4's SETATTR refusal still carries its empty attrsset. An SMB chain
 reaches the same runner from one record, each member with its own header at
 its own offset (`Decode(rec, off)`, `Header.Next`). For a single-reply
 compound, its members' `Decode` and `reserveReply` run once, covering every

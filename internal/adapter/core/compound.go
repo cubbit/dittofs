@@ -385,7 +385,7 @@ func (p *pipeline) compound(tr *track, h Header, r *Request, tb *OpTable, row *O
 				}
 
 				status, _, _, _ = mt.Errors.Map(vfs.ErrDelay, next, v)
-				if encErr := p.result(mt, reply, code, status, nil, v); encErr != nil {
+				if encErr := p.result(mt, reply, code, status, failBody(mt, code), v); encErr != nil {
 					reply.Release()
 					p.st.Replay.Drop(h)
 					release()
@@ -429,7 +429,13 @@ func (p *pipeline) compound(tr *track, h Header, r *Request, tb *OpTable, row *O
 			p.unanswered(tr, h, tb, reply, err, release)
 			return
 		}
-		if encErr := p.result(mt, reply, code, status, nil, v); encErr != nil {
+		// A version refusal's result is OP_ILLEGAL's, void, so only a code
+		// that did not decode carries its row's failure body.
+		var fail func(*resources.Buf, Version) error
+		if !errors.Is(err, ErrVersion) {
+			fail = failBody(mt, code)
+		}
+		if encErr := p.result(mt, reply, code, status, fail, v); encErr != nil {
 			reply.Release()
 			release()
 			p.st.Replay.Drop(h)
@@ -624,4 +630,14 @@ func (p *pipeline) result(mt *OpTable, reply *resources.Buf, code uint32, s Stat
 		return nil
 	}
 	return enc(reply, v)
+}
+
+// failBody is the body a member's result carries when its arguments did not
+// decode, or it never ran: the row's Fail, nil where the result's failure arm
+// is void or the code names no row.
+func failBody(mt *OpTable, code uint32) func(*resources.Buf, Version) error {
+	if row := mt.Ops[code]; row != nil {
+		return row.Fail
+	}
+	return nil
 }
