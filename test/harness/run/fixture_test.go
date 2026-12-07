@@ -174,13 +174,16 @@ func TestFixtureSetupFails(t *testing.T) {
 	// Long enough for the build, which the first run cached.
 	fixtureSetup = 3 * time.Second
 	t.Cleanup(func() { fixtureSetup = 5 * time.Minute })
+	// The stalled step's own error stays in the note, naming what it waited on.
 	start, asked := fakeFixture(t, func(ctx context.Context) (fixtureServer, error) {
 		<-ctx.Done()
-		return nil, ctx.Err()
+		return nil, fmt.Errorf("the journal never held its 16 spares (last 4): %w", ctx.Err())
 	})
 	rep, _ = runTarget(t, root, r, "f/memory", false, start)
-	if o := rep.Outcomes[0]; o.Result != report.NotRun || o.Note != "the fixture wasn't set up within 3s, and isn't retried" || len(*asked) != 1 {
-		t.Errorf("a setup past its limit: %+v, started %d times", o, len(*asked))
+	const stalled = "the fixture wasn't set up within 3s, and isn't retried; " +
+		"the fixture: the journal never held its 16 spares (last 4): context deadline exceeded"
+	if o := rep.Outcomes[0]; o.Result != report.NotRun || o.Note != stalled || len(*asked) != 1 {
+		t.Errorf("a setup past its limit: note %q, want %q; result %s, started %d times", o.Note, stalled, o.Result, len(*asked))
 	}
 }
 
@@ -223,7 +226,7 @@ func TestFixtureStepsShareTheLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o := rep.Outcomes[0]; o.Result != report.NotRun || o.Note != "the fixture wasn't set up within 1s, and isn't retried" || len(*asked) != 1 || !strings.Contains(out.String(), "[dt] $ docker pull x\n") {
+	if o := rep.Outcomes[0]; o.Result != report.NotRun || o.Note != "the fixture wasn't set up within 1s, and isn't retried; the image: context deadline exceeded" || len(*asked) != 1 || !strings.Contains(out.String(), "[dt] $ docker pull x\n") {
 		t.Errorf("outcome %+v, started %d times\n%s", o, len(*asked), out.String())
 	}
 	if data, err := os.ReadFile(log); err == nil {

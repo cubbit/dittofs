@@ -246,25 +246,47 @@ jobs:
       # check refuses, so the server the e2e tests start would not install.
       # An ext4 image mounted with the default options passes the check, at
       # the directory the tests put every server's data under.
+      #
+      # The image's blocks are allocated on the root disk here, before any
+      # server starts. A server's journal has no maximum, so its spares fill
+      # the image to its end. A sparse image would take those blocks from
+      # the root disk while the tests run, beside everything else the job
+      # writes there; a root disk that runs out first turns the journal's
+      # writes into I/O errors, its pool stops short of its spares with no
+      # retry, and the server waits on them until a limit ends it. A runner
+      # without the room fails this step instead, saying so. nodiscard keeps
+      # mkfs from punching the allocated blocks back out of the file.
       - name: Mount a journal-grade directory for the e2e server's data
         if: matrix.suite == 'e2e' && matrix.name != 'e2e/second-user'
         run: |
           img="$RUNNER_TEMP/e2e-data.img"
-          truncate -s 12G "$img"
-          mkfs.ext4 -q -F "$img"
+          if ! fallocate -l 12G "$img"; then
+            rm -f "$img"
+            df -h "$RUNNER_TEMP"
+            echo "::error::the runner's disk has no room for the server's 12 GiB data image"
+            exit 1
+          fi
+          mkfs.ext4 -q -F -E nodiscard "$img"
           sudo mkdir -p /tmp/dittofs-e2e
           sudo mount -o loop "$img" /tmp/dittofs-e2e
           sudo chmod 755 /tmp/dittofs-e2e
 
       # The same for the server dt starts for pjdfstest, pynfs, cthon04 and
-      # nfstest, whose data is under the cell's results. lost+found goes, so the
-      # results hold only runs.
+      # nfstest, whose data is under the cell's results, allocated up front
+      # for the same reason: a fixture's start waits for its journal's spares,
+      # which on a sparse image a full root disk stops short. lost+found goes,
+      # so the results hold only runs.
       - name: Mount a journal-grade directory for the fixture server's data
         if: matrix.suite == 'pjdfstest' || matrix.suite == 'pynfs' || matrix.suite == 'cthon04' || matrix.suite == 'nfstest'
         run: |
           img="$RUNNER_TEMP/results.img"
-          truncate -s 12G "$img"
-          mkfs.ext4 -q -F "$img"
+          if ! fallocate -l 12G "$img"; then
+            rm -f "$img"
+            df -h "$RUNNER_TEMP"
+            echo "::error::the runner's disk has no room for the fixture server's 12 GiB data image"
+            exit 1
+          fi
+          mkfs.ext4 -q -F -E nodiscard "$img"
           mkdir -p test/harness/results
           sudo mount -o loop "$img" test/harness/results
           sudo rmdir test/harness/results/lost+found
