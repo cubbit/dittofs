@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -50,6 +51,58 @@ func buildDfs(t *testing.T) string {
 	return bin
 }
 
+// remoteStore fails the test unless the server holds exactly one remote
+// store, the fixture's namespace's, read through the API with its endpoint,
+// its bucket and its credential's reference but never its value, and the
+// namespace its prefix; when names the step that preceded the read.
+func remoteStore(t *testing.T, s *Server, when string) {
+	t.Helper()
+	ctx := t.Context()
+	ns, err := s.client.Namespaces().Get(ctx, s.Namespace())
+	if err != nil {
+		t.Fatalf("%s: reading the namespace %s through the API: %v", when, s.Namespace(), err)
+	}
+	if got := jsonString(t, ns.Spec.Settings["remote.prefix"]); got != "dt/" {
+		t.Errorf("%s: namespace %s: prefix %q, want %q", when, s.Namespace(), got, "dt/")
+	}
+	st, err := s.client.Stores().Get(ctx, ns.Spec.Store)
+	if err != nil {
+		t.Fatalf("%s: reading the remote store %s through the API: %v", when, ns.Spec.Store, err)
+	}
+	for key, want := range map[string]string{"remote.endpoint": "https://store.invalid", "remote.bucket": "dt-fixture"} {
+		if got := jsonString(t, st.Spec.Settings[key]); got != want {
+			t.Errorf("%s: remote store %s: %s %q, want %q", when, ns.Spec.Store, key, got, want)
+		}
+	}
+	if c := st.Spec.Credential; c == nil || c.Ref == "" || len(c.Value) != 0 {
+		ref, valued := "", false
+		if c != nil {
+			ref, valued = c.Ref, len(c.Value) != 0
+		}
+		t.Errorf("%s: remote store %s: credential reference %q, value returned %v, want a reference and no value", when, ns.Spec.Store, ref, valued)
+	}
+	n := 0
+	for _, err := range s.client.Stores().List(ctx, nil) {
+		if err != nil {
+			t.Fatalf("%s: listing the remote stores: %v", when, err)
+		}
+		n++
+	}
+	if n != 1 {
+		t.Errorf("%s: %d remote stores listed, want 1", when, n)
+	}
+}
+
+// jsonString decodes raw, a JSON string, failing the test when it is not one.
+func jsonString(t *testing.T, raw json.RawMessage) string {
+	t.Helper()
+	var v string
+	if err := json.Unmarshal(raw, &v); err != nil {
+		t.Errorf("decoding %s as a JSON string: %v", raw, err)
+	}
+	return v
+}
+
 // start starts a memory fixture from bin, failing the test with dt's lines
 // and dfs.log when it doesn't start.
 func start(t *testing.T, ctx context.Context, bin string) *Server {
@@ -88,6 +141,7 @@ func TestServer(t *testing.T) {
 	if err := s.Restart(ctx); err == nil {
 		t.Errorf("Restart of a running dfs: accepted, want it refused")
 	}
+	remoteStore(t, s, "after the start")
 
 	// RFC 29 §4.2: no user's grant on the default share; everyone reads it,
 	// since it squashes root.
@@ -145,6 +199,7 @@ func TestServer(t *testing.T) {
 	if got := configured(t, s, "after Kill and Restart", squashed); got != reset {
 		t.Errorf("after Kill and Restart the share is %s, want %s, the one before", got, reset)
 	}
+	remoteStore(t, s, "after Kill and Restart")
 	if after := state(t, s, "after the second dfs init"); !slices.Equal(after, before) {
 		t.Errorf("the second dfs init changed what the server holds:\nbefore %v\nafter  %v", before, after)
 	}

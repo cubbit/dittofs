@@ -25,9 +25,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cubbit/dittofs/pkg/keyprovider"
-	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/node/apiv1/client"
 	"github.com/cubbit/dittofs/test/harness/needs"
@@ -62,7 +60,8 @@ const installedText = "the installation is already initialised"
 // Start initialises an installation under out/dfs with dfs init from bin,
 // starts it there with dfs start, its output in out/dfs.log, and configures
 // it through the API as f asks: the users User and User2 and the fixture's
-// users, the share Share with the grants RFC 29 gives on it, applied on the
+// users, a remote store and the namespace on it, the share Share in that
+// namespace with the grants RFC 29 gives on it, applied on the
 // node, and, for a fixture serving NFS, the NFS adapter; then it brings up
 // the fixture's namespaced clients, which reach {server} through their
 // bridge, and mounts the share, for a fixture that mounts it over NFS, from
@@ -144,7 +143,7 @@ func (s *Server) store() string { return filepath.Join(s.home, "store") }
 
 // install writes the installation's bootstrap, its storage key and its
 // protocol key, which seals a user's NT hash when a password is set, under
-// s.data, runs dfs init over them, and seeds the namespace the share is in.
+// s.data, and runs dfs init over them.
 func (s *Server) install(ctx context.Context) error {
 	// The home is a short directory of its own, not under s.data: dfs binds
 	// a unix socket beneath it, and a socket's path is at most 107 bytes,
@@ -195,10 +194,7 @@ sidecars: { rpcbind: { socket: %q } }
 	if err := os.WriteFile(s.config, []byte(config), 0o600); err != nil {
 		return err
 	}
-	if err := s.initialise(ctx); err != nil {
-		return err
-	}
-	return s.seed(ctx)
+	return s.initialise(ctx)
 }
 
 // initialise runs dfs init over the installation, with the administrator's
@@ -212,42 +208,6 @@ func (s *Server) initialise(ctx context.Context) error {
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("dfs init: %w; its output is %s", err, s.log.Name())
 	}
-	return nil
-}
-
-// seed writes the namespace the share is in through the metadata store,
-// before the node opens it, with one setting at its remote store's scope.
-//
-// decision: the namespace is written through the store, not the API, which
-// refuses a namespace's create and a remote store's while the node's settings
-// table declares neither the namespace's section nor the remote store's;
-// each is declared by the component that reads it. A namespace
-// must name a remote store, and the node's reconcile refuses a share whose
-// namespace's store holds no setting at its scope, so the store gets an
-// endpoint that nothing dials, as a memory profile reads no block from it.
-// Move both onto the API, with a real store for an S3 profile, once those
-// writes are accepted.
-func (s *Server) seed(ctx context.Context) (err error) {
-	db, err := badgerkv.Open(badgerkv.Options{Dir: s.store(), NodeID: entity.NodeID(s.node)})
-	if err != nil {
-		return fmt.Errorf("opening the metadata store to seed it: %w", err)
-	}
-	defer func() { err = errors.Join(err, db.Close()) }()
-	st, err := metadata.Open(ctx, db)
-	if err != nil {
-		return fmt.Errorf("opening the metadata store to seed it: %w", err)
-	}
-	cp := st.ControlPlane()
-	store := uuid.New()
-	endpoint := entity.Setting{Scope: entity.SettingScope{Kind: entity.ScopeRemote, ID: store}, Key: "endpoint", Value: []byte("https://store.invalid")}
-	if _, err := cp.PutSetting(ctx, endpoint, 0); err != nil {
-		return fmt.Errorf("seeding the remote store: %w", err)
-	}
-	id := entity.NewNamespaceID()
-	if _, err := cp.PutNamespace(ctx, entity.Namespace{ID: id, Store: store}, 0); err != nil {
-		return fmt.Errorf("seeding the namespace: %w", err)
-	}
-	s.namespace = uuid.UUID(id).String()
 	return nil
 }
 
@@ -535,7 +495,8 @@ func (t *session) Refresh(ctx context.Context, _ string) (string, error) {
 
 // configure creates the users User and User2, with their UIDs, and the
 // fixture's users, each with its UID, all with the password {password}
-// names; each of the fixture's shares with its grants; and, for a fixture
+// names; the remote store and namespace the shares are in; each of the
+// fixture's shares with its grants; and, for a fixture
 // serving NFS, enables the NFS adapter on a port the system picks, and reads
 // that port.
 func (s *Server) configure(ctx context.Context) error {
@@ -566,6 +527,9 @@ func (s *Server) configure(ctx context.Context) error {
 			return fmt.Errorf("setting the password of %s: %w", u.Name, err)
 		}
 	}
+	if err := s.addNamespace(ctx); err != nil {
+		return err
+	}
 	for _, name := range s.shares {
 		if err := s.addShare(ctx, name); err != nil {
 			return err
@@ -591,6 +555,40 @@ func (s *Server) configure(ctx context.Context) error {
 		return err
 	}
 	_, _ = fmt.Fprintf(s.out, "[dt] fixture: NFS serves %s at %s:%d\n", Share, s.server, s.nfsPort)
+	return nil
+}
+
+// addNamespace creates, through the API, the remote store and the
+// namespace on it that the fixture's shares are in.
+//
+// decision: the API checks and seals the credential, but nothing dials the
+// store's endpoint, since no node composes a remote store yet and a memory
+// or badger profile reads no block from it. Give the fixture a real store
+// once the store's capability check is built, since that check dials the
+// endpoint and would fail every start here, and an S3 profile with it.
+func (s *Server) addNamespace(ctx context.Context) error {
+	cred, err := json.Marshal(map[string]string{"access_key_id": "dt", "secret_access_key": secret()})
+	if err != nil {
+		return err
+	}
+	store, err := s.client.Stores().Create(ctx, apiv1.StoreSpec{
+		Settings: map[string]json.RawMessage{
+			"remote.endpoint": json.RawMessage(`"https://store.invalid"`),
+			"remote.bucket":   json.RawMessage(`"dt-fixture"`),
+		},
+		Credential: &apiv1.StoreCredential{Value: cred},
+	})
+	if err != nil {
+		return fmt.Errorf("creating the remote store: %w", err)
+	}
+	ns, err := s.client.Namespaces().Create(ctx, apiv1.NamespaceSpec{
+		Store:    store.ID,
+		Settings: map[string]json.RawMessage{"remote.prefix": json.RawMessage(`"dt/"`)},
+	})
+	if err != nil {
+		return fmt.Errorf("creating the namespace: %w", err)
+	}
+	s.namespace = ns.ID
 	return nil
 }
 
@@ -766,8 +764,8 @@ func applied(st apiv1.ShareStatus) bool {
 // answered, but the old share stays removing, with its grants, and the new
 // one is created on the same namespace, which races that deletion once the
 // share holds files. A fixture must therefore serve no files through a reset
-// share until a share's deletion ends, and each reset then gets a namespace
-// of its own, through the API once the table declares a namespace's section.
+// share until a share's deletion ends; once one does, each reset gets a
+// namespace of its own on the fixture's store.
 func (s *Server) Reset(ctx context.Context, name string) error {
 	id, ok := s.shareIDs[name]
 	if !ok {
