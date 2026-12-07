@@ -15,9 +15,6 @@ import (
 // read size plus two (RFC 5531 section 11).
 const pynfsFragment = 4098
 
-// lastFragment is the record mark's last-fragment bit (RFC 5531 section 11).
-const lastFragment = 1 << 31
-
 // formerFragmentCap is the number of fragments a record once had to fit in,
 // past which the reader closed the connection: a 1 MiB record split into
 // pynfs's fragments needs more, so the record was refused before it could be
@@ -121,7 +118,7 @@ func TestLoopbackALargeWriteInSmallFragmentsIsAnswered(t *testing.T) {
 		end := min(off+pynfsFragment, len(rec))
 		last := uint32(0)
 		if end == len(rec) {
-			last = lastFragment
+			last = wire.LastFragment
 		}
 		framed = binary.BigEndian.AppendUint32(framed, last|uint32(end-off))
 		framed = append(framed, rec[off:end]...)
