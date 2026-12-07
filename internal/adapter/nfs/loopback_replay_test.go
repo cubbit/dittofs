@@ -630,9 +630,13 @@ func TestACompoundOfAnUncacheableMemberIsNeverAnsweredFromTheCache(t *testing.T)
 }
 
 // A COMPOUND of NFSv4.1 is never answered from the NFSv4.0 cache this
-// subtask builds: its retransmission runs again, leaving a second Create, and
-// no hit is counted.
+// subtask builds: sent twice under one transaction ID, each send is refused
+// whole NFS4ERR_OP_NOT_IN_SESSION for beginning without a SEQUENCE, nothing
+// runs, and no hit is counted (RFC 8881 sections 18.46.3; the cache serves
+// minor version 0 alone).
 func TestACompoundOfALaterMinorIsNeverAnsweredFromTheCache(t *testing.T) {
+	const notInSession = 10071 // NFS4ERR_OP_NOT_IN_SESSION
+
 	mem, d, srv := replaying(t, allVersions, nil)
 	addr := serving(t, srv)
 	c1, c2 := client(t, addr), client(t, addr)
@@ -653,11 +657,16 @@ func TestACompoundOfALaterMinorIsNeverAnsweredFromTheCache(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if status, results := binary.BigEndian.Uint32(first.Body), binary.BigEndian.Uint32(first.Body[8:]); status != notInSession || results != 0 {
+		t.Errorf("the first send was answered %d with %d results, want NFS4ERR_OP_NOT_IN_SESSION, %d with none",
+			status, results, notInSession)
+	}
+
 	if !reflect.DeepEqual(first, second) {
 		t.Errorf("the retransmission was answered %+v, want the first's %+v", second, first)
 	}
 
-	wantCreates(t, "the retransmission", mem, 2)
+	wantCreates(t, "the retransmission", mem, 0)
 
 	if got := recorded(t, d.Metrics, "adapter_replay_hits_total", "nfs3") - hits; got != 0 {
 		t.Errorf("the cache counted %v hits, want none", got)
@@ -1675,10 +1684,10 @@ func TestTheAuxiliaryProgramsAndAnUncacheableRowAreNeverCached(t *testing.T) {
 }
 
 // The levels a COMPOUND starts at (RFC 21 section 11.5): an NFSv4.1 compound is
-// negotiated but not in a session until its SEQUENCE has run, so a member that
-// needs a session is OP_NOT_IN_SESSION; an NFSv4.0 compound is at the session
-// level at once. A member that needs a tree, which no NFSv4 operation here
-// does, is the fault at the session level; before it, it lacks the session first.
+// negotiated, so a first member that needs a session is refused whole before it
+// decodes, NFS4ERR_OP_NOT_IN_SESSION; an NFSv4.0 compound is at the session
+// level at once, so that member runs, and one that needs a tree, which no
+// NFSv4 operation here does, is the fault.
 func TestACompoundStartsAtItsMinorVersionsLevel(t *testing.T) {
 	const (
 		notInSession = 10071
@@ -1707,17 +1716,18 @@ func TestACompoundStartsAtItsMinorVersionsLevel(t *testing.T) {
 	c := client(t, serving(t, srv))
 
 	for _, tc := range []struct {
-		name  string
-		minor uint32
-		code  uint32
-		body  []byte // the member's own words after its code, its true arguments
-		want  uint32
+		name    string
+		minor   uint32
+		code    uint32
+		body    []byte // the member's own words after its code, its true arguments
+		status  uint32 // the COMPOUND's own status
+		results uint32 // the results it holds
 	}{
-		{"1 needing a session", 1, needsSession, nil, notInSession},
-		{"0 needing a session", 0, needsSession, nil, 0},
-		{"1 needing a tree", 1, needsTree, nil, notInSession},
-		{"0 needing a tree", 0, needsTree, nil, fault},
-		{"1 reclaim complete", 1, opReclaimComplete, words(0), notInSession},
+		{"1 needing a session", 1, needsSession, nil, notInSession, 0},
+		{"0 needing a session", 0, needsSession, nil, 0, 1},
+		{"1 needing a tree", 1, needsTree, nil, notInSession, 0},
+		{"0 needing a tree", 0, needsTree, nil, fault, 1},
+		{"1 reclaim complete", 1, opReclaimComplete, words(0), notInSession, 0},
 	} {
 		call := compoundCall(tc.minor, tc.code)
 		call.Args = append(call.Args, tc.body...)
@@ -1727,9 +1737,9 @@ func TestACompoundStartsAtItsMinorVersionsLevel(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// status, tag, count, then the member's code and status.
-		if got := binary.BigEndian.Uint32(rep.Body[16:]); got != tc.want {
-			t.Errorf("minor %s answered %d, want %d", tc.name, got, tc.want)
+		if status, results := compoundStatus(t, rep); status != tc.status || results != tc.results {
+			t.Errorf("minor %s answered %d with %d results, want %d with %d",
+				tc.name, status, results, tc.status, tc.results)
 		}
 	}
 }

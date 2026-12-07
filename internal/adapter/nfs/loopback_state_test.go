@@ -351,6 +351,13 @@ func (cl *v4client) createSessionBack(seq, maxOps, bOps uint32) {
 	}
 
 	cl.sess, cl.seq, cl.next = protocol.SessionID(b[:sessionIDLen]), 1, seq+1
+
+	switch r := cl.do(reclaimComplete4); {
+	case len(r.res) == 1 && r.res[0].status == nfs4OK:
+	case len(r.res) == 1 && r.res[0].status == wire.NFS4ErrCompleteAlready:
+	default:
+		t.Fatalf("RECLAIM_COMPLETE answered %+v, want NFS4_OK or NFS4ERR_COMPLETE_ALREADY", r)
+	}
 }
 
 // do sends one COMPOUND of cl's minor version holding ops, behind a SEQUENCE
