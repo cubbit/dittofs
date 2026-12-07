@@ -205,8 +205,8 @@ func TestEachCreateModeAsksItsOpen(t *testing.T) {
 // change before and after it with the attributes set; of a name that exists
 // it opens the file, its createattrs unused, answering change_info4 zero and
 // no attribute set, but for a size of zero, which truncates the file and is
-// answered as set; a create never answers a size as set (RFC 8881 section
-// 18.16.3, RFC 21 section 11.3).
+// answered as set; a create sets a size it names, answered as set (RFC 8881
+// section 18.16.3, RFC 21 section 11.3).
 func TestAnUncheckedOpenCreatesOrOpens(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	root := rn.Mem.Store.Root
@@ -246,12 +246,13 @@ func TestAnUncheckedOpenCreatesOrOpens(t *testing.T) {
 		before,
 		change(t, rn, root),
 		flagPOSIX,
+		bitSize,
 		bitMode,
 		bitTimeModifySet,
 	)
 	made, nf, err := rn.Mem.Lookup(t.Context(), rn.Mem.Admin(), root, []byte("n"))
-	if err != nil || !bytes.Equal(fh, made) || nf.Mode&0o7777 != 0o640 || !nf.Modify.Equal(past) || nf.Size != 0 {
-		t.Errorf("the new file %x: mode %o, modify %v, size %d, %v; want current %x, 640, %v and 0", made, nf.Mode, nf.Modify, nf.Size, err, fh, past)
+	if err != nil || !bytes.Equal(fh, made) || nf.Mode&0o7777 != 0o640 || !nf.Modify.Equal(past) || nf.Size != 5 {
+		t.Errorf("the new file %x: mode %o, modify %v, size %d, %v; want current %x, 640, %v and 5", made, nf.Mode, nf.Modify, nf.Size, err, fh, past)
 	}
 
 	for _, w := range []struct {
@@ -269,6 +270,54 @@ func TestAnUncheckedOpenCreatesOrOpens(t *testing.T) {
 		if g := file(t, rn, f); !bytes.Equal(fh, f) || g.Mode&0o7777 != 0o644 || g.Size != w.size {
 			t.Errorf("the open with %s: current %x, mode %o, size %d; want %x, 644 and %d", w.name, fh, g.Mode, g.Size, f, w.size)
 		}
+	}
+}
+
+// A creating OPEN's size makes the new file that long, so bytes written
+// below it read back followed by zeros up to it, not an end of file (pynfs
+// WRT1), at NFSv4.0 before the owner confirms the open as at NFSv4.1, and for
+// an OPEN asking read alone as for one asking write, as knfsd sets it (RFC
+// 8881 section 18.16.3).
+func TestACreatingOpenSetsItsSize(t *testing.T) {
+	const size, wrote, read = 32, "write data", 20
+	rn := adaptertest.NewRunner(t)
+	root := rn.Mem.Store.Root
+	c := onSession(t, rn, "c", 1)
+	sized := withAttrs(modeUnchecked, fattrVals(append(u64(size), words(0o644)...), bitSize, bitMode))
+
+	before := change(t, rn, root)
+	got, made := opening(t, rn, c, 1, root, openCreateArgs(0, accessWrite|wantNone, denyNone, 0, "ow", sized, byName("w")), openDue)
+	createdAny(t, "the write open", got, before, change(t, rn, root), flagPOSIX, bitSize, bitMode)
+	if f := file(t, rn, made); f.Size != size {
+		t.Errorf("the file the write open made: size %d, want %d", f.Size, size)
+	}
+	put(t, rn, made, 0, []byte(wrote))
+	b := make([]byte, read)
+	n, eof, err := rn.Mem.Read(t.Context(), rn.Mem.Admin(), vfs.Anonymous(made), 0, b)
+	want := append([]byte(wrote), make([]byte, read-len(wrote))...)
+	if err != nil || eof || !bytes.Equal(b[:n], want) {
+		t.Errorf("READ of %d bytes after the write: %q, eof %v, %v; want %q and no eof", read, b[:n], eof, err, want)
+	}
+
+	// At NFSv4.0 the OPEN is unconfirmed when it answers, and the size is
+	// set all the same.
+	cl := nfs40(t, rn, "c40")
+	before = change(t, rn, root)
+	got = member(t, rn, rn.Mem.Admin(), 0, root, codeOpen, openCreateArgs(0, accessWrite, denyNone, cl, "o40", sized, byName("v40")), openDue)
+	createdAs(t, "the NFSv4.0 write open", got, before, change(t, rn, root), flagConfirm|flagPOSIX, bitSize, bitMode)
+	v40, _, err := rn.Mem.Lookup(t.Context(), rn.Mem.Admin(), root, []byte("v40"))
+	if err != nil {
+		t.Fatalf("Lookup of the NFSv4.0 file: %v", err)
+	}
+	if f := file(t, rn, v40); f.Size != size {
+		t.Errorf("the file the NFSv4.0 write open made: size %d, want %d", f.Size, size)
+	}
+
+	before = change(t, rn, root)
+	got, made = opening(t, rn, c, 1, root, openCreateArgs(0, accessRead|wantNone, denyNone, 0, "or", sized, byName("r")), openDue)
+	createdAny(t, "the read open", got, before, change(t, rn, root), flagPOSIX, bitSize, bitMode)
+	if f := file(t, rn, made); f.Size != size {
+		t.Errorf("the file the read open made: size %d, want %d", f.Size, size)
 	}
 }
 

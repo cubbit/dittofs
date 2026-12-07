@@ -269,20 +269,6 @@ func (h *Handlers) open(ctx context.Context, r *core.Request, a openArgs) (openR
 	req, err := openRequest(r.Version, cur, a)
 	set := a.How.createattrs() // the createattrs the reply answers as set
 	if err == nil && set != nil {
-		// decision: a size in createattrs is neither translated nor
-		// answered as set by the create. A create makes an empty file, the
-		// service sets a size at create only for NFSv3's unchecked create
-		// (CreateArgs.Unchecked), which OPEN never asks, and attrset names
-		// only the attributes set (RFC 8881 section 18.16.3), so leaving it
-		// out answers a client truthfully where refusing it would fail a
-		// create that can succeed. openRequest has read a size of zero as
-		// UNCHECKED4's truncation of a file that exists, answered as set
-		// below. Overturned if a client is seen relying on a nonzero size
-		// set at create.
-		size := maskOf(attrSize)
-		for i := range set.Mask {
-			set.Mask[i] &^= size[i]
-		}
 		err = h.createAttrs(ctx, r.Call, set, &req.Create)
 	}
 	if err != nil {

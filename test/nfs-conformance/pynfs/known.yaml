@@ -152,14 +152,6 @@
   reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {minor: ["0"]}
   message: 'WRITE with stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
-- test: WRT1
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'A READ after a WRITE returns EOF, so the bytes just written are missing.'
-  issue: '#7621'
-  where: {minor: ["0"]}
-  message: 'READ returned EOF after getting b''write data'', expected b''write data\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00'''
 - test: WRT8
   status: fail
   fix: planned
@@ -315,14 +307,6 @@
   issue: '#7625'
   where: {minor: ["0"]}
   message: 'Read an access_write file should return NFS4_OK, instead got NFS4ERR_ACCESS'
-- test: OPEN2
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'OPEN creating a file with a size attribute leaves the size 0 where it must be 32.'
-  issue: '#6959'
-  where: {minor: ["0"]}
-  message: 'Checking attrs on creation: For size expected 32, got 0'
 - test: LOOK4
   status: fail
   fix: planned
@@ -1219,14 +1203,6 @@
   reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {option: [kerberos]}
   message: 'WRITE with stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
-- test: WRT1
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'A READ after a WRITE returns EOF, so the bytes just written are missing.'
-  issue: '#7621'
-  where: {option: [kerberos]}
-  message: 'READ returned EOF after getting b''write data'', expected b''write data\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00'''
 - test: WRT8
   status: fail
   fix: planned
@@ -1389,14 +1365,6 @@
   issue: '#7625'
   where: {option: [kerberos]}
   message: 'Read an access_write file should return NFS4_OK, instead got NFS4ERR_ACCESS'
-- test: OPEN2
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'OPEN creating a file with a size attribute leaves the size 0 where it must be 32.'
-  issue: '#6959'
-  where: {option: [kerberos]}
-  message: 'Checking attrs on creation: For size expected 32, got 0'
 - test: LOOK4
   status: fail
   fix: planned
