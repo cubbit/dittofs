@@ -501,7 +501,7 @@
     "r": [
       "Su una pull request i test non vengono mai ripetuti, quindi una PR non può portare in develop un test flaky che ha introdotto lei.",
       "Su un push in develop o main (in pratica, dopo un merge) e nelle esecuzioni pianificate, `--retry 1` ripete una volta ogni nuovo fallimento, e nient'altro.",
-      "Un test che passa al retry è flaky. Non fa scattare allarmi, e `dt history` lo conta.",
+      "Un test che passa al retry è flaky. Non rende develop rossa: riceve una issue `flaky` tutta sua, e `dt history` lo conta.",
       "Un test che risulta flaky due volte in una settimana su develop diventa un candidato alla quarantena."
     ],
     "notes": "§4.7 'Quarantine' e 'Retry'. La lista di quarantena è test/harness/quarantine.yaml; una voce nomina esattamente un test, mai un pattern. Una voce scaduta è un errore di dt doctor, che lint-repo esegue (Repo Checks). Il retry gira sulla fixture della cell, entro il limite della cell; un test che nessuna regola di nome sa indicare non viene ritentato. La race del keytab di AD-DC (#2968) è il caso per cui esiste la quarantena. Scadenza: §4.7 ('its test fails as new and the gate goes red on that test and on Repo Checks'); dt doctor è uno dei comandi di lint-repo (§4.1), e lint-repo è il job Repo Checks, che gira su ogni pull request (§4.8). tests.yml gira su un push solo verso develop e main, quindi un push è in pratica un merge."
@@ -733,7 +733,7 @@
       "closed": "chiusa: l'insieme torna verde",
       "steps": [
         "Dopo un merge gira il [[tier]] `merge`, e un test fallisce.",
-        "`--retry 1` ripete solo quel test, e stavolta passa, quindi viene valutato [[flaky]]. Non si apre nessuna issue, e `dt history` conta il pass flaky.",
+        "`--retry 1` ripete solo quel test, e stavolta passa, quindi viene valutato [[flaky]]. L'esecuzione resta verde; il test riceve una issue `flaky` tutta sua, e `dt history` conta il pass flaky.",
         "Dopo un altro merge, un test fallisce anche dopo il suo [[retry]], quindi l'esecuzione esce con 1. L'unica [[develop-red|issue develop-red]] si apre, o viene aggiornata se è già aperta.",
         "Se il test fallisce in 2 esecuzioni di fila, riceve anche una issue tutta sua, a meno che non stiano fallendo più di 10 test insieme.",
         "La issue develop-red si chiude quando ogni test del suo elenco torna a passare nel tier che lo esegue, oppure è stato messo tra le known failure o in quarantena."

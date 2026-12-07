@@ -1049,7 +1049,7 @@
     "source": "docs/internals/rfcs/rfc-29-test-harness.md#47-grading-known-failures-expected-skips-quarantine-retries",
     "sourceLabel": "RFC 29 §4.7",
     "rfcs": ["rfc-29"],
-    "code": ["test/harness/history"]
+    "code": ["test/harness/history", "test/harness/issues"]
   },
   "retry": {
     "source": "docs/internals/rfcs/rfc-29-test-harness.md#47-grading-known-failures-expected-skips-quarantine-retries",

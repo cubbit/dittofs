@@ -501,7 +501,7 @@
     "r": [
       "Tests are never retried on a pull request, so a PR cannot merge a flaky test it introduced.",
       "On a push to develop or main (in practice, after a merge) and on scheduled runs, `--retry 1` runs each new failure once more, and nothing else.",
-      "A test that passes on retry is flaky. It raises no alert, and `dt history` counts it.",
+      "A test that passes on retry is flaky. It doesn't turn develop red: it gets a `flaky` issue of its own, and `dt history` counts it.",
       "A test that is flaky twice in a week on develop becomes a candidate for quarantine."
     ],
     "notes": "§4.7 'Quarantine' and 'Retry'. The quarantine list is test/harness/quarantine.yaml; an entry names one test exactly, never a pattern. An expired entry is an error from dt doctor, which lint-repo runs (Repo Checks). The retry runs on the cell's own fixture, within the cell's limit; a test none of the naming rules can name isn't retried. The AD-DC keytab race (#2968) is what quarantine is for. Expiry: §4.7 ('its test fails as new and the gate goes red on that test and on Repo Checks'); dt doctor is one of lint-repo's commands (§4.1), and lint-repo is the Repo Checks job, which runs on every pull request (§4.8). tests.yml runs on a push only to develop and main, so a push is in practice a merge."
@@ -733,7 +733,7 @@
       "closed": "closed: set passes again",
       "steps": [
         "After a merge, the `merge` [[tier]] runs, and one test fails.",
-        "`--retry 1` runs only that test again, and this time it passes, so it is graded [[flaky]]. No issue opens, and `dt history` counts the flaky pass.",
+        "`--retry 1` runs only that test again, and this time it passes, so it is graded [[flaky]]. The run stays green; the test gets a `flaky` issue of its own, and `dt history` counts the flaky pass.",
         "After another merge, a test still fails after its [[retry]], so the run exits 1. The single [[develop-red|develop-red issue]] opens, or is updated if it is already open.",
         "If the test fails 2 runs in a row, it also gets an issue of its own, unless more than 10 tests are failing at once.",
         "The develop-red issue closes once every test in its list passes again in the tier that runs it, or has been listed as known or quarantined."

@@ -22,6 +22,10 @@ import (
 // request gives and comments, and refuses a request without the token, a write
 // with a token that can only read, a body or a title longer than GitHub allows,
 // and a comment on a locked issue.
+//
+// decision: it answers as this package reads GitHub's API, and nothing checks
+// it against GitHub, so a field or a limit GitHub answers otherwise goes unseen
+// until a real post: try a call it learns against a real repository once.
 type tracker struct {
 	issues   []*tracked // issue N is issues[N-1]
 	comments map[int][]string
@@ -33,6 +37,16 @@ type tracked struct {
 	issue
 	labels []string
 	locked bool
+}
+
+// listed is is as the API gives it, with its labels.
+func (is *tracked) listed() issue {
+	out := is.issue
+	out.Labels = nil
+	for _, l := range is.labels {
+		out.Labels = append(out.Labels, struct{ Name string }{l})
+	}
+	return out
 }
 
 func newTracker(t *testing.T) (*tracker, Client) {
@@ -76,13 +90,13 @@ func newTracker(t *testing.T) (*tracker, Client) {
 			all := []issue{}
 			for _, is := range g.issues {
 				if slices.Contains(is.labels, q.Get("labels")) && (q.Get("state") == "all" || q.Get("state") == is.State) {
-					all = append(all, is.issue)
+					all = append(all, is.listed())
 				}
 			}
 			out = all[min(max(page-1, 0)*per, len(all)):min(max(page, 1)*per, len(all))]
 		case r.Method == http.MethodPost && path == "":
 			g.issues = append(g.issues, &tracked{issue{Number: len(g.issues) + 1, Title: in.Title, Body: in.Body, State: "open"}, in.Labels, false})
-			out = g.issues[len(g.issues)-1].issue
+			out = g.issues[len(g.issues)-1].listed()
 		case r.Method == http.MethodPatch && n > 0:
 			is := g.issues[n-1]
 			is.Body, is.State = cmp.Or(in.Body, is.Body), cmp.Or(in.State, is.State)
@@ -309,10 +323,10 @@ func flaky(name, message string) report.Test {
 	return report.Test{Name: name, Status: report.Passed, Flaky: true, Retries: 1, Message: message}
 }
 
-// flakyMark is the comment a flaky test's issue keeps after workflow run id
-// posted to it, the test's flake in runs runs since 22 Oct.
-func flakyMark(id string, runs int) string {
-	return fmt.Sprintf(`<!-- dt flaky: {"run":%q,"runs":%d,"since":"2026-10-22","seen":"develop retry, https://ci.example/runs/%s"} -->`, id, runs, id)
+// flakyMark is the comment test's issue keeps after workflow run id posted to
+// it, the test's flake in runs runs since 22 Oct.
+func flakyMark(test, id string, runs int) string {
+	return fmt.Sprintf(`<!-- dt flaky: {"test":%q,"run":%q,"runs":%d,"since":"2026-10-22","seen":"develop retry, https://ci.example/runs/%s"} -->`, test, id, runs, id)
 }
 
 // postAs posts runs of develop at merge as workflow run id, whose page is
@@ -332,13 +346,15 @@ func postAs(t *testing.T, c Client, id string, runs ...report.Run) {
 // issue closed. Each later run it flakes in edits the issue's Seen and Rate,
 // once however often that run is posted, and keeps what a person wrote, after
 // dt's comment too; nothing comments. A pull request labelled flaky is no
-// issue of the test's. It never enters the develop-status issue: a run that
-// is green but for a flaky test leaves develop green.
+// issue of the test's, nor is a failing test's issue someone labelled flaky
+// too. It never enters the develop-status issue: a run that is green but for a
+// flaky test leaves develop green.
 func TestFlakyIssues(t *testing.T) {
 	g, c := newTracker(t)
 	g.add("flaky: TestA: an old failure", "closed")
 	g.issues[0].labels = flakyLabels
-	g.add("unit pkg TestA is flaky on develop", "open") // labelled develop-red, by hand
+	g.add("unit TestA fails on develop", "open")
+	g.issues[1].labels = []string{label, flakyLabel}
 	g.add("fix: TestA waits on its timer", "open")
 	g.issues[2].labels, g.issues[2].PullRequest = flakyLabels, &struct{}{}
 	a := flaky("TestA", "\n  a_test.go:12: want 1, got 2  \nthe second line")
@@ -356,7 +372,7 @@ func TestFlakyIssues(t *testing.T) {
 	want := "Test: TestA (./pkg)\nSuite: unit\nSeen: develop retry, https://ci.example/runs/7\nRate: 1 develop run since 2026-10-22\nIntroduced by: unknown\nCause: unknown\n\n" +
 		"`TestA` failed in `unit` at kkkkkkk1 on develop, then passed on a retry, so develop stayed green. The failing line:\n\n    a_test.go:12: want 1, got 2\n\n" +
 		"Recurs after #1.\n\n" +
-		"dt keeps Seen and Rate current: each later flake on develop updates them, and notifies no one.\n\n" + flakyMark("7", 1) + "\n"
+		"dt keeps Seen and Rate current: each later flake on develop updates them, and notifies no one.\n\n" + flakyMark("TestA", "7", 1) + "\n"
 	if is.Title != "flaky: TestA: want 1, got 2" || !slices.Equal(is.labels, []string{"bug", "flaky"}) || is.Body != want {
 		t.Fatalf("the flaky test's issue: %q, %v,\n%s", is.Title, is.labels, is.Body)
 	}
@@ -376,7 +392,7 @@ func TestFlakyIssues(t *testing.T) {
 		"runs/7\n", "runs/8\n",
 		"Rate: 1 develop run since", "Rate: 2 develop runs since",
 		"Cause: unknown", "Cause: time bound",
-		flakyMark("7", 1), flakyMark("8", 2),
+		flakyMark("TestA", "7", 1), flakyMark("TestA", "8", 2),
 	).Replace(want) + "\nThe timer is 1s.\n"
 	if len(g.issues) != 4 || is.Body != want || is.State != "open" {
 		t.Errorf("the next run, posted twice: %d issues, %s with the body\n%s", len(g.issues), is.State, is.Body)
@@ -396,14 +412,18 @@ func TestFlakyIssues(t *testing.T) {
 	if len(g.issues) != 5 || len(g.comments) != 0 || !strings.Contains(is.Body, "\nRate: 4 develop runs since 2026-10-22\n") {
 		t.Errorf("%d issues, comments %v, the flaky test's body\n%s", len(g.issues), g.comments, is.Body)
 	}
+	if g.issues[1].Body != "" {
+		t.Errorf("the failing test's issue labelled flaky too was edited:\n%s", g.issues[1].Body)
+	}
 }
 
 // A flaky test's issue opened by hand gets the test's later flakes when its
 // title names the test, or the top-level test of a subtest, however it is
 // worded. The Seen and Rate a person wrote keep their values, the run's going
 // after them, also in a body with CRLF line ends, and a body without them gets
-// them first. A test whose name only begins the one a title names gets an
-// issue of its own.
+// them first. A test whose name only begins the one a title names, up to a
+// letter, digit, _, ., - or /, gets an issue of its own, and so does one an
+// issue's title names once the issue records another test.
 func TestFlakyIssuesOpenedByHand(t *testing.T) {
 	g, c := newTracker(t)
 	for _, is := range []struct{ title, body string }{
@@ -411,6 +431,10 @@ func TestFlakyIssuesOpenedByHand(t *testing.T) {
 		{"test(journal): TestRemoval's repack pass overruns 10s under -race", "It overruns."},
 		{"flaky: TestSoak: a seed fails", ""},
 		{"flaky: TestRaceWithClose: a write lands after Close", ""},
+		{"flaky: smb2.lock.cancel: the cancel is lost", ""},
+		{"flaky: smb2.read-ahead: a short read", ""},
+		{"flaky: CLOSE2: hangs while LOCK1 holds the file", ""},
+		{"flaky: TestCopy/sparse: a hole reads as data", ""},
 	} {
 		g.add(is.title, "open")
 		g.issues[len(g.issues)-1].labels, g.issues[len(g.issues)-1].Body = flakyLabels, is.body
@@ -418,50 +442,98 @@ func TestFlakyIssuesOpenedByHand(t *testing.T) {
 	cell := report.Cell{Name: "unit", Result: report.Passed, Tests: []report.Test{
 		flaky("TestJournalClose", ""), flaky("TestRemoval", ""), flaky("TestSoak", ""), flaky("TestSoak/seed=2", ""),
 		flaky("TestRace", "race_test.go:40: a pass missed its bound"),
+		flaky("smb2.lock", "lock refused"), flaky("smb2.read", "short read"), flaky("CLOSE2", ""), flaky("LOCK1", ""), flaky("TestCopy", ""),
 	}}
 	postAs(t, c, "7", run("20261022T100000Z-nnnnnnn1", "merge", cell))
 	postAs(t, c, "8", run("20261022T110000Z-nnnnnnn2", "merge", cell))
 
 	seen, rate := "develop retry, https://ci.example/runs/8", "2 develop runs since 2026-10-22"
 	for i, want := range []string{
-		"Test: TestJournalClose (./pkg/journal)\r\nSeen: PR CI, https://ci.example/runs/1; " + seen + "\r\nRate: once; " + rate + "\r\nCause: unknown\r\n\r\nIt hangs.\n\n" + flakyMark("8", 2) + "\n",
-		"Seen: " + seen + "\nRate: " + rate + "\nIt overruns.\n\n" + flakyMark("8", 2) + "\n",
-		"Seen: " + seen + "\nRate: " + rate + "\n\n" + flakyMark("8", 2) + "\n",
+		"Test: TestJournalClose (./pkg/journal)\r\nSeen: PR CI, https://ci.example/runs/1; " + seen + "\r\nRate: once; " + rate + "\r\nCause: unknown\r\n\r\nIt hangs.\n\n" + flakyMark("TestJournalClose", "8", 2) + "\n",
+		"Seen: " + seen + "\nRate: " + rate + "\nIt overruns.\n\n" + flakyMark("TestRemoval", "8", 2) + "\n",
+		"Seen: " + seen + "\nRate: " + rate + "\n\n" + flakyMark("TestSoak/seed=2", "8", 2) + "\n",
+		"", "", "",
+		"Seen: " + seen + "\nRate: " + rate + "\n\n" + flakyMark("CLOSE2", "8", 2) + "\n",
 		"",
 	} {
 		if got := g.issues[i].Body; got != want {
 			t.Errorf("#%d, %s:\n%q, want\n%q", i+1, g.issues[i].Title, got, want)
 		}
 	}
-	if len(g.issues) != 5 || g.issues[4].Title != "flaky: TestRace: a pass missed its bound" || len(g.comments) != 0 {
-		t.Errorf("%d issues, the last %q, comments %v", len(g.issues), g.issues[len(g.issues)-1].Title, g.comments)
+	var opened []string
+	for _, is := range g.issues[8:] {
+		opened = append(opened, is.Title)
+	}
+	if want := []string{"flaky: LOCK1: fails, then passes on a retry", "flaky: TestCopy: fails, then passes on a retry", "flaky: TestRace: a pass missed its bound", "flaky: smb2.lock: lock refused", "flaky: smb2.read: short read"}; !slices.Equal(opened, want) || len(g.comments) != 0 {
+		t.Errorf("opened %q, want %q; comments %v", opened, want, g.comments)
 	}
 }
 
 // A retry runs a Go test again whole, so the test is flaky with each subtest
 // that failed: the subtest gets the issue when one failed alone, the test when
-// several did. A script suite's tests whose names hold a / get one each, and a
-// test flaky in two cells gets one, from the first cell.
+// several did, and a subtest's flake counts on its test's open issue when it
+// has none of its own, once a run, but a new issue recurs only after its own
+// test's. A script suite's tests whose names hold a / get
+// one each, never their first part's, and a test flaky in two cells gets one,
+// from the first cell.
 func TestFlakySubtests(t *testing.T) {
 	g, c := newTracker(t)
+	g.add("flaky: TestOpenWrite: open returns EIO", "open")
+	g.add("flaky: TestA: it failed once", "closed")
+	g.issues[0].labels, g.issues[1].labels = flakyLabels, flakyLabels
 	unit := report.Cell{Name: "unit", Result: report.Passed, Tests: []report.Test{
 		flaky("TestA", "--- FAIL: TestA/one"), flaky("TestA/one", "a_test.go:5: one failed"), {Name: "TestA/two", Status: report.Passed},
 		flaky("TestB", "b_test.go:9: x and y failed"), flaky("TestB/x", "x failed"), flaky("TestB/y", "y failed"),
+		flaky("TestC", "c_test.go:3: a and b failed"), flaky("TestC/a", ""), flaky("TestC/b", ""),
 	}}
-	windows := report.Cell{Name: "unit/windows", Result: report.Passed, Tests: []report.Test{flaky("TestA", ""), flaky("TestA/one", "")}}
+	windows := report.Cell{Name: "unit/windows", Result: report.Passed, Tests: []report.Test{
+		flaky("TestA", ""), flaky("TestA/one", ""), flaky("TestC", ""), flaky("TestC/c", "c failed"),
+	}}
 	cthon := report.Cell{Name: "cthon/badger-s3/4.0", Result: report.Passed, Tests: []report.Test{
 		flaky("lock/tlocklfs", "EIO"), flaky("lock/tlock64", "EIO"),
 	}}
-	postAs(t, c, "7", run("20261022T100000Z-ppppppp1", "merge", windows, unit, cthon))
+	posix := report.Cell{Name: "posix/badger-s3", Result: report.Passed, Tests: []report.Test{flaky("open/00.t", "not ok 3")}}
+	postAs(t, c, "7", run("20261022T100000Z-ppppppp1", "merge", windows, unit, cthon, posix))
+	postAs(t, c, "8", run("20261022T110000Z-ppppppp2", "merge", windows, unit, cthon, posix))
 	var titles []string
 	for _, is := range g.issues {
 		titles = append(titles, is.Title)
 	}
-	if want := []string{"flaky: TestA/one: one failed", "flaky: TestB: x and y failed", "flaky: lock/tlock64: EIO", "flaky: lock/tlocklfs: EIO"}; !slices.Equal(titles, want) {
-		t.Errorf("the issues: %q, want %q", titles, want)
+	want := []string{
+		"flaky: TestOpenWrite: open returns EIO", "flaky: TestA: it failed once", "flaky: TestA/one: one failed", "flaky: TestB: x and y failed",
+		"flaky: TestC: a and b failed", "flaky: lock/tlock64: EIO", "flaky: lock/tlocklfs: EIO", "flaky: open/00.t: not ok 3",
 	}
-	if !strings.Contains(g.issues[0].Body, "\nSuite: unit\n") || !strings.Contains(g.issues[0].Body, " failed in `unit` at ") {
-		t.Errorf("TestA/one's issue:\n%s", g.issues[0].Body)
+	if !slices.Equal(titles, want) {
+		t.Fatalf("the issues: %q, want %q", titles, want)
+	}
+	if b := g.issues[2].Body; !strings.Contains(b, "\nSuite: unit\n") || !strings.Contains(b, " failed in `unit` at ") || strings.Contains(b, "Recurs") {
+		t.Errorf("TestA/one's issue:\n%s", b)
+	}
+	if !strings.Contains(g.issues[4].Body, "\nRate: 2 develop runs since 2026-10-22\n") {
+		t.Errorf("TestC's issue, which TestC/c's flakes also name:\n%s", g.issues[4].Body)
+	}
+	if g.issues[0].Body != "" {
+		t.Errorf("open/00.t's flake went to TestOpenWrite's issue:\n%s", g.issues[0].Body)
+	}
+}
+
+// A test whose name is longer than its issue's title keeps one issue: the body
+// records the name, which finds it however the title was cut. A run with no
+// start date counts with none.
+func TestFlakyIssuesOfLongNames(t *testing.T) {
+	g, c := newTracker(t)
+	const name = "TestCompoundSequence/refuses_a_clean_mount_stacked_over_a_nobarrier_root_with_the_root_mount_ID"
+	cell := report.Cell{Name: "unit", Result: report.Passed, Tests: []report.Test{flaky("TestCompoundSequence", ""), flaky(name, "seq_test.go:7: mounted")}}
+	first := run("20261022T100000Z-qqqqqqq1", "merge", cell)
+	first.Start = time.Time{}
+	postAs(t, c, "7", first)
+	if len(g.issues) != 1 || !strings.HasSuffix(g.issues[0].Title, " ...") || !strings.Contains(g.issues[0].Body, "\nRate: 1 develop run\n") {
+		t.Fatalf("%d issues, the first %q:\n%s", len(g.issues), g.issues[0].Title, g.issues[0].Body)
+	}
+	postAs(t, c, "8", run("20261022T110000Z-qqqqqqq2", "merge", cell))
+	postAs(t, c, "9", run("20261022T120000Z-qqqqqqq3", "merge", cell))
+	if len(g.issues) != 1 || !strings.Contains(g.issues[0].Body, "\nRate: 3 develop runs since 2026-10-22\n") {
+		t.Errorf("3 runs: %d issues, the first's body\n%s", len(g.issues), g.issues[0].Body)
 	}
 }
 
@@ -493,16 +565,24 @@ func TestFlakyIssuesStopAt10(t *testing.T) {
 }
 
 // A flaky test's issue GitHub refuses to edit, as one whose body would grow
-// past what GitHub allows, doesn't stop the post: the other flaky tests'
-// issues and the develop-status issue are still written, and Post returns the
-// error.
+// past what GitHub allows, or whose record of the last post doesn't parse, as
+// one a person edited, doesn't stop the post: the other flaky tests' issues
+// and the develop-status issue are still written, and Post returns the errors.
+// The issue whose record doesn't parse is left as it is.
 func TestFlakyIssueErrorsDontStopThePost(t *testing.T) {
 	g, c := newTracker(t)
 	g.add("flaky: TestFull: its log fills the body", "open")
 	g.issues[0].labels, g.issues[0].Body = flakyLabels, strings.Repeat("x", 65500)
-	cell := report.Cell{Name: "unit", Result: report.Failed, Tests: []report.Test{flaky("TestFull", ""), flaky("TestNext", ""), newFailure("TestRed", "boom")}}
-	if err := c.Post(context.Background(), []report.Run{run("20261022T100000Z-mmmmmmm1", "merge", cell)}, nil, io.Discard); err == nil || !strings.Contains(err.Error(), "too long") {
-		t.Errorf("a refused edit: %v", err)
+	mangled := "Rate: 2 develop runs since 2026-10-22\n\n<!-- dt flaky: {\"run\":\"6\",\"runs\":2 -->\n"
+	g.add("flaky: TestMangled: a person edited dt's record", "open")
+	g.issues[1].labels, g.issues[1].Body = flakyLabels, mangled
+	cell := report.Cell{Name: "unit", Result: report.Failed, Tests: []report.Test{flaky("TestFull", ""), flaky("TestMangled", ""), flaky("TestNext", ""), newFailure("TestRed", "boom")}}
+	err := c.Post(context.Background(), []report.Run{run("20261022T100000Z-mmmmmmm1", "merge", cell)}, nil, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "too long") || !strings.Contains(err.Error(), "#2: dt's record in its body doesn't parse") {
+		t.Errorf("a refused edit and a mangled record: %v", err)
+	}
+	if g.issues[1].Body != mangled {
+		t.Errorf("the issue whose record doesn't parse was edited:\n%s", g.issues[1].Body)
 	}
 	if next := g.titled("flaky: TestNext: fails, then passes on a retry"); len(next) != 1 || !slices.Equal(next[0].labels, flakyLabels) {
 		t.Errorf("the next flaky test's issue: %+v", next)

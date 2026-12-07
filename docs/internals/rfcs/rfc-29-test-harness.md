@@ -1211,11 +1211,13 @@ version is narrow, so it can't flood the tracker as #1705's alarm did:
   asks of a flaky test's: titled `flaky: TEST: WHAT FAILS`, labelled `bug` and `flaky`, its
   fields `Test`, `Suite`, `Seen`, `Rate`, `Introduced by` and `Cause` first, and `Recurs after #N`
   when the test had an issue closed. A subtest that failed alone stands for its test, and the test
-  for several. An open `flaky` issue whose title names the test, or its top-level test, however a
-  person worded it, is the test's issue: each later run the test flakes in links the run in its
-  `Seen` and counts it in its `Rate`, once, keeping what a person wrote there, and comments on
-  nothing, so a flaky test notifies once, when its issue opens. The board's priority and the area
-  label are left to whoever triages it;
+  for several. The test's issue is the open `flaky` issue whose body records the test, as `dt`
+  writes it, or else one a person opened whose title names the test, however worded; a Go subtest
+  with no issue of its own has its top-level test's. An issue labelled `develop-red` is never one.
+  Each later run the test flakes in links the run in the issue's `Seen` and counts it in its
+  `Rate`, once, keeping what a person wrote there, and comments on nothing, so a flaky test
+  notifies once, when its issue opens. The board's priority and the area label are left to
+  whoever triages it;
 - issues are found again by a label and the test's ID, so a test has one issue: the label
   `develop-red`, and the title `CELL TEST fails on develop`, cut to the 256 characters GitHub
   allows. The ID is the cell and the test, as CTRF names a test by its suite, so a test failing in
@@ -1223,7 +1225,7 @@ version is narrow, so it can't flood the tracker as #1705's alarm did:
   tests' issues and the develop-status issue are still written, and the post fails after them;
 - a tier run with more than 10 new failing tests posts no issue per test: something systemic broke,
   and the failing set goes to the develop-status issue only. One with more than 10 flaky tests
-  posts no `flaky` issue, and says so in its job's log only;
+  opens no `flaky` issue and counts the run on none, and says so in its job's log only;
 - an issue carries the test, the failing line (its message's first line), the commit and the log
   link (its workflow run's page), and nothing about customers or deployments, because issues are
   public. Planning detail of that kind goes in the project board's private draft items.

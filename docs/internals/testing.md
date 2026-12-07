@@ -546,8 +546,11 @@ Commits and pull request descriptions carry no AI attribution trailers (`no-ai-a
   `CELL TEST fails on develop`.
 - **Flaky issues:** a test that fails and then passes on the retry gets an issue of its own at once,
   titled `flaky: TEST: WHAT FAILS` and labelled `bug` and `flaky`, as the issue-opening rules ask.
-  An open `flaky` issue whose title names the test gets each later run in its `Seen` and `Rate`
-  instead, with no comment. Develop stays green; the test's owner fixes it.
+  The test's open `flaky` issue gets each later run in its `Seen` and `Rate` instead, with no
+  comment: the one whose body records the test, or else one opened by hand whose title names it.
+  A Go subtest with no issue of its own counts on its top-level test's. A run with more than 10
+  flaky tests posts to no issue and says so in its log. Develop stays green; the test's owner fixes
+  it.
 - **The CI Health comment:** pull requests from branches of this repository get a comment while
   develop is red.
 

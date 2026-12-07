@@ -951,8 +951,8 @@
   },
   "flaky": {
     "name": "flaky",
-    "short": "Un test che è fallito e poi è passato al retry. `dt history` lo conta; non fa scattare allarmi.",
-    "long": "Un test che è fallito e poi è passato al [[retry]]: esito passato, con `flaky: true`. Su develop non apre la [[develop-red]]; `dt history` lo conta, e se è flaky due volte in una settimana diventa candidato alla [[quarantine|quarantena]]."
+    "short": "Un test che è fallito e poi è passato al retry. Riceve una issue `flaky` e `dt history` lo conta; develop resta verde.",
+    "long": "Un test che è fallito e poi è passato al [[retry]]: esito passato, con `flaky: true`. Su develop non apre la [[develop-red]] ma una issue `flaky` tutta sua; `dt history` lo conta, e se è flaky due volte in una settimana diventa candidato alla [[quarantine|quarantena]]."
   },
   "retry": {
     "name": "retry",
