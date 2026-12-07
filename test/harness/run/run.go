@@ -467,12 +467,15 @@ func runCell(ctx context.Context, c Cell, o Options, dir, commit string) (res re
 	// flakiness.
 	setup, setupDone := context.WithTimeout(cellCtx, fixtureSetup)
 	defer setupDone()
+	// A step the limit ended still says what it was waiting on, such as the
+	// journal's spares and how many it held, since the limit alone doesn't
+	// tell a stalled step from a slow one.
 	setupFailed := func(step string, err error) report.Cell {
 		switch {
 		case cellCtx.Err() != nil:
 			return didntRun(stopped(cellCtx))
 		case setup.Err() != nil:
-			return didntRun(fmt.Sprintf("the fixture wasn't set up within %s, and isn't retried", fixtureSetup))
+			return didntRun(fmt.Sprintf("the fixture wasn't set up within %s, and isn't retried; %s: %v", fixtureSetup, step, err))
 		}
 		return didntRun(step + ": " + err.Error())
 	}
