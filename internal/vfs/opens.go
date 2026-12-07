@@ -368,7 +368,10 @@ func (fs *Filesystem) openedFile(ctx context.Context, a *admitted, h vfs.Handle,
 		if sized.Changes(entity.AttrAccess) {
 			kept |= entity.TimeAccess
 		}
-		if err := fs.truncate(ctx, a, h, f, entity.Attrs{}.WithSize(sized.Size), kept); err != nil {
+		// The mode goes with the size, so the extension keeps the setuid and
+		// setgid bits the create just set rather than clearing them as a
+		// write's truncate does.
+		if err := fs.truncate(ctx, a, h, f, entity.Attrs{}.WithSize(sized.Size).WithMode(f.Mode), kept); err != nil {
 			return vfs.File{}, err
 		}
 	default:
@@ -381,9 +384,12 @@ func (fs *Filesystem) openedFile(ctx context.Context, a *admitted, h vfs.Handle,
 // they name a size f does not have, nil otherwise. NFSv4's OPEN sets a size
 // its createattrs name on the file it creates, as knfsd does; the open sets it
 // before it answers, so an NFSv4.0 open the owner has yet to confirm is
-// extended as any other.
+// extended as any other. An exclusive create is never sized: its retry by
+// the file's owner counts as created though it finds the file made, maybe
+// written since, and NFS sends no size with one (EXCLUSIVE4 carries no
+// attributes, and EXCLUSIVE4_1's suppattr_exclcreat leaves size out).
 func createdSize(req vfs.OpenRequest, f vfs.File, created bool) *vfs.Attrs {
-	if !created || !req.Create.Attrs.Changes(entity.AttrSize) || req.Create.Attrs.Size == f.Size {
+	if !created || req.Create.Verifier != nil || !req.Create.Attrs.Changes(entity.AttrSize) || req.Create.Attrs.Size == f.Size {
 		return nil
 	}
 	return &req.Create.Attrs
