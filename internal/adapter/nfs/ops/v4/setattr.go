@@ -62,6 +62,11 @@ func (h *Handlers) setattr(ctx context.Context, r *core.Request, a setattrArgs) 
 		return setattrRes{}, err
 	}
 	if _, err := h.VFS.SetAttr(ctx, r.Call, t, vfs.AttrChange{Attrs: attrs, ModeMask: a.Attrs.modeMask(), ACL: acl}); err != nil {
+		// An owner change the caller may not make is NFS4ERR_PERM (RFC 8881
+		// section 18.30.3), whatever right the service's walk found missing.
+		if errors.Is(err, vfs.ErrAccess) && a.Attrs.has(attrOwner) {
+			err = vfs.ErrPerm
+		}
 		// A change applied in part answers, with its error, the attributes
 		// it set (RFC 8881 section 18.30.4); any other failure set none.
 		var p *vfs.PartialError
