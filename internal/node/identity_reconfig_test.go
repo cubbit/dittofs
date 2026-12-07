@@ -198,6 +198,7 @@ func TestARestartedNodeStartsOnTheRecords(t *testing.T) {
 	if err := h.Node().Start(t.Context()); err != nil {
 		t.Fatalf("Start after the restart: %v", err)
 	}
+	waitReady(t, h)
 	if got := atStart.Load(); got != "RECORDS<nil>" {
 		t.Errorf("NetBIOS name at the restarted node's identity step: got %v, want RECORDS, as written", got)
 	}

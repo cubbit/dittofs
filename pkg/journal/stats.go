@@ -56,6 +56,17 @@ func (j *Journal) Stats() Stats {
 	return s
 }
 
+// SparesReady reports whether the journal's spare pool has reached every
+// target at least once since it started. It stays true afterwards, so a
+// caller gating startup on it does not see a later take as unready. After
+// Close it returns false.
+func (j *Journal) SparesReady() bool {
+	if j.closed.Load() || j.core == nil {
+		return false
+	}
+	return j.core.SparesReady()
+}
+
 // Losses returns the journal's published loss events, oldest first, and is
 // the read that takes them away: the drain or poll that consumes them marks
 // them served, so an in-process reopen of the journal publishes again the
@@ -81,7 +92,7 @@ func statsFrom(c datapath.Stats) Stats {
 		MaxBytes: c.MaxBytes, UsedBytes: c.UsedBytes, ReservedBytes: c.ReservedBytes,
 		HeldBytes: c.HeldBytes, DirtyBytes: c.DirtyBytes, OldestDirty: c.OldestDirty,
 		Files: c.Files, ExtentCount: c.ExtentCount, DropRanges: c.DropRanges,
-		Segments: c.Segments, Sealed: c.Sealed, Spares: c.Spares, HeadroomSparesShort: c.HeadroomSparesShort, UnreclaimedBytes: c.UnreclaimedBytes,
+		Segments: c.Segments, Sealed: c.Sealed, Spares: c.Spares, SparesReady: c.SparesReady, HeadroomSparesShort: c.HeadroomSparesShort, UnreclaimedBytes: c.UnreclaimedBytes,
 		HeadroomBytes: c.HeadroomBytes, RepackReserveBytes: c.RepackReserveBytes, ReconcileSpares: c.ReconcileSpares,
 		UnreclaimedEndedBytes: c.UnreclaimedEndedBytes,
 		PinnedSegments:        c.PinnedSegments, OpenDescriptors: c.OpenDescriptors, DescriptorLimit: c.DescriptorLimit,
@@ -177,6 +188,12 @@ type Stats struct {
 	// segment cap. The headroom, repack reserve and reconcile spares are not
 	// counted here. Kind: gauge.
 	Spares int
+
+	// SparesReady reports whether the pool has reached every target at least
+	// once since the journal opened. It stays true afterwards, so it answers
+	// the startup gate, not the pool's level now: a caller that needs the pool
+	// at its goal now reads Spares and the other class gauges. Kind: value.
+	SparesReady bool
 
 	// HeadroomSparesShort is how many of the headroom spares an open's
 	// re-appends borrowed are still to be made again: the open took one when

@@ -480,6 +480,28 @@ func (e *Engine) Stats() Stats {
 	return s
 }
 
+// SparesReady reports whether every open journal's spare pool has reached its
+// targets at least once since it started. Before Start, and after Close, it is
+// false. A started engine with no open journal, because no share is bound or
+// its device was refused, has no pool to wait for, so it is true. The node's
+// readiness stays starting until it is true, so a write is not refused for
+// want of a spare.
+func (e *Engine) SparesReady() bool {
+	e.mu.Lock()
+	started := e.started
+	js := slices.Clone(e.journals)
+	e.mu.Unlock()
+	if !started || e.closed.Load() {
+		return false
+	}
+	for _, j := range js {
+		if !j.j.SparesReady() {
+			return false
+		}
+	}
+	return true
+}
+
 // counters copies the engine's counters into s, the removal runs summed over
 // the group commits of the shares in table.
 func (e *Engine) counters(s *Stats, table bindings) {

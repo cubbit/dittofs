@@ -299,6 +299,10 @@ func (j *FakeJournal) Stats() journal.Stats {
 	return s
 }
 
+// SparesReady reports the fake journal as always ready: it models no spare
+// pool.
+func (j *FakeJournal) SparesReady() bool { return true }
+
 // Losses returns the losses Stats reports, on the read the engine's drain
 // uses — the one that takes the events away, the genuine reader the journal
 // marks served. The fake keeps no served state, so it changes nothing.

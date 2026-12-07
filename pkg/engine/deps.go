@@ -51,6 +51,9 @@ type Journal interface {
 	Forget(ctx context.Context, tag journal.ShareTag) error
 	Strand(tag journal.ShareTag) error
 	Stats() journal.Stats
+	// SparesReady reports whether the journal's spare pool has reached every
+	// target at least once since it started.
+	SparesReady() bool
 	// Losses returns the journal's published losses, oldest first, and is
 	// the read that takes them away: the engine's drain is the journal's
 	// genuine reader, whose read marks the events served, so an

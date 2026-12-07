@@ -621,7 +621,7 @@ func TestStatusCarriesAnEngineCondition(t *testing.T) {
 		t.Fatalf("record a journal for the empty device: %v", err)
 	}
 	ch := watchStatus(h)
-	started(t, h)
+	startedUnready(t, h)
 	if tr := awaitTurn(t, ch); !tr.wrote {
 		t.Fatalf("first status turn: wrote nothing, want the status written")
 	}

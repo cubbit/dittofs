@@ -79,7 +79,6 @@ type Server struct {
 	logErr  error // the first write to dfs.log that failed, in this run or an earlier one; set as a run ends
 	killed  bool  // Kill or Halt ended cmd, which Restart may replace
 	api     string
-	metrics string // the node's metrics listener, empty when dfs logged none
 	client  *client.Client
 	session *session // the client's token source
 

@@ -727,10 +727,10 @@ const (
 	writeUnstable = 0
 )
 
-// A fixture's Start returns only once the node's journal holds every content
-// spare its pool keeps: a write through the node's NFS adapter is then not
-// refused for want of a spare.
-func TestServerWaitsForJournalSpares(t *testing.T) {
+// A fixture's Start returns only once the node answers ready, and a node
+// answers ready only once its journal can take a write: a write through the
+// node's NFS adapter is then not refused for want of a spare.
+func TestServerReadyJournalTakesWrite(t *testing.T) {
 	bin := buildDfs(t)
 	t.Setenv("DITTOFS_LOGGING_LEVEL", "error") // would hide the API's address from dt
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
@@ -743,13 +743,6 @@ func TestServerWaitsForJournalSpares(t *testing.T) {
 		t.Fatalf("Start: %v\n%s\ndfs.log:\n%s", err, w.String(), log)
 	}
 	t.Cleanup(func() { _ = s.Stop() })
-	got, err := s.spares(ctx)
-	if err != nil {
-		t.Fatalf("reading the journal's spares: %v", err)
-	}
-	if got < journalSpareTarget {
-		t.Errorf("after Start the journal holds %d content spares, want its target %d", got, journalSpareTarget)
-	}
 	if status := writeThroughServer(t, s); status != nfs3OK {
 		t.Errorf("a WRITE through the started server answered NFS3 status %d, want OK (0): the journal refused it for want of a spare", status)
 	}

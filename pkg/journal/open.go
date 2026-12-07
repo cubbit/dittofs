@@ -242,11 +242,11 @@ func namesIdentity(fs storage.FS, id JournalID) bool {
 // lands, a write on a stream that needs a spare to roll onto is refused at
 // once with ErrNoSpace naming LimitSpare — a retryable refusal, not a
 // failure: the caller that retries the write takes a spare that has landed
-// in the meantime, and the fixture's own wait, handed over through
-// WithSparesReady, is the caller that must not retry. Withdrawing the
-// refusal altogether — a WriteAt that waits for a spare, or an Open that
-// returns only once the pool has made its first ones — is the later change
-// that removes it.
+// in the meantime. A caller that must not retry waits through
+// WithSparesReady; SparesReady reports whether the pool has settled.
+// Withdrawing the refusal altogether — a WriteAt that waits for a spare, or
+// an Open that returns only once the pool has made its first ones — is the
+// later change that removes it.
 func Open(ctx context.Context, dir string, floor Version, expect JournalID, marks []SyncMark, opts ...Option) (*Journal, error) {
 	cfg, err := resolveConfig(dir, opts)
 	if err != nil {

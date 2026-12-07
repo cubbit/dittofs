@@ -28,6 +28,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/bootstrap"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
@@ -44,7 +45,7 @@ type answer struct {
 }
 
 // get probes addr's path over a connection it does not keep.
-func get(t *testing.T, addr, path string) answer {
+func get(t testing.TB, addr, path string) answer {
 	t.Helper()
 	if addr == "" {
 		return answer{}
@@ -193,6 +194,7 @@ func TestStartAndStopInOrder(t *testing.T) {
 			t.Errorf("after start step %s: got %+v, want %+v", step, got, want[step])
 		}
 	}
+	waitReady(t, h)
 	if got := get(t, api, "/health/ready"); got != (answer{http.StatusOK, "ready"}) {
 		t.Errorf("readiness after Start: got %+v, want 200 ready", got)
 	}
@@ -214,6 +216,36 @@ func TestStartAndStopInOrder(t *testing.T) {
 	}
 	if got := s.seen["stop listeners"]; got.ready != closed || !got.registered {
 		t.Errorf("after stop listeners: readiness %+v, record read %v; want closed, and the store still open", got.ready, got.registered)
+	}
+}
+
+// Readiness waits for the journal's pool to reach its spare targets: a node
+// whose first spare is still being made answers starting, and answers ready
+// once the spare lands.
+func TestReadinessWaitsForTheJournalsSpares(t *testing.T) {
+	h, seam := seamed(t, 0)
+	held := seam.HoldFirst(t, kit.OpCreate, "*.spare.tmp")
+	startedUnready(t, h)
+	// The release runs before the Stop the helper registered: a failure
+	// below must not leave the pool's first make held while Stop joins it.
+	t.Cleanup(held.Release)
+	api, _ := h.Node().Addrs()
+
+	if got := get(t, api, "/health/ready"); got != starting {
+		t.Fatalf("readiness while the pool's first spare is held: got %+v, want %+v", got, starting)
+	}
+
+	held.Release()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		got := get(t, api, "/health/ready")
+		if got == (answer{http.StatusOK, "ready"}) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("readiness after the spare was released: got %+v, want 200 ready", got)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -412,6 +444,7 @@ func TestStartOnce(t *testing.T) {
 	if err := h.Node().Start(t.Context()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
+	waitReady(t, h)
 	if err := h.Node().Start(t.Context()); err == nil || strings.Contains(err.Error(), "start step") {
 		t.Errorf("a second Start: got %v, want refused before any step", err)
 	}

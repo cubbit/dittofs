@@ -966,6 +966,9 @@ func TestOpen_SparesReady_WaitsForThePool(t *testing.T) {
 		held.Release()
 		t.Fatal("the callback Open took was never called")
 	}
+	if j.SparesReady() {
+		t.Error("SparesReady reports true while the pool's first make is held")
+	}
 
 	answered := make(chan error, 1)
 	go func() {
@@ -985,6 +988,12 @@ func TestOpen_SparesReady_WaitsForThePool(t *testing.T) {
 	case err := <-answered:
 		if err != nil {
 			t.Fatalf("WaitSpares over a filled pool: %v", err)
+		}
+		if !j.SparesReady() {
+			t.Error("SparesReady reports false after the pool reached its targets")
+		}
+		if !j.Stats().SparesReady {
+			t.Error("Stats.SparesReady reports false after the pool reached its targets")
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("WaitSpares never answered once the fill it watched settled")
