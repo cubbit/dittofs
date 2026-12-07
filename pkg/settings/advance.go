@@ -310,7 +310,8 @@ func (w *walk) finish(prev *Snapshot) (*Snapshot, *Pass, map[string]error, error
 
 // rebuildPart is a copy of was with the instances or things of the kept scope
 // instances built again from their levels, as build builds them, and those
-// with no level left removed.
+// with no level left removed. It mirrors build's sequence, so a change to
+// build is made here too: TestAdvanceMatchesRead compares Advance to Read.
 func (w *walk) rebuildPart(sec *Section, was *entry) *entry {
 	ids := w.ids[sec]
 	byScope := w.levels[sec]
