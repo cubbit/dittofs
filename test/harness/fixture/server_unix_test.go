@@ -88,6 +88,15 @@ func TestServer(t *testing.T) {
 	if err := s.Restart(ctx); err == nil {
 		t.Errorf("Restart of a running dfs: accepted, want it refused")
 	}
+	// The namespace and its remote store are created through the API, so
+	// each holds the settings its section requires.
+	ns, err := s.client.Namespaces().Get(ctx, s.Namespace())
+	if err != nil || string(ns.Spec.Settings["remote.prefix"]) != `"dt/"` {
+		t.Fatalf("namespace %s: prefix %s (%v), want it read through the API with the prefix dt/", s.Namespace(), ns.Spec.Settings["remote.prefix"], err)
+	}
+	if st, err := s.client.Stores().Get(ctx, ns.Spec.Store); err != nil || st.Spec.Credential == nil || string(st.Spec.Settings["remote.endpoint"]) != `"https://store.invalid"` {
+		t.Errorf("remote store %s: endpoint %s, credential %v (%v), want https://store.invalid and a credential", ns.Spec.Store, st.Spec.Settings["remote.endpoint"], st.Spec.Credential, err)
+	}
 
 	// RFC 29 §4.2: no user's grant on the default share; everyone reads it,
 	// since it squashes root.

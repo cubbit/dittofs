@@ -486,11 +486,12 @@ PR 4 can be open beside any other. A suggestion only: one pull request per subta
     scope (the sweep's `gc.schedule` is RFC 9's), so a setting's write and delete there still
     answer `400` `unknown_key` and wait; a store credential's delete waits on `400` `required`,
     the section requiring it, and a store's first credential on the capability check. E6's refusal rows for
-    the store's and the namespace's writes are flipped to success, and D3's seeding through the
-    store stays in the fixture and in T7.3's rows. dt's fixture enables no adapter through the
+    the store's and the namespace's writes are flipped to success. dt's fixture creates its
+    remote store and namespace through the API (`addNamespace`); D3's seeding through the store
+    stays in T7.3's rows and in the CLI suite's `putStore`. dt's fixture enables no adapter through the
     API yet, so its NFS and SMB cells stay refused (`fixture.Unserved`); that is the harness's
     work, not a row. So this subtask's acceptance criterion "no fixture or row seeds through the
-    store" is not met; it is met when a section at a share's scope lands and the fixtures create their stores and
+    store" is not met; it is met when a section at a share's scope lands and the rows create their stores and
     namespaces through the API, and the issue stays open until then.
   - R17, R18 and R21 run through the API over sections the test declares (`node.DeclareSections`)
     in place of the components that will declare them: a live level per share, a node's
