@@ -5,11 +5,3 @@
 # failure of a v2 run is planned, and names the open issue of the RFC 21 epic whose area fails,
 # or epic 16's, #6959, when that epic is closed or no epic owns the area; the burn-down replaces
 # it with a defect's own issue when it files one.
-- test: special/op_chmod
-  status: fail
-  fix: planned
-  category: bug
-  reason: NFSv3 WRITE refuses the file's owner after chmod 0, so the close that flushes the cached writes fails with EACCES
-  issue: "#3097"
-  message: "tools/cthon04/special/op_chmod` exited 1"
-  where: {mount-options: [v3]}
