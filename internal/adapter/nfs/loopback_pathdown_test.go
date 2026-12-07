@@ -342,6 +342,61 @@ func TestNoDelegationWhilePathDown(t *testing.T) {
 	}
 }
 
+// A BACKCHANNEL_CTL on a session whose back channel has no connection bound
+// makes no Connect, so it does not clear the path down: the next SEQUENCE
+// still carries SEQ4_STATUS_CB_PATH_DOWN, an OPEN is offered no delegation, and
+// only a back bind clears the path (RFC 8881 section 18.46.3; RFC 14 section
+// 5.4; RFC 21 section 3.4).
+func TestBackchannelCtlWithNoBackConnKeepsThePathDown(t *testing.T) {
+	n := newDownNode(t)
+
+	a := client(t, n.addr)
+	sess := n.session(t, a, nil)
+
+	f := client(t, n.addr)
+	bindOK(t, f, sess, bindFore)
+
+	p := &peer{sess: sess, seq: 1}
+	p.sequence(t, f)
+
+	_ = a.Close()
+
+	pathDown(t, f, p)
+
+	from := len(n.rec.Calls())
+
+	args := words(cbProgram, 1, flavourNone)
+	wantCompound(t, "BACKCHANNEL_CTL", f, endingCall(sess, p.seq, opBackchannelCtl, args), 0, 2)
+	p.seq++
+
+	for _, m := range n.rec.Calls()[from:] {
+		if m.Op == vfs.OpConnect {
+			t.Errorf("BACKCHANNEL_CTL with no back connection made the calls %+v, want no Connect",
+				n.rec.Calls()[from:])
+
+			break
+		}
+	}
+
+	if got := p.sequence(t, f); got&cbPathDownClient == 0 {
+		t.Errorf("SEQUENCE after BACKCHANNEL_CTL answered flags %#x, want the path still down", got)
+	}
+
+	cl := n.v4(f, p)
+	if typ, _, _ := n.offered(cl, "ctl"); typ != delegateNone {
+		t.Errorf("an OPEN for read after BACKCHANNEL_CTL was offered type %d, "+
+			"want OPEN_DELEGATE_NONE", typ)
+	}
+
+	p.seq = cl.seq
+
+	bindOK(t, client(t, n.addr), sess, bindBack)
+
+	if got := p.sequence(t, f); got&cbPathDownClient != 0 {
+		t.Errorf("SEQUENCE after the back bind answered flags %#x, want no path down", got)
+	}
+}
+
 // A back bind on a new connection after the path went down clears it: the next
 // SEQUENCE carries no SEQ4_STATUS_CB_PATH_DOWN, a recall goes on the new
 // connection, and an OPEN is offered a delegation again, whose recall on

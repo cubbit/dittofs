@@ -21,8 +21,9 @@ type backchannelCtlRes struct{}
 
 // BackchannelCtl replaces how the client is called on the session its SEQUENCE
 // named: the program and the first callback security the node can call under,
-// registered again with one Connect (RFC 8881 section 18.33; RFC 21 section
-// 3.4). The connections bound to the back channel are left as they were.
+// registered again with one Connect when the back channel is not silent and
+// has a connection bound (RFC 8881 section 18.33; RFC 21 section 3.4). The
+// connections bound to the back channel are left as they were.
 //
 // decision: a list with an RPCSEC_GSS entry in it is NFS4ERR_NOENT, whatever
 // else it holds, since the node keeps no handle of one to find and RFC 8881
@@ -58,11 +59,11 @@ func (h *Handlers) BackchannelCtl(
 
 	sess.Back.Reset(cb.Program, cb.Flavour, cb.Cred)
 
-	// A silent channel stays silent: no Connect clears the client's path
-	// down for it, which stays down until a back channel is available, and
-	// SEQUENCE has the client destroy the session (RFC 8881 section
-	// 18.46.3).
-	if sess.Back.Silent() {
+	// A silent channel stays silent, and one with no connection bound has
+	// none to call on: no Connect clears the client's path down for either,
+	// which stays down until a back channel is available (RFC 8881 section
+	// 18.46.3), and SEQUENCE has the client destroy the silent session.
+	if sess.Back.Silent() || sess.Back.Conns() == 0 {
 		return backchannelCtlRes{}, nil
 	}
 

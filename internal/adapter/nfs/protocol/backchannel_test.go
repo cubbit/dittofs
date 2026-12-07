@@ -648,6 +648,64 @@ func TestCarriedCallsOldestFirstWithinTheSlotCount(t *testing.T) {
 	}
 }
 
+// Two DESTROY_SESSIONs of one session, both past the lookup when the first
+// ends it, carry its held call once: the second finds the session gone under
+// the client's lock and carries nothing.
+func TestDestroyOfAGoneSessionCarriesNothing(t *testing.T) {
+	reg, _ := registry(t, 1<<20)
+	sess := mustCreate(t, reg, 7, Spec{
+		Fore:     ask(1, 4<<10, 0, 1),
+		Back:     ask(2, 4<<10, 0, 1),
+		Callback: sysCallback(),
+	})
+
+	one := &core.Conn{}
+	if sess.Back.Bind(one, new(Bound)) != nil {
+		t.Fatal("Bind of the connection's state said no")
+	}
+
+	if err := sess.Back.Send(context.Background(), []cb.Argop{recallOf(1)}); err != nil {
+		t.Fatalf("Send answered %v, want it sent", err)
+	}
+
+	sess.Back.Unbind(one)
+
+	// Both Destroys pass the lookup, then wait for the client's lock.
+	sess.lim.back.Lock()
+
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() { reg.Destroy(context.Background(), sess.ID) })
+	}
+
+	// No clock can be injected here: the backstop is the bound on the wait.
+	for waiting, deadline := 0, time.Now().Add(10*time.Second); waiting < 2; {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d of 2 Destroys waiting for the client's lock after 10s", waiting)
+		}
+
+		buf := make([]byte, 1<<20)
+		buf = buf[:runtime.Stack(buf, true)]
+		waiting = 0
+
+		for _, g := range bytes.Split(buf, []byte("\n\n")) {
+			if bytes.Contains(g, []byte("[sync.Mutex.Lock")) &&
+				bytes.Contains(g, []byte("(*Sessions).Destroy(")) {
+				waiting++
+			}
+		}
+
+		runtime.Gosched()
+	}
+
+	sess.lim.back.Unlock()
+	wg.Wait()
+
+	if got := len(sess.lim.carried.calls); got != 1 {
+		t.Errorf("two Destroys of one session left %d carried calls, want 1", got)
+	}
+}
+
 // A channel two refusals made silent sends its held call on no connection,
 // neither on one a bind adds nor on the one left when another unbinds: the
 // call stays held for the session's end, which carries it, or for the sweep

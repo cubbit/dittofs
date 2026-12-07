@@ -167,7 +167,9 @@ func (s *Sessions) tick(ctx context.Context) {
 // channel on the same one, each pair's hold released and its calls held,
 // and it reports whether it did: a silent channel is never sent on again, so
 // the client's path is down. Otherwise each held recall not yet sent again
-// goes out once as a new call, on a slot free now, never waiting for one.
+// goes out once as a new call, on a slot free now, never waiting for one. A
+// resend does not look the grant up first: a recall of a grant returned
+// meanwhile costs one more round trip.
 func (b *BackChannel) sweepLocked() (silenced bool) {
 	b.mu.Lock()
 

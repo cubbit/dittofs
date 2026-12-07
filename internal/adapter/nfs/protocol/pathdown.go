@@ -101,6 +101,17 @@ func (s *Sessions) Destroy(ctx context.Context, id SessionID) (last bool) {
 
 	defer sess.lim.back.Unlock()
 
+	// Another Destroy of the session may have ended it, and carried its
+	// calls, while this one waited for the lock: only the call that ends
+	// the session carries them.
+	s.mu.Lock()
+	_, ok = s.sessions[id]
+	s.mu.Unlock()
+
+	if !ok {
+		return false
+	}
+
 	bound := sess.Back != nil && sess.Back.Conns() > 0
 
 	last = s.End(id)
