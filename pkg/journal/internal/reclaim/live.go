@@ -147,6 +147,11 @@ type Tracker struct {
 	// retested counts the records the re-test walks have visited, one per
 	// registered record a walk asks the drop test of: the cost of the
 	// re-tests, read from tests to bound how often a caller walks a file.
+	//
+	// decision: only tests read it, through export_test.go; it is one
+	// atomic add per record a walk visits, cheap beside the drop test it
+	// counts. Withdraw it, or export it as a metric, if the stats ever
+	// report the re-tests' cost.
 	retested atomic.Int64
 	// identities is each registered record's set of live placements, keyed
 	// by the record's identity (identityOf), then by the SEGMENT each

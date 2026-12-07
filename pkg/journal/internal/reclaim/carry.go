@@ -309,9 +309,9 @@ func (c *Copier) carryFile(ctx context.Context, file core.FileID, recs []Rec, ou
 			// A settle or a retirement racing the walk may have made the
 			// record dead weight: the drop takes the registrations of it
 			// still live, and nothing is carried for it. It takes this
-			// record alone, not a re-test of the whole file: the event that
-			// made it droppable re-tested the file already, often taking
-			// every record of the walk before it reaches them, and a
+			// record alone, not a re-test of the whole file: the file's
+			// other records are taken by the racing event's own re-test and
+			// by the one the source segment's retirement runs, and a
 			// re-test per visited record walks all of the file's records
 			// once for each, a pass quadratic in a heavy file's records.
 			continue
