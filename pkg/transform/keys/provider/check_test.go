@@ -87,6 +87,28 @@ type checkRig struct {
 
 	mu        sync.Mutex
 	rotations [][]byte
+	asked     map[entity.NamespaceID]int // KeysObjects calls by namespace, since the last takeAsked
+}
+
+// objects is the rig's Deps.KeysObjects: its buckets, each call recorded.
+func (r *checkRig) objects(ctx context.Context, ns entity.NamespaceID) (ControlStore, error) {
+	r.mu.Lock()
+	if r.asked == nil {
+		r.asked = make(map[entity.NamespaceID]int)
+	}
+	r.asked[ns]++
+	r.mu.Unlock()
+	return r.buckets.objects(ctx, ns)
+}
+
+// takeAsked is the namespaces whose keys object was asked for since the last
+// call.
+func (r *checkRig) takeAsked() map[entity.NamespaceID]int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := r.asked
+	r.asked = nil
+	return out
 }
 
 func newCheckRig(records KeyRecords) *checkRig {
@@ -98,7 +120,7 @@ func newCheckRig(records KeyRecords) *checkRig {
 func (r *checkRig) openWith(cfg Config, cue func(*onCue)) (*Provider, *onCue, error) {
 	var c *onCue
 	p, err := newWrapped(context.Background(), cfg, Deps{
-		Records: r.records, Rand: rand.Reader, KeysObjects: r.buckets.objects, Store: r.store, After: r.clock.After,
+		Records: r.records, Rand: rand.Reader, KeysObjects: r.objects, Store: r.store, After: r.clock.After,
 		RotationNeeded: func(id []byte) {
 			r.mu.Lock()
 			defer r.mu.Unlock()
@@ -473,10 +495,10 @@ func TestAKeyFirstUsedAfterOpenPins(t *testing.T) {
 }
 
 // The primary-version read failing, then failing as ambiguous, two periods
-// each: nothing is reported, no record is rewritten, and
+// each: nothing is reported, a Pin still pins, and
 // Status.MasterKeysUnavailable names the primary last read each period. A
-// re-wrap or a report on a failed or ambiguous read, or a condition left
-// unraised, fails here.
+// report on a failed or ambiguous read, a failed primary read refusing
+// writes, or a condition left unraised, fails here.
 func TestAFailedPrimaryReadChangesNothing(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -490,7 +512,6 @@ func TestAFailedPrimaryReadChangesNothing(t *testing.T) {
 		t.Fatalf("rotations reported at the open = %x, want B %x", got, b.id)
 	}
 	g := r.run(t, p)
-	before := loadRows(t, r.records, ns)
 
 	for i, err := range []error{errNoAnswer, errNoAnswer, fmt.Errorf("injected: a Locate found 2 keys: %w", keys.ErrMaterialUnavailable), fmt.Errorf("injected: a Locate found 2 keys: %w", keys.ErrMaterialUnavailable)} {
 		cue.failPrimary(err)
@@ -498,8 +519,8 @@ func TestAFailedPrimaryReadChangesNothing(t *testing.T) {
 		if got := r.takeRotations(); len(got) != 0 {
 			t.Errorf("period %d, primary read failing with %v: rotations reported %x, want none", i+1, err, got)
 		}
-		if got := loadRows(t, r.records, ns); !sameRows(got, before) {
-			t.Errorf("period %d, primary read failing with %v: records rewritten", i+1, err)
+		if perr := pinErr(t, p, ns); perr != nil {
+			t.Errorf("period %d, primary read failing with %v: Pin = %v, want it pinned", i+1, err, perr)
 		}
 		if got := p.Status().MasterKeysUnavailable; !sameIDs(got, b.id) {
 			t.Errorf("period %d, primary read failing with %v: Status().MasterKeysUnavailable = %x, want B %x", i+1, err, got, b.id)
@@ -609,11 +630,10 @@ func (d *destroyRig) wantNotice() []keys.MaterialID {
 // ID, the re-wrapped ones do not; Pin and Get are ErrMaterialDestroyed; the
 // notice names once each data and chunking key, and neither the master key
 // nor a re-wrapped key; the first two namespaces, whose export key is
-// marked, get no put and no pass, and once the third's repair pass ends its
-// keys object holds its marks. The next period, the key still destroyed,
-// writes no record and names nothing again. A report before the marks, a
-// mark left out of the bucket, a repair that spins on a destroyed export key,
-// a record wrongly marked, or a marking repeated, fails here.
+// marked, get no put and no repair pass, and once the third's repair pass
+// ends its keys object holds its marks. A report before the marks, a mark
+// left out of the bucket, a repair started on a destroyed export key, or a
+// record wrongly marked, fails here.
 func TestADestroyedMasterKeyMarksItsRecords(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -628,6 +648,7 @@ func TestADestroyedMasterKeyMarksItsRecords(t *testing.T) {
 		d.buckets.of(ns).putSeqs()
 	}
 
+	d.takeAsked()
 	d.cue.answer(d.a.id, keys.ErrMaterialDestroyed)
 	g.period()
 	for _, ns := range d.nss {
@@ -639,7 +660,7 @@ func TestADestroyedMasterKeyMarksItsRecords(t *testing.T) {
 			t.Errorf("Get of the data key of namespace %s after the marking = %v, want ErrMaterialDestroyed", ns, err)
 		}
 	}
-	ids, cursor := destroyedSince(t, d.p, 0)
+	ids, _ := destroyedSince(t, d.p, 0)
 	if got, want := named(ids), d.wantNotice(); !slices.Equal(got, want) {
 		t.Errorf("notice after the marking = %+v, want each data and chunking key once: %+v", got, want)
 	}
@@ -651,30 +672,71 @@ func TestADestroyedMasterKeyMarksItsRecords(t *testing.T) {
 	}
 
 	repairsDone(t, d.p)
+	asked := d.takeAsked()
 	for _, ns := range d.nss[:2] {
 		if got := d.buckets.of(ns).putSeqs(); len(got) != 0 {
 			t.Errorf("namespace %s, its export key marked: keys object puts %v, want none", ns, got)
 		}
+		if n := asked[ns]; n != 0 {
+			t.Errorf("namespace %s, its export key marked: a repair pass asked for its keys object %d times, want no pass", ns, n)
+		}
+	}
+	if asked[d.nss[2]] == 0 {
+		t.Error("control: no repair pass asked for the keys object of the namespace whose export key survived")
 	}
 	if o := objectOf(t, d.p, d.buckets, d.nss[2]); !sameRows(o.rows, loadRows(t, d.records, d.nss[2])) {
 		t.Error("keys object of the namespace whose export key survived does not hold its marks after the repair pass")
 	}
+}
 
-	rows := make(map[entity.NamespaceID][]Row)
-	for _, ns := range d.nss {
-		rows[ns] = loadRows(t, d.records, ns)
-	}
+// countedUpdates is a pass-through view that counts the Update calls reaching the
+// real one: a marking's commit is the call this row requires not to happen.
+type countedUpdates struct {
+	KeyRecords
+	n atomic.Int64
+}
+
+func (u *countedUpdates) Update(ctx context.Context, ns entity.NamespaceID, fn func(seq uint64, rows []Row) (uint64, []Row, error)) error {
+	u.n.Add(1)
+	return u.KeyRecords.Update(ctx, ns, fn)
+}
+
+// The primary master key read destroyed is marked once: the next period,
+// which reads it destroyed again, makes no Update and names nothing again,
+// and Status names it destroyed once. A marking repeated at every period
+// that finds the key still destroyed fails here.
+func TestADestroyedPrimaryIsMarkedOnce(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	view := &countedUpdates{KeyRecords: keystest.NewRecords()}
+	r := newCheckRig(view)
+	a := newMasterKey(t)
+	p, cue := r.open(t, configOf(a, nil, a.pass), nil)
+	ns := entity.NewNamespaceID()
+	r.create(t, p, ns, true)
+	g := r.run(t, p)
+
+	cue.answer(a.id, keys.ErrMaterialDestroyed)
 	g.period()
-	for _, ns := range d.nss {
-		if got := loadRows(t, d.records, ns); !sameRows(got, rows[ns]) {
-			t.Errorf("namespace %s: records rewritten by the period that found the key still destroyed", ns)
-		}
+	if err := pinErr(t, p, ns); !isOnly(err, keys.ErrMaterialDestroyed) {
+		t.Fatalf("control: Pin after the marking = %v, want ErrMaterialDestroyed", err)
 	}
-	if ids, _ := destroyedSince(t, d.p, cursor); len(ids) != 0 {
-		t.Errorf("notice after the period that found the key still destroyed = %+v, want nothing named again", ids)
+	if n := view.n.Load(); n == 0 {
+		t.Fatal("control: the marking made no Update")
 	}
-	if got := d.p.Status().MasterKeysDestroyed; !sameIDs(got, d.a.id) {
-		t.Errorf("Status().MasterKeysDestroyed after the next period = %x, want A %x once", got, d.a.id)
+	repairsDone(t, p)
+	_, cursor := destroyedSince(t, p, 0)
+	view.n.Store(0)
+
+	g.period()
+	if n := view.n.Load(); n != 0 {
+		t.Errorf("Updates made by the period that read the primary destroyed again = %d, want none", n)
+	}
+	if ids, _ := destroyedSince(t, p, cursor); len(ids) != 0 {
+		t.Errorf("notice after the period that read the primary destroyed again = %+v, want nothing named again", ids)
+	}
+	if got := p.Status().MasterKeysDestroyed; !sameIDs(got, a.id) {
+		t.Errorf("Status().MasterKeysDestroyed after the next period = %x, want A %x once", got, a.id)
 	}
 }
 
@@ -843,8 +905,13 @@ func TestACutMarkingIsResumedAtOpen(t *testing.T) {
 	if _, err := p.Get(ctx, firstData); !isOnly(err, keys.ErrMaterialUnavailable) {
 		t.Errorf("Get of the first namespace's marked data key with the marking cut = %v, want ErrMaterialUnavailable", err)
 	}
+	// An Open lists the destroyed records it loads in the notice, but not
+	// the marks of a marking under way.
+	if err := p.Open(ctx, nss[0]); errors.Is(err, keys.ErrMaterialDestroyed) {
+		t.Errorf("Open of the first namespace with the marking cut = %v, want no destroyed answer", err)
+	}
 	if ids, _ := destroyedSince(t, p, 0); len(ids) != 0 {
-		t.Errorf("notice with the marking cut = %+v, want nothing", ids)
+		t.Errorf("notice after an Open with the marking cut = %+v, want nothing", ids)
 	}
 	if got := p.Status().MasterKeysDestroyed; len(got) != 0 {
 		t.Errorf("Status().MasterKeysDestroyed with the marking cut = %x, want none", got)
@@ -947,7 +1014,8 @@ func TestConcurrentReadsAcrossTheCheck(t *testing.T) {
 
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
-	var bad atomic.Value
+	var mu sync.Mutex
+	var bad error
 	for i := range 64 {
 		ns := d.nss[i%len(d.nss)]
 		wg.Add(1)
@@ -966,7 +1034,9 @@ func TestConcurrentReadsAcrossTheCheck(t *testing.T) {
 					_, err = d.p.Get(ctx, d.dataKey(ns))
 				}
 				if err != nil && !errors.Is(err, keys.ErrMaterialUnavailable) && !errors.Is(err, keys.ErrMaterialDestroyed) {
-					bad.Store(err)
+					mu.Lock()
+					bad = err
+					mu.Unlock()
 				}
 			}
 		}()
@@ -976,7 +1046,7 @@ func TestConcurrentReadsAcrossTheCheck(t *testing.T) {
 	g.period()
 	close(stop)
 	wg.Wait()
-	if err := bad.Load(); err != nil {
+	if err := bad; err != nil {
 		t.Errorf("a read across the check = %v, want a key or a material error", err)
 	}
 	for _, ns := range d.nss {
@@ -986,21 +1056,152 @@ func TestConcurrentReadsAcrossTheCheck(t *testing.T) {
 	}
 }
 
-// A provider opened over a configuration one of whose namespaces encrypts,
-// with no pass for its key file and no namespace opened: a salvage key's
-// wrap is ErrNotEscrowed, the walk at New having shut the gate. A gate
-// learned only from a namespace's Open, which lets the first wrap through,
-// fails here.
+// A fresh provider whose key file has no escrow pass, over a configuration
+// one of whose namespaces encrypts, shuts the escrow gate at New by the rule
+// every load applies, with no namespace opened: a salvage key's wrap is
+// ErrNotEscrowed when that namespace's data key does not decode, though its
+// other record names another custody's master key, and when its only data key
+// is destroyed. Over a configuration no namespace of which
+// encrypts, the wrap goes through. A walk at New that shuts the gate by
+// another rule than a load's, leaving the first wrap ungated, fails here.
 func TestTheOpenWalkShutsTheEscrowGate(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
+	ctx := context.Background()
 	a := newMasterKey(t)
-	r := newCheckRig(keystest.NewRecords())
-	creator, _ := r.open(t, configOf(a, nil, a.pass), nil)
-	r.create(t, creator, entity.NewNamespaceID(), true)
+	foreign := newRotation(keystest.NewRecords()).provider(t, configOf(newMasterKey(t), nil))
+	for _, tc := range []struct {
+		name   string
+		row    func(p *Provider, ns entity.NamespaceID) []Row
+		refuse bool
+	}{
+		{"a data key that does not decode", func(_ *Provider, ns entity.NamespaceID) []Row {
+			return []Row{
+				{Kind: keys.KindDataKey, ID: "k", State: stateCurrent, Record: []byte("not a key record")},
+				wrapped(t, foreign, ns, kindExportKey, "e", stateCurrent, key32(2)),
+			}
+		}, true},
+		{"only a destroyed data key", func(p *Provider, _ entity.NamespaceID) []Row {
+			return []Row{{Kind: keys.KindDataKey, ID: "k", State: stateDestroyed, Record: p.record(fingerprint(key32(1)), nil, nil)}}
+		}, true},
+		{"no data or chunking key", nil, false},
+	} {
+		records := keystest.NewRecords()
+		r := newCheckRig(records)
+		creator, _ := r.open(t, configOf(a, nil, a.pass), nil)
+		ns := entity.NewNamespaceID()
+		if tc.row == nil {
+			r.create(t, creator, ns, false)
+		} else {
+			// The namespace holds those records alone, so no other record of
+			// it shows it encrypts.
+			if err := records.AddNamespace(ns, r.store); err != nil {
+				t.Fatalf("AddNamespace: %v", err)
+			}
+			put(t, records, ns, tc.row(creator, ns)...)
+		}
 
-	p, _ := r.open(t, configOf(a, nil), nil)
-	if _, _, err := p.WrapSalvageKey(context.Background(), make([]byte, 32)); !errors.Is(err, keys.ErrNotEscrowed) {
-		t.Errorf("WrapSalvageKey of a fresh provider whose configuration encrypts, its key unescrowed = %v, want ErrNotEscrowed", err)
+		p, _ := r.open(t, configOf(a, nil), nil)
+		_, _, err := p.WrapSalvageKey(ctx, make([]byte, 32))
+		if tc.refuse && !errors.Is(err, keys.ErrNotEscrowed) {
+			t.Errorf("%s: WrapSalvageKey of a fresh provider, its key unescrowed = %v, want ErrNotEscrowed", tc.name, err)
+		}
+		if !tc.refuse && err != nil {
+			t.Errorf("%s: WrapSalvageKey of a fresh provider, its key unescrowed = %v, want the wrap made", tc.name, err)
+		}
+	}
+}
+
+// A record naming a master key no held key file holds, found destroyed on
+// cue: New opens without reading it, nothing is marked at open or at a
+// period, Status names it unavailable and never destroyed, and no rotation is
+// reported for it. A check that reads, marks or asks to rotate another
+// custody's key, or one that leaves it out of Status, fails here.
+func TestAnUnownedMasterKeyIsReportedNotRead(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	a, c := newMasterKey(t), newMasterKey(t)
+	r := newCheckRig(keystest.NewRecords())
+	other, _ := r.open(t, configOf(c, nil, c.pass), nil)
+	ns := entity.NewNamespaceID()
+	r.create(t, other, ns, true)
+	before := loadRows(t, r.records, ns)
+	r.takeRotations()
+
+	destroyedC := func(cue *onCue) { cue.answer(c.id, keys.ErrMaterialDestroyed) }
+	p, _ := r.open(t, configOf(a, nil, a.pass), destroyedC)
+	g := r.run(t, p)
+	g.period()
+
+	if got := loadRows(t, r.records, ns); !sameRows(got, before) {
+		t.Error("records under a master key no held file holds were rewritten")
+	}
+	st := p.Status()
+	if !sameIDs(st.MasterKeysUnavailable, c.id) {
+		t.Errorf("Status().MasterKeysUnavailable = %x, want the unowned C %x", st.MasterKeysUnavailable, c.id)
+	}
+	if len(st.MasterKeysDestroyed) != 0 {
+		t.Errorf("Status().MasterKeysDestroyed = %x, want none", st.MasterKeysDestroyed)
+	}
+	if got := r.takeRotations(); len(got) != 0 {
+		t.Errorf("rotations reported for records under an unowned master key = %x, want none", got)
+	}
+}
+
+// A master key read destroyed once, its marking cut in one namespace by the
+// store, then answered not found, unavailable, as a server that purged it
+// answers: the next period completes the marking all the same, and Status
+// names the key destroyed, and not also unavailable. A marking that stops
+// once the key stops reading destroyed fails here.
+func TestDestroyedIsFinalForAMarking(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	db := kvtest.NewFaultKV(openBadger(t, t.TempDir()))
+	if err := metadata.Init(ctx, db, uuid.New()); err != nil {
+		t.Fatalf("metadata.Init: %v", err)
+	}
+	r := newCheckRig(storeOver(t, db))
+	a, b := newMasterKey(t), newMasterKey(t)
+	creator, _ := r.open(t, configOf(a, nil, a.pass), nil)
+	nss := []entity.NamespaceID{entity.NewNamespaceID(), entity.NewNamespaceID()}
+	slices.SortFunc(nss, func(x, y entity.NamespaceID) int { return bytes.Compare(x[:], y[:]) })
+	for _, ns := range nss {
+		r.create(t, creator, ns, true)
+	}
+	p, cue := r.open(t, configOf(b, []masterKey{a}, a.pass, b.pass), nil)
+	before := make(map[entity.NamespaceID][]Row)
+	for _, ns := range nss {
+		rewrapUnder(t, p, ns, kindExportKey)
+		before[ns] = loadRows(t, r.records, ns)
+	}
+	g := r.run(t, p)
+
+	fault, err := sim.NewSchedule(0, nil, sim.Rule{Op: kvtest.OpSet, Key: "NS‖" + hex.EncodeToString(nss[1][:]) + "*", Action: sim.FaultAction{Err: errCommit}})
+	if err != nil {
+		t.Fatalf("the commit fault: %v", err)
+	}
+	db.SetFault(fault)
+	cue.answer(a.id, keys.ErrMaterialDestroyed)
+	g.period()
+	db.SetFault(nil)
+	if got := p.Status().MasterKeysDestroyed; len(got) != 0 {
+		t.Fatalf("control: Status().MasterKeysDestroyed with the marking cut = %x, want none", got)
+	}
+
+	cue.answer(a.id, fmt.Errorf("injected: Item Not Found: %w", keys.ErrMaterialUnavailable))
+	g.period()
+	for _, ns := range nss {
+		checkMarks(t, r.records, ns, a.id, before[ns])
+		if err := pinErr(t, p, ns); !isOnly(err, keys.ErrMaterialDestroyed) {
+			t.Errorf("Pin of namespace %s after the marking completed = %v, want ErrMaterialDestroyed", ns, err)
+		}
+	}
+	st := p.Status()
+	if !sameIDs(st.MasterKeysDestroyed, a.id) {
+		t.Errorf("Status().MasterKeysDestroyed after the key read not found = %x, want A %x", st.MasterKeysDestroyed, a.id)
+	}
+	if slices.ContainsFunc(st.MasterKeysUnavailable, func(id []byte) bool { return bytes.Equal(id, a.id[:]) }) {
+		t.Errorf("Status().MasterKeysUnavailable = %x names A %x, destroyed", st.MasterKeysUnavailable, a.id)
 	}
 }
