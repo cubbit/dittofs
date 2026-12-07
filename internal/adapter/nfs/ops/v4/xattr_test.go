@@ -11,10 +11,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
-	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsharness"
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
@@ -611,27 +609,19 @@ func TestEachXattrOperationMakesOneCall(t *testing.T) {
 // members run (RFC 21 section 2.3).
 func TestAnUnclampedListxattrsRefusesTheCompound(t *testing.T) {
 	n := budgetNode(t)
+	id := n.session(t, fore(wire.MaxRecord, 0, 8))
 	// compound answers the reply's status and its count of results.
 	compound := func(getattrs int) (uint32, uint32) {
-		ops := [][]byte{words(codePutRootFH), append(words(codeListXattrs), listxattrsOf(0, 1<<20)...)}
+		// Each attempt is the slot's first: a SEQUENCE refused REP_TOO_BIG
+		// leaves the slot as it was, so its retry carries sequence ID 1 again.
+		c := newLoopCompound(t, 2).sessioned(&loopSession{id: id}).op(codePutRootFH).
+			raw(codeListXattrs, listxattrsOf(0, 1<<20))
 		for range getattrs {
-			ops = append(ops, append(words(codeGetAttr), bitmap(bitOwner, bitOwnerGroup)...))
+			c.raw(codeGetAttr, bitmap(bitOwner, bitOwnerGroup))
 		}
-		body := words(0, 2, uint32(len(ops))) // an empty tag, minor version 2
-		for _, op := range ops {
-			body = append(body, op...)
-		}
-		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-		defer cancel()
-		rep, err := n.c.Do(ctx, nfsclient.Call{Prog: 100003, Vers: 4, Proc: 1, Cred: nfsclient.AuthSys(100, 100), Args: body})
-		if err != nil {
-			t.Fatal(err)
-		}
-		const countAt = 4 + 4 // the status, then the empty tag's length
-		if len(rep.Body) < countAt+4 {
-			t.Fatalf("a reply of %d bytes: %x", len(rep.Body), rep.Body)
-		}
-		return binary.BigEndian.Uint32(rep.Body), binary.BigEndian.Uint32(rep.Body[countAt:])
+		r := c.do(n.c)
+
+		return r.status, uint32(len(r.results))
 	}
 	// Four owner strings' bounds pass the 4 KiB the cap leaves past 1 MiB.
 	if status, results := compound(4); status != statusRepTooBig || results != 0 {

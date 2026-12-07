@@ -212,6 +212,9 @@ func (h *Handlers) lock(ctx context.Context, r *core.Request, a lockArgs) (lockR
 		return lockRes{}, err
 	}
 	req, err := lockReq(r.Version, r.Call.Client, &a)
+	if err == nil {
+		err = h.reclaimGrace(r, req.Reclaim)
+	}
 	if err != nil {
 		if r.Version < from41.First {
 			err = h.refuseRef40(ctx, r.Call, ref, vfs.Seqs{Owner: a.seqid()}, err)

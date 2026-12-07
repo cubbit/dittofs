@@ -271,6 +271,26 @@ func CompoundOps(args []byte) (n uint32, ok bool) {
 	return r.u32()
 }
 
+// CompoundFirstOp reads the code of a COMPOUND's first operation from args, as
+// CompoundPrefix reads them; ok is false for a COMPOUND naming no operation,
+// and as Call.FirstOp's ok is.
+func CompoundFirstOp(args []byte) (op uint32, ok bool) {
+	r := reader{b: args}
+	if _, _, err := r.opaque(); err != nil {
+		return 0, false
+	}
+
+	if _, ok := r.u32(); !ok {
+		return 0, false
+	}
+
+	if n, ok := r.u32(); !ok || n == 0 {
+		return 0, false
+	}
+
+	return r.u32()
+}
+
 // PutReplyVerifier puts verf, under flavour, in place of the empty AUTH_NONE
 // verifier AppendAccepted wrote in reply, shifting what follows it, and
 // returns the reply. It grows reply within its capacity and fails where the

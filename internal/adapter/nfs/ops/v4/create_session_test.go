@@ -29,7 +29,7 @@ const (
 	statusStaleClient   = 10022
 	statusSeqMisordered = 10063
 	flagConnBackChan    = 2
-	flagPersist         = 1
+	flagPersistTest     = 1
 	offSession          = 8  // csr_sessionid, 16 bytes
 	offSeqOut           = 24 // csr_sequence
 	offFlagsOut         = 28
@@ -42,6 +42,8 @@ const (
 	slotBytes           = 256
 	oneSlot             = slotBytes + 8<<10
 	sequenceReply       = 80 // a lone SEQUENCE reply, summed from the XDR
+	sequenceRequest     = 88 // a lone SEQUENCE request with its AUTH_NONE RPC header
+	callbackRequest     = 92 // a lone CB_SEQUENCE request with its AUTH_NONE RPC header
 )
 
 // chanArgs is channel_attrs4 with no header padding and no RDMA.
@@ -276,7 +278,7 @@ func TestCreateSessionGrantsTheLesser(t *testing.T) {
 	cl, seq := n.propose(t, plain(rn), "c1")
 
 	a := plainAsk(cl, seq)
-	a.flags = flagPersist
+	a.flags = flagPersistTest
 	a.fore = chanArgs(4096, 8192, 100, 1, 1)
 
 	got := n.create(t, plain(rn), a, builds)
@@ -859,10 +861,34 @@ func TestCreateSessionTooSmall(t *testing.T) {
 
 	a.fore = chanArgs(4096, sequenceReply-1, 0, 1, 1)
 	wantStatus(t, n.create(t, plain(rn), a, refuse), statusTooSmall)
+
+	// A fore channel that cannot carry a lone SEQUENCE's request, or a back
+	// channel that cannot carry a lone CB_SEQUENCE, could never be used.
+	a.fore = chanArgs(sequenceRequest-1, 4096, 0, 1, 1)
+	wantStatus(t, n.create(t, plain(rn), a, refuse), statusTooSmall)
+
+	a.fore = chanArgs(4096, 4096, 0, 1, 1)
+	a.back = chanArgs(callbackRequest-1, 4096, 0, 2, 1)
+	wantStatus(t, n.create(t, plain(rn), a, refuse), statusTooSmall)
 	n.sawOps(t)
 
 	a.fore = chanArgs(4096, sequenceReply, 0, 1, 1)
+	a.back = chanArgs(4096, 4096, 0, 2, 1)
 	wantCreated(t, n.create(t, plain(rn), a, builds))
+}
+
+// A CREATE_SESSION with a flag bit RFC 8881 does not define is NFS4ERR_INVAL,
+// with nothing written (RFC 8881 section 18.36.3).
+func TestCreateSessionRefusesAnUndefinedFlag(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	n := newNode(t, rn, 7)
+	cl := n.confirmed(t, plain(rn), "c1", 5)
+
+	a := plainAsk(cl, 6)
+	a.flags = 0x8 // no CREATE_SESSION4_FLAG names it
+
+	wantStatus(t, n.create(t, plain(rn), a, refuse), statusInval)
+	n.sawOps(t)
 }
 
 // A record an NFSv4.0 client confirmed, or a proposal SETCLIENTID made, is

@@ -91,6 +91,11 @@ type gssHeader struct {
 	ops   uint32
 	opsOK bool
 
+	// first is the COMPOUND's first operation code, read from args as ops is;
+	// firstOK as Call.FirstOp's ok.
+	first   uint32
+	firstOK bool
+
 	// ctx is the context the header checksum proved, and g its gss.Context,
 	// held here so the reply is signed under it though another call deletes
 	// the context meanwhile. Both nil for a call nothing proved: an INIT, a
@@ -249,6 +254,7 @@ func (g *gssStage) Unwrap(h core.Header, _ *resources.Buf, _ core.Header) (core.
 		gh.tag, gh.minor, gh.compound = wire.CompoundPrefix(gh.args)
 		gh.seqArgs, gh.seqArgsOK = wire.CompoundSequence(gh.args)
 		gh.ops, gh.opsOK = wire.CompoundOps(gh.args)
+		gh.first, gh.firstOK = wire.CompoundFirstOp(gh.args)
 	}
 	return gh, nil
 }

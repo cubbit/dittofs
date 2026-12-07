@@ -30,7 +30,8 @@ const pendingCost int64 = 1 << 10
 // together name one proposal: the NFSv4.0 confirm compares its verifier with
 // it, and a confirm's Drop of its proposal checks it, so a later proposal under
 // the same client ID is kept. An NFSv4.1 confirm is checked through the
-// record's stored sequence ID, which Confirm's low 32 bits made.
+// record's stored sequence ID, which EXCHANGE_ID wrote one below the first
+// csa_sequence it answered.
 type Pending struct {
 	Proposal vfs.Proposal // handed to Connect only
 	Minor    uint32

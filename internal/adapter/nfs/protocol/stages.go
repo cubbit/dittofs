@@ -440,6 +440,35 @@ func (s *stage) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.R
 	if compound && !s.served.minor(core.Version(minor)) {
 		return table, nil, core.ErrVersion
 	}
+	// The first operation as the arguments carry it, which a call under
+	// RPCSEC_GSS has only in the clear form its stage unwrapped.
+	first, firstOK := c.FirstOp()
+	count, countOK := c.Ops()
+	if gh != nil {
+		first, firstOK = gh.first, gh.firstOK
+		count, countOK = gh.ops, gh.opsOK
+	}
+	// decision: a COMPOUND of minor version 1 or above whose first operation
+	// is one the table serves here but is not SEQUENCE, BIND_CONN_TO_SESSION,
+	// EXCHANGE_ID, CREATE_SESSION, DESTROY_SESSION or DESTROY_CLIENTID (which
+	// section 18.50.3 lets begin a COMPOUND alone, though section 18.46.3's
+	// list omits it) is refused whole NFS4ERR_OP_NOT_IN_SESSION, before any
+	// member decodes (RFC 8881 section 18.46.3). An operation the table does
+	// not serve at this minor version, or OP_ILLEGAL, is left to its member,
+	// which answers NFS4ERR_OP_ILLEGAL or refuses it at its own operation
+	// (RFC 8881 section 18.52.3).
+	if compound && firstRefusedWithoutASession(table, core.Version(minor), first, firstOK) {
+		return table, nil, core.ErrNoSession
+	}
+	// decision: CREATE_SESSION that neither follows a SEQUENCE nor is the only
+	// operation is refused whole NFS4ERR_NOT_ONLY_OP (RFC 8881 section
+	// 18.36.3); a compound starting with SEQUENCE may carry it beside others,
+	// a retry of one sent inside a session. Overturned if a client is seen
+	// needing the status on the member with the operations before it in the
+	// reply.
+	if compound && firstAloneOnly(first, firstOK, count, countOK, wire.OpCreateSession) {
+		return table, nil, ErrNotOnlyOp
+	}
 	// The probe is not a served call: the first routed call ends the
 	// deadline of a connection that never upgraded, and an upgraded one is
 	// established at core's own handoff, where this idempotent call lands
@@ -503,6 +532,41 @@ func (s *stage) routeControl(gh *gssHeader) (*core.OpTable, *core.Request, error
 	r := &core.Request{Level: core.NeedsNothing, Conn: s.conn, State: gh, Protocol: callProtocol(c.Program(), c.Version())}
 	r.Call = vfs.Call{Identity: vfs.Identity{Proof: vfs.ProofNone, Protection: vfs.ProtectionNone, Client: addr}}
 	return s.control, r, nil
+}
+
+// firstRefusedWithoutASession reports whether op, the first operation of a
+// COMPOUND and read from it, is one the table serves at v other than the
+// operations RFC 8881 section 18.46.3 lets begin a COMPOUND without a
+// SEQUENCE.
+func firstRefusedWithoutASession(t *core.OpTable, v core.Version, op uint32, ok bool) bool {
+	if v < 1 || !ok {
+		return false
+	}
+
+	switch op {
+	case wire.OpSequence, wire.OpBindConnToSession, wire.OpExchangeID,
+		wire.OpCreateSession, wire.OpDestroySession, wire.OpDestroyClientID, wire.OpIllegal:
+		return false
+	}
+
+	compound := t.Ops[wire.ProcCompound]
+	if compound == nil || compound.Members == nil {
+		return false
+	}
+
+	row := compound.Members.Ops[op]
+	if row == nil {
+		return false
+	}
+
+	return v >= row.Versions.First && v <= row.Versions.Last
+}
+
+// firstAloneOnly reports whether op, the COMPOUND's first operation, is code
+// and the COMPOUND carries more than one operation, so code cannot have the
+// SEQUENCE that would let it share a COMPOUND.
+func firstAloneOnly(op uint32, ok bool, n uint32, nOK bool, code uint32) bool {
+	return ok && op == code && nOK && n > 1
 }
 
 // compoundLevel is the level a COMPOUND of minor version minor starts at: an

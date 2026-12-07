@@ -240,6 +240,23 @@ func openResolve(r *core.Request, a *openArgs) error {
 	return nil
 }
 
+// reclaimGrace refuses a non-reclaim request from a sessioned client that has
+// not sent the global RECLAIM_COMPLETE of its client ID: NFS4ERR_GRACE, as
+// RFC 8881 section 18.51.3 requires before the client takes new state, whether
+// or not a shard is in grace. A reclaim, and every NFSv4.0 call, which has no
+// RECLAIM_COMPLETE, passes.
+func (h *Handlers) reclaimGrace(r *core.Request, reclaim bool) error {
+	if reclaim || r.Version < from41.First || h.Sessions == nil {
+		return nil
+	}
+
+	if sess := h.Sessions.ByRef(r.Call.Client, r.Call.Session); sess != nil && !sess.Reclaimed() {
+		return vfs.ErrGrace
+	}
+
+	return nil
+}
+
 // open answers OPEN with one Open of the file its claim names, for its open
 // owner, creating it as its createhow4 asks, its createattrs translated by
 // createAttrs, then makes the file and the open's stateid current. Over
@@ -268,6 +285,9 @@ func (h *Handlers) open(ctx context.Context, r *core.Request, a openArgs) (openR
 	}
 	req, err := openRequest(r.Version, cur, a)
 	set := a.How.createattrs() // the createattrs the reply answers as set
+	if err == nil {
+		err = h.reclaimGrace(r, req.Reclaim)
+	}
 	if err == nil && set != nil {
 		// decision: a size in createattrs is neither translated nor
 		// answered as set by the create. A create makes an empty file, the
