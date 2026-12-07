@@ -339,6 +339,21 @@ jobs:
         id: build
         run: go build -o "$RUNNER_TEMP/dt" ./cmd/dt
 
+      # The operator's tools, which its make targets go install from source
+      # into its bin: controller-gen, setup-envtest and golangci-lint. Built
+      # afresh, each downloads its whole module graph and checks it against
+      # the checksum database, and one dropped stream from either fails the
+      # cell. The key holds the versions they are built at: the Makefile pins
+      # them, setup-envtest's follows controller-runtime in go.mod, and the Go
+      # release, since golangci-lint refuses code for a newer Go than its own.
+      - name: Restore the operator's tools
+        id: operator-tools
+        if: matrix.suite == 'operator'
+        uses: actions/cache/restore@v6
+        with:
+          path: k8s/dittofs-operator/bin
+          key: operator-tools-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('k8s/dittofs-operator/Makefile', 'k8s/dittofs-operator/go.mod') }}
+
       # The operator's tests run envtest's binaries, which setup-envtest would
       # download from a release without a token. With ENVTEST_USE_ENV set and
       # the three binaries in KUBEBUILDER_ASSETS, it returns that path and goes
@@ -404,6 +419,16 @@ jobs:
         with:
           path: ${{ steps.go.outputs.path }}
           key: ${{ steps.go.outputs.key }}
+
+      # On a push only, as the Go caches, and only after the cell passed, so
+      # every tool it installs is in the entry: one is saved once per key and
+      # never updated.
+      - name: Save the operator's tools
+        if: matrix.suite == 'operator' && github.event_name == 'push' && steps.operator-tools.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: k8s/dittofs-operator/bin
+          key: ${{ steps.operator-tools.outputs.cache-primary-key }}
 
   # Reported and annotated like the blocking cells, and a failed one shows as
   # failed on the pull request, but gate doesn't wait for it, and it doesn't
