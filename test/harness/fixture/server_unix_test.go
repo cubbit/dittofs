@@ -91,11 +91,18 @@ func TestServer(t *testing.T) {
 	// The namespace and its remote store are created through the API, so
 	// each holds the settings its section requires.
 	ns, err := s.client.Namespaces().Get(ctx, s.Namespace())
-	if err != nil || string(ns.Spec.Settings["remote.prefix"]) != `"dt/"` {
-		t.Fatalf("namespace %s: prefix %s (%v), want it read through the API with the prefix dt/", s.Namespace(), ns.Spec.Settings["remote.prefix"], err)
+	if err != nil {
+		t.Fatalf("reading the namespace %s through the API: %v", s.Namespace(), err)
 	}
-	if st, err := s.client.Stores().Get(ctx, ns.Spec.Store); err != nil || st.Spec.Credential == nil || string(st.Spec.Settings["remote.endpoint"]) != `"https://store.invalid"` {
-		t.Errorf("remote store %s: endpoint %s, credential %v (%v), want https://store.invalid and a credential", ns.Spec.Store, st.Spec.Settings["remote.endpoint"], st.Spec.Credential, err)
+	if got := string(ns.Spec.Settings["remote.prefix"]); got != `"dt/"` {
+		t.Errorf("namespace %s: prefix %s, want \"dt/\"", s.Namespace(), got)
+	}
+	st, err := s.client.Stores().Get(ctx, ns.Spec.Store)
+	if err != nil {
+		t.Fatalf("reading the remote store %s through the API: %v", ns.Spec.Store, err)
+	}
+	if got := string(st.Spec.Settings["remote.endpoint"]); got != `"https://store.invalid"` || st.Spec.Credential == nil || st.Spec.Credential.Ref == "" {
+		t.Errorf("remote store %s: endpoint %s, credential %+v, want \"https://store.invalid\" and a credential reference", ns.Spec.Store, got, st.Spec.Credential)
 	}
 
 	// RFC 29 §4.2: no user's grant on the default share; everyone reads it,

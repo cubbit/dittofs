@@ -762,8 +762,8 @@ func applied(st apiv1.ShareStatus) bool {
 // answered, but the old share stays removing, with its grants, and the new
 // one is created on the same namespace, which races that deletion once the
 // share holds files. A fixture must therefore serve no files through a reset
-// share until a share's deletion ends, and each reset then gets a namespace
-// of its own, through the API, as addNamespace makes the first.
+// share until a share's deletion ends; once one does, each reset gets a
+// namespace of its own, as addNamespace makes one.
 func (s *Server) Reset(ctx context.Context, name string) error {
 	id, ok := s.shareIDs[name]
 	if !ok {

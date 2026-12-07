@@ -190,7 +190,9 @@ it, in the part this epic owns.
   remote-store and namespace writes until X3 hands in the settings table (E4's D4). So until then
   the fixture, and T7.3's rows that create a share, write the namespace, its remote store and the
   adapters' settings through the metadata store before `dfs start`, and T7.5 moves them onto the
-  API. A `decision:` marker at the seeding names X3 as its end.
+  API. A `decision:` marker at the seeding names X3 as its end. As built, dt's fixture now
+  creates its remote store and namespace through the API, and that marker is gone; T7.3's rows
+  still seed through the store (T7.5's notes).
 - **D4, `§7 CLI` runs E6's suite from a child.** A `dfsctl` child, its `HOME` and `XDG_*` directories
   empty, runs every row of E6's `clisuite` against an in-process node: the harness-only rows too,
   since the test, not the child, writes through the store and advances the clock. Each noun runs
