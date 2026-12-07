@@ -358,12 +358,13 @@ Every obligation the sources place on this epic, numbered so that subtasks and t
   commit, with the bucket's object as the resource prepared (from memory); RFC 16 §4.2's row for
   the claim in "the transaction that decides the put" (checked).
 
-- **D5, a re-wrap, a destroy marking and the check at open walk every namespace.**
-  `RotateMasterKey` and the marking call `Namespaces` on the provider's own store and run the
-  writer per namespace, changing
-  only the records whose stored wrap names the master key in question; the check at open loads
-  every namespace once to learn every master key a record names (D7). A `ponytail:` at the walk
-  names its ceiling, one `Load` per namespace of the configuration per open, rotation, destroy or
+- **D5, a re-wrap and the check at open walk every namespace.**
+  `RotateMasterKey` calls `Namespaces` on the provider's own store and runs the
+  writer per namespace, changing only the records whose stored wrap names the master key in
+  question; the check at open loads every namespace once to learn every master key a record names
+  (D7), and the marking takes the namespaces naming its key from that index, kept by every load
+  and commit since, since one provider serves one configuration (D12). A `ponytail:` at the walk
+  names its ceiling, one `Load` per namespace of the configuration per open, rotation or
   `Reconfigure` that swaps the key file,
   and the upgrade, an index of records by master key ID, when an open or a rotation over the
   namespaces shows the walk in a profile. Prior art: none found.
