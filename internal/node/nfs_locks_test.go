@@ -55,9 +55,9 @@ const (
 
 // The fixed widths the OPEN and lock results are read with.
 const (
-	sidWidth    = 16 // a stateid4 and a session ID
-	openInfoW   = 20 // change_info4: a bool and two hypers
-	nlmRangeLen = 10 // the byte range every lock row asks
+	stateidW    = xdrWord + stateOtherW // a stateid4: its seqid and other
+	openInfoW   = 20                    // change_info4: a bool and two hypers
+	nlmRangeLen = 10                    // the byte range every lock row asks
 )
 
 // msgCall is an ONC RPC record's CALL message type (RFC 5531 section 9),
@@ -135,7 +135,7 @@ func newPeer(t *testing.T, addr netip.AddrPort, owner string, back bool) *peer {
 	if st != nfsOK {
 		t.Fatalf("CREATE_SESSION of %s: status %d, want NFS4_OK", owner, st)
 	}
-	sid, err := r.Fixed(sidWidth)
+	sid, err := r.Fixed(sessionIDW)
 	if err != nil {
 		t.Fatalf("CREATE_SESSION of %s: the session ID: %v", owner, err)
 	}
@@ -301,7 +301,7 @@ func openFH(clientID uint64, owner string, access, want uint32) []byte {
 func openResult(t *testing.T, r *nfswire.Reader, what string) (open, deleg []byte, typ uint32) {
 	t.Helper()
 	var err error
-	if open, err = r.Fixed(sidWidth); err != nil {
+	if open, err = r.Fixed(stateidW); err != nil {
 		t.Fatalf("%s: the open stateid: %v", what, err)
 	}
 	if _, err := r.Fixed(openInfoW); err != nil {
@@ -322,7 +322,7 @@ func openResult(t *testing.T, r *nfswire.Reader, what string) (open, deleg []byt
 	}
 	switch typ {
 	case openDelegRead, openDelegWrite:
-		if deleg, err = r.Fixed(sidWidth); err != nil {
+		if deleg, err = r.Fixed(stateidW); err != nil {
 			t.Fatalf("%s: the delegation stateid: %v", what, err)
 		}
 	}
@@ -370,7 +370,7 @@ func lockU(typ uint32, sid []byte, off, n uint64) []byte {
 // stateidOf is a lock result's lock stateid.
 func stateidOf(t *testing.T, r *nfswire.Reader, what string) []byte {
 	t.Helper()
-	sid, err := r.Fixed(sidWidth)
+	sid, err := r.Fixed(stateidW)
 	if err != nil {
 		t.Fatalf("%s: the lock stateid: %v", what, err)
 	}
@@ -379,7 +379,7 @@ func stateidOf(t *testing.T, r *nfswire.Reader, what string) []byte {
 
 // recallNames reports whether r names the delegation stateid sid.
 func recallNames(r cb.RecallArgs, sid []byte) bool {
-	return len(sid) == sidWidth && r.Stateid.Seqid == binary.BigEndian.Uint32(sid) &&
+	return len(sid) == stateidW && r.Stateid.Seqid == binary.BigEndian.Uint32(sid) &&
 		bytes.Equal(r.Stateid.Other[:], sid[xdrWord:])
 }
 
@@ -457,6 +457,10 @@ func TestNFSLockRecallAWriteDelegationIsRecalledBeforeTheLockIsDecided(t *testin
 		t.Fatalf("B's blocking NLM LOCK over A's lock answered %d, want NLM4_BLOCKED", got)
 	}
 
+	if got := calls(hb, nfsclient.ServiceNLM, wire.ProgNLM, nlmProcGrant); len(got) != 0 {
+		t.Fatalf("GRANTED sent %d times before A unlocked, want none", len(got))
+	}
+
 	// A unlocks: the waiting host is sent NLMPROC4_GRANTED.
 	if st, _ := a.do(t, "A's LOCKU", putFH(fh), lockU(lockWriteLT, aLock, 0, nlmRangeLen)); st != nfsOK {
 		t.Fatalf("A's LOCKU: status %d, want NFS4_OK", st)
@@ -517,12 +521,12 @@ func TestNFSLockRecallAReadDelegationIsRecalledBeforeALockIsGranted(t *testing.T
 	if st, _ := result4(t, replyOf(t, ch, "B's LOCK during the recall"), "B's LOCK during the recall"); st != nfs4Delay {
 		t.Fatalf("B's NFSv4 LOCK during the recall: status %d, want NFS4ERR_DELAY, never NFS4ERR_DENIED", st)
 	}
-	if len(a.recalls) != 1 {
-		t.Fatalf("A was sent %d CB_RECALL, want one", len(a.recalls))
-	}
-
 	if st, _ := a.do(t, "A's DELEGRETURN", putFH(fh), delegReturn(aDeleg)); st != nfsOK {
 		t.Fatalf("A's DELEGRETURN: status %d, want NFS4_OK", st)
+	}
+	// A's round trip read and answered every callback queued before its reply.
+	if len(a.recalls) != 1 {
+		t.Fatalf("A was sent %d CB_RECALL, want one", len(a.recalls))
 	}
 	st, r = b.do(t, "B's LOCK once the delegation is returned", putFH(fh), lockNew(lockWriteLT, 0, nlmRangeLen, bOpen, b.clientID, "lb"))
 	if st != nfsOK {
@@ -585,13 +589,17 @@ func TestNFSLockRecallWaitsWhileTheHolderDelaysItsDelegReturn(t *testing.T) {
 	if got := bNLM.lock(t, nlmRecallRange(fh), true, false); got != nlmStatBlocked {
 		t.Fatalf("B's blocking NLM LOCK while A delays answered %d, want NLM4_BLOCKED", got)
 	}
-	if len(a.recalls) != 1 {
-		t.Fatalf("A was sent %d CB_RECALL while it delayed, want one", len(a.recalls))
+	if got := calls(hb, nfsclient.ServiceNLM, wire.ProgNLM, nlmProcGrant); len(got) != 0 {
+		t.Fatalf("GRANTED sent %d times before A returned the delegation, want none", len(got))
 	}
 
 	// A returns: the waiting host is granted.
 	if st, _ := a.do(t, "A's DELEGRETURN", putFH(fh), delegReturn(aDeleg)); st != nfsOK {
 		t.Fatalf("A's DELEGRETURN: status %d, want NFS4_OK", st)
+	}
+	// A's round trip read and answered every callback queued before its reply.
+	if len(a.recalls) != 1 {
+		t.Fatalf("A was sent %d CB_RECALL while it delayed, want one", len(a.recalls))
 	}
 	if err := hb.Until(gssWithin(t), func() bool {
 		return len(calls(hb, nfsclient.ServiceNLM, wire.ProgNLM, nlmProcGrant)) > 0
@@ -605,6 +613,7 @@ func TestNFSLockRecallWaitsWhileTheHolderDelaysItsDelegReturn(t *testing.T) {
 // is dropped under, since MOUNT has no retry status.
 const (
 	procMntNull = 0
+	mnt3OK      = 0 // MNT3_OK
 )
 
 // entryNode is a node serving NFS on loopback, its API authenticated as an
@@ -628,9 +637,12 @@ type entryNode struct {
 	resumedKey  string
 }
 
-// signingKey is the API's signing key, fixed so a write carrying an
+// entrySigningKey is the API's signing key, fixed so a write carrying an
 // Idempotency-Key is served.
-func entrySigningKey(context.Context) ([]byte, error) { return make([]byte, 32), nil }
+func entrySigningKey(context.Context) ([]byte, error) { return make([]byte, entryKeyLen), nil }
+
+// entryKeyLen is the fixed signing key's length, the API's HS256 key length.
+const entryKeyLen = 32
 
 // newEntryNode starts the node, creates the two shares and their files, opens
 // each file over NFSv4.1, then quiesces /frozen through the API and restricts
@@ -772,11 +784,15 @@ func refusedGetattr(t *testing.T, p *peer, fh []byte, want uint32, what string) 
 
 // getattr4args is GETATTR4args of FATTR4_SIZE: a bitmap4 of one word,
 // attribute 4 (RFC 8881 section 18.7.1).
+// fattr4Size is FATTR4_SIZE's bit in the attribute bitmap (RFC 8881
+// section 5.8.1.4).
+const fattr4Size = 4
+
 func getattr4args() []byte {
 	var w nfswire.Writer
 	w.Uint32(op4GetAttr)
 	w.Uint32(1)
-	w.Uint32(1 << 4)
+	w.Uint32(1 << fattr4Size)
 	return w.Bytes()
 }
 
@@ -809,10 +825,11 @@ func lockOnlyAnOpen(t *testing.T, p *peer, fh, open []byte, clientID uint64, wha
 // mountMNT sends MNT of path over the v3 client and answers its mountstat3.
 func mountMNT(t *testing.T, c *nfsclient.Client, path, what string) uint32 {
 	t.Helper()
-	rep, err := c.Do(gssWithin(t), nfsclient.Call{Prog: progMount, Vers: 3, Proc: procMnt,
+	xid := xids.Add(1)
+	rep, err := c.Do(gssWithin(t), nfsclient.Call{XID: &xid, Prog: progMount, Vers: 3, Proc: procMnt,
 		Cred: nfsclient.AuthSys(0, 0), Args: xdrOpaque([]byte(path))})
-	if err != nil || rep.Denied || rep.Stat != 0 || len(rep.Body) < xdrWord {
-		t.Fatalf("%s = %+v, %v; want an accepted reply carrying a mountstat3", what, rep, err)
+	if err != nil || rep.XID != xid || rep.Denied || rep.Stat != 0 || len(rep.Body) < xdrWord {
+		t.Fatalf("%s = %+v, %v; want an accepted reply to call %d carrying a mountstat3", what, rep, err, xid)
 	}
 	return binary.BigEndian.Uint32(rep.Body)
 }
@@ -942,7 +959,7 @@ func TestShareEntryMNTIsRefused(t *testing.T) {
 
 	n.restore(t)
 	for _, path := range []string{n.frozen.Path, n.closed.Path} {
-		if got := mountMNT(t, n.v3, path, "MNT of "+path+" once admitted"); got != nfsOK {
+		if got := mountMNT(t, n.v3, path, "MNT of "+path+" once admitted"); got != mnt3OK {
 			t.Errorf("MNT of %s once admitted: status %d, want MNT3_OK", path, got)
 		}
 	}
@@ -957,7 +974,7 @@ func TestShareEntryAnNFSv3GetattrOnAPreChangeHandleIsRefused(t *testing.T) {
 	if got := v3Getattr(t, n.v3, n.frozenFH, "NFSv3 GETATTR of /frozen's held handle"); got != nfsJukebox {
 		t.Errorf("NFSv3 GETATTR of /frozen's held handle: status %d, want NFS3ERR_JUKEBOX", got)
 	}
-	if got := v3Getattr(t, n.v3, n.closedFH, "NFSv3 GETATTR of /closed's held handle"); got != mnt3ErrAcces {
+	if got := v3Getattr(t, n.v3, n.closedFH, "NFSv3 GETATTR of /closed's held handle"); got != nfs3ErrAcces {
 		t.Errorf("NFSv3 GETATTR of /closed's held handle: status %d, want NFS3ERR_ACCES", got)
 	}
 
