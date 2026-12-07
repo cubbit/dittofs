@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -18,13 +19,12 @@ type exports struct {
 }
 
 // exportNode is exportnode, its ex_next the list's own link. ex_groups is
-// empty: which clients may mount is admission's to say, not EXPORT's.
+// the share's client rules that admit a mount, each as the client it names;
+// a share with no rule lists none, which a client reads as everyone.
 type exportNode struct {
 	Dir string `xdr:"max=1024"` // dirpath, MNTPATHLEN
 	// decision: a group list is bounded at 1024 names, short of what 64 KiB
-	// holds, so the largest exports stays within MaxWire's 2^31 bytes; only
-	// the scripted client decodes one, since the server sends none.
-	// Overturned if a client needs a longer list decoded.
+	// holds, so the largest exports stays within MaxWire's 2^31 bytes.
 	Groups []groupNode `xdr:"list,max=1024"`
 }
 
@@ -32,6 +32,14 @@ type exportNode struct {
 type groupNode struct {
 	Name string `xdr:"max=255"` // name, MNTNAMLEN
 }
+
+// groupNameMax and groupListMax are groupnode's name length and the group
+// list's length (RFC 1813 Appendix I; the list's bound also keeps the largest
+// EXPORT reply within MaxWire's 2^31 bytes).
+const (
+	groupNameMax = 255
+	groupListMax = 1024
+)
 
 // export answers EXPORT: the shares ListShares lets the caller see, sorted by
 // path in byte order, as the longest prefix of whole entries whose reply fits
@@ -50,15 +58,22 @@ func (h *Handlers) export(ctx context.Context, r *core.Request, _ void) (exports
 		if s.Path == "" || len(s.Path) > 1024 {
 			continue
 		}
-		// Its TRUE, ex_dir's length, path and padding, and an empty ex_groups'
-		// FALSE (RFC 4506 sections 4.11 and 4.19).
+		groups, ok := clientGroups(s.Clients)
+		if !ok {
+			continue
+		}
+		// Its TRUE, ex_dir's length, path and padding, then each group's TRUE
+		// and name, and ex_groups' FALSE (RFC 4506 sections 4.11 and 4.19).
 		size := 4 + 4 + len(s.Path) + (4-len(s.Path)%4)%4 + 4
+		for _, g := range groups {
+			size += 4 + 4 + len(g.Name) + (4-len(g.Name)%4)%4
+		}
 		if n+size > maxListReply {
 			h.logCut(ctx, len(shares)-i)
 			break
 		}
 		n += size
-		res.Nodes = append(res.Nodes, exportNode{Dir: s.Path})
+		res.Nodes = append(res.Nodes, exportNode{Dir: s.Path, Groups: groups})
 	}
 
 	return res, nil
@@ -79,4 +94,34 @@ func (h *Handlers) logCut(ctx context.Context, left int) {
 	if h.Log != nil {
 		h.Log.LogAttrs(ctx, slog.LevelWarn, "EXPORT's list cut to fit its 64 KiB reply", slog.Int("left_out", left))
 	}
+}
+
+// clientGroups is a share's client rules as groupnode names, each rule with
+// an access admitting a mount, a CIDR rule named as its network or, for a
+// single host, its address (knfsd lists an export's clients the same way).
+// It answers false where a rule cannot be listed whole, a name past
+// groupnode's 255 bytes or more than the list's 1024: such a share is left
+// out rather than listed with a group set that claims a client it does not
+// name may not mount.
+func clientGroups(rules []entity.ClientRule) ([]groupNode, bool) {
+	var groups []groupNode
+	for _, r := range rules {
+		if r.Access == entity.AccessNone {
+			continue
+		}
+		var name string
+		if r.Match.CIDR.IsValid() {
+			name = r.Match.CIDR.Addr().String()
+			if bits := r.Match.CIDR.Bits(); bits != r.Match.CIDR.Addr().BitLen() {
+				name = r.Match.CIDR.String()
+			}
+		} else {
+			name = r.Match.Netgroup
+		}
+		if name == "" || len(name) > groupNameMax || len(groups) == groupListMax {
+			return nil, false
+		}
+		groups = append(groups, groupNode{Name: name})
+	}
+	return groups, true
 }

@@ -408,8 +408,9 @@ type ShareInfo struct {
 	Flavors       []AuthFlavor
 	Comment       string
 	Hidden        bool
-	MaximalAccess Access   // the caller's at the share's root, as an open's is: without what only privilege grants unless the call states PrivilegeOnEveryCall
-	SMB           SMBFlags // encrypt, continuously available
+	Clients       []entity.ClientRule // the share's client rules, which MOUNT's EXPORT lists as its groups
+	MaximalAccess Access              // the caller's at the share's root, as an open's is: without what only privilege grants unless the call states PrivilegeOnEveryCall
+	SMB           SMBFlags            // encrypt, continuously available
 }
 
 // FilesystemInfo is what a share reports about itself.
