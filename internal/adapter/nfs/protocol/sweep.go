@@ -230,10 +230,9 @@ func (b *BackChannel) sweepLocked() (silenced bool) {
 			break
 		}
 
-		r.sent = true
-
 		e, p, err := b.placeLocked(idx, []cb.Argop{{Op: cb.OpRecall, Recall: r.args}})
 		if err == nil {
+			r.sent = true
 			e.first = r.first
 			out = append(out, placedCall{
 				idx: idx,
