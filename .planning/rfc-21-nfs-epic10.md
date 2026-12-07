@@ -211,7 +211,7 @@ so that subtasks and tests can cite them.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R28 | When a client is left with no working back channel on a node, for any reason, that node's adapter calls `ChannelDown`: its last bound back-channel connection closed, the session holding it destroyed, the connection re-bound for the fore channel only, or the client silent, every slot of its back channel outstanding past the callback deadline | MUST | RFC 17 §3.2; RFC 21 §3.4; RFC 14 §5.4 (no grant without a working callback path) | T10.6 |
+| R28 | When a client is left with no working back channel on a node, for any reason, that node's adapter calls `ChannelDown`: its last bound back-channel connection closed, the session holding it destroyed, or the client silent, every slot of its back channel outstanding past the callback deadline | MUST | RFC 17 §3.2; RFC 21 §3.4; RFC 14 §5.4 (no grant without a working callback path) | T10.6 |
 | R29 | `ChannelDown` sets the record's `Reach.Down` only while `Reach.Callback` names the calling node, and changes nothing otherwise; it is `StateError` `StaleClient` once the record is released | MUST | RFC 17 §3.1, §3.2 | T10.5 |
 | R30 | A `Connect` that re-registers a back channel clears `Reach.Down` through `Rebind`, on the node that marked it down as on any other, a single node included | MUST | RFC 17 §3.2; RFC 21 §3.4 | T10.5 |
 | R31 | While `Reach.Down` is set, the client's next `SEQUENCE` reply sets `SEQ4_STATUS_CB_PATH_DOWN` | MUST | RFC 21 §3.4, §11.4 | T10.6 |
@@ -474,7 +474,7 @@ internal/vfs/
   data.go                          T10.4  a delegated reference's mode checked before the anonymous authorisation, under Q4
   clients_test.go, locks_test.go   T10.3  the recall's Args indices moved (Q1)
 internal/adapter/nfs/
-  callbacks.go                     T10.3  RecallGrant, RecallAny, Notify, LockWaitOver, Revoked for grants and an administrator's revoke; T10.6  ChannelDown when no working back channel is left, the sweep's silent check and owed ChannelDown (D15)
+  callbacks.go                     T10.3  RecallGrant, RecallAny, Notify, LockWaitOver, Revoked for grants and an administrator's revoke
   delegation_test.go               T10.4, T10.6, T10.7, T10.8  loopback rows
   drain_test.go                    T10.9  the drain against Linux's compounds
   wire/
@@ -485,6 +485,9 @@ internal/adapter/nfs/
     backchannel.go                 T10.2  E8's BackChannel: slots, CB_SEQUENCE, Send, Reply, Keep and the client's lock in Bind
     protocol.go                    T10.2  NewConn's Stages.OnClose unbinding the connection (D14)
     stages.go                      T10.2  Route hands a reply to its connection's back channel
+    pathdown.go                    T10.6  ChannelDown when no working back channel is left (R28)
+    sweep.go                       T10.6  the sweep's silent check and owed ChannelDown (D15)
+    held.go                        T10.6  the held and carried calls (D3)
   ops/
     cb/types.go                    T10.1  generated CB_COMPOUND, CB_SEQUENCE, CB_RECALL, CB_RECALL_ANY
     v4/open_deleg.go               T10.4  the want flags, open_delegation4
@@ -815,13 +818,13 @@ internal/adapter/adaptertest/nfsclient/
 - **Track:** A. **Depends on:** T10.3, T10.4, T10.5, T8.6.
 - **Covers:** R2, R28, R31, R32, R35.
 - **Deliverables:**
-  - `callbacks.go`: when the client is left with no working back channel on this node (R28),
+  - `protocol/pathdown.go`: when the client is left with no working back channel on this node
+    (R28),
     `ChannelDown` for the client under the client's back-channel lock (D14), and the cached
     `ClientStatus` dropped (D5). The causes, each reaching one check after `Unbind`: the last bound
     connection's close, from its `OnClose`; E8's `DESTROY_SESSION` of the session holding it, whose
-    session end this subtask makes `Unbind` each of the session's back-channel connections; E8's
-    `BIND_CONN_TO_SESSION` re-binding a connection for the fore channel only, which `Unbind`s it
-    from the back channel; and a silent back channel, every slot outstanding past the 35 s callback
+    session end this subtask makes `Unbind` each of the session's back-channel connections; and a
+    silent back channel, every slot outstanding past the 35 s callback
     deadline on the server's clock or retired (D3), which the registry's sweep finds whether or not
     another `Send` comes, unbinding the session's connections from the back channel (without
     closing them, and releasing their `Keep`). The sweep also repeats a `ChannelDown` that failed
@@ -847,8 +850,8 @@ internal/adapter/adaptertest/nfsclient/
     the flag, the next `OPEN` is offered a delegation, and its recall arrives on the new connection.
   - With two back-channel connections, closing one changes nothing.
   - The same flag and no delegation after each other cause of R28: `DESTROY_SESSION` of the only
-    session with a back channel, `BIND_CONN_TO_SESSION` re-binding the only back-channel connection
-    as fore channel only, and a client that leaves every recall on its live connection unanswered
+    session with a back channel, and a client that leaves every recall on its live connection
+    unanswered
     past the callback deadline.
   - A `CB_RECALL` answered `NFS4ERR_BAD_STATEID` arrives once more after one sweep period, and not
     a third time; one answered `NFS4_OK` does not arrive again (D3).
@@ -867,8 +870,8 @@ internal/adapter/adaptertest/nfsclient/
   no `ChannelDown` after the `Rebind` in `vfstest.Mutations` (catch a dropped `ChannelDown`, R32, or
   a repeat landing after a re-bind, R35). `vfstest.Mutations` shows one
   `ChannelDown` per close. R28's other causes, each asserted on the next `SEQUENCE`'s
-  `SEQ4_STATUS_CB_PATH_DOWN` and the next `OPEN` offered no delegation: the `DESTROY_SESSION`, the
-  fore-only re-bind, and the silent client, its clock advanced past the callback deadline and one
+  `SEQ4_STATUS_CB_PATH_DOWN` and the next `OPEN` offered no delegation: the `DESTROY_SESSION`
+  and the silent client, its clock advanced past the callback deadline and one
   sweep period with its slots unanswered and no further recall sent (catch a path left up with no working back channel, R28, RFC 14 §5.4).
   The silent client then re-binding the same session with `BIND_CONN_TO_SESSION`: the next
   `SEQUENCE` carries `SEQ4_STATUS_BACKCHANNEL_FAULT` and `SEQ4_STATUS_CB_PATH_DOWN`, the next `OPEN`
@@ -1149,10 +1152,11 @@ What this epic takes from other epics, settled with their documents:
   and T8.9's `BIND_CONN_TO_SESSION` and `BACKCHANNEL_CTL` call; one type, which T10.2 extends rather
   than a second. Those three handlers call `Bind` before their `Connect`, which D14's ordering of
   a path-down before the rebind needs; E8 learns of no connection's close, which T10.2 takes from
-  `Stages.OnClose` (D14). T8.9's `DESTROY_SESSION` ending a session and a `BIND_CONN_TO_SESSION`
-  that re-binds a connection for the fore channel only reach `Unbind` through T10.6, which adds the
-  call where E8's session end does not make it (R28). T8.6's renewal step caching `ClientStatus`
-  once per renewal interval, which T10.6 extends (Q2).
+  `Stages.OnClose` (D14). T8.9's `DESTROY_SESSION` ending a session reaches `Unbind`
+  through T10.6, which adds the call where E8's session end does not make it (R28). A
+  `BIND_CONN_TO_SESSION` that demands the fore channel alone for a connection bound to the back
+  channel is `NFS4ERR_INVAL` and changes nothing (RFC 8881 §18.34.3), so it is no cause of R28.
+  T8.6's renewal step caching `ClientStatus` once per renewal interval, which T10.6 extends (Q2).
 - **E9:** T9.4's `OPEN` passing `OpenRequest.Want` and encoding T10.4's `open_delegation4`; T9.3's
   stateid codec giving a grant-typed stateid's `GrantID` and its `ErrState` (`Revoked`) row by
   cause; T9.9's I/O under a delegation stateid and its `FreeState` on an NFSv4.0 client's behalf;
