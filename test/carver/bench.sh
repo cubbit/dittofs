@@ -1,43 +1,70 @@
 #!/bin/sh
-# One group of the carver's benchmark cell: bench.sh GROUP OUTDIR. The speed group runs RFC 2
-# §9.1's K1 to K3 (BenchmarkNextBoundary and BenchmarkCut, at every Target, each beside BLAKE3
-# alone over the same bytes) in ten passes appended to OUTDIR/speed.txt, for dt's go-bench reader
-# and the ratio checker, then writes OUTDIR/meta.txt. It exits with the first failing pass's
-# status.
+# One group of the carver's benchmark cell: bench.sh GROUP OUTDIR. Each group writes its own file
+# under OUTDIR, for dt's go-bench reader, then OUTDIR/meta.txt.
+#
+# The speed group runs RFC 2 §9.1's K1 to K3 (BenchmarkNextBoundary and BenchmarkCut, at every
+# Target, each beside BLAKE3 alone over the same bytes) in ten passes appended to OUTDIR/speed.txt,
+# for the ratio checker too. It exits with the first failing pass's status.
 #
 # Ten passes, not -count=10: -count runs all ten samples of one sub-benchmark before the next, so
 # the two sides of a ratio would be minutes apart; one pass runs them back to back. -p 1 keeps the
 # two packages' binaries from running at once, and -cpu=1 keeps go test from adding a -N suffix to
 # the names the checker reads. -timeout bounds each test binary of each pass, so it only catches a
 # hung one; the cell's own limit bounds the run.
+#
+# The corpus group runs K4 and K5 (BenchmarkCorpus) once over the pinned corpus at
+# $DITTOFS_CORPUS_DIR into OUTDIR/corpus.txt. The figures are a function of the bytes, so one
+# count is the whole sample. It refuses an unset or missing directory before go test runs, since
+# the benchmark would skip and pass having measured nothing, and fails a run that printed no
+# BenchmarkCorpus line. A missed K4 or K5 target fails go test, and the run is still recorded.
 set -u
 
 group=$1
 out=$2
 
 case $group in
-speed) ;;
+speed | corpus) ;;
 *) echo "bench.sh: unknown group $group" >&2; exit 2 ;;
 esac
 
-mkdir -p "$out" || exit 2
-: > "$out/speed.txt" || exit 2
+if [ "$group" = corpus ] && [ ! -d "${DITTOFS_CORPUS_DIR:-}" ]; then
+	echo "bench.sh: DITTOFS_CORPUS_DIR is unset or names no directory: fill one with go run ./pkg/carver/corpus/fetch <dir>" >&2
+	exit 2
+fi
 
-for i in 1 2 3 4 5 6 7 8 9 10; do
-	echo "bench.sh: pass $i of 10" >&2
-	go test -p 1 -cpu=1 -count=1 -run '^$' -bench '^(BenchmarkNextBoundary|BenchmarkCut)$' -timeout=3m \
-		./pkg/carver/internal/chunker/ ./pkg/carver/carve/ >> "$out/speed.txt" || exit
-done
-cat "$out/speed.txt"
+mkdir -p "$out" || exit 2
+status=0
+
+case $group in
+speed)
+	: > "$out/speed.txt" || exit 2
+	for i in 1 2 3 4 5 6 7 8 9 10; do
+		echo "bench.sh: pass $i of 10" >&2
+		go test -p 1 -cpu=1 -count=1 -run '^$' -bench '^(BenchmarkNextBoundary|BenchmarkCut)$' -timeout=3m \
+			./pkg/carver/internal/chunker/ ./pkg/carver/carve/ >> "$out/speed.txt" || exit
+	done
+	cat "$out/speed.txt"
+	;;
+corpus)
+	go test -cpu=1 -count=1 -benchtime=1x -run '^$' -bench '^BenchmarkCorpus$' -timeout=10m \
+		./pkg/carver/carve/ > "$out/corpus.txt" || status=$?
+	cat "$out/corpus.txt"
+	if ! grep -q '^BenchmarkCorpus/' "$out/corpus.txt"; then
+		echo "bench.sh: no BenchmarkCorpus line in $out/corpus.txt" >&2
+		exit 1
+	fi
+	;;
+esac
 
 # decision: the record is what go test heads its output with (goos, goarch, cpu) and meta.txt:
 # the commit, since a hand run has no dt summary to hold it, the toolchain, the kernel, the
 # memory, the GOMAXPROCS in effect, the CPU, the SIMD extensions lukechampine.com/blake3/guts
 # dispatches on, and that module's version. guts picks AVX-512 (avx512f with avx512vl), else
 # AVX2, else SSE4.1 (sse4_1 with ssse3) on amd64, and runs its NEON assembly on every arm64 CPU.
-# No device, filesystem or mount option is recorded: the inputs are built in memory before the
-# timer starts and nothing measured touches a device. Withdraw that exemption if a carver
-# benchmark ever reads a file.
+# No device, filesystem or mount option is recorded: the speed group's inputs are built in memory
+# before the timer starts and nothing it measures touches a device. The corpus group reads files,
+# but its figures are counts of the bytes read, untimed, which no device changes. Withdraw that
+# exemption if a timed carver benchmark ever reads a file.
 # Any command that fails fails the script, so a run never stands on a partial record.
 (
 	set -e
@@ -81,4 +108,5 @@ cat "$out/speed.txt"
 	*) echo "simd: not recorded on $(uname -m)" ;;
 	esac
 	go list -m lukechampine.com/blake3
-) > "$out/meta.txt"
+) > "$out/meta.txt" || exit
+exit "$status"
