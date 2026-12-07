@@ -106,8 +106,9 @@ func TestConformanceRunsBadgerS3(t *testing.T) {
 // the performance night on a host quiet for it, then every scenario, the long
 // ones in a cell of their own. No scenario runs anywhere else, and no pull
 // request sends a cell there. The night stops itself before dt's limit, which
-// kills it with no cleanup and no post. The journal's small-size bench cell and the
-// filesystem service's nightly benchmarks run after the night, on the same host.
+// kills it with no cleanup and no post. The journal's small-size bench cell, the
+// filesystem service's nightly benchmarks and the carver's speed cell run after
+// the night, on the same host.
 func TestDedicatedHost(t *testing.T) {
 	r := repo(t)
 	want := map[string][]string{"merge": {"system"}, "nightly": {"unit/node-clone", "perf-night", "journal-bench-data", "vfs-bench/nightly", "carver-bench", "system", "system/dedicated"}}
