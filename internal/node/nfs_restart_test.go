@@ -544,7 +544,7 @@ func TestRestartRowNFSv40Signal(t *testing.T) {
 	if st := c.write(t, n.f, cLock); st != nfsOK {
 		t.Fatalf("C's WRITE under its lock before the restart: status %d, want NFS4_OK", st)
 	}
-	_, dOpen := d.open(t, "f", n.f)
+	d.open(t, "f", n.f) // D holds an open of f across the restart, reclaimed below
 
 	n.restarted(t)
 	if rep := c.renew(t); rep.status != nfs4ErrStaleClientID {
@@ -569,7 +569,8 @@ func TestRestartRowNFSv40Signal(t *testing.T) {
 	if st, _ := c.lock(t, n.f, cOpen, true); st != nfsOK {
 		t.Fatalf("C's reclaim of its lock: status %d, want NFS4_OK", st)
 	}
-	if _, dOpen = d.reclaimOpen(t, n.f); dOpen == (stateid4{}) {
+	_, dOpen := d.reclaimOpen(t, n.f)
+	if dOpen == (stateid4{}) {
 		t.Fatal("D's reclaim of its open was refused")
 	}
 	never := unissued(cOpen)
