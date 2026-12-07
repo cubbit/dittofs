@@ -80,6 +80,9 @@ func (d *Durability) failReadOnly(st *stream) {
 		fresh[i].entries = append(fresh[i].entries, e)
 	})
 	st.windows = append(st.windows, fresh...)
+	for _, w := range st.windows {
+		w.failedReadOnly = true
+	}
 	ws := slices.Clone(st.windows)
 	var all []entry
 	for _, w := range ws {
