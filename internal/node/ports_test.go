@@ -109,18 +109,32 @@ func freeLoopbackPort(t testing.TB) uint16 {
 		if picks.next == picks.high {
 			picks.next = picks.low
 		}
-		ln, err := net.ListenTCP("tcp4", net.TCPAddrFromAddrPort(netip.AddrPortFrom(loopback, port)))
-		if err != nil {
+		if err := bindsOn(port, loopback, netip.IPv4Unspecified()); err != nil {
 			last = err // held, most likely: the next port then
 			continue
-		}
-		if err := ln.Close(); err != nil {
-			t.Fatalf("close loopback port %d: %v", port, err)
 		}
 		return port
 	}
 	t.Fatalf("no loopback port in [%d, %d) binds; the last bind: %v", picks.low, picks.high, last)
 	return 0
+}
+
+// bindsOn reports whether port binds on each of addrs in turn, each
+// listener closed before the next. The wildcard address is tried as well as
+// loopback because a system that sets SO_REUSEADDR the BSD way lets a
+// loopback bind succeed beside another socket's wildcard listener, which a
+// probe of the port would then reach.
+func bindsOn(port uint16, addrs ...netip.Addr) error {
+	for _, a := range addrs {
+		ln, err := net.ListenTCP("tcp4", net.TCPAddrFromAddrPort(netip.AddrPortFrom(a, port)))
+		if err != nil {
+			return err
+		}
+		if err := ln.Close(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // systemPort is a loopback port the system picked for a listener the test
@@ -147,7 +161,9 @@ func TestPickRange(t *testing.T) {
 		{"", pickLow, ianaEphemeralLow, true},        // no file: macOS's and Windows's default
 		{"garbage", pickLow, ianaEphemeralLow, true}, // unreadable contents
 		{"60999 32768", pickLow, ianaEphemeralLow, true},
-		{"1024 65535", 0, 0, false}, // the whole range ephemeral
+		{"11000 60999", pickLow, pickLow + pickMin, true}, // just enough below
+		{"10999 60999", 0, 0, false},                      // one port short
+		{"1024 65535", 0, 0, false},                       // the whole range ephemeral
 		{"10500 65535", 0, 0, false},
 	}
 	for _, c := range cases {
