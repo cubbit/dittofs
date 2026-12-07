@@ -32,6 +32,11 @@ import (
 	"sync"
 )
 
+// FreeLoopbackPort is a loopback port no listener held when it returned,
+// from below the ephemeral range, so no listener bound to port 0, the
+// node's own included, can take it before the test binds or probes it.
+func FreeLoopbackPort(t testing.TB) uint16 { return freeLoopbackPort(t) }
+
 // HashTree hashes root's whole tree — relative paths, sizes, then contents —
 // so the node's outside tests can compare a directory byte for byte across a
 // start that must touch nothing. The paths named in skip are left out, with

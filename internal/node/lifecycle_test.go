@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -636,8 +637,9 @@ func TestStartLogsTheBoundAddresses(t *testing.T) {
 // each on its own address.
 func TestStartListensOnEachKeysAddress(t *testing.T) {
 	// decision: serial, because it picks a free loopback port, releases it and
-	// binds it again later; a parallel test's own port-0 listener could take it
-	// in between. Run it in parallel once the port is held until the bind.
+	// binds it again later; a socket in another test binary that names the
+	// same port could take it in between. Run it in parallel once the port is
+	// held until the bind.
 	apiAddr, metAddr := freeAddr(t), freeAddr(t)
 	h := nodetest.New(t, nodetest.WithNew(func(cfg node.Config) (*node.Node, error) {
 		cfg.Bootstrap.API.Listen = []string{apiAddr}
@@ -666,22 +668,11 @@ func TestStartListensOnEachKeysAddress(t *testing.T) {
 	}
 }
 
-// freeAddr is a loopback address with a port no listener holds: one the
-// test bound and closed.
+// freeAddr is a loopback address with a port no listener holds
+// (node.FreeLoopbackPort).
 func freeAddr(t *testing.T) string {
 	t.Helper()
-
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	addr := l.Addr().String()
-	if err := l.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	return addr
+	return netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), node.FreeLoopbackPort(t)).String()
 }
 
 // syncBuffer is a buffer the node's goroutines can log to while the test
