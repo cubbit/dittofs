@@ -122,9 +122,9 @@ func (r *remounting) mount() (*framework.Mount, error) {
 // composition's restart is: every file was synced before it, so the check
 // asks only what a synced write is promised, and a crash stays the journal
 // soak's, which simulates it below the journal. The mounts are unmounted
-// before it, while the server still answers, since the restarted server
-// binds a new port and a hard mount of the old one would hang its unmount.
-// Restart the server under a live mount once the fixture keeps its port.
+// before it, while the server still answers, so the check reads through a
+// mount that cached nothing; a restart under a live mount is the
+// TestNFSRestart tests'.
 func (r *remounting) Restart(ctx context.Context) error {
 	for _, m := range r.mounts {
 		m.Unmount()

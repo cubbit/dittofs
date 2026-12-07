@@ -224,7 +224,8 @@ func TestServer(t *testing.T) {
 // reports its NFS adapter bound, read back through the client, and dials;
 // {user}, {user2} and each fixture user hold their UIDs and sign in with
 // {password}. After Kill and Restart, {nfs-port} is the port the new start
-// bound, and dials.
+// bound, the one bound before, so a client mounted before the restart
+// reaches the server after it, and dials.
 func TestServerServesNFS(t *testing.T) {
 	bin := buildDfs(t)
 	t.Setenv("DITTOFS_LOGGING_LEVEL", "error") // would hide the API's address from dt
@@ -283,6 +284,9 @@ func TestServerServesNFS(t *testing.T) {
 		t.Fatalf("Restart: %v", err)
 	}
 	served(t, s, "after Kill and Restart")
+	if got := s.Placeholders()["nfs-port"]; got != vals["nfs-port"] {
+		t.Errorf("after Kill and Restart {nfs-port} is %q, want %q, the port bound before", got, vals["nfs-port"])
+	}
 	configured(t, s, "after Kill and Restart", want)
 }
 
