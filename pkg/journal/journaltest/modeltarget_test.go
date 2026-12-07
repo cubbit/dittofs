@@ -130,6 +130,12 @@ type spendingHandle struct {
 }
 
 func (h spendingHandle) WriteAt(ctx context.Context, id journal.FileID, off int64, p []byte, mtime int64) (v journal.Version, err error) {
+	// An armed write tear fires as spareRetry's WriteAt lets it: only once the
+	// journal's own goroutines are still, and only in a call to the journal's
+	// write, never in the prefix the refused attempt appends below.
+	if err := h.f.QuiesceForWrite(); err != nil {
+		return journal.Version{}, err
+	}
 	err = h.retry(func() error {
 		if h.x.armed {
 			h.x.armed = false
@@ -153,6 +159,8 @@ func (h spendingHandle) WriteAt(ctx context.Context, id journal.FileID, off int6
 			}
 			return &journal.NoSpaceError{Limit: journal.LimitSpare, Missing: 1, Unit: journal.UnitSegments}
 		}
+		h.f.inWrite.Store(true)
+		defer h.f.inWrite.Store(false)
 		v, err = h.Handle.WriteAt(ctx, id, off, p, mtime)
 		return err
 	})
@@ -261,6 +269,27 @@ func TestACrashMayKeepTheFirstPieceOfARefusedWrite(t *testing.T) {
 	steps(t, r, plainWrite, model.Step{Op: model.OpCrash}, model.Step{Op: model.OpReopen})
 	if err := r.Compare(); err != nil {
 		t.Fatalf("compare after a crash that kept a refused write's first piece: %v, want a state the crash allows", err)
+	}
+}
+
+// A write whose first attempt appended its first piece and was refused for
+// want of a spare, and whose retry an armed tear then cut, leaves the piece on
+// disk at the version the refused attempt drew, below the torn attempt's own.
+// A crash that keeps the synced piece and loses the torn record shows the
+// piece's bytes at that burned version, which the model allows: the torn call
+// spent it on an attempt the journal appended and refused.
+func TestACrashMayKeepTheFirstPieceOfARefusedWriteWhoseRetryTore(t *testing.T) {
+	x, r := spending(t)
+	steps(t, r, plainWrite, model.Step{Op: model.OpTornWrite})
+	x.prefix = 4
+	x.armed = true
+	steps(t, r, plainWrite)
+	if r.Note() != "torn" {
+		t.Fatalf("the retried write's note = %q, want %q: the tear met no attempt of it", r.Note(), "torn")
+	}
+	steps(t, r, model.Step{Op: model.OpCrash}, model.Step{Op: model.OpReopen})
+	if err := r.Compare(); err != nil {
+		t.Fatalf("compare after a crash that kept the first piece of a refused attempt below a torn retry: %v, want a state the crash allows", err)
 	}
 }
 

@@ -394,20 +394,31 @@ func (r *Run) write(h Handle, tag journal.ShareTag, id journal.FileID, off int64
 		// reported done, which the write's own rules decide.
 		if err != nil {
 			r.note = "torn"
+			// The torn attempt drew the highest version issued, which
+			// WriteTorn records; each the call drew below it belongs to an
+			// attempt refused before the tear.
+			r.refused(tag, id, off, p, mtime, before, r.m.Issued().Counter)
 			return r.m.WriteTorn(tag, id, off, p, mtime, err)
 		}
 	}
 	// Each version the call drew below its own, or below the counter a refused
-	// call left, belongs to an attempt the target retried: the call draws one
-	// version per attempt and nothing draws between its steps.
+	// call left, belongs to an attempt the target retried.
 	spentTo := r.m.Issued().Counter + 1
 	if err == nil {
 		spentTo = v.Counter
 	}
-	for c := before + 1; c < spentTo; c++ {
+	r.refused(tag, id, off, p, mtime, before, spentTo)
+	return r.m.WriteAt(tag, id, off, p, mtime, v, err)
+}
+
+// refused applies to the model, as refused attempts of the write, each version
+// above before and below to: the call draws one version per attempt and
+// nothing draws between its steps, so each such version is an attempt the
+// target retried.
+func (r *Run) refused(tag journal.ShareTag, id journal.FileID, off int64, p []byte, mtime int64, before, to uint64) {
+	for c := before + 1; c < to; c++ {
 		r.m.WriteRefused(tag, id, off, p, mtime, version{Counter: c})
 	}
-	return r.m.WriteAt(tag, id, off, p, mtime, v, err)
 }
 
 // spent hands the model the versions the target's retried attempts spent, so
