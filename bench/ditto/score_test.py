@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the night's own code, run with: python3 -m unittest bench.ditto.score_test
 
-Eight things this file pins, none of them starting a server or needing root:
+Eleven things this file pins, none of them starting a server or needing root:
 
 - A night whose guard trims one bigwrite point on both targets suspends exactly the
   changed area's, the figure's and the aggregate's weekly comparisons — asserted as a
@@ -28,6 +28,14 @@ Eight things this file pins, none of them starting a server or needing root:
   the pid-name check is exercised for real; a MOUNT v3 registration missing from
   rpcbind refuses, no rpcinfo on PATH refuses, and a pid that names something
   else is refused without killing anything.
+- An nfs_night.sh night is scored as its one comparison, apart from night.sh's: its
+  four areas and figure, no aggregate, nothing off, and a night slower than its week
+  flagged below the 7-day median on its figure and every area.
+- A night missing any one of the small operations', throughput or latency points on
+  both targets, its steps all ok, leaves that point's area incomplete and the night
+  without its figure, rather than scored on fewer points.
+- Every step nfs_night.sh records against a target is one score.py maps to areas, so
+  a step renamed in the script is never scored as nothing.
 
 The fixtures are synthetic nights written out to a real directory and scored by the
 real score.py in a subprocess; the summary's extra carries the assertions. The stub ss
@@ -345,6 +353,115 @@ class LoopbackRowParsing(unittest.TestCase):
             self.assertIn("ss failed for port 2049", r.stdout)
         finally:
             shutil.rmtree(work)
+
+
+NFS_NIGHT_POINTS = {
+    "small operations": ("smallops", ["getattr-conn", "getattr-node", "lookup-conn", "lookup-node"]),
+    "throughput": ("throughput", [f"v{v}-{rw}-n{n}" for v in ("3", "41") for rw in ("read", "write")
+                                  for n in (1, 4)]),
+    "latency under load": ("latency", ["write-p99"]),
+}
+
+
+def write_nfs_night(work, date, slower=1.0, drop=None):
+    """One complete synthetic nfs_night.sh night, each target with its results where
+    nfs_night.sh writes them and DittoFS slower than knfsd by the factor slower on every
+    point; drop is a point whose result neither target has, its step still ok."""
+    night = os.path.join(work, date)
+    os.makedirs(night)
+    for name, content in [("started", "1790000000"), ("commit", "e" * 40), ("harness", "c" * 8),
+                          ("comparisons", "nfs-night\n")]:
+        with open(os.path.join(night, name), "w") as f:
+            f.write(content)
+    rows = [f"{s}\t{t}\t1\tok\t1" for t in ("dittofs-nfs", "knfsd")
+            for s in ("start", "smallops", "latency", "throughput", "untar")]
+    with open(os.path.join(night, "steps.tsv"), "w") as f:
+        f.write("step\ttarget\trepeat\tstatus\tseconds\nbuild\t-\t-\tok\t1\n" + "\n".join(rows) + "\n")
+    for t in ("dittofs-nfs", "knfsd"):
+        k = slower if t == "dittofs-nfs" else 1.0
+        b = os.path.join(night, "r1", t)
+        docs = {f"smallops/{n}": {"op": n.split("-")[0], "conns": 1, "depth": 32, "calls": round(400000 / k),
+                                  "seconds": 20.0} for n in NFS_NIGHT_POINTS["small operations"][1]}
+        docs["latency/write-p99"] = {"op": "write", "conns": 1, "depth": 32, "calls": 90000, "seconds": 20.0,
+                                     "probes": 4000, "p99_ms": 1.5 * k}
+        docs.update({f"throughput/{n}": fio(round(900 * 2**20 / k)) for n in NFS_NIGHT_POINTS["throughput"][1]})
+        for rel, doc in docs.items():
+            if rel.split("/")[1] == drop:
+                continue
+            os.makedirs(os.path.join(b, os.path.dirname(rel)), exist_ok=True)
+            with open(os.path.join(b, rel + ".json"), "w") as f:
+                json.dump(doc, f)
+        os.makedirs(os.path.join(b, "untar"))
+        with open(os.path.join(b, "untar", "wall.tsv"), "w") as f:
+            f.write(f"untar-wall\t{80 * k:.3f}\n")
+    return night
+
+
+class NFSNight(unittest.TestCase):
+    """nfs_night.sh's nights, scored by the real score.py as night.sh's are."""
+
+    def test_an_nfs_night_is_scored_apart_and_flagged_below_its_median(self):
+        work = tempfile.mkdtemp()
+        try:
+            score(write_nfs_night(work, "2026-11-10"), {"CALIBRATION": "yes"})
+            out, extra = score(write_nfs_night(work, "2026-11-11"))
+            self.assertEqual(sorted(extra["figures"]), ["nfs-night"], "the night holds its one comparison")
+            fig = extra["figures"]["nfs-night"]
+            self.assertAlmostEqual(fig["score"], 1.0)
+            self.assertEqual(sorted(fig["areas"]), sorted(["small operations", "throughput", "latency under load", "untar"]))
+            self.assertEqual(len(fig["points"]), 14)
+            self.assertIsNone(extra["score"], "a night of one comparison has no aggregate")
+            self.assertEqual((extra["off"], extra["failures"], extra["flags"]), ([], [], []))
+            self.assertTrue(out.startswith("DittoFS at 100% of knfsd over NFS end to end"), out)
+
+            out, extra = score(write_nfs_night(work, "2026-11-12", slower=1.5))
+            self.assertAlmostEqual(extra["figures"]["nfs-night"]["score"], 1 / 1.5, places=4)
+            for entity in ["nfs-night:score", "nfs-night:small operations", "nfs-night:throughput",
+                           "nfs-night:latency under load", "nfs-night:untar", "nfs-night:write-p99"]:
+                self.assertIn(entity, extra["flags"])
+            self.assertIn("Below their 7-day median: ", out)
+            self.assertEqual(extra["failures"], [], "a flag fails nothing")
+        finally:
+            shutil.rmtree(work)
+
+    def test_a_night_missing_a_point_leaves_its_area_incomplete(self):
+        for area, (step, points) in NFS_NIGHT_POINTS.items():
+            for point in points:
+                with self.subTest(point=point):
+                    work = tempfile.mkdtemp()
+                    try:
+                        _, extra = score(write_nfs_night(work, "2026-11-11", drop=point))
+                        fig = extra["figures"]["nfs-night"]
+                        self.assertIsNone(fig["areas"][area])
+                        self.assertIsNone(fig["score"])
+                        self.assertEqual([f for f in extra["failures"] if f.startswith(f"NFS end to end {area}: incomplete")],
+                                         [f"NFS end to end {area}: incomplete, {label_of(point)} not measured"],
+                                         extra["failures"])
+                    finally:
+                        shutil.rmtree(work)
+
+    def test_every_step_nfs_night_records_maps_to_areas(self):
+        with open(os.path.join(HERE, "nfs_night.sh")) as f:
+            src = f.read()
+        steps = set(re.search(r'^STEPS="([^"]+)"$', src, re.M).group(1).split())
+        steps |= set(re.findall(r'^\s*(?:if )?step (\w+) "\$target"', src, re.M))
+        self.assertIn("start", steps)
+        mapped = set(load_score().COMPARISONS["nfs-night"]["steps"])
+        self.assertLessEqual(steps, mapped, f"recorded but scored as nothing: {sorted(steps - mapped)}")
+
+
+def load_score():
+    """score.py as a module, for the tables a test checks a script against."""
+    sys.path.insert(0, HERE)
+    try:
+        import score as module
+    finally:
+        sys.path.remove(HERE)
+    return module
+
+
+def label_of(point):
+    return load_score().label(point)
 
 
 class MountdServes(unittest.TestCase):

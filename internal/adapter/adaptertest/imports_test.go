@@ -147,8 +147,16 @@ func forbidden(dir, file, imp string) string {
 	if local && p == dir {
 		return "" // a package's external tests import it
 	}
+	// decision: a benchmark program under bench/ may import adaptertest, for
+	// the scripted clients that measure a server without a kernel client's
+	// caches (RFC 20 §6.10): it ships in no binary and is held to the rules
+	// below for anything else. Withdraw it if a bench program starts serving
+	// requests.
 	if local && !test && under(p, "internal/adapter/adaptertest") && !under(dir, "internal/adapter/adaptertest") {
-		return "adaptertest and its test protocol are imported by test files only"
+		if under(dir, "bench") {
+			return ""
+		}
+		return "adaptertest and its test protocol are imported by test files and benchmark programs only"
 	}
 	if name := adapterOf(dir); name != "" {
 		if why := forbiddenToOps(dir, name, file, imp); why != "" {
@@ -628,7 +636,8 @@ func TestImportCheckReportsEachSeededViolation(t *testing.T) {
 		"internal/adapter/smb/session/sub/doc.go: a package at internal/adapter/smb/session, a path the first adapters used",
 		"internal/adapter/testruntime/doc.go: a package at internal/adapter/testruntime, a path the first adapters used",
 		"internal/node/impl.go: imports github.com/cubbit/dittofs/internal/adapter/nfs: only the two constructors import an adapter's implementation; a sidecar may import a protocol's wire package",
-		"internal/node/proto.go: imports github.com/cubbit/dittofs/internal/adapter/adaptertest/testproto: adaptertest and its test protocol are imported by test files only",
+		"internal/node/proto.go: imports github.com/cubbit/dittofs/internal/adapter/adaptertest/testproto: adaptertest and its test protocol are imported by test files and benchmark programs only",
+		"bench/nfsops/impl.go: imports github.com/cubbit/dittofs/internal/adapter/nfs: only the two constructors import an adapter's implementation; a sidecar may import a protocol's wire package",
 		"internal/sidecar/portmap/impl.go: imports github.com/cubbit/dittofs/internal/adapter/nfs: only the two constructors import an adapter's implementation; a sidecar may import a protocol's wire package",
 		"pkg/adapter/core.go: imports github.com/cubbit/dittofs/internal/adapter/core: pkg/adapter imports only the standard library, pkg/vfs, pkg/metrics, pkg/resources, pkg/adapter/settings and the tracing API",
 		"pkg/adapter/errgroup.go: imports golang.org/x/sync/errgroup: pkg/adapter imports only the standard library, pkg/vfs, pkg/metrics, pkg/resources, pkg/adapter/settings and the tracing API",

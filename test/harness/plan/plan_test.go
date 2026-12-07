@@ -105,13 +105,14 @@ func TestConformanceRunsBadgerS3(t *testing.T) {
 // The dedicated host runs the system scenarios after each merge and, nightly,
 // the performance night on a host quiet for it, then every scenario, the long
 // ones in a cell of their own. No scenario runs anywhere else, and no pull
-// request sends a cell there. The night stops itself before dt's limit, which
-// kills it with no cleanup and no post. The journal's small-size bench cell, the
-// filesystem service's nightly benchmarks and the carver's speed cell run after
-// the night, on the same host.
+// request sends a cell there. The performance night and the NFS night each stop
+// themselves before dt's limit, which kills them with no cleanup and no score.
+// The journal's small-size bench cell, the NFS night, the filesystem service's
+// nightly benchmarks and the carver's speed cell run after the night, on the
+// same host.
 func TestDedicatedHost(t *testing.T) {
 	r := repo(t)
-	want := map[string][]string{"merge": {"system"}, "nightly": {"unit/node-clone", "perf-night", "journal-bench-data", "vfs-bench/nightly", "carver-bench", "system", "system/dedicated"}}
+	want := map[string][]string{"merge": {"system"}, "nightly": {"unit/node-clone", "perf-night", "journal-bench-data", "nfs-night", "vfs-bench/nightly", "carver-bench", "system", "system/dedicated"}}
 	for _, tier := range []string{"pr", "merge", "nightly"} {
 		cells, err := Plan("../../..", r, tier, nil)
 		if err != nil {
@@ -124,11 +125,11 @@ func TestDedicatedHost(t *testing.T) {
 			} else if c.Suite == "system" {
 				t.Errorf("%s: %s runs on %s", tier, c.Name, c.Place)
 			}
-			if c.Name == "perf-night" {
+			if c.Name == "perf-night" || c.Name == "nfs-night" {
 				limit, _ := time.ParseDuration(c.TestTimeout)
-				stop, _ := strconv.Atoi(r.Suite("perf-night").Env.All["STOP_AFTER"])
+				stop, _ := strconv.Atoi(r.Suite(c.Name).Env.All["STOP_AFTER"])
 				if stop == 0 || time.Duration(stop)*time.Second >= limit {
-					t.Errorf("perf-night stops after %ds, but dt's limit is %s", stop, c.TestTimeout)
+					t.Errorf("%s stops after %ds, but dt's limit is %s", c.Name, stop, c.TestTimeout)
 				}
 			}
 		}
