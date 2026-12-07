@@ -128,28 +128,28 @@
   status: fail
   fix: wontfix
   category: proto
-  reason: 'NFS4ERR_EXPIRED is never answered and an unknown stateid never succeeds: the LOCKU or CLOSE after expiry is NFS4ERR_BAD_STATEID (RFC 21 §5.1, §5.2).'
+  reason: 'No courtesy clients: RFC 21 §13, Tests expected to fail, the courtesy-client row (§5.1).'
   where: {minor: ["0"]}
   message: 'Call to be replayed should return NFS4_OK or NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
 - test: RPLY10
   status: fail
   fix: wontfix
   category: proto
-  reason: 'NFS4ERR_EXPIRED is never answered and an unknown stateid never succeeds: the LOCKU or CLOSE after expiry is NFS4ERR_BAD_STATEID (RFC 21 §5.1, §5.2).'
+  reason: 'No courtesy clients: RFC 21 §13, Tests expected to fail, the courtesy-client row (§5.1).'
   where: {minor: ["0"]}
   message: 'Call to be replayed should return NFS4_OK or NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
 - test: WRT2
   status: fail
   fix: wontfix
   category: proto
-  reason: 'An all-ones stateid is refused where data changes, by a recorded decision against RFC 8881 §8.2.3 (RFC 21 §5.2).'
+  reason: 'The all-ones stateid is refused where data changes: RFC 21 §13, Tests expected to fail, the WRT2 row (§5.2, against RFC 8881 §8.2.3).'
   where: {minor: ["0"]}
   message: 'WRITE with stateid=ones and DATA_SYNC4 should return NFS4_OK, instead got NFS4ERR_BAD_STATEID'
 - test: WRT11
   status: fail
   fix: wontfix
   category: proto
-  reason: 'pynfs builds its stale stateid in Linux''s layout; in this server''s it names no state, which RFC 21 §5.2 answers NFS4ERR_BAD_STATEID.'
+  reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {minor: ["0"]}
   message: 'WRITE with stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
 - test: WRT1
@@ -204,7 +204,7 @@
   status: fail
   fix: wontfix
   category: proto
-  reason: 'NFS4ERR_EXPIRED is never answered: an expired client''s stateid is NFS4ERR_BAD_STATEID and its RENEW NFS4ERR_STALE_CLIENTID (RFC 21 §5.1).'
+  reason: 'NFS4ERR_EXPIRED is never answered: RFC 21 §13, Tests expected to fail, the NFS4ERR_EXPIRED row (§5.1).'
   where: {minor: ["0"]}
   message: 'Trying to use old stateid after SETCLIENTID_CONFIRM purges state should return NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
 - test: SATT4
@@ -267,7 +267,7 @@
   status: fail
   fix: wontfix
   category: proto
-  reason: 'NFS4ERR_EXPIRED is never answered: an expired client''s stateid is NFS4ERR_BAD_STATEID and its RENEW NFS4ERR_STALE_CLIENTID (RFC 21 §5.1).'
+  reason: 'NFS4ERR_EXPIRED is never answered: RFC 21 §13, Tests expected to fail, the NFS4ERR_EXPIRED row (§5.1).'
   where: {minor: ["0"]}
   message: 'RENEW with expired lease should return NFS4ERR_EXPIRED, instead got NFS4ERR_STALE_CLIENTID'
 - test: RNM19
@@ -298,7 +298,7 @@
   status: fail
   fix: wontfix
   category: proto
-  reason: 'pynfs builds its stale stateid in Linux''s layout; in this server''s it names no state, which RFC 21 §5.2 answers NFS4ERR_BAD_STATEID.'
+  reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {minor: ["0"]}
   message: 'READ with stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
 - test: PUTFH2
@@ -313,7 +313,7 @@
   status: fail
   fix: wontfix
   category: proto
-  reason: 'pynfs builds its stale stateid in Linux''s layout; in this server''s it names no state, which RFC 21 §5.2 answers NFS4ERR_BAD_STATEID.'
+  reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {minor: ["0"]}
   message: 'OPENDOWNGRADE with stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
 - test: OPDG3
@@ -336,7 +336,7 @@
   status: fail
   fix: wontfix
   category: proto
-  reason: 'pynfs builds its stale stateid in Linux''s layout; in this server''s it names no state, which RFC 21 §5.2 answers NFS4ERR_BAD_STATEID.'
+  reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {minor: ["0"]}
   message: 'OPEN_CONFIRM with a stale state should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
 - test: OPEN23b
@@ -367,7 +367,7 @@
   status: fail
   fix: wontfix
   category: proto
-  reason: 'NFS4ERR_EXPIRED is never answered: an expired client''s stateid is NFS4ERR_BAD_STATEID and its RENEW NFS4ERR_STALE_CLIENTID (RFC 21 §5.1).'
+  reason: 'NFS4ERR_EXPIRED is never answered: RFC 21 §13, Tests expected to fail, the NFS4ERR_EXPIRED row (§5.1).'
   where: {minor: ["0"]}
   message: 'Try to unlock file after timed out should return NFS4ERR_EXPIRED or NFS4_OK, instead got NFS4ERR_BAD_STATEID'
 - test: LOCK24
@@ -446,21 +446,21 @@
   status: fail
   fix: wontfix
   category: proto
-  reason: 'NFS4ERR_EXPIRED is never answered: an expired client''s stateid is NFS4ERR_BAD_STATEID and its RENEW NFS4ERR_STALE_CLIENTID (RFC 21 §5.1).'
+  reason: 'NFS4ERR_EXPIRED is never answered: RFC 21 §13, Tests expected to fail, the NFS4ERR_EXPIRED row (§5.1).'
   where: {minor: ["0"]}
   message: 'CLOSE after lease timeout with lock held should return NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
 - test: CLOSE8
   status: fail
   fix: wontfix
   category: proto
-  reason: 'NFS4ERR_EXPIRED is never answered: an expired client''s stateid is NFS4ERR_BAD_STATEID and its RENEW NFS4ERR_STALE_CLIENTID (RFC 21 §5.1).'
+  reason: 'NFS4ERR_EXPIRED is never answered: RFC 21 §13, Tests expected to fail, the NFS4ERR_EXPIRED row (§5.1).'
   where: {minor: ["0"]}
   message: 'CLOSE after lease timeout should return NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
 - test: CLOSE6
   status: fail
   fix: wontfix
   category: proto
-  reason: 'pynfs builds its stale stateid in Linux''s layout; in this server''s it names no state, which RFC 21 §5.2 answers NFS4ERR_BAD_STATEID.'
+  reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {minor: ["0"]}
   message: 'CLOSE with a stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
 - test: SEQ6
@@ -1283,28 +1283,28 @@
   status: fail
   fix: wontfix
   category: proto
-  reason: 'NFS4ERR_EXPIRED is never answered and an unknown stateid never succeeds: the LOCKU or CLOSE after expiry is NFS4ERR_BAD_STATEID (RFC 21 §5.1, §5.2).'
+  reason: 'No courtesy clients: RFC 21 §13, Tests expected to fail, the courtesy-client row (§5.1).'
   where: {option: [kerberos]}
   message: 'Call to be replayed should return NFS4_OK or NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
 - test: RPLY10
   status: fail
   fix: wontfix
   category: proto
-  reason: 'NFS4ERR_EXPIRED is never answered and an unknown stateid never succeeds: the LOCKU or CLOSE after expiry is NFS4ERR_BAD_STATEID (RFC 21 §5.1, §5.2).'
+  reason: 'No courtesy clients: RFC 21 §13, Tests expected to fail, the courtesy-client row (§5.1).'
   where: {option: [kerberos]}
   message: 'Call to be replayed should return NFS4_OK or NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
 - test: WRT2
   status: fail
   fix: wontfix
   category: proto
-  reason: 'An all-ones stateid is refused where data changes, by a recorded decision against RFC 8881 §8.2.3 (RFC 21 §5.2).'
+  reason: 'The all-ones stateid is refused where data changes: RFC 21 §13, Tests expected to fail, the WRT2 row (§5.2, against RFC 8881 §8.2.3).'
   where: {option: [kerberos]}
   message: 'WRITE with stateid=ones and DATA_SYNC4 should return NFS4_OK, instead got NFS4ERR_BAD_STATEID'
 - test: WRT11
   status: fail
   fix: wontfix
   category: proto
-  reason: 'pynfs builds its stale stateid in Linux''s layout; in this server''s it names no state, which RFC 21 §5.2 answers NFS4ERR_BAD_STATEID.'
+  reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {option: [kerberos]}
   message: 'WRITE with stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
 - test: WRT1
@@ -1359,7 +1359,7 @@
   status: fail
   fix: wontfix
   category: proto
-  reason: 'NFS4ERR_EXPIRED is never answered: an expired client''s stateid is NFS4ERR_BAD_STATEID and its RENEW NFS4ERR_STALE_CLIENTID (RFC 21 §5.1).'
+  reason: 'NFS4ERR_EXPIRED is never answered: RFC 21 §13, Tests expected to fail, the NFS4ERR_EXPIRED row (§5.1).'
   where: {option: [kerberos]}
   message: 'Trying to use old stateid after SETCLIENTID_CONFIRM purges state should return NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
 - test: SATT4
@@ -1429,7 +1429,7 @@
   status: fail
   fix: wontfix
   category: proto
-  reason: 'NFS4ERR_EXPIRED is never answered: an expired client''s stateid is NFS4ERR_BAD_STATEID and its RENEW NFS4ERR_STALE_CLIENTID (RFC 21 §5.1).'
+  reason: 'NFS4ERR_EXPIRED is never answered: RFC 21 §13, Tests expected to fail, the NFS4ERR_EXPIRED row (§5.1).'
   where: {option: [kerberos]}
   message: 'RENEW with expired lease should return NFS4ERR_EXPIRED, instead got NFS4ERR_STALE_CLIENTID'
 - test: RNM19
@@ -1460,7 +1460,7 @@
   status: fail
   fix: wontfix
   category: proto
-  reason: 'pynfs builds its stale stateid in Linux''s layout; in this server''s it names no state, which RFC 21 §5.2 answers NFS4ERR_BAD_STATEID.'
+  reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {option: [kerberos]}
   message: 'READ with stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
 - test: PUTFH2
@@ -1475,7 +1475,7 @@
   status: fail
   fix: wontfix
   category: proto
-  reason: 'pynfs builds its stale stateid in Linux''s layout; in this server''s it names no state, which RFC 21 §5.2 answers NFS4ERR_BAD_STATEID.'
+  reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {option: [kerberos]}
   message: 'OPENDOWNGRADE with stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
 - test: OPDG3
@@ -1498,7 +1498,7 @@
   status: fail
   fix: wontfix
   category: proto
-  reason: 'pynfs builds its stale stateid in Linux''s layout; in this server''s it names no state, which RFC 21 §5.2 answers NFS4ERR_BAD_STATEID.'
+  reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {option: [kerberos]}
   message: 'OPEN_CONFIRM with a stale state should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
 - test: OPEN23b
@@ -1543,7 +1543,7 @@
   status: fail
   fix: wontfix
   category: proto
-  reason: 'NFS4ERR_EXPIRED is never answered: an expired client''s stateid is NFS4ERR_BAD_STATEID and its RENEW NFS4ERR_STALE_CLIENTID (RFC 21 §5.1).'
+  reason: 'NFS4ERR_EXPIRED is never answered: RFC 21 §13, Tests expected to fail, the NFS4ERR_EXPIRED row (§5.1).'
   where: {option: [kerberos]}
   message: 'Try to unlock file after timed out should return NFS4ERR_EXPIRED or NFS4_OK, instead got NFS4ERR_BAD_STATEID'
 - test: LOCK24
@@ -1606,21 +1606,21 @@
   status: fail
   fix: wontfix
   category: proto
-  reason: 'NFS4ERR_EXPIRED is never answered: an expired client''s stateid is NFS4ERR_BAD_STATEID and its RENEW NFS4ERR_STALE_CLIENTID (RFC 21 §5.1).'
+  reason: 'NFS4ERR_EXPIRED is never answered: RFC 21 §13, Tests expected to fail, the NFS4ERR_EXPIRED row (§5.1).'
   where: {option: [kerberos]}
   message: 'CLOSE after lease timeout with lock held should return NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
 - test: CLOSE8
   status: fail
   fix: wontfix
   category: proto
-  reason: 'NFS4ERR_EXPIRED is never answered: an expired client''s stateid is NFS4ERR_BAD_STATEID and its RENEW NFS4ERR_STALE_CLIENTID (RFC 21 §5.1).'
+  reason: 'NFS4ERR_EXPIRED is never answered: RFC 21 §13, Tests expected to fail, the NFS4ERR_EXPIRED row (§5.1).'
   where: {option: [kerberos]}
   message: 'CLOSE after lease timeout should return NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
 - test: CLOSE6
   status: fail
   fix: wontfix
   category: proto
-  reason: 'pynfs builds its stale stateid in Linux''s layout; in this server''s it names no state, which RFC 21 §5.2 answers NFS4ERR_BAD_STATEID.'
+  reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {option: [kerberos]}
   message: 'CLOSE with a stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
 - test: WRT6c

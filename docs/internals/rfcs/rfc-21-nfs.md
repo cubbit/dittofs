@@ -3412,6 +3412,9 @@ expects these and the one cluster entry below the table.
 | pynfs `nfs4.1` `CB_GETATTR` tests (`DELEG24`, `DELEG25`) | no `CB_GETATTR` and no `open_arguments` attribute (§5.3) |
 | pynfs and cthon tests of `OPENATTR` and named attributes | no named attributes (§8.2) |
 | pynfs courtesy-client tests: each test that lets a client's lease expire with no conflicting client and then uses its open or lock, listed by its pynfs code in the harness's known-failure list | no courtesy clients (§5.1) |
+| pynfs tests that expect `NFS4ERR_EXPIRED` once a conflicting client has taken an expired client's state, or once `SETCLIENTID_CONFIRM` has purged it (`CID1`, `CLOSE8`, `CLOSE9`, `LKU10`, `RENEW3`) | `NFS4ERR_EXPIRED` is never answered: an expired client's stateid is `NFS4ERR_BAD_STATEID` and its `RENEW` `NFS4ERR_STALE_CLIENTID` (§5.1) |
+| pynfs tests that build a stale stateid in Linux's layout (`WRT11`, `RD10`, `OPDG6`, `OPCF6`, `CLOSE6`) | in this server's layout that `other` names no state, so it is `NFS4ERR_BAD_STATEID` (§5.2) |
+| pynfs `WRT2`: a `WRITE` under the all-ones stateid | the all-ones stateid is refused where data changes, by §5.2's decision against RFC 8881 §8.2.3 |
 | pynfs `EXCHANGE_ID` tests that leave more than 16 unconfirmed clients from one source (`EID2`, `EID5a`–`EID5h`, `EID9`) | at most 16 pending proposals per source address, past which an `EXCHANGE_ID` is answered `NFS4ERR_DELAY` ([RFC 14 §2.9](rfc-14-open-state.md#2.9%20Clients%20pending%20confirmation)) |
 | pynfs directory-delegation and `CB_NOTIFY` tests (`GET_DIR_DELEGATION`) | no directory delegations (§5.3) |
 | pynfs `SP4_SSV` state-protection tests | `SP4_SSV` refused (§3.3) |
