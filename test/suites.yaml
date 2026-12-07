@@ -18,6 +18,7 @@ groups:              # `dt run GROUP` runs every suite in it
   vfs: [vfs-stress]
   adapters: [adapter-conformance]
   remote: [remote-service, remote-bench]
+  carver: [carver-bench]
 
 suites:
   # Lint. `job` keeps the check names the develop ruleset requires. Every command of a list
@@ -1015,6 +1016,38 @@ suites:
         # 40-minute go test timeout and the 45-minute test timeout. The cell adds that test's 45
         # minutes to the 50 the other groups had. Size it from dt history once the host has run it.
         timeout: { test: 45m, cell: 95m }
+  # RFC 2 §9.1's K1 to K3, the carver's speed measures, nightly on the dedicated host: the speed
+  # group of test/carver/bench.sh runs BenchmarkNextBoundary and BenchmarkCut at every Target in
+  # ten passes appended to {out}/speed.txt, each K row beside BLAKE3 alone over the same bytes in
+  # the same function, and writes the box in {out}/meta.txt. dt's go-bench reader records each
+  # night's medians from that file in summary.json for dt history, and the ratio checker reads
+  # the same file, so the gate and the series cannot disagree: it fails the cell when a profile's
+  # ratio to BLAKE3 falls below its RFC 2 §10.5 target, a sub-benchmark is absent, or a K row
+  # allocates. One test, speed, because the reader reads one file per named test.
+  # GOMAXPROCS 1 matches bench.sh's -cpu=1, so the reader looks for no -N suffix on the names.
+  # needs host:dedicated: one fixed box carries the series, and results from another box are
+  # never gated against it; placed and run by the host's own nightly as journal-bench-data is,
+  # whose comment says why tests.yml's plan select names neither.
+  # The run is about 13 minutes, 42 sub-benchmarks ten times over (computed, not measured): the
+  # test limit leaves room for a slower night, and the cell's adds the go run of the checker.
+  # decision: the ratios are checked, unlike journal-bench-data's figures, because §10.5 asks for
+  # targets a real regression trips; the gate fails only this nightly cell, never a pull
+  # request. A regression that slows BLAKE3 and Cut alike moves no ratio: the absolute medians in
+  # dt history are where the index's 10 % comparison is read, by hand.
+  # decision: format exit, as journal-bench-data's: go test sends no pass event for a passing
+  # benchmark, which a go-json cell grades as failed.
+  # decision: no known: file. A missed ratio is a finding against RFC 2, never a listed failure.
+  carver-bench:
+    cmd:
+      - test/carver/bench.sh {test} {out}
+      - go run ./pkg/carver/internal/carvetest/ratios {out}/speed.txt
+    tests: [speed]
+    env: { GOMAXPROCS: "1" }
+    format: exit
+    metrics: go-bench
+    tier: nightly
+    needs: [linux, host:dedicated]
+    timeout: { test: 30m, cell: 40m }
   # The system scenarios: a real server in a container, real clients, faults injected.
   # setup.sh takes a scenario by its file name, in its own directory. A run through dt is reported
   # by dt, and never posts to the scenarios' Slack channel.
