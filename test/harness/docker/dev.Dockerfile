@@ -53,6 +53,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         # packets and drives its second client over ssh, with sudo as an
         # ordinary user, which the suites that run as the user dt runs as need
         libtirpc-dev pkg-config time tcpdump openssh-client openssh-server sudo \
+        # e2e's restart and copy rows read their captures with tshark
+        tshark \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /etc/samba && printf '[global]\n' > /etc/samba/smb.conf
 

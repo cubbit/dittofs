@@ -338,6 +338,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y fio
 
+      # tcpdump and tshark, for the tcpdump and tshark needs: the e2e rows that read a capture.
+      - name: Install tcpdump and tshark
+        if: runner.os == 'Linux' && (contains(matrix.needs, 'tcpdump') || contains(matrix.needs, 'tshark'))
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tcpdump tshark
+
       # dt builds the test tools a cell names under {tools} with nix, at the
       # revisions flake.lock pins. On a push the cache's setup realizes them
       # and publishes them; a pull request or a dispatch only reads the cache.
