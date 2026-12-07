@@ -1291,6 +1291,7 @@ Flags:
 ```text
       --ad-dc[=true|false]                        run the suite's ad-dc option
       --adapter-allocs[=true|false]               run the suite's adapter-allocs option
+      --arm64[=true|false]                        run the suite's arm64 option
       --base string                               compare the branch with REF wherever a command uses {base}, instead of the base dt finds: origin/develop, or in CI the event's
       --carver-allocs[=true|false]                run the suite's carver-allocs option
       --carver-rows[=true|false]                  run the suite's carver-rows option

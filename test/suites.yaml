@@ -1044,6 +1044,24 @@ suites:
     blocking: false
     needs: [linux, host:dedicated]
     timeout: { test: 30m, cell: 40m }
+    options:
+      # The second architecture, on the harness's macOS runner, arm64: the carver's tests once,
+      # with no race detector and no -short, so the golden vectors, BLAKE3's published vectors
+      # through internal/blake3, the allocation counts and every fuzz target's seeds pass on
+      # arm64's BLAKE3 path or turn the cell red; then the speed group, which -record checks for
+      # every benchmark present with no allocation and the headers naming goarch arm64.
+      # decision: the speeds are recorded, not checked: K2's 90 % sits about 6 % under the 96 %
+      # measured on arm64, a margin a noisy neighbour on a shared hosted runner crosses with no
+      # code change, and a box is never held to another box's targets. Check them once an arm64
+      # machine is set aside as a reference box. Fuzzing past the seeds stays on amd64: what
+      # differs here is BLAKE3's code path, which the vectors hold.
+      arm64:
+        cmd:
+          - go test -timeout=20m ./pkg/carver/... ./internal/blake3/
+          - test/carver/bench.sh {test} {out}
+          - go run ./pkg/carver/internal/carvetest/ratios -record {out}/speed.txt
+        needs: [macos]
+        timeout: { test: 50m, cell: 60m }
   # The system scenarios: a real server in a container, real clients, faults injected.
   # setup.sh takes a scenario by its file name, in its own directory. A run through dt is reported
   # by dt, and never posts to the scenarios' Slack channel.

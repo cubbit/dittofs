@@ -1446,9 +1446,11 @@ vectors, differential, property and fault tests run in `unit`, and an allocation
 detector skews runs in `unit/carver-allocs`, on every pull request, every carver test whose name starts TestAllocs; its tests skip under the race detector, so that option is the only place they count. Fuzzing past the seed corpus runs nightly in the shared `fuzz` suite, one fuzzing run of ten minutes per target, starting with the reference chunker's bounds; `unit` runs each target's seeds. §9.1's K1 to K3
 run nightly on the reference box in `carver-bench`, the `carver` group's suite, each held to its
 §10.5 ratio against BLAKE3 alone over the same bytes in the same run, every figure recorded with
-the box, the toolchain and the SIMD extensions. §10.3's fault sweep at full size and the golden
-vectors on a second CPU architecture are planned to run nightly, and K4 and K5 by hand, in the
-carver's suites. None of the planned checks is registered yet; until each is, no suite runs it.
+the box, the toolchain and the SIMD extensions. The golden vectors on a second CPU architecture
+run nightly in `carver-bench/arm64`, on an arm64 runner: the carver's tests once, then the speed
+group with its figures recorded and not held to a ratio. §10.3's fault sweep at full size is
+planned to run nightly, and K4 and K5 by hand, in the carver's suites. Neither planned check is
+registered yet; until each is, no suite runs it.
 
 ## 11. Open questions
 
