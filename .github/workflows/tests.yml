@@ -265,7 +265,9 @@ jobs:
       # spares a start waits for: 50 segments, 12.5 GiB. A 12 GiB image holds
       # 46, so after a restart under kernel clients, whose writes take a
       # segment on every stream again, the pool stops at 12 spares and the
-      # restart's wait for 16 never ends.
+      # restart's wait for 16 never ends. The image holds one server's
+      # journal, not two: the plain e2e cell, two of whose packages start a
+      # server each, runs its packages one at a time (test/suites.yaml).
       - name: Mount a journal-grade directory for the e2e server's data
         if: matrix.suite == 'e2e' && matrix.name != 'e2e/second-user'
         run: |
