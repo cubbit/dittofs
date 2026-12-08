@@ -100,9 +100,9 @@ func (m *Maker) Make() (core.SegmentID, error) {
 
 // makeConditioned is Make with zeros written over the whole cap, and synced,
 // before the spare is named: a spare of the conditioned grade, as the pool
-// makes its initial stock. Once halt is done the fill stops at the end of
-// its piece under way and the make fails with halt's error, cleaned up as
-// any failed make is.
+// makes its initial stock. Once halt is done the fill writes no further
+// chunk and starts no further sync, and the make fails with halt's error,
+// cleaned up as any failed make is, though every zero may have been written.
 func (m *Maker) makeConditioned(halt context.Context) (core.SegmentID, error) {
 	return m.makeUnder(halt, m.max, true)
 }
@@ -215,6 +215,14 @@ func (m *Maker) make(halt context.Context, id core.SegmentID, fill bool) error {
 // between two syncs of the spare, and so the most a halt arriving during the
 // fill waits to reach the device: a sync cannot be cut short, and one over a
 // whole cap of dirty zeros runs for as long as the device takes to write it.
+//
+// decision: the bound holds where Allocate reserves the cap without writing
+// it, as fallocate does. On a Linux filesystem without fallocate, Allocate
+// writes the cap's zeros itself, so the first piece's sync flushes a whole
+// cap and a halt landing in it waits for all of it, as before pieces; the
+// fill then also rewrites zeros Allocate wrote. RFC 28 Appendix A lists no
+// such filesystem. Skip the fill where Allocate wrote the zeros once a
+// journal is seen serving from one.
 const fillPiece = 16 << 20
 
 // fillZeros writes zeros over the first size bytes of f, syncing after every
