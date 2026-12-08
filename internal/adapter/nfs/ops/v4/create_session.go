@@ -459,6 +459,7 @@ func (h *Handlers) spec(minor uint32, a createSessionArgs, b base) protocol.Spec
 		Protect:     b.info.Protect,
 		MustEnforce: b.rec.NFS4.MustEnforce,
 		MustAllow:   b.rec.NFS4.MustAllow,
+		Confirmed:   b.proposal == nil,
 	}
 
 	if a.Flags&flagBackChan != 0 {
