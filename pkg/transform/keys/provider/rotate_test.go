@@ -43,7 +43,7 @@ func TestRotateDataKeyChangesTheChainIDAndKeepsOldBodies(t *testing.T) {
 	ctx := context.Background()
 	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore})
 	ns := entity.NewNamespaceID()
-	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+	if err := f.leaks.err(f.p.CreateKeys(ctx, ns, true)); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
 	}
 	before := currentIDs(t, f.p, ns, encryptingKinds)
@@ -61,7 +61,7 @@ func TestRotateDataKeyChangesTheChainIDAndKeepsOldBodies(t *testing.T) {
 	first := a.ID()
 	a.Release()
 
-	got, err := f.p.RotateDataKey(ctx, ns)
+	got, err := f.leaks.id(f.p.RotateDataKey(ctx, ns))
 	if err != nil {
 		t.Fatalf("RotateDataKey: %v", err)
 	}
@@ -74,7 +74,7 @@ func TestRotateDataKeyChangesTheChainIDAndKeepsOldBodies(t *testing.T) {
 			t.Errorf("%s after the rotation = %x, want %x, unchanged", kind, after[kind], before[kind])
 		}
 	}
-	if _, err := f.p.Get(ctx, keys.MaterialID{Namespace: ns, Kind: keys.KindDataKey, ID: before[keys.KindDataKey]}); err != nil {
+	if _, err := f.leaks.key(f.p.Get(ctx, keys.MaterialID{Namespace: ns, Kind: keys.KindDataKey, ID: before[keys.KindDataKey]})); err != nil {
 		t.Errorf("Get of the retired data key: %v", err)
 	}
 
@@ -108,11 +108,11 @@ func TestRotateDataKeyRefusals(t *testing.T) {
 	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore})
 
 	plain := entity.NewNamespaceID()
-	if err := f.p.CreateKeys(ctx, plain, false); err != nil {
+	if err := f.leaks.err(f.p.CreateKeys(ctx, plain, false)); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
 	}
 	rows, count := loadRows(t, f.records, plain), wrapCount(t, f.records, f.p.kf.current().fp[:])
-	if _, err := f.p.RotateDataKey(ctx, plain); !isOnly(err, keys.ErrUnknownMaterial) {
+	if _, err := f.leaks.id(f.p.RotateDataKey(ctx, plain)); !isOnly(err, keys.ErrUnknownMaterial) {
 		t.Errorf("RotateDataKey of a non-encrypting namespace = %v, want ErrUnknownMaterial alone", err)
 	}
 	if after := loadRows(t, f.records, plain); !sameRows(after, rows) {
@@ -123,10 +123,11 @@ func TestRotateDataKeyRefusals(t *testing.T) {
 	}
 
 	lost := entity.NewNamespaceID()
-	if err := f.p.CreateKeys(ctx, lost, true); err != nil {
+	if err := f.leaks.err(f.p.CreateKeys(ctx, lost, true)); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
 	}
 	id := currentIDs(t, f.p, lost, []string{keys.KindDataKey})[keys.KindDataKey]
+	f.leaks.harvest()
 	if err := f.p.update(ctx, lost, func([]Row) ([]Row, error) {
 		return []Row{{Kind: keys.KindDataKey, ID: id, State: stateDestroyed, Record: f.p.record(fingerprint(key32(1)), nil, nil)}}, nil
 	}); err != nil {
@@ -136,7 +137,7 @@ func TestRotateDataKeyRefusals(t *testing.T) {
 		t.Errorf("wrap count after the refused non-encrypting rotation = %d, want %d, the creation that followed alone", got, count+uint64(len(encryptingKinds)))
 	}
 	count = wrapCount(t, f.records, f.p.kf.current().fp[:])
-	if _, err := f.p.RotateDataKey(ctx, lost); !isOnly(err, keys.ErrMaterialDestroyed) {
+	if _, err := f.leaks.id(f.p.RotateDataKey(ctx, lost)); !isOnly(err, keys.ErrMaterialDestroyed) {
 		t.Errorf("RotateDataKey of a destroyed data key = %v, want ErrMaterialDestroyed alone", err)
 	}
 	if got := dataKeyRows(t, f.records, lost); !slices.Equal(got[stateDestroyed], []string{id}) || len(got) != 1 {
@@ -156,7 +157,7 @@ func TestRotateDataKeyEscrowGate(t *testing.T) {
 	ctx := context.Background()
 	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore})
 	ns := entity.NewNamespaceID()
-	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+	if err := f.leaks.err(f.p.CreateKeys(ctx, ns, true)); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
 	}
 	cfg := f.cfg
@@ -165,7 +166,7 @@ func TestRotateDataKeyEscrowGate(t *testing.T) {
 		t.Fatalf("Reconfigure without the pass: %v", err)
 	}
 	rows, count := loadRows(t, f.records, ns), wrapCount(t, f.records, f.p.kf.current().fp[:])
-	if _, err := f.p.RotateDataKey(ctx, ns); !isNotEscrowed(f.p, err) {
+	if _, err := f.leaks.id(f.p.RotateDataKey(ctx, ns)); !isNotEscrowed(f.p, err) {
 		t.Errorf("RotateDataKey with the gate shut = %v, want ErrNotEscrowed naming the key", err)
 	}
 	if after := loadRows(t, f.records, ns); !sameRows(after, rows) {
@@ -187,12 +188,13 @@ func TestReadOvertakenByRotationsSeesOneCurrentKey(t *testing.T) {
 	ctx := context.Background()
 	records := &faultyLoad{Records: keystest.NewRecords()}
 	f := newWriterFixture(t, records, Deps{Store: testStore})
-	second, err := New(ctx, f.cfg, Deps{Store: testStore, Records: records, Rand: rand.Reader, KeysObjects: f.buckets.objects})
+	second, err := New(ctx, f.cfg, Deps{Logger: f.leaks.log, Store: testStore, Records: records, Rand: rand.Reader, KeysObjects: f.buckets.objects})
 	if err != nil {
 		t.Fatalf("New of the second provider: %v", err)
 	}
+	f.leaks.watch(second)
 	ns := entity.NewNamespaceID()
-	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+	if err := f.leaks.err(f.p.CreateKeys(ctx, ns, true)); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
 	}
 
@@ -212,10 +214,10 @@ func TestReadOvertakenByRotationsSeesOneCurrentKey(t *testing.T) {
 
 	// second installs its own rotation, then the first provider rotates past
 	// it, and only then does the held read read the records.
-	if _, err := second.RotateDataKey(ctx, ns); err != nil {
+	if _, err := f.leaks.id(second.RotateDataKey(ctx, ns)); err != nil {
 		t.Fatalf("RotateDataKey on the second provider: %v", err)
 	}
-	last, err := f.p.RotateDataKey(ctx, ns)
+	last, err := f.leaks.id(f.p.RotateDataKey(ctx, ns))
 	if err != nil {
 		t.Fatalf("RotateDataKey on the first provider: %v", err)
 	}
@@ -247,12 +249,13 @@ func TestConcurrentRotationsLeaveOneCurrentKey(t *testing.T) {
 	ctx := context.Background()
 	records := keystest.NewRecords()
 	f := newWriterFixture(t, records, Deps{Store: testStore})
-	second, err := New(ctx, f.cfg, Deps{Store: testStore, Records: records, Rand: rand.Reader, KeysObjects: f.buckets.objects})
+	second, err := New(ctx, f.cfg, Deps{Logger: f.leaks.log, Store: testStore, Records: records, Rand: rand.Reader, KeysObjects: f.buckets.objects})
 	if err != nil {
 		t.Fatalf("New of the second provider: %v", err)
 	}
+	f.leaks.watch(second)
 	ns := entity.NewNamespaceID()
-	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+	if err := f.leaks.err(f.p.CreateKeys(ctx, ns, true)); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
 	}
 	count := wrapCount(t, records, f.p.kf.current().fp[:])
@@ -262,7 +265,7 @@ func TestConcurrentRotationsLeaveOneCurrentKey(t *testing.T) {
 	errs := make(chan error, n)
 	for i := range n {
 		wg.Go(func() {
-			_, err := providers[i%2].RotateDataKey(ctx, ns)
+			_, err := f.leaks.id(providers[i%2].RotateDataKey(ctx, ns))
 			errs <- err
 		})
 	}
@@ -281,7 +284,7 @@ func TestConcurrentRotationsLeaveOneCurrentKey(t *testing.T) {
 				}
 				mid, err := p.Current(ctx, ns, keys.KindDataKey)
 				if err == nil {
-					_, err = p.Get(ctx, mid)
+					_, err = f.leaks.key(p.Get(ctx, mid))
 				}
 				// A key retired after it was read as current is still served,
 				// so every read succeeds.
@@ -328,7 +331,7 @@ func TestRotateDataKeyWithAFailedPut(t *testing.T) {
 	clock := sim.NewTestClock(time.Unix(0, 0))
 	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore, After: clock.After})
 	ns := entity.NewNamespaceID()
-	if err := f.p.CreateKeys(context.Background(), ns, true); err != nil {
+	if err := f.leaks.err(f.p.CreateKeys(context.Background(), ns, true)); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
 	}
 	old := currentIDs(t, f.p, ns, []string{keys.KindDataKey})[keys.KindDataKey]
@@ -339,7 +342,7 @@ func TestRotateDataKeyWithAFailedPut(t *testing.T) {
 	armed := clock.Armed(putBackoffMin)
 	done := make(chan error, 1)
 	go func() {
-		_, err := f.p.RotateDataKey(ctx, ns)
+		_, err := f.leaks.id(f.p.RotateDataKey(ctx, ns))
 		done <- err
 	}()
 	select {
@@ -384,7 +387,7 @@ func TestATornRotationLeavesTheOldKeyCurrent(t *testing.T) {
 	}
 	f := newWriterFixture(t, storeOver(t, db), Deps{Store: testStore})
 	ns := entity.NewNamespaceID()
-	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+	if err := f.leaks.err(f.p.CreateKeys(ctx, ns, true)); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
 	}
 	old := currentIDs(t, f.p, ns, []string{keys.KindDataKey})[keys.KindDataKey]
@@ -397,7 +400,7 @@ func TestATornRotationLeavesTheOldKeyCurrent(t *testing.T) {
 		t.Fatalf("the commit fault: %v", err)
 	}
 	db.SetFault(failCommit)
-	if _, err := f.p.RotateDataKey(ctx, ns); !errors.Is(err, errCommit) {
+	if _, err := f.leaks.id(f.p.RotateDataKey(ctx, ns)); !errors.Is(err, errCommit) {
 		t.Fatalf("RotateDataKey whose commit fails = %v, want the injected failure", err)
 	}
 	db.SetFault(nil)
@@ -411,17 +414,18 @@ func TestATornRotationLeavesTheOldKeyCurrent(t *testing.T) {
 	}
 
 	reopened := storeOver(t, openBadger(t, dir))
-	fresh, err := New(ctx, f.cfg, Deps{Store: testStore, Records: reopened, Rand: rand.Reader, KeysObjects: f.buckets.objects})
+	fresh, err := New(ctx, f.cfg, Deps{Logger: f.leaks.log, Store: testStore, Records: reopened, Rand: rand.Reader, KeysObjects: f.buckets.objects})
 	if err != nil {
 		t.Fatalf("New over the reopened store: %v", err)
 	}
+	f.leaks.watch(fresh)
 	if got := dataKeyRows(t, reopened, ns); !slices.Equal(got[stateCurrent], []string{old}) || len(got) != 1 {
 		t.Errorf("data-key rows after the torn rotation = %x, want only %x current", got, old)
 	}
 	if got := currentIDs(t, fresh, ns, []string{keys.KindDataKey})[keys.KindDataKey]; got != old {
 		t.Errorf("current data key after the torn rotation = %x, want the old %x", got, old)
 	}
-	mid, err := fresh.RotateDataKey(ctx, ns)
+	mid, err := f.leaks.id(fresh.RotateDataKey(ctx, ns))
 	if err != nil {
 		t.Fatalf("a second rotation: %v", err)
 	}
@@ -441,12 +445,13 @@ func TestAnOvertakenRotationWrapsOnce(t *testing.T) {
 	ctx := context.Background()
 	records := keystest.NewRecords()
 	f := newWriterFixture(t, records, Deps{Store: testStore})
-	second, err := New(ctx, f.cfg, Deps{Store: testStore, Records: records, Rand: rand.Reader, KeysObjects: f.buckets.objects})
+	second, err := New(ctx, f.cfg, Deps{Logger: f.leaks.log, Store: testStore, Records: records, Rand: rand.Reader, KeysObjects: f.buckets.objects})
 	if err != nil {
 		t.Fatalf("New of the second provider: %v", err)
 	}
+	f.leaks.watch(second)
 	ns := entity.NewNamespaceID()
-	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+	if err := f.leaks.err(f.p.CreateKeys(ctx, ns, true)); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
 	}
 	count := wrapCount(t, records, f.p.kf.current().fp[:])
@@ -462,7 +467,7 @@ func TestAnOvertakenRotationWrapsOnce(t *testing.T) {
 	})
 	done := make(chan error, 1)
 	go func() {
-		_, err := f.p.RotateDataKey(ctx, ns)
+		_, err := f.leaks.id(f.p.RotateDataKey(ctx, ns))
 		done <- err
 	}()
 	select {
@@ -470,7 +475,7 @@ func TestAnOvertakenRotationWrapsOnce(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("the first rotation did not reach its put")
 	}
-	if _, err := second.RotateDataKey(ctx, ns); err != nil {
+	if _, err := f.leaks.id(second.RotateDataKey(ctx, ns)); err != nil {
 		t.Fatalf("the second rotation: %v", err)
 	}
 	once.Do(func() { close(release) })
@@ -496,7 +501,7 @@ func TestAPinTakenBeforeARotationOutlivesIt(t *testing.T) {
 	ctx := context.Background()
 	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore})
 	ns := entity.NewNamespaceID()
-	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+	if err := f.leaks.err(f.p.CreateKeys(ctx, ns, true)); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
 	}
 	old, err := f.p.Current(ctx, ns, keys.KindDataKey)
@@ -511,7 +516,7 @@ func TestAPinTakenBeforeARotationOutlivesIt(t *testing.T) {
 	}
 	defer a.Release()
 
-	if _, err := f.p.RotateDataKey(ctx, ns); err != nil {
+	if _, err := f.leaks.id(f.p.RotateDataKey(ctx, ns)); err != nil {
 		t.Fatalf("RotateDataKey: %v", err)
 	}
 	key, _, err := f.p.serve(ctx, ns, staleSet, stale)
@@ -540,14 +545,14 @@ func TestARotationStampsCurrentSince(t *testing.T) {
 	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
 	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore, Now: clock})
 	ns := entity.NewNamespaceID()
-	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+	if err := f.leaks.err(f.p.CreateKeys(ctx, ns, true)); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
 	}
 	mu.Lock()
 	now = now.Add(time.Hour)
 	rotated := now
 	mu.Unlock()
-	if _, err := f.p.RotateDataKey(ctx, ns); err != nil {
+	if _, err := f.leaks.id(f.p.RotateDataKey(ctx, ns)); err != nil {
 		t.Fatalf("RotateDataKey: %v", err)
 	}
 	if got := f.p.Status().CurrentSince[ns]; !got.Equal(rotated) {
@@ -590,20 +595,20 @@ func TestANewWrapIsOpenedBeforeItIsUsed(t *testing.T) {
 	ctx := context.Background()
 	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore})
 	ns := entity.NewNamespaceID()
-	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+	if err := f.leaks.err(f.p.CreateKeys(ctx, ns, true)); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
 	}
 	old := currentIDs(t, f.p, ns, []string{keys.KindDataKey})[keys.KindDataKey]
 	f.p.setCustody(opensAnother{f.p.custody})
 
-	if _, err := f.p.RotateDataKey(ctx, ns); !isOnly(err, keys.ErrMaterialUnavailable) {
+	if _, err := f.leaks.id(f.p.RotateDataKey(ctx, ns)); !isOnly(err, keys.ErrMaterialUnavailable) {
 		t.Errorf("RotateDataKey whose wrap opens to another key = %v, want ErrMaterialUnavailable", err)
 	}
 	if got := dataKeyRows(t, f.records, ns); !slices.Equal(got[stateCurrent], []string{old}) || len(got) != 1 {
 		t.Errorf("data-key rows after the refused rotation = %x, want only %x current", got, old)
 	}
 	fresh := entity.NewNamespaceID()
-	if err := f.p.CreateKeys(ctx, fresh, true); !isOnly(err, keys.ErrMaterialUnavailable) {
+	if err := f.leaks.err(f.p.CreateKeys(ctx, fresh, true)); !isOnly(err, keys.ErrMaterialUnavailable) {
 		t.Errorf("CreateKeys whose wraps open to other keys = %v, want ErrMaterialUnavailable", err)
 	}
 	if rows := loadRows(t, f.records, fresh); len(rows) != 0 {
@@ -677,11 +682,12 @@ func TestRotateDataKeyRefusesAKeyDestroyedMidWrite(t *testing.T) {
 	ctx := context.Background()
 	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore})
 	ns := entity.NewNamespaceID()
-	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+	if err := f.leaks.err(f.p.CreateKeys(ctx, ns, true)); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
 	}
 	id := currentIDs(t, f.p, ns, []string{keys.KindDataKey})[keys.KindDataKey]
 	count := wrapCount(t, f.records, f.p.kf.current().fp[:])
+	f.leaks.harvest()
 
 	var once sync.Once
 	f.p.pauseAfterPut(func() {
@@ -694,7 +700,7 @@ func TestRotateDataKeyRefusesAKeyDestroyedMidWrite(t *testing.T) {
 		})
 	})
 
-	if _, err := f.p.RotateDataKey(ctx, ns); !isOnly(err, keys.ErrMaterialDestroyed) {
+	if _, err := f.leaks.id(f.p.RotateDataKey(ctx, ns)); !isOnly(err, keys.ErrMaterialDestroyed) {
 		t.Errorf("RotateDataKey whose key is destroyed mid-write = %v, want ErrMaterialDestroyed alone", err)
 	}
 	if got := wrapCount(t, f.records, f.p.kf.current().fp[:]); got != count+1 {
@@ -717,24 +723,24 @@ func TestARotationOverUnreadableRecordsIsUnavailable(t *testing.T) {
 	records := &faultyLoad{Records: keystest.NewRecords()}
 	f := newWriterFixture(t, records, Deps{Store: testStore})
 	ns := entity.NewNamespaceID()
-	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+	if err := f.leaks.err(f.p.CreateKeys(ctx, ns, true)); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
 	}
 
 	ended, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := f.p.RotateDataKey(ended, ns); !errors.Is(err, context.Canceled) || errors.Is(err, keys.ErrMaterialUnavailable) {
+	if _, err := f.leaks.id(f.p.RotateDataKey(ended, ns)); !errors.Is(err, context.Canceled) || errors.Is(err, keys.ErrMaterialUnavailable) {
 		t.Errorf("RotateDataKey with an ended ctx = %v, want context.Canceled and not ErrMaterialUnavailable", err)
 	}
 
 	records.fail.Store(true)
-	_, rotateErr := f.p.RotateDataKey(ctx, ns)
-	_, getErr := f.p.Get(ctx, keys.MaterialID{Namespace: ns, Kind: keys.KindDataKey, ID: "absent"})
+	_, rotateErr := f.leaks.id(f.p.RotateDataKey(ctx, ns))
+	_, getErr := f.leaks.key(f.p.Get(ctx, keys.MaterialID{Namespace: ns, Kind: keys.KindDataKey, ID: "absent"}))
 	for name, err := range map[string]error{
 		"RotateDataKey":   rotateErr,
 		"Get":             getErr,
-		"RotateMasterKey": f.p.RotateMasterKey(ctx),
-		"CreateKeys":      f.p.CreateKeys(ctx, entity.NewNamespaceID(), true),
+		"RotateMasterKey": f.leaks.err(f.p.RotateMasterKey(ctx)),
+		"CreateKeys":      f.leaks.err(f.p.CreateKeys(ctx, entity.NewNamespaceID(), true)),
 	} {
 		if !isOnly(err, keys.ErrMaterialUnavailable) || !errors.Is(err, errOutage) {
 			t.Errorf("%s over records that cannot be read = %v, want ErrMaterialUnavailable alone and the outage", name, err)
@@ -751,7 +757,7 @@ func TestAWriteOverUnreadableRecordsIsUnavailable(t *testing.T) {
 	records := &faultyLoad{Records: keystest.NewRecords()}
 	f := newWriterFixture(t, records, Deps{Store: testStore})
 	ns := entity.NewNamespaceID()
-	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+	if err := f.leaks.err(f.p.CreateKeys(ctx, ns, true)); err != nil {
 		t.Fatalf("CreateKeys: %v", err)
 	}
 
@@ -759,7 +765,7 @@ func TestAWriteOverUnreadableRecordsIsUnavailable(t *testing.T) {
 	records.hold.Store(h)
 	done := make(chan error, 1)
 	go func() {
-		_, err := f.p.RotateDataKey(ctx, ns)
+		_, err := f.leaks.id(f.p.RotateDataKey(ctx, ns))
 		done <- err
 	}()
 	<-h.reached

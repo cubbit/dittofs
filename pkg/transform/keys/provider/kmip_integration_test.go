@@ -161,9 +161,15 @@ func (l live) newKey(t *testing.T, name string) string {
 
 // revoke moves the key uid to Deactivated.
 func (l live) revoke(uid string) error {
+	return l.revokeFor(uid, kmip14.RevocationReasonCodeCessationOfOperation)
+}
+
+// revokeFor revokes the key uid for reason: PyKMIP leaves it Compromised for
+// a key compromise and Deactivated for any other reason.
+func (l live) revokeFor(uid string, reason kmip14.RevocationReasonCode) error {
 	_, err := l.admin.Do(context.Background(), kmip14.OperationRevoke, revokeRequest{
 		UniqueIdentifier: uid,
-		RevocationReason: revocationReason{RevocationReasonCode: kmip14.RevocationReasonCodeCessationOfOperation},
+		RevocationReason: revocationReason{RevocationReasonCode: reason},
 	})
 	return err
 }

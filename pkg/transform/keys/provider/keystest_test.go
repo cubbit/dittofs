@@ -460,10 +460,11 @@ func TestPlantedKeyNeverLeaks(t *testing.T) {
 	}
 	dataKey, chunkingKey := plant(), plant()
 
-	var log, jsonLog bytes.Buffer
 	records := &countedIDs{faultyLoad: &faultyLoad{Records: keystest.NewRecords()}}
-	level := &slog.HandlerOptions{Level: slog.LevelDebug}
-	deps := Deps{Store: testStore, KeysObjects: newBuckets().objects, Records: records, Rand: rand.Reader, Logger: slog.New(slog.NewMultiHandler(slog.NewTextHandler(&log, level), slog.NewJSONHandler(&jsonLog, level)))}
+	// The watch only logs: this test searches by hand, places of its own
+	// among them.
+	w := newLeakWatch(t, nil)
+	deps := Deps{Store: testStore, KeysObjects: newBuckets().objects, Records: records, Rand: rand.Reader, Logger: w.log}
 	ctx := context.Background()
 	p, err := New(ctx, Config{KeyFile: path, Passphrase: passphrase}, deps)
 	if err != nil {
@@ -542,17 +543,17 @@ func TestPlantedKeyNeverLeaks(t *testing.T) {
 	step("Reconfigure to another key file", true, p.Reconfigure(ctx, Config{KeyFile: otherFile, Passphrase: passphrase}))
 	step("Reconfigure to an absent key file", true, p.Reconfigure(ctx, Config{KeyFile: filepath.Join(t.TempDir(), "absent.key"), Passphrase: passphrase}))
 
-	if !strings.Contains(log.String(), "level=ERROR") {
-		t.Fatalf("the steps above logged no Error line to search:\n%s", log.String())
+	if !strings.Contains(w.text.String(), "level=ERROR") {
+		t.Fatalf("the steps above logged no Error line to search:\n%s", w.text.String())
 	}
 	st := p.Status()
 	if len(st.Unavailable) == 0 || len(st.Unknown) == 0 {
 		t.Fatalf("Status = %+v, want unavailable and unknown material to search", st)
 	}
 
-	places := map[string]string{"the log": log.String(), "the JSON log": jsonLog.String(), "Status": fmt.Sprintf("%+v %#v", st, st)}
+	places := map[string]string{"the log": w.text.String(), "the JSON log": w.json.String(), "Status": fmt.Sprintf("%+v %#v", st, st)}
 	for i, err := range errs {
-		places[fmt.Sprintf("error %d", i)] = fmt.Sprintf("%v %+v %#v", err, err, err)
+		places[fmt.Sprintf("error %d", i)] = errText(err)
 	}
 	for _, n := range []entity.NamespaceID{ns, other} {
 		rows, err := records.Load(ctx, n)
@@ -570,15 +571,7 @@ func TestPlantedKeyNeverLeaks(t *testing.T) {
 		places[fmt.Sprintf("wrap count %d's master key fingerprint", i)] = string(id)
 	}
 
-	for secret, b := range map[string][]byte{"the data key": dataKey, "the chunking key": chunkingKey, "the master key": master, "the passphrase": []byte(passphrase)} {
-		for form, needle := range encodings(t, b) {
-			for place, text := range places {
-				if strings.Contains(text, needle) {
-					t.Errorf("%s holds %s, %s", place, secret, form)
-				}
-			}
-		}
-	}
+	searchSecrets(t, map[string][]byte{"the data key": dataKey, "the chunking key": chunkingKey, "the master key": master, "the passphrase": []byte(passphrase)}, places)
 }
 
 // A namespace whose records Current or Open cannot load is held unavailable
