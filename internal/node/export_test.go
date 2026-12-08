@@ -487,18 +487,29 @@ func (n *Node) NFSPort() uint16 { return n.nfs.status().Port }
 
 // FailLimitRebinds has the node's next k rebinds of a running share's new
 // journal limit fail with err before they reach the engine, as a busy share's
-// Bind answers, then pass through to the engine. Call it before Start.
-func (n *Node) FailLimitRebinds(k int, err error) {
-	var mu sync.Mutex
+// Bind answers, then pass through to the engine. It returns the count of
+// rebinds it failed so far. Call it before Start.
+func (n *Node) FailLimitRebinds(k int, err error) (failed func() int) {
+	var (
+		mu    sync.Mutex
+		fired int
+	)
 	next := n.rec.rebind
 	n.rec.rebind = func(ctx context.Context, s engine.Share) error {
 		mu.Lock()
-		fail := k > 0
-		k--
+		fail := fired < k
+		if fail {
+			fired++
+		}
 		mu.Unlock()
 		if fail {
 			return err
 		}
 		return next(ctx, s)
+	}
+	return func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return fired
 	}
 }

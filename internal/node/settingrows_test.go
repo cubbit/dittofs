@@ -688,10 +688,15 @@ func TestWiredShareJournalLimitAcrossARestart(t *testing.T) {
 // some other setting moves.
 func TestWiredShareJournalLimitRetriedWhileBusy(t *testing.T) {
 	onBackends(t, func(t *testing.T, memory bool) {
+		var failed func() int
 		w := newWiredThen(t, memory, nil, func(h *nodetest.Harness) {
-			h.Node().FailLimitRebinds(1, &vfserr.Delay{Cause: vfserr.DelayConflict})
+			failed = h.Node().FailLimitRebinds(1, &vfserr.Delay{Cause: vfserr.DelayConflict})
 		})
 		sh := w.apiShare(t, w.admin.token, "busy", w.apiStore(t, w.admin.token))
+		caughtUp(t, w.h)
+		if _, ok := shareLimitOf(w.h, sh.ID); !ok {
+			t.Fatal("the share is not bound before its limit is written, so no rebind would carry it")
+		}
 		path := "/api/v1/shares/" + sh.ID.String() + "/settings/journal_limit"
 		if r := w.putSetting(t, w.admin, path, `"1GiB"`); r.status != http.StatusOK {
 			t.Fatalf("PUT %s 1GiB: answered %d %s, want 200", path, r.status, r.body)
@@ -707,6 +712,9 @@ func TestWiredShareJournalLimitRetriedWhileBusy(t *testing.T) {
 				t.Fatalf("the journal limit 30 s after a busy rebind: %d (bound %v), want 1073741824 by the retry", got, ok)
 			}
 			turn(w.h)
+		}
+		if n := failed(); n != 1 {
+			t.Errorf("the busy refusals the rebind met: %d, want 1", n)
 		}
 		if got := counters(t, w.h).Settings; got != settingsAt {
 			t.Errorf("the settings counter moved from %d to %d while the rebind was retried, want no write", settingsAt, got)

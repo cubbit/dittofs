@@ -121,7 +121,7 @@ type reconciler struct {
 	// backoff. Only the pass touches it.
 	limitsOwed bool
 	// refusedNow is the shares the share step of this pass refused a bind
-	// of. Only the pass touches it.
+	// of, empty in a pass with no share step. Only the pass touches it.
 	refusedNow map[entity.ShareID]bool
 	// rebind binds a running share again with its new limit: the engine's
 	// Bind, wrapped by a test that fails it on cue.
@@ -517,6 +517,9 @@ func (n *Node) pass(ctx context.Context, loop *monitor.Loop) error {
 		r.paused(c)
 	}
 	shares, apply := due(c, r.seen, r.again)
+	if !shares {
+		r.refusedNow = nil
+	}
 	var sharesErr error
 	if shares {
 		sharesErr = n.reconcileShares(ctx)
@@ -570,6 +573,7 @@ func (n *Node) pass(ctx context.Context, loop *monitor.Loop) error {
 // bind, once namespaces are claimed.
 func (n *Node) reconcileShares(ctx context.Context) error {
 	r := &n.rec
+	r.refusedNow = map[entity.ShareID]bool{}
 	listed, remote, err := n.readShares(ctx)
 	if err != nil {
 		return err
@@ -577,7 +581,6 @@ func (n *Node) reconcileShares(ctx context.Context) error {
 	r.mu.Lock()
 	bind, refusals := planShares(r.running, listed, remote)
 	r.mu.Unlock()
-	r.refusedNow = map[entity.ShareID]bool{}
 	for _, s := range bind {
 		if r.binding != nil {
 			r.binding(s)

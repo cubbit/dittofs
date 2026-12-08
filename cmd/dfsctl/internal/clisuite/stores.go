@@ -3,10 +3,12 @@ package clisuite
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -243,16 +245,21 @@ func apiStore(t *testing.T, c *client.Client) string {
 }
 
 // removeAtEnd deletes the resource id names through r once the test ends,
-// leaving it when the row removed it already or something still names it,
-// so rows sharing one server do not pile up the records they made.
+// leaving it when the row removed it already (404) or a share or namespace
+// still names it (409 not_empty), so rows sharing one server do not pile up
+// the records they made.
 func removeAtEnd[S, T any](t *testing.T, r client.Resource[S, T], id string) {
 	t.Cleanup(func() {
-		ctx := context.Background()
+		// The test's own context has ended by the time a cleanup runs.
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
 		cur, err := r.Get(ctx, id)
 		if err == nil {
 			_, err = r.Delete(ctx, id, cur.ETag)
 		}
-		if err != nil && !isStatus(err, http.StatusNotFound) && !isStatus(err, http.StatusConflict) {
+		var p *apiv1.Problem
+		named := errors.As(err, &p) && p.Code == "not_empty"
+		if err != nil && !isStatus(err, http.StatusNotFound) && !named {
 			t.Errorf("remove %s at the test's end: %v", id, err)
 		}
 	})
