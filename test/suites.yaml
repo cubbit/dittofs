@@ -1036,7 +1036,7 @@ suites:
         blocking: false
         timeout: { test: 25m, cell: 30m }
       # The groups nightly on the dedicated host, one test per group, which test/vfs/bench-data.sh
-      # runs at the full scale, ten counts each, with its profiles and the box in meta.txt; dt's
+      # runs at the full scale, ten counts each and five of scenarios, with its profiles and the box in meta.txt; dt's
       # go-bench reader puts each night's medians in summary.json for dt history. Placed and
       # graded as journal-bench-data is, whose comment says why; the figures are collected,
       # never checked.
@@ -1050,11 +1050,14 @@ suites:
         tier: nightly
         blocking: false
         needs: [linux, host:dedicated]
-        # decision: the scenarios group runs each scenario once a count at the full scale, about
-        # 3.2 minutes a count on an NVMe desktop, so 32 minutes for ten, inside bench-data.sh's
-        # 40-minute go test timeout and the 45-minute test timeout. The cell adds that test's 45
-        # minutes to the 50 the other groups had. Size it from dt history once the host has run it.
-        timeout: { test: 45m, cell: 95m }
+        # decision: the scenarios group runs each scenario once a count at the full scale, five
+        # counts. On the dedicated host its first five scenarios took about 108 s a count and
+        # clients=8 about 190 s, with some 15 s of composition and release around each run, so
+        # five counts project to about 35 minutes before restart's, inside bench-data.sh's
+        # 60-minute go test timeout for the group and the 65-minute test timeout. The other four
+        # groups took 56 to 60 minutes there, so the cell gives scenarios its whole 65 and a few
+        # to spare. Size all three from dt history once scenarios has finished there.
+        timeout: { test: 65m, cell: 130m }
   # RFC 2 §9.1's K1 to K3, the carver's speed measures, nightly on the dedicated host:
   # test/carver/bench.sh's speed group writes {out}/speed.txt and the box in {out}/meta.txt, and
   # the ratio checker reads the same file dt's go-bench reader records, so the gate and the

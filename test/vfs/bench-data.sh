@@ -1,7 +1,7 @@
 #!/bin/sh
 # One group of vfs-bench's nightly cell: bench-data.sh GROUP OUTDIR runs GROUP's benchmarks over
 # the filesystem service as the node composes it, at the full scale unless DITTOFS_STRESS_SCALE
-# names another, ten counts each, and writes
+# names another, ten counts each (five for scenarios), and writes
 # OUTDIR/GROUP.txt for dt's go-bench reader and benchstat, with its cpu, mutex, block and heap
 # profiles beside it, as test/journal/bench-data.sh does for the journal.
 set -u
@@ -21,15 +21,20 @@ mutex_fraction=100
 # fixed 2000 recalls a count, so every night's median comes from the same number of samples
 # rather than from however many fit in a second on that night's box. Contention runs its legs at
 # 16 callers alone; the manual cell runs the sweep over every N. Scenarios runs each scenario once
-# a count, over a fresh composition, its figures from that one run.
+# a count, over a fresh composition, its figures from that one run, five counts rather than ten:
+# ten of its seven scenarios take more than an hour on the dedicated host, clients=8 alone about
+# 32 minutes, and five keep the night's group near half that, with go test's timeout raised to
+# match.
 pkg=./internal/vfs/integration/
 benchtime=1s
+count=10
+timeout=40m
 case $group in
 ops) pattern='^BenchmarkOps$' ;;
 recall) pattern='^BenchmarkRecall$' benchtime=2000x ;;
 contention) pattern='^BenchmarkContention$/./^n=16$' ;;
 admission) pattern='^BenchmarkAdmissionCallers$' pkg=./internal/vfs/ benchtime=20s ;;
-scenarios) pattern='^BenchmarkStress$' benchtime=1x ;;
+scenarios) pattern='^BenchmarkStress$' benchtime=1x count=5 timeout=60m ;;
 *) echo "bench-data.sh: unknown group $group" >&2; exit 2 ;;
 esac
 
@@ -40,7 +45,7 @@ mkdir -p "$out" || exit 2
 rm -rf "$dir"/vfs-bench-*
 
 # The binary go test keeps beside a profile goes to a scratch name in OUTDIR and is removed.
-DITTOFS_BENCH_DIR=$dir DITTOFS_STRESS_SCALE=${DITTOFS_STRESS_SCALE:-full} go test -count=10 -timeout=40m \
+DITTOFS_BENCH_DIR=$dir DITTOFS_STRESS_SCALE=${DITTOFS_STRESS_SCALE:-full} go test -count="$count" -timeout="$timeout" \
 	-tags=vfs_load -run '^$' -bench "$pattern" -benchtime "$benchtime" \
 	-o "$out/$group.test" -outputdir "$out" \
 	-cpuprofile "$group.cpu" -mutexprofile "$group.mutex" -mutexprofilefraction "$mutex_fraction" \
