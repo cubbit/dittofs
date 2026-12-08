@@ -2,37 +2,50 @@
 # The Slack notice for an issue set to P0: one message per issue to the
 # channel the webhook was made for, #dittofs-ci, so a P0 is seen when it is
 # set rather than at the next triage. P0 is an issue's Priority on the
-# project board (cubbit, project 20), a field no repository event reports and
-# the channel's GitHub subscription can't filter on, so a sweep reads it. The
-# modes, so the GitHub side stays an edge:
+# project board, a field no repository event reports and the channel's
+# GitHub subscription can't filter on, so a sweep reads it.
 #
-#   pick      the open issues' pages on stdin, as `gh api graphql --paginate`
-#             prints them; prints each issue that is P0 on the board and not
-#             labelled yet, one object a line
-#   notify    those objects on stdin: labels each, then posts it, and prints
-#             its number; more than MAX_POSTS at once post as one message
-#   sweep     the scheduled step: the open issues, through pick, to notify
+# Every decision is a function of its arguments or stdin alone, so the test
+# judges each with nothing standing in for GitHub or Slack: check_board,
+# pick, message, batch, plan, rest, payload and delivered. The edge,
+# read_board, act, send and run, calls gh and curl and does what those
+# functions say.
 #
-# The label is the mark: an issue is labelled, then posted, so it posts once
-# however often the sweep runs, and whoever removes the label posts it again
-# on the next sweep. A post that fails gives the label back and ends the run
-# red, so the next sweep tries again; one Slack kept although it answered a
-# failure then posts twice. A label that fails keeps its issue from being
-# posted and ends the run red. With no webhook or no project token the run
-# stays green and says so: the sweep is off until both secrets exist.
+# The label is the mark: an issue posts only while it lacks the label, so it
+# posts once however often the sweep runs, and whoever removes the label
+# posts it again on the next sweep. Up to MAX_POSTS issues post one by one,
+# each labelled first: a label that fails keeps its issue from posting, and
+# a post that fails gives its label back, both ending the run red so the
+# next sweep tries again. More post as one message first and are labelled
+# after it. The ways a notice is lost: a run killed between an issue's label
+# and its post, and a refused post whose label could not be given back, which
+# its red names. The ways one posts twice: a post Slack kept though it
+# answered a failure, an issue whose label failed after the batch's post,
+# and the batch again after a run killed before its labels. With no webhook
+# or no project token the run stays green and says so: the sweep is off
+# until both secrets exist.
 set -euo pipefail
 
 LABEL=p0-posted
-PROJECT=20
 BOARD=https://github.com/orgs/cubbit/projects/20
-# More new P0 issues than this in one sweep, as the first sweep finds every
-# issue already P0, post as one message naming how many, not one each.
+# The Priority options that alert: each whose name begins with this.
+P0=P0
+# decision: more new P0 issues than this in one sweep post as one message
+# naming how many, not one each, so the first sweep, which finds every issue
+# already P0, doesn't flood the channel. Raise it if a triage that sets more
+# at once should still post a line for each.
 MAX_POSTS=10
 CURL_CONNECT_SECONDS=5
 CURL_MAX_SECONDS=10
+# Slack takes about one message a second from a webhook.
+POST_GAP_SECONDS=1
 
-# The open issues with their labels and their Priority on every board they
-# are on, a page at a time. The $ names are GraphQL's variables.
+# The open issues with their labels and, on every board they are on, their
+# Priority and the board's Priority options, a page at a time. The $ names
+# are GraphQL's variables.
+# decision: only open issues are read, so an issue set to P0 and closed
+# before the next sweep never posts: a closed issue needs nobody's eyes.
+# Read closed ones too if a P0 fixed within a sweep should still be seen.
 # shellcheck disable=SC2016
 QUERY='query($owner: String!, $name: String!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
@@ -43,7 +56,8 @@ QUERY='query($owner: String!, $name: String!, $endCursor: String) {
         labels(first: 100) { nodes { name } }
         projectItems(first: 20) {
           nodes {
-            project { number }
+            isArchived
+            project { url field(name: "Priority") { ... on ProjectV2SingleSelectField { options { name } } } }
             fieldValueByName(name: "Priority") { ... on ProjectV2ItemFieldSingleSelectValue { name } }
           }
         }
@@ -53,83 +67,156 @@ QUERY='query($owner: String!, $name: String!, $endCursor: String) {
 }'
 
 usage() {
-	echo "usage: $0 pick | notify | sweep" >&2
+	echo "usage: $0 sweep" >&2
 	exit 1
 }
 
-# pick: of the pages on stdin, each issue whose Priority on PROJECT begins
-# with P0 and that lacks LABEL, as {number, title, url}.
+# check_board: of the pages on stdin, succeeds when an issue on BOARD has a
+# Priority, of a field with a P0 option, and otherwise fails saying why. A
+# renamed field or option, or a PROJECT_TOKEN that no longer sees the board,
+# would read every issue as not P0, each run green and silent.
+check_board() {
+	jq -se --arg board "$BOARD" --arg p0 "$P0" '
+		any(.[].data.repository.issues.nodes[].projectItems.nodes[];
+			.project.url == $board and .fieldValueByName.name != null
+			and any(.project.field.options[]?; .name | startswith($p0)))' >/dev/null && return 0
+	echo "no open issue on $BOARD has a Priority of a field with an option starting $P0: the field or the option was renamed, or PROJECT_TOKEN no longer reads the board" >&2
+	return 1
+}
+
+# pick: of the pages on stdin, each issue P0 on BOARD, not archived there,
+# and without LABEL, as {number, title, url}, one a line. GitHub matches
+# label names whatever their case, so this does too.
+# decision: an issue keeps its label when it leaves P0, so one that goes
+# P0, P1, then P0 again posts once. Remove the label to post it again.
 pick() {
-	jq -c --argjson project "$PROJECT" --arg label "$LABEL" '
+	jq -c --arg board "$BOARD" --arg p0 "$P0" --arg label "$LABEL" '
 		.data.repository.issues.nodes[]
-		| select(any(.projectItems.nodes[]; .project.number == $project and ((.fieldValueByName.name // "") | startswith("P0"))))
-		| select(all(.labels.nodes[]; .name != $label))
+		| select(any(.projectItems.nodes[]; .project.url == $board and (.isArchived | not)
+			and ((.fieldValueByName.name // "") | startswith($p0))))
+		| select(all(.labels.nodes[]; (.name | ascii_downcase) != ($label | ascii_downcase)))
 		| {number, title, url}'
 }
 
-# message ITEM: the line posted for ITEM, its title's &, < and > escaped as
-# Slack asks, so a title can make no link or mention.
+# message ITEM: the line posted for ITEM. Its title loses the control, bidi
+# and line-separator characters that could reorder or split the line, and
+# its &, < and > are escaped as Slack asks, so it makes no link or mention.
 message() {
-	jq -r '"P0: <\(.url)|#\(.number)> \(.title | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;"))"' <<<"$1"
+	jq -r '"P0: <\(.url)|#\(.number)> \(.title | gsub("\\p{C}|\\p{Zl}|\\p{Zp}"; "") | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;"))"' <<<"$1"
 }
 
-# post TEXT: TEXT to the webhook, failing unless Slack takes it. The secret
-# gets no curl configuration file and no URL globbing, and stays on https.
-post() {
-	jq -n --arg text "$1" '{text: $text}' | curl -q --silent --show-error --fail-with-body --globoff \
-		--proto "${SLACK_CURL_PROTO:-=https}" \
-		--connect-timeout "$CURL_CONNECT_SECONDS" --max-time "$CURL_MAX_SECONDS" --retry 0 \
-		-H 'Content-Type: application/json' --data @- -o /dev/null "$SLACK_WEBHOOK_URL"
+# batch COUNT: the one message for COUNT newly P0 issues, or nothing when
+# they post one by one.
+batch() {
+	[ "$1" -gt "$MAX_POSTS" ] || return 0
+	echo "P0: $1 issues are newly P0, too many to post one by one: see <$BOARD|the board>"
 }
 
-mark() {
-	gh api -X POST "repos/$REPO/issues/$1/labels" -f "labels[]=$LABEL" >/dev/null </dev/null
-}
-
-unmark() {
-	gh api -X DELETE "repos/$REPO/issues/$1/labels/$LABEL" >/dev/null </dev/null ||
-		echo "#$1: giving its label back failed too: remove it by hand to post it again" >&2
-}
-
-# notify: labels, then posts, each issue on stdin, and prints the numbers it
-# posted; fails when a label or a post did.
-notify() {
-	local items count number n marked="" failed=0
-	items=$(grep . || true)
+# plan ITEMS: the steps that announce ITEMS, pick's lines, in the order they
+# run, one a line: "label N", or "post N TEXT" with N the issue TEXT
+# announces, or "-" for the batch. One by one, an issue is labelled, then
+# posted, so a label that fails posts nothing.
+# decision: the batch posts first and is labelled after, so a run killed
+# between them posts it again rather than losing every notice in it, and a
+# label that fails after it posts that issue again on the next sweep. A
+# label that keeps failing for more than MAX_POSTS issues then posts the
+# batch every sweep, each run red: label first if that is ever seen.
+plan() {
+	local items=$1 summary item
 	[ -n "$items" ] || return 0
-	count=$(grep -c . <<<"$items")
-	if [ "$count" -gt "$MAX_POSTS" ]; then
-		for number in $(jq -r .number <<<"$items"); do
-			if ! mark "$number"; then
-				echo "#$number: labelling it failed, so none of the $count is posted" >&2
-				for n in $marked; do unmark "$n"; done
-				return 1
-			fi
-			marked="$marked $number"
-		done
-		if post "P0: $count issues are newly P0, too many to post one by one: see <$BOARD|the board>"; then
-			for n in $marked; do echo "$n"; done
-			return 0
-		fi
-		echo "the post of $count issues failed, so their labels are given back" >&2
-		for n in $marked; do unmark "$n"; done
-		return 1
+	summary=$(batch "$(grep -c . <<<"$items")")
+	if [ -n "$summary" ]; then
+		echo "post - $summary"
+		jq -r '"label \(.number)"' <<<"$items"
+		return 0
 	fi
 	while IFS= read -r item; do
-		number=$(jq -r .number <<<"$item")
-		if ! mark "$number"; then
-			echo "#$number: labelling it failed, so it isn't posted" >&2
-			failed=1
-			continue
-		fi
-		if post "$(message "$item")"; then
-			echo "$number"
-		else
-			unmark "$number"
-			echo "#$number: the post failed, so its label is given back" >&2
-			failed=1
-		fi
+		jq -r '"label \(.number)"' <<<"$item"
+		echo "post $(jq -r .number <<<"$item") $(message "$item")"
 	done <<<"$items"
+}
+
+# rest STEPS OUTCOME: the steps left once the first of STEPS ran with
+# OUTCOME, held or failed. A failed label drops its issue's post. A failed
+# post of one issue gives that issue's label back first, so the next sweep
+# posts it again. A failed batch post drops every label after it, so the
+# next sweep tries them all again. Anything else leaves the rest as it was.
+rest() {
+	local action number tail
+	read -r action number _ <<<"$1"
+	tail=$(sed 1d <<<"$1")
+	if [ "$2" = failed ]; then
+		case "$action $number" in
+		"post -") return 0 ;;
+		post\ *)  echo "unlabel $number" ;;
+		label\ *) tail=$(grep -v "^post $number " <<<"$tail" || true) ;;
+		esac
+	fi
+	[ -z "$tail" ] || echo "$tail"
+}
+
+# payload TEXT: the webhook's body for TEXT, with Slack's previews of the
+# link off, so a notice stays one line.
+payload() {
+	jq -cn --arg text "$1" '{text: $text, unfurl_links: false, unfurl_media: false}'
+}
+
+# delivered STATUS HTTP: succeeds when curl's exit STATUS and the answer's
+# HTTP code show Slack took the post, a 2xx and nothing else: a redirect,
+# which curl doesn't follow and --fail-with-body doesn't fail, is no
+# delivery.
+# decision: every post not shown delivered gives its label back, one Slack
+# kept though it answered a failure included, which then posts twice: for a
+# P0, twice beats never.
+delivered() {
+	[ "$1" = 0 ] && [[ $2 == 2[0-9][0-9] ]]
+}
+
+# read_board: the open issues' pages, as pick and check_board read them. The
+# workflow's own token can't read an organisation's project: the read takes
+# the project token, the labels the workflow's.
+read_board() {
+	GH_TOKEN=$PROJECT_TOKEN gh api graphql --paginate -f query="$QUERY" -f owner="${REPO%/*}" -f name="${REPO#*/}" </dev/null
+}
+
+# send TEXT: posts TEXT to the webhook, failing unless delivered, with
+# Slack's answer on one line in the log. The secret gets no curl
+# configuration file and no URL globbing, and never leaves https.
+send() {
+	local reply status=0 http
+	reply=$(payload "$1" | curl -q --silent --show-error --fail-with-body --globoff --proto =https \
+		--connect-timeout "$CURL_CONNECT_SECONDS" --max-time "$CURL_MAX_SECONDS" --retry 0 \
+		--write-out '\n%{response_code}' \
+		-H 'Content-Type: application/json' --data @- "$SLACK_WEBHOOK_URL") || status=$?
+	sleep "$POST_GAP_SECONDS"
+	http=${reply##*$'\n'}
+	delivered "$status" "$http" && return 0
+	reply=${reply%$'\n'*}
+	echo "Slack did not take the post: curl exit $status, HTTP $http, answer: ${reply//[$'\r\n']/ | }" >&2
+	return 1
+}
+
+# act ACTION NUMBER TEXT: one step of plan's, through gh or curl.
+act() {
+	case $1 in
+	label)   gh api -X POST "repos/$REPO/issues/$2/labels" -f "labels[]=$LABEL" >/dev/null </dev/null ;;
+	unlabel) gh api -X DELETE "repos/$REPO/issues/$2/labels/$LABEL" >/dev/null </dev/null ||
+		{ echo "#$2: giving its label back failed: remove it by hand to post it again" >&2; return 1; } ;;
+	post)    send "$3" ;;
+	*)       echo "unknown step: $1" >&2; return 1 ;;
+	esac
+}
+
+# run STEPS: runs STEPS in order, each followed by what rest leaves after
+# its outcome, printing each step's outcome; fails when any step did.
+run() {
+	local steps=$1 action number text outcome failed=0
+	while [ -n "$steps" ]; do
+		read -r action number text <<<"$steps"
+		if act "$action" "$number" "$text"; then outcome=held; else outcome=failed failed=1; fi
+		echo "$action $number: $outcome"
+		steps=$(rest "$steps" "$outcome")
+	done
 	return "$failed"
 }
 
@@ -138,10 +225,12 @@ sweep() {
 		echo "off: PROJECT_TOKEN or SLACK_WEBHOOK_URL is not set, so nothing is read or posted"
 		return 0
 	fi
-	# The workflow's own token can't read an organisation's project: the read
-	# takes the project token, the labels the workflow's.
-	GH_TOKEN=$PROJECT_TOKEN gh api graphql --paginate -f query="$QUERY" -f owner="${REPO%/*}" -f name="${REPO#*/}" </dev/null |
-		pick | notify
+	local pages items steps
+	pages=$(read_board)
+	check_board <<<"$pages"
+	items=$(pick <<<"$pages")
+	steps=$(plan "$items")
+	run "$steps"
 }
 
 # Sourced by the test for its functions; only a direct run has a mode.
@@ -151,8 +240,6 @@ fi
 
 [ $# -eq 1 ] || usage
 case "$1" in
-pick)   pick ;;
-notify) notify ;;
-sweep)  sweep ;;
-*)      usage ;;
+sweep) sweep ;;
+*)     usage ;;
 esac
