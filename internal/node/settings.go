@@ -12,6 +12,7 @@ import (
 	"github.com/cubbit/dittofs/internal/node/api/apisettings"
 	"github.com/cubbit/dittofs/internal/node/content"
 	asettings "github.com/cubbit/dittofs/pkg/adapter/settings"
+	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/settings"
@@ -208,10 +209,18 @@ func (s journalLimitSection) Validate() error {
 	return nil
 }
 
-// journalLimit is share id's journal limit in the published snapshot snap,
-// zero for none, and false when snap holds no value for it: a value refused
-// since the node started, or the section dropped whole by a refusal in the
-// node's first walk.
+// journalLimit is share id's journal limit in snap, zero for none, and false
+// when snap holds no value for it, a refused one.
+//
+// decision: the node reads a share's limit from its last walk as read (the
+// reconciler's raw), not from the published snapshot. The published one
+// drops the whole section when the node's first walk refuses any share's
+// row, as it holds no earlier value to keep, which would bind every share
+// with no limit after a restart; the walk as read refuses only that share's.
+// A share whose own value is refused keeps the limit it was bound with
+// (bindLimit, applyJournalLimits), so the two agree on every running share.
+// Overturned if the published snapshot keeps a per-share section's valid
+// instances when it has no earlier value to keep.
 func journalLimit(snap *settings.Snapshot, id entity.ShareID) (int64, bool) {
 	v, err := settings.GetAt[journalLimitSection](snap, journalLimitKey, id)
 	if err != nil {
@@ -221,54 +230,72 @@ func journalLimit(snap *settings.Snapshot, id entity.ShareID) (int64, bool) {
 	return v.Limit.Int64(), true
 }
 
-// bindLimit is the journal limit a share is bound with: its limit in snap, or
-// none when snap holds no value for it.
+// bindLimit is the journal limit a share is bound with: its limit in snap,
+// or, when snap holds no value for it, had, the limit it was last bound with,
+// zero for a share not bound yet.
 //
-// decision: a share whose limit the snapshot holds no value for is bound
-// with no limit of its own, not left unbound: a refused record stops only
-// what it configures, and an unlimited share is still bounded by the
-// journal's maximum. The walk reports the refused rows. Once a share is bound,
-// applyJournalLimits never lifts its limit for a missing value. Overturned if
-// a share must not serve before its limit is valid.
-func bindLimit(snap *settings.Snapshot, id entity.ShareID) int64 {
-	limit, _ := journalLimit(snap, id)
-	return limit
+// decision: a share not bound yet whose limit the snapshot holds no value for
+// is bound with no limit of its own, not left unbound: a refused record stops
+// only what it configures, and an unlimited share is still bounded by the
+// journal's maximum. The walk reports the refused rows. A bound share keeps
+// its limit for a missing value, whatever rebinds it. Overturned if a share
+// must not serve before its limit is valid.
+func bindLimit(snap *settings.Snapshot, id entity.ShareID, had int64) int64 {
+	if limit, ok := journalLimit(snap, id); ok {
+		return limit
+	}
+
+	return had
+}
+
+// retriedQuietly reports whether err, a Bind's refusal of a new limit, is one
+// the next pass may clear with nothing for an operator to mend: the share
+// busy with another lifecycle call, the engine starting or closing, or the
+// journal closing or forgetting the tag. Such a refusal is retried on the
+// backoff and reported nowhere.
+func retriedQuietly(err error) bool {
+	return errors.Is(err, vfserr.ErrDelay) || errors.Is(err, vfserr.ErrUnavailable) ||
+		errors.Is(err, journal.ErrClosed) || errors.Is(err, journal.ErrHandleOpen)
 }
 
 // applyJournalLimits binds again each running share whose journal limit in
-// the published snapshot is not the one it was last bound with, which
+// the walk as read is not the one it was last bound with, which
 // replaces the limit of its journal handle; a share bound with its limit in
 // this pass's share step is left alone, and so is one the snapshot holds no
 // value for, which keeps the limit it has. A share a removal has unbound is
-// passed over; a Bind refused for any other reason names the share's
-// journal_limit rows refused, retried on the backoff, and the share keeps
-// the limit it had.
+// passed over. A Bind refused for a reason the next pass may clear
+// (retriedQuietly) sets the pass to run again on the backoff; one refused for
+// any other reason names the share's journal_limit rows refused, retried on
+// the backoff. Either way the share keeps the limit it had.
 func (n *Node) applyJournalLimits(ctx context.Context, snap *settings.Snapshot, wk settingsRead) []refusal {
 	r := &n.rec
 	r.mu.Lock()
-	running := maps.Clone(r.running)
+	running, limits := maps.Clone(r.running), maps.Clone(r.limits)
 	r.mu.Unlock()
 
-	maps.DeleteFunc(r.limits, func(id entity.ShareID, _ int64) bool {
-		_, ok := running[id]
-		return !ok
-	})
+	r.limitsOwed = false
 
 	var out []refusal
 
 	for id, s := range running {
 		limit, ok := journalLimit(snap, id)
-		if !ok || limit == r.limits[id] {
+		if !ok || limit == limits[id] {
 			continue
 		}
 
 		err := n.engine.Bind(ctx, content.Binding(s, limit))
 		switch {
 		case errors.Is(err, vfserr.ErrStale):
+		case err != nil && retriedQuietly(err):
+			r.limitsOwed = true
 		case err != nil:
 			out = append(out, wk.walk.shareRefusals(journalLimitKey, id, wk.at.Settings, err)...)
 		default:
-			r.limits[id] = limit
+			r.mu.Lock()
+			if _, ok := r.running[id]; ok {
+				r.limits[id] = limit
+			}
+			r.mu.Unlock()
 		}
 	}
 

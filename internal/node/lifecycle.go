@@ -391,17 +391,16 @@ func (n *Node) readRecords(ctx context.Context) error {
 // so step 3 can unbind it, and leaves one recorded offloaded or forgotten
 // removed, holding its tag for step 4's drop, a forgotten tag forgotten again.
 //
-// Each share is bound with its journal limit in the snapshot readRecords
-// published.
+// Each share is bound with its journal limit in the walk readRecords read.
 //
 // ponytail: every share's namespace is taken as held, so every share kept is
 // bound, serving or quiesced as its record says. Add the namespace's claim
 // once namespaces are claimed.
 func (n *Node) startEngine(ctx context.Context) error {
-	snap := n.rec.snapshot.Load()
+	snap := n.rec.raw
 	bound := make([]engine.Share, 0, len(n.life.shares)+len(n.life.removing))
 	for _, s := range append(slices.Clone(n.life.shares), n.life.removing...) {
-		bound = append(bound, content.Binding(s, bindLimit(snap, s.ID)))
+		bound = append(bound, content.Binding(s, bindLimit(snap, s.ID, 0)))
 	}
 	if err := content.Start(ctx, n.open, n.engine, n.fs, n.fs.Admission, bound); err != nil {
 		return err
@@ -416,7 +415,7 @@ func (n *Node) startEngine(ctx context.Context) error {
 	for _, s := range n.life.shares {
 		if refused[s.ID].Refused == nil {
 			n.rec.running[s.ID] = s
-			n.rec.limits[s.ID] = bindLimit(snap, s.ID)
+			n.rec.limits[s.ID] = bindLimit(snap, s.ID, 0)
 		}
 	}
 	n.started(stepEngine, func(ctx context.Context) error { return content.Stop(ctx, n.open, n.engine) })

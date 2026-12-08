@@ -173,3 +173,17 @@ func TestByteSize_Constants(t *testing.T) {
 		t.Errorf("TB = %d, want %d", TB, 1000*1000*1000*1000)
 	}
 }
+
+// A size past 2^64 bytes is refused, never wrapped: 16777216TiB is exactly
+// 2^64, which a wrapping multiply reads as 0, and 16777217TiB as 1TiB. The
+// largest value that fits is read exactly.
+func TestParseByteSizeRefusesOverflow(t *testing.T) {
+	for _, in := range []string{"16777216TiB", "16777217TiB", "18446744073709551616", "16777216.0TiB"} {
+		if got, err := ParseByteSize(in); err == nil {
+			t.Errorf("ParseByteSize(%q) = %d, want an overflow error", in, got)
+		}
+	}
+	if got, err := ParseByteSize("18446744073709551615"); err != nil || got != ByteSize(1<<64-1) {
+		t.Errorf("ParseByteSize of the largest uint64 = %d, %v, want it exact", got, err)
+	}
+}

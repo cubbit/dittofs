@@ -499,7 +499,11 @@ PR 4 can be open beside any other. A suggestion only: one pull request per subta
     whose row now names the key), a size, live, no limit by default: each Bind of a share hands the
     engine the share's limit from the published snapshot, and each pass binds again a running share
     whose limit changed, which the engine applies to its open journal handle through the journal's
-    `Share` (RFC 1 §3), so a served share takes a new limit with no rebind. A setting's write and
+    `Share` (RFC 1 §3), so a served share takes a new limit with no rebind. A share's limit is read from
+    the node's walk as read, not the published snapshot, which drops the whole section when the
+    first walk after a start refuses any share's row; a share whose own value is refused keeps the
+    limit it was bound with, through a quiesce and a restart's other refusals alike
+    (`TestWiredShareJournalLimitKeptOnARefusedValue`, `TestWiredShareJournalLimitAcrossARestart`). A setting's write and
     delete at a share's scope are applied writes in `sweepApplied`, and
     `TestWiredShareJournalLimitApplied` writes a share's limit through the API, reads it applied and
     held by the share's journal handle, changes and deletes it, and has a limit above the largest

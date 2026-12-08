@@ -489,7 +489,9 @@ print the default.
 A share's `journal_limit` caps the bytes the share holds in the node's journal, so
 one busy share cannot fill it for the others. It takes a size; with no value the
 share has no limit of its own, and only the journal's maximum bounds it. A change
-reaches a share that is being served at once:
+reaches a share that is being served at once. A limit set below what the share
+already holds refuses the share's new writes until reclaim brings it back under
+the limit; reads and deletes go on.
 
 ```console
 $ dfsctl setting set share:projects journal_limit 10GiB

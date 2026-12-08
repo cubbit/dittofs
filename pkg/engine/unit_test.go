@@ -176,15 +176,24 @@ func (j *recJournal) Share(
 		return nil, err
 	}
 
-	rh := &recHandle{
-		Handle:   h,
-		closeErr: j.closeErr,
-		tag:      tag,
-		ev:       j.ev,
-	}
-
+	// A Share of a tag whose handle is open returns that handle, so it is
+	// recorded once.
 	j.mu.Lock()
-	j.handles = append(j.handles, rh)
+	var rh *recHandle
+	for _, had := range j.handles {
+		if had.Handle == h {
+			rh = had
+		}
+	}
+	if rh == nil {
+		rh = &recHandle{
+			Handle:   h,
+			closeErr: j.closeErr,
+			tag:      tag,
+			ev:       j.ev,
+		}
+		j.handles = append(j.handles, rh)
+	}
 	j.mu.Unlock()
 
 	if j.wrap != nil {

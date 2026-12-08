@@ -30,8 +30,10 @@ import (
 //
 // decision: the rows of §2.3 reconcile, §2.4 applied and a bound field
 // declare the sections they write, standing in for the components that will
-// read them, since the node's own table holds no section at a share's scope
-// yet, no bound key of a remote store that changes while the store holds
+// read them. A share's live level is gamma, not the node's own journal_limit,
+// so a change the rows hold back or fault reaches no engine rebind and the
+// rows test the walk and the applied count alone. The node's table holds no
+// bound key of a remote store that changes while the store holds
 // nothing (its bucket is a location key, refused unproven then), and no
 // restart-class key a node waits to restart for: an adapter's port is
 // rebuilt by its slot. Each such section is declared by the component that
@@ -574,8 +576,8 @@ func TestWiredShareJournalLimitApplied(t *testing.T) {
 				t.Fatalf("PUT %s %s: answered %d %s, want 200", path, c.value, r.status, r.body)
 			}
 			w.appliedReaches(t, path, apiv1.Applied{Nodes: 1, Of: 1})
-			if got, _ := shareLimitOf(w.h, sh.ID); got != c.want {
-				t.Errorf("the share's journal limit once %s reads applied: %d, want %d", c.value, got, c.want)
+			if got, ok := shareLimitOf(w.h, sh.ID); !ok || got != c.want {
+				t.Errorf("the share's journal limit once %s reads applied: %d (bound %v), want %d", c.value, got, ok, c.want)
 			}
 		}
 		tag := w.send(t, http.MethodGet, path, w.admin.token, nil).header.Get("ETag")
@@ -583,8 +585,8 @@ func TestWiredShareJournalLimitApplied(t *testing.T) {
 			t.Fatalf("DELETE %s: answered %d %s, want it applied", path, r.status, r.body)
 		}
 		caughtUp(t, w.h)
-		if got, _ := shareLimitOf(w.h, sh.ID); got != 0 {
-			t.Errorf("the share's journal limit once its row is deleted: %d, want 0", got)
+		if got, ok := shareLimitOf(w.h, sh.ID); !ok || got != 0 {
+			t.Errorf("the share's journal limit once its row is deleted: %d (bound %v), want 0", got, ok)
 		}
 
 		before := storeOf(t, w.h)
@@ -593,6 +595,7 @@ func TestWiredShareJournalLimitApplied(t *testing.T) {
 			code        apiv1.Code
 		}{
 			{path, "9223372036854775808", "invalid"},
+			{path, `"16777216TiB"`, "invalid"},
 			{"/api/v1/settings/journal_limit", `"1GiB"`, "wrong_scope"},
 		} {
 			what := "PUT " + c.path + " " + c.value
@@ -606,4 +609,65 @@ func TestWiredShareJournalLimitApplied(t *testing.T) {
 			t.Errorf("the refused writes changed the store:\n got %s\nwant %s", after, before)
 		}
 	})
+}
+
+// A share whose own journal_limit value is refused keeps the limit it was
+// bound with: a row the table refuses, written through the store as another
+// node's or a newer binary's would be, reaches neither the next pass, which
+// would bind the share with no limit for a missing value, nor a quiesce and
+// a resume, which bind the share again. Catches a cap lifted by a refused
+// row.
+func TestWiredShareJournalLimitKeptOnARefusedValue(t *testing.T) {
+	onBackends(t, func(t *testing.T, memory bool) {
+		w := newWired(t, memory, nil)
+		sh := w.apiShare(t, w.admin.token, "kept", w.apiStore(t, w.admin.token))
+		path := "/api/v1/shares/" + sh.ID.String() + "/settings/journal_limit"
+		if r := w.putSetting(t, w.admin, path, `"1GiB"`); r.status != http.StatusOK {
+			t.Fatalf("PUT %s 1GiB: answered %d %s, want 200", path, r.status, r.body)
+		}
+		w.appliedReaches(t, path, apiv1.Applied{Nodes: 1, Of: 1})
+		putRowGen(t, w.h, entity.SettingScope{Kind: entity.ScopeShare, ID: sh.ID}, "journal_limit", []byte("true"))
+		caughtUp(t, w.h)
+		if got, ok := shareLimitOf(w.h, sh.ID); !ok || got != 1<<30 {
+			t.Errorf("the journal limit once the share's row is refused: %d (bound %v), want 1073741824 kept", got, ok)
+		}
+		share := "/api/v1/shares/" + sh.ID.String()
+		for _, action := range []string{":quiesce", ":resume"} {
+			if r := w.send(t, http.MethodPost, share+action, w.admin.token, nil, idemKey()...); r.status/100 != 2 {
+				t.Fatalf("POST %s%s: answered %d %s, want it applied", share, action, r.status, r.body)
+			}
+			caughtUp(t, w.h)
+			if got, ok := shareLimitOf(w.h, sh.ID); !ok || got != 1<<30 {
+				t.Errorf("the journal limit after %s with the share's row refused: %d (bound %v), want 1073741824 kept", action, got, ok)
+			}
+		}
+	})
+}
+
+// A share's journal_limit holds across a restart: the started node binds
+// the share with it, though another share's row is one the table refuses,
+// which the node's first walk reads beside it. Catches a share bound with no
+// limit after a restart.
+func TestWiredShareJournalLimitAcrossARestart(t *testing.T) {
+	w := newWired(t, false, nil)
+	store := w.apiStore(t, w.admin.token)
+	sh := w.apiShare(t, w.admin.token, "limited", store)
+	other := w.apiShare(t, w.admin.token, "other", store)
+	path := "/api/v1/shares/" + sh.ID.String() + "/settings/journal_limit"
+	if r := w.putSetting(t, w.admin, path, `"1GiB"`); r.status != http.StatusOK {
+		t.Fatalf("PUT %s 1GiB: answered %d %s, want 200", path, r.status, r.body)
+	}
+	w.appliedReaches(t, path, apiv1.Applied{Nodes: 1, Of: 1})
+	putRowGen(t, w.h, entity.SettingScope{Kind: entity.ScopeShare, ID: other.ID}, "journal_limit", []byte("true"))
+	caughtUp(t, w.h)
+
+	w.h.Restart(t)
+	started(t, w.h)
+	if got, ok := shareLimitOf(w.h, sh.ID); !ok || got != 1<<30 {
+		t.Errorf("the journal limit once the node has started again: %d (bound %v), want 1073741824", got, ok)
+	}
+	caughtUp(t, w.h)
+	if got, ok := shareLimitOf(w.h, sh.ID); !ok || got != 1<<30 {
+		t.Errorf("the journal limit once the restarted node has reconciled: %d (bound %v), want 1073741824", got, ok)
+	}
 }

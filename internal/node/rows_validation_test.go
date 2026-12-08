@@ -468,9 +468,12 @@ func seedValidationRows(t *testing.T, w *wired) []entity.Setting {
 	remote := append(wholeStore(t, w.h, validationStore),
 		entity.Setting{Scope: ns, Key: "remote.prefix", Value: []byte(`"p/"`)},
 		entity.Setting{Scope: ns, Key: "remote.block_format_version", Value: []byte(`1`)},
-		entity.Setting{Scope: entity.SettingScope{Kind: entity.ScopeShare, ID: validationShare}, Key: "journal_limit", Value: []byte(`0`)},
+		entity.Setting{Scope: entity.SettingScope{Kind: entity.ScopeShare, ID: validationShare}, Key: "journal_limit", Value: []byte(`"1GiB"`)},
 	)
 
+	// decision: the store, namespace and share are written through the store,
+	// as the API mints their IDs and this row's paths name fixed ones.
+	// Withdrawn if the paths are built from what the API's creates answer.
 	err := w.h.Store().ControlPlane().Write(t.Context(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
 		if _, err := tx.PutNamespace(entity.Namespace{ID: validationNamespace, Store: validationStore}, 0); err != nil {
 			return err

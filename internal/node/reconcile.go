@@ -112,10 +112,13 @@ type reconciler struct {
 	held map[entity.SecretRef]heldSecret
 	// running is the running set: each share as the engine binds it.
 	running map[entity.ShareID]entity.Share
-	// limits is the journal limit each running share was last bound with.
-	// Only the start and then the pass, one at a time, touch it, so it
-	// takes no lock.
+	// limits is the journal limit each running share was last bound with,
+	// under mu: the pass writes it and a removal's unbound prunes it.
 	limits map[entity.ShareID]int64
+	// limitsOwed is set by a pass whose rebind of a share's new limit was
+	// refused for a reason the next pass may clear, so it runs again on the
+	// backoff. Only the pass touches it.
+	limitsOwed bool
 	// gone is every share a removal has unbound, which a share pass that
 	// listed it before its mark neither runs nor refuses.
 	//
@@ -199,6 +202,7 @@ func (r *reconciler) unbound(id entity.ShareID) {
 	defer r.mu.Unlock()
 	r.gone[id] = true
 	delete(r.running, id)
+	delete(r.limits, id)
 	r.shares = r.notGone(r.shares)
 }
 
@@ -313,7 +317,7 @@ func (n *Node) apply(ctx context.Context, c metadata.Counters, loop *monitor.Loo
 
 	refusals = append(refusals, limit...)
 
-	refusals = append(refusals, n.applyJournalLimits(ctx, published, wk)...)
+	refusals = append(refusals, n.applyJournalLimits(ctx, n.rec.raw, wk)...)
 
 	refusals = append(refusals, n.wantAdapters(published, wk)...)
 
@@ -538,7 +542,7 @@ func (n *Node) pass(ctx context.Context, loop *monitor.Loop) error {
 	r.mu.Lock()
 	retry := func(f refusal) bool { return f.retry }
 	r.again = slices.ContainsFunc(r.shares, retry) ||
-		slices.ContainsFunc(r.applied, retry)
+		slices.ContainsFunc(r.applied, retry) || r.limitsOwed
 	r.pos = c
 	r.above = [len(counterKinds)]bool{}
 	close(r.moved)
@@ -570,7 +574,10 @@ func (n *Node) reconcileShares(ctx context.Context) error {
 		if r.binding != nil {
 			r.binding(s)
 		}
-		limit := bindLimit(r.snapshot.Load(), s.ID)
+		r.mu.Lock()
+		had := r.limits[s.ID]
+		r.mu.Unlock()
+		limit := bindLimit(r.raw, s.ID, had)
 		err := n.engine.Bind(ctx, content.Binding(s, limit))
 		if errors.Is(err, vfserr.ErrStale) {
 			continue

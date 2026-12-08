@@ -151,7 +151,9 @@ func TestRowBoundSettingRefusedWhileContentExists(t *testing.T) {
 		seed(entity.ScopeNamespace, ns, "rowns.target", "7")
 		seed(entity.ScopeShare, sh.ID, "rowshare.target", "7")
 		seed(entity.ScopeShare, sh.ID, "gamma.level", "3")
-		seed(entity.ScopeShare, sh.ID, "journal_limit", "0")
+		// decision: written through the store with the rest of this row's
+		// seeding, which writes keys only a stand-in section declares.
+		seed(entity.ScopeShare, sh.ID, "journal_limit", `"1GiB"`)
 		file := createFiles(t, w.h, sh, 1)[0]
 		caughtUp(t, w.h)
 
