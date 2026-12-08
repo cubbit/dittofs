@@ -6,8 +6,8 @@
 # Pins follow the repo: Go from go.mod's toolchain line, golangci-lint at the lint
 # checks' version, pjdfstest, pynfs, cthon04 and nfstest from flake.lock, the test
 # tools the suites' {tools} names.
-# The kernel is the Docker host's; Docker Desktop's has no NFS Kerberos
-# (rpcsec_gss_krb5) and no dm-flakey.
+# The kernel is the Docker host's; Docker Desktop's has no kernel TLS, so no
+# xprtsec=tls mount, and no dm-flakey.
 
 # pjdfstest at the flake.lock revision, in the layout dt looks for.
 FROM debian:bookworm-slim AS pjdfstest

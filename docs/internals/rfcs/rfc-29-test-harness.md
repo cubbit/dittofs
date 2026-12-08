@@ -129,16 +129,18 @@ Outcome: a cell that tested nothing shows as "not run" instead of green.
 
 1. After a merge, the `merge` tier runs with `--retry 1`, which re-runs only the
    failed tests ([§4.8](#4.8%20CI)).
-2. The test passes on retry, so it is graded flaky: no develop-red issue opens,
-   and `dt history` counts it
+2. The test passes on retry, so it is graded flaky: the run stays green, no
+   develop-red issue opens, and `dt history` counts it
    ([§4.7](#4.7%20Grading%3A%20known%20failures%2C%20expected%20skips%2C%20quarantine%2C%20retries)).
+   The test gets a `flaky` issue of its own at once, or the one open for it
+   counts the run, and its owner fixes it ([§4.4](#4.4%20The%20command%20line)).
 3. Flaky twice in a week on develop, it becomes a quarantine candidate
    ([§4.7](#4.7%20Grading%3A%20known%20failures%2C%20expected%20skips%2C%20quarantine%2C%20retries)).
 4. Quarantined, with an issue and an expiry date, it still runs but never fails
    a run or alerts
    ([§4.7](#4.7%20Grading%3A%20known%20failures%2C%20expected%20skips%2C%20quarantine%2C%20retries)).
 
-Outcome: a flaky test is tracked, not ignored, and wakes nobody up.
+Outcome: a flaky test is tracked through an issue its owner fixes, and never turns develop red.
 
 **A merge really breaks develop.**
 
@@ -1190,13 +1192,13 @@ from the checkout's root, then `source <(dt completion zsh)`. Bash's script need
 bash-completion package.
 
 **Posting failures.** `dt report --failures --post` opens a GitHub issue for each new failure, or
-comments on the one already open for it, and lists them in the develop-status issue (§4.8). It
-takes the cells one tier run planned, and its runs, as in CI each cell's job writes a run of its
-own. A cell in several runs, a job re-run by hand, counts from the last by name, and a planned cell
-with no run, as one whose job died before it wrote its results, didn't run. With no run at all it
-fails and posts nothing, since no run shows it is develop's. Its token is `GITHUB_TOKEN`, and a
-request GitHub answers with a 5xx is sent once more. The first version is narrow, so it can't flood
-the tracker as #1705's alarm did:
+comments on the one already open for it, opens one for each flaky test, or counts the run on the
+one already open for it, and lists the new failures in the develop-status issue (§4.8). It takes the cells one tier run planned, and its runs, as in CI each
+cell's job writes a run of its own. A cell in several runs, a job re-run by hand, counts from the
+last by name, and a planned cell with no run, as one whose job died before it wrote its results,
+didn't run. With no run at all it fails and posts nothing, since no run shows it is develop's. Its
+token is `GITHUB_TOKEN`, and a request GitHub answers with a 5xx is sent once more. The first
+version is narrow, so it can't flood the tracker as #1705's alarm did:
 - it posts only from develop and nightly runs, never from PRs or laptops: it refuses a run whose
   checkout wasn't on `develop` or whose tier isn't `merge` or `nightly`, and only `tests.yml`'s
   `post` job and the dedicated host pass `--post`;
@@ -1204,14 +1206,31 @@ the tracker as #1705's alarm did:
   issue counts; an issue already open for it gets a comment instead. Either happens once: the
   develop-status issue links the issue from then on. `dt` never closes a test's issue; whoever
   fixes the test does;
-- known, quarantined and flaky tests never get one: only a result graded `new` does;
-- issues are found again by a label and the test's ID, so a test has one issue: the label
-  `develop-red`, and the title `CELL TEST fails on develop`, cut to the 256 characters GitHub
+- known and quarantined tests never get one: only a result graded `new` does, or a flaky one as
+  below;
+- a flaky test, one that failed and then passed on its retry, never gets a `develop-red` issue, and
+  it still never turns develop red or fails a run. It gets an issue of its own at once instead, as
+  [`issue-opening.instructions.md`](../../../.github/instructions/issue-opening.instructions.md)
+  asks of a flaky test's: titled `flaky: TEST: WHAT FAILS`, labelled `bug` and `flaky`, its
+  fields `Test`, `Suite`, `Seen`, `Rate`, `Introduced by` and `Cause` first, and `Recurs after #N`
+  when the test had an issue of its own closed. A subtest that failed alone stands for its test, and
+  the test for several. The test's issue is the open `flaky` issue whose body records the test or
+  one of its subtests, as `dt` writes on the issues it opens, or else one a person opened whose
+  title names the test, alone or with others, however worded; a Go subtest with no issue of its own
+  has its top-level test's, so it counts on an issue any of its test's subtests opened. An issue
+  labelled `develop-red` is never one.
+  Each later run the test flakes in links the run in the issue's `Seen` and counts it in its
+  `Rate`, once, keeping what a person wrote there, and comments on nothing, so a flaky test
+  notifies once, when its issue opens. The board's priority and the area label are left to
+  whoever triages it;
+- issues are found again by a label and the test's ID, so a test has one `develop-red` issue: the
+  label `develop-red`, and the title `CELL TEST fails on develop`, cut to the 256 characters GitHub
   allows. The ID is the cell and the test, as CTRF names a test by its suite, so a test failing in
   two cells has an issue in each. A test's issue GitHub refuses doesn't stop the post: the other
   tests' issues and the develop-status issue are still written, and the post fails after them;
 - a tier run with more than 10 new failing tests posts no issue per test: something systemic broke,
-  and the failing set goes to the develop-status issue only;
+  and the failing set goes to the develop-status issue only. One with more than 10 flaky tests
+  opens no `flaky` issue and counts the run on none, and says so in its job's log only;
 - an issue carries the test, the failing line (its message's first line), the commit and the log
   link (its workflow run's page), and nothing about customers or deployments, because issues are
   public. Planning detail of that kind goes in the project board's private draft items.
@@ -1711,7 +1730,8 @@ from #2914 on, and is fixed in #2980.
 **Retry.** None on pull requests. A test that fails on a PR fails the PR unless it's quarantined,
 so a PR can't merge a flaky test it introduced. On a push and on the schedule, `--retry 1` runs only
 the failed tests again: `go test -run '^(A|B)$'`, the one scenario, the one test file or test code.
-A pass on retry there is flaky: it doesn't open the develop-red issue, and `dt history` counts it.
+A pass on retry there is flaky: it doesn't open the develop-red issue, `dt history` counts it, and
+on develop it gets a `flaky` issue of its own (§4.4).
 An unexpected pass isn't retried, nor is a known failure: only new failures are.
 
 - **How a test is named.** Each format's own way: a Go test by its top-level test, through `-run`;
@@ -1950,9 +1970,9 @@ to post: it keeps `ci-health.yml`'s warning on pull requests until it moves in.
   mentions. No mail secrets in the repository.
 
 The removed alarm already retried once and kept a single issue. It still flooded, because it sent
-mail on every red run and couldn't tell a flaky subtest from a regression (#1705). Here a flaky
-test is quarantined and never counts, a known failure never counts, and a notification goes out
-only when the failing set changes.
+mail on every red run and couldn't tell a flaky subtest from a regression (#1705). Here a flaky test
+never counts, and notifies once, when its own issue opens; a known failure never counts, and the
+develop-status issue notifies only when the failing set changes.
 
 ### 4.9 Adding things
 
@@ -2257,7 +2277,7 @@ suite, whoever takes them. They don't wait for the harness, and each fix makes a
 5. **Alerting, flakes and issues.** The develop-status issue, quarantine, `dt history`,
    `dt report --failures --post`, and `dt known prune`, which reads `dt history`'s recent runs
    (§4.4).
-   *Exit:* two weeks with one alert per real regression and none from flakes.
+   *Exit:* two weeks with one alert per real regression, and from flakes one issue per flaky test.
 6. **Benchmarks.** `bench-smoke` on every tier, non-blocking on PRs, and a non-race option of `unit` nightly;
    tracked runs on the dedicated host.
 7. **Component RFCs name their suites.** Each RFC under `docs/internals/rfcs/` ends its test section

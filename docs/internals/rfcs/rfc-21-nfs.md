@@ -406,18 +406,28 @@ session's `ca_maxresponsesize` falls short of the cap, a budget the compound's
 own `SEQUENCE` copies from its session into `Request.State` (§3.1), so the
 reply stays within that budget too.
 
-> decision: a `READDIR`'s `maxcount`, and a `LISTXATTRS`'s `lxa_maxcount`
-> (RFC 8276 §8.4.3), are not clamped to the room, as a `READ`'s count is.
-> Their floor is one entry, not one byte, and an entry's size is not known
-> before the listing is read: a count too small for one is `NFS4ERR_TOOSMALL`
-> (RFC 8881 §18.23.3), which would fail an operation whose own count fits.
-> The ceiling: a `COMPOUND` whose `READDIR` or `LISTXATTRS`, with the
+`GETXATTR` and `LISTXATTRS` are clamped the same way. `GETXATTR`'s value,
+whose size is not known until it is read, is bounded by the value bound, 64
+KiB, or the room, whichever is less, and a value past the room is refused
+`NFS4ERR_REP_TOO_BIG` once read; a smaller one is served in a session whose
+`ca_maxresponsesize` is below the value bound, as pynfs's 8 KiB sessions are.
+A `LISTXATTRS`'s `lxa_maxcount` (RFC 8276 §8.4.4) is lowered to the room, and
+the client resumes from its cookie; a first name the room cannot hold is
+`NFS4ERR_REP_TOO_BIG` where `lxa_maxcount` holds it, and `NFS4ERR_TOOSMALL`
+where it does not. Both results' failure arms are void, so the clamped bound
+holds a refusal too.
+
+> decision: a `READDIR`'s `maxcount` is not clamped to the room, as a `READ`'s
+> count is. Its floor is one entry, not one byte, and an entry's size is not
+> known before the listing is read: a count too small for one is
+> `NFS4ERR_TOOSMALL` (RFC 8881 §18.23.3), which would fail an operation whose
+> own count fits. The ceiling: a `COMPOUND` whose `READDIR`, with the
 > operations around it, would pass the cap is refused; Linux's own
 > directory-read compound (`PUTFH`, `READDIR`, after `SEQUENCE` in NFSv4.1)
 > carries no `GETATTR`, so the cap holds its `READDIR` whole. Clamp the count
-> in their `Bound` hooks too, since a client resumes from its cookie, once a
+> in its `Bound` hook too, since a client resumes from its cookie, once a
 > client is seen sending one beside an operation whose bound passes the cap's
-> header room.
+> header room, as pynfs's sessions showed for `LISTXATTRS`.
 
 The size is fixed, not a setting ([RFC 13](rfc-13-configuration.md)). A client
 negotiates down, never up, so a value that differs between nodes breaks a client
@@ -690,6 +700,14 @@ the call travels primary → that node → the client's connection.
   plain user and group IDs), as the client asked in `CREATE_SESSION`
   (`csa_sec_parms`); Kerberos (`RPCSEC_GSS`, §10) on the back channel is not
   offered.
+- Every callback's `CB_COMPOUND` **MUST** carry the minor version of the
+  `COMPOUND` that created the client ID and the session (RFC 8881 §19.2.3, a
+  rule NFSv4.2 keeps, RFC 7862 §2): 1 for an NFSv4.1 client, 2 for an NFSv4.2
+  one. A client may look the session `CB_SEQUENCE` names up only among its
+  clients of that minor version, so a callback naming another is answered
+  `NFS4ERR_BADSESSION` and a recall is lost. The node takes the minor version
+  of the session's `CREATE_SESSION` and keeps it with the session, not with the
+  client (§2.1).
 
 Example: build01 holds a delegation on `builds/Makefile` from S1, and P1 dies.
 Until build01 opens a session with a back channel on P2, S1's recall cannot reach
@@ -2966,9 +2984,10 @@ lock never loops on it.
 **MOUNT's own column.** RFC 1813 §5.1.5 gives MOUNT `mountstat3` values and no
 per-operation table; MOUNT's error table maps the service errors `MNT` and
 `EXPORT` meet to them as the NFSv3 column maps them, and answers everything
-else the fault, the RPC accept state `SYSTEM_ERR`: `ErrNotFound`
-`MNT3ERR_NOENT`, a share being removed or retired (`ErrStale`)
-`MNT3ERR_NOENT`, since `MNT` of its path finds nothing, `ErrAccess`
+else the fault, the RPC accept state `SYSTEM_ERR`: `ErrNotFound`, a path no
+share has, `MNT3ERR_ACCES`, as the Linux server answers any path it does not
+export, a share being removed or retired (`ErrStale`) `MNT3ERR_ACCES` too,
+since its path no longer mounts, `ErrAccess`
 `MNT3ERR_ACCES`, `ErrNotDir` `MNT3ERR_NOTDIR`, `ErrInvalid` `MNT3ERR_INVAL`,
 `ErrNameTooLong` `MNT3ERR_NAMETOOLONG`, `ErrIO` and `ErrInconsistent`
 `MNT3ERR_IO`. `ErrDelay` — a quiesced share — is answered no reply, since
@@ -2995,7 +3014,7 @@ empty list.
 | `ErrDelay` with `DelayResources` — a node memory pool spent: the share's cap on the request buffers, open state, or a reply reservation's deadline ([RFC 24 §4.2](rfc-24-resources.md#4.2%20Across%20shares%3A%20the%20share%20cap%20at%20admission)) | `NFS4ERR_DELAY`, at once; never held | `NFS3ERR_JUKEBOX`; NLM: `NLM4_DENIED_GRACE_PERIOD`, which the Linux lock manager waits on and resends, where `NLM4_DENIED_NOLOCKS` reaches the application as `ENOLCK` with no retry; but `NLM4_DENIED_NOLOCKS` for an NLM `SHARE`, since a host's share opens are bounded per host and only its own `UNSHARE`s free room, so a resend would only be refused again |
 | `ErrBlocked` — a blocking NLM lock left waiting (§6.1) | — | NLM: `NLM4_BLOCKED` |
 | `ErrStale` — a released file's handle | `NFS4ERR_STALE` | `NFS3ERR_STALE`; NLM: `NLM4_STALE_FH` |
-| `ErrStale` — the share is being removed or retired ([RFC 16 §2.3.2](rfc-16-metadata-store.md#2.3.2%20Removing%20a%20share)) | `NFS4ERR_STALE` for every handle into it; a pseudo-filesystem `LOOKUP` of its path, gone from the pseudo-filesystem, is `NFS4ERR_NOENT`; a stateid of the share in an operation with no handle (`TEST_STATEID`, `FREE_STATEID`) is `NFS4ERR_BAD_STATEID`, and `SEQUENCE` sets no revoked-state flag for it | `NFS3ERR_STALE`; `MOUNT` of its path is `MNT3ERR_NOENT`; NLM: `NLM4_STALE_FH` |
+| `ErrStale` — the share is being removed or retired ([RFC 16 §2.3.2](rfc-16-metadata-store.md#2.3.2%20Removing%20a%20share)) | `NFS4ERR_STALE` for every handle into it; a pseudo-filesystem `LOOKUP` of its path, gone from the pseudo-filesystem, is `NFS4ERR_NOENT`; a stateid of the share in an operation with no handle (`TEST_STATEID`, `FREE_STATEID`) is `NFS4ERR_BAD_STATEID`, and `SEQUENCE` sets no revoked-state flag for it | `NFS3ERR_STALE`; `MOUNT` of its path is `MNT3ERR_ACCES`; NLM: `NLM4_STALE_FH` |
 | `ErrNoSpace` — a permanent capacity refusal, as [RFC 8 §10.2](rfc-8-engine.md#10.2%20A%20capacity%20refusal%20comes%20back%20here)'s one table classes it | `NFS4ERR_NOSPC`, at once | `NFS3ERR_NOSPC` |
 | `ErrIncomplete` — a read, through a snapshot or a copy made from one, of a file the snapshot's cut lists as incomplete ([RFC 12 §2.3](rfc-12-snapshots.md#2.3%20The%20cut%20is%20one%20transaction%20behind%20a%20brief%20gate)), or a `COPY` or `CLONE` from such a file, refused before anything changes ([RFC 17 §5.9](rfc-17-vfs.md#5.9%20Copy%20and%20clone)) | `NFS4ERR_IO` | `NFS3ERR_IO` |
 | `ErrQuota` — a logical quota, its scope named ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `NFS4ERR_NOSPC` for a share-wide or project quota, `NFS4ERR_DQUOT` for a user or group one | `NFS3ERR_NOSPC` and `NFS3ERR_DQUOT` likewise |
@@ -3033,7 +3052,7 @@ empty list.
 | `ErrShareViolation` | `NFS4ERR_SHARE_DENIED` for `OPEN`; `NFS4ERR_LOCKED` for I/O; `NFS4ERR_FILE_OPEN` for a `REMOVE` or `RENAME` of a file an SMB open denies delete to (RFC 8881 §18.25.3) | `NFS3ERR_ACCES`, for I/O, `REMOVE` and `RENAME` alike; NLM: `NLM4_DENIED` for `NLMPROC4_SHARE` |
 | `ErrDeletePending` | `NFS4ERR_ACCESS` | `NFS3ERR_ACCES` |
 | `ErrState` (`OldState`) — a stateid seqid older than the state's ([RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)) | `NFS4ERR_OLD_STATEID` | — |
-| `ErrState` (`OpenMode`): a read delegation's stateid presented for a write, refused before any authorisation, since a read delegation's access mode allows no writing ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations), RFC 8881 §9.1.2) | `NFS4ERR_OPENMODE`, on `WRITE` and on a `SETATTR` of `size` | never met: NFSv3 and NLM present no stateid |
+| `ErrState` (`OpenMode`): an open's, a lock's or a delegation's stateid presented for I/O its access mode does not allow — a write or a size change through a read open or a read delegation, a lock stateid judged as the open it was taken under — refused before any authorisation ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations), RFC 8881 §9.1.2, which defines `NFS4ERR_OPENMODE` as this refusal). A read through an open holding write access, or a lock stateid taken under one, is allowed, as knfsd allows it and RFC 8881 §9.1.2 lets a server, since clients read through write opens and a refusal there risks the client's state recovery | `NFS4ERR_OPENMODE`, on `WRITE`, a `SETATTR` of `size`, `DEALLOCATE`, and `COPY` and `CLONE` at their destination | never met: NFSv3 and NLM present no stateid |
 | `ErrPastEnd` — a `SEEK` from an offset at or past the file's end (RFC 7862 §15.11.3) | `NFS4ERR_NXIO` | — (NFSv3 has no `SEEK`) |
 | `ErrNotFound` from `SetXattr` or `RemoveXattr`: a `SETXATTR` of `Replace`, or a `REMOVEXATTR`, of a name the file does not hold; never the file, since one removed under the call is `ErrStale` ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `NFS4ERR_NOXATTR` (RFC 8276), in a row naming those two operations that wins there; a `GETXATTR` of a name `Xattrs` does not list is answered `NFS4ERR_NOXATTR` by the adapter, which found it absent | never met: NFSv3 and NLM have no extended attribute operations |
 | `ErrInvalid` from `SetXattr`: with cause `TooBig`, a value past the share's value bound; with none, a name the service refuses, empty or holding a NUL ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | in a row naming `SETXATTR` that wins there: `NFS4ERR_XATTR2BIG` for `TooBig`, and `NFS4ERR_INVAL` otherwise, never `NFS4ERR_BADNAME`, which is for an entry's name and is not among RFC 8276's `SETXATTR` errors. A name past the store's bound for one (`ErrNameTooLong`) and a new attribute on a file at its count bound (`ErrNoSpace`) keep their rows, `NFS4ERR_NAMETOOLONG` and `NFS4ERR_NOSPC` | never met: NFSv3 and NLM have no extended attribute operations |
@@ -3056,10 +3075,14 @@ as long as the outage lasts; only a permanent cause is `NFS4ERR_NOSPC`, at
 once. Linux treats `ENOSPC` on a write as fatal and reports it at `fsync` or
 close, so converting at the deadline would turn a two-minute remote outage into
 lost writes.
-A share's journal limit is a bound on local space, not a quota: answering it
-"no space" at once would fail applications with `ENOSPC` on a share with room
-in the remote tier, while offload clears the limit in seconds. Only a logical
-quota (`ErrQuota`) is answered at once. A share-wide or project quota is
+A share's journal limit is a bound on local space, not a quota, and it is
+answered as the journal's own capacity is: retry-later while something can
+free room under it without an operator, the share's sync and repack
+reclaiming what overwrites and removals left behind, or offload where a
+remote tier is bound, and "no space" at once only when nothing can, RFC 8
+§10.2's second row. Answering it "no space" while room can still come back
+would fail applications with `ENOSPC` on a share that is about to have room.
+A logical quota (`ErrQuota`) is always answered at once. A share-wide or project quota is
 answered as no space: it is the volume the client mounted, `statfs` reports
 its room ([RFC 7 §2.8](rfc-7-namespace-metadata.md#2.8%20A%20share%20is%20one%20filesystem)), and an application meets it as a full disk, as
 it meets an XFS project quota. A user or group quota is `DQUOT`, what
@@ -3176,6 +3199,25 @@ never reach NFS, which parks and holds nothing, and map to its fault.
 tables, and `ErrExpired` has its row above; the totality test fails until each
 has its rows.
 
+**Each table's domain** ([RFC 20 §7.3](rfc-20-adapters.md#7.3%20The%20error%20tables%20are%20total))
+is declared beside the table. NFSv3's, NLM's and the NFSv4 members' tables
+take every service error, their operations reaching the whole service, and
+the members' table every refusal of `core`'s but `ErrTooLong`, which refuses a
+`COMPOUND` whole. The `NULL` and `COMPOUND` table takes `Route`'s refusals of a
+`COMPOUND` whole, a procedure it lacks, arguments that do not decode, a
+`COMPOUND` past its cap or its reply's bound, the drain's two refusals, an
+expired credential on `NULL` and a reply reservation past its deadline
+(`NFS4ERR_DELAY`). MOUNT's takes what `MNT`'s `Root` and `EXPORT`'s
+`ListShares` return; NSM's one error for any failed `SM_NOTIFY`, whose result
+is void, and answers it `SYSTEM_ERR`; the control procedures' table the
+budget's refusal of a context. Each table of the NFSv3 family and the control
+table takes `core`'s refusals that reach any table: an operation it lacks,
+arguments that do not decode, the drain's two refusals, an expired credential
+and a reply reservation past its deadline, the last answered by NSM and the
+control table at the fault. The stages' table takes every refusal raised
+before `Route` finds a program's table. None of these errors reaches the fault
+unmapped; an error outside a table's domain has no row there.
+
 ### 11.6 Testing
 
 The translations are tested as RFC 20 §7 says, as pure functions with no
@@ -3189,8 +3231,9 @@ service, before any wire suite runs:
   neutral → NFS gives the golden neutral value and back the golden wire value.
 - **Every mapping is total.** Property tests over generated inputs: every NFS
   input maps to a neutral value or a named refusal, never a default; every
-  neutral error in `vfs.Errors()` maps to an NFS status for each version
-  (RFC 20 §7.3); where a mapping is invertible, the round trip is the identity.
+  error in a table's declared domain (§11.5), all of `vfs.Errors()` for a
+  table whose operations reach the whole service, maps to an NFS status for
+  each version (RFC 20 §7.3); where a mapping is invertible, the round trip is the identity.
 - **The drain against Linux's compounds.** On a draining gateway node,
   `SEQUENCE`, `PUTFH`, `GETATTR`, `CLOSE` and the same with `DELEGRETURN` run
   whole; NFSv4.0's `PUTFH`, `GETATTR` of `fsid` and `fs_locations`, `RENEW`
@@ -3311,7 +3354,12 @@ with these.
 The wire tests of [RFC 20 §8](rfc-20-adapters.md#8.%20Wire%20tests) compare this
 adapter with a reference NFS server, field by field. This RFC owns the NFS
 divergence list: each entry cites the rule here that makes DittoFS differ — no
-UDP (§2.2), no courtesy clients (§5.1), no referrals (§7.4).
+UDP (§2.2), no courtesy clients (§5.1), no referrals (§7.4), an NFSv3
+`READDIR` cookie verifier other than the share's answered
+`NFS3ERR_BAD_COOKIE`, where the Linux server ignores it (§7.2), a `READDIR`
+`count` too small for the first entry answered `NFS3ERR_TOOSMALL`, where the
+Linux server answers past the `count` RFC 1813 §3.3.16 bounds the reply by
+(§7.2), and no `before` attributes in a directory's `wcc_data` (§9.2).
 
 | Requirement | Check | Fails without the rule |
 | --- | --- | --- |
@@ -3320,6 +3368,7 @@ UDP (§2.2), no courtesy clients (§5.1), no referrals (§7.4).
 | §3.3 trunking | `EXCHANGE_ID` on two nodes: same `so_major_id` and scope, different `so_minor_id`; `BIND_CONN_TO_SESSION` across nodes is `NFS4ERR_BADSESSION`. | one scope per node, or a session bound across nodes |
 | §3.4 callback routing | Hold a delegation, kill the client's gateway node, reconnect through another, conflict from a second client. Assert `CB_RECALL` arrives on the new connection. | callbacks registered once at first `Connect` |
 | §3.4 path down | Block the back channel; assert `SEQ4_STATUS_CB_PATH_DOWN` and no delegation offered; re-bind it and assert a delegation is offered again. | |
+| §3.4 callback minor version *(1 node)* | A client holding a write delegation, its session created over NFSv4.1 and then over NFSv4.2, and a second client's `OPEN` for write: assert the `CB_COMPOUND` names the holder's minor version. Over kernel mounts of NFSv4.2 and NFSv4.1, assert a read through one after a write through the other is served within seconds. | a callback minor version fixed at 1 |
 | §4.2 v4.0 owners | pynfs `nfs4.0` open-owner and lock replay tests; then move the client to another node mid-sequence and assert the next sequenced `OPEN` is accepted. Kill the client's gateway node with a `CLOSE` in flight whose reply is lost; assert the retransmission through the node that took the address over is answered with the first result, the owner's next `OPEN` accepted, and no `NFS4ERR_BAD_SEQID`. Open with a new owner and, before `OPEN_CONFIRM`, send `READ` and `CLOSE` under it through another node; assert both refused and `OPEN_CONFIRM` then accepted. | seqids or confirmation held in the gateway node |
 | §3.5 confirm | `SETCLIENTID` on P1, `SETCLIENTID_CONFIRM` on P2: assert `NFS4ERR_STALE_CLIENTID`; repeat both on P2 and assert confirmed. `SETCLIENTID` on P1 then the confirm on P1 from another principal: assert `NFS4ERR_CLID_INUSE`, and the confirm from the first principal then accepted. A client holding a lock reboots and sends `EXCHANGE_ID` with a new verifier but no `CREATE_SESSION`: assert its old client ID still holds the lock. `EXCHANGE_ID` for a confirmed owner from another principal: assert `NFS4ERR_CLID_INUSE`. Collect 10^4 confirm verifiers for one client ID and verifier: assert no two equal. | a confirm value derived from the client ID and verifier, or a client ID that acts before it is confirmed |
 | §3.5 `CREATE_SESSION` sequence | Send `CREATE_SESSION`, drop the reply, move the address to P2 and resend it: assert the first reply and one session. Send one with `csa_sequence` two ahead: assert `NFS4ERR_SEQ_MISORDERED`. Restart the node between a `CREATE_SESSION` and its replay; assert the replay answered from the record. | `CREATE_SESSION`'s sequence held in one node's memory |
@@ -3337,7 +3386,7 @@ UDP (§2.2), no courtesy clients (§5.1), no referrals (§7.4).
 | §5.4 reclaim per grace | A client mounts (sending `RECLAIM_COMPLETE`), opens files in two shards, then one shard fails over while its session survives. Assert `SEQ4_STATUS_RESTART_RECLAIM_NEEDED` on the next `SEQUENCE`, its reclaim in the failed shard granted without a delegation, its reclaim in the healthy shard of an open holding a delegation answered with the open and that delegation, and a second failover reclaimed the same way. | `RECLAIM_COMPLETE` counted once per client, a revocation flag as the signal, or a healthy shard dropping a delegation it holds |
 | §5.4 single-node restart | On one node: a client mounts, sending `RECLAIM_COMPLETE`, and takes a lock; restart the node. Assert the shard's incarnation rose, the client's reclaim of the lock is granted rather than `NFS4ERR_NO_GRACE`, and a second client's conflicting lock is refused until the reclaim. | an incarnation raised only when a journal begins serving, so the grace instance repeats |
 | §5.4 NFSv4.0 signal | An NFSv4.0 client holds an open in a shard that fails over. Assert its `RENEW` is `NFS4ERR_STALE_CLIENTID`, a `READ` under the open's stateid `NFS4ERR_STALE_STATEID`, and after it repeats `SETCLIENTID` and the confirm, the client ID unchanged and its reclaim granted. A Linux client completes recovery without looping. | `NFS4ERR_STALE_STATEID` with a valid client ID as the only signal |
-| §11.5 full journal | Fill the journal with offload stalled and the remote reachable; assert a write is answered `NFS4ERR_DELAY` (v4) and `NFS3ERR_JUKEBOX` (v3), not `NFS4ERR_NOSPC`, and succeeds on retry once offload resumes. Fill one share's journal limit the same way: assert `NFS4ERR_DELAY` too, and success once offload drains it. Fill the journal with the store unreachable for 2 minutes, past the caller's deadline: assert every retry is `NFS4ERR_DELAY` / `NFS3ERR_JUKEBOX`, never `NOSPC`, and the writes succeed once the store returns. Make the store deny puts; assert `NFS4ERR_NOSPC` at once. Exceed a user quota; assert `NFS4ERR_DQUOT` at once. Exceed a project quota, then a share-wide one; assert `NFS4ERR_NOSPC` at once for each. | a share's journal limit answered "no space" at once, a transient refusal turned into "no space" at its deadline, or a quota answered "retry" |
+| §11.5 full journal | Fill the journal with offload stalled and the remote reachable; assert a write is answered `NFS4ERR_DELAY` (v4) and `NFS3ERR_JUKEBOX` (v3), not `NFS4ERR_NOSPC`, and succeeds on retry once offload resumes. Fill one share's journal limit the same way: assert `NFS4ERR_DELAY` too, and success once offload drains it. Fill the journal with the store unreachable for 2 minutes, past the caller's deadline: assert every retry is `NFS4ERR_DELAY` / `NFS3ERR_JUKEBOX`, never `NOSPC`, and the writes succeed once the store returns. Make the store deny puts; assert `NFS4ERR_NOSPC` at once. With no remote tier, fill the journal, then one share's journal limit, each holding bytes an overwrite or a removal left unreclaimed: assert `NFS4ERR_DELAY` / `NFS3ERR_JUKEBOX` until the share's sync and repack free them, then success; with every held byte live data, assert `NFS4ERR_NOSPC` / `NFS3ERR_NOSPC` at once. Exceed a user quota; assert `NFS4ERR_DQUOT` at once. Exceed a project quota, then a share-wide one; assert `NFS4ERR_NOSPC` at once for each. | a share's journal limit answered "no space" at once, a transient refusal turned into "no space" at its deadline, or a quota answered "retry" |
 | §2.3 a compound's reply under the record cap | Over NFSv4.0, on a file longer than 2 MiB, send `PUTFH, READ(1 MiB)` followed by `GETATTR`s of fixed-size attributes (`type`, `size`, `change`, `time_modify`), whose bounds those attributes state, enough that they sum past the 4 KiB of header room: assert the `READ` is answered short, with at least one byte and `eof` false, each `GETATTR` answered, and the reply within 1 MiB and 4 KiB. Over NFSv4.2, send `SEQUENCE, PUTFH, READ_PLUS(1 MiB)` and the same `GETATTR`s: assert the `READ_PLUS` is answered short likewise. Send `PUTFH, READ(1 MiB), READ(1 MiB)`: assert the first `READ` is answered short and the second whole. Send `PUTFH` and three `READ(1 MiB)`; `PUTFH, READ(1 MiB), READDIR` with a `maxcount` of 1 MiB followed by those `GETATTR`s, where the `READDIR` leaves the `READ` no byte; and the same without the `READ`: assert `NFS4ERR_RESOURCE` before any operation runs; repeat over NFSv4.1 and assert `NFS4ERR_REP_TOO_BIG`. Over NFSv4.1, on a session whose `ca_maxresponsesize` is 512 KiB, send `SEQUENCE, PUTFH, READ(1 MiB)`: assert the `READ` is answered short within 512 KiB. Assert `adapter_reads_shortened_total` rose by one per short `READ` and `READ_PLUS`. | a compound refused for a reply a short read would fit, a reply past the cap or the session's budget, a `READ` or `READ_PLUS` answered no data with `eof` false, or a `READDIR` clamped rather than refused |
 | §5.3 lock recall | Client A holds a write delegation; client B sends an NLM lock and, separately, an NFSv4 `LOCK` over a range A locked locally. Assert `CB_RECALL` before B's answer and A's lock sent to the server; once the recall ends, B's NFSv4 `LOCK` is `NFS4ERR_DENIED`, a non-blocking NLM lock `NLM4_DENIED`, and a blocking NLM lock stays `NLM4_BLOCKED` behind A's lock and is sent `NLMPROC4_GRANTED` when A unlocks. Repeat with A holding a read delegation and no local lock; assert `CB_RECALL` before B is granted. While A delays its `DELEGRETURN`, assert B's NFSv4 `LOCK` answered `NFS4ERR_DELAY`, a blocking NLM lock `NLM4_BLOCKED` and then `NLMPROC4_GRANTED` once A returns, and a non-blocking one `NLM4_DENIED_GRACE_PERIOD` — never `NFS4ERR_DENIED` or `NLM4_DENIED`. | a lock request that does not recall, recalls write delegations only, or is answered "held" or "blocked" with no waiter while the recall runs |
 | §5.3 handle-cached deny mode | An SMB client opens with deny-write under an RWH lease and closes its handle locally. An NFSv4 client opens for write, and an NFSv3 client writes: assert each `NFS4ERR_DELAY` / `NFS3ERR_JUKEBOX` while the break runs, then succeeds. Repeat with the SMB handle still in use: assert `NFS4ERR_SHARE_DENIED` and `NFS3ERR_ACCES` only after the break. | an NFS request refused by a deny mode only a handle cache held |

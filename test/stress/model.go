@@ -99,11 +99,14 @@ func (f Fill) Bytes(p []byte, off int64) {
 }
 
 // segment is one write the model still holds: bytes [start, end) of a file,
-// made by fill from origin, the offset the write began at.
+// made by fill from origin, the offset the write began at. data, when the
+// writer kept the bytes it wrote, holds them from origin, so the check reads
+// them back without making them again from fill.
 type segment struct {
 	start, end int64
 	origin     int64
 	fill       Fill
+	data       []byte
 }
 
 // node is one entry of the model's tree.
@@ -195,6 +198,17 @@ func (m *Model) drop(p string) {
 
 // Write records n bytes of fill written to the file at p from off.
 func (m *Model) Write(p string, off, n int64, fill Fill) {
+	m.write(p, off, n, fill, nil)
+}
+
+// WriteData records the bytes of data written to the file at p from off,
+// with the fill that made them. Keeping data lets the check compare the
+// file with those very bytes instead of making them again from fill.
+func (m *Model) WriteData(p string, off int64, data []byte, fill Fill) {
+	m.write(p, off, int64(len(data)), fill, data)
+}
+
+func (m *Model) write(p string, off, n int64, fill Fill, data []byte) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	f := m.file(p)
@@ -209,13 +223,13 @@ func (m *Model) Write(p string, off, n int64, fill Fill) {
 			continue
 		}
 		if s.start < off {
-			kept = append(kept, segment{start: s.start, end: off, origin: s.origin, fill: s.fill})
+			kept = append(kept, segment{start: s.start, end: off, origin: s.origin, fill: s.fill, data: s.data})
 		}
 		if s.end > end {
-			kept = append(kept, segment{start: end, end: s.end, origin: s.origin, fill: s.fill})
+			kept = append(kept, segment{start: end, end: s.end, origin: s.origin, fill: s.fill, data: s.data})
 		}
 	}
-	kept = append(kept, segment{start: off, end: end, origin: off, fill: fill})
+	kept = append(kept, segment{start: off, end: end, origin: off, fill: fill, data: data})
 	slices.SortFunc(kept, func(a, b segment) int { return cmp.Compare(a.start, b.start) })
 	f.segments = kept
 	f.size = max(f.size, end)
@@ -255,7 +269,11 @@ func (n *node) readAt(p []byte, off int64) {
 	for _, s := range n.segments {
 		lo, hi := max(s.start, off), min(s.end, end)
 		if lo < hi {
-			s.fill.Bytes(p[lo-off:hi-off], lo-s.origin)
+			if s.data != nil {
+				copy(p[lo-off:hi-off], s.data[lo-s.origin:hi-s.origin])
+			} else {
+				s.fill.Bytes(p[lo-off:hi-off], lo-s.origin)
+			}
 		}
 	}
 }

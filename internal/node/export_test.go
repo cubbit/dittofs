@@ -304,6 +304,13 @@ func (n *Node) Bound(id entity.ShareID) (entity.ShareState, bool) {
 // of its Sweep calls that answered deleted. Call it before Start.
 func (n *Node) OnSweep(turned func([]metadata.Swept)) { n.sweep.turned = turned }
 
+// FoldInterval is the fold's wait between turns.
+const FoldInterval = foldInterval
+
+// OnFold has the fold call turned at the end of each turn with what each of
+// its FoldDeltas calls that answered folded. Call it before Start.
+func (n *Node) OnFold(turned func([]metadata.Folded)) { n.fold.turned = turned }
+
 // NewAuthenticating is New with authenticate as the API's Authenticate in
 // place of the node's sign-in, and no signing key, so a write carrying an
 // Idempotency-Key answers 503.
@@ -484,3 +491,32 @@ func (n *Node) AdapterServer() adapter.Server { return n.nfs.deps.Server }
 // NFSPort is the TCP port NFS serves on, as the node's status names it; 0
 // while NFS does not serve.
 func (n *Node) NFSPort() uint16 { return n.nfs.status().Port }
+
+// FailLimitRebinds has the node's next k rebinds of a running share's new
+// journal limit fail with err before they reach the engine, as a busy share's
+// Bind answers, then pass through to the engine. It returns the count of
+// rebinds it failed so far. Call it before Start.
+func (n *Node) FailLimitRebinds(k int, err error) (failed func() int) {
+	var (
+		mu    sync.Mutex
+		fired int
+	)
+	next := n.rec.rebind
+	n.rec.rebind = func(ctx context.Context, s engine.Share) error {
+		mu.Lock()
+		fail := fired < k
+		if fail {
+			fired++
+		}
+		mu.Unlock()
+		if fail {
+			return err
+		}
+		return next(ctx, s)
+	}
+	return func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return fired
+	}
+}

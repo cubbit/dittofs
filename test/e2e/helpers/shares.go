@@ -40,13 +40,29 @@ func NewShare(t *testing.T, prefix string) Share {
 // namespace.
 func NewShareIn(t *testing.T, prefix, namespace string) Share {
 	t.Helper()
+	return newShare(t, prefix, namespace, apiv1.ExportPolicySpec{Flavors: []string{"sys", "kerberos"}})
+}
+
+// NewKerberosShare creates a share as NewShare does, whose export policy
+// lists AUTH_SYS and Kerberos and admits only a caller a ticket proves, so it
+// offers Kerberos alone: the proof floor, not the list, keeps AUTH_SYS out.
+func NewKerberosShare(t *testing.T, prefix string) Share {
+	t.Helper()
+	return newShare(t, prefix, served.Namespace(), apiv1.ExportPolicySpec{Flavors: []string{"sys", "kerberos"}, MinProof: "ticket"})
+}
+
+// newShare creates the share NewShare describes, in namespace, under the
+// flavours and proof policy names.
+func newShare(t *testing.T, prefix, namespace string, policy apiv1.ExportPolicySpec) Share {
+	t.Helper()
 	c := Start(t).API
 	ctx, cancel := call()
 	defer cancel()
 	name := unique(prefix)
+	policy.Squash, policy.Clients = "none", []apiv1.ClientRule{}
 	sh, err := c.CreateShare(ctx, apiv1.NewShare{
 		Spec:         apiv1.ShareSpec{Name: name, Path: "/" + name, Namespace: namespace},
-		ExportPolicy: apiv1.ExportPolicySpec{Flavors: []string{"sys", "kerberos"}, Squash: "none", Clients: []apiv1.ClientRule{}},
+		ExportPolicy: policy,
 	})
 	if err != nil {
 		t.Fatalf("creating the share %s: %v", name, err)

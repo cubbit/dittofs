@@ -109,7 +109,8 @@ To see what CI will run for your branch, `test/harness/bin/dt plan --tier pr --b
 | `integration` | `-tags=integration` tests against real services | pr | Docker with KMIP and LocalStack up; `integration/portmap` needs a Linux host with rpcbind |
 | `remote-service` | the remote tier's rows against one production S3 service, in disposable namespaces of a bucket the runner names, and a fresh bucket for each row that sets a bucket setting; it greps its output for the credentials, raw and URL-encoded, and a signature before printing it, and deletes a file the grep hits. To check the grep, run it once with `DITTOFS_TEST_S3_PLANT=dittofs-remote-service-canary-6b1f0c2e`, the string a passing row logs: every row passes and the cell fails on the grep alone, naming `remote-service.txt` | manual | Docker with LocalStack up, and the six `DITTOFS_TEST_S3_*` variables naming the service: `_SERVICE`, `_ENDPOINT`, `_REGION`, `_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY`, `_BUCKET`. The credential must create and delete buckets, list them and read their location, set versioning, lifecycle, intelligent-tiering and default encryption on them, and list and delete object versions; the runner's bucket holds no object-lock retention, which would keep the swept versions |
 | `remote-bench` | RFC 4 §7.5's benchmarks of the remote tier, each beside its raw SDK call: the codec's encode and decode beside the plaintext hash, and its put with and without a measuring pass; the put at 1 to 16 workers; ranged gets of 4 KiB to 1 MiB with p50 and p99, and the whole-block get; the health probe; the listing of 100,000 blocks; and the steady-load row with its planted twin. One test per group (`codec`, `put`, `get`, `list`, `steady`), its figures in dt history; it fails on a count (a ranged get sending a second request, a listing holding a second page, the steady-load bound broken, its twin not breaking it), on an op that errs, since the client does not retry, and on a group any of whose benchmarks skipped, never on a throughput or latency figure. With the `DITTOFS_TEST_S3_*` variables it runs against that service and greps each group's output for the credentials before printing it | merge | Docker with LocalStack up |
-| `carver-bench` | RFC 2 §9.1's K1 to K3, the boundary search and a whole `Cut` at every `Target`, each beside BLAKE3 alone over the same bytes, ten passes into one file with the box beside it; the ratio checker fails the cell on a ratio below its RFC 2 §10.5 target, a missing sub-benchmark or an allocation. Non-blocking until those targets are settled from the reference box | nightly | the dedicated host |
+| `carver-bench` | RFC 2 §9.1's K1 to K3, the boundary search and a whole `Cut` at every `Target`, each beside BLAKE3 alone over the same bytes, ten passes into one file with the box beside it; the ratio checker fails the cell on a ratio below its RFC 2 §10.5 target, a missing sub-benchmark or an allocation. Non-blocking until those targets are settled from the reference box. Its blocking `arm64` option runs the carver's tests once, with no race detector, then the same passes with their figures recorded, not held to a ratio | nightly | the dedicated host; `arm64` on the macOS runner |
+| `carver-fault-sweep` | RFC 2 §10.3's fault sweep at full size: `TestFaultSweep` with `-carver.sweep-full`, the reader failing at every byte offset; the cell fails when the test did not run, or when its log does not count every offset | nightly | any Linux machine |
 | `operator` | the Kubernetes operator: `make test`, `make lint`, manifests, kustomize | pr | any machine with `make` and `kubectl` |
 | `e2e` | `-tags=e2e` tests through real kernel NFS and SMB mounts, as root | merge | Linux, or dtc |
 | `pjdfstest` | POSIX semantics over an NFS mount, on NFSv3, v4 and v4.1 | pr | Linux, or dtc |
@@ -546,6 +547,13 @@ Commits and pull request descriptions carry no AI attribution trailers (`no-ai-a
   does. A cell that didn't run counts on its second run in a row.
 - **Per-test issues:** a test that fails anew twice in a row gets an issue of its own, titled
   `CELL TEST fails on develop`.
+- **Flaky issues:** a test that fails and then passes on the retry gets an issue of its own at once,
+  titled `flaky: TEST: WHAT FAILS` and labelled `bug` and `flaky`, as the issue-opening rules ask.
+  The test's open `flaky` issue gets each later run in its `Seen` and `Rate` instead, with no
+  comment: the one whose body records the test or one of its subtests, or else one opened by hand
+  whose title names it. A Go subtest with no issue of its own counts on its top-level test's, so on
+  an issue any of the test's subtests opened. A run with more than 10 flaky tests posts to no issue
+  and says so in its log. Develop stays green; the test's owner fixes it.
 - **The CI Health comment:** pull requests from branches of this repository get a comment while
   develop is red.
 
@@ -732,6 +740,13 @@ test/harness/bin/dt run e2e --restart                        # nightly: NFSv4 re
 The tests whose names hold `Restart` restart the server under kernel clients, the NFSv4 ones waiting
 out its grace, at least the 90 s lease, so the plain cell skips them and its `restart-drain` and
 `restart` options run them.
+
+The tests whose names hold `Kerberos` mount over `sec=krb5`, `krb5i` and `krb5p`, NFSv3 and NFSv4.1,
+against a KDC in a container the framework starts, and copy each keytab out of it rather than
+bind-mounting one in, so they run in dtc too. The framework starts `rpc.gssd` itself where systemd
+does not run it, as in dtc. The `xprtsec=tls` mounts are not in the suite yet: Docker Desktop's
+kernel, which dtc runs on a Mac, has no kernel TLS (the `e2e` cell's `decision:` in
+`test/suites.yaml`).
 
 The plain `e2e` cell runs after a merge and blocks there. Its `kerberos` and `cross-protocol`
 options run on pull requests that touch their files, without blocking. The suite sets
@@ -1288,7 +1303,7 @@ Flags:
       --commit-status string    set the commit status NAME on a run of develop's merge or nightly tier: success, failure or error from its exit status, with its test counts, with the token in GITHUB_TOKEN
       --failures[=true|false]   only the new failures
       --format string           text, md or json (default "text")
-      --post strings            post the new failures of a tier run of develop, whose planned cells are CELL,..., to the develop-status issue, and give a test failing 2 runs in a row an issue of its own, with the token in GITHUB_TOKEN; a planned cell with no run didn't run
+      --post strings            post the new failures of a tier run of develop, whose planned cells are CELL,..., to the develop-status issue, and give a test failing 2 runs in a row an issue of its own, and a flaky test one labelled flaky, with the token in GITHUB_TOKEN; a planned cell with no run didn't run
       --results string          where the runs are, relative to the checkout's root (default test/harness/results)
 ```
 
@@ -1305,6 +1320,7 @@ Flags:
 ```text
       --ad-dc[=true|false]                        run the suite's ad-dc option
       --adapter-allocs[=true|false]               run the suite's adapter-allocs option
+      --arm64[=true|false]                        run the suite's arm64 option
       --base string                               compare the branch with REF wherever a command uses {base}, instead of the base dt finds: origin/develop, or in CI the event's
       --calibration[=true|false]                  run the suite's calibration option
       --carver-allocs[=true|false]                run the suite's carver-allocs option

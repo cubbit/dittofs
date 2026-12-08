@@ -18,7 +18,7 @@ groups:              # `dt run GROUP` runs every suite in it
   vfs: [vfs-stress]
   adapters: [adapter-conformance]
   remote: [remote-service, remote-bench]
-  carver: [carver-bench]
+  carver: [carver-bench, carver-fault-sweep]
 
 suites:
   # Lint. `job` keeps the check names the develop ruleset requires. Every command of a list
@@ -69,6 +69,7 @@ suites:
       - test/commit-type-matches-diff.sh {base}
       - test/pr-bug-issue_test.sh              # pr-issue.yml's judge of a fix's linked issues
       - .github/scripts/notify-outsiders_test.sh   # the Slack notice for an issue or pull request from outside the team
+      - .github/scripts/p0-alerts_test.sh   # the Slack notice for an issue set to P0 on the board
       - test/no-ai-attribution.sh {base}
       # The tests that read the docs and the RFCs. A docs-only change plans no unit cell, on its
       # pull request or in the merge queue, so they run here, on every change. A test renamed in
@@ -582,6 +583,13 @@ suites:
       # decision: no DITTOFS_E2E_NIGHTLY yet. The two dedup tests it turns on fail in their
       # setup, so it comes back, under nightly, with their fix or their known-failure entries.
     needs: [linux, root, nfs-client, smb-client, nfs4-acl-tools, tcpdump, tshark, "service:localstack"]
+    # decision: no tlshd need and no xprtsec=tls rows yet. RFC 20 §7.5's "§5.5 TLS" rows over a
+    # kernel client (test/e2e/nfs_tls_test.go: the mount, require, the certificate replaced) need
+    # a client kernel with kernel TLS beside its TLS handshake upcall, and the dev container's
+    # kernel has the upcall without kernel TLS, so tlshd cannot finish a handshake there and no row
+    # could be seen to pass or fail where it is written. The node serves RPC-with-TLS already. Add
+    # the rows and tlshd, in the registry's needs and its probe, once a host whose kernel has kernel
+    # TLS runs them.
     # decision: non-blocking on pull requests only, so a failure from outside the code, such as a
     # change to the machine it runs on, can't hold every merge while it's fixed; after a merge and
     # nightly it blocks, so a red e2e makes develop red and posts. Drop this after a week with no
@@ -627,6 +635,7 @@ suites:
           - pkg/node/**                     # through the node and its API
           - test/e2e/framework/kerberos.go
           - test/e2e/admission_kerberos_test.go
+          - test/e2e/nfs_kerberos_test.go
           - test/integration/kerberos/**
       # The tests that reach one file through both protocols, on pull requests that can break
       # them: a drift between NFS and SMB is invisible to every single-protocol suite. The
@@ -1036,7 +1045,7 @@ suites:
         blocking: false
         timeout: { test: 25m, cell: 30m }
       # The groups nightly on the dedicated host, one test per group, which test/vfs/bench-data.sh
-      # runs at the full scale, ten counts each, with its profiles and the box in meta.txt; dt's
+      # runs at the full scale, ten counts each and five of scenarios, with its profiles and the box in meta.txt; dt's
       # go-bench reader puts each night's medians in summary.json for dt history. Placed and
       # graded as journal-bench-data is, whose comment says why; the figures are collected,
       # never checked.
@@ -1050,11 +1059,14 @@ suites:
         tier: nightly
         blocking: false
         needs: [linux, host:dedicated]
-        # decision: the scenarios group runs each scenario once a count at the full scale, about
-        # 3.2 minutes a count on an NVMe desktop, so 32 minutes for ten, inside bench-data.sh's
-        # 40-minute go test timeout and the 45-minute test timeout. The cell adds that test's 45
-        # minutes to the 50 the other groups had. Size it from dt history once the host has run it.
-        timeout: { test: 45m, cell: 95m }
+        # decision: the scenarios group runs each scenario once a count at the full scale, five
+        # counts. On the dedicated host its first five scenarios took about 108 s a count and
+        # clients=8 about 190 s, with some 15 s of composition and release around each run, so
+        # five counts project to about 35 minutes before restart's, inside bench-data.sh's
+        # 60-minute go test timeout for the group and the 65-minute test timeout. The other four
+        # groups took 56 to 60 minutes there, so the cell gives scenarios its whole 65 and a few
+        # to spare. Size all three from dt history once scenarios has finished there.
+        timeout: { test: 65m, cell: 130m }
   # RFC 2 §9.1's K1 to K3, the carver's speed measures, nightly on the dedicated host:
   # test/carver/bench.sh's speed group writes {out}/speed.txt and the box in {out}/meta.txt, and
   # the ratio checker reads the same file dt's go-bench reader records, so the gate and the
@@ -1083,6 +1095,42 @@ suites:
     blocking: false
     needs: [linux, host:dedicated]
     timeout: { test: 30m, cell: 40m }
+    options:
+      # The second architecture, the macOS runner's arm64: the carver's tests once, raceless and
+      # without -short, so the golden vectors and allocation counts hold on arm64's BLAKE3 path;
+      # then the speed group, -record checking presence, allocations and goarch arm64. The suite's
+      # GOMAXPROCS 1 stays, for the go-bench reader's names, so go test runs on one CPU and -p 1.
+      # decision: the speeds are recorded, not held to a ratio: K2's 90 % sits about 6 % under
+      # arm64's measured 96 %, a margin a shared hosted runner crosses with no code change. Check
+      # them once an arm64 machine is set aside as a reference box.
+      # decision: blocking, unlike the suite, whose non-blocking holds only for the K1 and K2
+      # ratios, which this option does not check.
+      # The test limit is 50m; the option measured 8m56s on an M1 Max.
+      arm64:
+        cmd:
+          - go test -count=1 -timeout=20m ./pkg/carver/... ./internal/blake3/
+          - test/carver/bench.sh {test} {out}
+          - go run ./pkg/carver/internal/carvetest/ratios -record {out}/speed.txt
+        blocking: true
+        needs: [macos]
+        timeout: { test: 50m, cell: 60m }
+  # RFC 2 §10.3's fault sweep at full size, nightly: TestFaultSweep with -carver.sweep-full fails
+  # the reader at every byte offset of its stretch, where the raced unit runs sample a few hundred.
+  # No race detector, which a sweep over Cut's output needs none of.
+  # decision: a suite of its own, not an option of carver-bench, which would inherit its tests:
+  # [speed] and its go-bench reader and read a speed.txt the sweep never writes.
+  # decision: format exit, so the command fails a run where TestFaultSweep's own PASS line is
+  # absent: go test -run matching nothing exits 0, and a renamed test would pass every night. The
+  # pattern is anchored at the line's start and the parenthesis, so a subtest's line never counts.
+  # A pass whose log does not count every one of the 640 KiB stretch's 655361 offsets fails too.
+  carver-fault-sweep:
+    cmd:
+      - sh: |
+          s=0; go test -v -timeout=55m -run='^TestFaultSweep$' ./pkg/carver/carve/ -args -carver.sweep-full > {out}/sweep.txt || s=$?; tail -n 40 {out}/sweep.txt; test $s -ne 0 || grep -q '^--- PASS: TestFaultSweep (' {out}/sweep.txt || { echo "TestFaultSweep did not run" >&2; exit 2; }; test $s -ne 0 || grep -q ' 655361 reader failures and ' {out}/sweep.txt || { echo "the sweep was not full" >&2; exit 2; }; exit $s
+    format: exit
+    tier: nightly
+    needs: [linux]
+    timeout: { test: 60m, cell: 70m }
   # The system scenarios: a real server in a container, real clients, faults injected.
   # setup.sh takes a scenario by its file name, in its own directory. A run through dt is reported
   # by dt, and never posts to the scenarios' Slack channel.

@@ -224,7 +224,7 @@ so that subtasks and tests can cite them. A section cited with no RFC named is R
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R1 | Every error an NFS table can receive, each sentinel of `vfs.Errors()` and `core.Errors()` and one value of every typed kind, has a row in each NFS table, for every operation and version the table distinguishes; a new service error fails the test until NFS says what it means | MUST | RFC 20 §7.3, §9 (A7); §11.5, §11.6 ("§11.1–§11.5 total mapping"), §12 (N26) | T16.11 |
+| R1 | Every error of each NFS table's declared domain, the errors its callers can hand it, each sentinel of `vfs.Errors()` and `core.Errors()` it holds and one value of every typed kind, has a row in that table, for every operation and version the table distinguishes; a table with no declared domain fails; a new service error fails the test, in every table that declares the whole service, until NFS says what it means | MUST | RFC 20 §7.3, §9 (A7); §11.5, §11.6 ("§11.1–§11.5 total mapping"), §12 (N26) | T16.11 |
 | R2 | The same test pins each NFS table's `NotFailure` rows: none | MUST | RFC 20 §7.3 | T16.11 |
 | R3 | `ErrNotLast`, `ErrTooManyPending` and `ErrCancelled` map to the table's fault; `ErrNotNegotiated`, `ErrNoSession`, `ErrNoTree` and `ErrExpired` have rows with the session and GSS tables, and the totality test fails until they do | MUST | §11.5 ("What runs while draining") | T16.11 |
 | R4 | NFS's authorization gates are named in `test/required-tests.json`, so a test guarding one cannot be removed unseen | MUST | RFC 20 implementation plan, deferral ledger (`test/required-tests.json` pins) | T16.11 |
@@ -253,7 +253,7 @@ so that subtasks and tests can cite them. A section cited with no RFC named is R
 | R17 | "§9.1 stability": `DATA_SYNC` survives a crash with its `size` and `mtime`; 10^4 `FILE_SYNC` appends with the metadata store stalled are all answered; a `FILE_SYNC` overwrite of committed bytes with the store stalled gets no success before the store commits, `NFS4ERR_DELAY` within the deadline, and its reply follows the write's existence commit; the same for unstable overwrites and `COMMIT` | test row | §13 | T16.2 |
 | R18 | "§9.1 loss verifier": unstable writes, the sync window holding them failed, then `COMMIT` succeeds with a verifier different from the writes', the client resends and the data reads back | test row | §13 | T16.2 |
 | R19 | "§9.1 failed stable write *(1 node)*" on the composed node: the journal sync failed under a `FILE_SYNC` `WRITE` is `NFS4ERR_DELAY` / `NFS3ERR_JUKEBOX`, and the resent `WRITE` succeeds and reads back | test row | §13 | T16.2 |
-| R20 | "§11.5 full journal"'s steps a single node without a remote tier can run: the journal full, and one share's journal limit reached, answered `NFS4ERR_DELAY` (v4) and `NFS3ERR_JUKEBOX` (v3), never `NFS4ERR_NOSPC`, and the writes succeed once room returns; a user quota exceeded `NFS4ERR_DQUOT` at once, a project and a share-wide quota `NFS4ERR_NOSPC` at once | test row | §13 | T16.2 |
+| R20 | "§11.5 full journal"'s steps a single node without a remote tier can run, for the journal full and for one share's journal limit reached alike, as RFC 8 §10.2's table answers both: while the share's sync and repack can free room, bytes an overwrite or a removal left unreclaimed, `NFS4ERR_DELAY` (v4) and `NFS3ERR_JUKEBOX` (v3), never turned into `NOSPC` because a deadline ran out, and the writes succeed once room returns; with nothing either can free, every held byte live data, `NFS4ERR_NOSPC` / `NFS3ERR_NOSPC` at once; a user quota exceeded `NFS4ERR_DQUOT` at once, a project and a share-wide quota `NFS4ERR_NOSPC` at once | test row | §13; RFC 8 §10.2 | T16.2 |
 | R21 | N17 on one node: a stability reply waits for its range's journal sync, for the existence commit of every pending overwrite of committed content in it, never for an append's or hole fill's, and, where its range covers committed content, for a recorded sync mark covering the sync; a transient capacity refusal is retry-later as long as it lasts, never "no space" because a deadline passed; only a logical quota or a permanent cause is answered at once | invariant | §12 (N17) | T16.2 |
 | R22 | N23: a loss of unstable writes reaches the next `COMMIT` as a changed verifier, never a success under the old one | invariant | §12 (N23) | T16.2 |
 
@@ -524,8 +524,11 @@ in a subtask (§9, gap 8).
   subtask's calls need land here, about 0.25 man-days, and later subtasks reuse them.
 - **Acceptance criteria:**
   - Each row's statuses are those R17 to R20 list, on both versions where the row names both.
-  - The journal filled to its limit and the share's limit reached are retry-later until room
-    returns, at the clock past the caller's deadline too.
+  - The journal filled to its limit and the share's limit reached are retry-later while the share's
+    sync and repack can free room, until room returns, at the clock past the caller's deadline too,
+    and `NOSPC` at once when nothing can (RFC 8 §10.2). The share-limit steps wait on the node
+    binding a share with a journal limit: today every share is bound with none
+    (`startEngine`'s and reconcile's `content.Binding(s, 0)`), so no composed node can reach them.
 - **Tests:** at the NFS reply the client reads: `DATA_SYNC` then `Crash` and read back (catches a
   stable reply before the sync, R17); 10^4 `FILE_SYNC` appends under a held KV commit, every reply
   arriving (catches an append waiting on a metadata transaction, R21); an overwrite under the held
@@ -534,7 +537,9 @@ in a subtask (§9, gap 8).
   bytes (catches a reply before the sync mark covering it is recorded, R21); a failed sync window then `COMMIT` (catches a loss answered as an error or under the old
   verifier, R18, R22); a failed sync under `FILE_SYNC` (R19); the journal filled, a write answered
   `NFS4ERR_DELAY` and `NFS3ERR_JUKEBOX` with the clock past the deadline (catches "no space" at a
-  deadline, R20, R21); each quota (catches a quota answered retry, R20). Each ends with
+  deadline, R20, R21); the journal filled with every held byte live, a write answered `NOSPC` at
+  once (catches a refusal nothing can free answered retry, R20); each quota (catches a quota
+  answered retry, R20). Each ends with
   `adaptertest.CheckLeaks`. Kind 3 faults only.
 - **Rules:** rule 8: the journal on a real directory, the crash beneath it.
 
@@ -863,7 +868,8 @@ in a subtask (§9, gap 8).
   built the helper, this subtask builds it at that epic's figure (§9, point 6). No later subtask
   consumes them.
 - **Acceptance criteria:**
-  - Every table has a row for every error, operation and version, and no `NotFailure` row.
+  - Every table has a row for every error of its declared domain, operation and version, and no
+    `NotFailure` row.
   - `test/required-tests.json` names one test for each gate on D6's list, and
     `test/required-tests.sh` passes with them.
 - **Tests:** the totality test, failing with any row removed (R1, R3) or a `NotFailure` row added

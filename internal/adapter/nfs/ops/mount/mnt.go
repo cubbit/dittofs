@@ -48,7 +48,8 @@ type mntOK struct {
 //
 // decision: the path is passed to Root as the client sent it, and Root
 // matches a share's path exactly, so "/data/", "//data" and "/data/." are
-// MNT3ERR_NOENT where rpc.mountd cleans them first. Overturned by the answer
+// MNT3ERR_ACCES, as a path no share has is, where rpc.mountd cleans them
+// first. Overturned by the answer
 // to how MNT matches a path, recommended as the service cleaning an NFS path
 // lexically before matching, so every adapter meets one rule.
 func (h *Handlers) mnt(ctx context.Context, r *core.Request, a mntArgs) (mntRes, error) {

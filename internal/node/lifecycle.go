@@ -284,13 +284,17 @@ func (n *Node) started(name string, stop func(context.Context) error, uses ...st
 	n.life.parts = append(n.life.parts, &part{name: name, stop: stop, uses: uses})
 }
 
-// refuse refuses a KV of another installation than the one each device's
-// journal names, and a device whose journal cannot be read, before Start
-// writes to it. A device holding no journal is left to the engine, which
+// refuse warns of a metadata store on a filesystem it shares with a journal
+// (checkPlacement), then refuses a KV of another installation than the one
+// each device's journal names, and a device whose journal cannot be read,
+// before Start writes to it. A device holding no journal is left to the engine, which
 // refuses it at its own start. Then it writes a missing node-id copy beside
 // each journal the store records for this node and device, and beside no
 // other (RFC 23 §2.2 step 1).
 func (n *Node) refuse(ctx context.Context) error {
+	if err := n.checkPlacement(); err != nil {
+		return err
+	}
 	in, err := n.meta.Installation(ctx)
 	if err != nil {
 		return err
@@ -391,14 +395,16 @@ func (n *Node) readRecords(ctx context.Context) error {
 // so step 3 can unbind it, and leaves one recorded offloaded or forgotten
 // removed, holding its tag for step 4's drop, a forgotten tag forgotten again.
 //
+// Each share is bound with its journal limit in the walk readRecords read.
+//
 // ponytail: every share's namespace is taken as held, so every share kept is
-// bound, serving or quiesced as its record says, with no journal limit. Add
-// the namespace's claim, and the limit, once namespaces are claimed and the
-// limit is a setting.
+// bound, serving or quiesced as its record says. Add the namespace's claim
+// once namespaces are claimed.
 func (n *Node) startEngine(ctx context.Context) error {
+	snap := n.rec.raw
 	bound := make([]engine.Share, 0, len(n.life.shares)+len(n.life.removing))
 	for _, s := range append(slices.Clone(n.life.shares), n.life.removing...) {
-		bound = append(bound, content.Binding(s, 0))
+		bound = append(bound, content.Binding(s, bindLimit(snap, s.ID, 0)))
 	}
 	if err := content.Start(ctx, n.open, n.engine, n.fs, n.fs.Admission, bound); err != nil {
 		return err
@@ -413,6 +419,7 @@ func (n *Node) startEngine(ctx context.Context) error {
 	for _, s := range n.life.shares {
 		if refused[s.ID].Refused == nil {
 			n.rec.running[s.ID] = s
+			n.rec.limits[s.ID] = bindLimit(snap, s.ID, 0)
 		}
 	}
 	n.started(stepEngine, func(ctx context.Context) error { return content.Stop(ctx, n.open, n.engine) })

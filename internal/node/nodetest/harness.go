@@ -55,10 +55,10 @@ const JournalSpares = 2
 // running in parallel would multiply past a CI disk. The idle sealer's
 // threshold scales with the cap, a sixteenth of it, as the journal's and the
 // engine's fixtures scale theirs. A test's own WithSettings, appended after,
-// replaces it. A fresh slice each call, so a test appending to one aliases no
-// other.
-func journalOptions() []journal.Option {
-	s := journal.Settings{Streams: 2, SpareTarget: JournalSpares, IdleSealBytes: segmentCap / 16}
+// replaces it. maxBytes is the journal's maximum, zero for none. A fresh
+// slice each call, so a test appending to one aliases no other.
+func journalOptions(maxBytes int64) []journal.Option {
+	s := journal.Settings{Streams: 2, SpareTarget: JournalSpares, IdleSealBytes: segmentCap / 16, MaxBytes: maxBytes}
 	journaltest.SetSegmentCap(&s, segmentCap)
 	return []journal.Option{journaltest.SuitableMount(), journal.WithSettings(s)}
 }
@@ -88,6 +88,7 @@ type options struct {
 	inMemory bool
 	faults   bool
 	newNode  func(node.Config) (*node.Node, error)
+	maxBytes int64
 	password string
 	socket   string
 	start    time.Time
@@ -130,6 +131,10 @@ func Faults() Option { return func(o *options) { o.faults = true } }
 // the bootstrap's api.socket does, for a test outside the node, which may
 // not build its configuration itself.
 func APISocket(path string) Option { return func(o *options) { o.socket = path } }
+
+// JournalMax opens the harness's journal with a maximum of maxBytes, rather
+// than none.
+func JournalMax(maxBytes int64) Option { return func(o *options) { o.maxBytes = maxBytes } }
 
 // StartAt starts the node's clock at at rather than at the shared start, for
 // a test whose client reads the wall clock, as a child process does.
@@ -186,7 +191,7 @@ func New(t testing.TB, opts ...Option) *Harness {
 		Bootstrap: b,
 		Clock:     h.clock,
 		Logger:    slog.New(failOnBudget{slog.NewTextHandler(t.Output(), nil), t}),
-		Journal:   journalOptions(),
+		Journal:   journalOptions(o.maxBytes),
 	}
 	h.openKV(t, o.faults)
 	var env string
@@ -201,7 +206,7 @@ func New(t testing.TB, opts ...Option) *Harness {
 		KV:          h.cfg.KV,
 		StorageKey:  func(context.Context, bool) (keyprovider.KeyProvider, error) { return key, nil },
 		Clock:       h.clock,
-		Journal:     journalOptions(),
+		Journal:     journalOptions(o.maxBytes),
 		Out:         io.Discard,
 		Logger:      h.cfg.Logger,
 	})
@@ -475,7 +480,7 @@ func (h *Harness) build(t testing.TB) {
 	h.cfg.Metrics = metrics.New("test", "test")
 	if h.seam != nil {
 		// A view per node: the one before a crash fails every call after it.
-		h.cfg.Journal = append(journalOptions(), journal.WithStorage(h.seam.FS()))
+		h.cfg.Journal = append(journalOptions(journal.MaxBytesOf(h.cfg.Journal...)), journal.WithStorage(h.seam.FS()))
 	}
 	n, err := h.newNode(h.cfg)
 	if err != nil {

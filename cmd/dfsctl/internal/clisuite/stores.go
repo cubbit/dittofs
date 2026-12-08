@@ -1,10 +1,14 @@
 package clisuite
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -15,8 +19,8 @@ import (
 
 // storeRows are the rows of the remote store, namespace, adapter and
 // setting commands. The settings table declares the remote store's, the
-// namespace's and the adapters' sections, so their writes are taken; a row
-// that only reads still reads what the test wrote through the store.
+// namespace's and the adapters' sections, so their writes are taken, and a
+// row's store or namespace is created through the API.
 func storeRows() []row {
 	return []row{
 		{name: "setting set of a key the settings table does not declare prints the refusal and exits non-zero", run: func(t *testing.T, run Runner, _ Server, _ *client.Client) {
@@ -58,8 +62,8 @@ func storeRows() []row {
 				}
 			}
 		}},
-		{name: "namespace create writes the namespace and its prefix", harnessOnly: true, run: func(t *testing.T, run Runner, s Server, c *client.Client) {
-			store := s.putStore(t)
+		{name: "namespace create writes the namespace and its prefix", run: func(t *testing.T, run Runner, _ Server, c *client.Client) {
+			store := apiStore(t, c)
 			var made apiv1.Namespace
 			decodeJSON(t, mustRun(t, run, "namespace", "create", "--store", store, "--setting", "remote.prefix=builds/", "-o", "json"), &made)
 			got, err := c.Namespaces().Get(t.Context(), made.ID)
@@ -68,6 +72,10 @@ func storeRows() []row {
 			}
 		}},
 		{name: "setting get reads a record at the installation's scope and at a node's", harnessOnly: true, run: func(t *testing.T, run Runner, s Server, _ *client.Client) {
+			// decision: the records are written through the store under a
+			// key no section declares, which the API refuses, so the row
+			// reads a get of the same key at two scope kinds, which no
+			// declared key is written at. Withdrawn once one key is.
 			key := "clisuite.k" + uuid.NewString()[:8]
 			node := s.Harness.NodeID()
 			for scope, at := range map[string]entity.SettingScope{
@@ -105,8 +113,8 @@ func storeRows() []row {
 				t.Errorf("setting get cluster:x: status %d, stderr %q, want non-zero naming the scope", status, errOut)
 			}
 		}},
-		{name: "store get and delete a store written through the store", harnessOnly: true, run: func(t *testing.T, run Runner, s Server, c *client.Client) {
-			id := s.putStore(t)
+		{name: "store get and delete a store created through the API", run: func(t *testing.T, run Runner, _ Server, c *client.Client) {
+			id := apiStore(t, c)
 			var got apiv1.Store
 			decodeJSON(t, mustRun(t, run, "store", "get", id, "-o", "json"), &got)
 			if got.ID != id || string(got.Spec.Settings["remote.endpoint"]) != `"https://s3.example.com"` {
@@ -120,8 +128,8 @@ func storeRows() []row {
 				t.Errorf("store delete %s: read back %v, want 404", id, err)
 			}
 		}},
-		{name: "store list lists a store written through the store", harnessOnly: true, run: func(t *testing.T, run Runner, s Server, _ *client.Client) {
-			id := s.putStore(t)
+		{name: "store list lists a store created through the API", run: func(t *testing.T, run Runner, _ Server, c *client.Client) {
+			id := apiStore(t, c)
 			var got []apiv1.Store
 			decodeJSON(t, mustRun(t, run, "store", "list", "-o", "json"), &got)
 			if n := len(slices.DeleteFunc(got, func(st apiv1.Store) bool { return st.ID != id })); n != 1 {
@@ -136,15 +144,15 @@ func storeRows() []row {
 				t.Errorf("store update %s --setting remote.region=eu-west-1: read back region %s (%v), want eu-west-1", id, got.Spec.Settings["remote.region"], err)
 			}
 		}},
-		{name: "store delete without --force and no one to confirm deletes nothing", harnessOnly: true, run: func(t *testing.T, run Runner, s Server, c *client.Client) {
-			id := s.putStore(t)
+		{name: "store delete without --force and no one to confirm deletes nothing", run: func(t *testing.T, run Runner, _ Server, c *client.Client) {
+			id := apiStore(t, c)
 			unconfirmed(t, run, "store", "delete", id)
 			if _, err := c.Stores().Get(t.Context(), id); err != nil {
 				t.Errorf("store delete %s unconfirmed: read back %v, want the store kept", id, err)
 			}
 		}},
-		{name: "namespace delete without --force and no one to confirm deletes nothing", harnessOnly: true, run: func(t *testing.T, run Runner, s Server, c *client.Client) {
-			id := s.putNamespace(t)
+		{name: "namespace delete without --force and no one to confirm deletes nothing", run: func(t *testing.T, run Runner, _ Server, c *client.Client) {
+			id := apiNamespace(t, c)
 			unconfirmed(t, run, "namespace", "delete", id)
 			if _, err := c.Namespaces().Get(t.Context(), id); err != nil {
 				t.Errorf("namespace delete %s unconfirmed: read back %v, want the namespace kept", id, err)
@@ -157,8 +165,8 @@ func storeRows() []row {
 				t.Errorf("store set-credential %s: status %d, stderr %q, want non-zero, the store and the server's 409 unproven", id, status, errOut)
 			}
 		}},
-		{name: "namespace list, get and delete a namespace written through the store", harnessOnly: true, run: func(t *testing.T, run Runner, s Server, c *client.Client) {
-			want := s.putNamespace(t)
+		{name: "namespace list, get and delete a namespace created through the API", run: func(t *testing.T, run Runner, _ Server, c *client.Client) {
+			want := apiNamespace(t, c)
 			if out := mustRun(t, run, "namespace", "list"); !strings.Contains(out, want) {
 				t.Errorf("namespace list: got %q, want a row for %s", out, want)
 			}
@@ -202,6 +210,12 @@ func storeRows() []row {
 // putStore writes a remote store through the store, as its endpoint and
 // bucket settings, every key its section requires but the credential, and
 // returns its ID.
+//
+// decision: the store is written through the store because it holds no
+// credential, which the API's create refuses: a store's first credential is
+// set only on such a store, so the set-credential row needs one. Withdrawn
+// when a store's credential can be replaced through the API, and that row
+// sets it on a store the API created.
 func (s Server) putStore(t *testing.T) string {
 	t.Helper()
 	id := uuid.New()
@@ -213,6 +227,42 @@ func (s Server) putStore(t *testing.T) string {
 		}
 	}
 	return id.String()
+}
+
+// apiStore creates a remote store through the API, with every key its
+// section requires and a credential, and returns its ID.
+func apiStore(t *testing.T, c *client.Client) string {
+	t.Helper()
+	st, err := c.Stores().Create(t.Context(), apiv1.StoreSpec{
+		Settings:   map[string]json.RawMessage{"remote.endpoint": json.RawMessage(`"https://s3.example.com"`), "remote.bucket": json.RawMessage(`"builds"`)},
+		Credential: &apiv1.StoreCredential{Value: []byte(`{"access_key_id":"AKIDFAKE","secret_access_key":"a password"}`)},
+	})
+	if err != nil {
+		t.Fatalf("create a remote store: %v", err)
+	}
+	removeAtEnd(t, c.Stores(), st.ID)
+	return st.ID
+}
+
+// removeAtEnd deletes the resource id names through r once the test ends,
+// leaving it when the row removed it already (404) or a share or namespace
+// still names it (409 not_empty), so rows sharing one server do not pile up
+// the records they made.
+func removeAtEnd[S, T any](t *testing.T, r client.Resource[S, T], id string) {
+	t.Cleanup(func() {
+		// The test's own context has ended by the time a cleanup runs.
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		cur, err := r.Get(ctx, id)
+		if err == nil {
+			_, err = r.Delete(ctx, id, cur.ETag)
+		}
+		var p *apiv1.Problem
+		named := errors.As(err, &p) && p.Code == "not_empty"
+		if err != nil && !isStatus(err, http.StatusNotFound) && !named {
+			t.Errorf("remove %s at the test's end: %v", id, err)
+		}
+	})
 }
 
 // createStore creates a remote store through the CLI, with every key its
@@ -246,14 +296,17 @@ func refused(t *testing.T, run Runner, code, field string, args ...string) {
 	}
 }
 
-// putNamespace writes a namespace through the store and returns its ID.
-func (s Server) putNamespace(t *testing.T) string {
+// apiNamespace creates a namespace through the API, on a store of its own
+// and under a prefix of its own, and returns its ID.
+func apiNamespace(t *testing.T, c *client.Client) string {
 	t.Helper()
-	id := entity.NamespaceID(uuid.New())
-	if _, err := s.Harness.Store().ControlPlane().PutNamespace(t.Context(), entity.Namespace{ID: id, Store: uuid.New()}, 0); err != nil {
-		t.Fatalf("put a namespace: %v", err)
+	ns, err := c.Namespaces().Create(t.Context(), apiv1.NamespaceSpec{Store: apiStore(t, c),
+		Settings: map[string]json.RawMessage{"remote.prefix": json.RawMessage(`"` + uuid.NewString() + `/"`)}})
+	if err != nil {
+		t.Fatalf("create a namespace: %v", err)
 	}
-	return uuid.UUID(id).String()
+	removeAtEnd(t, c.Namespaces(), ns.ID)
+	return ns.ID
 }
 
 // unconfirmed runs args, a delete with no --force and nothing on stdin to

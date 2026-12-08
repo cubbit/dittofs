@@ -309,7 +309,7 @@ func TestEachSharePairOpensAsTheGoldenFile(t *testing.T) {
 // one denying write alone refuses an SMB open asking write and serves one
 // asking read; and the first serves a READ through its stateid and refuses a
 // WRITE,
-// NFS4ERR_ACCESS, the open granted read alone (RFC 21 section 11.4, RFC 14
+// NFS4ERR_OPENMODE, the open granted read alone (RFC 21 section 11.5, RFC 14
 // section 2.2).
 func TestTheShareReservationReachesTheService(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
@@ -367,8 +367,8 @@ func TestTheShareReservationReachesTheService(t *testing.T) {
 	if got := member(t, rn, c, 1, f, codeRead, readArgsOf(s, 0, 4), adaptertest.Expect{}); statusOf(got) != statusOK {
 		t.Errorf("READ through the open answered %x, want NFS4_OK", got)
 	}
-	if got := member(t, rn, c, 1, f, codeWrite, writeArgsOf(s, 0, unstable, []byte("d")), writeDue); statusOf(got) != statusAccess {
-		t.Errorf("WRITE through the open for read answered %x, want NFS4ERR_ACCESS", got)
+	if got := member(t, rn, c, 1, f, codeWrite, writeArgsOf(s, 0, unstable, []byte("d")), writeDue); statusOf(got) != statusOpenMode {
+		t.Errorf("WRITE through the open for read answered %x, want NFS4ERR_OPENMODE", got)
 	}
 }
 
@@ -1103,4 +1103,56 @@ func TestAnOpenBeforeReclaimCompleteIsGrace(t *testing.T) {
 	s.member(t, opReclaimComplete, s.named(s.call, b, s.sess), words(0), reclaims)
 
 	wantStatus(t, open(openDue), statusOK)
+}
+
+// After a restart, whose registry starts with no limiter, a session made over
+// the client ID whose record survived owes RECLAIM_COMPLETE only where its
+// first renewal asks a reclaim: one asking none lets the client's non-reclaim
+// OPEN through with no completion, since the client ID is not new (RFC 8881
+// section 18.51.3) and the client, told nothing, sends none; one asking a
+// reclaim holds the OPEN at NFS4ERR_GRACE until the client's completion.
+func TestAnOpenFromASurvivingClientIsGraceOnlyWhileItOwesAReclaim(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		reclaim bool
+	}{
+		{"nothing to reclaim", false},
+		{"a reclaim owed", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSeqNode(t, 1, false)
+			newFile(t, s.rn, "f", regularFile)
+
+			s.withClock(&clock{}) // the restart: a registry holding no limiter
+			sess := reclaimSecond(t, s)
+
+			if tc.reclaim {
+				s.rn.Faults.AnswerRenew(reclaimShown(vfs.GraceRef{Instance: 1}))
+			}
+
+			if flags := reclaimSequence(t, s, sess, 1); (flags == seqStatusReclaimNeeded) != tc.reclaim {
+				t.Fatalf("the first SEQUENCE after the restart carried flags %#x, want the reclaim bit %v", flags, tc.reclaim)
+			}
+
+			b := s.bound(t, sess)
+			open := func(x adaptertest.Expect) []byte {
+				r := s.named(s.call, b, sess)
+				r.State.(*protocol.State).Cur.FH = s.rn.Mem.Store.Root
+
+				return s.member(t, codeOpen, r, openArgsOf(0, accessRead, denyNone, 0, "oo", byName("f")), x)
+			}
+
+			if !tc.reclaim {
+				wantStatus(t, open(openDue), statusOK)
+
+				return
+			}
+
+			wantStatus(t, open(refuse), statusGrace)
+
+			s.member(t, opReclaimComplete, s.named(s.call, b, sess), words(0), reclaims)
+
+			wantStatus(t, open(openDue), statusOK)
+		})
+	}
 }

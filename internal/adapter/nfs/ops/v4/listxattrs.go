@@ -50,12 +50,14 @@ type listedName struct {
 }
 
 // listxattrs is one Xattrs of the current filehandle, answering the names
-// from the cookie on that fit lxa_maxcount, in Xattrs' byte order, and the
-// cookie of the name after them. The cookie is a name's index in that order,
-// 0 the first; one at or past the list's end answers no name at its end, and
-// a first name, or the result's fixed fields, that lxa_maxcount cannot hold
-// is errTooSmallList, NFS4ERR_TOOSMALL (RFC 8276 section 8.4.4, RFC 21
-// Appendix D).
+// from the cookie on that fit lxa_maxcount clamped to the room
+// listxattrsBound left, in Xattrs' byte order, and the cookie of the name
+// after them. The cookie is a name's index in that order, 0 the first; one at
+// or past the list's end answers no name at its end. A first name, or the
+// result's fixed fields, that lxa_maxcount cannot hold is errTooSmallList,
+// NFS4ERR_TOOSMALL, and one it holds that the room does not
+// core.ErrReplyTooBig, NFS4ERR_REP_TOO_BIG (RFC 8276 section 8.4.4, RFC 8881
+// section 2.10.6.4, RFC 21 Appendix D).
 //
 // decision: a cookie past the list's end is an empty page at its end, never
 // NFS4ERR_BAD_COOKIE, since a removal between two pages moves a valid cookie
@@ -65,10 +67,17 @@ type listedName struct {
 // repeat or skip one name, or end the listing early; the store holds at most
 // 128 xattrs a file, so a listing rarely takes a second page. Make the cookie
 // the last name's digest once a client is seen paging a list that changes.
-func (h *Handlers) listxattrs(ctx context.Context, r *core.Request, a listxattrsArgs) (listxattrsRes, error) {
-	room := int64(a.MaxCount) - listxattrsFixed
+func (h *Handlers) listxattrs(ctx context.Context, r *core.Request, a listxattrsCall) (listxattrsRes, error) {
+	// tooSmall is the refusal of a reply of need bytes the room cannot hold.
+	tooSmall := func(need int64) error {
+		if need <= int64(a.MaxCount) {
+			return core.ErrReplyTooBig
+		}
+		return errTooSmallList
+	}
+	room := int64(a.room) - listxattrsFixed
 	if room < 0 {
-		return listxattrsRes{}, errTooSmallList
+		return listxattrsRes{}, tooSmall(listxattrsFixed)
 	}
 	xs, err := h.VFS.Xattrs(ctx, r.Call, r.State.(*protocol.State).Cur.FH)
 	if err != nil {
@@ -82,7 +91,7 @@ func (h *Handlers) listxattrs(ctx context.Context, r *core.Request, a listxattrs
 		n := int64(wire.LengthLen + (len(x.Name)+wire.XDRUnit-1)&^(wire.XDRUnit-1))
 		if n > room {
 			if len(ok.Names) == 0 {
-				return listxattrsRes{}, errTooSmallList
+				return listxattrsRes{}, tooSmall(listxattrsFixed + n)
 			}
 			ok.EOF = false
 			break
@@ -94,17 +103,14 @@ func (h *Handlers) listxattrs(ctx context.Context, r *core.Request, a listxattrs
 	return listxattrsRes{Ok: ok}, nil
 }
 
-// listxattrsBound is LISTXATTRS's reply bound: lxa_maxcount as sent, the
-// room ignored.
-//
-// decision: lxa_maxcount is not clamped to the room, as a READ's count is:
-// its floor is one name, not one byte, and a name's size is not known before
-// the listing is read, so a count too small for one would fail an operation
-// whose own count fits, NFS4ERR_TOOSMALL. The ceiling: a COMPOUND whose
-// LISTXATTRS, with the operations around it, would pass the record cap is
-// refused whole. Clamp it here, as a client resumes from its cookie, once a
-// client is seen sending one beside an operation whose bound passes the
-// cap's header room.
-func listxattrsBound(_ *core.Request, a *listxattrsArgs, _ int) (int, bool) {
-	return int(a.MaxCount), true
+// listxattrsBound is LISTXATTRS's Bound: lxa_maxcount clamped to the room
+// as a READ's count is, by clampRead over no fixed bytes, since lxa_maxcount
+// counts the whole of LISTXATTRS4resok. A listing past the clamp resumes
+// from its cookie in the client's next call; a first name past it is
+// refused, as listxattrs says. The result's failure arm is void, so the
+// bound holds a refusal's body too (RFC 8276 section 8.4.4, RFC 20 section
+// 4.3).
+func listxattrsBound(r *core.Request, a *listxattrsCall, room int) (int, bool) {
+	a.room = a.MaxCount
+	return clampRead(r, &a.room, room, 0)
 }

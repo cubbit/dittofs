@@ -977,6 +977,34 @@ func TestGet(t *testing.T) {
 		}
 	})
 
+	t.Run("at an instance", func(t *testing.T) {
+		for _, c := range []struct {
+			id   byte
+			want uint16
+		}{{0xA, 85}, {0xB, 84}} {
+			got, err := settings.GetAt[rdServer](snap, "rehome", [16]byte{c.id})
+			if err != nil || got.Port != c.want {
+				t.Errorf("GetAt rehome of share %x: %+v, %v, want port %d", c.id, got, err, c.want)
+			}
+		}
+
+		got, err := settings.GetAt[rdServer](snap, "quota", [16]byte{0xB})
+		if err != nil || got != rdServerDefault() {
+			t.Errorf("GetAt quota of a share with no rows: %+v, %v, want the defaults", got, err)
+		}
+
+		for _, section := range []string{"srv", "spare"} {
+			if _, err := settings.GetAt[rdServer](snap, section, [16]byte{0xA}); err == nil ||
+				!strings.Contains(err.Error(), "no value per instance") {
+				t.Errorf("GetAt %s: %v, want an error saying it holds no value per instance", section, err)
+			}
+		}
+
+		if _, err := settings.GetAt[rdServer](nil, "quota", [16]byte{0xA}); !errors.Is(err, settings.ErrUnknownKey) {
+			t.Errorf("GetAt from no snapshot: %v, want ErrUnknownKey", err)
+		}
+	})
+
 	t.Run("no snapshot", func(t *testing.T) {
 		_, err := settings.Get[rdServer](nil, "srv", rdNodeA)
 		if !errors.Is(err, settings.ErrUnknownKey) {

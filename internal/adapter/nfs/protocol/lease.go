@@ -31,6 +31,7 @@ type limiter struct {
 	last     atomic.Int64                     // the last renewal's Elapsed reading, -1: none yet
 	kept     atomic.Pointer[vfs.ClientStatus] // the status the last renewal answered
 	accepted atomic.Bool                      // the client's RECLAIM_COMPLETE was accepted
+	vouched  atomic.Bool                      // a surviving client ID's renewal asked no reclaim
 
 	// gen counts the drops of the kept status, raised under both the
 	// registry's lock and mu, so a claim reads it under the first and a
@@ -62,6 +63,11 @@ type limiter struct {
 
 	mu   sync.Mutex
 	done []vfs.GraceRef // the instances the client's accepted completions ended
+
+	// survived, under mu, is set on a limiter made for a client ID confirmed
+	// before it, until its first renewal settles: one asking no reclaim then
+	// sets vouched (Sessions.Create).
+	survived bool
 }
 
 // Reclaimed reports whether the client has sent the global RECLAIM_COMPLETE of
@@ -69,12 +75,15 @@ type limiter struct {
 // then a non-reclaim request that takes state is NFS4ERR_GRACE (RFC 8881
 // section 18.51.3).
 //
-// ponytail: the mark is the node's own, in its limiter, so a client served by
-// another node must send its completion there too. Correct on one node, where
-// the mark and the client's sessions share it; read the completion from the
-// client record when the cluster serves one client's sessions on several nodes.
+// ponytail: the mark is the node's own, in its limiter, so a limiter made for a
+// client ID confirmed before it, after a restart or on another node, is vouched
+// for by its first renewal that asks no reclaim, not by a completion
+// (Sessions.Create). Correct on one node, where a renewal that asks no reclaim
+// after a restart means the client lost no state there; read the completion
+// from the client record when the cluster serves one client's sessions on
+// several nodes.
 func (sess *Session) Reclaimed() bool {
-	return sess.lim.accepted.Load()
+	return sess.lim.accepted.Load() || sess.lim.vouched.Load()
 }
 
 // Claim is the renewal limiter: it reports whether the client of sess owes a
@@ -166,8 +175,12 @@ func (s *Sessions) Unclaim(sess *Session, t Ticket) {
 // completion and settles after it shows the instance still owed, and the
 // client is not told to reclaim it again. A status that asks for a reclaim
 // still clears the client's accepted mark: a new grace instance is completed
-// with a fresh RECLAIM_COMPLETE. A renewal whose claim a newer one took over
-// while it was out keeps nothing, clears no mark and shows nothing of its own:
+// with a fresh RECLAIM_COMPLETE, and clears a vouch as well. The first status
+// kept on a limiter made for a client ID that survived vouches for the client
+// where it asks no reclaim: the client, told nothing, sends no completion
+// again, and one it sends still reaches the service (Sessions.Create). A renewal whose
+// claim a newer one took over while it was out keeps nothing, clears no mark
+// and shows nothing of its own:
 // it answers the status kept, the newer claim's once that one settled and the
 // one kept before it until then, nil only where none was ever kept, so the
 // reply then carries no flags. A renewal claimed before ForgetStatus dropped
@@ -199,8 +212,12 @@ func (s *Sessions) Settled(
 
 	if st.ReclaimNeeded {
 		lim.accepted.Store(false)
+		lim.vouched.Store(false)
+	} else if lim.survived {
+		lim.vouched.Store(true)
 	}
 
+	lim.survived = false
 	lim.kept.Store(st)
 
 	return st

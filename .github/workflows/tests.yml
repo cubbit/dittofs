@@ -132,9 +132,10 @@ jobs:
           # decision: the data path answers unavailable until the adapters run
           # on vfs.Service, so the skip drops the data-path suites, and of e2e
           # the cells whose mounts nothing serves yet: e2e/cross-protocol and
-          # e2e/stress. e2e itself and e2e/kerberos mount over NFSv3, which is
-          # served, and e2e/second-user mounts nothing. pjdfstest's badger
-          # cells run at NFSv3, v4.0 and v4.1; its badger-s3 cells keep their
+          # e2e/stress. e2e itself and e2e/kerberos mount over NFSv3 and
+          # NFSv4.1, both served, and e2e/second-user mounts nothing.
+          # pjdfstest's badger cells run at NFSv3, v4.0 and v4.1; its
+          # badger-s3 cells keep their
           # blocks in a remote store, which dt refuses, so the skip names them
           # until a remote store ships. cthon04 and nfstest run on badger, and
           # not on badger-s3, for the same reason. pynfs runs on badger, at
@@ -166,7 +167,7 @@ jobs:
                 or .suite == "settings-scan-smoke"
                 or .suite == "remote-bench"
                 or .suite == "reconcile-settings-smoke"
-                or IN(.name; "unit/windows", "integration/ad-dc", "integration/kerberos", "integration/mit-gss", "integration/kdc", "bench-smoke", "vfs-bench/smoke"))
+                or IN(.name; "unit/windows", "integration/ad-dc", "integration/kerberos", "integration/mit-gss", "integration/kdc", "bench-smoke", "vfs-bench/smoke", "carver-bench/arm64", "carver-fault-sweep"))
               | .slug = (.name | gsub("/"; "-")) | .nix = ((.tools // []) | map(".#" + .) | join(" "))
               | .job_timeout_minutes = .timeout_minutes + 15]' "$RUNNER_TEMP/plan.json" > "$RUNNER_TEMP/cells.json"
           jq . "$RUNNER_TEMP/cells.json"
@@ -856,7 +857,8 @@ jobs:
   # schedule only on the default branch, develop): dt report --post
   # writes the new failures and unexpected passes of every job gate waits for,
   # and the cells that failed or didn't run, to the develop-status issue, and
-  # gives a test failing 2 runs in a row an issue of its own. Waiting for gate
+  # gives a test failing 2 runs in a row an issue of its own, and a flaky test
+  # one at once, or the run counted on the one open for it. Waiting for gate
   # covers its jobs, whichever they are. The token can write issues and nothing
   # else. A cancelled run posts nothing, as it has no result. It runs when plan
   # or gate failed too, and fails when it has nothing to post. A failed post

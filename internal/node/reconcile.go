@@ -15,6 +15,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/identity"
 	"github.com/cubbit/dittofs/internal/node/content"
+	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/health/monitor"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -112,6 +113,19 @@ type reconciler struct {
 	held map[entity.SecretRef]heldSecret
 	// running is the running set: each share as the engine binds it.
 	running map[entity.ShareID]entity.Share
+	// limits is the journal limit each running share was last bound with,
+	// under mu: the pass writes it and a removal's unbound prunes it.
+	limits map[entity.ShareID]int64
+	// limitsOwed is set by a pass whose rebind of a share's new limit was
+	// refused for a reason the next pass may clear, so it runs again on the
+	// backoff. Only the pass touches it.
+	limitsOwed bool
+	// refusedNow is the shares the share step of this pass refused a bind
+	// of, empty in a pass with no share step. Only the pass touches it.
+	refusedNow map[entity.ShareID]bool
+	// rebind binds a running share again with its new limit: the engine's
+	// Bind, wrapped by a test that fails it on cue.
+	rebind func(context.Context, engine.Share) error
 	// gone is every share a removal has unbound, which a share pass that
 	// listed it before its mark neither runs nor refuses.
 	//
@@ -195,6 +209,7 @@ func (r *reconciler) unbound(id entity.ShareID) {
 	defer r.mu.Unlock()
 	r.gone[id] = true
 	delete(r.running, id)
+	delete(r.limits, id)
 	r.shares = r.notGone(r.shares)
 }
 
@@ -210,7 +225,8 @@ func newReconciler(table settings.Table, reaches map[string]reach) reconciler {
 		table: table, reaches: reaches, ranOnce: map[string]bool{},
 		wake: make(chan struct{}, 1), moved: make(chan struct{}),
 		running: map[entity.ShareID]entity.Share{}, gone: map[entity.ShareID]bool{},
-		held: map[entity.SecretRef]heldSecret{},
+		limits: map[entity.ShareID]int64{},
+		held:   map[entity.SecretRef]heldSecret{},
 	}
 }
 
@@ -307,6 +323,8 @@ func (n *Node) apply(ctx context.Context, c metadata.Counters, loop *monitor.Loo
 	}
 
 	refusals = append(refusals, limit...)
+
+	refusals = append(refusals, n.applyJournalLimits(ctx, n.rec.raw, wk)...)
 
 	refusals = append(refusals, n.wantAdapters(published, wk)...)
 
@@ -499,6 +517,9 @@ func (n *Node) pass(ctx context.Context, loop *monitor.Loop) error {
 		r.paused(c)
 	}
 	shares, apply := due(c, r.seen, r.again)
+	if !shares {
+		r.refusedNow = nil
+	}
 	var sharesErr error
 	if shares {
 		sharesErr = n.reconcileShares(ctx)
@@ -531,7 +552,7 @@ func (n *Node) pass(ctx context.Context, loop *monitor.Loop) error {
 	r.mu.Lock()
 	retry := func(f refusal) bool { return f.retry }
 	r.again = slices.ContainsFunc(r.shares, retry) ||
-		slices.ContainsFunc(r.applied, retry)
+		slices.ContainsFunc(r.applied, retry) || r.limitsOwed
 	r.pos = c
 	r.above = [len(counterKinds)]bool{}
 	close(r.moved)
@@ -552,6 +573,7 @@ func (n *Node) pass(ctx context.Context, loop *monitor.Loop) error {
 // bind, once namespaces are claimed.
 func (n *Node) reconcileShares(ctx context.Context) error {
 	r := &n.rec
+	r.refusedNow = map[entity.ShareID]bool{}
 	listed, remote, err := n.readShares(ctx)
 	if err != nil {
 		return err
@@ -563,7 +585,11 @@ func (n *Node) reconcileShares(ctx context.Context) error {
 		if r.binding != nil {
 			r.binding(s)
 		}
-		err := n.engine.Bind(ctx, content.Binding(s, 0))
+		r.mu.Lock()
+		had := r.limits[s.ID]
+		r.mu.Unlock()
+		limit := bindLimit(r.raw, s.ID, had)
+		err := n.engine.Bind(ctx, content.Binding(s, limit))
 		if errors.Is(err, vfserr.ErrStale) {
 			continue
 		}
@@ -573,6 +599,7 @@ func (n *Node) reconcileShares(ctx context.Context) error {
 				r.errors[kindShares].Add(1)
 			}
 			refusals = append(refusals, refused(s, !final, err))
+			r.refusedNow[s.ID] = true
 			continue
 		}
 		if r.bound != nil {
@@ -581,6 +608,7 @@ func (n *Node) reconcileShares(ctx context.Context) error {
 		r.mu.Lock()
 		if !r.gone[s.ID] {
 			r.running[s.ID] = s
+			r.limits[s.ID] = limit
 		}
 		r.mu.Unlock()
 	}
@@ -692,7 +720,7 @@ func (n *Node) startReconcile(ctx context.Context) error {
 	loopCtx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
 	status := func(ctx context.Context, loop *monitor.Loop) { n.statusLoop(ctx, loop, next) }
-	for name, run := range map[string]func(context.Context, *monitor.Loop){stepReconcile: n.reconcileLoop, stepStatus: status, stepSweep: n.sweepLoop} {
+	for name, run := range map[string]func(context.Context, *monitor.Loop){stepReconcile: n.reconcileLoop, stepStatus: status, stepSweep: n.sweepLoop, stepFold: n.foldLoop} {
 		loop := n.watchdog.Loop(name)
 		wg.Go(func() {
 			defer loop.Close()

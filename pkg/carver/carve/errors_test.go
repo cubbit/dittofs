@@ -260,7 +260,7 @@ func TestCutBoundsEmptyReads(t *testing.T) {
 // package only, and it needs a -timeout above go test's default 10m: the full
 // sweep takes close to that without the race detector on a fast machine. Key the size on testing.Short() instead if every such run passes
 // -short, or if the full sweep fits their timeout under the race detector.
-var sweepFull = flag.Bool("carver.sweep-full", false, "run the carver's fault sweep at every byte offset; pass -timeout 60m, since it runs close to the default 10m")
+var sweepFull = flag.Bool("carver.sweep-full", false, "run the carver's fault sweep at every byte offset; pass -timeout 55m, since it runs close to the default 10m")
 
 // sweepCut is one Cut over r at base 0 through buf that fails emit at chunk
 // failAtChunk, counted from 1 (0: never), checking that each chunk handed to
@@ -313,6 +313,10 @@ func sweepOffsets(ref []carver.Chunk, s carver.Settings, n int64) []int64 {
 	return slices.Compact(out)
 }
 
+// maxReducedOffsets caps the reduced sweep, so the raced runs without
+// -carver.sweep-full never take the full sweep's every offset.
+const maxReducedOffsets = 1024
+
 // The fault sweep of RFC 2 §10.3, over 640 KiB of Random at the smallest
 // Target through a buffer of Max bytes: about ten chunks and ten refills.
 // The reader fails having served n bytes, the last of them handed over with
@@ -327,6 +331,8 @@ func sweepOffsets(ref []carver.Chunk, s carver.Settings, n int64) []int64 {
 // nothing a failed call leaves in the buffer changes a later cut.
 func TestFaultSweep(t *testing.T) {
 	s := settings64K(t, [32]byte{0: 1})
+	// The carver-fault-sweep suite counts this stretch's offsets, 640<<10 + 1, in the log
+	// line below: change its 655361 with the size.
 	data := carvetest.Bytes(carvetest.Random, 17, 640<<10)
 	buf := make([]byte, s.Max())
 
@@ -350,6 +356,8 @@ func TestFaultSweep(t *testing.T) {
 		for n := range int64(len(data)) + 1 {
 			offsets = append(offsets, n)
 		}
+	} else if len(offsets) > maxReducedOffsets {
+		t.Fatalf("the reduced sweep has %d offsets, want at most %d of the %d a full sweep takes", len(offsets), maxReducedOffsets, len(data)+1)
 	}
 
 	for _, n := range offsets {

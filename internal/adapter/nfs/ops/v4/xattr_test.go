@@ -602,33 +602,118 @@ func TestEachXattrOperationMakesOneCall(t *testing.T) {
 	}
 }
 
-// LISTXATTRS's bound is lxa_maxcount as sent, the room ignored, so a
-// COMPOUND whose LISTXATTRS of 1 MiB, with the GETATTRs after it, passes the
-// record cap is refused whole, NFS4ERR_REP_TOO_BIG with no result, rather
-// than the count clamped; the same LISTXATTRS beside one GETATTR fits and its
-// members run (RFC 21 section 2.3).
-func TestAnUnclampedListxattrsRefusesTheCompound(t *testing.T) {
+// LISTXATTRS's bound is lxa_maxcount clamped to the room, so a COMPOUND
+// whose LISTXATTRS of 1 MiB has GETATTRs after it that would take it past
+// the record cap is not refused whole: every member runs, the listing held
+// to what the GETATTRs leave (RFC 21 section 2.3, RFC 20 section 4.3).
+func TestAClampedListxattrsLeavesRoomForTheMembersAfterIt(t *testing.T) {
 	n := budgetNode(t)
 	id := n.session(t, fore(wire.MaxRecord, 0, 8))
-	// compound answers the reply's status and its count of results.
-	compound := func(getattrs int) (uint32, uint32) {
-		// Each attempt is the slot's first: a SEQUENCE refused REP_TOO_BIG
-		// leaves the slot as it was, so its retry carries sequence ID 1 again.
-		c := newLoopCompound(t, 2).sessioned(&loopSession{id: id}).op(codePutRootFH).
-			raw(codeListXattrs, listxattrsOf(0, 1<<20))
-		for range getattrs {
-			c.raw(codeGetAttr, bitmap(bitOwner, bitOwnerGroup))
-		}
-		r := c.do(n.c)
-
-		return r.status, uint32(len(r.results))
-	}
 	// Four owner strings' bounds pass the 4 KiB the cap leaves past 1 MiB.
-	if status, results := compound(4); status != statusRepTooBig || results != 0 {
-		t.Errorf("a LISTXATTRS of 1 MiB beside four GETATTRs is status %d with %d results, want NFS4ERR_REP_TOO_BIG and none", status, results)
+	const getattrs = 4
+	c := newLoopCompound(t, 2).sessioned(&loopSession{id: id}).op(codePutRootFH).
+		raw(codeListXattrs, listxattrsOf(0, 1<<20))
+	for range getattrs {
+		c.raw(codeGetAttr, bitmap(bitOwner, bitOwnerGroup))
 	}
-	if status, results := compound(1); status == statusRepTooBig || results == 0 {
-		t.Errorf("a LISTXATTRS of 1 MiB beside one GETATTR is status %d with %d results, want its members run", status, results)
+	c.run(n.c, "a LISTXATTRS of 1 MiB beside four GETATTRs")
+}
+
+// The session sizes the tests below open: ca_maxresponsesize of 8 KiB, as
+// pynfs's sessions ask, and of 300 bytes, which leaves a member after
+// SEQUENCE and PUTFH room for less than a name of storeNameMax bytes.
+const (
+	smallSession = 8 << 10
+	tinySession  = 300
+)
+
+// xattrSession is a node whose root holds a file f with the extended
+// attributes xs, a session of it granting replies of resp bytes, and f.
+func xattrSession(t *testing.T, resp uint32, xs map[string]string) (*budgetServer, *loopSession, vfs.Handle) {
+	t.Helper()
+	n := budgetNode(t)
+	ctx, admin := t.Context(), n.mem.Admin()
+	f, err := n.mem.Create(ctx, admin, n.mem.Store.Root, []byte("f"), vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o644)})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	for name, value := range xs {
+		if _, err := n.mem.SetXattr(ctx, admin, vfs.Target{H: f.Handle}, vfs.Xattr{Name: []byte(name), Value: []byte(value)}, vfs.XattrEither); err != nil {
+			t.Fatalf("SetXattr %q: %v", name, err)
+		}
+	}
+	return n, &loopSession{id: n.session(t, fore(resp, 0, 8))}, f.Handle
+}
+
+// In a session of 8 KiB replies, far below GETXATTR's 64 KiB value bound,
+// GETXATTR of a small value answers it and of a name the file does not hold
+// NFS4ERR_NOXATTR, while a value past the room left is NFS4ERR_REP_TOO_BIG
+// within the grant; LISTXATTRS asking 64 KiB answers every name. GETXATTR's
+// bound is the room left, not the value bound, and LISTXATTRS's lxa_maxcount
+// is clamped to it (RFC 8881 section 2.10.6.4, RFC 8276 sections 8.4.1 and
+// 8.4.4). Catches either bound reserving more than the session grants.
+func TestLoopbackXattrsFitASmallSession(t *testing.T) {
+	small, large := strings.Repeat("s", 64), strings.Repeat("l", smallSession+1)
+	n, s, f := xattrSession(t, smallSession, map[string]string{"small": small, "large": large})
+	get := func(name string) loopReply {
+		return newLoopCompound(t, 2).sessioned(s).op(codePutFH, &putfhArgs{Object: f}).
+			raw(codeGetXattr, opaque([]byte(name))).do(n.c)
+	}
+
+	if r := get("small"); r.status != statusOK || len(r.results) != 2 || !bytes.Equal(r.results[1].xattr.Value, []byte(small)) {
+		t.Errorf("GETXATTR of a 64-byte value in an 8 KiB session answered %d with %v, want NFS4_OK and the value", r.status, r.results)
+	}
+	if r := get("absent"); r.status != statusNoXattr || len(r.results) != 2 || r.results[1].status != statusNoXattr {
+		t.Errorf("GETXATTR of an absent name in an 8 KiB session answered %d with %v, want NFS4ERR_NOXATTR", r.status, r.results)
+	}
+	r := get("large")
+	if r.status != statusRepTooBig || len(r.results) != 2 || r.results[1].status != statusRepTooBig {
+		t.Errorf("GETXATTR of a value past 8 KiB in an 8 KiB session answered %d with %v, want NFS4ERR_REP_TOO_BIG", r.status, r.results)
+	}
+	if r.size > smallSession {
+		t.Errorf("the refused reply's record is %d bytes, past the grant of %d", r.size, smallSession)
+	}
+
+	l := newLoopCompound(t, 2).sessioned(s).op(codePutFH, &putfhArgs{Object: f}).
+		raw(codeListXattrs, listxattrsOf(0, storeValueMax)).run(n.c, "LISTXATTRS of 64 KiB in an 8 KiB session")[1].listed
+	var names []string
+	for _, x := range l.Names {
+		names = append(names, string(x.Name))
+	}
+	if want := []string{"large", "small"}; !slices.Equal(names, want) || !l.EOF {
+		t.Errorf("LISTXATTRS of 64 KiB in an 8 KiB session listed %q, eof %v; want %q, eof", names, l.EOF, want)
+	}
+}
+
+// In a session of 300-byte replies, a LISTXATTRS whose first name is longer
+// than the room left is NFS4ERR_REP_TOO_BIG when its lxa_maxcount holds the
+// name, and NFS4ERR_TOOSMALL when lxa_maxcount does not, while a GETXATTR of
+// that name's short value is served (RFC 8276 section 8.4.4, RFC 8881 section
+// 2.10.6.4). Catches a clamped lxa_maxcount answered as the client's own.
+func TestLoopbackAListxattrsPastTheRoomIsRepTooBig(t *testing.T) {
+	long := strings.Repeat("n", storeNameMax)
+	n, s, f := xattrSession(t, tinySession, map[string]string{long: "1"})
+	list := func(maxcount uint32) loopReply {
+		return newLoopCompound(t, 2).sessioned(s).op(codePutFH, &putfhArgs{Object: f}).
+			raw(codeListXattrs, listxattrsOf(0, maxcount)).do(n.c)
+	}
+
+	for _, c := range []struct {
+		name     string
+		maxcount uint32
+		want     uint32
+	}{
+		{"64 KiB", storeValueMax, statusRepTooBig},
+		{"32 bytes", 32, statusTooSmall},
+	} {
+		if r := list(c.maxcount); r.status != c.want || len(r.results) != 2 || r.results[1].status != c.want {
+			t.Errorf("LISTXATTRS of %s past a %d-byte name in a %d-byte session answered %d with %v, want %d", c.name, storeNameMax, tinySession, r.status, r.results, c.want)
+		}
+	}
+	got := newLoopCompound(t, 2).sessioned(s).op(codePutFH, &putfhArgs{Object: f}).
+		raw(codeGetXattr, opaque([]byte(long))).run(n.c, "GETXATTR of a 1-byte value in a 300-byte session")
+	if v := got[1].xattr.Value; string(v) != "1" {
+		t.Errorf("GETXATTR in a %d-byte session answered %q, want %q", tinySession, v, "1")
 	}
 }
 

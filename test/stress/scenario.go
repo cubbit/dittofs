@@ -13,18 +13,21 @@ import (
 type Scenario struct {
 	Name string
 	run  func(ctx context.Context, e *env) error
+	// prepare makes what the run writes from again and again, once, before
+	// the run is timed.
+	prepare func(e *env)
 }
 
 // Scenarios is every scenario, in the order a run takes them.
 func Scenarios() []Scenario {
 	return []Scenario{
 		{Name: "tree", run: tree},
-		{Name: "large", run: large},
+		{Name: "large", run: large, prepare: (*env).makePrefill},
 		{Name: "small-files", run: smallFiles},
 		{Name: "overwrite", run: overwrite},
 		{Name: "churn", run: churn},
 		{Name: "clients", run: clients},
-		{Name: "restart", run: restart},
+		{Name: "restart", run: restart, prepare: (*env).makePrefill},
 	}
 }
 
@@ -36,6 +39,9 @@ type env struct {
 	rng     *rand.Rand
 	scale   Scale
 	buf     []byte
+	// prefill holds one made buffer per fill kind, which the large scenario
+	// writes instead of making each write's bytes itself.
+	prefill [fillKinds]prefill
 	// restart restarts the first driver's server; nil when that driver is
 	// no Restarter.
 	restart func(context.Context) error
@@ -57,6 +63,9 @@ func Run(ctx context.Context, s Scenario, drivers []Driver, m *Model, seed uint6
 	}
 	if r, ok := drivers[0].(Restarter); ok {
 		e.restart = r.Restart
+	}
+	if s.prepare != nil {
+		s.prepare(e)
 	}
 
 	start := time.Now()

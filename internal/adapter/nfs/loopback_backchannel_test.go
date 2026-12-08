@@ -93,16 +93,36 @@ func backSessionCall(
 	}
 }
 
-// backSession makes the client of uid and its session over c, the session's
-// back channel bound to c with slots slots and one callback under flavour and
-// cred, and answers the session as the node holds it, ended with the test.
+// atMinor is the COMPOUND call c, whose tag is empty, sent at minor version
+// minor instead.
+func atMinor(c nfsclient.Call, minor uint32) nfsclient.Call {
+	c.Args = bytes.Clone(c.Args)
+	binary.BigEndian.PutUint32(c.Args[wire.XDRUnit:], minor)
+
+	return c
+}
+
+// backSession is backSessionAt minor version 1.
 func backSession(
 	t *testing.T, c *nfsclient.Client, reg *protocol.Sessions,
 	uid, slots, flavour uint32, cred []byte,
 ) *protocol.Session {
 	t.Helper()
 
-	rep, err := c.Do(within(t), exchangeIDCall(t, uid))
+	return backSessionAt(t, c, reg, 1, uid, slots, flavour, cred)
+}
+
+// backSessionAt makes the client of uid and its session over c in COMPOUNDs
+// of minor version minor, the session's back channel bound to c with slots
+// slots and one callback under flavour and cred, and answers the session as
+// the node holds it, ended with the test.
+func backSessionAt(
+	t *testing.T, c *nfsclient.Client, reg *protocol.Sessions,
+	minor, uid, slots, flavour uint32, cred []byte,
+) *protocol.Session {
+	t.Helper()
+
+	rep, err := c.Do(within(t), atMinor(exchangeIDCall(t, uid), minor))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +130,7 @@ func backSession(
 	cl := binary.BigEndian.Uint64(rep.Body[replyClientID:])
 	seq := binary.BigEndian.Uint32(rep.Body[replySeqID:])
 
-	rep, err = c.Do(within(t), backSessionCall(uid, cl, seq, slots, flavour, cred))
+	rep, err = c.Do(within(t), atMinor(backSessionCall(uid, cl, seq, slots, flavour, cred), minor))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +148,7 @@ func backSession(
 		reg.EndClient(sess.Client)
 	})
 
-	reclaimComplete(t, c, sess, uid)
+	reclaimComplete(t, c, sess, uid, minor)
 
 	return sess
 }
@@ -139,16 +159,17 @@ func backSession(
 var reclaimComplete4 = words(opReclaimComplete, 0)
 
 // reclaimComplete sends sess's global RECLAIM_COMPLETE over c at the session's
-// first sequence ID, as a real client does once its session exists: until it
-// is sent, every non-reclaim OPEN and LOCK is NFS4ERR_GRACE (RFC 8881 section
-// 18.51.3). The session's next SEQUENCE is 2 afterwards.
-func reclaimComplete(t *testing.T, c *nfsclient.Client, sess *protocol.Session, uid uint32) {
+// first sequence ID, in a COMPOUND of minor version minor, as a real client
+// does once its session exists: until it is sent, every non-reclaim OPEN and
+// LOCK is NFS4ERR_GRACE (RFC 8881 section 18.51.3). The session's next
+// SEQUENCE is 2 afterwards.
+func reclaimComplete(t *testing.T, c *nfsclient.Client, sess *protocol.Session, uid, minor uint32) {
 	t.Helper()
 
 	args := append(sequence4(sess.ID, 1), reclaimComplete4...)
 	rep, err := c.Do(within(t), nfsclient.Call{
 		Prog: progNFS, Vers: 4, Proc: procCompound, Cred: nfsclient.AuthSys(uid, uid),
-		Args: append(words(0, 1, 2), args...),
+		Args: append(words(0, minor, 2), args...),
 	})
 	if err != nil {
 		t.Fatalf("RECLAIM_COMPLETE: %v", err)
@@ -201,7 +222,7 @@ func TestASessionsEndReleasesItsBackChannelsConnection(t *testing.T) {
 
 // The goldens of a CB_COMPOUND of CB_SEQUENCE and CB_RECALL and its answer,
 // captured from knfsd, and the offsets read off them (RFC 5531 section 9,
-// RFC 8881 sections 20.2 and 20.9).
+// RFC 8881 sections 19.2, 20.2 and 20.9).
 const (
 	cbCallGolden  = "knfsd-nfs4-nfs41-cb-cbsequence-cbrecall-call"
 	cbReplyGolden = "knfsd-nfs4-nfs41-cb-cbsequence-cbrecall-reply"
@@ -211,6 +232,7 @@ const (
 	cbcSysUID    = 52  // the AUTH_SYS body's uid
 	cbcSysGID    = 56  // the AUTH_SYS body's gid
 	cbcVerf      = 64  // the verifier, past the golden's 32-byte credential body
+	cbcMinor     = 76  // CB_COMPOUND's minor version
 	cbcSession   = 92  // CB_SEQUENCE's session ID
 	cbcHighest   = 116 // CB_SEQUENCE's highest slot ID
 	cbcStateid   = 136 // CB_RECALL's stateid other

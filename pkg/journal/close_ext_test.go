@@ -75,20 +75,26 @@ func TestJournalCloseFencesThenDrains(t *testing.T) {
 	closed := make(chan error, 1)
 	go func() { closed <- f.J.Close() }()
 
-	// The fence is observable once a new call through the handle is refused;
-	// before it, the probe on a fresh file is a real write and lands.
-	waitUntil(t, "a new write to be refused once the journal's Close began", func() bool {
-		_, err := h.WriteAt(ctx, other, 0, []byte("late"), 1)
+	// The fence is observable once a new call through the handle is refused.
+	// The probe is a Reserve, which passes the same fence as a write but
+	// never touches the stream: a write probed before the fence can park
+	// behind the held write's roll, and the hold is released only by this
+	// goroutine.
+	waitUntil(t, "a new reservation to be refused once the journal's Close began", func() bool {
+		r, err := h.Reserve(64<<10, 1)
+		if err == nil {
+			_ = r.Close()
+		}
 		return errors.Is(err, journal.ErrClosed)
 	})
+	if _, err := h.WriteAt(ctx, other, 0, []byte("late"), 1); !errors.Is(err, journal.ErrClosed) {
+		t.Fatalf("a new write while the close drains = %v, want ErrClosed", err)
+	}
 	if _, err := f.J.Draw(); !errors.Is(err, journal.ErrClosed) {
 		t.Fatalf("the Draw while the close drains = %v, want ErrClosed", err)
 	}
 	if _, err := f.J.Share(journaltest.Tag(1), 0, f.Floor()); !errors.Is(err, journal.ErrClosed) {
 		t.Fatalf("the Share of a new tag while the close drains = %v, want ErrClosed", err)
-	}
-	if _, err := h.Reserve(64<<10, 1); !errors.Is(err, journal.ErrClosed) {
-		t.Fatalf("the Reserve while the close drains = %v, want ErrClosed", err)
 	}
 	if _, err := res.WriteAt(ctx, other, 0, []byte("late"), 1); !errors.Is(err, journal.ErrClosed) {
 		t.Fatalf("the reserved write while the close drains = %v, want ErrClosed", err)

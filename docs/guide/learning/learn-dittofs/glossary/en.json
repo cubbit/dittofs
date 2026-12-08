@@ -951,8 +951,8 @@
   },
   "flaky": {
     "name": "flaky",
-    "short": "A test that failed, then passed on retry. `dt history` counts it; it raises no alert.",
-    "long": "A test that failed and then passed on [[retry]]: graded passed, with `flaky: true`. On develop it opens no [[develop-red]]; `dt history` counts it, and flaky twice in a week makes it a [[quarantine]] candidate."
+    "short": "A test that failed, then passed on retry. It gets a `flaky` issue and `dt history` counts it; develop stays green.",
+    "long": "A test that failed and then passed on [[retry]]: graded passed, with `flaky: true`. On develop it opens no [[develop-red]] but a `flaky` issue of its own; `dt history` counts it, and flaky twice in a week makes it a [[quarantine]] candidate."
   },
   "retry": {
     "name": "retry",
@@ -1260,5 +1260,47 @@
     "name": "re-admission backoff",
     "short": "How long an unhealthy direction of a store waits before the syncer sends it work again: 5 s at first, doubling each time it fails again within a minute of being let back in or is refused with a denial, up to 15 minutes.",
     "long": "The probe interval × 2^(n−1), at most 15 minutes. n rises when the direction turns unhealthy within 60 s of being let back in, or turns unhealthy with a denial of any cause, and returns to one after a successful transfer. It damps a store that flaps, and never gives up for good."
+  },
+  "block-codec": {
+    "name": "block codec",
+    "short": "The code that encodes a [[block]] from its chunks and decodes it back, checking every chunk against its hash before it returns it. It never calls a store.",
+    "long": "It writes the [[block-header|header]] and each chunk's body, and on a read undoes every transform and checks each chunk's hash; a whole-block read also computes the block's name again from the header and the namespace's key scope. No code reads block bytes any other way, so verification happens in one place.",
+    "clash": "Not the adapters' [[codec]], which turns wire bytes into a request's fields. Both are pure encoding, at different layers."
+  },
+  "block-header": {
+    "name": "block header",
+    "short": "The front of a [[block]]: its format version, its name, and an index giving each chunk's offset and length, so one chunk can be read with one ranged request.",
+    "long": "A format marker and version, the header's length, the block's name, nonce and chain ID, the chunk index, and a census of the keys and transforms the bodies were encoded with. Its size has a limit fixed by the format version, checked before anything is allocated for it."
+  },
+  "transform-chain": {
+    "name": "transform chain",
+    "short": "The steps, such as compression and encryption, that a chunk's bytes pass through before they are stored. Each stored body records which were applied.",
+    "long": "The [[engine]] pins a chain for each upload attempt. The configuration describes only the next write, and each body says how to decode it, so changing the chain never makes stored data unreadable. A chunk's identity is a hash of its plaintext, never of its transformed bytes."
+  },
+  "measuring-pass": {
+    "name": "measuring pass",
+    "short": "A first pass over a block that encodes each chunk only to learn its length and its share of the block's checksum, then throws the bytes away, so the upload can state its size before it sends the first byte.",
+    "long": "Needed when a transform cannot declare its output length in advance, or when the store needs a checksum up front. Encoding is deterministic, so the second pass, the one that sends, produces the same bytes. The lengths and checksum are kept across the [[syncer]]'s retries."
+  },
+  "capability-check": {
+    "name": "capability check",
+    "short": "The test a store runs against the real service every time it opens. It provokes each feature the store relies on, and the store refuses to open if one is missing.",
+    "long": "On S3: an upload with a wrong checksum must be refused, or the digest the service reports must show the damage; a read right after a write must see it; a batch delete and a paged listing must behave; and the bucket's versioning, expiry, archive and encryption settings are read. Services that speak the same protocol differ on exactly these points."
+  },
+  "settings-recheck": {
+    "name": "settings recheck",
+    "short": "A later reading of the service's settings that catches a setting changed after the store opened. For a namespace's store, [[gc|GC]] runs it on its own period.",
+    "long": "A drifted setting, such as versioning turned on, stops GC's deletes and makes the store's upload direction unhealthy until a recheck passes. A recheck that merely could not read the settings is not drift."
+  },
+  "control-object": {
+    "name": "control object",
+    "short": "A small object with a fixed role beside a [[namespace]]'s blocks, such as the claim saying which installation owns the namespace. It is never listed as a block.",
+    "long": "The roles are fixed in code: the namespace claim, the health object the get [[probe]] reads, the repair proof and the key records. Each is reached by its role, never by a name, and each has a size limit of its own."
+  },
+  "backend-profile": {
+    "name": "backend profile",
+    "short": "A backend profile says what one kind of service must offer to hold blocks, and how the store's contract maps onto it. The first one is for S3.",
+    "long": "It lists the service features a store relies on, how the [[capability-check|capability check]] proves each one, where each object lives in the bucket, and how the service's replies map onto the closed set of errors.",
+    "clash": "Not a [[store-profile|store profile]], which names the stores a test server runs on."
   }
 }

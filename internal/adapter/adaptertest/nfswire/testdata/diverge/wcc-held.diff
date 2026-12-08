@@ -1,0 +1,7 @@
+--- reference:x.reference.pcap
++++ dittofs:x.candidate.pcap
+@@ -1,3 +1,2 @@
+ nfs/nfs.status=OK (0)
+-nfs/nfs.wcc_attr.size
+ nfs/rpc.value_follows
+DIVERGENCE: DittoFS wire structure differs from reference (see -/+ above)

@@ -194,7 +194,7 @@ func TestTheEscrowGateReadsOneConfig(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	a, b := newMasterKey(t), newMasterKey(t)
-	p := newRotation(keystest.NewRecords()).provider(t, configOf(a, nil, a.pass))
+	p := newRotation(t, keystest.NewRecords()).provider(t, configOf(a, nil, a.pass))
 	next, key, err := openKeys(configOf(b, []masterKey{a}, a.pass, b.pass), nil)
 	if err != nil {
 		t.Fatalf("openKeys: %v", err)

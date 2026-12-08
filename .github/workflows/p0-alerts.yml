@@ -1,0 +1,50 @@
+# P0 alerts: post each issue set to P0 on the project board to #dittofs-ci,
+# one message each, so a P0 is seen when it is set rather than at the next
+# triage. P0 is a field of the board (cubbit, project 20), which no repository
+# event reports and the channel's GitHub subscription can't filter on, so a
+# sweep reads it; .github/scripts/p0-alerts.sh holds the rules.
+#
+# decision: off until both secrets exist: PROJECT_TOKEN, a fine-grained token
+# that only reads, Projects on the organisation and Issues on this
+# repository, since the workflow's own token can't read an organisation's
+# project, and SLACK_P0_WEBHOOK, an incoming webhook for #dittofs-ci. Without
+# either the run stays green and posts nothing. The webhook, which can post
+# to its one channel and nowhere else, is the switch: delete it to turn the
+# alerts off.
+name: P0 alerts
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sweep:
+    name: Post new P0 issues
+    if: github.repository == 'cubbit/dittofs'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # The label that marks a posted issue.
+      issues: write
+    # Two sweeps at once would both post an issue neither has labelled yet.
+    concurrency:
+      group: p0-alerts
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts/p0-alerts.sh
+          sparse-checkout-cone-mode: false
+      - name: Post new P0 issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROJECT_TOKEN: ${{ secrets.PROJECT_TOKEN }}
+          REPO: ${{ github.repository }}
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_P0_WEBHOOK }}
+        run: .github/scripts/p0-alerts.sh sweep

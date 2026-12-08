@@ -662,10 +662,22 @@ func TestWait(t *testing.T) {
 // running process holds its directory, the module's temporary directory
 // couldn't be removed after the test otherwise.
 func TestGoJSONCellLimit(t *testing.T) {
-	minute = 50 * time.Millisecond
-	t.Cleanup(func() { minute = time.Minute })
-	files := map[string]string{"go.mod": goModule["go.mod"], "w/w_test.go": "package w\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\nfunc TestWait(t *testing.T) { time.Sleep(time.Minute) }\n"}
-	o, _, _ := goRun(t, "suites:\n  g: { cmd: go test ./..., format: go-json }\n", files)
+	started := filepath.Join(t.TempDir(), "started")
+	files := map[string]string{"go.mod": goModule["go.mod"], "w/w_test.go": `package w
+
+import (
+	"os"
+	"testing"
+	"time"
+)
+
+func TestWait(t *testing.T) {
+	_ = os.WriteFile(os.Getenv("DT_STARTED"), nil, 0o644)
+	time.Sleep(time.Minute)
+}
+`}
+	root, r := anyRepo(t, "suites:\n  g: { cmd: go test ./..., format: go-json, env: { DT_STARTED: "+strconv.Quote(started)+" } }\n", files)
+	o := runLimited(t, root, r, "g", started).Outcomes[0]
 	if o.Result != report.Failed || !strings.Contains(o.Note, "stopped at the cell's limit") {
 		t.Errorf("outcome %+v", o)
 	}
@@ -677,8 +689,8 @@ func TestGoJSONCellLimit(t *testing.T) {
 // nothing left running holds the tests' output, a file, open.
 func TestRootPathCellLimit(t *testing.T) {
 	fakeSudo(t)
-	minute, sudoGrace = 200*time.Millisecond, time.Second
-	t.Cleanup(func() { minute, sudoGrace = time.Minute, 2*time.Minute })
+	sudoGrace = time.Second
+	t.Cleanup(func() { sudoGrace = 2 * time.Minute })
 	started := filepath.Join(t.TempDir(), "started")
 	files := withBins(map[string]string{"go.mod": goModule["go.mod"], "w/w_test.go": `package w
 
@@ -698,14 +710,16 @@ func TestHang(t *testing.T) {
 }
 `})
 	y := "suites:\n  g: { cmd: go test ./..., format: go-json, needs: [root], env: { DT_STARTED: \"" + started + "\" } }\n"
-	start := time.Now()
-	o, out, _ := goRun(t, y, files)
-	if _, err := os.Stat(started); err != nil {
-		t.Fatalf("the test didn't start within the cell's limit: %+v\n%s", o, out)
+	root, r := anyRepo(t, y, files)
+	o := runLimited(t, root, r, "g", started).Outcomes[0]
+	fi, err := os.Stat(started)
+	if err != nil {
+		t.Fatalf("the test never started: %+v", o)
 	}
-	// The cell's limit is 12 seconds; the hang, a minute.
-	if took := time.Since(start); took > 40*time.Second {
-		t.Errorf("took %s: dt waited for the hung tests", took)
+	// Timed from the file's writing, which reaches the cell's limit: the hang
+	// is a minute; the grace after the limit, a second.
+	if took := time.Since(fi.ModTime()); took > 40*time.Second {
+		t.Errorf("took %s after the limit: dt waited for the hung tests", took)
 	}
 	if o.Result != report.Failed || !strings.Contains(o.Note, "TestHang") || !strings.Contains(o.Note, "stopped at the cell's limit") {
 		t.Errorf("outcome %+v", o)

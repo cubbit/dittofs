@@ -227,8 +227,7 @@
     "source": "docs/internals/rfcs/rfc-0-data-lifecycle.md#glossary",
     "sourceLabel": "RFC 0 · Glossary",
     "rfcs": ["rfc-0", "rfc-4", "rfc-8"],
-    "code": [],
-    "target": ["pkg/remote"]
+    "code": ["pkg/remote", "pkg/remote/s3", "pkg/remote/memory"]
   },
   "carver": {
     "source": "docs/internals/rfcs/rfc-0-data-lifecycle.md#glossary",
@@ -500,8 +499,7 @@
     "source": "docs/internals/rfcs/rfc-0-data-lifecycle.md#glossary",
     "sourceLabel": "RFC 0 · Glossary",
     "rfcs": ["rfc-0", "rfc-4", "rfc-8"],
-    "code": [],
-    "target": ["pkg/remote"]
+    "code": ["pkg/remote", "pkg/remote/s3", "pkg/remote/memory"]
   },
   "shard": {
     "source": "docs/internals/rfcs/rfc-0-data-lifecycle.md#glossary",
@@ -1049,7 +1047,7 @@
     "source": "docs/internals/rfcs/rfc-29-test-harness.md#47-grading-known-failures-expected-skips-quarantine-retries",
     "sourceLabel": "RFC 29 §4.7",
     "rfcs": ["rfc-29"],
-    "code": ["test/harness/history"]
+    "code": ["test/harness/history", "test/harness/issues"]
   },
   "retry": {
     "source": "docs/internals/rfcs/rfc-29-test-harness.md#47-grading-known-failures-expected-skips-quarantine-retries",
@@ -1392,5 +1390,54 @@
     "rfcs": ["rfc-3"],
     "code": [],
     "target": ["pkg/syncer/pool"]
+  },
+  "block-codec": {
+    "source": "docs/internals/rfcs/rfc-4-remote-tier.md#31-who-writes-it",
+    "sourceLabel": "RFC 4 §3.1",
+    "rfcs": ["rfc-4"],
+    "code": ["pkg/remote/codec"]
+  },
+  "block-header": {
+    "source": "docs/internals/rfcs/rfc-4-remote-tier.md#32-layout",
+    "sourceLabel": "RFC 4 §3.2",
+    "rfcs": ["rfc-4"],
+    "code": ["pkg/remote/codec"]
+  },
+  "transform-chain": {
+    "source": "docs/internals/rfcs/rfc-4-remote-tier.md#33-transforms",
+    "sourceLabel": "RFC 4 §3.3",
+    "rfcs": ["rfc-4", "rfc-5"],
+    "code": ["pkg/transform"]
+  },
+  "measuring-pass": {
+    "source": "docs/internals/rfcs/rfc-4-remote-tier.md#43-put-a-whole-block-checksummed-stored-on-success",
+    "sourceLabel": "RFC 4 §4.3",
+    "rfcs": ["rfc-4"],
+    "code": ["pkg/remote/codec"]
+  },
+  "capability-check": {
+    "source": "docs/internals/rfcs/rfc-4-remote-tier.md#411-a-store-checks-its-service-before-it-opens",
+    "sourceLabel": "RFC 4 §4.11",
+    "rfcs": ["rfc-4"],
+    "code": ["pkg/remote/s3"]
+  },
+  "settings-recheck": {
+    "source": "docs/internals/rfcs/rfc-4-remote-tier.md#411-a-store-checks-its-service-before-it-opens",
+    "sourceLabel": "RFC 4 §4.11",
+    "rfcs": ["rfc-4", "rfc-9"],
+    "code": [],
+    "target": ["pkg/remote", "pkg/remote/s3"]
+  },
+  "control-object": {
+    "source": "docs/internals/rfcs/rfc-4-remote-tier.md#413-control-objects",
+    "sourceLabel": "RFC 4 §4.13",
+    "rfcs": ["rfc-4", "rfc-27"],
+    "code": ["pkg/remote", "pkg/remote/s3"]
+  },
+  "backend-profile": {
+    "source": "docs/internals/rfcs/rfc-4-remote-tier.md#5-backend-profiles",
+    "sourceLabel": "RFC 4 §5",
+    "rfcs": ["rfc-4"],
+    "code": ["pkg/remote/s3"]
   }
 }

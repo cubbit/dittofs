@@ -1112,7 +1112,8 @@ const fullChunk = 256 << 10
 const roomChunks = (1 << 20) / fullChunk
 
 // "§11.5 full journal", the steps a node without a remote tier runs: with
-// the journal filled to its maximum and the node's clock past the call's
+// the journal filled to its maximum by live data, nothing the share's sync
+// and repack can free, a WRITE is NOSPC at once; with the node's clock past the call's
 // deadline, a WRITE is answered retry-later, NFS3ERR_JUKEBOX or
 // NFS4ERR_DELAY, never NOSPC, and so is the WRITE resent; once a file is
 // removed, room returns and the resent WRITE succeeds and reads back. A
@@ -1139,6 +1140,15 @@ func TestAFullJournalIsRetryLaterPastTheDeadline(t *testing.T) {
 	accepted, err := fillToTheMaximum(t, n.h, n.sh.ID, fill.File.ID)
 	if !errors.Is(err, vfserr.ErrNoSpace) || !strings.Contains(err.Error(), "the journal limit") {
 		t.Fatalf("the fill's refusal = %v after %d bytes, want no space naming the journal's limit", err, accepted)
+	}
+	// Before any deadline, with every held byte live data, nothing the
+	// share's sync and repack can free: a WRITE is NOSPC at once, never
+	// retry-later (RFC 8 section 10.2's second row).
+	for _, cl := range clients {
+		c := cl.dial(t, n, "full-journal-live")
+		if st, _, err := c.write(durWithin(t), fill.Handle, uint64(accepted), pattern("live-"+cl.name, fullChunk), unstable); err != nil || st != nfsNoSpc {
+			t.Errorf("WRITE over %s into the journal full of live data: %s, %v; want NOSPC", cl.name, statusName(st), err)
+		}
 	}
 	clock := n.h.Clock()
 	past := time.Since(clock.Now()) + pastEveryDeadline

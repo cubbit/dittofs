@@ -36,6 +36,9 @@ func newControl(t *gssTable, svc vfs.Service) *core.OpTable {
 	c := &gssControl{table: t, ex: gss.NewExchanges(), svc: svc}
 	tab := core.NewOpTable(ErrorTable(core.Status(wire.StatusAccept|wire.AcceptSystemErr),
 		core.ErrorRow{Err: errGSSRejected, Status: core.Status(wire.StatusAuth | wire.AuthRejectedCred)},
+		// A reply reservation past its deadline: the fault, as the stages'
+		// table's decision answers a delay a program table meets.
+		core.ErrorRow{Err: vfs.ErrDelay, Status: core.Status(wire.StatusAccept | wire.AcceptSystemErr)},
 	), false,
 		core.Row[gssInitArg, gssInitRes](wire.GSSProcInit, "rpcsec_gss_init", core.NeedsNothing, c.init),
 		core.Row[gssInitArg, gssInitRes](wire.GSSProcContinueInit, "rpcsec_gss_continue_init", core.NeedsNothing, c.continueInit),
@@ -43,6 +46,14 @@ func newControl(t *gssTable, svc vfs.Service) *core.OpTable {
 	)
 	tab.Protocol = "nfs3"
 	return tab
+}
+
+// ControlReceives is what core and the control procedures hand the control
+// table: the family's refusals and errGSSRejected, the one error a handler
+// returns, since a failed exchange is a GSS major status in a result the
+// table never sees (RFC 20 section 7.3).
+func ControlReceives() []error {
+	return append(FamilyReceives(), errGSSRejected)
 }
 
 // init sets up a context from the client's token: an oversize token is

@@ -1,6 +1,8 @@
 package nlm
 
 import (
+	"slices"
+
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
@@ -88,4 +90,11 @@ func errorTable() *core.ErrorTable {
 		core.ErrorRow{Err: vfs.ErrPastEnd, Status: failed},
 		core.ErrorRow{Err: vfs.ErrUnknownPrincipal, Status: failed},
 	)
+}
+
+// Receives is what NLM's table is handed: every service error, since its
+// procedures reach locks, shares, open state and the files they name, and
+// core's refusals that reach the NFSv3 family (RFC 20 section 7.3).
+func Receives() []error {
+	return slices.Concat(vfs.Errors(), protocol.FamilyReceives())
 }

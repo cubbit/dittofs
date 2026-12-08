@@ -11,7 +11,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
 )
 
-// The scripts of the NFS divergence list's three entries: each provokes
+// The scripts of the NFS divergence list's first three entries: each provokes
 // the one difference its entry excuses, and nothing else that differs.
 
 // udpWait is how long the UDP probe reads for each NULL's reply. A reply

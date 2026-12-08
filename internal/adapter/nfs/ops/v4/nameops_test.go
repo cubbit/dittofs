@@ -511,6 +511,10 @@ func callsOf(t *testing.T, rn *adaptertest.Runner, members *core.OpTable, code u
 	if err != nil {
 		t.Fatalf("member %d does not decode: %v", code, err)
 	}
+	// Core asks the bound before the call, which a clamping row's call reads.
+	if _, err := inv.Bound(r, wire.MaxRecord); err != nil {
+		t.Fatalf("member %d has no room in the record: %v", code, err)
+	}
 	if err = inv.Resolve(r); err == nil {
 		err = inv.Call(t.Context(), r)
 	}

@@ -372,7 +372,7 @@ func ask(slots, size, cached, ops uint32) Channel {
 }
 
 func sysCallback() *Callback {
-	return &Callback{Minor: 1, Program: 0x40000000, Flavour: 1, Cred: []byte{1}}
+	return &Callback{Program: 0x40000000, Flavour: 1, Cred: []byte{1}}
 }
 
 func mustCreate(t *testing.T, s *Sessions, cl vfs.ClientID, sp Spec) *Session {

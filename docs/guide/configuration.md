@@ -145,7 +145,7 @@ Every key the file accepts. `<role>` is `protocol` or `storage`, so
 | `node.id` | UUID | none; the journals' `node-id` files remember it | The node's identity. Generate it once and never change it. `dfs init` needs it today: see [above](#not-working-as-documented-yet). |
 | `node.roles` | list of `protocol`, `storage` | `[protocol, storage]` | The node's roles. Both is the only accepted value today; a repeated role is refused. |
 | `metadata.backend` | `badger` or `foundationdb` | `badger` | Which metadata store to use. Only the block it names is read; a key of the other block is refused. |
-| `metadata.badger.path` | path | `metadata` in the state directory | Badger's directory. |
+| `metadata.badger.path` | path | `metadata` in the state directory | Badger's directory. Put it on a filesystem apart from every journal: `dfs start` warns of a Badger directory on a journal's filesystem, since a journal that fills the filesystem would crash the store, and a journal has no maximum to set yet that would keep it from filling it. |
 | `metadata.foundationdb.cluster_file` | path | required with `foundationdb` | FoundationDB's cluster file. |
 | `metadata.foundationdb.tls.cert_file` | path | none | The client certificate for FoundationDB's TLS. Name it with the key and CA files, or none of them. |
 | `metadata.foundationdb.tls.key_file` | path | none | The client certificate's key. Name it with the certificate and CA files, or none of them. |
@@ -483,8 +483,20 @@ $ dfsctl setting unset installation api.session_lifetime   # back to the default
 most settings today exist at `installation` only, and a write at another scope is
 refused. The exceptions are a remote store's and a namespace's keys
 ([Remote stores](#remote-stores)), an adapter's `port` and `enabled`, which a node
-may override, and a node's `connection_limit`. A `get` of a key that has no value at that scope answers `404 not_found`; it does not
+may override, a node's `connection_limit` and a share's `journal_limit`. A `get` of a key that has no value at that scope answers `404 not_found`; it does not
 print the default.
+
+A share's `journal_limit` caps the bytes the share holds in the node's journal, so
+one busy share cannot fill it for the others. It takes a size; with no value the
+share has no limit of its own, and only the journal's maximum bounds it. A change
+reaches a share that is being served at once. A limit set below what the share
+already holds refuses the share's new writes until reclaim brings it back under
+the limit; reads and deletes go on.
+
+```console
+$ dfsctl setting set share:projects journal_limit 10GiB
+$ dfsctl setting unset share:projects journal_limit   # no limit of its own again
+```
 
 These settings exist today at the `installation` scope:
 

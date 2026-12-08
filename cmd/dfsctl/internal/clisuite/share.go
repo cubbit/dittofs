@@ -14,7 +14,6 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/cubbit/dittofs/cmd/dfsctl/cmdutil"
-	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/node/apiv1/client"
 )
@@ -22,24 +21,13 @@ import (
 // uniq is prefix and a fresh suffix, a name no other row uses.
 func uniq(prefix string) string { return prefix + "-" + uuid.NewString()[:8] }
 
-// namespace writes a namespace through the store, since the API refuses a
-// namespace's create until the settings are served, and returns its ID.
-func (s Server) namespace(t *testing.T) string {
-	t.Helper()
-	ns := entity.NamespaceID(uuid.New())
-	if _, err := s.Harness.Store().ControlPlane().PutNamespace(t.Context(), entity.Namespace{ID: ns, Store: uuid.New()}, 0); err != nil {
-		t.Fatalf("put a namespace: %v", err)
-	}
-	return uuid.UUID(ns).String()
-}
-
-// share creates a share of a name of its own in a namespace written through
-// the store, open to one network, and returns it.
+// share creates a share of a name of its own in a namespace created through
+// the API, open to one network, and returns it.
 func (s Server) share(t *testing.T, c *client.Client) client.Tagged[apiv1.ShareSpec, apiv1.ShareStatus] {
 	t.Helper()
 	name := uniq("sh")
 	sh, err := c.CreateShare(t.Context(), apiv1.NewShare{
-		Spec:         apiv1.ShareSpec{Name: name, Path: "/" + name, Namespace: s.namespace(t)},
+		Spec:         apiv1.ShareSpec{Name: name, Path: "/" + name, Namespace: apiNamespace(t, c)},
 		ExportPolicy: apiv1.ExportPolicySpec{Flavors: []string{"sys"}, Clients: []apiv1.ClientRule{{CIDR: "10.0.0.0/8", Access: "read-write"}}},
 	})
 	if err != nil {
@@ -81,13 +69,12 @@ func refusedNaming(t *testing.T, run Runner, want []string, args ...string) {
 	}
 }
 
-// shareRows are the rows of the share commands. Each needs a namespace,
-// which only the store can hold until the settings are served, so each is
-// harness-only.
+// shareRows are the rows of the share commands, each share in a namespace
+// created through the API.
 func shareRows() []row {
 	return []row{
-		{name: "share create, get and list", harnessOnly: true, run: func(t *testing.T, run Runner, s Server, c *client.Client) {
-			name, ns := uniq("sh"), s.namespace(t)
+		{name: "share create, get and list", run: func(t *testing.T, run Runner, _ Server, c *client.Client) {
+			name, ns := uniq("sh"), apiNamespace(t, c)
 			mustRun(t, run, "share", "create", name, "--path", "/"+name, "--namespace", ns, "--case-insensitive",
 				"--flavor", "sys", "--client", "10.0.0.0/8=read-write", "--client", "@auditors=read", "--squash", "all")
 			var got []apiv1.Share

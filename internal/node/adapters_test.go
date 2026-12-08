@@ -663,13 +663,12 @@ func TestAStopJoinsTheDrainOfARebuild(t *testing.T) {
 		return a
 	})
 
-	from, to := freePort(t), freePort(t)
-	putSettings(t, h, adapterRows("adapters.smb", true, from))
+	putSettings(t, h, adapterRows("adapters.smb", true, 0))
 	if err := h.Node().Start(t.Context()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 
-	rebuild(t, h, to)
+	rebuild(t, h, freePort(t))
 	hears(t, stoppedSMB, "the rebuild")
 	stopped := make(chan error, 1)
 	go func() { stopped <- h.Node().Stop(context.Background()) }()
@@ -1097,7 +1096,7 @@ func TestARebuildLeavesTheNodeReady(t *testing.T) {
 	h := nodetest.New(t, nodetest.Watch())
 	stoppedSMB, release := make(chan struct{}, 2), make(chan struct{})
 	h.Node().OnAdapter(func(_ string, a adapter.Adapter) adapter.Adapter { return heldStop{a, stoppedSMB, release} })
-	putSettings(t, h, adapterRows("adapters.smb", true, freePort(t)))
+	putSettings(t, h, adapterRows("adapters.smb", true, 0))
 	started(t, h)
 	end := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(end)
@@ -1140,7 +1139,7 @@ func TestTheStatusCarriesEachAdaptersState(t *testing.T) {
 		return a
 	})
 	ch := watchStatus(h)
-	putSettings(t, h, adapterRows("adapters.smb", true, freePort(t)))
+	putSettings(t, h, adapterRows("adapters.smb", true, 0))
 	started(t, h)
 	t.Cleanup(func() { close(release) }) // before the node's Stop, which runs after it
 	turnAt(t, h, ch, "SMB serving, NFS disabled", statesAre("nfs stopped", "smb serving"))
@@ -1189,7 +1188,7 @@ func TestTheStatusCarriesTheGenerationEachAdapterRuns(t *testing.T) {
 	h.Node().OnAdapter(b.keep)
 	ch := watchStatus(h)
 	configure(t, h, storeA) // a settings generation above zero
-	putSettings(t, h, adapterRows("adapters.smb", true, freePort(t)))
+	putSettings(t, h, adapterRows("adapters.smb", true, 0))
 	started(t, h)
 	servingAt := func(gen uint64) func(statusTurn) bool {
 		return func(tr statusTurn) bool {
