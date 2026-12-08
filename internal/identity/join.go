@@ -291,8 +291,8 @@ func joinProblem(status int, code apiv1.Code, detail string) *apiv1.Problem {
 }
 
 // start refuses a join of a joined installation that is not the takeover, a
-// request the directory record or the names make wrong, and a rotation
-// running on the installation, read tracked in one write that
+// request the directory record or the names make wrong, and a rotation or a
+// leave running on the installation, read tracked in one write that
 // writes nothing. It fixes the account's name and the DNS host name, each
 // defaulted, in the cursor.
 func (j *joining) start(ctx context.Context, target entity.ResourceRef, spec apiv1.JoinDomainSpec) error {
@@ -333,12 +333,14 @@ func (j *joining) start(ctx context.Context, target entity.ResourceRef, spec api
 	// creating write; each first turn must then write a key the other reads
 	// tracked, so the second to commit retries and refuses naming the first.
 	err = j.s.deps.ControlPlane.Write(ctx, entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
-		op, ok, err := tx.RunningOperation(string(apiv1.OpRotateMachinePassword), target)
-		if err != nil {
-			return err
-		}
-		if ok {
-			return joinProblem(http.StatusConflict, apiv1.CodeOperationRunning, fmt.Sprintf("the rotation %x is running on the installation", op.ID))
+		for _, k := range []apiv1.OpKind{apiv1.OpRotateMachinePassword, apiv1.OpLeaveDomain} {
+			op, ok, err := tx.RunningOperation(string(k), target)
+			if err != nil {
+				return err
+			}
+			if ok {
+				return joinProblem(http.StatusConflict, apiv1.CodeOperationRunning, fmt.Sprintf("the %s %x is running on the installation", k, op.ID))
+			}
 		}
 		return j.handedOver(tx)
 	})
