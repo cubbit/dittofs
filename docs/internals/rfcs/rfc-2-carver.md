@@ -1442,6 +1442,54 @@ The hash is the wall. With a 64-byte warm-up, BLAKE3 is about 97% of a carve pas
 | — | allocations | none |
 | — | memory per call | the caller's buffer: at least `Max`, at most `2 × Max` |
 
+**K4 and K5 over the pinned corpus, first figures.** One run of `carver-bench/corpus` at commit
+`f6bdf7e71`, on an Apple M1 Max (arm64, 32 GiB, macOS, Darwin 25.6.0), go1.27.4,
+`lukechampine.com/blake3` v1.5.3 on its NEON path. Every entry passes K4 and K5 at every profile;
+the debian image is marked repetitive, so K5's 1 % does not hold it. The figures are counts of the
+pinned bytes under the unkeyed table, so they repeat to the byte on any box, and the K4 and K5
+targets above stand as written, with no headroom. These are not the reference box's figures: its
+settling run is still owed, and replaces the proposed speed targets when it lands. Each entry is
+read to its first 1 GiB; `near-unshared` counts the chunks the original lacks within K4's distance,
+the edit's own and those a forced cut re-cuts ([§3.8](#3.8%20What%20happens%20on%20repetitive%20data)).
+
+| Entry | `Target` | shared fraction | far-unshared | near-unshared | mean chunk (B) | at `Max` |
+| --- | --- | --- | --- | --- | --- | --- |
+| linux-6.6.tar | 64 KiB | 0.9999 | 0 | 1 | 66174 | 0.0001233 |
+| linux-6.6.tar | 128 KiB | 0.9999 | 0 | 1 | 133004 | 0.0001239 |
+| linux-6.6.tar | 256 KiB | 0.9998 | 0 | 1 | 267100 | 0 |
+| linux-6.6.tar | 512 KiB | 0.9995 | 0 | 1 | 538757 | 0 |
+| linux-6.6.tar | 1024 KiB | 0.9990 | 0 | 1 | 1117317 | 0 |
+| linux-6.6.tar | 2048 KiB | 0.9979 | 0 | 1 | 2209345 | 0.002058 |
+| linux-6.6.tar | 4096 KiB | 0.9958 | 0 | 1 | 4473924 | 0 |
+| linux-6.6-git.tar | 64 KiB | 0.9999 | 0 | 1 | 66190 | 0.0001233 |
+| linux-6.6-git.tar | 128 KiB | 0.9999 | 0 | 1 | 133119 | 0.0001240 |
+| linux-6.6-git.tar | 256 KiB | 0.9998 | 0 | 1 | 267100 | 0 |
+| linux-6.6-git.tar | 512 KiB | 0.9995 | 0 | 1 | 539840 | 0 |
+| linux-6.6-git.tar | 1024 KiB | 0.9990 | 0 | 1 | 1112686 | 0 |
+| linux-6.6-git.tar | 2048 KiB | 0.9979 | 0 | 1 | 2209345 | 0.002058 |
+| linux-6.6-git.tar | 4096 KiB | 0.9959 | 0 | 1 | 4455360 | 0 |
+| linux-6.6.1-git.tar | 64 KiB | 0.9999 | 0 | 1 | 66190 | 0.0001233 |
+| linux-6.6.1-git.tar | 128 KiB | 0.9999 | 0 | 1 | 133119 | 0.0001240 |
+| linux-6.6.1-git.tar | 256 KiB | 0.9998 | 0 | 1 | 267100 | 0 |
+| linux-6.6.1-git.tar | 512 KiB | 0.9995 | 0 | 1 | 539840 | 0 |
+| linux-6.6.1-git.tar | 1024 KiB | 0.9990 | 0 | 1 | 1112686 | 0 |
+| linux-6.6.1-git.tar | 2048 KiB | 0.9979 | 0 | 1 | 2209345 | 0.002058 |
+| linux-6.6.1-git.tar | 4096 KiB | 0.9959 | 0 | 1 | 4455360 | 0 |
+| debian-12-genericcloud-amd64.raw | 64 KiB | 0.9998 | 0 | 2 | 98121 | 0.1470 |
+| debian-12-genericcloud-amd64.raw | 128 KiB | 0.9995 | 0 | 3 | 194836 | 0.1417 |
+| debian-12-genericcloud-amd64.raw | 256 KiB | 0.9989 | 0 | 3 | 388896 | 0.1369 |
+| debian-12-genericcloud-amd64.raw | 512 KiB | 0.9993 | 0 | 1 | 756156 | 0.1246 |
+| debian-12-genericcloud-amd64.raw | 1024 KiB | 0.9986 | 0 | 1 | 1525201 | 0.1193 |
+| debian-12-genericcloud-amd64.raw | 2048 KiB | 0.9973 | 0 | 1 | 2941758 | 0.1151 |
+| debian-12-genericcloud-amd64.raw | 4096 KiB | 0.9944 | 0 | 1 | 5998558 | 0.1117 |
+| big-buck-bunny-1080p.mp4 | 64 KiB | 0.9998 | 0 | 1 | 62973 | 0 |
+| big-buck-bunny-1080p.mp4 | 128 KiB | 0.9995 | 0 | 1 | 125917 | 0 |
+| big-buck-bunny-1080p.mp4 | 256 KiB | 0.9991 | 0 | 1 | 252639 | 0 |
+| big-buck-bunny-1080p.mp4 | 512 KiB | 0.9982 | 0 | 1 | 504817 | 0 |
+| big-buck-bunny-1080p.mp4 | 1024 KiB | 0.9963 | 0 | 1 | 1026524 | 0 |
+| big-buck-bunny-1080p.mp4 | 2048 KiB | 0.9926 | 0 | 1 | 2030404 | 0 |
+| big-buck-bunny-1080p.mp4 | 4096 KiB | 0.9851 | 0 | 1 | 4121417 | 0 |
+
 ### 10.6 Recording results
 
 Results are recorded as [the index](rfc-index.md#Test%20tiers) requires, plus the CPU's SIMD extensions
