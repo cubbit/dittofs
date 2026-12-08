@@ -3,6 +3,7 @@ package entity
 import (
 	"encoding/binary"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"lukechampine.com/blake3"
@@ -123,14 +124,43 @@ func PrincipalUserPart(name string) string {
 // DigestKeyLen is the length of a share's digest key.
 const DigestKeyLen = 32
 
-// Digest orders a directory's entries and is the listing cookie after one:
-// a 63-bit keyed hash of the entry's folded key, under the share's digest
-// key. It is never 0, 1 or 2, the cookies NFS reserves, and its top bit is
-// clear. The key is drawn at random when the share is created, so no client
-// can choose names that collide.
-func Digest(key *[DigestKeyLen]byte, folded []byte) uint64 {
-	h := blake3.New(8, key[:])
-	_, _ = h.Write(folded) // a hash never fails a write
-	d := binary.BigEndian.Uint64(h.Sum(nil)) >> 1
-	return max(d, 3)
+// digestBytes is the length of a digest, the shortest blake3 output.
+const digestBytes = 8
+
+// Digester orders a share's directory entries and is the listing cookie after
+// one: a 63-bit keyed hash of an entry's folded key, under the share's digest
+// key. A digest is never 0, 1 or 2, the cookies NFS reserves, and its top bit
+// is clear. The key is drawn at random when the share is created, so no
+// client can choose names that collide.
+//
+// A Digester keeps its hashers for reuse and is safe for concurrent use. Its
+// key never changes, so it must outlive every name digested under it.
+type Digester struct {
+	key  [DigestKeyLen]byte
+	pool sync.Pool // of *digestHasher, keyed and reset before reuse
+}
+
+// digestHasher is a reusable keyed hasher with the buffer its sum is written
+// into, so neither the hasher nor the sum is allocated per digest.
+type digestHasher struct {
+	h   *blake3.Hasher
+	sum [digestBytes]byte
+}
+
+// NewDigester returns a Digester hashing under key.
+func NewDigester(key [DigestKeyLen]byte) *Digester {
+	d := &Digester{key: key}
+	d.pool.New = func() any { return &digestHasher{h: blake3.New(digestBytes, d.key[:])} }
+	return d
+}
+
+// Digest is the digest of folded.
+func (d *Digester) Digest(folded []byte) uint64 {
+	dh := d.pool.Get().(*digestHasher)
+	dh.h.Reset()              // clears the input, keeping the key
+	_, _ = dh.h.Write(folded) // a hash never fails a write
+	dh.h.Sum(dh.sum[:0])
+	digest := binary.BigEndian.Uint64(dh.sum[:])
+	d.pool.Put(dh)
+	return max(digest>>1, 3)
 }

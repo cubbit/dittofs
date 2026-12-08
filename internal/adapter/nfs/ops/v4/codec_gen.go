@@ -3476,7 +3476,7 @@ func (x *getattrArgs) EncodeWire(v uint32, out *resources.Buf) error {
 
 func (x *getattrArgs) decodeXDR(d *wire.Decoder, v uint32) {
 	x.Request = [3]uint32{}
-	for i0, n0 := 0, d.Count(8, 4); i0 < n0; i0++ {
+	for i0, n0 := 0, d.Count(32, 4); i0 < n0; i0++ {
 		if w := d.Uint32(); i0 < 3 {
 			x.Request[i0] = w
 		}
@@ -3489,7 +3489,7 @@ func (x *getattrArgs) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
 		for n > 0 && x.Request[n-1] == 0 {
 			n--
 		}
-		e.Count(n, 8)
+		e.Count(n, 32)
 		for _, w := range x.Request[:n] {
 			e.Uint32(w)
 		}

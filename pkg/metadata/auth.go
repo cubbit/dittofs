@@ -43,6 +43,24 @@ const (
 // throughParent decides. name is the entry in via that names h, empty when
 // the caller acts on a handle alone.
 func (f Files) Authorize(ctx context.Context, id entity.Identity, h, via entity.Handle, name []byte, want entity.AccessMask) error {
+	return f.authorizeFile(ctx, id, h, via, name, want, false)
+}
+
+// AuthorizeOpened is Authorize for an access the client checked at its open
+// and the server cannot tie to one: NFSv3's READ, WRITE and a size SETATTR,
+// I/O through a delegation, and a SETATTR of size or times the walk decides
+// after an open. The file's owner is granted its read, write and append data
+// whatever its mode or a stored ACL says, since the client's open already
+// passed that decision and a later chmod or ACL change must not lose it, as
+// knfsd's NFSD_MAY_OWNER_OVERRIDE. It is the one chokepoint's decision still:
+// the share grant, the flags and the read-only marker run first, so a read
+// share, an immutable file and the marker still refuse.
+func (f Files) AuthorizeOpened(ctx context.Context, id entity.Identity, h entity.Handle, want entity.AccessMask) error {
+	return f.authorizeFile(ctx, id, h, nil, nil, want, true)
+}
+
+// authorizeFile is Authorize, or AuthorizeOpened when opened is set.
+func (f Files) authorizeFile(ctx context.Context, id entity.Identity, h, via entity.Handle, name []byte, want entity.AccessMask, opened bool) error {
 	return f.s.kv.View(ctx, func(r kv.Reader) error {
 		share, _, err := h.Parse()
 		if err != nil {
@@ -59,7 +77,7 @@ func (f Files) Authorize(ctx context.Context, id entity.Identity, h, via entity.
 				want &^= entity.Delete
 			}
 		}
-		return authorize(r, id, file, want)
+		return authorizeAs(r, id, file, want, opened)
 	})
 }
 
@@ -202,6 +220,12 @@ func denied(err error) bool {
 // authorize is the one check every operation makes against the file it acts
 // on.
 func authorize(r kv.Reader, id entity.Identity, f entity.File, want entity.AccessMask) error {
+	return authorizeAs(r, id, f, want, false)
+}
+
+// authorizeAs is authorize, its mode or ACL check granting the file's owner
+// its data rights when opened is set, as AuthorizeOpened says.
+func authorizeAs(r kv.Reader, id entity.Identity, f entity.File, want entity.AccessMask, opened bool) error {
 	if err := grantAllows(r, id, f.Share, want); err != nil {
 		return err
 	}
@@ -211,7 +235,7 @@ func authorize(r kv.Reader, id entity.Identity, f entity.File, want entity.Acces
 	if err := markerAllows(f, want); err != nil {
 		return err
 	}
-	ok, err := allows(r, id, f, want)
+	ok, err := allows(r, id, f, want, opened)
 	if err != nil {
 		return err
 	}
@@ -313,7 +337,7 @@ func markedDelete(f entity.File) error {
 // ponytail: reads the ACL key on each check that read attributes alone does
 // not answer, so a lookup costs one read more than its entry and file. Carry
 // a has-ACL bit in the file record if path walks show it.
-func allows(r kv.Reader, id entity.Identity, f entity.File, want entity.AccessMask) (bool, error) {
+func allows(r kv.Reader, id entity.Identity, f entity.File, want entity.AccessMask, opened bool) (bool, error) {
 	if want&^(entity.EntryRights|entity.SystemSecurity) != 0 || want&entity.SystemSecurity != 0 && !id.Admin {
 		return false, nil
 	}
@@ -334,6 +358,16 @@ func allows(r kv.Reader, id entity.Identity, f entity.File, want entity.AccessMa
 	// internal/vfs reads the record against the share grant alone and asks
 	// read attributes only for the attributes it returns.
 	want &^= entity.ReadAttributes
+	// decision: an access the client checked at its open, which the server
+	// cannot tie to the open, is the owner's still whatever the mode or a
+	// stored ACL says after it, as knfsd's NFSD_MAY_OWNER_OVERRIDE: a chmod
+	// or ACL change must not lose an open descriptor. Only data is granted
+	// here; the share, the flags and the read-only marker were judged before
+	// this, as knfsd judges a read-only export and an immutable file before
+	// its owner override.
+	if opened && id.Principal == f.Owner {
+		want &^= entity.ReadData | entity.WriteData | entity.AppendData
+	}
 	if want == 0 {
 		return true, nil
 	}
@@ -509,18 +543,18 @@ func mayRemove(r kv.Reader, id entity.Identity, d, child entity.File) error {
 			return merrs.NewPermissionDeniedError("immutable or append-only " + f.ID.String())
 		}
 	}
-	if ok, err := allows(r, id, d, entity.Execute); err != nil {
+	if ok, err := allows(r, id, d, entity.Execute, false); err != nil {
 		return err
 	} else if !ok {
 		return merrs.NewAccessDeniedError("no search permission on the directory")
 	}
-	onDir, err := allows(r, id, d, entity.DeleteChild)
+	onDir, err := allows(r, id, d, entity.DeleteChild, false)
 	if err != nil {
 		return err
 	}
 	onFile := false
 	if !onDir {
-		if onFile, err = allows(r, id, child, entity.Delete); err != nil {
+		if onFile, err = allows(r, id, child, entity.Delete, false); err != nil {
 			return err
 		}
 	}

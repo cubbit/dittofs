@@ -193,21 +193,17 @@ func (rg *rig) advertises(name string, a adapter.Adapter) bool {
 	return false
 }
 
-// freePort is a port nothing holds: one the system picked for a listener the
-// test closed at once.
+// freePort is a loopback port nothing holds, from below the ephemeral range
+// (freeLoopbackPort).
 //
 // decision: a test that calls it stays serial, because it releases the port
-// and binds it again later; a parallel test's own port-0 listener could take
-// it in between. Every caller builds a rig, which newRig keeps serial anyway.
-// Run them in parallel once the port is held until the bind.
+// and binds it again later; a socket in another test binary that names the
+// same port could take it in between. Every caller builds a rig, which newRig
+// keeps serial anyway. Run them in parallel once the port is held until the
+// bind.
 func freePort(t *testing.T) uint16 {
 	t.Helper()
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = ln.Close() }()
-	return uint16(ln.Addr().(*net.TCPAddr).Port)
+	return freeLoopbackPort(t)
 }
 
 // lender opens a rig's sockets. A port the test holds is refused as in use

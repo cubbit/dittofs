@@ -88,7 +88,7 @@ func violations(t *testing.T, root string) []string {
 			switch name := sel.Sel.Name; {
 			case name == "ControlPlane":
 				found = append(found, rel+": calls ControlPlane")
-			case (name == "Authorize" || name == "Granted") && pkg != "authz" && (x == nil || !pkgs[x.Name]):
+			case (name == "Authorize" || name == "AuthorizeOpened" || name == "Granted") && pkg != "authz" && (x == nil || !pkgs[x.Name]):
 				found = append(found, rel+": calls "+name+" outside authz")
 			}
 			return true
@@ -103,7 +103,7 @@ func violations(t *testing.T, root string) []string {
 
 // The filesystem imports no adapter and no network code, admit, pseudofs,
 // lockorder and quota import nothing below their declared reads, only authz calls
-// Authorize or Granted, and nothing calls the store's ControlPlane.
+// Authorize, AuthorizeOpened or Granted, and nothing calls the store's ControlPlane.
 func TestArchitecture(t *testing.T) {
 	for _, v := range violations(t, ".") {
 		t.Error(v)
@@ -117,6 +117,7 @@ func TestArchitectureCheckReportsEachSeededViolation(t *testing.T) {
 		"adapter.go: imports an adapter, " + module + "internal/adapter/nfs",
 		"admit/openstate.go: imports " + module + "pkg/openstate below its declared reads",
 		"authorize.go: calls Authorize outside authz",
+		"authorize.go: calls AuthorizeOpened outside authz",
 		"authorize.go: calls Granted outside authz",
 		"controlplane.go: calls ControlPlane",
 		"cpview.go: calls ControlPlane",

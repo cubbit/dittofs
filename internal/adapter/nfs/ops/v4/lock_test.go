@@ -476,35 +476,59 @@ func TestAWaitingLockIsPolledAndItsRangeReserved(t *testing.T) {
 	stateidAs(t, "the waiter's poll", codeLock, member(t, rn, b, 1, f, codeLock, poll, lockDue))
 }
 
-// Over AUTH_SYS on a share requiring Kerberos, LOCK, LOCKT and LOCKU are each
-// NFS4ERR_WRONGSEC and nothing past it, the share refusing the flavour at the
-// operation's own call (RFC 21 section 11.5, RFC 20 section 4.10).
-func TestTheLockOperationsMeetTheSharesFlavour(t *testing.T) {
+// krbLockShare is a share requiring Kerberos holding a file, an NFSv4.0
+// client's open and lock on it taken before the share required it, and an
+// AUTH_SYS call. Each of LOCK, LOCKT and LOCKU is its own top-level test, so
+// each gate is pinned by name.
+type krbLockShare struct {
+	rn         *adaptertest.Runner
+	f          vfs.Handle
+	cl         vfs.ClientID
+	open, lock []byte
+	sys        vfs.Call
+}
+
+// newKrbLockShare builds a krbLockShare.
+func newKrbLockShare(t *testing.T) krbLockShare {
+	t.Helper()
 	rn := adaptertest.NewRunner(t)
 	krb, root := rn.Mem.AddShare(t, "krb", "/krb")
 	made, err := rn.Mem.Create(t.Context(), rn.Mem.Admin(), root, []byte("f"), regularFile)
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	f := made.Handle
 	cl := nfs40(t, rn, "c40")
-	open, lock := introduced40(t, rn, cl, f)
+	open, lock := introduced40(t, rn, cl, made.Handle)
 	rn.Mem.Admit(t, krb, memory.Policy{Flavors: []string{"kerberos"}, MinProof: "ticket"})
-	sys := claiming(rn, 0)
-	for _, op := range []struct {
-		name string
-		code uint32
-		args []byte
-		e    adaptertest.Expect
-	}{
-		{"LOCK", codeLock, newOwnerArgsOf(typeWrite, 20, 1, 4, open, 0, cl, "l2"), lockDue},
-		{"LOCKT", codeLockT, locktArgsOf(typeWrite, 0, 1, cl, "l2"), adaptertest.Expect{}},
-		{"LOCKU", codeLockU, lockuArgsOf(typeWrite, 1, lock, 0, 10), unlockDue},
-	} {
-		if got := member(t, rn, sys, 0, f, op.code, op.args, op.e); !bytes.Equal(got, opHead(op.code, statusWrongSec)) {
-			t.Errorf("%s over AUTH_SYS answered %x, want NFS4ERR_WRONGSEC alone", op.name, got)
-		}
+	return krbLockShare{rn: rn, f: made.Handle, cl: cl, open: open, lock: lock, sys: claiming(rn, 0)}
+}
+
+// wrongSec checks that op over AUTH_SYS is NFS4ERR_WRONGSEC and nothing past
+// it, the share refusing the flavour at the operation's own call (RFC 21
+// section 11.5, RFC 20 section 4.10).
+func (k krbLockShare) wrongSec(t *testing.T, name string, code uint32, args []byte, e adaptertest.Expect) {
+	t.Helper()
+	if got := member(t, k.rn, k.sys, 0, k.f, code, args, e); !bytes.Equal(got, opHead(code, statusWrongSec)) {
+		t.Errorf("%s over AUTH_SYS answered %x, want NFS4ERR_WRONGSEC alone", name, got)
 	}
+}
+
+// Over AUTH_SYS on a share requiring Kerberos, LOCK is NFS4ERR_WRONGSEC.
+func TestLOCKMeetsTheSharesFlavour(t *testing.T) {
+	k := newKrbLockShare(t)
+	k.wrongSec(t, "LOCK", codeLock, newOwnerArgsOf(typeWrite, 20, 1, 4, k.open, 0, k.cl, "l2"), lockDue)
+}
+
+// Over AUTH_SYS on a share requiring Kerberos, LOCKT is NFS4ERR_WRONGSEC.
+func TestLOCKTMeetsTheSharesFlavour(t *testing.T) {
+	k := newKrbLockShare(t)
+	k.wrongSec(t, "LOCKT", codeLockT, locktArgsOf(typeWrite, 0, 1, k.cl, "l2"), adaptertest.Expect{})
+}
+
+// Over AUTH_SYS on a share requiring Kerberos, LOCKU is NFS4ERR_WRONGSEC.
+func TestLOCKUMeetsTheSharesFlavour(t *testing.T) {
+	k := newKrbLockShare(t)
+	k.wrongSec(t, "LOCKU", codeLockU, lockuArgsOf(typeWrite, 1, k.lock, 0, 10), unlockDue)
 }
 
 // LOCKT takes no open, so it is gated as a lock outside an open is, over

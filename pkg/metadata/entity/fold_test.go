@@ -89,11 +89,12 @@ func TestFoldUpcase(t *testing.T) {
 func TestDigest(t *testing.T) {
 	var k1, k2 [DigestKeyLen]byte
 	k2[0] = 1
-	d := Digest(&k1, []byte("README"))
+	d1, d2 := NewDigester(k1), NewDigester(k2)
+	d := d1.Digest([]byte("README"))
 	if d < 3 || d>>63 != 0 {
 		t.Fatalf("digest %#x out of range", d)
 	}
-	if Digest(&k1, []byte("README")) != d || Digest(&k2, []byte("README")) == d || Digest(&k1, []byte("README2")) == d {
+	if d1.Digest([]byte("README")) != d || d2.Digest([]byte("README")) == d || d1.Digest([]byte("README2")) == d {
 		t.Error("digest is not a keyed function of the name")
 	}
 	if got, want := d, uint64(goldenDigest); got != want {

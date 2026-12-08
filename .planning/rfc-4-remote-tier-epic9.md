@@ -185,8 +185,11 @@ tests can cite them.
   disposable namespaces. With all six unset the target is LocalStack; with `_ENDPOINT` set and
   another missing, `Service` fails the test naming the missing one; with any other set and
   `_ENDPOINT` unset it fails naming `_ENDPOINT`, so a misspelled endpoint never sends a production
-  run to LocalStack (decided by the user). It fails too when `_ENDPOINT` is not an https URL with
-  a host, or the run's `go test -timeout` is unset or longer than 11 h 50 min (D10). A half-set
+  run to LocalStack (decided by the user). It fails too when `_ENDPOINT` is an endpoint the store's own
+  settings refuse (not https, no host, or a shape that may hold a credential: an `@`, a
+  character outside ASCII, a `%` in the host, an empty port, a port not written as 1-65535, a
+  query or a fragment), naming the
+  rule and never the value, or the run's `go test -timeout` is unset or longer than 11 h 50 min (D10). A half-set
   run is a mistake, not an absent service. Each service is one run. The credential must be allowed to create and delete
   buckets, for the fresh buckets: the runner's own, by hand, in a project holding nothing else.
   Prior art: the harness's `DITTOFS_TEST_KMIP_*` variables (`test/harness/needs/needs.go`,

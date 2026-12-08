@@ -24,12 +24,44 @@
     "have."
   ],
   "packages": {
+    "./internal/adapter/nfs": [
+      "TestKrb5BelowIntegrityIsTooWeakOverNFSv3",
+      "TestKrb5BelowIntegrityIsWrongSecOverNFSv40",
+      "TestMNTsHandleIsGatedOnAKerberosOnlyShare",
+      "TestNLMOnATicketShareRow",
+      "TestRequireClosesAPlaintextCallWithNoReply"
+    ],
+    "./internal/adapter/nfs/ops/v4": [
+      "TestADelegationIsAuthorisedAfreshForEachPrincipal",
+      "TestDestroySessionUnderMachineCredentials",
+      "TestGetDirDelegationIsAdmitted",
+      "TestLOCKMeetsTheSharesFlavour",
+      "TestLOCKTMeetsTheSharesFlavour",
+      "TestLOCKUMeetsTheSharesFlavour",
+      "TestTheAuditEntriesRow",
+      "TestTheAuditListIsNeverShownOutsideTheRight"
+    ],
     "./internal/identity": [
       "TestNoAnonymousPrincipalFailsClosed",
       "TestResolveRefusesASquashToADeletedAnonymous"
     ],
+    "./internal/node": [
+      "TestNFSv4AdminNeedsProof",
+      "TestNFSv4DelegationStateidUnderKerberos",
+      "TestNFSv4MachineCredentialUnderKerberos",
+      "TestNFSv4PrivilegeAuthSys",
+      "TestNFSv4RefusedCredentials",
+      "TestShareEntryALockNamingOnlyAnOpenIsRefused",
+      "TestShareEntryAPutFHOfAHeldHandleIsRefused",
+      "TestShareEntryAWalkFromPutRootFHIsRefused",
+      "TestShareEntryAnNFSv3GetattrOnAPreChangeHandleIsRefused",
+      "TestShareEntryMNTIsRefused"
+    ],
     "./internal/vfs": [
-      "TestANewShareSquashesToAnonymous"
+      "TestANewShareSquashesToAnonymous",
+      "TestClaimedPrivilegeFollowsTheProof",
+      "TestClaimedSquashOrderFollowsTheProof",
+      "TestOwnsComparesThePrincipalOnlyForAProtectedRecord"
     ]
   }
 }

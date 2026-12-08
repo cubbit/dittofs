@@ -29,9 +29,9 @@ const maxNameBytes = 255
 // bound is what a share fixes at create for the names in it. None of it ever
 // changes, so it is cached once read.
 type bound struct {
-	fold  entity.FoldRule
-	names entity.NameRule
-	key   [entity.DigestKeyLen]byte
+	fold   entity.FoldRule
+	names  entity.NameRule
+	digest *entity.Digester
 }
 
 type boundCache struct {
@@ -57,7 +57,7 @@ func (s *Store) bound(r kv.Reader, share entity.ShareID) (bound, error) {
 	if err != nil {
 		return b, err
 	}
-	b = bound{fold: info.Fold, names: info.Names, key: info.DigestKey}
+	b = bound{fold: info.Fold, names: info.Names, digest: entity.NewDigester(info.DigestKey)}
 	s.bounds.mu.Lock()
 	if s.bounds.shares == nil {
 		s.bounds.shares = map[entity.ShareID]bound{}
@@ -74,7 +74,7 @@ func (b bound) entryKeyFor(share entity.ShareID, dir entity.FileID, name []byte)
 		return nil, err
 	}
 	folded := b.fold.Fold(name)
-	return entryKey(share, dir, entity.Digest(&b.key, folded), folded), nil
+	return entryKey(share, dir, b.digest.Digest(folded), folded), nil
 }
 
 // dirIn resolves a handle that must name a directory.

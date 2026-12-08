@@ -92,6 +92,10 @@ type lockState struct {
 	ref    StateRef    // Seq is its current sequence
 	locks  []LockRange // a merging owner's are disjoint, and none touches another of its type
 	offers []offer     // callback grants whose answer is outstanding
+	// unnamed marks a lock state minted for a poll waiter whose reference
+	// no answer has carried yet: a refusal for a conflict names no lock
+	// state, so its client knows none and names its owner new again.
+	unnamed bool
 }
 
 // sessioned is whether ls was created on a session: its open's mark, as the
@@ -744,6 +748,11 @@ func (v locks) Lock(ctx context.Context, who Caller, f FileKey, r LockReq) (Lock
 		if introduces {
 			seq = opensOwner(op.Owner)
 		}
+		defer func() {
+			if ls := e.lstates[res.Ref.Token]; res.Ref.Token != 0 && ls != nil {
+				ls.unnamed = false // the answer names it to the client
+			}
+		}()
 		return t.sequenced(seq, r.Seqs.Owner, seqOther, func(bool) (err error) {
 			if err := seqErr(cur, r.Open.State.Seq); err != nil {
 				return err
@@ -764,7 +773,12 @@ func (v locks) Lock(ctx context.Context, who Caller, f FileKey, r LockReq) (Lock
 			// and reclaimHeld answers it; refusing would fail the recovery.
 			// Refuse it too if a reclaiming client is seen holding, and so
 			// able to name, the surviving lock stateid.
-			if introduces && r.Seqs.Owner != nil && !r.Reclaim && e.lockState(r.Owner, openToken(op)) != nil {
+			//
+			// A lock state minted for a poll waiter and never answered is
+			// not one: the client was told no lock stateid of it (RFC 7530
+			// §16.10.5 keys the rule on lock state the client created), so
+			// its poll names the owner new and is served.
+			if ls := e.lockState(r.Owner, openToken(op)); introduces && r.Seqs.Owner != nil && !r.Reclaim && ls != nil && !ls.unnamed {
 				return ErrBadSeqID
 			}
 			if i, v, ok := lockSeq(op, r.Replay); ok {
@@ -928,7 +942,9 @@ func (t *Table) lock(ctx context.Context, e *entry, s ShardID, r LockReq, op *op
 			}
 			ls.dropOffers(rg.ByteRange) // this answer supersedes the callback's: its refusal releases nothing
 		}
-		if !minted {
+		// A lock state no answer has named yet is new to its client, whose
+		// first lock stateid has seqid one (RFC 7530 §9.1.4.2), as minted.
+		if !minted && !ls.unnamed {
 			var err error
 			if ls.ref.Seq, err = t.advance(e, ls.ref); err != nil {
 				return LockResult{}, err
@@ -952,6 +968,9 @@ func (t *Table) lock(ctx context.Context, e *entry, s ShardID, r LockReq, op *op
 				t.dropLockState(e, ls)
 			}
 			return LockResult{}, err
+		}
+		if minted && r.Wait == WaitPoll {
+			ls.unnamed = true // a poll is answered refused, naming no lock state
 		}
 		w := &LockWaiter{File: e.file, Owner: ls.owner, Open: id, Range: r.Ranges[0], Wait: r.Wait}
 		if q := r.Replay; q != nil {

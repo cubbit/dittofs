@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/adapter"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
@@ -68,14 +69,15 @@ func TestAReadsDataGoesOutBetweenItsCompoundsResults(t *testing.T) {
 	}
 }
 
-// The reply bound counts each member's result head: a COMPOUND of PUTFH, two
-// READs of 1 MiB and 30 GETFHs, whose members' bounds sum within the record
-// cap once the first READ is lowered to 76 bytes, has its 33 result heads,
-// 264 bytes, leave that READ no byte, so it is refused whole before any
-// member runs, which spares the NFSv4.1 COMPOUND a SEQUENCE: NFS4ERR_RESOURCE
-// over NFSv4.0 and NFS4ERR_REP_TOO_BIG over NFSv4.1, with no results, one
-// refusal counted; and the connection serves the next COMPOUND (RFC 20
-// sections 4.3 and 4.7, RFC 21 section 2.3).
+// The reply bound counts each member's result head: over NFSv4.0, a COMPOUND
+// of PUTFH, two READs of 1 MiB and 30 GETFHs, whose members' bounds sum within
+// the record cap once the first READ is lowered to 76 bytes, has its 33 result
+// heads, 264 bytes, leave that READ no byte, so it is refused whole before any
+// member runs: NFS4ERR_RESOURCE, with no results, one refusal counted; and the
+// connection serves the next COMPOUND (RFC 20 sections 4.3 and 4.7, RFC 21
+// section 2.3). The same COMPOUND over NFSv4.1 is refused first, whole
+// NFS4ERR_OP_NOT_IN_SESSION, for beginning without a SEQUENCE (RFC 8881
+// section 18.46.3).
 func TestTheReplyBoundCountsEachMembersResultHead(t *testing.T) {
 	d := leakChecked(t)
 	mem := d.VFS.(*memory.Service)
@@ -87,7 +89,7 @@ func TestTheReplyBoundCountsEachMembersResultHead(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		minor, status uint32
-	}{{0, nfs4ErrResource}, {1, nfs4ErrRepTooBig}} {
+	}{{0, nfs4ErrResource}, {1, wire.NFS4ErrOpNotInSession}} {
 		before := recorded(t, d.Metrics, "adapter_refusals_total", "nfs4")
 		xid := 10 + tc.minor
 		if got, want := ask(t, c, compoundOf(xid, tc.minor, members...)), accepted(xid, 0, tc.status, 0, 0); !bytes.Equal(got, want) {

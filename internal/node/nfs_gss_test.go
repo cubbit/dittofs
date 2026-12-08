@@ -97,8 +97,15 @@ func (g *gssNode) dial(t *testing.T) *nfsclient.Client {
 // at end, issued at the node's time, the INIT reply's verifier checked.
 func (g *gssNode) setUp(t *testing.T, c *nfsclient.Client, end time.Time) *nfsclient.GSS {
 	t.Helper()
+	return gssSetUp(t, g.h, g.realm, c, "bob", end)
+}
+
+// gssSetUp sets up client's context on c over a ticket of realm for nfs/
+// ending at end, issued at h's time, the INIT reply's verifier checked.
+func gssSetUp(t *testing.T, h *nodetest.Harness, realm *identitytest.Realm, c *nfsclient.Client, client string, end time.Time) *nfsclient.GSS {
+	t.Helper()
 	session := identitytest.NewKey(etypeID.AES256_CTS_HMAC_SHA1_96)
-	apReq := g.realm.Ticket(identitytest.TicketOpts{Client: "bob", Service: nfsService, Now: g.h.Clock().Now(), End: end, Session: session})
+	apReq := realm.Ticket(identitytest.TicketOpts{Client: client, Service: nfsService, Now: h.Clock().Now(), End: end, Session: session})
 	init, err := gsstest.Kerberos(apReq, session)
 	if err != nil {
 		t.Fatal(err)
@@ -109,7 +116,7 @@ func (g *gssNode) setUp(t *testing.T, c *nfsclient.Client, end time.Time) *nfscl
 	}
 	ctx, rep, err := c.InitGSS(gssWithin(t), tok)
 	if err != nil || ctx == nil || ctx.Major != 0 {
-		t.Fatalf("bob's INIT = %+v, %+v, %v; want an accepted rpc_gss_init_res, major 0", ctx, rep, err)
+		t.Fatalf("%s's INIT = %+v, %+v, %v; want an accepted rpc_gss_init_res, major 0", client, ctx, rep, err)
 	}
 	if _, done, err := init.Step(context.Background(), ctx.Token); err != nil || !done {
 		t.Fatalf("the initiator's check of the AP-REP = %v, done %v", err, done)
@@ -134,10 +141,19 @@ func (g *gssNode) getattr(t *testing.T, c *nfsclient.Client, ctx *nfsclient.GSS)
 // the node's budget before the node stops.
 func destroy(t *testing.T, c *nfsclient.Client, ctx *nfsclient.GSS) {
 	t.Helper()
+	destroyIn(t, t.Context(), c, ctx)
+}
+
+// destroyIn is destroy within parent, which a cleanup passes as the test's
+// own context is done by then.
+func destroyIn(t *testing.T, parent context.Context, c *nfsclient.Client, ctx *nfsclient.GSS) {
+	t.Helper()
 	if err := c.Send(ctx.Encode(nfsclient.Call{Prog: progNFS, Vers: 3}, nfsclient.GSSDestroy, nfsclient.GSSSvcNone, ctx.NextSeq())); err != nil {
 		t.Fatal(err)
 	}
-	rec, err := c.Read(gssWithin(t))
+	within, cancel := context.WithTimeout(parent, 10*time.Second)
+	defer cancel()
+	rec, err := c.Read(within)
 	if err != nil {
 		t.Fatal(err)
 	}

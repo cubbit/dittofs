@@ -2,6 +2,8 @@ package v4
 
 import (
 	"bytes"
+	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -218,14 +220,15 @@ func TestGetattrAnswersEveryAttribute(t *testing.T) {
 
 // A GETATTR asking, beside size, for sec_label, a layout attribute, a number
 // no minor version defines and one past the mask's three words is answered
-// NFS4_OK with size alone, at every minor version; a
-// request of nine words does not decode (RFC 21 section 8.2, Appendix B).
+// NFS4_OK with size alone, at every minor version, and the unknown words of a
+// longer bitmap are dropped rather than refused (RFC 8881 section 18.7.3,
+// RFC 21 section 8.2 and Appendix B).
 func TestGetattrLeavesOutWhatIsNotServed(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	root := rn.Mem.Store.Root
 	size := must[vfs.File](t)(rn.Mem.GetAttr(t.Context(), rn.Mem.Admin(), root)).Size
 	for v := range core.Version(3) {
-		if got, want := getattr(t, rn, rn.Mem.Admin(), v, root, 4, 62, 80, 95, 100), attrsResult([]int{4}, hyper(uint64(size))); !bytes.Equal(got, want) {
+		if got, want := getattr(t, rn, rn.Mem.Admin(), v, root, 4, 62, 80, 95, 100, 1000), attrsResult([]int{4}, hyper(uint64(size))); !bytes.Equal(got, want) {
 			t.Errorf("minor %d: GETATTR answered %x, want size alone, %x", v, got, want)
 		}
 		for n, name := range notServed {
@@ -236,7 +239,20 @@ func TestGetattrLeavesOutWhatIsNotServed(t *testing.T) {
 	}
 	c := newCompound(t, rn, rn.Mem.Admin(), 1)
 	c.state().Cur.FH = root
-	c.want("a request of nine words", codeGetAttr, words(9, 1<<4, 0, 0, 0, 0, 0, 0, 0, 0), statusBadXDR)
+	nine := c.want("a request of nine words", codeGetAttr, words(9, 1<<4, 0, 0, 0, 0, 0, 0, 0, 0), statusOK)
+	if want := attrsResult([]int{4}, hyper(uint64(size))); !bytes.Equal(nine, want) {
+		t.Errorf("a request of nine words answered %x, want size alone, %x", nine, want)
+	}
+}
+
+// GETATTR's request bitmap is read to maxRequestWords: a tag cannot name the
+// constant.
+func TestGetattrRequestBitmapBound(t *testing.T) {
+	f, ok := reflect.TypeFor[getattrArgs]().FieldByName("Request")
+	want := fmt.Sprintf("max=%d", maxRequestWords)
+	if !ok || !slices.Contains(strings.Split(f.Tag.Get("xdr"), ","), want) {
+		t.Errorf("getattrArgs.Request tag = %q, want %s", f.Tag.Get("xdr"), want)
+	}
 }
 
 // A set-only attribute asked for is refused before any call: on a current

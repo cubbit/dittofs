@@ -382,9 +382,14 @@ the class a 1 MiB `READ`'s reply is drawn from. The preferred directory-read
 size (`dtpref`) is 64 KiB; the largest file (`maxfilesize`) is 2^63 − 1.
 
 A record, its fragments together, is at most the transfer class's capacity, 1
-MiB and 4 KiB, in at most 64 fragments: a record mark that would take it past
-either closes the connection ([RFC 20 §5.2](rfc-20-adapters.md#5.2%20Decoding%20is%20bounded),
+MiB and 4 KiB. A record mark that would take it past that closes the
+connection ([RFC 20 §5.2](rfc-20-adapters.md#5.2%20Decoding%20is%20bounded),
 [RFC 24 §3.2](rfc-24-resources.md#3.2%20Receive%3A%20charged%20at%20frame%2C%20and%20the%20reader%20waits)).
+RFC 5531 §11 lets a fragment be any length, 0 bytes up, so the number of
+fragments is not the protocol's to cap: a record of 1-byte fragments is legal.
+This server's own ceiling is one fragment per XDR unit of that cap, plus an
+empty last, which no record split at a unit or coarser passes; a mark past it
+closes the connection as one past the cap does.
 A reply record is held to the same cap, `Framer.MaxRecord`'s bytes. A single
 operation's reply is bounded by its class. In a `COMPOUND`, each `READ` and
 `READ_PLUS` is clamped by its row's `Bound` hook before it runs, to what is
@@ -413,10 +418,6 @@ reply stays within that budget too.
 > in their `Bound` hooks too, since a client resumes from its cookie, once a
 > client is seen sending one beside an operation whose bound passes the cap's
 > header room.
-
-> ponytail: 64 fragments let a record of the cap arrive in fragments of just
-> over 16 KiB (1028 KiB over 64) and more; common clients send one. Raise it
-> when a client is seen sending smaller ones.
 
 The size is fixed, not a setting ([RFC 13](rfc-13-configuration.md)). A client
 negotiates down, never up, so a value that differs between nodes breaks a client
@@ -3412,7 +3413,10 @@ expects these and the one cluster entry below the table.
 | pynfs `nfs4.1` `CB_GETATTR` tests (`DELEG24`, `DELEG25`) | no `CB_GETATTR` and no `open_arguments` attribute (§5.3) |
 | pynfs and cthon tests of `OPENATTR` and named attributes | no named attributes (§8.2) |
 | pynfs courtesy-client tests: each test that lets a client's lease expire with no conflicting client and then uses its open or lock, listed by its pynfs code in the harness's known-failure list | no courtesy clients (§5.1) |
-| pynfs `EXCHANGE_ID` tests that leave more than 16 unconfirmed clients from one source (`EID2`, `EID5a`–`EID5h`, `EID9`) | at most 16 pending proposals per source address, past which an `EXCHANGE_ID` is answered `NFS4ERR_DELAY` ([RFC 14 §2.9](rfc-14-open-state.md#2.9%20Clients%20pending%20confirmation)) |
+| pynfs tests that expect `NFS4ERR_EXPIRED` once a conflicting client has taken an expired client's state, or once `SETCLIENTID_CONFIRM` has purged it (`CID1`, `CLOSE8`, `CLOSE9`, `LKU10`, `RENEW3`) | `NFS4ERR_EXPIRED` is never answered: an expired client's stateid is `NFS4ERR_BAD_STATEID` and its `RENEW` `NFS4ERR_STALE_CLIENTID` (§5.1) |
+| pynfs tests that build a stale stateid in Linux's layout (`WRT11`, `RD10`, `OPDG6`, `OPCF6`, `CLOSE6`) | in this server's layout that `other` names no state, so it is `NFS4ERR_BAD_STATEID` (§5.2) |
+| pynfs `WRT2`: a `WRITE` under the all-ones stateid | the all-ones stateid is refused where data changes, by §5.2's decision against RFC 8881 §8.2.3 |
+| pynfs `EXCHANGE_ID` tests that leave more than 16 unconfirmed clients from one source (`EID1`, `EID1b`, `EID2`, `EID5a`–`EID5h`, `EID6a`, `EID9`) | at most 16 pending proposals per source address, past which an `EXCHANGE_ID` is answered `NFS4ERR_DELAY` ([RFC 14 §2.9](rfc-14-open-state.md#2.9%20Clients%20pending%20confirmation)) |
 | pynfs directory-delegation and `CB_NOTIFY` tests (`GET_DIR_DELEGATION`) | no directory delegations (§5.3) |
 | pynfs `SP4_SSV` state-protection tests | `SP4_SSV` refused (§3.3) |
 | pynfs and xfstests `ALLOCATE` / `fallocate` reservation tests | `ALLOCATE` not served (§9.3) |

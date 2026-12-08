@@ -53,6 +53,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         # packets and drives its second client over ssh, with sudo as an
         # ordinary user, which the suites that run as the user dt runs as need
         libtirpc-dev pkg-config time tcpdump openssh-client openssh-server sudo \
+        # e2e's restart and copy rows read their captures with tshark
+        tshark \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /etc/samba && printf '[global]\n' > /etc/samba/smb.conf
 
@@ -70,8 +72,13 @@ COPY --from=pjdfstest /opt/pjdfstest /opt/pjdfstest
 
 # pynfs at the flake.lock revision, with pynfs-4.0/4.1 wrappers like the flake's, in its
 # bin as in the flake's output. That bin is on PATH for the scripts that run pynfs by name.
+# CSESS24 is patched as the flake patches it: its sequence IDs are packed as the unsigned
+# sequenceid4 they are, not as a signed int that overflows at 2^31.
 ARG PYNFS_REV=cd4701827a8261fedbfb4c6e39029fb9671321a6
 RUN git clone https://github.com/kofemann/pynfs.git /opt/pynfs && cd /opt/pynfs && git checkout "$PYNFS_REV" \
+    && sed -i 's/test_equal(sess1.seqid, csa_sequence, "int")/test_equal(sess1.seqid, csa_sequence, "sequenceid4")/' \
+        nfs4.1/server41tests/st_create_session.py \
+    && grep -q 'csa_sequence, "sequenceid4")' nfs4.1/server41tests/st_create_session.py \
     && python3 setup.py build >/tmp/pynfs-build.log 2>&1 \
     && test -f nfs4.1/xdrdef/nfs4_const.py && test -f nfs4.1/xdrdef/nfs4_pack.py \
     && mkdir bin && for v in 4.0 4.1; do \

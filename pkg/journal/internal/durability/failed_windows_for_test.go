@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/prof"
@@ -81,5 +83,35 @@ func TestFailedWindowsOfAnOpenNotYetServedReachTheRegistryAtStand(t *testing.T) 
 	r.d.Stand()
 	if got, err := FailedWindowsFor(dir, rigIdentity); err != nil || !slices.Equal(got, []core.SegmentID{a.Segment}) {
 		t.Fatalf("FailedWindowsFor after Stand = %v, %v, want [%d]", got, err, a.Segment)
+	}
+}
+
+// TestFailedWindowsForSkipsAWindowTheReadOnlyEntryFails covers a failed
+// sync whose window the worker first takes after the journal turned
+// read-only: the read-only pass fails it whole and re-appends none of its
+// records, so FailedWindowsFor does not name its segment, as it names no
+// window the read-only pass made.
+func TestFailedWindowsForSkipsAWindowTheReadOnlyEntryFails(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	var dir string
+	r := newRigConfigured(t, 1, func(c *Config) { dir = c.Dir })
+	// The entry lands as the worker takes the segment's end, so the window
+	// holds the segment's uncovered records and the same pass fails it read
+	// only: the order a sync failing with EROFS races into.
+	var enter sync.Once
+	r.d.beforeTakeWindow = func() { enter.Do(func() { r.d.Enter(syscall.EROFS) }) }
+	r.d.Start(r.streams)
+	f := file(1)
+	a := r.appendWrite(t, f, 0, "a")
+	r.failSyncOf(t, a.Segment, errors.New("sync boom"))
+	if err := mustReturn(t, "Sync", r.syncAsync(context.Background(), f)); err == nil {
+		t.Fatal("Sync = nil, want the failure")
+	}
+	eventually(t, "the segment's window to resolve", func() bool {
+		st, err := r.set.State(a.Segment)
+		return err == nil && st == segment.Ended && len(r.windowsOf(0)) == 0
+	})
+	if got, err := FailedWindowsFor(dir, rigIdentity); err != nil || len(got) != 0 {
+		t.Fatalf("FailedWindowsFor = %v, %v, want none: the read-only pass re-appended nothing of segment %d", got, err, a.Segment)
 	}
 }

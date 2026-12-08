@@ -1944,3 +1944,50 @@ func TestLockNamingAHoldingOwnerNew(t *testing.T) {
 		})
 	}
 }
+
+// A lock naming its owner new that was refused for a conflict, while it
+// waited, left the owner no lock state the client was told of: a refusal
+// carries no lock stateid, so the client can only name the owner new again.
+// Over NFSv4.0 that retry is served, refused for the conflict while it lasts
+// and granted once the holder unlocks, never ErrBadSeqID, as a blocking lock
+// polled by a client that releases its lock owner after each unlock sends it.
+func TestLockRetryOfANewOwnerRefusedWhileWaiting(t *testing.T) {
+	f := newFixture(t)
+	a := f.caller(t, nfs("host-a", 1, entity.NewUser()))
+	file := anyFile()
+	newOwner := func(n uint32) Seqs { s := num(n); s.NewOwner = 1; return s }
+	o := f.mustOpen(t, a, file, OpenRequest{Access: rd | wr, Owner: owner(a, "oo"), Seqs: num(1)})
+	if _, err := f.Opens().ConfirmOpen(ctx, a, refOf(o), num(2)); err != nil {
+		t.Fatal(err)
+	}
+	holder, waiter := owner(a, "child"), owner(a, "parent")
+	held := f.mustLock(t, a, file, LockReq{Owner: holder, Open: refOf(o), Ranges: []LockRange{x(0xffc, 9)}, Seqs: newOwner(3)})
+	ask := func(n uint32) error {
+		_, err := f.lock(a, file, LockReq{Owner: waiter, Open: refOf(o), Ranges: []LockRange{x(0xffc, 9)}, Wait: WaitPoll, Seqs: newOwner(n)})
+		return err
+	}
+	if err := ask(4); lockedBy(err) != "child" {
+		t.Fatalf("the waiter's first lock: %v, want refused for child's lock", err)
+	}
+	if err := ask(5); lockedBy(err) != "child" {
+		t.Fatalf("the waiter's poll, naming its owner new again: %v, want refused for child's lock", err)
+	}
+	if _, err := f.Locks().Unlock(ctx, a, file, OpenRef{Kind: RefLocked, State: held.Ref}, nil, []ByteRange{br(0xffc, 9)}, num(2), nil); err != nil {
+		t.Fatalf("the holder's unlock: %v", err)
+	}
+	granted, err := f.lock(a, file, LockReq{Owner: waiter, Open: refOf(o), Ranges: []LockRange{x(0xffc, 9)}, Wait: WaitPoll, Seqs: newOwner(6)})
+	if err != nil {
+		t.Fatalf("the waiter's poll after the holder's unlock: %v, want granted", err)
+	}
+	if granted.Ref.Token == 0 {
+		t.Fatalf("the waiter's grant: got no lock state, want its own")
+	}
+	if granted.Ref.Seq != 1 {
+		t.Errorf("the waiter's first lock stateid: got seqid %d, want 1", granted.Ref.Seq)
+	}
+	// The grant named the lock state, so the owner named new once more is
+	// out of sequence again.
+	if _, err := f.lock(a, file, LockReq{Owner: waiter, Open: refOf(o), Ranges: []LockRange{x(0, 1)}, Seqs: newOwner(7)}); !errors.Is(err, ErrBadSeqID) {
+		t.Errorf("the granted owner named new again: %v, want ErrBadSeqID", err)
+	}
+}

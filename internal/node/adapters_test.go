@@ -141,10 +141,13 @@ func nfsAt(t *testing.T, h *nodetest.Harness) netip.AddrPort {
 	return netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), port)
 }
 
-// freePort is a loopback port no listener holds.
+// freePort is a loopback port no listener holds, from below the ephemeral
+// range, so neither the node's own port-0 listeners nor any other port-0 bind
+// can take it before the node binds it or the test probes it
+// (node.FreeLoopbackPort).
 func freePort(t *testing.T) uint16 {
 	t.Helper()
-	return netip.MustParseAddrPort(freeAddr(t)).Port()
+	return node.FreeLoopbackPort(t)
 }
 
 // listens reports whether a dial to port on loopback connects.

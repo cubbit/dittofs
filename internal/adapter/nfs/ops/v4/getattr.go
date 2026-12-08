@@ -7,11 +7,18 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 )
 
+// maxRequestWords is the words an attribute request may hold: 32, so a bit
+// names any attribute number up to 1023, and a longer bitmap is NFS4ERR_BADXDR.
+//
+// ponytail: read every word the record holds, dropping those past the mask,
+// if a client is seen naming an attribute number above 1023.
+const maxRequestWords = 32
+
 // getattrArgs is GETATTR4args (RFC 8881 section 18.7): the attribute
 // request, a bitmap4 held in three words, those past them dropped, since no
 // attribute served is numbered there.
 type getattrArgs struct {
-	Request [3]uint32 `xdr:"bitmap,max=8"`
+	Request [3]uint32 `xdr:"bitmap,max=32"`
 }
 
 // getattrRes is GETATTR4res past its status: GETATTR4resok on a success, its

@@ -857,7 +857,7 @@ func TestEachNewRowAnswersThroughTheServer(t *testing.T) {
 // A COMPOUND whose member needs the current filehandle answers
 // NFS4ERR_NOFILEHANDLE in the member's result and as the COMPOUND's status,
 // the tag echoed, the call the hand-written vector rfc-nfs4-nofh-call, an
-// ACCESS with no filehandle put (RFC 8881 sections 15.1.2.5 and 18.1; RFC 21
+// ACCESS with no filehandle put (RFC 7530 sections 15.2 and 16.3; RFC 21
 // section 11.5). The row maps the refusal without reaching the service, so
 // nothing is counted unmapped.
 func TestACompoundWithNoFilehandleAnswersNoFileHandle(t *testing.T) {

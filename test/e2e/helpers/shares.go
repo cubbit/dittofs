@@ -3,6 +3,7 @@
 package helpers
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
@@ -32,12 +33,19 @@ type Share struct {
 // grant, if the API comes to name a share's anonymous principal or root.
 func NewShare(t *testing.T, prefix string) Share {
 	t.Helper()
+	return NewShareIn(t, prefix, served.Namespace())
+}
+
+// NewShareIn creates a share as NewShare does, in the namespace whose ID is
+// namespace.
+func NewShareIn(t *testing.T, prefix, namespace string) Share {
+	t.Helper()
 	c := Start(t).API
 	ctx, cancel := call()
 	defer cancel()
 	name := unique(prefix)
 	sh, err := c.CreateShare(ctx, apiv1.NewShare{
-		Spec:         apiv1.ShareSpec{Name: name, Path: "/" + name, Namespace: served.Namespace()},
+		Spec:         apiv1.ShareSpec{Name: name, Path: "/" + name, Namespace: namespace},
 		ExportPolicy: apiv1.ExportPolicySpec{Flavors: []string{"sys", "kerberos"}, Squash: "none", Clients: []apiv1.ClientRule{}},
 	})
 	if err != nil {
@@ -82,4 +90,34 @@ func Ungrant(t *testing.T, share Share, principal string) {
 	if err != nil {
 		t.Fatalf("deleting the grant of %s on the share %s: %v", principal, share.Name, err)
 	}
+}
+
+// NewNamespace creates a namespace on the fixture's remote store, under a
+// prefix of its own, and returns its ID.
+//
+// decision: the namespace outlives the test, on the server the run's end
+// stops: a share in it, once deleted, stays removing, and so names it, until
+// its deletion's operation ends, which it cannot yet, and a namespace a share
+// names is not deleted. Delete it at the test's end once that operation ends.
+func NewNamespace(t *testing.T) string {
+	t.Helper()
+	c := Start(t).API
+	ctx, cancel := call()
+	defer cancel()
+	cur, err := c.Namespaces().Get(ctx, served.Namespace())
+	if err != nil {
+		t.Fatalf("reading the fixture's namespace: %v", err)
+	}
+	prefix, err := json.Marshal(unique("e2e") + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns, err := c.Namespaces().Create(ctx, apiv1.NamespaceSpec{
+		Store:    cur.Spec.Store,
+		Settings: map[string]json.RawMessage{"remote.prefix": prefix},
+	})
+	if err != nil {
+		t.Fatalf("creating a namespace on the store %s: %v", cur.Spec.Store, err)
+	}
+	return ns.ID
 }
