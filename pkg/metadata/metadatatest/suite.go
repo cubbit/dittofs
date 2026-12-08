@@ -171,6 +171,7 @@ func Run(t *testing.T, open Opener) {
 		{"LastClosesRace", testLastClosesRace},
 		{"CloneHold", testCloneHold},
 		{"DurableLockChanges", testDurableLockChanges},
+		{"ListedRecordsOwnTheirBytes", testListedRecordsOwnTheirBytes},
 		{"CloseRacesLockChange", testCloseRacesLockChange},
 		{"DeletePending", testDeletePending},
 		{"DeletePendingRace", testDeletePendingRace},

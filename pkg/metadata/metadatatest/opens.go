@@ -304,6 +304,51 @@ func testDurableLockChanges(t *testing.T, kvo Opener) {
 	}
 }
 
+// Records read by a scan keep their own bytes: a backend may reuse a scanned
+// value's buffer for the next row, so a decoder that kept a slice of it would
+// list every lock with the last one's owner, and every open with the last
+// one's name.
+func testListedRecordsOwnTheirBytes(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldIdentity)
+	opens := f.s.Opens()
+	_, file := f.create(f.admin, f.root, "a", regular(0o644))
+	p := f.newOpen(file.ID)
+	p.Durability = entity.DurabilityPersistent
+	p.Name = []byte("first")
+	must(t, opens.Put(ctx, f.share.ID, p))
+	q := f.newOpen(file.ID)
+	q.Name = []byte("other")
+	must(t, opens.Put(ctx, f.share.ID, q))
+	owners := []string{"owner-a", "owner-b", "owner-c"}
+	var put []entity.LockRecord
+	for i, o := range owners {
+		put = append(put, entity.LockRecord{ID: entity.LockID(i + 1), Owner: entity.LockOwner{Client: 1, Owner: []byte(o)}, Offset: uint64(i), Length: 1})
+	}
+	must(t, opens.SetLocks(ctx, f.share.ID, file.ID, p.ID, nil, put, nil))
+
+	locks, err := opens.Locks(ctx, f.share.ID, file.ID, p.ID)
+	must(t, err)
+	if len(locks) != len(owners) {
+		t.Fatalf("listed %d locks, want %d", len(locks), len(owners))
+	}
+	for i, l := range locks {
+		if string(l.Owner.Owner) != owners[i] {
+			t.Errorf("lock %d's owner = %q, want %q", l.ID, l.Owner.Owner, owners[i])
+		}
+	}
+	ops, err := opens.Of(ctx, f.share.ID, file.ID)
+	must(t, err)
+	names := map[entity.OpenID]string{p.ID: "first", q.ID: "other"}
+	if len(ops) != len(names) {
+		t.Fatalf("listed %d opens, want %d", len(ops), len(names))
+	}
+	for _, op := range ops {
+		if string(op.Name) != names[op.ID] {
+			t.Errorf("open %d's name = %q, want %q", op.ID, op.Name, names[op.ID])
+		}
+	}
+}
+
 // A lock change committing inside a close leaves no lock row beneath the
 // closed open: the close retries or fails, and the open and its locks go
 // together.

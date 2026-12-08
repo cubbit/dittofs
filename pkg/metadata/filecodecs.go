@@ -50,7 +50,7 @@ func encodeFile(f entity.File) []byte {
 }
 
 func decodeFile(share entity.ShareID, id entity.FileID, b []byte) (entity.File, error) {
-	r, err := open(b)
+	r, _, err := codec.NewReader(b, v1) // not open: inlined here, the Reader stays on the stack
 	if err != nil {
 		return entity.File{}, err
 	}
@@ -183,7 +183,7 @@ func encodeDelta(d delta) []byte {
 }
 
 func decodeDelta(b []byte) (delta, error) {
-	r, err := open(b)
+	r, _, err := codec.NewReader(b, v1) // not open: inlined here, the Reader stays on the stack
 	if err != nil {
 		return delta{}, err
 	}

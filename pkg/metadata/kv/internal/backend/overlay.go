@@ -32,11 +32,13 @@ func (o Overlay) Has(key []byte) bool {
 }
 
 // Cursor walks a snapshot's records in one direction. Key is valid until
-// Next. A cursor whose read failed is not Valid, and Err says why.
+// Next. Value may copy the value into dst's storage, so Scan, whose values
+// are valid only until the iteration moves on, passes one buffer to every
+// row. A cursor whose read failed is not Valid, and Err says why.
 type Cursor interface {
 	Valid() bool
 	Key() []byte
-	Value() ([]byte, error)
+	Value(dst []byte) ([]byte, error)
 	Next()
 	Err() error
 }
@@ -58,6 +60,7 @@ func (o Overlay) Scan(prefix, after []byte, c Cursor, yield func(kv.KeyValue, er
 	}
 	slices.Sort(mine)
 
+	var buf []byte // every stored row's value, reused for the next
 	for c.Valid() || len(mine) > 0 {
 		if err := c.Err(); err != nil {
 			yield(kv.KeyValue{}, err)
@@ -78,11 +81,12 @@ func (o Overlay) Scan(prefix, after []byte, c Cursor, yield func(kv.KeyValue, er
 			}
 			continue
 		}
-		v, err := c.Value()
+		v, err := c.Value(buf)
 		if err != nil {
 			yield(kv.KeyValue{}, err)
 			return
 		}
+		buf = v
 		if !yield(kv.KeyValue{Key: stored, Value: v}, nil) {
 			return
 		}
@@ -129,7 +133,7 @@ func (o Overlay) Before(prefix, key []byte, c Cursor) (kv.KeyValue, bool, error)
 			}
 			continue
 		}
-		v, err := c.Value()
+		v, err := c.Value(nil)
 		if err != nil {
 			return kv.KeyValue{}, false, err
 		}

@@ -11,11 +11,11 @@ import (
 // failed is a cursor whose read failed before its first record.
 type failed struct{ err error }
 
-func (c failed) Valid() bool            { return false }
-func (c failed) Key() []byte            { return nil }
-func (c failed) Value() ([]byte, error) { return nil, c.err }
-func (c failed) Next()                  {}
-func (c failed) Err() error             { return c.err }
+func (c failed) Valid() bool                  { return false }
+func (c failed) Key() []byte                  { return nil }
+func (c failed) Value([]byte) ([]byte, error) { return nil, c.err }
+func (c failed) Next()                        {}
+func (c failed) Err() error                   { return c.err }
 
 // A failed read of the snapshot reaches the caller, from Scan and Before
 // alike, with or without own writes to merge: it is never read as the end of
