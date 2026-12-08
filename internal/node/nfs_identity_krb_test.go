@@ -9,6 +9,8 @@ import (
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfswire"
+	"github.com/cubbit/dittofs/internal/identity/directory"
+	"github.com/cubbit/dittofs/pkg/auth/sid"
 	"github.com/cubbit/dittofs/pkg/identity/identitytest"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/vfs"
@@ -42,8 +44,15 @@ func newKrbNode(t *testing.T, seed func(d *identitytest.Directory)) *krbNode {
 // ends so its charge is back before the node stops.
 func (k *krbNode) krb(t *testing.T, from netip.Addr, client string) *krbCaller {
 	t.Helper()
+	return k.krbPAC(t, from, client, nil)
+}
+
+// krbPAC is krb over a ticket carrying a PAC whose logon information is
+// logon, or none for nil.
+func (k *krbNode) krbPAC(t *testing.T, from netip.Addr, client string, logon *identitytest.LogonInfo) *krbCaller {
+	t.Helper()
 	c := k.dialFrom(t, from)
-	g := gssSetUp(t, k.h, k.realm, c, client, k.h.Clock().Now().Add(time.Hour))
+	g := gssSetUpPAC(t, k.h, k.realm, c, client, k.h.Clock().Now().Add(time.Hour), logon)
 	t.Cleanup(func() { destroyIn(t, context.Background(), c, g) })
 	return &krbCaller{c: c, g: g, svc: nfsclient.GSSSvcNone}
 }
@@ -666,5 +675,176 @@ func TestNFSv4AuditEntriesAdministrator(t *testing.T) {
 		if got := aclOf(carol, "carol"); hasAudit(got) {
 			t.Errorf("minor %d: the administrator's GETATTR of acl after an empty sacl: %+v, want no audit entry", minor, got)
 		}
+	}
+}
+
+// The RIDs the PAC rows give alice and Finance in the directory's domain,
+// above the RIDs the directory hands out on its own, and the attributes a
+// PAC gives a group (MS-PAC 2.2.1, MS-DTYP 2.4.2.4 SE_GROUP_*): an enabled
+// one, mandatory, enabled by default and enabled, and a deny-only one, with
+// SE_GROUP_ENABLED clear, as Windows writes it.
+const (
+	pacAliceRID   = 5105
+	pacFinanceRID = 5201
+	seGroupMember = 0x00000007 // SE_GROUP_MANDATORY | SE_GROUP_ENABLED_BY_DEFAULT | SE_GROUP_ENABLED
+	seGroupDeny   = 0x00000010 // SE_GROUP_USE_FOR_DENY_ONLY
+)
+
+// seedPAC adds alice, uid 5000, and Finance, with no member, to d under the
+// SIDs pacLogon's PAC names, so Finance reaches alice only through a PAC.
+func seedPAC(t *testing.T, d *identitytest.Directory) {
+	t.Helper()
+	sidOf := func(rid uint32) map[string][][]byte {
+		return map[string][][]byte{"objectSid": {directory.WithRID(d.DomainSID(), rid)}}
+	}
+	alice := sidOf(pacAliceRID)
+	alice["uidNumber"] = uidNumber(5000)["uidNumber"]
+	d.AddUser(t, "alice", alice)
+	d.AddGroup(t, "Finance", sidOf(pacFinanceRID))
+}
+
+// pacLogon is alice's logon information in the directory's domain, listing
+// Finance once with each of attrs, or no group for none.
+func (k *krbNode) pacLogon(t *testing.T, attrs ...uint32) *identitytest.LogonInfo {
+	t.Helper()
+	domain, _, err := sid.DecodeSID(k.d.DomainSID())
+	if err != nil {
+		t.Fatalf("decode the directory's domain SID: %v", err)
+	}
+	l := &identitytest.LogonInfo{Name: "alice", Domain: "KORP", DomainSID: sid.FormatSID(domain), UserRID: pacAliceRID}
+	for _, a := range attrs {
+		l.Groups = append(l.Groups, identitytest.GroupRID{RID: pacFinanceRID, Attributes: a})
+	}
+	return l
+}
+
+// ungrant deletes p's grant on the share and waits for the node to apply it.
+func (n *idNode) ungrant(t *testing.T, p entity.Principal) {
+	t.Helper()
+	cp := n.h.Store().ControlPlane()
+	cur, found, err := cp.ShareGrant(t.Context(), n.share.ID, p)
+	if err != nil || !found {
+		t.Fatalf("read %v's grant: found %v, %v; want a grant", p, found, err)
+	}
+	if err := cp.DeleteGrant(t.Context(), n.share.ID, p, cur.Version); err != nil {
+		t.Fatalf("delete %v's grant: %v", p, err)
+	}
+	caughtUp(t, n.h)
+}
+
+// readStatus is the status of a READ of the file h names, sent on k.
+func (k *krbCaller) readStatus(t *testing.T, s *v4Session, h vfs.Handle, what string) uint32 {
+	t.Helper()
+	st, _ := k.do(t, s.call(rootSys, putFH(h), read4(op4Read, 0, 1)), what)
+	return st
+}
+
+// RFC 18 section 10's "squash drops SIDs" over NFSv4.1 on the composed node:
+// alice's ticket carries a PAC listing Finance, a group the directory does
+// not put her in, and a file's ACL lets only Finance read it. With Squash
+// none her READ of it is NFS4_OK, so the PAC's SID reached the file
+// decision; with Squash all, on a fresh context, her READ of a mode-0644
+// file is NFS4_OK, the control that the squashed caller reaches the share
+// and a file, and her READ of the Finance-only file is NFS4ERR_ACCESS.
+// Catches a squash that kept the PAC's SIDs.
+func TestNFSv4SquashDropsSIDs(t *testing.T) {
+	k := newKrbNode(t, func(d *identitytest.Directory) { seedPAC(t, d) })
+	only := k.file(t, "finance-only", 0o600, k.find(t, "Finance")).Handle
+	open := k.file(t, "public", 0o644, entity.Principal{}).Handle
+	s := newV4Session(t, k.idNode, minor1, "squash-sids")
+	logon := k.pacLogon(t, seGroupMember)
+
+	if st := k.krbPAC(t, host(1), "alice", logon).readStatus(t, s, only, "alice's READ, Squash none"); st != nfsOK {
+		t.Fatalf("alice, Finance by her PAC, READing a Finance-only file with Squash none: status %d, want NFS4_OK", st)
+	}
+
+	k.policy(t, func(p *entity.ExportPolicy) { p.Squash = entity.SquashAll })
+	alice := k.krbPAC(t, host(2), "alice", logon)
+	if st := alice.readStatus(t, s, open, "alice's READ of the public file, Squash all"); st != nfsOK {
+		t.Fatalf("alice READing a mode-0644 file with Squash all: status %d, want NFS4_OK", st)
+	}
+	if st := alice.readStatus(t, s, only, "alice's READ, Squash all"); st != nfs4Access {
+		t.Errorf("alice, Finance by her PAC, READing a Finance-only file with Squash all: status %d, want NFS4ERR_ACCESS", st)
+	}
+}
+
+// RFC 18 section 10's "deny-only SIDs" over NFSv4.1 on the composed node,
+// alice's tickets carrying a PAC that lists Finance enabled, not at all, or
+// deny-only. The deny-only one is refused NFS4ERR_ACCESS a READ of a file
+// whose ACL allows Finance read, which the enabled one reads; a READ of a
+// file whose ACL denies Finance read and then allows alice, which the one
+// without Finance reads; and, once the share's only grant names Finance, a
+// READ of a mode-0644 file, which the enabled one reads. Catches a deny-only
+// SID dropped, or treated as a group.
+func TestNFSv4DenyOnlySIDs(t *testing.T) {
+	k := newKrbNode(t, func(d *identitytest.Directory) { seedPAC(t, d) })
+	finance := k.find(t, "Finance")
+	allowed := k.file(t, "finance-allowed", 0o600, finance).Handle
+	denied := k.file(t, "finance-denied", 0o600, entity.Principal{}).Handle
+	// decision: the row's ACL that "allows alice and denies Finance read" is
+	// written deny first, in canonical order: ACL entries decide in order, so
+	// an allow for alice ahead of the deny would grant her read before the
+	// deny is reached, whatever her PAC marks. Overturned if the row is ever
+	// meant to show a deny reached after an allow.
+	acl := entity.ACL{Entries: []entity.ACE{
+		{Type: entity.ACEDeny, Mask: entity.ReadData, Who: finance},
+		{Type: entity.ACEAllow, Mask: entity.ReadData | entity.ReadAttributes, Who: k.find(t, "alice")},
+	}}
+	if _, err := k.h.Node().Service().SetACL(t.Context(), rootCall(), vfs.Target{H: denied}, acl); err != nil {
+		t.Fatalf("set finance-denied's ACL: %v", err)
+	}
+	open := k.file(t, "public", 0o644, entity.Principal{}).Handle
+	s := newV4Session(t, k.idNode, minor1, "deny-only")
+	member, plain, marked := k.pacLogon(t, seGroupMember), k.pacLogon(t), k.pacLogon(t, seGroupDeny)
+
+	for _, row := range []struct {
+		logon *identitytest.LogonInfo
+		h     vfs.Handle
+		want  uint32
+		what  string
+	}{
+		{member, allowed, nfsOK, "alice, Finance enabled, READing a file whose ACL allows Finance"},
+		{marked, allowed, nfs4Access, "alice, Finance deny-only, READing a file whose ACL allows Finance"},
+		{plain, denied, nfsOK, "alice, no Finance, READing a file whose ACL denies Finance and allows alice"},
+		{marked, denied, nfs4Access, "alice, Finance deny-only, READing a file whose ACL denies Finance and allows alice"},
+	} {
+		if st := k.krbPAC(t, host(1), "alice", row.logon).readStatus(t, s, row.h, row.what); st != row.want {
+			t.Errorf("%s: status %d, want %d", row.what, st, row.want)
+		}
+	}
+
+	k.grant(t, map[entity.Principal]entity.ShareAccess{finance: entity.AccessReadWrite})
+	k.ungrant(t, entity.Everyone)
+	if st := k.krbPAC(t, host(2), "alice", member).readStatus(t, s, open, "alice, Finance enabled, on a Finance-only share"); st != nfsOK {
+		t.Errorf("alice, Finance enabled, READing a mode-0644 file on a share whose only grant names Finance: status %d, want NFS4_OK", st)
+	}
+	if st := k.krbPAC(t, host(3), "alice", marked).readStatus(t, s, open, "alice, Finance deny-only, on a Finance-only share"); st != nfs4Access {
+		t.Errorf("alice, Finance deny-only, READing a mode-0644 file on a share whose only grant names Finance: status %d, want NFS4ERR_ACCESS", st)
+	}
+}
+
+// RFC 18 section 10's "`none` is stored" over NFSv4.1 on the composed node:
+// with the share's grants Finance read-write and alice, a directory member
+// of Finance, none, alice's READ over sec=krb5 of a mode-0644 file is
+// NFS4ERR_ACCESS; with alice's grant removed, her READ on a fresh context is
+// NFS4_OK, granted through Finance, the share's only grant left. Catches
+// none stored as no grant.
+func TestNFSv4NoneIsStored(t *testing.T) {
+	k := newKrbNode(t, func(d *identitytest.Directory) {
+		dn := d.AddUser(t, "alice", uidNumber(5000))
+		d.AddGroup(t, "Finance", map[string][][]byte{"member": {[]byte(dn)}})
+	})
+	alice := k.find(t, "alice")
+	open := k.file(t, "public", 0o644, entity.Principal{}).Handle
+	k.grant(t, map[entity.Principal]entity.ShareAccess{k.find(t, "Finance"): entity.AccessReadWrite, alice: entity.AccessNone})
+	k.ungrant(t, entity.Everyone)
+	s := newV4Session(t, k.idNode, minor1, "none-stored")
+
+	if st := k.krb(t, host(1), "alice").readStatus(t, s, open, "alice's READ, granted none"); st != nfs4Access {
+		t.Errorf("alice, granted none, Finance granted read-write: status %d, want NFS4ERR_ACCESS", st)
+	}
+	k.ungrant(t, alice)
+	if st := k.krb(t, host(2), "alice").readStatus(t, s, open, "alice's READ, her grant removed"); st != nfsOK {
+		t.Errorf("alice, her grant removed, Finance granted read-write: status %d, want NFS4_OK, granted through Finance", st)
 	}
 }
