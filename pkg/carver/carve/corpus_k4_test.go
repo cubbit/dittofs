@@ -125,6 +125,21 @@ func TestK4Count(t *testing.T) {
 			},
 			far: 0, editNear: 1, runNear: 2, resets: 3, chains: 2, want: 5, misses: 1,
 		},
+		{
+			// Each chain excuses its own one run-end chunk: the count starts
+			// again at each chain.
+			name: "two chains, each with its one run-end chunk",
+			edited: []carver.Chunk{
+				k4Chunk(0, 4999, 'a'),
+				k4Chunk(4999, k4Max, 'Z'),
+				k4Chunk(5099, k4Max, 'Z'),
+				k4Chunk(5199, 52, 'r'),
+				k4Chunk(5251, 300, 'C'),
+				k4Chunk(5551, k4Max, 'Z'),
+				k4Chunk(5651, 40, 't'),
+			},
+			far: 0, editNear: 1, runNear: 2, resets: 3, chains: 2, want: 4,
+		},
 	}
 
 	for _, tc := range cases {
