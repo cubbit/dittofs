@@ -467,9 +467,19 @@ func refused(err error) bool {
 	return errors.Is(err, syscall.EAGAIN) || errors.Is(err, syscall.EACCES)
 }
 
+// recallBound bounds an open of a file the other client holds a delegation
+// of. The open waits for the delegation's return, which follows its recall
+// within a second; a recall the holder cannot take leaves the open waiting
+// until the holder returns the delegation on its own, about a minute on. No
+// event marks the return, so the bounded wait is the assertion, set well
+// below the lease.
+const recallBound = 30 * time.Second
+
 // Two clients of the one node see close-to-open consistency: once one has
 // written a file and closed it, the other, which read the file's earlier
-// content, opens it and reads the new.
+// content, opens it and reads the new. The writer mounts NFSv4.2 and the
+// reader NFSv4.1, and each open after the first ends within recallBound, so
+// a recall either client cannot take fails the row rather than slowing it.
 func TestNFSCloseToOpen(t *testing.T) {
 	sh := writableShare(t, "cto")
 	w, r := mount(t, sh, "4.2"), mount(t, sh, "4.1")
@@ -478,18 +488,33 @@ func TestNFSCloseToOpen(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(w.Path, name), before, 0o644); err != nil {
 		t.Fatalf("the first write through the writer's mount: %v", err)
 	}
+	began := time.Now()
 	if got, err := os.ReadFile(filepath.Join(r.Path, name)); err != nil || !bytes.Equal(got, before) {
 		t.Fatalf("the reader's first read: %d bytes (%v), want the %d the writer wrote", len(got), err, len(before))
 	}
+	inTime(t, "the reader's first read", began)
+	began = time.Now()
 	if err := os.WriteFile(filepath.Join(w.Path, name), after, 0o644); err != nil {
 		t.Fatalf("the second write through the writer's mount: %v", err)
 	}
+	inTime(t, "the writer's second write", began)
+	began = time.Now()
 	got, err := os.ReadFile(filepath.Join(r.Path, name))
 	if err != nil {
 		t.Fatalf("the reader's read after the writer's close: %v", err)
 	}
+	inTime(t, "the reader's read after the writer's close", began)
 	if !bytes.Equal(got, after) {
 		t.Errorf("the reader's read after the writer's close holds the old content: %t, want the new", bytes.Equal(got, before))
+	}
+}
+
+// inTime fails t when the step called what, begun at began, has taken longer
+// than recallBound.
+func inTime(t *testing.T, what string, began time.Time) {
+	t.Helper()
+	if d := time.Since(began); d > recallBound {
+		t.Errorf("%s took %v, want under %v: a recall of the other client's delegation that it answers ends the wait within a second", what, d.Round(time.Second), recallBound)
 	}
 }
 

@@ -417,7 +417,7 @@ func (n *callbackNode) session(
 		n.held = append(n.held, sess.Client)
 	}
 
-	reclaimComplete(t, c, sess, plainUID)
+	reclaimComplete(t, c, sess, plainUID, 1)
 
 	return sess
 }

@@ -222,7 +222,7 @@ func (n *downNode) foreSession(
 		t.Fatal("the node holds no second session of the client")
 	}
 
-	reclaimComplete(t, c, sess, plainUID)
+	reclaimComplete(t, c, sess, plainUID, 1)
 
 	return sess
 }

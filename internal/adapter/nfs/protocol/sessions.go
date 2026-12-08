@@ -292,18 +292,21 @@ type Channel struct {
 	Slots, MaxRequest, MaxResponse, MaxCached, MaxOps uint32
 }
 
-// Callback is what a back channel is called with: the program and minor
-// version the client named and the credential it asked to be called under,
-// AUTH_NONE or AUTH_SYS.
+// Callback is what a back channel is called with: the program the client
+// named and the credential it asked to be called under, AUTH_NONE or
+// AUTH_SYS, both of which BACKCHANNEL_CTL may replace.
 type Callback struct {
-	Minor, Program, Flavour uint32
-	Cred                    []byte
+	Program, Flavour uint32
+	Cred             []byte
 }
 
-// Spec is what CREATE_SESSION asks of Create: the channels as the client asked
-// for them, the back channel's callback (nil: none can be called), and the
-// client record's protection and bitmaps, which the session keeps.
+// Spec is what CREATE_SESSION asks of Create: the minor version of its
+// COMPOUND, which every callback on the session carries (RFC 8881 section
+// 19.2.3), the channels as the client asked for them, the back channel's
+// callback (nil: none can be called), and the client record's protection and
+// bitmaps, which the session keeps.
 type Spec struct {
+	Minor       uint32
 	Fore, Back  Channel
 	Callback    *Callback
 	Protect     bool
@@ -452,7 +455,7 @@ func (s *Sessions) Create(cl vfs.ClientID, sp Spec) (*Session, error) {
 
 	if sp.Callback != nil && backSlots > 0 {
 		c := sp.Callback
-		sess.Back = NewBackChannel(sess.ID, c.Minor, c.Program, c.Flavour, c.Cred, backSlots, s.clk)
+		sess.Back = NewBackChannel(sess.ID, sp.Minor, c.Program, c.Flavour, c.Cred, backSlots, s.clk)
 	}
 
 	s.sessions[sess.ID] = sess

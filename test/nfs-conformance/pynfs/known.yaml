@@ -356,30 +356,6 @@
   reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {minor: ["0"]}
   message: 'CLOSE with a stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
-- test: DELEG2
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'A CB_COMPOUND for a minor-2 session carries minorversion 1, so pynfs rejects it as NFS4ERR_MINOR_VERS_MISMATCH and never parses the CB_RECALL; the recall hook never runs.'
-  issue: '#7611'
-  where: {minor: ["2"]}
-  message: "AttributeError: 'Event' object has no attribute 'stateid'"
-- test: DELEG23
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'A CB_COMPOUND for a minor-2 session carries minorversion 1, so pynfs rejects it as NFS4ERR_MINOR_VERS_MISMATCH and never parses the CB_RECALL; the recall hook never runs.'
-  issue: '#7611'
-  where: {minor: ["2"]}
-  message: 'delegation break not received'
-- test: DELEG1
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'A CB_COMPOUND for a minor-2 session carries minorversion 1, so pynfs rejects it as NFS4ERR_MINOR_VERS_MISMATCH and never parses the CB_RECALL; the recall hook never runs.'
-  issue: '#7611'
-  where: {minor: ["2"]}
-  message: "AttributeError: 'Event' object has no attribute 'stateid'"
 - test: DELEG8
   status: fail
   fix: planned
@@ -388,38 +364,6 @@
   issue: '#7612'
   where: {minor: ["2"]}
   message: 'SEQ4_STATUS_RECALLABLE_STATE_REVOKED should be'
-- test: DELEG6
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'A CB_COMPOUND for a minor-2 session carries minorversion 1, so pynfs rejects it as NFS4ERR_MINOR_VERS_MISMATCH and never parses the CB_RECALL; the recall hook never runs.'
-  issue: '#7611'
-  where: {minor: ["2"]}
-  message: "AttributeError: 'Event' object has no attribute 'stateid'"
-- test: DELEG7
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'A CB_COMPOUND for a minor-2 session carries minorversion 1, so pynfs rejects it as NFS4ERR_MINOR_VERS_MISMATCH and never parses the CB_RECALL; the recall hook never runs.'
-  issue: '#7611'
-  where: {minor: ["2"]}
-  message: "AttributeError: 'Event' object has no attribute 'stateid'"
-- test: DELEG5
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'A CB_COMPOUND for a minor-2 session carries minorversion 1, so pynfs rejects it as NFS4ERR_MINOR_VERS_MISMATCH and never parses the CB_RECALL; the recall hook never runs.'
-  issue: '#7611'
-  where: {minor: ["2"]}
-  message: "AttributeError: 'Event' object has no attribute 'stateid'"
-- test: DELEG3
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'A CB_COMPOUND for a minor-2 session carries minorversion 1, so pynfs rejects it as NFS4ERR_MINOR_VERS_MISMATCH and never parses the CB_RECALL; the recall hook never runs.'
-  issue: '#7611'
-  where: {minor: ["2"]}
-  message: "AttributeError: 'Event' object has no attribute 'stateid'"
 - test: REBT*
   status: skip
   fix: wontfix
