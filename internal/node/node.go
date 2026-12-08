@@ -88,6 +88,7 @@ type Node struct {
 	rec      reconciler
 	status   statusWriter
 	sweep    sweeper
+	fold     folder
 	health   *monitor.Evaluator
 	watchdog *monitor.Watchdog
 	api      *api.Server
@@ -265,6 +266,7 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 		rec: newReconciler(
 			newTable(cfg.Bootstrap.Node.ID).WithMetrics(cfg.Metrics), newReaches()),
 		sweep: newSweeper(),
+		fold:  newFolder(),
 	}
 	if n.meta, err = metadata.Open(context.Background(), cfg.KV, settingSchema()); err != nil {
 		// decision: over Badger a store whose first key has one of v1's
@@ -335,6 +337,9 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 	}
 	if err := reg.Register(n.sweep.idempotency); err != nil {
 		return nil, fmt.Errorf("node: sweep series: %w", err)
+	}
+	if err := reg.Register(n.fold.unfolded); err != nil {
+		return nil, fmt.Errorf("node: fold series: %w", err)
 	}
 	n.health = &monitor.Evaluator{}
 	n.health.Add(&engineConditions{snap: snap, subject: n.subject()})

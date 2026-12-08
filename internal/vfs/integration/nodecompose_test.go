@@ -117,6 +117,42 @@ type nodeComposition struct {
 	// contentUp and fsUp say which of the two halves is running, so a stop
 	// stops only what a start started.
 	contentUp, fsUp bool
+	// foldStop ends the store's delta fold, which start runs as the node's
+	// fold loop does, and foldDone closes once it has ended.
+	foldStop context.CancelFunc
+	foldDone chan struct{}
+}
+
+// nodeFoldInterval is the wait between the composition's delta folds, the
+// node's fold interval.
+const nodeFoldInterval = time.Second
+
+// fold runs the store's FoldDeltas at once and then every nodeFoldInterval on
+// clock, again at once while it answers More, until ctx ends, as the node's
+// fold loop does, so a directory's Get reads few deltas here as on a node. A
+// fold that fails is reported and retried at the next turn.
+func (c *nodeComposition) fold(ctx context.Context, clock engine.Clock) {
+	defer close(c.foldDone)
+	for {
+		next := clock.After(nodeFoldInterval)
+		for ctx.Err() == nil {
+			fd, err := c.store.Store.Nodes().FoldDeltas(ctx)
+			if err != nil {
+				if ctx.Err() == nil {
+					c.logger.Warn("compose: fold", "error", err)
+				}
+				break
+			}
+			if !fd.More {
+				break
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-next:
+		}
+	}
 }
 
 // reopenable is the store's Badger database as it is now: a restart closes
@@ -147,13 +183,14 @@ func (r *reopenable) reopen() error {
 // parts are not under test. The installation and the share are recorded by
 // metadatatest.NewFS, journal.Init and RecordJournal rather than by dfs init
 // and the API; the identity server is identitymem's, the real one with no
-// secrets; no reconcile, adapter, API or sidecar runs, so the engine's
-// defaults are applied once, before the start, as the node's first reconcile
-// pass applies them; the filesystem starts only once the journal holds its
-// spares, which the node does not wait for, so a run's first writes are not
-// refused for want of one; and with clients the share's root is opened to
-// every user, as an administrator exporting it to them would. Withdraw this
-// once node.New gains a data-plane step the composition lacks.
+// secrets; of the node's loops only the store's delta fold runs, so no
+// reconcile, adapter, API or sidecar does, and the engine's defaults are
+// applied once, before the start, as the node's first reconcile pass applies
+// them; the filesystem starts only once the journal holds its spares, which
+// the node does not wait for, so a run's first writes are not refused for want
+// of one; and with clients the share's root is opened to every user, as an
+// administrator exporting it to them would. Withdraw this once node.New gains
+// a data-plane step the composition lacks.
 func composeNode(tb testing.TB, base string, p nodeParams) *nodeComposition {
 	tb.Helper()
 	ctx := tb.Context()
@@ -270,6 +307,10 @@ func (c *nodeComposition) start(tb testing.TB) {
 		tb.Fatalf("compose: filesystem start: %v", err)
 	}
 	c.fsUp = true
+	var foldCtx context.Context
+	foldCtx, c.foldStop = context.WithCancel(context.Background())
+	c.foldDone = make(chan struct{})
+	go c.fold(foldCtx, clock)
 }
 
 // stop stops what start started, in the node's order: the filesystem
@@ -277,6 +318,11 @@ func (c *nodeComposition) start(tb testing.TB) {
 func (c *nodeComposition) stop(tb testing.TB) {
 	ctx, cancel := context.WithTimeout(context.Background(), nodeStopBound)
 	defer cancel()
+	if c.foldStop != nil {
+		c.foldStop()
+		<-c.foldDone
+		c.foldStop = nil
+	}
 	if c.fsUp {
 		c.fsUp = false
 		if err := errors.Join(c.fs.Drain(ctx), c.fs.Stop()); err != nil {

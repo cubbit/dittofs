@@ -45,8 +45,8 @@ func TestSubdirsUnderflowRecounts(t *testing.T) {
 	if got := f.get(dir); got.Subdirs != -3 || got.LinkCount() != 2 {
 		t.Errorf("after the fold: Subdirs %d stored, link count %d", got.Subdirs, got.LinkCount())
 	}
-	if err := ns.RecountSubdirs(ctx, f.share, dir); err != nil {
-		t.Fatal(err)
+	if done, err := ns.RecountSubdirs(ctx, f.share, dir); err != nil || !done {
+		t.Fatalf("recount with no entry changing: done %v, %v", done, err)
 	}
 	if got := f.get(dir); got.Subdirs != 1 || got.LinkCount() != 3 {
 		t.Errorf("after the recount: Subdirs %d, link count %d", got.Subdirs, got.LinkCount())

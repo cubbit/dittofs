@@ -692,7 +692,7 @@ func (n *Node) startReconcile(ctx context.Context) error {
 	loopCtx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
 	status := func(ctx context.Context, loop *monitor.Loop) { n.statusLoop(ctx, loop, next) }
-	for name, run := range map[string]func(context.Context, *monitor.Loop){stepReconcile: n.reconcileLoop, stepStatus: status, stepSweep: n.sweepLoop} {
+	for name, run := range map[string]func(context.Context, *monitor.Loop){stepReconcile: n.reconcileLoop, stepStatus: status, stepSweep: n.sweepLoop, stepFold: n.foldLoop} {
 		loop := n.watchdog.Loop(name)
 		wg.Go(func() {
 			defer loop.Close()

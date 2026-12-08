@@ -87,6 +87,7 @@ func (n Namespace) Unlink(ctx context.Context, id entity.Identity, dir entity.Ha
 		}
 		return touchDir(tx, share, d, -dirCount(child))
 	})
+	n.s.remember(dir)
 	return out, err
 }
 
@@ -165,6 +166,7 @@ func provedEmpty(tx kv.Txn, d entity.File) error {
 // about to be: a link racing the release would name a deleted file.
 func (n Namespace) Link(ctx context.Context, id entity.Identity, dir entity.Handle, name []byte, target entity.Handle) (err error) {
 	defer opError(&err, "link", dir, name)
+	defer n.s.remember(dir)
 	return n.s.kv.Update(ctx, func(tx kv.Txn) error {
 		share, d, err := dirIn(tx, dir)
 		if err != nil {

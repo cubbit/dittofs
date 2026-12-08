@@ -2405,9 +2405,12 @@ same way, and a directory's `Get` applies any unfolded ones — usually none. A
 delta does not replace the conflict the old rewrite gave for free: the
 structural operations guard the parent instead, and a directory's removal
 range-guards its entries ([RFC 7 §3.6](rfc-7-namespace-metadata.md#3.6%20A%20structural%20change%20guards%20the%20directory%20it%20depends%20on)). The
-directory's primary starts a fold only while no create, link or rename-into of
-that directory is in flight, and admits none until the fold commits, so a fold
+directory's primary may start a fold only while no create, link or rename-into of
+that directory is in flight, and admit none until the fold commits, so a fold
 never aborts the creates it folds ([RFC 7 §9.2](rfc-7-namespace-metadata.md#9.2%20Timestamps)).
+A primary that holds none lets a racing create conflict and retry, and commits
+a recount of `Subdirs` only if the directory's record and its deltas are as
+they were when the count began, counting again otherwise.
 
 **A directory-time delta carries the cut it was written after**, the share's
 `k` its transaction read ([RFC 6 §6.5](rfc-6-block-metadata.md#6.5%20Who%20owns%20a%20ref)). Snapshot *k* sees a directory as the
