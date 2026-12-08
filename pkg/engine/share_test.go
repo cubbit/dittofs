@@ -545,22 +545,23 @@ func TestBindOfAServedShareRefusesAnIdentityChange(t *testing.T) {
 }
 
 // A Bind of a served share with another journal limit applies its state
-// change, keeps the limit the handle uses and warns, on every such Bind,
-// until the share is bound again.
-func TestBindOfAServedShareKeepsItsLimitAndWarns(t *testing.T) {
+// change and hands the journal the new limit for the share's tag, which
+// replaces its open handle's; a Bind with the limit unchanged asks the
+// journal nothing. No limit change is logged as waiting for a rebind.
+func TestBindOfAServedShareReplacesItsLimit(t *testing.T) {
 	logs := newLogRecorder()
 	u := newUnit(t, func(d *engine.Deps) {
 		d.Logger = slog.New(logs)
 	})
 
 	for _, c := range []struct {
-		limit int64
-		state engine.ShareState
-		warns int
+		limit  int64
+		state  engine.ShareState
+		shares int // Share calls the journal has seen after the Bind
 	}{
-		{2 << 30, engine.Quiesced, 1},
+		{2 << 30, engine.Quiesced, 2},
 		{2 << 30, engine.Serving, 2},
-		{1 << 30, engine.Serving, 2},
+		{0, engine.Serving, 3},
 	} {
 		s := u.share
 		s.Limit = c.limit
@@ -574,23 +575,44 @@ func TestBindOfAServedShareKeepsItsLimitAndWarns(t *testing.T) {
 			t.Errorf("limit %d: the state is %v, want %v", c.limit, got, c.state)
 		}
 
-		if n := len(logs.warnings()); n != c.warns {
-			t.Errorf("limit %d: %d warnings, want %d", c.limit, n, c.warns)
+		if n := u.rec.shares(); n != c.shares {
+			t.Fatalf("limit %d: the journal saw %d Share calls, want %d", c.limit, n, c.shares)
+		}
+
+		if got := u.rec.limit(c.shares - 1); got != c.limit {
+			t.Errorf("limit %d: the last Share call passed limit %d, want %d", c.limit, got, c.limit)
 		}
 	}
 
-	if n := u.rec.shares(); n != 1 {
-		t.Errorf("the journal saw %d Share calls, want the first alone", n)
+	if n := len(logs.warnings()); n != 0 {
+		t.Errorf("%d warnings, want none: a limit change waits for no rebind", n)
+	}
+}
+
+// A Bind with a new limit whose journal hands back a handle other than the
+// share's, its own closed under it, is refused ErrInvalid and keeps the
+// limit the share has: it never runs on a handle it did not open.
+func TestBindOfAServedShareRefusesAnotherHandle(t *testing.T) {
+	u := newUnit(t)
+
+	if err := u.rec.raw(0).Close(); err != nil {
+		t.Fatalf("close the share's handle under it: %v", err)
 	}
 
-	for _, r := range logs.warnings() {
-		if strings.Contains(r.Message, "1073741824") || strings.Contains(r.Message, "2147483648") {
-			t.Errorf("the warning %q carries a limit", r.Message)
-		}
+	s := u.share
+	s.Limit = 2 << 30
 
-		if attr(r, "share") == "" {
-			t.Errorf("the warning %q names no share", r.Message)
-		}
+	if err := u.e.Bind(t.Context(), s); !errors.Is(err, vfserr.ErrInvalid) {
+		t.Errorf("Bind with a new limit over a closed handle = %v, want ErrInvalid", err)
+	}
+
+	s.Limit = u.share.Limit
+	if err := u.e.Bind(t.Context(), s); err != nil {
+		t.Errorf("Bind with the limit as attached = %v, want nil: the refused limit was kept", err)
+	}
+
+	if n := u.rec.shares(); n != 2 {
+		t.Errorf("the journal saw %d Share calls, want 2: the attach and the refused limit, none for the kept one", n)
 	}
 }
 

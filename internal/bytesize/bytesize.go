@@ -2,6 +2,8 @@ package bytesize
 
 import (
 	"fmt"
+	"math"
+	"math/bits"
 	"regexp"
 	"strconv"
 	"strings"
@@ -32,6 +34,10 @@ const (
 	GiB ByteSize = 1024 * MiB
 	TiB ByteSize = 1024 * GiB
 )
+
+// uint64Range is 2^64, the first count of bytes a ByteSize cannot hold, as a
+// float: converting it or any float past it to a uint64 is not defined.
+var uint64Range = math.Exp2(64)
 
 // byteSizePattern matches a number followed by an optional unit suffix
 var byteSizePattern = regexp.MustCompile(`(?i)^\s*(\d+(?:\.\d+)?)\s*([a-z]*)\s*$`)
@@ -87,7 +93,17 @@ func ParseByteSize(s string) (ByteSize, error) {
 			return 0, fmt.Errorf("unknown byte size unit: %q", matches[2])
 		}
 
-		return ByteSize(num * float64(multiplier)), nil
+		f := num * float64(multiplier)
+		switch {
+		case f >= uint64Range:
+			return 0, fmt.Errorf("byte size %q overflows 64 bits", s)
+		case f > 0 && f < 1:
+			// A size that is not zero never reads as zero, which a limit
+			// takes for none.
+			return 0, fmt.Errorf("byte size %q is less than one byte", s)
+		}
+
+		return ByteSize(f), nil
 	}
 
 	// Parse as integer
@@ -101,7 +117,12 @@ func ParseByteSize(s string) (ByteSize, error) {
 		return 0, fmt.Errorf("unknown byte size unit: %q", matches[2])
 	}
 
-	return ByteSize(num) * multiplier, nil
+	hi, lo := bits.Mul64(num, uint64(multiplier))
+	if hi != 0 {
+		return 0, fmt.Errorf("byte size %q overflows 64 bits", s)
+	}
+
+	return ByteSize(lo), nil
 }
 
 // UnmarshalText implements encoding.TextUnmarshaler for ByteSize.

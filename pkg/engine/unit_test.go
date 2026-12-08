@@ -150,6 +150,7 @@ type recJournal struct {
 
 	mu      sync.Mutex
 	floors  []journal.Version
+	limits  []int64 // the limit each Share call passed, beside its floor
 	handles []*recHandle
 }
 
@@ -167,6 +168,7 @@ func (j *recJournal) Share(
 ) (engine.Handle, error) {
 	j.mu.Lock()
 	j.floors = append(j.floors, floor)
+	j.limits = append(j.limits, limit)
 	j.mu.Unlock()
 
 	h, err := j.FakeJournal.Share(tag, limit, floor)
@@ -174,22 +176,28 @@ func (j *recJournal) Share(
 		return nil, err
 	}
 
+	// A Share of a tag whose handle is open returns that handle, so it is
+	// recorded once and returned as it was the first time.
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for _, had := range j.handles {
+		if had.Handle == h {
+			return had.out, nil
+		}
+	}
 	rh := &recHandle{
 		Handle:   h,
 		closeErr: j.closeErr,
 		tag:      tag,
 		ev:       j.ev,
 	}
-
-	j.mu.Lock()
-	j.handles = append(j.handles, rh)
-	j.mu.Unlock()
-
+	rh.out = rh
 	if j.wrap != nil {
-		return j.wrap(rh), nil
+		rh.out = j.wrap(rh)
 	}
+	j.handles = append(j.handles, rh)
 
-	return rh, nil
+	return rh.out, nil
 }
 
 // Close records the journal's close in the event log.
@@ -235,6 +243,15 @@ func (j *recJournal) floor(i int) journal.Version {
 	return j.floors[i]
 }
 
+// limit is the limit the i-th Share call passed.
+func (j *recJournal) limit(i int) int64 {
+	j.mu.Lock()
+
+	defer j.mu.Unlock()
+
+	return j.limits[i]
+}
+
 // open is the count of handles returned and not closed.
 func (j *recJournal) open() int {
 	j.mu.Lock()
@@ -278,6 +295,7 @@ type recHandle struct {
 	failNext atomic.Bool // the next Close fails without closing, as the journal's does
 	tag      journal.ShareTag
 	ev       *events
+	out      engine.Handle // what Share returned for it, wrapped when the unit wraps
 }
 
 func (h *recHandle) Close() error {

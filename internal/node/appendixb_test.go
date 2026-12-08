@@ -367,10 +367,11 @@ func tableStore(t *testing.T) *metadata.Store {
 var probeNode = entity.NodeID{0xa9, 15: 1}
 
 // probeRemote and probeNamespace are the instances the remote tier's sections
-// are seeded at.
+// are seeded at, and probeShare the one a share's sections are.
 var (
 	probeRemote    = entity.SettingScope{Kind: entity.ScopeRemote, ID: [16]byte{0xa9, 15: 2}}
 	probeNamespace = entity.SettingScope{Kind: entity.ScopeNamespace, ID: [16]byte{0xa9, 15: 3}}
+	probeShare     = entity.SettingScope{Kind: entity.ScopeShare, ID: [16]byte{0xa9, 15: 4}}
 )
 
 // seedCredential is the remote credential secret the seeded
@@ -394,6 +395,7 @@ var sectionSeeds = []entity.Setting{
 	{Scope: probeRemote, Key: "remote.credential", Value: []byte(`[201,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1]`)},
 	{Scope: probeNamespace, Key: "remote.prefix", Value: []byte(`"probe/"`)},
 	{Scope: probeNamespace, Key: "remote.block_format_version", Value: []byte(`1`)},
+	{Scope: probeShare, Key: "journal_limit", Value: []byte(`0`)},
 }
 
 // putBeneathCheck writes row straight to the store at the current schema,
@@ -915,20 +917,6 @@ func refLeaks(t *testing.T, tb settings.Table, refusing []entity.Setting) (refs 
 		}
 	}
 	return refs, failures
-}
-
-// No key of the node's table is written at a share's scope. The applied
-// sweep's share setting routes wait on that, writing a key no section
-// declares, so this fails the day one is declared, where those rows cannot.
-func TestNoKeyAtAShareScope(t *testing.T) {
-	t.Parallel()
-
-	for _, k := range tableKeys(t, tableStore(t), newTable(probeNode)) {
-		if slices.Contains(k.scopes, entity.ScopeShare) {
-			t.Errorf("%s is written at a share's scope: apply PUT and DELETE /api/v1/shares/{id}/settings/{sub} "+
-				"with it in TestWiredEveryWriteAudited, where they wait, and remove this test", k.Key)
-		}
-	}
 }
 
 // refusingSeeds is one row per section of the node's table holding a

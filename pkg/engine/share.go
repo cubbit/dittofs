@@ -124,14 +124,17 @@ func (e *Engine) table() bindings {
 }
 
 // Bind attaches a share the engine does not serve, above its floor, or
-// applies a state change to one it serves (RFC 8 §2.3, §2.5). An invalid
-// share is refused before any I/O, and the binding it had is kept. A second
-// lifecycle call on a share while one runs answers ErrDelay, which its caller
-// retries, and so does a Bind while Start runs, the share not attached yet; a
-// share being removed answers ErrStale. A share whose journal waits for a
-// retried open (RFC 8 §2.5) answers ErrDelay too, and one whose journal owes a
-// metadata reconcile answers ErrUnavailable, every time. The lifecycle mutex
-// is held only to read and swap the table, never across I/O.
+// applies a state change or a new journal limit to one it serves (RFC 8
+// §2.3, §2.5). An invalid share is refused before any I/O, and the binding it
+// had is kept. A new limit the journal refuses leaves the share's state change
+// applied and its old limit, and Bind's error asks the caller to retry. A
+// second lifecycle call on a share while one runs answers ErrDelay, which its
+// caller retries, and so does a Bind while Start runs, the share not attached
+// yet; a share being removed answers ErrStale. A share whose journal waits for
+// a retried open (RFC 8 §2.5) answers ErrDelay too, and one whose journal owes
+// a metadata reconcile answers ErrUnavailable, every time. The lifecycle mutex
+// is held to read and swap the table, and across the journal's Share that
+// replaces a served share's limit, which does no I/O; never across I/O.
 func (e *Engine) Bind(ctx context.Context, s Share) error {
 	if err := validShare(s); err != nil {
 		return err
@@ -178,21 +181,15 @@ func (e *Engine) Bind(ctx context.Context, s Share) error {
 		return heldBack(s.ID, e.health.Shares[s.ID].Refused)
 	case b != nil:
 		err := b.change(s)
+		if err == nil && s.Limit != b.share.Limit {
+			err = b.limit(s)
+		}
 		e.mu.Unlock()
 
 		if err != nil {
 			return err
 		}
 
-		// decision: a served share whose journal limit changed keeps the
-		// limit its handle opened with, and the change is logged: the
-		// journal gives a handle no call that changes its limit (RFC 1 §3),
-		// so the new limit applies only when the share is bound again. Until
-		// the RFC adds that call, a lower new limit lets the share grow in
-		// the journal up to the old one meanwhile.
-		if s.Limit != b.share.Limit {
-			e.d.Logger.Warn("journal limit change applies only when the share is bound again", "share", s.ID)
-		}
 		// decision: a served share's Store is not changed by a Bind, only
 		// logged, because no flow is opened on it yet and so nothing reads
 		// the binding's Store: the next start binds the new one. Refuse or
@@ -302,6 +299,27 @@ func (b *binding) change(s Share) error {
 	}
 
 	return fmt.Errorf("engine: share %v: %s: %w", s.ID, why, vfserr.ErrInvalid)
+}
+
+// limit replaces the served share's journal limit with s's: the journal's
+// Share of a tag whose handle is open replaces that handle's limit and
+// returns it, raising nothing with a zero floor (RFC 1 §3). The caller holds
+// the engine's mutex, under which alone Bind reads the limit as attached.
+func (b *binding) limit(s Share) error {
+	h, err := b.j.Share(s.Tag, s.Limit, journal.Version{})
+	if err != nil {
+		return fmt.Errorf("engine: share %v: replace its journal limit: %w", s.ID, err)
+	}
+
+	// The journal hands back the open handle of the tag. Another means the
+	// binding's own was closed under it, which only a rebind may mend.
+	if h != b.h {
+		return fmt.Errorf("engine: share %v: the journal returned a handle other than the share's: %w", s.ID, vfserr.ErrInvalid)
+	}
+
+	b.share.Limit = s.Limit
+
+	return nil
 }
 
 // onlyJournal is the journal a share attaches to, with its version limit: the

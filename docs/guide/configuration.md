@@ -483,8 +483,20 @@ $ dfsctl setting unset installation api.session_lifetime   # back to the default
 most settings today exist at `installation` only, and a write at another scope is
 refused. The exceptions are a remote store's and a namespace's keys
 ([Remote stores](#remote-stores)), an adapter's `port` and `enabled`, which a node
-may override, and a node's `connection_limit`. A `get` of a key that has no value at that scope answers `404 not_found`; it does not
+may override, a node's `connection_limit` and a share's `journal_limit`. A `get` of a key that has no value at that scope answers `404 not_found`; it does not
 print the default.
+
+A share's `journal_limit` caps the bytes the share holds in the node's journal, so
+one busy share cannot fill it for the others. It takes a size; with no value the
+share has no limit of its own, and only the journal's maximum bounds it. A change
+reaches a share that is being served at once. A limit set below what the share
+already holds refuses the share's new writes until reclaim brings it back under
+the limit; reads and deletes go on.
+
+```console
+$ dfsctl setting set share:projects journal_limit 10GiB
+$ dfsctl setting unset share:projects journal_limit   # no limit of its own again
+```
 
 These settings exist today at the `installation` scope:
 

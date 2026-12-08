@@ -289,6 +289,26 @@ func (n *Node) walkSettings(ctx context.Context) (settingsRead, error) {
 	}
 }
 
+// shareRefusals names refused at gen, retried on the backoff, each row the
+// walk read of the section prefix at share id's scope, one problem
+// answering for them all: the rows of the one share an apply did not reach.
+// A share whose row a delete removed has none, so its key, the section's
+// own, is named instead: a refusal naming nothing would let the pass end
+// with no retry while the share runs its old value.
+func (w *settingsWalk) shareRefusals(prefix string, id entity.ShareID, gen uint64, err error) []refusal {
+	scope := entity.SettingScope{Kind: entity.ScopeShare, ID: id}
+	held := &settingsWalk{rows: map[string][]entity.Setting{prefix: slices.DeleteFunc(
+		slices.Clone(w.rows[prefix]), func(s entity.Setting) bool { return s.Scope != scope })}}
+
+	out := held.holdRefusals(prefix, gen, true, err, nil)
+	if len(out) == 0 {
+		out = held.holdRefusals(prefix, gen, true, err,
+			[]settings.Change{{Section: prefix, Key: prefix, Scope: scope}})
+	}
+
+	return out
+}
+
 // holdRefusals is what names the section prefix, held back whole this pass,
 // refused at gen, one problem answering for every record, retried on the
 // backoff when retry is set: every row the walk read of it, or, when the
@@ -481,8 +501,8 @@ func (n *Node) routeSettings(
 	r := &n.rec
 
 	// The shares that still exist, read once for the first share a change
-	// or a pending record names, so the drop costs nothing while no section
-	// holds one value per share.
+	// or a pending record names, so a pass with no change at a share's scope
+	// reads no listing.
 	var listing map[entity.ShareID]bool
 
 	exists := func(scope entity.SettingScope) (bool, error) {

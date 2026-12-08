@@ -62,15 +62,17 @@ const (
 )
 
 // validationStore and validationNamespace are the remote store and the
-// namespace on it the row seeds whole, whose keys it writes.
+// namespace on it the row seeds whole, whose keys it writes, and
+// validationShare the share in that namespace.
 var (
 	validationStore     = [16]byte{0: 'v', 15: 1}
 	validationNamespace = [16]byte{0: 'v', 15: 2}
+	validationShare     = entity.ShareID{0: 'v', 15: 3}
 )
 
 // path is the API path e's key is written through: the installation's
-// settings, the node's own for a key of its scope, or the seeded store's or
-// namespace's.
+// settings, the node's own for a key of its scope, or the seeded store's,
+// namespace's or share's.
 func (e rowValue) path(h *nodetest.Harness) string {
 	switch {
 	case e.node:
@@ -79,6 +81,8 @@ func (e rowValue) path(h *nodetest.Harness) string {
 		return "/api/v1/stores/" + uuid.UUID(validationStore).String() + "/settings/" + e.key
 	case e.at == entity.ScopeNamespace:
 		return "/api/v1/namespaces/" + uuid.UUID(validationNamespace).String() + "/settings/" + e.key
+	case e.at == entity.ScopeShare:
+		return "/api/v1/shares/" + validationShare.String() + "/settings/" + e.key
 	}
 
 	return "/api/v1/settings/" + e.key
@@ -93,6 +97,8 @@ func (e rowValue) scope(h *nodetest.Harness) entity.SettingScope {
 		return entity.SettingScope{Kind: entity.ScopeRemote, ID: validationStore}
 	case e.at == entity.ScopeNamespace:
 		return entity.SettingScope{Kind: entity.ScopeNamespace, ID: validationNamespace}
+	case e.at == entity.ScopeShare:
+		return entity.SettingScope{Kind: entity.ScopeShare, ID: validationShare}
 	}
 
 	return installationScope
@@ -419,6 +425,11 @@ var validationRows = []rowValue{
 		section: "remote.block_format_version", key: "remote.block_format_version", at: entity.ScopeNamespace,
 		out: is(`0`, "is not one any codec reads"), wrong: is(`"1"`, "must be a number"),
 	},
+	{
+		section: "journal_limit", key: "journal_limit", at: entity.ScopeShare,
+		out:   is(`9223372036854775808`, "is above the largest limit a journal takes"),
+		wrong: is(`true`, "must be a size"),
+	},
 }
 
 // validationSeeds are the two valid rows the row needs in place first, and
@@ -434,9 +445,10 @@ var validationSeeds = map[string]string{
 // for the whole run until a planted refusal replaces and is erased, and,
 // through the store, a remote store whole and a namespace on it with its
 // prefix and its block format version, so the remote tier's three sections
-// list their keys: the rows' IDs are the table's own, which a create through
-// the API would mint. It returns every seed row, for the write that puts a
-// replaced or erased one back.
+// list their keys, and a share in that namespace with its journal_limit, so
+// the share's section lists its key: the rows' IDs are the table's own, which
+// a create through the API would mint. It returns every seed row, for the
+// write that puts a replaced or erased one back.
 func seedValidationRows(t *testing.T, w *wired) []entity.Setting {
 	t.Helper()
 
@@ -456,11 +468,22 @@ func seedValidationRows(t *testing.T, w *wired) []entity.Setting {
 	remote := append(wholeStore(t, w.h, validationStore),
 		entity.Setting{Scope: ns, Key: "remote.prefix", Value: []byte(`"p/"`)},
 		entity.Setting{Scope: ns, Key: "remote.block_format_version", Value: []byte(`1`)},
+		entity.Setting{Scope: entity.SettingScope{Kind: entity.ScopeShare, ID: validationShare}, Key: "journal_limit", Value: []byte(`"1GiB"`)},
 	)
 
-	if _, err := w.h.Store().ControlPlane().PutNamespace(t.Context(),
-		entity.Namespace{ID: validationNamespace, Store: validationStore}, 0); err != nil {
-		t.Fatalf("seed the namespace: %v", err)
+	// decision: the store, namespace and share are written through the store,
+	// as the API mints their IDs and this row's paths name fixed ones.
+	// Withdrawn if the paths are built from what the API's creates answer.
+	err := w.h.Store().ControlPlane().Write(t.Context(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
+		if _, err := tx.PutNamespace(entity.Namespace{ID: validationNamespace, Store: validationStore}, 0); err != nil {
+			return err
+		}
+		_, err := tx.PutShare(entity.Share{ID: validationShare, Name: "validation", Path: "/validation", Root: entity.NewFileID(),
+			Namespaces: []entity.NamespaceGen{{Generation: 1, Namespace: validationNamespace}}}, 0)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("seed the namespace and its share: %v", err)
 	}
 
 	for _, row := range remote {
