@@ -1504,7 +1504,6 @@ the box, the toolchain and the SIMD extensions. The golden vectors on a second C
 run nightly in `carver-bench/arm64`, on an arm64 runner: the carver's tests once, then the speed
 group with its figures recorded and not held to a ratio. §10.3's fault sweep at full size runs
 nightly in `carver-fault-sweep`, the `carver` group's second suite, beside `carver-bench`. K4 and
-nightly in `carver-fault-sweep`, the `carver` group's second suite, beside `carver-bench`. K4 and
 K5 run by hand in `carver-bench/corpus`, over the pinned corpus at every profile, each figure
 recorded and a missed K4 or K5 target failing the run.
 
