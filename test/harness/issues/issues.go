@@ -384,8 +384,10 @@ func (c Client) Post(ctx context.Context, runs []report.Run, planned []string, o
 // commit and the failing line of the attempt that failed. A test with an issue
 // open already gets the run counted there instead: its Seen field links the
 // run and its Rate field counts the runs it flaked in. The body records the
-// test and the run that last posted to it, so the issue is found by its test
-// however its title was cut, and a run counts once.
+// run that last posted to it, so a run counts once, and on an issue dt opened
+// the test it opened it for, which finds the issue however its title was cut.
+// That test never changes, so a subtest's flake counted on its test's issue
+// leaves the issue its test's.
 //
 // decision: a later flake edits the issue's body and never comments, since an
 // edit notifies no one: the issue's opening is its one notice, so a test that
@@ -447,7 +449,7 @@ func (c Client) postFlaky(ctx context.Context, cells map[string]report.Cell, las
 			_, _ = fmt.Fprintf(out, "#%d: run %s is posted already, %s\n", is.Number, id, is.Title)
 			continue
 		default:
-			now := flake{Test: name, Run: id, Runs: was.Runs + 1, Since: cmp.Or(was.Since, today), Seen: seen}
+			now := flake{Test: was.Test, Run: id, Runs: was.Runs + 1, Since: cmp.Or(was.Since, today), Seen: seen}
 			is.Body = withFlake(setField(setField(is.Body, "Rate", was.rate(), now.rate()), "Seen", was.Seen, now.Seen), now)
 			err = c.call(ctx, http.MethodPatch, fmt.Sprintf("/issues/%d", is.Number), map[string]string{"body": is.Body}, nil)
 		}
@@ -534,9 +536,10 @@ func flakes(c report.Cell) []flaked {
 // naming is the oldest open issue of issues that is the test's issue for the
 // first of names that has one, and the number of the newest closed issue that
 // is names[0]'s, 0 when none is. An issue whose body records a test, as dt
-// writes, is that test's; any other is the test's its title names, with no
-// letter, digit, _, ., - or / on either side, however a person titled it. An
-// issue labelled develop-red is never one: it is a failing test's.
+// writes on an issue it opens, is that test's. Any other is the issue of each
+// test its title names, with no letter, digit, _, ., - or / on either side,
+// however a person titled it. An issue labelled develop-red is never one: it
+// is a failing test's.
 //
 // decision: two packages' tests of one name share an issue, and a run counts
 // on it once, as neither its title nor its record names a package: name the
@@ -609,9 +612,10 @@ func (c Client) flakyBody(f flaked, last report.Run, fl flake, recurs int) strin
 	return b.String()
 }
 
-// flake is what a flaky test's issue records for the next post: the test, the
-// run that last posted to it, in how many runs the test flaked since when, ""
-// when unknown, and the Seen value dt wrote last.
+// flake is what a flaky test's issue records for the next post: the test dt
+// opened it for, "" on an issue a person opened, the run that last posted to
+// it, in how many runs the test flaked since when, "" when unknown, and the
+// Seen value dt wrote last.
 type flake struct {
 	Test  string `json:"test"`
 	Run   string `json:"run"`
