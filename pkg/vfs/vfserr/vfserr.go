@@ -241,7 +241,7 @@ const (
 	StateCreateInUse                          // an SMB create naming a create ID another open of its client holds
 	StateNotYours                             // state another client or principal holds
 	StateRevoked                              // state in its client's revoked set, not yet freed
-	StateOpenMode                             // a write or a size change through a read delegation
+	StateOpenMode                             // I/O or a size change the open or delegation was not granted
 
 	stateKindEnd
 )
