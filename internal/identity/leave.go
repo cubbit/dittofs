@@ -194,7 +194,10 @@ func (l *leaving) start(ctx context.Context) error {
 
 // unjoin writes the installation's Join not joined, its account, owner,
 // delegation, names and last rotation cleared, in one transaction that asks
-// no controller, refusing a join or a rotation running on the installation.
+// no controller, refusing a join or a rotation running on the installation,
+// and an installation joined as another account than the one the first turn
+// read, which a join ending between the two turns leaves: clearing that join
+// and then disabling the account read would leave the new one in force.
 // The machine password's versions stay sealed under
 // Installation.MachinePassword. An installation the write finds not joined is
 // one an earlier turn's unjoin committed, and is not refused. An offline
@@ -217,6 +220,10 @@ func (l *leaving) unjoin(ctx context.Context) (step.StepResult, error) {
 		in, err := tx.Installation()
 		if err != nil || !in.Join.Joined {
 			return err
+		}
+		if in.Join.Account != l.c.Account {
+			return leaveProblem(http.StatusConflict, "", fmt.Sprintf("the installation is joined as %s, not %s, the account the leave read; run the leave again", in.Join.Account, l.c.Account),
+				in.Join.Account, l.c.Account)
 		}
 		for _, k := range []apiv1.OpKind{apiv1.OpJoinDomain, apiv1.OpRotateMachinePassword} {
 			op, ok, err := tx.RunningOperation(string(k), l.op.Target)

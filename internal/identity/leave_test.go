@@ -372,6 +372,37 @@ func TestOnlineLeaveReplaysLostAnswers(t *testing.T) {
 	}
 }
 
+// A join that ends as another account between the leave's read of the
+// account and its unjoin fails the leave, naming both, and leaves that join
+// and the account the leave read as they were.
+func TestLeaveRefusesAnotherAccountJoined(t *testing.T) {
+	fx := newRotation(t)
+	op := fx.leaveOp(t, online, true)
+	fx.runs(t, op)
+	if err := fx.cp.Write(context.Background(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
+		in, err := tx.Installation()
+		if err != nil {
+			return err
+		}
+		j := in.Join
+		j.Account = "OTHER$"
+		return tx.SetMachineJoin(j)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	done, err := fx.turn(t, op)
+	p, ok := errors.AsType[*apiv1.Problem](err)
+	if !done || !ok || !strings.Contains(p.Detail, "OTHER$") || !strings.Contains(p.Detail, "NAS$") {
+		t.Fatalf("unjoin after OTHER$ joined: done %v, err %v; want a problem naming OTHER$ and NAS$", done, err)
+	}
+	if j := fx.join(t); !j.Joined || j.Account != "OTHER$" {
+		t.Errorf("join after the refused leave %+v, want joined as OTHER$", j)
+	}
+	if a, err := fx.computer(t, dc1, "NAS"); err != nil || a.Disabled {
+		t.Errorf("NAS$ after the refused leave: disabled %v, %v; want enabled", a.Disabled, err)
+	}
+}
+
 // A disabling leave whose account another administrator deleted after the
 // leave recorded its attempt reports the account unchanged, not disabled.
 func TestOnlineLeaveAccountGoneReportsUnchanged(t *testing.T) {
