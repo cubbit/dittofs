@@ -284,13 +284,17 @@ func (n *Node) started(name string, stop func(context.Context) error, uses ...st
 	n.life.parts = append(n.life.parts, &part{name: name, stop: stop, uses: uses})
 }
 
-// refuse refuses a KV of another installation than the one each device's
-// journal names, and a device whose journal cannot be read, before Start
-// writes to it. A device holding no journal is left to the engine, which
+// refuse warns of a metadata store on a filesystem it shares with a journal
+// (checkPlacement), then refuses a KV of another installation than the one
+// each device's journal names, and a device whose journal cannot be read,
+// before Start writes to it. A device holding no journal is left to the engine, which
 // refuses it at its own start. Then it writes a missing node-id copy beside
 // each journal the store records for this node and device, and beside no
 // other (RFC 23 §2.2 step 1).
 func (n *Node) refuse(ctx context.Context) error {
+	if err := n.checkPlacement(); err != nil {
+		return err
+	}
 	in, err := n.meta.Installation(ctx)
 	if err != nil {
 		return err

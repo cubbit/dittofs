@@ -61,6 +61,19 @@ func WithSettings(s Settings) Option {
 	return Option{func(cfg *core.Config) { cfg.Settings = s }}
 }
 
+// MaxBytesOf returns the maximum footprint opts give a journal, as Open
+// would read it: the MaxBytes of the last WithSettings among them. Zero is no
+// maximum, a journal bounded by its filesystem's free space alone.
+func MaxBytesOf(opts ...Option) int64 {
+	var cfg core.Config
+	for _, o := range opts {
+		if o.apply != nil {
+			o.apply(&cfg)
+		}
+	}
+	return cfg.MaxBytes
+}
+
 // WithMountProbe makes Init and Open run the platform check over the inputs g
 // gathers for the directory, rather than over what the platform's own probe
 // reads. Without it the check runs the platform's own probe.

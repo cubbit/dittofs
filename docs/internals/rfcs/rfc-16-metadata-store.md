@@ -1842,6 +1842,18 @@ the strength of an `Update` cannot be put back. A flush that waits on a metadata
 commit — an overwrite's existence commit included — waits for that shared sync.
 The benchmark of §7.1 holds the rate.
 
+**The embedded store does not share a filesystem with an unbounded journal.**
+The embedded store maps its write-ahead log into memory, so a filesystem that
+fills under it faults the node rather than answering no space, and a journal
+with no maximum footprint ([RFC 1 §6](rfc-1-journal.md#6.%20Capacity)) can fill it. A start **MUST** refuse
+when the store's directory is on the filesystem of a journal with no maximum,
+naming both paths and saying to set the journal's maximum or move one of them;
+until the journal derives its default maximum ([RFC 13 Appendix B](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings),
+80% of the device), it starts and logs that as a warning instead. When every
+journal on that filesystem has a maximum, it starts and logs a warning naming
+the store's path and each such journal's. The replicated store has no
+directory on the node and is not checked.
+
 **Guards bind their own transaction, and are shared.** A guard — `Guard(key)`,
 or `GuardRange(prefix)` for every key under a prefix — is a conflict-tracked
 read that returns no value:
