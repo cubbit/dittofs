@@ -311,3 +311,15 @@ func TestDeferredSchemes(t *testing.T) {
 		}
 	}
 }
+
+// Before any State is applied, a uid or gid no record holds is
+// ErrUnavailable, never a bare number: the server cannot yet tell whether a
+// directory is configured, under which the number is refused.
+func TestFindUnheldNumberBeforeApply(t *testing.T) {
+	r := newResolving(t)
+	for _, sp := range []pid.Spelling{{Scheme: pid.SchemeUID, Num: 4242}, {Scheme: pid.SchemeGID, Num: 4242}} {
+		if p, err := r.srv.Find(context.Background(), sp, pid.FindOpts{}); !errors.Is(err, vfserr.ErrUnavailable) {
+			t.Errorf("Find(%+v) before Apply = %v, %v; want ErrUnavailable", sp, p, err)
+		}
+	}
+}

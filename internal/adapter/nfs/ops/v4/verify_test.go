@@ -212,6 +212,7 @@ func TestSetattrOf65534ByANonOwnerIsJudged(t *testing.T) {
 	// The owner sending back its own 65534, as cp -p does, changes nothing
 	// and is answered as set.
 	owner := claiming(rn, 65534)
+	rn.Mem.Grant(t, rn.Mem.Store.Share.ID, vfs.Everyone) // anonymous takes everyone's grant
 	got := member(t, rn, owner, 1, anonymous65534, codeSetAttr, args, setattrDue)
 	m := mask(bitOwner, bitOwnerGroup)
 	if want := append(opHead(codeSetAttr, statusOK), append(words(uint32(len(m))), words(m...)...)...); !bytes.Equal(got, want) {
