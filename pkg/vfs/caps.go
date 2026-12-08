@@ -17,6 +17,7 @@ const (
 	SeesPseudoFS         = caps.SeesPseudoFS
 	SpellsReservedNames  = caps.SpellsReservedNames
 	ListsEveryEntry      = caps.ListsEveryEntry
+	WriteOpensRead       = caps.WriteOpensRead
 
 	NFSv3Caps = caps.NFSv3Caps
 	NFSv4Caps = caps.NFSv4Caps
