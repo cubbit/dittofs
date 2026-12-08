@@ -41,9 +41,10 @@ var k4Original = []carver.Chunk{
 
 func TestK4Count(t *testing.T) {
 	cases := []struct {
-		name                            string
-		edited                          []carver.Chunk
-		far, near, resets, chains, want int // want is shared
+		name                                         string
+		edited                                       []carver.Chunk
+		far, editNear, runNear, resets, chains, want int // want is shared
+		misses                                       int // K4 targets missed
 	}{
 		{
 			// The run's forced cuts land out of phase: the shared Z chunks
@@ -56,7 +57,7 @@ func TestK4Count(t *testing.T) {
 				k4Chunk(5199, 52, 'r'),
 				k4Chunk(5251, 300, 'C'),
 			},
-			far: 0, near: 2, resets: 2, chains: 1, want: 3,
+			far: 0, editNear: 1, runNear: 1, resets: 2, chains: 1, want: 3,
 		},
 		{
 			// Out-of-phase Max cuts the original lacks never move the
@@ -68,7 +69,7 @@ func TestK4Count(t *testing.T) {
 				k4Chunk(5103, k4Max, 'y'),
 				k4Chunk(5203, k4Max, 'w'),
 			},
-			far: 3, near: 1, resets: 0, chains: 0, want: 0,
+			far: 3, editNear: 1, resets: 0, chains: 0, want: 0, misses: 1,
 		},
 		{
 			// In phase, one byte later: Z ends at 5101 and 5201, the
@@ -81,15 +82,44 @@ func TestK4Count(t *testing.T) {
 				k4Chunk(5101, k4Max, 'Z'),
 				k4Chunk(5201, 50, 'q'),
 			},
-			far: 1, near: 1, resets: 0, chains: 0, want: 2,
+			far: 1, editNear: 1, resets: 0, chains: 0, want: 2, misses: 1,
+		},
+		{
+			// Within 2 × Max of the edit any number of chunks may be cut
+			// again.
+			name: "two unshared chunks inside the edit window",
+			edited: []carver.Chunk{
+				k4Chunk(0, 4150, 'a'),
+				k4Chunk(4150, 50, 'b'),
+				k4Chunk(4200, 800, 'A'),
+			},
+			far: 0, editNear: 2, resets: 0, chains: 0, want: 1,
+		},
+		{
+			// One chain excuses one run-end chunk; the second is counted too,
+			// over the bound the benchmark checks.
+			name: "two run-end chunks after one chain",
+			edited: []carver.Chunk{
+				k4Chunk(0, 4999, 'a'),
+				k4Chunk(4999, k4Max, 'Z'),
+				k4Chunk(5099, k4Max, 'Z'),
+				k4Chunk(5199, 30, 'r'),
+				k4Chunk(5229, 22, 's'),
+				k4Chunk(5251, 300, 'C'),
+			},
+			far: 0, editNear: 1, runNear: 2, resets: 2, chains: 1, want: 3, misses: 1,
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			k := k4Classify(k4Original, tc.edited)
-			if k.far != tc.far || k.near != tc.near || k.shared != tc.want {
-				t.Errorf("far %d, near %d, shared %d; want far %d, near %d, shared %d", k.far, k.near, k.shared, tc.far, tc.near, tc.want)
+			if k.far != tc.far || k.editNear != tc.editNear || k.runNear != tc.runNear || k.shared != tc.want {
+				t.Errorf("far %d, edit-near %d, run-near %d, shared %d; want %d, %d, %d, %d", k.far, k.editNear, k.runNear, k.shared, tc.far, tc.editNear, tc.runNear, tc.want)
+			}
+
+			if m := k.misses(); len(m) != tc.misses {
+				t.Errorf("K4 misses %q, want %d", m, tc.misses)
 			}
 
 			if k.resets != tc.resets || k.chains != tc.chains {

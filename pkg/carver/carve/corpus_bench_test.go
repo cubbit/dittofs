@@ -32,9 +32,9 @@ const (
 //
 //   - shared-frac, the fraction of the edited prefix's chunks whose hash the
 //     original prefix has;
-//   - far-unshared, near-unshared, anchor-resets and anchor-chains, as
-//     k4Count counts them; K4's target holds far-unshared at 0, and
-//     near-unshared at no more than 1 + anchor-chains;
+//   - far-unshared, edit-near, run-near, anchor-resets and anchor-chains, as
+//     k4Count counts them; K4's target holds far-unshared at 0 and run-near
+//     at no more than anchor-chains;
 //   - mean-B, the original prefix's mean chunk length;
 //   - at-max-frac, its chunks of exactly Max bytes, which K5's target holds
 //     at 0.01 on an entry not marked Repetitive;
@@ -131,7 +131,8 @@ func corpusRun(b *testing.B, s carver.Settings, repetitive bool, f *os.File, n i
 	}{
 		{"shared-frac", float64(k.shared) / float64(k.edited)},
 		{"far-unshared", float64(k.far)},
-		{"near-unshared", float64(k.near)},
+		{"edit-near", float64(k.editNear)},
+		{"run-near", float64(k.runNear)},
 		{"anchor-resets", float64(k.resets)},
 		{"anchor-chains", float64(k.chains)},
 		{"mean-B", float64(total) / float64(count)},
@@ -149,14 +150,7 @@ func corpusRun(b *testing.B, s carver.Settings, repetitive bool, f *os.File, n i
 		b.ReportMetric(f.v, f.name)
 	}
 
-	var missed []string
-	if k.far > 0 {
-		missed = append(missed, fmt.Sprintf("far-unshared %d: unshared chunks more than 2 × Max past the anchor, want 0 (RFC 2 §10.5 K4)", k.far))
-	}
-
-	if k.near > 1+k.chains {
-		missed = append(missed, fmt.Sprintf("near-unshared %d: want at most 1 + anchor-chains, %d (RFC 2 §10.5 K4)", k.near, 1+k.chains))
-	}
+	missed := k.misses()
 
 	if !repetitive && atMaxFrac > 0.01 {
 		missed = append(missed, fmt.Sprintf("at-max-frac %.4f on an entry with no repetitive regions, want at most 0.01 (RFC 2 §10.5 K5)", atMaxFrac))
@@ -178,24 +172,40 @@ func corpusRun(b *testing.B, s carver.Settings, repetitive bool, f *os.File, n i
 // k4Count classifies the edited prefix's chunks, in order, against the
 // original's chunk hashes and ends, for K4: one byte inserted at editAt.
 //
-// A chunk the original lacks is far when it starts more than 2 × Max past the
-// anchor, and near otherwise. The anchor starts at the edit and moves to the
+// A chunk the original lacks is edit-near when it starts within 2 × Max of the
+// edit, which K4 allows in any number; run-near when it starts past that but
+// within 2 × Max of the anchor; and far otherwise. The anchor starts at the
+// edit and moves to the
 // end of each chunk the edited prefix cuts at Max, that the original shares,
 // where the original has no boundary: a cut forced at Max is positional, so an
 // edit ahead of a repetitive run shifts the run's forced cuts while its Max
 // chunks still match, and the one chunk that ends the run is cut again, past
 // the run. A Max chunk the original lacks never moves the anchor, so a chain
 // of shifted cuts cannot excuse itself. Each run of consecutive moves is a
-// chain; near is bounded by the edit's own chunk and one run-end chunk per
-// chain.
+// chain, and each chain excuses at most the one chunk that ends its run, so
+// K4 holds run-near at no more than the chains.
 type k4Count struct {
 	hashes map[[32]byte]bool // the original's chunk hashes
 	ends   map[int64]bool    // the original's chunk ends
 	max    int
 	anchor int64
 
-	edited, shared, near, far, resets, chains int
-	moved                                     bool // the last chunk moved the anchor
+	edited, shared, editNear, runNear, far, resets, chains int
+	moved                                                  bool // the last chunk moved the anchor
+}
+
+// misses returns one line per K4 target the counts miss.
+func (k *k4Count) misses() []string {
+	var missed []string
+	if k.far > 0 {
+		missed = append(missed, fmt.Sprintf("far-unshared %d: unshared chunks more than 2 × Max past the anchor, want 0 (RFC 2 §10.5 K4)", k.far))
+	}
+
+	if k.runNear > k.chains {
+		missed = append(missed, fmt.Sprintf("run-near %d: unshared chunks past the edit's window excused by an anchor, want at most anchor-chains, %d (RFC 2 §10.5 K4)", k.runNear, k.chains))
+	}
+
+	return missed
 }
 
 func (k *k4Count) add(c carver.Chunk) {
@@ -205,10 +215,12 @@ func (k *k4Count) add(c carver.Chunk) {
 	switch {
 	case isShared:
 		k.shared++
-	case c.Offset-k.anchor > 2*int64(k.max):
-		k.far++
+	case c.Offset-editAt <= 2*int64(k.max):
+		k.editNear++
+	case c.Offset-k.anchor <= 2*int64(k.max):
+		k.runNear++
 	default:
-		k.near++
+		k.far++
 	}
 
 	// Past the edit, the edited prefix sits one byte later than the
