@@ -64,6 +64,19 @@ type limiter struct {
 	done []vfs.GraceRef // the instances the client's accepted completions ended
 }
 
+// Reclaimed reports whether the client has sent the global RECLAIM_COMPLETE of
+// its client ID and no renewal has shown a grace instance it owes since: until
+// then a non-reclaim request that takes state is NFS4ERR_GRACE (RFC 8881
+// section 18.51.3).
+//
+// ponytail: the mark is the node's own, in its limiter, so a client served by
+// another node must send its completion there too. Correct on one node, where
+// the mark and the client's sessions share it; read the completion from the
+// client record when the cluster serves one client's sessions on several nodes.
+func (sess *Session) Reclaimed() bool {
+	return sess.lim.accepted.Load()
+}
+
 // Claim is the renewal limiter: it reports whether the client of sess owes a
 // lease renewal now, and the status its last renewal kept, which a SEQUENCE
 // serves as its reply's flags. A call within the interval reads the reading

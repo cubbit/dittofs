@@ -47,6 +47,7 @@ var (
 
 	errTooManyOps       = errors.New("nfs4: more operations than the session's fore channel grants")
 	errRepTooBigToCache = errors.New("nfs4: a reply that does not fit the slot's cached size")
+	errReqTooBig        = errors.New("nfs4: a request past the session's fore channel size")
 )
 
 // The refusals the filehandle and name operations answer that no service
@@ -247,7 +248,9 @@ var movedOps = []uint32{
 // compoundErrors is NFSv4's table's error table, which answers a COMPOUND
 // refused whole, with no operation: its arguments not decoding GARBAGE_ARGS, a
 // procedure the table lacks PROC_UNAVAIL, a minor version not served
-// NFS4ERR_MINOR_VERS_MISMATCH, one past the compound cap
+// NFS4ERR_MINOR_VERS_MISMATCH, a first operation that may not begin a
+// COMPOUND of minor version 1 or above without a SEQUENCE
+// NFS4ERR_OP_NOT_IN_SESSION, one past the compound cap
 // NFS4ERR_TOO_MANY_OPS, and a reply past what it may be NFS4ERR_REP_TOO_BIG,
 // each of those two NFS4ERR_RESOURCE over NFSv4.0, which has neither;
 // ErrNotLast, ErrTooManyPending and ErrCancelled, which never reach NFS (it
@@ -260,6 +263,8 @@ func compoundErrors() *core.ErrorTable {
 		core.ErrorRow{Err: core.ErrDecode, Status: accept(wire.AcceptGarbageArgs)},
 		core.ErrorRow{Err: core.ErrNotSupported, Status: accept(wire.AcceptProcUnavail)},
 		core.ErrorRow{Err: core.ErrVersion, Status: core.Status(wire.NFS4ErrMinorVersMismatch)},
+		core.ErrorRow{Err: core.ErrNoSession, Status: core.Status(wire.NFS4ErrOpNotInSession)},
+		core.ErrorRow{Err: protocol.ErrNotOnlyOp, Status: core.Status(wire.NFS4ErrNotOnlyOp)},
 		core.ErrorRow{Err: core.ErrTooLong, Status: core.Status(wire.NFS4ErrTooManyOps)},
 		core.ErrorRow{
 			Err:      core.ErrTooLong,
@@ -445,6 +450,7 @@ func memberErrors() *core.ErrorTable {
 		},
 		core.ErrorRow{Err: errRepTooBigToCache, Status: core.Status(wire.NFS4ErrRepTooBigToCache)},
 		core.ErrorRow{Err: errTooManyOps, Status: core.Status(wire.NFS4ErrTooManyOps)},
+		core.ErrorRow{Err: errReqTooBig, Status: core.Status(wire.NFS4ErrReqTooBig)},
 		core.ErrorRow{Err: errBadBack, Status: core.Status(wire.NFS4ErrInval)},
 		core.ErrorRow{Err: errNoCallback, Status: core.Status(wire.NFS4ErrNoEnt)},
 		core.ErrorRow{Err: errNotOnlyOp, Status: core.Status(wire.NFS4ErrNotOnlyOp)},

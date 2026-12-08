@@ -519,15 +519,14 @@ func TestANewAdapterThatStoppedEndsARepeatAtANewerGen(t *testing.T) {
 	}
 }
 
-// A COMPOUND without a SEQUENCE whose first operation is not the ending
-// operation, as [CREATE_SESSION, X], is NFS4ERR_NOT_ONLY_OP for X: it is not
-// the COMPOUND's sole operation, even though nothing follows it (RFC 8881
-// sections 18.34.3, 18.37.3 and 18.50.3). CREATE_SESSION leads because it is
-// the one operation that may open a COMPOUND without a SEQUENCE and be
-// answered NFS4_OK beside others: EXCHANGE_ID there is NOT_ONLY_OP itself. Nothing is bound or ended and the
-// service sees no ending call. Catches a check that asks whether X is the last
-// operation and not whether it is the only one.
-func TestAnEndingOperationBehindAnotherIsNotOnlyOp(t *testing.T) {
+// An ending operation that is not the COMPOUND's sole operation is
+// NFS4ERR_NOT_ONLY_OP for it, even where it leads: BIND_CONN_TO_SESSION,
+// DESTROY_SESSION and DESTROY_CLIENTID must each be alone when no SEQUENCE
+// precedes them (RFC 8881 sections 18.34.3, 18.37.3 and 18.50.3). Nothing is
+// bound or ended and the service sees no ending call. Catches a check that
+// asks whether the operation is last and not whether it is the only one: each
+// here is followed by a GETFH it never reaches.
+func TestAnEndingOperationThatIsNotSoleIsNotOnlyOp(t *testing.T) {
 	const statusNotOnlyOp = 10081 // NFS4ERR_NOT_ONLY_OP
 
 	for _, tc := range []struct {
@@ -572,14 +571,14 @@ func TestAnEndingOperationBehindAnotherIsNotOnlyOp(t *testing.T) {
 
 			mem.Reset()
 
-			// The next CREATE_SESSION of the client, a second session, then X.
-			call := createSessionCall(plainUID, cl, seq+1)
-			head := len(words(0, 1, 1, opCreateSession))
-			call.Args = append(words(0, 1, 2, opCreateSession), call.Args[head:]...)
-			call.Args = append(call.Args, words(tc.code)...)
-			call.Args = append(call.Args, tc.args(sess)...)
+			// The ending operation, then a GETFH it never reaches.
+			call := nfsclient.Call{
+				Prog: progNFS, Vers: 4, Proc: procCompound, Cred: nfsclient.AuthSys(plainUID, plainUID),
+			}
+			call.Args = append(words(0, 1, 2, tc.code), tc.args(sess)...)
+			call.Args = append(call.Args, words(codeGetFH)...)
 
-			wantCompound(t, "[CREATE_SESSION, "+tc.name+"]", owner, call, statusNotOnlyOp, 2)
+			wantCompound(t, "["+tc.name+", GETFH]", owner, call, statusNotOnlyOp, 1)
 
 			if _, ok := reg.Get(sess.ID); !ok {
 				t.Error("the registry lost the session")

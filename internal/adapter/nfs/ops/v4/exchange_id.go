@@ -133,6 +133,17 @@ const argFlags = 0x00000103 | 0x00070000 | flagUpdConfirmedRecA
 // confirms under.
 const minorOne = 1
 
+// initialSequence is the csa_sequence the first CREATE_SESSION of a client
+// carries, and the eir_sequenceid EXCHANGE_ID answers (RFC 8881 section
+// 18.36.3).
+//
+// decision: the sequence ID is one, not a value drawn: RFC 8881 leaves it the
+// server's, and clients and conformance suites assume the first
+// CREATE_SESSION carries one, as Linux and Ganesha answer. The confirm
+// verifier beside it stays random. Overturned by a client that relies on
+// another first sequence ID.
+const initialSequence uint32 = 1
+
 // bootOf is the Boot a client's verifier stands for under minor version
 // minor: the first eight bytes of the SHA-256 of the verifier and the minor
 // version's byte.
@@ -181,7 +192,7 @@ func (h *Handlers) ExchangeID(
 		return exchangeIDRes{}, fmt.Errorf("draw a confirm: %w", err)
 	}
 
-	seq := protocol.SequenceOf(confirm) - 1
+	seq := initialSequence - 1
 	rec := wire.ClientRec{
 		Kind: wire.ClientRecKindNFS4,
 		NFS4: wire.ClientRecNFS4{
@@ -297,7 +308,7 @@ func (h *Handlers) propose(
 		return exchangeIDRes{}, err
 	}
 
-	return h.reply(uint64(proposal.Client), protocol.SequenceOf(confirm), flagUseNonPNFS, a), nil
+	return h.reply(uint64(proposal.Client), initialSequence, flagUseNonPNFS, a), nil
 }
 
 // confirmed answers an owner the service confirmed already, from its record:

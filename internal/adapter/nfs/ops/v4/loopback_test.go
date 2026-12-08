@@ -177,6 +177,30 @@ type loopCompound struct {
 	codes    []uint32
 	ops      resources.Buf
 	uid, gid uint32
+	sess     *loopSession // set: SEQUENCE opens the COMPOUND, its result dropped
+}
+
+// loopSession is a session over a loopback node and the sequence ID its next
+// COMPOUND names on slot 0.
+type loopSession struct {
+	id  [16]byte
+	seq uint32
+}
+
+// next answers the sequence ID the session's next COMPOUND on slot 0 names.
+func (s *loopSession) next() uint32 {
+	s.seq++
+
+	return s.seq
+}
+
+// sessioned opens c with a SEQUENCE of s, as a session's client sends it; its
+// result is decoded and dropped, so the test's own results read as they would
+// without it.
+func (c *loopCompound) sessioned(s *loopSession) *loopCompound {
+	c.sess = s
+
+	return c
 }
 
 func newLoopCompound(t *testing.T, minor uint32) *loopCompound {
@@ -215,15 +239,81 @@ func (c *loopCompound) raw(code uint32, args []byte) *loopCompound {
 // administrator's unless as named others.
 func (c *loopCompound) call() nfsclient.Call {
 	c.t.Helper()
+	count := uint32(len(c.codes))
+	if c.sess != nil {
+		count++
+	}
 	var b resources.Buf
-	if err := (&compoundArgs{Minor: c.minor, Count: uint32(len(c.codes))}).EncodeWire(c.minor, &b); err != nil {
+	if err := (&compoundArgs{Minor: c.minor, Count: count}).EncodeWire(c.minor, &b); err != nil {
 		c.t.Fatal(err)
+	}
+	ops := c.ops.B
+	if c.sess != nil {
+		var sb resources.Buf
+		if err := (&argop{Op: opSequence}).EncodeWire(c.minor, &sb); err != nil {
+			c.t.Fatal(err)
+		}
+		if err := (&sequenceArgs{SessionID: c.sess.id, SequenceID: c.sess.next()}).EncodeWire(c.minor, &sb); err != nil {
+			c.t.Fatal(err)
+		}
+		ops = append(sb.B, ops...)
 	}
 	return nfsclient.Call{
 		Prog: wire.ProgNFS, Vers: wire.VersNFS4, Proc: wire.ProcCompound,
 		Cred: nfsclient.AuthSys(c.uid, c.gid),
-		Args: append(b.B, c.ops.B...),
+		Args: append(b.B, ops...),
 	}
+}
+
+// loopSend sends one COMPOUND of minor version 1 holding ops over cl and
+// answers its parsed reply.
+func loopSend(t *testing.T, cl *nfsclient.Client, ops ...[]byte) reply {
+	t.Helper()
+
+	body := words(0, 1, uint32(len(ops)))
+	for _, op := range ops {
+		body = append(body, op...)
+	}
+
+	rep, err := cl.Do(loopWithin(t), nfsclient.Call{
+		Prog: wire.ProgNFS, Vers: wire.VersNFS4, Proc: wire.ProcCompound,
+		Cred: nfsclient.AuthSys(adminUID, adminUID), Args: body,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return parseReply(t, rep.Body)
+}
+
+// newLoopSession proposes and confirms a client over cl's connection and
+// answers its session, of the fore channel fore.
+func newLoopSession(t *testing.T, cl *nfsclient.Client, fore []byte) *loopSession {
+	t.Helper()
+
+	got := loopSend(t, cl, append(words(opExchangeID), args("loop", verifier2, 0, spNone())...))
+	if got.status != statusOK {
+		t.Fatalf("EXCHANGE_ID is %d, want %d", got.status, statusOK)
+	}
+
+	member := got.raw[got.off:]
+	a := ask{
+		client: uint64(clientID(member)),
+		seq:    field(member, offSeq),
+		fore:   fore,
+		back:   chanArgs(4096, 4096, 0, 2, 1),
+		sec:    [][]byte{secNone()},
+	}
+
+	got = loopSend(t, cl, append(words(opCreateSession), a.bytes()...))
+	if got.status != statusOK {
+		t.Fatalf("CREATE_SESSION is %d, want %d", got.status, statusOK)
+	}
+
+	s := new(loopSession)
+	copy(s.id[:], got.raw[got.off+offSession:])
+
+	return s
 }
 
 // loopResult is one member's result as the client decodes it: its operation
@@ -272,7 +362,20 @@ func (c *loopCompound) decode(rep nfsclient.Reply) loopReply {
 	var head compoundHead
 	off := c.read(&head, b, 0)
 	r := loopReply{status: head.Status, size: wire.AcceptedLen + len(b)}
-	for range head.Count {
+	count := head.Count
+	if c.sess != nil && count > 0 {
+		var rh resultHead
+		off = c.read(&rh, b, off)
+		if rh.Op != opSequence {
+			c.t.Fatalf("the COMPOUND's first result is operation %d, want SEQUENCE, %d", rh.Op, opSequence)
+		}
+		if rh.Status == statusOK {
+			var ok sequenceResOk
+			off = c.read(&ok, b, off)
+		}
+		count--
+	}
+	for range count {
 		var rh resultHead
 		off = c.read(&rh, b, off)
 		res := loopResult{op: rh.Op, status: rh.Status}
@@ -307,6 +410,8 @@ func (c *loopCompound) decode(rep nfsclient.Reply) loopReply {
 				off = c.read(&renameResOk{}, b, off)
 			case codeReadDir:
 				off = c.read(&readdirResOk{}, b, off)
+			case codeListXattrs:
+				off = c.read(&listxattrsResOk{}, b, off)
 			case opSequence:
 				off = c.read(&sequenceResOk{}, b, off)
 			case codeSecInfoNoName:
@@ -596,11 +701,15 @@ func TestLoopbackAGetattrIsBoundedByWhatItAsks(t *testing.T) {
 // attribute, named_attr among them and false, never sec_label, and from
 // NFSv4.1 fs_charset_cap is CONTAINS_NON_UTF8 under posix and
 // ALLOWS_ONLY_UTF8 under windows (RFC 21 sections 7.3, 8.1 and 8.2). An
-// NFSv4.1 or NFSv4.2 COMPOUND is sent with no SEQUENCE, which no row asks
-// for yet.
+// NFSv4.1 or NFSv4.2 COMPOUND is opened by a SEQUENCE, as one outside a
+// session is refused.
 func TestLoopbackEveryRequiredAttributeIsSupported(t *testing.T) {
 	b := adaptertest.Budgets()
-	adaptertest.CheckLeaks(t, b)
+	// The nodes' sessions charge the connection budget while they live, so the
+	// check holds every other one.
+	held := *b
+	held.Connection = nil
+	adaptertest.CheckLeaks(t, &held)
 	for _, rule := range []struct {
 		name    string
 		mem     func(*testing.T) *memory.Service
@@ -608,11 +717,15 @@ func TestLoopbackEveryRequiredAttributeIsSupported(t *testing.T) {
 	}{{"posix", memory.New, capNonUTF8}, {"windows", memory.NewCaseInsensitive, capOnlyUTF8}} {
 		n := serveLoop(t, b, rule.mem(t), Table)
 		cl := n.dial(t)
+		sess := newLoopSession(t, cl, fore(1<<20, 8192, 8))
 		for minor := range uint32(lastMinor + 1) {
-			res := newLoopCompound(t, minor).op(codePutRootFH).op(codeLookup, &lookupArgs{Name: []byte("data")}).
-				op(codeGetAttr, askFor(bitSupportedAttrs, bitNamedAttr, bitFSCharsetCap)).
+			c := newLoopCompound(t, minor).op(codePutRootFH).op(codeLookup, &lookupArgs{Name: []byte("data")})
+			if minor >= from41.First {
+				c.sessioned(sess)
+			}
+			res := c.op(codeGetAttr, askFor(bitSupportedAttrs, bitNamedAttr, bitFSCharsetCap)).
 				run(cl, fmt.Sprintf("%s, minor %d", rule.name, minor))
-			got := res[2].attrs
+			got := res[len(res)-1].attrs
 			for _, a := range required(minor) {
 				if !inMask(got.SupportedAttrs[:], a) {
 					t.Errorf("%s, minor %d: supported_attrs %x lacks REQUIRED attribute %d", rule.name, minor, got.SupportedAttrs, a)

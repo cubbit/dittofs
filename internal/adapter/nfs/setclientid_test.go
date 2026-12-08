@@ -148,6 +148,29 @@ func TestNFSv40ClientOperationsOverTheWire(t *testing.T) {
 		t.Fatalf("RENEW answered %x, want NFS4_OK", got)
 	}
 
+	// The same three operations after a SEQUENCE are NFS4ERR_NOTSUPP, not
+	// NFS4ERR_OP_ILLEGAL: NFSv4.2 keeps their codes as must-not-implement
+	// (RFC 8881 section 8.8; RFC 21 section 11.5).
+	sc := client(t, srv.Addrs()[adapter.Socket{Service: "nfs", Network: "tcp"}][0])
+	rep, err := sc.Do(within(t), exchangeIDCall(t, plainUID))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cl := binary.BigEndian.Uint64(rep.Body[replyClientID:])
+	seq := binary.BigEndian.Uint32(rep.Body[replySeqID:])
+
+	if rep, err = sc.Do(within(t), createSessionCall(plainUID, cl, seq)); err != nil {
+		t.Fatal(err)
+	}
+
+	sess, ok := h.Sessions.Get(protocol.SessionID(rep.Body[replySession : replySession+sessionIDLen]))
+	if !ok {
+		t.Fatal("the node holds no session of the CREATE_SESSION answered")
+	}
+
+	t.Cleanup(func() { h.Sessions.EndClient(sess.Client) })
+
 	for _, c := range []struct {
 		op   uint32
 		args []byte
@@ -157,7 +180,20 @@ func TestNFSv40ClientOperationsOverTheWire(t *testing.T) {
 		{opRenew, id},
 	} {
 		for _, minor := range []uint32{1, 2} {
-			if st := binary.BigEndian.Uint32(do(minor, c.op, c.args)[replyStatus:]); st != statusNotSupp {
+			call := sessionCall(sess, seq, 0, false, c.op)
+			call.Cred = nfsclient.AuthSys(plainUID, plainUID)
+			call.Args = append(call.Args, c.args...)
+
+			rep, err := sc.Do(within(t), call)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			seq++
+
+			// The COMPOUND's head, SEQUENCE's result, then the member's own.
+			const memberStatus = 3*wire.XDRUnit + 2*wire.XDRUnit + sessionIDLen + 5*wire.XDRUnit + wire.XDRUnit
+			if st := binary.BigEndian.Uint32(rep.Body[memberStatus:]); st != statusNotSupp {
 				t.Errorf("operation %d at minor version %d answered %d, want NOTSUPP", c.op, minor, st)
 			}
 		}

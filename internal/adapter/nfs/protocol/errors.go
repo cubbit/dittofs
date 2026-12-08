@@ -1,10 +1,17 @@
 package protocol
 
 import (
+	"errors"
+
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
+
+// ErrNotOnlyOp is a COMPOUND whose first operation, one that may begin a
+// COMPOUND alone, shares it with another operation: NFS4ERR_NOT_ONLY_OP
+// (RFC 8881 sections 18.35.4 and 18.36.4).
+var ErrNotOnlyOp = errors.New("nfs4: a first operation that must be alone")
 
 // ErrorTable is a program's error table at fault: a procedure its table lacks
 // answered PROC_UNAVAIL, arguments that do not decode GARBAGE_ARGS, a

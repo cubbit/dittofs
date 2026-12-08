@@ -154,6 +154,7 @@ const (
 	NFS4ErrConnNotBound      uint32 = 10055 // NFS4ERR_CONN_NOT_BOUND_TO_SESSION
 	NFS4ErrSeqMisordered     uint32 = 10063 // NFS4ERR_SEQ_MISORDERED
 	NFS4ErrSequencePos       uint32 = 10064 // NFS4ERR_SEQUENCE_POS
+	NFS4ErrReqTooBig         uint32 = 10065 // NFS4ERR_REQ_TOO_BIG
 	NFS4ErrRepTooBig         uint32 = 10066 // NFS4ERR_REP_TOO_BIG
 	NFS4ErrRepTooBigToCache  uint32 = 10067 // NFS4ERR_REP_TOO_BIG_TO_CACHE
 	NFS4ErrRetryUncachedRep  uint32 = 10068 // NFS4ERR_RETRY_UNCACHED_REP

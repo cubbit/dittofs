@@ -1,5 +1,5 @@
-# An NFSv4.1 COMPOUND counting one operation, code 3 ACCESS, which needs the current
-# filehandle, asking every NFSv4.0 bit (RFC 8881 sections 16.2 and 18.1).
+# An NFSv4.0 COMPOUND counting one operation, code 3 ACCESS, which needs the current
+# filehandle, asking every NFSv4.0 bit (RFC 7530 sections 15.2 and 16.3).
 00000030  # xid
 00000000  # CALL
 00000002  # RPC version 2
@@ -9,7 +9,7 @@
 00000000 00000000  # credential: AUTH_NONE, no body
 00000000 00000000  # verifier: AUTH_NONE, no body
 00000005 61626364 65000000  # tag "abcde", 5 bytes and its padding
-00000001  # minor version 1
+00000000  # minor version 0
 00000001  # one operation
 00000003  # OP_ACCESS
 0000001f  # ACCESS4args: READ, LOOKUP, MODIFY, EXTEND and DELETE

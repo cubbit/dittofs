@@ -63,7 +63,7 @@ var (
 )
 
 // counter is a source of confirms the test can foresee: the bytes 1, 2, 3 and
-// on, so the first confirm is 0102030405060708 and its low half 0x05060708.
+// on, so the first confirm is 0102030405060708.
 type counter struct {
 	next byte
 }
@@ -339,9 +339,9 @@ func TestExchangeIDNewOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if rec.NFS4.SessionSeq != 0x05060707 {
+	if rec.NFS4.SessionSeq != 0 {
 		t.Errorf(
-			"the held record's session sequence is %#x, want the sequence ID less one, 0x05060707",
+			"the held record's session sequence is %#x, want the first sequence less one, 0",
 			rec.NFS4.SessionSeq,
 		)
 	}
@@ -431,8 +431,8 @@ func TestExchangeIDNewVerifier(t *testing.T) {
 		t.Errorf("the flags are %#x, want %#x", field(got, offFlags), flagsNonPNFS)
 	}
 
-	if field(got, offSeq) != 0x05060708 {
-		t.Errorf("the sequence ID is %#x, want 0x05060708", field(got, offSeq))
+	if field(got, offSeq) != 1 {
+		t.Errorf("the sequence ID is %#x, want the first CREATE_SESSION's 1", field(got, offSeq))
 	}
 
 	rec, err := rn.Mem.Record(t.Context(), rn.Mem.Admin(), id)
