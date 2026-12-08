@@ -261,15 +261,15 @@ E5). §10.1's "no crash test, no soak and no concurrency test" describes the des
   streams share, one or two, are cut again. One that starts
   within 2 × `Max` of the edit is `edit-near`, any number of which K4 allows; one past that but
   within 2 × `Max` of the anchor is `run-near`, any number of which K4 allows;
-  any other is `far-unshared`, which K4 holds at 0; a moved anchor never excuses a chunk the
-  original lacks, so a chain of shifted cuts cannot excuse itself; `mean-B`; `at-max-frac`, which K5's target holds
+  any other is `far-unshared`, which K4 holds at 0; a `Max` chunk the original lacks never moves the
+  anchor, so a chain of shifted cuts cannot excuse itself; `mean-B`; `at-max-frac`, which K5's target holds
   at 0.01 on an entry not marked `Repetitive`; and the histogram as `lt-half-frac`,
   `lt-target-frac`, `lt-double-frac` and `lt-max-frac`, the chunks in `[Min, T/2)`, `[T/2, T)`,
   `[T, 2T)` and `[2T, Max)`. The keyed table is left out: no K4 or K5 row asks for it, §9's keyed
-  boundaries row is E3's per-change check. A run cuts each of the five entries' first 1 GiB twice,
-  original and edited, at seven `Target`s, about 70 GiB through `Cut`, after hashing each whole
-  entry once; it measured 85 s on an AMD EPYC 7543 and 87 s on an Apple M1 Max, and the cell's
-  timeouts are sized from that. Prior
+  boundaries row is E3's per-change check. A run cuts each of the five entries up to its first 1 GiB
+  (the video is about 263 MiB) twice, original and edited, at seven `Target`s, about 60 GiB
+  through `Cut`, after hashing each whole entry once, about 7 GiB; the cell's timeouts are sized
+  from the measured runs that `test/suites.yaml`'s decision at the `corpus` option names. Prior
   art: Go's `testing.B.ReportMetric` (checked, the standard library). Applied by T7.2.
 
 - **D5, arm64 gates the checks and records the speeds.** The `arm64` option runs the carver's tests
