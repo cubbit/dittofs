@@ -310,6 +310,39 @@ func TestModelOverwritesMatchTheFilesystem(t *testing.T) {
 	}
 }
 
+// A write whose bytes the model keeps, overwritten in its middle, still
+// checks back from them: the overwrite splits it and both pieces keep their
+// bytes.
+func TestModelWriteDataSurvivesOverwrite(t *testing.T) {
+	ctx := t.Context()
+	d, m := Dir(t.TempDir()), NewModel()
+	f, err := d.Create(ctx, "f")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Create("f")
+	whole := make([]byte, 4<<10)
+	wholeFill := Fill{Kind: FillRandom, Seed: 7}
+	wholeFill.Bytes(whole, 0)
+	if err := f.WriteAt(ctx, whole, 0); err != nil {
+		t.Fatal(err)
+	}
+	m.WriteData("f", 0, whole, wholeFill)
+	middle := make([]byte, 1<<10)
+	middleFill := Fill{Kind: FillRandom, Seed: 9}
+	middleFill.Bytes(middle, 0)
+	if err := f.WriteAt(ctx, middle, 1<<10); err != nil {
+		t.Fatal(err)
+	}
+	m.WriteData("f", 1<<10, middle, middleFill)
+	if err := f.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := Check(ctx, d, m); err != nil {
+		t.Fatalf("Check after a write over the middle of a kept one: %v", err)
+	}
+}
+
 // A fill's bytes depend only on their distance from the write's start, so a
 // write's tail made on its own equals the same bytes of the whole write.
 func TestFillBytesAreOffsetStable(t *testing.T) {

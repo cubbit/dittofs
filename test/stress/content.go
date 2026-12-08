@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"sync"
 )
 
 // large streams LargeFiles files front to back in writes of LargeWrite
@@ -28,6 +29,57 @@ func large(ctx context.Context, e *env) error {
 	return nil
 }
 
+// prefillSeed fixes the fill of each made buffer, so the same seed replays
+// the same bytes.
+const prefillSeed = 1
+
+// prefill is one fill kind's bytes, made once before a run is timed, with the
+// fill that made them.
+type prefill struct {
+	fill  Fill
+	bytes []byte
+}
+
+// prefillCache holds the made buffers per write size, so a process makes
+// each kind's bytes once however many runs write them.
+var (
+	prefillMu    sync.Mutex
+	prefillCache = map[int][fillKinds]prefill{}
+)
+
+// makePrefill makes the large scenario's write bytes once, before the run is
+// timed: one buffer per fill kind, of the run's largest write, each made with
+// its kind at a fixed seed. A write copies the buffer of a seeded kind, so
+// every write of one kind holds the same bytes, and the model records them.
+func (e *env) makePrefill() {
+	prefillMu.Lock()
+	defer prefillMu.Unlock()
+	made, ok := prefillCache[e.scale.LargeWrite]
+	if !ok {
+		for k := range made {
+			f := Fill{Kind: FillKind(k), Seed: prefillSeed + uint64(k)}
+			b := make([]byte, e.scale.LargeWrite)
+			f.Bytes(b, 0)
+			made[k] = prefill{fill: f, bytes: b}
+		}
+		prefillCache[e.scale.LargeWrite] = made
+	}
+	e.prefill = made
+}
+
+// writePrefill writes n bytes of a seeded fill kind from its made buffer to
+// f, the file at p, at off, and records them with their fill.
+func (e *env) writePrefill(ctx context.Context, f File, p string, off int64, n int) error {
+	pf := &e.prefill[e.rng.IntN(len(e.prefill))]
+	buf := pf.bytes[:n]
+	if err := f.WriteAt(ctx, buf, off); err != nil {
+		return fmt.Errorf("write %s, %d bytes at offset %d: %w", p, n, off, err)
+	}
+	e.model.WriteData(p, off, buf, pf.fill)
+
+	return nil
+}
+
 func (e *env) stream(ctx context.Context, d Driver, p string, size int64) (err error) {
 	f, err := e.create(ctx, d, p)
 	if err != nil {
@@ -38,7 +90,7 @@ func (e *env) stream(ctx context.Context, d Driver, p string, size int64) (err e
 	syncIn := 1 + e.rng.IntN(e.scale.MaxSyncEvery)
 	for off := int64(0); off < size; {
 		n := int(min(int64(e.scale.LargeWrite), size-off))
-		if err := e.write(ctx, f, p, off, n); err != nil {
+		if err := e.writePrefill(ctx, f, p, off, n); err != nil {
 			return err
 		}
 		off += int64(n)
