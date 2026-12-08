@@ -113,9 +113,8 @@ func (r *checkRig) takeAsked() map[entity.NamespaceID]int {
 }
 
 func newCheckRig(t *testing.T, records KeyRecords) *checkRig {
-	r := &checkRig{records: records, buckets: newBuckets(), clock: sim.NewTestClock(time.Unix(0, 0)), store: uuid.New(), leaks: newLeakWatch(t)}
-	r.leaks.objects(r.buckets)
-	return r
+	b := newBuckets()
+	return &checkRig{records: records, buckets: b, clock: sim.NewTestClock(time.Unix(0, 0)), store: uuid.New(), leaks: newLeakWatch(t, b)}
 }
 
 // openWith is New of cfg over r, its custody wrapped in an onCue that cue,
@@ -171,14 +170,16 @@ func (r *checkRig) create(t *testing.T, p *Provider, ns entity.NamespaceID, encr
 			t.Fatalf("AddNamespace: %v", err)
 		}
 	}
-	if err := p.CreateKeys(context.Background(), ns, encrypts); err != nil {
+	if err := r.leaks.err(p.CreateKeys(context.Background(), ns, encrypts)); err != nil {
 		t.Fatalf("CreateKeys of namespace %s: %v", ns, err)
 	}
+	r.leaks.harvest()
 }
 
 // running is a provider's Run, stepped period by period on the rig's clock.
 type running struct {
 	t       *testing.T
+	leaks   *leakWatch
 	clock   *sim.TestClock
 	waiting chan struct{}
 	cancel  context.CancelFunc
@@ -190,7 +191,7 @@ type running struct {
 func (r *checkRig) run(t *testing.T, p *Provider) *running {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	g := &running{t: t, clock: r.clock, waiting: make(chan struct{}), cancel: cancel, done: make(chan error, 1)}
+	g := &running{t: t, leaks: r.leaks, clock: r.clock, waiting: make(chan struct{}), cancel: cancel, done: make(chan error, 1)}
 	p.onWaiting(func() {
 		select {
 		case g.waiting <- struct{}{}:
@@ -216,9 +217,11 @@ func (g *running) await() {
 	}
 }
 
-// period moves the clock one check period and waits for its check to end.
+// period harvests the watch's secrets, which the period's check may destroy,
+// moves the clock one check period and waits for its check to end.
 func (g *running) period() {
 	g.t.Helper()
+	g.leaks.harvest()
 	g.clock.Advance(checkPeriod)
 	g.await()
 }
@@ -247,7 +250,7 @@ func pinErr(t *testing.T, p *Provider, ns entity.NamespaceID) error {
 		a.Release()
 		return nil
 	}
-	searchSecrets(t, secretsOf(p), map[string]string{"Pin's error": errText(err)})
+	searchSecrets(t, secretsOf(context.Background(), p).secrets, map[string]string{"Pin's error": errText(err)})
 	return err
 }
 
@@ -427,7 +430,7 @@ func TestRotationNeededAtOpenAndEachPeriod(t *testing.T) {
 		t.Fatalf("rotations reported at the open on B = %x, want B %x once", got, b.id)
 	}
 	g := r.run(t, p)
-	if err := p.RotateMasterKey(ctx); !errors.Is(err, keys.ErrNotEscrowed) {
+	if err := r.leaks.err(p.RotateMasterKey(ctx)); !errors.Is(err, keys.ErrNotEscrowed) {
 		t.Fatalf("RotateMasterKey under the unescrowed B = %v, want ErrNotEscrowed", err)
 	}
 	g.period()
@@ -438,7 +441,7 @@ func TestRotationNeededAtOpenAndEachPeriod(t *testing.T) {
 	if err := p.Reconfigure(ctx, configOf(b, []masterKey{a}, a.pass, b.pass)); err != nil {
 		t.Fatalf("Reconfigure with B's pass: %v", err)
 	}
-	if err := p.RotateMasterKey(ctx); err != nil {
+	if err := r.leaks.err(p.RotateMasterKey(ctx)); err != nil {
 		t.Fatalf("RotateMasterKey: %v", err)
 	}
 	g.period()
@@ -469,7 +472,7 @@ func TestNewReadsTheMasterKeys(t *testing.T) {
 		t.Errorf("New with the state read of A unanswered = %v, want the read's error", err)
 	}
 	p, _ := r.open(t, configOf(a, nil, a.pass), func(c *onCue) { c.failPrimary(errNoAnswer) })
-	if got := p.Status().MasterKeysUnavailable; !sameIDs(got, a.id) {
+	if got := r.leaks.status(p).MasterKeysUnavailable; !sameIDs(got, a.id) {
 		t.Errorf("Status().MasterKeysUnavailable after New's primary read failed = %x, want A %x alone", got, a.id)
 	}
 }
@@ -528,7 +531,7 @@ func TestAnUnreadMasterKeyIsNamedInStatus(t *testing.T) {
 	if err := pinErr(t, p, ns); !isOnly(err, keys.ErrMaterialUnavailable) {
 		t.Fatalf("control: Pin with B's state read unanswered = %v, want ErrMaterialUnavailable", err)
 	}
-	if got := p.Status().MasterKeysUnavailable; !sameIDs(got, b.id) {
+	if got := r.leaks.status(p).MasterKeysUnavailable; !sameIDs(got, b.id) {
 		t.Errorf("Status().MasterKeysUnavailable with B's state read unanswered = %x, want B %x", got, b.id)
 	}
 
@@ -537,7 +540,7 @@ func TestAnUnreadMasterKeyIsNamedInStatus(t *testing.T) {
 	if err := pinErr(t, p, ns); err != nil {
 		t.Errorf("Pin after a period read B active = %v, want nil", err)
 	}
-	if got := p.Status().MasterKeysUnavailable; len(got) != 0 {
+	if got := r.leaks.status(p).MasterKeysUnavailable; len(got) != 0 {
 		t.Errorf("Status().MasterKeysUnavailable after a period read B active = %x, want none", got)
 	}
 }
@@ -570,13 +573,13 @@ func TestAFailedPrimaryReadChangesNothing(t *testing.T) {
 		if perr := pinErr(t, p, ns); perr != nil {
 			t.Errorf("period %d, primary read failing with %v: Pin = %v, want it pinned", i+1, err, perr)
 		}
-		if got := p.Status().MasterKeysUnavailable; !sameIDs(got, b.id) {
+		if got := r.leaks.status(p).MasterKeysUnavailable; !sameIDs(got, b.id) {
 			t.Errorf("period %d, primary read failing with %v: Status().MasterKeysUnavailable = %x, want B %x", i+1, err, got, b.id)
 		}
 	}
 	cue.failPrimary(nil)
 	g.period()
-	if got := p.Status().MasterKeysUnavailable; len(got) != 0 {
+	if got := r.leaks.status(p).MasterKeysUnavailable; len(got) != 0 {
 		t.Errorf("Status().MasterKeysUnavailable after the primary read answered again = %x, want none", got)
 	}
 }
@@ -597,7 +600,7 @@ func TestAStateRefusalReachesPin(t *testing.T) {
 	ns := entity.NewNamespaceID()
 	r.create(t, p, ns, true)
 	data := keys.MaterialID{Namespace: ns, Kind: keys.KindDataKey, ID: idOf(t, r.records, ns, keys.KindDataKey)}
-	if _, err := p.Get(ctx, data); err != nil {
+	if _, err := r.leaks.key(p.Get(ctx, data)); err != nil {
 		t.Fatalf("control: Get of the data key: %v", err)
 	}
 	g := r.run(t, p)
@@ -617,7 +620,7 @@ func TestAStateRefusalReachesPin(t *testing.T) {
 		if step.pin == nil && err != nil || step.pin != nil && !isOnly(err, step.pin) {
 			t.Errorf("period %d, state answering %v: Pin = %v, want %v", i+1, step.answer, err, step.pin)
 		}
-		if _, err := p.Get(ctx, data); err != nil {
+		if _, err := r.leaks.key(p.Get(ctx, data)); err != nil {
 			t.Errorf("period %d, state answering %v: Get of the cached data key = %v, want it served", i+1, step.answer, err)
 		}
 	}
@@ -704,7 +707,7 @@ func TestADestroyedMasterKeyMarksItsRecords(t *testing.T) {
 		if err := pinErr(t, d.p, ns); !isOnly(err, keys.ErrMaterialDestroyed) {
 			t.Errorf("Pin of namespace %s after the marking = %v, want ErrMaterialDestroyed", ns, err)
 		}
-		if _, err := d.p.Get(ctx, d.dataKey(ns)); !isOnly(err, keys.ErrMaterialDestroyed) {
+		if _, err := d.leaks.key(d.p.Get(ctx, d.dataKey(ns))); !isOnly(err, keys.ErrMaterialDestroyed) {
 			t.Errorf("Get of the data key of namespace %s after the marking = %v, want ErrMaterialDestroyed", ns, err)
 		}
 	}
@@ -712,10 +715,10 @@ func TestADestroyedMasterKeyMarksItsRecords(t *testing.T) {
 	if got, want := named(ids), d.wantNotice(); !slices.Equal(got, want) {
 		t.Errorf("notice after the marking = %+v, want each data and chunking key once: %+v", got, want)
 	}
-	if got := d.p.Status().MasterKeysDestroyed; !sameIDs(got, d.a.id) {
+	if got := d.leaks.status(d.p).MasterKeysDestroyed; !sameIDs(got, d.a.id) {
 		t.Errorf("Status().MasterKeysDestroyed = %x, want A %x", got, d.a.id)
 	}
-	if got := d.p.Status().MasterKeysUnavailable; len(got) != 0 {
+	if got := d.leaks.status(d.p).MasterKeysUnavailable; len(got) != 0 {
 		t.Errorf("Status().MasterKeysUnavailable after the marking = %x, want none", got)
 	}
 
@@ -783,7 +786,7 @@ func TestADestroyedPrimaryIsMarkedOnce(t *testing.T) {
 	if ids, _ := destroyedSince(t, p, cursor); len(ids) != 0 {
 		t.Errorf("notice after the period that read the primary destroyed again = %+v, want nothing named again", ids)
 	}
-	if got := p.Status().MasterKeysDestroyed; !sameIDs(got, a.id) {
+	if got := r.leaks.status(p).MasterKeysDestroyed; !sameIDs(got, a.id) {
 		t.Errorf("Status().MasterKeysDestroyed after the next period = %x, want A %x once", got, a.id)
 	}
 }
@@ -829,7 +832,7 @@ func TestASecondDestroyKeepsTheFirstReported(t *testing.T) {
 
 	cue.answer(a.id, keys.ErrMaterialDestroyed)
 	g.period()
-	if _, err := p.Get(ctx, first); !isOnly(err, keys.ErrMaterialDestroyed) {
+	if _, err := r.leaks.key(p.Get(ctx, first)); !isOnly(err, keys.ErrMaterialDestroyed) {
 		t.Fatalf("control: Get of A's data key after its marking = %v, want ErrMaterialDestroyed", err)
 	}
 
@@ -841,7 +844,7 @@ func TestASecondDestroyKeepsTheFirstReported(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("the second marking never reached its namespace")
 	}
-	if _, err := p.Get(ctx, first); !isOnly(err, keys.ErrMaterialDestroyed) {
+	if _, err := r.leaks.key(p.Get(ctx, first)); !isOnly(err, keys.ErrMaterialDestroyed) {
 		t.Errorf("Get of A's data key during C's marking = %v, want ErrMaterialDestroyed", err)
 	}
 	if err := pinErr(t, p, underA); !isOnly(err, keys.ErrMaterialDestroyed) {
@@ -852,7 +855,7 @@ func TestASecondDestroyKeepsTheFirstReported(t *testing.T) {
 	}
 	close(view.resume)
 	g.await()
-	if _, err := p.Get(ctx, second); !isOnly(err, keys.ErrMaterialDestroyed) {
+	if _, err := r.leaks.key(p.Get(ctx, second)); !isOnly(err, keys.ErrMaterialDestroyed) {
 		t.Errorf("Get of C's data key after its marking = %v, want ErrMaterialDestroyed", err)
 	}
 }
@@ -874,7 +877,7 @@ func TestADestroyIsNotHeldByItsBucket(t *testing.T) {
 
 	d.cue.answer(d.a.id, keys.ErrMaterialDestroyed)
 	g.period()
-	if _, err := d.p.Get(ctx, d.dataKey(d.nss[2])); !isOnly(err, keys.ErrMaterialDestroyed) {
+	if _, err := d.leaks.key(d.p.Get(ctx, d.dataKey(d.nss[2]))); !isOnly(err, keys.ErrMaterialDestroyed) {
 		t.Errorf("Get of the data key with its bucket refusing puts = %v, want ErrMaterialDestroyed at the period", err)
 	}
 	if err := pinErr(t, d.p, d.nss[2]); !isOnly(err, keys.ErrMaterialDestroyed) {
@@ -886,7 +889,7 @@ func TestADestroyIsNotHeldByItsBucket(t *testing.T) {
 
 	d.cue.answer(d.b.id, fmt.Errorf("injected: master key is Deactivated: %w", keys.ErrMaterialUnavailable))
 	g.period()
-	if got := d.p.Status().MasterKeysUnavailable; !sameIDs(got, d.b.id) {
+	if got := d.leaks.status(d.p).MasterKeysUnavailable; !sameIDs(got, d.b.id) {
 		t.Errorf("Status().MasterKeysUnavailable at the next period = %x, want B %x read", got, d.b.id)
 	}
 }
@@ -942,7 +945,7 @@ func TestACutMarkingIsResumedAtOpen(t *testing.T) {
 		if err := pinErr(t, p, ns); !isOnly(err, keys.ErrMaterialUnavailable) {
 			t.Errorf("Pin of namespace %s with the marking cut = %v, want ErrMaterialUnavailable", ns, err)
 		}
-		if _, err := p.Get(ctx, keys.MaterialID{Namespace: ns, Kind: keys.KindDataKey, ID: dataKeyID(before[ns])}); errors.Is(err, keys.ErrMaterialDestroyed) {
+		if _, err := r.leaks.key(p.Get(ctx, keys.MaterialID{Namespace: ns, Kind: keys.KindDataKey, ID: dataKeyID(before[ns])})); errors.Is(err, keys.ErrMaterialDestroyed) {
 			t.Errorf("Get of the data key of namespace %s with the marking cut = %v, want no destroyed answer", ns, err)
 		}
 	}
@@ -950,7 +953,7 @@ func TestACutMarkingIsResumedAtOpen(t *testing.T) {
 		t.Fatal("control: the first namespace holds no mark, want its marking committed before the second's failed")
 	}
 	firstData := keys.MaterialID{Namespace: nss[0], Kind: keys.KindDataKey, ID: dataKeyID(before[nss[0]])}
-	if _, err := p.Get(ctx, firstData); !isOnly(err, keys.ErrMaterialUnavailable) {
+	if _, err := r.leaks.key(p.Get(ctx, firstData)); !isOnly(err, keys.ErrMaterialUnavailable) {
 		t.Errorf("Get of the first namespace's marked data key with the marking cut = %v, want ErrMaterialUnavailable", err)
 	}
 	// An Open lists the destroyed records it loads in the notice, but not
@@ -961,7 +964,7 @@ func TestACutMarkingIsResumedAtOpen(t *testing.T) {
 	if ids, _ := destroyedSince(t, p, 0); len(ids) != 0 {
 		t.Errorf("notice after an Open with the marking cut = %+v, want nothing", ids)
 	}
-	if got := p.Status().MasterKeysDestroyed; len(got) != 0 {
+	if got := r.leaks.status(p).MasterKeysDestroyed; len(got) != 0 {
 		t.Errorf("Status().MasterKeysDestroyed with the marking cut = %x, want none", got)
 	}
 
@@ -972,7 +975,7 @@ func TestACutMarkingIsResumedAtOpen(t *testing.T) {
 		if err := pinErr(t, fresh, ns); !isOnly(err, keys.ErrMaterialDestroyed) {
 			t.Errorf("Pin of namespace %s after the fresh provider's open = %v, want ErrMaterialDestroyed", ns, err)
 		}
-		if _, err := fresh.Get(ctx, keys.MaterialID{Namespace: ns, Kind: keys.KindDataKey, ID: dataKeyID(before[ns])}); !isOnly(err, keys.ErrMaterialDestroyed) {
+		if _, err := r.leaks.key(fresh.Get(ctx, keys.MaterialID{Namespace: ns, Kind: keys.KindDataKey, ID: dataKeyID(before[ns])})); !isOnly(err, keys.ErrMaterialDestroyed) {
 			t.Errorf("Get of the data key of namespace %s after the fresh provider's open = %v, want ErrMaterialDestroyed", ns, err)
 		}
 	}
@@ -994,7 +997,7 @@ func TestACutMarkingIsResumedAtOpen(t *testing.T) {
 			t.Errorf("namespace %s: records rewritten by the open of a provider finding the key still destroyed", ns)
 		}
 	}
-	if got := third.Status().MasterKeysDestroyed; !sameIDs(got, a.id) {
+	if got := r.leaks.status(third).MasterKeysDestroyed; !sameIDs(got, a.id) {
 		t.Errorf("Status().MasterKeysDestroyed of a provider opened after the marking = %x, want A %x", got, a.id)
 	}
 }
@@ -1035,7 +1038,7 @@ func TestACutMarkingOfANonEncryptingNamespaceResumesAtThePeriod(t *testing.T) {
 	db.SetFault(fault)
 	p, _ := r.open(t, configOf(b, []masterKey{a}, a.pass, b.pass), func(c *onCue) { c.answer(a.id, keys.ErrMaterialDestroyed) })
 	db.SetFault(nil)
-	if got := p.Status().MasterKeysDestroyed; len(got) != 0 {
+	if got := r.leaks.status(p).MasterKeysDestroyed; len(got) != 0 {
 		t.Fatalf("control: Status().MasterKeysDestroyed with the marking at open failed = %x, want none", got)
 	}
 	if got := loadRows(t, r.records, ns); !sameRows(got, before) {
@@ -1045,7 +1048,7 @@ func TestACutMarkingOfANonEncryptingNamespaceResumesAtThePeriod(t *testing.T) {
 	g := r.run(t, p)
 	g.period()
 	checkMarks(t, r.records, ns, a.id, before)
-	if got := p.Status().MasterKeysDestroyed; !sameIDs(got, a.id) {
+	if got := r.leaks.status(p).MasterKeysDestroyed; !sameIDs(got, a.id) {
 		t.Errorf("Status().MasterKeysDestroyed after the next period = %x, want A %x", got, a.id)
 	}
 }
@@ -1079,7 +1082,7 @@ func TestConcurrentReadsAcrossTheCheck(t *testing.T) {
 				if i%2 == 0 {
 					_, err = d.p.Current(ctx, ns, keys.KindDataKey)
 				} else {
-					_, err = d.p.Get(ctx, d.dataKey(ns))
+					_, err = d.leaks.key(d.p.Get(ctx, d.dataKey(ns)))
 				}
 				if err != nil && !errors.Is(err, keys.ErrMaterialUnavailable) && !errors.Is(err, keys.ErrMaterialDestroyed) {
 					mu.Lock()
@@ -1098,7 +1101,7 @@ func TestConcurrentReadsAcrossTheCheck(t *testing.T) {
 		t.Errorf("a read across the check = %v, want a key or a material error", err)
 	}
 	for _, ns := range d.nss {
-		if _, err := d.p.Get(ctx, d.dataKey(ns)); !isOnly(err, keys.ErrMaterialDestroyed) {
+		if _, err := d.leaks.key(d.p.Get(ctx, d.dataKey(ns))); !isOnly(err, keys.ErrMaterialDestroyed) {
 			t.Errorf("Get of the data key of namespace %s after the marking = %v, want ErrMaterialDestroyed", ns, err)
 		}
 	}
@@ -1117,7 +1120,7 @@ func TestTheOpenWalkShutsTheEscrowGate(t *testing.T) {
 
 	ctx := context.Background()
 	a := newMasterKey(t)
-	foreign := newRotation(keystest.NewRecords()).provider(t, configOf(newMasterKey(t), nil))
+	foreign := newRotation(t, keystest.NewRecords()).provider(t, configOf(newMasterKey(t), nil))
 	for _, tc := range []struct {
 		name   string
 		row    func(p *Provider, ns entity.NamespaceID) []Row
@@ -1184,7 +1187,7 @@ func TestAnUnownedMasterKeyIsReportedNotRead(t *testing.T) {
 	if got := loadRows(t, r.records, ns); !sameRows(got, before) {
 		t.Error("records under a master key no held file holds were rewritten")
 	}
-	st := p.Status()
+	st := r.leaks.status(p)
 	if !sameIDs(st.MasterKeysUnavailable, c.id) {
 		t.Errorf("Status().MasterKeysUnavailable = %x, want the unowned C %x", st.MasterKeysUnavailable, c.id)
 	}
@@ -1233,7 +1236,7 @@ func TestDestroyedIsFinalForAMarking(t *testing.T) {
 	cue.answer(a.id, keys.ErrMaterialDestroyed)
 	g.period()
 	db.SetFault(nil)
-	if got := p.Status().MasterKeysDestroyed; len(got) != 0 {
+	if got := r.leaks.status(p).MasterKeysDestroyed; len(got) != 0 {
 		t.Fatalf("control: Status().MasterKeysDestroyed with the marking cut = %x, want none", got)
 	}
 
@@ -1245,7 +1248,7 @@ func TestDestroyedIsFinalForAMarking(t *testing.T) {
 			t.Errorf("Pin of namespace %s after the marking completed = %v, want ErrMaterialDestroyed", ns, err)
 		}
 	}
-	st := p.Status()
+	st := r.leaks.status(p)
 	if !sameIDs(st.MasterKeysDestroyed, a.id) {
 		t.Errorf("Status().MasterKeysDestroyed after the key read not found = %x, want A %x", st.MasterKeysDestroyed, a.id)
 	}

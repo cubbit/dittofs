@@ -132,17 +132,15 @@ type writerFixture struct {
 	cfg     Config
 	records KeyRecords
 	buckets *buckets
+	leaks   *leakWatch // searches what the fixture's providers wrote when the test ends
 }
 
 func newWriterFixture(t *testing.T, records KeyRecords, deps Deps) writerFixture {
 	t.Helper()
 	f := writerFixture{cfg: escrowedConfig(t), records: records, buckets: newBuckets()}
 	deps.Records, deps.KeysObjects = records, f.buckets.objects
-	w := newLeakWatch(t)
-	w.objects(f.buckets)
-	if deps.Logger == nil {
-		deps.Logger = w.log
-	}
+	f.leaks = newLeakWatch(t, f.buckets)
+	deps.Logger = f.leaks.logger(deps.Logger)
 	if deps.Rand == nil {
 		deps.Rand = rand.Reader
 	}
@@ -151,7 +149,7 @@ func newWriterFixture(t *testing.T, records KeyRecords, deps Deps) writerFixture
 		t.Fatalf("New: %v", err)
 	}
 	f.p = p
-	w.watch(p)
+	f.leaks.watch(p)
 	return f
 }
 

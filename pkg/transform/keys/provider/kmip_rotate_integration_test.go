@@ -5,6 +5,7 @@ package provider
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/gemalto/kmip-go/kmip14"
@@ -20,27 +21,13 @@ import (
 // Badger in memory and the keys objects an in-memory remote store. Every
 // provider a row opens logs to its rig's leak watch, which searches the log,
 // each error, each Status and each keys object put for every key the
-// provider held and for the harness's client key when the row ends.
+// provider's records hold and for its client key when the row ends.
 
-// kmipRig is a check rig over the metadata store on Badger, its leak watch
-// also searching for the harness's client key.
-func kmipRig(t *testing.T, l live) *checkRig {
+// kmipRig is a check rig over the metadata store on Badger.
+func kmipRig(t *testing.T) *checkRig {
 	t.Helper()
 	records, _ := store(t)
-	r := newCheckRig(t, records)
-	r.leaks.secrets["the harness's client key"] = l.clientKey
-	return r
-}
-
-// masterKeyIDs is the master key ID each wrapped record of ns names, by its
-// kind and ID.
-func masterKeyIDs(t *testing.T, records KeyRecords, ns entity.NamespaceID) map[string]string {
-	t.Helper()
-	out := make(map[string]string)
-	for name, id := range wrappedUnder(t, records, ns) {
-		out[name] = string(id)
-	}
-	return out
+	return newCheckRig(t, records)
 }
 
 // everyUnder fails t unless every wrapped record of each of nss names want,
@@ -50,12 +37,12 @@ func (r *checkRig) everyUnder(t *testing.T, cfg Config, want string, nss ...enti
 	ctx := context.Background()
 	fresh, _ := r.open(t, cfg, nil)
 	for _, ns := range nss {
-		ids := masterKeyIDs(t, r.records, ns)
+		ids := wrappedUnder(t, r.records, ns)
 		if len(ids) == 0 {
 			t.Errorf("namespace %s holds no wrapped record", ns)
 		}
 		for name, id := range ids {
-			if id != want {
+			if string(id) != want {
 				t.Errorf("namespace %s: %s wrapped under %q, want %q", ns, name, id, want)
 			}
 		}
@@ -76,7 +63,7 @@ func TestKMIPRetargetedNameIsRotatedWithNothingWritten(t *testing.T) {
 	ctx := context.Background()
 	name := keyName(t)
 	first := l.newKey(t, name)
-	r := kmipRig(t, l)
+	r := kmipRig(t)
 	cfg := Config{KMIP: l.config(name)}
 	p, _ := r.open(t, cfg, nil)
 	nss := []entity.NamespaceID{entity.NewNamespaceID(), entity.NewNamespaceID()}
@@ -115,19 +102,29 @@ func TestKMIPRetargetedNameIsRotatedWithNothingWritten(t *testing.T) {
 }
 
 // A second key added under the Name: for two periods the primary-version
-// read fails, nothing is reported or re-wrapped, and Status names the key
-// last read as unavailable. A re-wrap on an ambiguous answer, or one period's
-// condition lost at the next, fails here.
+// read fails and is logged naming the Name, nothing is reported,
+// RotateMasterKey is refused as unavailable and re-wraps nothing, and Status
+// names the key last read as unavailable, where before it named none. A
+// re-wrap on an ambiguous answer, or one period's condition lost at the
+// next, fails here.
 func TestKMIPAmbiguousNameRewrapsNothing(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	l := liveKMIP(t)
+	ctx := context.Background()
 	name := keyName(t)
 	first := l.newKey(t, name)
-	r := kmipRig(t, l)
+	r := kmipRig(t)
 	p, _ := r.open(t, Config{KMIP: l.config(name)}, nil)
 	ns := entity.NewNamespaceID()
 	r.create(t, p, ns, true)
 	g := r.run(t, p)
+	g.period()
+	if got := r.leaks.status(p).MasterKeysUnavailable; len(got) != 0 {
+		t.Fatalf("Status().MasterKeysUnavailable with one key under the Name = %q, want none", got)
+	}
+	if strings.Contains(r.leaks.text.String(), name) {
+		t.Fatalf("the log names %q before the Name was ambiguous", name)
+	}
 	before := loadRows(t, r.records, ns)
 
 	l.newKey(t, name)
@@ -137,18 +134,19 @@ func TestKMIPAmbiguousNameRewrapsNothing(t *testing.T) {
 		if got := r.takeRotations(); len(got) != 0 {
 			t.Errorf("period %d: rotations reported on an ambiguous Name = %q, want none", period, got)
 		}
-		if got := loadRows(t, r.records, ns); !slices.EqualFunc(got, before, sameRow) {
+		if err := r.leaks.err(p.RotateMasterKey(ctx)); !isOnly(err, tkeys.ErrMaterialUnavailable) {
+			t.Errorf("period %d: RotateMasterKey on an ambiguous Name = %v, want ErrMaterialUnavailable alone", period, err)
+		}
+		if got := loadRows(t, r.records, ns); !sameRows(got, before) {
 			t.Errorf("period %d: namespace %s's records changed on an ambiguous Name", period, ns)
 		}
-		if got := p.Status().MasterKeysUnavailable; len(got) != 1 || string(got[0]) != want {
+		if got := r.leaks.status(p).MasterKeysUnavailable; len(got) != 1 || string(got[0]) != want {
 			t.Errorf("period %d: Status().MasterKeysUnavailable = %q, want [%q]", period, got, want)
 		}
 	}
-}
-
-// sameRow reports whether two rows are the same record.
-func sameRow(a, b Row) bool {
-	return a.Kind == b.Kind && a.ID == b.ID && a.State == b.State && string(a.Record) == string(b.Record)
+	if !strings.Contains(r.leaks.text.String(), name) {
+		t.Errorf("the log does not name %q after two periods of an ambiguous read", name)
+	}
 }
 
 // The master key's state as the server holds it, read at each period: an
@@ -190,7 +188,7 @@ func TestKMIPKeyStateReachesPin(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			name := keyName(t)
 			uid := l.newKey(t, name)
-			r := kmipRig(t, l)
+			r := kmipRig(t)
 			p, _ := r.open(t, Config{KMIP: l.config(name)}, nil)
 			ns := entity.NewNamespaceID()
 			r.create(t, p, ns, true)
@@ -217,7 +215,7 @@ func TestKMIPKeyStateReachesPin(t *testing.T) {
 			if _, err := p.Get(ctx, data); err != nil {
 				t.Errorf("Get of the cached data key under a key %s = %v, want it served", tc.name, r.leaks.err(err))
 			}
-			st := p.Status()
+			st := r.leaks.status(p)
 			if got := slices.ContainsFunc(st.MasterKeysUnavailable, func(b []byte) bool { return string(b) == id }); got == tc.active {
 				t.Errorf("Status().MasterKeysUnavailable = %q under a key %s; want %q named: %v", st.MasterKeysUnavailable, tc.name, id, !tc.active)
 			}

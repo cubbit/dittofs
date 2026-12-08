@@ -58,23 +58,23 @@ type rotation struct {
 	records KeyRecords
 	buckets *buckets
 	store   [16]byte
+	leaks   *leakWatch // searches what every provider of r wrote when the test ends
 }
 
-func newRotation(records KeyRecords) rotation {
-	return rotation{records: records, buckets: newBuckets(), store: uuid.New()}
+func newRotation(t *testing.T, records KeyRecords) rotation {
+	b := newBuckets()
+	return rotation{records: records, buckets: b, store: uuid.New(), leaks: newLeakWatch(t, b)}
 }
 
 // provider is a provider of cfg over r, whose log, Status and keys objects
 // are searched for its secrets when t ends.
 func (r rotation) provider(t *testing.T, cfg Config) *Provider {
 	t.Helper()
-	leaks := newLeakWatch(t)
-	leaks.objects(r.buckets)
-	p, err := New(context.Background(), cfg, Deps{Records: r.records, Rand: rand.Reader, KeysObjects: r.buckets.objects, Store: r.store, Logger: leaks.log})
+	p, err := New(context.Background(), cfg, Deps{Records: r.records, Rand: rand.Reader, KeysObjects: r.buckets.objects, Store: r.store, Logger: r.leaks.log})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	leaks.watch(p)
+	r.leaks.watch(p)
 	return p
 }
 
@@ -133,7 +133,7 @@ func TestRotateMasterKeyRewrapsEveryRecord(t *testing.T) {
 
 	ctx := context.Background()
 	records := keystest.NewRecords()
-	r := newRotation(records)
+	r := newRotation(t, records)
 	a, b := newMasterKey(t), newMasterKey(t)
 	p := r.provider(t, configOf(a, nil, a.pass))
 	enc1, enc2, plain, other := entity.NewNamespaceID(), entity.NewNamespaceID(), entity.NewNamespaceID(), entity.NewNamespaceID()
@@ -162,7 +162,7 @@ func TestRotateMasterKeyRewrapsEveryRecord(t *testing.T) {
 	for _, ns := range []entity.NamespaceID{enc1, enc2} {
 		currentIDs(t, p, ns, encryptingKinds) // still served under A, retired
 	}
-	if err := p.RotateMasterKey(ctx); err != nil {
+	if err := r.leaks.err(p.RotateMasterKey(ctx)); err != nil {
 		t.Fatalf("RotateMasterKey: %v", err)
 	}
 
@@ -189,7 +189,7 @@ func TestRotateMasterKeyRewrapsEveryRecord(t *testing.T) {
 	// A second run finds nothing stale, so it opens no namespace's keys
 	// objects; the pass-through records each namespace whose store it opens.
 	var opened []entity.NamespaceID
-	again, err := New(ctx, configOf(b, []masterKey{a}, a.pass, b.pass), Deps{Records: records, Rand: rand.Reader, Store: r.store,
+	again, err := New(ctx, configOf(b, []masterKey{a}, a.pass, b.pass), Deps{Logger: r.leaks.log, Records: records, Rand: rand.Reader, Store: r.store,
 		KeysObjects: func(ctx context.Context, ns entity.NamespaceID) (ControlStore, error) {
 			opened = append(opened, ns)
 			return r.buckets.objects(ctx, ns)
@@ -197,7 +197,8 @@ func TestRotateMasterKeyRewrapsEveryRecord(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	if err := again.RotateMasterKey(ctx); err != nil {
+	r.leaks.watch(again)
+	if err := r.leaks.err(again.RotateMasterKey(ctx)); err != nil {
 		t.Fatalf("RotateMasterKey run again: %v", err)
 	}
 	if len(opened) != 0 {
@@ -243,7 +244,7 @@ func TestARestartedRewrapCountsOnce(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			records := keystest.NewRecords()
-			r := newRotation(records)
+			r := newRotation(t, records)
 			a, b := newMasterKey(t), newMasterKey(t)
 			ns := entity.NewNamespaceID()
 			underA := r.provider(t, configOf(a, nil, a.pass))
@@ -263,7 +264,7 @@ func TestARestartedRewrapCountsOnce(t *testing.T) {
 				})
 			})
 			before := wrapCount(t, records, b.fp[:])
-			if err := p.RotateMasterKey(ctx); err != nil {
+			if err := r.leaks.err(p.RotateMasterKey(ctx)); err != nil {
 				t.Fatalf("RotateMasterKey: %v", err)
 			}
 			if secondErr != nil {
@@ -290,7 +291,7 @@ func TestRotateMasterKeyLeavesAnotherConfigurationsRecords(t *testing.T) {
 
 	ctx := context.Background()
 	records := keystest.NewRecords()
-	r := newRotation(records)
+	r := newRotation(t, records)
 	a, b, c := newMasterKey(t), newMasterKey(t), newMasterKey(t)
 	ns, orphan := entity.NewNamespaceID(), entity.NewNamespaceID()
 	create(t, r.provider(t, configOf(a, nil, a.pass)), records, ns, r.store, true)
@@ -301,11 +302,12 @@ func TestRotateMasterKeyLeavesAnotherConfigurationsRecords(t *testing.T) {
 	before := loadRows(t, records, orphan)
 
 	var log bytes.Buffer
-	rotator, err := New(ctx, configOf(b, []masterKey{a}, a.pass, b.pass), Deps{Records: records, Rand: rand.Reader, KeysObjects: r.buckets.objects, Store: r.store, Logger: slog.New(slog.NewTextHandler(&log, nil))})
+	rotator, err := New(ctx, configOf(b, []masterKey{a}, a.pass, b.pass), Deps{Records: records, Rand: rand.Reader, KeysObjects: r.buckets.objects, Store: r.store, Logger: r.leaks.logger(slog.New(slog.NewTextHandler(&log, nil)))})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	if err := rotator.RotateMasterKey(ctx); err != nil {
+	r.leaks.watch(rotator)
+	if err := r.leaks.err(rotator.RotateMasterKey(ctx)); err != nil {
 		t.Fatalf("RotateMasterKey with an orphan namespace under C = %v, want nil", err)
 	}
 	if after := loadRows(t, records, orphan); !sameRows(after, before) {
@@ -328,7 +330,7 @@ func TestARotationThroughReconfigure(t *testing.T) {
 
 	ctx := context.Background()
 	records := keystest.NewRecords()
-	r := newRotation(records)
+	r := newRotation(t, records)
 	a, b := newMasterKey(t), newMasterKey(t)
 	p := r.provider(t, configOf(a, nil, a.pass))
 	first, second, third := entity.NewNamespaceID(), entity.NewNamespaceID(), entity.NewNamespaceID()
@@ -348,7 +350,7 @@ func TestARotationThroughReconfigure(t *testing.T) {
 	if err := p.Reconfigure(ctx, configOf(b, []masterKey{a}, a.pass)); err != nil {
 		t.Fatalf("Reconfigure making B current without its pass: %v", err)
 	}
-	if err := p.RotateMasterKey(ctx); !isNotEscrowed(p, err) {
+	if err := r.leaks.err(p.RotateMasterKey(ctx)); !isNotEscrowed(p, err) {
 		t.Fatalf("RotateMasterKey without B's pass = %v, want ErrNotEscrowed naming B", err)
 	}
 	allUnder(t, records, a.id, first)
@@ -358,7 +360,7 @@ func TestARotationThroughReconfigure(t *testing.T) {
 	}
 	create(t, p, records, second, r.store, true)
 	allUnder(t, records, b.id, second)
-	if err := p.RotateMasterKey(ctx); err != nil {
+	if err := r.leaks.err(p.RotateMasterKey(ctx)); err != nil {
 		t.Fatalf("RotateMasterKey with B's pass: %v", err)
 	}
 	allUnder(t, records, b.id, first, second)
@@ -382,13 +384,14 @@ func TestReconfigureRefusesAKeySetThatStrandsRecords(t *testing.T) {
 
 	ctx := context.Background()
 	records := keystest.NewRecords()
-	r := newRotation(records)
+	r := newRotation(t, records)
 	a, b, storageKey := newMasterKey(t), newMasterKey(t), newMasterKey(t)
-	p, err := New(ctx, configOf(a, nil, a.pass), Deps{Records: records, Rand: rand.Reader, KeysObjects: r.buckets.objects, Store: r.store,
+	p, err := New(ctx, configOf(a, nil, a.pass), Deps{Logger: r.leaks.log, Records: records, Rand: rand.Reader, KeysObjects: r.buckets.objects, Store: r.store,
 		StorageKeys: []StorageKey{{ID: uuid.UUID(storageKey.id).String()}}})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	r.leaks.watch(p)
 	ns := entity.NewNamespaceID()
 	create(t, p, records, ns, r.store, true)
 	missing := masterKey{path: t.TempDir() + "/absent.key"}
@@ -428,7 +431,7 @@ func TestRotateMasterKeyEscrowGate(t *testing.T) {
 	ctx := context.Background()
 	for _, encrypts := range []bool{true, false} {
 		records := keystest.NewRecords()
-		r := newRotation(records)
+		r := newRotation(t, records)
 		a, b := newMasterKey(t), newMasterKey(t)
 		ns := entity.NewNamespaceID()
 		create(t, r.provider(t, configOf(a, nil, a.pass)), records, ns, r.store, encrypts)
@@ -442,7 +445,7 @@ func TestRotateMasterKeyEscrowGate(t *testing.T) {
 		}
 
 		p := r.provider(t, configOf(b, []masterKey{a}, a.pass))
-		err := p.RotateMasterKey(ctx)
+		err := r.leaks.err(p.RotateMasterKey(ctx))
 		if encrypts {
 			if !isNotEscrowed(p, err) {
 				t.Errorf("RotateMasterKey under an unescrowed B with an encrypting namespace = %v, want ErrNotEscrowed naming B", err)
@@ -450,7 +453,7 @@ func TestRotateMasterKeyEscrowGate(t *testing.T) {
 			if after := loadRows(t, records, ns); !sameRows(after, before) {
 				t.Errorf("records after the refused rotation = %s, want them unchanged", rowNames(after))
 			}
-			if err := p.CreateKeys(ctx, entity.NewNamespaceID(), false); !isNotEscrowed(p, err) {
+			if err := r.leaks.err(p.CreateKeys(ctx, entity.NewNamespaceID(), false)); !isNotEscrowed(p, err) {
 				t.Errorf("CreateKeys of a non-encrypting namespace after the refused rotation = %v, want ErrNotEscrowed naming B", err)
 			}
 			continue
@@ -473,7 +476,7 @@ func TestAnUnescrowedKeyFileWrapsNothingWhileANamespaceEncrypts(t *testing.T) {
 	ctx := context.Background()
 	for _, encrypts := range []bool{true, false} {
 		records := keystest.NewRecords()
-		r := newRotation(records)
+		r := newRotation(t, records)
 		a, b := newMasterKey(t), newMasterKey(t)
 		p := r.provider(t, configOf(a, nil, a.pass))
 		create(t, p, records, entity.NewNamespaceID(), r.store, encrypts)
@@ -481,7 +484,7 @@ func TestAnUnescrowedKeyFileWrapsNothingWhileANamespaceEncrypts(t *testing.T) {
 			t.Fatalf("Reconfigure to an unescrowed B: %v", err)
 		}
 
-		plainErr := p.CreateKeys(ctx, entity.NewNamespaceID(), false)
+		plainErr := r.leaks.err(p.CreateKeys(ctx, entity.NewNamespaceID(), false))
 		_, _, salvageErr := p.WrapSalvageKey(ctx, []byte("export"))
 		count := wrapCount(t, records, b.fp[:])
 		if encrypts {
@@ -524,7 +527,7 @@ func TestARotationCutShortIsFinished(t *testing.T) {
 	if err != nil {
 		t.Fatalf("metadata.Open: %v", err)
 	}
-	r := newRotation(s.KeyRecords())
+	r := newRotation(t, s.KeyRecords())
 	a, b := newMasterKey(t), newMasterKey(t)
 	p := r.provider(t, configOf(a, nil, a.pass))
 	nss := make([]entity.NamespaceID, n)
@@ -533,7 +536,7 @@ func TestARotationCutShortIsFinished(t *testing.T) {
 		if _, err := s.ControlPlane().PutNamespace(ctx, entity.Namespace{ID: nss[i], Store: r.store}, 0); err != nil {
 			t.Fatalf("PutNamespace: %v", err)
 		}
-		if err := p.CreateKeys(ctx, nss[i], true); err != nil {
+		if err := r.leaks.err(p.CreateKeys(ctx, nss[i], true)); err != nil {
 			t.Fatalf("CreateKeys of namespace %d: %v", i, err)
 		}
 	}
@@ -547,7 +550,7 @@ func TestARotationCutShortIsFinished(t *testing.T) {
 	views := r
 	views.records = &cancelAfterCommit{KeyRecords: r.records, cancel: cancel, after: 1000}
 	first := views.provider(t, cfg)
-	if err := first.RotateMasterKey(cut); !errors.Is(err, context.Canceled) {
+	if err := r.leaks.err(first.RotateMasterKey(cut)); !errors.Is(err, context.Canceled) {
 		t.Fatalf("RotateMasterKey cut short at its 1,000th commit = %v, want context.Canceled", err)
 	}
 	if err := inner.Close(); err != nil {
@@ -612,7 +615,7 @@ func TestARewrapUnderAKeyThatDoesNotOpenChangesNothing(t *testing.T) {
 
 	ctx := context.Background()
 	records := keystest.NewRecords()
-	r := newRotation(records)
+	r := newRotation(t, records)
 	a, b := newMasterKey(t), newMasterKey(t)
 	p := r.provider(t, configOf(a, []masterKey{b}, a.pass))
 	ns := entity.NewNamespaceID()
@@ -627,7 +630,7 @@ func TestARewrapUnderAKeyThatDoesNotOpenChangesNothing(t *testing.T) {
 	before := loadRows(t, records, ns)
 	p.setCustody(opensUnder{custody: p.custody, mk: b.id})
 
-	if err := p.RotateMasterKey(ctx); !errors.Is(err, keys.ErrMaterialUnavailable) {
+	if err := r.leaks.err(p.RotateMasterKey(ctx)); !errors.Is(err, keys.ErrMaterialUnavailable) {
 		t.Errorf("RotateMasterKey onto a key whose wraps do not open = %v, want ErrMaterialUnavailable", err)
 	}
 	if after := loadRows(t, records, ns); !sameRows(after, before) {
@@ -647,7 +650,7 @@ func TestAWrapRacingADropIsNotCommitted(t *testing.T) {
 
 	ctx := context.Background()
 	records := &faultyLoad{Records: keystest.NewRecords()}
-	r := newRotation(records)
+	r := newRotation(t, records)
 	a, b := newMasterKey(t), newMasterKey(t)
 	create(t, r.provider(t, configOf(b, nil, b.pass)), records.Records, entity.NewNamespaceID(), r.store, true)
 
@@ -663,7 +666,7 @@ func TestAWrapRacingADropIsNotCommitted(t *testing.T) {
 	// Not listed: the walk reaches it only once its records commit.
 	ns := entity.NewNamespaceID()
 	created := make(chan error, 1)
-	go func() { created <- p.CreateKeys(ctx, ns, true) }()
+	go func() { created <- r.leaks.err(p.CreateKeys(ctx, ns, true)) }()
 	select {
 	case <-parked:
 	case <-time.After(30 * time.Second):
@@ -718,7 +721,7 @@ func TestARotationStopsWhenItsPassIsWithdrawn(t *testing.T) {
 
 	ctx := context.Background()
 	records := keystest.NewRecords()
-	r := newRotation(records)
+	r := newRotation(t, records)
 	a, b := newMasterKey(t), newMasterKey(t)
 	nss := []entity.NamespaceID{entity.NewNamespaceID(), entity.NewNamespaceID()}
 	for _, ns := range nss {
@@ -731,7 +734,7 @@ func TestARotationStopsWhenItsPassIsWithdrawn(t *testing.T) {
 	p.pauseAfterPut(func() {
 		once.Do(func() { withdrawn = p.Reconfigure(ctx, configOf(b, []masterKey{a}, a.pass)) })
 	})
-	err := p.RotateMasterKey(ctx)
+	err := r.leaks.err(p.RotateMasterKey(ctx))
 	if !isNotEscrowed(p, err) || !strings.Contains(err.Error(), "rotation stopped before namespace") {
 		t.Errorf("RotateMasterKey with B's pass withdrawn during it = %v, want ErrNotEscrowed naming B, as a stop before a namespace", err)
 	}
@@ -764,7 +767,7 @@ func TestARotationStopsWhenItsKeyIsReplaced(t *testing.T) {
 
 	ctx := context.Background()
 	records := keystest.NewRecords()
-	r := newRotation(records)
+	r := newRotation(t, records)
 	a, b, c := newMasterKey(t), newMasterKey(t), newMasterKey(t)
 	nss := []entity.NamespaceID{entity.NewNamespaceID(), entity.NewNamespaceID()}
 	for _, ns := range nss {
@@ -777,7 +780,7 @@ func TestARotationStopsWhenItsKeyIsReplaced(t *testing.T) {
 	p.pauseAfterPut(func() {
 		once.Do(func() { replaced = p.Reconfigure(ctx, configOf(c, []masterKey{a, b}, a.pass, c.pass)) })
 	})
-	err := p.RotateMasterKey(ctx)
+	err := r.leaks.err(p.RotateMasterKey(ctx))
 	if !errors.Is(err, errRotationKeyChanged) || !strings.Contains(err.Error(), "rotation stopped before namespace") {
 		t.Errorf("RotateMasterKey with B replaced by C during it = %v, want errRotationKeyChanged, as a stop before a namespace", err)
 	}
@@ -810,7 +813,7 @@ func TestARotationStopsWhenItsKeyIsReplacedWithoutEncryption(t *testing.T) {
 
 	ctx := context.Background()
 	records := keystest.NewRecords()
-	r := newRotation(records)
+	r := newRotation(t, records)
 	a, b, c := newMasterKey(t), newMasterKey(t), newMasterKey(t)
 	nss := []entity.NamespaceID{entity.NewNamespaceID(), entity.NewNamespaceID()}
 	for _, ns := range nss {
@@ -823,7 +826,7 @@ func TestARotationStopsWhenItsKeyIsReplacedWithoutEncryption(t *testing.T) {
 	p.pauseAfterPut(func() {
 		once.Do(func() { replaced = p.Reconfigure(ctx, configOf(c, []masterKey{a, b})) })
 	})
-	if err := p.RotateMasterKey(ctx); !errors.Is(err, errRotationKeyChanged) {
+	if err := r.leaks.err(p.RotateMasterKey(ctx)); !errors.Is(err, errRotationKeyChanged) {
 		t.Errorf("RotateMasterKey over non-encrypting namespaces with B replaced by C = %v, want errRotationKeyChanged", err)
 	}
 	if replaced != nil {
@@ -856,7 +859,7 @@ func TestARewrapRetryReadsTheGateAgain(t *testing.T) {
 
 	ctx := context.Background()
 	records := keystest.NewRecords()
-	r := newRotation(records)
+	r := newRotation(t, records)
 	a, b, c := newMasterKey(t), newMasterKey(t), newMasterKey(t)
 	ns := entity.NewNamespaceID()
 	create(t, r.provider(t, configOf(a, nil, a.pass)), records, ns, r.store, true)
@@ -870,11 +873,11 @@ func TestARewrapRetryReadsTheGateAgain(t *testing.T) {
 		once.Do(func() {
 			bWraps = wrapCount(t, records, b.fp[:])
 			if hookErr = p.Reconfigure(ctx, configOf(c, []masterKey{a, b}, a.pass, c.pass)); hookErr == nil {
-				_, hookErr = q.RotateDataKey(ctx, ns)
+				_, hookErr = r.leaks.id(q.RotateDataKey(ctx, ns))
 			}
 		})
 	})
-	if err := p.RotateMasterKey(ctx); !errors.Is(err, errRotationKeyChanged) {
+	if err := r.leaks.err(p.RotateMasterKey(ctx)); !errors.Is(err, errRotationKeyChanged) {
 		t.Errorf("RotateMasterKey whose retry follows B's replacement = %v, want errRotationKeyChanged", err)
 	}
 	if hookErr != nil {
@@ -960,7 +963,7 @@ func TestARotationMovesPastAFailedNamespace(t *testing.T) {
 
 	ctx := context.Background()
 	records := keystest.NewRecords()
-	r := newRotation(records)
+	r := newRotation(t, records)
 	a, b := newMasterKey(t), newMasterKey(t)
 	nss := []entity.NamespaceID{entity.NewNamespaceID(), entity.NewNamespaceID(), entity.NewNamespaceID()}
 	for _, ns := range nss {
@@ -972,7 +975,7 @@ func TestARotationMovesPastAFailedNamespace(t *testing.T) {
 	errStoreDown := errors.New("the remote store is down")
 	var down entity.NamespaceID
 	var picked bool
-	p, err := New(ctx, configOf(b, []masterKey{a}, a.pass, b.pass), Deps{Records: records, Rand: rand.Reader, Store: r.store,
+	p, err := New(ctx, configOf(b, []masterKey{a}, a.pass, b.pass), Deps{Logger: r.leaks.log, Records: records, Rand: rand.Reader, Store: r.store,
 		KeysObjects: func(ctx context.Context, ns entity.NamespaceID) (ControlStore, error) {
 			if !picked {
 				down, picked = ns, true
@@ -985,7 +988,8 @@ func TestARotationMovesPastAFailedNamespace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	err = p.RotateMasterKey(ctx)
+	r.leaks.watch(p)
+	err = r.leaks.err(p.RotateMasterKey(ctx))
 	if !errors.Is(err, errStoreDown) || len(joined(err)) != 1 {
 		t.Fatalf("RotateMasterKey with namespace %s's store down = %v, want the store's failure alone", down, err)
 	}
@@ -1007,7 +1011,7 @@ func TestARotationJoinsEveryFailedNamespace(t *testing.T) {
 
 	ctx := context.Background()
 	records := keystest.NewRecords()
-	r := newRotation(records)
+	r := newRotation(t, records)
 	a, b := newMasterKey(t), newMasterKey(t)
 	nss := []entity.NamespaceID{entity.NewNamespaceID(), entity.NewNamespaceID(), entity.NewNamespaceID()}
 	for _, ns := range nss {
@@ -1017,7 +1021,7 @@ func TestARotationJoinsEveryFailedNamespace(t *testing.T) {
 	// The fault fires on the first two stores opened, in the listing's order.
 	errStoreDown := errors.New("the remote store is down")
 	var down []entity.NamespaceID
-	p, err := New(ctx, configOf(b, []masterKey{a}, a.pass, b.pass), Deps{Records: records, Rand: rand.Reader, Store: r.store,
+	p, err := New(ctx, configOf(b, []masterKey{a}, a.pass, b.pass), Deps{Logger: r.leaks.log, Records: records, Rand: rand.Reader, Store: r.store,
 		KeysObjects: func(ctx context.Context, ns entity.NamespaceID) (ControlStore, error) {
 			if len(down) < 2 && !slices.Contains(down, ns) {
 				down = append(down, ns)
@@ -1030,7 +1034,8 @@ func TestARotationJoinsEveryFailedNamespace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	err = p.RotateMasterKey(ctx)
+	r.leaks.watch(p)
+	err = r.leaks.err(p.RotateMasterKey(ctx))
 	js := joined(err)
 	if len(js) != 2 {
 		t.Fatalf("RotateMasterKey with two stores down joined %d failures, want 2: %v", len(js), err)
@@ -1071,7 +1076,7 @@ func badgerRotation(t *testing.T, specs ...nsSpec) (rotation, []entity.Namespace
 	if err != nil {
 		t.Fatalf("metadata.Open: %v", err)
 	}
-	r := newRotation(s.KeyRecords())
+	r := newRotation(t, s.KeyRecords())
 	nss := make([]entity.NamespaceID, len(specs))
 	for i := range nss {
 		nss[i] = entity.NewNamespaceID()
@@ -1114,7 +1119,7 @@ func TestARotationMovesPastARecordThatDoesNotDecode(t *testing.T) {
 		t.Fatalf("write a record that does not decode: %v", err)
 	}
 
-	err := p.RotateMasterKey(ctx)
+	err := r.leaks.err(p.RotateMasterKey(ctx))
 	if !errors.Is(err, keys.ErrMaterialUnavailable) || !strings.Contains(err.Error(), nss[1].String()) {
 		t.Fatalf("RotateMasterKey over a record that does not decode in namespace %s = %v, want ErrMaterialUnavailable naming it", nss[1], err)
 	}
@@ -1177,7 +1182,7 @@ func TestARotationOverAStaleNamespaceWithARecordThatDoesNotDecodeLast(t *testing
 	p := r.provider(t, configOf(b, []masterKey{a}, a.pass, b.pass))
 	used := wrapCount(t, r.records, b.fp[:])
 
-	err := p.RotateMasterKey(ctx)
+	err := r.leaks.err(p.RotateMasterKey(ctx))
 	if !errors.Is(err, keys.ErrMaterialUnavailable) || !strings.Contains(err.Error(), "re-wrap namespace "+nss[0].String()) {
 		t.Fatalf("RotateMasterKey over namespace %s, stale then a record that does not decode = %v, want ErrMaterialUnavailable naming its re-wrap", nss[0], err)
 	}
@@ -1209,7 +1214,7 @@ func TestARotationFailsOnARecordThatDoesNotDecodeFirstInTheFirstEncryptingNamesp
 	p := r.provider(t, configOf(b, []masterKey{a}, a.pass, b.pass))
 	used := wrapCount(t, r.records, b.fp[:])
 
-	err := p.RotateMasterKey(ctx)
+	err := r.leaks.err(p.RotateMasterKey(ctx))
 	if !errors.Is(err, keys.ErrMaterialUnavailable) || !strings.Contains(err.Error(), "of namespace "+nss[0].String()) || strings.Contains(err.Error(), "re-wrap namespace") {
 		t.Fatalf("RotateMasterKey with a record that does not decode first in namespace %s = %v, want the walk's ErrMaterialUnavailable naming it and no re-wrap", nss[0], err)
 	}
@@ -1230,14 +1235,14 @@ func TestARotationRefusesARecordInAnUnnamedState(t *testing.T) {
 	ctx := context.Background()
 	a, b := newMasterKey(t), newMasterKey(t)
 	records := keystest.NewRecords()
-	r := newRotation(records)
+	r := newRotation(t, records)
 	ns := entity.NewNamespaceID()
 	create(t, r.provider(t, configOf(a, nil, a.pass)), records, ns, r.store, true)
-	pending := rotation{records: statesAs{records, "pending"}, buckets: r.buckets, store: r.store}
+	pending := rotation{records: statesAs{records, "pending"}, buckets: r.buckets, store: r.store, leaks: r.leaks}
 	p := pending.provider(t, configOf(b, []masterKey{a}, a.pass, b.pass))
 	used := wrapCount(t, records, b.fp[:])
 
-	err := p.RotateMasterKey(ctx)
+	err := r.leaks.err(p.RotateMasterKey(ctx))
 	if !isOnly(err, keys.ErrMaterialUnavailable) || !strings.Contains(err.Error(), "re-wrap namespace "+ns.String()) {
 		t.Fatalf("RotateMasterKey over namespace %s read as pending = %v, want ErrMaterialUnavailable alone naming its re-wrap", ns, err)
 	}
@@ -1263,7 +1268,7 @@ func TestARotationStopsAtTheWrapLimit(t *testing.T) {
 		t.Fatalf("raise B's wrap count to two short of the limit = %v, %v", ok, err)
 	}
 
-	if err := p.RotateMasterKey(ctx); !errors.Is(err, keys.ErrWrapLimit) || !strings.Contains(err.Error(), nss[0].String()) {
+	if err := r.leaks.err(p.RotateMasterKey(ctx)); !errors.Is(err, keys.ErrWrapLimit) || !strings.Contains(err.Error(), nss[0].String()) {
 		t.Fatalf("RotateMasterKey with room for two wraps under B = %v, want ErrWrapLimit naming namespace %s", err, nss[0])
 	}
 	allUnder(t, r.records, a.id, nss...)
@@ -1289,7 +1294,7 @@ func TestACancelledRotationStops(t *testing.T) {
 		{"before the next namespace", true, "rotation stopped before namespace"},
 	} {
 		records := keystest.NewRecords()
-		r := newRotation(records)
+		r := newRotation(t, records)
 		a, b := newMasterKey(t), newMasterKey(t)
 		nss := []entity.NamespaceID{entity.NewNamespaceID(), entity.NewNamespaceID(), entity.NewNamespaceID()}
 		for _, ns := range nss {
@@ -1306,7 +1311,7 @@ func TestACancelledRotationStops(t *testing.T) {
 			p.pauseAfterPut(cancel)
 		}
 
-		err := p.RotateMasterKey(ctx)
+		err := r.leaks.err(p.RotateMasterKey(ctx))
 		if !errors.Is(err, context.Canceled) || len(joined(err)) != 1 || !strings.Contains(err.Error(), tc.label) {
 			t.Errorf("%s: RotateMasterKey cancelled = %v, want the cancellation, once, labelled %q", tc.name, err, tc.label)
 		}
@@ -1325,7 +1330,7 @@ func TestARotationRefusesARecordAReadRefuses(t *testing.T) {
 
 	ctx := context.Background()
 	records := keystest.NewRecords()
-	r := newRotation(records)
+	r := newRotation(t, records)
 	a, b, c := newMasterKey(t), newMasterKey(t), newMasterKey(t)
 	ns := entity.NewNamespaceID()
 	p := r.provider(t, configOf(a, []masterKey{b}, a.pass, b.pass))
@@ -1351,7 +1356,7 @@ func TestARotationRefusesARecordAReadRefuses(t *testing.T) {
 	before := loadRows(t, records, ns)
 
 	q := r.provider(t, configOf(c, []masterKey{a, b}, a.pass, b.pass, c.pass))
-	if err := q.RotateMasterKey(ctx); !errors.Is(err, keys.ErrMaterialUnavailable) {
+	if err := r.leaks.err(q.RotateMasterKey(ctx)); !errors.Is(err, keys.ErrMaterialUnavailable) {
 		t.Errorf("RotateMasterKey over a record naming A under B's wrap = %v, want ErrMaterialUnavailable", err)
 	}
 	if after := loadRows(t, records, ns); !sameRows(after, before) {
@@ -1372,7 +1377,7 @@ func TestAKeyServiceOwnsOnlyItsKind(t *testing.T) {
 		t.Fatalf("New over a key service: %v", err)
 	}
 	a := newMasterKey(t)
-	kf := newRotation(keystest.NewRecords()).provider(t, configOf(a, nil, a.pass))
+	kf := newRotation(t, keystest.NewRecords()).provider(t, configOf(a, nil, a.pass))
 	ns := entity.NewNamespaceID()
 	fileRow := wrapped(t, kf, ns, keys.KindDataKey, "k", stateCurrent, key32(1))
 	serviceRow := Row{Kind: keys.KindDataKey, ID: "s", State: stateCurrent, Record: ks.record(fingerprint(key32(2)), []byte("old-kms:5696/old-version"),
@@ -1418,7 +1423,7 @@ func TestADropUnderAWrongStoreIsRefused(t *testing.T) {
 
 	ctx := context.Background()
 	records := keystest.NewRecords()
-	r := newRotation(records)
+	r := newRotation(t, records)
 	a, b := newMasterKey(t), newMasterKey(t)
 	ns := entity.NewNamespaceID()
 	create(t, r.provider(t, configOf(a, nil, a.pass)), records, ns, r.store, true)
@@ -1454,7 +1459,7 @@ func TestARetiredKeyFilesCopyIsCheckedAtItsOwnCost(t *testing.T) {
 	a, b := newMasterKey(t), newMasterKey(t)
 	costly := rewrap(t, a.path, passphrase, 16*1024)
 	retired := masterKey{id: a.id, fp: a.fp, path: costly, pass: a.pass}
-	p := newRotation(keystest.NewRecords()).provider(t, configOf(b, []masterKey{retired}, a.pass, b.pass))
+	p := newRotation(t, keystest.NewRecords()).provider(t, configOf(b, []masterKey{retired}, a.pass, b.pass))
 
 	if _, err := p.VerifyEscrow(ctx, readFile(t, costly)); err != nil {
 		t.Errorf("VerifyEscrow of the retired key file at its own cost = %v, want nil", err)
@@ -1476,7 +1481,7 @@ func TestACancelledRotationReportsItsCancelOverTheGate(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	records := keystest.NewRecords()
-	r := newRotation(records)
+	r := newRotation(t, records)
 	a, b := newMasterKey(t), newMasterKey(t)
 	nss := []entity.NamespaceID{entity.NewNamespaceID(), entity.NewNamespaceID()}
 	for _, ns := range nss {
@@ -1493,7 +1498,7 @@ func TestACancelledRotationReportsItsCancelOverTheGate(t *testing.T) {
 	p.pauseBeforeCommit(func() {
 		once.Do(func() { withdrawn = p.Reconfigure(context.Background(), configOf(b, []masterKey{a}, a.pass)) })
 	})
-	err := p.RotateMasterKey(ctx)
+	err := r.leaks.err(p.RotateMasterKey(ctx))
 	if withdrawn != nil {
 		t.Fatalf("Reconfigure withdrawing B's pass: %v", withdrawn)
 	}
