@@ -182,12 +182,14 @@ func TestNFSv4AdminNeedsProof(t *testing.T) {
 
 // RFC 18 section 10's "owner strings" over NFSv4.1 on the composed node, with
 // carol granted admin calling over sec=krb5: SETATTR of owner to
-// alice@corp.example is NFS4_OK and GETATTR answers it; to
+// alice@corp.example is NFS4_OK and GETATTR answers it, while GETATTR over
+// AUTH_SYS answers her uid, "5000"; SETATTR to
 // alice@other.example, a name in another domain, NFS4ERR_BADOWNER with the
 // owner unchanged. A file whose owner, dave, is deleted answers 65534, which
 // RFC 18 section 4.5 allows for a principal with no spelling, where it
 // answered dave@corp.example before. Catches a name mapped by guesswork
-// across domains, or a deleted owner's stale name or number.
+// across domains, a name answered to a client that names users by number,
+// or a deleted owner's stale name or number.
 func TestNFSv4OwnerStrings(t *testing.T) {
 	k := newKrbNode(t, func(d *identitytest.Directory) {
 		d.AddUser(t, "alice", uidNumber(5000))
@@ -205,6 +207,13 @@ func TestNFSv4OwnerStrings(t *testing.T) {
 	}
 	if got := carol.owner4(t, s, f, "GETATTR after the chown"); got != "alice@corp.example" {
 		t.Errorf("the owner after SETATTR to alice@corp.example: %q, want alice@corp.example", got)
+	}
+	st, r := result4(t, replyOf(t, sendRPC(t, k.dialFrom(t, host(1)), s.call(rootSys, putFH(f), getattrOwner4())), "GETATTR over AUTH_SYS"), "GETATTR over AUTH_SYS")
+	if st != nfsOK {
+		t.Fatalf("GETATTR of alice's file over AUTH_SYS: status %d, want NFS4_OK", st)
+	}
+	if got := ownerOf(t, r, "GETATTR over AUTH_SYS"); got != "5000" {
+		t.Errorf("the owner of alice's file over AUTH_SYS: %q, want \"5000\", her uid, as sec=krb5 answers her name", got)
 	}
 	if st, _ := carol.do(t, s.call(rootSys, putFH(f), setattrOwner4("alice@other.example")), "chown to alice@other.example"); st != nfs4BadOwner {
 		t.Errorf("SETATTR of owner to alice@other.example over sec=krb5: status %d, want NFS4ERR_BADOWNER", st)
