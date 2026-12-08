@@ -108,6 +108,8 @@ type Store struct {
 	bounds  boundCache
 	k       int // the key budget of a batch
 
+	unfolded unfolded // the directories written a time delta under
+
 	settingSchema uint32 // the newest settings schema PutSetting writes
 }
 

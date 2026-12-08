@@ -28,6 +28,7 @@ func (n Namespace) Rename(ctx context.Context, id entity.Identity, from entity.H
 		out, err = n.rename(tx, id, from, fromName, to, toName, open)
 		return err
 	})
+	n.s.remember(from, to)
 	return out, err
 }
 

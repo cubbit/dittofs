@@ -304,6 +304,10 @@ func (n *Node) Bound(id entity.ShareID) (entity.ShareState, bool) {
 // of its Sweep calls that answered deleted. Call it before Start.
 func (n *Node) OnSweep(turned func([]metadata.Swept)) { n.sweep.turned = turned }
 
+// OnFold has the fold call turned at the end of each turn with what each of
+// its FoldDeltas calls that answered folded. Call it before Start.
+func (n *Node) OnFold(turned func([]metadata.Folded)) { n.fold.turned = turned }
+
 // NewAuthenticating is New with authenticate as the API's Authenticate in
 // place of the node's sign-in, and no signing key, so a write carrying an
 // Idempotency-Key answers 503.
