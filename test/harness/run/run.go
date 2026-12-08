@@ -80,9 +80,6 @@ type Options struct {
 // context.DeadlineExceeded, d after the cell starts.
 type limitFunc func(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
 
-// minute is a variable so the tests can shorten a cell's limit.
-var minute = time.Minute
-
 // Run runs the cells, each logged under a new directory in o.Results, where
 // summary.json holds every finished cell's results, in the cells' order: it's
 // written when the run starts and rewritten after each cell, so a run stopped
@@ -443,7 +440,7 @@ func runCell(ctx context.Context, c Cell, o Options, dir, commit string) (res re
 	if limit == nil {
 		limit = context.WithTimeout
 	}
-	cellCtx, cancel := limit(ctx, time.Duration(c.TimeoutMinutes)*minute)
+	cellCtx, cancel := limit(ctx, time.Duration(c.TimeoutMinutes)*time.Minute)
 	defer cancel()
 	if vals["tools"] != "" {
 		if err := layOutTools(cellCtx, o.Root, vals["tools"], c.Unit.Tools(), w); err != nil {
