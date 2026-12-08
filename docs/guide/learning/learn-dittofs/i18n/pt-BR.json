@@ -68,6 +68,10 @@
       "name": "O syncer",
       "blurb": "A equipe que leva os bytes entre o journal e o bucket: um número fixo de workers, quem espera uma leitura sempre primeiro, e um relato honesto de cada transferência, inclusive das que não conseguiu concluir."
     },
+    "remote-tier": {
+      "name": "O remote block store",
+      "blurb": "Como um bloco é por dentro, e o pequeno adapter que o guarda no bucket e o traz de volta. Ele faz uma única tentativa por chamada, confere toda leitura e testa o serviço antes de confiar nele."
+    },
     "test-harness": {
       "name": "O harness de testes",
       "blurb": "Um único comando que roda toda suíte de testes do mesmo jeito, no notebook ou na CI, e nunca conta como aprovado um teste que não rodou."

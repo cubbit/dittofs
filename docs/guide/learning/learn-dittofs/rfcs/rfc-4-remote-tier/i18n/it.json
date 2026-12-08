@@ -1,0 +1,489 @@
+{
+  "title": "RFC 4 — il remote block store",
+  "cover": {
+    "kicker": "Impara DittoFS · RFC 4",
+    "title": "Il [[remote-block-store|remote block store]]",
+    "lead": "Il bucket è il posto in cui il contenuto dei file resta in via definitiva. Questo deck spiega l'unico tipo di oggetto che DittoFS vi conserva, il blocco, e il piccolo adapter che lo memorizza, lo recupera e, prima ancora, dimostra che del servizio ci si può fidare.",
+    "built": "Basato sull'RFC 4, commit {commit}",
+    "notes": "Fonte: docs/internals/rfcs/rfc-4-remote-tier.md, commit {commit}. L'RFC specifica un comportamento, non il codice attuale. Tasti: → avanti, S note del relatore, ? aiuto. Clicca un termine sottolineato per leggerne la definizione."
+  },
+  "intro": {
+    "twoTitle": "L'RFC 4 in due frasi",
+    "two": "Nel [[remote-tier|remote tier]] DittoFS conserva un solo tipo di oggetto, il [[block|blocco]], formato da un header che indicizza i suoi [[chunk]] e dai chunk stessi, che lo seguono. L'RFC 4 stabilisce com'è fatto un blocco e che cosa deve fare ogni [[remote-block-store|remote block store]], così il [[syncer]] e il [[gc|GC]] possono contare su qualunque store senza sapere quale stanno usando.",
+    "twoNotes": "Da 'Start here · In plain words', 'In short' e §1 Purpose (vanno specificate due cose, il formato del blocco e il contratto dello store, perché il syncer, RFC 3, e la garbage collection, RFC 9, possano contarci senza sapere quale store stanno usando).",
+    "knownLead": "Questi termini vengono dal glossario dell'RFC 0 e dagli RFC su cui questo si appoggia: il carver (RFC 2), il syncer (RFC 3) e l'engine (RFC 8). Cliccane uno per leggerne la definizione.",
+    "knownNotes": "Ogni definizione riprende la riga del glossario dell'RFC 0, che fa testo.",
+    "newNotes": "Da 'Start here · The words you need' (block codec, capability check, control object, backend profile), §3.2 (l'header), §3.3 (la catena di trasformazioni), §4.3 (la passata di misura) e §4.11 (il ricontrollo delle impostazioni, `Recheck`).",
+    "clashNotes": "Block codec: §3.1 a confronto con i codec di trasmissione dell'RFC 20 §5.1. Block e chunk: i conflitti del glossario dell'RFC 0 (un blocco del disco; una parte di un upload multipart S3, che l'RFC 4 non usa mai, perché un put è una sola richiesta). Backend profile: §5 e Appendix C a confronto con lo store profile dell'RFC 29."
+  },
+  "problem": {
+    "title": "Un bit invertito e un disco perso",
+    "c1Title": "Senza un controllo durante il trasferimento",
+    "c1": "Il nodo N1, un server DittoFS, carica il blocco K1, circa 4 MiB che contengono 16 [[chunk]] di un solo file, il disco virtuale con il profilo Windows di alice. Durante il tragitto un bit si inverte. Il servizio memorizza il blocco danneggiato e risponde che è andato tutto bene, quindi il [[journal]] elimina la sua copia. Giorni dopo alice accede, il chunk non supera il controllo dell'hash e l'unica copia integra non esiste più.",
+    "c2Title": "Con il controllo",
+    "c2": "Il servizio rifiuta l'upload, oppure comunica un digest che non corrisponde a ciò che N1 ha inviato. Lo store risponde che il blocco si è danneggiato durante il trasferimento, e non riprova di sua iniziativa. Il [[syncer]] ripete l'upload con gli stessi byte presi dal journal, e al secondo tentativo il blocco viene memorizzato.",
+    "answer": "Un upload riuscito deve quindi significare che l'intero blocco è arrivato intatto e sopravvive alla perdita di N1. Questo deck spiega com'è organizzato un blocco e che cosa deve fare uno store per mantenere questa promessa.",
+    "notes": "'Start here · The problem, in one example', passi da 2 a 4: il disco del profilo di alice profiles/alice/ODFC_alice.vhdx, un disco virtuale da 30 GB che riceve sovrascritture da 64 KiB tutto il giorno; il blocco K1, 4 MiB con 16 chunk; un bit si inverte; senza il controllo durante il trasferimento il journal, a cui è stato detto che il blocco è memorizzato, elimina la sua copia; con il controllo il servizio rifiuta il put (o il digest che comunica non corrisponde) e lo store restituisce 'corrupt in transit'; lo store non riprova, il syncer sì. §4.3 (un put è verificato durante il trasferimento; successo significa memorizzato)."
+  },
+  "putScene": {
+    "title": "Lo stesso upload, controllato durante il trasferimento",
+    "notes": "'Start here · The problem, in one example', passi da 2 a 4, e il suo diagramma. §4.3: dimensione e checksum arrivano prima del primo byte; un put è verificato durante il trasferimento, o dal servizio che controlla il checksum inviato dallo store o dallo store che confronta il digest comunicato dal servizio; un mismatch è ErrCorrupt; il retry del syncer invia di nuovo gli stessi byte; nil significa che il blocco sopravvive alla perdita di questa macchina. §4.9: un tentativo per chiamata. Il journal può eliminare la sua copia solo dopo che l'upload è stato registrato (RFC 0, 'Start here · In plain words')."
+  },
+  "promises": {
+    "items": [
+      "Un upload riuscito significa che l'intero [[block|blocco]] è arrivato intatto e sopravvive alla perdita del nodo. Un blocco memorizzato a metà non esiste.",
+      "Un download restituisce esattamente i byte richiesti, oppure un errore. Una risposta più corta del richiesto vale come errore, mai come dati.",
+      "Nessun byte di un [[chunk]] arriva a un lettore se il chunk non corrisponde al suo hash. I byte danneggiati producono un errore e non vengono mai restituiti come contenuto.",
+      "La posizione di un chunk dentro il suo blocco resta corretta per tutta la vita del blocco, perché il nome di un blocco non viene mai memorizzato con byte diversi.",
+      "Uno store si rifiuta di aprirsi su un servizio a cui manca una funzionalità su cui fa affidamento, o su un bucket le cui impostazioni conserverebbero o cancellerebbero blocchi a sua insaputa. È il caso del versioning, che conserva ogni blocco cancellato, o di una regola di scadenza, che cancella i blocchi dopo un tempo stabilito."
+    ],
+    "notes": "'Start here · What this RFC promises', i suoi cinque punti, nello stesso ordine: §4.3 (nessun put parziale), §4.4 (i byte esatti o un errore), §3.4 (ogni lettura verificata), §3.4 e §4.3 (una posizione registrata non diventa mai obsoleta; un nome è una sola sequenza di byte), §4.11 e Appendix C.1 (la verifica delle funzionalità; versioning e scadenza rifiutati). L'eccezione del quinto punto, una destinazione di backup configurata come immutabile, resta fuori da questo deck (§4.14)."
+  },
+  "model": {
+    "kicker": "Il modello"
+  },
+  "clerk": {
+    "title": "Un magazziniere che archivia casse sigillate",
+    "analogyTitle": "Analogia",
+    "analogy": "Immagina un magazziniere che archivia casse sigillate in base all'etichetta e le va a riprendere quando gliele chiedono. Non apre mai una cassa, non decide mai che cosa archiviare o buttare, e per ogni richiesta fa un solo viaggio.",
+    "stopsTitle": "Dove l'analogia non regge",
+    "stops": "Un magazziniere impara a conoscere i clienti abituali e ricorda i problemi del giorno prima. Uno [[remote-block-store|store]] invece non ricorda nulla fra una chiamata e l'altra, perché non conserva retry, flag di salute o code. E ogni volta che si apre, verifica prima di tutto che il magazzino faccia davvero ciò che dichiara.",
+    "notes": "L'analogia e il suo limite sono dell'RFC stesso: 'Start here · In plain words' ('Think of a warehouse clerk who files sealed crates by their label and fetches them back on request. Unlike a clerk, it never learns the regulars. Each time it opens, it first tests that the service really does what it claims'). Non apre mai una cassa: §1.2 ('a store never parses a block'), R4. Nessuno stato: §4.9."
+  },
+  "boundary": {
+    "title": "Una chiamata sotto la linea, il resto sopra",
+    "table": [
+      [
+        "",
+        "Lo store",
+        "Sopra lo store"
+      ],
+      [
+        "Retry",
+        "nessuno, un solo tentativo per chiamata",
+        "il [[syncer]]"
+      ],
+      [
+        "Concorrenza e memoria",
+        "nessun limite proprio",
+        "i pool di worker del syncer"
+      ],
+      [
+        "Salute",
+        "una chiamata di probe, quando gli viene chiesta",
+        "il syncer, che la giudica e rifiuta il lavoro"
+      ],
+      [
+        "Danni durante il trasferimento",
+        "controllati a ogni upload",
+        "non resta niente da fare"
+      ],
+      [
+        "Che cosa c'è dentro un blocco",
+        "non lo guarda mai",
+        "il [[block-codec|block codec]], a ogni lettura"
+      ],
+      [
+        "Che cosa cancellare",
+        "cancella i blocchi che riceve, e cancellarne uno due volte non fa danni",
+        "lo decide il [[gc|GC]]"
+      ]
+    ],
+    "footer": "Lo store però classifica ogni fallimento in pochi tipi, come transitorio o danneggiato, così il livello superiore sa se un retry può servire. Per decidere dove va una nuova responsabilità basta chiedersi che cosa cambierebbe togliendola. Se cambierebbe l'esito di una singola chiamata, va nello store. Se si noterebbe solo nell'arco di più chiamate, va sopra lo store.",
+    "notes": "§2 The dividing line: la sua regola ('A store performs one operation on one block and remembers nothing between operations'), il suo criterio e la sua tabella, ridotta (senza le righe del pool di connessioni e del listing). §4.9 (nessun loop di retry, circuit breaker, stato di salute, limite di concorrenza o coda), §4.7, §4.3, §3.4, §4.5."
+  },
+  "twoParts": {
+    "title": "Due parti, unite in un solo punto",
+    "codecTitle": "Il block codec",
+    "codec": "Codifica un [[block|blocco]] a partire dai suoi chunk e lo decodifica, verificando ogni chunk con il suo hash. Non chiama mai uno store.",
+    "storeTitle": "Il remote block store",
+    "store": "Memorizza, legge, elenca e cancella blocchi su un solo servizio, come un bucket S3. Non interpreta mai un blocco, perché per lo store un blocco è solo una sequenza di byte con un nome.",
+    "footer": "Un solo pezzo di codice, `codec.Store`, unisce le due parti su un singolo store, e il [[syncer]] fa passare da lì i suoi upload e download. A parte, i metadati dei blocchi conservano un record per ogni blocco, con l'offset e la lunghezza di ogni chunk al suo interno. Chi chiama dipende solo dal contratto, un package di tipi ed errori senza comportamento, mai da uno store in particolare.",
+    "notes": "§1.2 A contract, not a component: il package remote contiene i tipi, le costanti, l'interfaccia e gli errori e nient'altro (pkg/remote); il codec è remote/codec con codec.Store (pkg/remote/codec); ogni backend è un package a sé, come remote/s3 e remote/memory, quello in memoria; in produzione solo il wiring dei contenuti del nodo importa un'implementazione. 'Two components, one document': il codec non chiama mai uno store, uno store non interpreta mai un blocco, codec.Store è l'unico punto che li unisce. §3.1, §4.3 (codec.Store è l'unica implementazione di produzione dello Store del syncer)."
+  },
+  "quizRetry": {
+    "question": "La richiesta di un upload va in timeout e lo store non riceve risposta. Che cosa fa lo store?",
+    "options": [
+      "Ripete da solo l'upload qualche volta, e solo dopo segnala un fallimento.",
+      "Segnala un errore transitorio e lascia il retry al syncer.",
+      "Elenca il contenuto del bucket per scoprire se il blocco alla fine è arrivato."
+    ],
+    "why": [
+      "Uno store fa un solo tentativo per chiamata. Un loop di retry al suo interno si moltiplicherebbe con i retry del [[syncer]], che non potrebbe né vederlo né limitarlo.",
+      "L'esito è sconosciuto, quindi lo store segnala un errore transitorio. I retry spettano al [[syncer]], che trasmette di nuovo gli stessi byte dal [[journal]], con lo stesso nome.",
+      "Elencare tutti i blocchi di un bucket è lento, e il risultato può non comprendere ancora gli upload recenti, quindi non serve a stabilire l'esito di un singolo upload. Lo store risponde alla chiamata che ha ricevuto e poi non ricorda nulla."
+    ],
+    "notes": "§4.9 (un tentativo per chiamata; un loop di retry sotto il syncer si moltiplica con il suo budget), tabella di §2 (un esito sconosciuto: lo store lo segnala come errore transitorio; il syncer lo risolve come non memorizzato, RFC 3 §2.5), §4.6 (il listing è un'ultima risorsa usata di rado), §4.4 ('Listings may lag; gets may not')."
+  },
+  "block": {
+    "kicker": "Il blocco"
+  },
+  "layout": {
+    "title": "Dentro un [[block|blocco]]",
+    "table": [
+      [
+        "Parte",
+        "Perché c'è"
+      ],
+      [
+        "Marcatore di formato e versione",
+        "un lettore costruito per un'altra versione, o che riceve qualcosa che non è un blocco, fallisce apertamente invece di leggerlo male"
+      ],
+      [
+        "Lunghezza dell'header",
+        "un lettore scarica l'intero header con una sola richiesta con range, raramente due"
+      ],
+      [
+        "[[block-name|Nome]], nonce e chain ID",
+        "il nome del blocco, il nonce casuale usato per calcolarlo e la [[transform-chain|catena di trasformazioni]] che lo ha codificato, così ci si accorge di un blocco scaricato con la chiave di oggetto sbagliata e il suo nome si può ricalcolare dall'header e dallo scope delle chiavi del namespace"
+      ],
+      [
+        "Indice dei chunk",
+        "ID, offset e lunghezza di ogni [[chunk]], gli stessi offset e lunghezza che conserva il record dei metadati del blocco, così un chunk si legge con una sola richiesta con range"
+      ],
+      [
+        "Censimento",
+        "le chiavi di cifratura e le trasformazioni con cui sono stati codificati i corpi; in lettura il codec rifiuta un corpo che cita qualcosa che il record dei metadati del blocco non elenca"
+      ],
+      [
+        "Corpi dei chunk",
+        "i byte di ogni chunk, compressi o cifrati quando è impostata una catena di trasformazioni"
+      ]
+    ],
+    "footer": "L'[[block-header|header]] viene per primo e contiene tutte le righe tranne l'ultima, così la lunghezza di ogni corpo è nota prima che parta il primo byte. In memoria non ci sono mai più dell'header e di un chunk.",
+    "notes": "§3.2 Layout, la sua tabella (dove e perché) e i paragrafi che la seguono ('The header comes first, so every body's length is known before the first byte is sent ... Only the header and one chunk are held in memory'). Il nome: RFC 2 §4.2. Il censimento: RFC 5 §5.3, RFC 6 §2.3, RFC 26 §2.3. L'ampiezza dei campi e la codifica degli interi sono lasciate al codec."
+  },
+  "layoutRules": {
+    "title": "Cinque regole sulla struttura",
+    "items": [
+      "Ogni corpo si può decodificare da solo, quindi un corpo danneggiato fa perdere un solo [[chunk]], non l'intero [[block|blocco]].",
+      "L'header ha un limite di dimensione fissato dalla versione del formato. Ne ha uno anche ogni corpo, pari al corpo più grande che una qualunque trasformazione conosciuta potrebbe aver scritto. Ciò che lo supera viene rifiutato prima di riservargli memoria.",
+      "Ogni corpo comincia con una nota su come è stato codificato, quindi anche la lettura con range di un solo corpo, che non vede mai l'header, sa come decodificarlo.",
+      "Il [[block-name|nome]] è noto prima che inizi la codifica, perché viene scritto nell'header. Si ricava dagli hash dei chunk e da un nonce nuovo.",
+      "Una nuova struttura richiede una nuova versione del formato. I lettori accettano ogni versione ancora memorizzata, e un writer non scrive mai una versione che un lettore del suo [[namespace]] non sa leggere."
+    ],
+    "notes": "I cinque requisiti di §3.2 (ogni corpo decodificabile da solo; l'header limitato da una costante della versione del formato e rifiutato prima di allocare; la lunghezza di ogni corpo al massimo MaxDecodeLen, controllata prima di allocare; ogni corpo comincia con il suo envelope, RFC 5 §2.4; il nome noto prima della codifica, coniato secondo l'RFC 8 §6.6). §3.5 Format changes are migrations (la versione scritta è un'impostazione del namespace)."
+  },
+  "transforms": {
+    "title": "Compressione e cifratura, con tre regole",
+    "items": [
+      "La decodifica annulla esattamente la codifica, byte per byte, per ogni [[chunk]].",
+      "L'identità di un chunk è un hash del suo testo in chiaro, mai dei suoi byte trasformati. Per questo cambiare il livello di compressione o una chiave non rinomina nulla, e la deduplicazione continua a funzionare.",
+      "Il modo in cui un corpo è stato trasformato è scritto nel corpo stesso, non letto dalla configurazione. La configurazione descrive solo la prossima scrittura, quindi cambiarla non rende mai illeggibili i dati memorizzati."
+    ],
+    "rule": "Sopra il [[block-codec|codec]] niente si comporta in modo diverso con le trasformazioni attive o disattivate, a parte la posizione di ogni chunk dentro il suo blocco e il tempo che richiedono le operazioni.",
+    "notes": "§3.3 Transforms: le tre regole per qualunque catena, e 'Above the codec, behaviour MUST NOT differ with transforms on or off, apart from these offsets and timing'. L'identità ha come chiave la chunk-ID key del namespace (RFC 2 §4.1, §4.2). La catena è registrata per ogni corpo: RFC 5 §2.4. I metadati dei blocchi registrano l'offset di un chunk nel blocco codificato (RFC 6 §2.2)."
+  },
+  "readScene": {
+    "title": "Ogni lettura passa dal codec",
+    "notes": "§3.4 Every read is verified by the codec (verifica ogni chunk con l'hash del suo testo in chiaro dopo aver annullato ogni trasformazione; una lettura del blocco intero ricalcola anche il nome; 'A recorded position never goes stale'; un intervallo registrato che lo store rifiuta perché oltre la fine, ErrInvalid, diventa ErrMalformed, che incapsula ErrCorrupt e non viene richiesto di nuovo). §4.4 (un intervallo oltre la fine è ErrInvalid; lo store controlla l'intervallo che il servizio dichiara di aver inviato). 'Start here · Scenarios', il record di un chunk punta oltre la fine del suo blocco."
+  },
+  "quizShort": {
+    "question": "Dopo una lettura con range, un chunk non supera il controllo dell'hash. Perché il codec non rilegge l'header per cercare il chunk altrove?",
+    "options": [
+      "Perché una seconda richiesta al bucket costerebbe troppo tempo.",
+      "Perché l'header è cifrato, e la chiave ce l'ha solo l'engine.",
+      "Perché i byte di un blocco non cambiano mai, quindi la posizione registrata è ancora giusta."
+    ],
+    "why": [
+      "Il motivo non è il costo. Il chunk non può essersi spostato, quindi una seconda ricerca lo troverebbe esattamente dove dice il record.",
+      "L'indice dei chunk nell'header è leggibile da chiunque abbia il blocco, con la chiave o senza. Il motivo è che la posizione registrata non può diventare obsoleta.",
+      "Un [[block-name|nome di blocco]] viene caricato solo dal tentativo che l'ha coniato, sempre con gli stessi byte. La posizione resta giusta per tutta la vita del blocco, quindi un controllo fallito indica un danno, non un chunk che si è spostato."
+    ],
+    "notes": "§3.4 ('A recorded position never goes stale ... the codec does not re-read the header to look for the chunk elsewhere'), §4.3 ('One name is one byte sequence'), R1 (l'indice è leggibile da chiunque abbia il blocco), R13."
+  },
+  "contract": {
+    "kicker": "Il contratto dello store"
+  },
+  "operations": {
+    "title": "Che cosa fa uno store",
+    "table": [
+      [
+        "Chiamata",
+        "Che cosa promette"
+      ],
+      [
+        "`Put`",
+        "memorizza un [[block|blocco]] intero da uno stream di lunghezza nota, controllandolo durante il trasferimento, e se riesce il blocco è memorizzato"
+      ],
+      [
+        "`Get`",
+        "restituisce il blocco intero o un suo intervallo di byte, esattamente i byte richiesti, oppure un errore"
+      ],
+      [
+        "`Delete`",
+        "cancella molti blocchi in una sola chiamata, e cancellare un blocco che non c'è più va comunque a buon fine"
+      ],
+      [
+        "`List`",
+        "percorre tutti i blocchi una volta ciascuno, in ordine di nome, e può riprendere da dove si è fermata"
+      ],
+      [
+        "`Health`",
+        "fa un solo piccolo round trip che dimostra che gli upload, o i download, funzionano ancora"
+      ],
+      [
+        "`RecheckSetting`",
+        "rilegge una delle impostazioni del servizio con una sola richiesta, così il [[settings-recheck|ricontrollo delle impostazioni]] del [[gc|GC]] può accorgersi di una modifica fatta dopo l'apertura dello store"
+      ]
+    ],
+    "footer": "Accanto ai blocchi uno store conserva anche alcuni [[control-object|oggetti di controllo]], ciascuno con un nome fisso legato alla sua funzione. Uno di questi è il claim, che indica quale installazione di DittoFS possiede il [[namespace]], così due installazioni non scrivono mai nello stesso namespace.",
+    "notes": "§4.1 Interface (firme indicative; gli obblighi da §4.2 a §4.15 sono normativi), da §4.3 a §4.7, §4.11 (Settings e RecheckSetting, una chiamata limitata per impostazione; il passaggio Recheck è del GC, RFC 9 §7.5, non una singola chiamata allo store), §4.13 (oggetti di controllo: il claim del namespace, l'oggetto di salute, la prova di riparazione, i record delle chiavi). Gli oggetti con versioni e le chiamate di retention di una destinazione di backup (§4.14, §4.15) restano fuori da questo deck."
+  },
+  "put": {
+    "title": "Un upload, nel dettaglio",
+    "items": [
+      "Chi chiama consegna uno stream e la dimensione esatta del blocco. Nessuno tiene il blocco intero in memoria: né chi chiama, né lo store, e nemmeno un file su disco.",
+      "La dimensione, e un checksum quando il servizio lo richiede, vengono inviati prima del primo byte. Quando una trasformazione non sa dire in anticipo quanto sarà lungo il suo output, o il checksum va conosciuto prima, una [[measuring-pass|passata di misura]] codifica una volta ogni chunk, ne conserva solo la lunghezza e il suo contributo al checksum, e scarta i byte.",
+      "L'upload viene controllato durante il trasferimento. O il servizio verifica il checksum inviato dallo store, oppure comunica un digest di ciò che ha memorizzato e lo store confronta i due valori. Un servizio che non offre né l'una né l'altra cosa viene rifiutato.",
+      "Il successo significa che il blocco sopravvive alla perdita di questa macchina. Nessuna impostazione può dichiarare che uno store conserva i blocchi in modo meno sicuro."
+    ],
+    "conditional": "Uno store non invia mai un upload condizionale, cioè uno che scrive solo se l'oggetto non esiste. I servizi che parlano lo stesso protocollo non concordano sul rispettarlo o meno, e un nome di blocco non viene mai coniato due volte, quindi non ci sarebbe niente da proteggere.",
+    "notes": "§4.3 Put: a whole block, checksummed, stored on success (nessun put parziale; uno stream di lunghezza nota; la passata di misura, la cui seconda passata produce gli stessi byte perché la codifica è deterministica, RFC 5 §2.1; codec.Store conserva le lunghezze misurate e il checksum fra un retry e l'altro del syncer; un put con MD5 legge il blocco tre volte al primo tentativo; verificato durante il trasferimento; successo significa memorizzato). Il paragrafo sul put condizionale e la sua decisione; §8 punti 1 e 2."
+  },
+  "deleteList": {
+    "title": "Cancellare ed elencare",
+    "deleteTitle": "Delete",
+    "delete": [
+      "Delete riceve molti nomi in una sola chiamata. Il [[gc|GC]] cancella i blocchi a migliaia, e con una richiesta per blocco il limite diventerebbe il numero di richieste.",
+      "Ogni nome riesce o fallisce per conto suo, e il risultato si legge nella risposta del servizio, senza mai dedurlo dal suo silenzio.",
+      "Cancellare un blocco che non c'è più va comunque a buon fine, quindi un retry dopo un crash è sicuro."
+    ],
+    "listTitle": "List",
+    "list": [
+      "List restituisce esattamente una volta, in ordine di nome, ogni blocco che esiste per tutta la durata della scansione.",
+      "Restituisce un cursore, così una scansione interrotta da un crash riprende da dove si era fermata invece di ricominciare da capo.",
+      "Il GC trova quasi tutti i blocchi da cancellare nei propri record. Il listing è un'ultima risorsa, usata di rado, per i blocchi che niente ha registrato, quindi un blocco che gli sfugge spreca solo spazio, senza mai far perdere dati."
+    ],
+    "notes": "§4.5 Delete is batched and idempotent (un milione di blocchi uno alla volta sono un milione di secondi di richieste, a un secondo per richiesta; risultati per nome; niente quiet mode; un nome che manca dalla risposta è ErrTransient; un blocco assente riesce; lo store divide un batch secondo il limite del servizio). §4.6 List is a complete, resumable walk (esattamente una volta, in ordine crescente, un Cursor; 'No correctness depends on a listing: a block it misses is leaked space, not lost data')."
+  },
+  "errors": {
+    "title": "Un insieme chiuso di errori",
+    "table": [
+      [
+        "Errore",
+        "Che cosa è successo",
+        "Chi interviene"
+      ],
+      [
+        "`ErrNotFound`",
+        "il blocco non c'è",
+        "l'[[engine]] cerca di nuovo dove si trova il chunk, perché il GC potrebbe averlo spostato in un altro blocco"
+      ],
+      [
+        "`ErrInvalid`",
+        "era sbagliata la richiesta stessa, per esempio un intervallo oltre la fine",
+        "chi ha chiamato, e l'errore non conta mai per la [[store-health|salute]]"
+      ],
+      [
+        "`ErrDenied`",
+        "il servizio ha rifiutato, per una causa fra accesso, quota e dimensione",
+        "un operatore, mentre le scritture che aspettano che il journal liberi spazio ricevono un errore di spazio esaurito"
+      ],
+      [
+        "`ErrTransient`",
+        "il servizio ha fallito, o l'esito è sconosciuto, e il throttling ne è un caso particolare",
+        "il [[syncer]] riprova"
+      ],
+      [
+        "`ErrCorrupt`",
+        "i byte erano danneggiati, e un intervallo registrato che il blocco non raggiunge ne è un caso particolare, `ErrMalformed`",
+        "il syncer riprova, tranne che per `ErrMalformed`"
+      ]
+    ],
+    "footer": "Ogni fallimento incapsula esattamente uno di questi errori. Chi chiama non legge mai i codici di stato propri di un servizio, perché altrimenti conterrebbe una seconda implementazione dello store, giusta per un servizio e sbagliata per tutti gli altri.",
+    "notes": "L'insieme di errori di §4.1 (ErrThrottled incapsula ErrTransient; ErrMalformed incapsula ErrCorrupt). §4.8 Errors are a closed set (un rifiuto dice perché: access, quota, size; le risposte di quota diventano ErrDenied con causa quota; il rifiuto di dimensione del put di un blocco è ErrDenied con causa size, mai ErrInvalid, che la salute non conta mai; l'engine risponde alle scritture in attesa con spazio esaurito, RFC 8 §10.2). §3.4 (ErrNotFound passa oltre perché l'engine risolva di nuovo la posizione; ErrMalformed non viene richiesto di nuovo). RFC 3 §2.4 (i retry del syncer; un chunk che non ha superato la verifica viene richiesto di nuovo una volta)."
+  },
+  "health": {
+    "title": "La salute è una sola chiamata, in una direzione",
+    "items": [
+      "Un probe di upload carica un piccolo oggetto. Dimostra che il servizio è raggiungibile, che le credenziali sono accettate e che nel [[namespace]] si può scrivere, cosa che un semplice controllo di esistenza non dimostrerebbe.",
+      "Un probe di download legge l'oggetto di salute, un [[control-object|oggetto di controllo]] scritto a ogni apertura e mai cancellato. Così non dipende mai dall'esistenza di un blocco, e uno store su cui non si può più scrivere si può ancora leggere.",
+      "Lo store si limita a rispondere al probe. Dichiarare non in salute una direzione, e rifiutare il lavoro finché resta in quello stato, spetta al [[syncer]].",
+      "Un trasferimento riuscito vale come probe della sua direzione, e gli store con lo stesso endpoint, la stessa credenziale e lo stesso bucket condividono un solo probe, quindi un'installazione molto attiva non ne invia quasi nessuno."
+    ],
+    "notes": "§4.7 Health is one probe call (il probe di upload dimostra che il servizio è raggiungibile, che le credenziali sono accettate e che nel namespace si può scrivere; il probe di download legge l'oggetto di salute, scritto dalla verifica delle funzionalità a ogni apertura e da ogni probe di upload, mai cancellato). §8 punto 3 (un put di probe, non un controllo di esistenza) e punto 6 (un trasferimento riuscito vale come probe; un probe per ProbeKey). RFC 3 §2.8."
+  },
+  "s3": {
+    "title": "Su S3, dove si trova ogni cosa",
+    "table": [
+      [
+        "Oggetto",
+        "Chiave nel bucket"
+      ],
+      [
+        "un [[block|blocco]]",
+        "`<prefix>blocks/<name in hex>`"
+      ],
+      [
+        "il claim del [[namespace]]",
+        "`<prefix>control/claim`"
+      ],
+      [
+        "l'oggetto di salute",
+        "`<prefix>control/health`"
+      ],
+      [
+        "i record delle chiavi del namespace, cifrati con una chiave master quando il namespace cifra",
+        "`<prefix>control/keys`"
+      ],
+      [
+        "gli oggetti di prova della [[capability-check|verifica delle funzionalità]]",
+        "`<prefix>check/<random>/…`"
+      ]
+    ],
+    "footer": "I nomi dei blocchi sono hash distribuiti in modo uniforme, quindi le chiavi degli oggetti si spargono sulle partizioni del servizio senza bisogno di un prefisso aggiuntivo che le renda casuali. Più store possono condividere un bucket con prefissi diversi, mai con lo stesso prefisso.",
+    "notes": "Appendix C.2 Layout in the bucket (un listing percorre solo <prefix>blocks/; fra blocks/ e il nome non si mette nulla), §4.2 Names in, locations kept inside. Le chiavi della destinazione di backup (exports/, progress/, keys/) restano fuori da questo deck."
+  },
+  "check": {
+    "title": "Prima di aprirsi, lo store mette alla prova il servizio",
+    "steps": [
+      "Carica un oggetto con un checksum corretto e uno con un checksum sbagliato, e si aspetta che il secondo venga rifiutato senza che nulla sia memorizzato. Se il servizio non controlla nessun checksum, deve invece comunicare un digest di ciò che ha memorizzato davvero. Il controllo scelto viene poi verificato di nuovo con la dimensione massima di un blocco.",
+      "Carica un oggetto di 10 byte e lo rilegge subito. La lettura deve trovarlo, nella classe di storage richiesta, e una lettura con range deve restituire esattamente i byte richiesti.",
+      "Cancella in un solo batch due oggetti che esistono e uno che non è mai esistito, e si aspetta che tutti e tre risultino cancellati. Un servizio senza cancellazione in batch non viene rifiutato, e in quel caso lo store cancella un oggetto per richiesta.",
+      "Elenca gli oggetti pagina per pagina, e si aspetta di vederli tutti esattamente una volta, in ordine.",
+      "Legge le impostazioni del bucket, cioè il versioning, le regole di scadenza e di archiviazione e la cifratura di default.",
+      "Legge il claim del [[namespace]], scrive l'oggetto di salute e rimuove tutto il resto che ha scritto."
+    ],
+    "outcome": "Se manca qualcosa, lo store si rifiuta di aprirsi e dice che cosa manca. I servizi che parlano lo stesso protocollo si comportano davvero in modo diverso su questi punti, e alcuni accettano un checksum sbagliato e memorizzano comunque i byte.",
+    "notes": "§4.11 A store checks its service before it opens; Appendix C.4 The capability check, passi da 1 a 7 (qui i passi 6 e 7 sono uniti; il passo 4 registra anche se il servizio rispetta un put condizionale, cosa che nessuno usa). 'Start here · The problem, in one example', passo 1. Appendix C.1 Required service features."
+  },
+  "drift": {
+    "title": "Qualcuno attiva il versioning dopo l'apertura dello store",
+    "steps": [
+      "Lo store di N1 si è aperto su un bucket senza versioning, e la [[capability-check|verifica delle funzionalità]] lo ha confermato.",
+      "Più tardi qualcuno attiva il versioning. Ora il bucket conserverebbe una vecchia copia di ogni blocco cancellato dal [[gc|GC]], quindi cancellare non libererebbe spazio.",
+      "Periodicamente, con la propria cadenza, il GC esegue un [[settings-recheck|ricontrollo delle impostazioni]], che trova il versioning attivo.",
+      "Il GC smette di cancellare e segnala una condizione di drift. A quel punto il [[syncer]] rifiuta gli upload verso lo store, mentre i download continuano.",
+      "Un ricontrollo successivo che va a buon fine fa rientrare la condizione."
+    ],
+    "outcome": "Nessun blocco viene caricato in un bucket, o cancellato da un bucket, che conserverebbe vecchie versioni all'insaputa del GC. Un ricontrollo che semplicemente non è riuscito a leggere le impostazioni non è un drift.",
+    "notes": "'Start here · Scenarios', qualcuno attiva il versioning dopo che N1 ha aperto lo store. §4.11, R17, RFC 9 §7.5, RFC 3 §2.8. §8 punto 4 (con il versioning lo sweep non libera spazio). L'RFC aggiunge che finché le chiamate Recheck del GC non sono implementate, la modifica passa inosservata fino alla successiva apertura dello store, la cui verifica delle funzionalità la rifiuta ('What this RFC promises', §4.1)."
+  },
+  "quota": {
+    "title": "Il bucket raggiunge la quota nel pomeriggio",
+    "steps": [
+      "Il servizio comincia a rispondere agli upload che la quota è esaurita. Lo store traduce questa risposta in `ErrDenied`, con causa quota.",
+      "Lo store non fa retry e non conserva flag. Restituisce l'errore, ogni volta.",
+      "Poiché gli upload continuano a fallire, il [[syncer]] dichiara non in salute la direzione di upload dello store, indicandone la causa.",
+      "Le scritture che aspettano che il journal liberi spazio tramite l'[[offload]] ricevono un errore di spazio esaurito, non di servizio interrotto.",
+      "I download non vengono toccati, perché uno store su cui non si può scrivere si può ancora leggere."
+    ],
+    "outcome": "L'operatore vede la causa, cioè la quota, e libera spazio. Le letture non si fermano mai.",
+    "notes": "'Start here · Scenarios', dfs-data raggiunge la sua quota di storage nel pomeriggio: §4.8 (ErrDenied con causa quota), §4.9 (nessun retry, nessun flag), RFC 3 §2.8 (la direzione put esce dallo stato in salute, indicandone la causa), RFC 8 §10.2 (spazio esaurito, non un'interruzione), §4.7 (uno store su cui non si può scrivere si può ancora leggere)."
+  },
+  "quizDrift": {
+    "question": "Qualcuno attiva il versioning sul bucket dopo l'apertura dello store. Che cosa succede quando il ricontrollo del GC se ne accorge?",
+    "options": [
+      "Gli upload verso lo store vengono rifiutati e il GC non cancella nulla, mentre le letture continuano.",
+      "Lo store si chiude subito, e ogni lettura fallisce finché non viene riaperto.",
+      "Non cambia nulla fino al riavvio del nodo, perché la verifica gira solo all'apertura."
+    ],
+    "why": [
+      "Un'impostazione cambiata ferma le cancellazioni del GC e toglie dallo stato in salute la direzione di upload dello store, quindi il [[syncer]] rifiuta gli upload. I download non ne risentono, e le letture continuano.",
+      "Niente chiude lo store, e il drift non ferma mai le letture. Restano in attesa solo upload e cancellazioni, finché un ricontrollo successivo non va a buon fine.",
+      "La verifica delle funzionalità gira all'apertura, ma il [[settings-recheck|ricontrollo delle impostazioni]] viene ripetuto con la cadenza del GC, ed è lui ad accorgersi di una modifica fatta dopo l'apertura."
+    ],
+    "notes": "'Start here · Scenarios', versioning attivato dopo l'apertura; §4.11; R17 (un'impostazione cambiata ferma le cancellazioni e i put del chiamante e toglie dallo stato in salute la direzione put finché un nuovo controllo non va a buon fine); RFC 3 §2.8 (i get continuano)."
+  },
+  "numbers": {
+    "n1": "~256 KiB",
+    "w1": "la dimensione abituale di un [[chunk]]",
+    "n2": "~4 MiB",
+    "w2": "la dimensione abituale di un [[block|blocco]], che contiene molti chunk",
+    "n3": "32 byte",
+    "w3": "un [[block-name|nome di blocco]], coniato ex novo per ogni tentativo di upload",
+    "n4": "1 tentativo",
+    "w4": "per chiamata, perché i retry spettano al [[syncer]]",
+    "n5": "1.000",
+    "w5": "nomi in una sola cancellazione in batch su S3, quindi un milione di blocchi richiede mille richieste",
+    "n6": "17.280",
+    "w6": "upload di probe al giorno per uno store sondato ogni 5 s, ed è per questo che i trasferimenti fanno da probe",
+    "notes": "'Start here · In plain words' (chunk di circa 256 KiB raccolti in blocchi di circa 4 MiB), §4.1 (type Name [32]byte), §4.9 (un tentativo per chiamata), §4.5 e Appendix C.1 (DeleteObjects, fino a 1.000 chiavi), §8 punto 6 (un put per store ogni 5 s fa 17.280 put al giorno)."
+  },
+  "whom": {
+    "title": "Cosa cambia per chi",
+    "devTitle": "Sviluppatori",
+    "dev": "Il codice che legge o scrive blocchi definisce una sua piccola interfaccia con le sole chiamate che usa, e importa solo il package del contratto. Ogni lettura di un chunk passa dal [[block-codec|codec]], quindi la verifica avviene in un solo punto.",
+    "ops": "Uno store che non si apre dice che cosa manca al servizio. Il bucket di un namespace non deve avere versioning, object lock, regole di scadenza o classi di storage di archiviazione. Il nodo di oggi registra le impostazioni di uno store ma non legge e non scrive mai nel suo bucket, quindi il contenuto dei file resta nel journal.",
+    "storeTitle": "Chi scrive gli store",
+    "store": "Un nuovo backend elenca le funzionalità del servizio di cui ha bisogno e le verifica una per una all'apertura. Fa un solo tentativo per chiamata, riconduce ogni fallimento all'insieme chiuso di errori e supera la stessa suite di test condivisa dello store S3 e di quello in memoria.",
+    "notes": "§1.2 (interfacce ristrette dichiarate da ogni consumatore; si importa solo il contratto), §3.4 (nessun consumatore legge i byte di un blocco se non tramite il codec), §4.11 e Appendix C.1 (che cosa non deve avere il bucket di un namespace), §8 punto 4, §5 Backend profiles, §7.1 Conformance suite (pkg/remote/remotetest), §7.2 Fault transport. Il comportamento di oggi: README, Quick Start, passo 5 ('The node records the store but does not read or write its bucket yet')."
+  },
+  "rules": {
+    "items": [
+      "Uno store fa un solo tentativo per chiamata e non conserva nulla fra una chiamata e l'altra, né un loop di retry, né un flag di salute, né una coda, né un limite proprio.",
+      "Uno store non interpreta mai un blocco, e niente sopra il [[block-codec|codec]] può capire se le trasformazioni sono attive.",
+      "Nessun [[chunk]] esce dal codec se non corrisponde al suo hash.",
+      "Un [[block-name|nome di blocco]] viene caricato solo dal tentativo che l'ha coniato, sempre con gli stessi byte.",
+      "Ogni fallimento incapsula esattamente un errore dell'insieme chiuso, e un rifiuto dice sempre perché."
+    ],
+    "notes": "§6 Invariants: R10 e §4.9, R4, R2, R13, R9 e R21."
+  },
+  "nongoals": {
+    "title": "Che cosa l'RFC 4 non decide",
+    "items": [
+      "Quando caricare e che cosa rimuovere dal journal. Questa è la politica dell'[[engine]].",
+      "Che cosa cancellare. Lo decide lo sweep del [[gc|GC]].",
+      "Retry, concorrenza e salute. Se ne occupa il [[syncer]].",
+      "Come si ricava il nome di un blocco. Lo decide l'RFC del [[carver]], il componente che taglia i file in chunk.",
+      "Che cosa fanno a un chunk la compressione e la cifratura. Lo stabilisce l'RFC dedicato alle trasformazioni."
+    ],
+    "footer": "Questo deck lascia fuori anche le destinazioni di backup, bucket separati in cui DittoFS copia i dati. Usano lo stesso contratto dello store, su bucket che conservano ogni versione e si possono bloccare, e se ne occupa l'RFC sui backup.",
+    "notes": "§1.1 Non-goals: la politica di offload e di eviction (RFC 0 §5.2, §8.1), lo sweep (RFC 9), il syncer (RFC 3 §2), la derivazione del nome (RFC 2 §4.2), le trasformazioni (RFC 5). Destinazioni di backup: §4.14, §4.15, RFC 26."
+  },
+  "openQuestions": {
+    "questions": [
+      "DittoFS dovrebbe rendere esso stesso file o share non modificabili fino a una data di conservazione, per i dati soggetti a normative? Oggi questo tipo di protezione esiste solo nel bucket di una destinazione di backup. Nulla nell'RFC 4 dipende dalla risposta.",
+      "In lettura, il codec prende il censimento dal record dei metadati del blocco. Un lettore che non ha un record del genere, come chi legge un backup, non ha niente con cui confrontare, quindi il codec risponde “non trovato”. Una seconda fonte per il censimento è rimandata a quando verrà costruito il primo lettore di questo tipo."
+    ],
+    "settled": "Diverse questioni sono già chiuse grazie a test su servizi reali. Uno store non invia mai un upload condizionale. Controlla l'integrità tramite la verifica del checksum fatta dal servizio stesso, oppure tramite il digest che il servizio comunica. Dimostra che gli upload funzionano con un piccolo upload di probe. E si rifiuta di aprirsi sul bucket di un namespace che ha versioning, object lock o una regola di scadenza.",
+    "notes": "§8 Decisions and open questions: i punti da 1 a 4 sono chiusi, con le prove nell'Appendix B; il punto 8 è aperto (immutabilità a livello del filesystem). La fonte del censimento: la decisione sotto codec.Store in §4.3."
+  },
+  "scenes": {
+    "cast": {
+      "journal": "journal",
+      "nvme": "NVMe di N1",
+      "codec": "block codec",
+      "encodes": "codifica, verifica",
+      "syncer": "syncer",
+      "retries": "riprova",
+      "store": "store S3",
+      "oneTry": "un tentativo per chiamata",
+      "bucket": "bucket",
+      "engine": "engine",
+      "needs": "gli serve un chunk"
+    },
+    "put": {
+      "checksum": "dimensione + checksum in anticipo",
+      "refused": "checksum errato: rifiutato",
+      "noRetry": "nessun retry qui",
+      "sameBytes": "stessi byte, stesso nome",
+      "stored": "memorizzato",
+      "release": "può eliminare la copia dopo la registrazione",
+      "steps": [
+        "Il [[block-codec|block codec]] legge il blocco K1 dal [[journal]] e lo codifica man mano che lo legge, prima l'header e poi il corpo di ogni chunk.",
+        "Il [[syncer]] chiede allo store di caricare K1. Lo store invia la dimensione e il checksum del blocco prima del primo byte, poi trasmette l'intero blocco con una sola richiesta.",
+        "Durante il tragitto un bit si inverte. Il servizio confronta ciò che ha ricevuto con il checksum, e rifiuta l'upload senza memorizzare nulla.",
+        "Lo store risponde con un errore che indica che i byte si sono danneggiati durante il trasferimento, `ErrCorrupt`, e si ferma lì, perché fa un solo tentativo per chiamata e poi non ricorda nulla.",
+        "Il syncer riprova. Trasmette gli stessi byte dal journal con lo stesso nome, e questa volta il servizio li memorizza.",
+        "Solo ora lo store risponde che l'upload è riuscito, perché il blocco sopravvive alla perdita di N1. Quando l'[[engine]] ha registrato l'upload nei metadati dei blocchi, il journal può eliminare la sua copia e liberarne lo spazio."
+      ]
+    },
+    "read": {
+      "range": "intervallo registrato",
+      "exact": "esattamente l'intervallo richiesto",
+      "verified": "decodificato, hash corretto",
+      "fewer": "meno byte",
+      "invalid": "intervallo oltre la fine",
+      "malformed": "segnalato come danneggiato",
+      "steps": [
+        "L'[[engine]] ha bisogno di un [[chunk]] di K1. Chiede l'intervallo di byte che il record dei metadati di K1 indica per quel chunk, e lo store invia una sola richiesta con range.",
+        "Il servizio invia i byte. Lo store controlla di aver ricevuto esattamente l'intervallo richiesto, e li passa oltre.",
+        "Il [[block-codec|codec]] annulla compressione e cifratura e verifica il chunk con il suo hash. Solo allora un byte arriva all'engine.",
+        "Un altro giorno il servizio accorcia l'intervallo, cioè dichiara un intervallo più corto di quello richiesto e invia meno byte. Lo store non li passa oltre come dati, ma risponde che l'intervallo va oltre la fine del blocco.",
+        "Il codec sa che l'intervallo veniva da un record, quindi il blocco memorizzato è più corto di quanto dica il suo record. Segnala il blocco come danneggiato, mai come dati incompleti."
+      ]
+    }
+  }
+}
