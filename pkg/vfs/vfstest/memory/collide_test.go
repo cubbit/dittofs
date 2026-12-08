@@ -21,9 +21,10 @@ import (
 // holding both, and a name besides, carries the pair under one cursor.
 func TestCollidingNamesShareACursor(t *testing.T) {
 	a, b := []byte(memory.CollideA), []byte(memory.CollideB)
-	if string(a) == string(b) || entity.Digest(&memory.CollideKey, a) != entity.Digest(&memory.CollideKey, b) {
+	digest := entity.NewDigester(memory.CollideKey)
+	if string(a) == string(b) || digest.Digest(a) != digest.Digest(b) {
 		t.Fatalf("%q and %q digest to %#x and %#x under the key, want two names with one digest",
-			a, b, entity.Digest(&memory.CollideKey, a), entity.Digest(&memory.CollideKey, b))
+			a, b, digest.Digest(a), digest.Digest(b))
 	}
 	s := memory.Colliding(t)
 	for _, name := range []string{memory.CollideA, memory.CollideB, "other"} {
@@ -68,8 +69,9 @@ func TestFindCollidingNames(t *testing.T) {
 		}
 	}
 	check := stepper()
+	collide := entity.NewDigester(memory.CollideKey)
 	for x := range uint64(1000) {
-		if check(x<<40) != entity.Digest(&memory.CollideKey, name(x<<40)) {
+		if check(x<<40) != collide.Digest(name(x<<40)) {
 			t.Fatalf("the search's digest of %q differs from entity.Digest", name(x<<40))
 		}
 	}
@@ -134,5 +136,5 @@ func TestFindCollidingNames(t *testing.T) {
 		}()
 	}
 	p := <-found
-	t.Logf("CollideA = %q, CollideB = %q, both digesting to %#x", name(p[0]), name(p[1]), entity.Digest(&memory.CollideKey, name(p[0])))
+	t.Logf("CollideA = %q, CollideB = %q, both digesting to %#x", name(p[0]), name(p[1]), entity.NewDigester(memory.CollideKey).Digest(name(p[0])))
 }
