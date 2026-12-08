@@ -74,6 +74,16 @@ type Folded struct {
 	UnfoldedTimes, UnfoldedUsage int
 	// More reports deltas left that another call folds.
 	More bool
+	// Failed is the directories whose fold or recount failed, each still
+	// remembered for the next call.
+	Failed []FoldFailure
+}
+
+// FoldFailure is one directory whose fold failed, and why.
+type FoldFailure struct {
+	Share entity.ShareID
+	Dir   entity.FileID
+	Err   error
 }
 
 // FoldDeltas is the shard primary's background fold of the deltas creates,
@@ -102,26 +112,27 @@ func (n Nodes) FoldDeltas(ctx context.Context) (Folded, error) {
 
 	ns := n.s.Namespace()
 	for d, seq := range batch {
-		more, recount, err := ns.FoldDirectory(ctx, d.share, d.dir)
+		more, done, err := foldDirectory(ctx, ns, d, &fd)
 		if errors.Is(err, entity.ErrStale) {
-			more, err = false, nil // the directory is gone, its deltas with it
+			more, done, err = false, true, nil // the directory is gone, its deltas with it
 		}
 		if err != nil {
-			return fd, err
+			if ctx.Err() != nil {
+				return fd, ctx.Err()
+			}
+			// decision: a directory whose fold fails is reported and stays
+			// remembered, and the fold goes on to the next and to usage, so
+			// one directory that keeps failing stops no other fold. Its
+			// deltas are read correctly meanwhile, only more slowly.
+			fd.Failed = append(fd.Failed, FoldFailure{Share: d.share, Dir: d.dir, Err: err})
+			continue
 		}
 		fd.Dirs++
-		// decision: a directory the fold took below zero is recounted at
-		// once, the repair FoldDirectory asks for, rather than raised as a
-		// health condition: the breach is the store's to mend and nothing
-		// waits on an operator. Raise one if recounts recur.
-		if recount {
-			if err := ns.RecountSubdirs(ctx, d.share, d.dir); err != nil {
-				return fd, err
-			}
-			fd.Recounted++
-		}
 		if more {
 			fd.More = true
+			continue
+		}
+		if !done {
 			continue
 		}
 		u.mu.Lock()
@@ -131,6 +142,12 @@ func (n Nodes) FoldDeltas(ctx context.Context) (Folded, error) {
 		u.mu.Unlock()
 	}
 
+	// ponytail: the usage pass lists every share and seeks each one's usage
+	// deltas on every call, O(shares) transactions a turn on an idle node.
+	// Remember the shares a usage delta was committed on, as directories are,
+	// after each of the transactions that charge usage, with one full pass at
+	// open for deltas from before it, once a node with many shares shows the
+	// pass in its fold turn's time.
 	var shares []entity.ShareID
 	for sh, err := range n.s.ControlPlane().Shares(ctx) {
 		if err != nil {
@@ -159,6 +176,25 @@ func (n Nodes) FoldDeltas(ctx context.Context) (Folded, error) {
 	var err error
 	fd.UnfoldedTimes, fd.UnfoldedUsage, err = n.s.countUnfolded(ctx, shares)
 	return fd, err
+}
+
+// foldDirectory folds a batch of d's time deltas and, when that leaves its
+// Subdirs below zero, recounts it, reporting done unless the recount ran out
+// of tries, which leaves d for the next call.
+//
+// decision: a directory the fold took below zero is recounted at once, the
+// repair FoldDirectory asks for, rather than raised as a health condition:
+// the breach is the store's to mend and nothing waits on an operator. Raise
+// one if recounts recur.
+func foldDirectory(ctx context.Context, ns Namespace, d dirRef, fd *Folded) (more, done bool, err error) {
+	more, recount, err := ns.FoldDirectory(ctx, d.share, d.dir)
+	if err != nil || !recount {
+		return more, true, err
+	}
+	if done, err = ns.RecountSubdirs(ctx, d.share, d.dir); done {
+		fd.Recounted++
+	}
+	return more, done, err
 }
 
 // usageShards is the shards of share holding usage deltas, one seek each.
