@@ -271,7 +271,9 @@ func (p *peer) applied(t *testing.T) {
 			t.Fatalf("the node still holds %d bytes of records read", p.recv.Reserved())
 		}
 
-		runtime.Gosched()
+		// A pause between polls, so a wait does not hold a CPU the node's
+		// goroutines need on a loaded box.
+		time.Sleep(time.Millisecond)
 	}
 }
 
