@@ -500,7 +500,7 @@ These are properties, not an algorithm. Any function with them will do.
 | B1 | **Content-defined** | Where a boundary falls depends on the bytes around it, never on a position or a running count. |
 | B2 | **Deterministic** | Same bytes and same settings give the same boundaries — any process, any machine, any version. |
 | B3 | **Bounded** | No chunk larger than `Max`. None smaller than `Min`, except the last one in a stretch. `Max` is not a safety margin — on some real inputs it is the *only* thing that ends the search ([§3.8](#3.8%20What%20happens%20on%20repetitive%20data)). |
-| B4 | **Shift-resistant** | Inserting or deleting bytes re-cuts only the chunks near the edit. Everything further on is untouched. |
+| B4 | **Shift-resistant** | Inserting or deleting bytes re-cuts only the chunks near the edit. Everything further on is untouched. A cut forced at `Max` is positional, not content-defined ([§3.8](#3.8%20What%20happens%20on%20repetitive%20data)). An edit ahead of a repetitive run shifts the run's forced cuts, and the chunk that ends the run is cut again: one chunk per run, until a content boundary falls between two runs. |
 | B5 | **Locally dependent** | A decision looks back only a fixed number of bytes, and the function **MUST** say how many ([§3.4](#3.4%20How%20far%20back%20a%20decision%20looks)). |
 
 
@@ -738,7 +738,7 @@ repetitive-input check of [§9](#9.%20Conformance) are what measure them now.
 | repeated ASCII text (44-byte period) | as for the 64-byte pattern | **1 MiB** | none, or at a fixed multiple of 44 bytes |
 | 4 KiB repeating pattern | depends on its 4,096 fingerprints | a fixed multiple of 4 KiB, at least `Min` | at a fixed period, or none |
 
-Three consequences, and an implementation **MUST NOT** treat any as incidental:
+Four consequences, and an implementation **MUST NOT** treat any as incidental:
 
 - **`Max` is load-bearing.** On up to four of these five inputs it is the only
   reason chunking terminates at all. Removing it, or setting it very high, turns
@@ -751,6 +751,13 @@ Three consequences, and an implementation **MUST NOT** treat any as incidental:
 - **Where the period is longer than the window, chunking becomes fixed-size at a
   multiple of that period**, never below `Min`. Sizes on structured data are set
   by the data's period, not by `Target`.
+- **A cut forced at `Max` is positional, so an edit shifts it.** Through a run
+  with no boundary, the cuts fall every `Max` bytes from the last boundary before
+  it. An edit ahead of the run moves them by the edit's length; the run's
+  `Max`-sized chunks still match, since an all-zero or same-period chunk has the
+  same bytes at any phase, but the chunk that ends the run is cut again. That is
+  one chunk per run, until a content boundary falls between two runs and the
+  streams agree again (B4).
 
 ## 4. Identity
 
@@ -1429,7 +1436,7 @@ The hash is the wall. With a 64-byte warm-up, BLAKE3 is about 97% of a carve pas
 | K1 | boundary search alone, random input | ≥ 10× BLAKE3's rate, so the search stays under a tenth of a pass (measured over 20×, [Appendix A.2](#A.2%20Warm-up%20runs%20over%20the%20whole%20chunk%20instead%20of%20the%20last%2064%20bytes)) |
 | K2 | a whole `Cut`, hashing included | ≥ 90% of BLAKE3 alone (measured 97%) |
 | K3 | all-zero and short-period input | ≥ 50% of K2; the search does nothing useful here, but it must not cost more than the hash |
-| K4 | edit stability: a byte inserted near the start of a 1 GiB corpus file | every chunk that starts more than 2 × `Max` bytes past the edit shared |
+| K4 | edit stability: a byte inserted near the start of a 1 GiB corpus file | every chunk that starts more than 2 × `Max` bytes past the edit shared, the distance counted again from the end of each chunk the edited file cuts at `Max` where the original has no boundary |
 | K5 | average chunk size, random input | within 10% of `Target` |
 | K5 | chunks at `Max`, on a corpus with no repetitive regions | ≤ 1% |
 | — | allocations | none |

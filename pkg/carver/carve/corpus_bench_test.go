@@ -31,8 +31,15 @@ const (
 //
 //   - shared-frac, the fraction of the edited prefix's chunks whose hash the
 //     original prefix has;
-//   - far-unshared, how many of the edited prefix's chunks starting more than
-//     2 × Max past the edit the original lacks, which K4's target holds at 0;
+//   - far-unshared, how many of the edited prefix's chunks the original lacks
+//     that start more than 2 × Max past an anchor, which K4's target holds at
+//     0. The anchor starts at the edit and moves to the end of each chunk the
+//     edited prefix cuts at Max where the original has no boundary: a cut
+//     forced at Max is positional, so an edit ahead of a repetitive run
+//     shifts the run's forced cuts, and the chunk that ends the run is cut
+//     again, past the run;
+//   - near-unshared, the edited prefix's other chunks the original lacks,
+//     those within 2 × Max of the anchor;
 //   - mean-B, the original prefix's mean chunk length;
 //   - at-max-frac, its chunks of exactly Max bytes, which K5's target holds
 //     at 0.01 on an entry not marked Repetitive;
@@ -84,11 +91,13 @@ func corpusRun(b *testing.B, s carver.Settings, repetitive bool, f *os.File, n i
 	t, maxLen := s.Target(), s.Max()
 
 	original := make(map[[32]byte]bool)
+	ends := make(map[int64]bool) // the original's chunk ends
 	var count, atMax, ltHalf, ltTarget, ltDouble, ltMax int
 	var total int64
 
 	if _, err := carve.Cut(io.NewSectionReader(f, 0, n), 0, s, buf, true, func(c carver.Chunk, _ []byte) error {
 		original[c.Hash] = true
+		ends[c.Offset+int64(c.Length)] = true
 		count++
 		total += int64(c.Length)
 
@@ -112,15 +121,24 @@ func corpusRun(b *testing.B, s carver.Settings, repetitive bool, f *os.File, n i
 
 	edited := io.MultiReader(io.NewSectionReader(f, 0, editAt), bytes.NewReader([]byte{editByte}), io.NewSectionReader(f, editAt, n-editAt))
 
-	var editedCount, shared, farUnshared int
+	var editedCount, shared, farUnshared, nearUnshared int
+	anchor := int64(editAt)
 	if _, err := carve.Cut(edited, 0, s, buf, true, func(c carver.Chunk, _ []byte) error {
 		editedCount++
 
 		switch {
 		case original[c.Hash]:
 			shared++
-		case c.Offset-editAt > 2*int64(maxLen):
+		case c.Offset-anchor > 2*int64(maxLen):
 			farUnshared++
+		default:
+			nearUnshared++
+		}
+
+		// Past the edit, the edited prefix sits one byte later than the
+		// original, so an edited end e is the original's end e-1.
+		if end := c.Offset + int64(c.Length); int(c.Length) == maxLen && end > editAt && !ends[end-1] {
+			anchor = end
 		}
 
 		return nil
@@ -136,6 +154,7 @@ func corpusRun(b *testing.B, s carver.Settings, repetitive bool, f *os.File, n i
 	b.ReportMetric(0, "ns/op")
 	b.ReportMetric(float64(shared)/float64(editedCount), "shared-frac")
 	b.ReportMetric(float64(farUnshared), "far-unshared")
+	b.ReportMetric(float64(nearUnshared), "near-unshared")
 	b.ReportMetric(float64(total)/float64(count), "mean-B")
 	b.ReportMetric(atMaxFrac, "at-max-frac")
 	b.ReportMetric(frac(ltHalf), "lt-half-frac")
@@ -144,7 +163,7 @@ func corpusRun(b *testing.B, s carver.Settings, repetitive bool, f *os.File, n i
 	b.ReportMetric(frac(ltMax), "lt-max-frac")
 
 	if farUnshared > 0 {
-		b.Errorf("far-unshared %d: chunks starting more than 2 × Max past the edit the original lacks, want 0 (RFC 2 §10.5 K4)", farUnshared)
+		b.Errorf("far-unshared %d: chunks starting more than 2 × Max past the edit, or past a cut at Max the original lacks, that the original lacks, want 0 (RFC 2 §10.5 K4)", farUnshared)
 	}
 
 	if !repetitive && atMaxFrac > 0.01 {

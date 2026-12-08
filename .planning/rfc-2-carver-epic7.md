@@ -252,7 +252,12 @@ E5). §10.1's "no crash test, no soak and no concurrency test" describes the des
   offset 4,096 into that prefix, so the edited stream is 1 GiB + 1 bytes and both end on the same
   content. The metrics: `shared-frac`, the fraction of the edited file's chunks whose hash the
   original has; `far-unshared`, how many chunks starting more than 2 × `Max` past the edit the
-  original lacks, which K4's target holds at 0; `mean-B`; `at-max-frac`, which K5's target holds
+  original lacks, which K4's target holds at 0, the distance counted again from the end of each
+  chunk the edited file cuts at `Max` where the original has no boundary: a cut forced at `Max`
+  is positional, not content-defined (RFC 2 §3.8), so an edit ahead of a repetitive run shifts
+  the run's forced cuts, and the chunk that ends the run is cut again, one chunk per run, until a
+  content boundary falls between two runs; `near-unshared`, the edited file's other chunks the
+  original lacks, those inside that distance; `mean-B`; `at-max-frac`, which K5's target holds
   at 0.01 on an entry not marked `Repetitive`; and the histogram as `lt-half-frac`,
   `lt-target-frac`, `lt-double-frac` and `lt-max-frac`, the chunks in `[Min, T/2)`, `[T/2, T)`,
   `[T, 2T)` and `[2T, Max)`. The keyed table is left out: no K4 or K5 row asks for it, §9's keyed
