@@ -1,0 +1,26 @@
+{
+  "rfc": {
+    "number": 21,
+    "title": "NFS",
+    "path": "docs/internals/rfcs/rfc-21-nfs.md",
+    "commit": "c005d076cc528557ef4fec049929f400dc16dbc2",
+    "status": "draft"
+  },
+  "terms": {
+    "known": [
+      "adapter", "pipeline", "handler", "error-table", "callback", "connection-state",
+      "drain", "adapter-bytes", "filesystem-service", "share", "node", "primary",
+      "gateway-node", "shard", "floating-address", "open-state", "open", "client-id",
+      "client-lease", "byte-range-lock", "anonymous-open", "state-reference",
+      "caching-grant", "delegation", "recall", "grace-period", "grace-instance",
+      "open-reclaim", "nlm", "pseudo-filesystem", "handle", "journal", "engine",
+      "write-verifier", "rpc", "compound", "auxiliary-service", "session"
+    ],
+    "new": [
+      "slot", "reply-cache", "stateid", "back-channel",
+      "courtesy-client", "readdir-cookie", "change-attribute", "stable-write",
+      "gss-context"
+    ],
+    "conflicts": ["session", "reply-cache", "change-attribute", "lease", "handle", "rpc"]
+  }
+}

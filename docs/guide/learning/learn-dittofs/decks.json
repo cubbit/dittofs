@@ -7,7 +7,8 @@
   ] },
   { "section": "adapters", "decks": [
     { "path": "rfcs/rfc-20-adapters/", "rfc": 20 },
-    { "path": "rfcs/rfc-22-smb/", "rfc": 22 }
+    { "path": "rfcs/rfc-22-smb/", "rfc": 22 },
+    { "path": "rfcs/rfc-21-nfs/", "rfc": 21 }
   ] },
   { "section": "open-state", "decks": [
     { "path": "rfcs/rfc-14-open-state/", "rfc": 14 }

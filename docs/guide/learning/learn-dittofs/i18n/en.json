@@ -38,10 +38,11 @@
     },
     "adapters": {
       "name": "Adapters",
-      "blurb": "How NFS and SMB talk to the filesystem: one path for every request and the same rules for every protocol — then what is specific to SMB, and what a Windows client sees when a node goes away.",
+      "blurb": "How NFS and SMB talk to the filesystem: one path for every request and the same rules for every protocol — then what is specific to SMB and to NFS, and what a client sees when a node goes away.",
       "parts": [
         "The model",
-        "SMB"
+        "SMB",
+        "NFS"
       ]
     },
     "open-state": {
