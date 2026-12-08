@@ -100,10 +100,6 @@ func (n *Node) foldTurn(ctx context.Context, loop *monitor.Loop) {
 		var fd metadata.Folded
 		running, err := n.bounded(ctx, func(ctx context.Context) error {
 			got, err := n.meta.Nodes().FoldDeltas(ctx)
-			if err == nil && !got.More {
-				w.unfolded.WithLabelValues(kindDirTime).Set(float64(got.UnfoldedTimes))
-				w.unfolded.WithLabelValues(kindUsage).Set(float64(got.UnfoldedUsage))
-			}
 			fd = got
 			return err
 		})
@@ -114,6 +110,13 @@ func (n *Node) foldTurn(ctx context.Context, loop *monitor.Loop) {
 			return
 		}
 		calls = append(calls, fd)
+		for _, f := range fd.Failed {
+			n.cfg.Logger.Warn("fold: a directory's deltas did not fold", "share", f.Share, "dir", f.Dir, "error", f.Err)
+		}
+		if !fd.More {
+			w.unfolded.WithLabelValues(kindDirTime).Set(float64(fd.UnfoldedTimes))
+			w.unfolded.WithLabelValues(kindUsage).Set(float64(fd.UnfoldedUsage))
+		}
 		if fd.Recounted > 0 {
 			n.cfg.Logger.Warn("fold: repaired directories whose subdirectory count fell below zero", "directories", fd.Recounted)
 		}

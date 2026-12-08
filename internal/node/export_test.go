@@ -304,6 +304,9 @@ func (n *Node) Bound(id entity.ShareID) (entity.ShareState, bool) {
 // of its Sweep calls that answered deleted. Call it before Start.
 func (n *Node) OnSweep(turned func([]metadata.Swept)) { n.sweep.turned = turned }
 
+// FoldInterval is the fold's wait between turns.
+const FoldInterval = foldInterval
+
 // OnFold has the fold call turned at the end of each turn with what each of
 // its FoldDeltas calls that answered folded. Call it before Start.
 func (n *Node) OnFold(turned func([]metadata.Folded)) { n.fold.turned = turned }

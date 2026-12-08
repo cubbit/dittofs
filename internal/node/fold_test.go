@@ -5,16 +5,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/internal/node"
 	"github.com/cubbit/dittofs/internal/node/nodetest"
-	"github.com/cubbit/dittofs/pkg/health/monitor"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 )
-
-// The fold's interval, as the node sets it.
-const foldInterval = monitor.IdleEvery
 
 const unfoldedDeltas = "dittofs_metadata_unfolded_deltas"
 
@@ -78,7 +75,7 @@ func TestNodeFoldsTheDeltas(t *testing.T) {
 		t.Fatal("no deltas written before the fold turn")
 	}
 
-	h.Clock().Advance(foldInterval)
+	h.Clock().Advance(node.FoldInterval)
 	calls := awaitFold(t, ch)
 	if len(calls) == 0 || calls[len(calls)-1].More {
 		t.Fatalf("FoldDeltas answers in the turn: got %+v, want a last one with no more", calls)
