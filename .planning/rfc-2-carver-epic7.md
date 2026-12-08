@@ -252,8 +252,8 @@ E5). §10.1's "no crash test, no soak and no concurrency test" describes the des
   offset 4,096 into that prefix, so the edited stream is 1 GiB + 1 bytes and both end on the same
   content. The metrics: `shared-frac`, the fraction of the edited file's chunks whose hash the
   original has; `far-unshared`, `edit-near`, `run-near`, `anchor-resets` and `anchor-chains`, which classify the
-  edited file's chunks the original lacks. Each starts more than 2 × `Max` past an anchor, which
-  begins at the edit and moves to the end of each chunk the edited file cuts at `Max`, that the
+  edited file's chunks the original lacks, by where each starts against the edit and an anchor,
+  which begins at the edit and moves to the end of each chunk the edited file cuts at `Max`, that the
   original shares, where the original has no boundary (`anchor-resets` counts the moves, and each
   run of consecutive moves is one of `anchor-chains`): a cut forced at `Max` is positional, not
   content-defined (RFC 2 §3.8), so an edit ahead of a repetitive run shifts the run's forced cuts
@@ -266,8 +266,9 @@ E5). §10.1's "no crash test, no soak and no concurrency test" describes the des
   at 0.01 on an entry not marked `Repetitive`; and the histogram as `lt-half-frac`,
   `lt-target-frac`, `lt-double-frac` and `lt-max-frac`, the chunks in `[Min, T/2)`, `[T/2, T)`,
   `[T, 2T)` and `[2T, Max)`. The keyed table is left out: no K4 or K5 row asks for it, §9's keyed
-  boundaries row is E3's per-change check. A run cuts at most about 2.7 GiB, twice, at seven
-  `Target`s, about 38 GiB through `Cut`: a few minutes (computed, not measured), and the cell's
+  boundaries row is E3's per-change check. A run cuts each of the five entries' first 1 GiB twice,
+  original and edited, at seven `Target`s, about 70 GiB through `Cut`, after hashing each whole
+  entry once; it measured 85 s on an AMD EPYC 7543 and 87 s on an Apple M1 Max, and the cell's
   timeouts are sized from that. Prior
   art: Go's `testing.B.ReportMetric` (checked, the standard library). Applied by T7.2.
 
