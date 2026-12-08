@@ -45,11 +45,14 @@ type Checks interface {
 	// CheckMode judges only the mode o lends, before the caller's rights are
 	// decided: through a delegation, once it resolves as CheckIO resolves it,
 	// a want that writes (WriteData, AppendData) is ErrOpenMode unless the
-	// delegation caches writes. A size change is judged as WriteData. A want
-	// that does not write, and any other reference, is nil here without
-	// resolving, judged later by CheckIO or CheckChange. It only reads: it
-	// recalls, refuses on deny modes or locks, and waits on grace for
-	// nothing.
+	// delegation caches writes; through an open, or a lock state judged as
+	// the open it was taken under, a want reading or writing what the open
+	// was not granted is ErrOpenMode. A size change is judged as WriteData.
+	// A read through a delegation, an anonymous reference, and an open or a
+	// lock state that does not resolve to a confirmed open of f the caller
+	// may use, are nil here, judged later by CheckIO or CheckChange. It only
+	// reads: it recalls, refuses on deny modes or locks, and waits on grace
+	// for nothing.
 	CheckMode(ctx context.Context, who Caller, f FileKey, o OpenRef, want entity.AccessMask) error
 }
 
@@ -173,7 +176,14 @@ func (v checks) CheckMode(
 		return err
 	}
 
-	if o.Kind != RefDelegated || conflict.Of(want)&conflict.Write == 0 {
+	switch o.Kind {
+	case RefOpened, RefLocked:
+		return t.openMode(who, f, o, want)
+	case RefDelegated:
+		if conflict.Of(want)&conflict.Write == 0 {
+			return nil
+		}
+	default:
 		return nil
 	}
 
@@ -196,6 +206,40 @@ func (v checks) CheckMode(
 
 		return nil
 	})
+}
+
+// openMode is CheckMode through an open or a lock state: ErrOpenMode when
+// want reads or writes what the open o resolves to was not granted, nil
+// otherwise.
+//
+// decision: a reference that does not resolve, or resolves to an open the
+// caller may not use, is nil here rather than its own error, so CheckMode
+// changes no answer but the open mode's: CheckIO or CheckChange, run after
+// the caller's rights, answers it as before. Answer it here if a client is
+// seen relying on a bad stateid outranking an access refusal.
+func (t *Table) openMode(who Caller, f FileKey, o OpenRef, want entity.AccessMask) error {
+	if o.State.Shard != f.Shard {
+		return nil
+	}
+	who, err := t.judge(who, o)
+	if err != nil {
+		return nil
+	}
+	lacks := func(e *entry, op *open) error {
+		if e.file == f.ID && t.confirmed(op) && conflict.Of(want)&^conflict.Of(op.Mode.Access) != 0 {
+			return ErrOpenMode
+		}
+		return nil
+	}
+	if o.Kind == RefLocked {
+		err = t.throughLockState(who, o, lacks)
+	} else {
+		err = t.withOpen(who, o, nil, seqOther, lacks)
+	}
+	if errors.Is(err, ErrOpenMode) {
+		return err
+	}
+	return nil
 }
 
 // throughGrant runs fn, as I/O through the delegation ref names, once it is

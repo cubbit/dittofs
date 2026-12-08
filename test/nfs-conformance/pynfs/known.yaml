@@ -173,14 +173,6 @@
   reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {minor: ["0"]}
   message: 'WRITE with stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
-- test: WRT8
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'A WRITE on a file opened for reading answers NFS4ERR_ACCESS where it must answer NFS4ERR_OPENMODE.'
-  issue: '#7625'
-  where: {minor: ["0"]}
-  message: 'WRITE with file opened in READ mode should return NFS4ERR_OPENMODE, instead got NFS4ERR_ACCESS'
 - test: WRT18
   status: fail
   fix: planned
@@ -204,14 +196,6 @@
   reason: 'NFS4ERR_EXPIRED is never answered: RFC 21 §13, Tests expected to fail, the NFS4ERR_EXPIRED row (§5.1).'
   where: {minor: ["0"]}
   message: 'Trying to use old stateid after SETCLIENTID_CONFIRM purges state should return NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
-- test: SATT4
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'SETATTR of the size on a file opened for reading answers NFS4ERR_ACCESS where it must answer NFS4ERR_OPENMODE.'
-  issue: '#7625'
-  where: {minor: ["0"]}
-  message: 'SETATTR(_SIZE) on file with _ACCESS_READ should return NFS4ERR_OPENMODE, instead got NFS4ERR_ACCESS'
 - test: SATT16
   status: fail
   fix: planned
@@ -320,14 +304,6 @@
   reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {minor: ["0"]}
   message: 'OPEN_CONFIRM with a stale state should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
-- test: OPEN23b
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'A READ of a file opened access_write answers NFS4ERR_ACCESS, not NFS4_OK.'
-  issue: '#7625'
-  where: {minor: ["0"]}
-  message: 'Read an access_write file should return NFS4_OK, instead got NFS4ERR_ACCESS'
 - test: LOOK4
   status: fail
   fix: planned
@@ -380,54 +356,6 @@
   reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {minor: ["0"]}
   message: 'CLOSE with a stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
-- test: XATT7
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'GETXATTR answers NFS4ERR_REP_TOO_BIG where it must return the value.'
-  issue: '#7628'
-  where: {minor: ["2"]}
-  message: 'OP_GETXATTR should return NFS4_OK, instead got NFS4ERR_REP_TOO_BIG'
-- test: XATT10
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'LISTXATTRS answers NFS4ERR_REP_TOO_BIG where it must return the names.'
-  issue: '#7628'
-  where: {minor: ["2"]}
-  message: 'OP_LISTXATTRS should return NFS4_OK, instead got NFS4ERR_REP_TOO_BIG'
-- test: XATT11
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'LISTXATTRS answers NFS4ERR_REP_TOO_BIG where it must return the names.'
-  issue: '#7628'
-  where: {minor: ["2"]}
-  message: 'OP_LISTXATTRS should return NFS4_OK, instead got NFS4ERR_REP_TOO_BIG'
-- test: XATT2
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'GETXATTR of a name with no value answers NFS4ERR_REP_TOO_BIG where it must answer NFS4ERR_NOXATTR.'
-  issue: '#7628'
-  where: {minor: ["2"]}
-  message: 'OP_GETXATTR should return NFS4ERR_NOXATTR, instead got NFS4ERR_REP_TOO_BIG'
-- test: XATT4
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'GETXATTR answers NFS4ERR_REP_TOO_BIG where it must return the value.'
-  issue: '#7628'
-  where: {minor: ["2"]}
-  message: 'OP_GETXATTR should return NFS4_OK, instead got NFS4ERR_REP_TOO_BIG'
-- test: XATT3
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'GETXATTR answers NFS4ERR_REP_TOO_BIG where it must return the value.'
-  issue: '#7628'
-  where: {minor: ["2"]}
-  message: 'OP_GETXATTR should return NFS4_OK, instead got NFS4ERR_REP_TOO_BIG'
 - test: DELEG2
   status: fail
   fix: planned
@@ -1031,14 +959,6 @@
   reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {option: [kerberos]}
   message: 'WRITE with stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
-- test: WRT8
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'A WRITE on a file opened for reading answers NFS4ERR_ACCESS where it must answer NFS4ERR_OPENMODE.'
-  issue: '#7625'
-  where: {option: [kerberos]}
-  message: 'WRITE with file opened in READ mode should return NFS4ERR_OPENMODE, instead got NFS4ERR_ACCESS'
 - test: WRT18
   status: fail
   fix: planned
@@ -1062,14 +982,6 @@
   reason: 'NFS4ERR_EXPIRED is never answered: RFC 21 §13, Tests expected to fail, the NFS4ERR_EXPIRED row (§5.1).'
   where: {option: [kerberos]}
   message: 'Trying to use old stateid after SETCLIENTID_CONFIRM purges state should return NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
-- test: SATT4
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'SETATTR of the size on a file opened for reading answers NFS4ERR_ACCESS where it must answer NFS4ERR_OPENMODE.'
-  issue: '#7625'
-  where: {option: [kerberos]}
-  message: 'SETATTR(_SIZE) on file with _ACCESS_READ should return NFS4ERR_OPENMODE, instead got NFS4ERR_ACCESS'
 - test: SATT18
   status: fail
   fix: wontfix
@@ -1185,14 +1097,6 @@
   reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {option: [kerberos]}
   message: 'OPEN_CONFIRM with a stale state should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
-- test: OPEN23b
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'A READ of a file opened access_write answers NFS4ERR_ACCESS, not NFS4_OK.'
-  issue: '#7625'
-  where: {option: [kerberos]}
-  message: 'Read an access_write file should return NFS4_OK, instead got NFS4ERR_ACCESS'
 - test: LOOK4
   status: fail
   fix: planned

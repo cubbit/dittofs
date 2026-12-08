@@ -406,18 +406,28 @@ session's `ca_maxresponsesize` falls short of the cap, a budget the compound's
 own `SEQUENCE` copies from its session into `Request.State` (§3.1), so the
 reply stays within that budget too.
 
-> decision: a `READDIR`'s `maxcount`, and a `LISTXATTRS`'s `lxa_maxcount`
-> (RFC 8276 §8.4.3), are not clamped to the room, as a `READ`'s count is.
-> Their floor is one entry, not one byte, and an entry's size is not known
-> before the listing is read: a count too small for one is `NFS4ERR_TOOSMALL`
-> (RFC 8881 §18.23.3), which would fail an operation whose own count fits.
-> The ceiling: a `COMPOUND` whose `READDIR` or `LISTXATTRS`, with the
+`GETXATTR` and `LISTXATTRS` are clamped the same way. `GETXATTR`'s value,
+whose size is not known until it is read, is bounded by the value bound, 64
+KiB, or the room, whichever is less, and a value past the room is refused
+`NFS4ERR_REP_TOO_BIG` once read; a smaller one is served in a session whose
+`ca_maxresponsesize` is below the value bound, as pynfs's 8 KiB sessions are.
+A `LISTXATTRS`'s `lxa_maxcount` (RFC 8276 §8.4.4) is lowered to the room, and
+the client resumes from its cookie; a first name the room cannot hold is
+`NFS4ERR_REP_TOO_BIG` where `lxa_maxcount` holds it, and `NFS4ERR_TOOSMALL`
+where it does not. Both results' failure arms are void, so the clamped bound
+holds a refusal too.
+
+> decision: a `READDIR`'s `maxcount` is not clamped to the room, as a `READ`'s
+> count is. Its floor is one entry, not one byte, and an entry's size is not
+> known before the listing is read: a count too small for one is
+> `NFS4ERR_TOOSMALL` (RFC 8881 §18.23.3), which would fail an operation whose
+> own count fits. The ceiling: a `COMPOUND` whose `READDIR`, with the
 > operations around it, would pass the cap is refused; Linux's own
 > directory-read compound (`PUTFH`, `READDIR`, after `SEQUENCE` in NFSv4.1)
 > carries no `GETATTR`, so the cap holds its `READDIR` whole. Clamp the count
-> in their `Bound` hooks too, since a client resumes from its cookie, once a
+> in its `Bound` hook too, since a client resumes from its cookie, once a
 > client is seen sending one beside an operation whose bound passes the cap's
-> header room.
+> header room, as pynfs's sessions showed for `LISTXATTRS`.
 
 The size is fixed, not a setting ([RFC 13](rfc-13-configuration.md)). A client
 negotiates down, never up, so a value that differs between nodes breaks a client
@@ -3033,7 +3043,7 @@ empty list.
 | `ErrShareViolation` | `NFS4ERR_SHARE_DENIED` for `OPEN`; `NFS4ERR_LOCKED` for I/O; `NFS4ERR_FILE_OPEN` for a `REMOVE` or `RENAME` of a file an SMB open denies delete to (RFC 8881 §18.25.3) | `NFS3ERR_ACCES`, for I/O, `REMOVE` and `RENAME` alike; NLM: `NLM4_DENIED` for `NLMPROC4_SHARE` |
 | `ErrDeletePending` | `NFS4ERR_ACCESS` | `NFS3ERR_ACCES` |
 | `ErrState` (`OldState`) — a stateid seqid older than the state's ([RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)) | `NFS4ERR_OLD_STATEID` | — |
-| `ErrState` (`OpenMode`): a read delegation's stateid presented for a write, refused before any authorisation, since a read delegation's access mode allows no writing ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations), RFC 8881 §9.1.2) | `NFS4ERR_OPENMODE`, on `WRITE` and on a `SETATTR` of `size` | never met: NFSv3 and NLM present no stateid |
+| `ErrState` (`OpenMode`): an open's, a lock's or a delegation's stateid presented for I/O its access mode does not allow — a write or a size change through a read open or a read delegation, a read through a write-only open, a lock stateid judged as the open it was taken under — refused before any authorisation ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations), RFC 8881 §9.1.2, which defines `NFS4ERR_OPENMODE` as this refusal) | `NFS4ERR_OPENMODE`, on `READ`, `READ_PLUS`, `SEEK`, `WRITE`, a `SETATTR` of `size`, `DEALLOCATE`, and `COPY` and `CLONE` at either end | never met: NFSv3 and NLM present no stateid |
 | `ErrPastEnd` — a `SEEK` from an offset at or past the file's end (RFC 7862 §15.11.3) | `NFS4ERR_NXIO` | — (NFSv3 has no `SEEK`) |
 | `ErrNotFound` from `SetXattr` or `RemoveXattr`: a `SETXATTR` of `Replace`, or a `REMOVEXATTR`, of a name the file does not hold; never the file, since one removed under the call is `ErrStale` ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `NFS4ERR_NOXATTR` (RFC 8276), in a row naming those two operations that wins there; a `GETXATTR` of a name `Xattrs` does not list is answered `NFS4ERR_NOXATTR` by the adapter, which found it absent | never met: NFSv3 and NLM have no extended attribute operations |
 | `ErrInvalid` from `SetXattr`: with cause `TooBig`, a value past the share's value bound; with none, a name the service refuses, empty or holding a NUL ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | in a row naming `SETXATTR` that wins there: `NFS4ERR_XATTR2BIG` for `TooBig`, and `NFS4ERR_INVAL` otherwise, never `NFS4ERR_BADNAME`, which is for an entry's name and is not among RFC 8276's `SETXATTR` errors. A name past the store's bound for one (`ErrNameTooLong`) and a new attribute on a file at its count bound (`ErrNoSpace`) keep their rows, `NFS4ERR_NAMETOOLONG` and `NFS4ERR_NOSPC` | never met: NFSv3 and NLM have no extended attribute operations |

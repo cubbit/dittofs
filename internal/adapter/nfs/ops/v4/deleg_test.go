@@ -290,6 +290,66 @@ func TestOpenModeBeforeAuthz(t *testing.T) {
 	}
 }
 
+// openedFor opens h through the service for c's owner of opens name with
+// access alone, and answers the open's reference.
+func openedFor(t *testing.T, rn *adaptertest.Runner, c vfs.Call, h vfs.Handle, name string, access vfs.Access) vfs.OpenRef {
+	t.Helper()
+	r, err := rn.Mem.Open(t.Context(), c, vfs.OpenRequest{
+		H: h, Disposition: vfs.OpenExisting, Access: access,
+		Owner: vfs.LockOwner{Client: c.Client, Name: []byte(name)},
+	})
+	if err != nil {
+		t.Fatalf("Open of %s: %v", name, err)
+	}
+	return r.Ref
+}
+
+// Under an open for read alone, and under a lock state taken under one, the
+// opener's WRITE and SETATTR of size are NFS4ERR_OPENMODE, and under an open
+// for write alone his READ is, though the file's mode lets him do each, the
+// file left as it was; what each open allows is served (RFC 21 section 11.5,
+// RFC 8881 section 9.1.2). Catches an open's mode answered as an access
+// refusal, which is what CheckIO answers when CheckMode lets it through.
+func TestOpenModeOpen(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	f := ioFile(t, rn)
+	c := onSession(t, rn, "c", 1)
+	rd := openedFor(t, rn, c, f, "reader", vfs.ReadData)
+	shared, err := rn.Mem.Lock(t.Context(), c, rd, vfs.LockReq{
+		Owner:  vfs.LockOwner{Client: c.Client, Name: []byte("lo")},
+		Ranges: []vfs.LockRange{{ByteRange: vfs.ByteRange{Length: 10}}},
+	})
+	if err != nil {
+		t.Fatalf("a read lock under the read open: %v", err)
+	}
+	wr := openedFor(t, rn, c, f, "writer", vfs.WriteData)
+
+	read, write, size := stateIO[0], stateIO[1], stateIO[2]
+	for _, s := range []struct {
+		name    string
+		quoted  []byte
+		refused []stateOp
+		served  []stateOp
+	}{
+		{"the read open", quote(rd.State), []stateOp{write, size}, []stateOp{read}},
+		{"the lock state under it", quote(shared), []stateOp{write, size}, []stateOp{read}},
+		{"the write-only open", quote(wr.State), []stateOp{read}, []stateOp{write, size}},
+	} {
+		for _, op := range s.refused {
+			name := op.name + " under " + s.name
+			if got := member(t, rn, c, 1, f, op.code, op.args(s.quoted), op.due); !bytes.Equal(got, op.refused(statusOpenMode)) {
+				t.Errorf("%s answered %x, want %x", name, got, op.refused(statusOpenMode))
+			}
+			unchanged(t, rn, f, name)
+		}
+		for _, op := range s.served {
+			name := op.name + " under " + s.name
+			op.checkServed(t, rn, f, name, member(t, rn, c, 1, f, op.code, op.args(s.quoted), op.due))
+			refill(t, rn, f)
+		}
+	}
+}
+
 // Every other operation that writes through a stateid refuses a read
 // delegation's the same: DEALLOCATE, and COPY and CLONE into the file it
 // covers, are NFS4ERR_OPENMODE, their row matched, the file left as it was

@@ -309,7 +309,7 @@ func TestEachSharePairOpensAsTheGoldenFile(t *testing.T) {
 // one denying write alone refuses an SMB open asking write and serves one
 // asking read; and the first serves a READ through its stateid and refuses a
 // WRITE,
-// NFS4ERR_ACCESS, the open granted read alone (RFC 21 section 11.4, RFC 14
+// NFS4ERR_OPENMODE, the open granted read alone (RFC 21 section 11.5, RFC 14
 // section 2.2).
 func TestTheShareReservationReachesTheService(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
@@ -367,8 +367,8 @@ func TestTheShareReservationReachesTheService(t *testing.T) {
 	if got := member(t, rn, c, 1, f, codeRead, readArgsOf(s, 0, 4), adaptertest.Expect{}); statusOf(got) != statusOK {
 		t.Errorf("READ through the open answered %x, want NFS4_OK", got)
 	}
-	if got := member(t, rn, c, 1, f, codeWrite, writeArgsOf(s, 0, unstable, []byte("d")), writeDue); statusOf(got) != statusAccess {
-		t.Errorf("WRITE through the open for read answered %x, want NFS4ERR_ACCESS", got)
+	if got := member(t, rn, c, 1, f, codeWrite, writeArgsOf(s, 0, unstable, []byte("d")), writeDue); statusOf(got) != statusOpenMode {
+		t.Errorf("WRITE through the open for read answered %x, want NFS4ERR_OPENMODE", got)
 	}
 }
 

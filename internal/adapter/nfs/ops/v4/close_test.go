@@ -155,7 +155,7 @@ func TestAnNFSv40ConfirmAndDowngradeAnswerTheSeqidTheServiceReturned(t *testing.
 // An NFSv4.1 OPEN_DOWNGRADE, whose seqid is ignored, answers the open's
 // stateid at the seqid the service returned: a READ quoting the stateid it
 // replaced is NFS4ERR_OLD_STATEID, a WRITE quoting the one it answered
-// NFS4ERR_ACCESS, the open now reading alone, and a CLOSE quoting it is
+// NFS4ERR_OPENMODE, the open now reading alone, and a CLOSE quoting it is
 // served (RFC 8881 section 18.18).
 func TestAnNFSv41DowngradeAnswersTheSeqidTheServiceReturned(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
@@ -166,8 +166,8 @@ func TestAnNFSv41DowngradeAnswersTheSeqidTheServiceReturned(t *testing.T) {
 	if got := member(t, rn, c, 1, f, codeRead, readArgsOf(was, 0, 4), adaptertest.Expect{}); !bytes.Equal(got, opHead(codeRead, statusOldStateid)) {
 		t.Errorf("READ of the replaced %x answered %x, want NFS4ERR_OLD_STATEID", was, got)
 	}
-	if got := member(t, rn, c, 1, f, codeWrite, writeArgsOf(downgraded, 0, unstable, []byte("d")), writeDue); !bytes.Equal(got, opHead(codeWrite, statusAccess)) {
-		t.Errorf("WRITE of the downgraded %x answered %x, want NFS4ERR_ACCESS", downgraded, got)
+	if got := member(t, rn, c, 1, f, codeWrite, writeArgsOf(downgraded, 0, unstable, []byte("d")), writeDue); !bytes.Equal(got, opHead(codeWrite, statusOpenMode)) {
+		t.Errorf("WRITE of the downgraded %x answered %x, want NFS4ERR_OPENMODE", downgraded, got)
 	}
 	if got := member(t, rn, c, 1, f, codeClose, closeArgsOf(0, downgraded), closeDue); statusOf(got) != statusOK {
 		t.Errorf("CLOSE of the answered %x answered %x, want NFS4_OK", downgraded, got)
@@ -176,7 +176,7 @@ func TestAnNFSv41DowngradeAnswersTheSeqidTheServiceReturned(t *testing.T) {
 
 // From NFSv4.1 OPEN_DOWNGRADE masks the want value off its share_access and
 // ignores it: READ with a want of any delegation downgrades the open to
-// reading alone, so a WRITE quoting the stateid answered is NFS4ERR_ACCESS
+// reading alone, so a WRITE quoting the stateid answered is NFS4ERR_OPENMODE
 // (RFC 8881 section 18.18.3).
 func TestAnNFSv41DowngradeIgnoresItsWantValue(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
@@ -184,8 +184,8 @@ func TestAnNFSv41DowngradeIgnoresItsWantValue(t *testing.T) {
 	c := onSession(t, rn, "c41", 1)
 	was := opened41(t, rn, c, "f", accessRead|accessWrite)
 	downgraded := stateidAs(t, "OPEN_DOWNGRADE", codeOpenDowngrade, member(t, rn, c, 1, f, codeOpenDowngrade, downgradeArgsOf(was, 0, wantAnyDeleg|accessRead, denyNone), downgradeDue))
-	if got := member(t, rn, c, 1, f, codeWrite, writeArgsOf(downgraded, 0, unstable, []byte("d")), writeDue); !bytes.Equal(got, opHead(codeWrite, statusAccess)) {
-		t.Errorf("WRITE of the downgraded %x answered %x, want NFS4ERR_ACCESS", downgraded, got)
+	if got := member(t, rn, c, 1, f, codeWrite, writeArgsOf(downgraded, 0, unstable, []byte("d")), writeDue); !bytes.Equal(got, opHead(codeWrite, statusOpenMode)) {
+		t.Errorf("WRITE of the downgraded %x answered %x, want NFS4ERR_OPENMODE", downgraded, got)
 	}
 }
 
