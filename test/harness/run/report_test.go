@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -219,22 +220,83 @@ func fakeGo(t *testing.T, events, then string) {
 }
 
 // A go-json test still running when the cell's limit stopped it timed out: it
-// failed, and says so. The one that finished keeps its result.
+// failed, and says so. The one that finished keeps its result. The limit is
+// reached once the fake go has printed its events, so a slow host can't stop
+// it before it has.
 func TestGoJSONCellLimitResults(t *testing.T) {
-	minute = 20 * time.Millisecond
-	t.Cleanup(func() { minute = time.Minute })
 	root, r := repo(t, "suites:\n  g: { cmd: go test ./..., format: go-json }\n", nil)
+	printed := filepath.Join(t.TempDir(), "printed")
 	now := `"Time":"` + time.Now().Format(time.RFC3339Nano) + `",`
 	fakeGo(t, `{`+now+`"Action":"run","Package":"p","Test":"TestDone"}
 {`+now+`"Action":"pass","Package":"p","Test":"TestDone","Elapsed":0.5}
 {`+now+`"Action":"run","Package":"p","Test":"TestWait"}
 {`+now+`"Action":"output","Package":"p","Test":"TestWait","Output":"=== RUN   TestWait\n"}
-`, "exec sleep 30")
-	rep := runIn(t, root, r, "g")
+`, "touch '"+printed+"'\nexec sleep 30")
+	cells, err := Select(root, r, "g", "", "pr", nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Run(context.Background(), cells, Options{Root: root, Results: filepath.Join(root, "results"), Out: io.Discard, limit: limitOnFile(printed)})
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := []string{"g p > TestDone: passed", "g p > TestWait: failed [new] | stopped at the cell's limit"}
 	if got := readSummary(t, filepath.Join(rep.Dir, "summary.json")).cases(); !slices.Equal(got, want) || rep.Outcomes[0].Result != report.Failed {
 		t.Errorf("got %q, %+v\nwant %q", got, rep.Outcomes[0], want)
 	}
+}
+
+// limitOnFile gives a cell a limit reached once file exists, as if its time
+// ran out then, whatever the limit's length.
+func limitOnFile(file string) limitFunc {
+	return func(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+		l := &eventLimit{Context: ctx, done: make(chan struct{})}
+		stop := make(chan struct{})
+		go func() {
+			poll := time.NewTicker(10 * time.Millisecond)
+			defer poll.Stop()
+			for {
+				if _, err := os.Stat(file); err == nil {
+					l.end(context.DeadlineExceeded)
+					return
+				}
+				select {
+				case <-ctx.Done():
+					l.end(ctx.Err())
+					return
+				case <-stop:
+					l.end(context.Canceled)
+					return
+				case <-poll.C:
+				}
+			}
+		}()
+		var once sync.Once
+		return l, func() { once.Do(func() { close(stop) }) }
+	}
+}
+
+// eventLimit is a context that ends with the error end is given.
+type eventLimit struct {
+	context.Context
+	done chan struct{}
+	mu   sync.Mutex
+	err  error
+}
+
+func (l *eventLimit) end(err error) {
+	l.mu.Lock()
+	l.err = err
+	l.mu.Unlock()
+	close(l.done)
+}
+
+func (l *eventLimit) Done() <-chan struct{} { return l.done }
+
+func (l *eventLimit) Err() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.err
 }
 
 // An interrupted cell didn't finish, and what its tests reported once it was
