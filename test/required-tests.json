@@ -46,6 +46,11 @@
       "TestResolveRefusesASquashToADeletedAnonymous"
     ],
     "./internal/node": [
+      "TestNFSv4AdminNeedsProof",
+      "TestNFSv4DelegationStateidUnderKerberos",
+      "TestNFSv4MachineCredentialUnderKerberos",
+      "TestNFSv4PrivilegeAuthSys",
+      "TestNFSv4RefusedCredentials",
       "TestShareEntryALockNamingOnlyAnOpenIsRefused",
       "TestShareEntryAPutFHOfAHeldHandleIsRefused",
       "TestShareEntryAWalkFromPutRootFHIsRefused",
