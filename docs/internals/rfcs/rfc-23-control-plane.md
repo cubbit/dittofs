@@ -888,6 +888,15 @@ and raises `ShareList`; it writes **no grant**. A new namespace's first claim
 follows the transaction as an operation (§4.6, [RFC 27 §2.1](rfc-27-namespace-migration.md#2.1%20One%20installation%20per%20namespace%2C%20proven%20by%20a%20claim)), and the
 share serves once it has run.
 A new share is reachable by nobody until an operator grants it.
+The body may also name the root's `owner` (a user's ID), `group` (a group's ID) and
+octal `mode`, setuid, setgid and sticky included, each optional, under `root`; the
+transaction writes them into the root it creates, the owner and group read
+tracked, and refuses `400` one naming no user or group, or a mode beyond
+`7777`. Left out, the root is nobody's with mode 0755, so no grant lets a
+caller create in it ([RFC 7 §2.8](rfc-7-namespace-metadata.md#2.8%20A%20share%20is%20one%20filesystem)).
+They set the root only at create; after it, a chown or chmod through a
+protocol changes it, like any file. `dfsctl share create` spells them
+`--owner`, `--group` and `--mode`, resolving the names to IDs.
 
 > decision: a new share admits nobody. An open default is one operator's
 > forgotten step away from a share every client on the network can write.
@@ -2162,6 +2171,7 @@ builds a node any other way, and an architecture test fails on a caller of
 | §2.4 applied | Freeze one node's reconcile after a share setting changes. Assert the resource's status names that node as behind and, after 5 s, a health condition names it. Change a setting whose own generation is 2 while the settings generation stands at 100, and freeze a node at 100: assert the setting reads not applied there. Change a node-scoped restart-class setting, then a live one: assert the first reads not applied and the second applied on that node until it restarts. | "applied" inferred from the writing node, from a record's own generation, or past a pending restart |
 | §2.5 health | Call the unauthenticated endpoints during start, serving, drain and stop: assert `live` from the live endpoint and one of the four readiness words from the ready one, and nothing else, and that `GET /api/v1/health` without a token is `401`. Assert the metrics listener answers without a token. | grace state or names leaked to anonymous callers |
 | §3.2 create admits nobody | Create a share; mount it as alice over SMB and NFS: refused. Grant alice; mount: admitted. | an open default |
+| §3.2 root at create | Create a share with root owner alice, group `staff` and mode 2775; grant alice read-write; as alice create a file at the root: assert it succeeds and the file's group is `staff`. Create one without them: assert its root is nobody's, mode 0755, and alice's create refused. Name an owner that is no user, or mode `17777`: assert `400` and no share. | a create dropping the root's owner, group or mode |
 | §3.2 delete | Delete a share with 10⁵ files; kill the node during phase "files" once `Done` > 0; restart: assert the same operation ID reports `running`, that `Done` is at least that value and rises, and that it ends `succeeded`. Delete again with a new key: `409` `stale`. | progress the API made up |
 | §3.5 grants | Grant `Finance` read on a share and alice, a member, `none`: assert alice refused. `DELETE` alice's grant: assert her grant gone and alice granted read through `Finance`. `PUT` a grant naming a machine principal: assert `400` `ErrInvalid` and no grant written. | `none` stored as no grant, or a machine granted file access |
 | §4.1 NTLM back on | Turn `identity.ntlm` off: assert `202` and one `identity.nt-hash-delete`. Turn it off again while that runs: assert no second operation. Turn it on, and delete the installation's `identity.ntlm` record, while it runs: each `409` `operation_running`, naming it. Fail the deletion, turn NTLM off again: assert a new deletion starts. Let it complete; advance the clock 8 days and run the sweep: assert its operation record is gone and turning NTLM on is accepted. | NTLM on again while NT hashes remain; a second deletion beside the first; the rule lost with the swept operation |

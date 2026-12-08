@@ -34,8 +34,22 @@ type ShareNamespace struct {
 	Generation uint32 `json:"generation"`
 }
 
-// NewShare is the body that creates a share: its spec and its export policy.
+// NewShare is the body that creates a share: its spec, its export policy
+// and, optionally, its root directory's owner, group and mode.
 type NewShare struct {
 	Spec         ShareSpec        `json:"spec"`
 	ExportPolicy ExportPolicySpec `json:"export_policy"`
+	Root         *ShareRoot       `json:"root,omitempty"`
+}
+
+// ShareRoot is a new share's root directory as its create states it, each
+// field optional: the ID of the user that owns it and of its group, nobody
+// when absent, and its mode in octal, setuid, setgid and sticky included,
+// 0755 when absent. They are written with the root, in the share's create;
+// after it, the root's owner, group and mode change by a chown or chmod
+// through a protocol, like any file's.
+type ShareRoot struct {
+	Owner string `json:"owner,omitempty"`
+	Group string `json:"group,omitempty"`
+	Mode  string `json:"mode,omitempty"`
 }

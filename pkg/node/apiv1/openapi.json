@@ -899,6 +899,9 @@
           "export_policy": {
             "$ref": "#/components/schemas/ExportPolicySpecRequest"
           },
+          "root": {
+            "$ref": "#/components/schemas/ShareRootRequest"
+          },
           "spec": {
             "$ref": "#/components/schemas/ShareSpecRequest"
           }
@@ -1318,6 +1321,21 @@
           "namespace",
           "generation"
         ],
+        "type": "object"
+      },
+      "ShareRootRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "group": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "ShareSpec": {

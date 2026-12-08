@@ -2220,6 +2220,9 @@ dfsctl share [flags]
 # Create a share in a namespace, open to one network
 dfsctl share create archive --path /archive --namespace <namespace-id> --flavor sys --client 10.0.0.0/8=read-write
 
+# Create a share whose root alice owns, with group staff and setgid
+dfsctl share create projects --path /projects --namespace <namespace-id> --flavor sys --client 10.0.0.0/8=read-write --owner alice --group staff --mode 2775
+
 # List the shares
 dfsctl share list
 
@@ -2249,6 +2252,11 @@ path in the NFS namespace. The export policy's flags are those of
 'share export-policy set'; a policy states its client rules, so name at least
 one with --client (0.0.0.0/0 and ::/0 admit every client).
 
+--owner, --group and --mode set the share's root directory as it is created:
+the user that owns it, its group and its octal mode. Without them the root is
+owned by nobody with mode 0755, so no caller can create in it. They set the
+root only at create; after it, a chown or chmod changes it like any file.
+
 ```
 dfsctl share create <name> [flags]
 ```
@@ -2259,10 +2267,13 @@ Flags:
       --case-insensitive[=true|false]             Fold the case of names; bound when the share is created
       --client stringArray                        A client rule, CIDR=access or @netgroup=access, access none, read or read-write; the first match decides, in order
       --flavor strings                            The flavours SECINFO answers, in preference order: none, sys or kerberos
+      --group string                              The name of the share's root's group
       --manage-gids[=true|false]                  Replace an AUTH_SYS caller's gids with the groups the store and directory hold for its user
       --min-proof string                          The proof every caller gives: none, claimed, secret or ticket
       --min-protection string                     The protection messages need: none, integrity or privacy
+      --mode string                               The share's root's mode in octal, such as 2775
       --namespace string                          The ID of the namespace the share's content is counted in
+      --owner string                              The name of the user that owns the share's root
       --path string                               The share's path in the NFS namespace
       --read-only[=true|false]                    Hold every caller to read-only
       --smb-continuously-available[=true|false]   Make the share's SMB handles continuously available
