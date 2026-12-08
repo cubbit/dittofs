@@ -257,14 +257,23 @@ jobs:
       # retry, and the server waits on them until a limit ends it. A runner
       # without the room fails this step instead, saying so. nodiscard keeps
       # mkfs from punching the allocated blocks back out of the file.
+      #
+      # The image is 16 GiB because a restart under clients needs more than
+      # 12. The journal keeps 18 segments of 256 MiB whatever it holds (its
+      # headroom, repack reserve and reconcile spare), and once each of its
+      # 16 streams has written, one segment per stream beside the 16 content
+      # spares a start waits for: 50 segments, 12.5 GiB. A 12 GiB image holds
+      # 46, so after a restart under kernel clients, whose writes take a
+      # segment on every stream again, the pool stops at 12 spares and the
+      # restart's wait for 16 never ends.
       - name: Mount a journal-grade directory for the e2e server's data
         if: matrix.suite == 'e2e' && matrix.name != 'e2e/second-user'
         run: |
           img="$RUNNER_TEMP/e2e-data.img"
-          if ! fallocate -l 12G "$img"; then
+          if ! fallocate -l 16G "$img"; then
             rm -f "$img"
             df -h "$RUNNER_TEMP"
-            echo "::error::the runner's disk has no room for the server's 12 GiB data image"
+            echo "::error::the runner's disk has no room for the server's 16 GiB data image"
             exit 1
           fi
           mkfs.ext4 -q -F -E nodiscard "$img"

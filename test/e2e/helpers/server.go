@@ -25,8 +25,12 @@ import (
 	"github.com/cubbit/dittofs/test/harness/registry"
 )
 
-// served is the server Run started for the package's tests.
-var served *fixture.Server
+// served is the server Run started for the package's tests, and serverLog
+// the file its output goes to.
+var (
+	served    *fixture.Server
+	serverLog string
+)
 
 // mounter is the group every NFS mount presents and every share grants
 // read, which Run creates on the server it starts.
@@ -98,11 +102,12 @@ func run(m *testing.M, f registry.Fixture) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	serverLog = filepath.Join(out, "dfs.log")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	if served, err = fixture.Start(ctx, f, bin, out, os.Stderr); err != nil {
 		// The log is printed, since nothing keeps out once the run ends.
-		log, _ := os.ReadFile(filepath.Join(out, "dfs.log"))
+		log, _ := os.ReadFile(serverLog)
 		return 0, fmt.Errorf("starting the server: %w; its log:\n%s", err, log)
 	}
 	g, err := served.Client().Groups().Create(ctx, apiv1.GroupSpec{Name: "mount"})
@@ -113,7 +118,7 @@ func run(m *testing.M, f registry.Fixture) (int, error) {
 	mounter = Group{ID: g.ID, GID: *g.Spec.GID}
 	code := m.Run()
 	if err := served.Stop(); err != nil {
-		return 0, fmt.Errorf("stopping the server: %w; its log is %s", err, filepath.Join(out, "dfs.log"))
+		return 0, fmt.Errorf("stopping the server: %w; its log is %s", err, serverLog)
 	}
 	_ = os.RemoveAll(out)
 	return code, nil
@@ -166,15 +171,21 @@ func Start(t *testing.T) Server {
 // Restart stops the server cleanly and starts it again over what it kept,
 // signed in again. Its NFS adapter binds the port it bound before, so a
 // mount made before the restart reaches the server again once it serves.
+// When either step fails, its error carries the server's log, as Run's does
+// for the first start.
 func Restart(ctx context.Context) error {
 	if served == nil {
 		return errors.New("no server: the package's TestMain must call helpers.Run")
 	}
-	if err := served.Halt(); err != nil {
-		return fmt.Errorf("stopping the server: %w", err)
+	err := served.Halt()
+	if err != nil {
+		err = fmt.Errorf("stopping the server: %w", err)
+	} else if err = served.Restart(ctx); err != nil {
+		err = fmt.Errorf("starting the server again: %w", err)
 	}
-	if err := served.Restart(ctx); err != nil {
-		return fmt.Errorf("starting the server again: %w", err)
+	if err != nil {
+		log, _ := os.ReadFile(serverLog)
+		return fmt.Errorf("%w; its log:\n%s", err, log)
 	}
 	return nil
 }
