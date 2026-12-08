@@ -484,3 +484,21 @@ func (n *Node) AdapterServer() adapter.Server { return n.nfs.deps.Server }
 // NFSPort is the TCP port NFS serves on, as the node's status names it; 0
 // while NFS does not serve.
 func (n *Node) NFSPort() uint16 { return n.nfs.status().Port }
+
+// FailLimitRebinds has the node's next k rebinds of a running share's new
+// journal limit fail with err before they reach the engine, as a busy share's
+// Bind answers, then pass through to the engine. Call it before Start.
+func (n *Node) FailLimitRebinds(k int, err error) {
+	var mu sync.Mutex
+	next := n.rec.rebind
+	n.rec.rebind = func(ctx context.Context, s engine.Share) error {
+		mu.Lock()
+		fail := k > 0
+		k--
+		mu.Unlock()
+		if fail {
+			return err
+		}
+		return next(ctx, s)
+	}
+}

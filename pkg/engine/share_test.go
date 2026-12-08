@@ -589,6 +589,33 @@ func TestBindOfAServedShareReplacesItsLimit(t *testing.T) {
 	}
 }
 
+// A Bind with a new limit whose journal hands back a handle other than the
+// share's, its own closed under it, is refused ErrInvalid and keeps the
+// limit the share has: it never runs on a handle it did not open.
+func TestBindOfAServedShareRefusesAnotherHandle(t *testing.T) {
+	u := newUnit(t)
+
+	if err := u.rec.raw(0).Close(); err != nil {
+		t.Fatalf("close the share's handle under it: %v", err)
+	}
+
+	s := u.share
+	s.Limit = 2 << 30
+
+	if err := u.e.Bind(t.Context(), s); !errors.Is(err, vfserr.ErrInvalid) {
+		t.Errorf("Bind with a new limit over a closed handle = %v, want ErrInvalid", err)
+	}
+
+	s.Limit = u.share.Limit
+	if err := u.e.Bind(t.Context(), s); err != nil {
+		t.Errorf("Bind with the limit as attached = %v, want nil: the refused limit was kept", err)
+	}
+
+	if n := u.rec.shares(); n != 2 {
+		t.Errorf("the journal saw %d Share calls, want 2: the attach and the refused limit, none for the kept one", n)
+	}
+}
+
 // A state change swaps nothing: the table stays the same, the share's state
 // follows each call, and another share's writes are served throughout.
 func TestAStateChangeSwapsNothing(t *testing.T) {

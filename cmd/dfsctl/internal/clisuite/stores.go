@@ -1,7 +1,9 @@
 package clisuite
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -236,7 +238,24 @@ func apiStore(t *testing.T, c *client.Client) string {
 	if err != nil {
 		t.Fatalf("create a remote store: %v", err)
 	}
+	removeAtEnd(t, c.Stores(), st.ID)
 	return st.ID
+}
+
+// removeAtEnd deletes the resource id names through r once the test ends,
+// leaving it when the row removed it already or something still names it,
+// so rows sharing one server do not pile up the records they made.
+func removeAtEnd[S, T any](t *testing.T, r client.Resource[S, T], id string) {
+	t.Cleanup(func() {
+		ctx := context.Background()
+		cur, err := r.Get(ctx, id)
+		if err == nil {
+			_, err = r.Delete(ctx, id, cur.ETag)
+		}
+		if err != nil && !isStatus(err, http.StatusNotFound) && !isStatus(err, http.StatusConflict) {
+			t.Errorf("remove %s at the test's end: %v", id, err)
+		}
+	})
 }
 
 // createStore creates a remote store through the CLI, with every key its
@@ -279,6 +298,7 @@ func apiNamespace(t *testing.T, c *client.Client) string {
 	if err != nil {
 		t.Fatalf("create a namespace: %v", err)
 	}
+	removeAtEnd(t, c.Namespaces(), ns.ID)
 	return ns.ID
 }
 

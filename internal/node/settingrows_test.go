@@ -596,6 +596,8 @@ func TestWiredShareJournalLimitApplied(t *testing.T) {
 		}{
 			{path, "9223372036854775808", "invalid"},
 			{path, `"16777216TiB"`, "invalid"},
+			{path, `0.4`, "invalid"},
+			{path, `"0.9B"`, "invalid"},
 			{"/api/v1/settings/journal_limit", `"1GiB"`, "wrong_scope"},
 		} {
 			what := "PUT " + c.path + " " + c.value
@@ -653,11 +655,13 @@ func TestWiredShareJournalLimitAcrossARestart(t *testing.T) {
 	store := w.apiStore(t, w.admin.token)
 	sh := w.apiShare(t, w.admin.token, "limited", store)
 	other := w.apiShare(t, w.admin.token, "other", store)
-	path := "/api/v1/shares/" + sh.ID.String() + "/settings/journal_limit"
-	if r := w.putSetting(t, w.admin, path, `"1GiB"`); r.status != http.StatusOK {
-		t.Fatalf("PUT %s 1GiB: answered %d %s, want 200", path, r.status, r.body)
+	for _, s := range []entity.Share{sh, other} {
+		path := "/api/v1/shares/" + s.ID.String() + "/settings/journal_limit"
+		if r := w.putSetting(t, w.admin, path, `"1GiB"`); r.status != http.StatusOK {
+			t.Fatalf("PUT %s 1GiB: answered %d %s, want 200", path, r.status, r.body)
+		}
+		w.appliedReaches(t, path, apiv1.Applied{Nodes: 1, Of: 1})
 	}
-	w.appliedReaches(t, path, apiv1.Applied{Nodes: 1, Of: 1})
 	putRowGen(t, w.h, entity.SettingScope{Kind: entity.ScopeShare, ID: other.ID}, "journal_limit", []byte("true"))
 	caughtUp(t, w.h)
 
@@ -670,4 +674,42 @@ func TestWiredShareJournalLimitAcrossARestart(t *testing.T) {
 	if got, ok := shareLimitOf(w.h, sh.ID); !ok || got != 1<<30 {
 		t.Errorf("the journal limit once the restarted node has reconciled: %d (bound %v), want 1073741824", got, ok)
 	}
+	// The share whose own row is refused had 1GiB before the restart, which
+	// nothing but its row records: it runs with no limit until the row is
+	// mended (bindLimit's decision).
+	if got, ok := shareLimitOf(w.h, other.ID); !ok || got != 0 {
+		t.Errorf("the journal limit of the share whose own row is refused, after a restart: %d (bound %v), want 0", got, ok)
+	}
+}
+
+// A share's new limit whose rebind the engine refuses busy is retried on the
+// backoff with no further write, until the share holds it. Catches a busy
+// refusal that sets no retry, which would leave the old limit in place until
+// some other setting moves.
+func TestWiredShareJournalLimitRetriedWhileBusy(t *testing.T) {
+	onBackends(t, func(t *testing.T, memory bool) {
+		w := newWiredThen(t, memory, nil, func(h *nodetest.Harness) {
+			h.Node().FailLimitRebinds(1, &vfserr.Delay{Cause: vfserr.DelayConflict})
+		})
+		sh := w.apiShare(t, w.admin.token, "busy", w.apiStore(t, w.admin.token))
+		path := "/api/v1/shares/" + sh.ID.String() + "/settings/journal_limit"
+		if r := w.putSetting(t, w.admin, path, `"1GiB"`); r.status != http.StatusOK {
+			t.Fatalf("PUT %s 1GiB: answered %d %s, want 200", path, r.status, r.body)
+		}
+		settingsAt := counters(t, w.h).Settings
+		deadline := time.Now().Add(30 * time.Second)
+		for {
+			got, ok := shareLimitOf(w.h, sh.ID)
+			if ok && got == 1<<30 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the journal limit 30 s after a busy rebind: %d (bound %v), want 1073741824 by the retry", got, ok)
+			}
+			turn(w.h)
+		}
+		if got := counters(t, w.h).Settings; got != settingsAt {
+			t.Errorf("the settings counter moved from %d to %d while the rebind was retried, want no write", settingsAt, got)
+		}
+	})
 }

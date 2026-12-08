@@ -497,13 +497,16 @@ PR 4 can be open beside any other. A suggestion only: one pull request per subta
     a namespace's scope are applied in `sweepApplied`. The node's table now declares
     `journal_limit` at a share's scope (RFC 13 Appendix B's per-share journal limit, RFC 1 §6,
     whose row now names the key), a size, live, no limit by default: each Bind of a share hands the
-    engine the share's limit from the published snapshot, and each pass binds again a running share
+    engine the share's limit, and each pass binds again a running share
     whose limit changed, which the engine applies to its open journal handle through the journal's
     `Share` (RFC 1 §3), so a served share takes a new limit with no rebind. A share's limit is read from
     the node's walk as read, not the published snapshot, which drops the whole section when the
     first walk after a start refuses any share's row; a share whose own value is refused keeps the
-    limit it was bound with, through a quiesce and a restart's other refusals alike
-    (`TestWiredShareJournalLimitKeptOnARefusedValue`, `TestWiredShareJournalLimitAcrossARestart`). A setting's write and
+    limit it was bound with through a quiesce and another share's refused row at a restart, but
+    not its own across a restart, as nothing but the row records it
+    (`TestWiredShareJournalLimitKeptOnARefusedValue`, `TestWiredShareJournalLimitAcrossARestart`).
+    A rebind the engine refuses busy is retried on the backoff
+    (`TestWiredShareJournalLimitRetriedWhileBusy`). A setting's write and
     delete at a share's scope are applied writes in `sweepApplied`, and
     `TestWiredShareJournalLimitApplied` writes a share's limit through the API, reads it applied and
     held by the share's journal handle, changes and deletes it, and has a limit above the largest

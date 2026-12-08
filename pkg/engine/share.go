@@ -306,8 +306,15 @@ func (b *binding) change(s Share) error {
 // returns it, raising nothing with a zero floor (RFC 1 §3). The caller holds
 // the engine's mutex, under which alone Bind reads the limit as attached.
 func (b *binding) limit(s Share) error {
-	if _, err := b.j.Share(s.Tag, s.Limit, journal.Version{}); err != nil {
+	h, err := b.j.Share(s.Tag, s.Limit, journal.Version{})
+	if err != nil {
 		return fmt.Errorf("engine: share %v: replace its journal limit: %w", s.ID, err)
+	}
+
+	// The journal hands back the open handle of the tag. Another means the
+	// binding's own was closed under it, which only a rebind may mend.
+	if h != b.h {
+		return fmt.Errorf("engine: share %v: the journal returned a handle other than the share's: %w", s.ID, vfserr.ErrInvalid)
 	}
 
 	b.share.Limit = s.Limit

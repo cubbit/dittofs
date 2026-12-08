@@ -73,7 +73,7 @@ func refusedNaming(t *testing.T, run Runner, want []string, args ...string) {
 // created through the API.
 func shareRows() []row {
 	return []row{
-		{name: "share create, get and list", harnessOnly: true, run: func(t *testing.T, run Runner, s Server, c *client.Client) {
+		{name: "share create, get and list", run: func(t *testing.T, run Runner, _ Server, c *client.Client) {
 			name, ns := uniq("sh"), apiNamespace(t, c)
 			mustRun(t, run, "share", "create", name, "--path", "/"+name, "--namespace", ns, "--case-insensitive",
 				"--flavor", "sys", "--client", "10.0.0.0/8=read-write", "--client", "@auditors=read", "--squash", "all")

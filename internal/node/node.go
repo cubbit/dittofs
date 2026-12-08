@@ -314,6 +314,7 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 	if n.engine, err = engine.New(deps); err != nil {
 		return nil, fmt.Errorf("node: %w", err)
 	}
+	n.rec.rebind = n.engine.Bind
 	reg := cfg.Metrics.Registry()
 	snap := newSnapshot(n.engine.Stats, cfg.Clock, newPartialCounter())
 	n.snap = snap

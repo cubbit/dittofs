@@ -187,3 +187,19 @@ func TestParseByteSizeRefusesOverflow(t *testing.T) {
 		t.Errorf("ParseByteSize of the largest uint64 = %d, %v, want it exact", got, err)
 	}
 }
+
+// A size above zero but below one byte, such as 0.4 or 0.9B, is refused,
+// never read as zero; zero written as a fraction is zero.
+func TestParseByteSizeRefusesLessThanAByte(t *testing.T) {
+	for _, in := range []string{"0.4", "0.9B", "0.0000001KiB"} {
+		if got, err := ParseByteSize(in); err == nil {
+			t.Errorf("ParseByteSize(%q) = %d, want it refused as less than one byte", in, got)
+		}
+	}
+	if got, err := ParseByteSize("0.0"); err != nil || got != 0 {
+		t.Errorf("ParseByteSize(%q) = %d, %v, want 0", "0.0", got, err)
+	}
+	if got, err := ParseByteSize("1.5"); err != nil || got != 1 {
+		t.Errorf("ParseByteSize(%q) = %d, %v, want 1", "1.5", got, err)
+	}
+}

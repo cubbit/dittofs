@@ -177,30 +177,27 @@ func (j *recJournal) Share(
 	}
 
 	// A Share of a tag whose handle is open returns that handle, so it is
-	// recorded once.
+	// recorded once and returned as it was the first time.
 	j.mu.Lock()
-	var rh *recHandle
+	defer j.mu.Unlock()
 	for _, had := range j.handles {
 		if had.Handle == h {
-			rh = had
+			return had.out, nil
 		}
 	}
-	if rh == nil {
-		rh = &recHandle{
-			Handle:   h,
-			closeErr: j.closeErr,
-			tag:      tag,
-			ev:       j.ev,
-		}
-		j.handles = append(j.handles, rh)
+	rh := &recHandle{
+		Handle:   h,
+		closeErr: j.closeErr,
+		tag:      tag,
+		ev:       j.ev,
 	}
-	j.mu.Unlock()
-
+	rh.out = rh
 	if j.wrap != nil {
-		return j.wrap(rh), nil
+		rh.out = j.wrap(rh)
 	}
+	j.handles = append(j.handles, rh)
 
-	return rh, nil
+	return rh.out, nil
 }
 
 // Close records the journal's close in the event log.
@@ -298,6 +295,7 @@ type recHandle struct {
 	failNext atomic.Bool // the next Close fails without closing, as the journal's does
 	tag      journal.ShareTag
 	ev       *events
+	out      engine.Handle // what Share returned for it, wrapped when the unit wraps
 }
 
 func (h *recHandle) Close() error {

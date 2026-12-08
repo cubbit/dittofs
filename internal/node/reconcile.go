@@ -15,6 +15,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/identity"
 	"github.com/cubbit/dittofs/internal/node/content"
+	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/health/monitor"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -119,6 +120,12 @@ type reconciler struct {
 	// refused for a reason the next pass may clear, so it runs again on the
 	// backoff. Only the pass touches it.
 	limitsOwed bool
+	// refusedNow is the shares the share step of this pass refused a bind
+	// of. Only the pass touches it.
+	refusedNow map[entity.ShareID]bool
+	// rebind binds a running share again with its new limit: the engine's
+	// Bind, wrapped by a test that fails it on cue.
+	rebind func(context.Context, engine.Share) error
 	// gone is every share a removal has unbound, which a share pass that
 	// listed it before its mark neither runs nor refuses.
 	//
@@ -570,6 +577,7 @@ func (n *Node) reconcileShares(ctx context.Context) error {
 	r.mu.Lock()
 	bind, refusals := planShares(r.running, listed, remote)
 	r.mu.Unlock()
+	r.refusedNow = map[entity.ShareID]bool{}
 	for _, s := range bind {
 		if r.binding != nil {
 			r.binding(s)
@@ -588,6 +596,7 @@ func (n *Node) reconcileShares(ctx context.Context) error {
 				r.errors[kindShares].Add(1)
 			}
 			refusals = append(refusals, refused(s, !final, err))
+			r.refusedNow[s.ID] = true
 			continue
 		}
 		if r.bound != nil {

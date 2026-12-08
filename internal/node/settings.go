@@ -238,8 +238,11 @@ func journalLimit(snap *settings.Snapshot, id entity.ShareID) (int64, bool) {
 // is bound with no limit of its own, not left unbound: a refused record stops
 // only what it configures, and an unlimited share is still bounded by the
 // journal's maximum. The walk reports the refused rows. A bound share keeps
-// its limit for a missing value, whatever rebinds it. Overturned if a share
-// must not serve before its limit is valid.
+// its limit for a missing value, whatever rebinds it, but only while the node
+// runs: no limit outlives a restart but its row, so a share whose own row is
+// refused when the node starts runs with no limit until the row is mended.
+// Overturned if a share must not serve before its limit is valid, or must
+// keep across a restart a limit its row no longer gives.
 func bindLimit(snap *settings.Snapshot, id entity.ShareID, had int64) int64 {
 	if limit, ok := journalLimit(snap, id); ok {
 		return limit
@@ -251,18 +254,18 @@ func bindLimit(snap *settings.Snapshot, id entity.ShareID, had int64) int64 {
 // retriedQuietly reports whether err, a Bind's refusal of a new limit, is one
 // the next pass may clear with nothing for an operator to mend: the share
 // busy with another lifecycle call or the engine starting (ErrDelay), or the
-// journal closing or forgetting the tag. Such a refusal is retried on the
-// backoff and reported nowhere; any other, a store fault among them, is
-// reported refused.
+// journal forgetting the tag (ErrHandleOpen). Such a refusal is retried on the
+// backoff and reported nowhere. Any other is reported refused: a store fault,
+// and a closed journal or engine, which may have closed itself on a fault and
+// does not reopen without a restart.
 //
 // decision: while a quiet retry is owed the setting reads applied, as the
 // pass's position moves past it, though the share still holds its old limit.
-// Each cause ends with the call or the stop that raised it, so the gap is a
-// lifecycle call's length. Overturned if one is seen to last longer; then hold
-// the settings position back while a retry is owed.
+// The gap lasts a lifecycle call on the share, or a forget's barrier and its
+// sync. Overturned if either is seen to last longer; then hold the settings
+// position back while a retry is owed.
 func retriedQuietly(err error) bool {
-	return errors.Is(err, vfserr.ErrDelay) || errors.Is(err, journal.ErrClosed) ||
-		errors.Is(err, journal.ErrHandleOpen)
+	return errors.Is(err, vfserr.ErrDelay) || errors.Is(err, journal.ErrHandleOpen)
 }
 
 // applyJournalLimits binds again each running share whose journal limit in
@@ -270,7 +273,9 @@ func retriedQuietly(err error) bool {
 // replaces the limit of its journal handle; a share bound with its limit in
 // this pass's share step is left alone, and so is one the snapshot holds no
 // value for, which keeps the limit it has. A share a removal has unbound is
-// passed over. A Bind refused for a reason the next pass may clear
+// passed over, and so is one the share step refused this pass, whose state
+// the engine may already have changed past the running set's. A Bind refused
+// for a reason the next pass may clear
 // (retriedQuietly) sets the pass to run again on the backoff; one refused for
 // any other reason names the share's journal_limit rows refused, retried on
 // the backoff. Either way the share keeps the limit it had.
@@ -286,11 +291,11 @@ func (n *Node) applyJournalLimits(ctx context.Context, snap *settings.Snapshot, 
 
 	for id, s := range running {
 		limit, ok := journalLimit(snap, id)
-		if !ok || limit == limits[id] {
+		if !ok || limit == limits[id] || r.refusedNow[id] {
 			continue
 		}
 
-		err := n.engine.Bind(ctx, content.Binding(s, limit))
+		err := r.rebind(ctx, content.Binding(s, limit))
 		switch {
 		case errors.Is(err, vfserr.ErrStale):
 		case err != nil && retriedQuietly(err):
