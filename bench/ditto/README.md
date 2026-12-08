@@ -70,8 +70,13 @@ files — and fio sizes are binary, so the largest point (90 GiB x 4 = 360 GiB) 
 of a 500 GB-class disk with room to spare. On the DittoFS side the point has to fit the share's
 journal in one go as well, since its files are deleted only after the point and the sync to the
 block store stays paused. v2 sets no journal size, so the first night past the store create shows
-whether the largest point fits, and file deletion releases journal space whatever the sync's
-state. A smaller host scales the point set down the same way, by the guard.
+whether the largest point fits. File deletion releases journal space on the journal's own
+schedule, not at the delete: the nights found a deleted point's bytes still in DittoFS's data
+directory when the next point's guard read `df` (`bigwrite/space.tsv`, tens of GB, where knfsd's
+held nothing), so the guard skipped on DittoFS alone points knfsd ran. Each point therefore runs
+on its target started afresh over empty data, on both sides: the guard reads the same room for
+both, each fresh server's own footprint aside, and a point skipped on one side only is a
+failure of the night. A smaller host scales the point set down the same way, by the guard.
 
 The checkout under `/srv/perf` only starts the night. Its `night.sh` fetches `develop` and the
 branch the checkout is on, extracts that branch as fetched under `/var/tmp/dittofs-perf/harness/`,

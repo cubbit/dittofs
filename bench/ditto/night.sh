@@ -20,7 +20,8 @@
 #             everything the target keeps on it, in DittoFS's case the journal and the metadata
 #             store too — is skipped and recorded
 # Each target starts after an fstrim of the data's file system (a smoke run, or one within
-# minutes of its deadline, skips it). Each comparison's two targets
+# minutes of its deadline, skips it), and bigwrite starts it again over empty data before each
+# of its points: the guard reads the same room on both NFS targets. Each comparison's two targets
 # take turns going first — one order on odd days and its reversal on even ones — and on a
 # calibration night both pairs swap again on every repeat; which comparison runs first (SMB
 # or NFS) swaps from one date to the next. COMPARISONS can leave one comparison out: the other
@@ -666,6 +667,71 @@ start() {
     fi
 }
 
+# stop TARGET: unmounts it, stops its server and empties its data. Above the subcommands, since
+# the bigwrite step restarts its target with it.
+stop() {
+    local mnt="$MNT/$1" pid owned
+    # -f on the hard mount first: a target cut off mid-write leaves dirty pages behind, and
+    # unmounting lazily makes the next drop_caches's sync wait on a server already gone.
+    timeout 60 umount -f "$mnt" 2>/dev/null || umount -l "$mnt" 2>/dev/null || true
+    pid="$(cat "$RUN/pid" 2>/dev/null || true)"
+    # SIGKILL: a graceful dfs stop would wait for uploads that never happen. Anything else started
+    # from this run's configuration goes too.
+    test -z "$pid" || kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+    pkill -KILL -f -- "--config $RUN/config.yaml" 2>/dev/null || true
+    pkill -KILL -f -- "--configfile=$RUN/smb.conf" 2>/dev/null || true
+    # An smbd of a harness from before the config moved into the run's directory.
+    pkill -KILL -f -- "--configfile=$HERE/smb.conf" 2>/dev/null || true
+    for _ in $(seq 50); do
+        pgrep -f -- "--config $RUN/config.yaml|--configfile=$RUN/smb.conf|--configfile=$HERE/smb.conf" >/dev/null || break
+        sleep 0.2
+    done
+    owned="$(cat "$WORK/knfsd-owned" 2>/dev/null || true)"
+    # stop gate mirrors the port check: an empty claim beside an unreadable boot id is
+    # somebody's nfsd, not ours to take down.
+    if test "$1" = knfsd && test -n "$owned" && test "$owned" = "$(cat /proc/sys/kernel/random/boot_id)"; then
+        # Only a start that wrote this boot's claim owns the kernel's server, so a start refused on a busy
+        # port never shuts down whatever held it, and a claim from an earlier boot is not
+        # this hardware's. The mountd dies by the name-checked pid and the file empties with
+        # it — a killed mountd's pid belongs to nobody — then the threads, retried since a
+        # client still on the mount can hold an attempt off, then the export. The marker
+        # stays when the port refuses to go quiet: the next start reclaims what is still
+        # ours, rather than losing the claim and refusing its own port for good. The
+        # lingering connections its sockets accepted stop being answered once the threads are
+        # gone and wedge the client until it errors out, so our sockets go too; dst 2049 is
+        # left alone, since those connections are the host's own to remote servers.
+        kill_our_mountd
+        : >"$WORK/knfsd-mountd.pid"
+        for _ in 1 2 3 4 5; do
+            rpc.nfsd 0 2>/dev/null || true
+            listening 2049 || break
+            sleep 1
+        done
+        exportfs -u 127.0.0.1:"$DATA/knfsd" 2>/dev/null || true
+        ss -K state established '( sport = :2049 )' 2>/dev/null || true
+        # The claim outlives a port that stays busy: the next start reclaims what is still
+        # ours, instead of losing the claim and refusing its own port for good.
+        listening 2049 || rm -f "$WORK/knfsd-owned" "$WORK/knfsd-mountd.pid"
+    else
+        # Every one of the night's own servers dies by SIGKILL, and a killed server's
+        # lingering connections are never answered again: the kernel client on them wedges
+        # until it errors out, and its dirty pages can hang the next target's drop_caches
+        # sync. Only a start that produced a server of ours reclaims: a foreign one holding
+        # the port has its connections left exactly as they are. The port is the target's
+        # own listener's, so dst, the host's own outbound connections, is left alone.
+        if test -n "$pid" || test -e "$RUN/pid"; then
+            case "$1" in
+            dittofs)    ss -K state established '( sport = :'"$PORT_DFS"' )' 2>/dev/null || true ;;
+            dittofs-nfs) ss -K state established '( sport = :'"$PORT_NFS"' )' 2>/dev/null || true ;;
+            samba)      ss -K state established '( sport = :'"$PORT_SAMBA"' )' 2>/dev/null || true ;;
+            esac
+        fi
+    fi
+    test "$1" != samba || cp "$WORK/samba/smbd.log" "$RES/" 2>/dev/null || true
+    rm -rf "${DATA:?}/$1" "$RUN" "$WORK/samba"
+    STARTED=""
+}
+
 matrix() {
     local dir="$DIR/matrix" out="$RES/matrix" rw bs t name failed=0 max=0 direct=""
     mkdir -p "$dir" "$out"
@@ -784,15 +850,15 @@ tobytes() {
 }
 
 # bigwrite: one file per thread, written once, sequentially, then fsynced. The score is
-# throughput. A point that would take the data's file system past 85% of its size is skipped
-# and named in skipped.tsv — the df counts everything the target keeps on it, in DittoFS's case
-# the journal and the metadata store beside the data, since they share the file system. Each
-# point records the target's own footprint beside it, so the first real nights can see whether
-# the freed points land: DittoFS's journal releases deleted bytes by its own schedule, which
-# a df on the shared file system cannot separate.
+# throughput. Each point runs on its target started afresh over empty data. A point that would
+# take the data's file system past 85% of its size is skipped and named in skipped.tsv: the df
+# counts everything the target keeps on it, in DittoFS's case the journal and the metadata store
+# beside the data, since they share the file system. Each point records the target's own
+# footprint once its files are deleted (space.tsv): DittoFS's journal releases deleted bytes by
+# its own schedule, which a df on the shared file system cannot separate.
 bigwrite() {
-    local dir="$DIR/bigwrite" out="$RES/bigwrite" point size t name used total failed=0
-    mkdir -p "$dir" "$out"
+    local dir="$DIR/bigwrite" out="$RES/bigwrite" target="${DIR##*/}" point size t name used total failed=0
+    mkdir -p "$out"
     for point in $BIG_LIST; do
         # The point feeds arithmetic and a file name, so it is checked first: anything but
         # <size with one k/m/g unit>:<threads, 1-99> fails the step instead of being evaluated.
@@ -807,6 +873,21 @@ bigwrite() {
         # canonical: a capital one would name a point nothing else can find.
         size="${size,,}"
         name="bigwrite-$size-t$t"
+        # decision: every point starts on a fresh server over empty data, on both targets.
+        # DittoFS's journal still holds a deleted point's bytes when the next point's guard
+        # reads df (space.tsv: tens of GB on DittoFS, nothing on knfsd), so without the restart
+        # the guard skips on DittoFS alone points knfsd runs: a difference the bench makes, not
+        # the servers. Restarted, both read the same room, each fresh server's own footprint
+        # aside, and a point skipped on one side only is a finding again; knfsd restarts too, so
+        # the two sides keep one flow. The start runs as its own process, as the start step runs
+        # it, so its posture check still refuses the target; a start that fails ends the step.
+        stop "$target"
+        if ! "$HERE/night.sh" start "$target"; then
+            log "bigwrite: $target did not start again before $name; its points from here on are not run"
+            failed=$((failed + 1))
+            break
+        fi
+        mkdir -p "$dir"
         used="$(df -B1 --output=used "$DATA" 2>/dev/null | tail -1 | tr -dc 0-9)"
         total="$(df -B1 --output=size "$DATA" 2>/dev/null | tail -1 | tr -dc 0-9)"
         # Either df read failing proves nothing about the point ahead: a used that read as
@@ -824,10 +905,12 @@ bigwrite() {
         fio --name="$name" --directory="$dir" --filename_format='big.$jobnum' --size="$size" \
             --rw=write --bs=1m --numjobs="$t" --ioengine=psync --end_fsync=1 --group_reporting \
             --output-format=json --output="$out/$name.json" || failed=$((failed + 1))
-        # The next point needs the room: the files go before the capacity check reads df again.
+        # The files go before the footprint is read, so space.tsv shows what the target still
+        # holds of a point it was told to delete; the next restart, or the target's stop, frees
+        # the rest.
         rm -f "$dir"/big.*
         awk -v OFS='\t' -v n="$name" -v s="$(date +%F\ %T)" \
-            -v du="$(du -sm "${DATA:?}/${DIR##*/}" 2>/dev/null | cut -f1)" \
+            -v du="$(du -sm "${DATA:?}/$target" 2>/dev/null | cut -f1)" \
             'BEGIN { print n, s, du }' >>"$out/space.tsv"
     done
     rmdir "$dir" 2>/dev/null || true
@@ -932,6 +1015,7 @@ DEADLINE="$(date -d "${STOP_AT:-05:45}" +%s)"
 test "$DEADLINE" -gt "$(date +%s)" || DEADLINE="$(date -d "tomorrow ${STOP_AT:-05:45}" +%s)"
 test -z "${STOP_AFTER:-}" || DEADLINE=$(($(date +%s) + STOP_AFTER))
 RESERVE=600 # what the hard stop leaves for the cleanup and the summary
+START_BOX=420 # a target's start, and each bigwrite point's restart of it
 # A night's results are in <date>/, the history score.py compares with; a smoke run or a second run
 # the same day goes elsewhere.
 NIGHT="$WORK/$(date +%F)"
@@ -992,70 +1076,6 @@ host_state() {
             nvme smart-log "$d" -o json >"$NIGHT/nvme-$1-${d##*/}.json" 2>/dev/null || true
         fi
     done
-}
-
-# stop TARGET: unmounts it, stops its server and empties its data.
-stop() {
-    local mnt="$MNT/$1" pid owned
-    # -f on the hard mount first: a target cut off mid-write leaves dirty pages behind, and
-    # unmounting lazily makes the next drop_caches's sync wait on a server already gone.
-    timeout 60 umount -f "$mnt" 2>/dev/null || umount -l "$mnt" 2>/dev/null || true
-    pid="$(cat "$RUN/pid" 2>/dev/null || true)"
-    # SIGKILL: a graceful dfs stop would wait for uploads that never happen. Anything else started
-    # from this run's configuration goes too.
-    test -z "$pid" || kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
-    pkill -KILL -f -- "--config $RUN/config.yaml" 2>/dev/null || true
-    pkill -KILL -f -- "--configfile=$RUN/smb.conf" 2>/dev/null || true
-    # An smbd of a harness from before the config moved into the run's directory.
-    pkill -KILL -f -- "--configfile=$HERE/smb.conf" 2>/dev/null || true
-    for _ in $(seq 50); do
-        pgrep -f -- "--config $RUN/config.yaml|--configfile=$RUN/smb.conf|--configfile=$HERE/smb.conf" >/dev/null || break
-        sleep 0.2
-    done
-    owned="$(cat "$WORK/knfsd-owned" 2>/dev/null || true)"
-    # stop gate mirrors the port check: an empty claim beside an unreadable boot id is
-    # somebody's nfsd, not ours to take down.
-    if test "$1" = knfsd && test -n "$owned" && test "$owned" = "$(cat /proc/sys/kernel/random/boot_id)"; then
-        # Only a start that wrote this boot's claim owns the kernel's server, so a start refused on a busy
-        # port never shuts down whatever held it, and a claim from an earlier boot is not
-        # this hardware's. The mountd dies by the name-checked pid and the file empties with
-        # it — a killed mountd's pid belongs to nobody — then the threads, retried since a
-        # client still on the mount can hold an attempt off, then the export. The marker
-        # stays when the port refuses to go quiet: the next start reclaims what is still
-        # ours, rather than losing the claim and refusing its own port for good. The
-        # lingering connections its sockets accepted stop being answered once the threads are
-        # gone and wedge the client until it errors out, so our sockets go too; dst 2049 is
-        # left alone, since those connections are the host's own to remote servers.
-        kill_our_mountd
-        : >"$WORK/knfsd-mountd.pid"
-        for _ in 1 2 3 4 5; do
-            rpc.nfsd 0 2>/dev/null || true
-            listening 2049 || break
-            sleep 1
-        done
-        exportfs -u 127.0.0.1:"$DATA/knfsd" 2>/dev/null || true
-        ss -K state established '( sport = :2049 )' 2>/dev/null || true
-        # The claim outlives a port that stays busy: the next start reclaims what is still
-        # ours, instead of losing the claim and refusing its own port for good.
-        listening 2049 || rm -f "$WORK/knfsd-owned" "$WORK/knfsd-mountd.pid"
-    else
-        # Every one of the night's own servers dies by SIGKILL, and a killed server's
-        # lingering connections are never answered again: the kernel client on them wedges
-        # until it errors out, and its dirty pages can hang the next target's drop_caches
-        # sync. Only a start that produced a server of ours reclaims: a foreign one holding
-        # the port has its connections left exactly as they are. The port is the target's
-        # own listener's, so dst, the host's own outbound connections, is left alone.
-        if test -n "$pid" || test -e "$RUN/pid"; then
-            case "$1" in
-            dittofs)    ss -K state established '( sport = :'"$PORT_DFS"' )' 2>/dev/null || true ;;
-            dittofs-nfs) ss -K state established '( sport = :'"$PORT_NFS"' )' 2>/dev/null || true ;;
-            samba)      ss -K state established '( sport = :'"$PORT_SAMBA"' )' 2>/dev/null || true ;;
-            esac
-        fi
-    fi
-    test "$1" != samba || cp "$WORK/samba/smbd.log" "$RES/" 2>/dev/null || true
-    rm -rf "${DATA:?}/$1" "$RUN" "$WORK/samba"
-    STARTED=""
 }
 
 finish() {
@@ -1156,23 +1176,25 @@ DAY=$(($(date +%s) / 86400))
 # writes are the points' sum, so at a floor throughput — a target slower than this is a finding,
 # not a reason to cut the step short —
 FLOOR_MIBS="${FLOOR_MIBS:-100}"
-# the box is their sum over the floor, with slack for the drop_caches syncs and the deletes.
+# the box is their sum over the floor, with slack for the drop_caches syncs and the deletes, and
+# a start's box for each point's restart.
 # Any positive whole floor goes: a slow host may raise its box with a smaller one.
 [[ $FLOOR_MIBS =~ ^[1-9][0-9]*$ ]] || { log "FLOOR_MIBS='$FLOOR_MIBS' is not a floor in MiB/s; using 100"; FLOOR_MIBS=100; }
 BIGWRITE_BOX=900
 if test "$SMOKE" = no; then
-    _sum=0
+    _sum=0 _points=0
     for _point in $BIG_LIST; do
         if [[ $_point =~ ^[1-9][0-9]{0,5}[kmgKMG]:[1-9][0-9]{0,1}$ ]]; then
             _size="${_point%%:*}"
             _sum=$((_sum + ${_point##*:} * $(tobytes "${_size,,}") / 1048576))
+            _points=$((_points + 1))
         else
             # bigwrite itself fails this entry; the box says so here too, so a night whose
             # numbers disagree has the reason in its log.
             log "bigwrite: bad point '$_point' left out of the box sum (want <size>[kmg]:<threads>)"
         fi
     done
-    BIGWRITE_BOX=$((_sum / FLOOR_MIBS + 900))
+    BIGWRITE_BOX=$((_sum / FLOOR_MIBS + 900 + _points * START_BOX))
 fi
 export BIGWRITE_BOX
 if test -x "$WORK/build/bin/dfs"; then
@@ -1204,7 +1226,7 @@ if test -x "$WORK/build/bin/dfs"; then
                 PASSWORD="$(secret)"
                 rm -rf "${DATA:?}/$target" "$RUN"
                 STARTED="$target"
-                if step start "$target" "$repeat" 420 "$target"; then
+                if step start "$target" "$repeat" "$START_BOX" "$target"; then
                     for s in $steps; do
                         # The posture holds for a step or refuses it: a bind that widens
                         # mid-run never finishes a night exposed.

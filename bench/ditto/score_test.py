@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the night's own code, run with: python3 -m unittest bench.ditto.score_test
 
-Eleven things this file pins, none of them starting a server or needing root:
+Twelve things this file pins, none of them starting a server or needing root:
 
 - A night whose guard trims one bigwrite point on both targets suspends exactly the
   changed area's, the figure's and the aggregate's weekly comparisons — asserted as a
@@ -36,6 +36,11 @@ Eleven things this file pins, none of them starting a server or needing root:
   without its figure, rather than scored on fewer points.
 - Every step nfs_night.sh records against a target is one score.py maps to areas, so
   a step renamed in the script is never scored as nothing.
+- bigwrite, through the real function with stub servers, fio and df: every point starts
+  on its target restarted over empty data before the guard reads df, so a target that
+  still holds a deleted point's bytes, as DittoFS's journal does, skips exactly the
+  points one that frees them skips; a restart that fails ends the step; and the stop it
+  restarts with sits above the subcommands, where night.sh bigwrite can call it.
 
 The fixtures are synthetic nights written out to a real directory and scored by the
 real score.py in a subprocess; the summary's extra carries the assertions. The stub ss
@@ -520,6 +525,93 @@ class MountdServes(unittest.TestCase):
                     p.wait()
         finally:
             shutil.rmtree(work)
+
+
+class BigwriteRestart(unittest.TestCase):
+    """bigwrite through the real function. The stub disk is 437 GiB with 244 GiB of the host's
+    own, the perf host's before a night; the stub fio adds what a point writes to what the
+    target holds when the target keeps deleted bytes, and the stub stop empties it, as the
+    real one wipes the data."""
+
+    POINTS = "30g:1 30g:2 30g:4 100g:1 90g:4"
+
+    def run_bigwrite(self, keeps, fail_start_at=0):
+        work = tempfile.mkdtemp()
+        try:
+            bin_dir, here = os.path.join(work, "bin"), os.path.join(work, "here")
+            os.makedirs(bin_dir)
+            os.makedirs(here)
+            stubs = {
+                os.path.join(bin_dir, "df"): "case \"$*\" in\n"
+                "*--output=used*) echo Used; echo $((244 * 2**30 + $(cat \"$HELD\"))) ;;\n"
+                "*--output=size*) echo 1B-blocks; echo $((437 * 2**30)) ;;\n"
+                "esac\n",
+                os.path.join(bin_dir, "fio"): "for a; do case \"$a\" in --name=*) n=${a#*=} ;; "
+                "--size=*) s=${a#*=} ;; --numjobs=*) j=${a#*=} ;; esac; done\n"
+                "echo \"fio $n\" >>\"$CALLS\"\n"
+                "test \"$KEEPS\" = no || echo $(($(cat \"$HELD\") + j * ${s%g} * 2**30)) >\"$HELD\"\n",
+                # The restart's start, as night.sh start TARGET; the FAIL_AT-th one fails.
+                os.path.join(here, "night.sh"): "echo \"$*\" >>\"$CALLS\"\n"
+                "test \"$(grep -c '^start ' \"$CALLS\")\" -ne \"$FAIL_AT\"\n",
+            }
+            for path, body in stubs.items():
+                with open(path, "w") as f:
+                    f.write("#!/usr/bin/env bash\n" + body)
+                os.chmod(path, 0o755)
+            held = os.path.join(work, "held")
+            with open(held, "w") as f:
+                f.write("0\n")
+            prelude = (STUB_PRELUDE + "drop_caches() { :; }\n"
+                       "stop() { echo \"stop $1\" >>\"$CALLS\"; echo 0 >\"$HELD\"; }\n")
+            r = subprocess.run(
+                ["bash", "-c", "set -euo pipefail\n" + prelude + extract_function("tobytes")
+                 + extract_function("bigwrite") + "\nbigwrite"], capture_output=True, text=True,
+                env={**os.environ, "PATH": bin_dir + ":" + os.environ["PATH"], "HERE": here,
+                     "DIR": os.path.join(work, "mnt", "dittofs-nfs"), "RES": os.path.join(work, "res"),
+                     "DATA": os.path.join(work, "data"), "BIG_LIST": self.POINTS, "HELD": held,
+                     "CALLS": os.path.join(work, "calls"), "KEEPS": "yes" if keeps else "no",
+                     "FAIL_AT": str(fail_start_at)})
+            skips = []
+            if os.path.exists(os.path.join(work, "res", "bigwrite", "skipped.tsv")):
+                with open(os.path.join(work, "res", "bigwrite", "skipped.tsv")) as f:
+                    skips = [line.split("\t")[0] for line in f]
+            with open(os.path.join(work, "calls")) as f:
+                calls = f.read().splitlines()
+            return r, skips, calls
+        finally:
+            shutil.rmtree(work)
+
+    def test_a_target_that_keeps_deleted_bytes_gets_the_same_room(self):
+        runs = {keeps: self.run_bigwrite(keeps) for keeps in (True, False)}
+        for keeps, (r, skips, calls) in runs.items():
+            with self.subTest(keeps=keeps):
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                # 90 GiB x 4 is past 85% of the disk on any side; nothing else is.
+                self.assertEqual(skips, ["bigwrite-90g-t4"], "a skip one side only would have")
+                want = []
+                for p in self.POINTS.split():
+                    size, t = p.split(":")
+                    want += ["stop dittofs-nfs", "start dittofs-nfs"]
+                    if p != "90g:4":
+                        want.append(f"fio bigwrite-{size}-t{t}")
+                self.assertEqual(calls, want, "each point restarts its target before it runs")
+
+    def test_a_restart_that_fails_ends_the_step(self):
+        r, _, calls = self.run_bigwrite(True, fail_start_at=2)
+        self.assertNotEqual(r.returncode, 0, "a step whose restart failed passes")
+        self.assertIn("did not start again before bigwrite-30g-t2", r.stdout)
+        self.assertEqual(calls, ["stop dittofs-nfs", "start dittofs-nfs", "fio bigwrite-30g-t1",
+                                 "stop dittofs-nfs", "start dittofs-nfs"], "points ran past a failed restart")
+
+    def test_what_bigwrite_calls_sits_above_the_subcommands(self):
+        """night.sh STEP runs the script only down to its subcommand dispatch, so a function
+        defined below it is a command not found in the step."""
+        with open(os.path.join(HERE, "night.sh")) as f:
+            src = f.read()
+        dispatch = src.index('\ncase "${1:-}" in\n')
+        for fn in ("stop", "tobytes", "drop_caches", "log"):
+            with self.subTest(function=fn):
+                self.assertLess(re.search(rf"^{fn}\(\) ", src, re.M).start(), dispatch)
 
 
 if __name__ == "__main__":
