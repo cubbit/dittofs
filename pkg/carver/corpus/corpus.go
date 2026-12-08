@@ -363,36 +363,38 @@ func checkGit() error {
 }
 
 // Check refuses the file at <dir>/<kind>/<name> unless its bytes have e's
-// stored hash, as CheckFile does. A caller that goes on to read the file opens
-// it again, so it should open it once and use CheckFile.
+// stored hash. It is for a caller that checks the pin once and reads the
+// file later by opening its path again.
 func Check(dir string, e Entry) error {
-	f, err := os.Open(filepath.Join(dir, e.Kind, e.Name))
+	got, err := hashFile(filepath.Join(dir, e.Kind, e.Name))
 	if err != nil {
 		return err
 	}
 
-	defer func() { _ = f.Close() }()
-
-	return CheckFile(f, e)
+	return pinned(e, got)
 }
 
 // CheckFile refuses f, the open file of entry e, unless its bytes have e's
-// stored hash, so a reader of the corpus measures the bytes the pin names
-// rather than a stale or swapped file of the same length. It hashes through
-// ReadAt, so f's offset is left alone, and a caller that reads the same f
-// reads the bytes checked, not whatever the path names later.
+// stored hash. It hashes through ReadAt, leaving f's offset alone, so a caller
+// that goes on to read f reads the file it checked even if another file is
+// later put at its path. It does not guard against writes into f itself.
 func CheckFile(f *os.File, e Entry) error {
 	fi, err := f.Stat()
 	if err != nil {
 		return err
 	}
 
-	h := sha256.New()
-	if _, err := io.Copy(h, io.NewSectionReader(f, 0, fi.Size())); err != nil {
+	got, err := hashReader(io.NewSectionReader(f, 0, fi.Size()))
+	if err != nil {
 		return err
 	}
 
-	if got := [32]byte(h.Sum(nil)); got != e.Stored {
+	return pinned(e, got)
+}
+
+// pinned refuses got unless it is e's stored hash.
+func pinned(e Entry, got [32]byte) error {
+	if got != e.Stored {
 		return fmt.Errorf("corpus %s/%s: SHA-256 %x, want %x", e.Kind, e.Name, got, e.Stored)
 	}
 
@@ -408,8 +410,13 @@ func hashFile(path string) ([32]byte, error) {
 
 	defer func() { _ = f.Close() }()
 
+	return hashReader(f)
+}
+
+// hashReader returns the SHA-256 of what r yields.
+func hashReader(r io.Reader) ([32]byte, error) {
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	if _, err := io.Copy(h, r); err != nil {
 		return [32]byte{}, err
 	}
 

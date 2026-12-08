@@ -25,6 +25,9 @@ const (
 	editByte     = 0x5A
 )
 
+// editBytes is the edit itself, editLen copies of editByte.
+var editBytes = bytes.Repeat([]byte{editByte}, editLen)
+
 // RFC 2 §10.5's K4 window, in Max lengths past the edit or an anchor, and K5's
 // largest share of chunks cut at Max on an entry with no repetitive regions.
 const (
@@ -132,7 +135,7 @@ func corpusRun(b *testing.B, s carver.Settings, repetitive bool, f *os.File, n i
 		b.Fatalf("Cut over the original: %v", err)
 	}
 
-	edited := io.MultiReader(io.NewSectionReader(f, 0, editAt), bytes.NewReader(bytes.Repeat([]byte{editByte}, editLen)), io.NewSectionReader(f, editAt, n-editAt))
+	edited := io.MultiReader(io.NewSectionReader(f, 0, editAt), bytes.NewReader(editBytes), io.NewSectionReader(f, editAt, n-editAt))
 
 	if _, err := carve.Cut(edited, 0, s, buf, true, func(c carver.Chunk, _ []byte) error {
 		k.add(c)

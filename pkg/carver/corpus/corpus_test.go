@@ -506,12 +506,17 @@ func TestFetchRefusesAPathName(t *testing.T) {
 	}
 }
 
-// TestCheckFile checks the open file the caller goes on to read: the pinned bytes
-// pass and leave the offset where it was, and a file whose bytes changed is
-// refused even though its path is the same.
+// TestCheckFile checks the open file the caller goes on to read: once other
+// bytes are renamed over its path, CheckFile on the open file still passes
+// with the old pin and leaves the offset where it was, while Check, which
+// hashes by path, refuses.
 func TestCheckFile(t *testing.T) {
+	dir := t.TempDir()
 	b := content()
-	path := filepath.Join(t.TempDir(), "entry")
+	path := filepath.Join(dir, "k", "entry")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(path, b, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -522,16 +527,23 @@ func TestCheckFile(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = f.Close() })
 
+	other := filepath.Join(dir, "other")
+	if err := os.WriteFile(other, append(slices.Clone(b), 1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(other, path); err != nil {
+		t.Fatal(err)
+	}
+
 	e := Entry{Kind: "k", Name: "entry", Stored: sha256.Sum256(b)}
 	if err := CheckFile(f, e); err != nil {
-		t.Fatalf("CheckFile over the pinned bytes: %v, want nil", err)
+		t.Fatalf("CheckFile over the open file's pinned bytes: %v, want nil", err)
 	}
 	if off, err := f.Seek(0, io.SeekCurrent); err != nil || off != 0 {
 		t.Errorf("offset after CheckFile %d (%v), want 0", off, err)
 	}
 
-	e.Stored[0] ^= 1
-	if err := CheckFile(f, e); err == nil || !strings.Contains(err.Error(), "corpus k/entry: SHA-256") {
-		t.Errorf("CheckFile over bytes the pin does not name: %v, want a SHA-256 refusal", err)
+	if err := Check(dir, e); err == nil || !strings.Contains(err.Error(), "corpus k/entry: SHA-256") {
+		t.Errorf("Check over the bytes renamed onto the path: %v, want a SHA-256 refusal", err)
 	}
 }
