@@ -577,7 +577,12 @@ suites:
     # The restart rows run in options of their own: each restarts the server under kernel clients,
     # the NFSv4 ones waiting out a grace of at least the 90 s lease, which would crowd the cell's
     # 30 minutes.
-    cmd: go test -tags=e2e -skip Restart -timeout=30m ./test/e2e/...
+    # decision: -p 1, one package at a time. test/e2e and test/e2e/helpers each start a server, and
+    # CI puts the servers' data on one image sized for one journal (tests.yml). Two started at once
+    # need 68 segments of 256 MiB before their tests run, 34 each with their 16 spares, and the
+    # 16 GiB image holds 62, so both stop at 13 spares and wait until their start times out. Run
+    # the packages side by side again once the image or the fixture's journal has room for two.
+    cmd: go test -tags=e2e -p 1 -skip Restart -timeout=30m ./test/e2e/...
     env:
       DITTOFS_E2E_REQUIRE_NLM: "1"
       DITTOFS_E2E_REQUIRE_KERBEROS: "1"
