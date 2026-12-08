@@ -642,6 +642,43 @@ func TestRestartRowRevokeV41(t *testing.T) {
 	}
 }
 
+// "§5.4 single-node restart" at NFSv4.1 for a client that held no state:
+// client Z's record survives the restart, so its new session is made over the
+// same client ID, and its first SEQUENCE asks no reclaim. Z, like a Linux
+// client told nothing to reclaim, sends no RECLAIM_COMPLETE, which RFC 8881
+// section 18.51.3 asks once per new client ID; once grace ends Z's OPEN is
+// granted, never held in NFS4ERR_GRACE. Client W, new after the restart,
+// probes the grace's end.
+func TestRestartRowNoStateV41(t *testing.T) {
+	n := newNLMNode(t)
+	z := newV4c(n, minor41, host(1), "t7704-z")
+	z.setUp(t, true)
+	before := z.clientID
+
+	n.restarted(t)
+	if rep := z.do(t, "Z's SEQUENCE on its old session"); rep.status != nfs4ErrBadSession {
+		t.Errorf("Z's SEQUENCE on its old session: status %d, want NFS4ERR_BADSESSION", rep.status)
+	}
+	z.setUp(t, false)
+	if z.clientID != before {
+		t.Fatalf("Z's client ID after the restart: %#x, want the surviving %#x", z.clientID, before)
+	}
+	rep := z.do(t, "Z's first SEQUENCE")
+	if must(t, rep, "Z's first SEQUENCE"); rep.flags&seq4StatusRestartReclaimNeeded != 0 {
+		t.Errorf("Z's first SEQUENCE carries flags %#x, want no SEQ4_STATUS_RESTART_RECLAIM_NEEDED: Z held nothing", rep.flags)
+	}
+
+	w := newV4c(n, minor41, host(3), "t7704-w")
+	w.setUp(t, true)
+	probe := func() uint32 { rep, _ := w.open(t, "g", n.g); return rep.status }
+	if st := n.graceEnds(t, probe, z, w); st != nfsOK {
+		t.Fatalf("W's OPEN after grace: status %d, want NFS4_OK", st)
+	}
+	if rep, _ := z.open(t, "f", n.f); rep.status != nfsOK {
+		t.Errorf("Z's OPEN after grace, with nothing to reclaim: status %d, want NFS4_OK", rep.status)
+	}
+}
+
 // "§6.1 NLM grace" and "§6 NLM"'s SM_NOTIFY step on a restart, on the node:
 // host H holds an NLM lock and client A an NFSv4.1 lock. After the restart H
 // is sent SM_NOTIFY; A's reclaims and RECLAIM_COMPLETE do not end grace

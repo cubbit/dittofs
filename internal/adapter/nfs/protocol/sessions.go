@@ -312,6 +312,12 @@ type Spec struct {
 	Protect     bool
 	MustEnforce []uint32
 	MustAllow   []uint32
+
+	// Confirmed is set where the client ID was confirmed before this
+	// CREATE_SESSION, its record read rather than a proposal confirmed: the
+	// client ID is not new, so a limiter made for it owes no RECLAIM_COMPLETE
+	// unless its first renewal asks a reclaim (Settled).
+	Confirmed bool
 }
 
 // Session is one session of a client on this node: its channels as granted,
@@ -463,7 +469,22 @@ func (s *Sessions) Create(cl vfs.ClientID, sp Spec) (*Session, error) {
 
 	lim := s.limits[cl]
 	if lim == nil {
-		lim = &limiter{}
+		// decision: a client ID confirmed before this node made its limiter,
+		// the node restarted or the client's sessions moved here, is taken to
+		// have sent the global RECLAIM_COMPLETE RFC 8881 section 18.51.3 asks
+		// once per new client ID, since the mark lives in memory and the
+		// client, told nothing to reclaim, sends none again: its first
+		// renewal that asks no reclaim vouches for it, which the gate reads
+		// beside the accepted mark, and one that asks a reclaim leaves the
+		// gate shut until the client completes. A completion it sends still
+		// reaches the service, never NFS4ERR_COMPLETE_ALREADY on a vouch, as
+		// the node holds no completion of the client's. The gate is so
+		// narrower than its name: a confirmed client that never sent its
+		// completion before the restart passes once its renewal asks nothing,
+		// which holds while it has nothing to reclaim and the service still
+		// refuses new state in a shard in grace. Overturned when the client
+		// record keeps the completion, which the limiter then reads.
+		lim = &limiter{survived: sp.Confirmed}
 		lim.last.Store(-1)
 		s.limits[cl] = lim
 	}
