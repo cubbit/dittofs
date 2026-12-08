@@ -1327,6 +1327,7 @@ Flags:
       --carver-rows[=true|false]                  run the suite's carver-rows option
       --changed[=true|false]                      where a suite's packages gives patterns, test only the packages with a change committed since the base: every one without a base, when go.mod, go.sum or go.work changed, or when a changed file outside .planning is in no package
       --ci[=true|false]                           an unmet need fails the run instead of skipping the cell, and new failures are annotated
+      --corpus[=true|false]                       run the suite's corpus option
       --cross-protocol[=true|false]               run the suite's cross-protocol option
       --in string                                 where the run happens: host, container (dtc) or auto, which moves it to dtc when a cell needs what only the container gives (default auto, host with --ci)
       --journal-conformance-norace[=true|false]   run the suite's journal-conformance-norace option

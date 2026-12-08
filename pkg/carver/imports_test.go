@@ -17,7 +17,8 @@ import (
 // section reaches the root, carve and what they reach, and the size type, never
 // a settings package, and no carver package imports the section. Never another
 // component's implementation, never v1's carver. The corpus and its fetch
-// command reach the standard library alone. Besides the package it tests, a
+// command reach the standard library alone, and carve's tests, which cut the
+// corpus, reach the corpus besides. Besides the package it tests, a
 // test may reach the architecture tests' support and carvetest, the carver's
 // test components, which no production row admits; carvetest reaches the
 // standard library alone, and its tests BLAKE3,
@@ -28,13 +29,13 @@ import (
 var table = []archtest.Row{
 	{Pkg: "pkg/carver", Reach: []string{"pkg/carver/internal/params", "pkg/metadata/entity"}, Libs: archtest.EntityLibs(), Tests: carverTests},
 	{Pkg: "pkg/carver/internal/params", Tests: carverTests},
-	{Pkg: "pkg/carver/carve", Reach: []string{"internal/blake3", "pkg/carver", "pkg/carver/internal/chunker", "pkg/carver/internal/params", "pkg/metadata/entity"}, Libs: archtest.EntityLibs(), Tests: carverTests},
+	{Pkg: "pkg/carver/carve", Reach: []string{"internal/blake3", "pkg/carver", "pkg/carver/internal/chunker", "pkg/carver/internal/params", "pkg/metadata/entity"}, Libs: archtest.EntityLibs(), Tests: append(slices.Clone(carverTests), "pkg/carver/corpus")},
 	{Pkg: "pkg/carver/internal/chunker", Reach: []string{"pkg/carver/internal/params"}, Tests: chunkerTests, TestLibs: archtest.EntityLibs()},
 	{Pkg: "pkg/carver/assembler", Reach: []string{"pkg/carver", "pkg/carver/internal/params", "pkg/metadata/entity"}, Libs: archtest.EntityLibs(), Tests: carverTests},
 	{Pkg: "pkg/carver/section", Reach: []string{"internal/blake3", "internal/bytesize", "pkg/carver", "pkg/carver/carve", "pkg/carver/internal/chunker", "pkg/carver/internal/params", "pkg/metadata/entity"}, Libs: archtest.EntityLibs(), Tests: carverTests},
 	{Pkg: "pkg/carver/internal/carvetest", Tests: []string{"internal/prof", "internal/blake3"}, TestLibs: blake3Libs},
 	{Pkg: "pkg/carver/internal/carvetest/ratios", Reach: []string{"pkg/carver/internal/carvetest"}},
-	// No other row admits the corpus or its fetch command.
+	// Only carve's tests, which cut it, admit the corpus; no row admits its fetch command.
 	{Pkg: "pkg/carver/corpus"},
 	{Pkg: "pkg/carver/corpus/fetch", Reach: []string{"pkg/carver/corpus"}},
 }
