@@ -131,11 +131,11 @@ jobs:
           "$RUNNER_TEMP/dt" plan --tier "$TIER" ${BASE:+--base "$BASE"} ${QUEUE_BASE:+--docs-only-base "$QUEUE_BASE"} --json > "$RUNNER_TEMP/plan.json"
           # decision: the data path answers unavailable until the adapters run
           # on vfs.Service, so the skip drops the data-path suites, and of e2e
-          # the cells whose mounts nothing serves yet: e2e/cross-protocol and
-          # e2e/stress. e2e itself and e2e/kerberos mount over NFSv3 and
-          # NFSv4.1, both served, and e2e/second-user mounts nothing.
-          # pjdfstest's badger cells run at NFSv3, v4.0 and v4.1; its
-          # badger-s3 cells keep their
+          # the cell whose mounts nothing serves yet: e2e/cross-protocol. e2e
+          # itself mounts over NFSv3, v4.1 and v4.2, e2e/stress and
+          # e2e/kerberos over NFSv3 and v4.1, all served, and e2e/second-user
+          # mounts nothing. pjdfstest's badger cells run at NFSv3, v4.0 and
+          # v4.1; its badger-s3 cells keep their
           # blocks in a remote store, which dt refuses, so the skip names them
           # until a remote store ships. cthon04 and nfstest run on badger, and
           # not on badger-s3, for the same reason. pynfs runs on badger, at
@@ -153,7 +153,7 @@ jobs:
               | select((IN(.suite; "wpts", "smbtorture",
                   "clients", "fio-verify", "system")
                   or (.name | test("^(cthon04|nfstest)/badger-s3/"))
-                  or IN(.name; "unit/windows", "e2e/cross-protocol", "e2e/stress",
+                  or IN(.name; "unit/windows", "e2e/cross-protocol",
                     "pjdfstest/badger-s3/3", "pjdfstest/badger-s3/4", "pjdfstest/badger-s3/4.1",
                     "pynfs/badger-s3/0", "pynfs/badger-s3/1")) | not)
               | select(.job or .suite == "pynfs" or .suite == "pjdfstest" or .suite == "wpts" or .suite == "operator" or .suite == "e2e"
