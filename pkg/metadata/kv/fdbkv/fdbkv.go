@@ -662,7 +662,7 @@ func (c *cursor) Key() []byte { return c.strip(c.cur.Key) }
 // strip takes the store's prefix off a stored key.
 func (c *cursor) strip(key fdb.Key) []byte { return key[len(c.s.prefix):] }
 
-func (c *cursor) Value() ([]byte, error) {
+func (c *cursor) Value([]byte) ([]byte, error) {
 	_, v, err := unstamp(c.cur.Value)
 	return v, err
 }

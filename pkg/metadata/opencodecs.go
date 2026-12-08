@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"bytes"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -24,7 +25,7 @@ func decodeClient(id entity.ClientID, b []byte) (entity.ClientRecord, error) {
 	if err != nil {
 		return entity.ClientRecord{}, err
 	}
-	c := entity.ClientRecord{ID: id, Protocol: entity.Protocol(r.Uint8()), Name: r.Bytes()}
+	c := entity.ClientRecord{ID: id, Protocol: entity.Protocol(r.Uint8()), Name: bytes.Clone(r.Bytes())}
 	copy(c.Boot[:], r.Fixed(8))
 	c.Owner, c.Protect, c.Recovery = readPrincipal(r), r.Bool(), entity.RecoveryKind(r.Uint8())
 	copy(c.Lease.Node[:], r.Fixed(16))
@@ -39,7 +40,7 @@ func decodeClient(id entity.ClientID, b []byte) (entity.ClientRecord, error) {
 		}
 	}
 	c.Reach.Gen = r.Uint64()
-	c.Ended, c.Adapter = r.Bool(), r.Bytes()
+	c.Ended, c.Adapter = r.Bool(), bytes.Clone(r.Bytes())
 	return c, r.Done()
 }
 
@@ -91,7 +92,7 @@ func decodeOpen(file entity.FileID, id entity.OpenID, b []byte) (entity.OpenReco
 	}
 	o.Suspended, o.Via = entity.TimeMask(r.Uint8()), readFileID(r)
 	if n := r.Bytes(); len(n) > 0 {
-		o.Name = n // nil: opened by handle
+		o.Name = bytes.Clone(n) // nil: opened by handle
 	}
 	o.StateSeq, o.Nonce, o.LossSeen = r.Uint32(), r.Uint64(), r.Uint64()
 	o.Session = entity.SessionRef{Node: r.Uint64(), NodeEpoch: r.Uint64(), ID: r.Uint64()}
@@ -115,7 +116,7 @@ func decodeLock(o entity.OpenID, offset uint64, id entity.LockID, b []byte) (ent
 		return entity.LockRecord{}, err
 	}
 	l := entity.LockRecord{ID: id, Open: o, Offset: offset}
-	l.Owner = entity.LockOwner{Client: entity.ClientID(r.Uint64()), Owner: r.Bytes()}
+	l.Owner = entity.LockOwner{Client: entity.ClientID(r.Uint64()), Owner: bytes.Clone(r.Bytes())}
 	l.Length, l.Exclusive = r.Uint64(), r.Bool()
 	return l, r.Done()
 }
@@ -130,7 +131,7 @@ func decodeDeletePending(b []byte) (entity.DeleteRecord, error) {
 	if err != nil {
 		return entity.DeleteRecord{}, err
 	}
-	d := entity.DeleteRecord{Parent: readFileID(r), Name: r.Bytes(), By: readPrincipal(r)}
+	d := entity.DeleteRecord{Parent: readFileID(r), Name: bytes.Clone(r.Bytes()), By: readPrincipal(r)}
 	d.Access, d.Privileged = entity.AccessMask(r.Uint32()), r.Bool()
 	return d, r.Done()
 }

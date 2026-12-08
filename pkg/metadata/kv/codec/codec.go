@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 )
 
 var (
@@ -84,15 +85,23 @@ type Reader struct {
 }
 
 // NewReader opens a value and returns its version, refusing one not in
-// known.
+// known; a refused value's Reader holds the error, as a failed read's does.
+//
+// NewReader is kept within the inliner's budget, so a decoder that calls it
+// and keeps the Reader to itself holds it on its stack rather than the heap.
 func NewReader(b []byte, known ...byte) (*Reader, byte, error) {
+	rest, v, err := version(b, known)
+	return &Reader{b: rest, err: err}, v, err
+}
+
+// version is b's version byte, refused unless it is in known, and the bytes
+// after it.
+func version(b, known []byte) ([]byte, byte, error) {
 	if len(b) == 0 {
 		return nil, 0, ErrTruncated
 	}
-	for _, v := range known {
-		if b[0] == v {
-			return &Reader{b: b[1:]}, v, nil
-		}
+	if slices.Contains(known, b[0]) {
+		return b[1:], b[0], nil
 	}
 	return nil, 0, fmt.Errorf("%w %d", ErrVersion, b[0])
 }

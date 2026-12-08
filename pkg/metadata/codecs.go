@@ -24,6 +24,9 @@ var errMalformed = errors.New("metadata: malformed value")
 // file's; nil stays nil.
 func fileRecord(err error) error { return merrs.FileRecord(err) }
 
+// open opens a value at v1. The Reader shares b, so every decoder copies the
+// bytes it keeps: a Scan's value is valid only until the iteration moves on,
+// and a backend may reuse it for the next row.
 func open(b []byte) (*codec.Reader, error) {
 	r, _, err := codec.NewReader(b, v1)
 	return r, err

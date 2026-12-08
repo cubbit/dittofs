@@ -421,6 +421,12 @@ func getMany(keys [][]byte, get func([]byte) ([]byte, error)) ([][]byte, error) 
 	return out, nil
 }
 
+// ponytail: a point read copies the value three times: Txn.Get into the item,
+// Item.Value into the item's buffer, and ValueCopy into the slice returned,
+// the one copy this layer adds. Dropping it takes a Reader method that hands
+// the value to a callback to decode in place, in every backend and wrapper
+// with kvtest rows; the first two are Badger's own and stay either way. Add
+// it once a point read's copy, not a scan's, leads a heap profile.
 func get(t *badger.Txn, key []byte) ([]byte, error) {
 	item, err := t.Get(key)
 	if errors.Is(err, badger.ErrKeyNotFound) {
@@ -557,7 +563,7 @@ func (c *below) Key() []byte {
 	return c.key
 }
 
-func (c *below) Value() ([]byte, error) {
+func (c *below) Value([]byte) ([]byte, error) {
 	return c.value, nil
 }
 
@@ -565,14 +571,16 @@ func (c *below) Err() error {
 	return c.err
 }
 
-// cursor walks a Badger iterator for the overlay's merge.
+// cursor walks a Badger iterator for the overlay's merge. Value copies into
+// dst's storage, so a Scan's rows share one buffer: a value is valid only
+// until the iteration moves on, as its key already is.
 type cursor struct{ it *badger.Iterator }
 
-func (c cursor) Valid() bool            { return c.it.Valid() }
-func (c cursor) Key() []byte            { return c.it.Item().Key() }
-func (c cursor) Value() ([]byte, error) { return c.it.Item().ValueCopy(nil) }
-func (c cursor) Next()                  { c.it.Next() }
-func (c cursor) Err() error             { return nil } // Badger's iterator reports errors through Value
+func (c cursor) Valid() bool                      { return c.it.Valid() }
+func (c cursor) Key() []byte                      { return c.it.Item().Key() }
+func (c cursor) Value(dst []byte) ([]byte, error) { return c.it.Item().ValueCopy(dst) }
+func (c cursor) Next()                            { c.it.Next() }
+func (c cursor) Err() error                       { return nil } // Badger's iterator reports errors through Value
 
 // Versions reads the snapshot, untracked, and refuses a key the transaction
 // wrote: its version is the commit's, which Badger assigns only then.
