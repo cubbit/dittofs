@@ -538,18 +538,26 @@ func flakes(c report.Cell) []flaked {
 // is names[0]'s, 0 when none is. An issue whose body records a test, as dt
 // writes on an issue it opens, is that test's. Any other is the issue of each
 // test its title names, with no letter, digit, _, ., - or / on either side,
-// however a person titled it. An issue labelled develop-red is never one: it
-// is a failing test's.
+// however a person titled it, or of the test whose name dt's own title cuts
+// short. A record that doesn't parse counts as none here, so the title finds
+// the issue, and postFlaky leaves it with an error. An issue labelled
+// develop-red is never one: it is a failing test's.
 //
 // decision: two packages' tests of one name share an issue, and a run counts
 // on it once, as neither its title nor its record names a package: name the
 // package in both if that happens.
 //
 // decision: anyone who can open an issue can label it flaky, through the
-// flaky test's issue form, and write the record in its body, so dt edits
-// issues anyone opened and believes their records. The worst a false record
-// does is count a test's flakes on the wrong issue: only find issues a member
-// of the repository opened if one does.
+// flaky test's issue form, and choose its title and the record in its body,
+// so dt believes issues anyone opened. While one whose title or record names
+// a test is open, the test's flakes count there and dt's own issue for it,
+// the one notice, doesn't open; once its author breaks the record, the test
+// isn't counted at all, and the post fails on it each run, which only the
+// post job's log shows. That holds because such an issue notifies the label's
+// followers when it opens, and closing it ends both: the test's next flake
+// opens dt's own. Trust only issues dt or a member of the repository opened,
+// by the issue's author_association, if an outsider's ever takes a test's
+// flakes.
 func naming(issues []issue, names []string) (open issue, closed int) {
 	for i, n := range names {
 		titled := regexp.MustCompile(`(^|[^\w./-])` + regexp.QuoteMeta(n) + `($|[^\w./-])`)
@@ -557,7 +565,7 @@ func naming(issues []issue, names []string) (open issue, closed int) {
 			f, _, _, _ := lastFlake(is.Body)
 			switch {
 			case is.hasLabel(label):
-			case f.Test != "" && f.Test != n, f.Test == "" && !titled.MatchString(is.Title):
+			case f.Test != "" && f.Test != n, f.Test == "" && !titled.MatchString(is.Title) && !cutInName(is.Title, n):
 			case is.State != "open":
 				if i == 0 {
 					closed = max(closed, is.Number)
@@ -571,6 +579,13 @@ func naming(issues []issue, names []string) (open issue, closed int) {
 		}
 	}
 	return open, closed
+}
+
+// cutInName reports whether title is dt's own title for name's issue, cut
+// inside the name, which the title's regexp then can't find.
+func cutInName(title, name string) bool {
+	kept, ok := strings.CutSuffix(title, " ...")
+	return ok && len([]rune(title)) == maxFlakyTitle && strings.HasPrefix("flaky: "+name+": ", kept)
 }
 
 // fileLine is the file and line a Go test's failing line begins with.

@@ -60,7 +60,7 @@
         "Il suo risultato non veniva da una nuova esecuzione, ma era ripreso dalla cache dei test di Go."
       ]
     ],
-    "footer": "Il 2026-10-08 un controllo delle ultime esecuzioni verdi di ogni workflow di test ha trovato 14 casi così, e per ognuno è stata aperta una issue. In tutti, un problema di setup, un tool mancante o un test saltato veniva letto come un pass.",
+    "footer": "Il 2026-10-08 un controllo delle ultime esecuzioni verdi di ogni workflow di test ha trovato 14 casi così, e per ognuno è stata aperta un'issue. In tutti, un problema di setup, un tool mancante o un test saltato veniva letto come un pass.",
     "notes": "§1, la tabella 'Green results that test nothing' (ridotta), e il Summary. Altri nella tabella: pynfs esegue solo il flag `all` (601 su 689 in 4.0, 184 su 266 in 4.1), il job Windows di smb-client-compat, i gate di prestazioni saltati con -race e -short. WPTS sono le Windows Protocol Test Suites di Microsoft; la voce wpts esegue i test con TestCategory=BVT (§4.1). Il test di portmap è un'opzione della suite integration, compilato con il tag portmap_system (§4.1); il §1 lo chiama portmap system test."
   },
   "unheard": {
@@ -68,7 +68,7 @@
     "items": [
       "L'esecuzione notturna della conformance falliva ogni notte dal 2026-09-10, mentre il job che ne faceva il riepilogo restava verde.",
       "La suite AD-DC, che prova DittoFS contro un domain controller Active Directory, è fallita a ogni esecuzione su develop dopo che una pull request l'aveva rotta, e nessuno è stato avvisato.",
-      "L'allarme che avvisava quando develop diventava rosso, un'e-mail e una issue, è stato tolto, perché i subtest [[flaky]] di smbtorture lo facevano scattare di continuo.",
+      "L'allarme che avvisava quando develop diventava rosso, un'e-mail e un'issue, è stato tolto, perché i subtest [[flaky]] di smbtorture lo facevano scattare di continuo.",
       "Nell'ottobre 2026 i 42 [[system-scenario|scenari di sistema]], script che fanno girare un server vero e client veri e spesso iniettano un guasto, giravano due volte al giorno su un host dedicato, fuori da qualsiasi job di CI. Circa la metà falliva apposta, perché riproduce bug ancora aperti, ma nessuna lista diceva quali."
     ],
     "notes": "§1, 'Nobody hears when develop goes red' e 'Scenarios carry no signal'. Il fallimento notturno: il suo job di baseline fa push su develop e il ruleset lo rifiuta (#2997). AD-DC: un test chiedeva ancora il metadata store memory rimosso. L'allarme (e-mail e issue) era stato aggiunto in #1170 e tolto in #1705 (Appendice A). Gli scenari di sistema: la voce system del §4.1 ('a real server in a container, real clients, faults injected'). AD-DC: un'opzione della suite integration, eseguita contro il container del servizio AD-DC (§4.1, §3). La slide descrive l'ottobre 2026, prima di dt. Un gate che aspetta ogni job bloccante è ciò che impedisce a un job che fallisce di nascondersi dietro un riepilogo verde, come faceva il job di baseline della notturna (§4.8)."
@@ -108,7 +108,7 @@
     "goTitle": "Go fin dall'inizio",
     "go": "Un `dt` precedente, scritto in bash, era un unico script di 1.270 righe. Ciò che l'RFC aggiunge è la gestione dei dati — YAML, risultati, valutazione — che in bash richiede `yq` e `jq` e non si testa in modo ragionevole. In Go ha i suoi test e gira su Linux, macOS e Windows.",
     "footer": "Quella versione in bash non viene portata avanti. Resta solo come riferimento per i comandi che si usano già.",
-    "notes": "§3 Decision: 'A CLI, not an API service' e 'In Go, from the start'. Le dipendenze Go sono già in go.mod (gopkg.in/yaml.v3, cobra). Alternative respinte al §6: un servizio API, prima bash poi Go. Le altre alternative respinte (§6): un file descrittore per test, una suite per variante (le 30 suite della seconda bozza), un tipo di risultato per tool, scegliere le suite in base al layer cambiato, tenere suites.json, tenere gli script di ogni suite e avvolgerli, make o un Taskfile (comandi con nome ma niente matrice, needs, fixture o valutazione), comandi come stringhe di shell, liste di known failure in Markdown, JUnit o uno schema nostro, retry sulle pull request, una issue per ogni test fallito a ogni esecuzione, un runner self-hosted sull'host dedicato, i branch aggiornati senza una merge queue."
+    "notes": "§3 Decision: 'A CLI, not an API service' e 'In Go, from the start'. Le dipendenze Go sono già in go.mod (gopkg.in/yaml.v3, cobra). Alternative respinte al §6: un servizio API, prima bash poi Go. Le altre alternative respinte (§6): un file descrittore per test, una suite per variante (le 30 suite della seconda bozza), un tipo di risultato per tool, scegliere le suite in base al layer cambiato, tenere suites.json, tenere gli script di ogni suite e avvolgerli, make o un Taskfile (comandi con nome ma niente matrice, needs, fixture o valutazione), comandi come stringhe di shell, liste di known failure in Markdown, JUnit o uno schema nostro, retry sulle pull request, un'issue per ogni test fallito a ogni esecuzione, un runner self-hosted sull'host dedicato, i branch aggiornati senza una merge queue."
   },
   "carries": {
     "title": "Cosa passa in `dt` e cosa sparisce",
@@ -468,7 +468,7 @@
       "Un solo matcher in `dt` legge tutte le liste. Accetta nomi esatti, un nome che finisce con `.*` e i glob della shell."
     ],
     "footer": "Un file YAML per ogni [[suite]] sostituisce le vecchie liste in Markdown, e `dt known import` le converte una volta sola.",
-    "notes": "§4.7 'Known failures and expected skips' (la voce d'esempio è quella del §4.7, con il motivo accorciato qui: 'NFSv4 silly rename: unlinking an open file renames it, so its link count stays 1'). Categorie: bug, feature, env, proto, permanent. Oggi la maggior parte delle righe non nomina una issue (Appendice A)."
+    "notes": "§4.7 'Known failures and expected skips' (la voce d'esempio è quella del §4.7, con il motivo accorciato qui: 'NFSv4 silly rename: unlinking an open file renames it, so its link count stays 1'). Categorie: bug, feature, env, proto, permanent. Oggi la maggior parte delle righe non nomina un'issue (Appendice A)."
   },
   "skips": {
     "title": "Uno skip deve essere [[expected-skip|previsto]]",
@@ -492,7 +492,7 @@
     "title": "Test [[flaky]]: quarantena e retry",
     "qTitle": "[[quarantine|Quarantena]]",
     "q": [
-      "Una voce di quarantena indica la suite, il test e una issue, e scade al massimo dopo 90 giorni.",
+      "Una voce di quarantena indica la suite, il test e un'issue, e scade al massimo dopo 90 giorni.",
       "Il test gira comunque e il suo risultato viene registrato, ma il suo fallimento non fa mai fallire un'esecuzione né fa scattare un allarme.",
       "Un crash o un blocco riceve comunque l'esito `new`, anche in quarantena.",
       "Una voce scaduta non giustifica più nulla, quindi il suo test fallisce come nuovo. Anche `dt doctor`, un controllo che gira su ogni pull request, fallisce per la voce scaduta."
@@ -501,7 +501,7 @@
     "r": [
       "Su una pull request i test non vengono mai ripetuti, quindi una PR non può portare in develop un test flaky che ha introdotto lei.",
       "Su un push in develop o main (in pratica, dopo un merge) e nelle esecuzioni pianificate, `--retry 1` ripete una volta ogni nuovo fallimento, e nient'altro.",
-      "Un test che passa al retry è flaky. Non rende develop rossa: riceve una issue `flaky` tutta sua, e `dt history` lo conta.",
+      "Un test che passa al retry è flaky. Non rende rossa l'esecuzione, `dt history` lo conta e, su develop, riceve un'issue `flaky` tutta sua.",
       "Un test che risulta flaky due volte in una settimana su develop diventa un candidato alla quarantena."
     ],
     "notes": "§4.7 'Quarantine' e 'Retry'. La lista di quarantena è test/harness/quarantine.yaml; una voce nomina esattamente un test, mai un pattern. Una voce scaduta è un errore di dt doctor, che lint-repo esegue (Repo Checks). Il retry gira sulla fixture della cell, entro il limite della cell; un test che nessuna regola di nome sa indicare non viene ritentato. La race del keytab di AD-DC (#2968) è il caso per cui esiste la quarantena. Scadenza: §4.7 ('its test fails as new and the gate goes red on that test and on Repo Checks'); dt doctor è uno dei comandi di lint-repo (§4.1), e lint-repo è il job Repo Checks, che gira su ogni pull request (§4.8). tests.yml gira su un push solo verso develop e main, quindi un push è in pratica un merge."
@@ -535,7 +535,7 @@
   },
   "redrun": {
     "title": "Dopo un merge: flaky, poi rotto davvero",
-    "notes": "'Start here · Scenarios', il terzo e il quarto; §4.4 'Posting failures'; §4.7 Retry; §4.8 'Develop goes red'. A pubblicare è il job post di tests.yml, solo dalle esecuzioni su develop e notturne. I nomi dei test vengono dal summary.json illustrativo del §4.6. Paletti sulle issue per singolo test (§4.4): pubblicate solo da esecuzioni su develop e notturne, mai da pull request o portatili; una issue per cell e test, ritrovata tramite l'etichetta develop-red e il titolo 'CELL TEST fails on develop'; dt non chiude mai la issue di un test; ne riceve una solo un risultato valutato new; oltre 10 nuovi fallimenti non si pubblica nessuna issue per test; una issue riporta il test, la riga che fallisce, il commit e il link al log, niente su clienti o installazioni."
+    "notes": "'Start here · Scenarios', il terzo e il quarto; §4.4 'Posting failures'; §4.7 Retry; §4.8 'Develop goes red'. A pubblicare è il job post di tests.yml, solo dalle esecuzioni su develop e notturne. I nomi dei test vengono dal summary.json illustrativo del §4.6. Paletti sulle issue per singolo test (§4.4): pubblicate solo da esecuzioni su develop e notturne, mai da pull request o portatili; un'issue per cell e test, ritrovata tramite l'etichetta develop-red e il titolo 'CELL TEST fails on develop'; dt non chiude mai la issue di un test; ne riceve una solo un risultato valutato new; oltre 10 nuovi fallimenti non si pubblica nessun'issue per test; un'issue riporta il test, la riga che fallisce, il commit e il link al log, niente su clienti o installazioni."
   },
   "flood": {
     "title": "Perché stavolta non dovrebbe esserci una valanga",
@@ -553,7 +553,7 @@
       [
         "Issue",
         "una sola",
-        "una issue di stato, riscritta sul posto, più issue per test dopo 2 esecuzioni fallite di fila"
+        "un'issue di stato, riscritta sul posto, più issue per test dopo 2 esecuzioni fallite di fila"
       ],
       [
         "Mail",
@@ -667,11 +667,11 @@
       ],
       [
         "Le liste di skip e fallimenti invecchiano",
-        "ogni voce ha un motivo, le voci di bug indicano una issue, un pass inatteso fa fallire l'esecuzione e `dt known prune` toglie le voci che nessuna esecuzione recente ha usato"
+        "ogni voce ha un motivo, le voci di bug indicano un'issue, un pass inatteso fa fallire l'esecuzione e `dt known prune` toglie le voci che nessuna esecuzione recente ha usato"
       ],
       [
         "La quarantena nasconde bug veri",
-        "le voci scadono e richiedono una issue, e i risultati in quarantena vengono comunque registrati"
+        "le voci scadono e richiedono un'issue, e i risultati in quarantena vengono comunque registrati"
       ],
       [
         "Una fixture dimentica ciò che faceva uno script",
@@ -733,9 +733,9 @@
       "closed": "chiusa: l'insieme torna verde",
       "steps": [
         "Dopo un merge gira il [[tier]] `merge`, e un test fallisce.",
-        "`--retry 1` ripete solo quel test, e stavolta passa, quindi viene valutato [[flaky]]. L'esecuzione resta verde; il test riceve una issue `flaky` tutta sua, e `dt history` conta il pass flaky.",
+        "`--retry 1` ripete solo quel test, e stavolta passa, quindi viene valutato [[flaky]]. L'esecuzione resta verde; il test riceve un'issue `flaky` tutta sua, e `dt history` conta il pass flaky.",
         "Dopo un altro merge, un test fallisce anche dopo il suo [[retry]], quindi l'esecuzione esce con 1. L'unica [[develop-red|issue develop-red]] si apre, o viene aggiornata se è già aperta.",
-        "Se il test fallisce in 2 esecuzioni di fila, riceve anche una issue tutta sua, a meno che non stiano fallendo più di 10 test insieme.",
+        "Se il test fallisce in 2 esecuzioni di fila, riceve anche un'issue tutta sua, a meno che non stiano fallendo più di 10 test insieme.",
         "La issue develop-red si chiude quando ogni test del suo elenco torna a passare nel tier che lo esegue, oppure è stato messo tra le known failure o in quarantena."
       ]
     }

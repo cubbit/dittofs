@@ -423,8 +423,9 @@ func TestFlakyIssues(t *testing.T) {
 // run counted once. The Seen and Rate a person wrote keep their values, the
 // run's going after them, also in a body with CRLF line ends, and a body
 // without them gets them first. A test whose name only begins the one a title
-// names, up to a letter, digit, _, ., - or /, gets an issue of its own, and so
-// does one named in the title of an issue whose body records another test.
+// names, up to a letter, digit, _, ., - or /, or whose name a person's title
+// cuts short, gets an issue of its own, and so does one named in the title of
+// an issue whose body records another test.
 func TestFlakyIssuesOpenedByHand(t *testing.T) {
 	g, c := newTracker(t)
 	for _, is := range []struct{ title, body string }{
@@ -437,6 +438,7 @@ func TestFlakyIssuesOpenedByHand(t *testing.T) {
 		{"flaky: CLOSE2: hangs while LOCK1 holds the file", ""},
 		{"flaky: TestCopy/sparse: a hole reads as data", ""},
 		{"flaky: TestTimer: TestTicker's tick comes late", "Seen: develop retry, https://ci.example/runs/6\nRate: 1 develop run since 2026-10-22\n\n" + flakyMark("TestTimer", "6", 1) + "\n"},
+		{"flaky: TestRa ...", ""},
 	} {
 		g.add(is.title, "open")
 		g.issues[len(g.issues)-1].labels, g.issues[len(g.issues)-1].Body = flakyLabels, is.body
@@ -459,13 +461,14 @@ func TestFlakyIssuesOpenedByHand(t *testing.T) {
 		"Seen: " + seen + "\nRate: " + rate + "\n\n" + flakyMark("", "8", 2) + "\n",
 		"",
 		"Seen: develop retry, https://ci.example/runs/6\nRate: 1 develop run since 2026-10-22\n\n" + flakyMark("TestTimer", "6", 1) + "\n",
+		"",
 	} {
 		if got := g.issues[i].Body; got != want {
 			t.Errorf("#%d, %s:\n%q, want\n%q", i+1, g.issues[i].Title, got, want)
 		}
 	}
 	var opened []string
-	for _, is := range g.issues[9:] {
+	for _, is := range g.issues[10:] {
 		opened = append(opened, is.Title)
 	}
 	if want := []string{"flaky: TestCopy: fails, then passes on a retry", "flaky: TestRace: a pass missed its bound", "flaky: TestTicker: tick late", "flaky: smb2.lock: lock refused", "flaky: smb2.read: short read"}; !slices.Equal(opened, want) || len(g.comments) != 0 {
@@ -560,7 +563,8 @@ func TestFlakySubtestsKeepTheirTestsIssue(t *testing.T) {
 
 // A test whose name is longer than its issue's title keeps one issue: the body
 // records the name, which finds it however the title was cut. A run with no
-// start date counts with none.
+// start date counts with none. Once a person breaks the record, the cut title
+// still finds the issue, which is left as it is, and the post says why.
 func TestFlakyIssuesOfLongNames(t *testing.T) {
 	g, c := newTracker(t)
 	const name = "TestCompoundSequence/refuses_a_clean_mount_stacked_over_a_nobarrier_root_with_the_root_mount_ID"
@@ -577,6 +581,13 @@ func TestFlakyIssuesOfLongNames(t *testing.T) {
 		t.Errorf("3 runs: %d issues, the first's body\n%s", len(g.issues), g.issues[0].Body)
 	}
 
+	broken := strings.Replace(g.issues[0].Body, `"runs":3`, `"runs":3,`, 1)
+	g.issues[0].Body = broken
+	c.Run, c.Log = "10", "https://ci.example/runs/10"
+	err := c.Post(context.Background(), []report.Run{run("20261022T130000Z-qqqqqqq4", "merge", cell)}, nil, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "#1: dt's record in its body doesn't parse") || len(g.issues) != 1 || g.issues[0].Body != broken {
+		t.Errorf("a broken record: %v, %d issues, the first's body\n%s", err, len(g.issues), g.issues[0].Body)
+	}
 }
 
 // A tier run with more than 10 flaky tests broke something systemic: it opens

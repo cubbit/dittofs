@@ -501,7 +501,7 @@
     "r": [
       "Numa pull request os testes nunca são repetidos, então uma PR não consegue fazer merge de um teste flaky que ela mesma introduziu.",
       "Num push na develop ou na main (na prática, depois de um merge) e nas execuções agendadas, o `--retry 1` roda cada falha nova mais uma vez, e nada além disso.",
-      "Um teste que passa no retry é flaky. Ele não deixa a develop vermelha: ganha uma issue `flaky` própria, e o `dt history` o conta.",
+      "Um teste que passa no retry é flaky. Ele não deixa a execução vermelha, o `dt history` o conta e, na develop, ganha uma issue `flaky` própria.",
       "Um teste que sai flaky duas vezes numa semana na develop vira candidato à quarentena."
     ],
     "notes": "§4.7 'Quarantine' e 'Retry'. A lista de quarentena é test/harness/quarantine.yaml; uma entrada nomeia exatamente um teste, nunca um padrão. Uma entrada vencida é erro do dt doctor, que o lint-repo roda (Repo Checks). O retry roda na própria fixture da cell, dentro do limite da cell; um teste que nenhuma regra de nome consegue indicar não é repetido. A race do keytab do AD-DC (#2968) é o caso para o qual a quarentena existe. Vencimento: §4.7 ('its test fails as new and the gate goes red on that test and on Repo Checks'); o dt doctor é um dos comandos do lint-repo (§4.1), e o lint-repo é o job Repo Checks, que roda em toda pull request (§4.8). O tests.yml roda num push só para a develop e a main, então um push é, na prática, um merge."

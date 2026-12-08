@@ -1219,8 +1219,8 @@ version is narrow, so it can't flood the tracker as #1705's alarm did:
   `Rate`, once, keeping what a person wrote there, and comments on nothing, so a flaky test
   notifies once, when its issue opens. The board's priority and the area label are left to
   whoever triages it;
-- issues are found again by a label and the test's ID, so a test has one issue: the label
-  `develop-red`, and the title `CELL TEST fails on develop`, cut to the 256 characters GitHub
+- issues are found again by a label and the test's ID, so a test has one `develop-red` issue: the
+  label `develop-red`, and the title `CELL TEST fails on develop`, cut to the 256 characters GitHub
   allows. The ID is the cell and the test, as CTRF names a test by its suite, so a test failing in
   two cells has an issue in each. A test's issue GitHub refuses doesn't stop the post: the other
   tests' issues and the develop-status issue are still written, and the post fails after them;
@@ -1726,8 +1726,8 @@ from #2914 on, and is fixed in #2980.
 **Retry.** None on pull requests. A test that fails on a PR fails the PR unless it's quarantined,
 so a PR can't merge a flaky test it introduced. On a push and on the schedule, `--retry 1` runs only
 the failed tests again: `go test -run '^(A|B)$'`, the one scenario, the one test file or test code.
-A pass on retry there is flaky: it doesn't open the develop-red issue, it gets a `flaky` issue of
-its own (§4.4), and `dt history` counts it.
+A pass on retry there is flaky: it doesn't open the develop-red issue, `dt history` counts it, and
+on develop it gets a `flaky` issue of its own (§4.4).
 An unexpected pass isn't retried, nor is a known failure: only new failures are.
 
 - **How a test is named.** Each format's own way: a Go test by its top-level test, through `-run`;

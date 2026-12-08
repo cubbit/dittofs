@@ -501,7 +501,7 @@
     "r": [
       "Tests are never retried on a pull request, so a PR cannot merge a flaky test it introduced.",
       "On a push to develop or main (in practice, after a merge) and on scheduled runs, `--retry 1` runs each new failure once more, and nothing else.",
-      "A test that passes on retry is flaky. It doesn't turn develop red: it gets a `flaky` issue of its own, and `dt history` counts it.",
+      "A test that passes on retry is flaky. It doesn't turn the run red, `dt history` counts it, and on develop it gets a `flaky` issue of its own.",
       "A test that is flaky twice in a week on develop becomes a candidate for quarantine."
     ],
     "notes": "§4.7 'Quarantine' and 'Retry'. The quarantine list is test/harness/quarantine.yaml; an entry names one test exactly, never a pattern. An expired entry is an error from dt doctor, which lint-repo runs (Repo Checks). The retry runs on the cell's own fixture, within the cell's limit; a test none of the naming rules can name isn't retried. The AD-DC keytab race (#2968) is what quarantine is for. Expiry: §4.7 ('its test fails as new and the gate goes red on that test and on Repo Checks'); dt doctor is one of lint-repo's commands (§4.1), and lint-repo is the Repo Checks job, which runs on every pull request (§4.8). tests.yml runs on a push only to develop and main, so a push is in practice a merge."
