@@ -42,7 +42,8 @@ func TestStringAndHas(t *testing.T) {
 		{WantOpenID | GrantBelongsToOpen | ClientIsMachine, "open-id|oplock|machine"},
 		{SeesPseudoFS, "pseudo-fs"},
 		{SpellsReservedNames | ListsEveryEntry, "spell-names|list-all"},
-		{ListsEveryEntry << 1, "0x200"},
+		{WriteOpensRead, "write-reads"},
+		{WriteOpensRead << 1, "0x400"},
 	} {
 		if got := tc.c.String(); got != tc.want {
 			t.Errorf("Caps(%#x).String() = %q, want %q", uint16(tc.c), got, tc.want)

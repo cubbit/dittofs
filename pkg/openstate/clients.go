@@ -14,6 +14,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
+	"github.com/cubbit/dittofs/pkg/openstate/conflict"
 	"github.com/cubbit/dittofs/pkg/vfs/caps"
 )
 
@@ -95,6 +96,23 @@ func (c Caller) wantsOpenID() bool { return c.Caps.Has(caps.WantOpenID) }
 // key is its open's alone, an oplock: the one place a rule reads
 // GrantBelongsToOpen.
 func (c Caller) grantsBelongToOpen() bool { return c.Caps.Has(caps.GrantBelongsToOpen) }
+
+// granted is what an open granted access lends this caller's I/O through
+// it: access, and reading too where the caller states WriteOpensRead and
+// access writes. The one place a rule reads WriteOpensRead.
+//
+// decision: an NFSv4 READ through an open granted write alone is admitted,
+// as knfsd admits it and RFC 8881 section 9.1.2 lets a server, because
+// clients read through write opens, a page-cache read-modify-write among
+// them, and a refusal there sends the client into state recovery or fails
+// an I/O the application never asked to read. Refuse it if a client or a
+// conformance requirement is found to need NFS4ERR_OPENMODE there.
+func (c Caller) granted(access entity.AccessMask) entity.AccessMask {
+	if c.Caps.Has(caps.WriteOpensRead) && conflict.Of(access)&conflict.Write != 0 {
+		return access | entity.ReadData
+	}
+	return access
+}
 
 // Clients is the view of client records and leases; it runs at the client's
 // lease owner, which on one node is this one.

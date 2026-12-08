@@ -419,9 +419,9 @@ func (fs *Filesystem) judge(ctx context.Context, a *admitted, ref vfs.OpenRef, o
 		want = entity.WriteData
 	}
 	// I/O an open or a delegation was not granted, a write through a read
-	// delegation or a read open, a read through a write-only open, is refused
-	// open mode before the caller's rights are decided, so it never reads as
-	// an access refusal.
+	// delegation or a read open, is refused open mode before the caller's
+	// rights are decided, so it never reads as an access refusal; a read
+	// through a write open is granted to a caller stating WriteOpensRead.
 	if err := fs.checks.CheckMode(ctx, a.who(), keyOf(f), ref, want); err != nil {
 		return fail(openErr(err))
 	}

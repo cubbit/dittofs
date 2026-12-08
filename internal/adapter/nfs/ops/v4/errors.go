@@ -558,11 +558,12 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateRevoked}, Versions: from41, Status: core.Status(wire.NFS4ErrDelegRevoked)},
 		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateRevoked}, Versions: minor40, Status: core.Status(wire.NFS4ErrServerFault)},
 		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateRevoked, Admin: true}, Status: core.Status(wire.NFS4ErrAdminRevoked)},
-		// An open's, a lock's or a delegation's stateid presented for I/O its
-		// access mode does not allow, on every operation that reads or
-		// writes through a stateid: READ, READ_PLUS, SEEK, WRITE, SETATTR of size,
-		// DEALLOCATE, COPY and CLONE (RFC 21 section 11.5, RFC 8881 section
-		// 9.1.2).
+		// An open's, a lock's or a delegation's stateid presented for a write
+		// its access mode does not allow, on every operation that writes
+		// through a stateid: WRITE, SETATTR of size, DEALLOCATE, and the
+		// destination of COPY and CLONE. A read through an open holding write
+		// access is served, as NFSv4Caps states WriteOpensRead (RFC 21
+		// section 11.5, RFC 8881 section 9.1.2).
 		core.ErrorRow{
 			Err:    &vfs.StateError{Kind: vfs.StateOpenMode},
 			Status: core.Status(wire.NFS4ErrOpenMode),

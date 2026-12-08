@@ -305,11 +305,12 @@ func openedFor(t *testing.T, rn *adaptertest.Runner, c vfs.Call, h vfs.Handle, n
 }
 
 // Under an open for read alone, and under a lock state taken under one, the
-// opener's WRITE and SETATTR of size are NFS4ERR_OPENMODE, and under an open
-// for write alone his READ is, though the file's mode lets him do each, the
-// file left as it was; what each open allows is served (RFC 21 section 11.5,
-// RFC 8881 section 9.1.2). Catches an open's mode answered as an access
-// refusal, which is what CheckIO answers when CheckMode lets it through.
+// opener's WRITE and SETATTR of size are NFS4ERR_OPENMODE, though the file's
+// mode lets him do each, the file left as it was; what each open allows is
+// served, and an open for write alone serves a READ too, as knfsd does (RFC 21
+// section 11.5, RFC 8881 section 9.1.2). Catches an open's mode answered as an
+// access refusal, which is what CheckIO answers when CheckMode lets it
+// through, and a READ through a write open refused by either.
 func TestOpenModeOpen(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	f := ioFile(t, rn)
@@ -333,7 +334,7 @@ func TestOpenModeOpen(t *testing.T) {
 	}{
 		{"the read open", quote(rd.State), []stateOp{write, size}, []stateOp{read}},
 		{"the lock state under it", quote(shared), []stateOp{write, size}, []stateOp{read}},
-		{"the write-only open", quote(wr.State), []stateOp{read}, []stateOp{write, size}},
+		{"the write-only open", quote(wr.State), nil, []stateOp{read, write, size}},
 	} {
 		for _, op := range s.refused {
 			name := op.name + " under " + s.name

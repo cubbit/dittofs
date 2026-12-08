@@ -719,9 +719,10 @@ func TestDelegationIsItsClients(t *testing.T) {
 // than its delegation's is ErrBadState. A read and a write delegation pass, a
 // read without resolving, so even a bad reference is left to CheckIO. Through
 // an open, or a lock state taken under one, I/O the open was not granted is
-// ErrOpenMode, a read through a write-only open as a write through a read
-// one, while a reference another client presents is left to CheckIO. The
-// check recalls nothing (RFC 21 §5.3, §11.5).
+// ErrOpenMode, save a read through an open granted write for a caller stating
+// WriteOpensRead, as NFSv4's does and SMB's does not, while a reference
+// another client presents is left to CheckIO. The check recalls nothing
+// (RFC 21 §5.3, §11.5).
 func TestCheckMode(t *testing.T) {
 	f := newFixture(t)
 	a := f.caller(t, nfs("host-a", 1, entity.NewUser()))
@@ -738,6 +739,9 @@ func TestCheckMode(t *testing.T) {
 	wo := f.mustOpen(t, a, wonly, OpenRequest{Access: wr})
 	lr := f.mustLock(t, a, file, LockReq{Owner: owner(a, "lo"), Open: refOf(o), Ranges: []LockRange{sh(0, 10)}})
 	byLock := OpenRef{Kind: RefLocked, State: lr.Ref}
+	s := f.caller(t, smb("pc-s"))
+	swonly := anyFile()
+	swo := f.mustOpen(t, s, swonly, OpenRequest{Access: wr})
 	for _, c := range []struct {
 		name string
 		who  Caller
@@ -766,7 +770,8 @@ func TestCheckMode(t *testing.T) {
 		{"a write through a read open", a, file, refOf(o), entity.WriteData, ErrOpenMode},
 		{"an append through a read open", a, file, refOf(o), entity.AppendData, ErrOpenMode},
 		{"a read through a read open", a, file, refOf(o), entity.ReadData, nil},
-		{"a read through a write-only open", a, wonly, refOf(wo), entity.ReadData, ErrOpenMode},
+		{"an NFSv4 read through a write-only open", a, wonly, refOf(wo), entity.ReadData, nil},
+		{"an SMB read through a write-only open", s, swonly, refOf(swo), entity.ReadData, ErrOpenMode},
 		{"a write through a write-only open", a, wonly, refOf(wo), entity.WriteData, nil},
 		{"a write through a lock state under a read open", a, file, byLock, entity.WriteData, ErrOpenMode},
 		{"a read through that lock state", a, file, byLock, entity.ReadData, nil},
