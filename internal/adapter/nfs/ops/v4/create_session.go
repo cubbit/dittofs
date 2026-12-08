@@ -350,7 +350,7 @@ func (h *Handlers) build(
 	b base,
 ) (createSessionRes, bool, error) {
 	cl := vfs.ClientID(a.ClientID)
-	spec := h.spec(a, b)
+	spec := h.spec(r.Version, a, b)
 
 	sess, err := h.Sessions.Create(cl, spec)
 	if err != nil {
@@ -420,7 +420,7 @@ func (h *Handlers) confirm(
 	info := b.info
 	info.Proposal = b.proposal
 
-	_, _, err = h.VFS.Connect(ctx, r.Call, info, h.Callbacks(cl, vfs.ProtocolNFSv4, 1))
+	_, _, err = h.VFS.Connect(ctx, r.Call, info, h.Callbacks(cl, vfs.ProtocolNFSv4, r.Version))
 
 	switch {
 	case err == nil:
@@ -443,9 +443,17 @@ func (h *Handlers) confirm(
 }
 
 // spec is what the registry grants a session of the arguments' channels, the
-// back channel's callback chosen, and the record's protection kept with it.
-func (h *Handlers) spec(a createSessionArgs, b base) protocol.Spec {
+// back channel's callback chosen, the minor version minor of the call's
+// COMPOUND for its callbacks, and the record's protection kept with it.
+//
+// decision: a session's callbacks carry the minor version of its
+// CREATE_SESSION's COMPOUND. RFC 8881 section 19.2.3 names the COMPOUND that
+// created the client ID and the session, but the record keeps no minor version
+// above 1 (RFC 21 section 2.1), and a client sends the two under one minor
+// version. Overturned if a client is seen to send them under two.
+func (h *Handlers) spec(minor uint32, a createSessionArgs, b base) protocol.Spec {
 	sp := protocol.Spec{
+		Minor:       minor,
 		Fore:        channelOf(a.Fore),
 		Back:        channelOf(a.Back),
 		Protect:     b.info.Protect,
@@ -493,7 +501,6 @@ func callbackOf(program uint32, secs []callbackSecParms) *protocol.Callback {
 		}
 
 		return &protocol.Callback{
-			Minor:   1,
 			Program: program,
 			Flavour: flavourSys,
 			Cred:    buf.B,
@@ -502,7 +509,7 @@ func callbackOf(program uint32, secs []callbackSecParms) *protocol.Callback {
 
 	for _, sp := range secs {
 		if sp.Flavour == flavourNone {
-			return &protocol.Callback{Minor: 1, Program: program, Flavour: flavourNone}
+			return &protocol.Callback{Program: program, Flavour: flavourNone}
 		}
 	}
 
@@ -646,7 +653,7 @@ func (h *Handlers) attach(
 
 	info.HeldID = sess.Client
 
-	_, _, err := h.VFS.Connect(ctx, r.Call, info, h.Callbacks(sess.Client, vfs.ProtocolNFSv4, 1))
+	_, _, err := h.VFS.Connect(ctx, r.Call, info, h.Callbacks(sess.Client, vfs.ProtocolNFSv4, r.Version))
 	if err != nil {
 		return err
 	}

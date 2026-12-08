@@ -3,6 +3,7 @@ package nfs
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/adapter/nfs/ops/cb"
@@ -23,22 +24,29 @@ const (
 	fileMode      = 0o666  // the mode stateNode.file makes a file of
 )
 
-// delegated is the client of uid on its own connection as a scripted client
-// of minor version 1, its session's back channel bound to that connection
-// with one slot: the holder of a row's delegation, which reads the recalls
-// sent to it on that connection.
+// delegated is delegatedAt minor version 1.
 func (n *callbackNode) delegated(t *testing.T, uid uint32) *v4client {
 	t.Helper()
 
+	return n.delegatedAt(t, uid, 1)
+}
+
+// delegatedAt is the client of uid on its own connection as a scripted client
+// of minor version minor, its session's back channel bound to that connection
+// with one slot: the holder of a row's delegation, which reads the recalls
+// sent to it on that connection.
+func (n *callbackNode) delegatedAt(t *testing.T, uid, minor uint32) *v4client {
+	t.Helper()
+
 	c := client(t, n.addr)
-	sess := backSession(t, c, n.reg, uid, 1, flavourNone, nil)
+	sess := backSessionAt(t, c, n.reg, minor, uid, 1, flavourNone, nil)
 	n.held = append(n.held, sess.Client)
 
 	return &v4client{
 		n:     n.stateNode,
 		c:     c,
 		uid:   uid,
-		minor: 1,
+		minor: minor,
 		id:    uint64(sess.Client),
 		sess:  sess.ID,
 		seq:   2,
@@ -151,36 +159,48 @@ func TestLoopbackOffer(t *testing.T) {
 
 // Another client's OPEN for write of a file whose delegation A holds is
 // answered NFS4ERR_DELAY, and CB_RECALL of that delegation and of the file's
-// handle reaches A on its back channel; once A answers it and returns the
-// delegation, the other client's OPEN again is served (RFC 8881 sections
-// 10.2 and 20.2, RFC 21 section 5.3). Catches a conflict that never recalls.
+// handle reaches A on its back channel, in a CB_COMPOUND of the minor version
+// A created its session at; once A answers it and returns the delegation, the
+// other client's OPEN again is served (RFC 8881 sections 10.2, 19.2.3 and
+// 20.2, RFC 7862 section 2, RFC 21 sections 3.4 and 5.3). Catches a conflict
+// that never recalls, and a recall of an NFSv4.2 client that names minor
+// version 1, which the client answers NFS4ERR_BADSESSION, finding no session
+// of that minor version.
 func TestLoopbackRecall(t *testing.T) {
-	n := newCallbackNode(t)
-	n.user("alice", aliceUID)
-	h := n.file("f", []byte("held"))
-	root := putFH(n.mem.Store.Root)
+	for _, minor := range []uint32{1, 2} {
+		t.Run(fmt.Sprintf("NFSv4.%d", minor), func(t *testing.T) {
+			n := newCallbackNode(t)
+			n.user("alice", aliceUID)
+			h := n.file("f", []byte("held"))
+			root := putFH(n.mem.Store.Root)
 
-	a := n.delegated(t, aliceUID)
+			a := n.delegatedAt(t, aliceUID, minor)
 
-	typ, sid, _ := a.openOffered(n.mem.Store.Root, "f", "oa", shareAccessBoth)
-	if typ != delegateWrite {
-		t.Fatalf("A's OPEN offered delegation type %d, want a write one", typ)
+			typ, sid, _ := a.openOffered(n.mem.Store.Root, "f", "oa", shareAccessBoth)
+			if typ != delegateWrite {
+				t.Fatalf("A's OPEN offered delegation type %d, want a write one", typ)
+			}
+
+			b := n.client41(plainUID, "b", 1, fewOps)
+			b.do(root, open4(0, shareAccessBoth, b.id, "ob", false, "f")).
+				want(t, "B's OPEN of the file A holds a delegation of", nfs4OK, nfs4ErrDelay)
+
+			rec := callOn(t, a.c, "A")
+			if got := binary.BigEndian.Uint32(rec[cbcMinor+shift(rec):]); got != minor {
+				t.Errorf("the CB_COMPOUND names minor version %d, want %d, that of A's session", got, minor)
+			}
+
+			if got := sidOf(recalled(t, rec, h)); !bytes.Equal(got, sid) {
+				t.Errorf("CB_RECALL names the stateid %x, want A's delegation %x", got, sid)
+			}
+
+			answer(t, a.c, recallReply(t, rec, nfs4OK))
+			a.do(putFH(h), delegReturn4(sid)).want(t, "A's DELEGRETURN", nfs4OK, nfs4OK)
+
+			b.do(root, open4(0, shareAccessBoth, b.id, "ob", false, "f")).
+				want(t, "B's OPEN once the delegation is returned", nfs4OK, nfs4OK)
+		})
 	}
-
-	b := n.client41(plainUID, "b", 1, fewOps)
-	b.do(root, open4(0, shareAccessBoth, b.id, "ob", false, "f")).
-		want(t, "B's OPEN of the file A holds a delegation of", nfs4OK, nfs4ErrDelay)
-
-	rec := callOn(t, a.c, "A")
-	if got := sidOf(recalled(t, rec, h)); !bytes.Equal(got, sid) {
-		t.Errorf("CB_RECALL names the stateid %x, want A's delegation %x", got, sid)
-	}
-
-	answer(t, a.c, recallReply(t, rec, nfs4OK))
-	a.do(putFH(h), delegReturn4(sid)).want(t, "A's DELEGRETURN", nfs4OK, nfs4OK)
-
-	b.do(root, open4(0, shareAccessBoth, b.id, "ob", false, "f")).
-		want(t, "B's OPEN once the delegation is returned", nfs4OK, nfs4OK)
 }
 
 // An NFSv4.1 client whose back channel offered one operation a callback is

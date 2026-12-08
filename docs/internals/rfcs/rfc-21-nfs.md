@@ -700,6 +700,14 @@ the call travels primary → that node → the client's connection.
   plain user and group IDs), as the client asked in `CREATE_SESSION`
   (`csa_sec_parms`); Kerberos (`RPCSEC_GSS`, §10) on the back channel is not
   offered.
+- Every callback's `CB_COMPOUND` **MUST** carry the minor version of the
+  `COMPOUND` that created the client ID and the session (RFC 8881 §19.2.3, a
+  rule NFSv4.2 keeps, RFC 7862 §2): 1 for an NFSv4.1 client, 2 for an NFSv4.2
+  one. A client may look the session `CB_SEQUENCE` names up only among its
+  clients of that minor version, so a callback naming another is answered
+  `NFS4ERR_BADSESSION` and a recall is lost. The node takes the minor version
+  of the session's `CREATE_SESSION` and keeps it with the session, not with the
+  client (§2.1).
 
 Example: build01 holds a delegation on `builds/Makefile` from S1, and P1 dies.
 Until build01 opens a session with a back channel on P2, S1's recall cannot reach
@@ -3330,6 +3338,7 @@ UDP (§2.2), no courtesy clients (§5.1), no referrals (§7.4).
 | §3.3 trunking | `EXCHANGE_ID` on two nodes: same `so_major_id` and scope, different `so_minor_id`; `BIND_CONN_TO_SESSION` across nodes is `NFS4ERR_BADSESSION`. | one scope per node, or a session bound across nodes |
 | §3.4 callback routing | Hold a delegation, kill the client's gateway node, reconnect through another, conflict from a second client. Assert `CB_RECALL` arrives on the new connection. | callbacks registered once at first `Connect` |
 | §3.4 path down | Block the back channel; assert `SEQ4_STATUS_CB_PATH_DOWN` and no delegation offered; re-bind it and assert a delegation is offered again. | |
+| §3.4 callback minor version *(1 node)* | A client holding a write delegation, its session created over NFSv4.1 and then over NFSv4.2, and a second client's `OPEN` for write: assert the `CB_COMPOUND` names the holder's minor version. Over kernel mounts of NFSv4.2 and NFSv4.1, assert a read through one after a write through the other is served within seconds. | a callback minor version fixed at 1 |
 | §4.2 v4.0 owners | pynfs `nfs4.0` open-owner and lock replay tests; then move the client to another node mid-sequence and assert the next sequenced `OPEN` is accepted. Kill the client's gateway node with a `CLOSE` in flight whose reply is lost; assert the retransmission through the node that took the address over is answered with the first result, the owner's next `OPEN` accepted, and no `NFS4ERR_BAD_SEQID`. Open with a new owner and, before `OPEN_CONFIRM`, send `READ` and `CLOSE` under it through another node; assert both refused and `OPEN_CONFIRM` then accepted. | seqids or confirmation held in the gateway node |
 | §3.5 confirm | `SETCLIENTID` on P1, `SETCLIENTID_CONFIRM` on P2: assert `NFS4ERR_STALE_CLIENTID`; repeat both on P2 and assert confirmed. `SETCLIENTID` on P1 then the confirm on P1 from another principal: assert `NFS4ERR_CLID_INUSE`, and the confirm from the first principal then accepted. A client holding a lock reboots and sends `EXCHANGE_ID` with a new verifier but no `CREATE_SESSION`: assert its old client ID still holds the lock. `EXCHANGE_ID` for a confirmed owner from another principal: assert `NFS4ERR_CLID_INUSE`. Collect 10^4 confirm verifiers for one client ID and verifier: assert no two equal. | a confirm value derived from the client ID and verifier, or a client ID that acts before it is confirmed |
 | §3.5 `CREATE_SESSION` sequence | Send `CREATE_SESSION`, drop the reply, move the address to P2 and resend it: assert the first reply and one session. Send one with `csa_sequence` two ahead: assert `NFS4ERR_SEQ_MISORDERED`. Restart the node between a `CREATE_SESSION` and its replay; assert the replay answered from the record. | `CREATE_SESSION`'s sequence held in one node's memory |

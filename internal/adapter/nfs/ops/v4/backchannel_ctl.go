@@ -71,9 +71,10 @@ func (h *Handlers) BackchannelCtl(
 }
 
 // register registers the callbacks of sess's client with Connect, as the record
-// holds the client, and, where the node holds no session of it by the time the
-// service answers, its last having ended meanwhile, sends the Disconnect that
-// says so.
+// holds the client, under the minor version of sess's back channel, which
+// every caller has, and, where the node holds no session of it by the time
+// the service answers, its last having ended meanwhile, sends the Disconnect
+// that says so.
 func (h *Handlers) register(ctx context.Context, call vfs.Call, sess *protocol.Session) error {
 	rec, err := h.VFS.Record(ctx, call, sess.Client)
 	if err != nil {
@@ -89,7 +90,7 @@ func (h *Handlers) register(ctx context.Context, call vfs.Call, sess *protocol.S
 		HeldID:   sess.Client,
 	}
 
-	_, gen, err := h.VFS.Connect(ctx, call, info, h.Callbacks(sess.Client, vfs.ProtocolNFSv4, 1))
+	_, gen, err := h.VFS.Connect(ctx, call, info, h.Callbacks(sess.Client, vfs.ProtocolNFSv4, sess.Back.Minor))
 	if err != nil {
 		return err
 	}
