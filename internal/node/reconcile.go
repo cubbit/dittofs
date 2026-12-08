@@ -570,7 +570,7 @@ func (n *Node) reconcileShares(ctx context.Context) error {
 		if r.binding != nil {
 			r.binding(s)
 		}
-		limit := journalLimit(r.snapshot.Load(), s.ID)
+		limit := bindLimit(r.snapshot.Load(), s.ID)
 		err := n.engine.Bind(ctx, content.Binding(s, limit))
 		if errors.Is(err, vfserr.ErrStale) {
 			continue
@@ -589,9 +589,9 @@ func (n *Node) reconcileShares(ctx context.Context) error {
 		r.mu.Lock()
 		if !r.gone[s.ID] {
 			r.running[s.ID] = s
+			r.limits[s.ID] = limit
 		}
 		r.mu.Unlock()
-		r.limits[s.ID] = limit
 	}
 	r.mu.Lock()
 	r.shares = r.notGone(refusals)

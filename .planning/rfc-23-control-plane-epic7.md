@@ -351,14 +351,17 @@ docs/guide/metadata-store-migration.md     T7.7  deleted
   into its applied writes, its audit record checked for no credential. The store create is sent
   with no `Idempotency-Key`, as it carries its credential.
 - **Acceptance criteria:**
-  - Each row passes with `Check` wired, and no fixture or row creates through the store what the
-    API can create. The rows that write through the store on purpose are exceptions, each with its
+  - Each row passes with `Check` wired, and no fixture or row of this epic, nor E6's CLI suite,
+    creates through the store a remote store, a namespace, a share or a setting the API can
+    create (D3's seeding). The rows that write through the store on purpose are exceptions, each with its
     reason at the write in a `decision:` marker: R17's and R18's settings change and the
     configuration-lag row's, each written as another node's; R9's share on a store no setting
     configures, and the other records no route makes (a store holding no credential, an operation
     left pending or running, a machine, a key no section declares). The remote store's rows (a
     store credential's set and delete, the fixture's real store) moved to the plan's §6.1
-    deferral ledger, owned by the RFC 8 plan's epic 5.
+    deferral ledger, owned by the RFC 8 plan's epic 5. The signed-in callers `nodetest` makes
+    (`Account`, `SignedIn`) are E3's fixture, not D3's seeding, and other plans' rows keep their
+    own seeding.
 - **Tests:** the rows (catch a missed generation lost for good, R17; "applied" inferred from the
   writing node, R18; NTLM on while NT hashes remain, or the rule lost with the swept operation,
   R19; an operator shortening the audit, R20; a bound field changed under content, R21).

@@ -151,6 +151,7 @@ func TestRowBoundSettingRefusedWhileContentExists(t *testing.T) {
 		seed(entity.ScopeNamespace, ns, "rowns.target", "7")
 		seed(entity.ScopeShare, sh.ID, "rowshare.target", "7")
 		seed(entity.ScopeShare, sh.ID, "gamma.level", "3")
+		seed(entity.ScopeShare, sh.ID, "journal_limit", "0")
 		file := createFiles(t, w.h, sh, 1)[0]
 		caughtUp(t, w.h)
 

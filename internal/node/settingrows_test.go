@@ -582,6 +582,7 @@ func TestWiredShareJournalLimitApplied(t *testing.T) {
 		if r := w.send(t, http.MethodDelete, path, w.admin.token, nil, append([]string{"If-Match", tag}, idemKey()...)...); r.status/100 != 2 {
 			t.Fatalf("DELETE %s: answered %d %s, want it applied", path, r.status, r.body)
 		}
+		caughtUp(t, w.h)
 		if got, _ := shareLimitOf(w.h, sh.ID); got != 0 {
 			t.Errorf("the share's journal limit once its row is deleted: %d, want 0", got)
 		}

@@ -68,6 +68,10 @@ func storeRows() []row {
 			}
 		}},
 		{name: "setting get reads a record at the installation's scope and at a node's", harnessOnly: true, run: func(t *testing.T, run Runner, s Server, _ *client.Client) {
+			// decision: the records are written through the store under a
+			// key no section declares, which the API refuses, so the row
+			// reads a get of the same key at two scope kinds, which no
+			// declared key is written at. Withdrawn once one key is.
 			key := "clisuite.k" + uuid.NewString()[:8]
 			node := s.Harness.NodeID()
 			for scope, at := range map[string]entity.SettingScope{

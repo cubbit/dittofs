@@ -401,7 +401,7 @@ func (n *Node) startEngine(ctx context.Context) error {
 	snap := n.rec.snapshot.Load()
 	bound := make([]engine.Share, 0, len(n.life.shares)+len(n.life.removing))
 	for _, s := range append(slices.Clone(n.life.shares), n.life.removing...) {
-		bound = append(bound, content.Binding(s, journalLimit(snap, s.ID)))
+		bound = append(bound, content.Binding(s, bindLimit(snap, s.ID)))
 	}
 	if err := content.Start(ctx, n.open, n.engine, n.fs, n.fs.Admission, bound); err != nil {
 		return err
@@ -416,7 +416,7 @@ func (n *Node) startEngine(ctx context.Context) error {
 	for _, s := range n.life.shares {
 		if refused[s.ID].Refused == nil {
 			n.rec.running[s.ID] = s
-			n.rec.limits[s.ID] = journalLimit(snap, s.ID)
+			n.rec.limits[s.ID] = bindLimit(snap, s.ID)
 		}
 	}
 	n.started(stepEngine, func(ctx context.Context) error { return content.Stop(ctx, n.open, n.engine) })

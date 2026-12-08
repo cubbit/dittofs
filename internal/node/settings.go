@@ -209,28 +209,37 @@ func (s journalLimitSection) Validate() error {
 }
 
 // journalLimit is share id's journal limit in the published snapshot snap,
-// zero for none.
-//
-// decision: a share whose value was refused since the node started, which
-// the snapshot holds no value for, is bound with no limit of its own, not
-// left unbound: a refused record stops only what it configures, and an
-// unlimited share is still bounded by the journal's maximum. The walk
-// reports the refused rows. A value refused after one was applied keeps the
-// one applied, as the walk keeps it in the snapshot. Overturned if a share
-// must not serve before its limit is valid.
-func journalLimit(snap *settings.Snapshot, id entity.ShareID) int64 {
+// zero for none, and false when snap holds no value for it: a value refused
+// since the node started, or the section dropped whole by a refusal in the
+// node's first walk.
+func journalLimit(snap *settings.Snapshot, id entity.ShareID) (int64, bool) {
 	v, err := settings.GetAt[journalLimitSection](snap, journalLimitKey, id)
 	if err != nil {
-		return 0
+		return 0, false
 	}
 
-	return v.Limit.Int64()
+	return v.Limit.Int64(), true
+}
+
+// bindLimit is the journal limit a share is bound with: its limit in snap, or
+// none when snap holds no value for it.
+//
+// decision: a share whose limit the snapshot holds no value for is bound
+// with no limit of its own, not left unbound: a refused record stops only
+// what it configures, and an unlimited share is still bounded by the
+// journal's maximum. The walk reports the refused rows. Once a share is bound,
+// applyJournalLimits never lifts its limit for a missing value. Overturned if
+// a share must not serve before its limit is valid.
+func bindLimit(snap *settings.Snapshot, id entity.ShareID) int64 {
+	limit, _ := journalLimit(snap, id)
+	return limit
 }
 
 // applyJournalLimits binds again each running share whose journal limit in
 // the published snapshot is not the one it was last bound with, which
 // replaces the limit of its journal handle; a share bound with its limit in
-// this pass's share step is left alone. A share a removal has unbound is
+// this pass's share step is left alone, and so is one the snapshot holds no
+// value for, which keeps the limit it has. A share a removal has unbound is
 // passed over; a Bind refused for any other reason names the share's
 // journal_limit rows refused, retried on the backoff, and the share keeps
 // the limit it had.
@@ -248,8 +257,8 @@ func (n *Node) applyJournalLimits(ctx context.Context, snap *settings.Snapshot, 
 	var out []refusal
 
 	for id, s := range running {
-		limit := journalLimit(snap, id)
-		if limit == r.limits[id] {
+		limit, ok := journalLimit(snap, id)
+		if !ok || limit == r.limits[id] {
 			continue
 		}
 
