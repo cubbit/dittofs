@@ -12,7 +12,7 @@ groups:              # `dt run GROUP` runs every suite in it
   lint: [lint-go, lint-repo, shellcheck]
   go: [unit, integration, e2e, operator]
   conformance: [pjdfstest, pynfs, wpts, smbtorture]
-  perf: [fio-verify, bench-smoke, perf-night]
+  perf: [fio-verify, bench-smoke, perf-night, nfs-night]
   journal: [journal-conformance]
   engine: [engine-conformance, engine-soak]
   vfs: [vfs-stress]
@@ -102,7 +102,7 @@ suites:
     format: go-json
     # No -coverprofile: with -race it makes some of the carver's tests many times slower.
     cmd: go test -race {args} -timeout=25m {packages}
-    packages: { patterns: [./pkg/..., ./internal/..., ./cmd/..., ./test/...] }   # dt run --changed narrows them
+    packages: { patterns: [./pkg/..., ./internal/..., ./cmd/..., ./test/..., ./bench/...] }   # dt run --changed narrows them
     args: { pr: "-short" }
     tier: pr
     options:
@@ -958,6 +958,37 @@ suites:
     blocking: false
     needs: [linux, host:dedicated]
     timeout: { test: 30m, cell: 100m }
+  # RFC 20 §6.10's end-to-end benchmark over NFS on the dedicated host: DittoFS's NFS adapter
+  # against the kernel's NFS server, GETATTR and LOOKUP a second through the scripted client,
+  # fio's 1 MiB sequential throughput on NFSv3 and NFSv4.1 with nconnect 1 and 4, a 4 KiB write's
+  # p99 under load, and an untar of 40,000 files (bench/ditto/nfs_night.sh). score.py scores it
+  # as a comparison of its own, nfs-night, against its own 7-day medians, apart from perf-night's
+  # figure, whose medians it never moves. dt keeps its exit status, summary.json and slack.txt.
+  # decision: tracked, never gated (RFC 29 §4.10): a point below its median is a flag in the
+  # summary, which fails nothing; a step that fails or a night without its figure fails the
+  # cell. blocking: false is the declared intent, as journal-bench-data's.
+  # decision: after journal-bench-data in this file, so the host's night runs it after perf-night
+  # on a quiet host. A night takes 20 to 30 minutes; STOP_AFTER counts from its start, the lock's
+  # wait of at most 10 minutes included, and leaves the limit's last 5 minutes to the cleanup
+  # and the score, so a run is never killed without them.
+  # decision: it posts nothing to Slack: perf-night's channel carries one figure a night, and
+  # this one is read from dt's results until it has a calibration week behind it. Withdraw it
+  # by posting through night.sh's post when the team wants the NFS figure there.
+  nfs-night:
+    cmd: bench/ditto/nfs_night.sh
+    env: { DT_OUT: "{out}", STOP_AFTER: "2400" }
+    tier: nightly
+    blocking: false
+    needs: [linux, root, host:dedicated, knfsd, fio]
+    timeout: { test: 45m }
+    options:
+      # The calibration week's nights, three repeats each, about 1 h 20 min; STOP_AFTER leaves the
+      # limit's last 10 minutes to the cleanup and the score. bench/ditto/README.md says how the
+      # week runs.
+      calibration:
+        env: { DT_OUT: "{out}", CALIBRATION: "yes", STOP_AFTER: "6000" }
+        tier: manual
+        timeout: { test: 110m }
   # RFC 17 §8's benchmarks of the filesystem service, over the service as the node composes it
   # (Badger on disk, the real journal, the wall clock) on DITTOFS_BENCH_DIR: per operation, each
   # through the service and, where one exists, the store's or the engine's own call, so

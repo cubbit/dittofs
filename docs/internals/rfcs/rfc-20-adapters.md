@@ -4899,7 +4899,8 @@ RFC 8's and RFC 18's rows on it do; §7.5 runs in `e2e`, its Kerberos mounts in
 `e2e/kerberos`, and the NTLM pass-through row's end-to-end half runs in
 `integration/ad-dc`. No suite runs yet §8's wire tests, the pass-through's
 asserted SIDs, a wrong password's refusal to fall back to guest, or §6.10's
-end-to-end benchmark.
+end-to-end benchmark over SMB; over NFS it runs nightly in `nfs-night`, on the
+dedicated host against the kernel's NFS server.
 
 ## 9. Invariants
 

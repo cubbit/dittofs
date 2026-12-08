@@ -123,6 +123,7 @@ To see what CI will run for your branch, `test/harness/bin/dt plan --tier pr --b
 | `bench-smoke` | a short run of the benchmark tool, non-blocking | pr | any machine with `fio` |
 | `system` | whole-system scenarios: DittoFS in a container, real clients, injected faults | merge | the dedicated host |
 | `perf-night` | the nightly performance run | nightly | the dedicated host |
+| `nfs-night` | the NFS end-to-end benchmark against the kernel's NFS server: small operations, throughput, latency under load and an untar, non-blocking | nightly | the dedicated host |
 
 `dt list` prints the same registry with each suite's format, needs, and a HERE column that says
 whether this machine can run it, or why not.
@@ -156,7 +157,7 @@ the cell doesn't run.
 
 ### On Linux
 
-Everything but `system` and `perf-night` can run on the host. Suites that mount need root through
+Everything but `system`, `perf-night` and `nfs-night` can run on the host. Suites that mount need root through
 passwordless `sudo` (dt calls `sudo -n`), plus the client packages `dt doctor` names: the NFS
 client, `cifs-utils`, `smbclient`, `nfs4-acl-tools`, and a running `rpcbind` for
 `integration/portmap`, `cthon04` and `nfstest`. On the host, dt takes pjdfstest, pynfs, cthon04 and
@@ -902,6 +903,13 @@ Performance is tracked, not gated: hosted runners are too noisy for a threshold.
 - **`fio-verify`:** fio jobs over an NFS 4.1 mount (`fio-verify/smb` over SMB) with data
   verification, so a verify error fails the test. Nightly.
 - **`perf-night`:** the full nightly performance run on the dedicated host.
+- **`nfs-night`:** RFC 20 §6.10's end-to-end benchmark over NFS on the dedicated host, DittoFS
+  against the kernel's NFS server: GETATTR and LOOKUP a second through the scripted client
+  (`bench/ditto/nfsops`), fio's 1 MiB sequential throughput on NFSv3 and NFSv4.1 with `nconnect`
+  1 and 4, a 4 KiB write's p99 under load, and an untar of 40,000 files, scored apart from
+  `perf-night`'s figure against its own 7-day medians. Nightly, non-blocking; a flag fails nothing.
+  Its `calibration` option, manual, runs the nights of the calibration week its noise band is
+  built from; `bench/ditto/README.md` says how.
 - **Go benchmarks:** `go test -bench=. -benchmem -run=^$ ./pkg/engine/`, and the `manual`
   suites `engine-bench`, `vfs-bench`, `reconcile-bench` and `version-limit-probe-bench`.
 
@@ -1292,6 +1300,7 @@ Flags:
       --ad-dc[=true|false]                        run the suite's ad-dc option
       --adapter-allocs[=true|false]               run the suite's adapter-allocs option
       --base string                               compare the branch with REF wherever a command uses {base}, instead of the base dt finds: origin/develop, or in CI the event's
+      --calibration[=true|false]                  run the suite's calibration option
       --carver-allocs[=true|false]                run the suite's carver-allocs option
       --carver-rows[=true|false]                  run the suite's carver-rows option
       --changed[=true|false]                      where a suite's packages gives patterns, test only the packages with a change committed since the base: every one without a base, when go.mod, go.sum or go.work changed, or when a changed file outside .planning is in no package

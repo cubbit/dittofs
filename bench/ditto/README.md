@@ -4,6 +4,8 @@
 SMB against Samba, and over NFS against the kernel's NFS server (`knfsd`). Each comparison
 boils down to one figure — the geometric mean of DittoFS's performance over the baseline's,
 point by point — and the night's headline is the geometric mean of the two figures.
+`nfs_night.sh`, a cell of its own after it, runs RFC 20 §6.10's end-to-end benchmark over NFS
+against `knfsd`, scored apart ([below](#the-nfs-end-to-end-night)).
 
 ## What runs
 
@@ -27,12 +29,13 @@ any other word stops the night at its start with exit 2.
   DittoFS start records the known refusal (#7230) and the comparison's figure waits; the
   3.1.1-and-signed target is the RFC's own, not a compromise. Meanwhile the `perf-night` cell
   runs with this comparison off (below).
-- **NFS, DittoFS vs knfsd**: NFSv3 — the node's own v4 table serves only the session and
-  filehandle rows (no GETATTR, OPEN, READ or WRITE), so v4.1 cannot carry the comparison's
-  data at all; v3 is the protocol its own data path runs over. `sec=sys`, 1 MiB read and
+- **NFS, DittoFS vs knfsd**: NFSv3 alone, as the comparison's history is; `nfs_night.sh`
+  measures NFSv4.1, whose data operations the node now serves too
+  ([below](#the-nfs-end-to-end-night)). `sec=sys`, 1 MiB read and
   write sizes, no `suid` or device files, `nolock` (fio takes no locks), DittoFS's adapter
   bound to loopback on its own port and the kernel server on its
-  standard 2049. `knfsd` exports its data directory by its real path (v3 has no v4 pseudoroot)
+  standard 2049. `knfsd` exports its data directory by its real path, which a v3 mount names
+  (`nfs_night.sh` exports it again as the root of the v4 namespace, `fsid=0`),
   on the same data file system, so both targets hit
   the same disk. Both sides take the root NFS mount as root — `knfsd` through `no_root_squash`
   limited to loopback from reserved ports, DittoFS through the share's `--squash none` with
@@ -175,6 +178,56 @@ cd /var/tmp/dittofs-perf
 mv D D-old
 grep -v '^D,' trend.csv >trend.csv.new && mv trend.csv.new trend.csv
 ```
+
+## The NFS end-to-end night
+
+`nfs_night.sh` is the `nfs-night` suite, which the host's nightly `dt` run starts after
+`perf-night` and `journal-bench-data`: RFC 20 §6.10's end-to-end benchmark over NFS, DittoFS's NFS
+adapter against `knfsd`. It brings up the two targets of `night.sh`'s NFS comparison with
+`night.sh`'s own `build` and `start`, one after the other, their order swapped from one date to
+the next, then restarts the kernel's server to serve NFSv4.1 beside v3: its version list read back
+(`+3`, `+4` and `+4.1` on, everything else off), its port checked loopback again and its grace
+period waited out. Its export, with `night.sh`'s options, becomes the root of the v4 namespace
+(`fsid=0`), so the v4.1 mount names `/` and no pseudo-root spans the host's directories on the way
+to it. `night.sh` itself is unchanged. On each target, every step in its own box:
+
+| Step | What | Points |
+|---|---|---|
+| `smallops` | `nfsops` (`nfsops/`), the scripted NFS client, never a kernel mount, whose attribute cache would answer most calls itself: GETATTR of the share's root and LOOKUP of one file in it for 20 s, 32 calls in flight on each connection, on one connection and on 8 | 4 |
+| `latency` | `nfsops`'s 4 KiB WRITE probe, one at a time on its own connection, for 20 s while a second connection keeps 32 WRITEs in flight, half the request budget a client reaches: RFC 20 §6.3 caps a connection at 64 requests in flight, the most one client's connection can hold (a `decision:` in `nfs_night.sh`); the probes' 99th percentile | 1 |
+| `throughput` | fio, 1 MiB sequential read and write, direct, 4 threads for 20 s over files of 1 GiB laid out once, on an NFSv3 and an NFSv4.1 mount with `nconnect` 1 and 4, one mount at a time, since the client shares one set of connections among a server's mounts | 8 |
+| `untar` | a tar of 40,000 files of 512 B to 8 KiB, 100 to a directory, made once beside the runs, extracted onto the NFSv4.1 mount with one connection and timed until a sync of the mount returns | 1 |
+
+`nfsops` calls as AUTH_SYS root from a reserved port, which both exports admit, and fails on any
+reply other than `NFS3_OK`. `score.py` scores the run as one comparison, `nfs-night`, in four
+areas (small operations, throughput, latency under load and untar), as it scores a comparison of
+`night.sh`'s: a time or a latency inverted, each area the geometric mean of its points, the figure
+the geometric mean of the areas, with no aggregate. Its points are named, so one missing on both
+targets leaves its area incomplete instead of scored on fewer points. Its runs, `band.json` and
+`trend.csv` sit in `/var/tmp/dittofs-perf/nfs/`, so neither night's 7-day medians move the
+other's. The figures are tracked, never gated: a flag is a line in the summary and fails nothing,
+while a step that fails, times out or is skipped, or a night without its figure, exits 1. It posts
+nothing; `dt` keeps its exit status, `summary.json` and `slack.txt`.
+
+A night takes 20 to 30 minutes: the build, then 9 to 12 minutes a target, most of it fio's timed
+runs and the untar. The cell's limit is 45 minutes and `STOP_AFTER`, 40 minutes, counts from the
+start, the wait for the scenarios' lock included (`LOCK_WAIT`, at most 10 minutes, then `lock`
+`skipped` and exit 75), so its boxes end two minutes before it, leaving the cleanup and the score
+to finish inside the limit. A run killed at the limit skips its cleanup, so each run starts by
+taking down what one left: its mounts, its servers and `knfsd`'s export.
+
+`CALIBRATION=yes` runs each target three times, the order swapped on every repeat, about 1 h 20
+min, past the cell's limit. The cell's `calibration` option, `nfs-night/calibration`, runs it
+under `dt` with `STOP_AFTER=6000` and a 110-minute limit, and is `manual`, so no tier runs it
+unasked. A calibration night has to be the date's only NFS night: a second run the same day
+goes beside the first and is not read into the history the noise band is built from. So for the
+calibration week, before the cell's nights flag anything, swap the two tiers in
+`test/suites.yaml`, the option's to `nightly` and the cell's own to `manual` (and
+`TestDedicatedHost`'s list with them), and swap them back after the seventh night: the host's
+nightly run then runs the calibration in the cell's place, one cell at a time with the others,
+so it never meets a night on the lock. `SMOKE=yes bench/ditto/nfs_night.sh` runs every step
+once, short, in a few minutes. The host needs what `night.sh`'s NFS comparison needs, and a
+kernel whose `nfsd` serves 4.1.
 
 ## Results
 
