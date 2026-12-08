@@ -58,8 +58,8 @@ D9); §5.6: randomised assembly hides nothing (§6); §9.1, §10.1, §10.3, §10
 allocation counts run per pull request and skip under the race detector, the golden vectors'
 second architecture and the full-size fault sweep nightly, and K4 on the corpus by hand, with
 edit stability checked per change on seeded input, one byte inserted, every chunk starting more
-than 2 × `Max` past the edit kept, as §9's B4 row says; K4's target excuses one chunk per chain of
-shared cuts at `Max` past the edit, which random input never makes (§1.4). This pull request merges after
+than 2 × `Max` past the edit kept, as §9's B4 row says; K4's target excuses the chunks within 2 × `Max` of the end
+of each chain of shared cuts at `Max` past the edit, which random input never makes (§1.4). This pull request merges after
 the RFC 8 offload plan's (#5528) and after #5774, which carries the RFC 0 §1.2 amendment rule 7
 cites.
 **Transition:** new installations only, as #3119 decided. v1 and v2 never run in one binary, so no

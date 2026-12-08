@@ -500,7 +500,7 @@ These are properties, not an algorithm. Any function with them will do.
 | B1 | **Content-defined** | Where a boundary falls depends on the bytes around it, never on a position or a running count. |
 | B2 | **Deterministic** | Same bytes and same settings give the same boundaries — any process, any machine, any version. |
 | B3 | **Bounded** | No chunk larger than `Max`. None smaller than `Min`, except the last one in a stretch. `Max` is not a safety margin — on some real inputs it is the *only* thing that ends the search ([§3.8](#3.8%20What%20happens%20on%20repetitive%20data)). |
-| B4 | **Shift-resistant** | Inserting or deleting bytes re-cuts only the chunks near the edit. Everything further on is untouched, except the one chunk that ends a repetitive run whose cuts at `Max` the edit shifted ([§3.8](#3.8%20What%20happens%20on%20repetitive%20data)'s fourth consequence). |
+| B4 | **Shift-resistant** | Inserting or deleting bytes re-cuts only the chunks near the edit. Everything further on is untouched, except the chunks that start within 2 × `Max` of the end of a repetitive run whose cuts at `Max` the edit shifted ([§3.8](#3.8%20What%20happens%20on%20repetitive%20data)'s fourth consequence). |
 | B5 | **Locally dependent** | A decision looks back only a fixed number of bytes, and the function **MUST** say how many ([§3.4](#3.4%20How%20far%20back%20a%20decision%20looks)). |
 
 
@@ -754,10 +754,14 @@ Four consequences, and an implementation **MUST NOT** treat any as incidental:
 - **A cut forced at `Max` is positional, not content-defined, so an edit shifts
   it.** Through a run with no boundary, the cuts fall every `Max` bytes from the
   last boundary before it. An edit ahead of the run moves them by the edit's
-  length. The run's `Max`-sized chunks still match, since an all-zero or
-  same-period chunk has the same bytes at any phase, so the original shares them;
-  the one chunk that ends the run is cut again. That is one chunk per run, until
-  a content boundary falls between two runs and the streams agree again (B4).
+  length. The run's `Max`-sized chunks still match where their bytes do not
+  depend on the phase: an all-zero chunk always, and a same-period chunk when the
+  shift is a multiple of its period, since otherwise the shifted chunk is a
+  rotation. The chunks from the run's end to the first boundary both streams
+  share are cut again: the one that ends the run, and the one after it when the
+  run ends a little short of its next forced cut, since the run's last chunk is
+  then itself cut at `Max` across the run's end. Each starts within 2 × `Max` of
+  the run's end, and past them the streams agree again (B4).
 
 ## 4. Identity
 
@@ -1436,7 +1440,7 @@ The hash is the wall. With a 64-byte warm-up, BLAKE3 is about 97% of a carve pas
 | K1 | boundary search alone, random input | proposed: ≥ 10× BLAKE3's rate, so the search stays under a tenth of a pass (measured over 20×, [Appendix A.2](#A.2%20Warm-up%20runs%20over%20the%20whole%20chunk%20instead%20of%20the%20last%2064%20bytes)) |
 | K2 | a whole `Cut`, hashing included | proposed: ≥ 90% of BLAKE3 alone (measured 97%) |
 | K3 | all-zero and short-period input | proposed: ≥ 50% of K2; the search does nothing useful here, but it must not cost more than the hash |
-| K4 | edit stability: a byte inserted near the start of a 1 GiB corpus file | every chunk that starts more than 2 × `Max` bytes past the edit shared, but that, past that distance, each chain of cuts at `Max` the original shares where it has no boundary excuses at most the one chunk that ends it ([§3.8](#3.8%20What%20happens%20on%20repetitive%20data)'s fourth consequence) |
+| K4 | edit stability: a byte inserted near the start of a 1 GiB corpus file | every chunk that starts more than 2 × `Max` bytes past the edit shared, but that, past that distance, a chunk that starts within 2 × `Max` of the end of a chain of cuts at `Max` the original shares where it has no boundary is excused ([§3.8](#3.8%20What%20happens%20on%20repetitive%20data)'s fourth consequence) |
 | K5 | average chunk size, random input | proposed: within 10% of `Target` |
 | K5 | chunks at `Max`, on a corpus with no repetitive regions | ≤ 1% |
 | — | allocations | none |
@@ -1448,7 +1452,7 @@ are counts of the pinned bytes under the unkeyed table, so they repeat to the by
 the targets stand as written, with no headroom. Every entry passes at every profile; the debian
 image is marked repetitive, so K5's 1 % does not hold it. Each entry is read to its first 1 GiB.
 Of the chunks the original lacks, edit-near start within 2 × `Max` of the edit, run-near past it
-but within 2 × `Max` of the end of a chain of shared cuts at `Max`, one at most per chain. K1 to
+but within 2 × `Max` of the end of a chain of shared cuts at `Max`. K1 to
 K3 and K5's random-input average stay proposed until the reference box's settling run.
 
 | Entry | `Target` | shared fraction | far-unshared | edit-near | run-near | chains | mean chunk (B) | at `Max` |

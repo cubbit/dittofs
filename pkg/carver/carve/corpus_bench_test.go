@@ -40,8 +40,7 @@ const (
 //   - shared-frac, the fraction of the edited prefix's chunks whose hash the
 //     original prefix has;
 //   - far-unshared, edit-near, run-near, anchor-resets and anchor-chains, as
-//     k4Count counts them; K4's target holds far-unshared at 0 and run-near
-//     at no more than anchor-chains;
+//     k4Count counts them; K4's target holds far-unshared at 0;
 //   - mean-B, the original prefix's mean chunk length;
 //   - at-max-frac, its chunks of exactly Max bytes, which K5's target holds
 //     at 0.01 on an entry not marked Repetitive;
@@ -192,12 +191,12 @@ func corpusRun(b *testing.B, s carver.Settings, repetitive bool, f *os.File, n i
 // end of each chunk the edited prefix cuts at Max, that the original shares,
 // where the original has no boundary: a cut forced at Max is positional, so an
 // edit ahead of a repetitive run shifts the run's forced cuts while its Max
-// chunks still match, and the one chunk that ends the run is cut again, past
-// the run. A Max chunk the original lacks never moves the anchor, so a chain
-// of shifted cuts cannot excuse itself. Each run of consecutive moves is a
-// chain, and each chain excuses at most the one chunk that ends its run: K4
-// fails a chain followed by more than one run-near chunk, whatever the other
-// chains excuse.
+// chunks still match, and the chunk that ends the run is cut again, past
+// the run, with the one after it when the run ends a little short of its next
+// forced cut: the run's last chunk is then itself cut at Max, across the run's
+// end, and the chunk after it starts one byte off the original's. A Max chunk
+// the original lacks never moves the anchor, so a chain of shifted cuts cannot
+// excuse itself. Each run of consecutive moves is a chain.
 type k4Count struct {
 	hashes map[[32]byte]bool // the original's chunk hashes
 	ends   map[int64]bool    // the original's chunk ends
@@ -205,7 +204,6 @@ type k4Count struct {
 	anchor int64
 
 	edited, shared, editNear, runNear, far, resets, chains int
-	chainRunNear, overRun                                  int  // run-near since the chain began; those past its one
 	moved                                                  bool // the last chunk moved the anchor
 }
 
@@ -214,10 +212,6 @@ func (k *k4Count) misses() []string {
 	var missed []string
 	if k.far > 0 {
 		missed = append(missed, fmt.Sprintf("far-unshared %d: unshared chunks more than 2 × Max past the anchor, want 0 (RFC 2 §10.5 K4)", k.far))
-	}
-
-	if k.overRun > 0 {
-		missed = append(missed, fmt.Sprintf("run-near %d over %d anchor-chains: %d unshared chunks past a chain's one run-end chunk, want 0 (RFC 2 §10.5 K4)", k.runNear, k.chains, k.overRun))
 	}
 
 	return missed
@@ -234,9 +228,6 @@ func (k *k4Count) add(c carver.Chunk) {
 		k.editNear++
 	case c.Offset-k.anchor <= k4Window*int64(k.max):
 		k.runNear++
-		if k.chainRunNear++; k.chainRunNear > 1 {
-			k.overRun++
-		}
 	default:
 		k.far++
 	}
@@ -251,7 +242,6 @@ func (k *k4Count) add(c carver.Chunk) {
 		k.resets++
 		if !k.moved {
 			k.chains++
-			k.chainRunNear = 0
 		}
 	}
 	k.moved = move
