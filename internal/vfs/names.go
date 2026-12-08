@@ -672,9 +672,9 @@ func (fs *Filesystem) releaseOrphan(ctx context.Context, f vfs.File, orphan meta
 // nil where the caller may not read them. A protocol that never reports a
 // directory's Before drops it in its adapter.
 //
-// ponytail: it is read for every caller, so an NFSv3 REMOVE or RENAME pays
-// one Files().Get under the accept lock already held for a Before its
-// adapter drops. Add a Call field that skips it if that read shows in a
+// ponytail: it is read for every caller, so a REMOVE or RENAME over a
+// protocol that drops it, NFSv4's, pays one Files().Get under the accept
+// lock already held for a Before its adapter drops. Add a Call field that skips it if that read shows in a
 // profile.
 func (fs *Filesystem) before(ctx context.Context, a *admitted, dir vfs.Handle) *vfs.File {
 	f, err := fs.meta.Files().Get(ctx, a.caller.Identity, dir)

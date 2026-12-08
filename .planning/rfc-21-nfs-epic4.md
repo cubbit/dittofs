@@ -245,9 +245,9 @@ subtasks and tests can cite them.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R33 | In every `wcc_data`, `before` is absent for a directory, always, and for a file present only when it was captured in the hold of the file's accept lock that accepted the operation: the adapter writes a file's `before` exactly when the service returned one, and drops a directory's, which the service returns to every caller | MUST | RFC 21 §9.2, §11.3 (Change info), §12 (N19); RFC 17 §5.7 | T4.4, T4.5, T4.9, T4.10 |
+| R33 | In every `wcc_data`, `before` is present only when it was captured in the hold of the object's accept lock that accepted the operation: the adapter writes a `before`, a directory's as a file's, exactly when the service returned one (amended: this epic dropped a directory's; RFC 21 §9.2 now sends it, as knfsd does) | MUST | RFC 21 §9.2, §11.3 (Change info), §12 (N19); RFC 17 §5.7 | T4.4, T4.5, T4.9, T4.10 |
 | R34 | `change` has no NFSv3 field: an NFSv3 client validates by `ctime` and `mtime`, which are reported as the service answers them | invariant | RFC 21 §11.3 (`Version`), §12 (N7) | T4.4 |
-| R35 | §13's "§9.2 change info", its NFSv3 step run on one node: 64 parallel creates in one directory over NFSv3, and no `wcc_data` for the directory carries `before`; the step across two nodes is the deferral ledger's row "RFC 21's (cluster) parts" | test row | RFC 21 §13 | T4.9 |
+| R35 | §13's "§9.2 change info", its NFSv3 step run on one node: 64 parallel creates in one directory over NFSv3, and every `wcc_data` for the directory carries a `before`, the befores chaining from the directory's first ctime to its last (amended with R33); the step across two nodes is the deferral ledger's row "RFC 21's (cluster) parts" | test row | RFC 21 §13 | T4.9 |
 | R36 | §13's "§9.2 close-to-open and WCC *(1 node)*", its NFSv3 step: two NFSv3 clients write one file in parallel, 10^4 writes each, and every reply carrying `before` equals the previous write's `after` | test row | RFC 21 §13, §12 (N19) | T4.7 |
 
 **Data**

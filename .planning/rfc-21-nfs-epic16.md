@@ -526,9 +526,9 @@ in a subtask (§9, gap 8).
   - Each row's statuses are those R17 to R20 list, on both versions where the row names both.
   - The journal filled to its limit and the share's limit reached are retry-later while the share's
     sync and repack can free room, until room returns, at the clock past the caller's deadline too,
-    and `NOSPC` at once when nothing can (RFC 8 §10.2). The share-limit steps wait on the node
-    binding a share with a journal limit: today every share is bound with none
-    (`startEngine`'s and reconcile's `content.Binding(s, 0)`), so no composed node can reach them.
+    and `NOSPC` at once when nothing can (RFC 8 §10.2). The share-limit steps bind
+    one share with a journal limit, through the share's `journal_limit` setting, and refuse it while
+    another share on the node writes on.
 - **Tests:** at the NFS reply the client reads: `DATA_SYNC` then `Crash` and read back (catches a
   stable reply before the sync, R17); 10^4 `FILE_SYNC` appends under a held KV commit, every reply
   arriving (catches an append waiting on a metadata transaction, R21); an overwrite under the held

@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -33,8 +34,9 @@ func (g *rig) spelled(t *testing.T, p vfs.Principal, scheme vfs.Scheme) uint32 {
 
 // made is the reply to a create of name in dir as the service now holds it:
 // NFS3_OK, the handle the service answers name with, the file's fattr3, and
-// the directory's wcc_data with no before and its attributes after.
-func (g *rig) made(t *testing.T, dir vfs.Handle, name []byte) []byte {
+// the directory's wcc_data: before, the directory as read before the call,
+// and its attributes after.
+func (g *rig) made(t *testing.T, dir vfs.Handle, name []byte, before vfs.File) []byte {
 	t.Helper()
 	h, _, err := g.rn.Mem.Lookup(t.Context(), g.admin, dir, name)
 	if err != nil {
@@ -44,7 +46,7 @@ func (g *rig) made(t *testing.T, dir vfs.Handle, name []byte) []byte {
 	d := g.file(t, dir)
 	b := append(append(words(0, 1), opaque(h)...), words(1)...)
 	b = append(b, fattrOf(f, uint32(f.LinkCount()), g.spelled(t, f.Owner, vfs.SchemeUID), g.spelled(t, f.Group, vfs.SchemeGID))...)
-	return append(b, wccOf(nil, fattrOf(d, uint32(d.LinkCount()), g.spelled(t, d.Owner, vfs.SchemeUID), g.spelled(t, d.Group, vfs.SchemeGID)))...)
+	return append(b, wccOf(&before, fattrOf(d, uint32(d.LinkCount()), g.spelled(t, d.Owner, vfs.SchemeUID), g.spelled(t, d.Group, vfs.SchemeGID)))...)
 }
 
 // refused is a create's failure: its status and the directory's wcc_data,
@@ -56,7 +58,7 @@ func refused(status uint32) []byte { return append(words(status), wccOf(nil, nil
 // file answers that file, its size alone set, and of a directory's name
 // NFS3ERR_EXIST; GUARDED of a new name makes it, and of a name held
 // NFS3ERR_EXIST. Each success answers the handle the service holds, the
-// file's fattr3 and the directory's attributes after, never its before.
+// file's fattr3 and the directory's attributes before and after.
 func TestCreateHowArms(t *testing.T) {
 	g := newRig(t)
 	root := g.rn.Mem.Store.Root
@@ -92,6 +94,7 @@ func TestCreateHowArms(t *testing.T) {
 	} {
 		t.Run(fmt.Sprintf("%d %s", c.how.Mode, c.name), func(t *testing.T) {
 			name := []byte(c.name)
+			before := g.file(t, root)
 			got := g.call(t, procCreate, &create3Args{Where: diropargs3{Dir: nfsFH3{Data: root}, Name: name}, How: c.how}, creating)
 			if c.status != 0 {
 				if want := refused(c.status); !bytes.Equal(got, want) {
@@ -99,7 +102,7 @@ func TestCreateHowArms(t *testing.T) {
 				}
 				return
 			}
-			if want := g.made(t, root, name); !bytes.Equal(got, want) {
+			if want := g.made(t, root, name, before); !bytes.Equal(got, want) {
 				t.Errorf("CREATE answered\n%x\nwant\n%x", got, want)
 			}
 			h, _, err := g.rn.Mem.Lookup(t.Context(), g.admin, root, name)
@@ -113,7 +116,8 @@ func TestCreateHowArms(t *testing.T) {
 
 // An EXCLUSIVE create keeps the client's verifier as the file's create
 // verifier and in no time: a retry with it answers the file it made, the
-// same reply, and another verifier NFS3ERR_EXIST.
+// same reply but the directory's before, which is the directory the first
+// left, and another verifier NFS3ERR_EXIST.
 func TestCreateExclusive(t *testing.T) {
 	g := newRig(t)
 	root := g.rn.Mem.Store.Root
@@ -121,8 +125,9 @@ func TestCreateExclusive(t *testing.T) {
 	excl := func(v [8]byte) *create3Args {
 		return &create3Args{Where: diropargs3{Dir: nfsFH3{Data: root}, Name: []byte("x")}, How: createhow3{Mode: createExclusive, Verf: v}}
 	}
+	before := g.file(t, root)
 	got := g.call(t, procCreate, excl(verf), creating)
-	if want := g.made(t, root, []byte("x")); !bytes.Equal(got, want) {
+	if want := g.made(t, root, []byte("x"), before); !bytes.Equal(got, want) {
 		t.Errorf("EXCLUSIVE CREATE answered\n%x\nwant\n%x", got, want)
 	}
 	h, _, err := g.rn.Mem.Lookup(t.Context(), g.admin, root, []byte("x"))
@@ -138,8 +143,8 @@ func TestCreateExclusive(t *testing.T) {
 		t.Errorf("the verifier is stored in a time: access %v, modify %v", f.Access, f.Modify)
 	}
 
-	if again := g.call(t, procCreate, excl(verf), creating); !bytes.Equal(again, got) {
-		t.Errorf("a retry with the verifier answered\n%x\nwant the first reply\n%x", again, got)
+	if again, want := g.call(t, procCreate, excl(verf), creating), g.made(t, root, []byte("x"), g.file(t, root)); !bytes.Equal(again, want) {
+		t.Errorf("a retry with the verifier answered\n%x\nwant\n%x", again, want)
 	}
 	if other := g.call(t, procCreate, excl([8]byte{1}), creating); !bytes.Equal(other, refused(17)) { // NFS3ERR_EXIST
 		t.Errorf("another verifier answered %x, want %x", other, refused(17))
@@ -148,7 +153,7 @@ func TestCreateExclusive(t *testing.T) {
 
 // MKDIR, SYMLINK and MKNOD each make one object of their type with the
 // attributes the sattr3 names, and answer the handle the service holds, its
-// fattr3 and the directory's attributes after alone. A SYMLINK holds its
+// fattr3 and the directory's attributes before and after. A SYMLINK holds its
 // target byte for byte, one that is not UTF-8 included.
 func TestMkdirSymlinkMknod(t *testing.T) {
 	g := newRig(t)
@@ -189,8 +194,9 @@ func TestMkdirSymlinkMknod(t *testing.T) {
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			before := g.file(t, root)
 			got := g.call(t, c.proc, c.args, creating)
-			if want := g.made(t, root, []byte(c.name)); !bytes.Equal(got, want) {
+			if want := g.made(t, root, []byte(c.name), before); !bytes.Equal(got, want) {
 				t.Errorf("procedure %d answered\n%x\nwant\n%x", c.proc, got, want)
 			}
 			h, _, err := g.rn.Mem.Lookup(t.Context(), g.admin, root, []byte(c.name))
@@ -405,14 +411,23 @@ func TestCreatesRefuseAnIDNoPrincipalHolds(t *testing.T) {
 	}
 }
 
-// Parallel creates over NFSv3 on one node: 64 creates sent in parallel into one
-// directory, each over its own record of calls on one service, which returns
-// the directory's before to every caller; no reply's wcc_data carries it.
-func TestParallelCreatesCarryNoDirectoryBefore(t *testing.T) {
+// Parallel creates over NFSv3 on one node: 64 creates sent in parallel into
+// one directory, each over its own record of calls on one service. Each
+// reply's directory before is the directory the change found, captured in
+// the hold of its accept lock that made the change, so the replies chain:
+// every before's ctime is the directory's before the first create or one
+// other reply's after, each taken once, and the chain ends at the directory
+// as the last create left it. A before read outside that hold could share a
+// ctime with another reply's, or name one no reply left.
+func TestParallelCreatesChainDirectoryBefores(t *testing.T) {
+	const creates = 64
 	g := newRig(t)
 	root := g.rn.Mem.Store.Root
+	start := time3Of(g.file(t, root).Change)
+	var mu sync.Mutex
+	next := map[nfstime3]nfstime3{} // a reply's before ctime to its after's
 	t.Run("creates", func(t *testing.T) {
-		for i := range 64 {
+		for i := range creates {
 			t.Run(fmt.Sprint(i), func(t *testing.T) {
 				t.Parallel()
 				faults := vfstest.Faults(g.rn.Mem)
@@ -423,15 +438,36 @@ func TestParallelCreatesCarryNoDirectoryBefore(t *testing.T) {
 					t.Fatal(err)
 				}
 				b := nfsharness.Row(t, rn, Table(&Handlers{VFS: rn.Rec}), wire.ProgNFS, procCreate, &core.Request{Call: g.admin, Version: wire.VersNFS3}, out.B, creating)
-				if !bytes.Equal(b[:4], words(0)) || !bytes.Equal(b[4:8], words(1)) {
-					t.Fatalf("CREATE %d answered %x, want NFS3_OK with a handle", i, b)
+				d := wire.Decoder{B: b}
+				var ok diropres3Ok
+				var dir wccData
+				status := d.Uint32()
+				ok.decodeXDR(&d, wire.VersNFS3)
+				dir.decodeXDR(&d, wire.VersNFS3)
+				if d.Err != nil || status != 0 {
+					t.Fatalf("CREATE %d answered %x (status %d, %v), want NFS3_OK", i, b, status, d.Err)
 				}
-				n := binary.BigEndian.Uint32(b[8:])
-				at := 12 + int(n+3)&^3 + 4 + 21*4 // past the handle and the file's post_op_attr
-				if !bytes.Equal(b[at:at+4], words(0)) {
-					t.Errorf("CREATE %d's directory wcc_data carries a before: %x", i, b[at:])
+				if dir.Before == nil || dir.After == nil {
+					t.Fatalf("CREATE %d's directory wcc_data: before %v, after %v; want both", i, dir.Before, dir.After)
 				}
+				mu.Lock()
+				defer mu.Unlock()
+				if prev, held := next[dir.Before.Ctime]; held {
+					t.Errorf("CREATE %d's directory before ctime %v is another reply's too, whose after is %v", i, dir.Before.Ctime, prev)
+				}
+				next[dir.Before.Ctime] = dir.After.Ctime
 			})
 		}
 	})
+	at := start
+	for range creates {
+		after, ok := next[at]
+		if !ok {
+			t.Fatalf("no reply's directory before has ctime %v, the directory's after the replies chained so far", at)
+		}
+		at = after
+	}
+	if end := time3Of(g.file(t, root).Change); at != end {
+		t.Errorf("the chain of directory befores ends at ctime %v, want the directory's %v", at, end)
+	}
 }

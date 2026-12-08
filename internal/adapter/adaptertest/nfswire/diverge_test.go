@@ -179,13 +179,12 @@ func TestParseDivergencesRefusesALooseList(t *testing.T) {
 	}
 }
 
-// TestDivergenceListHoldsSix reads the committed list: the six
+// TestDivergenceListHoldsFive reads the committed list: the five
 // divergences of RFC 21 section 13, no UDP, no courtesy clients, no
-// referrals, a READDIR cookie verifier refused, a READDIR count too small
-// refused, and no directory before attributes, the last in the two scripts
-// that change a directory, each on a registered script and citing the rule
-// that makes DittoFS differ.
-func TestDivergenceListHoldsSix(t *testing.T) {
+// referrals, a READDIR cookie verifier refused, and a READDIR count too
+// small refused, each on a registered script and citing the rule that makes
+// DittoFS differ.
+func TestDivergenceListHoldsFive(t *testing.T) {
 	entries, err := loadDivergences(divergencesFile)
 	if err != nil {
 		t.Fatal(err)
@@ -193,7 +192,6 @@ func TestDivergenceListHoldsSix(t *testing.T) {
 	const (
 		badCookie = "nfs/nfs.status=ERR_BAD_COOKIE (10003)"
 		tooSmall  = "nfs/nfs.status=ERR_TOOSMALL (10005)"
-		before    = "nfs/nfs.wcc_attr.size"
 	)
 	want := map[string]string{ // entry, as script and field, to its rule
 		"udp-null rpc/rpc.msgtyp=Reply (1)":                                                          "RFC 21 §2.2",
@@ -201,8 +199,6 @@ func TestDivergenceListHoldsSix(t *testing.T) {
 		"referral nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=FS_Locations (24)": "RFC 21 §7.4",
 		"v3-readdir " + badCookie:                                                                    "RFC 21 §7.2",
 		"v3-readdir " + tooSmall:                                                                     "RFC 21 §7.2",
-		"v3-readdir " + before:                                                                       "RFC 21 §9.2",
-		"v3-names " + before:                                                                         "RFC 21 §9.2",
 	}
 	got := map[string]string{}
 	divergences := map[[2]string]bool{} // a divergence is a field under one rule, in any script
@@ -213,9 +209,9 @@ func TestDivergenceListHoldsSix(t *testing.T) {
 			t.Errorf("the entry %s names no registered script", e)
 		}
 	}
-	const sixDivergences = 6
-	if len(divergences) != sixDivergences || len(entries) != len(want) {
-		t.Errorf("the list holds %d entries, %d divergences; want %d entries, %d divergences", len(entries), len(divergences), len(want), sixDivergences)
+	const fiveDivergences = 5
+	if len(divergences) != fiveDivergences || len(entries) != len(want) {
+		t.Errorf("the list holds %d entries, %d divergences; want %d entries, %d divergences", len(entries), len(divergences), len(want), fiveDivergences)
 	}
 	for e, rule := range want {
 		if got[e] != rule {

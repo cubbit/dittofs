@@ -2179,8 +2179,8 @@ guarantees what that needs:
   `atomic` false, so the client revalidates the directory instead of patching
   its cache ([RFC 7 §9.2](rfc-7-namespace-metadata.md#9.2%20Timestamps)).
 - **NFSv3 pre-operation attributes are omitted unless captured atomically.** In
-  every `wcc_data`, `before` is absent for a directory, always. For a file it
-  is present only when the primary read it from the File and its overlay —
+  every `wcc_data`, `before` is present only when the primary read it from the
+  File and its overlay —
   committed attributes plus every write staged and not yet committed
   ([RFC 17 §5.7](rfc-17-vfs.md#5.7%20GetAttr)) — and accepted the operation in
   one hold of the file's **accept lock**, the per-file lock every write,
@@ -2194,7 +2194,12 @@ guarantees what that needs:
   `WRITE` that waits on a recall, a forwarded operation, a lock contended past
   its bound — `before` is absent and the client revalidates. A `before`
   that another client's staged write fell behind would let the client patch a
-  stale cache over it.
+  stale cache over it. A directory's `before` follows the same rule, as
+  knfsd's does: it is read from the directory's File, which holds no staged
+  writes, in the hold of the directory's accept lock that makes the change,
+  and every create, remove, rename and link in the directory, and every
+  change of its attributes, takes that lock, so no other change to it falls
+  between `before` and `after`.
 
 Example: build01 writes `builds/out/app` through P1 and closes it; another
 client opens it through P2 before the writes are committed. P2 asks S1, whose
@@ -3323,7 +3328,7 @@ a name, an owner string, a principal or a client address
 | N16 | Audit entries are read or changed only by an administrator, on every minor version; the ctime NFS reports moves on every change. |
 | N17 | A stability reply waits for the journal sync of its range, for the existence commit of every pending overwrite of committed content in it, never for an append's or hole fill's, and, where its range covers committed content, for a recorded sync mark covering the sync; a capacity refusal is answered as RFC 8 §10.2 classifies it, a transient one retry-later for as long as it lasts, never "no space" because a deadline passed; only a logical quota or a permanent cause is answered at once. |
 | N18 | The owner string (`Name`), `Boot` (derived from the verifier and the call it came by), creating principal (`Owner`), state protection (`Protect`), back-channel node, session holders and, in the adapter's own bytes, the last `CREATE_SESSION` sequence and reply of a client are in its durable record; its lease expiry is not; an unconfirmed client is a `Pending` proposal, volatile at the node that answered; an NFSv4.0 owner's sequence and confirmation are in its `Sequence`. |
-| N19 | A directory's `change_info4` is never reported atomic, and NFSv3 pre-operation attributes are returned only when read from the File and its overlay in the hold of the file's accept lock that accepts the operation, never for a directory. |
+| N19 | A directory's `change_info4` is never reported atomic, and NFSv3 pre-operation attributes are returned only when read from the File and its overlay in the hold of the file's accept lock that accepts the operation, a directory's as a file's. |
 | N20 | A single node advertises no pNFS role and answers every layout operation `NFS4ERR_NOTSUPP`. |
 | N21 | An NLM waiter ends only as RFC 14's lifetime ends it; no adapter timer drops it, and no cancel is answered before `CancelLock` returns; an `NLMPROC4_GRANTED` is resent until the host answers or fifteen minutes pass, and a granted lock is released for a silence only when its grant is withdrawn then. |
 | N22 | A `COPY` or `CLONE` of overlapping ranges of one file, or a `CLONE` over `clone_max_len`, is `NFS4ERR_INVAL` and changes nothing; one across namespaces is `NFS4ERR_XDEV`; a `CLONE` is atomic and answered when done; a `COPY` runs in bounded chunks and may answer a short count; I/O into a running clone's or chunk's ranges is held until it ends, and `NFS4ERR_DELAY` only past its own deadline. |
@@ -3356,10 +3361,10 @@ adapter with a reference NFS server, field by field. This RFC owns the NFS
 divergence list: each entry cites the rule here that makes DittoFS differ — no
 UDP (§2.2), no courtesy clients (§5.1), no referrals (§7.4), an NFSv3
 `READDIR` cookie verifier other than the share's answered
-`NFS3ERR_BAD_COOKIE`, where the Linux server ignores it (§7.2), a `READDIR`
+`NFS3ERR_BAD_COOKIE`, where the Linux server ignores it (§7.2), and a `READDIR`
 `count` too small for the first entry answered `NFS3ERR_TOOSMALL`, where the
 Linux server answers past the `count` RFC 1813 §3.3.16 bounds the reply by
-(§7.2), and no `before` attributes in a directory's `wcc_data` (§9.2).
+(§7.2).
 
 | Requirement | Check | Fails without the rule |
 | --- | --- | --- |
@@ -3412,7 +3417,7 @@ Linux server answers past the `count` RFC 1813 §3.3.16 bounds the reply by
 | §9.1 stability | Write `DATA_SYNC`, crash the primary, read back. Assert the data and its `size` and `mtime`. Append 10^4 `FILE_SYNC` writes to a new file with the metadata store stalled; assert every reply arrives. Overwrite committed bytes `FILE_SYNC` with the store stalled; assert no success reply until the store commits — `NFS4ERR_DELAY` within the deadline — and that the reply follows that write's existence commit. Same with unstable overwrites and `COMMIT`. | an append waiting on a metadata transaction, or an overwrite answered stable before its existence commit |
 | §9.1 loss verifier | Write unstable, then fail the sync window holding the writes; `COMMIT`. Assert the `COMMIT` succeeds with a verifier different from the writes', the client resends, and the data reads back. | a loss reported as a `COMMIT` error, or a `COMMIT` answered under the old verifier |
 | §9.2 close-to-open | Two clients on two nodes: one writes and closes, the other opens and reads. Assert the new data, for writes staged and not yet committed. Two writes with no commit between them change `change` twice. Write, `GETATTR`, fail the shard over to another node, `GETATTR` again; assert `change` not lower. | `change` from the committed record only, or from a counter that restarts with the primary |
-| §9.2 change info | Run 64 parallel creates in one directory over NFSv4 and NFSv3; assert every `change_info4` has `atomic` false and no NFSv3 `wcc_data` for the directory carries `before`. Two NFSv3 clients on two nodes write one file in parallel, 10^4 writes each; for every reply that carries `before`, assert its `size` and `mtime` equal the previous write's `after` in the file's write order. | a change-info pair reported exact that another create fell between, or a file `before` read outside the accept-lock hold that accepts the write |
+| §9.2 change info | Run 64 parallel creates in one directory over NFSv4 and NFSv3; assert every `change_info4` has `atomic` false, and that every NFSv3 `wcc_data` for the directory carries `before`, each `before`'s `ctime` the directory's before the first create or another reply's `after`, each taken once. Two NFSv3 clients on two nodes write one file in parallel, 10^4 writes each; for every reply that carries `before`, assert its `size` and `mtime` equal the previous write's `after` in the file's write order. | a change-info pair reported exact that another create fell between, or a directory's or a file's `before` read outside the accept-lock hold that makes the change |
 | §9.3 NFSv4.2 | xfstests over NFSv4.2 (`SEEK_HOLE`/`SEEK_DATA`, `copy_file_range`, `FICLONE`, punch-hole, xattrs); `READ_PLUS` over a file with holes reads zeros where holes are. `ALLOCATE` is `NFS4ERR_NOTSUPP`. | an `ALLOCATE` answered success with nothing reserved |
 | §9.3 copy and clone | `CLONE` and `COPY` of one file onto an overlapping range of itself: assert `NFS4ERR_INVAL` and the file unchanged. `CLONE` one byte over `clone_max_len`: assert `NFS4ERR_INVAL`. `COPY` and `CLONE` between shares in different namespaces: assert `NFS4ERR_XDEV`, and that Linux `cp` falls back and copies the bytes. During a 512 MiB `CLONE`, `WRITE` into its source range: assert the write is answered success only after the `CLONE` is answered, never `NFS4ERR_DELAY` within its deadline, and the destination equal to the source before the write. `COPY` a 4 GiB file while writing its source continuously: assert no source write waits longer than one 64 MiB chunk, and that a `COPY` cut by its deadline answers a short `wr_count` the client continues from. Clone a source with a Lost run: assert the destination reads that run as Lost, not zeros. Crash the primary mid-clone: assert after restart the destination equals the source at the clone's point, never zeros or a mix. | overlapping or over-length clones run, a cross-namespace copy attempted, a `COPY` freezing the whole source, a clone reading a source that changed under it, or a Lost run copied as zeros |
 | §9.3 hold budget *(1 node)* | An NFSv4.1 session of 16 fore-channel slots writes into a running 512 MiB `CLONE`'s source from 8 slots at once: assert at most 4 calls admitted by the session's gate and held, the others `NFS4ERR_DELAY` at once, and a `READ` of another file on the session served meanwhile. Repeat on a session of 2 slots: assert one call held. Over NFSv3, write into the source: assert the write held and answered success after the clone, not `NFS3ERR_JUKEBOX`. | a budget that rounds to 0, or an NFSv3 write refused at once for want of a session |
