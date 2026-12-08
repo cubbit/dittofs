@@ -50,25 +50,36 @@ func resolveIn(r kv.Reader, share entity.ShareID, h entity.Handle) (entity.FileI
 
 // Get is a file's attributes, GETATTR's answer from the store: one read for
 // a file, and for a directory its record with the time deltas not yet folded
-// into it applied.
+// into it applied, the scan of them skipped while the store knows the
+// directory holds none (dirStates).
 func (f Files) Get(ctx context.Context, id entity.Identity, h entity.Handle) (entity.File, error) {
+	share, fid, err := h.Parse()
+	if err != nil {
+		return entity.File{}, err
+	}
+	// The token is taken before the snapshot, and checked once the first
+	// read has fixed it.
+	tok := f.s.dirStates.token(share, fid)
 	var file entity.File
-	err := f.s.kv.View(ctx, func(r kv.Reader) error {
-		share, _, err := h.Parse()
-		if err != nil {
-			return err
-		}
+	var empty bool
+	err = f.s.kv.View(ctx, func(r kv.Reader) error {
+		empty = false
+		var err error
 		if _, file, err = resolveIn(r, share, h); err != nil {
 			return err
 		}
 		if err := authorize(r, id, file, entity.ReadAttributes); err != nil {
 			return err
 		}
-		if file.IsDir() {
-			file, err = withDeltas(r, file)
+		if !file.IsDir() || f.s.dirStates.skip(tok) {
+			return nil
 		}
+		file, empty, err = withDeltas(r, file)
 		return err
 	})
+	if err == nil && empty {
+		f.s.dirStates.markClean(tok)
+	}
 	return file, err
 }
 
@@ -106,19 +117,20 @@ func (f Files) Records(ctx context.Context, share entity.ShareID, ids []entity.F
 }
 
 // withDeltas applies a directory's unfolded time deltas to its record: the
-// latest times and the highest version win.
-func withDeltas(r kv.Reader, d entity.File) (entity.File, error) {
+// latest times and the highest version win. empty reports there were none.
+func withDeltas(r kv.Reader, d entity.File) (_ entity.File, empty bool, err error) {
+	empty = true
 	for row, err := range r.Scan(deltasPrefix(d.Share, d.ID), nil) {
 		if err != nil {
-			return d, err
+			return d, false, err
 		}
 		x, err := decodeDelta(row.Value)
 		if err != nil {
-			return d, err
+			return d, false, err
 		}
-		d = applyDelta(d, x)
+		d, empty = applyDelta(d, x), false
 	}
-	return d, nil
+	return d, empty, nil
 }
 
 // fileIn reads a file's record, reporting a missing one as stale.

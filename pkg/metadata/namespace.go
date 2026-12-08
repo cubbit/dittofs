@@ -214,6 +214,7 @@ func (n Namespace) Create(ctx context.Context, id entity.Identity, dir entity.Ha
 		fileID = entity.NewFileID()
 	}
 	var made entity.File
+	n.s.beginDirWrite(dir)
 	err = n.s.kv.Update(ctx, func(tx kv.Txn) error {
 		share, d, err := dirIn(tx, dir)
 		if err != nil {
@@ -322,7 +323,7 @@ func (n Namespace) Create(ctx context.Context, id entity.Identity, dir entity.Ha
 		made = f
 		return touchDir(tx, share, d, dirCount(f))
 	})
-	n.s.remember(dir)
+	n.s.endDirWrite(dir)
 	if err != nil {
 		return nil, entity.File{}, err
 	}
@@ -473,8 +474,9 @@ func dirCount(f entity.File) int64 {
 // times, a version above d's and subdirs, the change in d's entries that name
 // a directory, written without reading or rewriting d's record beyond the
 // read the caller already made. The delta has its own version-index entry,
-// which the fold that absorbs it will replace. The caller remembers d once
-// its transaction returns, so the store's fold finds it.
+// which the fold that absorbs it will replace. The caller calls
+// beginDirWrite on d before its transaction starts and endDirWrite once it
+// returns, so no Get trusts d clean meanwhile and the store's fold finds d.
 func touchDir(tx kv.Txn, share entity.ShareID, d entity.File, subdirs int64) error {
 	unique := nextUnique()
 	now := tx.Now()

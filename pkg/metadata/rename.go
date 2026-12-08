@@ -24,11 +24,12 @@ import (
 func (n Namespace) Rename(ctx context.Context, id entity.Identity, from entity.Handle, fromName []byte, to entity.Handle, toName []byte, open ...entity.OpenRecord) (_ Orphaned, err error) {
 	defer opError(&err, "rename", from, fromName)
 	var out Orphaned
+	n.s.beginDirWrite(from, to)
 	err = n.s.kv.Update(ctx, func(tx kv.Txn) (err error) {
 		out, err = n.rename(tx, id, from, fromName, to, toName, open)
 		return err
 	})
-	n.s.remember(from, to)
+	n.s.endDirWrite(from, to)
 	return out, err
 }
 
