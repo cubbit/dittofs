@@ -213,13 +213,18 @@ func grantFor(r kv.Reader, share entity.ShareID, id entity.Identity) (entity.Sha
 }
 
 // newRoot is a share's root directory: no entry names it, its parent is
-// itself so ".." at the root stays there, and it is owned by nobody until a
-// privileged caller gives it an owner.
+// itself so ".." at the root stays there, and its owner, group and mode are
+// the ones the share's create names, nobody's and DefaultRootMode when it
+// names none.
 func newRoot(tx kv.Txn, s entity.Share) entity.File {
 	now := tx.Now()
+	mode := entity.DefaultRootMode
+	if s.RootMode != nil {
+		mode = *s.RootMode
+	}
 	return entity.File{
 		ID: s.Root, Share: s.ID, Type: entity.Directory, Parent: s.Root,
-		Mode: 0o755, Birth: now, Modify: now, Change: now,
+		Owner: s.RootOwner, Group: s.RootGroup, Mode: mode, Birth: now, Modify: now, Change: now,
 		Version: nextFileVersion(tx, entity.JournalVersion{}), Number: rootNumber, Shard: uint64(s.Shard),
 	}
 }

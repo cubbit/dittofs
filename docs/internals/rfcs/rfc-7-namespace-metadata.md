@@ -786,7 +786,10 @@ the adapters' ([RFC 21 §11.3](rfc-21-nfs.md#11.3%20Namespace), [RFC 22 §16.3](
 
 **Its root is a File.** A share's root is a `File` of type `Directory` with no
 entry: the share names it, and its `Parent` is itself, so `..` at the root
-stays at the root. Each share reports its own filesystem identity, derived
+stays at the root. It is created with its share, in the same transaction,
+with the owner, group and mode the share's create names, and nobody's with
+mode 0755 when it names none ([RFC 23 §3.2](rfc-23-control-plane.md#3.2%20A%20share)); after that, a chown
+or chmod changes them, as for any file. Each share reports its own filesystem identity, derived
 from its `ShareID`, which each protocol spells in its own field ([RFC 21 §11.3](rfc-21-nfs.md#11.3%20Namespace),
 [RFC 22 §16.3](rfc-22-smb.md#16.3%20Namespace)). The pseudo-filesystem, the synthetic tree joining every share where a
 protocol needs one, is **not stored**: the filesystem service

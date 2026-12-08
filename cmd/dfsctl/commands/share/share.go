@@ -8,6 +8,7 @@ import (
 
 	"github.com/cubbit/dittofs/cmd/dfsctl/cmdutil"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
+	"github.com/cubbit/dittofs/pkg/node/apiv1/client"
 	"github.com/spf13/cobra"
 )
 
@@ -41,6 +42,9 @@ Examples:
   # Create a share in a namespace, open to one network
   dfsctl share create archive --path /archive --namespace <namespace-id> --flavor sys --client 10.0.0.0/8=read-write
 
+  # Create a share whose root alice owns, with group staff and setgid
+  dfsctl share create projects --path /projects --namespace <namespace-id> --flavor sys --client 10.0.0.0/8=read-write --owner alice --group staff --mode 2775
+
   # List the shares
   dfsctl share list
 
@@ -66,7 +70,12 @@ func newCreateCmd(env cmdutil.Env) *cobra.Command {
 The share is named by the name an SMB client tree-connects to; --path is its
 path in the NFS namespace. The export policy's flags are those of
 'share export-policy set'; a policy states its client rules, so name at least
-one with --client (0.0.0.0/0 and ::/0 admit every client).`,
+one with --client (0.0.0.0/0 and ::/0 admit every client).
+
+--owner, --group and --mode set the share's root directory as it is created:
+the user that owns it, its group and its octal mode. Without them the root is
+owned by nobody with mode 0755, so no caller can create in it. They set the
+root only at create; after it, a chown or chmod changes it like any file.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, _, err := cmdutil.NewClient(env)
@@ -82,6 +91,9 @@ one with --client (0.0.0.0/0 and ::/0 admit every client).`,
 			if err := applyPolicy(cmd, &s.ExportPolicy); err != nil {
 				return err
 			}
+			if s.Root, err = rootOf(cmd, c); err != nil {
+				return err
+			}
 			sh, err := c.CreateShare(cmd.Context(), s)
 			if err != nil {
 				return fmt.Errorf("%s: %w", cmd.CommandPath(), err)
@@ -92,11 +104,37 @@ one with --client (0.0.0.0/0 and ::/0 admit every client).`,
 	cmd.Flags().String("path", "", "The share's path in the NFS namespace")
 	cmd.Flags().String("namespace", "", "The ID of the namespace the share's content is counted in")
 	cmd.Flags().Bool("case-insensitive", false, "Fold the case of names; bound when the share is created")
+	cmd.Flags().String("owner", "", "The name of the user that owns the share's root")
+	cmd.Flags().String("group", "", "The name of the share's root's group")
+	cmd.Flags().String("mode", "", "The share's root's mode in octal, such as 2775")
 	_ = cmd.MarkFlagRequired("path")
 	_ = cmd.MarkFlagRequired("namespace")
 	policyFlags(cmd)
 	requirePolicy(cmd)
 	return cmd
+}
+
+// rootOf is the root a create's --owner, --group and --mode name, the owner
+// and group resolved from their names to IDs; nil when none is given.
+func rootOf(cmd *cobra.Command, c *client.Client) (*apiv1.ShareRoot, error) {
+	f := cmd.Flags()
+	if !f.Changed("owner") && !f.Changed("group") && !f.Changed("mode") {
+		return nil, nil
+	}
+	r := &apiv1.ShareRoot{}
+	r.Mode, _ = f.GetString("mode")
+	var err error
+	if name, _ := f.GetString("owner"); name != "" {
+		if r.Owner, err = cmdutil.ByName(cmd, c.Users().Resource, "user", name); err != nil {
+			return nil, err
+		}
+	}
+	if name, _ := f.GetString("group"); name != "" {
+		if r.Group, err = cmdutil.ByName(cmd, c.Groups(), "group", name); err != nil {
+			return nil, err
+		}
+	}
+	return r, nil
 }
 
 func newListCmd(env cmdutil.Env) *cobra.Command {

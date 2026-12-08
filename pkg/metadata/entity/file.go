@@ -130,6 +130,11 @@ const (
 	ModeRWX    uint32 = 0o777
 )
 
+// DefaultRootMode is a new share's root's mode when its create names none:
+// readable by all, writable by its owner alone, and so by nobody while it
+// has none.
+const DefaultRootMode uint32 = 0o755
+
 func (f File) IsDir() bool              { return f.Type == Directory }
 func (f File) IsRegular() bool          { return f.Type == Regular }
 func (f File) IsSymlink() bool          { return f.Type == Symlink }

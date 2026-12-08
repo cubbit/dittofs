@@ -74,10 +74,11 @@ until a grant names someone.
    dfsctl grant list archive
    ```
 
-3. Let her write at the top of the share. A new share's top directory is mode `0755`
-   and owned by nobody, so a `read-write` grant alone does not let alice create files
-   there. No `dfsctl` command sets its owner yet. Instead, a user granted `admin` on the
-   share does it from a client, for example from Windows:
+3. Let her write at the top of the share. A share's top directory is set when the
+   share is created: `dfsctl share create archive ... --owner alice --group staff --mode 2775`.
+   Created without them, it is mode `0755` and owned by nobody, so a `read-write` grant
+   alone does not let alice create files there. Then a user granted `admin` on the
+   share gives it an owner from a client, for example from Windows:
 
    ```cmd
    icacls \\server\archive /setowner alice
@@ -326,14 +327,15 @@ mode bits the ACL works out to.
    flag for it, so squashed callers act as the built-in anonymous user.
 3. **No grant to everyone from `dfsctl`.** `dfsctl grant` names a user, a group or a
    directory principal; it has no flag for "everyone" or "all signed-in users".
-4. **No command sets a share's top-directory owner.** It starts owned by nobody; an
-   `admin` grantee sets it from a client.
+4. **A share's top-directory owner is set only at create.** `dfsctl share create
+   --owner` sets it; after that, an `admin` grantee changes it from a client.
 
 ## Common problems
 
-- **"Permission denied" when creating a file at the top of a new share.** The top
-  directory is owned by nobody. A user granted `admin` must give it an owner from a
-  client, or create subdirectories for users. See step 3 of [Give alice read-write](#give-alice-read-write-on-the-archive-share).
+- **"Permission denied" when creating a file at the top of a new share.** The share
+  was created without `--owner`, so its top directory is owned by nobody. A user
+  granted `admin` must give it an owner from a client, or create subdirectories for
+  users. See step 3 of [Give alice read-write](#give-alice-read-write-on-the-archive-share).
 - **A group member is refused although the group is granted.** The member has a grant
   of its own, which beats the group's. Check `dfsctl grant list archive` and remove it
   with `dfsctl grant remove archive --user <name>`, for example

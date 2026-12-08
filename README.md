@@ -196,7 +196,7 @@ dfsctl store create \
     --credential-file s3-credential.json                 # prints the store's ID
 dfsctl namespace create --store <store-id> --setting remote.prefix=archive/   # prints the namespace's ID
 dfsctl share create archive --namespace <namespace-id> --path /archive \
-    --flavor sys --client 0.0.0.0/0=read-write
+    --flavor sys --client 0.0.0.0/0=read-write --owner alice   # alice owns its root
 dfsctl grant set archive --user alice --access read-write
 # The kernel mounts as root, which holds no account: let everyone read
 dfsctl grant set archive --principal-id 00000000-0000-0000-0000-000000000003 --access read
@@ -217,9 +217,9 @@ sudo mount -t nfs -o vers=4.1,port=12049 127.0.0.1:/archive /mnt/archive
 
 ### Where it stops today
 
-A new share's root belongs to `nobody` with mode `0755`: the mount lists it, but no
-client can create a file in it yet. SMB serves no file operation, and no remote store
-is read or written.
+A share created without `--owner`, `--group` or `--mode` has a root that belongs to
+`nobody` with mode `0755`: the mount lists it, but no client can create a file in it.
+SMB serves no file operation, and no remote store is read or written.
 
 ### Default ports
 

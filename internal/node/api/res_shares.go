@@ -2,9 +2,11 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"iter"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -110,6 +112,9 @@ func createShare(_ context.Context, rq request[apiv1.NewShare], _ struct{}, tx e
 	}
 	sh := entity.Share{ID: id, Name: rq.Body.Spec.Name, Path: rq.Body.Spec.Path, Root: entity.NewFileID(), Fold: fold,
 		Namespaces: []entity.NamespaceGen{{Namespace: entity.NamespaceID(ns)}}}
+	if err := rootFrom(tx, rq.Body.Root, &sh); err != nil {
+		return apiv1.Share{}, id, err
+	}
 	if _, err := tx.PutShare(sh, 0); err != nil {
 		return apiv1.Share{}, id, err
 	}
@@ -118,6 +123,54 @@ func createShare(_ context.Context, rq request[apiv1.NewShare], _ struct{}, tx e
 	}
 	sh, _, err = tx.Share(id)
 	return shareOf(sh), id, err
+}
+
+// octal is the base a root's mode is spelled in, as chmod spells it.
+const octal = 8
+
+// rootFrom sets on sh the root's owner, group and mode that r names, each
+// left as the store's default when r leaves it out. The owner must name a
+// user and the group a group, each read tracked in tx, and the mode is
+// octal permission bits.
+//
+// decision: a root's mode takes every bit chmod takes, setuid, setgid and
+// sticky included, so a create is no stricter than the chmod that could
+// follow it: setgid makes new files take the root's group, sticky keeps
+// one caller from removing another's. Setuid does nothing on a directory
+// and is kept only for that parity; refuse it if it ever confuses an
+// operator into expecting it to.
+func rootFrom(tx entity.ControlPlaneTx, r *apiv1.ShareRoot, sh *entity.Share) error {
+	if r == nil {
+		return nil
+	}
+	if r.Owner != "" {
+		p, err := entity.ParsePrincipalID(r.Owner)
+		if err != nil {
+			return &fieldError{field: "root.owner", detail: "not a user ID"}
+		}
+		sh.RootOwner = entity.Principal{Kind: entity.PrincipalUser, ID: p}
+		if _, ok, err := tx.User(sh.RootOwner); err != nil || !ok {
+			return cmp.Or(err, error(&fieldError{field: "root.owner", detail: "names no user"}))
+		}
+	}
+	if r.Group != "" {
+		p, err := entity.ParsePrincipalID(r.Group)
+		if err != nil {
+			return &fieldError{field: "root.group", detail: "not a group ID"}
+		}
+		sh.RootGroup = entity.Principal{Kind: entity.PrincipalGroup, ID: p}
+		if _, ok, err := tx.Group(sh.RootGroup); err != nil || !ok {
+			return cmp.Or(err, error(&fieldError{field: "root.group", detail: "names no group"}))
+		}
+	}
+	if r.Mode != "" {
+		m, err := strconv.ParseUint(r.Mode, octal, 0)
+		if err != nil || m&^uint64(entity.ModePerm) != 0 {
+			return &fieldError{field: "root.mode", detail: "octal permission bits, 0 to 7777"}
+		}
+		sh.RootMode = new(uint32(m))
+	}
+	return nil
 }
 
 // patchShare is PATCH /shares/{id}: a rename or a re-path, which changes

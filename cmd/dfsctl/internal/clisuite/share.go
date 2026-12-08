@@ -14,6 +14,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/cubbit/dittofs/cmd/dfsctl/cmdutil"
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/node/apiv1/client"
 )
@@ -104,6 +105,52 @@ func shareRows() []row {
 			out := mustRun(t, run, "share", "list")
 			if h := strings.Fields(strings.SplitN(out, "\n", 2)[0]); !reflect.DeepEqual(h, []string{"NAME", "PATH", "STATE", "ID"}) || !strings.Contains(out, got[0].ID) {
 				t.Errorf("share list: got %q, want the header NAME PATH STATE ID and a row for %s", out, got[0].ID)
+			}
+		}},
+		{name: "share create sets its root's owner, group and mode", harnessOnly: true, run: func(t *testing.T, run Runner, s Server, c *client.Client) {
+			made, err := c.Users().Create(t.Context(), apiv1.UserSpec{Name: uniq("u")})
+			if err != nil || made.Resource == nil {
+				t.Fatalf("create a user: %+v, %v", made, err)
+			}
+			u := made.Resource
+			g, err := c.Groups().Create(t.Context(), apiv1.GroupSpec{Name: uniq("g")})
+			if err != nil {
+				t.Fatalf("create a group: %v", err)
+			}
+			const mode = 0o2775
+			name, ns := uniq("sh"), apiNamespace(t, c)
+			create := []string{"share", "create", name, "--path", "/" + name, "--namespace", ns, "--flavor", "sys", "--client", "10.0.0.0/8=read-write"}
+			refusedNaming(t, run, []string{`no user named "no-such-user"`}, append(create, "--owner", "no-such-user")...)
+			mustRun(t, run, append(create, "--owner", u.Spec.Name, "--group", g.Spec.Name, "--mode", "2775")...)
+			var id string
+			for sh, err := range c.Shares().List(t.Context(), map[string][]string{"name": {name}}) {
+				if err != nil {
+					t.Fatalf("list shares named %s: %v", name, err)
+				}
+				id = sh.ID
+			}
+			shID, err := entity.ParseShareID(id)
+			if err != nil {
+				t.Fatalf("share create %s: listed ID %q: %v", name, id, err)
+			}
+			owner, err := entity.ParsePrincipalID(u.ID)
+			if err != nil {
+				t.Fatalf("user ID %q: %v", u.ID, err)
+			}
+			group, err := entity.ParsePrincipalID(g.ID)
+			if err != nil {
+				t.Fatalf("group ID %q: %v", g.ID, err)
+			}
+			st := s.Harness.Store()
+			if _, err := st.ControlPlane().SetGrant(t.Context(), entity.ShareGrant{Share: shID, Principal: entity.Everyone, Access: entity.AccessRead}, 0); err != nil {
+				t.Fatalf("grant everyone share %s: %v", name, err)
+			}
+			_, root, err := st.Files().Root(t.Context(), entity.Identity{}, shID)
+			if err != nil {
+				t.Fatalf("read share %s's root: %v", name, err)
+			}
+			if root.Owner.ID != owner || root.Group.ID != group || root.Mode != mode {
+				t.Errorf("share create %s --owner --group --mode 2775: root owner %v, group %v, mode %o; want %v, %v, %o", name, root.Owner.ID, root.Group.ID, root.Mode, owner, group, mode)
 			}
 		}},
 		{name: "share update renames and moves a share", harnessOnly: true, run: func(t *testing.T, run Runner, s Server, c *client.Client) {

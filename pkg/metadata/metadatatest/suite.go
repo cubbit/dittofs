@@ -127,6 +127,7 @@ func Run(t *testing.T, open Opener) {
 		{"Costs", testCosts},
 		{"NamespaceCosts", testNamespaceCosts},
 		{"RootAndResolve", testRootAndResolve},
+		{"RootTakesCreateAttrs", testRootTakesCreateAttrs},
 		{"Entries", testEntries},
 		{"CreateAndLookup", testCreateAndLookup},
 		{"OpError", testOpError},

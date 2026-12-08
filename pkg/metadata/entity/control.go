@@ -113,6 +113,13 @@ type Share struct {
 	Name string
 	Path string // absolute and normalised: "/photos", "/home/alice"
 	Root FileID
+	// RootOwner, RootGroup and RootMode are what a create writes into the
+	// root it makes: zero owner or group is nobody, and a nil RootMode is
+	// DefaultRootMode. A change ignores them and a read leaves them zero, as
+	// from its creation the root's own record holds them, which a chown or
+	// chmod changes like any file's.
+	RootOwner, RootGroup Principal
+	RootMode             *uint32
 	// Fold, Names and DigestKey are bound when the share is created and never
 	// change: changing either rule would re-fold or refuse names already
 	// stored, and a new key would reorder every listing and void its cookies.

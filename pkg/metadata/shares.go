@@ -125,7 +125,8 @@ func shareIn(r kv.Reader, id entity.ShareID) (entity.Share, error) {
 // share is created in the one namespace its Namespaces names, whose record
 // is read tracked and must exist, so a share never lands in a namespace that
 // names no remote store; a change ignores Namespaces, which only a re-home
-// and an import write. A share being removed is stale to it, and so is the
+// and an import write, and the root's owner, group and mode, which only the
+// create writes. A share being removed is stale to it, and so is the
 // ShareID of one removed, which its retired state record keeps.
 //
 // No share's path is an ancestor of another's. An ancestor is found by a
@@ -208,7 +209,8 @@ func (c controlTx) PutShare(s entity.Share, expect uint64) (uint64, error) {
 // root's number; and the namespace ns, generation 1, that its content is
 // counted in, with the share's key in that namespace's share index. The
 // root's key must be free, so a root ID that already names a file is refused
-// rather than overwritten.
+// rather than overwritten. The root takes the share's RootOwner, RootGroup
+// and RootMode, a mode beyond the permission bits refused.
 //
 // ponytail: a share has exactly one shard, made with it. Write a row and a
 // record per shard, in the transaction that creates each, once a share can
@@ -221,6 +223,9 @@ func createShareRecords(tx kv.Txn, s *entity.Share, ns entity.NamespaceID) error
 	s.Tag = tag
 	if s.Shard, err = nextShard(tx); err != nil {
 		return err
+	}
+	if s.RootMode != nil && *s.RootMode&^entity.ModePerm != 0 {
+		return merrs.NewInvalidArgumentError("a root's mode holds permission bits only")
 	}
 	root := fileKey(s.ID, s.Root)
 	rf := newRoot(tx, *s)
