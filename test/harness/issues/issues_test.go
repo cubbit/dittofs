@@ -561,6 +561,47 @@ func TestFlakySubtestsKeepTheirTestsIssue(t *testing.T) {
 	}
 }
 
+// Subtests of one test that each flake alone, in separate develop runs, share
+// the issue the first one opened, and so does the test flaky with no subtest
+// failing, so the test notifies once. The record keeps naming the first
+// subtest. A test whose name only begins with the test's keeps its own issue.
+func TestFlakySubtestsOneAtATime(t *testing.T) {
+	soak := func(sub string) report.Cell {
+		return report.Cell{Name: "unit", Result: report.Passed, Tests: []report.Test{
+			flaky("TestSoak", "soak_test.go:3: "+sub+" failed"), flaky("TestSoak/"+sub, sub+" failed")}}
+	}
+	for _, then := range []struct {
+		name string
+		cell report.Cell
+	}{
+		{"a third subtest flaky alone", soak("seed=42")},
+		{"the test flaky with no subtest failing", report.Cell{Name: "unit", Result: report.Passed, Tests: []report.Test{flaky("TestSoak", "soak_test.go:9: a worker leaked")}}},
+	} {
+		t.Run(then.name, func(t *testing.T) {
+			g, c := newTracker(t)
+			long := flakyMark("TestSoakLong", "6", 1) + "\n"
+			g.add("flaky: TestSoakLong: it timed out", "open")
+			g.issues[0].labels, g.issues[0].Body = flakyLabels, long
+			postAs(t, c, "7", run("20261022T100000Z-fffffff1", "merge", soak("seed=1")))
+			postAs(t, c, "8", run("20261022T110000Z-fffffff2", "merge", soak("seed=7")))
+			postAs(t, c, "9", run("20261022T120000Z-fffffff3", "merge", then.cell))
+			var titles []string
+			for _, is := range g.issues {
+				titles = append(titles, is.Title)
+			}
+			if len(g.issues) != 2 {
+				t.Fatalf("the issues: %q, want TestSoakLong's and TestSoak's", titles)
+			}
+			if b := g.issues[1].Body; !strings.Contains(b, "\nRate: 3 develop runs since 2026-10-22\n") || !strings.HasSuffix(b, flakyMark("TestSoak/seed=1", "9", 3)+"\n") {
+				t.Errorf("TestSoak's issue after 3 runs:\n%s", b)
+			}
+			if b := g.issues[0].Body; b != long {
+				t.Errorf("TestSoakLong's issue:\n%s", b)
+			}
+		})
+	}
+}
+
 // A test whose name is longer than its issue's title keeps one issue: the body
 // records the name, which finds it however the title was cut. A run with no
 // start date counts with none. Once a person breaks the record, the cut title

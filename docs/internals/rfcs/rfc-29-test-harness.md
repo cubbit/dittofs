@@ -1211,10 +1211,11 @@ version is narrow, so it can't flood the tracker as #1705's alarm did:
   asks of a flaky test's: titled `flaky: TEST: WHAT FAILS`, labelled `bug` and `flaky`, its
   fields `Test`, `Suite`, `Seen`, `Rate`, `Introduced by` and `Cause` first, and `Recurs after #N`
   when the test had an issue of its own closed. A subtest that failed alone stands for its test, and
-  the test for several. The test's issue is the open `flaky` issue whose body records the test, as
-  `dt` writes on the issues it opens, or else one a person opened whose title names the test,
-  alone or with others, however worded; a Go subtest with no issue of its own has its top-level
-  test's. An issue labelled `develop-red` is never one.
+  the test for several. The test's issue is the open `flaky` issue whose body records the test or
+  one of its subtests, as `dt` writes on the issues it opens, or else one a person opened whose
+  title names the test, alone or with others, however worded; a Go subtest with no issue of its own
+  has its top-level test's, so it counts on an issue any of its test's subtests opened. An issue
+  labelled `develop-red` is never one.
   Each later run the test flakes in links the run in the issue's `Seen` and counts it in its
   `Rate`, once, keeping what a person wrote there, and comments on nothing, so a flaky test
   notifies once, when its issue opens. The board's priority and the area label are left to

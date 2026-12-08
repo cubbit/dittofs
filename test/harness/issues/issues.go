@@ -536,11 +536,13 @@ func flakes(c report.Cell) []flaked {
 // naming is the oldest open issue of issues that is the test's issue for the
 // first of names that has one, and the number of the newest closed issue that
 // is names[0]'s, 0 when none is. An issue whose body records a test, as dt
-// writes on an issue it opens, is that test's. Any other is the issue of each
-// test its title names, with no letter, digit, _, ., - or / on either side,
-// however a person titled it, or of the test whose name dt's own title cuts
-// short. A record that doesn't parse counts as none here, so the title finds
-// the issue, and postFlaky leaves it with an error. An issue labelled
+// writes on an issue it opens, is that test's and its parent tests': a
+// subtest's flake counts on an issue any of its test's subtests opened, and so
+// does the test's own, so the test notifies once. Any other is the issue of
+// each test its title names, with no letter, digit, _, ., - or / on either
+// side, however a person titled it, or of the test whose name dt's own title
+// cuts short. A record that doesn't parse counts as none here, so the title
+// finds the issue, and postFlaky leaves it with an error. An issue labelled
 // develop-red is never one: it is a failing test's.
 //
 // decision: two packages' tests of one name share an issue, and a run counts
@@ -565,7 +567,7 @@ func naming(issues []issue, names []string) (open issue, closed int) {
 			f, _, _, _ := lastFlake(is.Body)
 			switch {
 			case is.hasLabel(label):
-			case f.Test != "" && f.Test != n, f.Test == "" && !titled.MatchString(is.Title) && !cutInName(is.Title, n):
+			case f.Test != "" && f.Test != n && !strings.HasPrefix(f.Test, n+"/"), f.Test == "" && !titled.MatchString(is.Title) && !cutInName(is.Title, n):
 			case is.State != "open":
 				if i == 0 {
 					closed = max(closed, is.Number)
