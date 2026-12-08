@@ -224,7 +224,7 @@ so that subtasks and tests can cite them. A section cited with no RFC named is R
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R1 | Every error an NFS table can receive, each sentinel of `vfs.Errors()` and `core.Errors()` and one value of every typed kind, has a row in each NFS table, for every operation and version the table distinguishes; a new service error fails the test until NFS says what it means | MUST | RFC 20 §7.3, §9 (A7); §11.5, §11.6 ("§11.1–§11.5 total mapping"), §12 (N26) | T16.11 |
+| R1 | Every error of each NFS table's declared domain, the errors its callers can hand it, each sentinel of `vfs.Errors()` and `core.Errors()` it holds and one value of every typed kind, has a row in that table, for every operation and version the table distinguishes; a table with no declared domain fails; a new service error fails the test, in every table that declares the whole service, until NFS says what it means | MUST | RFC 20 §7.3, §9 (A7); §11.5, §11.6 ("§11.1–§11.5 total mapping"), §12 (N26) | T16.11 |
 | R2 | The same test pins each NFS table's `NotFailure` rows: none | MUST | RFC 20 §7.3 | T16.11 |
 | R3 | `ErrNotLast`, `ErrTooManyPending` and `ErrCancelled` map to the table's fault; `ErrNotNegotiated`, `ErrNoSession`, `ErrNoTree` and `ErrExpired` have rows with the session and GSS tables, and the totality test fails until they do | MUST | §11.5 ("What runs while draining") | T16.11 |
 | R4 | NFS's authorization gates are named in `test/required-tests.json`, so a test guarding one cannot be removed unseen | MUST | RFC 20 implementation plan, deferral ledger (`test/required-tests.json` pins) | T16.11 |
@@ -863,7 +863,8 @@ in a subtask (§9, gap 8).
   built the helper, this subtask builds it at that epic's figure (§9, point 6). No later subtask
   consumes them.
 - **Acceptance criteria:**
-  - Every table has a row for every error, operation and version, and no `NotFailure` row.
+  - Every table has a row for every error of its declared domain, operation and version, and no
+    `NotFailure` row.
   - `test/required-tests.json` names one test for each gate on D6's list, and
     `test/required-tests.sh` passes with them.
 - **Tests:** the totality test, failing with any row removed (R1, R3) or a `NotFailure` row added

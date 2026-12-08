@@ -2,6 +2,8 @@ package nsm
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
@@ -33,5 +35,13 @@ func (h *Handlers) notify(ctx context.Context, r *core.Request, a statChge) (voi
 	if err != nil {
 		return void{}, nil
 	}
-	return void{}, h.VFS.HostRestarted(ctx, r.Call, name, a.State)
+	if err := h.VFS.HostRestarted(ctx, r.Call, name, a.State); err != nil {
+		return void{}, fmt.Errorf("%w: %v", errNotice, err)
+	}
+	return void{}, nil
 }
+
+// errNotice is a HostRestarted that failed. SM_NOTIFY's result is void, so
+// every such failure has the one answer the program has, the fault
+// SYSTEM_ERR, and the table needs one row for it, not one per service error.
+var errNotice = errors.New("nsm: the notice was not applied")

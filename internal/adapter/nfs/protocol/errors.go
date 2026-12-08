@@ -69,3 +69,26 @@ func ErrorTable(fault core.Status, rows ...core.ErrorRow) *core.ErrorTable {
 		{Err: core.ErrNoTree, Status: fault},
 	}, rows...)...)
 }
+
+// FamilyReceives is what core hands every table of the NFSv3 family, and the
+// control table, beyond its handlers' own errors: an operation the table
+// lacks or an operator switched off, arguments that do not decode, the drain's
+// two refusals, a credential that ended after its header verified, and a reply
+// reservation that waited past its deadline (RFC 20 sections 4.5 and 7.3).
+//
+// decision: the family's tables are not handed core's other refusals.
+// ErrVersion, ErrNotNegotiated, ErrNoSession, ErrNoTree, ErrNoFH and
+// ErrTooLong come from a row's versions or needs, or a compound row, and every
+// row of these tables serves the one version Route routes to it, needs
+// nothing and has no members, which the totality test asserts; ErrNotLast,
+// ErrTooManyPending and ErrCancelled from a hold or a park, which NFS never
+// makes; ErrReplyTooBig from a reply past the reply pool's ceiling, which no
+// reply of MOUNT, NLM, NSM or the control procedures nears, so only NFSv3's
+// READ and READDIR add it. Overturned if a family table gains a row that needs
+// or holds, or a reply whose bound can pass the pool's floor.
+func FamilyReceives() []error {
+	return []error{
+		core.ErrNotSupported, core.ErrDecode, core.ErrMoved, core.ErrDraining, core.ErrExpired,
+		&vfs.Delay{Cause: vfs.DelayResources},
+	}
+}

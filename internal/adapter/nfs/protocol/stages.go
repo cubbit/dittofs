@@ -775,3 +775,15 @@ func newErrors() *core.ErrorTable {
 		},
 	)
 }
+
+// StagesReceive is what core hands the stages' table: every refusal raised
+// before Route finds a program's table, which are the header's decode, the
+// security stage's Unwrap, the replay check and Route's own (RFC 20 section
+// 7.3). Each has its row in newErrors.
+func StagesReceive() []error {
+	return []error{
+		errNotCall, errNotServed, &vfs.Delay{Cause: vfs.DelayResources}, errReplaying,
+		errRPCMismatch, errProgUnavail, core.ErrVersion, errAuthCred, errAuthVerf, errTLSDenied,
+		errGSSCredProblem, errGSSCtxProblem, errGSSDropped, errGSSGarbage, core.ErrDecode,
+	}
+}

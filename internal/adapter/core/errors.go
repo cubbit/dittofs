@@ -315,8 +315,8 @@ func describe(r ErrorRow) string {
 	return s + "}"
 }
 
-// core's own refusals. Each table maps every one, and the tables' totality
-// test takes them from Errors beside the service's errors.
+// core's own refusals. Each table maps every one its domain holds, and the
+// tables' totality test takes them from Errors beside the service's errors.
 var (
 	ErrNotSupported   = errors.New("core: operation not supported")                // absent from the table, or switched off
 	ErrVersion        = errors.New("core: version not served")                     // outside Op.Versions

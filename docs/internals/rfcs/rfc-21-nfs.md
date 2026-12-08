@@ -3176,6 +3176,25 @@ never reach NFS, which parks and holds nothing, and map to its fault.
 tables, and `ErrExpired` has its row above; the totality test fails until each
 has its rows.
 
+**Each table's domain** ([RFC 20 §7.3](rfc-20-adapters.md#7.3%20The%20error%20tables%20are%20total))
+is declared beside the table. NFSv3's, NLM's and the NFSv4 members' tables
+take every service error, their operations reaching the whole service, and
+the members' table every refusal of `core`'s but `ErrTooLong`, which refuses a
+`COMPOUND` whole. The `NULL` and `COMPOUND` table takes `Route`'s refusals of a
+`COMPOUND` whole, a procedure it lacks, arguments that do not decode, a
+`COMPOUND` past its cap or its reply's bound, the drain's two refusals, an
+expired credential on `NULL` and a reply reservation past its deadline
+(`NFS4ERR_DELAY`). MOUNT's takes what `MNT`'s `Root` and `EXPORT`'s
+`ListShares` return; NSM's one error for any failed `SM_NOTIFY`, whose result
+is void, and answers it `SYSTEM_ERR`; the control procedures' table the
+budget's refusal of a context. Each table of the NFSv3 family and the control
+table takes `core`'s refusals that reach any table: an operation it lacks,
+arguments that do not decode, the drain's two refusals, an expired credential
+and a reply reservation past its deadline, the last answered by NSM and the
+control table at the fault. The stages' table takes every refusal raised
+before `Route` finds a program's table. None of these errors reaches the fault
+unmapped; an error outside a table's domain has no row there.
+
 ### 11.6 Testing
 
 The translations are tested as RFC 20 §7 says, as pure functions with no
@@ -3189,8 +3208,9 @@ service, before any wire suite runs:
   neutral → NFS gives the golden neutral value and back the golden wire value.
 - **Every mapping is total.** Property tests over generated inputs: every NFS
   input maps to a neutral value or a named refusal, never a default; every
-  neutral error in `vfs.Errors()` maps to an NFS status for each version
-  (RFC 20 §7.3); where a mapping is invertible, the round trip is the identity.
+  error in a table's declared domain (§11.5), all of `vfs.Errors()` for a
+  table whose operations reach the whole service, maps to an NFS status for
+  each version (RFC 20 §7.3); where a mapping is invertible, the round trip is the identity.
 - **The drain against Linux's compounds.** On a draining gateway node,
   `SEQUENCE`, `PUTFH`, `GETATTR`, `CLOSE` and the same with `DELEGRETURN` run
   whole; NFSv4.0's `PUTFH`, `GETATTR` of `fsid` and `fs_locations`, `RENEW`
