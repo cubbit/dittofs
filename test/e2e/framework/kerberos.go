@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -24,6 +25,8 @@ type KDCHelper struct {
 	container  testcontainers.Container
 	realm      string
 	keytabDir  string
+	keytab     string // the keytab's file in keytabDir
+	rotations  int
 	ccacheDir  string // Directory for credential caches
 	krb5Config string
 	kdcHost    string
@@ -45,7 +48,7 @@ func NewKDCHelper(t *testing.T, cfg KDCConfig) *KDCHelper {
 
 	ctx := context.Background()
 
-	// Create temp directory for keytabs
+	// The keytabs ktadd copies out of the KDC.
 	keytabDir := t.TempDir()
 
 	// Build the KDC container from the integration test Dockerfile
@@ -61,9 +64,6 @@ func NewKDCHelper(t *testing.T, cfg KDCConfig) *KDCHelper {
 			"KRB5_REALM": cfg.Realm,
 			"KRB5_KDC":   "localhost",
 		},
-		Mounts: testcontainers.Mounts(
-			testcontainers.BindMount(keytabDir, "/keytabs"),
-		),
 		WaitingFor: wait.ForListeningPort("88/tcp").WithStartupTimeout(60 * time.Second),
 	}
 
@@ -87,6 +87,7 @@ func NewKDCHelper(t *testing.T, cfg KDCConfig) *KDCHelper {
 		container: container,
 		realm:     cfg.Realm,
 		keytabDir: keytabDir,
+		keytab:    "nfs.keytab",
 		ccacheDir: ccacheDir,
 		kdcHost:   host,
 		kdcPort:   int(mappedPort.Num()),
@@ -139,9 +140,10 @@ func (k *KDCHelper) generateKrb5Conf(t *testing.T) string {
 	return confPath
 }
 
-// KeytabPath returns the path to the NFS service keytab.
+// KeytabPath returns the path to the keytab AddServicePrincipal exports the
+// service principals' keys to, the one RotateKeys last wrote.
 func (k *KDCHelper) KeytabPath() string {
-	return filepath.Join(k.keytabDir, "nfs.keytab")
+	return filepath.Join(k.keytabDir, k.keytab)
 }
 
 // Krb5ConfigPath returns the path to the generated krb5.conf.
@@ -180,10 +182,42 @@ func (k *KDCHelper) AddServicePrincipal(t *testing.T, service, hostname string) 
 	require.Equal(t, 0, exitCode, "kadmin.local addprinc failed")
 
 	// Export to keytab
-	cmd = fmt.Sprintf("kadmin.local -q \"ktadd -k /keytabs/nfs.keytab %s\"", principal)
-	exitCode, _, err = k.container.Exec(ctx, []string{"bash", "-c", cmd})
+	k.ktadd(t, principal)
+}
+
+// RotateKeys gives the service principal of service on each of hosts, which
+// AddServicePrincipal made, a new random key, its version one up, and makes
+// KeytabPath a new keytab holding the new keys alone, as an operator who
+// rotates the keys hands the server: a ticket issued before the rotation is
+// encrypted in a key that keytab lacks.
+func (k *KDCHelper) RotateKeys(t *testing.T, service string, hosts []string) {
+	t.Helper()
+	k.rotations++
+	k.keytab = fmt.Sprintf("nfs-%d.keytab", k.rotations)
+	for _, h := range hosts {
+		k.ktadd(t, fmt.Sprintf("%s/%s@%s", service, h, k.realm))
+	}
+}
+
+// ktadd gives principal a new random key, exports it to the KDC's copy of
+// KeytabPath's keytab and copies that keytab out to KeytabPath. It copies
+// rather than bind-mounting keytabDir into the KDC: a daemon on another
+// host, as Docker Desktop's is to the dev container, would resolve the
+// mount's source on its own host.
+func (k *KDCHelper) ktadd(t *testing.T, principal string) {
+	t.Helper()
+	ctx := context.Background()
+	in := "/keytabs/" + k.keytab
+	cmd := fmt.Sprintf("mkdir -p /keytabs && kadmin.local -q \"ktadd -k %s %s\"", in, principal)
+	exitCode, _, err := k.container.Exec(ctx, []string{"bash", "-c", cmd})
 	require.NoError(t, err, "failed to export keytab")
 	require.Equal(t, 0, exitCode, "kadmin.local ktadd failed")
+	r, err := k.container.CopyFileFromContainer(ctx, in)
+	require.NoError(t, err, "copying the keytab out of the KDC")
+	defer func() { _ = r.Close() }()
+	b, err := io.ReadAll(r)
+	require.NoError(t, err, "copying the keytab out of the KDC")
+	require.NoError(t, os.WriteFile(k.KeytabPath(), b, 0o600))
 }
 
 // Kinit obtains a Kerberos ticket for the given principal.
@@ -265,13 +299,50 @@ func (k *KDCHelper) kinit(t *testing.T, principal, password, ccachePath string) 
 // test has just installed. The unit only starts once /etc/krb5.keytab exists
 // (ConditionPathExists), so on a host without a keytab it isn't running until
 // a test installs one and restarts it. Without it, a sec=krb5 NFS mount fails
-// with "an incorrect mount option was specified".
+// with "an incorrect mount option was specified". On a host that systemd
+// does not run, as in a container, restartGSSD does what the unit does.
 func RestartGSSD(t *testing.T) {
 	t.Helper()
-	if err := exec.Command("systemctl", "restart", "rpc-gssd").Run(); err != nil {
+	if _, err := os.Stat("/run/systemd/system"); err != nil {
+		if err := restartGSSD(); err != nil {
+			t.Logf("Warning: could not restart rpc.gssd: %v", err)
+		}
+	} else if err := exec.Command("systemctl", "restart", "rpc-gssd").Run(); err != nil {
 		t.Logf("Warning: could not restart rpc-gssd: %v", err)
 	}
 	time.Sleep(500 * time.Millisecond)
+}
+
+// pipefs is the directory rpc.gssd reads the kernel's requests from, its
+// default.
+const pipefs = "/run/rpc_pipefs"
+
+// restartGSSD stops rpc.gssd and, while /etc/krb5.keytab exists, starts it
+// again, mounting the kernel's rpc_pipefs at pipefs first when nothing is
+// mounted there, as the unit's dependencies do.
+func restartGSSD() error {
+	_ = exec.Command("pkill", "-x", "rpc.gssd").Run() // exits 1 when none runs
+	if !WaitFor(5*time.Second, func() bool { return exec.Command("pgrep", "-x", "rpc.gssd").Run() != nil }) {
+		return errors.New("rpc.gssd still runs 5s after it was told to stop")
+	}
+	if _, err := os.Stat("/etc/krb5.keytab"); err != nil {
+		return nil
+	}
+	if exec.Command("mountpoint", "-q", pipefs).Run() != nil {
+		if err := os.MkdirAll(pipefs, 0o755); err != nil {
+			return err
+		}
+		if out, err := exec.Command("mount", "-t", "rpc_pipefs", "sunrpc", pipefs).CombinedOutput(); err != nil {
+			return fmt.Errorf("mounting rpc_pipefs at %s: %w: %s", pipefs, err, out)
+		}
+	}
+	// It forks into the background, its own output going nowhere, in an
+	// environment as bare as the unit's: the test's KRB5_CONFIG names a file
+	// in the test's own temporary directory, which rpc.gssd cannot read once
+	// it takes a user's identity to serve that user's call.
+	cmd := exec.Command("rpc.gssd")
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+	return cmd.Run()
 }
 
 // InstallSystemKerberos puts the test KDC's krb5.conf and keytab at
