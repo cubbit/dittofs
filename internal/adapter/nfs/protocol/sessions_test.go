@@ -821,8 +821,8 @@ func calledOn(b *BackChannel) *core.Conn {
 func TestBackChannelBindUnbind(t *testing.T) {
 	b := NewBackChannel(SessionID{1}, 1, 0x40000000, 1, []byte{1}, 4, &fakeClock{})
 	one, two := &core.Conn{}, &core.Conn{}
-	b.Bind(one, new(Bound))
-	b.Bind(two, new(Bound))
+	_ = b.Bind(one, new(Bound))
+	_ = b.Bind(two, new(Bound))
 
 	if got := calledOn(b); got != two {
 		t.Errorf("the connection called on is %p, want the one bound last, %p", got, two)
@@ -983,6 +983,30 @@ func TestSettledOfASupersededClaimShowsNoInstance(t *testing.T) {
 
 	if len(a.grace) != 0 {
 		t.Errorf("the session is shown %v, want no instance", a.grace)
+	}
+}
+
+// A failed renewal claimed before a drop hands back nothing: on a clock that
+// has not moved, claim A, the drop and claim B take the same reading, and A's
+// Unclaim leaves B's claim standing, so a third SEQUENCE owes no renewal while
+// B's is in flight.
+func TestUnclaimBeforeADropLeavesTheNewerClaim(t *testing.T) {
+	s, _ := registry(t, 8<<20)
+	a := mustCreate(t, s, 1, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+
+	owedA, atA, _ := s.Claim(a)
+	s.ForgetStatus(a)
+
+	owedB, atB, _ := s.Claim(a)
+	if !owedA || !owedB || atA.at != atB.at {
+		t.Fatalf("the claims around the drop owed %v and %v at %v and %v, "+
+			"want both at one reading", owedA, owedB, atA.at, atB.at)
+	}
+
+	s.Unclaim(a, atA)
+
+	if owed, _, _ := s.Claim(a); owed {
+		t.Error("a claim after the older Unclaim owes a renewal, want the newer claim standing")
 	}
 }
 

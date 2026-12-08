@@ -138,9 +138,20 @@
             # relative import; under Python 3 it looks for a top-level module
             # and fails, so rpc.rpc drops the gss flavour and --security krb5
             # is rejected. Rewrite it as a relative import.
+            #
+            # CSESS24 compares csr_sequence with csa_sequence by packing both
+            # as a signed XDR int, but a sequenceid4 is an unsigned 32-bit
+            # value the server chooses freely (RFC 8881 section 18.35.4), so
+            # any sequence ID at or above 2^31 makes xdrlib raise
+            # ConversionError instead of comparing. Pack them as the
+            # sequenceid4 they are; equal values still encode to equal bytes
+            # and unequal ones still fail the test.
             postPatch = ''
               substituteInPlace nfs4.0/lib/rpc/rpcsec/sec_auth_gss.py \
                 --replace-fail "import gss_type" "from . import gss_type"
+              substituteInPlace nfs4.1/server41tests/st_create_session.py \
+                --replace-fail 'test_equal(sess1.seqid, csa_sequence, "int")' \
+                               'test_equal(sess1.seqid, csa_sequence, "sequenceid4")'
             '';
 
             nativeBuildInputs = [

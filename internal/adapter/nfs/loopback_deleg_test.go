@@ -41,7 +41,7 @@ func (n *callbackNode) delegated(t *testing.T, uid uint32) *v4client {
 		minor: 1,
 		id:    uint64(sess.Client),
 		sess:  sess.ID,
-		seq:   1,
+		seq:   2,
 	}
 }
 

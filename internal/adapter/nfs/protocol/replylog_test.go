@@ -91,7 +91,7 @@ func newOutstanding(t *testing.T, log *slog.Logger) (*stage, *BackChannel, uint3
 	b := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, 1, &fakeClock{})
 	conn, w := &core.Conn{}, new(Bound)
 
-	if !b.Bind(conn, w) {
+	if b.Bind(conn, w) != nil {
 		t.Fatal("Bind of the connection's state said no")
 	}
 

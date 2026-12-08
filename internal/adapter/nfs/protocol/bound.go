@@ -6,7 +6,6 @@ import (
 	"sync/atomic"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
-	"github.com/cubbit/dittofs/internal/adapter/nfs/ops/cb"
 	"github.com/cubbit/dittofs/pkg/resources"
 )
 
@@ -29,9 +28,10 @@ type BackChannel struct {
 	// list of its own, so a closing connection's cleanup completes before
 	// the client's next bind replaces it. A channel built outside the
 	// sessions owns its own. The order of the locks is cl, the connection's
-	// Bound.mu, mu, then Bound.xmu. Bind and Unbind call Conn.Send with cl
-	// held, which is safe because Conn.Send only queues the message on the
-	// connection's writer and never waits for it (core/writer.go, put).
+	// Bound.mu, mu, Bound.xmu, then the client's carried calls' carry.mu.
+	// Bind and Unbind call Conn.Send with cl held, which is safe because
+	// Conn.Send only queues the message on the connection's writer and never
+	// waits for it (core/writer.go, put).
 	cl     *sync.Mutex
 	conns  []backPair
 	tab    []backSlot
@@ -48,7 +48,10 @@ type BackChannel struct {
 	ended bool
 	// overtaken holds the recalls the client answered NFS4ERR_DELAY or
 	// NFS4ERR_BAD_STATEID, each once, at most one per slot, oldest first.
-	overtaken []cb.RecallArgs
+	overtaken []heldRecall
+	// carry is the client's carried calls, which a freed slot sends first,
+	// nil for a channel built outside the sessions.
+	carry *carryList
 	// stamp orders the client's binds across its sessions: the value binds
 	// gave this channel's latest bind, 0 before any.
 	stamp uint64
@@ -118,11 +121,15 @@ func NewBackChannel(
 }
 
 // Bind makes c, whose connection state is w, the connection the channel's
-// calls go on, moving it to the end when it was bound already, and reports
-// whether it did: a list its connection's close already took binds nothing,
-// since that connection's cleanup is not about to unbind what it serves, and
-// neither does a channel whose session has ended, since its end released
-// every connection already (RFC 20 section 3.2).
+// calls go on, moving it to the end when it was bound already. A list its
+// connection's close already took binds nothing, since that connection's
+// cleanup is not about to unbind what it serves, and neither does a channel
+// whose session has ended, since its end released every connection already
+// (RFC 20 section 3.2): both answer ErrBindClosed. A silent channel binds c
+// and answers ErrChannelSilent, on which the handler skips Connect's
+// registration, so the client's path stays down until a back channel is
+// available, the session's SEQUENCE having the client destroy it (RFC 8881
+// section 18.46.3).
 //
 // The client's back-channel lock comes first, which a closing connection's
 // cleanup takes too, so a bind never lands on a pair being unbound: the
@@ -131,7 +138,10 @@ func NewBackChannel(
 // hold and a re-binding takes no second one; the calls the channel holds
 // from a connection that closed are dropped past their deadline and queued
 // on c once the channel's mutex is released, under an XID w issues, so a
-// new call can queue on c ahead of them, on another slot.
+// new call can queue on c ahead of them, on another slot. A silent channel
+// queues none: an answer to one would end its silence, so its held calls
+// wait for the session's end, which carries them, or for the sweep to drop
+// them at their deadline.
 //
 // decision: under SP4_NONE whoever knows a session's ID can bind a
 // connection to its back channel and so receive its recalls, since the
@@ -142,7 +152,13 @@ func NewBackChannel(
 // seen relying on SP4_NONE sessions over a network where session IDs can
 // be read, when the bind would check the session's principal whatever the
 // state protection.
-func (b *BackChannel) Bind(c *core.Conn, w *Bound) bool {
+//
+// decision: the client's back-channel lock Bind takes is held by a closing
+// connection's cleanup across its ChannelDown, a service call, so a bind of
+// that client waits for the mark and its own Connect then clears it; only
+// that client's binds wait. Overturned if a bind is seen waiting on a slow
+// ChannelDown in a profile.
+func (b *BackChannel) Bind(c *core.Conn, w *Bound) error {
 	b.cl.Lock()
 
 	defer b.cl.Unlock()
@@ -152,7 +168,7 @@ func (b *BackChannel) Bind(c *core.Conn, w *Bound) bool {
 	if w.closed {
 		w.mu.Unlock()
 
-		return false
+		return ErrBindClosed
 	}
 
 	b.mu.Lock()
@@ -161,7 +177,7 @@ func (b *BackChannel) Bind(c *core.Conn, w *Bound) bool {
 		b.mu.Unlock()
 		w.mu.Unlock()
 
-		return false
+		return ErrBindClosed
 	}
 
 	if i := slices.IndexFunc(b.conns, isPair(c)); i >= 0 {
@@ -182,7 +198,12 @@ func (b *BackChannel) Bind(c *core.Conn, w *Bound) bool {
 
 	p := b.conns[len(b.conns)-1]
 
-	msgs := b.resendLocked(held, p)
+	silent := b.silentLocked()
+
+	var msgs [][]byte
+	if !silent {
+		msgs = b.resendLocked(held, p)
+	}
 
 	b.mu.Unlock()
 
@@ -194,7 +215,11 @@ func (b *BackChannel) Bind(c *core.Conn, w *Bound) bool {
 		_ = p.c.Send(cbHead{}, &resources.Buf{B: m}, 0)
 	}
 
-	return true
+	if silent {
+		return ErrChannelSilent
+	}
+
+	return nil
 }
 
 // Unbind forgets c, keeping every call it carries held: its arguments, its
@@ -204,10 +229,10 @@ func (b *BackChannel) Bind(c *core.Conn, w *Bound) bool {
 // is released with no lock held, the calls past their deadline are dropped
 // with their slot retired, and each call still held is queued on the
 // connection bound last among those left once the channel's mutex is
-// released, so a new call can queue there ahead of it, on another slot. It
-// holds the client's
-// back-channel lock throughout, as Bind does, so a bind of the client
-// waits for it to complete.
+// released, so a new call can queue there ahead of it, on another slot; on a
+// silent channel none is queued, as Bind queues none there. It holds the
+// client's back-channel lock throughout, as Bind does, so a bind of the
+// client waits for it to complete.
 //
 // decision: a call goes on the connection bound last that is still live, so
 // the client's latest bind wins on this node. Overturned if a client is seen
@@ -217,6 +242,12 @@ func (b *BackChannel) Unbind(c *core.Conn) (last bool) {
 
 	defer b.cl.Unlock()
 
+	return b.unbindLocked(c)
+}
+
+// unbindLocked is Unbind with the client's back-channel lock held by the
+// caller.
+func (b *BackChannel) unbindLocked(c *core.Conn) (last bool) {
 	b.mu.Lock()
 
 	i := slices.IndexFunc(b.conns, isPair(c))
@@ -246,7 +277,7 @@ func (b *BackChannel) Unbind(c *core.Conn) (last bool) {
 
 	var p backPair
 
-	if len(b.conns) > 0 {
+	if len(b.conns) > 0 && !b.silentLocked() {
 		p = b.conns[len(b.conns)-1]
 		msgs = b.resendLocked(held, p)
 	}

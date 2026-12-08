@@ -23,6 +23,15 @@ type Status struct {
 	Unavailable  []keys.MaterialID                // material_unavailable; encryption_keys_unavailable is its length
 	Unknown      []keys.MaterialID                // material_unknown
 	CurrentSince map[entity.NamespaceID]time.Time // encryption_current_key_age_seconds
+	// MasterKeysUnavailable are the master keys, by their IDs as the
+	// custody reports them, that the provider cannot use now: last read in a
+	// state but active or destroyed, named by a live record with no state
+	// read yet, read destroyed with their records' marking under way, or, after a failed primary-version read, the primary
+	// last read. material_unavailable.
+	MasterKeysUnavailable [][]byte
+	// MasterKeysDestroyed are the master keys read destroyed whose records
+	// are all marked destroyed. material_destroyed.
+	MasterKeysDestroyed [][]byte
 }
 
 // misses holds what the provider was asked for and refused: IDs its
@@ -94,6 +103,7 @@ func (p *Provider) Calls() uint64 { return p.calls.Load() }
 // beside its set when one node serves about 10⁶ namespaces.
 func (p *Provider) Status() Status {
 	st := Status{CurrentSince: make(map[entity.NamespaceID]time.Time)}
+	st.MasterKeysUnavailable, st.MasterKeysDestroyed = p.masterKeysStatus()
 
 	p.misses.mu.Lock()
 	st.Unavailable = slices.SortedFunc(maps.Keys(p.misses.unavailable), compareMaterial)

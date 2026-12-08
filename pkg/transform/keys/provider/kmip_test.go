@@ -341,8 +341,9 @@ func TestValidateConfigKMIP(t *testing.T) {
 	}
 }
 
-// New over a key service loads the certificate and dials nothing, so it
-// succeeds with nothing listening; the escrow gate passes, since the master
+// New over a key service loads the certificate and, with no record naming a
+// master key, reads only the primary version, whose failure Status reports,
+// so it succeeds with nothing listening; the escrow gate passes, since the master
 // key lives off the host, and VerifyEscrow has no key file to check.
 func TestNewOverAKeyService(t *testing.T) {
 	prof.Watch(t, prof.Options{})
@@ -430,8 +431,8 @@ func silentEndpoint(t *testing.T) string {
 }
 
 // A state read of an ID another server qualifies is not sent: the same UID
-// there may name another key. It gets no answer, neither unavailable nor
-// destroyed, and names both qualifiers.
+// there may name another key. It is unavailable, never destroyed, and names
+// both qualifiers.
 func TestStateOfAForeignQualifier(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -440,8 +441,8 @@ func TestStateOfAForeignQualifier(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = ks.state(context.Background(), []byte("old-kms:5696/3"))
-	if err == nil || errors.Is(err, keys.ErrMaterialUnavailable) || errors.Is(err, keys.ErrMaterialDestroyed) {
-		t.Fatalf("state of another server's ID = %v, want an error wrapping neither sentinel", err)
+	if !isOnly(err, keys.ErrMaterialUnavailable) {
+		t.Fatalf("state of another server's ID = %v, want ErrMaterialUnavailable, never destroyed", err)
 	}
 	if msg := err.Error(); !strings.Contains(msg, "old-kms:5696") || strings.Contains(msg, "dial") {
 		t.Errorf("state of another server's ID = %q, want it refused before any dial, naming old-kms:5696", msg)
@@ -713,6 +714,10 @@ func TestKeyServiceTLSClock(t *testing.T) {
 		p, err := New(context.Background(), Config{KMIP: cfg}, Deps{Store: testStore, KeysObjects: newBuckets().objects, Records: keystest.NewRecords(), Rand: rand.Reader, Now: func() time.Time { return tc.now }})
 		if err != nil {
 			t.Fatal(err)
+		}
+		// New's check reads the primary version once, under the same clock.
+		if hs := handshake(t, handshakes); (hs == nil) == tc.expired {
+			t.Errorf("the server's handshake of New's check under the client clock of %s = %v; want it failed: %v", tc.name, hs, tc.expired)
 		}
 		_, err = p.custody.(*keyService).primary(context.Background())
 		var invalid x509.CertificateInvalidError

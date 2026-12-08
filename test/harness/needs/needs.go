@@ -38,6 +38,8 @@ var tools = map[string]map[string]string{
 	"knfsd":          {"linux": "exportfs"},
 	"fio":            {"linux": "fio", "darwin": "fio"},
 	"gss-client":     {"linux": "gss-client"},
+	"tcpdump":        {"linux": "tcpdump", "darwin": "tcpdump"},
+	"tshark":         {"linux": "tshark", "darwin": "tshark"},
 }
 
 // debian names the Debian and Ubuntu package holding a tool's program, where
@@ -52,7 +54,7 @@ var debian = map[string]string{
 }
 
 // inDtc are the tools the dtc image installs.
-var inDtc = map[string]bool{"nfs-client": true, "smb-client": true, "smbclient": true, "nfs4-acl-tools": true, "kerberos": true, "knfsd": true, "fio": true}
+var inDtc = map[string]bool{"nfs-client": true, "smb-client": true, "smbclient": true, "nfs4-acl-tools": true, "kerberos": true, "knfsd": true, "fio": true, "tcpdump": true, "tshark": true}
 
 // InContainer reports whether dtc, the dev container, meets need n: its own
 // platform need, root, Docker's socket, which meets podman too, and the tools

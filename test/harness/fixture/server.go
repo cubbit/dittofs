@@ -434,10 +434,9 @@ func (s *Server) signIn(ctx context.Context) error {
 }
 
 // discover reads what a start decides that the placeholders carry: the NFS
-// adapter's bound port, which a restart can move. While the adapter is
-// enabled it waits until the node reports it serving, its port with it, or
-// dfs exits, or ctx ends; an adapter not enabled, as before configure enables
-// it, leaves the port unset.
+// adapter's bound port. While the adapter is enabled it waits until the node
+// reports it serving, its port with it, or dfs exits, or ctx ends; an adapter
+// not enabled, as before configure enables it, leaves the port unset.
 func (s *Server) discover(ctx context.Context) error {
 	s.nfsPort, s.smbPort = 0, 0
 	var last apiv1.AdapterStatus // the status the last answered read held
@@ -542,12 +541,18 @@ func (s *Server) configure(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("reading the NFS adapter: %w", err)
 	}
-	// Port 0 lets the system pick, so cells run beside each other and beside
-	// a server already on the default port.
+	// A port the system finds free lets cells run beside each other and
+	// beside a server already on the default port. It is set as the
+	// adapter's own, not left 0, so a Restart binds it again and a client
+	// mounted before the restart reaches the server after it.
 	//
 	// decision: the fixture's lease is not set, since the node has no lease
 	// setting. Set it once the node takes one.
-	spec := apiv1.AdapterSpec{Enabled: true, Settings: map[string]json.RawMessage{"port": json.RawMessage("0")}}
+	port, err := freePort()
+	if err != nil {
+		return err
+	}
+	spec := apiv1.AdapterSpec{Enabled: true, Settings: map[string]json.RawMessage{"port": json.RawMessage(strconv.Itoa(port))}}
 	if _, err := s.client.Adapters().Put(ctx, "nfs", spec, a.ETag); err != nil {
 		return fmt.Errorf("enabling the NFS adapter: %w", err)
 	}
@@ -720,9 +725,10 @@ func (s *Server) waitSettingApplied(ctx context.Context, key string) error {
 
 // freePort is a TCP port on loopback that was free when asked.
 //
-// ponytail: another process may take the port before the KDC binds it,
-// which fails the KDC's start. Have the KDC bind port 0 and report its
-// port if that shows up.
+// ponytail: another process may take the port before the KDC or the NFS
+// adapter binds it, which fails the fixture's start. Have the KDC bind port 0
+// and report its port, and pin the port the adapter bound at 0, if that
+// shows up.
 func freePort() (int, error) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -828,9 +834,10 @@ func (s *Server) Kill() error {
 	return nil
 }
 
-// Halt stops dfs's group as Stop does, SIGTERM and stopGrace to exit before
-// SIGKILL, but leaves its installation for Restart: a clean stop, where
-// Kill's is a crash. It returns an error, and leaves dfs not restartable,
+// Halt stops dfs's group as Stop does, SIGTERM and then haltGrace to exit
+// before SIGKILL, so the node drains its adapters within their own deadline,
+// but leaves its installation for Restart: a clean stop, where Kill's is a
+// crash. It returns an error, and leaves dfs not restartable,
 // when dfs had already exited on its own, as Kill does; and an error when
 // dfs did not exit zero on the signal, after which Restart may still start
 // it.
@@ -843,7 +850,7 @@ func (s *Server) Halt() error {
 	stopGroup(s.cmd, false)
 	select {
 	case <-s.exited:
-	case <-time.After(cmp.Or(s.grace, stopGrace)):
+	case <-time.After(cmp.Or(s.grace, haltGrace)):
 		stopGroup(s.cmd, true)
 		<-s.exited
 	}
@@ -852,13 +859,13 @@ func (s *Server) Halt() error {
 }
 
 // Restart starts dfs again over the installation a Kill or a Halt left, and
-// signs in again.
+// signs in again. The node binds the NFS port it bound before, so a client
+// mounted before the restart reaches the server again.
 //
-// ponytail: a mounted share is left as it was. The node binds a new NFS
-// port, so the mount still names the old one, as it does a dead server after
-// Kill, and Reset's new share has new handles. No cell mounts and then kills
-// or resets; remount in each once one does. It refuses a dfs that neither Kill nor Halt ended, or a server Stop ended, so it
-// never leaves a dfs that nothing stops.
+// ponytail: a mounted share is left as it was, though Reset's new share has
+// new handles. No cell mounts and then resets; remount in each once one
+// does. It refuses a dfs that neither Kill nor Halt ended, or a server Stop
+// ended, so it never leaves a dfs that nothing stops.
 func (s *Server) Restart(ctx context.Context) error {
 	if !s.killed || s.stopDone {
 		return errors.New("Restart follows a Kill or a Halt, before Stop")

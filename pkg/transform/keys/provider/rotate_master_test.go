@@ -1356,8 +1356,8 @@ func TestARotationRefusesARecordAReadRefuses(t *testing.T) {
 }
 
 // Under a key service, a key-file record of another configuration's deleted
-// namespace is not the custody's: not stale, and no reason to shut the gate;
-// a key-service record under another version is stale. A key-service walk
+// namespace is not the custody's, and not stale; a key-service record under
+// another server's qualifier is the custody's, and stale. A key-service walk
 // that asks the service to open a key-file wrap fails here.
 func TestAKeyServiceOwnsOnlyItsKind(t *testing.T) {
 	prof.Watch(t, prof.Options{})
@@ -1371,8 +1371,8 @@ func TestAKeyServiceOwnsOnlyItsKind(t *testing.T) {
 	kf := newRotation(keystest.NewRecords()).provider(t, configOf(a, nil, a.pass))
 	ns := entity.NewNamespaceID()
 	fileRow := wrapped(t, kf, ns, keys.KindDataKey, "k", stateCurrent, key32(1))
-	serviceRow := Row{Kind: keys.KindDataKey, ID: "s", State: stateCurrent, Record: ks.record(fingerprint(key32(2)), []byte("old-version"),
-		storedWrap{kind: kindKeyService, masterKeyID: []byte("old-version"), wrap: []byte("sealed")}.encode())}
+	serviceRow := Row{Kind: keys.KindDataKey, ID: "s", State: stateCurrent, Record: ks.record(fingerprint(key32(2)), []byte("old-kms:5696/old-version"),
+		storedWrap{kind: kindKeyService, masterKeyID: []byte("old-kms:5696/old-version"), wrap: []byte("sealed")}.encode())}
 
 	for _, tc := range []struct {
 		name string

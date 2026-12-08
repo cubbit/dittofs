@@ -25,7 +25,8 @@ type notice struct {
 
 // DestroyedSince returns, at most 256 at a time, the material this provider
 // has found destroyed after cursor, and the cursor to pass next: every ID an
-// Open found in a destroyed record, each once. Match an ID by its namespace,
+// Open found in a destroyed record, and every data key and chunking key a
+// destroyed master key's marking covered once it committed, each once. Match an ID by its namespace,
 // kind and ID: its fingerprint is the one the record kept, or zero for a
 // record that no longer decodes.
 //
@@ -57,9 +58,11 @@ func (p *Provider) DestroyedSince(_ context.Context, cursor uint64) ([]keys.Mate
 // listDestroyed lists in the notice, unless listed already, every destroyed
 // record of set, the records of ns an Open loaded, in material order, by the
 // fingerprint the record kept, or none for a record that no longer decodes.
-// It is the notice's one feed.
+// A record marked under a master key whose marking is under way is left for
+// the marking to list once it commits. Open and the marking are the notice's
+// only feeds.
 //
-// decision: only Open feeds the notice, so another writer's destroy, or a
+// decision: only Open and a destroyed master key's marking feed the notice, so another writer's destroy, or a
 // destroyed record Get or Current loads, is listed at the namespace's next
 // Open. The engine reseeds from the key records as it starts, so nothing is
 // lost, only late. Feed it from every load if a destroy must reach the engine
@@ -71,7 +74,7 @@ func (p *Provider) DestroyedSince(_ context.Context, cursor uint64) ([]keys.Mate
 func (p *Provider) listDestroyed(ns entity.NamespaceID, set map[slot]*entry) {
 	var found []keys.MaterialID
 	for s, e := range set {
-		if e.row.State != stateDestroyed {
+		if e.row.State != stateDestroyed || p.markedUnderway(e.row) {
 			continue
 		}
 		id := keys.MaterialID{Namespace: ns, Kind: s.kind, ID: s.id}
@@ -80,9 +83,13 @@ func (p *Provider) listDestroyed(ns entity.NamespaceID, set map[slot]*entry) {
 		}
 		found = append(found, id)
 	}
-	slices.SortFunc(found, compareMaterial)
+	p.notice.add(found)
+}
 
-	n := &p.notice
+// add lists in the notice, in material order, each of found not listed
+// already.
+func (n *notice) add(found []keys.MaterialID) {
+	slices.SortFunc(found, compareMaterial)
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	for _, id := range found {

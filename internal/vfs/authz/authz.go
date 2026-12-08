@@ -56,7 +56,12 @@ type Authz struct {
 // ACL selecting the decision, so SelectedByEntry is never emitted; emit it
 // once the chokepoint reports one.
 func (a Authz) Decide(ctx context.Context, c Caller, op vfs.Op, h, via vfs.Handle, name []byte, want vfs.Access) error {
-	err := a.Files.Authorize(ctx, c.Identity, h, via, name, want)
+	var err error
+	if openedAccess(op, want) {
+		err = a.Files.AuthorizeOpened(ctx, c.Identity, h, want)
+	} else {
+		err = a.Files.Authorize(ctx, c.Identity, h, via, name, want)
+	}
 	allowed := err == nil
 	if !allowed && !Refused(err) {
 		return err
@@ -107,4 +112,18 @@ func Refused(err error) bool {
 	var e *merrs.StoreError
 	return errors.As(err, &e) &&
 		(e.Code == merrs.ErrAccessDenied || e.Code == merrs.ErrPermissionDenied || e.Code == merrs.ErrReadOnly)
+}
+
+// openedAccess reports whether op and want are an access the client checked at
+// its open and the server cannot tie to one: a read or a write of data, or a
+// size or server-time change, all of them judged through AuthorizeOpened so a
+// later chmod or ACL change does not lose the owner's open descriptor.
+func openedAccess(op vfs.Op, want vfs.Access) bool {
+	switch op {
+	case vfs.OpRead, vfs.OpWrite:
+		return true
+	case vfs.OpSetAttr:
+		return want&entity.WriteData != 0
+	}
+	return false
 }

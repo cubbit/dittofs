@@ -16,10 +16,26 @@ import (
 // The CREATE_SESSION flag this adapter grants, and the flavours it can call a
 // client under (RFC 8881 section 18.36.1; RFC 5531 section 8.1).
 const (
+	flagPersist  = 0x00000001 // CREATE_SESSION4_FLAG_PERSIST
 	flagBackChan = 0x00000002 // CREATE_SESSION4_FLAG_CONN_BACK_CHAN
+	flagRDMA     = 0x00000004 // CREATE_SESSION4_FLAG_CONN_RDMA
+	flagKnown    = flagPersist | flagBackChan | flagRDMA
 	flavourNone  = 0
 	flavourSys   = 1
 	flavourGSS   = 6
+)
+
+// The shortest request each channel may carry: a COMPOUND or CB_COMPOUND
+// holding only SEQUENCE or CB_SEQUENCE, under an AUTH_NONE RPC header. An
+// empty tag is its length word alone, and CB_SEQUENCE adds its referring
+// call list's count. A longer credential makes a request larger, so each is a
+// floor (RFC 8881 section 18.36.3).
+const (
+	compoundPrefixLen = 4 + 4 + 4           // tag length, minor version, operation count
+	sequenceArgsLen   = 4 + 16 + 16         // SEQUENCE's code, session ID, four words
+	cbSequenceArgsLen = sequenceArgsLen + 4 // csa_referring_call_lists' count
+	minForeRequest    = wire.NoneCallLen + compoundPrefixLen + sequenceArgsLen
+	minBackRequest    = wire.NoneCallLen + compoundPrefixLen + cbSequenceArgsLen
 )
 
 // The shortest fore channel a session may be granted: the reply to a lone
@@ -104,7 +120,18 @@ func (h *Handlers) CreateSession(
 	r *core.Request,
 	a createSessionArgs,
 ) (createSessionRes, error) {
-	if a.Fore.MaxOps == 0 || a.Fore.MaxResp < minForeResponse {
+	// decision: a CREATE_SESSION with a flag bit RFC 8881 does not define is
+	// NFS4ERR_INVAL before any channel is judged.
+	if a.Flags&^flagKnown != 0 {
+		return createSessionRes{}, errInval
+	}
+
+	// A channel too small to carry the smallest request, or a fore channel
+	// too small to carry a lone SEQUENCE's reply, could never be used: the
+	// session is refused NFS4ERR_TOOSMALL rather than granted dead
+	// (RFC 8881 section 18.36.3).
+	if a.Fore.MaxOps == 0 || a.Fore.MaxResp < minForeResponse ||
+		a.Fore.MaxRequest < minForeRequest || a.Back.MaxRequest < minBackRequest {
 		return createSessionRes{}, errTooSmall
 	}
 
@@ -599,7 +626,7 @@ func (h *Handlers) attach(
 		// session ended, binds nothing and is answered the connection's
 		// end: no Connect registers a back channel the client can never be
 		// reached on, and the client's retry on a live connection binds one.
-		back = sess.Back.Bind(r.Conn, bound)
+		back = !errors.Is(sess.Back.Bind(r.Conn, bound), protocol.ErrBindClosed)
 
 		if !back {
 			return net.ErrClosed
@@ -620,6 +647,13 @@ func (h *Handlers) attach(
 	info.HeldID = sess.Client
 
 	_, _, err := h.VFS.Connect(ctx, r.Call, info, h.Callbacks(sess.Client, vfs.ProtocolNFSv4, 1))
+	if err != nil {
+		return err
+	}
 
-	return err
+	// The registration cleared the client's back channel lost, which the
+	// status its last renewal kept may still show.
+	h.Sessions.Rebound(sess)
+
+	return nil
 }

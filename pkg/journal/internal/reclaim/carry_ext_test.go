@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"sync"
 	"testing"
 	"time"
 
@@ -665,6 +666,104 @@ func TestCarrySkipsForgottenTag(t *testing.T) {
 	cr := carry.Carried[0]
 	if cr.Rec.File != fileB || cr.Rec.Tag != otherTag || cr.Rec.Seq != seqB {
 		t.Fatalf("the carried record = %+v, want the other tag's truncate of fileB at the source's own numbers", cr.Rec)
+	}
+}
+
+// TestCarryRacedDropsWalkTheFileOnce pins the walk's race guard: when a
+// settle racing the walk makes every record of the source droppable, the walk
+// carries none of them, takes each registration still live, and walks the
+// file's registry no more than the prologue and the settle's own re-test
+// did. The file keeps, in a later segment, more removals the settle does not
+// cover, so a guard that re-tested the whole file once per visited record
+// would visit every one of them for each record of the source, a pass
+// quadratic in a heavy file's records. The settle runs under the file's
+// domain, between the carry's prologue and its walk of the file, through the
+// forget mark the walk consults there: once through the tracker, whose
+// re-test takes the records before the walk reaches them, and once straight
+// through the index, which leaves every take to the walk.
+func TestCarryRacedDropsWalkTheFileOnce(t *testing.T) {
+	const (
+		// sourceRecs are the truncates in the source segment the settle
+		// makes droppable once the walk has listed them.
+		sourceRecs = 64
+		// laterRecs are the truncates of the same file in a later segment,
+		// unsettled, so every re-test of the file visits them and keeps them.
+		laterRecs = 64
+		// visitsPerRecord is how many re-tests may visit each registration:
+		// the carry's prologue and the racing settle's, one walk each.
+		visitsPerRecord = 2
+	)
+	for _, tc := range []struct {
+		name   string
+		settle func(f *copyFixture, file core.FileID, v core.Version)
+	}{
+		{"settle re-tests the file", func(f *copyFixture, file core.FileID, v core.Version) { f.tracker.MarkerSettled(file, v) }},
+		{"settle through the index alone", func(f *copyFixture, file core.FileID, v core.Version) { f.ix.Settle(file, v) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCopyFixture(t)
+			file := copyFile(5)
+			truncate := func(size int64) (reclaim.Rec, core.Version) {
+				rec, _, _, v := f.plantRemoval(t, copyTag, file, format.KindTruncate, core.ChangeTruncate,
+					core.Extent{Off: size}, core.Extent{Off: size, Len: math.MaxInt64 - size}, false)
+				return rec, v
+			}
+			var source []reclaim.Rec
+			var settleAt core.Version
+			for i := range int64(sourceRecs) {
+				rec, v := truncate(sourceRecs - i)
+				if len(source) > 0 && rec.Seg != source[0].Seg {
+					t.Fatalf("truncate %d landed in segment %d, want the source segment %d of the ones before it", i, rec.Seg, source[0].Seg)
+				}
+				source = append(source, rec)
+				settleAt = v
+			}
+			seg := source[0].Seg
+			f.sealSource(t, file)
+			f.waitSpares(t)
+			var later []reclaim.Rec
+			for range laterRecs {
+				rec, _ := truncate(1)
+				if rec.Seg == seg {
+					t.Fatalf("a later truncate landed in the sealed source segment %d, want a segment of its own", seg)
+				}
+				later = append(later, rec)
+			}
+			for i, rec := range source {
+				if f.tracker.Droppable(rec) {
+					t.Fatalf("Droppable of source truncate %d before the settle = true, want false: its marker has not settled", i)
+				}
+			}
+
+			var settled sync.Once
+			f.forgetting = func(core.ShareTag) bool {
+				settled.Do(func() { tc.settle(f, file, settleAt) })
+				return false
+			}
+			before := f.tracker.Retested()
+			carry, err := f.copier().Carry(context.Background(), seg, reclaim.Result{})
+			if err != nil {
+				t.Fatalf("Carry: %v", err)
+			}
+			visits := f.tracker.Retested() - before
+
+			if len(carry.Carried) != 0 {
+				t.Fatalf("Carry carried %d records (%+v), want none: the settle made every source truncate dead weight before the walk reached it", len(carry.Carried), carry.Carried)
+			}
+			for i, rec := range source {
+				if n := f.tracker.LivePlacementsOf(rec); n != 0 {
+					t.Fatalf("source truncate %d holds %d live registrations after the carry, want 0: its drop was taken", i, n)
+				}
+			}
+			for i, rec := range later {
+				if n := f.tracker.LivePlacementsOf(rec); n != 1 {
+					t.Fatalf("later truncate %d holds %d live registrations after the carry, want 1: the settle does not cover it", i, n)
+				}
+			}
+			if want := int64(visitsPerRecord * (sourceRecs + laterRecs)); visits > want {
+				t.Fatalf("the carry's re-tests visited %d registrations, want at most %d: the walk re-tested the file once per record it skipped", visits, want)
+			}
+		})
 	}
 }
 

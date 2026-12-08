@@ -71,7 +71,7 @@ func (p *Provider) pauseBeforeCommit(fn func()) { p.beforeCommit = fn }
 func (p *Provider) setCustody(c custody) { p.custody = c }
 
 // build is the provider of the master key `key`, named masterKeyID, over deps,
-// under an empty Config.
+// under an empty Config, checked at open as New checks it.
 func build(masterKeyID [16]byte, key []byte, deps Deps) (*Provider, error) {
 	fk, err := newFileKey(masterKeyID, key, "")
 	if err != nil {
@@ -79,6 +79,13 @@ func build(masterKeyID [16]byte, key []byte, deps Deps) (*Provider, error) {
 	}
 	p := overKeys(&keySet{cur: fk, held: map[[16]byte]*fileKey{masterKeyID: fk}}, deps)
 	p.setConfig(Config{}, key)
+	// A provider over no records, as a codec test builds, has no namespace
+	// to walk.
+	if deps.Records != nil {
+		if err := p.checkMasterKeys(context.Background(), true); err != nil {
+			return nil, err
+		}
+	}
 	return p, nil
 }
 
@@ -87,3 +94,13 @@ func (p *Provider) checkEscrow() error {
 	_, err := p.escrowed()
 	return err
 }
+
+// newWrapped is New with its custody wrapped by wrap before the check at
+// open, so a test reaches a master key's state or primary through a fault.
+func newWrapped(ctx context.Context, cfg Config, deps Deps, wrap func(custody) custody) (*Provider, error) {
+	return openProvider(ctx, cfg, deps, wrap)
+}
+
+// onWaiting makes fn run in p's Run each time its wait for the next check
+// period is set.
+func (p *Provider) onWaiting(fn func()) { p.waiting = fn }

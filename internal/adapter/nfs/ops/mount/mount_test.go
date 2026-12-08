@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"os"
 	"slices"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
+	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
 // golden reads one of the wire package's golden files, hex with # comments.
@@ -343,5 +345,38 @@ func TestExportPastTheBound(t *testing.T) {
 	got := nfsharness.Row(t, rn, tab, wire.ProgMount, procMnt, mountRequest(rn), path(t, last), adaptertest.Expect{})
 	if binary.BigEndian.Uint32(got) != wire.MNT3OK {
 		t.Errorf("MNT of %s, left out of EXPORT, answered %x, want MNT3_OK", last, got)
+	}
+}
+
+// RFC 21 section 6.3's EXPORT lists each share's client rules as its groups:
+// a subnet as its network, a single host as its address, and no rule as no
+// group, which a client reads as everyone. Catches a share whose rules refuse
+// a client listed as though everyone may mount it.
+func TestExportListsTheSharesClientRules(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	tab := Table(&Handlers{VFS: rn.Rec})
+	mountsAt(t, rn, "/clients")
+	rn.Mem.Admit(t, rn.Mem.Store.Share.ID, memory.Policy{Clients: []netip.Prefix{
+		// Stored unmasked, as an operator may write it: the group names the
+		// network it matches, never 10.51.0.7/24.
+		netip.MustParsePrefix("10.51.0.7/24"),
+		netip.MustParsePrefix("127.0.0.1/32"),
+	}})
+
+	got := nfsharness.Row(t, rn, tab, wire.ProgMount, procExport, mountRequest(rn), nil, adaptertest.Expect{})
+	var e exports
+	if n, err := e.DecodeWire(got, wire.VersMount3); err != nil || n != len(got) {
+		t.Fatalf("EXPORT's reply does not decode whole: %d of %d bytes, %v", n, len(got), err)
+	}
+	if len(e.Nodes) != 1 {
+		t.Fatalf("EXPORT listed %d entries, want 1", len(e.Nodes))
+	}
+	var names []string
+	for _, g := range e.Nodes[0].Groups {
+		names = append(names, g.Name)
+	}
+	want := []string{"10.51.0.0/24", "127.0.0.1"}
+	if !slices.Equal(names, want) {
+		t.Errorf("EXPORT's groups are %v, want %v", names, want)
 	}
 }

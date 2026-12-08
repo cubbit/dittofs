@@ -55,6 +55,11 @@ type SparesWait interface {
 	// nil there, the context's error once it is done, the core.ErrClosed of
 	// a stopped pool, and the spare refusal of a pool that settled short.
 	WaitSpares(ctx context.Context) error
+	// WaitIdle blocks until the pool writes nothing in the background — no
+	// make, recycle or conditioning in flight, which WaitSpares can answer
+	// before — and returns nil there, the core.ErrClosed of a stopped pool,
+	// and the context's error once it is done.
+	WaitIdle(ctx context.Context) error
 }
 
 // Settings are the journal's settings. A zero field takes its default; a

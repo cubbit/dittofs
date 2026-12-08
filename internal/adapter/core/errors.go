@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -138,6 +139,42 @@ func NewErrorTable(fault Status, rows ...ErrorRow) *ErrorTable {
 		panic("core: error table: no row answers ErrDecode for every operation and version")
 	}
 	return t
+}
+
+// Gap is an error an ErrorTable answers by no row, for Op (nil: with no
+// operation) at Version: Map answers it the fault status, as unmapped (§4.5).
+type Gap struct {
+	Err     error
+	Op      *Op
+	Version Version
+}
+
+// Gaps is the check a protocol's totality test runs (§7.3): each error of
+// errs that no row of t matches, with no operation at each version of none,
+// and for each operation of ops at each version the operation serves. A row
+// answering the fault status is a row: only an error no row names is a gap.
+func (t *ErrorTable) Gaps(errs []error, ops map[uint32]*Op, none Range) []Gap {
+	var gaps []Gap
+	check := func(op *Op, vs Range) {
+		for v := vs.First; v <= vs.Last; v++ {
+			for _, err := range errs {
+				if _, ok := t.row(err, op, v); !ok {
+					gaps = append(gaps, Gap{Err: err, Op: op, Version: v})
+				}
+			}
+		}
+	}
+	check(nil, none)
+	for _, code := range slices.Sorted(maps.Keys(ops)) {
+		check(ops[code], ops[code].Versions)
+	}
+	return gaps
+}
+
+// NotFailures is t's NotFailure rows, which each protocol's totality test pins
+// to the pairs its protocol RFC lists (§7.3).
+func (t *ErrorTable) NotFailures() []ErrorRow {
+	return slices.DeleteFunc(slices.Clone(t.rows), func(r ErrorRow) bool { return !r.NotFailure })
 }
 
 // mapsEverywhere reports whether a row err matches names neither Ops nor

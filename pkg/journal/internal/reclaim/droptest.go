@@ -278,19 +278,8 @@ func (t *Tracker) retest(files ...core.FileID) {
 		}
 		seen[f] = struct{}{}
 		for rec, n := range t.recs[f] {
-			for range n {
-				if !t.droppableLocked(rec) {
-					continue
-				}
-				delta, taken := t.take(rec)
-				if !taken {
-					continue
-				}
-				t.forgetTaken(rec)
-				t.markTaken(rec)
-				t.releasedSpent(rec)
-				rel = append(rel, spentRec{rec: rec, delta: delta})
-			}
+			t.retested.Add(1)
+			rel = t.takeDroppableLocked(rec, n, rel)
 		}
 	}
 	// Every taken registration leaves the registry here, under the walk's
@@ -302,6 +291,47 @@ func (t *Tracker) retest(files ...core.FileID) {
 	for _, s := range rel {
 		t.releaseCount(s.rec, s.delta)
 	}
+}
+
+// takeDroppableLocked takes up to n registrations of rec, each one the drop
+// test answers droppable when its turn comes, and appends each taken one to
+// rel for the release the caller runs once rm is let go. The caller holds rm.
+func (t *Tracker) takeDroppableLocked(rec Rec, n int, rel []spentRec) []spentRec {
+	for range n {
+		if !t.droppableLocked(rec) {
+			continue
+		}
+		delta, taken := t.take(rec)
+		if !taken {
+			continue
+		}
+		t.forgetTaken(rec)
+		t.markTaken(rec)
+		t.releasedSpent(rec)
+		rel = append(rel, spentRec{rec: rec, delta: delta})
+	}
+	return rel
+}
+
+// Drop answers whether rec's record is droppable, as Droppable does, and
+// when it is takes every registration of rec still live, exactly as a
+// re-test of its file would take them: the walk's race guard, which needs
+// the drop of the one record it visits, not a re-test of the whole file. A
+// registration an earlier event already took is not taken twice, and the
+// file's other records are left to the events that move them, each of which
+// carries its own re-test.
+func (t *Tracker) Drop(rec Rec) bool {
+	t.rm.Lock()
+	if !t.droppableLocked(rec) {
+		t.rm.Unlock()
+		return false
+	}
+	rel := t.takeDroppableLocked(rec, t.recs[rec.File][rec], nil)
+	t.rm.Unlock()
+	for _, s := range rel {
+		t.releaseCount(s.rec, s.delta)
+	}
+	return true
 }
 
 // releasedSpent counts one registration of rec a re-test's release spent

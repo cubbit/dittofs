@@ -16,6 +16,9 @@ import (
 // and the two sizes the cached reply is tested against.
 const (
 	s4RetryUncache = 10068
+	s4ReqTooBig    = 10065
+	s4OpNotInSess  = 10071
+	s4NotOnlyOp    = 10081
 
 	s4FirstLayout  = 62 // fs_layout_types, the first of the layout attributes
 	s4LastLayout   = 66 // layout_alignment
@@ -534,4 +537,54 @@ func TestEachMinorVersionServesOnlyItsOwnOperations(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An operation other than SEQUENCE, BIND_CONN_TO_SESSION, EXCHANGE_ID,
+// CREATE_SESSION or DESTROY_SESSION that begins a COMPOUND of minor version 1
+// or above is refused whole NFS4ERR_OP_NOT_IN_SESSION (RFC 8881 section
+// 18.46.3).
+func TestAnOperationOutsideASessionIsRefused(t *testing.T) {
+	n := s4Node(t)
+
+	s4Send(t, n.budgetServer, 1, s4PutRoot()).wantStatuses(t, s4OpNotInSess)
+}
+
+// A CREATE_SESSION that neither follows a SEQUENCE nor is the only operation is
+// refused whole NFS4ERR_NOT_ONLY_OP (RFC 8881 section 18.36.3).
+func TestACreateSessionBesideAnotherOperationIsRefused(t *testing.T) {
+	n := s4Node(t)
+
+	got := s4Send(t, n.budgetServer, 1, append(words(opExchangeID), args("c23", verifier2, 0, spNone())...))
+	got.wantStatuses(t, statusOK, statusOK)
+
+	eid := s4Ok[exchangeIDResOk](t, got, 0)
+	a := ask{
+		client: eid.ClientID,
+		seq:    eid.SequenceID,
+		fore:   fore(s4OneMiB, 4096, 8),
+		back:   chanArgs(4096, 4096, 0, 2, 1),
+		sec:    [][]byte{secNone()},
+	}
+
+	s4Send(t, n.budgetServer, 1,
+		append(words(opCreateSession), a.bytes()...), s4PutRoot()).
+		wantStatuses(t, s4NotOnlyOp)
+}
+
+// A request past the session's ca_maxrequestsize is refused NFS4ERR_REQ_TOO_BIG
+// on its SEQUENCE, before any member runs (RFC 8881 sections 2.10.6.4 and
+// 18.46.3).
+func TestARequestPastTheSessionsSizeIsRefused(t *testing.T) {
+	n := s4Node(t)
+	s := s4Open(t, n.budgetServer, chanArgs(512, 8192, 8192, 8, 1))
+
+	long := make([]byte, 0, 500)
+	for range 100 {
+		long = append(long, []byte("12345")...)
+	}
+
+	s4Send(t, n.budgetServer, 1,
+		seqOp(s.id, s.seq(), false), s4PutRoot(),
+		append(words(codeLookup), opaque(long)...)).
+		wantStatuses(t, s4ReqTooBig, s4ReqTooBig)
 }

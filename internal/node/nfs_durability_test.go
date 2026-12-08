@@ -3,6 +3,7 @@ package node_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"strings"
@@ -22,6 +23,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
 	"github.com/cubbit/dittofs/pkg/vfs"
+	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
 // The calls below are the scripted client's NFSv3 and NFSv4.1 requests,
@@ -884,13 +886,17 @@ func TestStableAppendsAreAnsweredWithTheStoreStalled(t *testing.T) {
 	// Each version's client appends on a goroutine of its own, the two at
 	// once; each answers the first append that failed.
 	failed := make([]error, len(cs))
+	// One backstop for the whole append phase: a per-append context would leave
+	// every call's cleanup and timer live until the test ends, growing the heap
+	// the leak check sees by more than its slack.
+	ctx := durWithin(t)
 	var wg sync.WaitGroup
 	for i, c := range cs {
 		wg.Go(func() {
 			f := &files[i]
 			for k := range appends {
 				p := pattern(fmt.Sprint(c.version(), k), appendLen)
-				st, _, err := c.write(durWithin(t), f.fh, uint64(k*appendLen), p, fileSync)
+				st, _, err := c.write(ctx, f.fh, uint64(k*appendLen), p, fileSync)
 				if err != nil || st != nfsOK {
 					failed[i] = fmt.Errorf("FILE_SYNC append %d over %s with the store stalled: %s, %v; want OK", k, c.version(), statusName(st), err)
 					return
@@ -1087,6 +1093,99 @@ func TestAQuotaIsAnsweredAtOnce(t *testing.T) {
 			if err != nil || st != q.want {
 				t.Errorf("WRITE over %s past %s: %s, %v; want %s at once", cl.name, q.scope, statusName(st), err, statusName(q.want))
 			}
+		}
+	}
+}
+
+// pastEveryDeadline is how far past the host's time the node's clock is set
+// for the full journal's refusals: the adapter's attempt deadline is 30 s on
+// the host's time, so every call the row makes within the hour has passed
+// its deadline on the clock the engine judges it by.
+const pastEveryDeadline = time.Hour
+
+// fullChunk is each WRITE's bytes into the full journal: the fill's own
+// chunk, which the journal's maximum refused.
+const fullChunk = 256 << 10
+
+// roomChunks is the room file's chunks, a segment of the fill's journal
+// (fillSettings): what its removal frees, room for every client's chunk.
+const roomChunks = (1 << 20) / fullChunk
+
+// "§11.5 full journal", the steps a node without a remote tier runs: with
+// the journal filled to its maximum and the node's clock past the call's
+// deadline, a WRITE is answered retry-later, NFS3ERR_JUKEBOX or
+// NFS4ERR_DELAY, never NOSPC, and so is the WRITE resent; once a file is
+// removed, room returns and the resent WRITE succeeds and reads back. A
+// refusal turned into no space because its deadline passed fails it.
+//
+// The node's clock starts at the host's time and is jumped past every
+// deadline for the refusals, then back for the resent WRITEs, each a new
+// attempt whose deadline lies ahead, as a client's next one does: a call past
+// its deadline is answered retry-later before the engine looks for room. A
+// jump moves the time a deadline is judged by and fires none of the node's
+// timers, so no lease or age of the node's ends an hour early.
+func TestAFullJournalIsRetryLaterPastTheDeadline(t *testing.T) {
+	n := newDurNode(t, []journal.Option{journal.WithSettings(fillSettings(fillMax + roomChunks*fullChunk))}, nodetest.StartAt(time.Now()))
+	// The journal is the fill's with a segment more, which the room file
+	// takes: its bytes are what its removal frees. The fill file then takes
+	// the journal to its maximum, which refuses the chunk at accepted.
+	room := n.file(t, "room")
+	for k := range roomChunks {
+		if err := jwrite(t, n.h, n.sh.ID, room.File.ID, int64(k*fullChunk), pattern(fmt.Sprint("room", k), fullChunk)); err != nil {
+			t.Fatalf("write the room file's chunk %d: %v", k, err)
+		}
+	}
+	fill := n.file(t, "fill")
+	accepted, err := fillToTheMaximum(t, n.h, n.sh.ID, fill.File.ID)
+	if !errors.Is(err, vfserr.ErrNoSpace) || !strings.Contains(err.Error(), "the journal limit") {
+		t.Fatalf("the fill's refusal = %v after %d bytes, want no space naming the journal's limit", err, accepted)
+	}
+	clock := n.h.Clock()
+	past := time.Since(clock.Now()) + pastEveryDeadline
+	clock.Jump(past)
+
+	// Each client writes the chunk past the fill's end, the next client the
+	// one after it, each refused as the fill's was, then resent.
+	type full struct {
+		c   dataClient
+		off uint64
+		p   []byte
+	}
+	var writes []full
+	for i, cl := range clients {
+		w := full{c: cl.dial(t, n, "full-journal"), off: uint64(accepted) + uint64(i*fullChunk), p: pattern("full-"+cl.name, fullChunk)}
+		for _, try := range []string{"WRITE", "the resent WRITE"} {
+			if st, _, err := w.c.write(durWithin(t), fill.Handle, w.off, w.p, unstable); err != nil || st != nfsJukebox {
+				t.Errorf("%s over %s into the full journal past its deadline: %s, %v; want JUKEBOX/DELAY", try, cl.name, statusName(st), err)
+			}
+		}
+		writes = append(writes, w)
+	}
+	if t.Failed() {
+		return
+	}
+
+	if _, err := n.h.Node().Service().Unlink(t.Context(), rootCall(), vfs.Target{H: n.root}, []byte("room")); err != nil {
+		t.Fatalf("remove the room file: %v", err)
+	}
+	clock.Jump(-past)
+	for _, w := range writes {
+		deadline := time.Now().Add(60 * time.Second)
+		for {
+			st, _, err := w.c.write(durWithin(t), fill.Handle, w.off, w.p, fileSync)
+			if err == nil && st == nfsOK {
+				break
+			}
+			if err != nil || st != nfsJukebox {
+				t.Fatalf("the WRITE over %s resent once the room file is removed: %s, %v; want OK, or JUKEBOX/DELAY until room returns", w.c.version(), statusName(st), err)
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the WRITE over %s was answered JUKEBOX/DELAY for 60s after the room file was removed, want room to return", w.c.version())
+			}
+			time.Sleep(time.Millisecond) // a pause between polls of the real condition
+		}
+		if st, got, err := n.v3(t).read(durWithin(t), fill.Handle, w.off, fullChunk); err != nil || st != nfsOK || !bytes.Equal(got, w.p) {
+			t.Errorf("READ of %s's WRITE once room returned: %s, %d bytes, %v; want OK and the %d bytes written", w.c.version(), statusName(st), len(got), err, len(w.p))
 		}
 	}
 }

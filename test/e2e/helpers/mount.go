@@ -23,13 +23,21 @@ import (
 // client; retry=0 makes a server that does not answer fail the mount at once.
 func MountNFS(t *testing.T, share Share, vers, sec string) (*framework.Mount, error) {
 	t.Helper()
+	port := Start(t).NFSPort
+	opts := fmt.Sprintf("vers=%s,port=%d,sec=%s,actimeo=0,retry=0", vers, port, sec)
+	if vers == "3" {
+		opts += fmt.Sprintf(",tcp,mountport=%d,nolock", port)
+	}
+	return MountNFSWith(t, share, opts)
+}
+
+// MountNFSWith mounts share as MountNFS does, with the mount options opts
+// whole, the server's port among them.
+func MountNFSWith(t *testing.T, share Share, opts string) (*framework.Mount, error) {
+	t.Helper()
 	s := Start(t)
 	if s.NFSPort == 0 {
 		t.Fatal("the server names no NFS port to mount from")
-	}
-	opts := fmt.Sprintf("vers=%s,port=%d,sec=%s,actimeo=0,retry=0", vers, s.NFSPort, sec)
-	if vers == "3" {
-		opts += fmt.Sprintf(",tcp,mountport=%d,nolock", s.NFSPort)
 	}
 	m, err := framework.MountAt(t, "nfs", s.Addr+":/"+share.Name, opts, mounter.GID)
 	if err == nil {

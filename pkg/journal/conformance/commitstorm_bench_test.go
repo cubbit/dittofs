@@ -290,6 +290,16 @@ func stormRow(b *testing.B, n, streams int, files []journal.FileID) {
 	if err := s.pool.WaitSpares(b.Context()); err != nil {
 		b.Fatalf("bench: the pool's refill behind the probes: %v", err)
 	}
+	// The probes' first writes, released together on a stream with no
+	// segment yet, each hold a spare, and the refused ones ask the pool for
+	// more: it makes and conditions a spare WaitSpares does not wait for,
+	// whose writes would land in the first timed storm. The wait is bounded
+	// because a conditioning that fails never lets the pool idle.
+	idle, cancel := context.WithTimeout(b.Context(), 30*time.Minute)
+	defer cancel()
+	if err := s.pool.WaitIdle(idle); err != nil {
+		b.Fatalf("bench: the pool's background writes behind the probes: %v", err)
+	}
 	nf := len(files)
 	bufs := make([][]byte, nf)
 	writeT := make([][]time.Duration, nf)

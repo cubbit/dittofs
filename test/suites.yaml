@@ -12,12 +12,13 @@ groups:              # `dt run GROUP` runs every suite in it
   lint: [lint-go, lint-repo, shellcheck]
   go: [unit, integration, e2e, operator]
   conformance: [pjdfstest, pynfs, wpts, smbtorture]
-  perf: [fio-verify, bench-smoke, perf-night]
+  perf: [fio-verify, bench-smoke, perf-night, nfs-night]
   journal: [journal-conformance]
   engine: [engine-conformance, engine-soak]
   vfs: [vfs-stress]
   adapters: [adapter-conformance]
   remote: [remote-service, remote-bench]
+  carver: [carver-bench]
 
 suites:
   # Lint. `job` keeps the check names the develop ruleset requires. Every command of a list
@@ -101,7 +102,7 @@ suites:
     format: go-json
     # No -coverprofile: with -race it makes some of the carver's tests many times slower.
     cmd: go test -race {args} -timeout=25m {packages}
-    packages: { patterns: [./pkg/..., ./internal/..., ./cmd/..., ./test/...] }   # dt run --changed narrows them
+    packages: { patterns: [./pkg/..., ./internal/..., ./cmd/..., ./test/..., ./bench/...] }   # dt run --changed narrows them
     args: { pr: "-short" }
     tier: pr
     options:
@@ -183,9 +184,10 @@ suites:
       remote-allocs:
         cmd: go test -timeout=5m -run=^TestAllocs ./internal/node/content/ ./pkg/remote/codec/
       # The filesystem service's payload allocation gate, which skips under -race and -short:
-      # a Write and a Read of 1 MiB allocate as many objects as of 4 KiB (RFC 17 §8).
+      # a Write and a Read of 1 MiB allocate as many objects as of 4 KiB (RFC 17 §8). And the
+      # name digest every lookup computes, which allocates nothing.
       vfs-allocs:
-        cmd: go test -timeout=5m -run=^TestAllocs ./internal/vfs/
+        cmd: go test -timeout=5m -run=^TestAllocs ./internal/vfs/ ./pkg/metadata/entity/
       # The architecture rules, the CLI reference check and the scan for environment names the
       # start refuses read the whole module, so a change anywhere can break them, and the OpenAPI
       # document check reads openapi.json, a file that is no Go package's; with no {packages},
@@ -570,19 +572,26 @@ suites:
     tier: pr
   e2e:
     format: go-json
-    cmd: go test -tags=e2e -timeout=30m ./test/e2e/...
+    # The restart rows run in options of their own: each restarts the server under kernel clients,
+    # the NFSv4 ones waiting out a grace of at least the 90 s lease, which would crowd the cell's
+    # 30 minutes.
+    cmd: go test -tags=e2e -skip Restart -timeout=30m ./test/e2e/...
     env:
       DITTOFS_E2E_REQUIRE_NLM: "1"
       DITTOFS_E2E_REQUIRE_KERBEROS: "1"
       # decision: no DITTOFS_E2E_NIGHTLY yet. The two dedup tests it turns on fail in their
       # setup, so it comes back, under nightly, with their fix or their known-failure entries.
-    needs: [linux, root, nfs-client, smb-client, nfs4-acl-tools, "service:localstack"]
+    needs: [linux, root, nfs-client, smb-client, nfs4-acl-tools, tcpdump, tshark, "service:localstack"]
     # decision: non-blocking on pull requests only, so a failure from outside the code, such as a
     # change to the machine it runs on, can't hold every merge while it's fixed; after a merge and
     # nightly it blocks, so a red e2e makes develop red and posts. Drop this after a week with no
     # e2e failure on develop.
     blocking: { pr: false }
     options:
+      # A kernel client's tar across a restart that drains the node (RFC 20 §7.5's drain, after
+      # every merge), and the recoveries of NFSv4.1 and NFSv4.0 clients holding locks across one.
+      restart-drain: { cmd: "go test -tags=e2e -run ^TestNFSRestartDrain -timeout=15m ./test/e2e/", tier: merge }
+      restart: { cmd: "go test -tags=e2e -run Restart -skip ^TestNFSRestartDrain -timeout=30m ./test/e2e/", tier: nightly }
       stress: { cmd: "go test -tags=e2e,stress -run ^TestStress -timeout=30m ./test/e2e/", tier: nightly }
       # The stress scenarios of test/stress through NFSv4.1 and NFSv3 kernel mounts, a restart
       # of the server among them, in a cell of their own. The timeout is a generous first guess,
@@ -957,6 +966,37 @@ suites:
     blocking: false
     needs: [linux, host:dedicated]
     timeout: { test: 30m, cell: 100m }
+  # RFC 20 §6.10's end-to-end benchmark over NFS on the dedicated host: DittoFS's NFS adapter
+  # against the kernel's NFS server, GETATTR and LOOKUP a second through the scripted client,
+  # fio's 1 MiB sequential throughput on NFSv3 and NFSv4.1 with nconnect 1 and 4, a 4 KiB write's
+  # p99 under load, and an untar of 40,000 files (bench/ditto/nfs_night.sh). score.py scores it
+  # as a comparison of its own, nfs-night, against its own 7-day medians, apart from perf-night's
+  # figure, whose medians it never moves. dt keeps its exit status, summary.json and slack.txt.
+  # decision: tracked, never gated (RFC 29 §4.10): a point below its median is a flag in the
+  # summary, which fails nothing; a step that fails or a night without its figure fails the
+  # cell. blocking: false is the declared intent, as journal-bench-data's.
+  # decision: after journal-bench-data in this file, so the host's night runs it after perf-night
+  # on a quiet host. A night takes 20 to 30 minutes; STOP_AFTER counts from its start, the lock's
+  # wait of at most 10 minutes included, and leaves the limit's last 5 minutes to the cleanup
+  # and the score, so a run is never killed without them.
+  # decision: it posts nothing to Slack: perf-night's channel carries one figure a night, and
+  # this one is read from dt's results until it has a calibration week behind it. Withdraw it
+  # by posting through night.sh's post when the team wants the NFS figure there.
+  nfs-night:
+    cmd: bench/ditto/nfs_night.sh
+    env: { DT_OUT: "{out}", STOP_AFTER: "2400" }
+    tier: nightly
+    blocking: false
+    needs: [linux, root, host:dedicated, knfsd, fio]
+    timeout: { test: 45m }
+    options:
+      # The calibration week's nights, three repeats each, about 1 h 20 min; STOP_AFTER leaves the
+      # limit's last 10 minutes to the cleanup and the score. bench/ditto/README.md says how the
+      # week runs.
+      calibration:
+        env: { DT_OUT: "{out}", CALIBRATION: "yes", STOP_AFTER: "6000" }
+        tier: manual
+        timeout: { test: 110m }
   # RFC 17 §8's benchmarks of the filesystem service, over the service as the node composes it
   # (Badger on disk, the real journal, the wall clock) on DITTOFS_BENCH_DIR: per operation, each
   # through the service and, where one exists, the store's or the engine's own call, so
@@ -1015,6 +1055,34 @@ suites:
         # 40-minute go test timeout and the 45-minute test timeout. The cell adds that test's 45
         # minutes to the 50 the other groups had. Size it from dt history once the host has run it.
         timeout: { test: 45m, cell: 95m }
+  # RFC 2 §9.1's K1 to K3, the carver's speed measures, nightly on the dedicated host:
+  # test/carver/bench.sh's speed group writes {out}/speed.txt and the box in {out}/meta.txt, and
+  # the ratio checker reads the same file dt's go-bench reader records, so the gate and the
+  # series cannot disagree. Its targets, and what a ratio cannot see, are at its constants.
+  # One test, speed, because the reader reads one file per named test. GOMAXPROCS 1 matches
+  # bench.sh's -cpu=1, so the reader looks for no -N suffix on the names. needs host:dedicated:
+  # one fixed box carries the series, placed and run by the host's own nightly as
+  # journal-bench-data is, whose comment says why tests.yml's plan select names neither. The run
+  # is about 13 minutes (computed, not measured); the cell's limit adds the checker's go run.
+  # decision: non-blocking: the cell reports the ratios and fails on a missed one, but does not
+  # block the host's night until RFC 2 §10.5's K1 and K2 targets are settled from the reference
+  # box's runs; the boundary search measures under BLAKE3's rate where K1 asks ten times it.
+  # It turns blocking once they are.
+  # decision: format exit, as journal-bench-data's: go test sends no pass event for a passing
+  # benchmark, which a go-json cell grades as failed.
+  # decision: no known: file. A missed ratio is a finding against RFC 2, never a listed failure.
+  carver-bench:
+    cmd:
+      - test/carver/bench.sh {test} {out}
+      - go run ./pkg/carver/internal/carvetest/ratios {out}/speed.txt
+    tests: [speed]
+    env: { GOMAXPROCS: "1" }
+    format: exit
+    metrics: go-bench
+    tier: nightly
+    blocking: false
+    needs: [linux, host:dedicated]
+    timeout: { test: 30m, cell: 40m }
   # The system scenarios: a real server in a container, real clients, faults injected.
   # setup.sh takes a scenario by its file name, in its own directory. A run through dt is reported
   # by dt, and never posts to the scenarios' Slack channel.

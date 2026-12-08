@@ -38,10 +38,24 @@ type fields struct {
 	seqOK                          bool   // a COMPOUND of minor 1 or above opening with SEQUENCE
 	ops                            uint32 // a COMPOUND's operation count
 	opsOK                          bool   // the count, read whole
+	firstOp                        uint32 // the code of the COMPOUND's first operation
+	firstOpOK                      bool   // the first operation code, read whole
 }
 
 // OpSequence is SEQUENCE's operation code (RFC 8881 section 18.46).
 const OpSequence uint32 = 53
+
+// The operation codes that may be the first of a COMPOUND of minor version 1
+// or above without a SEQUENCE before them (RFC 8881 section 18.46.3), with
+// DESTROY_CLIENTID, which section 18.50.3 lets begin a COMPOUND alone.
+const (
+	OpBindConnToSession uint32 = 41
+	OpExchangeID        uint32 = 42
+	OpCreateSession     uint32 = 43
+	OpDestroySession    uint32 = 44
+	OpDestroyClientID   uint32 = 57
+	OpIllegal           uint32 = 10044
+)
 
 // SessionIDLen is NFS4_SESSIONID_SIZE, a sessionid4's bytes, and
 // sequenceWords SEQUENCE4args' words after it: sa_sequenceid, sa_slotid,
@@ -146,6 +160,9 @@ func walk(c []byte) (fields, error) {
 		}
 		f.minorOK = true
 		f.ops, f.opsOK = peekOps(r)
+		if f.opsOK && f.ops > 0 {
+			f.firstOp, f.firstOpOK = peekFirst(r)
+		}
 		f.seq, f.seqOK = readSequence(&r, f.minor)
 	}
 	return f, nil
@@ -154,6 +171,13 @@ func walk(c []byte) (fields, error) {
 // peekOps reads the operation count that follows a COMPOUND's minor version,
 // without moving r.
 func peekOps(r reader) (n uint32, ok bool) {
+	return r.u32()
+}
+
+// peekFirst reads the operation code after a COMPOUND's operation count,
+// without moving r.
+func peekFirst(r reader) (op uint32, ok bool) {
+	r.off += countLen
 	return r.u32()
 }
 
@@ -317,6 +341,14 @@ func (c Call) Sequence() (s Sequence, ok bool) {
 func (c Call) Ops() (n uint32, ok bool) {
 	f, _ := c.fields()
 	return f.ops, f.opsOK
+}
+
+// FirstOp is the code of a COMPOUND's first operation; ok is false for any
+// other call, for one whose arguments RPCSEC_GSS protects, for one naming no
+// operation, and for one cut before the code.
+func (c Call) FirstOp() (op uint32, ok bool) {
+	f, _ := c.fields()
+	return f.firstOp, f.firstOpOK
 }
 
 // reader reads the record's big-endian fields, refusing each that does not lie

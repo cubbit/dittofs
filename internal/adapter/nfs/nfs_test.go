@@ -19,6 +19,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/adapter"
 	"github.com/cubbit/dittofs/pkg/adapter/settings"
 	"github.com/cubbit/dittofs/pkg/metrics"
@@ -335,9 +336,75 @@ func TestStartBindsOneTCPPortForEveryProgram(t *testing.T) {
 // never read, so one cut short is not NFS4ERR_BADXDR, and a COMPOUND whose
 // own arguments do not decode GARBAGE_ARGS. A call a row serves counts no
 // refusal of core's, but records under its label.
+
+// sessionAsker sends hand-written COMPOUNDs of a minor version with sessions
+// over one confirmed session on c, as a client does, taking the session's next
+// sequence ID each time.
+type sessionAsker struct {
+	t    *testing.T
+	c    net.Conn
+	sess []byte
+	seq  uint32
+}
+
+func newSessionAsker(t *testing.T, c net.Conn) *sessionAsker {
+	t.Helper()
+
+	rep := ask(t, c, call(
+		0xE1D, progNFS, 4, 1, none,
+		append(words(0, 1, 1, opExchangeID), golden(t, "rfc-nfs4-exchange-id-args")...)...,
+	))
+	if len(rep) < rpcHead+replyClientID+8 {
+		t.Fatalf("EXCHANGE_ID answered %x, too short for a client ID", rep)
+	}
+
+	cl := binary.BigEndian.Uint64(rep[rpcHead+replyClientID:])
+	seq := binary.BigEndian.Uint32(rep[rpcHead+replySeqID:])
+
+	cs := createSessionCall(plainUID, cl, seq)
+	rep = ask(t, c, call(0xE1E, progNFS, 4, 1, none, cs.Args...))
+	if len(rep) < rpcHead+replySession+sessionIDLen {
+		t.Fatalf("CREATE_SESSION answered %x, too short for a session ID", rep)
+	}
+
+	return &sessionAsker{
+		t:    t,
+		c:    c,
+		sess: rep[rpcHead+replySession : rpcHead+replySession+sessionIDLen],
+		seq:  1,
+	}
+}
+
+// ask sends body: a COMPOUND of minor version 1 or 2 whose first operation the
+// route refuses without a SEQUENCE goes behind one, its reply answered as if
+// its operations were sent alone; any other call is sent as it is.
+func (s *sessionAsker) ask(body []byte) []byte {
+	s.t.Helper()
+
+	head, minor, opsN, ops, ok := compoundWithoutSequence(body)
+	if !ok {
+		return ask(s.t, s.c, body)
+	}
+
+	args := append(append([]byte(nil), head...), words(minor, 1+opsN, opSequence)...)
+	args = append(args, s.sess...)
+	args = append(args, words(s.seq, 0, 0, 0)...)
+	args = append(args, ops...)
+	s.seq++
+
+	return withoutSequence(s.t, ask(s.t, s.c, call(binary.BigEndian.Uint32(body), progNFS, 4, 1, none, args...)))
+}
+
 func TestEachRefusalIsAnswered(t *testing.T) {
 	d := leakChecked(t)
 	c := dial(t, serve(t, d, nfsSettings(allVersions)))
+
+	// The hand-written COMPOUNDs of minor version 1 and 2 are sent inside a
+	// session, as a real client sends them; the session's own calls are the
+	// service's own and are taken out of the record the rows are judged by.
+	sa := newSessionAsker(t, c)
+	d.VFS.(*memory.Service).Reset()
+
 	sys := append(words(0), opaque(nil)...) // stamp, machine name
 	sys = append(sys, words(0, 0, 17)...)   // uid, gid, 17 groups, one past RFC 5531's 16
 	sys = append(sys, make([]byte, 17*4)...)
@@ -505,7 +572,7 @@ func TestEachRefusalIsAnswered(t *testing.T) {
 		other := map[string]string{"nfs3": "nfs4", "nfs4": "nfs3"}[tc.label]
 		before, otherBefore := recorded(t, d.Metrics, "adapter_refusals_total", tc.label), recorded(t, d.Metrics, "adapter_refusals_total", other)
 		stagesBefore := recorded(t, d.Metrics, "adapter_wire_seconds", tc.label)
-		if got := ask(t, c, tc.call); !bytes.Equal(got, tc.want) {
+		if got := sa.ask(tc.call); !bytes.Equal(got, tc.want) {
 			t.Errorf("%s: answered %x, want %x", tc.name, got, tc.want)
 		}
 		want := 1.0
@@ -521,17 +588,21 @@ func TestEachRefusalIsAnswered(t *testing.T) {
 		if got := recorded(t, d.Metrics, "adapter_refusals_total", other) - otherBefore; got != 0 {
 			t.Errorf("%s: %v refusals under %s, want none", tc.name, got, other)
 		}
-		// vfstest's Mutations record: no case reaches the service. No row's
-		// handler holds the service today, so this cannot fail for a row as
-		// written; it fails the day one is given the service and calls it.
-		if ops := d.VFS.(*memory.Service).Ops(); len(ops) != 0 {
-			t.Errorf("%s: the service saw %v, want no call", tc.name, ops)
+		// vfstest's Mutations record: no case reaches the service, the
+		// session's own lease renewal aside. No row's handler holds the
+		// service today, so this cannot fail for a row as written; it fails
+		// the day one is given the service and calls it.
+		for _, op := range d.VFS.(*memory.Service).Ops() {
+			if op != vfs.OpRenew {
+				t.Errorf("%s: the service saw %v, want no call", tc.name, d.VFS.(*memory.Service).Ops())
+			}
 		}
 	}
 }
 
-// A record in fragments is read whole up to RFC 21 section 2.3's 64 fragments
-// and 1 MiB and 4 KiB together, and answered; past either, the connection
+// A record in fragments is read whole up to the server's fragment cap
+// (wire.MaxFragments) and RFC 21 section 2.3's 1 MiB and 4 KiB together, and
+// answered; past either, the connection
 // closes with nothing answered (RFC 20 section 4.7's Framer).
 func TestFragmentsUpToTheCaps(t *testing.T) {
 	d := leakChecked(t)
@@ -548,8 +619,8 @@ func TestFragmentsUpToTheCaps(t *testing.T) {
 		answer bool
 	}{
 		{"a call in 2 fragments", fragments(refusal, 2), true},
-		{"a call in 64 fragments", fragments(refusal, 64), true},
-		{"a call in 65 fragments", fragments(refusal, 65), false},
+		{"a call in the cap's fragments", fragments(refusal, wire.MaxFragments), true},
+		{"a call in one fragment past the cap", fragments(refusal, wire.MaxFragments+1), false},
 		{"a call of the cap in 2 fragments", fragments(padded(maxRecord), 2), true},
 		// The second fragment's body is not sent: the reader closes at its mark.
 		{"a call a byte past the cap in 2 fragments", fragments(padded(maxRecord+1), 2)[:4+(maxRecord+1)/2+4], false},

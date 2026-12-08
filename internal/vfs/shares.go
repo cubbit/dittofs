@@ -82,6 +82,7 @@ func shareInfo(sh entity.Share, p entity.ExportPolicy) vfs.ShareInfo {
 		Path:    sh.Path,
 		Flavors: flavors(p),
 		Hidden:  p.SMB&entity.SMBHidden != 0 || entity.HiddenShareName(sh.Name),
+		Clients: p.Clients,
 		SMB:     p.SMB &^ entity.SMBHidden,
 	}
 }

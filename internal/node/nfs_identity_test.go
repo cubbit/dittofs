@@ -9,12 +9,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
 	"github.com/cubbit/dittofs/internal/node"
 	"github.com/cubbit/dittofs/internal/node/nodetest"
 	"github.com/cubbit/dittofs/pkg/identity/identitytest"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/secrets"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -57,6 +60,13 @@ func newIDNode(t *testing.T, seed func(d *identitytest.Directory)) *idNode {
 // row that faults the store replaces InMemory with Faults.
 func newIDNodeWith(t *testing.T, seed func(d *identitytest.Directory), opts ...nodetest.Option) *idNode {
 	t.Helper()
+	return newIDNodeKeytab(t, seed, nil, opts...)
+}
+
+// newIDNodeKeytab is newIDNodeWith holding keytab, when not nil, as
+// identity.keytab from before the node starts.
+func newIDNodeKeytab(t *testing.T, seed func(d *identitytest.Directory), keytab []byte, opts ...nodetest.Option) *idNode {
+	t.Helper()
 	adaptertest.CheckLeaks(t, nil)
 	d := identitytest.NewDirectory("DC=corp,DC=example")
 	if seed != nil {
@@ -64,7 +74,13 @@ func newIDNodeWith(t *testing.T, seed func(d *identitytest.Directory), opts ...n
 	}
 	h := nodetest.New(t, append(opts, nodetest.WithNew(node.NewWithDirectory(d.Dial, nil)))...)
 	p := sealer(t, h)
-	putSettings(t, h, adapterRows("adapters.nfs", true, 0))
+	rows := adapterRows("adapters.nfs", true, 0)
+	if keytab != nil {
+		ref := entity.SecretRef(uuid.New())
+		seal(t, h, p, secrets.Protocol, entity.SecretKeytab, entity.SecretOwner{Scope: installationScope, Key: "identity.keytab"}, ref, keytab)
+		rows["identity.keytab"] = refJSON(ref)
+	}
+	putSettings(t, h, rows)
 	configure(t, h, storeA)
 	sh := createShare(t, h, "ids", storeA)
 	if _, err := h.Store().ControlPlane().SetGrant(t.Context(), entity.ShareGrant{Share: sh.ID, Principal: entity.Everyone, Access: entity.AccessReadWrite}, 0); err != nil {

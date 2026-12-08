@@ -94,44 +94,13 @@ func newV4SessionFrom(t *testing.T, n *idNode, minor uint32, owner string, from 
 	t.Helper()
 	c := n.dialFrom(t, from)
 
-	var w nfswire.Writer
-	w.Uint32(op4ExchangeID)
-	w.Fixed([]byte("t16ident"))
-	w.String(owner)
-	w.Uint32(0) // flags
-	w.Uint32(0) // SP4_NONE
-	w.Uint32(0) // no implementation ID
-	st, r := result4(t, replyOf(t, sendRPC(t, c, v4Call(minor, cred, w.Bytes())), "EXCHANGE_ID"), "EXCHANGE_ID")
+	st, r := result4(t, replyOf(t, sendRPC(t, c, v4Call(minor, cred, exchangeID4(owner, sp4None))), "EXCHANGE_ID"), "EXCHANGE_ID")
 	if st != nfsOK {
 		t.Fatalf("EXCHANGE_ID of %s: status %d, want NFS4_OK", owner, st)
 	}
 	clientID := u64(t, r, "EXCHANGE_ID's client ID")
 	csSeq := u32(t, r, "EXCHANGE_ID's sequence ID")
-
-	w = nfswire.Writer{}
-	w.Uint32(op4CreateSess)
-	w.Uint64(clientID)
-	w.Uint32(csSeq)
-	w.Uint32(0) // no flags
-	for _, ch := range [][5]uint32{
-		{foreMaxMessage, foreMaxMessage, foreMaxCached, foreMaxOps, 1},
-		{backMaxMessage, backMaxMessage, 0, backMaxOps, backSlots},
-	} {
-		w.Uint32(0) // ca_headerpadsize
-		for _, v := range ch {
-			w.Uint32(v)
-		}
-		w.Uint32(0) // ca_rdma_ird: none
-	}
-	w.Uint32(cbProgram)
-	w.Uint32(1) // one security parameter
-	w.Uint32(authSys)
-	w.Uint32(0) // stamp
-	w.String("")
-	w.Uint32(0) // uid
-	w.Uint32(0) // gid
-	w.Uint32(0) // no other gids
-	st, r = result4(t, replyOf(t, sendRPC(t, c, v4Call(minor, cred, w.Bytes())), "CREATE_SESSION"), "CREATE_SESSION")
+	st, r = result4(t, replyOf(t, sendRPC(t, c, v4Call(minor, cred, createSession4(clientID, csSeq))), "CREATE_SESSION"), "CREATE_SESSION")
 	if st != nfsOK {
 		t.Fatalf("CREATE_SESSION: status %d, want NFS4_OK", st)
 	}
@@ -152,6 +121,76 @@ func newV4SessionFrom(t *testing.T, n *idNode, minor uint32, owner string, from 
 		t.Fatalf("RECLAIM_COMPLETE: status %d, want NFS4_OK", st)
 	}
 	return s
+}
+
+// The state protections EXCHANGE_ID asks for (RFC 8881 section 18.35.1),
+// and the operations beyond those the other rows name that an SP4_MACH_CRED
+// client lists.
+const (
+	sp4None            = 0 // SP4_NONE
+	sp4MachCred        = 1 // SP4_MACH_CRED
+	op4BindConn        = 41
+	op4DestroySess     = 44
+	op4DestroyClientID = 57
+)
+
+// machEnforced are the operations RFC 8881 section 18.35.3 has an
+// SP4_MACH_CRED client list in spo_must_enforce.
+var machEnforced = []int{op4BindConn, op4ExchangeID, op4CreateSess, op4DestroySess, op4DestroyClientID}
+
+// exchangeID4 is EXCHANGE_ID4args of owner with no flags and no
+// implementation ID, asking the state protection how: under SP4_MACH_CRED
+// the operations machEnforced must be enforced and none merely allowed.
+func exchangeID4(owner string, how uint32) []byte {
+	var w nfswire.Writer
+	w.Uint32(op4ExchangeID)
+	w.Fixed([]byte("t16ident"))
+	w.String(owner)
+	w.Uint32(0) // flags
+	w.Uint32(how)
+	if how == sp4MachCred {
+		var words [op4DestroyClientID/bitmapBits + 1]uint32
+		for _, op := range machEnforced {
+			words[op/bitmapBits] |= 1 << (op % bitmapBits)
+		}
+		w.Uint32(uint32(len(words)))
+		for _, x := range words {
+			w.Uint32(x)
+		}
+		w.Uint32(0) // spo_must_allow: none
+	}
+	w.Uint32(0) // no implementation ID
+	return w.Bytes()
+}
+
+// createSession4 is CREATE_SESSION4args confirming clientID at sequence
+// seq: no flags, one fore-channel slot, and one AUTH_SYS root callback
+// security parameter.
+func createSession4(clientID uint64, seq uint32) []byte {
+	var w nfswire.Writer
+	w.Uint32(op4CreateSess)
+	w.Uint64(clientID)
+	w.Uint32(seq)
+	w.Uint32(0) // no flags
+	for _, ch := range [][5]uint32{
+		{foreMaxMessage, foreMaxMessage, foreMaxCached, foreMaxOps, 1},
+		{backMaxMessage, backMaxMessage, 0, backMaxOps, backSlots},
+	} {
+		w.Uint32(0) // ca_headerpadsize
+		for _, v := range ch {
+			w.Uint32(v)
+		}
+		w.Uint32(0) // ca_rdma_ird: none
+	}
+	w.Uint32(cbProgram)
+	w.Uint32(1) // one security parameter
+	w.Uint32(authSys)
+	w.Uint32(0) // stamp
+	w.String("")
+	w.Uint32(0) // uid
+	w.Uint32(0) // gid
+	w.Uint32(0) // no other gids
+	return w.Bytes()
 }
 
 // sequence is SEQUENCE4args for this session's one slot at its next sequence

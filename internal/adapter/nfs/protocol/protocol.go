@@ -14,7 +14,8 @@ import (
 
 // framer is RFC 5531 section 11's record marking: a record comes in fragments,
 // each after a mark giving its length and whether it ends the record, at most
-// RFC 21 section 2.3's 64 fragments and 1 MiB and 4 KiB together.
+// RFC 21 section 2.3's 1 MiB and 4 KiB together, in as many fragments as that
+// cap has XDR units.
 type framer struct{}
 
 func (framer) HeaderLen() int                         { return wire.RecordMarkLen }
@@ -189,17 +190,25 @@ func (p *Protocol) NewConn(c *core.Conn) core.Stages {
 	}
 
 	if s.bound != nil && p.reg != nil {
-		st.OnClose = func(context.Context) {
+		st.OnClose = func(ctx context.Context) {
 			// The close unbinds the back channels after the list is closed,
 			// each keeping its outstanding calls held for its next bind
 			// (RFC 8881 section 2.10.6.2), so a bind racing the close either fails
 			// on the closed list or lands before the channels are unbound.
 			// Each unbinding holds its client's back-channel lock, as a bind
-			// does, so the client's next bind waits for it to complete.
+			// does, so the client's next bind waits for it to complete, the
+			// mark of a client left with no back channel included.
+			//
+			// decision: the adapter's own stop marks no back channel down,
+			// though its closes leave every client with none: the clients
+			// bind again on the node's return, and a mark per client would
+			// hold the stop on the service. Overturned if a stopped node's
+			// clients are seen offered delegations by another node before
+			// they bind again.
 			p.reg.Unbound(s.bound)
 
 			for _, ch := range s.bound.unboundBacks() {
-				ch.Unbind(s.conn)
+				p.reg.UnbindBack(ctx, ch, s.conn)
 			}
 		}
 	}

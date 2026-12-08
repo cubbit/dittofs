@@ -29,6 +29,9 @@ outputs:
   cache-hit:
     description: true when an entry with the key was restored, so nothing needs saving.
     value: ${{ steps.restore.outputs.cache-hit }}
+  go-version:
+    description: The Go release installed, for a cache of what it builds.
+    value: ${{ steps.go.outputs.go-version }}
 
 runs:
   using: composite

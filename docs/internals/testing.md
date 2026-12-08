@@ -109,6 +109,7 @@ To see what CI will run for your branch, `test/harness/bin/dt plan --tier pr --b
 | `integration` | `-tags=integration` tests against real services | pr | Docker with KMIP and LocalStack up; `integration/portmap` needs a Linux host with rpcbind |
 | `remote-service` | the remote tier's rows against one production S3 service, in disposable namespaces of a bucket the runner names, and a fresh bucket for each row that sets a bucket setting; it greps its output for the credentials, raw and URL-encoded, and a signature before printing it, and deletes a file the grep hits. To check the grep, run it once with `DITTOFS_TEST_S3_PLANT=dittofs-remote-service-canary-6b1f0c2e`, the string a passing row logs: every row passes and the cell fails on the grep alone, naming `remote-service.txt` | manual | Docker with LocalStack up, and the six `DITTOFS_TEST_S3_*` variables naming the service: `_SERVICE`, `_ENDPOINT`, `_REGION`, `_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY`, `_BUCKET`. The credential must create and delete buckets, list them and read their location, set versioning, lifecycle, intelligent-tiering and default encryption on them, and list and delete object versions; the runner's bucket holds no object-lock retention, which would keep the swept versions |
 | `remote-bench` | RFC 4 §7.5's benchmarks of the remote tier, each beside its raw SDK call: the codec's encode and decode beside the plaintext hash, and its put with and without a measuring pass; the put at 1 to 16 workers; ranged gets of 4 KiB to 1 MiB with p50 and p99, and the whole-block get; the health probe; the listing of 100,000 blocks; and the steady-load row with its planted twin. One test per group (`codec`, `put`, `get`, `list`, `steady`), its figures in dt history; it fails on a count (a ranged get sending a second request, a listing holding a second page, the steady-load bound broken, its twin not breaking it), on an op that errs, since the client does not retry, and on a group any of whose benchmarks skipped, never on a throughput or latency figure. With the `DITTOFS_TEST_S3_*` variables it runs against that service and greps each group's output for the credentials before printing it | merge | Docker with LocalStack up |
+| `carver-bench` | RFC 2 §9.1's K1 to K3, the boundary search and a whole `Cut` at every `Target`, each beside BLAKE3 alone over the same bytes, ten passes into one file with the box beside it; the ratio checker fails the cell on a ratio below its RFC 2 §10.5 target, a missing sub-benchmark or an allocation. Non-blocking until those targets are settled from the reference box | nightly | the dedicated host |
 | `operator` | the Kubernetes operator: `make test`, `make lint`, manifests, kustomize | pr | any machine with `make` and `kubectl` |
 | `e2e` | `-tags=e2e` tests through real kernel NFS and SMB mounts, as root | merge | Linux, or dtc |
 | `pjdfstest` | POSIX semantics over an NFS mount, on NFSv3, v4 and v4.1 | pr | Linux, or dtc |
@@ -122,6 +123,7 @@ To see what CI will run for your branch, `test/harness/bin/dt plan --tier pr --b
 | `bench-smoke` | a short run of the benchmark tool, non-blocking | pr | any machine with `fio` |
 | `system` | whole-system scenarios: DittoFS in a container, real clients, injected faults | merge | the dedicated host |
 | `perf-night` | the nightly performance run | nightly | the dedicated host |
+| `nfs-night` | the NFS end-to-end benchmark against the kernel's NFS server: small operations, throughput, latency under load and an untar, non-blocking | nightly | the dedicated host |
 
 `dt list` prints the same registry with each suite's format, needs, and a HERE column that says
 whether this machine can run it, or why not.
@@ -155,7 +157,7 @@ the cell doesn't run.
 
 ### On Linux
 
-Everything but `system` and `perf-night` can run on the host. Suites that mount need root through
+Everything but `system`, `perf-night` and `nfs-night` can run on the host. Suites that mount need root through
 passwordless `sudo` (dt calls `sudo -n`), plus the client packages `dt doctor` names: the NFS
 client, `cifs-utils`, `smbclient`, `nfs4-acl-tools`, and a running `rpcbind` for
 `integration/portmap`, `cthon04` and `nfstest`. On the host, dt takes pjdfstest, pynfs, cthon04 and
@@ -657,7 +659,7 @@ whole registry when it loads, so a mistake fails fast with exit 3. The fields:
 | `format` | How results come back: `exit`, `go-json`, `junit`, `tap`, `subunit`, `trx` or `nfstest` |
 | `tier` | `pr`, `merge`, `nightly` or `manual` (default `merge`) |
 | `blocking` | Whether a failure blocks, overall or per tier (default true) |
-| `needs` | What the machine must give: `linux`, `macos`, `windows`, `root`, `docker`, `podman`, `rpcbind`, `knfsd`, `nfs-client`, `smb-client`, `smbclient`, `nfs4-acl-tools`, `kerberos`, `dm-flakey`, `fio`, `gss-client`, `host:dedicated`, `disk:N`, `port:N`, `service:NAME` |
+| `needs` | What the machine must give: `linux`, `macos`, `windows`, `root`, `docker`, `podman`, `rpcbind`, `knfsd`, `nfs-client`, `smb-client`, `smbclient`, `nfs4-acl-tools`, `kerberos`, `dm-flakey`, `fio`, `gss-client`, `tcpdump`, `tshark`, `host:dedicated`, `disk:N`, `port:N`, `service:NAME` |
 | `needs_by_test` | Extra needs for the tests a glob matches, which then get a cell of their own |
 | `fixture` | What dt starts: `server` (dfs or knfsd), `profile`, `nfs`, `smb`, `shares`, `users`, `kerberos`, `clients`, `reset: each` and more |
 | `image`, `volumes`, `templates` | A container image to run the command in, its mounts, and config templates rendered into `{out}/config` |
@@ -713,8 +715,8 @@ test/harness/bin/dt run integration --ad-dc       # against a domain controller,
 The stores are Badger, and FoundationDB for a cluster: add no new Postgres test. The suite runs
 with `-p 1`, one package at a time.
 
-**E2E.** It needs Linux, root, the kernel NFS and SMB clients, `nfs4-acl-tools` and Localstack. On a
-Mac, `dt run e2e` goes to dtc once Localstack is up.
+**E2E.** It needs Linux, root, the kernel NFS and SMB clients, `nfs4-acl-tools`, `tcpdump`, `tshark`
+and Localstack. On a Mac, `dt run e2e` goes to dtc once Localstack is up.
 
 ```bash
 test/harness/bin/dt services up localstack
@@ -723,7 +725,13 @@ test/harness/bin/dt run e2e TestNFSv4BasicOperations
 test/harness/bin/dt run e2e --kerberos                       # Kerberos over NFS and SMB
 test/harness/bin/dt run e2e --cross-protocol                 # NFS and SMB on the same files
 test/harness/bin/dt run e2e --stress                         # nightly
+test/harness/bin/dt run e2e --restart-drain                  # tar across a drained restart
+test/harness/bin/dt run e2e --restart                        # nightly: NFSv4 recoveries
 ```
+
+The tests whose names hold `Restart` restart the server under kernel clients, the NFSv4 ones waiting
+out its grace, at least the 90 s lease, so the plain cell skips them and its `restart-drain` and
+`restart` options run them.
 
 The plain `e2e` cell runs after a merge and blocks there. Its `kerberos` and `cross-protocol`
 options run on pull requests that touch their files, without blocking. The suite sets
@@ -901,6 +909,13 @@ Performance is tracked, not gated: hosted runners are too noisy for a threshold.
 - **`fio-verify`:** fio jobs over an NFS 4.1 mount (`fio-verify/smb` over SMB) with data
   verification, so a verify error fails the test. Nightly.
 - **`perf-night`:** the full nightly performance run on the dedicated host.
+- **`nfs-night`:** RFC 20 §6.10's end-to-end benchmark over NFS on the dedicated host, DittoFS
+  against the kernel's NFS server: GETATTR and LOOKUP a second through the scripted client
+  (`bench/ditto/nfsops`), fio's 1 MiB sequential throughput on NFSv3 and NFSv4.1 with `nconnect`
+  1 and 4, a 4 KiB write's p99 under load, and an untar of 40,000 files, scored apart from
+  `perf-night`'s figure against its own 7-day medians. Nightly, non-blocking; a flag fails nothing.
+  Its `calibration` option, manual, runs the nights of the calibration week its noise band is
+  built from; `bench/ditto/README.md` says how.
 - **Go benchmarks:** `go test -bench=. -benchmem -run=^$ ./pkg/engine/`, and the `manual`
   suites `engine-bench`, `vfs-bench`, `reconcile-bench` and `version-limit-probe-bench`.
 
@@ -1291,6 +1306,7 @@ Flags:
       --ad-dc[=true|false]                        run the suite's ad-dc option
       --adapter-allocs[=true|false]               run the suite's adapter-allocs option
       --base string                               compare the branch with REF wherever a command uses {base}, instead of the base dt finds: origin/develop, or in CI the event's
+      --calibration[=true|false]                  run the suite's calibration option
       --carver-allocs[=true|false]                run the suite's carver-allocs option
       --carver-rows[=true|false]                  run the suite's carver-rows option
       --changed[=true|false]                      where a suite's packages gives patterns, test only the packages with a change committed since the base: every one without a base, when go.mod, go.sum or go.work changed, or when a changed file outside .planning is in no package
@@ -1317,6 +1333,8 @@ Flags:
       --place string                              run the cells of the tier that dt plan gives place P, as the dedicated host does; that place's host need is met
       --portmap[=true|false]                      run the suite's portmap option
       --remote-allocs[=true|false]                run the suite's remote-allocs option
+      --restart[=true|false]                      run the suite's restart option
+      --restart-drain[=true|false]                run the suite's restart-drain option
       --results string                            where results go, relative to the checkout's root (default test/harness/results)
       --retry int                                 run each test that failed new again, up to N times: a pass on a retry is flaky
       --s3-allocs[=true|false]                    run the suite's s3-allocs option

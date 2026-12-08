@@ -3,6 +3,7 @@ package protocol
 import (
 	"fmt"
 	"io"
+	"log/slog"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -29,7 +30,8 @@ const pendingCost int64 = 1 << 10
 // together name one proposal: the NFSv4.0 confirm compares its verifier with
 // it, and a confirm's Drop of its proposal checks it, so a later proposal under
 // the same client ID is kept. An NFSv4.1 confirm is checked through the
-// record's stored sequence ID, which Confirm's low 32 bits made.
+// record's stored sequence ID, which EXCHANGE_ID wrote one below the first
+// csa_sequence it answered.
 type Pending struct {
 	Proposal vfs.Proposal // handed to Connect only
 	Minor    uint32
@@ -69,12 +71,22 @@ type Sessions struct {
 	limits   map[vfs.ClientID]*limiter
 	refs     atomic.Uint64
 	closed   bool // Close ran: Propose and Create hold and charge nothing
+
+	// down is told a client lost its last back channel here, nil for none;
+	// log gets its refusals. stopping is set by the adapter's stop, whose
+	// closes mark nothing.
+	down     vfs.Service
+	log      *slog.Logger
+	stopping atomic.Bool
+
+	sweeps *sweeper // the sweep Run started, nil before
 }
 
 // NewSessions builds an empty pending table, charging every entry to b's
-// connection-state budget and drawing its confirms from rnd.
-func NewSessions(b *resources.Budgets, clk Clock, rnd io.Reader) *Sessions {
-	return &Sessions{
+// connection-state budget and drawing its confirms from rnd, with each of
+// opts applied.
+func NewSessions(b *resources.Budgets, clk Clock, rnd io.Reader, opts ...SessionsOption) *Sessions {
+	s := &Sessions{
 		table:    make(map[vfs.ClientID]*pendingEntry),
 		byName:   make(map[string]vfs.ClientID),
 		budget:   b.Connection,
@@ -84,6 +96,12 @@ func NewSessions(b *resources.Budgets, clk Clock, rnd io.Reader) *Sessions {
 		byClient: make(map[vfs.ClientID][]*Session),
 		limits:   make(map[vfs.ClientID]*limiter),
 	}
+
+	for _, o := range opts {
+		o(s)
+	}
+
+	return s
 }
 
 // NewConfirm draws the adapter's own confirm: eight bytes. For NFSv4.1 only
@@ -451,6 +469,7 @@ func (s *Sessions) Create(cl vfs.ClientID, sp Spec) (*Session, error) {
 
 	if sess.Back != nil {
 		sess.Back.cl = &lim.back
+		sess.Back.carry = &lim.carried
 	}
 
 	return sess, nil
@@ -624,12 +643,15 @@ func (s *Sessions) EndClient(cl vfs.ClientID) {
 	}
 }
 
-// Close drops every proposal and ends every session, returning their charges
-// to the connection-state pool, and has every later Propose and Create refused
-// with a delay of resources, charging nothing, so the registry holds none of
-// the pool once its adapter has stopped, a request still running then
-// included (RFC 24 section 2.7).
+// Close ends the sweep Run started, a run in progress first, then drops every
+// proposal and ends every session, returning their charges to the
+// connection-state pool, and has every later Propose and Create refused with
+// a delay of resources, charging nothing, so the registry holds none of the
+// pool once its adapter has stopped, a request still running then included
+// (RFC 24 section 2.7).
 func (s *Sessions) Close() {
+	s.halt()
+
 	s.mu.Lock()
 
 	s.closed = true

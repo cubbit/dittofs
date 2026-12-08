@@ -39,15 +39,17 @@ type sequenceResOk struct {
 }
 
 // The SEQ4_STATUS bits of the reply's status flags (RFC 8881 section 18.46.3):
-// three read from the status its client's last lease renewal answered, and the
+// four read from the status its client's last lease renewal answered, and the
 // session's back channel path down, read from the back channel itself. The
 // other callback channel faults, whose bits they neighbour in the table, are
 // not reported by this node yet.
 const (
+	seqStatusCBPathDown        uint32 = 0x1
 	seqStatusAdminRevoked      uint32 = 0x20
 	seqStatusRecallableRevoked uint32 = 0x40
 	seqStatusReclaimNeeded     uint32 = 0x100
 	seqStatusCBPathDownSession uint32 = 0x200
+	seqStatusBackchannelFault  uint32 = 0x400
 )
 
 // Sequence answers SEQUENCE (RFC 8881 section 18.46; RFC 21 section 3.1): it
@@ -56,7 +58,8 @@ const (
 // refusal is its status alone and leaves the slot as it was: the refusals that
 // come before the slot's verdict hold no mark, and the ones after the mark was
 // taken free it, so the cache stores nothing in the slot (RFC 8881 section
-// 2.10.6.1.2): a connection not bound to the session, a compound of more
+// 2.10.6.1.2): a connection not bound to the session, a request past the
+// session's ca_maxrequestsize (NFS4ERR_REQ_TOO_BIG), a compound of more
 // operations than the session was granted (NFS4ERR_TOO_MANY_OPS), a SEQUENCE
 // result with its head over the session's reply size (NFS4ERR_REP_TOO_BIG),
 // and one over the cached size under sa_cachethis (NFS4ERR_REP_TOO_BIG_TO_CACHE).
@@ -95,6 +98,18 @@ func (h *Handlers) Sequence(
 	sess, ok := h.Sessions.Get(protocol.SessionID(a.SessionID))
 	if !ok {
 		return sequenceRes{}, errBadSession
+	}
+
+	// decision: a request past the session's ca_maxrequestsize is refused on
+	// SEQUENCE, NFS4ERR_REQ_TOO_BIG, before any member runs, so nothing of it
+	// executes and the slot keeps its state (RFC 8881 section 2.10.6.4). The
+	// record is the request whole, its RPC header included, as the attribute
+	// is measured. Overturned if a client is seen sending an oversize request
+	// whose operations must still run.
+	if st.SeqOwner != nil && len(st.SeqOwner.B) > int(sess.Fore.MaxRequest) {
+		sess.Release(a.SlotID, st.SeqOwner)
+
+		return sequenceRes{}, errReqTooBig
 	}
 
 	// decision: a COMPOUND longer than the session's fore channel grants is
@@ -202,6 +217,16 @@ func (h *Handlers) Sequence(
 	// status; a client is served the flags the last claim kept meanwhile.
 	// Overturned by a client shown to break state its lease's owner revoked
 	// within the interval.
+	//
+	// decision: the client's back channel lost, SEQ4_STATUS_CB_PATH_DOWN, is
+	// read from the same renewal. On one node it is current in the common
+	// case: this node's mark of the loss and its clearing by a bind drop the
+	// kept status, and a renewal out across the drop keeps nothing. A bind
+	// whose registration crosses a mark made on another path of the same
+	// client can leave the kept status stale, shown at most one renewal
+	// interval late, as every other flag is. Another node's mark is not
+	// seen here until the open state refreshes its copy from the record.
+	// Overturned by the cluster, whose nodes mark one another's clients.
 	var flags uint32
 
 	if owed, at, kept := h.Sessions.Claim(sess); owed {
@@ -244,6 +269,13 @@ func (h *Handlers) Sequence(
 		flags |= seqStatusCBPathDownSession
 	}
 
+	// A silent back channel stays silent: the flag asks the client for a new
+	// session, whose back channel starts with fresh slots (RFC 8881 section
+	// 18.46.3).
+	if sess.Back != nil && sess.Back.Silent() {
+		flags |= seqStatusBackchannelFault
+	}
+
 	highest := sess.Fore.Slots - 1
 
 	return sequenceRes{Ok: &sequenceResOk{
@@ -271,6 +303,10 @@ func statusFlags(st *vfs.ClientStatus) uint32 {
 
 	if st.ReclaimNeeded {
 		f |= seqStatusReclaimNeeded
+	}
+
+	if st.ChannelDown {
+		f |= seqStatusCBPathDown
 	}
 
 	return f
