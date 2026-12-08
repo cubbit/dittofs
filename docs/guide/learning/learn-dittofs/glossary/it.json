@@ -946,13 +946,13 @@
   },
   "quarantine": {
     "name": "quarantena",
-    "short": "Una lista di test flaky che girano ancora ma non fanno mai fallire un'esecuzione né allarmano; ognuno ha una issue e una scadenza.",
+    "short": "Una lista di test flaky che girano ancora ma non fanno mai fallire un'esecuzione né allarmano; ognuno ha un'issue e una scadenza.",
     "long": "`test/harness/quarantine.yaml`: voci con suite, test, issue e scadenza, al massimo 90 giorni avanti. Il test gira ancora ed è registrato; un fallimento ha esito `quarantined`. Un crash o un blocco resta `new`. Una voce scaduta non scusa più nulla."
   },
   "flaky": {
     "name": "flaky",
-    "short": "Un test che è fallito e poi è passato al retry. `dt history` lo conta; non fa scattare allarmi.",
-    "long": "Un test che è fallito e poi è passato al [[retry]]: esito passato, con `flaky: true`. Su develop non apre la [[develop-red]]; `dt history` lo conta, e se è flaky due volte in una settimana diventa candidato alla [[quarantine|quarantena]]."
+    "short": "Un test che è fallito e poi è passato al retry. Riceve un'issue `flaky` e `dt history` lo conta; develop resta verde.",
+    "long": "Un test che è fallito e poi è passato al [[retry]]: esito passato, con `flaky: true`. Su develop non apre la [[develop-red]] ma un'issue `flaky` tutta sua; `dt history` lo conta, e se è flaky due volte in una settimana diventa candidato alla [[quarantine|quarantena]]."
   },
   "retry": {
     "name": "retry",

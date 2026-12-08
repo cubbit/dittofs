@@ -170,22 +170,26 @@ func TestReportAfterAKilledRun(t *testing.T) {
 // dt report --failures --post CELLS RUN... posts the runs it's given together,
 // as the cells of one tier run, each of which a CI job wrote, with the token
 // from the environment: the develop-status issue it opens lists the new
-// failures of both, and a planned cell with no run as not run. --post needs
-// --failures, and with no run at all it fails.
+// failures of both, and a planned cell with no run as not run, and a flaky
+// test gets an issue of its own. --post needs --failures, and with no run at
+// all it fails.
 func TestReportPost(t *testing.T) {
 	checkout(t)
 	results := filepath.Join(t.TempDir(), "results")
 	var runs []string
 	for _, cell := range []string{"pynfs/badger-s3/0", "pynfs/badger-s3/1"} {
 		r := report.Run{Name: "20261022T1000" + strconv.Itoa(len(runs)) + "0Z-abcdef12", Commit: "abcdef12", Branch: "develop", Tier: "merge", Cells: []report.Cell{
-			{Name: cell, Result: report.Failed, Tests: []report.Test{{Name: "LOCK1", Status: report.Failed, Grade: report.New}}},
+			{Name: cell, Result: report.Failed, Tests: []report.Test{
+				{Name: "LOCK1", Status: report.Failed, Grade: report.New},
+				{Name: "OPEN2", Status: report.Passed, Retries: 1, Flaky: true, Message: "OPEN2 timed out"},
+			}},
 		}}
 		if err := r.Write(filepath.Join(results, r.Name)); err != nil {
 			t.Fatal(err)
 		}
 		runs = append(runs, r.Name)
 	}
-	var opened string
+	opened := map[string]string{} // each issue's body, by title and labels
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Header.Get("Authorization") != "Bearer tok":
@@ -193,9 +197,12 @@ func TestReportPost(t *testing.T) {
 		case r.Method == http.MethodGet:
 			_, _ = io.WriteString(w, "[]")
 		case r.Method == http.MethodPost:
-			var in struct{ Body string }
+			var in struct {
+				Title, Body string
+				Labels      []string
+			}
 			_ = json.NewDecoder(r.Body).Decode(&in)
-			opened = in.Body
+			opened[in.Title+" "+strings.Join(in.Labels, ",")] = in.Body
 			_ = json.NewEncoder(w).Encode(map[string]any{"number": 1, "state": "open", "body": in.Body})
 		}
 	}))
@@ -205,19 +212,22 @@ func TestReportPost(t *testing.T) {
 	t.Setenv("GITHUB_TOKEN", "tok")
 
 	planned := "pynfs/badger-s3/0,pynfs/badger-s3/1,pynfs/badger-s3/2"
-	if _, err := dt(t, append([]string{"report", "--post", planned, "--results", results}, runs...)...); err == nil || opened != "" {
+	if _, err := dt(t, append([]string{"report", "--post", planned, "--results", results}, runs...)...); err == nil || len(opened) != 0 {
 		t.Fatalf("--post without --failures: %v, opened %q", err, opened)
 	}
-	if _, err := dt(t, "report", "--failures", "--post", planned, "--results", t.TempDir()); err == nil || opened != "" {
+	if _, err := dt(t, "report", "--failures", "--post", planned, "--results", t.TempDir()); err == nil || len(opened) != 0 {
 		t.Fatalf("no run: %v, opened %q", err, opened)
 	}
 	if _, err := dt(t, append([]string{"report", "--failures", "--post", planned, "--results", results}, runs...)...); err != nil {
 		t.Fatal(err)
 	}
 	for _, row := range []string{"| `pynfs/badger-s3/0` | `LOCK1` | new | 1 |", "| `pynfs/badger-s3/1` | `LOCK1` | new | 1 |", "| `pynfs/badger-s3/2` |  | not run | 1 |"} {
-		if !strings.Contains(opened, row) {
-			t.Errorf("no row %q in\n%s", row, opened)
+		if !strings.Contains(opened["develop is red develop-red"], row) {
+			t.Errorf("no row %q in\n%s", row, opened["develop is red develop-red"])
 		}
+	}
+	if body := opened["flaky: OPEN2: OPEN2 timed out bug,flaky"]; !strings.Contains(body, "Test: OPEN2\nSuite: pynfs\n") {
+		t.Errorf("the flaky test's issue: %q", opened)
 	}
 }
 

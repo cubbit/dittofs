@@ -269,7 +269,8 @@ up with `t.Cleanup`, so tests run in parallel and on any host.
 **Fix a flake, never retry it.** A flaky test is either a race in the code or a race in the
 test, and both are bugs. Don't add retries, raise timeouts or skip it to get green. The
 harness's own policy (RFC 29 §4.7): no retries on pull requests; on develop and nightly a failure
-that passes on retry lets the cell through as flaky, recorded in `dt history` but not alerted.
+that passes on retry lets the cell through as flaky: it gets a `flaky` issue and `dt history`
+counts it, but develop stays green.
 A flake you can't fix now is quarantined in
 `test/harness/quarantine.yaml` with an issue and an expiry date, and the issue fixes it.
 

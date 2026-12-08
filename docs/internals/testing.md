@@ -547,6 +547,13 @@ Commits and pull request descriptions carry no AI attribution trailers (`no-ai-a
   does. A cell that didn't run counts on its second run in a row.
 - **Per-test issues:** a test that fails anew twice in a row gets an issue of its own, titled
   `CELL TEST fails on develop`.
+- **Flaky issues:** a test that fails and then passes on the retry gets an issue of its own at once,
+  titled `flaky: TEST: WHAT FAILS` and labelled `bug` and `flaky`, as the issue-opening rules ask.
+  The test's open `flaky` issue gets each later run in its `Seen` and `Rate` instead, with no
+  comment: the one whose body records the test or one of its subtests, or else one opened by hand
+  whose title names it. A Go subtest with no issue of its own counts on its top-level test's, so on
+  an issue any of the test's subtests opened. A run with more than 10 flaky tests posts to no issue
+  and says so in its log. Develop stays green; the test's owner fixes it.
 - **The CI Health comment:** pull requests from branches of this repository get a comment while
   develop is red.
 
@@ -1289,7 +1296,7 @@ Flags:
       --commit-status string    set the commit status NAME on a run of develop's merge or nightly tier: success, failure or error from its exit status, with its test counts, with the token in GITHUB_TOKEN
       --failures[=true|false]   only the new failures
       --format string           text, md or json (default "text")
-      --post strings            post the new failures of a tier run of develop, whose planned cells are CELL,..., to the develop-status issue, and give a test failing 2 runs in a row an issue of its own, with the token in GITHUB_TOKEN; a planned cell with no run didn't run
+      --post strings            post the new failures of a tier run of develop, whose planned cells are CELL,..., to the develop-status issue, and give a test failing 2 runs in a row an issue of its own, and a flaky test one labelled flaky, with the token in GITHUB_TOKEN; a planned cell with no run didn't run
       --results string          where the runs are, relative to the checkout's root (default test/harness/results)
 ```
 
