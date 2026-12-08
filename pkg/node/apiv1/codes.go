@@ -17,6 +17,7 @@ const (
 	CodeLastAdmin              Code = "last_admin"
 	CodeNotACopy               Code = "not_a_copy"
 	CodeJoined                 Code = "joined"
+	CodeNotJoined              Code = "not_joined"
 	CodePasswordChangeRequired Code = "password_change_required"
 	CodeThrottled              Code = "throttled"
 	CodeStarting               Code = "starting"
@@ -36,6 +37,7 @@ var apiCodes = []Code{
 	CodeLastAdmin,
 	CodeNotACopy,
 	CodeJoined,
+	CodeNotJoined,
 	CodePasswordChangeRequired,
 	CodeThrottled,
 	CodeStarting,
