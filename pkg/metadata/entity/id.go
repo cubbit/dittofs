@@ -164,12 +164,28 @@ func (p Principal) WellKnown() bool {
 // inheritance.
 func (p Principal) IsCreator() bool { return p == CreatorOwner || p == CreatorGroup }
 
+// FixedIDZeros is how many leading zero bytes mark a fixed principal ID, one
+// no mint draws: a well-known principal's (fifteen zero bytes, then its
+// number) and a bare number's (the zeros, the kind, then the number). A
+// minted ID is a random UUID with its version bits set in byte 6, so it never
+// starts with that many zeros. The store gives no record a fixed ID.
+const FixedIDZeros = 11
+
+const (
+	numericKindAt = FixedIDZeros      // a bare number's kind, so a uid and a gid of one number are two IDs
+	numericAt     = numericKindAt + 1 // the number, big-endian, to the end of the ID
+)
+
+// FixedID reports whether id has the fixed form, the zero ID among them.
+func FixedID(id PrincipalID) bool {
+	return [FixedIDZeros]byte(id[:FixedIDZeros]) == [FixedIDZeros]byte{}
+}
+
 // NumericUser and NumericGroup are the principals a chown names by a uid or
-// gid no record holds: the number itself, in an ID of twelve zero bytes and
-// then the number, big-endian. No minted ID takes that form, since a minted
-// ID is a random UUID with its version bits set, and a well-known principal
-// is of kind PrincipalSpecial. No record backs one, so it is spelled from its
-// ID alone.
+// gid no record holds: the number itself, in a fixed ID holding the kind and
+// the number. A well-known ID has a zero where the kind is, and the kind
+// tells a uid from the gid of the same number, so the three never share an
+// ID. No record backs one, so it is spelled from its ID alone.
 //
 // decision: a file owned by a number no record holds names that number, not
 // a record minted for it, so a chown writes no record, and no client can fill
@@ -187,16 +203,19 @@ func NumericGroup(gid uint32) Principal { return numeric(PrincipalGroup, gid) }
 
 func numeric(k PrincipalKind, n uint32) Principal {
 	p := Principal{Kind: k}
-	binary.BigEndian.PutUint32(p.ID[12:], n)
+	p.ID[numericKindAt] = byte(k)
+	binary.BigEndian.PutUint32(p.ID[numericAt:], n)
 	return p
 }
 
-// Numeric reports the number a NumericUser or NumericGroup holds.
+// Numeric reports the number a NumericUser or NumericGroup holds. Zero, which
+// is root's and never a bare number, is not one, so a zeroed ID fails closed.
 func (p Principal) Numeric() (uint32, bool) {
-	if (p.Kind != PrincipalUser && p.Kind != PrincipalGroup) || [12]byte(p.ID[:12]) != [12]byte{} {
+	if (p.Kind != PrincipalUser && p.Kind != PrincipalGroup) || !FixedID(p.ID) || p.ID[numericKindAt] != byte(p.Kind) {
 		return 0, false
 	}
-	return binary.BigEndian.Uint32(p.ID[12:]), true
+	n := binary.BigEndian.Uint32(p.ID[numericAt:])
+	return n, n != 0
 }
 
 func NewUser() Principal  { return Principal{PrincipalUser, NewPrincipalID()} }

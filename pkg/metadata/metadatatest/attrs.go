@@ -614,6 +614,51 @@ func testUsageFollowsOwner(t *testing.T, kvo Opener) {
 	}
 }
 
+// A bare number's usage is its own: a uid and the gid of the same number,
+// 12 and 13 beside root and anonymous, whose IDs a bare number's form sits
+// next to, each total only its own files, before the fold and after it.
+func testUsageOfBareNumbers(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldIdentity)
+	u, g := entity.NumericUser, entity.NumericGroup
+	want := map[entity.Principal]entity.Usage{}
+	for i, c := range []struct {
+		owner, group entity.Principal
+		bytes        int64
+	}{
+		{u(1000), g(1000), 1 << 20},
+		{u(12), g(13), 2 << 20},
+		{entity.RootPrincipal, entity.AnonymousPrincipal, 4 << 20},
+		{u(13), g(12), 8 << 20},
+	} {
+		h, made := f.create(f.admin, f.root, fmt.Sprint("f", i), metadata.NewFile{Type: entity.Regular, Mode: 0o644,
+			Attrs: entity.Attrs{}.WithOwner(c.owner).WithGroup(c.group)})
+		_, id, err := h.Parse()
+		must(t, err)
+		failed, err := f.s.Existence().Commit(ctx, []metadata.PendingExistence{{Share: f.share.ID, File: id,
+			Ops: []metadata.PendingOp{{Version: entity.VersionOf(made.Version.Counter() + 1), Kind: metadata.OpWrite,
+				Extent: entity.Extent{Length: c.bytes}, Mtime: time.Now(), Ctime: time.Now()}}}}, nil)
+		must(t, err)
+		must(t, failed[id])
+		for _, p := range []entity.Principal{c.owner, c.group} {
+			want[p] = entity.Usage{Bytes: want[p].Bytes + c.bytes, Files: want[p].Files + 1}
+		}
+	}
+	c := f.s.Capacity()
+	for _, fold := range []bool{false, true} {
+		if fold {
+			_, err := c.FoldUsage(ctx, f.share.ID, 0)
+			must(t, err)
+		}
+		for p, w := range want {
+			got, err := c.PrincipalUsage(ctx, f.share.ID, p)
+			must(t, err)
+			if got != w {
+				t.Errorf("usage of %v (folded %v) = %+v, want %+v", p, fold, got, w)
+			}
+		}
+	}
+}
+
 // RFC 16 §4.4: folding a directory's time deltas changes nothing a Get
 // returns, the version floor included, and leaves its Get no deltas to
 // scan.

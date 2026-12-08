@@ -158,6 +158,7 @@ func Run(t *testing.T, open Opener) {
 		{"ShareTags", testShareTags},
 		{"VersionFloor", testVersionFloor},
 		{"UsageFollowsOwner", testUsageFollowsOwner},
+		{"UsageOfBareNumbers", testUsageOfBareNumbers},
 		{"FoldDirectory", testFoldDirectory},
 		{"DirectoryTimeSet", testDirectoryTimeSet},
 		{"Clients", testClients},

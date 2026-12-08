@@ -182,13 +182,12 @@ func byIndex(r kv.Reader, row kv.KeyValue, key func(entity.PrincipalID) []byte) 
 	return id, b, err
 }
 
-// fixedID reports whether id has the form of a fixed principal's, twelve
-// zero bytes then any four, the zero ID, the well-known principals' and the
-// bare numbers' (entity.NumericUser) among them. No user or group takes one:
-// a grant row keys on the ID alone, so a group holding everyone's ID would
-// hold everyone's grant, and a record holding a number's ID would be spelled
-// as the number.
-func fixedID(id entity.PrincipalID) bool { return [12]byte(id[:12]) == [12]byte{} }
+// fixedID reports whether id has entity's fixed form, the zero ID, the
+// well-known principals' and the bare numbers' (entity.NumericUser) among
+// them. No user or group takes one: a grant row keys on the ID alone, so a
+// group holding everyone's ID would hold everyone's grant, and a record
+// holding a number's ID would be spelled as the number.
+func fixedID(id entity.PrincipalID) bool { return entity.FixedID(id) }
 
 // PutUser creates a user, expect zero, or changes the one whose generation
 // expect names, raising its generation. A user marked deleted is not found,
