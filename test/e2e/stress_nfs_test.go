@@ -27,15 +27,31 @@ import (
 // soakFor is how long the mounts' traffic runs.
 const soakFor = 20 * time.Minute
 
+// fioGrace is how long fio may run past soakFor's end, to lay out its files
+// before its timed run and to close them after, before it is killed.
+const fioGrace = 2 * time.Minute
+
 // settleWithin is how long the node has, once the mounts are gone, to give
 // back every pool's bytes and the goroutines the traffic started.
 const settleWithin = 2 * time.Minute
+
+// scrapeWithin is how long one read of the node's metrics may take, well
+// under settleWithin, so a stalled read fails the soak rather than holding
+// its waits.
+const scrapeWithin = 10 * time.Second
+
+// pollEvery is how often the soak reads the node's metrics while it waits.
+const pollEvery = time.Second
 
 // quietFor is how long the node's goroutine count must not fall before the
 // soak counts its start: longer than the 30 seconds the node keeps an idle
 // API connection, and its goroutine, open, so the connections the setup's
 // API calls left are closed by then and cannot hide as many leaked ones.
 const quietFor = 35 * time.Second
+
+// quietWithin bounds the wait for quietFor without a fall, since each new low
+// restarts that window: a count still falling by then fails the soak.
+const quietWithin = quietFor + settleWithin
 
 // The series the soak reads, as the node's metrics endpoint names them.
 const (
@@ -55,11 +71,12 @@ var soakVersions = []struct{ vers, protocol string }{{"3", "nfs3"}, {"4.1", "nfs
 // untars a tree of small files and links into a directory of its own and
 // removes it again. Then the traffic stops and the mounts are unmounted. The
 // node then counts no error a table left unmapped and no handler panic, and,
-// polled until both hold, every memory pool holds zero reserved bytes and the
-// node runs at most the goroutines it ran, quiet, before the mounts were made,
-// which the mounts' connections, closing after the unmount, only delay.
+// polled until both hold, every memory pool its metrics report holds zero
+// reserved bytes and the node runs at most the goroutines it ran, quiet,
+// before the mounts were made, which the mounts' connections, closing after
+// the unmount, only delay.
 //
-// ponytail: the soak is bounded by its option's 30-minute timeout, so a leak
+// ponytail: the soak is bounded by its option's 45-minute timeout, so a leak
 // too slow to show within 20 minutes passes it. Move it to the dedicated host,
 // for hours, when a leak shows only past that.
 //
@@ -100,17 +117,26 @@ func TestStressNFSSoak(t *testing.T) {
 		wg.Go(func() { untarLoop(t, until, v.vers, tree, dirs[i]) })
 	}
 	wg.Wait()
-	for _, m := range mounts {
+	for i, m := range mounts {
 		m.Unmount()
+		if framework.IsMounted(m.Path) {
+			t.Fatalf("the NFSv%s mount at %s survived its unmount; its connections would read as a leak", soakVersions[i].vers, m.Path)
+		}
 	}
 
+	// decision: no slack on the goroutine count: the scrape's own goroutines
+	// count in the start's readings too, and a reading they raise is polled again.
 	var last scraped
-	if !framework.WaitFor(settleWithin, func() bool {
+	for deadline := time.Now().Add(settleWithin); ; time.Sleep(pollEvery) {
 		last = scrape(t, s.Metrics)
-		return len(last.held(t)) == 0 && last.goroutines(t) <= start
-	}) {
-		t.Errorf("%v after the mounts were unmounted the node runs %v goroutines, %v before they were made, and its pools hold %v; want at most the start and none held",
-			settleWithin, last.goroutines(t), start, last.held(t))
+		if len(last.held(t)) == 0 && last.goroutines(t) <= start {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Errorf("%v after the mounts were unmounted the node runs %v goroutines, %v before they were made, and its pools hold %v; want at most the start and none held",
+				settleWithin, last.goroutines(t), start, last.held(t))
+			break
+		}
 	}
 	t.Logf("the node runs %v goroutines, %v before the mounts were made", last.goroutines(t), start)
 	for _, name := range []string{unmappedSeries, panicsSeries} {
@@ -123,13 +149,14 @@ func TestStressNFSSoak(t *testing.T) {
 	unmapped := last.family(t, unmappedSeries)
 	for _, v := range soakVersions {
 		if _, ok := unmapped[`{protocol="`+v.protocol+`"}`]; !ok {
-			t.Errorf("%s has no sample under protocol %s, which the NFSv%s mount's requests count under", unmappedSeries, v.protocol, v.vers)
+			t.Errorf("%s has no sample under protocol %s, the label the node counts NFSv%s's errors under", unmappedSeries, v.protocol, v.vers)
 		}
 	}
 }
 
 // runFio runs fio's mixed load in a directory below dir until until, failing
-// t when fio reports an error.
+// t when fio reports an error or still runs fioGrace past until, when it is
+// killed. Its jobs run as threads, so the kill ends every one of them.
 func runFio(t *testing.T, until time.Time, vers, dir string) {
 	dir = filepath.Join(dir, "fio")
 	if err := os.Mkdir(dir, 0o700); err != nil {
@@ -137,9 +164,14 @@ func runFio(t *testing.T, until time.Time, vers, dir string) {
 		return
 	}
 	secs := strconv.Itoa(max(1, int(time.Until(until).Seconds())))
-	out, err := exec.CommandContext(t.Context(), "fio", "--directory="+dir, "--size=64m", "--rw=randrw",
+	ctx, cancel := context.WithDeadline(t.Context(), until.Add(fioGrace))
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "fio", "--directory="+dir, "--size=64m", "--rw=randrw",
 		"--rwmixread=50", "--bsrange=4k-256k", "--ioengine=psync", "--time_based", "--runtime="+secs,
-		"--name=buffered", "--fsync=32", "--name=direct", "--direct=1").CombinedOutput()
+		"--thread", "--name=buffered", "--fsync=32", "--name=direct", "--direct=1").CombinedOutput()
+	if err != nil && ctx.Err() != nil {
+		err = fmt.Errorf("still running %v past the soak's end: %w", fioGrace, err)
+	}
 	if err != nil {
 		t.Errorf("fio over NFSv%s: %v\n%s", vers, err, out)
 	}
@@ -231,10 +263,13 @@ func writeTree(t *testing.T) string {
 // none.
 type scraped map[string]map[string]float64
 
-// scrape reads the node's metrics at addr once, failing t when it cannot.
+// scrape reads the node's metrics at addr once, failing t when it cannot
+// within scrapeWithin.
 func scrape(t *testing.T, addr string) scraped {
 	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+addr+"/metrics", nil)
+	ctx, cancel := context.WithTimeout(t.Context(), scrapeWithin)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/metrics", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,12 +335,18 @@ func (s scraped) goroutines(t *testing.T) float64 {
 }
 
 // quietGoroutines is the node's goroutine count at addr once it has not
-// fallen for quietFor, polled once a second.
+// fallen for quietFor, polled every pollEvery, failing t when it still falls
+// after quietWithin.
 func quietGoroutines(t *testing.T, addr string) float64 {
 	t.Helper()
-	low, since := scrape(t, addr).goroutines(t), time.Now()
+	first := scrape(t, addr).goroutines(t)
+	low, since, deadline := first, time.Now(), time.Now().Add(quietWithin)
 	for time.Since(since) < quietFor {
-		time.Sleep(time.Second)
+		if time.Now().After(deadline) {
+			t.Fatalf("within %v the node's goroutines, %v at first and %v at their lowest, never went %v without a fall",
+				quietWithin, first, low, quietFor)
+		}
+		time.Sleep(pollEvery)
 		if g := scrape(t, addr).goroutines(t); g < low {
 			low, since = g, time.Now()
 		}
@@ -313,7 +354,12 @@ func quietGoroutines(t *testing.T, addr string) float64 {
 	return low
 }
 
-// held names each memory pool holding reserved bytes, with its bytes.
+// held names each memory pool the node's metrics report holding reserved
+// bytes, with its bytes.
+//
+// decision: only the pools with a series are read. NFS's read buffer pool is
+// the adapter's own budget and exports none, so a buffer it never takes back
+// passes the soak. Read it here once it exports a series.
 func (s scraped) held(t *testing.T) []string {
 	t.Helper()
 	var held []string

@@ -602,11 +602,16 @@ suites:
       restart: { cmd: "go test -tags=e2e -run Restart -skip ^TestNFSRestartDrain -timeout=30m ./test/e2e/", tier: nightly }
       # The NFS soak: kernel NFSv3 and NFSv4.1 mounts under fio and untars, then the node's
       # metrics. -run names the soak alone, since ^TestStress would take in the scenarios, which
-      # have their own cell below.
+      # have their own cell below. Its 45 minutes hold the fixture's start, the 20 minutes of
+      # traffic, fio's grace past them and the settle, with room for a slow runner.
+      # decision: non-blocking nightly, the one tier it runs in, until a few nightlies have run it
+      # green: it has not yet run in CI. Make it blocking then.
       stress:
-        cmd: "go test -tags=e2e,stress -run ^TestStressNFS -timeout=30m ./test/e2e/"
+        cmd: "go test -tags=e2e,stress -run ^TestStressNFS -timeout=45m ./test/e2e/"
         tier: nightly
         needs: [linux, root, nfs-client, fio]
+        blocking: { nightly: false }
+        timeout: { test: 45m }
       # The stress scenarios of test/stress through NFSv4.1 and NFSv3 kernel mounts, a restart
       # of the server among them, in a cell of their own. The timeout is a generous first guess,
       # resized from the first runs.

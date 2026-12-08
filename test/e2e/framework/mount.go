@@ -481,7 +481,7 @@ func umountTimeboxed(timeout time.Duration, path string, flags ...string) bool {
 func waitForUnmount(path string, timeout time.Duration) {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		if !isMounted(path) {
+		if !IsMounted(path) {
 			return
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -582,7 +582,7 @@ func CleanupStaleMounts() {
 
 		for _, mountPath := range matches {
 			// Check if it's actually mounted
-			if isMounted(mountPath) {
+			if IsMounted(mountPath) {
 				unmountStale(mountPath)
 			}
 
@@ -611,8 +611,8 @@ func unmountStale(mountPath string) {
 	waitForUnmount(mountPath, 3*time.Second)
 }
 
-// isMounted checks if a path is currently mounted
-func isMounted(path string) bool {
+// IsMounted reports whether the mount command lists path among the mounts.
+func IsMounted(path string) bool {
 	// Use mount command to check if path is mounted
 	cmd := exec.Command("mount")
 	output, err := cmd.Output()
