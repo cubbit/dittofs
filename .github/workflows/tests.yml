@@ -132,9 +132,10 @@ jobs:
           # decision: the data path answers unavailable until the adapters run
           # on vfs.Service, so the skip drops the data-path suites, and of e2e
           # the cells whose mounts nothing serves yet: e2e/cross-protocol and
-          # e2e/stress. e2e itself and e2e/kerberos mount over NFSv3, which is
-          # served, and e2e/second-user mounts nothing. pjdfstest's badger
-          # cells run at NFSv3, v4.0 and v4.1; its badger-s3 cells keep their
+          # e2e/stress. e2e itself and e2e/kerberos mount over NFSv3 and
+          # NFSv4.1, both served, and e2e/second-user mounts nothing.
+          # pjdfstest's badger cells run at NFSv3, v4.0 and v4.1; its
+          # badger-s3 cells keep their
           # blocks in a remote store, which dt refuses, so the skip names them
           # until a remote store ships. cthon04 and nfstest run on badger, and
           # not on badger-s3, for the same reason. pynfs runs on badger, at

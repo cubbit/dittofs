@@ -741,6 +741,13 @@ The tests whose names hold `Restart` restart the server under kernel clients, th
 out its grace, at least the 90 s lease, so the plain cell skips them and its `restart-drain` and
 `restart` options run them.
 
+The tests whose names hold `Kerberos` mount over `sec=krb5`, `krb5i` and `krb5p`, NFSv3 and NFSv4.1,
+against a KDC in a container the framework starts, and copy each keytab out of it rather than
+bind-mounting one in, so they run in dtc too. The framework starts `rpc.gssd` itself where systemd
+does not run it, as in dtc. The `xprtsec=tls` mounts are not in the suite yet: Docker Desktop's
+kernel, which dtc runs on a Mac, has no kernel TLS (the `e2e` cell's `decision:` in
+`test/suites.yaml`).
+
 The plain `e2e` cell runs after a merge and blocks there. Its `kerberos` and `cross-protocol`
 options run on pull requests that touch their files, without blocking. The suite sets
 `DITTOFS_E2E_REQUIRE_NLM=1` and `DITTOFS_E2E_REQUIRE_KERBEROS=1`, so a missing prerequisite fails

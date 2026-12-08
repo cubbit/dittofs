@@ -185,21 +185,65 @@ func call() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), time.Minute)
 }
 
+// Keytab is the keytab a test set as the server's, whose tag Replace
+// moves on.
+type Keytab struct{ etag string }
+
 // SetKeytab sets keytab as the server's keytab, which identity accepts
-// Kerberos tickets with, and deletes it again when the test ends.
-func SetKeytab(t *testing.T, keytab []byte) {
+// Kerberos tickets with, waits until the node applied it, and deletes the
+// test's keytab again when the test ends.
+func SetKeytab(t *testing.T, keytab []byte) *Keytab {
 	t.Helper()
-	ctx, cancel := call()
-	defer cancel()
-	_, etag, err := Start(t).API.SetKeytab(ctx, keytab, "*")
-	if err != nil {
-		t.Fatalf("setting the server's keytab: %v", err)
-	}
+	k := &Keytab{}
+	k.set(t, keytab)
 	t.Cleanup(func() {
 		ctx, cancel := call()
 		defer cancel()
-		if err := Start(t).API.DeleteKeytab(ctx, etag); !gone(err) {
+		if err := Start(t).API.DeleteKeytab(ctx, k.etag); !gone(err) {
 			t.Errorf("deleting the server's keytab: %v", err)
 		}
 	})
+	return k
+}
+
+// Replace rotates the server's keytab to keytab as an operator does, since
+// the API refuses a set over a keytab: it deletes the keytab, sets keytab,
+// and waits until the node applied it.
+func (k *Keytab) Replace(t *testing.T, keytab []byte) {
+	t.Helper()
+	ctx, cancel := call()
+	defer cancel()
+	if err := Start(t).API.DeleteKeytab(ctx, k.etag); err != nil {
+		t.Fatalf("deleting the server's keytab to replace it: %v", err)
+	}
+	k.set(t, keytab)
+}
+
+// keytabSetting is the installation's setting naming the keytab's secret,
+// which a set writes.
+const keytabSetting = "identity.keytab"
+
+// set sets keytab where no keytab is set, keeps its tag, and waits until
+// every node reporting the keytab's setting applied it.
+func (k *Keytab) set(t *testing.T, keytab []byte) {
+	t.Helper()
+	c := Start(t).API
+	ctx, cancel := call()
+	defer cancel()
+	_, etag, err := c.SetKeytab(ctx, keytab, "*")
+	if err != nil {
+		t.Fatalf("setting the server's keytab: %v", err)
+	}
+	k.etag = etag
+	for {
+		st, err := c.Settings(client.ScopeInstallation, "").Get(ctx, keytabSetting)
+		if a := st.Status.Applied; err == nil && a != nil && a.Of > 0 && a.Nodes == a.Of {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("the server's keytab was not applied (status %+v, %v): %v", st.Status, err, ctx.Err())
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
 }
