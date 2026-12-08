@@ -150,6 +150,7 @@ type recJournal struct {
 
 	mu      sync.Mutex
 	floors  []journal.Version
+	limits  []int64 // the limit each Share call passed, beside its floor
 	handles []*recHandle
 }
 
@@ -167,6 +168,7 @@ func (j *recJournal) Share(
 ) (engine.Handle, error) {
 	j.mu.Lock()
 	j.floors = append(j.floors, floor)
+	j.limits = append(j.limits, limit)
 	j.mu.Unlock()
 
 	h, err := j.FakeJournal.Share(tag, limit, floor)
@@ -233,6 +235,15 @@ func (j *recJournal) floor(i int) journal.Version {
 	defer j.mu.Unlock()
 
 	return j.floors[i]
+}
+
+// limit is the limit the i-th Share call passed.
+func (j *recJournal) limit(i int) int64 {
+	j.mu.Lock()
+
+	defer j.mu.Unlock()
+
+	return j.limits[i]
 }
 
 // open is the count of handles returned and not closed.

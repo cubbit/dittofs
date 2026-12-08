@@ -616,6 +616,44 @@ func Get[T any](snap *Snapshot, section string, node entity.NodeID) (T, error) {
 	return clone(v), nil
 }
 
+// GetAt is the value of a section holding one value per scope instance, a
+// share's, a namespace's or a remote store's, for the instance id: its own
+// value when a row of it went into snap, else the value an instance with no
+// rows runs. An error for a section snap holds no value of, one holding one
+// value for the node, and an instance whose value was refused.
+func GetAt[T any](snap *Snapshot, section string, id [16]byte) (T, error) {
+	var zero T
+
+	if snap == nil {
+		return zero, fmt.Errorf("%w: section %s: no snapshot", ErrUnknownKey, section)
+	}
+
+	e, ok := snap.sections[section]
+	if !ok {
+		return zero, fmt.Errorf("%w: section %s is not in the snapshot", ErrUnknownKey, section)
+	}
+
+	if e.section.scope.form == formPerThing || e.instances == nil {
+		return zero, fmt.Errorf("settings: section %s holds no value per instance", section)
+	}
+
+	got, ok := e.instances[id]
+	if !ok {
+		got = e.base
+	}
+
+	if got.err != nil {
+		return zero, got.err
+	}
+
+	v, ok := got.value.(T)
+	if !ok {
+		return zero, fmt.Errorf("settings: section %s holds %T, not %T", section, got.value, zero)
+	}
+
+	return clone(v), nil
+}
+
 // Stored reports whether a row of section's wide scope went into snap,
 // refused or not: false for a section running on its defaults alone, or one
 // snap does not hold.

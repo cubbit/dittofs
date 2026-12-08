@@ -124,7 +124,8 @@ func (e *Engine) table() bindings {
 }
 
 // Bind attaches a share the engine does not serve, above its floor, or
-// applies a state change to one it serves (RFC 8 §2.3, §2.5). An invalid
+// applies a state change or a new journal limit to one it serves (RFC 8
+// §2.3, §2.5). An invalid
 // share is refused before any I/O, and the binding it had is kept. A second
 // lifecycle call on a share while one runs answers ErrDelay, which its caller
 // retries, and so does a Bind while Start runs, the share not attached yet; a
@@ -178,21 +179,15 @@ func (e *Engine) Bind(ctx context.Context, s Share) error {
 		return heldBack(s.ID, e.health.Shares[s.ID].Refused)
 	case b != nil:
 		err := b.change(s)
+		if err == nil && s.Limit != b.share.Limit {
+			err = b.limit(s)
+		}
 		e.mu.Unlock()
 
 		if err != nil {
 			return err
 		}
 
-		// decision: a served share whose journal limit changed keeps the
-		// limit its handle opened with, and the change is logged: the
-		// journal gives a handle no call that changes its limit (RFC 1 §3),
-		// so the new limit applies only when the share is bound again. Until
-		// the RFC adds that call, a lower new limit lets the share grow in
-		// the journal up to the old one meanwhile.
-		if s.Limit != b.share.Limit {
-			e.d.Logger.Warn("journal limit change applies only when the share is bound again", "share", s.ID)
-		}
 		// decision: a served share's Store is not changed by a Bind, only
 		// logged, because no flow is opened on it yet and so nothing reads
 		// the binding's Store: the next start binds the new one. Refuse or
@@ -302,6 +297,20 @@ func (b *binding) change(s Share) error {
 	}
 
 	return fmt.Errorf("engine: share %v: %s: %w", s.ID, why, vfserr.ErrInvalid)
+}
+
+// limit replaces the served share's journal limit with s's: the journal's
+// Share of a tag whose handle is open replaces that handle's limit and
+// returns it, raising nothing with a zero floor (RFC 1 §3). The caller holds
+// the engine's mutex, under which alone Bind reads the limit as attached.
+func (b *binding) limit(s Share) error {
+	if _, err := b.j.Share(s.Tag, s.Limit, journal.Version{}); err != nil {
+		return fmt.Errorf("engine: share %v: replace its journal limit: %w", s.ID, err)
+	}
+
+	b.share.Limit = s.Limit
+
+	return nil
 }
 
 // onlyJournal is the journal a share attaches to, with its version limit: the

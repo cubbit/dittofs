@@ -56,6 +56,7 @@ var frozenExports = []string{
 	"func Read(ctx context.Context, r entity.SettingsReader, " +
 		"table Table, node entity.NodeID) (*Snapshot, map[string]error, error)",
 	"func Get[T any](snap *Snapshot, section string, node entity.NodeID) (T, error)",
+	"func GetAt[T any](snap *Snapshot, section string, id [16]byte) (T, error)",
 	"type Change struct{Section string; Key string; Class Class; " +
 		"Scope entity.SettingScope}",
 	"func Diff(prev *Snapshot, cur *Snapshot) []Change",
