@@ -71,7 +71,7 @@ func MaxBytesOf(opts ...Option) int64 {
 			o.apply(&cfg)
 		}
 	}
-	return cfg.Settings.MaxBytes
+	return cfg.MaxBytes
 }
 
 // WithMountProbe makes Init and Open run the platform check over the inputs g
