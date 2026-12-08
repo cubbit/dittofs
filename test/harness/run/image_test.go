@@ -124,11 +124,9 @@ func TestImageDockerArgs(t *testing.T) {
 func TestKillRemovesContainer(t *testing.T) {
 	root, r := repo(t, `suites:
   slow: { image: x, cmd: "sleep 30", timeout: { test: 1s } }
-  cell: { image: x, cmd: "sleep 30", timeout: { test: 10s, cell: 1m } }
+  cell: { image: x, cmd: "sleep 30" }
   stop: { image: x, cmd: "sleep 30" }
 `, nil)
-	minute = 200 * time.Millisecond
-	t.Cleanup(func() { minute = time.Minute })
 	for _, suite := range []string{"slow", "cell", "stop"} {
 		t.Run(suite, func(t *testing.T) {
 			log := fakeDocker(t)
@@ -138,6 +136,10 @@ func TestKillRemovesContainer(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
+			o := Options{Root: root, Results: filepath.Join(root, "results"), Out: &bytes.Buffer{}}
+			if suite == "cell" {
+				o.limit = limitOnFile(log + ".run") // the cell's limit, once docker run has started
+			}
 			if suite == "stop" {
 				go func() { // the interrupt, once docker run has started
 					for ctx.Err() == nil {
@@ -148,7 +150,7 @@ func TestKillRemovesContainer(t *testing.T) {
 					}
 				}()
 			}
-			if _, err := Run(ctx, cells, Options{Root: root, Results: filepath.Join(root, "results"), Out: &bytes.Buffer{}}); err != nil {
+			if _, err := Run(ctx, cells, o); err != nil {
 				t.Fatal(err)
 			}
 			got := calls(t, log)

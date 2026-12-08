@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -72,6 +73,21 @@ func runTarget(t *testing.T, root string, r *registry.Registry, target string, c
 		t.Fatal(err)
 	}
 	return rep, out.String()
+}
+
+// runLimited runs target at tier pr, each cell's limit reached once file
+// exists, and returns the report.
+func runLimited(t *testing.T, root string, r *registry.Registry, target, file string) Report {
+	t.Helper()
+	cells, err := Select(root, r, target, "", "pr", nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Run(context.Background(), cells, Options{Root: root, Results: filepath.Join(root, "results"), Out: io.Discard, limit: limitOnFile(file)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rep
 }
 
 // Every command of a list runs, in order, even after one fails, and the cell
@@ -177,13 +193,11 @@ func alive(t *testing.T, file string) bool {
 // When the cell's limit passes, the running test is stopped and the rest
 // aren't started: the cell fails, and says how many tests it left.
 func TestCellLimitStopsTheCell(t *testing.T) {
-	minute = 200 * time.Millisecond
-	t.Cleanup(func() { minute = time.Minute })
+	started := filepath.Join(t.TempDir(), "started")
 	root, r := repo(t, `suites:
-  s: { cmd: "sh {test}", tests: "t/*.sh", timeout: { test: 10s, cell: 1m } }
-`, map[string]string{"t/a.sh": "sleep 30\n", "t/b.sh": "exit 0\n", "t/c.sh": "exit 0\n"})
-	rep, _ := runTarget(t, root, r, "s", false)
-	o := rep.Outcomes[0]
+  s: { cmd: "sh {test}", tests: "t/*.sh" }
+`, map[string]string{"t/a.sh": "touch '" + started + "'\nsleep 30\n", "t/b.sh": "exit 0\n", "t/c.sh": "exit 0\n"})
+	o := runLimited(t, root, r, "s", started).Outcomes[0]
 	if o.Result != report.Failed || !strings.Contains(o.Note, "t/a.sh: stopped at the cell's limit") || !strings.Contains(o.Note, "2 tests not started") {
 		t.Errorf("outcome %+v", o)
 	}
