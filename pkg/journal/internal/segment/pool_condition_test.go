@@ -454,3 +454,58 @@ func TestWaitIdleWaitsOutAMake(t *testing.T) {
 		t.Errorf("Spares when WaitIdle answered = %d, want 1: it answered before the make landed", got)
 	}
 }
+
+// TestStopAbandonsTheConditionedMakeInFlight holds the refill's first
+// conditioned make at its first write of zeros, two chunks into one fill
+// piece, and stops the pool: once the write is let go the make writes, syncs
+// and names nothing more, and Stop returns with no spare made, so a stop
+// waits for the piece under way and not for a whole cap of zeros to reach the
+// device.
+func TestStopAbandonsTheConditionedMakeInFlight(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	const cap = 2 * segment.CondChunk
+	if cap > segment.FillPiece {
+		t.Fatalf("the spare's cap %d spans more than one fill piece of %d bytes, want the stop to land inside one", cap, segment.FillPiece)
+	}
+	const id = core.SegmentID(11) // the first id a Maker seeded with 10 draws
+	seam, p, _ := conditioningPool(t, segment.Targets{Content: 1}, cap, id-1)
+	spare := format.SpareName(id)
+	held := seam.HoldFirst(t, kit.OpWrite, spare)
+	p.Start()
+	awaitHold(t, "the conditioned make's first write", held)
+
+	stopped := make(chan struct{})
+	go func() {
+		p.Stop()
+		close(stopped)
+	}()
+	// WaitSpares answers ErrClosed only once Stop has marked the pool
+	// stopped, which halts the fill in the same step: the write is let go
+	// after the halt, never before it.
+	if err := p.WaitSpares(t.Context()); !errors.Is(err, core.ErrClosed) {
+		t.Fatalf("WaitSpares during Stop = %v, want core.ErrClosed", err)
+	}
+	held.Release()
+	select {
+	case <-stopped:
+	case <-time.After(30 * time.Second):
+		t.Fatal("Stop did not return once the held write was let go")
+	}
+
+	if n := seam.CallsFor(kit.OpWrite, spare); n != 1 {
+		t.Errorf("writes into the spare = %d, want 1: the held one, and none after the stop", n)
+	}
+	if n := seam.CallsFor(kit.OpSync, spare); n != 0 {
+		t.Errorf("syncs of the spare = %d, want 0: a stopped fill is abandoned, not synced", n)
+	}
+	names, err := seam.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	for _, name := range names {
+		if name == spare || name == format.SegmentName(id) {
+			t.Errorf("the abandoned make left %s on disk, want it unlinked", name)
+		}
+	}
+}
