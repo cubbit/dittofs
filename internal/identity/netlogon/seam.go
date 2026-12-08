@@ -48,8 +48,16 @@ type DC interface {
 	// empty c.OU creates it in the domain's Computers container, as the
 	// domain's wellKnownObjects names it.
 	Create(ctx context.Context, admin identity.JoinCredential, c Computer, password []byte) error
-	// Reset sets an existing account's password as admin.
+	// Reset sets an existing account's password as admin, and enables it
+	// if disabled.
 	Reset(ctx context.Context, admin identity.JoinCredential, name string, password []byte) error
+	// Disable disables the account as admin, leaving one already disabled
+	// as it is; a disabled account sets up no channel. Disable and Delete
+	// answer ErrNoAccount when the account is absent, and ErrRejected when
+	// the controller refuses the bind, the rights or the change.
+	Disable(ctx context.Context, admin identity.JoinCredential, name string) error
+	// Delete deletes the account as admin.
+	Delete(ctx context.Context, admin identity.JoinCredential, name string) error
 	Close() error
 }
 

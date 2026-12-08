@@ -90,8 +90,8 @@ type DCSeeder interface {
 // DomainControllerConformance holds a domain controller to what identity
 // reads of Active Directory's: pass-through, the bad-password count, a
 // computer account's creation and the refusal of an existing one, its key
-// version number, encryption types, names, owner and delegation value, and
-// the three answers
+// version number, encryption types, names, owner and delegation value, its
+// disable, its delete and a reset enabling it again, and the three answers
 // of the probe. open returns a new connection to one controller and its
 // seeder; the in-memory DomainController runs it in unit tests and a real
 // controller in integration tests, so the in-memory one stands in only where
@@ -305,6 +305,63 @@ func DomainControllerConformance(t *testing.T, open func(t *testing.T) (netlogon
 		}
 	})
 
+	t.Run("a disable reads disabled, refuses the channel, and a second leaves it as it is", func(t *testing.T) {
+		dc, s := start(t)
+		name, pw := joined(t, s)
+		before := account(t, dc, s, name)
+		if before.Disabled {
+			t.Fatalf("a staged account reads disabled, want enabled")
+		}
+		if err := dc.Disable(ctx, s.Admin(), name); err != nil {
+			t.Fatalf("Disable %s$: %v", name, err)
+		}
+		if a := account(t, dc, s, name); !a.Disabled || a.KeyVersion != before.KeyVersion {
+			t.Errorf("after a disable: disabled %v, key version %d; want disabled at %d", a.Disabled, a.KeyVersion, before.KeyVersion)
+		}
+		if _, err := dc.Channel(ctx, name, pw); !errors.Is(err, netlogon.ErrRejected) {
+			t.Errorf("channel as a disabled account with its password: err %v, want ErrRejected", err)
+		}
+		if err := dc.Disable(ctx, s.Admin(), name); err != nil {
+			t.Errorf("Disable of the disabled %s$: %v, want nil", name, err)
+		}
+		if a := account(t, dc, s, name); !a.Disabled {
+			t.Errorf("after a second disable: disabled %v, want disabled", a.Disabled)
+		}
+	})
+
+	t.Run("a reset enables a disabled account", func(t *testing.T) {
+		dc, s := start(t)
+		name, _ := joined(t, s)
+		if err := dc.Disable(ctx, s.Admin(), name); err != nil {
+			t.Fatalf("Disable %s$: %v", name, err)
+		}
+		reset := password()
+		if err := dc.Reset(ctx, s.Admin(), name, reset); err != nil {
+			t.Fatalf("Reset %s$: %v", name, err)
+		}
+		if a := account(t, dc, s, name); a.Disabled {
+			t.Errorf("after a reset of a disabled account: disabled %v, want enabled", a.Disabled)
+		}
+		_ = channel(t, dc, name, reset).Close()
+	})
+
+	t.Run("a delete leaves no account, and a disable or delete of none is ErrNoAccount", func(t *testing.T) {
+		dc, s := start(t)
+		name, _ := joined(t, s)
+		if err := dc.Delete(ctx, s.Admin(), name); err != nil {
+			t.Fatalf("Delete %s$: %v", name, err)
+		}
+		if _, err := dc.Account(ctx, s.Admin(), name); !errors.Is(err, netlogon.ErrNoAccount) {
+			t.Errorf("Account after a delete: err %v, want ErrNoAccount", err)
+		}
+		if err := dc.Delete(ctx, s.Admin(), name); !errors.Is(err, netlogon.ErrNoAccount) {
+			t.Errorf("Delete of the deleted %s$: err %v, want ErrNoAccount", name, err)
+		}
+		if err := dc.Disable(ctx, s.Admin(), name); !errors.Is(err, netlogon.ErrNoAccount) {
+			t.Errorf("Disable of the deleted %s$: err %v, want ErrNoAccount", name, err)
+		}
+	})
+
 	t.Run("encryption types read as written and 0 when unset", func(t *testing.T) {
 		dc, s := start(t)
 		set, unset := randomName("DCT"), randomName("DCT")
@@ -356,6 +413,15 @@ func DomainControllerConformance(t *testing.T, open func(t *testing.T) (netlogon
 		}
 		if err := dc.Reset(ctx, bad, name, password()); !errors.Is(err, netlogon.ErrRejected) {
 			t.Errorf("Reset with a wrong admin password: err %v, want ErrRejected", err)
+		}
+		if err := dc.Disable(ctx, bad, name); !errors.Is(err, netlogon.ErrRejected) {
+			t.Errorf("Disable with a wrong admin password: err %v, want ErrRejected", err)
+		}
+		if err := dc.Delete(ctx, bad, name); !errors.Is(err, netlogon.ErrRejected) {
+			t.Errorf("Delete with a wrong admin password: err %v, want ErrRejected", err)
+		}
+		if a := account(t, dc, s, name); a.Disabled {
+			t.Errorf("after the refused disable and delete: disabled %v, want the account enabled", a.Disabled)
 		}
 	})
 

@@ -40,7 +40,8 @@ const (
 // DomainControllerConformance holds it to a real controller. It holds users
 // with their passwords, computer accounts with their password, names, owner,
 // delegation value and msDS-KeyVersionNumber, 1 for an account created with
-// its password and raised by one per set, and a badPwdCount per user and
+// its password and raised by one per set, whether it is disabled, which
+// refuses its channel until a reset enables it, and a badPwdCount per user and
 // controller, which no controller replicates. It checks NTLMv2 itself
 // (MS-NLMP 3.3.2). A secure channel is set up with an account's current
 // password only, as Samba sets up a workstation's; a controller that has not
@@ -295,7 +296,7 @@ func (m *memDC) Channel(ctx context.Context, account string, password []byte) (n
 	// to Samba. Accept the previous one as well if a controller the suite runs
 	// against, Windows Server's included, is shown to.
 	switch {
-	case !ok:
+	case !ok, a.Disabled:
 		return nil, netlogon.StatusNoTrustSAMAccount
 	case len(password) == 0:
 		return nil, netlogon.StatusAccessDenied
@@ -393,7 +394,50 @@ func (m *memDC) Reset(ctx context.Context, admin identity.JoinCredential, name s
 	if err := d.bind(admin, true); err != nil {
 		return err
 	}
-	return d.setPassword(m.c, name, password)
+	if err := d.setPassword(m.c, name, password); err != nil {
+		return err
+	}
+	key := strings.ToLower(name)
+	d.write(m.c, func(m map[string]*dcAccount) {
+		if a, ok := m[key]; ok {
+			a.Disabled = false
+		}
+	})
+	return nil
+}
+
+// Disable disables the account at this controller, replicated as any write.
+func (m *memDC) Disable(ctx context.Context, admin identity.JoinCredential, name string) error {
+	return m.change(ctx, admin, name, func(accounts map[string]*dcAccount, key string) {
+		if a, ok := accounts[key]; ok {
+			a.Disabled = true
+		}
+	})
+}
+
+// Delete deletes the account at this controller, replicated as any write.
+func (m *memDC) Delete(ctx context.Context, admin identity.JoinCredential, name string) error {
+	return m.change(ctx, admin, name, func(accounts map[string]*dcAccount, key string) { delete(accounts, key) })
+}
+
+// change applies f to the account name as admin at this controller and
+// replicates it: ErrNoAccount when this controller holds no such account.
+func (m *memDC) change(ctx context.Context, admin identity.JoinCredential, name string, f func(map[string]*dcAccount, string)) error {
+	if err := m.check(ctx); err != nil {
+		return err
+	}
+	d := m.d
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if err := d.bind(admin, true); err != nil {
+		return err
+	}
+	key := strings.ToLower(name)
+	if _, ok := m.c.accounts[key]; !ok {
+		return fmt.Errorf("%s$: %w", name, netlogon.ErrNoAccount)
+	}
+	d.write(m.c, func(accounts map[string]*dcAccount) { f(accounts, key) })
+	return nil
 }
 
 func (m *memDC) Close() error {

@@ -15,8 +15,9 @@ import (
 // FaultyDomainController wraps a netlogon.Dialer, every DC it opens and every
 // Channel those set up. Each call is handed to the fault as an op keyed by
 // what it names: "lookup" by the realm, "dial" by the address, "channel" by
-// the account, "account", "create" and "reset" by the computer's name,
-// "logon" by the user and "setpassword" by the channel's account. The fault's
+// the account, "account", "create", "reset", "disable" and "delete" by the
+// computer's name, "logon" by the user and "setpassword" by the channel's
+// account. The fault's
 // delay is waited out on its own clock before the call is sent. Its Err is
 // returned once the call has been sent to what it wraps and answered, so the
 // controller has really acted (a wrong password counted, a password set) and
@@ -160,6 +161,20 @@ func (d *faultyDC) Create(ctx context.Context, admin identity.JoinCredential, c 
 func (d *faultyDC) Reset(ctx context.Context, admin identity.JoinCredential, name string, password []byte) error {
 	_, err := call(ctx, d.f, "reset", name, func() (struct{}, error) {
 		return struct{}{}, d.next.Reset(ctx, admin, name, password)
+	})
+	return err
+}
+
+func (d *faultyDC) Disable(ctx context.Context, admin identity.JoinCredential, name string) error {
+	_, err := call(ctx, d.f, "disable", name, func() (struct{}, error) {
+		return struct{}{}, d.next.Disable(ctx, admin, name)
+	})
+	return err
+}
+
+func (d *faultyDC) Delete(ctx context.Context, admin identity.JoinCredential, name string) error {
+	_, err := call(ctx, d.f, "delete", name, func() (struct{}, error) {
+		return struct{}{}, d.next.Delete(ctx, admin, name)
 	})
 	return err
 }
