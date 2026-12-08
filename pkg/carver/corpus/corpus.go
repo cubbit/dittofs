@@ -363,17 +363,36 @@ func checkGit() error {
 }
 
 // Check refuses the file at <dir>/<kind>/<name> unless its bytes have e's
-// stored hash, so a reader of the corpus measures the bytes the pin names
-// rather than a stale or swapped file of the same length.
+// stored hash, as CheckFile does. A caller that goes on to read the file opens
+// it again, so it should open it once and use CheckFile.
 func Check(dir string, e Entry) error {
-	path := filepath.Join(dir, e.Kind, e.Name)
-
-	got, err := hashFile(path)
+	f, err := os.Open(filepath.Join(dir, e.Kind, e.Name))
 	if err != nil {
 		return err
 	}
 
-	if got != e.Stored {
+	defer func() { _ = f.Close() }()
+
+	return CheckFile(f, e)
+}
+
+// CheckFile refuses f, the open file of entry e, unless its bytes have e's
+// stored hash, so a reader of the corpus measures the bytes the pin names
+// rather than a stale or swapped file of the same length. It hashes through
+// ReadAt, so f's offset is left alone, and a caller that reads the same f
+// reads the bytes checked, not whatever the path names later.
+func CheckFile(f *os.File, e Entry) error {
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+
+	h := sha256.New()
+	if _, err := io.Copy(h, io.NewSectionReader(f, 0, fi.Size())); err != nil {
+		return err
+	}
+
+	if got := [32]byte(h.Sum(nil)); got != e.Stored {
 		return fmt.Errorf("corpus %s/%s: SHA-256 %x, want %x", e.Kind, e.Name, got, e.Stored)
 	}
 

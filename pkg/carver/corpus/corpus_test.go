@@ -505,3 +505,33 @@ func TestFetchRefusesAPathName(t *testing.T) {
 		t.Errorf("the file outside the kind directory after the refusals: %q, %v; want it kept", b, err)
 	}
 }
+
+// TestCheckFile checks the open file the caller goes on to read: the pinned bytes
+// pass and leave the offset where it was, and a file whose bytes changed is
+// refused even though its path is the same.
+func TestCheckFile(t *testing.T) {
+	b := content()
+	path := filepath.Join(t.TempDir(), "entry")
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.Close() })
+
+	e := Entry{Kind: "k", Name: "entry", Stored: sha256.Sum256(b)}
+	if err := CheckFile(f, e); err != nil {
+		t.Fatalf("CheckFile over the pinned bytes: %v, want nil", err)
+	}
+	if off, err := f.Seek(0, io.SeekCurrent); err != nil || off != 0 {
+		t.Errorf("offset after CheckFile %d (%v), want 0", off, err)
+	}
+
+	e.Stored[0] ^= 1
+	if err := CheckFile(f, e); err == nil || !strings.Contains(err.Error(), "corpus k/entry: SHA-256") {
+		t.Errorf("CheckFile over bytes the pin does not name: %v, want a SHA-256 refusal", err)
+	}
+}

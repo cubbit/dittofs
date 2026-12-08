@@ -16,11 +16,12 @@ import (
 )
 
 // The corpus run's input: each entry's first corpusPrefix bytes, the size
-// RFC 2 §10.5's K4 target names, and that prefix with editByte inserted at
-// editAt.
+// RFC 2 §10.5's K4 target names, and that prefix with editLen copies of
+// editByte inserted at editAt.
 const (
 	corpusPrefix = 1 << 30
 	editAt       = 4096
+	editLen      = 1
 	editByte     = 0x5A
 )
 
@@ -55,15 +56,15 @@ func BenchmarkCorpus(b *testing.B) {
 
 	for _, e := range corpus.Entries {
 		b.Run(e.Kind+"/"+e.Name, func(b *testing.B) {
-			if err := corpus.Check(dir, e); err != nil {
-				b.Fatal(err)
-			}
-
 			f, err := os.Open(filepath.Join(dir, e.Kind, e.Name))
 			if err != nil {
 				b.Fatal(err)
 			}
 			b.Cleanup(func() { _ = f.Close() })
+
+			if err := corpus.CheckFile(f, e); err != nil {
+				b.Fatal(err)
+			}
 
 			fi, err := f.Stat()
 			if err != nil {
@@ -73,6 +74,12 @@ func BenchmarkCorpus(b *testing.B) {
 
 			for _, target := range carvetest.Targets {
 				b.Run(strconv.Itoa(target), func(b *testing.B) {
+					// go test grows b.N until a leaf runs a second, which
+					// would cut the same bytes again for nothing.
+					if b.N != 1 {
+						b.Fatal("run with -benchtime=1x: one iteration is the whole sample")
+					}
+
 					s, err := carve.NewSettings(target, false, [32]byte{}, chunkIDKey)
 					if err != nil {
 						b.Fatalf("NewSettings(%d): %v", target, err)
@@ -88,10 +95,10 @@ func BenchmarkCorpus(b *testing.B) {
 // corpusRun cuts f's first n bytes, then the same with the edit, reports the
 // figures BenchmarkCorpus names and fails a missed K4 or K5 target.
 func corpusRun(b *testing.B, s carver.Settings, repetitive bool, f *os.File, n int64) {
-	// k4Count reads an edited end e as the original's e-1, which holds only
-	// when every chunk ends past the edit.
-	if s.Min() <= editAt {
-		b.Fatalf("Min %d is not past the edit at %d, which K4's count assumes", s.Min(), editAt)
+	// k4Count reads an edited end e as the original's e-editLen, which holds
+	// only when every chunk ends past the edit.
+	if s.Min() <= editAt+editLen {
+		b.Fatalf("Min %d is not past the edit at [%d, %d), which K4's count assumes", s.Min(), editAt, editAt+editLen)
 	}
 
 	buf := make([]byte, 2*s.Max())
@@ -125,13 +132,19 @@ func corpusRun(b *testing.B, s carver.Settings, repetitive bool, f *os.File, n i
 		b.Fatalf("Cut over the original: %v", err)
 	}
 
-	edited := io.MultiReader(io.NewSectionReader(f, 0, editAt), bytes.NewReader([]byte{editByte}), io.NewSectionReader(f, editAt, n-editAt))
+	edited := io.MultiReader(io.NewSectionReader(f, 0, editAt), bytes.NewReader(bytes.Repeat([]byte{editByte}, editLen)), io.NewSectionReader(f, editAt, n-editAt))
 
 	if _, err := carve.Cut(edited, 0, s, buf, true, func(c carver.Chunk, _ []byte) error {
 		k.add(c)
 		return nil
 	}); err != nil {
 		b.Fatalf("Cut over the edited: %v", err)
+	}
+
+	// An empty cut would make every fraction NaN, which passes every
+	// comparison against a target.
+	if count == 0 || k.edited == 0 {
+		b.Fatalf("Cut emitted %d chunks over the original and %d over the edited, want some over both", count, k.edited)
 	}
 
 	frac := func(k int) float64 { return float64(k) / float64(count) }
@@ -182,7 +195,7 @@ func corpusRun(b *testing.B, s carver.Settings, repetitive bool, f *os.File, n i
 }
 
 // k4Count classifies the edited prefix's chunks, in order, against the
-// original's chunk hashes and ends, for K4: one byte inserted at editAt.
+// original's chunk hashes and ends, for K4: editLen bytes inserted at editAt.
 //
 // A chunk the original lacks is edit-near when it starts within 2 × Max of the
 // edit, which K4 allows in any number; run-near when it starts past that but
@@ -194,7 +207,7 @@ func corpusRun(b *testing.B, s carver.Settings, repetitive bool, f *os.File, n i
 // chunks still match, and the chunk that ends the run is cut again, past
 // the run, with the one after it when the run ends a little short of its next
 // forced cut: the run's last chunk is then itself cut at Max, across the run's
-// end, and the chunk after it starts one byte off the original's. A Max chunk
+// end, and the chunk after it starts editLen bytes off the original's. A Max chunk
 // the original lacks never moves the anchor, so a chain of shifted cuts cannot
 // excuse itself. Each run of consecutive moves is a chain.
 type k4Count struct {
@@ -232,11 +245,11 @@ func (k *k4Count) add(c carver.Chunk) {
 		k.far++
 	}
 
-	// Past the edit, the edited prefix sits one byte later than the
-	// original, so an edited end e is the original's end e-1. Every chunk
-	// ends past the edit, since Min exceeds editAt.
+	// Past the edit, the edited prefix sits editLen bytes later than the
+	// original, so an edited end e is the original's end e-editLen. Every
+	// chunk ends past the edit, since Min exceeds editAt+editLen.
 	end := c.Offset + int64(c.Length)
-	move := int(c.Length) == k.max && isShared && !k.ends[end-1]
+	move := int(c.Length) == k.max && isShared && !k.ends[end-editLen]
 	if move {
 		k.anchor = end
 		k.resets++
