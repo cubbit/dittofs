@@ -1260,5 +1260,47 @@
     "name": "backoff di riammissione",
     "short": "Quanto aspetta una direzione di uno store non in salute prima che il syncer le mandi di nuovo lavoro. È di 5 s la prima volta, raddoppia ogni volta che la direzione fallisce di nuovo entro un minuto dalla riammissione o viene respinta con un diniego, e arriva al massimo a 15 minuti.",
     "long": "L'intervallo di probe × 2^(n−1), al massimo 15 minuti. n cresce quando la direzione esce di nuovo dallo stato in salute entro 60 s dalla riammissione, o ne esce per un diniego di qualunque causa, e torna a uno dopo un trasferimento riuscito. Smorza uno store che oscilla, e non si arrende mai del tutto."
+  },
+  "block-codec": {
+    "name": "block codec",
+    "short": "Il codice che codifica un [[block|blocco]] a partire dai suoi chunk e lo decodifica, verificando ogni chunk con il suo hash prima di restituirlo. Non chiama mai uno store.",
+    "long": "Scrive l'[[block-header|header]] e il corpo di ogni chunk. In lettura annulla ogni trasformazione e verifica l'hash di ogni chunk, e una lettura del blocco intero ricalcola anche il nome del blocco dall'header e dallo scope delle chiavi del namespace. Nessun codice legge i byte di un blocco in un altro modo, quindi la verifica avviene in un solo punto.",
+    "clash": "Non è il [[codec]] degli adapter, che trasforma i byte ricevuti dalla rete nei campi di una richiesta. Sono entrambi pura codifica, ma a livelli diversi."
+  },
+  "block-header": {
+    "name": "header del blocco",
+    "short": "La parte iniziale di un [[block|blocco]], con la versione del formato, il nome del blocco e un indice con l'offset e la lunghezza di ogni chunk, così che un chunk si possa leggere con una sola richiesta con range.",
+    "long": "Contiene un marcatore e una versione del formato, la lunghezza dell'header, il nome del blocco con il suo nonce e il chain ID, l'indice dei chunk e un elenco delle chiavi e delle trasformazioni con cui sono stati codificati i corpi. La sua dimensione ha un limite fissato dalla versione del formato, che viene controllato prima di allocargli qualunque cosa."
+  },
+  "transform-chain": {
+    "name": "catena di trasformazioni",
+    "short": "I passaggi, come la compressione e la cifratura, che i byte di un chunk attraversano prima di essere memorizzati. Ogni corpo memorizzato registra quali sono stati applicati.",
+    "long": "L'[[engine]] fissa una catena per ogni tentativo di upload. La configurazione descrive solo la prossima scrittura e ogni corpo dice come decodificarlo, quindi cambiare la catena non rende mai illeggibili i dati memorizzati. L'identità di un chunk è un hash del suo testo in chiaro, mai dei suoi byte trasformati."
+  },
+  "measuring-pass": {
+    "name": "passata di misura",
+    "short": "Una prima passata su un blocco che codifica ogni chunk solo per conoscerne la lunghezza e il checksum, e poi scarta i byte, così l'upload può dichiarare la sua dimensione prima di inviarne il primo byte.",
+    "long": "Serve quando una trasformazione non sa dichiarare in anticipo la lunghezza del suo output, o quando lo store ha bisogno di un checksum prima di cominciare. La codifica è deterministica, quindi la seconda passata, quella che invia i dati, produce gli stessi byte. Le lunghezze e il checksum vengono conservati fra un retry e l'altro del [[syncer]]."
+  },
+  "capability-check": {
+    "name": "verifica delle funzionalità",
+    "short": "Il test che uno store esegue sul servizio reale ogni volta che si apre. Mette alla prova ogni funzionalità su cui lo store fa affidamento, e lo store si rifiuta di aprirsi se ne manca una.",
+    "long": "Su S3, un upload con un checksum sbagliato deve essere rifiutato, oppure il digest comunicato dal servizio deve rivelare il danno. Una lettura subito dopo una scrittura deve trovare ciò che è stato scritto, una cancellazione in batch e un listing a pagine devono comportarsi come previsto, e vengono lette le impostazioni del bucket su versioning, scadenza, archiviazione e cifratura. I servizi che parlano lo stesso protocollo differiscono proprio su questi punti."
+  },
+  "settings-recheck": {
+    "name": "ricontrollo delle impostazioni",
+    "short": "Una nuova lettura delle impostazioni del servizio, che si accorge di un'impostazione cambiata dopo l'apertura dello store. Per lo store di un namespace la esegue il [[gc|GC]], con una cadenza propria.",
+    "long": "Un'impostazione cambiata, come il versioning attivato, ferma le cancellazioni del GC e toglie dallo stato in salute la direzione di upload dello store finché un ricontrollo non va a buon fine. Un ricontrollo che semplicemente non è riuscito a leggere le impostazioni non conta come un'impostazione cambiata."
+  },
+  "control-object": {
+    "name": "oggetto di controllo",
+    "short": "Un piccolo oggetto con una funzione fissa che si trova accanto ai blocchi di un [[namespace]], per esempio il claim che indica quale installazione possiede il namespace. Non viene mai elencato come blocco.",
+    "long": "Le funzioni sono fissate nel codice: il claim del namespace, l'oggetto di salute letto dal [[probe]] di download, la prova di riparazione e i record delle chiavi. A ciascuno si arriva tramite la sua funzione, mai tramite un nome, e ciascuno ha un proprio limite di dimensione."
+  },
+  "backend-profile": {
+    "name": "profilo di backend",
+    "short": "Che cosa deve offrire un tipo di servizio per conservare i blocchi, e come il contratto dello store si applica a quel servizio. Il primo è quello di S3.",
+    "long": "Elenca le funzionalità del servizio su cui uno store fa affidamento, come la [[capability-check|verifica delle funzionalità]] dimostra ciascuna di esse, dove si trova ogni oggetto nel bucket e come le risposte del servizio si traducono nell'insieme chiuso di errori.",
+    "clash": "Non è uno [[store-profile|store profile]], che indica gli store su cui gira un server di test."
   }
 }

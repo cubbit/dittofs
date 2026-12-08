@@ -1260,5 +1260,47 @@
     "name": "backoff de readmissão",
     "short": "Quanto tempo uma direção não saudável de um store espera antes que o syncer volte a lhe mandar trabalho. Começa em 5 s e dobra cada vez que ela volta a falhar menos de um minuto depois de readmitida ou é recusada com uma negação, até 15 minutos.",
     "long": "O intervalo de sonda × 2^(n−1), no máximo 15 minutos. O n sobe quando a direção fica não saudável menos de 60 s depois de readmitida, ou fica não saudável com uma negação de qualquer causa, e volta a um depois de uma transferência que dá certo. Ele amortece um store que oscila, e nunca desiste de vez."
+  },
+  "block-codec": {
+    "name": "codec de blocos",
+    "short": "O código que codifica um [[block|bloco]] a partir dos seus chunks e o decodifica de volta, conferindo cada chunk com o seu hash antes de devolvê-lo. Ele nunca chama um store.",
+    "long": "Ele grava o [[block-header|header]] e o corpo de cada chunk e, numa leitura, desfaz todas as transformações e confere o hash de cada chunk. Uma leitura do bloco inteiro também recalcula o nome do bloco a partir do header e do escopo de chaves do namespace. Nenhum código lê os bytes de um bloco de outro jeito, então a verificação acontece num único lugar.",
+    "clash": "Não é o [[codec]] dos adapters, que transforma os bytes do protocolo nos campos de uma requisição. Os dois fazem só codificação, em camadas diferentes."
+  },
+  "block-header": {
+    "name": "header do bloco",
+    "short": "O início de um [[block|bloco]], com a versão do formato, o nome do bloco e um índice com o offset e o tamanho de cada chunk, para que um chunk possa ser lido com uma única requisição com intervalo.",
+    "long": "Contém um marcador de formato e a versão, o tamanho do header, o nome, o nonce e o chain ID do bloco, o índice de chunks e um inventário das chaves e transformações usadas para codificar os corpos. O seu tamanho tem um limite fixado pela versão do formato, conferido antes de se reservar qualquer memória para ele."
+  },
+  "transform-chain": {
+    "name": "cadeia de transformações",
+    "short": "Os passos, como compressão e criptografia, pelos quais os bytes de um chunk passam antes de serem armazenados. Cada corpo armazenado registra quais deles foram aplicados.",
+    "long": "O [[engine]] fixa uma cadeia para cada tentativa de upload. A configuração descreve só a próxima gravação, e cada corpo diz como decodificá-lo, então mudar a cadeia nunca torna ilegíveis os dados já armazenados. A identidade de um chunk é um hash do seu texto original, nunca dos bytes transformados."
+  },
+  "measuring-pass": {
+    "name": "passada de medição",
+    "short": "Uma primeira passada sobre um bloco, que codifica cada chunk só para saber o seu tamanho e o seu checksum e depois descarta os bytes, para que o upload possa declarar o seu tamanho antes de enviar o primeiro byte.",
+    "long": "É necessária quando uma transformação não consegue declarar de antemão o tamanho da sua saída, ou quando o store precisa do checksum antes de enviar. A codificação é determinística, então a segunda passada, a que envia, produz os mesmos bytes. Os tamanhos e o checksum são guardados entre as novas tentativas do [[syncer]]."
+  },
+  "capability-check": {
+    "name": "verificação de recursos",
+    "short": "O teste que um store roda contra o serviço real toda vez que abre. Ele aciona cada recurso de que o store depende, e o store se recusa a abrir se faltar algum.",
+    "long": "No S3, um upload com checksum errado precisa ser recusado, ou então o digest que o serviço informa precisa mostrar o dano. Uma leitura logo depois de uma gravação precisa encontrá-la, um delete em lote e uma listagem paginada precisam se comportar como esperado, e as configurações de versionamento, expiração, arquivamento e criptografia do bucket são lidas. Serviços que falam o mesmo protocolo diferem justamente nesses pontos."
+  },
+  "settings-recheck": {
+    "name": "reverificação das configurações",
+    "short": "Uma nova leitura das configurações do serviço, feita mais tarde, que percebe uma configuração alterada depois que o store abriu. Para o store de um namespace, quem a roda é o [[gc|GC]], no seu próprio intervalo.",
+    "long": "Uma configuração que mudou, como o versionamento ligado, interrompe as remoções do GC e deixa não saudável a direção de upload do store até uma reverificação passar. Uma reverificação que apenas não conseguiu ler as configurações não conta como configuração alterada."
+  },
+  "control-object": {
+    "name": "objeto de controle",
+    "short": "Um objeto pequeno com uma função fixa, que fica ao lado dos blocos de um [[namespace]], por exemplo o claim que diz qual instalação é dona do namespace. Ele nunca é listado como bloco.",
+    "long": "As funções são fixadas no código: o claim do namespace, o objeto de saúde que a [[probe|sonda]] de download lê, a prova de reparo e os registros de chaves. Cada um é acessado pela sua função, nunca por um nome, e cada um tem um limite de tamanho próprio."
+  },
+  "backend-profile": {
+    "name": "perfil de backend",
+    "short": "O que um tipo de serviço precisa oferecer para guardar blocos, e como o contrato do store se aplica a ele. O primeiro é o do S3.",
+    "long": "Ele lista os recursos do serviço de que um store depende, como a [[capability-check|verificação de recursos]] prova cada um, onde cada objeto fica no bucket e como as respostas do serviço se traduzem no conjunto fechado de erros.",
+    "clash": "Não é um [[store-profile|store profile]], que indica os stores em que um servidor de teste roda."
   }
 }

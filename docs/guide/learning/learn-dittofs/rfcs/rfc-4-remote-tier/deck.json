@@ -1,0 +1,14 @@
+{
+  "rfc": {
+    "number": 4,
+    "title": "the remote block store",
+    "path": "docs/internals/rfcs/rfc-4-remote-tier.md",
+    "commit": "24ee3352b5a32efc3466da8bee55b430d8ff46b6",
+    "status": "draft"
+  },
+  "terms": {
+    "known": ["node", "journal", "engine", "syncer", "gc", "offload", "evict", "carver", "chunk", "chunk-id", "chunk-id-key", "block", "block-name", "put-attempt", "put-intent", "remote-tier", "remote-block-store", "namespace", "unknown-outcome", "probe", "store-health"],
+    "new": ["block-codec", "block-header", "transform-chain", "measuring-pass", "capability-check", "settings-recheck", "control-object", "backend-profile"],
+    "conflicts": ["block-codec", "block", "chunk", "backend-profile"]
+  }
+}

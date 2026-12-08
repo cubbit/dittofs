@@ -9,12 +9,12 @@ This file is the guideline: how the tree is laid out, how a deck is built, and
 the rules that keep a simplified explanation from becoming a wrong one. A skill
 that generates decks will be distilled from it once the first deck exists.
 
-> Status: the shared runtime, a home page, an introduction and nine sections,
+> Status: the shared runtime, a home page, an introduction and ten sections,
 > ordered from the client down to the disk: the filesystem service (RFC 17),
 > adapters (RFC 20, then RFC 22 for SMB), open state and locks (RFC 14), the
 > metadata store (RFC 16), the engine (RFC 8), the journal (RFC 1), the carver
-> (RFC 2), the syncer (RFC 3) and the test harness (RFC 29), in English,
-> Italian and Brazilian Portuguese.
+> (RFC 2), the syncer (RFC 3), the remote block store (RFC 4) and the test
+> harness (RFC 29), in English, Italian and Brazilian Portuguese.
 
 ## Publishing
 
