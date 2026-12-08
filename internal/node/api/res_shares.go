@@ -128,6 +128,9 @@ func createShare(_ context.Context, rq request[apiv1.NewShare], _ struct{}, tx e
 // octal is the base a root's mode is spelled in, as chmod spells it.
 const octal = 8
 
+// modeBits is the width of the mode the root is stored with, a uint32.
+const modeBits = 32
+
 // rootFrom sets on sh the root's owner, group and mode that r names, each
 // left as the store's default when r leaves it out. The owner must name a
 // user and the group a group, each read tracked in tx, and the mode is
@@ -164,7 +167,7 @@ func rootFrom(tx entity.ControlPlaneTx, r *apiv1.ShareRoot, sh *entity.Share) er
 		}
 	}
 	if r.Mode != "" {
-		m, err := strconv.ParseUint(r.Mode, octal, 0)
+		m, err := strconv.ParseUint(r.Mode, octal, modeBits)
 		if err != nil || m&^uint64(entity.ModePerm) != 0 {
 			return &fieldError{field: "root.mode", detail: "octal permission bits, 0 to 7777"}
 		}
