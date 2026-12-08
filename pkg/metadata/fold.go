@@ -112,6 +112,7 @@ func (n Nodes) FoldDeltas(ctx context.Context) (Folded, error) {
 
 	ns := n.s.Namespace()
 	for d, seq := range batch {
+		tok := n.s.dirStates.token(d.share, d.dir)
 		more, done, err := foldDirectory(ctx, ns, d, &fd)
 		if errors.Is(err, entity.ErrStale) {
 			more, done, err = false, true, nil // the directory is gone, its deltas with it
@@ -135,6 +136,9 @@ func (n Nodes) FoldDeltas(ctx context.Context) (Folded, error) {
 		if !done {
 			continue
 		}
+		// The fold's snapshot was taken after tok and left no delta; a
+		// recount writes none.
+		n.s.dirStates.markClean(tok)
 		u.mu.Lock()
 		if u.dirs[d] == seq {
 			delete(u.dirs, d)

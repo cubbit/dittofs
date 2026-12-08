@@ -44,6 +44,7 @@ type Orphaned = entity.Orphaned
 func (n Namespace) Unlink(ctx context.Context, id entity.Identity, dir entity.Handle, name []byte, open ...entity.OpenRecord) (_ Orphaned, err error) {
 	defer opError(&err, "unlink", dir, name)
 	var out Orphaned
+	n.s.beginDirWrite(dir)
 	// Marked as freeing space, so a full store still lets a client remove
 	// its way out: the commit writes only the bounded records of one name.
 	err = n.s.kv.Update(ctx, func(tx kv.Txn) error {
@@ -87,7 +88,7 @@ func (n Namespace) Unlink(ctx context.Context, id entity.Identity, dir entity.Ha
 		}
 		return touchDir(tx, share, d, -dirCount(child))
 	})
-	n.s.remember(dir)
+	n.s.endDirWrite(dir)
 	return out, err
 }
 
@@ -166,7 +167,8 @@ func provedEmpty(tx kv.Txn, d entity.File) error {
 // about to be: a link racing the release would name a deleted file.
 func (n Namespace) Link(ctx context.Context, id entity.Identity, dir entity.Handle, name []byte, target entity.Handle) (err error) {
 	defer opError(&err, "link", dir, name)
-	defer n.s.remember(dir)
+	n.s.beginDirWrite(dir)
+	defer n.s.endDirWrite(dir)
 	return n.s.kv.Update(ctx, func(tx kv.Txn) error {
 		share, d, err := dirIn(tx, dir)
 		if err != nil {
