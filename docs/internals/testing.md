@@ -659,7 +659,7 @@ whole registry when it loads, so a mistake fails fast with exit 3. The fields:
 | `format` | How results come back: `exit`, `go-json`, `junit`, `tap`, `subunit`, `trx` or `nfstest` |
 | `tier` | `pr`, `merge`, `nightly` or `manual` (default `merge`) |
 | `blocking` | Whether a failure blocks, overall or per tier (default true) |
-| `needs` | What the machine must give: `linux`, `macos`, `windows`, `root`, `docker`, `podman`, `rpcbind`, `knfsd`, `nfs-client`, `smb-client`, `smbclient`, `nfs4-acl-tools`, `kerberos`, `dm-flakey`, `fio`, `gss-client`, `host:dedicated`, `disk:N`, `port:N`, `service:NAME` |
+| `needs` | What the machine must give: `linux`, `macos`, `windows`, `root`, `docker`, `podman`, `rpcbind`, `knfsd`, `nfs-client`, `smb-client`, `smbclient`, `nfs4-acl-tools`, `kerberos`, `dm-flakey`, `fio`, `gss-client`, `tcpdump`, `tshark`, `host:dedicated`, `disk:N`, `port:N`, `service:NAME` |
 | `needs_by_test` | Extra needs for the tests a glob matches, which then get a cell of their own |
 | `fixture` | What dt starts: `server` (dfs or knfsd), `profile`, `nfs`, `smb`, `shares`, `users`, `kerberos`, `clients`, `reset: each` and more |
 | `image`, `volumes`, `templates` | A container image to run the command in, its mounts, and config templates rendered into `{out}/config` |
@@ -715,8 +715,8 @@ test/harness/bin/dt run integration --ad-dc       # against a domain controller,
 The stores are Badger, and FoundationDB for a cluster: add no new Postgres test. The suite runs
 with `-p 1`, one package at a time.
 
-**E2E.** It needs Linux, root, the kernel NFS and SMB clients, `nfs4-acl-tools` and Localstack. On a
-Mac, `dt run e2e` goes to dtc once Localstack is up.
+**E2E.** It needs Linux, root, the kernel NFS and SMB clients, `nfs4-acl-tools`, `tcpdump`, `tshark`
+and Localstack. On a Mac, `dt run e2e` goes to dtc once Localstack is up.
 
 ```bash
 test/harness/bin/dt services up localstack
@@ -725,7 +725,13 @@ test/harness/bin/dt run e2e TestNFSv4BasicOperations
 test/harness/bin/dt run e2e --kerberos                       # Kerberos over NFS and SMB
 test/harness/bin/dt run e2e --cross-protocol                 # NFS and SMB on the same files
 test/harness/bin/dt run e2e --stress                         # nightly
+test/harness/bin/dt run e2e --restart-drain                  # tar across a drained restart
+test/harness/bin/dt run e2e --restart                        # nightly: NFSv4 recoveries
 ```
+
+The tests whose names hold `Restart` restart the server under kernel clients, the NFSv4 ones waiting
+out its grace, at least the 90 s lease, so the plain cell skips them and its `restart-drain` and
+`restart` options run them.
 
 The plain `e2e` cell runs after a merge and blocks there. Its `kerberos` and `cross-protocol`
 options run on pull requests that touch their files, without blocking. The suite sets
@@ -1327,6 +1333,8 @@ Flags:
       --place string                              run the cells of the tier that dt plan gives place P, as the dedicated host does; that place's host need is met
       --portmap[=true|false]                      run the suite's portmap option
       --remote-allocs[=true|false]                run the suite's remote-allocs option
+      --restart[=true|false]                      run the suite's restart option
+      --restart-drain[=true|false]                run the suite's restart-drain option
       --results string                            where results go, relative to the checkout's root (default test/harness/results)
       --retry int                                 run each test that failed new again, up to N times: a pass on a retry is flaky
       --s3-allocs[=true|false]                    run the suite's s3-allocs option

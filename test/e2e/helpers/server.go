@@ -164,9 +164,8 @@ func Start(t *testing.T) Server {
 }
 
 // Restart stops the server cleanly and starts it again over what it kept,
-// signed in again. Its NFS adapter binds a new port, so a mount made before
-// it names a server that is gone: a test unmounts first, and mounts again
-// after it.
+// signed in again. Its NFS adapter binds the port it bound before, so a
+// mount made before the restart reaches the server again once it serves.
 func Restart(ctx context.Context) error {
 	if served == nil {
 		return errors.New("no server: the package's TestMain must call helpers.Run")
