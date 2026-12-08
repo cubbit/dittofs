@@ -1013,9 +1013,10 @@ suites:
         needs: [linux, host:dedicated]
         # decision: the scenarios group runs each scenario once a count at the full scale, about
         # 3.2 minutes a count on an NVMe desktop, so 32 minutes for ten, inside bench-data.sh's
-        # 40-minute go test timeout and the 45-minute test timeout. The cell adds that test's 45
-        # minutes to the 50 the other groups had. Size it from dt history once the host has run it.
-        timeout: { test: 45m, cell: 95m }
+        # 40-minute go test timeout and the 45-minute test timeout. The other four groups took
+        # about 56 minutes on the dedicated host, so the cell gives scenarios its whole 45 and
+        # about 20 to spare. Size it from dt history once scenarios has finished there.
+        timeout: { test: 45m, cell: 120m }
   # RFC 2 §9.1's K1 to K3, the carver's speed measures, nightly on the dedicated host:
   # test/carver/bench.sh's speed group writes {out}/speed.txt and the box in {out}/meta.txt, and
   # the ratio checker reads the same file dt's go-bench reader records, so the gate and the
