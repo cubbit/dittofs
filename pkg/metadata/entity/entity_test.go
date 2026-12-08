@@ -96,6 +96,13 @@ func TestNumericIDs(t *testing.T) {
 			}
 		}
 	}
+	// The form is stored in file records, so its bytes are fixed.
+	if want := (PrincipalID{11: 0x01, 15: 0x07}); NumericUser(7).ID != want {
+		t.Errorf("NumericUser(7).ID = %x, want %x", NumericUser(7).ID, want)
+	}
+	if want := (PrincipalID{11: 0x02, 14: 0x01, 15: 0x00}); NumericGroup(256).ID != want {
+		t.Errorf("NumericGroup(256).ID = %x, want %x", NumericGroup(256).ID, want)
+	}
 	for _, w := range wellKnown {
 		if !FixedID(w.ID) {
 			t.Errorf("the well-known %v's ID is not fixed", w)

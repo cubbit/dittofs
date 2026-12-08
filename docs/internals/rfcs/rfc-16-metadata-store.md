@@ -376,8 +376,8 @@ this table is only the encoding.
 **A bare number has a fixed ID too.** A file a chown gives to a uid or gid no
 record holds is owned by that number
 ([RFC 18 §4.3](rfc-18-identity.md#4.3%20uid%20and%20gid)), a principal of
-kind user or group whose ID is eleven zero bytes, the kind's byte, then the
-number, big-endian. The kind keeps a uid and the gid of the same number apart,
+kind user or group whose ID is eleven zero bytes, the kind's byte (`0x01` user,
+`0x02` group), then the number, big-endian. The kind keeps a uid and the gid of the same number apart,
 and a well-known ID holds a zero where the kind is, so no two of these share an
 ID, and no minted ID starts with eleven zero bytes. That ID is derived from the
 number, the one exception to "minted, never reissued": no record holds one, and

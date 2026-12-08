@@ -183,7 +183,8 @@ func TestSetattrOf65534KeepsAnUnspelledOwner(t *testing.T) {
 // and group GETATTR writes as 65534, the anonymous principal's or one no
 // scheme spells, is judged as for any change of them, NFS4ERR_PERM, and the
 // file is unchanged; the change is never left out and answered as set, as
-// chown(2) refuses a non-owner even a chown to the file's own owner.
+// chown(2) refuses a non-owner even a chown to the file's own owner. The
+// owner sending back its own 65534 succeeds and changes nothing.
 func TestSetattrOf65534ByANonOwnerIsJudged(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	unspelled, f := ownedByNobody(t, rn, "unspelled")
@@ -207,6 +208,17 @@ func TestSetattrOf65534ByANonOwnerIsJudged(t *testing.T) {
 		if f := file(t, rn, h); f.Owner != before.Owner || f.Group != before.Group {
 			t.Errorf("a non-owner's SETATTR of 65534 on a file %s left owner %v, group %v; want %v, %v", name, f.Owner, f.Group, before.Owner, before.Group)
 		}
+	}
+	// The owner sending back its own 65534, as cp -p does, changes nothing
+	// and is answered as set.
+	owner := claiming(rn, 65534)
+	got := member(t, rn, owner, 1, anonymous65534, codeSetAttr, args, setattrDue)
+	m := mask(bitOwner, bitOwnerGroup)
+	if want := append(opHead(codeSetAttr, statusOK), append(words(uint32(len(m))), words(m...)...)...); !bytes.Equal(got, want) {
+		t.Errorf("the anonymous owner's SETATTR of 65534 on its own file answered %x, want %x", got, want)
+	}
+	if f := file(t, rn, anonymous65534); f.Owner != anon || f.Group != anon {
+		t.Errorf("the owner's SETATTR of 65534 left owner %v, group %v; want both %v", f.Owner, f.Group, anon)
 	}
 }
 

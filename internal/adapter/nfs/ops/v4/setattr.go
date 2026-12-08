@@ -31,8 +31,9 @@ type setattrRes struct {
 // lock state or delegation the stateid names is the change's open, which the
 // service judges; an anonymous one is none. Over NFSv4.0 the call is judged
 // as the holder of the state the stateid names (byHolder), and a revoke by an
-// administrator is answered once (revoked40). An owner or group sent as 65534
-// that the file's own is written as names the file's own principal. The ACL set and mode_set_masked's mask ride the same
+// administrator is answered once (revoked40). An owner or group sent as
+// 65534 where the file's own is written as 65534 names the file's own
+// principal. The ACL set and mode_set_masked's mask ride the same
 // SetAttr, which judges who may set each part and applies them with the
 // other attributes, before a size (RFC 21 section 11.3).
 func (h *Handlers) setattr(ctx context.Context, r *core.Request, a setattrArgs) (setattrRes, error) {
@@ -108,7 +109,8 @@ var setAttrs = []struct {
 // refuses a caller that may not make it. Find would read 65534 as the
 // anonymous principal's uid and hand the file to it (RFC 18 section 4.5).
 // Only a 65534 sent makes its one GetAttr, and Spell as GETATTR's encoder
-// spells.
+// spells. Being a change of the owner or group, a resend recalls a
+// delegation and meets open state as any chown does.
 //
 // decision: 65534 is the one owner string that names two principals, the
 // anonymous one and any principal with no spelling, so it alone is checked;

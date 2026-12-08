@@ -18,8 +18,9 @@ import (
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
-// unmappedSpec counts the uids, gids, SIDs and owner strings Find answered no
-// principal for.
+// unmappedSpec counts the uids, gids, SIDs and owner strings no record holds:
+// those Find answered no principal for, and those it answered a bare number
+// for. A claimed uid's map step counts its own.
 var unmappedSpec = metrics.Spec{
 	Name:   "identity_unmapped_total",
 	Help:   "Spellings no principal holds, by scheme.",
