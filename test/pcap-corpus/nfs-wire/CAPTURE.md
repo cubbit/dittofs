@@ -111,10 +111,10 @@ which holds `STARTTLS` on the node alone; the script itself checks the body.
 | Script | On the node | Diff against knfsd |
 | --- | --- | --- |
 | `mount-null` | passes | red: `EXPORT` lists the share with no group, knfsd with the export's client (RFC 21 §6.3, epic 4). `MNT` of a path no share has was `ERR_NOENT (2)`, knfsd's `ERR_ACCESS (13)`; RFC 21 §11.5 now answers it `MNT3ERR_ACCES`, not yet re-recorded |
-| `v3-names` | passes | red when recorded: no directory `wcc_data` carries `before` (`nfs.wcc_attr.size` on knfsd's side alone), as RFC 21 §9.2 rules; now a `divergences.yaml` entry, not yet re-recorded |
+| `v3-names` | passes | red when recorded: no directory `wcc_data` carried `before` (`nfs.wcc_attr.size` on knfsd's side alone); RFC 21 §9.2 now sends a directory's `before` as knfsd does, not yet re-recorded |
 | `v3-attrs` | passes | clean |
 | `v3-io` | passes | clean |
-| `v3-readdir` | passes | red when recorded: the directory `before` as in `v3-names`; a mismatched cookie verifier is `ERR_BAD_COOKIE (10003)` (RFC 21 §7.2), where knfsd ignores it; a `count` one byte short of the first entry is `ERR_TOOSMALL (10005)`, where knfsd answers past the `count` RFC 1813 §3.3.16 bounds the reply by; all three now `divergences.yaml` entries, not yet re-recorded |
+| `v3-readdir` | passes | red when recorded: the directory `before` as in `v3-names`, now sent, not yet re-recorded; a mismatched cookie verifier is `ERR_BAD_COOKIE (10003)` (RFC 21 §7.2), where knfsd ignores it; a `count` one byte short of the first entry is `ERR_TOOSMALL (10005)`, where knfsd answers past the `count` RFC 1813 §3.3.16 bounds the reply by; both now `divergences.yaml` entries |
 | `v41-session` | passes | clean |
 | `v41-open-lock` | passes | red: `OPEN` with `WANT_NO_DELEG` is `OPEN_DELEGATE_NONE`, knfsd's `OPEN_DELEGATE_NONE_EXT` with its reason (RFC 8881 §18.16.3), which epic 10's delegations answer |
 | `v4-readdir` | passes | clean |

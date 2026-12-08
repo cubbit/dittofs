@@ -120,14 +120,15 @@ func TestSetattrGuard(t *testing.T) {
 	}
 }
 
-// A directory's before is the service's to every caller, never captured
-// with the change, so the reply drops it: wcc_data carries the directory's
-// attributes after alone.
-func TestSetattrDropsADirectorysBefore(t *testing.T) {
+// A directory's wcc_data carries its before as a file's does: the
+// directory's size, mtime and ctime before the change, and its attributes
+// after.
+func TestSetattrSendsADirectorysBefore(t *testing.T) {
 	g := newRig(t)
 	d := g.create(t, g.rn.Mem.Store.Root, "d", vfs.CreateArgs{Kind: vfs.CreateDir})
+	before := g.file(t, d)
 	got := g.call(t, procSetattr, &setattr3Args{Object: nfsFH3{Data: d}, NewAttributes: sattr3{Mode: &setUint32{Value: 0o700}}}, setattr)
-	if want := append(words(0), wccOf(nil, fattrOf(g.file(t, d), 2, 100, 65534))...); !bytes.Equal(got, want) {
+	if want := append(words(0), wccOf(&before, fattrOf(g.file(t, d), 2, 100, 65534))...); !bytes.Equal(got, want) {
 		t.Errorf("SETATTR of a directory answered\n%x\nwant\n%x", got, want)
 	}
 }

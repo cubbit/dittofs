@@ -51,7 +51,7 @@ type diropres3Ok struct {
 
 // made is the reply to a create the service answered r: the handle as the
 // service minted it, the new file's attributes, and the directory's
-// wcc_data, its before dropped.
+// wcc_data.
 func (h *Handlers) made(ctx context.Context, r vfs.CreateResult) (diropres3, error) {
 	attrs, err := h.postOpAttr(ctx, r.File)
 	if err != nil {

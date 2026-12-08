@@ -22,7 +22,7 @@ type rename3Res struct {
 
 // rename answers RENAME: one Rename of the names, their bytes as sent,
 // replacing what the target name holds, as RFC 1813 has it; each
-// directory's wcc_data, its before dropped. The moved file's own change,
+// directory's wcc_data. The moved file's own change,
 // RenameResult.Moved, has no NFSv3 field.
 func (h *Handlers) rename(ctx context.Context, r *core.Request, a rename3Args) (rename3Res, error) {
 	from, _ := a.From.Dir.handle()

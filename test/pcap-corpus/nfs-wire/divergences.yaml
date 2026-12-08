@@ -68,24 +68,3 @@
     past the count, which RFC 1813 section 3.3.16 bounds the whole reply
     by: knfsd departs from the specification, and the specification wins
     (RFC 20 section 8.4).
-
-- script: v3-readdir
-  field: "nfs/nfs.wcc_attr.size"
-  reference: present
-  dittofs: absent
-  rule: "RFC 21 §9.2"
-  note: >-
-    A directory's wcc_data: DittoFS sends no before attributes for a
-    directory, always, so a client revalidates it rather than patch its
-    cache over a change it did not see; knfsd sends them on every
-    directory change. RFC 1813 section 2.6 leaves pre_op_attr optional:
-    no departure from the specification.
-
-- script: v3-names
-  field: "nfs/nfs.wcc_attr.size"
-  reference: present
-  dittofs: absent
-  rule: "RFC 21 §9.2"
-  note: >-
-    As v3-readdir's entry: no before attributes in a directory's
-    wcc_data on DittoFS, knfsd's on every directory change.

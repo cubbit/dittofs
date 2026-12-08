@@ -30,9 +30,8 @@ func where(dir vfs.Handle, name string) diropargs3 {
 }
 
 // REMOVE, RMDIR, RENAME and LINK each make their one call and answer, on a
-// success, every directory's attributes after and never its before, which
-// the service returns to every caller; LINK the file's attributes after,
-// its link count risen.
+// success, every directory's attributes before the call and after; LINK
+// the file's attributes after, its link count risen.
 func TestRemoveRmdirRenameLink(t *testing.T) {
 	g := newRig(t)
 	root := g.rn.Mem.Store.Root
@@ -42,21 +41,25 @@ func TestRemoveRmdirRenameLink(t *testing.T) {
 	to := g.create(t, root, "to", vfs.CreateArgs{Kind: vfs.CreateDir})
 	target := g.create(t, root, "t", vfs.CreateArgs{Kind: vfs.CreateRegular})
 
+	before := g.file(t, root)
 	got := g.call(t, procRemove, &remove3Args{Object: where(root, "f")}, unlinking)
-	if want := append(words(0), wccOf(nil, g.fattrNow(t, root))...); !bytes.Equal(got, want) {
+	if want := append(words(0), wccOf(&before, g.fattrNow(t, root))...); !bytes.Equal(got, want) {
 		t.Errorf("REMOVE answered\n%x\nwant\n%x", got, want)
 	}
+	before = g.file(t, root)
 	got = g.call(t, procRmdir, &remove3Args{Object: where(root, "d")}, rmdiring)
-	if want := append(words(0), wccOf(nil, g.fattrNow(t, root))...); !bytes.Equal(got, want) {
+	if want := append(words(0), wccOf(&before, g.fattrNow(t, root))...); !bytes.Equal(got, want) {
 		t.Errorf("RMDIR answered\n%x\nwant\n%x", got, want)
 	}
+	before, toBefore := g.file(t, root), g.file(t, to)
 	got = g.call(t, procRename, &rename3Args{From: where(root, "m"), To: where(to, "n")}, renaming)
-	want := append(append(words(0), wccOf(nil, g.fattrNow(t, root))...), wccOf(nil, g.fattrNow(t, to))...)
+	want := append(append(words(0), wccOf(&before, g.fattrNow(t, root))...), wccOf(&toBefore, g.fattrNow(t, to))...)
 	if !bytes.Equal(got, want) {
 		t.Errorf("RENAME answered\n%x\nwant\n%x", got, want)
 	}
+	before = g.file(t, root)
 	got = g.call(t, procLink, &link3Args{File: nfsFH3{Data: target}, Link: where(root, "hard")}, linking)
-	want = append(append(words(0, 1), g.fattrNow(t, target)...), wccOf(nil, g.fattrNow(t, root))...)
+	want = append(append(words(0, 1), g.fattrNow(t, target)...), wccOf(&before, g.fattrNow(t, root))...)
 	if !bytes.Equal(got, want) {
 		t.Errorf("LINK answered\n%x\nwant\n%x", got, want)
 	}

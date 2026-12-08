@@ -175,16 +175,16 @@ func (h *Handlers) postOpAttr(ctx context.Context, f vfs.File) (*fattr3, error) 
 	return &a, nil
 }
 
-// wcc is wcc_data from w: before only for a file whose before the service
-// captured with the change, never for a directory, whose before the service
-// returns to every caller (RFC 17 section 5.7), and after as post_op_attr.
+// wcc is wcc_data from w: before where the service captured it in the hold
+// of the object's accept lock that made the change, a directory's as a
+// file's (RFC 17 section 5.7), and after as post_op_attr.
 func (h *Handlers) wcc(ctx context.Context, w vfs.WCC) (wccData, error) {
 	after, err := h.postOpAttr(ctx, w.After)
 	if err != nil {
 		return wccData{}, err
 	}
 	d := wccData{After: after}
-	if b := w.Before; b != nil && !b.IsDir() {
+	if b := w.Before; b != nil {
 		d.Before = &wccAttr{Size: uint64(max(b.Size, 0)), Mtime: time3(b.Modify), Ctime: time3(b.Change)}
 	}
 	return d, nil

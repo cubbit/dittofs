@@ -21,7 +21,7 @@ type remove3Res struct {
 
 // remove answers REMOVE: one Unlink of the name, its bytes as sent, which
 // removes any entry, a directory only when empty, as RFC 1813 lets a server
-// choose; the directory's wcc_data, its before dropped.
+// choose; the directory's wcc_data.
 func (h *Handlers) remove(ctx context.Context, r *core.Request, a remove3Args) (remove3Res, error) {
 	dir, _ := a.Object.Dir.handle()
 	res, err := h.VFS.Unlink(ctx, r.Call, vfs.Target{H: dir}, a.Object.Name)
