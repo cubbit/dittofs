@@ -16,7 +16,9 @@
 # $DITTOFS_CORPUS_DIR into OUTDIR/corpus.txt. The figures are a function of the bytes, so one
 # count is the whole sample. It refuses an unset or missing directory before go test runs, since
 # the benchmark would skip and pass having measured nothing, and fails a run that printed no
-# BenchmarkCorpus line. A missed K4 or K5 target fails go test, and the run is still recorded.
+# BenchmarkCorpus line. A missed K4 or K5 target fails go test, which exits with its status: go
+# test prints no result line for a failed row, so that row's figures are in its log, under its
+# --- FAIL line, and only passing rows reach dt's reader.
 set -u
 
 group=$1
@@ -27,9 +29,14 @@ speed | corpus) ;;
 *) echo "bench.sh: unknown group $group" >&2; exit 2 ;;
 esac
 
-if [ "$group" = corpus ] && [ ! -d "${DITTOFS_CORPUS_DIR:-}" ]; then
-	echo "bench.sh: DITTOFS_CORPUS_DIR is unset or names no directory: fill one with go run ./pkg/carver/corpus/fetch <dir>" >&2
-	exit 2
+if [ "$group" = corpus ]; then
+	if [ ! -d "${DITTOFS_CORPUS_DIR:-}" ]; then
+		echo "bench.sh: DITTOFS_CORPUS_DIR is unset or names no directory: fill one with go run ./pkg/carver/corpus/fetch <dir>" >&2
+		exit 2
+	fi
+	# go test runs the benchmark in its package's directory, so a relative path is made absolute.
+	DITTOFS_CORPUS_DIR=$(cd "$DITTOFS_CORPUS_DIR" && pwd) || exit 2
+	export DITTOFS_CORPUS_DIR
 fi
 
 mkdir -p "$out" || exit 2
@@ -49,7 +56,7 @@ corpus)
 	go test -cpu=1 -count=1 -benchtime=1x -run '^$' -bench '^BenchmarkCorpus$' -timeout=10m \
 		./pkg/carver/carve/ > "$out/corpus.txt" || status=$?
 	cat "$out/corpus.txt"
-	if ! grep -q '^BenchmarkCorpus/' "$out/corpus.txt"; then
+	if [ "$status" -eq 0 ] && ! grep -q '^BenchmarkCorpus/' "$out/corpus.txt"; then
 		echo "bench.sh: no BenchmarkCorpus line in $out/corpus.txt" >&2
 		exit 1
 	fi
