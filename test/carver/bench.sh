@@ -35,7 +35,7 @@ if [ "$group" = corpus ]; then
 		exit 2
 	fi
 	# go test runs the benchmark in its package's directory, so a relative path is made absolute.
-	DITTOFS_CORPUS_DIR=$(CDPATH= cd -- "$DITTOFS_CORPUS_DIR" && pwd) || exit 2
+	DITTOFS_CORPUS_DIR=$(CDPATH='' cd -- "$DITTOFS_CORPUS_DIR" && pwd) || exit 2
 	export DITTOFS_CORPUS_DIR
 fi
 
@@ -75,7 +75,8 @@ esac
 # before the timer starts and nothing it measures touches a device. The corpus group reads files,
 # but its figures are counts of the bytes read, untimed, which no device changes. Withdraw that
 # exemption if a timed carver benchmark ever reads a file.
-# Any command that fails fails the script, so a run never stands on a partial record.
+# Any command that fails fails the script, so a run never stands on a partial record. The block
+# runs as a command of its own: set -e has no effect on the left side of ||.
 (
 	set -e
 	commit=$(git rev-parse HEAD)
@@ -118,5 +119,7 @@ esac
 	*) echo "simd: not recorded on $(uname -m)" ;;
 	esac
 	go list -m lukechampine.com/blake3
-) > "$out/meta.txt" || exit
+) > "$out/meta.txt"
+meta=$?
+[ "$meta" -eq 0 ] || exit "$meta"
 exit "$status"

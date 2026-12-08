@@ -648,7 +648,7 @@ on the K5 corpus and the default `Target` is frozen in RFC 2 and RFC 13 Appendix
 What no per-change suite runs (RFC 2 §10.6's last sentence). **Owns:** RFC 2 §9.1, §10.5, §10.6.
 **Done when:** K1 to K3 run nightly after merge on the reference box, each failing below its
 §10.5 ratio to BLAKE3 measured in the same run, and recorded there with §10.6's fields, and are
-recorded, not gated, on the second architecture; K4 and K5 recorded by hand on the reference box over D7's corpus; the golden
+recorded, not gated, on the second architecture; K4 and K5 recorded by hand over D7's corpus; the golden
 vectors and allocation counts green on the second architecture nightly; D8's full sizes run
 nightly; RFC 2's suites paragraph names each new suite.
 
