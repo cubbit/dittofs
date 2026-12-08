@@ -262,11 +262,11 @@ func fromNFSTime(t nfsTime) (time.Time, error) {
 // attrChange is f as the service's change: attrs', then its owner and group
 // found through Find, owner under SchemeOwner and owner_group under
 // SchemeOwnerGroup, which read a decimal string by number and name@domain by
-// name whatever the call's proof. A string no principal holds is
-// ErrUnknownPrincipal, NFS4ERR_BADOWNER; the adapter parses no owner string
-// itself. An empty string is no owner string at all, so it is ErrInvalid,
-// NFS4ERR_INVAL, before any Find, as knfsd answers it and pynfs SATT16 and
-// SATT17 expect.
+// name whatever the call's proof. A decimal string no record holds is that
+// number's own principal; a name no principal holds is ErrUnknownPrincipal,
+// NFS4ERR_BADOWNER; the adapter parses no owner string itself. An empty
+// string is no owner string at all, so it is ErrInvalid, NFS4ERR_INVAL,
+// before any Find, as knfsd answers it and pynfs SATT16 and SATT17 expect.
 //
 // decision: Find runs before SetAttr admits the call, so a caller the share
 // refuses learns whether an owner string it names is held, NFS4ERR_BADOWNER
@@ -709,9 +709,9 @@ func time4(t time.Time) nfsTime {
 }
 
 // quotaPrincipal is the principal the caller's quota attributes are asked
-// for: the one its proof bound, or for a claimed uid the one holding it, and
-// the zero principal where there is none, a caller proving and claiming
-// nothing or a uid no principal holds.
+// for: the one its proof bound, or for a claimed uid the one holding it, the
+// number's own principal when no record does, and the zero principal for a
+// caller proving and claiming nothing.
 //
 // decision: a squashed caller is reported the quota of the uid it claims,
 // not of the identity the share squashes it to, since squashing is the
@@ -722,11 +722,7 @@ func (h *Handlers) quotaPrincipal(ctx context.Context, c vfs.Call) (vfs.Principa
 	case id.Proof >= vfs.ProofSecret:
 		return id.Evidence.Principal, nil
 	case id.Proof == vfs.ProofClaimed:
-		p, err := h.VFS.Find(ctx, c, vfs.Spelling{Scheme: vfs.SchemeUID, Num: id.Claims.UID})
-		if errors.Is(err, vfs.ErrUnknownPrincipal) {
-			return vfs.Principal{}, nil
-		}
-		return p, err
+		return h.VFS.Find(ctx, c, vfs.Spelling{Scheme: vfs.SchemeUID, Num: id.Claims.UID})
 	}
 	return vfs.Principal{}, nil
 }

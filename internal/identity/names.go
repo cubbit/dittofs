@@ -113,14 +113,24 @@ func (s *Server) Spell(ctx context.Context, p entity.Principal, scheme identity.
 	}
 	var name string
 	var ids entity.ProtocolIDs
-	switch p.Kind {
-	case entity.PrincipalGroup:
+	n, numeric := p.Numeric()
+	switch {
+	case numeric:
+		// A number no record holds is spelled as a nameless principal holding
+		// only that uid or gid: its number in the uid, gid and owner schemes,
+		// and no SID, so SMB shows it as the null SID.
+		id := entity.ProtocolID{Scheme: entity.SchemeUID, Value: strconv.FormatUint(uint64(n), 10)}
+		if p.Kind == entity.PrincipalGroup {
+			id.Scheme = entity.SchemeGID
+		}
+		ids = entity.ProtocolIDs{id}
+	case p.Kind == entity.PrincipalGroup:
 		g, err := s.deps.Store.Records().Group(ctx, p)
 		if err != nil {
 			return s.spellUnheld(scheme, unknown(err))
 		}
 		name, ids = g.Name, g.IDs
-	case entity.PrincipalUser, entity.PrincipalMachine:
+	case p.Kind == entity.PrincipalUser, p.Kind == entity.PrincipalMachine:
 		u, err := s.deps.Store.Principals().User(ctx, p)
 		if err != nil {
 			return s.spellUnheld(scheme, unknown(err))
@@ -219,13 +229,14 @@ func spellWellKnown(p entity.Principal, scheme identity.Scheme) (identity.Spelli
 }
 
 // Find returns the principal holding sp, or ErrUnknownPrincipal: through the
-// index rows for a stored scheme, by name for qualified, by name or number
+// index rows for a stored scheme, a uid or gid no record holds being its own
+// NumericUser or NumericGroup, by name for qualified, by name or number
 // for the owner schemes, and as the owner schemes or by SID for the who
 // schemes. A SID of the directory's domain no principal holds is
 // asked of the directory, and its holder minted, only with o.Mint; a qualified
 // name of the directory's domain is asked of the directory, and its holder
-// minted with o.Mint. It never returns an API-only account, and counts a uid,
-// gid, SID, owner string or who no principal holds.
+// minted with o.Mint. It never returns an API-only account, and counts a SID,
+// owner string or who no principal holds.
 func (s *Server) Find(ctx context.Context, sp identity.Spelling, o identity.FindOpts) (entity.Principal, error) {
 	p, err := s.find(ctx, sp, o)
 	if label, ok := unmappedLabelOf(sp); ok && errors.Is(err, vfserr.ErrUnknownPrincipal) {
@@ -246,10 +257,23 @@ func (s *Server) find(ctx context.Context, sp identity.Spelling, o identity.Find
 		// owner string, makes the server query the directory or mint.
 		// Overturned if a client is shown setting the uid of a directory user
 		// it has never presented.
+		//
+		// decision: a uid or gid no record holds is the number's own
+		// principal, NumericUser or NumericGroup, never ErrUnknownPrincipal,
+		// so a chown to any number succeeds as on a POSIX filesystem. A who
+		// refuses one (findWho), so an ACL entry still names only a record.
+		// The cost and ceiling are entity.NumericUser's.
 		if p, ok := reservedIDs[sp.Num]; ok {
 			return p, nil
 		}
-		return found(pr.ByProtocolID(ctx, entity.ProtocolID{Scheme: stored(sp.Scheme), Value: strconv.FormatUint(uint64(sp.Num), 10)}))
+		p, err := found(pr.ByProtocolID(ctx, entity.ProtocolID{Scheme: stored(sp.Scheme), Value: strconv.FormatUint(uint64(sp.Num), 10)}))
+		switch {
+		case !errors.Is(err, vfserr.ErrUnknownPrincipal):
+			return p, err
+		case sp.Scheme == identity.SchemeGID:
+			return entity.NumericGroup(sp.Num), nil
+		}
+		return entity.NumericUser(sp.Num), nil
 	case identity.SchemeSID:
 		for _, w := range wellKnownSIDs {
 			if w.sid.Equal(&sp.SID) {

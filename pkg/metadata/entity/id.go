@@ -4,6 +4,7 @@
 package entity
 
 import (
+	"encoding/binary"
 	"errors"
 	"strings"
 
@@ -162,6 +163,39 @@ func (p Principal) WellKnown() bool {
 // IsCreator reports CREATOR OWNER or CREATOR GROUP, which act only through
 // inheritance.
 func (p Principal) IsCreator() bool { return p == CreatorOwner || p == CreatorGroup }
+
+// NumericUser and NumericGroup are the principals a chown names by a uid or
+// gid no record holds: the number itself, in an ID of twelve zero bytes and
+// then the number, big-endian. No minted ID takes that form, since a minted
+// ID is a random UUID with its version bits set, and a well-known principal
+// is of kind PrincipalSpecial. No record backs one, so it is spelled from its
+// ID alone.
+//
+// decision: a file owned by a number no record holds names that number, not
+// a record minted for it, so a chown writes nothing but the file, as on a
+// POSIX filesystem, and no client can fill the store with records by
+// chowning. A record that later takes the number is another principal: the
+// file keeps the number, still shown as it, and the record's user owns the
+// file only once a chown names it again, since files name principals, never
+// uids. Bind such files to the record when it is created if operators are
+// shown to expect a new user to own them at once.
+func NumericUser(uid uint32) Principal { return numeric(PrincipalUser, uid) }
+
+func NumericGroup(gid uint32) Principal { return numeric(PrincipalGroup, gid) }
+
+func numeric(k PrincipalKind, n uint32) Principal {
+	p := Principal{Kind: k}
+	binary.BigEndian.PutUint32(p.ID[12:], n)
+	return p
+}
+
+// Numeric reports the number a NumericUser or NumericGroup holds.
+func (p Principal) Numeric() (uint32, bool) {
+	if (p.Kind != PrincipalUser && p.Kind != PrincipalGroup) || [12]byte(p.ID[:12]) != [12]byte{} {
+		return 0, false
+	}
+	return binary.BigEndian.Uint32(p.ID[12:]), true
+}
 
 func NewUser() Principal  { return Principal{PrincipalUser, NewPrincipalID()} }
 func NewGroup() Principal { return Principal{PrincipalGroup, NewPrincipalID()} }
