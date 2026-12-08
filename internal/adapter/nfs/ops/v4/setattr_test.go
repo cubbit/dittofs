@@ -428,3 +428,20 @@ func TestSetattrSizeOfAReadOnlyFileIsAccess(t *testing.T) {
 		}
 	}
 }
+
+// A SETATTR of owner and owner_group "4242", a number no record holds, sets
+// the bare number, and GETATTR answers "4242" for both, as NFSv3's
+// attributes carry it (RFC 18 section 4.3).
+func TestSetattrOwnerToAnIDNoRecordHolds(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	admin := rn.Mem.Admin()
+	h := newFile(t, rn, "f", vfs.CreateArgs{Kind: vfs.CreateRegular})
+	args := append(anonymous, fattrVals(append(opaque([]byte("4242")), opaque([]byte("4242"))...), bitOwner, bitOwnerGroup)...)
+	if got := member(t, rn, admin, 1, h, codeSetAttr, args, setattrDue); statusOf(got) != statusOK {
+		t.Fatalf("SETATTR of owner and owner_group 4242 answered %x, want NFS4_OK", got)
+	}
+	want := attrsResult([]int{bitOwner, bitOwnerGroup}, opaque([]byte("4242")), opaque([]byte("4242")))
+	if got := getattr(t, rn, admin, 1, h, bitOwner, bitOwnerGroup); !bytes.Equal(got, want) {
+		t.Errorf("GETATTR of the owners after SETATTR of 4242 answered %x, want %x", got, want)
+	}
+}

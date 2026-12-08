@@ -1637,8 +1637,8 @@ match its directory's realm.
   A SID of the directory's domain (§5.1) is asked of the directory first, and minted
   only when `FindOpts.Mint` is set; otherwise `Find` answers
   `ErrUnknownPrincipal` and writes nothing.
-- **A principal shown over SMB with no SID** — only a deleted one — is shown as
-  the null SID `S-1-0-0`.
+- **A principal shown over SMB with no SID** — a deleted one, or a bare number
+  (§4.3) — is shown as the null SID `S-1-0-0`.
 
 > decision: a lookup by an unauthenticated caller never mints. `lsarpc` runs on
 > `IPC$`, which an anonymous session reaches, so minting there would let a

@@ -230,16 +230,18 @@ func spellWellKnown(p entity.Principal, scheme identity.Scheme) (identity.Spelli
 
 // Find returns the principal holding sp, or ErrUnknownPrincipal: through the
 // index rows for a stored scheme, a uid or gid no record holds being its own
-// NumericUser or NumericGroup where no directory is configured, by name for qualified, by name or number
-// for the owner schemes, and as the owner schemes or by SID for the who
-// schemes. A SID of the directory's domain no principal holds is
-// asked of the directory, and its holder minted, only with o.Mint; a qualified
-// name of the directory's domain is asked of the directory, and its holder
-// minted with o.Mint. It never returns an API-only account, and counts a uid,
-// gid, SID, owner string or who it answers ErrUnknownPrincipal for.
+// NumericUser or NumericGroup where no directory is configured, by name for
+// qualified, by name or number for the owner schemes, and as the owner
+// schemes or by SID for the who schemes. A SID of the directory's domain no
+// principal holds is asked of the directory, and its holder minted, only with
+// o.Mint; a qualified name of the directory's domain is asked of the
+// directory, and its holder minted with o.Mint. It never returns an API-only
+// account, and counts a uid, gid, SID, owner string or who no principal
+// holds, a bare number it answers among them.
 func (s *Server) Find(ctx context.Context, sp identity.Spelling, o identity.FindOpts) (entity.Principal, error) {
 	p, err := s.find(ctx, sp, o)
-	if label, ok := unmappedLabelOf(sp); ok && errors.Is(err, vfserr.ErrUnknownPrincipal) {
+	_, numeric := p.Numeric()
+	if label, ok := unmappedLabelOf(sp); ok && (numeric || errors.Is(err, vfserr.ErrUnknownPrincipal)) {
 		s.unmapped.WithLabelValues(label).Inc()
 	}
 	return p, err
@@ -275,7 +277,12 @@ func (s *Server) find(ctx context.Context, sp identity.Spelling, o identity.Find
 		switch {
 		case !errors.Is(err, vfserr.ErrUnknownPrincipal):
 			return p, err
-		case directoryApplied(s.state.Load()):
+		}
+		st := s.state.Load()
+		switch {
+		case st == nil:
+			return entity.Principal{}, fmt.Errorf("%w: no State applied", vfserr.ErrUnavailable)
+		case st.Directory != nil:
 			return p, err
 		case sp.Scheme == identity.SchemeGID:
 			return entity.NumericGroup(sp.Num), nil
@@ -406,6 +413,3 @@ func asciiEqualFold(a, b string) bool {
 	}
 	return true
 }
-
-// directoryApplied reports whether st configures a directory.
-func directoryApplied(st *State) bool { return st != nil && st.Directory != nil }

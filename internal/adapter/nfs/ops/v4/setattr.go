@@ -32,8 +32,7 @@ type setattrRes struct {
 // service judges; an anonymous one is none. Over NFSv4.0 the call is judged
 // as the holder of the state the stateid names (byHolder), and a revoke by an
 // administrator is answered once (revoked40). An owner or group sent as 65534
-// that the file's own is written as is left out of the change, still
-// answered as set. The ACL set and mode_set_masked's mask ride the same
+// that the file's own is written as names the file's own principal. The ACL set and mode_set_masked's mask ride the same
 // SetAttr, which judges who may set each part and applies them with the
 // other attributes, before a size (RFC 21 section 11.3).
 func (h *Handlers) setattr(ctx context.Context, r *core.Request, a setattrArgs) (setattrRes, error) {
@@ -51,7 +50,7 @@ func (h *Handlers) setattr(ctx context.Context, r *core.Request, a setattrArgs) 
 		t.Open = &ref
 	}
 	set := a.Attrs.Mask
-	if err := h.keepNobody(ctx, r.Call, fh, &a.Attrs); err != nil {
+	if attrs, err = h.keepNobody(ctx, r.Call, fh, &a.Attrs, attrs); err != nil {
 		return setattrRes{}, err
 	}
 	if attrs, err = h.attrChange(ctx, r.Call, &a.Attrs, attrs); err != nil {
@@ -101,27 +100,31 @@ var setAttrs = []struct {
 	{attrTimeModifySet, vfs.AttrModify},
 }
 
-// keepNobody clears from f the owner and the owner_group it sends as 65534
-// where GETATTR writes the file's own as 65534 too, a principal no scheme
-// spells, so sending back what GETATTR gave leaves the file's owner and group
-// as they are; Find would read 65534 as the anonymous principal's uid and
-// hand the file to it (RFC 18 section 4.5). Only a 65534 sent makes its one
-// GetAttr, and Spell as GETATTR's encoder spells.
+// keepNobody sets in a, and clears from f, the owner and the owner_group f
+// sends as 65534 where GETATTR writes the file's own as 65534 too, a
+// principal no scheme spells: the change names the file's own principal, so
+// sending back what GETATTR gave leaves the owner and group as they are,
+// while the service still judges the caller as for any change of them, and
+// refuses a caller that may not make it. Find would read 65534 as the
+// anonymous principal's uid and hand the file to it (RFC 18 section 4.5).
+// Only a 65534 sent makes its one GetAttr, and Spell as GETATTR's encoder
+// spells.
 //
 // decision: 65534 is the one owner string that names two principals, the
 // anonymous one and any principal with no spelling, so it alone is checked;
 // every other string Find reads back to the principal GETATTR spelled.
 // Overturned if another spelling comes to stand for more than one principal.
-func (h *Handlers) keepNobody(ctx context.Context, c vfs.Call, fh vfs.Handle, f *fattr) error {
+func (h *Handlers) keepNobody(ctx context.Context, c vfs.Call, fh vfs.Handle, f *fattr, a vfs.Attrs) (vfs.Attrs, error) {
 	var file *vfs.File
 	for _, o := range []struct {
 		n               int
 		s               []byte
 		named, numbered vfs.Scheme
 		of              func(vfs.File) vfs.Principal
+		with            func(vfs.Attrs, vfs.Principal) vfs.Attrs
 	}{
-		{attrOwner, f.Owner, vfs.SchemeOwner, vfs.SchemeUID, func(x vfs.File) vfs.Principal { return x.Owner }},
-		{attrOwnerGroup, f.OwnerGroup, vfs.SchemeOwnerGroup, vfs.SchemeGID, func(x vfs.File) vfs.Principal { return x.Group }},
+		{attrOwner, f.Owner, vfs.SchemeOwner, vfs.SchemeUID, func(x vfs.File) vfs.Principal { return x.Owner }, vfs.Attrs.WithOwner},
+		{attrOwnerGroup, f.OwnerGroup, vfs.SchemeOwnerGroup, vfs.SchemeGID, func(x vfs.File) vfs.Principal { return x.Group }, vfs.Attrs.WithGroup},
 	} {
 		if !f.has(o.n) || string(o.s) != nobody {
 			continue
@@ -129,20 +132,21 @@ func (h *Handlers) keepNobody(ctx context.Context, c vfs.Call, fh vfs.Handle, f 
 		if file == nil {
 			got, err := h.VFS.GetAttr(ctx, c, fh)
 			if err != nil {
-				return err
+				return a, err
 			}
 			file = &got
 		}
 		s, err := h.owner(ctx, c, o.of(*file), o.named, o.numbered)
 		if err != nil {
-			return err
+			return a, err
 		}
 		if string(s) == nobody {
+			a = o.with(a, o.of(*file))
 			m := maskOf(o.n)
 			for i := range f.Mask {
 				f.Mask[i] &^= m[i]
 			}
 		}
 	}
-	return nil
+	return a, nil
 }

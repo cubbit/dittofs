@@ -108,7 +108,8 @@ func TestOwnerSpell(t *testing.T) {
 // Find reads a name only in the applied domain, ASCII letters folded, and
 // in the scheme's own kind; a canonical decimal through the uid or gid index,
 // one no record holds as the number's own principal; anything else, and a
-// miss, is ErrUnknownPrincipal counted under owner, never under uid or gid.
+// miss, is ErrUnknownPrincipal; a miss and a bare number are counted under
+// owner, never under uid or gid.
 func TestOwnerFind(t *testing.T) {
 	o := newOwners(t)
 	ctx := context.Background()
@@ -144,6 +145,9 @@ func TestOwnerFind(t *testing.T) {
 		{pid.SchemeOwner, "alice@corp.exampl\u212a", entity.Principal{}},
 	} {
 		p, err := o.srv.Find(ctx, pid.Spelling{Scheme: c.scheme, Text: c.text}, pid.FindOpts{})
+		if _, numeric := c.want.Numeric(); numeric {
+			misses++ // a bare number is counted as a number no record holds
+		}
 		if c.want == (entity.Principal{}) {
 			misses++
 			if !errors.Is(err, vfserr.ErrUnknownPrincipal) {

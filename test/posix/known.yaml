@@ -11,7 +11,7 @@
   status: fail
   fix: planned
   category: bug
-  reason: 'A caller who is not the owner changes the owner or group, and the node answers EACCES where POSIX answers EPERM.'
+  reason: 'A caller who is not the owner changes the owner or group, and the node answers EACCES where POSIX answers EPERM; the file also fails where the owner chgrps to a claimed gid no group record holds (#7712).'
   issue: '#7172'
   where: {nfs: ["3", "4", "4.1"]}
   message: 'expected EPERM, got EACCES'
@@ -19,7 +19,7 @@
   status: fail
   fix: planned
   category: bug
-  reason: 'The fixture holds no group record, so a claimed gid 65533 is no group of the caller, and its owner''s chgrp to 65533 is refused.'
+  reason: 'The fixture holds no group record, so a claimed gid 65533 is no group of the caller: its owner''s chgrp to 65533 is refused EPERM, and the stat after it shows the group unchanged.'
   issue: '#7712'
   where: {nfs: ["3", "4", "4.1"]}
   message: 'expected 65534,65533, got 65534,65534'
@@ -27,9 +27,9 @@
   status: fail
   fix: planned
   category: bug
-  reason: 'A caller who is not the owner changes the owner or group, and the node answers EACCES where POSIX answers EPERM.'
+  reason: 'A caller who is not the owner changes the owner or group, and the node answers EACCES where POSIX answers EPERM; NFSv4 answers an owner change EPERM.'
   issue: '#7172'
-  where: {nfs: ["3", "4", "4.1"]}
+  where: {nfs: ["3"]}
   message: 'expected EPERM, got EACCES'
 - test: rename/10.t
   status: fail

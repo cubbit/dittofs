@@ -179,6 +179,37 @@ func TestSetattrOf65534KeepsAnUnspelledOwner(t *testing.T) {
 	}
 }
 
+// A caller who is not the owner sending back 65534 for a file whose owner
+// and group GETATTR writes as 65534, the anonymous principal's or one no
+// scheme spells, is judged as for any change of them, NFS4ERR_PERM, and the
+// file is unchanged; the change is never left out and answered as set, as
+// chown(2) refuses a non-owner even a chown to the file's own owner.
+func TestSetattrOf65534ByANonOwnerIsJudged(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	unspelled, f := ownedByNobody(t, rn, "unspelled")
+	alice := rn.Mem.Admin() // ownedByNobody made the file's group adaptertest.OtherUser's alice
+	alice.Identity.Protection = vfs.ProtectionNone
+	alice.Identity.Evidence.Principal = f.Group
+	rn.Mem.Grant(t, rn.Mem.Store.Share.ID, f.Group)
+	anon, err := rn.Mem.Find(t.Context(), rn.Mem.Admin(), vfs.Spelling{Scheme: vfs.SchemeOwner, Text: "65534"})
+	if err != nil {
+		t.Fatalf("Find 65534: %v", err)
+	}
+	anonymous65534 := newFile(t, rn, "anon", vfs.CreateArgs{Kind: vfs.CreateRegular})
+	setFile(t, rn, anonymous65534, vfs.Attrs{}.WithOwner(anon).WithGroup(anon))
+	args := append(anonymous, fattrVals(append(opaque([]byte("65534")), opaque([]byte("65534"))...), bitOwner, bitOwnerGroup)...)
+	for name, h := range map[string]vfs.Handle{"owned by anonymous": anonymous65534, "owned by no spelling": unspelled} {
+		before := file(t, rn, h)
+		got := member(t, rn, alice, 1, h, codeSetAttr, args, setattrDue)
+		if want := append(opHead(codeSetAttr, statusPerm), words(0)...); !bytes.Equal(got, want) {
+			t.Errorf("a non-owner's SETATTR of 65534 on a file %s answered %x, want NFS4ERR_PERM %x", name, got, want)
+		}
+		if f := file(t, rn, h); f.Owner != before.Owner || f.Group != before.Group {
+			t.Errorf("a non-owner's SETATTR of 65534 on a file %s left owner %v, group %v; want %v, %v", name, f.Owner, f.Group, before.Owner, before.Group)
+		}
+	}
+}
+
 // VERIFY and NVERIFY are served from NFSv4.0, each needs the current
 // filehandle and, as GETATTR, only reads attributes, so each runs while
 // draining and neither is cacheable (RFC 8881 section 18, RFC 21 section

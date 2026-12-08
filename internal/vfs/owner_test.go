@@ -150,6 +150,9 @@ func TestChownToBareNumber(t *testing.T) {
 	if p := find(vfs.Spelling{Scheme: vfs.SchemeOwner, Text: "123"}); p != f.Owner {
 		t.Errorf("Find(owner 123) = %v, want the file's owner %v", p, f.Owner)
 	}
+	if sp, err := s.Spell(ctx, f.Owner, vfs.SchemeSID); !errors.Is(err, vfs.ErrUnknownPrincipal) {
+		t.Errorf("Spell(%v, sid) = %+v, %v; want ErrUnknownPrincipal, which SMB shows as the null SID", f.Owner, sp, err)
+	}
 	if p, err := s.Find(ctx, admin, vfs.Spelling{Scheme: vfs.SchemeWho, Text: "123"}); !errors.Is(err, vfs.ErrUnknownPrincipal) {
 		t.Errorf("Find(who 123) = %v, %v; want ErrUnknownPrincipal, as an ACL entry names only a record", p, err)
 	}
