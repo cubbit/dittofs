@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -301,7 +302,10 @@ func (k *KDCHelper) kinit(t *testing.T, principal, password, ccachePath string) 
 // a test installs one and restarts it. Without it, a sec=krb5 NFS mount fails
 // with "an incorrect mount option was specified". On a host that systemd
 // does not run, as in a container, restartGSSD does what the unit does.
-func RestartGSSD(t *testing.T) {
+//
+// While /etc/krb5.keytab exists it then waits until rpc.gssd serves the
+// kernel, and returns what it saw when that takes longer than gssdWait.
+func RestartGSSD(t *testing.T) error {
 	t.Helper()
 	if _, err := os.Stat("/run/systemd/system"); err != nil {
 		if err := restartGSSD(); err != nil {
@@ -310,7 +314,56 @@ func RestartGSSD(t *testing.T) {
 	} else if err := exec.Command("systemctl", "restart", "rpc-gssd").Run(); err != nil {
 		t.Logf("Warning: could not restart rpc-gssd: %v", err)
 	}
-	time.Sleep(500 * time.Millisecond)
+	if _, err := os.Stat("/etc/krb5.keytab"); err != nil {
+		return nil
+	}
+	return waitGSSD()
+}
+
+// gssdWait bounds the wait for rpc.gssd to stop, and to serve once started.
+const gssdWait = 5 * time.Second
+
+// gssdPipe is the pipe the kernel makes in rpc_pipefs, wherever that is
+// mounted, for rpc.gssd to hold open, and never sends on: the kernel counts
+// rpc.gssd as running while that pipe is open, and otherwise refuses a
+// Kerberos mount's request for a credential at once. It is there before any
+// NFS client is. The pipes of a client, under nfs/clnt*, come with the
+// client, and the kernel queues a request on one until rpc.gssd, which
+// watches for new clients, opens it.
+const gssdPipe = "gssd/clntXX/gssd"
+
+// waitGSSD waits until an rpc.gssd process holds gssdPipe open. Otherwise it
+// returns the rpc.gssd processes it found and the files each held open.
+func waitGSSD() error {
+	var seen map[string][]string
+	if WaitFor(gssdWait, func() bool {
+		seen = gssdFiles()
+		for _, files := range seen {
+			if slices.ContainsFunc(files, func(f string) bool { return strings.HasSuffix(f, "/"+gssdPipe) }) {
+				return true
+			}
+		}
+		return false
+	}) {
+		return nil
+	}
+	return fmt.Errorf("no rpc.gssd holds the kernel's %s pipe open %v after it was started; rpc.gssd pids and their open files: %v", gssdPipe, gssdWait, seen)
+}
+
+// gssdFiles maps the pid of each running rpc.gssd to the files it holds open.
+func gssdFiles() map[string][]string {
+	out, _ := exec.Command("pgrep", "-x", "rpc.gssd").Output() // exits 1 when none runs
+	files := map[string][]string{}
+	for _, pid := range strings.Fields(string(out)) {
+		files[pid] = nil
+		fds, _ := filepath.Glob("/proc/" + pid + "/fd/*")
+		for _, fd := range fds {
+			if f, err := os.Readlink(fd); err == nil {
+				files[pid] = append(files[pid], f)
+			}
+		}
+	}
+	return files
 }
 
 // pipefs is the directory rpc.gssd reads the kernel's requests from, its
@@ -322,8 +375,8 @@ const pipefs = "/run/rpc_pipefs"
 // mounted there, as the unit's dependencies do.
 func restartGSSD() error {
 	_ = exec.Command("pkill", "-x", "rpc.gssd").Run() // exits 1 when none runs
-	if !WaitFor(5*time.Second, func() bool { return exec.Command("pgrep", "-x", "rpc.gssd").Run() != nil }) {
-		return errors.New("rpc.gssd still runs 5s after it was told to stop")
+	if !WaitFor(gssdWait, func() bool { return exec.Command("pgrep", "-x", "rpc.gssd").Run() != nil }) {
+		return fmt.Errorf("rpc.gssd still runs %v after it was told to stop", gssdWait)
 	}
 	if _, err := os.Stat("/etc/krb5.keytab"); err != nil {
 		return nil
@@ -347,7 +400,8 @@ func restartGSSD() error {
 
 // InstallSystemKerberos puts the test KDC's krb5.conf and keytab at
 // /etc/krb5.conf and /etc/krb5.keytab, where rpc.gssd and cifs.upcall read
-// them, and restarts rpc.gssd onto them. When the test ends, each file goes
+// them, and restarts rpc.gssd onto them, returning an error when rpc.gssd
+// does not then serve the kernel. When the test ends, each file goes
 // back to what the host had: its old content, or no file at all when there
 // was none, so a host without a keytab doesn't keep the test realm's keys and
 // start rpc.gssd on them. rpc.gssd is then restarted again.
@@ -358,16 +412,21 @@ func restartGSSD() error {
 func (k *KDCHelper) InstallSystemKerberos(t *testing.T) error {
 	t.Helper()
 
-	// Registered first so it runs last, after the files are back.
-	t.Cleanup(func() { RestartGSSD(t) })
+	// Registered first so it runs last, after the files are back. Nothing of
+	// the test mounts after it, so rpc.gssd not serving the host's own files
+	// is only worth a warning, as a failed restart is.
+	t.Cleanup(func() {
+		if err := RestartGSSD(t); err != nil {
+			t.Logf("Warning: %v", err)
+		}
+	})
 	if err := installFiles(t, []installedFile{
 		{path: "/etc/krb5.conf", src: k.Krb5ConfigPath(), perm: 0644},
 		{path: "/etc/krb5.keytab", src: k.KeytabPath(), perm: 0600},
 	}); err != nil {
 		return err
 	}
-	RestartGSSD(t)
-	return nil
+	return RestartGSSD(t)
 }
 
 // installedFile is a file a test puts at path from src, with perm when it
