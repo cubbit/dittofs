@@ -250,12 +250,19 @@ func bindLimit(snap *settings.Snapshot, id entity.ShareID, had int64) int64 {
 
 // retriedQuietly reports whether err, a Bind's refusal of a new limit, is one
 // the next pass may clear with nothing for an operator to mend: the share
-// busy with another lifecycle call, the engine starting or closing, or the
+// busy with another lifecycle call or the engine starting (ErrDelay), or the
 // journal closing or forgetting the tag. Such a refusal is retried on the
-// backoff and reported nowhere.
+// backoff and reported nowhere; any other, a store fault among them, is
+// reported refused.
+//
+// decision: while a quiet retry is owed the setting reads applied, as the
+// pass's position moves past it, though the share still holds its old limit.
+// Each cause ends with the call or the stop that raised it, so the gap is a
+// lifecycle call's length. Overturned if one is seen to last longer; then hold
+// the settings position back while a retry is owed.
 func retriedQuietly(err error) bool {
-	return errors.Is(err, vfserr.ErrDelay) || errors.Is(err, vfserr.ErrUnavailable) ||
-		errors.Is(err, journal.ErrClosed) || errors.Is(err, journal.ErrHandleOpen)
+	return errors.Is(err, vfserr.ErrDelay) || errors.Is(err, journal.ErrClosed) ||
+		errors.Is(err, journal.ErrHandleOpen)
 }
 
 // applyJournalLimits binds again each running share whose journal limit in

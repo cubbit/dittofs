@@ -40,16 +40,16 @@ func TestShareRefusalsNameTheShareEvenWithItsRowDeleted(t *testing.T) {
 	}
 }
 
-// A rebind refused while the share is busy, the engine starts or closes, or
-// the journal closes or forgets the tag is retried quietly; any other
-// refusal, such as an invalid binding, is reported.
+// A rebind refused while the share is busy, the engine starts, or the
+// journal closes or forgets the tag is retried quietly; any other refusal,
+// such as a store fault or an invalid binding, is reported.
 func TestRetriedQuietly(t *testing.T) {
 	for _, c := range []struct {
 		err  error
 		want bool
 	}{
 		{&vfserr.Delay{Cause: vfserr.DelayConflict}, true},
-		{fmt.Errorf("engine: closed: %w", vfserr.ErrUnavailable), true},
+		{fmt.Errorf("engine: a store read failed: %w", vfserr.ErrUnavailable), false},
 		{fmt.Errorf("engine: share x: replace its journal limit: %w", journal.ErrClosed), true},
 		{fmt.Errorf("engine: share x: replace its journal limit: %w", journal.ErrHandleOpen), true},
 		{fmt.Errorf("engine: share x: the shard changed: %w", vfserr.ErrInvalid), false},
