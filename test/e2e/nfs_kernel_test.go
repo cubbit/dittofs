@@ -610,16 +610,15 @@ func mountOptions(t *testing.T, path string) []string {
 	return nil
 }
 
-// cp between mounts of two shares in different namespaces copies the bytes:
-// the server refuses the client's COPY NFS4ERR_XDEV, as a namespace's
+// A copy between mounts of two shares in different namespaces copies the
+// bytes: the server refuses the client's COPY NFS4ERR_XDEV, as a namespace's
 // content is counted apart, and the client falls back to reading and
 // writing.
 //
-// decision: cp runs with --sparse=never, since cp copies a source it judges
-// sparse, its blocks short of its size, by reading and writing, never asking
-// the kernel to copy, and the node reports a file just written with no
-// blocks, its space_used being what the file was charged. Drop the option
-// once a written file's space_used covers its data.
+// decision: the test copies with ReadFrom, which asks the kernel to copy
+// (copy_file_range), rather than with cp: whether cp asks depends on its
+// version and on the source's blocks, and newer ones read and write when
+// told --sparse=never, as a file the node just wrote reports no blocks.
 func TestNFSCopyAcrossNamespaces(t *testing.T) {
 	from := writableShare(t, "copy-from")
 	to := helpers.NewShareIn(t, "copy-to", helpers.NewNamespace(t))
@@ -631,8 +630,15 @@ func TestNFSCopyAcrossNamespaces(t *testing.T) {
 	}
 	port := helpers.Start(t).NFSPort
 	stop := framework.Capture(t, port)
-	if out, err := exec.Command("cp", "--sparse=never", filepath.Join(src.Path, "file"), filepath.Join(dst.Path, "file")).CombinedOutput(); err != nil {
-		t.Fatalf("cp between the two shares: %v\n%s", err, out)
+	if err := os.WriteFile(filepath.Join(dst.Path, "file"), nil, 0o644); err != nil {
+		t.Fatalf("creating the copy: %v", err)
+	}
+	out := open(t, dst, "file")
+	if _, err := out.ReadFrom(open(t, src, "file")); err != nil {
+		t.Fatalf("copying between the two shares: %v", err)
+	}
+	if err := out.Close(); err != nil {
+		t.Fatalf("closing the copy: %v", err)
 	}
 	pcap := stop()
 	if got, err := os.ReadFile(filepath.Join(dst.Path, "file")); err != nil || !bytes.Equal(got, data) {
