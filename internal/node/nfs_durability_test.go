@@ -575,19 +575,7 @@ func newDurNode(t *testing.T, extra []journal.Option, opts ...nodetest.Option) *
 	}))...)
 	putSettings(t, h, adapterRows("adapters.nfs", true, 0))
 	configure(t, h, storeA)
-	sh := createShare(t, h, "durable", storeA)
-	cp := h.Store().ControlPlane()
-	if _, err := cp.SetGrant(t.Context(), entity.ShareGrant{Share: sh.ID, Principal: entity.Everyone, Access: entity.AccessReadWrite}, 0); err != nil {
-		t.Fatalf("grant everyone the share: %v", err)
-	}
-	pol, err := cp.ExportPolicy(t.Context(), sh.ID)
-	if err != nil {
-		t.Fatalf("read the share's export policy: %v", err)
-	}
-	pol.Squash = entity.SquashNone
-	if _, err := cp.PutExportPolicy(t.Context(), pol, pol.Version); err != nil {
-		t.Fatalf("write the share's export policy: %v", err)
-	}
+	sh := openShare(t, h, "durable")
 	started(t, h)
 	caughtUp(t, h)
 	n := &durNode{h: h, sh: sh, root: entity.NewHandle(sh.ID, sh.Root)}
@@ -598,6 +586,26 @@ func newDurNode(t *testing.T, extra []journal.Option, opts ...nodetest.Option) *
 		t.Fatalf("the warm-up write: %v", err)
 	}
 	return n
+}
+
+// openShare creates the share name on storeA, whose root everyone may read
+// and write, squashing nobody.
+func openShare(t *testing.T, h *nodetest.Harness, name string) entity.Share {
+	t.Helper()
+	sh := createShare(t, h, name, storeA)
+	cp := h.Store().ControlPlane()
+	if _, err := cp.SetGrant(t.Context(), entity.ShareGrant{Share: sh.ID, Principal: entity.Everyone, Access: entity.AccessReadWrite}, 0); err != nil {
+		t.Fatalf("grant everyone the share %s: %v", name, err)
+	}
+	pol, err := cp.ExportPolicy(t.Context(), sh.ID)
+	if err != nil {
+		t.Fatalf("read the share %s's export policy: %v", name, err)
+	}
+	pol.Squash = entity.SquashNone
+	if _, err := cp.PutExportPolicy(t.Context(), pol, pol.Version); err != nil {
+		t.Fatalf("write the share %s's export policy: %v", name, err)
+	}
+	return sh
 }
 
 // file creates the regular file name in the share's root as root, mode 0666.
@@ -1197,5 +1205,74 @@ func TestAFullJournalIsRetryLaterPastTheDeadline(t *testing.T) {
 		if st, got, err := n.v3(t).read(durWithin(t), fill.Handle, w.off, fullChunk); err != nil || st != nfsOK || !bytes.Equal(got, w.p) {
 			t.Errorf("READ of %s's WRITE once room returned: %s, %d bytes, %v; want OK and the %d bytes written", w.c.version(), statusName(st), len(got), err, len(w.p))
 		}
+	}
+}
+
+// shareJournalLimit is the limited share's journal_limit: sixteen of the
+// fill's chunks.
+const shareJournalLimit = 16 * fullChunk
+
+// "§11.5 full journal", one share's journal limit reached: two shares on one
+// journal, the limited one's journal_limit set through its settings row and
+// applied by reconcile. With the limited share filled to its limit by live
+// data, nothing its sync and repack can free, a WRITE to it is NOSPC at once
+// (RFC 8 section 10.2's second row), while a WRITE to the other share is OK:
+// the journal itself has room. Once the limited share's file is removed, its
+// sync and repack free room and its WRITE succeeds, answered retry-later at
+// most until room returns. Catches a share's limit that never reaches its
+// binding, and a share's limit that refuses the other shares too.
+func TestAShareAtItsJournalLimitIsRefusedWhileAnotherWrites(t *testing.T) {
+	// The journal is the fill's with room for the limited share's limit
+	// twice over, so only the share's limit refuses its writes.
+	n := newDurNode(t, []journal.Option{journal.WithSettings(fillSettings(fillMax + 2*shareJournalLimit))})
+	other := &durNode{h: n.h, sh: openShare(t, n.h, "other")}
+	other.root = entity.NewHandle(other.sh.ID, other.sh.Root)
+	putRowGen(t, n.h, entity.SettingScope{Kind: entity.ScopeShare, ID: n.sh.ID}, "journal_limit", []byte(fmt.Sprint(shareJournalLimit)))
+	caughtUp(t, n.h)
+	if got, ok := shareLimitOf(n.h, n.sh.ID); !ok || got != shareJournalLimit {
+		t.Fatalf("share %s's journal limit once its row is applied: %d (bound %v), want %d", n.sh.Name, got, ok, shareJournalLimit)
+	}
+
+	fill := n.file(t, "fill")
+	again := n.file(t, "again")
+	accepted, err := fillToTheMaximum(t, n.h, n.sh.ID, fill.File.ID)
+	if !errors.Is(err, vfserr.ErrNoSpace) || !strings.Contains(err.Error(), "the share limit") {
+		t.Fatalf("share %s's fill refusal = %v after %d bytes, want no space naming the share's limit", n.sh.Name, err, accepted)
+	}
+	for _, cl := range clients {
+		c := cl.dial(t, n, "share-limit")
+		if st, _, err := c.write(durWithin(t), fill.Handle, uint64(accepted), pattern("limited-"+cl.name, fullChunk), unstable); err != nil || st != nfsNoSpc {
+			t.Errorf("WRITE over %s to share %s at its journal limit, full of live data: %s, %v; want NOSPC", cl.name, n.sh.Name, statusName(st), err)
+		}
+	}
+	for _, cl := range clients {
+		f := other.file(t, "beside-"+cl.name)
+		p := pattern("other-"+cl.name, fullChunk)
+		if st, _, err := cl.dial(t, other, "share-limit-other").write(durWithin(t), f.Handle, 0, p, unstable); err != nil || st != nfsOK {
+			t.Errorf("WRITE over %s to share %s beside share %s at its journal limit: %s, %v; want OK", cl.name, other.sh.Name, n.sh.Name, statusName(st), err)
+		}
+	}
+	if t.Failed() {
+		return
+	}
+
+	if _, err := n.h.Node().Service().Unlink(t.Context(), rootCall(), vfs.Target{H: n.root}, []byte("fill")); err != nil {
+		t.Fatalf("remove share %s's fill file: %v", n.sh.Name, err)
+	}
+	c := n.v3(t)
+	p := pattern("again", fullChunk)
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		st, _, err := c.write(durWithin(t), again.Handle, 0, p, fileSync)
+		if err == nil && st == nfsOK {
+			break
+		}
+		if err != nil || st != nfsJukebox {
+			t.Fatalf("WRITE to share %s once its fill file is removed: %s, %v; want OK, or JUKEBOX until room returns", n.sh.Name, statusName(st), err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("WRITE to share %s was answered JUKEBOX for 60s after its fill file was removed, want room to return", n.sh.Name)
+		}
+		time.Sleep(time.Millisecond) // a pause between polls of the real condition
 	}
 }
