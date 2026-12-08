@@ -583,6 +583,13 @@ suites:
       # decision: no DITTOFS_E2E_NIGHTLY yet. The two dedup tests it turns on fail in their
       # setup, so it comes back, under nightly, with their fix or their known-failure entries.
     needs: [linux, root, nfs-client, smb-client, nfs4-acl-tools, tcpdump, tshark, "service:localstack"]
+    # decision: no tlshd need and no xprtsec=tls rows yet. RFC 20 §7.5's "§5.5 TLS" rows over a
+    # kernel client (test/e2e/nfs_tls_test.go: the mount, require, the certificate replaced) need
+    # a client kernel with kernel TLS beside its TLS handshake upcall, and the dev container's
+    # kernel has the upcall without kernel TLS, so tlshd cannot finish a handshake there and no row
+    # could be seen to pass or fail where it is written. The node serves RPC-with-TLS already. Add
+    # the rows and tlshd, in the registry's needs and its probe, once a host whose kernel has kernel
+    # TLS runs them.
     # decision: non-blocking on pull requests only, so a failure from outside the code, such as a
     # change to the machine it runs on, can't hold every merge while it's fixed; after a merge and
     # nightly it blocks, so a red e2e makes develop red and posts. Drop this after a week with no
@@ -628,6 +635,7 @@ suites:
           - pkg/node/**                     # through the node and its API
           - test/e2e/framework/kerberos.go
           - test/e2e/admission_kerberos_test.go
+          - test/e2e/nfs_kerberos_test.go
           - test/integration/kerberos/**
       # The tests that reach one file through both protocols, on pull requests that can break
       # them: a drift between NFS and SMB is invisible to every single-protocol suite. The
