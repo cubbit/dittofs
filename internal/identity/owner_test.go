@@ -106,9 +106,9 @@ func TestOwnerSpell(t *testing.T) {
 }
 
 // Find reads a name only in the applied domain, ASCII letters folded, and
-// in the scheme's own kind; a canonical decimal through the uid or gid index;
-// anything else, and a miss, is ErrUnknownPrincipal counted under owner, never
-// under uid or gid.
+// in the scheme's own kind; a canonical decimal through the uid or gid index,
+// one no record holds as the number's own principal; anything else, and a
+// miss, is ErrUnknownPrincipal counted under owner, never under uid or gid.
 func TestOwnerFind(t *testing.T) {
 	o := newOwners(t)
 	ctx := context.Background()
@@ -134,10 +134,10 @@ func TestOwnerFind(t *testing.T) {
 		{pid.SchemeOwner, "01500", entity.Principal{}},
 		{pid.SchemeOwner, "+1500", entity.Principal{}},
 		{pid.SchemeOwner, "4294967296", entity.Principal{}},
-		{pid.SchemeOwner, "1600", entity.Principal{}},
+		{pid.SchemeOwner, "1600", entity.NumericUser(1600)},
 		{pid.SchemeOwner, "bob@corp.example", entity.Principal{}},
 		{pid.SchemeOwner, "deployer@corp.example", entity.Principal{}},
-		{pid.SchemeOwnerGroup, "3000", entity.Principal{}},
+		{pid.SchemeOwnerGroup, "3000", entity.NumericGroup(3000)},
 		{pid.SchemeOwner, "@corp.example", entity.Principal{}},
 		{pid.SchemeOwner, "", entity.Principal{}},
 		// The Kelvin sign U+212A is not k: only ASCII letters fold.

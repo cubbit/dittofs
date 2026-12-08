@@ -281,3 +281,17 @@ func TestSetattrByNobodyOutsideNogroupClearsSetgid(t *testing.T) {
 		})
 	}
 }
+
+// A SETATTR naming a uid and a gid no record holds answers NFS3_OK, and the
+// reply's attributes carry the bare numbers.
+func TestSetattrToAnIDNoRecordHolds(t *testing.T) {
+	g := newRig(t)
+	h := g.create(t, g.rn.Mem.Store.Root, "f", vfs.CreateArgs{Kind: vfs.CreateRegular})
+	const unheld = 4242 // a uid and gid no principal of the rig holds
+	before := g.file(t, h)
+	got := g.call(t, procSetattr, &setattr3Args{Object: nfsFH3{Data: h}, NewAttributes: sattr3{UID: &setUint32{Value: unheld}, GID: &setUint32{Value: unheld}}}, setattr)
+	want := append(words(0), wccOf(&before, fattrOf(g.file(t, h), 1, unheld, unheld))...)
+	if !bytes.Equal(got, want) {
+		t.Errorf("SETATTR to uid and gid %d answered\n%x\nwant\n%x", unheld, got, want)
+	}
+}
