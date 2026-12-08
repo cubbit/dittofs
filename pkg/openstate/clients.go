@@ -1212,11 +1212,11 @@ func (v clients) Destroy(ctx context.Context, who Caller) error {
 // sweep expires every client whose lease has ended, drops every proposal a
 // lease period old and every fence ended, and serves the files holding a poll
 // waiter, those holding a recall handed to the Sink and those whose waiters an
-// expiry freed.
-func (t *Table) sweep(ctx context.Context) {
+// expiry freed. It returns the Elapsed reading it judged leases at.
+func (t *Table) sweep(ctx context.Context) time.Duration {
 	sink, err := t.running()
 	if err != nil {
-		return
+		return t.d.Clock.Elapsed()
 	}
 	var lapsed []entity.ClientID
 	t.cmu.Lock()
@@ -1263,6 +1263,7 @@ func (t *Table) sweep(ctx context.Context) {
 		t.handWatched(sink, watched)
 		t.closeUnreclaimed(ctx, sink)
 	})
+	return now
 }
 
 // held is one piece of state a client holds.

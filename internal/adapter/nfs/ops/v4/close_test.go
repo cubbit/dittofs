@@ -5,9 +5,7 @@ import (
 	"encoding/binary"
 	"math"
 	"reflect"
-	"runtime"
 	"testing"
-	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsharness"
@@ -16,7 +14,6 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
-	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
 // The codes of CLOSE, OPEN_CONFIRM and OPEN_DOWNGRADE and the status their
@@ -516,23 +513,7 @@ func TestTheOpenOperationsOfAnEndedClientAreBad(t *testing.T) {
 	cl := nfs40(t, rn, "c40")
 	quoted := quote(opened40(t, rn, cl, "oo", f).State)
 	unconfirmed := openedAs(t, "OPEN of owner oc at seqid 1", member(t, rn, rn.Mem.Admin(), 0, rn.Mem.Store.Root, codeOpen, openArgsOf(1, accessRead, denyNone, cl, "oc", byName("f")), openDue), flagConfirm|flagPOSIX)
-	// One sweep runs a second before the lease ends and arms the next, which
-	// the second past the end does not reach.
-	clock, bound := rn.Mem.Clock, time.Now().Add(time.Minute)
-	for clock.Pending() == 0 {
-		if time.Now().After(bound) {
-			t.Fatal("the service armed no sweep")
-		}
-		runtime.Gosched()
-	}
-	armed := clock.Armed(memory.SweepEvery)
-	clock.Advance(leaseSeconds*time.Second - time.Second)
-	select {
-	case <-armed:
-	case <-time.After(time.Minute):
-		t.Fatalf("no sweep armed its next of %v", memory.SweepEvery)
-	}
-	clock.Advance(2 * time.Second)
+	leaseRunOut(t, rn)
 	for _, op := range []struct {
 		code uint32
 		args []byte

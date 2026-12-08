@@ -287,18 +287,47 @@ func (t *Table) Grants() Grants { return grants{t} }
 // references tested and freed.
 func (t *Table) Recovery() Recovery { return recovery{t} }
 
-// SweepEvery is how often lapsed leases, proposals and poll waiters are
-// looked for, on the Clock of Deps: the wait a test driving that clock
-// releases to run a sweep.
+// SweepEvery is the longest wait between two sweeps for lapsed leases,
+// proposals and poll waiters, on the Clock of Deps: the wait a test driving
+// that clock releases to run a sweep. The timer waits less when a lease ends
+// sooner (nextSweep).
 //
 // ponytail: each sweep scans every lease and proposal, O(clients), and every
-// file holding a poll waiter or a recall handed to the Sink, and a client, a
-// poll waiter or a recall is expired up to one interval after its deadline:
-// a 35 s recall up to 45 s, still within the 60 s an SMB adapter holds the
-// request it delays. Replace it with the deadline heap, one
-// (kind, ref, generation) entry per deadline, when a profile shows the sweep
-// or a deadline must fire on the instant.
+// file holding a poll waiter or a recall handed to the Sink, and a poll
+// waiter or a recall is expired up to one interval after its deadline: a
+// 35 s recall up to 45 s, still within the 60 s an SMB adapter holds the
+// request it delays. A lease alone is waited for, expired up to expiryGrain
+// plus the running sweep's time late, since until its expiry the client's
+// opens refuse conflicting ones; under leases ending a moment apart the timer
+// then sweeps once per expiryGrain, each sweep and each wait scanning every
+// lease, and a client whose expiry keeps failing is retried at each of those
+// sweeps. Replace it with the deadline heap, one (kind, ref, generation) entry
+// per deadline, which drops both scans, when a profile shows the sweep or a
+// deadline must fire on the instant.
 const SweepEvery = 10 * time.Second
+
+// expiryGrain is the shortest wait between two sweeps, so leases ending a
+// moment apart are expired by one sweep rather than one sweep each.
+const expiryGrain = time.Second
+
+// nextSweep is the wait before the timer's next sweep: until the first lease
+// to end after since, the Elapsed reading the last sweep judged leases at, at
+// least expiryGrain and at most SweepEvery. A lease that ended during that
+// sweep is waited for expiryGrain; one that sweep found lapsed and failed to
+// expire is left to the sweep SweepEvery on. Every lease is armed a lease
+// period long, longer than SweepEvery, so none armed during the wait ends
+// before it.
+func (t *Table) nextSweep(since time.Duration) time.Duration {
+	t.cmu.Lock()
+	defer t.cmu.Unlock()
+	now, wait := t.d.Clock.Elapsed(), SweepEvery
+	for _, end := range t.leases {
+		if end > since {
+			wait = min(wait, end-now)
+		}
+	}
+	return max(wait, expiryGrain)
+}
 
 // Start raises the node epoch, starts the timer and takes the service's Sink
 // and admission lock.
@@ -347,12 +376,13 @@ func (t *Table) Start(ctx context.Context, sink Sink, order Order) error {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	t.order = order
 	t.timer.Go(func() {
+		since := t.d.Clock.Elapsed()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-t.d.Clock.After(SweepEvery):
-				t.sweep(ctx)
+			case <-t.d.Clock.After(t.nextSweep(since)):
+				since = t.sweep(ctx)
 			}
 		}
 	})

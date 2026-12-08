@@ -8,7 +8,6 @@ import (
 	"math"
 	"os"
 	"reflect"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -20,7 +19,6 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
-	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
 // The statuses the stateid tests read beside setattr_test.go's, written from
@@ -468,23 +466,7 @@ func TestAStateidOfAnEndedClientIsBad(t *testing.T) {
 		t.Fatalf("while the lease lives: SETATTR answered %x, mode %o; want NFS4_OK and 600", got, file(t, rn, f).Mode)
 	}
 	setFile(t, rn, f, vfs.Attrs{}.WithMode(0o644))
-	// One sweep runs a second before the lease ends and arms the next, which
-	// the second past the end does not reach.
-	clock, bound := rn.Mem.Clock, time.Now().Add(time.Minute)
-	for clock.Pending() == 0 {
-		if time.Now().After(bound) {
-			t.Fatal("the service armed no sweep")
-		}
-		runtime.Gosched()
-	}
-	armed := clock.Armed(memory.SweepEvery)
-	clock.Advance(leaseSeconds*time.Second - time.Second)
-	select {
-	case <-armed:
-	case <-time.After(time.Minute):
-		t.Fatalf("no sweep armed its next of %v", memory.SweepEvery)
-	}
-	clock.Advance(2 * time.Second)
+	leaseRunOut(t, rn)
 	want := append(opHead(codeSetAttr, statusBadStateid), words(0)...)
 	if got := member(t, rn, held, 0, f, codeSetAttr, setMode(quote(open.State)), setattrDue); !bytes.Equal(got, want) {
 		t.Errorf("once the lease ran out: SETATTR answered %x, want %x", got, want)

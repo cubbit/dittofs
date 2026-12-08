@@ -144,3 +144,15 @@ func (s *Service) FailUserReads(t *testing.T) {
 	must(t, err)
 	s.faults.SetFault(sch)
 }
+
+// FailClientDeletes fails every delete of a client record, and of the keys
+// under it, with a store error from then on, so an expiry finds a lapsed
+// client and leaves it known with its lease ended, its state not released:
+// the state between a lease's end and the sweep that ends it.
+func (s *Service) FailClientDeletes(t *testing.T) {
+	t.Helper()
+	sch, err := sim.NewSchedule(1, sim.NewTestClock(time.Unix(0, 0)),
+		sim.Rule{Op: kvtest.OpDelete, Key: "CL‖*", Action: sim.FaultAction{Err: errors.New("memory: injected store fault")}})
+	must(t, err)
+	s.faults.SetFault(sch)
+}
