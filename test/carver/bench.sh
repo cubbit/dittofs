@@ -13,12 +13,12 @@
 # hung one; the cell's own limit bounds the run.
 #
 # The corpus group runs K4 and K5 (BenchmarkCorpus) once over the pinned corpus at
-# $DITTOFS_CORPUS_DIR into OUTDIR/corpus.txt. The figures are a function of the bytes, so one
-# count is the whole sample. It refuses an unset or missing directory before go test runs, since
-# the benchmark would skip and pass having measured nothing, and fails a run that did not print
-# all 35 BenchmarkCorpus lines, one per corpus entry (5) and Target (7). A missed K4 or K5 target fails go test, which exits with its status: go
-# test prints no result line for a failed row, so that row's figures are in its log, under its
-# --- FAIL line, and only passing rows reach dt's reader.
+# $DITTOFS_CORPUS_DIR into OUTDIR/corpus.txt. The figures are a function of the bytes, so one count
+# is the whole sample. It refuses an unset or missing directory before go test runs, since the
+# benchmark would skip and pass having measured nothing, and fails a run that did not print all 35
+# BenchmarkCorpus lines, one per corpus entry (5) and Target (7). A missed K4 or K5 target fails go
+# test, which exits with its status: go test prints no result line for a failed row, so that row's
+# figures are in its log, under its --- FAIL line, and only passing rows reach dt's reader.
 set -u
 
 group=$1
