@@ -356,54 +356,6 @@
   reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {minor: ["0"]}
   message: 'CLOSE with a stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
-- test: XATT7
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'GETXATTR answers NFS4ERR_REP_TOO_BIG where it must return the value.'
-  issue: '#7628'
-  where: {minor: ["2"]}
-  message: 'OP_GETXATTR should return NFS4_OK, instead got NFS4ERR_REP_TOO_BIG'
-- test: XATT10
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'LISTXATTRS answers NFS4ERR_REP_TOO_BIG where it must return the names.'
-  issue: '#7628'
-  where: {minor: ["2"]}
-  message: 'OP_LISTXATTRS should return NFS4_OK, instead got NFS4ERR_REP_TOO_BIG'
-- test: XATT11
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'LISTXATTRS answers NFS4ERR_REP_TOO_BIG where it must return the names.'
-  issue: '#7628'
-  where: {minor: ["2"]}
-  message: 'OP_LISTXATTRS should return NFS4_OK, instead got NFS4ERR_REP_TOO_BIG'
-- test: XATT2
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'GETXATTR of a name with no value answers NFS4ERR_REP_TOO_BIG where it must answer NFS4ERR_NOXATTR.'
-  issue: '#7628'
-  where: {minor: ["2"]}
-  message: 'OP_GETXATTR should return NFS4ERR_NOXATTR, instead got NFS4ERR_REP_TOO_BIG'
-- test: XATT4
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'GETXATTR answers NFS4ERR_REP_TOO_BIG where it must return the value.'
-  issue: '#7628'
-  where: {minor: ["2"]}
-  message: 'OP_GETXATTR should return NFS4_OK, instead got NFS4ERR_REP_TOO_BIG'
-- test: XATT3
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'GETXATTR answers NFS4ERR_REP_TOO_BIG where it must return the value.'
-  issue: '#7628'
-  where: {minor: ["2"]}
-  message: 'OP_GETXATTR should return NFS4_OK, instead got NFS4ERR_REP_TOO_BIG'
 - test: DELEG2
   status: fail
   fix: planned

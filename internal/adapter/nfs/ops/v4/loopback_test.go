@@ -329,6 +329,8 @@ type loopResult struct {
 	set        [3]uint32 // SETATTR's attrsset, which both its arms carry
 	readPlus   readPlusResOk
 	copied     copyResOk
+	xattr      getxattrResOk
+	listed     listxattrsResOk
 }
 
 // String is the result's operation and status, which a failure prints.
@@ -411,7 +413,9 @@ func (c *loopCompound) decode(rep nfsclient.Reply) loopReply {
 			case codeReadDir:
 				off = c.read(&readdirResOk{}, b, off)
 			case codeListXattrs:
-				off = c.read(&listxattrsResOk{}, b, off)
+				off = c.read(&res.listed, b, off)
+			case codeGetXattr:
+				off = c.read(&res.xattr, b, off)
 			case opSequence:
 				off = c.read(&sequenceResOk{}, b, off)
 			case codeSecInfoNoName:

@@ -307,14 +307,15 @@ func Table(h *Handlers) *core.OpTable {
 		// sections 15.2.3 and 15.13.3).
 		from(2, core.Row[copyArgs, copyRes](opCopy, "COPY", core.NeedsFH, h.copy)),
 		from(2, core.Row[cloneArgs, void](opClone, "CLONE", core.NeedsFH, h.clone)),
-		from(2, core.Row[getxattrArgs, getxattrRes](opGetXattr, "GETXATTR", core.NeedsFH, h.getxattr)),
 		setXattrRow,
-		from(2, core.Row[listxattrsArgs, listxattrsRes](opListXattrs, "LISTXATTRS", core.NeedsFH, h.listxattrs,
-			core.Hooks[listxattrsArgs]{Bound: listxattrsBound})),
 		removeXattrRow,
 	)
 	h.wrapGates(members)
 	wrapBounds(members)
+	members.Ops[opGetXattr] = wrapBound(h.wrapGate(from(2, core.Row[getxattrCall, getxattrRes](opGetXattr, "GETXATTR", core.NeedsFH, h.getxattr,
+		core.Hooks[getxattrCall]{Bound: getxattrBound}))), true)
+	members.Ops[opListXattrs] = wrapBound(h.wrapGate(from(2, core.Row[listxattrsCall, listxattrsRes](opListXattrs, "LISTXATTRS", core.NeedsFH, h.listxattrs,
+		core.Hooks[listxattrsCall]{Bound: listxattrsBound}))), true)
 	members.Ops[opRead] = wrapBound(h.wrapGate(from(0, core.Row[readArgs, readRes](opRead, "READ", core.NeedsFH, h.read,
 		core.Hooks[readArgs]{Bound: readBound, Resolve: byHolder[readArgs]}))), true)
 	members.Ops[opReadPlus] = wrapBound(h.wrapGate(from(2, core.Row[readArgs, readPlusRes](opReadPlus, "READ_PLUS", core.NeedsFH, h.readPlus,

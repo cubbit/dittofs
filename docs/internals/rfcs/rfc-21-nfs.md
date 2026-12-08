@@ -406,18 +406,28 @@ session's `ca_maxresponsesize` falls short of the cap, a budget the compound's
 own `SEQUENCE` copies from its session into `Request.State` (§3.1), so the
 reply stays within that budget too.
 
-> decision: a `READDIR`'s `maxcount`, and a `LISTXATTRS`'s `lxa_maxcount`
-> (RFC 8276 §8.4.3), are not clamped to the room, as a `READ`'s count is.
-> Their floor is one entry, not one byte, and an entry's size is not known
-> before the listing is read: a count too small for one is `NFS4ERR_TOOSMALL`
-> (RFC 8881 §18.23.3), which would fail an operation whose own count fits.
-> The ceiling: a `COMPOUND` whose `READDIR` or `LISTXATTRS`, with the
+`GETXATTR` and `LISTXATTRS` are clamped the same way. `GETXATTR`'s value,
+whose size is not known until it is read, is bounded by the value bound, 64
+KiB, or the room, whichever is less, and a value past the room is refused
+`NFS4ERR_REP_TOO_BIG` once read; a smaller one is served in a session whose
+`ca_maxresponsesize` is below the value bound, as pynfs's 8 KiB sessions are.
+A `LISTXATTRS`'s `lxa_maxcount` (RFC 8276 §8.4.4) is lowered to the room, and
+the client resumes from its cookie; a first name the room cannot hold is
+`NFS4ERR_REP_TOO_BIG` where `lxa_maxcount` holds it, and `NFS4ERR_TOOSMALL`
+where it does not. Both results' failure arms are void, so the clamped bound
+holds a refusal too.
+
+> decision: a `READDIR`'s `maxcount` is not clamped to the room, as a `READ`'s
+> count is. Its floor is one entry, not one byte, and an entry's size is not
+> known before the listing is read: a count too small for one is
+> `NFS4ERR_TOOSMALL` (RFC 8881 §18.23.3), which would fail an operation whose
+> own count fits. The ceiling: a `COMPOUND` whose `READDIR`, with the
 > operations around it, would pass the cap is refused; Linux's own
 > directory-read compound (`PUTFH`, `READDIR`, after `SEQUENCE` in NFSv4.1)
 > carries no `GETATTR`, so the cap holds its `READDIR` whole. Clamp the count
-> in their `Bound` hooks too, since a client resumes from its cookie, once a
+> in its `Bound` hook too, since a client resumes from its cookie, once a
 > client is seen sending one beside an operation whose bound passes the cap's
-> header room.
+> header room, as pynfs's sessions showed for `LISTXATTRS`.
 
 The size is fixed, not a setting ([RFC 13](rfc-13-configuration.md)). A client
 negotiates down, never up, so a value that differs between nodes breaks a client
