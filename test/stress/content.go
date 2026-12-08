@@ -49,8 +49,11 @@ var (
 
 // makePrefill makes the large scenario's write bytes once, before the run is
 // timed: one buffer per fill kind, of the run's largest write, each made with
-// its kind at a fixed seed. A write copies the buffer of a seeded kind, so
-// every write of one kind holds the same bytes, and the model records them.
+// its kind at a fixed seed. The made buffers are the model's alone: a write
+// copies a seeded kind's bytes into the run's own buffer and hands the system
+// that, so every write of one kind holds the same bytes, the model records
+// them from the made buffer, and nothing the system does to the buffer it
+// was handed reaches the model.
 func (e *env) makePrefill() {
 	prefillMu.Lock()
 	defer prefillMu.Unlock()
@@ -67,15 +70,18 @@ func (e *env) makePrefill() {
 	e.prefill = made
 }
 
-// writePrefill writes n bytes of a seeded fill kind from its made buffer to
-// f, the file at p, at off, and records them with their fill.
+// writePrefill writes n bytes of a seeded fill kind to f, the file at p, at
+// off, from a copy of its made buffer, and records the made bytes with their
+// fill. The system gets the copy, so a write path that changes or keeps the
+// buffer it was handed leaves the model's bytes as they were made.
 func (e *env) writePrefill(ctx context.Context, f File, p string, off int64, n int) error {
 	pf := &e.prefill[e.rng.IntN(len(e.prefill))]
-	buf := pf.bytes[:n]
+	buf := e.buf[:n]
+	copy(buf, pf.bytes)
 	if err := f.WriteAt(ctx, buf, off); err != nil {
 		return fmt.Errorf("write %s, %d bytes at offset %d: %w", p, n, off, err)
 	}
-	e.model.WriteData(p, off, buf, pf.fill)
+	e.model.WriteData(p, off, pf.bytes[:n], pf.fill)
 
 	return nil
 }

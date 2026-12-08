@@ -312,7 +312,8 @@ func TestModelOverwritesMatchTheFilesystem(t *testing.T) {
 
 // A write whose bytes the model keeps, overwritten in its middle, still
 // checks back from them: the overwrite splits it and both pieces keep their
-// bytes.
+// bytes. Each write is recorded with a fill that did not make its bytes, so
+// only the kept bytes check back.
 func TestModelWriteDataSurvivesOverwrite(t *testing.T) {
 	ctx := t.Context()
 	d, m := Dir(t.TempDir()), NewModel()
@@ -321,20 +322,19 @@ func TestModelWriteDataSurvivesOverwrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.Create("f")
+	notTheirs := Fill{Kind: FillZeros}
 	whole := make([]byte, 4<<10)
-	wholeFill := Fill{Kind: FillRandom, Seed: 7}
-	wholeFill.Bytes(whole, 0)
+	Fill{Kind: FillRandom, Seed: 7}.Bytes(whole, 0)
 	if err := f.WriteAt(ctx, whole, 0); err != nil {
 		t.Fatal(err)
 	}
-	m.WriteData("f", 0, whole, wholeFill)
+	m.WriteData("f", 0, whole, notTheirs)
 	middle := make([]byte, 1<<10)
-	middleFill := Fill{Kind: FillRandom, Seed: 9}
-	middleFill.Bytes(middle, 0)
+	Fill{Kind: FillRandom, Seed: 9}.Bytes(middle, 0)
 	if err := f.WriteAt(ctx, middle, 1<<10); err != nil {
 		t.Fatal(err)
 	}
-	m.WriteData("f", 1<<10, middle, middleFill)
+	m.WriteData("f", 1<<10, middle, notTheirs)
 	if err := f.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -716,4 +716,96 @@ func scenario(t *testing.T, name string) Scenario {
 	}
 	t.Fatalf("no scenario %q", name)
 	return Scenario{}
+}
+
+// bufferFault passes every call through to a real driver, but wraps each file
+// it opens with wrap, which misuses the buffer a write hands it as a broken
+// write path could.
+type bufferFault struct {
+	Driver
+	wrap func(File) File
+}
+
+func (b bufferFault) Create(ctx context.Context, p string) (File, error) {
+	f, err := b.Driver.Create(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+
+	return b.wrap(f), nil
+}
+
+func (b bufferFault) Open(ctx context.Context, p string) (File, error) {
+	f, err := b.Driver.Open(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+
+	return b.wrap(f), nil
+}
+
+// scribbled is the byte scribbleFile writes into the caller's buffer.
+const scribbled = 0xab
+
+// scribbleFile sets the first byte of the caller's buffer, then writes it.
+type scribbleFile struct{ File }
+
+func (s scribbleFile) WriteAt(ctx context.Context, p []byte, off int64) error {
+	p[0] = scribbled
+	return s.File.WriteAt(ctx, p, off)
+}
+
+// lagFile keeps the caller's buffer without copying it and writes it at the
+// next call, as a write-back cache that does not copy would.
+type lagFile struct {
+	File
+	held    []byte
+	heldOff int64
+}
+
+func (l *lagFile) flush(ctx context.Context) error {
+	if l.held == nil {
+		return nil
+	}
+	err := l.File.WriteAt(ctx, l.held, l.heldOff)
+	l.held = nil
+
+	return err
+}
+
+func (l *lagFile) WriteAt(ctx context.Context, p []byte, off int64) error {
+	err := l.flush(ctx)
+	l.held, l.heldOff = p, off
+
+	return err
+}
+
+func (l *lagFile) Sync(ctx context.Context) error {
+	return errors.Join(l.flush(ctx), l.File.Sync(ctx))
+}
+
+func (l *lagFile) Close(ctx context.Context) error {
+	return errors.Join(l.flush(ctx), l.File.Close(ctx))
+}
+
+// The large scenario checks the bytes it meant to write, not the buffer it
+// handed the system: a write path that changes or keeps the caller's buffer
+// fails the run.
+func TestLargeChecksTheBytesItMeant(t *testing.T) {
+	const seed, want = 1, "large/f0: differs at offset"
+	for _, tc := range []struct {
+		name string
+		wrap func(File) File
+	}{
+		{"changes the buffer", func(f File) File { return scribbleFile{f} }},
+		{"keeps the buffer", func(f File) File { return &lagFile{File: f} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := bufferFault{Driver: Dir(t.TempDir()), wrap: tc.wrap}
+			_, err := Run(t.Context(), scenario(t, "large"), []Driver{d}, NewModel(), seed, Small(), NewRecorder())
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("large over a write path that %s: error %v, want one containing %q", tc.name, err, want)
+			}
+		})
+	}
 }
