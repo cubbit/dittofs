@@ -21,7 +21,7 @@ const (
 
 // The share paths the mount-null script names: exportPath, the recipe's
 // export, and absentPath, a path nothing exports, whose MNT answers
-// MNT3ERR_NOENT.
+// MNT3ERR_ACCES, as knfsd answers it.
 const (
 	exportPath = "/nfswire"
 	absentPath = "/nfswire-absent"

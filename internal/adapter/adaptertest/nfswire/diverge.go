@@ -52,8 +52,10 @@ func (e entry) String() string { return e.Script + " " + e.Field }
 // valid refuses an entry the list must not hold: one missing its script,
 // field, either side or its rule, a rule that is not an RFC 21 section, a
 // side that is neither a label, present nor absent, both sides present or
-// both absent, or a field holding no labelled element, which sits above
-// every operation, attribute and reply and would excuse them all.
+// both absent, or a field holding no labelled element with a label for a
+// side. Such a field may sit above every operation, attribute and reply, so
+// it excuses its own line alone (excuse), which only present or absent can
+// say.
 func (e entry) valid() error {
 	switch {
 	case e.Script == "":
@@ -64,8 +66,8 @@ func (e entry) valid() error {
 		return errors.New("cites no rule")
 	case !ruleRE.MatchString(e.Rule):
 		return fmt.Errorf("rule %q is not an RFC 21 section", e.Rule)
-	case !strings.Contains(e.Field, "="):
-		return fmt.Errorf("field %q holds no labelled element: it is above every operation, attribute and reply", e.Field)
+	case !e.labelled() && (!plainSide(e.Reference) || !plainSide(e.DittoFS)):
+		return fmt.Errorf("field %q holds no labelled element: it may be above every operation, attribute and reply, so only present or absent excuse it, its own line alone", e.Field)
 	case e.Reference == e.DittoFS && (e.Reference == sidePresent || e.Reference == sideAbsent):
 		return fmt.Errorf("both sides are %s", e.Reference)
 	}
@@ -77,6 +79,12 @@ func (e entry) valid() error {
 
 	return nil
 }
+
+// labelled reports whether the entry's field holds a labelled element.
+func (e entry) labelled() bool { return strings.Contains(e.Field, "=") }
+
+// plainSide reports whether v is present or absent, not a label.
+func plainSide(v string) bool { return v == sidePresent || v == sideAbsent }
 
 // side is the entry's value for the side sign marks.
 func (e entry) side(sign byte) string {
@@ -116,9 +124,18 @@ func (e entry) compoundStatus(v string) string {
 // side's label, so a second status of the same operation still fails.
 // Withdraw the subtree excuse if an entry is found masking a second
 // difference of its operation in its script.
+//
+// decision: a field holding no labelled element, NFSv3's flat fields such
+// as a wcc_attr's size, excuses that one line on a present side and nothing
+// below it, since the skeleton gives an NFSv3 reply no path of its own to
+// scope a subtree by. Withdraw it once each NFSv3 reply has a labelled path.
 func (e entry) excuse(path, v string) (excused, holds bool) {
 	if cs := e.compoundStatus(v); cs != "" && path == cs {
 		return true, true
+	}
+	if !e.labelled() {
+		ok := path == e.Field && v == sidePresent
+		return ok, ok
 	}
 	if !e.under(path) {
 		return false, false

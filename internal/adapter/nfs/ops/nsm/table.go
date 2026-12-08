@@ -8,6 +8,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
+	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
 // nfs3 is the label of NFSv3 and its auxiliary programs, NSM among them
@@ -28,8 +29,14 @@ func Table(h *Handlers) *core.OpTable {
 	for _, r := range []*core.Op{nullRow, notify} {
 		r.Versions = core.Range{First: wire.VersNSM1, Last: wire.VersNSM1}
 	}
+	fault := core.Status(wire.StatusAccept | wire.AcceptSystemErr)
 	t := core.NewOpTable(
-		protocol.ErrorTable(core.Status(wire.StatusAccept|wire.AcceptSystemErr)),
+		protocol.ErrorTable(fault,
+			core.ErrorRow{Err: errNotice, Status: fault},
+			// A reply reservation past its deadline: the fault, as the
+			// stages' table's decision answers a delay a program table meets.
+			core.ErrorRow{Err: vfs.ErrDelay, Status: fault},
+		),
 		false,
 		nullRow,
 		notify,
@@ -37,4 +44,10 @@ func Table(h *Handlers) *core.OpTable {
 	t.Protocol = nfs3
 
 	return t
+}
+
+// Receives is what NSM's table is handed: SM_NOTIFY's one failure, errNotice,
+// and core's refusals that reach the NFSv3 family (RFC 20 section 7.3).
+func Receives() []error {
+	return append(protocol.FamilyReceives(), errNotice)
 }

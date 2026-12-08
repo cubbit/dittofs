@@ -2,6 +2,7 @@ package v4
 
 import (
 	"errors"
+	"slices"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
@@ -255,8 +256,9 @@ var movedOps = []uint32{
 // each of those two NFS4ERR_RESOURCE over NFSv4.0, which has neither;
 // ErrNotLast, ErrTooManyPending and ErrCancelled, which never reach NFS (it
 // parks and holds nothing), and a failed logon at the fault; and a moved
-// filehandle or the adapter draining with no reply at all; anything else the
-// fault (RFC 21 section 11.5).
+// filehandle or the adapter draining with no reply at all; a reply
+// reservation past its deadline NFS4ERR_DELAY, and an expired credential on
+// NULL RPCSEC_GSS_CTXPROBLEM; anything else the fault (RFC 21 section 11.5).
 func compoundErrors() *core.ErrorTable {
 	return core.NewErrorTable(
 		core.Status(wire.NFS4ErrServerFault),
@@ -283,7 +285,40 @@ func compoundErrors() *core.ErrorTable {
 		core.ErrorRow{Err: core.ErrTooManyPending, Status: core.Status(wire.NFS4ErrServerFault)},
 		core.ErrorRow{Err: core.ErrCancelled, Status: core.Status(wire.NFS4ErrServerFault)},
 		core.ErrorRow{Err: vfs.ErrLogonFailure, Status: core.Status(wire.NFS4ErrServerFault)},
+		// A reply reservation past its deadline, the COMPOUND's or NULL's:
+		// the client retries, as a member's DelayResources is answered.
+		core.ErrorRow{Err: vfs.ErrDelay, Status: core.Status(wire.NFS4ErrDelay)},
+		// decision: a credential that ended after NULL's header verified
+		// rejects the RPC RPCSEC_GSS_CTXPROBLEM, as the NFSv3 family's
+		// tables answer it: NULL runs nothing, so the client renews its
+		// context and resends. A COMPOUND meets it only at a member, whose
+		// table answers it. Revisit if NULL is given a Role that the
+		// expired check skips.
+		core.ErrorRow{Err: core.ErrExpired, Status: core.Status(wire.StatusAuth | wire.AuthCtxProblem)},
 	)
+}
+
+// CompoundReceives is what the NULL and COMPOUND table is handed: Route's
+// refusals of a COMPOUND whole (a minor version not served, a first
+// operation that needs a session, CREATE_SESSION not alone), a procedure the
+// table lacks, arguments that do not decode, a COMPOUND past its cap or its
+// reply's bound, the drain's two refusals, an expired credential on NULL,
+// and a reply reservation past its deadline (RFC 20 section 7.3). A member's
+// errors go to the members' table.
+func CompoundReceives() []error {
+	return []error{
+		core.ErrVersion, core.ErrNoSession, protocol.ErrNotOnlyOp, core.ErrNotSupported, core.ErrDecode,
+		core.ErrTooLong, core.ErrReplyTooBig, core.ErrMoved, core.ErrDraining, core.ErrExpired,
+		&vfs.Delay{Cause: vfs.DelayResources},
+	}
+}
+
+// MemberReceives is what the members' table is handed: every service error,
+// since the operations reach the whole service, and every refusal of core's
+// but ErrTooLong, which refuses the COMPOUND whole before any member decodes
+// (RFC 20 section 7.3).
+func MemberReceives() []error {
+	return slices.Concat(vfs.Errors(), slices.DeleteFunc(core.Errors(), func(err error) bool { return err == core.ErrTooLong }))
 }
 
 // memberErrors is the members' table's error table, which answers one
@@ -515,12 +550,13 @@ func memberErrors() *core.ErrorTable {
 			Ops:    stateidOnly,
 			Status: core.Status(wire.NFS4ErrBadStateid),
 		},
-		// NFS4ERR_DELEG_REVOKED is NFSv4.1's, so NFSv4.0 has no row and a
-		// revoke there answers the fault. None reaches it: a revoke at a
+		// NFS4ERR_DELEG_REVOKED is NFSv4.1's, so a revoke at NFSv4.0
+		// answers the fault. None reaches it: a revoke at a
 		// recall deadline is a grant's, which this server offers only over a
 		// session (RFC 21 section 5.3), and an NFSv4.0 call presenting one is
 		// NotYours, Sessioned.
 		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateRevoked}, Versions: from41, Status: core.Status(wire.NFS4ErrDelegRevoked)},
+		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateRevoked}, Versions: minor40, Status: core.Status(wire.NFS4ErrServerFault)},
 		core.ErrorRow{Err: &vfs.StateError{Kind: vfs.StateRevoked, Admin: true}, Status: core.Status(wire.NFS4ErrAdminRevoked)},
 		// An open's, a lock's or a delegation's stateid presented for I/O its
 		// access mode does not allow, on every operation that reads or
@@ -559,6 +595,26 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: core.ErrTooManyPending, Status: core.Status(wire.NFS4ErrServerFault)},
 		core.ErrorRow{Err: core.ErrCancelled, Status: core.Status(wire.NFS4ErrServerFault)},
 		core.ErrorRow{Err: vfs.ErrLogonFailure, Status: core.Status(wire.NFS4ErrServerFault)},
+		// Every kind of cross is NFS4ERR_XDEV wherever it is met: a namespace
+		// cross outside COPY and CLONE, and a CLONE across shards, which the
+		// client then copies (RFC 21 section 11.5).
+		core.ErrorRow{Err: vfs.ErrCross, Status: core.Status(wire.NFS4ErrXDev)},
+		// decision: these reach the fault on purpose, as NFSv3's table has
+		// them. ErrBlocked is NLM's; ErrState with no kind, and its
+		// AdapterVersion, CreateInUse and RecordChanged kinds, are never met
+		// (RFC 21 section 11.5); ErrUnavailable, ErrCorrupt and ErrLost have
+		// a status only on the operations named above, ErrUnavailable
+		// elsewhere a lookup or store failure, which reaches the client as a
+		// server failure; ErrShareViolation and ErrLocked outside OPEN, I/O,
+		// a removal and the lock operations are never met. Revisit a row if
+		// NFSv4 is shown to meet its error on an operation.
+		core.ErrorRow{Err: vfs.ErrBlocked, Status: core.Status(wire.NFS4ErrServerFault)},
+		core.ErrorRow{Err: vfs.ErrState, Status: core.Status(wire.NFS4ErrServerFault)},
+		core.ErrorRow{Err: vfs.ErrUnavailable, Status: core.Status(wire.NFS4ErrServerFault)},
+		core.ErrorRow{Err: vfs.ErrCorrupt, Status: core.Status(wire.NFS4ErrServerFault)},
+		core.ErrorRow{Err: vfs.ErrLost, Status: core.Status(wire.NFS4ErrServerFault)},
+		core.ErrorRow{Err: vfs.ErrShareViolation, Status: core.Status(wire.NFS4ErrServerFault)},
+		core.ErrorRow{Err: vfs.ErrLocked, Status: core.Status(wire.NFS4ErrServerFault)},
 		// decision: a ticket that ended after the call's header verified is
 		// NFS4ERR_ACCESS on the member that meets it, not NFS4ERR_DELAY: a
 		// member cannot reject an RPC whose earlier members ran, and a client

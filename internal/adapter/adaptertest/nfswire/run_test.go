@@ -116,7 +116,7 @@ func serveOver(t *testing.T, s settings.NFS) (netip.AddrPort, *memory.Service, *
 // TestRunMountNullAgainstTheLoopbackServer runs the whole mount-null script
 // against the server an adapter test starts, with the share the script names
 // exported, and reads each MNT's status: the export answers MNT3_OK, 0, and
-// the path nothing exports answers MNT3ERR_NOENT, 2 (RFC 1813 Appendix I). A
+// the path nothing exports answers MNT3ERR_ACCES, 13 (RFC 1813 Appendix I). A
 // reply refused at the RPC layer, or a share answered as it is not, fails the
 // run instead of entering it as bytes.
 func TestRunMountNullAgainstTheLoopbackServer(t *testing.T) {
@@ -135,8 +135,8 @@ func TestRunMountNullAgainstTheLoopbackServer(t *testing.T) {
 		name   string
 		status uint32
 	}{
-		{"mount-mnt", 0},            // MNT3_OK: the share at /nfswire is exported
-		{"mount-mnt-unexported", 2}, // MNT3ERR_NOENT: /nfswire-absent is not
+		{"mount-mnt", 0},             // MNT3_OK: the share at /nfswire is exported
+		{"mount-mnt-unexported", 13}, // MNT3ERR_ACCES: /nfswire-absent is not
 	} {
 		s, ok := byName[want.name]
 		if !ok {

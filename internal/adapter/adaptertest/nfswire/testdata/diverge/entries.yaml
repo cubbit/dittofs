@@ -1,4 +1,4 @@
-# The three entries' shapes, for check's tests: the committed list is
+# The entries' shapes, for check's tests: the committed list is
 # tested on its own, so editing it moves none of these.
 - script: courtesy-lease
   field: "nfs/nfs.ops.count/nfs.opcode=SEQUENCE (53)"
@@ -18,3 +18,15 @@
   dittofs: absent
   rule: "RFC 21 §2.2"
   note: a reply over UDP from the reference, none from DittoFS
+- script: v3-names
+  field: "nfs/nfs.wcc_attr.size"
+  reference: present
+  dittofs: absent
+  rule: "RFC 21 §9.2"
+  note: a directory's before attributes sent by the reference, none by DittoFS
+- script: v3-readdir
+  field: "nfs/nfs.status=ERR_BAD_COOKIE (10003)"
+  reference: absent
+  dittofs: present
+  rule: "RFC 21 §7.2"
+  note: a cookie verifier refused by DittoFS, ignored by the reference

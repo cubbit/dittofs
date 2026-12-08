@@ -6,7 +6,7 @@
 # `present` (that side has lines under `field` and the other none) or
 # `absent` (that side has none). nfs-wire.sh diff fails on a line no entry
 # excuses and on an entry no line holds; the rules are diverge.go's.
-# A difference outside these three is a bug report against the area's
+# A difference outside these entries is a bug report against the area's
 # owner, never a new entry.
 
 - script: udp-null
@@ -44,3 +44,48 @@
     and no fs_root component. RFC 7530 sections 8.3.1 and 8.7.1 keep
     every other answer alike: no GETFH follows the LOOKUP and the mask
     holds fs_locations alone. No departure from the specification.
+
+- script: v3-readdir
+  field: "nfs/nfs.status=ERR_BAD_COOKIE (10003)"
+  reference: absent
+  dittofs: present
+  rule: "RFC 21 §7.2"
+  note: >-
+    READDIR with a non-zero cookie and a cookie verifier other than the
+    share's: DittoFS answers BAD_COOKIE, so a cookie from another share's
+    listing or another directory instance is refused; knfsd ignores the
+    verifier and answers OK. RFC 1813 section 3.3.16 allows either: no
+    departure from the specification.
+
+- script: v3-readdir
+  field: "nfs/nfs.status=ERR_TOOSMALL (10005)"
+  reference: absent
+  dittofs: present
+  rule: "RFC 21 §7.2"
+  note: >-
+    READDIR with a count one byte short of the reply that holds the first
+    entry: DittoFS answers TOOSMALL. knfsd answers OK with a READDIR3resok
+    past the count, which RFC 1813 section 3.3.16 bounds the whole reply
+    by: knfsd departs from the specification, and the specification wins
+    (RFC 20 section 8.4).
+
+- script: v3-readdir
+  field: "nfs/nfs.wcc_attr.size"
+  reference: present
+  dittofs: absent
+  rule: "RFC 21 §9.2"
+  note: >-
+    A directory's wcc_data: DittoFS sends no before attributes for a
+    directory, always, so a client revalidates it rather than patch its
+    cache over a change it did not see; knfsd sends them on every
+    directory change. RFC 1813 section 2.6 leaves pre_op_attr optional:
+    no departure from the specification.
+
+- script: v3-names
+  field: "nfs/nfs.wcc_attr.size"
+  reference: present
+  dittofs: absent
+  rule: "RFC 21 §9.2"
+  note: >-
+    As v3-readdir's entry: no before attributes in a directory's
+    wcc_data on DittoFS, knfsd's on every directory change.

@@ -210,7 +210,8 @@ func TestFlavorNumbers(t *testing.T) {
 // until the service cleans a path, every other spelling of it finds nothing;
 // an unknown path, the empty path, which names no share and never the
 // pseudo-root, and the path of a share being removed find nothing too, the
-// last answered ErrStale (RFC 21 section 11.5).
+// last answered ErrStale; each is MNT3ERR_ACCES, as knfsd answers a path it
+// does not export (RFC 21 section 11.5).
 func TestMntPathSpellings(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	tab := Table(&Handlers{VFS: rn.Rec})
@@ -220,11 +221,11 @@ func TestMntPathSpellings(t *testing.T) {
 		want uint32
 	}{
 		{"/data", wire.MNT3OK},
-		{"/data/", wire.MNT3ErrNoEnt},
-		{"//data", wire.MNT3ErrNoEnt},
-		{"/data/.", wire.MNT3ErrNoEnt},
-		{"/nope", wire.MNT3ErrNoEnt},
-		{"", wire.MNT3ErrNoEnt},
+		{"/data/", wire.MNT3ErrAcces},
+		{"//data", wire.MNT3ErrAcces},
+		{"/data/.", wire.MNT3ErrAcces},
+		{"/nope", wire.MNT3ErrAcces},
+		{"", wire.MNT3ErrAcces},
 	} {
 		got := nfsharness.Row(t, rn, tab, wire.ProgMount, procMnt, mountRequest(rn), path(t, c.path), adaptertest.Expect{})
 		if s := binary.BigEndian.Uint32(got); s != c.want || s == wire.MNT3OK && !bytes.HasPrefix(got, ok) || s != wire.MNT3OK && len(got) != 4 {
@@ -236,14 +237,14 @@ func TestMntPathSpellings(t *testing.T) {
 	// one does not.
 	// A share being removed or retired is ErrStale to Root.
 	rn.Faults.Fail(vfs.OpRoot, vfs.ErrStale)
-	if got := nfsharness.Row(t, rn, tab, wire.ProgMount, procMnt, mountRequest(rn), path(t, "/data"), adaptertest.Expect{}); !bytes.Equal(got, words(wire.MNT3ErrNoEnt)) {
-		t.Errorf("MNT of a share Root answers ErrStale answered %x, want MNT3ERR_NOENT alone", got)
+	if got := nfsharness.Row(t, rn, tab, wire.ProgMount, procMnt, mountRequest(rn), path(t, "/data"), adaptertest.Expect{}); !bytes.Equal(got, words(wire.MNT3ErrAcces)) {
+		t.Errorf("MNT of a share Root answers ErrStale answered %x, want MNT3ERR_ACCES alone", got)
 	}
 	if err := rn.Mem.Store.Store.ControlPlane().DeleteShare(t.Context(), rn.Mem.Store.Share.ID, 0, 1); err != nil {
 		t.Fatal(err)
 	}
-	if got := nfsharness.Row(t, rn, tab, wire.ProgMount, procMnt, mountRequest(rn), path(t, "/data"), adaptertest.Expect{}); !bytes.Equal(got, words(wire.MNT3ErrNoEnt)) {
-		t.Errorf("MNT of a removed share answered %x, want MNT3ERR_NOENT alone", got)
+	if got := nfsharness.Row(t, rn, tab, wire.ProgMount, procMnt, mountRequest(rn), path(t, "/data"), adaptertest.Expect{}); !bytes.Equal(got, words(wire.MNT3ErrAcces)) {
+		t.Errorf("MNT of a removed share answered %x, want MNT3ERR_ACCES alone", got)
 	}
 }
 
@@ -253,8 +254,8 @@ func TestMntPathCap(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	tab := Table(&Handlers{VFS: rn.Rec})
 	long := "/" + strings.Repeat("a", 1023)
-	if got := nfsharness.Row(t, rn, tab, wire.ProgMount, procMnt, mountRequest(rn), path(t, long), adaptertest.Expect{}); !bytes.Equal(got, words(wire.MNT3ErrNoEnt)) {
-		t.Errorf("MNT of a 1024-byte path answered %x, want MNT3ERR_NOENT from Root", got)
+	if got := nfsharness.Row(t, rn, tab, wire.ProgMount, procMnt, mountRequest(rn), path(t, long), adaptertest.Expect{}); !bytes.Equal(got, words(wire.MNT3ErrAcces)) {
+		t.Errorf("MNT of a 1024-byte path answered %x, want MNT3ERR_ACCES from Root", got)
 	}
 	over := opaque([]byte(long + "a"))
 	if rep := rn.Run(t, tab, procMnt, mountRequest(rn), over, adaptertest.Expect{}); rep.Status != core.Status(wire.StatusAccept|wire.AcceptGarbageArgs) {

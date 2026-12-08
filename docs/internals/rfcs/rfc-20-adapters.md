@@ -2156,7 +2156,7 @@ protocol choice — which status makes a client retry, reclaim or give up
 [RFC 22 §16.5](rfc-22-smb.md#16.5%20Errors)). The rest follow
 from the protocol's own specification, are not restated in any RFC, and live
 only in the adapter's table. This RFC fixes that there is exactly one table per
-protocol and that it is total (§7.3). In code the protocol's table is built
+protocol and that it is total over its declared domain (§7.3). In code the protocol's table is built
 once per operation table, from the column its RFC gives that program and
 version — NFSv3, NFSv4, MOUNT, NLM, NSM, SMB — so one table's operation codes
 never collide with another's (NFSv3's procedure 3 is `LOOKUP`, NFSv4's
@@ -3439,7 +3439,7 @@ var ErrParked = errors.New("core: parked")
 // core calls cancel at most once, whichever of these comes first.
 func (r *Request) Park(cancel func()) (done func(err error), err error)
 
-// core's own refusals. Each table maps every one, and §7.3's totality test
+// core's own refusals. Each table maps every one its domain holds, and §7.3's totality test
 // takes them from Errors() beside vfs.Errors().
 var (
 	ErrNotSupported   = errors.New("core: operation not supported")       // absent from the table, or switched off
@@ -4729,13 +4729,26 @@ func TestWrite3(t *testing.T) {
 
 ### 7.3 The error tables are total
 
-A test takes every error an adapter can receive from `vfs.Errors()` and
-`core.Errors()` (§4.7's own refusals)
-([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)), every
-such sentinel and one value of every typed kind, and
-asserts each adapter's table has a row, for every operation and version the table distinguishes. A new
-service error fails this test until each protocol says what it means on its
-wire. The same test pins each table's `NotFailure` rows, as their `Ops` and
+Each error table declares its domain: the errors its callers can hand it,
+drawn from `vfs.Errors()` and `core.Errors()` (§4.7's own refusals)
+([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) and the
+protocol's own, every such sentinel and one value of every typed kind. The
+domain is data in code, declared beside the table it belongs to, and reviewed
+against the protocol RFC as the rows are. A table whose operations reach the
+whole service declares all of `vfs.Errors()`; one whose callers are narrow,
+such as a stage's table, a compound's outer table or a program whose
+procedures make one service call, declares what those callers return, and the
+declaration says why each error it leaves out cannot reach the table. A test
+asserts each adapter's table has a row for every error of its domain, for
+every operation and version the table distinguishes, and fails a table that
+declares no domain. A new service error fails this test until each protocol
+says what it means on its wire, in every table that declares the whole
+service. An error a domain leaves out needs no row, so a table carries no
+fault rows for errors that cannot reach it; one that does reach it is
+answered the fault and counted as unmapped (§10.1), and the domain is then
+wrong, not the table. A leaving-out the test can check from the table itself,
+such as no row needing a precondition whose refusal the domain omits, is
+asserted by the same test. The same test pins each table's `NotFailure` rows, as their `Ops` and
 `Status`, to the pairs its protocol RFC lists, none for NFS (§4.7's
 `ErrorRow`). A row names the command, not the FSCTL, so review checks that each
 `IOCTL` row's `Err` is its FSCTL's own. Go gives a sentinel no name at run time, so the `error` label's names

@@ -1,6 +1,8 @@
 package v3
 
 import (
+	"slices"
+
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
@@ -113,4 +115,12 @@ func errorTable() *core.ErrorTable {
 		core.ErrorRow{Err: vfs.ErrCorrupt, Status: fault},
 		core.ErrorRow{Err: vfs.ErrLost, Status: fault},
 	)
+}
+
+// Receives is what NFSv3's table is handed: every service error, since its
+// procedures reach the whole service; core's refusals that reach the NFSv3
+// family; and ErrReplyTooBig, a READ or READDIR whose reply passes the reply
+// pool's ceiling (RFC 20 section 7.3).
+func Receives() []error {
+	return slices.Concat(vfs.Errors(), protocol.FamilyReceives(), []error{core.ErrReplyTooBig})
 }
