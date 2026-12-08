@@ -104,8 +104,19 @@ func (g *gssNode) setUp(t *testing.T, c *nfsclient.Client, end time.Time) *nfscl
 // ending at end, issued at h's time, the INIT reply's verifier checked.
 func gssSetUp(t *testing.T, h *nodetest.Harness, realm *identitytest.Realm, c *nfsclient.Client, client string, end time.Time) *nfsclient.GSS {
 	t.Helper()
+	return gssSetUpPAC(t, h, realm, c, client, end, nil)
+}
+
+// gssSetUpPAC is gssSetUp over a ticket carrying a PAC, signed with realm's
+// key for nfs/, whose one logon-information buffer is logon; no PAC for nil.
+func gssSetUpPAC(t *testing.T, h *nodetest.Harness, realm *identitytest.Realm, c *nfsclient.Client, client string, end time.Time, logon *identitytest.LogonInfo) *nfsclient.GSS {
+	t.Helper()
 	session := identitytest.NewKey(etypeID.AES256_CTS_HMAC_SHA1_96)
-	apReq := realm.Ticket(identitytest.TicketOpts{Client: client, Service: nfsService, Now: h.Clock().Now(), End: end, Session: session})
+	o := identitytest.TicketOpts{Client: client, Service: nfsService, Now: h.Clock().Now(), End: end, Session: session}
+	if logon != nil {
+		o.PAC = realm.PAC(identitytest.PACOpts{Service: nfsService, Client: client, AuthTime: o.Now, Logon: []identitytest.LogonInfo{*logon}})
+	}
+	apReq := realm.Ticket(o)
 	init, err := gsstest.Kerberos(apReq, session)
 	if err != nil {
 		t.Fatal(err)
