@@ -147,7 +147,7 @@ another epic's, the row says so.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R14 | K4: a corpus file, then the same file with one byte inserted near the start; the fraction of chunk hashes the two share, and every chunk that starts more than 2 × `Max` bytes past the edit shared, on a 1 GiB corpus file | test row | RFC 2 §9.1 K4, §10.5 K4, §9 (B4 shift resistance) | T7.2 |
+| R14 | K4: a corpus file, then the same file with one byte inserted near the start; the fraction of chunk hashes the two share, and every chunk that starts more than 2 × `Max` bytes past the edit shared, but the one chunk that ends each chain of shared cuts at `Max` past it (RFC 2 §3.8), on a 1 GiB corpus file | test row | RFC 2 §9.1 K4, §10.5 K4, §9 (B4 shift resistance) | T7.2 |
 | R15 | K5: the chunk-size histogram against `Min`, `Target` and `Max` over real files of several kinds, source trees, VM images and media; at most 1 % of chunks at `Max` on a corpus with no repetitive regions | test row | RFC 2 §9.1 K5, §10.5 K5 | T7.2 |
 | R16 | K4 and K5 are not timed, and run on a fixed corpus so a change of profile is compared against the last run on the same bytes | invariant | RFC 2 §9.1 | T7.2 |
 | R17 | Seeded random input never stands in for K4 or K5: it holds no edits to survive and no structure to find | invariant | RFC 2 §9.1 ("the wrong one for K4 and K5") | T7.2 |
@@ -251,13 +251,17 @@ E5). §10.1's "no crash test, no soak and no concurrency test" describes the des
   target names, through `Cut` with a buffer of 2 × `Max`; the edit is one byte, `0x5A`, inserted at
   offset 4,096 into that prefix, so the edited stream is 1 GiB + 1 bytes and both end on the same
   content. The metrics: `shared-frac`, the fraction of the edited file's chunks whose hash the
-  original has; `far-unshared`, how many chunks starting more than 2 × `Max` past the edit the
-  original lacks, which K4's target holds at 0, the distance counted again from the end of each
-  chunk the edited file cuts at `Max` where the original has no boundary: a cut forced at `Max`
-  is positional, not content-defined (RFC 2 §3.8), so an edit ahead of a repetitive run shifts
-  the run's forced cuts, and the chunk that ends the run is cut again, one chunk per run, until a
-  content boundary falls between two runs; `near-unshared`, the edited file's other chunks the
-  original lacks, those inside that distance; `mean-B`; `at-max-frac`, which K5's target holds
+  original has; `far-unshared`, `edit-near`, `run-near`, `anchor-resets` and `anchor-chains`, which classify the
+  edited file's chunks the original lacks. Each starts more than 2 × `Max` past an anchor, which
+  begins at the edit and moves to the end of each chunk the edited file cuts at `Max`, that the
+  original shares, where the original has no boundary (`anchor-resets` counts the moves, and each
+  run of consecutive moves is one of `anchor-chains`): a cut forced at `Max` is positional, not
+  content-defined (RFC 2 §3.8), so an edit ahead of a repetitive run shifts the run's forced cuts
+  while its chunks still match, and the chunk that ends the run is cut again. One that starts
+  within 2 × `Max` of the edit is `edit-near`, any number of which K4 allows; one past that but
+  within 2 × `Max` of the anchor is `run-near`, which K4 holds at no more than `anchor-chains`;
+  any other is `far-unshared`, which K4 holds at 0; a moved anchor never excuses a chunk the
+  original lacks, so a chain of shifted cuts cannot excuse itself; `mean-B`; `at-max-frac`, which K5's target holds
   at 0.01 on an entry not marked `Repetitive`; and the histogram as `lt-half-frac`,
   `lt-target-frac`, `lt-double-frac` and `lt-max-frac`, the chunks in `[Min, T/2)`, `[T/2, T)`,
   `[T, 2T)` and `[2T, Max)`. The keyed table is left out: no K4 or K5 row asks for it, §9's keyed

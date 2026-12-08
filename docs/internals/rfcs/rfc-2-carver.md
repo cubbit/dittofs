@@ -500,7 +500,7 @@ These are properties, not an algorithm. Any function with them will do.
 | B1 | **Content-defined** | Where a boundary falls depends on the bytes around it, never on a position or a running count. |
 | B2 | **Deterministic** | Same bytes and same settings give the same boundaries — any process, any machine, any version. |
 | B3 | **Bounded** | No chunk larger than `Max`. None smaller than `Min`, except the last one in a stretch. `Max` is not a safety margin — on some real inputs it is the *only* thing that ends the search ([§3.8](#3.8%20What%20happens%20on%20repetitive%20data)). |
-| B4 | **Shift-resistant** | Inserting or deleting bytes re-cuts only the chunks near the edit. Everything further on is untouched. A cut forced at `Max` is positional, not content-defined ([§3.8](#3.8%20What%20happens%20on%20repetitive%20data)). An edit ahead of a repetitive run shifts the run's forced cuts, and the chunk that ends the run is cut again: one chunk per run, until a content boundary falls between two runs. |
+| B4 | **Shift-resistant** | Inserting or deleting bytes re-cuts only the chunks near the edit. Everything further on is untouched, except the one chunk that ends a repetitive run whose cuts at `Max` the edit shifted ([§3.8](#3.8%20What%20happens%20on%20repetitive%20data)'s fourth consequence). |
 | B5 | **Locally dependent** | A decision looks back only a fixed number of bytes, and the function **MUST** say how many ([§3.4](#3.4%20How%20far%20back%20a%20decision%20looks)). |
 
 
@@ -751,13 +751,13 @@ Four consequences, and an implementation **MUST NOT** treat any as incidental:
 - **Where the period is longer than the window, chunking becomes fixed-size at a
   multiple of that period**, never below `Min`. Sizes on structured data are set
   by the data's period, not by `Target`.
-- **A cut forced at `Max` is positional, so an edit shifts it.** Through a run
-  with no boundary, the cuts fall every `Max` bytes from the last boundary before
-  it. An edit ahead of the run moves them by the edit's length; the run's
-  `Max`-sized chunks still match, since an all-zero or same-period chunk has the
-  same bytes at any phase, but the chunk that ends the run is cut again. That is
-  one chunk per run, until a content boundary falls between two runs and the
-  streams agree again (B4).
+- **A cut forced at `Max` is positional, not content-defined, so an edit shifts
+  it.** Through a run with no boundary, the cuts fall every `Max` bytes from the
+  last boundary before it. An edit ahead of the run moves them by the edit's
+  length. The run's `Max`-sized chunks still match, since an all-zero or
+  same-period chunk has the same bytes at any phase, so the original shares them;
+  the one chunk that ends the run is cut again. That is one chunk per run, until
+  a content boundary falls between two runs and the streams agree again (B4).
 
 ## 4. Identity
 
@@ -1253,7 +1253,7 @@ rows need no reader and no hash at all.
 | consumer | C11 plan keyed under one namespace | Form a plan in namespace A, then hand it to namespace B's intent step, as a re-home switching mid-pass would; assert it is refused and nothing is put. |
 | chunker | [§3.4](#3.4%20How%20far%20back%20a%20decision%20looks) warm-up equivalence | Assert boundaries are identical whether the fingerprint is warmed from the chunk start or over the last 64 bytes, across several profiles. |
 | chunker | [§3.8](#3.8%20What%20happens%20on%20repetitive%20data) repetitive input still terminates | Chunk 64 MiB of zeros under the unkeyed table at every supported `Target`; assert every chunk is exactly `Max`. Chunk a 64-byte repeating pattern, keyed and unkeyed; assert the pass ends and no chunk exceeds `Max`. Without `Max` the search can fail forever and the whole file becomes one chunk. |
-| chunker | B4 shift resistance | Insert one byte early in a large input; assert every chunk that starts more than 2 × `Max` bytes past the edit keeps its hash, as [§10.5](#10.5%20Performance%20targets)'s K4 target requires. |
+| chunker | B4 shift resistance | Insert one byte early in a large input of seeded random bytes; assert every chunk that starts more than 2 × `Max` bytes past the edit keeps its hash. Random input holds no repetitive run, so no cut at `Max` falls past the edit and [§10.5](#10.5%20Performance%20targets)'s K4 exception never applies. |
 | carver | [§4](#4.%20Identity) hash covers the chunk | Cut identical content at two different `base` offsets; assert one hash. |
 | carver | [§4.1](#4.1%20A%20chunk) chunk IDs are keyed | Cut the same input under two chunk-ID keys; assert the boundaries are the same and every ID differs, and that no ID equals the unkeyed BLAKE3 hash of its bytes. A design with plaintext IDs gives equal IDs under both keys. |
 | chunker | [§3.2](#3.2%20One%20setting%2C%20and%20the%20bounds%20derived%20from%20it) derivation golden | Derive the unkeyed table, a keyed table under a fixed key, and one chunk ID; assert each against committed bytes computed from [§3.2](#3.2%20One%20setting%2C%20and%20the%20bounds%20derived%20from%20it)'s text by an independent implementation, and that the test uses *t* + 1 and *t* − 3 top bits. |
@@ -1431,64 +1431,63 @@ The hash is the wall. With a 64-byte warm-up, BLAKE3 is about 97% of a carve pas
 ([Appendix A.2](#A.2%20Warm-up%20runs%20over%20the%20whole%20chunk%20instead%20of%20the%20last%2064%20bytes)), so the carver's target is to cost almost nothing on top of it, and the quality targets decide a profile, not speed
 ([§9.1](#9.1%20Benchmarks%20and%20quality%20measures)).
 
-| # | Metric | Proposed target |
+| # | Metric | Target |
 | --- | --- | --- |
-| K1 | boundary search alone, random input | ≥ 10× BLAKE3's rate, so the search stays under a tenth of a pass (measured over 20×, [Appendix A.2](#A.2%20Warm-up%20runs%20over%20the%20whole%20chunk%20instead%20of%20the%20last%2064%20bytes)) |
-| K2 | a whole `Cut`, hashing included | ≥ 90% of BLAKE3 alone (measured 97%) |
-| K3 | all-zero and short-period input | ≥ 50% of K2; the search does nothing useful here, but it must not cost more than the hash |
-| K4 | edit stability: a byte inserted near the start of a 1 GiB corpus file | every chunk that starts more than 2 × `Max` bytes past the edit shared, the distance counted again from the end of each chunk the edited file cuts at `Max` where the original has no boundary |
-| K5 | average chunk size, random input | within 10% of `Target` |
+| K1 | boundary search alone, random input | proposed: ≥ 10× BLAKE3's rate, so the search stays under a tenth of a pass (measured over 20×, [Appendix A.2](#A.2%20Warm-up%20runs%20over%20the%20whole%20chunk%20instead%20of%20the%20last%2064%20bytes)) |
+| K2 | a whole `Cut`, hashing included | proposed: ≥ 90% of BLAKE3 alone (measured 97%) |
+| K3 | all-zero and short-period input | proposed: ≥ 50% of K2; the search does nothing useful here, but it must not cost more than the hash |
+| K4 | edit stability: a byte inserted near the start of a 1 GiB corpus file | every chunk that starts more than 2 × `Max` bytes past the edit shared, but that, past that distance, each chain of cuts at `Max` the original shares where it has no boundary excuses at most the one chunk that ends it ([§3.8](#3.8%20What%20happens%20on%20repetitive%20data)'s fourth consequence) |
+| K5 | average chunk size, random input | proposed: within 10% of `Target` |
 | K5 | chunks at `Max`, on a corpus with no repetitive regions | ≤ 1% |
 | — | allocations | none |
 | — | memory per call | the caller's buffer: at least `Max`, at most `2 × Max` |
 
-**K4 and K5 over the pinned corpus, first figures.** One run of `carver-bench/corpus` at commit
-`f6bdf7e71`, on an Apple M1 Max (arm64, 32 GiB, macOS, Darwin 25.6.0), go1.27.4,
-`lukechampine.com/blake3` v1.5.3 on its NEON path. Every entry passes K4 and K5 at every profile;
-the debian image is marked repetitive, so K5's 1 % does not hold it. The figures are counts of the
-pinned bytes under the unkeyed table, so they repeat to the byte on any box, and the K4 and K5
-targets above stand as written, with no headroom. These are not the reference box's figures: its
-settling run is still owed, and replaces the proposed speed targets when it lands. Each entry is
-read to its first 1 GiB; `near-unshared` counts the chunks the original lacks within K4's distance,
-the edit's own and those a forced cut re-cuts ([§3.8](#3.8%20What%20happens%20on%20repetitive%20data)).
+**K4 and K5 over the pinned corpus.** The K4 and K5 corpus rows above are settled by this run of
+`test/carver/bench.sh corpus`, under go1.27.4 and `lukechampine.com/blake3` v1.5.3. The figures
+are counts of the pinned bytes under the unkeyed table, so they repeat to the byte on any box, and
+the targets stand as written, with no headroom. Every entry passes at every profile; the debian
+image is marked repetitive, so K5's 1 % does not hold it. Each entry is read to its first 1 GiB.
+Of the chunks the original lacks, edit-near start within 2 × `Max` of the edit, run-near past it
+but within 2 × `Max` of the end of a chain of shared cuts at `Max`, one at most per chain. K1 to
+K3 and K5's random-input average stay proposed until the reference box's settling run.
 
-| Entry | `Target` | shared fraction | far-unshared | near-unshared | mean chunk (B) | at `Max` |
-| --- | --- | --- | --- | --- | --- | --- |
-| linux-6.6.tar | 64 KiB | 0.9999 | 0 | 1 | 66174 | 0.0001233 |
-| linux-6.6.tar | 128 KiB | 0.9999 | 0 | 1 | 133004 | 0.0001239 |
-| linux-6.6.tar | 256 KiB | 0.9998 | 0 | 1 | 267100 | 0 |
-| linux-6.6.tar | 512 KiB | 0.9995 | 0 | 1 | 538757 | 0 |
-| linux-6.6.tar | 1024 KiB | 0.9990 | 0 | 1 | 1117317 | 0 |
-| linux-6.6.tar | 2048 KiB | 0.9979 | 0 | 1 | 2209345 | 0.002058 |
-| linux-6.6.tar | 4096 KiB | 0.9958 | 0 | 1 | 4473924 | 0 |
-| linux-6.6-git.tar | 64 KiB | 0.9999 | 0 | 1 | 66190 | 0.0001233 |
-| linux-6.6-git.tar | 128 KiB | 0.9999 | 0 | 1 | 133119 | 0.0001240 |
-| linux-6.6-git.tar | 256 KiB | 0.9998 | 0 | 1 | 267100 | 0 |
-| linux-6.6-git.tar | 512 KiB | 0.9995 | 0 | 1 | 539840 | 0 |
-| linux-6.6-git.tar | 1024 KiB | 0.9990 | 0 | 1 | 1112686 | 0 |
-| linux-6.6-git.tar | 2048 KiB | 0.9979 | 0 | 1 | 2209345 | 0.002058 |
-| linux-6.6-git.tar | 4096 KiB | 0.9959 | 0 | 1 | 4455360 | 0 |
-| linux-6.6.1-git.tar | 64 KiB | 0.9999 | 0 | 1 | 66190 | 0.0001233 |
-| linux-6.6.1-git.tar | 128 KiB | 0.9999 | 0 | 1 | 133119 | 0.0001240 |
-| linux-6.6.1-git.tar | 256 KiB | 0.9998 | 0 | 1 | 267100 | 0 |
-| linux-6.6.1-git.tar | 512 KiB | 0.9995 | 0 | 1 | 539840 | 0 |
-| linux-6.6.1-git.tar | 1024 KiB | 0.9990 | 0 | 1 | 1112686 | 0 |
-| linux-6.6.1-git.tar | 2048 KiB | 0.9979 | 0 | 1 | 2209345 | 0.002058 |
-| linux-6.6.1-git.tar | 4096 KiB | 0.9959 | 0 | 1 | 4455360 | 0 |
-| debian-12-genericcloud-amd64.raw | 64 KiB | 0.9998 | 0 | 2 | 98121 | 0.1470 |
-| debian-12-genericcloud-amd64.raw | 128 KiB | 0.9995 | 0 | 3 | 194836 | 0.1417 |
-| debian-12-genericcloud-amd64.raw | 256 KiB | 0.9989 | 0 | 3 | 388896 | 0.1369 |
-| debian-12-genericcloud-amd64.raw | 512 KiB | 0.9993 | 0 | 1 | 756156 | 0.1246 |
-| debian-12-genericcloud-amd64.raw | 1024 KiB | 0.9986 | 0 | 1 | 1525201 | 0.1193 |
-| debian-12-genericcloud-amd64.raw | 2048 KiB | 0.9973 | 0 | 1 | 2941758 | 0.1151 |
-| debian-12-genericcloud-amd64.raw | 4096 KiB | 0.9944 | 0 | 1 | 5998558 | 0.1117 |
-| big-buck-bunny-1080p.mp4 | 64 KiB | 0.9998 | 0 | 1 | 62973 | 0 |
-| big-buck-bunny-1080p.mp4 | 128 KiB | 0.9995 | 0 | 1 | 125917 | 0 |
-| big-buck-bunny-1080p.mp4 | 256 KiB | 0.9991 | 0 | 1 | 252639 | 0 |
-| big-buck-bunny-1080p.mp4 | 512 KiB | 0.9982 | 0 | 1 | 504817 | 0 |
-| big-buck-bunny-1080p.mp4 | 1024 KiB | 0.9963 | 0 | 1 | 1026524 | 0 |
-| big-buck-bunny-1080p.mp4 | 2048 KiB | 0.9926 | 0 | 1 | 2030404 | 0 |
-| big-buck-bunny-1080p.mp4 | 4096 KiB | 0.9851 | 0 | 1 | 4121417 | 0 |
+| Entry | `Target` | shared fraction | far-unshared | edit-near | run-near | chains | mean chunk (B) | at `Max` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| linux-6.6.tar | 64 KiB | 0.9999 | 0 | 1 | 0 | 0 | 66174 | 0.0001233 |
+| linux-6.6.tar | 128 KiB | 0.9999 | 0 | 1 | 0 | 0 | 133004 | 0.0001239 |
+| linux-6.6.tar | 256 KiB | 0.9998 | 0 | 1 | 0 | 0 | 267100 | 0 |
+| linux-6.6.tar | 512 KiB | 0.9995 | 0 | 1 | 0 | 0 | 538757 | 0 |
+| linux-6.6.tar | 1024 KiB | 0.9990 | 0 | 1 | 0 | 0 | 1117317 | 0 |
+| linux-6.6.tar | 2048 KiB | 0.9979 | 0 | 1 | 0 | 0 | 2209345 | 0.002058 |
+| linux-6.6.tar | 4096 KiB | 0.9958 | 0 | 1 | 0 | 0 | 4473924 | 0 |
+| linux-6.6-git.tar | 64 KiB | 0.9999 | 0 | 1 | 0 | 0 | 66190 | 0.0001233 |
+| linux-6.6-git.tar | 128 KiB | 0.9999 | 0 | 1 | 0 | 0 | 133119 | 0.0001240 |
+| linux-6.6-git.tar | 256 KiB | 0.9998 | 0 | 1 | 0 | 0 | 267100 | 0 |
+| linux-6.6-git.tar | 512 KiB | 0.9995 | 0 | 1 | 0 | 0 | 539840 | 0 |
+| linux-6.6-git.tar | 1024 KiB | 0.9990 | 0 | 1 | 0 | 0 | 1112686 | 0 |
+| linux-6.6-git.tar | 2048 KiB | 0.9979 | 0 | 1 | 0 | 0 | 2209345 | 0.002058 |
+| linux-6.6-git.tar | 4096 KiB | 0.9959 | 0 | 1 | 0 | 0 | 4455360 | 0 |
+| linux-6.6.1-git.tar | 64 KiB | 0.9999 | 0 | 1 | 0 | 0 | 66190 | 0.0001233 |
+| linux-6.6.1-git.tar | 128 KiB | 0.9999 | 0 | 1 | 0 | 0 | 133119 | 0.0001240 |
+| linux-6.6.1-git.tar | 256 KiB | 0.9998 | 0 | 1 | 0 | 0 | 267100 | 0 |
+| linux-6.6.1-git.tar | 512 KiB | 0.9995 | 0 | 1 | 0 | 0 | 539840 | 0 |
+| linux-6.6.1-git.tar | 1024 KiB | 0.9990 | 0 | 1 | 0 | 0 | 1112686 | 0 |
+| linux-6.6.1-git.tar | 2048 KiB | 0.9979 | 0 | 1 | 0 | 0 | 2209345 | 0.002058 |
+| linux-6.6.1-git.tar | 4096 KiB | 0.9959 | 0 | 1 | 0 | 0 | 4455360 | 0 |
+| debian-12-genericcloud-amd64.raw | 64 KiB | 0.9998 | 0 | 1 | 1 | 1 | 98121 | 0.1470 |
+| debian-12-genericcloud-amd64.raw | 128 KiB | 0.9995 | 0 | 2 | 1 | 2 | 194836 | 0.1417 |
+| debian-12-genericcloud-amd64.raw | 256 KiB | 0.9989 | 0 | 2 | 1 | 1 | 388896 | 0.1369 |
+| debian-12-genericcloud-amd64.raw | 512 KiB | 0.9993 | 0 | 1 | 0 | 0 | 756156 | 0.1246 |
+| debian-12-genericcloud-amd64.raw | 1024 KiB | 0.9986 | 0 | 1 | 0 | 0 | 1525201 | 0.1193 |
+| debian-12-genericcloud-amd64.raw | 2048 KiB | 0.9973 | 0 | 1 | 0 | 0 | 2941758 | 0.1151 |
+| debian-12-genericcloud-amd64.raw | 4096 KiB | 0.9944 | 0 | 1 | 0 | 0 | 5998558 | 0.1117 |
+| big-buck-bunny-1080p.mp4 | 64 KiB | 0.9998 | 0 | 1 | 0 | 0 | 62973 | 0 |
+| big-buck-bunny-1080p.mp4 | 128 KiB | 0.9995 | 0 | 1 | 0 | 0 | 125917 | 0 |
+| big-buck-bunny-1080p.mp4 | 256 KiB | 0.9991 | 0 | 1 | 0 | 0 | 252639 | 0 |
+| big-buck-bunny-1080p.mp4 | 512 KiB | 0.9982 | 0 | 1 | 0 | 0 | 504817 | 0 |
+| big-buck-bunny-1080p.mp4 | 1024 KiB | 0.9963 | 0 | 1 | 0 | 0 | 1026524 | 0 |
+| big-buck-bunny-1080p.mp4 | 2048 KiB | 0.9926 | 0 | 1 | 0 | 0 | 2030404 | 0 |
+| big-buck-bunny-1080p.mp4 | 4096 KiB | 0.9851 | 0 | 1 | 0 | 0 | 4121417 | 0 |
 
 ### 10.6 Recording results
 
