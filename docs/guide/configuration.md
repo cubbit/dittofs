@@ -145,7 +145,7 @@ Every key the file accepts. `<role>` is `protocol` or `storage`, so
 | `node.id` | UUID | none; the journals' `node-id` files remember it | The node's identity. Generate it once and never change it. `dfs init` needs it today: see [above](#not-working-as-documented-yet). |
 | `node.roles` | list of `protocol`, `storage` | `[protocol, storage]` | The node's roles. Both is the only accepted value today; a repeated role is refused. |
 | `metadata.backend` | `badger` or `foundationdb` | `badger` | Which metadata store to use. Only the block it names is read; a key of the other block is refused. |
-| `metadata.badger.path` | path | `metadata` in the state directory | Badger's directory. |
+| `metadata.badger.path` | path | `metadata` in the state directory | Badger's directory. Put it on a filesystem apart from every journal: `dfs start` warns of a Badger directory on a journal's filesystem, since a journal that fills the filesystem would crash the store, and a journal has no maximum to set yet that would keep it from filling it. |
 | `metadata.foundationdb.cluster_file` | path | required with `foundationdb` | FoundationDB's cluster file. |
 | `metadata.foundationdb.tls.cert_file` | path | none | The client certificate for FoundationDB's TLS. Name it with the key and CA files, or none of them. |
 | `metadata.foundationdb.tls.key_file` | path | none | The client certificate's key. Name it with the certificate and CA files, or none of them. |
