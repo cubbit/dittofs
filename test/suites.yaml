@@ -184,9 +184,10 @@ suites:
       remote-allocs:
         cmd: go test -timeout=5m -run=^TestAllocs ./internal/node/content/ ./pkg/remote/codec/
       # The filesystem service's payload allocation gate, which skips under -race and -short:
-      # a Write and a Read of 1 MiB allocate as many objects as of 4 KiB (RFC 17 §8).
+      # a Write and a Read of 1 MiB allocate as many objects as of 4 KiB (RFC 17 §8). And the
+      # name digest every lookup computes, which allocates nothing.
       vfs-allocs:
-        cmd: go test -timeout=5m -run=^TestAllocs ./internal/vfs/
+        cmd: go test -timeout=5m -run=^TestAllocs ./internal/vfs/ ./pkg/metadata/entity/
       # The architecture rules, the CLI reference check and the scan for environment names the
       # start refuses read the whole module, so a change anywhere can break them, and the OpenAPI
       # document check reads openapi.json, a file that is no Go package's; with no {packages},
