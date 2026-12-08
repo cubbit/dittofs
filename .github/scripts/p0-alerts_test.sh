@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Tests for p0-alerts.sh: the Slack notice for an issue set to P0. Every
-# decision of the sweep is a function of its input, judged here in tables:
-# nothing runs gh or curl, and nothing stands in for GitHub or Slack.
+# decision of the sweep is a function of its input, judged here in tables.
+# announce and run, the sweep's loop, take the command that carries out a
+# step, and run here with each step's outcome given as data. Nothing runs
+# gh or curl.
 #
 # Usage: .github/scripts/p0-alerts_test.sh
 
@@ -84,27 +86,28 @@ same "check_board fails when the field is renamed" \
 same "check_board fails when the P0 option is renamed" \
 	"$(status check_board <<<"$(page "$(OPTIONS='[{"name": "Critical"}, {"name": "P1/High"}]' issue 1 Critical "$BOARD")")")" 1
 same "check_board says why it fails" "$(check_board <<<"$(page)" 2>&1 >/dev/null)" \
-	"no open issue on $BOARD has a Priority of a field with an option starting P0: the field or the option was renamed, or PROJECT_TOKEN no longer reads the board"
+	"no open issue on $BOARD has a Priority of a field with an option starting P0: the field or the option was renamed, PROJECT_TOKEN no longer reads the board, or no open issue there has a Priority"
 
-# message: the title can make no link or mention, and nothing that
-# reorders or splits the line survives; any other character does.
+# message: the title can make no link or mention; what could reorder the
+# line goes, and what could split it becomes a space; any other character
+# survives.
 same "message links the issue and names its title" "$(message "$(item 7 "a crash on start")")" \
 	'P0: <https://github.com/o/r/issues/7|#7> a crash on start'
 same "message escapes &, < and >" "$(message "$(item 7 '<!channel> & <https://x|y>')")" \
 	'P0: <https://github.com/o/r/issues/7|#7> &lt;!channel&gt; &amp; &lt;https://x|y&gt;'
-same "message strips bidi overrides and line separators" \
-	"$(message '{"number": 7, "title": "good‮evil end⁦x⁩", "url": "https://github.com/o/r/issues/7"}')" \
-	'P0: <https://github.com/o/r/issues/7|#7> goodevilendx'
-same "message strips line breaks and tabs" \
+same "message strips bidi overrides and makes a line separator a space" \
+	"$(message "$(jq -nc '{number: 7, title: "good\u202eevil\u2028end\u2066x\u2069", url: "https://github.com/o/r/issues/7"}')")" \
+	'P0: <https://github.com/o/r/issues/7|#7> goodevil endx'
+same "message makes each run of line breaks and tabs one space" \
 	"$(message '{"number": 7, "title": "one\ntwo\r\tthree", "url": "https://github.com/o/r/issues/7"}')" \
-	'P0: <https://github.com/o/r/issues/7|#7> onetwothree'
+	'P0: <https://github.com/o/r/issues/7|#7> one two three'
 same "message keeps every other character" "$(message "$(jq -nc '{number: 7, title: "café ✓ 日本", url: "https://github.com/o/r/issues/7"}')")" \
 	"$(jq -rn '"P0: <https://github.com/o/r/issues/7|#7> café ✓ 日本"')"
 
 # batch: up to MAX_POSTS post one by one; one more makes the one message.
 same "batch is nothing for 10" "$(batch 10)" ""
 same "batch is one message for 11" "$(batch 11)" \
-	'P0: 11 issues are newly P0, too many to post one by one: see <https://github.com/orgs/cubbit/projects/20|the board>'
+	'P0: 11 issues are P0 and not yet posted, too many to post one by one: see <https://github.com/orgs/cubbit/projects/20|the board>'
 
 # plan: one by one, each issue labelled, then posted; a batch posted, then
 # each issue labelled.
@@ -123,8 +126,8 @@ same "plan posts 11 as one message, then labels each" "$(plan "$eleven")" \
 one_by_one=$(printf '%s\n' 'label 1' 'post 1 P0: one' 'label 12' 'post 12 P0: twelve')
 same "rest after a step that held is the steps after it" "$(rest "$one_by_one" held)" \
 	"$(printf '%s\n' 'post 1 P0: one' 'label 12' 'post 12 P0: twelve')"
-same "rest after a failed label drops its issue's post, and only it" "$(rest "$one_by_one" failed)" \
-	"$(printf '%s\n' 'label 12' 'post 12 P0: twelve')"
+same "rest after a failed label gives it back and drops its issue's post, and only it" "$(rest "$one_by_one" failed)" \
+	"$(printf '%s\n' 'unlabel 1' 'label 12' 'post 12 P0: twelve')"
 same "rest after a failed post gives its label back first" "$(rest "$(sed 1d <<<"$one_by_one")" failed)" \
 	"$(printf '%s\n' 'unlabel 1' 'label 12' 'post 12 P0: twelve')"
 same "rest after a failed give-back is the steps after it" "$(rest "$(printf '%s\n' 'unlabel 1' 'label 12')" failed)" 'label 12'
@@ -134,48 +137,66 @@ same "rest after the batch's post is its labels" "$(rest "$batched" held)" "$(pr
 same "rest after a refused batch labels nothing" "$(rest "$batched" failed)" ""
 same "rest after a failed label of the batch keeps the others" "$(rest "$(sed 1d <<<"$batched")" failed)" 'label 2'
 
-# walk STEPS OUTCOME...: the steps a run takes when each ends with the next
-# OUTCOME, through rest alone, as "label 1" and the like.
-walk() {
-	local steps=$1 action number
-	shift
-	while [ -n "$steps" ] && [ $# -gt 0 ]; do
-		read -r action number _ <<<"$steps"
-		printf '%s %s:%s ' "$action" "$number" "$1"
-		steps=$(rest "$steps" "$1")
-		shift
-	done
-	[ -z "$steps" ] || printf 'left: %s' "$(tr '\n' ',' <<<"$steps")"
+# fails FAILING ACTION NUMBER TEXT: a step's outcome given as data, for run:
+# fails when the step is one of FAILING's lines, as plan writes steps, and
+# holds otherwise.
+fails() {
+	! grep -qxF -- "$2 $3${4:+ $4}" <<<"$1"
 }
+
+# ran STEPS FAILING: run's lines for STEPS when the steps in FAILING fail,
+# then its exit status.
+ran() { run "$1" fails "$2"; echo "exit $?"; }
+
+# run: the steps in order, each followed by what rest leaves after its
+# outcome, and a red run when any step failed.
 two=$(plan "$(item 1 "first"; item 12 "second")")
-same "a refused post gives its label back and the next issue still posts" \
-	"$(walk "$two" held failed held held held)" "label 1:held post 1:failed unlabel 1:held label 12:held post 12:held "
-same "a failed label posts nothing of its issue and the next one still" \
-	"$(walk "$two" failed held held)" "label 1:failed label 12:held post 12:held "
-same "11 at once post once, then label each" \
-	"$(walk "$(plan "$eleven")" held held held held held held held held held held held held)" \
-	"post -:held $(for n in $(seq 11); do printf 'label %s:held ' "$n"; done)"
+same "run labels each issue, then posts it" "$(ran "$two" "")" \
+	"$(printf '%s\n' 'label 1: held' 'post 1: held' 'label 12: held' 'post 12: held' 'exit 0')"
+same "a refused post gives its label back, the next issue still posts, and the run fails" \
+	"$(ran "$two" "$(grep '^post 1 ' <<<"$two")")" \
+	"$(printf '%s\n' 'label 1: held' 'post 1: failed' 'unlabel 1: held' 'label 12: held' 'post 12: held' 'exit 1')"
+same "a failed label is given back, its issue posts nothing, the next one still does, and the run fails" \
+	"$(ran "$two" "$(printf '%s\n' 'label 1' 'unlabel 1')")" \
+	"$(printf '%s\n' 'label 1: failed' 'unlabel 1: failed' 'label 12: held' 'post 12: held' 'exit 1')"
+same "11 at once post once, then label each" "$(ran "$(plan "$eleven")" "")" \
+	"$(echo 'post -: held'; for n in $(seq 11); do echo "label $n: held"; done; echo 'exit 0')"
+same "a refused batch labels nothing, and the run fails" "$(ran "$(plan "$eleven")" "post - $(batch 11)")" \
+	"$(printf '%s\n' 'post -: failed' 'exit 1')"
+
+# announce: check_board first, then pick's issues through plan and run.
+same "announce runs nothing and fails when check_board does" \
+	"$(announce "$(page "$(issue 7 P0/Critical "$OTHER")")" fails "" 2>/dev/null; echo "exit $?")" 'exit 1'
+same "announce labels and posts the issues pick takes" \
+	"$(announce "$(page "$(issue 1 P0/Critical "$BOARD")" "$(issue 5 P1/High "$BOARD")" \
+		"$(issue 2 P0/Critical "$BOARD" p0-posted)")" fails ""; echo "exit $?")" \
+	"$(printf '%s\n' 'label 1: held' 'post 1: held' 'exit 0')"
 
 # payload: the text as Slack's JSON, with the link's previews off.
 same "payload carries the text, previews off" "$(payload 'P0: "a" \b')" \
 	'{"text":"P0: \"a\" \\b","unfurl_links":false,"unfurl_media":false}'
 
-# delivered: a 2xx with curl's exit 0, and nothing else.
-delivered_is() { same "delivered: curl exit $1, HTTP [$2]" "$(status delivered "$1" "$2")" "$3"; }
-delivered_is 0 200 0
-delivered_is 0 204 0
-delivered_is 0 301 1
-delivered_is 0 302 1
-delivered_is 0 307 1
-delivered_is 0 308 1
-delivered_is 22 400 1
-delivered_is 22 404 1
-delivered_is 22 500 1
-delivered_is 7 000 1
-delivered_is 28 000 1
-delivered_is 1 000 1
-delivered_is 18 200 1
-delivered_is 0 "" 1
+# delivered: a 2xx with curl's exit 0, and nothing else, the code read off
+# the last line of curl's output, under Slack's answer.
+delivered_is() { same "delivered: curl exit $1, HTTP [$3]" "$(status delivered "$1" "$2"$'\n'"$3")" "$4"; }
+delivered_is 0 ok 200 0
+delivered_is 0 "" 204 0
+delivered_is 0 "" 301 1
+delivered_is 0 "" 302 1
+delivered_is 0 "" 307 1
+delivered_is 0 "" 308 1
+delivered_is 22 invalid_payload 400 1
+delivered_is 22 no_service 404 1
+delivered_is 22 "" 500 1
+delivered_is 7 "" 000 1
+delivered_is 28 "" 000 1
+delivered_is 1 "" 000 1
+delivered_is 18 ok 200 1
+delivered_is 0 ok "" 1
+same "delivered takes a 2xx under an answer of many lines" "$(status delivered 0 $'one\ntwo\n200')" 0
+same "delivered reads the code off the last line alone" "$(status delivered 0 $'200\nnot\n500')" 1
+same "delivered says why on one line" "$(delivered 22 $'no\nservice\n404' 2>&1)" \
+	'Slack did not take the post: curl exit 22, HTTP 404, answer: no | service'
 
 # The modes. Off without either secret: green, reading and posting nothing,
 # so with nothing on PATH it still ends well.

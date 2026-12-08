@@ -4,11 +4,13 @@
 # event reports and the channel's GitHub subscription can't filter on, so a
 # sweep reads it; .github/scripts/p0-alerts.sh holds the rules.
 #
-# decision: off until both secrets exist: PROJECT_TOKEN, a token that can
-# read the organisation's project, which the workflow's own token can't, and
-# SLACK_P0_WEBHOOK, an incoming webhook for #dittofs-ci. Without either the
-# run stays green and posts nothing. The webhook, which can post to its one
-# channel and nowhere else, is the switch: delete it to turn the alerts off.
+# decision: off until both secrets exist: PROJECT_TOKEN, a fine-grained token
+# that only reads, Projects on the organisation and Issues on this
+# repository, since the workflow's own token can't read an organisation's
+# project, and SLACK_P0_WEBHOOK, an incoming webhook for #dittofs-ci. Without
+# either the run stays green and posts nothing. The webhook, which can post
+# to its one channel and nowhere else, is the switch: delete it to turn the
+# alerts off.
 name: P0 alerts
 
 on:
