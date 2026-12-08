@@ -5,6 +5,7 @@
 package fdbkvtest
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"sync/atomic"
@@ -21,6 +22,21 @@ var run atomic.Int64
 // Prefix is a fresh prefix for a test's store; stores opened with the same one
 // share their data.
 func Prefix() []byte { return fmt.Appendf(nil, "test/%d-%d/", time.Now().UnixNano(), run.Add(1)) }
+
+// Main runs m's tests and returns their exit code, for a package's TestMain to
+// pass to os.Exit. After the tests it stops the process's client network and
+// waits for its thread to end. The client's contract is that no process exits
+// while that thread runs: a race-built test binary's exit runs the client
+// library's C++ destructors, through libc's exit, beside a network thread
+// still working, which corrupts the heap it shares with them.
+func Main(m *testing.M) int {
+	code := m.Run()
+	if err := fdb.StopNetwork(); err != nil && !errors.Is(err, fdb.ErrNetworkNotStarted) {
+		fmt.Fprintf(os.Stderr, "fdbkvtest: stopping the client network: %v\n", err)
+		return 1
+	}
+	return code
+}
 
 // Open is a store under a prefix of its own, or opts.Prefix, on the cluster
 // DITTOFS_FDB_CLUSTER_FILE names, cleared when tb ends: test/fdb/cluster.sh
