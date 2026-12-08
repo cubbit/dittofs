@@ -1132,6 +1132,12 @@ suites:
         needs: [macos]
         timeout: { test: 50m, cell: 60m }
       # RFC 2 §9.1's K4 and K5 by hand; needs DITTOFS_CORPUS_DIR, see test/carver/bench.sh.
+      # decision: needs [] admits any host, though bench.sh's record of the box runs only on Linux
+      # (lscpu, /proc/meminfo, /proc/cpuinfo) or Darwin (sysctl), with git on PATH for the commit,
+      # and fails the cell elsewhere. The figures are counts of the pinned bytes, the same on any
+      # box, so no host is set aside. The 15m test limit and bench.sh's -timeout=10m stand on two
+      # runs, 85 s on an AMD EPYC 7543 and 87 s on an Apple M1 Max, not on the reference box;
+      # raise them if a slower box runs out.
       corpus:
         cmd: test/carver/bench.sh {test} {out}
         tests: [corpus]
