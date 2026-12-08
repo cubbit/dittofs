@@ -75,7 +75,7 @@ func newIdleDownNode(t *testing.T, idle time.Duration) *downNode {
 		t.Fatal("the sessions' sweep never waited for its period")
 	}
 
-	n := &downNode{callbackNode: &callbackNode{}, faults: faults, rec: rec}
+	n := &downNode{callbackNode: &callbackNode{recv: d.Budgets.Receive}, faults: faults, rec: rec}
 	made := newCallbacks(h.Sessions, h.Owners)
 	h.Callbacks = func(cl vfs.ClientID, p vfs.Protocol, minor uint32) vfs.Callbacks {
 		v := made(cl, p, minor)
@@ -308,7 +308,7 @@ func TestPathDownAfterTheLastBackConnCloses(t *testing.T) {
 	f := client(t, n.addr)
 	bindOK(t, f, sess, bindFore)
 
-	p := &peer{sess: sess, seq: 2}
+	p := &peer{sess: sess, seq: 2, recv: n.recv}
 	if got := p.sequence(t, f); got&cbPathDownClient != 0 {
 		t.Fatalf("SEQUENCE with the back channel bound answered flags %#x, want no path down", got)
 	}
@@ -335,7 +335,7 @@ func TestNoDelegationWhilePathDown(t *testing.T) {
 	f := client(t, n.addr)
 	bindOK(t, f, sess, bindFore)
 
-	p := &peer{sess: sess, seq: 2}
+	p := &peer{sess: sess, seq: 2, recv: n.recv}
 
 	cl := n.v4(f, p)
 	if typ, _, _ := n.offered(cl, "up"); typ != delegateRead {
@@ -369,7 +369,7 @@ func TestBackchannelCtlWithNoBackConnKeepsThePathDown(t *testing.T) {
 	f := client(t, n.addr)
 	bindOK(t, f, sess, bindFore)
 
-	p := &peer{sess: sess, seq: 2}
+	p := &peer{sess: sess, seq: 2, recv: n.recv}
 	p.sequence(t, f)
 
 	_ = a.Close()
@@ -425,7 +425,7 @@ func TestRebindClearsPathDownAndRecallGoesThere(t *testing.T) {
 	f := client(t, n.addr)
 	bindOK(t, f, sess, bindFore)
 
-	p := &peer{sess: sess, seq: 2}
+	p := &peer{sess: sess, seq: 2, recv: n.recv}
 	p.sequence(t, f)
 
 	_ = a.Close()
@@ -483,7 +483,7 @@ func TestSecondBackConnKeepsThePathUp(t *testing.T) {
 	f := client(t, n.addr)
 	bindOK(t, f, sess, bindFore)
 
-	p := &peer{sess: sess, seq: 2}
+	p := &peer{sess: sess, seq: 2, recv: n.recv}
 	p.sequence(t, f)
 
 	_ = a.Close()
@@ -529,7 +529,7 @@ func TestLateChannelDownLosesToTheRebind(t *testing.T) {
 	f := client(t, n.addr)
 	bindOK(t, f, sess, bindFore)
 
-	p := &peer{sess: sess, seq: 2}
+	p := &peer{sess: sess, seq: 2, recv: n.recv}
 	p.sequence(t, f)
 
 	hold := n.faults.Hold(vfs.OpChannelDown)
@@ -655,7 +655,7 @@ func TestDestroySessionDownsThePath(t *testing.T) {
 
 			var p *peer
 			if kept != nil {
-				p = &peer{sess: kept, seq: 2}
+				p = &peer{sess: kept, seq: 2, recv: n.recv}
 				p.sequence(t, b)
 			}
 
@@ -696,7 +696,7 @@ func TestForeOnlyRebindOfBackConn(t *testing.T) {
 	a := client(t, n.addr)
 	sess := n.session(t, a, nil)
 
-	p := &peer{sess: sess, seq: 2}
+	p := &peer{sess: sess, seq: 2, recv: n.recv}
 	p.sequence(t, a)
 
 	if _, st := bind(t, a, sess, bindFore); st != uint32(wire.NFS4ErrInval) {
@@ -725,6 +725,8 @@ func TestStaleRenewalDoesNotHideTheDrop(t *testing.T) {
 	back := n.session(t, a, nil)
 
 	b, c := client(t, n.addr), client(t, n.addr)
+	// The held SEQUENCE keeps its receive charge, so neither peer waits for
+	// the budget to empty until it is released.
 	pb := &peer{sess: n.foreSession(t, b, back), seq: 2}
 	pc := &peer{sess: n.foreSession(t, c, back), seq: 2}
 
@@ -757,6 +759,7 @@ func TestStaleRenewalDoesNotHideTheDrop(t *testing.T) {
 		t.Fatalf("the held SEQUENCE: %v", err)
 	}
 
+	pc.recv = n.recv
 	if got := pc.sequence(t, c); got&cbPathDownClient == 0 {
 		t.Errorf("SEQUENCE after the stale renewal settled answered flags %#x, want path down", got)
 	}
@@ -799,8 +802,8 @@ func TestOtherSessionsBackChannelKeepsThePathUp(t *testing.T) {
 	f := client(t, n.addr)
 	bindOK(t, f, first, bindFore)
 
-	pa := &peer{sess: first, seq: 2}
-	pb := &peer{sess: second, seq: 2}
+	pa := &peer{sess: first, seq: 2, recv: n.recv}
+	pb := &peer{sess: second, seq: 2, recv: n.recv}
 
 	pa.sequence(t, f)
 	pb.sequence(t, b)
@@ -844,7 +847,7 @@ func TestRebindDropsAKeptPathDown(t *testing.T) {
 
 	n.pastRenewal(t)
 
-	p := &peer{sess: sess, seq: 2}
+	p := &peer{sess: sess, seq: 2, recv: n.recv}
 	if got := p.sequence(t, f); got&cbPathDownClient == 0 {
 		t.Fatalf("SEQUENCE over a kept path down answered flags %#x, want path down", got)
 	}
@@ -868,7 +871,7 @@ func TestRegistrationAfterARebindKeepsTheKeptStatus(t *testing.T) {
 	f := client(t, n.addr)
 	bindOK(t, f, sess, bindFore)
 
-	p := &peer{sess: sess, seq: 2}
+	p := &peer{sess: sess, seq: 2, recv: n.recv}
 	p.sequence(t, f)
 
 	_ = a.Close()
@@ -884,7 +887,7 @@ func TestRegistrationAfterARebindKeepsTheKeptStatus(t *testing.T) {
 	}
 
 	b := client(t, n.addr)
-	ps := &peer{sess: n.foreSession(t, b, sess), seq: 2}
+	ps := &peer{sess: n.foreSession(t, b, sess), seq: 2, recv: n.recv}
 
 	if got := ps.sequence(t, b); got&seqAdminRevoked == 0 {
 		t.Errorf("the sibling's first SEQUENCE answered flags %#x, want the kept status's %#x",
@@ -1037,7 +1040,7 @@ func TestFailedChannelDownIsRepeatedBySweep(t *testing.T) {
 	f := client(t, n.addr)
 	bindOK(t, f, sess, bindFore)
 
-	p := &peer{sess: sess, seq: 2}
+	p := &peer{sess: sess, seq: 2, recv: n.recv}
 	p.sequence(t, f)
 
 	n.faults.Fail(vfs.OpChannelDown, errStoreDown)
@@ -1096,7 +1099,7 @@ func TestChannelDownFailingTwiceStaysOwed(t *testing.T) {
 	f := client(t, n.addr)
 	bindOK(t, f, sess, bindFore)
 
-	p := &peer{sess: sess, seq: 2}
+	p := &peer{sess: sess, seq: 2, recv: n.recv}
 	p.sequence(t, f)
 
 	n.faults.Fail(vfs.OpChannelDown, errStoreDown)
@@ -1187,7 +1190,7 @@ func TestSilentClientDownsThePath(t *testing.T) {
 	a := client(t, n.addr)
 	sess := n.session(t, a, nil)
 
-	p := &peer{sess: sess, seq: 2}
+	p := &peer{sess: sess, seq: 2, recv: n.recv}
 	p.sequence(t, a)
 
 	g, h := n.grant(t, sess, "f")
@@ -1242,6 +1245,7 @@ func TestSilentRebindStaysDown(t *testing.T) {
 	p := &peer{
 		sess: sess,
 		seq:  2,
+		recv: n.recv,
 	}
 	if got := p.sequence(t, f); got&backchannelFault != 0 {
 		t.Fatalf("SEQUENCE on a working back channel answered flags %#x, want no fault", got)
@@ -1297,6 +1301,7 @@ func TestSilentRebindStaysDown(t *testing.T) {
 	fresh := &peer{
 		sess: n.session(t, c, sess),
 		seq:  2,
+		recv: n.recv,
 	}
 
 	if got := fresh.sequence(t, c); got&both != 0 {
@@ -1351,7 +1356,7 @@ func TestHeldRecallSurvivesSessionEnd(t *testing.T) {
 	answer(t, c, recallReply(t, rec, 0))
 
 	sid := sidOf(recalled(t, rec, h))
-	n.v4(c, &peer{sess: fresh, seq: 2}).do(putFH(h), delegReturn4(sid)).
+	n.v4(c, &peer{sess: fresh, seq: 2, recv: n.recv}).do(putFH(h), delegReturn4(sid)).
 		want(t, "the DELEGRETURN of the held recall's delegation", nfs4OK, nfs4OK)
 }
 
@@ -1654,7 +1659,7 @@ func TestSweepMarksNoClientWithoutABackChannel(t *testing.T) {
 		t.Fatal("the node holds no session of the client")
 	}
 
-	p := &peer{sess: sess, seq: cl.seq}
+	p := &peer{sess: sess, seq: cl.seq, recv: n.recv}
 	p.sequence(t, cl.c)
 
 	n.tick(t, protocol.SweepPeriod)
@@ -1777,6 +1782,7 @@ func TestCarriedRecallKeepsItsDeadline(t *testing.T) {
 	fresh := &peer{
 		sess: n.session(t, c, sess),
 		seq:  2,
+		recv: n.recv,
 	}
 
 	n.tick(t, protocol.SweepPeriod)
@@ -1899,6 +1905,7 @@ func TestHeldRecallNotSentOnASilentSession(t *testing.T) {
 	p := &peer{
 		sess: n.session(t, b, sess),
 		seq:  2,
+		recv: n.recv,
 	}
 
 	for range 2 {
@@ -2023,6 +2030,7 @@ func TestSilentChannelsHeldRecallGoesToTheNextSession(t *testing.T) {
 	p := &peer{
 		sess: sess,
 		seq:  1,
+		recv: n.recv,
 	}
 
 	for range 2 {
@@ -2077,6 +2085,7 @@ func TestSilencedInFlightRecallGoesToTheNextSession(t *testing.T) {
 	p := &peer{
 		sess: sess,
 		seq:  1,
+		recv: n.recv,
 	}
 
 	for range 2 {
