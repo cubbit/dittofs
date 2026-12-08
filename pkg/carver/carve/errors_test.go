@@ -325,6 +325,10 @@ func sweepOffsets(ref []carver.Chunk, s carver.Settings, n int64) []int64 {
 // then fails at every chunk, and Cut delivers the clean run up to that chunk.
 // After each failure a retry through the same buffer gives the clean run, so
 // nothing a failed call leaves in the buffer changes a later cut.
+// maxReducedOffsets caps the reduced sweep, so the raced runs without
+// -carver.sweep-full never take the full sweep's every offset.
+const maxReducedOffsets = 1024
+
 func TestFaultSweep(t *testing.T) {
 	s := settings64K(t, [32]byte{0: 1})
 	data := carvetest.Bytes(carvetest.Random, 17, 640<<10)
@@ -350,11 +354,8 @@ func TestFaultSweep(t *testing.T) {
 		for n := range int64(len(data)) + 1 {
 			offsets = append(offsets, n)
 		}
-	}
-	// Without the flag the sweep stays reduced, so the raced runs never take
-	// the full sweep's every offset.
-	if !*sweepFull && len(offsets) > 1024 {
-		t.Fatalf("the reduced sweep has %d offsets, want at most 1024 of the %d a full sweep takes", len(offsets), len(data)+1)
+	} else if len(offsets) > maxReducedOffsets {
+		t.Fatalf("the reduced sweep has %d offsets, want at most %d of the %d a full sweep takes", len(offsets), maxReducedOffsets, len(data)+1)
 	}
 
 	for _, n := range offsets {

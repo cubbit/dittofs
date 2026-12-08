@@ -1045,21 +1045,21 @@ suites:
     needs: [linux, host:dedicated]
     timeout: { test: 30m, cell: 40m }
     options:
-      # The second architecture, on the harness's macOS runner, arm64: the carver's tests once,
-      # with no race detector and no -short, so the golden vectors, BLAKE3's published vectors
-      # through internal/blake3, the allocation counts and every fuzz target's seeds pass on
-      # arm64's BLAKE3 path or turn the cell red; then the speed group, which -record checks for
-      # every benchmark present with no allocation and the headers naming goarch arm64.
-      # decision: the speeds are recorded, not checked: K2's 90 % sits about 6 % under the 96 %
-      # measured on arm64, a margin a noisy neighbour on a shared hosted runner crosses with no
-      # code change, and a box is never held to another box's targets. Check them once an arm64
-      # machine is set aside as a reference box. Fuzzing past the seeds stays on amd64: what
-      # differs here is BLAKE3's code path, which the vectors hold.
+      # The second architecture, the macOS runner's arm64: the carver's tests once, raceless and
+      # without -short, so the golden vectors and allocation counts hold on arm64's BLAKE3 path;
+      # then the speed group, -record checking presence, allocations and goarch arm64. The suite's
+      # GOMAXPROCS 1 stays, for the go-bench reader's names, so go test runs on one CPU and -p 1.
+      # decision: the speeds are recorded, not held to a ratio: K2's 90 % sits about 6 % under
+      # arm64's measured 96 %, a margin a shared hosted runner crosses with no code change. Check
+      # them once an arm64 machine is set aside as a reference box.
+      # decision: blocking, unlike the suite, whose non-blocking holds only for the K1 and K2
+      # ratios, which this option does not check.
       arm64:
         cmd:
-          - go test -timeout=20m ./pkg/carver/... ./internal/blake3/
+          - go test -count=1 -timeout=20m ./pkg/carver/... ./internal/blake3/
           - test/carver/bench.sh {test} {out}
           - go run ./pkg/carver/internal/carvetest/ratios -record {out}/speed.txt
+        blocking: true
         needs: [macos]
         timeout: { test: 50m, cell: 60m }
   # RFC 2 §10.3's fault sweep at full size, nightly: TestFaultSweep with -carver.sweep-full fails
@@ -1070,10 +1070,12 @@ suites:
   # decision: format exit, so the command fails a run where TestFaultSweep's own PASS line is
   # absent: go test -run matching nothing exits 0, and a renamed test would pass every night. The
   # pattern is anchored at the line's start and the parenthesis, so a subtest's line never counts.
+  # A pass whose log does not count every one of the 640 KiB stretch's 655361 offsets fails too.
   carver-fault-sweep:
     cmd:
       - sh: |
-          go test -v -timeout=55m -run='^TestFaultSweep$' ./pkg/carver/carve/ -args -carver.sweep-full > {out}/sweep.txt; s=$?; tail -n 40 {out}/sweep.txt; test $s -ne 0 || grep -q '^--- PASS: TestFaultSweep (' {out}/sweep.txt || { echo "TestFaultSweep did not run" >&2; exit 2; }; exit $s
+          go test -v -timeout=55m -run='^TestFaultSweep$' ./pkg/carver/carve/ -args -carver.sweep-full > {out}/sweep.txt; s=$?; tail -n 40 {out}/sweep.txt; test $s -ne 0 || grep -q '^--- PASS: TestFaultSweep (' {out}/sweep.txt || { echo "TestFaultSweep did not run" >&2; exit 2; }; test $s -ne 0 || grep -q ' 655361 reader failures and ' {out}/sweep.txt || { echo "the sweep was not full" >&2; exit 2; }; exit $s
+    format: exit
     tier: nightly
     needs: [linux]
     timeout: { test: 60m, cell: 70m }
