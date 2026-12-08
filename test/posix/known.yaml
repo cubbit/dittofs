@@ -11,65 +11,97 @@
   status: fail
   fix: planned
   category: bug
-  reason: 'A chown or lchown to a uid or gid no user or group record holds answers EINVAL: the fixture holds records for uid 65532 and 65533 and no group.'
+  reason: 'A caller who is not the owner changes the owner or group, and the node answers EACCES where POSIX answers EPERM.'
+  issue: '#7172'
+  where: {nfs: ["3"]}
+  message: 'expected EPERM, got EACCES'
+- test: chown/00.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown to uid or gid 0 or 65534 answers EINVAL, so root keeps the file and every case after it that needs a file 65534 owns fails.'
   issue: '#7171'
-  where: {nfs: ["3", "4", "4.1"]}
+  where: {nfs: ["4", "4.1"]}
   message: 'expected 0, got EINVAL'
 - test: chown/05.t
   status: fail
   fix: planned
   category: bug
-  reason: 'A chown or lchown to a uid or gid no user or group record holds answers EINVAL: the fixture holds records for uid 65532 and 65533 and no group.'
+  reason: 'The fixture holds no group record, so a claimed gid 65533 is no group of the caller, and its owner''s chgrp to 65533 is refused.'
+  issue: '#7712'
+  where: {nfs: ["3"]}
+  message: 'expected 65534,65533, got 65534,65534'
+- test: chown/05.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown to uid or gid 0 or 65534 answers EINVAL, so root keeps the file and every case after it that needs a file 65534 owns fails.'
   issue: '#7171'
-  where: {nfs: ["3", "4", "4.1"]}
+  where: {nfs: ["4", "4.1"]}
   message: 'expected 0, got EINVAL'
 - test: chown/07.t
   status: fail
   fix: planned
   category: bug
-  reason: 'A chown or lchown to a uid or gid no user or group record holds answers EINVAL: the fixture holds records for uid 65532 and 65533 and no group.'
+  reason: 'A caller who is not the owner changes the owner or group, and the node answers EACCES where POSIX answers EPERM.'
+  issue: '#7172'
+  where: {nfs: ["3"]}
+  message: 'expected EPERM, got EACCES'
+- test: chown/07.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown to uid or gid 0 or 65534 answers EINVAL, so root keeps the file and every case after it that needs a file 65534 owns fails.'
   issue: '#7171'
-  where: {nfs: ["3", "4", "4.1"]}
-  message: 'expected EPERM, got EINVAL'
+  where: {nfs: ["4", "4.1"]}
+  message: 'expected 0, got EINVAL'
 - test: link/00.t
   status: fail
   fix: planned
   category: bug
-  reason: 'A chown or lchown to a uid or gid no user or group record holds answers EINVAL: the fixture holds records for uid 65532 and 65533 and no group.'
+  reason: 'Over NFSv4 a chown or lchown to uid or gid 0 or 65534 answers EINVAL, so root keeps the file and every case after it that needs a file 65534 owns fails.'
   issue: '#7171'
-  where: {nfs: ["3", "4", "4.1"]}
+  where: {nfs: ["4", "4.1"]}
   message: 'expected 0, got EINVAL'
 - test: rename/09.t
   status: fail
   fix: planned
   category: bug
-  reason: 'A chown or lchown to a uid or gid no user or group record holds answers EINVAL: the fixture holds records for uid 65532 and 65533 and no group.'
+  reason: 'Over NFSv4 a chown or lchown to uid or gid 0 or 65534 answers EINVAL, so root keeps the file and every case after it that needs a file 65534 owns fails.'
   issue: '#7171'
-  where: {nfs: ["3", "4", "4.1"]}
+  where: {nfs: ["4", "4.1"]}
   message: 'expected 0, got EINVAL'
 - test: rename/10.t
   status: fail
   fix: planned
   category: bug
-  reason: 'A chown or lchown to a uid or gid no user or group record holds answers EINVAL: the fixture holds records for uid 65532 and 65533 and no group.'
+  reason: 'The fixture holds no group record, so a create claiming gid 65533 takes no group of that number.'
+  issue: '#7712'
+  where: {nfs: ["3"]}
+  message: 'expected 65533,65533, got 65533,65534'
+- test: rename/10.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Over NFSv4 a chown or lchown to uid or gid 0 or 65534 answers EINVAL, so root keeps the file and every case after it that needs a file 65534 owns fails.'
   issue: '#7171'
-  where: {nfs: ["3", "4", "4.1"]}
+  where: {nfs: ["4", "4.1"]}
   message: 'expected 0, got EINVAL'
 - test: rmdir/11.t
   status: fail
   fix: planned
   category: bug
-  reason: 'A chown or lchown to a uid or gid no user or group record holds answers EINVAL: the fixture holds records for uid 65532 and 65533 and no group.'
+  reason: 'Over NFSv4 a chown or lchown to uid or gid 0 or 65534 answers EINVAL, so root keeps the file and every case after it that needs a file 65534 owns fails.'
   issue: '#7171'
-  where: {nfs: ["3", "4", "4.1"]}
+  where: {nfs: ["4", "4.1"]}
   message: 'expected 0, got EINVAL'
 - test: unlink/11.t
   status: fail
   fix: planned
   category: bug
-  reason: 'A chown or lchown to a uid or gid no user or group record holds answers EINVAL: the fixture holds records for uid 65532 and 65533 and no group.'
+  reason: 'Over NFSv4 a chown or lchown to uid or gid 0 or 65534 answers EINVAL, so root keeps the file and every case after it that needs a file 65534 owns fails.'
   issue: '#7171'
-  where: {nfs: ["3", "4", "4.1"]}
+  where: {nfs: ["4", "4.1"]}
   message: 'expected 0, got EINVAL'
 - test: utimensat/07.t
   status: fail
