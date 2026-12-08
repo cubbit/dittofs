@@ -21,7 +21,9 @@ import (
 // test may reach the architecture tests' support and carvetest, the carver's
 // test components, which no production row admits; carvetest reaches the
 // standard library alone, and its tests BLAKE3,
-// internal/blake3 and internal/prof besides. A row is an upper bound: a
+// internal/blake3 and internal/prof besides. The ratio checker, a command no
+// binary builds, is the one non-test package that reaches carvetest, and it
+// reaches nothing else. A row is an upper bound: a
 // package that reaches less passes.
 var table = []archtest.Row{
 	{Pkg: "pkg/carver", Reach: []string{"pkg/carver/internal/params", "pkg/metadata/entity"}, Libs: archtest.EntityLibs(), Tests: carverTests},
@@ -31,6 +33,7 @@ var table = []archtest.Row{
 	{Pkg: "pkg/carver/assembler", Reach: []string{"pkg/carver", "pkg/carver/internal/params", "pkg/metadata/entity"}, Libs: archtest.EntityLibs(), Tests: carverTests},
 	{Pkg: "pkg/carver/section", Reach: []string{"internal/blake3", "internal/bytesize", "pkg/carver", "pkg/carver/carve", "pkg/carver/internal/chunker", "pkg/carver/internal/params", "pkg/metadata/entity"}, Libs: archtest.EntityLibs(), Tests: carverTests},
 	{Pkg: "pkg/carver/internal/carvetest", Tests: []string{"internal/prof", "internal/blake3"}, TestLibs: blake3Libs},
+	{Pkg: "pkg/carver/internal/carvetest/ratios", Reach: []string{"pkg/carver/internal/carvetest"}},
 	// No other row admits the corpus or its fetch command.
 	{Pkg: "pkg/carver/corpus"},
 	{Pkg: "pkg/carver/corpus/fetch", Reach: []string{"pkg/carver/corpus"}},
@@ -58,7 +61,7 @@ func TestImportRule(t *testing.T) {
 	}
 
 	for _, g := range graphs {
-		for _, want := range []string{"pkg/carver", "pkg/carver [test]", "pkg/carver/internal/params", "pkg/carver/carve", "pkg/carver/internal/chunker", "pkg/carver/internal/chunker [test]", "pkg/carver/assembler", "pkg/carver/section", "pkg/carver/section_test [test]", "pkg/carver/internal/carvetest", "pkg/carver/internal/carvetest [test]", "pkg/carver/corpus", "pkg/carver/corpus/fetch"} {
+		for _, want := range []string{"pkg/carver", "pkg/carver [test]", "pkg/carver/internal/params", "pkg/carver/carve", "pkg/carver/internal/chunker", "pkg/carver/internal/chunker [test]", "pkg/carver/assembler", "pkg/carver/section", "pkg/carver/section_test [test]", "pkg/carver/internal/carvetest", "pkg/carver/internal/carvetest [test]", "pkg/carver/internal/carvetest/ratios", "pkg/carver/corpus", "pkg/carver/corpus/fetch"} {
 			if !slices.Contains(g.Roots, archtest.Module+want) {
 				t.Fatalf("the walk listed %q, not %s", g.Roots, want)
 			}

@@ -2,6 +2,11 @@
 # the epic expected to turn it green. A test that starts to pass fails the run: remove its entry
 # in the change that turned it green. Each entry's message is the failure it is known by: a test
 # failing for any other reason is unexpected.
-# None: the accept loop answers the one specification this list carried. A
-# failing test returns as an entry, one per test, naming the epic expected to
-# turn it green.
+
+- test: TestConformanceEveryNFSTableIsTotal
+  message: 'has no row, want one'
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'The NFS error tables leave thousands of (error, operation, version) triples unmapped, many of which cannot reach the table that lacks them. Either each table gains the rows, mostly fault rows, or RFC 20 section 7.3 narrows the totality domain to the errors each table can receive; the fix that settles it removes this entry.'
+  issue: '#7671'
