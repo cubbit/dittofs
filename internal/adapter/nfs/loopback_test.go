@@ -103,8 +103,18 @@ func mutating(t *testing.T, versions settings.VersionRange) (*memory.Service, ne
 // call's own message instead of holding the package to the test timeout.
 func within(t *testing.T) context.Context {
 	t.Helper()
+	return withinFor(t, callGuard)
+}
 
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+// callGuard is within's few seconds.
+const callGuard = 5 * time.Second
+
+// withinFor is within's hang guard ending d from now, for a call whose own
+// work can run past a few seconds.
+func withinFor(t *testing.T, d time.Duration) context.Context {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), d)
 	t.Cleanup(cancel)
 
 	return ctx

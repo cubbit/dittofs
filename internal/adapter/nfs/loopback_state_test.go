@@ -251,8 +251,9 @@ type v4client struct {
 	minor uint32
 	id    uint64
 	sess  protocol.SessionID
-	seq   uint32 // the sequence ID of the session's next SEQUENCE
-	next  uint32 // the sequence ID of the client's next CREATE_SESSION
+	seq   uint32        // the sequence ID of the session's next SEQUENCE
+	next  uint32        // the sequence ID of the client's next CREATE_SESSION
+	guard time.Duration // how long a COMPOUND may go unanswered, within's when zero
 }
 
 // conn is a client of minor version minor as uid that holds no client ID yet.
@@ -395,7 +396,12 @@ func (cl *v4client) lone(ops ...[]byte) reply4 {
 		args = append(args, op...)
 	}
 
-	rep, err := cl.c.Do(within(t), nfsclient.Call{
+	guard := cl.guard
+	if guard == 0 {
+		guard = callGuard
+	}
+
+	rep, err := cl.c.Do(withinFor(t, guard), nfsclient.Call{
 		Prog: progNFS, Vers: 4, Proc: procCompound, Cred: nfsclient.AuthSys(cl.uid, cl.uid), Args: args,
 	})
 	if err != nil {
@@ -1213,6 +1219,11 @@ func TestTenThousandOpensShareNoRandomBitsOverLoopback(t *testing.T) {
 		perCompound = (compoundCap - 1) / 2 // SEQUENCE, then a PUTFH and an OPEN per open
 		bitFloor    = opens * 3 / 10
 		bitCeiling  = opens * 7 / 10
+		// opensGuard is a hang guard for one COMPOUND of OPENs, not a bound
+		// on the server's pace: its perCompound creating OPENs run one after
+		// another, a few dozen calls' work, which under the race detector on
+		// a busy host runs past within's few seconds.
+		opensGuard = time.Minute
 	)
 
 	n := newStateNode(t, only4)
@@ -1222,6 +1233,7 @@ func TestTenThousandOpensShareNoRandomBitsOverLoopback(t *testing.T) {
 	}
 
 	c := n.client41(plainUID, "opener", 1, compoundCap)
+	c.guard = opensGuard
 
 	others := make([][]byte, 0, opens)
 	for len(others) < opens {
