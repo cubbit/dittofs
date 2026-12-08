@@ -84,6 +84,7 @@ func TestCheckExcusesEachSideByItsOwnValue(t *testing.T) {
 	const (
 		seq = "nfs/nfs.ops.count/nfs.opcode=SEQUENCE (53)"
 		loc = "nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=FS_Locations (24)"
+		wcc = "nfs/nfs.wcc_attr.size"
 	)
 	for _, tc := range []struct {
 		name, script, diff string
@@ -123,6 +124,12 @@ func TestCheckExcusesEachSideByItsOwnValue(t *testing.T) {
 		{name: "a reply over UDP on the reference's side, excused", script: "udp-null", diff: "udp-null-held.diff"},
 		{name: "the reply over UDP gone", script: "udp-null", diff: "identical.diff",
 			stale: []string{"udp-null rpc/rpc.msgtyp=Reply (1)"}},
+		{name: "a directory's before on the reference's side, excused", script: "v3-names", diff: "wcc-held.diff"},
+		{name: "lines below an unlabelled field, on either side", script: "v3-names", diff: "wcc-below.diff",
+			unexcused: []string{"-" + wcc + "/nfs.mtime", "+" + wcc + "/nfs.ctime"}},
+		{name: "the directory's before gone", script: "v3-names", diff: "identical.diff",
+			stale: []string{"v3-names " + wcc}},
+		{name: "a flat NFSv3 status on DittoFS's side, excused", script: "v3-readdir", diff: "bad-cookie-held.diff"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			unexcused, stale := check(tc.script, fixture(t, tc.diff), entries)
@@ -172,33 +179,47 @@ func TestParseDivergencesRefusesALooseList(t *testing.T) {
 	}
 }
 
-// TestDivergenceListHoldsThree reads the committed list: the three
-// entries of RFC 21's divergence list, no UDP, no courtesy clients and no
-// referrals, each on a registered script and citing the rule that makes
-// DittoFS differ.
-func TestDivergenceListHoldsThree(t *testing.T) {
+// TestDivergenceListHoldsSix reads the committed list: the six
+// divergences of RFC 21 section 13, no UDP, no courtesy clients, no
+// referrals, a READDIR cookie verifier refused, a READDIR count too small
+// refused, and no directory before attributes, the last in the two scripts
+// that change a directory, each on a registered script and citing the rule
+// that makes DittoFS differ.
+func TestDivergenceListHoldsSix(t *testing.T) {
 	entries, err := loadDivergences(divergencesFile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{
-		"udp-null":       "RFC 21 §2.2",
-		"courtesy-lease": "RFC 21 §5.1",
-		"referral":       "RFC 21 §7.4",
+	const (
+		badCookie = "nfs/nfs.status=ERR_BAD_COOKIE (10003)"
+		tooSmall  = "nfs/nfs.status=ERR_TOOSMALL (10005)"
+		before    = "nfs/nfs.wcc_attr.size"
+	)
+	want := map[string]string{ // entry, as script and field, to its rule
+		"udp-null rpc/rpc.msgtyp=Reply (1)":                                                          "RFC 21 §2.2",
+		"courtesy-lease nfs/nfs.ops.count/nfs.opcode=SEQUENCE (53)":                                  "RFC 21 §5.1",
+		"referral nfs/nfs.ops.count/nfs.opcode=GETATTR (9)/nfs.attr_mask/nfs.attr=FS_Locations (24)": "RFC 21 §7.4",
+		"v3-readdir " + badCookie:                                                                    "RFC 21 §7.2",
+		"v3-readdir " + tooSmall:                                                                     "RFC 21 §7.2",
+		"v3-readdir " + before:                                                                       "RFC 21 §9.2",
+		"v3-names " + before:                                                                         "RFC 21 §9.2",
 	}
 	got := map[string]string{}
+	divergences := map[[2]string]bool{} // a divergence is a field under one rule, in any script
 	for _, e := range entries {
-		got[e.Script] = e.Rule
+		got[e.String()] = e.Rule
+		divergences[[2]string{e.Field, e.Rule}] = true
 		if _, ok := scripts[e.Script]; !ok {
 			t.Errorf("the entry %s names no registered script", e)
 		}
 	}
-	if len(entries) != len(want) {
-		t.Errorf("the list holds %d entries, want %d", len(entries), len(want))
+	const sixDivergences = 6
+	if len(divergences) != sixDivergences || len(entries) != len(want) {
+		t.Errorf("the list holds %d entries, %d divergences; want %d entries, %d divergences", len(entries), len(divergences), len(want), sixDivergences)
 	}
-	for s, rule := range want {
-		if got[s] != rule {
-			t.Errorf("%s's entry cites %q, want %q", s, got[s], rule)
+	for e, rule := range want {
+		if got[e] != rule {
+			t.Errorf("the entry %s cites %q, want %q", e, got[e], rule)
 		}
 	}
 }

@@ -1,0 +1,7 @@
+--- reference:x.reference.pcap
++++ dittofs:x.candidate.pcap
+@@ -1,2 +1,3 @@
+ nfs/nfs.readdir.eof
++nfs/nfs.status=ERR_BAD_COOKIE (10003)
+ nfs/nfs.status=OK (0)
+DIVERGENCE: DittoFS wire structure differs from reference (see -/+ above)

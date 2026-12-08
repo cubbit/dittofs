@@ -2966,9 +2966,10 @@ lock never loops on it.
 **MOUNT's own column.** RFC 1813 §5.1.5 gives MOUNT `mountstat3` values and no
 per-operation table; MOUNT's error table maps the service errors `MNT` and
 `EXPORT` meet to them as the NFSv3 column maps them, and answers everything
-else the fault, the RPC accept state `SYSTEM_ERR`: `ErrNotFound`
-`MNT3ERR_NOENT`, a share being removed or retired (`ErrStale`)
-`MNT3ERR_NOENT`, since `MNT` of its path finds nothing, `ErrAccess`
+else the fault, the RPC accept state `SYSTEM_ERR`: `ErrNotFound`, a path no
+share has, `MNT3ERR_ACCES`, as the Linux server answers any path it does not
+export, a share being removed or retired (`ErrStale`) `MNT3ERR_ACCES` too,
+since its path no longer mounts, `ErrAccess`
 `MNT3ERR_ACCES`, `ErrNotDir` `MNT3ERR_NOTDIR`, `ErrInvalid` `MNT3ERR_INVAL`,
 `ErrNameTooLong` `MNT3ERR_NAMETOOLONG`, `ErrIO` and `ErrInconsistent`
 `MNT3ERR_IO`. `ErrDelay` — a quiesced share — is answered no reply, since
@@ -2995,7 +2996,7 @@ empty list.
 | `ErrDelay` with `DelayResources` — a node memory pool spent: the share's cap on the request buffers, open state, or a reply reservation's deadline ([RFC 24 §4.2](rfc-24-resources.md#4.2%20Across%20shares%3A%20the%20share%20cap%20at%20admission)) | `NFS4ERR_DELAY`, at once; never held | `NFS3ERR_JUKEBOX`; NLM: `NLM4_DENIED_GRACE_PERIOD`, which the Linux lock manager waits on and resends, where `NLM4_DENIED_NOLOCKS` reaches the application as `ENOLCK` with no retry; but `NLM4_DENIED_NOLOCKS` for an NLM `SHARE`, since a host's share opens are bounded per host and only its own `UNSHARE`s free room, so a resend would only be refused again |
 | `ErrBlocked` — a blocking NLM lock left waiting (§6.1) | — | NLM: `NLM4_BLOCKED` |
 | `ErrStale` — a released file's handle | `NFS4ERR_STALE` | `NFS3ERR_STALE`; NLM: `NLM4_STALE_FH` |
-| `ErrStale` — the share is being removed or retired ([RFC 16 §2.3.2](rfc-16-metadata-store.md#2.3.2%20Removing%20a%20share)) | `NFS4ERR_STALE` for every handle into it; a pseudo-filesystem `LOOKUP` of its path, gone from the pseudo-filesystem, is `NFS4ERR_NOENT`; a stateid of the share in an operation with no handle (`TEST_STATEID`, `FREE_STATEID`) is `NFS4ERR_BAD_STATEID`, and `SEQUENCE` sets no revoked-state flag for it | `NFS3ERR_STALE`; `MOUNT` of its path is `MNT3ERR_NOENT`; NLM: `NLM4_STALE_FH` |
+| `ErrStale` — the share is being removed or retired ([RFC 16 §2.3.2](rfc-16-metadata-store.md#2.3.2%20Removing%20a%20share)) | `NFS4ERR_STALE` for every handle into it; a pseudo-filesystem `LOOKUP` of its path, gone from the pseudo-filesystem, is `NFS4ERR_NOENT`; a stateid of the share in an operation with no handle (`TEST_STATEID`, `FREE_STATEID`) is `NFS4ERR_BAD_STATEID`, and `SEQUENCE` sets no revoked-state flag for it | `NFS3ERR_STALE`; `MOUNT` of its path is `MNT3ERR_ACCES`; NLM: `NLM4_STALE_FH` |
 | `ErrNoSpace` — a permanent capacity refusal, as [RFC 8 §10.2](rfc-8-engine.md#10.2%20A%20capacity%20refusal%20comes%20back%20here)'s one table classes it | `NFS4ERR_NOSPC`, at once | `NFS3ERR_NOSPC` |
 | `ErrIncomplete` — a read, through a snapshot or a copy made from one, of a file the snapshot's cut lists as incomplete ([RFC 12 §2.3](rfc-12-snapshots.md#2.3%20The%20cut%20is%20one%20transaction%20behind%20a%20brief%20gate)), or a `COPY` or `CLONE` from such a file, refused before anything changes ([RFC 17 §5.9](rfc-17-vfs.md#5.9%20Copy%20and%20clone)) | `NFS4ERR_IO` | `NFS3ERR_IO` |
 | `ErrQuota` — a logical quota, its scope named ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `NFS4ERR_NOSPC` for a share-wide or project quota, `NFS4ERR_DQUOT` for a user or group one | `NFS3ERR_NOSPC` and `NFS3ERR_DQUOT` likewise |
@@ -3335,7 +3336,12 @@ with these.
 The wire tests of [RFC 20 §8](rfc-20-adapters.md#8.%20Wire%20tests) compare this
 adapter with a reference NFS server, field by field. This RFC owns the NFS
 divergence list: each entry cites the rule here that makes DittoFS differ — no
-UDP (§2.2), no courtesy clients (§5.1), no referrals (§7.4).
+UDP (§2.2), no courtesy clients (§5.1), no referrals (§7.4), an NFSv3
+`READDIR` cookie verifier other than the share's answered
+`NFS3ERR_BAD_COOKIE`, where the Linux server ignores it (§7.2), a `READDIR`
+`count` too small for the first entry answered `NFS3ERR_TOOSMALL`, where the
+Linux server answers past the `count` RFC 1813 §3.3.16 bounds the reply by
+(§7.2), and no `before` attributes in a directory's `wcc_data` (§9.2).
 
 | Requirement | Check | Fails without the rule |
 | --- | --- | --- |

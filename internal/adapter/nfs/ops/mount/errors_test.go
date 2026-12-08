@@ -81,7 +81,7 @@ func errorsGolden(tab *core.ErrorTable) []byte {
 
 // Every row of MOUNT's error table is its golden line, MOUNT -> neutral ->
 // MOUNT where the status names one error alone, so a status mapped
-// differently, a removed share answered other than MNT3ERR_NOENT, a delay
+// differently, a removed share answered other than MNT3ERR_ACCES, a delay
 // answered at all, or a fault other than SYSTEM_ERR shows as a diff against
 // the reviewed file.
 func TestErrorsGolden(t *testing.T) {
@@ -110,8 +110,8 @@ func mountAnswer(err error) string {
 		err  error
 		want string
 	}{
-		{vfs.ErrNotFound, "MNT3ERR_NOENT"},
-		{vfs.ErrStale, "MNT3ERR_NOENT"},
+		{vfs.ErrNotFound, "MNT3ERR_ACCES"},
+		{vfs.ErrStale, "MNT3ERR_ACCES"},
 		{vfs.ErrAccess, "MNT3ERR_ACCES"},
 		{vfs.ErrNotDir, "MNT3ERR_NOTDIR"},
 		{vfs.ErrInvalid, "MNT3ERR_INVAL"},
