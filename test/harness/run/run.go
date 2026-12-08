@@ -73,7 +73,12 @@ type Options struct {
 	Changed  bool      // --changed: {packages} of patterns holds only the packages changed since the base
 	Packages []string  // --packages: runs only these packages, in place of a suite's patterns and of --changed's
 	start    startFunc // a fixture's start; nil is startFixture, and dt's own tests pass their own
+	limit    limitFunc // a cell's limit; nil is context.WithTimeout, and dt's own tests pass their own
 }
+
+// limitFunc gives a cell's context, which its limit ends with
+// context.DeadlineExceeded, d after the cell starts.
+type limitFunc func(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
 
 // minute is a variable so the tests can shorten a cell's limit.
 var minute = time.Minute
@@ -434,7 +439,11 @@ func runCell(ctx context.Context, c Cell, o Options, dir, commit string) (res re
 		return cell
 	}
 
-	cellCtx, cancel := context.WithTimeout(ctx, time.Duration(c.TimeoutMinutes)*minute)
+	limit := o.limit
+	if limit == nil {
+		limit = context.WithTimeout
+	}
+	cellCtx, cancel := limit(ctx, time.Duration(c.TimeoutMinutes)*minute)
 	defer cancel()
 	if vals["tools"] != "" {
 		if err := layOutTools(cellCtx, o.Root, vals["tools"], c.Unit.Tools(), w); err != nil {
