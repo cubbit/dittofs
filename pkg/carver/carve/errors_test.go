@@ -313,6 +313,10 @@ func sweepOffsets(ref []carver.Chunk, s carver.Settings, n int64) []int64 {
 	return slices.Compact(out)
 }
 
+// maxReducedOffsets caps the reduced sweep, so the raced runs without
+// -carver.sweep-full never take the full sweep's every offset.
+const maxReducedOffsets = 1024
+
 // The fault sweep of RFC 2 §10.3, over 640 KiB of Random at the smallest
 // Target through a buffer of Max bytes: about ten chunks and ten refills.
 // The reader fails having served n bytes, the last of them handed over with
@@ -325,9 +329,6 @@ func sweepOffsets(ref []carver.Chunk, s carver.Settings, n int64) []int64 {
 // then fails at every chunk, and Cut delivers the clean run up to that chunk.
 // After each failure a retry through the same buffer gives the clean run, so
 // nothing a failed call leaves in the buffer changes a later cut.
-// maxReducedOffsets caps the reduced sweep, so the raced runs without
-// -carver.sweep-full never take the full sweep's every offset.
-const maxReducedOffsets = 1024
 
 func TestFaultSweep(t *testing.T) {
 	s := settings64K(t, [32]byte{0: 1})
