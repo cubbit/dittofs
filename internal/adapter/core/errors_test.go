@@ -422,3 +422,39 @@ func TestErrCancelledWrapsNothing(t *testing.T) {
 		t.Errorf("ErrCancelled %q matches context.Canceled or wraps an error, want a plain sentinel", core.ErrCancelled)
 	}
 }
+
+// Gaps names each error no row matches, with no operation at each version
+// asked and for each operation at each version it serves, and nothing a row
+// answers, the fault status included: a row of the fault is a row.
+func TestGapsNamesEachErrorNoRowMatches(t *testing.T) {
+	tb := table(
+		core.ErrorRow{Err: vfs.ErrNotFound, Status: neither},
+		core.ErrorRow{Err: vfs.ErrExist, Ops: []uint32{read.Code}, Status: opOnly},
+		core.ErrorRow{Err: vfs.ErrIO, Versions: versions(2, 2), Status: fault},
+	)
+	r := &core.Op{Code: read.Code, Name: read.Name, Versions: core.Range{First: 1, Last: 2}}
+	w := &core.Op{Code: write.Code, Name: write.Name, Versions: core.Range{First: 2, Last: 2}}
+	got := tb.Gaps([]error{vfs.ErrNotFound, vfs.ErrExist, vfs.ErrIO},
+		map[uint32]*core.Op{r.Code: r, w.Code: w}, core.Range{First: 1, Last: 1})
+	want := []core.Gap{
+		{Err: vfs.ErrExist, Op: nil, Version: 1},
+		{Err: vfs.ErrIO, Op: nil, Version: 1},
+		{Err: vfs.ErrIO, Op: r, Version: 1},
+		{Err: vfs.ErrExist, Op: w, Version: 2},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("Gaps = %v, want %v", got, want)
+	}
+}
+
+// NotFailures is the table's NotFailure rows alone.
+func TestNotFailuresIsTheNotFailureRows(t *testing.T) {
+	pair := core.ErrorRow{Err: errPair, Ops: []uint32{read.Code}, NotFailure: true, Status: warned}
+	tb := table(core.ErrorRow{Err: vfs.ErrNotFound, Status: neither}, pair)
+	if got := tb.NotFailures(); len(got) != 1 || got[0].Err != pair.Err || got[0].Status != pair.Status {
+		t.Errorf("NotFailures = %v, want the one row %v", got, pair)
+	}
+	if got := table().NotFailures(); len(got) != 0 {
+		t.Errorf("NotFailures of a table with none = %v, want none", got)
+	}
+}

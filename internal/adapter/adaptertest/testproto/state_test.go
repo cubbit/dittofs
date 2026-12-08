@@ -406,6 +406,7 @@ var exempt = map[string]string{
 	"Server":     "the adapter NewServer returns",
 	"Listener":   "handed to NewServer by whoever builds the adapter",
 	"Errors":     "read by a real protocol's totality test",
+	"Gap":        "what Gaps returns, read by a real protocol's totality test; core's own tests check Gaps",
 	"Row":        "a row over a protocol's generated codec, which testproto writes by hand",
 	"Decoder":    "named through Row's type parameters, never written out",
 	"Encoder":    "named through Row's type parameters, never written out",

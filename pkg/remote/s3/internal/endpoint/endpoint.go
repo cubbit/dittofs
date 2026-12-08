@@ -15,10 +15,12 @@ import (
 // Shape parses endpoint, refusing a shape that may hold a credential
 // outside its query and fragment: no host, an @ anywhere, literal or escaped
 // as %40 (user info, or a secret that parses as a path), a character outside
-// ASCII, as written or escaped into the host (a full-width ＠ or ：, which no
-// rule here sees as one), a % in the host (an IPv6 zone may hold any text), or
-// an empty port or one outside 1-65535, which a pasted KEY:/SECRET or an
-// all-digit KEY:SECRET leaves once its @host is lost.
+// ASCII, as written or escaped into the host or the path (a full-width ＠ or
+// ：, which no rule here sees as one), a % in the host (an IPv6 zone may hold
+// any text), or an empty port or one not written as 1-65535, with no leading
+// zero, which a pasted KEY:/SECRET or an all-digit KEY:SECRET leaves once its
+// @host is lost. An endpoint that breaks several rules is refused by the first
+// in this order.
 // It returns the parsed URL beside a refusal, so a caller can judge the
 // scheme first. The store's settings refuse each of these, and Shown masks
 // each whole.
@@ -37,23 +39,29 @@ func Shape(endpoint string) (*url.URL, error) {
 		return u, errors.New("names no host")
 	case strings.Contains(endpoint, "@") || strings.Contains(endpoint, "%40"):
 		return u, errors.New("holds an @")
-	case strings.ContainsFunc(endpoint+u.Host, func(r rune) bool { return r > unicode.MaxASCII }):
+	case strings.ContainsFunc(endpoint+u.Host+u.Path, func(r rune) bool { return r > unicode.MaxASCII }):
 		return u, errors.New("holds a character outside ASCII")
 	case strings.Contains(u.Host, "%"):
 		return u, errors.New("holds a % in its host")
 	case strings.HasSuffix(u.Host, ":"):
 		return u, errors.New("holds an empty port")
 	case u.Port() != "" && !validPort(u.Port()):
-		return u, errors.New("holds a port outside 1-65535")
+		return u, errors.New("holds a port not written as 1-65535")
 	}
 	return u, nil
 }
 
-// validPort reports whether p, the digits url.Parse accepted as a port, names
-// one in 1-65535.
+// The TCP port range: 0 is reserved, and a port is a 16-bit number.
+const (
+	minPort = 1
+	maxPort = 1<<16 - 1
+)
+
+// validPort reports whether p, the digits url.Parse accepted as a port, is a
+// port in minPort-maxPort written with no leading zero.
 func validPort(p string) bool {
 	n, err := strconv.Atoi(p)
-	return err == nil && n >= 1 && n <= 65535
+	return err == nil && p[0] != '0' && n >= minPort && n <= maxPort
 }
 
 // Check refuses an endpoint that is not an https URL, one Shape refuses, and

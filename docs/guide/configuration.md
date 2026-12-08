@@ -548,10 +548,10 @@ clamped or replaced by its default:
   an international name is written in its `xn--` form). An `@` anywhere in it, written
   as is or as `%40` (user info such as `https://key:secret@host` has one), a `%` in the
   host such as an IPv6 zone (`[fe80::1%25eth0]`), an empty port (`https://host:/path`),
-  a port outside 1-65535, a query and a fragment are refused, so no credential rides in
+  a port not written as 1-65535, a query and a fragment are refused, so no credential rides in
   the URL. Plain `http://` is refused: the client speaks only HTTPS. A store saved
-  earlier with an endpoint these rules now refuse fails at node start: rewrite its
-  host in the `xn--` form, or its `@` out of the path.
+  earlier with an endpoint these rules now refuse fails at node start, naming the
+  rule it breaks: recreate the store with an endpoint that passes.
 - `remote.region` and `remote.storage_class` may be left unset for their default,
   but an explicit empty value is refused.
 - `remote.storage_class` takes only a class whose objects can be read back without

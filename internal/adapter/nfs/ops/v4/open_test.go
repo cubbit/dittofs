@@ -1006,8 +1006,8 @@ func TestTheOwnerTagIsTheLongestOwnerName(t *testing.T) {
 // one but for the write delegation, which TestDelegationGolden checks. The
 // captured creates are served through one Open each, the NFSv4.1 one stating
 // no want of a delegation: over NFSv4.1 the OPEN creates the
-// file with the mode, answering the directory's change and the mode alone as
-// set; over NFSv4.0, its client ID made the confirmed client's, the file then
+// file with the size and mode, answering the directory's change and both as
+// set, as knfsd does; over NFSv4.0, its client ID made the confirmed client's, the file then
 // exists, so the OPEN opens it and its size of zero truncates it (RFC 20
 // section 5.4, RFC 8881 section 18.16.3).
 func TestOpenCodecReadsCaptures(t *testing.T) {
@@ -1069,7 +1069,7 @@ func TestOpenCodecReadsCaptures(t *testing.T) {
 		binary.BigEndian.Uint32(args[wire.XDRUnit:])|wantNone,
 	)
 	got, made := opening(t, rn, onSession(t, rn, "c41", 1), 1, root, args, openDue)
-	createdAny(t, "NFSv4.1", got, before, change(t, rn, root), flagPOSIX, bitMode)
+	createdAny(t, "NFSv4.1", got, before, change(t, rn, root), flagPOSIX, bitSize, bitMode)
 	if f := file(t, rn, made); f.Mode&0o7777 != 0o644 {
 		t.Errorf("the file made: mode %o, want 644", f.Mode)
 	}
