@@ -228,7 +228,8 @@ func TestWellKnownSpellings(t *testing.T) {
 }
 
 // No principal behind a SID, an API-only account and a deleted user are
-// each ErrUnknownPrincipal; an unmapped uid, gid or SID is counted by scheme.
+// each ErrUnknownPrincipal, an unmapped SID counted; a uid no record holds,
+// with no directory, is the number's own principal, counted under no scheme.
 func TestFindUnknown(t *testing.T) {
 	r := naming(t)
 	ctx := context.Background()
@@ -255,10 +256,10 @@ func TestFindUnknown(t *testing.T) {
 		t.Errorf("Spell(deleted bob, sid) = %+v, %v; want ErrUnknownPrincipal", sp, err)
 	}
 
-	if _, err := r.srv.Find(ctx, pid.Spelling{Scheme: pid.SchemeUID, Num: 4242}, pid.FindOpts{}); !errors.Is(err, vfserr.ErrUnknownPrincipal) {
-		t.Fatalf("Find(uid 4242): %v, want ErrUnknownPrincipal", err)
+	if p, err := r.srv.Find(ctx, pid.Spelling{Scheme: pid.SchemeUID, Num: 4242}, pid.FindOpts{}); err != nil || p != entity.NumericUser(4242) {
+		t.Fatalf("Find(uid 4242) = %v, %v; want the number's own principal", p, err)
 	}
-	for scheme, want := range map[string]float64{"uid": 1, "gid": 0, "sid": 1} {
+	for scheme, want := range map[string]float64{"uid": 0, "gid": 0, "sid": 1} {
 		if got := r.counter(t, "identity_unmapped_total", "scheme", scheme); got != want {
 			t.Errorf("identity_unmapped_total{scheme=%q} = %v, want %v", scheme, got, want)
 		}

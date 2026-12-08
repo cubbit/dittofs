@@ -172,13 +172,15 @@ func (p Principal) IsCreator() bool { return p == CreatorOwner || p == CreatorGr
 // ID alone.
 //
 // decision: a file owned by a number no record holds names that number, not
-// a record minted for it, so a chown writes nothing but the file, as on a
-// POSIX filesystem, and no client can fill the store with records by
-// chowning. A record that later takes the number is another principal: the
-// file keeps the number, still shown as it, and the record's user owns the
-// file only once a chown names it again, since files name principals, never
-// uids. Bind such files to the record when it is created if operators are
-// shown to expect a new user to own them at once.
+// a record minted for it, so a chown writes no record, and no client can fill
+// the principal records by chowning. Nobody acts as the number: a claimed uid
+// no record holds acts as anonymous. A record that later takes the number,
+// made by an operator or allocated, is another principal, as one taking a
+// deleted principal's uid is: the file keeps the number, so two principals
+// show the same uid, and the record's user owns the file only once a chown
+// names it again, since files name principals, never uids. Bind such files
+// to the record when it is created once operators are shown to expect a new
+// user to own them at once.
 func NumericUser(uid uint32) Principal { return numeric(PrincipalUser, uid) }
 
 func NumericGroup(gid uint32) Principal { return numeric(PrincipalGroup, gid) }
