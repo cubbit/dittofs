@@ -93,7 +93,7 @@ func TestDigesterConcurrentKeys(t *testing.T) {
 	wg.Wait()
 }
 
-func TestDigestAllocs(t *testing.T) {
+func TestAllocsDigest(t *testing.T) {
 	if prof.RaceEnabled {
 		t.Skip("the race detector allocates on its own")
 	}

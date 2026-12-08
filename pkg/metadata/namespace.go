@@ -31,7 +31,6 @@ const maxNameBytes = 255
 type bound struct {
 	fold   entity.FoldRule
 	names  entity.NameRule
-	key    [entity.DigestKeyLen]byte
 	digest *entity.Digester
 }
 
@@ -58,8 +57,7 @@ func (s *Store) bound(r kv.Reader, share entity.ShareID) (bound, error) {
 	if err != nil {
 		return b, err
 	}
-	b = bound{fold: info.Fold, names: info.Names, key: info.DigestKey}
-	b.digest = entity.NewDigester(b.key)
+	b = bound{fold: info.Fold, names: info.Names, digest: entity.NewDigester(info.DigestKey)}
 	s.bounds.mu.Lock()
 	if s.bounds.shares == nil {
 		s.bounds.shares = map[entity.ShareID]bound{}
