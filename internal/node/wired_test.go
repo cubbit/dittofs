@@ -133,16 +133,63 @@ func (w *wired) shareIDs(t *testing.T) []string {
 	return ids
 }
 
-// namespaceOn writes a namespace on store through the store, with no
-// setting at its scope, which the API's create would refuse for the prefix
-// the node's settings table requires of a namespace.
-func namespaceOn(t *testing.T, h *nodetest.Harness, store [16]byte) entity.NamespaceID {
+// apiStore creates a remote store through the API as the caller token
+// signs in, whole: its endpoint, its bucket and a credential, each key its
+// section requires. It returns the store's ID.
+func (w *wired) apiStore(t *testing.T, token string) [16]byte {
 	t.Helper()
-	ns := entity.Namespace{ID: entity.NewNamespaceID(), Store: store}
-	if _, err := h.Store().ControlPlane().PutNamespace(t.Context(), ns, 0); err != nil {
-		t.Fatalf("put a namespace: %v", err)
+	r := w.send(t, http.MethodPost, "/api/v1/stores", token, map[string]any{"spec": apiv1.StoreSpec{
+		Settings:   map[string]json.RawMessage{"remote.endpoint": json.RawMessage(`"https://store.invalid"`), "remote.bucket": json.RawMessage(`"b"`)},
+		Credential: &apiv1.StoreCredential{Value: []byte(`{"access_key_id":"AKIDFAKE","secret_access_key":"a store's secret"}`)}}})
+	var st apiv1.Store
+	if r.status != http.StatusCreated || json.Unmarshal(r.body, &st) != nil {
+		t.Fatalf("POST /api/v1/stores: answered %d %s, want 201", r.status, r.body)
 	}
-	return ns.ID
+	id, err := uuid.Parse(st.ID)
+	if err != nil {
+		t.Fatalf("the store's ID %q: %v", st.ID, err)
+	}
+	return id
+}
+
+// apiNamespace creates a namespace on store through the API as token's
+// caller, under a prefix of its own, and returns its ID.
+func (w *wired) apiNamespace(t *testing.T, token string, store [16]byte) entity.NamespaceID {
+	t.Helper()
+	r := w.send(t, http.MethodPost, "/api/v1/namespaces", token,
+		json.RawMessage(`{"spec":{"store":"`+uuid.UUID(store).String()+`","settings":{"remote.prefix":"`+uuid.NewString()+`/"}}}`), idemKey()...)
+	var ns apiv1.Namespace
+	if r.status != http.StatusCreated || json.Unmarshal(r.body, &ns) != nil {
+		t.Fatalf("POST /api/v1/namespaces: answered %d %s, want 201", r.status, r.body)
+	}
+	id, err := uuid.Parse(ns.ID)
+	if err != nil {
+		t.Fatalf("the namespace's ID %q: %v", ns.ID, err)
+	}
+	return entity.NamespaceID(id)
+}
+
+// apiShare creates through the API, as token's caller, a share named name
+// in a namespace of its own on store, and returns it as the store reads it
+// back.
+func (w *wired) apiShare(t *testing.T, token, name string, store [16]byte) entity.Share {
+	t.Helper()
+	ns := w.apiNamespace(t, token, store)
+	r := w.send(t, http.MethodPost, "/api/v1/shares", token, apiv1.NewShare{
+		Spec: apiv1.ShareSpec{Name: name, Path: "/" + name, Namespace: uuid.UUID(ns).String()}, ExportPolicy: exportPolicy}, idemKey()...)
+	var got apiv1.Share
+	if r.status != http.StatusCreated || json.Unmarshal(r.body, &got) != nil {
+		t.Fatalf("POST /api/v1/shares %s: answered %d %s, want 201", name, r.status, r.body)
+	}
+	id, err := entity.ParseShareID(got.ID)
+	if err != nil {
+		t.Fatalf("share %s's ID %q: %v", name, got.ID, err)
+	}
+	sh, _, err := w.h.Store().ShareIndex().Share(t.Context(), id)
+	if err != nil {
+		t.Fatalf("read share %s back: %v", name, err)
+	}
+	return sh
 }
 
 // wholeStore seals a credential for store and returns the rows that make

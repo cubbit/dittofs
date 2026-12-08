@@ -289,6 +289,17 @@ func (n *Node) walkSettings(ctx context.Context) (settingsRead, error) {
 	}
 }
 
+// shareRefusals names refused at gen, retried on the backoff, each row the
+// walk read of the section prefix at share id's scope, one problem
+// answering for them all: the rows of the one share an apply did not reach.
+func (w *settingsWalk) shareRefusals(prefix string, id entity.ShareID, gen uint64, err error) []refusal {
+	scope := entity.SettingScope{Kind: entity.ScopeShare, ID: id}
+	held := &settingsWalk{rows: map[string][]entity.Setting{prefix: slices.DeleteFunc(
+		slices.Clone(w.rows[prefix]), func(s entity.Setting) bool { return s.Scope != scope })}}
+
+	return held.holdRefusals(prefix, gen, true, err, nil)
+}
+
 // holdRefusals is what names the section prefix, held back whole this pass,
 // refused at gen, one problem answering for every record, retried on the
 // backoff when retry is set: every row the walk read of it, or, when the

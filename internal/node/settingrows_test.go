@@ -105,8 +105,7 @@ func TestWiredSettingChangedWhileReadsFailAppliesAtTheNextRead(t *testing.T) {
 			standIns(h)
 			armed = armWaits(h)
 		})
-		configure(t, w.h, storeA)
-		sh := createShares(t, w.h, storeA, "tuned")[0]
+		sh := w.apiShare(t, w.admin.token, "tuned", w.apiStore(t, w.admin.token))
 		scope := entity.SettingScope{Kind: entity.ScopeShare, ID: sh.ID}
 		path := "/api/v1/shares/" + sh.ID.String() + "/settings/gamma.level"
 		if r := w.putSetting(t, w.admin, path, "1"); r.status != http.StatusOK {
@@ -170,8 +169,7 @@ func TestWiredAppliedReadFromTheNodeThatRuns(t *testing.T) {
 				close(release)
 			}
 		}()
-		configure(t, w.h, storeA)
-		sh := createShares(t, w.h, storeA, "tuned")[0]
+		sh := w.apiShare(t, w.admin.token, "tuned", w.apiStore(t, w.admin.token))
 		scope := entity.SettingScope{Kind: entity.ScopeShare, ID: sh.ID}
 		path := "/api/v1/shares/" + sh.ID.String() + "/settings/gamma.level"
 		putRowGen(t, w.h, scope, "gamma.level", []byte("2"))
@@ -249,16 +247,8 @@ func TestWiredAppliedReadFromTheNodeThatRuns(t *testing.T) {
 func TestWiredBoundSettingRefusedWhileContentExists(t *testing.T) {
 	onBackends(t, func(t *testing.T, memory bool) {
 		w := newWiredThen(t, memory, nil, standIns)
-		for _, st := range [][16]byte{storeA, storeB} {
-			// A store is found by its endpoint, seeded through the store: the
-			// stand-in section's keys are judged on it, and the API's create
-			// would require every key of the node's own remote section.
-			e := entity.Setting{Scope: entity.SettingScope{Kind: entity.ScopeRemote, ID: st}, Key: "remote.endpoint", Value: []byte(`"https://store.invalid"`)}
-			if _, err := w.h.Store().ControlPlane().PutSetting(t.Context(), e, 0); err != nil {
-				t.Fatalf("seed a store's endpoint: %v", err)
-			}
-		}
-		namespaceOn(t, w.h, storeA)
+		storeA, storeB := w.apiStore(t, w.admin.token), w.apiStore(t, w.admin.token)
+		w.apiNamespace(t, w.admin.token, storeA)
 		at := func(store [16]byte, key string) string {
 			return "/api/v1/stores/" + uuid.UUID(store).String() + "/settings/" + key
 		}
@@ -542,6 +532,77 @@ func TestWiredNTLMBackOn(t *testing.T) {
 		admin := account{p: w.admin.p, token: w.tokens(t, "admin", adminPassword).Access}
 		if r := w.putSetting(t, admin, ntlm, "true"); r.status != http.StatusOK {
 			t.Errorf("PUT identity.ntlm on once the deletion completed and was swept: answered %d %s, want 200", r.status, r.body)
+		}
+	})
+}
+
+// shareLimitOf is the limit share id's journal handle holds, as the
+// journal's own stats report it, and false when no journal names its tag.
+func shareLimitOf(h *nodetest.Harness, id entity.ShareID) (int64, bool) {
+	for _, j := range h.Node().Engine().Stats().Journals {
+		for tag, sid := range j.TagShares {
+			if sid == id && j.Stats != nil {
+				return j.Stats.Shares[tag].Limit, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// A share's journal_limit through the API, on a share created through the
+// API: written at the share's scope it reads applied on the node's one node
+// and the share's journal handle holds it; changed, the served share's
+// handle holds the new limit with no rebind; deleted, the share holds no
+// limit of its own again. A limit no journal takes is refused 400 invalid,
+// and the key at the installation's scope wrong_scope, each naming the key
+// and neither moving the store. Catches a share's limit the API accepts and
+// the journal never holds.
+func TestWiredShareJournalLimitApplied(t *testing.T) {
+	onBackends(t, func(t *testing.T, memory bool) {
+		w := newWired(t, memory, nil)
+		sh := w.apiShare(t, w.admin.token, "limited", w.apiStore(t, w.admin.token))
+		caughtUp(t, w.h)
+		if got, ok := shareLimitOf(w.h, sh.ID); !ok || got != 0 {
+			t.Fatalf("the new share's journal limit: %d (bound %v), want 0 on a bound share", got, ok)
+		}
+		path := "/api/v1/shares/" + sh.ID.String() + "/settings/journal_limit"
+		for _, c := range []struct {
+			value string
+			want  int64
+		}{{`"1GiB"`, 1 << 30}, {`"512MiB"`, 512 << 20}} {
+			if r := w.putSetting(t, w.admin, path, c.value); r.status != http.StatusOK {
+				t.Fatalf("PUT %s %s: answered %d %s, want 200", path, c.value, r.status, r.body)
+			}
+			w.appliedReaches(t, path, apiv1.Applied{Nodes: 1, Of: 1})
+			if got, _ := shareLimitOf(w.h, sh.ID); got != c.want {
+				t.Errorf("the share's journal limit once %s reads applied: %d, want %d", c.value, got, c.want)
+			}
+		}
+		tag := w.send(t, http.MethodGet, path, w.admin.token, nil).header.Get("ETag")
+		if r := w.send(t, http.MethodDelete, path, w.admin.token, nil, append([]string{"If-Match", tag}, idemKey()...)...); r.status/100 != 2 {
+			t.Fatalf("DELETE %s: answered %d %s, want it applied", path, r.status, r.body)
+		}
+		if got, _ := shareLimitOf(w.h, sh.ID); got != 0 {
+			t.Errorf("the share's journal limit once its row is deleted: %d, want 0", got)
+		}
+
+		before := storeOf(t, w.h)
+		for _, c := range []struct {
+			path, value string
+			code        apiv1.Code
+		}{
+			{path, "9223372036854775808", "invalid"},
+			{"/api/v1/settings/journal_limit", `"1GiB"`, "wrong_scope"},
+		} {
+			what := "PUT " + c.path + " " + c.value
+			r := w.putSetting(t, w.admin, c.path, c.value)
+			wantStatus(t, what, r, http.StatusBadRequest, c.code)
+			if r.status == http.StatusBadRequest && r.problem(t).Field != "journal_limit" {
+				t.Errorf("%s: refusal names field %q, want journal_limit", what, r.problem(t).Field)
+			}
+		}
+		if after := storeOf(t, w.h); after != before {
+			t.Errorf("the refused writes changed the store:\n got %s\nwant %s", after, before)
 		}
 	})
 }

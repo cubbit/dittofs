@@ -54,8 +54,7 @@ func failSets(pattern string) sim.Rule {
 func TestWiredShareCreateWithItsCommitFaulted(t *testing.T) {
 	onBackends(t, func(t *testing.T, memory bool) {
 		w := newWired(t, memory, nil)
-		configure(t, w.h, storeA)
-		ns := namespaceOn(t, w.h, storeA)
+		ns := w.apiNamespace(t, w.admin.token, w.apiStore(t, w.admin.token))
 		caughtUp(t, w.h)
 		shares, bound := w.shareIDs(t), boundShares(w.h)
 		create := func(what, pattern string) {
@@ -192,6 +191,10 @@ func TestWiredRefusedShareReadsRefused(t *testing.T) {
 			}
 			return n, err
 		})
+		// decision: the share and its namespace are written through the
+		// store, as the API's namespace create refuses a store no setting
+		// configures, which is the refusal this row reads. Kept while the
+		// API refuses it, which it always should.
 		sh := createShare(t, w.h, "nowhere", storeB)
 		// The pass that refuses the share can outlast many status turns on
 		// a loaded host, so wait for reconcile to pass the share's position
@@ -262,6 +265,9 @@ func TestWiredBehindReadThroughHealth(t *testing.T) {
 
 		past = counters(t, w.h).Settings
 		frozen.Store(true)
+		// decision: the change is written through the store, as another
+		// node's write: the API's own write waits for this node, frozen
+		// here, to apply it. Kept until a second node writes it.
 		configure(t, w.h, storeA)
 		want := counters(t, w.h).Settings
 		w.h.Node().Wake()
@@ -586,7 +592,7 @@ var storeCodes = map[merrs.ErrorCode]struct {
 func TestWiredErrorTable(t *testing.T) {
 	onBackends(t, func(t *testing.T, memory bool) {
 		w := newWired(t, memory, nil)
-		sh := addShare(t, w.h)
+		sh := w.apiShare(t, w.admin.token, "a", w.apiStore(t, w.admin.token))
 		share := "/api/v1/shares/" + sh.ID.String()
 		op, admin, viewer := w.operator.token, w.admin.token, w.viewer.token
 
@@ -601,6 +607,10 @@ func TestWiredErrorTable(t *testing.T) {
 		if _, err := w.h.Store().ControlPlane().PutOperation(t.Context(), pending, 0); err != nil {
 			t.Fatalf("put a running deletion of gina: %v", err)
 		}
+		// decision: the running deletion and the machine are written
+		// through the store, as no route makes either: a route's deletion
+		// is the runner's to move, and a machine comes only from a domain
+		// join. Kept until a route makes them.
 		machine := entity.Principal{Kind: entity.PrincipalMachine, ID: entity.NewPrincipalID()}
 		if _, err := w.h.Store().ControlPlane().PutUser(t.Context(), entity.User{Principal: machine, IDs: entity.ProtocolIDs{{Scheme: entity.SchemeKerberos, Value: "host/m.example.com@EXAMPLE.COM"}}}, 0, entity.Alloc{}); err != nil {
 			t.Fatalf("put the machine: %v", err)

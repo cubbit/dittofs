@@ -23,15 +23,17 @@ import (
 	"github.com/cubbit/dittofs/pkg/settings"
 )
 
-// storeC is a remote store the applied sweep configures and removes.
-var storeC = [16]byte{0: 'c', 15: 1}
-
 // storeD is a remote store the applied sweep configures with no credential.
 var storeD = [16]byte{0: 'd', 15: 1}
 
 // configureJSON configures store by its endpoint and its bucket, each value
 // JSON as the API writes one: every key its section requires but the
 // credential, so a first credential written to it leaves the store whole.
+//
+// decision: it writes through the store, as the API's create refuses a store
+// with no credential and a first credential is set only on such a store.
+// Withdrawn when a store's credential can be replaced through the API, and
+// the rows that set one set it on a store the API created.
 func configureJSON(t *testing.T, h *nodetest.Harness, store [16]byte) {
 	t.Helper()
 	for key, value := range map[string]string{"remote.endpoint": `"https://store.invalid"`, "remote.bucket": `"b"`} {
@@ -48,15 +50,15 @@ const sweepSetting = "gc.schedule"
 // sweepFixture is the records the sweeps' paths name, each existing, so a
 // read by a role that holds its right answers 200.
 type sweepFixture struct {
-	share, namespace, emptyNamespace, group, op string
-	user, member                                entity.Principal
+	share, namespace, emptyNamespace, group, op, store string
+	user, member                                       entity.Principal
 }
 
 // fill names a route's {id} and {sub} by the records of f, the caller's own
 // account for a route on the caller's own tokens.
 func (f sweepFixture) fill(path string, own entity.Principal, node string) string {
 	ids := map[string]string{"shares": f.share, "namespaces": f.namespace, "groups": f.group, "operations": f.op,
-		"users": uuid.UUID(f.user.ID).String(), "stores": uuid.UUID(storeA).String(), "nodes": node}
+		"users": uuid.UUID(f.user.ID).String(), "stores": f.store, "nodes": node}
 	subs := map[string]string{"grants": uuid.UUID(f.member.ID).String(), "quotas": uuid.UUID(f.member.ID).String(),
 		"members": uuid.UUID(f.member.ID).String(), "netgroups": "labs", "adapters": "nfs", "settings": sweepSetting,
 		"api-tokens": uuid.NewString()}
@@ -76,43 +78,50 @@ func (f sweepFixture) fill(path string, own entity.Principal, node string) strin
 	return strings.Join(parts, "/")
 }
 
-// seedSweep writes, through the store and as setup through the API, the
-// records the sweeps' paths name: storeA configured by its endpoint and
-// holding a credential, a share in a namespace of its own on it, a second
-// namespace holding nothing, a setting at every scope, each value JSON as the
-// API writes one, two users, a group, a netgroup, a grant, quotas and a user
-// deletion pending.
+// seedSweep creates, as setup through the API, the records the sweeps'
+// paths name: a remote store holding every key its section requires, a
+// share in a namespace of its own on it, a second namespace holding nothing,
+// two users, a group, a netgroup, a grant and quotas; and writes through the
+// store a setting at every scope, each value JSON as the API writes one, and
+// a user deletion pending.
+//
+// decision: the setting at every scope and the pending deletion are written
+// through the store, as the API refuses both: the role sweep fills each
+// scope's setting route with one key, which no section declares at every
+// scope kind, so the key is one no section declares; and no route makes an
+// operation that stays pending, as the runner takes every deletion a route
+// starts. Withdrawn for the setting once the sweep names a declared key per
+// scope, and for the operation once one stays pending through the API.
 func (w *wired) seedSweep(t *testing.T, setup string) sweepFixture {
 	t.Helper()
 	cp := w.h.Store().ControlPlane()
 	node := entity.NodeID(w.h.NodeID())
-	remote := entity.SettingScope{Kind: entity.ScopeRemote, ID: storeA}
-	cred := entity.SecretRef(uuid.New())
-	for _, st := range []entity.Setting{
-		{Scope: remote, Key: "remote.endpoint", Value: []byte(`"https://store.invalid"`)},
-		{Scope: remote, Key: "remote.credential", Value: []byte(refJSON(cred))},
-		{Scope: remote, Key: sweepSetting, Value: []byte(`"daily"`)},
-		{Scope: entity.SettingScope{Kind: entity.ScopeInstallation}, Key: sweepSetting, Value: []byte(`"daily"`)},
-		{Scope: entity.SettingScope{Kind: entity.ScopeNode, ID: node}, Key: sweepSetting, Value: []byte(`"daily"`)},
+	store := w.apiStore(t, setup)
+	sh := w.apiShare(t, setup, "a", store)
+	for _, sc := range []entity.SettingScope{
+		{Kind: entity.ScopeRemote, ID: store},
+		{Kind: entity.ScopeInstallation},
+		{Kind: entity.ScopeNode, ID: node},
+		{Kind: entity.ScopeNamespace, ID: sh.Namespaces[0].Namespace},
+		{Kind: entity.ScopeShare, ID: sh.ID},
 	} {
-		if _, err := cp.PutSetting(t.Context(), st, 0); err != nil {
-			t.Fatalf("put setting %s: %v", st.Key, err)
-		}
-	}
-	if err := cp.PutSecret(t.Context(), entity.Secret{ID: cred, Kind: entity.SecretRemoteCredential, Version: 1,
-		Owner: entity.SecretOwner{Scope: remote, Key: "remote.credential"}, Value: []byte("sealed")}, 0); err != nil {
-		t.Fatalf("put the store's credential: %v", err)
-	}
-	sh := createShare(t, w.h, "a", storeA)
-	for _, sc := range []entity.SettingScope{{Kind: entity.ScopeNamespace, ID: sh.Namespaces[0].Namespace}, {Kind: entity.ScopeShare, ID: sh.ID}} {
 		if _, err := cp.PutSetting(t.Context(), entity.Setting{Scope: sc, Key: sweepSetting, Value: []byte(`"daily"`)}, 0); err != nil {
 			t.Fatalf("put setting %s: %v", sweepSetting, err)
 		}
 	}
-	member, _ := putUser(t, w.h, "carol")
+	userID := func(name string) entity.Principal {
+		t.Helper()
+		r := w.send(t, http.MethodPost, "/api/v1/users", setup, map[string]any{"spec": apiv1.UserSpec{Name: name}}, idemKey()...)
+		id, err := entity.ParsePrincipalID(strings.TrimPrefix(r.header.Get("Location"), "/api/v1/users/"))
+		if r.status != http.StatusCreated || err != nil {
+			t.Fatalf("create user %s: answered %d %s, want 201 with its Location", name, r.status, r.body)
+		}
+		return entity.Principal{Kind: entity.PrincipalUser, ID: id}
+	}
+	member := userID("carol")
 	f := sweepFixture{share: sh.ID.String(), namespace: uuid.UUID(sh.Namespaces[0].Namespace).String(), member: member,
-		emptyNamespace: uuid.UUID(namespaceOn(t, w.h, storeA)).String()}
-	f.user, _ = putUser(t, w.h, "dave")
+		store: uuid.UUID(store).String(), emptyNamespace: uuid.UUID(w.apiNamespace(t, setup, store)).String()}
+	f.user = userID("dave")
 	op := entity.Operation{ID: entity.OperationID(uuid.New()), Kind: string(apiv1.OpUserDelete),
 		Target: entity.ResourceRef{Kind: entity.ResourceUser, ID: make([]byte, len(entity.PrincipalID{}))}, State: entity.OpPending}
 	if _, err := cp.PutOperation(t.Context(), op, 0); err != nil {
@@ -501,18 +510,14 @@ func keytabOf(t *testing.T, name string) []byte {
 // node is applied once through the API, and every other one answers the
 // refusal it waits on (sweepApplied). Catches a change with no record.
 //
-// decision: four groups of routes wait rather than apply. A setting's
-// write and delete at a share's scope are refused by the node's settings
-// table, which declares no key written at that scope: the rows write a key
-// no section declares, so they cannot fail on their own the day one is, and
-// TestNoKeyAtAShareScope fails then, naming these routes. A store
-// credential's delete is refused by the same table, whose remote store
-// section requires its credential, so the route applies only once a store
-// may go without one. A store's first credential is refused by the store's
-// capability check, not built. :cancel has no success answer while no
-// operation kind is cancellable. Each of the last three waits as a refused
-// write, so the row fails the day its route succeeds, and the route then
-// moves into the applied writes.
+// decision: three groups of routes wait rather than apply. A store
+// credential's delete is refused by the node's settings table, whose remote
+// store section requires its credential, so the route applies only once a
+// store may go without one. A store's first credential is refused by the
+// store's capability check, not built. :cancel has no success answer while
+// no operation kind is cancellable. Each waits as a refused write, so the
+// row fails the day its route succeeds, and the route then moves into the
+// applied writes.
 func TestWiredEveryWriteAudited(t *testing.T) {
 	onBackends(t, func(t *testing.T, memory bool) {
 		var log syncBuffer
@@ -634,8 +639,7 @@ func TestWiredEveryWriteAudited(t *testing.T) {
 			}
 		}
 		// A store and a namespace holding nothing, each removed.
-		empty := "/api/v1/stores/" + uuid.UUID(storeC).String()
-		configureJSON(t, w.h, storeC)
+		empty := "/api/v1/stores/" + uuid.UUID(w.apiStore(t, setup.Access)).String()
 		ap.do(wiredWrite{by: a, route: "DELETE /api/v1/stores/{id}", path: empty, hdr: match(empty, idemKey()...)})
 		ns := "/api/v1/namespaces/" + f.emptyNamespace
 		ap.do(wiredWrite{by: a, route: "DELETE /api/v1/namespaces/{id}", path: ns, hdr: match(ns, idemKey()...)})
@@ -694,15 +698,16 @@ func TestWiredEveryWriteAudited(t *testing.T) {
 		ap.do(wiredWrite{by: a, route: "PUT /api/v1/namespaces/{id}/settings/{sub}", path: version, body: json.RawMessage(`{"spec":{"value":1}}`), hdr: create})
 		ap.do(wiredWrite{by: a, route: "DELETE /api/v1/namespaces/{id}/settings/{sub}", path: version, hdr: match(version, idemKey()...)})
 
-		shareSetting := "/api/v1/shares/" + f.share + "/settings/" + sweepSetting
+		// A share's journal_limit, the key the node's table declares at a
+		// share's scope, written and deleted there.
+		shareLimit := "/api/v1/shares/" + f.share + "/settings/journal_limit"
+		ap.do(wiredWrite{by: a, route: "PUT /api/v1/shares/{id}/settings/{sub}", path: shareLimit, body: json.RawMessage(`{"spec":{"value":"1GiB"}}`), hdr: create})
+		ap.do(wiredWrite{by: a, route: "DELETE /api/v1/shares/{id}/settings/{sub}", path: shareLimit, hdr: match(shareLimit, idemKey()...)})
+
 		// A store holding no credential, for a first credential's write.
 		bare := "/api/v1/stores/" + uuid.UUID(storeD).String()
 		configureJSON(t, w.h, storeD)
 		waits := []waitingWrite{
-			{wiredWrite: wiredWrite{route: "PUT /api/v1/shares/{id}/settings/{sub}", path: shareSetting, body: json.RawMessage(`{"spec":{"value":"weekly"}}`), hdr: match(shareSetting)},
-				status: http.StatusBadRequest, code: "unknown_key", why: "a section at a share's scope"},
-			{wiredWrite: wiredWrite{route: "DELETE /api/v1/shares/{id}/settings/{sub}", path: shareSetting, hdr: match(shareSetting, idemKey()...)},
-				status: http.StatusBadRequest, code: "unknown_key", why: "a section at a share's scope"},
 			// A credential that is not the JSON object is refused by the
 			// check the node wires, before anything is sealed.
 			{wiredWrite: wiredWrite{route: "PATCH /api/v1/stores/{id}", path: bare, body: map[string]any{"spec": apiv1.StoreSpec{

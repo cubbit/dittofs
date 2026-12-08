@@ -192,7 +192,7 @@ it, in the part this epic owns.
   adapters' settings through the metadata store before `dfs start`, and T7.5 moves them onto the
   API. A `decision:` marker at the seeding names X3 as its end. As built, dt's fixture now
   creates its remote store and namespace through the API, and that marker is gone; T7.3's rows
-  still seed through the store (T7.5's notes).
+  create theirs through the API too (T7.5's notes).
 - **D4, `§7 CLI` runs E6's suite from a child.** A `dfsctl` child, its `HOME` and `XDG_*` directories
   empty, runs every row of E6's `clisuite` against an in-process node: the harness-only rows too,
   since the test, not the child, writes through the store and advances the clock. Each noun runs
@@ -351,7 +351,14 @@ docs/guide/metadata-store-migration.md     T7.7  deleted
   into its applied writes, its audit record checked for no credential. The store create is sent
   with no `Idempotency-Key`, as it carries its credential.
 - **Acceptance criteria:**
-  - Each row passes with `Check` wired, and no fixture or row seeds through the store any more.
+  - Each row passes with `Check` wired, and no fixture or row creates through the store what the
+    API can create. The rows that write through the store on purpose are exceptions, each with its
+    reason at the write in a `decision:` marker: R17's and R18's settings change and the
+    configuration-lag row's, each written as another node's; R9's share on a store no setting
+    configures, and the other records no route makes (a store holding no credential, an operation
+    left pending or running, a machine, a key no section declares). The remote store's rows (a
+    store credential's set and delete, the fixture's real store) moved to the plan's §6.1
+    deferral ledger, owned by the RFC 8 plan's epic 5.
 - **Tests:** the rows (catch a missed generation lost for good, R17; "applied" inferred from the
   writing node, R18; NTLM on while NT hashes remain, or the rule lost with the swept operation,
   R19; an operator shortening the audit, R20; a bound field changed under content, R21).
@@ -484,17 +491,28 @@ PR 4 can be open beside any other. A suggestion only: one pull request per subta
     (RFC 4's, RFC 13's Appendix B) are declared in `newTable` since, ahead of the RFC 8 plan's
     T21.1, read at use with the store's credential read by no secrets pass: `store
     create`, `store update`, `namespace create` and a setting's write and delete at a store's and
-    a namespace's scope are applied in `sweepApplied`. Still missing is every section at a share's
-    scope (the sweep's `gc.schedule` is RFC 9's), so a setting's write and delete there still
-    answer `400` `unknown_key` and wait; a store credential's delete waits on `400` `required`,
-    the section requiring it, and a store's first credential on the capability check. E6's refusal rows for
-    the store's and the namespace's writes are flipped to success. dt's fixture creates its
-    remote store and namespace through the API (`addNamespace`); D3's seeding through the store
-    stays in T7.3's rows and in the CLI suite's `putStore`. dt's fixture enables the NFS adapter through the
-    API; it enables no SMB adapter, so its SMB cells stay refused (`fixture.Unserved`); that is
-    the harness's work, not a row. So this subtask's acceptance criterion "no fixture or row seeds through the
-    store" is not met; it is met when a section at a share's scope lands and the rows create their stores and
-    namespaces through the API, and the issue stays open until then.
+    a namespace's scope are applied in `sweepApplied`. The node's table now declares
+    `journal_limit` at a share's scope (RFC 13 Appendix B's per-share journal limit, RFC 1 §6,
+    whose row now names the key), a size, live, no limit by default: each Bind of a share hands the
+    engine the share's limit from the published snapshot, and each pass binds again a running share
+    whose limit changed, which the engine applies to its open journal handle through the journal's
+    `Share` (RFC 1 §3), so a served share takes a new limit with no rebind. A setting's write and
+    delete at a share's scope are applied writes in `sweepApplied`, and
+    `TestWiredShareJournalLimitApplied` writes a share's limit through the API, reads it applied and
+    held by the share's journal handle, changes and deletes it, and has a limit above the largest
+    signed 64-bit count refused `invalid` and the key at the installation's scope `wrong_scope`. A
+    store credential's delete waits on `400` `required`, the section requiring it, and a store's
+    first credential on the capability check; both moved to the plan's §6.1 deferral ledger with
+    the fixture's real remote store. E6's refusal rows for the store's and the namespace's writes
+    are flipped to success. dt's fixture creates its remote store and namespace through the API
+    (`addNamespace`), and so do T7.3's and T7.5's rows (`apiStore`, `apiNamespace`, `apiShare`)
+    and the CLI suite (`apiStore`, `apiNamespace`). What stays written through the store is named
+    in the acceptance criterion, each with its `decision:`: a store with no credential
+    (`configureJSON`, the CLI's `putStore`) for the first credential's rows, R9's share, the
+    writes made as another node's, the role sweep's setting at every scope under one undeclared
+    key, and the records no route makes. dt's fixture enables the NFS adapter through the API; it
+    enables no SMB adapter, so its SMB cells stay refused (`fixture.Unserved`); that is the
+    harness's work, not a row. So this subtask's acceptance criterion holds in v1.0's terms.
   - R17, R18 and R21 run through the API over sections the test declares (`node.DeclareSections`)
     in place of the components that will declare them: a live level per share, a node's
     restart-class key, and a remote store's live and bound keys. R18's node-scoped live key is the

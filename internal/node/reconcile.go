@@ -112,6 +112,10 @@ type reconciler struct {
 	held map[entity.SecretRef]heldSecret
 	// running is the running set: each share as the engine binds it.
 	running map[entity.ShareID]entity.Share
+	// limits is the journal limit each running share was last bound with.
+	// Only the start and then the pass, one at a time, touch it, so it
+	// takes no lock.
+	limits map[entity.ShareID]int64
 	// gone is every share a removal has unbound, which a share pass that
 	// listed it before its mark neither runs nor refuses.
 	//
@@ -210,7 +214,8 @@ func newReconciler(table settings.Table, reaches map[string]reach) reconciler {
 		table: table, reaches: reaches, ranOnce: map[string]bool{},
 		wake: make(chan struct{}, 1), moved: make(chan struct{}),
 		running: map[entity.ShareID]entity.Share{}, gone: map[entity.ShareID]bool{},
-		held: map[entity.SecretRef]heldSecret{},
+		limits: map[entity.ShareID]int64{},
+		held:   map[entity.SecretRef]heldSecret{},
 	}
 }
 
@@ -307,6 +312,8 @@ func (n *Node) apply(ctx context.Context, c metadata.Counters, loop *monitor.Loo
 	}
 
 	refusals = append(refusals, limit...)
+
+	refusals = append(refusals, n.applyJournalLimits(ctx, published, wk)...)
 
 	refusals = append(refusals, n.wantAdapters(published, wk)...)
 
@@ -563,7 +570,8 @@ func (n *Node) reconcileShares(ctx context.Context) error {
 		if r.binding != nil {
 			r.binding(s)
 		}
-		err := n.engine.Bind(ctx, content.Binding(s, 0))
+		limit := journalLimit(r.snapshot.Load(), s.ID)
+		err := n.engine.Bind(ctx, content.Binding(s, limit))
 		if errors.Is(err, vfserr.ErrStale) {
 			continue
 		}
@@ -583,6 +591,7 @@ func (n *Node) reconcileShares(ctx context.Context) error {
 			r.running[s.ID] = s
 		}
 		r.mu.Unlock()
+		r.limits[s.ID] = limit
 	}
 	r.mu.Lock()
 	r.shares = r.notGone(refusals)

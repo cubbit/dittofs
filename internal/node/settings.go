@@ -1,9 +1,13 @@
 package node
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"math"
 
+	"github.com/cubbit/dittofs/internal/bytesize"
 	"github.com/cubbit/dittofs/internal/identity"
 	"github.com/cubbit/dittofs/internal/node/api/apisettings"
 	"github.com/cubbit/dittofs/internal/node/content"
@@ -11,6 +15,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/settings"
+	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
 // The adapters' sections' prefixes in the settings table, and the node's
@@ -19,6 +24,7 @@ const (
 	adaptersNFS        = "adapters.nfs"
 	adaptersSMB        = "adapters.smb"
 	connectionLimitKey = "connection_limit"
+	journalLimitKey    = "journal_limit"
 )
 
 // nfsSection is the NFS adapter's part of the settings table: the protocol's
@@ -175,6 +181,91 @@ func (n *Node) applyConnLimit(snap *settings.Snapshot, wk settingsRead) ([]refus
 	return nil, nil
 }
 
+// journalLimitSection is a share's journal_limit row of the settings table:
+// one field whose key is the section's own name, as SelfKey declares it, the
+// most record bytes the share holds in its journal, read with RFC 13's size
+// grammar ("10GiB"). Zero, the default, is no limit of the share's own, the
+// journal's maximum bounding it alone: a policy an operator sets, never a
+// measurement (RFC 13 Appendix B, RFC 1 section 6).
+//
+// decision: the key is journal_limit, a section of its own with no dot,
+// rather than one under a journal prefix: that prefix is left to the node's
+// per-journal settings (the maximum footprint, the extent limit), which a
+// share's key must not fall under, as a key belongs to the section with the
+// longest prefix. RFC 13 Appendix B's per-share journal limit row names it.
+type journalLimitSection struct {
+	Limit bytesize.ByteSize `json:"limit" class:"live"`
+}
+
+// Validate refuses a limit the journal cannot take, one above the largest
+// signed 64-bit count, printing the value and never the key (RFC 13 section
+// 6).
+func (s journalLimitSection) Validate() error {
+	if s.Limit > math.MaxInt64 {
+		return fmt.Errorf("%d bytes is above the largest limit a journal takes, %d", s.Limit.Uint64(), int64(math.MaxInt64))
+	}
+
+	return nil
+}
+
+// journalLimit is share id's journal limit in the published snapshot snap,
+// zero for none.
+//
+// decision: a share whose value was refused since the node started, which
+// the snapshot holds no value for, is bound with no limit of its own, not
+// left unbound: a refused record stops only what it configures, and an
+// unlimited share is still bounded by the journal's maximum. The walk
+// reports the refused rows. A value refused after one was applied keeps the
+// one applied, as the walk keeps it in the snapshot. Overturned if a share
+// must not serve before its limit is valid.
+func journalLimit(snap *settings.Snapshot, id entity.ShareID) int64 {
+	v, err := settings.GetAt[journalLimitSection](snap, journalLimitKey, id)
+	if err != nil {
+		return 0
+	}
+
+	return v.Limit.Int64()
+}
+
+// applyJournalLimits binds again each running share whose journal limit in
+// the published snapshot is not the one it was last bound with, which
+// replaces the limit of its journal handle; a share bound with its limit in
+// this pass's share step is left alone. A share a removal has unbound is
+// passed over; a Bind refused for any other reason names the share's
+// journal_limit rows refused, retried on the backoff, and the share keeps
+// the limit it had.
+func (n *Node) applyJournalLimits(ctx context.Context, snap *settings.Snapshot, wk settingsRead) []refusal {
+	r := &n.rec
+	r.mu.Lock()
+	running := maps.Clone(r.running)
+	r.mu.Unlock()
+
+	maps.DeleteFunc(r.limits, func(id entity.ShareID, _ int64) bool {
+		_, ok := running[id]
+		return !ok
+	})
+
+	var out []refusal
+
+	for id, s := range running {
+		limit := journalLimit(snap, id)
+		if limit == r.limits[id] {
+			continue
+		}
+
+		err := n.engine.Bind(ctx, content.Binding(s, limit))
+		switch {
+		case errors.Is(err, vfserr.ErrStale):
+		case err != nil:
+			out = append(out, wk.walk.shareRefusals(journalLimitKey, id, wk.at.Settings, err)...)
+		default:
+			r.limits[id] = limit
+		}
+	}
+
+	return out
+}
+
 // checkPortsFor is an adapter section's write check over the port rule: the
 // section CheckTx runs it with the section's effective value at the write's
 // scope, on the node serving the API (RFC 13 section 6).
@@ -215,6 +306,8 @@ func newTable(node entity.NodeID) settings.Table {
 			settings.CheckTx(checkPortsFor[smbSection](node))),
 		settings.Of(connectionLimitKey, settings.At(entity.ScopeNode),
 			connLimitSection{Limit: connectionLimit}, settings.SelfKey()),
+		settings.Of(journalLimitKey, settings.At(entity.ScopeShare),
+			journalLimitSection{}, settings.SelfKey()),
 	}, content.Sections()...)
 }
 
@@ -272,6 +365,10 @@ func rebuilt() reach {
 // connection_limit is read at use by each pass, which sets the node's
 // connection count from it (applyConnLimit).
 //
+// journal_limit is read at use by each pass, which binds again each running
+// share whose limit changed (applyJournalLimits), and by each Bind of a
+// share, which hands the engine the share's limit.
+//
 // The adapters' sections are read at use too: each pass reads them into the
 // slots' wants before it calls them (wantAdapters). A slot rebuilds its
 // adapter for a new port itself, so that restart-class key is never pending
@@ -305,6 +402,7 @@ func newReaches() map[string]reach {
 		adaptersSMB: rebuilt(),
 
 		connectionLimitKey: usedAt(),
+		journalLimitKey:    usedAt(),
 
 		"remote":        {atUse: true, unheld: true},
 		"remote.prefix": usedAt(),
