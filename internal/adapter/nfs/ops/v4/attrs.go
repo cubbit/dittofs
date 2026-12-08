@@ -709,9 +709,10 @@ func time4(t time.Time) nfsTime {
 }
 
 // quotaPrincipal is the principal the caller's quota attributes are asked
-// for: the one its proof bound, or for a claimed uid the one holding it, the
-// number's own principal when no record does, and the zero principal for a
-// caller proving and claiming nothing.
+// for: the one its proof bound, or for a claimed uid the one Find answers,
+// the number's own principal when no record holds it, and the zero principal
+// where there is none, a caller proving and claiming nothing or a uid Find
+// refuses.
 //
 // decision: a squashed caller is reported the quota of the uid it claims,
 // not of the identity the share squashes it to, since squashing is the
@@ -722,7 +723,11 @@ func (h *Handlers) quotaPrincipal(ctx context.Context, c vfs.Call) (vfs.Principa
 	case id.Proof >= vfs.ProofSecret:
 		return id.Evidence.Principal, nil
 	case id.Proof == vfs.ProofClaimed:
-		return h.VFS.Find(ctx, c, vfs.Spelling{Scheme: vfs.SchemeUID, Num: id.Claims.UID})
+		p, err := h.VFS.Find(ctx, c, vfs.Spelling{Scheme: vfs.SchemeUID, Num: id.Claims.UID})
+		if errors.Is(err, vfs.ErrUnknownPrincipal) {
+			return vfs.Principal{}, nil
+		}
+		return p, err
 	}
 	return vfs.Principal{}, nil
 }

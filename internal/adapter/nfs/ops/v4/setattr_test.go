@@ -201,9 +201,9 @@ func TestSetattrAppliedInPartAnswersWhatItSet(t *testing.T) {
 // owner schemes, the adapter parsing none of it: a string Find finds sets the
 // file's owner or group to that principal, and one Find refuses
 // ErrUnknownPrincipal is NFS4ERR_BADOWNER with no SetAttr and the file
-// unchanged. The table holds numbers in and out of canonical decimal, a name
-// with its domain in either case, and names no principal holds (RFC 21
-// section 11.5, RFC 18 section 4.5).
+// unchanged. The table holds numbers in and out of canonical decimal, held
+// and not, a name with its domain in either case, and names no principal
+// holds (RFC 21 section 11.5, RFC 18 section 4.5).
 func TestSetattrOwnerStringsAreFindsAnswer(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	admin := rn.Mem.Admin()
@@ -220,7 +220,7 @@ func TestSetattrOwnerStringsAreFindsAnswer(t *testing.T) {
 		bit   int
 		found bool // a test of the table: what Find is expected to answer
 	}{
-		{"1000", bitOwner, false},
+		{"1000", bitOwner, true}, // no record's: the number's own
 		{"1001", bitOwner, true}, // alice's uid
 		{"100", bitOwner, true},  // the administrator's
 		{"007", bitOwner, false},
@@ -233,7 +233,7 @@ func TestSetattrOwnerStringsAreFindsAnswer(t *testing.T) {
 		{"ALICE@" + domain, bitOwner, true},
 		{"carol@" + domain, bitOwner, false},
 		{"0", bitOwnerGroup, true},
-		{"100", bitOwnerGroup, false}, // the administrator's uid, no gid
+		{"100", bitOwnerGroup, true}, // the administrator's uid, no gid: the number's own
 		{"staff@" + domain, bitOwnerGroup, false},
 	} {
 		setFile(t, rn, h, vfs.Attrs{}.WithOwner(start.Owner).WithGroup(start.Group))
