@@ -40,3 +40,7 @@ func (t *Tracker) LivePlacementsOf(rec Rec) int {
 	}
 	return n
 }
+
+// Retested answers how many registered records the re-test walks have
+// visited since the tracker was built.
+func (t *Tracker) Retested() int64 { return t.retested.Load() }
