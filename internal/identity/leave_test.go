@@ -14,6 +14,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/identity/directory"
 	"github.com/cubbit/dittofs/internal/identity/netlogon"
+	"github.com/cubbit/dittofs/internal/node/step"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 )
@@ -338,4 +339,56 @@ func TestJoinTakeoverAfterLeave(t *testing.T) {
 	}
 	fx.wantJoined(t, join, "NAS", cursorVersion(t, join))
 	fx.signsIn(t, cursorVersion(t, join))
+}
+
+// RFC 18 §3.5 holds when each turn's answer is lost once and the turn runs
+// again from the cursor before it, as the runner does when it cannot commit
+// an answer: the leave still completes and reports what it did, rather than
+// failing for the credential its lost ending released.
+func TestOnlineLeaveReplaysLostAnswers(t *testing.T) {
+	for _, c := range []struct {
+		params apiv1.LeaveDomainParams
+		want   apiv1.LeaveOutcome
+	}{{online, apiv1.LeaveDisabled}, {onlineDelete, apiv1.LeaveDeleted}} {
+		t.Run(string(c.want), func(t *testing.T) {
+			fx := newRotation(t)
+			op := fx.leaveOp(t, c.params, true)
+			for range 20 {
+				fx.reconcile(t)
+				_, _ = step.Run(context.Background(), fx.s.LeaveStep, *op) // the answer the runner could not commit
+				done, err := fx.turn(t, op)
+				if err != nil {
+					t.Fatalf("the turn run again at phase %q failed: %v", fx.phase(op), err)
+				}
+				if done {
+					if r := leaveResult(t, op); r.Outcome != c.want {
+						t.Errorf("outcome %q, want %q", r.Outcome, c.want)
+					}
+					return
+				}
+			}
+			t.Fatalf("the leave never ended; at phase %q", fx.phase(op))
+		})
+	}
+}
+
+// A disabling leave whose account another administrator deleted after the
+// leave recorded its attempt reports the account unchanged, not disabled.
+func TestOnlineLeaveAccountGoneReportsUnchanged(t *testing.T) {
+	fx := newRotation(t)
+	op := fx.leaveOp(t, online, true)
+	fx.until(t, op, "account")
+	fx.runs(t, op) // records the attempt
+	dc, err := fx.d.Dial(context.Background(), fx.rec, dc1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dc.Delete(context.Background(), fx.d.Admin(), "NAS"); err != nil {
+		t.Fatal(err)
+	}
+	_ = dc.Close()
+	fx.complete(t, op)
+	if r := leaveResult(t, op); r.Outcome != apiv1.LeaveUnchanged {
+		t.Errorf("outcome %q for an account deleted by someone else, want %q", r.Outcome, apiv1.LeaveUnchanged)
+	}
 }

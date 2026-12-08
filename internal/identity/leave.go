@@ -105,8 +105,8 @@ func (s *Server) LeaveStep(ctx context.Context, op entity.Operation) (res step.S
 		return step.StepResult{}, errNotApplied
 	}
 	online := p.Mode == apiv1.JoinOnline
-	if s.deps.ControlPlane == nil || online && s.deps.DomainController == nil {
-		return step.StepResult{}, fmt.Errorf("%w: no control plane or domain controller", step.ErrStepFailed)
+	if s.deps.ControlPlane == nil || online && (s.deps.DomainController == nil || s.deps.Secrets == nil) {
+		return step.StepResult{}, fmt.Errorf("%w: no control plane, domain controller or secret provider", step.ErrStepFailed)
 	}
 	l := &leaving{s: s, st: st, c: c, op: op, p: p}
 	switch c.Phase {
@@ -283,16 +283,18 @@ func (l *leaving) pin(ctx context.Context) error {
 	return l.noAnswer(ctx, fmt.Errorf("no domain controller of %s answers: %w", rec.Realm, errors.Join(errs...)))
 }
 
-// account reads the account at the pinned controller and ends the leave once
-// it reads disabled, or absent, or absent after a delete. Otherwise the first
-// turn records the attempt, so it is durable before the controller is asked,
-// and a later one disables or deletes the account as the held administrator
-// and reads it back. A leave holding no credential fails, naming it.
+// account reads the account at the pinned controller, bound with the
+// directory record's bind credential, and ends the leave once it reads
+// disabled, or absent, or absent after a delete. Otherwise the first turn
+// records the attempt, so it is durable before the controller is asked, and a
+// later one disables or deletes the account as the held administrator and
+// reads it back. A leave that must still change the account and holds no
+// credential fails, naming it.
+//
+// The read needs no administrator, so a turn run again after its answer was
+// lost, the credential released by the ending it answered, ends the leave as
+// that turn did instead of failing it for the missing credential.
 func (l *leaving) account(ctx context.Context) (step.StepResult, error) {
-	admin, ok := l.s.heldCredential(l.op.ID)
-	if !ok {
-		return step.StepResult{}, l.fail(ctx, http.StatusConflict, "no administrator credential is held for the leave, which was resumed after a restart or on another node")
-	}
 	rec := l.st.Directory
 	if rec == nil {
 		return step.StepResult{}, l.fail(ctx, http.StatusConflict, "the installation has no directory record to reach the domain controller with")
@@ -305,14 +307,17 @@ func (l *leaving) account(ctx context.Context) (step.StepResult, error) {
 	}
 	defer func() { _ = dc.Close() }()
 	name := strings.TrimSuffix(l.c.Account, "$")
-	settled, err := l.settled(ctx, dc, admin, name)
+	settled, absent, err := l.settled(ctx, dc, name)
 	switch {
 	case err != nil:
 		return step.StepResult{}, err
-	case settled && l.c.Attempted:
-		return l.done(ctx, l.outcome())
 	case settled:
-		return l.done(ctx, apiv1.LeaveUnchanged)
+		return l.done(ctx, l.settledOutcome(absent))
+	}
+	admin, ok := l.s.heldCredential(l.op.ID)
+	switch {
+	case !ok:
+		return step.StepResult{}, l.fail(ctx, http.StatusConflict, "no administrator credential is held for the leave, which was resumed after a restart or on another node")
 	case !l.c.Attempted:
 		l.c.Attempted = true
 		return step.StepResult{More: true}, nil
@@ -323,7 +328,11 @@ func (l *leaving) account(ctx context.Context) (step.StepResult, error) {
 		err = dc.Disable(ctx, admin, name)
 	}
 	switch {
-	case err == nil, errors.Is(err, netlogon.ErrNoAccount):
+	case errors.Is(err, netlogon.ErrNoAccount):
+		// Someone else removed the account since the read: the leave did
+		// nothing to it.
+		return l.done(ctx, apiv1.LeaveUnchanged)
+	case err == nil:
 	case errors.Is(err, netlogon.ErrRejected):
 		return step.StepResult{}, l.fail(ctx, http.StatusServiceUnavailable, fmt.Sprintf("domain controller %s refused to %s %s: %v", l.c.DC, l.verb(), l.c.Account, err))
 	default:
@@ -331,28 +340,52 @@ func (l *leaving) account(ctx context.Context) (step.StepResult, error) {
 		// settles it.
 		return step.StepResult{}, l.noAnswer(ctx, err)
 	}
-	if settled, err = l.settled(ctx, dc, admin, name); err != nil {
+	if settled, absent, err = l.settled(ctx, dc, name); err != nil {
 		return step.StepResult{}, err
 	}
 	if !settled {
 		return step.StepResult{}, l.noAnswer(ctx, fmt.Errorf("domain controller %s does not yet read %s %s", l.c.DC, l.c.Account, l.outcome()))
 	}
-	return l.done(ctx, l.outcome())
+	return l.done(ctx, l.settledOutcome(absent))
 }
 
-// settled reads the account at dc as admin and reports whether the leave has
-// nothing left to do to it: absent, or disabled when the leave disables.
-func (l *leaving) settled(ctx context.Context, dc netlogon.DC, admin identity.JoinCredential, name string) (bool, error) {
-	a, err := dc.Account(ctx, admin, name)
+// settled reads the account at dc, bound with the directory record's bind
+// credential, and reports whether the leave has nothing left to do to it, and
+// whether that is because it is absent: absent, or disabled when the leave
+// disables.
+func (l *leaving) settled(ctx context.Context, dc netlogon.DC, name string) (settled, absent bool, err error) {
+	rec := l.st.Directory
+	pw, err := l.s.bindPassword(ctx, rec.BindCredential)
+	if err != nil {
+		return false, false, err
+	}
+	defer clear(pw)
+	a, err := dc.Account(ctx, identity.JoinCredential{User: rec.BindName, Password: pw}, name)
 	switch {
 	case errors.Is(err, netlogon.ErrNoAccount):
-		return true, nil
+		return true, true, nil
 	case errors.Is(err, netlogon.ErrRejected):
-		return false, l.fail(ctx, http.StatusServiceUnavailable, fmt.Sprintf("domain controller %s refused the administrator's bind to read %s: %v", l.c.DC, l.c.Account, err))
+		return false, false, l.fail(ctx, http.StatusServiceUnavailable, fmt.Sprintf("domain controller %s refused the directory's bind to read %s: %v", l.c.DC, l.c.Account, err))
 	case err != nil:
-		return false, l.noAnswer(ctx, err)
+		return false, false, l.noAnswer(ctx, err)
 	}
-	return a.Disabled && !l.p.Delete, nil
+	return a.Disabled && !l.p.Delete, false, nil
+}
+
+// settledOutcome is what the leave did to an account it reads settled,
+// absent or not: unchanged unless the leave sent its change, and unchanged
+// for an absent account a disabling leave never deletes.
+//
+// decision: a deleting leave that sent its delete and reads the account
+// absent reports it deleted, though another administrator may have deleted it
+// first, since the controller's answer does not say who did. Overturned if the
+// result must tell the two apart; the delete's own answer then has to be
+// recorded before the read.
+func (l *leaving) settledOutcome(absent bool) apiv1.LeaveOutcome {
+	if !l.c.Attempted || absent && !l.p.Delete {
+		return apiv1.LeaveUnchanged
+	}
+	return l.outcome()
 }
 
 // outcome is what the leave does to the account.
