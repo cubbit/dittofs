@@ -390,7 +390,7 @@ func TestCreatesOwnAnIDNoRecordHolds(t *testing.T) {
 	} {
 		name := []byte(c.name)
 		proc, args := c.args(diropargs3{Dir: nfsFH3{Data: root}, Name: name}, sattr3{UID: &setUint32{Value: unheld}, GID: &setUint32{Value: unheld}})
-		if got := g.call(t, proc, args, adaptertest.Expect{NamesPrincipal: true}); !bytes.Equal(got[:4], words(0)) {
+		if got := g.call(t, proc, args, creating); !bytes.Equal(got[:4], words(0)) {
 			t.Errorf("%s naming uid and gid %d no record holds answered %x, want NFS3_OK", c.name, unheld, got)
 			continue
 		}
