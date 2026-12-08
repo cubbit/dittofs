@@ -127,7 +127,35 @@ func backSession(
 		reg.EndClient(sess.Client)
 	})
 
+	reclaimComplete(t, c, sess, uid)
+
 	return sess
+}
+
+// reclaimComplete4 is a global RECLAIM_COMPLETE, rca_one_fs false, which
+// completes every file system's reclamation (RFC 8881 sections 18.51.1 and
+// 18.51.3).
+var reclaimComplete4 = words(opReclaimComplete, 0)
+
+// reclaimComplete sends sess's global RECLAIM_COMPLETE over c at the session's
+// first sequence ID, as a real client does once its session exists: until it
+// is sent, every non-reclaim OPEN and LOCK is NFS4ERR_GRACE (RFC 8881 section
+// 18.51.3). The session's next SEQUENCE is 2 afterwards.
+func reclaimComplete(t *testing.T, c *nfsclient.Client, sess *protocol.Session, uid uint32) {
+	t.Helper()
+
+	args := append(sequence4(sess.ID, 1), reclaimComplete4...)
+	rep, err := c.Do(within(t), nfsclient.Call{
+		Prog: progNFS, Vers: 4, Proc: procCompound, Cred: nfsclient.AuthSys(uid, uid),
+		Args: append(words(0, 1, 2), args...),
+	})
+	if err != nil {
+		t.Fatalf("RECLAIM_COMPLETE: %v", err)
+	}
+
+	if status, results := compoundStatus(t, rep); (status != nfs4OK && status != wire.NFS4ErrCompleteAlready) || results != 2 {
+		t.Fatalf("RECLAIM_COMPLETE answered %d with %d results, want NFS4_OK with 2", status, results)
+	}
 }
 
 // A session's end releases the hold its back channel kept on its connection,
@@ -482,7 +510,7 @@ func node(
 
 	return reg, addr, c, &peer{
 		sess: backSession(t, c, reg, plainUID, slots, flavourNone, nil),
-		seq:  1,
+		seq:  2,
 	}
 }
 
@@ -516,7 +544,7 @@ func TestBackChannelCallIsKnfsdsCall(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, reg, addr := backNode(t, nil, 0)
 			c := client(t, addr)
-			p := &peer{sess: backSession(t, c, reg, uid, 2, tc.flavour, tc.cred), seq: 1}
+			p := &peer{sess: backSession(t, c, reg, uid, 2, tc.flavour, tc.cred), seq: 2}
 
 			p.mustSend(t)
 
@@ -546,7 +574,7 @@ func TestBackChannelCallIsKnfsdsCall(t *testing.T) {
 func TestBackChannelCallTakesBackchannelCtlsCredential(t *testing.T) {
 	_, reg, addr := backNode(t, nil, 0)
 	c := client(t, addr)
-	p := &peer{sess: backSession(t, c, reg, 1000, 2, flavourSys, sysCred(t, 1000, 1000)), seq: 1}
+	p := &peer{sess: backSession(t, c, reg, 1000, 2, flavourSys, sysCred(t, 1000, 1000)), seq: 2}
 
 	ctl := words(0, 0, 2000, 3000, 0) // stamp, empty machine name, uid, gid, no gids
 	args := append(words(cbProgram, 1, flavourSys), ctl...)
@@ -793,7 +821,7 @@ func TestBackChannelCallsHoldNoGoroutine(t *testing.T) {
 func TestBackChannelHoldsItsConnectionOpenWhenIdle(t *testing.T) {
 	faults, reg, addr := backNode(t, nil, time.Second)
 	a := client(t, addr)
-	p := &peer{sess: backSession(t, a, reg, plainUID, 1, flavourNone, nil), seq: 1}
+	p := &peer{sess: backSession(t, a, reg, plainUID, 1, flavourNone, nil), seq: 2}
 
 	b := client(t, addr)
 
@@ -1184,7 +1212,7 @@ func deadlineNode(t *testing.T) (*gssClock, netip.AddrPort, *nfsclient.Client, *
 	_, reg, addr := backNode(t, clk, 0)
 	a := client(t, addr)
 
-	return clk, addr, a, &peer{sess: backSession(t, a, reg, plainUID, 1, flavourNone, nil), seq: 1}
+	return clk, addr, a, &peer{sess: backSession(t, a, reg, plainUID, 1, flavourNone, nil), seq: 2}
 }
 
 // A held call past its callback deadline is dropped, its slot retired, and

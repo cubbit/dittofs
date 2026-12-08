@@ -1082,3 +1082,25 @@ func TestOpenCodecReadsCaptures(t *testing.T) {
 		t.Errorf("the file opened: size %d, want 0", f.Size)
 	}
 }
+
+// A non-reclaim OPEN from a sessioned client that has not sent its global
+// RECLAIM_COMPLETE is NFS4ERR_GRACE, and the same OPEN after it succeeds
+// (RFC 8881 section 18.51.3).
+func TestAnOpenBeforeReclaimCompleteIsGrace(t *testing.T) {
+	s := newSeqNode(t, 1, false)
+	newFile(t, s.rn, "f", regularFile)
+
+	b := s.bound(t, s.sess)
+	open := func(x adaptertest.Expect) []byte {
+		r := s.named(s.call, b, s.sess)
+		r.State.(*protocol.State).Cur.FH = s.rn.Mem.Store.Root
+
+		return s.member(t, codeOpen, r, openArgsOf(0, accessRead, denyNone, 0, "oo", byName("f")), x)
+	}
+
+	wantStatus(t, open(refuse), statusGrace)
+
+	s.member(t, opReclaimComplete, s.named(s.call, b, s.sess), words(0), reclaims)
+
+	wantStatus(t, open(openDue), statusOK)
+}

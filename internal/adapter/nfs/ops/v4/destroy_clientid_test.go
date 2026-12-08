@@ -3,6 +3,9 @@ package v4
 import (
 	"testing"
 
+	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
+	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsharness"
+	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -118,4 +121,32 @@ func TestDestroyClientIDPassesOnTheServicesBusy(t *testing.T) {
 		destroys,
 	)
 	wantStatus(t, got, statusClientBusy)
+}
+
+// A client that has sent EXCHANGE_ID but no CREATE_SESSION is held only as the
+// node's proposal and holds nothing: DESTROY_CLIENTID drops it, NFS4_OK, and a
+// second destroy finds neither record nor proposal, NFS4ERR_STALE_CLIENTID
+// (RFC 8881 section 18.50.3).
+func TestDestroyClientIDOfAnUnconfirmedClient(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	n := newNode(t, rn, 7)
+	cl, _ := n.propose(t, plain(rn), "c1")
+
+	lone := func() *core.Request {
+		r := request(plain(rn), new(protocol.Bound))
+		r.Level = core.NeedsNegotiated
+		r.State.(*protocol.State).Sole = true
+
+		return r
+	}
+
+	got := nfsharness.Member(t, rn, n.members, opDestroyClientID, lone(), clientArg(cl), refuse)
+	wantStatus(t, got, statusOK)
+
+	if _, ok := n.sessions.Confirm(cl); ok {
+		t.Error("the proposal is held after DESTROY_CLIENTID, want it dropped")
+	}
+
+	got = nfsharness.Member(t, rn, n.members, opDestroyClientID, lone(), clientArg(cl), refuse)
+	wantStatus(t, got, statusStaleClient)
 }

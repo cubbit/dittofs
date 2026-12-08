@@ -10,7 +10,6 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
-	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
 // The numbers the ACL loopback rows send: the group the ACL attributes row
@@ -34,13 +33,12 @@ type aclLoop struct {
 	alice  vfs.Call
 	uid    uint32
 	domain string
+	sess   *loopSession
 }
 
 func newACLLoop(t *testing.T) *aclLoop {
 	t.Helper()
-	b := adaptertest.Budgets()
-	adaptertest.CheckLeaks(t, b)
-	n := serveLoop(t, b, memory.New(t), Table)
+	n := budgetNode(t)
 	alice := adaptertest.OtherUser(t, n.mem)
 	n.mem.Grant(t, n.mem.Store.Share.ID, alice.Identity.Evidence.Principal)
 	uid, err := n.mem.Spell(t.Context(), alice.Identity.Evidence.Principal, vfs.SchemeUID)
@@ -52,13 +50,25 @@ func newACLLoop(t *testing.T) *aclLoop {
 		t.Fatalf("Spell of the administrator's owner string: %v", err)
 	}
 	_, domain, _ := strings.Cut(sp.Text, "@")
-	return &aclLoop{loopNode: n, cl: n.dial(t), alice: alice, uid: uid.Num, domain: domain}
+	return &aclLoop{
+		loopNode: n.loopNode,
+		cl:       n.dial(t),
+		alice:    alice,
+		uid:      uid.Num,
+		domain:   domain,
+		sess:     &loopSession{id: n.session(t, fore(1<<20, 4<<10, 8))},
+	}
 }
 
 // compound is a COMPOUND at minor sent as alice on h, its PUTFH first, under
-// AUTH_SYS claiming her uid as its gid too, which no group holds.
+// AUTH_SYS claiming her uid as its gid too, which no group holds. From NFSv4.1
+// a SEQUENCE opens it, since an operation outside a session is refused.
 func (l *aclLoop) compound(t *testing.T, minor uint32, h vfs.Handle) *loopCompound {
-	return newLoopCompound(t, minor).as(l.uid, l.uid).op(codePutFH, &putfhArgs{Object: h})
+	c := newLoopCompound(t, minor)
+	if minor >= from41.First {
+		c.sessioned(l.sess)
+	}
+	return c.as(l.uid, l.uid).op(codePutFH, &putfhArgs{Object: h})
 }
 
 // setattr is alice's SETATTR of a on h at minor: its result.

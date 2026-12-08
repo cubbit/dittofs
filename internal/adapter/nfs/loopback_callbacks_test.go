@@ -129,7 +129,7 @@ func (n *callbackNode) peer(t *testing.T, slots uint32) (*nfsclient.Client, *pee
 	c := client(t, n.addr)
 	p := &peer{
 		sess: backSession(t, c, n.reg, plainUID, slots, flavourNone, nil),
-		seq:  1,
+		seq:  2,
 	}
 
 	return c, p, n.last(t)
@@ -416,6 +416,8 @@ func (n *callbackNode) session(
 	if of == nil {
 		n.held = append(n.held, sess.Client)
 	}
+
+	reclaimComplete(t, c, sess, plainUID)
 
 	return sess
 }
