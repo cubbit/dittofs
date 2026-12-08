@@ -1107,6 +1107,7 @@ suites:
         cmd: test/carver/bench.sh {test} {out}
         tests: [corpus]
         tier: manual
+        needs: []
         timeout: { test: 15m, cell: 20m }
   # RFC 2 §10.3's fault sweep at full size, nightly: TestFaultSweep with -carver.sweep-full fails
   # the reader at every byte offset of its stretch, where the raced unit runs sample a few hundred.

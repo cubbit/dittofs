@@ -109,6 +109,22 @@ func TestK4Count(t *testing.T) {
 			},
 			far: 0, editNear: 1, runNear: 2, resets: 2, chains: 1, want: 3, misses: 1,
 		},
+		{
+			// The second chain's run-end chunk is excused, but it does not
+			// lend its excuse to the first chain's second one.
+			name: "a second chain does not lend its excuse to the first",
+			edited: []carver.Chunk{
+				k4Chunk(0, 4999, 'a'),
+				k4Chunk(4999, k4Max, 'Z'),
+				k4Chunk(5099, k4Max, 'Z'),
+				k4Chunk(5199, 30, 'r'),
+				k4Chunk(5229, 22, 's'),
+				k4Chunk(5251, 300, 'C'),
+				k4Chunk(5551, k4Max, 'Z'),
+				k4Chunk(5651, 300, 'C'),
+			},
+			far: 0, editNear: 1, runNear: 2, resets: 3, chains: 2, want: 5, misses: 1,
+		},
 	}
 
 	for _, tc := range cases {

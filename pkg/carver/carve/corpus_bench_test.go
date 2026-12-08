@@ -24,6 +24,13 @@ const (
 	editByte     = 0x5A
 )
 
+// RFC 2 §10.5's K4 window, in Max lengths past the edit or an anchor, and K5's
+// largest share of chunks cut at Max on an entry with no repetitive regions.
+const (
+	k4Window       = 2
+	k5MaxAtMaxFrac = 0.01
+)
+
 // BenchmarkCorpus is RFC 2 §9.1's K4 and K5 over the pinned corpus, at every
 // profile, under the unkeyed table: BenchmarkCorpus/<kind>/<name>/<Target>.
 // It is not timed. Each figure is a function of the pinned bytes and the
@@ -82,6 +89,12 @@ func BenchmarkCorpus(b *testing.B) {
 // corpusRun cuts f's first n bytes, then the same with the edit, reports the
 // figures BenchmarkCorpus names and fails a missed K4 or K5 target.
 func corpusRun(b *testing.B, s carver.Settings, repetitive bool, f *os.File, n int64) {
+	// k4Count reads an edited end e as the original's e-1, which holds only
+	// when every chunk ends past the edit.
+	if s.Min() <= editAt {
+		b.Fatalf("Min %d is not past the edit at %d, which K4's count assumes", s.Min(), editAt)
+	}
+
 	buf := make([]byte, 2*s.Max())
 	t, maxLen := s.Target(), s.Max()
 
@@ -152,8 +165,8 @@ func corpusRun(b *testing.B, s carver.Settings, repetitive bool, f *os.File, n i
 
 	missed := k.misses()
 
-	if !repetitive && atMaxFrac > 0.01 {
-		missed = append(missed, fmt.Sprintf("at-max-frac %.4f on an entry with no repetitive regions, want at most 0.01 (RFC 2 §10.5 K5)", atMaxFrac))
+	if !repetitive && atMaxFrac > k5MaxAtMaxFrac {
+		missed = append(missed, fmt.Sprintf("at-max-frac %.4f on an entry with no repetitive regions, want at most %g (RFC 2 §10.5 K5)", atMaxFrac, k5MaxAtMaxFrac))
 	}
 
 	// go test prints no result line for a failed sub-benchmark, so its
@@ -182,8 +195,9 @@ func corpusRun(b *testing.B, s carver.Settings, repetitive bool, f *os.File, n i
 // chunks still match, and the one chunk that ends the run is cut again, past
 // the run. A Max chunk the original lacks never moves the anchor, so a chain
 // of shifted cuts cannot excuse itself. Each run of consecutive moves is a
-// chain, and each chain excuses at most the one chunk that ends its run, so
-// K4 holds run-near at no more than the chains.
+// chain, and each chain excuses at most the one chunk that ends its run: K4
+// fails a chain followed by more than one run-near chunk, whatever the other
+// chains excuse.
 type k4Count struct {
 	hashes map[[32]byte]bool // the original's chunk hashes
 	ends   map[int64]bool    // the original's chunk ends
@@ -191,6 +205,7 @@ type k4Count struct {
 	anchor int64
 
 	edited, shared, editNear, runNear, far, resets, chains int
+	chainRunNear, overRun                                  int  // run-near since the chain began; those past its one
 	moved                                                  bool // the last chunk moved the anchor
 }
 
@@ -201,8 +216,8 @@ func (k *k4Count) misses() []string {
 		missed = append(missed, fmt.Sprintf("far-unshared %d: unshared chunks more than 2 × Max past the anchor, want 0 (RFC 2 §10.5 K4)", k.far))
 	}
 
-	if k.runNear > k.chains {
-		missed = append(missed, fmt.Sprintf("run-near %d: unshared chunks past the edit's window excused by an anchor, want at most anchor-chains, %d (RFC 2 §10.5 K4)", k.runNear, k.chains))
+	if k.overRun > 0 {
+		missed = append(missed, fmt.Sprintf("run-near %d over %d anchor-chains: %d unshared chunks past a chain's one run-end chunk, want 0 (RFC 2 §10.5 K4)", k.runNear, k.chains, k.overRun))
 	}
 
 	return missed
@@ -215,10 +230,13 @@ func (k *k4Count) add(c carver.Chunk) {
 	switch {
 	case isShared:
 		k.shared++
-	case c.Offset-editAt <= 2*int64(k.max):
+	case c.Offset-editAt <= k4Window*int64(k.max):
 		k.editNear++
-	case c.Offset-k.anchor <= 2*int64(k.max):
+	case c.Offset-k.anchor <= k4Window*int64(k.max):
 		k.runNear++
+		if k.chainRunNear++; k.chainRunNear > 1 {
+			k.overRun++
+		}
 	default:
 		k.far++
 	}
@@ -233,6 +251,7 @@ func (k *k4Count) add(c carver.Chunk) {
 		k.resets++
 		if !k.moved {
 			k.chains++
+			k.chainRunNear = 0
 		}
 	}
 	k.moved = move
