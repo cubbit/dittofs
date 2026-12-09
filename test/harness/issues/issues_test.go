@@ -485,8 +485,9 @@ func TestFlakyIssuesOpenedByHand(t *testing.T) {
 // field finding it, nor does a . that ends the field, and a second test the
 // title names in its prose gets an issue of its own. A field that names no
 // test, left at the form's TestName or set to unknown, in any case and with
-// a . or marks around it, counts as none, so the title finds the issue. A line in a fenced log is no field: a body whose only
-// Rate line is in its log gets the field first, and leaves the log as it is.
+// a . or marks around it, counts as none, so the title finds the issue. A line
+// in a fenced log is no field: a body whose only Rate line is in its log gets
+// the field first, and leaves the log as it is.
 func TestFlakyIssuesOpenedByHandWithATestField(t *testing.T) {
 	g, c := newTracker(t)
 	log := "It reads too slowly:\n\n```\nRate: 120 MB/s\nwant: 150 MB/s\n```\n"
@@ -531,6 +532,19 @@ func TestFlakyIssuesOpenedByHandWithATestField(t *testing.T) {
 	}
 	if len(g.issues) != 10 || g.issues[9].Title != "flaky: READ3: short read" {
 		t.Errorf("%d issues, the last %q, want READ3's alone opened", len(g.issues), g.issues[len(g.issues)-1].Title)
+	}
+}
+
+// A Test field whose name ends in _ names that test, though without the _ it
+// would be the form's TestName: the issue is found by its field, with a title
+// that names no test, and no second one opens.
+func TestFlakyIssueFieldNameEndingInUnderscore(t *testing.T) {
+	g, c := newTracker(t)
+	g.add("flaky: a cache entry is dropped", "open")
+	g.issues[0].labels, g.issues[0].Body = flakyLabels, "Test: TestName_\n"
+	postAs(t, c, "7", run("20261022T100000Z-wwwwwww1", "merge", report.Cell{Name: "unit", Result: report.Passed, Tests: []report.Test{flaky("TestName_", "")}}))
+	if len(g.issues) != 1 || !strings.Contains(g.issues[0].Body, "Rate: 1 develop run since 2026-10-22") {
+		t.Errorf("%d issues, the first's body %q, want TestName_'s flake on the one issue", len(g.issues), g.issues[0].Body)
 	}
 }
 

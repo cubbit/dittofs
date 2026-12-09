@@ -616,7 +616,8 @@ func naming(issues []issue, names []string) (open issue, closed int) {
 // testField is the value of body's Test field, "" when it has none or the
 // field names no test: its first word, without the marks around it, as in
 // `unknown` or unknown., is unknown, which the flaky test's issue form allows,
-// or the form's own TestName, left in place.
+// or the form's own TestName, left in place. A _ is a name's own, so it stays,
+// and TestName_ names a test.
 //
 // decision: a field whose first word is TestName names no test, though a test
 // could have that name: none has, and its issue would still be found by its
@@ -625,7 +626,7 @@ func testField(body string) string {
 	_, line := field(body, "Test")
 	value := strings.TrimSpace(strings.TrimPrefix(line, "Test: "))
 	first, _, _ := strings.Cut(value, " ")
-	first = strings.TrimFunc(first, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+	first = strings.TrimFunc(first, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' })
 	if first == "TestName" || strings.EqualFold(first, "unknown") {
 		return ""
 	}
