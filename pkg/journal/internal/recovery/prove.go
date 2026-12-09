@@ -494,6 +494,15 @@ func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID
 	heldEnd := heldBelow
 	torn, tornAt := false, int64(0)
 	syncedCorrupt := false // a first-read failure a mark proved synced
+	// A take whose header slot is still zeros, with nothing proving a sync of
+	// it, holds no record a Sync acknowledged: its header is written before
+	// its first sync, and after the seal of the segment it names. Its
+	// records may still have reached the device ahead of the predecessor's
+	// last ones, a later piece of a split write without the piece before it,
+	// so every one is torn, never read: what a split write keeps stays a
+	// prefix of its pieces.
+	headerless := slices.Contains(st.Attached.ZeroHeader, sc.ID) &&
+		sc.SyncedThrough < format.SegmentHeaderSize && !sc.Sealed && through == 0
 	// unreadCands holds the records whose first read failed: each is held as
 	// unread and never torn, refused or re-appended from nothing, and the
 	// flow re-reads it on the device after the segment's sync below.
@@ -513,7 +522,12 @@ func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID
 		selfHeld      = make(map[int64]bool, len(cands))
 	)
 	for _, h := range cands {
-		rec, ok, err := tailFirst(rd, expect, sc.ID, name, h.Offset)
+		var rec tailRecord
+		var ok bool
+		var err error
+		if !headerless {
+			rec, ok, err = tailFirst(rd, expect, sc.ID, name, h.Offset)
+		}
 		if err == nil {
 			// The first read answered the record — verified or torn — so any
 			// hold an earlier phase left on it is settled and released.

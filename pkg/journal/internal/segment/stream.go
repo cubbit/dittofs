@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -381,6 +382,13 @@ type Stream struct {
 	// sealState names where the stream's seal stands. The zero value is
 	// sealOpen: the stream is appending.
 	sealState sealState
+	// behind is the segment the stream rolled away from whose seal still
+	// runs off the writer (sealBehind), nil once none does. The slot is one:
+	// a roll that would leave a second segment sealing waits it out first.
+	// While it is set no sync of the active segment starts — Sync, a seal
+	// and a roll's own seal all wait for it — so a sync of the successor
+	// proves its predecessor's seal durable.
+	behind *sealJob
 	// endedLeft holds the segments the stream rolled away from while a
 	// failure had ended them: none of their records is known durable.
 	//
@@ -450,6 +458,30 @@ type Stream struct {
 	// the top of its loop with it, so no spare is taken and nothing is reserved; the
 	// failure it wraps is the one that stopped the stream.
 	stopped error
+}
+
+// sealJob is a seal the drain has readied: the segment, the write reference
+// the seal drives, the marker and the sorted catalog, and what the segment's
+// end would need if the seal fails once the stream has moved past it.
+type sealJob struct {
+	id      core.SegmentID
+	ref     Ref
+	marker  int64
+	entries []format.CatalogEntry
+	early   bool
+	// synced is the segment's synced-through at the drain, the value its end
+	// event carries.
+	synced int64
+	// leftFailed and syncedOnce are the segment's second-refusal pair at the
+	// drain (RFC 1 §5.4), which the successor's install resets on the
+	// stream.
+	leftFailed, syncedOnce bool
+	// header is the successor's header naming this segment, written into
+	// succRef, the successor the roll installed, only once this seal is
+	// durable: a header naming a segment never reaches the disk before that
+	// segment's seal does.
+	header  []byte
+	succRef Ref
 }
 
 // sealState is where a stream's seal stands: open, closing, closed for good,
@@ -1318,11 +1350,16 @@ func (s *Stream) roll(hasPayload bool, r Roll, opening bool) (err error) {
 	// rollWaitHook, so the seal's tail runs only once the roll is on the
 	// drain; a seal this read still finds is a seal still mid-flight, and
 	// this wait keeps the predecessor off a footer still being written.
+	// The roll also waits out a seal still running behind the stream: at
+	// most one segment seals off the writer, so a roll that would leave a
+	// second one waits for the first, and every header naming the segment
+	// it leaves is written past that wait. A seal that failed behind ends
+	// the segment this roll leaves, which the state read after it shows.
 	s.appendMu.Lock()
 	old := s.id
 	state := s.sealState
-	for state == sealSealing {
-		if s.rollWaitHook != nil {
+	for state == sealSealing || s.behind != nil {
+		if state == sealSealing && s.rollWaitHook != nil {
 			s.rollWaitHook()
 		}
 		s.drained.Wait()
@@ -1338,6 +1375,10 @@ func (s *Stream) roll(hasPayload bool, r Roll, opening bool) (err error) {
 	s.appendMu.Unlock()
 
 	var pred core.SegmentID
+	// job is the seal of the segment the roll leaves when the roll drained
+	// it itself: the seal then runs behind the stream once the successor is
+	// installed, or in place on every path that unwinds the successor.
+	var job *sealJob
 	// leftEnded says the roll is leaving a segment the stream ended (or its
 	// own seal just did), the one fact both the successor-header stop below
 	// and the install's leftFailed need: every ordinary roll leaves a sealed
@@ -1355,8 +1396,23 @@ func (s *Stream) roll(hasPayload bool, r Roll, opening bool) (err error) {
 		// has already made the segment durable; the successor names it.
 		pred = old
 	case state == sealOpen:
-		_, serr := s.Seal(false)
-		// The seal the roll ran may have refused for a seal someone else
+		// decision: the roll drains the segment it leaves and takes and
+		// installs the successor before the seal writes anything; the
+		// seal's two syncs, and then the successor's header naming the
+		// segment, run behind the stream (sealBehind), and no sync of the
+		// successor starts before them. RFC 28 §2.2's "MUST be durable
+		// before a successor naming the segment is taken" and RFC 1 §5.2's
+		// "the stream makes a segment durable when it rolls" are read as:
+		// no sync of the successor starts before the seal is durable, and
+		// a failed seal ends the successor with it.
+		s.appendMu.Lock()
+		j, drained, _, serr := s.sealDrainLocked(false)
+		if drained {
+			job, pred = &j, old
+			oldRef = Ref{} // the job's own, released by whichever seal finishes it
+			break
+		}
+		// The drain may have refused for a seal someone else
 		// was already running — the racing state, which settles on the
 		// drain's cond — so the predecessor is read only once no seal is in
 		// flight, never under one: a successor taken while a seal still
@@ -1418,12 +1474,22 @@ func (s *Stream) roll(hasPayload bool, r Roll, opening bool) (err error) {
 		s.appendMu.Unlock()
 	}
 
+	// unwind ends the taken spare on a path that leaves the stream on the
+	// segment it stood on: a seal the roll drained is finished there in
+	// place first, so that segment is sealed — or ended by its own seal's
+	// failure, which its own event reports — exactly as if no roll had come.
+	unwind := func(ref Ref, err error) error {
+		if job != nil {
+			_, _ = s.sealWrite(*job)
+		}
+		return s.endTaken(id, ref, err)
+	}
 	// The new segment, opened and named: the header is written once, at
 	// offset 0, and a failure past the take ends the taken segment in the
 	// ledger and releases the ref, leaving the stream on its old segment.
 	ref, err := s.cache.Acquire(id)
 	if err != nil {
-		return s.endTaken(id, Ref{}, err)
+		return unwind(Ref{}, err)
 	}
 	// The set learns whose segment this is outside the append lock: its own
 	// lock ranks above that one's, so it is never taken under it.
@@ -1434,7 +1500,11 @@ func (s *Stream) roll(hasPayload bool, r Roll, opening bool) (err error) {
 		Predecessor: pred,
 		Stream:      s.no,
 	})
-	if _, err := ref.WriteAt(buf, 0); err != nil {
+	// A seal the roll drained writes the header itself once it is durable
+	// (sealBehind); the successor takes its records before that.
+	if job != nil {
+		job.header, job.succRef = buf, ref
+	} else if _, err := ref.WriteAt(buf, 0); err != nil {
 		// decision: a failed successor header write stops the stream when
 		// the segment the stream stays on is ended — the refusal it just
 		// met leaving it is the second in a row, and the next append would
@@ -1455,7 +1525,7 @@ func (s *Stream) roll(hasPayload bool, r Roll, opening bool) (err error) {
 			s.stopLocked(err)
 		}
 		s.appendMu.Unlock()
-		return s.endTaken(id, ref, err)
+		return unwind(ref, err)
 	}
 
 	// Install under the lock. A close that raced the roll unwinds the taken
@@ -1465,7 +1535,7 @@ func (s *Stream) roll(hasPayload bool, r Roll, opening bool) (err error) {
 	s.appendMu.Lock()
 	if s.closed {
 		s.appendMu.Unlock()
-		return s.endTaken(id, ref, ErrStreamClosed)
+		return unwind(ref, ErrStreamClosed)
 	}
 	// decision: the wait below runs only when leaving a segment the stream
 	// ended, for a seal to a sealed segment has already drained every
@@ -1492,9 +1562,10 @@ func (s *Stream) roll(hasPayload bool, r Roll, opening bool) (err error) {
 	// ended segment's late completions also carries a close racing them.
 	if s.closed {
 		s.appendMu.Unlock()
-		return s.endTaken(id, ref, ErrStreamClosed)
+		return unwind(ref, ErrStreamClosed)
 	}
 	s.id, s.ref = id, ref
+	s.behind = job
 	s.opened = s.opened || class == Content
 	s.next = format.SegmentHeaderSize
 	s.count = 0
@@ -1561,6 +1632,9 @@ func (s *Stream) roll(hasPayload bool, r Roll, opening bool) (err error) {
 	s.hinted = format.SegmentHeaderSize
 	s.hintAheadLocked()
 	s.appendMu.Unlock()
+	if job != nil {
+		go s.sealBehind(job)
+	}
 
 	// The old ref is released only outside the lock, and never before a
 	// sync covered its writes: a sealed segment's were covered by its
@@ -1799,8 +1873,16 @@ func (s *Stream) SyncSegment() (id core.SegmentID, issued bool, err error) {
 	// could claim its bytes durable. sealOpen alone keeps the ordinary
 	// path, and a state past the wait is always one of the three the
 	// switch answers — the seal never returns the stream to sealOpen.
-	for s.sealState == sealSealing {
+	// A seal running behind the stream is waited out too: no sync of the
+	// successor starts before its predecessor's seal is durable and the
+	// header naming it written (behind), so a synced successor always
+	// carries that header. The close is read again past the wait.
+	for s.sealState == sealSealing || s.behind != nil {
 		s.drained.Wait()
+	}
+	if s.closed {
+		s.appendMu.Unlock()
+		return 0, false, ErrStreamClosed
 	}
 	switch s.sealState {
 	case sealSealed:
@@ -1880,6 +1962,15 @@ func (s *Stream) SyncAt(loc Location) error {
 		s.appendMu.Unlock()
 		return ErrStreamClosed
 	}
+	// A segment whose seal still runs behind the stream is durable only once
+	// that seal is: the wait ends with it sealed, or ended and named below.
+	for s.behind != nil && s.behind.id == loc.Segment && !s.closed {
+		s.drained.Wait()
+	}
+	if s.closed {
+		s.appendMu.Unlock()
+		return ErrStreamClosed
+	}
 	if _, ended := s.endedLeft[loc.Segment]; ended {
 		s.appendMu.Unlock()
 		return ErrSegmentEnded
@@ -1925,6 +2016,7 @@ func (s *Stream) SyncAt(loc Location) error {
 // one takes no seal (R32, R33).
 func (s *Stream) Seal(early bool) (SealResult, error) {
 	s.appendMu.Lock()
+	s.awaitBehindLocked() // a seal's first step is a sync of the segment
 	return s.sealLocked(early)
 }
 
@@ -1940,6 +2032,7 @@ var ErrNotOpenSegment = errors.New("segment: the segment is not the stream's ope
 // refused with ErrNotOpenSegment.
 func (s *Stream) SealOpen(id core.SegmentID, early bool) (SealResult, error) {
 	s.appendMu.Lock()
+	s.awaitBehindLocked() // a seal's first step is a sync; the check reads the stream past it
 	if s.closed || s.id != id || s.sealState != sealOpen {
 		s.appendMu.Unlock()
 		return SealResult{}, ErrNotOpenSegment
@@ -1953,21 +2046,35 @@ func (s *Stream) SealOpen(id core.SegmentID, early bool) (SealResult, error) {
 // can run the whole seal without releasing it between deciding and acting.
 // Behaviour, error values and comments are Seal's own.
 func (s *Stream) sealLocked(early bool) (SealResult, error) {
+	job, ok, res, err := s.sealDrainLocked(early)
+	if !ok {
+		return res, err
+	}
+	return s.sealWrite(job)
+}
+
+// sealDrainLocked is the seal's first half: it closes the active segment to
+// reservations, drains it and reads the seal's facts, entering with appendMu
+// held and releasing it on every path. ok is false when it answered without a
+// seal to write — res and err are then the seal's whole answer — and true
+// when job is ready for sealWrite or sealBehind, which owe the in-flight
+// count it took.
+func (s *Stream) sealDrainLocked(early bool) (job sealJob, ok bool, res SealResult, err error) {
 	if s.closed {
 		s.appendMu.Unlock()
-		return SealResult{}, ErrStreamClosed
+		return sealJob{}, false, SealResult{}, ErrStreamClosed
 	}
 	if s.id == 0 {
 		s.appendMu.Unlock()
-		return SealResult{}, ErrNoSegment
+		return sealJob{}, false, SealResult{}, ErrNoSegment
 	}
 	switch s.sealState {
 	case sealSealing, sealSealed:
 		s.appendMu.Unlock()
-		return SealResult{}, fmt.Errorf("%w: the stream's seal already ran", ErrWrongState)
+		return sealJob{}, false, SealResult{}, fmt.Errorf("%w: the stream's seal already ran", ErrWrongState)
 	case sealEnded:
 		s.appendMu.Unlock()
-		return SealResult{}, ErrSegmentEnded
+		return sealJob{}, false, SealResult{}, ErrSegmentEnded
 	case sealOpen:
 		// The one state a seal closes; the count below takes it.
 	}
@@ -1981,7 +2088,6 @@ func (s *Stream) sealLocked(early bool) (SealResult, error) {
 	// close does after it, the seal is Close's in-flight operation and the
 	// pair's release is Close's own wait.
 	s.inflight.Add(1)
-	defer s.inflight.Done()
 	sealedID, sealedRef := s.id, s.ref
 	s.sealState = sealSealing
 	s.openSeg.Store(0)
@@ -2027,12 +2133,14 @@ func (s *Stream) sealLocked(early bool) (SealResult, error) {
 			if notify {
 				go s.notifyEnd()
 			}
-			return SealResult{}, errors.Join(ErrSegmentEnded, err)
+			s.inflight.Done()
+			return sealJob{}, false, SealResult{}, errors.Join(ErrSegmentEnded, err)
 		}
 		if notify {
 			go s.notifyEnd()
 		}
-		return SealResult{}, reason
+		s.inflight.Done()
+		return sealJob{}, false, SealResult{}, reason
 	}
 
 	// A Close may have run while the seal parked on the drain's cond: it
@@ -2054,28 +2162,39 @@ func (s *Stream) sealLocked(early bool) (SealResult, error) {
 		s.sealState = sealEnded
 		s.appendMu.Unlock()
 		s.drained.Broadcast() // the Syncs parked on the seal leave with the end
+		s.inflight.Done()
 		if err := s.set.End(sealedID); err != nil {
-			return SealResult{}, errors.Join(ErrStreamClosed, err)
+			return sealJob{}, false, SealResult{}, errors.Join(ErrStreamClosed, err)
 		}
-		return SealResult{}, ErrStreamClosed
+		return sealJob{}, false, SealResult{}, ErrStreamClosed
 	}
 
 	// The marker sits at the stream's next free slot: every record below it
 	// has completed. The entries are ordered for the footer's reader — it
 	// takes them ascending by offset while the stream kept them in
-	// completion order — by sealSortedEntries, which hands the stream's own
-	// slice over when it is already ascending: the drain has every append
-	// out, and the successor installs only once this seal returned, so
-	// nothing reads or refills the slice until the footer's bytes are
-	// written. The id and the ref are the pair the seal read before the
-	// drain's park — the same segment it took, whose ref the close racing
-	// the park may already have cleared from the stream.
-	marker := s.next
-	entries := sealSortedEntries(s.entries)
-	id, ref := sealedID, sealedRef
+	// completion order — by sealSortedEntries. The slice is cloned because
+	// the seal may run behind the stream: the successor's appends refill
+	// the stream's own slice while the seal reads this one. The id and the
+	// ref are the pair the seal read before the drain's park — the same
+	// segment it took, whose ref the close racing the park may already
+	// have cleared from the stream.
+	entries := slices.Clone(sealSortedEntries(s.entries))
+	job = sealJob{
+		id: sealedID, ref: sealedRef, marker: s.next, entries: entries, early: early,
+		synced: s.tracker.synced, leftFailed: s.leftFailed, syncedOnce: s.syncedOnce,
+	}
 	s.appendMu.Unlock()
+	return job, true, SealResult{}, nil
+}
 
-	res, err := WriteSeal(s.set, ref, s.identity, id, marker, entries, early, s.sink.Synced)
+// sealWrite is the seal's second half, run in place: the stream still stands
+// on the segment the job drained, so the seal's word settles the stream's own
+// seal state, its write reference and, on a failure, the segment's end. It
+// releases the in-flight count sealDrainLocked took.
+func (s *Stream) sealWrite(job sealJob) (SealResult, error) {
+	defer s.inflight.Done()
+	sealedID, sealedRef := job.id, job.ref
+	res, err := WriteSeal(s.set, sealedRef, s.identity, sealedID, job.marker, job.entries, job.early, s.sink.Synced)
 
 	s.appendMu.Lock()
 	if err != nil {
@@ -2162,6 +2281,108 @@ func (s *Stream) sealLocked(early bool) (SealResult, error) {
 	return res, nil
 }
 
+// sealBehind runs the seal of the segment a roll drained and left, off the
+// writer: the stream already appends to the successor, whose syncs wait for
+// this seal (behind). A seal that completes — or one whose only refusal is
+// the ledger's past its durable steps (ErrLedgerDisagrees) — writes the
+// successor's header, clears the slot and releases the segment's write
+// reference.
+//
+// decision: a seal that fails ends the successor too, before the slot clears
+// and so before any sync of the successor starts: a later sync of it would
+// otherwise prove, to recovery, a seal that never became durable. Both
+// segments hand their windows to the consumer, the predecessor's from the
+// event below and the successor's from its own notifier, and the stream's
+// next append rolls past the ended successor naming none (R33). The
+// predecessor's own second-refusal rule (RFC 1 §5.4) is read from the job,
+// for the install reset the stream's pair for the successor; the successor's
+// end is a consequence, not a refusal of its own, so it is no second segment
+// in a row. Withdrawn with the detached seal.
+func (s *Stream) sealBehind(job *sealJob) {
+	defer s.inflight.Done()
+	_, err := WriteSeal(s.set, job.ref, s.identity, job.id, job.marker, job.entries, job.early, s.sink.Synced)
+	if err == nil || errors.Is(err, ErrLedgerDisagrees) {
+		// The seal is durable: the successor's header, naming this segment,
+		// is written now, before any sync of the successor can start. A
+		// header that fails ends the successor, as a failed write of its
+		// records would; the end carries the error, so an EROFS stops the
+		// stream at its next append.
+		_, herr := job.succRef.WriteAt(job.header, 0)
+		s.appendMu.Lock()
+		s.behind = nil
+		var succ core.SegmentID
+		var notify bool
+		if herr != nil && !s.closed && s.sealState == sealOpen {
+			succ, notify = s.endLocked(EndSeal, fmt.Errorf("%w: its header: %w", ErrSegmentEnded, herr))
+		}
+		s.appendMu.Unlock()
+		s.drained.Broadcast() // the successor's syncs, seals and the next roll may pass
+		if notify {
+			_ = s.set.End(succ)
+			go s.notifyEnd()
+		}
+		job.ref.Release()
+		return
+	}
+	var durable recordsDurable
+	syncedOnce := job.syncedOnce || errors.As(err, &durable)
+	if !errors.Is(err, ErrSegmentEnded) {
+		// A refusal WriteSeal does not own — ErrBadCatalog, a ledger's —
+		// ends the segment here, as sealWrite does in place.
+		s.set.OweEnd(job.id)
+		if unerr := s.set.End(job.id); unerr != nil {
+			err = errors.Join(err, unerr)
+		}
+		err = fmt.Errorf("%w: %w", ErrSegmentEnded, err)
+	}
+
+	s.appendMu.Lock()
+	s.behind = nil
+	if s.endedLeft == nil {
+		s.endedLeft = make(map[core.SegmentID]struct{})
+	}
+	s.endedLeft[job.id] = struct{}{}
+	if errors.Is(err, syscall.EROFS) || (job.leftFailed && !syncedOnce) {
+		s.stopLocked(err)
+	}
+	ev := EndEvent{
+		Stream: s.no, Segment: job.id, Cause: EndSeal, Err: err,
+		Failed: job.marker, SyncedThrough: job.synced,
+	}
+	fn := s.onEnd
+	// The successor is ended unless the close owns the stream, or a failure
+	// of its own already ended it with its own word; nothing else moves it
+	// while this seal runs, for its seals and its roll wait for the slot.
+	var succ core.SegmentID
+	var notify bool
+	if !s.closed && s.sealState == sealOpen {
+		succ, notify = s.endLocked(EndSeal, fmt.Errorf("%w: its predecessor %d's seal failed: %w", ErrSegmentEnded, job.id, err))
+	}
+	s.appendMu.Unlock()
+	s.drained.Broadcast()
+
+	if fn != nil {
+		fn(ev)
+	}
+	if notify {
+		// The notifier starts whatever the ledger said, as the seal's own
+		// ended path does: the end is already named to the in-flight group
+		// Close waits on, and the ledger's refusal has no caller to reach.
+		_ = s.set.End(succ)
+		go s.notifyEnd()
+	}
+	job.ref.Release()
+}
+
+// awaitBehindLocked waits out the seal running behind the stream, if any, or
+// until the stream closes, whose refusal the caller then answers at once. The
+// caller holds appendMu, which the wait drops while it parks.
+func (s *Stream) awaitBehindLocked() {
+	for s.behind != nil && !s.closed {
+		s.drained.Wait()
+	}
+}
+
 // watchIdle installs the clock the stream's idle time is read from: the
 // stream counts as just active from the reading the sealer makes here, so a
 // segment that idled before the sealer existed is never sealed the moment
@@ -2238,6 +2459,7 @@ func (s *Stream) idleDue(now time.Duration, threshold int64) (due bool, wait tim
 // as the peek's caller found it and nothing is written.
 func (s *Stream) sealIdle(now time.Duration, threshold int64) (sealed bool, res SealResult, err error) {
 	s.appendMu.Lock()
+	s.awaitBehindLocked() // a seal's first step is a sync of the segment
 	if due, _ := s.idleDueLocked(now, threshold); !due {
 		s.appendMu.Unlock()
 		return false, SealResult{}, nil
@@ -2339,6 +2561,9 @@ func (s *Stream) beginClose() (ref Ref, began bool) {
 	s.readClosed.Store(true)
 	ref = s.ref
 	s.ref = Ref{}
+	// A seal or a SyncAt parked on the seal behind the stream answers the
+	// close at once rather than waiting the seal out.
+	s.drained.Broadcast()
 	return ref, true
 }
 
