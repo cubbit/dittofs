@@ -238,6 +238,16 @@ func into(v reflect.Value, j jsonValue, name string) *fault {
 	}
 
 	switch t.Kind() {
+	case reflect.Interface:
+		// The parser has refused duplicate names and invalid UTF-8, so the
+		// standard decode reads the value as the parser did: an object as
+		// map[string]any, a number as float64.
+		var x any
+		if err := json.Unmarshal(j.raw, &x); err != nil {
+			return refuse("must hold one JSON value")
+		}
+
+		v.Set(reflect.ValueOf(&x).Elem())
 	case reflect.Bool:
 		if j.kind != jsonBool {
 			return refuse("must be true or false")
@@ -307,10 +317,14 @@ func into(v reflect.Value, j jsonValue, name string) *fault {
 }
 
 // supported reports whether the decode reads a value of type t; a type it
-// does not read, an interface or a channel, is refused rather than handed
-// to a decoder that would read it loosely.
+// does not read, an interface with methods or a channel, is refused rather
+// than handed to a decoder that would read it loosely. The empty interface
+// is read, for a value whose shape another component judges, as a
+// transform's own settings.
 func supported(t reflect.Type) bool {
 	switch t.Kind() {
+	case reflect.Interface:
+		return t.NumMethod() == 0
 	case reflect.Bool, reflect.String, reflect.Struct, reflect.Slice, reflect.Array,
 		reflect.Pointer, reflect.Float32, reflect.Float64,
 		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
