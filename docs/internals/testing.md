@@ -494,9 +494,9 @@ of its own with `dt run CELL --ci`. A new suite in the registry reaches CI with 
 **What a pull request runs.**
 
 - **The `pr` tier**, minus what the diff can't affect. A change to documentation alone (`.md` and
-  image files, anything under `docs/`) plans no cells. The suites with `paths` (`e2e/kerberos`
-  and `e2e/cross-protocol`) run only when the change touches their files. The `unit` cell tests
-  only the packages the change touched.
+  image files, anything under `docs/` but Go source and module files) plans no cells. The suites
+  with `paths` (`e2e/kerberos` and `e2e/cross-protocol`) run only when the change touches their
+  files. The `unit` cell tests only the packages the change touched.
 - **Always:** Repo Checks, ShellCheck and the secret scan (gitleaks).
 - **Unless the change is documentation alone:** Go Checks and CodeQL's `Analyze (go)`. On such a
   change Go Checks is skipped and `Analyze (go)` passes without analysing, in the merge queue too;
@@ -554,10 +554,11 @@ Commits and pull request descriptions carry no AI attribution trailers (`no-ai-a
   titled `flaky: TEST: WHAT FAILS` and labelled `bug` and `flaky`, as the issue-opening rules ask.
   The test's open `flaky` issue gets each later run in its `Seen` and `Rate` instead, with no
   comment: the one that names the test or one of its subtests, in the record dt keeps in the body
-  of an issue it opened, or else in its `Test:` field, or else, with no such field, in its title. A
-  Go subtest with no issue of its own counts on its top-level test's, so on an issue that names any
-  of the test's subtests, as `flaky: TestSoak/seed=2: ...` does. A run with more than 10 flaky
-  tests posts to no issue and says so in its log. Develop stays green; the test's owner fixes it.
+  of an issue it opened, or else in its `Test:` field, or else, with no such field or one that
+  names no test (`unknown`, or the form's `TestName` left in place), in its title. A Go subtest
+  with no issue of its own counts on its top-level test's, so on an issue that names any of the
+  test's subtests, as `flaky: TestSoak/seed=2: ...` does. A run with more than 10 flaky tests
+  posts to no issue and says so in its log. Develop stays green; the test's owner fixes it.
 - **The CI Health comment:** pull requests from branches of this repository get a comment while
   develop is red.
 
