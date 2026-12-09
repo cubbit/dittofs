@@ -26,6 +26,7 @@ const (
 	opAccess      = 3
 	opClose       = 4
 	opCreate      = 6
+	opLink        = 11
 	opLock        = 12
 	opLockT       = 13
 	opLockU       = 14
@@ -1617,6 +1618,12 @@ func remove4(name string) []byte {
 // (RFC 7530 section 16.28).
 func rename4(from, to string) []byte {
 	return append(append(words(opRename), opaque([]byte(from))...), opaque([]byte(to))...)
+}
+
+// link4 is LINK of the saved file as name in the current directory (RFC 7530
+// section 16.9).
+func link4(name string) []byte {
+	return append(words(opLink), opaque([]byte(name))...)
 }
 
 // mkdir4 is CREATE of a directory called name in the current directory, with

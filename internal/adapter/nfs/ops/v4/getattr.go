@@ -7,8 +7,10 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 )
 
-// maxRequestWords is the words an attribute request may hold: 32, so a bit
-// names any attribute number up to 1023, and a longer bitmap is NFS4ERR_BADXDR.
+// maxRequestWords is the words an attribute bitmap the client sends may hold:
+// GETATTR's and READDIR's requests, a fattr4's attrmask and
+// GET_DIR_DELEGATION's attribute bitmaps. At 32 a bit names any attribute
+// number up to 1023, and a longer bitmap is NFS4ERR_BADXDR.
 //
 // ponytail: read every word the record holds, dropping those past the mask,
 // if a client is seen naming an attribute number above 1023.

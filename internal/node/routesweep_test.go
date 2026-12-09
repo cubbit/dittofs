@@ -36,7 +36,7 @@ var storeD = [16]byte{0: 'd', 15: 1}
 // the rows that set one set it on a store the API created.
 func configureJSON(t *testing.T, h *nodetest.Harness, store [16]byte) {
 	t.Helper()
-	for key, value := range map[string]string{"remote.endpoint": `"https://store.invalid"`, "remote.bucket": `"b"`} {
+	for key, value := range map[string]string{"remote.endpoint": `"https://store.invalid"`, "remote.bucket": `"b"`, "remote.materials": `{"key_file":"/etc/dittofs/master.key"}`} {
 		s := entity.Setting{Scope: entity.SettingScope{Kind: entity.ScopeRemote, ID: store}, Key: key, Value: []byte(value)}
 		if _, err := h.Store().ControlPlane().PutSetting(t.Context(), s, 0); err != nil {
 			t.Fatalf("configure the remote store's %s: %v", key, err)
@@ -683,7 +683,7 @@ func TestWiredEveryWriteAudited(t *testing.T) {
 		// holds every key its section requires, so the writes at its scope
 		// and its namespace's are judged whole.
 		r = ap.do(wiredWrite{by: a, route: "POST /api/v1/stores", path: "/api/v1/stores", body: map[string]any{"spec": apiv1.StoreSpec{
-			Settings:   map[string]json.RawMessage{"remote.endpoint": json.RawMessage(`"https://s3.example"`), "remote.bucket": json.RawMessage(`"b"`)},
+			Settings:   map[string]json.RawMessage{"remote.endpoint": json.RawMessage(`"https://s3.example"`), "remote.bucket": json.RawMessage(`"b"`), "remote.materials": json.RawMessage(`{"key_file":"/etc/dittofs/master.key"}`)},
 			Credential: &apiv1.StoreCredential{Value: []byte(storeSecret)}}}, secrets: append(secretForms(storeSecret), storeKey, storeAKID)})
 		madeID := idOf(r)
 		var madeStore apiv1.Store

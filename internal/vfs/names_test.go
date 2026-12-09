@@ -637,8 +637,8 @@ func TestARenameMovingADirectoryDrainsIt(t *testing.T) {
 	}
 }
 
-// Open state is asked before a name goes: an unlink a lease of another
-// client conflicts with is ErrDelay, a rename of a delete-pending file
+// Open state is asked before a name goes or a link is made: an unlink and a
+// link a lease of another client conflicts with are ErrDelay, a rename of a delete-pending file
 // ErrDeletePending, and an SMB rename onto a file another open holds
 // ErrAccess; each leaves every name where it was.
 func TestOpenStateIsAskedBeforeANameGoes(t *testing.T) {
@@ -650,6 +650,12 @@ func TestOpenStateIsAskedBeforeANameGoes(t *testing.T) {
 	leased(t, n.shares, holder.Client, n.fs.Admin.Principal, 1, leasedFile.File.ID, 1)
 	if _, err := n.Unlink(ctx, n.admin, vfs.Target{H: root}, []byte("leased")); !errors.Is(err, vfs.ErrDelay) {
 		t.Errorf("an unlink under another client's lease: %v, want ErrDelay", err)
+	}
+	if _, err := n.Link(ctx, n.admin, root, []byte("linked"), leasedFile.Handle); !errors.Is(err, vfs.ErrDelay) {
+		t.Errorf("a link of a file under another client's lease: %v, want ErrDelay", err)
+	}
+	if _, _, err := n.Lookup(ctx, n.admin, root, []byte("linked")); !errors.Is(err, vfs.ErrNotFound) {
+		t.Errorf("the name of a refused link: %v, want ErrNotFound", err)
 	}
 	doomed := n.create(t, n.admin, root, "doomed", vfs.CreateRegular)
 	n.markDeletePending(t, "doomed", doomed.Handle)

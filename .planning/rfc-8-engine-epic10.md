@@ -9,9 +9,9 @@ and B9 and the decision on their targets), §5.1 and §5.2 (the counts B5 and B7
 tier runs in `unit`, and the `Content` suite over the journal); the
 [RFC index](../docs/internals/rfcs/rfc-index.md)'s "Test tiers" (what must not stand in for a check).
 **Track:** the team.
-**Paths:** this epic names `develop`'s tree. On `feat/storage-v2` the engine is `pkg/engine`,
-and v1's `pkg/block/syncer`, `pkg/block/carver`, `pkg/block/remote` and `pkg/block/journal`
-are deleted, so the import rule that refuses them holds there by construction.
+**Paths:** this epic names `develop`'s tree, where the engine is `pkg/engine` and v1's
+`pkg/block/syncer`, `pkg/block/carver`, `pkg/block/remote` and `pkg/block/journal` are gone
+since #3645, so the import rule that refuses them holds by construction.
 **Epic 10 estimate: 5 subtasks, 19.75 man-days.**
 **Depends on:** S3, through which epics 3 to 8 give the engine every content method and epic 9
 composes it with the filesystem service: T9.3's composition, which T10.1 runs over and T10.2's
@@ -86,7 +86,7 @@ comparison.
 
 ### 1.3 Names used here
 
-- **E1**, epic 1, interfaces: `pkg/block/engine`'s exported surface and the `Content`
+- **E1**, epic 1, interfaces: `pkg/engine`'s exported surface and the `Content`
   contract agreed with the filesystem service, frozen at S1.
 - **E2**, epic 2, red e2e suite and test foundations: `engine-conformance` with its
   `known.yaml`, the fixture over the real journal, `kvstore` and the real open-state table,
@@ -145,12 +145,13 @@ comparison.
    test over the real journal that starts red sits in that suite behind its build tag, never
    in `unit`, which keeps no known list.
 7. **v2 ignores v1.** No import of, copy from, or behavioural dependence on v1, enforced by
-   the engine's one import test, a walk over every package of `pkg/block/engine` with
+   the engine's one import test, a walk over every package of `pkg/engine` with
    one allowlist, which also refuses `pkg/vfs`: no package imports `pkg/block/syncer`,
    `pkg/block/carver`, `pkg/block/remote` or the v1 metadata service `pkg/metadata`; v1's
-   engine and journal are gone on `feat/storage-v2` since #3645. The walk checks every package on its own, so its
+   engine and journal left `develop` with #3645 and live at the v1 release tag `v0.37.0`. The walk checks every package on its own, so its
    allowlist names each package an exception applies to, test packages included. v1 is not
-   touched: it is deleted at the cutover.
+   touched: a v1 run, such as epic 10's baseline comparison, is built from `v0.37.0` in a
+   worktree of its own, never on `develop`.
 8. **Real dependencies for properties of those dependencies.** No fake stands in for a
    check about what the real thing does: the real journal on a real directory, with its crash
    seam, for durability, recovery and loss; the real `kvstore` for what a transaction
@@ -194,11 +195,11 @@ comparison.
 | 4 Profiling | all | the fixture already runs `prof.Watch` over each test, so a goroutine or descriptor left by a restart fails it; the soak adds no second watch (two overlap and both fail). The heap check does not run under `-race`, so the soak measures live heap itself with `prof.LiveHeap` in a build without it (D9) |
 | 5 Public and internal | all | every assertion is read where the value is consumed: what a client of `vfs.Service` is answered, and what `kvstore` committed. No test reads the engine's internals. `engine-conformance` runs under `-race`; the soak and the benchmarks do not, since the race detector hides the heap check and changes latency, and D10 gives the reason |
 | 6 Known failures | T10.3, T10.4, T10.1 | this epic is the rule's end point: T10.3 re-points the entries the middle epics leave, T10.4 removes the last of this part's entries, and the soak's own suite starts with a known file of its own, emptied by the change that turns its tests green |
-| 7 v2 ignores v1 | T10.1, T10.2, T10.5 | the soak and the benchmarks import `internal/vfs`, so they live in `internal/vfs/integration`, outside `pkg/block/engine`, and the import walk and its allowlist do not change. T10.5's v1 benchmark (R27) is a file in v1's own tree on `develop`, built and run apart from v2: nothing is imported or copied either way, and only the two result files meet, in `benchstat`. It does touch v1, which the rule's last sentence says is not done, so §9 point 11 proposes that the plan's rule say so |
+| 7 v2 ignores v1 | T10.1, T10.2, T10.5 | the soak and the benchmarks import `internal/vfs`, so they live in `internal/vfs/integration`, outside `pkg/engine`, and the import walk and its allowlist do not change. T10.5's v1 benchmark (R27) is built and run from the v1 release tag `v0.37.0`, in a worktree of its own, apart from v2: nothing is imported or copied either way, nothing lands on `develop`, and only the two result files meet, in `benchstat` |
 | 8 Real dependencies | all | durability, recovery and loss over the real journal on a real directory with its crash seam; transaction counts and store faults over the real `kvstore` on the in-memory `kv.KV`. The in-memory journal appears in this epic's tests only in the soak's early variant (T10.1), under D11 until S4, which T10.4 drops with the other runs over it; the oracle's unit test uses no journal |
 | 9 Comments | T10.1, T10.2 | a `decision:` marker at the oracle's site: **Lost** is accepted only for a synced record the schedule faulted (D2). A `ponytail:` marker on the soak's fixed seed list (D5). No epic, subtask or requirement ids in any comment |
 | 10 Tests can fail | all | each test below names the change it catches |
-| 11 Exports | T10.1, T10.2 | no new exported name in `pkg/block/engine`. `enginetest` and `kvstoretest` change only what a test helper needs: `testing.TB` in place of `*testing.T` on the fixture's constructors (T10.2) and a setter for a store fault schedule (T10.1). The store's transactions are already counted (`FS.Counts`) and the journal seam is already exported (`Fixture.Seam`) |
+| 11 Exports | T10.1, T10.2 | no new exported name in `pkg/engine`. `enginetest` and `kvstoretest` change only what a test helper needs: `testing.TB` in place of `*testing.T` on the fixture's constructors (T10.2) and a setter for a store fault schedule (T10.1). The store's transactions are already counted (`FS.Counts`) and the journal seam is already exported (`Fixture.Seam`) |
 | 12 Creates only what it declares | all | a suite lands with its first test: `engine-soak` with T10.1, `engine-bench` with T10.2; T10.5 adds `engine-soak-long` once the soak is green, the v1 benchmark, its result file and the measured values, with a regenerated table |
 
 ## 3. Requirements and invariants
@@ -431,9 +432,9 @@ test/suites.yaml                           T10.1, T10.2,   engine-soak (pr), eng
 .github/workflows/tests.yml                T10.1, T10.5    the plan step's select names engine-soak (T10.1),
                                                            engine-soak-long and the smoke (T10.5)
 docs/internals/testing.md                  T10.1, T10.2    regenerated by test/harness/bin/dt docs
-pkg/block/engine/conformance/              T10.3, T10.4  rows the coverage check finds missing; engine fixes' tests
-pkg/block/engine/                          T10.4          engine fixes the real journal shows, with unit tests
-pkg/block/engine/enginetest/               T10.1, T10.2    a store fault setter (T10.1); testing.TB constructors
+pkg/engine/conformance/                    T10.3, T10.4    rows the coverage check finds missing; engine fixes' tests
+pkg/engine/                                T10.4           engine fixes the real journal shows, with unit tests
+pkg/engine/enginetest/                     T10.1, T10.2    a store fault setter (T10.1); testing.TB constructors
                                                            (T10.2)
 pkg/metadata/kvstore/kvstoretest/          T10.2           NewFS takes testing.TB
 internal/vfs/integration/
@@ -447,7 +448,7 @@ internal/vfs/integration/
   baseline-v1.txt                          T10.5           v1's run of the same two workloads, the other input
 ```
 
-The v1 benchmark itself sits in v1's tree on `develop` (T10.5), outside this tree.
+The v1 benchmark itself is built from the v1 release tag `v0.37.0` (T10.5), outside this tree.
 
 ## 6. Subtasks
 
@@ -653,8 +654,8 @@ The v1 benchmark itself sits in v1's tree on `develop` (T10.5), outside this tre
 **Subtask T10.5 estimate: 3.25 man-days.**
 
 - **Track:** the team. **Depends on:** T10.1, T10.2; S4 for measured figures; for where
-  `baseline.txt` is stored, RFC 29 §4.10's `benchstat` step (§9 point 7); and v1 still
-  existing on `develop`, so the v1 run happens before the cutover deletes it (§9 point 8).
+  `baseline.txt` is stored, RFC 29 §4.10's `benchstat` step (§9 point 7); and a worktree of
+  the v1 release tag `v0.37.0` for the v1 run (§9 point 8).
 - **Covers:** R23 to R27, R29.
 - **Deliverables:** the soak's seed counts and iteration counts set so `engine-soak` fits the
   `pr` budget, which `engine-conformance` shares, from `dt plan --tier pr --estimate`;
@@ -665,7 +666,8 @@ The v1 benchmark itself sits in v1's tree on `develop` (T10.5), outside this tre
   branch only once the select names it. `baseline.txt`, the benchmark lines of B5, B7 and B9
   from a run of ten on the named reference box over the benchmark composition (D12), its
   header carrying R26's fields. The v1 side of R27 (the part that adds 1.5 days): a
-  benchmark on `develop`, in v1's tree beside `pkg/block/journal/wave7_group_commit_bench_test.go`
+  benchmark built from the v1 release tag `v0.37.0`, in a worktree of its own, beside
+  `pkg/block/journal/wave7_group_commit_bench_test.go`
   (parallel writers each doing `WriteAt` then `Commit`, the closest v1 has to B5) and
   `pkg/block/engine/write_bench_test.go` (writes with no `fsync`), which have neither
   workload as it stands. It drives what v1's NFS WRITE and COMMIT handlers call, so both
@@ -677,7 +679,7 @@ The v1 benchmark itself sits in v1's tree on `develop` (T10.5), outside this tre
   64 stable overwriters against unstable writes with a flush every second, carries the same
   benchmark names and metric units as B5's and B9's so `benchstat` pairs them, and its output
   is `baseline-v1.txt`, from `-count=10` on the same box and the same week as
-  `baseline.txt`, with the v1 commit in its header. It shares no code with v2 (rule 7). Then
+  `baseline.txt`, with the v1 tag and commit in its header. It shares no code with v2 (rule 7). Then
   the soak's resource constants (D9), each the measured value plus headroom; and the
   replacement of RFC 8 §15.4's proposed figures by the measured ones, through the RFC pull
   request §9 point 2 names.
@@ -771,11 +773,11 @@ of one another and can be open at once.
    `baseline.txt` lives and how a run reaches it, so T10.5's `baseline.txt` waits on it. T10.5
    writes the file and its header (R26) and places it where the step says; until the step
    exists, it keeps the file beside the benchmarks. T10.1 to T10.4 do not wait for it.
-8. **The v1 comparison needs v1 on `develop`, and the benchmark does not exist yet.** R27's
-   v1 side is a benchmark written in v1's tree, a change to `develop`, and its run must
-   happen before the cutover deletes v1. Neither `wave7_group_commit_bench_test.go` nor
-   `write_bench_test.go` has the two workloads as they stand (T10.5), so the benchmark is new
-   work in v1's tree, and it needs an owner and a pull request to `develop`. No RFC states
+8. **The v1 comparison runs from the v1 release tag, and the benchmark does not exist yet.**
+   v1's engine and journal left `develop` with #3645, so R27's v1 side is built and run from
+   the release tag `v0.37.0`, in a worktree of its own, and nothing of it lands on `develop`.
+   Neither `wave7_group_commit_bench_test.go` nor `write_bench_test.go` at that tag has the
+   two workloads (T10.5), so the benchmark is new work there, and it needs an owner. No RFC states
    R27: it is this epic's, from review, and RFC 8 §15.4's text on the baseline run does not
    mention v1. R27's Source points here until RFC 8 §15.4 gets the requirement in a pull
    request of its own. *Pending: no PR yet.*
@@ -794,10 +796,9 @@ of one another and can be open at once.
     pull request: D11 extends it from engine conformance rows to the soak's variant (T10.1),
     on the same terms and with the two conditions D11 records. The plan's and epic 9's rule 8
     name only rows and stay word for word. *Settled.*
-11. **Rule 7 says v1 is not touched, and T10.5 adds a benchmark to v1's tree.** §2 copies the
-    plan's rule 7 word for word, as epics 3 to 9 do, and §2.1's row 7 names the exception.
-    The plan's rule 7 needs one clause, "except the baseline benchmark of epic 10", in a pull
-    request of its own that also updates the copies. *Pending: no PR yet.*
+11. **Rule 7 and T10.5's v1 benchmark.** §2 copies the plan's rule 7 word for word, as epics
+    3 to 9 do. The rule needs no exception: T10.5 builds and runs the v1 side from the release
+    tag `v0.37.0`, never on `develop`, so v1 is not touched, and the rule says so. *Settled.*
 12. **Where a write loss fires.** D5's fault log credits a write loss to the client call in
     flight when it fires. That holds if the journal writes a record to its storage inside the
     call that appends it. T10.1 does not rely on it: a loss that fires in any other call is

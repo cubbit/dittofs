@@ -88,6 +88,7 @@ func TestVerifyAndNVerifyRefuseBeforeAnyCall(t *testing.T) {
 		{"sec_label beside mode", 2, fattrVals(append(mode, opaque([]byte("label"))...), bitMode, bitSecLabel), statusAttrNotSupp},
 		{"change_attr_type beside mode at 1", 1, fattrVals(append(mode, words(4)...), bitMode, bitChangeAttrType), statusAttrNotSupp},
 		{"a fourth word's bit beside mode", 0, fattrVals(append(mode, words(0)...), bitMode, 96), statusAttrNotSupp},
+		{"attribute 1000 beside mode", 0, fattrVals(append(mode, words(0)...), bitMode, 1000), statusAttrNotSupp},
 	} {
 		for _, code := range []uint32{codeVerify, codeNVerify} {
 			if got, want := member(t, rn, rn.Mem.Admin(), c.minor, h, code, c.args, adaptertest.Expect{}), opHead(code, c.status); !bytes.Equal(got, want) {

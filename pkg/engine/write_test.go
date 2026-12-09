@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -268,7 +269,7 @@ func TestOverlayReadsTheEntryAlone(t *testing.T) {
 	if n := testing.AllocsPerRun(100, func() { _, _, _ = u.e.Overlay(t.Context(), u.share.ID, g) }); n != 0 {
 		t.Errorf("an overlay of a file with nothing pending allocates %v times", n)
 	}
-	if o, pending, err := u.e.Overlay(t.Context(), u.share.ID, g); err != nil || pending || o != (engine.Overlay{}) || u.e.HasEntry(g) {
+	if o, pending, err := u.e.Overlay(t.Context(), u.share.ID, g); err != nil || pending || !reflect.DeepEqual(o, engine.Overlay{}) || u.e.HasEntry(g) {
 		t.Errorf("a file with nothing pending: %+v, %v, %v, entry %v; want the zero overlay, not pending, no entry", o, pending, err, u.e.HasEntry(g))
 	}
 	untouched(t, counts, "writes and overlays")

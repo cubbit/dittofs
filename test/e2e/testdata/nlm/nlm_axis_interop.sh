@@ -130,7 +130,7 @@ dctl() { $NS env XDG_CONFIG_HOME="$XDG_CONFIG_HOME" $DFSCTL "$@"; }
 # the driver needs only a store bound to the namespace for the mounts.
 printf '{"access_key_id":"test","secret_access_key":"unreachable"}\n' > "$WORK/state/store-credential"
 id_of() { sed -n 's/^  "id": "\([^"]*\)".*/\1/p' | head -n 1; }
-out="$(dctl store create --setting remote.endpoint=http://127.0.0.1:1 --setting remote.bucket=nlm --setting remote.region=us-east-1 --credential-file "$WORK/state/store-credential" -o json)" || { log "store FAIL"; exit 1; }
+out="$(dctl store create --setting remote.endpoint=http://127.0.0.1:1 --setting remote.bucket=nlm --setting remote.region=us-east-1 --setting 'remote.materials={"key_file":"/etc/dittofs/master.key"}' --credential-file "$WORK/state/store-credential" -o json)" || { log "store FAIL"; exit 1; }
 S="$(printf '%s\n' "$out" | id_of)"
 [ -n "$S" ] || { log "no store id in: $out"; exit 1; }
 out="$(dctl namespace create --store "$S" --setting remote.prefix=nlm/ -o json)" || { log "namespace FAIL"; exit 1; }

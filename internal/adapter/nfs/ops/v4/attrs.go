@@ -34,7 +34,7 @@ var errSetOnlyAttr = errors.New("nfs4: a set-only attribute asked for")
 // decode allocates only for fs_locations' and the ACLs' lists, and its encode
 // only to grow the output. The mask holds
 // every attribute number up to NFSv4.2's highest, 82; a client's mask may run
-// to eight words, those past the third zero. A bitmap attribute holds all
+// to maxRequestWords, a bit past the third word an attribute not served. A bitmap attribute holds all
 // eight, so a value the client sent is kept whole for a comparison of it.
 //
 // A value the client sent naming an attribute not served at the request's
@@ -45,7 +45,7 @@ var errSetOnlyAttr = errors.New("nfs4: a set-only attribute asked for")
 // the decode would reach the client as NFS4ERR_BADXDR, since a member's
 // decode error loses its cause.
 type fattr struct {
-	Mask              [3]uint32   `xdr:"bitmap,max=8"`
+	Mask              [3]uint32   `xdr:"bitmap,max=32"`
 	SupportedAttrs    [8]uint32   `xdr:"attr=0,bitmap,max=8"`
 	Type              uint32      `xdr:"attr=1"` // nfs_ftype4
 	FHExpireType      uint32      `xdr:"attr=2"`

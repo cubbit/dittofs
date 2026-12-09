@@ -92,7 +92,7 @@ func statsFrom(c datapath.Stats) Stats {
 		MaxBytes: c.MaxBytes, UsedBytes: c.UsedBytes, ReservedBytes: c.ReservedBytes,
 		HeldBytes: c.HeldBytes, DirtyBytes: c.DirtyBytes, OldestDirty: c.OldestDirty,
 		Files: c.Files, ExtentCount: c.ExtentCount, DropRanges: c.DropRanges,
-		Segments: c.Segments, Sealed: c.Sealed, Spares: c.Spares, SparesReady: c.SparesReady, HeadroomSparesShort: c.HeadroomSparesShort, UnreclaimedBytes: c.UnreclaimedBytes,
+		Segments: c.Segments, Sealed: c.Sealed, Spares: c.Spares, SparesReady: c.SparesReady, SparesError: c.SparesError, HeadroomSparesShort: c.HeadroomSparesShort, UnreclaimedBytes: c.UnreclaimedBytes,
 		HeadroomBytes: c.HeadroomBytes, RepackReserveBytes: c.RepackReserveBytes, ReconcileSpares: c.ReconcileSpares,
 		UnreclaimedEndedBytes: c.UnreclaimedEndedBytes,
 		PinnedSegments:        c.PinnedSegments, OpenDescriptors: c.OpenDescriptors, DescriptorLimit: c.DescriptorLimit,
@@ -190,11 +190,19 @@ type Stats struct {
 	Spares int
 
 	// SparesReady reports whether the pool has reached every target at least
-	// once since the journal opened, or stopped short of them on a make a full
-	// device or the journal's maximum refused. It stays true afterwards, so it answers
-	// the startup gate, not the pool's level now: a caller that needs the pool
-	// at its goal now reads Spares and the other class gauges. Kind: value.
+	// once since the journal opened, or stopped short of them for good: a make
+	// a full device or the journal's maximum refused, or a journal that is
+	// read-only, which makes no more spares until it is reopened. It stays
+	// true afterwards, so it answers the startup gate, not the pool's level
+	// now: a caller that needs the pool at its goal now reads Spares and the
+	// other class gauges. Kind: value.
 	SparesReady bool
+
+	// SparesError is the error of the most recent failed spare make, nil once
+	// a make has succeeded. While SparesReady is false it names why the pool
+	// cannot reach its targets, which the engine raises as
+	// journal_spares_unready. Kind: value.
+	SparesError error
 
 	// HeadroomSparesShort is how many of the headroom spares an open's
 	// re-appends borrowed are still to be made again: the open took one when

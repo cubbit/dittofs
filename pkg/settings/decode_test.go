@@ -44,6 +44,10 @@ type (
 		Port  uint16 `json:"port"  class:"live"`
 		Extra any    `json:"extra" class:"live"`
 	}
+	decMapAny struct {
+		valid
+		Extra map[string]any `json:"extra" class:"live"`
+	}
 	// decEmbedTarget is embedded under a json name by decEmbedNamed, as one
 	// key whose value is an object.
 	decEmbedTarget struct {
@@ -806,6 +810,17 @@ func TestDecodeFieldKinds(t *testing.T) {
 				"adapters.smb.extra: the field's type is not supported (interface {})",
 			},
 		})
+
+	mapSec := Of("adapters.smb", At(entity.ScopeNode), decMapAny{})
+	mapGot, err := decodeRow[decMapAny](mapSec, nodeScope, "adapters.smb.extra", `{"a":1,"b":["x",true],"c":null}`)
+	mapWant := map[string]any{"a": float64(1), "b": []any{"x", true}, "c": nil}
+	if err != nil || !reflect.DeepEqual(mapGot.Extra, mapWant) {
+		t.Errorf("extra decoded as map[string]any: got %#v, %v, want %#v", mapGot.Extra, err, mapWant)
+	}
+
+	checkRefused[decMapAny](t, mapSec, ErrInvalid, []refusalCase{
+		{"adapters.smb.extra", `{"a":1,"a":2}`, `adapters.smb.extra: "a" appears twice, got duplicate name "a"`},
+	})
 }
 
 // A refusal prints the value, the unknown key and the nested name it

@@ -217,6 +217,7 @@ func (fe *fileEntry) insert(op pendingOp) {
 		return o.version.Compare(v)
 	})
 	fe.ops = slices.Insert(fe.ops, i, op)
+	fe.overlayValid = false
 }
 
 // fileID is f as the journal names it.

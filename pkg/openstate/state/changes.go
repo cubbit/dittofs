@@ -12,7 +12,7 @@ const (
 	ChangeRemove    ChangeMask = 1 << iota // a name of the file goes
 	ChangeRename                           // the file is renamed, or a rename replaces it
 	ChangeAddEntry                         // a name is added to the directory
-	ChangeAttrs                            // the file's attributes are set
+	ChangeAttrs                            // the file's attributes are set, or a link changes its link count
 	ChangeSetID                            // a mode change sets the setuid or setgid bit
 	ChangeSize                             // the file's size changes
 	ChangeTimes                            // the file's times are set; through an open, on that open's grant (CheckChange)

@@ -205,9 +205,10 @@ can be mounted:
 $ dfsctl store create \
     --setting remote.endpoint=https://s3.example.com \
     --setting remote.bucket=dittofs-data \
+    --setting 'remote.materials={"key_file":"/etc/dittofs/master.key"}' \
     --credential-file s3-credential.json
 ID                                    ENDPOINT                CREDENTIAL                               SETTINGS
-a657a552-ee39-4455-9d20-1455ea309791  https://s3.example.com  cdb0c685-b97d-4f7b-92d7-ddadc408f65b v1  remote.bucket,remote.endpoint
+a657a552-ee39-4455-9d20-1455ea309791  https://s3.example.com  cdb0c685-b97d-4f7b-92d7-ddadc408f65b v1  remote.bucket,remote.endpoint,remote.materials
 
 $ dfsctl namespace create --store a657a552-ee39-4455-9d20-1455ea309791 --setting remote.prefix=archive/
 ID                                    STORE                                 SETTINGS

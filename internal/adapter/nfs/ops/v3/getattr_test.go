@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -78,5 +79,23 @@ func TestGetattrRefusals(t *testing.T) {
 				t.Errorf("GETATTR answered %x, want %x", got, words(c.want))
 			}
 		})
+	}
+}
+
+// A file written and not yet committed answers GETATTR's used as the bytes
+// it holds, not 0, so a client does not take it for all hole.
+func TestGetattrUsedCountsUncommittedWrites(t *testing.T) {
+	g := newRig(t)
+	h := g.create(t, g.rn.Mem.Store.Root, "f", vfs.CreateArgs{Kind: vfs.CreateRegular})
+	data := pattern(1 << 20)
+	g.put(t, h, 0, data)
+
+	got := g.call(t, procGetattr, &getattr3Args{Object: nfsFH3{Data: h}}, adaptertest.Expect{})
+	var a fattr3
+	if _, err := a.DecodeWire(got[wire.XDRUnit:], wire.VersNFS3); err != nil { // past the nfsstat3
+		t.Fatalf("GETATTR answered %x: %v", got, err)
+	}
+	if a.Used != uint64(len(data)) {
+		t.Errorf("GETATTR after an unstable write of %d bytes: used %d, want %d", len(data), a.Used, len(data))
 	}
 }

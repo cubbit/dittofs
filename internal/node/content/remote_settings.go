@@ -21,10 +21,12 @@ import (
 )
 
 // remoteSettings is a remote store's section (RFC 13 Appendix B): the S3
-// profile's own settings beside the two fields s3 may not type, the
-// credential's reference and the block target, whose range is the carver's.
+// profile's own settings, the transform chain and the material provider,
+// beside the two fields s3 may not type, the credential's reference and the
+// block target, whose range is the carver's.
 type remoteSettings struct {
 	s3.Settings
+	transformSettings
 	// Credential names the sealed secret holding the access key and the
 	// secret; a plaintext in its place is refused before Validate runs.
 	Credential entity.SecretRef `json:"credential" class:"live" location:"store"`
@@ -38,6 +40,9 @@ type remoteSettings struct {
 // the credential's reference.
 func (r remoteSettings) Validate() error {
 	if err := r.Settings.Validate(); err != nil {
+		return err
+	}
+	if err := r.transformSettings.Validate(); err != nil {
 		return err
 	}
 	if n := r.BlockTarget.Uint64(); n < carver.MinBlockTarget || n > carver.MaxBlockTarget {
@@ -71,12 +76,15 @@ var remoteDefault = remoteSettings{
 // Sections is the remote tier's settings sections, for the node's table
 // (RFC 13 Appendix B): the remote store's, and the namespace's prefix and
 // block format version, each a section of one key of its own, since a key
-// belongs to the section with the longest prefix.
-func Sections() []settings.Section {
+// belongs to the section with the longest prefix. keys answers the remote
+// section's checks that read a store's key records.
+func Sections(keys *Keys) []settings.Section {
 	return []settings.Section{
 		settings.Of("remote", settings.At(entity.ScopeRemote), remoteDefault,
-			settings.Required("Endpoint", "Credential", "Bucket"),
-			settings.SecretRef("Credential", entity.SecretRemoteCredential)),
+			settings.Required("Endpoint", "Credential", "Bucket", "Materials"),
+			settings.SecretRef("Credential", entity.SecretRemoteCredential),
+			settings.SecretRef("KMIPClientKey", entity.SecretKey),
+			settings.CheckTx(keys.check)),
 		settings.Of("remote.prefix", settings.At(entity.ScopeNamespace), s3.NamespaceSettings{},
 			settings.SelfKey(), settings.Required("Prefix")),
 		// decision: the default is version 1, a constant, not the newest

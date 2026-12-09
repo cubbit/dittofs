@@ -215,8 +215,10 @@ Out of scope, each named in O1:
 >   be named, not to hit a number.
 > - **Every subtask states how it meets each rule that applies to it.** A rule that does
 >   not apply is named, with the reason.
-> - **In the issue tracker, only when someone asks for issues,** following `epic-breakdown`
->   Step 6, their one description. Issues point at the documents and copy nothing. The
+> - **In the issue tracker, once each document merges,** following `epic-breakdown`
+>   Step 6, their one description. Issues point at the documents and copy nothing; once
+>   created, their `Estimate` and blocked-by links are the current estimate and
+>   dependencies, and the documents are not revised to follow them. The
 >   epic issues exist before E2's pull request lands, because each red test's
 >   `known.yaml` entry names one; subtask issues come once their epic document has
 >   merged. The release an epic ships in is set by the RFC's roadmap epic that its epic

@@ -315,6 +315,15 @@ func (fs *Filesystem) Link(ctx context.Context, c vfs.Call, dir vfs.Handle, name
 	if _, err := fs.addable(ctx, a, c, vfs.OpLink, dir, name, entity.AddFile, &r.Dir); err != nil {
 		return r, err
 	}
+	// A link changes target's link count and change time, which another
+	// client's delegation or lease caches, so it is recalled first.
+	t, err := fs.meta.Files().Get(ctx, a.caller.Identity, target)
+	if err != nil {
+		return vfs.CreateResult{}, storeErr(err)
+	}
+	if err := fs.checks.CheckChange(ctx, a.who(), keyOf(t), nil, openstate.ChangeAttrs); err != nil {
+		return vfs.CreateResult{}, openErr(err)
+	}
 	if err := fs.meta.Namespace().Link(ctx, a.caller.Identity, dir, name, target); err != nil {
 		err = storeErr(err)
 		if errors.Is(err, vfs.ErrIsDir) { // the store's refusal of target, a directory

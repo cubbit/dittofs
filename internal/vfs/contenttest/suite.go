@@ -68,6 +68,7 @@ func Run(t *testing.T, newSubject func(t *testing.T) Subject) {
 		{"AVersionIsAboveEveryVersionBefore", aVersionIsAboveEveryVersionBefore},
 		{"OverlayReflectsAWriteStagedAnInstantBefore", overlayReflectsAWrite},
 		{"OverlayReplaysInVersionOrder", overlayReplaysInVersionOrder},
+		{"OverlayHoldsWhatThePendingWritesWrote", overlayHoldsWhatThePendingWritesWrote},
 		{"ASuspendedModifyTimeIsLeftAlone", aSuspendedModifyTimeIsLeftAlone},
 		{"ASuspendedContentChangeLeavesTheModifyTimeAlone", aSuspendedContentChangeLeavesTheModifyTimeAlone},
 		{"DoneIsCalledOnceByTheExistenceCommit", doneIsCalledOnceByTheExistenceCommit},
@@ -258,6 +259,21 @@ func overlayReplaysInVersionOrder(t *testing.T, s Subject) {
 		if o, pending := s.overlay(t, f); !pending || o.Size != w.size || !o.SizeSet {
 			t.Errorf("after a write of [%d, %d) over a truncate to 16, Overlay pending %v, size %d, set %v; want true, %d, true",
 				w.off, w.off+int64(len(w.p)), pending, o.Size, o.SizeSet, w.size)
+		}
+	}
+}
+
+// The overlay's Written holds every byte a pending write wrote, counted
+// once where writes overlap, and none of the gaps between them.
+func overlayHoldsWhatThePendingWritesWrote(t *testing.T, s Subject) {
+	f := s.File(t)
+	s.write(t, f, 0, "abcd")
+	s.write(t, f, 2, "cdef")
+	s.write(t, f, 10, "xy")
+	o, _ := s.overlay(t, f)
+	for _, c := range []struct{ off, want int64 }{{0, 8}, {4, 4}, {11, 1}, {12, 0}} {
+		if got := o.WrittenPast(c.off); got != c.want {
+			t.Errorf("after writes of [0, 6) and [10, 12), Overlay WrittenPast(%d) = %d, want %d", c.off, got, c.want)
 		}
 	}
 }

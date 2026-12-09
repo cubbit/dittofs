@@ -213,10 +213,59 @@ func Suspended(ctx context.Context) entity.TimeMask {
 
 // Overlay is a file's size, times and version as its uncommitted operations
 // leave them, replayed in version order: a truncate sets Size and SizeSet, and
-// each later write raises Size to its end.
+// each later write raises Size to its end. Written is the runs the pending
+// writes hold data in: each write adds its extent, and a truncate, a
+// deallocate or a clone's journal step, which its copies then write over,
+// cuts what it removes.
 type Overlay struct {
 	Size         int64 // SizeSet: the size; else the end of the pending writes
 	SizeSet      bool  // a truncate is pending, so Size is exact
 	Mtime, Ctime time.Time
 	Version      entity.JournalVersion
+	Written      []entity.Extent // not merged: runs may overlap or touch
+}
+
+// Write adds x to the runs o's pending writes hold data in, merged into the
+// last run when it starts within or at its end, as a sequential writer's do.
+func (o *Overlay) Write(x entity.Extent) {
+	if x.IsEmpty() {
+		return
+	}
+	if n := len(o.Written); n > 0 && o.Written[n-1].Offset <= x.Offset && x.Offset <= o.Written[n-1].End() {
+		last := o.Written[n-1]
+		o.Written[n-1] = entity.ExtentOf(last.Offset, max(last.End(), x.End()))
+		return
+	}
+	o.Written = append(o.Written, x)
+}
+
+// Cut takes x out of the runs o's pending writes hold data in.
+func (o *Overlay) Cut(x entity.Extent) {
+	kept := o.Written[:0:0]
+	for _, w := range o.Written {
+		if !w.Overlaps(x) {
+			kept = append(kept, w)
+			continue
+		}
+		kept = appendNonEmpty(kept, w.Intersect(entity.ExtentOf(w.Offset, x.Offset)))
+		kept = appendNonEmpty(kept, w.Intersect(entity.ExtentOf(x.End(), entity.EndOfFile)))
+	}
+	o.Written = kept
+}
+
+// WrittenPast is how many bytes the pending writes hold data in at or past
+// off, each counted once.
+func (o Overlay) WrittenPast(off int64) int64 {
+	var n int64
+	for _, w := range entity.MergeExtents(o.Written) {
+		n += w.Intersect(entity.ExtentOf(off, entity.EndOfFile)).Length
+	}
+	return n
+}
+
+func appendNonEmpty(es []entity.Extent, e entity.Extent) []entity.Extent {
+	if e.IsEmpty() {
+		return es
+	}
+	return append(es, e)
 }

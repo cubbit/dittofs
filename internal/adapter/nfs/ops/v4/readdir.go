@@ -22,7 +22,7 @@ type readdirArgs struct {
 	Cookieverf uint64 // verifier4: its 8 bytes are one big-endian hyper's
 	Dircount   uint32
 	Maxcount   uint32
-	Request    [3]uint32 `xdr:"bitmap,max=8"`
+	Request    [3]uint32 `xdr:"bitmap,max=32"`
 }
 
 // readdirRes is READDIR4res past its status: READDIR4resok on a success, its

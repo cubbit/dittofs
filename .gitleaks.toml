@@ -30,4 +30,7 @@ regexes = [
   # The master key of internal/keyfile's committed weak test key file
   # (testdata/written-by-keyprovider.key), a fixture protecting nothing.
   '''7b7664d4243927dc6f2127dc2745433f7deb6b08e92e456c8c4c9ef35ab26e08''',
+  # internal/node/api's testCredential: base64 of a fake access key
+  # ("AKIDFAKE", "s3-secret"), a fixture the credential check accepts.
+  '''eyJhY2Nlc3Nfa2V5X2lkIjoiQUtJREZBS0UiLCJzZWNyZXRfYWNjZXNzX2tleSI6InMzLXNlY3JldCJ9''',
 ]

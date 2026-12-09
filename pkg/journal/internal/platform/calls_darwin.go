@@ -28,3 +28,16 @@ var realTable = calls{
 	close:       unix.Close,
 	pread:       unix.Pread,
 }
+
+// unsynced returns c with fcntl's F_FULLFSYNC answering at once, without
+// reaching the kernel; every other fcntl is c's.
+func unsynced(c calls) calls {
+	fcntl := c.fcntl
+	c.fcntl = func(fd uintptr, cmd int, arg int) (int, error) {
+		if cmd == unix.F_FULLFSYNC {
+			return 0, nil
+		}
+		return fcntl(fd, cmd, arg)
+	}
+	return c
+}

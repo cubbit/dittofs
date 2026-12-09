@@ -2,6 +2,7 @@ package v4
 
 import (
 	"bytes"
+	"slices"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
@@ -27,10 +28,18 @@ var gddArgs = words(
 	0, // gdda_dir_attributes: no word
 )
 
+// gddArgsAttr1000 is gddArgs asking attribute 1000, numbered past every
+// attribute, of children and of the directory.
+var gddArgsAttr1000 = slices.Concat(
+	words(0, 0, 0, 0, 0, 0, 0, 0),
+	bitmap(1000),
+	bitmap(1000),
+)
+
 // GET_DIR_DELEGATION with a current filehandle, a directory's or a file's,
 // answers the hand-written reply, NFS4_OK, GDD4_UNAVAIL and
 // will_signal_deleg_avail false, at NFSv4.1 and NFSv4.2, with no mutating
-// call. A GDD4_OK, a promise to signal or a mutating call fails here (RFC 21
+// call, also when it asks attribute 1000. A GDD4_OK, a promise to signal or a mutating call fails here (RFC 21
 // section 5.3).
 func TestGetDirDelegationIsUnavailable(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
@@ -63,6 +72,25 @@ func TestGetDirDelegationIsUnavailable(t *testing.T) {
 			if !bytes.Equal(got, want) {
 				t.Errorf(
 					"GET_DIR_DELEGATION on %s at NFSv4.%d answered %x, want %x",
+					c.name,
+					minor,
+					got,
+					want,
+				)
+			}
+			got = member(
+				t,
+				rn,
+				rn.Mem.Admin(),
+				minor,
+				c.fh,
+				codeGetDirDelegation,
+				gddArgsAttr1000,
+				adaptertest.Expect{},
+			)
+			if !bytes.Equal(got, want) {
+				t.Errorf(
+					"GET_DIR_DELEGATION asking attribute 1000 on %s at NFSv4.%d answered %x, want %x",
 					c.name,
 					minor,
 					got,

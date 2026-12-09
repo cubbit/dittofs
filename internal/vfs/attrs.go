@@ -155,7 +155,18 @@ func (fs *Filesystem) pause() {
 // nothing is pending or the record has applied every operation the overlay
 // replayed, as when a commit or a truncate's removal folded them between the
 // overlay read and the record read; otherwise the overlay's size when a
-// truncate is pending, else the larger of it and the record's.
+// truncate is pending, else the larger of it and the record's; and Charged
+// raised by the bytes the pending writes hold past the record's size, which
+// their existence commit will charge, no higher than the size.
+//
+// ponytail: the pending writes below the record's size are not counted,
+// since whether each fills a hole or overwrites charged bytes is known only
+// to the existence commit's read of the file's holes; and a pending
+// truncate or deallocate lowers the record's charge only as far as the
+// size. So until those commit, a file's space used is short by the holes its
+// writes fill, and over by the committed bytes a deallocate frees. Read the
+// holes under the pending writes, as the existence commit does, if a client
+// is seen judging a file by its space used before its writes commit.
 //
 // decision: the times and the version are the later of the overlay's and the
 // record's, not the overlay's alone: a metadata change committed after a
@@ -168,11 +179,13 @@ func withOverlay(f vfs.File, o Overlay, pending bool) vfs.File {
 	if !pending || !f.Applied.Less(o.Version) {
 		return f
 	}
+	charged := f.Charged + o.WrittenPast(f.Size)
 	if o.SizeSet {
 		f.Size = o.Size
 	} else {
 		f.Size = max(f.Size, o.Size)
 	}
+	f.Charged = min(charged, f.Size)
 	f.Modify, f.Change = later(f.Modify, o.Mtime), later(f.Change, o.Ctime)
 	if f.Version.Less(o.Version) {
 		f.Version = o.Version
@@ -391,6 +404,13 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	// A change of owner or group the store refuses with ErrPerm (RFC 7 §7.4)
 	// is not rehomed, judged here by the store's own rule, so the quota of
 	// the owner or group it names neither answers it nor shows through it.
+	//
+	// decision: Charged is the joined file's, which counts the bytes a write
+	// staged between the existence commit and the locks holds past the
+	// record's size, though that write's own reservation moves too: such a
+	// write is reserved twice, so a change at the edge of a quota can be
+	// refused for it. Both overlap the call. Overturned if a chown is seen
+	// refused so, or the store's Charged is read here instead.
 	refused := metadata.JudgeOwnerChange(id, f, ch.Attrs) != nil
 	applied := false
 	if mv, scopes := moved(f, ch.Attrs); len(scopes) > 0 && !refused {

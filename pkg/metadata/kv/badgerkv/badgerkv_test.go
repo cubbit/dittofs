@@ -56,12 +56,35 @@ func TestConformanceOnDisk(t *testing.T) {
 	})
 }
 
-// A returned Update reads back after a reopen. A process restart does not
-// lose the page cache, so this proves the commit reached the store, not the
-// device; a power-loss test needs a harness that drops the cache.
+// The suite on disk with no commit synced, as the node's test harness opens it.
+func TestConformanceOnDiskUnsynced(t *testing.T) {
+	kvtest.Run(t, func(t *testing.T) kv.KV {
+		s := open(t, Options{Dir: t.TempDir(), MemTableSize: suiteMemTable, Unsynced: true})
+		t.Cleanup(func() {
+			if err := s.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+		return s
+	})
+}
+
+// A returned Update reads back after a reopen, synced or not. A process
+// restart does not lose the page cache, so this proves the commit reached the
+// store, not the device; a power-loss test needs a harness that drops the
+// cache.
 func TestCommitSurvivesReopen(t *testing.T) {
+	for _, unsynced := range []bool{false, true} {
+		t.Run(fmt.Sprintf("unsynced=%v", unsynced), func(t *testing.T) { commitSurvivesReopen(t, unsynced) })
+	}
+}
+
+func commitSurvivesReopen(t *testing.T, unsynced bool) {
 	dir := t.TempDir()
-	s := open(t, Options{Dir: dir})
+	s := open(t, Options{Dir: dir, Unsynced: unsynced})
+	if got := s.sync == nil; got != unsynced {
+		t.Errorf("store without a syncer = %v, want %v for Unsynced %v", got, unsynced, unsynced)
+	}
 	if err := s.Update(context.Background(), func(tx kv.Txn) error {
 		return tx.Set([]byte("k"), []byte("v"))
 	}); err != nil {
@@ -70,7 +93,7 @@ func TestCommitSurvivesReopen(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	s = open(t, Options{Dir: dir})
+	s = open(t, Options{Dir: dir, Unsynced: unsynced})
 	defer func() {
 		if err := s.Close(); err != nil {
 			t.Error(err)

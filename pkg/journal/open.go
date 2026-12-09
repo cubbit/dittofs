@@ -56,6 +56,9 @@ func resolveConfig(dir string, opts []Option) (core.Config, error) {
 		return core.Config{}, fmt.Errorf("%w: the descriptor budget's limit is negative", core.ErrInvalidSetting)
 	}
 
+	if cfg.Storage == nil && cfg.StorageOf != nil {
+		cfg.Storage = cfg.StorageOf(dir)
+	}
 	if cfg.Storage == nil {
 		cfg.Storage = platform.NewOS(dir)
 	}

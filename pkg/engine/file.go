@@ -46,19 +46,31 @@ type pendingOp struct {
 // the writes admitted and not yet inserted, and the clones registered on it.
 // It exists only while it holds something.
 type fileEntry struct {
-	mu        sync.Mutex
-	staged    sync.Cond // signalled, under mu, as an admitted write leaves writing
-	dead      bool      // removed from its shard: a caller that finds it so looks again
-	ops       []pendingOp
-	inBatch   bool            // a group commit batch claimed its leading operations
-	batchDone chan struct{}   // closed when that batch returns
-	writing   []entity.Extent // admitted writes not yet inserted, one per write
-	staging   bool            // a removal waits out the writes admitted before it: no other is admitted meanwhile
-	regs      []*reg          // the clones registered on the file
-	done      []*doneClone    // the done clones remembered with the file as source or destination
-	guarded   atomic.Bool     // a removal holds the file's guard: read without mu by a capture
-	guardDone chan struct{}   // non-nil while guarded, closed when the guard is released
-	removing  *entity.Extent  // the extent of the removal in flight, until its phase 1 ends
+	mu     sync.Mutex
+	staged sync.Cond // signalled, under mu, as an admitted write leaves writing
+	dead   bool      // removed from its shard: a caller that finds it so looks again
+	ops    []pendingOp
+	// drops counts the operations marked dropped in place, which leaves
+	// len(ops) and its last version unchanged; overlayView reads it to know
+	// the cached overlay is stale.
+	drops uint64
+	// overlay is the cached answer of replay over ops. Every op enters through
+	// insert, which invalidates it; every other change either removes ops, so
+	// the length moves, or marks one dropped, which drops counts. Guarded by mu.
+	overlayValid   bool
+	overlay        Overlay
+	overlayPending bool
+	overlayLen     int
+	overlayDrops   uint64
+	inBatch        bool            // a group commit batch claimed its leading operations
+	batchDone      chan struct{}   // closed when that batch returns
+	writing        []entity.Extent // admitted writes not yet inserted, one per write
+	staging        bool            // a removal waits out the writes admitted before it: no other is admitted meanwhile
+	regs           []*reg          // the clones registered on the file
+	done           []*doneClone    // the done clones remembered with the file as source or destination
+	guarded        atomic.Bool     // a removal holds the file's guard: read without mu by a capture
+	guardDone      chan struct{}   // non-nil while guarded, closed when the guard is released
+	removing       *entity.Extent  // the extent of the removal in flight, until its phase 1 ends
 }
 
 // empty reports the entry holds nothing. The caller holds mu.
