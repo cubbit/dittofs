@@ -6,7 +6,7 @@
 # Usage:
 #   scripts/monitoring.sh start            bring the stack up (no-op if up)
 #   scripts/monitoring.sh stop [--purge]   tear it down (--purge wipes data)
-#   scripts/monitoring.sh status           show containers, Grafana URL and OTLP endpoint
+#   scripts/monitoring.sh status           show containers, Grafana URL, OTLP endpoint and metrics target
 #
 #   Ports: MONITORING_GRAFANA_PORT (default 3000),
 #          MONITORING_NODE_EXPORTER_PORT (default 9100),

@@ -121,13 +121,15 @@ scrape_configs:
       - targets: ["host.docker.internal:9100"]
 ```
 
-The local stack itself does not scrape the node's metrics listener yet; see
-[#7792](https://github.com/cubbit/dittofs/issues/7792).
+The local stack scrapes the node's own listener through its host-side
+collector (`127.0.0.1:9090` by default,
+`MONITORING_DITTOFS_METRICS_PORT` to change it), so the same series land in
+Prometheus without publishing the listener.
 
-What to look for, in Grafana's Explore:
+What to look for, in the **Journal** and **Journal Traces** dashboards, or in
+Grafana's Explore:
 
-- **Series**, from Prometheus, once the node's metrics listener is scraped (the
-  local stack does not do this yet): every journal series is prefixed
+- **Series**, from Prometheus: every journal series is prefixed
   `dittofs_journal_` — `dittofs_journal_syncs_total` over a committed write,
   `dittofs_journal_reservation_refused_total` as a fill reaches the journal's
   limit — each labelled with the `journal` identity it belongs to.
@@ -137,7 +139,10 @@ What to look for, in Grafana's Explore:
   open (`journal.open`, its phases `journal.open.*`) over a written segment
   on a restart. Every span carries the `journal` attribute — the same 32 hex
   characters of identity the series label holds — so a trace filters to one
-  journal the same way its series do, by the same value.
+  journal the same way its series do, by the same value. The outermost span
+  of each journal subtree also carries `journal.root=true` (nested journal
+  spans carry `false`), which is what the **Journal Traces** dashboard uses
+  as its virtual root; the OTel parent and trace ID are unchanged.
 
 When the node stops and the start unwinds, the provider flushes what it
 recorded within a five-second bound and shuts down — enough for a collector

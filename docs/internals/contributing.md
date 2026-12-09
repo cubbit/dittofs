@@ -227,11 +227,11 @@ and compare the two with `benchstat`; never against a number from another host. 
 `scripts/monitoring.sh` is a one-command local monitoring stack for dev and bench
 machines: [grafana/docker-otel-lgtm](https://github.com/grafana/docker-otel-lgtm)
 plus `prom/node-exporter`, run as containers by Docker or podman. It collects
-node-exporter metrics, and a dev node's traces: the image's Tempo receives spans
-exported by a node started with `DITTOFS_OTLP_ENDPOINT=http://127.0.0.1:4318`.
-The node's own Prometheus series are not scraped yet; scraping its metrics
-listener is a separate follow-up
-([#7792](https://github.com/cubbit/dittofs/issues/7792)).
+node-exporter metrics, a dev node's own Prometheus series, and its traces. A
+headless OTel collector runs in the host's network namespace, scrapes the
+node's loopback metrics listener (`127.0.0.1:9090` by default) and forwards the
+series to the same Prometheus; the image's Tempo receives spans exported by a
+node started with `DITTOFS_OTLP_ENDPOINT=http://127.0.0.1:4318`.
 See [debugging.md](debugging.md#viewing-metrics-and-traces) for what to look at.
 The hand-started recipe there also publishes Grafana's port 3000 and OTLP 4318,
 so do not run it beside this stack.
@@ -245,23 +245,27 @@ and `runuser` (util-linux) — under `sudo` it also resolves your own
 scripts/monitoring.sh start          # start; pulls images on first run (may take a few minutes)
 scripts/monitoring.sh stop           # stop, keeping metric history
 scripts/monitoring.sh stop --purge   # also wipe the data volume and the generated password
-scripts/monitoring.sh status         # show containers, Grafana URL and OTLP endpoint
+scripts/monitoring.sh status         # show containers, Grafana URL, OTLP endpoint and metrics target
 ```
 
 Both images are pinned by digest, so there is nothing to refresh: a newer image
 is a change to the script.
 
-Dashboard JSON edits hot-reload within ~10 s while the stack runs; changes to
-the Prometheus template, the provisioning file, the ports, the data directory,
-the checkout the stack was started from or the script's `run` flags need a
-`stop` and `start` (a running `start` warns about the older config).
+Edits to an existing dashboard JSON hot-reload within ~10 s while the stack
+runs; a new dashboard file, a change to the Prometheus or collector template,
+the provisioning file, the ports, the data directory, the checkout the stack
+was started from or the script's `run` flags need a `stop` and `start` (a
+running `start` warns about the older config).
 
 Ports can be overridden with `MONITORING_GRAFANA_PORT` (default `3000`),
 `MONITORING_NODE_EXPORTER_PORT` (default `9100`),
 `MONITORING_OTLP_HTTP_PORT` (default `4318`) and
 `MONITORING_OTLP_GRPC_PORT` (default `4317`). The three published ports all
-bind `127.0.0.1`, so they must differ; `start` refuses a collision up front. If
-the host already runs a node exporter of its own on `9100`, ours cannot bind and
+bind `127.0.0.1`, so they must differ; `start` refuses a collision up front.
+`MONITORING_DITTOFS_METRICS_PORT` (default `9090`) is different: it is the
+node's loopback metrics port the host-side collector scrapes, not a port the
+stack publishes, so it may equal one of the published ports. If the host
+already runs a node exporter of its own on `9100`, ours cannot bind and
 `start` fails saying so: give ours another port.
 
 **The runtime is detected**, in this order; `MONITORING_RUNTIME=docker|podman`
@@ -404,13 +408,16 @@ starts.
 > OTLP receivers are published on loopback without authentication too — a local
 > process can push traces, metrics or logs — so keep them on `127.0.0.1`, never `0.0.0.0`.
 
-Four dashboards (`Node Overview`, `Performance`, `VFS and NFS` and
-`Metadata Store`) are provisioned from
+Four dashboards (`Node Overview`, `Performance`, `Journal` and
+`Journal Traces`) are provisioned from
 `scripts/monitoring/grafana/dashboards/` into the "DittoFS" folder — no manual
-import. NFS and SMB mounts are deliberately left out, by the flags our node
-exporter is started with rather than by the panels: a DittoFS mount under
-benchmark doesn't get FSSTAT'd on every scrape and can't hang a scrape on a
-stuck mount.
+import. `Journal` (`journal.json`) follows the journal's limits, performance
+and errors; `Journal Traces` (`journal-traces.json`) shows the journal's
+virtual-root spans, their duration heatmap and quantiles, and a trace
+waterfall filtered to the journal. NFS and SMB mounts are deliberately left
+out of the node-exporter panels, by the flags our node exporter is started
+with rather than by the panels: a DittoFS mount under benchmark doesn't get
+FSSTAT'd on every scrape and can't hang a scrape on a stuck mount.
 
 `VFS and NFS` (`vfs-nfs.json`) shows the filesystem service and the NFS
 adapter from the node's own `dittofs_*` series: memory pools and other limits,
@@ -436,8 +443,9 @@ sudo ufw allow in on dfsmon0
 no restart-after-reboot: run `start` again.
 
 Prometheus (`9090`, which collides with DittoFS's own default metrics port) is
-still not published: the stack scrapes node-exporter only, and the node's own
-series are not collected yet. The OTLP/HTTP receiver is published on
+still not published. The stack reaches the node's metrics listener through the
+host-side collector, so the node's own series land in Prometheus without
+publishing either port. The OTLP/HTTP receiver is published on
 `127.0.0.1:4318`, so a dev node's traces
 (`DITTOFS_OTLP_ENDPOINT=http://127.0.0.1:4318`) land in this stack's Tempo.
 
