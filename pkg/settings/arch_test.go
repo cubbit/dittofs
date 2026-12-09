@@ -68,6 +68,7 @@ var frozenExports = []string{
 	"type Write struct{Scope entity.SettingScope; Key string}",
 	"func Put(s entity.Setting) Write",
 	"func Delete(scope entity.SettingScope, key string) Write",
+	"func (Write).Bound(rule string) error",
 	"func (Write).Refuse(rule string) error",
 	"type HoldsContent func(scope entity.SettingScope) (bool, error)",
 	"var ErrBound error",
