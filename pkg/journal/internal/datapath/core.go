@@ -591,6 +591,27 @@ func New(deps Deps, state State) (*Core, error) {
 // built rather than handing it one, since New builds its own.
 func (c *Core) Set() *segment.Set { return c.set }
 
+// SetAfterReappend installs f, run after a content re-append repoints its
+// record, with the record's tag and new segment. It is a test seam for the
+// forget window's re-append ledger. It is installed before the re-append it
+// serves, with no pass of the watched records running.
+//
+// decision: an exported setter with no production caller, because the rows
+// that order a re-append against a forget plant their records through the
+// journal package's own fixtures, which cannot reach this package's test
+// files. Overturned when those rows move into this package.
+func (c *Core) SetAfterReappend(f func(core.ShareTag, core.SegmentID)) {
+	c.dur.SetAfterReappend(f)
+}
+
+// SetBeforeReappendAppend installs f, run before a content re-append takes
+// the forget gate's read side, so a test can hold one there while a forget
+// takes its snapshot. It is a test seam, installed before the re-append it
+// serves.
+func (c *Core) SetBeforeReappendAppend(f func(core.ShareTag)) {
+	c.dur.SetBeforeReappendAppend(f)
+}
+
 func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	// A caller's State can carry a rebuilt set; the set the core did not
 	// build gains a retirement worker only through the open payload below,

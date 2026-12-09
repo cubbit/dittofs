@@ -248,6 +248,31 @@ type Durability struct {
 	// dropping an entry once no live window can hold a record below its
 	// sequence, when a process forgetting many tags shows up in a heap profile.
 	forgets sync.Map
+
+	// forgetGate orders content re-appends against a forget's snapshot and
+	// durable return. A re-append holds the read side across its forgotten
+	// check and append; BeginForget, NoteForgotten, CancelForget and
+	// FailForget take the write side. ledgerMu serializes the per-tag
+	// re-append ledger's appends, which the read side allows concurrently.
+	forgetGate sync.RWMutex
+	ledgerMu   sync.Mutex
+	// collect is the set of tags whose content re-appends are being recorded
+	// for a forget in flight. reappendLedger holds those records per tag.
+	collect        map[core.ShareTag]bool
+	reappendLedger map[core.ShareTag][]reappendRecord
+	// suppressedForgets is the failed forgets whose records must not be
+	// re-appended at runtime.
+	//
+	// ponytail: one entry per failed forget for the layer's life, bounded by
+	// failed forgets. Prune it when the failed segment retires if a long-lived
+	// journal shows it in a heap profile.
+	suppressedForgets map[forgetID]struct{}
+	// afterReappend and beforeReappendAppend are test hooks, nil in
+	// production. beforeReappendAppend runs before the gate's read side is
+	// taken; afterReappend runs after the copy's repoint.
+	afterReappend        func(core.ShareTag, core.SegmentID)
+	beforeReappendAppend func(core.ShareTag)
+
 	// undo is Config.Undo: the in-memory undo of a header-only record a
 	// read-only journal fails.
 	undo func(segment.Written) index.HeldDelta
@@ -582,14 +607,17 @@ func New(cfg Config) (*Durability, error) {
 		latest:    cfg.Latest,
 		probeDone: make(chan struct{}),
 
-		dir:            dir,
-		counters:       cfg.Counters,
-		markLoss:       cfg.MarkLoss,
-		account:        cfg.Account,
-		lossRegistered: cfg.LossRegistered,
-		emptied:        cfg.Emptied,
-		endOwed:        cfg.EndOwed,
-		takeEnd:        cfg.TakeEnd,
+		dir:               dir,
+		counters:          cfg.Counters,
+		markLoss:          cfg.MarkLoss,
+		account:           cfg.Account,
+		lossRegistered:    cfg.LossRegistered,
+		emptied:           cfg.Emptied,
+		endOwed:           cfg.EndOwed,
+		takeEnd:           cfg.TakeEnd,
+		collect:           map[core.ShareTag]bool{},
+		reappendLedger:    map[core.ShareTag][]reappendRecord{},
+		suppressedForgets: map[forgetID]struct{}{},
 	}
 	d.refuse = d.Admit
 	d.readOnly = d.Enter
@@ -611,6 +639,20 @@ func (d *Durability) notifyAll() {
 	close(d.change)
 	d.change = make(chan struct{})
 	d.cmu.Unlock()
+}
+
+// reappendRecord is one content re-append's new segment and the sequence
+// number it kept, collected while a forget is between its snapshot and its
+// durable return.
+type reappendRecord struct {
+	seg core.SegmentID
+	seq core.Seq
+}
+
+// forgetID names one forget record by the tag and sequence its header carries.
+type forgetID struct {
+	tag core.ShareTag
+	seq core.Seq
 }
 
 // entry is one unsynced record of a stream's ledger.

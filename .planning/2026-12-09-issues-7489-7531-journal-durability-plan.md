@@ -344,9 +344,15 @@ func TestSuppressedForgetIsNotReappended(t *testing.T) {
 	}
 	fr.d.FailForget(7, seq)
 	fr.failSyncKeepingPages(t, p.Loc.Segment, errors.New("sync boom"))
+	// A Sync starts the failed segment's sync; the failure itself is the
+	// forget caller's to report, and this row only needs the window to run.
+	_ = mustReturn(t, "Sync", fr.syncAsync(context.Background(), core.FileID{}))
 	fr.awaitResolved(t)
-	if _, ok := fr.writesOutside(t, p.Loc.Segment)[seq]; ok {
-		t.Fatalf("the suppressed forget record of seq %d was re-appended, want it settled", seq)
+	hs, _ := fr.durableHeaders(t)
+	for _, h := range hs {
+		if h.Kind == format.KindForget && h.Segment != p.Loc.Segment && h.Seq == seq {
+			t.Fatalf("the suppressed forget record of seq %d was re-appended in segment %d, want it settled", seq, h.Segment)
+		}
 	}
 }
 

@@ -18,6 +18,10 @@ import (
 // the ledger kept: it is failed, not retried.
 var errUnverified = errors.New("durability: the record does not verify on re-read")
 
+// errTagForgotten is a held content record whose tag's forget is durable: the
+// record is let go without a copy.
+var errTagForgotten = errors.New("durability: the record's tag is forgotten")
+
 // resolveWindows resolves every pending window of the stream, oldest first:
 // each record is re-appended to the stream's current segment, and a content
 // record repointed there, unless it is a content record whose re-read does not
@@ -350,21 +354,59 @@ func streamEnded(err error) bool {
 // may roll, seal and sync.
 func (d *Durability) reappendEntry(st *stream, w *window, e entry) error {
 	id := st.s.Identity()
-	var h format.RecordHeader
-	var body format.RecordBody
-	var err error
-	if isContent(e.w) {
-		h, body, err = d.rereadRecord(st, e)
-	} else {
-		h, body, err = decodeKept(id, e)
+	if !isContent(e.w) {
+		// A failed forget's record is settled, never copied: its caller was
+		// told the forget failed. The check runs before the decode so a
+		// suppressed record needs no valid header to stay down.
+		if e.w.Kind == format.KindForget {
+			d.forgetGate.RLock()
+			if d.forgetSuppressed(e.w.Tag, e.w.Seq) {
+				d.forgetGate.RUnlock()
+				d.settleSuppressed(st, w, e)
+				return nil
+			}
+			h, body, err := decodeKept(id, e)
+			if err != nil {
+				d.forgetGate.RUnlock()
+				return err
+			}
+			p, err := d.appendAgain(st, h, body)
+			d.forgetGate.RUnlock()
+			if err != nil {
+				return err
+			}
+			st.mu.Lock()
+			st.leaveWindowLocked(w, e, p.Loc)
+			st.mu.Unlock()
+			return nil
+		}
+		h, body, err := decodeKept(id, e)
+		if err != nil {
+			return err
+		}
+		p, err := d.appendAgain(st, h, body)
+		if err != nil {
+			return err
+		}
+		st.mu.Lock()
+		st.leaveWindowLocked(w, e, p.Loc)
+		st.mu.Unlock()
+		return nil
 	}
+
+	h, body, err := d.rereadRecord(st, e)
 	if err != nil {
 		return err
 	}
+	if d.beforeReappendAppend != nil {
+		d.beforeReappendAppend(e.w.Tag)
+	}
+	d.forgetGate.RLock()
 	// A record that read again whole and belongs to a forgotten tag is
 	// settled, never copied; one that did not verify keeps the failure arms
 	// every window record has.
-	if isContent(e.w) && d.forgotten(e.w) {
+	if d.forgotten(e.w) {
+		d.forgetGate.RUnlock()
 		d.settleForgotten(st, w, e)
 		return nil
 	}
@@ -374,34 +416,129 @@ func (d *Durability) reappendEntry(st *stream, w *window, e entry) error {
 	in := st.inWindowLocked(e.w.Loc)
 	st.mu.Unlock()
 	if !in {
+		d.forgetGate.RUnlock()
 		return nil
 	}
 	p, err := d.appendAgain(st, h, body)
+	if err == nil && d.collect[e.w.Tag] {
+		d.recordReappend(e.w.Tag, e.w.Seq, p.Loc.Segment)
+	}
+	d.forgetGate.RUnlock()
 	if err != nil {
 		return err
 	}
-	if isContent(e.w) {
-		d.repointReappended(st, e, p.Loc)
-		return nil
+	d.repointReappended(st, e, p.Loc)
+	if d.afterReappend != nil {
+		d.afterReappend(e.w.Tag, p.Loc.Segment)
 	}
-	// A header-only record names no index entry and no read reports it
-	// corrupt, so nothing but the worker takes it out of the window.
-	st.mu.Lock()
-	st.leaveWindowLocked(w, e, p.Loc)
-	st.mu.Unlock()
 	return nil
 }
 
+// SetAfterReappend installs a test hook that reports a content re-append's
+// tag and new segment after its repoint. It is nil in production.
+func (d *Durability) SetAfterReappend(f func(core.ShareTag, core.SegmentID)) { d.afterReappend = f }
+
+// SetBeforeReappendAppend installs a test hook that runs before a content
+// re-append takes the forget gate's read side. It is nil in production.
+func (d *Durability) SetBeforeReappendAppend(f func(core.ShareTag)) { d.beforeReappendAppend = f }
+
+// BeginForget arms collection of tag's content re-appends. Taking the write
+// side waits for re-appends already in their check-and-append critical
+// section, whose Set.AddRecord has run, so the caller's snapshot sees their
+// segments. Later re-appends record themselves in the tag's ledger.
+func (d *Durability) BeginForget(tag core.ShareTag) {
+	d.forgetGate.Lock()
+	defer d.forgetGate.Unlock()
+	if d.collect == nil {
+		d.collect = make(map[core.ShareTag]bool)
+	}
+	d.collect[tag] = true
+	d.ledgerMu.Lock()
+	delete(d.reappendLedger, tag)
+	d.ledgerMu.Unlock()
+}
+
+// CancelForget stops collection for tag and discards its ledger. It is the
+// failure path that appended no forget record, so no suppression is armed.
+func (d *Durability) CancelForget(tag core.ShareTag) {
+	d.forgetGate.Lock()
+	defer d.forgetGate.Unlock()
+	delete(d.collect, tag)
+	d.ledgerMu.Lock()
+	delete(d.reappendLedger, tag)
+	d.ledgerMu.Unlock()
+}
+
+// FailForget stops collection for tag, discards its ledger, and activates the
+// suppression of the failed forget record. The write side waits for
+// re-appends already in their check-and-append critical section, so the
+// suppression covers every later runtime re-append of the record.
+func (d *Durability) FailForget(tag core.ShareTag, seq core.Seq) {
+	d.forgetGate.Lock()
+	defer d.forgetGate.Unlock()
+	if d.suppressedForgets == nil {
+		d.suppressedForgets = make(map[forgetID]struct{})
+	}
+	d.suppressedForgets[forgetID{tag: tag, seq: seq}] = struct{}{}
+	delete(d.collect, tag)
+	d.ledgerMu.Lock()
+	delete(d.reappendLedger, tag)
+	d.ledgerMu.Unlock()
+}
+
 // NoteForgotten records that the forget of tag, whose record carries seq, is
-// durable, so a window's re-append never copies a content record (a write or
-// a fill) of the tag below seq.
+// durable, stops collection, and returns the segments of the content
+// re-appends collected below seq. A window's re-append never copies a content
+// record (a write or a fill) of the tag below seq.
 //
 // decision: the gate covers content records alone. A removal is durable when
 // its call returns, so none sits in a window formed after the forget is
 // durable; an offloaded, unmark or release record names no file a rebuild
 // would bring back. Overturned by a header-only kind that a rebuild turns
 // into a file, or a removal that returns before it is durable.
-func (d *Durability) NoteForgotten(tag core.ShareTag, seq core.Seq) { d.forgets.Store(tag, seq) }
+func (d *Durability) NoteForgotten(tag core.ShareTag, seq core.Seq) []core.SegmentID {
+	d.forgetGate.Lock()
+	d.forgets.Store(tag, seq)
+	delete(d.collect, tag)
+	delete(d.suppressedForgets, forgetID{tag: tag, seq: seq})
+	d.ledgerMu.Lock()
+	entries := d.reappendLedger[tag]
+	delete(d.reappendLedger, tag)
+	d.ledgerMu.Unlock()
+	d.forgetGate.Unlock()
+
+	var segs []core.SegmentID
+	seen := make(map[core.SegmentID]struct{}, len(entries))
+	for _, e := range entries {
+		if e.seq >= seq {
+			continue
+		}
+		if _, ok := seen[e.seg]; ok {
+			continue
+		}
+		seen[e.seg] = struct{}{}
+		segs = append(segs, e.seg)
+	}
+	return segs
+}
+
+// recordReappend adds one content re-append to its tag's ledger. The caller
+// holds forgetGate for reading.
+func (d *Durability) recordReappend(tag core.ShareTag, seq core.Seq, seg core.SegmentID) {
+	d.ledgerMu.Lock()
+	defer d.ledgerMu.Unlock()
+	if d.reappendLedger == nil {
+		d.reappendLedger = make(map[core.ShareTag][]reappendRecord)
+	}
+	d.reappendLedger[tag] = append(d.reappendLedger[tag], reappendRecord{seg: seg, seq: seq})
+}
+
+// forgetSuppressed reports whether the failed forget record of tag and seq is
+// suppressed. The caller holds forgetGate for reading.
+func (d *Durability) forgetSuppressed(tag core.ShareTag, seq core.Seq) bool {
+	_, ok := d.suppressedForgets[forgetID{tag: tag, seq: seq}]
+	return ok
+}
 
 // forgotten reports whether the forget of w's tag, durable, covers the record
 // w: one of the tag below the forget record's sequence number.
@@ -441,6 +578,21 @@ func (d *Durability) forgotten(w segment.Written) bool {
 // after the record is durable or a provisional forget note taken before the
 // snapshot.
 func (d *Durability) settleForgotten(st *stream, w *window, e entry) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	i := slices.IndexFunc(w.entries, func(o entry) bool { return o.w.Loc == e.w.Loc })
+	if i < 0 {
+		return
+	}
+	w.entries = slices.Delete(w.entries, i, i+1)
+	st.lost[e.w.Loc] = lostRecord{err: w.err}
+	st.d.notifyAll()
+}
+
+// settleSuppressed settles a failed forget's record in the ledger alone: it
+// leaves the window and reads lost, with no copy appended, no loss record and
+// no index change. The caller's Forget already answered the failure.
+func (d *Durability) settleSuppressed(st *stream, w *window, e entry) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	i := slices.IndexFunc(w.entries, func(o entry) bool { return o.w.Loc == e.w.Loc })
@@ -520,6 +672,16 @@ func (d *Durability) appendAgain(st *stream, h format.RecordHeader, body format.
 // the extent itself, the repoint then moves only what is still the record's,
 // and the record leaves the hold all the same once the new place completes.
 func (d *Durability) reappendHeld(st *stream, c ownedCopy) (segment.Location, error) {
+	if d.beforeReappendAppend != nil {
+		d.beforeReappendAppend(c.Share)
+	}
+	// A durable forget covers the record: no copy is made. The early answer
+	// avoids a read for a record the forget already owns; the gate is taken
+	// again below for the append, which is the step that must be ordered
+	// against the forget's snapshot.
+	if d.forgotten(segment.Written{Tag: c.Share, Seq: c.Seq}) {
+		return segment.Location{}, errTagForgotten
+	}
 	cp, ok := d.copyOf(c.Seq)
 	if !ok {
 		return segment.Location{}, fmt.Errorf("durability: no kept checksum for the held copy of seq %d at %+v", c.Seq, c.Copy)
@@ -536,7 +698,16 @@ func (d *Durability) reappendHeld(st *stream, c ownedCopy) (segment.Location, er
 	if err != nil {
 		return segment.Location{}, err
 	}
+	d.forgetGate.RLock()
+	if d.forgotten(e.w) {
+		d.forgetGate.RUnlock()
+		return segment.Location{}, errTagForgotten
+	}
 	p, err := d.appendAgain(st, h, body)
+	if err == nil && d.collect[c.Share] {
+		d.recordReappend(c.Share, c.Seq, p.Loc.Segment)
+	}
+	d.forgetGate.RUnlock()
 	if err != nil {
 		return segment.Location{}, err
 	}
@@ -563,6 +734,9 @@ func (d *Durability) reappendHeld(st *stream, c ownedCopy) (segment.Location, er
 	st.want = true
 	st.mu.Unlock()
 	st.wake()
+	if d.afterReappend != nil {
+		d.afterReappend(c.Share, p.Loc.Segment)
+	}
 	return p.Loc, nil
 }
 
