@@ -174,10 +174,17 @@ func TestRFC1A_SettledRemovalOutlivesItsUnlinks(t *testing.T) {
 // The third segment's remove is held at the seam from before its bytes die,
 // so no retirement of it reaches the directory sync until the row releases
 // the hold, and the row decides when that sync runs: the retire it gets in
-// the window comes from a pass scoped to it alone, on the test's own
-// goroutine, so no real clock offers it. Its file's identity classes are not
-// the parked retirement's, so the in-flight class gate never refuses its
-// hand-over.
+// the window comes from passes scoped to it alone, on the test's own
+// goroutine, driven until the segment leaves the set. One pass is not
+// enough: the retirement worker, on its own real-time tick, can claim the
+// segment in the gap a pass leaves between releasing its selection's claim
+// and its own retire, and the pass then frees nothing. The worker hands the
+// segment to the retire queue, whose one goroutine may be the very one
+// parked on the old segment's held unlink, so that retirement would wait
+// for a release the row makes only after it. The hand-over leaves no claim
+// behind, so the row's next pass retires the segment itself. Its file's
+// identity classes are not the parked retirement's, so the in-flight class
+// gate never refuses its hand-over.
 func TestRFC1A_AnotherRetirementsDirectorySyncTakesTheOneShot(t *testing.T) {
 	f := journaltest.NewWithSegmentCap(t, recordCap, nil)
 	const size = recordCap / 2
@@ -246,16 +253,31 @@ func TestRFC1A_AnotherRetirementsDirectorySyncTakesTheOneShot(t *testing.T) {
 	// unlink does only after its directory sync has answered; the old
 	// segment's unlink is still held, so the arm's answer cannot be its
 	// own sync.
+	//
+	// A pass the retirement worker's claim refused freed nothing, and the
+	// worker's own retirement of the segment may sit queued behind the held
+	// unlink, so the row runs the scoped pass again until the segment has
+	// left the set. Each pass is bounded by within's callWait, and no pass
+	// starts once backgroundWait has run out without the segment retired.
 	third.Release()
-	err = within(t, f, "the pass over the third segment", func() error {
-		_, err := f.J.Repack(t.Context(), journaltest.FixtureMaxBytes, journal.RepackScope{Segments: []journal.SegmentID{thirdSeg}})
-		return err
-	})
-	stub(t, "Repack", err)
-	if err != nil {
-		t.Fatalf("the pass over segment %d: %v", thirdSeg, err)
+	passes := 0
+	if !settles(func() bool {
+		if retired(f, thirdSeg) {
+			return true
+		}
+		passes++
+		err := within(t, f, "the pass over the third segment", func() error {
+			_, err := f.J.Repack(t.Context(), journaltest.FixtureMaxBytes, journal.RepackScope{Segments: []journal.SegmentID{thirdSeg}})
+			return err
+		})
+		stub(t, "Repack", err)
+		if err != nil {
+			t.Fatalf("the pass over segment %d: %v", thirdSeg, err)
+		}
+		return retired(f, thirdSeg)
+	}) {
+		t.Fatalf("segment %d was not retired within %v by %d passes scoped to it", thirdSeg, backgroundWait, passes)
 	}
-	eventually(t, fmt.Sprintf("segment %d was not retired", thirdSeg), func() bool { return retired(f, thirdSeg) })
 	if !f.FaultFired() {
 		t.Fatalf("the arm answered no call while segment %d's retirement ran past its directory sync and the old segment's unlink was still held: got a dead arm, want another retirement's directory sync failed", thirdSeg)
 	}
