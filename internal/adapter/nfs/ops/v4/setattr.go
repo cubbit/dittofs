@@ -62,9 +62,10 @@ func (h *Handlers) setattr(ctx context.Context, r *core.Request, a setattrArgs) 
 		return setattrRes{}, err
 	}
 	if _, err := h.VFS.SetAttr(ctx, r.Call, t, vfs.AttrChange{Attrs: attrs, ModeMask: a.Attrs.modeMask(), ACL: acl}); err != nil {
-		// An owner change the caller may not make is NFS4ERR_PERM (RFC 8881
-		// section 18.30.3), whatever right the service's walk found missing.
-		if errors.Is(err, vfs.ErrAccess) && attrs.Changes(vfs.AttrOwner) {
+		// An owner or group change the caller may not make is NFS4ERR_PERM
+		// (RFC 8881 section 18.30.3), as chown(2) answers EPERM, whatever
+		// right the service's walk found missing.
+		if errors.Is(err, vfs.ErrAccess) && attrs.Mask&(vfs.AttrOwner|vfs.AttrGroup) != 0 {
 			err = vfs.ErrPerm
 		}
 		// A change applied in part answers, with its error, the attributes
@@ -109,8 +110,16 @@ var setAttrs = []struct {
 // refuses a caller that may not make it. Find would read 65534 as the
 // anonymous principal's uid and hand the file to it (RFC 18 section 4.5).
 // Only a 65534 sent makes its one GetAttr, and Spell as GETATTR's encoder
-// spells. Being a change of the owner or group, a resend recalls a
-// delegation and meets open state as any chown does.
+// spells. Being a change of the owner or group, a resend is a chown, as
+// POSIX has it: it commits, sets ctime, recalls a delegation, meets open
+// state, and is refused on a read-only share or an immutable file.
+//
+// decision: the principal written back is the one the GetAttr read, with no
+// ctime guard, so a resend can restore an owner a chown landing between the
+// two replaced. The client sent 65534 from a GETATTR of its own, earlier
+// still, so its read-modify-write already has that window; a guard would only
+// fail a resend that races any write. Guard it once a client is shown
+// resending owners while another changes them.
 //
 // decision: 65534 is the one owner string that names two principals, the
 // anonymous one and any principal with no spelling, so it alone is checked;

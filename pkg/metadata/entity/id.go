@@ -164,17 +164,21 @@ func (p Principal) WellKnown() bool {
 // inheritance.
 func (p Principal) IsCreator() bool { return p == CreatorOwner || p == CreatorGroup }
 
-// FixedIDZeros is how many leading zero bytes mark a fixed principal ID, one
-// no mint draws: a well-known principal's (fifteen zero bytes, then its
-// number) and a bare number's (the zeros, the kind, then the number). A
-// minted ID is a random UUID with its version bits set in byte 6, so it never
-// starts with that many zeros. The store gives no record a fixed ID.
-const FixedIDZeros = 11
-
+// A bare number's ID is laid out from its end: the number, then one byte of
+// kind, and zeros before them. FixedIDZeros, how many leading zero bytes mark
+// a fixed principal ID, follows from it: a well-known principal's (fifteen
+// zero bytes, then its number) and a bare number's are both fixed. A minted
+// ID is a random UUID with its version bits set in byte 6, so it never starts
+// with that many zeros. The store gives no record a fixed ID.
 const (
-	numericKindAt = FixedIDZeros      // a bare number's kind, so a uid and a gid of one number are two IDs
-	numericAt     = numericKindAt + 1 // the number, big-endian, to the end of the ID
+	numericAt     = len(PrincipalID{}) - 4 // the number, a big-endian uint32, to the end of the ID
+	numericKindAt = numericAt - 1          // a bare number's kind, so a uid and a gid of one number are two IDs
+	FixedIDZeros  = numericKindAt
 )
+
+// NoID is (uid_t)-1, which chown(2) reads as "leave unchanged": no owner or
+// group is ever set to it, so it is no bare number.
+const NoID = 1<<32 - 1
 
 // FixedID reports whether id has the fixed form, the zero ID among them.
 func FixedID(id PrincipalID) bool {
@@ -209,13 +213,13 @@ func numeric(k PrincipalKind, n uint32) Principal {
 }
 
 // Numeric reports the number a NumericUser or NumericGroup holds. Zero, which
-// is root's and never a bare number, is not one, so a zeroed ID fails closed.
+// is root's, and NoID are never bare numbers, so a zeroed ID fails closed.
 func (p Principal) Numeric() (uint32, bool) {
 	if (p.Kind != PrincipalUser && p.Kind != PrincipalGroup) || !FixedID(p.ID) || p.ID[numericKindAt] != byte(p.Kind) {
 		return 0, false
 	}
 	n := binary.BigEndian.Uint32(p.ID[numericAt:])
-	return n, n != 0
+	return n, n != 0 && n != NoID
 }
 
 func NewUser() Principal  { return Principal{PrincipalUser, NewPrincipalID()} }

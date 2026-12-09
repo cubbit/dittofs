@@ -77,7 +77,7 @@ func TestRootPrincipal(t *testing.T) {
 func TestNumericIDs(t *testing.T) {
 	wellKnown := []Principal{Owner, OwnerGroup, Everyone, OwnerRights, CreatorOwner, CreatorGroup, AuthenticatedUsers,
 		Administrators, System, Network, BuiltinUsers, AnonymousPrincipal, RootPrincipal}
-	for _, n := range []uint32{1, 12, 13, 1000, 65533, 65534, 1<<32 - 1} {
+	for _, n := range []uint32{1, 12, 13, 1000, 65533, 65534, NoID - 1} {
 		u, g := NumericUser(n), NumericGroup(n)
 		if u.ID == g.ID {
 			t.Errorf("NumericUser(%d) and NumericGroup(%d) share the ID %x", n, n, u.ID)
@@ -113,7 +113,7 @@ func TestNumericIDs(t *testing.T) {
 			t.Fatalf("a minted ID %x is fixed", id)
 		}
 	}
-	for _, p := range []Principal{{Kind: PrincipalUser}, {Kind: PrincipalGroup}, NumericUser(0), NumericGroup(0),
+	for _, p := range []Principal{{Kind: PrincipalUser}, {Kind: PrincipalGroup}, NumericUser(0), NumericGroup(0), NumericUser(NoID), NumericGroup(NoID),
 		{Kind: PrincipalGroup, ID: NumericUser(7).ID}, {Kind: PrincipalSpecial, ID: NumericUser(7).ID}} {
 		if n, ok := p.Numeric(); ok {
 			t.Errorf("%v.Numeric() = %d, true; want no bare number", p, n)

@@ -23,7 +23,7 @@ import (
 // for. A claimed uid's map step counts its own.
 var unmappedSpec = metrics.Spec{
 	Name:   "identity_unmapped_total",
-	Help:   "Spellings no principal holds, by scheme.",
+	Help:   "Spellings no record holds, by scheme: those Find refused, and the bare uids and gids it answered.",
 	Labels: []string{"scheme"},
 }
 
@@ -120,6 +120,9 @@ func (s *Server) Spell(ctx context.Context, p entity.Principal, scheme identity.
 		// A number no record holds is spelled as a nameless principal holding
 		// only that uid or gid: its number in the uid, gid and owner schemes,
 		// and no SID, so SMB shows it as the null SID.
+		if (scheme == identity.SchemeUID && p.Kind == entity.PrincipalUser) || (scheme == identity.SchemeGID && p.Kind == entity.PrincipalGroup) {
+			return identity.Spelling{Scheme: scheme, Num: n}, nil
+		}
 		id := entity.ProtocolID{Scheme: entity.SchemeUID, Value: strconv.FormatUint(uint64(n), 10)}
 		if p.Kind == entity.PrincipalGroup {
 			id.Scheme = entity.SchemeGID
@@ -283,6 +286,8 @@ func (s *Server) find(ctx context.Context, sp identity.Spelling, o identity.Find
 		switch {
 		case st == nil:
 			return entity.Principal{}, fmt.Errorf("%w: no State applied", vfserr.ErrUnavailable)
+		case sp.Num == entity.NoID:
+			return entity.Principal{}, fmt.Errorf("%w: %d is (uid_t)-1, which chown(2) reads as leave unchanged", vfserr.ErrInvalid, sp.Num)
 		case st.Directory != nil:
 			return p, err
 		case sp.Scheme == identity.SchemeGID:

@@ -157,6 +157,14 @@ func TestChownToBareNumber(t *testing.T) {
 		t.Errorf("Find(who 123) = %v, %v; want ErrUnknownPrincipal, as an ACL entry names only a record", p, err)
 	}
 
+	// (uid_t)-1 is never an owner or a group, in any scheme.
+	for _, sp := range []vfs.Spelling{{Scheme: vfs.SchemeUID, Num: entity.NoID}, {Scheme: vfs.SchemeGID, Num: entity.NoID},
+		{Scheme: vfs.SchemeOwner, Text: "4294967295"}, {Scheme: vfs.SchemeOwnerGroup, Text: "4294967295"}} {
+		if p, err := s.Find(ctx, admin, sp); !errors.Is(err, vfs.ErrInvalid) {
+			t.Errorf("Find(%+v) = %v, %v; want ErrInvalid", sp, p, err)
+		}
+	}
+
 	carol := s.user(t, "carol", "123", s.share, entity.AccessReadWrite)
 	staff := entity.Group{Principal: entity.NewGroup(), Name: "staff", IDs: entity.ProtocolIDs{{Scheme: entity.SchemeGID, Value: "456"}, {Scheme: entity.SchemeSID, Value: "sid-staff"}}}
 	s.must(t, errOf(s.cp.PutGroup(ctx, staff, 0, entity.Alloc{})))

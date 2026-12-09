@@ -659,6 +659,50 @@ func testUsageOfBareNumbers(t *testing.T, kvo Opener) {
 	}
 }
 
+// A per-principal total the fold brings back to zero is dropped, not kept:
+// files chowned to bare numbers and back leave a usage read scanning no more
+// rows than before.
+func testZeroTotalsDropped(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldIdentity)
+	c := f.s.Capacity()
+	var hs []entity.Handle
+	for i := range 16 {
+		h, made := f.create(f.admin, f.root, fmt.Sprint("f", i), regular(0o644))
+		_, id, err := h.Parse()
+		must(t, err)
+		failed, err := f.s.Existence().Commit(ctx, []metadata.PendingExistence{{Share: f.share.ID, File: id,
+			Ops: []metadata.PendingOp{{Version: entity.VersionOf(made.Version.Counter() + 1), Kind: metadata.OpWrite,
+				Extent: entity.Extent{Length: 1 << 10}, Mtime: time.Now(), Ctime: time.Now()}}}}, nil)
+		must(t, err)
+		must(t, failed[id])
+		hs = append(hs, h)
+	}
+	scanned := func() int {
+		t.Helper()
+		_, err := c.FoldUsage(ctx, f.share.ID, 0)
+		must(t, err)
+		f.c.Take()
+		_, err = c.PrincipalUsage(ctx, f.share.ID, f.admin.Principal)
+		must(t, err)
+		return int(f.c.Take().Scanned)
+	}
+	before := scanned()
+	file, err := f.s.Files().Get(ctx, f.admin, hs[0])
+	must(t, err)
+	for i, h := range hs {
+		must(t, errOf(f.s.Files().SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithOwner(entity.NumericUser(uint32(5000+i))).WithGroup(entity.NumericGroup(uint32(5000+i))), nil, nil)))
+	}
+	if moved := scanned(); moved <= before {
+		t.Fatalf("a usage read scanned %d rows with 16 bare numbers charged, %d before: the case shows nothing", moved, before)
+	}
+	for _, h := range hs {
+		must(t, errOf(f.s.Files().SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithOwner(file.Owner).WithGroup(file.Group), nil, nil)))
+	}
+	if after := scanned(); after > before {
+		t.Errorf("a usage read scanned %d rows once every bare number's usage folded back to zero, want at most %d as before", after, before)
+	}
+}
+
 // RFC 16 §4.4: folding a directory's time deltas changes nothing a Get
 // returns, the version floor included, and leaves its Get no deltas to
 // scan.

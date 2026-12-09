@@ -264,6 +264,11 @@ func addTotal(tx kv.Txn, key []byte, u entity.Usage, p *entity.Principal) error 
 		}
 	}
 	t.Bytes, t.Files = t.Bytes+u.Bytes, t.Files+u.Files
+	if (t == entity.Usage{}) {
+		// A total folded back to zero is dropped, which every reader takes
+		// for zero, so principals that no longer own anything leave no row.
+		return tx.Delete(key)
+	}
 	var kind entity.PrincipalKind
 	if p != nil {
 		kind = p.Kind

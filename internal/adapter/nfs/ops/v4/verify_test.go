@@ -209,6 +209,13 @@ func TestSetattrOf65534ByANonOwnerIsJudged(t *testing.T) {
 			t.Errorf("a non-owner's SETATTR of 65534 on a file %s left owner %v, group %v; want %v, %v", name, f.Owner, f.Group, before.Owner, before.Group)
 		}
 	}
+	// A group-only change by a non-owner is NFS4ERR_PERM too, as chown(2)
+	// answers EPERM to a chgrp the caller may not make.
+	group := append(anonymous, fattrVals(opaque([]byte("65534")), bitOwnerGroup)...)
+	if got, want := member(t, rn, alice, 1, anonymous65534, codeSetAttr, group, setattrDue), append(opHead(codeSetAttr, statusPerm), words(0)...); !bytes.Equal(got, want) {
+		t.Errorf("a non-owner's SETATTR of owner_group 65534 answered %x, want NFS4ERR_PERM %x", got, want)
+	}
+
 	// The owner sending back its own 65534, as cp -p does, changes nothing
 	// and is answered as set.
 	owner := claiming(rn, 65534)

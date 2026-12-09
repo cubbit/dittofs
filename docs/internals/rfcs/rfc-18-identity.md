@@ -1590,7 +1590,8 @@ match its directory's realm.
   sets may name. A record that later takes the number is another principal,
   as one taking a deleted principal's uid is. With a directory it is
   `ErrUnknownPrincipal`, since the directory may hold the number for a user
-  not yet minted.
+  not yet minted. 4294967295, `(uid_t)-1`, which `chown(2)` reads as "leave
+  unchanged", is never an owner or a group: it is `ErrInvalid`.
 - **A principal shown over NFS** is its uid or gid. A principal with no spelling
   in that scheme — a well-known principal other than root and anonymous as a
   file's owner, a deleted principal — is shown as the anonymous uid or gid,

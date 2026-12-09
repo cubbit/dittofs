@@ -13,8 +13,16 @@
   category: bug
   reason: 'A caller who is not the owner changes the owner or group, and the node answers EACCES where POSIX answers EPERM; the file also fails where the owner chgrps to a claimed gid no group record holds (#7712).'
   issue: '#7172'
-  where: {nfs: ["3", "4", "4.1"]}
+  where: {nfs: ["3"]}
   message: 'expected EPERM, got EACCES'
+- test: chown/00.t
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'The fixture holds no group record, so a claimed gid 65532 is no group of the caller: its owner''s chgrp to 65532 is refused EPERM, and the stat after it shows the group unchanged. NFSv4 answers a non-owner''s change of owner or group EPERM.'
+  issue: '#7712'
+  where: {nfs: ["4", "4.1"]}
+  message: 'expected 65534,65532, got 65534,65533'
 - test: chown/05.t
   status: fail
   fix: planned
