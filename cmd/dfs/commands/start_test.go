@@ -176,7 +176,7 @@ func TestStartChild(t *testing.T) {
 	}
 	root := NewRoot()
 	root.SetArgs(strings.Split(args, "\n"))
-	ctx := context.WithValue(context.Background(), journalKey{}, childJournal())
+	ctx := context.WithValue(context.Background(), journalKey{}, func(opts any) { *opts.(*[]journal.Option) = childJournal() })
 	if at := os.Getenv(signalAtEnv); at != "" {
 		ctx = context.WithValue(ctx, stageKey{}, func(name string, signal context.Context) {
 			if name != at {
