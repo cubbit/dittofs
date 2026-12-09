@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"slices"
 	"testing"
@@ -263,9 +264,9 @@ func soleRemovalSource(t *testing.T, f *journaltest.Fixture, k int, id journal.F
 }
 
 // TestRFC1A_CrashAfterARemovalRecordCarriedToItsCopy checks the crash on
-// the far side of a pass that retires, in its own run, a source holding
-// nothing but a live unsettled truncation: the pass carries the record's
-// copy and waits it durable before it unlinks the source, the unlink is
+// the far side of a pass that retires a source holding nothing but a live
+// unsettled truncation: the pass carries the record's copy and waits it
+// durable before the source stops being held, the source's unlink is
 // durable before the crash, and the reopen finds the copy the record's
 // only placement — the source elsewhere, the marker rebuilt from the copy
 // alone, the truncation still answering over the removed range.
@@ -275,15 +276,41 @@ func TestRFC1A_CrashAfterARemovalRecordCarriedToItsCopy(t *testing.T) {
 	dv, seg := soleRemovalSource(t, f, 0, journaltest.File(9), size)
 
 	// The scoped pass, no settle anywhere: the record and its carried copy
-	// hold neither segment, so the source retires in the pass's own run and
-	// its unlink is durable once the pass has returned.
+	// hold neither segment, so the source is retired once the pass has
+	// repointed the record. The pass retires it itself unless the
+	// retirement worker claims the not-held source in the window the pass
+	// leaves between releasing its selection's claim and its own retire;
+	// the pass then answers that refusal with nothing freed and the
+	// worker's retirement takes the source instead (the pass's refused
+	// hand-over decision). That claim of the worker's only requeues an
+	// offer younger than one of its ticks, so its hand-over comes on a later
+	// tick of its real-time ticker, up to two ticks on. Either way the
+	// unlink comes after the copy is durable, so the row polls for the
+	// source's removal to be durable, whichever retirement made it, before
+	// it crashes.
+	//
+	// decision: the backstop is callWait, not backgroundWait, because the
+	// worker's ticker runs in real time and no clock the fixture advances
+	// moves it: two ticks and the unlink's directory sync must fit inside the
+	// bound on a loaded machine. Overturned once the fixture can hold the
+	// retirement worker off, when the pass is the only retirer and the row
+	// can again require the retirement in its own run.
 	freed, err := f.J.Repack(t.Context(), journaltest.FixtureMaxBytes, journal.RepackScope{Segments: []journal.SegmentID{seg}})
 	stub(t, "Repack", err)
 	if err != nil {
 		t.Fatalf("the pass over the truncation's segment: %v", err)
 	}
-	if freed <= 0 || !retired(f, seg) {
-		t.Fatalf("the pass over the truncation's segment freed %d with the source retired=%v, want the retirement in the pass's own run: the record and its carried copy hold neither segment", freed, retired(f, seg))
+	if freed < 0 {
+		t.Fatalf("the pass over the truncation's segment freed %d bytes, want none or more", freed)
+	}
+	gone := func() bool {
+		_, err := f.Seam.Durable(segmentName(seg))
+		return retired(f, seg) && errors.Is(err, fs.ErrNotExist)
+	}
+	for deadline := time.Now().Add(callWait); !gone(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the truncation's source was not durably retired within %v of the pass that carried its record (freed %d, retired=%v)", callWait, freed, retired(f, seg))
+		}
 	}
 	f.Crash()
 
