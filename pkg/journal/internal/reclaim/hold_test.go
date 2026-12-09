@@ -1,6 +1,7 @@
 package reclaim
 
 import (
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -882,5 +883,141 @@ func TestPin_KeepsASegmentHeldUntilItsLastRelease(t *testing.T) {
 	}
 	if len(fired) != 1 || fired[0] != seg {
 		t.Fatalf("candidates after the last release = %v, want [%d]: the last release crosses to not held", fired, seg)
+	}
+}
+
+func TestRegisterForgetPending_NotDroppableWhenSnapshotEmpties(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	home, other := f.takeIn(t), f.takeIn(t)
+	forget := forgetAt(20)
+	forget.Seg = home
+	tr.RegisterForgetPending(forget, []core.SegmentID{other})
+	if tr.Droppable(forget) || !tr.ForgetLive(forget.Tag) {
+		t.Fatal("a pending forget is not held live, want it held until CompleteForget")
+	}
+	tr.SegmentRetired(other, nil)
+	if tr.Droppable(forget) || !tr.ForgetLive(forget.Tag) {
+		t.Fatal("a pending forget whose snapshot emptied is not held live, want it held")
+	}
+	tr.CompleteForget(forget, nil)
+	if !tr.Droppable(forget) || tr.ForgetLive(forget.Tag) {
+		t.Fatal("a completed forget with an empty snapshot is still held, want it released")
+	}
+}
+
+func TestRegisterForget_ExcludesItsOwnSegment(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	home, other := f.takeIn(t), f.takeIn(t)
+	forget := forgetAt(21)
+	forget.Seg = home
+	tr.RegisterForget(forget, []core.SegmentID{home, other})
+	snap := tr.forgetSnapshotOf(forget)
+	if slices.Contains(snap, home) {
+		t.Fatalf("the forget's snapshot %v names its own home %d, want it excluded", snap, home)
+	}
+	if !slices.Contains(snap, other) {
+		t.Fatalf("the forget's snapshot %v lost the other segment %d", snap, other)
+	}
+}
+
+func TestCompleteForget_ExtendsEveryPlacement(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	homeA, homeB, oldSeg, newSeg := f.takeIn(t), f.takeIn(t), f.takeIn(t), f.takeIn(t)
+	a := forgetAt(22)
+	a.Seg = homeA
+	b := a
+	b.Seg = homeB
+	tr.RegisterForgetPending(a, []core.SegmentID{oldSeg})
+	tr.RegisterForgetPending(b, []core.SegmentID{oldSeg})
+	tr.CompleteForget(a, []core.SegmentID{newSeg})
+	for _, rec := range []Rec{a, b} {
+		if tr.forgetPendingOf(rec) {
+			t.Errorf("placement %+v is still pending after CompleteForget", rec)
+		}
+		snap := tr.forgetSnapshotOf(rec)
+		if !slices.Contains(snap, oldSeg) || !slices.Contains(snap, newSeg) {
+			t.Errorf("placement %+v snapshot = %v, want both %d and %d", rec, snap, oldSeg, newSeg)
+		}
+	}
+}
+
+func TestDurableNewerForgetHomeLeavesOlderSnapshot(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	olderHome, newerHome, newerSeg, other := f.takeIn(t), f.takeIn(t), f.takeIn(t), f.takeIn(t)
+	older := forgetAt(30)
+	older.Tag, older.Seg = 1, olderHome
+	newer := forgetAt(31)
+	newer.Tag, newer.Seg = 1, newerHome
+	tr.RegisterForget(newer, []core.SegmentID{newerSeg})
+	tr.RegisterForgetPending(older, []core.SegmentID{newerHome, other})
+	if snap := tr.forgetSnapshotOf(older); slices.Contains(snap, newerHome) {
+		t.Fatalf("the older snapshot %v names the durable newer forget's home %d, want it removed", snap, newerHome)
+	} else if !slices.Contains(snap, other) {
+		t.Fatalf("the older snapshot %v lost its other segment %d", snap, other)
+	}
+	tr.CompleteForget(older, []core.SegmentID{newerHome})
+	if snap := tr.forgetSnapshotOf(older); slices.Contains(snap, newerHome) {
+		t.Fatalf("CompleteForget re-added the durable newer forget's home to the older snapshot %v", snap)
+	}
+}
+
+func TestPendingNewerForgetHomeLeavesOlderSnapshotAtCompletion(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	olderHome, newerHome, other := f.takeIn(t), f.takeIn(t), f.takeIn(t)
+	older := forgetAt(32)
+	older.Tag, older.Seg = 1, olderHome
+	newer := forgetAt(33)
+	newer.Tag, newer.Seg = 1, newerHome
+	tr.RegisterForgetPending(older, []core.SegmentID{newerHome, other})
+	tr.RegisterForgetPending(newer, nil)
+	if snap := tr.forgetSnapshotOf(older); !slices.Contains(snap, newerHome) {
+		t.Fatalf("the older snapshot %v dropped a pending newer forget's home %d, want it held until completion", snap, newerHome)
+	}
+	tr.CompleteForget(newer, nil)
+	if snap := tr.forgetSnapshotOf(older); slices.Contains(snap, newerHome) {
+		t.Fatalf("the older snapshot %v still names the completed newer forget's home %d, want it removed", snap, newerHome)
+	} else if !slices.Contains(snap, other) {
+		t.Fatalf("the older snapshot %v lost its other segment %d", snap, other)
+	}
+}
+
+func TestCarryForgetSkipsAnUnregisteredSource(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	src := forgetAt(40)
+	src.Tag = 1
+	cp := src
+	cp.Seg = f.takeIn(t)
+	tr.CarryForget(src, cp)
+	if _, ok := tr.recs[cp.File][cp]; ok {
+		t.Fatal("CarryForget registered a copy of an unregistered source, want it skipped")
+	}
+}
+
+func TestCarryForgetRemovesTheCarriedHomeFromOlderSnapshots(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	olderHome, srcHome, cpHome, srcSeg, other := f.takeIn(t), f.takeIn(t), f.takeIn(t), f.takeIn(t), f.takeIn(t)
+	older := forgetAt(50)
+	older.Tag, older.Seg = 1, olderHome
+	src := forgetAt(51)
+	src.Tag, src.Seg = 1, srcHome
+	cp := src
+	cp.Seg = cpHome
+	tr.RegisterForgetPending(older, []core.SegmentID{cpHome, other})
+	tr.RegisterForget(src, []core.SegmentID{srcSeg})
+	tr.CarryForget(src, cp)
+	if snap := tr.forgetSnapshotOf(older); slices.Contains(snap, cpHome) {
+		t.Fatalf("the older snapshot %v names the carried home %d, want it removed", snap, cpHome)
+	} else if !slices.Contains(snap, other) {
+		t.Fatalf("the older snapshot %v lost its other segment %d", snap, other)
+	}
+	if snap := tr.forgetSnapshotOf(cp); slices.Contains(snap, cpHome) {
+		t.Fatalf("the carried snapshot %v names its own home %d, want it excluded", snap, cpHome)
 	}
 }

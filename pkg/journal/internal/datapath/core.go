@@ -360,10 +360,17 @@ type Core struct {
 	// wait, so a retry cannot overtake the call that left a pending record.
 	// A shard is held only across one Unmark; unrelated files share a shard
 	// only by hash collision.
+	//
+	// decision: unmarkShards is unranked: each shard is held across an
+	// Unmark's append and durability wait, which take locks of their own,
+	// and no ranked domain orders them.
 	unmarkShards [unmarkShardCount]sync.Mutex
 	// unmarkMu guards unmarkPending. unmarkPending holds, per file, the
 	// extents whose bits an Unmark cleared but whose records are not known
 	// durable, with the version each record must carry.
+	//
+	// decision: unmarkMu is a leaf: it guards unmarkPending alone and is
+	// never held across a call into another domain.
 	unmarkMu      sync.Mutex
 	unmarkPending map[core.FileID][]pendingUnmark
 

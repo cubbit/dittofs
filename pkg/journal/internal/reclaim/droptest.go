@@ -134,12 +134,18 @@ func (t *Tracker) droppableLocked(rec Rec) bool {
 		// drops with its segment.
 		return !t.ix.StampLive(rec.File, rec.Pair.Version)
 	case format.KindForget:
-		// A forget record is droppable exactly when its snapshot is gone:
-		// no segment holding records of its tag below it remains in the
-		// set. A record never registered with a snapshot — an empty one,
-		// or a plain Register of one — answers droppable at once, and
-		// drops at the next event of its file like any record registered
-		// already droppable.
+		// A pending forget is never droppable: its Forget call has not
+		// returned durable, so it may still fail and cannot be relied on
+		// to cover what an older forget covers. Once complete, a forget
+		// record is droppable exactly when its snapshot is gone: no
+		// segment holding records of its tag below it remains in the set.
+		// A record never registered with a snapshot — an empty one, or a
+		// plain Register of one — answers droppable at once, and drops at
+		// the next event of its file like any record registered already
+		// droppable.
+		if t.forgetPending[rec] {
+			return false
+		}
 		return len(t.forgets[rec]) == 0
 	case format.KindHold:
 		// A hold record is live while its mark stands (RFC 1 §3.11). The
@@ -551,6 +557,12 @@ func (t *Tracker) SegmentRetired(seg core.SegmentID, files []core.FileID) {
 		}
 		delete(snap, seg)
 		if len(snap) == 0 {
+			if t.forgetPending[rec] {
+				// A pending forget stays live with an empty snapshot:
+				// its Forget call has not returned durable, and
+				// CompleteForget still has to resolve it.
+				continue
+			}
 			delete(t.forgets, rec)
 			// take() until the registry holds no more of the record, like
 			// the records walk above: a caller may have registered the

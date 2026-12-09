@@ -252,10 +252,17 @@ type Durability struct {
 	// forgetGate orders content re-appends against a forget's snapshot and
 	// durable return. A re-append holds the read side across its forgotten
 	// check and append; BeginForget, NoteForgotten, CancelForget and
-	// FailForget take the write side. ledgerMu serializes the per-tag
-	// re-append ledger's appends, which the read side allows concurrently.
+	// FailForget take the write side.
+	//
+	// decision: forgetGate is unranked: it is held across an append, which
+	// takes locks of its own, and no ranked domain orders it.
 	forgetGate sync.RWMutex
-	ledgerMu   sync.Mutex
+	// ledgerMu serializes the per-tag re-append ledger's appends, which the
+	// read side allows concurrently.
+	//
+	// decision: ledgerMu is a leaf: it guards the ledger maps alone and is
+	// taken only with forgetGate already held, never the other way round.
+	ledgerMu sync.Mutex
 	// collect is the set of tags whose content re-appends are being recorded
 	// for a forget in flight. reappendLedger holds those records per tag.
 	collect        map[core.ShareTag]bool

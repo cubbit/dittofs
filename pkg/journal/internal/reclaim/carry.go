@@ -437,7 +437,7 @@ func (c *Copier) placeCarried(ctx context.Context, rec Rec, h format.RecordHeade
 	// placed are durable; moving the doubling to the copy's durability is
 	// the upgrade.
 	if rec.Kind == format.KindForget {
-		c.tracker.RegisterForget(cp, c.tracker.forgetSnapshotOf(rec))
+		c.tracker.CarryForget(rec, cp)
 	} else {
 		c.tracker.Register(cp)
 	}
@@ -571,4 +571,76 @@ func (t *Tracker) forgetSnapshotOf(rec Rec) []core.SegmentID {
 		out = append(out, s)
 	}
 	return out
+}
+
+// CarryForget registers cp, the carried copy of src, with the source's
+// snapshot and pending state. It runs under one hold of rm, so a concurrent
+// CompleteForget either extends the source before the clone, and the copy
+// starts from the completed snapshot, or extends both placements after the
+// copy is registered. A source with no snapshot is skipped: it is already
+// droppable or gone, and a copy would register no liveness of its own.
+func (t *Tracker) CarryForget(src, cp Rec) {
+	t.rm.Lock()
+	srcSnap, ok := t.forgets[src]
+	if !ok {
+		t.rm.Unlock()
+		return
+	}
+	pending := t.forgetPending[src]
+	newer := t.durableNewerSegsLocked(cp.Tag, cp.Seq)
+	snap := make(map[core.SegmentID]struct{}, len(srcSnap))
+	for s := range srcSnap {
+		if s == cp.Seg {
+			continue
+		}
+		if _, ok := newer[s]; ok {
+			continue
+		}
+		if !t.inSet(s) {
+			continue
+		}
+		snap[s] = struct{}{}
+	}
+	crossed := t.addLocked(cp)
+	if t.forgets == nil {
+		t.forgets = make(map[Rec]map[core.SegmentID]struct{})
+	}
+	if pending {
+		if t.forgetPending == nil {
+			t.forgetPending = make(map[Rec]bool)
+		}
+		t.forgetPending[cp] = true
+	} else {
+		delete(t.forgetPending, cp)
+	}
+	var rel []spentRec
+	if len(snap) == 0 && !pending {
+		delete(t.forgets, cp)
+		rel = t.removeFromOlderForgetsLocked(cp.Tag, cp.Seq, cp.Seg)
+		t.rm.Unlock()
+		t.fireCrossed(crossed)
+		for _, s := range rel {
+			t.releaseCount(s.rec, s.delta)
+		}
+		t.retest(cp.File)
+		return
+	}
+	t.forgets[cp] = snap
+	if t.forgetSegs == nil {
+		t.forgetSegs = make(map[core.SegmentID]map[Rec]struct{})
+	}
+	for s := range snap {
+		if t.forgetSegs[s] == nil {
+			t.forgetSegs[s] = make(map[Rec]struct{})
+		}
+		t.forgetSegs[s][cp] = struct{}{}
+	}
+	if !pending {
+		rel = t.removeFromOlderForgetsLocked(cp.Tag, cp.Seq, cp.Seg)
+	}
+	t.rm.Unlock()
+	t.fireCrossed(crossed)
+	for _, s := range rel {
+		t.releaseCount(s.rec, s.delta)
+	}
 }

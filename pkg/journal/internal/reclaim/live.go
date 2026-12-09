@@ -234,6 +234,12 @@ type Tracker struct {
 	// record's registration does, and a retired segment leaves every
 	// snapshot that names it.
 	forgets map[Rec]map[core.SegmentID]struct{}
+	// forgetPending marks a forget record whose Forget call has not returned
+	// durable yet. A pending record is never droppable, and its placement
+	// segment stays in older same-tag snapshots until CompleteForget: the
+	// record cannot be relied on to cover what an older forget covers until
+	// then. Guarded by rm, like forgets.
+	forgetPending map[Rec]bool
 	// forgetSegs is forgets indexed by snapshot segment: for each segment,
 	// the live forget records whose snapshot names it, so a retirement
 	// walks its own bucket instead of the whole registry. RegisterForget
@@ -1136,36 +1142,69 @@ func (t *Tracker) entryIfLive(seg core.SegmentID) *segState {
 // journal must distinguish overturns it, for the registry key would then
 // have to name both.
 func (t *Tracker) RegisterForget(rec Rec, segs []core.SegmentID) {
-	if len(segs) == 0 {
-		t.Register(rec)
-		t.retest(rec.File)
-		return
-	}
+	t.registerForget(rec, segs, false)
+}
+
+// RegisterForgetPending registers a forget record whose Forget call has not
+// returned durable yet. It keeps the record live with an empty snapshot and
+// holds its placement segment in older same-tag snapshots until
+// CompleteForget, because a forget that may still fail cannot be relied on
+// to cover what an older forget covers.
+func (t *Tracker) RegisterForgetPending(rec Rec, segs []core.SegmentID) {
+	t.registerForget(rec, segs, true)
+}
+
+// registerForget is RegisterForget and RegisterForgetPending. The caller's
+// barrier has placed every record of the tag in flight, so the snapshot is
+// complete; the record's own segment is excluded because the record retires
+// with it, and a durable newer forget's home is excluded because that
+// forget covers a superset of this one. A pending newer forget's home stays
+// until its completion makes it durable.
+func (t *Tracker) registerForget(rec Rec, segs []core.SegmentID, pending bool) {
 	t.rm.Lock()
 	crossed := t.addLocked(rec)
 	if t.forgets == nil {
 		t.forgets = make(map[Rec]map[core.SegmentID]struct{})
 	}
+	newer := t.durableNewerSegsLocked(rec.Tag, rec.Seq)
 	snap := make(map[core.SegmentID]struct{}, len(segs))
 	for _, s := range segs {
+		if s == rec.Seg {
+			continue
+		}
+		if _, ok := newer[s]; ok {
+			continue
+		}
+		// The re-check runs under the registry's own lock, so a
+		// SegmentRetired pruning this snapshot waits it out and finds what
+		// is left; one that already ran is answered here by the member
+		// check.
+		if !t.inSet(s) {
+			continue
+		}
 		snap[s] = struct{}{}
 	}
-	t.forgets[rec] = snap
-	// The re-check runs under the registry's own lock, so a SegmentRetired
-	// pruning this snapshot waits it out and finds what is left; one that
-	// already ran is answered here by the member check.
-	for s := range snap {
-		if !t.inSet(s) {
-			delete(snap, s)
+	if pending {
+		if t.forgetPending == nil {
+			t.forgetPending = make(map[Rec]bool)
 		}
+		t.forgetPending[rec] = true
+	} else {
+		delete(t.forgetPending, rec)
 	}
-	if len(snap) == 0 {
+	var rel []spentRec
+	if len(snap) == 0 && !pending {
 		delete(t.forgets, rec)
+		rel = t.removeFromOlderForgetsLocked(rec.Tag, rec.Seq, rec.Seg)
 		t.rm.Unlock()
 		t.fireCrossed(crossed)
+		for _, s := range rel {
+			t.releaseCount(s.rec, s.delta)
+		}
 		t.retest(rec.File)
 		return
 	}
+	t.forgets[rec] = snap
 	// The index entries name only what the snapshot still does, so a
 	// bucket answers no forget a segment's retirement has already taken.
 	if t.forgetSegs == nil {
@@ -1177,21 +1216,167 @@ func (t *Tracker) RegisterForget(rec Rec, segs []core.SegmentID) {
 		}
 		t.forgetSegs[s][rec] = struct{}{}
 	}
+	if !pending {
+		rel = t.removeFromOlderForgetsLocked(rec.Tag, rec.Seq, rec.Seg)
+	}
 	t.rm.Unlock()
 	t.fireCrossed(crossed)
+	for _, s := range rel {
+		t.releaseCount(s.rec, s.delta)
+	}
 }
 
-// forgetTaken drops a forget record's snapshot once the registry has given
-// up its registration, so the snapshot exists only while the record counts
-// live, and with it the index entries the snapshot filled — a segment whose
-// bucket holds a record no registration backs would meet a ghost at its own
-// retirement otherwise. The caller holds rm.
+// CompleteForget resolves the pending placements of the forget record named
+// by rec's tag and sequence: every placement's snapshot gains the segments
+// the re-append ledger collected, the pending hold clears, and the now
+// durable placements leave older same-tag snapshots. A placement left with
+// an empty snapshot is released. The caller holds no tracker lock.
+func (t *Tracker) CompleteForget(rec Rec, segs []core.SegmentID) {
+	t.rm.Lock()
+	var placements []Rec
+	for pending := range t.forgetPending {
+		if pending.Tag != rec.Tag || pending.Seq != rec.Seq {
+			continue
+		}
+		placements = append(placements, pending)
+		delete(t.forgetPending, pending)
+	}
+	newer := t.durableNewerSegsLocked(rec.Tag, rec.Seq)
+	add := make(map[core.SegmentID]struct{}, len(segs))
+	for _, s := range segs {
+		add[s] = struct{}{}
+	}
+	var rel []spentRec
+	for existing := range t.forgets {
+		if existing.Tag != rec.Tag || existing.Seq != rec.Seq {
+			continue
+		}
+		placements = append(placements, existing)
+		delete(t.forgetPending, existing)
+		snap := t.forgets[existing]
+		if snap == nil {
+			snap = make(map[core.SegmentID]struct{})
+			t.forgets[existing] = snap
+		}
+		for s := range add {
+			if s == existing.Seg {
+				continue
+			}
+			if _, ok := newer[s]; ok {
+				continue
+			}
+			if !t.inSet(s) {
+				continue
+			}
+			if _, ok := snap[s]; ok {
+				continue
+			}
+			snap[s] = struct{}{}
+			if t.forgetSegs == nil {
+				t.forgetSegs = make(map[core.SegmentID]map[Rec]struct{})
+			}
+			if t.forgetSegs[s] == nil {
+				t.forgetSegs[s] = make(map[Rec]struct{})
+			}
+			t.forgetSegs[s][existing] = struct{}{}
+		}
+		if len(snap) == 0 {
+			delete(t.forgets, existing)
+			rel = t.takeDroppableLocked(existing, t.recs[existing.File][existing], rel)
+		}
+	}
+	for _, placement := range placements {
+		rel = append(rel, t.removeFromOlderForgetsLocked(rec.Tag, rec.Seq, placement.Seg)...)
+	}
+	t.rm.Unlock()
+	for _, s := range rel {
+		t.releaseCount(s.rec, s.delta)
+	}
+}
+
+// forgetPendingOf reports whether rec's forget is still pending.
+func (t *Tracker) forgetPendingOf(rec Rec) bool {
+	t.rm.Lock()
+	defer t.rm.Unlock()
+	return t.forgetPending[rec]
+}
+
+// ForgetLive reports whether any placement of tag's forget record is still
+// registered. A pending forget is live even with an empty snapshot; a
+// completed one is live only while its snapshot names a segment in the set.
+func (t *Tracker) ForgetLive(tag core.ShareTag) bool {
+	t.rm.Lock()
+	defer t.rm.Unlock()
+	for rec := range t.forgets {
+		if rec.Tag == tag {
+			return true
+		}
+	}
+	return false
+}
+
+// durableNewerSegsLocked returns the placement segments of forgets of tag
+// with a greater sequence whose pending hold has cleared. The caller holds
+// rm.
+func (t *Tracker) durableNewerSegsLocked(tag core.ShareTag, seq core.Seq) map[core.SegmentID]struct{} {
+	out := make(map[core.SegmentID]struct{})
+	for rec := range t.forgets {
+		if rec.Tag == tag && rec.Seq > seq && !t.forgetPending[rec] {
+			out[rec.Seg] = struct{}{}
+		}
+	}
+	return out
+}
+
+// removeFromOlderForgetsLocked removes seg, the home of a now-durable newer
+// forget, from every older same-tag snapshot. A pending older forget stays
+// registered with an empty snapshot; a closed one it empties is taken and
+// returned for the caller to release after rm is let go. The caller holds
+// rm.
+func (t *Tracker) removeFromOlderForgetsLocked(tag core.ShareTag, seq core.Seq, seg core.SegmentID) []spentRec {
+	var rel []spentRec
+	for rec, snap := range t.forgets {
+		if rec.Tag != tag || rec.Seq >= seq {
+			continue
+		}
+		if _, ok := snap[seg]; !ok {
+			continue
+		}
+		delete(snap, seg)
+		if rs := t.forgetSegs[seg]; rs != nil {
+			delete(rs, rec)
+			if len(rs) == 0 {
+				delete(t.forgetSegs, seg)
+			}
+		}
+		if len(snap) != 0 || t.forgetPending[rec] {
+			continue
+		}
+		delete(t.forgets, rec)
+		for {
+			delta, taken := t.take(rec)
+			if !taken {
+				break
+			}
+			t.forgetTaken(rec)
+			rel = append(rel, spentRec{rec: rec, delta: delta})
+		}
+	}
+	return rel
+}
+
+// forgetTaken drops a forget record's snapshot and pending hold once the
+// registry has given up its registration, so the snapshot exists only while
+// the record counts live, and with it the index entries the snapshot filled
+// — a segment whose bucket holds a record no registration backs would meet
+// a ghost at its own retirement otherwise. The caller holds rm.
 func (t *Tracker) forgetTaken(rec Rec) {
 	if rec.Kind != format.KindForget {
 		return
 	}
 	snap := t.forgets[rec]
 	delete(t.forgets, rec)
+	delete(t.forgetPending, rec)
 	for s := range snap {
 		if rs := t.forgetSegs[s]; rs != nil {
 			delete(rs, rec)
