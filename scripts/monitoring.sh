@@ -384,6 +384,14 @@ lgtm_running()   { [ "$(runt container inspect -f '{{.State.Running}}' "$LGTM_CO
 exporter_running() { [ "$(runt container inspect -f '{{.State.Running}}' "$NODE_EXPORTER_CONTAINER" 2>/dev/null)" = "true" ]; }
 metrics_running() { [ "$(runt container inspect -f '{{.State.Running}}' "$METRICS_CONTAINER" 2>/dev/null)" = "true" ]; }
 all_running() { lgtm_running && exporter_running && metrics_running; }
+# The target of a running collector, not the caller's environment: a status
+# run without MONITORING_DITTOFS_METRICS_PORT must report the port the
+# sidecar was actually started with.
+metrics_target() {
+    local target
+    target="$(runt container inspect -f '{{index .Config.Labels "io.dittofs.monitoring.metrics_port"}}' "$METRICS_CONTAINER" 2>/dev/null || true)"
+    echo "${target:-$METRICS_PORT}"
+}
 
 grafana_admin_password_args() {
     # shellcheck disable=SC2016  # the literal $__file{} is Grafana's expander; it must not expand here
@@ -610,6 +618,7 @@ cmd_start() {
         --user 65534:65534 --cap-drop ALL --security-opt no-new-privileges \
         "${log_args[@]}" \
         --label "$LABEL" \
+        --label "io.dittofs.monitoring.metrics_port=$METRICS_PORT" \
         -v "$STATE_R/otelcol-metrics.yaml":/etc/dittofs/otelcol.yaml:ro \
         --entrypoint /otel-lgtm/otelcol-contrib/otelcol-contrib \
         "$LGTM_IMAGE" --config /etc/dittofs/otelcol.yaml >/dev/null \
@@ -831,7 +840,7 @@ print_urls() {
     port="${port:-$GRAFANA_PORT}"
     info "Grafana:       http://127.0.0.1:$port  (localhost only; ssh -L $port:localhost:$port <host> on remote machines)"
     print_otlp_hint
-    info "Metrics:       node 127.0.0.1:$METRICS_PORT via the host-side collector (job dittofs)"
+    info "Metrics:       node 127.0.0.1:$(metrics_target) via the host-side collector (job dittofs)"
     info "Dashboards:    'DittoFS' folder — Node Overview, Performance, Journal, Journal Traces"
     info "Stop with:     scripts/monitoring.sh stop   (stop --purge also wipes the data)"
 }
@@ -896,7 +905,7 @@ cmd_status() {
         running_port="${running_port:-$GRAFANA_PORT}"
         out="running: Grafana at http://127.0.0.1:$running_port"
     elif lgtm_running; then
-out="partially running: a collector is not running; run 'stop' then 'start'"
+        out="partially running: a collector is not running; run 'stop' then 'start'"
     elif exporter_running || metrics_running; then
         out="partially running: Grafana is not running; run 'stop' then 'start'"
     else
@@ -908,7 +917,7 @@ out="partially running: a collector is not running; run 'stop' then 'start'"
         print_otlp_hint
     fi
     if metrics_running; then
-        info "Metrics:       node 127.0.0.1:$METRICS_PORT via the host-side collector (job dittofs)"
+        info "Metrics:       node 127.0.0.1:$(metrics_target) via the host-side collector (job dittofs)"
     fi
 }
 

@@ -121,8 +121,10 @@ scrape_configs:
       - targets: ["host.docker.internal:9100"]
 ```
 
-The local stack scrapes the node's own listener through its host-side
-collector (`127.0.0.1:9090` by default,
+This hand-started container is a traces-only fallback: it provisions neither
+the repository dashboards nor the metrics collector. On a supported Linux
+host, use `scripts/monitoring.sh` for the full stack; its host-side collector
+scrapes the node's own listener (`127.0.0.1:9090` by default,
 `MONITORING_DITTOFS_METRICS_PORT` to change it), so the same series land in
 Prometheus without publishing the listener.
 

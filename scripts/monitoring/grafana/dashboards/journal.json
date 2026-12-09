@@ -643,7 +643,20 @@
           ],
           "unit": "short"
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "loss generation"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": []
+              }
+            ]
+          }
+        ]
       },
       "gridPos": {
         "h": 5,
@@ -1335,7 +1348,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "label_replace(label_replace(dittofs_journal_sync_mark_through{instance=\"$instance\",journal=~\"$journal\"}, \"metric\", \"through\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_sync_mark_offset{instance=\"$instance\",journal=~\"$journal\"}, \"metric\", \"offset\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_sync_mark_sequence{instance=\"$instance\",journal=~\"$journal\"}, \"metric\", \"sequence\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\")",
+          "expr": "label_join(label_replace(label_replace(dittofs_journal_sync_mark_through{instance=\"$instance\",journal=~\"$journal\"}, \"metric\", \"through\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"journal\", \"stream\") or label_join(label_replace(label_replace(dittofs_journal_sync_mark_offset{instance=\"$instance\",journal=~\"$journal\"}, \"metric\", \"offset\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"journal\", \"stream\") or label_join(label_replace(label_replace(dittofs_journal_sync_mark_sequence{instance=\"$instance\",journal=~\"$journal\"}, \"metric\", \"sequence\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"journal\", \"stream\")",
           "format": "time_series",
           "instant": true,
           "legendFormat": "",
@@ -1360,7 +1373,7 @@
           "options": {
             "columnField": "metric",
             "emptyValue": "null",
-            "rowField": "stream",
+            "rowField": "row",
             "valueField": "Value"
           }
         },
@@ -1375,10 +1388,11 @@
               "journal": true,
               "service_instance_id": true,
               "service_name": true,
-              "share": true
+              "share": true,
+              "row": false
             },
             "renameByName": {
-              "stream\\metric": "Stream"
+              "row\\metric": "Journal / stream"
             }
           }
         }
