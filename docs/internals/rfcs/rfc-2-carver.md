@@ -75,7 +75,8 @@ Why cut by content rather than every 256 KiB? Next week build01 untars the same
 archive with 100 bytes inserted near its start. Fixed-size pieces would all
 shift, and every one of the 160 names after the insert would change. Cut by
 content, only the one or two chunks around the insert change; the rest keep
-their names.
+their names, save the end of a repetitive run past the insert, which is cut
+again ([§3.8](#3.8%20What%20happens%20on%20repetitive%20data)).
 Matching stored chunks by name (deduplication) is off in the first release, but
 the cutting is fixed now, because changing it later re-cuts all stored content.
 
@@ -229,7 +230,8 @@ Outcome: a namespace's chunk sizes are always the ones it asked for.
 - The **chunker** says where a chunk ends; the **carver** runs it over one
   unbroken stretch of a file and hashes each chunk. Neither keeps state or calls
   out, so both are tested with a byte slice and a closure.
-- Boundaries are chosen by content, so an edit re-cuts only the chunks around it.
+- Boundaries are chosen by content, so an edit re-cuts only the chunks around it,
+  and the end of a repetitive run past it ([§3.8](#3.8%20What%20happens%20on%20repetitive%20data)).
 - A chunk's ID is the hash of its bytes keyed with its namespace's chunk-ID key;
   a block's name is derived from its chunks' IDs and a nonce drawn once per put
   attempt ([§4](#4.%20Identity)). A name is never minted twice.
@@ -272,7 +274,8 @@ properties of chunks; it is a separate layer with its own checks.
 
 Why cut this way at all? Because a boundary chosen by content stays put when the
 file changes elsewhere. Edit the middle of a file and only the chunks around the
-edit are re-cut; everything else keeps its hash, so those bytes can be recognised
+edit are re-cut, and the end of any repetitive run past it, whose cuts at `Max` are positional
+([§3.8](#3.8%20What%20happens%20on%20repetitive%20data)); everything else keeps its hash, so those bytes can be recognised
 as already stored and left out of the upload. Everything downstream — dedup,
 refcounts, sweep safety — rests on that. It is why most of this document is about
 getting the cuts right.
@@ -1257,7 +1260,7 @@ rows need no reader and no hash at all.
 | consumer | C11 plan keyed under one namespace | Form a plan in namespace A, then hand it to namespace B's intent step, as a re-home switching mid-pass would; assert it is refused and nothing is put. |
 | chunker | [§3.4](#3.4%20How%20far%20back%20a%20decision%20looks) warm-up equivalence | Assert boundaries are identical whether the fingerprint is warmed from the chunk start or over the last 64 bytes, across several profiles. |
 | chunker | [§3.8](#3.8%20What%20happens%20on%20repetitive%20data) repetitive input still terminates | Chunk 64 MiB of zeros under the unkeyed table at every supported `Target`; assert every chunk is exactly `Max`. Chunk a 64-byte repeating pattern, keyed and unkeyed; assert the pass ends and no chunk exceeds `Max`. Without `Max` the search can fail forever and the whole file becomes one chunk. |
-| chunker | B4 shift resistance | Insert one byte early in a large input of seeded random bytes; assert every chunk that starts more than 2 × `Max` bytes past the edit keeps its hash. Random input holds no repetitive run, so no cut at `Max` falls past the edit and [§10.5](#10.5%20Performance%20targets)'s K4 exception never applies. |
+| chunker | B4 shift resistance | Insert one byte early in a large input of seeded random bytes; assert every chunk that starts more than 2 × `Max` bytes past the edit keeps its hash. A cut at `Max` can still fall past the edit; more than 2 × `Max` past it, once the two streams share a boundary, both cut from that boundary, so the cut lands on the original's and its chunk is shared; random input holds no repetitive run to shift, so [§10.5](#10.5%20Performance%20targets)'s K4 exception never applies. |
 | carver | [§4](#4.%20Identity) hash covers the chunk | Cut identical content at two different `base` offsets; assert one hash. |
 | carver | [§4.1](#4.1%20A%20chunk) chunk IDs are keyed | Cut the same input under two chunk-ID keys; assert the boundaries are the same and every ID differs, and that no ID equals the unkeyed BLAKE3 hash of its bytes. A design with plaintext IDs gives equal IDs under both keys. |
 | chunker | [§3.2](#3.2%20One%20setting%2C%20and%20the%20bounds%20derived%20from%20it) derivation golden | Derive the unkeyed table, a keyed table under a fixed key, and one chunk ID; assert each against committed bytes computed from [§3.2](#3.2%20One%20setting%2C%20and%20the%20bounds%20derived%20from%20it)'s text by an independent implementation, and that the test uses *t* + 1 and *t* − 3 top bits. |
@@ -1321,7 +1324,7 @@ workload's, and inflates every throughput figure it touches.
 | Differential | a faster or refactored implementation | two implementations over the same random input **MUST** emit identical chunks ([§1.3](#1.3%20It%20is%20testable%20on%20its%20own%2C%20by%20construction)) |
 | Reader and emit faults | [§7](#7.%20Errors) | a reader and an `emit` that fail at a chosen byte or chunk ([§10.3](#10.3%20Faults%20and%20determinism)) |
 | Architecture | B2: any machine | the golden vectors run on at least two CPU architectures; BLAKE3 takes different code paths on each |
-| Benchmark | [§9.1](#9.1%20Benchmarks%20and%20quality%20measures), K1–K5 | real time on the reference box, K1–K3 nightly and K4–K5 by hand ([tiers](rfc-index.md#Test%20tiers)); the counts of [§10.4](#10.4%20What%20CI%20checks%20instead%20of%20timing) run per change |
+| Benchmark | [§9.1](#9.1%20Benchmarks%20and%20quality%20measures), K1–K5 | K1–K3 in real time on the reference box, nightly; K4–K5 untimed, as counts of the pinned corpus that are the same on any box, by hand ([tiers](rfc-index.md#Test%20tiers)); the counts of [§10.4](#10.4%20What%20CI%20checks%20instead%20of%20timing) run per change |
 
 There is no crash test, no soak and no concurrency test, and that is the design
 working rather than a gap: the carver holds nothing that a crash can tear,
@@ -1447,10 +1450,12 @@ The hash is the wall. With a 64-byte warm-up, BLAKE3 is about 97% of a carve pas
 | — | memory per call | the caller's buffer: at least `Max`, at most `2 × Max` |
 
 **K4 and K5 over the pinned corpus.** The K4 and K5 corpus rows above are settled by this run of
-`test/carver/bench.sh corpus`, under go1.27.4 and `lukechampine.com/blake3` v1.5.3. The figures
+`test/carver/bench.sh corpus` at commit `b8ec78f85`, under go1.27.4 on darwin/arm64 (an Apple
+M1 Max) and `lukechampine.com/blake3` v1.5.3. Two earlier runs of the same counting before that
+merge, one under go1.26.10 on linux/amd64, gave identical figures. The figures
 are counts of the pinned bytes under the unkeyed table, so they repeat to the byte on any box, and
 the targets stand as written, with no headroom. Every entry passes at every profile; the debian
-image is marked repetitive, so K5's 1 % does not hold it. Each entry is read to its first 1 GiB.
+image is marked repetitive, so K5's 1 % does not hold it. Each entry is read up to its first 1 GiB (the video is about 263 MiB), about 60 GiB through `Cut` in all.
 Of the chunks the original lacks, edit-near start within 2 × `Max` of the edit, run-near past it
 but within 2 × `Max` of the end of a chain of shared cuts at `Max`. K1 to
 K3 and K5's random-input average stay proposed until the reference box's settling run.

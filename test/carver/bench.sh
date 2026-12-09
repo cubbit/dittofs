@@ -13,12 +13,12 @@
 # hung one; the cell's own limit bounds the run.
 #
 # The corpus group runs K4 and K5 (BenchmarkCorpus) once over the pinned corpus at
-# $DITTOFS_CORPUS_DIR into OUTDIR/corpus.txt. The figures are a function of the bytes, so one
-# count is the whole sample. It refuses an unset or missing directory before go test runs, since
-# the benchmark would skip and pass having measured nothing, and fails a run that printed no
-# BenchmarkCorpus line. A missed K4 or K5 target fails go test, which exits with its status: go
-# test prints no result line for a failed row, so that row's figures are in its log, under its
-# --- FAIL line, and only passing rows reach dt's reader.
+# $DITTOFS_CORPUS_DIR into OUTDIR/corpus.txt. The figures are a function of the bytes, so one count
+# is the whole sample. It refuses an unset or missing directory before go test runs, since the
+# benchmark would skip and pass having measured nothing, and fails a run that did not print all 35
+# BenchmarkCorpus lines, one per corpus entry (5) and Target (7). A missed K4 or K5 target fails go
+# test, which exits with its status: go test prints no result line for a failed row, so that row's
+# figures are in its log, under its --- FAIL line, and only passing rows reach dt's reader.
 set -u
 
 group=$1
@@ -35,7 +35,7 @@ if [ "$group" = corpus ]; then
 		exit 2
 	fi
 	# go test runs the benchmark in its package's directory, so a relative path is made absolute.
-	DITTOFS_CORPUS_DIR=$(cd "$DITTOFS_CORPUS_DIR" && pwd) || exit 2
+	DITTOFS_CORPUS_DIR=$(CDPATH='' cd -- "$DITTOFS_CORPUS_DIR" && pwd) || exit 2
 	export DITTOFS_CORPUS_DIR
 fi
 
@@ -56,8 +56,11 @@ corpus)
 	go test -cpu=1 -count=1 -benchtime=1x -run '^$' -bench '^BenchmarkCorpus$' -timeout=10m \
 		./pkg/carver/carve/ > "$out/corpus.txt" || status=$?
 	cat "$out/corpus.txt"
-	if [ "$status" -eq 0 ] && ! grep -q '^BenchmarkCorpus/' "$out/corpus.txt"; then
-		echo "bench.sh: no BenchmarkCorpus line in $out/corpus.txt" >&2
+	# The entries of pkg/carver/corpus.Entries times carvetest.Targets; change it with either.
+	want=35
+	got=$(grep -c '^BenchmarkCorpus/' "$out/corpus.txt")
+	if [ "$status" -eq 0 ] && [ "$got" -ne "$want" ]; then
+		echo "bench.sh: $got BenchmarkCorpus lines in $out/corpus.txt, want $want" >&2
 		exit 1
 	fi
 	;;
@@ -72,7 +75,8 @@ esac
 # before the timer starts and nothing it measures touches a device. The corpus group reads files,
 # but its figures are counts of the bytes read, untimed, which no device changes. Withdraw that
 # exemption if a timed carver benchmark ever reads a file.
-# Any command that fails fails the script, so a run never stands on a partial record.
+# Any command that fails fails the script, so a run never stands on a partial record. The block
+# runs as a command of its own: set -e has no effect on the left side of ||.
 (
 	set -e
 	commit=$(git rev-parse HEAD)
@@ -115,5 +119,7 @@ esac
 	*) echo "simd: not recorded on $(uname -m)" ;;
 	esac
 	go list -m lukechampine.com/blake3
-) > "$out/meta.txt" || exit
+) > "$out/meta.txt"
+meta=$?
+[ "$meta" -eq 0 ] || exit "$meta"
 exit "$status"

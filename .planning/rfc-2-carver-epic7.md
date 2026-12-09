@@ -43,7 +43,7 @@ measured beside it in the same run.
   ratio to BLAKE3 alone falls below its target; the first run there has settled §10.5's speed
   targets in RFC 2 (T7.1);
 - `carver-bench/corpus` runs K4 and K5 by hand over the pinned corpus at every profile, fails on
-  a missed target, and its first run on the reference box is recorded beside §10.5's quality
+  a missed target, and its first run is recorded beside §10.5's quality
   targets (T7.2);
 - `carver-bench/arm64` runs the carver's checks nightly on arm64, golden vectors and allocation
   counts gated, and records K1 to K3 there without holding them to a ratio (T7.3);
@@ -141,7 +141,7 @@ another epic's, the row says so.
 | R10 | Every result is recorded in absolute numbers, with the commit, the box (CPU, memory, device and the device's raw figures), the operating system and filesystem with its mount options, each row's concurrency, and the CPU's SIMD extensions BLAKE3 used and the toolchain version. The device, its figures, the filesystem and its mount options are left out by D3, since nothing measured touches a device | invariant | RFC index, Recording results; RFC 2 §10.6 | T7.1, T7.2, T7.3 |
 | R11 | One named reference box carries the series; results from another box are compared only with themselves, never gated against the reference box's | invariant | RFC index, Recording results | T7.1, T7.3 |
 | R12 | A row more than 10 % worse on a measured path than the last result on the reference box needs a recorded decision before the next result becomes its baseline, so each night's absolute figures are kept where that comparison can be made | invariant | RFC index ("A regression is tracked, and explained") | T7.1 |
-| R13 | Each proposed benchmark target of §10.5 is replaced once, by the first run on the reference box, with the measured value and headroom stated beside the result (K4 and K5 repeat to the byte on the pinned corpus, so their headroom is stated as none, D7); a target that run misses is a design finding against RFC 2, never relaxed to pass | invariant | RFC index ("A proposed target is replaced once, by measurement"); RFC 2 §10.5 ("Proposed target") | T7.1, T7.2 |
+| R13 | Each proposed benchmark target of §10.5 is replaced once, by the first run on the reference box, with the measured value and headroom stated beside the result (K4 and K5 by a first run on any box, since they repeat to the byte on the pinned corpus, so their headroom is stated as none, D7); a target that run misses is a design finding against RFC 2, never relaxed to pass | invariant | RFC index ("A proposed target is replaced once, by measurement"); RFC 2 §10.5 ("Proposed target") | T7.1, T7.2 |
 
 **The quality measures**
 
@@ -252,8 +252,8 @@ E5). §10.1's "no crash test, no soak and no concurrency test" describes the des
   offset 4,096 into that prefix, so the edited stream is 1 GiB + 1 bytes and both end on the same
   content. The metrics: `shared-frac`, the fraction of the edited file's chunks whose hash the
   original has; `far-unshared`, `edit-near`, `run-near`, `anchor-resets` and `anchor-chains`, which classify the
-  edited file's chunks the original lacks. Each starts more than 2 × `Max` past an anchor, which
-  begins at the edit and moves to the end of each chunk the edited file cuts at `Max`, that the
+  edited file's chunks the original lacks, by where each starts against the edit and an anchor,
+  which begins at the edit and moves to the end of each chunk the edited file cuts at `Max`, that the
   original shares, where the original has no boundary (`anchor-resets` counts the moves, and each
   run of consecutive moves is one of `anchor-chains`): a cut forced at `Max` is positional, not
   content-defined (RFC 2 §3.8), so an edit ahead of a repetitive run shifts the run's forced cuts
@@ -261,14 +261,15 @@ E5). §10.1's "no crash test, no soak and no concurrency test" describes the des
   streams share, one or two, are cut again. One that starts
   within 2 × `Max` of the edit is `edit-near`, any number of which K4 allows; one past that but
   within 2 × `Max` of the anchor is `run-near`, any number of which K4 allows;
-  any other is `far-unshared`, which K4 holds at 0; a moved anchor never excuses a chunk the
-  original lacks, so a chain of shifted cuts cannot excuse itself; `mean-B`; `at-max-frac`, which K5's target holds
+  any other is `far-unshared`, which K4 holds at 0; a `Max` chunk the original lacks never moves the
+  anchor, so a chain of shifted cuts cannot excuse itself; `mean-B`; `at-max-frac`, which K5's target holds
   at 0.01 on an entry not marked `Repetitive`; and the histogram as `lt-half-frac`,
   `lt-target-frac`, `lt-double-frac` and `lt-max-frac`, the chunks in `[Min, T/2)`, `[T/2, T)`,
   `[T, 2T)` and `[2T, Max)`. The keyed table is left out: no K4 or K5 row asks for it, §9's keyed
-  boundaries row is E3's per-change check. A run cuts at most about 2.7 GiB, twice, at seven
-  `Target`s, about 38 GiB through `Cut`: a few minutes (computed, not measured), and the cell's
-  timeouts are sized from that. Prior
+  boundaries row is E3's per-change check. A run cuts each of the five entries up to its first 1 GiB
+  (the video is about 263 MiB) twice, original and edited, at seven `Target`s, about 60 GiB
+  through `Cut`, after hashing each whole entry once, about 7 GiB; the cell's timeouts are sized
+  from the measured runs that `test/suites.yaml`'s decision at the `corpus` option names. Prior
   art: Go's `testing.B.ReportMetric` (checked, the standard library). Applied by T7.2.
 
 - **D5, arm64 gates the checks and records the speeds.** The `arm64` option runs the carver's tests
@@ -473,7 +474,7 @@ docs/internals/testing.md         T7.1, T7.2, T7.3, T7.4  regenerated by dt docs
     `tier: manual`, `needs: []`, since D4's figures hold on any box and an option inherits the suite's
     `needs` otherwise, and `timeout: { test:
     15m, cell: 20m }`.
-  - The first run on the reference box, by hand: RFC 2 §10.5's K4 and K5 rows gain its figures,
+  - The first run, by hand on any box: RFC 2 §10.5's K4 and K5 rows gain its figures,
     with the commit, beside targets settled at their written values (D7), and later runs compare against that row.
   - RFC 2 §10.6's suites paragraph names `carver-bench/corpus`; `testing.md` regenerated.
 - **Acceptance criteria:**
@@ -607,10 +608,10 @@ A suggestion only: one pull request per subtask works as well.
 6. **AVX-512 may run nowhere.** If neither the reference box nor the hosted runners offer AVX-512F,
    an AVX-512 path of the backing is never exercised by the golden vectors; `meta.txt` shows which
    flags each run had. Not checked against the hosts.
-7. **The corpus cell runs on any Linux machine** (D4), where the RFC 2 plan's epic 7 says K4 and K5
-   are recorded on the reference box. The recorded runs are on the reference box (T7.2); the cell
-   is not tied to it, since its figures do not depend on the box and a `dt` run there plans the
-   whole nightly tier.
+7. **The corpus cell runs on any Linux or macOS machine** (D4). Its figures are counts of the
+   pinned bytes and do not depend on the box, so the cell is not tied to the reference box, where a
+   `dt` run plans the whole nightly tier. The recorded run is on an Apple M1 Max (T7.2), and an
+   earlier run on linux/amd64 gave identical figures.
 8. **K2's baseline hashes in `Target`-sized pieces** (E4's T4.4), while `Cut` hashes chunks of `Min`
    to `Max`. BLAKE3's rate per byte barely moves across those sizes, all past its 16 KiB group, so
    the 90 % floor should hold; the settling run is where a gap would show, and the baseline then

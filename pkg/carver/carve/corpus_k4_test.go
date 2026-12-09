@@ -45,9 +45,22 @@ var k4Original = []carver.Chunk{
 	k4Chunk(5250, 300, 'C'),
 }
 
+// k4LongRunEnd is k4Original with the run's end, R, 250 bytes long, cut at
+// Max twice, so the re-cut end reaches the anchor window's edge.
+var k4LongRunEnd = []carver.Chunk{
+	k4Chunk(0, 5000, 'A'),
+	k4Chunk(5000, k4Max, 'Z'),
+	k4Chunk(5100, k4Max, 'Z'),
+	k4Chunk(5200, k4Max, 'R'),
+	k4Chunk(5300, k4Max, 'T'),
+	k4Chunk(5400, 50, 'U'),
+	k4Chunk(5450, 300, 'C'),
+}
+
 func TestK4Count(t *testing.T) {
 	cases := []struct {
 		name                                         string
+		original                                     []carver.Chunk // k4Original when nil
 		edited                                       []carver.Chunk
 		far, editNear, runNear, resets, chains, want int // want is shared
 		misses                                       int // K4 targets missed
@@ -129,11 +142,95 @@ func TestK4Count(t *testing.T) {
 			},
 			far: 0, editNear: 1, runNear: 2, resets: 3, chains: 2, want: 4,
 		},
+		{
+			// b starts exactly 2 × Max past the edit, the window's last
+			// offset, so the edit excuses it.
+			name: "an unshared chunk on the edit window's edge",
+			edited: []carver.Chunk{
+				k4Chunk(0, editAt+2*k4Max, 'a'),
+				k4Chunk(editAt+2*k4Max, 50, 'b'),
+				k4Chunk(editAt+2*k4Max+50, 800, 'A'),
+			},
+			far: 0, editNear: 2, resets: 0, chains: 0, want: 1,
+		},
+		{
+			// b starts one byte past the edit window, so nothing excuses it.
+			name: "an unshared chunk one past the edit window's edge",
+			edited: []carver.Chunk{
+				k4Chunk(0, editAt+2*k4Max+1, 'a'),
+				k4Chunk(editAt+2*k4Max+1, 50, 'b'),
+				k4Chunk(editAt+2*k4Max+51, 800, 'A'),
+			},
+			far: 1, editNear: 1, resets: 0, chains: 0, want: 1, misses: 1,
+		},
+		{
+			// s starts exactly 2 × Max past the chain's end at 5199, the
+			// window's last offset, so the anchor excuses it.
+			name:     "an unshared chunk on the anchor window's edge",
+			original: k4LongRunEnd,
+			edited: []carver.Chunk{
+				k4Chunk(0, 4999, 'a'),
+				k4Chunk(4999, k4Max, 'Z'),
+				k4Chunk(5099, k4Max, 'Z'),
+				k4Chunk(5199, k4Max, 'r'),
+				k4Chunk(5299, k4Max, 'u'),
+				k4Chunk(5399, 52, 's'),
+				k4Chunk(5450+editLen, 300, 'C'),
+			},
+			far: 0, editNear: 1, runNear: 3, resets: 2, chains: 1, want: 3,
+		},
+		{
+			// s starts one byte past the anchor window, so nothing excuses
+			// it.
+			name:     "an unshared chunk one past the anchor window's edge",
+			original: k4LongRunEnd,
+			edited: []carver.Chunk{
+				k4Chunk(0, 4999, 'a'),
+				k4Chunk(4999, k4Max, 'Z'),
+				k4Chunk(5099, k4Max, 'Z'),
+				k4Chunk(5199, k4Max, 'r'),
+				k4Chunk(5299, k4Max, 'u'),
+				k4Chunk(5399, 1, 'v'),
+				k4Chunk(5400, 51, 's'),
+				k4Chunk(5450+editLen, 300, 'C'),
+			},
+			far: 1, editNear: 1, runNear: 3, resets: 2, chains: 1, want: 3, misses: 1,
+		},
+		{
+			// The run starts inside the edit window: its shifted Max cuts
+			// still move the anchor, to 4300, past the edit window's end at
+			// 4296, so q, u and s, s exactly 2 × Max on, are excused by the
+			// chain, not the edit.
+			name: "a chain inside the edit window",
+			original: []carver.Chunk{
+				k4Chunk(0, 4150, 'P'),
+				k4Chunk(4150, k4Max, 'Z'),
+				k4Chunk(4250, k4Max, 'Z'),
+				k4Chunk(4350, k4Max, 'R'),
+				k4Chunk(4450, 70, 'S'),
+				k4Chunk(4520, 300, 'C'),
+			},
+			edited: []carver.Chunk{
+				k4Chunk(0, 4100, 'p'),
+				k4Chunk(4100, k4Max, 'Z'),
+				k4Chunk(4200, k4Max, 'Z'),
+				k4Chunk(4300, k4Max, 'q'),
+				k4Chunk(4400, k4Max, 'u'),
+				k4Chunk(4500, 4520+editLen-4500, 's'),
+				k4Chunk(4520+editLen, 300, 'C'),
+			},
+			far: 0, editNear: 1, runNear: 3, resets: 2, chains: 1, want: 3,
+		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			k := k4Classify(k4Original, tc.edited)
+			original := tc.original
+			if original == nil {
+				original = k4Original
+			}
+
+			k := k4Classify(original, tc.edited)
 			if k.far != tc.far || k.editNear != tc.editNear || k.runNear != tc.runNear || k.shared != tc.want {
 				t.Errorf("far %d, edit-near %d, run-near %d, shared %d; want %d, %d, %d, %d", k.far, k.editNear, k.runNear, k.shared, tc.far, tc.editNear, tc.runNear, tc.want)
 			}
@@ -170,7 +267,7 @@ func TestK4ShiftedRunEndsNearAForcedCut(t *testing.T) {
 					orig[i] = byte(r.Uint32())
 				}
 			}
-			edited := slices.Insert(slices.Clone(orig), editAt, editByte)
+			edited := slices.Insert(slices.Clone(orig), editAt, editBytes...)
 
 			k := k4Count{hashes: make(map[[32]byte]bool), ends: make(map[int64]bool), max: s.Max(), anchor: editAt}
 			buf := make([]byte, 2*s.Max())
