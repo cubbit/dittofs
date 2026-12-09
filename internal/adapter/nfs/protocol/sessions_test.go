@@ -1010,6 +1010,52 @@ func TestUnclaimBeforeADropLeavesTheNewerClaim(t *testing.T) {
 	}
 }
 
+// A revocation reported for a client with no limiter on this node changes
+// nothing: no limiter is made for it, and another client's kept status stays.
+// Catches ForgetClient dereferencing a missing limiter.
+func TestForgetClientWithNoLimiterChangesNothing(t *testing.T) {
+	s, _ := registry(t, 8<<20)
+	a := mustCreate(t, s, 1, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+
+	owed, at, _ := s.Claim(a)
+	if !owed {
+		t.Fatal("the first claim owes no renewal, want one")
+	}
+
+	s.Settled(a, at, &vfs.ClientStatus{})
+	s.ForgetClient(2)
+
+	if _, made := s.limits[2]; made {
+		t.Error("ForgetClient of a client with no limiter made one")
+	}
+
+	if owed, _, _ := s.Claim(a); owed {
+		t.Error("client 1 owes a renewal after client 2's revocation, want its kept status")
+	}
+}
+
+// A FREE_STATEID while a renewal is in flight with no status kept yet, as
+// after a revocation dropped it, drops again, so the status that renewal
+// settles, read before the free, is not served: the next SEQUENCE renews.
+// Catches ForgetRevoked passing over a kept status still nil.
+func TestForgetRevokedDuringARenewalInFlight(t *testing.T) {
+	s, _ := registry(t, 8<<20)
+	a := mustCreate(t, s, 1, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+
+	owed, at, _ := s.Claim(a)
+	if !owed {
+		t.Fatal("the first claim owes no renewal, want one")
+	}
+
+	s.ForgetRevoked(a)
+	s.Settled(a, at, &vfs.ClientStatus{RecallableRevoked: true})
+
+	if owed, _, kept := s.Claim(a); !owed {
+		t.Errorf("the next claim owes no renewal and serves %+v, "+
+			"want a renewal after the free", kept)
+	}
+}
+
 // A CREATE_SESSION that fails takes its session back with Abort, which drops
 // the limiter where the session was the client's last and no session has used
 // it, so a client whose first session never came to be leaves nothing behind.

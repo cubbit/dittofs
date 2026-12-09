@@ -24,11 +24,30 @@ type freeStateidArgs struct {
 // stateid, which names no state, NFS4ERR_BAD_STATEID with no call (RFC 8881
 // section 8.2.3); the reference alone reaches the service, which resolves it
 // by its shard and index, never through the current filehandle the operation
-// does not read.
-func (h *Handlers) freeStateid(ctx context.Context, r *core.Request, a freeStateidArgs) (void, error) {
+// does not read. A state freed drops the client's kept status if it shows a
+// revoked flag, or none is kept yet, so the next SEQUENCE reads whether any
+// revoked state is left (RFC 8881 section 18.46.3).
+func (h *Handlers) freeStateid(
+	ctx context.Context,
+	r *core.Request,
+	a freeStateidArgs,
+) (void, error) {
 	ref, err := namedRef(r, a.Stateid, false)
 	if err != nil {
 		return void{}, err
 	}
-	return void{}, h.VFS.FreeState(ctx, r.Call, r.Call.Client, ref.State)
+
+	if err := h.VFS.FreeState(ctx, r.Call, r.Call.Client, ref.State); err != nil {
+		return void{}, err
+	}
+
+	if h.Sessions == nil {
+		return void{}, nil
+	}
+
+	if sess := h.Sessions.ByRef(r.Call.Client, r.Call.Session); sess != nil {
+		h.Sessions.ForgetRevoked(sess)
+	}
+
+	return void{}, nil
 }

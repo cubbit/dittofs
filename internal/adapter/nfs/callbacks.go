@@ -136,11 +136,17 @@ func (c *callbacks) Notify(ctx context.Context, w vfs.WatchID, changes []vfs.Cha
 // table, which sends it, and returns at once, and drops the waiting requests
 // and table entries the revocation ended.
 //
+// Any other revocation drops the client's kept status, so its next SEQUENCE
+// renews and carries the flags the revocation raised (RFC 8881 section
+// 10.4.5).
+//
 // decision: a grant's revocation and an administrator's revoke of the client
 // end nothing here: NFS holds no request pending on a grant or on revoked
 // state, a recall's slot waits for its own answer, and the client's
 // sessions, back channel and slots stay, its next SEQUENCE carrying the
-// flags and its operations the errors. Overturned if NFS ever holds a
+// flags and its operations the errors. A revocation reaches here on a
+// goroutine of the service's, so a SEQUENCE renewing in between keeps the
+// status from before it until this drop. Overturned if NFS ever holds a
 // request on a grant.
 func (c *callbacks) Revoked(ctx context.Context, what vfs.Revocation) {
 	if c.nlm != nil {
@@ -154,7 +160,11 @@ func (c *callbacks) Revoked(ctx context.Context, what vfs.Revocation) {
 	if what.Reason == vfs.RevokedLeaseExpired {
 		c.sessions.EndClient(c.client)
 		c.owners.DropClient(c.client)
+
+		return
 	}
+
+	c.sessions.ForgetClient(c.client)
 }
 
 // LockWaitOver ends an NLM host's lock wait through NLM's handlers, which
