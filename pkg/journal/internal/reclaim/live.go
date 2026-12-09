@@ -543,9 +543,9 @@ func (t *Tracker) takePendingReappendLocked(loc segment.Location) (segment.Locat
 // the flags the record's drop rule needs — a loss's named sequence and synced
 // state, a hold's cut — so the copy is cloned from it rather than rebuilt
 // from the header. The old registration stays until its segment retires;
-// the identity class then holds the copy alone. A record with no indexed
-// original registration is skipped: the open's plain records carry no
-// placement, and a runtime re-append's original always does.
+// the identity class then holds the copy alone. When the original append's
+// registration has not landed yet, the new place waits in pendingReappends
+// and the registration picks it up.
 func (t *Tracker) RegisterReappend(oldLoc, newLoc segment.Location) {
 	if oldLoc == newLoc {
 		return
