@@ -76,7 +76,7 @@
   fix: planned
   category: bug
   reason: 'Over NFSv4 a chmod to 02755 by the owner outside the file''s group keeps setgid, which POSIX clears.'
-  issue: '#6959'
+  issue: '#7794'
   where: {nfs: ["4", "4.1"]}
   message: "mode', expected 0755, got 02755"
 - test: utimensat/07.t
