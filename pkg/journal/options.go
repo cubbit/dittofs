@@ -126,6 +126,14 @@ func WithSparesReady(f func(core.SparesWait)) Option {
 	return Option{func(cfg *core.Config) { cfg.SparesReady = f }}
 }
 
+// NewOption builds an Option from a configuration function. Its parameter
+// type is internal, so only code inside the journal's tree can call it: it
+// is the door the test components use to add an option of their own without
+// a public With* function per hook.
+func NewOption(apply func(*core.Config)) Option {
+	return Option{apply: apply}
+}
+
 // withAcknowledged makes the open pass over a read inside ranges that no
 // bounded attempt completes as bytes that verify as nothing, so the scan
 // resynchronises past a range nothing names instead of the open refusing

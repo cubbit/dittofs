@@ -175,11 +175,14 @@ func TestRFC1A_SettledRemovalOutlivesItsUnlinks(t *testing.T) {
 // so no retirement of it reaches the directory sync until the row releases
 // the hold, and the row decides when that sync runs: the retire it gets in
 // the window comes from a pass scoped to it alone, on the test's own
-// goroutine, so no real clock offers it. Its file's identity classes are not
-// the parked retirement's, so the in-flight class gate never refuses its
-// hand-over.
+// goroutine, so no real clock offers it. The fixture holds the retirement
+// worker, so no background claim takes either retirement out of the passes
+// the row drives: the executor's one worker would otherwise queue the third
+// segment's retirement behind the parked unlink's, which cannot finish until
+// the row releases it. Its file's identity classes are not the parked
+// retirement's, so the in-flight class gate never refuses its hand-over.
 func TestRFC1A_AnotherRetirementsDirectorySyncTakesTheOneShot(t *testing.T) {
-	f := journaltest.NewWithSegmentCap(t, recordCap, nil)
+	f := journaltest.NewWithSegmentCapOptions(t, recordCap, nil, journaltest.HoldRetirements())
 	const size = recordCap / 2
 
 	// The settled row's stage: the old bytes in a segment of their own,
@@ -206,11 +209,9 @@ func TestRFC1A_AnotherRetirementsDirectorySyncTakesTheOneShot(t *testing.T) {
 	// The third segment: written and sealed on its own file, then its remove
 	// held, then overwritten so it holds nothing. The first write is read
 	// back, so the segment keeps no record no read returned — otherwise the
-	// worker the row does not drive would refuse its retirement for it has
-	// a read to answer, and only the row's own pass could retire the
-	// segment. Held from before its bytes die, its remove keeps every
-	// retirement of it at the seam, worker and pass alike, until the row
-	// releases it.
+	// row's own pass would refuse its retirement for it has a read to
+	// answer. Held from before its bytes die, its remove keeps the pass's
+	// retirement at the seam until the row releases it.
 	hb, idb := f.Share(1), journaltest.File(1)
 	first := distinct(80, size)
 	write(t, hb, idb, 0, first)

@@ -390,6 +390,7 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 			IdleSealBytes:   s.IdleSealBytes,
 			ConditionSpares: conditionsSpares(cfg.Storage),
 			Check:           probeCheck(dir, cfg),
+			NoRetireStart:   cfg.NoRetireStart,
 		})
 		// The re-append's sealed target reaches the continuation as the
 		// active row its all-zero rebuild scan seeded it with, for no fate
@@ -597,6 +598,7 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 		IdleSealBytes:   s.IdleSealBytes,
 		ConditionSpares: conditionsSpares(cfg.Storage),
 		Check:           probeCheck(dir, cfg),
+		NoRetireStart:   cfg.NoRetireStart,
 	}, datapath.State{Counters: counters})
 	if err != nil {
 		// datapath.New takes its own cleanup when a layer below it fails, and
