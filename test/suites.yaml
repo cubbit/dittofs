@@ -932,27 +932,34 @@ suites:
   # scenarios' Slack channel by their rules; dt keeps its exit status, its summary and
   # slack.txt. The store's settings sections are declared as of develop, so the provisioning
   # runs whole.
-  # decision: the SMB comparison is off (COMPARISONS: nfs) until RFC 22's negotiation and data
-  # path land. Until then DittoFS's SMB start is refused at the mount, so the comparison
-  # measures Samba alone and spends the host's night on no DittoFS figure. Put SMB back by
-  # dropping COMPARISONS from env once DittoFS's SMB start mounts with RFC 22 landed. The
-  # known file is empty meanwhile: a night without SMB never exits 3, and the SMB refusal's
-  # entry would grade every passing night an unexpected pass.
+  # decision: SMB is off until RFC 22's negotiation and data path land. Until then DittoFS's
+  # SMB start is refused at the mount, so the comparison measures Samba alone and spends the
+  # host's night on no DittoFS figure. The cell runs the two NFS versions; the competitor
+  # rotation is added here after the host has run `setup.sh competitors` and a smoke run.
+  # Put SMB back by adding smb once the mount works. The known file is empty meanwhile: a
+  # night without SMB never exits 3.
   # decision: before system, so the dedicated host's nightly runs it first, on a quiet host;
   # journal-bench-data follows straight after it, and the long system scenarios once the night
   # is done.
   perf-night:
     cmd: bench/ditto/night.sh
     known: bench/ditto/known.yaml
-    env: { DT_OUT: "{out}", SLACK_DIR: /etc/dittofs-perf, SCENARIO_HOST: ditto, STOP_AFTER: "21300", COMPARISONS: nfs }
+    env:
+      DT_OUT: "{out}"
+      SLACK_DIR: /etc/dittofs-perf
+      SCENARIO_HOST: ditto
+      STOP_AFTER: "35700"
+      # Add ganesha/juicefs/rclone/s3fs here, with ROTATE: "1", only after
+      # `setup.sh competitors` and a smoke run on this host (bench/ditto/README.md).
+      COMPARISONS: "nfs nfs-v41"
     tier: nightly
     needs: [linux, root, host:dedicated]
-    # A night of one repeat runs both comparisons, about twice the SMB-only night's 1 h 30 min
-    # plus bigwrite's hundreds of GB of writes, so typically about 5 h 45 min; STOP_AFTER cuts it
-    # to end 5 minutes before the limit, so it still cleans up and posts. The first nights on
-    # the host verify the estimate and loosen it if they end cut short. The NFS comparison
-    # alone ends sooner; the limit stays sized for both, so SMB comes back with no change here.
-    timeout: { test: 6h }
+    # The full NFSv3 comparison plus the compact NFSv4.1 comparison. The competitor rotation
+    # is added to COMPARISONS after the host passes `setup.sh competitors` and a smoke run;
+    # it then adds one system a night at both versions on the compact set. The window stays
+    # one machine's; STOP_AFTER cuts the night to end five minutes before the limit, so it
+    # still cleans up and posts. The first nights on the host verify the estimate.
+    timeout: { test: 10h }
   # journal-bench's bodies at the small sizes (DITTOFS_BENCH_SCALE=small: blocks of 4 to 64 KiB,
   # bursts of a few MiB), ten counts of one iteration, nightly on the dedicated host: dt's
   # go-bench reader puts each night's medians in the run's summary.json (results.tests[].extra
