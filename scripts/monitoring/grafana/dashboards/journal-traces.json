@@ -140,7 +140,7 @@
             {
               "targetBlank": false,
               "title": "Open journal trace",
-              "url": "/d/dittofs-journal-traces?from=${__from}&to=${__to}&var-traceId=${__data.fields.traceID}"
+              "url": "/d/dittofs-journal-traces?from=${__from}&to=${__to}&var-traceId=${__data.fields.traceID}&var-journal=$journal&var-op=$op"
             }
           ]
         },
@@ -209,6 +209,11 @@
               "key": "span.name",
               "operator": "=~",
               "value": "journal."
+            },
+            {
+              "key": "journal",
+              "operator": "=~",
+              "value": "$journal"
             }
           ],
           "criticalPathOnly": false,
@@ -241,21 +246,22 @@
   "templating": {
     "list": [
       {
-        "current": {
-          "text": ".*",
-          "value": ".*"
-        },
-        "label": "Journal (regex)",
         "name": "journal",
-        "options": [
-          {
-            "selected": true,
-            "text": ".*",
-            "value": ".*"
-          }
-        ],
-        "query": ".*",
-        "type": "textbox"
+        "label": "Journal",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "definition": "label_values(dittofs_journal_max_bytes, journal)",
+        "query": "label_values(dittofs_journal_max_bytes, journal)",
+        "refresh": 1,
+        "sort": 1,
+        "multi": false,
+        "includeAll": false,
+        "regex": "",
+        "options": [],
+        "current": {}
       },
       {
         "current": {
