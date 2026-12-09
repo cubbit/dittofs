@@ -11,9 +11,10 @@ import (
 
 // renewalInterval is how far apart a client's SEQUENCEs renew its lease, a
 // ninth of that period: the limiter below claims at most one Renew per
-// interval, so the status a SEQUENCE's flags read may be one interval behind
-// (RFC 14 section 4.1: the 10 s is a proposal, not measured; shorten it if
-// revoked-state flags are seen arriving late enough to matter).
+// interval (RFC 14 section 4.1: the 10 s is a proposal, not measured). A
+// revocation reaching the client, and a FREE_STATEID while the kept status
+// shows a revoked flag, drop the kept status, so revoked-state flags are not
+// served from a status older than the change.
 const renewalInterval = 10 * time.Second
 
 // limiter is one client's half of the renewal limiter: the monotonic reading
@@ -136,6 +137,31 @@ type Ticket struct {
 // the same reading of a clock that has not moved.
 func (s *Sessions) ForgetStatus(sess *Session) {
 	s.forget(sess.lim)
+}
+
+// ForgetClient is ForgetStatus of client cl, if this node holds a limiter for
+// it: a revocation reported to the client's callbacks, so its next SEQUENCE
+// renews and reads the flags it raised (RFC 8881 section 10.4.5).
+func (s *Sessions) ForgetClient(cl vfs.ClientID) {
+	s.mu.Lock()
+	lim := s.limits[cl]
+	s.mu.Unlock()
+
+	if lim != nil {
+		s.forget(lim)
+	}
+}
+
+// ForgetRevoked is ForgetStatus of the session's client only when its kept
+// status shows a revoked flag, or is none yet, which a renewal in flight may
+// be about to settle from before the free: after a FREE_STATEID, which may
+// have freed the last revoked state, the next SEQUENCE renews and reads
+// whether any is left (RFC 8881 section 18.46.3), while a FREE_STATEID with
+// no flag to clear costs no renewal.
+func (s *Sessions) ForgetRevoked(sess *Session) {
+	if k := sess.lim.kept.Load(); k == nil || k.RecallableRevoked || k.AdminRevoked {
+		s.forget(sess.lim)
+	}
 }
 
 // forget is ForgetStatus of the client whose limiter is lim.
