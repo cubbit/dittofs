@@ -934,8 +934,8 @@ Performance is tracked, not gated: hosted runners are too noisy for a threshold.
   (`bench/ditto/nfsops`), fio's 1 MiB sequential throughput on NFSv3 and NFSv4.1 with `nconnect`
   1 and 4, a 4 KiB write's p99 under load, and an untar of 10,000 files, scored apart from
   `perf-night`'s figure against its own 7-day medians. Nightly, non-blocking; a flag fails nothing.
-  Its `calibration` option, manual, runs the nights of the calibration week its noise band is
-  built from; `bench/ditto/README.md` says how.
+  Its `calibration` option runs the nights of the calibration week its noise band is built from,
+  nightly in the cell's place for that week and manual after it; `bench/ditto/README.md` says how.
 - **Go benchmarks:** `go test -bench=. -benchmem -run=^$ ./pkg/engine/`, the `manual`
   suites `engine-bench`, `vfs-bench`, `reconcile-bench` and `version-limit-probe-bench`, and the
   `manual` option `carver-bench/corpus`.

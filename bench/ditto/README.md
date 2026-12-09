@@ -221,18 +221,17 @@ start, the wait for the scenarios' lock included (`LOCK_WAIT`, at most 10 minute
 to finish inside the limit. A run killed at the limit skips its cleanup, so each run starts by
 taking down what one left: its mounts, its servers and `knfsd`'s export.
 
-`CALIBRATION=yes` runs each target three times, the order swapped on every repeat, about 1 h 20
-min, past the cell's limit. The cell's `calibration` option, `nfs-night/calibration`, runs it
-under `dt` with `STOP_AFTER=6000` and a 110-minute limit, and is `manual`, so no tier runs it
-unasked. A calibration night has to be the date's only NFS night: a second run the same day
-goes beside the first and is not read into the history the noise band is built from. So for the
-calibration week, before the cell's nights flag anything, swap the two tiers in
-`test/suites.yaml`, the option's to `nightly` and the cell's own to `manual` (and
-`TestDedicatedHost`'s list with them), and swap them back after the seventh night: the host's
-nightly run then runs the calibration in the cell's place, one cell at a time with the others,
-so it never meets a night on the lock. `SMOKE=yes bench/ditto/nfs_night.sh` runs every step
-once, short, in a few minutes. The host needs what `night.sh`'s NFS comparison needs, and a
-kernel whose `nfsd` serves 4.1.
+`CALIBRATION=yes` runs each target three times, the order swapped on every repeat, about 1 h 20 min,
+past the cell's limit. The cell's `calibration` option, `nfs-night/calibration`, runs it under `dt`
+with `STOP_AFTER=6000` and a 110-minute limit, and is `manual` outside the calibration week, so no
+tier runs it unasked. A calibration night has to be the date's only NFS night: a second run the same
+day goes beside the first and is not read into the history the noise band is built from. So for the
+calibration week, before the cell's nights flag anything, swap the two tiers in `test/suites.yaml`,
+the option's to `nightly` and the cell's own to `manual` (and `TestDedicatedHost`'s list with them),
+and swap them back after the seventh night: the host's nightly run then runs the calibration in the
+cell's place, one cell at a time with the others, so it never meets a night on the lock. `SMOKE=yes
+bench/ditto/nfs_night.sh` runs every step once, short, in a few minutes. The host needs what
+`night.sh`'s NFS comparison needs, and a kernel whose `nfsd` serves 4.1.
 
 ## Results
 

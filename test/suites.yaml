@@ -1011,7 +1011,9 @@ suites:
   nfs-night:
     cmd: bench/ditto/nfs_night.sh
     env: { DT_OUT: "{out}", STOP_AFTER: "2400" }
-    tier: nightly
+    # The calibration week: manual for its seven nights, while the calibration option runs nightly
+    # in its place; both tiers swap back after the seventh (bench/ditto/README.md).
+    tier: manual
     blocking: false
     needs: [linux, root, host:dedicated, knfsd, fio]
     timeout: { test: 45m }
@@ -1021,7 +1023,7 @@ suites:
       # week runs.
       calibration:
         env: { DT_OUT: "{out}", CALIBRATION: "yes", STOP_AFTER: "6000" }
-        tier: manual
+        tier: nightly
         timeout: { test: 110m }
   # RFC 17 §8's benchmarks of the filesystem service, over the service as the node composes it
   # (Badger on disk, the real journal, the wall clock) on DITTOFS_BENCH_DIR: per operation, each
