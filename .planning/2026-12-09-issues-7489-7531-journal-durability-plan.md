@@ -214,7 +214,7 @@ git commit -S -m "fix(journal): make Unmark durable before returning (#7489)"
 ### Task 2: Re-append ledger and failed-forget suppression (#7531)
 
 **Files:**
-- Modify: `pkg/journal/internal/durability/sync.go:242-250,300-312` (gate, ledger, suppression, test hooks, `wakeWorkers`)
+- Modify: `pkg/journal/internal/durability/sync.go:242-250,300-312` (gate, ledger, suppression, test hooks)
 - Modify: `pkg/journal/internal/durability/reappend.go:103-255,351-453,522-567` (ledger, suppression, both re-append paths)
 - Modify: `pkg/journal/internal/durability/holds.go:418-445` (`moveHeld` handles a forgotten held record)
 - Modify: `pkg/journal/internal/datapath/core.go` (`SetAfterReappend`, `SetBeforeReappendAppend` forwarders)
@@ -232,6 +232,7 @@ git commit -S -m "fix(journal): make Unmark durable before returning (#7489)"
   - `func (d *Durability) FailForget(tag core.ShareTag, seq core.Seq)`
   - `func (d *Durability) NoteForgotten(tag core.ShareTag, seq core.Seq) []core.SegmentID`
   - `func (d *Durability) SuppressForget(tag core.ShareTag, seq core.Seq)`
+  - `func (d *Durability) forgetSuppressed(tag core.ShareTag, seq core.Seq) bool` — caller holds `forgetGate` for reading.
   - `func (d *Durability) recordReappend(tag core.ShareTag, seq core.Seq, seg core.SegmentID)` — caller holds `forgetGate` for reading.
   - `func (d *Durability) settleSuppressed(st *stream, w *window, e entry)`
   - `func (d *Durability) SetAfterReappend(f func(core.ShareTag, core.SegmentID))`
@@ -334,7 +335,6 @@ In `sync.go`:
 
 - Add `forgetGate`, `collect`, `reappendLedger`, `suppressedForgets`, `afterReappend`, and `beforeReappendAppend`.
 - Initialise the maps in `New`; methods also initialise them lazily for bare test layers.
-- Factor `SpareLanded`'s worker loop into `wakeWorkers()`.
 
 In `reappend.go`:
 
@@ -343,9 +343,9 @@ In `reappend.go`:
 - `NoteForgotten` takes `forgetGate.Lock`, stores the final sequence in `forgets`, clears `collect` and `forgetID{tag,seq}`'s suppression, takes the ledger under `ledgerMu`, unlocks, and returns the segments whose ledger sequence is below `seq`.
 - `recordReappend` appends to the tag's ledger under `ledgerMu`; the caller holds `forgetGate` for reading, so the lock order is always `forgetGate` then `ledgerMu`.
 - `reappendEntry` computes `content := isContent(e.w)`. For content it calls `beforeReappendAppend(tag)` before taking `forgetGate.RLock`; if `forgotten(e.w)` is true it releases and settles. Otherwise it appends, records the ledger entry when collection is on, releases the read side, then repoints and reports `afterReappend(tag, p.Loc.Segment)`. The hook runs before the read lock so a test can park a re-append while `BeginForget` still takes the write side.
-- For a header-only record, take the read side across the suppression check and append. If it is a suppressed `KindForget`, release and call `settleSuppressed`; otherwise append and release. Header-only records never enter the ledger.
+- For a header-only `KindForget`, take the read side, test `forgetSuppressed(e.w.Tag, e.w.Seq)` before decoding, settle without a copy when it is suppressed, and otherwise decode and append under the read side before releasing. Other header-only records keep their existing path. Header-only records never enter the ledger.
 - `settleSuppressed` removes the window entry and marks it lost exactly as `settleForgotten` does, without a copy or loss record.
-- `reappendHeld` calls `beforeReappendAppend(c.Share)` before taking the read side, holds it across the `forgotten` check and `appendAgain`, records the ledger entry when collection is on, releases before its repoint, and reports `afterReappend`.
+- `reappendHeld` calls `beforeReappendAppend(c.Share)`, answers an already-durable forget before reading the copy, then re-reads the copy, takes the read side, re-checks `forgotten`, appends, records the ledger entry when collection is on, releases, repoints, and reports `afterReappend`. The second check under the read lock is the one that closes the race with `NoteForgotten`; the early answer avoids a read for a record the forget already covers.
 
 In `holds.go`, `moveHeld` lets the held record go on `errTagForgotten` and keeps its existing error logging for other failures. There is no deferred sentinel.
 
@@ -456,7 +456,7 @@ func TestCompleteForget_ExtendsEveryPlacement(t *testing.T) {
 }
 ```
 
-Add to `pkg/journal/internal/reclaim/carry_ext_test.go` a row that registers a forget with `RegisterForgetPending`, carries it, and asserts `forgetPendingOf(cp)` is true for the carried placement.
+Add `TestCarryForgetCarriesPending` to `pkg/journal/internal/reclaim/carry_ext_test.go`: register a forget with `RegisterForgetPending`, carry it through the existing carry fixture, and assert `forgetPendingOf(cp)` is true for the carried placement.
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
@@ -475,7 +475,7 @@ In `live.go`:
 
 - Add `forgetPending map[Rec]bool` to `Tracker`.
 - Factor `RegisterForget` into a helper that filters `rec.Seg` out of the snapshot. `RegisterForgetPending` calls it with `pending=true`: it always creates a `forgets[rec]` entry (possibly empty), sets `forgetPending[rec]`, and never runs the empty-snapshot re-test. `RegisterForget` leaves no `forgets` entry when its filtered snapshot is empty and runs the re-test, as the existing empty-snapshot path does.
-- `CompleteForget` takes `rm`, finds every `forgets` key with the same tag and sequence, adds the supplied segments except each placement's own `rec.Seg` and segments not in the set, and clears `forgetPending`. For a placement whose snapshot is empty it deletes the `forgets` entry and any `forgetSegs` bucket entries, then uses `takeDroppableLocked`; it releases the taken counts after unlocking.
+- `CompleteForget` takes `rm`, finds every `forgets` key with the same tag and sequence, adds the supplied segments except each placement's own `rec.Seg` and segments not in the set, and clears `forgetPending` for those placements and for any matching key whose `forgets` entry is already gone. For a placement whose snapshot is empty it deletes the `forgets` entry and any `forgetSegs` bucket entries, then uses `takeDroppableLocked`; it releases the taken counts after unlocking.
 - `forgetPendingOf` answers under `rm`.
 - `ForgetLive(tag)` scans the `forgets` keys under `rm` and reports whether any placement of the tag's forget record is still registered.
 - `forgetTaken` deletes `forgetPending[rec]`.
@@ -618,6 +618,9 @@ case raced = <-racedCh:
 case <-time.After(10 * time.Second):
 	t.Fatal("the forgotten tag's re-append made no copy")
 }
+if raced == old || raced == a || raced == home {
+	t.Fatalf("the re-append landed in segment %d, want a segment other than old %d, failed %d, and forget home %d", raced, old, a, home)
+}
 homeHold.Release()
 if err := <-forgetDone; err != nil {
 	t.Fatalf("Forget: %v", err)
@@ -631,12 +634,12 @@ seam.SetFault(nil)
 Then:
 
 - `WaitSpares`, repack `{old, a}`, and assert both left the set.
-- Assert `j.core.Liveness().ForgetLive(tagT)`: the forget record is still live on the raced copy's segment. On the unfixed code it is false.
-- `WaitSpares`, repack `{raced}`, and assert it left the set; assert `!j.core.Liveness().ForgetLive(tagT)`: the copy's segment was the last snapshot member, so the forget record is droppable.
+- `live := j.core.Liveness().ForgetLive(tagT)`; if `!live`, `t.Errorf("the forget record is not live after its snapshot segments retired, want it held by the raced copy's segment %d", raced)`.
+- If `live`, `WaitSpares`, repack `{raced}`, assert it left the set, and assert `!j.core.Liveness().ForgetLive(tagT)`: the copy's segment was the last snapshot member, so the forget record is droppable. On the unfixed code `raced` is left on disk, which is what lets the terminal assertion show the resurrection.
 - Roll the zero-file stream with two `fz` writes/syncs, `WaitSpares`, repack `{home}`, and assert `home` left the set.
 - Close U, `crashDeferralJournal`, `seam.SetFault(nil)`, `reopenDeferralJournal`, attach T, and assert `th2.Files()` yields nothing and `readBytes(t, th2, ft, 0, len(secret))` reports the extent missing.
 
-On the unfixed code the copy is outside the snapshot: `LiveRecords()` falls to zero after `old` and `a` retire, `home` retires with them, and the reopened journal serves the forgotten file.
+On the unfixed code the copy is outside the snapshot: `ForgetLive` is false after `old` and `a` retire, `home` retires, and the reopened journal serves the forgotten file from the copy segment the test deliberately leaves on disk.
 
 - [ ] **Step 2: Run the test to verify it fails**
 
@@ -647,7 +650,7 @@ cd ~/dittofs-worktrees/7489-7531-journal-durability
 go test ./pkg/journal -run '^TestAWindowReappendRacingForgetsLivenessIsCovered$' -count=1 -v
 ```
 
-Expected: FAIL. The copy is made outside the snapshot, `LiveRecords()` falls to zero, `home` retires, and the reopened journal lists/serves `ft`.
+Expected: FAIL. The copy is made outside the snapshot, `ForgetLive` is false after `old` and `a` retire, `home` retires, and the reopened journal lists/serves `ft`.
 
 - [ ] **Step 3: Arm the ledger and suppression in `Forget`**
 
