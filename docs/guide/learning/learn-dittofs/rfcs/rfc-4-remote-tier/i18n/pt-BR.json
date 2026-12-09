@@ -248,7 +248,7 @@
       "O upload é verificado no caminho. Ou o serviço confere o checksum que o store enviou, ou informa um digest do que armazenou e o store compara os dois. Um serviço que não oferece nenhuma das duas coisas é recusado.",
       "Sucesso significa que o bloco sobrevive à perda desta máquina. Nenhuma configuração permite que um store guarde blocos com menos segurança."
     ],
-    "conditional": "Um store nunca envia um upload condicional, aquele que só grava se o objeto não existir. Serviços que falam o mesmo protocolo divergem sobre respeitá-lo ou não, e um nome de bloco nunca é gerado duas vezes, então não há nada que ele precise proteger.",
+    "conditional": "Um store nunca envia um upload condicional, aquele que só grava se o objeto não existir, para o próprio trabalho: só a [[capability-check|verificação de recursos]] envia um, para medir se o serviço o respeita. Serviços que falam o mesmo protocolo divergem sobre isso, e um nome de bloco nunca é gerado duas vezes, então não há nada que ele precise proteger.",
     "notes": "§4.3 Put: a whole block, checksummed, stored on success (nenhum put parcial; um stream de tamanho conhecido; a passada de medição, cuja segunda passada produz os mesmos bytes porque a codificação é determinística, RFC 5 §2.1; codec.Store guarda os tamanhos medidos e o checksum entre as novas tentativas do syncer; um put com MD5 lê o bloco três vezes na primeira tentativa; verificado no caminho; sucesso significa armazenado). O parágrafo sobre o put condicional e a sua decisão; §8, itens 1 e 2."
   },
   "deleteList": {
@@ -445,7 +445,7 @@
     "questions": [
       "**Imutabilidade dentro do DittoFS.** O próprio DittoFS deveria manter arquivos ou shares imutáveis até uma data de retenção, para dados sujeitos a regulamentação? Hoje esse tipo de proteção existe só no bucket de um local de backup. Nada no RFC 4 depende da resposta."
     ],
-    "settled": "Várias questões já estão resolvidas por testes contra serviços reais. Um store nunca envia um upload condicional. Ele confere a integridade pela verificação de checksum do próprio serviço, ou pelo digest que o serviço informa. Ele prova que os uploads funcionam com um pequeno upload de [[probe|sonda]]. E se recusa a abrir no bucket de um namespace que tenha versionamento, object lock ou uma regra de expiração. Também está decidido que um leitor sem registro de metadados do bloco, como um que lê um backup, não tem um inventário com que conferir os corpos, e o [[block-codec|codec]] lhe responde 'não encontrado'.",
+    "settled": "Várias questões já estão resolvidas por testes contra serviços reais. Um store nunca envia um upload condicional para o próprio trabalho; a [[capability-check|verificação de recursos]] só mede se o serviço o respeita. Ele confere a integridade pela verificação de checksum do próprio serviço, ou pelo digest que o serviço informa. Ele prova que os uploads funcionam com um pequeno upload de [[probe|sonda]]. E se recusa a abrir no bucket de um namespace que tenha versionamento, object lock ou uma regra de expiração. Também está decidido que um leitor sem registro de metadados do bloco, como um que lê um backup, não tem um inventário com que conferir os corpos, e o [[block-codec|codec]] lhe responde 'não encontrado'.",
     "notes": "§8 Decisions and open questions: itens 1 a 4 resolvidos, com a evidência no Appendix B; item 8 aberto (imutabilidade na camada do sistema de arquivos). A fonte do inventário também está decidida: a decisão sob o codec.Store da §4.3."
   },
   "scenes": {

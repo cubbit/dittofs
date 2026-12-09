@@ -248,7 +248,7 @@
       "The upload is checked in transit. Either the service checks the checksum the store sent, or it reports a digest of what it stored and the store compares the two. A service that offers neither is refused.",
       "Success means the block survives the loss of this machine. No setting can mark a store as keeping blocks less safely."
     ],
-    "conditional": "A store never sends a conditional upload, one that writes only if the object is absent. Services that speak the same protocol disagree on whether they honour it, and a block name is never minted twice, so there is nothing for it to protect.",
+    "conditional": "A store never sends a conditional upload, one that writes only if the object is absent, for its own work: only the [[capability-check|capability check]] sends one, to measure whether the service honours it. Services that speak the same protocol disagree on that, and a block name is never minted twice, so there is nothing for it to protect.",
     "notes": "§4.3 Put: a whole block, checksummed, stored on success (no partial put; a stream of known length; the measuring pass, whose second pass produces the same bytes because encoding is deterministic, RFC 5 §2.1; codec.Store keeps the measured lengths and checksum across the syncer's retries; an MD5 put reads the block three times on its first try; verified in transit; success means stored). The conditional put paragraph and its decision; §8 items 1 and 2."
   },
   "deleteList": {
@@ -445,7 +445,7 @@
     "questions": [
       "**Immutability inside DittoFS.** Should DittoFS itself keep files or shares unchangeable until a retention date, for regulated data? Today that kind of protection lives only in a backup location's bucket. Nothing in RFC 4 depends on the answer."
     ],
-    "settled": "Several questions are already settled by tests against real services. A store never sends a conditional upload. It checks integrity through the service's own checksum check, or through the digest the service reports. It proves that uploads work with a small [[probe]] upload. And it refuses to open on a namespace's bucket that has versioning, object lock or an expiry rule. Also decided: a reader with no block metadata record, such as one reading a backup, has no census to check bodies against, so the [[block-codec|codec]] answers it 'not found'.",
+    "settled": "Several questions are already settled by tests against real services. A store never sends a conditional upload for its own work; the [[capability-check|capability check]] only measures whether the service honours one. It checks integrity through the service's own checksum check, or through the digest the service reports. It proves that uploads work with a small [[probe]] upload. And it refuses to open on a namespace's bucket that has versioning, object lock or an expiry rule. Also decided: a reader with no block metadata record, such as one reading a backup, has no census to check bodies against, so the [[block-codec|codec]] answers it 'not found'.",
     "notes": "§8 Decisions and open questions: items 1 to 4 settled with the evidence in Appendix B; item 8 open (immutability at the filesystem layer). The census source is settled too: the decision under §4.3's codec.Store."
   },
   "scenes": {
