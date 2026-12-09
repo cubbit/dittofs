@@ -26,7 +26,12 @@ unfixed code and RFC text that states the resulting contract.
 - Re-appends keep their ordering and Sync behaviour: they are never deferred
   behind a forget.
 - A forget record whose `Forget` failed is not re-appended at runtime, so it
-  cannot bind after the caller was told it failed.
+  cannot bind after the caller was told it failed; the caller retries the
+  uncertain outcome until it returns nil.
+- Two forgets in flight never clear each other's collection or ledger.
+- A durable newer forget's home does not stay in an older same-tag snapshot,
+  while a pending newer one stays until completion, so two forget homes cannot
+  hold each other live.
 - A forget record does not hold its own home segment live.
 - RFC 1, RFC 28 and RFC 8 state the same contracts as the code.
 
@@ -119,6 +124,9 @@ lost mark costs a redundant offload rather than the only local copy.
   `ledgerMu` serializes the ledger's appends. A content re-append holds the
   read side across its `forgotten` check and its append. `BeginForget`,
   `NoteForgotten`, `CancelForget`, and `FailForget` take the write side.
+  Collection and the ledger are per-tag maps, and each forget operation
+  touches only its own tag: two forgets in flight cannot clear or drain each
+  other's state.
 - `BeginForget(tag)` runs after `Forget`'s barrier and immediately before its
   snapshot. Taking the write side waits for re-appends already in their
   check+append critical section; their `Set.AddRecord` has run, so the
@@ -131,11 +139,10 @@ lost mark costs a redundant offload rather than the only local copy.
   collection, and returns the ledger's segments whose sequence is below the
   forget's. Later re-appends of covered records take the existing
   `settleForgotten` path.
-- `CancelForget(tag)` discards collection and the ledger. It does not clear
-  the suppression: an append that failed may still have left bytes, and only
-  a successful `NoteForgotten` clears it. `FailForget(tag, seq)` discards
-  collection and the ledger and leaves the failed forget's sequence
-  suppressed.
+- `CancelForget(tag)` discards collection and the ledger. `FailForget(tag,
+  seq)` discards them too, activates the failed sequence's suppression after
+  its write gate has drained in-flight re-appends, and leaves it suppressed;
+  only a successful `NoteForgotten` clears it.
 
 `Core.Forget` registers its record with `RegisterForgetPending`, not the
 closed `RegisterForget`. The pending flag keeps the record live while its
@@ -158,23 +165,43 @@ Repack carries the pending state atomically: `CarryForget(src, cp)` clones the
 source's snapshot and pending flag and registers the copy under one registry
 lock. A completion therefore cannot interleave between the clone and the
 registration: a copy made before completion is extended by that completion,
-and one made after it starts from the completed snapshot.
+and one made after it starts from the completed snapshot. A source that is not
+registered is skipped.
+
+A durable newer forget's placement segments are removed from older same-tag
+forgets' snapshots and buckets, and an older snapshot never gains a durable
+newer forget's placement segment. A pending newer forget is not treated as
+covering the older one until `CompleteForget` clears its pending flag: until
+then its home may stay in the older snapshot, which is conservative and cannot
+drop the older record early. Completion removes the now-durable placements
+from the older snapshots; carrying a pending forget leaves them, carrying a
+durable one removes them, and open applies the rule in both directions. The
+newer record covers the older one's records in that segment, so leaving a
+durable newer home in the older snapshot would let two forget homes hold each
+other live forever.
 
 #### Failed forget records
 
-A forget record is suppressed before it is appended, using the sequence
-number already drawn:
+Suppression is armed, never active before the append. `FailForget(tag, seq)`
+activates it only after `WaitDurable` has answered and its write gate has
+drained in-flight re-appends; a runtime window re-append of that forget record
+is then settled without a copy. Activating it earlier would settle the record
+while `Forget` is still waiting for it, and `WaitDurable` treats a lost record
+as pending while the journal takes writes, so the forget would hang.
 
-- `SuppressForget(tag, seq)` marks the sequence before the append. A runtime
-  window re-append of that forget record is settled without a copy while the
-  mark stands, so a failed `Forget` cannot bind behind its caller's back.
+- `FailForget` activates the suppression, clears the tag's collection and
+  ledger, and leaves the failed sequence suppressed.
 - `NoteForgotten` clears the suppression on success: the record is durable,
   and a later re-append is legitimate.
-- `FailForget` leaves the suppression in place on a durability failure and
-  clears the collection/ledger, so content re-appends resume.
-Open-time recovery is unaffected: a reopened journal rebuilds liveness from
-the records that actually survived, and the caller was told the forget
-failed.
+- `CancelForget` discards collection and the ledger and leaves the suppression
+  alone. An append that failed may still have left bytes, and only a
+  successful `NoteForgotten` clears the mark.
+
+A failed `Forget` is an uncertain outcome, not a retraction. A record that
+survives to a reopen is applied by recovery, which rebuilds its liveness from
+the records actually on disk; the caller **MUST** retry the forget until it
+returns nil. The runtime re-append is suppressed, so the record cannot bind
+behind the caller's back while the journal runs.
 
 #### Test seams
 
@@ -199,12 +226,19 @@ before `NoteForgotten` without sleeps.
 
 ### #7531
 
-- Durability: the ledger collects only while armed, `NoteForgotten` returns
-  only segments below its sequence, `CancelForget` discards it, and a
-  suppressed forget record is settled rather than re-appended.
+- Durability: the ledger collects per tag and only while armed,
+  `NoteForgotten` returns only segments below its sequence, `CancelForget`
+  discards it, `FailForget` touches only its own tag and activates the
+  suppression, and a suppressed forget record is settled rather than
+  re-appended. A one-shot sync failure of the forget record heals by
+  re-append, so `Forget` returns nil; a read-only failure returns an error
+  without hanging.
 - Reclaim: a pending forget is not droppable and is not taken when its
   snapshot empties; `CompleteForget` extends every placement and drops an
-  empty one; `RegisterForget` excludes `rec.Seg`.
+  empty one; `RegisterForget` excludes `rec.Seg`; a durable newer forget's
+  home leaves an older same-tag snapshot, a pending one stays until
+  completion, and `CompleteForget` and `CarryForget` do not re-add it;
+  `CarryForget` skips an unregistered source.
 - Root journal integration: hold retirements, park a content re-append before
   its append, run `Forget` through its snapshot to the durability wait, then
   release the re-append. On the unfixed code the copy is outside the snapshot;
@@ -229,8 +263,10 @@ before `NoteForgotten` without sleeps.
 
 - RFC 1 §3.3: `Unmark` is durable on nil return; `MarkOffloaded` is not.
   §5.1 gains the unmark ordering rule. The `Forget` section, §7.2 liveness,
-  and §8.4 atomicity describe the re-append ledger, the pending liveness hold,
-  and the failed-forget suppression.
+  and §8.4 atomicity describe the per-tag re-append ledger, the pending
+  liveness hold, completion before the drop, failed-forget suppression and its
+  uncertain-outcome retry contract, and the rule that keeps a newer forget's
+  home out of an older same-tag snapshot.
 - RFC 28 §3.2: an unmark whose call returned survives; a crash before return
   can leave the earlier bit standing; reseed still handles device tail loss
   and stale refs. The unmark check row no longer implies an extra `Sync` is
