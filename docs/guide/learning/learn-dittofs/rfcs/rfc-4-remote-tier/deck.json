@@ -7,7 +7,7 @@
     "status": "draft"
   },
   "terms": {
-    "known": ["node", "journal", "engine", "syncer", "gc", "offload", "evict", "carver", "chunk", "chunk-id", "chunk-id-key", "block", "block-name", "put-attempt", "put-intent", "remote-tier", "remote-block-store", "namespace", "unknown-outcome", "probe", "store-health"],
+    "known": ["node", "journal", "engine", "syncer", "gc", "offload", "evict", "carver", "chunk", "chunk-id", "block", "block-name", "put-attempt", "remote-tier", "remote-block-store", "namespace", "unknown-outcome", "probe", "store-health"],
     "new": ["block-codec", "block-header", "transform-chain", "measuring-pass", "capability-check", "settings-recheck", "control-object", "backend-profile"],
     "conflicts": ["block-codec", "block", "chunk", "backend-profile"]
   }

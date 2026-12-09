@@ -1264,13 +1264,13 @@
   "block-codec": {
     "name": "block codec",
     "short": "Il codice che codifica un [[block|blocco]] a partire dai suoi chunk e lo decodifica, verificando ogni chunk con il suo hash prima di restituirlo. Non chiama mai uno store.",
-    "long": "Scrive l'[[block-header|header]] e il corpo di ogni chunk. In lettura annulla ogni trasformazione e verifica l'hash di ogni chunk, e una lettura del blocco intero ricalcola anche il nome del blocco dall'header e dallo scope delle chiavi del namespace. Nessun codice legge i byte di un blocco in un altro modo, quindi la verifica avviene in un solo punto.",
-    "clash": "Non è il [[codec]] degli adapter, che trasforma i byte ricevuti dalla rete nei campi di una richiesta. Sono entrambi pura codifica, ma a livelli diversi."
+    "long": "Scrive l'[[block-header|header]] e il corpo di ogni chunk. In lettura annulla ogni trasformazione e verifica l'hash di ogni chunk, e una lettura del blocco intero ricalcola anche il nome del blocco dall'header e dal [[namespace]] a cui appartiene. Nessun codice legge i byte di un blocco in un altro modo, quindi la verifica avviene in un solo punto.",
+    "clash": "Non è il [[codec]] degli adapter, che trasforma i byte ricevuti dalla rete nei campi di una richiesta. Entrambi trasformano byte in strutture e viceversa, ma a livelli diversi."
   },
   "block-header": {
     "name": "header del blocco",
     "short": "La parte iniziale di un [[block|blocco]], con la versione del formato, il nome del blocco e un indice con l'offset e la lunghezza di ogni chunk, così che un chunk si possa leggere con una sola richiesta con range.",
-    "long": "Contiene un marcatore e una versione del formato, la lunghezza dell'header, il nome del blocco con il suo nonce e il chain ID, l'indice dei chunk e un elenco delle chiavi e delle trasformazioni con cui sono stati codificati i corpi. La sua dimensione ha un limite fissato dalla versione del formato, che viene controllato prima di allocargli qualunque cosa."
+    "long": "Contiene un marcatore e una versione del formato, la lunghezza dell'header, il nome del blocco con il suo nonce e il chain ID, l'indice dei chunk e un censimento delle chiavi e delle trasformazioni con cui sono stati codificati i corpi. La sua dimensione ha un limite fissato dalla versione del formato, che viene controllato prima di allocargli qualunque cosa."
   },
   "transform-chain": {
     "name": "catena di trasformazioni",
@@ -1279,8 +1279,8 @@
   },
   "measuring-pass": {
     "name": "passata di misura",
-    "short": "Una prima passata su un blocco che codifica ogni chunk solo per conoscerne la lunghezza e il checksum, e poi scarta i byte, così l'upload può dichiarare la sua dimensione prima di inviarne il primo byte.",
-    "long": "Serve quando una trasformazione non sa dichiarare in anticipo la lunghezza del suo output, o quando lo store ha bisogno di un checksum prima di cominciare. La codifica è deterministica, quindi la seconda passata, quella che invia i dati, produce gli stessi byte. Le lunghezze e il checksum vengono conservati fra un retry e l'altro del [[syncer]]."
+    "short": "Una prima passata su un blocco che codifica ogni chunk solo per conoscerne la lunghezza, e poi scarta i byte, così l'upload può dichiarare la sua dimensione prima di inviarne il primo byte.",
+    "long": "Serve quando una trasformazione non sa dichiarare in anticipo la lunghezza del suo output, o quando lo store ha bisogno di un checksum prima di cominciare. Un checksum che si può comporre a pezzi, come CRC32C, si calcola durante questa passata. Uno che non si può comporre, come MD5, richiede una passata a parte. La codifica è deterministica, quindi la passata che invia i dati produce gli stessi byte. Le lunghezze e il checksum vengono conservati fra un retry e l'altro del [[syncer]]."
   },
   "capability-check": {
     "name": "verifica delle funzionalità",
@@ -1290,16 +1290,16 @@
   "settings-recheck": {
     "name": "ricontrollo delle impostazioni",
     "short": "Una nuova lettura delle impostazioni del servizio, che si accorge di un'impostazione cambiata dopo l'apertura dello store. Per lo store di un namespace la esegue il [[gc|GC]], con una cadenza propria.",
-    "long": "Un'impostazione cambiata, come il versioning attivato, ferma le cancellazioni del GC e toglie dallo stato in salute la direzione di upload dello store finché un ricontrollo non va a buon fine. Un ricontrollo che semplicemente non è riuscito a leggere le impostazioni non conta come un'impostazione cambiata."
+    "long": "Un'impostazione cambiata, come il versioning attivato, ferma le cancellazioni del GC e fa uscire dallo stato in salute la direzione di upload dello store finché un ricontrollo non va a buon fine. Un ricontrollo che semplicemente non è riuscito a leggere le impostazioni non conta come un'impostazione cambiata."
   },
   "control-object": {
     "name": "oggetto di controllo",
     "short": "Un piccolo oggetto con una funzione fissa che si trova accanto ai blocchi di un [[namespace]], per esempio il claim che indica quale installazione possiede il namespace. Non viene mai elencato come blocco.",
-    "long": "Le funzioni sono fissate nel codice: il claim del namespace, l'oggetto di salute letto dal [[probe]] di download, la prova di riparazione e i record delle chiavi. A ciascuno si arriva tramite la sua funzione, mai tramite un nome, e ciascuno ha un proprio limite di dimensione."
+    "long": "Le funzioni sono fissate nel codice. Fra queste ci sono il claim del namespace, l'oggetto di salute letto dal [[probe]] di download e i record delle chiavi. A ciascuno si arriva tramite la sua funzione, mai tramite un nome, e ciascuno è piccolo, con un limite di dimensione fissato dal profilo di backend."
   },
   "backend-profile": {
     "name": "profilo di backend",
-    "short": "Che cosa deve offrire un tipo di servizio per conservare i blocchi, e come il contratto dello store si applica a quel servizio. Il primo è quello di S3.",
+    "short": "L'elenco di ciò che un tipo di servizio deve offrire per conservare i blocchi, e di come il contratto dello store si applica a quel servizio. Il primo è quello di S3.",
     "long": "Elenca le funzionalità del servizio su cui uno store fa affidamento, come la [[capability-check|verifica delle funzionalità]] dimostra ciascuna di esse, dove si trova ogni oggetto nel bucket e come le risposte del servizio si traducono nell'insieme chiuso di errori.",
     "clash": "Non è uno [[store-profile|store profile]], che indica gli store su cui gira un server di test."
   }
