@@ -16,6 +16,11 @@
 coverage.*
 *.coverprofile
 profile.cov
+# dt's coverage command and the weekly workflow are source, not profiles.
+!cmd/dt/coverage.go
+!.github/workflows/coverage.yml
+!test/harness/coverage/
+!test/harness/coverage/**
 
 # Dependency directories
 vendor/
