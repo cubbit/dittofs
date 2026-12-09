@@ -253,7 +253,8 @@ func (c *Core) Forget(ctx context.Context, tag core.ShareTag) error {
 	// were. Overturned by the durability layer gaining an undo for an
 	// appended-but-unsynced header-only record, which would allow a drop
 	// beside a failed one and a re-issuable forget in the same window.
-	if err := c.dur.WaitDurable(pl.Loc); err != nil {
+	durableLoc, err := c.dur.WaitDurableAt(pl.Loc)
+	if err != nil {
 		// The failure is an uncertain outcome: a one-shot sync failure
 		// leaves the record's bytes in an ended segment with no read-only
 		// fence, and the window may still re-append it. Suppress that
@@ -272,9 +273,10 @@ func (c *Core) Forget(ctx context.Context, tag core.ShareTag) error {
 	// below the forget record's sequence number, and the ledger names every
 	// content re-append that landed while the forget was in flight. Both
 	// join the forget's liveness before the tag drops, so a copy made
-	// outside the barrier cannot outlive the record that ends it.
+	// outside the barrier cannot outlive the record that ends it. The
+	// placement the wait followed is the identity's durable primary.
 	raced := c.dur.NoteForgotten(tag, seq)
-	c.liveness.CompleteForget(forgetRec, raced)
+	c.liveness.CompleteForget(forgetRec, raced, durableLoc)
 	gateArmed = false
 
 	// The epoch moves first, before the index's entries drop: a pass

@@ -324,7 +324,7 @@ func waitAllDurable(locs []segment.Location, wait func(segment.Location) error) 
 func (c *Core) appendUnmarksLocked(s *Share, id core.FileID, pending []pendingUnmark, extents []core.Extent) ([]segment.Location, []pendingUnmark, error) {
 	var locs []segment.Location
 	var clearedNow []pendingUnmark
-	for _, p := range pending {
+	for i, p := range pending {
 		draw, err := c.headroom.Admit(capacity.Unmark)
 		if err != nil {
 			return locs, clearedNow, err
@@ -332,7 +332,9 @@ func (c *Core) appendUnmarksLocked(s *Share, id core.FileID, pending []pendingUn
 		// The failed call cleared this extent in memory, but a later
 		// MarkOffloaded may have set the bit again. Re-clear it so the
 		// retry's memory matches the record it is about to append, whose
-		// version must cover every piece the re-clear changed.
+		// version must cover every piece the re-clear changed. Keep the
+		// raised version in the pending entry: a retry whose append fails
+		// must not fall back to a version that no longer covers the clear.
 		cleared, hd, err := c.index.Unmark(s.Tag, id, []core.Extent{p.extent})
 		if err != nil {
 			c.headroom.Refund(draw)
@@ -343,6 +345,7 @@ func (c *Core) appendUnmarksLocked(s *Share, id core.FileID, pending []pendingUn
 		if len(cleared) > 0 && cleared[0].Count > 0 && cleared[0].Newest.Compare(v) > 0 {
 			v = cleared[0].Newest
 		}
+		pending[i].version = v
 		loc, err := c.appendHeader(s.Tag, id, format.KindUnmark, p.extent, v, draw)
 		if err != nil {
 			return locs, clearedNow, err

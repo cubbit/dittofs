@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 )
 
@@ -290,7 +291,16 @@ func (d *Durability) complete(st *stream) {
 
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	st.removeLocked(func(e *entry) bool { return e.done }, func(e entry) { st.forgetMovedLocked(e.w.Loc) })
+	st.removeLocked(func(e *entry) bool { return e.done }, func(e entry) {
+		if e.w.Kind == format.KindForget {
+			// A forget's final place is what its completion confirms as
+			// the identity's durable primary, and the wait may be asked
+			// after this entry is gone. Keep the move chain; forget
+			// records are few, so the entries stay bounded by them.
+			return
+		}
+		st.forgetMovedLocked(e.w.Loc)
+	})
 	// A Sync waits for its records to be completed, not only covered.
 	d.notifyAll()
 	// A held record leaves its hold on the pass after its new place completes,

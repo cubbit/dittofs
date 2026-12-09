@@ -962,3 +962,18 @@ implementation, all fixed on this branch:
   retires.
 - An append error after the sequence draw arms `FailForget`, because the
   stream may have tracked the record before returning the error.
+
+## Second adversarial pass
+
+The next adversarial pass found two more defects, also fixed on this branch:
+
+- Excluding every same-identity home from every placement let the last
+  durable forget copy retire while another home held durable content and an
+  unsynced forget copy. The rule is now one confirmed primary: the durable
+  placement a wait followed holds every unconfirmed same-identity home, and
+  every other placement holds none. `WaitDurableAt` returns the place the
+  wait followed, `CompleteForget` confirms it, and repack confirms a carried
+  copy after its wait. A new primary is promoted when one leaves.
+- A retry that re-cleared a newer marked piece raised its record version but
+  did not persist it, so a later retry could write at the old version. The
+  pending entry now keeps the raised version before the fallible append.

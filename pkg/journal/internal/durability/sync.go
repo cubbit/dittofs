@@ -1477,6 +1477,10 @@ type target struct {
 	file core.FileID
 	loc  segment.Location
 	seq  core.Seq
+	// final is the place loc last resolved to in a wait's check, so a
+	// caller that must name the durable placement can read it after the
+	// wait even when the stream has forgotten the move.
+	final segment.Location
 }
 
 // cand is the mark's material for one named file: the newest target taken at
@@ -1808,6 +1812,14 @@ func (d *Durability) marksOf(ws []work) []core.SyncMark {
 // file. A record with no sync running for it gets one, as a Sync would. The
 // caller holds no file's append domain, as for Sync.
 func (d *Durability) WaitDurable(at segment.Location) error {
+	_, err := d.WaitDurableAt(at)
+	return err
+}
+
+// WaitDurableAt is WaitDurable with the place the record ended at: a failed
+// window's re-appends move it, and the caller that must name the durable
+// placement — a forget confirming its primary — needs the last one.
+func (d *Durability) WaitDurableAt(at segment.Location) (segment.Location, error) {
 	var ws []work
 	for _, st := range d.snapshot() {
 		st.mu.Lock()
@@ -1817,7 +1829,21 @@ func (d *Durability) WaitDurable(at segment.Location) error {
 			ws = append(ws, work{st: st, targets: []target{{loc: at}}})
 		}
 	}
-	return d.await(context.Background(), ws, false)
+	err := d.await(context.Background(), ws, false)
+	final := at
+	for _, st := range d.snapshot() {
+		st.mu.Lock()
+		if now := st.followLocked(at); now != at {
+			final = now
+		}
+		st.mu.Unlock()
+	}
+	for _, w := range ws {
+		if len(w.targets) > 0 && w.targets[0].final != (segment.Location{}) {
+			final = w.targets[0].final
+		}
+	}
+	return final, err
 }
 
 // WaitCopy waits for one repack copy's place to become durable, as WaitDurable
@@ -2208,9 +2234,11 @@ func (st *stream) check(ids []core.FileID, targets []target, cs []cand, failFast
 			failing = true
 		}
 	}
-	for _, t := range targets {
+	for i := range targets {
+		t := &targets[i]
 		// A record re-appended since the call began is found where it is now.
 		loc := st.followLocked(t.loc)
+		t.final = loc
 		if failLost && loc != t.loc {
 			// A copy wait reads the move as the failure it is: a record moves
 			// only out of a failed window, resolved by its re-append, and the

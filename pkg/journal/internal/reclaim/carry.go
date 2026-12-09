@@ -615,6 +615,6 @@ func (t *Tracker) carryForgetLocked(src, cp Rec) (crossed []core.SegmentID, rel 
 	for s := range srcSnap {
 		segs = append(segs, s)
 	}
-	crossed, rel, retest = t.registerForgetLocked(cp, segs, pending)
+	crossed, rel, retest = t.registerForgetLocked(cp, segs, pending, false)
 	return crossed, rel, retest, true
 }

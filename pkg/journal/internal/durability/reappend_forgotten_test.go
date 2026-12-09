@@ -361,4 +361,11 @@ func TestAReappendedForgetRegistersItsNewHome(t *testing.T) {
 	if newLoc == (segment.Location{}) || newLoc == p.Loc {
 		t.Fatalf("the callback's new place = %+v, want the re-appended home", newLoc)
 	}
+	at, err := fr.d.WaitDurableAt(p.Loc)
+	if err != nil {
+		t.Fatalf("WaitDurableAt: %v", err)
+	}
+	if at != newLoc {
+		t.Fatalf("WaitDurableAt followed the record to %+v, want the re-appended home %+v", at, newLoc)
+	}
 }

@@ -258,6 +258,13 @@ type Tracker struct {
 	// record cannot be relied on to cover what an older forget covers until
 	// then. Guarded by rm, like forgets.
 	forgetPending map[Rec]bool
+	// forgetConfirmed marks a placement whose own bytes are known durable.
+	// A successful Forget confirms the one placement its wait followed;
+	// repack confirms a carried copy after its wait. Only a confirmed
+	// placement may stand as the primary that holds the identity's
+	// unconfirmed homes, so an unsynced copy can never be the last one
+	// left. Guarded by rm, like forgets.
+	forgetConfirmed map[Rec]bool
 	// forgetSegs is forgets indexed by snapshot segment: for each segment,
 	// the live forget records whose snapshot names it, so a retirement
 	// walks its own bucket instead of the whole registry. RegisterForget
@@ -1288,7 +1295,7 @@ func (t *Tracker) RegisterForgetPending(rec Rec, segs []core.SegmentID) {
 // until its completion makes it durable.
 func (t *Tracker) registerForget(rec Rec, segs []core.SegmentID, pending bool) {
 	t.rm.Lock()
-	crossed, rel, retest := t.registerForgetLocked(rec, segs, pending)
+	crossed, rel, retest := t.registerForgetLocked(rec, segs, pending, !pending)
 	next, reappend := t.takePendingReappendLocked(rec.Loc)
 	t.rm.Unlock()
 	t.fireCrossed(crossed)
@@ -1306,7 +1313,7 @@ func (t *Tracker) registerForget(rec Rec, segs []core.SegmentID, pending bool) {
 // registerForgetLocked is registerForget's registry half. It returns the
 // crossings to fire, the releases to run, and whether the now-empty completed
 // snapshot needs a re-test, all once the caller has dropped rm.
-func (t *Tracker) registerForgetLocked(rec Rec, segs []core.SegmentID, pending bool) (crossed []core.SegmentID, rel []spentRec, retest bool) {
+func (t *Tracker) registerForgetLocked(rec Rec, segs []core.SegmentID, pending, confirmed bool) (crossed []core.SegmentID, rel []spentRec, retest bool) {
 	crossed = t.addLocked(rec)
 	if t.forgets == nil {
 		t.forgets = make(map[Rec]map[core.SegmentID]struct{})
@@ -1318,16 +1325,6 @@ func (t *Tracker) registerForgetLocked(rec Rec, segs []core.SegmentID, pending b
 			snap[s] = struct{}{}
 		}
 	}
-	// No placement of one forget identity holds another: the record
-	// retires with whichever home goes first, and a survivor covers the
-	// same records. This also makes open-time registration order
-	// independent, since the first copy cannot know the homes of the
-	// copies registered after it.
-	same := t.sameForgetSegsLocked(rec.Tag, rec.Seq)
-	same[rec.Seg] = struct{}{}
-	for s := range same {
-		delete(snap, s)
-	}
 	if pending {
 		if t.forgetPending == nil {
 			t.forgetPending = make(map[Rec]bool)
@@ -1336,19 +1333,103 @@ func (t *Tracker) registerForgetLocked(rec Rec, segs []core.SegmentID, pending b
 	} else {
 		delete(t.forgetPending, rec)
 	}
-	if len(snap) == 0 && !pending {
-		delete(t.forgets, rec)
-		rel = t.removeFromOlderForgetsLocked(rec.Tag, rec.Seq, rec.Seg)
-		rel = append(rel, t.removeSameForgetFromOthersLocked(rec)...)
-		return crossed, rel, true
+	if confirmed {
+		if t.forgetConfirmed == nil {
+			t.forgetConfirmed = make(map[Rec]bool)
+		}
+		t.forgetConfirmed[rec] = true
+	} else {
+		delete(t.forgetConfirmed, rec)
 	}
 	t.forgets[rec] = snap
 	t.indexForgetSnapshotLocked(rec, snap)
-	rel = append(rel, t.removeSameForgetFromOthersLocked(rec)...)
+	t.refreshSameForgetSnapshotsLocked(rec.Tag, rec.Seq)
+	if !pending && len(t.forgets[rec]) == 0 {
+		delete(t.forgets, rec)
+		rel = t.removeFromOlderForgetsLocked(rec.Tag, rec.Seq, rec.Seg)
+		return crossed, rel, true
+	}
 	if !pending {
 		rel = append(rel, t.removeFromOlderForgetsLocked(rec.Tag, rec.Seq, rec.Seg)...)
 	}
 	return crossed, rel, false
+}
+
+// refreshSameForgetSnapshotsLocked applies the one-primary rule for a forget
+// identity's placements: the confirmed placement with the lowest location
+// holds every unconfirmed placement's home, and every other placement holds
+// no same-identity home. One durable copy therefore keeps an unsynced copy's
+// home alive until it retires, while no two placements hold each other. The
+// caller holds rm.
+func (t *Tracker) refreshSameForgetSnapshotsLocked(tag core.ShareTag, seq core.Seq) {
+	same := t.sameForgetSegsLocked(tag, seq)
+	unconfirmed := make(map[core.SegmentID]struct{})
+	var primary Rec
+	havePrimary := false
+	for rec := range t.forgets {
+		if rec.Tag != tag || rec.Seq != seq {
+			continue
+		}
+		if t.forgetConfirmed[rec] {
+			if !havePrimary || forgetLess(rec, primary) {
+				primary, havePrimary = rec, true
+			}
+		} else {
+			unconfirmed[rec.Seg] = struct{}{}
+		}
+	}
+	for rec := range t.forgetPending {
+		if rec.Tag == tag && rec.Seq == seq {
+			unconfirmed[rec.Seg] = struct{}{}
+		}
+	}
+	for rec, snap := range t.forgets {
+		if rec.Tag != tag || rec.Seq != seq {
+			continue
+		}
+		for s := range same {
+			if _, ok := snap[s]; ok {
+				delete(snap, s)
+				t.unindexForgetSegmentLocked(rec, s)
+			}
+		}
+		if !havePrimary || rec != primary {
+			continue
+		}
+		for s := range unconfirmed {
+			if s == rec.Seg {
+				continue
+			}
+			if _, ok := snap[s]; ok {
+				continue
+			}
+			snap[s] = struct{}{}
+			t.indexForgetSegmentLocked(rec, s)
+		}
+	}
+}
+
+// forgetLess orders placements for the primary choice: the lowest location,
+// then the segment, so the choice is stable across map iterations.
+func forgetLess(a, b Rec) bool {
+	if a.Loc.Segment != b.Loc.Segment {
+		return a.Loc.Segment < b.Loc.Segment
+	}
+	if a.Loc.Off != b.Loc.Off {
+		return a.Loc.Off < b.Loc.Off
+	}
+	return a.Seg < b.Seg
+}
+
+// hasConfirmedForgetLocked reports whether any placement of the identity is
+// known durable. The caller holds rm.
+func (t *Tracker) hasConfirmedForgetLocked(tag core.ShareTag, seq core.Seq) bool {
+	for rec := range t.forgets {
+		if rec.Tag == tag && rec.Seq == seq && t.forgetConfirmed[rec] {
+			return true
+		}
+	}
+	return false
 }
 
 // keepForgetSegmentLocked reports whether s belongs in rec's snapshot: never
@@ -1444,12 +1525,13 @@ func (t *Tracker) AbandonForget(rec Rec) {
 }
 
 // CompleteForget resolves the pending placements of the forget record named
-// by rec's tag and sequence: every placement's snapshot gains the segments
-// the re-append ledger collected, the pending hold clears, and the now
-// durable placements leave older same-tag snapshots, and no placement of
-// the same identity holds another's home. A placement left with an empty
-// snapshot is released. The caller holds no tracker lock.
-func (t *Tracker) CompleteForget(rec Rec, segs []core.SegmentID) {
+// by rec's tag and sequence. durableLoc is the place the caller's durability
+// wait followed, and becomes the identity's confirmed primary; the pending
+// holds clear, every placement's snapshot gains the segments the re-append
+// ledger collected, and the now durable placements leave older same-tag
+// snapshots. The primary holds the unconfirmed homes, and a placement left
+// with an empty snapshot is released. The caller holds no tracker lock.
+func (t *Tracker) CompleteForget(rec Rec, segs []core.SegmentID, durableLoc segment.Location) {
 	t.rm.Lock()
 	// A pending-only placement has no snapshot entry, but its completion
 	// still has to clear the hold and release its home from older forgets.
@@ -1461,36 +1543,40 @@ func (t *Tracker) CompleteForget(rec Rec, segs []core.SegmentID) {
 		placements = append(placements, pending)
 		delete(t.forgetPending, pending)
 	}
-	newer := t.durableNewerSegsLocked(rec.Tag, rec.Seq)
-	add := make(map[core.SegmentID]struct{}, len(segs))
-	for _, s := range segs {
-		add[s] = struct{}{}
-	}
-	// No placement of one forget identity holds another, so every home
-	// of this record leaves every placement's snapshot before the ledger
-	// segments are added.
-	same := t.sameForgetSegsLocked(rec.Tag, rec.Seq)
-	same[rec.Seg] = struct{}{}
-	for _, p := range placements {
-		same[p.Seg] = struct{}{}
-	}
-	var rel []spentRec
 	for existing := range t.forgets {
 		if existing.Tag != rec.Tag || existing.Seq != rec.Seq {
 			continue
 		}
 		placements = append(placements, existing)
 		delete(t.forgetPending, existing)
+	}
+	if !t.confirmForgetAtLocked(rec.Tag, rec.Seq, durableLoc) && !t.hasConfirmedForgetLocked(rec.Tag, rec.Seq) {
+		// No placement is known durable, so none can be named the
+		// primary. Keep every placement pending rather than let the
+		// record drop with no durable copy behind it.
+		for _, p := range placements {
+			t.forgetPending[p] = true
+		}
+		t.rm.Unlock()
+		return
+	}
+	t.refreshSameForgetSnapshotsLocked(rec.Tag, rec.Seq)
+	newer := t.durableNewerSegsLocked(rec.Tag, rec.Seq)
+	add := make(map[core.SegmentID]struct{}, len(segs))
+	for _, s := range segs {
+		add[s] = struct{}{}
+	}
+	same := t.sameForgetSegsLocked(rec.Tag, rec.Seq)
+	var rel []spentRec
+	var empty []Rec
+	for existing := range t.forgets {
+		if existing.Tag != rec.Tag || existing.Seq != rec.Seq {
+			continue
+		}
 		snap := t.forgets[existing]
 		if snap == nil {
 			snap = make(map[core.SegmentID]struct{})
 			t.forgets[existing] = snap
-		}
-		for s := range same {
-			if _, ok := snap[s]; ok {
-				delete(snap, s)
-				t.unindexForgetSegmentLocked(existing, s)
-			}
 		}
 		for s := range add {
 			if _, ok := same[s]; ok {
@@ -1506,9 +1592,12 @@ func (t *Tracker) CompleteForget(rec Rec, segs []core.SegmentID) {
 			t.indexForgetSegmentLocked(existing, s)
 		}
 		if len(snap) == 0 {
-			delete(t.forgets, existing)
-			rel = t.takeDroppableLocked(existing, t.recs[existing.File][existing], rel)
+			empty = append(empty, existing)
 		}
+	}
+	for _, existing := range empty {
+		delete(t.forgets, existing)
+		rel = t.takeDroppableLocked(existing, t.recs[existing.File][existing], rel)
 	}
 	for _, placement := range placements {
 		rel = append(rel, t.removeFromOlderForgetsLocked(rec.Tag, rec.Seq, placement.Seg)...)
@@ -1517,6 +1606,38 @@ func (t *Tracker) CompleteForget(rec Rec, segs []core.SegmentID) {
 	for _, s := range rel {
 		t.releaseCount(s.rec, s.delta)
 	}
+}
+
+// confirmForgetAtLocked marks the placement at loc as the identity's durable
+// primary candidate and reports whether one was found. The caller holds rm.
+func (t *Tracker) confirmForgetAtLocked(tag core.ShareTag, seq core.Seq, loc segment.Location) bool {
+	for rec := range t.forgets {
+		if rec.Tag != tag || rec.Seq != seq {
+			continue
+		}
+		if rec.Loc == loc || (rec.Loc.Segment == loc.Segment && rec.Loc.Off == loc.Off) {
+			if t.forgetConfirmed == nil {
+				t.forgetConfirmed = make(map[Rec]bool)
+			}
+			t.forgetConfirmed[rec] = true
+			return true
+		}
+	}
+	return false
+}
+
+// ConfirmForgetAt marks the placement of tag and seq at loc as durable, so
+// the identity's primary rule can hold the remaining unconfirmed homes. It
+// is the repack's signal that a carried forget copy's wait completed. The
+// caller holds no tracker lock.
+func (t *Tracker) ConfirmForgetAt(tag core.ShareTag, seq core.Seq, loc segment.Location) {
+	t.rm.Lock()
+	if !t.confirmForgetAtLocked(tag, seq, loc) {
+		t.rm.Unlock()
+		return
+	}
+	t.refreshSameForgetSnapshotsLocked(tag, seq)
+	t.rm.Unlock()
 }
 
 // forgetPendingOf reports whether rec's forget is still pending.
@@ -1572,37 +1693,6 @@ func (t *Tracker) sameForgetSegsLocked(tag core.ShareTag, seq core.Seq) map[core
 	return out
 }
 
-// removeSameForgetFromOthersLocked removes rec's home from every other
-// placement of the same forget identity, so two copies of one record cannot
-// hold each other live. A placement left with an empty snapshot stays when
-// pending and is taken when durable. The caller holds rm.
-func (t *Tracker) removeSameForgetFromOthersLocked(rec Rec) []spentRec {
-	var rel []spentRec
-	for other, snap := range t.forgets {
-		if other == rec || other.Tag != rec.Tag || other.Seq != rec.Seq {
-			continue
-		}
-		if _, ok := snap[rec.Seg]; !ok {
-			continue
-		}
-		delete(snap, rec.Seg)
-		t.unindexForgetSegmentLocked(other, rec.Seg)
-		if len(snap) != 0 || t.forgetPending[other] {
-			continue
-		}
-		delete(t.forgets, other)
-		for {
-			delta, taken := t.take(other)
-			if !taken {
-				break
-			}
-			t.forgetTaken(other)
-			rel = append(rel, spentRec{rec: other, delta: delta})
-		}
-	}
-	return rel
-}
-
 // removeFromOlderForgetsLocked removes seg, the home of a now-durable newer
 // forget, from every older same-tag snapshot. A pending older forget stays
 // registered with an empty snapshot; a closed one it empties is taken and
@@ -1647,9 +1737,11 @@ func (t *Tracker) forgetTaken(rec Rec) {
 	snap := t.forgets[rec]
 	delete(t.forgets, rec)
 	delete(t.forgetPending, rec)
+	delete(t.forgetConfirmed, rec)
 	for s := range snap {
 		t.unindexForgetSegmentLocked(rec, s)
 	}
+	t.refreshSameForgetSnapshotsLocked(rec.Tag, rec.Seq)
 }
 
 // RegisterAtOpen is the registration the rebuild at an open hands its

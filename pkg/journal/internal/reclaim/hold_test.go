@@ -900,7 +900,7 @@ func TestRegisterForgetPending_NotDroppableWhenSnapshotEmpties(t *testing.T) {
 	if tr.Droppable(forget) || !tr.ForgetLive(forget.Tag) {
 		t.Fatal("a pending forget whose snapshot emptied is not held live, want it held")
 	}
-	tr.CompleteForget(forget, nil)
+	tr.CompleteForget(forget, nil, forget.Loc)
 	if !tr.Droppable(forget) || tr.ForgetLive(forget.Tag) {
 		t.Fatal("a completed forget with an empty snapshot is still held, want it released")
 	}
@@ -932,7 +932,7 @@ func TestCompleteForget_ExtendsEveryPlacement(t *testing.T) {
 	b.Seg = homeB
 	tr.RegisterForgetPending(a, []core.SegmentID{oldSeg})
 	tr.RegisterForgetPending(b, []core.SegmentID{oldSeg})
-	tr.CompleteForget(a, []core.SegmentID{newSeg})
+	tr.CompleteForget(a, []core.SegmentID{newSeg}, a.Loc)
 	for _, rec := range []Rec{a, b} {
 		if tr.forgetPendingOf(rec) {
 			t.Errorf("placement %+v is still pending after CompleteForget", rec)
@@ -959,7 +959,7 @@ func TestDurableNewerForgetHomeLeavesOlderSnapshot(t *testing.T) {
 	} else if !slices.Contains(snap, other) {
 		t.Fatalf("the older snapshot %v lost its other segment %d", snap, other)
 	}
-	tr.CompleteForget(older, []core.SegmentID{newerHome})
+	tr.CompleteForget(older, []core.SegmentID{newerHome}, older.Loc)
 	if snap := tr.forgetSnapshotOf(older); slices.Contains(snap, newerHome) {
 		t.Fatalf("CompleteForget re-added the durable newer forget's home to the older snapshot %v", snap)
 	}
@@ -978,7 +978,7 @@ func TestPendingNewerForgetHomeLeavesOlderSnapshotAtCompletion(t *testing.T) {
 	if snap := tr.forgetSnapshotOf(older); !slices.Contains(snap, newerHome) {
 		t.Fatalf("the older snapshot %v dropped a pending newer forget's home %d, want it held until completion", snap, newerHome)
 	}
-	tr.CompleteForget(newer, nil)
+	tr.CompleteForget(newer, nil, newer.Loc)
 	if snap := tr.forgetSnapshotOf(older); slices.Contains(snap, newerHome) {
 		t.Fatalf("the older snapshot %v still names the completed newer forget's home %d, want it removed", snap, newerHome)
 	} else if !slices.Contains(snap, other) {
@@ -1067,7 +1067,7 @@ func TestRegisterReappendClonesPendingForget(t *testing.T) {
 	if snap := tr.forgetSnapshotOf(cp); !slices.Contains(snap, other) {
 		t.Fatalf("the re-appended forget snapshot = %v, want it cloned from the source", snap)
 	}
-	tr.CompleteForget(rec, nil)
+	tr.CompleteForget(rec, nil, rec.Loc)
 	if tr.forgetPendingOf(cp) {
 		t.Fatal("CompleteForget left the re-appended copy pending")
 	}
@@ -1156,12 +1156,21 @@ func TestCompleteForgetSameIdentityHomesDoNotHoldEachOther(t *testing.T) {
 	b.Seg, b.Loc = homeB, segment.Location{Segment: homeB, Off: 200, Len: 20}
 	tr.RegisterForgetPending(a, []core.SegmentID{other})
 	tr.RegisterForgetPending(b, []core.SegmentID{other})
-	tr.CompleteForget(a, []core.SegmentID{homeA, homeB})
-	if snap := tr.forgetSnapshotOf(a); slices.Contains(snap, homeB) {
-		t.Fatalf("placement A's snapshot %v names placement B's home %d", snap, homeB)
+	tr.CompleteForget(a, []core.SegmentID{homeA, homeB}, a.Loc)
+	// A is the durable primary, so it holds the unconfirmed copy's home;
+	// B, unconfirmed, holds no same-identity home.
+	if snap := tr.forgetSnapshotOf(a); !slices.Contains(snap, homeB) {
+		t.Fatalf("the primary's snapshot %v does not hold the unconfirmed home %d", snap, homeB)
 	}
 	if snap := tr.forgetSnapshotOf(b); slices.Contains(snap, homeA) {
-		t.Fatalf("placement B's snapshot %v names placement A's home %d", snap, homeA)
+		t.Fatalf("the unconfirmed placement's snapshot %v names the primary's home %d", snap, homeA)
+	}
+	tr.ConfirmForgetAt(1, 70, b.Loc)
+	if snap := tr.forgetSnapshotOf(a); slices.Contains(snap, homeB) {
+		t.Fatalf("placement A's snapshot %v names confirmed placement B's home %d", snap, homeB)
+	}
+	if snap := tr.forgetSnapshotOf(b); slices.Contains(snap, homeA) {
+		t.Fatalf("placement B's snapshot %v names confirmed placement A's home %d", snap, homeA)
 	}
 	tr.SegmentRetired(other, nil)
 	if tr.ForgetLive(1) {
@@ -1188,5 +1197,36 @@ func TestSameForgetHomesAreExcludedInEitherRegistrationOrder(t *testing.T) {
 	}
 	if snap := tr.forgetSnapshotOf(b); slices.Contains(snap, homeA) {
 		t.Fatalf("the second placement's snapshot %v names the first's home %d", snap, homeA)
+	}
+}
+
+func TestCompleteForgetPrimaryHoldsTheUnconfirmedHome(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	primaryHome, copyHome, content := f.takeIn(t), f.takeIn(t), f.takeIn(t)
+	a := forgetAt(72)
+	a.Tag, a.Seg = 1, primaryHome
+	a.Loc = segment.Location{Segment: primaryHome, Off: 100, Len: 20}
+	b := a
+	b.Seg, b.Loc = copyHome, segment.Location{Segment: copyHome, Off: 200, Len: 20}
+	tr.RegisterForgetPending(a, []core.SegmentID{content})
+	tr.RegisterForgetPending(b, nil)
+	// The ledger names the copy's home because a content re-append landed
+	// there. The confirmed primary must hold that home even though it is a
+	// same-identity placement, while the unconfirmed copy holds nothing.
+	tr.CompleteForget(a, []core.SegmentID{copyHome}, a.Loc)
+	if _, ok := tr.forgets[b]; ok {
+		t.Fatal("the unconfirmed copy with an empty snapshot was not released")
+	}
+	if snap := tr.forgetSnapshotOf(a); !slices.Contains(snap, copyHome) {
+		t.Fatalf("the primary's snapshot %v does not hold the unconfirmed home %d", snap, copyHome)
+	}
+	if snap := tr.forgetSnapshotOf(a); slices.Contains(snap, primaryHome) {
+		t.Fatalf("the primary's snapshot %v holds its own home %d", snap, primaryHome)
+	}
+	// Once the copy's home retires, the primary no longer needs it.
+	tr.SegmentRetired(copyHome, nil)
+	if snap := tr.forgetSnapshotOf(a); slices.Contains(snap, copyHome) {
+		t.Fatalf("the primary's snapshot %v still names the retired copy home %d", snap, copyHome)
 	}
 }

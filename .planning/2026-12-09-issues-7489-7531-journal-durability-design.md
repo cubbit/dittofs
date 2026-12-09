@@ -33,7 +33,9 @@ unfixed code and RFC text that states the resulting contract.
   while a pending newer one stays until completion, so two forget homes cannot
   hold each other live.
 - A forget record does not hold its own home segment live, and two
-  placements of one forget identity do not hold each other's homes live.
+  placements of one forget identity do not hold each other's homes live:
+  one confirmed primary holds the unconfirmed homes, and every other
+  placement holds none of them.
 - RFC 1, RFC 28 and RFC 8 state the same contracts as the code.
 
 ## Non-goals
@@ -158,19 +160,26 @@ snapshot is empty or being extended. After `NoteForgotten`, `Forget` calls
 and `Set.ForgetTag`.
 
 `CompleteForget` applies to every live placement of the same forget identity
-(tag and sequence), because repack may have carried the record. It adds the
-ledger segments, clears the pending flag, and drops a placement whose
-snapshot is empty. `SegmentRetired` leaves a pending forget registered when
-its snapshot empties; `forgetTaken` clears the pending flag.
+(tag and sequence), because repack may have carried the record. It confirms
+the placement the durable wait followed, clears the pending flags, applies
+the primary rule, adds the ledger segments, and drops a placement whose
+snapshot is empty. A placement whose snapshot empties while it is
+unconfirmed is safe to drop because the confirmed primary holds its home.
+`SegmentRetired` leaves a pending forget registered when its snapshot
+empties; `forgetTaken` clears the pending flag.
 
-`RegisterForgetPending` and `CompleteForget` exclude every placement of the
-same forget identity (tag and sequence) from each placement's snapshot, not
-just the placement's own segment. A forget record retires with whichever home
-goes first, and a survivor covers the same records, so one copy need not
-outlive another; including another placement's home would let two copies hold
-each other live forever. The exclusion is applied when each placement
-registers and again at completion, so it is independent of registration order
-and of the order in which a ledger segment is learned.
+Placements of one forget identity (tag and sequence) never hold each other
+live. Exactly one confirmed placement — the durable primary, the one a
+successful wait followed — holds every unconfirmed placement's home in its
+snapshot, and every other placement excludes all same-identity homes. A
+placement is confirmed when `WaitDurableAt` followed it or when repack's wait
+for a carried copy completed. The primary is the confirmed placement with the
+lowest location, so the choice is stable and a new primary is promoted when
+one leaves. This keeps one durable copy alive until every unsynced copy's
+home has retired, while no two placements hold each other. The rule is
+applied at registration, carry, completion, confirmation and open, so it is
+independent of registration order and of the order in which a ledger segment
+is learned.
 
 A failed window's re-appended header-only record is registered at its new
 home. The durability layer reports the old and new places to the tracker,
