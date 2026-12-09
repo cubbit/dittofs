@@ -92,6 +92,47 @@ type JoinDomainParams struct {
 	Version uint64 `json:"version,omitempty"`
 }
 
+// LeaveDomain is the body of POST /installation:leave-domain: the leave's
+// spec, and an online leave's administrator credential, held in memory as an
+// online join's is and kept by no record; an offline leave takes none.
+type LeaveDomain struct {
+	Spec       LeaveDomainParams `json:"spec"`
+	Credential JoinCredential    `json:"credential,omitzero"`
+}
+
+// LeaveDomainParams is a domain leave as a request states it and as its
+// operation records it: its mode, online asking a domain controller to
+// disable the computer account, or to delete it when Delete is set, and
+// offline asking none. It holds no credential.
+type LeaveDomainParams struct {
+	Mode   JoinMode `json:"mode"`
+	Delete bool     `json:"delete,omitempty"`
+}
+
+// LeaveOutcome is what a leave did to the computer account.
+type LeaveOutcome string
+
+// The leave outcomes: the account disabled or deleted by the leave, or left
+// as it was: an offline leave's, an account already disabled, or one already
+// gone.
+const (
+	LeaveDisabled  LeaveOutcome = "disabled"
+	LeaveDeleted   LeaveOutcome = "deleted"
+	LeaveUnchanged LeaveOutcome = "unchanged"
+)
+
+// LeaveDomainResult is a completed leave's result: the computer account's
+// name with its $, the controller asked, empty for an offline leave, what was
+// done to the account, the service names that stopped accepting tickets, and
+// the names of the shares whose min_proof is ticket.
+type LeaveDomainResult struct {
+	Account string       `json:"account"`
+	DC      string       `json:"dc,omitempty"`
+	Outcome LeaveOutcome `json:"outcome"`
+	Names   []string     `json:"names,omitempty"`
+	Shares  []string     `json:"shares,omitempty"`
+}
+
 // ResolvePrincipalParams is the body of POST
 // /installation:resolve-principal, and its operation's parameters: a
 // directory principal by name or by SID in its string form, exactly one of

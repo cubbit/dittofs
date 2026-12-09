@@ -274,8 +274,11 @@ func (fx *rotFixture) reconcile(t *testing.T) {
 }
 
 func (fx *rotFixture) phase(op *entity.Operation) string {
-	if op.Kind == string(apiv1.OpJoinDomain) {
+	switch op.Kind {
+	case string(apiv1.OpJoinDomain):
 		return fx.s.JoinProgress(context.Background(), *op).Phase
+	case string(apiv1.OpLeaveDomain):
+		return fx.s.LeaveProgress(context.Background(), *op).Phase
 	}
 	return fx.s.RotateProgress(context.Background(), *op).Phase
 }
@@ -293,13 +296,16 @@ func (fx *rotFixture) turn(t *testing.T, op *entity.Operation) (done bool, faile
 		fx.reconcile(t)
 	}
 	run := fx.s.RotateStep
-	if op.Kind == string(apiv1.OpJoinDomain) {
+	switch op.Kind {
+	case string(apiv1.OpJoinDomain):
 		run = fx.s.JoinStep
+	case string(apiv1.OpLeaveDomain):
+		run = fx.s.LeaveStep
 	}
 	res, err := step.Run(context.Background(), run, *op)
 	if _, fails := step.Failure(err); fails {
 		op.State = entity.OpFailed
-		if op.Kind != string(apiv1.OpJoinDomain) {
+		if op.Kind == string(apiv1.OpRotateMachinePassword) {
 			if err := fx.cp.Write(context.Background(), entity.WriteMeta{}, fx.s.RotateFailed); err != nil {
 				t.Fatalf("the rotation's failed write: %v", err)
 			}

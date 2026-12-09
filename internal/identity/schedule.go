@@ -91,7 +91,7 @@ func (s *Server) schedule(ctx context.Context, done chan struct{}) {
 }
 
 // scheduleRotation creates a rotate-machine-password operation, started by
-// the schedule, when the installation is joined, no join or rotation runs on
+// the schedule, when the installation is joined, no join, leave or rotation runs on
 // it, and either the last rotation failed rotationRetry ago or, when it did
 // not fail, it was confirmed rotationPeriod ago. The operation and its audit
 // record are one write, and a check that finds none due writes nothing.
@@ -138,10 +138,12 @@ func (s *Server) scheduleRotation(ctx context.Context) error {
 			return errNotDue
 		}
 		op.Target = entity.ResourceRef{Kind: entity.ResourceInstallation, ID: in.ID[:]}
-		if _, ok, err := tx.RunningOperation(string(apiv1.OpJoinDomain), op.Target); err != nil {
-			return err
-		} else if ok {
-			return errNotDue
+		for _, k := range []apiv1.OpKind{apiv1.OpJoinDomain, apiv1.OpLeaveDomain} {
+			if _, ok, err := tx.RunningOperation(string(k), op.Target); err != nil {
+				return err
+			} else if ok {
+				return errNotDue
+			}
 		}
 		rec.Target = op.Target
 		// A rotation already running holds the running index, so PutOperation

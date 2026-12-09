@@ -181,6 +181,25 @@ func (s *Server) resolve(ctx context.Context, span trace.Span, st *State, id ide
 			return nil, &refusal{reasonNTLMOff, fmt.Errorf("%w: NTLM is off", vfserr.ErrAccess)}
 		}
 	}
+	// A Secret identity carrying SIDs came from a pass-through reply, the
+	// only sign-in that gives one SIDs, so once the installation is not
+	// joined a session passed through before the leave is refused at its
+	// next call. Local NTLM and a delete-on-close mark carry none.
+	//
+	// decision: the refusal is uncounted, answered as a bare ErrAccess
+	// rather than a refusal under a reason, because RFC 18 §9's reasons for
+	// identity_resolution_refusals_total are a closed list that names none
+	// for it; a label of our own would be a series the RFC does not define.
+	// Overturned when the RFC names a reason for it, which then becomes a
+	// refusal here.
+	if id.Proof == identity.ProofSecret && len(id.Evidence.SIDs) > 0 {
+		if st == nil {
+			return nil, fmt.Errorf("%w: no State applied", vfserr.ErrUnavailable)
+		}
+		if !st.Join.Joined {
+			return nil, fmt.Errorf("%w: a pass-through session ends when the installation leaves the domain", vfserr.ErrAccess)
+		}
+	}
 	pr := s.deps.Store.Principals()
 	proven := id.Proof >= identity.ProofSecret
 	claimed := id.Proof == identity.ProofClaimed

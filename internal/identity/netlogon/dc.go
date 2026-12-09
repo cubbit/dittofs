@@ -258,6 +258,22 @@ func (d *dc) Reset(ctx context.Context, admin identity.JoinCredential, name stri
 	return accountErr(directory.ResetComputer(ctx, d.ldap, admin.User, admin.Password, name, password))
 }
 
+// Disable disables the computer account over LDAP as admin.
+func (d *dc) Disable(ctx context.Context, admin identity.JoinCredential, name string) error {
+	if d.isClosed() {
+		return errClosed
+	}
+	return accountErr(directory.DisableComputer(ctx, d.ldap, admin.User, admin.Password, name))
+}
+
+// Delete deletes the computer account over LDAP as admin.
+func (d *dc) Delete(ctx context.Context, admin identity.JoinCredential, name string) error {
+	if d.isClosed() {
+		return errClosed
+	}
+	return accountErr(directory.DeleteComputer(ctx, d.ldap, admin.User, admin.Password, name))
+}
+
 // accountErr is an account call's directory error as the DC contract
 // answers it: an absent account is ErrNoAccount, and a refused bind or
 // missing right ErrRejected.

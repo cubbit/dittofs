@@ -12,6 +12,7 @@ const (
 	OpTestDirectory         OpKind = "installation.test-directory"
 	OpJoinDomain            OpKind = "installation.join-domain"
 	OpRotateMachinePassword OpKind = "installation.rotate-machine-password"
+	OpLeaveDomain           OpKind = "installation.leave-domain"
 	OpShareDelete           OpKind = "share.delete"
 	OpUserDelete            OpKind = "user.delete"
 	OpGroupDelete           OpKind = "group.delete"
@@ -25,6 +26,7 @@ var opKinds = []OpKind{
 	OpTestDirectory,
 	OpJoinDomain,
 	OpRotateMachinePassword,
+	OpLeaveDomain,
 	OpShareDelete,
 	OpUserDelete,
 	OpGroupDelete,

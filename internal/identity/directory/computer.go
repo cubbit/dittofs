@@ -31,6 +31,7 @@ type ComputerAccount struct {
 	Names      []string
 	Owner      sid.SID // the security descriptor's owner
 	Delegation []byte  // msDS-AllowedToActOnBehalfOfOtherIdentity, as stored
+	Disabled   bool    // userAccountControl holds ADS_UF_ACCOUNTDISABLE
 }
 
 // NewComputer is a computer account to create.
@@ -44,7 +45,10 @@ type NewComputer struct {
 // wellKnownObjects names it.
 const computersGUID = "AA312825768811D1ADED00C04FD8D5CD"
 
-const delegationAttr = "msDS-AllowedToActOnBehalfOfOtherIdentity"
+const (
+	delegationAttr = "msDS-AllowedToActOnBehalfOfOtherIdentity"
+	uacAttr        = "userAccountControl"
+)
 
 // sdOwnerOnly is LDAP_SERVER_SD_FLAGS_OID's value asking for the security
 // descriptor's owner alone, BER SEQUENCE { INTEGER 1 }: without it Active
@@ -113,12 +117,13 @@ func ReadComputer(ctx context.Context, rec Record, bindName string, bindPassword
 	}
 	defer func() { _ = c.Close() }()
 	e, err := c.computerEntry(ctx, rec.Base, name, []string{"msDS-KeyVersionNumber", "msDS-SupportedEncryptionTypes",
-		"servicePrincipalName", "nTSecurityDescriptor", delegationAttr}, sdOwnerOnly)
+		"servicePrincipalName", "nTSecurityDescriptor", delegationAttr, uacAttr}, sdOwnerOnly)
 	if err != nil {
 		return ComputerAccount{}, err
 	}
 	a := ComputerAccount{DN: e.DN, Delegation: e.GetRawAttributeValue(delegationAttr)}
-	for attr, dst := range map[string]*uint32{"msDS-KeyVersionNumber": &a.KeyVersion, "msDS-SupportedEncryptionTypes": &a.EncTypes} {
+	var uac uint32
+	for attr, dst := range map[string]*uint32{"msDS-KeyVersionNumber": &a.KeyVersion, "msDS-SupportedEncryptionTypes": &a.EncTypes, uacAttr: &uac} {
 		if v := e.GetAttributeValue(attr); v != "" {
 			n, err := attrUint32(v)
 			if err != nil {
@@ -127,6 +132,7 @@ func ReadComputer(ctx context.Context, rec Record, bindName string, bindPassword
 			*dst = n
 		}
 	}
+	a.Disabled = uac&accountDisable != 0
 	if a.Owner, err = sdOwner(e.GetRawAttributeValue("nTSecurityDescriptor")); err != nil {
 		return ComputerAccount{}, fmt.Errorf("identity.directory: %s$'s nTSecurityDescriptor: %w", name, err)
 	}
@@ -270,8 +276,67 @@ func CreateComputer(ctx context.Context, rec Record, adminName string, adminPass
 }
 
 // ResetComputer sets the existing computer account name$'s password as
-// adminName: fs.ErrNotExist when absent.
+// adminName, and clears ADS_UF_ACCOUNTDISABLE in the same modify, so a join
+// taking over an account a leave disabled enables it again: fs.ErrNotExist
+// when absent.
 func ResetComputer(ctx context.Context, rec Record, adminName string, adminPassword []byte, name string, password []byte) error {
+	conn, err := dialBound(ctx, rec, adminName, adminPassword)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	e, uac, err := conn.computerUAC(ctx, rec.Base, name)
+	if err != nil {
+		return err
+	}
+	mod := ldap.NewModifyRequest(e.DN, nil)
+	mod.Replace("unicodePwd", []string{unicodePwd(password)})
+	if uac&accountDisable != 0 {
+		mod.Replace(uacAttr, []string{uacValue(uac &^ accountDisable)})
+	}
+	if err := conn.during(ctx, func() error { return conn.l.Modify(mod) }); err != nil {
+		return fmt.Errorf("identity.directory: reset %s$'s password: %w", name, refused(err))
+	}
+	return nil
+}
+
+// DisableComputer sets ADS_UF_ACCOUNTDISABLE in the computer account name$'s
+// userAccountControl as adminName, leaving an account already disabled as it
+// is: fs.ErrNotExist when absent.
+//
+// ponytail: the bit is set by replacing the value read, so a change an
+// administrator makes to userAccountControl between the read and the modify
+// is lost. Send the modify as a delete of the old value and an add of the new
+// one, which the controller refuses if the value moved, when a deployment is
+// shown to edit the account during a leave.
+func DisableComputer(ctx context.Context, rec Record, adminName string, adminPassword []byte, name string) error {
+	conn, err := dialBound(ctx, rec, adminName, adminPassword)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	e, uac, err := conn.computerUAC(ctx, rec.Base, name)
+	if err != nil || uac&accountDisable != 0 {
+		return err
+	}
+	mod := ldap.NewModifyRequest(e.DN, nil)
+	mod.Replace(uacAttr, []string{uacValue(uac | accountDisable)})
+	if err := conn.during(ctx, func() error { return conn.l.Modify(mod) }); err != nil {
+		return fmt.Errorf("identity.directory: disable %s$: %w", name, refused(err))
+	}
+	return nil
+}
+
+// DeleteComputer deletes the computer account name$'s object as adminName:
+// fs.ErrNotExist when absent, ErrRefused when the directory refuses it.
+//
+// decision: the delete sends no tree-delete control, so an object holding
+// children (a BitLocker recovery key, a service connection point) is refused
+// not allowed on non-leaf, answered as ErrRefused, and left as it was for an
+// administrator to remove, rather than deleting objects the installation never
+// wrote. Overturned if deployments are shown to need such objects removed
+// with the account; the delete then sends LDAP_SERVER_TREE_DELETE_OID.
+func DeleteComputer(ctx context.Context, rec Record, adminName string, adminPassword []byte, name string) error {
 	conn, err := dialBound(ctx, rec, adminName, adminPassword)
 	if err != nil {
 		return err
@@ -281,12 +346,36 @@ func ResetComputer(ctx context.Context, rec Record, adminName string, adminPassw
 	if err != nil {
 		return err
 	}
-	mod := ldap.NewModifyRequest(e.DN, nil)
-	mod.Replace("unicodePwd", []string{unicodePwd(password)})
-	if err := conn.during(ctx, func() error { return conn.l.Modify(mod) }); err != nil {
-		return fmt.Errorf("identity.directory: reset %s$'s password: %w", name, refused(err))
+	err = conn.during(ctx, func() error { return conn.l.Del(ldap.NewDelRequest(e.DN, nil)) })
+	switch {
+	case err == nil:
+		return nil
+	case ldap.IsErrorWithCode(err, ldap.LDAPResultNoSuchObject):
+		return fmt.Errorf("identity.directory: computer account %s$: %w: %w", name, err, fs.ErrNotExist)
+	case ldap.IsErrorWithCode(err, ldap.LDAPResultNotAllowedOnNonLeaf):
+		return fmt.Errorf("identity.directory: delete %s$, which holds other objects: %w: %w", name, err, ErrRefused)
 	}
-	return nil
+	return fmt.Errorf("identity.directory: delete %s$: %w", name, refused(err))
+}
+
+// computerUAC is the computer account name$'s entry and its
+// userAccountControl: fs.ErrNotExist when absent.
+func (c *ldapConn) computerUAC(ctx context.Context, base, name string) (*ldap.Entry, uint32, error) {
+	e, err := c.computerEntry(ctx, base, name, []string{uacAttr})
+	if err != nil {
+		return nil, 0, err
+	}
+	uac, err := attrUint32(e.GetAttributeValue(uacAttr))
+	if err != nil {
+		return nil, 0, fmt.Errorf("identity.directory: %s$'s %s: %w", name, uacAttr, err)
+	}
+	return e, uac, nil
+}
+
+// uacValue renders userAccountControl as the signed 32-bit integer Active
+// Directory stores it as.
+func uacValue(uac uint32) string {
+	return strconv.Itoa(int(int32(uac)))
 }
 
 // unicodePwd renders password as the value Active Directory's unicodePwd

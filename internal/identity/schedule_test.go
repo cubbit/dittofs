@@ -124,7 +124,7 @@ func TestScheduleRotatesAfterPeriod(t *testing.T) {
 }
 
 // The schedule creates no rotation on an installation not joined, nor while
-// a join runs on it.
+// a join or a leave runs on it.
 func TestScheduleHolds(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -144,6 +144,9 @@ func TestScheduleHolds(t *testing.T) {
 			if _, err := fx.cp.PutOperation(context.Background(), join, 0); err != nil {
 				t.Fatal(err)
 			}
+		}},
+		{"a leave pending", func(t *testing.T, fx *rotFixture) {
+			fx.putOp(t, apiv1.OpLeaveDomain, entity.OpPending)
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {

@@ -26,13 +26,13 @@ func TestClosedSetsAreRFC23s(t *testing.T) {
 		{"Code", strs(apiCodes), []string{
 			"unauthenticated", "forbidden", "generation_mismatch", "precondition_required",
 			"idempotency_mismatch", "managed", "operation_running", "not_cancellable",
-			"last_admin", "not_a_copy", "joined", "password_change_required", "throttled", "starting",
+			"last_admin", "not_a_copy", "joined", "not_joined", "password_change_required", "throttled", "starting",
 			"unavailable",
 		}},
 		{"OpKind", strs(opKinds), []string{
 			"installation.rotate-signing-key", "installation.resolve-principal",
 			"installation.test-directory", "installation.join-domain",
-			"installation.rotate-machine-password", "share.delete", "user.delete",
+			"installation.rotate-machine-password", "installation.leave-domain", "share.delete", "user.delete",
 			"group.delete", "identity.nt-hash-delete",
 		}},
 		{"OpState", strs(opStates), []string{

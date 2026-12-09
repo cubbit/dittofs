@@ -208,9 +208,9 @@ func missingVersions(
 	return gone, nil
 }
 
-// start refuses a join running on the installation and prunes the versions
+// start refuses a join or a leave running on the installation and prunes the versions
 // below the current one once the retention has passed since its confirm. The
-// refusal is one write, so a join started since makes it run again; the prune
+// refusal is one write, so a join or a leave started since makes it run again; the prune
 // and its audit record run inside it through tx, so a conflict that reruns
 // the write drops its earlier prune and record with the rest.
 func (r *rotation) start(ctx context.Context, op entity.Operation) error {
@@ -222,14 +222,16 @@ func (r *rotation) start(ctx context.Context, op entity.Operation) error {
 		func(tx entity.ControlPlaneTx) error {
 			pruneErr = nil
 
-			join, running, err := tx.RunningOperation(string(apiv1.OpJoinDomain), op.Target)
-			if err != nil {
-				return err
-			}
+			for _, k := range []apiv1.OpKind{apiv1.OpJoinDomain, apiv1.OpLeaveDomain} {
+				other, running, err := tx.RunningOperation(string(k), op.Target)
+				if err != nil {
+					return err
+				}
 
-			if running {
-				return problem(http.StatusConflict, apiv1.CodeOperationRunning,
-					fmt.Sprintf("the join %x is running on the installation", join.ID))
+				if running {
+					return problem(http.StatusConflict, apiv1.CodeOperationRunning,
+						fmt.Sprintf("the %s %x is running on the installation", k, other.ID))
+				}
 			}
 
 			in, err := tx.Installation()

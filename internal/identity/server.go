@@ -10,6 +10,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
 	"reflect"
 	"runtime"
@@ -87,14 +88,17 @@ type Store interface {
 	Installation(ctx context.Context) (entity.Installation, error)
 }
 
-// ControlPlane is the control-plane store's calls the rotation and the NT
-// hashes' deletion make: the machine password's sealed version, the writes
-// that refuse a running join, record a sealed version and record the last
-// rotation, and the deletion's batches.
+// ControlPlane is the control-plane store's calls the rotation, the leave and
+// the NT hashes' deletion make: the machine password's sealed version, the
+// writes that refuse a running join, record a sealed version, record the last
+// rotation and the leave, the deletion's batches, and the shares with their
+// export policies a leave's result names.
 type ControlPlane interface {
 	Write(ctx context.Context, meta entity.WriteMeta, fn func(entity.ControlPlaneTx) error) error
 	Secret(ctx context.Context, id entity.SecretRef, version uint64) (entity.Secret, error)
 	DropNTHashes(ctx context.Context, after entity.SecretRef, n int) (next entity.SecretRef, dropped int, done bool, err error)
+	Shares(ctx context.Context) iter.Seq2[entity.Share, error]
+	ExportPolicy(ctx context.Context, share entity.ShareID) (entity.ExportPolicy, error)
 }
 
 var _ ControlPlane = metadata.ControlPlane{}
