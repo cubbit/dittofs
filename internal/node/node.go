@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"sync/atomic"
 
 	"github.com/cubbit/dittofs/internal/identity"
@@ -299,6 +300,10 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 	if err := content.BackfillEncrypts(context.Background(), n.meta.ControlPlane(), cfg.Logger); err != nil {
 		return nil, fmt.Errorf("node: %w", err)
 	}
+	keys.Settings = n.meta.ControlPlane()
+	// A store's key file opens under the passphrase the node's own key
+	// file does (RFC 13 Appendix C).
+	keys.Passphrase = os.Getenv("DITTOFS_ENCRYPTION_PASSPHRASE")
 	// decision: the storage key opens under no context a signal can cut,
 	// since New takes none and Config may not grow one. A KMIP key's open is
 	// bounded instead: two round trips for the current key and two for each
@@ -461,6 +466,7 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 		Directory:    n.identity,
 		Joins:        n.identity,
 		Sealer:       providerSealer{p},
+		Keys:         keys,
 		CheckCredential: func(v []byte) error {
 			_, _, err := content.ParseCredential(v)
 			return err

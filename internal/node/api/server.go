@@ -153,6 +153,19 @@ type Deps struct {
 	// online or offline, resolve-principal, test-directory and
 	// rotate-machine-password answer 503.
 	Joins joins
+	// Keys is the remote stores' material providers as the API reaches
+	// them: verify-escrow's check of a store's key file; nil, it answers
+	// 503.
+	Keys storeKeys
+}
+
+// storeKeys is what the API asks of a remote store's material provider, in
+// plain values, so the API imports no provider.
+type storeKeys interface {
+	// VerifyEscrow checks copy, an off-host copy of store's key file, and
+	// returns the pass: the master key's ID, its fingerprint and the proof
+	// a provider's gate reads. It records nothing.
+	VerifyEscrow(ctx context.Context, store [16]byte, copy []byte) (masterKeyID string, fingerprint, proof [32]byte, err error)
 }
 
 // controlPlane is the metadata store's control plane as the API reaches it:

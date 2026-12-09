@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 
@@ -58,9 +59,12 @@ Examples:
   dfsctl store update 0b5c1a7e-2f4d-4c8e-9a1b-3c5d7e9f1a2b --setting remote.region=eu-west-1 --unset remote.storage_class
 
   # Replace a store's credential (prompts for it)
-  dfsctl store set-credential 0b5c1a7e-2f4d-4c8e-9a1b-3c5d7e9f1a2b`,
+  dfsctl store set-credential 0b5c1a7e-2f4d-4c8e-9a1b-3c5d7e9f1a2b
+
+  # Check the off-host copy of a store's key file, so encrypting namespaces can be created on it
+  dfsctl store verify-escrow 0b5c1a7e-2f4d-4c8e-9a1b-3c5d7e9f1a2b --copy /mnt/offsite/master.key`,
 	}
-	cmd.AddCommand(newCreateCmd(env), newListCmd(env), newGetCmd(env), newUpdateCmd(env), newDeleteCmd(env), newSetCredentialCmd(env))
+	cmd.AddCommand(newCreateCmd(env), newListCmd(env), newGetCmd(env), newUpdateCmd(env), newDeleteCmd(env), newSetCredentialCmd(env), newVerifyEscrowCmd(env))
 	return cmd
 }
 
@@ -244,5 +248,44 @@ secret_access_key. The server proves the credential before it writes it.`,
 		},
 	}
 	cmd.Flags().String("credential-file", "", `File holding the store's credential, {"access_key_id": ..., "secret_access_key": ...} (prompts without it)`)
+	return cmd
+}
+
+func newVerifyEscrowCmd(env cmdutil.Env) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "verify-escrow <id>",
+		Short: "Check the off-host copy of a remote store's key file",
+		Long: `Check the off-host copy of a remote store's key file: the server opens the
+copy --copy names with the node's passphrase, checks it holds the store's master
+key, and records the pass, which the store needs before a namespace that
+encrypts is created on it. Only an admin may run it. The copy is sent once and
+never kept; a copy that is not the store's key file is refused 409
+not_escrowed. It prints the store's passes, each by master key ID and
+fingerprint.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			path, _ := cmd.Flags().GetString("copy")
+			copy, err := os.ReadFile(path)
+			if err != nil {
+				return fmt.Errorf("%s: read the copy: %w", cmd.CommandPath(), err)
+			}
+			defer clear(copy)
+			c, _, err := cmdutil.NewClient(env)
+			if err != nil {
+				return err
+			}
+			got, err := c.VerifyEscrow(cmd.Context(), args[0], copy)
+			if err != nil {
+				return fmt.Errorf("%s: store %s: %w", cmd.CommandPath(), args[0], err)
+			}
+			t := cmdutil.Table{{"MASTER KEY", "FINGERPRINT"}}
+			for _, p := range got.Escrowed {
+				t = append(t, []string{p.MasterKeyID, p.Fingerprint})
+			}
+			return cmdutil.PrintOutput(cmd, got, false, "", t)
+		},
+	}
+	cmd.Flags().String("copy", "", "File holding the off-host copy of the store's key file")
+	_ = cmd.MarkFlagRequired("copy")
 	return cmd
 }

@@ -239,6 +239,11 @@ var baseRoutes = []route{
 		desc:  "Seals the store's credential: its value is base64 of a JSON object of access_key_id and secret_access_key, refused 400 otherwise.",
 		serve: write(credentials, storeCredentials.seal, storeCredentials.put),
 	},
+	{
+		method: http.MethodPost, pattern: "/api/v1/stores/{id}", verb: "verify-escrow", kind: entity.ResourceRemoteStore, right: auth.Installation, keyless: true,
+		desc:  "Checks an off-host copy of the store's key file, base64, and records the pass, which a store needs before an encrypting namespace is created on it; a copy that is not the key file is refused 409 not_escrowed.",
+		serve: write(escrows, checkEscrow, recordEscrow),
+	},
 	{method: http.MethodDelete, pattern: "/api/v1/stores/{id}/credential", kind: entity.ResourceRemoteStore, right: auth.Stores, serve: write(tagsOf(credentials), nil, storeCredentials.remove)},
 	// decision: the keytab's writes take the installation right, an admin's,
 	// as join-domain and rotate-machine-password do, rather than the

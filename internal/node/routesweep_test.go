@@ -677,6 +677,7 @@ func TestWiredEveryWriteAudited(t *testing.T) {
 			storeSecret = `{"access_key_id":"` + storeAKID + `","secret_access_key":"` + storeKey + `"}`
 			newSecret   = `{"access_key_id":"` + newAKID + `","secret_access_key":"` + newKey + `"}`
 			badSecret   = "AKIDBADFAKE:a malformed secret"
+			escrowCopy  = "a key file's off-host copy"
 		)
 		// A store's create carries its credential, so it takes no key and
 		// keeps no idempotency record (RFC 23 §4.5). The store it makes
@@ -720,6 +721,10 @@ func TestWiredEveryWriteAudited(t *testing.T) {
 				status: http.StatusConflict, code: "unproven", why: "the store's capability check"},
 			{wiredWrite: wiredWrite{route: "DELETE /api/v1/stores/{id}/credential", path: made + "/credential", hdr: append([]string{"If-Match", `"1"`}, idemKey()...)},
 				status: http.StatusBadRequest, code: "required", why: "a remote store section that does not require its credential"},
+			// The sweep's store names a key file that is not on this host,
+			// so the check cannot open it.
+			{wiredWrite: wiredWrite{route: "POST /api/v1/stores/{id}:verify-escrow", path: made + ":verify-escrow", body: apiv1.VerifyEscrow{Copy: []byte(escrowCopy)}, secrets: secretForms(escrowCopy)},
+				status: http.StatusServiceUnavailable, code: "material_unavailable", why: "the store's key file on this host"},
 			{wiredWrite: wiredWrite{route: "POST /api/v1/installation:leave-domain", path: "/api/v1/installation:leave-domain", secrets: secretForms(joinPassword),
 				body: apiv1.LeaveDomain{Spec: apiv1.LeaveDomainParams{Mode: apiv1.JoinOnline}, Credential: apiv1.JoinCredential{User: "Administrator@AD.EXAMPLE", Password: []byte(joinPassword)}}},
 				status: http.StatusConflict, code: apiv1.CodeNotJoined, why: "a joined installation"},

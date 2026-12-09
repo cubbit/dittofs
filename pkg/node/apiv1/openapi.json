@@ -479,6 +479,33 @@
         },
         "type": "object"
       },
+      "EscrowPass": {
+        "properties": {
+          "fingerprint": {
+            "type": "string"
+          },
+          "master_key_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "master_key_id",
+          "fingerprint"
+        ],
+        "type": "object"
+      },
+      "EscrowPassRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "fingerprint": {
+            "type": "string"
+          },
+          "master_key_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ExportPolicySpec": {
         "properties": {
           "clients": {
@@ -1722,6 +1749,37 @@
           "uid": {
             "minimum": 0,
             "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "VerifyEscrow": {
+        "properties": {
+          "copy": {
+            "contentEncoding": "base64",
+            "type": "string"
+          },
+          "escrowed": {
+            "items": {
+              "$ref": "#/components/schemas/EscrowPass"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "VerifyEscrowRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "copy": {
+            "contentEncoding": "base64",
+            "type": "string"
+          },
+          "escrowed": {
+            "items": {
+              "$ref": "#/components/schemas/EscrowPassRequest"
+            },
+            "type": "array"
           }
         },
         "type": "object"
@@ -9343,6 +9401,77 @@
           }
         },
         "x-dittofs-role": "operator",
+        "x-dittofs-waits-applied": true
+      }
+    },
+    "/api/v1/stores/{id}:verify-escrow": {
+      "post": {
+        "description": "Checks an off-host copy of the store's key file, base64, and records the pass, which a store needs before an encrypting namespace is created on it; a copy that is not the key file is refused 409 not_escrowed.",
+        "operationId": "stores_verify_escrow",
+        "parameters": [
+          {
+            "description": "The store's ID.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerifyEscrowRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerifyEscrow"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "ETag": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem409"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem503"
+          }
+        },
+        "x-dittofs-role": "admin",
         "x-dittofs-waits-applied": true
       }
     },

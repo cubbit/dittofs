@@ -200,6 +200,21 @@ func (c *Client) SetStoreCredential(ctx context.Context, id string, value []byte
 	return ref, rp.header.Get("ETag"), json.Unmarshal(rp.body, &ref)
 }
 
+// VerifyEscrow is POST /stores/{id}:verify-escrow: the node checks copy, an
+// off-host copy of the key file of the remote store id names, and records
+// the pass, returning the store's passes. A copy that is not that key file
+// is refused 409 not_escrowed. It is sent with no idempotency key, which the
+// server refuses on it.
+func (c *Client) VerifyEscrow(ctx context.Context, id string, copy []byte) (apiv1.VerifyEscrow, error) {
+	rp, err := c.write(ctx, http.MethodPost, "/api/v1/stores/"+url.PathEscape(id)+":verify-escrow",
+		apiv1.VerifyEscrow{Copy: copy}, "", []CallOption{WithoutIdempotencyKey()})
+	if err != nil {
+		return apiv1.VerifyEscrow{}, err
+	}
+	var out apiv1.VerifyEscrow
+	return out, json.Unmarshal(rp.body, &out)
+}
+
 // DeleteStoreCredential is DELETE /stores/{id}/credential, which asks to
 // remove the credential of the remote store id names, whose credential's
 // tag is etag. The node refuses it 400 required while its remote store

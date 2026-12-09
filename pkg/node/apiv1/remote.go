@@ -24,3 +24,19 @@ type StoreSpec struct {
 	Settings   map[string]json.RawMessage `json:"settings"`
 	Credential *StoreCredential           `json:"credential,omitempty"`
 }
+
+// VerifyEscrow is POST /stores/{id}:verify-escrow's body and answer. Its
+// request holds Copy, an off-host copy of the store's key file, base64, which
+// the node checks and never keeps or answers; its answer holds Escrowed, the
+// store's passed escrow checks, which a request never states.
+type VerifyEscrow struct {
+	Copy     []byte       `json:"copy,omitempty"`
+	Escrowed []EscrowPass `json:"escrowed,omitempty"`
+}
+
+// EscrowPass is one passed escrow check of a store's key-file master key:
+// the key's ID, as its key file records it, and its fingerprint, in hex.
+type EscrowPass struct {
+	MasterKeyID string `json:"master_key_id"`
+	Fingerprint string `json:"fingerprint"`
+}
