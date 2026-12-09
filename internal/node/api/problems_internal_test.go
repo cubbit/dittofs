@@ -20,6 +20,7 @@ import (
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
+	"github.com/cubbit/dittofs/pkg/transform/keys"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
@@ -35,6 +36,7 @@ var covered = []struct{ dir, alias, prefix string }{
 	{"../../../pkg/metadata/kv", "kv", "Err"},
 	{"../../../pkg/settings", "settings", "Err"},
 	{"../../../pkg/secrets/secreterr", "secreterr", "Err"},
+	{"../../../pkg/transform/keys", "keys", "Err"},
 	{"auth", "auth", "Err"},
 }
 
@@ -121,6 +123,8 @@ func TestProblemCodeIsTheComponentsName(t *testing.T) {
 		{fmt.Errorf("sign in: %w", vfserr.ErrLogonFailure), http.StatusUnauthorized, "unauthenticated"},
 		{fmt.Errorf("x: %w", vfserr.ErrUnknownPrincipal), http.StatusBadRequest, "unknown_principal"},
 		{fmt.Errorf("delete setting: %w", errors.ErrUnsupported), http.StatusServiceUnavailable, "unavailable"},
+		{fmt.Errorf("remote.materials: read the key records: %w: %w", keys.ErrMaterialUnavailable, &merrs.StoreError{Code: merrs.ErrIOError}), http.StatusServiceUnavailable, "material_unavailable"},
+		{fmt.Errorf("master key: %w", keys.ErrNotEscrowed), http.StatusConflict, "not_escrowed"},
 	} {
 		p, _ := problemOf(tc.err)
 		if p.Status != tc.status || string(p.Code) != tc.code {
@@ -213,7 +217,8 @@ func TestProblemAnswers(t *testing.T) {
 		{status: 409}: {"managed", "not_cancellable", "last_admin", "not_a_copy", "joined", "not_joined", "stale", "cross_project", "tags_exhausted", "exist",
 			"not_empty", "read_only", "no_space", "quota", "range_not_locked", "delete_pending", "state", "cross", "incomplete",
 			"already_exists", "quota_exceeded", "stale_handle", "newer_schema", "bound_setting", "format_version",
-			"unproven", "wrong_kind", "kind_changed", "nsm_not_raised", "file_held", "open_gen_moved"},
+			"unproven", "wrong_kind", "kind_changed", "nsm_not_raised", "file_held", "open_gen_moved",
+			"material_destroyed", "not_escrowed", "wrap_limit"},
 		{status: 409, retryable: true}: {"operation_running", "record_changed", "delay", "moving", "rehoming", "locked", "share_violation", "blocked",
 			"deadlock", "lock_conflict", "conflict"},
 		{status: 412}:                  {"generation_mismatch"},
@@ -221,7 +226,8 @@ func TestProblemAnswers(t *testing.T) {
 		{status: 428}:                  {"precondition_required"},
 		{status: 429, retryable: true}: {"throttled"},
 		{status: 500}:                  {"inconsistent", "bad_row", "lost", "corrupt", "io", "file_open", "io_error", "uncommitted_version", "wrong_role"},
-		{status: 503, retryable: true}: {"starting", "unavailable", "grace", "grace_period", "closed", "sync_marks"},
+		{status: 503, retryable: true}: {"starting", "unavailable", "grace", "grace_period", "closed", "sync_marks",
+			"material_unavailable", "unknown_material"},
 	}
 	byCode := map[apiv1.Code]answerOf{}
 	for a, codes := range want {
@@ -405,4 +411,29 @@ func snake(name string) string {
 		b.WriteRune(unicode.ToLower(c))
 	}
 	return b.String()
+}
+
+// Material the provider cannot reach now, or was never given, answers 503
+// retryable, a remote unavailable: the same request succeeds once the
+// material arrives, so the client is never told its request is wrong. Each
+// material error reaches the body by its name.
+func TestMaterialErrorsAnswerByName(t *testing.T) {
+	for _, tc := range []struct {
+		err       error
+		status    int
+		code      apiv1.Code
+		retryable bool
+	}{
+		{keys.ErrUnknownMaterial, http.StatusServiceUnavailable, "unknown_material", true},
+		{keys.ErrMaterialUnavailable, http.StatusServiceUnavailable, "material_unavailable", true},
+		{keys.ErrMaterialDestroyed, http.StatusConflict, "material_destroyed", false},
+		{keys.ErrNotEscrowed, http.StatusConflict, "not_escrowed", false},
+		{keys.ErrWrapLimit, http.StatusConflict, "wrap_limit", false},
+	} {
+		p, ok := problemOf(fmt.Errorf("namespace %x: %w", 1, tc.err))
+		if !ok || p.Status != tc.status || p.Code != tc.code || p.Retryable != tc.retryable {
+			t.Errorf("%v: answered %d %q retryable %v, named %v; want %d %q retryable %v",
+				tc.err, p.Status, p.Code, p.Retryable, ok, tc.status, tc.code, tc.retryable)
+		}
+	}
 }
