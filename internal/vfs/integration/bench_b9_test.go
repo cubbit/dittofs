@@ -4,9 +4,13 @@ package integration
 
 import (
 	"context"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -16,7 +20,18 @@ const (
 	b9Size   = mib
 	b9Write  = 4 << 10
 	b9RunFor = 3 * time.Second
-	b9Flush  = time.Second // the unstable run's flush interval
+	b9Flush  = time.Second            // the unstable run's flush interval
+	b9Hold   = 100 * time.Millisecond // how long the held run holds each unrelated append
+)
+
+// b9Appender is the unrelated append B9's last two runs make beside the
+// writers, to a file of its own that shares their stream.
+type b9Appender int
+
+const (
+	b9NoAppend b9Appender = iota // no append, the journal on the platform's storage
+	b9Unheld                     // an append every b9Hold, over a HoldFS never armed
+	b9Held                       // each append held in flight for b9Hold
 )
 
 // BenchmarkB9 is RFC 8 §15.4's B9, stable overwrites on a continuously
@@ -27,29 +42,58 @@ const (
 // write, and never fails: RFC 8 makes a miss of its targets, counts included,
 // the evidence for the write-intent upgrade of §5.1.
 //
-// The run with one unrelated append held in flight for 100 ms is not here: it
-// needs a pass-through over the journal's storage that holds one write, and
-// the storage option's type is internal to the journal's packages, so only a
-// wrapper written there can hold it. It joins once such a wrapper exists. The
-// run with a snapshot cut every 10 s waits for snapshots.
+// The held run makes the stable run's writes while one unrelated append to a
+// file of the writers' stream is held in flight for b9Hold at a time, over the
+// kit's HoldFS: a stable write's sync waits on the journal's proof of sync
+// (RFC 1 §3.1), which cannot pass a record still being written. Its baseline is
+// the unheld run, the same storage and the same append every b9Hold never
+// held, since the journal does not condition its spares over a storage not its
+// own, so a run on the plain directory is no baseline. The run with a snapshot
+// cut every 10 s waits for snapshots.
 func BenchmarkB9(b *testing.B) {
 	b.Run("stable/writers=64", func(b *testing.B) {
-		benchB9(b, vfs.FileSync)
+		benchB9(b, vfs.FileSync, b9NoAppend)
 	})
 	b.Run("unstable/writers=64", func(b *testing.B) {
-		benchB9(b, vfs.Unstable)
+		benchB9(b, vfs.Unstable, b9NoAppend)
+	})
+	b.Run("stable-unheld/writers=64", func(b *testing.B) {
+		benchB9(b, vfs.FileSync, b9Unheld)
+	})
+	b.Run("stable-held/writers=64", func(b *testing.B) {
+		benchB9(b, vfs.FileSync, b9Held)
 	})
 }
 
-// benchB9 runs B9's workload with writes of stability s; an unstable run
-// flushes every file once per b9Flush.
-func benchB9(b *testing.B, s vfs.Stability) {
-	c := composeBench(b, benchWriters, benchExistenceAge, 0)
+// benchB9 runs B9's workload with writes of stability s, beside appender's
+// unrelated appends; an unstable run flushes every file once per b9Flush.
+func benchB9(b *testing.B, s vfs.Stability, appender b9Appender) {
+	files := benchWriters
+
+	var (
+		c    *bench
+		hold *kit.HoldFS
+	)
+
+	if appender == b9NoAppend {
+		c = composeBench(b, files, benchExistenceAge, 0)
+	} else {
+		// The appender's file is the last one.
+		files++
+		c = composeBenchOn(b, files, benchExistenceAge, 0, func(dir string) journal.Option {
+			hold = kit.NewHoldFS(dir)
+			return journal.WithStorage(hold)
+		})
+	}
+
 	ctx := b.Context()
 	data := make([]byte, b9Write)
 	fill := make([]byte, b9Size)
 
-	if err := together(ctx, benchWriters, func(ctx context.Context, w int) error {
+	// The appender's file is filled in the writers' burst: files whose first
+	// write arrives together share a stream, so its appends land beside the
+	// writers' records.
+	if err := together(ctx, files, func(ctx context.Context, w int) error {
 		_, err := c.fs.Write(ctx, c.admin, vfs.Anonymous(c.files[w]), 0, fill, vfs.Unstable)
 		return err
 	}); err != nil {
@@ -65,11 +109,35 @@ func benchB9(b *testing.B, s vfs.Stability) {
 
 	most, updates, bursts := 0, 0, 0
 
+	var appended b9Appended
+
 	c.counts.TakeUpdates()
 	b.ResetTimer()
 
-	for range b.N {
+	for run := range b.N {
 		end := time.Now().Add(b9RunFor)
+
+		stop, appends := make(chan struct{}), make(chan b9Appended, 1)
+		stopAppends := sync.OnceFunc(func() {
+			close(stop)
+		})
+
+		if appender != b9NoAppend {
+			finished := make(chan struct{})
+
+			go func() {
+				defer close(finished)
+
+				appends <- c.b9Append(b, hold, appender, run, stop)
+			}()
+
+			// A run that fails before its appends are collected still stops
+			// the appender, and waits for it before the composition closes.
+			b.Cleanup(func() {
+				stopAppends()
+				<-finished
+			})
+		}
 
 		flushed := time.Now()
 		for off := int64(0); time.Now().Before(end); off = (off + b9Write) % b9Size {
@@ -107,9 +175,18 @@ func benchB9(b *testing.B, s vfs.Stability) {
 				flushed = time.Now()
 			}
 		}
+
+		if appender != b9NoAppend {
+			stopAppends()
+			appended.add(<-appends)
+		}
 	}
 
 	b.StopTimer()
+
+	if appender == b9Held {
+		appended.check(b)
+	}
 
 	updates += c.counts.TakeUpdates().Updates
 
@@ -123,4 +200,136 @@ func benchB9(b *testing.B, s vfs.Stability) {
 	b.ReportMetric(microseconds(total/time.Duration(max(len(writes), 1))), "write-mean-µs")
 	b.ReportMetric(float64(most), "txn/burst")
 	b.ReportMetric(float64(updates)/float64(max(len(writes), 1)), "txn/write")
+
+	if appender != b9NoAppend {
+		b.ReportMetric(float64(appended.appends), "appends")
+		b.ReportMetric(float64(appended.holds), "holds")
+		b.ReportMetric(float64(appended.passed), "passed")
+	}
+}
+
+// b9Appended is what the unrelated appends of a run did.
+type b9Appended struct {
+	appends int
+	holds   int   // appends that reached a hold
+	short   int   // held appends that returned before b9Hold had passed
+	passed  int64 // writes that passed a held append on its segment
+	err     error // the first append that failed
+}
+
+func (a *b9Appended) add(o b9Appended) {
+	a.appends += o.appends
+	a.holds += o.holds
+	a.short += o.short
+
+	a.passed += o.passed
+	if a.err == nil {
+		a.err = o.err
+	}
+}
+
+// check fails the held run when it did not hold what B9 measures: these
+// check the fixture, never B9's targets, which it only reports.
+func (a b9Appended) check(b *testing.B) {
+	b.Helper()
+
+	switch {
+	case a.err != nil:
+		b.Fatalf("held run: an unrelated append failed: %v", a.err)
+	case a.holds != a.appends:
+		b.Fatalf("held run: %d of %d appends reached a hold, want every one: "+
+			"the journal is not over the HoldFS, or a hold was missed", a.holds, a.appends)
+	case a.short > 0:
+		b.Fatalf("held run: %d of %d held appends returned before %v", a.short, a.holds, b9Hold)
+	case a.passed == 0:
+		b.Fatalf("held run: no writer's record passed a held append on its segment in %d holds: "+
+			"the appender's file is not on the writers' stream", a.holds)
+	}
+}
+
+// b9Append appends to the last file until stop closes, one b9Write append at a
+// time in the benchmark's run-th iteration, each carrying a marker of its
+// own. Held, each is held from the moment it reaches the storage until b9Hold
+// later; unheld, one starts every b9Hold.
+func (c *bench) b9Append(
+	b *testing.B,
+	hold *kit.HoldFS,
+	appender b9Appender,
+	run int,
+	stop <-chan struct{},
+) b9Appended {
+	var a b9Appended
+
+	ctx := b.Context()
+	file := vfs.Anonymous(c.files[len(c.files)-1])
+	data := make([]byte, b9Write)
+
+	for off := int64(b9Size); ; off += b9Write {
+		select {
+		case <-stop:
+			return a
+		default:
+		}
+
+		// Each run starts again at the same offsets, so the run is in the
+		// marker too: a repacked copy of an earlier run's record cannot take
+		// the hold.
+		marker := fmt.Appendf(nil, "b9-unrelated-append-%d-%d", run, off)
+		copy(data, marker)
+
+		var w *kit.WriteHold
+		if appender == b9Held {
+			w = hold.Arm(b, marker)
+		}
+
+		pace := time.NewTimer(b9Hold)
+		done := make(chan error, 1)
+
+		go func() {
+			_, err := c.fs.Write(ctx, c.admin, file, off, data, vfs.Unstable)
+			done <- err
+		}()
+
+		var err error
+
+		if w != nil {
+			select {
+			case <-w.Reached():
+				reached := time.Now()
+
+				time.AfterFunc(b9Hold, w.Release)
+
+				err = <-done
+				a.holds++
+
+				a.passed += w.Passed()
+				if time.Since(reached) < b9Hold {
+					a.short++
+				}
+			case err = <-done:
+				w.Release()
+
+				// An append that never reached the hold, a failed one above
+				// all, still waits out its pace, so the loop cannot spin.
+				select {
+				case <-pace.C:
+				case <-stop:
+				}
+			}
+		} else {
+			err = <-done
+
+			select {
+			case <-pace.C:
+			case <-stop:
+			}
+		}
+
+		pace.Stop()
+
+		a.appends++
+		if err != nil && a.err == nil {
+			a.err = err
+		}
+	}
 }

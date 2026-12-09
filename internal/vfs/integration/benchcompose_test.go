@@ -66,6 +66,21 @@ type bench struct {
 func composeBench(b *testing.B, n int, age time.Duration, heapSlack uint64) *bench {
 	b.Helper()
 
+	return composeBenchOn(b, n, age, heapSlack, nil)
+}
+
+// composeBenchOn is composeBench with the journal over the storage that
+// storage's option sets on the journal's directory; nil is the operating
+// system's.
+func composeBenchOn(
+	b *testing.B,
+	n int,
+	age time.Duration,
+	heapSlack uint64,
+	storage func(dir string) journal.Option,
+) *bench {
+	b.Helper()
+
 	// Registered first, so its checks run after every other cleanup.
 	prof.Watch(b, prof.Options{HeapSlack: heapSlack})
 
@@ -78,7 +93,8 @@ func composeBench(b *testing.B, n int, age time.Duration, heapSlack uint64) *ben
 			s.ExistenceAge = age
 			s.GroupCommitMaxFiles = benchMaxFiles
 		},
-		limit: benchShareLimit,
+		limit:   benchShareLimit,
+		storage: storage,
 		wrap: func(db kv.KV) kv.KV {
 			rec.KV = db
 			return rec
