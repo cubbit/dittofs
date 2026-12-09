@@ -476,9 +476,11 @@ func (t *Tracker) SegmentRetired(seg core.SegmentID, files []core.FileID) {
 	// the original's segment can retire while its caller is still between
 	// the append and the registration, and that caller must still find the
 	// handoff when it lands.
+	var reappendUnpin []core.SegmentID
 	for old, next := range t.pendingReappends {
 		if next.Segment == seg {
 			delete(t.pendingReappends, old)
+			reappendUnpin = append(reappendUnpin, t.dropPendingChainLocked(next)...)
 		}
 	}
 	for at := range t.abandonedReappends {
@@ -622,6 +624,9 @@ func (t *Tracker) SegmentRetired(seg core.SegmentID, files []core.FileID) {
 		t.pendingGone[seg] = append(t.pendingGone[seg], files...)
 	}
 	t.rm.Unlock()
+	for _, unpin := range reappendUnpin {
+		t.Unpin(unpin)
+	}
 	t.retireHolds(seg)
 	for _, s := range rel {
 		t.releaseCount(s.rec, s.delta)
