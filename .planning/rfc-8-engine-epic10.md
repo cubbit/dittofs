@@ -404,7 +404,7 @@ of §15.4's decision block is R23.
   calls `fsync` and whose every file call holds one lock. Its store is badger in memory. Its
   clock is a `sim.TestClock` that moves only when the test moves it, with `ExistenceAge` at a
   minute, so the group commit never comes due and R17's bound would hold with no existence
-  commit at all. The p99 and throughput of R19 to R26 would measure the seam and memory, not
+  commit at all. The p99 and throughput of R19, R21 and R22 would measure the seam and memory, not
   the device. So T10.2 builds a benchmark composition beside the benchmarks: the filesystem
   service over the engine, the journal on a real directory with no seam, an on-disk store
   (`badgerkv.Options.Dir`), the real clock, an `ExistenceAge` short enough for the group
@@ -747,7 +747,7 @@ of one another and can be open at once.
    `baseline.txt` lives and how a run reaches it, so T10.5's `baseline.txt` waits on it. T10.5
    writes the file and its header (R26) and places it where the step says; until the step
    exists, it keeps the file beside the benchmarks. T10.1 to T10.4 do not wait for it.
-8. **The v1 comparison is dropped.** Decided by Victor on 2026-12-09, with Simone and Radu, who asked for it. The reason, as they put it: there is no point comparing by component now that the end-to-end benchmarks compare Ditto with knfsd, and v1's code is gone from `develop` (#3645). So R27 is withdrawn, no v1 benchmark is written or run, and the v2 baselines of B5, B7 and B9 stay. RFC 8 §15.4 has no v1 requirement, so it needs no change. *Settled.*
+8. **The v1 comparison is dropped.** Decided by Victor on 2026-12-09, with Simone and Radu, who asked for it. The reason, as they put it: there is no point comparing by component now that the end-to-end benchmarks compare Ditto with knfsd, and v1's code is gone from `develop` (#3645). So R27 is withdrawn, no v1 benchmark will be written or run, and the v2 baselines of B5, B7 and B9 stay. RFC 8 §15.4 has no v1 requirement, so it needs no change. *Settled.*
 9. **The estimate is above the plan's, 12.5 man-days over 5 subtasks, by 5.75 man-days.** The
    plan gives only the total, so the difference per subtask cannot be derived, and every
    figure here is an estimate, not a measure. What this document adds: the soak (5.5) carries
