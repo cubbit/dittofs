@@ -30,8 +30,10 @@ const allocsBytesAllowance = 1 << 10
 
 // decision: the data path allocates nothing that grows with the payload:
 // Read fills the caller's buffer and Write takes the caller's, so a 1 MiB
-// call allocates as many objects as a 4 KiB one, and bytes within
-// allocsBytesAllowance of it. Every call also admits its caller and reads
+// call allocates as many objects as a 4 KiB one, within half an object a
+// call, and bytes within allocsBytesAllowance of it. The half is the noise
+// of a call whose count is not a whole number on average, as one whose slices
+// grow now and then; one more object every call is a whole one. Every call also admits its caller and reads
 // the store, which allocate per call, so the gate compares the two sizes
 // rather than asking for zero; the per-operation benchmarks report the
 // absolute figures. It runs over contenttest.Memory, which overwrites a
@@ -85,21 +87,24 @@ func TestAllocsOfThePayloadPath(t *testing.T) {
 		op           string
 		small, large allocs
 	}{{"Write", sw, lw}, {"Read", sr, lr}} {
-		if c.large.objects != c.small.objects {
-			t.Errorf("%s: %d objects a call at %d bytes, %d at %d; want as many", c.op, c.large.objects, allocsLarge, c.small.objects, allocsSmall)
+		if c.large.objects > c.small.objects+allocsRuns/2 {
+			t.Errorf("%s: %.2f objects a call at %d bytes, %.2f at %d; want as many", c.op, c.large.perCall(), allocsLarge, c.small.perCall(), allocsSmall)
 		}
 		if c.large.bytes > c.small.bytes+allocsBytesAllowance {
 			t.Errorf("%s: %d bytes allocated a call at %d bytes, %d at %d; want at most %d more", c.op, c.large.bytes, allocsLarge, c.small.bytes, allocsSmall, allocsBytesAllowance)
 		}
-		t.Logf("%s: %d objects and %d bytes a call at %d bytes, %d and %d at %d", c.op, c.small.objects, c.small.bytes, allocsSmall, c.large.objects, c.large.bytes, allocsLarge)
+		t.Logf("%s: %.2f objects and %d bytes a call at %d bytes, %.2f and %d at %d", c.op, c.small.perCall(), c.small.bytes, allocsSmall, c.large.perCall(), c.large.bytes, allocsLarge)
 	}
 }
 
-// allocs is what one call allocated: objects and bytes.
+// allocs is what a round allocated: objects over its allocsRuns calls, kept
+// whole so that no rounding splits two equal averages, and bytes a call.
 type allocs struct{ objects, bytes uint64 }
 
-// allocsOf is the fewest objects and bytes one call of f allocated, each
-// averaged over allocsRuns calls, in any of allocsRounds rounds, after one
+func (a allocs) perCall() float64 { return float64(a.objects) / allocsRuns }
+
+// allocsOf is the fewest objects and bytes allocsRuns calls of f allocated,
+// the bytes as a call's average, in any of allocsRounds rounds, after one
 // call to warm up, on one processor as testing.AllocsPerRun counts them.
 // What the process's other goroutines allocate during a round only adds to
 // it, so the fewest is the call's own.
@@ -116,7 +121,7 @@ func allocsOf(t *testing.T, reset, f func()) (c allocs) {
 			f()
 		}
 		runtime.ReadMemStats(&after)
-		c.objects = min(c.objects, (after.Mallocs-before.Mallocs)/allocsRuns)
+		c.objects = min(c.objects, after.Mallocs-before.Mallocs)
 		c.bytes = min(c.bytes, (after.TotalAlloc-before.TotalAlloc)/allocsRuns)
 	}
 	return c
