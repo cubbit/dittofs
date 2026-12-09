@@ -679,8 +679,12 @@ func testZeroTotalsDropped(t *testing.T, kvo Opener) {
 	}
 	scanned := func() int {
 		t.Helper()
-		_, err := c.FoldUsage(ctx, f.share.ID, 0)
-		must(t, err)
+		// A fold takes as many deltas as the backend's key budget allows.
+		var err error
+		for more := true; more; {
+			more, err = c.FoldUsage(ctx, f.share.ID, 0)
+			must(t, err)
+		}
 		f.c.Take()
 		_, err = c.PrincipalUsage(ctx, f.share.ID, f.admin.Principal)
 		must(t, err)
