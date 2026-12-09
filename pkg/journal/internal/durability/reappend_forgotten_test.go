@@ -333,3 +333,32 @@ func TestWaitDurableOnASuppressedForgetEndsAtReadOnly(t *testing.T) {
 		t.Fatalf("WaitDurable after read-only = %v, want ErrJournalReadOnly", err)
 	}
 }
+
+func TestAReappendedForgetRegistersItsNewHome(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	var oldLoc, newLoc segment.Location
+	fr := newFailRig(t, func(fr *failRig) {
+		fr.d.reappendRegister = func(old, new segment.Location) {
+			oldLoc, newLoc = old, new
+		}
+	})
+	seq, err := fr.d.counters.NextSeq()
+	if err != nil {
+		t.Fatalf("NextSeq: %v", err)
+	}
+	p, err := fr.streams.For(core.FileID{}).Append(format.RecordHeader{
+		Kind: format.KindForget, Tag: 7, Seq: seq,
+	}, format.RecordBody{})
+	if err != nil {
+		t.Fatalf("append the forget record: %v", err)
+	}
+	fr.failSyncKeepingPages(t, p.Loc.Segment, errors.New("sync boom"))
+	_ = mustReturn(t, "Sync", fr.syncAsync(context.Background(), core.FileID{}))
+	fr.awaitResolved(t)
+	if oldLoc != p.Loc {
+		t.Fatalf("the callback's old place = %+v, want the original %+v", oldLoc, p.Loc)
+	}
+	if newLoc == (segment.Location{}) || newLoc == p.Loc {
+		t.Fatalf("the callback's new place = %+v, want the re-appended home", newLoc)
+	}
+}

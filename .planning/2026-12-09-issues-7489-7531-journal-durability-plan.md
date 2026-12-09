@@ -941,3 +941,24 @@ Follow the `pr-opening` skill. Target `develop`, assignee `didimelli`, title `fi
 - [ ] **Step 6: Final verification and report**
 
 Re-run the targeted tests on the final head, confirm both issues are closed by the merged PR, and report the two root causes, the PR, and any premise that changed. Do not report either issue done until its PR is merged and the issue is closed.
+## Post-review corrections
+
+The first review and adversarial pass found four defects in the initial
+implementation, all fixed on this branch:
+
+- `Unmark` waits for every record it appended, not only the last, and a retry
+  re-clears each pending extent under the file append domain before appending
+  at the highest version the re-clear changed. The retry test re-marks a
+  pending extent and retries a different extent list.
+- A failed window's re-appended header-only record is registered at its new
+  home (`Config.ReappendRegister` → `Tracker.RegisterReappend`), so the
+  durable copy is the one the tracker holds. A pending-re-append map covers a
+  re-append that reaches the tracker before the append's caller registers the
+  original.
+- Placements of one forget identity (tag and sequence) are excluded from each
+  other's snapshots at registration, completion, and open, so two copies
+  cannot hold each other live. A failed forget abandons every placement,
+  including a carried copy; older snapshots keep the failed home until it
+  retires.
+- An append error after the sequence draw arms `FailForget`, because the
+  stream may have tracked the record before returning the error.

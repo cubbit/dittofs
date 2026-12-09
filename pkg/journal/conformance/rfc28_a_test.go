@@ -845,8 +845,19 @@ func TestRFC28A_UnmarkRetryAfterAppendFailure(t *testing.T) {
 			if failOn == 2 && entryAt(t, f, b.id, 64<<10).Offloaded {
 				t.Fatal("the second extent's bit stands after its append failed, want it clear in memory")
 			}
-			if err := h.Unmark(t.Context(), a.id, exts); err != nil {
+			// Re-mark the first extent, then retry only the second. The
+			// pending first extent must be re-cleared in memory as well as
+			// re-appended, or the retry returns nil over a bit that
+			// recovery will clear and memory still shows set.
+			mark(t, h, a.id, a.extent, a.version)
+			if !entryAt(t, f, a.id, 0).Offloaded {
+				t.Fatal("the re-mark did not set the bit")
+			}
+			if err := h.Unmark(t.Context(), a.id, []journal.Extent{b.extent}); err != nil {
 				t.Fatalf("the retry: %v", err)
+			}
+			if entryAt(t, f, a.id, 0).Offloaded || entryAt(t, f, b.id, 64<<10).Offloaded {
+				t.Fatal("an offloaded bit stands after the retry, want the pending extent re-cleared in memory")
 			}
 			f.Crash()
 			h = f.Share(0)

@@ -1021,3 +1021,172 @@ func TestCarryForgetRemovesTheCarriedHomeFromOlderSnapshots(t *testing.T) {
 		t.Fatalf("the carried snapshot %v names its own home %d, want it excluded", snap, cpHome)
 	}
 }
+
+func TestRegisterReappendRegistersTheCopy(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	oldSeg, newSeg := f.takeIn(t), f.takeIn(t)
+	oldLoc := segment.Location{Segment: oldSeg, Off: 100, Len: 20}
+	newLoc := segment.Location{Segment: newSeg, Off: 200, Len: 20}
+	rec := Rec{
+		Kind: format.KindUnmark, File: fid(1), Seg: oldSeg,
+		Ext: core.Extent{Off: 0, Len: 4096}, Pair: index.Numbers{Version: ver(1), Seq: 1},
+		Seq: 1, Tag: 1, Loc: oldLoc,
+	}
+	tr.Register(rec)
+	tr.RegisterReappend(oldLoc, newLoc)
+	cp := rec
+	cp.Seg, cp.Loc = newSeg, newLoc
+	if got := tr.recs[rec.File][cp]; got != 1 {
+		t.Fatalf("the re-appended copy has %d registrations, want 1", got)
+	}
+	// The class spans two segments, so neither holds yet. Retiring the
+	// original leaves the copy as the sole placement, which re-holds its
+	// segment.
+	tr.Unregister(rec)
+	if !tr.Held(newSeg) {
+		t.Fatal("the re-appended copy does not hold its segment after the original left, want it registered")
+	}
+}
+
+func TestRegisterReappendClonesPendingForget(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	home, other, newHome := f.takeIn(t), f.takeIn(t), f.takeIn(t)
+	rec := forgetAt(60)
+	rec.Tag, rec.Seg = 1, home
+	rec.Loc = segment.Location{Segment: home, Off: 100, Len: 20}
+	newLoc := segment.Location{Segment: newHome, Off: 200, Len: 20}
+	tr.RegisterForgetPending(rec, []core.SegmentID{other})
+	tr.RegisterReappend(rec.Loc, newLoc)
+	cp := rec
+	cp.Seg, cp.Loc = newHome, newLoc
+	if !tr.forgetPendingOf(cp) {
+		t.Fatal("the re-appended forget copy is not pending, want the source's pending state cloned")
+	}
+	if snap := tr.forgetSnapshotOf(cp); !slices.Contains(snap, other) {
+		t.Fatalf("the re-appended forget snapshot = %v, want it cloned from the source", snap)
+	}
+	tr.CompleteForget(rec, nil)
+	if tr.forgetPendingOf(cp) {
+		t.Fatal("CompleteForget left the re-appended copy pending")
+	}
+}
+
+func TestAbandonForgetDropsEveryPlacement(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	olderHome, home, other, newHome := f.takeIn(t), f.takeIn(t), f.takeIn(t), f.takeIn(t)
+	older := forgetAt(61)
+	older.Tag, older.Seg = 1, olderHome
+	failed := forgetAt(62)
+	failed.Tag, failed.Seg = 1, home
+	failed.Loc = segment.Location{Segment: home, Off: 100, Len: 20}
+	newLoc := segment.Location{Segment: newHome, Off: 200, Len: 20}
+	tr.RegisterForgetPending(older, []core.SegmentID{newHome, other})
+	tr.RegisterForgetPending(failed, []core.SegmentID{other})
+	tr.RegisterReappend(failed.Loc, newLoc)
+	cp := failed
+	cp.Seg, cp.Loc = newHome, newLoc
+	tr.AbandonForget(failed)
+	if _, ok := tr.forgets[failed]; ok {
+		t.Fatal("the failed forget's source placement is still registered after AbandonForget")
+	}
+	if _, ok := tr.forgets[cp]; ok {
+		t.Fatal("the failed forget's re-appended placement is still registered after AbandonForget")
+	}
+	if tr.forgetPendingOf(failed) || tr.forgetPendingOf(cp) {
+		t.Fatal("a failed forget placement is still pending after AbandonForget")
+	}
+	if snap := tr.forgetSnapshotOf(older); !slices.Contains(snap, newHome) {
+		t.Fatalf("the older snapshot %v lost the failed forget's home %d, want it held until retirement", snap, newHome)
+	}
+}
+
+func TestRegisterReappendBeforeTheOriginal(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	oldSeg, newSeg := f.takeIn(t), f.takeIn(t)
+	oldLoc := segment.Location{Segment: oldSeg, Off: 100, Len: 20}
+	newLoc := segment.Location{Segment: newSeg, Off: 200, Len: 20}
+	rec := Rec{
+		Kind: format.KindUnmark, File: fid(1), Seg: oldSeg,
+		Ext: core.Extent{Off: 0, Len: 4096}, Pair: index.Numbers{Version: ver(1), Seq: 1},
+		Seq: 1, Tag: 1, Loc: oldLoc,
+	}
+	// The window's re-append can reach the tracker before the append's
+	// caller registers the original.
+	tr.RegisterReappend(oldLoc, newLoc)
+	tr.Register(rec)
+	cp := rec
+	cp.Seg, cp.Loc = newSeg, newLoc
+	if got := tr.recs[rec.File][cp]; got != 1 {
+		t.Fatalf("the re-appended copy has %d registrations after the original landed, want 1", got)
+	}
+}
+
+func TestRegisterReappendForgetBeforeTheOriginal(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	home, other, newHome := f.takeIn(t), f.takeIn(t), f.takeIn(t)
+	rec := forgetAt(63)
+	rec.Tag, rec.Seg = 1, home
+	rec.Loc = segment.Location{Segment: home, Off: 100, Len: 20}
+	newLoc := segment.Location{Segment: newHome, Off: 200, Len: 20}
+	tr.RegisterReappend(rec.Loc, newLoc)
+	tr.RegisterForgetPending(rec, []core.SegmentID{other})
+	cp := rec
+	cp.Seg, cp.Loc = newHome, newLoc
+	if !tr.forgetPendingOf(cp) {
+		t.Fatal("the re-appended forget copy is not pending after the original landed, want it registered")
+	}
+	if snap := tr.forgetSnapshotOf(cp); !slices.Contains(snap, other) {
+		t.Fatalf("the re-appended forget snapshot = %v, want the source's snapshot", snap)
+	}
+}
+
+func TestCompleteForgetSameIdentityHomesDoNotHoldEachOther(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	homeA, homeB, other := f.takeIn(t), f.takeIn(t), f.takeIn(t)
+	a := forgetAt(70)
+	a.Tag, a.Seg = 1, homeA
+	a.Loc = segment.Location{Segment: homeA, Off: 100, Len: 20}
+	b := a
+	b.Seg, b.Loc = homeB, segment.Location{Segment: homeB, Off: 200, Len: 20}
+	tr.RegisterForgetPending(a, []core.SegmentID{other})
+	tr.RegisterForgetPending(b, []core.SegmentID{other})
+	tr.CompleteForget(a, []core.SegmentID{homeA, homeB})
+	if snap := tr.forgetSnapshotOf(a); slices.Contains(snap, homeB) {
+		t.Fatalf("placement A's snapshot %v names placement B's home %d", snap, homeB)
+	}
+	if snap := tr.forgetSnapshotOf(b); slices.Contains(snap, homeA) {
+		t.Fatalf("placement B's snapshot %v names placement A's home %d", snap, homeA)
+	}
+	tr.SegmentRetired(other, nil)
+	if tr.ForgetLive(1) {
+		t.Fatal("the forget is still live after its only content segment retired, want both placements released")
+	}
+	if tr.Held(homeA) || tr.Held(homeB) {
+		t.Fatalf("a forget home is still held after its snapshot emptied: A %v B %v", tr.Held(homeA), tr.Held(homeB))
+	}
+}
+
+func TestSameForgetHomesAreExcludedInEitherRegistrationOrder(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	homeA, homeB, other := f.takeIn(t), f.takeIn(t), f.takeIn(t)
+	a := forgetAt(71)
+	a.Tag, a.Seg = 1, homeA
+	a.Loc = segment.Location{Segment: homeA, Off: 100, Len: 20}
+	b := a
+	b.Seg, b.Loc = homeB, segment.Location{Segment: homeB, Off: 200, Len: 20}
+	tr.RegisterForget(a, []core.SegmentID{homeB, other})
+	tr.RegisterForget(b, []core.SegmentID{homeA, other})
+	if snap := tr.forgetSnapshotOf(a); slices.Contains(snap, homeB) {
+		t.Fatalf("the first placement's snapshot %v names the second's home %d", snap, homeB)
+	}
+	if snap := tr.forgetSnapshotOf(b); slices.Contains(snap, homeA) {
+		t.Fatalf("the second placement's snapshot %v names the first's home %d", snap, homeA)
+	}
+}

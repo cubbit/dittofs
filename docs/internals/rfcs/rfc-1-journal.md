@@ -2981,10 +2981,11 @@ outrank a record in another segment **or** its removal marker is unsettled
 ([§3.6](#3.6%20Truncate%2C%20deallocate%20and%20delete)): recovery rebuilds the marker from it. A forget record is live while
 any other segment holds a record of its tag below its sequence number ([§3](#3.%20Interface)).
 A forget whose call has not returned durable is pending and live even with an
-empty snapshot; its own segment never enters its snapshot. A durable newer
-forget's home leaves an older same-tag snapshot, because the newer record
-covers a superset, while a pending newer one stays until `CompleteForget`, so
-two forget homes cannot hold each other live.
+empty snapshot. No placement of one forget identity enters another
+placement's snapshot, so two copies of one record cannot hold each other
+live. A durable newer forget's home leaves an older same-tag snapshot,
+because the newer record covers a superset, while a pending newer one stays
+until `CompleteForget`, so two forget homes cannot hold each other live.
 An offloaded or unmark record is live while it
 decides the bit of a held or retained extent ([RFC 28 §3.2](rfc-28-journal-format.md#3.2%20Offload%20state%20after%20recovery)). Hold, unhold and stamp
 records are live while the hold or stamp they record is ([§3.11](#3.11%20Snapshot%20holds)). A `reconcile`

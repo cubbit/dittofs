@@ -2,11 +2,14 @@ package datapath
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/capacity"
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
+	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 )
 
 // heldOffloaded reports the offloaded bit of the first held piece of file f
@@ -126,5 +129,37 @@ func TestAReleaseReleasesItsOffloadedRecords(t *testing.T) {
 	}
 	if c.liveness.Held(seg) {
 		t.Fatalf("segment %d, holding only the released write and its records, is still held after the release", seg)
+	}
+}
+
+// TestWaitAllDurableWaitsEveryLocation pins the Unmark durability contract:
+// records of one call can land in different segments, so every place is
+// waited on, and the first failure stops the wait.
+func TestWaitAllDurableWaitsEveryLocation(t *testing.T) {
+	locs := []segment.Location{{Segment: 1}, {Segment: 2}, {Segment: 3}}
+	var got []segment.Location
+	if err := waitAllDurable(locs, func(loc segment.Location) error {
+		got = append(got, loc)
+		return nil
+	}); err != nil {
+		t.Fatalf("waitAllDurable: %v", err)
+	}
+	if !slices.Equal(got, locs) {
+		t.Fatalf("waited on %v, want every location %v", got, locs)
+	}
+
+	boom := errors.New("sync failed")
+	got = nil
+	if err := waitAllDurable(locs, func(loc segment.Location) error {
+		got = append(got, loc)
+		if loc.Segment == 2 {
+			return boom
+		}
+		return nil
+	}); !errors.Is(err, boom) {
+		t.Fatalf("waitAllDurable error = %v, want the injected failure", err)
+	}
+	if !slices.Equal(got, locs[:2]) {
+		t.Fatalf("waited on %v, want the locations through the failure %v", got, locs[:2])
 	}
 }

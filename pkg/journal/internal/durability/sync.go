@@ -40,6 +40,13 @@ type Config struct {
 	// share's figure takes its bytes. Nil means none.
 	Landed func(tag core.ShareTag, n int64)
 
+	// ReappendRegister, when set, is told of every header-only record a
+	// failed window re-appends, with its old and new places, so the liveness
+	// tracker can register the copy at its new home. A header-only record
+	// carries no index bytes, so without this the durable copy is the one
+	// copy the tracker does not hold. Nil registers nothing.
+	ReappendRegister func(oldLoc, newLoc segment.Location)
+
 	// Index is the placement index the layer lifts retained content out of
 	// when a sync completes. It is required.
 	Index *index.Index
@@ -256,6 +263,10 @@ type Durability struct {
 	//
 	// decision: forgetGate is unranked: it is held across an append, which
 	// takes locks of its own, and no ranked domain orders it.
+	//
+	// ponytail: one gate covers every tag, so a slow re-append of one tag
+	// stalls forgets of the others and, behind a waiting writer, other
+	// re-appends. Shard it per tag if a profile shows cross-tag stalls.
 	forgetGate sync.RWMutex
 	// ledgerMu serializes the per-tag re-append ledger's appends, which the
 	// read side allows concurrently.
@@ -466,6 +477,8 @@ type Durability struct {
 	resolved func(stream uint32, seg core.SegmentID)
 	// landed is Config.Landed.
 	landed func(tag core.ShareTag, n int64)
+	// reappendRegister is Config.ReappendRegister.
+	reappendRegister func(oldLoc, newLoc segment.Location)
 
 	// readOnly is the journal's read-only entry, handed the failure that
 	// stopped a stream. New installs Enter; it is replaceable before Start.
@@ -595,18 +608,19 @@ func New(cfg Config) (*Durability, error) {
 		log = slog.New(slog.DiscardHandler)
 	}
 	d := &Durability{
-		reach:    &reach{},
-		clock:    cfg.Clock,
-		domains:  cfg.Domains,
-		tracer:   cfg.Tracer,
-		log:      log,
-		resolved: cfg.Resolved,
-		landed:   cfg.Landed,
-		index:    cfg.Index,
-		undo:     cfg.Undo,
-		made:     map[uint32]*stream{},
-		done:     make(chan struct{}),
-		change:   make(chan struct{}),
+		reach:            &reach{},
+		clock:            cfg.Clock,
+		domains:          cfg.Domains,
+		tracer:           cfg.Tracer,
+		log:              log,
+		resolved:         cfg.Resolved,
+		landed:           cfg.Landed,
+		reappendRegister: cfg.ReappendRegister,
+		index:            cfg.Index,
+		undo:             cfg.Undo,
+		made:             map[uint32]*stream{},
+		done:             make(chan struct{}),
+		change:           make(chan struct{}),
 
 		check:     cfg.Check,
 		makeSpare: cfg.MakeSpare,

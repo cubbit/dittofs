@@ -581,18 +581,16 @@ func (t *Tracker) forgetSnapshotOf(rec Rec) []core.SegmentID {
 // droppable or gone, and a copy would register no liveness of its own.
 func (t *Tracker) CarryForget(src, cp Rec) {
 	t.rm.Lock()
-	srcSnap, ok := t.forgets[src]
+	crossed, rel, retest, ok := t.carryForgetLocked(src, cp)
+	var next segment.Location
+	var reappend bool
+	if ok {
+		next, reappend = t.takePendingReappendLocked(cp.Loc)
+	}
+	t.rm.Unlock()
 	if !ok {
-		t.rm.Unlock()
 		return
 	}
-	pending := t.forgetPending[src]
-	segs := make([]core.SegmentID, 0, len(srcSnap))
-	for s := range srcSnap {
-		segs = append(segs, s)
-	}
-	crossed, rel, retest := t.registerForgetLocked(cp, segs, pending)
-	t.rm.Unlock()
 	t.fireCrossed(crossed)
 	for _, s := range rel {
 		t.releaseCount(s.rec, s.delta)
@@ -600,4 +598,23 @@ func (t *Tracker) CarryForget(src, cp Rec) {
 	if retest {
 		t.retest(cp.File)
 	}
+	if reappend {
+		t.RegisterReappend(cp.Loc, next)
+	}
+}
+
+// carryForgetLocked is CarryForget under rm. ok is false when src carries no
+// snapshot, so there is nothing to clone.
+func (t *Tracker) carryForgetLocked(src, cp Rec) (crossed []core.SegmentID, rel []spentRec, retest, ok bool) {
+	srcSnap, ok := t.forgets[src]
+	if !ok {
+		return nil, nil, false, false
+	}
+	pending := t.forgetPending[src]
+	segs := make([]core.SegmentID, 0, len(srcSnap))
+	for s := range srcSnap {
+		segs = append(segs, s)
+	}
+	crossed, rel, retest = t.registerForgetLocked(cp, segs, pending)
+	return crossed, rel, retest, true
 }

@@ -254,8 +254,8 @@ func (c *Core) setPendingUnmarks(id core.FileID, p []pendingUnmark) {
 // names, appends an unmark record for each extent it cleared, naming the
 // extent's highest version cleared, and waits until those records are durable
 // before returning. A nil return therefore survives a crash; an error leaves
-// the bits clear in memory and the caller must retry, which appends fresh
-// records for every extent the failed call cleared.
+// the bits clear in memory and the caller must retry, which re-clears every
+// extent the failed call cleared and appends a fresh record for it.
 //
 // Its refusals come in MarkOffloaded's order — a cancelled ctx, a closed
 // handle, another share's file, and a zero-length or invalid extent refused
@@ -286,10 +286,10 @@ func (c *Core) Unmark(ctx context.Context, s *Share, id core.FileID, extents []c
 
 	pending := c.pendingUnmarks(id)
 	unlock := c.domains.Lock(id)
-	last, clearedNow, err := c.appendUnmarksLocked(s, id, pending, extents)
+	locs, clearedNow, err := c.appendUnmarksLocked(s, id, pending, extents)
 	unlock()
-	if err == nil && last != (segment.Location{}) {
-		err = c.dur.WaitDurable(last)
+	if err == nil {
+		err = waitAllDurable(locs, c.dur.WaitDurable)
 	}
 	if err != nil {
 		c.setPendingUnmarks(id, append(pending, clearedNow...))
@@ -299,30 +299,60 @@ func (c *Core) Unmark(ctx context.Context, s *Share, id core.FileID, extents []c
 	return nil
 }
 
-// appendUnmarksLocked appends fresh records for pending and then clears and
-// appends the requested extents, returning the last record's place and the
-// extents this call cleared. The caller holds the file's append domain. On an
-// error it returns the extents cleared before the failure, which the caller
-// adds to the pending set: their bits are clear in memory and their records
-// must be written by the retry.
-func (c *Core) appendUnmarksLocked(s *Share, id core.FileID, pending []pendingUnmark, extents []core.Extent) (segment.Location, []pendingUnmark, error) {
-	var last segment.Location
+// waitAllDurable waits for every place in locs, in append order. A record can
+// land in a different segment from the one before it — a roll or a failed
+// window — so waiting only for the last would let an earlier record's segment
+// stay unresolved behind a nil return.
+func waitAllDurable(locs []segment.Location, wait func(segment.Location) error) error {
+	for _, loc := range locs {
+		if err := wait(loc); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// appendUnmarksLocked re-clears and appends fresh records for pending, then
+// clears and appends the requested extents, returning every record's place
+// and the extents this call cleared. The re-clear makes the retry's memory
+// match the record it writes when a MarkOffloaded landed between the
+// attempts, and the record takes the highest version the re-clear changed.
+// The caller holds the file's append domain. On an error it returns the
+// places appended before the failure and the extents cleared before it,
+// which the caller adds to the pending set: their bits are clear in memory
+// and their records must be written by the retry.
+func (c *Core) appendUnmarksLocked(s *Share, id core.FileID, pending []pendingUnmark, extents []core.Extent) ([]segment.Location, []pendingUnmark, error) {
+	var locs []segment.Location
 	var clearedNow []pendingUnmark
 	for _, p := range pending {
 		draw, err := c.headroom.Admit(capacity.Unmark)
 		if err != nil {
-			return last, clearedNow, err
+			return locs, clearedNow, err
 		}
-		loc, err := c.appendHeader(s.Tag, id, format.KindUnmark, p.extent, p.version, draw)
+		// The failed call cleared this extent in memory, but a later
+		// MarkOffloaded may have set the bit again. Re-clear it so the
+		// retry's memory matches the record it is about to append, whose
+		// version must cover every piece the re-clear changed.
+		cleared, hd, err := c.index.Unmark(s.Tag, id, []core.Extent{p.extent})
 		if err != nil {
-			return last, clearedNow, err
+			c.headroom.Refund(draw)
+			return locs, clearedNow, err
 		}
-		last = loc
+		c.Account(hd)
+		v := p.version
+		if len(cleared) > 0 && cleared[0].Count > 0 && cleared[0].Newest.Compare(v) > 0 {
+			v = cleared[0].Newest
+		}
+		loc, err := c.appendHeader(s.Tag, id, format.KindUnmark, p.extent, v, draw)
+		if err != nil {
+			return locs, clearedNow, err
+		}
+		locs = append(locs, loc)
 	}
 	for _, e := range extents {
 		draw, err := c.headroom.Admit(capacity.Unmark)
 		if err != nil {
-			return last, clearedNow, err
+			return locs, clearedNow, err
 		}
 		cleared, hd, err := c.index.Unmark(s.Tag, id, []core.Extent{e})
 		if err != nil {
@@ -330,7 +360,7 @@ func (c *Core) appendUnmarksLocked(s *Share, id core.FileID, pending []pendingUn
 			if len(cleared) > 0 && cleared[0].Count > 0 {
 				clearedNow = append(clearedNow, pendingUnmark{extent: e, version: cleared[0].Newest})
 			}
-			return last, clearedNow, err
+			return locs, clearedNow, err
 		}
 		c.Account(hd)
 		if len(cleared) == 0 || cleared[0].Count == 0 {
@@ -341,11 +371,11 @@ func (c *Core) appendUnmarksLocked(s *Share, id core.FileID, pending []pendingUn
 		clearedNow = append(clearedNow, pe)
 		loc, err := c.appendHeader(s.Tag, id, format.KindUnmark, e, cleared[0].Newest, draw)
 		if err != nil {
-			return last, clearedNow, err
+			return locs, clearedNow, err
 		}
-		last = loc
+		locs = append(locs, loc)
 	}
-	return last, clearedNow, nil
+	return locs, clearedNow, nil
 }
 
 // appendHeader appends one header-only offloaded or unmark record for extent

@@ -343,6 +343,7 @@ func TestAWindowReappendRacingForgetsLivenessIsCovered(t *testing.T) {
 func TestForgetAOneShotSyncFailureHeals(t *testing.T) {
 	const tagT, tagU = ShareTag(3), ShareTag(8)
 	j, seam, _, _, _ := openDeferralJournal(t)
+	j.core.HoldRetirements()
 	streams := j.core.Streams()
 	if _, placed := streams.StreamOf(core.FileID{}); !placed {
 		streams.SeedStream(core.FileID{}, 0)
@@ -389,6 +390,18 @@ func TestForgetAOneShotSyncFailureHeals(t *testing.T) {
 	}
 	if !j.core.Liveness().ForgetLive(tagT) {
 		t.Fatal("the forget record is not live after its one-shot sync failure healed, want it live")
+	}
+	newHome, ok := streams.For(core.FileID{}).OpenSegment()
+	if !ok || newHome == home {
+		t.Fatalf("the re-appended forget's segment = %d (ok %v), want one other than the failed %d", newHome, ok, home)
+	}
+	// The original registration still stands in the failed segment, so the
+	// identity class spans two segments and holds neither. Retiring the
+	// original leaves the re-appended copy as the sole placement, which
+	// must re-hold its segment.
+	j.core.Liveness().SegmentRetired(home, nil)
+	if !j.core.Liveness().Held(newHome) {
+		t.Fatalf("the re-appended forget's segment %d is not held after the original retired, want its copy registered", newHome)
 	}
 }
 

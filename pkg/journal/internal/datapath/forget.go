@@ -210,10 +210,12 @@ func (c *Core) Forget(ctx context.Context, tag core.ShareTag) error {
 		Tag:  tag,
 	}, format.RecordBody{})
 	if err != nil {
-		// The record never landed, so the headroom never spent it and no
-		// re-append needs the ledger.
+		// The record may have reached the stream's ledger before the
+		// error, so suppress its re-append rather than leave a record the
+		// caller was told did not land. Nothing was registered yet, so
+		// there is no liveness to abandon.
 		c.headroom.Refund(draw)
-		c.dur.CancelForget(tag)
+		c.dur.FailForget(tag, seq)
 		gateArmed = false
 		return err
 	}
@@ -258,10 +260,11 @@ func (c *Core) Forget(ctx context.Context, tag core.ShareTag) error {
 		// re-append, then take the pending registration back: a caller
 		// answered with a failure owns nothing it told the tag left whole.
 		// The caller retries the forget; the successful retry's
-		// NoteForgotten clears the suppression.
+		// NoteForgotten clears the suppression. Every placement goes,
+		// including a copy a repack carried while the record was pending.
 		c.dur.FailForget(tag, seq)
 		gateArmed = false
-		c.liveness.Unregister(forgetRec)
+		c.liveness.AbandonForget(forgetRec)
 		return err
 	}
 

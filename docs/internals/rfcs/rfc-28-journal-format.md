@@ -1094,7 +1094,9 @@ where the one with the highest sequence number among those whose version is at o
 above the content's is an offloaded record. Without `Unmark`, a bit no ref
 justifies would let eviction drop content whose only copy is here. A crash before
 `Unmark` returns can leave the earlier bit standing, so the caller must retry or
-reseed; a lost synced tail is likewise the reseed's to re-derive before eviction
+reseed; the retry re-clears the extent and writes a fresh record, so a mark that
+landed between the attempts cannot leave memory and recovery disagreeing. A lost
+synced tail is likewise the reseed's to re-derive before eviction
 ([RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)).
 
 ### 3.3 Torn and corrupt records

@@ -526,8 +526,9 @@ type Core struct {
 	// forgetting is the set of tags whose Forget path is running — the mark
 	// that path sets on the registry before its barrier and clears when it
 	// returns. Its reader, isForgetting, is what the reclamation pass's
-	// copies consult under a file's append domain; the setter belongs to the
-	// Forget path, which does not exist yet, so the set lands empty and
+	// copies consult under a file's append domain; markForgetting and
+	// clearForgetting are the setter and clearer the Forget path uses, so the
+	// set is empty until a forget runs and
 	// reads that way. See shares.go.
 	forgetting map[core.ShareTag]struct{}
 	// decision: forgettingMu is a leaf. It guards the mark set's lookups and
@@ -684,7 +685,10 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	// cache — the index, the counters, the domains and Account are all of
 	// the core's own — so nothing downstream constrains this order.
 	d, err := durability.New(durability.Config{
-		Landed:   func(tag core.ShareTag, n int64) { c.cap.Landed(tag, n) }, // c.cap is set before d.Start
+		Landed: func(tag core.ShareTag, n int64) { c.cap.Landed(tag, n) }, // c.cap is set before d.Start
+		ReappendRegister: func(oldLoc, newLoc segment.Location) {
+			tr.RegisterReappend(oldLoc, newLoc)
+		},
 		Clock:    deps.Clock,
 		Domains:  domains,
 		Tracer:   deps.Tracer,

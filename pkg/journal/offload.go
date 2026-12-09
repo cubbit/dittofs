@@ -185,8 +185,8 @@ func (h *Handle) MarkOffloaded(ctx context.Context, id FileID, extents []Extent,
 // names, appends a record for each extent it cleared, and waits until those
 // records are durable before returning. A nil return therefore survives a
 // crash; an error leaves the bits clear in memory and the caller must retry,
-// which writes fresh records for the extents the failed call cleared. It may
-// be called on any file at any time.
+// which re-clears the extents the failed call cleared and writes fresh
+// records for them. It may be called on any file at any time.
 func (h *Handle) Unmark(ctx context.Context, id FileID, extents []Extent) error {
 	if err := h.readOnly(); err != nil {
 		return err

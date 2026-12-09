@@ -424,6 +424,11 @@ func (d *Durability) reappendHeaderOnly(st *stream, w *window, e entry, id core.
 	if err != nil {
 		return err
 	}
+	// A header-only record carries no index bytes, so the tracker must
+	// learn the copy's new home before the segment can seal or retire.
+	if d.reappendRegister != nil {
+		d.reappendRegister(e.w.Loc, p.Loc)
+	}
 	st.mu.Lock()
 	st.leaveWindowLocked(w, e, p.Loc)
 	st.mu.Unlock()

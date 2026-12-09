@@ -32,7 +32,8 @@ unfixed code and RFC text that states the resulting contract.
 - A durable newer forget's home does not stay in an older same-tag snapshot,
   while a pending newer one stays until completion, so two forget homes cannot
   hold each other live.
-- A forget record does not hold its own home segment live.
+- A forget record does not hold its own home segment live, and two
+  placements of one forget identity do not hold each other's homes live.
 - RFC 1, RFC 28 and RFC 8 state the same contracts as the code.
 
 ## Non-goals
@@ -60,7 +61,13 @@ unfixed code and RFC text that states the resulting contract.
 ### #7489 — durable `Unmark`
 
 Chosen: make `Unmark` durable-before-return and make its retry explicit.
-`MarkOffloaded` remains asynchronous.
+`MarkOffloaded` remains asynchronous. `Unmark` waits for every record it
+appended, not just the last: records of one call can land in different
+segments, and an earlier one may be in a failed window while a later one is
+already durable. A retry re-clears each pending extent under the file append
+domain before it appends, and writes the record at the highest version the
+re-clear changed, so a `MarkOffloaded` between the attempts cannot leave
+memory and recovery disagreeing.
 
 Rejected: ratify the asynchronous contract in the RFCs only. It is cheaper,
 but leaves the failed-append retry bug and makes every caller responsible for
@@ -156,10 +163,23 @@ ledger segments, clears the pending flag, and drops a placement whose
 snapshot is empty. `SegmentRetired` leaves a pending forget registered when
 its snapshot empties; `forgetTaken` clears the pending flag.
 
-`RegisterForgetPending` and `CompleteForget` exclude the placement's own
-segment (`rec.Seg`) from its snapshot. A forget record retires with its own
-segment, so it need not outlive it; including it would hold the segment
-against itself forever.
+`RegisterForgetPending` and `CompleteForget` exclude every placement of the
+same forget identity (tag and sequence) from each placement's snapshot, not
+just the placement's own segment. A forget record retires with whichever home
+goes first, and a survivor covers the same records, so one copy need not
+outlive another; including another placement's home would let two copies hold
+each other live forever. The exclusion is applied when each placement
+registers and again at completion, so it is independent of registration order
+and of the order in which a ledger segment is learned.
+
+A failed window's re-appended header-only record is registered at its new
+home. The durability layer reports the old and new places to the tracker,
+which clones the original Rec — with the flags its drop rule needs — from its
+placement index and registers the copy. The original registration stays until
+its segment retires, and the identity class then holds the copy alone. A
+re-append that reaches the tracker before the append's caller registers the
+original leaves its new place in a pending map, and the registration picks it
+up, so the copy is never lost to that race.
 
 Repack carries the pending state atomically: `CarryForget(src, cp)` clones the
 source's snapshot and pending flag and registers the copy under one registry
@@ -196,6 +216,12 @@ as pending while the journal takes writes, so the forget would hang.
 - `CancelForget` discards collection and the ledger and leaves the suppression
   alone. An append that failed may still have left bytes, and only a
   successful `NoteForgotten` clears the mark.
+
+A failed `Forget` abandons every placement of its record, including a copy a
+repack carried while it was pending, so no placement stays pending forever.
+Older same-tag snapshots deliberately keep the failed record's home until it
+retires: the failed record may still hold records below an older forget, and
+the older forget must not drop while that home stands.
 
 A failed `Forget` is an uncertain outcome, not a retraction. A record that
 survives to a reopen is applied by recovery, which rebuilds its liveness from
