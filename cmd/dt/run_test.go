@@ -181,4 +181,7 @@ func TestCoverageRefusesCellsItCannotProfile(t *testing.T) {
 	if _, err := dt(t, "run", "dircell", "--coverage"); err == nil || !strings.Contains(err.Error(), "relative to the checkout") {
 		t.Errorf("cell with a dir and --coverage: %v", err)
 	}
+	if _, err := dt(t, "run", "rootcell", "--coverage", "--in", "container"); err == nil || !strings.Contains(err.Error(), "runs on the host") {
+		t.Errorf("--coverage --in container: %v", err)
+	}
 }

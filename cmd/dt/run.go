@@ -93,6 +93,9 @@ func newRun() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if coverage && in == "container" {
+				return errors.New("--coverage runs on the host: the profile path is the host's")
+			}
 			// With --json, stdout holds the JSON alone, and the rest goes to stderr.
 			out := cmd.OutOrStdout()
 			if asJSON {
