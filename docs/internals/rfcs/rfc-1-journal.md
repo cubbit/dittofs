@@ -1094,10 +1094,14 @@ DropOlder(ctx context.Context, id FileID, e Extent, below Version) error
 
 `MarkOffloaded` sets the offloaded bit of the held extents of `id` that `extents`
 names, for content whose versions lie between `oldest` and `newest`, the versions
-recorded on the ref that covers it; it never clears a bit. `Unmark` clears the
-bit. Both append a record, so the bits survive a restart — except
-`MarkOffloaded` below half the headroom, which sets the bits and appends none, so
-they are lost with the next crash ([§6](#6.%20Capacity)) — and the caller **MAY**
+recorded on the ref that covers it; it never clears a bit. It appends a record
+so the bits can survive a restart and returns before that record is durable;
+below half the headroom it sets the bits and appends none, so they are lost
+with the next crash ([§6](#6.%20Capacity)). Losing a mark is the safe direction:
+the extent is offered again. `Unmark` clears the bit, appends a record for each
+extent it cleared, and returns nil only once those records are durable. An
+error leaves the bits clear in memory and the caller **MUST** retry, which
+writes fresh records for the extents the failed call cleared. The caller **MAY**
 call either on any file at any time. The engine uses them after a restart, to
 reseed the bits from its refs and to clear one no ref justifies
 ([RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)). How the records are rebuilt, and what a version outside the range
@@ -2173,6 +2177,7 @@ Record 104 stays as long as the version-7 bytes it marks offloaded are held.
 | Rule | Why |
 | --- | --- |
 | A record **MUST** be written before `WriteAt` returns, and synced by a `Sync` or within the sync bound, whichever comes first ([§5.2](#5.2%20Syncing)). `Sync` returns only once synced. | The acknowledgement is a promise, of exactly the durability §5.2 states. |
+| `Unmark`'s records **MUST** be durable before it returns nil. | Otherwise a crash can resurrect an offloaded bit after the caller removed the remote copy, and eviction can drop the only copy. |
 | `Release` **MUST NOT** precede the committed offload transaction the offloaded bit reflects. | Otherwise a crash can leave content whose only copy is gone ([RFC 0 §8.1](rfc-0-data-lifecycle.md#8.1%20Evict)). |
 | A release record **MUST** be durable before the segment holding the record it released is unlinked or recycled ([RFC 28 §2.2](rfc-28-journal-format.md#2.2%20Segments)). | Otherwise a crash can lose the record and keep the unlink, and an older record the release covered is held again ([§3.5](#3.5%20Release)). |
 | A segment's records **MUST** be durable before the segment is unlinked or recycled by reclamation. | A reclaim pass **MUST** be content-preserving ([RFC 0 §8.2](rfc-0-data-lifecycle.md#8.2%20Reclaim)). |

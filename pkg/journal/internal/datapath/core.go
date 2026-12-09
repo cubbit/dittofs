@@ -277,16 +277,23 @@ type coreOptions struct {
 	check func() error
 }
 
+// unmarkShardCount is the number of mutexes that serialize Unmark calls.
+// A file's shard is a hash of its id, so the table is bounded and a retry
+// of one file cannot interleave with another call of the same file.
+const unmarkShardCount = 64
+
 // Core is the journal's assembled write and read paths: the placement index,
 // the segment streams, the durability layer over them, and the counters that
 // follow the index's held-state deltas.
 //
-// decision: a Core owns no lock that spans I/O. The one domain it uses is the
-// file append domain, taken through its domain table and held across a file's
-// append and publish, which includes I/O; its counters are atomics. Its two
-// mutexes, the dirty-file list's and the per-share ledger's, are leaves, each
-// held only for a map operation. Revisit
-// if a core-wide invariant ever needs a mutex that outlives one.
+// decision: a Core owns no lock that spans I/O except an Unmark shard, which
+// serializes one file's unmark across its durability wait and is taken before
+// the file append domain, never while holding it. The one domain it uses is
+// the file append domain, taken through its domain table and held across a
+// file's append and publish, which includes I/O; its counters are atomics.
+// Its other mutexes, the dirty-file list's, the per-share ledger's and the
+// unmark pending map's, are leaves, each held only for a map operation.
+// Revisit if a core-wide invariant ever needs a mutex that outlives one.
 type Core struct {
 	index         *index.Index
 	dirtyFiles    dirtyList
@@ -348,6 +355,17 @@ type Core struct {
 	// tag's records as unindexed — the figures alone cannot tell the
 	// window from a forget that finished.
 	forgetEpoch atomic.Uint64
+
+	// unmarkShards serializes Unmark calls of one file across the durability
+	// wait, so a retry cannot overtake the call that left a pending record.
+	// A shard is held only across one Unmark; unrelated files share a shard
+	// only by hash collision.
+	unmarkShards [unmarkShardCount]sync.Mutex
+	// unmarkMu guards unmarkPending. unmarkPending holds, per file, the
+	// extents whose bits an Unmark cleared but whose records are not known
+	// durable, with the version each record must carry.
+	unmarkMu      sync.Mutex
+	unmarkPending map[core.FileID][]pendingUnmark
 
 	held, dirty, retained atomic.Int64
 	writtenBytes          atomic.Uint64
