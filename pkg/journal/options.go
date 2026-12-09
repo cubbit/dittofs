@@ -126,16 +126,12 @@ func WithSparesReady(f func(core.SparesWait)) Option {
 	return Option{func(cfg *core.Config) { cfg.SparesReady = f }}
 }
 
-// WithRetirementsHeld keeps the journal's retirement worker from starting,
-// so a test drives every retirement itself through Repack. Without it the
-// worker starts as usual.
-//
-// decision: it is a test hook, like WithSparesReady, with no production
-// caller: the worker's tick and its claims race a test that means to retire
-// a segment in its own pass. Withdrawn when a caller outside the tree needs
-// to hold the worker, by giving the control a surface that caller can reach.
-func WithRetirementsHeld() Option {
-	return Option{func(cfg *core.Config) { cfg.NoRetireStart = true }}
+// NewOption builds an Option from a configuration function. Its parameter
+// type is internal, so only code inside the journal's tree can call it: it
+// is the door the test components use to add an option of their own without
+// a public With* function per hook.
+func NewOption(apply func(*core.Config)) Option {
+	return Option{apply: apply}
 }
 
 // withAcknowledged makes the open pass over a read inside ranges that no

@@ -182,7 +182,7 @@ func TestRFC1A_SettledRemovalOutlivesItsUnlinks(t *testing.T) {
 // the row releases it. Its file's identity classes are not the parked
 // retirement's, so the in-flight class gate never refuses its hand-over.
 func TestRFC1A_AnotherRetirementsDirectorySyncTakesTheOneShot(t *testing.T) {
-	f := journaltest.NewWithSegmentCapOptions(t, recordCap, nil, journal.WithRetirementsHeld())
+	f := journaltest.NewWithSegmentCapOptions(t, recordCap, nil, journaltest.HoldRetirements())
 	const size = recordCap / 2
 
 	// The settled row's stage: the old bytes in a segment of their own,

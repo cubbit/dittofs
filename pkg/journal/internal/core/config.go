@@ -38,7 +38,7 @@ type Config struct {
 
 	// NoRetireStart, when true, keeps the retirement worker from starting,
 	// so a test drives every retirement itself through Repack. It is a hook
-	// the test components pass through WithRetirementsHeld; production
+	// the test components pass through journaltest; production
 	// callers set nothing, so the worker starts as usual.
 	NoRetireStart bool
 
