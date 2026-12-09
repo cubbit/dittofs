@@ -2146,3 +2146,93 @@ func TestResentDelayedRecallIsNotCarried(t *testing.T) {
 
 	nothingRead(t, c)
 }
+
+// A recall whose CB_SEQUENCE the client answers NFS4ERR_BADSESSION is carried:
+// the sweep after the client's next session sends it there once, on that
+// session's first slot at sequence ID 1, and never again on either session
+// (RFC 8881 sections 2.10.6.1 and 2.10.6.2). Catches the recall freed and
+// lost, and the recall sent twice.
+func TestRecallAnsweredBadSessionGoesToTheNewSession(t *testing.T) {
+	n := newDownNode(t)
+
+	a := client(t, n.addr)
+	sess := n.session(t, a, nil)
+
+	g, h := n.grant(t, sess, "f")
+	mustRecall(t, n.last(t), g, h)
+	answer(t, a, statusReply(t, readCall(t, a), wire.NFS4ErrBadSession))
+
+	c := client(t, n.addr)
+	n.session(t, c, sess)
+
+	n.tick(t, protocol.SweepPeriod)
+
+	rec := callOn(t, c, "C, the new session's back connection")
+	recalled(t, rec, h)
+	wantSlotSeq(t, "the carried recall", rec, 0, 1)
+	answer(t, c, recallReply(t, rec, 0))
+
+	n.tick(t, protocol.SweepPeriod)
+
+	nothingRead(t, c)
+	nothingRead(t, a)
+}
+
+// A recall whose CB_SEQUENCE the client answers NFS4ERR_BADSESSION faults
+// the back channel: the session's next SEQUENCE answers
+// SEQ4_STATUS_BACKCHANNEL_FAULT, the sweep then marks the client down once,
+// its next SEQUENCE answers SEQ4_STATUS_CB_PATH_DOWN, and an OPEN is offered
+// no delegation (RFC 8881 section 18.46.3; RFC 21 section 3.4). Catches a
+// channel left looking healthy after the client said it has no such session.
+func TestRecallAnsweredBadSessionMarksPathDown(t *testing.T) {
+	n := newDownNode(t)
+
+	a := client(t, n.addr)
+	sess := n.session(t, a, nil)
+
+	p := &peer{sess: sess, seq: 2, recv: n.recv}
+	p.sequence(t, a)
+
+	g, h := n.grant(t, sess, "f")
+	mustRecall(t, n.last(t), g, h)
+	answer(t, a, statusReply(t, readCall(t, a), wire.NFS4ErrBadSession))
+
+	waitSilent(t, sess)
+
+	if got := p.sequence(t, a); got&backchannelFault == 0 {
+		t.Errorf("SEQUENCE after the session error answered flags %#x, want %#x",
+			got, backchannelFault)
+	}
+
+	n.tick(t, protocol.SweepPeriod)
+
+	if d := downs(n.rec); len(d) != 1 || d[0].Client != sess.Client {
+		t.Fatalf("the sweep after the session error made the ChannelDowns %+v, "+
+			"want one of client %v", d, sess.Client)
+	}
+
+	if got := p.sequence(t, a); got&cbPathDownClient == 0 {
+		t.Errorf("SEQUENCE after the sweep answered flags %#x, want path down", got)
+	}
+
+	if typ, _, _ := n.offered(n.v4(a, p), "o"); typ != delegateNone {
+		t.Errorf("an OPEN for read of the faulted client was offered type %d, "+
+			"want OPEN_DELEGATE_NONE", typ)
+	}
+}
+
+// waitSilent waits for the back channel of sess to go silent: the answer
+// that faults it is read on the connection's own goroutine, which no hook
+// reaches.
+func waitSilent(t *testing.T, sess *protocol.Session) {
+	t.Helper()
+
+	ctx := within(t)
+	for !sess.Back.Silent() {
+		if ctx.Err() != nil {
+			t.Fatal("the back channel never went silent")
+		}
+
+		runtime.Gosched()
+	}
+}

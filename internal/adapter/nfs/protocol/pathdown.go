@@ -1,7 +1,6 @@
 package protocol
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -137,20 +136,7 @@ func (s *Sessions) Destroy(ctx context.Context, id SessionID) (last bool) {
 // or the client's end. Overturned if a client is seen ending sessions faster
 // than its calls' deadline with more calls held than one channel's slots.
 func (s *Sessions) carryLocked(cl vfs.ClientID, lim *limiter, ended *BackChannel) {
-	held := ended.heldLocked()
-
-	lim.carried.mu.Lock()
-
-	lim.carried.calls = append(lim.carried.calls, held...)
-	slices.SortStableFunc(lim.carried.calls, func(x, y carriedCall) int {
-		return cmp.Compare(x.first, y.first)
-	})
-
-	if over := len(lim.carried.calls) - len(ended.tab); over > 0 {
-		lim.carried.calls = slices.Delete(lim.carried.calls, 0, over)
-	}
-
-	lim.carried.mu.Unlock()
+	lim.carried.add(len(ended.tab), ended.heldLocked()...)
 
 	s.sendCarriedLocked(cl, lim)
 }
@@ -170,10 +156,12 @@ func (s *Sessions) carryLocked(cl vfs.ClientID, lim *limiter, ended *BackChannel
 // its Connect runs, sends the call into it all the same. Nor is the sweep's
 // period a hard bound on the wait, since the sweep skips a client whose bind
 // holds its back-channel lock, so the wait can run to two periods, 10 s, or
-// more. That a client answers such a call NFS4ERR_BADSESSION and loses the
-// recall is taken from memory of the Linux server and client, not verified.
-// Overturned if a client is seen losing a recall so: the first SEQUENCE on
-// the new session would then send the carried calls instead.
+// more. A client that answers such a call NFS4ERR_BADSESSION faults the new
+// channel, which its next SEQUENCE reports, and the call is carried again,
+// within its deadline from its first sending, for the client's next back
+// channel. Overturned if a client is seen answering a carried call so on a
+// session it goes on using: the first SEQUENCE on the new session would then
+// send the carried calls instead.
 func (s *Sessions) sendCarriedLocked(cl vfs.ClientID, lim *limiter) {
 	lim.carried.mu.Lock()
 	n := len(lim.carried.calls)
