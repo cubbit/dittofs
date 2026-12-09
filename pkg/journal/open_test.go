@@ -966,6 +966,9 @@ func TestOpen_SparesReady_WaitsForThePool(t *testing.T) {
 		held.Release()
 		t.Fatal("the callback Open took was never called")
 	}
+	if j.SparesReady() {
+		t.Error("SparesReady reports true while the pool's first make is held")
+	}
 
 	answered := make(chan error, 1)
 	go func() {
@@ -985,6 +988,12 @@ func TestOpen_SparesReady_WaitsForThePool(t *testing.T) {
 	case err := <-answered:
 		if err != nil {
 			t.Fatalf("WaitSpares over a filled pool: %v", err)
+		}
+		if !j.SparesReady() {
+			t.Error("SparesReady reports false after the pool reached its targets")
+		}
+		if !j.Stats().SparesReady {
+			t.Error("Stats.SparesReady reports false after the pool reached its targets")
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("WaitSpares never answered once the fill it watched settled")
@@ -1083,6 +1092,52 @@ func TestJournal_SecondCloseIsErrClosed(t *testing.T) {
 	}
 	if err := j.Close(); !errors.Is(err, ErrClosed) {
 		t.Fatalf("the second Close returned %v, want ErrClosed", err)
+	}
+}
+
+// TestOpen_SparesReady_SetsAtTheMaximum opens a journal whose maximum holds
+// fewer spares than its target: the pool stops short where the maximum
+// refuses its next make, and SparesReady still turns true, since the pool is
+// as stocked as the maximum allows and a node waiting on it would never be
+// ready.
+func TestOpen_SparesReady_SetsAtTheMaximum(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	s := newSeam(t)
+	id, err := Init(context.Background(), s.dir, installID, WithMountProbe(platformtest.SuitableGather(s.dir)), WithStorage(s.seam.FS()))
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+
+	// One stream and one headroom record take three segments (the stream's,
+	// the headroom and the repack reserve) under a maximum of four caps, so
+	// a target of four content spares can never be met.
+	set := openSettings()
+	set.Streams = 1
+	set.HeadroomRecords = 1
+	set.SpareTarget = 4
+	set.MaxBytes = 4 * openSegmentCap
+	j, err := Open(context.Background(), s.dir, Version{}, id, nil, append(openOptsDir(s, kit.NewStopwatchClock()), WithSettings(set))...)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() {
+		if err := j.Close(); err != nil {
+			t.Errorf("close the opened journal: %v", err)
+		}
+	}()
+
+	// The pool's passes end on their own; no clock drives them, so a bounded
+	// wait for the latch is the assertion.
+	deadline := time.Now().Add(30 * time.Second)
+	for !j.SparesReady() {
+		if time.Now().After(deadline) {
+			t.Fatalf("SparesReady under a maximum short of the target: still false after 30 s with %d content spares, want true once the maximum refuses a make", j.Stats().Spares)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := j.Stats().Spares; got >= set.SpareTarget {
+		t.Errorf("content spares under the maximum: got %d, want fewer than the target %d, the pool stopped short", got, set.SpareTarget)
 	}
 }
 

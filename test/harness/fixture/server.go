@@ -33,22 +33,9 @@ import (
 )
 
 // apiListening matches the record dfs start logs naming the API's and the
-// metrics listener's bound addresses. The metrics address is absent from a
-// stand-in for dfs that logs only the API's, and the wait it serves is then
-// skipped.
+// metrics listener's bound addresses; the metrics address is absent from a
+// stand-in for dfs that logs only the API's.
 var apiListening = regexp.MustCompile(`node: listening api=(\S+)(?: metrics=(\S+))?`)
-
-// journalSpareTarget is the content spares the fixture's journal pool keeps:
-// the journal's default, one spare per append stream. The fixture's config
-// sets no journal settings, so its journal opens at the default 16 streams.
-//
-// ponytail: the target is the journal's default rather than a setting the
-// fixture reads, since its config cannot name one and the spares series
-// carries no target. A raised default only lets the wait return early; a
-// lowered one stops it returning, which every fixture start then reports.
-// Upgrade when the fixture can set journal settings or the series names its
-// target.
-const journalSpareTarget = 16
 
 // passwordEnv is the variable dfs init reads the administrator's first
 // password from.
@@ -264,11 +251,6 @@ func (s *Server) run(ctx context.Context) error {
 	if err := s.waitReady(ctx); err != nil {
 		return err
 	}
-	if s.metrics != "" {
-		if err := s.waitSpares(ctx); err != nil {
-			return err
-		}
-	}
 	if err := s.signIn(ctx); err != nil {
 		return err
 	}
@@ -351,72 +333,6 @@ func ready(ctx context.Context, api string) (string, error) {
 	defer func() { _ = resp.Body.Close() }()
 	b, err := io.ReadAll(resp.Body)
 	return strings.TrimSpace(string(b)), err
-}
-
-// waitSpares polls the node's metrics until its journal holds every content
-// spare its pool keeps, or dfs exits, or ctx ends.
-//
-// decision: a node answers ready while its journal's pool is still making its
-// first spares, and a write that needs one is refused retry-later, which a
-// suite's first write meets and does not retry. Until readiness covers the
-// spares, a fixture waits here before it lets a suite start. Withdraw this
-// wait once readiness covers them.
-func (s *Server) waitSpares(ctx context.Context) error {
-	for {
-		got, err := s.spares(ctx)
-		if got >= journalSpareTarget {
-			return nil
-		}
-		select {
-		case <-s.exited:
-			return fmt.Errorf("dfs exited before its journal held its %d spares (last %d, %v); its output is %s",
-				journalSpareTarget, got, err, s.log.Name())
-		case <-ctx.Done():
-			return fmt.Errorf("the journal never held its %d spares (last %d, %v): %w",
-				journalSpareTarget, got, err, ctx.Err())
-		case <-time.After(20 * time.Millisecond):
-		}
-	}
-}
-
-// spares reads the content spares the node's journal holds from the metrics
-// endpoint's dittofs_journal_spares series, taking the least sample when the
-// node runs more than one journal, and zero when no sample is reported.
-func (s *Server) spares(ctx context.Context) (int, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+s.metrics+"/metrics", nil)
-	if err != nil {
-		return 0, err
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	const series = "dittofs_journal_spares"
-	least := -1
-	scanner := bufio.NewScanner(resp.Body)
-	for scanner.Scan() {
-		line := scanner.Text()
-		if !strings.HasPrefix(line, series) {
-			continue
-		}
-		// The series' name, its labels, a space, then the sample's value.
-		i := strings.LastIndexByte(line, ' ')
-		if i < 0 {
-			continue
-		}
-		v, err := strconv.ParseFloat(strings.TrimSpace(line[i+1:]), 64)
-		if err != nil {
-			return 0, fmt.Errorf("reading %s: %w", series, err)
-		}
-		if least < 0 || int(v) < least {
-			least = int(v)
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return 0, err
-	}
-	return max(least, 0), nil
 }
 
 // signIn signs the administrator in and keeps a client carrying its token.

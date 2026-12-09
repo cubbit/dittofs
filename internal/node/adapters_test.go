@@ -1370,6 +1370,7 @@ func TestARestartedNodeReadsReadyOnlyOnceItsStatusIsThisStarts(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatalf("Start once its first status write committed: %v", err)
 	}
+	waitReady(t, h)
 	if got := get(t, api, "/health/ready"); got != ready {
 		t.Fatalf("readiness once Start returned: got %+v, want 200 ready", got)
 	}

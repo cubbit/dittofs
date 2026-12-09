@@ -64,7 +64,9 @@ func (l *lifecycle) readiness() string { return l.ready.Load().(string) }
 // readiness is the readiness word, read at each call: the lifecycle's, and
 // not_ready while it is ready and a running adapter's Health names
 // adapter_listener_lost, as clients sent to that listener cannot connect
-// (RFC 20 §3.7, RFC 25 §3.6).
+// (RFC 20 §3.7, RFC 25 §3.6). It stays starting until every journal's spare
+// pool has reached its targets at least once, so a write the node admits is
+// not refused for want of a spare.
 //
 // decision: once started, the adapters turn the node not_ready only through
 // a lost listener. An adapter refused, a failed sidecar, an adapter rebuilt
@@ -77,8 +79,13 @@ func (l *lifecycle) readiness() string { return l.ready.Load().(string) }
 // a rebuild a row of its own.
 func (n *Node) readiness() string {
 	w := n.life.readiness()
-	if w == readyReady && (n.nfs.lost() || n.smb.lost()) {
-		return readyNot
+	if w == readyReady {
+		if n.nfs.lost() || n.smb.lost() {
+			return readyNot
+		}
+		if !n.engine.SparesReady() {
+			return readyStarting
+		}
 	}
 	return w
 }

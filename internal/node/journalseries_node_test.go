@@ -547,14 +547,14 @@ func TestJournalSeriesClosedJournalAbsent(t *testing.T) {
 	if err := seam.Remove("format"); err != nil {
 		t.Fatalf("take the device's format file away: %v", err)
 	}
-	started(t, h)
+	startedUnready(t, h)
 	noJournalSeries(jscrape(t, h))
 
 	// The closed shape: a journal that served series, its engine since
 	// closed, exports none — not the zeros its closed journal would answer
 	// with as a reset, healthy-looking journal.
 	h2, _ := seamed(t, 8<<20)
-	started(t, h2)
+	startedUnready(t, h2)
 	sh := addShare(t, h2)
 	file := createFiles(t, h2, sh, 1)[0]
 	caughtUp(t, h2)

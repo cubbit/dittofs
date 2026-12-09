@@ -252,14 +252,18 @@ func runStart(cmd *cobra.Command, _ []string) error {
 			return err
 		}
 	}
-	n, err := node.New(node.Config{
+	nodeCfg := node.Config{
 		Bootstrap: *cfg,
 		KV:        store,
 		Clock:     clock,
 		Metrics:   metrics.New(Version, Commit),
 		Logger:    slog.Default(),
 		Tracer:    tracer,
-	})
+	}
+	if f, ok := base.Value(journalKey{}).(func(any)); ok {
+		f(&nodeCfg.Journal)
+	}
+	n, err := node.New(nodeCfg)
 	// node.New owns the KV from here on: a New that fails closes it.
 	store = nil
 	if err != nil {
@@ -333,6 +337,18 @@ type stageKey struct{}
 // call rather than at a timing, or records the store's Close. Production
 // sets none.
 type kvKey struct{}
+
+// journalKey keys a hook in the command's context that is handed the address
+// of the node Config's Journal options before node.New: a test gives the
+// node's journals a small pool there, a few spares of a small segment, so a
+// node that waits for its spares before it answers ready does not hold a
+// full-size pool on a test host's disk. Production sets none.
+//
+// decision: the hook takes the field's address as any, so neither this file
+// nor the test names a type the import rules keep from it: dfs start does not
+// import the journal, and the test does not import the node. Overturned if
+// the hook ever needs a field typed by a package this file may import.
+type journalKey struct{}
 
 // The stages a stageKey hook is called at: before the start check, as it
 // opens a store with no directory and once that open succeeded, and once the

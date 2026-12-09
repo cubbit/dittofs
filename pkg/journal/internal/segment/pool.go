@@ -155,6 +155,9 @@ type PoolCounters struct {
 	// Spares is the ready content spares, the ones held for open holds
 	// included.
 	Spares int64
+	// SparesReady reports whether the pool has reached every class's target at
+	// least once since it started. It stays true afterwards.
+	SparesReady bool
 	// HeadroomBytes is the ready headroom spares at the segment cap, as
 	// allocated now.
 	//
@@ -284,6 +287,11 @@ type Pool struct {
 	// roll knows the final answer — a header-only record's missed content
 	// take, served by the headroom, is no refusal.
 	spareRefusals atomic.Int64
+
+	// sparesReady is set once the pool has reached every target and stays set:
+	// the node's readiness gate reads it without taking mu. It is written under
+	// mu at the settle that sets it and read atomically.
+	sparesReady atomic.Bool
 
 	// onSpare is the wake registered by OnSpare, called with no lock held
 	// after every spare the pool lands while it runs. Nil until registered.
@@ -1219,6 +1227,7 @@ func (p *Pool) mirrorReady(c Class) {
 func (p *Pool) Counters() PoolCounters {
 	return PoolCounters{
 		Spares:              p.readyN[Content].Load(),
+		SparesReady:         p.sparesReady.Load(),
 		HeadroomBytes:       p.readyN[Headroom].Load() * p.m.set.cap,
 		RepackReserveBytes:  p.readyN[Reserve].Load() * p.m.set.cap,
 		ReconcileBytes:      p.readyN[Reconcile].Load() * p.m.set.cap,
@@ -1230,6 +1239,13 @@ func (p *Pool) Counters() PoolCounters {
 		TakesAllocated:      p.cond.takesAllocated.Load(),
 	}
 }
+
+// SparesReady reports whether the pool has reached every target at least once
+// since it started, or stopped short of them on a make a full device or the
+// journal's maximum refused. It is an atomic read, so a caller may poll it without
+// taking the pool's lock. It stays true once the pool has settled at its
+// targets; a caller that needs the pool at its goal now waits on WaitSpares.
+func (p *Pool) SparesReady() bool { return p.sparesReady.Load() }
 
 // WaitSpares blocks until every class holds the spares its refill's goal
 // names, ready to take — the content class at the goal its own passes fill
@@ -1295,10 +1311,8 @@ func (p *Pool) Counters() PoolCounters {
 // decision: the wait is a test-facing surface only. The journal whose writes
 // are refused for want of a spare answers retry, never waits (RFC 1 §3), so
 // no production write reaches this; the open's loss pass waits on
-// WaitRecordSpares instead, for its streams' spares and not this goal. Withdrawn
-// together with a both-ends answer — a Stats that reports the ready spares,
-// or a WriteAt that waits — by whoever needs one; the other end then
-// carries it.
+// WaitRecordSpares instead, for its streams' spares and not this goal. A
+// caller that only needs to know the pool has settled reads SparesReady.
 func (p *Pool) WaitSpares(ctx context.Context) error {
 	return p.wait(ctx, p.readyShortLocked, p.shortAtLocked)
 }
@@ -1570,6 +1584,9 @@ func (p *Pool) settle() {
 func (p *Pool) settleLocked() {
 	p.filling = len(p.kick) > 0
 	p.settles++
+	if p.started && !p.stopped && !p.readyShortLocked() {
+		p.sparesReady.Store(true)
+	}
 	p.settled.Broadcast()
 }
 
@@ -1840,12 +1857,22 @@ func (p *Pool) refill() bool {
 			// The journal maximum's own refusal is the pool working as
 			// configured; anything else is a fault to name.
 			var ns *core.NoSpaceError
-			if errors.As(err, &ns) && ns.Limit == core.LimitJournal {
+			atMax := errors.As(err, &ns) && ns.Limit == core.LimitJournal
+			if atMax {
 				p.log.Debug("segment: the pool did not make a spare", "err", err)
 			} else {
 				p.log.Warn("segment: the pool did not make a spare", "err", err)
 			}
 			p.mu.Lock()
+			// decision: a pass a full device or the journal's maximum stops
+			// short sets the readiness latch: the pool is as stocked as the
+			// space allows until space is freed, and a node waiting on it
+			// would stay starting for nothing. A write past it meets the
+			// refusal it would meet on any full journal. Withdrawn if
+			// readiness must mean the targets themselves were reached.
+			if (atMax || errors.Is(err, syscall.ENOSPC)) && p.started {
+				p.sparesReady.Store(true)
+			}
 			p.settleLocked()
 			p.mu.Unlock()
 			return true

@@ -37,6 +37,9 @@ type Stats struct {
 	ExtentCount                                               int64
 	DropRanges, Segments, Sealed, Spares, HeadroomSparesShort int
 	UnreclaimedBytes, HeadroomBytes, RepackReserveBytes       int64
+	// SparesReady reports whether the pool has reached every target at least
+	// once since it started; see the journal package's Stats.
+	SparesReady bool
 	// ReconcileSpares is the reconcile spare class's ready spares: one
 	// spare only an open's reconcile record takes, its replacement made as
 	// soon as it is taken, accounted to the journal like the pool's other
@@ -148,7 +151,7 @@ func (c *Core) Stats() Stats {
 	s.TagConflicts = ix.TagConflicts()
 
 	pc := c.pool.Counters()
-	s.Spares, s.RepackReserveBytes, s.ReconcileSpares = int(pc.Spares), pc.RepackReserveBytes, int(pc.ReconcileBytes/c.set.Cap())
+	s.Spares, s.SparesReady, s.RepackReserveBytes, s.ReconcileSpares = int(pc.Spares), pc.SparesReady, pc.RepackReserveBytes, int(pc.ReconcileBytes/c.set.Cap())
 	// decision: HeadroomBytes is the headroom's unused reservation in the
 	// admission's ledger, not the headroom "as allocated now" that RFC 1 §3.7
 	// names. The §9.4 row "removal records dropped per extent" asserts that

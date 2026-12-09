@@ -635,7 +635,7 @@ listener clients are sent to is down.
 
 | Node state | Live | Ready | Status |
 | --- | --- | --- | --- |
-| starting: opening stores, recovering journals, re-applying existence | yes | no | starting |
+| starting: opening stores, recovering journals, re-applying existence, making the journals' first spares | yes | no | starting |
 | serving | yes | yes | from its conditions |
 | in grace after a restart | yes | yes — clients must reach it to reclaim | from its conditions; grace is information |
 | self-fenced: a write transaction outstanding or failing for 30 s with none committed ([RFC 8 §11.2](rfc-8-engine.md#11.2%20Every%20condition%20in%20RFC%200%20%C2%A710%20has%20its%20engine%20behaviour%20here)) | yes | yes — reads continue | unhealthy, `node_fenced` |
@@ -652,8 +652,8 @@ listener clients are sent to is down.
 
 Every node runs both roles, so readiness has one rule: a node is ready once each
 enabled adapter accepts clients or was refused at configured, the share list is loaded, its
-status naming those adapters is written ([RFC 23 §2.2](rfc-23-control-plane.md#2.2%20Start%20and%20stop), step 10) and, **(cluster)**, it has
-joined the store. Once that start is passed, the adapters end readiness only
+status naming those adapters is written ([RFC 23 §2.2](rfc-23-control-plane.md#2.2%20Start%20and%20stop), step 10), every journal's spare pool has
+reached its targets at least once, and, **(cluster)**, it has joined the store. Once that start is passed, the adapters end readiness only
 through a lost listener: an adapter rebuilt for a restart-class change, or one
 enabled after start, keeps the node ready, its readiness ending only if the
 rebuilt adapter's listener is lost. A shard it holds and cannot serve does not make it unready,

@@ -172,6 +172,14 @@ func ended(t *testing.T, h *nodetest.Harness, id entity.OperationID) entity.Oper
 
 func started(t testing.TB, h *nodetest.Harness) {
 	t.Helper()
+	startedUnready(t, h)
+	waitReady(t, h)
+}
+
+// startedUnready starts the node without waiting for readiness, for a test
+// that holds the journal's spares and drives the startup window itself.
+func startedUnready(t testing.TB, h *nodetest.Harness) {
+	t.Helper()
 	if err := h.Node().Start(t.Context()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -180,6 +188,24 @@ func started(t testing.TB, h *nodetest.Harness) {
 			t.Errorf("Stop: %v", err)
 		}
 	})
+}
+
+// waitReady waits until the node answers ready: Start returns before the
+// journal's spare pool has settled, and the API refuses calls until it has.
+// The bound is a real-time backstop, never the assertion.
+func waitReady(t testing.TB, h *nodetest.Harness) {
+	t.Helper()
+	api, _ := h.Node().Addrs()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if got := get(t, api, "/health/ready"); got == (answer{http.StatusOK, "ready"}) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("readiness within 30 s: got %+v, want 200 ready", get(t, api, "/health/ready"))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // A share written through the store is bound within a turn of reconcile;

@@ -60,7 +60,10 @@ func TestTheFillJournalsFirstWriteWaitsForItsContentSpare(t *testing.T) {
 	// The pool makes the two headroom spares and the repack reserve first;
 	// the fourth spare is the first content one.
 	hold := seam.HoldFirst(t, kit.OpAllocate, "*0004.spare.tmp")
-	started(t, h)
+	startedUnready(t, h)
+	// The release runs before the Stop the helper registered: a failure
+	// below must not leave the spare's make held while Stop joins the pool.
+	t.Cleanup(hold.Release)
 	sh := addShare(t, h)
 	file := createFiles(t, h, sh, 1)[0]
 	caughtUp(t, h)

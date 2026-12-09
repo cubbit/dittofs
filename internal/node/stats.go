@@ -432,6 +432,10 @@ type exclusion struct {
 // it does not name a series for. The reflection test walks it against
 // journal.Stats.
 var journalExcluded = map[string]exclusion{
+	// decision: SparesReady is the startup gate's latch, not a level: it
+	// answers whether the pool has ever reached its targets, while Spares and
+	// the other class gauges carry the levels.
+	"SparesReady": {reason: "the startup readiness latch, not a level; the spares gauges carry the pool's state"},
 	// decision: SuspectSegments is carried but never set — nothing
 	// maintains a source for it — and a zero would claim nothing is
 	// suspect. The series lands with its source.

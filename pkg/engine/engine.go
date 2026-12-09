@@ -60,12 +60,14 @@ type Engine struct {
 	// closed is set under mu when Close begins: every call answers
 	// ErrUnavailable from then on, and every publish checks it under mu. It
 	// is atomic so a content call, which never takes mu, reads it.
-	closed   atomic.Bool
-	stopping chan struct{} // closed once, when the first Close begins: it ends Unbind's wait for work
-	closing  *closeRun     // the Close running, or the last one
-	ended    chan struct{} // closed, and replaced, each time a lifecycle call ends
-	opened   atomic.Uint64 // the bindings made so far, which Close undoes in reverse
-	cloning  sync.WaitGroup
+	closed atomic.Bool
+	// sparesReady latches SparesReady's first true answer.
+	sparesReady atomic.Bool
+	stopping    chan struct{} // closed once, when the first Close begins: it ends Unbind's wait for work
+	closing     *closeRun     // the Close running, or the last one
+	ended       chan struct{} // closed, and replaced, each time a lifecycle call ends
+	opened      atomic.Uint64 // the bindings made so far, which Close undoes in reverse
+	cloning     sync.WaitGroup
 
 	// doneMu is held for a change of done only, never with an entry's lock
 	// held, nor taken while it is held.
@@ -478,6 +480,37 @@ func (e *Engine) Stats() Stats {
 	e.counters(&s, table)
 
 	return s
+}
+
+// SparesReady reports whether every open journal's spare pool has reached its
+// targets at least once since it started. Before Start, and after Close, it is
+// false. A started engine with no open journal, because no share is bound or
+// its device was refused, has no pool to wait for, so it is true. The node's
+// readiness stays starting until it is true, so a write is not refused for
+// want of a spare. Once true it stays true until Close: a journal attached
+// after it, its device's retry succeeding, does not take a ready node back to
+// starting, and a write on it meets its pool as any later take does.
+func (e *Engine) SparesReady() bool {
+	if e.closed.Load() {
+		return false
+	}
+	if e.sparesReady.Load() {
+		return true
+	}
+	e.mu.Lock()
+	started := e.started
+	js := slices.Clone(e.journals)
+	e.mu.Unlock()
+	if !started {
+		return false
+	}
+	for _, j := range js {
+		if !j.j.SparesReady() {
+			return false
+		}
+	}
+	e.sparesReady.Store(true)
+	return true
 }
 
 // counters copies the engine's counters into s, the removal runs summed over

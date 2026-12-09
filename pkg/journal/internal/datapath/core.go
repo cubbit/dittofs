@@ -1443,6 +1443,10 @@ func (c *Core) ShareFigure(tag core.ShareTag) int64 { return c.cap.ShareFigure(t
 // refill and never by time.
 func (c *Core) WaitSpares(ctx context.Context) error { return c.pool.WaitSpares(ctx) }
 
+// SparesReady reports whether the pool has reached every spare target at
+// least once since it started.
+func (c *Core) SparesReady() bool { return c.pool.SparesReady() }
+
 // WaitIdle blocks until the pool writes nothing in the background: the
 // other half of the same hook, for a caller that must not time the pool's
 // makes and conditioning beside its own writes.

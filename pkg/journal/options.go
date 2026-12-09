@@ -119,11 +119,9 @@ func WithLogger(l *slog.Logger) Option {
 // its build sized, so the sizing has one home.
 //
 // decision: the parameter is a callback over an internal type, as WithStorage's
-// is, so only code inside the journal's tree can write one and no public
-// method joins Journal or its value types. Withdrawn when the wait moves to a
-// surface a caller can reach without a hook — a Stats that reports the ready
-// spares, or a WriteAt that waits rather than answering retry — by whoever
-// lands one; the other end then carries the fixture's wait.
+// is, so only code inside the journal's tree can write one. The journal now
+// reports the settle through SparesReady, but a caller that must block until
+// it still needs the wait, which a poll of that report cannot give it.
 func WithSparesReady(f func(core.SparesWait)) Option {
 	return Option{func(cfg *core.Config) { cfg.SparesReady = f }}
 }

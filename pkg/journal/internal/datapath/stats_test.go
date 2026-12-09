@@ -46,6 +46,7 @@ func driveStats(t *testing.T) []statsScenario {
 		if _, err := c.Deallocate(ctx, s, f, core.Extent{Off: 4096, Len: 4096}); err != nil {
 			t.Fatalf("Deallocate: %v", err)
 		}
+		waitIn(t, 5*time.Second, "the pool to settle at its targets", func() bool { return c.Stats().SparesReady })
 		out = append(out, statsScenario{"writes", c.Stats()})
 	}
 

@@ -182,6 +182,7 @@ func TestStartOverAFreshInstallationPassesTheGate(t *testing.T) {
 	if err := h.Node().Start(t.Context()); err != nil {
 		t.Fatalf("Start over a fresh installation: %v, want accepted", err)
 	}
+	waitReady(t, h)
 	defer func() {
 		if err := h.Node().Stop(t.Context()); err != nil {
 			t.Errorf("Stop: %v", err)
