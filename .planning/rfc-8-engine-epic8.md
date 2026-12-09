@@ -123,9 +123,10 @@ clone marker.
    the engine's one import test, a walk over every package of `pkg/engine` with
    one allowlist, which also refuses `pkg/vfs`: no package imports `pkg/block/syncer`,
    `pkg/block/carver`, `pkg/block/remote` or the v1 metadata service `pkg/metadata`; v1's
-   engine and journal are gone on `feat/storage-v2` since #3645. The walk checks every package on its own, so its
+   engine and journal left `develop` with #3645 and live at the v1 release tag `v0.37.0`. The walk checks every package on its own, so its
    allowlist names each package an exception applies to, test packages included. v1 is not
-   touched: it is deleted at the cutover.
+   touched: a v1 run, such as epic 10's baseline comparison, is built from `v0.37.0` in a
+   worktree of its own, never on `develop`.
 8. **Real dependencies for properties of those dependencies.** The
    [plan's rule 8](rfc-8-journal-only-engine-plan.md#1.5%20General%20rules%20for%20each%20epic),
    as written there.
@@ -468,7 +469,10 @@ listed test fails on the regression it names (after "catches").
   the journal step; E6, E28, E34.
 - **Deliverables:** `clone.go`'s steps 1 to 4: the source synced and its pending existence
   committed, the sizing pass (D5, its marker), `Reserve` on the destination's handle, a
-  refusal undoing both registrations and mapped by epic 3's journal-error mapping, a source
+  refusal answered through epic 7's refusal path (T7.1a and T7.1b), which repacks and retries,
+  undoing both registrations when it still refuses; whichever of epic 5's T5.1, T8.2 and
+  T7.1a lands last wires it, and until then the refusal is mapped as epic 3's D4 maps a
+  `NoSpaceError`; a source
   past its end refused `ErrInvalid` the same way (D2); then on the clone's goroutine (D6) the
   destination's guard and epic 4's `waitBatch`, `CloneTarget` with the spec, the clone
   operation in the entry (D13), the copies of every held run through the reservation with

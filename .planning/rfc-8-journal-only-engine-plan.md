@@ -45,7 +45,7 @@ of `feat/storage-v2` by #3347 (§2.1: `Clock` and `Fault` signatures, `pkg/sim` 
 §5.2: the group commit is bounded batches, and a stability point waits for the last of
 them). `feat/storage-v2` carries nothing of RFC 8 that `develop` does not; the cherry-pick
 is owed.
-**Defaults used:** no dashboards; the plan lands on `feat/storage-v2`; external dependencies
+**Defaults used:** no dashboards; the plan lands on `develop`; external dependencies
 are listed in §3.3.
 
 ---
@@ -145,8 +145,8 @@ with stage 2:
 - `Settings` with every key this part reads, three: `existence_age`,
   `group_commit.max_files` and `clone_max_len`. The removal loop's backoff is fixed (epic
   5's `ponytail:`), and repack runs only at a refusal (epic 7), so no retry bound or repack
-  threshold is read. `Share` carries the two per-share values `journal`'s `Share` takes,
-  the share's journal limit and its `sync.policy` (§6 point 6), and the share's own shard,
+  threshold is read. `Share` carries the per-share value `journal`'s `Share` takes,
+  the share's journal limit (§6 point 6), and the share's own shard,
   which #3547's RFC 16 §2.3.1 draws when the share is created and which keys a clone's
   source open (T8.3). Also `ShareState`,
   `WriteOpts`, `Overlay`, `Extent`, `Stats`, and `Tracer`, a function type over
@@ -243,7 +243,8 @@ with a known file.
   only unreclaimed segments, the first refusal's repack held mid-pass at the journal's
   storage seam, where the second's repack finds them taken and answers `ErrDelay`, never
   `ErrNoSpace`, and is served once the hold is let go; a share at its limit whose last
-  overwrites are unsynced, run under the `Standard` sync policy so no timer syncs them first,
+  overwrites are unsynced, with the journal's sync timer held on the test's clock (RFC 1 §5.2)
+  so it syncs none of them first,
   with the precondition asserted that the share's `UnreclaimedBytes` is 0 while the
   superseded records are retained (RFC 1 §3.8), answered `ErrDelay` and then served, never
   `ErrNoSpace`. An engine answering `ErrNoSpace` whenever one repack frees nothing fails the
@@ -310,11 +311,11 @@ harness (`journaltest/prof`) wired to the fixture.
 >   be named, not to hit a number.
 > - **Every subtask states how it meets each rule that applies to it.** A rule that does
 >   not apply is named, with the reason.
-> - **In the issue tracker, only when someone asks for issues:** they are not created by
->   default, but by hand when the team is ready to assign an epic's subtasks, and never
->   before the epic document has merged. They point at the epic document and copy
->   nothing: their bodies are a link to its section with a line of context, so a revision
->   of the document never leaves an issue saying something else. The epic is one issue labelled `epic`. Each subtask is its own
+> - **In the issue tracker, once each document merges,** following `epic-breakdown`
+>   Step 6, their one description: the epic issues once this plan merges, and an epic's
+>   subtask issues once its epic document merges. Issues point at the documents and copy
+>   nothing; once created, their `Estimate` and blocked-by links are the current estimate
+>   and dependencies, and the documents are not revised to follow them. The epic is one issue labelled `epic`. Each subtask is its own
 >   issue, created as a sub-issue of the epic issue rather than as a checklist in its body.
 >   All of them join the "DittoFS v1.0" project, each subtask with its man-days in the
 >   `Estimate` field.
@@ -358,9 +359,10 @@ harness (`journaltest/prof`) wired to the fixture.
    the engine's one import test, a walk over every package of `pkg/engine` with
    one allowlist, which also refuses `pkg/vfs`: no package imports `pkg/block/syncer`,
    `pkg/block/carver`, `pkg/block/remote` or the v1 metadata service `pkg/metadata`; v1's
-   engine and journal are gone on `feat/storage-v2` since #3645. The walk checks every package on its own, so its
+   engine and journal left `develop` with #3645 and live at the v1 release tag `v0.37.0`. The walk checks every package on its own, so its
    allowlist names each package an exception applies to, test packages included. v1 is not
-   touched: it is deleted at the cutover.
+   touched: a v1 run, such as epic 10's baseline comparison, is built from `v0.37.0` in a
+   worktree of its own, never on `develop`.
 8. **Real dependencies for properties of those dependencies.** No fake stands in for a
    check about what the real thing does: the real journal on a real directory, with its crash
    seam, for durability, recovery and loss; the real `kvstore` for what a transaction
@@ -786,14 +788,15 @@ Sections owned: RFC 8 §8 (the release is the journal's `Delete`, never `Release
   journal's `Delete` has dropped the bytes: the service keeps the mark, and the engine hands
   the retry of phase 1 to T5.3's loop, with no goroutine of its own, and returns as `retry`
   a channel buffered by one that yields the retry's outcome once: nil once committed, the
-  abort's `ErrFileOpen`, or `ErrUnavailable` when `Close` or `Drop` ends the loop mid-retry, or when a journal that turned read-only undoes the `Delete` (RFC 8 §8.1; untested until the journal has a read-only state), which leaves the marker for start
-  step 3 and needs no `done(...)`. A retry that keeps failing raises `removal_stalled` for
+  abort's `ErrFileOpen`, or `ErrUnavailable` when `Close` or `Drop` ends the loop mid-retry, or when a journal that turned read-only undoes the `Delete` (RFC 8 §8.1; untested until the journal has a read-only state), which needs no `done(...)`: after
+  `Close` or the read-only journal it leaves the marker for start step 3, and after `Drop`
+  no start runs it, the share being gone (RFC 8 §8.1). A retry that keeps failing raises `removal_stalled` for
   the file after five failures, as a phase 2 batch does, and a commit or an abort clears
   it. Into an extent a clone registered (T8.1a): pending too, answered before the journal's
   `Delete`, so nothing is dropped, with the same channel, which yields `ErrDelay` with
   `DelayClone` once the clone drops its registration, or `ErrUnavailable` when `Close` or `Drop`
-  comes first, the unlink's
-  pending release then running at the next start; the service answers `done(false)` and runs
+  comes first: after `Close` the unlink's pending release runs at the next start, and after
+  `Drop` no start runs it, the share being gone (RFC 8 §8.1); the service answers `done(false)` and runs
   the release again on that `ErrDelay`. Either way `err` is nil while `retry` is pending:
   the unlink answers success, and the service waits on `retry` in the background, never
   inside `Sink.Closed`, and finishes the release with its outcome, or stops waiting at the
@@ -882,8 +885,8 @@ and stop, §2.7. Counters: none new; conditions named by `Stats` for a refused s
   land here with epic 3's D1: a content call naming a share being removed or retired
   answers `ErrStale`, not `DelayFrozen`, tested by one call per content method. `Drop` ends
   the removal loop's retry of the share's pending releases as `Close` does: each one's
-  `retry` yields `ErrUnavailable`, with no `done(...)`, the marker left for the next start,
-  tested with T5.4's stall.
+  `retry` yields `ErrUnavailable`, with no `done(...)`, but the whole-tag `Forget` drops the
+  marker with the tag, so no start runs it (RFC 8 §8.1), tested with T5.4's stall.
 
 ### Epic 7 — Capacity, self-fence and health
 
@@ -1133,8 +1136,9 @@ follows the journal's, not this part's (§6 point 7).
 5. **The removal loop without the scheduler** (epic 5) as an interim.
 
 **For the journal v2 team**
-6. **`Share`'s `SyncPolicy`:** `journal.Share` takes a fourth parameter RFC 1 §3 does not
-   list. The engine passes the share's `sync.policy`; is an RFC 1 edit owed?
+6. **`Share`'s `SyncPolicy`:** settled. RFC 1 §3 has no sync policy, and `journal.Share`
+   takes three parameters, the tag, the limit and the version floor, so the engine passes
+   no `sync.policy` and no RFC 1 edit is owed.
 7. **Order of the journal's work:** the order this part wants is the journal plan's S3, then
    its epic 6's `Sync` and losses, its epic 8's removals, `Since` and `Files`, its epic 7a's
    `Open`, then its epic 9a's `Repack`, auto-retire, `Forget` and `Strand`, ahead of epic 9b's
@@ -1201,7 +1205,7 @@ follows the journal's, not this part's (§6 point 7).
     `retry` is T5.4's channel: nil once phase 1 committed, `vfserr.ErrFileOpen` for an
     abort, which T5.4 adds to `vfserr`, `ErrDelay`
     with `DelayClone` once a clone's registration drops, or `ErrUnavailable`, the marker left
-    for start. While it is pending the unlink answers success, and the service waits on it
+    for start after `Close` and dropped with the tag after `Drop` (RFC 8 §8.1). While it is pending the unlink answers success, and the service waits on it
     in the background, not inside `Sink.Closed`. The server stops before the engine
     (RFC 17 §2.5), so a waiter that ended only on `retry` would block the server's stop on
     a channel only the engine's later `Close` ends, or leak past it (V33). It selects on the

@@ -162,9 +162,10 @@ part can pass, and §15.2's §11.1 rows for `journal_full` and `journal_sync_fai
    the engine's one import test, a walk over every package of `pkg/engine` with
    one allowlist, which also refuses `pkg/vfs`: no package imports `pkg/block/syncer`,
    `pkg/block/carver`, `pkg/block/remote` or the v1 metadata service `pkg/metadata`; v1's
-   engine and journal are gone on `feat/storage-v2` since #3645. The walk checks every package on its own, so its
+   engine and journal left `develop` with #3645 and live at the v1 release tag `v0.37.0`. The walk checks every package on its own, so its
    allowlist names each package an exception applies to, test packages included. v1 is not
-   touched: it is deleted at the cutover.
+   touched: a v1 run, such as epic 10's baseline comparison, is built from `v0.37.0` in a
+   worktree of its own, never on `develop`.
 8. **Real dependencies for properties of those dependencies.** The
    [plan's rule 8](rfc-8-journal-only-engine-plan.md#1.5%20General%20rules%20for%20each%20epic),
    as written there.
@@ -785,24 +786,19 @@ A suggestion only: one pull request per subtask works as well.
    `TestRFC8B_JournalSyncFailed` (#3940) covers the failed-window half only, and the
    fixture has no way yet to turn the real journal read-only. T7.3 adds that hook in the
    storage seam and the assertion, under #3590.
-2. **The fence's clock** (D6). RFC 8 §11.2 now records the `Clock.Elapsed` of the last
-   commit (#3656). RFC 8 §11.2 and RFC 0 §1.4 still read either way on when the 30 s start;
-   this document starts them when a transaction becomes outstanding or failing on a node
-   with none, as the plan's "after 30 s with one outstanding or failing" does (D6). Pending
-   #3654.
-3. **A failed window and the last step** (D4). RFC 8 §10.2 waits while the scope's
-   **sealed** segments hold unreclaimed bytes; RFC 28 §2.2 says a segment left by a failed
-   sync "is never sealed while the journal runs". Read literally, a refusal while that
-   window is unresolved answers `ErrNoSpace`, though the window's resolution frees the
-   space, and one after it resolved skips a segment RFC 1 §7.2 makes a repack candidate.
-   This document counts every segment of the scope that takes no further append, answers
-   `ErrDelay` and serves the write once the window resolves. Pending #3653.
-4. **What clears a fence nothing retries** (D7). RFC 8 §11.2 and RFC 0 §1.4 fence on a
-   write transaction "outstanding or failing" and clear on the next commit; a fence entered
-   on a one-shot failure, on an idle node whose writes the fence refuses, would find no
-   commit to clear it. This document counts only retried transactions as failing, and of
-   those only an attempt the store failed as a whole, never a file's own failure (RFC 8
-   §5.2), and lifts the fence once none is outstanding or failing. Pending #3654.
+2. **The fence's clock** (D6). Settled: RFC 8 §11.2 records the `Clock.Elapsed` of the
+   last commit (#3656) and of the moment the node went from no write transaction
+   outstanding or failing to one, and starts the 30 s from the later of the two; RFC 0
+   §1.4 says the same (#3654). D6 follows both.
+3. **A failed window and the last step** (D4). Settled: RFC 8 §10.2's last step now also
+   waits while the segments a failed sync or append ended hold unreclaimed bytes, whether
+   or not their window has resolved (RFC 1 §5.3), so a refusal while that window is
+   unresolved answers `ErrDelay`, not `ErrNoSpace` (#3653). D4 follows it.
+4. **What clears a fence nothing retries** (D7). Settled: RFC 8 §11.2 counts a write
+   transaction as failing only while the latest attempt of an owner that retries it failed
+   at the store as a whole, never a file's own failure (RFC 8 §5.2), and RFC 8 §11.2 and
+   RFC 0 §1.4 lift the fence once none is outstanding or failing, so a one-shot failure on
+   an idle node leaves no fence behind (#3654). D7 follows both.
 5. **`admit`'s signature** (D1). Settled: RFC 8 §10.2 now has the refusal table in
    `capacity.go` decide the answer to a refusal the journal returned, and `admit` act only
    before the journal call, so §3.1's signature stays as it is and §2.8 keeps the table in
@@ -830,10 +826,10 @@ A suggestion only: one pull request per subtask works as well.
    a retained extent in `ExtentCount` until the record that superseded it is synced, so a
    sync lowers it too. D2 and D3 follow #3665's text for the sync: the index row syncs
    every bound share's files in its last step. #3665 also names the group commit's stamp,
-   which this part does not write (D3). RFC 1 §1 and
-   §3.6, RFC 13's index excess row and RFC 24 §2.3 and §7.1 still answer a removal's or the
-   index's refusal retry-later, where R6, R7 and D3 can answer `ErrNoSpace`. Pending #3665,
-   which closes #3660 and #3662.
+   which this part does not write (D3). RFC 1's "What this RFC
+   promises" and §3.6, RFC 13's index excess row and RFC 24 §2.3 and §7.1 now answer a removal's or the
+   index's refusal as RFC 8 §10.2's table does (#3665), so R6, R7 and D3 can answer
+   `ErrNoSpace` there too.
 10. **The estimate.** 18.5 man-days against the 12.5 of the original four subtasks: the split
     of T7.1 into T7.1a and T7.1b added 2 (14.5), since the race, the seal and the failed
     window each need their own fixture rows and in-memory journal support; RFC 8 §11.1's rules for
