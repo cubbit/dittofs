@@ -54,6 +54,17 @@ type check struct {
 	repairs map[entity.NamespaceID]bool
 }
 
+// namedLive is each master key of ids a live record of refs names, once.
+func namedLive(refs []masterRef, ids map[string]struct{}) []string {
+	var out []string
+	for _, r := range refs {
+		if _, ok := ids[r.id]; ok && r.state != stateDestroyed && !slices.Contains(out, r.id) {
+			out = append(out, r.id)
+		}
+	}
+	return out
+}
+
 // refsOf is the master key each record of rows names; a record held in the
 // clear, one that does not decode and a destroyed one that kept no ID name
 // none.
@@ -504,8 +515,8 @@ func (p *Provider) repair(ctx context.Context, ns entity.NamespaceID) {
 // a live record names that the custody does not own, which is never read,
 // an owned one a live record names whose state read got no answer yet, which
 // Pin refuses, and, after a failed primary-version read, the last primary read or, before
-// any answered, every owned master key a live record names.
-func (p *Provider) masterKeysStatus() (unavailable, destroyed [][]byte) {
+// any answered, every owned master key a live record names. named maps each key it cannot use to the namespaces whose live records name it.
+func (p *Provider) masterKeysStatus() (unavailable [][]byte, named map[string][]entity.NamespaceID, destroyed [][]byte) {
 	c := &p.check
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -544,8 +555,17 @@ func (p *Provider) masterKeysStatus() (unavailable, destroyed [][]byte) {
 	for _, id := range slices.Sorted(maps.Keys(un)) {
 		unavailable = append(unavailable, []byte(id))
 	}
+	named = make(map[string][]entity.NamespaceID)
+	for ns, refs := range c.refs {
+		for _, id := range namedLive(refs, un) {
+			named[id] = append(named[id], ns)
+		}
+	}
+	for _, nss := range named {
+		slices.SortFunc(nss, func(a, b entity.NamespaceID) int { return slices.Compare(a[:], b[:]) })
+	}
 	for _, id := range slices.Sorted(maps.Keys(c.destroyed)) {
 		destroyed = append(destroyed, []byte(id))
 	}
-	return unavailable, destroyed
+	return unavailable, named, destroyed
 }

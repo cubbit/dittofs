@@ -74,3 +74,17 @@ func TestSeriesNames(t *testing.T) {
 		}
 	}
 }
+
+// Each material condition is spelled as the decode failure reason of the
+// same name, so an alert on one and a count of the other read alike.
+func TestConditionsMatchReasons(t *testing.T) {
+	for cond, reason := range map[string]chain.FailureReason{
+		chain.CondMaterialUnavailable: chain.ReasonMaterialUnavailable,
+		chain.CondMaterialUnknown:     chain.ReasonMaterialUnknown,
+		chain.CondMaterialDestroyed:   chain.ReasonMaterialDestroyed,
+	} {
+		if cond != reason.String() {
+			t.Errorf("condition %q, reason %q: want the same name", cond, reason)
+		}
+	}
+}

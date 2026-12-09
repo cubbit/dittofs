@@ -110,6 +110,9 @@ const (
 	ReasonTooLarge
 )
 
+// NumReasons is how many reasons there are: every FailureReason is below it.
+const NumReasons = len(reasonLabels)
+
 var reasonLabels = [...]string{
 	ReasonMalformed:           "malformed",
 	ReasonMaterialUnavailable: "material_unavailable",

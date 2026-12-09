@@ -22,7 +22,7 @@ type Rule struct {
 }
 
 // The condition names RFC 25 §3.9 registers for material (RFC 5 Appendix
-// B.4).
+// B.4), each spelled as the decode failure reason of the same name.
 const (
 	CondMaterialUnavailable = "material_unavailable"
 	CondMaterialUnknown     = "material_unknown"
@@ -34,12 +34,9 @@ const (
 // carries the transform's registered name, so a custom transform gets them
 // without writing any.
 //
-// decision: transform_bytes_total carries side (in, out) beside direction.
-// RFC 5 §6 counts "bytes in and out, labelled direction", and the ratio it
-// names, what a transform costs or saves, needs both sides of one direction;
-// RFC 25 §2.4 wants every label's values named by the owning RFC, which names
-// direction alone. Drop side when RFC 5 names another way to tell the two
-// apart, or fold it into its row when it adopts it.
+// transform_bytes_total carries side (in, out) beside direction, since the
+// ratio RFC 5 §6 names, what a transform costs or saves, needs both sides of
+// one direction.
 func Series() []Spec {
 	return []Spec{
 		{"transform_chunks_total", "Chunks a transform encoded, by whether it applied.", "counter", []string{"transform", "applied"}},
@@ -48,12 +45,13 @@ func Series() []Spec {
 		{"transform_decode_failures_total", "Bodies a transform refused to decode, by error.", "counter", []string{"transform", "error"}},
 		{"encryption_chunks_total", "Chunks encrypted.", "counter", nil},
 		{"encryption_current_key_age_seconds", "How long the namespace's current data key has been current.", "gauge", []string{"namespace"}},
-		{"encryption_keys_unavailable", "Keys the provider cannot return now with a matching fingerprint.", "gauge", nil},
+		{"encryption_keys_unavailable", "Namespace keys and master keys the provider cannot return now with a matching fingerprint or use.", "gauge", nil},
 	}
 }
 
-// Conditions is the material conditions, all of namespace scope (RFC 25
-// §3.9). material_destroyed is the engine's to raise, since only it sees the
+// Conditions is the material conditions (RFC 25 §3.9): of namespace scope,
+// and of store scope too for a master key the provider cannot use.
+// material_destroyed is the engine's to raise, since only it sees the
 // census and the journal; it is listed so its rule names it.
 func Conditions() []string {
 	return []string{CondMaterialUnavailable, CondMaterialUnknown, CondMaterialDestroyed}
