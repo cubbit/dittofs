@@ -40,6 +40,7 @@ var tools = map[string]map[string]string{
 	"gss-client":     {"linux": "gss-client"},
 	"tcpdump":        {"linux": "tcpdump", "darwin": "tcpdump"},
 	"tshark":         {"linux": "tshark", "darwin": "tshark"},
+	"tlshd":          {"linux": "tlshd"},
 }
 
 // debian names the Debian and Ubuntu package holding a tool's program, where
@@ -51,6 +52,7 @@ var debian = map[string]string{
 	"kerberos":       "krb5-user",
 	"knfsd":          "nfs-kernel-server",
 	"gss-client":     "krb5-gss-samples",
+	"tlshd":          "ktls-utils",
 }
 
 // inDtc are the tools the dtc image installs.
