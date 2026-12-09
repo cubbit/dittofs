@@ -297,10 +297,10 @@ func unchanged(
 
 // A change another client makes to a file whose delegation A holds, a
 // SETATTR of mode, a REMOVE, a RENAME of it and a RENAME onto it under a
-// write delegation, and a REMOVE under a read one, is answered NFS4ERR_DELAY,
-// with A's CB_RECALL sent first and the file left unchanged until A returns
-// the delegation; then the change is served (RFC 8881 section 10.4.1, RFC 21
-// section 5.3). Catches a change made before the recall and a conflict
+// write delegation, and a REMOVE and a LINK under a read one, is answered
+// NFS4ERR_DELAY, with A's CB_RECALL sent first and the file left unchanged
+// until A returns the delegation; then the change is served (RFC 8881 section
+// 10.4.1, RFC 21 section 5.3). Catches a change made before the recall and a conflict
 // checked for write delegations only.
 func TestLoopbackChangeRecall(t *testing.T) {
 	for _, c := range []struct {
@@ -325,6 +325,12 @@ func TestLoopbackChangeRecall(t *testing.T) {
 			"remove under a read delegation", shareAccessRead | wantReadDeleg, delegateRead,
 			func(dir, _ []byte) [][]byte {
 				return [][]byte{dir, remove4("f")}
+			},
+		},
+		{
+			"link under a read delegation", shareAccessRead | wantReadDeleg, delegateRead,
+			func(dir, h []byte) [][]byte {
+				return [][]byte{h, words(opSaveFH), dir, link4("g")}
 			},
 		},
 	} {
