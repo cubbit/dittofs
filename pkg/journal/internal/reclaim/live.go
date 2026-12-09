@@ -604,13 +604,14 @@ func (t *Tracker) abandonReappendsLocked(seed segment.Location) []core.SegmentID
 	}
 }
 
-// dropPendingChainLocked removes the handoff chain that starts at loc and
-// returns the copy segments whose pins the caller must release. The caller
+// dropPendingChainUntilLocked removes the handoff chain from loc up to, but
+// not including, stop, and returns the copy segments whose pins the caller
+// must release. A chain that never reaches stop is removed whole. The caller
 // holds rm.
-func (t *Tracker) dropPendingChainLocked(loc segment.Location) []core.SegmentID {
+func (t *Tracker) dropPendingChainUntilLocked(loc, stop segment.Location) []core.SegmentID {
 	var segs []core.SegmentID
 	seen := make(map[segment.Location]bool)
-	for !seen[loc] {
+	for loc != stop && !seen[loc] {
 		seen[loc] = true
 		next, ok := t.pendingReappends[loc]
 		if !ok {
@@ -621,6 +622,13 @@ func (t *Tracker) dropPendingChainLocked(loc segment.Location) []core.SegmentID 
 		loc = next
 	}
 	return segs
+}
+
+// dropPendingChainLocked removes the handoff chain that starts at loc and
+// returns the copy segments whose pins the caller must release. The caller
+// holds rm.
+func (t *Tracker) dropPendingChainLocked(loc segment.Location) []core.SegmentID {
+	return t.dropPendingChainUntilLocked(loc, segment.Location{})
 }
 
 // dropPendingReappendsLocked removes every pending re-append that names loc
@@ -695,12 +703,12 @@ func (t *Tracker) RegisterReappend(oldLoc, newLoc segment.Location) {
 		replaced, had := t.pendingReappends[oldLoc]
 		var drop []core.SegmentID
 		if had && replaced != newLoc {
-			drop = t.dropPendingChainLocked(replaced)
+			drop = t.dropPendingChainUntilLocked(replaced, newLoc)
 		}
 		t.pendingReappends[oldLoc] = newLoc
 		t.Pin(newLoc.Segment)
 		t.rm.Unlock()
-		if had && replaced == newLoc {
+		if had {
 			t.Unpin(replaced.Segment)
 		}
 		for _, seg := range drop {

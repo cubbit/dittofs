@@ -1539,3 +1539,46 @@ func TestAbandonReappendDropsTheWholeChain(t *testing.T) {
 		t.Fatal("a re-append from a tombstoned place recreated the handoff")
 	}
 }
+
+func TestPendingReappendReplacementKeepsTheDownstreamChain(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	oldSeg, midSeg, newSeg, finalSeg := f.takeIn(t), f.takeIn(t), f.takeIn(t), f.takeIn(t)
+	oldLoc := segment.Location{Segment: oldSeg, Off: 100, Len: 20}
+	midLoc := segment.Location{Segment: midSeg, Off: 150, Len: 20}
+	newLoc := segment.Location{Segment: newSeg, Off: 200, Len: 20}
+	finalLoc := segment.Location{Segment: finalSeg, Off: 250, Len: 20}
+	tr.RegisterReappend(oldLoc, midLoc)
+	tr.RegisterReappend(midLoc, newLoc)
+	tr.RegisterReappend(newLoc, finalLoc)
+	// The original's latest re-append lands directly at newLoc, replacing
+	// the first hop. The chain from newLoc to finalLoc must survive.
+	tr.RegisterReappend(oldLoc, newLoc)
+	rec := Rec{
+		Kind: format.KindUnmark, File: fid(1), Seg: oldSeg,
+		Ext: core.Extent{Off: 0, Len: 4096}, Pair: index.Numbers{Version: ver(1), Seq: 1},
+		Seq: 1, Tag: 1, Loc: oldLoc,
+	}
+	tr.Register(rec)
+	mid := rec
+	mid.Seg, mid.Loc = midSeg, midLoc
+	atNew := rec
+	atNew.Seg, atNew.Loc = newSeg, newLoc
+	final := rec
+	final.Seg, final.Loc = finalSeg, finalLoc
+	if got := tr.recs[rec.File][mid]; got != 0 {
+		t.Fatalf("the superseded intermediate has %d registrations, want 0", got)
+	}
+	if got := tr.recs[rec.File][atNew]; got != 0 {
+		t.Fatalf("the replaced target has %d registrations, want 0", got)
+	}
+	if got := tr.recs[rec.File][final]; got != 1 {
+		t.Fatalf("the final copy has %d registrations, want 1", got)
+	}
+	if tr.Held(midSeg) || tr.Held(newSeg) {
+		t.Fatalf("a superseded handoff still holds a segment: mid %v new %v", tr.Held(midSeg), tr.Held(newSeg))
+	}
+	if !tr.Held(finalSeg) {
+		t.Fatal("the final copy's segment is not held")
+	}
+}
