@@ -617,33 +617,28 @@ func TestNotBeforeRefusesEarlierTokens(t *testing.T) {
 }
 
 // A session's creation time is the store time of its sign-in's write, never
-// the node's clock. With the clock moved an hour on, store time stays behind
-// it until the store raises its ceiling, about once a second of real time;
-// a raise of the not-before inside that lag is past the sign-in in store
-// time, yet before the node's clock, so a session created at the node's
-// clock would survive it. The sign-in and the raise are tried again until
-// the raise lands inside the lag, as its own store time shows.
+// the node's clock. With the clock stepped an hour back, store time holds
+// where it was, since it never runs backward and no raise of its ceiling
+// moves it while the clock is behind; a not-before raised to half an hour
+// before store time is past the node's clock, yet before the sign-in in
+// store time, so a session created at store time survives it where one
+// created at the node's clock would not.
 func TestSessionCreatedAtStoreTime(t *testing.T) {
 	s := newAuthNode(t)
 	admin := s.principalNamed(t, "admin")
-	for range 20 {
-		s.h.Clock().Advance(time.Hour)
-		tk := s.tokens(t, "admin", adminPassword)
-		var notBefore time.Time
-		s.change(t, admin, func(tx entity.ControlPlaneTx, u *entity.User) error {
-			u.NotBefore = tx.Now().Truncate(time.Second).Add(time.Second)
-			notBefore = u.NotBefore
-			_, err := tx.PutUser(*u, u.Generation, entity.Alloc{})
-			return err
-		})
-		if notBefore.After(s.h.Clock().Now()) {
-			continue // the store's ceiling was raised during the attempt
-		}
-		wantStatus(t, "a call with a token issued before the raise", s.list(t, tk.Access), http.StatusUnauthorized, apiv1.CodeUnauthenticated)
-		wantStatus(t, "a refresh of a session created before the raise", s.refresh(t, tk.Refresh), http.StatusUnauthorized, apiv1.CodeUnauthenticated)
-		return
+	storeReached(t, s.h, s.h.Clock().Now())
+	s.h.Clock().Jump(-time.Hour)
+	tk := s.tokens(t, "admin", adminPassword)
+	notBefore := s.h.Clock().Now().Add(time.Hour - 30*time.Minute).Truncate(time.Second)
+	s.change(t, admin, func(tx entity.ControlPlaneTx, u *entity.User) error {
+		u.NotBefore = notBefore
+		_, err := tx.PutUser(*u, u.Generation, entity.Alloc{})
+		return err
+	})
+	if r := s.list(t, tk.Access); r.status != http.StatusOK {
+		t.Errorf("a call with a token issued after the not-before in store time: answered %d %s, want 200", r.status, r.body)
 	}
-	t.Fatal("in 20 tries the store's time never stayed behind the clock across a sign-in and a raise")
+	s.decodeTokens(t, "a refresh of a session created after the not-before in store time", s.refresh(t, tk.Refresh))
 }
 
 // A checked sign-in makes exactly two Updates, the count and its
