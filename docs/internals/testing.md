@@ -550,10 +550,11 @@ Commits and pull request descriptions carry no AI attribution trailers (`no-ai-a
 - **Flaky issues:** a test that fails and then passes on the retry gets an issue of its own at once,
   titled `flaky: TEST: WHAT FAILS` and labelled `bug` and `flaky`, as the issue-opening rules ask.
   The test's open `flaky` issue gets each later run in its `Seen` and `Rate` instead, with no
-  comment: the one whose body records the test or one of its subtests, or else one opened by hand
-  whose title names it. A Go subtest with no issue of its own counts on its top-level test's, so on
-  an issue any of the test's subtests opened. A run with more than 10 flaky tests posts to no issue
-  and says so in its log. Develop stays green; the test's owner fixes it.
+  comment: the one that names the test or one of its subtests, in the record dt keeps in the body
+  of an issue it opened, or else in its `Test:` field, or else, with no such field, in its title. A
+  Go subtest with no issue of its own counts on its top-level test's, so on an issue that names any
+  of the test's subtests, as `flaky: TestSoak/seed=2: ...` does. A run with more than 10 flaky
+  tests posts to no issue and says so in its log. Develop stays green; the test's owner fixes it.
 - **The CI Health comment:** pull requests from branches of this repository get a comment while
   develop is red.
 

@@ -72,6 +72,14 @@ const (
 	maxEntries = 50
 	// maxLine is the most characters of a failing line a test's issue shows,
 	// and maxTitle the most of a title, which GitHub refuses longer.
+	//
+	// decision: the failing line goes into a public issue's body, and a flaky
+	// test's title, as the test printed it, unredacted: GitHub masks secrets in
+	// a job's log only. That holds while no run that posts gives a test a
+	// credential that outlives the run: the fixtures make theirs for the run,
+	// dt keeps LocalStack's token from every process a cell starts, and a job's
+	// own token expires with the job, before the post. Redact the line here
+	// before a suite reads a lasting credential.
 	maxLine  = 200
 	maxTitle = 256
 	// maxFlakyTitle is the most characters of a flaky test's issue's title.
@@ -381,13 +389,16 @@ func (c Client) Post(ctx context.Context, runs []report.Run, planned []string, o
 
 // postFlaky gives each flaky test in cells an issue of its own, labelled
 // flakyLabels, with the fields the rules for a flaky test's issue ask for, the
-// commit and the failing line of the attempt that failed. A test with an issue
+// commit, log and failing line of the attempt that failed. A test with an issue
 // open already gets the run counted there instead: its Seen field links the
-// run and its Rate field counts the runs it flaked in. The body records the
-// run that last posted to it, so a run counts once, and on an issue dt opened
-// the test it opened it for, which finds the issue however its title was cut.
-// That test never changes, so a subtest's flake counted on its test's issue
-// leaves the issue its test's.
+// latest run, while the text below the fields, which dt writes once, keeps the
+// first run's log, and its Rate field counts the runs it flaked in. The body
+// records the run that last posted to it, so a run counts once, and on an
+// issue dt opened the test it opened it for, which finds the issue however its
+// title was cut. That test never changes, so a subtest's flake counted on its
+// test's issue leaves the issue its test's. A test flaky in several cells, or
+// two tests of one name, count once, from the first cell, and the post says so
+// on out.
 //
 // decision: a later flake edits the issue's body and never comments, since an
 // edit notifies no one: the issue's opening is its one notice, so a test that
@@ -404,12 +415,15 @@ func (c Client) Post(ctx context.Context, runs []report.Run, planned []string, o
 // search the closed ones by the test's name, once the listing slows the post.
 func (c Client) postFlaky(ctx context.Context, cells map[string]report.Cell, last report.Run, id string, out io.Writer) error {
 	flaky := map[string]flaked{} // by name: a test flaky in several cells is posted once, from the first
+	var shared []string          // what the post says of each flake counted with another
 	for _, name := range slices.Sorted(maps.Keys(cells)) {
 		for _, f := range flakes(cells[name]) {
-			if _, ok := flaky[f.Name]; !ok {
-				f.cell = name
-				flaky[f.Name] = f
+			if first, ok := flaky[f.Name]; ok {
+				shared = append(shared, fmt.Sprintf("%s in %s: counted with %s in %s, as tests of one name share an issue\n", f.Title(), name, first.Title(), first.cell))
+				continue
 			}
+			f.cell = name
+			flaky[f.Name] = f
 		}
 	}
 	if len(flaky) > maxFlaky {
@@ -418,6 +432,9 @@ func (c Client) postFlaky(ctx context.Context, cells map[string]report.Cell, las
 	}
 	if len(flaky) == 0 {
 		return nil
+	}
+	for _, s := range shared {
+		_, _ = io.WriteString(out, s)
 	}
 	labelled, err := c.labelled(ctx, flakyLabel, "all")
 	if err != nil {
@@ -469,8 +486,8 @@ func (c Client) postFlaky(ctx context.Context, cells map[string]report.Cell, las
 }
 
 // flaked is a flaky test to post, the cell it is posted from, and parent, the
-// top-level test of a Go subtest, whose result the cell holds; "" for a
-// top-level test or a script suite's.
+// top-level test of a Go subtest, whose result the cell holds in the same
+// package; "" for a top-level test or a script suite's.
 type flaked struct {
 	report.Test
 	cell, parent string
@@ -519,7 +536,7 @@ func flakes(c report.Cell) []flaked {
 			leaves = g[i : i+1]
 		}
 		parent := ""
-		if slices.ContainsFunc(c.Tests, func(t report.Test) bool { return t.Name == top }) {
+		if slices.ContainsFunc(c.Tests, func(t report.Test) bool { return t.Name == top && slices.Equal(t.Suite, g[0].Suite) }) {
 			parent = top
 		}
 		for _, t := range leaves {
@@ -535,24 +552,33 @@ func flakes(c report.Cell) []flaked {
 
 // naming is the oldest open issue of issues that is the test's issue for the
 // first of names that has one, and the number of the newest closed issue that
-// is names[0]'s, 0 when none is. An issue whose body records a test, as dt
-// writes on an issue it opens, is that test's and its parent tests': a
-// subtest's flake counts on an issue any of its test's subtests opened, and so
-// does the test's own, so the test notifies once. Any other is the issue of
-// each test its title names, with no letter, digit, _, ., - or / on either
-// side, however a person titled it, or of the test whose name dt's own title
-// cuts short. A record that doesn't parse counts as none here, so the title
-// finds the issue, and postFlaky leaves it with an error. An issue labelled
-// develop-red is never one: it is a failing test's.
+// is the issue of any of names, 0 when none is. An issue is the issue of each
+// test it names and of their parent tests, so a subtest's flake counts on an
+// issue any of its test's subtests has, and so does the test's own, and the
+// test notifies once. The tests an issue names are the one its body records,
+// as dt writes on an issue it opens, or else those its Test field names, or
+// else, with no such field, those its title names, however a person worded
+// either: a name with no letter, digit, _, ., - or / before it and no letter,
+// digit, _, . or - after it; or else the test whose name dt's own title cuts
+// short. A record that doesn't parse counts as none here, so the Test field or
+// the title finds the issue, and postFlaky leaves it with an error. An issue
+// labelled develop-red is never one: it is a failing test's.
 //
-// decision: two packages' tests of one name share an issue, and a run counts
-// on it once, as neither its title nor its record names a package: name the
-// package in both if that happens.
+// decision: a new issue recurs after the newest closed issue that would have
+// counted the flake while open, so a subtest's names its test's or a
+// sibling's, as its test's names a subtest's: the same test flaked there.
+//
+// decision: a test is known by its name alone, as neither an issue's title nor
+// its record names a package or a suite. Two packages' or two suites' tests of
+// one name share an issue, and a run counts on it once; so do a script suite's
+// test dir/x and a test dir of any cell, as an issue that names dir/x is dir's
+// too. No suite's names do so today: name the package or the suite in both if
+// that happens.
 //
 // decision: anyone who can open an issue can label it flaky, through the
-// flaky test's issue form, and choose its title and the record in its body,
-// so dt believes issues anyone opened. While one whose title or record names
-// a test is open, the test's flakes count there and dt's own issue for it,
+// flaky test's issue form, and choose its title, its Test field and the record
+// in its body, so dt believes issues anyone opened. While one that names a
+// test is open, the test's flakes count there and dt's own issue for it,
 // the one notice, doesn't open; once its author breaks the record, the test
 // isn't counted at all, and the post fails on it each run, which only the
 // post job's log shows. That holds because such an issue notifies the label's
@@ -561,17 +587,16 @@ func flakes(c report.Cell) []flaked {
 // by the issue's author_association, if an outsider's ever takes a test's
 // flakes.
 func naming(issues []issue, names []string) (open issue, closed int) {
-	for i, n := range names {
-		titled := regexp.MustCompile(`(^|[^\w./-])` + regexp.QuoteMeta(n) + `($|[^\w./-])`)
+	for _, n := range names {
+		named := regexp.MustCompile(`(^|[^\w./-])` + regexp.QuoteMeta(n) + `($|[^\w.-])`)
 		for _, is := range issues {
 			f, _, _, _ := lastFlake(is.Body)
+			_, test := field(is.Body, "Test")
 			switch {
 			case is.hasLabel(label):
-			case f.Test != "" && f.Test != n && !strings.HasPrefix(f.Test, n+"/"), f.Test == "" && !titled.MatchString(is.Title) && !cutInName(is.Title, n):
+			case f.Test != "" && f.Test != n && !strings.HasPrefix(f.Test, n+"/"), f.Test == "" && !named.MatchString(cmp.Or(strings.TrimPrefix(test, "Test: "), is.Title)) && !cutInName(is.Title, n):
 			case is.State != "open":
-				if i == 0 {
-					closed = max(closed, is.Number)
-				}
+				closed = max(closed, is.Number)
 			case open.Number == 0 || is.Number < open.Number:
 				open = is
 			}
@@ -600,9 +625,9 @@ func what(message string) string {
 }
 
 // flakyBody is a new flaky test's issue's body: the fields the rules ask for,
-// one a line, so a script can read them, then the cell and the commit it
-// failed at, its failing line and the test's last issue closed before, when it
-// had one; then fl, for the next post. As in issueText, nothing else, since
+// one a line, so a script can read them, then the cell, the commit and the log
+// it failed at, its failing line and the test's last issue closed before, when
+// it had one; then fl, for the next post. As in issueText, nothing else, since
 // issues are public.
 //
 // decision: the Test field holds the test's name as it is, unescaped, since
@@ -619,8 +644,8 @@ func (c Client) flakyBody(f flaked, last report.Run, fl flake, recurs int) strin
 	suite, _, _ := strings.Cut(f.cell, "/")
 	var b strings.Builder
 	_, _ = fmt.Fprintf(&b, "Test: %s\nSuite: %s\nSeen: %s\nRate: %s\nIntroduced by: unknown\nCause: unknown\n\n", test, suite, fl.Seen, fl.rate())
-	_, _ = fmt.Fprintf(&b, "%s failed in %s at %s on develop, then passed on a retry, so develop stayed green. The failing line:\n\n    %s\n\n",
-		report.Code(f.Name), report.Code(f.cell), last.Commit, cut(report.FirstLine(f.Message), maxLine))
+	_, _ = fmt.Fprintf(&b, "%s failed in %s at %s on develop (%s), then passed on a retry, so develop stayed green. The failing line:\n\n    %s\n\n",
+		report.Code(f.Name), report.Code(f.cell), last.Commit, cmp.Or(c.Log, "run "+last.Name), cut(report.FirstLine(f.Message), maxLine))
 	if recurs != 0 {
 		_, _ = fmt.Fprintf(&b, "Recurs after #%d.\n\n", recurs)
 	}
@@ -658,17 +683,34 @@ func (f flake) rate() string {
 	return n + " since " + f.Since
 }
 
-// setField sets the value of body's first line "name: value": now goes in
-// place of was, what dt wrote there last, or after what a person wrote, so
-// theirs stays. A body without the line gets it first.
+// field is body's field name, its first line "name: value" outside a fenced
+// code block, as a person's log in an issue can hold such a line: where the
+// line begins, -1 when body has none, and the line without its line end. A
+// line that begins with ``` or ~~~ opens or closes a fence.
+func field(body, name string) (int, string) {
+	fenced := false
+	for rest := body; rest != ""; {
+		line, next, _ := strings.Cut(rest, "\n")
+		line = strings.TrimSuffix(line, "\r")
+		if mark := strings.TrimLeft(line, " "); strings.HasPrefix(mark, "```") || strings.HasPrefix(mark, "~~~") {
+			fenced = !fenced
+		} else if !fenced && strings.HasPrefix(line, name+": ") {
+			return len(body) - len(rest), line
+		}
+		rest = next
+	}
+	return -1, ""
+}
+
+// setField sets the value of body's field name: now goes in place of was, what
+// dt wrote there last, or after what a person wrote, so theirs stays. A body
+// without the field gets it first.
 func setField(body, name, was, now string) string {
 	prefix := name + ": "
-	start := strings.Index("\n"+body, "\n"+prefix)
+	start, line := field(body, name)
 	if start < 0 {
 		return prefix + now + "\n" + body
 	}
-	line, _, _ := strings.Cut(body[start:], "\n")
-	line = strings.TrimSuffix(line, "\r")
 	value := strings.TrimSpace(line[len(prefix):])
 	switch {
 	case was != "" && strings.Contains(value, was):
