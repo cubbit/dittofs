@@ -587,60 +587,17 @@ func (t *Tracker) CarryForget(src, cp Rec) {
 		return
 	}
 	pending := t.forgetPending[src]
-	newer := t.durableNewerSegsLocked(cp.Tag, cp.Seq)
-	snap := make(map[core.SegmentID]struct{}, len(srcSnap))
+	segs := make([]core.SegmentID, 0, len(srcSnap))
 	for s := range srcSnap {
-		if s == cp.Seg {
-			continue
-		}
-		if _, ok := newer[s]; ok {
-			continue
-		}
-		if !t.inSet(s) {
-			continue
-		}
-		snap[s] = struct{}{}
+		segs = append(segs, s)
 	}
-	crossed := t.addLocked(cp)
-	if t.forgets == nil {
-		t.forgets = make(map[Rec]map[core.SegmentID]struct{})
-	}
-	if pending {
-		if t.forgetPending == nil {
-			t.forgetPending = make(map[Rec]bool)
-		}
-		t.forgetPending[cp] = true
-	} else {
-		delete(t.forgetPending, cp)
-	}
-	var rel []spentRec
-	if len(snap) == 0 && !pending {
-		delete(t.forgets, cp)
-		rel = t.removeFromOlderForgetsLocked(cp.Tag, cp.Seq, cp.Seg)
-		t.rm.Unlock()
-		t.fireCrossed(crossed)
-		for _, s := range rel {
-			t.releaseCount(s.rec, s.delta)
-		}
-		t.retest(cp.File)
-		return
-	}
-	t.forgets[cp] = snap
-	if t.forgetSegs == nil {
-		t.forgetSegs = make(map[core.SegmentID]map[Rec]struct{})
-	}
-	for s := range snap {
-		if t.forgetSegs[s] == nil {
-			t.forgetSegs[s] = make(map[Rec]struct{})
-		}
-		t.forgetSegs[s][cp] = struct{}{}
-	}
-	if !pending {
-		rel = t.removeFromOlderForgetsLocked(cp.Tag, cp.Seq, cp.Seg)
-	}
+	crossed, rel, retest := t.registerForgetLocked(cp, segs, pending)
 	t.rm.Unlock()
 	t.fireCrossed(crossed)
 	for _, s := range rel {
 		t.releaseCount(s.rec, s.delta)
+	}
+	if retest {
+		t.retest(cp.File)
 	}
 }

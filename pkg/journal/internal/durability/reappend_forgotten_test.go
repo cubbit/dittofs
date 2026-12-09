@@ -232,7 +232,10 @@ func TestFailForgetActivatesSuppression(t *testing.T) {
 	d.recordReappend(tag, 5, core.SegmentID(101))
 	d.forgetGate.RUnlock()
 	d.FailForget(tag, 9)
-	if !d.forgetSuppressed(tag, 9) {
+	d.forgetGate.RLock()
+	suppressed := d.forgetSuppressed(tag, 9)
+	d.forgetGate.RUnlock()
+	if !suppressed {
 		t.Fatal("FailForget did not activate the suppression")
 	}
 	d.forgetGate.RLock()

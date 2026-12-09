@@ -223,12 +223,7 @@ type pendingUnmark struct {
 // so a retry cannot overtake the call that left a pending record. It returns
 // the unlock.
 func (c *Core) lockUnmark(id core.FileID) func() {
-	b := id.Bytes()
-	var h uint32
-	for _, x := range b {
-		h = h*31 + uint32(x)
-	}
-	mu := &c.unmarkShards[h%unmarkShardCount]
+	mu := &c.unmarkShards[hashFileID(id)&(unmarkShardCount-1)]
 	mu.Lock()
 	return mu.Unlock
 }
@@ -293,15 +288,10 @@ func (c *Core) Unmark(ctx context.Context, s *Share, id core.FileID, extents []c
 	unlock := c.domains.Lock(id)
 	last, clearedNow, err := c.appendUnmarksLocked(s, id, pending, extents)
 	unlock()
+	if err == nil && last != (segment.Location{}) {
+		err = c.dur.WaitDurable(last)
+	}
 	if err != nil {
-		c.setPendingUnmarks(id, append(pending, clearedNow...))
-		return err
-	}
-	if last == (segment.Location{}) {
-		c.setPendingUnmarks(id, nil)
-		return nil
-	}
-	if err := c.dur.WaitDurable(last); err != nil {
 		c.setPendingUnmarks(id, append(pending, clearedNow...))
 		return err
 	}
@@ -348,11 +338,11 @@ func (c *Core) appendUnmarksLocked(s *Share, id core.FileID, pending []pendingUn
 			continue
 		}
 		pe := pendingUnmark{extent: e, version: cleared[0].Newest}
+		clearedNow = append(clearedNow, pe)
 		loc, err := c.appendHeader(s.Tag, id, format.KindUnmark, e, cleared[0].Newest, draw)
 		if err != nil {
-			return last, append(clearedNow, pe), err
+			return last, clearedNow, err
 		}
-		clearedNow = append(clearedNow, pe)
 		last = loc
 	}
 	return last, clearedNow, nil

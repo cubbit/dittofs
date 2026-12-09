@@ -1167,27 +1167,31 @@ func (t *Tracker) RegisterForgetPending(rec Rec, segs []core.SegmentID) {
 // until its completion makes it durable.
 func (t *Tracker) registerForget(rec Rec, segs []core.SegmentID, pending bool) {
 	t.rm.Lock()
-	crossed := t.addLocked(rec)
+	crossed, rel, retest := t.registerForgetLocked(rec, segs, pending)
+	t.rm.Unlock()
+	t.fireCrossed(crossed)
+	for _, s := range rel {
+		t.releaseCount(s.rec, s.delta)
+	}
+	if retest {
+		t.retest(rec.File)
+	}
+}
+
+// registerForgetLocked is registerForget's registry half. It returns the
+// crossings to fire, the releases to run, and whether the now-empty completed
+// snapshot needs a re-test, all once the caller has dropped rm.
+func (t *Tracker) registerForgetLocked(rec Rec, segs []core.SegmentID, pending bool) (crossed []core.SegmentID, rel []spentRec, retest bool) {
+	crossed = t.addLocked(rec)
 	if t.forgets == nil {
 		t.forgets = make(map[Rec]map[core.SegmentID]struct{})
 	}
 	newer := t.durableNewerSegsLocked(rec.Tag, rec.Seq)
 	snap := make(map[core.SegmentID]struct{}, len(segs))
 	for _, s := range segs {
-		if s == rec.Seg {
-			continue
+		if t.keepForgetSegmentLocked(rec, s, newer) {
+			snap[s] = struct{}{}
 		}
-		if _, ok := newer[s]; ok {
-			continue
-		}
-		// The re-check runs under the registry's own lock, so a
-		// SegmentRetired pruning this snapshot waits it out and finds what
-		// is left; one that already ran is answered here by the member
-		// check.
-		if !t.inSet(s) {
-			continue
-		}
-		snap[s] = struct{}{}
 	}
 	if pending {
 		if t.forgetPending == nil {
@@ -1197,37 +1201,65 @@ func (t *Tracker) registerForget(rec Rec, segs []core.SegmentID, pending bool) {
 	} else {
 		delete(t.forgetPending, rec)
 	}
-	var rel []spentRec
 	if len(snap) == 0 && !pending {
 		delete(t.forgets, rec)
 		rel = t.removeFromOlderForgetsLocked(rec.Tag, rec.Seq, rec.Seg)
-		t.rm.Unlock()
-		t.fireCrossed(crossed)
-		for _, s := range rel {
-			t.releaseCount(s.rec, s.delta)
-		}
-		t.retest(rec.File)
-		return
+		return crossed, rel, true
 	}
 	t.forgets[rec] = snap
-	// The index entries name only what the snapshot still does, so a
-	// bucket answers no forget a segment's retirement has already taken.
-	if t.forgetSegs == nil {
-		t.forgetSegs = make(map[core.SegmentID]map[Rec]struct{})
-	}
-	for s := range snap {
-		if t.forgetSegs[s] == nil {
-			t.forgetSegs[s] = make(map[Rec]struct{})
-		}
-		t.forgetSegs[s][rec] = struct{}{}
-	}
+	t.indexForgetSnapshotLocked(rec, snap)
 	if !pending {
 		rel = t.removeFromOlderForgetsLocked(rec.Tag, rec.Seq, rec.Seg)
 	}
-	t.rm.Unlock()
-	t.fireCrossed(crossed)
-	for _, s := range rel {
-		t.releaseCount(s.rec, s.delta)
+	return crossed, rel, false
+}
+
+// keepForgetSegmentLocked reports whether s belongs in rec's snapshot: never
+// rec's own placement, never one a durable newer forget covers, and never one
+// already retired. The caller holds rm.
+func (t *Tracker) keepForgetSegmentLocked(rec Rec, s core.SegmentID, newer map[core.SegmentID]struct{}) bool {
+	if s == rec.Seg {
+		return false
+	}
+	if _, ok := newer[s]; ok {
+		return false
+	}
+	// The re-check runs under the registry's own lock, so a SegmentRetired
+	// pruning this snapshot waits it out and finds what is left; one that
+	// already ran is answered here by the member check.
+	return t.inSet(s)
+}
+
+// indexForgetSnapshotLocked enters rec in the snapshot-segment index for
+// every segment of snap. The caller holds rm.
+func (t *Tracker) indexForgetSnapshotLocked(rec Rec, snap map[core.SegmentID]struct{}) {
+	for s := range snap {
+		t.indexForgetSegmentLocked(rec, s)
+	}
+}
+
+// indexForgetSegmentLocked enters rec in seg's snapshot bucket. The caller
+// holds rm.
+func (t *Tracker) indexForgetSegmentLocked(rec Rec, seg core.SegmentID) {
+	if t.forgetSegs == nil {
+		t.forgetSegs = make(map[core.SegmentID]map[Rec]struct{})
+	}
+	if t.forgetSegs[seg] == nil {
+		t.forgetSegs[seg] = make(map[Rec]struct{})
+	}
+	t.forgetSegs[seg][rec] = struct{}{}
+}
+
+// unindexForgetSegmentLocked removes rec from seg's snapshot bucket. The
+// caller holds rm.
+func (t *Tracker) unindexForgetSegmentLocked(rec Rec, seg core.SegmentID) {
+	rs := t.forgetSegs[seg]
+	if rs == nil {
+		return
+	}
+	delete(rs, rec)
+	if len(rs) == 0 {
+		delete(t.forgetSegs, seg)
 	}
 }
 
@@ -1238,6 +1270,8 @@ func (t *Tracker) registerForget(rec Rec, segs []core.SegmentID, pending bool) {
 // an empty snapshot is released. The caller holds no tracker lock.
 func (t *Tracker) CompleteForget(rec Rec, segs []core.SegmentID) {
 	t.rm.Lock()
+	// A pending-only placement has no snapshot entry, but its completion
+	// still has to clear the hold and release its home from older forgets.
 	var placements []Rec
 	for pending := range t.forgetPending {
 		if pending.Tag != rec.Tag || pending.Seq != rec.Seq {
@@ -1264,26 +1298,14 @@ func (t *Tracker) CompleteForget(rec Rec, segs []core.SegmentID) {
 			t.forgets[existing] = snap
 		}
 		for s := range add {
-			if s == existing.Seg {
-				continue
-			}
-			if _, ok := newer[s]; ok {
-				continue
-			}
-			if !t.inSet(s) {
+			if !t.keepForgetSegmentLocked(existing, s, newer) {
 				continue
 			}
 			if _, ok := snap[s]; ok {
 				continue
 			}
 			snap[s] = struct{}{}
-			if t.forgetSegs == nil {
-				t.forgetSegs = make(map[core.SegmentID]map[Rec]struct{})
-			}
-			if t.forgetSegs[s] == nil {
-				t.forgetSegs[s] = make(map[Rec]struct{})
-			}
-			t.forgetSegs[s][existing] = struct{}{}
+			t.indexForgetSegmentLocked(existing, s)
 		}
 		if len(snap) == 0 {
 			delete(t.forgets, existing)
@@ -1348,12 +1370,7 @@ func (t *Tracker) removeFromOlderForgetsLocked(tag core.ShareTag, seq core.Seq, 
 			continue
 		}
 		delete(snap, seg)
-		if rs := t.forgetSegs[seg]; rs != nil {
-			delete(rs, rec)
-			if len(rs) == 0 {
-				delete(t.forgetSegs, seg)
-			}
-		}
+		t.unindexForgetSegmentLocked(rec, seg)
 		if len(snap) != 0 || t.forgetPending[rec] {
 			continue
 		}
@@ -1383,12 +1400,7 @@ func (t *Tracker) forgetTaken(rec Rec) {
 	delete(t.forgets, rec)
 	delete(t.forgetPending, rec)
 	for s := range snap {
-		if rs := t.forgetSegs[s]; rs != nil {
-			delete(rs, rec)
-			if len(rs) == 0 {
-				delete(t.forgetSegs, s)
-			}
-		}
+		t.unindexForgetSegmentLocked(rec, s)
 	}
 }
 
