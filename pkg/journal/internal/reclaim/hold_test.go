@@ -1230,3 +1230,32 @@ func TestCompleteForgetPrimaryHoldsTheUnconfirmedHome(t *testing.T) {
 		t.Fatalf("the primary's snapshot %v still names the retired copy home %d", snap, copyHome)
 	}
 }
+
+func TestCompleteForgetSkipsAnAlreadyRetiredUnconfirmedHome(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	homeA, homeB := f.takeIn(t), f.takeIn(t)
+	a := forgetAt(73)
+	a.Tag, a.Seg = 1, homeA
+	a.Loc = segment.Location{Segment: homeA, Off: 100, Len: 20}
+	b := a
+	b.Seg, b.Loc = homeB, segment.Location{Segment: homeB, Off: 200, Len: 20}
+	tr.RegisterForgetPending(a, nil)
+	tr.RegisterForgetPending(b, nil)
+	// The copy's segment leaves the set before its retirement reaches the
+	// tracker. The primary must not re-add a home that is already gone.
+	if err := f.set.Seal(homeB, true); err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	if _, err := f.set.Retire(homeB); err != nil {
+		t.Fatalf("Retire: %v", err)
+	}
+	tr.SetMember(func(id core.SegmentID) bool {
+		_, err := f.set.State(id)
+		return err == nil
+	})
+	tr.CompleteForget(a, nil, a.Loc)
+	if snap := tr.forgetSnapshotOf(a); slices.Contains(snap, homeB) {
+		t.Fatalf("the primary's snapshot %v re-added the retired home %d", snap, homeB)
+	}
+}

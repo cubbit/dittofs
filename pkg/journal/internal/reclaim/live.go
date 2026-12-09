@@ -1397,7 +1397,7 @@ func (t *Tracker) refreshSameForgetSnapshotsLocked(tag core.ShareTag, seq core.S
 			continue
 		}
 		for s := range unconfirmed {
-			if s == rec.Seg {
+			if s == rec.Seg || !t.inSet(s) {
 				continue
 			}
 			if _, ok := snap[s]; ok {

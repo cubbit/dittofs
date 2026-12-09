@@ -1838,9 +1838,14 @@ func (d *Durability) WaitDurableAt(at segment.Location) (segment.Location, error
 		}
 		st.mu.Unlock()
 	}
-	for _, w := range ws {
-		if len(w.targets) > 0 && w.targets[0].final != (segment.Location{}) {
-			final = w.targets[0].final
+	if final == at {
+		// The move chain is gone (a non-forget record's entries are
+		// dropped at completion): the wait's own last resolution is the
+		// best final place left.
+		for _, w := range ws {
+			if len(w.targets) > 0 && w.targets[0].final != (segment.Location{}) {
+				final = w.targets[0].final
+			}
 		}
 	}
 	return final, err
