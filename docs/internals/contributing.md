@@ -391,7 +391,8 @@ starts.
 > endpoints inside the stack (Prometheus, Loki, Tempo, Pyroscope) accept any
 > request that can reach the container network, which means any local user.
 
-Two dashboards (`Node Overview` and `Performance`) are provisioned from
+Four dashboards (`Node Overview`, `Performance`, `VFS and NFS` and
+`Metadata Store`) are provisioned from
 `scripts/monitoring/grafana/dashboards/` into the "DittoFS" folder — no manual
 import. NFS and SMB mounts are deliberately left out, by the flags our node
 exporter is started with rather than by the panels: a DittoFS mount under
@@ -402,6 +403,9 @@ stuck mount.
 adapter from the node's own `dittofs_*` series: memory pools and other limits,
 request rate, throughput and per-stage wire latency, then errors and refusals.
 It stays empty until the stack's Prometheus scrapes the node.
+
+`Metadata Store` (`metadata-store.json`) shows the metadata store's limits, performance and
+errors; its `dittofs_*` panels stay empty until the stack scrapes the node's metrics listener.
 
 node-exporter binds to the gateway of a dedicated bridge (`dfsmon0`), so
 it is not bound on any LAN interface — but that is a routing property, not a
