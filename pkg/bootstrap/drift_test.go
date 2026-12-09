@@ -47,7 +47,8 @@ var notExportedEnvNames = []string{
 // driftExemptPrefixes and driftExemptFiles are the paths whose names the
 // scan does not check: plans and internals keep the history of the names,
 // the operator is its own program, renamed_keys.go holds the table of
-// refused names, and dtc matches every name by a pattern.
+// refused names, dtc matches every name by a pattern, and the P0 alerts'
+// workflow names a repository secret, which no process reads as a variable.
 var (
 	driftExemptPrefixes = []string{
 		"docs/internals/",
@@ -58,6 +59,7 @@ var (
 		"CHANGELOG.md",
 		"pkg/bootstrap/renamed_keys.go",
 		"test/harness/bin/dtc",
+		".github/workflows/p0-alerts.yml",
 	}
 )
 
