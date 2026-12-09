@@ -121,9 +121,9 @@
   "memory": {
     "title": "O [[reply-cache]] vive em memória",
     "items": [
-      "Uma [[session|sessão]] e a suo reply cache vivem só na memória do [[gateway-node|nó gateway]] que mantém a conexão. Nunca são gravadas no [[metadata-store|metadata store]], o banco de dados onde o DittoFS registra tudo, menos o conteúdo dos arquivos.",
+      "Uma [[session|sessão]] e o seu reply cache vivem só na memória do [[gateway-node|nó gateway]] que mantém a conexão. Nunca são gravados no [[metadata-store|metadata store]], o banco de dados onde o DittoFS registra tudo, menos o conteúdo dos arquivos.",
       "O [[client-id|client ID]] é diferente. O registro dele é gravado, então todo nó aceita uma sessão nova aberta com ele.",
-      "Opens, locks e [[delegation|delegations]] ficam no [[primary]] de cada arquivo, não no nó gateway, então perder um nó gateway não perde nenhum deles."
+      "Opens, locks e [[delegation|delegations]] ficam no [[primary]] de cada arquivo, não no nó gateway, então perder um nó gateway não perde nenhum dos que ficam em outros primaries. Só os shards de que o nó perdido era primary passam para outro nó, cada um com o seu [[grace-period]]."
     ],
     "why": "Gravar cada resposta custaria uma escrita replicada por create ou rename, cerca de 40.000 escritas a mais no untar do build01. Isso protegeria contra um único evento, a morte de um nó gateway com requisições em andamento, cujo resultado visível é o mesmo de um reinício de um servidor NFSv3, que os clientes NFS já sabem enfrentar.",
     "notes": "§3.2 e a sua decisão; invariante N3. O registro do cliente é durável (RFC 14 §8). Opens, locks e delegations ficam com os primaries (RFC 15 §5.3), então nenhum grace roda, a não ser nos shards de que o nó perdido era primary. A correção, se os usuários relatarem erros visíveis no cliente depois da perda de um nó gateway, são sessões persistentes: a tabela de slots e as respostas em cache gravadas junto com o registro do cliente, ao custo de uma escrita replicada por requisição. Mudar a chave da tabela de dedup do primary não resolve, porque o reenvio chega numa sessão e num slot novos."
@@ -296,7 +296,7 @@
       ],
       [
         "`COMMIT`",
-        "o mesmo que uma escrita estável, para todos os registros do seu intervalo. Um `COMMIT` depois de appends a um arquivo que já tinha dados commitados também espera o metadata store"
+        "o mesmo que uma escrita estável, para todos os registros do seu intervalo. Então um `COMMIT` do arquivo inteiro depois de appends a um arquivo que já tinha dados commitados também espera o metadata store"
       ]
     ],
     "items": [
@@ -398,7 +398,7 @@
     "items": [
       "Como em todo [[adapter]], arquivos, identidades e open state só são alcançados pelo [[filesystem-service|filesystem service]], e cada [[handler]] faz no máximo uma chamada que muda algo.",
       "Cada valor NFS vira um valor que o resto do DittoFS entende, ou uma recusa explícita, nunca um valor padrão.",
-      "A única coisa que o adapter grava são os seus [[adapter-bytes|Adapter bytes]], escritos pelo filesystem service no registro do cliente. As respostas das sessões nunca são gravadas.",
+      "A única coisa que o adapter grava são os seus [[adapter-bytes|Adapter bytes]], escritos pelo filesystem service no registro do cliente. As respostas que os slots de uma sessão guardam nunca são gravadas.",
       "Entre outras coisas, esses bytes guardam a resposta ao último `CREATE_SESSION` do cliente, a chamada que abre uma sessão, e os endereços para os callbacks e para o NSM.",
       "Os bytes de todo programa NFS são lidos e escritos por um só [[codec]], gerado a partir dos tipos de requisição e de resposta."
     ],
@@ -484,7 +484,7 @@
       "open": "open · locks · delegations",
       "steps": [
         "O build01 se conecta pelo P1 e se apresenta com `EXCHANGE_ID`. Ele recebe um [[client-id|client ID]], que o P1 mantém só em memória até o build01 confirmá-lo.",
-        "O build01 confirma o seu client ID abrindo uma [[session|sessão]] com `CREATE_SESSION`. O registro do cliente agora está gravado, e todo nó aceita esse client ID. A sessão, os seus [[slot|slots]] (até 64) e a suo [[reply-cache]] ficam na memória do P1 e nunca são gravados.",
+        "O build01 confirma o seu client ID abrindo uma [[session|sessão]] com `CREATE_SESSION`. O registro do cliente agora está gravado, e todo nó aceita esse client ID. A sessão, os seus [[slot|slots]] (até 64) e o seu [[reply-cache]] ficam na memória do P1 e nunca são gravados.",
         "O build01 percorre o [[pseudo-filesystem]] até `builds`, com um `LOOKUP` por diretório, e recebe o [[handle|file handle]] da raiz da share, um nome opaco que funciona em todo nó.",
         "O build01 envia `OPEN`, e o P1 o repassa ao S1, o [[primary]]. O open é registrado no S1, e o build01 recebe um [[stateid]] que o identifica."
       ],
@@ -518,7 +518,7 @@
         "O P2 assume o [[floating-address|floating address]], e o build01 se reconecta. A sua próxima requisição indica a [[session|sessão]] num `SEQUENCE`, e o P2, que não conhece essa sessão, responde `NFS4ERR_BADSESSION`.",
         "O build01 abre uma sessão nova com o mesmo [[client-id|client ID]] e reenvia as suas três requisições, que rodam de novo. Os seus opens e locks em `builds` estão no S1, então nenhum deles se perde e nenhum [[grace-period]] começa para `builds`.",
         "Mais tarde o próprio S1 falha, e outro nó vira o primary de `builds`. O open state desse [[shard]] se perdeu com o S1, então o shard entra num grace period em que só se aceitam [[open-reclaim|reclaims]].",
-        "O build01 fica sabendo disso pela resposta à sua próxima requisição. Ele recupera os seus opens e locks, cada um com um `OPEN` que reivindica o que tinha antes (`CLAIM_PREVIOUS`), e depois avisa, com `RECLAIM_COMPLETE`, que terminou. Todos os outros shards continuam servindo normalmente."
+        "O build01 fica sabendo disso pela resposta à sua próxima requisição. Ele recupera os seus opens, cada um com um `OPEN` que reivindica o que tinha antes (`CLAIM_PREVIOUS`), e os seus locks, cada um com um `LOCK` marcado como reclaim, e depois avisa, com `RECLAIM_COMPLETE`, que terminou. Todos os outros shards continuam servindo normalmente."
       ]
     }
   }

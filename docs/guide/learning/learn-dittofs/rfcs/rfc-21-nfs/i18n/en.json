@@ -123,7 +123,7 @@
     "items": [
       "A [[session]] and its reply cache live only in the memory of the [[gateway-node]] that holds the connection. They are never written to the [[metadata-store|metadata store]], the database where DittoFS records everything except file contents.",
       "The [[client-id|client ID]] is different: its record is stored, so every node accepts a new session opened under it.",
-      "Opens, locks and [[delegation|delegations]] are kept at the [[primary]] of each file, not at the gateway node, so losing a gateway node loses none of them."
+      "Opens, locks and [[delegation|delegations]] are kept at the [[primary]] of each file, not at the gateway node, so losing a gateway node loses none held at other primaries. Only the shards the lost node was itself primary of fail over, each with its own [[grace-period]]."
     ],
     "why": "Storing every reply would cost one replicated write per create or rename, about 40,000 extra writes for build01's untar. It would protect against one event, a gateway node dying with requests in flight, whose visible result is the same as an NFSv3 server reboot, which NFS clients already cope with.",
     "notes": "§3.2 and its decision; invariant N3. The client record is durable (RFC 14 §8). Opens, locks and delegations are held by the primaries (RFC 15 §5.3), so no grace runs but in the shards the lost node was primary of. The fix, if users report client-visible errors after a gateway node loss, is persistent sessions: slot table and cached replies stored with the client record, at one replicated write per request. Keying the primary's dedup table differently is no fix, since the resend arrives on a new session and slot."
@@ -296,7 +296,7 @@
       ],
       [
         "`COMMIT`",
-        "the same as a stable write, for every record in its range. A `COMMIT` after appends to a file that already had committed data waits for the metadata store too"
+        "the same as a stable write, for every record in its range. So a whole-file `COMMIT` after appends to a file that already had committed data waits for the metadata store too"
       ]
     ],
     "items": [
@@ -398,7 +398,7 @@
     "items": [
       "As in every [[adapter]], files, identities and open state are reached only through the [[filesystem-service|filesystem service]], and each [[handler]] makes at most one call that changes something.",
       "Every NFS value maps to one value the rest of DittoFS understands, or to a named refusal, never to a default.",
-      "The only thing the adapter stores is its [[adapter-bytes|Adapter bytes]], written through the filesystem service into the client's record. Session replies are never stored.",
+      "The only thing the adapter stores is its [[adapter-bytes|Adapter bytes]], written through the filesystem service into the client's record. The replies a session's slots keep are never stored.",
       "Among other things, those bytes hold the reply to the client's latest `CREATE_SESSION`, the call that opens a session, and the addresses for callbacks and NSM.",
       "The bytes of every NFS program are read and written by one [[codec]], generated from the request and reply types."
     ],
@@ -518,7 +518,7 @@
         "P2 takes over the [[floating-address|floating address]], and build01 reconnects. Its next request names its [[session]] in a `SEQUENCE`, and P2, which does not know that session, answers `NFS4ERR_BADSESSION`.",
         "build01 opens a new session under the same [[client-id|client ID]] and resends its three requests, which run again. Its opens and locks for `builds` are at S1, so none of them is lost, and no [[grace-period]] starts for `builds`.",
         "Later S1 itself fails, and another node becomes the primary of `builds`. The open state of that [[shard]] was lost with S1, so the shard enters a grace period in which only [[open-reclaim|reclaims]] are accepted.",
-        "build01 learns this from the reply to its next request. It reclaims its opens and locks, each with an `OPEN` that claims what it held before (`CLAIM_PREVIOUS`), then says it has finished with `RECLAIM_COMPLETE`. Every other shard keeps serving normally."
+        "build01 learns this from the reply to its next request. It reclaims its opens, each with an `OPEN` that claims what it held before (`CLAIM_PREVIOUS`), and its locks, each with a `LOCK` marked as a reclaim, then says it has finished with `RECLAIM_COMPLETE`. Every other shard keeps serving normally."
       ]
     }
   }

@@ -123,7 +123,7 @@
     "items": [
       "Una [[session|sessione]] e la sua reply cache vivono solo nella memoria del [[gateway-node|nodo gateway]] che gestisce la connessione. Non vengono mai scritte nel [[metadata-store|metadata store]], il database in cui DittoFS registra tutto tranne il contenuto dei file.",
       "Il [[client-id|client ID]] invece ha un record salvato, quindi ogni nodo accetta una nuova sessione aperta con quel client ID.",
-      "Open, lock e [[delegation]] sono registrati sul [[primary]] di ogni file, non sul nodo gateway, quindi perdere un nodo gateway non ne fa perdere nessuno."
+      "Open, lock e [[delegation]] sono registrati sul [[primary]] di ogni file, non sul nodo gateway, quindi perdere un nodo gateway non fa perdere nessuno di quelli registrati su altri primary. Solo gli shard di cui il nodo perso era primary passano a un altro nodo, ciascuno con il suo [[grace-period]]."
     ],
     "why": "Salvare ogni risposta costerebbe una scrittura replicata per ogni create o rename, circa 40.000 scritture in più per l'untar di build01. Proteggerebbe da un solo evento, un nodo gateway che muore con richieste in corso, e l'effetto visibile di quell'evento è lo stesso del riavvio di un server NFSv3, che i client NFS sanno già gestire.",
     "notes": "§3.2 e la sua decisione; invariante N3. Il record client è durevole (RFC 14 §8). Open, lock e delegation stanno sui primary (RFC 15 §5.3), quindi nessun grace parte se non negli shard di cui il nodo perso era primary. Il rimedio, se gli utenti segnalano errori visibili ai client dopo la perdita di un nodo gateway, sono le sessioni persistenti: tabella degli slot e risposte in cache salvate con il record client, al costo di una scrittura replicata per richiesta. Indicizzare in altro modo la tabella di dedup del primary non è un rimedio, perché la richiesta rimandata arriva su una nuova sessione e in un nuovo slot."
@@ -296,7 +296,7 @@
       ],
       [
         "`COMMIT`",
-        "come per una scrittura stabile, per ogni record nel suo intervallo. Anche un `COMMIT` dopo degli append a un file che aveva già dati committati aspetta il metadata store"
+        "come per una scrittura stabile, per ogni record nel suo intervallo. Quindi anche un `COMMIT` sull'intero file dopo degli append a un file che aveva già dati committati aspetta il metadata store"
       ]
     ],
     "items": [
@@ -398,7 +398,7 @@
     "items": [
       "Come in ogni [[adapter]], file, identità e open state si raggiungono solo attraverso il [[filesystem-service|filesystem service]], e ogni [[handler]] fa al massimo una chiamata che modifica qualcosa.",
       "Ogni valore NFS diventa un valore che il resto di DittoFS capisce, oppure un rifiuto esplicito, mai un valore di default.",
-      "L'unica cosa che l'adapter salva sono i suoi [[adapter-bytes|Adapter bytes]], scritti attraverso il filesystem service nel record del client. Le risposte delle sessioni non vengono mai salvate.",
+      "L'unica cosa che l'adapter salva sono i suoi [[adapter-bytes|Adapter bytes]], scritti attraverso il filesystem service nel record del client. Le risposte conservate negli slot di una sessione non vengono mai salvate.",
       "Tra le altre cose, quei byte contengono la risposta all'ultimo `CREATE_SESSION` del client, la chiamata che apre una sessione, e gli indirizzi per le callback e per NSM.",
       "I byte di ogni programma NFS vengono letti e scritti da un solo [[codec]], generato dai tipi delle richieste e delle risposte."
     ],
@@ -518,7 +518,7 @@
         "P2 prende il [[floating-address|floating address]], e build01 si riconnette. La sua richiesta successiva indica la [[session|sessione]] in un `SEQUENCE`, e P2, che quella sessione non la conosce, risponde `NFS4ERR_BADSESSION`.",
         "build01 apre una nuova sessione con lo stesso [[client-id|client ID]] e rimanda le sue tre richieste, che vengono eseguite di nuovo. I suoi open e lock su `builds` sono su S1, quindi nessuno va perso, e per `builds` non parte alcun [[grace-period]].",
         "Più tardi è S1 a guastarsi, e un altro nodo diventa il primary di `builds`. L'open state di quello [[shard]] è andato perso con S1, quindi lo shard entra in un grace period in cui si accettano solo [[open-reclaim|reclaim]].",
-        "build01 lo scopre dalla risposta alla sua richiesta successiva. Recupera i suoi open e lock, ciascuno con un `OPEN` che rivendica ciò che deteneva prima (`CLAIM_PREVIOUS`), poi dichiara di aver finito con `RECLAIM_COMPLETE`. Ogni altro shard continua a servire normalmente."
+        "build01 lo scopre dalla risposta alla sua richiesta successiva. Recupera i suoi open, ciascuno con un `OPEN` che rivendica ciò che deteneva prima (`CLAIM_PREVIOUS`), e i suoi lock, ciascuno con un `LOCK` marcato come reclaim, poi dichiara di aver finito con `RECLAIM_COMPLETE`. Ogni altro shard continua a servire normalmente."
       ]
     }
   }

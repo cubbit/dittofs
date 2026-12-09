@@ -1275,7 +1275,7 @@
   "stateid": {
     "name": "stateid",
     "short": "NFSv4's [[state-reference|state reference]]: the 16-byte token a client quotes for an open, a lock or a delegation on every later read, write, lock or close.",
-    "long": "Two parts: `other`, 12 bytes that name the record in open state, which any node can look up and which hold at least 64 random bits; and `seqid`, a counter that moves each time that state changes. Reads and writes under an open's or a lock's stateid are served only to the user who opened the file, as the request's credential names that user: proven under Kerberos, only asserted by the client under plain user IDs."
+    "long": "Two parts: `other`, 12 bytes that name the record in open state, which any node can look up and which hold at least 64 random bits; and `seqid`, a counter that moves each time that state changes. Reads and writes under an open's or a lock's stateid are served only to the user who opened the file, as the request's credential names that user: proven under Kerberos, only asserted by the client under plain user IDs. Over NFSv4.1 the machine principal of a client under `SP4_MACH_CRED` is also admitted, for the calls its state protection names."
   },
   "back-channel": {
     "name": "back channel",

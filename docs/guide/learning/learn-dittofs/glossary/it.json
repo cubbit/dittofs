@@ -1275,7 +1275,7 @@
   "stateid": {
     "name": "stateid",
     "short": "Il [[state-reference|riferimento allo stato]] di NFSv4, cioè il token di 16 byte che un client presenta per un open, un lock o una delegation in ogni lettura, scrittura, lock o close successivi.",
-    "long": "Ha due parti. La prima, `other`, è fatta di 12 byte che identificano il record nell'open state. Qualsiasi nodo può cercarli, e contengono almeno 64 bit casuali. La seconda, `seqid`, è un contatore che avanza ogni volta che quello stato cambia. Letture e scritture con lo stateid di un open o di un lock vengono servite solo all'utente che ha aperto il file, così come lo indica la credenziale della richiesta: dimostrata con Kerberos, solo dichiarata dal client con i semplici user ID."
+    "long": "Ha due parti. La prima, `other`, è fatta di 12 byte che identificano il record nell'open state. Qualsiasi nodo può cercarli, e contengono almeno 64 bit casuali. La seconda, `seqid`, è un contatore che avanza ogni volta che quello stato cambia. Letture e scritture con lo stateid di un open o di un lock vengono servite solo all'utente che ha aperto il file, così come lo indica la credenziale della richiesta: dimostrata con Kerberos, solo dichiarata dal client con i semplici user ID. In NFSv4.1 è ammesso anche il machine principal di un client in `SP4_MACH_CRED`, per le chiamate che la sua state protection indica."
   },
   "back-channel": {
     "name": "back channel",
