@@ -126,18 +126,31 @@ func journalOptions(p Params, expect journal.JournalID) []journal.Option {
 // anyway. Withdraw it when a request span reaches the node: the journal marks
 // its background contexts, the adapter gates the request-path ops on
 // IsSampled, and the engine's own Deps.Tracer takes the same adaptation.
+const journalRootAttribute = "journal.root"
+
+// journalRootContextKey marks a context already inside a journal span, so a
+// nested journal operation is not mistaken for the root of the subtree.
+type journalRootContextKey struct{}
+
+// decision: journal.root marks the outermost journal span of a subtree as a
+// virtual root even when a caller's span is its OTel parent. The marker is an
+// attribute alone: the trace ID and parentage stay unchanged, so a trace can
+// be read as if it started at the journal without detaching it from the
+// request it belongs to.
 func journalTracer(t trace.Tracer, id journal.JournalID) journal.Tracer {
 	ident := attribute.String("journal", hex.EncodeToString(id[:]))
 	return func(ctx context.Context, op journal.SpanOp, attrs ...slog.Attr) (context.Context, func(err error)) {
-		kvs := make([]attribute.KeyValue, 0, len(attrs)+1)
+		_, nested := ctx.Value(journalRootContextKey{}).(bool)
+		kvs := make([]attribute.KeyValue, 0, len(attrs)+2)
 		kvs = append(kvs, ident)
 		for _, a := range attrs {
 			if kv, ok := otelAttr(a); ok {
 				kvs = append(kvs, kv)
 			}
 		}
+		kvs = append(kvs, attribute.Bool(journalRootAttribute, !nested))
 		c, s := t.Start(ctx, "journal."+string(op), trace.WithAttributes(kvs...))
-		return c, func(err error) {
+		return context.WithValue(c, journalRootContextKey{}, true), func(err error) {
 			if err != nil {
 				s.RecordError(err)
 				s.SetStatus(codes.Error, err.Error())
