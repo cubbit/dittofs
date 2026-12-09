@@ -551,3 +551,32 @@ func liveWrap(ns entity.NamespaceID, row Row) (keyRecord, bool, error) {
 type rewrapID struct{ kind, id, record string }
 
 func rewrapKey(row Row) rewrapID { return rewrapID{row.Kind, row.ID, string(row.Record)} }
+
+// MasterKeysNamed returns each master key ID a live wrap of the store's key
+// records names, once each, read from records alone, so it answers on a node
+// whose provider for the store is not running. It walks the namespaces
+// Namespaces lists for store, deleted ones among them. A record that does
+// not decode fails it, as it fails every walk (liveWrap).
+func MasterKeysNamed(ctx context.Context, records KeyRecords, store [16]byte) ([][]byte, error) {
+	nss, err := records.Namespaces(ctx, store)
+	if err != nil {
+		return nil, fmt.Errorf("provider: list the namespaces of the configuration: %w", err)
+	}
+	var out [][]byte
+	for _, ns := range nss {
+		rows, err := records.Load(ctx, ns)
+		if err != nil {
+			return nil, fmt.Errorf("provider: load the key records of namespace %s: %w", ns, err)
+		}
+		for _, row := range rows {
+			rec, live, err := liveWrap(ns, row)
+			if err != nil {
+				return nil, err
+			}
+			if live && !slices.ContainsFunc(out, func(id []byte) bool { return bytes.Equal(id, rec.masterKeyID) }) {
+				out = append(out, bytes.Clone(rec.masterKeyID))
+			}
+		}
+	}
+	return out, nil
+}

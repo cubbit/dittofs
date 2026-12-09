@@ -35,6 +35,13 @@ func (w Write) Refuse(rule string) error {
 	return refuse(w.Scope, w.Key, rule, ErrInvalid)
 }
 
+// Bound is a section's CheckTx refusing w as a bound change, by rule, printed
+// as Refuse prints it and matching ErrBound: for a bound rule the class
+// alone cannot state, one judged against state the section reads itself.
+func (w Write) Bound(rule string) error {
+	return refuse(w.Scope, w.Key, rule, ErrBound)
+}
+
 // Delete is the removal of key's value at scope.
 func Delete(scope entity.SettingScope, key string) Write {
 	return Write{
