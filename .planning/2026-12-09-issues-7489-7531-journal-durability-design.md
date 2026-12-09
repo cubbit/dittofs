@@ -1,7 +1,8 @@
-# Design — journal unmark durability and the forget/re-append gate (#7489, #7531)
+# Design — journal unmark durability and the forget/re-append ledger (#7489, #7531)
 
-Approaches approved in conversation on 2026-12-09. This document is the
-implementation contract; it is committed before the plan and the code.
+Approaches approved in conversation on 2026-12-09. The #7531 design was
+revised after an adversarial review found a deadlock in the initially
+approved provisional gate; the revised design is recorded here.
 
 ## Intent
 
@@ -22,8 +23,11 @@ unfixed code and RFC text that states the resulting contract.
 - A forget's liveness snapshot names every segment that can hold a record of
   its tag below the forget's sequence number, including copies made by failed
   window and held-copy re-appends.
-- A forget that cannot become durable re-admits the re-appends it held; a
-  durable forget settles them without writing a copy.
+- Re-appends keep their ordering and Sync behaviour: they are never deferred
+  behind a forget.
+- A forget record whose `Forget` failed is not re-appended at runtime, so it
+  cannot bind after the caller was told it failed.
+- A forget record does not hold its own home segment live.
 - RFC 1, RFC 28 and RFC 8 state the same contracts as the code.
 
 ## Non-goals
@@ -57,17 +61,20 @@ Rejected: ratify the asynchronous contract in the RFCs only. It is cheaper,
 but leaves the failed-append retry bug and makes every caller responsible for
 the window in which eviction can drop the only local copy.
 
-### #7531 — provisional forget gate
+### #7531 — re-append ledger and pending `ForgetSet`
 
-Chosen: stop new content re-appends of the tag before the forget's snapshot,
-wait for re-appends already in flight, and re-admit deferred records if the
-forget fails. The snapshot is taken after the gate is armed, so every segment
-that can hold a below-sequence copy is named.
+Chosen: let re-appends proceed, record the segments of content re-appends
+while a forget is between its snapshot and durable return, and extend the
+forget record's liveness with that ledger before the forget drops the tag.
 
-Rejected: let the copies land and extend `ForgetSet` after the durable return.
-That requires tracking every raced copy through ledger, window, lost and
-carried placements, and extending every live placement of the forget record.
-It has more ways to miss a segment than preventing the copy has.
+Rejected: a provisional gate that defers re-appends. A same-tag content record
+can share the zero-file stream with the forget record, so a deferred entry can
+block the forget record's own window. Stopping later windows then deadlocks
+`Forget`; continuing them violates the re-append ordering invariant.
+
+Rejected: extend `ForgetSet` without a pending hold. The forget record can
+become droppable and retire between its durable return and the extension.
+The pending hold keeps it live until the extension is complete.
 
 ## Design
 
@@ -104,47 +111,77 @@ which is the safe direction for eviction.
 `MarkOffloaded` is unchanged. Its public contract remains asynchronous, and a
 lost mark costs a redundant offload rather than the only local copy.
 
-### #7531 — provisional forget gate
+### #7531 — re-append ledger and pending `ForgetSet`
 
-`Durability` gains a small gate beside its existing `forgets` map:
+`Durability` gains a gate and a per-tag ledger:
 
-- `forgetMu` protects a `provisional` set and the in-flight re-append table.
-- `admitReappend(tag, seq)` answers `proceed`, `deferred`, or `forgotten`.
-  A durable forget covering the record answers `forgotten`; a provisional
-  forget answers `deferred`; otherwise the caller is counted in flight and
-  must call `reappendDone(tag)`.
-- `BeginForget(tag)` sets the provisional mark and waits for the in-flight
-  count to reach zero. New re-appends of the tag defer; re-appends of other
-  tags proceed.
-- `NoteForgotten(tag, seq)` stores the final sequence, clears the provisional
-  mark, and wakes the workers. `AbortForget(tag)` clears the mark and wakes
-  them without a final sequence.
+- `forgetGate sync.RWMutex` orders re-appends against forget transitions, and
+  `ledgerMu` serializes the ledger's appends. A content re-append holds the
+  read side across its `forgotten` check and its append. `BeginForget`,
+  `NoteForgotten`, `CancelForget`, and `FailForget` take the write side.
+- `BeginForget(tag)` runs after `Forget`'s barrier and immediately before its
+  snapshot. Taking the write side waits for re-appends already in their
+  check+append critical section; their `Set.AddRecord` has run, so the
+  snapshot sees their segments. It then enables collection for the tag.
+- A content re-append that appends while collection is on records
+  `{segment, sequence}` in the tag's ledger. It releases the read side before
+  its repoint, so the forget never waits on index bookkeeping.
+- `NoteForgotten(tag, seq)` runs after the forget record is durable. The write
+  side waits for every in-flight append, stores the final sequence, stops
+  collection, and returns the ledger's segments whose sequence is below the
+  forget's. Later re-appends of covered records take the existing
+  `settleForgotten` path.
+- `CancelForget(tag)` discards collection and the ledger. It does not clear
+  the suppression: an append that failed may still have left bytes, and only
+  a successful `NoteForgotten` clears it. `FailForget(tag, seq)` discards
+  collection and the ledger and leaves the failed forget's sequence
+  suppressed.
 
-`reappendEntry` consults the gate only for content records. A deferred record
-returns a private sentinel, leaves its window entry untouched, and stops that
-window's pass without logging a storage error; later windows keep their order.
-A forgotten record takes the existing `settleForgotten` path. A proceeding
-record calls `reappendDone` after its append and repoint bookkeeping, so the
-forget's wait covers both the bytes and the index move.
+`Core.Forget` registers its record with `RegisterForgetPending`, not the
+closed `RegisterForget`. The pending flag keeps the record live while its
+snapshot is empty or being extended. After `NoteForgotten`, `Forget` calls
+`CompleteForget(forgetRec, ledgerSegments)` before the epoch bump, index drop,
+and `Set.ForgetTag`.
 
-`reappendHeld` takes the same gate. A deferred held copy stays held for the
-next pass; a forgotten one is let go without a copy, because the forget owns
-the record.
+`CompleteForget` applies to every live placement of the same forget identity
+(tag and sequence), because repack may have carried the record. It adds the
+ledger segments, clears the pending flag, and drops a placement whose
+snapshot is empty. `SegmentRetired` leaves a pending forget registered when
+its snapshot empties; `forgetTaken` clears the pending flag.
 
-`Core.Forget` arms the gate after taking the forgetting mark and before its
-census, barrier, and snapshot. It defers `AbortForget` on every failure return.
-After the wait, no new copy of the tag can appear, and every in-flight copy has
-completed `Set.AddRecord` at append time, so the existing `c.set.Snapshot()`
-names its segment. No reclaim tracker or carry change is needed.
+`RegisterForgetPending` and `CompleteForget` exclude the placement's own
+segment (`rec.Seg`) from its snapshot. A forget record retires with its own
+segment, so it need not outlive it; including it would hold the segment
+against itself forever.
 
-After the forget record is durable, `NoteForgotten` makes deferred records
-settle without copies. If the record cannot be appended or made durable, the
-deferred abort clears the gate and wakes the workers, which re-admit the
-records. `Forget`'s existing failure semantics are otherwise unchanged.
+Repack carries the pending state atomically: `CarryForget(src, cp)` clones the
+source's snapshot and pending flag and registers the copy under one registry
+lock. A completion therefore cannot interleave between the clone and the
+registration: a copy made before completion is extended by that completion,
+and one made after it starts from the completed snapshot.
 
-A test-only `afterReappend(tag, copied, seg)` seam reports whether a content
-re-append copied or deferred, and the segment of a copy, so the integration
-test can release the forget at the exact interleaving without sleeps.
+#### Failed forget records
+
+A forget record is suppressed before it is appended, using the sequence
+number already drawn:
+
+- `SuppressForget(tag, seq)` marks the sequence before the append. A runtime
+  window re-append of that forget record is settled without a copy while the
+  mark stands, so a failed `Forget` cannot bind behind its caller's back.
+- `NoteForgotten` clears the suppression on success: the record is durable,
+  and a later re-append is legitimate.
+- `FailForget` leaves the suppression in place on a durability failure and
+  clears the collection/ledger, so content re-appends resume.
+Open-time recovery is unaffected: a reopened journal rebuilds liveness from
+the records that actually survived, and the caller was told the forget
+failed.
+
+#### Test seams
+
+`afterReappend(tag, seg)` reports a content copy's segment, and
+`beforeReappendAppend(tag)` parks a re-append before its gate/append. Together
+they let the integration test place a copy after the forget's snapshot and
+before `NoteForgotten` without sleeps.
 
 ## Tests
 
@@ -162,15 +199,19 @@ test can release the forget at the exact interleaving without sleeps.
 
 ### #7531
 
-- Durability unit tests: the gate defers under a provisional forget, resumes
-  after `AbortForget`, settles after `NoteForgotten`, and `BeginForget` waits
-  for an in-flight re-append.
-- Root journal integration test: hold retirements, park the forget at its
-  durability sync, fail the content segment's sync, and wait for the
-  `afterReappend` observation. On the unfixed code the copy is made outside
-  the snapshot; with the gate it defers. Retire the original snapshot
-  segments, assert the forget record still holds its home, then crash/reopen
-  and assert the forgotten file is absent.
+- Durability: the ledger collects only while armed, `NoteForgotten` returns
+  only segments below its sequence, `CancelForget` discards it, and a
+  suppressed forget record is settled rather than re-appended.
+- Reclaim: a pending forget is not droppable and is not taken when its
+  snapshot empties; `CompleteForget` extends every placement and drops an
+  empty one; `RegisterForget` excludes `rec.Seg`.
+- Root journal integration: hold retirements, park a content re-append before
+  its append, run `Forget` through its snapshot to the durability wait, then
+  release the re-append. On the unfixed code the copy is outside the snapshot;
+  with the ledger it joins the pending `ForgetSet`. Retire the original
+  snapshot segments and assert the forget home is still held; retire the
+  copy's segment and assert the home can retire; crash/reopen and assert the
+  forgotten file is absent.
 - Existing forget-window, forget-liveness, and re-append tests remain green.
 
 ### Verification
@@ -182,14 +223,14 @@ test can release the forget at the exact interleaving without sleeps.
 - `go test -tags=journal_conformance ./pkg/journal/conformance` targeted rows,
   then `test/harness/bin/dt run journal-conformance`.
 - `test/harness/bin/dt run unit`.
-- `go vet ./...` and `go fmt ./...` on the changed packages.
+- `go vet ./...` and `go fmt` on the changed packages.
 
 ## Documentation
 
 - RFC 1 §3.3: `Unmark` is durable on nil return; `MarkOffloaded` is not.
   §5.1 gains the unmark ordering rule. The `Forget` section, §7.2 liveness,
-  and §8.4 atomicity describe the provisional gate and the snapshot it makes
-  complete.
+  and §8.4 atomicity describe the re-append ledger, the pending liveness hold,
+  and the failed-forget suppression.
 - RFC 28 §3.2: an unmark whose call returned survives; a crash before return
   can leave the earlier bit standing; reseed still handles device tail loss
   and stale refs. The unmark check row no longer implies an extra `Sync` is
@@ -201,6 +242,7 @@ test can release the forget at the exact interleaving without sleeps.
 
 ## Rollout
 
-Two signed commits on `fix/7489-7531-journal-durability`: the durable `Unmark`
-first, then the forget gate. One PR closes #7489 and #7531. No follow-up
-issues are opened.
+Three signed commits on `fix/7489-7531-journal-durability`: the durable
+`Unmark`, the re-append ledger and pending `ForgetSet`, then the failed-forget
+suppression and integration coverage. One PR closes #7489 and #7531. No
+follow-up issues are opened.
