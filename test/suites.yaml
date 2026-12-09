@@ -99,16 +99,31 @@ suites:
         done | xargs -0 shellcheck --severity=warning
   # The bug-finding rule lint-go leaves off: G115, integer-overflow conversion.
   # .golangci-nightly.yml's exclusions hold every existing non-test finding, so a
-  # red night is a new one. go run builds the same version lint-go pins, from
-  # source with the repo's Go, so the generic run job needs no install step.
+  # red night is a new one; an unused exclusion fails it too. go run builds the
+  # same version lint-go pins, from source with the repo's Go, so the generic run
+  # job needs no install step. -v is what makes the unused-exclusion line show.
+  # The baseline is the Linux build's, so a Mac goes to dtc like e2e does.
   # decision: nightly, not pr: about a minute over the tree, and its findings need
-  # triage. decision: not in groups.lint, so a local `dt run lint` stays the PR
-  # set. decision: default build only: the run job has no libfdb_c for
-  # foundationdb, and lint-go covers that build with the base linters.
+  # triage. Overturned if the baseline nears empty and the run fits the pr budget.
+  # decision: not in groups.lint, so a local `dt run lint` stays the PR set.
+  # Overturned if it joins the PR lint set.
+  # decision: default build only: the run job has no libfdb_c for foundationdb,
+  # and lint-go covers that build with the base linters. Overturned when the run
+  # job has libfdb_c.
   # Regenerate the baseline with test/lint-extra/generate-baseline.sh.
   lint-extra:
     tier: nightly
-    cmd: go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run -c .golangci-nightly.yml --timeout=20m
+    needs: [linux]
+    cmd:
+      sh: |
+        out=$(go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run -v -c .golangci-nightly.yml --timeout=20m ./... 2>&1)
+        rc=$?
+        printf '%s\n' "$out"
+        if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+        if printf '%s\n' "$out" | grep -q 'Skipped 0 issues by rules'; then
+          echo "lint-extra: the baseline has an unused exclusion; regenerate it" >&2
+          exit 1
+        fi
     timeout: { test: 30m, cell: 40m }
   unit:
     job: Unit Tests (1.26.x)

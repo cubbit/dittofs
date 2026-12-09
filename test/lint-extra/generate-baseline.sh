@@ -9,6 +9,14 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 root=$PWD
 
+# The baseline is the Linux build's: other platforms add and drop findings in
+# their own files, so a baseline generated elsewhere would turn the night red.
+goos=$(go env GOOS)
+if [ "$goos" != linux ]; then
+  echo "the baseline is the Linux build's; run this under dtc or a Linux container (GOOS=$goos)" >&2
+  exit 1
+fi
+
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
@@ -16,6 +24,7 @@ cat >"$tmp/run.yml" <<'EOF'
 version: "2"
 run:
   timeout: 20m
+  tests: false
 linters:
   default: none
   enable: [gosec]
@@ -72,8 +81,8 @@ for issue in issues:
 lines = []
 for path, source in sorted(rules):
     if path == "pkg/auth/sid/sid.go" and "uint8(len(parts) - 2)" in source:
-        lines.append("      # BUG #7767: the trial's one real finding; remove with its fix.")
-    lines.append('      - path: ' + json.dumps(".*\\Q" + path + "\\E$"))
+        lines.append("      # The SID sub-authority count truncation; remove with its fix.")
+    lines.append('      - path: ' + json.dumps("(^|/)\\Q" + path + "\\E$"))
     lines.append('        linters: [gosec]')
     lines.append('        source: ' + json.dumps("^\\s*\\Q" + source + "\\E\\s*$"))
 

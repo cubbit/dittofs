@@ -1,8 +1,8 @@
 # lint-extra: the bug-finding rule lint-go leaves off. G115 (integer-overflow
-# conversion) is the one rule the #7512 trial found a real bug with. That
-# finding, pkg/auth/sid/sid.go's `uint8(len(parts)-2)` truncation, is baselined
-# below under #7767 until it is fixed; every other existing non-test
-# finding is baselined too, so a red night is a new one. Default build only.
+# conversion) is the one rule the static-analysis trial found a real bug with:
+# pkg/auth/sid/sid.go's `uint8(len(parts)-2)` sub-authority count truncation,
+# baselined below until it is fixed; every other existing non-test finding is
+# baselined too, so a red night is a new one. Default build only.
 # A rule matches a file and one line's text, so a new line identical to a
 # baselined line in the same file is not reported.
 # Regenerate with test/lint-extra/generate-baseline.sh, and do so when the log
@@ -10,6 +10,7 @@
 version: "2"
 run:
   timeout: 20m
+  tests: false
 linters:
   default: none
   enable: [gosec]
@@ -20,1230 +21,1227 @@ linters:
     generated: lax
     warn-unused: true
     rules:
-      # Tests are not the bug class this suite guards against.
-      - path: ".*_test\\.go$"
-        linters: [gosec]
       # BEGIN GENERATED BASELINE
-      - path: ".*\\Qcmd/dfs/commands/config/show.go\\E$"
+      - path: "(^|/)\\Qcmd/dfs/commands/config/show.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QmaxSize := configunits.FormatSize(uint64(cfg.Logging.Rotation.MaxSize) << 20)\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/adaptertest/nfsclient/client.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/adaptertest/nfsclient/client.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QlastFragment|uint32(len(rec)),\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/adaptertest/nfsclient/codec.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/adaptertest/nfsclient/codec.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qb = appendWord(b, uint32(len(gids)))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/adaptertest/nfsclient/gss.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/adaptertest/nfsclient/gss.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qdst = appendWord(dst, uint32(len(b)))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/adaptertest/nfswire/scripts_v3.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/adaptertest/nfswire/scripts_v3.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qw.Uint32(uint32(count))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/adaptertest/nfswire/scripts_v4.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/adaptertest/nfswire/scripts_v4.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qw.Uint32(uint32(rd.maxcount))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/adaptertest/nfswire/xdr.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/adaptertest/nfswire/xdr.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qw.Uint32(uint32(len(p)))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/adaptertest/testproto/client.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/adaptertest/testproto/client.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qb = append(b, flags, uint8(m.Version))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/adaptertest/testproto/client.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/adaptertest/testproto/client.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qb = binary.BigEndian.AppendUint32(b, uint32(len(m.Members)))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/adaptertest/testproto/client.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/adaptertest/testproto/client.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qb = binary.BigEndian.AppendUint32(b, uint32(len(m.Tag)))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/adaptertest/testproto/client.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/adaptertest/testproto/client.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qb = binary.BigEndian.AppendUint64(b, uint64(m.Offset))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/adaptertest/testproto/client.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/adaptertest/testproto/client.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qbinary.BigEndian.PutUint32(b[at+offNext:], uint32(len(b)-body))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/adaptertest/testproto/client.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/adaptertest/testproto/client.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qbinary.BigEndian.PutUint32(b[at:], uint32(len(b)-at-4))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/adaptertest/testproto/client.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/adaptertest/testproto/client.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qbinary.BigEndian.PutUint32(b[start:], uint32(len(b)-body))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/adaptertest/testproto/proto.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/adaptertest/testproto/proto.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qout.B = append(out.B, uint8(*v))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/adaptertest/testproto/proto.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/adaptertest/testproto/proto.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreq.off, req.count = int64(binary.BigEndian.Uint64(b)), int(binary.BigEndian.Uint32(b[8:]))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/adaptertest/testproto/stages.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/adaptertest/testproto/stages.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn uint16(g)\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/adaptertest/testproto/state.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/adaptertest/testproto/state.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qb = binary.BigEndian.AppendUint32(b, uint32(len(tag)))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/adaptertest/testproto/state.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/adaptertest/testproto/state.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qbinary.BigEndian.PutUint32(out.B[at-4:], uint32(len(out.B)-at))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/adaptertest/testproto/state.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/adaptertest/testproto/state.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qh[offVersion] = uint8(r.Version)\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/adaptertest/testproto/state.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/adaptertest/testproto/state.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif ns := int64(binary.BigEndian.Uint64(b[1:])); ns != 0 {\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/adaptertest/testproto/state.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/adaptertest/testproto/state.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif uint64(length) > uint64(len(b)-4) {\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/adaptertest/testproto/state.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/adaptertest/testproto/state.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn binary.BigEndian.AppendUint32(b, uint32(n))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/adaptertest/testproto/wire.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/adaptertest/testproto/wire.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qbinary.BigEndian.PutUint32(out.B[prev+offNext:], uint32(len(out.B)))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/adaptertest/testproto/wire.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/adaptertest/testproto/wire.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn binary.BigEndian.AppendUint32(dst, uint32(body))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/gss/gsstest/gsstest.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/gss/gsstest/gsstest.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qout = append(out, 0x82, byte(n>>8), byte(n))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/gss/krb5.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/gss/krb5.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qdst = append(dst, derLongForm|byte(len(b)-i))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/gss/krb5.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/gss/krb5.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn append(dst, byte(n))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/callbacks.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/callbacks.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QKeep:     uint32(keep),\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/ops/v3/commit.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/ops/v3/commit.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qv, err := h.VFS.Commit(ctx, r.Call, vfs.Anonymous(fh), int64(a.Offset), int64(a.Count))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/ops/v3/fsinfo.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/ops/v3/fsinfo.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QTimeDelta:   nfstime3{Seconds: uint32(min(c.TimeGranularity/time.Second, math.MaxUint32)), Nseconds: uint32(c.TimeGranularity % time.Second)},\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/ops/v3/pathconf.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/ops/v3/pathconf.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QNameMax:         uint32(max(c.MaxNameBytes, 0)),\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/ops/v3/read.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/ops/v3/read.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qa.Count = uint32(left)\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/ops/v3/read.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/ops/v3/read.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn read3Res{Ok: &read3ResOk{Count: uint32(n), EOF: eof, Data: data}}, nil\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/ops/v3/write.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/ops/v3/write.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn write3Res{FileWcc: d, Ok: &write3ResOk{Count: uint32(w.N), Committed: stableHow{How: committed}, Verf: w.Verifier}}, nil\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/ops/v3/write.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/ops/v3/write.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qw, err := h.VFS.Write(ctx, r.Call, vfs.Anonymous(fh), int64(a.Offset), a.Data[:a.Count], st)\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/ops/v4/attrs.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/ops/v4/attrs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QMaxname:         uint32(caps.MaxNameBytes),\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/ops/v4/attrs.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/ops/v4/attrs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QTimeDelta:       nfsTime{Seconds: int64(caps.TimeGranularity / time.Second), NSeconds: uint32(caps.TimeGranularity % time.Second)},\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/ops/v4/attrs.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/ops/v4/attrs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn nfsTime{Seconds: t.Unix(), NSeconds: uint32(t.Nanosecond())}\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/ops/v4/commit.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/ops/v4/commit.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qv, err := h.VFS.Commit(ctx, r.Call, vfs.Anonymous(fh), int64(a.Offset), int64(a.Count))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/ops/v4/compound.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/ops/v4/compound.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn (&compoundHead{Status: uint32(s), Tag: a.Tag, Count: uint32(n)}).EncodeWire(v, out)\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/ops/v4/copy.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/ops/v4/copy.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QCount:       uint64(res.N),\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/ops/v4/read.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/ops/v4/read.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Q*count = uint32(left)\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/ops/v4/read_plus.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/ops/v4/read_plus.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qok.Contents = []readPlusContent{{What: contentData, Data: readPlusData{Offset: uint64(off), Data: data}}}\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/ops/v4/read_plus.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/ops/v4/read_plus.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qok.Contents = []readPlusContent{{What: contentHole, Hole: readPlusHole{Offset: uint64(off), Length: uint64(n)}}}\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/ops/v4/seek.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/ops/v4/seek.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn seekRes{Ok: &seekResOk{EOF: eof, Offset: uint64(at)}}, nil\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/ops/v4/wirerange.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/ops/v4/wirerange.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn int64(off), int64(n), true\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/ops/v4/write.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/ops/v4/write.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn writeRes{Ok: &writeResOk{Count: uint32(w.N), Committed: stableHow{How: committed}, Verf: w.Verifier}}, nil\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/ops/v4/write.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/ops/v4/write.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qw, err := h.VFS.Write(ctx, r.Call, ref, int64(a.Offset), a.Data, st)\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/protocol/backchannel.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/protocol/backchannel.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QHighestSlot: min(uint32(len(b.tab)-1), b.target),\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/protocol/backchannel.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/protocol/backchannel.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif seq.Ok.SessionID != b.ID || seq.Ok.SlotID != uint32(idx) ||\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/protocol/backchannel.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/protocol/backchannel.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif uint32(idx) <= b.target {\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/protocol/backchannel.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/protocol/backchannel.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif uint32(idx) > b.target {\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/protocol/flow.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/protocol/flow.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qfor _, v := range [...]uint32{flavour, sys.UID, sys.GID, uint32(n)} {\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/protocol/gss_stage.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/protocol/gss_stage.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qbinary.BigEndian.PutUint32(first[wire.VerfLenOff:], uint32(len(verf)))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/protocol/gss_stage.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/protocol/gss_stage.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qbinary.BigEndian.PutUint32(reply.B[body:], uint32(len(tok)))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/protocol/gss_stage.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/protocol/gss_stage.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qdst = binary.BigEndian.AppendUint32(dst, uint32(len(b)))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/protocol/held.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/protocol/held.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif err := b.encodeLocked(uint32(idx), xid, ops); err != nil {\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/protocol/held.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/protocol/held.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif uint32(idx) <= b.target && len(b.conns) > 0 && !b.silentLocked() {\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/protocol/replay.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/protocol/replay.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qbinary.BigEndian.PutUint32(b[:], uint32(len(args)))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/protocol/replay.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/protocol/replay.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif minor, _, ok := prefix(hd, gh); !ok || !r.served.minor(core.Version(minor)) {\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/protocol/replay.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/protocol/replay.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn int32(len(p.entries) - 1)\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/protocol/replay.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/protocol/replay.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qwords := [...]uint32{id.prog, id.vers, id.proc, id.flavour, id.uid, id.gid, uint32(id.gidsN), id.service}\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/protocol/served.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/protocol/served.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qs.minorLo, s.minorHi = core.Version(max(from, 1)-1), core.Version(to-1)\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/protocol/stages.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/protocol/stages.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif compound && !s.served.minor(core.Version(minor)) {\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/protocol/stages.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/protocol/stages.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif compound && firstRefusedWithoutASession(table, core.Version(minor), first, firstOK) {\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/protocol/stages.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/protocol/stages.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn core.Version(minor)\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/wire/codec.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/wire/codec.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qe.Uint32(uint32(len(b)))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/wire/codec.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/wire/codec.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qe.Uint32(uint32(len(s)))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/wire/codec.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/wire/codec.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qe.Uint32(uint32(n))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/wire/codec.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/wire/codec.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif min > 0 && uint64(n) > uint64((len(d.B)-d.N)/min) {\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/wire/codec.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/wire/codec.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif uint64(n) > uint64(max) {\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/wire/gen/gen.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/wire/gen/gen.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn 4 + 4*uint64(t.n)\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/wire/gen/gen.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/wire/gen/gen.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn add(4, mul(uint64(t.n), add(4, size(t.elem))))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/wire/gen/gen.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/wire/gen/gen.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn add(4, mul(uint64(t.n), size(t.elem)))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/wire/gen/gen.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/wire/gen/gen.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn add(4, uint64(pad4(t.n)))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/wire/gen/gen.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/wire/gen/gen.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn mul(uint64(t.n), size(t.elem))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/wire/gen/gen.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/wire/gen/gen.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn uint64(pad4(t.n))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/wire/gss.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/wire/gss.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qbinary.BigEndian.PutUint32(reply[VerfLenOff:], uint32(len(verf)))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/wire/gss.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/wire/gss.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qdst = binary.BigEndian.AppendUint32(dst, uint32(len(b)))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/wire/rpc.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/wire/rpc.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qdst = binary.BigEndian.AppendUint32(dst, uint32(len(k)))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/wire/rpc.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/wire/rpc.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qdst = binary.BigEndian.AppendUint32(dst, uint32(len(tag)))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/wire/rpc.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/wire/rpc.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif uint64(n) > uint64(len(args)-LengthLen) {\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/nfs/wire/rpc.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/wire/rpc.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn binary.BigEndian.AppendUint32(dst, uint32(n))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/smb/wire/codec.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/smb/wire/codec.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qbinary.LittleEndian.PutUint16(e.B[p:], uint16(v))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/smb/wire/codec.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/smb/wire/codec.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qbinary.LittleEndian.PutUint32(e.B[p:], uint32(v))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/smb/wire/codec.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/smb/wire/codec.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qe.Uint16(uint16(hi))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/smb/wire/codec.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/smb/wire/codec.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qe.Uint16(uint16(lo))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/smb/wire/codec.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/smb/wire/codec.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qe.Uint16(uint16(r))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/smb/wire/codec.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/smb/wire/codec.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qs.WriteByte(0x80 | byte(r)&0x3F)\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/smb/wire/codec.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/smb/wire/codec.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qs.WriteByte(0x80 | byte(r>>6)&0x3F)\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/smb/wire/codec.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/smb/wire/codec.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qs.WriteByte(0xE0 | byte(r>>12))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/smb/wire/frame.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/smb/wire/frame.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn append(dst, 0, byte(n>>16), byte(n>>8), byte(n)), nil\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/smb/wire/gen/gen.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/smb/wire/gen/gen.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qn := uint64(def.max)\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/smb/wire/gen/gen.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/smb/wire/gen/gen.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qn = max(n, uint64(carried(s)))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/smb/wire/gen/gen.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/smb/wire/gen/gen.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn add(uint64(def.align-1), n)\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/smb/wire/gen/gen.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/smb/wire/gen/gen.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn add(uint64(f.align-1), mul(uint64(f.max), add(7, str(g.byName[f.typ]))))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/smb/wire/gen/gen.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/smb/wire/gen/gen.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn add(uint64(f.align-1), uint64(f.max))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/smb/wire/gen/gen.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/smb/wire/gen/gen.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn mul(2, uint64(f.max))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/smb/wire/gen/gen.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/smb/wire/gen/gen.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn uint64(f.n)\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/smb/wire/header.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/smb/wire/header.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qbinary.LittleEndian.PutUint32(out[prev+offNextCommand:], uint32(step))\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/smb/wire/header.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/smb/wire/header.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif next != 0 && (next%8 != 0 || next < HeaderLen || uint64(next) > uint64(len(msg)-off-HeaderLen)) {\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/translate/times.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/translate/times.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn math.MaxUint32, uint32(t.Nanosecond())\\E\\s*$"
-      - path: ".*\\Qinternal/adapter/translate/times.go\\E$"
+      - path: "(^|/)\\Qinternal/adapter/translate/times.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn uint32(s), uint32(t.Nanosecond())\\E\\s*$"
-      - path: ".*\\Qinternal/bytesize/bytesize.go\\E$"
+      - path: "(^|/)\\Qinternal/bytesize/bytesize.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn int64(b)\\E\\s*$"
-      - path: ".*\\Qinternal/configunits/configunits.go\\E$"
+      - path: "(^|/)\\Qinternal/configunits/configunits.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif n > math.MaxInt64 || n > uint64(math.MaxInt64/unit) {\\E\\s*$"
-      - path: ".*\\Qinternal/identity/account.go\\E$"
+      - path: "(^|/)\\Qinternal/identity/account.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qk := argon2.IDKey(password, h.salt, h.time, h.memory, h.threads, uint32(len(h.key)))\\E\\s*$"
-      - path: ".*\\Qinternal/identity/directory/computer.go\\E$"
+      - path: "(^|/)\\Qinternal/identity/directory/computer.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qbuf = append(buf, byte(c), byte(c>>8))\\E\\s*$"
-      - path: ".*\\Qinternal/identity/directory/computer.go\\E$"
+      - path: "(^|/)\\Qinternal/identity/directory/computer.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn strconv.Itoa(int(int32(uac)))\\E\\s*$"
-      - path: ".*\\Qinternal/identity/directory/conn.go\\E$"
+      - path: "(^|/)\\Qinternal/identity/directory/conn.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qpaging = ldap.NewControlPaging(uint32(req.PageSize))\\E\\s*$"
-      - path: ".*\\Qinternal/identity/join_offline.go\\E$"
+      - path: "(^|/)\\Qinternal/identity/join_offline.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qtag := j.c.Number + uint32(round)\\E\\s*$"
-      - path: ".*\\Qinternal/identity/kerberos.go\\E$"
+      - path: "(^|/)\\Qinternal/identity/kerberos.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qkeys, err := st.serviceKeys(tkt.SName.PrincipalNameString(), tkt.Realm, uint32(tkt.EncPart.KVNO), tkt.EncPart.EType, now)\\E\\s*$"
-      - path: ".*\\Qinternal/identity/netlogon/logon.go\\E$"
+      - path: "(^|/)\\Qinternal/identity/netlogon/logon.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn Reply{}, Status(uint32(out.Return))\\E\\s*$"
-      - path: ".*\\Qinternal/identity/netlogon/password.go\\E$"
+      - path: "(^|/)\\Qinternal/identity/netlogon/password.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qbinary.LittleEndian.PutUint32(plain[2*trustPasswordRunes:], uint32(len(b)))\\E\\s*$"
-      - path: ".*\\Qinternal/identity/netlogon/password.go\\E$"
+      - path: "(^|/)\\Qinternal/identity/netlogon/password.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn Status(uint32(out.Return))\\E\\s*$"
-      - path: ".*\\Qinternal/identity/netlogon/password.go\\E$"
+      - path: "(^|/)\\Qinternal/identity/netlogon/password.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qts := uint32(time.Now().Unix())\\E\\s*$"
-      - path: ".*\\Qinternal/identity/netlogon/reply.go\\E$"
+      - path: "(^|/)\\Qinternal/identity/netlogon/reply.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qout := sid.SID{Revision: s.Revision, SubAuthorityCount: uint8(len(s.SubAuthority)),\\E\\s*$"
-      - path: ".*\\Qinternal/identity/netlogon/reply.go\\E$"
+      - path: "(^|/)\\Qinternal/identity/netlogon/reply.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn sid.SID{Revision: domain.Revision, SubAuthorityCount: uint8(len(subs)),\\E\\s*$"
-      - path: ".*\\Qinternal/identity/netlogon/securechannel.go\\E$"
+      - path: "(^|/)\\Qinternal/identity/netlogon/securechannel.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qb = binary.LittleEndian.AppendUint16(b, uint16(hi))\\E\\s*$"
-      - path: ".*\\Qinternal/identity/netlogon/securechannel.go\\E$"
+      - path: "(^|/)\\Qinternal/identity/netlogon/securechannel.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qb = binary.LittleEndian.AppendUint16(b, uint16(r))\\E\\s*$"
-      - path: ".*\\Qinternal/identity/netlogon/securechannel.go\\E$"
+      - path: "(^|/)\\Qinternal/identity/netlogon/securechannel.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn nil, nil, Status(uint32(auth3.Return))\\E\\s*$"
-      - path: ".*\\Qinternal/identity/netlogon/securechannel.go\\E$"
+      - path: "(^|/)\\Qinternal/identity/netlogon/securechannel.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn nil, nil, Status(uint32(chal.Return))\\E\\s*$"
-      - path: ".*\\Qinternal/identity/pac.go\\E$"
+      - path: "(^|/)\\Qinternal/identity/pac.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qfunc filetime(t time.Time) uint64 { return uint64(t.Unix())*1e7 + 116444736000000000 }\\E\\s*$"
-      - path: ".*\\Qinternal/identity/pac.go\\E$"
+      - path: "(^|/)\\Qinternal/identity/pac.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif len(srv.data) != 16 || int32(binary.LittleEndian.Uint32(srv.data)) != et.GetHashID() || !aesEtype(key.KeyType) {\\E\\s*$"
-      - path: ".*\\Qinternal/identity/pac.go\\E$"
+      - path: "(^|/)\\Qinternal/identity/pac.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif uint64(n) > uint64(len(b)-8)/16 {\\E\\s*$"
-      - path: ".*\\Qinternal/identity/pac.go\\E$"
+      - path: "(^|/)\\Qinternal/identity/pac.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QkdcLen, ok := signatureLen[int32(binary.LittleEndian.Uint32(kdc.data))]\\E\\s*$"
-      - path: ".*\\Qinternal/identity/pac.go\\E$"
+      - path: "(^|/)\\Qinternal/identity/pac.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qout = append(out, pacBuffer{typ: typ, off: int(off), data: b[off : off+uint64(size)]})\\E\\s*$"
-      - path: ".*\\Qinternal/identity/pac.go\\E$"
+      - path: "(^|/)\\Qinternal/identity/pac.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn identity.SID{Revision: rev, SubAuthorityCount: uint8(len(subs)), IdentifierAuthority: auth, SubAuthorities: slices.Clone(subs)}\\E\\s*$"
-      - path: ".*\\Qinternal/identity/throttle.go\\E$"
+      - path: "(^|/)\\Qinternal/identity/throttle.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qh.Write([]byte{byte(len(b))}) // so no address and name run into another pair's\\E\\s*$"
-      - path: ".*\\Qinternal/identity/throttle.go\\E$"
+      - path: "(^|/)\\Qinternal/identity/throttle.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qp.fails[p.next] = uint32(now.Unix())\\E\\s*$"
-      - path: ".*\\Qinternal/node/adapters.go\\E$"
+      - path: "(^|/)\\Qinternal/node/adapters.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn uint16(port)\\E\\s*$"
-      - path: ".*\\Qinternal/node/content/content.go\\E$"
+      - path: "(^|/)\\Qinternal/node/content/content.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn k.Int64(int64(a.Value.Uint64())), true\\E\\s*$"
-      - path: ".*\\Qinternal/node/stats.go\\E$"
+      - path: "(^|/)\\Qinternal/node/stats.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qch <- prometheus.MustNewConstHistogram(d, uint64(v.Count), v.Total.Seconds(), nil, labels...)\\E\\s*$"
-      - path: ".*\\Qinternal/sidecar/rpcbind/rpcbind.go\\E$"
+      - path: "(^|/)\\Qinternal/sidecar/rpcbind/rpcbind.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qdst = binary.BigEndian.AppendUint32(dst, uint32(len(s)))\\E\\s*$"
-      - path: ".*\\Qinternal/sidecar/rpcbind/rpcbind.go\\E$"
+      - path: "(^|/)\\Qinternal/sidecar/rpcbind/rpcbind.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qend := uint64(n) + uint64(pad(int(n%xdrUnit)))\\E\\s*$"
-      - path: ".*\\Qinternal/sidecar/rpcbind/rpcbind.go\\E$"
+      - path: "(^|/)\\Qinternal/sidecar/rpcbind/rpcbind.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn netip.AddrPortFrom(a, uint16(hi<<octetBits|lo)), true\\E\\s*$"
-      - path: ".*\\Qinternal/vfs/attrs.go\\E$"
+      - path: "(^|/)\\Qinternal/vfs/attrs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qcut := openstate.ByteRange{Offset: uint64(min(f.Size, ch.Size)), Length: ^uint64(0)}\\E\\s*$"
-      - path: ".*\\Qinternal/vfs/contenttest/suite.go\\E$"
+      - path: "(^|/)\\Qinternal/vfs/contenttest/suite.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qctx, want := t.Context(), bytes.Repeat([]byte{byte('a' + i)}, rounds)\\E\\s*$"
-      - path: ".*\\Qinternal/vfs/data.go\\E$"
+      - path: "(^|/)\\Qinternal/vfs/data.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qr := openstate.ByteRange{Offset: uint64(off), Length: uint64(n)}\\E\\s*$"
-      - path: ".*\\Qinternal/vfs/names.go\\E$"
+      - path: "(^|/)\\Qinternal/vfs/names.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QDevice: entity.DeviceID{Major: uint32(ca.Dev >> 32), Minor: uint32(ca.Dev)},\\E\\s*$"
-      - path: ".*\\Qinternal/vfs/names.go\\E$"
+      - path: "(^|/)\\Qinternal/vfs/names.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn openstate.FileKey{Share: f.Share, Shard: openstate.ShardID(f.Shard), ID: f.ID}\\E\\s*$"
-      # BUG #7767: the trial's one real finding; remove with its fix.
-      - path: ".*\\Qpkg/auth/sid/sid.go\\E$"
+      # The SID sub-authority count truncation; remove with its fix.
+      - path: "(^|/)\\Qpkg/auth/sid/sid.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QSubAuthorityCount: uint8(len(parts) - 2),\\E\\s*$"
-      - path: ".*\\Qpkg/bootstrap/dircheck.go\\E$"
+      - path: "(^|/)\\Qpkg/bootstrap/dircheck.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn uint32(os.Getuid())\\E\\s*$"
-      - path: ".*\\Qpkg/bootstrap/dircheck.go\\E$"
+      - path: "(^|/)\\Qpkg/bootstrap/dircheck.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn uint32(uid.Uint()), true\\E\\s*$"
-      - path: ".*\\Qpkg/bootstrap/keyspec.go\\E$"
+      - path: "(^|/)\\Qpkg/bootstrap/keyspec.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn int(n / mib), true\\E\\s*$"
-      - path: ".*\\Qpkg/carver/carve/cut.go\\E$"
+      - path: "(^|/)\\Qpkg/carver/carve/cut.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif err := emit(carver.Chunk{Offset: base + consumed, Length: int32(e), Hash: ChunkID(s, p)}, p); err != nil {\\E\\s*$"
-      - path: ".*\\Qpkg/engine/enginetest/fake_segments.go\\E$"
+      - path: "(^|/)\\Qpkg/engine/enginetest/fake_segments.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qm.freed += uint64(freed)\\E\\s*$"
-      - path: ".*\\Qpkg/engine/freespace_unix.go\\E$"
+      - path: "(^|/)\\Qpkg/engine/freespace_unix.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn int64(st.Bavail) * int64(st.Bsize), nil\\E\\s*$"
-      - path: ".*\\Qpkg/engine/recover.go\\E$"
+      - path: "(^|/)\\Qpkg/engine/recover.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qfrac := uint64(margin % time.Second)\\E\\s*$"
-      - path: ".*\\Qpkg/engine/recover.go\\E$"
+      - path: "(^|/)\\Qpkg/engine/recover.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn uint64(e.d.Clock.Elapsed() / time.Second)\\E\\s*$"
-      - path: ".*\\Qpkg/engine/recover.go\\E$"
+      - path: "(^|/)\\Qpkg/engine/recover.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qsecs := uint64(margin / time.Second)\\E\\s*$"
-      - path: ".*\\Qpkg/engine/repack.go\\E$"
+      - path: "(^|/)\\Qpkg/engine/repack.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qgained = int64(st.Counters.FreedBytes - n.freed)\\E\\s*$"
-      - path: ".*\\Qpkg/engine/share.go\\E$"
+      - path: "(^|/)\\Qpkg/engine/share.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif ShareState(b.state.Load()) == Quiesced {\\E\\s*$"
-      - path: ".*\\Qpkg/identity/identitytest/dcsuite.go\\E$"
+      - path: "(^|/)\\Qpkg/identity/identitytest/dcsuite.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qb = binary.LittleEndian.AppendUint16(b, uint16(aceSize))\\E\\s*$"
-      - path: ".*\\Qpkg/identity/identitytest/dcsuite.go\\E$"
+      - path: "(^|/)\\Qpkg/identity/identitytest/dcsuite.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qb = binary.LittleEndian.AppendUint16(b, uint16(aclSize))\\E\\s*$"
-      - path: ".*\\Qpkg/identity/identitytest/dcsuite.go\\E$"
+      - path: "(^|/)\\Qpkg/identity/identitytest/dcsuite.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qbinary.LittleEndian.PutUint32(b[16:], uint32(20+owner.Len())) // DACL\\E\\s*$"
-      - path: ".*\\Qpkg/identity/identitytest/filter.go\\E$"
+      - path: "(^|/)\\Qpkg/identity/identitytest/filter.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif n, err := strconv.ParseInt(string(v), 10, 64); err == nil && uint64(n)&f.mask == f.mask {\\E\\s*$"
-      - path: ".*\\Qpkg/identity/identitytest/ntlm.go\\E$"
+      - path: "(^|/)\\Qpkg/identity/identitytest/ntlm.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qblob = binary.LittleEndian.AppendUint16(blob, uint16(len(name)))\\E\\s*$"
-      - path: ".*\\Qpkg/identity/identitytest/pac.go\\E$"
+      - path: "(^|/)\\Qpkg/identity/identitytest/pac.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QPACBuffer{PACKDCSignature, append(le32(uint32(ket.GetHashID())), make([]byte, 12)...)})\\E\\s*$"
-      - path: ".*\\Qpkg/identity/identitytest/pac.go\\E$"
+      - path: "(^|/)\\Qpkg/identity/identitytest/pac.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QPACBuffer{PACServerSignature, append(le32(uint32(o.ServerType)), make([]byte, o.ServerLen)...)},\\E\\s*$"
-      - path: ".*\\Qpkg/identity/identitytest/pac.go\\E$"
+      - path: "(^|/)\\Qpkg/identity/identitytest/pac.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qb := binary.LittleEndian.AppendUint32(nil, uint32(len(bufs)))\\E\\s*$"
-      - path: ".*\\Qpkg/identity/identitytest/pac.go\\E$"
+      - path: "(^|/)\\Qpkg/identity/identitytest/pac.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qb = binary.LittleEndian.AppendUint32(b, uint32(len(x.Data)))\\E\\s*$"
-      - path: ".*\\Qpkg/identity/identitytest/pac.go\\E$"
+      - path: "(^|/)\\Qpkg/identity/identitytest/pac.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qb = binary.LittleEndian.AppendUint64(b, uint64(off))\\E\\s*$"
-      - path: ".*\\Qpkg/identity/identitytest/pac.go\\E$"
+      - path: "(^|/)\\Qpkg/identity/identitytest/pac.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qci = binary.LittleEndian.AppendUint16(ci, uint16(len(name)))\\E\\s*$"
-      - path: ".*\\Qpkg/identity/identitytest/pac.go\\E$"
+      - path: "(^|/)\\Qpkg/identity/identitytest/pac.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qfunc filetime(t time.Time) uint64 { return uint64(t.Unix())*1e7 + 116444736000000000 }\\E\\s*$"
-      - path: ".*\\Qpkg/identity/identitytest/pac.go\\E$"
+      - path: "(^|/)\\Qpkg/identity/identitytest/pac.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qhdr = binary.LittleEndian.AppendUint32(hdr, uint32(len(body)))\\E\\s*$"
-      - path: ".*\\Qpkg/identity/identitytest/pac.go\\E$"
+      - path: "(^|/)\\Qpkg/identity/identitytest/pac.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qn := uint16(2 * len(utf16.Encode([]rune(s))))\\E\\s*$"
-      - path: ".*\\Qpkg/identity/identitytest/pac.go\\E$"
+      - path: "(^|/)\\Qpkg/identity/identitytest/pac.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qw.u32(uint32(len(gs)))\\E\\s*$"
-      - path: ".*\\Qpkg/identity/identitytest/pac.go\\E$"
+      - path: "(^|/)\\Qpkg/identity/identitytest/pac.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qw.u32(uint32(len(l.ExtraSIDs)))\\E\\s*$"
-      - path: ".*\\Qpkg/identity/identitytest/pac.go\\E$"
+      - path: "(^|/)\\Qpkg/identity/identitytest/pac.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qw.u32(uint32(len(l.Groups)))\\E\\s*$"
-      - path: ".*\\Qpkg/identity/identitytest/pac.go\\E$"
+      - path: "(^|/)\\Qpkg/identity/identitytest/pac.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qw.u32(uint32(len(l.ResourceGroups)))\\E\\s*$"
-      - path: ".*\\Qpkg/identity/identitytest/pac.go\\E$"
+      - path: "(^|/)\\Qpkg/identity/identitytest/pac.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qw.u32(uint32(len(u)))\\E\\s*$"
-      - path: ".*\\Qpkg/identity/key.go\\E$"
+      - path: "(^|/)\\Qpkg/identity/key.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qb = binary.BigEndian.AppendUint32(b, uint32(e.Expires.Nanosecond()))\\E\\s*$"
-      - path: ".*\\Qpkg/identity/key.go\\E$"
+      - path: "(^|/)\\Qpkg/identity/key.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qb = binary.BigEndian.AppendUint64(b, uint64(e.Expires.Unix()))\\E\\s*$"
-      - path: ".*\\Qpkg/identity/keytab.go\\E$"
+      - path: "(^|/)\\Qpkg/identity/keytab.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Ql := int64(int32(binary.BigEndian.Uint32(b[n:])))\\E\\s*$"
-      - path: ".*\\Qpkg/identity/keytab.go\\E$"
+      - path: "(^|/)\\Qpkg/identity/keytab.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn KeytabName{strings.Join(parts, \"/\"), realm}, uint16(etype), nil\\E\\s*$"
-      - path: ".*\\Qpkg/identity/keytab.go\\E$"
+      - path: "(^|/)\\Qpkg/identity/keytab.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qv := int16(binary.BigEndian.Uint16(e[p:]))\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/capacity/reserve.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/capacity/reserve.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn nil, c.refuse(ctx, core.NoSpaceError{Limit: core.LimitVersion, Missing: int64(missing), Unit: core.UnitVersions})\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/datapath/acknowledge.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/datapath/acknowledge.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qat := index.RecordAt{Segment: ref.Segment, Offset: uint32(ref.Off)}\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/datapath/core.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/datapath/core.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QHash: func(f core.FileID) uint32 { return uint32(segment.StreamIndex(f, c.streams.Len())) },\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/datapath/core.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/datapath/core.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qslog.Uint64(\"bytes\", uint64(out.Bytes)),\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/datapath/fill.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/datapath/fill.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QRecord:  index.RecordAt{Segment: pl.Loc.Segment, Offset: uint32(pl.Loc.Off)},\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/datapath/fill.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/datapath/fill.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qc.filledBytes.Add(uint64(n))\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/datapath/offer.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/datapath/offer.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qskip: cd.p.Skip + uint32(cd.at.Off-cd.p.Extent.Off), version: cd.p.Version, seq: cd.p.Seq, dirty: true,\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/datapath/offer.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/datapath/offer.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qskip: n.Skip + uint32(sub.Off-n.Extent.Off), version: n.Version, seq: n.Seq,\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/datapath/offer.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/datapath/offer.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qskip: r.Skip + uint32(at.Off-r.Extent.Off), version: r.Version, seq: r.Seq,\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/datapath/read.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/datapath/read.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qat := index.RecordAt{Segment: out.Copy.Segment, Offset: uint32(out.Copy.Off)}\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/datapath/reconcile.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/datapath/reconcile.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QEnd:     uint32(r.End),\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/datapath/reconcile.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/datapath/reconcile.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QStart:   uint32(r.Start),\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/datapath/release.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/datapath/release.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qc.releasedBytes.Add(uint64(releasedLen(landed)))\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/datapath/removals.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/datapath/removals.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qhd, moved, err := c.index.ApplyRemoval(s.Tag, id, spec.change, spec.marker, v, seq, index.RecordAt{Segment: pl.Loc.Segment, Offset: uint32(pl.Loc.Off)}, spec.spec)\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/datapath/reserve.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/datapath/reserve.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qc.writtenBytes.Add(uint64(n))\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/datapath/since.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/datapath/since.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qat := index.RecordAt{Segment: out.Copy.Segment, Offset: uint32(out.Copy.Off)}\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/datapath/stats.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/datapath/stats.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QSpareRefusals: uint64(pc.SpareRefusals), DoubleRetires: sc.DoubleRetires,\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/datapath/stats.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/datapath/stats.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qs.DamagedSegments, s.LastSyncError, s.SyncDuration = int(d.DamagedSegments), d.LastSyncError, d.SyncDuration\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/datapath/unread_gate.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/datapath/unread_gate.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qat := index.RecordAt{Segment: ref.Segment, Offset: uint32(ref.Off)}\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/datapath/unread_gate.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/datapath/unread_gate.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qindex.RecordAt{Segment: ref.Segment, Offset: uint32(ref.Off)}, ap.Clone)\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/datapath/write.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/datapath/write.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QRecord:  index.RecordAt{Segment: pl.Loc.Segment, Offset: uint32(pl.Loc.Off)},\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/datapath/write.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/datapath/write.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qc.writtenBytes.Add(uint64(n))\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/durability/copies.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/durability/copies.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qto := index.RecordAt{Segment: cp.loc.Segment, Offset: uint32(cp.loc.Off)}\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/durability/fail.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/durability/fail.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn index.RecordAt{Segment: w.Loc.Segment, Offset: uint32(w.Loc.Off)}\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/durability/holds.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/durability/holds.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qat := index.RecordAt{Segment: c.Copy.Segment, Offset: uint32(c.Copy.Off)}\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/durability/reappend.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/durability/reappend.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qat := index.RecordAt{Segment: to.Segment, Offset: uint32(to.Off)}\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/durability/reappend.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/durability/reappend.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qfrom := index.RecordAt{Segment: c.Copy.Segment, Offset: uint32(c.Copy.Off)}\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/durability/reappend.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/durability/reappend.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qfroms = append(froms, index.RecordAt{Segment: cp.loc.Segment, Offset: uint32(cp.loc.Off)})\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/durability/reappend.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/durability/reappend.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qst.reappended.Add(uint64(p.Loc.Len))\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/durability/reappend.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/durability/reappend.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qto := index.RecordAt{Segment: p.Loc.Segment, Offset: uint32(p.Loc.Off)}\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/durability/sync.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/durability/sync.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif ws[i].st.no == uint32(streams.IndexFor(id)) {\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/format/catalog.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/format/catalog.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QExtent:       core.Extent{Off: int64(binary.LittleEndian.Uint64(b[16:24])), Len: int64(binary.LittleEndian.Uint64(b[28:36]))},\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/format/catalog.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/format/catalog.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qdst = binary.LittleEndian.AppendUint32(dst, uint32(len(footer)/CatalogEntrySize))\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/format/catalog.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/format/catalog.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif err := readFull(r, footer, int64(footerOffset)); err != nil {\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/format/catalog.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/format/catalog.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif footerLen > size-TrailerSize-int64(footerOffset) {\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/format/catalog.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/format/catalog.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QmarkerOff := int64(footerOffset) - SealMarkerSize\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/format/catalog.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/format/catalog.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn CatalogEntry{}, noFooter(\"file offset %d is above MaxInt64\", uint64(e.Extent.Off))\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/format/catalog.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/format/catalog.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn CatalogEntry{}, noFooter(\"length %d is above MaxInt64\", uint64(e.Extent.Len))\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/format/catalog.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/format/catalog.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn Footer{Offset: int64(footerOffset), Entries: entries}, nil\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/format/catalog.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/format/catalog.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn int64(off), err\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/format/crc.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/format/crc.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qcrc = castagnoli[byte(crc)^v] ^ crc>>8\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/format/record.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/format/record.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QExtent:        core.Extent{Off: int64(binary.LittleEndian.Uint64(b[32:40])), Len: int64(binary.LittleEndian.Uint64(b[40:48]))},\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/format/record.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/format/record.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QSyncedThrough: int64(binary.LittleEndian.Uint64(b[76:84])),\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/format/record.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/format/record.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qdst = binary.LittleEndian.AppendUint64(dst, uint64(body.Clone.Off))\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/format/record.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/format/record.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qdst = binary.LittleEndian.AppendUint64(dst, uint64(body.MTime))\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/format/record.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/format/record.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qoff := int64(binary.LittleEndian.Uint64(body[32:40]))\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/format/record.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/format/record.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qout.MTime = int64(binary.LittleEndian.Uint64(body[0:8]))\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/format/record.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/format/record.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreason := LossReason(flags >> 8)\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/format/record.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/format/record.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn RecordBody{}, fmt.Errorf(\"%w: source offset %d is above MaxInt64\", ErrDamaged, uint64(off))\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/format/record.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/format/record.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn RecordBody{}, fmt.Errorf(\"%w: source offset %d plus length %d overflows\", ErrDamaged, uint64(off), uint64(h.Extent.Len))\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/format/record.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/format/record.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn RecordHeader{}, fmt.Errorf(\"%w: file offset %d is above MaxInt64\", ErrDamaged, uint64(h.Extent.Off))\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/format/record.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/format/record.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn RecordHeader{}, fmt.Errorf(\"%w: length %d is above MaxInt64\", ErrDamaged, uint64(h.Extent.Len))\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/format/record.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/format/record.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn RecordHeader{}, fmt.Errorf(\"%w: synced-through offset %d is above MaxInt64\", ErrDamaged, uint64(h.SyncedThrough))\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/format/seal.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/format/seal.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QOffset:  int64(binary.LittleEndian.Uint64(b[16:24])),\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/format/seal.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/format/seal.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn SealMarker{}, fmt.Errorf(\"%w: own offset %d is above MaxInt64\", ErrDamaged, uint64(m.Offset))\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/index/held.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/index/held.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QExtent:    core.Extent{Off: int64(k), Len: int64(h.len)},\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/index/held.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/index/held.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QSkip:      p.Skip + uint32(lo-p.Extent.Off),\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/index/held.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/index/held.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif !ok || k+uint64(v.len) <= uint64(off) {\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/index/held.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/index/held.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qk, v, ok := s.tree.floor(uint64(e.Off))\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/index/held.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/index/held.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qk, v, ok := s.tree.floor(uint64(off))\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/index/held.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/index/held.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qlen:       uint32(p.Extent.Len),\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/index/held.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/index/held.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qp.Skip += uint32(lo - p.Extent.Off)\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/index/held.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/index/held.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qq.Record, q.Skip = to, skip+uint32(q.Extent.Off-e.Off)\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/index/held.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/index/held.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn ok && k < uint64(e.Off) && k+uint64(v.len) > uint64(e.Off+e.Len)\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/index/held.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/index/held.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qs.tree.delete(uint64(p.Extent.Off))\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/index/held.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/index/held.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qs.tree.set(uint64(end), s.toHeld(tail))\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/index/held.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/index/held.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qs.tree.set(uint64(p.Extent.Off), s.toHeld(head))\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/index/held.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/index/held.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qs.tree.set(uint64(p.Extent.Off), s.toHeld(p))\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/index/held.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/index/held.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qstart, end := uint64(e.Off), uint64(e.Off+e.Len)\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/index/held.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/index/held.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Quint64(last.Skip)+uint64(last.Extent.Len) == uint64(q.Skip) {\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/index/markers.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/index/markers.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QSkip:    p.Skip + uint32(lo-p.Extent.Off),\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/index/rebuild.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/index/rebuild.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qf.held.put(Piece{Extent: e, Record: at, Skip: uint32(e.Off - r.off), Version: r.numbers.Version, Seq: r.numbers.Seq, Tag: r.tag})\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/index/retained.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/index/retained.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qr.Record, r.Skip = to, skip+uint32(r.Extent.Off-e.Off)\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/platform/alloc_linux.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/platform/alloc_linux.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qfm := fiemap{start: uint64(covered), length: uint64(size - covered), count: fiemapWindow}\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/platform/check_linux.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/platform/check_linux.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qp.FSType = uint32(sfs.Type)\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/platform/direct.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/platform/direct.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qbuf := whole[int(-uintptr(unsafe.Pointer(unsafe.SliceData(whole)))&uintptr(align-1)):]\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/reclaim/carry.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/reclaim/carry.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QFrom: index.RecordAt{Segment: rec.Loc.Segment, Offset: uint32(rec.Loc.Off)},\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/reclaim/carry.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/reclaim/carry.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QTo:   index.RecordAt{Segment: pl.Loc.Segment, Offset: uint32(pl.Loc.Off)},\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/reclaim/carry.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/reclaim/carry.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qat := index.RecordAt{Segment: rec.Loc.Segment, Offset: uint32(rec.Loc.Off)}\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/reclaim/copy.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/reclaim/copy.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QTo:      index.RecordAt{Segment: pl.Loc.Segment, Offset: uint32(pl.Loc.Off)},\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/reclaim/copy.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/reclaim/copy.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qn += copy(payload[n:], p.src.body.Payload[p.Skip:p.Skip+uint32(p.Extent.Len)])\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/recovery/copy.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/recovery/copy.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qindex.RecordAt{Segment: rec.Segment, Offset: uint32(rec.At)},\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/recovery/copy.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/recovery/copy.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qindex.RecordAt{Segment: target, Offset: uint32(at[i])}); rerr != nil {\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/recovery/empty.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/recovery/empty.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qto:   index.RecordAt{Segment: target, Offset: uint32(at[i])},\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/recovery/kinds.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/recovery/kinds.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif skip[index.RecordAt{Segment: a.Header.Segment, Offset: uint32(a.Header.Offset)}] {\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/recovery/prove.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/recovery/prove.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif withheld[index.RecordAt{Segment: sc.ID, Offset: uint32(h.Offset)}] {\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/recovery/prove.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/recovery/prove.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QtornSoFar[index.RecordAt{Segment: sc.ID, Offset: uint32(h.Offset)}] = true\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/recovery/scan.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/recovery/scan.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qr.At = uint32(h.Offset)\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/segment/placement.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/segment/placement.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif no >= uint32(len(ss.s)) {\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/segment/retire.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/segment/retire.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qr.freedB.Add(uint64(freed))\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/segment/retire.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/segment/retire.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qr.freedB.Add(uint64(r.cfg.Set.cap))\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/segment/roll.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/segment/roll.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn int(h % uint64(streams))\\E\\s*$"
-      - path: ".*\\Qpkg/journal/internal/segment/stream.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/internal/segment/stream.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qidx := int64(slot) - int64(t.headSlot)\\E\\s*$"
-      - path: ".*\\Qpkg/journal/journaltest/benchdir/fstype_linux.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/journaltest/benchdir/fstype_linux.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn nameOfMagic(uint32(st.Type)), nil\\E\\s*$"
-      - path: ".*\\Qpkg/journal/journaltest/fixture.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/journaltest/fixture.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn journal.ShareTag(i + 1)\\E\\s*$"
-      - path: ".*\\Qpkg/journal/journaltest/model/gen.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/journaltest/model/gen.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qarg := uint64(r.Int64N(recordHeader + 8 + 64)) // the bytes a torn write keeps\\E\\s*$"
-      - path: ".*\\Qpkg/journal/journaltest/model/gen.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/journaltest/model/gen.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qarg = uint64(r.Int64N(math.MaxInt64)) // the seed of the reordering\\E\\s*$"
-      - path: ".*\\Qpkg/journal/journaltest/model/gen.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/journaltest/model/gen.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qs := Step{File: r.IntN(numFiles), Byte: byte(r.Uint32()), Pick: byte(r.Uint32())}\\E\\s*$"
-      - path: ".*\\Qpkg/journal/journaltest/model/run.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/journaltest/model/run.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QAsOf: journal.Version{Counter: uint64(s.Off) + 1},\\E\\s*$"
-      - path: ".*\\Qpkg/journal/journaltest/model/run.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/journaltest/model/run.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qfunc tagOf(i int) journal.ShareTag { return journal.ShareTag(i + 1) }\\E\\s*$"
-      - path: ".*\\Qpkg/journal/journaltest/model/run.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/journaltest/model/run.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qmark := journal.Version{Counter: r.Issued().Counter + uint64(s.Off)}\\E\\s*$"
-      - path: ".*\\Qpkg/journal/journaltest/model/step.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/journaltest/model/step.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn CrashKind(s.Pick % 3), uint64(s.Off)\\E\\s*$"
-      - path: ".*\\Qpkg/journal/journaltest/model/step.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/journaltest/model/step.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn Step{Op: OpCrash, Pick: uint8(kind), Off: int64(arg)}\\E\\s*$"
-      - path: ".*\\Qpkg/journal/journaltest/model/version.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/journaltest/model/version.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qn += uint64(r.versions)\\E\\s*$"
-      - path: ".*\\Qpkg/journal/journaltest/modeltarget.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/journaltest/modeltarget.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qopts = append(opts, kit.Torn(int(arg)))\\E\\s*$"
-      - path: ".*\\Qpkg/journal/journaltest/raw/record.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/journaltest/raw/record.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qb = binary.LittleEndian.AppendUint64(b, uint64(r.Write.MTime))\\E\\s*$"
-      - path: ".*\\Qpkg/journal/journaltest/raw/trailer.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/journaltest/raw/trailer.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qbinary.LittleEndian.PutUint32(b[16:20], uint32(len(entries)))\\E\\s*$"
-      - path: ".*\\Qpkg/journal/stats.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/stats.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qs.Counters.ScanResyncs += uint64(r.ScanResyncs)\\E\\s*$"
-      - path: ".*\\Qpkg/journal/stats.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/stats.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qs.Counters.SyncReappendedBytes += uint64(r.ReappendedBytes)\\E\\s*$"
-      - path: ".*\\Qpkg/journal/stats.go\\E$"
+      - path: "(^|/)\\Qpkg/journal/stats.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qs.Counters.TornTails += uint64(r.TornTails)\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/alloc.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/alloc.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qid, err := spell(uint32(n))\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/audit.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/audit.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qa := entity.AuditRecord{ID: [16]byte(rest), Time: time.Unix(0, int64(ns)).UTC()}\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/blocks.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/blocks.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif int64(at) > now.UnixNano() {\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/blocks.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/blocks.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qx.Offset, x.Died = int64(off), entity.SnapshotCut(died)\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/contentcodecs.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/contentcodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QUint64(uint64(c.Refcount)).Uint64(c.Stamp).Encode()\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/contentcodecs.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/contentcodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QUint8(uint8(m.Kind)).Uint64(uint64(m.Cut)).Uint64(uint64(m.Cursor)).Bool(m.Done).Uint64(uint64(m.OvSpan)).Bool(m.HoleCredit).Int64(m.Charge)\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/contentcodecs.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/contentcodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qb.Carried[i].Length = int64(r.Uint64())\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/contentcodecs.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/contentcodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qb.Live, b.Dead = int64(r.Uint64()), int64(r.Uint64())\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/contentcodecs.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/contentcodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qb.Size = int64(r.Uint64())\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/contentcodecs.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/contentcodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qc.Position, c.Length, c.Refcount = int64(r.Uint64()), int64(r.Uint64()), int64(r.Uint64())\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/contentcodecs.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/contentcodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qc.Skip, c.Length = int64(r.Uint64()), int64(r.Uint64())\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/contentcodecs.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/contentcodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qc.SrcOff, c.DstOff, c.Len = int64(r.Uint64()), int64(r.Uint64()), int64(r.Uint64())\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/contentcodecs.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/contentcodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qh := hole{Extent: entity.ExtentOf(start, int64(r.Uint64()))}\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/contentcodecs.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/contentcodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qm.Cursor = int64(r.Uint64())\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/contentcodecs.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/contentcodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qm.OvSpan = int64(r.Uint64())\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/contentcodecs.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/contentcodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qo := overwrite{Extent: entity.ExtentOf(start, int64(r.Uint64()))}\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/contentcodecs.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/contentcodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn codec.NewWriter(v1).Fixed(c.Block[:]).Uint64(uint64(c.Position)).Uint64(uint64(c.Length)).\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/contentcodecs.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/contentcodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn codec.NewWriter(v1).Fixed(c.Chunk[:]).Uint32(c.NSGen).Uint64(uint64(c.Skip)).Uint64(uint64(c.Length)).\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/contentcodecs.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/contentcodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn codec.NewWriter(v1).Uint64(uint64(h.End())).Fixed(h.Version[:]).Uint64(uint64(h.Born)).Encode()\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/contentcodecs.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/contentcodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn codec.NewWriter(v1).Uint64(uint64(o.End())).Fixed(o.Version[:]).Uint64(uint64(o.Born)).Encode()\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/contentcodecs.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/contentcodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qstart, end := int64(r.Uint64()), int64(r.Uint64())\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/contentcodecs.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/contentcodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qw := codec.NewWriter(v1).Uint64(uint64(m.Extent.Offset)).Uint64(uint64(m.Extent.End())).\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/contentcodecs.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/contentcodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qw.Fixed(c.Hash[:]).Uint64(uint64(c.Length))\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/contentcodecs.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/contentcodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qw.Fixed(c.SrcShare[:]).Fixed(c.Src[:]).Uint64(uint64(c.SrcOff)).Uint64(uint64(c.DstOff)).Uint64(uint64(c.Len)).Fixed(c.AsOf[:])\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/contentcodecs.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/contentcodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qw.Uint64(uint64(b.Live)).Uint64(uint64(b.Dead))\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/contentcodecs.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/contentcodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qw.Uint64(uint64(b.Size)).Uint8(b.Generation).Len(len(b.Carried))\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/contentkeys.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/contentkeys.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn keys.Uint64(fileSub(share, file, keys.FH), uint64(start))\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/contentkeys.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/contentkeys.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn keys.Uint64(fileSub(share, file, keys.FOv), uint64(start))\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/contentkeys.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/contentkeys.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn keys.Uint64(fileSub(share, file, keys.FRef), uint64(offset))\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/contentkeys.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/contentkeys.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn keys.Uint64(keys.Uint64(k, uint64(offset)), uint64(died))\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/covering.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/covering.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qat := func(start int64) []byte { return keys.Uint64(slices.Clip(prefix), uint64(start)) }\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/covering.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/covering.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn int64(n), fileRecord(err)\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/existence.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/existence.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qm := entity.SyncMark{Segment: r.Uint64(), Through: int64(r.Uint64()), Offset: int64(r.Uint64()), Sequence: r.Uint64()}\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/existence.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/existence.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn codec.NewWriter(v1).Uint64(m.Segment).Uint64(uint64(m.Through)).Uint64(uint64(m.Offset)).Uint64(m.Sequence).Encode()\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/filecodecs.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/filecodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QUint64(uint64(f.MaxSpan)).Uint64(uint64(f.MaxOverwrite)).\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/filecodecs.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/filecodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qf.Charged = int64(r.Uint64())\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/filecodecs.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/filecodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qf.MaxOverwrite = int64(r.Uint64())\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/filecodecs.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/filecodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qf.MaxSpan = int64(r.Uint64())\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/filecodecs.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/filecodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qf.Size = int64(r.Uint64())\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/filecodecs.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/filecodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn w.Fixed(f.Version[:]).Uint64(uint64(f.Size)).Uint64(uint64(f.Charged)).Fixed(f.Applied[:]).\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/filecodecs.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/filecodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn w.Uint64(uint64(t.Unix())).Uint32(uint32(t.Nanosecond()))\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/filecodecs.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/filecodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn w.Uint64(uint64(zeroTime)).Uint32(0)\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/filecodecs.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/filecodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qsec, nsec := int64(r.Uint64()), r.Uint32()\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/kv/badgerkv/freespace_unix.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/kv/badgerkv/freespace_unix.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn int64(st.Bavail) * int64(st.Bsize), nil\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/kv/codec/codec.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/kv/codec/codec.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qfunc (r *Reader) Int64() int64 { return int64(r.Uint64()) }\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/kv/codec/codec.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/kv/codec/codec.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qfunc (w *Writer) Int64(v int64) *Writer { return w.Uint64(uint64(v)) }\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/kv/codec/codec.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/kv/codec/codec.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif k <= 0 || uint64(len(r.b)-k) < n {\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/kv/codec/codec.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/kv/codec/codec.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qr.b = r.b[k+int(n):]\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/kv/codec/codec.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/kv/codec/codec.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn int(n)\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/kv/codec/codec.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/kv/codec/codec.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qv := r.b[k : k+int(n) : k+int(n)]\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/kv/codec/codec.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/kv/codec/codec.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qw.b = binary.AppendUvarint(w.b, uint64(n))\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/kv/internal/backend/clock.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/kv/internal/backend/clock.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn time.Unix(0, int64(ns)), nil\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/metadatatest/bench.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/metadatatest/bench.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qv := entity.VersionOf(uint64(round) + 1)\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/metadatatest/fuzz.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/metadatatest/fuzz.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif f.Nlink != uint32(n.links) {\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/metadatatest/fuzz.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/metadatatest/fuzz.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif lc := f.LinkCount(); lc != uint64(2+d.subdirs()) {\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/metadatatest/fuzz.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/metadatatest/fuzz.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qmode := uint32(0o700 | y&0o77)\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/metadatatest/fuzz.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/metadatatest/fuzz.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qrng := rand.New(rand.NewPCG(uint64(w), 7))\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/metadatatest/shards.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/metadatatest/shards.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif _, file := f.create(f.admin, f.root, \"x\", regular(0o644)); entity.ShardID(file.Shard) != shardOf(f.share.ID) {\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/nodes.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/nodes.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qa.Port = uint16(p)\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/nsm.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/nsm.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn uint32(n), err\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/opencodecs.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/opencodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Ql.State, l.Epoch, l.V2 = r.Uint8(), uint16(r.Uint32()), r.Bool()\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/opencodecs.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/opencodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qo.ChannelSeq = uint16(r.Uint32())\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/removal.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/removal.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qat := func(start int64) []byte { return keys.Uint64(slices.Clip(prefix), uint64(start)) }\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/sessions.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/sessions.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qaddr = append(p.Addr().AsSlice(), byte(p.Bits()))\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/sweep.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/sweep.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif !isDue(time.Unix(0, int64(ns))) {\\E\\s*$"
-      - path: ".*\\Qpkg/metadata/write.go\\E$"
+      - path: "(^|/)\\Qpkg/metadata/write.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn uint32(u), uint32(g), nil\\E\\s*$"
-      - path: ".*\\Qpkg/openstate/stateref.go\\E$"
+      - path: "(^|/)\\Qpkg/openstate/stateref.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif int32(cur-presented) > 0 {\\E\\s*$"
-      - path: ".*\\Qpkg/remote/codec/format.go\\E$"
+      - path: "(^|/)\\Qpkg/remote/codec/format.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qdst = append(dst, byte(len(e.id)))\\E\\s*$"
-      - path: ".*\\Qpkg/remote/codec/format.go\\E$"
+      - path: "(^|/)\\Qpkg/remote/codec/format.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qdst = append(dst, byte(len(e.kind)))\\E\\s*$"
-      - path: ".*\\Qpkg/remote/codec/format.go\\E$"
+      - path: "(^|/)\\Qpkg/remote/codec/format.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qdst = binary.LittleEndian.AppendUint16(dst, uint16(len(h.census)))\\E\\s*$"
-      - path: ".*\\Qpkg/remote/codec/format.go\\E$"
+      - path: "(^|/)\\Qpkg/remote/codec/format.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qdst = binary.LittleEndian.AppendUint16(dst, uint16(len(h.index)))\\E\\s*$"
-      - path: ".*\\Qpkg/remote/codec/format.go\\E$"
+      - path: "(^|/)\\Qpkg/remote/codec/format.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qdst = binary.LittleEndian.AppendUint32(dst, uint32(h.size()))\\E\\s*$"
-      - path: ".*\\Qpkg/remote/codec/get.go\\E$"
+      - path: "(^|/)\\Qpkg/remote/codec/get.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qat, longest, bound := uint64(h.size()), uint32(0), s.cfg.Chain.MaxDecodeLen(s.cfg.MaxChunk)\\E\\s*$"
-      - path: ".*\\Qpkg/remote/codec/put.go\\E$"
+      - path: "(^|/)\\Qpkg/remote/codec/put.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qh.index = append(h.index, indexEntry{id: c.Hash, length: uint32(min(n, math.MaxUint32))})\\E\\s*$"
-      - path: ".*\\Qpkg/remote/codec/put.go\\E$"
+      - path: "(^|/)\\Qpkg/remote/codec/put.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qh.index[i].off = uint32(min(size, math.MaxUint32))\\E\\s*$"
-      - path: ".*\\Qpkg/remote/s3/integrity.go\\E$"
+      - path: "(^|/)\\Qpkg/remote/s3/integrity.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qp[i] = byte(b.x)\\E\\s*$"
-      - path: ".*\\Qpkg/secrets/envelope.go\\E$"
+      - path: "(^|/)\\Qpkg/secrets/envelope.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qad = binary.BigEndian.AppendUint32(ad, uint32(len(f)))\\E\\s*$"
-      - path: ".*\\Qpkg/secrets/envelope.go\\E$"
+      - path: "(^|/)\\Qpkg/secrets/envelope.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qenv = binary.BigEndian.AppendUint32(env, uint32(len(wrapped)))\\E\\s*$"
-      - path: ".*\\Qpkg/transform/chain/chainid.go\\E$"
+      - path: "(^|/)\\Qpkg/transform/chain/chainid.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qb := []byte{byte(len(steps))}\\E\\s*$"
-      - path: ".*\\Qpkg/transform/chain/chainid.go\\E$"
+      - path: "(^|/)\\Qpkg/transform/chain/chainid.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qb = append(b, byte(len(ms)))\\E\\s*$"
-      - path: ".*\\Qpkg/transform/chain/chainid.go\\E$"
+      - path: "(^|/)\\Qpkg/transform/chain/chainid.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn append(binary.BigEndian.AppendUint32(b, uint32(len(field))), field...)\\E\\s*$"
-      - path: ".*\\Qpkg/transform/chain/envelope.go\\E$"
+      - path: "(^|/)\\Qpkg/transform/chain/envelope.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qb = append(b, envelopeV1, byte(len(ids)))\\E\\s*$"
-      - path: ".*\\Qpkg/transform/compress/internal/body/header.go\\E$"
+      - path: "(^|/)\\Qpkg/transform/compress/internal/body/header.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn binary.AppendUvarint(append(dst, Version), uint64(n))\\E\\s*$"
-      - path: ".*\\Qpkg/transform/compress/internal/body/header.go\\E$"
+      - path: "(^|/)\\Qpkg/transform/compress/internal/body/header.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn int(v), 1 + k, nil\\E\\s*$"
-      - path: ".*\\Qpkg/transform/compress/zstd/frame.go\\E$"
+      - path: "(^|/)\\Qpkg/transform/compress/zstd/frame.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qcase h.FrameContentSize != uint64(n):\\E\\s*$"
-      - path: ".*\\Qpkg/transform/compress/zstd/zstd.go\\E$"
+      - path: "(^|/)\\Qpkg/transform/compress/zstd/zstd.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qfunc (t *zstdT) LengthKey() []byte                          { return []byte{byte(t.level)} }\\E\\s*$"
-      - path: ".*\\Qpkg/transform/encrypt/aesgcm/aesgcm.go\\E$"
+      - path: "(^|/)\\Qpkg/transform/encrypt/aesgcm/aesgcm.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qbody := append(dst[:0], version, byte(len(m[0].ID)))\\E\\s*$"
-      - path: ".*\\Qpkg/transform/encrypt/aesgcm/derive.go\\E$"
+      - path: "(^|/)\\Qpkg/transform/encrypt/aesgcm/derive.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qdst := binary.BigEndian.AppendUint32(nil, uint32(len(aad)))\\E\\s*$"
-      - path: ".*\\Qpkg/transform/encrypt/aesgcm/derive.go\\E$"
+      - path: "(^|/)\\Qpkg/transform/encrypt/aesgcm/derive.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qdst = binary.BigEndian.AppendUint32(dst, uint32(len(keyID)))\\E\\s*$"
-      - path: ".*\\Qpkg/transform/encrypt/aesgcm/derive.go\\E$"
+      - path: "(^|/)\\Qpkg/transform/encrypt/aesgcm/derive.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn binary.BigEndian.AppendUint32(dst, uint32(inputLen))\\E\\s*$"
-      - path: ".*\\Qpkg/transform/keys/provider/keysobject.go\\E$"
+      - path: "(^|/)\\Qpkg/transform/keys/provider/keysobject.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif n > uint64(len(r.b)-r.off) {\\E\\s*$"
-      - path: ".*\\Qpkg/transform/keys/provider/keysobject.go\\E$"
+      - path: "(^|/)\\Qpkg/transform/keys/provider/keysobject.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qout := r.b[r.off : r.off+int(n) : r.off+int(n)]\\E\\s*$"
-      - path: ".*\\Qpkg/transform/keys/provider/keysobject.go\\E$"
+      - path: "(^|/)\\Qpkg/transform/keys/provider/keysobject.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qr.off += int(n)\\E\\s*$"
-      - path: ".*\\Qpkg/transform/keys/provider/kmip.go\\E$"
+      - path: "(^|/)\\Qpkg/transform/keys/provider/kmip.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qb = binary.BigEndian.AppendUint16(b, uint16(len(iv)))\\E\\s*$"
-      - path: ".*\\Qpkg/transform/keys/provider/notice.go\\E$"
+      - path: "(^|/)\\Qpkg/transform/keys/provider/notice.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qi = uint64(uint32(cursor))\\E\\s*$"
-      - path: ".*\\Qpkg/transform/keys/provider/notice.go\\E$"
+      - path: "(^|/)\\Qpkg/transform/keys/provider/notice.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif uint32(cursor>>32) == n.incarnation && uint32(cursor) <= uint32(len(n.ids)) {\\E\\s*$"
-      - path: ".*\\Qpkg/transform/keys/provider/record.go\\E$"
+      - path: "(^|/)\\Qpkg/transform/keys/provider/record.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qb = binary.BigEndian.AppendUint64(b, uint64(r.since))\\E\\s*$"
-      - path: ".*\\Qpkg/transform/keys/provider/record.go\\E$"
+      - path: "(^|/)\\Qpkg/transform/keys/provider/record.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qr.since = int64(binary.BigEndian.Uint64(b[33:41]))\\E\\s*$"
-      - path: ".*\\Qpkg/transform/keys/provider/wrap.go\\E$"
+      - path: "(^|/)\\Qpkg/transform/keys/provider/wrap.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qb = binary.BigEndian.AppendUint16(b, uint16(len(s.masterKeyID)))\\E\\s*$"
-      - path: ".*\\Qpkg/transform/keys/provider/wrap.go\\E$"
+      - path: "(^|/)\\Qpkg/transform/keys/provider/wrap.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn append(binary.BigEndian.AppendUint32(b, uint32(len(field))), field...)\\E\\s*$"
-      - path: ".*\\Qpkg/transform/keystest/memory.go\\E$"
+      - path: "(^|/)\\Qpkg/transform/keystest/memory.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qb = binary.BigEndian.AppendUint16(b, uint16(len(masterID)))\\E\\s*$"
-      - path: ".*\\Qpkg/transform/keystest/memory.go\\E$"
+      - path: "(^|/)\\Qpkg/transform/keystest/memory.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qb = binary.BigEndian.AppendUint32(b, uint32(len(f)))\\E\\s*$"
-      - path: ".*\\Qpkg/transform/keystest/memory.go\\E$"
+      - path: "(^|/)\\Qpkg/transform/keystest/memory.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qb = binary.BigEndian.AppendUint32(b, uint32(len(wrapped)))\\E\\s*$"
-      - path: ".*\\Qpkg/transform/keystest/memory.go\\E$"
+      - path: "(^|/)\\Qpkg/transform/keystest/memory.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qi = uint64(uint32(cursor))\\E\\s*$"
-      - path: ".*\\Qpkg/transform/keystest/memory.go\\E$"
+      - path: "(^|/)\\Qpkg/transform/keystest/memory.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif uint32(cursor>>32) == m.incarnation && uint32(cursor) <= uint32(len(m.destroyed)) {\\E\\s*$"
-      - path: ".*\\Qpkg/transform/keystest/suite.go\\E$"
+      - path: "(^|/)\\Qpkg/transform/keystest/suite.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif got := int64(h.Calls()) - int64(before); got != 0 {\\E\\s*$"
-      - path: ".*\\Qpkg/transform/keystest/suite.go\\E$"
+      - path: "(^|/)\\Qpkg/transform/keystest/suite.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif got := int64(h.Calls()) - int64(before); got != 1 {\\E\\s*$"
-      - path: ".*\\Qpkg/transform/transformtest/fuzz.go\\E$"
+      - path: "(^|/)\\Qpkg/transform/transformtest/fuzz.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif got, limit := after.TotalAlloc-before.TotalAlloc, uint64(max+sd.e.s.Scratch+allocSlack); got > limit {\\E\\s*$"
-      - path: ".*\\Qpkg/transform/transformtest/inputs.go\\E$"
+      - path: "(^|/)\\Qpkg/transform/transformtest/inputs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qb[j] = byte(1 + (i/5)%255)\\E\\s*$"
-      - path: ".*\\Qpkg/transform/transformtest/inputs.go\\E$"
+      - path: "(^|/)\\Qpkg/transform/transformtest/inputs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qfill(rand.New(rand.NewPCG(seed, ^uint64(n))), b)\\E\\s*$"
-      - path: ".*\\Qpkg/transform/transformtest/inputs.go\\E$"
+      - path: "(^|/)\\Qpkg/transform/transformtest/inputs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qfunc source(i int) *rand.Rand { return rand.New(rand.NewPCG(seed, uint64(i))) }\\E\\s*$"
-      - path: ".*\\Qpkg/transform/transformtest/inputs.go\\E$"
+      - path: "(^|/)\\Qpkg/transform/transformtest/inputs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qprefix = []byte{1, byte(count)}\\E\\s*$"
-      - path: ".*\\Qpkg/vfs/ids.go\\E$"
+      - path: "(^|/)\\Qpkg/vfs/ids.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qother[1], other[2], other[3] = byte(r.Shard>>16), byte(r.Shard>>8), byte(r.Shard)\\E\\s*$"
-      - path: ".*\\Qtest/fuzz/domain.go\\E$"
+      - path: "(^|/)\\Qtest/fuzz/domain.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qb[i] = byte(v >> (8 * i))\\E\\s*$"
-      - path: ".*\\Qtest/fuzz/trace.go\\E$"
+      - path: "(^|/)\\Qtest/fuzz/trace.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qbuf[0] = byte(slices.Index(table[:], step.Op))\\E\\s*$"
-      - path: ".*\\Qtest/harness/fixture/server.go\\E$"
+      - path: "(^|/)\\Qtest/harness/fixture/server.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Quid := uint32(os.Getuid())\\E\\s*$"
-      - path: ".*\\Qtest/harness/needs/disk_unix.go\\E$"
+      - path: "(^|/)\\Qtest/harness/needs/disk_unix.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn int(uint64(st.Bavail) * uint64(st.Bsize) >> 30), nil\\E\\s*$"
-      - path: ".*\\Qtest/stress/content.go\\E$"
+      - path: "(^|/)\\Qtest/stress/content.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qfill := Fill{Kind: FillKind(e.rng.IntN(int(fillKinds))), Seed: e.rng.Uint64()}\\E\\s*$"
-      - path: ".*\\Qtest/stress/model.go\\E$"
+      - path: "(^|/)\\Qtest/stress/model.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qbinary.LittleEndian.PutUint64(word[:], splitMix(f.Seed^uint64(pos/wordBytes)*splitMixGamma))\\E\\s*$"
-      - path: ".*\\Qtest/stress/model.go\\E$"
+      - path: "(^|/)\\Qtest/stress/model.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qpat[i] = byte(splitMix(f.Seed + uint64(i)))\\E\\s*$"
       # END GENERATED BASELINE
