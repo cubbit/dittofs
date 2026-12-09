@@ -238,16 +238,6 @@ func into(v reflect.Value, j jsonValue, name string) *fault {
 	}
 
 	switch t.Kind() {
-	case reflect.Interface:
-		// The parser has refused duplicate names and invalid UTF-8, so the
-		// standard decode reads the value as the parser did: an object as
-		// map[string]any, a number as float64.
-		var x any
-		if err := json.Unmarshal(j.raw, &x); err != nil {
-			return refuse("must hold one JSON value")
-		}
-
-		v.Set(reflect.ValueOf(&x).Elem())
 	case reflect.Bool:
 		if j.kind != jsonBool {
 			return refuse("must be true or false")
@@ -317,14 +307,10 @@ func into(v reflect.Value, j jsonValue, name string) *fault {
 }
 
 // supported reports whether the decode reads a value of type t; a type it
-// does not read, an interface with methods or a channel, is refused rather
-// than handed to a decoder that would read it loosely. The empty interface
-// is read, for a value whose shape another component judges, as a
-// transform's own settings.
+// does not read, an interface or a channel, is refused rather than handed
+// to a decoder that would read it loosely.
 func supported(t reflect.Type) bool {
 	switch t.Kind() {
-	case reflect.Interface:
-		return t.NumMethod() == 0
 	case reflect.Bool, reflect.String, reflect.Struct, reflect.Slice, reflect.Array,
 		reflect.Pointer, reflect.Float32, reflect.Float64,
 		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
@@ -502,6 +488,9 @@ func intoStruct(v reflect.Value, j jsonValue, refuse func(string) *fault) *fault
 	return nil
 }
 
+// anyType is the empty interface's type.
+var anyType = reflect.TypeFor[any]()
+
 // intoMap replaces v whole with the object's members; its keys are the
 // operator's own names, checked only for duplicates and UTF-8.
 func intoMap(v reflect.Value, j jsonValue, refuse func(string) *fault) *fault {
@@ -514,7 +503,21 @@ func intoMap(v reflect.Value, j jsonValue, refuse func(string) *fault) *fault {
 
 	for _, member := range j.members {
 		e := reflect.New(t.Elem()).Elem()
-		if f := into(e, member.value, quoted(member.name)); f != nil {
+		if t.Elem() == anyType {
+			// decision: a map of the empty interface is read whole by the
+			// standard decode, for a value whose shape its component judges,
+			// as a transform's own settings: the parser has refused a
+			// repeated name and invalid UTF-8, and a number reads as
+			// float64. Only a map's element may be one, so every other
+			// field keeps the typed decode.
+			var x any
+			if err := json.Unmarshal(member.value.raw, &x); err != nil {
+				return refuse("must hold one JSON value")
+			}
+			if x != nil {
+				e.Set(reflect.ValueOf(x))
+			}
+		} else if f := into(e, member.value, quoted(member.name)); f != nil {
 			return f
 		}
 

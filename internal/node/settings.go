@@ -438,8 +438,11 @@ func rebuilt() reach {
 // judged only where it is sealed. remote.materials and remote.escrowed are
 // live keys a component must run, so this reach is wrong for them the day a
 // provider is composed: that change replaces it with a per-store apply that
-// hands each store's provider its new Config through Reconfigure, which
-// refuses nothing the write check has not, and removes unheld.
+// hands each store's provider its new Config through Reconfigure, and removes
+// unheld. Reconfigure opens every retired file, and the write check accepts
+// an added retired path that names no file, so such a path commits and the
+// apply then refuses the section until the path is removed or the file
+// appears: the apply must report that refusal, naming the path.
 // Overturned when the node composes the remote store or its material
 // provider, whichever comes first, whose change
 // replaces this reach and unheld; every key but the next-write ones then

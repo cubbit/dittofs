@@ -216,14 +216,15 @@ func TestRotateMasterKeyRewrapsEveryRecord(t *testing.T) {
 	currentIDs(t, onlyB, plain, plainKinds)
 }
 
-// namedOnly fails unless MasterKeysNamed, read from records with no provider,
-// names id alone for store: a destroyed record's master key and another
-// store's are not named.
+// namedOnly fails unless MasterKeysNamed, read from records with no provider
+// and every listed namespace its own, names id alone for store: a destroyed
+// record's master key and another store's are not named.
 func namedOnly(t *testing.T, records KeyRecords, store [16]byte, id [16]byte) {
 	t.Helper()
-	got, err := MasterKeysNamed(context.Background(), records, store)
-	if err != nil || len(got) != 1 || !bytes.Equal(got[0], id[:]) {
-		t.Errorf("MasterKeysNamed = %x, %v; want [%x]", got, err, id)
+	all := func(entity.NamespaceID) (bool, error) { return true, nil }
+	got, other, err := MasterKeysNamed(context.Background(), records, store, all)
+	if err != nil || len(got) != 1 || !bytes.Equal(got[0], id[:]) || len(other) != 0 {
+		t.Errorf("MasterKeysNamed = %x, other %x, %v; want [%x] and no other", got, other, err, id)
 	}
 }
 

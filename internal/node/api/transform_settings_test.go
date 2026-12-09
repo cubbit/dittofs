@@ -65,12 +65,21 @@ const keyFileMaterials = `{"key_file":"/etc/dittofs/master.key"}`
 // their key-record checks reading the served store.
 func remoteServe(t *testing.T, role entity.APIRole) *served {
 	t.Helper()
+	return remoteServeKeys(t, role, true)
+}
+
+// remoteServeKeys is remoteServe, the checks' key records left unset unless
+// records, as on a node that has not opened its metadata store.
+func remoteServeKeys(t *testing.T, role entity.APIRole, records bool) *served {
+	t.Helper()
 	k := &content.Keys{}
 	s := serve(t, as(role, false), func(d *api.Deps) {
 		d.Settings = settings.Table(content.Sections(k))
 		d.Sealer = storeSealer(t, d)
 	})
-	k.Records = s.db.KeyRecords()
+	if records {
+		k.Records = s.db.KeyRecords()
+	}
 	return s
 }
 
@@ -138,6 +147,9 @@ func TestStoreChainValidatedByBuilding(t *testing.T) {
 		{"a key file and a key service", `"remote.materials":{"key_file":"/k","kmip":{"endpoint":"kms:5696","key":"k","client_cert":"/c","server_ca":"/ca"}}`, http.StatusBadRequest, "invalid", "remote.materials"},
 		{"a key service with no key", `"remote.materials":{"kmip":{"endpoint":"kms:5696","client_cert":"/c","server_ca":"/ca"}}`, http.StatusBadRequest, "invalid", "remote.materials"},
 		{"neither", `"remote.materials":{}`, http.StatusBadRequest, "invalid", "remote.materials"},
+		{"a stray kmip block beside a key file", `"remote.materials":{"key_file":"/k","kmip":{"key":"k"}}`, http.StatusBadRequest, "invalid", "remote.materials"},
+		{"the guide's key service", `"remote.materials":{"kmip":{"endpoint":"kms.example:5696","server_name":"kms.example","key":"dittofs-master",` +
+			`"client_cert":"/etc/dittofs/kmip-client.pem","server_ca":"/etc/dittofs/kmip-ca.pem","timeout":"5s"}}`, http.StatusCreated, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := s.written(t)
@@ -157,13 +169,14 @@ func TestStoreChainValidatedByBuilding(t *testing.T) {
 }
 
 // The master key changes only by rotation: on a store, a changed key file
-// or KMIP key name is refused naming the rotation's route, through the PATCH
-// and the generic setting route alike, while a changed KMIP endpoint or
-// server name, or a retired file added, is accepted.
+// or KMIP key name is refused through the PATCH naming the rotation's route,
+// while a changed KMIP endpoint, server name or timeout, or a retired file
+// added, is accepted, on a store whose key service carries a timeout. The
+// generic setting route refuses the key whole, naming the PATCH.
 func TestStoreMasterKeyChangesOnlyByRotation(t *testing.T) {
 	s := remoteServe(t, entity.RoleAdmin)
 	file := s.createStore(t, storeBody(`"remote.materials":{"key_file":"/k/a"}`))
-	kmip := s.createStore(t, storeBody(`"remote.materials":{"kmip":{"endpoint":"kms:5696","key":"master","client_cert":"/c","server_ca":"/ca"}}`))
+	kmip := s.createStore(t, storeBody(`"remote.materials":{"kmip":{"endpoint":"kms:5696","key":"master","client_cert":"/c","server_ca":"/ca","timeout":"5s"}}`))
 
 	for _, tc := range []struct {
 		name, store, materials string
@@ -175,6 +188,7 @@ func TestStoreMasterKeyChangesOnlyByRotation(t *testing.T) {
 		{"a key file in a key service's place", kmip, `{"key_file":"/k/a","kmip":null}`, false},
 		{"a new KMIP endpoint", kmip, `{"kmip":{"endpoint":"kms2:5696"}}`, true},
 		{"a new KMIP server name", kmip, `{"kmip":{"server_name":"kms.example"}}`, true},
+		{"a new KMIP timeout", kmip, `{"kmip":{"timeout":"10s"}}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := s.patch(t, tc.store, `"remote.materials":`+tc.materials)
@@ -206,6 +220,9 @@ func TestStoreEscrowedWrittenByVerifyEscrowAlone(t *testing.T) {
 	refusedAs(t, "PUT remote.escrowed",
 		s.do(t, http.MethodPut, "/api/v1/stores/"+st+"/settings/remote.escrowed", `{"spec":{"value":`+pass+`}}`, "If-None-Match", "*"),
 		http.StatusBadRequest, "invalid", "remote.escrowed", "verify-escrow")
+	bad := `[{"master_key_id":"x","fingerprint":"` + strings.Repeat("ab", 32) + `","proof":"` + strings.Repeat("cd", 32) + `"}]`
+	refusedAs(t, "PATCH remote.escrowed naming no UUID", s.patch(t, st, `"remote.escrowed":`+bad),
+		http.StatusBadRequest, "invalid", "remote.escrowed")
 	if after := s.written(t, storeAt(idOf(t, st))); after != before {
 		t.Errorf("a refused escrow write changed the store:\n got %s\nwant %s", after, before)
 	}
@@ -255,6 +272,59 @@ func TestStoreEncryptStageBound(t *testing.T) {
 	if r := s.patch(t, enc, `"remote.transforms":[{"name":"other-cipher"}]`); r.status != http.StatusOK {
 		t.Errorf("aes-gcm replaced by another cipher: answered %d %s, want 200", r.status, r.body)
 	}
+}
+
+// A stored transform this binary does not register may be of the encrypt
+// stage, so removing it from a store a namespace names is refused as the
+// encrypt stage's removal, writing nothing.
+func TestStoreUnknownTransformCountsAsEncrypting(t *testing.T) {
+	s := remoteServe(t, entity.RoleOperator)
+	st := s.createStore(t, storeBody(`"remote.materials":`+keyFileMaterials))
+	s.putSetting(t, storeAt(idOf(t, st)), "remote.transforms", `[{"name":"a-later-cipher"}]`)
+	if _, err := s.store.PutNamespace(t.Context(), entity.Namespace{ID: entity.NewNamespaceID(), Store: idOf(t, st)}, 0); err != nil {
+		t.Fatalf("put a namespace naming the store: %v", err)
+	}
+	before := s.written(t, storeAt(idOf(t, st)))
+	refusedAs(t, "removing an unknown transform", s.patch(t, st, `"remote.transforms":[]`),
+		http.StatusConflict, "bound_setting", "remote.transforms")
+	if after := s.written(t, storeAt(idOf(t, st))); after != before {
+		t.Errorf("the refused change wrote:\n got %s\nwant %s", after, before)
+	}
+}
+
+// Moving a store's key service, its endpoint, server name or server CA,
+// takes an admin: an operator's PATCH is 403 naming remote.materials and
+// writes nothing, and an admin's is accepted and stored.
+func TestStoreKMIPMoveTakesAnAdmin(t *testing.T) {
+	const kmip = `"remote.materials":{"kmip":{"endpoint":"kms:5696","key":"master","client_cert":"/c","server_ca":"/ca"}}`
+	for _, move := range []string{`{"kmip":{"endpoint":"evil:5696"}}`, `{"kmip":{"server_name":"evil"}}`, `{"kmip":{"server_ca":"/etc/ssl/cert.pem"}}`} {
+		t.Run("operator moves "+move, func(t *testing.T) {
+			s := remoteServe(t, entity.RoleOperator)
+			st := s.createStore(t, storeBody(kmip))
+			before := s.written(t, storeAt(idOf(t, st)))
+			refusedAs(t, "an operator's move "+move, s.patch(t, st, `"remote.materials":`+move), http.StatusForbidden, "forbidden", "remote.materials")
+			if after := s.written(t, storeAt(idOf(t, st))); after != before {
+				t.Errorf("an operator's refused move wrote:\n got %s\nwant %s", after, before)
+			}
+		})
+	}
+	t.Run("operator changes what moves nothing", func(t *testing.T) {
+		s := remoteServe(t, entity.RoleOperator)
+		st := s.createStore(t, storeBody(kmip))
+		if r := s.patch(t, st, `"remote.materials":{"kmip":{"client_cert":"/c2","timeout":"5s"}}`); r.status != http.StatusOK {
+			t.Errorf("an operator's change that moves nothing: answered %d %s, want 200", r.status, r.body)
+		}
+	})
+	t.Run("admin moves", func(t *testing.T) {
+		s := remoteServe(t, entity.RoleAdmin)
+		st := s.createStore(t, storeBody(kmip))
+		if r := s.patch(t, st, `"remote.materials":{"kmip":{"endpoint":"kms2:5696"}}`); r.status != http.StatusOK {
+			t.Fatalf("an admin's move: answered %d %s, want 200", r.status, r.body)
+		}
+		if row, _ := s.settingRow(t, storeAt(idOf(t, st)), "remote.materials"); !strings.Contains(row, `"kms2:5696"`) {
+			t.Errorf("remote.materials after an admin's move %s, want the new endpoint", row)
+		}
+	})
 }
 
 // The encrypt stage's check reads whether a namespace names the store
@@ -316,11 +386,13 @@ func writeKeyFile(t *testing.T, dir, name, pass string) (string, [16]byte) {
 // names its master key, judged from the records, never from a running
 // provider: with records under A and A retired by a swap to B, A's removal
 // is refused naming A on a store whose provider here is not running, and
-// accepted once every record is re-wrapped under B. A retired path that
-// names no file is added and then removed.
+// accepted once every record is re-wrapped under B, though another store's
+// orphan records under a third key, and an orphan record that does not
+// decode, remain. A retired path that names no file is added and then
+// removed.
 func TestStoreRetiredFileLeavesOnlyWhenNothingNeedsIt(t *testing.T) {
 	s := remoteServe(t, entity.RoleAdmin)
-	const pass = "retired file test passphrase"
+	const pass = keyPass
 	dir := t.TempDir()
 	a, _ := writeKeyFile(t, dir, "a.key", pass)
 	b, _ := writeKeyFile(t, dir, "b.key", pass)
@@ -355,6 +427,20 @@ func TestStoreRetiredFileLeavesOnlyWhenNothingNeedsIt(t *testing.T) {
 	if err := underB.RotateMasterKey(t.Context()); err != nil {
 		t.Fatalf("RotateMasterKey to B: %v", err)
 	}
+
+	// Another store's namespace whose create failed holds records under
+	// its own master key C, and a namespace with no record holds one that
+	// does not decode: neither is a record of this store's to judge.
+	c, _ := writeKeyFile(t, dir, "c.key", keyPass)
+	underC, err := keyprov.New(t.Context(), keyprov.Config{KeyFile: c, Passphrase: keyPass},
+		keyprov.Deps{Records: s.db.KeyRecords(), Rand: rand.Reader, Store: uuid.New(), KeysObjects: deps.KeysObjects})
+	if err != nil {
+		t.Fatalf("a provider over C: %v", err)
+	}
+	if err := underC.CreateKeys(t.Context(), entity.NewNamespaceID(), false); err != nil {
+		t.Fatalf("create orphan keys under C: %v", err)
+	}
+	putUndecodable(t, s, entity.NewNamespaceID())
 	if r := s.patch(t, st, `"remote.materials":{"retired_files":[]}`); r.status != http.StatusOK {
 		t.Errorf("removing A once nothing names it: answered %d %s, want 200", r.status, r.body)
 	}
@@ -372,5 +458,65 @@ func TestStoreRetiredFileLeavesOnlyWhenNothingNeedsIt(t *testing.T) {
 	row, _ := s.settingRow(t, storeAt(id), "remote.materials")
 	if err := json.Unmarshal([]byte(row), &m); err != nil || len(m.RetiredFiles) != 0 {
 		t.Errorf("remote.materials after the removals %s (%v), want no retired file", row, err)
+	}
+}
+
+// keyPass is the passphrase of the key files these tests write.
+const keyPass = "retired file test passphrase"
+
+// putUndecodable writes ns a key record the provider's codec does not read.
+func putUndecodable(t *testing.T, s *served, ns entity.NamespaceID) {
+	t.Helper()
+	err := s.db.KeyRecords().Update(t.Context(), ns, func(seq uint64, _ []keyprov.Row) (uint64, []keyprov.Row, error) {
+		return seq, []keyprov.Row{{Kind: keys.KindDataKey, ID: "junk", State: "current", Record: []byte{0xff}}}, nil
+	})
+	if err != nil {
+		t.Fatalf("put an undecodable record: %v", err)
+	}
+}
+
+// A retired file's removal fails closed when the store's needs cannot be
+// read: with the key records unopened, with key_file no key file, and with a
+// record of the store's own namespace that does not decode. Each is refused
+// and leaves remote.materials as it was. The refusal answers 500 for now:
+// the error table maps no material error yet, and the row that answers it
+// 503 belongs with that table's other material rows.
+func TestStoreRetiredFileRemovalFailsClosed(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		records bool
+		spoil   func(t *testing.T, s *served, store [16]byte, keyFile string)
+	}{
+		{"key records unopened", false, nil},
+		{"key_file is no key file", true, func(t *testing.T, _ *served, _ [16]byte, keyFile string) {
+			if err := os.WriteFile(keyFile, []byte("not a key file"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"an own record that does not decode", true, func(t *testing.T, s *served, store [16]byte, _ string) {
+			ns := entity.NewNamespaceID()
+			if _, err := s.store.PutNamespace(t.Context(), entity.Namespace{ID: ns, Store: store}, 0); err != nil {
+				t.Fatalf("put the namespace: %v", err)
+			}
+			putUndecodable(t, s, ns)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := remoteServeKeys(t, entity.RoleAdmin, tc.records)
+			dir := t.TempDir()
+			a, _ := writeKeyFile(t, dir, "a.key", keyPass)
+			b, _ := writeKeyFile(t, dir, "b.key", keyPass)
+			st := s.createStore(t, storeBody(`"remote.materials":{"key_file":"`+a+`","retired_files":["`+b+`"]}`))
+			if tc.spoil != nil {
+				tc.spoil(t, s, idOf(t, st), a)
+			}
+			before := s.written(t, storeAt(idOf(t, st)))
+			if r := s.patch(t, st, `"remote.materials":{"retired_files":[]}`); r.status != http.StatusInternalServerError {
+				t.Errorf("removing b: answered %d %s, want 500, refused as unavailable", r.status, r.body)
+			}
+			if after := s.written(t, storeAt(idOf(t, st))); after != before {
+				t.Errorf("a refused removal wrote:\n got %s\nwant %s", after, before)
+			}
+		})
 	}
 }

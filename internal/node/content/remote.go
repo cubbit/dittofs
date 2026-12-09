@@ -1,6 +1,7 @@
 package content
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -9,9 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"reflect"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -88,9 +87,16 @@ type escrowSetting struct {
 	Proof       string `json:"proof"`
 }
 
-// shapeKey stands in for the KMIP client key and the key file's passphrase,
-// neither of which the section holds, when Validate hands provider's shape
-// check a Config: the check reads that each is present, not what it is.
+// shapePassphrase and shapeClientKey stand in for the key file's passphrase
+// and the KMIP client key, neither of which the section holds, when Validate
+// hands provider's shape check a Config: the check reads that each is
+// present, not what it is.
+//
+// decision: shapeClientKey is one PEM block of no real key, which passes
+// because provider's shape check only decodes the PEM; a check that parsed
+// the key would refuse every materials.kmip write with an error about a key
+// no operator gave. Replace it with a presence-only check in provider if its
+// shape check ever parses the key.
 const (
 	shapePassphrase = "validated without the passphrase"
 	shapeClientKey  = "-----BEGIN PRIVATE KEY-----\nAA==\n-----END PRIVATE KEY-----\n"
@@ -112,8 +118,11 @@ func (t transformSettings) Validate() error {
 	// route, which names the store's scope as the secret's owner. Require it
 	// once a create can seal it.
 	kmip := t.Materials.KMIP != nil
-	if !kmip && t.KMIPClientKey != (entity.SecretRef{}) {
+	switch {
+	case !kmip && t.KMIPClientKey != (entity.SecretRef{}):
 		return errors.New("kmip_client_key: set without materials.kmip")
+	case kmip && t.Materials.KeyFile != "":
+		return errors.New("materials: both key_file and a kmip block: name one")
 	}
 
 	passphrase, clientKey := shapePassphrase, []byte(nil)
@@ -124,12 +133,16 @@ func (t transformSettings) Validate() error {
 	if err != nil {
 		return fmt.Errorf("escrowed: %w", err)
 	}
+	// Judged first without the passes, so a refusal then is the provider's,
+	// and one only with them is the passes'.
+	passes := cfg.Escrowed
+	cfg.Escrowed = nil
 	if err := provider.ValidateConfig(cfg); err != nil {
-		field := "materials"
-		if strings.HasPrefix(err.Error(), "provider: escrow pass") {
-			field = "escrowed"
-		}
-		return fmt.Errorf("%s: %w", field, err)
+		return fmt.Errorf("materials: %w", err)
+	}
+	cfg.Escrowed = passes
+	if err := provider.ValidateConfig(cfg); err != nil {
+		return fmt.Errorf("escrowed: %w", err)
 	}
 
 	return nil
@@ -137,6 +150,12 @@ func (t transformSettings) Validate() error {
 
 // validateChain builds the chain of list and require with no material, and
 // names require in the refusal when the list alone builds.
+//
+// decision: a PATCH naming both remote.transforms and remote.require judges
+// each key in turn against the other's stored value, require first, so a
+// require naming a transform the same PATCH adds is refused; write the
+// transforms first, then the require. Judge a PATCH as one record, as a
+// create is, if operators trip on it.
 func validateChain(list []transformSetting, require []string) error {
 	cfg := chainConfig(list)
 	err := buildChain(cfg, require)
@@ -170,9 +189,10 @@ func chainConfig(list []transformSetting) []transform.Config {
 	return cfg
 }
 
-// providerConfig is the provider's Config of t, with the key file's
-// passphrase from the root (RFC 13 Appendix C) and the KMIP client key's
-// unsealed value.
+// providerConfig is the provider's Config of t over a passphrase and a KMIP
+// client key. Validate is its one caller and passes stand-ins; the provider's
+// wiring, when a store's provider is composed, passes the passphrase from the
+// root (RFC 13 Appendix C) and the client key's unsealed value.
 func (t transformSettings) providerConfig(passphrase string, clientKey []byte) (provider.Config, error) {
 	m := t.Materials
 	cfg := provider.Config{KeyFile: m.KeyFile, RetiredKeyFiles: m.RetiredFiles}
@@ -258,7 +278,7 @@ func (k *Keys) check(tx entity.ControlPlaneTx, w settings.Write, eff remoteSetti
 		// the provider never made; every write this check sees that changes
 		// the list is refused. Withdrawn if RFC 16 gains a record for the
 		// pass of its own.
-		if !reflect.DeepEqual(norm(old), norm(eff.Escrowed)) {
+		if !slices.Equal(old, eff.Escrowed) {
 			return w.Refuse("written only by POST /api/v1/stores/{id}:verify-escrow")
 		}
 	case keyTransforms:
@@ -266,7 +286,7 @@ func (k *Keys) check(tx entity.ControlPlaneTx, w settings.Write, eff remoteSetti
 		if _, err := stored(tx, w.Scope, keyTransforms, &old); err != nil {
 			return err
 		}
-		if encrypts(old) == encrypts(eff.Transforms) {
+		if mayEncrypt(old) == mayEncrypt(eff.Transforms) {
 			return nil
 		}
 		// decision: the control plane cannot see a store's content, so the
@@ -284,12 +304,16 @@ func (k *Keys) check(tx entity.ControlPlaneTx, w settings.Write, eff remoteSetti
 	return nil
 }
 
-// norm is list with an empty list read as none.
-func norm(list []escrowSetting) []escrowSetting {
-	if len(list) == 0 {
-		return nil
-	}
-	return list
+// storedMaterials is what checkMaterials reads of the stored
+// remote.materials: the master key's identity and the retired files. It
+// reads the row with the standard decode, which takes no duration written as
+// "5s", so it names no field holding one.
+type storedMaterials struct {
+	KeyFile      string   `json:"key_file"`
+	RetiredFiles []string `json:"retired_files"`
+	KMIP         *struct {
+		Key string `json:"key"`
+	} `json:"kmip"`
 }
 
 // checkMaterials refuses a changed master key and a retired file removed
@@ -299,14 +323,16 @@ func norm(list []escrowSetting) []escrowSetting {
 // through rotate-master-key, which swaps key_file and retired_files with a
 // raw put this check never sees, as its failure hook swaps them back: those
 // two writes are the only ones it does not judge. The endpoint, server name,
-// certificates and timeout stay writable.
+// certificates and timeout stay writable here; the API holds a change of the
+// key service's location to an admin.
 func (k *Keys) checkMaterials(tx entity.ControlPlaneTx, w settings.Write, cur materialsSetting) error {
-	var old materialsSetting
+	var old storedMaterials
 	found, err := stored(tx, w.Scope, keyMaterials, &old)
 	if err != nil || !found {
 		return err
 	}
-	if old.KeyFile != cur.KeyFile || kmipKey(old) != kmipKey(cur) {
+	if old.KeyFile != cur.KeyFile || (old.KMIP == nil) != (cur.KMIP == nil) ||
+		(old.KMIP != nil && old.KMIP.Key != cur.KMIP.Key) {
 		return w.Refuse("the master key changes only through POST /api/v1/stores/{id}:rotate-master-key")
 	}
 
@@ -319,19 +345,27 @@ func (k *Keys) checkMaterials(tx entity.ControlPlaneTx, w settings.Write, cur ma
 	if len(removed) == 0 {
 		return nil
 	}
-	return k.checkRemoved(w, cur, removed)
+	return k.checkRemoved(tx, w, cur, removed)
 }
 
-// checkRemoved refuses removing the retired files removed unless every master
-// key the store's records name is key_file's or a remaining retired file's.
-// It judges the records, never what a running provider holds, so it answers
-// the same on every node; a file that names nothing can go.
-func (k *Keys) checkRemoved(w settings.Write, cur materialsSetting, removed []string) error {
+// checkRemoved refuses removing the retired files removed unless no master
+// key the store still needs is gone with them: every key a namespace of this
+// store names is key_file's or a remaining retired file's, and no key a
+// deleted or never-created namespace names is a removed file's. The records
+// are judged, never what a running provider holds, so the records' verdict is
+// the same on every node; the key files are read from this node's disk, so a
+// node missing one refuses where another accepts. A file that names nothing
+// can go.
+func (k *Keys) checkRemoved(tx entity.ControlPlaneTx, w settings.Write, cur materialsSetting, removed []string) error {
 	if k == nil || k.Records == nil {
 		return fmt.Errorf("%s: the node has not opened the store's key records: %w", w.Key, keys.ErrMaterialUnavailable)
 	}
+	own := func(ns entity.NamespaceID) (bool, error) {
+		n, found, err := tx.Namespace(ns)
+		return found && n.Store == w.Scope.ID, err
+	}
 	// CheckTx takes no context; the reads are the metadata store's own.
-	named, err := provider.MasterKeysNamed(context.Background(), k.Records, w.Scope.ID)
+	mine, other, err := provider.MasterKeysNamed(context.Background(), k.Records, w.Scope.ID, own)
 	if err != nil {
 		return fmt.Errorf("%s: read the master keys the store's records name: %w: %w", w.Key, keys.ErrMaterialUnavailable, err)
 	}
@@ -344,8 +378,23 @@ func (k *Keys) checkRemoved(w settings.Write, cur materialsSetting, removed []st
 		}
 		held = append(held, id)
 	}
-	for _, id := range named {
-		if !slices.ContainsFunc(held, func(h []byte) bool { return string(h) == string(id) }) {
+	// A removed file that cannot be read names no key a record could need.
+	var gone [][]byte
+	for _, f := range removed {
+		if id, err := keyFileID(f); err == nil {
+			gone = append(gone, id)
+		}
+	}
+	in := func(list [][]byte, id []byte) bool {
+		return slices.ContainsFunc(list, func(x []byte) bool { return bytes.Equal(x, id) })
+	}
+	for _, id := range mine {
+		if !in(held, id) {
+			return w.Refuse(fmt.Sprintf("a key record still names master key %x, so retired files %q stay", id, removed))
+		}
+	}
+	for _, id := range other {
+		if !in(held, id) && in(gone, id) {
 			return w.Refuse(fmt.Sprintf("a key record still names master key %x, so retired files %q stay", id, removed))
 		}
 	}
@@ -370,21 +419,14 @@ func keyFileID(path string) ([]byte, error) {
 	return id[:], nil
 }
 
-// kmipKey is the KMIP name of m's master key, marked so a key service naming
-// none differs from a key file; empty for a key file. The endpoint and the
-// server name are not in it: they say where the key is reached.
-func kmipKey(m materialsSetting) string {
-	if m.KMIP == nil {
-		return ""
-	}
-	return "kmip:" + m.KMIP.Key
-}
-
-// encrypts reports whether list holds a transform of the encrypt stage.
-func encrypts(list []transformSetting) bool {
+// mayEncrypt reports whether list may hold a transform of the encrypt
+// stage: a name whose stage StageOf cannot find, one this binary does not
+// register or whose default build fails, counts as encrypting, so a change
+// adding or removing it is held as the encrypt stage is.
+func mayEncrypt(list []transformSetting) bool {
 	return slices.ContainsFunc(list, func(s transformSetting) bool {
 		st, ok := chain.StageOf(s.Name)
-		return ok && st == transform.StageEncrypt
+		return !ok || st == transform.StageEncrypt
 	})
 }
 

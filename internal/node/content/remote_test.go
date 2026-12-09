@@ -107,7 +107,10 @@ func TestRetiredFileReachesTheProvider(t *testing.T) {
 	}
 	a, b := file("a.key"), file("b.key")
 	ts := transformSettings{Materials: materialsSetting{KeyFile: a}}
-	cfg, _ := ts.providerConfig(pass, nil)
+	cfg, err := ts.providerConfig(pass, nil)
+	if err != nil {
+		t.Fatalf("providerConfig: %v", err)
+	}
 	bucket := memory.New(time.Now, remote.ChecksumNone)
 	p, err := provider.New(t.Context(), cfg, provider.Deps{Records: keystest.NewRecords(), Rand: rand.Reader, Store: [16]byte{1},
 		KeysObjects: func(context.Context, entity.NamespaceID) (provider.ControlStore, error) { return bucket, nil }})
@@ -116,12 +119,16 @@ func TestRetiredFileReachesTheProvider(t *testing.T) {
 	}
 
 	ts.Materials.RetiredFiles = []string{b}
-	cfg, _ = ts.providerConfig(pass, nil)
+	if cfg, err = ts.providerConfig(pass, nil); err != nil {
+		t.Fatalf("providerConfig: %v", err)
+	}
 	if err := p.Reconfigure(t.Context(), cfg); err != nil {
 		t.Errorf("Reconfigure with B retired: %v, want accepted", err)
 	}
 	ts.Materials.RetiredFiles = []string{b, filepath.Join(dir, "missing.key")}
-	cfg, _ = ts.providerConfig(pass, nil)
+	if cfg, err = ts.providerConfig(pass, nil); err != nil {
+		t.Fatalf("providerConfig: %v", err)
+	}
 	if err := p.Reconfigure(t.Context(), cfg); err == nil {
 		t.Error("Reconfigure with a missing retired file: accepted, want refused, the file opened")
 	}

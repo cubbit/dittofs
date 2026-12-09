@@ -10,8 +10,10 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/cubbit/dittofs/internal/node/api/auth"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
+	"github.com/cubbit/dittofs/pkg/settings"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -472,6 +474,11 @@ func patchStore(ctx context.Context, rq request[storeDoc], in storePatch, tx ent
 		}
 	}
 	slices.Sort(gone)
+	if v, ok := puts[storeMaterials]; ok {
+		if err := kmipMoveAllowed(ctx, tx, scope, v); err != nil {
+			return apiv1.Store{}, rq.ID, err
+		}
+	}
 	if err := putSettings(ctx, rq.d, tx, scope, puts); err != nil {
 		return apiv1.Store{}, rq.ID, err
 	}
@@ -525,4 +532,44 @@ func mergeValue(old entity.Setting, patch json.RawMessage) (json.RawMessage, err
 		return nil, &fieldError{detail: "patch: " + err.Error()}
 	}
 	return json.Marshal(merge(o, p))
+}
+
+// kmipLocation is where a store's key service is reached, as
+// remote.materials writes it.
+type kmipLocation struct {
+	KMIP *struct {
+		Endpoint   string `json:"endpoint"`
+		ServerName string `json:"server_name"`
+		ServerCA   string `json:"server_ca"`
+	} `json:"kmip"`
+}
+
+// kmipMoveAllowed refuses, 403 naming remote.materials, a caller without the
+// installation right whose write of the store's remote.materials, next, moves
+// its key service: a changed endpoint, server name or server CA. A first
+// value moves nothing.
+//
+// decision: an operator may write the store's material provider but not move
+// its key service, though moving it is no master-key change: a key service at
+// an address the operator controls, with a CA it names, would wrap, and so
+// learn, every data key created after the move. The settings table's check
+// sees no caller, so the route judges it. Overturned if the settings table
+// gains a per-field write role for a change.
+func kmipMoveAllowed(ctx context.Context, tx entity.ControlPlaneTx, scope entity.SettingScope, next json.RawMessage) error {
+	old, found, err := tx.Setting(scope, storeMaterials)
+	if err != nil || !found {
+		return err
+	}
+	var was, now kmipLocation
+	if json.Unmarshal(old.Value, &was) != nil || json.Unmarshal(next, &now) != nil {
+		return nil // the settings table refuses a value that does not decode
+	}
+	if was.KMIP == nil || now.KMIP == nil || *was.KMIP == *now.KMIP {
+		return nil
+	}
+	if c, _ := auth.CallerFrom(ctx); !holds(c, auth.Installation) {
+		return &componentError{field: storeMaterials, rule: "a key service is moved by an admin only",
+			detail: "only an admin moves a store's key service", err: settings.ErrForbidden}
+	}
+	return nil
 }

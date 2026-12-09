@@ -658,7 +658,9 @@ Both a key file and a key service, or neither, is refused, and so is a key servi
 missing its key name or either certificate path. The node reads no file when it judges
 the setting. Once set, the master key, the key file or the KMIP key's name, changes
 only through the store's `rotate-master-key`; a write that changes it is refused,
-naming that route. The endpoint, server name, certificates and timeout can change. A
+naming that route. The client certificate and timeout can change; the endpoint,
+server name and server CA say where the key service is, and only an admin may change
+them (an operator gets `403 forbidden`). A
 retired file can be added at any time, and removed only once no key record of the
 store names its master key; a path that names no file can always be removed. The
 setting is written through `PATCH /api/v1/stores/{id}` (`dfsctl store update`), never

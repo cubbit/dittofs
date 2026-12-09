@@ -555,28 +555,47 @@ func rewrapKey(row Row) rewrapID { return rewrapID{row.Kind, row.ID, string(row.
 // MasterKeysNamed returns each master key ID a live wrap of the store's key
 // records names, once each, read from records alone, so it answers on a node
 // whose provider for the store is not running. It walks the namespaces
-// Namespaces lists for store, deleted ones among them. A record that does
-// not decode fails it, as it fails every walk (liveWrap).
-func MasterKeysNamed(ctx context.Context, records KeyRecords, store [16]byte) ([][]byte, error) {
+// Namespaces lists for store and splits them by own: the keys of a namespace
+// own reports in own, the rest, deleted or never-created namespaces of any
+// store, in other. A record of an own namespace that does not decode fails
+// it, as it fails every walk (liveWrap); one of another namespace is skipped,
+// since it is no record of this store's to judge.
+//
+// ponytail: one Load per namespace on every call, the cost walk carries too.
+// Index the records by master key ID when a store's namespaces make a
+// retired file's removal slow.
+func MasterKeysNamed(ctx context.Context, records KeyRecords, store [16]byte, own func(entity.NamespaceID) (bool, error)) (mine, other [][]byte, err error) {
 	nss, err := records.Namespaces(ctx, store)
 	if err != nil {
-		return nil, fmt.Errorf("provider: list the namespaces of the configuration: %w", err)
+		return nil, nil, fmt.Errorf("provider: list the namespaces of the configuration: %w", err)
 	}
-	var out [][]byte
+	add := func(list [][]byte, id []byte) [][]byte {
+		if slices.ContainsFunc(list, func(x []byte) bool { return bytes.Equal(x, id) }) {
+			return list
+		}
+		return append(list, bytes.Clone(id))
+	}
 	for _, ns := range nss {
+		ours, err := own(ns)
+		if err != nil {
+			return nil, nil, err
+		}
 		rows, err := records.Load(ctx, ns)
 		if err != nil {
-			return nil, fmt.Errorf("provider: load the key records of namespace %s: %w", ns, err)
+			return nil, nil, fmt.Errorf("provider: load the key records of namespace %s: %w", ns, err)
 		}
 		for _, row := range rows {
 			rec, live, err := liveWrap(ns, row)
-			if err != nil {
-				return nil, err
-			}
-			if live && !slices.ContainsFunc(out, func(id []byte) bool { return bytes.Equal(id, rec.masterKeyID) }) {
-				out = append(out, bytes.Clone(rec.masterKeyID))
+			switch {
+			case err != nil && ours:
+				return nil, nil, err
+			case err != nil || !live:
+			case ours:
+				mine = add(mine, rec.masterKeyID)
+			default:
+				other = add(other, rec.masterKeyID)
 			}
 		}
 	}
-	return out, nil
+	return mine, other, nil
 }

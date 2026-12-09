@@ -2,7 +2,6 @@ package settings
 
 import (
 	"errors"
-	"fmt"
 	"reflect"
 	"slices"
 	"strconv"
@@ -45,9 +44,9 @@ type (
 		Port  uint16 `json:"port"  class:"live"`
 		Extra any    `json:"extra" class:"live"`
 	}
-	decStringer struct {
+	decMapAny struct {
 		valid
-		Extra fmt.Stringer `json:"extra" class:"live"`
+		Extra map[string]any `json:"extra" class:"live"`
 	}
 	// decEmbedTarget is embedded under a json name by decEmbedNamed, as one
 	// key whose value is an object.
@@ -803,23 +802,23 @@ func TestDecodeFieldKinds(t *testing.T) {
 			},
 		})
 
-	checkRefused[decStringer](t, Of("adapters.smb", At(entity.ScopeNode), decStringer{}), ErrInvalid,
+	checkRefused[decAny](t, Of("adapters.smb", At(entity.ScopeNode), decAny{}), ErrInvalid,
 		[]refusalCase{
 			{
 				"adapters.smb.extra",
-				`"a"`,
-				"adapters.smb.extra: the field's type is not supported (fmt.Stringer)",
+				`{"a":1}`,
+				"adapters.smb.extra: the field's type is not supported (interface {})",
 			},
 		})
 
-	anySec := Of("adapters.smb", At(entity.ScopeNode), decAny{})
-	anyGot, err := decodeRow[decAny](anySec, nodeScope, "adapters.smb.extra", `{"a":1,"b":["x",true]}`)
-	anyWant := map[string]any{"a": float64(1), "b": []any{"x", true}}
-	if err != nil || !reflect.DeepEqual(anyGot.Extra, anyWant) {
-		t.Errorf("extra decoded as any: got %#v, %v, want %#v", anyGot.Extra, err, anyWant)
+	mapSec := Of("adapters.smb", At(entity.ScopeNode), decMapAny{})
+	mapGot, err := decodeRow[decMapAny](mapSec, nodeScope, "adapters.smb.extra", `{"a":1,"b":["x",true],"c":null}`)
+	mapWant := map[string]any{"a": float64(1), "b": []any{"x", true}, "c": nil}
+	if err != nil || !reflect.DeepEqual(mapGot.Extra, mapWant) {
+		t.Errorf("extra decoded as map[string]any: got %#v, %v, want %#v", mapGot.Extra, err, mapWant)
 	}
 
-	checkRefused[decAny](t, anySec, ErrInvalid, []refusalCase{
+	checkRefused[decMapAny](t, mapSec, ErrInvalid, []refusalCase{
 		{"adapters.smb.extra", `{"a":1,"a":2}`, `adapters.smb.extra: "a" appears twice, got duplicate name "a"`},
 	})
 }

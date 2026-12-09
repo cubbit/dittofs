@@ -834,7 +834,7 @@ describes it. The record holds:
 | Field | Meaning |
 | --- | --- |
 | `transforms` | the transforms, each a registered name and its settings, at most one per stage and listed in stage order ([§2.3](#2.3%20The%20chain%20order%20is%20fixed)) |
-| `materials` | the material provider and how to reach it; a reference to secret material, never the material itself ([RFC 13](rfc-13-configuration.md)). Required on every store configuration, since every namespace has an export key wrapped under a master key; where the master key must live is the key table's ([Appendix B.2](#B.2%20Keys)) |
+| `materials` | the material provider and how to reach it; a reference to secret material, never the material itself ([RFC 13](rfc-13-configuration.md)). Required on every store configuration, since every namespace has an export key wrapped under a master key; where the master key must live is the key table's ([Appendix B.2](#B.2%20Keys)). Its master key changes only by rotation ([B.3](#B.3%20Rotation)); where a key service is reached may change in place, by an administrator alone, since a key service at another address wraps, and so learns, every data key created after the change |
 | `require` | transforms every body must carry ([§2.5](#2.5%20Reading%20needs%20no%20configuration%2C%20only%20material)); optional. Every name it holds **MUST** be one of `transforms`, since a body carries only the transforms its chain applied ([§5.4](#5.4%20Changing%20an%20algorithm%20is%20adding%20a%20transform) on replacing one) |
 
 A change to the record governs the next write only ([§5.1](#5.1%20Configuration%20governs%20the%20next%20write)), with one exception.
