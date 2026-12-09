@@ -672,7 +672,7 @@ whole registry when it loads, so a mistake fails fast with exit 3. The fields:
 | `format` | How results come back: `exit`, `go-json`, `junit`, `tap`, `subunit`, `trx` or `nfstest` |
 | `tier` | `pr`, `merge`, `nightly` or `manual` (default `merge`) |
 | `blocking` | Whether a failure blocks, overall or per tier (default true) |
-| `needs` | What the machine must give: `linux`, `macos`, `windows`, `root`, `docker`, `podman`, `rpcbind`, `knfsd`, `nfs-client`, `smb-client`, `smbclient`, `nfs4-acl-tools`, `kerberos`, `dm-flakey`, `fio`, `gss-client`, `tcpdump`, `tshark`, `host:dedicated`, `disk:N`, `port:N`, `service:NAME` |
+| `needs` | What the machine must give: `linux`, `macos`, `windows`, `root`, `docker`, `podman`, `rpcbind`, `knfsd`, `nfs-client`, `smb-client`, `smbclient`, `nfs4-acl-tools`, `kerberos`, `dm-flakey`, `fio`, `gss-client`, `tcpdump`, `tshark`, `tlshd`, `host:dedicated`, `disk:N`, `port:N`, `service:NAME` |
 | `needs_by_test` | Extra needs for the tests a glob matches, which then get a cell of their own |
 | `fixture` | What dt starts: `server` (dfs or knfsd), `profile`, `nfs`, `smb`, `shares`, `users`, `kerberos`, `clients`, `reset: each` and more |
 | `image`, `volumes`, `templates` | A container image to run the command in, its mounts, and config templates rendered into `{out}/config` |
@@ -728,8 +728,9 @@ test/harness/bin/dt run integration --ad-dc       # against a domain controller,
 The stores are Badger, and FoundationDB for a cluster: add no new Postgres test. The suite runs
 with `-p 1`, one package at a time.
 
-**E2E.** It needs Linux, root, the kernel NFS and SMB clients, `nfs4-acl-tools`, `tcpdump`, `tshark`
-and Localstack. On a Mac, `dt run e2e` goes to dtc once Localstack is up.
+**E2E.** It needs Linux, root, the kernel NFS and SMB clients, `nfs4-acl-tools`, `tcpdump`, `tshark`,
+`tlshd` and Localstack. dtc has all of them but `tlshd` (below), so on a Mac `dt run e2e` skips the
+plain cell and the options that inherit its needs.
 
 ```bash
 test/harness/bin/dt services up localstack
@@ -749,9 +750,12 @@ out its grace, at least the 90 s lease, so the plain cell skips them and its `re
 The tests whose names hold `Kerberos` mount over `sec=krb5`, `krb5i` and `krb5p`, NFSv3 and NFSv4.1,
 against a KDC in a container the framework starts, and copy each keytab out of it rather than
 bind-mounting one in, so they run in dtc too. The framework starts `rpc.gssd` itself where systemd
-does not run it, as in dtc. The `xprtsec=tls` mounts are not in the suite yet: Docker Desktop's
-kernel, which dtc runs on a Mac, has no kernel TLS (the `e2e` cell's `decision:` in
-`test/suites.yaml`).
+does not run it, as in dtc.
+
+The tests whose names hold `TLS` mount over `xprtsec=tls` with certificates they make, and start
+`tlshd` themselves, with a trust store of their own, so `tlshd` must be installed and not running,
+and the kernel must have kernel TLS (`modprobe tls`). Docker Desktop's kernel, which dtc runs on a
+Mac, has none, so tlshd could not finish a handshake there, and dtc does not install it.
 
 The plain `e2e` cell runs after a merge and blocks there. Its `kerberos` and `cross-protocol`
 options run on pull requests that touch their files, without blocking. The suite sets
