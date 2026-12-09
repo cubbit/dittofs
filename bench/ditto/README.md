@@ -201,7 +201,7 @@ to it. `night.sh` itself is unchanged. On each target, every step in its own box
 | `smallops` | `nfsops` (`nfsops/`), the scripted NFS client, never a kernel mount, whose attribute cache would answer most calls itself: GETATTR of the share's root and LOOKUP of one file in it for 20 s, 32 calls in flight on each connection, on one connection and on 8 | 4 |
 | `latency` | `nfsops`'s 4 KiB WRITE probe, one at a time on its own connection, for 20 s while a second connection keeps 32 WRITEs in flight, half the request budget a client reaches: RFC 20 §6.3 caps a connection at 64 requests in flight, the most one client's connection can hold (a `decision:` in `nfs_night.sh`); the probes' 99th percentile | 1 |
 | `throughput` | fio, 1 MiB sequential read and write, direct, 4 threads for 20 s over files of 1 GiB laid out once, on an NFSv3 and an NFSv4.1 mount with `nconnect` 1 and 4, one mount at a time, since the client shares one set of connections among a server's mounts | 8 |
-| `untar` | a tar of 40,000 files of 512 B to 8 KiB, 100 to a directory, made once beside the runs, extracted onto the NFSv4.1 mount with one connection and timed until a sync of the mount returns | 1 |
+| `untar` | a tar of 10,000 files of 512 B to 8 KiB, 100 to a directory, made once beside the runs, extracted onto the NFSv4.1 mount with one connection and timed until a sync of the mount returns | 1 |
 
 `nfsops` calls as AUTH_SYS root from a reserved port, which both exports admit, and fails on any
 reply other than `NFS3_OK`. `score.py` scores the run as one comparison, `nfs-night`, in four

@@ -373,8 +373,9 @@ so that subtasks and tests can cite them. A section cited with no RFC named is R
 - **D4. The nightly NFS benchmark is a nightly cell of its own on the dedicated host, against
   knfsd, scored apart** (pending Q2). `nfs_night.sh` serves one share from DittoFS and one from
   knfsd on the dedicated host, in an order swapped from one date to the next as `night.sh` swaps
-  DittoFS and Samba, and runs RFC 20 §6.10's points over NFSv3 and NFSv4.1, plus the untar of 40,000
-  small files of RFC 21's "In plain words"; `score.py` scores NFS's points as an area of their own
+  DittoFS and Samba, and runs RFC 20 §6.10's points over NFSv3 and NFSv4.1, plus an untar of 10,000
+  of the small files of RFC 21's "In plain words" (a quarter of its 40,000, so the cell fits its
+  timeout on the dedicated host); `score.py` scores NFS's points as an area of their own
   against knfsd, outside SMB's night figure, so the 7-day medians of the existing figure stay
   comparable. It is `test/suites.yaml`'s `nfs-night`, registered after `perf-night` as
   `journal-bench-data` is, `tier: nightly`, `blocking: false`, `needs: [linux, root, host:dedicated,
@@ -924,7 +925,7 @@ in a subtask (§9, gap 8).
   `nfsops/main.go`, a program driving E3's scripted client at fixed depths for `GETATTR` and `LOOKUP`
   on one connection and across the node; `fio` 1 MiB sequential read and write on NFSv3 and NFSv4.1
   mounts with `nconnect` 1 and 4; the 4 KiB write p99 with a second client at half the request
-  budget; the untar of 40,000 files; each run's length set so the cell fits its timeout. `score.py`
+  budget; the untar of 10,000 files; each run's length set so the cell fits its timeout. `score.py`
   scoring them as an NFS area against knfsd, apart from SMB's figure, which means making its
   hard-coded `TARGETS`, `AREAS`, `STEP_AREAS` and headline geomean per protocol, and `bench/ditto/score_test.py`, the script's first tests, a `unittest` module over
   fixture nights that `lint-repo` runs. `test/e2e/stress_nfs_test.go` (D5): `TestStressNFS…` under

@@ -995,7 +995,7 @@ suites:
   # RFC 20 §6.10's end-to-end benchmark over NFS on the dedicated host: DittoFS's NFS adapter
   # against the kernel's NFS server, GETATTR and LOOKUP a second through the scripted client,
   # fio's 1 MiB sequential throughput on NFSv3 and NFSv4.1 with nconnect 1 and 4, a 4 KiB write's
-  # p99 under load, and an untar of 40,000 files (bench/ditto/nfs_night.sh). score.py scores it
+  # p99 under load, and an untar of 10,000 files (bench/ditto/nfs_night.sh). score.py scores it
   # as a comparison of its own, nfs-night, against its own 7-day medians, apart from perf-night's
   # figure, whose medians it never moves. dt keeps its exit status, summary.json and slack.txt.
   # decision: tracked, never gated (RFC 29 §4.10): a point below its median is a flag in the
