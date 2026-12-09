@@ -991,8 +991,12 @@ placement; `Forget` suppresses, abandons and returns an error instead of
 acknowledging an unconfirmed forget. The pending re-append handoff survives
 the original segment's retirement and is dropped only with the copy's
 segment, so a caller delayed between append and registration still finds it.
-The runtime forget mark, the older failed-attempt suppressions, the
-collection and the ledger now commit with the liveness update under one gate;
-a refused completion restores all of them before a re-append can observe the
+The handoff pins the copy's segment until the caller consumes it, and the
+caller consumes it and registers the copy under one registry-lock hold, so
+no sweep can take a just-registered original in between. The runtime forget
+mark, the older failed-attempt suppressions, the collection and the ledger
+now commit with the liveness update under one gate; a refused completion
+restores all of them before a re-append can observe the mark. The held-copy
+forget check takes the gate's read side, so it cannot act on a provisional
 mark. A successful forget clears the suppression of every older failed
 attempt of its tag.

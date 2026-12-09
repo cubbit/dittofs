@@ -724,10 +724,13 @@ func (d *Durability) reappendHeld(st *stream, c ownedCopy) (segment.Location, er
 		d.beforeReappendAppend(c.Share)
 	}
 	// A durable forget covers the record: no copy is made. The early answer
-	// avoids a read for a record the forget already owns; the gate is taken
-	// again below for the append, which is the step that must be ordered
-	// against the forget's snapshot.
-	if d.forgotten(segment.Written{Tag: c.Share, Seq: c.Seq}) {
+	// avoids a read for a record the forget already owns. It takes the read
+	// side so a commit still in progress is waited out: its mark may yet be
+	// rolled back, and acting on it would let the held copy go for nothing.
+	d.forgetGate.RLock()
+	forgotten := d.forgotten(segment.Written{Tag: c.Share, Seq: c.Seq})
+	d.forgetGate.RUnlock()
+	if forgotten {
 		return segment.Location{}, errTagForgotten
 	}
 	cp, ok := d.copyOf(c.Seq)

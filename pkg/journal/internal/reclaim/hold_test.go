@@ -1375,6 +1375,9 @@ func TestPendingReappendSurvivesTheOriginalSegment(t *testing.T) {
 	if got := tr.recs[rec.File][cp]; got != 1 {
 		t.Fatalf("the original segment's retirement lost the handoff: %d copies registered, want 1", got)
 	}
+	if _, ok := tr.recByLoc[oldLoc]; ok {
+		t.Fatal("the registration landed at the retired original before moving, want the handoff consumed atomically")
+	}
 }
 
 func TestPendingReappendDropsWithTheCopySegment(t *testing.T) {
@@ -1384,6 +1387,11 @@ func TestPendingReappendDropsWithTheCopySegment(t *testing.T) {
 	oldLoc := segment.Location{Segment: oldSeg, Off: 100, Len: 20}
 	newLoc := segment.Location{Segment: newSeg, Off: 200, Len: 20}
 	tr.RegisterReappend(oldLoc, newLoc)
+	if !tr.Held(newSeg) {
+		t.Fatal("the copy's segment is not held while its registration waits, want the handoff pin")
+	}
+	// A direct retirement stands in for a path that bypasses the worker's
+	// Held check. The handoff goes with the copy it named.
 	tr.SegmentRetired(newSeg, nil)
 	rec := Rec{
 		Kind: format.KindUnmark, File: fid(1), Seg: oldSeg,
@@ -1395,5 +1403,56 @@ func TestPendingReappendDropsWithTheCopySegment(t *testing.T) {
 	cp.Seg, cp.Loc = newSeg, newLoc
 	if got := tr.recs[rec.File][cp]; got != 0 {
 		t.Fatalf("the copy segment's retirement left its handoff: %d copies registered, want 0", got)
+	}
+}
+
+func TestPendingReappendHoldsTheCopySegmentUntilItRegisters(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	oldSeg, newSeg := f.takeIn(t), f.takeIn(t)
+	oldLoc := segment.Location{Segment: oldSeg, Off: 100, Len: 20}
+	newLoc := segment.Location{Segment: newSeg, Off: 200, Len: 20}
+	tr.RegisterReappend(oldLoc, newLoc)
+	if !tr.Held(newSeg) {
+		t.Fatal("the re-appended copy's segment is not held while its registration waits")
+	}
+	rec := Rec{
+		Kind: format.KindUnmark, File: fid(1), Seg: oldSeg,
+		Ext: core.Extent{Off: 0, Len: 4096}, Pair: index.Numbers{Version: ver(1), Seq: 1},
+		Seq: 1, Tag: 1, Loc: oldLoc,
+	}
+	tr.Register(rec)
+	cp := rec
+	cp.Seg, cp.Loc = newSeg, newLoc
+	tr.Unregister(cp)
+	if tr.Held(newSeg) {
+		t.Fatal("the copy's segment is still held after its registration left, want the handoff pin released")
+	}
+}
+
+func TestPendingReappendRegistersAtomicallyWithTheOriginal(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	oldSeg, newSeg := f.takeIn(t), f.takeIn(t)
+	oldLoc := segment.Location{Segment: oldSeg, Off: 100, Len: 20}
+	newLoc := segment.Location{Segment: newSeg, Off: 200, Len: 20}
+	tr.RegisterReappend(oldLoc, newLoc)
+	rec := Rec{
+		Kind: format.KindUnmark, File: fid(1), Seg: oldSeg,
+		Ext: core.Extent{Off: 0, Len: 4096}, Pair: index.Numbers{Version: ver(1), Seq: 1},
+		Seq: 1, Tag: 1, Loc: oldLoc,
+	}
+	tr.Register(rec)
+	tr.SegmentRetired(oldSeg, nil)
+	cp := rec
+	cp.Seg, cp.Loc = newSeg, newLoc
+	if got := tr.recs[rec.File][cp]; got != 1 {
+		t.Fatalf("the original's retirement took the re-appended registration: %d copies, want 1", got)
+	}
+	if _, ok := tr.recByLoc[oldLoc]; ok {
+		t.Fatal("the original was registered at its retired place, want the handoff consumed atomically")
+	}
+	if !tr.Held(newSeg) {
+		t.Fatal("the re-appended copy's segment is not held after the original retired")
 	}
 }

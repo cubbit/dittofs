@@ -198,9 +198,12 @@ class's two-segment rule make the durable copy weightless while the failed
 one survives. A confirmed forget source is the exception, because it is
 already durable and can stay beside its unconfirmed copy. A re-append that
 reaches the tracker before the append's caller registers the original leaves
-its new place in a pending map, and the registration picks it up, so the copy
-is never lost to that race; a pending entry whose original never registers
-is dropped when either segment retires.
+its new place in a pending map and pins the copy's segment, so the copy can
+neither retire nor be lost to that race. The caller consumes the handoff and
+registers the copy in the same registry-lock hold, never registering the
+failed original first; a chained re-append is moved under the same hold. The
+pin is released once the copy's registration lands. A pending entry whose
+original never registers is dropped when the copy's segment retires.
 
 Repack carries the pending state atomically: `CarryForget(src, cp)` clones the
 source's snapshot and pending flag and registers the copy under one registry
