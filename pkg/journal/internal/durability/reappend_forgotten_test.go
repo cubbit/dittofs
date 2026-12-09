@@ -369,3 +369,40 @@ func TestAReappendedForgetRegistersItsNewHome(t *testing.T) {
 		t.Fatalf("WaitDurableAt followed the record to %+v, want the re-appended home %+v", at, newLoc)
 	}
 }
+
+func TestNoteForgottenClearsOlderFailedAttempts(t *testing.T) {
+	d := &Durability{}
+	const tag = core.ShareTag(7)
+	d.FailForget(tag, 9)
+	d.FailForget(tag, 10)
+	d.NoteForgotten(tag, 11)
+	d.forgetGate.RLock()
+	older := d.forgetSuppressed(tag, 9) || d.forgetSuppressed(tag, 10)
+	d.forgetGate.RUnlock()
+	if older {
+		t.Fatal("a successful forget left an older failed attempt suppressed")
+	}
+	// A failure newer than the success is not this success's to clear.
+	d.FailForget(tag, 12)
+	d.forgetGate.RLock()
+	newer := d.forgetSuppressed(tag, 12)
+	d.forgetGate.RUnlock()
+	if !newer {
+		t.Fatal("the newer failed attempt is not suppressed")
+	}
+}
+
+func TestUnnoteForgottenWithdrawsOnlyItsOwnMark(t *testing.T) {
+	d := &Durability{}
+	const tag = core.ShareTag(7)
+	d.NoteForgotten(tag, 11)
+	d.UnnoteForgotten(tag, 11)
+	if _, ok := d.forgets.Load(tag); ok {
+		t.Fatal("UnnoteForgotten left the unconfirmed forget's runtime mark")
+	}
+	d.forgets.Store(tag, core.Seq(12))
+	d.UnnoteForgotten(tag, 11)
+	if got, ok := d.forgets.Load(tag); !ok || got != core.Seq(12) {
+		t.Fatalf("UnnoteForgotten of an older sequence changed the mark to %v (present %v), want 12", got, ok)
+	}
+}

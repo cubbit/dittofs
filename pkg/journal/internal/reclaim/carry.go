@@ -639,11 +639,12 @@ func (t *Tracker) moveForgetReappendLocked(src, cp Rec) (crossed []core.SegmentI
 	for s := range srcSnap {
 		segs = append(segs, s)
 	}
-	t.forgetTaken(src)
 	delta, taken := t.take(src)
-	if taken {
-		rel = append(rel, spentRec{rec: src, delta: delta})
+	if !taken {
+		return nil, nil, false, false
 	}
+	t.forgetTaken(src)
+	rel = append(rel, spentRec{rec: src, delta: delta})
 	crossed, movedRel, retest := t.registerForgetLocked(cp, segs, pending, false)
 	rel = append(rel, movedRel...)
 	return crossed, rel, retest, true

@@ -281,6 +281,7 @@ func (c *Core) Forget(ctx context.Context, tag core.ShareTag) error {
 		// one it followed. Do not acknowledge a forget whose durable copy
 		// liveness cannot name: suppress the failed record and leave the
 		// tag for the caller's retry.
+		c.dur.UnnoteForgotten(tag, seq)
 		c.dur.FailForget(tag, seq)
 		c.liveness.AbandonForget(forgetRec)
 		gateArmed = false

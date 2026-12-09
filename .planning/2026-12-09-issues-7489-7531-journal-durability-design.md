@@ -226,9 +226,14 @@ while `Forget` is still waiting for it, and `WaitDurable` treats a lost record
 as pending while the journal takes writes, so the forget would hang.
 
 - `FailForget` activates the suppression, clears the tag's collection and
-  ledger, and leaves the failed sequence suppressed.
+  ledger, and leaves the failed sequence suppressed. If `CompleteForget`
+  cannot confirm the durable placement, `UnnoteForgotten` first withdraws the
+  runtime forget mark so windows keep treating the tag's content as live for
+  the caller's retry.
 - `NoteForgotten` clears the suppression on success: the record is durable,
-  and a later re-append is legitimate.
+  and a later re-append is legitimate. It also clears every older failed
+  attempt of the tag, because a durable forget at a higher sequence covers
+  them and their re-appends can no longer change recovery.
 - `CancelForget` discards collection and the ledger and leaves the suppression
   alone. An append that failed may still have left bytes, and only a
   successful `NoteForgotten` clears the mark.

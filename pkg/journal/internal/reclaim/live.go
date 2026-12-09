@@ -590,13 +590,13 @@ func (t *Tracker) RegisterReappend(oldLoc, newLoc segment.Location) {
 		// for the re-appended record. Move the live registration rather
 		// than leave two placements whose class weight can let the durable
 		// copy retire while the failed one survives.
-		marks := maps.Clone(t.marks[src])
-		t.markTaken(src)
 		delta, taken := t.take(src)
 		if !taken {
 			t.rm.Unlock()
 			return
 		}
+		marks := maps.Clone(t.marks[src])
+		t.markTaken(src)
 		rel = append(rel, spentRec{rec: src, delta: delta})
 		crossed = t.addLocked(cp)
 		if len(marks) > 0 {

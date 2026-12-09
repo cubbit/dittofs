@@ -481,6 +481,17 @@ func (d *Durability) FailForget(tag core.ShareTag, seq core.Seq) {
 	d.takeReappendLedger(tag)
 }
 
+// UnnoteForgotten withdraws the runtime forget mark NoteForgotten set for
+// tag and seq, when the caller could not confirm the durable placement and
+// must leave the tag for a retry. A newer mark is left alone.
+func (d *Durability) UnnoteForgotten(tag core.ShareTag, seq core.Seq) {
+	d.forgetGate.Lock()
+	if cur, ok := d.forgets.Load(tag); ok && cur == seq {
+		d.forgets.Delete(tag)
+	}
+	d.forgetGate.Unlock()
+}
+
 // NoteForgotten records that the forget of tag, whose record carries seq, is
 // durable, stops collection, and returns the segments of the content
 // re-appends collected below seq. A window's re-append never copies a content
@@ -495,7 +506,14 @@ func (d *Durability) NoteForgotten(tag core.ShareTag, seq core.Seq) []core.Segme
 	d.forgetGate.Lock()
 	d.forgets.Store(tag, seq)
 	delete(d.collect, tag)
-	delete(d.suppressedForgets, forgetID{tag: tag, seq: seq})
+	// A durable forget at seq covers every older failed forget of the
+	// tag: re-appending one of those records can no longer change what
+	// recovery decides, so its suppression is no longer needed.
+	for id := range d.suppressedForgets {
+		if id.tag == tag && id.seq <= seq {
+			delete(d.suppressedForgets, id)
+		}
+	}
 	entries := d.takeReappendLedger(tag)
 	d.forgetGate.Unlock()
 
