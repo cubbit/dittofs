@@ -99,6 +99,7 @@ To see what CI will run for your branch, `test/harness/bin/dt plan --tier pr --b
 | `vfs-bench` | RFC 17 §8's per-operation benchmarks of the filesystem service, each beside the store's or the engine's own call, and its recall benchmark, over the service as the node composes it, with admission's cached and uncached benchmark over its own fixture in the two options; `vfs-bench/smoke` runs each once per change, non-blocking, and `vfs-bench/nightly` on the dedicated host | manual | any machine, with `DITTOFS_BENCH_DIR` on the device under test |
 | `reconcile-bench` | the reconcile pass at 10⁴ shares, cold and under share churn, against RFC 23 §8's 5 s | manual | any machine, with `DITTOFS_BENCH_DIR` |
 | `version-limit-probe-bench` | the engine's version-limit probe alone | manual | any machine |
+| `nfs-adapter-bench` | the NFS adapter alone: each NFSv3 procedure and NFSv4.1 COMPOUND over loopback against a null filesystem service, serial with p50 and p99 and parallel | manual | any machine |
 | `compress-bench` | the compressors' encode and decode throughput, compared with benchstat over ten counts, and their ratio and largest body against `Attempt.MaxEncodedLen`, RFC 5 §8.3 | manual | any machine, with `DITTOFS_CORPUS_DIR` for the corpus |
 | `settings-gen-bench` | the commit rate of eight concurrent secret writers with the settings generation's raise and without it, RFC 13 plan §4.3's trigger | manual | any machine, with `DITTOFS_BENCH_DIR` |
 | `settings-scan-bench` | the reconcile's walk and diff at 10⁴ shares' settings, sparse and dense, against RFC 13 plan §4.3's 100 ms | manual | any machine, with `DITTOFS_BENCH_DIR` |
@@ -947,8 +948,23 @@ Performance is tracked, not gated: hosted runners are too noisy for a threshold.
   Its `calibration` option runs the nights of the calibration week its noise band is built from,
   nightly in the cell's place for that week and manual after it; `bench/ditto/README.md` says how.
 - **Go benchmarks:** `go test -bench=. -benchmem -run=^$ ./pkg/engine/`, the `manual`
-  suites `engine-bench`, `vfs-bench`, `reconcile-bench` and `version-limit-probe-bench`, and the
-  `manual` option `carver-bench/corpus`.
+  suites `engine-bench`, `vfs-bench`, `reconcile-bench`, `version-limit-probe-bench` and
+  `nfs-adapter-bench`, and the `manual` option `carver-bench/corpus`.
+- **The NFS adapter alone:** `nfs-adapter-bench` sends real requests over loopback, each NFSv3
+  procedure and NFSv4.1 COMPOUND a client sends most, READ and WRITE at 4 KiB, 64 KiB and 1 MiB,
+  through RPC framing, XDR, dispatch, the handler and the reply, against a null filesystem
+  service whose READ answers in full. So its figures are the adapter's own cost, with no store
+  or engine under it. Run it as `test/harness/bin/dt run nfs-adapter-bench`, or one case as
+  `go test -run '^$' -bench '^BenchmarkAdapter$/nfs3-read-64KiB' -cpu 1,8 ./internal/adapter/nfs/`.
+  Each case has two modes. `serial` is one connection with one request outstanding: its ns/op
+  is the response time, timed on the client from send to the reply's arrival, and `p50-ns` and
+  `p99-ns` are that time's percentiles. `parallel` puts each goroutine on a connection of its own
+  (its own session for NFSv4.1): its ns/op is wall time over requests, the inverse of the
+  throughput, so it falls as `-cpu` rises while the adapter scales. Parallel ns/op at `-cpu 1`
+  near serial ns/op is expected; at `-cpu 8` it should fall well below it, and a case where it
+  does not is one whose requests serialize somewhere in the adapter. Every reply is checked,
+  so a case that stops answering OK fails the run instead of timing an error, and the unit test
+  `TestEachAdapterCaseAnswersOK` checks every case once per change.
 
 Writing a benchmark: measure only the operation. Do setup before `b.ResetTimer()`, call
 `b.ReportAllocs()` on hot paths, and compare with `benchstat` over `-count=10` runs on the same
