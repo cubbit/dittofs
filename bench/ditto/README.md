@@ -411,9 +411,11 @@ A run that never takes the lock exits 75.
 Until RFC 22's negotiation and data path land, the cell runs `nfs` alone, not SMB: the SMB
 comparison would measure Samba alone beside the known refusal, which
 is host time for no DittoFS figure. Its nights say "the SMB comparison off" in the title, and
-`known.yaml` stays empty, since no such night exits 3. Add `nfs-v41`, then the competitor keys to `COMPARISONS` (with `ROTATE: "1"`), only
-after their smoke runs have passed on that host; `nfs-v41` also needs a `CALIBRATION=yes`
-week before it can flag. Once DittoFS's SMB start mounts, add `smb` too; the limit and
+`known.yaml` stays empty, since no such night exits 3. The cell keeps the 6 h limit sized
+for this comparison. `nfs-v41` and the competitor rotation (with `ROTATE: "1"`) are added
+only in a later change, after their smoke runs and a measured night show what they take
+beside the host's other cells; `nfs-v41` also needs a `CALIBRATION=yes` week before it can
+flag. Once DittoFS's SMB start mounts, add `smb` too; the limit and
 `STOP_AFTER` are already sized for it.
 
 `setup.sh remove` takes it all away again, apart from the packages, unless a run holds the lock.

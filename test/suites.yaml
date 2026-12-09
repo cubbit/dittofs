@@ -948,18 +948,18 @@ suites:
       DT_OUT: "{out}"
       SLACK_DIR: /etc/dittofs-perf
       SCENARIO_HOST: ditto
-      STOP_AFTER: "35700"
+      STOP_AFTER: "21300"
       # Add `nfs-v41` and then ganesha/juicefs/rclone/s3fs (with ROTATE: "1") only
       # after `setup.sh competitors` and a smoke run on this host (bench/ditto/README.md).
       COMPARISONS: "nfs"
     tier: nightly
     needs: [linux, root, host:dedicated]
-    # The banded NFSv3 comparison alone: about the 3–5 h the recent nights took. `nfs-v41`
-    # (compact) and the competitor rotation are added after their smoke runs; a night with
-    # one competitor is expected to run 6–8 h, so the 10 h limit holds that estimate.
-    # STOP_AFTER cuts the night to end five minutes before the limit, so it still cleans up
-    # and posts. The first nights on the host verify the estimate.
-    timeout: { test: 10h }
+    # The banded NFSv3 comparison alone, inside the limit it has used since the SMB
+    # comparison went off (about the 3–5 h the recent nights took). `nfs-v41` and the
+    # competitor rotation are added only in a later change, with a measured night and a
+    # limit sized beside the host's other nightly cells. STOP_AFTER cuts the night to end
+    # five minutes before the limit, so it still cleans up and posts.
+    timeout: { test: 6h }
   # journal-bench's bodies at the small sizes (DITTOFS_BENCH_SCALE=small: blocks of 4 to 64 KiB,
   # bursts of a few MiB), ten counts of one iteration, nightly on the dedicated host: dt's
   # go-bench reader puts each night's medians in the run's summary.json (results.tests[].extra
