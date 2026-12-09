@@ -305,21 +305,6 @@ func TestANewOwnersRequestsBeforeItsConfirmAreBad(t *testing.T) {
 	}
 }
 
-// OPEN_CONFIRM, which NFSv4.1 defines and must not serve, is NFS4ERR_NOTSUPP
-// there and in NFSv4.2 with no call, the open left unconfirmed for nothing
-// (RFC 8881 section 15.2).
-func TestOpenConfirmFromNFSv41IsNotSupp(t *testing.T) {
-	rn := adaptertest.NewRunner(t)
-	f := newFile(t, rn, "f", regularFile)
-	c := onSession(t, rn, "c41", 1)
-	ref := opened(t, rn, c, f)
-	for _, minor := range []core.Version{1, 2} {
-		if got := member(t, rn, c, minor, f, codeOpenConfirm, confirmArgsOf(quote(ref.State), 1), adaptertest.Expect{}); !bytes.Equal(got, opHead(codeOpenConfirm, statusNotSupp)) {
-			t.Errorf("minor %d: OPEN_CONFIRM answered %x, want NFS4ERR_NOTSUPP", minor, got)
-		}
-	}
-}
-
 // An NFSv4.0 CLOSE, which names no client, is judged as the client holding
 // the open its stateid names: from a principal other than the opener it is
 // NFS4ERR_BAD_STATEID and advances nothing, so the opener's at the same seqid
@@ -529,8 +514,8 @@ func TestTheOpenOperationsOfAnEndedClientAreBad(t *testing.T) {
 	}
 }
 
-// CLOSE, OPEN_CONFIRM and OPEN_DOWNGRADE each have a row at every minor
-// version, OPEN_CONFIRM refusing from NFSv4.1 in its handler, need the
+// CLOSE and OPEN_DOWNGRADE each have a row at every minor version and
+// OPEN_CONFIRM one at NFSv4.0 alone (retired40); all three need the
 // current filehandle, and are not cacheable, a seqid-bearing request's
 // duplicate being answered from its owner's last reply; CLOSE alone releases
 // state while draining (RFC 21 sections 4.2 and 11.5, RFC 7530 section
@@ -541,17 +526,18 @@ func TestTheCloseConfirmAndDowngradeRowsColumns(t *testing.T) {
 		code uint32
 		name string
 		role core.Role
+		last core.Version
 	}{
-		{codeClose, "CLOSE", core.RoleRelease},
-		{codeOpenConfirm, "OPEN_CONFIRM", core.RoleNone},
-		{codeOpenDowngrade, "OPEN_DOWNGRADE", core.RoleNone},
+		{codeClose, "CLOSE", core.RoleRelease, 2},
+		{codeOpenConfirm, "OPEN_CONFIRM", core.RoleNone, 0},
+		{codeOpenDowngrade, "OPEN_DOWNGRADE", core.RoleNone, 2},
 	} {
 		op := members.Ops[c.code]
 		if op == nil || op.Name != c.name {
 			t.Errorf("code %d's row is %+v, want %s", c.code, op, c.name)
 			continue
 		}
-		if want := (core.Range{First: 0, Last: 2}); op.Versions != want || op.Needs != core.NeedsFH || op.Role != c.role || op.Cacheable {
+		if want := (core.Range{First: 0, Last: c.last}); op.Versions != want || op.Needs != core.NeedsFH || op.Role != c.role || op.Cacheable {
 			t.Errorf("%s serves %+v, needs %#x, role %d, cacheable %v; want %+v, the filehandle, %d, false", c.name, op.Versions, op.Needs, op.Role, op.Cacheable, want, c.role)
 		}
 	}

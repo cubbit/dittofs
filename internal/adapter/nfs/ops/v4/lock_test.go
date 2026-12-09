@@ -975,9 +975,6 @@ func TestReleaseLockOwnerWhileItHoldsALock(t *testing.T) {
 			t.Errorf("%s over NFSv4.0 naming an NFSv4.1 client answered %x, want NFS4ERR_STALE_CLIENTID", op.name, got)
 		}
 	}
-	if got := member(t, rn, c41, 1, nil, codeReleaseLockOwner, releaseArgsOf(c41.Client, "lo"), adaptertest.Expect{}); !bytes.Equal(got, opHead(codeReleaseLockOwner, statusNotSupp)) {
-		t.Errorf("RELEASE_LOCKOWNER over NFSv4.1 answered %x, want NFS4ERR_NOTSUPP", got)
-	}
 }
 
 // A LOCK reclaim is answered as grace stands: from a client that owes none,
@@ -1039,8 +1036,8 @@ func TestDeniedNamesOnlyAnNFSv4Holder(t *testing.T) {
 }
 
 // LOCK, LOCKT and LOCKU have a row at every minor version, needing the
-// current filehandle, and RELEASE_LOCKOWNER one needing none, refusing from
-// NFSv4.1 in its handler; none is cacheable, LOCK's and LOCKU's duplicate
+// current filehandle, and RELEASE_LOCKOWNER one at NFSv4.0 alone
+// (retired40) needing none; none is cacheable, LOCK's and LOCKU's duplicate
 // being answered from the owner's last reply, never from E3's cache beside
 // it; LOCKU alone releases state while draining, LOCK, carrying an open or a
 // lock stateid alone, never a flush (RFC 21 sections 4.2 and 11.5, RFC 7530
@@ -1052,18 +1049,19 @@ func TestTheLockRowsColumns(t *testing.T) {
 		name  string
 		needs core.Needs
 		role  core.Role
+		last  core.Version
 	}{
-		{codeLock, "LOCK", core.NeedsFH, core.RoleNone},
-		{codeLockT, "LOCKT", core.NeedsFH, core.RoleNone},
-		{codeLockU, "LOCKU", core.NeedsFH, core.RoleRelease},
-		{codeReleaseLockOwner, "RELEASE_LOCKOWNER", core.NeedsNothing, core.RoleNone},
+		{codeLock, "LOCK", core.NeedsFH, core.RoleNone, 2},
+		{codeLockT, "LOCKT", core.NeedsFH, core.RoleNone, 2},
+		{codeLockU, "LOCKU", core.NeedsFH, core.RoleRelease, 2},
+		{codeReleaseLockOwner, "RELEASE_LOCKOWNER", core.NeedsNothing, core.RoleNone, 0},
 	} {
 		op := members.Ops[c.code]
 		if op == nil || op.Name != c.name {
 			t.Errorf("code %d's row is %+v, want %s", c.code, op, c.name)
 			continue
 		}
-		if want := (core.Range{First: 0, Last: 2}); op.Versions != want || op.Needs != c.needs || op.Role != c.role || op.Cacheable {
+		if want := (core.Range{First: 0, Last: c.last}); op.Versions != want || op.Needs != c.needs || op.Role != c.role || op.Cacheable {
 			t.Errorf("%s serves %+v, needs %#x, role %d, cacheable %v; want %+v, %#x, %d, false", c.name, op.Versions, op.Needs, op.Role, op.Cacheable, want, c.needs, c.role)
 		}
 	}

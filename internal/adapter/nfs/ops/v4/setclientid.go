@@ -80,10 +80,6 @@ func (h *Handlers) SetClientID(
 	r *core.Request,
 	a setClientIDArgs,
 ) (setClientIDRes, error) {
-	if r.Version != 0 {
-		return setClientIDRes{}, core.ErrNotSupported
-	}
-
 	info := vfs.ClientInfo{
 		Protocol: vfs.ProtocolNFSv4,
 		Name:     bytes.Clone(a.Client.OwnerID),

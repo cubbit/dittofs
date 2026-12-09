@@ -28,11 +28,9 @@ func releaseLockOwnerResolve(r *core.Request, a *releaseLockOwnerArgs) error {
 // a lock, "and no further action will be taken" (RFC 7530 section 16.37.4).
 // It first refuses, as a stale client ID, a client NFSv4.0 did not confirm
 // (confirmed40). From NFSv4.1, whose server "MUST return NFS4ERR_NOTSUPP"
-// for it (RFC 8881 section 8.8), it is that, with no call.
+// for it (RFC 8881 section 8.8), its row refuses it so before the call
+// (retired40).
 func (h *Handlers) releaseLockOwner(ctx context.Context, r *core.Request, a releaseLockOwnerArgs) (void, error) {
-	if r.Version >= from41.First {
-		return void{}, errNotSupp
-	}
 	cl := r.Call.Client
 	if err := h.confirmed40(ctx, r.Call, cl); err != nil {
 		return void{}, err

@@ -472,27 +472,17 @@ func TestSetClientIDKeepsItsOwnName(t *testing.T) {
 	}
 }
 
-// SETCLIENTID is an NFSv4.0 operation: at minor versions 1 and 2 it is
-// NFS4ERR_NOTSUPP, with no proposal held, its row serves every minor version
-// (so neither is OP_ILLEGAL, which nfs.New's test reads), and its row has no
-// role, so a draining node refuses it whole.
+// SETCLIENTID is an NFSv4.0 operation: its row serves minor version 0 alone,
+// later ones answering its version refusal NFS4ERR_NOTSUPP
+// (TestRetiredNFSv40OperationsAreNotSuppFromNFSv41), and has no role, so a
+// draining node refuses it whole.
 func TestSetClientIDMinorVersions(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	e := newExchange(t, rn, 7)
-	a := golden(t, "rfc-nfs4-setclientid-args")
-
-	for _, minor := range []core.Version{1, lastMinor} {
-		got := e.run(t, plain(rn), minor, opSetClientIDNo, a, adaptertest.Expect{})
-		wantStatus(t, got, statusNotSupp)
-	}
-
-	if e.holds() {
-		t.Error("the table holds a proposal, want none")
-	}
 
 	op := e.members.Ops[opSetClientIDNo]
-	if op.Role != core.RoleNone || op.Versions != (core.Range{First: 0, Last: lastMinor}) {
-		t.Errorf("the row's role is %v and versions %v, want none and 0 to %d", op.Role, op.Versions, lastMinor)
+	if op.Role != core.RoleNone || op.Versions != (core.Range{First: 0, Last: 0}) {
+		t.Errorf("the row's role is %v and versions %v, want none and 0 alone", op.Role, op.Versions)
 	}
 }
 

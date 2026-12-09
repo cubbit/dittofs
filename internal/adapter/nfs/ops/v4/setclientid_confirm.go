@@ -32,10 +32,6 @@ func (h *Handlers) SetClientIDConfirm(
 	r *core.Request,
 	a setClientIDConfirmArgs,
 ) (setClientIDConfirmRes, error) {
-	if r.Version != 0 {
-		return setClientIDConfirmRes{}, core.ErrNotSupported
-	}
-
 	cl := vfs.ClientID(a.ClientID)
 
 	p, ok := h.Sessions.Confirm(cl)

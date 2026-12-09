@@ -8,6 +8,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
@@ -198,9 +199,8 @@ func TestRenewOwingAReclaimIsStale(t *testing.T) {
 	wantStatus(t, e.renew(t, plain(rn), id, renewsOnce), statusStaleClient)
 }
 
-// At minor versions 1 and 2 RENEW is NFS4ERR_NOTSUPP and touches nothing; each
-// of the three NFSv4.0 rows serves every minor version, and RENEW alone is served
-// while the node drains.
+// Each of the three NFSv4.0 rows serves minor version 0 alone, and RENEW alone
+// is served while the node drains.
 func TestNFSv40ClientRows(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	e := newNode(t, rn, 7)
@@ -224,18 +224,33 @@ func TestNFSv40ClientRows(t *testing.T) {
 			t.Errorf("%s has role %v, want %v", c.name, row.Role, c.role)
 		}
 
-		if row.Versions != (core.Range{First: 0, Last: lastMinor}) {
-			t.Errorf("%s serves minors %+v, want 0 to %d", c.name, row.Versions, lastMinor)
+		if row.Versions != (core.Range{First: 0, Last: 0}) {
+			t.Errorf("%s serves minors %+v, want 0 alone", c.name, row.Versions)
 		}
 	}
+}
 
-	for _, minor := range []core.Version{1, lastMinor} {
-		r := &core.Request{Call: plain(rn), Version: minor, State: &protocol.State{}}
-		_, err := e.h.Renew(t.Context(), r, renewArgs{ClientID: 1})
-
-		if err != core.ErrNotSupported {
-			t.Errorf("RENEW at minor version %d answered %v, want NOTSUPP", minor, err)
+// Each NFSv4.0 operation NFSv4.1 retired is refused for its version, before
+// it decodes or reaches Resolve, from minor version 1 on, and that refusal is
+// NFS4ERR_NOTSUPP, not NFS4ERR_OP_ILLEGAL (RFC 8881 sections 8.8 and 15.2,
+// RFC 7862 section 13); an operation NFSv4.0 never defined stays OP_ILLEGAL
+// there.
+func TestRetiredNFSv40OperationsAreNotSuppFromNFSv41(t *testing.T) {
+	members := Table(&Handlers{}).Ops[1].Members
+	for _, code := range retired40 {
+		op := members.Ops[code]
+		for _, minor := range []core.Version{1, lastMinor} {
+			if minor <= op.Versions.Last {
+				t.Errorf("%s serves minor %d, want it refused for its version", op.Name, minor)
+			}
+			if s, _, _, _ := members.Errors.Map(core.ErrVersion, op, minor); s != core.Status(wire.NFS4ErrNotSupp) {
+				t.Errorf("%s refused at minor %d answers %d, want NFS4ERR_NOTSUPP", op.Name, minor, s)
+			}
 		}
+	}
+	seq := members.Ops[opSequence]
+	if s, _, _, _ := members.Errors.Map(core.ErrVersion, seq, 0); s != core.Status(wire.NFS4ErrOpIllegal) {
+		t.Errorf("SEQUENCE refused at minor 0 answers %d, want NFS4ERR_OP_ILLEGAL", s)
 	}
 }
 
