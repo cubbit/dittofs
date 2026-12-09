@@ -90,7 +90,12 @@ unauthenticated OTLP/HTTP to whatever the variable names, in clear for an `http`
 URL, and every span carries the journal's identity: point it only at a collector
 you trust, on a network you control. The receivers are published on loopback;
 the raw-table rule for runtimes without a loopback guard is in
-[contributing.md](contributing.md#local-monitoring-stack).
+[contributing.md](contributing.md#local-monitoring-stack). Traces are stored
+with the rest of the stack's data, in `MONITORING_DATA_DIR` or the default
+volume.
+
+For a run whose numbers you compare, leave `DITTOFS_OTLP_ENDPOINT` unset: with
+it set, every journal sync opens and exports a span.
 
 **Where `monitoring.sh` refuses to run** (non-Linux, Docker Desktop, a rootless
 runtime), hand-start the same image instead. Do not run it beside the stack,
@@ -98,11 +103,25 @@ which already publishes Grafana 3000 and OTLP 4318; publish loopback only:
 
 ```sh
 docker run --name otel-lgtm -p 127.0.0.1:3000:3000 -p 127.0.0.1:4318:4318 \
-  grafana/otel-lgtm:0.41.1
+  -e GF_AUTH_ANONYMOUS_ENABLED=false \
+  -v "$(pwd)/prometheus.yaml:/otel-lgtm/prometheus.yaml:ro" \
+  grafana/otel-lgtm:0.41.1@sha256:1b852b77d7bcadb7699bfe7c78a51d059dff85168de674728cf7abf4474645e5
 ```
 
-The stack does not scrape the node's own metrics listener yet, so the
-`dittofs_journal_*` series are not collected by it; see
+On Docker Desktop, `host.docker.internal` reaches the host's loopback, so the
+same mount gives you the node's `dittofs_journal_*` series. Start from the
+image's own Prometheus config (`docker/prometheus.yaml` in
+`grafana/docker-otel-lgtm`, whose `otlp` and `storage` sections its dashboards
+need) and append, for a node with `metrics.listen: 127.0.0.1:9100`:
+
+```yaml
+scrape_configs:
+  - job_name: dittofs
+    static_configs:
+      - targets: ["host.docker.internal:9100"]
+```
+
+The local stack itself does not scrape the node's metrics listener yet; see
 [#7792](https://github.com/cubbit/dittofs/issues/7792).
 
 What to look for, in Grafana's Explore:

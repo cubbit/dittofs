@@ -42,6 +42,10 @@ GRAFANA_PORT="${MONITORING_GRAFANA_PORT:-3000}"
 NODE_EXPORTER_PORT="${MONITORING_NODE_EXPORTER_PORT:-9100}"
 OTLP_HTTP_PORT="${MONITORING_OTLP_HTTP_PORT:-4318}"
 OTLP_GRPC_PORT="${MONITORING_OTLP_GRPC_PORT:-4317}"
+# The ports the container listens on; the host ports above map onto these.
+GRAFANA_CONTAINER_PORT=3000
+OTLP_HTTP_CONTAINER_PORT=4318
+OTLP_GRPC_CONTAINER_PORT=4317
 # Set to keep the stack's time series off the disk under test: the default
 # named volume lives wherever the Docker daemon puts it (often the bench disk).
 DATA_DIR="${MONITORING_DATA_DIR:-}"
@@ -381,16 +385,20 @@ published_port_exposure_warning() {
             warn "netavark publishes loopback ports without a loopback guard: $message"
             ;;
         docker)
-            local dver major minor patch rest
+            local dver major minor patch
             dver="$(runt version --format '{{.Server.Version}}' 2>/dev/null || true)"
             dver="${dver#v}"
-            major="${dver%%.*}"
-            rest="${dver#*.}"
-            minor="${rest%%.*}"
-            patch="${rest#*.}"
-            patch="${patch%%.*}"
-            case "$major$minor$patch" in
-                ''|*[!0-9]*) return 0 ;;   # dev build or unparsable: say nothing
+            dver="${dver%%[!0-9.]*}"   # 20.10.24+dfsg1 and 28.0.0-rc.1 keep their numbers
+            IFS=. read -r major minor patch _ <<<"$dver"
+            minor="${minor:-0}"; patch="${patch:-0}"
+            # decision: a version still unreadable only warns that the guard
+            # cannot be confirmed, and the start goes on: the warning is advice,
+            # and the docs carry the raw-table rule.
+            case "$major" in
+                ''|*[!0-9]*) warn "could not read the Docker version '$dver': $message"; return 0 ;;
+            esac
+            case "$minor$patch" in
+                *[!0-9]*) warn "could not read the Docker version '$dver': $message"; return 0 ;;
             esac
             if [ "$major" -lt 28 ]; then
                 warn "Docker $dver predates the loopback-port guard (28.3.3+): $message"
@@ -417,13 +425,16 @@ cmd_start() {
     OTLP_HTTP_PORT="$((10#$OTLP_HTTP_PORT))"
     OTLP_GRPC_PORT="$((10#$OTLP_GRPC_PORT))"
     # Grafana and both OTLP receivers publish on the same loopback address, so
-    # two of them on one port would leave one silently unreachable.
+    # two of them on one port would leave one silently unreachable. The node
+    # exporter binds the bridge gateway, but an OTLP port on its port still
+    # fails the start, so name that collision too.
     if [ "$OTLP_HTTP_PORT" -eq "$GRAFANA_PORT" ] \
        || [ "$OTLP_GRPC_PORT" -eq "$GRAFANA_PORT" ] \
-       || [ "$OTLP_HTTP_PORT" -eq "$OTLP_GRPC_PORT" ]; then
-        die "MONITORING_GRAFANA_PORT, MONITORING_OTLP_HTTP_PORT and MONITORING_OTLP_GRPC_PORT must differ (got $GRAFANA_PORT, $OTLP_HTTP_PORT, $OTLP_GRPC_PORT); they all publish on 127.0.0.1."
+       || [ "$OTLP_HTTP_PORT" -eq "$OTLP_GRPC_PORT" ] \
+       || [ "$OTLP_HTTP_PORT" -eq "$NODE_EXPORTER_PORT" ] \
+       || [ "$OTLP_GRPC_PORT" -eq "$NODE_EXPORTER_PORT" ]; then
+        die "MONITORING_GRAFANA_PORT, MONITORING_NODE_EXPORTER_PORT, MONITORING_OTLP_HTTP_PORT and MONITORING_OTLP_GRPC_PORT must differ (got $GRAFANA_PORT, $NODE_EXPORTER_PORT, $OTLP_HTTP_PORT, $OTLP_GRPC_PORT); they all bind ports on this host."
     fi
-    published_port_exposure_warning
     case "${DATA_DIR:-}" in
         /*|"") ;;
         *) die "MONITORING_DATA_DIR='$DATA_DIR' must be an absolute path; a relative one makes the runtime fail with 'port busy'." ;;
@@ -445,6 +456,8 @@ cmd_start() {
         password_status
         exit 0
     fi
+
+    published_port_exposure_warning
 
     # The interrupt trap is armed only on the start path: on the already-running
     # no-op above, a Ctrl-C must not tear down a healthy stack.
@@ -516,9 +529,9 @@ cmd_start() {
         --network "$NETWORK" "${selinux_args[@]}" "${net_caps[@]}" "${log_args[@]}" \
         --label "$LABEL" \
         --label "io.dittofs.monitoring.config=$cfg_hash" \
-        -p "127.0.0.1:$GRAFANA_PORT:3000" \
-        -p "127.0.0.1:$OTLP_HTTP_PORT:4318" \
-        -p "127.0.0.1:$OTLP_GRPC_PORT:4317" \
+        -p "127.0.0.1:$GRAFANA_PORT:$GRAFANA_CONTAINER_PORT" \
+        -p "127.0.0.1:$OTLP_HTTP_PORT:$OTLP_HTTP_CONTAINER_PORT" \
+        -p "127.0.0.1:$OTLP_GRPC_PORT:$OTLP_GRPC_CONTAINER_PORT" \
         "${data_mount[@]}" \
         -v "$STATE_R/prometheus.yaml":/otel-lgtm/prometheus.yaml:ro \
         -v "$MONITORING_DIR/grafana/provisioning/dashboards/dittofs.yaml":/otel-lgtm/grafana/conf/provisioning/dashboards/dittofs.yaml:ro \
@@ -702,9 +715,13 @@ wait_for_grafana() {
 
 wait_for_otlp() {
     info "waiting for the OTLP receiver..."
+    local _i code # loop counter; the receiver's answer
     local deadline=$((SECONDS + 60))
     while [ "$SECONDS" -lt "$deadline" ]; do
-        [ "$(hcurl -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' --data '{}' "http://127.0.0.1:$OTLP_HTTP_PORT/v1/traces" 2>/dev/null || true)" = "200" ] && return 0
+        code="$(hcurl -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' --data '{}' "http://127.0.0.1:$OTLP_HTTP_PORT/v1/traces" 2>/dev/null || true)"
+        case "$code" in
+            2??) return 0 ;;
+        esac
         lgtm_running || return 1
         sleep 2
     done
@@ -740,16 +757,16 @@ published_port() {
     echo "$published"
 }
 
-grafana_url_port() { published_port 3000; }
+grafana_url_port() { published_port "$GRAFANA_CONTAINER_PORT"; }
 
 print_otlp_hint() {
     local http_port grpc_port
-    http_port="$(published_port 4318)"
+    http_port="$(published_port "$OTLP_HTTP_CONTAINER_PORT")"
     if [ -z "$http_port" ]; then
-        warn "this stack does not publish OTLP; run 'stop' then 'start' to apply the new config"
+        warn "this stack does not publish OTLP, or its port could not be read; run 'stop' then 'start' to apply the new config"
         return 0
     fi
-    grpc_port="$(published_port 4317)"
+    grpc_port="$(published_port "$OTLP_GRPC_CONTAINER_PORT")"
     info "Traces:        DITTOFS_OTLP_ENDPOINT=http://127.0.0.1:$http_port dfs start   (OTLP/HTTP, localhost only; Tempo, service 'dittofs', in Grafana's Explore)"
     if [ -n "$grpc_port" ]; then
         info "OTLP/gRPC:     127.0.0.1:$grpc_port (localhost only, unauthenticated)"
@@ -827,6 +844,8 @@ cmd_status() {
         out="running: Grafana at http://127.0.0.1:$running_port"
     elif lgtm_running; then
         out="partially running: Grafana is up but the node exporter is not; run 'stop' then 'start'"
+    elif exporter_running; then
+        out="partially running: the node exporter is up but Grafana is not; run 'stop' then 'start'"
     else
         out="not running"
     fi

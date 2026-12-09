@@ -307,7 +307,8 @@ loopback-guard, so the published ports are reachable from off-loopback by
 anything that can route to the host's `127.0.0.1` — other containers on the host
 can reach the Grafana login page this way (verified on netavark 1.4; a physical
 LAN peer additionally needs FORWARD to pass, which a podman-only host usually
-allows). Docker before 28.3.3 behaves the same way (mostly before 28; 28.0.0–28.3.2 can re-expose the ports after a firewalld reload); 28.3.3+ filters it. The Grafana
+allows). Docker before 28.3.3 behaves the same way (earlier 28.x can re-expose
+the ports after a firewalld reload); 28.3.3+ filters it. The Grafana
 login still requires the password, but the OTLP receivers take none at all:
 anything that reaches them can push traces, metrics or logs. The script drops
 `NET_RAW`/`NET_ADMIN` from the lgtm container so `route_localnet` on `dfsmon0`
