@@ -480,6 +480,24 @@ class CompetitorComparisons(unittest.TestCase):
         finally:
             shutil.rmtree(work)
 
+    def test_an_s3_guard_skip_is_a_note_and_does_not_fail_the_gate(self):
+        work = tempfile.mkdtemp()
+        try:
+            night = competitor_night(work, "2026-11-11")
+            b = os.path.join(night, "r1", "juicefs", "bigwrite")
+            for p in COMPACT_BIG:
+                os.remove(os.path.join(b, f"bigwrite-{p}.json"))
+            with open(os.path.join(b, "skipped.tsv"), "w") as f:
+                f.write("bigwrite-30g-t1\tskipped: over 85%\nbigwrite-30g-t4\tskipped: over 85%\n")
+            _, extra = score(night)
+            self.assertEqual(extra["failures"], [], "the S3 two-copy guard is a note, not a failure")
+            self.assertTrue(any("area empty" in n for n in extra["notes"]), extra["notes"])
+            self.assertIsNone(extra["figures"]["juicefs"]["score"])
+            self.assertEqual(night_gate(night), 0,
+                             "a guard-emptied competitor area must not fail the night")
+        finally:
+            shutil.rmtree(work)
+
     def test_a_competitor_failure_leaves_only_its_comparisons_incomplete(self):
         work = tempfile.mkdtemp()
         try:

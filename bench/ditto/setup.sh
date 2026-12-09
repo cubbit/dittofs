@@ -137,7 +137,7 @@ install_pinned() {
         ln -sf "$found" "/usr/local/bin/$name"
         ;;
     *)
-        install -m 0755 "$tmp" "/usr/local/bin/$name"
+        command install -m 0755 "$tmp" "/usr/local/bin/$name"
         ;;
     esac
     rm -f "$tmp"

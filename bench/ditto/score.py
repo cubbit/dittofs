@@ -510,14 +510,14 @@ def band(work, nights, family):
                     if v is not None:
                         spreads.setdefault(f"{cmp_name}:{name}", []).append(v)
                 if score is not None:
-                    per_repeat_scores[cmp_name].append(score)
-        counts = {len(per_repeat_scores[c]) for c in AGGREGATE if c in per_repeat_scores}
+                    per_repeat_scores.setdefault(cmp_name, []).append(score)
+        counts = {len(per_repeat_scores.get(c, ())) for c in AGGREGATE}
         # The aggregate's spread: one value per repeat whose figures all exist on this night.
         if counts and len(counts) == 1 and counts != {0}:
             n = counts.pop()
             for i in range(n):
                 agg = aggregate_of({c: per_repeat_scores[c][i] for c in AGGREGATE
-                                    if c in per_repeat_scores and len(per_repeat_scores[c]) > i}, AGGREGATE)
+                                    if len(per_repeat_scores.get(c, ())) > i}, AGGREGATE)
                 if agg is not None:
                     spreads.setdefault("score", []).append(agg)
     if not spreads:
@@ -630,7 +630,7 @@ def main():
     # values[name][target] = {repeat: value}; the same point name exists in several comparisons
     # (its targets differ), so the name alone says nothing about the comparison, and the
     # attributes are keyed (comparison, name). attrs = (area, unit, higher_is_better)
-    values, meta, rows, skipped_anywhere = {}, {}, [], set()
+    values, meta, rows = {}, {}, []
     # skips[target][name] = the repeats whose disk guard skipped that point on that target.
     skips = {}
     family, ran = AGGREGATE, list(AGGREGATE)
@@ -662,7 +662,6 @@ def main():
                 # with the repeats it hit recorded: classification is per repeat, so a point
                 # skipped on one target in one repeat and the other in another reads as what
                 # each repeat actually saw.
-                skipped_anywhere.update(skipped)
                 for n in skipped:
                     skips.setdefault(target, {}).setdefault(n, set()).add(repeat)
             for name, (area, value, unit, higher) in points.items():

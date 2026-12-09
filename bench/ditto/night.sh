@@ -70,8 +70,9 @@
 #                    bytes over it, so a smaller floor gives a slower host more room to finish
 #   MIN_FREE_GB      free space each target's data needs at its start, GiB (default 80)
 # A step that fails or times out, a night that can't be scored, or one whose summary carries
-# any failure at all or is missing the figure of a comparison it ran, makes the exit status 1,
-# so dt's cell fails; a flag is no failure, Slack gets it. A night whose only failure is
+# any failure at all or is missing the figure of a core comparison it ran (smb, nfs, nfs-v41),
+# makes the exit status 1, so dt's cell fails; a competitor area the two-copy guard emptied is
+# a note, not a missing figure. A flag is no failure, Slack gets it. A night whose only failure is
 # DittoFS's SMB start refused at the mount's ENOTSUP, while RFC 22's negotiation is not landed,
 # exits 3 instead (see finish), the status a known.yaml entry excuses whenever dt's cell runs
 # the SMB comparison before then. A run that never takes the lock exits 75 instead; barring
@@ -522,8 +523,9 @@ start_knfsd() {
     # decision: no_root_squash on purpose, matching the DittoFS side's --squash none, since fio
     # runs as root and both targets must see it as the same identity. Its ceiling is the rest of
     # the line: the export answers loopback alone, from reserved ports, one scratch directory of
-    # the night's own data, and serves NFSv3 only — the version the node's own data path runs
-    # over, since its v4 table carries no data operations. Serving v3 brings two listeners the
+    # the night's own data, and serves NFSv3 only — the banded comparison's history. The
+    # separate `knfsd-v41` target serves NFSv4.1 for the compact comparison, since the node's
+    # v4 table now carries READ, WRITE and COMMIT. Serving v3 brings two listeners the
     # night cannot bind itself and must not refuse to run without: the kernel starts lockd when
     # v2 or v3 is served (fs/nfsd/nfssvc.c), and rpc.mountd — which the MOUNT protocol needs,
     # with no bind option in its nfs-utils — opens its sockets on every interface. Both are
@@ -608,10 +610,11 @@ start() {
     # otherwise it is somebody else's server — a stale claim from an earlier boot included.
     knfsd) owned="$(cat "$WORK/knfsd-owned" 2>/dev/null || true)"; test -n "$owned" && test "$owned" = "$(cat /proc/sys/kernel/random/boot_id)" && ports="" || ports=2049; rpcbind_up || return 1 ;;
     ganesha | ganesha-v41) ports="$PORT_GANESHA $PORT_GANESHA_MNT" ;;
-    juicefs | rclone | s3fs | juicefs-v41 | rclone-v41 | s3fs-v41)
+    juicefs | juicefs-v41)
         # The S3 ports are start_s3's to reclaim from our own killed run; it refuses a foreign
         # holder itself, so they are not pre-refused here.
         ports="2049 $PORT_JFS_METRICS" ;;
+    rclone | s3fs | rclone-v41 | s3fs-v41) ports="2049" ;;
     knfsd-v41) ports="2049" ;;
     esac
     for p in $ports; do
@@ -822,7 +825,14 @@ matrix() {
     # own spec.
     test "${MATRIX_DIRECT:-no}" = yes && direct="--direct=1"
     for rw in $RW_LIST; do
-        for bs in $BS_LIST; do
+        local bs_list="$BS_LIST"
+        if test "${COMPACT:-no}" = yes; then
+            case "$rw" in
+            randread | randwrite) bs_list=4k ;;
+            *) bs_list=1m ;;
+            esac
+        fi
+        for bs in $bs_list; do
             for t in $THREADS_LIST; do
                 case "$rw" in
                 read) name=seq-read ;; randread) name=rand-read ;; write) name=seq-write ;; randwrite) name=rand-write ;;
@@ -1058,6 +1068,11 @@ esac
 : "${COMPARISONS:=nfs smb}"
 read -ra _cmps <<<"$COMPARISONS"
 test "${#_cmps[@]}" -gt 0 || { echo "night.sh: COMPARISONS='$COMPARISONS' names no comparison" >&2; exit 2; }
+_uniq=()
+for _c in "${_cmps[@]}"; do
+    case " ${_uniq[*]} " in *" $_c "*) ;; *) _uniq+=("$_c") ;; esac
+done
+_cmps=("${_uniq[@]}")
 # ROTATE=1 runs one competitor a night from the named ones, both protocol versions, beside the
 # core comparisons: every system gets a night in turn without exceeding one night's room.
 case "${ROTATE:-0}" in
@@ -1218,7 +1233,7 @@ finish() {
     # summary never disagree. The summary's figures are the comparisons the night ran, so a
     # comparison COMPARISONS left out is never a missing figure.
     if test "$rc" -eq 0 && { awk -F'\t' 'NR > 1 && ($4 == "fail" || $4 == "timeout") { f = 1 } END { exit !f }' "$NIGHT/steps.tsv" ||
-        ! python3 -c 'import json, sys; e = json.load(open(sys.argv[1]))["results"]["extra"]; f = e["figures"]; sys.exit(not f or any(x["score"] is None for x in f.values()) or bool(e.get("failures")))' "$NIGHT/summary.json"; }; then
+        ! python3 -c 'import json, sys; e = json.load(open(sys.argv[1]))["results"]["extra"]; f = e["figures"]; core = [f[c]["score"] for c in ("smb", "nfs", "nfs-v41") if c in f]; need = core; sys.exit(not f or any(x is None for x in need) or bool(e.get("failures")))' "$NIGHT/summary.json"; }; then
         rc=1
         # decision: the night exits 3 only when its summary lists at least one failure, every one
         # of them DittoFS's SMB start refused at the mount's ENOTSUP while RFC 22's negotiation
@@ -1317,8 +1332,8 @@ RW_LIST_FULL="${RW_LIST_FULL:-$RW_LIST}"
 FILE_SETS_FULL="${FILE_SETS_FULL:-$FILE_SETS}"
 if test -x "$WORK/build/bin/dfs"; then
     for repeat in $(seq "$REPEATS"); do
-        # Within each comparison the targets take turns going first, and the comparisons swap
-        # their own turn from one date to the next.
+        # Within each comparison the targets take turns going first; the core comparisons keep
+        # `nfs` first so a deadline cut lands on the compact or competitor work.
         read -ra pairs <<<"$COMPARISONS"
         # The core comparisons run first, so their DittoFS result directory is the one every
         # competitor at that version scores against.
@@ -1329,12 +1344,13 @@ if test -x "$WORK/build/bin/dfs"; then
             *) _other+=("$_p") ;;
             esac
         done
-        if test $((DAY % 2)) -eq 1; then
-            _rev=()
-            for ((_i = ${#_core[@]} - 1; _i >= 0; _i--)); do _rev+=("${_core[$_i]}"); done
-            _core=("${_rev[@]}")
-        fi
-        pairs=("${_core[@]}" "${_other[@]}")
+        # `nfs` stays first: a deadline cut must land on the compact or competitor work, not
+        # on the banded v3 figure.
+        _core_sorted=()
+        for _p in nfs smb nfs-v41; do
+            case " ${_core[*]} " in *" $_p "*) _core_sorted+=("$_p") ;; esac
+        done
+        pairs=("${_core_sorted[@]}" "${_other[@]}")
         for pair in "${pairs[@]}"; do
             # Every comparison runs with its own DittoFS target and its own step set. A
             # competitor scores the compact set at both versions, so a night of one system
@@ -1357,6 +1373,7 @@ if test -x "$WORK/build/bin/dfs"; then
             # A smoke run keeps the operator's lists: its tiny sizes are what make the
             # points runnable in minutes, and a compact set cannot name them.
             test "$SMOKE" = no || COMPACT=no
+            export COMPACT
             if test "$COMPACT" = yes; then
                 # The compact set is fixed, whatever the operator's full list: the core NFS
                 # run is guaranteed below to hold these points too, so the shared DittoFS

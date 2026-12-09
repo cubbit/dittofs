@@ -165,11 +165,15 @@ reclaim_competitors() {
         stop_reexport "$target"
         rm -rf "${DATA:?}/$target"
     done
-    rm -rf "${DATA:?}/ganesha" "${DATA:?}/ganesha-v41"
     for m in "$MNT"/fuse-*; do
         fusermount3 -u "$m" 2>/dev/null || true
         fuse_mounted "$m" && { umount -l "$m" 2>/dev/null || true; }
-        rm -rf "${DATA:?}/${m##*/fuse-}"
+        target="${m##*/fuse-}"
+        if test "$(cat "$WORK/fuse-$target-owned" 2>/dev/null || true)" = "$(cat /proc/sys/kernel/random/boot_id)"; then
+            kill_named "$(cat "$WORK/fuse-$target.pid" 2>/dev/null || true)" "${target%-v41}" KILL
+            rm -f "$WORK/fuse-$target.pid" "$WORK/fuse-$target-owned"
+        fi
+        rm -rf "${DATA:?}/$target"
     done
     for m in "$MNT"/ganesha*; do
         timeout 30 umount -f "$m" 2>/dev/null || umount -l "$m" 2>/dev/null || true
@@ -182,6 +186,7 @@ reclaim_competitors() {
         kill_named "$pid" ganesha KILL
         rm -f "$WORK/ganesha.pid"
     fi
+    rm -rf "${DATA:?}/ganesha" "${DATA:?}/ganesha-v41"
     for f in "$WORK"/seaweedfs-*-owned; do
         test -e "$f" || continue
         target="${f##*/seaweedfs-}"; target="${target%-owned}"
@@ -409,7 +414,10 @@ assert_competitor_loopback() {
     ganesha*) loopback_only "$PORT_GANESHA" "$PORT_GANESHA_MNT" || return 1 ;;
     juicefs* | rclone* | s3fs*)
         loopback_only 2049 "$PORT_S3" "$PORT_S3_MASTER" "$PORT_S3_VOLUME" "$PORT_S3_FILER" \
-            "$PORT_S3_GRPC" "$PORT_S3_MASTER_GRPC" "$PORT_S3_VOLUME_GRPC" "$PORT_S3_FILER_GRPC" "$PORT_JFS_METRICS" || return 1
+            "$PORT_S3_GRPC" "$PORT_S3_MASTER_GRPC" "$PORT_S3_VOLUME_GRPC" "$PORT_S3_FILER_GRPC" || return 1
+        if test "${target}" = juicefs || test "${target}" = juicefs-v41; then
+            loopback_only "$PORT_JFS_METRICS" || return 1
+        fi
         ;;
     *) log "assert_competitor_loopback: unknown target '$target'"; return 1 ;;
     esac

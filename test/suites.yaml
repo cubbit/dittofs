@@ -934,8 +934,8 @@ suites:
   # runs whole.
   # decision: SMB is off until RFC 22's negotiation and data path land. Until then DittoFS's
   # SMB start is refused at the mount, so the comparison measures Samba alone and spends the
-  # host's night on no DittoFS figure. The cell runs the two NFS versions; the competitor
-  # rotation is added here after the host has run `setup.sh competitors` and a smoke run.
+  # host's night on no DittoFS figure. The cell runs the banded NFSv3 comparison; `nfs-v41`
+  # and the competitor rotation are added here after their smoke runs on the host.
   # Put SMB back by adding smb once the mount works. The known file is empty meanwhile: a
   # night without SMB never exits 3.
   # decision: before system, so the dedicated host's nightly runs it first, on a quiet host;
@@ -949,16 +949,16 @@ suites:
       SLACK_DIR: /etc/dittofs-perf
       SCENARIO_HOST: ditto
       STOP_AFTER: "35700"
-      # Add ganesha/juicefs/rclone/s3fs here, with ROTATE: "1", only after
-      # `setup.sh competitors` and a smoke run on this host (bench/ditto/README.md).
-      COMPARISONS: "nfs nfs-v41"
+      # Add `nfs-v41` and then ganesha/juicefs/rclone/s3fs (with ROTATE: "1") only
+      # after `setup.sh competitors` and a smoke run on this host (bench/ditto/README.md).
+      COMPARISONS: "nfs"
     tier: nightly
     needs: [linux, root, host:dedicated]
-    # The full NFSv3 comparison plus the compact NFSv4.1 comparison. The competitor rotation
-    # is added to COMPARISONS after the host passes `setup.sh competitors` and a smoke run;
-    # it then adds one system a night at both versions on the compact set. The window stays
-    # one machine's; STOP_AFTER cuts the night to end five minutes before the limit, so it
-    # still cleans up and posts. The first nights on the host verify the estimate.
+    # The banded NFSv3 comparison alone: about the 3–5 h the recent nights took. `nfs-v41`
+    # (compact) and the competitor rotation are added after their smoke runs; a night with
+    # one competitor is expected to run 6–8 h, so the 10 h limit holds that estimate.
+    # STOP_AFTER cuts the night to end five minutes before the limit, so it still cleans up
+    # and posts. The first nights on the host verify the estimate.
     timeout: { test: 10h }
   # journal-bench's bodies at the small sizes (DITTOFS_BENCH_SCALE=small: blocks of 4 to 64 KiB,
   # bursts of a few MiB), ten counts of one iteration, nightly on the dedicated host: dt's
