@@ -1208,9 +1208,8 @@ owners *(1 node)*" and "§5.2 stateids *(1 node)*" among them.
   order, TLS) with the Linux kernel client; `e2e/kerberos` after S6b.
 - Benchmarks: RFC 20 §6.10's pipeline micro-benchmark for NFSv3 and NFSv4.1 against `vfstest.Null`,
   its allocation ceiling checked in; end-to-end runs by the scripted client and a kernel mount
-  (small operations, 1 MiB sequential, untar of 40 000 files), the nightly `nfs-night` cell against
-  knfsd; a
-  soak under real traffic (RFC 20's plan's ledger).
+  (small operations, 1 MiB sequential, untar of 10,000 files, a quarter of RFC 21's tree), the
+  nightly `nfs-night` cell against knfsd; a soak under real traffic (RFC 20's plan's ledger).
 - Pins: NFS's authorization gates in `test/required-tests.json`; `unit/adapter-allocs` runs every
   NFS gate.
 - After E15, the burn-down of `pjdfstest`, `pynfs`, `cthon04` and `nfstest`, until all four are green.
