@@ -267,10 +267,17 @@ func clientInfo(stored vfs.ClientRecord) vfs.ClientInfo {
 // stored reply tells the client they are. The Connect names the client ID the
 // session holds, so it creates no record: it writes only when the record does
 // not already name this node with its back channel up, and a client that
-// lapsed is expired as its timer would and answered stale. A failed Connect
-// answers its error, not the stored reply. Overturned when the service
-// registers the callbacks of a client it holds a record for without a
-// Connect.
+// lapsed is expired as its timer would and answered stale. The Connect renews
+// the client's lease, so any caller that names the ID and sequence of a client
+// with no machine protection can renew it. A failed Connect answers its error,
+// not the stored reply. The Get and the Connect run outside the open state's
+// per-client step (cstep), which the adapter never holds, so a DESTROY_SESSION
+// of this node's last session that lands between them runs its Disconnect
+// first: the callbacks stay registered and the record names this node as the
+// callback target with no session of the client here, and the reply names a
+// session that is gone. The window is narrow, the client recovers by itself,
+// and a build has it too. Overturned when the service registers the callbacks
+// of a client it holds a record for without a Connect.
 //
 // decision: a replay of a session with no back channel calls Connect too, and
 // the service's Rebind then clears a lost back channel's mark, as the

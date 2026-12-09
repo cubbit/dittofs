@@ -1187,8 +1187,13 @@ func TestCreateSessionRecordBytes(t *testing.T) {
 		t.Errorf("the record is %+v, want %+v", after, before)
 	}
 
-	n.create(t, owner, plainAsk(cl, seq), connectOnly)
+	again := n.create(t, owner, plainAsk(cl, seq), connectOnly)
+	wantCreated(t, again)
 	n.sawOps(t, vfs.OpConnect)
+
+	if !bytes.Equal(again[headLen:], got[headLen:]) {
+		t.Errorf("the replay answered %x, want the stored reply %x", again[headLen:], got[headLen:])
+	}
 }
 
 // decodeRecord decodes the client's record bytes.

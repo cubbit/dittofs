@@ -10,7 +10,6 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/vfs"
-	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
 )
 
 // backBuilds is a build whose back channel makes the second Connect.
@@ -115,19 +114,20 @@ func (n *node) failedBack(
 }
 
 // namedCallbacks is a callbacks value that records the client ID the node
-// asked it for.
+// asked it for, and passes every callback on to the value the node made.
 type namedCallbacks struct {
-	vfstest.Callbacks
+	vfs.Callbacks
 	client vfs.ClientID
 }
 
-// recordingCallbacks makes the node hand namedCallbacks values, and answers
-// every one it handed, in order.
+// recordingCallbacks makes the node hand namedCallbacks values over the ones
+// it made before, and answers every one it handed, in order.
 func (n *node) recordingCallbacks() *[]vfs.Callbacks {
 	var made []vfs.Callbacks
 
-	n.h.Callbacks = func(cl vfs.ClientID, _ vfs.Protocol, _ uint32) vfs.Callbacks {
-		cb := &namedCallbacks{client: cl}
+	next := n.h.Callbacks
+	n.h.Callbacks = func(cl vfs.ClientID, p vfs.Protocol, minor uint32) vfs.Callbacks {
+		cb := &namedCallbacks{Callbacks: next(cl, p, minor), client: cl}
 		made = append(made, cb)
 
 		return cb
@@ -295,11 +295,11 @@ func TestCreateSessionReplayConnectFailureComesBack(t *testing.T) {
 	}
 }
 
-// A resend whose Connect finds the client gone, its record lapsed, is answered
-// stale client alone, and the node ends the client's sessions, which returns
-// their pool charge: no session of a client the service forgot stays. Another
-// client's session is left as it was.
-func TestCreateSessionReplayOfALapsedClientEndsItsSessions(t *testing.T) {
+// A resend whose Connect answers stale client, as it does for a client whose
+// lease lapsed, is answered stale client alone, and the node ends the
+// client's sessions, which returns their pool charge: no session of a client
+// the service forgot stays. Another client's session is left as it was.
+func TestCreateSessionReplayStaleClientEndsItsSessions(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	n := newNode(t, rn, 7)
 	pool := n.withPool(1 << 30)
@@ -540,11 +540,49 @@ func TestCreateSessionReplayWithoutBackChannel(t *testing.T) {
 	}
 }
 
+// A replay of a session with no back channel clears the client's lost back
+// channel mark: the service's Rebind writes the record's Reach, as the Connect
+// of a build does, though RFC 8881 section 18.46.3 keeps the mark until a back
+// channel is available. This pins the known gap the replay's decision marker
+// names, and it changes when the service's Connect leaves the mark.
+func TestCreateSessionReplayWithNoBackChannelClearsALostMark(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	n := newNode(t, rn, 7)
+	cl, a, _, _ := n.failedBuild(t, rn, "c1", plainAsk)
+
+	lost := func() bool {
+		rec, err := rn.Mem.Record(t.Context(), plain(rn), cl)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return rec.Reach.Down
+	}
+
+	r, _, _ := onNewConn(plain(rn))
+	wantCreated(t, n.createOn(t, r, a, connectOnly))
+
+	if err := rn.Rec.ChannelDown(t.Context(), plain(rn), cl); err != nil {
+		t.Fatal(err)
+	}
+
+	if !lost() {
+		t.Fatal("ChannelDown did not mark the back channel lost")
+	}
+
+	r, _, _ = onNewConn(plain(rn))
+	wantCreated(t, n.createOn(t, r, a, connectOnly))
+
+	if lost() {
+		t.Error("the replay left the lost mark set, want it cleared by the Connect")
+	}
+}
+
 // rewritten returns the record's adapter bytes, the one-slot replay. Equal
 // bytes before and after prove the adapter wrote no new replay; they do not
 // see the record's Reach, which the service's Connect writes when the record
-// does not already name this node with its back channel up. The adapter does
-// not mark a back channel lost yet, so these tests never reach that write.
+// does not already name this node with its back channel up; the test of a
+// lost mark reads that write.
 func rewritten(t *testing.T, rn *adaptertest.Runner, cl vfs.ClientID) []byte {
 	t.Helper()
 

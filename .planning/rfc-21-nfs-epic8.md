@@ -1452,7 +1452,8 @@ text, and batch two's RFC 21 pull request Q5's. Each recommended option is writt
   RFC 18 §6), and open state compares `Owner` only in `Rebind`, `Destroy` and `ReclaimComplete`
   (`pkg/openstate/clients.go` and `recovery.go` on `feat/storage-v2`; T8.6 maps the last's
   `ErrNotYours`); `AddSession` makes no such check, and
-  `CREATE_SESSION`'s replay on a node that holds no session of the client, `DESTROY_SESSION` short of the node's last session and
+  `CREATE_SESSION`'s replay whose stored reply names a session this node does not hold as the
+  client's own, `DESTROY_SESSION` short of the node's last session and
   `BIND_CONN_TO_SESSION` that moves no back channel make no service call at all. RFC 8881 §18.37.3
   and §18.34.3 refuse `DESTROY_SESSION` and `BIND_CONN_TO_SESSION` to another principal whatever
   the bitmap, and open state's `Destroy` refuses `DESTROY_CLIENTID` the same way (R52).
