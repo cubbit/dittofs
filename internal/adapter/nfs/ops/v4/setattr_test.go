@@ -340,6 +340,7 @@ func TestSetattrRefusesWhatItDoesNotSet(t *testing.T) {
 		{"sec_label beside mode", 2, fattrVals(append(mode, opaque([]byte("label"))...), bitMode, bitSecLabel), statusAttrNotSupp},
 		{"change_attr_type beside mode at 1", 1, fattrVals(append(mode, words(0)...), bitMode, bitChangeAttrType), statusAttrNotSupp},
 		{"a fourth word's bit beside mode", 0, fattrVals(append(mode, words(0)...), bitMode, 96), statusAttrNotSupp},
+		{"attribute 1000 beside mode", 0, fattrVals(append(mode, words(0)...), bitMode, 1000), statusAttrNotSupp},
 		{"change_attr_type at 2", 2, fattrVals(words(4), bitChangeAttrType), statusInval},
 		{"type", 0, fattrVals(words(1), bitType), statusInval},
 		{"hidden", 0, fattrVals(words(1), bitHidden), statusInval},

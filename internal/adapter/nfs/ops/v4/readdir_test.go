@@ -625,8 +625,9 @@ func TestReaddirAttributesAreGetattrs(t *testing.T) {
 	must[vfs.CreateResult](t)(rn.Mem.Create(t.Context(), admin, root, []byte("sub"), vfs.CreateArgs{Kind: vfs.CreateDir}))
 	// type, change, size, fsid, acl, rdattr_error, filehandle, fileid, mode,
 	// numlinks, owner, owner_group, space_used, time_modify,
-	// mounted_on_fileid, sec_label, fs_charset_cap.
-	asked := []int{1, 3, 4, 8, 12, 11, 19, 20, 33, 35, 36, 37, 45, 53, 55, 80, 76}
+	// mounted_on_fileid, sec_label, fs_charset_cap, and 256 and 1000, which
+	// no attribute is numbered, past the eight words a bitmap once held.
+	asked := []int{1, 3, 4, 8, 12, 11, 19, 20, 33, 35, 36, 37, 45, 53, 55, 80, 76, 256, 1000}
 	for v := range core.Version(3) {
 		r := readdir(t, rn, admin, v, root, readdirCall(0, 0, 1<<16, asked...))
 		if r.status != statusOK || len(r.entries) != 4 {

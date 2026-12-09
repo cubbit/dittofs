@@ -311,7 +311,7 @@ func (x *fattr) EncodeWire(v uint32, out *resources.Buf) error {
 func (x *fattr) decodeXDR(d *wire.Decoder, v uint32) {
 	*x = fattr{}
 	var past uint32
-	for i, n := 0, d.Count(8, 4); i < n; i++ {
+	for i, n := 0, d.Count(32, 4); i < n; i++ {
 		if w := d.Uint32(); i < 3 {
 			x.Mask[i] = w
 		} else {
@@ -555,7 +555,7 @@ func (x *fattr) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
 		for n > 0 && x.Mask[n-1] == 0 {
 			n--
 		}
-		e.Count(n, 8)
+		e.Count(n, 32)
 		for _, w := range x.Mask[:n] {
 			e.Uint32(w)
 		}
@@ -3609,13 +3609,13 @@ func (x *getDirDelegArgs) decodeXDR(d *wire.Decoder, v uint32) {
 	}
 	x.ChildAttrDelay.decodeXDR(d, v)
 	x.DirAttrDelay.decodeXDR(d, v)
-	if n0 := d.Count(8, 4); n0 > 0 {
+	if n0 := d.Count(32, 4); n0 > 0 {
 		x.ChildAttributes = make([]uint32, n0)
 		for i0 := range x.ChildAttributes {
 			x.ChildAttributes[i0] = d.Uint32()
 		}
 	}
-	if n0 := d.Count(8, 4); n0 > 0 {
+	if n0 := d.Count(32, 4); n0 > 0 {
 		x.DirAttributes = make([]uint32, n0)
 		for i0 := range x.DirAttributes {
 			x.DirAttributes[i0] = d.Uint32()
@@ -3631,18 +3631,18 @@ func (x *getDirDelegArgs) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint3
 	}
 	x.ChildAttrDelay.encodeXDR(e, out, v)
 	x.DirAttrDelay.encodeXDR(e, out, v)
-	e.Count(len(x.ChildAttributes), 8)
+	e.Count(len(x.ChildAttributes), 32)
 	for i0 := range x.ChildAttributes {
 		e.Uint32(x.ChildAttributes[i0])
 	}
-	e.Count(len(x.DirAttributes), 8)
+	e.Count(len(x.DirAttributes), 32)
 	for i0 := range x.DirAttributes {
 		e.Uint32(x.DirAttributes[i0])
 	}
 }
 
 func (*getDirDelegArgs) MaxWire(v uint32) int {
-	n := 112
+	n := 304
 	n += (*nfsTime)(nil).MaxWire(v)
 	n += (*nfsTime)(nil).MaxWire(v)
 	return n
@@ -6186,7 +6186,7 @@ func (x *readdirArgs) decodeXDR(d *wire.Decoder, v uint32) {
 	x.Dircount = d.Uint32()
 	x.Maxcount = d.Uint32()
 	x.Request = [3]uint32{}
-	for i0, n0 := 0, d.Count(8, 4); i0 < n0; i0++ {
+	for i0, n0 := 0, d.Count(32, 4); i0 < n0; i0++ {
 		if w := d.Uint32(); i0 < 3 {
 			x.Request[i0] = w
 		}
@@ -6203,7 +6203,7 @@ func (x *readdirArgs) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
 		for n > 0 && x.Request[n-1] == 0 {
 			n--
 		}
-		e.Count(n, 8)
+		e.Count(n, 32)
 		for _, w := range x.Request[:n] {
 			e.Uint32(w)
 		}

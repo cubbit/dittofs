@@ -9,14 +9,15 @@ import (
 
 // getDirDelegArgs is GET_DIR_DELEGATION4args (RFC 8881 section 18.39.1): the
 // notifications and attributes the client asks a directory delegation for.
-// The bitmaps' bound is a file attribute mask's.
+// The attribute bitmaps' bound is maxRequestWords, a fattr4 mask's; the
+// notification types fit in eight words.
 type getDirDelegArgs struct {
 	SignalDelegAvail bool
 	NotificationType []uint32 `xdr:"max=8"`
 	ChildAttrDelay   nfsTime
 	DirAttrDelay     nfsTime
-	ChildAttributes  []uint32 `xdr:"max=8"`
-	DirAttributes    []uint32 `xdr:"max=8"`
+	ChildAttributes  []uint32 `xdr:"max=32"`
+	DirAttributes    []uint32 `xdr:"max=32"`
 }
 
 // getDirDelegRes is GET_DIR_DELEGATION4res past its status: under NFS4_OK the
