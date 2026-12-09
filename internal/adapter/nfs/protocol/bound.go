@@ -41,6 +41,10 @@ type BackChannel struct {
 	// refusals the RPC-level refusals with no answer between.
 	target   uint32
 	refusals uint
+	// faulted is set once the client answers a CB_SEQUENCE with a session
+	// error, saying it holds no such session or no such binding: the channel
+	// stays silent from then on.
+	faulted bool
 	// wake is closed once no slot can come to a Send waiting for one, nil
 	// while no Send waits.
 	wake chan struct{}

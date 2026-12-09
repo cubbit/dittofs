@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net"
@@ -120,6 +121,31 @@ type carryList struct {
 	// room is the largest slot count of the channels whose end or silence
 	// put calls on the list while it held any: the room that admitted them.
 	room int
+}
+
+// add carries calls beside those carried, oldest first, from a channel of
+// slots slots, keeping at most room of them, the oldest dropped past it.
+func (l *carryList) add(slots int, calls ...carriedCall) {
+	l.mu.Lock()
+
+	defer l.mu.Unlock()
+
+	if len(l.calls) == 0 {
+		l.room = 0
+	}
+
+	if len(calls) > 0 {
+		l.room = max(l.room, slots)
+	}
+
+	l.calls = append(l.calls, calls...)
+	slices.SortStableFunc(l.calls, func(x, y carriedCall) int {
+		return cmp.Compare(x.first, y.first)
+	})
+
+	if over := len(l.calls) - l.room; over > 0 {
+		l.calls = slices.Delete(l.calls, 0, over)
+	}
 }
 
 // placedCall is one call recorded on a slot under the channel's mutex, for
