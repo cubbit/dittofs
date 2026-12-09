@@ -32,9 +32,10 @@ import (
 	"github.com/cubbit/dittofs/test/harness/registry"
 )
 
-// apiListening matches the record dfs start logs naming the API's bound
-// address.
-var apiListening = regexp.MustCompile(`node: listening api=(\S+)`)
+// apiListening matches the record dfs start logs naming the API's and the
+// metrics listener's bound addresses; the metrics address is absent from a
+// stand-in for dfs that logs only the API's.
+var apiListening = regexp.MustCompile(`node: listening api=(\S+)(?: metrics=(\S+))?`)
 
 // passwordEnv is the variable dfs init reads the administrator's first
 // password from.
@@ -275,6 +276,7 @@ func (s *Server) copyLog(pipe io.Reader, addr chan<- string) error {
 		line, err := r.ReadString('\n')
 		_, _ = io.WriteString(d, line)
 		if m := apiListening.FindStringSubmatch(line); m != nil {
+			s.metrics = m[2]
 			addr <- m[1]
 			break
 		}
