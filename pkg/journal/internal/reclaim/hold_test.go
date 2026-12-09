@@ -1356,7 +1356,7 @@ func TestCompleteForgetWithoutAConfirmedPlacementStaysPending(t *testing.T) {
 	}
 }
 
-func TestPendingReappendDropsWithItsSegment(t *testing.T) {
+func TestPendingReappendSurvivesTheOriginalSegment(t *testing.T) {
 	f := newFixture(t)
 	tr := New(f.ix, nil)
 	oldSeg, newSeg := f.takeIn(t), f.takeIn(t)
@@ -1372,7 +1372,28 @@ func TestPendingReappendDropsWithItsSegment(t *testing.T) {
 	tr.Register(rec)
 	cp := rec
 	cp.Seg, cp.Loc = newSeg, newLoc
+	if got := tr.recs[rec.File][cp]; got != 1 {
+		t.Fatalf("the original segment's retirement lost the handoff: %d copies registered, want 1", got)
+	}
+}
+
+func TestPendingReappendDropsWithTheCopySegment(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	oldSeg, newSeg := f.takeIn(t), f.takeIn(t)
+	oldLoc := segment.Location{Segment: oldSeg, Off: 100, Len: 20}
+	newLoc := segment.Location{Segment: newSeg, Off: 200, Len: 20}
+	tr.RegisterReappend(oldLoc, newLoc)
+	tr.SegmentRetired(newSeg, nil)
+	rec := Rec{
+		Kind: format.KindUnmark, File: fid(1), Seg: oldSeg,
+		Ext: core.Extent{Off: 0, Len: 4096}, Pair: index.Numbers{Version: ver(1), Seq: 1},
+		Seq: 1, Tag: 1, Loc: oldLoc,
+	}
+	tr.Register(rec)
+	cp := rec
+	cp.Seg, cp.Loc = newSeg, newLoc
 	if got := tr.recs[rec.File][cp]; got != 0 {
-		t.Fatalf("the retired segment's pending re-append still registered %d copies, want 0", got)
+		t.Fatalf("the copy segment's retirement left its handoff: %d copies registered, want 0", got)
 	}
 }

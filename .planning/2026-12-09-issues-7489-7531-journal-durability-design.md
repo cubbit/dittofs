@@ -143,10 +143,15 @@ lost mark costs a redundant offload rather than the only local copy.
 - A content re-append that appends while collection is on records
   `{segment, sequence}` in the tag's ledger. It releases the read side before
   its repoint, so the forget never waits on index bookkeeping.
-- `NoteForgotten(tag, seq)` runs after the forget record is durable. The write
-  side waits for every in-flight append, stores the final sequence, stops
-  collection, and returns the ledger's segments whose sequence is below the
-  forget's. Later re-appends of covered records take the existing
+- `CommitForget(tag, seq, apply)` runs after the forget record is durable.
+  Under the write gate it stores the final sequence, stops collection,
+  clears the older failed attempts' suppressions, takes the ledger, and calls
+  `apply` with the segments whose sequence is below the forget's while the
+  gate is still held. A window re-append therefore cannot observe the runtime
+  mark before the tracker has the ledger. If `apply` answers false, the
+  previous mark, suppressions, collection and ledger are restored before the
+  gate opens. `NoteForgotten(tag, seq)` is the no-failure wrapper used by the
+  tests. Later re-appends of covered records take the existing
   `settleForgotten` path.
 - `CancelForget(tag)` discards collection and the ledger. `FailForget(tag,
   seq)` discards them too, activates the failed sequence's suppression after
@@ -155,9 +160,9 @@ lost mark costs a redundant offload rather than the only local copy.
 
 `Core.Forget` registers its record with `RegisterForgetPending`, not the
 closed `RegisterForget`. The pending flag keeps the record live while its
-snapshot is empty or being extended. After `NoteForgotten`, `Forget` calls
-`CompleteForget(forgetRec, ledgerSegments, durableLoc)` before the epoch bump,
-index drop, and `Set.ForgetTag`.
+snapshot is empty or being extended. `Forget` calls
+`CompleteForget(forgetRec, ledgerSegments, durableLoc)` from `CommitForget`'s
+callback, before the epoch bump, index drop, and `Set.ForgetTag`.
 
 `CompleteForget` applies to every live placement of the same forget identity
 (tag and sequence), because repack may have carried the record. It confirms
@@ -227,9 +232,10 @@ as pending while the journal takes writes, so the forget would hang.
 
 - `FailForget` activates the suppression, clears the tag's collection and
   ledger, and leaves the failed sequence suppressed. If `CompleteForget`
-  cannot confirm the durable placement, `UnnoteForgotten` first withdraws the
-  runtime forget mark so windows keep treating the tag's content as live for
-  the caller's retry.
+  cannot confirm the durable placement, `CommitForget` has already restored
+  the prior runtime mark, the older suppressions, the collection and the
+  ledger, so windows keep treating the tag's content as live for the caller's
+  retry and no re-append acted on the unconfirmed mark.
 - `NoteForgotten` clears the suppression on success: the record is durable,
   and a later re-append is legitimate. It also clears every older failed
   attempt of the tag, because a durable forget at a higher sequence covers

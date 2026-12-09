@@ -275,13 +275,15 @@ func (c *Core) Forget(ctx context.Context, tag core.ShareTag) error {
 	// join the forget's liveness before the tag drops, so a copy made
 	// outside the barrier cannot outlive the record that ends it. The
 	// placement the wait followed is the identity's durable primary.
-	raced := c.dur.NoteForgotten(tag, seq)
-	if !c.liveness.CompleteForget(forgetRec, raced, durableLoc) {
+	committed := c.dur.CommitForget(tag, seq, func(raced []core.SegmentID) bool {
+		return c.liveness.CompleteForget(forgetRec, raced, durableLoc)
+	})
+	if !committed {
 		// The wait answered durable, but no registered placement is the
 		// one it followed. Do not acknowledge a forget whose durable copy
 		// liveness cannot name: suppress the failed record and leave the
-		// tag for the caller's retry.
-		c.dur.UnnoteForgotten(tag, seq)
+		// tag for the caller's retry. CommitForget restored the runtime
+		// mark, the older suppressions and the ledger before returning.
 		c.dur.FailForget(tag, seq)
 		c.liveness.AbandonForget(forgetRec)
 		gateArmed = false

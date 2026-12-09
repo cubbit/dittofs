@@ -988,5 +988,11 @@ segment held by unrelated content. The live registration now moves to the
 re-appended copy, and a confirmed forget source is the only one that stays
 beside it. `CompleteForget` also returns whether it confirmed a durable
 placement; `Forget` suppresses, abandons and returns an error instead of
-acknowledging an unconfirmed forget. The pending re-append handoff is dropped
-when either of its segments retires.
+acknowledging an unconfirmed forget. The pending re-append handoff survives
+the original segment's retirement and is dropped only with the copy's
+segment, so a caller delayed between append and registration still finds it.
+The runtime forget mark, the older failed-attempt suppressions, the
+collection and the ledger now commit with the liveness update under one gate;
+a refused completion restores all of them before a re-append can observe the
+mark. A successful forget clears the suppression of every older failed
+attempt of its tag.

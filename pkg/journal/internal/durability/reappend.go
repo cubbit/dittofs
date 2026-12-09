@@ -481,42 +481,82 @@ func (d *Durability) FailForget(tag core.ShareTag, seq core.Seq) {
 	d.takeReappendLedger(tag)
 }
 
-// UnnoteForgotten withdraws the runtime forget mark NoteForgotten set for
-// tag and seq, when the caller could not confirm the durable placement and
-// must leave the tag for a retry. A newer mark is left alone.
-func (d *Durability) UnnoteForgotten(tag core.ShareTag, seq core.Seq) {
-	d.forgetGate.Lock()
-	if cur, ok := d.forgets.Load(tag); ok && cur == seq {
-		d.forgets.Delete(tag)
-	}
-	d.forgetGate.Unlock()
-}
-
 // NoteForgotten records that the forget of tag, whose record carries seq, is
 // durable, stops collection, and returns the segments of the content
-// re-appends collected below seq. A window's re-append never copies a content
-// record (a write or a fill) of the tag below seq.
+// re-appends collected below seq. It is CommitForget with a liveness update
+// that cannot fail; production uses CommitForget so the runtime mark and the
+// tracker's completion are one atomic step.
+func (d *Durability) NoteForgotten(tag core.ShareTag, seq core.Seq) []core.SegmentID {
+	var segs []core.SegmentID
+	d.CommitForget(tag, seq, func(got []core.SegmentID) bool {
+		segs = got
+		return true
+	})
+	return segs
+}
+
+// CommitForget publishes a durable forget and applies its liveness under the
+// gate that orders window re-appends, so no re-append can observe the runtime
+// mark before the tracker has the ledger's segments. apply runs under
+// forgetGate and must not call back into the durability layer. When apply
+// answers false the previous runtime mark, the failed-attempt suppressions,
+// the collection and the ledger are restored, and the caller may fail the
+// forget without leaving a window that already acted on the mark.
 //
 // decision: the gate covers content records alone. A removal is durable when
 // its call returns, so none sits in a window formed after the forget is
 // durable; an offloaded, unmark or release record names no file a rebuild
 // would bring back. Overturned by a header-only kind that a rebuild turns
 // into a file, or a removal that returns before it is durable.
-func (d *Durability) NoteForgotten(tag core.ShareTag, seq core.Seq) []core.SegmentID {
+func (d *Durability) CommitForget(tag core.ShareTag, seq core.Seq, apply func([]core.SegmentID) bool) bool {
 	d.forgetGate.Lock()
-	d.forgets.Store(tag, seq)
-	delete(d.collect, tag)
-	// A durable forget at seq covers every older failed forget of the
-	// tag: re-appending one of those records can no longer change what
-	// recovery decides, so its suppression is no longer needed.
+	defer d.forgetGate.Unlock()
+
+	prev, hadPrev := d.forgets.Load(tag)
+	prevCollect := d.collect[tag]
+	var restored []forgetID
 	for id := range d.suppressedForgets {
 		if id.tag == tag && id.seq <= seq {
+			restored = append(restored, id)
 			delete(d.suppressedForgets, id)
 		}
 	}
+	d.forgets.Store(tag, seq)
+	delete(d.collect, tag)
 	entries := d.takeReappendLedger(tag)
-	d.forgetGate.Unlock()
+	if apply(reappendSegments(entries, seq)) {
+		return true
+	}
 
+	if hadPrev {
+		d.forgets.Store(tag, prev)
+	} else {
+		d.forgets.Delete(tag)
+	}
+	if len(restored) > 0 && d.suppressedForgets == nil {
+		d.suppressedForgets = make(map[forgetID]struct{})
+	}
+	for _, id := range restored {
+		d.suppressedForgets[id] = struct{}{}
+	}
+	if prevCollect {
+		if d.collect == nil {
+			d.collect = make(map[core.ShareTag]bool)
+		}
+		d.collect[tag] = true
+	}
+	d.ledgerMu.Lock()
+	if d.reappendLedger == nil {
+		d.reappendLedger = make(map[core.ShareTag][]reappendRecord)
+	}
+	d.reappendLedger[tag] = append(d.reappendLedger[tag], entries...)
+	d.ledgerMu.Unlock()
+	return false
+}
+
+// reappendSegments names the distinct segments of the collected content
+// re-appends below seq.
+func reappendSegments(entries []reappendRecord, seq core.Seq) []core.SegmentID {
 	var segs []core.SegmentID
 	seen := make(map[core.SegmentID]struct{}, len(entries))
 	for _, e := range entries {

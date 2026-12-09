@@ -471,11 +471,13 @@ func (t *Tracker) pruneMarks(seg core.SegmentID) []core.FileID {
 // of a journal whose files hold many records shows in a profile.
 func (t *Tracker) SegmentRetired(seg core.SegmentID, files []core.FileID) {
 	t.rm.Lock()
-	// A re-append whose original never registered — its append failed —
-	// leaves its handoff behind. The old or the new segment's retirement
-	// is the end of any registration that could still claim it.
+	// A re-append whose original never registers — its append failed —
+	// leaves its handoff behind. Only the copy's segment retiring ends it:
+	// the original's segment can retire while its caller is still between
+	// the append and the registration, and that caller must still find the
+	// handoff when it lands.
 	for old, next := range t.pendingReappends {
-		if old.Segment == seg || next.Segment == seg {
+		if next.Segment == seg {
 			delete(t.pendingReappends, old)
 		}
 	}

@@ -392,17 +392,42 @@ func TestNoteForgottenClearsOlderFailedAttempts(t *testing.T) {
 	}
 }
 
-func TestUnnoteForgottenWithdrawsOnlyItsOwnMark(t *testing.T) {
+func TestCommitForgetRollbackRestoresThePriorState(t *testing.T) {
 	d := &Durability{}
 	const tag = core.ShareTag(7)
-	d.NoteForgotten(tag, 11)
-	d.UnnoteForgotten(tag, 11)
-	if _, ok := d.forgets.Load(tag); ok {
-		t.Fatal("UnnoteForgotten left the unconfirmed forget's runtime mark")
+	d.forgets.Store(tag, core.Seq(5))
+	d.FailForget(tag, 9)
+	d.BeginForget(tag)
+	d.forgetGate.RLock()
+	d.recordReappend(tag, 10, core.SegmentID(101))
+	d.forgetGate.RUnlock()
+
+	var got []core.SegmentID
+	ok := d.CommitForget(tag, 11, func(segs []core.SegmentID) bool {
+		got = segs
+		return false
+	})
+	if ok {
+		t.Fatal("CommitForget answered true with a refused liveness update")
 	}
-	d.forgets.Store(tag, core.Seq(12))
-	d.UnnoteForgotten(tag, 11)
-	if got, ok := d.forgets.Load(tag); !ok || got != core.Seq(12) {
-		t.Fatalf("UnnoteForgotten of an older sequence changed the mark to %v (present %v), want 12", got, ok)
+	if len(got) != 1 || got[0] != core.SegmentID(101) {
+		t.Fatalf("the liveness update saw segments %v, want [101]", got)
+	}
+	if cur, present := d.forgets.Load(tag); !present || cur != core.Seq(5) {
+		t.Fatalf("the runtime mark = %v (present %v), want the older 5 restored", cur, present)
+	}
+	d.forgetGate.RLock()
+	suppressed := d.forgetSuppressed(tag, 9)
+	collect := d.collect[tag]
+	entries := len(d.reappendLedger[tag])
+	d.forgetGate.RUnlock()
+	if !suppressed {
+		t.Fatal("the rollback did not restore the older failed attempt's suppression")
+	}
+	if !collect {
+		t.Fatal("the rollback did not restore the tag's collection")
+	}
+	if entries != 1 {
+		t.Fatalf("the rollback restored %d ledger entries, want 1", entries)
 	}
 }
