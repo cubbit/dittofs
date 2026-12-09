@@ -1,15 +1,17 @@
 # lint-extra: the bug-finding rule lint-go leaves off. G115 (integer-overflow
 # conversion) is the one rule the static-analysis trial found a real bug with:
-# pkg/auth/sid/sid.go's `uint8(len(parts)-2)` sub-authority count truncation,
-# baselined below until it is fixed; every other existing non-test finding is
-# baselined too, so a red night is a new one. Default build only.
+# pkg/auth/sid/sid.go's `uint8(len(parts) - 2)` sub-authority count truncation,
+# baselined below until it is fixed; every other existing non-`_test.go` finding
+# (test-support packages included) is baselined too, so a red night is a new
+# one. Default build only.
 # A rule matches a file and one line's text, so a new line identical to a
-# baselined line in the same file is not reported.
+# baselined line in the same file is not reported. gofmt re-aligning a baselined
+# line changes its text, so that finding reappears as a red night.
 # Regenerate with test/lint-extra/generate-baseline.sh, and do so when the log
 # reports an unused exclusion.
 version: "2"
 run:
-  timeout: 20m
+  timeout: 5m
   tests: false
 linters:
   default: none

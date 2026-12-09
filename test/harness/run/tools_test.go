@@ -523,7 +523,6 @@ func TestImagesUseTheModuleToolchain(t *testing.T) {
 	for f, pin := range map[string]string{
 		".github/workflows/tests.yml":          `(?m)^\s+repo: golangci/golangci-lint\r?\n\s+tag: (v[0-9.]+)\r?$`,
 		"k8s/dittofs-operator/Makefile":        `(?m)^GOLANGCI_LINT_VERSION \?= (v[0-9.]+)\r?$`,
-		"test/suites.yaml":                     `(?m)^\s*out=\$\(go run github\.com/golangci/golangci-lint/v2/cmd/golangci-lint@(v[0-9.]+) run`,
 		"test/lint-extra/generate-baseline.sh": `(?m)^go run github\.com/golangci/golangci-lint/v2/cmd/golangci-lint@(v[0-9.]+) \\`,
 	} {
 		if m := regexp.MustCompile(pin).FindSubmatch(read(f)); m == nil || !bytes.Equal(m[1], want) {

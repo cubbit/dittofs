@@ -236,6 +236,28 @@ jobs:
         name: Download modules
         run: go mod download -x
 
+      # lint-extra runs the sha256-checked release binary lint-go fetches, not a
+      # cold go run build of its module graph; the cell never runs on a push, so
+      # its Go cache would never be warm.
+      - name: Fetch golangci-lint
+        if: matrix.suite == 'lint-extra'
+        id: golangci-lint
+        uses: ./.github/actions/release-asset
+        with:
+          repo: golangci/golangci-lint
+          tag: v2.15.0
+          asset: golangci-lint-2.15.0-linux-amd64.tar.gz
+          sha256: 9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea
+
+      - name: Install golangci-lint
+        if: matrix.suite == 'lint-extra'
+        env:
+          TARBALL: ${{ steps.golangci-lint.outputs.path }}
+        run: |
+          mkdir "$RUNNER_TEMP/golangci-lint"
+          tar -xzf "$TARBALL" -C "$RUNNER_TEMP/golangci-lint" --strip-components=1
+          echo "$RUNNER_TEMP/golangci-lint" >> "$GITHUB_PATH"
+
       # The programs the e2e tests run that no need installs: the Kerberos
       # client, rpcbind for the NLM interop tests, the NFSv4 ACL tools, and
       # setfattr and getfattr for the NFSv4.2 xattr tests.

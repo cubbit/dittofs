@@ -23,7 +23,7 @@ trap 'rm -rf "$tmp"' EXIT
 cat >"$tmp/run.yml" <<'EOF'
 version: "2"
 run:
-  timeout: 20m
+  timeout: 5m
   tests: false
 linters:
   default: none
@@ -40,11 +40,11 @@ EOF
 
 rc=0
 go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 \
-  run -c "$tmp/run.yml" --path-mode=abs --timeout=20m \
+  run -c "$tmp/run.yml" --path-mode=abs --timeout=5m \
   --output.json.path="$tmp/findings.json" ./... \
   >/dev/null 2>"$tmp/stderr" || rc=$?
-if [ ! -s "$tmp/findings.json" ]; then
-  echo "golangci-lint wrote no findings (exit $rc); no baseline written" >&2
+if [ ! -s "$tmp/findings.json" ] || [ "$rc" -gt 1 ]; then
+  echo "golangci-lint wrote no usable findings (exit $rc); no baseline written" >&2
   cat "$tmp/stderr" >&2
   exit 1
 fi
@@ -52,8 +52,12 @@ fi
 python3 - "$tmp/findings.json" .golangci-nightly.yml "$root" <<'PY'
 import json, os, sys
 
+def q(s):
+    return json.dumps(s, ensure_ascii=False)
+
 findings, config, root = sys.argv[1:4]
 issues = json.load(open(findings)).get("Issues") or []
+allow_empty = os.environ.get("ALLOW_EMPTY") == "1"
 
 # A typecheck failure, or any linter other than gosec, means the run did not
 # see the whole tree; writing what is left would erase the baseline.
@@ -66,6 +70,7 @@ if other:
     )
 
 rules = set()
+nontest = skipped = 0
 for issue in issues:
     if "G115" not in issue.get("Text", ""):
         continue
@@ -74,20 +79,34 @@ for issue in issues:
         sys.exit(f"finding outside the repo: {issue['Pos']['Filename']}")
     if path.endswith("_test.go"):
         continue
+    nontest += 1
     source = (issue.get("SourceLines") or [""])[0].strip()
-    if source:
-        rules.add((path, source))
+    if not source:
+        skipped += 1
+        continue
+    rules.add((path, source))
+
+text = open(config).read()
+existing = text.count("      - path:")
+if not rules and not allow_empty:
+    sys.exit("refusing to write an empty baseline; set ALLOW_EMPTY=1 if the tree really has no G115 finding")
+if existing and len(rules) < existing * 0.8 and not allow_empty:
+    sys.exit(
+        f"refusing to shrink the baseline from {existing} to {len(rules)} rules; "
+        "set ALLOW_EMPTY=1 to override"
+    )
 
 lines = []
 for path, source in sorted(rules):
+    if "\\E" in path or "\\E" in source:
+        sys.exit(f"finding contains \\E, which cannot be quoted: {path}: {source!r}")
     if path == "pkg/auth/sid/sid.go" and "uint8(len(parts) - 2)" in source:
         lines.append("      # The SID sub-authority count truncation; remove with its fix.")
-    lines.append('      - path: ' + json.dumps("(^|/)\\Q" + path + "\\E$"))
+    lines.append('      - path: ' + q("(^|/)\\Q" + path + "\\E$"))
     lines.append('        linters: [gosec]')
-    lines.append('        source: ' + json.dumps("^\\s*\\Q" + source + "\\E\\s*$"))
+    lines.append('        source: ' + q("^\\s*\\Q" + source + "\\E\\s*$"))
 
 block = "\n".join(lines)
-text = open(config).read()
 begin = "# BEGIN GENERATED BASELINE"
 end = "# END GENERATED BASELINE"
 if begin not in text or end not in text:
@@ -97,5 +116,8 @@ _, tail = rest.split(end, 1)
 tmpout = config + ".tmp"
 open(tmpout, "w").write(head + begin + "\n" + block + "\n      " + end + tail)
 os.replace(tmpout, config)
-print(f"wrote {len(rules)} rules")
+print(
+    f"wrote {len(rules)} rules from {nontest} non-`_test.go` G115 findings "
+    f"({nontest - skipped - len(rules)} duplicate lines, {skipped} skipped)"
+)
 PY
