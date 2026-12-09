@@ -126,36 +126,6 @@ func TestMountShare(t *testing.T) {
 	}
 }
 
-// A fixture whose suite runs as the ordinary user dt runs as makes the share
-// root world-writable after mounting it, as knfsd's export directory is: a
-// new share's root is owned by nobody, so without it the user can't write
-// there. A fixture with no such user leaves the root alone.
-func TestMountShareRootWritableForSelf(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		users []string
-		want  bool
-	}{
-		{"an ordinary user", []string{"self"}, true},
-		{"no fixture user", nil, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			calls := fakeMounts(t)
-			t.Setenv("DT_FAKE_VERS", "4.1")
-			var w bytes.Buffer
-			s := &Server{f: registry.Fixture{Users: tc.users}, nfsPort: 40001, out: &w}
-			if err := s.mountShare(context.Background(), "10.0.0.9", registry.NFS{Version: "4.1"}); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = os.Remove(s.mount) })
-			chmod := "sudo -n chmod 0777 " + s.mount
-			if got := slices.Contains(calls(), chmod); got != tc.want {
-				t.Errorf("the root made writable: %t, want %t; calls %q", got, tc.want, calls())
-			}
-		})
-	}
-}
-
 // Each system's own client mounts the first share, as {user}, on the
 // server's SMB port, and must report SMB 3.1.1: mount.cifs through sudo -n,
 // asked for that dialect, with the password in a credentials file only the

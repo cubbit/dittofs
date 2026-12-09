@@ -42,23 +42,28 @@ func TestMountedVersion(t *testing.T) {
 	}
 }
 
-// A fixture that serves NFS over Kerberos without mounting it has no mount
-// of its own to chmod through, so dt makes it writable that way; a
-// non-Kerberos fixture, a Kerberos one that mounts its share, and one that
-// serves no NFS don't.
-func TestNeedsWritableRoot(t *testing.T) {
+// A share's root is created world-writable for a suite that runs as the
+// ordinary user dt runs as, whether dt mounts the share or the suite does, and
+// for a Kerberos fixture that serves NFS without mounting it; any other
+// fixture's share keeps the default root.
+func TestShareRoot(t *testing.T) {
+	self := []string{"self"}
 	for _, tc := range []struct {
 		name string
 		f    registry.Fixture
 		want bool
 	}{
+		{"self on a share dt mounts", registry.Fixture{Users: self, NFS: registry.NFS{Version: "4.1"}}, true},
+		{"self on a share the suite mounts", registry.Fixture{Users: self, NFS: registry.NFS{Version: "export"}}, true},
 		{"a Kerberos export", registry.Fixture{Kerberos: true, NFS: registry.NFS{Version: "export"}}, true},
 		{"a non-Kerberos export", registry.Fixture{NFS: registry.NFS{Version: "export"}}, false},
 		{"a Kerberos fixture that mounts its share", registry.Fixture{Kerberos: true, NFS: registry.NFS{Version: "4.1"}}, false},
 		{"a Kerberos fixture that serves no NFS", registry.Fixture{Kerberos: true}, false},
+		{"numbered users only", registry.Fixture{Users: []string{"1", "123"}, NFS: registry.NFS{Version: "export"}}, false},
 	} {
-		if got := needsWritableRoot(tc.f); got != tc.want {
-			t.Errorf("%s: writable root %t, want %t", tc.name, got, tc.want)
+		r := shareRoot(tc.f)
+		if got := r != nil && r.Mode == writableRoot; got != tc.want || r != nil && !got {
+			t.Errorf("%s: share root %+v, want writable %t", tc.name, r, tc.want)
 		}
 	}
 }

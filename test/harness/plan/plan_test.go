@@ -229,8 +229,7 @@ suites:
 
 // A fixture adds to each cell's needs what its fields imply there: a service
 // for an S3 profile, root and the client for a mount, but nothing for an
-// export without one unless it is served over Kerberos, whose root the fixture
-// makes writable through one mount, and root and the port for SMB on a set port. An SMB
+// export without one, Kerberos or not, and root and the port for SMB on a set port. An SMB
 // mount on the macos or windows place needs the client alone: the user's own
 // client mounts it there.
 func TestFixtureNeeds(t *testing.T) {
@@ -274,7 +273,7 @@ suites:
 		"d":                  {"root", "nfs-client"},
 		"e":                  {"root", "nfs-client", "rpcbind"},
 		"k":                  {"docker"},
-		"kn":                 {"root", "nfs-client", "docker"},
+		"kn":                 {"docker"},
 	}
 	for _, c := range cells {
 		if !slices.Equal(c.Needs, want[c.Name]) {

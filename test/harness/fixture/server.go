@@ -101,9 +101,6 @@ func Start(ctx context.Context, f registry.Fixture, bin, out string, w io.Writer
 			_, _ = fmt.Fprintf(w, "[dt] fixture: %d namespaced clients at %s, the server at %s\n", n, s.clients.addr(1), s.server)
 		}
 	}
-	if err == nil && needsWritableRoot(f) {
-		err = s.writableRoot(ctx)
-	}
 	if err == nil && f.NFS.Mounts() {
 		err = s.mountShare(ctx, s.server, f.NFS)
 	}
@@ -548,6 +545,26 @@ func grants(f registry.Fixture) map[string]string {
 	return g
 }
 
+// writableRoot is the mode of a share root every caller may write to, as
+// knfsd's export directory is.
+const writableRoot = "0777"
+
+// shareRoot is the root a share of fixture f is created with: world-writable
+// when a suite runs as the ordinary user dt runs as, whether dt or the suite
+// mounts the share, or reaches over Kerberos a share dt does not mount, since
+// a new share's root is otherwise owned by nobody at 0755 and those callers
+// could create nothing at it; the default root otherwise.
+//
+// ponytail: makes it world-writable as knfsd's export directory is, since the
+// suites' callers are several users; give it an owner instead once a suite
+// needs a root that refuses some caller.
+func shareRoot(f registry.Fixture) *apiv1.ShareRoot {
+	if slices.Contains(f.Users, "self") || f.Kerberos && f.NFS.Serves() && !f.NFS.Mounts() {
+		return &apiv1.ShareRoot{Mode: writableRoot}
+	}
+	return nil
+}
+
 // addShare creates the share name, admitting every client with the
 // fixture's squash and offering AUTH_SYS, and Kerberos too in a fixture with
 // Kerberos, puts its grants, and waits until the node applied it.
@@ -559,6 +576,7 @@ func (s *Server) addShare(ctx context.Context, name string) error {
 	sh, err := s.client.CreateShare(ctx, apiv1.NewShare{
 		Spec:         apiv1.ShareSpec{Name: name, Path: "/" + name, Namespace: s.namespace},
 		ExportPolicy: apiv1.ExportPolicySpec{Flavors: flavors, Squash: s.f.Squash, Clients: []apiv1.ClientRule{}},
+		Root:         shareRoot(s.f),
 	})
 	if err != nil {
 		return fmt.Errorf("creating the share %s: %w", name, err)
