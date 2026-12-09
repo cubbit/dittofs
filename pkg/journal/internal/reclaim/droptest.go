@@ -481,6 +481,11 @@ func (t *Tracker) SegmentRetired(seg core.SegmentID, files []core.FileID) {
 			delete(t.pendingReappends, old)
 		}
 	}
+	for at := range t.abandonedReappends {
+		if at.Segment == seg {
+			delete(t.abandonedReappends, at)
+		}
+	}
 	// The in-flight class gate's clear: this sweep is the end of the
 	// hand-over the worker marked, and the takes below have re-held each
 	// swept class's survivor or emptied it, so every mark naming this

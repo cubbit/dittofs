@@ -9,6 +9,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
 	"github.com/cubbit/dittofs/pkg/journal/internal/reclaim"
+	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 )
 
 // Forget drops tag whole: it appends one header-only forget record naming
@@ -213,8 +214,12 @@ func (c *Core) Forget(ctx context.Context, tag core.ShareTag) error {
 		// The record may have reached the stream's ledger before the
 		// error, so suppress its re-append rather than leave a record the
 		// caller was told did not land. Nothing was registered yet, so
-		// there is no liveness to abandon.
+		// there is no liveness to abandon, but a re-append that already
+		// raced the failure may have left a handoff to drop.
 		c.headroom.Refund(draw)
+		if pl.Loc != (segment.Location{}) {
+			c.liveness.AbandonReappend(pl.Loc)
+		}
 		c.dur.FailForget(tag, seq)
 		gateArmed = false
 		return err

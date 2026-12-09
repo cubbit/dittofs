@@ -1456,3 +1456,86 @@ func TestPendingReappendRegistersAtomicallyWithTheOriginal(t *testing.T) {
 		t.Fatal("the re-appended copy's segment is not held after the original retired")
 	}
 }
+
+func TestPendingReappendChainRegistersAtTheFinalHome(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	oldSeg, midSeg, newSeg := f.takeIn(t), f.takeIn(t), f.takeIn(t)
+	oldLoc := segment.Location{Segment: oldSeg, Off: 100, Len: 20}
+	midLoc := segment.Location{Segment: midSeg, Off: 150, Len: 20}
+	newLoc := segment.Location{Segment: newSeg, Off: 200, Len: 20}
+	tr.RegisterReappend(oldLoc, midLoc)
+	tr.RegisterReappend(midLoc, newLoc)
+	rec := Rec{
+		Kind: format.KindUnmark, File: fid(1), Seg: oldSeg,
+		Ext: core.Extent{Off: 0, Len: 4096}, Pair: index.Numbers{Version: ver(1), Seq: 1},
+		Seq: 1, Tag: 1, Loc: oldLoc,
+	}
+	tr.Register(rec)
+	mid := rec
+	mid.Seg, mid.Loc = midSeg, midLoc
+	cp := rec
+	cp.Seg, cp.Loc = newSeg, newLoc
+	if got := tr.recs[rec.File][mid]; got != 0 {
+		t.Fatalf("the intermediate copy has %d registrations, want 0", got)
+	}
+	if got := tr.recs[rec.File][cp]; got != 1 {
+		t.Fatalf("the final copy has %d registrations, want 1", got)
+	}
+	if tr.Held(midSeg) {
+		t.Fatal("the intermediate copy's segment is still held after the chain moved on")
+	}
+	if !tr.Held(newSeg) {
+		t.Fatal("the final copy's segment is not held")
+	}
+}
+
+func TestAbandonReappendDropsTheHandoffAndItsPin(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	oldSeg, newSeg := f.takeIn(t), f.takeIn(t)
+	oldLoc := segment.Location{Segment: oldSeg, Off: 100, Len: 20}
+	newLoc := segment.Location{Segment: newSeg, Off: 200, Len: 20}
+	tr.RegisterReappend(oldLoc, newLoc)
+	if !tr.Held(newSeg) {
+		t.Fatal("the handoff did not pin the copy's segment")
+	}
+	tr.AbandonReappend(oldLoc)
+	if _, ok := tr.pendingReappends[oldLoc]; ok {
+		t.Fatal("the abandoned handoff is still pending")
+	}
+	if tr.Held(newSeg) {
+		t.Fatal("the abandoned handoff's pin still holds the copy's segment")
+	}
+	// A later re-append of the failed record is let through without a
+	// handoff, and so is a chained re-append of the copy.
+	tr.RegisterReappend(oldLoc, newLoc)
+	if _, ok := tr.pendingReappends[oldLoc]; ok {
+		t.Fatal("a re-append after the abandon recreated the handoff")
+	}
+	if tr.Held(newSeg) {
+		t.Fatal("a re-append after the abandon pinned the copy's segment")
+	}
+}
+
+func TestAbandonReappendDropsTheWholeChain(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	oldSeg, midSeg, newSeg := f.takeIn(t), f.takeIn(t), f.takeIn(t)
+	oldLoc := segment.Location{Segment: oldSeg, Off: 100, Len: 20}
+	midLoc := segment.Location{Segment: midSeg, Off: 150, Len: 20}
+	newLoc := segment.Location{Segment: newSeg, Off: 200, Len: 20}
+	tr.RegisterReappend(oldLoc, midLoc)
+	tr.RegisterReappend(midLoc, newLoc)
+	tr.AbandonReappend(midLoc)
+	if len(tr.pendingReappends) != 0 {
+		t.Fatalf("pending re-appends = %v, want the whole chain dropped", tr.pendingReappends)
+	}
+	if tr.Held(midSeg) || tr.Held(newSeg) {
+		t.Fatalf("a dropped chain still holds a segment: mid %v new %v", tr.Held(midSeg), tr.Held(newSeg))
+	}
+	tr.RegisterReappend(oldLoc, midLoc)
+	if _, ok := tr.pendingReappends[oldLoc]; ok {
+		t.Fatal("a re-append from a tombstoned place recreated the handoff")
+	}
+}

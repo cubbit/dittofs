@@ -162,6 +162,12 @@ type Tracker struct {
 	// bounded by re-appends of unregistered kinds; drop entries at segment
 	// retirement if a profile shows them.
 	pendingReappends map[segment.Location]segment.Location
+	// abandonedReappends marks the places of records whose append failed
+	// after their bytes reached the stream. A window can still re-append
+	// one, but no caller will ever register it, so the re-append is let
+	// through without a handoff or a pin. Entries leave when their segment
+	// retires. Guarded by rm, like pendingReappends.
+	abandonedReappends map[segment.Location]struct{}
 	// retested counts the records the re-test walks have visited, one per
 	// registered record a walk asks the drop test of: the cost of the
 	// re-tests, read from tests to bound how often a caller walks a file.
@@ -509,21 +515,33 @@ func (t *Tracker) Held(seg core.SegmentID) bool {
 // its segment retires.
 func (t *Tracker) Register(rec Rec) {
 	t.rm.Lock()
-	next, reappend := t.takePendingReappendLocked(rec.Loc)
+	first, reappend := t.takePendingReappendLocked(rec.Loc)
 	var crossed []core.SegmentID
 	var rel []spentRec
+	var unpin []core.SegmentID
 	retest := false
+	file := rec.File
 	if reappend {
+		unpin = append(unpin, first.Segment)
 		cp := rec
-		cp.Seg = next.Segment
-		cp.Loc = next
+		cp.Seg = first.Segment
+		cp.Loc = first
 		if cp.Kind == format.KindForget {
-			crossed, rel, retest = t.registerForgetLocked(cp, nil, false, true)
+			c, r, rt := t.registerForgetLocked(cp, nil, false, true)
+			crossed = append(crossed, c...)
+			rel = append(rel, r...)
+			retest = retest || rt
 		} else {
-			crossed = t.addLocked(cp)
+			crossed = append(crossed, t.addLocked(cp)...)
 		}
+		c, r, u, rt, f := t.followReappendsLocked(cp)
+		crossed = append(crossed, c...)
+		rel = append(rel, r...)
+		unpin = append(unpin, u...)
+		retest = retest || rt
+		file = f
 	} else {
-		crossed = t.addLocked(rec)
+		crossed = append(crossed, t.addLocked(rec)...)
 	}
 	t.rm.Unlock()
 	// The class's doubling lowers another segment's count under rm; its
@@ -534,27 +552,90 @@ func (t *Tracker) Register(rec Rec) {
 		t.releaseCount(s.rec, s.delta)
 	}
 	if retest {
-		t.retest(rec.File)
+		t.retest(file)
 	}
-	if reappend {
-		t.Unpin(next.Segment)
+	for _, seg := range unpin {
+		t.Unpin(seg)
 	}
 }
 
+// AbandonReappend records that the record at oldLoc will never be
+// registered: its append failed after the bytes reached the stream. Any
+// handoff already made for it is dropped, and a later re-append of the
+// record or of one of its copies is let through without a pin.
+func (t *Tracker) AbandonReappend(oldLoc segment.Location) {
+	if oldLoc == (segment.Location{}) {
+		return
+	}
+	t.rm.Lock()
+	segs := t.abandonReappendsLocked(oldLoc)
+	t.rm.Unlock()
+	for _, seg := range segs {
+		t.Unpin(seg)
+	}
+}
+
+// abandonReappendsLocked marks seed and every handoff connected to it as
+// abandoned, removes those entries, and returns the copy segments whose pins
+// the caller releases. The caller holds rm.
+func (t *Tracker) abandonReappendsLocked(seed segment.Location) []core.SegmentID {
+	if t.abandonedReappends == nil {
+		t.abandonedReappends = make(map[segment.Location]struct{})
+	}
+	t.abandonedReappends[seed] = struct{}{}
+	var segs []core.SegmentID
+	for {
+		changed := false
+		for old, next := range t.pendingReappends {
+			_, oldGone := t.abandonedReappends[old]
+			_, newGone := t.abandonedReappends[next]
+			if !oldGone && !newGone {
+				continue
+			}
+			delete(t.pendingReappends, old)
+			t.abandonedReappends[old] = struct{}{}
+			t.abandonedReappends[next] = struct{}{}
+			segs = append(segs, next.Segment)
+			changed = true
+		}
+		if !changed {
+			return segs
+		}
+	}
+}
+
+// dropPendingChainLocked removes the handoff chain that starts at loc and
+// returns the copy segments whose pins the caller must release. The caller
+// holds rm.
+func (t *Tracker) dropPendingChainLocked(loc segment.Location) []core.SegmentID {
+	var segs []core.SegmentID
+	seen := make(map[segment.Location]bool)
+	for !seen[loc] {
+		seen[loc] = true
+		next, ok := t.pendingReappends[loc]
+		if !ok {
+			break
+		}
+		delete(t.pendingReappends, loc)
+		segs = append(segs, next.Segment)
+		loc = next
+	}
+	return segs
+}
+
 // dropPendingReappendsLocked removes every pending re-append that names loc
-// as its old or new place and returns the copy segments whose hold the caller
-// must release once rm is down. The caller holds rm.
+// as its old or new place, and the chains those entries lead, and returns the
+// copy segments whose hold the caller must release once rm is down. The
+// caller holds rm.
 func (t *Tracker) dropPendingReappendsLocked(loc segment.Location) []core.SegmentID {
 	var segs []core.SegmentID
-	if next, ok := t.pendingReappends[loc]; ok {
-		segs = append(segs, next.Segment)
-		delete(t.pendingReappends, loc)
-	}
 	for old, next := range t.pendingReappends {
-		if next == loc {
-			segs = append(segs, next.Segment)
-			delete(t.pendingReappends, old)
+		if old != loc && next != loc {
+			continue
 		}
+		delete(t.pendingReappends, old)
+		segs = append(segs, next.Segment)
+		segs = append(segs, t.dropPendingChainLocked(next)...)
 	}
 	return segs
 }
@@ -592,45 +673,52 @@ func (t *Tracker) RegisterReappend(oldLoc, newLoc segment.Location) {
 	t.rm.Lock()
 	src, ok := t.recByLoc[oldLoc]
 	if !ok {
-		// The append's caller has not registered the original yet. Leave
-		// the new place for that registration to pick up, and pin the copy's
-		// segment so it cannot retire before the caller lands.
+		// The append's caller has not registered the original yet. If the
+		// append already failed, no registration is coming: let the copy
+		// through without a handoff or a pin, and remember its place so a
+		// chained re-append is let through too.
+		if t.abandonedReappends != nil {
+			_, oldGone := t.abandonedReappends[oldLoc]
+			_, newGone := t.abandonedReappends[newLoc]
+			if oldGone || newGone {
+				t.abandonedReappends[oldLoc] = struct{}{}
+				t.abandonedReappends[newLoc] = struct{}{}
+				t.rm.Unlock()
+				return
+			}
+		}
+		// Leave the new place for the registration to pick up, and pin
+		// the copy's segment so it cannot retire before the caller lands.
 		if t.pendingReappends == nil {
 			t.pendingReappends = make(map[segment.Location]segment.Location)
 		}
 		replaced, had := t.pendingReappends[oldLoc]
+		var drop []core.SegmentID
+		if had && replaced != newLoc {
+			drop = t.dropPendingChainLocked(replaced)
+		}
 		t.pendingReappends[oldLoc] = newLoc
 		t.Pin(newLoc.Segment)
 		t.rm.Unlock()
-		if had {
+		if had && replaced == newLoc {
 			t.Unpin(replaced.Segment)
+		}
+		for _, seg := range drop {
+			t.Unpin(seg)
 		}
 		return
 	}
-	var crossed []core.SegmentID
-	var rel []spentRec
+	cp, crossed, rel, retest, moved := t.reappendLocked(src, newLoc)
 	var unpin []core.SegmentID
-	retest := false
 	file := src.File
-	cur := newLoc
-	for {
-		cp, c, r, rt, moved := t.reappendLocked(src, cur)
-		if !moved {
-			break
-		}
+	if moved {
+		var c []core.SegmentID
+		var r []spentRec
+		var rt bool
+		c, r, unpin, rt, file = t.followReappendsLocked(cp)
 		crossed = append(crossed, c...)
 		rel = append(rel, r...)
 		retest = retest || rt
-		file = cp.File
-		next, chain := t.takePendingReappendLocked(cur)
-		if !chain {
-			break
-		}
-		unpin = append(unpin, next.Segment)
-		if next == cur {
-			break
-		}
-		src, cur = cp, next
 	}
 	t.rm.Unlock()
 	t.fireCrossed(crossed)
@@ -675,6 +763,39 @@ func (t *Tracker) reappendLocked(src Rec, newLoc segment.Location) (Rec, []core.
 		t.marks[cp] = marks
 	}
 	return cp, crossed, rel, false, true
+}
+
+// followReappendsLocked moves src through every re-append handoff already
+// waiting on its current place, under one rm hold, so a chain of copies is
+// registered at its final home before any sweep can take an intermediate
+// one. It returns the segments whose handoff pins the caller releases after
+// unlocking. The caller holds rm.
+func (t *Tracker) followReappendsLocked(src Rec) ([]core.SegmentID, []spentRec, []core.SegmentID, bool, core.FileID) {
+	var crossed []core.SegmentID
+	var rel []spentRec
+	var unpin []core.SegmentID
+	retest := false
+	file := src.File
+	for {
+		next, ok := t.takePendingReappendLocked(src.Loc)
+		if !ok {
+			break
+		}
+		unpin = append(unpin, next.Segment)
+		if next == src.Loc {
+			break
+		}
+		cp, c, r, rt, moved := t.reappendLocked(src, next)
+		if !moved {
+			break
+		}
+		crossed = append(crossed, c...)
+		rel = append(rel, r...)
+		retest = retest || rt
+		file = cp.File
+		src = cp
+	}
+	return crossed, rel, unpin, retest, file
 }
 
 // fireCrossed fires the candidate for each segment a class transition
@@ -1367,23 +1488,34 @@ func (t *Tracker) RegisterForgetPending(rec Rec, segs []core.SegmentID) {
 // until its completion makes it durable.
 func (t *Tracker) registerForget(rec Rec, segs []core.SegmentID, pending bool) {
 	t.rm.Lock()
-	next, reappend := t.takePendingReappendLocked(rec.Loc)
+	first, reappend := t.takePendingReappendLocked(rec.Loc)
 	placed := rec
+	var unpin []core.SegmentID
 	if reappend {
-		placed.Seg = next.Segment
-		placed.Loc = next
+		unpin = append(unpin, first.Segment)
+		placed.Seg = first.Segment
+		placed.Loc = first
 	}
 	crossed, rel, retest := t.registerForgetLocked(placed, segs, pending, !pending)
+	file := rec.File
+	if reappend {
+		c, r, u, rt, f := t.followReappendsLocked(placed)
+		crossed = append(crossed, c...)
+		rel = append(rel, r...)
+		unpin = append(unpin, u...)
+		retest = retest || rt
+		file = f
+	}
 	t.rm.Unlock()
 	t.fireCrossed(crossed)
 	for _, s := range rel {
 		t.releaseCount(s.rec, s.delta)
 	}
 	if retest {
-		t.retest(rec.File)
+		t.retest(file)
 	}
-	if reappend {
-		t.Unpin(next.Segment)
+	for _, seg := range unpin {
+		t.Unpin(seg)
 	}
 }
 

@@ -255,6 +255,9 @@ func (c *Copier) carryDeferredLoss(ctx context.Context, seg core.SegmentID, entr
 		pl, err = c.streams.For(entry.File).AppendRoll(h, body, segment.Roll{Repack: true})
 	}
 	if err != nil {
+		if pl.Loc != (segment.Location{}) {
+			c.tracker.AbandonReappend(pl.Loc)
+		}
 		return fmt.Errorf("reclaim: carrying segment %d: placing the deferred loss record of seq %d: %w", seg, entry.Seq, err)
 	}
 	if c.drawn != nil {
@@ -421,6 +424,9 @@ func (c *Copier) placeCarried(ctx context.Context, rec Rec, h format.RecordHeade
 		pl, err = c.streams.For(rec.File).AppendRoll(nh, body, segment.Roll{Repack: true})
 	}
 	if err != nil {
+		if pl.Loc != (segment.Location{}) {
+			c.tracker.AbandonReappend(pl.Loc)
+		}
 		return CarriedRec{}, fmt.Errorf("reclaim: placing the carried record of seq %d: %w", rec.Seq, err)
 	}
 	cp := rec

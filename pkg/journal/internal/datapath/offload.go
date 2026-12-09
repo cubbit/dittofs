@@ -403,6 +403,9 @@ func (c *Core) appendHeader(tag core.ShareTag, id core.FileID, kind format.Kind,
 	}, format.RecordBody{})
 	if err != nil {
 		c.headroom.Refund(draw)
+		if pl.Loc != (segment.Location{}) {
+			c.liveness.AbandonReappend(pl.Loc)
+		}
 		return segment.Location{}, err
 	}
 	c.headroom.Drawn(draw, pl.Loc.Segment)

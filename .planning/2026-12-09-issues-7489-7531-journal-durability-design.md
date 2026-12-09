@@ -202,8 +202,13 @@ its new place in a pending map and pins the copy's segment, so the copy can
 neither retire nor be lost to that race. The caller consumes the handoff and
 registers the copy in the same registry-lock hold, never registering the
 failed original first; a chained re-append is moved under the same hold. The
-pin is released once the copy's registration lands. A pending entry whose
-original never registers is dropped when the copy's segment retires.
+pin is released once the copy's registration lands. An append that fails
+after its bytes reached the stream calls `AbandonReappend`: the failed place
+and every handoff connected to it are tombstoned and dropped, their pins are
+released, and a later re-append of that record or its copies is let through
+without a handoff. Tombstones leave when their segment retires. A pending
+entry whose original never registers is dropped when the copy's segment
+retires.
 
 Repack carries the pending state atomically: `CarryForget(src, cp)` clones the
 source's snapshot and pending flag and registers the copy under one registry

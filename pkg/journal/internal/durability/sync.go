@@ -47,6 +47,12 @@ type Config struct {
 	// copy the tracker does not hold. Nil registers nothing.
 	ReappendRegister func(oldLoc, newLoc segment.Location)
 
+	// ReappendAbandon, when set, is told the place of a header-only record
+	// whose append failed after its bytes reached the stream, so the
+	// tracker can drop a re-append handoff the caller will never register.
+	// Nil abandons nothing.
+	ReappendAbandon func(at segment.Location)
+
 	// Index is the placement index the layer lifts retained content out of
 	// when a sync completes. It is required.
 	Index *index.Index
@@ -479,6 +485,8 @@ type Durability struct {
 	landed func(tag core.ShareTag, n int64)
 	// reappendRegister is Config.ReappendRegister.
 	reappendRegister func(oldLoc, newLoc segment.Location)
+	// reappendAbandon is Config.ReappendAbandon.
+	reappendAbandon func(at segment.Location)
 
 	// readOnly is the journal's read-only entry, handed the failure that
 	// stopped a stream. New installs Enter; it is replaceable before Start.
@@ -616,6 +624,7 @@ func New(cfg Config) (*Durability, error) {
 		resolved:         cfg.Resolved,
 		landed:           cfg.Landed,
 		reappendRegister: cfg.ReappendRegister,
+		reappendAbandon:  cfg.ReappendAbandon,
 		index:            cfg.Index,
 		undo:             cfg.Undo,
 		made:             map[uint32]*stream{},

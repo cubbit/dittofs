@@ -443,6 +443,9 @@ func (d *Durability) appendRecord(l Loss) (segment.Location, error) {
 	s := streams.For(l.File)
 	placed, err := s.Append(h, body)
 	if err != nil {
+		if placed.Loc != (segment.Location{}) && d.reappendAbandon != nil {
+			d.reappendAbandon(placed.Loc)
+		}
 		return segment.Location{}, err
 	}
 	if d.landed != nil {

@@ -286,8 +286,13 @@ func (c *Core) appendRemoval(ctx context.Context, s *Share, id core.FileID, spec
 		Tag:     s.Tag,
 	}, body)
 	if err != nil {
-		// The record never landed, so the headroom never spent it.
+		// The record never landed, so the headroom never spent it. Its
+		// bytes may still have reached the ledger, so a re-append that
+		// raced the failure must not keep a handoff alive.
 		c.headroom.Refund(draw)
+		if pl.Loc != (segment.Location{}) {
+			c.liveness.AbandonReappend(pl.Loc)
+		}
 		return core.Version{}, segment.Location{}, err
 	}
 	c.headroom.Drawn(draw, pl.Loc.Segment)

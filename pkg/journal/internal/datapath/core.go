@@ -689,6 +689,9 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		ReappendRegister: func(oldLoc, newLoc segment.Location) {
 			tr.RegisterReappend(oldLoc, newLoc)
 		},
+		ReappendAbandon: func(at segment.Location) {
+			tr.AbandonReappend(at)
+		},
 		Clock:    deps.Clock,
 		Domains:  domains,
 		Tracer:   deps.Tracer,
