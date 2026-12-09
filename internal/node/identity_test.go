@@ -116,7 +116,7 @@ func putSetting(t *testing.T, h *nodetest.Harness, key, value string) {
 
 // putSettings writes each installation setting of rows, key to value, in
 // one transaction, so no reconcile pass reads some of them without the rest.
-func putSettings(t *testing.T, h *nodetest.Harness, rows map[string]string) {
+func putSettings(t testing.TB, h *nodetest.Harness, rows map[string]string) {
 	t.Helper()
 	scope := entity.SettingScope{Kind: entity.ScopeInstallation}
 	err := h.Store().ControlPlane().Write(t.Context(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {

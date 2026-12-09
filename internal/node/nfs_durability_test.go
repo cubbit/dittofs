@@ -309,18 +309,30 @@ func (o *ops) op(code uint32) *nfswire.Writer {
 // compound sends o and answers the COMPOUND's status, and a reader at its
 // first operation's result.
 func (v *v41Client) compound(ctx context.Context, o *ops) (uint32, *nfswire.Reader, error) {
-	var w nfswire.Writer
-	w.String("")
-	w.Uint32(minor41)
-	w.Uint32(o.n)
-	rep, err := v.c.Do(ctx, nfsclient.Call{Prog: progNFS, Vers: nfsV4, Proc: procCompound, Cred: v.cred, Args: append(w.Bytes(), o.w.Bytes()...)})
+	rep, err := v.c.Do(ctx, nfsclient.Call{Prog: progNFS, Vers: nfsV4, Proc: procCompound, Cred: v.cred, Args: compoundArgs(o)})
 	if err != nil {
 		return 0, nil, err
 	}
 	if rep.Denied || rep.Stat != 0 {
 		return 0, nil, fmt.Errorf("COMPOUND: the call was not accepted: %+v", rep)
 	}
-	r := nfswire.NewReader(rep.Body)
+	return compoundReply(rep.Body)
+}
+
+// compoundArgs is COMPOUND4args holding o: an empty tag, minor version 1
+// and o's operations.
+func compoundArgs(o *ops) []byte {
+	var w nfswire.Writer
+	w.String("")
+	w.Uint32(minor41)
+	w.Uint32(o.n)
+	return append(w.Bytes(), o.w.Bytes()...)
+}
+
+// compoundReply reads a COMPOUND4res's status, tag and result count off
+// body, and answers the status and a reader at its first operation's result.
+func compoundReply(body []byte) (uint32, *nfswire.Reader, error) {
+	r := nfswire.NewReader(body)
 	st, err := r.Uint32()
 	if err == nil {
 		_, err = r.Opaque() // the tag
@@ -346,18 +358,25 @@ func result(r *nfswire.Reader, want uint32) (uint32, error) {
 // owners numbers the clients newV41 sets up, so no two share an owner.
 var owners atomic.Uint64
 
-// newV41 dials addr and sets up an NFSv4.1 client under owner: EXCHANGE_ID,
-// CREATE_SESSION with no back channel, and RECLAIM_COMPLETE (RFC 8881
-// section 18.51.3). The connection is closed when the test ends.
-func newV41(t *testing.T, addr netip.AddrPort, cred nfsclient.Auth, owner string) *v41Client {
+// newV41 dials addr and sets up an NFSv4.1 client under owner over the
+// connection, as openV41 does. The connection is closed when the test ends.
+func newV41(t testing.TB, addr netip.AddrPort, cred nfsclient.Auth, owner string) *v41Client {
 	t.Helper()
-	owner = fmt.Sprint(owner, "-", owners.Add(1)) // every client its own, never a second EXCHANGE_ID of one
-	ctx := durWithin(t)
-	c, err := nfsclient.Dial(ctx, addr)
+	c, err := nfsclient.Dial(durWithin(t), addr)
 	if err != nil {
 		t.Fatalf("dial the node's NFS port: %v", err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
+	return openV41(t, c, cred, owner)
+}
+
+// openV41 sets up an NFSv4.1 client under owner over c: EXCHANGE_ID,
+// CREATE_SESSION with no back channel, and RECLAIM_COMPLETE (RFC 8881
+// section 18.51.3).
+func openV41(t testing.TB, c *nfsclient.Client, cred nfsclient.Auth, owner string) *v41Client {
+	t.Helper()
+	owner = fmt.Sprint(owner, "-", owners.Add(1)) // every client its own, never a second EXCHANGE_ID of one
+	ctx := durWithin(t)
 	v := &v41Client{c: c, cred: cred}
 
 	// EXCHANGE_ID4args: the owner's verifier and name, no flags, SP4_NONE,
@@ -449,6 +468,12 @@ func (v *v41Client) send(ctx context.Context, o *ops, last uint32) (uint32, *nfs
 	if err != nil {
 		return 0, nil, err
 	}
+	return v.results(st, r, last)
+}
+
+// results reads, off r at the first result of a COMPOUND whose status is st,
+// what send answers.
+func (v *v41Client) results(st uint32, r *nfswire.Reader, last uint32) (uint32, *nfswire.Reader, error) {
 	seqSt, err := result(r, op4Sequence)
 	if err != nil {
 		return 0, nil, err
@@ -542,7 +567,7 @@ func (v *v41Client) read(ctx context.Context, fh []byte, off uint64, n uint32) (
 
 // durWithin is the test's context bounded by a generous real-time backstop:
 // a reply that never comes fails the call rather than the test binary.
-func durWithin(t *testing.T) context.Context {
+func durWithin(t testing.TB) context.Context {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	t.Cleanup(cancel)
@@ -590,7 +615,7 @@ func newDurNode(t *testing.T, extra []journal.Option, opts ...nodetest.Option) *
 
 // openShare creates the share name on storeA, whose root everyone may read
 // and write, squashing nobody.
-func openShare(t *testing.T, h *nodetest.Harness, name string) entity.Share {
+func openShare(t testing.TB, h *nodetest.Harness, name string) entity.Share {
 	t.Helper()
 	sh := createShare(t, h, name, storeA)
 	cp := h.Store().ControlPlane()
