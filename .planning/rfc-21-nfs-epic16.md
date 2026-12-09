@@ -156,6 +156,10 @@ pinned pjdfstest has no tests for (no xattr directory at `03eb257`).
   over SMB as client A, but its client B runs `GETATTR`, an NFS operation, so whether it has an NFS
   step is open (Q6); until answered, RFC 22's epic 16 runs it.
 - **The SMB halves** of the rows through both adapters: RFC 22's implementation plan's epic 16 (D2).
+- **T16.6, T16.9, T16.10 and T16.11's pins on T16.6**: each needs the node to serve SMB, and T16.9
+  and T16.10 RFC 23's implementation plan's epics 7 and 8 too. They are the RFC 21 implementation
+  plan's deferral ledger rows "E16's T16.6", "E16's T16.9", "E16's T16.10" and "E16's T16.11",
+  owned by RFC 22's implementation plan.
   "disable takes effect"'s SMB halves, the Kerberos session and the local NTLM one, are RFC 18's
   implementation plan's E9's (its T9.4, R10), as RFC 22's implementation plan's §1 sends RFC 18
   §10's Tier 2 SMB rows there; T16.6 runs the row through both adapters, so its SMB Kerberos step
