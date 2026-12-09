@@ -1645,13 +1645,15 @@ func (p *Pool) latchSparesReadyLocked() {
 
 // Stop closes the pool and joins the worker. A make in flight completes
 // first, and its spare is held — accounted, on disk — for the next open to
-// re-adopt, unless it is a conditioned make: that one writes no further chunk
-// of its fill and starts no further sync, its file unlinked and its
-// reservation returned, so Stop waits for at most fillPiece bytes of zeros to
-// reach the device rather than a whole cap's (fillPiece says where that
-// bound does not hold). Stop removes no spare: the untaken ones
-// stay in the ledger and on disk. After Stop, Take and Hold return
-// core.ErrClosed, and Start and Kick are no-ops.
+// re-adopt, unless it is a conditioned make still writing its fill: that one
+// writes no further chunk and starts no further sync, its file unlinked and
+// its reservation returned, so Stop waits for at most fillPiece bytes of
+// zeros to reach the device rather than a whole cap's (fillPiece says where
+// that bound does not hold). A conditioned make already past its fill
+// completes as any make does, its last sync covering at most one fillPiece.
+// Stop removes no spare: the untaken ones stay in the ledger and on disk.
+// After Stop, Take and Hold return core.ErrClosed, and Start and Kick are
+// no-ops.
 func (p *Pool) Stop() {
 	p.stop.Do(func() {
 		p.mu.Lock()

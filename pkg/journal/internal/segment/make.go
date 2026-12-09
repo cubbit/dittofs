@@ -100,9 +100,11 @@ func (m *Maker) Make() (core.SegmentID, error) {
 
 // makeConditioned is Make with zeros written over the whole cap, and synced,
 // before the spare is named: a spare of the conditioned grade, as the pool
-// makes its initial stock. Once halt is done the fill writes no further
-// chunk and starts no further sync, and the make fails with halt's error,
-// cleaned up as any failed make is, though every zero may have been written.
+// makes its initial stock. Once halt is done during the fill, the fill
+// writes no further chunk and starts no further sync, and the make fails with
+// halt's error, cleaned up as any failed make is, though every zero may have
+// been written. A halt that lands after the fill's last check leaves the make
+// to sync, rename and name its spare as any make does.
 func (m *Maker) makeConditioned(halt context.Context) (core.SegmentID, error) {
 	return m.makeUnder(halt, m.max, true)
 }
