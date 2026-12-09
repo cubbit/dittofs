@@ -582,20 +582,13 @@ suites:
     # need 68 segments of 256 MiB before their tests run, 34 each with their 16 spares, and the
     # 16 GiB image holds 62, so both stop at 13 spares and wait until their start times out. Run
     # the packages side by side again once the image or the fixture's journal has room for two.
-    cmd: go test -tags=e2e -p 1 -skip Restart -timeout=30m ./test/e2e/...
+    cmd: go test -tags=e2e -p 1 -skip Restart|^TestTLS -timeout=30m ./test/e2e/...
     env:
       DITTOFS_E2E_REQUIRE_NLM: "1"
       DITTOFS_E2E_REQUIRE_KERBEROS: "1"
       # decision: no DITTOFS_E2E_NIGHTLY yet. The two dedup tests it turns on fail in their
       # setup, so it comes back, under nightly, with their fix or their known-failure entries.
     needs: [linux, root, nfs-client, smb-client, nfs4-acl-tools, tcpdump, tshark, "service:localstack"]
-    # decision: no tlshd need and no xprtsec=tls rows yet. RFC 20 §7.5's "§5.5 TLS" rows over a
-    # kernel client (test/e2e/nfs_tls_test.go: the mount, require, the certificate replaced) need
-    # a client kernel with kernel TLS beside its TLS handshake upcall, and the dev container's
-    # kernel has the upcall without kernel TLS, so tlshd cannot finish a handshake there and no row
-    # could be seen to pass or fail where it is written. The node serves RPC-with-TLS already. Add
-    # the rows and tlshd, in the registry's needs and its probe, once a host whose kernel has kernel
-    # TLS runs them.
     # decision: non-blocking on pull requests only, so a failure from outside the code, such as a
     # change to the machine it runs on, can't hold every merge while it's fixed; after a merge and
     # nightly it blocks, so a red e2e makes develop red and posts. Drop this after a week with no
@@ -676,6 +669,20 @@ suites:
           - internal/node/**                  # the grants and export policy both adapters admit by
           - pkg/node/**
           - test/e2e/framework/**             # the mount and fixture code the option runs on
+      # The xprtsec=tls mounts, on pull requests that can affect them. tlshd shakes hands for them
+      # on a kernel with kernel TLS, which tests.yml loads. The dev container's kernel has none, so
+      # dtc does not install tlshd and dt skips this option there, while the plain cell, which
+      # skips these rows, still runs.
+      tls:
+        cmd: go test -tags=e2e -run ^TestTLS -timeout=15m ./test/e2e/
+        tier: pr
+        needs: [linux, root, nfs-client, smb-client, nfs4-acl-tools, tcpdump, tshark, tlshd, "service:localstack"]
+        paths:
+          - internal/tlsconfig/**             # the certificate files and their reload
+          - internal/adapter/nfs/**           # the AUTH_TLS probe and the handshake
+          - pkg/adapter/settings/**           # adapters.nfs.tls
+          - test/e2e/nfs_tls_test.go
+          - test/e2e/framework/capture.go
 
   pjdfstest:
     format: tap

@@ -50,7 +50,7 @@ func TestPRTier(t *testing.T) {
 		"adapter-conformance",
 		"integration", "integration/portmap", "integration/kerberos", "integration/mit-gss", "integration/kdc", "integration/s3-allocs",
 		"operator",
-		"e2e/second-user", "e2e/kerberos", "e2e/cross-protocol",
+		"e2e/second-user", "e2e/kerberos", "e2e/cross-protocol", "e2e/tls",
 		"pjdfstest/badger/3", "pjdfstest/badger/4", "pjdfstest/badger/4.1",
 		"pjdfstest/badger-s3/3", "pjdfstest/badger-s3/4", "pjdfstest/badger-s3/4.1",
 		"pynfs/badger/0", "pynfs/badger/1", "pynfs/badger-s3/0", "pynfs/badger-s3/1",

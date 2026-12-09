@@ -360,6 +360,17 @@ jobs:
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tcpdump tshark
 
+      # tlshd, for the tlshd need: the e2e rows over xprtsec=tls start it themselves, with a trust
+      # store of their own, so the package's service is stopped. Ubuntu's kernels build kernel TLS
+      # as a module, loaded here, so a kernel without it fails this step rather than a row.
+      - name: Install tlshd
+        if: runner.os == 'Linux' && contains(matrix.needs, 'tlshd')
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ktls-utils
+          sudo systemctl disable --now tlshd.service
+          sudo modprobe tls
+
       # dt builds the test tools a cell names under {tools} with nix, at the
       # revisions flake.lock pins. On a push the cache's setup realizes them
       # and publishes them; a pull request or a dispatch only reads the cache.

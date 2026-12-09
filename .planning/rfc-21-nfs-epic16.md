@@ -164,6 +164,9 @@ pinned pjdfstest has no tests for (no xattr directory at `03eb257`).
   implementation plan's E9's (its T9.4, R10), as RFC 22's implementation plan's §1 sends RFC 18
   §10's Tier 2 SMB rows there; T16.6 runs the row through both adapters, so its SMB Kerberos step
   repeats T9.4's, as D2 accepts for a row two epics reach.
+- **"§8.1 privilege"'s `tar xpf` steps over Kerberos** (R25, T16.8): no sign-in binds a Kerberos
+  name to root yet, so root through a `sec=krb5` mount acts as anonymous. The RFC 21
+  implementation plan's deferral ledger, row "E16's T16.8", owned by RFC 18.
 - **RFC 18 §10's "`AUTH_SYS` from the directory", "mint from a claim, guarded" and "`ManageGIDs`"
   over NFSv4**: E7's T7.6 runs them through NFSv3 on the composed node, and their resolution is the
   same for every NFS version once E3's T3.1 has decoded the credential, and NFSv4's statuses for
@@ -459,7 +462,7 @@ test/e2e/
   framework/capture.go         T16.7  Capture, TsharkFields (D8)
   nfs_kernel_test.go           T16.7  drain, reconnect, lock across a restart, v4.0 signal,
                                       close-to-open, proto=udp, cp across namespaces
-  nfs_kerberos_test.go         T16.8  krb5, krb5i, krb5p, keytab rotation, §8.1's tar steps
+  nfs_kerberos_test.go         T16.8  krb5, krb5i, krb5p, keytab rotation
   nfs_tls_test.go              T16.8  xprtsec=tls, require, certificate replaced
   crossprotocol_acl_test.go    T16.9  RFC 19 §9 mode and ACL rows (D2)
   crossprotocol_eval_test.go   T16.10 RFC 19 §9 evaluation rows (D2)
@@ -471,9 +474,9 @@ internal/adapter/nfs/
 internal/adapter/adaptertest/
   allocs_cell_test.go          T16.11 every allocation gate's package is in unit/adapter-allocs
 test/required-tests.json       T16.11 NFS's authorization gates (D6)
-test/suites.yaml               T16.7  e2e needs tshark, its restart option; T16.8 tlshd; T16.9 e2e needs
-                               smbclient; T16.12 adapter-allocs gains NFS's packages; T16.14 node-clone;
-                               T16.13 nfs-night
+test/suites.yaml               T16.7  e2e needs tshark, its restart option; T16.8 the tls option,
+                               needing tlshd; T16.9 e2e needs smbclient; T16.12 adapter-allocs gains
+                               NFS's packages; T16.14 node-clone; T16.13 nfs-night
 test/harness/registry/check.go T16.7  tshark and tlshd (T16.8) in the closed set of needs
 test/harness/needs/needs.go    T16.7  their probes and packages
 bench/ditto/
@@ -770,17 +773,20 @@ in a subtask (§9, gap 8).
 
 ### T16.8 Kerberos and TLS mounts
 
-**Subtask T16.8 estimate: 3.25 man-days.**
+**Subtask T16.8 estimate: 3.25 man-days**, set before "§8.1 privilege"'s `tar xpf` steps over
+Kerberos were deferred (§1.2).
 
 - **Track:** the team. **Depends on:** T16.7, E3, E13, S6b.
-- **Covers:** R25, R57, R58, R59, R60.
+- **Covers:** R57, R58, R59, R60; R25's steps over Kerberos are deferred (§1.2).
 - **Deliverables:** `test/e2e/nfs_kerberos_test.go`, added to the `kerberos` option's `paths:`,
   on the framework's KDC helper: mounts at
   `krb5`, `krb5i` and `krb5p`, a file created by each owned by its principal, `krb5p` read through
-  `Capture`, a mount with a ticket the server refuses, keytab rotation, and "§8.1 privilege"'s `tar
-  xpf` steps under `no_root_squash` and `root_squash`; `test/e2e/nfs_tls_test.go`: an `xprtsec=tls`
-  mount, `require`, the certificate files replaced. `test/suites.yaml`'s `e2e` gains `tlshd` among
-  its needs, added to the harness's set of needs and probed as T16.7 adds `tshark`. The Kerberos
+  `Capture`, a mount with a ticket the server refuses, and keytab rotation ("§8.1 privilege"'s `tar
+  xpf` steps over Kerberos are deferred, §1.2); `test/e2e/nfs_tls_test.go`: an `xprtsec=tls`
+  mount, `require`, the certificate files replaced. `test/suites.yaml`'s `e2e` gains a `tls` option
+  running them, with `tlshd` among its needs, and the plain cell skips them, so dtc, whose kernel has
+  no kernel TLS, still runs the rest; `tlshd` is added to the harness's set of needs and probed as
+  T16.7 adds `tshark`. The Kerberos
   tests' names contain `Kerberos`, which `e2e`'s `kerberos` option selects. `tests.yml`'s data-path skip
   stops skipping `e2e/kerberos` by name if RFC 23's T8.8 or another protocol plan's Kerberos row has
   not already (RFC 23's implementation plan's epic 8, its D2). No later subtask consumes them.
@@ -797,7 +803,7 @@ in a subtask (§9, gap 8).
     bytes after it.
   - The first mount keeps working after the keytab and the certificates change, and a new mount
     presents the new certificate.
-- **Tests:** in `e2e/kerberos` and `e2e`, at the kernel client: the owner of each created file
+- **Tests:** in `e2e/kerberos` and `e2e/tls`, at the kernel client: the owner of each created file
   (catches a mount acting as anonymous, R57); `TsharkFields` empty for NFS operations in the `krb5p`
   capture, with the credential's service privacy (catches `krb5p` sent as integrity or in clear,
   R57); the mount with a refused ticket failing, with no mount left behind, and a mount without `sec=`
@@ -810,9 +816,7 @@ in a subtask (§9, gap 8).
   alone, a new mount failing against the old certificate, then, the certificate replaced by one from
   that CA, a new mount succeeding (catches the old certificate still presented, or a client that
   verifies nothing, R58); the plaintext mount refused under `require` and the same mount succeeding
-  under `opportunistic` (R58);
-  the owners after `tar xpf` (catches
-  root over Kerberos treated otherwise than root over `AUTH_SYS`, R25). A missing KDC or `tlshd`
+  under `opportunistic` (R58). A missing KDC or `tlshd`
   fails the cell, as `DITTOFS_E2E_REQUIRE_KERBEROS` already does for Kerberos (R60).
 
 ### T16.9 RFC 19's mode and ACL rows through both adapters
@@ -1123,7 +1127,7 @@ Gaps, not questions:
    pieces do.
 7. **The e2e prerequisites** (`tlshd` for `xprtsec=tls`, `tcpdump` and `tshark`, `smbclient` for
    `smbcacls`) are host setup the runners lack today; each is named in `e2e`'s `needs:`, which its
-   options inherit, and `tcpdump`, `tshark` and `tlshd` added to the harness's closed set of needs
+   options inherit (`tlshd` in its `tls` option's alone), and `tcpdump`, `tshark` and `tlshd` added to the harness's closed set of needs
    (T16.7, T16.8), so a runner without one fails rather than skips. knfsd is `nfs-night`'s need, on
    the dedicated host (D4). T16.14's large clones
    need 12 GiB free under the nightly `unit/node-clone` cell's temporary directory, and fail

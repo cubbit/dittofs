@@ -676,7 +676,7 @@ whole registry when it loads, so a mistake fails fast with exit 3. The fields:
 | `format` | How results come back: `exit`, `go-json`, `junit`, `tap`, `subunit`, `trx` or `nfstest` |
 | `tier` | `pr`, `merge`, `nightly` or `manual` (default `merge`) |
 | `blocking` | Whether a failure blocks, overall or per tier (default true) |
-| `needs` | What the machine must give: `linux`, `macos`, `windows`, `root`, `docker`, `podman`, `rpcbind`, `knfsd`, `nfs-client`, `smb-client`, `smbclient`, `nfs4-acl-tools`, `kerberos`, `dm-flakey`, `fio`, `gss-client`, `tcpdump`, `tshark`, `host:dedicated`, `disk:N`, `port:N`, `service:NAME` |
+| `needs` | What the machine must give: `linux`, `macos`, `windows`, `root`, `docker`, `podman`, `rpcbind`, `knfsd`, `nfs-client`, `smb-client`, `smbclient`, `nfs4-acl-tools`, `kerberos`, `dm-flakey`, `fio`, `gss-client`, `tcpdump`, `tshark`, `tlshd`, `host:dedicated`, `disk:N`, `port:N`, `service:NAME` |
 | `needs_by_test` | Extra needs for the tests a glob matches, which then get a cell of their own |
 | `fixture` | What dt starts: `server` (dfs or knfsd), `profile`, `nfs`, `smb`, `shares`, `users`, `kerberos`, `clients`, `reset: each` and more |
 | `image`, `volumes`, `templates` | A container image to run the command in, its mounts, and config templates rendered into `{out}/config` |
@@ -733,7 +733,8 @@ The stores are Badger, and FoundationDB for a cluster: add no new Postgres test.
 with `-p 1`, one package at a time.
 
 **E2E.** It needs Linux, root, the kernel NFS and SMB clients, `nfs4-acl-tools`, `tcpdump`, `tshark`
-and Localstack. On a Mac, `dt run e2e` goes to dtc once Localstack is up.
+and Localstack. On a Mac, `dt run e2e` goes to dtc once Localstack is up. Its `tls` option needs
+`tlshd` too (below), which dtc lacks.
 
 ```bash
 test/harness/bin/dt services up localstack
@@ -741,6 +742,7 @@ test/harness/bin/dt run e2e                                  # every test
 test/harness/bin/dt run e2e TestNFSv4BasicOperations
 test/harness/bin/dt run e2e --kerberos                       # Kerberos over NFS and SMB
 test/harness/bin/dt run e2e --cross-protocol                 # NFS and SMB on the same files
+test/harness/bin/dt run e2e --tls                            # xprtsec=tls, on a kernel with kernel TLS
 test/harness/bin/dt run e2e --stress                         # nightly
 test/harness/bin/dt run e2e --restart-drain                  # tar across a drained restart
 test/harness/bin/dt run e2e --restart                        # nightly: NFSv4 recoveries
@@ -753,12 +755,16 @@ out its grace, at least the 90 s lease, so the plain cell skips them and its `re
 The tests whose names hold `Kerberos` mount over `sec=krb5`, `krb5i` and `krb5p`, NFSv3 and NFSv4.1,
 against a KDC in a container the framework starts, and copy each keytab out of it rather than
 bind-mounting one in, so they run in dtc too. The framework starts `rpc.gssd` itself where systemd
-does not run it, as in dtc. The `xprtsec=tls` mounts are not in the suite yet: Docker Desktop's
-kernel, which dtc runs on a Mac, has no kernel TLS (the `e2e` cell's `decision:` in
-`test/suites.yaml`).
+does not run it, as in dtc.
 
-The plain `e2e` cell runs after a merge and blocks there. Its `kerberos` and `cross-protocol`
-options run on pull requests that touch their files, without blocking. The suite sets
+The tests whose names start `TestTLS` mount over `xprtsec=tls` with certificates they make, and
+start `tlshd` themselves, with a trust store of their own, so `tlshd` must be installed and not
+running, and the kernel must have kernel TLS (`modprobe tls`). The plain cell skips them and the
+`tls` option runs them. Docker Desktop's kernel, which dtc runs on a Mac, has no kernel TLS, so
+`tlshd` could not finish a handshake there; dtc does not install it, and dt skips the option there.
+
+The plain `e2e` cell runs after a merge and blocks there. Its `kerberos`, `cross-protocol` and
+`tls` options run on pull requests that touch their files, without blocking. The suite sets
 `DITTOFS_E2E_REQUIRE_NLM=1` and `DITTOFS_E2E_REQUIRE_KERBEROS=1`, so a missing prerequisite fails
 a test instead of skipping it. E2E has no known file: a failing e2e test is fixed, not listed.
 
@@ -1411,6 +1417,7 @@ Flags:
       --stress[=true|false]                       run the suite's stress option
       --stress-scenarios[=true|false]             run the suite's stress-scenarios option
       --tier string                               run at tier T, or at a suite's own tier when wider: it sets args, env and select (default "pr")
+      --tls[=true|false]                          run the suite's tls option
       --transform-allocs[=true|false]             run the suite's transform-allocs option
       --vfs-allocs[=true|false]                   run the suite's vfs-allocs option
       --whole-tree[=true|false]                   run the suite's whole-tree option
