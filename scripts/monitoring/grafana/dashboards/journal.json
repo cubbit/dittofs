@@ -24,7 +24,7 @@
         "defaults": {
           "max": 1,
           "min": 0,
-          "noValue": "no maximum configured",
+          "noValue": "no metrics",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -42,7 +42,18 @@
               }
             ]
           },
-          "unit": "percentunit"
+          "unit": "percentunit",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "-1": {
+                  "text": "no maximum configured",
+                  "color": "green"
+                }
+              }
+            }
+          ]
         },
         "overrides": []
       },
@@ -70,7 +81,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "dittofs_journal_used_bytes{instance=\"$instance\",journal=~\"$journal\"} / dittofs_journal_max_bytes{instance=\"$instance\",journal=~\"$journal\"} and dittofs_journal_max_bytes{instance=\"$instance\",journal=~\"$journal\"} > 0",
+          "expr": "(dittofs_journal_used_bytes{instance=\"$instance\",journal=~\"$journal\"} / dittofs_journal_max_bytes{instance=\"$instance\",journal=~\"$journal\"} and dittofs_journal_max_bytes{instance=\"$instance\",journal=~\"$journal\"} > 0) or (dittofs_journal_max_bytes{instance=\"$instance\",journal=~\"$journal\"} * 0 - 1)",
           "format": "time_series",
           "instant": false,
           "legendFormat": "used",
@@ -1720,7 +1731,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(rate(dittofs_health_export_partial_total{component=\"journal\",instance=\"$instance\"}[$__rate_interval])) or vector(0)",
+          "expr": "sum(rate(dittofs_health_export_partial_total{component=\"journal\",instance=\"$instance\"}[$__rate_interval])) or (vector(0) and on() (sum(dittofs_journal_max_bytes{instance=\"$instance\",journal=~\"$journal\"}) >= bool 0))",
           "format": "time_series",
           "instant": false,
           "legendFormat": "partial exports",
