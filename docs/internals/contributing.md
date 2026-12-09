@@ -398,6 +398,11 @@ exporter is started with rather than by the panels: a DittoFS mount under
 benchmark doesn't get FSSTAT'd on every scrape and can't hang a scrape on a
 stuck mount.
 
+`VFS and NFS` (`vfs-nfs.json`) shows the filesystem service and the NFS
+adapter from the node's own `dittofs_*` series: memory pools and other limits,
+request rate, throughput and per-stage wire latency, then errors and refusals.
+It stays empty until the stack's Prometheus scrapes the node.
+
 node-exporter binds to the gateway of a dedicated bridge (`dfsmon0`), so
 it is not bound on any LAN interface — but that is a routing property, not a
 firewall: a LAN peer that adds a route to the bridge subnet, and any local
