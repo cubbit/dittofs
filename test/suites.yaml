@@ -97,6 +97,19 @@ suites:
           esac
           printf '%s\0' "$f"
         done | xargs -0 shellcheck --severity=warning
+  # The bug-finding rule lint-go leaves off: G115, integer-overflow conversion.
+  # .golangci-nightly.yml's exclusions hold every existing non-test finding, so a
+  # red night is a new one. go run builds the same version lint-go pins, from
+  # source with the repo's Go, so the generic run job needs no install step.
+  # decision: nightly, not pr: about a minute over the tree, and its findings need
+  # triage. decision: not in groups.lint, so a local `dt run lint` stays the PR
+  # set. decision: default build only: the run job has no libfdb_c for
+  # foundationdb, and lint-go covers that build with the base linters.
+  # Regenerate the baseline with test/lint-extra/generate-baseline.sh.
+  lint-extra:
+    tier: nightly
+    cmd: go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run -c .golangci-nightly.yml --timeout=20m
+    timeout: { test: 30m, cell: 40m }
   unit:
     job: Unit Tests (1.26.x)
     parallel: true

@@ -166,6 +166,7 @@ jobs:
                 or .suite == "vfs-stress"
                 or .suite == "adapter-conformance"
                 or .suite == "fuzz"
+                or .suite == "lint-extra"
                 or .suite == "settings-scan-smoke"
                 or .suite == "remote-bench"
                 or .suite == "reconcile-settings-smoke"
