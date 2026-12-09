@@ -582,14 +582,24 @@ func TestTheTickScanOffersWhatNothingHolds(t *testing.T) {
 }
 
 // TestTwoWorkersRetireOneSegmentOnce: two workers over one set, tracker and
-// executor, both offered the same segment, retire it exactly once: the
-// claim a hand-over takes refuses the other's, the executor's queue keeps
-// one entry per id, and the ledger counts no double retire.
+// executor, both offered the same segment, retire it exactly once: one
+// retirement, its bytes freed once, the footprint lowered once, the segment
+// gone from the ledger.
+//
+// Both workers may hand the segment over. Each releases its claim before
+// its hand-over, so the second can reach the executor after the first's
+// retirement has completed and left the queue. That retire then finds the
+// segment gone and subtracts nothing. RFC 1 §7.3 counts such a retire and
+// calls it harmless: two paths that can select one segment will sooner or
+// later both retire it. So the double-retire count is bounded by the extra
+// hand-overs, not held at zero.
 func TestTwoWorkersRetireOneSegmentOnce(t *testing.T) {
 	f := newRetireFixture(t)
-	w1 := f.worker(t, nil, f.retirer)
-	w2 := f.worker(t, nil, f.retirer)
+	exec := &recordedExec{next: f.retirer}
+	w1 := f.worker(t, nil, exec)
+	w2 := f.worker(t, nil, exec)
 	seg := f.sealed(t)
+	usedBefore := f.set.Counters().UsedBytes
 
 	w1.Emptied(seg, at64(seg))
 	w2.Emptied(seg, at64(seg))
@@ -604,23 +614,104 @@ func TestTwoWorkersRetireOneSegmentOnce(t *testing.T) {
 	w1.Stop()
 	w2.Stop()
 
-	// The join has happened, so any second retirement is already in the
-	// channel; a full receive here would be a second handing-over.
+	// The join has happened, so every hand-over of seg is in the executor's
+	// queue or already drained. The queue runs in order and no claim is held
+	// any more, so the sentinel retires only after the executor has tried
+	// every hand-over of seg queued before it. The sentinel is made only
+	// now: a running worker's tick scan would offer it too.
+	sentinel := f.sealed(t)
+	f.retirer.Enqueue(sentinel, segment.NotHeld)
 	select {
 	case id := <-f.retired:
-		t.Fatalf("a second retirement of segment %v arrived, want exactly one", id)
-	default:
+		if id != sentinel {
+			t.Fatalf("a second retirement of segment %v arrived, want exactly one of %v and then the sentinel %v", id, seg, sentinel)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("the sentinel segment %v never retired, want it retired behind every hand-over of %v", sentinel, seg)
 	}
-	if got := f.set.Counters().DoubleRetires; got != 0 {
-		t.Fatalf("DoubleRetires = %d, want 0: the claim must keep one hand-over per segment", got)
+
+	handovers := exec.count()
+	if handovers < 1 {
+		t.Fatalf("hand-overs of segment %v = %d, want at least 1", seg, handovers)
 	}
-	if got, want := f.retirer.Counters().FreedBytes, uint64(segCap); got != want {
-		t.Fatalf("FreedBytes after two offers = %d, want %d: the segment is freed once", got, want)
+	if got, limit := f.set.Counters().DoubleRetires, uint64(handovers-1); got > limit {
+		t.Fatalf("DoubleRetires = %d after %d hand-overs, want at most %d: only a hand-over past the first may find the segment gone", got, handovers, limit)
+	}
+	if got, want := f.retirer.Counters().FreedBytes, uint64(2*segCap); got != want {
+		t.Fatalf("FreedBytes after two offers and the sentinel = %d, want %d: each segment is freed once", got, want)
+	}
+	// usedBefore counts seg but not the sentinel, made and retired since.
+	if got, want := f.set.Counters().UsedBytes, usedBefore-segCap; got != want {
+		t.Fatalf("UsedBytes after the retirements = %d, want %d: the footprint falls by each segment once", got, want)
 	}
 	for _, row := range f.set.Snapshot() {
 		if row.ID == seg {
 			t.Fatalf("the segment %v is still in the ledger's snapshot, want it gone", seg)
 		}
+	}
+}
+
+// TestAHandOverAfterTheRetirementCountsOneDoubleRetire: a hand-over that
+// reaches the executor once the segment's retirement has completed — the
+// late second hand-over two workers can make, each releasing its claim
+// before handing over — retires nothing: no second retirement, no bytes
+// freed or footprint lowered again, and exactly one double retire counted
+// (RFC 1 §7.3).
+func TestAHandOverAfterTheRetirementCountsOneDoubleRetire(t *testing.T) {
+	f := newRetireFixture(t)
+	exec := &recordedExec{next: f.retirer}
+	w := f.worker(t, nil, exec)
+	seg := f.sealed(t)
+	usedBefore := f.set.Counters().UsedBytes
+
+	w.Emptied(seg, at64(seg))
+	select {
+	case id := <-f.retired:
+		if id != seg {
+			t.Fatalf("retired segment %v, want %v", id, seg)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("no retirement arrived, want segment %v", seg)
+	}
+	w.Stop()
+
+	// The retired signal fires inside the retirement, before the executor
+	// drops seg from its queue; a hand-over then would be deduplicated, not
+	// late. The queue runs in order on one goroutine, so a first sentinel's
+	// retirement says seg's retirement has returned and left the queue.
+	retireSentinel := func(what string) core.SegmentID {
+		t.Helper()
+		sentinel := f.sealed(t)
+		f.retirer.Enqueue(sentinel, segment.NotHeld)
+		select {
+		case id := <-f.retired:
+			if id != sentinel {
+				t.Fatalf("%s: segment %v retired, want only the sentinel %v", what, id, sentinel)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("%s: the sentinel segment %v never retired", what, sentinel)
+		}
+		return sentinel
+	}
+	retireSentinel("behind the first retirement")
+
+	// The late hand-over, then a sentinel behind it: its retirement says the
+	// late one was tried.
+	exec.Enqueue(seg, segment.NotHeld)
+	retireSentinel("behind the late hand-over")
+
+	if got, want := exec.count(), 2; got != want {
+		t.Fatalf("hand-overs of segment %v = %d, want %d: the worker's and the late one", seg, got, want)
+	}
+	if got, want := f.set.Counters().DoubleRetires, uint64(1); got != want {
+		t.Fatalf("DoubleRetires = %d, want %d: the late hand-over finds the segment gone and is counted", got, want)
+	}
+	if got, want := f.retirer.Counters().FreedBytes, uint64(3*segCap); got != want {
+		t.Fatalf("FreedBytes = %d, want %d: the segment and the two sentinels, each freed once", got, want)
+	}
+	// usedBefore counts seg but not the sentinels, made and retired since.
+	if got, want := f.set.Counters().UsedBytes, usedBefore-segCap; got != want {
+		t.Fatalf("UsedBytes = %d, want %d: the late hand-over lowers the footprint by nothing", got, want)
 	}
 }
 
