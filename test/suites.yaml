@@ -1125,7 +1125,8 @@ suites:
   # leave every byte they write in its journal until the count ends, beside the spare pool's 8 GiB,
   # so the directory needs room for both. Unset, DITTOFS_BENCH_DIR fails the cell before it runs;
   # a run that writes no benchmark line exits 2 as well. No -race: it changes the latency it
-  # measures. Every reply is checked, so a request that errs fails the cell; no figure does.
+  # measures. Every reply is checked, so a request that errs fails the cell; no figure does. The
+  # timeout is not measured yet: the first full run on the dedicated host sizes it from dt history.
   # decision: format exit, not go-json: go test -json sends no pass event for a passing
   # benchmark, which a go-json cell grades as failed.
   nfs-hotpath-bench:

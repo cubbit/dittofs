@@ -58,7 +58,7 @@ func TestPRTier(t *testing.T) {
 		"wpts/badger-s3", "smbtorture/badger-s3/shard-1", "smbtorture/badger-s3/shard-2",
 		"cthon04/badger/default", "cthon04/badger/v3", "cthon04/badger/v4.0", "cthon04/badger/v4.1", "cthon04/badger/v4.1-noac", "cthon04/badger/v4.1-smallio",
 		"cthon04/badger-s3/default", "cthon04/badger-s3/v3", "cthon04/badger-s3/v4.0", "cthon04/badger-s3/v4.1", "cthon04/badger-s3/v4.1-noac", "cthon04/badger-s3/v4.1-smallio",
-		"vfs-bench/smoke", "bench-smoke",
+		"vfs-bench/smoke", "nfs-hotpath-bench/smoke", "bench-smoke",
 	}
 	if got := names(cells); !slices.Equal(got, want) {
 		t.Fatalf("pr cells:\n got %v\nwant %v", got, want)
@@ -66,7 +66,8 @@ func TestPRTier(t *testing.T) {
 	for _, c := range cells {
 		nonBlocking := c.Name == "unit/windows" ||
 			c.Name == "bench-smoke" || c.Name == "settings-scan-smoke" ||
-			c.Name == "reconcile-settings-smoke" || c.Name == "vfs-bench/smoke" || c.Suite == "e2e"
+			c.Name == "reconcile-settings-smoke" || c.Name == "vfs-bench/smoke" ||
+			c.Name == "nfs-hotpath-bench/smoke" || c.Suite == "e2e"
 		if c.Blocking == nonBlocking {
 			t.Errorf("%s: blocking %t", c.Name, c.Blocking)
 		}

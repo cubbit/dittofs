@@ -1093,7 +1093,6 @@ func (c *hotConn) send(q *hotReq) (uint32, *nfswire.Reader, error) {
 			c.b.StopTimer()
 		}
 		err = c.hb.awaitSpares()
-		time.Sleep(hotPoll) // a pause between polls of the real condition
 		if c.pause {
 			c.b.StartTimer()
 		}
