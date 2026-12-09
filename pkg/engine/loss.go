@@ -364,6 +364,7 @@ func (fe *fileEntry) dropWrite(i int) (dones []func(), deleted bool) {
 	}
 	if op.claimed || op.held {
 		op.dropped = true
+		fe.drops++
 		return dones, false
 	}
 	fe.ops = slices.Delete(fe.ops, i, i+1)
