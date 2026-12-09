@@ -13,8 +13,9 @@
       "gateway-node", "shard", "floating-address", "open-state", "open", "client-id",
       "client-lease", "byte-range-lock", "anonymous-open", "state-reference",
       "caching-grant", "delegation", "recall", "grace-period", "grace-instance",
-      "open-reclaim", "nlm", "pseudo-filesystem", "handle", "journal", "engine",
-      "write-verifier", "rpc", "compound", "auxiliary-service", "session"
+      "open-reclaim", "nlm", "pseudo-filesystem", "journal", "engine", "metadata-store",
+      "write-verifier", "stability-point", "retry-later", "lock-owner", "compound",
+      "auxiliary-service", "core", "codec", "reference-server", "dedup-table", "installation"
     ],
     "new": [
       "slot", "reply-cache", "stateid", "back-channel",
