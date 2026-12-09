@@ -113,7 +113,7 @@ func TestConformanceRunsBadgerS3(t *testing.T) {
 // same host.
 func TestDedicatedHost(t *testing.T) {
 	r := repo(t)
-	want := map[string][]string{"merge": {"system"}, "nightly": {"unit/node-clone", "perf-night", "journal-bench-data", "nfs-night", "vfs-bench/nightly", "carver-bench", "system", "system/dedicated"}}
+	want := map[string][]string{"merge": {"system"}, "nightly": {"unit/node-clone", "perf-night", "journal-bench-data", "nfs-night/calibration", "vfs-bench/nightly", "carver-bench", "system", "system/dedicated"}}
 	for _, tier := range []string{"pr", "merge", "nightly"} {
 		cells, err := Plan("../../..", r, tier, nil)
 		if err != nil {
