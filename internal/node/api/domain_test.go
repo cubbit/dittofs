@@ -297,11 +297,18 @@ const (
 	testDirPath = "/api/v1/installation:test-directory"
 	joinPath    = "/api/v1/installation:join-domain"
 	rotatePath  = "/api/v1/installation:rotate-machine-password"
+	leavePath   = "/api/v1/installation:leave-domain"
 )
 
 func onlineJoin(spec, user, password string) string {
 	return `{"spec":{"mode":"online"` + spec + `},"credential":{"user":"` + user + `","password":"` + b64(password) + `"}}`
 }
+
+func onlineLeave(spec, user, password string) string {
+	return `{"spec":{"mode":"online"` + spec + `},"credential":{"user":"` + user + `","password":"` + b64(password) + `"}}`
+}
+
+const offlineLeave = `{"spec":{"mode":"offline"}}`
 
 func offlineJoin(account, password string) string {
 	return `{"spec":{"mode":"offline","account":"` + account + `"},"credential":{"password":"` + b64(password) + `"}}`
@@ -323,6 +330,8 @@ func TestDomainRoutesRefusedWithoutTheirInterface(t *testing.T) {
 		{"rotate-machine-password", http.MethodPost, rotatePath, "", []string{"Idempotency-Key", "rotate"}},
 		{"an online join-domain", http.MethodPost, joinPath, onlineJoin("", "Administrator@AD.EXAMPLE", "adm1n-pw"), nil},
 		{"an offline join-domain", http.MethodPost, joinPath, offlineJoin("DFS$", "c0mputer-pw"), nil},
+		{"an online leave-domain", http.MethodPost, leavePath, onlineLeave("", "Administrator@AD.EXAMPLE", "adm1n-pw"), nil},
+		{"an offline leave-domain", http.MethodPost, leavePath, offlineLeave, nil},
 		{"a user created with a Kerberos name", http.MethodPost, "/api/v1/users", `{"spec":{"name":"carol","kerberos":"carol@AD.EXAMPLE"}}`, []string{"Idempotency-Key", "carol"}},
 		{"a user given a Kerberos name", http.MethodPut, "/api/v1/users/" + alice.ID, `{"spec":{"name":"alice","kerberos":"alice@AD.EXAMPLE"}}`, []string{"If-Match", strconv.Quote(strconv.FormatUint(alice.Generation, 10))}},
 	} {
@@ -621,6 +630,167 @@ func TestOfflineJoinDomain(t *testing.T) {
 	}
 	if l := d.leaks(t, replies, pw); len(l) != 0 {
 		t.Errorf("found %q, want no idempotency record and the password only sealed", l)
+	}
+}
+
+// A leave the request itself rules out is refused 400 naming the field,
+// before anything is held or written: an Idempotency-Key, an online leave
+// missing the administrator's name or password, an offline leave carrying a
+// credential or asking to delete the account, and a mode that is neither.
+func TestLeaveDomainRefusesTheRequest(t *testing.T) {
+	d := serveDomain(t, false)
+	d.joinAs(t, "NAS$")
+	const user, pw = "Administrator@AD.EXAMPLE", "Adm1n-s3cret-c41e"
+	var replies []reply
+	for _, tc := range []struct {
+		name, body, field string
+		hdr               []string
+	}{
+		{"an online leave with an Idempotency-Key", onlineLeave("", user, pw), "Idempotency-Key", []string{"Idempotency-Key", "leave"}},
+		{"an offline leave with an Idempotency-Key", offlineLeave, "Idempotency-Key", []string{"Idempotency-Key", "leave"}},
+		{"an online leave naming no administrator", onlineLeave("", "", pw), "credential.user", nil},
+		{"an online leave with no password", `{"spec":{"mode":"online"},"credential":{"user":"` + user + `"}}`, "credential.password", nil},
+		{"an offline leave with a credential", `{"spec":{"mode":"offline"},"credential":{"password":"` + b64(pw) + `"}}`, "credential", nil},
+		{"an offline leave asking to delete", `{"spec":{"mode":"offline","delete":true}}`, "spec.delete", nil},
+		{"a leave of no mode", `{"spec":{}}`, "spec.mode", nil},
+	} {
+		r := d.do(t, http.MethodPost, leavePath, tc.body, tc.hdr...)
+		replies = append(replies, r)
+		if r.status != http.StatusBadRequest || r.problem(t).Field != tc.field {
+			t.Errorf("%s: answered %d %s, want 400 naming %s", tc.name, r.status, r.body, tc.field)
+		}
+	}
+	if ops, h := d.operations(t), d.joins.taken(); len(ops) != 0 || len(h) != 0 {
+		t.Errorf("after the refusals: operations %+v, holds %+v, want none", ops, h)
+	}
+	if in := d.installationRecord(t); !in.Join.Joined || in.Join.Account != "NAS$" {
+		t.Errorf("join %+v, want still joined as NAS$", in.Join)
+	}
+	if l := d.leaks(t, replies, pw); len(l) != 0 {
+		t.Errorf("found %q, want no idempotency record and the password nowhere", l)
+	}
+}
+
+// A leave of an installation that is not joined is refused 409 not_joined in
+// the write that would create it: the online one's hold is released and no
+// operation is written.
+func TestLeaveDomainRefusedNotJoined(t *testing.T) {
+	d := serveDomain(t, false)
+	for _, tc := range []struct{ name, body string }{
+		{"online", onlineLeave("", "Administrator@AD.EXAMPLE", "adm1n")},
+		{"offline", offlineLeave},
+	} {
+		r := d.do(t, http.MethodPost, leavePath, tc.body)
+		if r.status != http.StatusConflict || r.problem(t).Code != apiv1.CodeNotJoined {
+			t.Errorf("an %s leave of an installation not joined: answered %d %s, want 409 not_joined", tc.name, r.status, r.body)
+		}
+	}
+	if ops := d.operations(t); len(ops) != 0 {
+		t.Errorf("operations: %+v, want none", ops)
+	}
+	if h := d.joins.taken(); len(h) != 1 || !h[0].released {
+		t.Errorf("holds %+v, want the online leave's, released", h)
+	}
+}
+
+// An online leave of a joined installation writes its operation on the
+// installation, its params the mode and the delete alone, and holds the
+// administrator credential under the operation's ID. While it runs, a second
+// leave, an online join that takes the installation over, a rotation and an
+// offline join's hand-over are each refused 409 operation_running naming it,
+// and the hand-over writes no version. No idempotency record is kept, and
+// the administrator's password is found nowhere.
+func TestOnlineLeaveDomain(t *testing.T) {
+	d := serveDomain(t, true)
+	d.joinAs(t, "NAS$")
+	const user, pw = "Administrator@AD.EXAMPLE", "Adm1n-s3cret-5b9d"
+	r := d.do(t, http.MethodPost, leavePath, onlineLeave(`,"delete":true`, user, pw))
+	replies := []reply{r}
+	if r.status != http.StatusAccepted {
+		t.Fatalf("online leave: answered %d %s, want 202", r.status, r.body)
+	}
+	ops := d.operations(t)
+	if len(ops) != 1 {
+		t.Fatalf("operations: %+v, want one", ops)
+	}
+	op, in := ops[0], d.installationRecord(t)
+	if op.Kind != string(apiv1.OpLeaveDomain) || op.Target.Kind != entity.ResourceInstallation || !bytes.Equal(op.Target.ID, in.ID[:]) {
+		t.Errorf("operation kind %q target %v, want %s on the installation %x", op.Kind, op.Target, apiv1.OpLeaveDomain, in.ID)
+	}
+	if string(op.Params) != `{"mode":"online","delete":true}` {
+		t.Errorf("params %s, want the online leave's mode and delete alone", op.Params)
+	}
+	if h := d.joins.taken(); len(h) != 1 || h[0].id != op.ID || h[0].released {
+		t.Errorf("holds %+v, want one under the operation %v, not released", h, op.ID)
+	}
+	running := uuid.UUID(op.ID).String()
+	for _, tc := range []struct {
+		name, path, body string
+		hdr              []string
+	}{
+		{"a second online leave", leavePath, onlineLeave("", user, pw), nil},
+		{"an offline leave", leavePath, offlineLeave, nil},
+		{"an online join taking the installation over", joinPath, onlineJoin(`,"takeover":true`, user, pw), nil},
+		{"a rotation", rotatePath, "", []string{"Idempotency-Key", "rotate"}},
+		{"an offline join's hand-over", joinPath, `{"spec":{"mode":"offline","account":"NAS$","takeover":true},"credential":{"password":"` + b64("C0mputer-pw") + `"}}`, nil},
+	} {
+		r := d.do(t, http.MethodPost, tc.path, tc.body, tc.hdr...)
+		replies = append(replies, r)
+		if r.status != http.StatusConflict || r.problem(t).Code != apiv1.CodeOperationRunning || !slices.Contains(r.problem(t).Names, running) {
+			t.Errorf("%s while the leave runs: answered %d %s, want 409 operation_running naming %s", tc.name, r.status, r.body, running)
+		}
+	}
+	if got := d.operations(t); len(got) != 1 {
+		t.Errorf("operations after the refusals: %d, want 1", len(got))
+	}
+	if in := d.installationRecord(t); in.MachinePassword != (entity.SecretRef{}) {
+		t.Errorf("machine password named: %v, want no version handed over", in.MachinePassword)
+	}
+	if h := d.joins.taken(); len(h) != 3 || h[0].released || !h[1].released || !h[2].released {
+		t.Errorf("holds %+v, want the leave's held and the refused leave's and join's released", h)
+	}
+	if l := d.leaks(t, replies, pw); len(l) != 0 {
+		t.Errorf("found %q, want no idempotency record and the password nowhere", l)
+	}
+}
+
+// An offline leave of a joined installation holds nothing and records the
+// mode alone; a leave is refused 409 operation_running naming the join or
+// the rotation that runs.
+func TestLeaveDomainRefusedWhileAJoinOrRotationRuns(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, body string
+		hdr              []string
+	}{
+		{"a rotation", rotatePath, "", []string{"Idempotency-Key", "rotate"}},
+		{"a join", joinPath, onlineJoin(`,"takeover":true`, "Administrator@AD.EXAMPLE", "adm1n"), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := serveDomain(t, false)
+			d.joinAs(t, "NAS$")
+			if r := d.do(t, http.MethodPost, tc.path, tc.body, tc.hdr...); r.status != http.StatusAccepted {
+				t.Fatalf("%s: answered %d %s, want 202", tc.name, r.status, r.body)
+			}
+			running := uuid.UUID(d.operations(t)[0].ID).String()
+			r := d.do(t, http.MethodPost, leavePath, offlineLeave)
+			if r.status != http.StatusConflict || r.problem(t).Code != apiv1.CodeOperationRunning || !slices.Contains(r.problem(t).Names, running) {
+				t.Errorf("an offline leave while %s runs: answered %d %s, want 409 operation_running naming %s", tc.name, r.status, r.body, running)
+			}
+			if got := d.operations(t); len(got) != 1 {
+				t.Errorf("operations: %d, want 1", len(got))
+			}
+		})
+	}
+	d := serveDomain(t, false)
+	d.joinAs(t, "NAS$")
+	if r := d.do(t, http.MethodPost, leavePath, offlineLeave); r.status != http.StatusAccepted {
+		t.Fatalf("offline leave: answered %d %s, want 202", r.status, r.body)
+	}
+	if ops := d.operations(t); len(ops) != 1 || ops[0].Kind != string(apiv1.OpLeaveDomain) || string(ops[0].Params) != `{"mode":"offline"}` {
+		t.Errorf("operations %+v, want one offline leave", ops)
+	}
+	if h := d.joins.taken(); len(h) != 0 {
+		t.Errorf("holds %+v, want none for an offline leave", h)
 	}
 }
 

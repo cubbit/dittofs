@@ -619,8 +619,11 @@ func TestWiredEveryWriteAudited(t *testing.T) {
 		ap.do(wiredWrite{by: a, route: "POST /api/v1/installation:rotate-signing-key", path: "/api/v1/installation:rotate-signing-key", hdr: idemKey()})
 		ap.do(wiredWrite{by: a, route: "POST /api/v1/installation:test-directory", path: "/api/v1/installation:test-directory", hdr: idemKey()})
 		ap.do(wiredWrite{by: a, route: "POST /api/v1/installation:resolve-principal", path: "/api/v1/installation:resolve-principal", body: apiv1.ResolvePrincipalParams{Name: "bob@AD.EXAMPLE"}, hdr: idemKey()})
-		ap.do(wiredWrite{by: a, route: "POST /api/v1/installation:join-domain", path: "/api/v1/installation:join-domain", secrets: secretForms(joinPassword),
+		r = ap.do(wiredWrite{by: a, route: "POST /api/v1/installation:join-domain", path: "/api/v1/installation:join-domain", secrets: secretForms(joinPassword),
 			body: apiv1.JoinDomain{Spec: apiv1.JoinDomainSpec{Mode: apiv1.JoinOnline}, Credential: apiv1.JoinCredential{User: "Administrator@AD.EXAMPLE", Password: []byte(joinPassword)}}})
+		// A leave is refused while the join runs; the join is ended failed,
+		// so the leave below meets an installation that is not joined.
+		w.endOperation(t, idOf(r), entity.OpFailed)
 		// The keytab is a secret: its bytes, raw or as the body carries them,
 		// reach no audit record, no answer and no log line.
 		kt := keytabOf(t, "cifs/nas.ad.example")
@@ -717,6 +720,9 @@ func TestWiredEveryWriteAudited(t *testing.T) {
 				status: http.StatusConflict, code: "unproven", why: "the store's capability check"},
 			{wiredWrite: wiredWrite{route: "DELETE /api/v1/stores/{id}/credential", path: made + "/credential", hdr: append([]string{"If-Match", `"1"`}, idemKey()...)},
 				status: http.StatusBadRequest, code: "required", why: "a remote store section that does not require its credential"},
+			{wiredWrite: wiredWrite{route: "POST /api/v1/installation:leave-domain", path: "/api/v1/installation:leave-domain", secrets: secretForms(joinPassword),
+				body: apiv1.LeaveDomain{Spec: apiv1.LeaveDomainParams{Mode: apiv1.JoinOnline}, Credential: apiv1.JoinCredential{User: "Administrator@AD.EXAMPLE", Password: []byte(joinPassword)}}},
+				status: http.StatusConflict, code: apiv1.CodeNotJoined, why: "a joined installation"},
 			{wiredWrite: wiredWrite{route: "POST /api/v1/operations/{id}:cancel", path: "/api/v1/operations/" + f.op + ":cancel", hdr: idemKey()},
 				status: http.StatusConflict, code: apiv1.CodeNotCancellable, why: "a cancellable operation kind"},
 		}

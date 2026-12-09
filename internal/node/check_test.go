@@ -88,8 +88,8 @@ var leastRole = func() map[string]entity.APIRole {
 		// key's rotation; and the directory's actions but resolve-principal.
 		entity.RoleAdmin: {
 			"GET /api/v1/audit", "DELETE /api/v1/installation/keytab", "PUT /api/v1/installation/keytab",
-			"POST /api/v1/installation:join-domain", "POST /api/v1/installation:rotate-machine-password",
-			"POST /api/v1/installation:rotate-signing-key", "POST /api/v1/installation:test-directory",
+			"POST /api/v1/installation:join-domain", "POST /api/v1/installation:leave-domain",
+			"POST /api/v1/installation:rotate-machine-password", "POST /api/v1/installation:rotate-signing-key", "POST /api/v1/installation:test-directory",
 		},
 	}
 	out := map[string]entity.APIRole{}
@@ -128,8 +128,9 @@ var actions = map[string]struct {
 	"set-password": {"users", false}, "drain": {"nodes", false}, "decommission": {"nodes", false},
 	"acknowledge-unreadable": {"nodes", false}, "declare-lost": {"backup-locations", false},
 	"resolve-principal": {"installation", false}, "test-directory": {"installation", false},
-	"join-domain": {"installation", false}, "rotate-machine-password": {"installation", false},
-	"cancel": {"operations", true},
+	"join-domain": {"installation", false}, "leave-domain": {"installation", false},
+	"rotate-machine-password": {"installation", false},
+	"cancel":                  {"operations", true},
 }
 
 func (o routeOp) key() string { return o.method + " " + o.path }
