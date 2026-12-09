@@ -355,3 +355,23 @@ func TestAReportDuringASendIsSentWhenItEnds(t *testing.T) {
 	}
 	close(again.release)
 }
+
+// Report arms the table's first round on its clock before it returns, so the
+// round falls 10 s after the report however late the timer's goroutine
+// starts, and a clock moved as soon as Report returns still reaches it.
+func TestReportArmsTheFirstRoundBeforeItReturns(t *testing.T) {
+	h := startHost(t, "127.0.0.2", nil)
+	if err := h.StopNSM(); err != nil {
+		t.Fatal(err)
+	}
+	clk := startTicks(t)
+	n := rpcclient.NewNotices(newDials(h).dial, clk)
+
+	armed := clk.nextAfter()
+	n.Report(noticeFrom, h.Addr, []byte{0, 0, 0, 0, 0, 0, 0, 1})
+	select {
+	case <-armed:
+	default:
+		t.Fatal("Report returned before the table's first round was armed on its clock")
+	}
+}
