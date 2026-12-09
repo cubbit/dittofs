@@ -12,7 +12,7 @@
 #          MONITORING_NODE_EXPORTER_PORT (default 9100),
 #          MONITORING_OTLP_HTTP_PORT (default 4318),
 #          MONITORING_OTLP_GRPC_PORT (default 4317),
-#          MONITORING_DITTOFS_METRICS_PORT (default 9090),
+#          MONITORING_NODE_METRICS_PORT (default 9090),
 #          the node's loopback metrics listener the host-side collector
 #          scrapes; it is an outbound scrape target, not a published port,
 #   Data:  MONITORING_DATA_DIR (default: the dittofs-monitoring-data volume,
@@ -51,7 +51,7 @@ OTLP_GRPC_PORT="${MONITORING_OTLP_GRPC_PORT:-4317}"
 GRAFANA_CONTAINER_PORT=3000
 OTLP_HTTP_CONTAINER_PORT=4318
 OTLP_GRPC_CONTAINER_PORT=4317
-METRICS_PORT="${MONITORING_DITTOFS_METRICS_PORT:-9090}"
+METRICS_PORT="${MONITORING_NODE_METRICS_PORT:-9090}"
 # Set to keep the stack's time series off the disk under test: the default
 # named volume lives wherever the Docker daemon puts it (often the bench disk).
 DATA_DIR="${MONITORING_DATA_DIR:-}"
@@ -354,7 +354,7 @@ render_metrics_config() {
     escaped="${escaped//&/\\&}"
     escaped="${escaped//|/\\|}"
     # shellcheck disable=SC2016  # $1 is the inner shell's
-    sed -e "s|@DITTOFS_METRICS_PORT@|$METRICS_PORT|" \
+    sed -e "s|@NODE_METRICS_PORT@|$METRICS_PORT|" \
         -e "s|@OTLP_HTTP_PORT@|$OTLP_HTTP_PORT|" \
         -e "s|@HOSTNAME@|$escaped|" \
         "$MONITORING_DIR/otelcol-metrics.yaml.tmpl" \
@@ -385,7 +385,7 @@ exporter_running() { [ "$(runt container inspect -f '{{.State.Running}}' "$NODE_
 metrics_running() { [ "$(runt container inspect -f '{{.State.Running}}' "$METRICS_CONTAINER" 2>/dev/null)" = "true" ]; }
 all_running() { lgtm_running && exporter_running && metrics_running; }
 # The target of a running collector, not the caller's environment: a status
-# run without MONITORING_DITTOFS_METRICS_PORT must report the port the
+# run without MONITORING_NODE_METRICS_PORT must report the port the
 # sidecar was actually started with.
 metrics_target() {
     local target
@@ -449,7 +449,7 @@ cmd_start() {
     valid_port MONITORING_NODE_EXPORTER_PORT "$NODE_EXPORTER_PORT"
     valid_port MONITORING_OTLP_HTTP_PORT "$OTLP_HTTP_PORT"
     valid_port MONITORING_OTLP_GRPC_PORT "$OTLP_GRPC_PORT"
-    valid_port MONITORING_DITTOFS_METRICS_PORT "$METRICS_PORT"
+    valid_port MONITORING_NODE_METRICS_PORT "$METRICS_PORT"
     # Normalise the spellings (04318 is 4318) so the config hash compares the
     # port the stack actually publishes, not the way it was written.
     GRAFANA_PORT="$((10#$GRAFANA_PORT))"
@@ -699,7 +699,7 @@ require_metrics_running() {
     warn "diagnostics from $METRICS_CONTAINER:"
     runt logs --tail 20 "$METRICS_CONTAINER" || true
     teardown
-    die "the node metrics collector exited right after starting. It scrapes 127.0.0.1:$METRICS_PORT; check MONITORING_DITTOFS_METRICS_PORT and the node's metrics.listen. Everything was cleaned up."
+    die "the node metrics collector exited right after starting. It scrapes 127.0.0.1:$METRICS_PORT; check MONITORING_NODE_METRICS_PORT and the node's metrics.listen. Everything was cleaned up."
 }
 
 generate_password() {

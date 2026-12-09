@@ -262,7 +262,7 @@ Ports can be overridden with `MONITORING_GRAFANA_PORT` (default `3000`),
 `MONITORING_OTLP_HTTP_PORT` (default `4318`) and
 `MONITORING_OTLP_GRPC_PORT` (default `4317`). The three published ports all
 bind `127.0.0.1`, so they must differ; `start` refuses a collision up front.
-`MONITORING_DITTOFS_METRICS_PORT` (default `9090`) is different: it is the
+`MONITORING_NODE_METRICS_PORT` (default `9090`) is different: it is the
 node's loopback metrics port the host-side collector scrapes, not a port the
 stack publishes, so it may equal one of the published ports. If the host
 already runs a node exporter of its own on `9100`, ours cannot bind and

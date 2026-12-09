@@ -125,7 +125,7 @@ This hand-started container is a traces-only fallback: it provisions neither
 the repository dashboards nor the metrics collector. On a supported Linux
 host, use `scripts/monitoring.sh` for the full stack; its host-side collector
 scrapes the node's own listener (`127.0.0.1:9090` by default,
-`MONITORING_DITTOFS_METRICS_PORT` to change it), so the same series land in
+`MONITORING_NODE_METRICS_PORT` to change it), so the same series land in
 Prometheus without publishing the listener.
 
 What to look for, in the **Journal** and **Journal Traces** dashboards, or in
