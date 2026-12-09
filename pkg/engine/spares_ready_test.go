@@ -65,6 +65,14 @@ func TestSparesReadyFollowsTheEnginesLife(t *testing.T) {
 			if !u.E.SparesReady() {
 				t.Errorf("SparesReady once started and settled: got false, want true")
 			}
+			if !tc.refuse {
+				// A journal short again, as one attached after ready is,
+				// does not take the engine back.
+				j.settled.Store(false)
+				if !u.E.SparesReady() {
+					t.Errorf("SparesReady with a journal short after ready: got false, want true")
+				}
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
 			if err := u.E.Close(ctx); err != nil {

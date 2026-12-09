@@ -84,6 +84,43 @@ func serveUntilSIGTERM(t *testing.T, config string) {
 	}
 }
 
+// The start tests' child opens its journal over the small pool childJournal
+// names, not the defaults: once it answers ready, which waits for its spares,
+// its device holds segments of childSegmentCap and none larger. A child
+// on the defaults would hold sixteen streams' spares of 256 MiB each.
+func TestStartChildOpensASmallJournal(t *testing.T) {
+	// A share bound at start, so the start opens its journal.
+	config, dev, _ := servedShare(t)
+	cmd, addr, log, rest := listening(t, config)
+	for readiness(t, addr) != "ready" {
+		time.Sleep(10 * time.Millisecond)
+	}
+	entries, err := os.ReadDir(dev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	segments := 0
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Size() > childSegmentCap {
+			t.Errorf("%s in the child's device: %d bytes, want at most the child's segment size %d", e.Name(), info.Size(), childSegmentCap)
+		}
+		if strings.HasSuffix(e.Name(), ".seg") {
+			segments++
+		}
+	}
+	if segments == 0 {
+		t.Errorf("the child's device once ready: no segment, want its pool made:\n%s", log)
+	}
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("SIGTERM: %v", err)
+	}
+	<-rest
+}
+
 // endedOnSignal is the record dfs logs when the termination signal, not a
 // failure of the start's own, ended Start.
 const endedOnSignal = "dfs: the start ended on a termination signal"

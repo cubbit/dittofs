@@ -410,6 +410,7 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 	// tracer. An empty api.socket serves no local socket.
 	n.api = api.New(api.Deps{
 		Ready:        n.readiness,
+		Admit:        n.life.readiness,
 		Served:       n.life.served.Load,
 		Live:         n.watchdog.Live,
 		Addr:         cfg.Bootstrap.API.Listen[0],

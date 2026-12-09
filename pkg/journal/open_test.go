@@ -1095,6 +1095,52 @@ func TestJournal_SecondCloseIsErrClosed(t *testing.T) {
 	}
 }
 
+// TestOpen_SparesReady_SetsAtTheMaximum opens a journal whose maximum holds
+// fewer spares than its target: the pool stops short where the maximum
+// refuses its next make, and SparesReady still turns true, since the pool is
+// as stocked as the maximum allows and a node waiting on it would never be
+// ready.
+func TestOpen_SparesReady_SetsAtTheMaximum(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	s := newSeam(t)
+	id, err := Init(context.Background(), s.dir, installID, WithMountProbe(platformtest.SuitableGather(s.dir)), WithStorage(s.seam.FS()))
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+
+	// One stream and one headroom record take three segments (the stream's,
+	// the headroom and the repack reserve) under a maximum of four caps, so
+	// a target of four content spares can never be met.
+	set := openSettings()
+	set.Streams = 1
+	set.HeadroomRecords = 1
+	set.SpareTarget = 4
+	set.MaxBytes = 4 * openSegmentCap
+	j, err := Open(context.Background(), s.dir, Version{}, id, nil, append(openOptsDir(s, kit.NewStopwatchClock()), WithSettings(set))...)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() {
+		if err := j.Close(); err != nil {
+			t.Errorf("close the opened journal: %v", err)
+		}
+	}()
+
+	// The pool's passes end on their own; no clock drives them, so a bounded
+	// wait for the latch is the assertion.
+	deadline := time.Now().Add(30 * time.Second)
+	for !j.SparesReady() {
+		if time.Now().After(deadline) {
+			t.Fatalf("SparesReady under a maximum short of the target: still false after 30 s with %d content spares, want true once the maximum refuses a make", j.Stats().Spares)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := j.Stats().Spares; got >= set.SpareTarget {
+		t.Errorf("content spares under the maximum: got %d, want fewer than the target %d, the pool stopped short", got, set.SpareTarget)
+	}
+}
+
 // TestOpen_MaxBytes_RefusesAWritePastTheMaximum fails an Open that leaves the
 // journal's maximum out of the core it builds: a write whose segments cannot
 // fit under the configured maximum is refused with a NoSpaceError naming the

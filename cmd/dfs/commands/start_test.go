@@ -153,6 +153,21 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// childSegmentCap is the child's segment size: a MiB, as nodetest's, rather
+// than the format's 256 MiB.
+const childSegmentCap = 1 << 20
+
+// childJournal is the options the child's journals open with: two append
+// streams, two content spares and segments of childSegmentCap, the pool
+// nodetest gives a node. A start waits for its pool before it answers ready,
+// and at the defaults, sixteen streams of 256 MiB, each child would hold
+// about 8.5 GiB of spares while it runs.
+func childJournal() []journal.Option {
+	s := journal.Settings{Streams: 2, SpareTarget: 2, IdleSealBytes: childSegmentCap / 16}
+	journaltest.SetSegmentCap(&s, childSegmentCap)
+	return []journal.Option{journal.WithSettings(s)}
+}
+
 // TestStartChild is the child process the start tests run: dfs itself.
 func TestStartChild(t *testing.T) {
 	args := os.Getenv(childEnv)
@@ -161,7 +176,7 @@ func TestStartChild(t *testing.T) {
 	}
 	root := NewRoot()
 	root.SetArgs(strings.Split(args, "\n"))
-	ctx := context.Background()
+	ctx := context.WithValue(context.Background(), journalKey{}, childJournal())
 	if at := os.Getenv(signalAtEnv); at != "" {
 		ctx = context.WithValue(ctx, stageKey{}, func(name string, signal context.Context) {
 			if name != at {

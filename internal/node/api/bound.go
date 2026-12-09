@@ -67,7 +67,11 @@ func (s *Server) accept(rt *route) (done func(), err error) {
 // can do harm a refusal would have prevented.
 func (s *Server) enter(rt *route) (release func(), err error) {
 	if rt == nil || !rt.beforeReady {
-		if s.d.Ready() == "starting" {
+		admit := s.d.Admit
+		if admit == nil {
+			admit = s.d.Ready
+		}
+		if admit() == "starting" {
 			return nil, errStarting
 		}
 		if s.d.Served != nil && !s.d.Served() {

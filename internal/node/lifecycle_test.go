@@ -221,7 +221,8 @@ func TestStartAndStopInOrder(t *testing.T) {
 
 // Readiness waits for the journal's pool to reach its spare targets: a node
 // whose first spare is still being made answers starting, and answers ready
-// once the spare lands.
+// once the spare lands. The API admits calls meanwhile: only the probe waits
+// on the spares, so a sign-in is answered on its merits, not refused starting.
 func TestReadinessWaitsForTheJournalsSpares(t *testing.T) {
 	h, seam := seamed(t, 0)
 	held := seam.HoldFirst(t, kit.OpCreate, "*.spare.tmp")
@@ -233,6 +234,10 @@ func TestReadinessWaitsForTheJournalsSpares(t *testing.T) {
 
 	if got := get(t, api, "/health/ready"); got != starting {
 		t.Fatalf("readiness while the pool's first spare is held: got %+v, want %+v", got, starting)
+	}
+	c := &http.Client{Timeout: 30 * time.Second}
+	if got := signInVia(t, c, "http://"+api, "nobody", "wrong"); got != http.StatusUnauthorized {
+		t.Errorf("sign-in while the pool's first spare is held: status %d, want %d, the call admitted", got, http.StatusUnauthorized)
 	}
 
 	held.Release()

@@ -13,6 +13,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/node"
 	"github.com/cubbit/dittofs/pkg/bootstrap"
+	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/spf13/cobra"
@@ -259,6 +260,7 @@ func runStart(cmd *cobra.Command, _ []string) error {
 		Metrics:   metrics.New(Version, Commit),
 		Logger:    slog.Default(),
 		Tracer:    tracer,
+		Journal:   journalOptions(base),
 	})
 	// node.New owns the KV from here on: a New that fails closes it.
 	store = nil
@@ -333,6 +335,19 @@ type stageKey struct{}
 // call rather than at a timing, or records the store's Close. Production
 // sets none.
 type kvKey struct{}
+
+// journalKey keys options in the command's context that every journal the
+// node opens takes: a test starts dfs over a small journal there, a few
+// spares of a small segment, so a node that waits for its spares before it
+// answers ready does not hold a full-size pool on a test host's disk.
+// Production sets none, and its journals open on their defaults.
+type journalKey struct{}
+
+// journalOptions returns base's journalKey options, nil when it holds none.
+func journalOptions(base context.Context) []journal.Option {
+	opts, _ := base.Value(journalKey{}).([]journal.Option)
+	return opts
+}
 
 // The stages a stageKey hook is called at: before the start check, as it
 // opens a store with no directory and once that open succeeded, and once the

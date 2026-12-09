@@ -190,7 +190,8 @@ type Stats struct {
 	Spares int
 
 	// SparesReady reports whether the pool has reached every target at least
-	// once since the journal opened. It stays true afterwards, so it answers
+	// once since the journal opened, or stopped short of them on a make a full
+	// device or the journal's maximum refused. It stays true afterwards, so it answers
 	// the startup gate, not the pool's level now: a caller that needs the pool
 	// at its goal now reads Spares and the other class gauges. Kind: value.
 	SparesReady bool

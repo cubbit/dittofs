@@ -33,6 +33,14 @@ type Deps struct {
 	// Ready is the node's readiness word: ready, starting, draining or
 	// not_ready.
 	Ready func() string
+	// Admit is the readiness word a call is admitted by, refused while it
+	// is starting. Nil reads Ready.
+	//
+	// decision: the node admits calls once its start completes, before its
+	// journals' first spares are made, which only the probe waits on: a
+	// pool that never settles leaves a node its operators can still sign in
+	// to and read.
+	Admit func() string
 	// Served reports whether the node has been ready since it started.
 	//
 	// decision: nil answers that it has, so a server built without a

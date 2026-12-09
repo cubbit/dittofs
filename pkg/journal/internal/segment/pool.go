@@ -1241,7 +1241,8 @@ func (p *Pool) Counters() PoolCounters {
 }
 
 // SparesReady reports whether the pool has reached every target at least once
-// since it started. It is an atomic read, so a caller may poll it without
+// since it started, or stopped short of them on a make a full device or the
+// journal's maximum refused. It is an atomic read, so a caller may poll it without
 // taking the pool's lock. It stays true once the pool has settled at its
 // targets; a caller that needs the pool at its goal now waits on WaitSpares.
 func (p *Pool) SparesReady() bool { return p.sparesReady.Load() }
@@ -1856,12 +1857,22 @@ func (p *Pool) refill() bool {
 			// The journal maximum's own refusal is the pool working as
 			// configured; anything else is a fault to name.
 			var ns *core.NoSpaceError
-			if errors.As(err, &ns) && ns.Limit == core.LimitJournal {
+			atMax := errors.As(err, &ns) && ns.Limit == core.LimitJournal
+			if atMax {
 				p.log.Debug("segment: the pool did not make a spare", "err", err)
 			} else {
 				p.log.Warn("segment: the pool did not make a spare", "err", err)
 			}
 			p.mu.Lock()
+			// decision: a pass a full device or the journal's maximum stops
+			// short sets the readiness latch: the pool is as stocked as the
+			// space allows until space is freed, and a node waiting on it
+			// would stay starting for nothing. A write past it meets the
+			// refusal it would meet on any full journal. Withdrawn if
+			// readiness must mean the targets themselves were reached.
+			if (atMax || errors.Is(err, syscall.ENOSPC)) && p.started {
+				p.sparesReady.Store(true)
+			}
 			p.settleLocked()
 			p.mu.Unlock()
 			return true
