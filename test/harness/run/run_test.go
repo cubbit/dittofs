@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/test/harness/fixture"
+	"github.com/cubbit/dittofs/test/harness/plan"
 	"github.com/cubbit/dittofs/test/harness/registry"
 	"github.com/cubbit/dittofs/test/harness/report"
 )
@@ -956,5 +957,50 @@ suites:
 	sum, err := report.Read(rep.Dir)
 	if err != nil || sum.Exit != 0 {
 		t.Errorf("the finished run's summary: exit %d, %v", sum.Exit, err)
+	}
+}
+
+// --coverage refuses before any cell runs what it can't profile: a whole-suite
+// go-json cell that runs as the user and carries no profile flags of its own,
+// one per suite. Each case fails when its refusal is dropped.
+func TestCoverageRefusals(t *testing.T) {
+	goCell := func(name string) Cell {
+		return Cell{Cell: plan.Cell{Name: name, Suite: name}, Unit: &registry.Suite{Name: name, Format: "go-json"}}
+	}
+	cell := func(name string, s *registry.Suite) Cell {
+		return Cell{Cell: plan.Cell{Name: name, Suite: name}, Unit: s}
+	}
+	for _, c := range []struct {
+		name  string
+		cells []Cell
+		o     Options
+		want  string
+	}{
+		{"--changed", nil, Options{Changed: true}, "cannot combine with --changed"},
+		{"--packages", nil, Options{Packages: []string{"./pkg/a"}}, "cannot combine with --changed or --packages"},
+		{"in the container", nil, Options{}, "runs on the host"},
+		{"a cell that is not go-json", []Cell{cell("tool", &registry.Suite{Name: "tool", Format: "exit"})}, Options{}, "needs a go-json cell"},
+		{"a cell that runs as root", []Cell{cell("asroot", &registry.Suite{Name: "asroot", Format: "go-json", Needs: []string{"root"}})}, Options{}, "runs as root"},
+		{"a cell with a dir", []Cell{cell("sub", &registry.Suite{Name: "sub", Format: "go-json", Dir: "sub"})}, Options{}, "relative to the checkout"},
+		{"a cell that names tests", []Cell{{Cell: plan.Cell{Name: "one", Suite: "one", Tests: []string{"TestA"}}, Unit: &registry.Suite{Name: "one", Format: "go-json"}}}, Options{}, "names tests"},
+		{"a cell with its own profile flag", []Cell{cell("own", &registry.Suite{Name: "own", Format: "go-json", Cmd: registry.Commands{{Line: "go test -coverprofile=x ./..."}}})}, Options{}, "already carries it"},
+		{"two cells of one suite", []Cell{goCell("twice"), goCell("twice")}, Options{}, "plans 2 cells"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			switch c.name {
+			case "in the container":
+				t.Setenv("DT_IN_CONTAINER", "1")
+			case "a cell that runs as root":
+				if os.Geteuid() == 0 {
+					t.Skip("asRoot exempts a run that is already root")
+				}
+			}
+			root := t.TempDir()
+			c.o.Coverage = true
+			c.o.Root, c.o.Results, c.o.Out = root, filepath.Join(root, "results"), io.Discard
+			if _, err := Run(context.Background(), c.cells, c.o); err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("Run with --coverage: %v, want an error containing %q", err, c.want)
+			}
+		})
 	}
 }
