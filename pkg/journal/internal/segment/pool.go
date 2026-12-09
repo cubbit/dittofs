@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
@@ -156,7 +157,8 @@ type PoolCounters struct {
 	// included.
 	Spares int64
 	// SparesReady reports whether the pool has reached every class's target at
-	// least once since it started. It stays true afterwards.
+	// least once since it started, or stopped short for good: a full device,
+	// the journal's maximum or a read-only journal. It stays true afterwards.
 	SparesReady bool
 	// HeadroomBytes is the ready headroom spares at the segment cap, as
 	// allocated now.
@@ -189,6 +191,10 @@ type PoolCounters struct {
 	// grade and counts neither.
 	TakesConditioned, TakesAllocated int64
 }
+
+// makeError is the error of one failed spare make, held for the startup
+// condition an operator reads while the pool cannot reach its targets.
+type makeError struct{ err error }
 
 // Pool is the spare pool: the spares of the three classes the Maker made,
 // ready to be taken by a roll that costs no I/O, and the worker that keeps
@@ -293,6 +299,15 @@ type Pool struct {
 	// mu at the settle that sets it and read atomically.
 	sparesReady atomic.Bool
 
+	// clock is the clock the worker retries a failed make on while the
+	// startup latch is unset; nil leaves retries demand-driven, as a pool
+	// built with no clock is. Set once between construction and Start.
+	clock core.Clock
+
+	// lastMake is the error of the most recent failed make, nil once a make
+	// succeeds. It is atomic so Stats reads it without taking mu.
+	lastMake atomic.Pointer[makeError]
+
 	// onSpare is the wake registered by OnSpare, called with no lock held
 	// after every spare the pool lands while it runs. Nil until registered.
 	onSpare func()
@@ -390,6 +405,16 @@ func (p *Pool) SetRecorder(rec *lockorder.Recorder) {
 // calling anything.
 func (p *Pool) SetReadOnlyEnter(enter func(error)) {
 	p.enterReadOnly = enter
+}
+
+// SetClock sets the clock the worker retries a failed make on while the
+// startup latch is unset, with a backoff, so a device that recovers a moment
+// later is found without a take to kick the pool. It runs between
+// construction and Start. Nil, or never set, leaves the retry demand-driven,
+// as a pool built with no clock is. The conditioner's clock is separate
+// (SetConditioner); a caller may hand both the same one.
+func (p *Pool) SetClock(clock core.Clock) {
+	p.clock = clock
 }
 
 // HoldTaken sets the count of the open's held takes: segments on disk this
@@ -1241,11 +1266,23 @@ func (p *Pool) Counters() PoolCounters {
 }
 
 // SparesReady reports whether the pool has reached every target at least once
-// since it started, or stopped short of them on a make a full device or the
-// journal's maximum refused. It is an atomic read, so a caller may poll it without
-// taking the pool's lock. It stays true once the pool has settled at its
-// targets; a caller that needs the pool at its goal now waits on WaitSpares.
+// since it started, or stopped short of them for good: a make a full device or
+// the journal's maximum refused, or a journal that is read-only, which makes
+// no more spares until it is reopened. It is an atomic read, so a caller may
+// poll it without taking the pool's lock. It stays true once set; a caller
+// that needs the pool at its goal now waits on WaitSpares.
 func (p *Pool) SparesReady() bool { return p.sparesReady.Load() }
+
+// LastMakeError returns the error of the most recent failed spare make, or
+// nil once a make has succeeded. It is an atomic read, so a caller may poll
+// it without taking the pool's lock. A caller reads it beside SparesReady:
+// while that is false, this names why the pool cannot reach its targets.
+func (p *Pool) LastMakeError() error {
+	if e := p.lastMake.Load(); e != nil {
+		return e.err
+	}
+	return nil
+}
 
 // WaitSpares blocks until every class holds the spares its refill's goal
 // names, ready to take — the content class at the goal its own passes fill
@@ -1590,6 +1627,15 @@ func (p *Pool) settleLocked() {
 	p.settled.Broadcast()
 }
 
+// latchSparesReadyLocked sets the startup latch for a pool that will make no
+// more spares until it is reopened: a read-only journal, a full device or
+// the journal's maximum. The caller holds mu.
+func (p *Pool) latchSparesReadyLocked() {
+	if p.started && !p.stopped {
+		p.sparesReady.Store(true)
+	}
+}
+
 // Stop closes the pool and joins the worker. A make in flight completes
 // first, and its spare is held — accounted, on disk — for the next open to
 // re-adopt; Stop removes nothing, and the untaken spares stay in the ledger
@@ -1606,40 +1652,67 @@ func (p *Pool) Stop() {
 	p.wg.Wait()
 }
 
+// spareRetryInitial is the first wait before a failed make is retried while
+// the startup latch is unset; it doubles per failure up to spareRetryMax, the
+// read-only probe's own interval.
+const (
+	spareRetryInitial = time.Second
+	spareRetryMax     = core.ProbeInterval
+)
+
 // worker is the refill: on each kick it makes spares, one at a time, until
 // every class is at its target or a make fails — then it waits for the next
 // kick, which every take, refused or not, sends. Making a segment never
 // reaches the write path; making spares here is what keeps that true.
 //
-// ponytail: retries are demand-driven. A failed make is retried on the next
-// kick — every take, refused or not, every replacement, the kick a
-// retirement makes and the one the retirement queue's draining makes — with
-// no timer of its own. Ceiling: an idle journal
-// whose last make failed makes no spare until something takes or retires,
-// and a failing device sees one make attempt per refused roll, coalesced by
-// the one-slot kick. A read-only journal stays so until it is closed and
-// reopened, and the reopen builds a new pool, so a pool never sees the check
-// clear and no read-only interval is retried. Upgrade to a timed retry on the
-// pool's clock once spare refusals show them persisting on an idle device
-// that has recovered.
+// While the startup latch is unset, a failed make is also retried on the
+// pool's clock with a backoff: an unready node takes no traffic, so no take
+// would kick the pool, and a device that recovers a moment later would
+// otherwise leave readiness at starting until a restart. Once the latch is
+// set, retries are demand-driven as before: every take, refused or not,
+// every replacement, the kick a retirement makes and the one the retirement
+// queue's draining makes. A read-only journal stays so until it is closed
+// and reopened, and the reopen builds a new pool, so a pool never sees the
+// check clear and no read-only interval is retried.
 func (p *Pool) worker() {
 	defer p.wg.Done()
 
+	var retry <-chan struct{}
+	backoff := time.Duration(0)
 	for {
 		select {
 		case <-p.done:
 			return
 		case <-p.kick:
-			if !p.refill() {
-				return
-			}
+		case <-retry:
 		}
+		alive, failed := p.refill()
+		if !alive {
+			return
+		}
+		if !failed || p.SparesReady() || p.clock == nil {
+			backoff, retry = 0, nil
+			continue
+		}
+		// A make failed while the startup latch is unset: retry on the
+		// pool's clock with a backoff, so a device that recovers a moment
+		// later is found without traffic to kick the pool. A read-only
+		// journal, a full device and the journal's maximum set the latch
+		// in the pass that met them, so they never reach here.
+		if backoff == 0 {
+			backoff = spareRetryInitial
+		} else {
+			backoff = min(backoff*2, spareRetryMax)
+		}
+		retry = p.clock.After(backoff)
 	}
 }
 
-// refill runs one pass. It returns false once the pool is stopped, so the
-// worker exits; true otherwise, whether or not the pass made a spare.
-func (p *Pool) refill() bool {
+// refill runs one pass. It returns alive false once the pool is stopped, so
+// the worker exits; otherwise alive is true and failed says whether the pass
+// ended on a make's error, which the worker retries while the startup latch
+// is unset.
+func (p *Pool) refill() (alive, failed bool) {
 	for {
 		// The queue is read before the class is chosen, not after: a recycle
 		// lands its spare before it leaves the queue, so a read after the
@@ -1650,7 +1723,7 @@ func (p *Pool) refill() bool {
 		if p.stopped {
 			p.settleLocked()
 			p.mu.Unlock()
-			return false
+			return false, false
 		}
 		// The headroom before the reserve here, the other way from a
 		// recycle (see wantRecycle): a recycle is a retirement's segment and
@@ -1689,7 +1762,7 @@ func (p *Pool) refill() bool {
 			p.cond.stocked = true
 			p.settleLocked()
 			p.mu.Unlock()
-			return true
+			return true, false
 		}
 		fill := p.cond.clock != nil && (!p.cond.stocked || c == Headroom)
 		p.mu.Unlock()
@@ -1715,9 +1788,15 @@ func (p *Pool) refill() bool {
 					"err", err)
 				// The pass ends rather than the worker: a read-only journal
 				// stays so until it is reopened, which builds a new pool, so
-				// the worker idles until Stop rather than exiting early.
-				p.settle()
-				return true
+				// the worker idles until Stop rather than exiting early. It
+				// makes no more spares until then, so the startup latch is
+				// set here: a node waiting on them would wait for nothing,
+				// and journal_read_only names the state.
+				p.mu.Lock()
+				p.latchSparesReadyLocked()
+				p.settleLocked()
+				p.mu.Unlock()
+				return true, false
 			}
 		}
 
@@ -1740,7 +1819,7 @@ func (p *Pool) refill() bool {
 		// recycle stays stuck.
 		if toHand {
 			p.settle()
-			return true
+			return true, false
 		}
 		// Make owns the pairing: an error returns no id, so the appends
 		// below never see an id of 0 named by a failure.
@@ -1801,7 +1880,7 @@ func (p *Pool) refill() bool {
 			}
 			p.settleLocked()
 			p.mu.Unlock()
-			return false
+			return false, false
 		}
 		if err != nil {
 			// The state a roll reads as a full device is set by the ENOSPC
@@ -1853,6 +1932,11 @@ func (p *Pool) refill() bool {
 			if enter {
 				p.enterReadOnly(err)
 			}
+			// EROFS enters the read-only state through the storage wrap
+			// during the make, and the second refused directory sync in a
+			// row entered it above, so the check now reports it. Either way
+			// the pool makes no more spares until the journal is reopened.
+			readOnly := p.readOnly != nil && p.readOnly() != nil
 
 			// The journal maximum's own refusal is the pool working as
 			// configured; anything else is a fault to name.
@@ -1864,21 +1948,26 @@ func (p *Pool) refill() bool {
 				p.log.Warn("segment: the pool did not make a spare", "err", err)
 			}
 			p.mu.Lock()
+			p.lastMake.Store(&makeError{err: err})
 			// decision: a pass a full device or the journal's maximum stops
 			// short sets the readiness latch: the pool is as stocked as the
 			// space allows until space is freed, and a node waiting on it
 			// would stay starting for nothing. A write past it meets the
-			// refusal it would meet on any full journal. Withdrawn if
-			// readiness must mean the targets themselves were reached.
-			if (atMax || errors.Is(err, syscall.ENOSPC)) && p.started {
-				p.sparesReady.Store(true)
+			// refusal it would meet on any full journal. A read-only
+			// journal sets it the same way: it makes no more spares until
+			// it is reopened, and journal_read_only names the state.
+			// Withdrawn if readiness must mean the targets themselves
+			// were reached.
+			if atMax || errors.Is(err, syscall.ENOSPC) || readOnly {
+				p.latchSparesReadyLocked()
 			}
 			p.settleLocked()
 			p.mu.Unlock()
-			return true
+			return true, true
 		}
 		p.ready[c] = append(p.ready[c], id)
 		p.mirrorReady(c)
+		p.lastMake.Store(nil)
 		if fill {
 			p.gradeLocked(id)
 		} else {

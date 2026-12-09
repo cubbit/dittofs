@@ -436,6 +436,9 @@ var journalExcluded = map[string]exclusion{
 	// answers whether the pool has ever reached its targets, while Spares and
 	// the other class gauges carry the levels.
 	"SparesReady": {reason: "the startup readiness latch, not a level; the spares gauges carry the pool's state"},
+	// decision: SparesError is the last failed make's error, text for the
+	// journal_spares_unready condition rather than a level to chart.
+	"SparesError": {reason: "the last failed spare make's error, carried by the journal_spares_unready condition, not a level"},
 	// decision: SuspectSegments is carried but never set — nothing
 	// maintains a source for it — and a zero would claim nothing is
 	// suspect. The series lands with its source.

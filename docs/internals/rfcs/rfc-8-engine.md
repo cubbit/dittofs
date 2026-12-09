@@ -3801,6 +3801,7 @@ The engine raises these [RFC 25 §3.9](rfc-25-observability.md#3.9%20The%20condi
 `journal_unsuitable` (journal, naming the directory and what refused the latest
 open or late attach, the rule or another cause, until the late attach serves, [§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)),
 `journal_headroom_short` (journal, while `Stats.HeadroomSparesShort` is above zero, [RFC 1 §6](rfc-1-journal.md#6.%20Capacity)),
+`journal_spares_unready` (journal, naming the last failed spare make while `Stats.SparesReady` is false, until a make succeeds or the pool latches ready on a full device, the journal's maximum or a read-only journal, [RFC 1 §3.7](rfc-1-journal.md#3.7%20State%20introspection)),
 `journal_unreconciled` (share, naming the metadata read that failed, or journal, naming the `Reconciled` refusal or a settling step the headroom refuses, while the metadata reconcile of [§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing) is retried; until that reconcile exists, for a journal that owes it, naming its cause, and serves none of its shares, [§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)'s decision),
 `journal_open_refused` (journal, naming the directory and the recovery rule the
 open refused, when an open at start, a retried open or a reopen is refused by
