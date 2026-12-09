@@ -497,7 +497,10 @@ of its own with `dt run CELL --ci`. A new suite in the registry reaches CI with 
   image files, anything under `docs/`) plans no cells. The suites with `paths` (`e2e/kerberos`
   and `e2e/cross-protocol`) run only when the change touches their files. The `unit` cell tests
   only the packages the change touched.
-- **Always:** Go Checks, Repo Checks, ShellCheck, the secret scan (gitleaks) and CodeQL.
+- **Always:** Repo Checks, ShellCheck and the secret scan (gitleaks).
+- **Unless the change is documentation alone:** Go Checks and CodeQL's `Analyze (go)`. On such a
+  change Go Checks is skipped and `Analyze (go)` passes without analysing, in the merge queue too;
+  both count as passed for the checks `develop` requires.
 - **Blocking or not:** `e2e`'s options, `bench-smoke` and `unit/windows` don't block a pull
   request. Everything else does.
 - **The data-path skip:** until the adapters serve the data path, `tests.yml` skips the suites
