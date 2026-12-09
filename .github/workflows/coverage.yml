@@ -25,9 +25,9 @@
 # beside the figures. A suite that wrote no profile (a whole-suite build
 # failure, a command that did not start, or a cell stopped at its limit) is
 # the partial case, and nothing is uploaded. A test binary that dies before
-# its end (an init panic, os.Exit) can leave its own package's hits out while
-# the other packages' profile makes the week complete; the failed-suite line
-# is the only signal for that.
+# its end (an init panic, os.Exit, or go test's own -timeout panic) can leave
+# its own package's hits out while the other packages' profile makes the week
+# complete; the failed-suite line is the only signal for that.
 name: Coverage
 
 on:
@@ -106,6 +106,12 @@ jobs:
         env:
           SUITE: ${{ matrix.suite }}
 
+      # The merged coverage.txt is what the report and the upload need; the raw
+      # per-command profiles are about a gigabyte and would only fill the disk.
+      - name: Remove the raw per-command profiles
+        if: always()
+        run: find test/harness/results -type f -name 'coverage-[0-9]*.txt' -delete 2>/dev/null || true
+
       # The unit cell has no known file, so dt reports a skip without failing
       # the cell. An installation test that skipped on the journal's platform
       # check means the mount above stopped passing it: the job fails instead.
@@ -113,7 +119,14 @@ jobs:
         id: platform
         if: ${{ matrix.suite == 'unit' && !cancelled() }}
         run: |
-          if grep -l "platform check refuses the mount" test/harness/results/*/unit/go-test-*.json; then
+          shopt -s nullglob
+          files=(test/harness/results/*/unit/go-test-*.json)
+          shopt -u nullglob
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::no unit go-test results to check"
+            exit 1
+          fi
+          if grep -l "platform check refuses the mount" "${files[@]}"; then
             echo "::error::installation tests skipped: the journal's platform check refused TMPDIR's mount"
             exit 1
           fi
@@ -299,8 +312,9 @@ jobs:
       upload: ${{ steps.upload.outcome }}
     # The Codecov token belongs in this environment, which a maintainer
     # creates with a develop-only deployment policy; a dispatch from another
-    # ref is then rejected rather than reading it. Until that policy exists,
-    # the ref guard on the upload step is the only restriction.
+    # ref is then rejected rather than reading it. Until those settings exist
+    # nothing restricts a dispatch from another ref: the ref guards below are
+    # in that ref's own copy of this file.
     environment: coverage
     steps:
       - name: Checkout

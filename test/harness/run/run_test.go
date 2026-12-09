@@ -987,13 +987,9 @@ func TestCoverageRefusals(t *testing.T) {
 		{"two cells of one suite", []Cell{goCell("twice"), goCell("twice")}, Options{}, "plans 2 cells"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			switch c.name {
-			case "in the container":
+			t.Setenv("DT_IN_CONTAINER", "")
+			if c.name == "in the container" {
 				t.Setenv("DT_IN_CONTAINER", "1")
-			case "a cell that runs as root":
-				if os.Geteuid() == 0 {
-					t.Skip("asRoot exempts a run that is already root")
-				}
 			}
 			root := t.TempDir()
 			c.o.Coverage = true

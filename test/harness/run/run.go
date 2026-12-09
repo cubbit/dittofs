@@ -104,7 +104,7 @@ func Run(ctx context.Context, cells []Cell, o Options) (Report, error) {
 			switch {
 			case c.Unit == nil || c.Unit.Format != "go-json":
 				return Report{}, fmt.Errorf("--coverage needs a go-json cell: %s", c.Name)
-			case asRoot(c):
+			case slices.Contains(c.Unit.Needs, "root"):
 				return Report{}, fmt.Errorf("--coverage needs a cell that runs as the user: %s runs as root", c.Name)
 			case c.Unit.Dir != "":
 				return Report{}, fmt.Errorf("--coverage's -coverpkg is relative to the checkout: %s runs in %s", c.Name, c.Unit.Dir)

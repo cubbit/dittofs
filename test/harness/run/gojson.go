@@ -124,15 +124,15 @@ func (t tester) goJSON(names []string, retries int) (string, string, []report.Te
 // coverage under -race writes atomic counts, which a future e2e -cover
 // build's set profile cannot merge with. A retry gets the same flags and a
 // throwaway profile, so it runs the same build as the first pass.
-func withCoverage(argv []string, profile string) []string {
-	if len(argv) < 2 {
-		return argv
+func withCoverage(argv []string, profile string) ([]string, error) {
+	if len(argv) < 2 || argv[0] != "go" || argv[1] != "test" {
+		return nil, fmt.Errorf("--coverage needs a command that starts `go test`: %q", strings.Join(argv, " "))
 	}
 	out := slices.DeleteFunc(slices.Clone(argv), func(s string) bool {
 		return s == "-race" || s == "--race" || strings.HasPrefix(s, "-race=") || strings.HasPrefix(s, "--race=")
 	})
 	flags := []string{"-covermode=" + coverMode, "-coverpkg=" + coverPkg, "-coverprofile=" + profile}
-	return slices.Concat(out[:2], flags, out[2:])
+	return slices.Concat(out[:2], flags, out[2:]), nil
 }
 
 // mergeCoverage unions the cell's per-command profiles into {out}/coverage.txt.
@@ -192,7 +192,11 @@ func (t tester) goTests(names []string, root bool, res *results, suffix string) 
 			if abs, err := filepath.Abs(profile); err == nil {
 				profile = abs
 			}
-			shown = strings.Join(withCoverage(argv, profile), " ")
+			covered, err := withCoverage(argv, profile)
+			if err != nil {
+				return problems, err.Error()
+			}
+			shown = strings.Join(covered, " ")
 		}
 		code, err := t.goTest(argv, root, filepath.Join(t.vals["out"], fmt.Sprintf("go-test-%d%s.json", i+1, suffix)), profile, res)
 		if errors.Is(t.ctx.Err(), context.DeadlineExceeded) {
@@ -219,7 +223,11 @@ func (t tester) goTests(names []string, root bool, res *results, suffix string) 
 // sends SIGINT, so the tests' own cleanup runs.
 func (t tester) goTest(argv []string, asRoot bool, events, profile string, res *results) (int, error) {
 	if profile != "" {
-		argv = withCoverage(argv, profile)
+		var err error
+		argv, err = withCoverage(argv, profile)
+		if err != nil {
+			return -1, err
+		}
 	}
 	added, shown := []string{"-json", "-count=1"}, []string{"-json", "-count=1"}
 	if asRoot {

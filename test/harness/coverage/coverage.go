@@ -65,6 +65,9 @@ func Read(r io.Reader) (Profile, error) {
 // ReadLimited parses a profile no larger than limit bytes, for an input that
 // crossed a process boundary. It is the command's own artifact guard.
 func ReadLimited(r io.Reader, limit int64) (Profile, error) {
+	if limit <= 0 {
+		return Profile{}, fmt.Errorf("read limit must be positive: %d", limit)
+	}
 	return read(r, limit)
 }
 
@@ -80,6 +83,9 @@ func read(r io.Reader, limit int64) (Profile, error) {
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	line := 0
 	for sc.Scan() {
+		if lr != nil && lr.N <= 0 {
+			return Profile{}, fmt.Errorf("profile is larger than %d bytes", limit)
+		}
 		line++
 		text := strings.TrimSpace(sc.Text())
 		if text == "" {

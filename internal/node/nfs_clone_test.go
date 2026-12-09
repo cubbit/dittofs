@@ -952,8 +952,8 @@ const copyCutDeadline = 30*time.Second + time.Second
 // NFS4_OK, never NFS4ERR_DELAY within its deadline. The destination reads the
 // source as it was before the WRITEs.
 func TestNFSCloneLargeWriteIntoARunningCloneIsHeld(t *testing.T) {
-	if testing.Short() || raceEnabled {
-		t.Skip("large clone rows skip under -short and -race")
+	if testing.Short() || raceEnabled || testing.CoverMode() != "" {
+		t.Skip("large clone rows skip under -short, -race and coverage")
 	}
 	requireLarge(t)
 	n := newLargeCloneNode(t)
@@ -996,8 +996,8 @@ func TestNFSCloneLargeWriteIntoARunningCloneIsHeld(t *testing.T) {
 // a COPY cut by its deadline answers a short wr_count the client continues
 // from.
 func TestNFSCloneLargeCopyUnderAWriterIsCutByItsDeadline(t *testing.T) {
-	if testing.Short() || raceEnabled {
-		t.Skip("large clone rows skip under -short and -race")
+	if testing.Short() || raceEnabled || testing.CoverMode() != "" {
+		t.Skip("large clone rows skip under -short, -race and coverage")
 	}
 	requireLarge(t)
 	n := newLargeCloneNode(t)

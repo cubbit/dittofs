@@ -203,7 +203,7 @@ func TestOnlyCoverageWorkflowRunsCoverage(t *testing.T) {
 // coverageSuiteLists compares the cover matrix with the suites the merge step
 // requires, so a suite added to one is added to the other.
 func coverageSuiteLists(text string) (bool, string) {
-	list := func(prefix, open, close string) []string {
+	list := func(prefix, close string) []string {
 		i := strings.Index(text, prefix)
 		if i < 0 {
 			return nil
@@ -225,12 +225,25 @@ func coverageSuiteLists(text string) (bool, string) {
 		slices.Sort(out)
 		return out
 	}
-	matrix := list("suite: [", "[", "]")
-	merged := list("suites=(", "(", ")")
+	matrix := list("suite: [", "]")
+	merged := list("suites=(", ")")
 	if len(matrix) == 0 || !slices.Equal(matrix, merged) {
 		return false, "the cover matrix and the merge step's suite list differ: " + strings.Join(matrix, ",") + " vs " + strings.Join(merged, ",")
 	}
 	return true, ""
+}
+
+func TestReadRejectsAnOversizedProfile(t *testing.T) {
+	body := "mode: set\ngithub.com/cubbit/dittofs/pkg/a/a.go:1.1,2.2 1 1\n"
+	if _, err := ReadLimited(strings.NewReader(body), int64(len(body)-1)); err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Fatalf("ReadLimited over the limit: %v, want a size error", err)
+	}
+	if _, err := ReadLimited(strings.NewReader(body), 0); err == nil {
+		t.Fatal("ReadLimited with a zero limit succeeded, want an error")
+	}
+	if _, err := ReadLimited(strings.NewReader(body), int64(len(body))); err != nil {
+		t.Fatalf("ReadLimited at the limit: %v", err)
+	}
 }
 
 func TestReadRejectsUnknownMode(t *testing.T) {

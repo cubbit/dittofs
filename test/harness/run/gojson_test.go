@@ -883,16 +883,23 @@ func TestBinBuildFailure(t *testing.T) {
 // withCoverage inserts the profile flags and drops -race, and leaves a
 // command without a profile untouched.
 func TestWithCoverage(t *testing.T) {
-	got := withCoverage([]string{"go", "test", "-race", "-short", "./..."}, "/tmp/c.txt")
+	got, err := withCoverage([]string{"go", "test", "-race", "-short", "./..."}, "/tmp/c.txt")
+	if err != nil {
+		t.Fatalf("withCoverage: %v", err)
+	}
 	want := []string{"go", "test", "-covermode=set", "-coverpkg=./pkg/...,./internal/...", "-coverprofile=/tmp/c.txt", "-short", "./..."}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("withCoverage = %q, want %q", got, want)
+	}
+	if _, err := withCoverage([]string{"sh", "-c", "go test ./..."}, "/tmp/c.txt"); err == nil {
+		t.Error("withCoverage accepted a command that does not start `go test`")
 	}
 }
 
 // A coverage run writes the cell's merged profile, in set mode, and names
 // the package it instrumented.
 func TestCoverageRunWritesMergedProfile(t *testing.T) {
+	t.Setenv("DT_IN_CONTAINER", "")
 	files := map[string]string{
 		"go.mod":               goModule["go.mod"],
 		"internal/a/a.go":      "package a\n\nfunc Add(a, b int) int { return a + b }\n",
@@ -958,6 +965,7 @@ func TestMergeCoverageNeedsEveryProfile(t *testing.T) {
 
 // A retry writes its own profile, and the merge keeps the first pass's.
 func TestRetryProfileStaysOutOfMerge(t *testing.T) {
+	t.Setenv("DT_IN_CONTAINER", "")
 	files := map[string]string{
 		"go.mod":               goModule["go.mod"],
 		"internal/a/a.go":      "package a\n\nfunc Add(a, b int) int { return a + b }\n",

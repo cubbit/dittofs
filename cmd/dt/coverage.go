@@ -95,7 +95,7 @@ func newCoverageSummary() *cobra.Command {
 			var b strings.Builder
 			switch format {
 			case "md":
-				esc := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+				esc := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "|", "\\|")
 				fmt.Fprintf(&b, "**dt statement coverage** (%s mode): %.2f%% (%d/%d); Codecov counts lines, so its cards differ\n\n", p.Mode, percent(covered, total), covered, total)
 				fmt.Fprintln(&b, "| Component | Coverage | Statements |")
 				fmt.Fprintln(&b, "| --- | ---: | ---: |")

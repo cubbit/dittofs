@@ -165,6 +165,7 @@ func TestRunJSON(t *testing.T) {
 // --coverage is for a go-json cell that runs as the user: a root cell's
 // -cover build and a tool's output have no profile to merge yet.
 func TestCoverageRefusesCellsItCannotProfile(t *testing.T) {
+	t.Setenv("DT_IN_CONTAINER", "")
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "test", "suites.yaml"), "version: 1\ndefaults: { format: exit, tier: pr, timeout: { test: 30m, cell: 60m } }\nsuites:\n"+
 		"  rootcell: { cmd: \"go test ./...\", format: go-json, needs: [root] }\n"+
