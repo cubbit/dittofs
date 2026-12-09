@@ -461,6 +461,33 @@ func TestStoreRetiredFileLeavesOnlyWhenNothingNeedsIt(t *testing.T) {
 	}
 }
 
+// An orphan record stops a removal only when it names the removed file's key:
+// a namespace whose create failed may have been the store's, so its records
+// under A keep A, though no namespace of the store names it.
+func TestStoreRetiredFileStaysForAnOrphanUnderIt(t *testing.T) {
+	s := remoteServe(t, entity.RoleAdmin)
+	dir := t.TempDir()
+	a, _ := writeKeyFile(t, dir, "a.key", keyPass)
+	b, _ := writeKeyFile(t, dir, "b.key", keyPass)
+	st := s.createStore(t, storeBody(`"remote.materials":{"key_file":"`+b+`"}`))
+	id := idOf(t, st)
+	s.putSetting(t, storeAt(id), "remote.materials", `{"key_file":"`+b+`","retired_files":["`+a+`"]}`)
+
+	bucket := memory.New(time.Now, remote.ChecksumNone)
+	underA, err := keyprov.New(t.Context(), keyprov.Config{KeyFile: a, Passphrase: keyPass},
+		keyprov.Deps{Records: s.db.KeyRecords(), Rand: rand.Reader, Store: id,
+			KeysObjects: func(context.Context, entity.NamespaceID) (keyprov.ControlStore, error) { return bucket, nil }})
+	if err != nil {
+		t.Fatalf("a provider over A: %v", err)
+	}
+	if err := underA.CreateKeys(t.Context(), entity.NewNamespaceID(), false); err != nil {
+		t.Fatalf("create orphan keys under A: %v", err)
+	}
+
+	refusedAs(t, "removing A while an orphan record names it", s.patch(t, st, `"remote.materials":{"retired_files":[]}`),
+		http.StatusBadRequest, "invalid", "remote.materials", a)
+}
+
 // keyPass is the passphrase of the key files these tests write.
 const keyPass = "retired file test passphrase"
 
