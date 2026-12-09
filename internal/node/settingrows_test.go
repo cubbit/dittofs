@@ -271,7 +271,7 @@ func TestWiredBoundSettingRefusedWhileContentExists(t *testing.T) {
 		}
 
 		r = w.send(t, http.MethodPost, "/api/v1/stores", w.admin.token, map[string]any{"spec": apiv1.StoreSpec{
-			Settings:   map[string]json.RawMessage{"remote.endpoint": json.RawMessage(`"https://s3.example"`), "remote.bucket": json.RawMessage(`"b"`)},
+			Settings:   map[string]json.RawMessage{"remote.endpoint": json.RawMessage(`"https://s3.example"`), "remote.bucket": json.RawMessage(`"b"`), "remote.materials": json.RawMessage(`{"key_file":"/etc/dittofs/master.key"}`)},
 			Credential: &apiv1.StoreCredential{Value: []byte(`{"access_key_id":"AKIDFAKE","secret_access_key":"a secret"}`)}}})
 		var made apiv1.Store
 		if r.status != http.StatusCreated || json.Unmarshal(r.body, &made) != nil {

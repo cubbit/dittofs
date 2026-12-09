@@ -47,3 +47,6 @@ func (r Registry) MaxDecodeLens(ctx context.Context, m keys.Provider, ns ...int)
 func (r Registry) NewChain(ctx context.Context, cfg []transform.Config, m keys.Provider, deps Deps) (transform.Chain, error) {
 	return r.r.newChain(ctx, cfg, m, deps)
 }
+
+// StageOf is StageOf over this registry.
+func (r Registry) StageOf(name string) (transform.Stage, bool) { return r.r.stageOf(name) }

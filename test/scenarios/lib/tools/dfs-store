@@ -10,4 +10,5 @@ B="$1"
 shift
 dfsctl store create --setting remote.endpoint=https://127.0.0.1:9000 --setting "remote.bucket=$B" \
     --setting "remote.trust_roots=$(cat /etc/dittofs-s3-cert.pem)" \
+    --setting 'remote.materials={"key_file":"/etc/dittofs/master.key"}' \
     --credential-file /etc/dittofs-s3.credential "$@" -o json | jq -r .id

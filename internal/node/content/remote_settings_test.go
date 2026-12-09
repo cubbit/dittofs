@@ -91,6 +91,7 @@ var goodCredential = []byte(`{"access_key_id":"` + testKey + `","secret_access_k
 func filled() remoteSettings {
 	s := remoteDefault
 	s.Endpoint, s.Bucket = "https://s3.example.test", "bucket"
+	s.Materials.KeyFile = "/etc/dittofs/master.key"
 	return s
 }
 

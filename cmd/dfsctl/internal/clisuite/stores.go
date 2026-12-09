@@ -51,7 +51,7 @@ func storeRows() []row {
 			}
 		}},
 		{name: "store create with a value its section's rule refuses prints the refusal naming that key", run: func(t *testing.T, run Runner, _ Server, _ *client.Client) {
-			_, errOut, status := run(t.Context(), "store", "create", "--setting", "remote.endpoint=http://s3.example.com", "--setting", "remote.bucket=builds",
+			_, errOut, status := run(t.Context(), "store", "create", "--setting", "remote.endpoint=http://s3.example.com", "--setting", "remote.bucket=builds", "--setting", materialsSetting,
 				"--credential-file", secretFile(t, `{"access_key_id":"AKIDFAKE","secret_access_key":"a password"}`+"\n"))
 			if status == 0 {
 				t.Errorf("store create with an http endpoint: status 0, want it refused")
@@ -234,7 +234,7 @@ func (s Server) putStore(t *testing.T) string {
 func apiStore(t *testing.T, c *client.Client) string {
 	t.Helper()
 	st, err := c.Stores().Create(t.Context(), apiv1.StoreSpec{
-		Settings:   map[string]json.RawMessage{"remote.endpoint": json.RawMessage(`"https://s3.example.com"`), "remote.bucket": json.RawMessage(`"builds"`)},
+		Settings:   map[string]json.RawMessage{"remote.endpoint": json.RawMessage(`"https://s3.example.com"`), "remote.bucket": json.RawMessage(`"builds"`), "remote.materials": json.RawMessage(`{"key_file":"/etc/dittofs/master.key"}`)},
 		Credential: &apiv1.StoreCredential{Value: []byte(`{"access_key_id":"AKIDFAKE","secret_access_key":"a password"}`)},
 	})
 	if err != nil {
@@ -265,13 +265,17 @@ func removeAtEnd[S, T any](t *testing.T, r client.Resource[S, T], id string) {
 	})
 }
 
+// materialsSetting is a store's material provider as a --setting pair: a key
+// file at a path no check reads.
+const materialsSetting = `remote.materials={"key_file":"/etc/dittofs/master.key"}`
+
 // createStore creates a remote store through the CLI, with every key its
 // section requires and a credential, whose value its output must not hold,
 // and returns its ID.
 func createStore(t *testing.T, run Runner) string {
 	t.Helper()
 	const akid, secret = "AKIDFAKE", "a password"
-	out := mustRun(t, run, "store", "create", "--setting", "remote.endpoint=https://s3.example.com", "--setting", "remote.bucket=builds",
+	out := mustRun(t, run, "store", "create", "--setting", "remote.endpoint=https://s3.example.com", "--setting", "remote.bucket=builds", "--setting", materialsSetting,
 		"--credential-file", secretFile(t, `{"access_key_id":"`+akid+`","secret_access_key":"`+secret+`"}`+"\n"), "-o", "json")
 	for _, v := range []string{akid, secret} {
 		if strings.Contains(out, v) {

@@ -488,6 +488,9 @@ func intoStruct(v reflect.Value, j jsonValue, refuse func(string) *fault) *fault
 	return nil
 }
 
+// anyType is the empty interface's type.
+var anyType = reflect.TypeFor[any]()
+
 // intoMap replaces v whole with the object's members; its keys are the
 // operator's own names, checked only for duplicates and UTF-8.
 func intoMap(v reflect.Value, j jsonValue, refuse func(string) *fault) *fault {
@@ -500,7 +503,21 @@ func intoMap(v reflect.Value, j jsonValue, refuse func(string) *fault) *fault {
 
 	for _, member := range j.members {
 		e := reflect.New(t.Elem()).Elem()
-		if f := into(e, member.value, quoted(member.name)); f != nil {
+		if t.Elem() == anyType {
+			// decision: a map of the empty interface is read whole by the
+			// standard decode, for a value whose shape its component judges,
+			// as a transform's own settings: the parser has refused a
+			// repeated name and invalid UTF-8, and a number reads as
+			// float64. Only a map's element may be one, so every other
+			// field keeps the typed decode.
+			var x any
+			if err := json.Unmarshal(member.value.raw, &x); err != nil {
+				return refuse("must hold one JSON value")
+			}
+			if x != nil {
+				e.Set(reflect.ValueOf(x))
+			}
+		} else if f := into(e, member.value, quoted(member.name)); f != nil {
 			return f
 		}
 

@@ -1172,6 +1172,7 @@ func TestAStoreCredentialThatDoesNotOpenStopsNoStore(t *testing.T) {
 
 			for key, value := range map[string]string{
 				"remote.endpoint": `"https://store.invalid"`, "remote.bucket": `"b"`, "remote.credential": refJSON(ref),
+				"remote.materials": `{"key_file":"/etc/dittofs/master.key"}`,
 			} {
 				if _, err := tx.PutSetting(entity.Setting{Scope: scope, Key: key, Value: []byte(value)}, 0); err != nil {
 					return err

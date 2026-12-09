@@ -52,7 +52,7 @@ access key, under exactly these two names:
 
 Examples:
   # Create a store, its credential read from a file holding that object
-  dfsctl store create --setting remote.endpoint=https://s3.example.com --setting remote.bucket=dittofs-data --credential-file s3-credential.json
+  dfsctl store create --setting remote.endpoint=https://s3.example.com --setting remote.bucket=dittofs-data --setting 'remote.materials={"key_file":"/etc/dittofs/master.key"}' --credential-file s3-credential.json
 
   # Change a store's region and remove its storage class, so its default holds
   dfsctl store update 0b5c1a7e-2f4d-4c8e-9a1b-3c5d7e9f1a2b --setting remote.region=eu-west-1 --unset remote.storage_class

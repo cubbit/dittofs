@@ -496,6 +496,8 @@ func (s *Server) addNamespace(ctx context.Context) error {
 		Settings: map[string]json.RawMessage{
 			"remote.endpoint": json.RawMessage(`"https://store.invalid"`),
 			"remote.bucket":   json.RawMessage(`"dt-fixture"`),
+			// A key file no node reads: no material provider is composed yet.
+			"remote.materials": json.RawMessage(`{"key_file":"/etc/dittofs/master.key"}`),
 		},
 		Credential: &apiv1.StoreCredential{Value: cred},
 	})

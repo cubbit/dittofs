@@ -152,6 +152,7 @@ func TestRotateMasterKeyRewrapsEveryRecord(t *testing.T) {
 	}
 	clearBefore := loadRows(t, records, plain)
 	otherBefore := loadRows(t, records, other)
+	namedOnly(t, records, r.store, a.id)
 
 	if err := p.Reconfigure(ctx, configOf(a, []masterKey{b}, a.pass, b.pass)); err != nil {
 		t.Fatalf("Reconfigure adding B as retired: %v", err)
@@ -167,6 +168,7 @@ func TestRotateMasterKeyRewrapsEveryRecord(t *testing.T) {
 	}
 
 	allUnder(t, records, b.id, enc1, enc2, plain)
+	namedOnly(t, records, r.store, b.id)
 	if got := wrapCount(t, records, b.fp[:]); got != 4+4+1 {
 		t.Errorf("B's wrap count = %d, want 9, one per record re-wrapped", got)
 	}
@@ -212,6 +214,18 @@ func TestRotateMasterKeyRewrapsEveryRecord(t *testing.T) {
 	currentIDs(t, onlyB, enc1, encryptingKinds)
 	currentIDs(t, onlyB, enc2, encryptingKinds)
 	currentIDs(t, onlyB, plain, plainKinds)
+}
+
+// namedOnly fails unless MasterKeysNamed, read from records with no provider
+// and every listed namespace its own, names id alone for store: a destroyed
+// record's master key and another store's are not named.
+func namedOnly(t *testing.T, records KeyRecords, store [16]byte, id [16]byte) {
+	t.Helper()
+	all := func(entity.NamespaceID) (bool, error) { return true, nil }
+	got, other, err := MasterKeysNamed(context.Background(), records, store, all)
+	if err != nil || len(got) != 1 || !bytes.Equal(got[0], id[:]) || len(other) != 0 {
+		t.Errorf("MasterKeysNamed = %x, other %x, %v; want [%x] and no other", got, other, err, id)
+	}
 }
 
 // rowIndex is the index of the row of rows equal to row in every field, -1

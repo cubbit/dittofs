@@ -336,7 +336,7 @@ func checkPortsFor[T asettings.Settings](
 // records can be written and judged before anything reads them; newReaches
 // says how their changes are reported meanwhile. Withdrawn when the remote
 // store is composed and its sections join with it as every other does.
-func newTable(node entity.NodeID) settings.Table {
+func newTable(node entity.NodeID, keys *content.Keys) settings.Table {
 	return append(settings.Table{
 		settings.Of("api", settings.At(entity.ScopeInstallation), apisettings.Defaults(),
 			settings.WriteRole(entity.RoleAdmin)),
@@ -356,7 +356,7 @@ func newTable(node entity.NodeID) settings.Table {
 			connLimitSection{Limit: connectionLimit}, settings.SelfKey()),
 		settings.Of(journalLimitKey, settings.At(entity.ScopeShare),
 			journalLimitSection{}, settings.SelfKey()),
-	}, content.Sections()...)
+	}, content.Sections(keys)...)
 }
 
 // reach is how the component of one declared section reaches each change of
@@ -429,13 +429,22 @@ func rebuilt() reach {
 // Overturned once the api section gains a component the node applies.
 //
 // decision: remote and remote.prefix are read at use, and remote's
-// credential is read by no pass and reported held by nobody, because the
-// node composes no remote store: no client exists for a change to reach,
-// and mapping the sections nowhere would report every store and namespace
+// credential and KMIP client key are read by no pass and reported held by
+// nobody, because the node composes no remote store and no material
+// provider: no client and no provider exist for a change to reach, and
+// mapping the sections nowhere would report every store and namespace
 // refused for a fault no operator can mend. The write check alone holds the
-// bucket and the prefix, and a credential is judged only where it is sealed.
-// Overturned when the node composes the remote store, or a live key a
-// component must run joins remote, whichever comes first, whose change
+// bucket, the prefix and the material provider's master key, and a secret is
+// judged only where it is sealed. remote.materials and remote.escrowed are
+// live keys a component must run, so this reach is wrong for them the day a
+// provider is composed: that change replaces it with a per-store apply that
+// hands each store's provider its new Config through Reconfigure, and removes
+// unheld. Reconfigure opens every retired file, and the write check accepts
+// an added retired path that names no file, so such a path commits and the
+// apply then refuses the section until the path is removed or the file
+// appears: the apply must report that refusal, naming the path.
+// Overturned when the node composes the remote store or its material
+// provider, whichever comes first, whose change
 // replaces this reach and unheld; every key but the next-write ones then
 // needs an apply to the store's one client, a bucket or prefix changed on a
 // store holding nothing among them, and the pass reads each store's

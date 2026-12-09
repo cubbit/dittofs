@@ -261,10 +261,11 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 	// under the node's registry: a walk that refuses a section and a write the
 	// table refuses both count on the node itself, RFC 13 §8's series, never
 	// in a registry the exporter does not scrape.
+	keys := &content.Keys{}
 	n := &Node{
 		cfg: cfg,
 		rec: newReconciler(
-			newTable(cfg.Bootstrap.Node.ID).WithMetrics(cfg.Metrics), newReaches()),
+			newTable(cfg.Bootstrap.Node.ID, keys).WithMetrics(cfg.Metrics), newReaches()),
 		sweep: newSweeper(),
 		fold:  newFolder(),
 	}
@@ -281,6 +282,8 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 		}
 		return nil, fmt.Errorf("node: metadata store: %w", err)
 	}
+	// Set before anything that judges a setting runs.
+	keys.Records = n.meta.KeyRecords()
 	// decision: the storage key opens under no context a signal can cut,
 	// since New takes none and Config may not grow one. A KMIP key's open is
 	// bounded instead: two round trips for the current key and two for each

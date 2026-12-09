@@ -539,6 +539,11 @@ reach it; each namespace on the store adds the prefix its objects live under.
 | `remote.bucket` | remote store | bound | required | the bucket every object of the store lives in |
 | `remote.storage_class` | remote store | next write | `STANDARD` | the class every object is written in |
 | `remote.block_target` | remote store | next write | `4MiB` | the data carried per block, from `1MiB` to `64MiB` |
+| `remote.transforms` | remote store | next write, the encrypt stage bound | `[]` | the transform chain, one transform per stage, in stage order ([below](#transforms-and-the-material-provider)) |
+| `remote.require` | remote store | next write | `[]` | configured transforms every body must carry |
+| `remote.materials` | remote store | live | required | the material provider: a key file, or a KMIP key service |
+| `remote.kmip_client_key` | remote store | live | none | the KMIP client key, set as a secret, never as a setting |
+| `remote.escrowed` | remote store | live | none | the passed escrow checks of key-file master keys, written by `verify-escrow` only |
 | `remote.prefix` | namespace | bound | required | the key prefix of the namespace's objects; ends in `/` |
 | `remote.block_format_version` | namespace | next write | `1` | the block format version written |
 
@@ -590,10 +595,81 @@ For example, a store on a service at `s3.example.com`, then a namespace on it:
 $ dfsctl store create \
     --setting remote.endpoint=https://s3.example.com \
     --setting remote.bucket=dittofs-data \
+    --setting 'remote.materials={"key_file":"/etc/dittofs/master.key"}' \
     --setting remote.region=eu-west-1 \
     --credential-file s3-credential.json
 $ dfsctl namespace create --store <store-id> --setting remote.prefix=builds/
 ```
+
+#### Transforms and the material provider
+
+`remote.transforms` lists the transforms each block's chunks pass through, each a
+registered name and its own settings: `zstd` or `lz4` to compress, `aes-gcm` to
+encrypt. The list is checked by building the chain, so a name nothing registers, a
+misspelt setting (`levle`), two transforms of one stage or a list out of stage order
+(compression before encryption) is refused when it is written, naming
+`remote.transforms`. The default compresses and encrypts nothing. A compressor beside
+`aes-gcm` must say `"with_encryption": "accept"`, since compressed sizes can leak
+content to a writer who places data beside it:
+
+```console
+$ dfsctl store update <store-id> --setting 'remote.transforms=[{"name":"aes-gcm"}]'
+$ dfsctl store update <store-id> \
+    --setting 'remote.transforms=[{"name":"zstd","settings":{"level":3,"with_encryption":"accept"}},{"name":"aes-gcm"}]'
+```
+
+A change to the chain governs blocks written from then on, except the encrypt stage:
+adding `aes-gcm` to a store, or removing it, is refused `409 bound_setting` while any
+namespace names the store. Replacing it by another transform of the encrypt stage is
+accepted.
+
+`remote.require` names configured transforms every body read back must carry, so a
+body planted without them is refused as malformed. A name not registered, or not in
+`remote.transforms`, is refused naming `remote.require`; so is a compressor, which
+leaves out the chunks it cannot shrink:
+
+```console
+$ dfsctl store update <store-id> --setting 'remote.require=["aes-gcm"]'
+```
+
+`remote.materials` is required on every store, whether or not it encrypts: it names
+the master key every namespace key is wrapped under, by reference only. Either a key
+file, whose passphrase is `DITTOFS_ENCRYPTION_PASSPHRASE`, with the retired files
+whose keys still unwrap what they wrapped:
+
+```json
+{"key_file": "/etc/dittofs/master.key", "retired_files": ["/etc/dittofs/master-2025.key"]}
+```
+
+or a KMIP key service, its client key set apart as `remote.kmip_client_key`:
+
+```json
+{"kmip": {"endpoint": "kms.example:5696", "server_name": "kms.example", "key": "dittofs-master",
+          "client_cert": "/etc/dittofs/kmip-client.pem", "server_ca": "/etc/dittofs/kmip-ca.pem",
+          "timeout": "5s"}}
+```
+
+```console
+$ dfsctl store update <store-id> --setting 'remote.materials={"kmip":{"endpoint":"kms.example:5696","key":"dittofs-master","client_cert":"/etc/dittofs/kmip-client.pem","server_ca":"/etc/dittofs/kmip-ca.pem"}}'
+$ dfsctl setting set store:<store-id> remote.kmip_client_key "$(cat kmip-client.key)"
+```
+
+Both a key file and a key service, or neither, is refused, and so is a key service
+missing its key name or either certificate path. The node reads no file when it judges
+the setting. Once set, the master key, the key file or the KMIP key's name, changes
+only through the store's `rotate-master-key`; a write that changes it is refused,
+naming that route. The client certificate and timeout can change; the endpoint,
+server name and server CA say where the key service is, and only an admin may change
+them (an operator gets `403 forbidden`). A
+retired file can be added at any time, and removed only once no key record of the
+store names its master key; a path that names no file can always be removed. The
+setting is written through `PATCH /api/v1/stores/{id}` (`dfsctl store update`), never
+the generic setting route. A store created before this key existed holds none and is
+refused until you state it there, which is taken as its first value.
+
+`remote.escrowed` records each key file whose off-host copy has passed its escrow
+check. Only `verify-escrow` writes it; a store's create, `PATCH` or the setting route
+carrying it is refused.
 
 #### The credential
 
@@ -652,6 +728,7 @@ MIIBszCCAVmgAwIBAgIUJ3m0o6c1i0f9V0aJ2pbq9dF8Q0kwCgYIKoZIzj0EAwIw
 $ dfsctl store create \
     --setting remote.endpoint=https://minio.internal.example:9000 \
     --setting remote.bucket=dittofs-data \
+    --setting 'remote.materials={"key_file":"/etc/dittofs/master.key"}' \
     --setting "remote.trust_roots=$(cat company-ca.pem)" \
     --credential-file s3-credential.json
 ```
@@ -662,6 +739,7 @@ In a request body the bundle is a JSON string, its line breaks written `\n`:
 {"spec": {"settings": {
   "remote.endpoint": "https://minio.internal.example:9000",
   "remote.bucket": "dittofs-data",
+  "remote.materials": {"key_file": "/etc/dittofs/master.key"},
   "remote.trust_roots": "-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIU...\n-----END CERTIFICATE-----\n"
 }}}
 ```
@@ -678,6 +756,7 @@ $ openssl s_client -connect localhost.localstack.cloud:4566 \
 $ dfsctl store create \
     --setting remote.endpoint=https://localhost.localstack.cloud:4566 \
     --setting remote.bucket=test-bucket \
+    --setting 'remote.materials={"key_file":"/etc/dittofs/master.key"}' \
     --setting "remote.trust_roots=$(cat localstack.pem)" \
     --credential-file localstack-credential.json
 ```

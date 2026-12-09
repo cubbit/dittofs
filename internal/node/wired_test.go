@@ -139,7 +139,7 @@ func (w *wired) shareIDs(t *testing.T) []string {
 func (w *wired) apiStore(t *testing.T, token string) [16]byte {
 	t.Helper()
 	r := w.send(t, http.MethodPost, "/api/v1/stores", token, map[string]any{"spec": apiv1.StoreSpec{
-		Settings:   map[string]json.RawMessage{"remote.endpoint": json.RawMessage(`"https://store.invalid"`), "remote.bucket": json.RawMessage(`"b"`)},
+		Settings:   map[string]json.RawMessage{"remote.endpoint": json.RawMessage(`"https://store.invalid"`), "remote.bucket": json.RawMessage(`"b"`), "remote.materials": json.RawMessage(`{"key_file":"/etc/dittofs/master.key"}`)},
 		Credential: &apiv1.StoreCredential{Value: []byte(`{"access_key_id":"AKIDFAKE","secret_access_key":"a store's secret"}`)}}})
 	var st apiv1.Store
 	if r.status != http.StatusCreated || json.Unmarshal(r.body, &st) != nil {
@@ -205,6 +205,7 @@ func wholeStore(t *testing.T, h *nodetest.Harness, store [16]byte) []entity.Sett
 	return []entity.Setting{
 		{Scope: scope, Key: "remote.endpoint", Value: []byte(`"https://store.invalid"`)},
 		{Scope: scope, Key: "remote.bucket", Value: []byte(`"b"`)},
+		{Scope: scope, Key: "remote.materials", Value: []byte(`{"key_file":"/etc/dittofs/master.key"}`)},
 		{Scope: scope, Key: "remote.credential", Value: []byte(refJSON(cred))},
 	}
 }

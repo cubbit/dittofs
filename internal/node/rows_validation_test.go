@@ -121,7 +121,7 @@ func under(prefix, named, value, fragment string) rowFixture {
 }
 
 // validationRows is the row's table: every key the node's table declares,
-// the ten sections of newTable (internal/node/settings.go), 53 keys. The
+// the ten sections of newTable (internal/node/settings.go), 58 keys. The
 // keytab's out-of-range value is pinned by no fragment: its refusal is the
 // secret provider's own error, and the row never pins another package's
 // wording. directory_stale_grace holds no own Validate fragment either: the
@@ -415,6 +415,42 @@ var validationRows = []rowValue{
 		section: "remote", key: "remote.block_target", at: entity.ScopeRemote,
 		out:   rowFixture{value: `"512KiB"`, fragment: "is outside", named: "block_target: "},
 		wrong: is(`true`, "must be a size"),
+	},
+	{
+		section: "remote", key: "remote.transforms", at: entity.ScopeRemote,
+		out:   rowFixture{value: `[{"name":"rot13"}]`, fragment: "is not registered", named: "transforms: "},
+		wrong: is(`7`, "must be a list"),
+	},
+	{
+		section: "remote", key: "remote.require", at: entity.ScopeRemote,
+		out:   rowFixture{value: `["rot13"]`, fragment: "is not registered", named: "require: "},
+		wrong: is(`7`, "must be a list"),
+	},
+	{
+		section: "remote", key: "remote.materials", at: entity.ScopeRemote,
+		out: rowFixture{
+			value: `{"key_file":""}`, fragment: "no key file", named: "materials: ", differs: byRoute,
+		},
+		wrong: rowFixture{value: `7`, fragment: "must be an object", differs: byRoute},
+	},
+	{
+		section: "remote", key: "remote.escrowed", at: entity.ScopeRemote,
+		out: rowFixture{
+			value: `[{"master_key_id":"x","fingerprint":"","proof":""}]`, fragment: "is not 64 hex digits",
+			named: "escrowed: ", differs: byRoute,
+		},
+		wrong: rowFixture{value: `7`, fragment: "must be a list", differs: byRoute},
+	},
+	{
+		section: "remote", key: "remote.kmip_client_key", at: entity.ScopeRemote,
+		out: rowFixture{
+			value: `[26,0,0,0,0,0,0,0,0,0,0,0,0,0,0,26]`, fragment: "set without materials.kmip",
+			named: "kmip_client_key: ", field: "spec.value", detail: "as a JSON string", differs: bySeal,
+		},
+		wrong: rowFixture{
+			value: `7`, fragment: "must be a secret reference", field: "spec.value",
+			detail: "as a JSON string", differs: bySeal,
+		},
 	},
 	{
 		section: "remote.prefix", key: "remote.prefix", at: entity.ScopeNamespace,
