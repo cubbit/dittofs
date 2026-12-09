@@ -321,6 +321,33 @@ func TestStatusCurrentSince(t *testing.T) {
 	}
 }
 
+// Status().Opened lists every namespace the provider loaded, by Open or by a
+// Get, encrypting or not, in order, and none it never read: a master key's
+// material_unavailable is raised on each. A list built from the current data
+// keys alone misses the namespace holding none and fails here.
+func TestStatusOpened(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	f := newReadFixture(t)
+	ctx := context.Background()
+	enc, plain, unread := entity.NewNamespaceID(), entity.NewNamespaceID(), entity.NewNamespaceID()
+	put(t, f.records, enc, wrapped(t, f.p, enc, keys.KindDataKey, "d", stateCurrent, key32(1)))
+	put(t, f.records, plain, wrapped(t, f.p, plain, keys.KindChunkIDKey, "c", stateCurrent, key32(2)))
+	put(t, f.records, unread, wrapped(t, f.p, unread, keys.KindChunkIDKey, "c", stateCurrent, key32(3)))
+	if err := f.p.Open(ctx, enc); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if _, err := f.p.Get(ctx, keys.MaterialID{Namespace: plain, Kind: keys.KindChunkIDKey, ID: "c"}); err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+
+	want := []entity.NamespaceID{enc, plain}
+	slices.SortFunc(want, func(a, b entity.NamespaceID) int { return bytes.Compare(a[:], b[:]) })
+	if got := f.p.Status().Opened; !slices.Equal(got, want) {
+		t.Errorf("Status().Opened = %v, want %v, the opened and the read namespace and not %s", got, want, unread)
+	}
+}
+
 // Current and Get from 64 goroutines over two namespaces, on a provider that
 // has loaded neither, give what sequential calls give, and Calls counts every
 // one. An unguarded cache, or a count that loses calls, fails here under

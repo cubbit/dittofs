@@ -23,6 +23,10 @@ type Status struct {
 	Unavailable  []keys.MaterialID                // material_unavailable; encryption_keys_unavailable is its length
 	Unknown      []keys.MaterialID                // material_unknown
 	CurrentSince map[entity.NamespaceID]time.Time // encryption_current_key_age_seconds
+	// Opened is every namespace whose key records the provider holds, by
+	// Open or a read, in order: the namespaces a master key's
+	// material_unavailable is raised on.
+	Opened []entity.NamespaceID
 	// MasterKeysUnavailable are the master keys, by their IDs as the
 	// custody reports them, that the provider cannot use now: last read in a
 	// state but active or destroyed, named by a live record with no state
@@ -114,6 +118,7 @@ func (p *Provider) Status() Status {
 	defer p.cache.mu.RUnlock()
 
 	for ns, set := range p.cache.sets {
+		st.Opened = append(st.Opened, ns)
 		var since int64
 		current := 0
 		for s, e := range set {
@@ -130,6 +135,7 @@ func (p *Provider) Status() Status {
 			st.CurrentSince[ns] = time.Unix(0, since)
 		}
 	}
+	slices.SortFunc(st.Opened, func(a, b entity.NamespaceID) int { return slices.Compare(a[:], b[:]) })
 	return st
 }
 
