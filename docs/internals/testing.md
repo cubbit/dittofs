@@ -637,7 +637,8 @@ injected clock, not slept.
 up with `t.Cleanup`.
 
 **Fix a flake, never retry it.** A flaky test is a race in the code or in the test. Quarantine
-one you can't fix yet, with an issue.
+one you can't fix yet, with an issue. [`testing-flaky.md`](testing-flaky.md) lists the shapes
+flakes take here, how to find each one and the fix the repo accepts.
 
 **Assertions name what they check:** `got %v, want %v`, naming the field or operation.
 Table-driven cases suit several inputs to one rule.
@@ -1196,6 +1197,28 @@ dt run e2e
 dt e2e [ARGS...]
 ```
 
+### `dt flaky`
+
+Find the shapes that make a test flaky
+
+```text
+dt flaky
+```
+
+### `dt flaky scan`
+
+List the lines of Go tests that look like a flaky shape, as FILE:LINE: SCENARIO: why, the scenarios of docs/internals/testing-flaky.md; with no PATH, the test files the branch adds or changes since --base. Suspects to read, not verdicts: exit 0 either way
+
+```text
+dt flaky scan [PATH...] [--base REF] [flags]
+```
+
+Flags:
+
+```text
+      --base string   with no PATH, scan the test files changed since the merge base with REF (default "origin/develop")
+```
+
 ### `dt history`
 
 Pass, fail, skip and flaky counts over past runs, with p50 and p90 durations: per suite, per test of SUITE, and each result of TEST
@@ -1477,6 +1500,7 @@ dt unit [ARGS...]
 - [RFC 29: the test harness](rfcs/rfc-29-test-harness.md), the design and its reasons.
 - [`testing-windows.md`](testing-windows.md): the manual checklists for real Windows applications, over SMB and NFS.
 - [`testing-parallel.md`](testing-parallel.md): when a suite may run beside others.
+- [`testing-flaky.md`](testing-flaky.md): the flaky test catalogue, from the repo's closed flaky issues.
 - [`test/suites.yaml`](../../test/suites.yaml): the registry itself.
 - [`test/harness/demo/`](../../test/harness/demo/README.md): a ten-step terminal demo of `dt`,
   and the player it runs on.
