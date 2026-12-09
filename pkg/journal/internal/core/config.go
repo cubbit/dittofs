@@ -36,6 +36,12 @@ type Config struct {
 	// way.
 	SparesReady func(SparesWait)
 
+	// NoRetireStart, when true, keeps the retirement worker from starting,
+	// so a test drives every retirement itself through Repack. It is a hook
+	// the test components pass through WithRetirementsHeld; production
+	// callers set nothing, so the worker starts as usual.
+	NoRetireStart bool
+
 	// Acknowledged names the ranges an AcknowledgeUnreadable acknowledges,
 	// for the open it runs: a read of a segment wholly inside one that no
 	// bounded attempt completes is passed over as bytes that verify as

@@ -126,6 +126,18 @@ func WithSparesReady(f func(core.SparesWait)) Option {
 	return Option{func(cfg *core.Config) { cfg.SparesReady = f }}
 }
 
+// WithRetirementsHeld keeps the journal's retirement worker from starting,
+// so a test drives every retirement itself through Repack. Without it the
+// worker starts as usual.
+//
+// decision: it is a test hook, like WithSparesReady, with no production
+// caller: the worker's tick and its claims race a test that means to retire
+// a segment in its own pass. Withdrawn when a caller outside the tree needs
+// to hold the worker, by giving the control a surface that caller can reach.
+func WithRetirementsHeld() Option {
+	return Option{func(cfg *core.Config) { cfg.NoRetireStart = true }}
+}
+
 // withAcknowledged makes the open pass over a read inside ranges that no
 // bounded attempt completes as bytes that verify as nothing, so the scan
 // resynchronises past a range nothing names instead of the open refusing

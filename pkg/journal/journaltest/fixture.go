@@ -183,6 +183,14 @@ func NewWithOptions(tb testing.TB, set func(*journal.Settings), opts ...journal.
 	return newFixture(tb, nil, true, FixtureSegmentCap, set, opts...)
 }
 
+// NewWithSegmentCapOptions is NewWithSegmentCap with opts added to the
+// options the journal is initialised and opened with, as NewWithOptions adds
+// them for NewWith.
+func NewWithSegmentCapOptions(tb testing.TB, segmentCap int64, set func(*journal.Settings), opts ...journal.Option) *Fixture {
+	tb.Helper()
+	return newFixture(tb, nil, true, segmentCap, set, opts...)
+}
+
 // NewUnwatched is New without the profiler, for a second journal in a test
 // that already has one: two watches active at once both fail. Called after
 // New, as it must be, this journal is closed before the first fixture's

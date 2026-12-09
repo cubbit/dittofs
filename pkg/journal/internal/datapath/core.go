@@ -73,6 +73,10 @@ type Deps struct {
 	// which the read-only probe runs before it makes its spare. Nil runs
 	// none, which is right only for a core whose directory no open checked.
 	Check func() error
+	// NoRetireStart keeps the retirement worker from starting, for a test
+	// that drives every retirement itself through Repack. Production wiring
+	// leaves it false, so the worker starts as usual.
+	NoRetireStart bool
 }
 
 // State is the in-memory state a Core continues from. A zero State builds a
@@ -251,8 +255,9 @@ type coreOptions struct {
 	noLimit bool
 	// noRetireStart keeps the retirement worker from being started by the
 	// build, so a test can arm its tick rhythm — or keep the tick out of
-	// what it observes — before it calls Start itself. No production path
-	// sets it.
+	// what it observes — before it calls Start itself, or leave the worker
+	// down for a test that drives every retirement through Repack. No
+	// production path sets it.
 	noRetireStart bool
 	// clock replaces the helper's stopwatch clock, so a test can advance the
 	// sync bound's timer.
@@ -552,15 +557,15 @@ const unboundedBytes = int64(1) << 62
 //
 // New builds over a set of its own only: a State carrying a Set or an open
 // payload is refused, naming Continue, the one door that registers a
-// caller's set with the liveness tracker and starts its retirement worker.
-// A core New returned over a caller's set would serve appends and reads but
-// retire no segment, filling the journal to its maximum with no condition
-// raised.
+// caller's set with the liveness tracker and starts its retirement worker
+// unless the caller held it. A core New returned over a caller's set would
+// serve appends and reads but retire no segment, filling the journal to its
+// maximum with no condition raised.
 func New(deps Deps, state State) (*Core, error) {
 	if state.Set != nil || state.Open != nil {
-		return nil, errors.New("datapath: New builds its own set; a caller-supplied set or open payload is continued through Continue, which starts its retirement worker")
+		return nil, errors.New("datapath: New builds its own set; a caller-supplied set or open payload is continued through Continue, which starts its retirement worker unless it is held")
 	}
-	return newCore(deps, state, coreOptions{})
+	return newCore(deps, state, coreOptions{noRetireStart: deps.NoRetireStart})
 }
 
 // Set returns the segment set the core runs. It is a test seam: a fixture
@@ -1534,19 +1539,20 @@ func (c *Core) TakeReserve(ctx context.Context, floor core.SegmentID) (core.Segm
 // Continue builds the core over a set continued from a recovery's open
 // payload, runs beforeRetire — the open's loss pass and the emptying that
 // gates on it, the steps that must land between the core and its retirement
-// worker — and only then starts the worker: the tick's scan answers a
-// segment holding only corrupt drops, and starting it ahead of the pass
-// would unlink such a segment while the mask the pass has not yet made
-// durable is its only gate. A core built over an
-// open payload is never returned with its worker unstarted. A failure of
-// beforeRetire closes the core and answers the failure; a set that carried no
-// open payload is refused and closed, for its records hold no registration
-// with the tracker and the worker's tick would hand their not-held segments
-// to the retirer while the records the disk still holds ride in them — the
-// same refusal New's own start decision makes. New refuses every
-// caller-supplied set, so Continue is the only door to a core over one.
+// worker — and only then starts the worker, unless the caller held it: the
+// tick's scan answers a segment holding only corrupt drops, and starting it
+// ahead of the pass would unlink such a segment while the mask the pass has
+// not yet made durable is its only gate. A core built over an open payload
+// is returned with its worker unstarted only when a test held it, to drive
+// every retirement through Repack itself. A failure of beforeRetire closes
+// the core and answers the failure; a set that carried no open payload is
+// refused and closed, for its records hold no registration with the tracker
+// and the worker's tick would hand their not-held segments to the retirer
+// while the records the disk still holds ride in them — the same refusal
+// New's own start decision makes. New refuses every caller-supplied set, so
+// Continue is the only door to a core over one.
 func Continue(deps Deps, state State, beforeRetire func(*Core) error) (*Core, error) {
-	c, err := newCore(deps, state, coreOptions{})
+	c, err := newCore(deps, state, coreOptions{noRetireStart: deps.NoRetireStart})
 	if err != nil {
 		return nil, err
 	}
@@ -1558,7 +1564,9 @@ func Continue(deps Deps, state State, beforeRetire func(*Core) error) (*Core, er
 		_ = c.Close()
 		return nil, err
 	}
-	c.retiring.Start()
+	if !deps.NoRetireStart {
+		c.retiring.Start()
+	}
 	return c, nil
 }
 
