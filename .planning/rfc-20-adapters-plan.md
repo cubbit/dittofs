@@ -244,11 +244,11 @@ and 5.
 >   be named, not to hit a number.
 > - **Every subtask states how it meets each rule that applies to it.** A rule that does
 >   not apply is named, with the reason.
-> - **In the issue tracker, only when someone asks for issues:** they are not created by
->   default, but by hand when the team is ready to assign an epic's subtasks, and never
->   before the epic document has merged. They point at the epic document and copy
->   nothing: their bodies are a link to its section with a line of context, so a revision
->   of the document never leaves an issue saying something else. The epic is one issue labelled `epic`. Each subtask is its own
+> - **In the issue tracker, once each document merges,** following `epic-breakdown`
+>   Step 6, their one description: the epic issues once this plan merges, and an epic's
+>   subtask issues once its epic document merges. Issues point at the documents and copy
+>   nothing; once created, their `Estimate` and blocked-by links are the current estimate
+>   and dependencies, and the documents are not revised to follow them. The epic is one issue labelled `epic`. Each subtask is its own
 >   issue, created as a sub-issue of the epic issue rather than as a checklist in its body.
 >   All of them join the "DittoFS" project, each subtask with its man-days in the
 >   `Estimate` field. The release an epic ships in is set on its epic issue, never in a

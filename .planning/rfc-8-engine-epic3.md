@@ -130,9 +130,10 @@ boundary; the series `engine_reads_total{class}`, `engine_read_seconds` and
    the engine's one import test, a walk over every package of `pkg/engine` with
    one allowlist, which also refuses `pkg/vfs`: no package imports `pkg/block/syncer`,
    `pkg/block/carver`, `pkg/block/remote` or the v1 metadata service `pkg/metadata`; v1's
-   engine and journal are gone on `feat/storage-v2` since #3645. The walk checks every package on its own, so its
+   engine and journal left `develop` with #3645 and live at the v1 release tag `v0.37.0`. The walk checks every package on its own, so its
    allowlist names each package an exception applies to, test packages included. v1 is not
-   touched: it is deleted at the cutover.
+   touched: a v1 run, such as epic 10's baseline comparison, is built from `v0.37.0` in a
+   worktree of its own, never on `develop`.
 8. **Real dependencies for properties of those dependencies.** The
    [plan's rule 8](rfc-8-journal-only-engine-plan.md#1.5%20General%20rules%20for%20each%20epic),
    as written there.
@@ -197,7 +198,7 @@ subtasks and tests can cite them.
 | R9 | Until its stability point the journal is the write's authority: its pending operation is in the file's entry, in version order, before `Write` answers, so a `Read`, `Overlay` or `Allocation` that starts after reflects it | invariant | §4.1, E15 | T3.2, T3.4, T3.5, T3.6 |
 | R10 | A `Write` that fails never calls `WriteOpts.Done`; a zero-length `Write` stages nothing, answers the verifier and calls `Done` once, with nothing charged | invariant | §12.1 | T3.2 |
 | R11 | `Draw` issues the next version of the file's journal and no other: above every version staged or drawn on that journal before it, with no version of the engine's or the store's own, and takes no lock (the caller holds the accept lock) | MUST | §4.1, RFC 1 §4.3 | T3.3 |
-| R12 | The content methods return only `vfserr` values and no `journal` type, the caller's own context error excepted, which passes through as itself for the adapters to map (D4): the journal's `OtherShareError` is `ErrCorrupt`, never retried; a `NoSpaceError` is `ErrDelay` with `DelayCapacity`, except the version limit's, which is `DelayCommit` | MUST | §12.1, §2.7, RFC 1 §4.3 | T3.2, T3.3, T3.5 |
+| R12 | The content methods return only `vfserr` values and no `journal` type, the caller's own context error excepted, which passes through as itself for the adapters to map, unless it ends while a capacity or version-limit refusal stands, which epic 7's refusal path answers `ErrDelay` with that refusal's cause (D4): the journal's `OtherShareError` is `ErrCorrupt`, never retried; a `NoSpaceError` is `ErrDelay` with `DelayCapacity`, except the version limit's, which is `DelayCommit` | MUST | §12.1, §2.7, RFC 1 §4.3 | T3.2, T3.3, T3.5 |
 
 **Overlay**
 

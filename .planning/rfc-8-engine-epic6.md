@@ -164,9 +164,10 @@ rows of RFC 8 §15 for §2.3, §2.5 and §2.7 that this part can pass.
    the engine's one import test, a walk over every package of `pkg/engine` with
    one allowlist, which also refuses `pkg/vfs`: no package imports `pkg/block/syncer`,
    `pkg/block/carver`, `pkg/block/remote` or the v1 metadata service `pkg/metadata`; v1's
-   engine and journal are gone on `feat/storage-v2` since #3645. The walk checks every package on its own, so its
+   engine and journal left `develop` with #3645 and live at the v1 release tag `v0.37.0`. The walk checks every package on its own, so its
    allowlist names each package an exception applies to, test packages included. v1 is not
-   touched: it is deleted at the cutover.
+   touched: a v1 run, such as epic 10's baseline comparison, is built from `v0.37.0` in a
+   worktree of its own, never on `develop`.
 8. **Real dependencies for properties of those dependencies.** The
    [plan's rule 8](rfc-8-journal-only-engine-plan.md#1.5%20General%20rules%20for%20each%20epic),
    as written there.
@@ -246,7 +247,7 @@ subtasks and tests can cite them. Sections are RFC 8's unless named.
 | R19 | A share whose removal has reached its offload step is never attached at start; once the journal is open and before any share attaches, `Forget` runs for every tag `Stats` names whose share's removal reads forgotten | invariant | §2.5 step 1, §2.3 | T6.3 |
 | R20 | Before any version is issued, every served share's limit is written at the journal's next version plus one block, and passed with `SetVersionLimit` only once every write of it has committed; the floor at `Open` and every mark keep the epoch half zero | MUST | §2.5 step 1, §2.7, RFC 1 §4.3 | T6.3, T6.7 |
 | R21 | An error a check meets at `Open`, rather than a refusal it makes, fails `Start` as any failing step does | invariant | §2.5 (`decision:`) | T6.3 |
-| R22 | The start raises the incarnation of every shard the node will serve, in as many transactions as `K` takes; until the last commits, no open-state request is answered, no `WRITE` or `COMMIT` returns a verifier, no NSM restart notice is sent and no grace instance begins; a start cut off between them is redone whole by the next | MUST | §2.5 step 2, RFC 14 §4.4, RFC 16 §3 | T6.4, T6.11 |
+| R22 | The start raises the incarnation of every shard the node will serve, in as many transactions as `K` takes; until the last commits, no open-state request is answered, no `WRITE`, `COMMIT` or `COPY` returns a verifier, no NSM restart notice is sent and no grace instance begins; a start cut off between them is redone whole by the next | MUST | §2.5 step 2, RFC 14 §4.4, RFC 16 §3 | T6.4, T6.11 |
 | R23 | For each file the journal lists, the operations above its `applied` from `Since` are applied to existence in version order, each write with the `mtime` its record carries, recording the usage they add | invariant | §2.5 step 3, E15 | T6.5 |
 | R24 | Each file is synced before its re-applied existence commits, and `Settle` is called with the new `applied` only after the commit | invariant | §2.5 step 3, E19 | T6.5 |
 | R25 | A synced loss record above `applied` has the dropped write's existence committed from it, so the extent reads **Lost**, never as the file was before the write | invariant | §2.5 step 3, §5.1 | T6.5 |
