@@ -26,22 +26,32 @@ var (
 		"delete": "delete", "list": "list", "health": "health"}
 )
 
-// scrape is every dittofs_remote_ sample the registry exports, keyed by
-// name{label=value,...} with the labels sorted; a histogram gives its
-// sample count under name_count and its sum under name_sum. labels holds
-// each family's label names.
+// scrape is every dittofs_remote_ sample the registry exports, as
+// samplesOf gives them, and each family's label names.
 func scrape(t *testing.T, m *metrics.Metrics) (samples map[string]float64, labels map[string][]string) {
+	t.Helper()
+	samples, labels, _ = samplesOf(t, m, "dittofs_remote_")
+	return samples, labels
+}
+
+// samplesOf is every sample of a family whose name starts with one of
+// prefixes, keyed by name{label=value,...} with the labels sorted; a
+// histogram gives its sample count under name_count and its sum under
+// name_sum. labels holds each family's label names, sorted, and types its
+// type.
+func samplesOf(t *testing.T, m *metrics.Metrics, prefixes ...string) (samples map[string]float64, labels map[string][]string, types map[string]string) {
 	t.Helper()
 	mfs, err := m.Registry().Gather()
 	if err != nil {
 		t.Fatalf("gather: %v", err)
 	}
-	samples, labels = map[string]float64{}, map[string][]string{}
+	samples, labels, types = map[string]float64{}, map[string][]string{}, map[string]string{}
 	for _, mf := range mfs {
 		name := mf.GetName()
-		if !strings.HasPrefix(name, "dittofs_remote_") {
+		if !slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(name, p) }) {
 			continue
 		}
+		types[name] = strings.ToLower(mf.GetType().String())
 		for _, s := range mf.GetMetric() {
 			var kv, names []string
 			for _, l := range s.GetLabel() {
@@ -63,7 +73,7 @@ func scrape(t *testing.T, m *metrics.Metrics) (samples map[string]float64, label
 			}
 		}
 	}
-	return samples, labels
+	return samples, labels, types
 }
 
 func reqKey(store, op, result, cause string) string {
