@@ -106,6 +106,7 @@ func installationRows() []row {
 				{[]string{"domain", "resolve", "--sid", "not-a-sid"}, "sid", "not a SID"},
 				{[]string{"domain", "join", "--user", "administrator", "--dns-host-name", "host", "--password-file", pw}, "spec.dns_host_name", "not a DNS host name"},
 				{[]string{"domain", "join", "--offline", "--account", long, "--password-file", pw}, "spec.account", "at most "},
+				{[]string{"domain", "leave", "--offline", "--delete"}, "spec.delete", "cannot delete the account"},
 			} {
 				_, errOut, status := run(t.Context(), tc.args...)
 				if status == 0 || !strings.Contains(errOut, "400 ") || !strings.Contains(errOut, tc.detail) || !strings.Contains(errOut, "(field "+tc.field+")") {
@@ -150,6 +151,33 @@ func installationRows() []row {
 			}
 			if !keys["rotate-machine-password"] {
 				t.Error("domain rotate-machine-password: no audited request carried an idempotency key, want one, as the audit records keys")
+			}
+		}},
+		{name: "domain leave with a credential offline, or none online, is refused before the server", run: func(t *testing.T, run Runner, _ Server, _ *client.Client) {
+			pw := secretFile(t, "a password\n")
+			for _, tc := range []struct {
+				args []string
+				want string
+			}{
+				{[]string{"domain", "leave", "--offline", "--user", "administrator"}, "an offline leave takes no credential"},
+				{[]string{"domain", "leave", "--offline", "--password-file", pw}, "an offline leave takes no credential"},
+				{[]string{"domain", "leave", "--password-file", pw}, "pass --user, or --offline"},
+			} {
+				if _, errOut, status := run(t.Context(), tc.args...); status == 0 || strings.Contains(errOut, "400 ") || !strings.Contains(errOut, tc.want) {
+					t.Errorf("dfsctl %s: status %d, stderr %q, want non-zero and %q, not the server's 400", strings.Join(tc.args, " "), status, errOut, tc.want)
+				}
+			}
+		}},
+		{name: "domain leave of an installation not joined is refused not_joined, online or offline", harnessOnly: true, run: func(t *testing.T, run Runner, _ Server, _ *client.Client) {
+			// A key sent would be refused 400 first, so the 409 shows none was.
+			pw := secretFile(t, "a password\n")
+			for _, args := range [][]string{
+				{"domain", "leave", "--user", "administrator", "--password-file", pw},
+				{"domain", "leave", "--offline"},
+			} {
+				if _, errOut, status := run(t.Context(), args...); status == 0 || !strings.Contains(errOut, "409 not_joined") {
+					t.Errorf("dfsctl %s: status %d, stderr %q, want non-zero and the server's 409 not_joined", strings.Join(args, " "), status, errOut)
+				}
 			}
 		}},
 		{name: "status names the node's readiness", run: func(t *testing.T, run Runner, _ Server, c *client.Client) {
