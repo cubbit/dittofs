@@ -20,7 +20,7 @@ func (e *Engine) Overlay(ctx context.Context, s entity.ShareID, f entity.FileID)
 	if fe == nil {
 		return Overlay{}, false, nil
 	}
-	o, pending = replay(fe.ops)
+	o, pending = fe.overlayView()
 	e.files.unlock(f, fe)
 	return o, pending, nil
 }
@@ -55,4 +55,22 @@ func replay(ops []pendingOp) (o Overlay, pending bool) {
 		o.Version = entity.JournalVersion(op.version.Bytes())
 	}
 	return o, live > 0
+}
+
+// overlayView is replay over the entry's pending operations, cached until an
+// operation is inserted, dropped or removed. Every op enters through insert,
+// which invalidates the cache; every other assignment to ops only removes,
+// so the length and the drop count cover the rest. The caller holds fe.mu.
+//
+// decision: the cached Overlay is returned by value, but any slice it holds
+// is shared with the cache, so a caller must treat it as read-only. Clone
+// those slices here if a caller ever needs to mutate one.
+func (fe *fileEntry) overlayView() (Overlay, bool) {
+	if !fe.overlayValid || fe.overlayLen != len(fe.ops) || fe.overlayDrops != fe.drops {
+		fe.overlay, fe.overlayPending = replay(fe.ops)
+		fe.overlayValid = true
+		fe.overlayLen = len(fe.ops)
+		fe.overlayDrops = fe.drops
+	}
+	return fe.overlay, fe.overlayPending
 }
