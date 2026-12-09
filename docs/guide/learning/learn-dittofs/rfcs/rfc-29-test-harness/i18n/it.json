@@ -501,10 +501,10 @@
     "r": [
       "Su una pull request i test non vengono mai ripetuti, quindi una PR non può portare in develop un test flaky che ha introdotto lei.",
       "Su un push in develop o main (in pratica, dopo un merge) e nelle esecuzioni pianificate, `--retry 1` ripete una volta ogni nuovo fallimento, e nient'altro.",
-      "Un test che passa al retry è flaky. Non rende rossa l'esecuzione, `dt history` lo conta e, su develop, riceve un'issue `flaky` tutta sua.",
+      "Un test che passa al retry è flaky. Non rende rossa l'esecuzione, `dt history` lo conta e, su develop, riceve un'issue `flaky` tutta sua, a meno che in quell'esecuzione più di 10 test siano flaky.",
       "Un test che risulta flaky due volte in una settimana su develop diventa un candidato alla quarantena."
     ],
-    "notes": "§4.7 'Quarantine' e 'Retry'. La lista di quarantena è test/harness/quarantine.yaml; una voce nomina esattamente un test, mai un pattern. Una voce scaduta è un errore di dt doctor, che lint-repo esegue (Repo Checks). Il retry gira sulla fixture della cell, entro il limite della cell; un test che nessuna regola di nome sa indicare non viene ritentato. La race del keytab di AD-DC (#2968) è il caso per cui esiste la quarantena. Scadenza: §4.7 ('its test fails as new and the gate goes red on that test and on Repo Checks'); dt doctor è uno dei comandi di lint-repo (§4.1), e lint-repo è il job Repo Checks, che gira su ogni pull request (§4.8). tests.yml gira su un push solo verso develop e main, quindi un push è in pratica un merge."
+    "notes": "§4.7 'Quarantine' e 'Retry'. La lista di quarantena è test/harness/quarantine.yaml; una voce nomina esattamente un test, mai un pattern. Una voce scaduta è un errore di dt doctor, che lint-repo esegue (Repo Checks). Il retry gira sulla fixture della cell, entro il limite della cell; un test che nessuna regola di nome sa indicare non viene ritentato. La race del keytab di AD-DC (#2968) è il caso per cui esiste la quarantena. Scadenza: §4.7 ('its test fails as new and the gate goes red on that test and on Repo Checks'); dt doctor è uno dei comandi di lint-repo (§4.1), e lint-repo è il job Repo Checks, che gira su ogni pull request (§4.8). tests.yml gira su un push solo verso develop e main, quindi un push è in pratica un merge. Il limite di 10 test per le issue flaky: §4.4 'Posting failures'."
   },
   "ctrf": {
     "title": "Un solo formato: [[ctrf|CTRF]], con JUnit accanto",

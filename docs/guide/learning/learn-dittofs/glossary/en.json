@@ -951,8 +951,8 @@
   },
   "flaky": {
     "name": "flaky",
-    "short": "A test that failed, then passed on retry. It gets a `flaky` issue and `dt history` counts it; develop stays green.",
-    "long": "A test that failed and then passed on [[retry]]: graded passed, with `flaky: true`. On develop it opens no [[develop-red]] but a `flaky` issue of its own; `dt history` counts it, and flaky twice in a week makes it a [[quarantine]] candidate."
+    "short": "A test that failed, then passed on retry. It gets a `flaky` issue, unless more than 10 tests flaked in the run, and `dt history` counts it; develop stays green.",
+    "long": "A test that failed and then passed on [[retry]]: graded passed, with `flaky: true`. On develop it opens no [[develop-red]] but a `flaky` issue of its own, unless more than 10 tests flaked in the run; `dt history` counts it, and flaky twice in a week makes it a [[quarantine]] candidate."
   },
   "retry": {
     "name": "retry",
