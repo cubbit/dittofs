@@ -941,9 +941,18 @@ func TestNoCoverageWritesNoProfile(t *testing.T) {
 
 // A command that wrote no profile stops the merge, so the cell has none.
 func TestMergeCoverageNeedsEveryProfile(t *testing.T) {
-	tester := tester{vals: map[string]string{"out": t.TempDir()}, coverage: true}
-	if err := tester.mergeCoverage(1); err == nil {
-		t.Fatal("mergeCoverage with no profile succeeded, want an error")
+	dir := t.TempDir()
+	tester := tester{vals: map[string]string{"out": dir}, coverage: true}
+	err := tester.mergeCoverage(1)
+	if err == nil || !strings.Contains(err.Error(), "command 1 wrote no profile") {
+		t.Fatalf("mergeCoverage with no profile: %v, want a missing-command error", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "coverage-1.txt"), []byte("mode: set\ngithub.com/cubbit/dittofs/pkg/a/a.go:1.1,2.2 1 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err = tester.mergeCoverage(2)
+	if err == nil || !strings.Contains(err.Error(), "command 2 wrote no profile") {
+		t.Fatalf("mergeCoverage with one of two profiles: %v, want command 2 named", err)
 	}
 }
 

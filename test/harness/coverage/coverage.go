@@ -50,16 +50,33 @@ const (
 	maxBlocks = 1_000_000
 	// maxStmts bounds one block's statement count, so a total cannot overflow.
 	maxStmts = 1 << 30
-	// maxProfileBytes bounds a profile's size: a weekly whole-tree profile is
-	// hundreds of megabytes, and an artifact must not exhaust the publish job.
-	maxProfileBytes = 1 << 30
+	// MaxProfileBytes bounds one downloaded profile in `dt coverage merge`:
+	// the run's own command profiles can exceed it, and Read does not cap them.
+	MaxProfileBytes = 1 << 30
 )
 
-// Read parses one Go coverage profile.
+// Read parses one Go coverage profile. It does not cap the input's bytes:
+// the block cap bounds memory, and the cell's own profile can be larger than
+// 1 GiB because -coverpkg lists every block once per test binary.
 func Read(r io.Reader) (Profile, error) {
+	return read(r, 0)
+}
+
+// ReadLimited parses a profile no larger than limit bytes, for an input that
+// crossed a process boundary. It is the command's own artifact guard.
+func ReadLimited(r io.Reader, limit int64) (Profile, error) {
+	return read(r, limit)
+}
+
+func read(r io.Reader, limit int64) (Profile, error) {
 	p := Profile{blocks: map[string]block{}}
-	lr := &io.LimitedReader{R: r, N: maxProfileBytes + 1}
-	sc := bufio.NewScanner(lr)
+	var lr *io.LimitedReader
+	src := r
+	if limit > 0 {
+		lr = &io.LimitedReader{R: r, N: limit + 1}
+		src = lr
+	}
+	sc := bufio.NewScanner(src)
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	line := 0
 	for sc.Scan() {
@@ -110,8 +127,8 @@ func Read(r io.Reader) (Profile, error) {
 	if err := sc.Err(); err != nil {
 		return Profile{}, err
 	}
-	if lr.N <= 0 {
-		return Profile{}, fmt.Errorf("profile is larger than %d bytes", maxProfileBytes)
+	if lr != nil && lr.N <= 0 {
+		return Profile{}, fmt.Errorf("profile is larger than %d bytes", limit)
 	}
 	if p.Mode == "" {
 		return Profile{}, fmt.Errorf("no mode line")

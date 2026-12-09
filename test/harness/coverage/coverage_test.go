@@ -2,6 +2,7 @@ package coverage
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -167,7 +168,7 @@ func TestOnlyCoverageWorkflowRunsCoverage(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".yml") {
+		if e.IsDir() || (!strings.HasSuffix(e.Name(), ".yml") && !strings.HasSuffix(e.Name(), ".yaml")) {
 			continue
 		}
 		body, err := os.ReadFile(dir + "/" + e.Name())
@@ -193,7 +194,43 @@ func TestOnlyCoverageWorkflowRunsCoverage(t *testing.T) {
 				t.Errorf("coverage.yml has a %s trigger", trigger)
 			}
 		}
+		if ok, why := coverageSuiteLists(text); !ok {
+			t.Error(why)
+		}
 	}
+}
+
+// coverageSuiteLists compares the cover matrix with the suites the merge step
+// requires, so a suite added to one is added to the other.
+func coverageSuiteLists(text string) (bool, string) {
+	list := func(prefix, open, close string) []string {
+		i := strings.Index(text, prefix)
+		if i < 0 {
+			return nil
+		}
+		rest := text[i+len(prefix):]
+		j := strings.Index(rest, close)
+		if j < 0 {
+			return nil
+		}
+		var out []string
+		for _, s := range strings.FieldsFunc(rest[:j], func(r rune) bool {
+			return r == ',' || r == ' ' || r == '\n' || r == '\t'
+		}) {
+			s = strings.Trim(s, "[]'\"")
+			if s != "" {
+				out = append(out, s)
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	matrix := list("suite: [", "[", "]")
+	merged := list("suites=(", "(", ")")
+	if len(matrix) == 0 || !slices.Equal(matrix, merged) {
+		return false, "the cover matrix and the merge step's suite list differ: " + strings.Join(matrix, ",") + " vs " + strings.Join(merged, ",")
+	}
+	return true, ""
 }
 
 func TestReadRejectsUnknownMode(t *testing.T) {

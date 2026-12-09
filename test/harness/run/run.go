@@ -92,14 +92,37 @@ type limitFunc func(ctx context.Context, d time.Duration) (context.Context, cont
 // after them.
 func Run(ctx context.Context, cells []Cell, o Options) (Report, error) {
 	if o.Coverage {
+		if o.Changed || len(o.Packages) > 0 {
+			return Report{}, fmt.Errorf("--coverage needs every package: it cannot combine with --changed or --packages")
+		}
+		if os.Getenv("DT_IN_CONTAINER") == "1" {
+			return Report{}, fmt.Errorf("--coverage runs on the host: the profile path is the host's")
+		}
+		perSuite := map[string]int{}
 		for _, c := range cells {
+			perSuite[c.Suite]++
 			switch {
 			case c.Unit == nil || c.Unit.Format != "go-json":
-				return Report{}, fmt.Errorf("%s: --coverage needs a go-json cell", c.Name)
+				return Report{}, fmt.Errorf("--coverage needs a go-json cell: %s", c.Name)
 			case asRoot(c):
-				return Report{}, fmt.Errorf("%s: --coverage needs a cell that runs as the user", c.Name)
+				return Report{}, fmt.Errorf("--coverage needs a cell that runs as the user: %s runs as root", c.Name)
 			case c.Unit.Dir != "":
-				return Report{}, fmt.Errorf("%s: --coverage's -coverpkg is relative to the checkout, not %s", c.Name, c.Unit.Dir)
+				return Report{}, fmt.Errorf("--coverage's -coverpkg is relative to the checkout: %s runs in %s", c.Name, c.Unit.Dir)
+			case len(c.Tests) > 0:
+				return Report{}, fmt.Errorf("--coverage needs every test: %s names tests", c.Name)
+			}
+			for _, command := range c.Unit.Cmd {
+				text := command.Line + " " + command.Sh
+				for _, flag := range []string{"-coverprofile", "--coverprofile", "-coverpkg", "--coverpkg", "-covermode", "--covermode"} {
+					if strings.Contains(text, flag) {
+						return Report{}, fmt.Errorf("--coverage owns %s, and %s already carries it", flag, c.Name)
+					}
+				}
+			}
+		}
+		for suite, n := range perSuite {
+			if n > 1 {
+				return Report{}, fmt.Errorf("--coverage writes one profile per suite: %s plans %d cells", suite, n)
 			}
 		}
 	}

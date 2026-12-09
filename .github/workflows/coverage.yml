@@ -20,13 +20,14 @@
 #
 # decision: "complete" means every suite wrote a profile with at least one
 # block, not that the week was green. go test writes a profile even when a
-# test fails, and a failed suite's executed statements are still what the
-# trend should record; the summary names the suites that failed beside the
-# figures. A suite that wrote no profile (a whole-suite build failure, a
-# command that did not start, a cell stopped at its limit, or a package that
-# hit go test's own timeout) is the partial case, and nothing is uploaded.
-# One package's test files failing to build can still leave the other
-# packages' profile, and the suite is named failed.
+# test fails or times out, and a failed suite's executed statements are still
+# what the trend should record; the summary names the suites that failed
+# beside the figures. A suite that wrote no profile (a whole-suite build
+# failure, a command that did not start, or a cell stopped at its limit) is
+# the partial case, and nothing is uploaded. A test binary that dies before
+# its end (an init panic, os.Exit) can leave its own package's hits out while
+# the other packages' profile makes the week complete; the failed-suite line
+# is the only signal for that.
 name: Coverage
 
 on:

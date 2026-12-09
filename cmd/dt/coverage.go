@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -37,7 +38,7 @@ func newCoverageMerge() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				p, err := coverage.Read(f)
+				p, err := coverage.ReadLimited(f, coverage.MaxProfileBytes)
 				_ = f.Close()
 				if err != nil {
 					return fmt.Errorf("%s: %w", name, err)
@@ -91,32 +92,34 @@ func newCoverageSummary() *cobra.Command {
 			}
 			covered, total := p.StatementsIgnoring(cfg.Ignore)
 			out := cmd.OutOrStdout()
+			var b strings.Builder
 			switch format {
 			case "md":
 				esc := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
-				fmt.Fprintf(out, "**dt statement coverage** (%s mode): %.2f%% (%d/%d); Codecov counts lines, so its cards differ\n\n", p.Mode, percent(covered, total), covered, total)
-				fmt.Fprintln(out, "| Component | Coverage | Statements |")
-				fmt.Fprintln(out, "| --- | ---: | ---: |")
+				fmt.Fprintf(&b, "**dt statement coverage** (%s mode): %.2f%% (%d/%d); Codecov counts lines, so its cards differ\n\n", p.Mode, percent(covered, total), covered, total)
+				fmt.Fprintln(&b, "| Component | Coverage | Statements |")
+				fmt.Fprintln(&b, "| --- | ---: | ---: |")
 				for _, s := range p.Summarize(cfg) {
 					if s.Total == 0 {
-						fmt.Fprintf(out, "| %s | — | 0/0 |\n", esc.Replace(s.Name))
+						fmt.Fprintf(&b, "| %s | — | 0/0 |\n", esc.Replace(s.Name))
 						continue
 					}
-					fmt.Fprintf(out, "| %s | %.2f%% | %d/%d |\n", esc.Replace(s.Name), percent(s.Covered, s.Total), s.Covered, s.Total)
+					fmt.Fprintf(&b, "| %s | %.2f%% | %d/%d |\n", esc.Replace(s.Name), percent(s.Covered, s.Total), s.Covered, s.Total)
 				}
 			case "slack":
-				fmt.Fprintf(out, "*dt statement coverage* (%s mode): %.2f%% (%d/%d); Codecov counts lines, so its cards differ\n", p.Mode, percent(covered, total), covered, total)
+				fmt.Fprintf(&b, "*dt statement coverage* (%s mode): %.2f%% (%d/%d); Codecov counts lines, so its cards differ\n", p.Mode, percent(covered, total), covered, total)
 				esc := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 				for _, s := range p.Summarize(cfg) {
 					if s.Total == 0 {
 						continue
 					}
-					fmt.Fprintf(out, "%s: %.2f%%\n", esc.Replace(s.Name), percent(s.Covered, s.Total))
+					fmt.Fprintf(&b, "%s: %.2f%%\n", esc.Replace(s.Name), percent(s.Covered, s.Total))
 				}
 			default:
 				return fmt.Errorf("--format %q is not md or slack", format)
 			}
-			return nil
+			_, err = io.WriteString(out, b.String())
+			return err
 		},
 	}
 	cmd.Flags().StringVar(&config, "config", "codecov.yml", "the codecov.yml whose component cards name the summary's rows")
