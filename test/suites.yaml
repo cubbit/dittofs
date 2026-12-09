@@ -403,6 +403,23 @@ suites:
     cmd:
       - { sh: 'go test -count=10 -run ^$ -bench ^BenchmarkVersionLimitProbe$ ./pkg/engine > {out}/bench.txt; s=$?; cat {out}/bench.txt; exit $s' }
     tier: manual
+  # The NFS adapter alone: each NFSv3 procedure and NFSv4.1 COMPOUND a client sends most, over
+  # loopback through RPC framing, XDR, dispatch, the handler and the reply, against a null
+  # filesystem service, so the figures are the adapter's own cost. Each case runs serial, one
+  # request outstanding, with p50-ns and p99-ns, and parallel, a connection per goroutine; run
+  # by hand, gating nothing. -count=10 gives benchstat its samples, written to {out}/bench.txt;
+  # NFS_ADAPTER_BENCH_COUNT=1 in the environment takes one. Its figures compare only against
+  # the same host's. No -race: it changes the latency measured, and unit runs the cases' check
+  # under it. An explicit -timeout, as go test would otherwise stop a benchmark binary at 10
+  # minutes, and ten counts take about 17; the cell's limit sits above it.
+  # decision: format exit, not go-json: go test -json sends no pass event for a passing
+  # benchmark, which a go-json cell grades as failed. A reply a case does not expect fails the
+  # cell, which then names the command rather than the case; its b.Fatal line is in bench.txt.
+  nfs-adapter-bench:
+    cmd:
+      - { sh: 'n=10; test -z "$NFS_ADAPTER_BENCH_COUNT" || n=$NFS_ADAPTER_BENCH_COUNT; case $n in [!1-9]*|*[!0-9]*) echo "NFS_ADAPTER_BENCH_COUNT must be a number of 1 or more, without a leading zero" >&2; exit 2;; esac; go test -count=$n -timeout=60m -run ^$ -bench ^BenchmarkAdapter$ ./internal/adapter/nfs/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; exit $s' }
+    tier: manual
+    timeout: { test: 70m, cell: 80m }
   # The compressors' throughput, ratio and bound, RFC 5 §8.3's rows for them, over seeded random
   # bytes and the corpus in DITTOFS_CORPUS_DIR; without it the corpus inputs skip, naming the
   # variable, and the random ones still run. Throughput takes ten counts for benchstat, in

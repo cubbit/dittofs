@@ -25,6 +25,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfswire"
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
+	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/adapter"
 	"github.com/cubbit/dittofs/pkg/metrics"
@@ -178,7 +179,7 @@ func (s sessionNull) AddSession(ctx context.Context, c vfs.Call, cl vfs.ClientID
 type benchConn struct {
 	name  string
 	nc    net.Conn
-	b     *resources.Budgets
+	b     *resources.Budgets // the budgets run waits on; nil where only roundTrip is called
 	req   []byte
 	seqAt int // the SEQUENCE's seqid in req; -1: none
 	xid   uint32
@@ -192,8 +193,25 @@ type benchConn struct {
 // with the scripted client, which sets c's connection up.
 func newBenchConn(tb testing.TB, c pipelineCase, b *resources.Budgets, tracing adapter.Deps) *benchConn {
 	tb.Helper()
+	addr, _ := serveBench(tb, sessionNull{mem: memory.NewTB(tb)}, b, tracing)
+	bc := dialBench(tb, addr, c.name, c.setup)
+	bc.b = b
+	bc.recv = bc.b.Receive.Reserved()
+	// One run before the count, which checks the case answers OK at all.
+	if err := bc.run(); err != nil {
+		tb.Fatal(err)
+	}
+	return bc
+}
+
+// serveBench serves NFS's tables over svc on b, tracing as tracing's Tracer,
+// SampleRatio and TraceIDs say (zero: off), with a registry and a logger at a
+// level that drops every line, stops the server when tb ends, and returns its
+// TCP address and the registry.
+func serveBench(tb testing.TB, svc vfs.Service, b *resources.Budgets, tracing adapter.Deps) (string, *metrics.Registry) {
+	tb.Helper()
 	d := tracing
-	d.VFS, d.Budgets, d.Metrics = sessionNull{mem: memory.NewTB(tb)}, b, metrics.New("v", "c")
+	d.VFS, d.Budgets, d.Metrics = svc, b, metrics.New("v", "c")
 	d.Logger = slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError + 1}))
 	// decision: the server is New's TCP listener built straight through
 	// core, as New builds it, since New refuses idle_timeout 0: with it no
@@ -216,30 +234,32 @@ func newBenchConn(tb testing.TB, c pipelineCase, b *resources.Budgets, tracing a
 	if err := srv.Start(tb.Context()); err != nil {
 		tb.Fatal(err)
 	}
-	nc, err := net.Dial("tcp", srv.Addrs()[adapter.Socket{Service: "nfs", Network: "tcp"}][0].String())
-	if err != nil {
-		tb.Fatal(err)
-	}
 	tb.Cleanup(func() {
-		_ = nc.Close()
 		if err := srv.Stop(tb.Context()); err != nil {
 			tb.Errorf("Stop: %v", err)
 		}
 	})
-	call, seqAt, seq := c.setup(tb, nfsclient.Over(nc))
+	return srv.Addrs()[adapter.Socket{Service: "nfs", Network: "tcp"}][0].String(), d.Metrics
+}
+
+// dialBench dials addr, closing the connection when tb ends, and has setup
+// set it up with the scripted client: the connection named name, its request
+// encoded once as one record, which each run rewrites in place.
+func dialBench(tb testing.TB, addr, name string, setup func(testing.TB, *nfsclient.Client) (nfsclient.Call, int, uint32)) *benchConn {
+	tb.Helper()
+	nc, err := net.Dial("tcp", addr)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	tb.Cleanup(func() { _ = nc.Close() })
+	call, seqAt, seq := setup(tb, nfsclient.Over(nc))
 	rec := nfsclient.Encode(0, call)
 	req := binary.BigEndian.AppendUint32(make([]byte, 0, markLen+len(rec)), lastFragment|uint32(len(rec)))
 	req = append(req, rec...)
 	if seqAt >= 0 {
 		seqAt += len(req) - len(call.Args)
 	}
-	bc := &benchConn{name: c.name, nc: nc, b: d.Budgets, req: req, seqAt: seqAt, seq: seq, xid: 1 << 20, buf: make([]byte, 64<<10)}
-	bc.recv = bc.b.Receive.Reserved()
-	// One run before the count, which checks the case answers OK at all.
-	if err := bc.run(); err != nil {
-		tb.Fatal(err)
-	}
-	return bc
+	return &benchConn{name: name, nc: nc, req: req, seqAt: seqAt, seq: seq, xid: 1 << 20, buf: make([]byte, wire.MaxRecord)}
 }
 
 // run sends the request under the next XID and seqid, reads its reply, fails
@@ -256,28 +276,8 @@ func newBenchConn(tb testing.TB, c pipelineCase, b *resources.Budgets, tracing a
 // If core releases the buffer earlier, the wait stops meaning the request
 // ended. Overturned if core gains an exported way to read that count.
 func (bc *benchConn) run() error {
-	bc.xid++
-	binary.BigEndian.PutUint32(bc.req[markLen:], bc.xid)
-	if bc.seqAt >= 0 {
-		binary.BigEndian.PutUint32(bc.req[bc.seqAt:], bc.seq)
-		bc.seq++
-	}
-	if _, err := bc.nc.Write(bc.req); err != nil {
-		return err
-	}
-	if err := bc.nc.SetReadDeadline(time.Now().Add(replyBound)); err != nil {
-		return err
-	}
-	if _, err := io.ReadFull(bc.nc, bc.buf[:markLen]); err != nil {
-		return err
-	}
-	m := binary.BigEndian.Uint32(bc.buf)
-	n := int(m &^ lastFragment)
-	if m&lastFragment == 0 || n > len(bc.buf) {
-		return fmt.Errorf("%s: a reply record mark of %#x, want one last fragment of at most %d bytes", bc.name, m, len(bc.buf))
-	}
-	rec := bc.buf[:n]
-	if _, err := io.ReadFull(bc.nc, rec); err != nil {
+	rec, err := bc.roundTrip()
+	if err != nil {
 		return err
 	}
 	if st, err := replyStatusOf(rec, bc.xid); err != nil {
@@ -294,11 +294,56 @@ func (bc *benchConn) run() error {
 	return nil
 }
 
+// roundTrip sends the request under the next XID and seqid and returns its
+// reply's record, read into the connection's buffer, which the next round
+// trip overwrites.
+func (bc *benchConn) roundTrip() ([]byte, error) {
+	bc.xid++
+	binary.BigEndian.PutUint32(bc.req[markLen:], bc.xid)
+	if bc.seqAt >= 0 {
+		binary.BigEndian.PutUint32(bc.req[bc.seqAt:], bc.seq)
+		bc.seq++
+	}
+	if _, err := bc.nc.Write(bc.req); err != nil {
+		return nil, err
+	}
+	if err := bc.nc.SetReadDeadline(time.Now().Add(replyBound)); err != nil {
+		return nil, err
+	}
+	if _, err := io.ReadFull(bc.nc, bc.buf[:markLen]); err != nil {
+		return nil, err
+	}
+	m := binary.BigEndian.Uint32(bc.buf)
+	n := int(m &^ lastFragment)
+	if m&lastFragment == 0 || n > len(bc.buf) {
+		return nil, fmt.Errorf("%s: a reply record mark of %#x, want one last fragment of at most %d bytes", bc.name, m, len(bc.buf))
+	}
+	rec := bc.buf[:n]
+	if _, err := io.ReadFull(bc.nc, rec); err != nil {
+		return nil, err
+	}
+	return rec, nil
+}
+
 // replyStatusOf is the status a reply record carries after its accepted
 // header: NFSv3's nfsstat3 or the COMPOUND's own nfsstat4, which is NFS4_OK
 // only if every member's is. It fails unless rec answers xid, accepted with
 // SUCCESS.
 func replyStatusOf(rec []byte, xid uint32) (uint32, error) {
+	res, err := replyResults(rec, xid)
+	if err != nil {
+		return 0, err
+	}
+	if len(res) < xdrWord {
+		return 0, fmt.Errorf("a reply of %d bytes, its results shorter than a status", len(rec))
+	}
+	return binary.BigEndian.Uint32(res), nil
+}
+
+// replyResults is the procedure's results a reply record carries after its
+// accepted header, a slice of rec. It fails unless rec answers xid, accepted
+// with SUCCESS.
+func replyResults(rec []byte, xid uint32) ([]byte, error) {
 	const (
 		xidAt      = 0
 		typeAt     = xidAt + xdrWord
@@ -307,22 +352,22 @@ func replyStatusOf(rec []byte, xid uint32) (uint32, error) {
 		verfBodyAt = verfAt + xdrWord
 	)
 	if len(rec) < verfBodyAt {
-		return 0, fmt.Errorf("a reply of %d bytes, shorter than its header", len(rec))
+		return nil, fmt.Errorf("a reply of %d bytes, shorter than its header", len(rec))
 	}
 	if got := binary.BigEndian.Uint32(rec[xidAt:]); got != xid {
-		return 0, fmt.Errorf("a reply to XID %d, want %d", got, xid)
+		return nil, fmt.Errorf("a reply to XID %d, want %d", got, xid)
 	}
 	if binary.BigEndian.Uint32(rec[typeAt:]) != msgReply || binary.BigEndian.Uint32(rec[replyAt:]) != msgAccepted {
-		return 0, fmt.Errorf("a reply not accepted: %x", rec[:min(len(rec), rpcHeaderMax)])
+		return nil, fmt.Errorf("a reply not accepted: %x", rec[:min(len(rec), rpcHeaderMax)])
 	}
 	at := verfBodyAt + (int(binary.BigEndian.Uint32(rec[verfAt:]))+xdrWord-1)&^(xdrWord-1)
-	if len(rec) < at+2*xdrWord {
-		return 0, fmt.Errorf("a reply of %d bytes, shorter than its accept_stat and status", len(rec))
+	if len(rec) < at+xdrWord {
+		return nil, fmt.Errorf("a reply of %d bytes, shorter than its accept_stat", len(rec))
 	}
 	if st := binary.BigEndian.Uint32(rec[at:]); st != acceptSuccess {
-		return 0, fmt.Errorf("accept_stat %d, want SUCCESS", st)
+		return nil, fmt.Errorf("accept_stat %d, want SUCCESS", st)
 	}
-	return binary.BigEndian.Uint32(rec[at+xdrWord:]), nil
+	return rec[at+xdrWord:], nil
 }
 
 // gateRuns is how many times allocs runs a case, past AllocsPerRun's warm-up.
