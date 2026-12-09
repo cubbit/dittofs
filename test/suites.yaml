@@ -582,7 +582,7 @@ suites:
     # need 68 segments of 256 MiB before their tests run, 34 each with their 16 spares, and the
     # 16 GiB image holds 62, so both stop at 13 spares and wait until their start times out. Run
     # the packages side by side again once the image or the fixture's journal has room for two.
-    cmd: go test -tags=e2e -p 1 -skip 'Restart|^TestTLS' -timeout=30m ./test/e2e/...
+    cmd: go test -tags=e2e -p 1 -skip Restart|^TestTLS -timeout=30m ./test/e2e/...
     env:
       DITTOFS_E2E_REQUIRE_NLM: "1"
       DITTOFS_E2E_REQUIRE_KERBEROS: "1"
