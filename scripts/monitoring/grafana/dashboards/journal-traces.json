@@ -190,7 +190,7 @@
         "type": "tempo",
         "uid": "tempo"
       },
-      "description": "The selected trace, filtered to the selected journal and to spans whose name starts with journal. so the journal's outer span is the visible root. The stored trace is not modified.",
+      "description": "The selected trace, filtered to the selected journal and to spans whose name contains journal. so the journal's outer span is the visible root. The stored trace is not modified.",
       "fieldConfig": {
         "defaults": {},
         "overrides": []
@@ -208,7 +208,7 @@
             {
               "key": "span.name",
               "operator": "=~",
-              "value": "journal\\..*"
+              "value": "journal."
             },
             {
               "key": "journal",
