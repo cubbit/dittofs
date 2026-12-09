@@ -1,0 +1,36 @@
+# OTel Collector sidecar for the local monitoring stack.
+#
+# It runs in the host's network namespace, scrapes the node's loopback
+# Prometheus listener and exports OTLP metrics to the LGTM container's
+# loopback OTLP/HTTP receiver. It has no inbound listener and publishes no
+# port. scripts/monitoring.sh renders @DITTOFS_METRICS_PORT@,
+# @OTLP_HTTP_PORT@ and @HOSTNAME@ before starting it.
+
+receivers:
+  prometheus:
+    config:
+      scrape_configs:
+        - job_name: dittofs
+          scrape_interval: 5s
+          static_configs:
+            - targets: ['127.0.0.1:@DITTOFS_METRICS_PORT@']
+              labels:
+                instance: '@HOSTNAME@'
+
+processors:
+  batch:
+    timeout: 5s
+
+exporters:
+  otlp_http:
+    endpoint: http://127.0.0.1:@OTLP_HTTP_PORT@
+
+service:
+  telemetry:
+    metrics:
+      level: none
+  pipelines:
+    metrics:
+      receivers: [prometheus]
+      processors: [batch]
+      exporters: [otlp_http]

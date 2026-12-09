@@ -12,6 +12,9 @@
 #          MONITORING_NODE_EXPORTER_PORT (default 9100),
 #          MONITORING_OTLP_HTTP_PORT (default 4318),
 #          MONITORING_OTLP_GRPC_PORT (default 4317),
+#          MONITORING_DITTOFS_METRICS_PORT (default 9090),
+#          the node's loopback metrics listener the host-side collector
+#          scrapes; it is an outbound scrape target, not a published port,
 #   Data:  MONITORING_DATA_DIR (default: the dittofs-monitoring-data volume,
 #          wherever the container runtime puts it — set it to keep the
 #          stack's time series off the disk under benchmark).
@@ -26,9 +29,11 @@
 #   ssh -L 3000:localhost:3000 <host>. The OTLP receivers (HTTP 4318, gRPC
 #   4317) listen on 127.0.0.1 too, and take no authentication: any local
 #   process can push traces, metrics or logs. The node exports over OTLP/HTTP,
-#   so DITTOFS_OTLP_ENDPOINT=http://127.0.0.1:4318 is the value to use. A random
-#   admin password is printed once on first start and stored, mode 600, in the
-#   state directory.
+#   so DITTOFS_OTLP_ENDPOINT=http://127.0.0.1:4318 is the value to use. A
+#   host-side OTel collector scrapes the node's own metrics listener on
+#   127.0.0.1:9090 and sends them to the same stack's Prometheus; it listens
+#   on no port. A random admin password is printed once on first start and
+#   stored, mode 600, in the state directory.
 #
 # Docs: docs/internals/contributing.md, "Local monitoring stack".
 
@@ -46,6 +51,7 @@ OTLP_GRPC_PORT="${MONITORING_OTLP_GRPC_PORT:-4317}"
 GRAFANA_CONTAINER_PORT=3000
 OTLP_HTTP_CONTAINER_PORT=4318
 OTLP_GRPC_CONTAINER_PORT=4317
+METRICS_PORT="${MONITORING_DITTOFS_METRICS_PORT:-9090}"
 # Set to keep the stack's time series off the disk under test: the default
 # named volume lives wherever the Docker daemon puts it (often the bench disk).
 DATA_DIR="${MONITORING_DATA_DIR:-}"
@@ -68,6 +74,7 @@ NETWORK="dittofs-monitoring"
 BRIDGE_NAME="dfsmon0"
 LGTM_CONTAINER="dittofs-monitoring-lgtm"
 NODE_EXPORTER_CONTAINER="dittofs-monitoring-node-exporter"
+METRICS_CONTAINER="dittofs-monitoring-metrics"
 VOLUME="dittofs-monitoring-data"
 
 # Pinned by digest too: node-exporter runs with the host's namespaces and a
@@ -340,6 +347,20 @@ render_prometheus_config() {
         | as_state_user sh -c 'umask 022; cat > "$1"' sh "$STATE_R/prometheus.yaml"
 }
 
+render_metrics_config() {
+    local host escaped
+    host="$(uname -n)"
+    escaped="${host//\\/\\\\}"
+    escaped="${escaped//&/\\&}"
+    escaped="${escaped//|/\\|}"
+    # shellcheck disable=SC2016  # $1 is the inner shell's
+    sed -e "s|@DITTOFS_METRICS_PORT@|$METRICS_PORT|" \
+        -e "s|@OTLP_HTTP_PORT@|$OTLP_HTTP_PORT|" \
+        -e "s|@HOSTNAME@|$escaped|" \
+        "$MONITORING_DIR/otelcol-metrics.yaml.tmpl" \
+        | as_state_user sh -c 'umask 022; cat > "$1"' sh "$STATE_R/otelcol-metrics.yaml"
+}
+
 config_hash() {
     # Hash of everything a rebuild depends on — the repo files (never the
     # rendered state file, which can be missing while the stack runs), the
@@ -347,11 +368,13 @@ config_hash() {
     # container label, so a second `start` can warn about a stale config
     # without restarting (a second start must be a no-op).
     sha256sum "$MONITORING_DIR/prometheus.yaml.tmpl" \
+        "$MONITORING_DIR/otelcol-metrics.yaml.tmpl" \
         "$MONITORING_DIR/grafana/provisioning/dashboards/dittofs.yaml" \
         "$MONITORING_DIR/../monitoring.sh" \
         | cut -d' ' -f1
     echo "$LGTM_IMAGE $NODE_EXPORTER_IMAGE"
     echo "ports $GRAFANA_PORT $NODE_EXPORTER_PORT $OTLP_HTTP_PORT $OTLP_GRPC_PORT"
+    echo "metrics $METRICS_PORT"
     echo "host $(uname -n)"
     echo "data ${DATA_DIR:-volume:$VOLUME}"
     echo "dir $MONITORING_DIR"
@@ -359,6 +382,8 @@ config_hash() {
 
 lgtm_running()   { [ "$(runt container inspect -f '{{.State.Running}}' "$LGTM_CONTAINER" 2>/dev/null)" = "true" ]; }
 exporter_running() { [ "$(runt container inspect -f '{{.State.Running}}' "$NODE_EXPORTER_CONTAINER" 2>/dev/null)" = "true" ]; }
+metrics_running() { [ "$(runt container inspect -f '{{.State.Running}}' "$METRICS_CONTAINER" 2>/dev/null)" = "true" ]; }
+all_running() { lgtm_running && exporter_running && metrics_running; }
 
 grafana_admin_password_args() {
     # shellcheck disable=SC2016  # the literal $__file{} is Grafana's expander; it must not expand here
@@ -371,8 +396,6 @@ grafana_admin_password_args() {
             -e 'GF_SECURITY_ADMIN_PASSWORD=$__file{/run/secrets/grafana-admin-password}'
     fi
 }
-
-both_running() { lgtm_running && exporter_running; }
 
 # A published loopback port is guarded against off-loopback traffic by Docker
 # 28.3.3+ only. Older Docker and podman's netavark use a plain DNAT rule, so
@@ -418,12 +441,14 @@ cmd_start() {
     valid_port MONITORING_NODE_EXPORTER_PORT "$NODE_EXPORTER_PORT"
     valid_port MONITORING_OTLP_HTTP_PORT "$OTLP_HTTP_PORT"
     valid_port MONITORING_OTLP_GRPC_PORT "$OTLP_GRPC_PORT"
+    valid_port MONITORING_DITTOFS_METRICS_PORT "$METRICS_PORT"
     # Normalise the spellings (04318 is 4318) so the config hash compares the
     # port the stack actually publishes, not the way it was written.
     GRAFANA_PORT="$((10#$GRAFANA_PORT))"
     NODE_EXPORTER_PORT="$((10#$NODE_EXPORTER_PORT))"
     OTLP_HTTP_PORT="$((10#$OTLP_HTTP_PORT))"
     OTLP_GRPC_PORT="$((10#$OTLP_GRPC_PORT))"
+    METRICS_PORT="$((10#$METRICS_PORT))"
     # Grafana and both OTLP receivers publish on the same loopback address, so
     # two of them on one port would leave one silently unreachable. The node
     # exporter binds the bridge gateway, but an OTLP port on its port still
@@ -440,7 +465,7 @@ cmd_start() {
         *) die "MONITORING_DATA_DIR='$DATA_DIR' must be an absolute path; a relative one makes the runtime fail with 'port busy'." ;;
     esac
 
-    if both_running; then
+    if all_running; then
         local running_port
         running_port="$(grafana_url_port)"
         running_port="${running_port:-$GRAFANA_PORT}"
@@ -466,8 +491,8 @@ cmd_start() {
     # Half-started or half-torn-down leftovers are cleaned up, never adopted.
     # stop before rm -f: a leftover LGTM may hold a TSDB that SKIPS recovery
     # when SIGKILLed (teardown does the same for a full stop).
-    runt stop -t 10 "$LGTM_CONTAINER" "$NODE_EXPORTER_CONTAINER" >/dev/null 2>&1 || true
-    runt rm -f "$LGTM_CONTAINER" "$NODE_EXPORTER_CONTAINER" >/dev/null 2>&1 || true
+    runt stop -t 10 "$LGTM_CONTAINER" "$NODE_EXPORTER_CONTAINER" "$METRICS_CONTAINER" >/dev/null 2>&1 || true
+    runt rm -f "$LGTM_CONTAINER" "$NODE_EXPORTER_CONTAINER" "$METRICS_CONTAINER" >/dev/null 2>&1 || true
 
     # Two runtimes would both call their bridge $BRIDGE_NAME, and netavark
     # keeps the network defined after a reboot while the bridge itself belongs
@@ -491,6 +516,7 @@ cmd_start() {
     gateway="$(bridge_gateway || true)"
     [ -n "$gateway" ] || { teardown; die "could not read the bridge gateway address for $NETWORK"; }
     render_prometheus_config "$gateway:$NODE_EXPORTER_PORT"
+    render_metrics_config
     local cfg_hash
     cfg_hash="$(config_hash | sha256sum | cut -d' ' -f1)"
 
@@ -574,11 +600,29 @@ cmd_start() {
 
     wait_for_grafana || { lgtm_diagnostics; teardown; die "the stack did not come up; everything was cleaned up."; }
     wait_for_otlp || { lgtm_diagnostics; teardown; die "the OTLP receiver did not answer on 127.0.0.1:$OTLP_HTTP_PORT; everything was cleaned up."; }
+
+    # The node's metrics listener is loopback-only, so a scrape from the
+    # LGTM bridge cannot reach it. This headless collector runs in the host's
+    # network namespace and exports to the OTLP receiver above. It publishes
+    # no port and opens no telemetry listener of its own.
+    runt run -d --name "$METRICS_CONTAINER" \
+        --network host "${selinux_args[@]}" \
+        --user 65534:65534 --cap-drop ALL --security-opt no-new-privileges \
+        "${log_args[@]}" \
+        --label "$LABEL" \
+        -v "$STATE_R/otelcol-metrics.yaml":/etc/dittofs/otelcol.yaml:ro \
+        --entrypoint /otel-lgtm/otelcol-contrib/otelcol-contrib \
+        "$LGTM_IMAGE" --config /etc/dittofs/otelcol.yaml >/dev/null \
+        || { teardown; die "failed to start the node metrics collector; everything that was started has been cleaned up."; }
+    require_metrics_running
+
     require_exporter_running
     wait_for_node_target || warn "the node exporter target is not up: a host firewall may block $BRIDGE_NAME — on ufw default-deny hosts: sudo ufw allow in on $BRIDGE_NAME"
     # Again after the wait: a target that answers proves nothing by itself,
-    # another exporter on the same port answers as well.
+    # another exporter on the same port answers as well. The metrics
+    # collector is checked again for the same reason.
     require_exporter_running
+    require_metrics_running
 
     if [ "${DATA_WITHOUT_PASSWORD:-}" = 1 ]; then
         local code
@@ -639,6 +683,14 @@ require_exporter_running() {
     runt logs --tail 20 "$NODE_EXPORTER_CONTAINER" || true
     teardown
     die "the node exporter exited right after starting — most often because port $NODE_EXPORTER_PORT is already taken (a node exporter of the host's own on 0.0.0.0:$NODE_EXPORTER_PORT?). Set MONITORING_NODE_EXPORTER_PORT to a free port. Everything was cleaned up."
+}
+
+require_metrics_running() {
+    metrics_running && return 0
+    warn "diagnostics from $METRICS_CONTAINER:"
+    runt logs --tail 20 "$METRICS_CONTAINER" || true
+    teardown
+    die "the node metrics collector exited right after starting. It scrapes 127.0.0.1:$METRICS_PORT; check MONITORING_DITTOFS_METRICS_PORT and the node's metrics.listen. Everything was cleaned up."
 }
 
 generate_password() {
@@ -779,7 +831,8 @@ print_urls() {
     port="${port:-$GRAFANA_PORT}"
     info "Grafana:       http://127.0.0.1:$port  (localhost only; ssh -L $port:localhost:$port <host> on remote machines)"
     print_otlp_hint
-    info "Dashboards:    'DittoFS' folder — Node Overview, Performance"
+    info "Metrics:       node 127.0.0.1:$METRICS_PORT via the host-side collector (job dittofs)"
+    info "Dashboards:    'DittoFS' folder — Node Overview, Performance, Journal, Journal Traces"
     info "Stop with:     scripts/monitoring.sh stop   (stop --purge also wipes the data)"
 }
 
@@ -789,8 +842,8 @@ print_urls() {
 teardown() {
     # stop (SIGTERM + grace) before rm -f: the lgtm entrypoint has a graceful
     # shutdown handler, and a hard kill can leave Prometheus's TSDB dirty.
-    runt stop -t 10 "$LGTM_CONTAINER" "$NODE_EXPORTER_CONTAINER" >/dev/null 2>&1 || true
-    runt rm -f "$LGTM_CONTAINER" "$NODE_EXPORTER_CONTAINER" >/dev/null 2>&1 || true
+    runt stop -t 10 "$LGTM_CONTAINER" "$NODE_EXPORTER_CONTAINER" "$METRICS_CONTAINER" >/dev/null 2>&1 || true
+    runt rm -f "$LGTM_CONTAINER" "$NODE_EXPORTER_CONTAINER" "$METRICS_CONTAINER" >/dev/null 2>&1 || true
     runt network rm "$NETWORK" >/dev/null 2>&1 || true
 }
 
@@ -827,7 +880,7 @@ cmd_stop() {
         elif [ -n "$DATA_DIR" ] && [ -e "$DATA_DIR/grafana" ]; then
             warn "the data in $DATA_DIR was NOT deleted: the stack wrote it as root, into a directory you chose. The password file was kept, since that Grafana still uses it. To wipe everything: sudo rm -rf '$DATA_DIR', then 'stop --purge' again."
         else
-            as_state_user rm -f "$PASSWORD_FILE" "$PROBE_MARKER" "$DATA_DIR_RECORD" "$STATE_R/prometheus.yaml"
+            as_state_user rm -f "$PASSWORD_FILE" "$PROBE_MARKER" "$DATA_DIR_RECORD" "$STATE_R/prometheus.yaml" "$STATE_R/otelcol-metrics.yaml"
             [ "$STATE_R" = "$STATE" ] || as_state_user rmdir "$STATE_R" 2>/dev/null || true   # leave no empty per-runtime dir behind
             info "purged: data and password removed; the next start generates a fresh password."
         fi
@@ -837,15 +890,15 @@ cmd_stop() {
 
 cmd_status() {
     local out
-    if both_running; then
+    if all_running; then
         local running_port
         running_port="$(grafana_url_port)"
         running_port="${running_port:-$GRAFANA_PORT}"
         out="running: Grafana at http://127.0.0.1:$running_port"
     elif lgtm_running; then
-        out="partially running: Grafana is up but the node exporter is not; run 'stop' then 'start'"
-    elif exporter_running; then
-        out="partially running: the node exporter is up but Grafana is not; run 'stop' then 'start'"
+out="partially running: a collector is not running; run 'stop' then 'start'"
+    elif exporter_running || metrics_running; then
+        out="partially running: Grafana is not running; run 'stop' then 'start'"
     else
         out="not running"
     fi
@@ -853,6 +906,9 @@ cmd_status() {
     info "$out"
     if lgtm_running; then
         print_otlp_hint
+    fi
+    if metrics_running; then
+        info "Metrics:       node 127.0.0.1:$METRICS_PORT via the host-side collector (job dittofs)"
     fi
 }
 
