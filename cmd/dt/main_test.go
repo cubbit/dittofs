@@ -96,7 +96,9 @@ func TestChangedFilesKeepsBothSidesOfARename(t *testing.T) {
 
 // In the merge queue, --docs-only-base plans nothing for a group whose
 // changes are all documentation, and every cell for any other, a suite with
-// paths the group does not touch included, which --base would drop.
+// paths the group does not touch included, which --base would drop. Either
+// base sets docs_only on a change that is all documentation, and only then:
+// the CI jobs that read only code skip on it.
 func TestPlanDocsOnlyBase(t *testing.T) {
 	gitless(t)
 	root := t.TempDir()
@@ -119,35 +121,41 @@ func TestPlanDocsOnlyBase(t *testing.T) {
 		"  all: { cmd: \"true\" }\n"+
 		"  pathed: { cmd: \"true\", paths: [\"pkg/**\"] }\n")
 	t.Chdir(root)
-	cells := func(args ...string) []string {
+	cells := func(args ...string) (names []string, docsOnly bool) {
 		t.Helper()
 		out, err := dt(t, append([]string{"plan", "--tier", "pr", "--json"}, args...)...)
 		if err != nil {
 			t.Fatalf("dt plan %v: %v\n%s", args, err, out)
 		}
 		var got struct {
-			Cells []plan.Cell `json:"cells"`
+			DocsOnly bool        `json:"docs_only"`
+			Cells    []plan.Cell `json:"cells"`
 		}
 		if err := json.Unmarshal([]byte(out), &got); err != nil {
 			t.Fatal(err)
 		}
-		var names []string
 		for _, c := range got.Cells {
 			names = append(names, c.Name)
 		}
-		return names
+		return names, got.DocsOnly
 	}
 
 	commit(filepath.Join("docs", "a.md"), "a\n")
-	if got := cells("--docs-only-base", "HEAD~1"); len(got) != 0 {
-		t.Errorf("a docs-only group planned %q, want nothing", got)
+	if got, docsOnly := cells("--docs-only-base", "HEAD~1"); len(got) != 0 || !docsOnly {
+		t.Errorf("a docs-only group planned %q, docs_only %t; want nothing, and true", got, docsOnly)
+	}
+	if got, docsOnly := cells("--base", "HEAD~1"); len(got) != 0 || !docsOnly {
+		t.Errorf("a docs-only pull request planned %q, docs_only %t; want nothing, and true", got, docsOnly)
+	}
+	if _, docsOnly := cells(); docsOnly {
+		t.Error("no base gave docs_only true, want false: a run with no change to compare runs everything")
 	}
 	commit(filepath.Join("cmd", "x.go"), "package main\n")
-	if got, want := cells("--docs-only-base", "HEAD~2"), []string{"all", "pathed"}; !slices.Equal(got, want) {
-		t.Errorf("a group with code planned %q, want every cell %q", got, want)
+	if got, docsOnly := cells("--docs-only-base", "HEAD~2"); !slices.Equal(got, []string{"all", "pathed"}) || docsOnly {
+		t.Errorf("a group with code planned %q, docs_only %t; want every cell, and false", got, docsOnly)
 	}
-	if got, want := cells("--base", "HEAD~2"), []string{"all"}; !slices.Equal(got, want) {
-		t.Errorf("--base over the same change planned %q, want %q: the fixture no longer tells the two apart", got, want)
+	if got, docsOnly := cells("--base", "HEAD~2"); !slices.Equal(got, []string{"all"}) || docsOnly {
+		t.Errorf("--base over the same change planned %q, docs_only %t; want [all], and false: the fixture no longer tells the two apart", got, docsOnly)
 	}
 	if _, err := dt(t, "plan", "--tier", "pr", "--base", "HEAD~1", "--docs-only-base", "HEAD~1"); err == nil {
 		t.Error("--base with --docs-only-base accepted, want them refused together")

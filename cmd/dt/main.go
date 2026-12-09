@@ -172,6 +172,9 @@ func newPlan() *cobra.Command {
 					return err
 				}
 			}
+			// A change that is all documentation plans nothing on the pr tier,
+			// and the JSON says so, for the CI jobs that read only code.
+			//
 			// The merge queue tests every cell of the tier, as a push does, so
 			// its base never narrows the plan by paths: it only lets a group
 			// whose changes are all documentation plan nothing, as such a pull
@@ -179,16 +182,16 @@ func newPlan() *cobra.Command {
 			// branch's tip for the first, so its diff holds its own pull request
 			// alone; a pull request ahead with code is tested by its own group,
 			// and nothing merges until every group ahead has passed.
-			skip := false
+			docsOnly := tier == "pr" && changed != nil && plan.DocsOnly(changed)
 			if queueBase != "" {
 				queued, err := changedFiles(root, queueBase)
 				if err != nil {
 					return err
 				}
-				skip = plan.DocsOnly(queued)
+				docsOnly = plan.DocsOnly(queued)
 			}
 			var cells []plan.Cell
-			if !skip {
+			if !docsOnly {
 				if cells, err = plan.Plan(root, r, tier, changed); err != nil {
 					return err
 				}
@@ -199,7 +202,7 @@ func newPlan() *cobra.Command {
 				}
 			}
 			if asJSON && !estimating {
-				return writeJSON(cmd.OutOrStdout(), map[string]any{"tier": tier, "cells": cells})
+				return writeJSON(cmd.OutOrStdout(), map[string]any{"tier": tier, "docs_only": docsOnly, "cells": cells})
 			}
 			rows := [][]string{{"CELL", "PLACE", "BLOCKING", "TIMEOUT", "NOTE"}}
 			for _, c := range cells {

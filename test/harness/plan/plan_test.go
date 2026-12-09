@@ -367,6 +367,20 @@ func TestChangedPaths(t *testing.T) {
 	}
 }
 
+// Go Checks and Analyze (go) skip a change that is all documentation, so
+// nothing they read counts as documentation.
+func TestDocsOnlyKeepsWhatTheGoChecksRead(t *testing.T) {
+	for _, p := range []string{
+		"pkg/vfs/service.go", "go.mod", "go.sum", "k8s/dittofs-operator/go.mod", ".golangci.yml",
+		".github/workflows/tests.yml", ".github/workflows/codeql.yml", ".github/actions/go-cache/action.yml",
+		"test/required-tests.json", "test/spec-citations/sections/MS-FSA.json", "pkg/transform/transformtest/testdata/vectors.json",
+	} {
+		if DocsOnly([]string{"docs/x.md", p}) {
+			t.Errorf("a change to %s counts as documentation only", p)
+		}
+	}
+}
+
 // A .txt test list may give a test its own limit, which the cell covers, and
 // the share it runs on and the prefix of the names it reports, in any order.
 // Anything else on a line is an error, as are an empty or a repeated share= or

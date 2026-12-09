@@ -84,6 +84,7 @@ jobs:
       blocking: ${{ steps.plan.outputs.blocking }}
       non-blocking: ${{ steps.plan.outputs.non-blocking }}
       fixed: ${{ steps.plan.outputs.fixed }}
+      docs-only: ${{ steps.plan.outputs.docs-only }}
     steps:
       # Full history: on a pull request, dt plan --base compares the branch
       # with where it left its base, so a docs-only change plans no cell. In
@@ -92,7 +93,8 @@ jobs:
       # to find a pull request whose changes are all documentation, which
       # plans no cell; any other plans every cell of the tier, and with
       # ALLGREEN nothing merges until every group ahead has passed, so gate
-      # never passes on code nobody tested.
+      # never passes on code nobody tested. Both set docs-only, true for a
+      # change that is all documentation, which Go Checks skips.
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -183,6 +185,7 @@ jobs:
             echo "blocking=$(jq -c 'map(select(.blocking and .job == null))' "$RUNNER_TEMP/cells.json")"
             echo "non-blocking=$(jq -c 'map(select(.blocking | not))' "$RUNNER_TEMP/cells.json")"
             echo "fixed=$(jq -c 'map(select(.job) | .suite)' "$RUNNER_TEMP/cells.json")"
+            echo "docs-only=$(jq '.docs_only' "$RUNNER_TEMP/plan.json")"
           } >> "$GITHUB_OUTPUT"
 
   run:
@@ -493,10 +496,16 @@ jobs:
   # a cell runs, dt run SUITE with the run's tier and retry, and names its
   # results as a run cell's, so gate reports them with the rest.
   #
-  # decision: the lint jobs don't wait for plan, so a docs-only change, which
-  # plans no cell, still has its commits and the suite tables checked.
+  # decision: Repo Checks and ShellCheck don't wait for plan, so a docs-only
+  # change, which plans no cell, still has its commits, the suite tables and
+  # the tests that read the docs checked. Go Checks reads no documentation,
+  # so it waits for plan and is skipped on a docs-only change, which passes
+  # the check the ruleset requires, as its name has no matrix value. It runs
+  # when plan fails, as unit does.
   lint-go:
     name: Go Checks
+    needs: plan
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.docs-only != 'true') }}
     runs-on: ubuntu-latest
     # A hang detector, not a budget: its checks have summed to about 380s.
     timeout-minutes: 20

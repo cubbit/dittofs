@@ -63,8 +63,12 @@ jobs:
           - upload: ${{ github.event_name == 'merge_group' && 'never' || 'always' }}
 
     steps:
+      # Full history on a pull request and in the merge queue, where dt plan
+      # compares the change with its base below.
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && '0' || '1' }}
 
       # Pin the toolchain rather than letting autobuild resolve one: a Go
       # version drift between here and the other workflows changes which
@@ -84,13 +88,35 @@ jobs:
         uses: ./.github/actions/go-cache
         with:
           go-version-file: k8s/dittofs-operator/go.mod
+
+      # decision: a change that is all documentation skips the steps below,
+      # not the job: a job skipped by its if: never expands its matrix, so its
+      # check reports as Analyze (${{ matrix.language }}) and the Analyze (go)
+      # the ruleset requires would stay pending. dt plan decides, as for the
+      # Tests workflow, so this job and Go Checks skip the same changes; when
+      # it fails, the job analyses, as Go Checks runs when plan fails. A push
+      # and the schedule always analyse.
+      - name: Find whether the change is all documentation
+        id: docs
+        if: matrix.language == 'go' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
+          QUEUE_BASE: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || '' }}
+        run: |
+          if go build -o "$RUNNER_TEMP/dt" ./cmd/dt &&
+            "$RUNNER_TEMP/dt" plan --tier pr ${BASE:+--base "$BASE"} ${QUEUE_BASE:+--docs-only-base "$QUEUE_BASE"} --json > "$RUNNER_TEMP/plan.json"; then
+            echo "only=$(jq '.docs_only' "$RUNNER_TEMP/plan.json")" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::dt plan failed, so the change is analysed as code"
+          fi
+
       # Autobuild compiles fdbkv, under its foundationdb tag, which links libfdb_c.
       - name: Install the FoundationDB client
-        if: matrix.language == 'go'
+        if: matrix.language == 'go' && steps.docs.outputs.only != 'true'
         uses: ./.github/actions/fdb-client
 
-
       - name: Initialize CodeQL
+        if: steps.docs.outputs.only != 'true'
         uses: github/codeql-action/init@v4
         with:
           languages: ${{ matrix.language }}
@@ -101,10 +127,11 @@ jobs:
       # Two builds into one database: the one that ships, then the FoundationDB
       # backend, which builds only with its tag.
       - name: Autobuild
+        if: steps.docs.outputs.only != 'true'
         uses: github/codeql-action/autobuild@v4
 
       - name: Autobuild with the foundationdb tag
-        if: matrix.language == 'go'
+        if: matrix.language == 'go' && steps.docs.outputs.only != 'true'
         uses: github/codeql-action/autobuild@v4
         env:
           GOFLAGS: -tags=foundationdb
@@ -114,6 +141,7 @@ jobs:
       # keeps existing alerts and their dismissals attached to the same
       # analysis rather than being raised again as new alerts.
       - name: Perform CodeQL analysis
+        if: steps.docs.outputs.only != 'true'
         uses: github/codeql-action/analyze@v4
         with:
           category: "/language:${{ matrix.language }}"
@@ -140,7 +168,7 @@ jobs:
       # run's diagnostics from the base's, or a diagnostic stream truncated to
       # the point where it can no longer be trusted to report a failure.
       - name: Verify the operator module was extracted
-        if: matrix.language == 'go'
+        if: matrix.language == 'go' && steps.docs.outputs.only != 'true'
         run: |
           set -euo pipefail
 

@@ -160,7 +160,9 @@ Outcome: red is noticed once, through one issue, without a flood of mail.
 1. `dt plan --base` compares the branch with the PR's base ([§4.8](#4.8%20CI)).
 2. Every changed path is documentation, so the plan has no cells
    ([§4.8](#4.8%20CI)).
-3. The `gate` job passes with nothing to wait for ([§4.8](#4.8%20CI)).
+3. `Go Checks` is skipped and `Analyze (go)` passes without analysing, as
+   neither reads documentation ([§4.8](#4.8%20CI)).
+4. The `gate` job passes with nothing to wait for ([§4.8](#4.8%20CI)).
 
 Outcome: a docs-only PR is not held up by test suites.
 
@@ -1126,10 +1128,11 @@ in turn so long and short tests spread evenly; a dedicated host runs its tests a
 
 A cell's place comes from its `needs`: `windows` and `macos` cells go to those runners, a cell
 needing `host:dedicated` or more disk than a runner's 14 GB to the dedicated host, and the rest
-to Ubuntu. `dt plan --json` prints the tier and its cells:
+to Ubuntu. `dt plan --json` prints the tier, its cells, and `docs_only`, true when a `--base` or
+`--docs-only-base` change on the `pr` tier is all documentation (§4.8):
 
 ```json
-{ "tier": "nightly", "cells": [
+{ "tier": "nightly", "docs_only": false, "cells": [
   { "name": "system/dedicated", "suite": "system", "place": "dedicated",
     "needs": ["linux", "podman", "host:dedicated", "disk:110"], "blocking": true,
     "tests": ["test/scenarios/90-smb-hour-holds-xxl.sh", "test/scenarios/91-smb-125gb-file-sync-xxl.sh",
@@ -1847,8 +1850,11 @@ One workflow, `tests.yml`, runs every registered suite:
   the nightly's baseline job did from 2026-09-10 (#2997).
 - **Lint:** the suites with a `job` run as fixed jobs of that name: `Go Checks`, `Repo Checks` and
   `ShellCheck`, each `dt run NAME --tier T --ci`, with the workflow run's tier and retry. They move here from `lint.yml` with their names, so the
-  develop ruleset's required checks don't change. They don't wait for `plan`, so a docs-only
-  change, which plans no cell, still has its commits and the suite tables checked. `Go Checks`
+  develop ruleset's required checks don't change. `Repo Checks` and `ShellCheck` don't wait for
+  `plan`, so a docs-only change, which plans no cell, still has its commits, the suite tables and
+  the tests that read the docs checked. `Go Checks`, which reads no documentation, waits for
+  `plan` and is skipped when the change is all documentation, which passes the required check; it
+  runs when `plan` fails, as `unit` does. `Go Checks`
   also vets every build-tagged test, as #3002 added, and runs `go mod verify`, as the unit jobs
   did. `unit` and `integration` run the same way, as `Unit Tests (1.26.x)` and
   `Integration Tests (1.26.x)`, until the ruleset requires the gate, except that each waits for
@@ -1877,7 +1883,7 @@ One workflow, `tests.yml`, runs every registered suite:
   use it are skipped, as `lint.yml` skips the commit checks today, and say so in the log. A
   skipped command neither fails the cell nor leaves it not run: there is no change to check. A
   cell whose every command is skipped this way passes.
-- **Docs-only PRs:** given `--base` (the PR's base), `dt plan` compares the branch with it, and when every changed path is documentation (`docs/**`, `*.md`, images, `LICENSE`, `.gitignore`, the paths the workflows ignore today) it returns no cells, and `gate` passes. In the merge queue, `--docs-only-base` takes the group's parent (`merge_group.base_sha`: the group of the pull request ahead, or the branch's tip for the first) and applies that rule alone to the one pull request squashed on it: a docs-only one returns no cells, and any other returns every cell of the tier, with no `paths` narrowing, as the queue tests everything. Judging each pull request alone is enough because the queue merges groups only when all of them pass (`ALLGREEN`), so the code ahead is tested by its own group's run, and a group thrown out rebuilds the ones behind it on a new parent, which run again. The unit tests named in `lint-repo` that read the docs and the RFCs run in `Repo Checks`, which runs on every change, so a docs-only change still meets them; a test that reads them joins that list by name.
+- **Docs-only PRs:** given `--base` (the PR's base), `dt plan` compares the branch with it, and when every changed path is documentation (`docs/**`, `*.md`, images, `LICENSE`, `.gitignore`, the paths the workflows ignore today) it returns no cells, and `gate` passes. In the merge queue, `--docs-only-base` takes the group's parent (`merge_group.base_sha`: the group of the pull request ahead, or the branch's tip for the first) and applies that rule alone to the one pull request squashed on it: a docs-only one returns no cells, and any other returns every cell of the tier, with no `paths` narrowing, as the queue tests everything. Judging each pull request alone is enough because the queue merges groups only when all of them pass (`ALLGREEN`), so the code ahead is tested by its own group's run, and a group thrown out rebuilds the ones behind it on a new parent, which run again. The unit tests named in `lint-repo` that read the docs and the RFCs run in `Repo Checks`, which runs on every change, so a docs-only change still meets them; a test that reads them joins that list by name. On a docs-only change `dt plan --json` sets `docs_only`, which `plan` gives as its `docs-only` output, and `Go Checks` is skipped. CodeQL's `Analyze (go)` asks `dt plan` the same question and skips its steps, not the job, since a job skipped by its `if:` never expands its matrix and would leave the required `Analyze (go)` pending. Neither reads documentation, and both run in full on a push.
 
 **Merging.**
 - develop requires `gate`, the Tests workflow's job, beside the lint and security checks (`Go Checks`, `Repo Checks`,
