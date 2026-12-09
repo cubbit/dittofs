@@ -769,6 +769,10 @@ go func() { forgetDone <- j.Forget(t.Context(), tagT) }()
 if err := seam.Schedule(kit.Failing(kit.OpSync, format.SegmentName(a), 1, syscall.EIO)); err != nil {
 	t.Fatalf("Schedule: %v", err)
 }
+// A fresh record of the other tag in the failed segment gives the sync a
+// target there, so the armed fault opens the window that holds the
+// forgotten tag's unsynced record.
+writeAtReady(t, uh, fu, 0, bytes.Repeat([]byte{0x11}, 64))
 syncDone := make(chan error, 1)
 go func() { _, err := uh.Sync(t.Context(), fu); syncDone <- err }()
 select {
@@ -800,7 +804,7 @@ Then:
 
 - `WaitSpares`, repack `{old, a}`, and assert both left the set.
 - `live := j.core.Liveness().ForgetLive(tagT)`; if `!live`, `t.Errorf("the forget record is not live after its snapshot segments retired, want it held by the raced copy's segment %d", raced)`.
-- If `live`, `WaitSpares`, repack `{raced}`, assert it left the set, and assert `!j.core.Liveness().ForgetLive(tagT)`: the copy's segment was the last snapshot member, so the forget record is droppable. On the unfixed code `raced` is left on disk, which is what lets the terminal assertion show the resurrection.
+- If `live`, `WaitSpares`, seal the raced segment through its stream (`streams.Stream(fileStream).SealOpen(raced, false)`), repack `{raced}`, assert it left the set, and assert `!j.core.Liveness().ForgetLive(tagT)`: the copy's segment was the last snapshot member, so the forget record is droppable. On the unfixed code `raced` is left on disk, which is what lets the terminal assertion show the resurrection.
 - Roll the zero-file stream with two `fz` writes/syncs, `WaitSpares`, repack `{home}`, and assert `home` left the set.
 - Close U, `crashDeferralJournal`, `seam.SetFault(nil)`, `reopenDeferralJournal`, attach T, and assert `th2.Files()` yields nothing and `readBytes(t, th2, ft, 0, len(secret))` reports the extent missing.
 

@@ -1098,7 +1098,11 @@ func (t *Tracker) entryIfLive(seg core.SegmentID) *segState {
 // registration keeps: a forget record ends what its share tag held below it,
 // so it stays live while any of segs — the segments holding records of the
 // tag when the forget was appended, the snapshot its caller takes once the
-// forget's barrier has placed every record in flight — remains in the set.
+// forget's barrier and re-append ledger have placed every record in flight
+// — remains in the set. The record's own segment is excluded, because the
+// record retires with it. A durable newer forget's placement is excluded
+// too, because that forget covers a superset of this one; a pending newer
+// forget's placement stays until CompleteForget makes it durable.
 // A segment of the snapshot already retired before this call — between the
 // caller's snapshot and here — is pruned the same way a later retirement
 // prunes it, so one hold of rm closes both races without a second registry:
@@ -1118,14 +1122,15 @@ func (t *Tracker) entryIfLive(seg core.SegmentID) *segState {
 // decision: the snapshot is the whole rule and no per-record scan runs: at
 // the forget, only the segments whose record bytes of the tag are non-zero
 // can hold a record of the tag below the forget's sequence number, because
-// every later record of the tag is appended above it, and the barrier has
-// already placed every record the tag had in flight — a carry under the old
-// sequence number counts in its new segment, in the snapshot too. The
-// snapshot is exact only while nothing appends a record of the tag below
-// the forget's sequence number once the barrier has passed; a carry outside
-// the file append domain, or a re-append of a failed window naming the tag,
-// overturns it. The upgrade is a scan of the snapshot's segments for
-// records of the tag at each retirement.
+// every later record of the tag is appended above it. The barrier places
+// the records that append inside the file append domains, and the
+// durability layer's re-append ledger places the failed-window and
+// held-copy re-appends that run outside them: BeginForget drains the ones
+// already in their check-and-append section before the snapshot, and
+// CompleteForget adds the ones that land before NoteForgotten. A carry
+// under the old sequence number counts in its new segment, in the snapshot
+// too. The upgrade is a scan of the snapshot's segments for records of the
+// tag at each retirement.
 //
 // decision: the Rec handed here must name its tag: Tag is part of the key of
 // every registry this registration enters, so the registration and the

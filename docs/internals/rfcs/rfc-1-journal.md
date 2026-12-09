@@ -655,7 +655,15 @@ a `Delete` per file, whose markers wait for a metadata transaction ([§3.6](#3.6
 **detach** of a move's drop ([RFC 27 §2.2](rfc-27-namespace-migration.md#2.2%20The%20move%2C%20step%20by%20step), step 9) and of an import's attach
 above. `Forget` **MUST** be refused while a handle of the tag is open. The record
 draws on the reserved headroom ([§6](#6.%20Capacity)), and is live while any segment holds a
-record of the tag below its sequence number ([§7.2](#7.2%20Repack)).
+record of the tag below its sequence number ([§7.2](#7.2%20Repack)). The liveness snapshot is
+taken after the barrier with a per-tag re-append ledger armed: a failed
+window's re-append and a held copy's re-append run outside the file append
+domains, and every one that lands while the forget is in flight records its
+segment there. The record registers pending, so it is never droppable before
+its durable return, and `CompleteForget` adds the ledger's segments to every
+live placement before the tag drops. A failed forget's record is suppressed on
+the failure path, so it cannot bind at runtime; the caller retries the
+uncertain outcome until a forget returns nil.
 
 **A tag no share claims is stranded before serving and salvaged after.** After
 a recovery import, which gives the shares new identities ([RFC 26 §2.3](rfc-26-catalog-backups.md#2.3%20Restore)), or a
@@ -2972,6 +2980,11 @@ truncate, deallocate, delete or clone target record is live while it may still
 outrank a record in another segment **or** its removal marker is unsettled
 ([§3.6](#3.6%20Truncate%2C%20deallocate%20and%20delete)): recovery rebuilds the marker from it. A forget record is live while
 any other segment holds a record of its tag below its sequence number ([§3](#3.%20Interface)).
+A forget whose call has not returned durable is pending and live even with an
+empty snapshot; its own segment never enters its snapshot. A durable newer
+forget's home leaves an older same-tag snapshot, because the newer record
+covers a superset, while a pending newer one stays until `CompleteForget`, so
+two forget homes cannot hold each other live.
 An offloaded or unmark record is live while it
 decides the bit of a held or retained extent ([RFC 28 §3.2](rfc-28-journal-format.md#3.2%20Offload%20state%20after%20recovery)). Hold, unhold and stamp
 records are live while the hold or stamp they record is ([§3.11](#3.11%20Snapshot%20holds)). A `reconcile`
@@ -3309,7 +3322,7 @@ holding it converts disk latency into index contention.
 | `Release`'s offloaded-bit check, then dropping the extent | `WriteAt` and `Offload` on that extent | a write between check and drop would have its bytes released |
 | `report`'s and `MarkOffloaded`'s version check, then setting the bit and appending the offloaded record | `WriteAt` and `Fill` on that extent | a write between check and set would be marked offloaded while only older bytes are ([§3.3](#3.3%20Offload), [RFC 28 §3.2](rfc-28-journal-format.md#3.2%20Offload%20state%20after%20recovery)) |
 | repack's index repoint | readers of the affected files | a reader **MUST** see either the old location or the new one, never neither |
-| `Forget`'s record, then its drop | repack copies and fills of that tag | a copy of the tag appended after the forget record carries a higher sequence number, so a crash would bring it back as held; a copy whose held check ran before the forget is abandoned, never appended after it ([§3](#3.%20Interface)) |
+| `Forget`'s record, then its drop | repack copies and fills of that tag, and failed-window and held-copy re-appends | a copy of the tag appended after the forget record carries a higher sequence number, so a crash would bring it back as held; a copy whose held check ran before the forget is abandoned, never appended after it. A re-append that runs outside the file append domains is named by the barrier's snapshot or by the per-tag re-append ledger, and `CompleteForget` adds the ledger's segments to every placement before the drop. A failed forget's record is suppressed before the caller retries, so the window cannot bind it behind the caller's back ([§3](#3.%20Interface)) |
 | a repack copy's held check, then its append | `WriteAt`, removals and `Release` on that file | a copy appended over newer state would reinstate superseded content ([§7.2](#7.2%20Repack)) |
 | an acknowledgement's drop of a file's extents, then its loss records ([§3.3](#3.3%20Offload)) | repack copies of that file | a copy appended after the loss record keeps the version under a higher sequence number, so the loss record does not outrank it and a restart holds the dropped content again; a copy whose held check ran before the drop is abandoned, never appended after it |
 | drawing a write's or a removal's version, then applying it to the index | a read of that file taking its `asOf` | a file with no entry reports its floor bucket as `asOf`, and so may one with an entry not changed since open, and so does one whose entry a `Fill` created; another file in the same bucket can draw a higher version and raise the bucket while this change is still in flight, as can a share's attach, which raises every bucket ([§3.4](#3.4%20Fill)); the read's `asOf` is then above a change it did not see, so a fill from that read is accepted over the change, and the engine can report a loss for bytes the journal still holds ([§3.4](#3.4%20Fill), [RFC 8 §7.1](rfc-8-engine.md#7.1%20Resolution%20asks%20the%20journal%20first%2C%20then%20metadata)) |

@@ -556,27 +556,17 @@ func (d *Durability) forgotten(w segment.Written) bool {
 // the copy would keep that sequence number in a segment the forget's liveness
 // snapshot never named: the repack may then retire the segment holding the
 // forget record, and a reopen would find nothing withholding the orphan and
-// rebuild a file the forget says recovery never rebuilds. The forget's
-// barrier already places the records that raced it (a copy before the
-// barrier carries a sequence number below the forget's, and the forgetting
-// mark abandons the rest); the window the forget's drop leaves open after the
-// barrier is narrowed, not closed. The settle writes no loss record because
-// only a record that read again whole reaches it, and such a record never
-// enters the loss arm; a forgotten tag's record that fails its re-read takes
-// the failure arms instead, and its loss record is written there. The ceiling is the
-// whole span of the forget, from its below snapshot to its durable return,
-// which is wider than the wait for durability: a copy of the tag's record
-// appended or still syncing in that span lands in a segment the forget's
-// liveness set never names, since the window append holds no file domain and
-// a copy's bytes enter the tag's set counters only at its sync. The index
-// orderings stay clean, because the repoint and the forget's drop share the
-// file's append domain, so a repoint that loses the race moves nothing. On
-// disk the copy is withheld only by the forget record itself, and reclaim is
-// unordered between the copy's bytes and the forget record's home segment, so
-// a crash in that gap rebuilds the forgotten file. Overturned by the forget's
-// liveness covering the copies raced in its span, through a set extended
-// after the record is durable or a provisional forget note taken before the
-// snapshot.
+// rebuild a file the forget says recovery never rebuilds. The forget closes
+// that window in two halves. Its barrier and BeginForget place every
+// re-append already in its check-and-append section, whose segments the
+// snapshot names, and the per-tag ledger records every later content
+// re-append until NoteForgotten, whose segments CompleteForget adds to every
+// placement before the tag drops. A re-append that lands after
+// NoteForgotten takes this settle path instead. The settle writes no loss
+// record because only a record that read again whole reaches it, and such a
+// record never enters the loss arm; a forgotten tag's record that fails its
+// re-read takes the failure arms instead, and its loss record is written
+// there.
 func (d *Durability) settleForgotten(st *stream, w *window, e entry) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
