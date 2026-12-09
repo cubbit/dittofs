@@ -1074,6 +1074,14 @@ func TestClientRefreshesAndReplays(t *testing.T) {
 	// The runner ends the deletion, of a user that does not exist, on its
 	// turns, and the parked poll re-reads once a second, both on the node's
 	// clock, so the clock is moved a second at a time until the wait answers.
+	// Each call's bound on its answer runs on that clock too, so the clock
+	// moves only while no call holds a slot: a parked poll gives its slot
+	// back before it parks, but the poll refused 401, the refresh and the
+	// replay each hold one while they run, and seconds moved while one runs
+	// slow add up to its bound and answer it 503 though it never ran that
+	// long. A call admitted between the check and the move, or one whose
+	// slot is given back just before its answer, loses about one of its
+	// eight seconds.
 	var w waited
 	deadline := time.After(30 * time.Second)
 	for answered := false; !answered; {
@@ -1083,7 +1091,9 @@ func TestClientRefreshesAndReplays(t *testing.T) {
 		case <-deadline:
 			t.Fatal("Wait did not answer within 30 s")
 		case <-time.After(50 * time.Millisecond):
-			s.h.Clock().Advance(time.Second)
+			if series(t, s.h, "dittofs_api_calls_in_flight", "") == 0 {
+				s.h.Clock().Advance(time.Second)
+			}
 		}
 	}
 	if w.err != nil || (w.op.State != apiv1.OpSucceeded && w.op.State != apiv1.OpFailed) {
