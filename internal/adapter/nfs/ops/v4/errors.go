@@ -203,6 +203,12 @@ var handleless = []uint32{opTestStateid, opFreeStateid}
 // from41 is NFSv4.1 and later.
 var from41 = &core.Range{First: 1, Last: lastMinor}
 
+// retired40 are the NFSv4.0 operations NFSv4.1 MUST NOT implement (RFC 8881
+// section 15.2) and NFSv4.2 keeps so (RFC 7862 section 13): their rows serve
+// minor version 0 alone, and a later minor version's ErrVersion for them is
+// NFS4ERR_NOTSUPP, as RFC 8881 section 8.8 asks, not NFS4ERR_OP_ILLEGAL.
+var retired40 = []uint32{opOpenConfirm, opReleaseLockOwner, opRenew, opSetClientID, opSetClientIDConf}
+
 // The refusals RECLAIM_COMPLETE answers that no service error stands for (RFC
 // 8881 section 18.51.3).
 var (
@@ -325,7 +331,8 @@ func MemberReceives() []error {
 // operation: arguments that do not decode NFS4ERR_BADXDR, an operation the
 // minor version defines and no row serves NFS4ERR_NOTSUPP, one the minor
 // version does not define, by its row's Versions or by ILLEGAL,
-// NFS4ERR_OP_ILLEGAL, a member that needs a session the call has none of
+// NFS4ERR_OP_ILLEGAL, but one of NFSv4.0's a later minor version retired
+// (retired40) NFS4ERR_NOTSUPP, a member that needs a session the call has none of
 // NFS4ERR_OP_NOT_IN_SESSION, a member that needs the current filehandle and
 // finds none NFS4ERR_NOFILEHANDLE, and a move the member's own
 // NFS4ERR_MOVED, elsewhere no reply; the service errors its operations meet,
@@ -454,6 +461,7 @@ func memberErrors() *core.ErrorTable {
 		core.ErrorRow{Err: errUnread, Status: core.Status(wire.NFS4ErrAccess)},
 		core.ErrorRow{Err: errAttrsPastBound, Status: core.Status(wire.NFS4ErrServerFault)},
 		core.ErrorRow{Err: core.ErrNotSupported, Status: core.Status(wire.NFS4ErrNotSupp)},
+		core.ErrorRow{Err: core.ErrVersion, Ops: retired40, Versions: from41, Status: core.Status(wire.NFS4ErrNotSupp)},
 		core.ErrorRow{Err: core.ErrVersion, Status: core.Status(wire.NFS4ErrOpIllegal)},
 		core.ErrorRow{Err: errIllegal, Status: core.Status(wire.NFS4ErrOpIllegal)},
 		core.ErrorRow{Err: errNotSupp, Status: core.Status(wire.NFS4ErrNotSupp)},

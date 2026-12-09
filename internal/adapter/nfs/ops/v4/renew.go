@@ -28,10 +28,6 @@ type renewRes struct{}
 // NFS4ERR_ACCESS (RFC 7530 section 16.28.5). NFS4ERR_CB_PATH_DOWN is never
 // answered, because this adapter makes no callback connection to report on.
 func (h *Handlers) Renew(ctx context.Context, r *core.Request, a renewArgs) (renewRes, error) {
-	if r.Version != 0 {
-		return renewRes{}, core.ErrNotSupported
-	}
-
 	cl := vfs.ClientID(a.ClientID)
 
 	// ponytail: reads the client's durable record on every RENEW, the record

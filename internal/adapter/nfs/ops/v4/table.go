@@ -141,7 +141,7 @@ func Table(h *Handlers) *core.OpTable {
 	closeRow := from(0, core.Row[closeArgs, stateidRes](opClose, "CLOSE", core.NeedsFH, sequenced(h, errs, opClose, closeKey, true, h.close),
 		core.Hooks[closeArgs]{Resolve: byHolder[closeArgs]}))
 	closeRow.Role = core.RoleRelease
-	openConfirmRow := from(0, core.Row[openConfirmArgs, stateidRes](opOpenConfirm, "OPEN_CONFIRM", core.NeedsFH, sequenced(h, errs, opOpenConfirm, confirmKey, false, h.openConfirm),
+	openConfirmRow := only40(core.Row[openConfirmArgs, stateidRes](opOpenConfirm, "OPEN_CONFIRM", core.NeedsFH, sequenced(h, errs, opOpenConfirm, confirmKey, false, h.openConfirm),
 		core.Hooks[openConfirmArgs]{Resolve: byHolder[openConfirmArgs]}))
 	openDowngradeRow := from(0, core.Row[openDowngradeArgs, stateidRes](opOpenDowngrade, "OPEN_DOWNGRADE", core.NeedsFH, sequenced(h, errs, opOpenDowngrade, downgradeKey, false, h.openDowngrade),
 		core.Hooks[openDowngradeArgs]{Resolve: byHolder[openDowngradeArgs]}))
@@ -176,20 +176,23 @@ func Table(h *Handlers) *core.OpTable {
 	reclaimCompleteRow := from(1, core.Row[reclaimCompleteArgs, reclaimCompleteRes](opReclaimComplete, "RECLAIM_COMPLETE", core.NeedsSession, h.ReclaimComplete))
 	reclaimCompleteRow.Cacheable = true
 	// decision: SETCLIENTID is an NFSv4.0 operation, and NFSv4.1 replaced it with
-	// EXCHANGE_ID (RFC 8881 section 18.35), so a COMPOUND at any later minor
-	// version that carries it is NFS4ERR_NOTSUPP, which its handler answers:
-	// RFC 8881 section 8.8 asks NOTSUPP of it at NFSv4.1, and RFC 7862 section
-	// 13 keeps its code defined, as must-not-implement, at NFSv4.2, so it is no
-	// OP_ILLEGAL there. SETCLIENTID_CONFIRM answers the same. Overturned by a
+	// EXCHANGE_ID (RFC 8881 section 18.35), so its row serves minor version 0
+	// alone and a COMPOUND at any later minor version that carries it is
+	// NFS4ERR_NOTSUPP, which the members' error table answers its ErrVersion
+	// (retired40): RFC 8881 section 8.8 asks NOTSUPP of it at NFSv4.1, and RFC
+	// 7862 section 13 keeps its code defined, as must-not-implement, at
+	// NFSv4.2, so it is no OP_ILLEGAL there. Refused before Resolve, it never
+	// meets the uncached retry's refusal, which RFC 8881 section 2.10.6.1.3
+	// forbids for it. SETCLIENTID_CONFIRM answers the same. Overturned by a
 	// minor version that serves SETCLIENTID, or one that drops its code.
-	setClientIDRow := from(0, core.Row[setClientIDArgs, setClientIDRes](opSetClientID, "SETCLIENTID", core.NeedsNothing, h.SetClientID))
-	setClientIDConfirmRow := from(0, core.Row[setClientIDConfirmArgs, setClientIDConfirmRes](opSetClientIDConf, "SETCLIENTID_CONFIRM", core.NeedsNothing, h.SetClientIDConfirm))
+	setClientIDRow := only40(core.Row[setClientIDArgs, setClientIDRes](opSetClientID, "SETCLIENTID", core.NeedsNothing, h.SetClientID))
+	setClientIDConfirmRow := only40(core.Row[setClientIDConfirmArgs, setClientIDConfirmRes](opSetClientIDConf, "SETCLIENTID_CONFIRM", core.NeedsNothing, h.SetClientIDConfirm))
 	// decision: RENEW is an NFSv4.0 operation too, which NFSv4.1 replaced by
 	// SEQUENCE's renewal, so it answers as SETCLIENTID does at each minor
 	// version. It is served while the node drains, so a client that holds its
 	// lease through the drain reads where the share went (RFC 21 section 7.4).
 	// Overturned by a minor version that serves RENEW, or one that drops its code.
-	renewRow := from(0, core.Row[renewArgs, renewRes](opRenew, "RENEW", core.NeedsNothing, h.Renew))
+	renewRow := only40(core.Row[renewArgs, renewRes](opRenew, "RENEW", core.NeedsNothing, h.Renew))
 	renewRow.Role = core.RoleContext
 	destroySessionRow := from(1, core.Row[destroySessionArgs, destroySessionRes](
 		opDestroySession, "DESTROY_SESSION", core.NeedsNothing, h.DestroySession))
@@ -240,7 +243,7 @@ func Table(h *Handlers) *core.OpTable {
 		from(0, core.Row[locktArgs, locktRes](opLockT, "LOCKT", core.NeedsFH, h.lockt,
 			core.Hooks[locktArgs]{Resolve: locktResolve})),
 		lockURow,
-		from(0, core.Row[releaseLockOwnerArgs, void](opReleaseLockOwner, "RELEASE_LOCKOWNER", core.NeedsNothing, h.releaseLockOwner,
+		only40(core.Row[releaseLockOwnerArgs, void](opReleaseLockOwner, "RELEASE_LOCKOWNER", core.NeedsNothing, h.releaseLockOwner,
 			core.Hooks[releaseLockOwnerArgs]{Resolve: releaseLockOwnerResolve})),
 		testStateidRow,
 		freeStateidRow,
@@ -339,6 +342,13 @@ func Table(h *Handlers) *core.OpTable {
 // define each operation from one minor version on, and returns it.
 func from(first core.Version, op *core.Op) *core.Op {
 	op.Versions = core.Range{First: first, Last: lastMinor}
+	return op
+}
+
+// only40 has op, an operation later minor versions retired (retired40),
+// serve NFSv4.0 alone, and returns it.
+func only40(op *core.Op) *core.Op {
+	op.Versions = core.Range{First: 0, Last: 0}
 	return op
 }
 
@@ -484,7 +494,8 @@ func defined(op uint32) bool { return opFirst <= op && op <= opLast || op == opI
 //
 // decision: readOp reads no minor version, so a code some minor version
 // defines reaches its row, whose Versions refuses it under another, ErrVersion,
-// which the members' table answers NFS4ERR_OP_ILLEGAL, as it answers ILLEGAL.
+// which the members' table answers NFS4ERR_OP_ILLEGAL, as it answers ILLEGAL,
+// or NFS4ERR_NOTSUPP for an NFSv4.0 operation a later minor version retired.
 // A defined code no row holds yet is ErrNotSupported, NFS4ERR_NOTSUPP, under
 // every minor version, until its row lands with its Versions. Overturned if a
 // client is seen relying on NFS4ERR_OP_ILLEGAL for such a code.

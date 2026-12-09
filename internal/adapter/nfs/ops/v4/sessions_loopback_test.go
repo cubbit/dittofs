@@ -24,6 +24,8 @@ const (
 	s4LastLayout   = 66 // layout_alignment
 	s4MDSThreshold = 68 // pNFS-only too, and not served (RFC 21 appendix B)
 	s4OneMiB       = 1 << 20
+	s4StateidLen   = 16 // stateid4: a seqid and twelve bytes of other
+	s4SeqidLen     = 4  // seqid4
 	s4CachedCap    = 8192
 )
 
@@ -407,6 +409,48 @@ func TestAResentRequestWhoseReplyWasNotKeptIsRefused(t *testing.T) {
 	s4Send(t, n.budgetServer, 1,
 		seqOp(s.id, 2, false), s4PutRoot(), s4LookupOp("data"), s4LookupOp("f")).
 		wantStatuses(t, statusOK, statusOK, statusOK, statusOK, statusOK)
+}
+
+// A resent request whose reply was not kept, and whose second operation is
+// one NFSv4.0 alone serves, is answered that operation's own NFS4ERR_NOTSUPP
+// again, never NFS4ERR_RETRY_UNCACHED_REP, which the replier "MUST NOT ever
+// return" for an operation the minor version must not support (RFC 8881
+// sections 2.10.6.1.3, 8.8 and 15.2).
+func TestAResentNFSv40OperationIsAnsweredNotSupp(t *testing.T) {
+	n := s4Node(t)
+	s := s4Open(t, n.budgetServer, fore(s4OneMiB, 4096, 8))
+	client := binary.BigEndian.AppendUint64(nil, 1)
+	confirm := append(append([]byte(nil), client...), verifier1[:]...)
+
+	for _, row := range []struct {
+		name string
+		op   uint32
+		args []byte
+	}{
+		{"RENEW", opRenewNo, client},
+		{"SETCLIENTID", opSetClientIDNo, setArgs("c2", verifier1, callbackNetID, callbackAddr, 7)},
+		{"SETCLIENTID_CONFIRM", opConfirmNo, confirm},
+		{"RELEASE_LOCKOWNER", opReleaseLockOwner, append(append([]byte(nil), client...), opaque([]byte("owner"))...)},
+		// An OPEN_CONFIRM4args of a zero stateid and seqid: refused for its
+		// minor version before its missing filehandle is.
+		{"OPEN_CONFIRM", opOpenConfirm, make([]byte, s4StateidLen+s4SeqidLen)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			seq := s.seq()
+			send := func() s4Reply {
+				return s4Send(t, n.budgetServer, 1, seqOp(s.id, seq, false), append(words(row.op), row.args...))
+			}
+
+			send().wantStatuses(t, statusNotSupp, statusOK, statusNotSupp)
+
+			again := send()
+			again.wantStatuses(t, statusNotSupp, statusOK, statusNotSupp)
+
+			if again.results[1].op != row.op {
+				t.Errorf("the resend's refusal is on operation %d, want %d", again.results[1].op, row.op)
+			}
+		})
+	}
 }
 
 // The server offers no pNFS: its EXCHANGE_ID says it is a non-metadata server
