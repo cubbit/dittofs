@@ -1425,6 +1425,10 @@ What this plan knowingly does not build. Each row cites the section that defers 
 | A request ID from NFS's retry identity, `vfs.WithRequestID` (RFC 21 §11.2) | its reader is the gateway, which RFC 20's plan's ledger gives the cluster stage | the cluster stage | the gateway is built |
 | The user guide's NFS pages (E15) | they describe v1 until the adapter serves through `dfs` | cutover (stage 7), as RFC 20's plan's ledger has the docs | stage 7 |
 | R36's Kerberos name linked to root over NFSv4.0: SETATTR of owner succeeds with no squash, NFS4ERR_PERM with root squashed | no sign-in binds a `krb` link to root yet (RFC 18 §4.2 step 1; resolve.go's decision on root) | RFC 18 | the RFC 18 issue #7308 lands |
+| E16's T16.6, the in-process rows through both adapters (R43 to R50, R67): deny modes, locks, leases, `ctime` and the delete-pending marker across NFS and SMB on one file | every row needs an SMB client on the composed node, and the node serves no SMB file operation yet; no row has an NFS-only half | RFC 22 plan | the node serves SMB |
+| E16's T16.9, RFC 19's mode and ACL rows over an NFS and an SMB mount of one share (R51, R53, R59, R60) | each row reads over SMB what NFS wrote, so it needs an SMB mount; its users, groups and grants come from RFC 23's plan's epics 7 and 8 | RFC 22 plan | the node serves SMB, and RFC 23's plan's epics 7 and 8 are done |
+| E16's T16.10, RFC 19's evaluation rows through both adapters (R52) | it runs on T16.9's fixture of mounts, users and grants, so it waits on everything T16.9 waits on | RFC 22 plan | the node serves SMB, and RFC 23's plan's epics 7 and 8 are done |
+| E16's T16.11, the required-tests pins on T16.6's refusal tests (D6) | the pins name T16.6's tests, which wait on SMB; the rest of T16.11 landed | RFC 22 plan | the node serves SMB, with T16.6 |
 
 ## 7. RFC coverage
 
