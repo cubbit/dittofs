@@ -461,8 +461,9 @@ Global flags:
     - [`dfsctl context remove`](#dfsctl-context-remove) — Remove a context
     - [`dfsctl context rename`](#dfsctl-context-rename) — Rename a context
     - [`dfsctl context use`](#dfsctl-context-use) — Switch to a different context
-  - [`dfsctl domain`](#dfsctl-domain) — Resolve principals, test the directory and join the domain
+  - [`dfsctl domain`](#dfsctl-domain) — Resolve principals, test the directory, and join or leave the domain
     - [`dfsctl domain join`](#dfsctl-domain-join) — Join the installation to the domain
+    - [`dfsctl domain leave`](#dfsctl-domain-leave) — Leave the domain
     - [`dfsctl domain resolve`](#dfsctl-domain-resolve) — Resolve a directory principal by name or by SID
     - [`dfsctl domain rotate-machine-password`](#dfsctl-domain-rotate-machine-password) — Rotate the computer account's password
     - [`dfsctl domain test`](#dfsctl-domain-test) — Test the installation's directory
@@ -960,7 +961,7 @@ Global flags:
 
 ### `dfsctl domain`
 
-Resolve principals, test the directory and join the domain
+Resolve principals, test the directory, and join or leave the domain
 
 Act on the installation's directory and its domain join.
 
@@ -983,6 +984,12 @@ dfsctl domain join --user administrator@corp.example.com --wait
 
 # Join with a computer account an administrator created
 dfsctl domain join --offline --account FILESRV --password-file machine.txt
+
+# Leave the domain, disabling the computer account (prompts for the password)
+dfsctl domain leave --user administrator@corp.example.com --wait
+
+# Leave without asking a domain controller
+dfsctl domain leave --offline
 ```
 
 Global flags:
@@ -1020,6 +1027,42 @@ Flags:
       --takeover[=true|false]   Replace a join the installation holds, and online an account of that name it did not create
       --user string             The administrator an online join creates the computer account as
       --wait[=true|false]       Follow the operation the command starts to its end
+```
+
+Global flags:
+
+```
+      --no-color[=true|false]   Disable colored output
+  -o, --output string           Output format (table|json|yaml) (default "table")
+  -v, --verbose[=true|false]    Enable verbose output
+```
+
+### `dfsctl domain leave`
+
+Leave the domain
+
+Leave the directory's domain: the installation stops acting as its
+computer account at once.
+
+Online, the default, then disables the computer account, or deletes it with
+--delete, as the administrator --user names, whose password is read from
+--password-file or a prompt. The password is sent once, with no idempotency
+key, so the server keeps no record of the request. With --offline no domain
+controller is asked and the account is left as it is, for an administrator to
+disable or delete; it takes no credential and no --delete.
+
+```
+dfsctl domain leave [flags]
+```
+
+Flags:
+
+```
+      --delete[=true|false]    Delete the computer account rather than disable it
+      --offline[=true|false]   Ask no domain controller, leaving the computer account as it is
+      --password-file string   File holding the administrator's password (prompts without it)
+      --user string            The administrator an online leave disables or deletes the computer account as
+      --wait[=true|false]      Follow the operation the command starts to its end
 ```
 
 Global flags:

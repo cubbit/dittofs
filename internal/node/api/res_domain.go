@@ -192,13 +192,13 @@ func identityDrives(_ context.Context, rq request[none]) (opStart, error) {
 
 // prepareRotate is rotate-machine-password's pre-write step: refused 503
 // while the node holds no identity service, and, at its start, 409 while a
-// join runs, so a join and a rotation never run at once. A version handed
+// join or a leave runs, so neither runs at once with a rotation. A version handed
 // to an offline join that no join took is superseded by the rotation, which
 // seals a new version and never uses the handed-over one.
 func prepareRotate(ctx context.Context, rq request[none]) (opStart, error) {
 	st, err := identityDrives(ctx, rq)
 	st.check = func(tx entity.ControlPlaneTx, in entity.Installation) error {
-		return noneRunning(tx, in, apiv1.OpJoinDomain)
+		return noneRunning(tx, in, apiv1.OpJoinDomain, apiv1.OpLeaveDomain)
 	}
 	return st, err
 }
@@ -264,7 +264,7 @@ func prepareJoin(ctx context.Context, rq request[apiv1.JoinDomain]) (opStart, er
 			if in.Join.Joined && !p.Takeover {
 				return errJoined
 			}
-			if err := notRotating(tx, in); err != nil {
+			if err := notRotatingOrLeaving(tx, in); err != nil {
 				return err
 			}
 			if err := keytab(tx); err != nil || p.OU == "" {
@@ -306,7 +306,7 @@ func prepareJoin(ctx context.Context, rq request[apiv1.JoinDomain]) (opStart, er
 			if in.Join.Joined && !p.Takeover {
 				return errJoined
 			}
-			if err := notRotating(tx, in); err != nil {
+			if err := notRotatingOrLeaving(tx, in); err != nil {
 				return err
 			}
 			if err := keytab(tx); err != nil {
@@ -330,6 +330,78 @@ func prepareJoin(ctx context.Context, rq request[apiv1.JoinDomain]) (opStart, er
 		}}, err
 	}
 	return opStart{}, &fieldError{field: "spec.mode", detail: "a join is online or offline"}
+}
+
+// errNotJoined refuses a leave of an installation that is not joined.
+var errNotJoined = &refusal{code: apiv1.CodeNotJoined, detail: "the installation is not joined to a domain"}
+
+// prepareLeave is leave-domain's pre-write step. Either mode is refused 503
+// while the node holds no identity service to drive the leave. An online
+// leave takes the administrator's name and password, each refused 400 when
+// missing, and holds them under the operation's ID, picked here, so the
+// leave's first step finds them; the adapter releases the hold unless the
+// write creating the operation commits. An offline leave asks no domain
+// controller, so a credential, or a request to delete the account, is
+// refused 400. At its start, in the operation's own transaction, the leave
+// is refused 409 operation_running while a join, a rotation or another leave
+// runs, then 409 not_joined while the installation is not joined. The
+// credential never reaches the params, and a refusal before the hold clears
+// the password.
+//
+// decision: operation_running is checked before not_joined, so a leave
+// retried while the first one runs is refused naming the running one, even
+// once that one's first step has made the installation not joined, and a
+// leave meeting a join still running is told to retry rather than that
+// there is nothing to leave. Overturned if not_joined is meant to win, as
+// joined wins over operation_running for a join.
+func prepareLeave(_ context.Context, rq request[apiv1.LeaveDomain]) (opStart, error) {
+	p, cred := rq.Body.Spec, rq.Body.Credential
+	owned := false // the hold clears it from there
+	defer func() {
+		if !owned {
+			clear(cred.Password)
+		}
+	}()
+	check := func(tx entity.ControlPlaneTx, in entity.Installation) error {
+		if err := noneRunning(tx, in, apiv1.OpJoinDomain, apiv1.OpRotateMachinePassword, apiv1.OpLeaveDomain); err != nil {
+			return err
+		}
+		if !in.Join.Joined {
+			return errNotJoined
+		}
+		return nil
+	}
+	switch p.Mode {
+	case apiv1.JoinOnline:
+		switch {
+		case cred.User == "":
+			return opStart{}, &fieldError{field: "credential.user", detail: "an online leave takes the administrator's name"}
+		case len(cred.Password) == 0:
+			return opStart{}, &fieldError{field: "credential.password", detail: "an online leave takes the administrator's password"}
+		case rq.d.Joins == nil:
+			return opStart{}, errNoIdentity
+		}
+		b, err := json.Marshal(p)
+		if err != nil {
+			return opStart{}, err
+		}
+		id := entity.OperationID(entity.NewShareID())
+		owned = true
+		return opStart{id: id, params: b, check: check,
+			release: rq.d.Joins.HoldJoinCredential(id, identity.JoinCredential{User: cred.User, Password: cred.Password})}, nil
+	case apiv1.JoinOffline:
+		switch {
+		case cred.User != "" || len(cred.Password) > 0:
+			return opStart{}, &fieldError{field: "credential", detail: "an offline leave asks no domain controller, so it takes no credential"}
+		case p.Delete:
+			return opStart{}, &fieldError{field: "spec.delete", detail: "an offline leave asks no domain controller, so it cannot delete the account"}
+		case rq.d.Joins == nil:
+			return opStart{}, errNoIdentity
+		}
+		b, err := json.Marshal(p)
+		return opStart{params: b, check: check}, err
+	}
+	return opStart{}, &fieldError{field: "spec.mode", detail: "a leave is online or offline"}
 }
 
 // keytabOf is a join's check of the stored keytab against account, the
@@ -415,16 +487,17 @@ func keytabOf(ctx context.Context, d Deps, account string) (func(entity.ControlP
 // retry answers the same until identity applies it.
 var errKeytabUnapplied = &refusal{code: apiv1.CodeUnavailable, detail: "a keytab is stored that identity has not applied, so the join cannot be checked against its names; see identity's log for why it was not applied"}
 
-// notRotating refuses a join's start while a rotation runs.
-func notRotating(tx entity.ControlPlaneTx, in entity.Installation) error {
-	return noneRunning(tx, in, apiv1.OpRotateMachinePassword)
+// notRotatingOrLeaving refuses a join's start while a rotation or a leave
+// runs.
+func notRotatingOrLeaving(tx entity.ControlPlaneTx, in entity.Installation) error {
+	return noneRunning(tx, in, apiv1.OpRotateMachinePassword, apiv1.OpLeaveDomain)
 }
 
 // handOver seals password as the machine password's next version, marked
 // handed over, clears the password, and writes the version in a write of its
 // own, audited as a set of the reference, naming a new reference on the
 // installation when it names none yet. That write is refused 409
-// operation_running while a join or a rotation runs, read tracked in it, so
+// operation_running while a join, a rotation or a leave runs, read tracked in it, so
 // no version a running one did not take becomes current under it, and when
 // another join's hand-over wrote the version this one sealed first. It
 // returns the version written, unsealed fields only. Unless takeover, it is
@@ -463,7 +536,7 @@ func handOver(ctx context.Context, rq request[apiv1.JoinDomain], password []byte
 		if cur.Join.Joined && !takeover {
 			return errJoined
 		}
-		if err := noneRunning(tx, cur, apiv1.OpJoinDomain, apiv1.OpRotateMachinePassword); err != nil {
+		if err := noneRunning(tx, cur, apiv1.OpJoinDomain, apiv1.OpRotateMachinePassword, apiv1.OpLeaveDomain); err != nil {
 			return err
 		}
 		switch cur.MachinePassword {

@@ -29,8 +29,8 @@ func (c *Client) ExportPolicies() Singleton[apiv1.ExportPolicySpec] {
 
 // InstallationAction runs verb on the installation, POST
 // /api/v1/installation:verb, with body, nil for none, and returns the
-// operation it started. join-domain refuses an Idempotency-Key, so it is
-// called with WithoutIdempotencyKey.
+// operation it started. join-domain and leave-domain refuse an
+// Idempotency-Key, so they are called with WithoutIdempotencyKey.
 func (c *Client) InstallationAction(ctx context.Context, verb string, body any, opts ...CallOption) (*apiv1.Operation, error) {
 	rp, err := c.write(ctx, http.MethodPost, "/api/v1/installation:"+verb, body, "", opts)
 	if err != nil {

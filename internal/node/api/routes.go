@@ -260,6 +260,7 @@ var baseRoutes = []route{
 	{method: http.MethodPost, pattern: "/api/v1/installation", verb: "join-domain", kind: entity.ResourceInstallation, right: auth.Installation, starts: apiv1.OpJoinDomain, keyless: true, serve: action(prepareJoin)},
 	{method: http.MethodPost, pattern: "/api/v1/installation", verb: "rotate-signing-key", kind: entity.ResourceInstallation, right: auth.Installation, starts: apiv1.OpRotateSigningKey, serve: action[none](nil)},
 	{method: http.MethodPost, pattern: "/api/v1/installation", verb: "rotate-machine-password", kind: entity.ResourceInstallation, right: auth.Installation, starts: apiv1.OpRotateMachinePassword, serve: action(prepareRotate)},
+	{method: http.MethodPost, pattern: "/api/v1/installation", verb: "leave-domain", kind: entity.ResourceInstallation, right: auth.Installation, starts: apiv1.OpLeaveDomain, keyless: true, serve: action(prepareLeave)},
 }
 
 // routes is the whole table: the rows above, sign-in's, API tokens', and the generic

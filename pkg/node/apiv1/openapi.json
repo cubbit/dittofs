@@ -796,6 +796,34 @@
         },
         "type": "object"
       },
+      "LeaveDomainParamsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "delete": {
+            "type": "boolean"
+          },
+          "mode": {
+            "enum": [
+              "online",
+              "offline"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "LeaveDomainRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "credential": {
+            "$ref": "#/components/schemas/JoinCredentialRequest"
+          },
+          "spec": {
+            "$ref": "#/components/schemas/LeaveDomainParamsRequest"
+          }
+        },
+        "type": "object"
+      },
       "Limit": {
         "properties": {
           "bytes": {
@@ -3481,6 +3509,70 @@
         },
         "x-dittofs-role": "admin",
         "x-dittofs-starts": "installation.join-domain"
+      }
+    },
+    "/api/v1/installation:leave-domain": {
+      "post": {
+        "operationId": "installation_leave_domain",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LeaveDomainRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Operation"
+                }
+              }
+            },
+            "description": "Accepted",
+            "headers": {
+              "ETag": {
+                "required": false,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem409"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem503"
+          }
+        },
+        "x-dittofs-role": "admin",
+        "x-dittofs-starts": "installation.leave-domain"
       }
     },
     "/api/v1/installation:resolve-principal": {

@@ -16,7 +16,7 @@ import (
 func New(env cmdutil.Env) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "domain",
-		Short: "Resolve principals, test the directory and join the domain",
+		Short: "Resolve principals, test the directory, and join or leave the domain",
 		Long: `Act on the installation's directory and its domain join.
 
 Each command starts an operation and prints it; with --wait it follows the
@@ -31,7 +31,13 @@ Examples:
   dfsctl domain join --user administrator@corp.example.com --wait
 
   # Join with a computer account an administrator created
-  dfsctl domain join --offline --account FILESRV --password-file machine.txt`,
+  dfsctl domain join --offline --account FILESRV --password-file machine.txt
+
+  # Leave the domain, disabling the computer account (prompts for the password)
+  dfsctl domain leave --user administrator@corp.example.com --wait
+
+  # Leave without asking a domain controller
+  dfsctl domain leave --offline`,
 	}
 
 	resolve := &cobra.Command{
@@ -112,6 +118,52 @@ the server keeps no record of the request.`,
 	join.Flags().String("dns-host-name", "", "The DNS host name of an online join's computer account")
 	join.Flags().Bool("takeover", false, "Replace a join the installation holds, and online an account of that name it did not create")
 
+	leave := &cobra.Command{
+		Use:   "leave",
+		Short: "Leave the domain",
+		Long: `Leave the directory's domain: the installation stops acting as its
+computer account at once.
+
+Online, the default, then disables the computer account, or deletes it with
+--delete, as the administrator --user names, whose password is read from
+--password-file or a prompt. The password is sent once, with no idempotency
+key, so the server keeps no record of the request. With --offline no domain
+controller is asked and the account is left as it is, for an administrator to
+disable or delete; it takes no credential and no --delete.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			offline, _ := cmd.Flags().GetBool("offline")
+			var body apiv1.LeaveDomain
+			body.Spec.Mode = apiv1.JoinOnline
+			if offline {
+				body.Spec.Mode = apiv1.JoinOffline
+			}
+			body.Spec.Delete, _ = cmd.Flags().GetBool("delete")
+			body.Credential.User, _ = cmd.Flags().GetString("user")
+			pwFile, _ := cmd.Flags().GetString("password-file")
+			// Before the password's prompt, which the server's own refusal
+			// of the same would come after.
+			switch {
+			case offline && (body.Credential.User != "" || pwFile != ""):
+				return fmt.Errorf("%s: --user and --password-file name an online leave's administrator; an offline leave takes no credential", cmd.CommandPath())
+			case !offline && body.Credential.User == "":
+				return fmt.Errorf("%s: an online leave takes the administrator's name; pass --user, or --offline", cmd.CommandPath())
+			}
+			if !offline {
+				pw, err := cmdutil.NewSecrets(env).Read(cmd, "password-file", "administrator's password")
+				if err != nil {
+					return err
+				}
+				body.Credential.Password = pw
+			}
+			return run(cmd, env, "leave-domain", body, client.WithoutIdempotencyKey())
+		},
+	}
+	leave.Flags().Bool("offline", false, "Ask no domain controller, leaving the computer account as it is")
+	leave.Flags().Bool("delete", false, "Delete the computer account rather than disable it")
+	leave.Flags().String("user", "", "The administrator an online leave disables or deletes the computer account as")
+	leave.Flags().String("password-file", "", "File holding the administrator's password (prompts without it)")
+
 	rotate := &cobra.Command{
 		Use:   "rotate-machine-password",
 		Short: "Rotate the computer account's password",
@@ -121,10 +173,10 @@ the server keeps no record of the request.`,
 		},
 	}
 
-	for _, c := range []*cobra.Command{resolve, test, join, rotate} {
+	for _, c := range []*cobra.Command{resolve, test, join, leave, rotate} {
 		cmdutil.AddWait(c)
 	}
-	cmd.AddCommand(resolve, test, join, rotate)
+	cmd.AddCommand(resolve, test, join, leave, rotate)
 	return cmd
 }
 
