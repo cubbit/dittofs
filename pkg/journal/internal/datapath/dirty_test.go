@@ -224,3 +224,133 @@ func TestAccountAppliesTransitionWithoutByteChange(t *testing.T) {
 	c.Account(index.HeldDelta{Tag: 1, File: f, OldestDirty: at})
 	wantListed(t, c, s, "a state for an unlisted file", map[core.FileID]time.Time{})
 }
+
+// dirtyBackstop is the one generous bound an apply has to return in while the
+// test holds the list's mutex. No clock can be injected into a goroutine
+// blocked on a mutex, so the bounded wait is the assertion.
+const dirtyBackstop = 5 * time.Second
+
+func TestDirtyListApplyUnchangedTakesNoLock(t *testing.T) {
+	l := &dirtyList{}
+	f := testFile(1)
+	at := time.Unix(100, 0)
+	l.apply(index.HeldDelta{Tag: 1, File: f, Dirty: index.BecameDirty, OldestDirty: at})
+
+	l.mu.Lock()
+	done := make(chan struct{})
+	go func() {
+		l.apply(index.HeldDelta{Tag: 1, File: f, DirtyBytes: 1, OldestDirty: at})
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(dirtyBackstop):
+		t.Fatal("an unchanged delta waited on the dirty list's mutex")
+	}
+	l.mu.Unlock()
+}
+
+func TestDirtyListApplyChangedOldestUpdates(t *testing.T) {
+	l := &dirtyList{}
+	f := testFile(1)
+	l.apply(index.HeldDelta{Tag: 1, File: f, Dirty: index.BecameDirty, OldestDirty: time.Unix(100, 0)})
+	l.apply(index.HeldDelta{Tag: 1, File: f, DirtyBytes: 1, OldestDirty: time.Unix(200, 0)})
+	got := l.m[f]
+	if got.tag != 1 || !got.oldest.Equal(time.Unix(200, 0)) {
+		t.Fatalf("the entry after a moved oldest = %+v, want tag 1 and oldest t200", got)
+	}
+}
+
+// The loss path applies deltas without the file's append domain, so an older
+// delta can land after a newer one. The list follows the last delta applied,
+// as it does today, and the next delta carrying the index's current oldest
+// heals it; the fast path must not change that.
+func TestDirtyListApplyOutOfOrderDeltasHeal(t *testing.T) {
+	l := &dirtyList{}
+	f := testFile(1)
+	t1, t2 := time.Unix(100, 0), time.Unix(200, 0)
+	l.apply(index.HeldDelta{Tag: 1, File: f, Dirty: index.BecameDirty, OldestDirty: t1})
+	l.apply(index.HeldDelta{Tag: 1, File: f, DirtyBytes: 1, OldestDirty: t2})
+	l.apply(index.HeldDelta{Tag: 1, File: f, DirtyBytes: 1, OldestDirty: t1})
+	if got := l.m[f].oldest; !got.Equal(t1) {
+		t.Fatalf("after the out-of-order delta the entry's oldest = %v, want the last applied %v", got, t1)
+	}
+	l.apply(index.HeldDelta{Tag: 1, File: f, DirtyBytes: 1, OldestDirty: t2})
+	if got := l.m[f].oldest; !got.Equal(t2) {
+		t.Fatalf("after the healing delta the entry's oldest = %v, want %v", got, t2)
+	}
+}
+
+func TestDirtyListCacheFollowsTheList(t *testing.T) {
+	l := &dirtyList{}
+	f := testFile(1)
+	at := time.Unix(100, 0)
+	l.apply(index.HeldDelta{Tag: 1, File: f, Dirty: index.BecameDirty, OldestDirty: at})
+	e := l.fast[dirtySlot(f)].Load()
+	if e == nil || e.file != f || e.tag.Load() != 1 ||
+		e.oldestSec.Load() != at.Unix() || e.oldestNsec.Load() != int64(at.Nanosecond()) {
+		t.Fatalf("cache after BecameDirty = %+v, want file %v tag 1 oldest %v", e, f, at)
+	}
+	l.apply(index.HeldDelta{Tag: 1, File: f, Dirty: index.BecameClean})
+	if len(l.m) != 0 {
+		t.Fatalf("the list still holds %d entries after BecameClean, want 0", len(l.m))
+	}
+	// The slot is left stale on purpose; a re-dirty refreshes it.
+	at2 := time.Unix(200, 0)
+	l.apply(index.HeldDelta{Tag: 1, File: f, Dirty: index.BecameDirty, OldestDirty: at2})
+	e = l.fast[dirtySlot(f)].Load()
+	if e == nil || e.file != f || e.oldestSec.Load() != at2.Unix() ||
+		e.oldestNsec.Load() != int64(at2.Nanosecond()) {
+		t.Fatalf("cache after re-dirty = %+v, want file %v oldest %v", e, f, at2)
+	}
+}
+
+// The cache compares seconds and nanoseconds, so times outside UnixNano's
+// 1678–2262 range, the zero time among them, stay distinct.
+func TestDirtyListCacheTimesAreExact(t *testing.T) {
+	l := &dirtyList{}
+	f := testFile(1)
+	zero := time.Time{}
+	future := time.Date(3000, 1, 1, 0, 0, 0, 0, time.UTC)
+	l.apply(index.HeldDelta{Tag: 1, File: f, Dirty: index.BecameDirty, OldestDirty: zero})
+	l.apply(index.HeldDelta{Tag: 1, File: f, DirtyBytes: 1, OldestDirty: future})
+	if got := l.m[f].oldest; !got.Equal(future) {
+		t.Fatalf("the entry's oldest = %v, want %v", got, future)
+	}
+	l.apply(index.HeldDelta{Tag: 1, File: f, DirtyBytes: 1, OldestDirty: zero})
+	if got := l.m[f].oldest; !got.IsZero() {
+		t.Fatalf("the entry's oldest = %v, want the zero time", got)
+	}
+}
+
+// Two files can share a direct-mapped slot. The one the cache does not name
+// falls back to the locked apply, which refreshes the slot; the other's entry
+// in the list is untouched.
+func TestDirtyListCacheCollisionFallsBack(t *testing.T) {
+	l := &dirtyList{}
+	var f1, f2 core.FileID
+	seen := map[uint64]core.FileID{}
+	for i := 0; ; i++ {
+		id := [16]byte{byte(i), byte(i >> 8), byte(i >> 16)}
+		f := core.NewFileID(id)
+		s := dirtySlot(f)
+		if g, ok := seen[s]; ok {
+			f1, f2 = g, f
+			break
+		}
+		seen[s] = f
+	}
+	t1, t2 := time.Unix(100, 0), time.Unix(200, 0)
+	l.apply(index.HeldDelta{Tag: 1, File: f1, Dirty: index.BecameDirty, OldestDirty: t1})
+	l.apply(index.HeldDelta{Tag: 1, File: f2, Dirty: index.BecameDirty, OldestDirty: t2})
+	l.apply(index.HeldDelta{Tag: 1, File: f1, DirtyBytes: 1, OldestDirty: t1})
+	if got := l.m[f1]; got.tag != 1 || !got.oldest.Equal(t1) {
+		t.Fatalf("the colliding file's entry = %+v, want tag 1 oldest %v", got, t1)
+	}
+	if e := l.fast[dirtySlot(f1)].Load(); e == nil || e.file != f1 {
+		t.Fatalf("the fallback did not refresh the slot to %v: %+v", f1, e)
+	}
+	if got := l.m[f2]; got.tag != 1 || !got.oldest.Equal(t2) {
+		t.Fatalf("the evicted file's entry = %+v, want tag 1 oldest %v", got, t2)
+	}
+}

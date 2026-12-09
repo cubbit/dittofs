@@ -36,6 +36,12 @@ type DirtyFile struct {
 type dirtyList struct {
 	mu sync.Mutex
 	m  map[core.FileID]dirtyEntry
+	// fast is a direct-mapped cache of m for the lock-free unchanged check in
+	// apply. A slot is written only under mu, in the same section as m, so a
+	// reader that sees a stale value can only skip a no-op or fall back to the
+	// locked apply, which heals it. A slot naming another file is a collision
+	// and falls back too.
+	fast [dirtyCacheSlots]atomic.Pointer[dirtyCacheEntry]
 	// byTime counts the listed files by the whole second of their oldest dirty
 	// time (Unix seconds, rounded down). Files with an unknown (zero) time are
 	// not counted.
@@ -70,6 +76,10 @@ type dirtyList struct {
 	// sub-second age, which byTime would then have to key by nanosecond.
 	oldest atomic.Int64
 }
+
+// dirtyCacheSlots is the number of direct-mapped slots in the dirty list's
+// lock-free cache. A collision only sends the delta through the locked apply.
+const dirtyCacheSlots = 1024
 
 // noOldest is the oldest value of a list that counts no file with a known
 // time. No Unix second a clock reads equals it.
@@ -179,10 +189,43 @@ type dirtyEntry struct {
 	oldest time.Time
 }
 
+// dirtyCacheEntry is one slot of dirtyList.fast: the file it names, its tag
+// and its oldest dirty time as seconds and nanoseconds, so every time.Time
+// compares exactly, zero and the years outside UnixNano's range included.
+// The file is fixed before the slot is published; the tag and time are
+// written only under dirtyList.mu and read atomically.
+type dirtyCacheEntry struct {
+	file       core.FileID
+	tag        atomic.Uint64
+	oldestSec  atomic.Int64
+	oldestNsec atomic.Int64
+}
+
+// dirtySlot returns f's direct-mapped cache slot.
+func dirtySlot(f core.FileID) uint64 {
+	return hashFileID(f) & (dirtyCacheSlots - 1)
+}
+
 // apply folds one update's outcome into the list: a file that became dirty is
 // added, one that became clean is removed, and a listed file takes the oldest
 // time the update left it.
 func (l *dirtyList) apply(d index.HeldDelta) {
+	// decision: an Unchanged transition leaves the list's entry exactly as it
+	// is when the file is unlisted, or rewrites it with the values it already
+	// holds. Both are no-ops, so the mutex is needed only when the cache says
+	// the entry would actually change. A slot is written only under mu, in
+	// the same section as m; a slot naming another file is a collision, and
+	// a stale or colliding read can only miss this fast path or skip a
+	// no-op, never lose an update. Overturned if apply ever changes state
+	// for an Unchanged delta.
+	if d.Dirty == index.Unchanged {
+		if e := l.fast[dirtySlot(d.File)].Load(); e != nil && e.file == d.File &&
+			e.tag.Load() == uint64(d.Tag) &&
+			e.oldestSec.Load() == d.OldestDirty.Unix() &&
+			e.oldestNsec.Load() == int64(d.OldestDirty.Nanosecond()) {
+			return
+		}
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	defer l.settleOldest()
@@ -193,6 +236,11 @@ func (l *dirtyList) apply(d index.HeldDelta) {
 			l.count(old.oldest, -1)
 		}
 		delete(l.m, d.File)
+		// decision: the cache slot is left as it is. A stale entry can
+		// only make a later Unchanged delta of this file skip, which is
+		// what apply does while the file is unlisted; a BecameDirty or a
+		// changed oldest falls through and refreshes the slot.
+		// Overturned by a reader that needs the cache to mirror m exactly.
 	case d.Dirty == index.BecameDirty || listed:
 		if l.m == nil {
 			l.m = make(map[core.FileID]dirtyEntry)
@@ -201,7 +249,20 @@ func (l *dirtyList) apply(d index.HeldDelta) {
 			l.count(old.oldest, -1)
 		}
 		l.count(d.OldestDirty, 1)
-		l.m[d.File] = dirtyEntry{tag: d.Tag, oldest: d.OldestDirty}
+		e := dirtyEntry{tag: d.Tag, oldest: d.OldestDirty}
+		l.m[d.File] = e
+		slot := dirtySlot(d.File)
+		if ce := l.fast[slot].Load(); ce != nil && ce.file == d.File {
+			ce.tag.Store(uint64(d.Tag))
+			ce.oldestSec.Store(d.OldestDirty.Unix())
+			ce.oldestNsec.Store(int64(d.OldestDirty.Nanosecond()))
+		} else {
+			ce := &dirtyCacheEntry{file: d.File}
+			ce.tag.Store(uint64(d.Tag))
+			ce.oldestSec.Store(d.OldestDirty.Unix())
+			ce.oldestNsec.Store(int64(d.OldestDirty.Nanosecond()))
+			l.fast[slot].Store(ce)
+		}
 	}
 }
 
