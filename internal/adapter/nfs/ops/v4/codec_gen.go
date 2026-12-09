@@ -2949,13 +2949,13 @@ func (x *stateProtectOps) EncodeWire(v uint32, out *resources.Buf) error {
 }
 
 func (x *stateProtectOps) decodeXDR(d *wire.Decoder, v uint32) {
-	if n0 := d.Count(3, 4); n0 > 0 {
+	if n0 := d.Count(8, 4); n0 > 0 {
 		x.MustEnforce = make([]uint32, n0)
 		for i0 := range x.MustEnforce {
 			x.MustEnforce[i0] = d.Uint32()
 		}
 	}
-	if n0 := d.Count(3, 4); n0 > 0 {
+	if n0 := d.Count(8, 4); n0 > 0 {
 		x.MustAllow = make([]uint32, n0)
 		for i0 := range x.MustAllow {
 			x.MustAllow[i0] = d.Uint32()
@@ -2964,18 +2964,18 @@ func (x *stateProtectOps) decodeXDR(d *wire.Decoder, v uint32) {
 }
 
 func (x *stateProtectOps) encodeXDR(e *wire.Encoder, out *resources.Buf, v uint32) {
-	e.Count(len(x.MustEnforce), 3)
+	e.Count(len(x.MustEnforce), 8)
 	for i0 := range x.MustEnforce {
 		e.Uint32(x.MustEnforce[i0])
 	}
-	e.Count(len(x.MustAllow), 3)
+	e.Count(len(x.MustAllow), 8)
 	for i0 := range x.MustAllow {
 		e.Uint32(x.MustAllow[i0])
 	}
 }
 
 func (*stateProtectOps) MaxWire(v uint32) int {
-	return 32
+	return 72
 }
 
 func (x *stateProtectOps) IsZero() bool {

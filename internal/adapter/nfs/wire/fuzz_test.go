@@ -288,14 +288,14 @@ func (r *handClientRec) opaque(max uint32) []byte {
 	return bytes.Clone(p)
 }
 
-// bitmap reads a count of at most 3 words, then the words.
+// bitmap reads a count of at most wire.OpMapWords words, then the words.
 func (r *handClientRec) bitmap() []uint32 {
 	n := r.word()
 	if r.err != nil {
 		return nil
 	}
 
-	if n > 3 {
+	if n > wire.OpMapWords {
 		r.fail(wire.ErrRecCorrupt)
 		return nil
 	}

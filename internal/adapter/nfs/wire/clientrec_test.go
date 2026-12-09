@@ -131,7 +131,7 @@ var (
 	ip4       = opq([]byte{10, 0, 0, 1})
 	ip6       = opq(bytes.Repeat([]byte{6}, 16))
 	threeWord = word(3, 1, 2, 3)
-	fourWord  = word(4, 1, 2, 3, 4)
+	pastWords = word(append([]uint32{wire.OpMapWords + 1}, make([]uint32, wire.OpMapWords+1)...)...) // one word past the bound
 )
 
 // callback is a present NFSv4.0 callback around a netid and an address.
@@ -242,8 +242,8 @@ var corruptRows = []struct {
 	{"callback flag 2", nfs4Rec(nil, noWords, noWords, word(2), nil)},
 	{"confirm flag 2", nfs4Rec(nil, noWords, noWords, nil, word(2))},
 	{"session reply of 257", nfs4Rec(repeat(257), noWords, noWords, nil, nil)},
-	{"enforce of 4 words", nfs4Rec(nil, fourWord, noWords, nil, nil)},
-	{"allow of 4 words", nfs4Rec(nil, noWords, fourWord, nil, nil)},
+	{"enforce past the bound", nfs4Rec(nil, pastWords, noWords, nil, nil)},
+	{"allow past the bound", nfs4Rec(nil, noWords, pastWords, nil, nil)},
 	{"netid of 17", nfs4Rec(nil, noWords, noWords, callback(string(repeat(17)), "a"), nil)},
 	{"addr of 65", nfs4Rec(nil, noWords, noWords, callback("tcp", string(repeat(65))), nil)},
 	{"mon_name of 1025", nlmRec(opq(repeat(1025)), ip4, ip4)},
@@ -390,8 +390,8 @@ func TestAppendClientRecRefuses(t *testing.T) {
 		{"kind 1", wire.ClientRec{Kind: 1}},
 		{"kind 4", wire.ClientRec{Kind: 4}},
 		{"session reply of 257", nfs4(wire.ClientRecNFS4{SessionReply: repeat(257)})},
-		{"enforce of 4 words", nfs4(wire.ClientRecNFS4{MustEnforce: make([]uint32, 4)})},
-		{"allow of 4 words", nfs4(wire.ClientRecNFS4{MustAllow: make([]uint32, 4)})},
+		{"enforce past the bound", nfs4(wire.ClientRecNFS4{MustEnforce: make([]uint32, wire.OpMapWords+1)})},
+		{"allow past the bound", nfs4(wire.ClientRecNFS4{MustAllow: make([]uint32, wire.OpMapWords+1)})},
 		{"netid of 17", nfs4(wire.ClientRecNFS4{
 			Callback: &wire.CBClient4{NetID: string(repeat(17))},
 		})},
