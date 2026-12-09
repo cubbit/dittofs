@@ -996,7 +996,10 @@ caller consumes it and registers the copy under one registry-lock hold, so
 no sweep can take a just-registered original in between. A caller whose
 append fails after its bytes reached the stream abandons the handoff, which
 tombstones the failed place and every connected copy, drops their pins and
-lets later re-appends through without a handoff. The runtime forget
+lets later re-appends through without a handoff. The durability layer's own
+header-only re-append does the same for a copy whose append fails after its
+write, so a failed re-append target cannot become a pinned handoff either.
+The runtime forget
 mark, the older failed-attempt suppressions, the collection and the ledger
 now commit with the liveness update under one gate; a refused completion
 restores all of them before a re-append can observe the mark. The held-copy
