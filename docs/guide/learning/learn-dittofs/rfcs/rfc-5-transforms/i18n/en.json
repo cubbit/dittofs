@@ -1,0 +1,551 @@
+{
+  "title": "RFC 5 — transforms",
+  "cover": {
+    "kicker": "Learn DittoFS · RFC 5",
+    "title": "[[transform|Transforms]]",
+    "lead": "Before a chunk leaves the node for the bucket, it can be compressed, encrypted, or both. This deck explains what every such step must guarantee, how each stored chunk says which steps it went through, and what encryption does and does not protect.",
+    "built": "Built from RFC 5 at {commit}",
+    "notes": "Source: docs/internals/rfcs/rfc-5-transforms.md, commit {commit}. The RFC specifies behaviour, not the current code. Keys: → next, S speaker notes, ? help. Click any underlined term for its definition."
+  },
+  "intro": {
+    "twoTitle": "RFC 5 in two sentences",
+    "two": "A [[transform]] is one step, such as compression or encryption, that a [[chunk]]'s bytes pass through before they are stored, and each stored chunk records which steps it went through, so how it is read never depends on today's configuration. RFC 5 fixes what every transform must guarantee, the order transforms run in, and which keys exist and what losing each one costs.",
+    "twoNotes": "'Start here · In plain words' and §1 Purpose (what a transform is, how transforms are stacked and configured, where they run, what any transform must guarantee); 'What this RFC promises' (every key there is, and what losing each one costs, is one table, Appendix B.2).",
+    "knownLead": "These terms come from RFC 0's glossary and from the RFCs this one builds on: the carver (RFC 2), which cuts files into chunks, and RFC 4, which defines the block codec that runs the transforms, and the remote block store, which never sees them. Click one to see its definition.",
+    "knownNotes": "Every definition restates RFC 0's glossary row, which is the definition of record. RFC 5 depends on RFC 0, RFC 2 and RFC 4.",
+    "newNotes": "From 'Start here · The words you need' (transform, chain and stage, envelope, material, chain ID, census), §2.5 (the fingerprint, the material provider) and Appendix B.1 and B.2 (data key, master key, export key).",
+    "clashNotes": "Envelope: §2.4 against envelope encryption, the key layering Appendix B.2 names ('Keys are layered, as envelope encryption'), and the cluster's route envelope. Fingerprint: §2.5 against RFC 2 §3.2's rolling fingerprint. Stage: §2.3 against RFC 20's pipeline stages."
+  },
+  "problem": {
+    "title": "A setting change that could destroy data",
+    "c1Title": "If the reader followed the configuration",
+    "c1": "alice-pc, alice's laptop, keeps her Windows profile in a virtual disk file on a DittoFS [[share]]. In February, [[chunk]] X of that disk is compressed, then encrypted, and uploaded: the operator chose to compress beside encryption. In March the operator turns compression off. In April alice-pc reads X, which is no longer local. A reader that followed today's configuration would only decrypt, hand back compressed bytes and fail the hash check, and so would every chunk written before March.",
+    "c2Title": "With a label on every body",
+    "c2": "Each chunk is stored inside its [[block]] as a body: first a short label, its [[envelope]], listing the steps that actually ran, then the chunk's transformed bytes. The reader undoes exactly the listed steps, in reverse: it decrypts, then decompresses, and checks the result against X's hash. A configuration change affects only what is written next.",
+    "answer": "So a [[transform]] can be switched on, switched off or replaced without making stored data unreadable. This deck explains the rules that make that safe, and what encryption adds.",
+    "notes": "'Start here · The problem, in one example', steps 1 to 3: the profiles share, the bucket dfs-data, a chain of zstd then AES-256-GCM; chunk X of profiles/alice/ODFC_alice.vhdx; March: compression off for new writes; April: a reader that followed the configuration would only decrypt, fail the hash check, and every chunk written before March would be unreadable ('a configuration change would have destroyed data'); the reader follows X's own envelope instead. §5.1 (configuration governs the next write)."
+  },
+  "lifeScene": {
+    "title": "Chunk X, from February to April",
+    "notes": "'Start here · The problem, in one example', steps 1 to 3, and its diagram. The chunk ID is a keyed hash of the plain bytes under the namespace's chunk-ID key; 256 KiB compressed to 150 KiB; a 6-byte envelope listing compression then encryption (§2.4: 2 + 2n bytes); a photo chunk would not shrink by 1/16 and is declined (Appendix A). The operator turned compression on beside encryption explicitly, accepting the size leak (§3.2), and turns it off in March because of that leak (Appendix A). §2.6 (the hash check decides). The namespace's data key: Appendix B.1."
+  },
+  "promises": {
+    "items": [
+      "Turning compression on or off, or rotating a data key, never changes which [[chunk]] is which, because a chunk's ID is always a keyed hash of its plain bytes.",
+      "Changing the [[transform-chain|chain]] changes only what is written next. Every stored chunk stays readable as long as its key is held.",
+      "Whether a [[namespace]] encrypts is decided when it is created, and never changes afterwards.",
+      "No byte reaches a reader unless the fully decoded chunk matches its hash.",
+      "If encryption cannot start, the [[remote-block-store|store]] does not open: it never writes plain bytes instead. A missing key is an outage that is retried: a read never answers with zeros in place of data it cannot decode."
+    ],
+    "notes": "'Start here · What this RFC promises', reordered: keyed IDs never change (T17; what a keyed ID hides is left to the encryption slides), the next write only (§5.1), fixed at creation (§3.2, T15), the hash check (§2.6, T6), no plaintext fallback and a missing key is an outage (§2.7, T5, T7). A key lost for good is on the error slide; the key table bullet is the deck's key slide."
+  },
+  "model": {
+    "kicker": "The model"
+  },
+  "parcel": {
+    "title": "A parcel with a sticker on it",
+    "analogyTitle": "Analogy",
+    "analogy": "Picture a parcel that is vacuum-packed, then locked in a box, with a sticker on the outside saying which was done. Whoever opens it reads the sticker, unlocks the box and lets the air back in, in that order, whatever the sender does with later parcels.",
+    "stopsTitle": "Where it stops holding",
+    "stops": "The sticker is not trusted on its own. The [[chunk]]'s hash, taken before any step and checked after all of them are undone, decides whether what came out is right. A sticker that lies can only make the parcel fail that check.",
+    "notes": "The analogy and its limit are the RFC's own: 'Start here · In plain words' ('Think of a parcel that is vacuum-packed, then locked in a box, with a sticker saying so on the outside. The analogy stops at trust: the sticker is not believed on its own. The chunk's hash, taken before any step and checked after all are undone, decides'). §2.6."
+  },
+  "must": {
+    "title": "What every [[transform]] must be",
+    "items": [
+      "Invertible: decoding gives back the original bytes exactly, for every input. A step that loses information is not a transform.",
+      "Self-contained: everything needed to decode is in the body it wrote, apart from [[material]] kept outside it, such as a key.",
+      "Size-bounded: it declares the largest body it can write, so buffers can be sized in advance. Decoding never produces more than the limit the codec gives it, nor allocates more than that limit plus a small margin the transform declares, whatever a body claims.",
+      "Deterministic: the same input, settings and material always give the same body, so a retried upload sends the same bytes.",
+      "Honest about length: it says exactly how long a body will be, so an upload can state its size before the first byte, or admits that it cannot know without encoding. Then the upload takes a [[measuring-pass|measuring pass]] first."
+    ],
+    "decline": "A transform may decline a [[chunk]] it cannot help, as compression declines one that would not shrink. The chunk then passes on unchanged, and its envelope leaves that transform out. The one exception is encryption in a [[namespace]] that encrypts: every body there must be encrypted, so an encrypt step that declined would fail the upload.",
+    "notes": "§2.1 A transform acts on one chunk: invertible, self-contained, size-bounded (MaxEncodedLen; Decode never produces more than max nor allocates more than max plus a declared slack), stateless per call (left out here), deterministic (what correctness needs is narrower: the measuring pass, the put and any retry within one put attempt produce the same bytes, RFC 4 §4.3), honest about length (LengthOf; compression cannot know it, so a chain with compression takes a measuring pass, Appendix A). A transform MAY decline; at the encrypt stage of an encrypting namespace a decline fails the put (§3.2, ErrEncryptDeclined)."
+  },
+  "order": {
+    "title": "Three [[stage|stages]], always in one order",
+    "table": [
+      [
+        "Stage",
+        "Transform",
+        "Why there"
+      ],
+      [
+        "1. compress",
+        "compression, with zstd or LZ4",
+        "it needs the repetition in the plain bytes to save anything"
+      ],
+      [
+        "2. encrypt",
+        "encryption, with AES-256-GCM",
+        "it covers everything that ran before it"
+      ],
+      [
+        "3. redundancy",
+        "parity that repairs damaged bytes: an example in the RFC, and none ships",
+        "it protects the bytes actually stored, so it must see them last"
+      ]
+    ],
+    "footer": "A [[transform-chain|chain]] holds at most one transform per stage, run in stage order and undone in reverse. A configuration out of order, with two transforms in one stage or one transform twice, is refused when the chain is built, never silently reordered. Compressing after encrypting would save nothing, and parity before encryption could not repair a flipped bit of the ciphertext.",
+    "notes": "§2.3 The chain order is fixed: its table and the paragraphs after it ('Every other order is at best ineffective'). Shipped transforms: Appendix A (zstd 0x0001, LZ4 0x0002) and Appendix B (AES-256-GCM 0x0010). Parity is Appendix C's example, which does not ship."
+  },
+  "where": {
+    "title": "Where the chain runs",
+    "items": [
+      "The [[transform-chain|chain]] runs inside the [[block-codec|block codec]], one [[chunk]] at a time, as a [[block]] is encoded for upload.",
+      "The chunk's hash is taken over its plain bytes before the chain runs, so its identity never depends on a transform's settings, keys or library version.",
+      "On every read, the hash is checked again after the whole chain is undone.",
+      "Every reader and writer of block bytes goes through the codec: the [[engine]], and [[gc|GC]] when it copies live chunks into a new block and re-encodes them under the current chain.",
+      "Each body can be undone on its own, so a ranged read of one chunk works, and one damaged body loses one chunk."
+    ],
+    "rule": "The [[syncer]] and the [[remote-block-store|remote block store]] never see a transform. Apart from where each chunk sits inside its block, nothing above the codec behaves differently with a chain on or off.",
+    "notes": "§2.2 Where it runs (hash before the chain, check after; every consumer of block bytes goes through the codec: the engine's reads and writes, and GC's relocation, which re-encodes under the current chain, §5.2, RFC 9 §4.2), §2.1 (per-chunk scope keeps ranged reads working; one corrupt body loses one chunk). RFC 4 §3.3."
+  },
+  "misfits": {
+    "title": "What a transform cannot be",
+    "items": [
+      "A step that loses information, such as lossy image compression. Decoding must give back every byte.",
+      "A step that needs another chunk, such as storing a chunk as its difference from a neighbour. Each chunk is transformed alone.",
+      "A step that splits a chunk into pieces stored in different places, such as erasure coding across sites. That would be the job of a store that spreads pieces over several backends, not of a transform.",
+      "Encryption meant to be computed on, such as homomorphic encryption. Here nobody computes on content without the key, since the bucket only keeps bytes. Such schemes are also random rather than deterministic, and their output is many times larger than their input."
+    ],
+    "notes": "§2.1, 'What does not fit, by design' (a transform that loses information; one that needs another chunk, delta encoding against a neighbour; erasure coding across failure domains, which belongs to the store layer) and the homomorphic encryption paragraph (no party without the key computes on ciphertext here; randomised by construction and expanding data by orders of magnitude, against determinism and a bounded MaxEncodedLen)."
+  },
+  "quizMarch": {
+    "question": "Compression was turned off in March. In April, how is a chunk read that was compressed and encrypted in February?",
+    "options": [
+      "It fails, because the store no longer runs a decompressor for new data.",
+      "It is decrypted and then decompressed, because its envelope lists both steps.",
+      "GC must first rewrite it without compression before anyone can read it."
+    ],
+    "why": [
+      "Every transform built into the binary stays available for decoding, whatever the configuration says. Turning compression off stops it only for new writes.",
+      "The reader undoes exactly the steps the body's [[envelope]] lists, in reverse, then checks the chunk's hash. The configuration describes only the next write.",
+      "Old bodies stay readable as they are. [[gc|GC]] re-encodes a chunk under the current chain only when it copies the chunk into a new block, and no read waits for that."
+    ],
+    "notes": "'Start here · The problem, in one example', step 3; §2.5 (every compiled transform is registered at start; Decode looks transforms up by the envelope's IDs, not the configured chain); §5.1; §5.2 (relocation re-encodes)."
+  },
+  "label": {
+    "kicker": "What each body carries"
+  },
+  "envelope": {
+    "title": "The [[envelope]], byte by byte",
+    "table": [
+      [
+        "Field",
+        "Size",
+        "What it says"
+      ],
+      [
+        "Envelope version",
+        "1 byte",
+        "which envelope layout follows, so a reader can refuse one it does not know"
+      ],
+      [
+        "Count",
+        "1 byte",
+        "how many transforms were applied to this body"
+      ],
+      [
+        "Transform IDs",
+        "2 bytes each",
+        "which transforms were applied, in the order they ran"
+      ],
+      [
+        "Transformed bytes",
+        "the rest",
+        "what the last transform applied wrote"
+      ]
+    ],
+    "footer": "An envelope costs 2 + 2n bytes for n transforms: 6 bytes for compression and encryption. It carries its own version because a ranged read of one body never sees the [[block-header|block header]]. A transform may still write a small header of its own inside the body, with its format version and the IDs of the keys it used.",
+    "notes": "§2.4 Every body records what was applied: the layout line, the cost (2 + 2n bytes), the version byte and why it is there (a ranged read never sees the block header), a transform's own header. Version 1 is the layout shown."
+  },
+  "envelopeRules": {
+    "title": "What the envelope settles, and what it refuses",
+    "items": [
+      "A declined step is recorded by its absence from the list. So compression never writes an 'uncompressed' flag inside the body, and a plain chunk can never be mistaken for compressed output.",
+      "The reader undoes exactly the listed transforms, whatever the [[transform-chain|chain]] is configured to do now.",
+      "Before decoding anything, the reader refuses an [[envelope]] with an unknown version, an unknown transform, the same transform twice, two of one [[stage]], or stages out of order. Otherwise someone who can write the bucket could wrap a body in hundreds of layers, each costing a full decode on every read.",
+      "The envelope sits outside every transform, so not even a repair step could fix it. A damaged envelope fails its chunk loudly."
+    ],
+    "notes": "§2.4: a declined transform is absent; the list, not each transform, says whether it ran; a reader undoes exactly the listed transforms; a reader MUST reject with ErrMalformed, before decoding anything, an unknown version, an unregistered ID, the same ID twice, two IDs of one stage, or IDs out of stage order (the hundreds-of-layers case); the envelope is outside every transform, so a redundancy transform cannot repair it, and giving it its own protection is deferred until one ships."
+  },
+  "material": {
+    "title": "Reading needs keys, not configuration",
+    "items": [
+      "Every transform built into the binary is registered by its ID at start, and a read looks transforms up by the IDs in the envelope, never in the configured chain.",
+      "What a transform needs from outside the body is its [[material]], in this release always a key. A [[material-provider|material provider]] holds it by [[namespace]], by kind, such as data key or chunk-ID key, and by ID.",
+      "A store configuration is the record that sets a bucket's chain and where its keys come from. Two namespaces on one store configuration never share a data key or a chunk-ID key, and every request for a key names its namespace, so a lookup cannot return another namespace's key.",
+      "Each key is stored with a [[fingerprint]] of its content. The provider refuses to serve a key whose content no longer matches it, such as a key file replaced under the same ID.",
+      "Removing a transform from the chain stops it for new writes but keeps its keys, so what it wrote stays readable."
+    ],
+    "notes": "§2.5 Reading needs no configuration, only material: the registry; material configured on the store configuration apart from the chain, belonging to one namespace (T14); the fingerprint is HMAC-SHA256(material, 'dittofs key check v1'), and the provider MUST refuse a mismatch, reported as ErrMaterialUnavailable with a health condition; removing a transform keeps its material; removing material is a separate act (§5.3). Every material in this release is a key ('The words you need')."
+  },
+  "census": {
+    "title": "The [[census]]: which keys a block used",
+    "whatTitle": "Written with the block",
+    "what": "As a [[block]] is encoded, the codec collects, for every body, which transforms ran, their format versions and which keys they used. The block's metadata record keeps that list, its census. A block is never re-encoded in place, so its census never changes.",
+    "readTitle": "Checked on every read",
+    "read": "A read may ask the provider only for keys its block's census lists. A body naming any other key is refused as malformed, and the provider is never asked. Otherwise someone who can write the bucket could plant a key ID and make every read of that body look like an outage.",
+    "require": "An operator can also list transforms that every body must carry, under `require`. A body without one of them is then refused. Turn it on only once the census shows that no stored body lacks it.",
+    "notes": "§5.3 (the census is written with the block: the codec collects the Encoded descriptors, the engine's Store returns them with the put, the block's commit records them in the block record, RFC 6 §2.3; a block's census never changes). §2.5 'A read asks only for material its block recorded' (ErrMalformed without a provider call; the planted-ID case), T12. require: §2.5 and §3.2 (every name in require must be one of the chain's transforms)."
+  },
+  "hash": {
+    "title": "The hash has the last word",
+    "items": [
+      "After the [[transform-chain|chain]] is undone, the [[block-codec|codec]] compares the result with the [[chunk-id|chunk ID]] kept in block metadata. That check decides, and no transform's own check stands in for it.",
+      "An encryption tag, the code that proves a sealed body was not altered, proves only that the body was sealed for that chunk, not that decompression then rebuilt it correctly. And a redundancy step can repair a body into the wrong bytes.",
+      "Someone who can write the bucket can strip a step from an [[envelope]] or swap a body. The result must still match what local metadata expects, and producing that needs the plain bytes already.",
+      "A transform's own errors never cross the codec. Callers see only the codec's errors, so nothing above it can tell which transforms are configured."
+    ],
+    "notes": "§2.6 The plaintext hash is the final check ('plaintext hash' means the chunk ID throughout the RFC, 'The words you need'); §2.7 (a transform's own error types MUST NOT cross the codec); T6, T8."
+  },
+  "chainId": {
+    "title": "A [[chain-id|chain ID]] in every block name",
+    "table": [
+      [
+        "The chain ID covers",
+        "Why"
+      ],
+      [
+        "each transform's ID and the format version it writes",
+        "a new format writes different bytes"
+      ],
+      [
+        "each setting that changes a body's bytes or length, such as a compression level",
+        "a setting that changes only speed, such as a thread count, is left out"
+      ],
+      [
+        "the ID and fingerprint of each key a transform uses for this namespace, such as its data key",
+        "rotating a data key changes it, so one chain configuration gives each namespace its own chain ID"
+      ]
+    ],
+    "footer": "A [[block-name|block name]] includes the chain ID, fixed once when the name is minted, so a configuration change or a key rotation while a block is being uploaded affects only the next block. One name is then always one layout: where each chunk sits inside the block, as its metadata record says, stays right for the block's whole life. A reader never needs the chain ID to decode: the envelope says how.",
+    "notes": "§2.8 The chain ID: what it covers (transform ID and format version; length-affecting settings, a compression level counts and a thread count does not; the (ID, fingerprint) of the current material, so it is per namespace); 32 bytes, BLAKE3 derive-key under 'dittofs transform chain id v1'; a block takes it from its pin, read once when its name is minted; it stays in the name so one name is one layout even if the configuration changes between the measuring pass and the put; it is not needed to decode. RFC 2 §4.2 (the block name). T10."
+  },
+  "quizCensus": {
+    "question": "Someone who can write the bucket edits a body so that it names a key its block's census does not list. What does the read do?",
+    "options": [
+      "It refuses the body as malformed, without asking the material provider.",
+      "It asks the provider, which does not know the key, so the read is retried.",
+      "It decodes the body with the namespace's current key instead."
+    ],
+    "why": [
+      "The codec checks every key a body names against its block's [[census]] first. A key outside it means the body is not what was written, so the read reports a corrupt chunk.",
+      "Asking would let a planted key ID turn a damaged body into what looks like an outage, retried for ever. The [[census]] check runs before the provider is ever asked.",
+      "A body is decoded only with the keys it names, and only if the [[census]] lists them. Any other key would fail the seal or the hash check anyway."
+    ],
+    "notes": "§2.5 (a read asks only for material its block recorded: ErrMalformed without a provider call), §2.7 (ErrMalformed is reported as ErrCorrupt; a planted ID must not turn a corrupt body into a remote that looks unavailable for ever), T12, 'Start here · Scenarios', tampering, step 3."
+  },
+  "crypto": {
+    "kicker": "Encryption and keys"
+  },
+  "seal": {
+    "title": "How one [[chunk]] is sealed",
+    "steps": [
+      "Each encrypting [[namespace]] has one current [[data-key|data key]], stored only wrapped under a [[master-key|master key]].",
+      "From the data key and the chunk's ID, a key for this chunk alone is derived. Nobody without the data key can compute it.",
+      "The nonce, a value AES-256-GCM needs to be different every time a key seals different bytes, is derived from the exact bytes being sealed.",
+      "The chunk is sealed with AES-256-GCM. The seal also covers the transform's ID and version, the data key's ID and the chunk ID, so changing any byte of the body, or passing it off as another chunk, fails decryption.",
+      "The body stores the data key's ID, and the same input under the same key always gives the same body."
+    ],
+    "why": "Why the nonce comes from the bytes: the same chunk can reach encryption as different inputs, after a new compression level or after GC copies it into a new block. Two different inputs sealed under one key and one nonce would reveal what they have in common and let someone forge bodies.",
+    "notes": "Appendix B.1 How a chunk is encrypted: salt key, salt (HMAC-SHA256 of the plaintext hash), chunk key and nonce key by HKDF-SHA256 under versioned labels; nonce = the first 12 bytes of keyed BLAKE3 over AAD ‖ input; AAD = transform ID ‖ version ‖ data key ID ‖ plaintext hash. 'In plain terms': one chunk hash does not mean one input (a new compression level, a chunk declined once and compressed later, a library upgrade, a relocation); a repeat leaks the XOR of the two inputs and GCM's authentication key; deterministic; everything authenticated; bodies store the data key's ID and the salt is derived again on decode."
+  },
+  "keys": {
+    "title": "Every key, and what losing it costs",
+    "table": [
+      [
+        "Key",
+        "Held as",
+        "Rotates",
+        "Lost for good means"
+      ],
+      [
+        "[[master-key|master key]]",
+        "in a key service, or in a key file",
+        "yes: every key under it is wrapped again",
+        "every key it wraps is lost, and the data with them"
+      ],
+      [
+        "[[data-key|data key]]",
+        "wrapped under a master key",
+        "yes: GC moves old chunks to the new key",
+        "every chunk it sealed is [[lost|Lost]]"
+      ],
+      [
+        "[[chunk-id-key|chunk-ID key]]",
+        "wrapped if the namespace encrypts, else in the clear beside the blocks",
+        "never: a new one would rename every chunk",
+        "if the namespace encrypts, every chunk only the bucket holds is Lost, since none can be checked against its ID"
+      ],
+      [
+        "[[chunking-key|chunking key]]",
+        "wrapped under a master key",
+        "never: a new one would re-cut every file",
+        "new content can no longer be cut as the old was, so the namespace must move to a new namespace"
+      ],
+      [
+        "[[export-key|export key]]",
+        "wrapped under a master key",
+        "yes, for the next backup",
+        "its backups are unreadable; the data is untouched"
+      ]
+    ],
+    "footer": "A backup is a copy of a namespace kept at another location: it carries the namespace's keys, wrapped, and one that copies blocks keeps their census too. Every namespace gets a chunk-ID key and an export key when it is created; only an encrypting one has a data key and a chunking key. RFC 5 keeps the one table of keys, which other RFCs cite; this slide leaves out the salvage key, which seals one rescue copy of journal data.",
+    "notes": "Appendix B.2 Keys, its table, abridged: the salvage key (one per salvage export of a stranded journal tag) is left out; the 'an export carries it' column is left out, and 'must live off the host' is the next slide. 'Every namespace has a chunk-ID key and an export key from its creation; an encrypting one also gets its first data key and chunking key then.' A lost chunking key: the namespace is re-homed (RFC 27 §2.7). B.4."
+  },
+  "offhost": {
+    "title": "The master key lives off the host",
+    "items": [
+      "A master key on the disk it protects protects nothing against losing that disk. So wherever a namespace of a store configuration encrypts or takes backups, that configuration's [[master-key|master key]] must live off the host.",
+      "It lives either in a key service, which never releases it, or in a key file with a copy off the host. A key service unwraps each namespace key once, when the namespace opens.",
+      "For a key file, the operator stores a copy off the host and hands it back once, and the provider checks that the copy matches. Until then, creating an encrypting namespace, or a backup policy, is refused.",
+      "The host's own storage key, which seals the node's stored credentials, is refused as a master key, since a backup wrapped under it would restore only on the host that made it."
+    ],
+    "loss": "Losing a key loses the data, by design: a way to recover without the key would be a second key. No backup survives losing the master key that wraps its [[export-key|export key]].",
+    "notes": "Appendix B.2 'Where the master key lives' (a key service, or a key file whose off-host escrow was verified as a required setup step; ErrNotEscrowed), 'No storage-key fallback' (the storage wrapping key of RFC 13 §7 MUST NOT wrap a namespace key), §9 item 2 (a key-service provider unwraps each namespace key through the service once when the namespace opens, and keeps only the unwrapped namespace keys in memory). B.4 ('There is no recovery path, by design: a recovery path is a second key'; no backup survives losing the master key that wraps its export key)."
+  },
+  "fixed": {
+    "title": "Two choices with a cost",
+    "encTitle": "Encryption is decided at creation",
+    "enc": "A [[namespace]] records, when it is created, whether its store configuration's chain encrypts, and that never changes. Adding or removing encryption in that chain is refused while any of its namespaces holds content, but replacing one cipher with another is allowed. In an encrypting namespace a body without encryption is refused, so no plain body can be planted or survive there.",
+    "compTitle": "Compression beside encryption leaks sizes",
+    "comp": "Encryption does not hide sizes. Someone who can place their own text beside a secret in one [[chunk]], such as a mail delivered into a profile disk, can watch the stored size and recover the secret one guess at a time. So an encrypting chain compresses only where the operator accepts that leak explicitly, and by default compresses nothing.",
+    "notes": "§3.2 Configuration: whether a namespace encrypts is fixed at its creation (RFC 13 §5.1); a change adding or removing the encrypt stage MUST be refused while any namespace of the configuration holds content, replacing the encryption transform by another of the same stage is allowed; the encrypt stage is implicitly in require; Pin refuses a chain with no encrypt stage (ErrNoEncryptStage); a namespace that must start or stop encrypting is re-homed (RFC 27 §2.7). 'Compression and encryption together are an explicit choice' (with_encryption: accept) and its decision (off by default rather than padded). Appendix A, Leaks (placing data needs no write access to the share)."
+  },
+  "rotations": {
+    "title": "Three rotations, three costs",
+    "masterTitle": "Master key: wrap again",
+    "master": "A new [[master-key|master key]] becomes current, and every namespace key is wrapped again under it. No stored body changes and no block moves. The old one is destroyed only once no key record, no retained backup and no namespace being moved still names it. This is the rotation a compliance schedule usually asks for.",
+    "dataTitle": "Data key: encrypt again",
+    "data": "A new [[data-key|data key]] has a new ID, so the [[chain-id|chain ID]] changes and new chunks use it. Old chunks stay readable while the old key is held. To stop holding it, [[gc|GC]] copies every block whose [[census]] names it. This is the rotation for a key thought exposed.",
+    "exportTitle": "Export key: the next backup",
+    "export": "A new [[export-key|export key]] seals every backup written from then on. The old one is kept, and carried inside later backups, so the newest backup alone can open the older ones.",
+    "notes": "Appendix B.3 Rotation: a master key re-wraps (destroyed only once no key record, no retained export and no move pins it); a data key re-encrypts through relocation by census (§5.3); an export key re-keys the next export (the old one becomes retiring, still held, and is carried wrapped in every later export). The re-seal of retained backups' state objects is left out of this deck."
+  },
+  "learns": {
+    "title": "What someone reading the bucket still learns",
+    "table": [
+      [
+        "Who",
+        "What encryption still protects"
+      ],
+      [
+        "can read the bucket, through a leaked credential for example, and cannot cause a write into the namespace",
+        "the content of every chunk they cannot already guess. Nor can they tell whether the namespace holds a file they have, unless they already know some of the content the namespace stores"
+      ],
+      [
+        "can read the bucket and also cause a write, such as a sender whose mail lands in a profile disk",
+        "the content of chunks they cannot guess, but not whether the namespace holds a candidate: the same content in one namespace always gives the same chunk ID and body, so they write it and compare"
+      ],
+      [
+        "can also write the bucket",
+        "no change goes unnoticed, since any change fails the seal or the hash; deleting is still loss"
+      ],
+      [
+        "runs on the host",
+        "nothing: the host holds the keys"
+      ]
+    ],
+    "footer": "Every reader still sees the size of each block and each chunk, which content repeats, and when things are written and read. With encryption off, a bucket reader sees everything.",
+    "notes": "Appendix B.5 What a bucket reader still learns: its table; chunk IDs are keyed, and the header lists them and every range in the clear; chunk lengths are visible, and the RFC claims nothing about lengths; what a reader can still see: sizes, repetition, timing, and with encryption off everything. B.2 'What a keyed ID claims, and to whom'. The known-content limit: keyed boundaries can be mapped from known content (RFC 2 §6)."
+  },
+  "errors": {
+    "title": "Five ways a decode can fail",
+    "table": [
+      [
+        "Failure",
+        "What it means",
+        "What the reader sees"
+      ],
+      [
+        "`ErrMalformed`",
+        "the body is not what the transform wrote, fails its own check, or names a key outside the census",
+        "a corrupt chunk"
+      ],
+      [
+        "`ErrTooLarge`",
+        "the output would exceed its limit",
+        "a corrupt chunk"
+      ],
+      [
+        "`ErrMaterialUnavailable`",
+        "a key the store holds cannot be reached now",
+        "the remote tier is reported unavailable: the read is retried and never returns zeros"
+      ],
+      [
+        "`ErrUnknownMaterial`",
+        "the census lists a key this installation was never given",
+        "the same, and the store's health names the missing key"
+      ],
+      [
+        "`ErrMaterialDestroyed`",
+        "a key the store once held is gone for good",
+        "the chunk is [[lost|Lost]] if only the bucket holds it: not retried, and not called corrupt. A copy the journal still holds is kept and uploaded again under the current key"
+      ]
+    ],
+    "footer": "The distinctions matter. A key retired on purpose must not raise a corruption alert for every chunk it covered, and a restored installation that has not loaded its keys yet must not condemn its own data as corrupt.",
+    "notes": "§2.7 Failures: the five Decode errors and how the codec reports them; ErrMaterialUnavailable and ErrMaterialDestroyed are the two errors the syncer adds to the remote store's set (RFC 3 §1.3); 'Folding a destroyed key into ErrCorrupt would raise a corruption alert for every chunk under a key the operator retired on purpose'; an unknown ID that passed the census check means a misconfigured provider, and 'a restored installation that had not yet loaded its keys would condemn its own data'. B.4's health conditions: material_unavailable, material_unknown, material_destroyed."
+  },
+  "start": {
+    "title": "The key service is down when N1 starts",
+    "steps": [
+      "N1, a DittoFS server, opens the store that holds the `profiles` [[share]]'s blocks, and the [[engine]] builds its [[transform-chain|chain]] from the store's configuration.",
+      "The encryption transform cannot get its key, so the chain cannot be built.",
+      "The store does not open. It does not fall back to writing without encryption."
+    ],
+    "outcome": "A key that fails to load never makes N1 write plain bytes to the bucket. Writing plain bytes because encryption failed to load is exactly the failure this rule exists for.",
+    "notes": "'Start here · Scenarios', the key service is down when N1 starts; §3.2 (the engine builds the chain when it opens a namespace's store, RFC 8 §2.4); §2.7 (a chain that cannot be built: the store MUST NOT open and MUST NOT fall back to writing without it); T5; B.4."
+  },
+  "replaced": {
+    "title": "A key file is replaced under the same ID",
+    "steps": [
+      "N1 is already running. Someone replaces a key file on it with other bytes, keeping the key's ID.",
+      "The file's content no longer matches the [[fingerprint]] recorded with that ID.",
+      "The provider refuses to serve it, and the store's health reports the key as unavailable. The store, already open, stays open.",
+      "A read of a chunk sealed under that key fails as the remote tier being unavailable. It is retried, and never returns zeros.",
+      "Putting the right key file back ends the outage."
+    ],
+    "outcome": "The wrong key never decodes a body, so no chunk is wrongly marked as corrupt.",
+    "notes": "'Start here · Scenarios', someone replaces a key file on N1 under the same ID: §2.5 (the provider MUST refuse; ErrMaterialUnavailable with a health condition), §2.7, B.4."
+  },
+  "tamperScene": {
+    "title": "Someone tampers with a body in the bucket",
+    "notes": "'Start here · Scenarios', someone with write access to the bucket tampers with a body of alice's, steps 1 to 4, and its outcome ('each case ends as a corrupt-chunk error, never as wrong bytes'). §3.2 (the encrypt stage is implicitly required in an encrypting namespace), §2.4 (refused before decoding), §2.5 (the census check runs without a provider call), §2.6, §2.7 (ErrMalformed is reported by the codec as ErrCorrupt)."
+  },
+  "leak": {
+    "title": "The operator suspects a data key has leaked",
+    "steps": [
+      "A new [[data-key|data key]] becomes current for the namespace. It has a new ID, so the [[chain-id|chain ID]] changes and new chunks use it.",
+      "Old bodies name the old key, and stay readable while the provider holds it.",
+      "[[gc|GC]] copies every block whose [[census]] names the old key into a new block, even a block whose chunks are all live, and each chunk is encrypted again under the new key.",
+      "Removal waits until no block being uploaded still uses the old key, no block's census names it, and no backup's census names it either.",
+      "Removal then erases the key everywhere the installation keeps it, and the provider reports it destroyed."
+    ],
+    "outcome": "No stored body needs the old key any more. Wrapped copies of it remain inside older backups, readable to whoever holds the master key that wraps them.",
+    "notes": "'Start here · Scenarios', the operator suspects the profiles data key has leaked, steps 1 to 5 and outcome. B.3 (data key rotation), §2.8, §5.3 (retirement is ordinary relocation, even of a fully live block; removal waits for open pins, then an empty census, and for no copying backup's folder census to name it; removed material is erased from every place the installation keeps it; removal is not crypto-shredding)."
+  },
+  "quizDestroyed": {
+    "question": "A data key is lost for good before GC has moved every chunk it sealed. One such chunk is still in the journal; another exists only in the bucket. What happens?",
+    "options": [
+      "Both chunks are reported as corrupt, and a corruption alert is raised.",
+      "Both chunks are Lost, since their bodies in the bucket cannot be decoded.",
+      "The bucket-only chunk is Lost; the journal's copy is kept and uploaded again."
+    ],
+    "why": [
+      "A destroyed key is reported as itself, never as corruption: the bodies may be intact, and the operator retired the key on purpose.",
+      "The chunk the [[journal]] still holds is not lost. Its local copy is now its only readable one, so it is kept and offered for upload again.",
+      "Only a chunk with no local copy is [[lost|Lost]]. The [[engine]] keeps the journal's copy from eviction until a new block holding it, under the current key, has been uploaded and recorded."
+    ],
+    "notes": "B.4 ('A chunk still held locally is not lost with its key': the engine MUST treat it as dirty, not evictable and offered again under current material, until a new block holding it commits, RFC 8 §10.4); §2.7 (ErrMaterialDestroyed is itself, never ErrCorrupt, and not counted as a verification failure); T20."
+  },
+  "numbers": {
+    "n1": "6 bytes",
+    "w1": "the [[envelope]] of a body that was compressed and encrypted: 2, plus 2 per transform",
+    "n2": "1/16",
+    "w2": "the least compression must save, or it declines the [[chunk]]",
+    "n3": "285 bytes",
+    "w3": "the most encryption adds to a chunk: a version byte, a key ID of up to 255 bytes with its length byte, a 12-byte nonce and a 16-byte tag",
+    "n4": "3 stages",
+    "w4": "compress, encrypt, redundancy, with at most one [[transform]] in each",
+    "n5": "32 bytes",
+    "w5": "every key, and the [[chain-id|chain ID]] inside every block name",
+    "n6": "2³²",
+    "w6": "keys at most that one key-file [[master-key|master key]] may wrap, since AES-GCM's random nonces stay safely unique only that often; then it must be rotated",
+    "notes": "§2.4 (2 + 2n bytes), Appendix A (1/16, a fixed threshold), Appendix B.1 'Its header' (n + 30 plus the key ID's length under the pinned key; MaxEncodedLen(n) = n + 285 under any material: 1 + 1 + 255 + 12 + 16), §2.3, §2.8 and B.1's lengths table (keys of 32 bytes; a 32-byte chain ID), B.1 'A master key makes at most 2³² wraps' (NIST SP 800-38D §8.3; enforced by the key-file provider)."
+  },
+  "whom": {
+    "devTitle": "Developers",
+    "dev": "Code that reads or writes blocks sees only the codec's errors, never a transform's. A read sizes its buffers for any transform that could have written a body, not only for today's chain, so removing a transform never makes its bodies unreadable.",
+    "ops": "A chain belongs to a store configuration, which every namespace and [[share]] created on it inherits. Whether a namespace encrypts is fixed when it is created, from that chain. Compression beside encryption needs an explicit yes. Where a namespace encrypts or takes backups, the master key lives off the host, and a store whose chain cannot start does not open.",
+    "authorTitle": "Transform authors",
+    "author": "A new transform is compiled in, never loaded at run time. It takes an ID from the custom range, 0x8000 to 0xFFFF, declares its stage and honest bounds, passes the shared conformance suite, and ships fixtures that every later build must decode and reproduce exactly.",
+    "notes": "§3.1 (read-side bounds use MaxDecodeLen over every registered transform: 'Removing parity from a chain must not make the parity bodies still stored unreadable'), T8; §3.2 (the store configuration, inherited by namespaces and shares; with_encryption: accept), Appendix B.2 (off the host), §2.7 (T5); §4 Writing a custom transform (ID ranges, stage, bounds, LengthKey, versioned labels, format version, bounded Decode, errors, the conformance suite of §8.1 and fixtures; compiled in, not loaded at run time)."
+  },
+  "rules": {
+    "items": [
+      "A transform never changes a [[chunk]]'s hash, and never sees more than one chunk. A chain change reaches only the names of blocks minted afterwards, through the chain ID.",
+      "Every body lists the transforms applied to it. Reading needs the registered transforms and the keys, never the configured chain.",
+      "A store whose [[transform-chain|chain]] cannot be built does not open, and never writes without its chain.",
+      "The hash is checked after the whole chain is undone, before any byte is returned.",
+      "A key failure is never zeros: a missing key is an outage, and a destroyed key makes a chunk Lost. Of all key failures, only a key outside the [[census]] counts as a malformed body."
+    ],
+    "notes": "§7 Invariants: T1, T3, T5, T6, T7 (with T12)."
+  },
+  "nongoals": {
+    "title": "What RFC 5 does not decide",
+    "items": [
+      "How a [[block]] is laid out, or where a body sits inside it: that is the remote block store's RFC.",
+      "How a chunk's hash or a block's name is computed: that belongs to the RFC of the [[carver]]. A transform never changes a chunk's hash.",
+      "When a chunk is encoded, or whether a block is copied into a new one: that is decided by the [[engine]] and by [[gc|GC]].",
+      "Protecting data in the [[journal]], in metadata, or on the wire to the bucket: those are disk, database and transport concerns."
+    ],
+    "footer": "This deck also leaves out how backups are sealed under the export key, and the exact bytes of each key derivation. The RFC fixes both exactly, with a test vector for each.",
+    "notes": "§1.1 Non-goals (RFC 4 §3; RFC 2 §4; RFC 8 and RFC 9; the journal, metadata and the wire). Export cryptography, state and progress objects, the keys object and the drain rule (B.1, B.2, B.3, §5.3) are left out of this deck; golden vectors: §8.1, §8.2."
+  },
+  "openQuestions": {
+    "questions": [
+      "Should there be a padding transform, which pads bodies to fixed sizes to hide compressed sizes, at a cost in space? Compression is off by default where a namespace encrypts, so none is specified until a deployment needs compression and encryption together against writers it does not trust."
+    ],
+    "settled": "Two questions are already closed. In a namespace that encrypts, someone who only reads the bucket cannot match chunk IDs against files they hold, because every chunk ID is keyed under the namespace's chunk-ID key, which is stored wrapped. And a key service that never releases its master key works: the provider asks it to unwrap each namespace key once, when the namespace opens.",
+    "notes": "§9 Open questions: item 3 open (padding); items 1 and 2 closed (Appendix B.5; Appendix B.2)."
+  },
+  "scenes": {
+    "cast": {
+      "chunk": "chunk X",
+      "plain": "256 KiB, plain",
+      "compress": "compress",
+      "encrypt": "encrypt",
+      "body": "envelope + body",
+      "chunkId": "chunk ID",
+      "localMeta": "in local metadata",
+      "alice": "alice-pc",
+      "april": "reads X in April",
+      "writer": "bucket writer",
+      "canWrite": "holds a write credential",
+      "codec": "block codec",
+      "readsEnvelope": "reads the envelope",
+      "engine": "engine",
+      "wantsChunk": "wants one chunk",
+      "blockMeta": "block metadata",
+      "censusIds": "census, chunk IDs",
+      "provider": "material provider",
+      "holdsKeys": "holds the keys"
+    },
+    "life": {
+      "hashedFirst": "hashed before any step",
+      "envelope": "envelope: compress, encrypt",
+      "off": "off for new writes",
+      "untouched": "X unchanged",
+      "followed": "steps from X's envelope",
+      "idLabel": "chunk ID",
+      "matches": "hash matches",
+      "steps": [
+        "February: alice-pc writes part of her mailbox into her profile disk. One 256 KiB [[chunk]] of it, X, is hashed first, over its plain bytes and under the namespace's [[chunk-id-key|chunk-ID key]]. That keyed hash is X's [[chunk-id|chunk ID]], and it never changes.",
+        "Compression shrinks X from 256 KiB to 150 KiB. A chunk of an already-compressed photo would not shrink by even a sixteenth, so compression would decline it and pass it on unchanged.",
+        "Encryption seals the 150 KiB under the namespace's [[data-key|data key]]. The stored body begins with a 6-byte [[envelope]] listing what was applied: compression, then encryption.",
+        "March: the operator turns compression off for this store, because with encryption on, the size of a compressed chunk can reveal what it holds. The change governs new writes only, and X's body in the bucket stays exactly as it was.",
+        "April: alice-pc asks for X, which is no longer local. The reader follows X's own envelope, not today's configuration: it decrypts, then decompresses, even though compression is now off.",
+        "The result is compared with X's chunk ID, which local metadata holds. That check, not any step's own, decides whether the bytes are right, and only then do they reach alice."
+      ]
+    },
+    "tamper": {
+      "noEncrypt": "encryption removed",
+      "required": "encryption required: malformed",
+      "twoCompress": "two compressors",
+      "beforeDecode": "refused before decoding",
+      "plantedKey": "unlisted key",
+      "notListed": "key not in the census",
+      "neverAsked": "never asked",
+      "mustMatch": "must match the chunk ID",
+      "steps": [
+        "Someone who holds a credential that can write the bucket edits a body of alice's. First they remove encryption from its [[envelope]], so the body would read as plain bytes.",
+        "The [[namespace]] encrypts, so every body in it must carry encryption. The [[block-codec|codec]] refuses the body as malformed, and the [[engine]] sees a corrupt chunk.",
+        "Next they list two compressors in the envelope, or put the [[stage|stages]] out of order. The codec refuses the envelope before it decodes a single byte.",
+        "Then they name a key that the block's [[census]] does not list. The codec checks the census in block metadata, finds no such key, and refuses the body without asking the [[material-provider|material provider]].",
+        "Whatever still decodes must match the [[chunk-id|chunk ID]] that local metadata holds, and forging a match needs the plain bytes already. So every attempt ends as a corrupt-chunk error, never as wrong bytes."
+      ]
+    }
+  }
+}
