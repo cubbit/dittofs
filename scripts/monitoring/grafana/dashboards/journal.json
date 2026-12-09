@@ -1,0 +1,1823 @@
+{
+  "editable": true,
+  "panels": [
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "panels": [],
+      "title": "Limits: how close is the journal to a limit?",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Allocated journal bytes as a fraction of the configured maximum. Yellow at 70%, red at 90%. With no maximum configured the panel says so rather than drawing a ratio.",
+      "fieldConfig": {
+        "defaults": {
+          "max": 1,
+          "min": 0,
+          "noValue": "no maximum configured",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.7
+              },
+              {
+                "color": "red",
+                "value": 0.9
+              }
+            ]
+          },
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 6,
+        "x": 0,
+        "y": 1
+      },
+      "id": 2,
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showThresholdMarkers": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_used_bytes{instance=\"$instance\",journal=~\"$journal\"} / dittofs_journal_max_bytes{instance=\"$instance\",journal=~\"$journal\"} and dittofs_journal_max_bytes{instance=\"$instance\",journal=~\"$journal\"} > 0",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "used",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Capacity used",
+      "type": "gauge"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Placement-index entries as a fraction of the configured extent limit. A full index refuses new placements.",
+      "fieldConfig": {
+        "defaults": {
+          "max": 1,
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.7
+              },
+              {
+                "color": "red",
+                "value": 0.9
+              }
+            ]
+          },
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 6,
+        "x": 6,
+        "y": 1
+      },
+      "id": 3,
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showThresholdMarkers": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_extent_count{instance=\"$instance\",journal=~\"$journal\"} / dittofs_journal_extent_limit{instance=\"$instance\",journal=~\"$journal\"}",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "used",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Index entries used",
+      "type": "gauge"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Open segment descriptors as a fraction of their limit. Hitting the bound refuses new segment opens.",
+      "fieldConfig": {
+        "defaults": {
+          "max": 1,
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.7
+              },
+              {
+                "color": "red",
+                "value": 0.9
+              }
+            ]
+          },
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 6,
+        "x": 12,
+        "y": 1
+      },
+      "id": 4,
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showThresholdMarkers": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_open_descriptors{instance=\"$instance\",journal=~\"$journal\"} / dittofs_journal_descriptor_limit{instance=\"$instance\",journal=~\"$journal\"}",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "used",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Descriptors used",
+      "type": "gauge"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Version numbers left below the journal's version limit. The bound itself is not exported, so this is a level, not a ratio.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 6,
+        "x": 18,
+        "y": 1
+      },
+      "id": 5,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_versions_left{instance=\"$instance\",journal=~\"$journal\"}",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "versions left",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Versions left",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Per-share journal usage against the share's journal_limit. A share with no limit shows 'unbounded'. Only the worst shares are labelled; the unlabelled total is deliberately excluded.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "used / limit"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "noValue",
+                "value": "unbounded"
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "options": {
+                      "-1": {
+                        "color": "green",
+                        "text": "unbounded"
+                      }
+                    },
+                    "type": "value"
+                  }
+                ]
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "yellow",
+                      "value": 0.7
+                    },
+                    {
+                      "color": "red",
+                      "value": 0.9
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "custom.displayMode",
+                "value": "gradient-gauge"
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 7
+      },
+      "id": 6,
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "label_replace(label_replace(dittofs_journal_share_used_bytes{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"used\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_share_limit{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"limit\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_share_held_bytes{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"held\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_share_dirty_bytes{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"dirty\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_share_reserved_bytes{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"reserved\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_share_unreclaimed_bytes{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"unreclaimed\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace((dittofs_journal_share_used_bytes{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} / dittofs_journal_share_limit{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} and dittofs_journal_share_limit{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} > 0) or (dittofs_journal_share_limit{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} * 0 - 1), \"metric\", \"used / limit\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\")",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Share usage",
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {
+            "mode": "columns"
+          }
+        },
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "groupingToMatrix",
+          "options": {
+            "columnField": "metric",
+            "emptyValue": "null",
+            "rowField": "share",
+            "valueField": "Value"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "instance": true,
+              "job": true,
+              "journal": true,
+              "service_instance_id": true,
+              "service_name": true,
+              "stream": true
+            },
+            "renameByName": {
+              "share\\metric": "Share"
+            }
+          }
+        }
+      ],
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Spare-pool levels, segment states and removal bookkeeping. Headroom short above zero means an open borrowed a spare it has not made again.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 15
+      },
+      "id": 7,
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "label_replace(label_replace(dittofs_journal_spares{instance=\"$instance\",journal=~\"$journal\"}, \"metric\", \"spares\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_reconcile_spares{instance=\"$instance\",journal=~\"$journal\"}, \"metric\", \"reconcile spares\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_headroom_spares_short{instance=\"$instance\",journal=~\"$journal\"}, \"metric\", \"headroom short\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_segments{instance=\"$instance\",journal=~\"$journal\"}, \"metric\", \"segments\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_sealed{instance=\"$instance\",journal=~\"$journal\"}, \"metric\", \"sealed\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_pinned_segments{instance=\"$instance\",journal=~\"$journal\"}, \"metric\", \"pinned\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_drop_ranges{instance=\"$instance\",journal=~\"$journal\"}, \"metric\", \"drop ranges\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_removal_markers{instance=\"$instance\",journal=~\"$journal\"}, \"metric\", \"removal markers\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\")",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Spares and segments",
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {
+            "mode": "columns"
+          }
+        },
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "groupingToMatrix",
+          "options": {
+            "columnField": "metric",
+            "emptyValue": "null",
+            "rowField": "journal",
+            "valueField": "Value"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "instance": true,
+              "job": true,
+              "service_instance_id": true,
+              "service_name": true,
+              "share": true,
+              "stream": true
+            },
+            "renameByName": {
+              "journal\\metric": "Journal"
+            }
+          }
+        }
+      ],
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Where journal capacity is held: in-flight reservations, held and dirty extents, unreclaimed storage, the repack reserve and unused headroom.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "showPoints": "never"
+          },
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 23
+      },
+      "id": 8,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_reserved_bytes{instance=\"$instance\",journal=~\"$journal\"}",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "reserved",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_held_bytes{instance=\"$instance\",journal=~\"$journal\"}",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "held",
+          "range": true,
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_dirty_bytes{instance=\"$instance\",journal=~\"$journal\"}",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "dirty",
+          "range": true,
+          "refId": "C"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_unreclaimed_bytes{instance=\"$instance\",journal=~\"$journal\"}",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "unreclaimed",
+          "range": true,
+          "refId": "D"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_unreclaimed_ended_bytes{instance=\"$instance\",journal=~\"$journal\"}",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "unreclaimed ended",
+          "range": true,
+          "refId": "E"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_repack_reserve_bytes{instance=\"$instance\",journal=~\"$journal\"}",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "repack reserve",
+          "range": true,
+          "refId": "F"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_headroom_bytes{instance=\"$instance\",journal=~\"$journal\"}",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "headroom",
+          "range": true,
+          "refId": "G"
+        }
+      ],
+      "title": "Capacity detail",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Read-only and failed-sync flags, damaged/rejected segments, tag conflicts and the loss generation. Any alert state needs investigation.",
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "options": {
+                "0": {
+                  "color": "green",
+                  "text": "OK"
+                },
+                "1": {
+                  "color": "red",
+                  "text": "ALERT"
+                }
+              },
+              "type": "value"
+            }
+          ],
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 24,
+        "x": 0,
+        "y": 31
+      },
+      "id": 9,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_read_only{instance=\"$instance\",journal=~\"$journal\"}",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "read only",
+          "range": false,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_last_sync_error{instance=\"$instance\",journal=~\"$journal\"}",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "last sync error",
+          "range": false,
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_damaged_segments{instance=\"$instance\",journal=~\"$journal\"}",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "damaged segments",
+          "range": false,
+          "refId": "C"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_rejected_segments{instance=\"$instance\",journal=~\"$journal\"}",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "rejected segments",
+          "range": false,
+          "refId": "D"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_tag_conflicts{instance=\"$instance\",journal=~\"$journal\"}",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "tag conflicts",
+          "range": false,
+          "refId": "E"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_loss_generation{instance=\"$instance\",journal=~\"$journal\"}",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "loss generation",
+          "range": false,
+          "refId": "F"
+        }
+      ],
+      "title": "State flags",
+      "type": "stat"
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 36
+      },
+      "id": 10,
+      "panels": [],
+      "title": "Performance",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Client bytes accepted, remote bytes filled, and bytes offered, marked and released per second.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "showPoints": "never"
+          },
+          "unit": "Bps"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 37
+      },
+      "id": 11,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "rate(dittofs_journal_written_bytes_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "written",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "rate(dittofs_journal_filled_bytes_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "filled",
+          "range": true,
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "rate(dittofs_journal_offered_bytes_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "offered",
+          "range": true,
+          "refId": "C"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "rate(dittofs_journal_marked_bytes_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "marked",
+          "range": true,
+          "refId": "D"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "rate(dittofs_journal_released_bytes_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "released",
+          "range": true,
+          "refId": "E"
+        }
+      ],
+      "title": "Journal throughput",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Journal syncs issued per second, whether caller-requested or driven by the sync bound.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "showPoints": "never"
+          },
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 12,
+        "y": 37
+      },
+      "id": 12,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "rate(dittofs_journal_syncs_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "syncs",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Sync rate",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Sync duration quantiles over the journal's own histogram buckets. Rising p95/p99 means durability is slowing down.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "showPoints": "never"
+          },
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 18,
+        "y": 37
+      },
+      "id": 13,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(dittofs_journal_sync_duration_seconds_bucket{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])))",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "p50",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(dittofs_journal_sync_duration_seconds_bucket{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])))",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "p95",
+          "range": true,
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(dittofs_journal_sync_duration_seconds_bucket{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])))",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "p99",
+          "range": true,
+          "refId": "C"
+        }
+      ],
+      "title": "Sync latency",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Bytes returned by retirement and repack per second, plus reads that had to reopen a closed segment.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "showPoints": "never"
+          },
+          "unit": "Bps"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 45
+      },
+      "id": 14,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "rate(dittofs_journal_freed_bytes_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "freed",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "rate(dittofs_journal_repacked_bytes_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "repacked",
+          "range": true,
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "rate(dittofs_journal_segment_reopens_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "segment reopens",
+          "range": true,
+          "refId": "C"
+        }
+      ],
+      "title": "Reclaim",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Segment states and spare-pool levels over time. Headroom short above zero means an open's borrowed spare is still owed.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "showPoints": "never"
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 45
+      },
+      "id": 15,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_segments{instance=\"$instance\",journal=~\"$journal\"}",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "segments",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_sealed{instance=\"$instance\",journal=~\"$journal\"}",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "sealed",
+          "range": true,
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_pinned_segments{instance=\"$instance\",journal=~\"$journal\"}",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "pinned",
+          "range": true,
+          "refId": "C"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_spares{instance=\"$instance\",journal=~\"$journal\"}",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "spares",
+          "range": true,
+          "refId": "D"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_reconcile_spares{instance=\"$instance\",journal=~\"$journal\"}",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "reconcile spares",
+          "range": true,
+          "refId": "E"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_headroom_spares_short{instance=\"$instance\",journal=~\"$journal\"}",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "headroom short",
+          "range": true,
+          "refId": "F"
+        }
+      ],
+      "title": "Segment and spare levels",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "How long the last open's rebuild took and how many segments it read by catalog versus scan.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 12,
+        "x": 0,
+        "y": 53
+      },
+      "id": 16,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_recovery_duration_seconds{instance=\"$instance\",journal=~\"$journal\"}",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "recovery duration",
+          "range": false,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_recovery_catalog_segments{instance=\"$instance\",journal=~\"$journal\"}",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "catalog segments",
+          "range": false,
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_recovery_scanned_segments{instance=\"$instance\",journal=~\"$journal\"}",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "scanned segments",
+          "range": false,
+          "refId": "C"
+        }
+      ],
+      "title": "Recovery",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "The settled sync mark per stream: synced-through offset, verifying-record offset and sequence.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 12,
+        "x": 12,
+        "y": 53
+      },
+      "id": 17,
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "label_replace(label_replace(dittofs_journal_sync_mark_through{instance=\"$instance\",journal=~\"$journal\"}, \"metric\", \"through\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_sync_mark_offset{instance=\"$instance\",journal=~\"$journal\"}, \"metric\", \"offset\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_sync_mark_sequence{instance=\"$instance\",journal=~\"$journal\"}, \"metric\", \"sequence\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\")",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Sync marks",
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {
+            "mode": "columns"
+          }
+        },
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "groupingToMatrix",
+          "options": {
+            "columnField": "metric",
+            "emptyValue": "null",
+            "rowField": "stream",
+            "valueField": "Value"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "instance": true,
+              "job": true,
+              "journal": true,
+              "service_instance_id": true,
+              "service_name": true,
+              "share": true
+            },
+            "renameByName": {
+              "stream\\metric": "Stream"
+            }
+          }
+        }
+      ],
+      "type": "table"
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 59
+      },
+      "id": 18,
+      "panels": [],
+      "title": "Errors and refusals",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Writes refused at capacity, rolls refused for want of a spare, index refusals, stale fills and records appended from headroom.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "showPoints": "never"
+          },
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 60
+      },
+      "id": 19,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "rate(dittofs_journal_reservation_refused_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "reservation refused",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "rate(dittofs_journal_spare_refusals_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "spare refusals",
+          "range": true,
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "rate(dittofs_journal_index_refusals_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "index refusals",
+          "range": true,
+          "refId": "C"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "rate(dittofs_journal_fill_refused_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "fill refused",
+          "range": true,
+          "refId": "D"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "rate(dittofs_journal_headroom_draws_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "headroom draws",
+          "range": true,
+          "refId": "E"
+        }
+      ],
+      "title": "Refusals and headroom",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Failed syncs and bytes re-appended to a new segment after a failure. Any sustained failure rate is serious.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "showPoints": "never"
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 60
+      },
+      "id": 20,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "rate(dittofs_journal_sync_failures_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "sync failures",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "rate(dittofs_journal_sync_reappended_bytes_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "re-appended bytes",
+          "range": true,
+          "refId": "B"
+        }
+      ],
+      "title": "Sync failures",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Extents dropped as corrupt, by outcome. Any data_loss is an alert.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "showPoints": "never"
+          },
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 68
+      },
+      "id": 21,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum by (outcome) (rate(dittofs_journal_corrupt_extents_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval]))",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "{{outcome}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Corrupt extents",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Torn tails, scan resynchronisations, stale and superseded extents, and double retires. These should be rare and explainable.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "showPoints": "never"
+          },
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 68
+      },
+      "id": 22,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "rate(dittofs_journal_torn_tails_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "torn tails",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "rate(dittofs_journal_scan_resyncs_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "scan resyncs",
+          "range": true,
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "rate(dittofs_journal_stale_extents_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "stale extents",
+          "range": true,
+          "refId": "C"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "rate(dittofs_journal_superseded_extents_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "superseded extents",
+          "range": true,
+          "refId": "D"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "rate(dittofs_journal_double_retires_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "double retires",
+          "range": true,
+          "refId": "E"
+        }
+      ],
+      "title": "Integrity counters",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Scrapes that omitted the journal's series because the stats snapshot missed its deadline. Non-zero means these panels are missing data.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "showPoints": "never"
+          },
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 24,
+        "x": 0,
+        "y": 76
+      },
+      "id": 23,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum(rate(dittofs_health_export_partial_total{component=\"journal\",instance=\"$instance\"}[$__rate_interval])) or vector(0)",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "partial exports",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Export omissions",
+      "type": "timeseries"
+    }
+  ],
+  "refresh": "5s",
+  "schemaVersion": 41,
+  "tags": [
+    "dittofs",
+    "journal"
+  ],
+  "templating": {
+    "list": [
+      {
+        "current": {},
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "definition": "label_values(dittofs_build_info, instance)",
+        "includeAll": false,
+        "label": "Instance",
+        "multi": false,
+        "name": "instance",
+        "options": [],
+        "query": "label_values(dittofs_build_info, instance)",
+        "refresh": 1,
+        "regex": "",
+        "sort": 1,
+        "type": "query"
+      },
+      {
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "definition": "label_values(dittofs_journal_max_bytes{instance=~\"$instance\"}, journal)",
+        "includeAll": true,
+        "label": "Journal",
+        "multi": true,
+        "name": "journal",
+        "options": [],
+        "query": "label_values(dittofs_journal_max_bytes{instance=~\"$instance\"}, journal)",
+        "refresh": 1,
+        "regex": "",
+        "sort": 1,
+        "type": "query"
+      },
+      {
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "definition": "label_values(dittofs_journal_share_used_bytes{instance=~\"$instance\",journal=~\"$journal\"}, share)",
+        "includeAll": true,
+        "label": "Share",
+        "multi": true,
+        "name": "share",
+        "options": [],
+        "query": "label_values(dittofs_journal_share_used_bytes{instance=~\"$instance\",journal=~\"$journal\"}, share)",
+        "refresh": 1,
+        "regex": "",
+        "sort": 1,
+        "type": "query"
+      }
+    ]
+  },
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "timezone": "browser",
+  "title": "Journal",
+  "uid": "dittofs-journal",
+  "version": 1
+}
