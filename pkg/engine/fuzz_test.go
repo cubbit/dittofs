@@ -2360,7 +2360,26 @@ func engineTarget() fuzz.Target[*engineWorld, engineModel] {
 				"advance_while_the_store_fails_or_a_removal_is_owed",
 				"the clock moves only with the store working, no removal owed and no "+
 					"window waiting: the loops would retry on it, which the model does not "+
-					"predict; the self-fence's tests must lift this",
+					"predict. The self-fence's own tests move the clock with the store "+
+					"stalled; a model of the retries on it is what lifts this",
+			),
+			fuzz.Skipped(
+				"clone",
+				"the target has no clone operation, so no file is ever the destination of "+
+					"a clone held at the store: a clone op, with a model of the destination's "+
+					"content, comes first",
+			),
+			fuzz.Skipped(
+				"sync_that_reports_success_and_keeps_nothing",
+				"the journal's fault kit can drop a sync that reports success "+
+					"(kit.Dropping), and the engine fixture does not arm it: the model would "+
+					"have to allow losing what a sync mark said was durable",
+			),
+			fuzz.Skipped(
+				"model_states_no_seed_reaches",
+				"the coverage check reports operations and fault points no seed reaches, "+
+					"not model states: a report of states takes a field and a check in the "+
+					"fuzz library and its design notes, shared with every target",
 			),
 			fuzz.Skipped(
 				"deallocate_of_an_unrecorded_tail",
