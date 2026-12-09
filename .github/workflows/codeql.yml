@@ -49,6 +49,18 @@ jobs:
         # rather than not at all. Restore them here if that one-merge window
         # ever lets something through.
         language: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && fromJSON('["go"]') || fromJSON('["actions", "go", "python"]') }}
+        # Nothing reads a merge queue group's code-scanning results: the
+        # ruleset requires this job, not its results, and a pull request's and
+        # develop's results come from their own runs. The group's ref is also
+        # deleted as soon as the queue drops the group, and an upload against
+        # it fails the job. The value lives in the matrix, not in an expression
+        # on the step, because init's post step re-reads the analyze step's
+        # upload input from this file and resolves only matrix references
+        # there; anything else stops a failed push or pull request run from
+        # uploading its failure. Revisit if the develop ruleset ever gains a
+        # code-scanning rule, which would need the queue's results.
+        include:
+          - upload: ${{ github.event_name == 'merge_group' && 'never' || 'always' }}
 
     steps:
       - name: Checkout code
@@ -105,6 +117,9 @@ jobs:
         uses: github/codeql-action/analyze@v4
         with:
           category: "/language:${{ matrix.language }}"
+          # Still analyses in the merge queue, so a group that breaks the build
+          # or the operator check below still fails; it only skips the upload.
+          upload: ${{ matrix.upload }}
 
       # The repository holds two Go modules. The autobuilder discovers every
       # go.mod under the checkout and extracts each module in turn, but a module
