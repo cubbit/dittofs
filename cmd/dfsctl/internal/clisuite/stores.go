@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -64,19 +63,14 @@ func storeRows() []row {
 				}
 			}
 		}},
-		// The node opens a store's key file under its own passphrase, which
-		// the harness sets in the environment, so only a node the harness
-		// started opens the file written here.
-		{name: "store verify-escrow records the pass of the key file's copy and prints it", harnessOnly: true, run: func(t *testing.T, run Runner, _ Server, c *client.Client) {
-			raw, err := keyfile.Generate(os.Getenv("DITTOFS_ENCRYPTION_PASSPHRASE"), true)
-			if err != nil {
-				t.Fatal(err)
-			}
+		// The node opens a store's key file under its own passphrase, so
+		// only a node the harness started opens the file it writes.
+		{name: "store verify-escrow records the pass of the key file's copy and prints it", harnessOnly: true, run: func(t *testing.T, run Runner, s Server, c *client.Client) {
+			path, raw := s.Harness.MasterKeyFile(t)
 			id, err := keyfile.MasterKeyID(raw)
 			if err != nil {
 				t.Fatal(err)
 			}
-			path := secretFile(t, string(raw))
 			st, err := c.Stores().Create(t.Context(), apiv1.StoreSpec{
 				Settings:   map[string]json.RawMessage{"remote.endpoint": json.RawMessage(`"https://s3.example.com"`), "remote.bucket": json.RawMessage(`"builds"`), "remote.materials": json.RawMessage(`{"key_file":"` + path + `"}`)},
 				Credential: &apiv1.StoreCredential{Value: []byte(`{"access_key_id":"AKIDFAKE","secret_access_key":"a password"}`)},
