@@ -90,6 +90,16 @@ func (e *Encrypts) knownOf(ns entity.NamespaceID) (v, ok bool) {
 	return v, ok
 }
 
+// waitFor waits for ch to close, failing after a generous bound.
+func waitFor(t *testing.T, what string, ch <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("%s: not reached in 10s", what)
+	}
+}
+
 // until waits for cond, polling it, failing after a generous bound.
 func until(t *testing.T, what string, cond func() bool) {
 	t.Helper()
@@ -147,7 +157,7 @@ func TestEncryptsFailedFillRetriedOnTheClock(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); e.Run(ctx) }()
 	t.Cleanup(func() { stop(); <-done })
-	<-armed
+	waitFor(t, "Run waiting out its doubled backoff", armed)
 	if _, ok := e.knownOf(off); ok {
 		t.Fatalf("a failed read was cached: the namespace is in the map")
 	}
@@ -174,7 +184,7 @@ func TestEncryptsAbsentLookupWakesTheRetry(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); e.Run(ctx) }()
 	t.Cleanup(func() { stop(); <-done })
-	<-armed
+	waitFor(t, "Run waiting out its doubled backoff", armed)
 
 	f.fail.Store(false)
 	if !e.Lookup(off) {
