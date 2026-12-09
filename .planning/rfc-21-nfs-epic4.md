@@ -646,8 +646,8 @@ test/suites.yaml               T4.5  ops/v3 in unit/adapter-allocs
 - **Covers:** R6, R10, R11, R18, R19, R27, R28, R29, R30, R31, R33, R34, R48.
 - **Deliverables:** `translate`'s times (D11), file types and modes; `ops/v3/attrs.go`: `File` to
   `fattr3` (D6's fold, D14's `Spell`s, `File.LinkCount` for `nlink`), `post_op_attr` (D5),
-  `wcc_data` from a `WCC`, a file's `before` as the service returned it and a directory's dropped,
-  since the service returns one whoever calls (RFC 17 §5.7; R33), `sattr3` to `AttrChange` with its uid and gid through `Find`, unknown as
+  `wcc_data` from a `WCC`, a `before`, a directory's as a file's, as the service returned it
+  (RFC 17 §5.7; R33), `sattr3` to `AttrChange` with its uid and gid through `Find`, unknown as
   `NFS3ERR_INVAL` (R28), and `SET_TO_SERVER_TIME` through D2's server-time choice (pending);
   `types.go`'s shared bodies; `getattr.go` (context role) and `setattr.go`, the guard as
   `AttrChange.Guard`, and D4's `NOT_SYNC` row in `errors.go`; the server-time choice's mask bits
@@ -672,8 +672,8 @@ test/suites.yaml               T4.5  ops/v3 in unit/adapter-allocs
   R19, R34, a handle rewritten, R18); `SETATTR` of each `sattr3` arm, both time arms, a guard that
   holds and one that does not, against `wcc_data` with `before` exactly as the service returned it
   (catches a time set from the handler's clock or a client time altered, R29, `NOT_SYNC` lost, R30,
-  a `before` invented, R33); a `SETATTR` of a directory whose service answer carries `before`,
-  answered with none (catches a directory's `before` passed through, R33); a guarded size change of a symlink whose guard holds, answered
+  a `before` invented, R33); a `SETATTR` of a directory,
+  answered with the directory's `before` (catches a directory's `before` dropped, R33); a guarded size change of a symlink whose guard holds, answered
   `NFS3ERR_INVAL`, not `NOT_SYNC` (catches every `ErrInvalid` on a guarded call mapped to the
   guard, D4); the import test with `ops/v3` importing `translate` and `translate` importing
   `pkg/vfs` (catches the rule missing or widened past the standard library and `pkg/vfs`); an unknown uid (R28);
@@ -855,14 +855,14 @@ test/suites.yaml               T4.5  ops/v3 in unit/adapter-allocs
   - An `EXCLUSIVE` retry with the same verifier answers the file it made; another verifier
     `NFS3ERR_EXIST`.
   - `UNCHECKED` over an existing regular file answers it; over a directory `NFS3ERR_EXIST`.
-  - Each procedure makes one call; the directory's `wcc_data` carries no `before`.
+  - Each procedure makes one call; the directory's `wcc_data` carries the `before` the service returned.
 - **Tests:** at `nfsharness` on `memory.New`: each create kind and each `createhow3` arm against
   its reply file (catches an arm decoded to the wrong mode, R6, a verifier stored in a time, R43,
   a returned handle rewritten, R18); `MKNOD` of a regular file (catches a default arm answered
   success, R31); a name RFC 7 refuses (R20); R35's 64 creates sent in parallel through
-  `nfsharness`, against `memory.New`, whose service returns a directory's `before` to every caller,
-  so the reply carries none only because the adapter drops it (catches a directory `before`, R33,
-  R35); a `CREATE`, `MKDIR`, `SYMLINK` and `MKNOD` each with `sattr3`'s uid and gid set and
+  `nfsharness`, against `memory.New`, each reply's directory `before` chaining from the
+  directory's first ctime to its last (catches a directory `before` dropped or read outside the
+  hold, R33, R35); a `CREATE`, `MKDIR`, `SYMLINK` and `MKNOD` each with `sattr3`'s uid and gid set and
   with them unset, against the new file's owner and group (catches the owner or group dropped or
   invented by the handler, R31); a `MKNOD` of `NF3CHR` with major 7 and minor 9 read back by
   `GETATTR` as `rdev` 7 and 9 (catches `specdata3` packed differently than the service splits it); the four creates added to
@@ -885,7 +885,7 @@ test/suites.yaml               T4.5  ops/v3 in unit/adapter-allocs
   - R32's link counts hold over NFSv3.
 - **Tests:** at `nfsharness` on `memory.New`, each procedure against its reply file and each error
   of §11.5 it names through `vfstest.Faults` (kind 3), a name RFC 7 refuses (R20), and R32's
-  sequence (catches a count taken from the wrong field, R32, a directory `before`, R33). Over
+  sequence (catches a count taken from the wrong field, R32, a directory `before` dropped, R33). Over
   loopback, the retransmitted `REMOVE`, ending with `adaptertest.CheckLeaks` (catches a row left
   out of the cache, answered `NFS3ERR_NOENT`, R49); the four procedures added to T4.7's
   `MNT`-handle table, each expecting `AUTH_TOOWEAK` (R17).

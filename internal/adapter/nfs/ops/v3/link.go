@@ -22,7 +22,7 @@ type link3Res struct {
 
 // link answers LINK: one Link of the name, its bytes as sent, to the file;
 // the file's attributes after, and the directory's wcc_data, its before
-// dropped.
+// as the service returned it.
 func (h *Handlers) link(ctx context.Context, r *core.Request, a link3Args) (link3Res, error) {
 	file, _ := a.File.handle()
 	dir, _ := a.Link.Dir.handle()

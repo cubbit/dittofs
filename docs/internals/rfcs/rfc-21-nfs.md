@@ -2846,9 +2846,9 @@ and `acl` with `dacl` or `sacl`.
   asking for attributes are `EntriesPlus`; cookies and the verifier are §7.2.
 - **Change info and weak cache consistency.** `change_info4`'s `before` and
   `after` are the directory's `Version` read just before and just after the
-  operation, and `atomic` is always false; NFSv3 `wcc_data` omits `before` for
-  a directory always, and for a file unless it was captured under the file's
-  accept lock
+  operation, and `atomic` is always false; NFSv3 `wcc_data` carries `before`, a
+  directory's as a file's, only when it was captured under the object's accept
+  lock (§9.2)
   ([RFC 7 §9.2](rfc-7-namespace-metadata.md#9.2%20Timestamps)).
 - **Delete pending.** NFS cannot set it, but meets it: an `OPEN` of a
   delete-pending file, and a `CREATE`, `LINK` or `RENAME` into a delete-pending
