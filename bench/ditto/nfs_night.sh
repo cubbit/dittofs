@@ -50,7 +50,7 @@ if test "$SMOKE" = yes; then
     : "${BOX:=300}" "${RUNTIME:=3}" "${RAMP:=1}" "${FILE_SIZE:=64m}" "${UNTAR:=2000}"
 fi
 test "$CALIBRATION" = no || : "${REPEATS:=3}"
-: "${REPEATS:=1}" "${BOX:=900}" "${RUNTIME:=20}" "${RAMP:=5}" "${FILE_SIZE:=1g}" "${UNTAR:=40000}"
+: "${REPEATS:=1}" "${BOX:=900}" "${RUNTIME:=20}" "${RAMP:=5}" "${FILE_SIZE:=1g}" "${UNTAR:=10000}"
 export HERE WORK DATA MNT NIGHTS RUNTIME RAMP FILE_SIZE UNTAR DEPTH NODE_CONNS
 
 log() { echo "$(date '+%F %T') $*"; }
@@ -205,6 +205,11 @@ throughput() {
 # untar: a tar of UNTAR files of 512 B to 8 KiB, 100 to a directory, made once beside the runs,
 # extracted onto the NFSv4.1 mount with one connection, the files' metadata as tar sets it, and
 # timed until a sync of the mount returns.
+#
+# decision: UNTAR is 10,000 files, a quarter of RFC 21's 40,000-file tree. On the dedicated host
+# each file waits on flushes of the data drive, the kernel's export being sync, and neither
+# server untarred 40,000 in its 900 s box: fewer than 44 files a second. At 15 a second 10,000
+# still fit the box, and both targets' untars fit STOP_AFTER after the other steps.
 untar() {
     local tar="$NIGHTS/untar-$UNTAR.tar" t0
     server "$1"
