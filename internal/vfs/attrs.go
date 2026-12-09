@@ -3,6 +3,7 @@ package vfs
 import (
 	"bytes"
 	"context"
+	"errors"
 	"time"
 
 	"github.com/cubbit/dittofs/internal/vfs/lockorder"
@@ -318,7 +319,11 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	}
 	if want != 0 {
 		if err := fs.authz.Decide(ctx, a.caller, vfs.OpSetAttr, t.H, nil, nil, want); err != nil {
-			return vfs.WCC{}, storeErr(err)
+			err = storeErr(err)
+			if ownerOnly(a.caller.Identity, f, ch, want) && errors.Is(err, vfs.ErrAccess) {
+				err = vfs.ErrPerm
+			}
+			return vfs.WCC{}, err
 		}
 	}
 	who, key := a.who(), keyOf(f)
@@ -549,6 +554,24 @@ func rightsOf(id entity.Identity, f vfs.File, a vfs.Attrs) vfs.Access {
 		want |= entity.WriteAttributes
 	}
 	return want
+}
+
+// ownerOnly reports whether ch, asking want, is a change only the file's owner
+// or a privileged caller may make, which a non-owner is refused ErrPerm
+// whatever its access (RFC 7 §7.4, RFC 19 §4.1): a mode or a time the client
+// gives, asking write the ACL or write attributes and nothing else. A size, a
+// time set to the server's, which a writer may make, an owner or group change
+// and an ACL set keep the walk's ErrAccess, as chmod(2) and utimensat(2)
+// answer EPERM and truncate(2), a touch without write and an ACL set EACCES.
+//
+// decision: a non-owner granted write the ACL or write attributes by an ACL
+// entry is allowed as before; only a refusal is answered ErrPerm, so the walk
+// still decides who may, and a refusal by the share's grant reads as the owner
+// rule's for a non-owner too. Withdraw it if a client is seen telling the two
+// apart for a non-owner.
+func ownerOnly(id entity.Identity, f vfs.File, ch vfs.AttrChange, want vfs.Access) bool {
+	return !id.Privileged && id.Principal != f.Owner && ch.ACL == nil && !ch.OnlyServerTimes() &&
+		want != 0 && want&^(entity.WriteACL|entity.WriteAttributes) == 0
 }
 
 // changeOf is what open state judges of an attribute change: nothing for
