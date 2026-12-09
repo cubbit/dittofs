@@ -51,7 +51,7 @@ func TestTableChecksIdentity(t *testing.T) {
 
 		err := st.ControlPlane().
 			Write(t.Context(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
-				return newTable(probeNode).Check(tx, entity.RoleAdmin, w, nil)
+				return newTable(probeNode, nil).Check(tx, entity.RoleAdmin, w, nil)
 			})
 		if err != nil {
 			t.Errorf("Check of an admin's put of %s = %s: %v, want accepted", key, value, err)
@@ -73,7 +73,7 @@ func TestPortRuleRefusesEqualPortsThroughCheck(t *testing.T) {
 	write := func(w settings.Write) error {
 		return st.ControlPlane().
 			Write(t.Context(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
-				return newTable(node).Check(tx, entity.RoleOperator, w, nil)
+				return newTable(node, nil).Check(tx, entity.RoleOperator, w, nil)
 			})
 	}
 	store := func(row entity.Setting) {

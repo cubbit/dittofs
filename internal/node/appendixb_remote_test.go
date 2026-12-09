@@ -24,7 +24,7 @@ import (
 
 // remoteTable is a table of the remote tier's sections alone.
 func remoteTable() settings.Table {
-	return settings.Table(content.Sections())
+	return settings.Table(content.Sections(nil))
 }
 
 // remoteKeys is every key RFC 13 Appendix B gives the remote store and the

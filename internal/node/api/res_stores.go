@@ -27,13 +27,15 @@ import (
 // setting by its key only. Read the store's own record once an RFC 16
 // amendment adds one.
 //
-// ponytail: the two keys are spelled here and again where the remote
+// ponytail: the keys are spelled here and again where the remote
 // tier's section declares them, and nothing but a create through a node's
-// own table holds the two spellings together. Take them from the section's
+// own table holds the spellings together. Take them from the section's
 // package once the API may import it, or from the store's record above.
 const (
 	storeEndpoint   = "remote.endpoint"
 	storeCredential = "remote.credential"
+	storeMaterials  = "remote.materials"
+	storeEscrowed   = "remote.escrowed"
 )
 
 func storeScope(id [16]byte) entity.SettingScope {
@@ -181,15 +183,16 @@ func credentialValue(d Deps, c *apiv1.StoreCredential) error {
 // the reference row its settings hold. Its answer holds the credential as
 // the reference and the first version, never the value the request carried.
 //
-// decision: the create requires only the keys the table declares, the
-// endpoint, the bucket and the credential, though RFC 13 section 4.2 also
-// requires every store configuration's material provider and master key:
-// those keys join the table with the material provider that reads them. A
-// store created before then holds neither, and once they join, required,
-// its section is refused at each settings walk until an operator states
-// them through the store's PATCH, their first value: no default exists for
-// a change to write. Withdrawn when they are declared, the PATCH then
-// taking a first material provider on a store created before it.
+// A create states the material provider, remote.materials, which the table
+// requires; a store created before that key was declared holds none, and its
+// section is refused at each settings walk until an operator states it
+// through the store's PATCH, which the table takes as its first value.
+//
+// decision: a create carrying remote.escrowed is refused, though the table's
+// check refuses every change of it: a create writes its rows before it
+// judges any, so that check reads the new list as the stored one, and an
+// operator, the least role for a create, would open the escrow gate with
+// no verify-escrow. verify-escrow is the key's one writer.
 func createStore(
 	ctx context.Context,
 	rq request[storeDoc],
@@ -207,6 +210,11 @@ func createStore(
 		return apiv1.Store{}, in.id, &fieldError{
 			field:  "spec.settings." + storeCredential,
 			detail: "a create states its credential as spec.credential",
+		}
+	case spec.Settings[storeEscrowed] != nil:
+		return apiv1.Store{}, in.id, &fieldError{
+			field:  "spec.settings." + storeEscrowed,
+			detail: "written only by POST /api/v1/stores/{id}:verify-escrow",
 		}
 	}
 
