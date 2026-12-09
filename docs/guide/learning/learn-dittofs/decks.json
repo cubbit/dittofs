@@ -30,6 +30,9 @@
   { "section": "remote-tier", "decks": [
     { "path": "rfcs/rfc-4-remote-tier/", "rfc": 4 }
   ] },
+  { "section": "transforms", "decks": [
+    { "path": "rfcs/rfc-5-transforms/", "rfc": 5 }
+  ] },
   { "section": "test-harness", "decks": [
     { "path": "rfcs/rfc-29-test-harness/", "rfc": 29 }
   ] }

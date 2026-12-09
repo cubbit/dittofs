@@ -72,6 +72,10 @@
       "name": "Il remote block store",
       "blurb": "Com'è fatto un blocco al suo interno, e il piccolo adapter che lo memorizza nel bucket e lo recupera: un solo tentativo per chiamata, ogni lettura verificata, e un servizio messo alla prova prima di fidarsene."
     },
+    "transforms": {
+      "name": "Le trasformazioni",
+      "blurb": "Come un chunk viene compresso e cifrato prima di partire per il bucket, come ogni chunk memorizzato dice quali passaggi ha attraversato, e quali chiavi esistono e che cosa costa perderne una."
+    },
     "test-harness": {
       "name": "L'harness di test",
       "blurb": "Un solo comando che esegue ogni suite di test allo stesso modo, sul portatile o in CI, e non conta mai come superato un test che non è girato."

@@ -1,0 +1,14 @@
+{
+  "rfc": {
+    "number": 5,
+    "title": "transforms",
+    "path": "docs/internals/rfcs/rfc-5-transforms.md",
+    "commit": "9c7d2d0028e75ca7f4329a4ee82199b9619fafb8",
+    "status": "draft"
+  },
+  "terms": {
+    "known": ["node", "journal", "engine", "syncer", "gc", "offload", "carver", "chunk", "chunk-id", "chunk-id-key", "chunking-key", "block", "block-name", "block-codec", "block-header", "transform-chain", "measuring-pass", "namespace", "remote-tier", "remote-block-store", "lost"],
+    "new": ["transform", "stage", "envelope", "material", "material-provider", "fingerprint", "census", "chain-id", "data-key", "master-key", "export-key"],
+    "conflicts": ["envelope", "fingerprint", "stage"]
+  }
+}

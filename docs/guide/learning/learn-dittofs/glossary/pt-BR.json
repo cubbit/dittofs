@@ -1302,5 +1302,63 @@
     "short": "O que um tipo de serviço precisa oferecer para guardar blocos, e como o contrato do store se aplica a ele. O primeiro é o do S3.",
     "long": "Ele lista os recursos do serviço de que um store depende, como a [[capability-check|verificação de recursos]] prova cada um, onde cada objeto fica no bucket e como as respostas do serviço se traduzem no conjunto fechado de erros.",
     "clash": "Não é um [[store-profile|store profile]], que indica os stores em que um servidor de teste roda."
+  },
+  "transform": {
+    "name": "transformação",
+    "short": "Um passo, como a compressão ou a criptografia, pelo qual os bytes de um [[chunk]] passam antes de serem armazenados. Sempre pode ser desfeito com exatidão e pode dispensar um chunk em que não ajuda.",
+    "long": "Recebe os bytes de um chunk e devolve um corpo, que ela consegue transformar de volta exatamente nos mesmos bytes, e nunca vê um bloco, um arquivo ou outro chunk (RFC 5 §2.1). Declara o seu [[stage|estágio]] e o maior corpo que pode gravar, e codifica de forma determinística. A compressão e a criptografia vêm incluídas."
+  },
+  "stage": {
+    "name": "estágio",
+    "short": "O lugar fixo de uma transformação em toda cadeia, com a compressão primeiro, depois a criptografia e por fim a redundância. Uma cadeia tem no máximo uma transformação por estágio.",
+    "long": "A ordem é fixada no código (RFC 5 §2.3). A compressão precisa da repetição nos bytes originais, a criptografia cobre o que veio antes e a redundância precisa ver por último os bytes armazenados. Uma cadeia ou um [[envelope]] fora de ordem, ou com duas transformações num estágio, é recusado.",
+    "clash": "Não é um stage do [[pipeline]] dos adapters, por onde passa toda requisição (daí se dizer estágio), nem o staging, em que o engine põe no [[journal]] os bytes de uma escrita."
+  },
+  "envelope": {
+    "name": "envelope",
+    "short": "Os poucos bytes no início de cada corpo armazenado que listam, em ordem, quais transformações foram aplicadas a ele. Um leitor desfaz exatamente essas, diga a configuração o que disser.",
+    "long": "Um byte de versão, uma contagem e um ID de 2 bytes por transformação aplicada, 2 + 2n bytes (RFC 5 §2.4). Uma transformação que dispensou o chunk não aparece. Antes de decodificar, o leitor recusa versão ou ID desconhecido, ID repetido ou IDs fora de ordem.",
+    "clash": "Não é a envelope encryption, as camadas em que uma [[master-key|master key]] envolve as [[data-key|data keys]], embora o RFC 5 também use essa expressão para as suas chaves. Também não é a [[route-envelope|route envelope]] que uma chamada encaminhada carrega."
+  },
+  "material": {
+    "name": "material",
+    "short": "O que uma [[transform|transformação]] precisa obter de fora de um corpo para decodificá-lo, como uma chave. Nesta versão, todo material é uma chave.",
+    "long": "Um [[material-provider|material provider]] o guarda com um [[fingerprint]] do seu conteúdo (RFC 5 §2.5). Tirar uma transformação da cadeia mantém o seu material, então o que ela gravou continua legível. A remoção de um material espera até que nenhum [[census|censo]] e nenhum upload em andamento o usem."
+  },
+  "material-provider": {
+    "name": "material provider",
+    "short": "O componente que guarda as chaves de uma configuração de store, para cada [[namespace]], e entrega a uma transformação a chave que ela pede. Ele se recusa a entregar uma chave cujo conteúdo não confere mais com o seu fingerprint.",
+    "long": "Diz qual chave é a atual de um namespace e devolve uma chave pelo ID, ou a informa como indisponível, desconhecida ou destruída (RFC 5 §3.1). Um provider apoiado num serviço de chaves nunca busca a master key, porque o serviço decifra cada chave de namespace para ele."
+  },
+  "fingerprint": {
+    "name": "fingerprint",
+    "short": "Um hash que identifica os bytes de uma chave, calculado com a própria chave como chave do HMAC e guardado com o ID dela. Um provider se recusa a entregar uma chave cujo conteúdo não confere mais com o seu fingerprint.",
+    "long": "HMAC-SHA256 do material sob o rótulo `dittofs key check v1` (RFC 5 §2.5). O [[chain-id|chain ID]] e o [[census|censo]] identificam uma chave pelo ID e pelo fingerprint, então um arquivo de chave substituído sob o mesmo ID é recusado, e nunca usado para decodificar.",
+    "clash": "Não é o [[rolling-fingerprint|rolling fingerprint]] do [[carver]], que decide onde um chunk termina. Este identifica os bytes de uma chave."
+  },
+  "census": {
+    "name": "censo",
+    "short": "O registro, guardado com cada bloco, de quais transformações, versões e chaves os corpos dele usaram. É ele que diz quando uma chave ou uma transformação pode ser aposentada.",
+    "long": "O [[block-codec|codec de blocos]] o reúne enquanto um bloco é codificado, e o registro de metadados do bloco o guarda. Ele nunca muda (RFC 5 §5.3). Uma leitura só pode pedir as chaves que o censo do seu bloco lista. Aposentar uma chave significa copiar todo bloco cujo censo a cita."
+  },
+  "chain-id": {
+    "name": "chain ID",
+    "short": "Um hash de 32 bytes de tudo o que, numa cadeia, determina os bytes ou o tamanho de um corpo. Faz parte de todo [[block-name|nome de bloco]].",
+    "long": "Cobre o ID de cada transformação, a versão do formato e as configurações que mudam a saída dela, além do ID e do [[fingerprint]] da chave em uso no namespace, então rotacionar uma data key o muda (RFC 5 §2.8). Um bloco o recebe uma única vez, quando o seu nome é gerado. A decodificação nunca precisa dele."
+  },
+  "data-key": {
+    "name": "data key",
+    "short": "A chave que sela os chunks de um [[namespace]] que criptografa. Só uma é a atual de cada vez, e ela só é guardada envolvida por uma master key.",
+    "long": "32 bytes aleatórios (RFC 5 Appendix B.1, B.2). Cada chunk é selado com uma chave derivada dela e do ID do chunk. Uma data key nova muda o [[chain-id|chain ID]], e os chunks antigos continuam legíveis enquanto a chave antiga for mantida. Se ela se perde para sempre, todo chunk que ela selou fica [[lost|Lost]]."
+  },
+  "master-key": {
+    "name": "master key",
+    "short": "A chave que envolve as chaves próprias de um namespace. Sempre que um namespace criptografa ou faz backups, ela precisa ficar fora do host, num serviço de chaves que nunca a libera ou num arquivo de chave com uma cópia verificada em outro lugar.",
+    "long": "Toda chave de namespace, menos a chunk-ID key de um namespace que não criptografa, fica guardada só envolvida por uma master key (RFC 5 Appendix B.2). Rotacioná-la envolve essas chaves de novo e não muda nenhum corpo armazenado. Se ela se perde para sempre, leva junto toda chave que envolve."
+  },
+  "export-key": {
+    "name": "export key",
+    "short": "A chave, uma atual por [[namespace]], que sela e autentica os backups do namespace. Rotacioná-la muda a chave do próximo backup.",
+    "long": "Todo namespace tem uma desde a criação, envolvida por uma [[master-key|master key]] (RFC 5 Appendix B.2). A rotação guarda a antiga nos backups seguintes, e o mais recente abre os anteriores. Perdida para sempre, deixa ilegíveis os backups, mas não os dados."
   }
 }

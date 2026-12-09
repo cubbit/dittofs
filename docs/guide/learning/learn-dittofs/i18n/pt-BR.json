@@ -72,6 +72,10 @@
       "name": "O remote block store",
       "blurb": "Como um bloco é por dentro, e o pequeno adapter que o guarda no bucket e o traz de volta. Ele faz uma única tentativa por chamada, confere toda leitura e testa o serviço antes de confiar nele."
     },
+    "transforms": {
+      "name": "As transformações",
+      "blurb": "Como um chunk é comprimido e cifrado antes de seguir para o bucket, como cada chunk armazenado diz por quais etapas passou, e quais chaves existem e o que custa perder cada uma."
+    },
     "test-harness": {
       "name": "O harness de testes",
       "blurb": "Um único comando que roda toda suíte de testes do mesmo jeito, no notebook ou na CI, e nunca conta como aprovado um teste que não rodou."

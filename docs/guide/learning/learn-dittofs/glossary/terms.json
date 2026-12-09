@@ -1439,5 +1439,71 @@
     "sourceLabel": "RFC 4 §5",
     "rfcs": ["rfc-4"],
     "code": ["pkg/remote/s3"]
+  },
+  "transform": {
+    "source": "docs/internals/rfcs/rfc-5-transforms.md#21-a-transform-acts-on-one-chunk",
+    "sourceLabel": "RFC 5 §2.1",
+    "rfcs": ["rfc-5"],
+    "code": ["pkg/transform", "pkg/transform/compress/zstd", "pkg/transform/compress/lz4", "pkg/transform/encrypt/aesgcm"]
+  },
+  "stage": {
+    "source": "docs/internals/rfcs/rfc-5-transforms.md#23-the-chain-order-is-fixed",
+    "sourceLabel": "RFC 5 §2.3",
+    "rfcs": ["rfc-5"],
+    "code": ["pkg/transform"]
+  },
+  "envelope": {
+    "source": "docs/internals/rfcs/rfc-5-transforms.md#24-every-body-records-what-was-applied",
+    "sourceLabel": "RFC 5 §2.4",
+    "rfcs": ["rfc-5"],
+    "code": ["pkg/transform/chain"]
+  },
+  "material": {
+    "source": "docs/internals/rfcs/rfc-5-transforms.md#25-reading-needs-no-configuration-only-material",
+    "sourceLabel": "RFC 5 §2.5",
+    "rfcs": ["rfc-5"],
+    "code": ["pkg/transform/keys"]
+  },
+  "material-provider": {
+    "source": "docs/internals/rfcs/rfc-5-transforms.md#31-interfaces",
+    "sourceLabel": "RFC 5 §3.1",
+    "rfcs": ["rfc-5"],
+    "code": ["pkg/transform/keys", "pkg/transform/keys/provider"]
+  },
+  "fingerprint": {
+    "source": "docs/internals/rfcs/rfc-5-transforms.md#25-reading-needs-no-configuration-only-material",
+    "sourceLabel": "RFC 5 §2.5",
+    "rfcs": ["rfc-5"],
+    "code": ["pkg/transform/keys"]
+  },
+  "census": {
+    "source": "docs/internals/rfcs/rfc-5-transforms.md#53-retiring-material-or-a-transform-needs-a-census",
+    "sourceLabel": "RFC 5 §5.3",
+    "rfcs": ["rfc-5"],
+    "code": ["pkg/transform/chain"]
+  },
+  "chain-id": {
+    "source": "docs/internals/rfcs/rfc-5-transforms.md#28-the-chain-id",
+    "sourceLabel": "RFC 5 §2.8",
+    "rfcs": ["rfc-5"],
+    "code": ["pkg/transform/chain"]
+  },
+  "data-key": {
+    "source": "docs/internals/rfcs/rfc-5-transforms.md#b2-keys",
+    "sourceLabel": "RFC 5 · Appendix B.2",
+    "rfcs": ["rfc-5"],
+    "code": ["pkg/transform/encrypt/aesgcm", "pkg/transform/keys/provider"]
+  },
+  "master-key": {
+    "source": "docs/internals/rfcs/rfc-5-transforms.md#b2-keys",
+    "sourceLabel": "RFC 5 · Appendix B.2",
+    "rfcs": ["rfc-5"],
+    "code": ["pkg/transform/keys/provider"]
+  },
+  "export-key": {
+    "source": "docs/internals/rfcs/rfc-5-transforms.md#b2-keys",
+    "sourceLabel": "RFC 5 · Appendix B.2",
+    "rfcs": ["rfc-5"],
+    "code": ["pkg/transform/keys/provider"]
   }
 }

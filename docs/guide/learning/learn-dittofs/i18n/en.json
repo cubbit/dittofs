@@ -72,6 +72,10 @@
       "name": "The remote block store",
       "blurb": "What a block looks like inside, and the small adapter that stores it in the bucket and gets it back: one try per call, every read checked, and a service tested before it is trusted."
     },
+    "transforms": {
+      "name": "Transforms",
+      "blurb": "How a chunk is compressed and encrypted before it leaves for the bucket, how each stored chunk says which steps it went through, and which keys exist and what losing each one costs."
+    },
     "test-harness": {
       "name": "The test harness",
       "blurb": "One command that runs every test suite the same way, on a laptop or in CI, and never counts a test that didn't run as passed."

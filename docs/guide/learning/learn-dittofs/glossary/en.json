@@ -1302,5 +1302,63 @@
     "short": "A backend profile says what one kind of service must offer to hold blocks, and how the store's contract maps onto it. The first one is for S3.",
     "long": "It lists the service features a store relies on, how the [[capability-check|capability check]] proves each one, where each object lives in the bucket, and how the service's replies map onto the closed set of errors.",
     "clash": "Not a [[store-profile|store profile]], which names the stores a test server runs on."
+  },
+  "transform": {
+    "name": "transform",
+    "short": "One step, such as compression or encryption, that a [[chunk]]'s bytes pass through before they are stored. It can always be undone exactly, and it may decline a chunk it cannot help.",
+    "long": "It takes one chunk's bytes and returns one body, which it can turn back into exactly the same bytes; it never sees a block, a file or another chunk (RFC 5 §2.1). It declares its [[stage]] and the largest body it can write, and encodes deterministically. Compression and encryption ship."
+  },
+  "stage": {
+    "name": "stage",
+    "short": "A transform's fixed place in every chain: compress, then encrypt, then redundancy. A chain holds at most one transform per stage.",
+    "long": "The order is fixed in code (RFC 5 §2.3): compression needs the repetition in the plain bytes, encryption covers everything before it, and redundancy must see the stored bytes last. A chain or an [[envelope]] out of order, or with two transforms in one stage, is refused.",
+    "clash": "Not a stage of the adapters' [[pipeline]], which every request passes through, and not the engine staging a write's bytes in the [[journal]]."
+  },
+  "envelope": {
+    "name": "envelope",
+    "short": "The few bytes at the head of each stored body that list, in order, which transforms were applied to it. A reader undoes exactly those, whatever the configuration says.",
+    "long": "A version byte, a count, then a 2-byte ID for each transform applied: 2 + 2n bytes (RFC 5 §2.4). A transform that declined the chunk is absent. A reader refuses an unknown version or ID, a duplicate, or IDs out of stage order before decoding anything.",
+    "clash": "Not envelope encryption, the layering in which a [[master-key|master key]] wraps the [[data-key|data keys]], although RFC 5 uses that phrase for its keys too. Nor the [[route-envelope|route envelope]] a forwarded call carries."
+  },
+  "material": {
+    "name": "material",
+    "short": "What a [[transform]] needs from outside a body to decode it, such as a key. In this release every material is a key.",
+    "long": "A [[material-provider|material provider]] holds it with a [[fingerprint]] of its content (RFC 5 §2.5). Removing a transform from a chain keeps its material, so what it wrote stays readable; removing material waits until no [[census]] or upload in progress uses it."
+  },
+  "material-provider": {
+    "name": "material provider",
+    "short": "The component that holds a store configuration's keys, for each [[namespace]], and hands a transform the key it asks for. It refuses a key whose content no longer matches its fingerprint.",
+    "long": "It says which key is current for a namespace, and returns a key by ID, or reports it unavailable, unknown or destroyed (RFC 5 §3.1). One backed by a key service never fetches the master key: the service unwraps each namespace key for it."
+  },
+  "fingerprint": {
+    "name": "fingerprint",
+    "short": "A hash that identifies a key's bytes, computed with the key itself as the HMAC key and stored with its ID. A provider refuses to serve a key whose content no longer matches its fingerprint.",
+    "long": "HMAC-SHA256 of the material under the label `dittofs key check v1` (RFC 5 §2.5). The [[chain-id|chain ID]] and the [[census]] name a key by its ID and fingerprint, so a key file replaced under the same ID is refused, never used to decode.",
+    "clash": "Not the [[carver]]'s [[rolling-fingerprint|rolling fingerprint]], which decides where a chunk ends. This one identifies the bytes of a key."
+  },
+  "census": {
+    "name": "census",
+    "short": "The record, kept with each block, of which transforms, versions and keys its bodies used. It says when a key or a transform can be retired.",
+    "long": "The [[block-codec|block codec]] collects it as a block is encoded, and the block's metadata record keeps it; it never changes (RFC 5 §5.3). A read may ask only for keys its block's census lists. Retiring a key means copying every block whose census names it."
+  },
+  "chain-id": {
+    "name": "chain ID",
+    "short": "A 32-byte hash of everything in a chain that decides a body's bytes or length. It is part of every [[block-name|block name]].",
+    "long": "It covers each transform's ID, format version and the settings that change its output, and the ID and [[fingerprint]] of the key in use for the namespace, so rotating a data key changes it (RFC 5 §2.8). A block takes it once, when its name is minted. Decoding never needs it."
+  },
+  "data-key": {
+    "name": "data key",
+    "short": "The key that seals an encrypting [[namespace]]'s chunks. One is current at a time, and it is stored only wrapped under a master key.",
+    "long": "32 random bytes (RFC 5 Appendix B.1, B.2). Each chunk is sealed under a key derived from it and from the chunk's ID. A new data key changes the [[chain-id|chain ID]]; old chunks stay readable while the old key is held. Lost for good, every chunk it sealed is [[lost|Lost]]."
+  },
+  "master-key": {
+    "name": "master key",
+    "short": "The key that wraps a namespace's own keys. Wherever a namespace encrypts or takes backups, it must live off the host: in a key service that never releases it, or in a key file with a checked copy elsewhere.",
+    "long": "Every namespace key, except a non-encrypting namespace's chunk-ID key, is stored only wrapped under one (RFC 5 Appendix B.2). Rotating it wraps those keys again and changes no stored body. Lost for good, it takes every key it wraps with it."
+  },
+  "export-key": {
+    "name": "export key",
+    "short": "The key, one current per [[namespace]], that seals and authenticates the namespace's backups. Rotating it changes the key of the next backup.",
+    "long": "Every namespace has one from its creation, wrapped under a [[master-key|master key]] (RFC 5 Appendix B.2). A rotation keeps the old one, carried inside later backups, so the newest backup opens the older ones. Lost for good, its backups are unreadable; the data is untouched."
   }
 }
