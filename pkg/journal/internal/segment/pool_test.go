@@ -2040,6 +2040,59 @@ func TestPoolReadOnlyMakesNoSpare(t *testing.T) {
 	p.Stop()
 }
 
+// TestPoolReadOnlySetsSparesReady: a pool whose journal is read-only before
+// its first fill makes no spare, so it sets the startup latch at the
+// read-only check. A node waiting on the latch would otherwise stay starting
+// for spares the journal cannot make until it is reopened.
+func TestPoolReadOnlySetsSparesReady(t *testing.T) {
+	ro := &readOnlyFlag{}
+	ro.set(true)
+	seam := newSeam(t)
+	set := segment.NewSet(segCap, nil)
+	m := segment.NewMaker(seam.FS(), set, noMax, 0, nil)
+	p := segment.NewPool(m, segment.Targets{Content: 1}, ro.check, nil)
+	t.Cleanup(p.Stop)
+
+	p.Start()
+	awaitCounters(t, "the read-only pool to set the startup latch", p,
+		func(c segment.PoolCounters) bool { return c.SparesReady })
+	if c := p.Counters(); c.Spares != 0 {
+		t.Fatalf("the read-only pool made %d spares, want none", c.Spares)
+	}
+}
+
+// TestPoolRetriesAFailedFirstMakeOnItsClock: a first make that fails once is
+// retried on the pool's clock while the startup latch is unset, so a device
+// that recovers a moment later is found without a take to kick the pool.
+func TestPoolRetriesAFailedFirstMakeOnItsClock(t *testing.T) {
+	seam := newSeam(t)
+	set := segment.NewSet(segCap, nil)
+	m := segment.NewMaker(seam.FS(), set, noMax, 0, nil)
+	p := segment.NewPool(m, segment.Targets{Content: 1}, nil, nil)
+	clk := kit.NewStopwatchClock()
+	p.SetClock(clk)
+	t.Cleanup(p.Stop)
+
+	if err := seam.Schedule(kit.Failing(kit.OpCreate, "*.spare.tmp", 1, syscall.EIO)); err != nil {
+		t.Fatalf("Schedule: %v", err)
+	}
+	p.Start()
+
+	// The first make fails, and the worker arms its retry on the clock.
+	for range poolAttempts {
+		if clk.Pending() > 0 {
+			break
+		}
+		runtime.Gosched()
+	}
+	if got := clk.Pending(); got == 0 {
+		t.Fatalf("the failed first make armed no timed retry in %d yields", poolAttempts)
+	}
+	clk.Advance(time.Second)
+	awaitCounters(t, "the retried make to land", p,
+		func(c segment.PoolCounters) bool { return c.SparesReady && c.Spares == 1 })
+}
+
 // waitSpares runs WaitSpares until it answers, bounded only by the test's own
 // context: it is the helper of waits expected to settle, whose success must not
 // depend on real time. A wait that never answers fails at the panicking

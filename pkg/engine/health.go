@@ -49,6 +49,11 @@ const conditionJournalUnreconciled = "journal_unreconciled"
 // read-only: it refuses writes and serves reads.
 const conditionJournalReadOnly = "journal_read_only"
 
+// conditionJournalSparesUnready is the condition for a journal whose spare
+// pool has not reached its targets because its latest make failed: the node
+// stays starting until it does, and the condition names the error.
+const conditionJournalSparesUnready = "journal_spares_unready"
+
 // readOnlyCondition is journal_read_only for the journal id of device dir in
 // state ro, and whether ro is read-only. It names the check the journal's
 // probe found failing, which keeps the state, or else the error that entered
@@ -66,6 +71,22 @@ func readOnlyCondition(ro journal.ReadOnlyState, dir string, id journal.JournalI
 		Subject: Subject{Scope: ScopeJournal, ID: hex.EncodeToString(id[:]), Name: dir},
 		Cause:   cause,
 		Detail:  "the journal refuses writes until it is reopened; reads are served",
+	}, true
+}
+
+// sparesUnreadyCondition is journal_spares_unready for the journal id of
+// device dir when its pool has not reached its targets and its latest make
+// failed, and whether it is raised. It names the error, so an operator sees
+// why the node stays starting.
+func sparesUnreadyCondition(st journal.Stats, dir string, id journal.JournalID) (Condition, bool) {
+	if st.SparesReady || st.SparesError == nil {
+		return Condition{}, false
+	}
+	return Condition{
+		Name:    conditionJournalSparesUnready,
+		Subject: Subject{Scope: ScopeJournal, ID: hex.EncodeToString(id[:]), Name: dir},
+		Cause:   st.SparesError,
+		Detail:  "the journal's spare pool has not reached its targets; its latest make failed",
 	}, true
 }
 

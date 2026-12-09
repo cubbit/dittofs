@@ -451,6 +451,9 @@ func (e *Engine) Stats() Stats {
 		if c, ok := readOnlyCondition(st.ReadOnly, dir, id); ok {
 			js.Conditions = append(js.Conditions, c)
 		}
+		if c, ok := sparesUnreadyCondition(st, dir, id); ok {
+			js.Conditions = append(js.Conditions, c)
+		}
 		// ponytail: every journal condition the set holds is reported for
 		// the one device Start serves, as Start's own ponytail says. Key
 		// them by the group commit's journal once Start serves more.

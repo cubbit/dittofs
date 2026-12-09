@@ -768,6 +768,11 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	}
 	c.contentTarget = targets.Content
 	c.pool = segment.NewPool(maker, targets, d.Admit, deps.Log)
+	// The pool retries a failed first fill on the journal's clock: an
+	// unready node takes no traffic, so no take would kick the pool, and a
+	// device that recovers a moment later would otherwise leave readiness
+	// at starting until a restart.
+	c.pool.SetClock(deps.Clock)
 	// The second new spare in a row whose directory sync the device refused
 	// makes the journal read-only: Enter keeps the state and names the
 	// device's refusal in it, and the pool's own read-only check — the Admit

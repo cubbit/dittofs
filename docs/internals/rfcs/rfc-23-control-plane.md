@@ -643,7 +643,7 @@ begins. Steps 5, 6, 7 and 9 start the components in build order (§2.1):
     the port each adapter bound included; a write that fails, or does not answer within its bound, fails the start.
     Then **reconcile** (§2.3) until `Stop`.
 
-Readiness turns true once every adapter the records enable is serving or was refused at configured ([RFC 20 §3.7](rfc-20-adapters.md#3.7%20Health%20and%20probes)), step 10 has written the node's status, and every journal's spare pool has reached its targets at least once, so a write is not refused for want of a spare; a refused one raises `adapter_refused` and the others serve. Only the probe waits on the spares: the API admits its calls from step 7 as before, so a pool that never settles leaves a node its operators can sign in to.
+Readiness turns true once every adapter the records enable is serving or was refused at configured ([RFC 20 §3.7](rfc-20-adapters.md#3.7%20Health%20and%20probes)), step 10 has written the node's status, and every journal's spare pool has reached its targets at least once or stopped short for good — a full device, the journal's maximum, or a read-only journal — so a write is not refused for want of a spare the pool could still make; a refused one raises `adapter_refused` and the others serve. Only the probe waits on the spares: the API admits its calls from step 7 as before, so a pool that never settles leaves a node its operators can sign in to.
 Until that write commits, the store holds the last start's status, whose ports
 a restart may have released, so a reader that waits on `/health/ready` reads
 this start's.
