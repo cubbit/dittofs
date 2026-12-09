@@ -260,8 +260,9 @@ already done, and what remains is smaller and different:
 
    Outside the block tier itself and the v1 store, nothing on `feat/storage-v2` imports any of
    them. Deleting them also drops `github.com/pierrec/lz4/v4`, which only
-   `middleware/compression` imports. The conflict: RFC 8 plan rule 7 ends "v1 is not touched: it is
-   deleted at the cutover" (`.planning/rfc-8-journal-only-engine-plan.md:357`), while the 3 Nov
+   `middleware/compression` imports. The conflict: RFC 8 plan rule 7 then ended "v1 is not touched: it is
+   deleted at the cutover" (`.planning/rfc-8-journal-only-engine-plan.md`, rule 7, since
+   reworded by #7807), while the 3 Nov
    decision is to delete v1 "as soon as nothing live depends on it". **Answered yes** (Marco,
    2026-11-23): the block tier goes in stage 4, as T2.4 (1.5 md).
 
@@ -549,7 +550,7 @@ this epic implements: one image and two Linux tarballs.
 - **Other plans name "stage 4" in its old sense** ("`type: kv`, off by default"):
   - `.planning/rfc-8-engine-epic9.md:80,283` and `rfc-8-engine-epic10.md:80` say "`node.New`:
     stage 4", which RFC 23's node now does (`internal/node/node.go:270-283`);
-  - `rfc-8-journal-only-engine-plan.md:1234`'s "every share has a remote" row gives RFC 23's plan
+  - `rfc-8-journal-only-engine-plan.md`'s "every share has a remote" row gives RFC 23's plan
     as owner, with trigger "stage 4";
   - `rfc-14-open-state-plan.md:94`.
 
