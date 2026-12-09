@@ -176,10 +176,9 @@ func TestTLSNFSv41CertificateReplaced(t *testing.T) {
 // call in the clear, and opportunistic refusing one.
 //
 // decision: the mount in the clear waits one second for an answer, and
-// retries once. The server closes a call in the clear under require with no
-// reply, and the client, unanswered, connects again and resends it in a
-// loop until its timeout, which at the defaults outlasts the mount's own
-// two-minute bound.
+// retries once, so a refusal shows in seconds: at the default timeout and
+// retries the client outlasts the mount's own two-minute bound. Overturned
+// if the refusal ever comes as an answer the client reports at once.
 func TestTLSNFSv41Require(t *testing.T) {
 	s := helpers.Start(t)
 	ca := newAuthority(t, "require")
