@@ -152,8 +152,9 @@ func TestATruncateFailingAfterTheRestReportsWhatWasApplied(t *testing.T) {
 }
 
 // GetAttr answers the overlay's size when a truncate is pending, and the
-// larger of it and the record's when not; its times and version never move
-// back from the record's.
+// larger of it and the record's when not; its charge raised by the bytes
+// pending writes hold past the record's size, no higher than the size; its
+// times and version never move back from the record's.
 func TestGetAttrJoinsTheOverlay(t *testing.T) {
 	s := newAttrs(t)
 	ctx := t.Context()
@@ -169,21 +170,25 @@ func TestGetAttrJoinsTheOverlay(t *testing.T) {
 		name  string
 		stage func(entity.FileID) error
 		want  int64
+		used  int64
 	}{
-		{"writes past the record", write(2 << 20), 2 << 20},
-		{"writes within the record", write(512 << 10), 1 << 20},
-		{"a truncate", func(f entity.FileID) error { return s.engine.Truncate(ctx, share, f, 512<<10) }, 512 << 10},
-		{"nothing pending", func(entity.FileID) error { return nil }, 1 << 20},
+		{"writes past the record", write(2 << 20), 2 << 20, 1<<20 + 1},
+		{"writes within the record", write(512 << 10), 1 << 20, 1 << 20},
+		{"a truncate", func(f entity.FileID) error { return s.engine.Truncate(ctx, share, f, 512<<10) }, 512 << 10, 512 << 10},
+		{"nothing pending", func(entity.FileID) error { return nil }, 1 << 20, 1 << 20},
 	} {
 		// The record's version and change time are past the overlay's,
 		// drawn from the wall clock now.
 		f := entity.NewFileID()
 		s.must(t, c.stage(f))
-		rec := vfs.File{ID: f, Share: share, Type: entity.Regular, Size: 1 << 20, Version: entity.VersionOf(1 << 62), Change: time.Now().Add(time.Hour)}
+		rec := vfs.File{ID: f, Share: share, Type: entity.Regular, Size: 1 << 20, Charged: 1 << 20, Version: entity.VersionOf(1 << 62), Change: time.Now().Add(time.Hour)}
 		got, err := s.joined(ctx, rec)
 		s.must(t, err)
 		if got.Size != c.want || got.Version != rec.Version || !got.Change.Equal(rec.Change) {
 			t.Errorf("%s: size %d version %v ctime %v; want %d, the record's", c.name, got.Size, got.Version, got.Change, c.want)
+		}
+		if got.Charged != c.used {
+			t.Errorf("%s: charged %d, want %d", c.name, got.Charged, c.used)
 		}
 	}
 }

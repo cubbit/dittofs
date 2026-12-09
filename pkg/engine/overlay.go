@@ -27,7 +27,9 @@ func (e *Engine) Overlay(ctx context.Context, s entity.ShareID, f entity.FileID)
 
 // replay is the overlay ops leave, replayed in their order, which is version
 // order: a truncate sets Size and SizeSet, each later write or clone raises Size
-// to its end, and Version is the last operation's. pending false: ops is empty.
+// to its end, each write adds to Written what a truncate, a deallocate or a
+// clone's journal step then cuts, and Version is the last operation's.
+// pending false: ops is empty.
 //
 // decision: the journal records one time per write, its mtime, zero when
 // suspended, so the overlay's times are the entry's clock times: Ctime the
@@ -42,11 +44,22 @@ func replay(ops []pendingOp) (o Overlay, pending bool) {
 			continue
 		}
 		live++
+		x := entity.ExtentOf(op.extent.Off, opEnd(op.extent))
 		switch op.kind {
 		case opTruncate:
 			o.Size, o.SizeSet = op.extent.Off, true
-		case opWrite, opClone:
-			o.Size = max(o.Size, opEnd(op.extent))
+			o.Cut(entity.ExtentOf(op.extent.Off, entity.EndOfFile))
+		case opWrite:
+			o.Size = max(o.Size, x.End())
+			o.Write(x)
+			for _, l := range op.lost {
+				o.Cut(l) // lost runs commit charging nothing
+			}
+		case opClone:
+			o.Size = max(o.Size, x.End())
+			o.Cut(x)
+		case opDeallocate:
+			o.Cut(x)
 		}
 		o.Ctime = op.at
 		if op.setsMtime {

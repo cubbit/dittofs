@@ -618,7 +618,8 @@ func mountOptions(t *testing.T, path string) []string {
 // decision: the test copies with ReadFrom, which asks the kernel to copy
 // (copy_file_range), rather than with cp: whether cp asks depends on its
 // version and on the source's blocks, and newer ones read and write when
-// told --sparse=never, as a file the node just wrote reports no blocks.
+// told --sparse=never, so the COPY the test looks for would rest on the
+// host's cp.
 func TestNFSCopyAcrossNamespaces(t *testing.T) {
 	from := writableShare(t, "copy-from")
 	to := helpers.NewShareIn(t, "copy-to", helpers.NewNamespace(t))
