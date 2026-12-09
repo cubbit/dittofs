@@ -27,6 +27,19 @@ func NewOS(dir string) *OS {
 	return newOS(dir, realTable)
 }
 
+// NewUnsyncedOS returns the storage over the existing directory dir with
+// every sync dropped, of a file and of the directory: the rest is NewOS's,
+// allocation, extent reports and spare conditioning included. What is written
+// reaches the page cache, so it reads back and survives a close and reopen,
+// but not a power loss.
+//
+// decision: for a test that simulates its crash elsewhere and whose calls
+// would otherwise wait on the host's disk; nothing outside a test builds one.
+// Withdrawn if such a test must show data surviving a power loss.
+func NewUnsyncedOS(dir string) *OS {
+	return newOS(dir, unsynced(realTable))
+}
+
 // newOS returns the storage over dir, making its system calls through c.
 func newOS(dir string, c calls) *OS {
 	return &OS{

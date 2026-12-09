@@ -20,6 +20,10 @@ type Config struct {
 	Tracer  Tracer
 	Logger  *slog.Logger
 	Storage storage.FS
+	// StorageOf, when Storage is nil, gives the journal its storage for the
+	// directory it opens, so one set of options serves journals in
+	// different directories, each through its own.
+	StorageOf func(dir string) storage.FS
 
 	// MountProbe, when not nil, gathers the platform check's inputs for the
 	// directory instead of the platform's own probe. It is the hook the

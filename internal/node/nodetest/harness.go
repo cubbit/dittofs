@@ -445,12 +445,18 @@ func (h *Harness) Store() *metadata.Store { return h.store }
 // closed closes again harmlessly. It first waits for the previous KV's lock
 // on the directory to be released, which the kernel may do after that KV's
 // close returns.
+//
+// decision: the KV syncs no commit to the device. A crash here is the
+// fence's record, not the device's, as the journal seam's is, so a sync
+// would only make each API call wait on the host's disk, past the API's
+// write timeout on a busy one. Overturned if a test must show a commit
+// surviving a power loss, which needs a harness that drops the page cache.
 func (h *Harness) openKV(t testing.TB, faulted bool) {
 	t.Helper()
 	if h.dir != "" {
 		h.awaitStoreUnlocked(t)
 	}
-	db, err := badgerkv.Open(badgerkv.Options{Dir: h.dir, NodeID: nodeID, Clock: h.clock.Now})
+	db, err := badgerkv.Open(badgerkv.Options{Dir: h.dir, NodeID: nodeID, Clock: h.clock.Now, Unsynced: true})
 	if err != nil {
 		t.Fatalf("nodetest: open the KV: %v", err)
 	}
@@ -483,10 +489,19 @@ func (h *Harness) openStore(t testing.TB) {
 func (h *Harness) build(t testing.TB) {
 	t.Helper()
 	h.cfg.Metrics = metrics.New("test", "test")
+	// decision: the journal syncs nothing to the device, and does the rest
+	// on the platform's storage as a node does, spare conditioning included.
+	// A crash here is the seam's record, not the device's, so a sync would
+	// only make the node wait on the host's disk: its spare pool, past
+	// readiness's bound on a busy one. Overturned if a node test must show
+	// data surviving a power loss, which needs a harness that drops the page
+	// cache.
+	st := journaltest.UnsyncedStorage()
 	if h.seam != nil {
 		// A view per node: the one before a crash fails every call after it.
-		h.cfg.Journal = append(journalOptions(journal.MaxBytesOf(h.cfg.Journal...)), journal.WithStorage(h.seam.FS()))
+		st = journal.WithStorage(h.seam.FS())
 	}
+	h.cfg.Journal = append(journalOptions(journal.MaxBytesOf(h.cfg.Journal...)), st)
 	n, err := h.newNode(h.cfg)
 	if err != nil {
 		t.Fatalf("nodetest: build the node: %v", err)

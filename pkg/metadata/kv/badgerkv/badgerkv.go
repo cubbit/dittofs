@@ -40,11 +40,16 @@ type Options struct {
 	// directory; nil reads it from the operating system. A store in memory
 	// reads none.
 	FreeSpace func(dir string) (int64, error)
+	// Unsynced skips the device sync of each commit: a commit returns once
+	// Badger has written it, so it survives a reopen but not a power loss.
+	// For a test that simulates its crash above the store, whose calls would
+	// otherwise wait on the host's disk; a node never sets it.
+	Unsynced bool
 }
 
-// Store is a kv.KV on Badger. Every commit is synced to the device before
-// Update returns, and concurrent commits share one sync (syncer): Badger's
-// own sync is off, because it syncs its memtable WAL once per transaction even
+// Store is a kv.KV on Badger. Unless Options.Unsynced is set, every commit is
+// synced to the device before Update returns, and concurrent commits share
+// one sync (syncer): Badger's own sync is off, because it syncs its memtable WAL once per transaction even
 // when it writes several in one batch. No snapshot sees a commit before it is
 // durable either: a View, or an Update that returns having read one, waits for
 // its sync.
@@ -122,7 +127,11 @@ func Open(opts Options) (*Store, error) {
 			_ = db.Close() // the open already failed; that error is the one returned
 			return nil, err
 		}
-		if y, err = newSyncer(db, opts.Dir); err != nil {
+		// Unsynced has no syncer, so durable answers at once, as in memory.
+		if !opts.Unsynced {
+			y, err = newSyncer(db, opts.Dir)
+		}
+		if err != nil {
 			_ = db.Close() // the open already failed; that error is the one returned
 			return nil, err
 		}

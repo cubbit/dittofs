@@ -77,3 +77,10 @@ var realTable = calls{
 	getVolumeNameForVolumeMountPoint: windows.GetVolumeNameForVolumeMountPoint,
 	deviceIoControl:                  windows.DeviceIoControl,
 }
+
+// unsynced returns c with FlushFileBuffers answering at once, without
+// reaching the kernel.
+func unsynced(c calls) calls {
+	c.flushFileBuffers = func(windows.Handle) error { return nil }
+	return c
+}

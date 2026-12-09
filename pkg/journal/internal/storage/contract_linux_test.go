@@ -15,5 +15,10 @@ func init() {
 		open: func(t *testing.T, dir string) storage.FS {
 			return platform.NewOS(dir)
 		},
+	}, target{
+		name: "platform.OS unsynced",
+		open: func(t *testing.T, dir string) storage.FS {
+			return platform.NewUnsyncedOS(dir)
+		},
 	})
 }
