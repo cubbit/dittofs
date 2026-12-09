@@ -482,23 +482,34 @@ func TestFlakyIssuesOpenedByHand(t *testing.T) {
 // gives it, is the issue of each test that field names, and of their parent
 // tests, however it is worded, and never of a test only its title names: a
 // title that names the test in another case or before a . doesn't stop the
-// field finding it, and a second test the title names in its prose gets an
-// issue of its own. A line in a fenced log is no field: a body whose only
-// Rate line is in its log gets the field first, and leaves the log as it is.
+// field finding it, nor does a . that ends the field, and a second test the
+// title names in its prose gets an issue of its own. A field that names no
+// test, left at the form's TestName or set to unknown, in any case and with
+// a . or marks around it, counts as none, so the title finds the issue. A line
+// in a fenced log is no field: a body whose only Rate line is in its log gets
+// the field first, and leaves the log as it is.
 func TestFlakyIssuesOpenedByHandWithATestField(t *testing.T) {
 	g, c := newTracker(t)
 	log := "It reads too slowly:\n\n```\nRate: 120 MB/s\nwant: 150 MB/s\n```\n"
+	form := "### Fields\n\nTest: TestName (./pkg/...)\nSuite: unit\nSeen: develop retry | PR CI | nightly | local, <link to the run>\nRate: once\n"
 	for _, is := range []struct{ title, body string }{
 		{"flaky: TestJournalClose hangs: Close and a write wait on each other", "Test: TestJournalClose (./pkg/journal)\r\nSeen: PR CI, https://ci.example/runs/1\r\nRate: once\r\n"},
 		{"flaky: OPEN5: fails while READ3 holds the file", "Test: OPEN5 (pynfs)\n"},
 		{"flaky: the watcher leaks in testWatch.", "### Fields\n\nTest: `TestWatch/stop` (./pkg/watch)\n"},
 		{"flaky: TestThroughput: below its floor", log},
+		{"flaky: TestLease: a renewal comes late", form},
+		{"flaky: TestRename: the target reads stale", "Test: unknown\n"},
+		{"flaky: the cache drops an entry", "Test: TestEvict.\n"},
+		{"flaky: TestSeek: an offset drifts", "Test: `Unknown`.\n"},
+		{"flaky: TestStat: a size reads 0", "Test: TestName.\n"},
 	} {
 		g.add(is.title, "open")
 		g.issues[len(g.issues)-1].labels, g.issues[len(g.issues)-1].Body = flakyLabels, is.body
 	}
 	cell := report.Cell{Name: "unit", Result: report.Passed, Tests: []report.Test{
 		flaky("TestJournalClose", ""), flaky("OPEN5", ""), flaky("READ3", "short read"), flaky("TestWatch", ""), flaky("TestThroughput", ""),
+		flaky("TestLease", ""), flaky("TestRename", ""), flaky("TestEvict", ""), flaky("TestSeek", ""),
+		flaky("TestStat", ""),
 	}}
 	postAs(t, c, "7", run("20261022T100000Z-wwwwwww1", "merge", cell))
 	postAs(t, c, "8", run("20261022T110000Z-wwwwwww2", "merge", cell))
@@ -509,13 +520,31 @@ func TestFlakyIssuesOpenedByHandWithATestField(t *testing.T) {
 		"Seen: " + seen + "\nRate: " + rate + "\nTest: OPEN5 (pynfs)\n\n" + mark + "\n",
 		"Seen: " + seen + "\nRate: " + rate + "\n### Fields\n\nTest: `TestWatch/stop` (./pkg/watch)\n\n" + mark + "\n",
 		"Seen: " + seen + "\nRate: " + rate + "\n" + log + "\n" + mark + "\n",
+		"### Fields\n\nTest: TestName (./pkg/...)\nSuite: unit\nSeen: develop retry | PR CI | nightly | local, <link to the run>; " + seen + "\nRate: once; " + rate + "\n\n" + mark + "\n",
+		"Seen: " + seen + "\nRate: " + rate + "\nTest: unknown\n\n" + mark + "\n",
+		"Seen: " + seen + "\nRate: " + rate + "\nTest: TestEvict.\n\n" + mark + "\n",
+		"Seen: " + seen + "\nRate: " + rate + "\nTest: `Unknown`.\n\n" + mark + "\n",
+		"Seen: " + seen + "\nRate: " + rate + "\nTest: TestName.\n\n" + mark + "\n",
 	} {
 		if got := g.issues[i].Body; got != want {
 			t.Errorf("#%d, %s:\n%q, want\n%q", i+1, g.issues[i].Title, got, want)
 		}
 	}
-	if len(g.issues) != 5 || g.issues[4].Title != "flaky: READ3: short read" {
+	if len(g.issues) != 10 || g.issues[9].Title != "flaky: READ3: short read" {
 		t.Errorf("%d issues, the last %q, want READ3's alone opened", len(g.issues), g.issues[len(g.issues)-1].Title)
+	}
+}
+
+// A Test field whose name ends in _ names that test, though without the _ it
+// would be the form's TestName: the issue is found by its field, with a title
+// that names no test, and no second one opens.
+func TestFlakyIssueFieldNameEndingInUnderscore(t *testing.T) {
+	g, c := newTracker(t)
+	g.add("flaky: a cache entry is dropped", "open")
+	g.issues[0].labels, g.issues[0].Body = flakyLabels, "Test: TestName_\n"
+	postAs(t, c, "7", run("20261022T100000Z-wwwwwww1", "merge", report.Cell{Name: "unit", Result: report.Passed, Tests: []report.Test{flaky("TestName_", "")}}))
+	if len(g.issues) != 1 || !strings.Contains(g.issues[0].Body, "Rate: 1 develop run since 2026-10-22") {
+		t.Errorf("%d issues, the first's body %q, want TestName_'s flake on the one issue", len(g.issues), g.issues[0].Body)
 	}
 }
 
@@ -596,7 +625,7 @@ func TestFlakyTestsOfOneNameShareAnIssue(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(g.issues) != 1 || !strings.Contains(g.issues[0].Body, "\nSuite: pjdfstest\n") ||
-		!strings.Contains(out.String(), "open/00.t in posix/badger-s3: counted with open/00.t in pjdfstest/badger-s3/4.1, as tests of one name share an issue\n") {
+		!strings.Contains(out.String(), "open/00.t in posix/badger-s3: counted with open/00.t in pjdfstest/badger-s3/4.1, one issue per name\n") {
 		t.Errorf("%d issues, output %q", len(g.issues), out.String())
 	}
 }

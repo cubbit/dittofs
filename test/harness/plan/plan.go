@@ -99,14 +99,22 @@ func DocsOnly(changed []string) bool {
 }
 
 // isDocs reports whether a changed path is documentation, which no suite
-// tests.
+// tests: a .md file, an image, LICENSE, .gitignore, or anything under docs/
+// but Go source and module files, as Go Checks reads Go code wherever it is.
+//
+// decision: under docs/, only .go files, go.mod and go.sum are code. A Go
+// package's other files, its cgo and assembly sources and what it embeds,
+// count as documentation there, as no Go package lives under docs/, and the
+// change that adds one adds a .go file. Check them here too if one ever does.
 func isDocs(p string) bool {
 	switch filepath.Ext(p) {
 	case ".md", ".png", ".jpg", ".svg":
 		return true
+	case ".go":
+		return false
 	}
 	base := filepath.Base(p)
-	return strings.HasPrefix(p, "docs/") || base == "LICENSE" || base == ".gitignore"
+	return strings.HasPrefix(p, "docs/") && base != "go.mod" && base != "go.sum" || base == "LICENSE" || base == ".gitignore"
 }
 
 // touches reports whether a change touches one of a suite's paths. A suite

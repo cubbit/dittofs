@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/cubbit/dittofs/test/harness/report"
 )
@@ -419,7 +420,7 @@ func (c Client) postFlaky(ctx context.Context, cells map[string]report.Cell, las
 	for _, name := range slices.Sorted(maps.Keys(cells)) {
 		for _, f := range flakes(cells[name]) {
 			if first, ok := flaky[f.Name]; ok {
-				shared = append(shared, fmt.Sprintf("%s in %s: counted with %s in %s, as tests of one name share an issue\n", f.Title(), name, first.Title(), first.cell))
+				shared = append(shared, fmt.Sprintf("%s in %s: counted with %s in %s, one issue per name\n", f.Title(), name, first.Title(), first.cell))
 				continue
 			}
 			f.cell = name
@@ -557,12 +558,17 @@ func flakes(c report.Cell) []flaked {
 // issue any of its test's subtests has, and so does the test's own, and the
 // test notifies once. The tests an issue names are the one its body records,
 // as dt writes on an issue it opens, or else those its Test field names, or
-// else, with no such field, those its title names, however a person worded
-// either: a name with no letter, digit, _, ., - or / before it and no letter,
-// digit, _, . or - after it; or else the test whose name dt's own title cuts
-// short. A record that doesn't parse counts as none here, so the Test field or
-// the title finds the issue, and postFlaky leaves it with an error. An issue
-// labelled develop-red is never one: it is a failing test's.
+// else, with no such field or one that names no test, those its title names,
+// however a person worded either: a name with no letter, digit, _, ., - or /
+// before it and no letter, digit, _, . or - after it, but a . that ends the
+// line; or else the test whose name dt's own title cuts short. A record that
+// doesn't parse counts as none here, so the Test field or the title finds the
+// issue, and postFlaky leaves it with an error. An issue labelled develop-red
+// is never one: it is a failing test's.
+//
+// decision: a . after a name ends it only at the end of the line, as a full
+// stop: inside a line it can go on a longer name, as TestX/v1.2 goes on
+// TestX/v1.
 //
 // decision: a new issue recurs after the newest closed issue that would have
 // counted the flake while open, so a subtest's names its test's or a
@@ -588,13 +594,12 @@ func flakes(c report.Cell) []flaked {
 // flakes.
 func naming(issues []issue, names []string) (open issue, closed int) {
 	for _, n := range names {
-		named := regexp.MustCompile(`(^|[^\w./-])` + regexp.QuoteMeta(n) + `($|[^\w.-])`)
+		named := regexp.MustCompile(`(^|[^\w./-])` + regexp.QuoteMeta(n) + `(\.?$|[^\w.-])`)
 		for _, is := range issues {
 			f, _, _, _ := lastFlake(is.Body)
-			_, test := field(is.Body, "Test")
 			switch {
 			case is.hasLabel(label):
-			case f.Test != "" && f.Test != n && !strings.HasPrefix(f.Test, n+"/"), f.Test == "" && !named.MatchString(cmp.Or(strings.TrimPrefix(test, "Test: "), is.Title)) && !cutInName(is.Title, n):
+			case f.Test != "" && f.Test != n && !strings.HasPrefix(f.Test, n+"/"), f.Test == "" && !named.MatchString(cmp.Or(testField(is.Body), is.Title)) && !cutInName(is.Title, n):
 			case is.State != "open":
 				closed = max(closed, is.Number)
 			case open.Number == 0 || is.Number < open.Number:
@@ -606,6 +611,26 @@ func naming(issues []issue, names []string) (open issue, closed int) {
 		}
 	}
 	return open, closed
+}
+
+// testField is the value of body's Test field, "" when it has none or the
+// field names no test: its first word, without the marks around it, as in
+// `unknown` or unknown., is unknown, which the flaky test's issue form allows,
+// or the form's own TestName, left in place. A _ is a name's own, so it stays,
+// and TestName_ names a test.
+//
+// decision: a field whose first word is TestName names no test, though a test
+// could have that name: none has, and its issue would still be found by its
+// title.
+func testField(body string) string {
+	_, line := field(body, "Test")
+	value := strings.TrimSpace(strings.TrimPrefix(line, "Test: "))
+	first, _, _ := strings.Cut(value, " ")
+	first = strings.TrimFunc(first, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' })
+	if first == "TestName" || strings.EqualFold(first, "unknown") {
+		return ""
+	}
+	return value
 }
 
 // cutInName reports whether title is dt's own title for name's issue, cut
