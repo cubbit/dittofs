@@ -105,11 +105,14 @@ func (t transformSettings) Validate() error {
 		return err
 	}
 
+	// decision: kmip_client_key is not required beside materials.kmip, though
+	// the provider cannot reach the key service without it: a store's create
+	// seals only its credential, so a store naming a key service is created
+	// first and its client key sealed after, through the generic setting
+	// route, which names the store's scope as the secret's owner. Require it
+	// once a create can seal it.
 	kmip := t.Materials.KMIP != nil
-	switch {
-	case kmip && t.KMIPClientKey == (entity.SecretRef{}):
-		return errors.New("kmip_client_key: required with materials.kmip")
-	case !kmip && t.KMIPClientKey != (entity.SecretRef{}):
+	if !kmip && t.KMIPClientKey != (entity.SecretRef{}) {
 		return errors.New("kmip_client_key: set without materials.kmip")
 	}
 
