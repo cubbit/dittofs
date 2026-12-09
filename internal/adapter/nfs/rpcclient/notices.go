@@ -99,14 +99,17 @@ func (n *Notices) Report(from, host netip.Addr, args []byte) {
 	}
 	if !n.ticking {
 		n.ticking = true
-		go n.tick()
+		// Armed here, not in the goroutine, so the first round falls 10 s
+		// after this report however late the goroutine starts.
+		go n.tick(n.clock.After(noticeRound))
 	}
 }
 
-// tick starts a round every 10 s on the clock while a notice is pending.
-func (n *Notices) tick() {
+// tick starts a round when next closes, and every 10 s on the clock after
+// it, while a notice is pending.
+func (n *Notices) tick(next <-chan struct{}) {
 	for {
-		<-n.clock.After(noticeRound)
+		<-next
 		n.mu.Lock()
 		n.round()
 		if len(n.m) == 0 {
@@ -115,6 +118,7 @@ func (n *Notices) tick() {
 			return
 		}
 		n.mu.Unlock()
+		next = n.clock.After(noticeRound)
 	}
 }
 
