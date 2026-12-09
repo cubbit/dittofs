@@ -618,3 +618,33 @@ func (t *Tracker) carryForgetLocked(src, cp Rec) (crossed []core.SegmentID, rel 
 	crossed, rel, retest = t.registerForgetLocked(cp, segs, pending, false)
 	return crossed, rel, retest, true
 }
+
+// moveForgetReappendLocked moves a failed window's forget placement to its
+// re-appended copy. The failed source is not a fallback for the copy, so its
+// registration goes before the copy's lands; leaving both would let the
+// identity class's two-segment rule make the durable copy weightless while
+// the failed source survives. A confirmed source is the exception: it is
+// already durable, so it stays beside the unconfirmed copy and the ordinary
+// carry rule keeps the pair safe. The caller holds rm.
+func (t *Tracker) moveForgetReappendLocked(src, cp Rec) (crossed []core.SegmentID, rel []spentRec, retest, ok bool) {
+	srcSnap, ok := t.forgets[src]
+	if !ok {
+		return nil, nil, false, false
+	}
+	if t.forgetConfirmed[src] {
+		return t.carryForgetLocked(src, cp)
+	}
+	pending := t.forgetPending[src]
+	segs := make([]core.SegmentID, 0, len(srcSnap))
+	for s := range srcSnap {
+		segs = append(segs, s)
+	}
+	t.forgetTaken(src)
+	delta, taken := t.take(src)
+	if taken {
+		rel = append(rel, spentRec{rec: src, delta: delta})
+	}
+	crossed, movedRel, retest := t.registerForgetLocked(cp, segs, pending, false)
+	rel = append(rel, movedRel...)
+	return crossed, rel, retest, true
+}

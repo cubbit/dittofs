@@ -549,10 +549,13 @@ func (t *Tracker) takePendingReappendLocked(loc segment.Location) (segment.Locat
 // window re-appended from oldLoc to newLoc. The original registration carries
 // the flags the record's drop rule needs — a loss's named sequence and synced
 // state, a hold's cut — so the copy is cloned from it rather than rebuilt
-// from the header. The old registration stays until its segment retires;
-// the identity class then holds the copy alone. When the original append's
-// registration has not landed yet, the new place waits in pendingReappends
-// and the registration picks it up.
+// from the header. The live registration moves to the copy: the failed
+// original is not a fallback, and leaving both would let the identity class's
+// two-segment rule make the durable copy weightless while the failed one
+// survives. A confirmed forget source is the exception, since it is already
+// durable and can safely stay beside its unconfirmed copy. When the original
+// append's registration has not landed yet, the new place waits in
+// pendingReappends and the registration picks it up.
 func (t *Tracker) RegisterReappend(oldLoc, newLoc segment.Location) {
 	if oldLoc == newLoc {
 		return
@@ -576,19 +579,31 @@ func (t *Tracker) RegisterReappend(oldLoc, newLoc segment.Location) {
 	var rel []spentRec
 	retest := false
 	if cp.Kind == format.KindForget {
-		var carried bool
-		crossed, rel, retest, carried = t.carryForgetLocked(src, cp)
-		if !carried {
+		var moved bool
+		crossed, rel, retest, moved = t.moveForgetReappendLocked(src, cp)
+		if !moved {
 			t.rm.Unlock()
 			return
 		}
 	} else {
+		// The old place is a failed window's copy: it is not a fallback
+		// for the re-appended record. Move the live registration rather
+		// than leave two placements whose class weight can let the durable
+		// copy retire while the failed one survives.
+		marks := maps.Clone(t.marks[src])
+		t.markTaken(src)
+		delta, taken := t.take(src)
+		if !taken {
+			t.rm.Unlock()
+			return
+		}
+		rel = append(rel, spentRec{rec: src, delta: delta})
 		crossed = t.addLocked(cp)
-		if marks := t.marks[src]; len(marks) > 0 {
+		if len(marks) > 0 {
 			if t.marks == nil {
 				t.marks = make(map[Rec]map[core.SegmentID]struct{})
 			}
-			t.marks[cp] = maps.Clone(marks)
+			t.marks[cp] = marks
 		}
 	}
 	next, chain := t.takePendingReappendLocked(newLoc)
@@ -1530,8 +1545,10 @@ func (t *Tracker) AbandonForget(rec Rec) {
 // holds clear, every placement's snapshot gains the segments the re-append
 // ledger collected, and the now durable placements leave older same-tag
 // snapshots. The primary holds the unconfirmed homes, and a placement left
-// with an empty snapshot is released. The caller holds no tracker lock.
-func (t *Tracker) CompleteForget(rec Rec, segs []core.SegmentID, durableLoc segment.Location) {
+// with an empty snapshot is released. It reports whether a durable placement
+// was confirmed; false leaves every placement pending and the caller must
+// not acknowledge the forget. The caller holds no tracker lock.
+func (t *Tracker) CompleteForget(rec Rec, segs []core.SegmentID, durableLoc segment.Location) bool {
 	t.rm.Lock()
 	// A pending-only placement has no snapshot entry, but its completion
 	// still has to clear the hold and release its home from older forgets.
@@ -1558,7 +1575,7 @@ func (t *Tracker) CompleteForget(rec Rec, segs []core.SegmentID, durableLoc segm
 			t.forgetPending[p] = true
 		}
 		t.rm.Unlock()
-		return
+		return false
 	}
 	t.refreshSameForgetSnapshotsLocked(rec.Tag, rec.Seq)
 	newer := t.durableNewerSegsLocked(rec.Tag, rec.Seq)
@@ -1606,6 +1623,7 @@ func (t *Tracker) CompleteForget(rec Rec, segs []core.SegmentID, durableLoc segm
 	for _, s := range rel {
 		t.releaseCount(s.rec, s.delta)
 	}
+	return true
 }
 
 // confirmForgetAtLocked marks the placement at loc as the identity's durable

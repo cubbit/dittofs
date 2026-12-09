@@ -156,17 +156,20 @@ lost mark costs a redundant offload rather than the only local copy.
 `Core.Forget` registers its record with `RegisterForgetPending`, not the
 closed `RegisterForget`. The pending flag keeps the record live while its
 snapshot is empty or being extended. After `NoteForgotten`, `Forget` calls
-`CompleteForget(forgetRec, ledgerSegments)` before the epoch bump, index drop,
-and `Set.ForgetTag`.
+`CompleteForget(forgetRec, ledgerSegments, durableLoc)` before the epoch bump,
+index drop, and `Set.ForgetTag`.
 
 `CompleteForget` applies to every live placement of the same forget identity
 (tag and sequence), because repack may have carried the record. It confirms
 the placement the durable wait followed, clears the pending flags, applies
 the primary rule, adds the ledger segments, and drops a placement whose
-snapshot is empty. A placement whose snapshot empties while it is
-unconfirmed is safe to drop because the confirmed primary holds its home.
-`SegmentRetired` leaves a pending forget registered when its snapshot
-empties; `forgetTaken` clears the pending flag.
+snapshot is empty. It returns false when no registered placement is the one
+the wait followed and none was already confirmed; `Forget` then suppresses
+the record, abandons its placements and returns an error rather than
+acknowledge a forget whose durable copy liveness cannot name. A placement
+whose snapshot empties while it is unconfirmed is safe to drop because the
+confirmed primary holds its home. `SegmentRetired` leaves a pending forget
+registered when its snapshot empties; `forgetTaken` clears the pending flag.
 
 Placements of one forget identity (tag and sequence) never hold each other
 live. Exactly one confirmed placement — the durable primary, the one a
@@ -184,11 +187,15 @@ is learned.
 A failed window's re-appended header-only record is registered at its new
 home. The durability layer reports the old and new places to the tracker,
 which clones the original Rec — with the flags its drop rule needs — from its
-placement index and registers the copy. The original registration stays until
-its segment retires, and the identity class then holds the copy alone. A
-re-append that reaches the tracker before the append's caller registers the
-original leaves its new place in a pending map, and the registration picks it
-up, so the copy is never lost to that race.
+placement index and moves the live registration to the copy. The failed
+original is not a fallback: leaving both placements would let the identity
+class's two-segment rule make the durable copy weightless while the failed
+one survives. A confirmed forget source is the exception, because it is
+already durable and can stay beside its unconfirmed copy. A re-append that
+reaches the tracker before the append's caller registers the original leaves
+its new place in a pending map, and the registration picks it up, so the copy
+is never lost to that race; a pending entry whose original never registers
+is dropped when either segment retires.
 
 Repack carries the pending state atomically: `CarryForget(src, cp)` clones the
 source's snapshot and pending flag and registers the copy under one registry

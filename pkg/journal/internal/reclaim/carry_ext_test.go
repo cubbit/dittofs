@@ -1446,7 +1446,9 @@ func TestCarryForgetCarriesPending(t *testing.T) {
 		t.Fatalf("the older snapshot %v does not name the pending newer forget's home %d, want it held until completion", snap, cp.Seg)
 	}
 
-	f.tracker.CompleteForget(src, nil, src.Loc)
+	if !f.tracker.CompleteForget(src, nil, src.Loc) {
+		t.Fatal("CompleteForget did not confirm the durable placement")
+	}
 	if f.tracker.ForgetPendingOf(cp) {
 		t.Fatal("the carried forget is still pending after CompleteForget")
 	}

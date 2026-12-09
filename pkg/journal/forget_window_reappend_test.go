@@ -395,10 +395,12 @@ func TestForgetAOneShotSyncFailureHeals(t *testing.T) {
 	if !ok || newHome == home {
 		t.Fatalf("the re-appended forget's segment = %d (ok %v), want one other than the failed %d", newHome, ok, home)
 	}
-	// The original registration still stands in the failed segment, so the
-	// identity class spans two segments and holds neither. Retiring the
-	// original leaves the re-appended copy as the sole placement, which
-	// must re-hold its segment.
+	// The re-append moved the live registration out of the failed segment,
+	// so the durable copy holds its own segment before the original retires.
+	// Retiring the original changes nothing: it is not a fallback.
+	if !j.core.Liveness().Held(newHome) {
+		t.Fatalf("the re-appended forget's segment %d is not held, want its durable copy registered", newHome)
+	}
 	j.core.Liveness().SegmentRetired(home, nil)
 	if !j.core.Liveness().Held(newHome) {
 		t.Fatalf("the re-appended forget's segment %d is not held after the original retired, want its copy registered", newHome)

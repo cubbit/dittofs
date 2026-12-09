@@ -977,3 +977,16 @@ The next adversarial pass found two more defects, also fixed on this branch:
 - A retry that re-cleared a newer marked piece raised its record version but
   did not persist it, so a later retry could write at the old version. The
   pending entry now keeps the raised version before the fallible append.
+
+## Third adversarial pass
+
+The next adversarial pass found the durable copy could still be the one
+retired. A failed window's re-append left the original registration beside
+the copy, so the identity class's two-segment rule made both weightless; the
+durable copy could then retire while the failed original survived in a
+segment held by unrelated content. The live registration now moves to the
+re-appended copy, and a confirmed forget source is the only one that stays
+beside it. `CompleteForget` also returns whether it confirmed a durable
+placement; `Forget` suppresses, abandons and returns an error instead of
+acknowledging an unconfirmed forget. The pending re-append handoff is dropped
+when either of its segments retires.

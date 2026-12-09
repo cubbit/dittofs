@@ -471,6 +471,14 @@ func (t *Tracker) pruneMarks(seg core.SegmentID) []core.FileID {
 // of a journal whose files hold many records shows in a profile.
 func (t *Tracker) SegmentRetired(seg core.SegmentID, files []core.FileID) {
 	t.rm.Lock()
+	// A re-append whose original never registered — its append failed —
+	// leaves its handoff behind. The old or the new segment's retirement
+	// is the end of any registration that could still claim it.
+	for old, next := range t.pendingReappends {
+		if old.Segment == seg || next.Segment == seg {
+			delete(t.pendingReappends, old)
+		}
+	}
 	// The in-flight class gate's clear: this sweep is the end of the
 	// hand-over the worker marked, and the takes below have re-held each
 	// swept class's survivor or emptied it, so every mark naming this

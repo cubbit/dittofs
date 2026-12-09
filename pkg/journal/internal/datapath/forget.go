@@ -276,7 +276,16 @@ func (c *Core) Forget(ctx context.Context, tag core.ShareTag) error {
 	// outside the barrier cannot outlive the record that ends it. The
 	// placement the wait followed is the identity's durable primary.
 	raced := c.dur.NoteForgotten(tag, seq)
-	c.liveness.CompleteForget(forgetRec, raced, durableLoc)
+	if !c.liveness.CompleteForget(forgetRec, raced, durableLoc) {
+		// The wait answered durable, but no registered placement is the
+		// one it followed. Do not acknowledge a forget whose durable copy
+		// liveness cannot name: suppress the failed record and leave the
+		// tag for the caller's retry.
+		c.dur.FailForget(tag, seq)
+		c.liveness.AbandonForget(forgetRec)
+		gateArmed = false
+		return fmt.Errorf("datapath: forget of tag %d has no confirmed durable placement", tag)
+	}
 	gateArmed = false
 
 	// The epoch moves first, before the index's entries drop: a pass

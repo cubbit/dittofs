@@ -60,9 +60,13 @@ func TestAFailedWindowReappendRegistersTheUnmarkRecord(t *testing.T) {
 	if !ok || newHome == sealed {
 		t.Fatalf("the re-appended unmark's segment = %d (ok %v), want one other than the sealed %d", newHome, ok, sealed)
 	}
+	// The re-append moved the live registration to the durable copy, so its
+	// segment is held before the failed original retires.
+	if !j.core.Liveness().Held(newHome) {
+		t.Fatalf("the re-appended unmark's segment %d is not held, want its durable copy registered", newHome)
+	}
 	// The original unmark record's segment is the other one carrying the
-	// tag's bytes. Retire it: the identity class then holds only the
-	// re-appended copy, which must hold its own segment.
+	// tag's bytes. Retire it: the copy stays the live placement.
 	var unmarkHome core.SegmentID
 	for _, row := range j.core.Set().Snapshot() {
 		if row.ID != sealed && row.ID != newHome && row.Tags[tagT] > 0 {
