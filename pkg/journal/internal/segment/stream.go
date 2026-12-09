@@ -1,6 +1,7 @@
 package segment
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -1530,8 +1531,9 @@ func (s *Stream) roll(hasPayload bool, r Roll, opening bool) (err error) {
 
 	// Install under the lock. A close that raced the roll unwinds the taken
 	// spare itself, for the stream publishes no further location. The
-	// successor was named only after its predecessor's seal was durable, so
-	// the stream takes it never before R24 allows.
+	// successor takes records before its predecessor's seal is durable; the
+	// seal writes the header naming the predecessor once it is durable, and
+	// no sync of the successor starts before that header (R24).
 	s.appendMu.Lock()
 	if s.closed {
 		s.appendMu.Unlock()
@@ -1574,12 +1576,10 @@ func (s *Stream) roll(hasPayload bool, r Roll, opening bool) (err error) {
 	// decision: the entries keep their capacity across the roll, so the
 	// completions of the new segment append under appendMu without regrowing
 	// the slice from nothing — a regrowth copies every entry so far under the
-	// lock, once per doubling, each segment. The seal may read the entries
-	// from this array as it orders them — sealSortedEntries hands it over
-	// without a clone when it already ascends — but it returns before a
-	// successor installs, so the footer's bytes are written by the time the
-	// reset recycles the array. The array is
-	// kept only when the ended segment held no more records than a segment of
+	// lock, once per doubling, each segment. The seal may run behind the
+	// stream, so sealDrainLocked clones the ordered entries before the
+	// successor's appends refill this array; the clone is what the footer
+	// reads while the stream moves on. The array is kept only when the ended segment held no more records than a segment of
 	// the smallest pooled record class can, cap >> minRecordClass: every
 	// record of a 4 KiB or larger write is bigger than 1<<minRecordClass, so a
 	// stream of such writes always reuses it, holding at most append's
@@ -2381,6 +2381,42 @@ func (s *Stream) awaitBehindLocked() {
 	for s.behind != nil && !s.closed {
 		s.drained.Wait()
 	}
+}
+
+// WaitSeals waits until every seal a roll left running behind its stream has
+// settled, or ctx ends. It issues no sync of its own: a caller that needs the
+// sealed segments' storage to be reusable — a repack pass at the journal's
+// capacity — waits here rather than meeting a spare the seal has not freed
+// yet.
+func (ss *Streams) WaitSeals(ctx context.Context) error {
+	for i := 0; i < ss.Len(); i++ {
+		if err := ss.Stream(i).waitSeals(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// waitSeals is WaitSeals for one stream.
+func (s *Stream) waitSeals(ctx context.Context) error {
+	s.appendMu.Lock()
+	defer s.appendMu.Unlock()
+	for s.behind != nil || s.sealState == sealSealing {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// A cond wait has no context: wake it when ctx ends so the loop can
+		// read the error. The callback runs with appendMu held, which the
+		// wait drops.
+		stop := context.AfterFunc(ctx, func() {
+			s.appendMu.Lock()
+			s.drained.Broadcast()
+			s.appendMu.Unlock()
+		})
+		s.drained.Wait()
+		stop()
+	}
+	return nil
 }
 
 // watchIdle installs the clock the stream's idle time is read from: the

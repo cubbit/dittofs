@@ -328,9 +328,8 @@ func writeWhole(ref Ref, p []byte, off int64) error {
 // a permutation — sorting the offsets alone, one comparison a side, and
 // moving each whole entry once into its place — so a full entry never rides a
 // comparison sort's swaps. The slice the stream keeps is handed over untouched
-// in the sorted case: the seal's caller released the appends to the drain
-// before this runs and opens no successor until the seal returns, so the
-// stream refills the slice only after the footer's bytes are written.
+// in the sorted case: the caller clones it before the successor's appends can
+// refill it, for the seal may run behind the stream.
 //
 // ponytail: the permutation is rebuilt per seal from a fresh slice, one
 // allocation of the entries' own size, as the clone it replaces was. Pool

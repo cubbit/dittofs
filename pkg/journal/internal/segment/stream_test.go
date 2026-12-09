@@ -503,6 +503,7 @@ func TestStreamAStraddlingWriteIsSplitAtTheCap(t *testing.T) {
 	if p3.Loc.Segment == p2.Loc.Segment {
 		t.Fatalf("the rest landed in segment %d, want a rolled-to new one", p3.Loc.Segment)
 	}
+	awaitLeftSealed(t, e.s, p2.Loc.Segment) // the header is written once the seal is durable
 	if hdr := streamSegmentHeader(t, e, p3.Loc.Segment); hdr.Predecessor != p2.Loc.Segment {
 		t.Fatalf("the new segment names predecessor %d, want the full segment %d", hdr.Predecessor, p2.Loc.Segment)
 	}
@@ -571,6 +572,7 @@ func TestStreamARecordThatExactlyFillsTheRoomIsOnePiece(t *testing.T) {
 	if p2.Loc.Segment == p.Loc.Segment {
 		t.Fatalf("the append after the exact fill landed in segment %d, want a rolled-to new one", p2.Loc.Segment)
 	}
+	awaitLeftSealed(t, e.s, p.Loc.Segment)
 	if state, err := e.set.State(p.Loc.Segment); err != nil || state != segment.Sealed {
 		t.Fatalf("the exactly-filled segment's state after the roll is %v, %v, want Sealed", state, err)
 	}
@@ -1465,6 +1467,7 @@ func TestStreamASplitPieceTakesTheWholeRoom(t *testing.T) {
 			if state, err := e.set.State(active); err != nil || state != segment.Active {
 				t.Fatalf("the successor's state after the roll is %v, %v, want Active", state, err)
 			}
+			awaitLeftSealed(t, e.s, p.Loc.Segment)
 			if state, err := e.set.State(p.Loc.Segment); err != nil || state != segment.Sealed {
 				t.Fatalf("the full segment's state after the roll is %v, %v, want Sealed", state, err)
 			}

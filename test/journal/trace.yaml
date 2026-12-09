@@ -120,7 +120,7 @@ rfc1 / 9.4 / B / "bounds":
   owner: epic 4
   reason: 'comparison counts per lookup need the index''s counters'
 rfc1 / 9.4 / B / "sync failure":
-  tests: [TestRFC1B_SyncFailure]
+  tests: [TestRFC1B_SyncFailure, TestDetachedSeal_ASealThatFailsBehindTheRollEndsTheSuccessor]
 rfc1 / 9.4 / B / "no version repeats":
   tests: [TestRFC1B_NoVersionRepeats]
 rfc1 / 9.4 / B / "offloaded records below half the headroom":
@@ -352,7 +352,7 @@ rfc1 / 9.7 / "report cost":
 rfc28 / 4.4 / "Bit corruption":
   tests: [TestDamage_BitFlip, TestDamage_BitFlipHeaderOnlyKinds, TestDamage_BitFlipUnmark, TestDamage_BitFlipUnmarkProven, TestDamage_BitFlipUnmarkCatalogued]
 rfc28 / 4.4 / "Crashes":
-  tests: [TestDamage_LostWrites, TestDamage_TornWrites, TestDamage_ReorderedWrites, TestDamage_SuccessorTakenAfterSealSync, TestDamage_OpenUnlinksAfterItsCopiesAreDurable, TestDamage_RefusedOpenNamesAndServesNothing, TestModel_DataPathCrashes]
+  tests: [TestDamage_LostWrites, TestDamage_TornWrites, TestDamage_ReorderedWrites, TestDamage_SuccessorSyncedAfterSealSync, TestDamage_OpenUnlinksAfterItsCopiesAreDurable, TestDamage_RefusedOpenNamesAndServesNothing, TestModel_DataPathCrashes, TestDetachedSeal_AKillWhileTheLeftSegmentsSealIsParkedReopens, TestDetachedSeal_APowerCutWhileTheSealIsBehindKeepsAPrefix]
 rfc28 / 4.4 / "Edits from outside":
   tests: [TestRFC28C_NeighboursSurvive, TestDamage_SegmentDeleted, TestRFC28C_FormatFile, TestRFC28C_UnidentifiedDirectory, TestRFC28C_JournalGone, TestDamage_UnnamedFileLeftAlone, TestRFC28C_TruncatedSealedSegment, TestRFC28C_ForeignSegment, TestDamage_DirectoryRestored, TestRFC28C_StaleExtent]
 rfc28 / 4.4 / edit / "bytes of a record changed":

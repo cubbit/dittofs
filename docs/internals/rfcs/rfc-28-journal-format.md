@@ -410,15 +410,18 @@ the write rate shows before it costs a client.
 > `spare_refusals` or J1's sequential row shows the roll rate at the device's
 > speed.
 
-Every segment begins with a fixed-size header, written once, when a stream
-takes the segment, and covered by its own checksum; the stream's next sync makes
-it durable with the first records after it. It **MUST** identify:
+Every segment begins with a fixed-size header, written once and covered by its
+own checksum. A stream writes it when it takes the segment or, when the
+segment's predecessor seals behind the roll, once that seal is durable; either
+way it is written before the stream's first sync of the segment, which makes it
+durable with the records after it. It **MUST** identify:
 
 - the journal identity of [§2.1](#2.1%20Layout);
 - the segment's own id;
-- its **predecessor**: the id of the segment its append stream sealed before
-  opening this one, or none. A stream with no segment of its own at open, one
-  re-added after a restart with fewer streams, names the latest sealed segment
+- its **predecessor**: the id of the segment its append stream left before
+  opening this one, sealed before this one's header was written, or none. A
+  stream with no segment of its own at open, one re-added after a restart with
+  fewer streams, names the latest sealed segment
   whose header carries its number and that no successor names, so that segment
   stays proven by the chain once the new stream's mark overwrites the old one. A stream that leaves a segment after a failed sync
   ([RFC 1 §5.3](rfc-1-journal.md#5.3%20A%20failed%20sync)), or after a failed append that ended it (above), names none: that segment is never sealed while the journal runs, so
@@ -465,10 +468,13 @@ opened with sharing that permits deletion.
 Sealing writes a **seal marker** after the last record. The marker is not a
 record and has no kind in [§2.3](#2.3%20Records): it carries no file, extent or version, and the
 index never holds it. It **MUST**
-be durable before a successor naming the segment is taken. Bytes after a seal
-marker belong to the footer, never to records. A segment named as another's
-predecessor is therefore known to have been sealed, which is how recovery tells a
-crash from a truncation ([§3.3](#3.3%20Torn%20and%20corrupt%20records)).
+be durable before a successor's header names the segment. A successor may be
+taken, and may take records, while the segment seals behind the roll; its header
+is written only once the seal is durable, and no sync of the successor starts
+before that header. Bytes after a seal marker belong to the footer, never to
+records. A segment named as another's predecessor is therefore known to have
+been sealed, which is how recovery tells a crash from a truncation
+([§3.3](#3.3%20Torn%20and%20corrupt%20records)).
 
 **The seal marker — 32 bytes, at a record slot just past the last record.**
 
@@ -754,6 +760,10 @@ bytes, and `footerOffset` still names the footer just past the seal marker; the
 bytes between footer and trailer — zeros, or the old life's on a recycled
 segment — belong to neither. A stream seals a segment while what remains still
 holds the seal marker, a footer entry for every record in it, and the trailer.
+The seal's two syncs — the records, then the marker, footer and trailer — may
+run behind the stream once the successor is installed, but no sync of the
+successor starts before the header naming the sealed segment is written
+([§2.2](#2.2%20Segments)).
 
 | Offset | Size | Field |
 | --- | --- | --- |
@@ -1204,6 +1214,16 @@ below the synced-through offset a later verifying record names, below a sync mar
 `Through` in its segment (below), or before a seal marker that verifies, are neither: the offset never passes a failed slot ([§2.2](#2.2%20Segments)),
 and a seal makes every record before it durable, so they are synced content the
 device lost, corruption by the rule above.
+
+**A take whose header never landed holds no acknowledged record.** A
+successor's header is written only once its predecessor's seal is durable, and
+before the successor's first sync. So a segment whose header slot is still zeros,
+with nothing proving a sync of it, holds no record a `Sync` acknowledged: its
+records may have reached the device ahead of the predecessor's last ones — a
+later piece of a split write without the piece before it — so every one is torn,
+never read, and what a split write keeps stays a prefix of its pieces. It is
+ended at its first record slot, not attached, and reported as neither damage nor
+a torn tail.
 
 > [!note] ponytail
 > The forward search reads the whole unwritten remainder of each newest segment

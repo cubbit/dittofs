@@ -8,7 +8,6 @@ import (
 	"math"
 	"runtime"
 	"slices"
-	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -204,10 +203,11 @@ const rollMax = math.MaxInt64
 // piece in the full segment and the rest, appended next, in a new segment
 // whose header names the first as predecessor and carries the stream number;
 // each piece carries its own file offset, its length and the write's shared
-// version. In the ordered seam log the full segment's two seal syncs precede
-// the successor's header write, so the seal is durable before the successor
-// is taken. It catches a successor taken before the seal is durable, and a
-// header naming none.
+// version. The full segment's seal runs behind the roll, and a Sync of the
+// stream after it waits for that seal: in the ordered seam log the full
+// segment's two seal syncs precede the successor's first sync, so no sync of
+// the successor proves a seal that is not durable. It catches a successor
+// synced before its predecessor's seal is durable, and a header naming none.
 func TestRollAStraddlingWriteLandsInTwoSegmentsNamingItsPredecessor(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -283,6 +283,7 @@ func TestRollAStraddlingWriteLandsInTwoSegmentsNamingItsPredecessor(t *testing.T
 
 	// The second segment's header names the first as predecessor and carries
 	// the stream number, under the journal's identity.
+	awaitLeftSealed(t, e.s, seg1) // the header is written once the seal is durable
 	hdr := rollHeader(t, e, seg2)
 	if hdr.Predecessor != seg1 {
 		t.Fatalf("the second segment's header names predecessor %d, want the first segment %d", hdr.Predecessor, seg1)
@@ -294,9 +295,13 @@ func TestRollAStraddlingWriteLandsInTwoSegmentsNamingItsPredecessor(t *testing.T
 		t.Fatal("the second segment's header names another identity")
 	}
 
-	// The seal of the first segment is durable before the successor's header
-	// write: in the ordered log, the second of the first segment's seal
-	// syncs comes before the successor segment's first write.
+	// The seal of the first segment is durable before the successor's first
+	// sync: the Sync below waits for the seal running behind the stream, and
+	// in the ordered log the second of the first segment's seal syncs comes
+	// before the successor segment's first sync.
+	if err := e.s.Sync(); err != nil {
+		t.Fatalf("the Sync after the roll: %v", err)
+	}
 	log := f.calls()
 	sealEnd := -1
 	syncs := 0
@@ -313,18 +318,18 @@ func TestRollAStraddlingWriteLandsInTwoSegmentsNamingItsPredecessor(t *testing.T
 	if sealEnd < 0 {
 		t.Fatalf("the ordered log holds %v, want the full segment's two seal syncs", log)
 	}
-	writeAt := -1
+	syncAt := -1
 	for i, c := range log {
-		if c.op == kit.OpWrite && c.name == seg2Name {
-			writeAt = i
+		if c.op == kit.OpSync && c.name == seg2Name {
+			syncAt = i
 			break
 		}
 	}
-	if writeAt < 0 {
-		t.Fatalf("the ordered log holds %v, want the successor's header write", log)
+	if syncAt < 0 {
+		t.Fatalf("the ordered log holds %v, want the successor's sync", log)
 	}
-	if sealEnd >= writeAt {
-		t.Fatalf("the seal's second sync ends at log index %d, after the successor's header write at %d: the successor was taken before the seal was durable", sealEnd, writeAt)
+	if sealEnd >= syncAt {
+		t.Fatalf("the seal's second sync ends at log index %d, after the successor's first sync at %d: the successor was synced before its predecessor's seal was durable", sealEnd, syncAt)
 	}
 
 	// The first segment is sealed and the second active in the ledger.
@@ -383,6 +388,7 @@ func TestRollARecordThatExactlyFillsTheRoomIsWrittenInPlace(t *testing.T) {
 	if p2.Loc.Segment == p.Loc.Segment {
 		t.Fatalf("the append after the exact fill landed in segment %d, want a rolled-to new one", p2.Loc.Segment)
 	}
+	awaitLeftSealed(t, e.s, p.Loc.Segment) // the header is written once the seal is durable
 	if hdr := rollHeader(t, e, p2.Loc.Segment); hdr.Predecessor != p.Loc.Segment {
 		t.Fatalf("the new segment names predecessor %d, want the exact-fill segment %d", hdr.Predecessor, p.Loc.Segment)
 	}
@@ -991,13 +997,13 @@ func TestRollENOSPCAfterAFailedMakeIsNotAnsweredAsSpare(t *testing.T) {
 	}
 }
 
-// TestRollASegmentEndedByAFailedSealSyncNamesNoPredecessor checks R33: a
-// roll whose seal fails on its first or second sync — the record sync or the
-// marker sync, injected on the segment the roll seals — hands the failure to
-// the append that triggered it, stays on the ended segment, and unwinds the
-// spare it took; the next append rolls into a new segment whose predecessor
-// is 0, and the failed segment is ended in the ledger, accounted at its cap.
-// It catches a successor naming a segment the failures ended.
+// TestRollASegmentEndedByAFailedSealSyncNamesNoPredecessor checks R33 under a
+// seal that runs behind the roll: a seal that fails on its first or second
+// sync — the record sync or the marker sync, injected on the segment the roll
+// left — ends that segment and the successor the roll installed, before any
+// sync of the successor is issued; the next append rolls into a new segment
+// whose predecessor is 0, and both ended segments are accounted at their
+// caps. It catches a successor synced or named past a seal that failed.
 func TestRollASegmentEndedByAFailedSealSyncNamesNoPredecessor(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -1043,24 +1049,30 @@ func TestRollASegmentEndedByAFailedSealSyncNamesNoPredecessor(t *testing.T) {
 				t.Fatalf("the straddling AppendRoll placed %d bytes, want a piece", p2.N)
 			}
 
-			// The append that triggered the roll carries the seal's failure:
-			// the roll stays on the ended segment rather than moving the
-			// stream past a window no fsync reached, and the spare it took
-			// is unwound.
+			// The append that triggered the roll lands in the successor: the
+			// seal runs behind the roll. Its failure ends the successor too,
+			// so the Sync that waits the seal out answers ended and no sync
+			// of the successor is ever issued.
 			rest := straddle[p2.N:]
 			h2, b2 := streamWriteHeader(streamFileID(2), 4096+p2.N, rest, 7, core.Version{Counter: 2})
-			if _, err := e.s.AppendRoll(h2, b2, segment.Roll{}); err == nil {
-				t.Fatal("the AppendRoll of the rest answered nil, want the seal's ended failure carried to its caller")
-			} else if !errors.Is(err, segment.ErrSegmentEnded) || !errors.Is(err, syscall.EIO) {
-				t.Fatalf("the AppendRoll of the rest = %v, want ErrSegmentEnded carrying the fault's EIO", err)
-			} else if strings.Count(err.Error(), segment.ErrSegmentEnded.Error()) != 1 {
-				// The seal's own refusal already names the sentinel on every
-				// ended path, so the roll must not wrap it again: a message
-				// naming the end twice reads as two failures.
-				t.Fatalf("the AppendRoll of the rest = %q, want the sentinel named once", err)
+			p2r, err := e.s.AppendRoll(h2, b2, segment.Roll{})
+			if err != nil {
+				t.Fatalf("the AppendRoll of the rest = %v, want nil: the seal runs behind the roll", err)
 			}
-			if state, err := e.set.State(p1.Loc.Segment); err != nil || state != segment.Ended {
-				t.Fatalf("the failed segment's state is %v, %v, want Ended", state, err)
+			succ := p2r.Loc.Segment
+			if succ == p1.Loc.Segment {
+				t.Fatalf("the rest stayed in segment %d, want the successor", succ)
+			}
+			if err := e.s.Sync(); !errors.Is(err, segment.ErrSegmentEnded) {
+				t.Fatalf("the Sync after the failed seal = %v, want ErrSegmentEnded", err)
+			}
+			if got := e.seam.CallsFor(kit.OpSync, streamSegName(succ)); got != 0 {
+				t.Fatalf("the successor took %d syncs, want none: its predecessor's seal failed", got)
+			}
+			for _, id := range []core.SegmentID{p1.Loc.Segment, succ} {
+				if state, err := e.set.State(id); err != nil || state != segment.Ended {
+					t.Fatalf("segment %d's state is %v, %v, want Ended", id, state, err)
+				}
 			}
 
 			// The next append rolls, and its successor names none: the
@@ -1074,21 +1086,21 @@ func TestRollASegmentEndedByAFailedSealSyncNamesNoPredecessor(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the append after the failed seal: %v", err)
 			}
-			if p3.Loc.Segment == p1.Loc.Segment {
+			if p3.Loc.Segment == p1.Loc.Segment || p3.Loc.Segment == succ {
 				t.Fatalf("the append after the failed seal stayed in segment %d, want a rolled-to successor", p3.Loc.Segment)
 			}
 			if hdr := rollHeader(t, e, p3.Loc.Segment); hdr.Predecessor != 0 {
 				t.Fatalf("the new segment names predecessor %d, want none: a failed seal sync ends the segment its roll sealed", hdr.Predecessor)
 			}
-			// Three segments are accounted whole: the ended one, the spare
-			// the failed roll took and unwound, and the successor the next
-			// append took — each at its cap, none leaked as a spare.
+			// Three segments are accounted whole: the seal-ended one, the
+			// successor it ended with it, and the segment the next append
+			// took — each at its cap, none leaked as a spare.
 			c := e.set.Counters()
 			if got := c.UsedBytes - c.Spares*4096; got != 3*4096 {
 				t.Fatalf("the segments account for %d, want three at their caps", got)
 			}
 			if c.Segments != 3 {
-				t.Fatalf("the ledger holds %d segments, want the ended, the unwound and the successor", c.Segments)
+				t.Fatalf("the ledger holds %d segments, want the two ended and the next one", c.Segments)
 			}
 		})
 	}
@@ -1521,6 +1533,7 @@ func TestRollConcurrentAppendersOnOneFullSegmentRollOnce(t *testing.T) {
 	if n != appenders {
 		t.Fatalf("%d records rolled off the full segment, want all %d", n, appenders)
 	}
+	awaitLeftSealed(t, e.s, seg1)
 	if state, err := e.set.State(seg1); err != nil || state != segment.Sealed {
 		t.Fatalf("the full segment's state after the rolls is %v, %v, want Sealed", state, err)
 	}
@@ -1529,26 +1542,20 @@ func TestRollConcurrentAppendersOnOneFullSegmentRollOnce(t *testing.T) {
 	}
 }
 
-// TestRollTheStreamClosedWhileARollRanReturnsClosedAndEndsItsSpare checks
-// the close under a roll: with the seal's first sync parked at the seam, the
-// stream's Close does not return while the roll runs — the seal is one of
-// the in-flight operations Close waits for — and the rolling append returns
-// ErrStreamClosed, its taken spare ended in the ledger at its cap, not leaked
-// as an active segment or a spare.
-func TestRollTheStreamClosedWhileARollRanReturnsClosedAndEndsItsSpare(t *testing.T) {
+// TestRollTheStreamClosedWhileItsSealRanBehindWaitsTheSealOut checks a close
+// that lands while the seal a roll left behind still runs: the rolling append
+// has already returned into the successor, the close refuses every later Seal
+// at once yet waits the seal out before it returns, and the sealed segment
+// and the successor stay accounted whole.
+func TestRollTheStreamClosedWhileItsSealRanBehindWaitsTheSealOut(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	e := rollPin(t, 4096, segment.Targets{Content: 4}, nil).withStream(t, 1)
-	// The ledger assertion below reads the pinned pre-fill whole — the four
-	// spares made, of which the two takes leave two — so the worker must
-	// reach its target before the first take runs, or the count it reads
-	// would be the pre-fill's own progress rather than the takes'.
+	// The ledger assertion below reads the pinned pre-fill whole, so the
+	// worker must reach its target before the first take runs.
 	awaitCounters(t, "the content spares ready", e.pool,
 		func(c segment.PoolCounters) bool { return c.Spares == 4 })
 
-	// One record nearly fills the segment, and the straddling write below
-	// first places its piece; the next append rolls, and its roll seals the
-	// full segment — the seal whose first sync is parked at the hold.
 	warm := make([]byte, 1024)
 	wh, wb := streamWriteHeaderPair(streamFileID(1), 0, warm)
 	warmP := streamAppendWrite(t, e.stream(t), wh, wb)
@@ -1564,34 +1571,20 @@ func TestRollTheStreamClosedWhileARollRanReturnsClosedAndEndsItsSpare(t *testing
 		t.Fatalf("the filling AppendRoll placed the whole %d, want a piece that fills the segment", len(piece))
 	}
 
-	// The rest rolls: its roll seals the full segment, and the hold parks
-	// the seal's first sync — the sync that makes the full segment's
-	// records durable, the first thing a seal does.
+	// The rest rolls, and the hold parks the first sync of the seal the
+	// roll left behind: the append returns into the successor regardless.
 	stop := e.seam.HoldFirst(t, kit.OpSync, streamSegName(seg1))
-	appendErr := make(chan error, 1)
-	go func() {
-		rest := piece[p1.N:]
-		h2, b2 := streamWriteHeader(streamFileID(2), p1.N, rest, 7, core.Version{Counter: 2})
-		_, err := e.s.AppendRoll(h2, b2, segment.Roll{})
-		appendErr <- err
-	}()
-	// The seal's first sync reaches the hold: by then the roll has taken
-	// its spare, for the roll takes before it seals.
+	rest := piece[p1.N:]
+	h2, b2 := streamWriteHeader(streamFileID(2), p1.N, rest, 7, core.Version{Counter: 2})
+	if _, err := e.s.AppendRoll(h2, b2, segment.Roll{}); err != nil {
+		t.Fatalf("the rolling AppendRoll = %v, want nil while its seal runs behind", err)
+	}
 	<-stop.Reached()
 
-	// Close in another goroutine: it sets the stream's closed flag and then
-	// waits the in-flight roll out. The poll below pins the close ahead of
-	// the release, so the roll's next check is guaranteed to see the flag.
-	// That check is the post-seal one inside roll — this test's hold parks
-	// the roll inside its own Seal, so the install step is never reached;
-	// the install-time close check has a case of its own.
 	closed := make(chan error, 1)
 	go func() { closed <- e.s.Close() }()
-	// Seal answers ErrStreamClosed the moment the close has set the stream's
-	// flag — it refuses before it could ever touch the sealing segment — so
-	// polling it pins the close ahead of the release: the roll's install,
-	// still to run, is then guaranteed to see the flag and unwind its
-	// taken spare.
+	// Seal answers ErrStreamClosed once the close has set the stream's flag,
+	// without waiting out the seal behind the stream.
 	for range 1 << 20 {
 		if _, err := e.s.Seal(false); errors.Is(err, segment.ErrStreamClosed) {
 			break
@@ -1600,35 +1593,26 @@ func TestRollTheStreamClosedWhileARollRanReturnsClosedAndEndsItsSpare(t *testing
 	}
 	select {
 	case err := <-closed:
-		t.Fatalf("Close returned %v while a roll was in flight, want it to wait the roll's seal out", err)
-	case err := <-appendErr:
-		t.Fatalf("the rolling append returned %v while its seal's sync was parked and the stream was not yet closed", err)
+		t.Fatalf("Close returned %v while the seal behind the stream was parked, want it to wait the seal out", err)
 	default:
 	}
 
-	// Release the seal's sync: both then return, the append with the
-	// stream's closed refusal, the close nil.
 	stop.Release()
 	if err := <-closed; err != nil {
-		t.Fatalf("Close after the roll's seal: %v", err)
+		t.Fatalf("Close after the seal behind the stream: %v", err)
 	}
-	if err := <-appendErr; !errors.Is(err, segment.ErrStreamClosed) {
-		t.Fatalf("the rolling append after a close = %v, want ErrStreamClosed", err)
+	if state, err := e.set.State(seg1); err != nil || state != segment.Sealed {
+		t.Fatalf("the left segment's state after the close is %v, %v, want Sealed: the close waits its seal out", state, err)
 	}
 
-	// The taken spare is ended in the ledger at its cap: no spare is left
-	// outside the ledger, and no segment is left Active but the ones the
-	// stream holds. A sync parked at the seam held the seal, so the segment
-	// the roll sealed may be either Sealed or Ended here; what the check
-	// pins is that every segment the directory holds is accounted whole.
+	// Every segment the directory holds is accounted whole: the sealed one
+	// and the successor the roll installed.
 	c := e.set.Counters()
 	if got := c.UsedBytes - c.Spares*4096; got != 2*4096 {
 		t.Fatalf("the segments account for %d after the closed roll, want both at their caps", got)
 	}
-	// The two segments — the sealed one and the spare the roll took and
-	// ended — are accounted whole, and every spare of the pinned four is
-	// either taken or still ready in the class: two made it into segments,
-	// two stay ready.
+	// Every spare of the pinned four is either taken or still ready in the
+	// class: two made it into segments, two stay ready.
 	if c.Spares != 2 {
 		t.Fatalf("the ledger holds %d ready spares after the closed roll, want the two of the pinned four the takes never reached", c.Spares)
 	}
@@ -1768,15 +1752,15 @@ func streamWriteHeaderOf(fid core.FileID, off int64, payload []byte) format.Reco
 	return h
 }
 
-// TestRollASegmentItsSealEndedIsReportedNotRolledPast checks the roll's word
-// for the seal it ran: a roll whose seal fails its records' sync — the
-// step that makes the acknowledged records durable — ends the segment, and
-// the roll does not move the stream past the failure as though nothing had
-// happened. The triggering append carries the seal's error, the stream stays
-// on the ended segment, and a Sync before any further append reports the
-// ended segment rather than answering nil for records no fsync reached. It
-// catches a discarded seal failure, the only signal the durability layer
-// ever had that a segment's acknowledged records were lost.
+// TestRollASegmentItsSealEndedIsReportedNotRolledPast checks the word of the
+// seal a roll left behind: a seal that fails its records' sync — the step
+// that makes the acknowledged records durable — ends the segment and the
+// successor the roll installed, so the stream does not move past the failure
+// as though nothing had happened. The triggering append lands in the
+// successor, and a Sync before any further append reports the ended segment
+// rather than answering nil for records no fsync reached. It catches a
+// discarded seal failure, the only signal the durability layer ever had that
+// a segment's acknowledged records were lost.
 func TestRollASegmentItsSealEndedIsReportedNotRolledPast(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -1803,9 +1787,8 @@ func TestRollASegmentItsSealEndedIsReportedNotRolledPast(t *testing.T) {
 	}
 
 	// The straddling write places its piece, and appending the rest rolls:
-	// the roll's seal fails and ends the segment, and the append carries
-	// the failure rather than landing in a successor as though the
-	// acknowledged records were durable.
+	// the append lands in the successor, and the seal behind it fails and
+	// ends both segments.
 	straddle := streamTestBody(3072, 0x5a)
 	h1, b1 := streamWriteHeader(streamFileID(2), 0, straddle, 7, core.Version{Counter: 2})
 	p1, err := e.s.AppendRoll(h1, b1, segment.Roll{})
@@ -1817,18 +1800,11 @@ func TestRollASegmentItsSealEndedIsReportedNotRolledPast(t *testing.T) {
 	}
 	rest := straddle[p1.N:]
 	h2, b2 := streamWriteHeader(streamFileID(2), p1.N, rest, 7, core.Version{Counter: 2})
-	_, err = e.s.AppendRoll(h2, b2, segment.Roll{})
-	if err == nil {
-		t.Fatal("the append whose roll's seal failed the records' sync answered nil: the failure was discarded")
-	}
-	if !errors.Is(err, segment.ErrSegmentEnded) {
-		t.Fatalf("the append whose roll's seal failed = %v, want ErrSegmentEnded carrying the seal's failure", err)
-	}
-	if !errors.Is(err, syscall.EIO) {
-		t.Fatalf("the append whose roll's seal failed = %v, want it carrying the fault's EIO", err)
+	if _, err = e.s.AppendRoll(h2, b2, segment.Roll{}); err != nil {
+		t.Fatalf("the rolling append = %v, want nil: its seal runs behind it", err)
 	}
 
-	// The stream stays on the ended segment, so the next Sync reports it
+	// The next Sync waits the seal out and reports the ended successor
 	// rather than answering nil for the records the failed window lost.
 	if err := e.s.Sync(); !errors.Is(err, segment.ErrSegmentEnded) {
 		t.Fatalf("the Sync after the ended seal = %v, want ErrSegmentEnded: the stream must not move past the failure silently", err)
@@ -2163,13 +2139,18 @@ func TestRollAStreamClosedAtItsSuccessorsHeaderIsRefusedAndTheSpareEnded(t *test
 		func(c segment.PoolCounters) bool { return c.Spares == 4 })
 	se := e.stream(t)
 
-	// One record fills the segment to its cap, so the next record must
-	// roll: its roll takes the next spare in id order and writes the
-	// successor's header on it — the write the close must race.
+	// One record fills the segment to its cap, and a seal settles it, so
+	// the next record must roll from a sealed segment: its roll takes the
+	// next spare in id order and writes the successor's header on it — the
+	// write the close must race. A roll that seals the segment it leaves
+	// writes that header behind the seal instead (sealBehind).
 	warm := make([]byte, 3736)
 	wh, wb := streamWriteHeaderPair(streamFileID(1), 0, warm)
 	warmPlaced := streamAppendWrite(t, se, wh, wb)
 	seg1 := warmPlaced.Loc.Segment
+	if _, err := e.s.Seal(false); err != nil {
+		t.Fatalf("the seal of the full segment: %v", err)
+	}
 	seg2 := seg1 + 1 // the pinned pool's FIFO hands the next id out
 
 	// Park the successor's header write: the roll has taken its spare,
@@ -2241,14 +2222,19 @@ func TestRollAFailedSuccessorHeaderWriteEndsTheSpareAndTheNextAppendRollsAgain(t
 	awaitCounters(t, "the content spares ready", e.pool,
 		func(c segment.PoolCounters) bool { return c.Spares == 4 })
 
-	// One record fills the segment to its cap, so the next record must
-	// roll: its roll takes the next spare in id order and writes the
-	// successor's header on it — the first write the successor's own name
-	// ever sees, for its spare was made under the spare name.
+	// One record fills the segment to its cap, and a seal settles it, so
+	// the next record must roll from a sealed segment: its roll takes the
+	// next spare in id order and writes the successor's header on it — the
+	// first write the successor's own name ever sees, for its spare was
+	// made under the spare name. A roll that seals the segment it leaves
+	// writes that header behind the seal instead (sealBehind).
 	warm := make([]byte, 3736)
 	wh, wb := streamWriteHeaderPair(streamFileID(1), 0, warm)
 	warmPlaced := streamAppendWrite(t, e.stream(t), wh, wb)
 	seg1 := warmPlaced.Loc.Segment
+	if _, err := e.s.Seal(false); err != nil {
+		t.Fatalf("the seal of the full segment: %v", err)
+	}
 	seg2 := seg1 + 1 // the pinned pool's FIFO hands the next id out
 	if err := e.seam.Schedule(kit.Failing(kit.OpWrite, segmentName(seg2), 1, syscall.EIO)); err != nil {
 		t.Fatalf("Schedule: %v", err)
@@ -2381,6 +2367,7 @@ func TestRollAWriteLargerThanASegmentIsSplitAndItsRestRolls(t *testing.T) {
 	if seg2 == seg1 {
 		t.Fatalf("the rest landed in segment %d, want a rolled-to new one", seg2)
 	}
+	awaitLeftSealed(t, e.s, seg1) // the header is written once the seal is durable
 	if hdr := rollHeader(t, e, seg2); hdr.Predecessor != seg1 {
 		t.Fatalf("the second piece's segment names predecessor %d, want the first's %d", hdr.Predecessor, seg1)
 	}
@@ -2424,6 +2411,7 @@ func TestRollAWholeRecordThatDoesNotFitRollsInsteadOfSplitting(t *testing.T) {
 	if _, b := streamReadRecord(t, se, p2.Loc); !bytes.Equal(b.Payload, whole) {
 		t.Fatalf("the whole record reads back %d bytes unequal to the %d written", len(b.Payload), len(whole))
 	}
+	awaitLeftSealed(t, e.s, p1.Loc.Segment)
 	if state, err := e.set.State(p1.Loc.Segment); err != nil || state != segment.Sealed {
 		t.Fatalf("the segment the whole record left = %v, %v, want Sealed", state, err)
 	}

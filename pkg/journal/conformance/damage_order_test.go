@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"syscall"
 	"testing"
@@ -25,47 +24,59 @@ import (
 // device holds at that moment, so an order broken ahead of any crash fails
 // here, on its own assertion.
 
-// TestDamage_SuccessorTakenAfterSealSync checks that a segment's successor
-// is written to only after the predecessor's seal has returned from every
-// sync it makes: a write that rolls is parked at each sync of the sealed
-// segment in turn, and no segment other than the one sealing has taken a
-// write at any of them. The writes the successor receives once the seal is
-// let go are counted, so a roll that wrote nothing cannot pass.
-func TestDamage_SuccessorTakenAfterSealSync(t *testing.T) {
+// TestDamage_SuccessorSyncedAfterSealSync checks that a segment's successor
+// is synced only after the predecessor's seal has returned from every sync it
+// makes. The seal runs behind the roll, so the rolling write's rest already
+// sits in the successor; a Sync of the file is started while the seal is
+// parked at its first sync, and at each sync of the seal in turn the
+// successor has taken no sync. Once the seal is let go the Sync returns and
+// the successor has taken one, so a Sync that synced nothing cannot pass.
+//
+// decision: RFC 28 §2.2's "MUST be durable before a successor naming the
+// segment is taken" is held as "before the successor is synced" (the seal
+// runs behind the roll, see the roll's own decision); the write order the
+// sentence names is no longer the journal's. Withdrawn with that decision.
+func TestDamage_SuccessorSyncedAfterSealSync(t *testing.T) {
 	d := newDriven(t, t, "the roll", true)
 	d.writeSynced(1, 1, 0, 64<<10)
-	// The spares are settled first: a successor the pool makes after the
-	// snapshot would be missing from it, and the check below would never look
-	// at that segment.
 	d.f.WaitSpares()
-	// The counts are taken before the roll starts: a successor written between
-	// its take and the seal's first sync is as early as one written at the
-	// last.
-	base := map[string]int{}
-	for _, n := range segmentFiles(t, d.f) {
-		base[n] = d.f.Seam.CallsFor(kit.OpWrite, n)
-	}
 
 	p, seg := rollParked(t, d)
-	if p.done == nil {
-		t.Fatalf("precondition: the roll's seal ran after the write returned, so no write is parked inside it")
-	}
-
-	name := segmentName(seg)
-	others := slices.DeleteFunc(slices.Collect(maps.Keys(base)), func(n string) bool { return n == name })
-	total := func() (n int) {
-		for _, o := range others {
-			n += d.f.Seam.CallsFor(kit.OpWrite, o)
+	if p.done != nil {
+		if err := <-p.done; err != nil {
+			stub(t, "WriteAt", err)
+			t.Fatalf("the write that rolled: %v", err)
 		}
-		return n
+		p.mirror()
 	}
+	id := journaltest.File(0)
+	name := segmentName(seg)
+	var succ journal.SegmentID
+	entries, err := d.f.J.Inspect().File(id)
+	stub(t, "Inspect.File", err)
+	if err != nil {
+		t.Fatalf("inspect file 0: %v", err)
+	}
+	for _, e := range entries {
+		if e.Kind == journal.EntryHeld && e.Location.Segment != seg {
+			succ = max(succ, e.Location.Segment)
+		}
+	}
+	if succ == 0 {
+		t.Fatalf("precondition: no piece of file 0 sits outside segment %d once the write rolled", seg)
+	}
+	succName := segmentName(succ)
+	before := d.f.Seam.CallsFor(kit.OpSync, succName)
 
+	synced := make(chan error, 1)
+	go func() {
+		_, err := d.f.Share(0).Sync(t.Context(), id)
+		synced <- err
+	}()
 	untouched := func(at string) {
 		t.Helper()
-		for _, o := range others {
-			if got := d.f.Seam.CallsFor(kit.OpWrite, o); got != base[o] {
-				t.Fatalf("%s: %s took %d writes before the seal of %s returned from its sync, want none: the successor is taken only after its predecessor's seal sync", at, o, got-base[o], name)
-			}
+		if got := d.f.Seam.CallsFor(kit.OpSync, succName); got != before {
+			t.Fatalf("%s: the successor %s took %d syncs before the seal of %s returned from its sync, want none", at, succName, got-before, name)
 		}
 	}
 
@@ -75,21 +86,18 @@ func TestDamage_SuccessorTakenAfterSealSync(t *testing.T) {
 		if n == maxSealSyncs {
 			t.Fatalf("precondition: no trailer behind the seal marker after %d syncs of %s", n, name)
 		}
-
 		p.held = holdNext(d.tb, d.f, kit.OpSync, name, p.held)
 		waitAtHold(t, p, "the seal")
 		untouched(fmt.Sprintf("at the seal's sync %d", n+2))
 	}
 
-	before := total()
 	p.held.Release()
-	if err := <-p.done; err != nil {
-		stub(t, "WriteAt", err)
-		t.Fatalf("the write that rolled, once its seal was let go: %v", err)
+	if err := <-synced; err != nil {
+		stub(t, "Sync", err)
+		t.Fatalf("the Sync of file 0 once the seal was let go: %v", err)
 	}
-
-	if got := total(); got == before {
-		t.Fatalf("the segments other than %s took no write once the seal was let go, so the order was checked against a roll that wrote no successor", name)
+	if got := d.f.Seam.CallsFor(kit.OpSync, succName); got == before {
+		t.Fatalf("the successor %s took no sync once the seal was let go, so the order was checked against a Sync that synced nothing", succName)
 	}
 }
 

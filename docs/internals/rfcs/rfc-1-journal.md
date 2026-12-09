@@ -2204,10 +2204,12 @@ stream (group commit).
 A sync's cost is mostly the device's cache flush, paid once per call however
 many records it covers. Taking along records nobody is waiting on writes nothing
 extra: each is due a sync within the bound anyway, and a sync only writes it
-sooner. A `Sync` touches one segment only, the stream's active one, unless it waits on a
-seal at a roll or re-appends a record a failure left unproven (§3.1): the stream
-makes a segment durable when it rolls to the next, because the seal marker
-**MUST** be durable before a successor naming the segment exists
+sooner. A `Sync` touches one segment only, the stream's active one, unless it
+waits on a seal running behind a roll or re-appends a record a failure left
+unproven (§3.1): the stream makes a segment durable when it rolls to the next,
+and the successor may take records while that seal runs behind it, but its header
+naming the segment is written only once the seal marker is durable, and no sync
+of the successor starts before that header
 ([RFC 28 §2.2](rfc-28-journal-format.md#2.2%20Segments)). So a roll costs
 the seal's syncs ([RFC 28 §2.5](rfc-28-journal-format.md#2.5%20Catalog%20layout)), the spare it takes having had its entry synced when it was made
 ([RFC 28 §2.2](rfc-28-journal-format.md#2.2%20Segments)), and a `Sync` otherwise costs one: in a conditioned segment an
