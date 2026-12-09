@@ -804,15 +804,25 @@ the wire:
   `csa_sequence` of the last `CREATE_SESSION` applied and its reply. It reads
   the record (`Record`) and decides, on whichever node the call reaches:
   - a `csa_sequence` **equal** to the stored one is a replay, answered with the
-    stored reply, and writes nothing, except that, when the stored reply set
-    `CREATE_SESSION4_FLAG_CONN_BACK_CHAN` and this node still holds that
-    client's session, the adapter binds the connection to the session's fore
-    channel and its back channel and calls `Connect` again before the reply, as
-    §3.4 has every back channel re-register, and a `Connect` that fails is
-    answered its error, not the stored reply. A replay that binds no back
-    channel calls nothing, even for a client confirmed before whose first
-    `Connect` on this node failed: its callbacks stay unregistered on this node
-    until its next `CREATE_SESSION`;
+    stored reply, and creates no record and changes no replay bytes, except
+    that, when this node still holds the client's own session the stored reply
+    names, the adapter binds the connection to the session's fore channel, and
+    to its back channel when the stored reply set
+    `CREATE_SESSION4_FLAG_CONN_BACK_CHAN`, and calls `Connect` again before the
+    reply, as §3.4 has every back channel re-register, so a client whose first
+    `Connect` failed after `AddSession` gets its callbacks registered. That
+    `Connect` creates no record: it writes only when the record does not
+    already name this node with its back channel up (RFC 14's `Rebind`, §3.4),
+    and a client whose lease lapsed is expired as its timer would and answered
+    stale. It clears a lost back channel's mark even when the replay binds no
+    back channel, as the `Connect` of a known client's build with no back
+    channel does: a known gap with RFC 8881 §18.46.3, where
+    `SEQ4_STATUS_CB_PATH_DOWN` stays set until a back channel is available on
+    some session, which a service change must close. A `Connect` that fails is
+    answered its error, not the stored reply, and one that finds the client
+    gone is answered stale and ends the client's sessions on the node. A replay whose session this
+    node does not hold (a restart, another node) or that is another client's
+    calls nothing;
   - one equal to the stored one **+ 1** is new: the adapter builds the session
     and its reply, and calls `AddSession` with the bytes it read and the new
     sequence and reply, which records the session and writes the new bytes in
@@ -3664,7 +3674,7 @@ method then calls below is
 | --- | --- | --- |
 | `SETCLIENTID`, `EXCHANGE_ID` | `ClientByName` first, then `Propose` | an unconfirmed proposal, no state; no `Propose` under `UPD_CONFIRMED_REC_A` ([§3.5](#3.5%20Confirming%20a%20client)) |
 | `SETCLIENTID_CONFIRM` | `Connect`, naming the `Proposal` | |
-| `CREATE_SESSION` | `Record`; the first `Connect`, naming the `Proposal`, then `AddSession` (§3.5) | a replay is answered from the record's adapter bytes and calls nothing more, except `Connect` when the stored reply bound a back channel and this node holds that client's session (§3.5) |
+| `CREATE_SESSION` | `Record`; the first `Connect`, naming the `Proposal`, then `AddSession` (§3.5) | a replay is answered from the record's adapter bytes and calls nothing more, except `Connect` when this node holds the client's own session the stored reply names (§3.5) |
 | `SEQUENCE` | `Renew`, at most once per renewal interval | the slot table is the adapter's |
 | `RENEW` | `Renew` | over NFSv4.0, `Record` first: a client `EXCHANGE_ID` confirmed is `NFS4ERR_STALE_CLIENTID` ([§5.2](#5.2%20Stateids)) |
 | `DESTROY_SESSION` | `Disconnect` with `Last` at the node's last session of the client; otherwise none (adapter only) | |

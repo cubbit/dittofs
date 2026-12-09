@@ -1187,8 +1187,13 @@ func TestCreateSessionRecordBytes(t *testing.T) {
 		t.Errorf("the record is %+v, want %+v", after, before)
 	}
 
-	n.create(t, owner, plainAsk(cl, seq), refuse)
-	n.sawOps(t)
+	again := n.create(t, owner, plainAsk(cl, seq), connectOnly)
+	wantCreated(t, again)
+	n.sawOps(t, vfs.OpConnect)
+
+	if !bytes.Equal(again[headLen:], got[headLen:]) {
+		t.Errorf("the replay answered %x, want the stored reply %x", again[headLen:], got[headLen:])
+	}
 }
 
 // decodeRecord decodes the client's record bytes.
@@ -1231,13 +1236,16 @@ func TestCreateSessionClosedList(t *testing.T) {
 	}
 
 	open := new(protocol.Bound)
-	got = n.createOn(t, request(plain(rn), open), plainAsk(cl, seq), refuse)
+	replayed := n.createOn(t, request(plain(rn), open), plainAsk(cl, seq), connectOnly)
+	wantCreated(t, replayed)
 
-	if ids := open.IDs(); len(ids) != 0 {
-		t.Errorf("a replay with no back channel bound %x, want none", ids)
+	if ids := open.IDs(); len(ids) != 1 || ids[0] != sessionOf(got) {
+		t.Errorf(
+			"a replay with no back channel bound %x, want the session, %x",
+			ids,
+			sessionOf(got),
+		)
 	}
-
-	_ = got
 }
 
 // Another principal's CREATE_SESSION on a proposal is CLID_INUSE, and leaves
