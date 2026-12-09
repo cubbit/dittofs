@@ -525,7 +525,7 @@ func write3(fh vfs.Handle, off uint64, data []byte) nfsclient.Call {
 
 // inFlight is how many requests the node's adapters count admitted and not
 // yet answered, over every protocol: what a held call is counted as.
-func inFlight(t *testing.T, h *nodetest.Harness) float64 {
+func inFlight(t testing.TB, h *nodetest.Harness) float64 {
 	t.Helper()
 	mfs, err := h.Metrics().Registry().Gather()
 	if err != nil {

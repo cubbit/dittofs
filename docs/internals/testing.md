@@ -97,6 +97,7 @@ To see what CI will run for your branch, `test/harness/bin/dt plan --tier pr --b
 | `engine-soak` | the crash-and-restart soak over the composed engine, a short fixed list of seeds | pr | any machine |
 | `engine-bench` | the engine's benchmarks, RFC 8 §15.4's B5, B7 and B9, on a real directory and an on-disk store | manual | any machine, with `DITTOFS_BENCH_DIR` on the device under test |
 | `vfs-bench` | RFC 17 §8's per-operation benchmarks of the filesystem service, each beside the store's or the engine's own call, and its recall benchmark, over the service as the node composes it, with admission's cached and uncached benchmark over its own fixture in the two options; `vfs-bench/smoke` runs each once per change, non-blocking, and `vfs-bench/nightly` on the dedicated host | manual | any machine, with `DITTOFS_BENCH_DIR` on the device under test |
+| `nfs-hotpath-bench` | NFS requests end to end on one whole node, from the scripted client on loopback through the NFS adapter, the filesystem service and the engine to the journal and Badger, each case serial with its p50 and p99 and parallel, beside the node's own series per layer and a CPU profile; `nfs-hotpath-bench/smoke` runs each case once per change, non-blocking | manual | any machine, with `DITTOFS_BENCH_DIR` on the device under test |
 | `reconcile-bench` | the reconcile pass at 10⁴ shares, cold and under share churn, against RFC 23 §8's 5 s | manual | any machine, with `DITTOFS_BENCH_DIR` |
 | `version-limit-probe-bench` | the engine's version-limit probe alone | manual | any machine |
 | `nfs-adapter-bench` | the NFS adapter alone: each NFSv3 procedure and NFSv4.1 COMPOUND over loopback against a null filesystem service, serial with p50 and p99 and parallel | manual | any machine |
@@ -948,8 +949,8 @@ Performance is tracked, not gated: hosted runners are too noisy for a threshold.
   Its `calibration` option runs the nights of the calibration week its noise band is built from,
   nightly in the cell's place for that week and manual after it; `bench/ditto/README.md` says how.
 - **Go benchmarks:** `go test -bench=. -benchmem -run=^$ ./pkg/engine/`, the `manual`
-  suites `engine-bench`, `vfs-bench`, `reconcile-bench`, `version-limit-probe-bench` and
-  `nfs-adapter-bench`, and the `manual` option `carver-bench/corpus`.
+  suites `engine-bench`, `vfs-bench`, `nfs-hotpath-bench`, `reconcile-bench`,
+  `version-limit-probe-bench` and `nfs-adapter-bench`, and the `manual` option `carver-bench/corpus`.
 - **The NFS adapter alone:** `nfs-adapter-bench` sends real requests over loopback, each NFSv3
   procedure and NFSv4.1 COMPOUND a client sends most, READ and WRITE at 4 KiB, 64 KiB and 1 MiB,
   through RPC framing, XDR, dispatch, the handler and the reply, against a null filesystem
@@ -965,6 +966,28 @@ Performance is tracked, not gated: hosted runners are too noisy for a threshold.
   does not is one whose requests serialize somewhere in the adapter. Every reply is checked,
   so a case that stops answering OK fails the run instead of timing an error, and the unit test
   `TestEachAdapterCaseAnswersOK` checks every case once per change.
+- **`nfs-hotpath-bench`:** `BenchmarkHotPath` (`internal/node`, tag `nfs_hotpath`) times NFS
+  requests on one whole node with every layer real: the scripted client on loopback, the NFS
+  adapter, `vfs.Service`, the engine, the journal and the metadata store over Badger, both syncing
+  to `DITTOFS_BENCH_DIR` on the host's clock. It runs NFSv3's WRITE, WRITE+COMMIT, READ, CREATE,
+  REMOVE, RENAME, SETATTR, GETATTR and LOOKUP, and NFSv4.1's WRITE, WRITE+COMMIT and READ. Each
+  case runs serial (one connection, one request outstanding, reporting `p50-ns` and `p99-ns`) and
+  parallel over 8 connections. `DITTOFS_BENCH_DIR=<dir> test/harness/bin/dt run nfs-hotpath-bench`
+  runs ten counts at the full scale (`NFS_HOTPATH_BENCH_COUNT` changes the count) and writes
+  `bench.txt` and `cpu.pprof` into the cell's results directory. Beside ns/op, each row carries the
+  node's own series, read before and after the timed loop and divided by the runs: `nfs-ns/op` is
+  the adapter's own time around the service call (every stage of `adapter_wire_seconds`),
+  `engine-read-ns/op` the engine's reads, `lock-wait-ns/op` its contended file-state lock takes,
+  `journal-sync-ns/op` and `syncs/op` the journal's syncs, and `retries/op` the requests answered
+  retry-later while the journal made spares. A WRITE+COMMIT row adds the COMMIT's own
+  `commit-p50-ns` and `commit-p99-ns`. The filesystem service, the engine's write and commit path,
+  the journal's append and the metadata store have no timing series yet, so ns/op less those
+  figures is theirs and loopback's. The CPU profile splits that rest:
+  `go tool pprof -http=localhost:0 cpu.pprof` opens it in a browser, and View > Flame Graph shows
+  where the time goes. The profile is the whole binary's, the node's setup and the client's
+  included; `-focus=internal/adapter/core` keeps the stacks of the requests the adapter served,
+  and leaves out work the journal and the engine hand to goroutines of their own. The figures
+  compare only against the same host's.
 
 Writing a benchmark: measure only the operation. Do setup before `b.ResetTimer()`, call
 `b.ReportAllocs()` on hot paths, and compare with `benchstat` over `-count=10` runs on the same

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -66,6 +67,11 @@ func journalOptions(maxBytes int64) []journal.Option {
 // passphrase opens the harness's storage and protocol key files.
 const passphrase = "nodetest passphrase"
 
+// SmallJournal is the journal options the harness opens its journals with
+// unless Device gives others: a suitable mount, two append streams, segments
+// of 1 MiB and JournalSpares spares, no maximum.
+func SmallJournal() []journal.Option { return journalOptions(0) }
+
 // Harness is one node built over its own installation.
 type Harness struct {
 	node    *node.Node
@@ -73,6 +79,9 @@ type Harness struct {
 	cfg     node.Config
 	dir     string // Badger's directory, empty when it is in memory
 	clock   *sim.TestClock
+	now     engine.Clock // the node's clock: clock, or the host's under Device
+	synced  bool         // under Device: Badger and the journal sync to the device
+	journal func() []journal.Option
 	store   *metadata.Store
 	db      kv.KV           // the KV the node's is over
 	seam    *kit.Seam       // the journal device's seam under Faults, else nil
@@ -92,6 +101,8 @@ type options struct {
 	password string
 	socket   string
 	start    time.Time
+	device   string           // Device's directory, empty for t.TempDir()
+	journal  []journal.Option // Device's journal options
 }
 
 // AdminPassword has New give the administrator password as its first
@@ -140,16 +151,30 @@ func JournalMax(maxBytes int64) Option { return func(o *options) { o.maxBytes = 
 // a test whose client reads the wall clock, as a child process does.
 func StartAt(at time.Time) Option { return func(o *options) { o.start = at } }
 
+// Device builds the installation in dir, which the caller makes and removes,
+// rather than under t.TempDir(), on the host's clock, with Badger and the
+// journal syncing to dir's device as dfs start opens them: what a benchmark
+// of the whole node measures. opts replace SmallJournal at the install's
+// journal init and at every open, so none opens the journal at its defaults
+// behind its mount probe, as dfs start does. Clock answers nil under it,
+// JournalMax and StartAt do nothing, and it cannot be given with InMemory or
+// Faults. The clock is the host's because a node on one only the test moves
+// never comes due on its own timers (the journal's sync bound, the engine's
+// group commit, reconcile, the fold) and times nothing it does.
+func Device(dir string, opts ...journal.Option) Option {
+	return func(o *options) { o.device, o.journal = dir, opts }
+}
+
 // WithNew is the constructor New and Restart build the node through;
 // without it they call node.New.
 func WithNew(f func(node.Config) (*node.Node, error)) Option {
 	return func(o *options) { o.newNode = f }
 }
 
-// New initialises an installation under t.TempDir() through install.Run, as
-// dfs init does: the metadata store, one journal device, the storage key and
-// administrator, its password generated and discarded unless
-// AdminPassword gives one. It writes the protocol key file too, which the
+// New initialises an installation under t.TempDir(), or Device's directory,
+// through install.Run, as dfs init does: the metadata store, one journal
+// device, the storage key and administrator, its password generated and
+// discarded unless AdminPassword gives one. It writes the protocol key file too, which the
 // bootstrap names. It then builds the node
 // over them, its API, metrics listener and adapters on loopback. Every KV the
 // harness opens is closed when the test ends. A test may run it in parallel
@@ -164,12 +189,23 @@ func New(t testing.TB, opts ...Option) *Harness {
 	if o.faults && o.inMemory {
 		t.Fatal("nodetest: Faults with InMemory: a crash needs the KV and the journal on disk")
 	}
+	if o.device != "" && (o.inMemory || o.faults) {
+		t.Fatal("nodetest: Device with InMemory or Faults: Device's store and journal sync to its directory's device")
+	}
 	if o.watch {
 		prof.Watch(t, prof.Options{})
 	}
 	ctx := t.Context()
-	root := t.TempDir()
-	h := &Harness{newNode: o.newNode, clock: sim.NewTestClock(o.start)}
+	h := &Harness{newNode: o.newNode, journal: func() []journal.Option { return journalOptions(o.maxBytes) }}
+	root := o.device
+	if root == "" {
+		root = t.TempDir()
+		h.clock = sim.NewTestClock(o.start)
+		h.now = h.clock
+	} else {
+		h.now, h.synced = newHostClock(), true
+		h.journal = func() []journal.Option { return slices.Clone(o.journal) }
+	}
 	if !o.inMemory {
 		h.dir = filepath.Join(root, "store")
 	}
@@ -189,9 +225,9 @@ func New(t testing.TB, opts ...Option) *Harness {
 	b.Keys.Protocol.Local.File = keyFile(t, root, "protocol.key")
 	h.cfg = node.Config{
 		Bootstrap: b,
-		Clock:     h.clock,
+		Clock:     h.now,
 		Logger:    slog.New(failOnBudget{slog.NewTextHandler(t.Output(), nil), t}),
-		Journal:   journalOptions(o.maxBytes),
+		Journal:   h.journal(),
 	}
 	h.openKV(t, o.faults)
 	var env string
@@ -205,8 +241,8 @@ func New(t testing.TB, opts ...Option) *Harness {
 		Bootstrap:   &h.cfg.Bootstrap,
 		KV:          h.cfg.KV,
 		StorageKey:  func(context.Context, bool) (keyprovider.KeyProvider, error) { return key, nil },
-		Clock:       h.clock,
-		Journal:     journalOptions(o.maxBytes),
+		Clock:       h.now,
+		Journal:     h.journal(),
 		Out:         io.Discard,
 		Logger:      h.cfg.Logger,
 	})
@@ -413,7 +449,8 @@ func (h *Harness) KV() *kvtest.FaultKV { return h.kv }
 // Node is the node built last: after Restart, the new one.
 func (h *Harness) Node() *node.Node { return h.node }
 
-// Clock is the node's clock, which only the test advances.
+// Clock is the node's clock, which only the test advances; nil under Device,
+// whose node runs on the host's.
 func (h *Harness) Clock() *sim.TestClock { return h.clock }
 
 // Metrics is the registry the node built last registers its series in.
@@ -446,17 +483,17 @@ func (h *Harness) Store() *metadata.Store { return h.store }
 // on the directory to be released, which the kernel may do after that KV's
 // close returns.
 //
-// decision: the KV syncs no commit to the device. A crash here is the
-// fence's record, not the device's, as the journal seam's is, so a sync
-// would only make each API call wait on the host's disk, past the API's
-// write timeout on a busy one. Overturned if a test must show a commit
+// decision: the KV syncs no commit to the device, but under Device. A crash
+// here is the fence's record, not the device's, as the journal seam's is, so
+// a sync would only make each API call wait on the host's disk, past the
+// API's write timeout on a busy one. Overturned if a test must show a commit
 // surviving a power loss, which needs a harness that drops the page cache.
 func (h *Harness) openKV(t testing.TB, faulted bool) {
 	t.Helper()
 	if h.dir != "" {
 		h.awaitStoreUnlocked(t)
 	}
-	db, err := badgerkv.Open(badgerkv.Options{Dir: h.dir, NodeID: nodeID, Clock: h.clock.Now, Unsynced: true})
+	db, err := badgerkv.Open(badgerkv.Options{Dir: h.dir, NodeID: nodeID, Clock: h.now.Now, Unsynced: !h.synced})
 	if err != nil {
 		t.Fatalf("nodetest: open the KV: %v", err)
 	}
@@ -468,7 +505,7 @@ func (h *Harness) openKV(t testing.TB, faulted bool) {
 	h.db, h.cfg.KV = db, db
 	if faulted {
 		h.kv = kvtest.NewFaultKV(db)
-		h.fence = &crashFence{KV: h.kv, now: h.clock.Now}
+		h.fence = &crashFence{KV: h.kv, now: h.now.Now}
 		h.cfg.KV = h.fence
 	}
 }
@@ -489,24 +526,43 @@ func (h *Harness) openStore(t testing.TB) {
 func (h *Harness) build(t testing.TB) {
 	t.Helper()
 	h.cfg.Metrics = metrics.New("test", "test")
-	// decision: the journal syncs nothing to the device, and does the rest
-	// on the platform's storage as a node does, spare conditioning included.
-	// A crash here is the seam's record, not the device's, so a sync would
-	// only make the node wait on the host's disk: its spare pool, past
-	// readiness's bound on a busy one. Overturned if a node test must show
-	// data surviving a power loss, which needs a harness that drops the page
-	// cache.
-	st := journaltest.UnsyncedStorage()
-	if h.seam != nil {
+	// decision: the journal syncs nothing to the device, but under Device,
+	// and does the rest on the platform's storage as a node does, spare
+	// conditioning included. A crash here is the seam's record, not the
+	// device's, so a sync would only make the node wait on the host's disk:
+	// its spare pool, past readiness's bound on a busy one. Overturned if a
+	// node test must show data surviving a power loss, which needs a harness
+	// that drops the page cache.
+	h.cfg.Journal = h.journal()
+	switch {
+	case h.seam != nil:
 		// A view per node: the one before a crash fails every call after it.
-		st = journal.WithStorage(h.seam.FS())
+		h.cfg.Journal = append(h.cfg.Journal, journal.WithStorage(h.seam.FS()))
+	case !h.synced:
+		h.cfg.Journal = append(h.cfg.Journal, journaltest.UnsyncedStorage())
 	}
-	h.cfg.Journal = append(journalOptions(journal.MaxBytesOf(h.cfg.Journal...)), st)
 	n, err := h.newNode(h.cfg)
 	if err != nil {
 		t.Fatalf("nodetest: build the node: %v", err)
 	}
 	h.node = n
+}
+
+// hostClock is the node's clock under Device, as dfs start builds it: the
+// host's time, elapsed time from a monotonic origin, and the runtime's
+// timers.
+type hostClock struct{ origin time.Time }
+
+func newHostClock() hostClock { return hostClock{origin: time.Now()} }
+
+func (hostClock) Now() time.Time { return time.Now() }
+
+func (c hostClock) Elapsed() time.Duration { return time.Since(c.origin) }
+
+func (hostClock) After(d time.Duration) <-chan struct{} {
+	ch := make(chan struct{})
+	time.AfterFunc(d, func() { close(ch) })
+	return ch
 }
 
 // budgetNotZero is the record a node logs at its stop for each budget not at

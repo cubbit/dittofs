@@ -35,7 +35,7 @@ var cfgGen = keys.Describe([]byte{keys.KindCFGGEN})
 
 // createShare creates a share named name in a namespace of its own on
 // store, both in one write, and returns it as read back.
-func createShare(t *testing.T, h *nodetest.Harness, name string, store [16]byte) entity.Share {
+func createShare(t testing.TB, h *nodetest.Harness, name string, store [16]byte) entity.Share {
 	t.Helper()
 	return createShares(t, h, store, name)[0]
 }
