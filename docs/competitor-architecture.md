@@ -55,9 +55,9 @@ pluggable-embedded-metadata** option. The "fuse-less" story is real — only Zer
 ## What the nightly comparison measures
 
 The nightly comparison in `bench/ditto/` measures **NFS speed on one host**, not a durability
-tier: DittoFS against knfsd, NFS-Ganesha and the S3-backed FUSE mounts (JuiceFS, rclone, s3fs),
-the last three re-exported over knfsd and talking to a loopback S3. It makes no matched-tier
-claim. The durability tiers below are the design's fairness axis and the reference for a later
+tier: DittoFS against knfsd today, and — once the rotation is enabled — NFS-Ganesha and the
+S3-backed FUSE mounts (JuiceFS, rclone, s3fs), the last three re-exported over knfsd and talking
+to a loopback S3. It makes no matched-tier claim. The durability tiers below are the design's fairness axis and the reference for a later
 comparison; they are not what those figures compare.
 
 ## Durability — the benchmark-fairness axis
