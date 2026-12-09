@@ -31,11 +31,12 @@ func remoteTable() settings.Table {
 // namespace for the remote tier.
 var remoteKeys = []string{
 	"remote.block_format_version", "remote.block_target", "remote.bucket", "remote.credential",
-	"remote.endpoint", "remote.prefix", "remote.region", "remote.storage_class", "remote.trust_roots",
+	"remote.endpoint", "remote.escrowed", "remote.kmip_client_key", "remote.materials", "remote.prefix",
+	"remote.region", "remote.require", "remote.storage_class", "remote.transforms", "remote.trust_roots",
 }
 
 // The remote tier's sections agree with Appendix B on every key's scope,
-// class and write role, declare exactly its nine remote keys, and leave no
+// class and write role, declare exactly its fourteen remote keys, and leave no
 // remote key of Appendix B undeclared.
 func TestAppendixBMatchesTheRemoteSections(t *testing.T) {
 	t.Parallel()
@@ -136,6 +137,7 @@ func (f remoteFixture) put(t *testing.T, scope entity.SettingScope, key, value s
 var storeRecord = map[string]string{
 	"remote.endpoint":   `"https://s3.example.test"`,
 	"remote.bucket":     `"bucket"`,
+	"remote.materials":  `{"key_file":"/etc/dittofs/master.key"}`,
 	"remote.credential": refValue(remoteCreds[0]),
 }
 
@@ -196,7 +198,7 @@ func judged(t *testing.T, what string, err, want error, names ...string) {
 // A record that omits each required key is refused, naming it.
 func TestRemoteSectionsRequireTheirKeys(t *testing.T) {
 	t.Parallel()
-	for _, missing := range []string{"remote.endpoint", "remote.bucket", "remote.credential"} {
+	for _, missing := range []string{"remote.endpoint", "remote.bucket", "remote.credential", "remote.materials"} {
 		t.Run(missing, func(t *testing.T) {
 			t.Parallel()
 			f := newRemoteFixture(t)

@@ -392,6 +392,7 @@ var sectionSeeds = []entity.Setting{
 		Key: "identity.directory.address", Value: []byte(`"ldaps://dc.example.test"`)},
 	{Scope: probeRemote, Key: "remote.endpoint", Value: []byte(`"https://s3.example.test"`)},
 	{Scope: probeRemote, Key: "remote.bucket", Value: []byte(`"probe"`)},
+	{Scope: probeRemote, Key: "remote.materials", Value: []byte(`{"key_file":"/etc/dittofs/master.key"}`)},
 	{Scope: probeRemote, Key: "remote.credential", Value: []byte(`[201,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1]`)},
 	{Scope: probeNamespace, Key: "remote.prefix", Value: []byte(`"probe/"`)},
 	{Scope: probeNamespace, Key: "remote.block_format_version", Value: []byte(`1`)},
@@ -931,7 +932,7 @@ var refusingSeeds = []entity.Setting{
 
 // No section of the node's table prints a reference field's value in a
 // refusal, each section holding one refused, and the reference fields found
-// are the three RFC 18 and Appendix B name.
+// are the four RFC 18 and Appendix B name.
 func TestNoRefusalPrintsAReference(t *testing.T) {
 	t.Parallel()
 
@@ -942,7 +943,7 @@ func TestNoRefusalPrintsAReference(t *testing.T) {
 	want := map[string][]string{
 		"identity":           {"identity.keytab"},
 		"identity.directory": {"identity.directory.bind_credential"},
-		"remote":             {"remote.credential"},
+		"remote":             {"remote.credential", "remote.kmip_client_key"},
 	}
 	if !maps.EqualFunc(refs, want, slices.Equal) {
 		t.Errorf("reference fields found %v, want %v", refs, want)
