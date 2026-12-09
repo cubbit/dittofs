@@ -177,9 +177,9 @@ suites:
       # 256 MiB per gear table and Target and skip under -race, where they outlast the unit suite.
       carver-rows:
         cmd: go test -timeout=20m -run=^(TestTheAverageChunkIsTarget|TestKeyedBoundariesDifferPerKey|TestRepetitiveInputEndsAtMax)$ ./pkg/carver/internal/chunker/
-      # The transforms' allocation checks, which skip under -race, run by name.
+      # The transforms' allocation checks and their recorder's, which skip under -race, run by name.
       transform-allocs:
-        cmd: go test -timeout=5m -run=^TestAllocs ./pkg/transform/...
+        cmd: go test -timeout=5m -run=^TestAllocs ./pkg/transform/... ./internal/node/content/
       # The remote tier's allocation checks, the recorders' and the block codec's, which skip
       # under -race.
       remote-allocs:
