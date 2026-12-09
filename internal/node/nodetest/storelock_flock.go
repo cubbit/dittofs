@@ -61,8 +61,14 @@ func (h *Harness) awaitStoreUnlocked(t testing.TB) {
 		select {
 		case err = <-got:
 		case <-time.After(storeLockBackstop):
-			// The goroutine still blocked on fd owns closing it.
-			go func() { <-got; _ = unix.Close(fd) }()
+			// The goroutine still blocked on fd owns it: once the lock is
+			// released and taken, it drops the lock and closes fd.
+			go func() {
+				if err := <-got; err == nil {
+					_ = flock(fd, unix.LOCK_UN)
+				}
+				_ = unix.Close(fd)
+			}()
 			t.Fatalf("nodetest: the store directory %s is still locked %v after the previous KV closed; its holders in /proc/locks: %s",
 				h.dir, storeLockBackstop, lockHolders(h.dir))
 		}
