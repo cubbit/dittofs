@@ -151,18 +151,25 @@ func testNamespaceStoreIndex(t *testing.T, kvo Opener) {
 
 // A namespace's store and bound fields are fixed at its creation: a put
 // changing either is refused and leaves the namespace on its store, so the
-// store's deletion is still refused.
+// store's deletion is still refused. Only a bound key the record lacks may be
+// added.
 func testNamespaceFixedFields(t *testing.T, kvo Opener) {
 	s, _ := newStore(t, kvo)
 	cp := s.ControlPlane()
 	other := [16]byte{15: 0xB}
+	bound := func(b string) func(n entity.Namespace) entity.Namespace {
+		return func(n entity.Namespace) entity.Namespace { n.Bound = []byte(b); return n }
+	}
 	for name, change := range map[string]func(n entity.Namespace) entity.Namespace{
-		"another store":        func(n entity.Namespace) entity.Namespace { n.Store = other; return n },
-		"other bound fields":   func(n entity.Namespace) entity.Namespace { n.Bound = []byte("other"); return n },
-		"no bound fields":      func(n entity.Namespace) entity.Namespace { n.Bound = nil; return n },
-		"store and bound both": func(n entity.Namespace) entity.Namespace { n.Store, n.Bound = other, nil; return n },
+		"another store":             func(n entity.Namespace) entity.Namespace { n.Store = other; return n },
+		"other bound fields":        bound("other"),
+		"no bound fields":           bound(""),
+		"store and bound both":      func(n entity.Namespace) entity.Namespace { n.Store, n.Bound = other, nil; return n },
+		"a bound key's value":       bound(`{"schema":1,"settings":{"a":"y","b":true}}`),
+		"a bound key removed":       bound(`{"schema":1,"settings":{}}`),
+		"the bound record's schema": bound(`{"schema":2,"settings":{"a":"x","b":true}}`),
 	} {
-		n := entity.Namespace{ID: entity.NewNamespaceID(), Store: testStore, Bound: []byte("bound")}
+		n := entity.Namespace{ID: entity.NewNamespaceID(), Store: testStore, Bound: []byte(`{"schema":1,"settings":{"a":"x"}}`)}
 		must(t, errOf(cp.PutNamespace(ctx, n, 0)))
 		if _, err := cp.PutNamespace(ctx, change(n), 1); !isCode(err, merrs.ErrInvalidArgument) {
 			t.Errorf("put changing %s: %v, want %v", name, err, merrs.ErrInvalidArgument)
@@ -175,6 +182,12 @@ func testNamespaceFixedFields(t *testing.T, kvo Opener) {
 			return nil
 		})
 		must(t, errOf(cp.PutNamespace(ctx, n, 1)))
+	}
+	n := entity.Namespace{ID: entity.NewNamespaceID(), Store: testStore, Bound: []byte(`{"schema":1,"settings":{"a":"x"}}`)}
+	must(t, errOf(cp.PutNamespace(ctx, n, 0)))
+	n.Bound = []byte(`{"schema":1,"settings":{"a":"x","b":true}}`)
+	if _, err := cp.PutNamespace(ctx, n, 1); err != nil {
+		t.Errorf("put adding a bound key the record lacks: %v, want it to commit", err)
 	}
 	if err := deleteStore(cp, testStore); !errors.Is(err, errStoreNamed) {
 		t.Errorf("delete of the namespaces' original store: %v, want %v", err, errStoreNamed)

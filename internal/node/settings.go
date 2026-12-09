@@ -451,6 +451,8 @@ func rebuilt() reach {
 // credential again, refusing one that does not open for its store alone and
 // reporting the version that client resolved.
 // remote.block_format_version holds one next-write key and needs no way.
+// encrypts is read at use, by the chain's lookup when it fills a namespace,
+// and its one value, written at the create, never changes after.
 func newReaches() map[string]reach {
 	return map[string]reach{
 		"api":       usedAt(),
@@ -461,7 +463,8 @@ func newReaches() map[string]reach {
 		connectionLimitKey: usedAt(),
 		journalLimitKey:    usedAt(),
 
-		"remote":        {atUse: true, unheld: true},
-		"remote.prefix": usedAt(),
+		"remote":            {atUse: true, unheld: true},
+		"remote.prefix":     usedAt(),
+		content.KeyEncrypts: usedAt(),
 	}
 }

@@ -546,6 +546,7 @@ reach it; each namespace on the store adds the prefix its objects live under.
 | `remote.escrowed` | remote store | live | none | the passed escrow checks of key-file master keys, written by `verify-escrow` only |
 | `remote.prefix` | namespace | bound | required | the key prefix of the namespace's objects; ends in `/` |
 | `remote.block_format_version` | namespace | next write | `1` | the block format version written |
+| `encrypts` | namespace | bound | required | whether the namespace encrypts: must match whether its store's `remote.transforms` hold an encrypt-stage transform when it is created |
 
 The class says when a change takes effect:
 
@@ -585,6 +586,13 @@ clamped or replaced by its default:
   characters.
 - `remote.block_format_version` takes only a version this binary's codec writes,
   which is `1` today.
+- `encrypts` is stated when the namespace is created and never changes. It must
+  be `true` on a store whose `remote.transforms` hold `aes-gcm` (or another
+  encryption transform), and `false` otherwise; a namespace created without it,
+  or with the other value, is refused naming `spec.settings.encrypts`. A
+  namespace that encrypts refuses any block written without encryption.
+  Namespaces made before the key existed are given it when the node starts,
+  from their store's chain.
 
 No key sets how many connections the client opens to the service, and no key turns
 off certificate verification.
@@ -598,7 +606,19 @@ $ dfsctl store create \
     --setting 'remote.materials={"key_file":"/etc/dittofs/master.key"}' \
     --setting remote.region=eu-west-1 \
     --credential-file s3-credential.json
-$ dfsctl namespace create --store <store-id> --setting remote.prefix=builds/
+$ dfsctl namespace create --store <store-id> --setting remote.prefix=builds/ --encrypts=false
+```
+
+On a store whose chain encrypts, the namespace says so:
+
+```console
+$ dfsctl store create \
+    --setting remote.endpoint=https://s3.example.com \
+    --setting remote.bucket=dittofs-vault \
+    --setting 'remote.materials={"key_file":"/etc/dittofs/master.key"}' \
+    --setting 'remote.transforms=[{"name":"aes-gcm"}]' \
+    --credential-file s3-credential.json
+$ dfsctl namespace create --store <store-id> --setting remote.prefix=vault/ --encrypts
 ```
 
 #### Transforms and the material provider

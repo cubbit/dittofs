@@ -695,7 +695,7 @@ func TestWiredEveryWriteAudited(t *testing.T) {
 		ap.do(wiredWrite{by: a, route: "PUT /api/v1/stores/{id}/settings/{sub}", path: region, body: json.RawMessage(`{"spec":{"value":"eu"}}`), hdr: create})
 		ap.do(wiredWrite{by: a, route: "DELETE /api/v1/stores/{id}/settings/{sub}", path: region, hdr: match(region, idemKey()...)})
 		ap.do(wiredWrite{by: a, route: "PATCH /api/v1/stores/{id}", path: made, body: json.RawMessage(`{"spec":{"settings":{"remote.region":"eu"}}}`), hdr: match(made)})
-		r = ap.do(wiredWrite{by: a, route: "POST /api/v1/namespaces", path: "/api/v1/namespaces", body: json.RawMessage(`{"spec":{"store":"` + madeID + `","settings":{"remote.prefix":"p/"}}}`), hdr: idemKey()})
+		r = ap.do(wiredWrite{by: a, route: "POST /api/v1/namespaces", path: "/api/v1/namespaces", body: json.RawMessage(`{"spec":{"store":"` + madeID + `","settings":{"remote.prefix":"p/","encrypts":false}}}`), hdr: idemKey()})
 		nsID := idOf(r)
 		version := "/api/v1/namespaces/" + nsID + "/settings/remote.block_format_version"
 		ap.do(wiredWrite{by: a, route: "PUT /api/v1/namespaces/{id}/settings/{sub}", path: version, body: json.RawMessage(`{"spec":{"value":1}}`), hdr: create})

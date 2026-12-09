@@ -503,7 +503,7 @@ func (s *Server) addNamespace(ctx context.Context) error {
 	}
 	ns, err := s.client.Namespaces().Create(ctx, apiv1.NamespaceSpec{
 		Store:    store.ID,
-		Settings: map[string]json.RawMessage{"remote.prefix": json.RawMessage(`"dt/"`)},
+		Settings: map[string]json.RawMessage{"remote.prefix": json.RawMessage(`"dt/"`), "encrypts": json.RawMessage(`false`)},
 	})
 	if err != nil {
 		return fmt.Errorf("creating the namespace: %w", err)

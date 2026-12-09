@@ -3,15 +3,21 @@
 package namespace
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/cubbit/dittofs/cmd/dfsctl/cmdutil"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/spf13/cobra"
 )
+
+// encryptsKey is the namespace's bound encrypts setting, which --encrypts
+// sets.
+const encryptsKey = "encrypts"
 
 // table is namespaces as a table.
 func table(ns ...apiv1.Namespace) cmdutil.Table {
@@ -31,11 +37,14 @@ func New(env cmdutil.Env) *cobra.Command {
 		Long: `Create, list, read and delete namespaces.
 
 A namespace is created on a remote store with its bound settings, such as its
-prefix and chunking, which are fixed from then on.
+prefix and whether it encrypts, which are fixed from then on.
 
 Examples:
-  # Create a namespace on a store
-  dfsctl namespace create --store 0b5c1a7e-2f4d-4c8e-9a1b-3c5d7e9f1a2b --setting remote.prefix=builds/
+  # Create a namespace on a store whose chain does not encrypt
+  dfsctl namespace create --store 0b5c1a7e-2f4d-4c8e-9a1b-3c5d7e9f1a2b --setting remote.prefix=builds/ --encrypts=false
+
+  # Create one on a store whose remote.transforms hold aes-gcm
+  dfsctl namespace create --store 0b5c1a7e-2f4d-4c8e-9a1b-3c5d7e9f1a2b --setting remote.prefix=vault/ --encrypts
 
   # List the namespaces
   dfsctl namespace list`,
@@ -45,7 +54,11 @@ Examples:
 		Short: "Create a namespace on a remote store",
 		Long: `Create a namespace on the remote store --store names, with its settings, each
 --setting key=value, a value that is JSON taken as it is and any other as a
-string.`,
+string.
+
+--encrypts states whether the namespace encrypts, which is required and must
+match whether the store's remote.transforms hold an encrypt-stage transform,
+such as aes-gcm. It never changes after the namespace is created.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			store, _ := cmd.Flags().GetString("store")
@@ -53,6 +66,13 @@ string.`,
 			settings, err := cmdutil.Settings(pairs)
 			if err != nil {
 				return fmt.Errorf("%s: %w", cmd.CommandPath(), err)
+			}
+			if cmd.Flags().Changed("encrypts") {
+				if _, dup := settings[encryptsKey]; dup {
+					return fmt.Errorf("%s: --encrypts and --setting %s both given: give one", cmd.CommandPath(), encryptsKey)
+				}
+				enc, _ := cmd.Flags().GetBool("encrypts")
+				settings[encryptsKey] = json.RawMessage(strconv.FormatBool(enc))
 			}
 			c, _, err := cmdutil.NewClient(env)
 			if err != nil {
@@ -67,6 +87,7 @@ string.`,
 	}
 	create.Flags().String("store", "", "The ID of the remote store the namespace is created on")
 	create.Flags().StringArray("setting", nil, "A setting of the namespace, key=value (repeatable)")
+	create.Flags().Bool("encrypts", false, "Whether the namespace encrypts, as its store's chain does (required; fixed at creation)")
 	_ = create.MarkFlagRequired("store")
 
 	list := &cobra.Command{

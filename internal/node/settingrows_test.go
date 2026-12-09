@@ -293,7 +293,7 @@ func TestWiredBoundSettingRefusedWhileContentExists(t *testing.T) {
 		}
 		patchBucket("a store no namespace names", http.StatusConflict, "unproven")
 		r = w.send(t, http.MethodPost, "/api/v1/namespaces", w.admin.token,
-			json.RawMessage(`{"spec":{"store":"`+made.ID+`","settings":{"remote.prefix":"p/"}}}`), idemKey()...)
+			json.RawMessage(`{"spec":{"store":"`+made.ID+`","settings":{"remote.prefix":"p/","encrypts":false}}}`), idemKey()...)
 		var ns apiv1.Namespace
 		if r.status != http.StatusCreated || json.Unmarshal(r.body, &ns) != nil {
 			t.Fatalf("POST /namespaces: answered %d %s, want 201", r.status, r.body)

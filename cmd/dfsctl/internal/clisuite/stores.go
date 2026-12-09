@@ -62,13 +62,23 @@ func storeRows() []row {
 				}
 			}
 		}},
-		{name: "namespace create writes the namespace and its prefix", run: func(t *testing.T, run Runner, _ Server, c *client.Client) {
+		{name: "namespace create writes the namespace, its prefix and whether it encrypts", run: func(t *testing.T, run Runner, _ Server, c *client.Client) {
 			store := apiStore(t, c)
 			var made apiv1.Namespace
-			decodeJSON(t, mustRun(t, run, "namespace", "create", "--store", store, "--setting", "remote.prefix=builds/", "-o", "json"), &made)
+			decodeJSON(t, mustRun(t, run, "namespace", "create", "--store", store, "--setting", "remote.prefix=builds/", "--encrypts=false", "-o", "json"), &made)
 			got, err := c.Namespaces().Get(t.Context(), made.ID)
-			if err != nil || got.Spec.Store != store || string(got.Spec.Settings["remote.prefix"]) != `"builds/"` {
-				t.Errorf("namespace create: read back store %s, prefix %s (%v), want store %s and the prefix builds/", got.Spec.Store, got.Spec.Settings["remote.prefix"], err, store)
+			if err != nil || got.Spec.Store != store || string(got.Spec.Settings["remote.prefix"]) != `"builds/"` || string(got.Spec.Settings["encrypts"]) != "false" {
+				t.Errorf("namespace create: read back store %s, prefix %s, encrypts %s (%v), want store %s, the prefix builds/ and encrypts false",
+					got.Spec.Store, got.Spec.Settings["remote.prefix"], got.Spec.Settings["encrypts"], err, store)
+			}
+		}},
+		{name: "namespace create without --encrypts is refused naming encrypts", run: func(t *testing.T, run Runner, _ Server, c *client.Client) {
+			_, errOut, status := run(t.Context(), "namespace", "create", "--store", apiStore(t, c), "--setting", "remote.prefix=builds/")
+			if status == 0 {
+				t.Errorf("namespace create without --encrypts: status 0, want it refused")
+			}
+			if !strings.Contains(errOut, "encrypts") {
+				t.Errorf("namespace create without --encrypts: stderr %q, want it to name encrypts", errOut)
 			}
 		}},
 		{name: "setting get reads a record at the installation's scope and at a node's", harnessOnly: true, run: func(t *testing.T, run Runner, s Server, _ *client.Client) {
@@ -305,7 +315,7 @@ func refused(t *testing.T, run Runner, code, field string, args ...string) {
 func apiNamespace(t *testing.T, c *client.Client) string {
 	t.Helper()
 	ns, err := c.Namespaces().Create(t.Context(), apiv1.NamespaceSpec{Store: apiStore(t, c),
-		Settings: map[string]json.RawMessage{"remote.prefix": json.RawMessage(`"` + uuid.NewString() + `/"`)}})
+		Settings: map[string]json.RawMessage{"remote.prefix": json.RawMessage(`"` + uuid.NewString() + `/"`), "encrypts": json.RawMessage(`false`)}})
 	if err != nil {
 		t.Fatalf("create a namespace: %v", err)
 	}

@@ -74,9 +74,9 @@ var remoteDefault = remoteSettings{
 }
 
 // Sections is the remote tier's settings sections, for the node's table
-// (RFC 13 Appendix B): the remote store's, and the namespace's prefix and
-// block format version, each a section of one key of its own, since a key
-// belongs to the section with the longest prefix. keys answers the remote
+// (RFC 13 Appendix B): the remote store's, and the namespace's prefix, block
+// format version and encrypts, each a section of one key of its own, since a
+// key belongs to the section with the longest prefix. keys answers the remote
 // section's checks that read a store's key records.
 func Sections(keys *Keys) []settings.Section {
 	return []settings.Section{
@@ -97,6 +97,10 @@ func Sections(keys *Keys) []settings.Section {
 		// active block format version, read from its installation record.
 		settings.Of("remote.block_format_version", settings.At(entity.ScopeNamespace),
 			formatVersion{Version: 1}, settings.SelfKey(), settings.FormatVersion("Version")),
+		// Required with no default: a namespace states whether it encrypts
+		// at its creation, and the bound gate refuses every change after.
+		settings.Of(KeyEncrypts, settings.At(entity.ScopeNamespace), encryptsSetting{},
+			settings.SelfKey(), settings.Required("Encrypts")),
 	}
 }
 

@@ -39,7 +39,7 @@ rclone size --json s3:dittofs/test | tee /tmp/zeros-held.json
 # 2. The recycle bin
 rclone mkdir s3:bin
 S="$(dfs-store bin)"
-N="$(dfsctl namespace create --store "$S" --setting remote.prefix=bin/ -o json | jq -r .id)"
+N="$(dfsctl namespace create --store "$S" --setting remote.prefix=bin/ --encrypts=false -o json | jq -r .id)"
 dfsctl share create bin --path /bin --namespace "$N" --flavor sys --client 0.0.0.0/0=read-write
 dfsctl grant set bin --user tester --access read-write
 mkdir /tmp/bin
@@ -53,7 +53,7 @@ smbclient //127.0.0.1/bin -c 'ls' | tee /tmp/bin-root.txt
 # 3. Journal rounds, with Local Disk Used sampled every 5 s (in its own bash, so it stays out of the trace)
 rclone mkdir s3:journal
 S="$(dfs-store journal)"
-N="$(dfsctl namespace create --store "$S" --setting remote.prefix=journal/ -o json | jq -r .id)"
+N="$(dfsctl namespace create --store "$S" --setting remote.prefix=journal/ --encrypts=false -o json | jq -r .id)"
 dfsctl share create j --path /j --namespace "$N" --flavor sys --client 0.0.0.0/0=read-write
 dfsctl setting set share:j journal.limit 1073741824
 dfsctl grant set j --user tester --access read-write

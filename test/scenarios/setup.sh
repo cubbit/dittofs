@@ -143,7 +143,7 @@ if ! S="$(dfs-store dittofs 2>/tmp/store-create.err)"; then
     grep -q 'unknown_key: .*(field remote\.' /tmp/store-create.err && exit 3
     exit 1
 fi
-N="$(dfsctl namespace create --store "$S" --setting remote.prefix=test/ -o json | jq -r .id)"
+N="$(dfsctl namespace create --store "$S" --setting remote.prefix=test/ --encrypts=false -o json | jq -r .id)"
 dfsctl share create test --path /test --namespace "$N" --flavor sys --client 0.0.0.0/0=read-write
 dfsctl user create tester --uid 1000
 dfsctl group create tester --gid 1000

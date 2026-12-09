@@ -284,6 +284,11 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 	}
 	// Set before anything that judges a setting runs.
 	keys.Records = n.meta.KeyRecords()
+	// Before any settings walk, which refuses a namespace without its
+	// required encrypts.
+	if err := content.BackfillEncrypts(context.Background(), n.meta.ControlPlane(), n.rec.table); err != nil {
+		return nil, fmt.Errorf("node: %w", err)
+	}
 	// decision: the storage key opens under no context a signal can cut,
 	// since New takes none and Config may not grow one. A KMIP key's open is
 	// bounded instead: two round trips for the current key and two for each
@@ -443,6 +448,7 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 			_, _, err := content.ParseCredential(v)
 			return err
 		},
+		Encrypting: content.Encrypting,
 	})
 	return n, nil
 }
