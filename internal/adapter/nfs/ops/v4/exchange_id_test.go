@@ -5,6 +5,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -844,6 +848,89 @@ func TestExchangeIDEnforcesCreateSession(t *testing.T) {
 				)
 			}
 		})
+	}
+}
+
+// linuxOpMapWords is NFS4_OP_MAP_NUM_WORDS on a 64-bit Linux kernel: its op
+// map is two longs, so each bitmap of state_protect_ops4 goes out as four
+// words whatever operations it names.
+const linuxOpMapWords = 4
+
+// opMap is a Linux op map of linuxOpMapWords words naming ops.
+func opMap(ops ...int) []uint32 {
+	m := make([]uint32, linuxOpMapWords)
+	for _, op := range ops {
+		m[op/32] |= 1 << (op % 32)
+	}
+
+	return m
+}
+
+// Linux's SP4_MACH_CRED over krb5i or krb5p, as captured: four words in each
+// bitmap, its enforce list in the second word and its allow list in the
+// first two. The arguments decode, the record keeps both bitmaps as sent and
+// the reply echoes them, rather than NFS4ERR_BADXDR sending the client back
+// to SP4_NONE.
+func TestExchangeIDLinuxMachCred(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	e := newExchange(t, rn, 7)
+	enforce := opMap(opBindConnToSession, opExchangeID, opCreateSession, opDestroySession, opDestroyClientID)
+	allow := opMap(
+		opClose, opOpenDowngrade, opLockU, opDelegReturn, opCommit,
+		opSecInfo, opSecInfoNoName, opLayoutReturn, opTestStateid, opFreeStateid, opWrite,
+	)
+
+	got := e.do(
+		t,
+		protected(rn, vfs.ProtectionIntegrity),
+		args("client-a", verifier1, 0, spMach(enforce, allow)),
+	)
+	wantStatus(t, got, statusOK)
+
+	held, ok := e.sessions.Confirm(clientID(got))
+	if !ok {
+		t.Fatal("the table holds no proposal")
+	}
+
+	rec, err := wire.DecodeClientRec(held.Info.Adapter)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !equal(rec.NFS4.MustEnforce, enforce) || !equal(rec.NFS4.MustAllow, allow) {
+		t.Errorf(
+			"the record holds %v and %v, want %v and %v",
+			rec.NFS4.MustEnforce,
+			rec.NFS4.MustAllow,
+			enforce,
+			allow,
+		)
+	}
+
+	wantEcho := spMach(enforce, allow)
+	if !bytes.Equal(got[offProtect:offProtect+len(wantEcho)], wantEcho) {
+		t.Errorf(
+			"the protection echoed is %x, want %x",
+			got[offProtect:offProtect+len(wantEcho)],
+			wantEcho,
+		)
+	}
+}
+
+// The bitmaps' tags spell wire.OpMapWords, in the arguments and in the record
+// that keeps them as sent, and Linux's op map fits under it.
+func TestTheOpMapBoundsHold(t *testing.T) {
+	want := fmt.Sprintf("max=%d", wire.OpMapWords)
+	for _, typ := range []reflect.Type{reflect.TypeFor[stateProtectOps](), reflect.TypeFor[wire.ClientRecNFS4]()} {
+		for _, fld := range []string{"MustEnforce", "MustAllow"} {
+			f, ok := typ.FieldByName(fld)
+			if !ok || !slices.Contains(strings.Split(f.Tag.Get("xdr"), ","), want) {
+				t.Errorf("%s.%s's tag is %q, want %s", typ.Name(), fld, f.Tag.Get("xdr"), want)
+			}
+		}
+	}
+	if linuxOpMapWords > wire.OpMapWords {
+		t.Errorf("Linux's op map of %d words passes the bound of %d", linuxOpMapWords, wire.OpMapWords)
 	}
 }
 

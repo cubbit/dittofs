@@ -36,10 +36,10 @@ type clientOwner struct {
 
 // stateProtectOps is state_protect_ops4: the operations a machine credential
 // must be used for, and may be used for. The bitmaps' bound is the client
-// record's: three words, which hold every operation code.
+// record's, wire.OpMapWords.
 type stateProtectOps struct {
-	MustEnforce []uint32 `xdr:"max=3"`
-	MustAllow   []uint32 `xdr:"max=3"`
+	MustEnforce []uint32 `xdr:"max=8"`
+	MustAllow   []uint32 `xdr:"max=8"`
 }
 
 // secOID is sec_oid4, an opaque.

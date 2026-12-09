@@ -34,6 +34,13 @@ const (
 	ClientRecKindNLM  = 3
 )
 
+// OpMapWords bounds the words of a state_protect_ops4 bitmap, spo_must_enforce
+// or spo_must_allow, as EXCHANGE_ID decodes it and the record keeps it: eight
+// words, 256 operation codes. RFC 8881 leaves bitmap4 unbounded, and a client
+// may send words past the last operation code it sets: Linux sends its op map
+// whole, four words on a 64-bit kernel, the last two zero.
+const OpMapWords = 8
+
 // ClientRec is the Adapter bytes' value. Kind selects the arm, and a reader
 // checks Kind before it reads an arm: the other arm is the zero value, which
 // reads as a valid empty record, not as a refusal.
@@ -48,8 +55,8 @@ type ClientRecNFS4 struct {
 	Minor        uint32            // 0 or 1: the minor version that confirmed the record
 	SessionSeq   uint32            // the last csa_sequence applied
 	SessionReply []byte            `xdr:"max=256"` // its CREATE_SESSION4res only
-	MustEnforce  []uint32          `xdr:"max=3"`   // spo_must_enforce, as sent
-	MustAllow    []uint32          `xdr:"max=3"`   // spo_must_allow, as sent
+	MustEnforce  []uint32          `xdr:"max=8"`   // spo_must_enforce, as sent; OpMapWords
+	MustAllow    []uint32          `xdr:"max=8"`   // spo_must_allow, as sent; OpMapWords
 	Callback     *CBClient4        // NFSv4.0: cb_client4 and callback_ident
 	Confirm      *ClientRecConfirm // NFSv4.0: the adapter's confirm, for a repeated confirm
 	SessionTLS   bool              `xdr:"since=2"` // the SessionReply was stored over a connection upgraded to TLS; on the wire from version 2

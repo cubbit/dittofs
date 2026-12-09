@@ -85,13 +85,13 @@ func (x *ClientRecNFS4) decodeXDR(d *Decoder, v uint32) {
 	x.Minor = d.Uint32()
 	x.SessionSeq = d.Uint32()
 	x.SessionReply = d.Opaque(256)
-	if n0 := d.Count(3, 4); n0 > 0 {
+	if n0 := d.Count(8, 4); n0 > 0 {
 		x.MustEnforce = make([]uint32, n0)
 		for i0 := range x.MustEnforce {
 			x.MustEnforce[i0] = d.Uint32()
 		}
 	}
-	if n0 := d.Count(3, 4); n0 > 0 {
+	if n0 := d.Count(8, 4); n0 > 0 {
 		x.MustAllow = make([]uint32, n0)
 		for i0 := range x.MustAllow {
 			x.MustAllow[i0] = d.Uint32()
@@ -114,11 +114,11 @@ func (x *ClientRecNFS4) encodeXDR(e *Encoder, out *resources.Buf, v uint32) {
 	e.Uint32(x.Minor)
 	e.Uint32(x.SessionSeq)
 	e.Opaque(x.SessionReply, 256)
-	e.Count(len(x.MustEnforce), 3)
+	e.Count(len(x.MustEnforce), 8)
 	for i0 := range x.MustEnforce {
 		e.Uint32(x.MustEnforce[i0])
 	}
-	e.Count(len(x.MustAllow), 3)
+	e.Count(len(x.MustAllow), 8)
 	for i0 := range x.MustAllow {
 		e.Uint32(x.MustAllow[i0])
 	}
@@ -136,7 +136,7 @@ func (x *ClientRecNFS4) encodeXDR(e *Encoder, out *resources.Buf, v uint32) {
 }
 
 func (*ClientRecNFS4) MaxWire(v uint32) int {
-	n := 300
+	n := 340
 	n += 4 + (*CBClient4)(nil).MaxWire(v)
 	n += 4 + (*ClientRecConfirm)(nil).MaxWire(v)
 	if v >= 2 {
