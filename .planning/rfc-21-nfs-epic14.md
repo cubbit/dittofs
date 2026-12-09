@@ -154,7 +154,7 @@ and tests can cite them.
 | R14 | An entry excuses one named field in one named script; a difference it does not name still fails | MUST | RFC 20 §8.4 | T14.3 |
 | R15 | An entry that no longer differs fails until it is removed | MUST | RFC 20 §8.4 | T14.3 |
 | R16 | Where the reference server departs from the specification, the specification wins and the entry says so | MUST | RFC 20 §8.4 | T14.3 (review, D4) |
-| R17 | The NFS divergence list holds RFC 21 §13's six divergences, each citing the RFC 21 rule that makes DittoFS differ: no UDP (§2.2), no courtesy clients (§5.1), no referrals (§7.4), an NFSv3 `READDIR` cookie verifier refused and a `READDIR` `count` too small refused (§7.2), and no directory `before` attributes (§9.2), the last an entry in each of `v3-names` and `v3-readdir` | MUST | RFC 21 §13 | T14.3 |
+| R17 | The NFS divergence list holds RFC 21 §13's five divergences, each citing the RFC 21 rule that makes DittoFS differ: no UDP (§2.2), no courtesy clients (§5.1), no referrals (§7.4), and an NFSv3 `READDIR` cookie verifier refused and a `READDIR` `count` too small refused (§7.2) (amended: this row listed six, the sixth no directory `before` attributes (§9.2); RFC 21 §9.2 now sends it, as knfsd does) | MUST | RFC 21 §13 | T14.3 |
 
 **Coverage and running**
 
@@ -623,8 +623,8 @@ test/suites.yaml                   T14.1  wirediff in lint-go's tag list; normal
     location's path, held and excused by `present`, the same with those lines gone failing as "no
     longer differs", and a `+` line there not excused by `absent`; a file with both sides
     `present` does not load. No double.
-  - `TestDivergenceListHoldsSix`, over the committed file: six divergences in seven entries, whose
-    rules are §2.2, §5.1, §7.4, §7.2 twice and §9.2 (catches an entry dropped or its rule changed,
+  - `TestDivergenceListHoldsFive`, over the committed file: five divergences in five entries, whose
+    rules are §2.2, §5.1, §7.4 and §7.2 twice (catches an entry dropped or its rule changed,
     R17).
   - The live check on the node, run by hand from S5 and noted in `CAPTURE.md`, since only a run of
     both servers shows an entry's two values.

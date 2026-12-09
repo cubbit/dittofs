@@ -306,8 +306,8 @@ func TestACreateRefusedAddFileChangesNothing(t *testing.T) {
 }
 
 // Each name change answers its directories' attributes either side of it,
-// the After past the Before, whatever profile the call states: the NFSv3
-// adapter drops a directory's Before itself.
+// the After past the Before, whatever profile the call states, and the NFSv3
+// adapter sends a directory's Before as a file's.
 func TestANameChangeAnswersItsDirectoriesWCC(t *testing.T) {
 	n := newNames(t)
 	n.writableRoot(t)

@@ -194,7 +194,7 @@ func TestSetattrVector(t *testing.T) {
 // the reply's handle, the new file's attributes and the directory's wcc_data
 // encode to the reply's bytes past the RPC header and status (frames 39 and
 // 40 of the nfs3 reference capture): CREATE3resok laid out as the reference
-// server lays it, the directory's before present, which this server drops.
+// server lays it, the directory's before present, as this server sends it.
 func TestCreateAgainstKnfsd(t *testing.T) {
 	b := args(t, "knfsd-nfs3-nfs3-create-call")
 	var a create3Args
@@ -497,7 +497,7 @@ func FuzzCodec(f *testing.F) {
 // name nfs3-file, and the directory's wcc_data encodes to the reply's bytes
 // past the RPC header and status (frames 59 and 60 of the nfs3 reference
 // capture): REMOVE3resok laid out as the reference server lays it, the
-// directory's before present, which this server drops.
+// directory's before present, as this server sends it.
 func TestRemoveAgainstKnfsd(t *testing.T) {
 	b := args(t, "knfsd-nfs3-nfs3-remove-call")
 	var a remove3Args
