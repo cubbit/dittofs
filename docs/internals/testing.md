@@ -981,8 +981,11 @@ Performance is tracked, not gated: hosted runners are too noisy for a threshold.
   `journal-sync-ns/op` and `syncs/op` the journal's syncs, and `retries/op` the requests answered
   retry-later while the journal made spares. A WRITE+COMMIT row adds the COMMIT's own
   `commit-p50-ns` and `commit-p99-ns`. The filesystem service, the engine's write and commit path,
-  the journal's append and the metadata store have no timing series yet, so ns/op less those
-  figures is theirs and loopback's. The CPU profile splits that rest:
+  the journal's append and the metadata store have no timing series yet, so in a serial row ns/op
+  less those figures is theirs and loopback's, along the request's own path. A parallel row's
+  series sum each request's own time while its ns/op is wall time over the requests, so there
+  the series can exceed ns/op and the subtraction does not hold. A journal sync in the background
+  can fall in any row's window and count in it. The CPU profile splits the rest:
   `go tool pprof -http=localhost:0 cpu.pprof` opens it in a browser, and View > Flame Graph shows
   where the time goes. The profile is the whole binary's, the node's setup and the client's
   included; `-focus=internal/adapter/core` keeps the stacks of the requests the adapter served,

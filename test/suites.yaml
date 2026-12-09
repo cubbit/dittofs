@@ -1135,15 +1135,16 @@ suites:
     tier: manual
     timeout: { test: 160m, cell: 170m }
     options:
-      # Every case once at the small scale, on every pull request, so a change that breaks one, or
-      # makes a request it times err, fails a run rather than only a manual one. The cell's own
-      # directory is the device: the figures are not read, only the checks.
+      # Every case at the small scale, on every pull request, so a change that breaks one, or
+      # makes a request it times err, fails a run rather than only a manual one. Eight runs, one
+      # per connection the parallel mode dials (hotConns), so the parallel path runs whole. The
+      # cell's own directory is the device: the figures are not read, only the checks.
       # decision: non-blocking, as vfs-bench's smoke: a hosted runner's time for a whole node has
       # not settled yet, and a failure here must not turn develop red. Make it blocking once it
       # has settled.
       smoke:
         cmd:
-          - { sh: 'go test -count=1 -benchtime=1x -timeout=15m -tags=nfs_hotpath -run ^$ -bench ^BenchmarkHotPath$ ./internal/node/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; test $s -ne 0 || grep -q ^BenchmarkHotPath {out}/bench.txt || { echo "no benchmark ran" >&2; exit 2; }; exit $s' }
+          - { sh: 'go test -count=1 -benchtime=8x -timeout=15m -tags=nfs_hotpath -run ^$ -bench ^BenchmarkHotPath$ ./internal/node/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; test $s -ne 0 || grep -q ^BenchmarkHotPath {out}/bench.txt || { echo "no benchmark ran" >&2; exit 2; }; exit $s' }
         env: { DITTOFS_BENCH_DIR: "{out}", DITTOFS_STRESS_SCALE: small }
         tier: pr
         blocking: false

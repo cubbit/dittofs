@@ -41,8 +41,13 @@ import (
 // lock-wait-ns/op is engine_lock_wait_seconds, the contended takes of a
 // file's state lock; journal-sync-ns/op and syncs/op are the journal's syncs.
 // The service, the engine's write and commit path, the journal's append and
-// the metadata store time nothing of their own today: what the request took
-// past nfs-ns/op is theirs and loopback's, and the CPU profile splits it.
+// the metadata store time nothing of their own today: in a serial row, what
+// the request took past these series is theirs and loopback's, and the CPU
+// profile splits it. A parallel row's series sum each request's own time
+// while its ns/op is wall time over the requests, so there the series can
+// exceed ns/op and nothing subtracts. A journal sync in the background can
+// fall in any row's window and count in it: the after read waits for the
+// adapter to be idle, not the journal.
 //
 // Its figures compare only against the same host's.
 func BenchmarkHotPath(b *testing.B) {
