@@ -58,7 +58,7 @@ jobs:
         # upload input from this file and resolves only matrix references
         # there; anything else stops a failed push or pull request run from
         # uploading its failure. Revisit if the develop ruleset ever gains a
-        # code-scanning rule, which would need the queue's results.
+        # code-scanning or code-quality rule that reads these results.
         include:
           - upload: ${{ github.event_name == 'merge_group' && 'never' || 'always' }}
 
@@ -119,6 +119,8 @@ jobs:
           category: "/language:${{ matrix.language }}"
           # Still analyses in the merge queue, so a group that breaks the build
           # or the operator check below still fails; it only skips the upload.
+          # Keep this a bare matrix reference: init's post step reads it back
+          # and resolves nothing else.
           upload: ${{ matrix.upload }}
 
       # The repository holds two Go modules. The autobuilder discovers every
