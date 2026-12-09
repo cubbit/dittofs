@@ -635,7 +635,16 @@ func (t *Tracker) carryForgetLocked(src, cp Rec) (crossed []core.SegmentID, rel 
 func (t *Tracker) moveForgetReappendLocked(src, cp Rec) (crossed []core.SegmentID, rel []spentRec, retest, ok bool) {
 	srcSnap, ok := t.forgets[src]
 	if !ok {
-		return nil, nil, false, false
+		// A forget registered through the plain Register path carries no
+		// snapshot. Move its registration like any other record's rather
+		// than leave it behind; the forget-specific paths always have a
+		// snapshot and take the branch below.
+		delta, taken := t.take(src)
+		if !taken {
+			return nil, nil, false, false
+		}
+		t.forgetTaken(src)
+		return t.addLocked(cp), []spentRec{{rec: src, delta: delta}}, false, true
 	}
 	if t.forgetConfirmed[src] {
 		return t.carryForgetLocked(src, cp)

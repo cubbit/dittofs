@@ -422,6 +422,12 @@ func (d *Durability) reappendHeaderOnly(st *stream, w *window, e entry, id core.
 	}
 	p, err := d.appendAgain(st, h, body)
 	if err != nil {
+		// The append may have written and tracked the copy before it
+		// failed. No caller will register that place, so drop any
+		// handoff a later re-append of it would make.
+		if p.Loc != (segment.Location{}) && d.reappendAbandon != nil {
+			d.reappendAbandon(p.Loc)
+		}
 		return err
 	}
 	// A header-only record carries no index bytes, so the tracker must
@@ -681,7 +687,7 @@ func (d *Durability) appendAgain(st *stream, h format.RecordHeader, body format.
 	// is re-appended to.
 	p, err := st.s.AppendRoll(nh, body, segment.Roll{Whole: true})
 	if err != nil {
-		return segment.Placed{}, err
+		return p, err
 	}
 	st.reappended.Add(uint64(p.Loc.Len))
 	if d.landed != nil {

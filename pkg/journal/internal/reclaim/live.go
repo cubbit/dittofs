@@ -526,14 +526,7 @@ func (t *Tracker) Register(rec Rec) {
 		cp := rec
 		cp.Seg = first.Segment
 		cp.Loc = first
-		if cp.Kind == format.KindForget {
-			c, r, rt := t.registerForgetLocked(cp, nil, false, true)
-			crossed = append(crossed, c...)
-			rel = append(rel, r...)
-			retest = retest || rt
-		} else {
-			crossed = append(crossed, t.addLocked(cp)...)
-		}
+		crossed = append(crossed, t.addLocked(cp)...)
 		c, r, u, rt, f := t.followReappendsLocked(cp)
 		crossed = append(crossed, c...)
 		rel = append(rel, r...)

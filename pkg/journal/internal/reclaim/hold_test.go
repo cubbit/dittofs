@@ -1582,3 +1582,31 @@ func TestPendingReappendReplacementKeepsTheDownstreamChain(t *testing.T) {
 		t.Fatal("the final copy's segment is not held")
 	}
 }
+
+func TestRegisterForgetHandoffMovesTheChain(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	oldSeg, midSeg, newSeg := f.takeIn(t), f.takeIn(t), f.takeIn(t)
+	rec := forgetAt(76)
+	rec.Tag, rec.Seg = 1, oldSeg
+	rec.Loc = segment.Location{Segment: oldSeg, Off: 100, Len: 20}
+	midLoc := segment.Location{Segment: midSeg, Off: 150, Len: 20}
+	newLoc := segment.Location{Segment: newSeg, Off: 200, Len: 20}
+	tr.RegisterReappend(rec.Loc, midLoc)
+	tr.RegisterReappend(midLoc, newLoc)
+	tr.Register(rec)
+	cp := rec
+	cp.Seg, cp.Loc = newSeg, newLoc
+	if got := tr.recs[rec.File][cp]; got != 1 {
+		t.Fatalf("the forget handoff's final copy has %d registrations, want 1", got)
+	}
+	if len(tr.pendingReappends) != 0 {
+		t.Fatalf("pending re-appends = %v, want the chain drained", tr.pendingReappends)
+	}
+	if tr.Held(midSeg) {
+		t.Fatal("the intermediate forget copy's segment is still held")
+	}
+	if !tr.Held(newSeg) {
+		t.Fatal("the final forget copy's segment is not held")
+	}
+}
