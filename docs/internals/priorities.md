@@ -232,7 +232,10 @@ Tests, suites and the harness: what tells us whether the product works.
     a Linux CIFS mount, several users on one file at once, or domain users against a domain
     controller.
 - **P2:** a test or suite gap outside the first use case that gates nothing: a suite that skips, a
-  missing test, a runner that fails locally only.
+  missing test, a runner that fails locally only. Also a report of what the suites already
+  measure that nobody can see yet, such as a suite's pass rate across its cells, or its trend,
+  posted where the team reads it: a run that is green because every failure is a known one says
+  nothing about how much of the suite passes.
 - **P3:** test hygiene and refactors with no coverage at stake.
 
 | Issue | Tier | Rule |
@@ -243,6 +246,7 @@ Tests, suites and the harness: what tells us whether the product works.
 | #3093: cthon04 never runs over a CIFS mount | P1 | Testing P1, a missing test of the first use case |
 | #3094: no test has two SMB users, or a domain user, on one file at once | P1 | Testing P1, a missing test of the first use case |
 | #2996: pynfs runs only the `all` flag, so delegation and reboot tests never run | P2 | Testing P2, a suite gap outside the first use case |
+| #7815: post one conformance score to Slack after each conformance run | P2 | Testing P2, a report of results the suites already produce |
 | #2775: migrate the SMB handlers' white-box tests across package boundaries | P3 | Testing P3, a test refactor |
 
 ## Architecture
