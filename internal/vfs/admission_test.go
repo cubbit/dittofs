@@ -165,8 +165,8 @@ func TestADenyOnlyPrincipalMatchesDenyEntriesOnly(t *testing.T) {
 		entity.ACE{Type: entity.ACEDeny, Mask: entity.ReadData, Who: corp.Principal},
 		entity.ACE{Type: entity.ACEAllow, Mask: read, Who: entity.Everyone})
 	granted := file("granted", entity.ACE{Type: entity.ACEAllow, Mask: read, Who: finance.Principal})
-	denyOnly := withSIDs(dora.Principal, vfs.ProofSecret, nil, []string{financeSID})
-	member := withSIDs(dora.Principal, vfs.ProofSecret, []string{financeSID}, nil)
+	denyOnly := withSIDs(dora.Principal, vfs.ProofTicket, nil, []string{financeSID})
+	member := withSIDs(dora.Principal, vfs.ProofTicket, []string{financeSID}, nil)
 	buf := make([]byte, 1)
 	for _, c := range []struct {
 		name string
