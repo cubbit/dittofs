@@ -563,7 +563,8 @@ func invalid(x vfs.Extent, oneFile bool) bool {
 }
 
 // Overlay replays f's pending operations in version order: a truncate sets
-// the size exactly, each later write or clone raises it to its end, the
+// the size exactly, each later write or clone raises it to its end, each
+// write adds its bytes to Written and a truncate or a deallocate cuts them, the
 // change time is the newest operation's and the modification time the newest
 // of one that moved it.
 func (m *Memory) Overlay(ctx context.Context, s entity.ShareID, f entity.FileID) (engine.Overlay, bool, error) {
@@ -578,9 +579,16 @@ func (m *Memory) Overlay(ctx context.Context, s entity.ShareID, f entity.FileID)
 		return o, false, nil
 	}
 	for _, p := range fl.ops {
-		if p.truncate {
+		switch {
+		case p.truncate:
 			o.Size, o.SizeSet = p.size, true
-		} else {
+			o.Cut(entity.ExtentOf(p.size, entity.EndOfFile))
+		case p.cut != 0:
+			o.Cut(p.x)
+		case !p.grow:
+			o.Write(p.x)
+		}
+		if !p.truncate {
 			o.Size = max(o.Size, p.size)
 		}
 		o.Ctime = p.at
