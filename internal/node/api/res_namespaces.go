@@ -114,8 +114,13 @@ const (
 
 // encryptsMatches refuses a stated encrypts that differs from whether store's
 // chain, read tracked, holds a transform of the encrypt stage, naming
-// spec.settings.encrypts. An absent value is read as false: the table
-// refuses its absence first wherever it declares the key.
+// spec.settings.encrypts.
+//
+// decision: an absent value is read as false rather than refused here, since
+// the node's table declares the key required and refuses its absence first;
+// only a table without the key, a test's, reaches this with none, and its
+// store can then hold no chain that encrypts. Refuse an absent value here if a
+// table without the key ever serves a node.
 func encryptsMatches(d Deps, tx entity.ControlPlaneTx, store [16]byte, stated json.RawMessage) error {
 	if d.Encrypting == nil {
 		return errNoEncrypting
