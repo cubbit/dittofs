@@ -56,6 +56,14 @@ var realTable = calls{
 	readlink:       unix.Readlink,
 }
 
+// unsynced returns c with fsync and fdatasync answering at once, without
+// reaching the kernel.
+func unsynced(c calls) calls {
+	c.fsync = func(int) error { return nil }
+	c.fdatasync = func(int) error { return nil }
+	return c
+}
+
 // fiemapIOC is FS_IOC_FIEMAP, _IOWR('f', 11, struct fiemap) of linux/fiemap.h.
 // golang.org/x/sys v0.49.0 has neither the constant nor the structs, so the
 // whole request is here, next to the table entry that carries it.
