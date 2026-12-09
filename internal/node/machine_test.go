@@ -20,6 +20,7 @@ import (
 	"github.com/jcmturner/gokrb5/v8/iana/etypeID"
 	"github.com/jcmturner/gokrb5/v8/keytab"
 
+	"github.com/cubbit/dittofs/internal/identity/directory"
 	"github.com/cubbit/dittofs/internal/identity/netlogon"
 	"github.com/cubbit/dittofs/internal/node"
 	"github.com/cubbit/dittofs/internal/node/nodetest"
@@ -33,6 +34,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/secrets"
 	"github.com/cubbit/dittofs/pkg/sim"
+	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
 const (
@@ -147,12 +149,12 @@ func newMachineLogged(t *testing.T, log io.Writer, onDisk bool, before ...func(*
 }
 
 // post sends POST /api/v1/installation:verb with body and, but for a
-// join-domain, which carries a credential, a fresh Idempotency-Key,
+// join-domain or a leave-domain, which carry a credential, a fresh Idempotency-Key,
 // wanting 202, and returns the operation's ID.
 func (m *machine) post(t *testing.T, verb, body string) entity.OperationID {
 	t.Helper()
 	var hdr []string
-	if verb != "join-domain" {
+	if verb != "join-domain" && verb != "leave-domain" {
 		m.keys++
 		hdr = []string{"Idempotency-Key", "k" + strconv.Itoa(m.keys)}
 	}
@@ -360,6 +362,132 @@ func TestARotationThroughTheAPIReportsTheNewVersion(t *testing.T) {
 	statusUntil(t, m.h, fmt.Sprintf("the machine password's version %d reported", after),
 		func(s entity.NodeStatus) bool { return secretReported(s, ref, after) })
 	m.passedThrough(t, "after the rotation")
+}
+
+// leave leaves the domain through the API with params, online as the
+// controller's administrator, waits for the leave to succeed and for the
+// node to catch up, and returns its result.
+func (m *machine) leave(t *testing.T, params apiv1.LeaveDomainParams) apiv1.LeaveDomainResult {
+	t.Helper()
+	body := apiv1.LeaveDomain{Spec: params}
+	if params.Mode == apiv1.JoinOnline {
+		adm := m.dc.Admin()
+		body.Credential = apiv1.JoinCredential{User: adm.User, Password: adm.Password}
+	}
+	b, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op := m.ended(t, m.post(t, "leave-domain", string(b)))
+	if op.State != entity.OpSucceeded {
+		t.Fatalf("the %s leave: operation ended %v with %s, want succeeded", params.Mode, op.State, op.Error)
+	}
+	caughtUp(t, m.h)
+	var r apiv1.LeaveDomainResult
+	if err := json.Unmarshal(op.Result, &r); err != nil {
+		t.Fatalf("the %s leave's result %s: %v", params.Mode, op.Result, err)
+	}
+	return r
+}
+
+// computer reads the computer account name at the domain controller.
+func (m *machine) computer(t *testing.T, name string) (netlogon.Account, error) {
+	t.Helper()
+	dc, err := m.dc.Dial(t.Context(), directory.Record{}, machineDC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dc.Close() }()
+	return dc.Account(t.Context(), m.dc.Admin(), name)
+}
+
+// wantLeft wants the installation recorded not joined, alice's pass-through
+// sign-in refused, and a ticket under v's derived key refused.
+func (m *machine) wantLeft(t *testing.T, what string, v secrets.Version) {
+	t.Helper()
+	if j := m.installation(t).Join; j.Joined || j.Account != "" {
+		t.Errorf("%s: the installation's join %+v, want not joined", what, j)
+	}
+	if _, err := m.passThrough(t); !errors.Is(err, vfserr.ErrLogonFailure) {
+		t.Errorf("%s: CORP\\alice's pass-through sign-in: %v, want ErrLogonFailure", what, err)
+	}
+	if _, err := m.ticket(t, v); err == nil {
+		t.Errorf("%s: a ticket under the machine password's derived key signed in, want refused", what)
+	}
+}
+
+// RFC 18 §3.5: an offline leave through the API runs on the node's runner
+// without asking the domain controller: the installation reads not joined,
+// alice's pass-through sign-in and a ticket under the machine password's
+// derived key are refused, before a restart and after it, and the
+// controller still holds NAS$, enabled, which the result names as left
+// unchanged.
+func TestAnOfflineLeaveThroughTheAPIRunsOnTheNode(t *testing.T) {
+	m := newMachine(t, true)
+	m.join(t)
+	v := m.password(t)
+	if _, err := m.ticket(t, v); err != nil {
+		t.Fatalf("a ticket under the machine password's key once joined: %v, want signed in", err)
+	}
+	r := m.leave(t, apiv1.LeaveDomainParams{Mode: apiv1.JoinOffline})
+	if r.Account != "NAS$" || r.DC != "" || r.Outcome != apiv1.LeaveUnchanged {
+		t.Errorf("the offline leave's result %+v, want NAS$ left unchanged, no controller asked", r)
+	}
+	m.wantLeft(t, "after the offline leave", v)
+	if a, err := m.computer(t, "NAS"); err != nil || a.Disabled {
+		t.Errorf("NAS$ at the controller after the offline leave: disabled %v, %v; want enabled", a.Disabled, err)
+	}
+	m.h.Restart(t)
+	started(t, m.h)
+	m.wantLeft(t, "after a restart", v)
+}
+
+// RFC 18 §3.5: an online leave through the API runs on the node's runner and
+// disables NAS$ at the domain controller, or deletes it when asked, its
+// result saying which; the installation is left as an offline leave leaves
+// it. A takeover join after the disabling leave re-enables the account and
+// passes alice through again.
+func TestAnOnlineLeaveThroughTheAPIRunsOnTheNode(t *testing.T) {
+	t.Run("disable", func(t *testing.T) {
+		m := newMachine(t, false)
+		m.join(t)
+		v := m.password(t)
+		r := m.leave(t, apiv1.LeaveDomainParams{Mode: apiv1.JoinOnline})
+		if r.Account != "NAS$" || r.DC == "" || r.Outcome != apiv1.LeaveDisabled {
+			t.Errorf("the online leave's result %+v, want NAS$ disabled at a controller", r)
+		}
+		m.wantLeft(t, "after the online leave", v)
+		if a, err := m.computer(t, "NAS"); err != nil || !a.Disabled {
+			t.Fatalf("NAS$ at the controller after the online leave: disabled %v, %v; want disabled", a.Disabled, err)
+		}
+		adm := m.dc.Admin()
+		body, err := json.Marshal(apiv1.JoinDomain{
+			Spec:       apiv1.JoinDomainSpec{Mode: apiv1.JoinOnline, Account: "NAS", DNSHostName: "nas.corp.example", Takeover: true},
+			Credential: apiv1.JoinCredential{User: adm.User, Password: adm.Password},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.succeeded(t, "the takeover join after the leave", m.post(t, "join-domain", string(body)))
+		caughtUp(t, m.h)
+		if a, err := m.computer(t, "NAS"); err != nil || a.Disabled {
+			t.Errorf("NAS$ at the controller after the takeover join: disabled %v, %v; want enabled", a.Disabled, err)
+		}
+		m.passedThrough(t, "joined again")
+	})
+	t.Run("delete", func(t *testing.T) {
+		m := newMachine(t, false)
+		m.join(t)
+		v := m.password(t)
+		r := m.leave(t, apiv1.LeaveDomainParams{Mode: apiv1.JoinOnline, Delete: true})
+		if r.Account != "NAS$" || r.Outcome != apiv1.LeaveDeleted {
+			t.Errorf("the deleting leave's result %+v, want NAS$ deleted", r)
+		}
+		m.wantLeft(t, "after the deleting leave", v)
+		if _, err := m.computer(t, "NAS"); !errors.Is(err, netlogon.ErrNoAccount) {
+			t.Errorf("NAS$ at the controller after the deleting leave: %v, want ErrNoAccount", err)
+		}
+	})
 }
 
 // A resolve-principal of a name the directory lacks fails its operation

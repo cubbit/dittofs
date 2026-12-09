@@ -165,8 +165,11 @@ func (n *joinNode) run(t *testing.T, op *entity.Operation) error {
 	t.Helper()
 	ctx := context.Background()
 	turn := n.s.RotateStep
-	if op.Kind == string(apiv1.OpJoinDomain) {
+	switch apiv1.OpKind(op.Kind) {
+	case apiv1.OpJoinDomain:
 		turn = n.s.JoinStep
+	case apiv1.OpLeaveDomain:
+		turn = n.s.LeaveStep
 	}
 	for range 60 {
 		n.reconcile(t)
@@ -269,6 +272,22 @@ func adValues(t *testing.T, name, attr string) []string {
 	return vs
 }
 
+// adsUFAccountDisable is userAccountControl's ADS_UF_ACCOUNTDISABLE bit
+// (MS-ADTS 2.2.16).
+const adsUFAccountDisable = 0x2
+
+// adDisabled reports whether Samba reads the computer name$'s
+// userAccountControl with ADS_UF_ACCOUNTDISABLE set.
+func adDisabled(t *testing.T, name string) bool {
+	t.Helper()
+	v := adAttrs(t, "computer", name, "userAccountControl")["userAccountControl"]
+	uac, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		t.Fatalf("%s$'s userAccountControl %q: %v", name, v, err)
+	}
+	return uac&adsUFAccountDisable != 0
+}
+
 // Both joins and a rotation against Samba, driving identity's steps as the
 // runner would (RFC 18 §3.3, §3.5). An offline join of offjoinaes$, its
 // password handed over, rotates twice and reads the verified number plus two;
@@ -278,7 +297,9 @@ func adValues(t *testing.T, name, attr string) []string {
 // of DITTOFS and BUILD01 are refused with their passwords untouched, and one
 // of ONJOIN creates the account Samba reads back, tagged with Samba's number,
 // its ticket for the DNS host name verified under the key salted by the
-// account's name.
+// account's name. On a third installation, an online join of ONLEAVE left
+// online reads disabled at Samba; a takeover join enables it again and
+// completes; a leave asking to delete removes the object.
 func TestJoinScenario(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping AD-DC integration test in short mode")
@@ -380,5 +401,59 @@ func TestJoinScenario(t *testing.T) {
 		// The derived key's salt is DITTOFS.ADhostonjoin.dittofs.ad, from the
 		// account's name, not its DNS host name, as Samba's is.
 		on.ticket(t, krb5Conf, "cifs/fileserver.dittofs.ad")
+	})
+
+	t.Run("leave", func(t *testing.T) {
+		const account = "onleave"
+		n := newJoinNode(t, dcIP, ca)
+		held := func(op *entity.Operation) *entity.Operation {
+			n.s.HoldJoinCredential(op.ID, seed.Admin())
+			return op
+		}
+		join := func(takeover bool) {
+			t.Helper()
+			n.complete(t, held(n.op(t, apiv1.OpJoinDomain, apiv1.JoinDomainParams{JoinDomainSpec: apiv1.JoinDomainSpec{
+				Mode: apiv1.JoinOnline, Account: account, DNSHostName: "leaver.dittofs.ad", Takeover: takeover}})))
+			if j := n.installation(t).Join; !j.Joined || j.Account != "ONLEAVE$" {
+				t.Fatalf("join %+v, want joined as ONLEAVE$", j)
+			}
+		}
+		leave := func(del bool) apiv1.LeaveDomainResult {
+			t.Helper()
+			op := held(n.op(t, apiv1.OpLeaveDomain, apiv1.LeaveDomainParams{Mode: apiv1.JoinOnline, Delete: del}))
+			n.complete(t, op)
+			if j := n.installation(t).Join; j.Joined {
+				t.Fatalf("join %+v after the leave, want not joined", j)
+			}
+			var r apiv1.LeaveDomainResult
+			if err := json.Unmarshal(op.Result, &r); err != nil {
+				t.Fatalf("the leave's result %s: %v", op.Result, err)
+			}
+			return r
+		}
+
+		join(false)
+		if adDisabled(t, account) {
+			t.Fatalf("%s$ disabled once joined, want enabled", account)
+		}
+		if r := leave(false); r.Account != "ONLEAVE$" || r.Outcome != apiv1.LeaveDisabled {
+			t.Errorf("the leave's result %+v, want ONLEAVE$ disabled", r)
+		}
+		if !adDisabled(t, account) {
+			t.Errorf("%s$'s userAccountControl after the leave lacks ADS_UF_ACCOUNTDISABLE, want it set", account)
+		}
+
+		join(true)
+		if adDisabled(t, account) {
+			t.Errorf("%s$ after the takeover join: disabled, want enabled", account)
+		}
+		n.passThrough(t)
+
+		if r := leave(true); r.Outcome != apiv1.LeaveDeleted {
+			t.Errorf("the deleting leave's result %+v, want deleted", r)
+		}
+		if out, err := adDockerExec("samba-tool", "computer", "show", account); err == nil {
+			t.Errorf("samba-tool computer show %s after the deleting leave: found\n%s; want the object gone", account, out)
+		}
 	})
 }
