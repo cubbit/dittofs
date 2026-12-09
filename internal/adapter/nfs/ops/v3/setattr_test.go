@@ -208,3 +208,41 @@ func TestSetattrFaults(t *testing.T) {
 		})
 	}
 }
+
+// A change only the file's owner may make, a mode or a time the client
+// gives, by another user is NFS3ERR_PERM whether or not that user may write
+// the file, as chmod(2) and utimensat(2) answer EPERM; both times set to the
+// server's are NFS3ERR_ACCES for a user who may not write the file and made
+// for one who may (RFC 1813 section 3.3.2).
+func TestSetattrByAnotherUser(t *testing.T) {
+	g := newRig(t)
+	h := g.create(t, g.rn.Mem.Store.Root, "f", vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o644)})
+	other := readWriter(t, g)
+	past := time.Unix(1_950_000_000, 0)
+	mode := sattr3{Mode: &setUint32{Value: 0o600}}
+	client := sattr3{Mtime: setTime{How: setToClientTime, Time: time3Of(past)}}
+	server := sattr3{Atime: setTime{How: setToServerTime}, Mtime: setTime{How: setToServerTime}}
+	for _, c := range []struct {
+		name string
+		file uint32
+		set  sattr3
+		want uint32
+	}{
+		{"a mode", 0o644, mode, 1},                         // NFS3ERR_PERM
+		{"a client time", 0o644, client, 1},                // NFS3ERR_PERM
+		{"the server's times", 0o644, server, 13},          // NFS3ERR_ACCES
+		{"a mode, writable", 0o666, mode, 1},               // NFS3ERR_PERM
+		{"a client time, writable", 0o666, client, 1},      // NFS3ERR_PERM
+		{"the server's times, writable", 0o666, server, 0}, // NFS3_OK
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if _, err := g.rn.Mem.SetAttr(t.Context(), g.admin, vfs.Target{H: h}, vfs.AttrChange{Attrs: vfs.Attrs{}.WithMode(c.file)}); err != nil {
+				t.Fatal(err)
+			}
+			got := g.callAs(t, other, procSetattr, &setattr3Args{Object: nfsFH3{Data: h}, NewAttributes: c.set}, setattr)
+			if status := got[:4]; !bytes.Equal(status, words(c.want)) {
+				t.Errorf("another user's SETATTR of %s on a %o file answered status %x, want %d", c.name, c.file, status, c.want)
+			}
+		})
+	}
+}

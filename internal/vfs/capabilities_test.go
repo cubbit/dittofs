@@ -257,8 +257,8 @@ func TestPrivilegeOnEveryCallDecidesWherePrivilegeCounts(t *testing.T) {
 			t.Errorf("under %q: the root's maximal access %#x, %v; want read data %v", caps, info.MaximalAccess, err, set)
 		}
 		chmod := vfs.AttrChange{Attrs: entity.Attrs{}.WithMode(0o600)}
-		if _, err := n.SetAttr(ctx, c, vfs.Target{H: h}, chmod); set != (err == nil) || !set && !errors.Is(err, vfs.ErrAccess) {
-			t.Errorf("under %q: an admin's SetAttr with no open: %v, want ErrAccess %v", caps, err, !set)
+		if _, err := n.SetAttr(ctx, c, vfs.Target{H: h}, chmod); set != (err == nil) || !set && !errors.Is(err, vfs.ErrPerm) {
+			t.Errorf("under %q: an admin's SetAttr with no open: %v, want ErrPerm %v", caps, err, !set)
 		}
 		if _, err := n.SetAttr(ctx, c, vfs.Target{H: h, Open: &r.Ref}, chmod); err != nil {
 			t.Errorf("under %q: an admin's SetAttr through its backup-intent handle: %v", caps, err)

@@ -677,8 +677,8 @@ func TestAnAuditedDecisionReachesTheSink(t *testing.T) {
 		return err
 	}
 	for _, err := range []error{chmod(s, vfs.WithProtocol(t.Context(), entity.ProtocolSMB)), chmod(s, t.Context())} {
-		if !errors.Is(err, vfs.ErrAccess) {
-			t.Fatalf("a chmod of another's file: %v", err)
+		if !errors.Is(err, vfs.ErrPerm) {
+			t.Fatalf("a chmod of another's file: %v, want ErrPerm", err)
 		}
 	}
 	rec.mu.Lock()
@@ -689,8 +689,8 @@ func TestAnAuditedDecisionReachesTheSink(t *testing.T) {
 		t.Errorf("the sink received %+v by the time SetAttr answered, want an smb event, then one labelled none", got)
 	}
 
-	if err := chmod(newShares(t, nil, audit), t.Context()); !errors.Is(err, vfs.ErrAccess) {
-		t.Errorf("an audited refusal with no sink supplied: %v", err)
+	if err := chmod(newShares(t, nil, audit), t.Context()); !errors.Is(err, vfs.ErrPerm) {
+		t.Errorf("an audited refusal with no sink supplied: %v, want ErrPerm", err)
 	}
 }
 

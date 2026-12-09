@@ -554,8 +554,8 @@ func TestARefusedChangeIsAudited(t *testing.T) {
 	ctx := t.Context()
 	h := s.file(t, "f", s.alice.Principal, 0o644)
 	bob := proven(s.bob.Principal, inLab)
-	if _, err := s.SetAttr(ctx, bob, vfs.Target{H: h}, vfs.AttrChange{Attrs: entity.Attrs{}.WithMode(0o777)}); !errors.Is(err, vfs.ErrAccess) {
-		t.Errorf("bob's chmod of alice's file: %v, want ErrAccess", err)
+	if _, err := s.SetAttr(ctx, bob, vfs.Target{H: h}, vfs.AttrChange{Attrs: entity.Attrs{}.WithMode(0o777)}); !errors.Is(err, vfs.ErrPerm) {
+		t.Errorf("bob's chmod of alice's file: %v, want ErrPerm", err)
 	}
 	if got := refusals(rec, vfs.OpSetAttr); len(got) != 1 || got[0].Want != entity.WriteACL {
 		t.Errorf("the refused chmod's events: %+v, want one asking write the ACL", got)
@@ -642,8 +642,8 @@ func TestEachAttributeAsksItsOwnRight(t *testing.T) {
 	res, err = s.tab.Opens().Open(ctx, who, keyOf(s.record(t, h)), openstate.OpenRequest{Access: entity.ReadData})
 	s.must(t, err)
 	ref = &openstate.OpenRef{Kind: openstate.RefOpened, State: res.Open.Ref, Open: res.Open.ID, Handle: h}
-	if _, err := s.SetAttr(ctx, viaOpen, vfs.Target{H: h, Open: ref}, touch); !errors.Is(err, vfs.ErrAccess) {
-		t.Errorf("a time set through an open by a caller the file grants no write attributes: %v, want ErrAccess", err)
+	if _, err := s.SetAttr(ctx, viaOpen, vfs.Target{H: h, Open: ref}, touch); !errors.Is(err, vfs.ErrPerm) {
+		t.Errorf("a time set through an open by a caller the file grants no write attributes: %v, want ErrPerm", err)
 	}
 	if _, err := s.SetAttr(ctx, bob, vfs.Target{H: h}, vfs.AttrChange{Attrs: entity.Attrs{}.WithOwner(s.bob.Principal)}); !errors.Is(err, vfs.ErrAccess) {
 		t.Errorf("a chown by a caller granted no change the owner: %v, want ErrAccess", err)
@@ -1263,8 +1263,8 @@ func TestATimeThroughAnOpenAsksWriteAttributesInItsGrant(t *testing.T) {
 	admin := adminCall
 	admin = smbCall(admin)
 	admin.Client = id
-	if _, err := s.SetAttr(ctx, admin, vfs.Target{H: g, Open: open(g, s.fs.Admin.Principal, entity.ReadData)}, vfs.AttrChange{Attrs: entity.Attrs{}.WithModify(at)}); !errors.Is(err, vfs.ErrAccess) {
-		t.Errorf("an admin's time set through its read-only open without backup intent: %v, want ErrAccess", err)
+	if _, err := s.SetAttr(ctx, admin, vfs.Target{H: g, Open: open(g, s.fs.Admin.Principal, entity.ReadData)}, vfs.AttrChange{Attrs: entity.Attrs{}.WithModify(at)}); !errors.Is(err, vfs.ErrPerm) {
+		t.Errorf("an admin's time set through its read-only open without backup intent: %v, want ErrPerm", err)
 	}
 	if _, err := s.SetAttr(ctx, admin, vfs.Target{H: g, Open: open(g, s.fs.Admin.Principal, entity.ReadData, true)}, vfs.AttrChange{Attrs: entity.Attrs{}.WithModify(at)}); err != nil {
 		t.Errorf("an admin's time set through its read-only backup-intent open: %v, want it set on the admin's own rights", err)

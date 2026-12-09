@@ -75,26 +75,18 @@
   status: fail
   fix: planned
   category: bug
-  reason: 'A caller who is not the owner changes a mode or sets an explicit time, and the node answers EACCES where POSIX answers EPERM.'
-  issue: '#7172'
+  reason: 'A chmod to 02755 by the owner outside the file''s group keeps setgid, which POSIX clears.'
+  issue: '#7794'
   where: {nfs: ["3", "4", "4.1"]}
-  message: 'expected EPERM, got EACCES'
-- test: chmod/07.t
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'A caller who is not the owner changes a mode or sets an explicit time, and the node answers EACCES where POSIX answers EPERM.'
-  issue: '#7172'
-  where: {nfs: ["3", "4", "4.1"]}
-  message: 'expected EPERM, got EACCES'
+  message: "mode', expected 0755, got 02755"
 - test: utimensat/07.t
   status: fail
   fix: planned
   category: bug
-  reason: 'A caller who is not the owner changes a mode or sets an explicit time, and the node answers EACCES where POSIX answers EPERM.'
-  issue: '#7172'
-  where: {nfs: ["3", "4", "4.1"]}
-  message: 'expected EPERM, got EACCES'
+  reason: 'Over NFSv4 a chown or lchown answers EINVAL even to uid and gid 65534 or 0, which NFSv3 takes, so root keeps the file and every case after it that needs a file 65534 owns fails.'
+  issue: '#7171'
+  where: {nfs: ["4", "4.1"]}
+  message: 'expected 0, got EINVAL'
 - test: unlink/14.t
   status: fail
   fix: wontfix
