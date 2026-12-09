@@ -1264,7 +1264,8 @@
   "slot": {
     "name": "slot",
     "short": "Um lugar numa sessão NFSv4.1 para uma requisição em andamento, indicado na requisição junto com um número de sequência. Quando o cliente pede, o slot guarda a última resposta, para que uma requisição reenviada a receba de volta em vez de rodar de novo.",
-    "long": "Uma sessão oferece no máximo 64 slots, e esse é o número de requisições que um cliente pode ter em andamento nela ao mesmo tempo. Cada slot lembra o seu último número de sequência e, quando o cliente pediu, a última resposta, até 8 KiB, no [[reply-cache]]. Uma requisição reenviada no mesmo slot com o mesmo número recebe a resposta guardada ali e não roda de novo."
+    "long": "Uma sessão oferece no máximo 64 slots, e esse é o número de requisições que um cliente pode ter em andamento nela ao mesmo tempo. Cada slot lembra o seu último número de sequência e, quando o cliente pediu, a última resposta, até 8 KiB, no [[reply-cache]]. Uma requisição reenviada no mesmo slot com o mesmo número recebe a resposta guardada ali e não roda de novo.",
+    "clash": "Não é um slot da slot table do cluster (RFC 11), um dos 4.096 buckets em que cai o ID de um [[shard]] e que a tabela atribui aos nós. Os slots de uma sessão não têm nada a ver com o nó que serve um shard."
   },
   "reply-cache": {
     "name": "reply cache",

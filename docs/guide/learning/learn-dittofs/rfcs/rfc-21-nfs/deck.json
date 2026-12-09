@@ -3,7 +3,7 @@
     "number": 21,
     "title": "NFS",
     "path": "docs/internals/rfcs/rfc-21-nfs.md",
-    "commit": "c005d076cc528557ef4fec049929f400dc16dbc2",
+    "commit": "04dc08b29f16d8ee705cd0290c3d3ecc86443ea0",
     "status": "draft"
   },
   "terms": {
@@ -22,6 +22,6 @@
       "courtesy-client", "readdir-cookie", "change-attribute", "stable-write",
       "gss-context"
     ],
-    "conflicts": ["session", "reply-cache", "change-attribute", "lease", "handle", "rpc"]
+    "conflicts": ["session", "slot", "reply-cache", "change-attribute", "lease", "handle", "rpc"]
   }
 }

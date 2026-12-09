@@ -1394,7 +1394,7 @@
   "slot": {
     "source": "docs/internals/rfcs/rfc-21-nfs.md#31-slot-tables",
     "sourceLabel": "RFC 21 §3.1",
-    "rfcs": ["rfc-21"],
+    "rfcs": ["rfc-21", "rfc-20", "rfc-0", "rfc-11"],
     "code": ["internal/adapter/nfs/protocol/slots.go"]
   },
   "reply-cache": {

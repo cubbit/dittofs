@@ -1264,7 +1264,8 @@
   "slot": {
     "name": "slot",
     "short": "One place in an NFSv4.1 session for a request in flight, named in the request with a sequence number. When the client asks, the slot keeps the last reply, so a resent request gets it back instead of running again.",
-    "long": "A session offers at most 64 slots, which is how many requests a client may have in flight on it at once. Each slot remembers its last sequence number and, when the client asked for it, the last reply, up to 8 KiB, in the [[reply-cache]]. A request resent in the same slot with the same number is answered from there and does not run again."
+    "long": "A session offers at most 64 slots, which is how many requests a client may have in flight on it at once. Each slot remembers its last sequence number and, when the client asked for it, the last reply, up to 8 KiB, in the [[reply-cache]]. A request resent in the same slot with the same number is answered from there and does not run again.",
+    "clash": "Not a slot of the cluster's slot table (RFC 11), one of the 4,096 buckets a [[shard|shard's]] ID hashes into, which the table assigns to nodes. A session's slots have nothing to do with which node serves a shard."
   },
   "reply-cache": {
     "name": "reply cache",

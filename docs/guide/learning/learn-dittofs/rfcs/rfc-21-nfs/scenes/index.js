@@ -158,6 +158,10 @@ const failover = {
       packets: [
         { link: 'a2', label: '=OPEN CLAIM_PREVIOUS' }, { link: 'p2s2' },
         { link: 'p2s2', reverse: true, tone: 'good' }, { link: 'a2', reverse: true, tone: 'good' },
+        { link: 'a2', label: '=LOCK reclaim' }, { link: 'p2s2' },
+        { link: 'p2s2', reverse: true, tone: 'good' }, { link: 'a2', reverse: true, tone: 'good' },
+        { link: 'a2', label: '=RECLAIM_COMPLETE' }, { link: 'p2s2' },
+        { link: 'p2s2', reverse: true, tone: 'good' }, { link: 'a2', reverse: true, tone: 'good' },
       ],
       marks: [{ on: 'build01', text: `${S}.failover.reclaimed`, tone: 'good', below: true }],
     },

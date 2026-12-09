@@ -10,12 +10,12 @@
   "intro": {
     "twoTitle": "RFC 21 in two sentences",
     "two": "The NFS [[adapter]] speaks the protocol Linux and Unix machines use to mount a remote directory, and turns each request into a call on the [[filesystem-service]]. RFC 21 makes every choice the NFS specifications leave to the server — versions, [[session]] sizes, how long a silent client keeps its state, what survives the loss of a node — and says which record elsewhere each NFS object stands for.",
-    "partOne": "Part one, the RFC 20 deck, covers what every adapter shares — the [[pipeline]], the lifecycle and [[drain]], [[handler|handlers]], the [[error-table]]. [[delegation|Delegations]], the [[grace-period]] and NLM's records belong to [[open-state|open state]], the RFC 14 deck. This deck links them and covers only what is specific to NFS.",
+    "partOne": "Part one, the RFC 20 deck, covers what every adapter shares — the [[pipeline]], the lifecycle and [[drain]], [[handler|handlers]], the [[error-table]]. [[delegation|Delegations]], the [[grace-period]] and [[nlm|NLM]]'s records belong to [[open-state|open state]], the RFC 14 deck. This deck links them and covers only what is specific to NFS.",
     "twoNotes": "From 'Start here · In plain words' and §1 Purpose. The adapter owns no durable record of its own, only the opaque Adapter bytes it keeps in RFC 14's client records, through the service (§11.4, invariant N10). Names, file handles and attributes are RFC 7's; client records, opens, locks and delegations RFC 14's; shares, who may mount them and the pseudo-filesystem RFC 17's. 'In short': it is built as RFC 20 describes.",
     "knownLead": "From RFC 0's glossary and part one (RFC 20), plus RFCs 1, 8, 14 and 17. Click one for its definition.",
     "knownNotes": "Every definition is a plain restatement of RFC 0's glossary row or of an earlier deck's entry. Delegation, NLM, the client lease and the grace period are RFC 14's terms; RFC 21 says how NFS puts them on the wire.",
     "newNotes": "From 'Start here · The words you need' (session, slot, reply cache, stateid), plus the back channel (§3.1, §3.4), courtesy clients (§5.1), READDIR cookies (§7.2), the change attribute (§8.1, §9.2), stable and unstable writes (§9.1) and the GSS context (§10).",
-    "clashNotes": "Session: an SMB session and an NFSv4.1 session share only a name (RFC 20 §2.2). Reply cache vs dedup table: §3.2. Change attribute vs change version: §9.2 and RFC 1 §3.4. Lease: the client lease (§5.1) is not an SMB lease. Handle: an NFS file handle names a file (§7.1). RPC: ONC RPC carries NFS (§2.1)."
+    "clashNotes": "Session: an SMB session and an NFSv4.1 session share only a name (RFC 20 §2.2). Reply cache vs dedup table: §3.2. Change attribute vs change version: §9.2 and RFC 1 §3.4. Lease: the client lease (§5.1) is not an SMB lease. Handle: an NFS file handle names a file (§7.1). RPC: ONC RPC carries NFS (§2.1). Slot: a session slot (§3.1) is not a slot of the cluster slot table (RFC 0 glossary, RFC 11 §2.2)."
   },
   "problem": {
     "title": "A resent request can run twice",
@@ -34,7 +34,7 @@
   "promises": {
     "title": "What RFC 21 promises",
     "items": [
-      "When the [[gateway-node]] a client connects through is lost, the client keeps every open, lock and [[delegation]] held at other nodes, and no [[grace-period]] starts for them.",
+      "When the [[gateway-node]] a client connects through is lost, the client keeps every [[open]], [[byte-range-lock|lock]] and [[delegation]] held at other nodes, and no [[grace-period]] starts for them.",
       "When its gateway node is lost, an NFSv4.1 client can lose the guarantee that each request in flight runs only once. A resent create, remove or rename may then get “exists” or “not found” for work that was in fact done.",
       "A [[handle|file handle]], a [[stateid]] and a position in a directory listing work on every node, so a client moved to another node keeps using them.",
       "When one client closes a file and another opens it through a different node, the second client sees the new data.",
@@ -59,9 +59,9 @@
         "It is too old, so the server answers with the versions it does serve"
       ],
       [
-        "NFSv3, MOUNT, NLM, NSM",
+        "NFSv3, MOUNT, [[nlm|NLM, NSM]]",
         "yes, all four together",
-        "NFSv3, the root handle of a share, locks, and restart notices"
+        "NFSv3, the root [[handle]] of a [[share]], [[byte-range-lock|locks]], and restart notices"
       ],
       [
         "NFSv4.0",
@@ -79,7 +79,7 @@
         "Holes, server-side copy and clone, extended attributes"
       ]
     ],
-    "footer": "An NFSv4 request names its minor version each time, and the server never remembers one per client, so a client that falls back from 4.2 to 4.1 keeps its client ID. An operator can narrow the range served.",
+    "footer": "An NFSv4 request names its minor version each time, and the server never remembers one per client, so a client that falls back from 4.2 to 4.1 keeps its [[client-id|client ID]]. An operator can narrow the range served.",
     "notes": "§2.1 and its table. NFSv2 gets PROG_MISMATCH naming 3 and 4; a minor version outside the range, 3 or above among them, gets NFS4ERR_MINOR_VERS_MISMATCH with no operation run. The range is the adapters.nfs.versions setting, all of it by default; NFS v3, MOUNT, NLM and NSM are served together or not at all. pNFS only in a cluster: a single node answers every layout operation NFS4ERR_NOTSUPP (invariant N20). The NFSv4.0 decision: some clients are pinned to vers=4.0; it is the version that recovers worst from a lost reply. NFSv4 sends operations in batches, the COMPOUND."
   },
   "transport": {
@@ -101,7 +101,7 @@
       "Each request in flight holds a buffer of that size, so a larger size would cost memory on every node.",
       "When several operations travel in one request, a [[compound]], a read is shortened so that the whole reply fits, and the client reads the rest with another request."
     ],
-    "notes": "§2.3 and its two ponytail notes. Every limit derives from 1 MiB of data plus header room (maxread, maxwrite, rtmax, wtmax, the session's request and reply sizes); dtpref is 64 KiB and maxfilesize 2^63 − 1. A READ or READ_PLUS in a COMPOUND is clamped by its row's Bound hook and answered as a short read, never below one byte, since Linux turns an empty short read without eof into EIO. Raise the size, or make it per share, when a benchmark shows large sequential I/O limited by request count rather than by the journal."
+    "notes": "§2.3, its decision and its ponytail note. Every limit derives from 1 MiB of data plus header room (maxread, maxwrite, rtmax, wtmax, the session's request and reply sizes); dtpref is 64 KiB and maxfilesize 2^63 − 1. A READ or READ_PLUS in a COMPOUND is clamped by its row's Bound hook and answered as a short read, never below one byte, since Linux turns an empty short read without eof into EIO. Raise the size, or make it per share, when a benchmark shows large sequential I/O limited by request count rather than by the journal."
   },
   "once": {
     "kicker": "Exactly once"
@@ -123,7 +123,7 @@
     "items": [
       "A [[session]] and its reply cache live only in the memory of the [[gateway-node]] that holds the connection. They are never written to the [[metadata-store|metadata store]], the database where DittoFS records everything except file contents.",
       "The [[client-id|client ID]] is different: its record is stored, so every node accepts a new session opened under it.",
-      "Opens, locks and [[delegation|delegations]] are kept at the [[primary]] of each file, not at the gateway node, so losing a gateway node loses none held at other primaries. Only the shards the lost node was itself primary of fail over, each with its own [[grace-period]]."
+      "[[open|Opens]], [[byte-range-lock|locks]] and [[delegation|delegations]] are kept at the [[primary]] of each file, not at the gateway node, so losing a gateway node loses none held at other primaries. Only the [[shard|shards]] the lost node was itself primary of fail over, each with its own [[grace-period]]."
     ],
     "why": "Storing every reply would cost one replicated write per create or rename, about 40,000 extra writes for build01's untar. It would protect against one event, a gateway node dying with requests in flight, whose visible result is the same as an NFSv3 server reboot, which NFS clients already cope with.",
     "notes": "§3.2 and its decision; invariant N3. The client record is durable (RFC 14 §8). Opens, locks and delegations are held by the primaries (RFC 15 §5.3), so no grace runs but in the shards the lost node was primary of. The fix, if users report client-visible errors after a gateway node loss, is persistent sessions: slot table and cached replies stored with the client record, at one replicated write per request. Keying the primary's dedup table differently is no fix, since the resend arrives on a new session and slot."
@@ -132,7 +132,7 @@
     "title": "NFSv4.0 has no [[session|sessions]]",
     "items": [
       "An NFSv4.0 client introduces itself with `SETCLIENTID` and names an address where the server could call it back.",
-      "Instead of slots, each open owner and each [[lock-owner|lock owner]] — an identity on the client that holds opens or locks — numbers its own requests, and the server replays its last reply to a resend.",
+      "Instead of [[slot|slots]], each open owner and each [[lock-owner|lock owner]] — an identity on the client that holds [[open|opens]] or [[byte-range-lock|locks]] — numbers its own requests, and the server replays its last reply to a resend.",
       "That replay lives in the [[gateway-node|gateway node]]'s memory, like the [[reply-cache]]. So NFSv4.0 recovers worse from a lost reply. A resend that arrives after the server has stopped remembering the original can cost the owner its opens and locks.",
       "NFSv4.0 clients are offered no [[delegation|delegations]].",
       "It is still served because some clients and appliances can speak only NFSv4.0."
@@ -160,9 +160,9 @@
     "title": "A silent client loses its state after 90 seconds",
     "items": [
       "Every NFSv4.1 request, and every NFSv4.0 request that touches the client's state, renews its [[client-lease|client lease]] of 90 seconds.",
-      "If a client stays silent for 90 seconds, every [[open]], lock and [[delegation]] it held is released at once, even if no other client wants them.",
+      "If a client stays silent for 90 seconds, every [[open]], [[byte-range-lock|lock]] and [[delegation]] it held is released at once, even if no other client wants them.",
       "DittoFS keeps no [[courtesy-client|courtesy clients]]: it never holds an expired client's state in case the client comes back.",
-      "When that client wakes up, its next request is refused, and it starts over with a new client ID."
+      "When that client wakes up, its next request is refused, and it starts over with a new [[client-id|client ID]]."
     ],
     "example": "build01 is paused for two minutes while it holds a lock on `builds/.lock`. When it resumes, the lock is gone, although nobody else had asked for it.",
     "notes": "§5.1 and its decision 'no courtesy clients'; invariant N5; RFC 14 §4.3. The refusal: NFS4ERR_STALE_CLIENTID for an operation naming the client ID, NFS4ERR_BADSESSION for a session, NFS4ERR_BAD_STATEID for a stateid. Keeping state until someone else wants it would need a second, conditional release path at every primary and in RFC 14 §7's cross-protocol checks. Revisit if it shows up as lost locks on suspended clients. An administrator's revoke is not an expiry: it keeps the client record and its sessions (§5.1)."
@@ -170,7 +170,7 @@
   "stateid": {
     "title": "[[stateid|Stateids]] work on every node",
     "items": [
-      "Every open, lock and [[delegation]] gets a stateid, NFSv4's [[state-reference|state reference]]. It is a 16-byte token the client quotes on each later read, write, lock or close.",
+      "Every [[open]], [[byte-range-lock|lock]] and [[delegation]] gets a stateid, NFSv4's [[state-reference|state reference]]. It is a 16-byte token the client quotes on each later read, write, lock or close.",
       "12 of its 16 bytes name the record in [[open-state|open state]] itself, not a place in one node's table. So any node can look the stateid up, and the stateid still works after a [[gateway-node|gateway node]] is lost.",
       "At least 64 of those bits are random, so a stateid cannot be guessed.",
       "The other 4 bytes count the changes to that state, so an old copy can be told apart from the current one.",
@@ -233,8 +233,8 @@
     "notes": "§6 opening and §6.1; invariant N15 (an NLM host is its name and source address). The records, including what NSM needs to notify a client, are RFC 14's (§4.5). NLM v4 and NSM v1 are served; SM_MON and SM_UNMON are calls a server makes to its own monitor. No lease: RFC 14 §4.5 and the glossary's client lease row."
   },
   "notify": {
-    "title": "A restart notice only when locks were lost",
-    "lead": "build01 mounts `builds` over NFSv3 and takes an NLM lock. Then S1, the primary of `builds`, fails over to another node.",
+    "title": "A restart notice only when [[byte-range-lock|locks]] were lost",
+    "lead": "build01 mounts `builds` over NFSv3 and takes an [[nlm|NLM]] lock. Then S1, the primary of `builds`, fails over to another node.",
     "steps": [
       "Before the [[shard]]'s [[grace-period]] begins, the new [[primary]] raises the NSM state number, a counter that tells other hosts this server restarted, and stores it.",
       "The node that holds the [[floating-address|floating address]] sends `SM_NOTIFY` to build01, which is NSM's “I restarted” message.",
@@ -244,7 +244,7 @@
     "notes": "'Start here · Scenarios', the NFSv3 scenario; §6 opening and §6.2. SM_NOTIFY is sent when a shard fails over or its primary restarts, not when a client's gateway node dies. The NSM state number is raised durably (RFC 14 §4.5)."
   },
   "mount": {
-    "title": "How a client finds a share",
+    "title": "How a client finds a [[share]]",
     "items": [
       "An NFSv3 client sends a share's path to MOUNT, one of NFS's [[auxiliary-service|auxiliary services]]. It gets back the share's root [[handle|file handle]] and the security flavours the share accepts, such as plain user IDs or Kerberos.",
       "An NFSv4 client needs no MOUNT. It walks the [[pseudo-filesystem]], a read-only tree of directories that leads to each share's root.",
@@ -264,7 +264,7 @@
     "cookieTitle": "READDIR cookie",
     "cookie": "A [[readdir-cookie|READDIR cookie]] is a 63-bit digest of a directory entry. Any node can resume a listing from it, and the listing goes on after that entry.",
     "changeTitle": "Change attribute",
-    "change": "The [[change-attribute|change attribute]] is the file's version. It moves on every write the primary accepts, never on an operation that changed nothing, and never backward.",
+    "change": "The [[change-attribute|change attribute]] is the file's version. It moves on every write the [[primary]] accepts, never on an operation that changed nothing, and never backward.",
     "footer": "A file handle is at most 64 bytes in NFSv3 and 128 bytes in NFSv4. A name is passed on as the bytes the client sent, without conversion.",
     "notes": "§7 opening; §7.1 (RFC 7's opaque handle, fh_expire_type FH4_PERSISTENT); §7.2 and invariant N8 (RFC 7's 63-bit digest, valid on every node, no reply ending inside a collision chain, cookie verifier a constant of the share); §9.2 and invariant N7 (change is Version). Handle bounds: §11's codec tags (RFC 1813, RFC 8881). Names: §7.3 (RFC 7's bytes, passed through unvalidated and unconverted)."
   },
@@ -312,9 +312,9 @@
       "`COPY` and `CLONE` are one mechanism with two promises. A `CLONE` happens all at once; a `COPY` runs in chunks and may stop short, and the client continues from where it stopped.",
       "Every `COPY` is answered once it finishes or stops short, and nothing reports back later. Only the 64 MiB piece being copied when it stopped may still finish after the reply, and the client copies that piece again.",
       "Extended attributes reach the same records as SMB's, so both protocols see the same ones.",
-      "It does not reserve space (`ALLOCATE`), copy between servers, write one pattern over a range (`WRITE_SAME`) or take hints about future access (`IO_ADVISE`). Those requests are answered “not supported”."
+      "It does not reserve space (`ALLOCATE`), copy between servers, write one pattern over a range (`WRITE_SAME`) or take hints about future access (`IO_ADVISE`). Those requests are answered “not supported”. No version offers labeled NFS or named attributes."
     ],
-    "notes": "§9.3, §9.4 and its decision (copies stay synchronous; no copy stateid, so OFFLOAD_STATUS and OFFLOAD_CANCEL are NFS4ERR_BAD_STATEID and CB_OFFLOAD is never sent); Appendix C. COPY and CLONE are both the engine's clone (RFC 17 §5.9, RFC 8 §9.1); invariant N22: overlapping ranges are NFS4ERR_INVAL, across namespaces NFS4ERR_XDEV. Not served: NFS4ERR_NOTSUPP, as are LAYOUTERROR, LAYOUTSTATS and, on a single node, every layout operation. COPY runs in 64 MiB chunks in offset order; at the deadline it answers the chunks done and leaves the chunk it was in to complete past that count (§9.3)."
+    "notes": "§9.3, §9.4 and its decision (copies stay synchronous; no copy stateid, so OFFLOAD_STATUS and OFFLOAD_CANCEL are NFS4ERR_BAD_STATEID and CB_OFFLOAD is never sent); Appendix C. Not offered in any version: 'In short' and §8.2 (labeled NFS, OPENATTR). COPY and CLONE are both the engine's clone (RFC 17 §5.9, RFC 8 §9.1); invariant N22: overlapping ranges are NFS4ERR_INVAL, across namespaces NFS4ERR_XDEV. Not served: NFS4ERR_NOTSUPP, as are LAYOUTERROR, LAYOUTSTATS and, on a single node, every layout operation. COPY runs in 64 MiB chunks in offset order; at the deadline it answers the chunks done and leaves the chunk it was in to complete past that count (§9.3)."
   },
   "quizVerifier": {
     "question": "build01 sent unstable writes, and the server lost them before build01's `COMMIT`. What does the `COMMIT` tell build01?",
@@ -363,7 +363,7 @@
         "Usually “not found”, for a name build01 did remove or rename"
       ]
     ],
-    "footer": "The [[dedup-table|dedup table]] at the primary does not help here: it recognises a forwarded call sent twice by a request ID built from the session and slot the call came in, and this resend comes in on a new session.",
+    "footer": "The [[dedup-table|dedup table]] at the [[primary]] does not help here: it recognises a forwarded call sent twice by a request ID built from the session and [[slot]] the call came in, and this resend comes in on a new session.",
     "notes": "§3.2's table. Exclusive create: EXCLUSIVE4_1 and RFC 7 §2.10. RENAME: NFS4ERR_NOENT, or success if the target name is back. LOCK or an OPEN upgrade: NFS4ERR_OLD_STATEID or NFS4ERR_BAD_STATEID, and the client re-reads its state. The dedup table is the route envelope's (RFC 15 §4.3, RFC 17 §4.7); it catches retries on one session, not a resend on a new one."
   },
   "grace": {
@@ -371,11 +371,11 @@
     "items": [
       "After a [[primary]] fails over or restarts, its [[shard]] enters a [[grace-period|grace period]] in which clients [[open-reclaim|reclaim]] what they held. Every other shard keeps serving normally.",
       "Every grace period is a new [[grace-instance|grace instance]], so a client that finished reclaiming last time is asked to reclaim again after the next failure.",
-      "An NFSv4.1 client learns that it must reclaim from a flag in the reply to its next request, and an NFSv4.0 client from a refused client ID.",
-      "In a shard that lost its state, a [[delegation]] cannot be reclaimed, so the client gets its open back without it. A shard that did not fail over gives back the delegation it still holds.",
+      "An NFSv4.1 client learns that it must reclaim from a flag in the reply to its next request, and an NFSv4.0 client from a refused [[client-id|client ID]].",
+      "In a shard that lost its state, a [[delegation]] cannot be reclaimed, so the client gets its [[open]] back without it. A shard that did not fail over gives back the delegation it still holds.",
       "A [[stateid]] that the loss took away is answered “stale”, not “bad”, so the client knows to reclaim."
     ],
-    "notes": "§5.4 and its table; invariants N13 and N24; RFC 14 §4.4. Grace lasts one lease period, 90 s (RFC 0 glossary). RECLAIM_COMPLETE is recorded per (client, shard, grace instance); every start of a node opens a new instance. NFSv4.1 is told by SEQ4_STATUS_RESTART_RECLAIM_NEEDED, NFSv4.0 by NFS4ERR_STALE_CLIENTID. A delegation reclaimed in a shard in grace returns the open without it, since grants are not durable (RFC 14 §8). A stale stateid is NFS4ERR_STALE_STATEID."
+    "notes": "§5.4 and its table; invariants N13 and N24; RFC 14 §4.4. Grace lasts one lease period, 90 s (RFC 14 §4.2). RECLAIM_COMPLETE is recorded per (client, shard, grace instance); every start of a node opens a new instance. NFSv4.1 is told by SEQ4_STATUS_RESTART_RECLAIM_NEEDED, NFSv4.0 by NFS4ERR_STALE_CLIENTID. A delegation reclaimed in a shard in grace returns the open without it, since grants are not durable (RFC 14 §8). A stale stateid is NFS4ERR_STALE_STATEID."
   },
   "security": {
     "kicker": "Kerberos"
@@ -396,13 +396,13 @@
   "translate": {
     "title": "The adapter translates, the [[core]] decides",
     "items": [
-      "As in every [[adapter]], files, identities and open state are reached only through the [[filesystem-service|filesystem service]], and each [[handler]] makes at most one call that changes something.",
+      "As in every [[adapter]], files, identities and [[open-state|open state]] are reached only through the [[filesystem-service|filesystem service]], and each [[handler]] makes at most one call that changes something.",
       "Every NFS value maps to one value the rest of DittoFS understands, or to a named refusal, never to a default.",
-      "The only thing the adapter stores is its [[adapter-bytes|Adapter bytes]], written through the filesystem service into the client's record. The replies a session's slots keep are never stored.",
+      "The only thing the adapter stores is its [[adapter-bytes|Adapter bytes]], written through the filesystem service into the client's record. The replies a [[session|session's]] [[slot|slots]] keep are never stored.",
       "Among other things, those bytes hold the reply to the client's latest `CREATE_SESSION`, the call that opens a session, and the addresses for callbacks and NSM.",
       "The bytes of every NFS program are read and written by one [[codec]], generated from the request and reply types."
     ],
-    "notes": "§11 opening and RFC 20 §2.1. The adapter reaches the core only through vfs.Service: SignIn, Spell and Find for identities and names, the file and state calls for the rest (RFC 17 §3.1). Totality: invariant N26 (each wire value maps to one neutral value or a named refusal). One mutating call: RFC 20 §4.3. Adapter bytes: §3.5, §11.4 and invariant N27 (the last CREATE_SESSION's csa_sequence and reply, callback and NSM addresses, state-protection operation sets, the confirming minor version and, for NFSv4.0, the confirm verifier). The codec is XDR, one per program (§11.6). One procedure is one file, ops/<table>/<proc>.go, and one core.Row line (RFC 20 §5.1)."
+    "notes": "§11 opening and RFC 20 §2.1. The adapter reaches the core only through vfs.Service: SignIn, Spell and Find for identities and names, the file and state calls for the rest (RFC 17 §3.1). Totality: invariant N26 (each wire value maps to one neutral value or a named refusal). One mutating call: RFC 20 §4.3. Adapter bytes: §3.5, §11.4 and invariant N27 (the last CREATE_SESSION's csa_sequence and reply, callback and NSM addresses, state-protection operation sets, the confirming minor version and, for NFSv4.0, the confirm verifier). The codec is XDR, one for the whole NFS family (§11 opening, §11.6). One procedure is one file, ops/<table>/<proc>.go, and one core.Row line (RFC 20 §5.1)."
   },
   "tests": {
     "title": "How the translations are tested",
@@ -413,61 +413,61 @@
       "Every rule is checked over the wire against one node built as in production: with pynfs, a suite of NFS protocol tests, with Linux kernel clients, and with captures compared with a [[reference-server|reference NFS server]]'s."
     ],
     "clusterTitle": "Two nodes",
-    "cluster": "Steps that need a second node, such as losing a gateway node, run only on a cluster. On a single node, a failover is a restart of that node.",
+    "cluster": "Steps that need a second node, such as losing a [[gateway-node|gateway node]], run only on a cluster. On a single node, a failover is a restart of that node.",
     "footer": "Each place where DittoFS differs from the reference server on purpose, such as having no UDP, no courtesy clients and no referrals, is listed together with the rule that causes it.",
-    "notes": "§11.6 (golden vectors per table, totality property tests, the drain against Linux's compounds, one codec suite and fuzz target for every program, fuzzed translation decoders) and §13 (single-node wire checks; rows naming two nodes run with the cluster; the NFS divergence list cites §2.2, §5.1, §7.4, §7.2 (the READDIR cookie verifier and the too-small count) and §9.2 (wcc_data)). The protocol suites test translation; RFC 17 §8's service suite tests behaviour."
+    "notes": "§11.6 (golden vectors per table, totality property tests, the drain against Linux's compounds, one codec suite and fuzz target for every program, fuzzed translation decoders) and §13 (single-node wire checks; rows naming two nodes run with the cluster; the NFS divergence list cites §2.2, §5.1, §7.4 and §7.2 (the READDIR cookie verifier and the too-small count)). The protocol suites test translation; RFC 17 §8's service suite tests behaviour."
   },
   "whom": {
     "kicker": "What changes",
     "usersTitle": "NFS users and operators",
-    "users": "Clients mount with the usual options, over TCP. A client that sleeps through its 90-second lease loses its locks. After a [[gateway-node|gateway node]] is lost, an NFSv4.1 client's resent create or remove may get “exists” or “not found” for work that was done.",
+    "users": "Clients mount with the usual options, over TCP. A client that sleeps through its 90-second [[client-lease|lease]] loses its [[byte-range-lock|locks]]. After a [[gateway-node|gateway node]] is lost, an NFSv4.1 client's resent create or remove may get “exists” or “not found” for work that was done.",
     "devTitle": "[[adapter|Adapter]] developers",
     "dev": "Every NFS object stands for a record that another part owns. The adapter keeps only [[connection-state]] and its [[adapter-bytes|Adapter bytes]], and every translation is a table that covers every case.",
     "othersTitle": "Other parts of DittoFS",
-    "others": "Clients, opens, locks and delegations belong to [[open-state|open state]] at the [[primary]]. Names, handles and attributes belong to the file tree's metadata, and shares, admission and the [[pseudo-filesystem]] to the [[filesystem-service|filesystem service]].",
+    "others": "Clients, [[open|opens]], [[byte-range-lock|locks]] and [[delegation|delegations]] belong to [[open-state|open state]] at the [[primary]]. Names, [[handle|handles]] and attributes belong to the file tree's metadata, and [[share|shares]], admission and the [[pseudo-filesystem]] to the [[filesystem-service|filesystem service]].",
     "notes": "Deck's own framing, drawn from 'In short', §1.1, §3.2's decision, §5.1's decision and invariants N10 and N26. Owners: open state RFC 14; names, handles and attributes RFC 7; shares, admission, squashing, the pseudo-filesystem and SECINFO RFC 17 §4.9; identity RFC 18; ACL meaning RFC 19."
   },
   "rules": {
     "title": "The rules, and what is decided elsewhere",
     "rulesTitle": "Rules, in plain words",
     "items": [
-      "No NFS service is offered over UDP, except NLM and NSM.",
-      "[[session|Sessions]], [[reply-cache|reply caches]] and [[gss-context|GSS contexts]] live in one gateway node's memory and are never stored.",
+      "No NFS service is offered over UDP, except [[nlm|NLM and NSM]].",
+      "[[session|Sessions]], [[reply-cache|reply caches]] and [[gss-context|GSS contexts]] live in one [[gateway-node|gateway node's]] memory and are never stored.",
       "An expired client's state is released at once, and none is kept as a [[courtesy-client|courtesy]].",
       "The [[change-attribute|change attribute]] moves on every accepted write, never on a no-op and never backward.",
       "A resend is answered from a whole cached reply or refused, never run twice on one session."
     ],
     "notTitle": "Not decided by RFC 21",
     "not": [
-      "Where clients, opens, locks and delegations are recorded is decided by [[open-state|open state]], and names, handles and attributes by the file tree's metadata.",
+      "Where clients, [[open|opens]], [[byte-range-lock|locks]] and [[delegation|delegations]] are recorded is decided by [[open-state|open state]], and names, [[handle|handles]] and attributes by the file tree's metadata.",
       "Admission, squashing (mapping a remote root user to an unprivileged one), the [[pseudo-filesystem]] and the answers to `SECINFO` are decided by the [[filesystem-service|filesystem service]].",
       "How a user is authenticated and what an ACL grants are decided outside the NFS adapter.",
-      "The NFS byte encodings are not restated. Labeled NFS, named attributes and copies between servers are not offered."
+      "The NFS byte encodings are not restated."
     ],
     "footer": "RFC 21 lists twenty-seven invariants, N1 to N27, and these are five of them.",
-    "notes": "Rules: N1, N3, N5, N7 and N11 from §12. Not decided: §1.1 Non-goals, a MUST NOT list: no record defined here (RFC 14, RFC 7, RFC 16 §2.3); admission, squashing, the pseudo-filesystem and SECINFO are RFC 17 §4.9's; authentication, principals and owner@domain RFC 18's; ACL semantics RFC 19's (their NFSv4 spelling is this RFC's, §11.3); the XDR of RFC 1813, 7530, 8881 and 7862 is not restated. Not offered: 'In short' and §8.2 (labeled NFS, OPENATTR), §9.3 (inter-server copy)."
+    "notes": "Rules: N1, N3, N5, N7 and N11 from §12. Not decided: §1.1 Non-goals, a MUST NOT list: no record defined here (RFC 14, RFC 7, RFC 16 §2.3); admission, squashing, the pseudo-filesystem and SECINFO are RFC 17 §4.9's; authentication, principals and owner@domain RFC 18's; ACL semantics RFC 19's (their NFSv4 spelling is this RFC's, §11.3); the XDR of RFC 1813, 7530, 8881 and 7862 is not restated."
   },
   "numbers": {
     "n1": "1 MiB",
     "w1": "The most data that one read or one write carries, on every node and for every client",
     "n2": "64",
-    "w2": "[[slot|Slots]] in one session at most, so at most 64 requests in flight on it",
+    "w2": "[[slot|Slots]] in one [[session]] at most, so at most 64 requests in flight on it",
     "n3": "8 KiB · 512 KiB",
     "w3": "The largest reply one slot keeps, and so the most one session's [[reply-cache]] holds",
     "n4": "90 s",
-    "w4": "The [[client-lease|lease]]: a client silent this long loses all its state",
+    "w4": "The [[client-lease|lease]]. A client silent this long loses all its state",
     "n5": "4,096",
     "w5": "[[delegation|Delegations]] one client may hold at one [[primary]] before it is asked to give some back",
     "n6": "10,000",
-    "w6": "[[gss-context|GSS contexts]] at most on one gateway node",
+    "w6": "[[gss-context|GSS contexts]] at most on one [[gateway-node|gateway node]]",
     "notes": "1 MiB: §2.3. 64 slots and 8 KiB: §3.1 (invariant N11). 90 s: §5.1, RFC 14 §4.1. 4096 and 2048 to keep: §5.3, RFC 14 §5.5. 10 000: §10. Others: the back channel keeps at most 16 callbacks in flight per session (§3.1); a COMPOUND holds at most 128 operations (§3.1, §11.5); the GSS sequence window is 128 (§10); a directory listing is read 64 KiB at a time by preference (§2.3)."
   },
   "openQuestions": {
     "questions": [
-      "Should the server promise that every change value is larger than the last, so clients can skip some cache refreshes? Not while a lost journal could let a later write reuse a version.",
+      "Should the server promise that every change value is larger than the last, so clients can skip some cache refreshes? Not while a lost [[journal]] could let a later write reuse a version.",
       "Is NFS over RDMA, where the network card writes straight into memory, worth offering? It depends on deployments that have such networks.",
-      "Should directory delegations and change notifications be offered?",
-      "Should one session be usable across several nodes at once? Nothing asks for it yet."
+      "Should directory [[delegation|delegations]] and change notifications be offered?",
+      "Should one [[session]] be usable across several nodes at once? Nothing asks for it yet."
     ],
     "notes": "§15 Open questions: 1 change_attr_type (UNDEFINED until RFC 7 §9.4's version floor covers versions only a lost journal's overlay reported), 2 RDMA (RFC 8166, RFC 24 §3), 3 directory delegations and notifications (§5.3, RFC 14's open question 4), 4 session trunking across nodes (§3.3)."
   },
@@ -485,8 +485,8 @@
       "steps": [
         "build01 connects through P1 and introduces itself with `EXCHANGE_ID`. It gets a [[client-id|client ID]], which P1 holds only in memory until build01 confirms it.",
         "build01 confirms its client ID by opening a [[session]] with `CREATE_SESSION`. The client's record is now stored, and every node accepts that client ID. The session, its [[slot|slots]] (up to 64) and its [[reply-cache]] stay in P1's memory and are never stored.",
-        "build01 walks the [[pseudo-filesystem]] down to `builds`, one `LOOKUP` per directory, and receives the share's root [[handle|file handle]], an opaque name that works on every node.",
-        "build01 sends `OPEN`, and P1 passes it on to S1, the [[primary]]. The open is recorded at S1, and build01 gets a [[stateid]] that names it."
+        "build01 walks the [[pseudo-filesystem]] down to `builds`, one `LOOKUP` per directory, and receives the [[share]]'s root [[handle|file handle]], an opaque name that works on every node.",
+        "build01 sends `OPEN`, and P1 passes it on to S1, the [[primary]]. The [[open]] is recorded at S1, and build01 gets a [[stateid]] that names it."
       ],
       "confirmed": "client ID confirmed: valid on every node"
     },
@@ -516,8 +516,8 @@
       "steps": [
         "build01 sends three requests through P1, which passes them to S1, the [[primary]] of `builds`. P1 dies before their replies reach build01.",
         "P2 takes over the [[floating-address|floating address]], and build01 reconnects. Its next request names its [[session]] in a `SEQUENCE`, and P2, which does not know that session, answers `NFS4ERR_BADSESSION`.",
-        "build01 opens a new session under the same [[client-id|client ID]] and resends its three requests, which run again. Its opens and locks for `builds` are at S1, so none of them is lost, and no [[grace-period]] starts for `builds`.",
-        "Later S1 itself fails, and another node becomes the primary of `builds`. The open state of that [[shard]] was lost with S1, so the shard enters a grace period in which only [[open-reclaim|reclaims]] are accepted.",
+        "build01 opens a new session under the same [[client-id|client ID]] and resends its three requests, which run again. Its [[open|opens]] and [[byte-range-lock|locks]] for `builds` are at S1, so none of them is lost, and no [[grace-period]] starts for `builds`.",
+        "Later S1 itself fails, and another node becomes the primary of `builds`. The [[open-state|open state]] of that [[shard]] was lost with S1, so the shard enters a grace period in which only [[open-reclaim|reclaims]] are accepted.",
         "build01 learns this from the reply to its next request. It reclaims its opens, each with an `OPEN` that claims what it held before (`CLAIM_PREVIOUS`), and its locks, each with a `LOCK` marked as a reclaim, then says it has finished with `RECLAIM_COMPLETE`. Every other shard keeps serving normally."
       ]
     }
