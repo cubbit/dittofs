@@ -943,7 +943,7 @@ func TestNoRefusalPrintsAReference(t *testing.T) {
 	want := map[string][]string{
 		"identity":           {"identity.keytab"},
 		"identity.directory": {"identity.directory.bind_credential"},
-		"remote":             {"remote.credential", "remote.kmip_client_key"},
+		"remote":             {"remote.kmip_client_key", "remote.credential"},
 	}
 	if !maps.EqualFunc(refs, want, slices.Equal) {
 		t.Errorf("reference fields found %v, want %v", refs, want)
