@@ -3,7 +3,6 @@
 package conformance
 
 import (
-	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -18,13 +17,12 @@ import (
 )
 
 // The recovery benches of RFC 1's benchmarks and RFC 28's: J6 reopens a
-// journal over held bytes from catalogs and by scan at three sizes, J7
-// reseeds the offloaded bits after a reopen — against planted bits until
-// the real marks call lands, the shape-check that sets no target — and J9
+// journal over held bytes from catalogs and by scan at three sizes, and J9
 // runs the three workloads of the section's own list over the segments
-// shape. Each is manual-tier by the plan's rule: registered here,
-// recorded with the device's raw figures,
-// the filesystem and mount options and the sync bound (the box jbPrintBox
+// shape. J7, the reseed after a reopen, runs on real marks beside the
+// offload rows (BenchmarkJ7_Reseed). Each is manual-tier by the plan's
+// rule: registered here, recorded with the device's raw figures, the
+// filesystem and mount options and the sync bound (the box jbPrintBox
 // prints), gating nothing.
 
 // benchJ6BytesEnv names the bytes of one J6 journal's held content,
@@ -60,7 +58,7 @@ func jbHeld(b *testing.B) int64 {
 	return 0
 }
 
-// jbRecoveryDir builds one J6 or J7 journal over one writer's stream: held
+// jbRecoveryDir builds one J6 journal over one writer's stream: held
 // bytes block by block over disjoint extents — a fill per extent, so the
 // entry count is the workload's own — synced, then closed, its directory
 // left ready for the timed reopen. The fills' pattern is zeros: the open
@@ -261,71 +259,6 @@ func jbTornTrailers(b *testing.B, dir string) {
 			b.Fatalf("bench: close %s: %v", path, err)
 		}
 	}
-}
-
-// BenchmarkJ7_ReseedPlantedBits runs the reseed's shape: after a reopen, one
-// call per held extent, 10^4 to 10^7 of them. Until the real marks call
-// lands each call is refused by the stub, pinned, so the row times the
-// calls' own journal-side path alone — the shape-check, which sets no
-// target — and a later faithful run replaces its figures once the marks
-// do.
-//
-// decision: the extent counts are the sub-benchmarks' own, one journal built
-// per count, so the ladder's every point is a whole journal's shape rather
-// than a slice of the largest one, and the row's figures compare within the
-// ladder alone.
-func BenchmarkJ7_ReseedPlantedBits(b *testing.B) {
-	for _, extents := range jbExtents(b) {
-		b.Run(fmt.Sprint(extents), func(b *testing.B) {
-			held := int64(extents) * 4096
-			dir := jbRecoveryDir(b, held, 4096)
-			_, j := jbReopen(b, dir)
-			h, err := j.Share(journaltest.Tag(0), 0, journal.Version{})
-			if err != nil {
-				b.Fatalf("bench: share: %v", err)
-			}
-			id := journaltest.File(0)
-			es, err := j.Inspect().File(id)
-			if err != nil {
-				b.Fatalf("bench: inspect: %v", err)
-			}
-			// The roll a span past the segment cap makes can split one
-			// piece more than the extents it came from — a sanity bound,
-			// not a shape: a split or a merge is the workload's own, and
-			// what the row times is the call per entry either way.
-			if len(es) < extents/2 || len(es) > 2*extents {
-				b.Fatalf("bench: the journal holds %d entries for a %d-extent shape; align the shape's merge before this row answers", len(es), extents)
-			}
-			b.SetBytes(held)
-			// Every call answers the stub's refusal, pinned: a landing
-			// call breaks this row loudly, and the shape-check's figures
-			// pass to the faithful run that replaces them.
-			refusals := 0
-			b.ResetTimer()
-			for range b.N {
-				for _, e := range es {
-					if err := h.MarkOffloaded(b.Context(), id, []journal.Extent{e.Extent}, journal.Version{}, journal.Version{Counter: 1 << 62}); !errors.Is(err, journal.ErrNotImplemented) {
-						b.Fatalf("bench: MarkOffloaded answered %v, want the stub's refusal until the real call lands", err)
-					}
-					refusals++
-				}
-			}
-			b.StopTimer()
-			b.ReportMetric(float64(refusals)/float64(b.N), "refusals/iter")
-		})
-	}
-}
-
-// jbExtents answers the reseed's extent counts: four points of the decade
-// ladder RFC 28 §4.3 names at the full sizes, its first two at the nightly
-// small ones.
-func jbExtents(b *testing.B) []int {
-	b.Helper()
-
-	if os.Getenv(benchScaleEnv) == "small" {
-		return []int{10_000, 100_000}
-	}
-	return []int{10_000, 100_000, 1_000_000, 10_000_000}
 }
 
 // jbWritenBlock answers the largest block the scale writes, the recovery
