@@ -769,8 +769,9 @@ func TestExchangeIDProtectedOwnerNewVerifier(t *testing.T) {
 }
 
 // The two bitmaps of SP4_MACH_CRED are kept in the proposal's record bytes as
-// sent, and echoed in the reply with CREATE_SESSION added to the operations
-// to enforce.
+// sent. The reply echoes the operations to enforce with CREATE_SESSION added,
+// and grants no operation to allow, so the client sends none of them under
+// the machine credential.
 func TestExchangeIDMustAllowKept(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	e := newExchange(t, rn, 7)
@@ -803,7 +804,7 @@ func TestExchangeIDMustAllowKept(t *testing.T) {
 		)
 	}
 
-	wantEcho := words(1, 3, 1, 0x800, 0x800, 1, 0x40000000)
+	wantEcho := words(1, 3, 1, 0x800, 0x800, 0)
 	if !bytes.Equal(got[offProtect:offProtect+len(wantEcho)], wantEcho) {
 		t.Errorf(
 			"the protection echoed is %x, want %x",
@@ -868,9 +869,9 @@ func opMap(ops ...int) []uint32 {
 
 // Linux's SP4_MACH_CRED over krb5i or krb5p, as captured: four words in each
 // bitmap, its enforce list in the second word and its allow list in the
-// first two. The arguments decode, the record keeps both bitmaps as sent and
-// the reply echoes them, rather than NFS4ERR_BADXDR sending the client back
-// to SP4_NONE.
+// first two. The arguments decode, rather than NFS4ERR_BADXDR sending the
+// client back to SP4_NONE; the record keeps both bitmaps as sent, and the
+// reply echoes the enforce list and grants no operation to allow.
 func TestExchangeIDLinuxMachCred(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	e := newExchange(t, rn, 7)
@@ -907,7 +908,7 @@ func TestExchangeIDLinuxMachCred(t *testing.T) {
 		)
 	}
 
-	wantEcho := spMach(enforce, allow)
+	wantEcho := spMach(enforce, nil)
 	if !bytes.Equal(got[offProtect:offProtect+len(wantEcho)], wantEcho) {
 		t.Errorf(
 			"the protection echoed is %x, want %x",

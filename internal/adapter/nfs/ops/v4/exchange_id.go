@@ -369,10 +369,19 @@ func (h *Handlers) reply(id uint64, seq, flags uint32, a exchangeIDArgs) exchang
 	// list lacks it; RFC 8881 section 18.35.3 lets the reply differ from the
 	// request. The record keeps the list as sent. Overturned when
 	// CREATE_SESSION enforces only the operations the list names.
+	//
+	// decision: the reply's spo_must_allow is empty, whatever the client
+	// sent, though the record keeps the list as sent. Granting it lets Linux
+	// send WRITE, COMMIT, SECINFO and the cleanup operations under the
+	// machine credential on its krb5i lease client, weakening the protection
+	// the user mounted with: a krb5p mount's data went out at integrity only.
+	// Granting none keeps file operations and SECINFO under the user's
+	// credential. Overturned when machine-credential cleanup (CLOSE, LOCKU,
+	// DELEGRETURN and the like after a user's ticket expires) is served end
+	// to end and tested; then grant that subset only.
 	if a.Protect.How == sp4MachCred {
 		protect.MachOps = stateProtectOps{
 			MustEnforce: withOp(a.Protect.MachOps.MustEnforce, opCreateSession),
-			MustAllow:   a.Protect.MachOps.MustAllow,
 		}
 	}
 
