@@ -245,13 +245,24 @@ func TestGetattrLeavesOutWhatIsNotServed(t *testing.T) {
 	}
 }
 
-// GETATTR's request bitmap is read to maxRequestWords: a tag cannot name the
-// constant.
-func TestGetattrRequestBitmapBound(t *testing.T) {
-	f, ok := reflect.TypeFor[getattrArgs]().FieldByName("Request")
+// Every attribute bitmap the client sends is read to maxRequestWords: a tag
+// cannot name the constant.
+func TestAttributeBitmapBound(t *testing.T) {
 	want := fmt.Sprintf("max=%d", maxRequestWords)
-	if !ok || !slices.Contains(strings.Split(f.Tag.Get("xdr"), ","), want) {
-		t.Errorf("getattrArgs.Request tag = %q, want %s", f.Tag.Get("xdr"), want)
+	for _, c := range []struct {
+		typ   reflect.Type
+		field string
+	}{
+		{reflect.TypeFor[getattrArgs](), "Request"},
+		{reflect.TypeFor[readdirArgs](), "Request"},
+		{reflect.TypeFor[fattr](), "Mask"},
+		{reflect.TypeFor[getDirDelegArgs](), "ChildAttributes"},
+		{reflect.TypeFor[getDirDelegArgs](), "DirAttributes"},
+	} {
+		f, ok := c.typ.FieldByName(c.field)
+		if !ok || !slices.Contains(strings.Split(f.Tag.Get("xdr"), ","), want) {
+			t.Errorf("%s.%s tag = %q, want %s", c.typ.Name(), c.field, f.Tag.Get("xdr"), want)
+		}
 	}
 }
 

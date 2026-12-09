@@ -200,7 +200,7 @@ func heldAttrs(c codec) *fattr {
 
 // FuzzAttrs decodes an input's bytes past its first as fattr4 at the minor
 // version its first names: what decodes takes no more than the bytes and came
-// with a mask of at most eight words; one naming an attribute not served holds
+// with a mask of at most maxRequestWords words; one naming an attribute not served holds
 // unserved alone, no attribute present, and its translation is
 // errAttrNotSupp; any other re-encodes to bytes that decode, whole, to the same
 // value, and translates as settledAttrs reads it, to a change or to the one
@@ -208,7 +208,7 @@ func heldAttrs(c codec) *fattr {
 // RFC 21 sections 11 and 12). Seeded
 // with every 4-byte-aligned tail of knfsd's captured GETATTR and SETATTR calls
 // and replies, at their minor version, so each fattr4 they carry starts a
-// seed, and with a mask of nine words.
+// seed, and with masks of nine words and of one word past maxRequestWords.
 func FuzzAttrs(f *testing.F) {
 	captures, err := filepath.Glob("../../wire/testdata/golden/knfsd-nfs4-nfs4?-*etattr*.hex")
 	if err != nil || len(captures) == 0 {
@@ -223,6 +223,7 @@ func FuzzAttrs(f *testing.F) {
 		}
 	}
 	f.Add(append([]byte{0}, words(9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)...))
+	f.Add(append([]byte{0}, words(append([]uint32{maxRequestWords + 1}, make([]uint32, maxRequestWords+2)...)...)...))
 	f.Fuzz(func(t *testing.T, in []byte) {
 		if len(in) < 1 {
 			return
@@ -236,7 +237,7 @@ func FuzzAttrs(f *testing.F) {
 		if n < 0 || n > len(b) {
 			t.Fatalf("at %d: took %d bytes of %d", v, n, len(b))
 		}
-		if count := binary.BigEndian.Uint32(b); count > 8 {
+		if count := binary.BigEndian.Uint32(b); count > maxRequestWords {
 			t.Fatalf("at %d: a mask of %d words decoded", v, count)
 		}
 		if a.unsupported() != nil {
