@@ -10,7 +10,6 @@
 - { suite: unit, test: TestPassACopyFailureCountsTheCopiesItLanded, issue: "#5202", expires: 2027-02-18 }
 - { suite: engine-soak, test: TestSoak/seed=1, issue: "#6315", expires: 2027-02-15 }
 - { suite: engine-soak, test: TestSoak/seed=2, issue: "#6315", expires: 2027-02-15 }
-- { suite: unit, test: TestTheJournalLoggerNamesTheJournal, issue: "#5654", expires: 2027-02-24 }
 - { suite: unit, test: TestLoopbackUnansweredRecallRevokesTheDelegation, issue: "#7612", expires: 2026-12-31 }
 - { suite: unit, test: TestServer, issue: "#7406", expires: 2026-12-31 }
 - { suite: journal-conformance, test: TestRFC1A_AnotherRetirementsDirectorySyncTakesTheOneShot, issue: "#7593", expires: 2026-12-19 }
