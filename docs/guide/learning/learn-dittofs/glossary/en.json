@@ -1264,13 +1264,13 @@
   "block-codec": {
     "name": "block codec",
     "short": "The code that encodes a [[block]] from its chunks and decodes it back, checking every chunk against its hash before it returns it. It never calls a store.",
-    "long": "It writes the [[block-header|header]] and each chunk's body, and on a read undoes every transform and checks each chunk's hash; a whole-block read also computes the block's name again from the header and the namespace's key scope. No code reads block bytes any other way, so verification happens in one place.",
-    "clash": "Not the adapters' [[codec]], which turns wire bytes into a request's fields. Both are pure encoding, at different layers."
+    "long": "It writes the [[block-header|header]] and each chunk's body. On a read it undoes every transform and checks each chunk's hash, and a whole-block read also computes the block's name again from the header and the [[namespace]] it belongs to. No code reads block bytes any other way, so verification happens in one place.",
+    "clash": "Not the adapters' [[codec]], which turns wire bytes into a request's fields. Both turn bytes into structure and back, at different layers."
   },
   "block-header": {
     "name": "block header",
     "short": "The front of a [[block]]: its format version, its name, and an index giving each chunk's offset and length, so one chunk can be read with one ranged request.",
-    "long": "A format marker and version, the header's length, the block's name, nonce and chain ID, the chunk index, and a census of the keys and transforms the bodies were encoded with. Its size has a limit fixed by the format version, checked before anything is allocated for it."
+    "long": "It holds a format marker and version, the header's length, the block's name, nonce and chain ID, the chunk index, and a census of the keys and transforms the bodies were encoded with. Its size has a limit fixed by the format version, checked before anything is allocated for it."
   },
   "transform-chain": {
     "name": "transform chain",
@@ -1279,8 +1279,8 @@
   },
   "measuring-pass": {
     "name": "measuring pass",
-    "short": "A first pass over a block that encodes each chunk only to learn its length and its share of the block's checksum, then throws the bytes away, so the upload can state its size before it sends the first byte.",
-    "long": "Needed when a transform cannot declare its output length in advance, or when the store needs a checksum up front. Encoding is deterministic, so the second pass, the one that sends, produces the same bytes. The lengths and checksum are kept across the [[syncer]]'s retries."
+    "short": "A first pass over a block that encodes each chunk only to learn its length, then throws the bytes away, so the upload can state its size before it sends the first byte.",
+    "long": "Needed when a transform cannot declare its output length in advance, or when the store needs a checksum up front. A checksum that can be built from parts, such as CRC32C, is taken during this pass. One that cannot, such as MD5, needs a pass of its own. Encoding is deterministic, so the pass that sends produces the same bytes. The lengths and checksum are kept across the [[syncer]]'s retries."
   },
   "capability-check": {
     "name": "capability check",
@@ -1295,11 +1295,11 @@
   "control-object": {
     "name": "control object",
     "short": "A small object with a fixed role beside a [[namespace]]'s blocks, such as the claim saying which installation owns the namespace. It is never listed as a block.",
-    "long": "The roles are fixed in code: the namespace claim, the health object the get [[probe]] reads, the repair proof and the key records. Each is reached by its role, never by a name, and each has a size limit of its own."
+    "long": "The roles are fixed in code. They include the namespace claim, the health object the get [[probe]] reads, and the key records. Each is reached by its role, never by a name, and each is small, with a size bound the backend profile fixes."
   },
   "backend-profile": {
     "name": "backend profile",
-    "short": "A backend profile says what one kind of service must offer to hold blocks, and how the store's contract maps onto it. The first one is for S3.",
+    "short": "The list of what one kind of service must offer to hold blocks, and of how the store's contract maps onto it. The first is for S3.",
     "long": "It lists the service features a store relies on, how the [[capability-check|capability check]] proves each one, where each object lives in the bucket, and how the service's replies map onto the closed set of errors.",
     "clash": "Not a [[store-profile|store profile]], which names the stores a test server runs on."
   },
