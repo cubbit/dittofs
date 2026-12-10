@@ -184,11 +184,19 @@ func checkPEM(s string) error {
 // not the address parses as a URL or names a scheme.
 func withoutUserinfo(address string) string {
 	scheme, rest, ok := strings.Cut(address, "://")
-	prefix := scheme + "://"
 	if !ok {
-		// No scheme, or a mistyped one: the authority, if any, runs from
-		// the start, so userinfo there is redacted all the same.
-		prefix, rest = "", address
+		// No scheme, or a mistyped one ("ldaps:/user:pw@host"): with no
+		// authority to find, everything before the last @ ahead of any query
+		// or fragment is redacted.
+		end := len(address)
+		if i := strings.IndexAny(address, "?#"); i >= 0 {
+			end = i
+		}
+		at := strings.LastIndex(address[:end], "@")
+		if at < 0 {
+			return address
+		}
+		return "redacted@" + address[at+1:]
 	}
 	authority, tail := rest, ""
 	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
@@ -198,5 +206,5 @@ func withoutUserinfo(address string) string {
 	if at < 0 {
 		return address
 	}
-	return prefix + "redacted@" + authority[at+1:] + tail
+	return scheme + "://redacted@" + authority[at+1:] + tail
 }
