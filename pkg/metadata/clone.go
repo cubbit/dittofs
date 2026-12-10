@@ -249,7 +249,7 @@ func gapHole(tx kv.Txn, share entity.ShareID, f *entity.File, ms masks, at int64
 		if err != nil {
 			return err
 		}
-		for _, p := range prev {
+		for _, p := range dataHoles(prev) {
 			if p.End() == f.Size && !ms.masked(p.Version, p.Extent) {
 				h.Extent = entity.ExtentOf(p.Offset, at)
 				h.Version = entity.MaxVersion(v, p.Version)
@@ -315,6 +315,14 @@ func sameNamespaces(r kv.Reader, src, dst entity.ShareID) error {
 // destination's journal, and one not held reads Lost as the source's does.
 // A ref whose chunk record is gone or names a deleted block is carried as
 // Lost the same way.
+//
+// ponytail: a source's lost run reaches adopt as an uncarved span, so the
+// destination stays charged for it though it reads Lost and holds no
+// content; Charged is high by those bytes, never low, and a removal or a
+// write over the run treats them as charged. Have the covering lookup
+// report lost runs to adopt, which writes each as a destination lost run
+// and gathers its bytes as it does a hole's, when a clone of lost content is
+// seen in practice.
 func adopt(tx kv.Txn, share entity.ShareID, file entity.FileID, f *entity.File, m *entity.Removal, batch entity.Extent, ms masks, nss shareNamespaces, deltas map[uint32]counts) error {
 	sp := m.Clone
 	srcBatch := entity.Extent{Offset: batch.Offset - sp.DstOff + sp.SrcOff, Length: batch.Length}

@@ -349,8 +349,9 @@ func (s *existState) bound(op PendingOp) (int, error) {
 			n++
 		}
 	}
-	// Each run it supersedes writes a record and may split one at each edge.
-	return n + 3*len(op.Over), nil
+	// Each run it supersedes writes a record and may split one at each edge,
+	// and each lost run writes a record.
+	return n + 3*len(op.Over) + len(op.Lost), nil
 }
 
 // load reads the holes and overwrite records over w that are not already
@@ -411,13 +412,17 @@ func (s *existState) apply(op PendingOp) error {
 		if e.Offset > s.f.Size {
 			s.addHole(entity.ExtentOf(s.f.Size, e.Offset), op.Version)
 		}
-		uncharged, err := s.lostBytes(e, op.Lost)
-		if err != nil {
+		if err := checkLost(e, op.Lost); err != nil {
 			return err
 		}
 		filled := s.removeHoles(e)
 		grown := max(0, e.End()-max(e.Offset, s.f.Size))
-		s.f.Charged += filled + grown - uncharged
+		var lost int64
+		for _, l := range op.Lost {
+			s.setHole(hole{Extent: l, Version: op.Version, Lost: true})
+			lost += l.Length
+		}
+		s.f.Charged += filled + grown - lost
 		s.f.Size = max(s.f.Size, e.End())
 	case OpGrow:
 		if op.Size < s.f.Size {
@@ -435,23 +440,17 @@ func (s *existState) apply(op PendingOp) error {
 	return nil
 }
 
-// lostBytes is what the runs lost of a write of e would charge, the holes
-// they fill and the bytes they grow the file by, read before the write
-// applies. Runs out of order or overlapping are refused.
-func (s *existState) lostBytes(e entity.Extent, lost []entity.Extent) (int64, error) {
-	var n int64
+// checkLost refuses lost runs of a write of e out of order, overlapping
+// or outside it.
+func checkLost(e entity.Extent, lost []entity.Extent) error {
 	at := e.Offset
 	for _, l := range lost {
 		if l.Offset < at || !e.Contains(l) {
-			return 0, fileFailed(merrs.NewInvalidArgumentError("lost runs out of order or outside the write"))
+			return fileFailed(merrs.NewInvalidArgumentError("lost runs out of order or outside the write"))
 		}
 		at = l.End()
-		for _, h := range overlapping(s.holes, l) {
-			n += h.Intersect(l).Length
-		}
-		n += max(0, l.End()-max(l.Offset, s.f.Size))
 	}
-	return n, nil
+	return nil
 }
 
 func later(a, b time.Time) time.Time {
@@ -470,7 +469,7 @@ func (s *existState) committedRuns(e entity.Extent) []entity.Extent {
 	}
 	var holes []entity.Extent
 	for _, h := range s.stored {
-		if h.Overlaps(e) {
+		if h.Overlaps(e) && !h.Lost {
 			holes = append(holes, h.Extent)
 		}
 	}
@@ -523,20 +522,28 @@ func (s *existState) removeHoles(e entity.Extent) int64 {
 		filled += h.Intersect(e).Length
 		s.dropHole(h.Offset)
 		if h.Offset < e.Offset {
-			s.setHole(hole{Extent: entity.ExtentOf(h.Offset, e.Offset), Version: h.Version, Born: h.Born})
+			left := h
+			left.Extent = entity.ExtentOf(h.Offset, e.Offset)
+			s.setHole(left)
 		}
 		if h.End() > e.End() {
-			s.setHole(hole{Extent: entity.ExtentOf(e.End(), h.End()), Version: h.Version, Born: h.Born})
+			right := h
+			right.Extent = entity.ExtentOf(e.End(), h.End())
+			s.setHole(right)
 		}
 	}
 	return filled
 }
 
 // addHole adds e at version v, joined with the holes it touches, the joined
-// hole taking the higher version: holes never overlap or touch.
+// hole taking the higher version: holes never overlap, and touch only a lost
+// run, which no hole joins, since it reads Lost and a hole reads zeros.
 func (s *existState) addHole(e entity.Extent, v entity.JournalVersion) {
 	nh := hole{Extent: e, Version: v}
 	for _, h := range s.holes {
+		if h.Lost {
+			continue
+		}
 		if h.End() == nh.Offset || h.Offset == nh.End() {
 			s.dropHole(h.Offset)
 			nh.Extent = entity.ExtentOf(min(h.Offset, nh.Offset), max(h.End(), nh.End()))
@@ -679,7 +686,7 @@ func (e Existence) Overwrites(ctx context.Context, share entity.ShareID, file en
 				return err
 			}
 			var cut []entity.Extent
-			for _, h := range hs {
+			for _, h := range dataHoles(hs) {
 				if !ms.masked(h.Version, h.Extent) {
 					cut = append(cut, h.Extent)
 				}

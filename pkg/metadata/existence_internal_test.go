@@ -428,6 +428,55 @@ func TestExistenceCommitLostRuns(t *testing.T) {
 	}
 }
 
+// A lost run holds no content, so it is not charged (RFC 8 §5.1), whether it
+// lands where the file grows or over content already charged. It still
+// reads as the uncarved run it is, a deallocate beside or across it leaves
+// the rest of it uncarved, a write over it charges the bytes it rewrites,
+// and a removal gives back only what was charged, so Charged never drops
+// below zero.
+func TestExistenceLostRunsChargeNothing(t *testing.T) {
+	const half = mib / 2
+	f := newContentFix(t, nil)
+	file := f.file(0)
+	lostOver := write(2, 0, 4*mib)
+	lostOver.Lost = []entity.Extent{{Offset: mib, Length: mib}, {Offset: 3 * mib, Length: mib}}
+	steps := []struct {
+		name    string
+		exist   []PendingOp
+		remove  RemoveOp
+		layout  string
+		charged int64
+	}{
+		{"write", []PendingOp{write(1, 0, 4*mib)}, RemoveOp{}, "uncarved[0,4)", 4 * mib},
+		{"rewrite losing [1,2) and [3,4)", []PendingOp{lostOver}, RemoveOp{}, "uncarved[0,4)@2", 2 * mib},
+		{"grow past a lost tail", []PendingOp{grow(3, 5*mib)}, RemoveOp{}, "uncarved[0,4)@2 hole[4,5)", 2 * mib},
+		{"deallocate beside a lost run", nil, dealloc(4, 0, mib), "hole[0,1) uncarved[1,4)@2 hole[4,5)", mib},
+		{"deallocate across a lost run's start", nil, dealloc(5, 2*mib+half, mib),
+			"hole[0,1) uncarved[1,2.5)@2 hole[2.5,3.5) uncarved[3.5,4)@2 hole[4,5)", half},
+		{"write over a lost run", []PendingOp{write(6, mib, mib)}, RemoveOp{},
+			"hole[0,1) uncarved[1,2)@6 uncarved[2,2.5)@2 hole[2.5,3.5) uncarved[3.5,4)@2 hole[4,5)", half + mib},
+		{"write over a hole and a lost run", []PendingOp{write(7, 3*mib, mib)}, RemoveOp{},
+			"hole[0,1) uncarved[1,2)@6 uncarved[2,2.5)@2 hole[2.5,3) uncarved[3,3.5) uncarved[3.5,4)@7 hole[4,5)", half + 2*mib},
+		{"truncate to zero", nil, truncate(8, 0), "", 0},
+	}
+	for _, s := range steps {
+		if len(s.exist) > 0 {
+			f.exist(file, s.exist...)
+		}
+		if s.remove.Kind != 0 {
+			f.remove(file, s.remove)
+			f.resume(file)
+		}
+		f.want(file, s.name, s.layout)
+		if got := f.get(file).Charged; got != s.charged {
+			t.Fatalf("%s: Charged = %d, want %d", s.name, got, s.charged)
+		}
+	}
+	if err := f.s.Check(context.Background()); err != nil {
+		t.Errorf("Check: %v", err)
+	}
+}
+
 // The journal's open generation and sync mark keys hold RFC 16 §4.2.1's
 // layout: J‖journal‖og is og 0x02, and J‖journal‖sm‖stream is sm 0x01 then
 // the stream, 4 bytes big-endian.

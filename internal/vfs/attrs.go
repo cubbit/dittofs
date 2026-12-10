@@ -163,8 +163,8 @@ func (fs *Filesystem) pause() {
 // since whether each fills a hole or overwrites charged bytes is known only
 // to the existence commit's read of the file's holes; and a pending
 // truncate or deallocate lowers the record's charge only as far as the
-// size. So until those commit, a file's space used is short by the holes its
-// writes fill, and over by the committed bytes a deallocate frees. Read the
+// size. So until those commit, a file's space used is short by the holes and
+// lost runs its writes fill, and over by the committed bytes a deallocate frees. Read the
 // holes under the pending writes, as the existence commit does, if a client
 // is seen judging a file by its space used before its writes commit.
 //
