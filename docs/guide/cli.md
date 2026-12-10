@@ -461,7 +461,9 @@ Global flags:
     - [`dfsctl context remove`](#dfsctl-context-remove) — Remove a context
     - [`dfsctl context rename`](#dfsctl-context-rename) — Rename a context
     - [`dfsctl context use`](#dfsctl-context-use) — Switch to a different context
-  - [`dfsctl domain`](#dfsctl-domain) — Resolve principals, test the directory, and join or leave the domain
+  - [`dfsctl domain`](#dfsctl-domain) — Resolve principals, test the directory, join or leave the domain, and set the keytab
+    - [`dfsctl domain delete-keytab`](#dfsctl-domain-delete-keytab) — Delete the installation's keytab
+    - [`dfsctl domain import-keytab`](#dfsctl-domain-import-keytab) — Import the keytab Kerberos tickets are accepted with
     - [`dfsctl domain join`](#dfsctl-domain-join) — Join the installation to the domain
     - [`dfsctl domain leave`](#dfsctl-domain-leave) — Leave the domain
     - [`dfsctl domain resolve`](#dfsctl-domain-resolve) — Resolve a directory principal by name or by SID
@@ -480,7 +482,6 @@ Global flags:
     - [`dfsctl group remove-member`](#dfsctl-group-remove-member) — Remove a user from a group
     - [`dfsctl group update`](#dfsctl-group-update) — Change a group
   - [`dfsctl installation`](#dfsctl-installation) — Act on the installation as a whole
-    - [`dfsctl installation import-keytab`](#dfsctl-installation-import-keytab) — Import the keytab Kerberos tickets are accepted with
     - [`dfsctl installation rotate-signing-key`](#dfsctl-installation-rotate-signing-key) — Rotate the key access tokens are signed with
   - [`dfsctl login`](#dfsctl-login) — Authenticate with DittoFS server
   - [`dfsctl logout`](#dfsctl-logout) — Clear stored credentials
@@ -963,13 +964,13 @@ Global flags:
 
 ### `dfsctl domain`
 
-Resolve principals, test the directory, and join or leave the domain
+Resolve principals, test the directory, join or leave the domain, and set the keytab
 
-Act on the installation's directory and its domain join.
+Act on the installation's directory, its domain join and its keytab.
 
-Each command starts an operation and prints it; with --wait it follows the
-operation to its end, and 'dfsctl operation wait <id>' resumes an interrupted
-wait.
+Each command but the keytab's starts an operation and prints it; with --wait
+it follows the operation to its end, and 'dfsctl operation wait <id>' resumes
+an interrupted wait.
 
 ```
 dfsctl domain [flags]
@@ -992,6 +993,70 @@ dfsctl domain leave --user administrator@corp.example.com --wait
 
 # Leave without asking a domain controller
 dfsctl domain leave --offline
+
+# Import a keytab exported by ktpass or kadmin
+dfsctl domain import-keytab --keytab-file /etc/dittofs/dittofs.keytab
+
+# Replace it: delete the stored keytab, then import the new one
+dfsctl domain delete-keytab --force
+dfsctl domain import-keytab --keytab-file new.keytab
+```
+
+Global flags:
+
+```
+      --no-color[=true|false]   Disable colored output
+  -o, --output string           Output format (table|json|yaml) (default "table")
+  -v, --verbose[=true|false]    Enable verbose output
+```
+
+### `dfsctl domain delete-keytab`
+
+Delete the installation's keytab
+
+Delete the installation's keytab: Kerberos tickets for its names are refused
+from then on, and a new keytab can be imported. The delete names the version
+the command reads, so a keytab imported since is not deleted.
+
+```
+dfsctl domain delete-keytab [flags]
+```
+
+Flags:
+
+```
+  -f, --force[=true|false]   Delete without asking
+```
+
+Global flags:
+
+```
+      --no-color[=true|false]   Disable colored output
+  -o, --output string           Output format (table|json|yaml) (default "table")
+  -v, --verbose[=true|false]    Enable verbose output
+```
+
+### `dfsctl domain import-keytab`
+
+Import the keytab Kerberos tickets are accepted with
+
+Import the keytab --keytab-file names as the installation's keytab, which
+identity accepts Kerberos tickets with. The server seals it and refuses a file
+that is not a keytab of AES keys alone, or one holding a key for a name of the
+joined computer account. The command prints the stored keytab's reference and
+version, never its keys.
+
+A keytab already imported is not replaced: the import is refused, so run
+'dfsctl domain delete-keytab' first, then import the new one.
+
+```
+dfsctl domain import-keytab [flags]
+```
+
+Flags:
+
+```
+      --keytab-file string   The keytab file, of AES keys alone
 ```
 
 Global flags:
@@ -1439,45 +1504,6 @@ Act on the installation as a whole
 
 ```
 dfsctl installation [flags]
-```
-
-Global flags:
-
-```
-      --no-color[=true|false]   Disable colored output
-  -o, --output string           Output format (table|json|yaml) (default "table")
-  -v, --verbose[=true|false]    Enable verbose output
-```
-
-### `dfsctl installation import-keytab`
-
-Import the keytab Kerberos tickets are accepted with
-
-Import the keytab --keytab-file names as the installation's keytab, which identity
-accepts Kerberos tickets with. The server seals it and refuses a file that is
-not a keytab of AES keys alone, or one holding a key for a name of the joined
-computer account. The command prints the stored keytab's reference and
-version, never its keys.
-
-A keytab already imported is not replaced: the import is refused. dfsctl has
-no command that deletes the stored keytab, so delete it through the management
-API (DELETE /api/v1/installation/keytab), then import the new one.
-
-```
-dfsctl installation import-keytab [flags]
-```
-
-**Examples:**
-
-```bash
-# Import a keytab exported by ktpass or kadmin
-dfsctl installation import-keytab --keytab-file /etc/dittofs/dittofs.keytab
-```
-
-Flags:
-
-```
-      --keytab-file string   The keytab file, of AES keys alone
 ```
 
 Global flags:
@@ -3076,7 +3102,7 @@ dfsctl user create alice --uid 1000 --email alice@example.com
 dfsctl user set-password alice --password-file pw.txt
 
 # Clear its e-mail address
-dfsctl user update alice --email ""
+dfsctl user update alice --no-email
 
 # Delete it and wait for the deletion to end
 dfsctl user delete alice --force --wait
@@ -3108,8 +3134,8 @@ Flags:
 
 ```
       --disabled[=true|false]   Refuse the user on every protocol and on the API
-      --email string            E-mail address; empty clears it
-      --kerberos string         Kerberos name, such as alice@AD.EXAMPLE; empty clears it
+      --email string            E-mail address
+      --kerberos string         Kerberos name, such as alice@AD.EXAMPLE
       --role string             Role in the management API (viewer|operator|admin); empty for none
       --uid uint32              Unix user ID, which a create leaving it out allocates
       --wait[=true|false]       Follow the operation the command starts to its end
@@ -3220,8 +3246,8 @@ Global flags:
 Change a user
 
 Change the fields of a user that the flags name, leaving the others as they
-are. An empty --email clears the address, an empty --role takes the role
-away, and an empty --kerberos unlinks the Kerberos name.
+are. --no-email clears the address, --no-kerberos unlinks the Kerberos name,
+and an empty --role takes the role away.
 
 A --kerberos naming a name a machine account holds moves the name to the user
 and deletes the machine: the command prints that operation's ID, or, with
@@ -3234,13 +3260,15 @@ dfsctl user update <name> [flags]
 Flags:
 
 ```
-      --disabled[=true|false]   Refuse the user on every protocol and on the API
-      --email string            E-mail address; empty clears it
-      --id string               The user's ID, in place of its name
-      --kerberos string         Kerberos name, such as alice@AD.EXAMPLE; empty clears it
-      --role string             Role in the management API (viewer|operator|admin); empty for none
-      --uid uint32              Unix user ID, which a create leaving it out allocates
-      --wait[=true|false]       Follow the operation the command starts to its end
+      --disabled[=true|false]      Refuse the user on every protocol and on the API
+      --email string               E-mail address
+      --id string                  The user's ID, in place of its name
+      --kerberos string            Kerberos name, such as alice@AD.EXAMPLE
+      --no-email[=true|false]      Clear the e-mail address
+      --no-kerberos[=true|false]   Unlink the Kerberos name
+      --role string                Role in the management API (viewer|operator|admin); empty for none
+      --uid uint32                 Unix user ID, which a create leaving it out allocates
+      --wait[=true|false]          Follow the operation the command starts to its end
 ```
 
 Global flags:

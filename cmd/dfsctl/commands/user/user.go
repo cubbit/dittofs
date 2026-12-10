@@ -56,7 +56,7 @@ Examples:
   dfsctl user set-password alice --password-file pw.txt
 
   # Clear its e-mail address
-  dfsctl user update alice --email ""
+  dfsctl user update alice --no-email
 
   # Delete it and wait for the deletion to end
   dfsctl user delete alice --force --wait`,
@@ -68,16 +68,41 @@ Examples:
 // specFlags gives cmd the flags that set a user's spec.
 func specFlags(cmd *cobra.Command) {
 	cmd.Flags().Uint32("uid", 0, "Unix user ID, which a create leaving it out allocates")
-	cmd.Flags().String("email", "", "E-mail address; empty clears it")
+	cmd.Flags().String("email", "", "E-mail address")
 	cmd.Flags().String("role", "", "Role in the management API (viewer|operator|admin); empty for none")
 	cmd.Flags().Bool("disabled", false, "Refuse the user on every protocol and on the API")
-	cmd.Flags().String("kerberos", "", "Kerberos name, such as alice@AD.EXAMPLE; empty clears it")
+	cmd.Flags().String("kerberos", "", "Kerberos name, such as alice@AD.EXAMPLE")
 	cmdutil.AddWait(cmd)
 }
 
+// clearFlags gives cmd, an update, the flags that clear a field, each
+// exclusive with the flag that sets it.
+func clearFlags(cmd *cobra.Command) {
+	cmd.Flags().Bool("no-email", false, "Clear the e-mail address")
+	cmd.Flags().Bool("no-kerberos", false, "Unlink the Kerberos name")
+	cmd.MarkFlagsMutuallyExclusive("email", "no-email")
+	cmd.MarkFlagsMutuallyExclusive("kerberos", "no-kerberos")
+}
+
+// checkFlags refuses an empty --email or --kerberos, before any call: it
+// would clear what its flag names a value for, which --no-email and
+// --no-kerberos do on an update.
+func checkFlags(cmd *cobra.Command) error {
+	f := cmd.Flags()
+	for _, name := range []string{"email", "kerberos"} {
+		if v, _ := f.GetString(name); f.Changed(name) && v == "" {
+			if f.Lookup("no-"+name) == nil {
+				return fmt.Errorf("%s: --%s needs a value; leave it out for none", cmd.CommandPath(), name)
+			}
+			return fmt.Errorf("%s: --%s needs a value; use --no-%s to clear it", cmd.CommandPath(), name, name)
+		}
+	}
+	return nil
+}
+
 // applyFlags sets on spec each field whose flag cmd was given, so an
-// update changes only those, and an empty --email, --role or --kerberos
-// clears it.
+// update changes only those: an empty --role, or --no-email or
+// --no-kerberos, clears its field.
 func applyFlags(cmd *cobra.Command, spec *apiv1.UserSpec) {
 	f := cmd.Flags()
 	if f.Changed("uid") {
@@ -86,6 +111,9 @@ func applyFlags(cmd *cobra.Command, spec *apiv1.UserSpec) {
 	}
 	if f.Changed("email") {
 		spec.Email, _ = f.GetString("email")
+	}
+	if no, _ := f.GetBool("no-email"); no {
+		spec.Email = ""
 	}
 	if f.Changed("role") {
 		role, _ := f.GetString("role")
@@ -96,6 +124,9 @@ func applyFlags(cmd *cobra.Command, spec *apiv1.UserSpec) {
 	}
 	if f.Changed("kerberos") {
 		spec.Kerberos, _ = f.GetString("kerberos")
+	}
+	if no, _ := f.GetBool("no-kerberos"); no {
+		spec.Kerberos = ""
 	}
 }
 
@@ -121,6 +152,9 @@ and deletes the machine: the command prints that operation's ID, or, with
 --wait, follows it to its end.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := checkFlags(cmd); err != nil {
+				return err
+			}
 			c, _, err := cmdutil.NewClient(env)
 			if err != nil {
 				return err
@@ -189,13 +223,16 @@ func newUpdateCmd(env cmdutil.Env) *cobra.Command {
 		Use:   "update <name>",
 		Short: "Change a user",
 		Long: `Change the fields of a user that the flags name, leaving the others as they
-are. An empty --email clears the address, an empty --role takes the role
-away, and an empty --kerberos unlinks the Kerberos name.
+are. --no-email clears the address, --no-kerberos unlinks the Kerberos name,
+and an empty --role takes the role away.
 
 A --kerberos naming a name a machine account holds moves the name to the user
 and deletes the machine: the command prints that operation's ID, or, with
 --wait, follows it to its end.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := checkFlags(cmd); err != nil {
+				return err
+			}
 			c, _, err := cmdutil.NewClient(env)
 			if err != nil {
 				return err
@@ -219,6 +256,7 @@ and deletes the machine: the command prints that operation's ID, or, with
 	}
 	cmdutil.NameOrID(cmd, "user")
 	specFlags(cmd)
+	clearFlags(cmd)
 	return cmd
 }
 

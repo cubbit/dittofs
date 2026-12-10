@@ -1,10 +1,14 @@
 // Package domain implements the domain commands for dfsctl: the
 // installation's actions on its directory and its domain join, each an
-// operation.
+// operation, and the keytab Kerberos tickets are accepted with.
 package domain
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"os"
+	"strconv"
 
 	"github.com/cubbit/dittofs/cmd/dfsctl/cmdutil"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
@@ -16,12 +20,12 @@ import (
 func New(env cmdutil.Env) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "domain",
-		Short: "Resolve principals, test the directory, and join or leave the domain",
-		Long: `Act on the installation's directory and its domain join.
+		Short: "Resolve principals, test the directory, join or leave the domain, and set the keytab",
+		Long: `Act on the installation's directory, its domain join and its keytab.
 
-Each command starts an operation and prints it; with --wait it follows the
-operation to its end, and 'dfsctl operation wait <id>' resumes an interrupted
-wait.
+Each command but the keytab's starts an operation and prints it; with --wait
+it follows the operation to its end, and 'dfsctl operation wait <id>' resumes
+an interrupted wait.
 
 Examples:
   # Find a directory user's SID
@@ -37,7 +41,14 @@ Examples:
   dfsctl domain leave --user administrator@corp.example.com --wait
 
   # Leave without asking a domain controller
-  dfsctl domain leave --offline`,
+  dfsctl domain leave --offline
+
+  # Import a keytab exported by ktpass or kadmin
+  dfsctl domain import-keytab --keytab-file /etc/dittofs/dittofs.keytab
+
+  # Replace it: delete the stored keytab, then import the new one
+  dfsctl domain delete-keytab --force
+  dfsctl domain import-keytab --keytab-file new.keytab`,
 	}
 
 	resolve := &cobra.Command{
@@ -176,7 +187,82 @@ disable or delete; it takes no credential and no --delete.`,
 	for _, c := range []*cobra.Command{resolve, test, join, leave, rotate} {
 		cmdutil.AddWait(c)
 	}
-	cmd.AddCommand(resolve, test, join, leave, rotate)
+	cmd.AddCommand(resolve, test, join, leave, rotate, newImportKeytabCmd(env), newDeleteKeytabCmd(env))
+	return cmd
+}
+
+func newImportKeytabCmd(env cmdutil.Env) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "import-keytab",
+		Short: "Import the keytab Kerberos tickets are accepted with",
+		Long: `Import the keytab --keytab-file names as the installation's keytab, which
+identity accepts Kerberos tickets with. The server seals it and refuses a file
+that is not a keytab of AES keys alone, or one holding a key for a name of the
+joined computer account. The command prints the stored keytab's reference and
+version, never its keys.
+
+A keytab already imported is not replaced: the import is refused, so run
+'dfsctl domain delete-keytab' first, then import the new one.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			path, _ := cmd.Flags().GetString("keytab-file")
+			kt, err := os.ReadFile(path)
+			if err != nil {
+				return fmt.Errorf("%s: %w", cmd.CommandPath(), err)
+			}
+			defer clear(kt)
+			c, _, err := cmdutil.NewClient(env)
+			if err != nil {
+				return err
+			}
+			ref, _, err := c.SetKeytab(cmd.Context(), kt, "*")
+			if cmdutil.HasStatus(err, http.StatusConflict) {
+				err = fmt.Errorf("a keytab is already imported; run 'dfsctl domain delete-keytab' first, then import this one: %w", err)
+			}
+			if err != nil {
+				return fmt.Errorf("%s: %w", cmd.CommandPath(), err)
+			}
+			return cmdutil.PrintOutput(cmd, ref, false, "", cmdutil.Table{{"REF", "VERSION"}, {ref.Ref, fmt.Sprint(ref.Version)}})
+		},
+	}
+	cmd.Flags().String("keytab-file", "", "The keytab file, of AES keys alone")
+	_ = cmd.MarkFlagRequired("keytab-file")
+	return cmd
+}
+
+func newDeleteKeytabCmd(env cmdutil.Env) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "delete-keytab",
+		Short: "Delete the installation's keytab",
+		Long: `Delete the installation's keytab: Kerberos tickets for its names are refused
+from then on, and a new keytab can be imported. The delete names the version
+the command reads, so a keytab imported since is not deleted.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			c, _, err := cmdutil.NewClient(env)
+			if err != nil {
+				return err
+			}
+			s, err := c.Settings(client.ScopeInstallation, "").Get(cmd.Context(), "identity.keytab")
+			if cmdutil.HasStatus(err, http.StatusNotFound) {
+				return fmt.Errorf("%s: no keytab is imported", cmd.CommandPath())
+			}
+			if err != nil {
+				return fmt.Errorf("%s: %w", cmd.CommandPath(), err)
+			}
+			// The delete is tagged with the keytab's version, which the
+			// setting naming it holds, not with the setting's own tag.
+			var ref apiv1.SecretRef
+			if err := json.Unmarshal(s.Spec.Value, &ref); err != nil {
+				return fmt.Errorf("%s: identity.keytab: %w", cmd.CommandPath(), err)
+			}
+			force, _ := cmd.Flags().GetBool("force")
+			return cmdutil.RunDeleteWithConfirmation(cmd, env, "keytab", ref.Ref, force, func() (*apiv1.Operation, error) {
+				return nil, c.DeleteKeytab(cmd.Context(), strconv.Quote(strconv.FormatUint(ref.Version, 10)))
+			})
+		},
+	}
+	cmd.Flags().BoolP("force", "f", false, "Delete without asking")
 	return cmd
 }
 

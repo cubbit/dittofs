@@ -24,7 +24,7 @@ import (
 // installation commands.
 func principalRows() []row {
 	return []row{
-		{name: "user create, update and update --email \"\" set, keep and clear the address", run: func(t *testing.T, run Runner, _ Server, c *client.Client) {
+		{name: "user create, update and update --no-email set, keep and clear the address", run: func(t *testing.T, run Runner, _ Server, c *client.Client) {
 			name := unique("u")
 			uid := uniqueID()
 			mustRun(t, run, "user", "create", name, "--uid", fmt.Sprint(uid), "--email", name+"@example.com", "--role", "viewer")
@@ -37,9 +37,9 @@ func principalRows() []row {
 				t.Errorf("user update --disabled --uid %d --role \"\": read back disabled %v uid %s role %q email %q, want true, %d, none and the address kept",
 					uid+1, u.Spec.Disabled, id32(u.Spec.UID), u.Spec.Role, u.Spec.Email, uid+1)
 			}
-			mustRun(t, run, "user", "update", name, "--email", "")
+			mustRun(t, run, "user", "update", name, "--no-email")
 			if u = userNamed(t, c, name); u.Spec.Email != "" || !u.Spec.Disabled {
-				t.Errorf("user update --email \"\": read back email %q disabled %v, want no address and the rest kept", u.Spec.Email, u.Spec.Disabled)
+				t.Errorf("user update --no-email: read back email %q disabled %v, want no address and the rest kept", u.Spec.Email, u.Spec.Disabled)
 			}
 		}},
 		{name: "user get and list print the user", run: func(t *testing.T, run Runner, _ Server, c *client.Client) {

@@ -29,7 +29,7 @@ it uses.
 | Piece | What it does | Set with |
 | --- | --- | --- |
 | **The directory** | Finds a user or group by name or SID, gives it a uid or gid, and lists its groups, nested ones included | `dfsctl setting set installation identity.directory.*` |
-| **A Kerberos keytab** | Lets clients sign in with a Kerberos ticket for a service name such as `cifs/files.example.com` | `dfsctl installation import-keytab` |
+| **A Kerberos keytab** | Lets clients sign in with a Kerberos ticket for a service name such as `cifs/files.example.com` | `dfsctl domain import-keytab` |
 | **A domain join** | Gives DittoFS a computer account. Its service names accept Kerberos tickets, and it lets domain users sign in over NTLM | `dfsctl domain join` |
 
 You can use the directory alone, or with a keytab, a join, or both. Each part below is
@@ -217,7 +217,7 @@ tickets for it.
 Import it as an admin:
 
 ```bash
-dfsctl installation import-keytab --keytab-file /etc/dittofs/dittofs.keytab
+dfsctl domain import-keytab --keytab-file /etc/dittofs/dittofs.keytab
 ```
 
 **Success:** the command prints the stored keytab's reference and version, never its keys:
@@ -230,22 +230,21 @@ REF                                   VERSION
 A file that is not a keytab of AES keys is refused:
 
 ```
-Error: dfsctl installation import-keytab: 400 invalid: Bad Request: not a keytab of AES keys alone (field spec.value)
+Error: dfsctl domain import-keytab: 400 invalid: Bad Request: not a keytab of AES keys alone (field spec.value)
 ```
 
 Then delete `/etc/dittofs/dittofs.keytab`, or keep it readable by its owner only. The node
 stores the keytab sealed and does not read the file again.
 
 An import over an existing keytab is refused with `409`. To replace a keytab, delete the
-stored one first, then import the new one. `dfsctl` has no delete command for it, so the
-delete is a call to the management API. It names the stored keytab's `VERSION`, which
-the import printed, in `If-Match`, and carries an `Idempotency-Key` of your choice:
+stored one first, then import the new one:
 
 ```bash
-TOKEN=$(dfsctl token create --expires-in 1h)
-curl -s -X DELETE http://127.0.0.1:8080/api/v1/installation/keytab \
-  -H "Authorization: Bearer $TOKEN" -H 'If-Match: "1"' -H 'Idempotency-Key: delete-keytab-1'
+dfsctl domain delete-keytab
+dfsctl domain import-keytab --keytab-file /etc/dittofs/new.keytab
 ```
+
+`delete-keytab` asks before it deletes; `--force` skips the question.
 
 ### Domain-aware SMB sign-in
 
