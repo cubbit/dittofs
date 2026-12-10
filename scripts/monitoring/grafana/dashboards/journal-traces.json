@@ -306,7 +306,7 @@
         "multi": false,
         "name": "op",
         "options": [],
-        "query": ".*,sync,reserve_refused,repack_pass,open,open.emptying,fill,offload_pass",
+        "query": ".*,sync,reserve_refused,repack_pass,open,open[.]emptying,fill,offload_pass",
         "type": "custom"
       },
       {
