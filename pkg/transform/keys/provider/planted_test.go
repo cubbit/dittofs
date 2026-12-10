@@ -3,7 +3,9 @@ package provider
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -309,6 +311,121 @@ func (f *failures) Errorf(format string, args ...any) {
 	f.got = append(f.got, fmt.Sprintf(format, args...))
 }
 func (f *failures) Helper() {}
+
+// A watch that has searched holds nothing of what it searched: not the errors
+// and Statuses given to it, nor its two logs. A watch that keeps them leaves
+// them live for whatever still points at the watch, such as a stop a test
+// registered, up to a heap check at the end of the test. A random key planted
+// in an error and in the log is found by the search, which therefore comes
+// before the release.
+func TestTheLeakWatchLetsGoOnceSearched(t *testing.T) {
+	w := newLeakWatch(t, nil)
+	w.skip = "searched by hand below"
+
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		t.Fatalf("a random key: %v", err)
+	}
+
+	w.h.secrets["a planted key"] = key
+	pad := strings.Repeat("x", 1<<16)
+	_ = w.err(fmt.Errorf("an error with %x", key))
+	w.mu.Lock()
+	w.statuses = append(w.statuses, "a Status")
+	w.mu.Unlock()
+	w.log.Debug("a line", "key", fmt.Sprintf("%x", key), "padding", pad)
+
+	if w.text.String() == "" || w.json.String() == "" {
+		t.Fatalf(
+			"the watch's logs are empty before the search: text %q, JSON %q",
+			w.text.String(),
+			w.json.String(),
+		)
+	}
+
+	w.skip = ""
+	ft := &failures{TB: t}
+	w.search(ft)
+
+	for _, place := range []string{"error 0", "the log"} {
+		want := place + " holds a planted key, hex"
+		if !slices.Contains(ft.got, want) {
+			t.Errorf("the search reported %q, want %q among them", ft.got, want)
+		}
+	}
+
+	w.mu.Lock()
+	errs, statuses := len(w.errs), len(w.statuses)
+	w.mu.Unlock()
+
+	if errs != 0 || statuses != 0 {
+		t.Errorf(
+			"after the search the watch holds %d errors and %d Statuses, want 0 and 0",
+			errs,
+			statuses,
+		)
+	}
+
+	if got := w.text.String(); got != "" {
+		t.Errorf("after the search the watch's text log holds %d bytes, want 0", len(got))
+	}
+
+	if got := w.json.String(); got != "" {
+		t.Errorf("after the search the watch's JSON log holds %d bytes, want 0", len(got))
+	}
+
+	for name, b := range map[string]*lockedBuffer{"text": &w.text, "JSON": &w.json} {
+		b.mu.Lock()
+		kept := b.b.Cap()
+		b.mu.Unlock()
+
+		if kept != 0 {
+			t.Errorf(
+				"after the search the watch's %s log keeps %d bytes of memory, want 0",
+				name,
+				kept,
+			)
+		}
+	}
+}
+
+// A search that does not run, a watch whose test searches by hand, lets go
+// all the same.
+func TestTheLeakWatchLetsGoWhenItSkips(t *testing.T) {
+	w := newLeakWatch(t, nil)
+	w.skip = "searched by hand"
+	_ = w.err(errors.New("an error"))
+	w.log.Debug("a line")
+	w.search(t)
+	w.mu.Lock()
+	errs := len(w.errs)
+	w.mu.Unlock()
+
+	if errs != 0 || w.text.String() != "" {
+		t.Errorf(
+			"after a skipped search the watch holds %d errors and %d bytes of log, want none",
+			errs,
+			len(w.text.String()),
+		)
+	}
+}
+
+// The errors a test gives its watch are not live at the heap check, though a
+// running provider's stop, registered with the test, still points at the
+// watch: 32 errors of 1 MiB each, far over the heap slack, pass the check.
+// A watch that keeps its errors past its search fails it.
+func TestTheHeapCheckDoesNotSeeTheWatch(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	a := newMasterKey(t)
+	r := newCheckRig(t, keystest.NewRecords())
+	p, _ := r.open(t, configOf(a, nil, a.pass), nil)
+	r.run(t, p)
+
+	for i := range 32 {
+		_ = r.leaks.err(fmt.Errorf("error %d %s", i, strings.Repeat("x", 1<<20)))
+	}
+}
 
 // The watch finds a cached data key written to its log, and names it; with
 // nothing written it finds nothing. A search that cannot fail passes here.
