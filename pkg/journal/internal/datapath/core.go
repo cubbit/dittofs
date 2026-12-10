@@ -1529,6 +1529,24 @@ func (c *Core) SparesReady() bool { return c.pool.SparesReady() }
 // makes and conditioning beside its own writes.
 func (c *Core) WaitIdle(ctx context.Context) error { return c.pool.WaitIdle(ctx) }
 
+// WaitReserveSpare blocks until the pool holds a ready spare of the repack
+// reserve, or reports the pool's word for why it stopped filling.
+func (c *Core) WaitReserveSpare(ctx context.Context) error {
+	return c.pool.WaitReserveSpare(ctx)
+}
+
+// WaitPass blocks until the journal's idle sealer is waiting on its timer
+// and returns a channel closed when the pass the next clock advance wakes
+// completes. A journal with no idle sealer returns a closed channel.
+func (c *Core) WaitPass(ctx context.Context) (<-chan struct{}, error) {
+	if c.sealer == nil {
+		ch := make(chan struct{})
+		close(ch)
+		return ch, nil
+	}
+	return c.sealer.WaitPass(ctx)
+}
+
 // WaitRecordSpares blocks until the pool holds n spares a header-only
 // record's roll can take, or reports the pool's word for why it stopped
 // filling: the wait the open's loss pass takes before the first record it

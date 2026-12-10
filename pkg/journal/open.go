@@ -571,6 +571,9 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 		if cfg.SparesReady != nil {
 			cfg.SparesReady(c)
 		}
+		if cfg.IdlePassReady != nil {
+			cfg.IdlePassReady(c)
+		}
 		return newRecoveredJournal(c, found), nil
 	}
 
@@ -618,6 +621,9 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 	// every production call.
 	if cfg.SparesReady != nil {
 		cfg.SparesReady(c)
+	}
+	if cfg.IdlePassReady != nil {
+		cfg.IdlePassReady(c)
 	}
 	return newJournal(c), nil
 }
