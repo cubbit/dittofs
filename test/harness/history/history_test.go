@@ -234,6 +234,16 @@ func TestCI(t *testing.T) {
 		t.Errorf("listing queries: got %q, want branch=feat%%2Fx& then branch=develop&", listed)
 	}
 
+	// CIEvent asks only for the event named and keeps only its runs.
+	listed = nil
+	runs, err := CIEvent(context.Background(), "", 1, "develop", "schedule", io.Discard)
+	if err != nil || !slices.Equal(names(runs), []string{"20261020T221300Z-111 on linux pjdfstest/badger-s3/3=not run"}) {
+		t.Errorf("schedule: %q, %v", names(runs), err)
+	}
+	if len(listed) == 0 || !strings.Contains(listed[0], "event=schedule") {
+		t.Errorf("schedule query: got %q, want event=schedule", listed)
+	}
+
 	// One run by its ID, a pull request's too, named as CI names it.
 	for _, c := range []struct {
 		id   int64

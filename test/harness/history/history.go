@@ -69,24 +69,35 @@ func Local(results string, n int) ([]report.Run, error) {
 // and which repository it's asked about, DittoFS's by default. Reading an
 // artifact needs a token, GITHUB_TOKEN.
 func CI(ctx context.Context, suite string, n int, branch string, warn io.Writer) ([]report.Run, error) {
+	return CIEvent(ctx, suite, n, branch, "", warn)
+}
+
+// CIEvent is CI, with only the completed runs of the event named, such as
+// schedule for the nightly. An empty event keeps every event but a pull
+// request's.
+func CIEvent(ctx context.Context, suite string, n int, branch, event string, warn io.Writer) ([]report.Run, error) {
 	c, err := newClient(ctx)
 	if err != nil {
 		return nil, err
 	}
 	branch = url.QueryEscape(cmp.Or(branch, "develop"))
+	query := fmt.Sprintf("%s/actions/workflows/tests.yml/runs?branch=%s&status=completed&per_page=100", c.base, branch)
+	if event != "" {
+		query += "&event=" + url.QueryEscape(event)
+	}
 	var found []workflowRun
 	for page := 1; len(found) < n; page++ {
 		var got struct {
 			Runs []workflowRun `json:"workflow_runs"`
 		}
-		if err := c.getJSON(fmt.Sprintf("%s/actions/workflows/tests.yml/runs?branch=%s&status=completed&per_page=100&page=%d", c.base, branch, page), &got); err != nil {
+		if err := c.getJSON(fmt.Sprintf("%s&page=%d", query, page), &got); err != nil {
 			return nil, err
 		}
 		if len(got.Runs) == 0 {
 			break
 		}
 		for _, r := range got.Runs {
-			if r.Event != "pull_request" && r.Conclusion != "cancelled" && len(found) < n {
+			if (event != "" && r.Event == event || event == "" && r.Event != "pull_request") && r.Conclusion != "cancelled" && len(found) < n {
 				found = append(found, r)
 			}
 		}

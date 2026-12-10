@@ -1495,6 +1495,24 @@ Flags:
       --windows[=true|false]                      run the suite's windows option
 ```
 
+### `dt score`
+
+Score a run's conformance cells: the share of tests that passed, by protocol and cell, and the change since a previous run
+
+```text
+dt score [RUN...] [flags]
+```
+
+Flags:
+
+```text
+      --ci[=true|false]    compare with the last completed scheduled run of tests.yml on develop, through the GitHub API with the token in GITHUB_TOKEN
+      --format string      text, md, slack or json (default "text")
+      --planned strings    the conformance cells the run planned; one no run wrote is listed as not run
+      --previous strings   compare with these runs, as RUN names or paths
+      --results string     where the runs are, relative to the checkout's root (default test/harness/results)
+```
+
 ### `dt services`
 
 Start, stop or show the services the suites use: localstack, kmip
