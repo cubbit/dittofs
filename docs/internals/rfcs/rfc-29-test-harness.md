@@ -2031,7 +2031,11 @@ a percentage.
   measured on beside it (the RFC index's "Recording results"), and results from another box are
   compared only with themselves.
 - **Comparisons** run on the dedicated host, as the `perf-night` suite, first in its nightly run:
-  `bench/ditto/night.sh` measures DittoFS against Samba over SMB, point by point, and flags a
+  `bench/ditto/night.sh` measures DittoFS against knfsd over NFS point by point; when the
+  rotation is turned on, it can add one competitor a night — NFS-Ganesha, or a S3-backed FUSE
+  mount (JuiceFS, rclone, s3fs) re-exported over knfsd — at NFSv3 and NFSv4.1. Samba comes back
+  over SMB once SMB has file operations. It
+  flags a
   point, an area or the night's figure that falls below its 7-day median by more than its noise
   band, which a calibration week's repeats set. Slack gets each night in the day's thread (§4.6): a
   night with a new flag or failure, or with any while no alert is open, shows in the channel too,

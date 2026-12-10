@@ -1,5 +1,9 @@
 # dfsbench Results — 2026-07-09 (fair run)
 
+> **Superseded.** This is a v1-product run (CAS/FastCDC, single host, one competitor). The
+> current comparison is the nightly NFS run in `bench/ditto/`, documented in
+> [`../../bench/ditto/README.md`](../../bench/ditto/README.md); read this only as history.
+
 Benchmark pass from the `dfsbench` harness (`internal/dfsbench/`, issue #1602), after fixing the
 methodology confounds found in the first pass. This supersedes the earlier, stale numbers
 for the workloads covered here. Read it as a real but

@@ -7,7 +7,12 @@ in its extra), then prints the Slack summary: the first line is the message, the
 RUN_DIR/alert says what the night means for the Slack alert (night.sh post): new, a flag or a
 failure the 7 nights before did not have; same, only ones they had; clear, none.
 
-The night holds two comparisons, each DittoFS against a baseline: over SMB against Samba
+A night may also hold competitor comparisons — NFS-Ganesha, JuiceFS, rclone and s3fs, at NFSv3
+and NFSv4.1 — scored against the same DittoFS result directory at that version, on the compact
+point set. Their figures are tracked, never flagged, and never enter the aggregate: the aggregate
+is the core SMB and NFS figures alone.
+
+The night holds two core comparisons, each DittoFS against a baseline: over SMB against Samba
 (targets dittofs and samba) and over NFS against the kernel's NFS server (targets dittofs-nfs and
 knfsd). A point's value on a target is the median of its repeats. Its ratio is DittoFS's
 performance over its baseline's: a throughput as it is, a time or a latency inverted, so above 1
@@ -59,31 +64,67 @@ import time
 # and the steps that feed them (a step that did not finish leaves them incomplete). The steps with
 # no target of their own (lock, build; the steps.tsv row shows -) feed every comparison; the
 # start steps belong to the comparison their target names.
+NFS_AREAS = ("sequential", "random", "small files", "large sequential writes")
+NFS_STEPS = {"start": NFS_AREAS, "matrix": ("sequential", "random"),
+             "files": ("small files",), "bigwrite": ("large sequential writes",)}
+# The points every competitor comparison scores: the matrix at 1 and 8 threads, the six small
+# file points, and two 30 GiB large writes. A system measured every fourth night cannot carry
+# the full set, and every side of its comparison, DittoFS included, scores this same set.
+COMPACT_POINTS = {
+    "sequential": ("seq-read-1m-t1", "seq-read-1m-t8", "seq-write-1m-t1", "seq-write-1m-t8"),
+    "random": ("rand-read-4k-t1", "rand-read-4k-t8", "rand-write-4k-t1", "rand-write-4k-t8"),
+    "small files": tuple(f"files-{s}-{k}" for s in ("4k", "64k", "1792k") for k in ("create", "read")),
+    "large sequential writes": ("bigwrite-30g-t1", "bigwrite-30g-t4"),
+}
+
+
+def nfs_comparison(target, baseline, label, against, points=None, flags=True):
+    """An NFS comparison of DittoFS against one baseline, scored point by point."""
+    cmp = {"targets": (target, baseline), "label": label, "against": against,
+           "unit": "MiB/s", "kind": "nfs", "areas": NFS_AREAS, "steps": NFS_STEPS}
+    if points is not None:
+        cmp["points"] = points
+    if not flags:
+        cmp["flags"] = False
+    return cmp
+
+
 COMPARISONS = {
     "smb": {
         "targets": ("dittofs", "samba"),
         "label": "SMB",
         "against": "Samba",
         "unit": "MiB/s",
+        "kind": "smb",
         "areas": ("sequential", "random", "small files", "mailbox"),
         "steps": {"start": ("sequential", "random", "small files", "mailbox"),
                   "matrix": ("sequential", "random"), "mailbox": ("mailbox",),
                   "files": ("small files",)},
     },
-    "nfs": {
-        "targets": ("dittofs-nfs", "knfsd"),
-        "label": "NFS",
-        "against": "knfsd",
-        "unit": "MiB/s",
-        "areas": ("sequential", "random", "small files", "large sequential writes"),
-        "steps": {"start": ("sequential", "random", "small files", "large sequential writes"),
-                  "matrix": ("sequential", "random"), "files": ("small files",),
-                  "bigwrite": ("large sequential writes",)},
-    },
+    "nfs": nfs_comparison("dittofs-nfs", "knfsd", "NFS", "knfsd"),
+    "nfs-v41": nfs_comparison("dittofs-nfs-v41", "knfsd-v41", "NFSv4.1", "knfsd",
+                              points=COMPACT_POINTS),
+    "ganesha": nfs_comparison("dittofs-nfs", "ganesha", "NFS vs Ganesha", "Ganesha",
+                              points=COMPACT_POINTS, flags=False),
+    "ganesha-v41": nfs_comparison("dittofs-nfs-v41", "ganesha-v41", "NFSv4.1 vs Ganesha", "Ganesha",
+                                  points=COMPACT_POINTS, flags=False),
+    "juicefs": nfs_comparison("dittofs-nfs", "juicefs", "NFS vs JuiceFS", "JuiceFS",
+                              points=COMPACT_POINTS, flags=False),
+    "juicefs-v41": nfs_comparison("dittofs-nfs-v41", "juicefs-v41", "NFSv4.1 vs JuiceFS", "JuiceFS",
+                                  points=COMPACT_POINTS, flags=False),
+    "rclone": nfs_comparison("dittofs-nfs", "rclone", "NFS vs rclone", "rclone",
+                             points=COMPACT_POINTS, flags=False),
+    "rclone-v41": nfs_comparison("dittofs-nfs-v41", "rclone-v41", "NFSv4.1 vs rclone", "rclone",
+                                 points=COMPACT_POINTS, flags=False),
+    "s3fs": nfs_comparison("dittofs-nfs", "s3fs", "NFS vs s3fs", "s3fs",
+                           points=COMPACT_POINTS, flags=False),
+    "s3fs-v41": nfs_comparison("dittofs-nfs-v41", "s3fs-v41", "NFSv4.1 vs s3fs", "s3fs",
+                               points=COMPACT_POINTS, flags=False),
     "nfs-night": {
         "targets": ("dittofs-nfs", "knfsd"),
         "label": "NFS end to end",
         "against": "knfsd",
+        "kind": "nfs-night",
         "areas": ("small operations", "throughput", "latency under load", "untar"),
         "steps": {"start": ("small operations", "throughput", "latency under load", "untar"),
                   "smallops": ("small operations",), "throughput": ("throughput",),
@@ -96,10 +137,23 @@ COMPARISONS = {
         },
     },
 }
-# The nights, each the comparisons of one script's run: night.sh's two, whose figures make the
-# aggregate, and nfs_night.sh's one. A run's comparisons file names its night; a run without one
-# is night.sh's, both comparisons run.
-NIGHTS = (("smb", "nfs"), ("nfs-night",))
+# The competitor comparisons, tracked beside the core ones. Their regressions never flag and
+# their guard skips, which the doubled S3 footprint causes, are notes rather than findings.
+COMPETITOR_KEYS = ("ganesha", "juicefs", "rclone", "s3fs")
+
+
+def is_competitor(cmp_name):
+    return cmp_name.split("-")[0] in COMPETITOR_KEYS
+
+
+# The two comparisons whose figures make the nightly aggregate. A competitor figure is tracked
+# beside them and never enters it.
+AGGREGATE = ("smb", "nfs")
+# The nights, each the comparisons of one script's run: every night.sh comparison, and
+# nfs_night.sh's one. A run's comparisons file names its night; a run without one is night.sh's
+# aggregate, both comparisons run.
+NIGHT_SH = tuple(c for c in COMPARISONS if c != "nfs-night" and not c.endswith("-night"))
+NIGHTS = (NIGHT_SH, ("nfs-night",))
 
 
 def family_of(cmp_name):
@@ -107,13 +161,10 @@ def family_of(cmp_name):
     return next(f for f in NIGHTS if cmp_name in f)
 
 
-def cmp_of(target, family):
-    """The comparison of the night family that a target belongs to, or None for no target (-)
-    or an unknown one."""
-    for c in family:
-        if target in COMPARISONS[c]["targets"]:
-            return c
-    return None
+def cmps_of(target, family):
+    """Every comparison of the night family a target belongs to; none for no target (-) or an
+    unknown one. One DittoFS run feeds every comparison at its protocol version."""
+    return tuple(c for c in family if target in COMPARISONS[c]["targets"])
 MIN_BAND = 0.05
 # The noise-band format's version: anything that changes the scoring or the entity names bumps
 # it, and a stored band.json with another version is rebuilt from the calibration nights.
@@ -161,6 +212,20 @@ FIGURES = {
 }
 
 
+COMPACT_FIGURES = {
+    "sequential": "1M x 1 and 8 threads, read {seq-read-1m-t1} and {seq-read-1m-t8}, "
+                  "write {seq-write-1m-t1} and {seq-write-1m-t8}",
+    "random": "4K x 1 and 8 threads, read {rand-read-4k-t1} and {rand-read-4k-t8}, "
+              "write {rand-write-4k-t1} and {rand-write-4k-t8}",
+    "small files": "4K create {files-4k-create}, read {files-4k-read}; 64K create {files-64k-create}, "
+                   "read {files-64k-read}; 1.75M create {files-1792k-create}, read {files-1792k-read}",
+    "large sequential writes": "30G, 1 thread {bigwrite-30g-t1}, 4 threads {bigwrite-30g-t4}",
+}
+for _c in ("nfs-v41", "ganesha", "ganesha-v41", "juicefs", "juicefs-v41",
+           "rclone", "rclone-v41", "s3fs", "s3fs-v41"):
+    FIGURES[_c] = COMPACT_FIGURES
+
+
 def load(path):
     with open(path) as f:
         return json.load(f)
@@ -194,12 +259,12 @@ def p99_ms(doc):
     return None
 
 
-def measure(target_dir, cmp_name):
+def measure(target_dir, kind):
     """Every point of one target in one repeat: {name: (area, value, unit, higher_is_better)},
-    failures, and the names the disk guard skipped. The same point name exists in both
+    failures, and the names the disk guard skipped. The same point name exists in several
     comparisons (its targets differ), so the name alone says nothing about the comparison. The
-    matrix and files steps feed both comparisons; mailbox is smb's alone, bigwrite nfs's.
-    nfs-night's steps are its own."""
+    matrix and files steps feed every comparison; mailbox is smb's alone, bigwrite every NFS
+    comparison's. nfs-night's steps are its own."""
     points, failures, skipped = {}, [], []
     def maybe_load(name, path, key="jobs"):
         """fio writes a note into its JSON output when its box kills it — `fio: terminating
@@ -217,7 +282,7 @@ def measure(target_dir, cmp_name):
             return None
         return doc
 
-    if cmp_name == "nfs-night":
+    if kind == "nfs-night":
         # nfsops's calls a second and its write probe's p99, fio's 1 MiB sequential MiB/s on
         # each mount, and the untar's wall time.
         for path in sorted(glob.glob(f"{target_dir}/smallops/*.json")):
@@ -263,7 +328,7 @@ def measure(target_dir, cmp_name):
         size = FILE_SIZES[name.split("-")[1]]
         side = "write" if name.endswith("-create") else "read"
         points[name] = ("small files", doc["jobs"][0][side]["bw_bytes"] / size, "files/s", True)
-    if cmp_name == "smb":
+    if kind == "smb":
         wall = walls(f"{target_dir}/mailbox/wall.tsv")
         for path in sorted(glob.glob(f"{target_dir}/mailbox/[0-9][0-9]-*.json")):
             m = re.match(r"\d\d-(.+)-u(\d+)-\d{8}-\d{6}\.json$", os.path.basename(path))
@@ -427,8 +492,10 @@ def band(work, nights, family):
         return stored or None
     spreads = {}
     for figures in calibrations:
-        per_repeat_scores = {c: [] for c in family}
+        per_repeat_scores = {c: [] for c in family if COMPARISONS[c].get("flags", True)}
         for cmp_name, fig in figures.items():
+            if not COMPARISONS[cmp_name].get("flags", True):
+                continue
             for name, p in fig.get("points", {}).items():
                 spreads.setdefault(f"{cmp_name}:{name}", []).extend(p["repeat_ratios"])
             repeats = {len(p["repeat_ratios"]) for p in fig.get("points", {}).values()}
@@ -443,13 +510,14 @@ def band(work, nights, family):
                     if v is not None:
                         spreads.setdefault(f"{cmp_name}:{name}", []).append(v)
                 if score is not None:
-                    per_repeat_scores[cmp_name].append(score)
-        counts = {len(v) for v in per_repeat_scores.values()}
+                    per_repeat_scores.setdefault(cmp_name, []).append(score)
+        counts = {len(per_repeat_scores.get(c, ())) for c in AGGREGATE}
         # The aggregate's spread: one value per repeat whose figures all exist on this night.
         if counts and len(counts) == 1 and counts != {0}:
             n = counts.pop()
             for i in range(n):
-                agg = aggregate_of({c: per_repeat_scores[c][i] for c in family}, family)
+                agg = aggregate_of({c: per_repeat_scores[c][i] for c in AGGREGATE
+                                    if len(per_repeat_scores.get(c, ())) > i}, AGGREGATE)
                 if agg is not None:
                     spreads.setdefault("score", []).append(agg)
     if not spreads:
@@ -503,17 +571,22 @@ def score_comparison(cmp_name, values, meta, steps, repeats, dropped):
     for s in steps:
         if s["status"] == "ok":
             continue
-        # A step with a target belongs to that target's comparison alone; one without (the row
-        # shows -) touches both.
-        belongs = cmp_of(s["target"], family_of(cmp_name))
-        if belongs is not None and belongs != cmp_name:
+        # A step with a target belongs to every comparison sharing that target; one without
+        # (the row shows -) touches all of them.
+        belongs = cmps_of(s["target"], family_of(cmp_name))
+        if belongs and cmp_name not in belongs:
             continue
-        areas = cmp["areas"] if belongs is None else cmp["steps"].get(s["step"], ())
+        areas = cmp["areas"] if not belongs else cmp["steps"].get(s["step"], ())
         for a in areas:
             incomplete.setdefault(a, f"{s['step']} {s['target']} r{s['repeat']}: {s['status']}")
+    allowed = {name for names in cmp.get("points", {}).values() for name in names}
     points = {}
     for name, by in values.items():
-        if name not in attrs or name in dropped:
+        # A smoke run's tiny points are not the compact names; the compact comparisons score
+        # what they measured. A comparison with flags (the core ones, nfs-night) keeps its
+        # named set even in a smoke run.
+        loose = os.environ.get("SMOKE") == "yes" and COMPARISONS[cmp_name].get("kind") == "nfs" and bool(COMPARISONS[cmp_name].get("points"))
+        if name not in attrs or name in dropped or (allowed and not loose and name not in allowed):
             continue
         area, unit, higher = attrs[name]
         missing = [t for t in (ditto, base) for r in repeats if not by.get(t, {}).get(r, 0) > 0]
@@ -529,8 +602,11 @@ def score_comparison(cmp_name, values, meta, steps, repeats, dropped):
                        ditto: [d[r] for r in repeats], base: [b[r] for r in repeats],
                        "ratio": perf(statistics.median(d.values())) / perf(statistics.median(b.values())),
                        "repeat_ratios": [perf(d[r]) / perf(b[r]) for r in repeats]}
+    loose = os.environ.get("SMOKE") == "yes" and cmp.get("kind") == "nfs" and bool(cmp.get("points"))
     for a, names in cmp.get("points", {}).items():
         for name in names:
+            if loose:
+                continue
             if name not in attrs and name not in dropped:
                 incomplete.setdefault(a, f"{label(name)} not measured")
     for a in cmp["areas"]:
@@ -551,79 +627,128 @@ def main():
         steps = list(csv.DictReader(f, delimiter="\t"))
     failures = [f"{s['step']} {s['target']} r{s['repeat']}: {s['status']}" for s in steps if s["status"] != "ok"]
 
-    # values[name][target] = {repeat: value}; the same point name exists in both comparisons
+    # values[name][target] = {repeat: value}; the same point name exists in several comparisons
     # (its targets differ), so the name alone says nothing about the comparison, and the
     # attributes are keyed (comparison, name). attrs = (area, unit, higher_is_better)
-    values, meta, rows, skipped_anywhere = {}, {}, [], set()
-    ditto_skips, base_skips = {}, {}
-    family, ran = NIGHTS[0], list(NIGHTS[0])
+    values, meta, rows = {}, {}, []
+    # skips[target][name] = the repeats whose disk guard skipped that point on that target.
+    skips = {}
+    family, ran = AGGREGATE, list(AGGREGATE)
     if os.path.exists(f"{run}/comparisons"):
         named = open(f"{run}/comparisons").read().split()
-        family = next((f for f in NIGHTS if set(f) & set(named)), NIGHTS[0])
-        ran = [c for c in family if c in named]
-    off = [c for c in family if c not in ran]
+        if "nfs-night" in named:
+            family, ran = ("nfs-night",), ["nfs-night"]
+        else:
+            family = NIGHT_SH
+            ran = [c for c in family if c in named]
+    # Only the aggregate's comparisons can be "off": a competitor not run tonight is rotated
+    # out, not a comparison the night promised. Another script's night has no aggregate at all.
+    off = [] if family == ("nfs-night",) else [c for c in AGGREGATE if c not in ran]
+    targets = []
+    for c in family:
+        for t in COMPARISONS[c]["targets"]:
+            if t not in targets:
+                targets.append(t)
     for rdir in sorted(glob.glob(f"{run}/r[0-9]*")):
         repeat = rdir.rsplit("/r", 1)[1]
-        for target in (t for c in family for t in COMPARISONS[c]["targets"]):
+        for target in targets:
             if not os.path.isdir(f"{rdir}/{target}"):
                 continue
-            cmp_name = cmp_of(target, family)
-            points, failed, skipped = measure(f"{rdir}/{target}", cmp_name)
+            shared = cmps_of(target, family)
+            points, failed, skipped = measure(f"{rdir}/{target}", COMPARISONS[shared[0]]["kind"])
             failures += [f"fio {target} r{repeat}: {j}" for j in failed]
             if skipped:
-                # A guard skip drops the point from the figure below, whichever target it hit,
+                # A guard skip drops the point from every comparison that shares this target,
                 # with the repeats it hit recorded: classification is per repeat, so a point
                 # skipped on one target in one repeat and the other in another reads as what
                 # each repeat actually saw.
-                skipped_anywhere.update(skipped)
-                if target == "dittofs-nfs":
-                    for n in skipped:
-                        ditto_skips.setdefault(n, set()).add(repeat)
-                else:
-                    for n in skipped:
-                        base_skips.setdefault(n, set()).add(repeat)
+                for n in skipped:
+                    skips.setdefault(target, {}).setdefault(n, set()).add(repeat)
             for name, (area, value, unit, higher) in points.items():
                 values.setdefault(name, {}).setdefault(target, {})[repeat] = value
-                meta[(cmp_name, name)] = (area, unit, higher)
+                for cmp_name in shared:
+                    meta[(cmp_name, name)] = (area, unit, higher)
                 rows.append([night, repeat, target, name, area, f"{value:.4g}", unit, "higher" if higher else "lower"])
     with open(f"{run}/points.csv", "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["night", "repeat", "target", "point", "area", "value", "unit", "better"])
         w.writerows(rows)
-    one_sided = {}
-    for n in sorted(skipped_anywhere):
-        # Per repeat, the two sides of a point are decided when both are grounded: one side
-        # skipped while the other produced its result is one-sided, whatever the other repeats
-        # did; both sides skipped in the same repeat, or one side never reaching the point at
-        # all, decide nothing on their own — those both fall to the note below. The side that
-        # skipped is kept: DittoFS filling the disk is its journal and metadata footprint, while
-        # the baseline filling it is the host's room — two different findings under one name.
-        # Each side is decided on its own, so a point one side skipped in one repeat and the
-        # other side in another names both.
-        if any(values.get(n, {}).get("knfsd", {}).get(r, 0) > 0 for r in ditto_skips.get(n, ())):
-            one_sided.setdefault(n, []).append("dittofs-nfs")  # DittoFS skipped, the baseline measured
-        if any(values.get(n, {}).get("dittofs-nfs", {}).get(r, 0) > 0 for r in base_skips.get(n, ())):
-            one_sided.setdefault(n, []).append("knfsd")  # the baseline skipped, DittoFS measured
-    failures += [f"{n} skipped by the disk guard on "
-                 + (f"{one_sided[n][0]} only" if len(one_sided[n]) == 1
-                    else " and on ".join(one_sided[n]) + ", each in a repeat the other measured")
-                 + ": dropped from the figure"
-                 for n in sorted(one_sided)]
-    # The points both sides skipped, by name alone: the summary line says what happened to them.
-    dropped = sorted(skipped_anywhere - set(one_sided))
-    notes = []
+    # Per comparison, a point the guard skipped on one side while the other measured it is
+    # one-sided: a real finding, named with the side it hit. Skipped on both sides it is a
+    # dropped point, which the summary names once. Each side is decided on its own, so a point
+    # one side skipped in one repeat and the other side in another names both.
+    one_sided, cmp_dropped, skip_notes = {}, {c: set() for c in ran}, []
+    for cmp_name in ran:
+        ditto, base = COMPARISONS[cmp_name]["targets"]
+        allowed = {name for names in COMPARISONS[cmp_name].get("points", {}).values() for name in names}
+        loose = os.environ.get("SMOKE") == "yes" and COMPARISONS[cmp_name].get("kind") == "nfs" and bool(COMPARISONS[cmp_name].get("points"))
+        for n in sorted(set(skips.get(ditto, {})) | set(skips.get(base, {}))):
+            # A compact comparison scores a named set; a skip outside it is another
+            # comparison's point, not its finding. A smoke run scores what it measured.
+            if allowed and not loose and n not in allowed:
+                continue
+            sides = []
+            if any(values.get(n, {}).get(base, {}).get(r, 0) > 0 for r in skips.get(ditto, {}).get(n, ())):
+                sides.append(ditto)  # DittoFS skipped, the baseline measured
+            if any(values.get(n, {}).get(ditto, {}).get(r, 0) > 0 for r in skips.get(base, {}).get(n, ())):
+                sides.append(base)  # the baseline skipped, DittoFS measured
+            if not sides:
+                d_skip = skips.get(ditto, {}).get(n, set())
+                s_skip = skips.get(base, {}).get(n, set())
+                if d_skip & s_skip:
+                    # Both sides explicitly skipped the same repeat: the host had no room.
+                    cmp_dropped[cmp_name].add(n)
+                    continue
+                # One side skipped while the other has no value at all: a missing result,
+                # not a dropped point.
+                sides = [ditto] if d_skip else [base]
+            one_sided[(cmp_name, n)] = sides
+            where = (f"{sides[0]} only" if len(sides) == 1
+                     else " and on ".join(sides) + ", each in a repeat the other measured")
+            hint = "" if cmp_name == "nfs" else f" ({COMPARISONS[cmp_name]['label']})"
+            text = f"{n} skipped by the disk guard on {where}: dropped from the figure{hint}"
+            # A competitor skip caused by the two-copy guard is a harness bias, a note, not
+            # a failure of the system. Its step failures still fail the night.
+            # Only an S3-backed baseline's skip can be the doubled-footprint harness bias;
+            # a DittoFS-side skip or a Ganesha skip stays a finding.
+            s3_base = (sides == [base] and base.split("-")[0] in ("juicefs", "rclone", "s3fs")
+                       and any(values.get(n, {}).get(ditto, {}).values()))
+            (skip_notes if s3_base else failures).append(text)
+    # The points both sides of every comparison skipped: the summary line names them once.
+    dropped = sorted(set().union(*cmp_dropped.values()) if cmp_dropped else set())
+    notes = list(skip_notes)
 
     repeats = sorted((rdir.rsplit("/r", 1)[1] for rdir in glob.glob(f"{run}/r[0-9]*")), key=int)
     figures, incomplete = {}, {}
     for cmp_name in ran:
-        fig, why = score_comparison(cmp_name, values, meta, steps, repeats, skipped_anywhere)
+        # A point skipped on one side is dropped from that comparison's figure too, as it
+        # always was: the failure below names the side that skipped it.
+        skipped_here = cmp_dropped[cmp_name] | {n for (c, n) in one_sided if c == cmp_name}
+        fig, why = score_comparison(cmp_name, values, meta, steps, repeats, skipped_here)
         figures[cmp_name] = fig
         incomplete[cmp_name] = why
     guard_emptied = set()
     for cmp_name, why in incomplete.items():
+        allowed = {name for names in COMPARISONS[cmp_name].get("points", {}).values() for name in names}
+        loose = os.environ.get("SMOKE") == "yes" and COMPARISONS[cmp_name].get("kind") == "nfs" and bool(COMPARISONS[cmp_name].get("points"))
+        cmp_skips = set()
+        for t in COMPARISONS[cmp_name]["targets"]:
+            cmp_skips |= set(skips.get(t, {}))
+        _, base_target = COMPARISONS[cmp_name]["targets"]
         for a, reason in why.items():
-            measured_in_area = [n for (c, n), m in meta.items() if c == cmp_name and m[0] == a]
-            if measured_in_area or not skipped_anywhere:
+            area_points = COMPARISONS[cmp_name].get("points", {}).get(a, ())
+            if is_competitor(cmp_name):
+                # Only a competitor baseline's guard, including the S3 two-copy count, can
+                # empty its area; a missing point it did not skip stays a failure.
+                if area_points and all(n in skips.get(base_target, {}) for n in area_points):
+                    guard_emptied.add((cmp_name, a))
+                    notes.append(f"{COMPARISONS[cmp_name]['label']} {a} area empty: no room for any of its points")
+                continue
+            area_skips = cmp_skips & set(area_points) if area_points else cmp_skips
+            measured_in_area = [n for (c, n), m in meta.items()
+                                if c == cmp_name and m[0] == a and n not in cmp_dropped[cmp_name]
+                                and (not allowed or loose or n in allowed)]
+            if measured_in_area or not area_skips:
                 # A partially-measured area scores what its measured points give it; an
                 # unmeasured one with no skips behind it failed for some other reason.
                 continue
@@ -634,7 +759,7 @@ def main():
             # otherwise sit with its alert open for good. The night still fails, having no
             # figure for the comparison; the one-figure title names the comparison, and the
             # note under it the reason.
-            if cmp_name == "nfs" and a == "large sequential writes":
+            if COMPARISONS[cmp_name].get("kind") == "nfs" and a == "large sequential writes":
                 guard_emptied.add((cmp_name, a))
                 notes.append(f"{COMPARISONS[cmp_name]['label']} {a} area empty: no room for any of its points")
     # One failure per area, each carrying its comparison: a joined line would turn any
@@ -642,7 +767,7 @@ def main():
     failures += [f"{COMPARISONS[c]['label']} {a}: incomplete, {reason}"
                  for c, why in incomplete.items() for a, reason in why.items()
                  if (c, a) not in guard_emptied]
-    score = aggregate_of({c: fig["score"] for c, fig in figures.items()}, family)
+    score = aggregate_of({c: fig["score"] for c, fig in figures.items()}, AGGREGATE)
 
     nights = history(work, night)[-7:] if mode != "smoke" else []
     bands = band(work, nights, family) if mode == "night" else None
@@ -652,6 +777,8 @@ def main():
     # The flagged entities: every comparison's points, areas and figure, and the aggregate.
     now = {}
     for cmp_name, fig in figures.items():
+        if not COMPARISONS[cmp_name].get("flags", True):
+            continue
         for name, p in fig["points"].items():
             now[f"{cmp_name}:{name}"] = p["ratio"]
         for a, v in fig["areas"].items():
@@ -712,9 +839,9 @@ def main():
             if name == "score":
                 # The aggregate sits on both comparisons: a past night counts only when
                 # it measured tonight's points in both, which its figures then describe.
-                if not all(same_set(figs, c) for c in family):
+                if not all(same_set(figs, c) for c in AGGREGATE):
                     continue
-                v = aggregate_of({c: figs.get(c, {}).get("score") for c in family}, family)
+                v = aggregate_of({c: figs.get(c, {}).get("score") for c in AGGREGATE}, AGGREGATE)
             else:
                 cmp_name, _, sub = name.partition(":")
                 # The group entities — a figure or an area — compare geomeans, so only a
@@ -751,7 +878,7 @@ def main():
             for n in nights:
                 figs = figures_of(n)
                 if name == "score":
-                    alike = all(same_set(figs, c) for c in family)
+                    alike = all(same_set(figs, c) for c in AGGREGATE)
                 else:
                     cmp_name, _, sub = name.partition(":")
                     alike = same_set(figs, cmp_name, group_entity(name)[1])
@@ -808,27 +935,39 @@ def main():
         out = []
         for n in nights_which:
             figs = figures_of(n)
-            if not all(same_set(figs, c) for c in family):
+            if not all(same_set(figs, c) for c in AGGREGATE):
                 continue
-            v = aggregate_of({c: figs.get(c, {}).get("score") for c in family}, family)
+            v = aggregate_of({c: figs.get(c, {}).get("score") for c in AGGREGATE}, AGGREGATE)
             if v is not None:
                 out.append(v)
         return out
 
-    if len(family) > 1 and len(complete) == len(family):
+    if score is not None and all(c in complete for c in AGGREGATE):
         past = past_aggregates(nights)
         trend = f", 7-day median {pct(statistics.median(past))}" if past else ""
         last = past_aggregates(nights[-1:])
         if past and last:
             trend = f"; was {pct(last[0])} last night{trend}"
-        npts = sum(len(figures[c]["points"]) for c in family)
+        npts = sum(len(figures[c]["points"]) for c in AGGREGATE)
         title = f"{mark}DittoFS aggregate at {pct(score)} (vs Samba {pct(figures['smb']['score'])}"
         title += f" and vs knfsd {pct(figures['nfs']['score'])}; geometric mean of the figures, {npts} points{trend})"
-    elif complete:
-        c = complete[0]
+        for c in complete:
+            if c not in AGGREGATE:
+                title += f"; vs {COMPARISONS[c]['against']} over {COMPARISONS[c]['label']} {pct(figures[c]['score'])}"
+        missing = [COMPARISONS[x]["label"] for x in ran if x not in complete]
+        if missing:
+            title += f"; the {' and '.join(missing)} comparison incomplete tonight"
+    elif (shown := [c for c in complete if c in AGGREGATE or c == "nfs-v41"] or
+          ([] if any(c in ran for c in AGGREGATE + ("nfs-v41",)) else complete)):
+        c = shown[0]
         cmp = COMPARISONS[c]
         missing = [COMPARISONS[x]["label"] for x in ran if x not in complete]
         title = f"{mark}DittoFS at {pct(figures[c]['score'])} of {cmp['against']} over {cmp['label']}"
+        for x in shown[1:]:
+            title += f", and at {pct(figures[x]['score'])} of {COMPARISONS[x]['against']} over {COMPARISONS[x]['label']}"
+        for x in complete:
+            if x not in shown:
+                title += f"; vs {COMPARISONS[x]['against']} over {COMPARISONS[x]['label']} {pct(figures[x]['score'])}"
         if missing:
             title += f"; the {' and '.join(missing)} comparison incomplete tonight"
     else:
@@ -839,7 +978,11 @@ def main():
             # and the count, carry all a reader needs to go look.
             picked = [p.strip() for p in why.split(";")[:3]]
             why = "; ".join(picked) + f"; and {why.count(';') + 1 - len(picked)} more"
-        title = f":x: Nightly performance: incomplete, no figure tonight ({why or 'no points'})"
+        core = "core " if any(c in ran for c in AGGREGATE + ("nfs-v41",)) else ""
+        title = f":x: Nightly performance: incomplete, no {core}figure tonight ({why or 'no points'})"
+        for c in complete:
+            if c not in AGGREGATE and c != "nfs-v41":
+                title += f"; vs {COMPARISONS[c]['against']} over {COMPARISONS[c]['label']} {pct(figures[c]['score'])}"
     if off:
         title += f"; the {' and '.join(COMPARISONS[c]['label'] for c in off)} comparison off"
 

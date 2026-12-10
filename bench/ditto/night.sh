@@ -23,9 +23,9 @@
 # minutes of its deadline, skips it), and bigwrite starts it again over empty data before each
 # of its points: the guard reads the same room on both NFS targets. Each comparison's two targets
 # take turns going first — one order on odd days and its reversal on even ones — and on a
-# calibration night both pairs swap again on every repeat; which comparison runs first (SMB
-# or NFS) swaps from one date to the next. COMPARISONS can leave one comparison out: the other
-# then runs alone, its targets taking turns as before.
+# calibration night both pairs swap again on every repeat. The core comparisons run first, so
+# one DittoFS result directory feeds every competitor at its version. COMPARISONS names what
+# runs; ROTATE=1 runs one competitor a night from that list.
 #
 # score.py then compares the two targets of each comparison point by point and posts one
 # message, with the aggregate and both figures, through the scenarios' Slack library
@@ -48,9 +48,10 @@
 # Environment:
 #   CALIBRATION=yes  every point three times, and no Slack post: the first week, whose spread sets
 #                    each point's noise band
-#   COMPARISONS      the comparisons the night runs, nfs, smb or both (default "nfs smb"). One left
-#                    out starts no target, and score.py neither scores it nor reports it missing:
-#                    the night's comparisons file names what ran. Any other word stops the night
+#   COMPARISONS      the comparison keys the night runs (default "nfs smb"): smb, nfs, nfs-v41,
+#                    and ganesha/juicefs/rclone/s3fs with an optional -v41. One left out starts
+#                    no target, and score.py neither scores it nor reports it missing; ROTATE=1
+#                    narrows the competitor list to one a night. Any other word stops the night
 #                    at its start, exit 2, before it takes the lock
 #   SLACK_DIR        the bot's slack-token and slack-channel; without them nothing posts
 #   LOCK             the lock the scenario runs take (default /var/tmp/dittofs-scenarios)
@@ -69,8 +70,9 @@
 #                    bytes over it, so a smaller floor gives a slower host more room to finish
 #   MIN_FREE_GB      free space each target's data needs at its start, GiB (default 80)
 # A step that fails or times out, a night that can't be scored, or one whose summary carries
-# any failure at all or is missing the figure of a comparison it ran, makes the exit status 1,
-# so dt's cell fails; a flag is no failure, Slack gets it. A night whose only failure is
+# any failure at all or is missing the figure of a core comparison it ran (smb, nfs, nfs-v41),
+# makes the exit status 1, so dt's cell fails; a competitor area the two-copy guard emptied is
+# a note, not a missing figure. A flag is no failure, Slack gets it. A night whose only failure is
 # DittoFS's SMB start refused at the mount's ENOTSUP, while RFC 22's negotiation is not landed,
 # exits 3 instead (see finish), the status a known.yaml entry excuses whenever dt's cell runs
 # the SMB comparison before then. A run that never takes the lock exits 75 instead; barring
@@ -93,17 +95,18 @@ MNT="${PERF_MNT:-/srv/perf/mnt}"
 # standard 2049, and the two never run at once, but a host's system nfsd could — so they differ.
 # The metrics listener names no port here: its config line binds it on loopback, on one the
 # kernel picks.
-PORT_API=18480 PORT_DFS=18445 PORT_SAMBA=18446 PORT_DEAD=18409 PORT_NFS=18549
+PORT_API=18480 PORT_DFS=18445 PORT_SAMBA=18446 PORT_DEAD=18409 PORT_NFS=18549 PORT_JFS_METRICS=18412
 MOUNT_OPTS=vers=3.1.1,cache=none,sign,uid=0,gid=0,nosuid,nodev
-# NFSv3: the node's v4 table serves only the session and filehandle rows, no GETATTR, OPEN,
-# READ or WRITE, so v4.1 cannot carry the comparison's data (its own data path runs over v3 —
-# CLAUDE.md). tcp and mountproto=tcp name the transports, as the mount harnesses' v3 set does
+# NFSv3 for the core, banded comparison; NFSv4.1 runs the compact competitor set, since the
+# node now serves v4 READ, WRITE and COMMIT. tcp and mountproto=tcp name the transports, as
+# the mount harnesses' v3 set does
 # (test/nfs-mount/option-sets.sh). nolock because fio takes no locks, and with the client's
 # lock manager off there is no lockd or statd on the host's side of the mounts to tangle with
 # the v3 servers' own registrations in the one rpcbind they share. Serving v3 brings two wide
 # listeners the night cannot bind — the kernel starts lockd whenever v2 or v3 is served, and
 # mountd opens its sockets on every interface — the v3 residuals the markers below name.
 NFS_OPTS=vers=3,tcp,mountproto=tcp,nolock,sec=sys,rsize=1048576,wsize=1048576,nosuid,nodev
+NFS41_OPTS=vers=4.1,sec=sys,rsize=1048576,wsize=1048576,nosuid,nodev
 PERF_USER="${PERF_USER:-dittofs-perf}"
 LOCK="${LOCK:-/var/tmp/dittofs-scenarios}"
 CALIBRATION="${CALIBRATION:-no}"
@@ -128,8 +131,12 @@ test "$CALIBRATION" = no || : "${REPEATS:=3}"
 # the point) — and it must clear the 85% line of a 500 GB-class data disk (about 396 GiB):
 # four times 90 GiB is 360 GiB.
 : "${BIG_LIST:=30g:1 30g:2 30g:4 100g:1 90g:4}"
-export HERE PERF_USER SMOKE PORT_API PORT_DFS PORT_NFS PORT_DEAD NFS_OPTS DATA FILE_SIZE RUNTIME RAMP \
+export HERE PERF_USER SMOKE PORT_API PORT_DFS PORT_NFS PORT_DEAD NFS_OPTS NFS41_OPTS DATA FILE_SIZE RUNTIME RAMP \
     RW_LIST BS_LIST THREADS_LIST USERS_LIST VHDX_SIZE MAILBOX_RUNTIME MAILBOX FILE_SETS FILES BIG_LIST
+
+# shellcheck source=competitors.sh
+. "$HERE/competitors.sh"
+export PORT_JFS_METRICS
 
 log() { echo "$(date '+%F %T') $*"; }
 secret() { od -An -N16 -tx1 /dev/urandom | tr -d ' \n'; }
@@ -219,6 +226,10 @@ assert_target_loopback() {
     # knfsd asserts its one bound port loopback — every other port it serves is NFSv3's own
     # and named off in its decision marker — and its mountd by pid and MOUNT v3 registration.
     knfsd) loopback_only 2049 && mountd_serves || return 1 ;;
+    knfsd-v41) loopback_only 2049 || return 1 ;;
+    dittofs-nfs-v41) loopback_only "$PORT_NFS" "$PORT_DFS" || return 1 ;;
+    ganesha | ganesha-v41 | juicefs | rclone | s3fs | juicefs-v41 | rclone-v41 | s3fs-v41)
+        assert_competitor_loopback "$1" || return 1 ;;
     *) log "assert_target_loopback: unknown target '$1'; refusing to run it unasserted"; return 1 ;;
     esac
 }
@@ -512,8 +523,9 @@ start_knfsd() {
     # decision: no_root_squash on purpose, matching the DittoFS side's --squash none, since fio
     # runs as root and both targets must see it as the same identity. Its ceiling is the rest of
     # the line: the export answers loopback alone, from reserved ports, one scratch directory of
-    # the night's own data, and serves NFSv3 only — the version the node's own data path runs
-    # over, since its v4 table carries no data operations. Serving v3 brings two listeners the
+    # the night's own data, and serves NFSv3 only — the banded comparison's history. The
+    # separate `knfsd-v41` target serves NFSv4.1 for the compact comparison, since the node's
+    # v4 table now carries READ, WRITE and COMMIT. Serving v3 brings two listeners the
     # night cannot bind itself and must not refuse to run without: the kernel starts lockd when
     # v2 or v3 is served (fs/nfsd/nfssvc.c), and rpc.mountd — which the MOUNT protocol needs,
     # with no bind option in its nfs-utils — opens its sockets on every interface. Both are
@@ -585,11 +597,25 @@ start_samba() {
 start() {
     local p ports="" src opts owned
     case "$1" in
+    ganesha | ganesha-v41 | juicefs | rclone | s3fs | juicefs-v41 | rclone-v41 | s3fs-v41 | knfsd-v41 | knfsd | dittofs-nfs)
+        # A killed predecessor's re-export or SeaweedFS on this boot is ours to clear before
+        # the busy-port check, which would otherwise refuse the target for the rest of the night.
+        reclaim_competitors
+        ;;
+    esac
+    case "$1" in
     dittofs | samba) ports="$PORT_API $PORT_DFS $PORT_SAMBA $PORT_DEAD" ;;
-    dittofs-nfs) ports="$PORT_API $PORT_DFS $PORT_NFS $PORT_DEAD" ;;
+    dittofs-nfs | dittofs-nfs-v41) ports="$PORT_API $PORT_DFS $PORT_NFS $PORT_DEAD" ;;
     # Busy 2049 is ours to reclaim when a live-boot claim says a killed run left it;
     # otherwise it is somebody else's server — a stale claim from an earlier boot included.
     knfsd) owned="$(cat "$WORK/knfsd-owned" 2>/dev/null || true)"; test -n "$owned" && test "$owned" = "$(cat /proc/sys/kernel/random/boot_id)" && ports="" || ports=2049; rpcbind_up || return 1 ;;
+    ganesha | ganesha-v41) ports="$PORT_GANESHA $PORT_GANESHA_MNT" ;;
+    juicefs | juicefs-v41)
+        # The S3 ports are start_s3's to reclaim from our own killed run; it refuses a foreign
+        # holder itself, so they are not pre-refused here.
+        ports="2049 $PORT_JFS_METRICS" ;;
+    rclone | s3fs | rclone-v41 | s3fs-v41) ports="2049" ;;
+    knfsd-v41) ports="2049" ;;
     esac
     for p in $ports; do
         ! listening "$p" || { log "port $p is in use"; return 1; }
@@ -601,8 +627,13 @@ start() {
     chmod 700 "$RUN"
     case "$1" in
     dittofs | samba) src="//127.0.0.1/perf" ;;
-    dittofs-nfs) src="127.0.0.1:/perf" ;;
+    dittofs-nfs | dittofs-nfs-v41) src="127.0.0.1:/perf" ;;
     knfsd) src="127.0.0.1:$DATA/knfsd" ;;
+    knfsd-v41) src="127.0.0.1:/" ;;
+    ganesha) src="127.0.0.1:$DATA/ganesha/export" ;;
+    ganesha-v41) src="127.0.0.1:/" ;;
+    juicefs | rclone | s3fs) src="127.0.0.1:$MNT/fuse-$1" ;;
+    juicefs-v41 | rclone-v41 | s3fs-v41) src="127.0.0.1:/" ;;
     esac
     case "$1" in
     samba)
@@ -624,10 +655,40 @@ start() {
         # NFS program.
         opts="$NFS_OPTS,port=$PORT_NFS,mountport=$PORT_NFS"
         ;;
+    dittofs-nfs-v41)
+        start_dittofs nfs
+        assert_target_loopback dittofs-nfs
+        opts="$NFS41_OPTS,port=$PORT_NFS"
+        ;;
     knfsd)
         start_knfsd
         assert_target_loopback knfsd
         opts="$NFS_OPTS"
+        ;;
+    knfsd-v41)
+        mkdir -p "$DATA/knfsd-v41"
+        start_reexport knfsd-v41 "$DATA/knfsd-v41" 41 || return 1
+        assert_target_loopback knfsd-v41
+        opts="$NFS41_OPTS"
+        ;;
+    ganesha) start_ganesha ganesha 3 || return 1; opts="$NFS_OPTS,port=$PORT_GANESHA,mountport=$PORT_GANESHA_MNT" ;;
+    ganesha-v41) start_ganesha ganesha-v41 41 || return 1; opts="$NFS41_OPTS,port=$PORT_GANESHA" ;;
+    juicefs | rclone | s3fs)
+        start_s3 "$1" || return 1
+        mount_s3_fuse "$1" "$1" || return 1
+        start_reexport "$1" "$MNT/fuse-$1" 3 || return 1
+        opts="$NFS_OPTS"
+        ;;
+    juicefs-v41 | rclone-v41 | s3fs-v41)
+        start_s3 "${1%-v41}" || return 1
+        mount_s3_fuse "$1" "${1%-v41}" || return 1
+        start_reexport "$1" "$MNT/fuse-$1" 41 || return 1
+        opts="$NFS41_OPTS"
+        ;;
+    esac
+    case "$1" in
+    ganesha | ganesha-v41 | juicefs | rclone | s3fs | juicefs-v41 | rclone-v41 | s3fs-v41)
+        assert_competitor_loopback "$1" || return 1
         ;;
     esac
     if test "$1" = dittofs || test "$1" = samba; then
@@ -671,6 +732,24 @@ start() {
 # the bigwrite step restarts its target with it.
 stop() {
     local mnt="$MNT/$1" pid owned
+    case "$1" in
+    dittofs-nfs-v41)
+        timeout 60 umount -f "$mnt" 2>/dev/null || umount -l "$mnt" 2>/dev/null || true
+        stop dittofs-nfs
+        return
+        ;;
+    knfsd-v41)
+        stop_reexport knfsd-v41
+        rm -rf "${DATA:?}/knfsd-v41"
+        STARTED=""
+        return
+        ;;
+    ganesha | ganesha-v41 | juicefs | rclone | s3fs | juicefs-v41 | rclone-v41 | s3fs-v41)
+        stop_competitor "$1" || log "$1: its teardown refused; leaving the data for the next reclaim"
+        STARTED=""
+        return
+        ;;
+    esac
     # -f on the hard mount first: a target cut off mid-write leaves dirty pages behind, and
     # unmounting lazily makes the next drop_caches's sync wait on a server already gone.
     timeout 60 umount -f "$mnt" 2>/dev/null || umount -l "$mnt" 2>/dev/null || true
@@ -746,7 +825,14 @@ matrix() {
     # own spec.
     test "${MATRIX_DIRECT:-no}" = yes && direct="--direct=1"
     for rw in $RW_LIST; do
-        for bs in $BS_LIST; do
+        local bs_list="$BS_LIST"
+        if test "${COMPACT:-no}" = yes; then
+            case "$rw" in
+            randread | randwrite) bs_list=4k ;;
+            *) bs_list=1m ;;
+            esac
+        fi
+        for bs in $bs_list; do
             for t in $THREADS_LIST; do
                 case "$rw" in
                 read) name=seq-read ;; randread) name=rand-read ;; write) name=seq-write ;; randwrite) name=rand-write ;;
@@ -857,7 +943,7 @@ tobytes() {
 # footprint once its files are deleted (space.tsv): DittoFS's journal releases deleted bytes by
 # its own schedule, which a df on the shared file system cannot separate.
 bigwrite() {
-    local dir="$DIR/bigwrite" out="$RES/bigwrite" target="${DIR##*/}" point size t name used total failed=0
+    local dir="$DIR/bigwrite" out="$RES/bigwrite" target="${DIR##*/}" point size t name used total failed=0 copies=1
     mkdir -p "$out"
     for point in $BIG_LIST; do
         # The point feeds arithmetic and a file name, so it is checked first: anything but
@@ -895,7 +981,9 @@ bigwrite() {
         # numbers or the step fails.
         [[ $used =~ ^[0-9]+$ ]] || { log "bigwrite: used for $DATA is '$used', not a number"; failed=$((failed + 1)); break; }
         test "$total" -gt 0 || { log "bigwrite: no size for $DATA in df"; failed=$((failed + 1)); break; }
-        if test $((used + t * $(tobytes "$size"))) -gt $((total * 85 / 100)); then
+        copies=1
+        case "$target" in *juicefs* | *rclone* | *s3fs*) copies=2 ;; esac
+        if test $((used + copies * t * $(tobytes "$size"))) -gt $((total * 85 / 100)); then
             printf '%s\tskipped: over 85%% of the disk\n' "$name" >>"$out/skipped.tsv"
             log "bigwrite: $name skipped, not to fill the disk past 85%"
             continue
@@ -909,8 +997,16 @@ bigwrite() {
         # holds of a point it was told to delete; the next restart, or the target's stop, frees
         # the rest.
         rm -f "$dir"/big.*
+        local du_dirs=("${DATA:?}/$target")
+        case "$target" in
+        *juicefs* | *rclone* | *s3fs*)
+            du_dirs=("${DATA:?}/${target%-v41}")
+            test "$target" = "${target%-v41}" || du_dirs+=("${DATA:?}/$target")
+            ;;
+        esac
+        if test "$target" = dittofs-nfs-v41; then du_dirs=("${DATA:?}/dittofs-nfs"); fi
         awk -v OFS='\t' -v n="$name" -v s="$(date +%F\ %T)" \
-            -v du="$(du -sm "${DATA:?}/$target" 2>/dev/null | cut -f1)" \
+            -v du="$(du -smc "${du_dirs[@]}" 2>/dev/null | tail -1 | cut -f1)" \
             'BEGIN { print n, s, du }' >>"$out/space.tsv"
     done
     rmdir "$dir" 2>/dev/null || true
@@ -971,11 +1067,42 @@ esac
 # space-separated, the form the comparison loop matches each comparison's name in.
 : "${COMPARISONS:=nfs smb}"
 read -ra _cmps <<<"$COMPARISONS"
-test "${#_cmps[@]}" -gt 0 || { echo "night.sh: COMPARISONS='$COMPARISONS' names no comparison: nfs, smb or both" >&2; exit 2; }
+test "${#_cmps[@]}" -gt 0 || { echo "night.sh: COMPARISONS='$COMPARISONS' names no comparison" >&2; exit 2; }
+_uniq=()
+for _c in "${_cmps[@]}"; do
+    case " ${_uniq[*]} " in *" $_c "*) ;; *) _uniq+=("$_c") ;; esac
+done
+_cmps=("${_uniq[@]}")
+# ROTATE=1 runs one competitor a night from the named ones, both protocol versions, beside the
+# core comparisons: every system gets a night in turn without exceeding one night's room.
+case "${ROTATE:-0}" in
+0 | 1) ;;
+*) echo "night.sh: ROTATE='$ROTATE' is not 0 or 1" >&2; exit 2 ;;
+esac
+if test "${ROTATE:-0}" = 1; then
+    _base=()
+    _day=$(($(date +%s) / 86400))
+    for _c in "${_cmps[@]}"; do
+        case "$_c" in
+        ganesha | juicefs | rclone | s3fs) _base+=("$_c") ;;
+        esac
+    done
+    if test "${#_base[@]}" -gt 0; then
+        _pick="${_base[$((_day % ${#_base[@]}))]}"
+        _keep=()
+        for _c in "${_cmps[@]}"; do
+            case "$_c" in
+            ganesha | juicefs | rclone | s3fs | ganesha-v41 | juicefs-v41 | rclone-v41 | s3fs-v41) ;;
+            *) _keep+=("$_c") ;;
+            esac
+        done
+        _cmps=("${_keep[@]}" "$_pick" "$_pick-v41")
+    fi
+fi
 for _c in "${_cmps[@]}"; do
     case "$_c" in
-    nfs | smb) ;;
-    *) echo "night.sh: COMPARISONS='$COMPARISONS': '$_c' is no comparison, nfs or smb" >&2; exit 2 ;;
+    smb | nfs | nfs-v41 | ganesha | ganesha-v41 | juicefs | juicefs-v41 | rclone | rclone-v41 | s3fs | s3fs-v41) ;;
+    *) echo "night.sh: COMPARISONS='$COMPARISONS': '$_c' is no comparison" >&2; exit 2 ;;
     esac
 done
 COMPARISONS="${_cmps[*]}"
@@ -1102,11 +1229,15 @@ finish() {
         tail -n +2 "$NIGHT/points.csv" >>"$WORK/trend.csv"
     fi
     # A failed or timed-out step fails the night, and so does a night missing the figure of a
-    # comparison it ran or carrying any failure at all in its summary: the cell and the
+    # core comparison it ran or carrying any failure at all in its summary: the cell and the
     # summary never disagree. The summary's figures are the comparisons the night ran, so a
     # comparison COMPARISONS left out is never a missing figure.
+    # decision: only a core figure (smb, nfs, nfs-v41) is required here. A competitor's failed
+    # step or incomplete area still reaches the summary's failures; only an area its baseline's
+    # disk guard emptied is a note. Require competitor figures here too if one ever enters the
+    # aggregate or the bands.
     if test "$rc" -eq 0 && { awk -F'\t' 'NR > 1 && ($4 == "fail" || $4 == "timeout") { f = 1 } END { exit !f }' "$NIGHT/steps.tsv" ||
-        ! python3 -c 'import json, sys; e = json.load(open(sys.argv[1]))["results"]["extra"]; f = e["figures"]; sys.exit(not f or any(x["score"] is None for x in f.values()) or bool(e.get("failures")))' "$NIGHT/summary.json"; }; then
+        ! python3 -c 'import json, sys; e = json.load(open(sys.argv[1]))["results"]["extra"]; f = e["figures"]; core = [f[c]["score"] for c in ("smb", "nfs", "nfs-v41") if c in f]; sys.exit(not f or any(x is None for x in core) or bool(e.get("failures")))' "$NIGHT/summary.json"; }; then
         rc=1
         # decision: the night exits 3 only when its summary lists at least one failure, every one
         # of them DittoFS's SMB start refused at the mount's ENOTSUP while RFC 22's negotiation
@@ -1167,6 +1298,7 @@ if ! flock -w "${LOCK_WAIT:-1800}" 9; then
     log "not run: $LOCK stayed locked"
     exit 75
 fi
+reclaim_competitors
 step build - - 900 || true
 host_state before
 STATE=yes
@@ -1197,23 +1329,108 @@ if test "$SMOKE" = no; then
     BIGWRITE_BOX=$((_sum / FLOOR_MIBS + 900 + _points * START_BOX))
 fi
 export BIGWRITE_BOX
+BIG_LIST_FULL="${BIG_LIST_FULL:-$BIG_LIST}"
+THREADS_LIST_FULL="${THREADS_LIST_FULL:-$THREADS_LIST}"
+BS_LIST_FULL="${BS_LIST_FULL:-$BS_LIST}"
+RW_LIST_FULL="${RW_LIST_FULL:-$RW_LIST}"
+FILE_SETS_FULL="${FILE_SETS_FULL:-$FILE_SETS}"
 if test -x "$WORK/build/bin/dfs"; then
     for repeat in $(seq "$REPEATS"); do
-        # Within each comparison the targets take turns going first, and the comparisons swap
-        # their own turn from one date to the next.
-        smb=(dittofs samba)
-        nfs=(dittofs-nfs knfsd)
-        test $(((DAY + repeat) % 2)) -eq 1 || { smb=(samba dittofs); nfs=(knfsd dittofs-nfs); }
-        if test $((DAY % 2)) -eq 1; then pairs=(nfs smb); else pairs=(smb nfs); fi
-        for pair in "${pairs[@]}"; do
-            # A comparison COMPARISONS leaves out keeps no place in the order: the one left
-            # runs alone, its targets still taking their turns.
-            case " $COMPARISONS " in *" $pair "*) ;; *) continue ;; esac
-            case "$pair" in
-            smb) order=("${smb[@]}") && steps="matrix mailbox files" ;;
-            nfs) order=("${nfs[@]}") && steps="matrix files bigwrite" ;;
+        # Within each comparison the targets take turns going first; the core comparisons keep
+        # `nfs` first so a deadline cut lands on the compact or competitor work.
+        read -ra pairs <<<"$COMPARISONS"
+        # The core comparisons run first, so their DittoFS result directory is the one every
+        # competitor at that version scores against.
+        _core=() _other=()
+        for _p in "${pairs[@]}"; do
+            case "$_p" in
+            smb | nfs | nfs-v41) _core+=("$_p") ;;
+            *) _other+=("$_p") ;;
             esac
+        done
+        # `nfs` stays first: a deadline cut must land on the compact or competitor work, not
+        # on the banded v3 figure.
+        _core_sorted=()
+        for _p in nfs smb nfs-v41; do
+            case " ${_core[*]} " in *" $_p "*) _core_sorted+=("$_p") ;; esac
+        done
+        pairs=("${_core_sorted[@]}" "${_other[@]}")
+        for pair in "${pairs[@]}"; do
+            # Every comparison runs with its own DittoFS target and its own step set. A
+            # competitor scores the compact set at both versions, so a night of one system
+            # fits beside the full NFS comparison; the core NFS comparison keeps the full one.
+            case "$pair" in
+            smb) order=(dittofs samba); steps="matrix mailbox files"; COMPACT=no ;;
+            nfs) order=(dittofs-nfs knfsd); steps="matrix files bigwrite"; COMPACT=no ;;
+            nfs-v41) order=(dittofs-nfs-v41 knfsd-v41); steps="matrix files bigwrite"; COMPACT=yes ;;
+            ganesha) order=(dittofs-nfs ganesha); steps="matrix files bigwrite"; COMPACT=yes ;;
+            ganesha-v41) order=(dittofs-nfs-v41 ganesha-v41); steps="matrix files bigwrite"; COMPACT=yes ;;
+            juicefs) order=(dittofs-nfs juicefs); steps="matrix files bigwrite"; COMPACT=yes ;;
+            juicefs-v41) order=(dittofs-nfs-v41 juicefs-v41); steps="matrix files bigwrite"; COMPACT=yes ;;
+            rclone) order=(dittofs-nfs rclone); steps="matrix files bigwrite"; COMPACT=yes ;;
+            rclone-v41) order=(dittofs-nfs-v41 rclone-v41); steps="matrix files bigwrite"; COMPACT=yes ;;
+            s3fs) order=(dittofs-nfs s3fs); steps="matrix files bigwrite"; COMPACT=yes ;;
+            s3fs-v41) order=(dittofs-nfs-v41 s3fs-v41); steps="matrix files bigwrite"; COMPACT=yes ;;
+            esac
+            # Within a comparison the two targets take turns going first.
+            test $(((DAY + repeat) % 2)) -eq 1 || order=("${order[1]}" "${order[0]}")
+            # A smoke run keeps the operator's lists: its tiny sizes are what make the
+            # points runnable in minutes, and a compact set cannot name them.
+            test "$SMOKE" = no || COMPACT=no
+            export COMPACT
+            if test "$COMPACT" = yes; then
+                # The compact set is fixed, whatever the operator's full list: the core NFS
+                # run is guaranteed below to hold these points too, so the shared DittoFS
+                # directory always has them.
+                export BIG_LIST="30g:1 30g:4" THREADS_LIST="1 8" BS_LIST="4k 1m" \
+                    RW_LIST="read randread write randwrite" FILE_SETS="4k 64k 1792k"
+            else
+                # The core NFS comparison keeps 1 and 8 threads: a competitor reuses its
+                # result directory, and the compact set needs both.
+                if test "$pair" = nfs && test "$SMOKE" = no; then
+                    for _th in 1 8; do
+                        case " $THREADS_LIST_FULL " in *" $_th "*) ;; *) THREADS_LIST_FULL="$THREADS_LIST_FULL $_th" ;; esac
+                    done
+                    export THREADS_LIST="$THREADS_LIST_FULL"
+                    # A competitor reuses this directory, so the compact points must be here.
+                    if ! [[ " $BIG_LIST_FULL " == *" 30g:1 "* && " $BIG_LIST_FULL " == *" 30g:4 "* ]]; then
+                        case " $BIG_LIST_FULL " in *" 30g:1 "*) ;; *) BIG_LIST_FULL="$BIG_LIST_FULL 30g:1" ;; esac
+                        case " $BIG_LIST_FULL " in *" 30g:4 "*) ;; *) BIG_LIST_FULL="$BIG_LIST_FULL 30g:4" ;; esac
+                    fi
+                    case " $BS_LIST_FULL " in *" 4k "*) ;; *) BS_LIST_FULL="$BS_LIST_FULL 4k" ;; esac
+                    case " $BS_LIST_FULL " in *" 1m "*) ;; *) BS_LIST_FULL="$BS_LIST_FULL 1m" ;; esac
+                    for _rw in read randread write randwrite; do
+                        case " $RW_LIST_FULL " in *" $_rw "*) ;; *) RW_LIST_FULL="$RW_LIST_FULL $_rw" ;; esac
+                    done
+                    for _fs in 4k 64k 1792k; do
+                        case " $FILE_SETS_FULL " in *" $_fs "*) ;; *) FILE_SETS_FULL="$FILE_SETS_FULL $_fs" ;; esac
+                    done
+                else
+                    export THREADS_LIST="$THREADS_LIST_FULL"
+                fi
+                export BIG_LIST="$BIG_LIST_FULL" BS_LIST="$BS_LIST_FULL" RW_LIST="$RW_LIST_FULL" FILE_SETS="$FILE_SETS_FULL"
+            fi
+            if test "$SMOKE" = no; then
+                _sum=0 _points=0
+                for _point in $BIG_LIST; do
+                    [[ $_point =~ ^[1-9][0-9]{0,5}[kmgKMG]:[1-9][0-9]{0,1}$ ]] || continue
+                    _sum=$((_sum + ${_point##*:} * $(tobytes "${_point%%:*}") / 1048576))
+                    _points=$((_points + 1))
+                done
+                BIGWRITE_BOX=$((_sum / FLOOR_MIBS + 900 + _points * START_BOX))
+                export BIGWRITE_BOX
+            fi
             for target in "${order[@]}"; do
+                # One DittoFS run feeds every comparison at its version: the core comparison
+                # measured it first, and a competitor scores that same result directory.
+                case "$target" in
+                dittofs-nfs | dittofs-nfs-v41)
+                    if test -d "$NIGHT/r$repeat/$target"; then
+                        log "$target: reusing this repeat's DittoFS run for $pair"
+                        continue
+                    fi
+                    ;;
+                esac
                 # The trim runs only while it and a step's worth of night fit: a trim this near
                 # the deadline spends its 300 s and the reserve's cleanup window with it.
                 test "$SMOKE" = yes || test $((DEADLINE - RESERVE - $(date +%s))) -lt 360 || timeout 300 fstrim -v "$DATA" || true
@@ -1225,6 +1442,8 @@ if test -x "$WORK/build/bin/dfs"; then
                 export DIR="$MNT/$target" RES="$NIGHT/r$repeat/$target" PASSWORD
                 PASSWORD="$(secret)"
                 rm -rf "${DATA:?}/$target" "$RUN"
+                # The v4.1 personality stores in the same data directory as the v3 one.
+                test "$target" != dittofs-nfs-v41 || rm -rf "${DATA:?}/dittofs-nfs"
                 STARTED="$target"
                 if step start "$target" "$repeat" "$START_BOX" "$target"; then
                     for s in $steps; do

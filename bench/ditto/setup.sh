@@ -87,17 +87,110 @@ EOF
     chmod 644 "$CRON"
 }
 
+# competitors: the software the competitor comparisons need, separately from a nightly-only
+# host's package set. The two release binaries are pinned by the caller: set JUICEFS_URL and
+# JUICEFS_SHA256, SEAWEEDFS_URL and SEAWEEDFS_SHA256, so the host fetches a version whose
+# checksum was recorded, not whatever a tag points at today.
+competitors() {
+    local p missing=() dir=/usr/local/lib/dittofs-perf
+    for p in nfs-ganesha nfs-ganesha-vfs rclone s3fs fuse3; do
+        installed "$p" || missing+=("$p")
+    done
+    if test "${#missing[@]}" -gt 0; then
+        DEBIAN_FRONTEND=noninteractive apt-get update -qq
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${missing[@]}" >/dev/null
+    fi
+    if command -v systemctl >/dev/null; then
+        systemctl disable --now nfs-ganesha 2>/dev/null || true
+        systemctl enable --now rpcbind.service rpcbind.socket 2>/dev/null || true
+    fi
+    mkdir -p "$dir"
+    install_pinned juicefs "${JUICEFS_URL:-}" "${JUICEFS_SHA256:-}" JUICEFS
+    install_pinned weed "${SEAWEEDFS_URL:-}" "${SEAWEEDFS_SHA256:-}" SEAWEEDFS
+}
+
+# install_pinned NAME URL SHA256: NAME installed from URL only when its checksum matches, both
+# given. A missing pair refuses rather than installing an unpinned release.
+install_pinned() {
+    local name=$1 url=$2 sum=$3 prefix=$4 tmp found dir=/usr/local/lib/dittofs-perf
+    if command -v "$name" >/dev/null; then
+        # An existing binary is this setup's only when its recorded checksum matches; one an
+        # operator installed is left alone rather than silently accepted or overwritten.
+        test -f "$dir/$name.sha256" || refuse "$name exists but is not setup.sh's pinned release; remove it or reinstall with ${prefix}_SHA256"
+        test -z "$sum" || test "$(cat "$dir/$name.sha256")" = "$sum" || refuse "$name is pinned to another release; run setup.sh remove first"
+        return 0
+    fi
+    test -n "$url" && test -n "$sum" ||
+        refuse "$name is absent: set ${prefix}_URL and ${prefix}_SHA256 to a pinned release"
+    tmp="$(mktemp)"
+    curl -fsSL "$url" -o "$tmp" || { rm -f "$tmp"; refuse "$name: download failed"; }
+    echo "$sum  $tmp" | sha256sum -c - >/dev/null || { rm -f "$tmp"; refuse "$name: checksum mismatch"; }
+    case "$url" in
+    *.tar.gz | *.tgz)
+        # One directory per pinned release, so an earlier extraction can never be linked by a
+        # later install's find.
+        rm -rf "$dir/$name-$sum"
+        mkdir -p "$dir/$name-$sum"
+        tar -xzf "$tmp" -C "$dir/$name-$sum"
+        found="$(find "$dir/$name-$sum" -type f -name "$name" -perm -u+x | head -1)"
+        test -n "$found" || { rm -f "$tmp"; refuse "$name: no $name binary in the archive"; }
+        ln -sf "$found" "/usr/local/bin/$name"
+        ;;
+    *)
+        command install -m 0755 "$tmp" "/usr/local/bin/$name"
+        ;;
+    esac
+    rm -f "$tmp"
+    echo "$sum" >"$dir/$name.sha256"
+}
+
 remove() {
+    local b f m pid pattern
     if test -d "$LOCK"; then
         exec 9<"$LOCK"
         flock -n 9 || refuse "a run holds $LOCK; remove when it has ended"
     fi
     rm -f "$CRON"
-    umount /srv/perf/mnt/* 2>/dev/null || true
+    # Stop what a killed run left before the unmounts: its daemons hold the data directory
+    # busy, and an unmount there would fail under set -e before they are killed.
+    for f in /var/tmp/dittofs-perf/*.pid; do
+        test -e "$f" || continue
+        pid="$(cat "$f" 2>/dev/null || true)"
+        case "${f##*/}" in
+        ganesha.pid) pattern=ganesha ;;
+        seaweedfs-*) pattern=weed ;;
+        *mountd*) pattern=rpc.mountd ;;
+        fuse-*) pattern="juicefs|rclone|s3fs" ;;
+        *) pattern="" ;;
+        esac
+        if test -z "$pattern" || test -z "$pid" ||
+            test "$(stat -c %Y "$f")" -lt "$(awk '/^btime/ {print $2}' /proc/stat)" ||
+            ! grep -qaE "$pattern" "/proc/$pid/cmdline" 2>/dev/null; then
+            rm -f "$f"
+            continue
+        fi
+        kill -KILL "$pid" 2>/dev/null || true
+        for _ in $(seq 20); do test ! -e "/proc/$pid" && break; sleep 0.2; done
+    done
+    # Stop the kernel's nfsd only when a claim from this boot proves it is the run's.
+    for f in /var/tmp/dittofs-perf/knfsd-owned /var/tmp/dittofs-perf/reexport-owned-*; do
+        test -f "$f" || continue
+        test "$(cat "$f" 2>/dev/null || true)" = "$(cat /proc/sys/kernel/random/boot_id)" || continue
+        rpc.nfsd 0 2>/dev/null || true
+        break
+    done
+    for m in /srv/perf/mnt/fuse-* /srv/perf/mnt/*; do
+        timeout 30 umount -f "$m" 2>/dev/null || umount -l "$m" 2>/dev/null || true
+    done
     # A drive that split-drive took out of the mirror stays split; only its mount goes.
-    ! mountpoint -q /srv/perf/data || umount /srv/perf/data
+    ! mountpoint -q /srv/perf/data ||
+        { timeout 30 umount -f /srv/perf/data 2>/dev/null || umount -l /srv/perf/data 2>/dev/null || true; }
     sed -i '/^LABEL=dittofs-perf /d' /etc/fstab
-    rm -rf /srv/perf /var/tmp/dittofs-perf "$SECRETS"
+    # A release binary is removed only when setup.sh recorded installing it.
+    for b in juicefs weed; do
+        test ! -f "/usr/local/lib/dittofs-perf/$b.sha256" || rm -f "/usr/local/bin/$b"
+    done
+    rm -rf /srv/perf /var/tmp/dittofs-perf "$SECRETS" /usr/local/lib/dittofs-perf
     ! id "$PERF_USER" >/dev/null 2>&1 || userdel "$PERF_USER"
 }
 
@@ -144,8 +237,9 @@ split_drive() {
 test "$(id -u)" -eq 0 || { echo "setup.sh: run it as root" >&2; exit 2; }
 case "${1:-}" in
 "") install ;;
+competitors) competitors ;;
 cron) cron ;;
 remove) remove ;;
 split-drive) split_drive "${2:?setup.sh split-drive DEV --yes}" "${3:-}" ;;
-*) echo "usage: setup.sh [cron | remove | split-drive DEV --yes]" >&2; exit 2 ;;
+*) echo "usage: setup.sh [competitors | cron | remove | split-drive DEV --yes]" >&2; exit 2 ;;
 esac
