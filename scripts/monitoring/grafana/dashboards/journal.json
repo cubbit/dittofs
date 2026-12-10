@@ -1995,7 +1995,7 @@
           "editorMode": "code",
           "expr": "up{job=\"dittofs\"}",
           "instant": true,
-          "legendFormat": "scrape",
+          "legendFormat": "{{instance}}",
           "range": false,
           "refId": "A"
         }

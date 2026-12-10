@@ -57,7 +57,7 @@
           },
           "filters": [],
           "metricsQueryType": "range",
-          "query": "{ span.journal =~ ${journal:doublequote} && span.journal.root = true && span:name =~ \"journal[.]$op$\" } | histogram_over_time(span:duration)",
+          "query": "{ span.journal =~ ${journal:doublequote} && span.journal.root = true && span:name =~ \"journal[.](?:$op)$\" } | histogram_over_time(span:duration)",
           "queryType": "traceql",
           "refId": "A"
         }
@@ -109,7 +109,7 @@
           "filters": [],
           "legendFormat": "{{name}} p{{p}}",
           "metricsQueryType": "range",
-          "query": "{ span.journal =~ ${journal:doublequote} && span.journal.root = true && span:name =~ \"journal[.]$op$\" } | quantile_over_time(span:duration, .5, .95, .99) by (span:name)",
+          "query": "{ span.journal =~ ${journal:doublequote} && span.journal.root = true && span:name =~ \"journal[.](?:$op)$\" } | quantile_over_time(span:duration, .5, .95, .99) by (span:name)",
           "queryType": "traceql",
           "refId": "A"
         }
@@ -180,7 +180,7 @@
           },
           "filters": [],
           "limit": 50,
-          "query": "{ span.journal =~ ${journal:doublequote} && span.journal.root = true && span:name =~ \"journal[.]$op$\" } | select(span:name, span:duration, span.journal)",
+          "query": "{ span.journal =~ ${journal:doublequote} && span.journal.root = true && span:name =~ \"journal[.](?:$op)$\" } | select(span:name, span:duration, span.journal)",
           "queryType": "traceql",
           "refId": "A",
           "tableType": "spans"
