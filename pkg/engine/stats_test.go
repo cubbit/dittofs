@@ -599,3 +599,75 @@ func TestOffloadStatsSurfaceIsFrozen(t *testing.T) {
 		t.Errorf("WaitOffloaded is %s, want %s", got, wait)
 	}
 }
+
+// A removal not done is in Stats, for its share and in the totals, with the
+// age of the oldest by the engine's clock; once it is done every figure
+// reads zero.
+func TestStatsReportsRemovalsPending(t *testing.T) {
+	u := newCutUnit(t)
+	f := u.create(t, "f")
+	u.holed(t, f, 3)
+	u.fault(t, removalSet(2, 0, errInjected)) // every batch fails, so the removal stays
+	start := u.clock.Now()
+	if err := u.e.Truncate(t.Context(), u.share.ID, f, 0); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the removal is pending", func() bool { return u.e.Stats().RemovalsPending == 1 })
+	u.clock.Advance(10 * time.Second)
+	st := u.e.Stats()
+	age := u.clock.Now().Sub(start)
+	if sh := st.Shares[u.share.ID]; sh.RemovalsPending != 1 || sh.OldestRemoval != age {
+		t.Errorf("the share reads %d pending, oldest %v, want 1 and %v", sh.RemovalsPending, sh.OldestRemoval, age)
+	}
+	if st.RemovalsPending != 1 || st.OldestRemoval != age {
+		t.Errorf("Stats reads %d pending, oldest %v, want 1 and %v", st.RemovalsPending, st.OldestRemoval, age)
+	}
+	u.fault(t) // lifted: the next run finishes it
+	u.until(t, "the removal is pruned", func() bool { return u.unpruned(t, f) == 0 })
+	eventually(t, "no removal pending", func() bool { return u.e.Stats().RemovalsPending == 0 })
+	st = u.e.Stats()
+	if sh := st.Shares[u.share.ID]; sh.RemovalsPending != 0 || sh.OldestRemoval != 0 || st.OldestRemoval != 0 {
+		t.Errorf("after the removal: share %d pending, oldest %v, Stats oldest %v, want zeros",
+			sh.RemovalsPending, sh.OldestRemoval, st.OldestRemoval)
+	}
+}
+
+// A removal whose phase 2 is running is still pending: the loop takes it off
+// its list while it runs, and Stats must not read it as done.
+func TestStatsCountsTheRunningRemoval(t *testing.T) {
+	var f entity.FileID
+	entered, open := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	u := newUnit(t, onResume(func(ctx context.Context, next engine.Content, s entity.ShareID, file entity.FileID) (bool, error) {
+		if file == f {
+			once.Do(func() { close(entered) })
+			<-open
+		}
+		return next.Resume(ctx, s, file)
+	}))
+	var closeOpen sync.Once
+	release := func() { closeOpen.Do(func() { close(open) }) }
+	t.Cleanup(release)
+	f = u.create(t, "f")
+	u.write(t, f, 0, fill(16, 'a'))
+	if err := u.e.CommitExistence(t.Context(), u.share.ID, f); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.e.Truncate(t.Context(), u.share.ID, f, 4); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the phase 2 run is held in the store", func() bool {
+		select {
+		case <-entered:
+			return true
+		default:
+			return false
+		}
+	})
+	st := u.e.Stats()
+	if st.RemovalsPending != 1 || st.Shares[u.share.ID].RemovalsPending != 1 {
+		t.Errorf("a running removal reads %d pending, share %d, want 1 and 1",
+			st.RemovalsPending, st.Shares[u.share.ID].RemovalsPending)
+	}
+	release()
+}
