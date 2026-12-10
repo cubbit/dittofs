@@ -12,3 +12,4 @@
 - { suite: unit, test: TestLoopbackUnansweredRecallRevokesTheDelegation, issue: "#7612", expires: 2026-12-31 }
 - { suite: unit, test: TestServer, issue: "#7406", expires: 2026-12-31 }
 - { suite: journal-conformance, test: TestRFC1A_AnotherRetirementsDirectorySyncTakesTheOneShot, issue: "#7593", expires: 2026-12-19 }
+- { suite: journal-conformance, test: TestRFC1B_RepackAtCapacity, issue: "#7852", expires: 2027-03-10 }

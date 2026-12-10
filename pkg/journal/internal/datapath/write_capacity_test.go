@@ -365,6 +365,7 @@ func TestRFC1B_ShareLimit(t *testing.T) {
 		t.Fatal("A's piece is not held")
 	}
 	seg := p.Record.Segment
+	awaitSealsBehind(t, c)
 	if _, err := c.set.Retire(seg); err != nil {
 		t.Fatalf("retiring A's rolled-off segment: %v", err)
 	}
@@ -1646,6 +1647,7 @@ func TestWriteAdmittedBelowHalfHeadroomOffTheLimit(t *testing.T) {
 	if !ok {
 		t.Fatal("the warm write's first piece is not held")
 	}
+	awaitSealsBehind(t, c)
 	if _, err := c.set.Retire(p.Record.Segment); err != nil {
 		t.Fatalf("retiring the warm write's sealed segment: %v", err)
 	}

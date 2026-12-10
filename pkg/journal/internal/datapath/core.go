@@ -1289,7 +1289,21 @@ func (c *Core) Repack(ctx context.Context, budget int64, scope reclaim.Scope) (i
 	if c.closed() {
 		return 0, core.ErrClosed
 	}
+	// A pass at the journal's capacity needs a spare to copy into, and the
+	// spares a roll frees arrive only once the seals it left behind settle.
+	// Wait them out before the pass, so it does not stop short for want of a
+	// spare the seals are about to free.
+	if err := c.streams.WaitSeals(ctx); err != nil {
+		return 0, err
+	}
 	out, err := c.repack.Run(ctx, budget, scope)
+	// The pass's copies may have rolled their streams, leaving the seals of
+	// the segments they left running behind. Wait them out before answering:
+	// a caller at the journal's capacity spends the freed storage on its next
+	// write, and a spare the seal has not freed yet is not spendable.
+	if werr := c.streams.WaitSeals(ctx); err == nil && werr != nil {
+		err = werr
+	}
 	if out.Bytes > 0 {
 		c.repackedBytes.Add(uint64(out.Bytes))
 	}

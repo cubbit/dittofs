@@ -8,6 +8,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
+	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/raw"
 )
 
@@ -353,6 +354,20 @@ func TestAcknowledgeWithholdsEveryPlacementSuccessiveWaitsMovedItFrom(t *testing
 			if err := j.core.WaitSpares(t.Context()); err != nil {
 				t.Errorf("WaitSpares inside the drop's first wait: %v", err)
 				return
+			}
+			// The write rolled the stream past the copy's segment, whose
+			// seal runs behind the roll. Wait it out, so the second unit
+			// finds the segment sealed and can claim it.
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				st, err := j.core.Set().State(x)
+				if err == nil && st == segment.Sealed {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("the copy's segment %d never sealed behind the roll (state %v, %v)", x, st, err)
+				}
+				time.Sleep(time.Millisecond)
 			}
 			go func() {
 				_, err := j.Repack(t.Context(), 1<<30, RepackScope{Segments: []SegmentID{x}})

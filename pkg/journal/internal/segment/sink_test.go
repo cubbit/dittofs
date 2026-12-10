@@ -524,6 +524,7 @@ func TestSinkSealSyncs(t *testing.T) {
 			}
 			sent += p.N
 		}
+		awaitLeftSealed(t, e.s, 1)
 		var first []syncedEvent
 		for _, ev := range rec.syncedOf() {
 			if ev.Seg == 1 {

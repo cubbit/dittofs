@@ -188,6 +188,7 @@ func driveStats(t *testing.T) []statsScenario {
 	{
 		c, _, _, _ := atTheLimit(t)
 		mustAdmit(t, c, capacity.Release)
+		awaitSealsBehind(t, c)
 		out = append(out, statsScenario{"headroom", c.Stats()})
 	}
 	return out
@@ -435,5 +436,24 @@ func TestUnreclaimedFollowsReleasesAndRetires(t *testing.T) {
 	used, over := c.set.TagFigures()
 	if raw := unreclaimedRaw(used[1], over[1], c.shareFigures()[1]); raw != 0 {
 		t.Fatalf("after the unlink: share 1's figure before the clamp = %d, want 0 (bytes %d, overhead %d)", raw, used[1], over[1])
+	}
+}
+
+// awaitSealsBehind waits out the seal a roll may have left running behind each
+// stream of c: SyncAt of a segment the stream left answers once that seal has
+// ended, and issues no sync of its own.
+func awaitSealsBehind(t *testing.T, c *Core) {
+	t.Helper()
+	for _, r := range c.Segments() {
+		if r.Sealed || int(r.Stream) >= c.Streams().Len() {
+			continue
+		}
+		st := c.Streams().Stream(int(r.Stream))
+		if open, ok := st.OpenSegment(); ok && open == r.ID {
+			continue
+		}
+		if err := st.SyncAt(segment.Location{Segment: r.ID}); err != nil && !errors.Is(err, segment.ErrSegmentEnded) {
+			t.Fatalf("waiting out the seal of segment %d: %v", r.ID, err)
+		}
 	}
 }

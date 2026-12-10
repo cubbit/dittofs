@@ -269,6 +269,10 @@ func TestStats_ServesTheEndedUnreclaimedFigure(t *testing.T) {
 	// bytes enter the journal-wide figure, and its records raise the
 	// share's candidate measure a share-scoped pass reads.
 	writeAtReady(t, h, id, 40<<10, bytes.Repeat([]byte{'c'}, 40<<10))
+	// The seal runs behind the roll; the sync waits it out.
+	if _, err := h.Sync(t.Context(), id); err != nil {
+		t.Fatalf("the sync after the roll: %v", err)
+	}
 	st := j.Stats()
 	if st.UnreclaimedEndedBytes < 16<<10 {
 		t.Fatalf("journal-wide UnreclaimedEndedBytes = %d after the roll sealed the superseding segment, want at least the superseded %d bytes", st.UnreclaimedEndedBytes, 16<<10)
