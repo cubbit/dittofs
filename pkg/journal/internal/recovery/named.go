@@ -35,10 +35,7 @@ func (st State) corruptNamed() bool {
 		if knownLoss(h) {
 			continue
 		}
-		if st.judged(c.Segment, h.Offset, h.Offset+h.Size()) {
-			// A per-range reconciled record already covers this record's
-			// bytes: the metadata reconcile that named the range judged
-			// the effect, so the open does not owe it again.
+		if st.accounted(c.Segment, h.Offset, h.Offset+h.Size()) {
 			continue
 		}
 		return false
@@ -46,11 +43,17 @@ func (st State) corruptNamed() bool {
 	return true
 }
 
-// judged reports whether a per-range reconciled record on disk covers the
-// bytes [start, end) of segment id: the metadata reconcile that named the
-// range judged every effect inside it, so a later open owes nothing for
-// those bytes again.
-func (st State) judged(id core.SegmentID, start, end int64) bool {
+// accounted reports whether a per-range reconciled record on disk covers
+// the bytes [start, end) of segment id.
+//
+// decision: a per-range record is not a metadata judgement. The open that
+// wrote it proved every effect in the range carried — a write or fill's
+// loss record, or a healthy twin — and the record is the durable word of
+// that proof. A corrupt record it covers is therefore accounted too, even
+// when the twin that carried it is gone. Overturned by a per-range record
+// written for a range whose effect neither a loss record nor a live twin
+// carried.
+func (st State) accounted(id core.SegmentID, start, end int64) bool {
 	for _, r := range st.Kinds.Ranges {
 		if r.Segment == id && r.Start <= start && r.End >= end {
 			return true
@@ -71,9 +74,8 @@ func (st State) unaccounted() bool {
 	}
 	for _, ref := range st.Unread {
 		if ref.Kind == unread.HeaderOnly && ref.Record == format.KindReconcile && ref.File == (core.FileID{}) && ref.Tag == 0 {
-			// A reconcile or reconciled record names no file or tag, so
-			// no read gate covers it: its effect is undecided until it
-			// reads, and the debt it settles or owes is unknown.
+			// A reconcile record names no file or tag, so no read gate
+			// covers it: the debt it carries is undecided until it reads.
 			return true
 		}
 	}

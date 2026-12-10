@@ -7,6 +7,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
 	"github.com/cubbit/dittofs/pkg/journal/internal/unread"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest/raw"
 )
 
 // TestRangesNamed pins which corrupt drops carry their whole effect in the
@@ -444,5 +445,43 @@ func TestAJudgedRangeCoversItsCorruptRecords(t *testing.T) {
 	}
 	if st.unaccounted() {
 		t.Errorf("unaccounted() = true over a judged corrupt record, want false: the metadata reconcile already judged it")
+	}
+}
+
+// TestAPerRangeRecordDoesNotBoundALaterTruncation is the probe for the
+// missing end's bound: a per-range record covering a record's span must not
+// make a later, shorter truncation of the same segment look bounded. The
+// sealed segment was longer than the cut file, and only a record naming
+// this exact end could judge the truncated-away suffix.
+func TestAPerRangeRecordDoesNotBoundALaterTruncation(t *testing.T) {
+	sealed, _ := buildSealed(1,
+		tailRec(200, 0x4100),
+		tailRec(201, 0x8100),
+		tailRec(202, 0xc100),
+	)
+	bStart := endAfter(tailRec(200, 0x4100))
+	bEnd := endAfter(tailRec(200, 0x4100), tailRec(201, 0x8100))
+	cut := bEnd - (bEnd-bStart)/2 // inside B, whose span a per-range record names
+
+	// The per-range record lives in its own segment, as an earlier open's
+	// naming leaves it.
+	named, _ := buildSealed(3, rec(16, func(rr *raw.Record) {
+		rr.Seq = 50
+		rr.Reconciled = &raw.ReconciledBody{Segment: 1, Start: uint32(bStart), End: uint32(bEnd)}
+	}))
+
+	r := newRig(t)
+	r.writeFormat()
+	r.plantSeg(1, sealed[:cut])
+	r.plantSeg(2, namingSeg(2, 1))
+	r.plantSeg(3, named)
+
+	st := runWithMarks(t, r, nil)
+
+	if len(st.Tails.Unbounded) != 1 || st.Tails.Unbounded[0] != 1 {
+		t.Fatalf("Unbounded = %v, want the truncated predecessor 1: the per-range record does not name this end", st.Tails.Unbounded)
+	}
+	if !st.Unaccounted || !st.UnnamedDebt {
+		t.Fatalf("Unaccounted %v, UnnamedDebt %v, want both true: the truncated-away suffix is unjudged", st.Unaccounted, st.UnnamedDebt)
 	}
 }
