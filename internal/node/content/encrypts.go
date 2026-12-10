@@ -422,6 +422,15 @@ func (e *Encrypts) read(ctx context.Context, ns entity.NamespaceID) (v, gone boo
 // declared, and before that no chain could encrypt. The write carries no
 // audit record, as the node, not a caller, makes it.
 //
+// decision: the backfill does not check that the namespace's store exists: a
+// store holding no rows reads as the empty chain, so its namespaces are given
+// false, which is what that store's chain is. The API cannot reach that
+// state, since a namespace's create refuses a store with no remote.endpoint
+// and a store's delete is refused while a namespace names it, so a start is
+// not failed over it, unlike a namespace the backfill cannot give a value;
+// the node's own fixtures build namespaces on bare stores. Refuse it, failing
+// the start, if a store's rows can ever go while a namespace names it.
+//
 // ponytail: the first pass reads each namespace's row in a read of its own,
 // N reads per start once every namespace holds the key. Read them in one
 // snapshot, or drop the pass with the backfill, if a node's start over many
