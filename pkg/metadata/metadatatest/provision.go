@@ -203,7 +203,7 @@ func testManagedMarkShape(t *testing.T, kvo Opener) {
 
 // A source's declaring name names one record of a kind: a second record
 // marked with it is refused while the first holds it, and taken once the
-// first's deletion unmarks it.
+// first's deletion is marked, before its rows are dropped.
 func testManagedNameIsOneRecord(t *testing.T, kvo Opener) {
 	s, _ := newStore(t, kvo)
 	cp := s.ControlPlane()
@@ -214,8 +214,10 @@ func testManagedNameIsOneRecord(t *testing.T, kvo Opener) {
 	if _, err := cp.PutUser(ctx, second, 0, entity.Alloc{}); !merrs.IsConflictError(err) {
 		t.Errorf("a second user marked %q by %s: %v, want a conflict", m.Name, m.Source, err)
 	}
-	must(t, deleted(s, cp.DeleteUser(ctx, first.Principal, userGeneration(t, s, first.Principal)), first.Principal))
-	must(t, errOf(cp.PutUser(ctx, second, 0, entity.Alloc{})))
+	must(t, cp.DeleteUser(ctx, first.Principal, userGeneration(t, s, first.Principal)))
+	if _, err := cp.PutUser(ctx, second, 0, entity.Alloc{}); err != nil {
+		t.Fatalf("a second user marked %q once the first's deletion is marked: %v, want it written", m.Name, err)
+	}
 	refs := managedBy(t, cp)
 	want := entity.ResourceRef{Kind: entity.ResourceUser, ID: second.Principal.ID[:]}
 	if len(refs) != 1 || timesNamed(refs, want) != 1 {
@@ -316,5 +318,48 @@ func testWriteMoreAllOrNothing(t *testing.T, kvo Opener) {
 	}
 	if sources["first"] != 1 || sources["further"] != further {
 		t.Errorf("audit records after a write with %d further records: by source %v, want first 1, further %d", further, sources, further)
+	}
+}
+
+// A managed grant, quota and setting deleted and written again at the same
+// key without a mark are not named by the index: the deletion took the row
+// with it, so the new record is not read as the old one's.
+func testManagedRecordDeletedThenRewritten(t *testing.T, kvo Opener) {
+	s, _ := newStore(t, kvo)
+	cp := s.ControlPlane()
+	u, sh := user("alice"), share("photos", "/photos")
+	must(t, errOf(cp.PutUser(ctx, u, 0, entity.Alloc{})))
+	must(t, errOf(CreateShare(ctx, cp, sh)))
+	m := func(name string) entity.Managed { return entity.Managed{Source: siteSource, Name: name, Revision: 1} }
+	pair := append(sh.ID[:], u.Principal.ID[:]...)
+
+	grant := entity.ShareGrant{Share: sh.ID, Principal: u.Principal, Access: entity.AccessRead, Managed: m("grant")}
+	v, err := cp.SetGrant(ctx, grant, 0)
+	must(t, err)
+	must(t, cp.DeleteGrant(ctx, sh.ID, u.Principal, v))
+	grant.Managed = entity.Managed{}
+	must(t, errOf(cp.SetGrant(ctx, grant, 0)))
+
+	limited := entity.Quota{Principal: u.Principal, Hard: entity.Limit{Bytes: 10}, Managed: m("quota")}
+	v, err = cp.SetQuota(ctx, sh.ID, limited, 0)
+	must(t, err)
+	must(t, errOf(cp.SetQuota(ctx, sh.ID, entity.Quota{Principal: u.Principal}, v)))
+	limited.Managed = entity.Managed{}
+	must(t, errOf(cp.SetQuota(ctx, sh.ID, limited, 0)))
+
+	set := entity.Setting{Scope: instScope, Key: "k", Value: []byte("v"), Managed: m("setting")}
+	v, err = cp.PutSetting(ctx, set, 0)
+	must(t, err)
+	must(t, cp.DeleteSetting(ctx, instScope, set.Key, v))
+	set.Managed = entity.Managed{}
+	must(t, errOf(cp.PutSetting(ctx, set, 0)))
+
+	refs := managedBy(t, cp)
+	for _, ref := range []entity.ResourceRef{
+		{Kind: entity.ResourceGrant, ID: pair}, {Kind: entity.ResourceQuota, ID: pair}, entity.SettingRef(instScope, set.Key),
+	} {
+		if timesNamed(refs, ref) != 0 {
+			t.Errorf("%s deleted while managed, then written unmanaged: ManagedBy = %v, still names it", ref.Kind, refs)
+		}
 	}
 }

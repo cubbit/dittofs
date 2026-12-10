@@ -194,6 +194,7 @@ func Run(t *testing.T, open Opener) {
 		{"ManagedMarkShape", testManagedMarkShape},
 		{"ManagedNameIsOneRecord", testManagedNameIsOneRecord},
 		{"ManagedByDropsGoneRecords", testManagedByDropsGoneRecords},
+		{"ManagedRecordDeletedThenRewritten", testManagedRecordDeletedThenRewritten},
 		{"ProvisionSource", testProvisionSource},
 		{"WriteRestoresMeta", testWriteRestoresMeta},
 		{"WriteTrackedRead", testWriteTrackedRead},

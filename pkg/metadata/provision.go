@@ -84,10 +84,14 @@ func (c controlTx) PutProvisionSource(p entity.ProvisionSource) error {
 // its rows name, each read tracked.
 //
 // decision: a row whose record is gone is dropped here, not by every path
-// that deletes a record: a share's removal, a principal's deletion and the
-// rest delete grants, quotas and settings in batches that never decode them.
-// A user or group is unmarked at its deletion's mark, so neither is named
-// while its rows are dropped; a share being removed is, until its info goes.
+// that deletes a record: a share's removal and a principal's deletion delete
+// grants, quotas and settings in batches that never decode them. The puts
+// and the direct deletes move the row with the mark, and a user or group is
+// unmarked at its deletion's mark, so neither is named while its rows are
+// dropped; a share being removed is, until its info goes. The ceiling: a key
+// such a batch freed and a later write reused before this ran is named as
+// the source's, so a caller reads each record's own mark. Delete the row in
+// those batches if a caller ever trusts the index without the record.
 func (c controlTx) ManagedBy(source string) ([]entity.ResourceRef, error) {
 	prefix := provisionKey(source)
 	if err := c.tx.GuardRange(prefix); err != nil {
