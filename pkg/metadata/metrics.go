@@ -3,7 +3,6 @@ package metadata
 import (
 	"errors"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
@@ -29,7 +28,7 @@ var (
 	txnRetriesSpec = metrics.Spec{Name: "metadata_txn_retries_total", Labels: []string{"op"},
 		Help: "Update attempts run again after a conflict, by op, as metadata_txn_keys names it."}
 	txnConflictsSpec = metrics.Spec{Name: "metadata_txn_conflicts_total", Labels: []string{"area"},
-		Help: "Update attempts that ended in a conflict, by the key layout group of the transaction's first key: file, share, namespace or server."}
+		Help: "Update attempts that ended in a conflict, by the key layout group of the transaction's first key: file, share, namespace or server, or none when it touched no key."}
 	kvSecondsSpec = metrics.Spec{Name: "metadata_kv_seconds", Labels: []string{"call"}, Buckets: metrics.Request,
 		Help: "Time the store waited on one KV call, by call: a read, or the commit of an update's last attempt."}
 	txnEntriesSpec = metrics.Spec{Name: "metadata_txn_entries", Buckets: metrics.Count,
@@ -115,44 +114,49 @@ const (
 	areaServer    = "server"
 )
 
-// kindSeries is one op's series, made on the op's first transaction.
+// kindSeries is one op's series.
 type kindSeries struct {
 	read, written prometheus.Observer
 	retries       prometheus.Counter
+	conflicts     prometheus.Counter // the area's, kindArea of the op's kind
 }
 
-// storeMetrics is a kv.Observer that records into the store's series.
+// storeMetrics is a kv.Observer that records into the store's series. Every
+// series a transaction records into is resolved at construction, so
+// recording is an observe or an add, with no label lookup.
 type storeMetrics struct {
-	byKind    [1 + kinds]atomic.Pointer[kindSeries]
-	keys      *prometheus.HistogramVec
-	retries   *prometheus.CounterVec
-	conflicts *prometheus.CounterVec
-	calls     [kv.NumCalls]prometheus.Observer
-	entries   prometheus.Observer
-	bytes     prometheus.Observer
-	codec     *prometheus.CounterVec
+	byKind  [1 + kinds]kindSeries // indexed by kv.Done's Kind
+	calls   [kv.NumCalls]prometheus.Observer
+	entries prometheus.Observer
+	bytes   prometheus.Observer
+	codec   []prometheus.Counter // codecKinds' series, in its order
 }
 
 func newStoreMetrics(reg *metrics.Registry, lim kv.TxnLimits, format uint64) *storeMetrics {
 	m := &storeMetrics{
-		keys:      reg.Histogram(txnKeysSpec),
-		retries:   reg.Counter(txnRetriesSpec),
-		conflicts: reg.Counter(txnConflictsSpec),
-		entries:   reg.Histogram(txnEntriesSpec).WithLabelValues(),
-		bytes:     reg.Histogram(txnBytesSpec).WithLabelValues(),
-		codec:     reg.Counter(codecErrorsSpec),
+		entries: reg.Histogram(txnEntriesSpec).WithLabelValues(),
+		bytes:   reg.Histogram(txnBytesSpec).WithLabelValues(),
+	}
+	keys, retries, conflicts := reg.Histogram(txnKeysSpec), reg.Counter(txnRetriesSpec), reg.Counter(txnConflictsSpec)
+	// decision: every op's series is exported from the start, at zero: about
+	// 60 kinds, so near 2,000 series of txn_keys, within RFC 25 §2.5's
+	// budget, in exchange for no label lookup on a transaction.
+	for kind := range m.byKind {
+		op := kindOps[kind]
+		m.byKind[kind] = kindSeries{
+			read:      keys.WithLabelValues(op, "read"),
+			written:   keys.WithLabelValues(op, "written"),
+			retries:   retries.WithLabelValues(op),
+			conflicts: conflicts.WithLabelValues(kindArea(kind)),
+		}
 	}
 	secs := reg.Histogram(kvSecondsSpec)
 	for c := range kv.NumCalls {
 		m.calls[c] = secs.WithLabelValues(c.String())
 	}
-	// A corrupt value is a bug, and the conflict rate a health threshold:
-	// counters an alert reads, so each starts at zero.
+	codecs := reg.Counter(codecErrorsSpec)
 	for _, k := range codecKinds {
-		m.codec.WithLabelValues(k.label)
-	}
-	for _, a := range []string{areaFile, areaShare, areaNamespace, areaServer} {
-		m.conflicts.WithLabelValues(a)
+		m.codec = append(m.codec, codecs.WithLabelValues(k.label))
 	}
 	reg.Gauge(txnEntriesLimitSpec).WithLabelValues().Set(float64(lim.TxnEntries))
 	reg.Gauge(txnBytesLimitSpec).WithLabelValues().Set(float64(lim.TxnBytes))
@@ -162,25 +166,8 @@ func newStoreMetrics(reg *metrics.Registry, lim kv.TxnLimits, format uint64) *st
 
 func (m *storeMetrics) Call(c kv.Call, d time.Duration) { m.calls[c].Observe(d.Seconds()) }
 
-// series is the op's series of kind, made on first use: a series appears
-// once its op has run, and a transaction looks its series up without
-// hashing labels.
-func (m *storeMetrics) series(kind int) *kindSeries {
-	if k := m.byKind[kind].Load(); k != nil {
-		return k
-	}
-	op := kindOps[kind]
-	k := &kindSeries{
-		read:    m.keys.WithLabelValues(op, "read"),
-		written: m.keys.WithLabelValues(op, "written"),
-		retries: m.retries.WithLabelValues(op),
-	}
-	m.byKind[kind].CompareAndSwap(nil, k)
-	return m.byKind[kind].Load()
-}
-
 func (m *storeMetrics) Done(d kv.Done) {
-	k := m.series(d.Kind)
+	k := &m.byKind[d.Kind]
 	c := d.Counts
 	k.read.Observe(float64(c.Gets + c.Versions + c.Befores + c.Scanned))
 	if d.Update {
@@ -193,12 +180,12 @@ func (m *storeMetrics) Done(d kv.Done) {
 		k.retries.Add(float64(d.Attempts - 1))
 	}
 	if d.Conflicts > 0 {
-		m.conflicts.WithLabelValues(kindArea(d.Kind)).Add(float64(d.Conflicts))
+		k.conflicts.Add(float64(d.Conflicts))
 	}
 	if d.Err != nil {
-		for _, k := range codecKinds {
+		for i, k := range codecKinds {
 			if errors.Is(d.Err, k.err) {
-				m.codec.WithLabelValues(k.label).Inc()
+				m.codec[i].Inc()
 				break
 			}
 		}
