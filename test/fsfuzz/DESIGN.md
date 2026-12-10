@@ -38,8 +38,8 @@ after which earlier operation, while which lock is held by whom.
   users, modes and trustees from fixed sets.
 - **Minimised:** a failing round is replayed, then shrunk one step at a time to the smallest
   plan that still diverges the same way, and that plan is what is reported.
-- **Registered with `dt`** as suite `fs-fuzz`; which tiers run it, and how many rounds, is
-  decided later.
+- **Registered with `dt`** as suite `fs-fuzz`: nightly on a random block of rounds, with its
+  SMB reference control; the DittoFS base cell stays off the schedule until the node serves SMB.
 
 ### Protocols and references
 
@@ -1302,9 +1302,13 @@ part way still reports the rounds it finished. One test per corpus plan
 `dt` grades as not run (RFC 29 §4.6), and so does a failed probe (§3.6).
 
 The suite runs nightly on a random block of rounds: the start is drawn from `/dev/urandom` and
-logged with the range, so a failure replays with `fsfuzz run --from <round> --count 1` or from the
-round's minimised plan. The block's size is the measured round cost fitted into the cell's budget.
-The DittoFS base cell stays not run, and off the workflow's schedule, until the node serves SMB.
+logged with the range and commit, so a failure replays with
+`fsfuzz run --gen <report's gen> --from <round> --count 1` or from the round's minimised plan;
+the report records both its generator version and its commit. The block's size is the measured
+round cost fitted into the cell's budget. With `--stop`, the rounds after the first divergence
+are not reported as not run, because the run exits 1 on that divergence rather than finishing
+the block. The DittoFS base cell stays not run, and off the workflow's schedule, until the node
+serves SMB.
 
 ### 12.4 Opening an issue for a divergence
 
@@ -1395,14 +1399,16 @@ Each step ships on its own and is useful alone.
 6. **The rest of §7.** Truncate, fallocate, lseek, copy, clone, rename, link, xattrs, times;
    the `posix` profile with `chmod` and `chown`.
 7. **Minimisation.** Replay, step removal, parameter shrinking, reports.
-8. **Harness.** The `fs-fuzz` suite, `known-smb.yaml`, the corpus, JUnit results. Tiers come after.
+8. **Harness.** The `fs-fuzz` suite, `known-smb.yaml`, the corpus, JUnit results. The SMB
+   control runs nightly on a random block of rounds; the DittoFS base cell waits for the node.
 
 Generator version 1 is released at the end of step 6, once every operation it draws exists;
 until then the generator is unreleased and may change freely.
 
 ## 16. Open questions
 
-1. **The cost of a round** with the larger boundaries of §6.4, measured before deciding the
-   rounds per run (§12.3).
-2. **Which combinations of profile and authentication** a scheduled run covers, once tiers are
-   decided (§12.3); every one of the four is runnable by hand.
+1. ~~**The cost of a round**~~ Settled: a hosted runner measured 1.13 s a round, so the nightly
+   block is 800 rounds within the cell's 30-minute test limit (§12.3).
+2. **Which combinations of profile and authentication** a scheduled run covers. The nightly
+   control runs the defaults, `--auth ntlm --profile sd`; every one of the four is runnable by
+   hand, and a scheduled krb5 or posix combination is still open (§12.3).

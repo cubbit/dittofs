@@ -248,7 +248,9 @@ suites:
       - { sh: 't=FuzzContentRange; p=./pkg/remote/s3/; go test -list "^$t$" $p | grep -qx $t && go test -run=^$ -fuzz="^$t$" -fuzztime=10m $p' }
       - go test -run=^$ -fuzz=^FuzzJournal$ -fuzztime=10m -fuzzminimizetime=0 ./pkg/journal/
       # FuzzEngine's own advice: on tmpfs, where some inputs that take seconds on ext4 don't.
-      - { sh: 't=FuzzEngine; p=./pkg/engine/; go test -list "^$t$" $p | grep -qx $t && TMPDIR=/dev/shm go test -run=^$ -fuzz="^$t$" -fuzztime=10m -fuzzminimizetime=0 $p' }
+      # No /dev/shm on macOS: fall back to the normal temporary directory, and keep the
+      # build directory off tmpfs, which some hosts mount noexec.
+      - { sh: 't=FuzzEngine; p=./pkg/engine/; d=/dev/shm; { [ -d "$d" ] && [ -w "$d" ]; } || d=${TMPDIR:-/tmp}; g=${TMPDIR:-/tmp}; go test -list "^$t$" $p | grep -qx $t && GOTMPDIR="$g" TMPDIR="$d" go test -run=^$ -fuzz="^$t$" -fuzztime=10m -fuzzminimizetime=0 $p' }
       - go test -run=^$ -fuzz=^FuzzAESGCMDecode$ -fuzztime=10m ./pkg/transform/encrypt/aesgcm/
       - go test -run=^$ -fuzz=^FuzzKeyRecordRow$ -fuzztime=10m ./pkg/metadata/
       - go test -run=^$ -fuzz=^FuzzKeysObject$ -fuzztime=10m ./pkg/transform/keys/provider/
@@ -959,8 +961,12 @@ suites:
   # /dev/urandom and logged with the range, so a failure replays from its round;
   # a round is its seed (DESIGN.md §5.1). A hosted runner measured 1.13 s a round,
   # 66 s to bring the fixture up and 40 s to build it, so 800 rounds are about 17
-  # minutes, and with the engine fuzzer's ~12 the pair fits the ~30-minute budget
-  # with the cell's timeout as headroom.
+  # minutes; it runs in its own job beside fuzz's ~12, so the pair is about 29
+  # runner-minutes. Re-size n when dt history's p90 for this cell nears the 30m
+  # test limit, or the measured per-round cost changes.
+  # decision: a random round's failure is triaged by hand from its report. The
+  # tracker keys by test name, and round-N is not drawn again, so a deterministic
+  # divergence shows on one night and opens no per-test issue (DESIGN.md §12.4).
   # decision: the base has no fixture, since an option cannot drop one it inherits.
   # decision: the base stays unminimised while known-smb.yaml is untriaged.
   fs-fuzz:
@@ -969,16 +975,18 @@ suites:
     cmd:
       - install -m 0755 {bin}/fsfuzz /var/tmp/fsfuzz-bin
       - /var/tmp/fsfuzz-bin fixture up --proto smb --dut dfs
-      - { sh: 'n=800; from=$(( $(od -An -N4 -tu4 /dev/urandom) % 1000000000 + 1 )) || exit 1; mkdir -p {out}/fs-fuzz || exit 1; echo "fs-fuzz: rounds $from..$((from + n - 1)); replay one: fsfuzz run --proto smb --dut dfs --from N --count 1, or fsfuzz plan --proto smb --round N" | tee {out}/fs-fuzz/rounds.txt; exec /var/tmp/fsfuzz-bin run --proto smb --dut dfs --from "$from" --count "$n" --minimise=false --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml' }
+      - { sh: 'n=800; from=$(( $(od -An -N4 -tu4 /dev/urandom) % 1000000000 + 1 )) || exit 1; c=$(git rev-parse --short HEAD) || exit 1; mkdir -p {out}/fs-fuzz || exit 1; echo "fs-fuzz: rounds $from..$((from + n - 1)) at $c; replay a failure from its report (gen and commit inside): fsfuzz run --proto smb --dut dfs --gen G --from N --count 1, or run its plan file" | tee {out}/fs-fuzz/rounds.txt; exec /var/tmp/fsfuzz-bin run --proto smb --dut dfs --from "$from" --count "$n" --minimise=false --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml' }
       - /var/tmp/fsfuzz-bin fixture down
     needs: [linux, root, docker, smb-client]
-    timeout: { test: 25m, cell: 30m }
+    # The normal block is ~17m; the extra headroom covers one stable failure's
+    # minimisation, which has no budget of its own.
+    timeout: { test: 30m, cell: 35m }
     options:
       samba:
         cmd:
           - install -m 0755 {bin}/fsfuzz /var/tmp/fsfuzz-bin
           - /var/tmp/fsfuzz-bin fixture up --proto smb --dut ref
-          - { sh: 'n=800; from=$(( $(od -An -N4 -tu4 /dev/urandom) % 1000000000 + 1 )) || exit 1; mkdir -p {out}/fs-fuzz || exit 1; echo "fs-fuzz: rounds $from..$((from + n - 1)); replay one: fsfuzz run --proto smb --dut ref --from N --count 1, or fsfuzz plan --proto smb --round N" | tee {out}/fs-fuzz/rounds.txt; exec /var/tmp/fsfuzz-bin run --proto smb --dut ref --from "$from" --count "$n" --stop --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml' }
+          - { sh: 'n=800; from=$(( $(od -An -N4 -tu4 /dev/urandom) % 1000000000 + 1 )) || exit 1; c=$(git rev-parse --short HEAD) || exit 1; mkdir -p {out}/fs-fuzz || exit 1; echo "fs-fuzz: rounds $from..$((from + n - 1)) at $c; replay a failure from its report (gen and commit inside): fsfuzz run --proto smb --dut ref --gen G --from N --count 1, or its minimized.plan" | tee {out}/fs-fuzz/rounds.txt; exec /var/tmp/fsfuzz-bin run --proto smb --dut ref --from "$from" --count "$n" --stop --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml' }
           - /var/tmp/fsfuzz-bin fixture down
 
   # Each platform's own client mounts the fixture's share over SMB, and the workloads run over the
