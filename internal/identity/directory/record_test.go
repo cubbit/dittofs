@@ -108,6 +108,8 @@ func TestRecordRefusalKeepsTheAddressPasswordOut(t *testing.T) {
 		"ldaps://binduser:" + password + "@dc1.corp.example/x?y#z",
 		"ldaps://binduser:" + password + "@dc1 corp.example",
 		"ldaps://binduser:" + password + "@[::1",
+		"binduser:" + password + "@dc1.corp.example",
+		"ldaps:/binduser:" + password + "@dc1.corp.example",
 	} {
 		r := directory.Record{Schema: directory.SchemaAD, Address: address, Realm: "CORP.EXAMPLE", NetBIOSDomain: "CORP"}
 		err := r.Validate()

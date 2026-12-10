@@ -181,11 +181,14 @@ func checkPEM(s string) error {
 
 // withoutUserinfo is address with any userinfo in its authority replaced by
 // "redacted", so a refusal quoting it never carries a password, whether or
-// not the address parses as a URL.
+// not the address parses as a URL or names a scheme.
 func withoutUserinfo(address string) string {
 	scheme, rest, ok := strings.Cut(address, "://")
+	prefix := scheme + "://"
 	if !ok {
-		return address
+		// No scheme, or a mistyped one: the authority, if any, runs from
+		// the start, so userinfo there is redacted all the same.
+		prefix, rest = "", address
 	}
 	authority, tail := rest, ""
 	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
@@ -195,5 +198,5 @@ func withoutUserinfo(address string) string {
 	if at < 0 {
 		return address
 	}
-	return scheme + "://redacted@" + authority[at+1:] + tail
+	return prefix + "redacted@" + authority[at+1:] + tail
 }
