@@ -524,6 +524,12 @@ func (p *Provider) masterKeysStatus() (unavailable [][]byte, named map[string][]
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	un := make(map[string]struct{})
+	// decision: a failed primary-version read lists the primary, so each
+	// namespace its records name carries material_unavailable, though every
+	// record still unwraps. Unanswered state reads keep the last state, so
+	// this read is the main sign that the key service is down, and the
+	// namespaces it would stop serving are the ones to raise. Keep the key on
+	// the store alone if a separate signal of the key service's reach is built.
 	if c.primaryFailed {
 		if c.primary != nil {
 			un[string(c.primary)] = struct{}{}
