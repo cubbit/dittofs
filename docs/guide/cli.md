@@ -480,6 +480,7 @@ Global flags:
     - [`dfsctl group remove-member`](#dfsctl-group-remove-member) — Remove a user from a group
     - [`dfsctl group update`](#dfsctl-group-update) — Change a group
   - [`dfsctl installation`](#dfsctl-installation) — Act on the installation as a whole
+    - [`dfsctl installation import-keytab`](#dfsctl-installation-import-keytab) — Import the keytab Kerberos tickets are accepted with
     - [`dfsctl installation rotate-signing-key`](#dfsctl-installation-rotate-signing-key) — Rotate the key access tokens are signed with
   - [`dfsctl login`](#dfsctl-login) — Authenticate with DittoFS server
   - [`dfsctl logout`](#dfsctl-logout) — Clear stored credentials
@@ -1438,6 +1439,45 @@ Act on the installation as a whole
 
 ```
 dfsctl installation [flags]
+```
+
+Global flags:
+
+```
+      --no-color[=true|false]   Disable colored output
+  -o, --output string           Output format (table|json|yaml) (default "table")
+  -v, --verbose[=true|false]    Enable verbose output
+```
+
+### `dfsctl installation import-keytab`
+
+Import the keytab Kerberos tickets are accepted with
+
+Import the keytab --keytab-file names as the installation's keytab, which identity
+accepts Kerberos tickets with. The server seals it and refuses a file that is
+not a keytab of AES keys alone, or one holding a key for a name of the joined
+computer account. The command prints the stored keytab's reference and
+version, never its keys.
+
+A keytab already imported is not replaced: the import is refused. dfsctl has
+no command that deletes the stored keytab, so delete it through the management
+API (DELETE /api/v1/installation/keytab), then import the new one.
+
+```
+dfsctl installation import-keytab [flags]
+```
+
+**Examples:**
+
+```bash
+# Import a keytab exported by ktpass or kadmin
+dfsctl installation import-keytab --keytab-file /etc/dittofs/dittofs.keytab
+```
+
+Flags:
+
+```
+      --keytab-file string   The keytab file, of AES keys alone
 ```
 
 Global flags:
@@ -3056,6 +3096,10 @@ Create a user
 
 Create a user. It has no password until 'dfsctl user set-password' gives it one.
 
+A --kerberos naming a name a machine account holds moves the name to the user
+and deletes the machine: the command prints that operation's ID, or, with
+--wait, follows it to its end.
+
 ```
 dfsctl user create <name> [flags]
 ```
@@ -3065,8 +3109,10 @@ Flags:
 ```
       --disabled[=true|false]   Refuse the user on every protocol and on the API
       --email string            E-mail address; empty clears it
+      --kerberos string         Kerberos name, such as alice@AD.EXAMPLE; empty clears it
       --role string             Role in the management API (viewer|operator|admin); empty for none
       --uid uint32              Unix user ID, which a create leaving it out allocates
+      --wait[=true|false]       Follow the operation the command starts to its end
 ```
 
 Global flags:
@@ -3174,8 +3220,12 @@ Global flags:
 Change a user
 
 Change the fields of a user that the flags name, leaving the others as they
-are. An empty --email clears the address, and an empty --role takes the role
-away.
+are. An empty --email clears the address, an empty --role takes the role
+away, and an empty --kerberos unlinks the Kerberos name.
+
+A --kerberos naming a name a machine account holds moves the name to the user
+and deletes the machine: the command prints that operation's ID, or, with
+--wait, follows it to its end.
 
 ```
 dfsctl user update <name> [flags]
@@ -3187,8 +3237,10 @@ Flags:
       --disabled[=true|false]   Refuse the user on every protocol and on the API
       --email string            E-mail address; empty clears it
       --id string               The user's ID, in place of its name
+      --kerberos string         Kerberos name, such as alice@AD.EXAMPLE; empty clears it
       --role string             Role in the management API (viewer|operator|admin); empty for none
       --uid uint32              Unix user ID, which a create leaving it out allocates
+      --wait[=true|false]       Follow the operation the command starts to its end
 ```
 
 Global flags:
