@@ -180,8 +180,8 @@ suites:
       # The transforms' allocation checks, which skip under -race, run by name.
       transform-allocs:
         cmd: go test -timeout=5m -run=^TestAllocs ./pkg/transform/...
-      # The remote tier's allocation checks, the recorders' and the block codec's, which skip
-      # under -race.
+      # The remote tier's and the transforms' allocation checks, their recorders' and the block
+      # codec's, which skip under -race.
       remote-allocs:
         cmd: go test -timeout=5m -run=^TestAllocs ./internal/node/content/ ./pkg/remote/codec/
       # The filesystem service's payload allocation gate, which skips under -race and -short:

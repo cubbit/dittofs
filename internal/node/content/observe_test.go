@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/cubbit/dittofs/internal/keyfile"
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/health"
@@ -201,7 +203,7 @@ func TestRecorderScrape(t *testing.T) {
 		if types[name] != s.Type {
 			t.Errorf("%s has type %q, want %q", name, types[name], s.Type)
 		}
-		if w := slices.Sorted(slices.Values(s.Labels)); !slices.Equal(labels[name], w) && len(w) > 0 {
+		if w := slices.Sorted(slices.Values(s.Labels)); !slices.Equal(labels[name], w) {
 			t.Errorf("%s has labels %v, want %v", name, labels[name], w)
 		}
 	}
@@ -271,14 +273,54 @@ func TestAllocsRecorder(t *testing.T) {
 	if prof.RaceEnabled {
 		t.Skip("the race detector changes allocation counts")
 	}
-	r := NewRecorder(metrics.New("test", "test")).For("aes-gcm")
+	rec := NewRecorder(metrics.New("test", "test"))
+	r, lz := rec.For("aes-gcm"), rec.For("lz4")
 	for name, f := range map[string]func(){
-		"Encoded":      func() { r.Encoded(true, 4096, 4127, time.Millisecond) },
-		"Decoded":      func() { r.Decoded(4127, 4096, time.Millisecond) },
-		"DecodeFailed": func() { r.DecodeFailed(chain.ReasonMaterialUnknown) },
+		"Encoded":          func() { r.Encoded(true, 4096, 4127, time.Millisecond) },
+		"Encoded declined": func() { r.Encoded(false, 4096, 4096, time.Millisecond) },
+		"Encoded of lz4":   func() { lz.Encoded(true, 4096, 2048, time.Millisecond) },
+		"Decoded":          func() { r.Decoded(4127, 4096, time.Millisecond) },
+		"DecodeFailed":     func() { r.DecodeFailed(chain.ReasonMaterialUnknown) },
 	} {
 		if n := testing.AllocsPerRun(100, f); n != 0 {
 			t.Errorf("%s allocates %v per call, want 0", name, n)
+		}
+	}
+}
+
+// Each of a transform's series is resolved once, on its first use, however
+// many calls record on it after (RFC 25 §2.9). A recorder that looks its
+// series up again at every call fails here.
+func TestRecorderResolvesOnce(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	r := NewRecorder(metrics.New("test", "test")).For("aes-gcm").(*transformRecorder)
+	calls := make(map[string]int)
+	count := func(name string, res *resolved[prometheus.Counter]) {
+		inner := res.resolve
+		res.resolve = func() prometheus.Counter { calls[name]++; return inner() }
+	}
+	for a := range applied {
+		count("chunks "+applied[a], r.chunks[a])
+	}
+	for d := range directions {
+		for sd := range sides {
+			count("bytes "+directions[d]+" "+sides[sd], r.bytes[d][sd])
+		}
+		inner := r.seconds[d].resolve
+		r.seconds[d].resolve = func() prometheus.Observer { calls["seconds "+directions[d]]++; return inner() }
+	}
+	count("encrypted", r.encrypted)
+	for range 3 {
+		r.Encoded(true, 4096, 4127, time.Millisecond)
+		r.Encoded(false, 4096, 4096, time.Millisecond)
+		r.Decoded(4127, 4096, time.Millisecond)
+	}
+	if len(calls) != len(directions)*len(sides)+len(directions)+len(applied)+1 {
+		t.Errorf("resolved series = %v, want every series of aes-gcm resolved", calls)
+	}
+	for name, n := range calls {
+		if n != 1 {
+			t.Errorf("series %s resolved %d times over three calls, want once", name, n)
 		}
 	}
 }
@@ -292,6 +334,7 @@ type materialFixture struct {
 	ns         entity.NamespaceID
 	rows       map[string]provider.Row // src's rows by kind
 	passphrase string
+	raw        []byte                                     // the key file
 	over       func(*keystest.Records) *provider.Provider // a new provider over the key file and records
 }
 
@@ -321,7 +364,7 @@ func newMaterialFixture(t *testing.T, written time.Time) materialFixture {
 		return p
 	}
 
-	f := materialFixture{src: keystest.NewRecords(), live: keystest.NewRecords(), ns: entity.NewNamespaceID(), passphrase: pass}
+	f := materialFixture{src: keystest.NewRecords(), live: keystest.NewRecords(), ns: entity.NewNamespaceID(), passphrase: pass, raw: raw}
 	maker := over(f.src)
 	pass1, err := maker.VerifyEscrow(t.Context(), raw)
 	if err != nil {
@@ -450,9 +493,10 @@ func TestMaterialsFromTheProvider(t *testing.T) {
 }
 
 // plantedKeyCheck searches every series name, label and value of the
-// registry and every condition for the namespace's key material, raw, in
-// hex and in base64, and for the passphrase.
-func plantedKeyCheck(t *testing.T, f materialFixture, m *metrics.Metrics, conds []health.Condition) {
+// registry and every condition for the namespace's key material and the
+// master key of the key file and of each of others, raw, in hex and in
+// base64, and for the passphrase.
+func plantedKeyCheck(t *testing.T, f materialFixture, m *metrics.Metrics, conds []health.Condition, others ...materialFixture) {
 	t.Helper()
 	var hay strings.Builder
 	got, _, _ := samplesOf(t, m, "")
@@ -463,6 +507,13 @@ func plantedKeyCheck(t *testing.T, f materialFixture, m *metrics.Metrics, conds 
 		fmt.Fprintf(&hay, "%s %v %v %s\n", c.Name, c.Subject, c.Cause, c.Detail)
 	}
 	needles := []string{f.passphrase}
+	for _, x := range append([]materialFixture{f}, others...) {
+		_, key, err := keyfile.Open(x.raw, x.passphrase)
+		if err != nil {
+			t.Fatalf("open the key file: %v", err)
+		}
+		needles = append(needles, string(key), hex.EncodeToString(key), base64.StdEncoding.EncodeToString(key))
+	}
 	for _, kind := range []string{keys.KindChunkIDKey, keys.KindDataKey, keys.KindChunkingKey} {
 		key, err := f.p.Get(t.Context(), f.id(kind))
 		if err != nil {
@@ -517,6 +568,140 @@ func TestMasterKeyConditions(t *testing.T) {
 	}
 }
 
+// A namespace whose records another key file's master key wraps, read by a
+// real provider that does not own that key: the gauge counts the master key
+// and the data key it refuses, once each, and material_unavailable names the
+// master key on the store and on that namespace alone, never on the
+// namespace under the provider's own key. A gauge missing the master key, or
+// a condition naming the wrong key or subject, fails here; so does a series
+// or condition holding either key file's master key or any namespace key.
+func TestMaterialsMasterKeyFromTheProvider(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	written := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	f, g := newMaterialFixture(t, written), newMaterialFixture(t, written)
+	f.put(t, f.rows[keys.KindDataKey], f.rows[keys.KindChunkingKey], f.rows[keys.KindChunkIDKey])
+	if err := f.live.Update(t.Context(), g.ns, func(seq uint64, _ []provider.Row) (uint64, []provider.Row, error) {
+		return seq, slices.Collect(maps.Values(g.rows)), nil
+	}); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if err := f.p.Open(t.Context(), f.ns); err != nil {
+		t.Fatalf("Open of the namespace under the provider's key: %v", err)
+	}
+	if err := f.p.Open(t.Context(), g.ns); !errors.Is(err, keys.ErrMaterialUnavailable) {
+		t.Fatalf("control: Open of the namespace under another key file = %v, want ErrMaterialUnavailable", err)
+	}
+	mk, err := keyfile.MasterKeyID(g.raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m := metrics.New("test", "test")
+	s, err := NewMaterials(m, func() time.Time { return written })
+	if err != nil {
+		t.Fatalf("NewMaterials: %v", err)
+	}
+	defer s.Add("store-1", f.p)()
+
+	st := f.p.Status()
+	if len(st.MasterKeysUnavailable) != 1 {
+		t.Fatalf("control: Status().MasterKeysUnavailable = %x, want g's master key alone", st.MasterKeysUnavailable)
+	}
+	got, _, _ := samplesOf(t, m, observed...)
+	if w := float64(1 + len(st.Unavailable)); got["dittofs_encryption_keys_unavailable{}"] != w || w != 2 {
+		t.Errorf("encryption_keys_unavailable = %v with Status.Unavailable %v, want %v: the master key and the data key it refuses", got["dittofs_encryption_keys_unavailable{}"], st.Unavailable, w)
+	}
+	detail := "master key " + strings.ReplaceAll(mk, "-", "")
+	if !sameMasterKey(st.MasterKeysUnavailable[0], mk) {
+		t.Fatalf("control: Status names master key %x, want g's %s", st.MasterKeysUnavailable[0], mk)
+	}
+	conds := s.Conditions(nil)
+	var master []health.Condition
+	for _, c := range conds {
+		if c.Detail == detail {
+			master = append(master, c)
+		}
+	}
+	want := []health.Condition{
+		{Name: "material_unavailable", Subject: health.Subject{Scope: health.ScopeStore, ID: "store-1"}, Cause: keys.ErrMaterialUnavailable, Detail: detail},
+		{Name: "material_unavailable", Subject: health.Subject{Scope: health.ScopeNamespace, ID: g.ns.String()}, Cause: keys.ErrMaterialUnavailable, Detail: detail},
+	}
+	if !slices.Equal(master, want) {
+		t.Errorf("master-key conditions = %+v, want %+v", master, want)
+	}
+	for _, c := range conds {
+		if c.Subject.ID == f.ns.String() {
+			t.Errorf("condition %+v on the namespace under the provider's own key, want none", c)
+		}
+	}
+
+	// A second provider over the same records, as a replaced one still
+	// published, counts each key both report once: the master key, and the
+	// keys of g's namespace either was refused.
+	second := f.over(f.live)
+	if err := second.Open(t.Context(), g.ns); !errors.Is(err, keys.ErrMaterialUnavailable) {
+		t.Fatalf("control: the second provider's Open = %v, want ErrMaterialUnavailable", err)
+	}
+	defer s.Add("store-1", second)()
+	refused := make(map[string]bool)
+	for _, id := range append(st.Unavailable, second.Status().Unavailable...) {
+		refused[id.Kind] = true
+	}
+	if got, _, _ := samplesOf(t, m, observed...); got["dittofs_encryption_keys_unavailable{}"] != float64(1+len(refused)) {
+		t.Errorf("encryption_keys_unavailable with a second provider reporting the same master key = %v, want %d: the master key and the keys %v", got["dittofs_encryption_keys_unavailable{}"], 1+len(refused), refused)
+	}
+	plantedKeyCheck(t, f, m, conds, g)
+}
+
+// encryption_keys_unavailable counts each namespace key and master key once,
+// however many providers report it, as a replaced provider still published
+// reports the same, and never counts a namespace whose records could not be
+// loaded, whose keys are not known. A count summed per provider, or one that
+// takes the entry with no kind for a key, fails here.
+func TestKeysUnavailable(t *testing.T) {
+	ns := entity.NewNamespaceID()
+	data := keys.MaterialID{Namespace: ns, Kind: keys.KindDataKey, ID: "d1"}
+	noRecords := keys.MaterialID{Namespace: entity.NewNamespaceID()}
+	mk := []byte{0xab, 0xcd}
+	st := provider.Status{Unavailable: []keys.MaterialID{data, noRecords}, MasterKeysUnavailable: [][]byte{mk}}
+	for _, tc := range []struct {
+		name string
+		sts  []storeStatus
+		want int
+	}{
+		{"one provider", []storeStatus{{"store-1", st}}, 2},
+		{"a replaced provider still published", []storeStatus{{"store-1", st}, {"store-1", st}}, 2},
+		{"another master key", []storeStatus{{"store-1", st}, {"store-2", provider.Status{MasterKeysUnavailable: [][]byte{{0x12}}}}}, 3},
+		{"none", []storeStatus{{"store-1", provider.Status{}}}, 0},
+	} {
+		if got := keysUnavailable(tc.sts); got != tc.want {
+			t.Errorf("%s: keysUnavailable = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
+// A provider published under one store and added under another is refused:
+// it serves one store, and its conditions would name the first one only.
+func TestMaterialsAddUnderASecondStorePanics(t *testing.T) {
+	s, err := NewMaterials(metrics.New("test", "test"), nil)
+	if err != nil {
+		t.Fatalf("NewMaterials: %v", err)
+	}
+	f := newMaterialFixture(t, time.Now())
+	defer s.Add("store-1", f.p)()
+	defer func() {
+		if recover() == nil {
+			t.Error("Add of a provider published under store-1 under store-2 returned, want a panic")
+		}
+	}()
+	s.Add("store-2", f.p)
+}
+
+// sameMasterKey reports whether id is the key file ID uuid, a UUID's text.
+func sameMasterKey(id []byte, uuid string) bool {
+	return fmt.Sprintf("%x", id) == strings.ReplaceAll(uuid, "-", "")
+}
+
 // Two published providers reporting one namespace, one replaced by the
 // other with the new added before the old is removed, export its key age
 // once, so the scrape gathers; adding a provider twice publishes it once. A
@@ -545,6 +730,18 @@ func TestMaterialsOneNamespaceTwoProviders(t *testing.T) {
 	}
 	if got, _, _ := samplesOf(t, m, observed...); len(got) != 2 {
 		t.Errorf("scrape = %v, want the gauge and one key age", got)
+	}
+
+	// A key age read on a clock behind the record's writer is 0, not
+	// negative.
+	behind := metrics.New("test", "test")
+	sb, err := NewMaterials(behind, func() time.Time { return written.Add(-time.Minute) })
+	if err != nil {
+		t.Fatalf("NewMaterials: %v", err)
+	}
+	defer sb.Add("store-1", f.p)()
+	if got, _, _ := samplesOf(t, behind, observed...); got[fmt.Sprintf("dittofs_encryption_current_key_age_seconds{namespace=%s}", f.ns)] != 0 || len(got) != 2 {
+		t.Errorf("scrape with the clock a minute behind the record = %v, want the gauge and a key age of 0", got)
 	}
 
 	// A repeated Add publishes nothing more, so its remove takes nothing:

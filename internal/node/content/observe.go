@@ -78,8 +78,12 @@ func NewRecorder(m *metrics.Registry) *Recorder {
 // error, so an alert on one reads a counter that exists from the store's open
 // (RFC 25 §2.3); the rest appear on first use, each resolved once. A
 // transform of the encrypt stage also counts its applied encodes in
-// encryption_chunks_total; a custom one whose default build fails reports no
-// stage, so its encodes are not counted there (chain.StageOf).
+// encryption_chunks_total.
+//
+// decision: a custom transform whose default build fails reports no stage
+// (chain.StageOf), so its encodes are not counted in encryption_chunks_total
+// even if it encrypts: the stage is known only from a build. Count it once
+// chain records a transform's stage at registration.
 func (r *Recorder) For(name string) chain.TransformRecorder {
 	t := &transformRecorder{}
 	for i := range chain.NumReasons {
@@ -177,13 +181,19 @@ var (
 	_ health.Source        = (*Materials)(nil)
 )
 
-// NewMaterials registers the collector on m, its key ages measured on now.
+// NewMaterials registers the collector on m, its key ages measured on now,
+// time.Now when now is nil. One registry takes one: a second call on it
+// fails as already registered.
 //
 // decision: registered on the underlying registry, past metrics.Spec's
-// checks, because a collector reading Status at scrape is no vector those
-// checks take; its names and labels come from chain.Series all the same.
-// Route it through the registry once RFC 25's registry takes collectors.
+// checks, so the registry's specs never list its two names, because a
+// collector reading Status at scrape is no vector those checks take; its
+// names and labels come from chain.Series all the same. Route it through the
+// registry once RFC 25's registry takes collectors.
 func NewMaterials(m *metrics.Registry, now func() time.Time) (*Materials, error) {
+	if now == nil {
+		now = time.Now
+	}
 	desc := func(name string) *prometheus.Desc {
 		s := spec(name)
 		return prometheus.NewDesc(metrics.Namespace+"_"+s.Name, s.Help, s.Labels, nil)
@@ -196,15 +206,19 @@ func NewMaterials(m *metrics.Registry, now func() time.Time) (*Materials, error)
 }
 
 // Add publishes p's Status, store being the ID of the remote store p serves,
-// until remove is called; adding a provider already published does nothing,
-// and its remove removes nothing. A namespace belongs to one store, so to
-// one published provider: a second one reporting it, a provider replaced
-// with the new one added before the old one is removed, has its key age
-// dropped from that scrape.
+// until remove is called; adding a provider already published under store
+// does nothing, and its remove removes nothing. A provider serves one store,
+// so adding one published under another store panics. A namespace belongs to
+// one store, so to one published provider: a second one reporting it, a
+// provider replaced with the new one added before the old one is removed,
+// has its key age and keys counted once in a scrape.
 func (s *Materials) Add(store string, p *provider.Provider) (remove func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if slices.ContainsFunc(s.providers, func(x published) bool { return x.p == p }) {
+	if i := slices.IndexFunc(s.providers, func(x published) bool { return x.p == p }); i >= 0 {
+		if s.providers[i].store != store {
+			panic(fmt.Sprintf("content: a provider published under store %q added under %q", s.providers[i].store, store))
+		}
 		return func() {}
 	}
 	s.providers = append(s.providers, published{store, p})
@@ -238,30 +252,53 @@ func (s *Materials) statuses() []storeStatus {
 
 func (s *Materials) Describe(ch chan<- *prometheus.Desc) { ch <- s.unavailable; ch <- s.age }
 
-// Collect exports encryption_keys_unavailable as the count of namespace keys
-// and master keys every provider cannot serve, and
+// Collect exports encryption_keys_unavailable and
 // encryption_current_key_age_seconds per namespace holding one current data
 // key, a namespace once however many providers report it, since the registry
-// fails a whole scrape on a repeated series.
+// fails a whole scrape on a repeated series. The namespace label is the
+// namespace's ID (RFC 25 §2.4). An age is never below 0, as it would be
+// for a record another node wrote with its clock ahead.
 //
-// decision: the namespace label is the namespace's ID, not its name as RFC
-// 25 §2.4 asks of an entity label: an ID is stable across a rename, so a
-// renamed namespace keeps one series, and remote_capability labels the
-// namespace the same way. The provider knows namespaces only by ID.
+// decision: encryption_keys_unavailable counts the namespace keys and the
+// master keys the providers cannot serve, each once however many providers
+// report it. A master key is counted because it is a key the provider cannot
+// use, and a key-service outage shows in no namespace key until a load needs
+// one. A namespace whose key records could not be loaded is not counted: its
+// keys are not known, and its condition says so.
 func (s *Materials) Collect(ch chan<- prometheus.Metric) {
-	now, n := s.now(), 0
+	now, sts := s.now(), s.statuses()
 	seen := make(map[entity.NamespaceID]bool)
-	for _, x := range s.statuses() {
-		n += len(x.st.Unavailable) + len(x.st.MasterKeysUnavailable)
+	for _, x := range sts {
+		// ponytail: one series per namespace, uncapped, where RFC 25 §2.4 caps
+		// an entity label at 64 values per metric. Export the worst 64 ages
+		// and the rest as _other once the registry applies the cap.
 		for ns, since := range x.st.CurrentSince {
 			if seen[ns] {
 				continue
 			}
 			seen[ns] = true
-			ch <- prometheus.MustNewConstMetric(s.age, prometheus.GaugeValue, now.Sub(since).Seconds(), ns.String())
+			ch <- prometheus.MustNewConstMetric(s.age, prometheus.GaugeValue, max(now.Sub(since), 0).Seconds(), ns.String())
 		}
 	}
-	ch <- prometheus.MustNewConstMetric(s.unavailable, prometheus.GaugeValue, float64(n))
+	ch <- prometheus.MustNewConstMetric(s.unavailable, prometheus.GaugeValue, float64(keysUnavailable(sts)))
+}
+
+// keysUnavailable is encryption_keys_unavailable over sts: each namespace key
+// and master key reported unavailable, once however many report it, and no
+// entry for a namespace whose records could not be loaded.
+func keysUnavailable(sts []storeStatus) int {
+	missing := make(map[string]bool)
+	for _, x := range sts {
+		for _, id := range x.st.Unavailable {
+			if id.Kind != "" {
+				missing[fmt.Sprintf("%s/%s/%x", id.Namespace, id.Kind, id.ID)] = true
+			}
+		}
+		for _, mk := range x.st.MasterKeysUnavailable {
+			missing["master/"+string(mk)] = true
+		}
+	}
+	return len(missing)
 }
 
 // Conditions appends every provider's material conditions.
@@ -275,14 +312,27 @@ func (s *Materials) Conditions(dst []health.Condition) []health.Condition {
 // materialConditions appends st's conditions: material_unavailable and
 // material_unknown on each material's namespace, naming its kind and ID; and
 // for each master key the provider cannot use, material_unavailable on store,
-// raised whether or not any namespace is loaded yet, and on each loaded
-// namespace whose records it wraps, naming the master key's ID. Only IDs
-// reach a detail, never material.
+// raised whether or not any namespace is loaded yet, and on each namespace
+// whose records it wraps (Status.MasterKeyNamespaces), naming the master
+// key's ID. Only IDs reach a detail, never material.
 //
-// decision: a master key read destroyed raises nothing here: its records are
-// marked destroyed before the provider lists it, and the engine raises
-// material_destroyed for them, so the condition keeps one owner (RFC 25
-// §2.7).
+// decision: the store's material_unavailable applies to the store alone, not
+// to the shares on it (RFC 25 §3.3): a share reads a master key's outage from
+// its namespace's condition, so the shares of a namespace under a healthy key
+// stay healthy while another key is out. Withdraw the exception if a master
+// key can ever fail a namespace whose records it does not wrap.
+//
+// decision: one namespace can carry two material_unavailable with one
+// subject, one for a data key a master key's outage refuses and one for the
+// master key, and each comes twice while a replaced provider is still
+// published. Both are kept: the worst severity is the same, and nothing keys
+// a condition by its subject alone until conditions carry a start time.
+//
+// decision: a master key read destroyed raises nothing here once its records
+// are marked: they are marked destroyed before the provider lists it as
+// destroyed, and the engine raises material_destroyed for them, so the
+// condition keeps one owner (RFC 25 §2.7). One whose marking is under way is
+// still unavailable, and raises.
 func materialConditions(dst []health.Condition, store string, st provider.Status) []health.Condition {
 	material := func(name string, cause error, id keys.MaterialID) health.Condition {
 		detail := fmt.Sprintf("%s %x", id.Kind, id.ID)
