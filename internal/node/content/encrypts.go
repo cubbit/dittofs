@@ -138,9 +138,11 @@ func NewEncrypts(cp NamespaceReader, clock engine.Clock, log *slog.Logger) *Encr
 // rather than trusted: failing closed costs a read refused that should not
 // have been, failing open admits a planted plaintext body. On a store whose
 // chain does not encrypt, Pin refuses the namespace's puts with
-// ErrNoEncryptStage until then too, so the caller that pins retries that
-// refusal for a namespace not yet filled rather than reading it as the
-// configuration's fault. A failed read is never cached, so the answer is
+// ErrNoEncryptStage until then too, the same refusal a namespace filled as
+// encrypting earns, which is the configuration's fault. No exported query
+// tells the two apart today, Known being for tests alone, so the caller that
+// pins will need one to retry the refusal for a namespace not yet filled
+// rather than report it as a configuration fault. A failed read is never cached, so the answer is
 // corrected by the next fill that succeeds. Withdraw it only if the chain's
 // decode can wait on a read of the control plane.
 func (e *Encrypts) Lookup(ns entity.NamespaceID) bool {
@@ -264,8 +266,11 @@ func (e *Encrypts) fill(ctx context.Context, ns entity.NamespaceID, wake bool) e
 // not true or false, costs one round per backoff however often it is looked
 // up, rather than rounds back to back for the process's life. The price is a
 // namespace whose fill fails during the backoff waits up to encryptsRetryMax
-// for its retry, answered as encrypting meanwhile. Retry such a fill at once
-// if that wait shows in a namespace's first writes.
+// for its retry, answered as encrypting meanwhile. The backoff is the whole
+// set's: one namespace whose fill fails for good keeps every round failing,
+// so the backoff stays up, and every fill that fails later, for the
+// process's life, waits up to encryptsRetryMax for its retry. Back off each
+// namespace on its own if that wait shows in a namespace's first writes.
 func (e *Encrypts) Run(ctx context.Context) {
 	backoff := encryptsRetryMin
 	failed := false
