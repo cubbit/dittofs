@@ -363,7 +363,7 @@ are three kinds of allowed label, and a list of forbidden ones.
    are summed into `_other`, which only ever adds, and the node raises
    `metrics_label_capped` naming the metric (§3.9). When an entity is removed, the
    component that created its series deletes them, freeing its place. An entity label
-   takes the object's name, not an internal ID, with one exception: a journal has
+   takes the object's name, not an internal ID, with three exceptions: a journal has
    no name, only its identity, so the `journal` label is that identity as 32
    lower-case hex digits, the value its conditions name (§3.9). The `share` label of §2.5's
    gauges takes the share's ID until the engine's share bindings carry the share's
@@ -557,7 +557,7 @@ owner.
 - **A subject's status is the worst severity among its conditions** — its own and
   those that apply to it — and healthy with none.
 - **A share's status reads its own conditions and those of the store, namespace
-  and journal behind it.** So a store denial shows on `profiles`, named as the
+  and journal behind it that apply to it (the table above).** So a store denial shows on `profiles`, named as the
   store's, with no second condition raised.
 - **A share's conditions never set its node's status.** The node reports how many
   of its shares are degraded and unhealthy, and lists the worst. A node serving
