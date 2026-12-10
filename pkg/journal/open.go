@@ -527,10 +527,8 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 				return err
 			}
 			if st.Unaccounted && !st.Kinds.Owed {
-				// A loss the reserve deferred made this open's debt
-				// unaccounted after the first append: record it before the
-				// emptying retires anything, so the debt outlives the
-				// corrupt record's segment.
+				// A loss the reserve deferred made the debt unaccounted
+				// after the first append: record it before the emptying.
 				if err := appendReconcile(); err != nil {
 					return err
 				}
@@ -539,12 +537,9 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 				}
 			}
 			if !st.Unaccounted && !st.UnnamedDebt && len(st.Tails.Ranges) > 0 {
-				// Every range this open counted is covered by the loss
-				// records it just wrote: name them now, so the reconcile
-				// record the open appended is followed on disk and a later
-				// open reads the debt as named even when the engine's
-				// settle never ran. A mixed or unaccounted debt writes none:
-				// its bare reconcile must stay unfollowed.
+				// The loss records cover every counted range: name them so
+				// the reconcile record is followed before the engine settles.
+				// A mixed or unaccounted debt writes none.
 				if err := c.NameCountedRanges(ctx, st.Tails.Ranges); err != nil {
 					return err
 				}

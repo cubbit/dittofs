@@ -172,9 +172,8 @@ type State struct {
 	// Reconciled can settle the debt before the shares are served.
 	UnnamedDebt bool
 
-	// RangesNamed says the open itself wrote the per-range reconciled
-	// record of every range it counted: the debt is fully accounted and
-	// the engine's own Reconciled has no range left to name.
+	// RangesNamed says the open wrote every counted range's per-range
+	// record, leaving the engine's Reconciled no range to name.
 	RangesNamed bool
 
 	// Tails is the torn-or-corrupt classing of every own and unverified

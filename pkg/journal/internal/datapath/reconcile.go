@@ -96,9 +96,8 @@ func (c *Core) SetReconcileOwed(owed bool, ranges []core.NamedRange) {
 	if owed || len(ranges) > 0 {
 		c.reconcile.owed = true
 	}
-	// A new debt starts its own walk: the steps a previous debt completed
-	// say nothing about this one, so an ending's forget may not settle it
-	// on their word.
+	// A new debt starts its own walk: an earlier debt's steps say nothing
+	// about it, so an ending may not settle it on their word.
 	c.reconcile.stepsDone = false
 	c.reconcile.ranges = append(c.reconcile.ranges, ranges...)
 }
@@ -530,15 +529,10 @@ func (c *Core) Reconciled(ctx context.Context) error {
 	return c.settle(ctx)
 }
 
-// NameCountedRanges lands the per-range reconciled record of every range
-// the open counted and fully accounted, before the engine's own Reconciled
-// runs. It is the open's own half of the settle's step 2: the ranges are
-// already covered by the loss records the open wrote, so a later open reads
-// them as named even if the process dies before the engine settles, and a
-// reconcile record the open appended is followed — never an unnamed debt
-// the engine must refuse. The records share one sync, as Reconciled's own
-// step 2 does. The caller passes only ranges no per-range record on disk
-// names yet, and no range whose effect is unaccounted.
+// NameCountedRanges writes the per-range records of ranges the open has
+// fully accounted, so a later open reads its reconcile record as followed
+// even if the engine never settles. The caller passes only ranges no
+// per-range record names and none whose effect is unaccounted.
 func (c *Core) NameCountedRanges(ctx context.Context, ranges []core.NamedRange) error {
 	if len(ranges) == 0 {
 		return nil

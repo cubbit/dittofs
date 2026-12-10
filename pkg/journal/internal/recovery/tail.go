@@ -96,17 +96,12 @@ type tails struct {
 	// then start.
 	Ranges []core.NamedRange
 
-	// Covered holds, per segment, the byte spans of the corrupt drops a
-	// live twin accounted for: the drop left Corrupt because a healthy copy
-	// feeds (or is carried), so the range the drop's bytes cover is named by
-	// that copy and needs no loss record.
+	// Covered holds, per segment, the byte spans of corrupt drops a live
+	// twin accounted for, so the range needs no loss record.
 	Covered map[core.SegmentID][][2]int64
 
-	// Unbounded holds the named predecessors whose missing end may hide
-	// records no header on disk names: the file is shorter than the sealed
-	// segment was, so the records past its end are gone and no range can
-	// bound them. The counted remnant is named, but the truncated-away
-	// suffix is not, so the debt is unnamed however the remnant tiles.
+	// Unbounded holds named predecessors whose truncated-away suffix no
+	// range can bound, so their debt is unnamed however the remnant tiles.
 	Unbounded []core.SegmentID
 }
 
@@ -366,14 +361,8 @@ func classifyTails(rd *reader, identity core.JournalID, named, unverified map[co
 				if sc.Size <= format.SegmentHeaderSize || sc.RecordsEnd <= format.SegmentHeaderSize {
 					start = 0
 				}
-				// The missing end may hide records past the file's end
-				// that no header on disk names: the sealed segment was
-				// longer than the truncation left it, and nothing records
-				// how much longer. The remnant's bounds are counted, but
-				// the truncated-away suffix is unbounded, so its debt is
-				// unnamed whatever the remnant's headers name — unless an
-				// earlier open already named this exact end with its
-				// per-range record, which judged the suffix with it.
+				// Only a per-range record naming this exact end judges the
+				// truncated-away suffix; a record covering the remnant does not.
 				if !isCounted(counted, id, start, sc.Size) {
 					out.Unbounded = append(out.Unbounded, id)
 				}
@@ -517,9 +506,8 @@ func unsealByProof(tl *tails, fate *segmentFate, sc *segmentScan, unverified map
 	// The corrupt entry set: keep what an unsealed classing corrupts — a
 	// drop the catalogue confined names no scanned header, and stays; one
 	// a scan's own Synced or a synced-through covering it names stays; one
-	// a caller's mark proves synced stays, for the mark's Through is a
-	// proof the seal's absence does not take back; the rest answer their
-	// place and leave.
+	// a caller's mark proves synced stays; the rest answer their place and
+	// leave.
 	syncedAt := make(map[int64]bool, len(sc.Dropped))
 	mark, marked := marks[sc.ID]
 	for _, d := range sc.Dropped {

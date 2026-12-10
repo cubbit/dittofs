@@ -573,12 +573,8 @@ func planOpenLosses(st State, named, unsynced func(seq core.Seq, ext core.Extent
 		owed := unsynced(l.Seq, l.Extent)
 		if !owed && named(l.Seq, l.Extent) {
 			if prior, deferred := deferred(c.Segment, l.Seq, l.Extent); deferred {
-				// A loss a previous instance deferred: its record is the
-				// retiring copy's to write, and this open's index still needs
-				// the cut the deferral left unapplied. Re-plan the stored
-				// loss as deferred, so Lose re-applies the cut with the
-				// flags the retiring copy's record will carry and appends
-				// nothing.
+				// Re-plan the stored loss as deferred: this open's index
+				// still needs the cut, and the retiring copy writes the record.
 				prior.Deferred, prior.Seg = true, c.Segment
 				plan = append(plan, prior)
 			}

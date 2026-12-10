@@ -312,10 +312,8 @@ type kindState struct {
 	// same place for the classing and the append a later open makes.
 	confined map[index.RecordAt]bool
 
-	// subtracted holds, per segment, the byte spans of the corrupt drops a
-	// live twin accounted for: the drop left Corrupt because a healthy copy
-	// feeds (or is carried), so the range the drop's bytes cover is named by
-	// that copy and needs no loss record.
+	// subtracted holds, per segment, the byte spans of corrupt drops a
+	// live twin accounted for, so the range needs no loss record.
 	subtracted map[core.SegmentID][][2]int64
 
 	// copies holds, per fed record — its file and the seq every copy

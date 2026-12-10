@@ -547,11 +547,9 @@ func (d *Durability) PlacedUnsynced(seq core.Seq, ext core.Extent) bool {
 	return d.dir.isUnsynced(piece{seq, ext})
 }
 
-// DeferredLoss returns the loss of the piece seq over ext deferred against
-// seg, its record owed to the copy that retires it. The open's loss pass
-// reads it to re-plan a deferred loss into a reopened index, whose cut the
-// deferral's own instance applied and a new one has not, with the flags the
-// retiring copy's record will carry.
+// DeferredLoss returns the loss of seq over ext deferred against seg, with
+// the flags the retiring copy's record will carry, so a reopened index can
+// re-plan the cut the deferral's own instance applied.
 func (d *Durability) DeferredLoss(seg core.SegmentID, seq core.Seq, ext core.Extent) (Loss, bool) {
 	for _, l := range d.dir.deferredAgainst(seg) {
 		if l.Seq == seq && l.Extent == ext {

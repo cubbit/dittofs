@@ -361,11 +361,9 @@ func (j *FakeJournal) owe(unnamed, unaccounted bool) {
 	j.unaccounted = unaccounted
 }
 
-// Reconciled settles whatever the journal owes, exactly as the real
-// journal's does: the caller decides which debt may be settled, and a caller
-// that asks over an unnamed one has made the fail-open the engine's own gate
-// exists to prevent. A refusal armed with Refuse(CallReconciled, err) is the
-// settle's own.
+// Reconciled settles whatever the journal owes, as the real journal's
+// does: the caller decides which debt may be settled. A refusal armed with
+// Refuse(CallReconciled, err) is the settle's own.
 func (j *FakeJournal) Reconciled(ctx context.Context) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()

@@ -64,9 +64,7 @@ type runner struct {
 	// one was, and turned may read it.
 	turned func(ctx context.Context)
 	waits  bool
-	// turns counts the turns run has ended, and waiting says the runner
-	// has armed its next wait, for a test that waits on the runner's own
-	// schedule rather than on a duration.
+	// turns and waiting let tests wait for the runner's own schedule.
 	turns   atomic.Uint64
 	waiting atomic.Bool
 
