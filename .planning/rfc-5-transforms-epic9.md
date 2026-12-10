@@ -383,7 +383,9 @@ tests can cite them. Where another epic does the rest, the row says so.
   and nothing is stored for it. A fill that fails is retried in the background, with backoff on the
   content wiring's clock, until it succeeds, and an absent ID answered `true` wakes that retry
   without waiting for it (a non-blocking signal, so the decode path still reads nothing), so the
-  map is corrected with no new open. The map is an `atomic.Pointer` to a map each fill copies and
+  map is corrected with no new open. After a retry round that failed, a wake waits out the
+  backoff too, so a fill that fails for good costs one round per backoff, not rounds back to back
+  (the `decision:` at `Encrypts.Run`). The map is an `atomic.Pointer` to a map each fill copies and
   replaces, so the decode path reads it with no lock and never sees one half written. Its
   plaintext bodies are refused
   rather than trusted until then, since failing closed costs a refused read that should not happen
