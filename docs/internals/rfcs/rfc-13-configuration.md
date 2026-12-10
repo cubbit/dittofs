@@ -730,7 +730,10 @@ differ unless 0, so a write of any of them at either scope is checked against th
 others on every node it reaches; a clash with the API's or the metrics
 listener's port, which are the host's bootstrap facts, refuses that adapter on
 that node, as a port conflict does (Appendix B), or fails the port mapper alone
-([RFC 20 §3.5](rfc-20-adapters.md#3.5%20Sidecars)).
+([RFC 20 §3.5](rfc-20-adapters.md#3.5%20Sidecars)). The nodes a write reaches are
+listed untracked, since a guard over the node records would also cover each
+node's status, written every second; a node that registers meanwhile meets the
+clash at its own start, as a port conflict does (Appendix B).
 
 **A write check may read store state beyond settings.** A section's check
 **MAY** read a record that is not a setting, as a tracked read in the write's
