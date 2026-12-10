@@ -745,7 +745,8 @@ def main():
                     notes.append(f"{COMPARISONS[cmp_name]['label']} {a} area empty: no room for any of its points")
                 continue
             area_skips = cmp_skips & set(area_points) if area_points else cmp_skips
-            measured_in_area = [n for n, p in figures[cmp_name]["points"].items() if p["area"] == a]
+            measured_in_area = [n for (c, n), m in meta.items()
+                                if c == cmp_name and m[0] == a and (not allowed or loose or n in allowed)]
             if measured_in_area or not area_skips:
                 # A partially-measured area scores what its measured points give it; an
                 # unmeasured one with no skips behind it failed for some other reason.
@@ -955,12 +956,13 @@ def main():
         missing = [COMPARISONS[x]["label"] for x in ran if x not in complete]
         if missing:
             title += f"; the {' and '.join(missing)} comparison incomplete tonight"
-    elif complete:
-        c = complete[0]
+    elif (shown := [c for c in complete if c in AGGREGATE or c == "nfs-v41"] or
+          ([] if any(c in ran for c in AGGREGATE + ("nfs-v41",)) else complete)):
+        c = shown[0]
         cmp = COMPARISONS[c]
         missing = [COMPARISONS[x]["label"] for x in ran if x not in complete]
         title = f"{mark}DittoFS at {pct(figures[c]['score'])} of {cmp['against']} over {cmp['label']}"
-        for x in complete[1:]:
+        for x in shown[1:]:
             title += f", and at {pct(figures[x]['score'])} of {COMPARISONS[x]['against']} over {COMPARISONS[x]['label']}"
         if missing:
             title += f"; the {' and '.join(missing)} comparison incomplete tonight"

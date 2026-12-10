@@ -462,7 +462,9 @@ class CompetitorComparisons(unittest.TestCase):
             band = json.load(open(os.path.join(work, "band.json")))["bands"]
             self.assertFalse([k for k in band if k.startswith("juicefs")],
                              "a competitor entity entered the banded nightly set")
-            self.assertIn("of JuiceFS over NFS vs JuiceFS", out)
+            title = out.splitlines()[0]
+            self.assertIn("of knfsd over NFSv4.1", title)
+            self.assertNotIn("JuiceFS", title, "a competitor must not be the headline when a core figure is complete")
         finally:
             shutil.rmtree(work)
 

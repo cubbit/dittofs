@@ -163,7 +163,9 @@ remove() {
         fuse-*) pattern="juicefs|rclone|s3fs" ;;
         *) pattern="" ;;
         esac
-        if test -z "$pattern" || test -z "$pid" || ! grep -qaE "$pattern" "/proc/$pid/cmdline" 2>/dev/null; then
+        if test -z "$pattern" || test -z "$pid" ||
+            test "$(stat -c %Y "$f")" -lt "$(awk '/^btime/ {print $2}' /proc/stat)" ||
+            ! grep -qaE "$pattern" "/proc/$pid/cmdline" 2>/dev/null; then
             rm -f "$f"
             continue
         fi

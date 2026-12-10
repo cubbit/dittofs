@@ -345,7 +345,7 @@ EXPORT {
 }
 LOG { Default_Log_Level = EVENT; }
 EOF
-    # VERIFY: every key above against the packaged Ganesha (5.x on Ubuntu 24.04).
+    # VERIFY: every key above against the packaged Ganesha release.
     # A stale pid/claim from an earlier boot is never this start's.
     rm -f "$WORK/ganesha.pid" "$WORK/ganesha-owned"
     setsid ganesha.nfsd -F -f "$RUN/ganesha.conf" -L "$RES/ganesha.log" -p "$WORK/ganesha.pid" \
