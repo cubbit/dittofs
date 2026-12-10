@@ -50,6 +50,11 @@ const (
 // held, since the journal does not condition its spares over a storage not its
 // own, so a run on the plain directory is no baseline. The run with a snapshot
 // cut every 10 s waits for snapshots.
+//
+// The appender's commits count in the two appender runs' store transactions
+// (txn/burst, txn/write), so these do not compare with the plain stable run's.
+// appends, holds and shared are totals over the b.N iterations, not per-op
+// values.
 func BenchmarkB9(b *testing.B) {
 	b.Run("stable/writers=64", func(b *testing.B) {
 		benchB9(b, vfs.FileSync, b9NoAppend)
@@ -80,7 +85,7 @@ func benchB9(b *testing.B, s vfs.Stability, appender b9Appender) {
 	} else {
 		// The appender's file is the last one.
 		files++
-		c = composeBenchOn(b, files, benchExistenceAge, 0, func(dir string) journal.Option {
+		c = composeBenchOn(b, files, benchExistenceAge, 0, benchAppenderSettings, func(dir string) journal.Option {
 			hold = kit.NewHoldFS(dir)
 			return journal.WithStorage(hold)
 		})
@@ -90,9 +95,9 @@ func benchB9(b *testing.B, s vfs.Stability, appender b9Appender) {
 	data := make([]byte, b9Write)
 	fill := make([]byte, b9Size)
 
-	// The appender's file is filled in the writers' burst: files whose first
-	// write arrives together share a stream, so its appends land beside the
-	// writers' records.
+	// The appender's file is filled in the writers' burst. The appender's
+	// compositions have one stream, so its appends land beside the writers'
+	// records wherever the journal places the file.
 	if err := together(ctx, files, func(ctx context.Context, w int) error {
 		_, err := c.fs.Write(ctx, c.admin, vfs.Anonymous(c.files[w]), 0, fill, vfs.Unstable)
 		return err
@@ -135,7 +140,12 @@ func benchB9(b *testing.B, s vfs.Stability, appender b9Appender) {
 			// the appender, and waits for it before the composition closes.
 			b.Cleanup(func() {
 				stopAppends()
-				<-finished
+
+				select {
+				case <-finished:
+				case <-time.After(benchBurstDeadline):
+					b.Errorf("the unrelated appends did not stop within %v", benchBurstDeadline)
+				}
 			})
 		}
 
@@ -178,14 +188,20 @@ func benchB9(b *testing.B, s vfs.Stability, appender b9Appender) {
 
 		if appender != b9NoAppend {
 			stopAppends()
-			appended.add(<-appends)
+
+			select {
+			case got := <-appends:
+				appended.add(got)
+			case <-time.After(benchBurstDeadline):
+				b.Fatalf("the unrelated appends did not stop within %v of the run's end", benchBurstDeadline)
+			}
 		}
 	}
 
 	b.StopTimer()
 
-	if appender == b9Held {
-		appended.check(b)
+	if appender != b9NoAppend {
+		appended.check(b, appender)
 	}
 
 	updates += c.counts.TakeUpdates().Updates
@@ -204,7 +220,7 @@ func benchB9(b *testing.B, s vfs.Stability, appender b9Appender) {
 	if appender != b9NoAppend {
 		b.ReportMetric(float64(appended.appends), "appends")
 		b.ReportMetric(float64(appended.holds), "holds")
-		b.ReportMetric(float64(appended.passed), "passed")
+		b.ReportMetric(float64(appended.shared), "shared")
 	}
 }
 
@@ -212,38 +228,39 @@ func benchB9(b *testing.B, s vfs.Stability, appender b9Appender) {
 type b9Appended struct {
 	appends int
 	holds   int   // appends that reached a hold
-	short   int   // held appends that returned before b9Hold had passed
-	passed  int64 // writes that passed a held append on its segment
+	shared  int   // holds a write to the held segment's file passed
 	err     error // the first append that failed
 }
 
 func (a *b9Appended) add(o b9Appended) {
 	a.appends += o.appends
 	a.holds += o.holds
-	a.short += o.short
+	a.shared += o.shared
 
-	a.passed += o.passed
 	if a.err == nil {
 		a.err = o.err
 	}
 }
 
-// check fails the held run when it did not hold what B9 measures: these
-// check the fixture, never B9's targets, which it only reports.
-func (a b9Appended) check(b *testing.B) {
+// check fails a run with appends when they did not do what B9 measures: these
+// check the fixture, never B9's targets, which it only reports. Both runs need
+// appends that succeed, or the held run has no unheld baseline to compare with;
+// the held one needs every append held, beside the writers' records.
+func (a b9Appended) check(b *testing.B, appender b9Appender) {
 	b.Helper()
 
 	switch {
 	case a.err != nil:
-		b.Fatalf("held run: an unrelated append failed: %v", a.err)
+		b.Fatalf("an unrelated append failed: %v", a.err)
+	case a.appends == 0:
+		b.Fatalf("no unrelated append ran in the run")
+	case appender != b9Held:
 	case a.holds != a.appends:
 		b.Fatalf("held run: %d of %d appends reached a hold, want every one: "+
 			"the journal is not over the HoldFS, or a hold was missed", a.holds, a.appends)
-	case a.short > 0:
-		b.Fatalf("held run: %d of %d held appends returned before %v", a.short, a.holds, b9Hold)
-	case a.passed == 0:
+	case a.shared == 0:
 		b.Fatalf("held run: no writer's record passed a held append on its segment in %d holds: "+
-			"the appender's file is not on the writers' stream", a.holds)
+			"the hold did not stop the stream", a.holds)
 	}
 }
 
@@ -295,17 +312,18 @@ func (c *bench) b9Append(
 		if w != nil {
 			select {
 			case <-w.Reached():
-				reached := time.Now()
-
 				time.AfterFunc(b9Hold, w.Release)
 
-				err = <-done
+				err = awaitAppend(done)
 				a.holds++
 
-				a.passed += w.Passed()
-				if time.Since(reached) < b9Hold {
-					a.short++
+				if w.Passed() > 0 {
+					a.shared++
 				}
+			case <-time.After(benchBurstDeadline):
+				w.Release()
+
+				err = fmt.Errorf("an unrelated append neither reached storage nor returned in %v", benchBurstDeadline)
 			case err = <-done:
 				w.Release()
 
@@ -317,7 +335,7 @@ func (c *bench) b9Append(
 				}
 			}
 		} else {
-			err = <-done
+			err = awaitAppend(done)
 
 			select {
 			case <-pace.C:
@@ -331,5 +349,17 @@ func (c *bench) b9Append(
 		if err != nil && a.err == nil {
 			a.err = err
 		}
+	}
+}
+
+// awaitAppend waits for an append's result, bounded by benchBurstDeadline as
+// the appender's other waits are: it returns the error of an append still running past
+// benchBurstDeadline, rather than hanging the benchmark.
+func awaitAppend(done <-chan error) error {
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(benchBurstDeadline):
+		return fmt.Errorf("an unrelated append still running after %v", benchBurstDeadline)
 	}
 }

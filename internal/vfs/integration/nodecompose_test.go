@@ -79,7 +79,9 @@ type nodeParams struct {
 	wrap func(kv.KV) kv.KV
 	// storage, called once with the journal's directory, gives the option
 	// that sets the journal's storage over it, at its init and at every open;
-	// nil leaves the operating system's.
+	// nil leaves the operating system's. The one option is reused at every
+	// open, so what it carries is shared by them: a kit.Seam view, which ends
+	// at a crash, is not for it.
 	storage func(dir string) journal.Option
 	// clients is how many users are made, each granted read and write on
 	// the share and handed back as a call.

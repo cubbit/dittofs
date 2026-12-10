@@ -11,24 +11,31 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/storage"
 )
 
-// HoldFS is the platform's storage over a directory, passing every call
-// through except the read-ahead hint, which its files do not take, that can
-// hold one segment write in flight: once armed, the first WriteAt whose bytes
-// carry the armed marker parks before it acts until the hold is released. A
-// journal appends each record with one WriteAt, so a marker in one record's
-// payload holds that record alone, while the other files' records go on
-// around it. The format file is never held, so Init and
-// Open are never stalled.
+// HoldFS is the platform's storage over a directory that can hold one segment
+// write in flight, and passes every call through otherwise, but for the
+// read-ahead hint, which its files do not take. Once armed, the first WriteAt
+// whose bytes carry the armed marker parks before it acts until the hold is
+// released. A journal appends each record with one WriteAt, so a marker in
+// one record's payload holds that record alone, while the other files' records
+// go on around it. The format file is never held, so Init and Open are never
+// stalled.
 //
 // Over it, the journal sees a storage that is not the platform's own, so it
 // does not condition its spare segments: a run over it is compared with a run
 // over the same HoldFS never armed, never with one over the plain directory.
+// It does not reuse Seam.Hold, whose undo log of every write would skew the
+// figures of a benchmark.
 type HoldFS struct {
 	storage.FS
 
 	mu    sync.Mutex
 	armed *WriteHold
 }
+
+var (
+	_ storage.FS   = (*HoldFS)(nil)
+	_ storage.File = holdFile{}
+)
 
 // NewHoldFS returns a HoldFS over the existing directory dir.
 func NewHoldFS(dir string) *HoldFS {
@@ -52,7 +59,9 @@ type WriteHold struct {
 
 // Arm arms a new hold for the first WriteAt carrying marker, replacing any
 // earlier one. The hold is released when tb ends, so a write still parked
-// then never blocks the journal's Close.
+// then never blocks the journal's Close. Each call adds one cleanup to tb, and
+// a caller that arms again and again releases each hold itself when its write
+// returns, as it cannot rely on the cleanup until tb ends.
 func (h *HoldFS) Arm(tb testing.TB, marker []byte) *WriteHold {
 	w := &WriteHold{
 		marker:   bytes.Clone(marker),
@@ -82,7 +91,8 @@ func (w *WriteHold) Release() {
 }
 
 // Passed returns how many writes to the held write's file went through while
-// it was parked: the records of the files that share its segment.
+// it was parked: every WriteAt to that segment file, a header or a seal write
+// included, so the records of the files that share its segment and more.
 func (w *WriteHold) Passed() int64 {
 	return w.passed.Load()
 }
