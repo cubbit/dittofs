@@ -1,6 +1,7 @@
 package reclaim
 
 import (
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -882,5 +883,730 @@ func TestPin_KeepsASegmentHeldUntilItsLastRelease(t *testing.T) {
 	}
 	if len(fired) != 1 || fired[0] != seg {
 		t.Fatalf("candidates after the last release = %v, want [%d]: the last release crosses to not held", fired, seg)
+	}
+}
+
+func TestRegisterForgetPending_NotDroppableWhenSnapshotEmpties(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	home, other := f.takeIn(t), f.takeIn(t)
+	forget := forgetAt(20)
+	forget.Seg = home
+	tr.RegisterForgetPending(forget, []core.SegmentID{other})
+	if tr.Droppable(forget) || !tr.ForgetLive(forget.Tag) {
+		t.Fatal("a pending forget is not held live, want it held until CompleteForget")
+	}
+	tr.SegmentRetired(other, nil)
+	if tr.Droppable(forget) || !tr.ForgetLive(forget.Tag) {
+		t.Fatal("a pending forget whose snapshot emptied is not held live, want it held")
+	}
+	if !tr.CompleteForget(forget, nil, forget.Loc) {
+		t.Fatal("CompleteForget did not confirm the durable placement")
+	}
+	if !tr.Droppable(forget) || tr.ForgetLive(forget.Tag) {
+		t.Fatal("a completed forget with an empty snapshot is still held, want it released")
+	}
+}
+
+func TestRegisterForget_ExcludesItsOwnSegment(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	home, other := f.takeIn(t), f.takeIn(t)
+	forget := forgetAt(21)
+	forget.Seg = home
+	tr.RegisterForget(forget, []core.SegmentID{home, other})
+	snap := tr.forgetSnapshotOf(forget)
+	if slices.Contains(snap, home) {
+		t.Fatalf("the forget's snapshot %v names its own home %d, want it excluded", snap, home)
+	}
+	if !slices.Contains(snap, other) {
+		t.Fatalf("the forget's snapshot %v lost the other segment %d", snap, other)
+	}
+}
+
+func TestCompleteForget_ExtendsEveryPlacement(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	homeA, homeB, oldSeg, newSeg := f.takeIn(t), f.takeIn(t), f.takeIn(t), f.takeIn(t)
+	a := forgetAt(22)
+	a.Seg = homeA
+	b := a
+	b.Seg = homeB
+	tr.RegisterForgetPending(a, []core.SegmentID{oldSeg})
+	tr.RegisterForgetPending(b, []core.SegmentID{oldSeg})
+	if !tr.CompleteForget(a, []core.SegmentID{newSeg}, a.Loc) {
+		t.Fatal("CompleteForget did not confirm the durable placement")
+	}
+	for _, rec := range []Rec{a, b} {
+		if tr.forgetPendingOf(rec) {
+			t.Errorf("placement %+v is still pending after CompleteForget", rec)
+		}
+		snap := tr.forgetSnapshotOf(rec)
+		if !slices.Contains(snap, oldSeg) || !slices.Contains(snap, newSeg) {
+			t.Errorf("placement %+v snapshot = %v, want both %d and %d", rec, snap, oldSeg, newSeg)
+		}
+	}
+}
+
+func TestDurableNewerForgetHomeLeavesOlderSnapshot(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	olderHome, newerHome, newerSeg, other := f.takeIn(t), f.takeIn(t), f.takeIn(t), f.takeIn(t)
+	older := forgetAt(30)
+	older.Tag, older.Seg = 1, olderHome
+	newer := forgetAt(31)
+	newer.Tag, newer.Seg = 1, newerHome
+	tr.RegisterForget(newer, []core.SegmentID{newerSeg})
+	tr.RegisterForgetPending(older, []core.SegmentID{newerHome, other})
+	if snap := tr.forgetSnapshotOf(older); slices.Contains(snap, newerHome) {
+		t.Fatalf("the older snapshot %v names the durable newer forget's home %d, want it removed", snap, newerHome)
+	} else if !slices.Contains(snap, other) {
+		t.Fatalf("the older snapshot %v lost its other segment %d", snap, other)
+	}
+	if !tr.CompleteForget(older, []core.SegmentID{newerHome}, older.Loc) {
+		t.Fatal("CompleteForget did not confirm the durable placement")
+	}
+	if snap := tr.forgetSnapshotOf(older); slices.Contains(snap, newerHome) {
+		t.Fatalf("CompleteForget re-added the durable newer forget's home to the older snapshot %v", snap)
+	}
+}
+
+func TestPendingNewerForgetHomeLeavesOlderSnapshotAtCompletion(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	olderHome, newerHome, other := f.takeIn(t), f.takeIn(t), f.takeIn(t)
+	older := forgetAt(32)
+	older.Tag, older.Seg = 1, olderHome
+	newer := forgetAt(33)
+	newer.Tag, newer.Seg = 1, newerHome
+	tr.RegisterForgetPending(older, []core.SegmentID{newerHome, other})
+	tr.RegisterForgetPending(newer, nil)
+	if snap := tr.forgetSnapshotOf(older); !slices.Contains(snap, newerHome) {
+		t.Fatalf("the older snapshot %v dropped a pending newer forget's home %d, want it held until completion", snap, newerHome)
+	}
+	if !tr.CompleteForget(newer, nil, newer.Loc) {
+		t.Fatal("CompleteForget did not confirm the durable placement")
+	}
+	if snap := tr.forgetSnapshotOf(older); slices.Contains(snap, newerHome) {
+		t.Fatalf("the older snapshot %v still names the completed newer forget's home %d, want it removed", snap, newerHome)
+	} else if !slices.Contains(snap, other) {
+		t.Fatalf("the older snapshot %v lost its other segment %d", snap, other)
+	}
+}
+
+func TestCarryForgetSkipsAnUnregisteredSource(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	src := forgetAt(40)
+	src.Tag = 1
+	cp := src
+	cp.Seg = f.takeIn(t)
+	tr.CarryForget(src, cp)
+	if _, ok := tr.recs[cp.File][cp]; ok {
+		t.Fatal("CarryForget registered a copy of an unregistered source, want it skipped")
+	}
+}
+
+func TestCarryForgetRemovesTheCarriedHomeFromOlderSnapshots(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	olderHome, srcHome, cpHome, srcSeg, other := f.takeIn(t), f.takeIn(t), f.takeIn(t), f.takeIn(t), f.takeIn(t)
+	older := forgetAt(50)
+	older.Tag, older.Seg = 1, olderHome
+	src := forgetAt(51)
+	src.Tag, src.Seg = 1, srcHome
+	cp := src
+	cp.Seg = cpHome
+	tr.RegisterForgetPending(older, []core.SegmentID{cpHome, other})
+	tr.RegisterForget(src, []core.SegmentID{srcSeg})
+	tr.CarryForget(src, cp)
+	if snap := tr.forgetSnapshotOf(older); slices.Contains(snap, cpHome) {
+		t.Fatalf("the older snapshot %v names the carried home %d, want it removed", snap, cpHome)
+	} else if !slices.Contains(snap, other) {
+		t.Fatalf("the older snapshot %v lost its other segment %d", snap, other)
+	}
+	if snap := tr.forgetSnapshotOf(cp); slices.Contains(snap, cpHome) {
+		t.Fatalf("the carried snapshot %v names its own home %d, want it excluded", snap, cpHome)
+	}
+}
+
+func TestRegisterReappendRegistersTheCopy(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	oldSeg, newSeg := f.takeIn(t), f.takeIn(t)
+	oldLoc := segment.Location{Segment: oldSeg, Off: 100, Len: 20}
+	newLoc := segment.Location{Segment: newSeg, Off: 200, Len: 20}
+	rec := Rec{
+		Kind: format.KindUnmark, File: fid(1), Seg: oldSeg,
+		Ext: core.Extent{Off: 0, Len: 4096}, Pair: index.Numbers{Version: ver(1), Seq: 1},
+		Seq: 1, Tag: 1, Loc: oldLoc,
+	}
+	tr.Register(rec)
+	tr.RegisterReappend(oldLoc, newLoc)
+	cp := rec
+	cp.Seg, cp.Loc = newSeg, newLoc
+	if got := tr.recs[rec.File][cp]; got != 1 {
+		t.Fatalf("the re-appended copy has %d registrations, want 1", got)
+	}
+	// The failed original's registration moved to the copy, so the copy
+	// holds its segment and the original's release changes nothing.
+	tr.Unregister(rec)
+	if !tr.Held(newSeg) {
+		t.Fatal("the re-appended copy does not hold its segment, want its registration moved")
+	}
+}
+
+func TestRegisterReappendClonesPendingForget(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	home, other, newHome := f.takeIn(t), f.takeIn(t), f.takeIn(t)
+	rec := forgetAt(60)
+	rec.Tag, rec.Seg = 1, home
+	rec.Loc = segment.Location{Segment: home, Off: 100, Len: 20}
+	newLoc := segment.Location{Segment: newHome, Off: 200, Len: 20}
+	tr.RegisterForgetPending(rec, []core.SegmentID{other})
+	tr.RegisterReappend(rec.Loc, newLoc)
+	cp := rec
+	cp.Seg, cp.Loc = newHome, newLoc
+	if !tr.forgetPendingOf(cp) {
+		t.Fatal("the re-appended forget copy is not pending, want the source's pending state cloned")
+	}
+	if snap := tr.forgetSnapshotOf(cp); !slices.Contains(snap, other) {
+		t.Fatalf("the re-appended forget snapshot = %v, want it cloned from the source", snap)
+	}
+	if !tr.CompleteForget(rec, nil, newLoc) {
+		t.Fatal("CompleteForget did not confirm the re-appended placement")
+	}
+	if tr.forgetPendingOf(cp) {
+		t.Fatal("CompleteForget left the re-appended copy pending")
+	}
+}
+
+func TestAbandonForgetDropsEveryPlacement(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	olderHome, home, other, newHome := f.takeIn(t), f.takeIn(t), f.takeIn(t), f.takeIn(t)
+	older := forgetAt(61)
+	older.Tag, older.Seg = 1, olderHome
+	failed := forgetAt(62)
+	failed.Tag, failed.Seg = 1, home
+	failed.Loc = segment.Location{Segment: home, Off: 100, Len: 20}
+	newLoc := segment.Location{Segment: newHome, Off: 200, Len: 20}
+	tr.RegisterForgetPending(older, []core.SegmentID{newHome, other})
+	tr.RegisterForgetPending(failed, []core.SegmentID{other})
+	tr.RegisterReappend(failed.Loc, newLoc)
+	cp := failed
+	cp.Seg, cp.Loc = newHome, newLoc
+	tr.AbandonForget(failed)
+	if _, ok := tr.forgets[failed]; ok {
+		t.Fatal("the failed forget's source placement is still registered after AbandonForget")
+	}
+	if _, ok := tr.forgets[cp]; ok {
+		t.Fatal("the failed forget's re-appended placement is still registered after AbandonForget")
+	}
+	if tr.forgetPendingOf(failed) || tr.forgetPendingOf(cp) {
+		t.Fatal("a failed forget placement is still pending after AbandonForget")
+	}
+	if snap := tr.forgetSnapshotOf(older); !slices.Contains(snap, newHome) {
+		t.Fatalf("the older snapshot %v lost the failed forget's home %d, want it held until retirement", snap, newHome)
+	}
+}
+
+func TestRegisterReappendBeforeTheOriginal(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	oldSeg, newSeg := f.takeIn(t), f.takeIn(t)
+	oldLoc := segment.Location{Segment: oldSeg, Off: 100, Len: 20}
+	newLoc := segment.Location{Segment: newSeg, Off: 200, Len: 20}
+	rec := Rec{
+		Kind: format.KindUnmark, File: fid(1), Seg: oldSeg,
+		Ext: core.Extent{Off: 0, Len: 4096}, Pair: index.Numbers{Version: ver(1), Seq: 1},
+		Seq: 1, Tag: 1, Loc: oldLoc,
+	}
+	// The window's re-append can reach the tracker before the append's
+	// caller registers the original.
+	tr.RegisterReappend(oldLoc, newLoc)
+	tr.Register(rec)
+	cp := rec
+	cp.Seg, cp.Loc = newSeg, newLoc
+	if got := tr.recs[rec.File][cp]; got != 1 {
+		t.Fatalf("the re-appended copy has %d registrations after the original landed, want 1", got)
+	}
+}
+
+func TestRegisterReappendForgetBeforeTheOriginal(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	home, other, newHome := f.takeIn(t), f.takeIn(t), f.takeIn(t)
+	rec := forgetAt(63)
+	rec.Tag, rec.Seg = 1, home
+	rec.Loc = segment.Location{Segment: home, Off: 100, Len: 20}
+	newLoc := segment.Location{Segment: newHome, Off: 200, Len: 20}
+	tr.RegisterReappend(rec.Loc, newLoc)
+	tr.RegisterForgetPending(rec, []core.SegmentID{other})
+	cp := rec
+	cp.Seg, cp.Loc = newHome, newLoc
+	if !tr.forgetPendingOf(cp) {
+		t.Fatal("the re-appended forget copy is not pending after the original landed, want it registered")
+	}
+	if snap := tr.forgetSnapshotOf(cp); !slices.Contains(snap, other) {
+		t.Fatalf("the re-appended forget snapshot = %v, want the source's snapshot", snap)
+	}
+}
+
+func TestCompleteForgetSameIdentityHomesDoNotHoldEachOther(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	homeA, homeB, other := f.takeIn(t), f.takeIn(t), f.takeIn(t)
+	a := forgetAt(70)
+	a.Tag, a.Seg = 1, homeA
+	a.Loc = segment.Location{Segment: homeA, Off: 100, Len: 20}
+	b := a
+	b.Seg, b.Loc = homeB, segment.Location{Segment: homeB, Off: 200, Len: 20}
+	tr.RegisterForgetPending(a, []core.SegmentID{other})
+	tr.RegisterForgetPending(b, []core.SegmentID{other})
+	if !tr.CompleteForget(a, []core.SegmentID{homeA, homeB}, a.Loc) {
+		t.Fatal("CompleteForget did not confirm the durable placement")
+	}
+	// A is the durable primary, so it holds the unconfirmed copy's home;
+	// B, unconfirmed, holds no same-identity home.
+	if snap := tr.forgetSnapshotOf(a); !slices.Contains(snap, homeB) {
+		t.Fatalf("the primary's snapshot %v does not hold the unconfirmed home %d", snap, homeB)
+	}
+	if snap := tr.forgetSnapshotOf(b); slices.Contains(snap, homeA) {
+		t.Fatalf("the unconfirmed placement's snapshot %v names the primary's home %d", snap, homeA)
+	}
+	tr.ConfirmForgetAt(1, 70, b.Loc)
+	if snap := tr.forgetSnapshotOf(a); slices.Contains(snap, homeB) {
+		t.Fatalf("placement A's snapshot %v names confirmed placement B's home %d", snap, homeB)
+	}
+	if snap := tr.forgetSnapshotOf(b); slices.Contains(snap, homeA) {
+		t.Fatalf("placement B's snapshot %v names confirmed placement A's home %d", snap, homeA)
+	}
+	tr.SegmentRetired(other, nil)
+	if tr.ForgetLive(1) {
+		t.Fatal("the forget is still live after its only content segment retired, want both placements released")
+	}
+	if tr.Held(homeA) || tr.Held(homeB) {
+		t.Fatalf("a forget home is still held after its snapshot emptied: A %v B %v", tr.Held(homeA), tr.Held(homeB))
+	}
+}
+
+func TestSameForgetHomesAreExcludedInEitherRegistrationOrder(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	homeA, homeB, other := f.takeIn(t), f.takeIn(t), f.takeIn(t)
+	a := forgetAt(71)
+	a.Tag, a.Seg = 1, homeA
+	a.Loc = segment.Location{Segment: homeA, Off: 100, Len: 20}
+	b := a
+	b.Seg, b.Loc = homeB, segment.Location{Segment: homeB, Off: 200, Len: 20}
+	tr.RegisterForget(a, []core.SegmentID{homeB, other})
+	tr.RegisterForget(b, []core.SegmentID{homeA, other})
+	if snap := tr.forgetSnapshotOf(a); slices.Contains(snap, homeB) {
+		t.Fatalf("the first placement's snapshot %v names the second's home %d", snap, homeB)
+	}
+	if snap := tr.forgetSnapshotOf(b); slices.Contains(snap, homeA) {
+		t.Fatalf("the second placement's snapshot %v names the first's home %d", snap, homeA)
+	}
+}
+
+func TestCompleteForgetPrimaryHoldsTheUnconfirmedHome(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	primaryHome, copyHome, content := f.takeIn(t), f.takeIn(t), f.takeIn(t)
+	a := forgetAt(72)
+	a.Tag, a.Seg = 1, primaryHome
+	a.Loc = segment.Location{Segment: primaryHome, Off: 100, Len: 20}
+	b := a
+	b.Seg, b.Loc = copyHome, segment.Location{Segment: copyHome, Off: 200, Len: 20}
+	tr.RegisterForgetPending(a, []core.SegmentID{content})
+	tr.RegisterForgetPending(b, nil)
+	// The ledger names the copy's home because a content re-append landed
+	// there. The confirmed primary must hold that home even though it is a
+	// same-identity placement, while the unconfirmed copy holds nothing.
+	if !tr.CompleteForget(a, []core.SegmentID{copyHome}, a.Loc) {
+		t.Fatal("CompleteForget did not confirm the durable placement")
+	}
+	if _, ok := tr.forgets[b]; ok {
+		t.Fatal("the unconfirmed copy with an empty snapshot was not released")
+	}
+	if snap := tr.forgetSnapshotOf(a); !slices.Contains(snap, copyHome) {
+		t.Fatalf("the primary's snapshot %v does not hold the unconfirmed home %d", snap, copyHome)
+	}
+	if snap := tr.forgetSnapshotOf(a); slices.Contains(snap, primaryHome) {
+		t.Fatalf("the primary's snapshot %v holds its own home %d", snap, primaryHome)
+	}
+	// Once the copy's home retires, the primary no longer needs it.
+	tr.SegmentRetired(copyHome, nil)
+	if snap := tr.forgetSnapshotOf(a); slices.Contains(snap, copyHome) {
+		t.Fatalf("the primary's snapshot %v still names the retired copy home %d", snap, copyHome)
+	}
+}
+
+func TestCompleteForgetSkipsAnAlreadyRetiredUnconfirmedHome(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	homeA, homeB := f.takeIn(t), f.takeIn(t)
+	a := forgetAt(73)
+	a.Tag, a.Seg = 1, homeA
+	a.Loc = segment.Location{Segment: homeA, Off: 100, Len: 20}
+	b := a
+	b.Seg, b.Loc = homeB, segment.Location{Segment: homeB, Off: 200, Len: 20}
+	tr.RegisterForgetPending(a, nil)
+	tr.RegisterForgetPending(b, nil)
+	// The copy's segment leaves the set before its retirement reaches the
+	// tracker. The primary must not re-add a home that is already gone.
+	if err := f.set.Seal(homeB, true); err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	if _, err := f.set.Retire(homeB); err != nil {
+		t.Fatalf("Retire: %v", err)
+	}
+	tr.SetMember(func(id core.SegmentID) bool {
+		_, err := f.set.State(id)
+		return err == nil
+	})
+	if !tr.CompleteForget(a, nil, a.Loc) {
+		t.Fatal("CompleteForget did not confirm the durable placement")
+	}
+	if snap := tr.forgetSnapshotOf(a); slices.Contains(snap, homeB) {
+		t.Fatalf("the primary's snapshot %v re-added the retired home %d", snap, homeB)
+	}
+}
+
+func TestRegisterReappendMovesTheLiveRegistration(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	oldSeg, newSeg := f.takeIn(t), f.takeIn(t)
+	oldLoc := segment.Location{Segment: oldSeg, Off: 100, Len: 20}
+	newLoc := segment.Location{Segment: newSeg, Off: 200, Len: 20}
+	rec := Rec{
+		Kind: format.KindUnmark, File: fid(1), Seg: oldSeg,
+		Ext: core.Extent{Off: 0, Len: 4096}, Pair: index.Numbers{Version: ver(1), Seq: 1},
+		Seq: 1, Tag: 1, Loc: oldLoc,
+	}
+	tr.Register(rec)
+	tr.RegisterReappend(oldLoc, newLoc)
+	cp := rec
+	cp.Seg, cp.Loc = newSeg, newLoc
+	if _, ok := tr.recByLoc[oldLoc]; ok {
+		t.Fatal("the failed original is still the live placement after its re-append")
+	}
+	if got := tr.recs[rec.File][cp]; got != 1 {
+		t.Fatalf("the re-appended copy has %d registrations, want 1", got)
+	}
+	if tr.Held(oldSeg) {
+		t.Fatal("the failed original's segment is still held by the moved registration")
+	}
+	if !tr.Held(newSeg) {
+		t.Fatal("the re-appended copy does not hold its segment, want the live registration moved to it")
+	}
+}
+
+func TestRegisterReappendForgetMovesThePlacement(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	home, newHome, other := f.takeIn(t), f.takeIn(t), f.takeIn(t)
+	rec := forgetAt(74)
+	rec.Tag, rec.Seg = 1, home
+	rec.Loc = segment.Location{Segment: home, Off: 100, Len: 20}
+	newLoc := segment.Location{Segment: newHome, Off: 200, Len: 20}
+	tr.RegisterForgetPending(rec, []core.SegmentID{other})
+	tr.RegisterReappend(rec.Loc, newLoc)
+	cp := rec
+	cp.Seg, cp.Loc = newHome, newLoc
+	if _, ok := tr.forgets[rec]; ok {
+		t.Fatal("the failed forget's source placement is still registered after its re-append")
+	}
+	if !tr.forgetPendingOf(cp) {
+		t.Fatal("the re-appended forget is not pending, want the source's state moved to it")
+	}
+	if snap := tr.forgetSnapshotOf(cp); !slices.Contains(snap, other) {
+		t.Fatalf("the re-appended forget snapshot = %v, want the source's snapshot", snap)
+	}
+	if tr.Held(home) {
+		t.Fatal("the failed forget's home is still held by the moved placement")
+	}
+	if !tr.Held(newHome) {
+		t.Fatal("the re-appended forget does not hold its segment, want the live placement moved to it")
+	}
+	if !tr.CompleteForget(rec, nil, newLoc) {
+		t.Fatal("CompleteForget did not confirm the re-appended placement")
+	}
+}
+
+func TestCompleteForgetWithoutAConfirmedPlacementStaysPending(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	home, other := f.takeIn(t), f.takeIn(t)
+	rec := forgetAt(75)
+	rec.Tag, rec.Seg = 1, home
+	rec.Loc = segment.Location{Segment: home, Off: 100, Len: 20}
+	tr.RegisterForgetPending(rec, []core.SegmentID{other})
+	unknown := segment.Location{Segment: other, Off: 999, Len: 20}
+	if tr.CompleteForget(rec, nil, unknown) {
+		t.Fatal("CompleteForget confirmed a placement the wait did not name")
+	}
+	if !tr.forgetPendingOf(rec) {
+		t.Fatal("the unconfirmed forget did not stay pending")
+	}
+	if !tr.Held(home) {
+		t.Fatal("the unconfirmed forget's home is not held, want its pending liveness kept")
+	}
+}
+
+func TestPendingReappendSurvivesTheOriginalSegment(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	oldSeg, newSeg := f.takeIn(t), f.takeIn(t)
+	oldLoc := segment.Location{Segment: oldSeg, Off: 100, Len: 20}
+	newLoc := segment.Location{Segment: newSeg, Off: 200, Len: 20}
+	tr.RegisterReappend(oldLoc, newLoc)
+	tr.SegmentRetired(oldSeg, nil)
+	rec := Rec{
+		Kind: format.KindUnmark, File: fid(1), Seg: oldSeg,
+		Ext: core.Extent{Off: 0, Len: 4096}, Pair: index.Numbers{Version: ver(1), Seq: 1},
+		Seq: 1, Tag: 1, Loc: oldLoc,
+	}
+	tr.Register(rec)
+	cp := rec
+	cp.Seg, cp.Loc = newSeg, newLoc
+	if got := tr.recs[rec.File][cp]; got != 1 {
+		t.Fatalf("the original segment's retirement lost the handoff: %d copies registered, want 1", got)
+	}
+	if _, ok := tr.recByLoc[oldLoc]; ok {
+		t.Fatal("the registration landed at the retired original before moving, want the handoff consumed atomically")
+	}
+}
+
+func TestPendingReappendDropsWithTheCopySegment(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	oldSeg, newSeg := f.takeIn(t), f.takeIn(t)
+	oldLoc := segment.Location{Segment: oldSeg, Off: 100, Len: 20}
+	newLoc := segment.Location{Segment: newSeg, Off: 200, Len: 20}
+	tr.RegisterReappend(oldLoc, newLoc)
+	if !tr.Held(newSeg) {
+		t.Fatal("the copy's segment is not held while its registration waits, want the handoff pin")
+	}
+	// A direct retirement stands in for a path that bypasses the worker's
+	// Held check. The handoff goes with the copy it named.
+	tr.SegmentRetired(newSeg, nil)
+	rec := Rec{
+		Kind: format.KindUnmark, File: fid(1), Seg: oldSeg,
+		Ext: core.Extent{Off: 0, Len: 4096}, Pair: index.Numbers{Version: ver(1), Seq: 1},
+		Seq: 1, Tag: 1, Loc: oldLoc,
+	}
+	tr.Register(rec)
+	cp := rec
+	cp.Seg, cp.Loc = newSeg, newLoc
+	if got := tr.recs[rec.File][cp]; got != 0 {
+		t.Fatalf("the copy segment's retirement left its handoff: %d copies registered, want 0", got)
+	}
+}
+
+func TestPendingReappendHoldsTheCopySegmentUntilItRegisters(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	oldSeg, newSeg := f.takeIn(t), f.takeIn(t)
+	oldLoc := segment.Location{Segment: oldSeg, Off: 100, Len: 20}
+	newLoc := segment.Location{Segment: newSeg, Off: 200, Len: 20}
+	tr.RegisterReappend(oldLoc, newLoc)
+	if !tr.Held(newSeg) {
+		t.Fatal("the re-appended copy's segment is not held while its registration waits")
+	}
+	rec := Rec{
+		Kind: format.KindUnmark, File: fid(1), Seg: oldSeg,
+		Ext: core.Extent{Off: 0, Len: 4096}, Pair: index.Numbers{Version: ver(1), Seq: 1},
+		Seq: 1, Tag: 1, Loc: oldLoc,
+	}
+	tr.Register(rec)
+	cp := rec
+	cp.Seg, cp.Loc = newSeg, newLoc
+	tr.Unregister(cp)
+	if tr.Held(newSeg) {
+		t.Fatal("the copy's segment is still held after its registration left, want the handoff pin released")
+	}
+}
+
+func TestPendingReappendRegistersAtomicallyWithTheOriginal(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	oldSeg, newSeg := f.takeIn(t), f.takeIn(t)
+	oldLoc := segment.Location{Segment: oldSeg, Off: 100, Len: 20}
+	newLoc := segment.Location{Segment: newSeg, Off: 200, Len: 20}
+	tr.RegisterReappend(oldLoc, newLoc)
+	rec := Rec{
+		Kind: format.KindUnmark, File: fid(1), Seg: oldSeg,
+		Ext: core.Extent{Off: 0, Len: 4096}, Pair: index.Numbers{Version: ver(1), Seq: 1},
+		Seq: 1, Tag: 1, Loc: oldLoc,
+	}
+	tr.Register(rec)
+	tr.SegmentRetired(oldSeg, nil)
+	cp := rec
+	cp.Seg, cp.Loc = newSeg, newLoc
+	if got := tr.recs[rec.File][cp]; got != 1 {
+		t.Fatalf("the original's retirement took the re-appended registration: %d copies, want 1", got)
+	}
+	if _, ok := tr.recByLoc[oldLoc]; ok {
+		t.Fatal("the original was registered at its retired place, want the handoff consumed atomically")
+	}
+	if !tr.Held(newSeg) {
+		t.Fatal("the re-appended copy's segment is not held after the original retired")
+	}
+}
+
+func TestPendingReappendChainRegistersAtTheFinalHome(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	oldSeg, midSeg, newSeg := f.takeIn(t), f.takeIn(t), f.takeIn(t)
+	oldLoc := segment.Location{Segment: oldSeg, Off: 100, Len: 20}
+	midLoc := segment.Location{Segment: midSeg, Off: 150, Len: 20}
+	newLoc := segment.Location{Segment: newSeg, Off: 200, Len: 20}
+	tr.RegisterReappend(oldLoc, midLoc)
+	tr.RegisterReappend(midLoc, newLoc)
+	rec := Rec{
+		Kind: format.KindUnmark, File: fid(1), Seg: oldSeg,
+		Ext: core.Extent{Off: 0, Len: 4096}, Pair: index.Numbers{Version: ver(1), Seq: 1},
+		Seq: 1, Tag: 1, Loc: oldLoc,
+	}
+	tr.Register(rec)
+	mid := rec
+	mid.Seg, mid.Loc = midSeg, midLoc
+	cp := rec
+	cp.Seg, cp.Loc = newSeg, newLoc
+	if got := tr.recs[rec.File][mid]; got != 0 {
+		t.Fatalf("the intermediate copy has %d registrations, want 0", got)
+	}
+	if got := tr.recs[rec.File][cp]; got != 1 {
+		t.Fatalf("the final copy has %d registrations, want 1", got)
+	}
+	if tr.Held(midSeg) {
+		t.Fatal("the intermediate copy's segment is still held after the chain moved on")
+	}
+	if !tr.Held(newSeg) {
+		t.Fatal("the final copy's segment is not held")
+	}
+}
+
+func TestAbandonReappendDropsTheHandoffAndItsPin(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	oldSeg, newSeg := f.takeIn(t), f.takeIn(t)
+	oldLoc := segment.Location{Segment: oldSeg, Off: 100, Len: 20}
+	newLoc := segment.Location{Segment: newSeg, Off: 200, Len: 20}
+	tr.RegisterReappend(oldLoc, newLoc)
+	if !tr.Held(newSeg) {
+		t.Fatal("the handoff did not pin the copy's segment")
+	}
+	tr.AbandonReappend(oldLoc)
+	if _, ok := tr.pendingReappends[oldLoc]; ok {
+		t.Fatal("the abandoned handoff is still pending")
+	}
+	if tr.Held(newSeg) {
+		t.Fatal("the abandoned handoff's pin still holds the copy's segment")
+	}
+	// A later re-append of the failed record is let through without a
+	// handoff, and so is a chained re-append of the copy.
+	tr.RegisterReappend(oldLoc, newLoc)
+	if _, ok := tr.pendingReappends[oldLoc]; ok {
+		t.Fatal("a re-append after the abandon recreated the handoff")
+	}
+	if tr.Held(newSeg) {
+		t.Fatal("a re-append after the abandon pinned the copy's segment")
+	}
+}
+
+func TestAbandonReappendDropsTheWholeChain(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	oldSeg, midSeg, newSeg := f.takeIn(t), f.takeIn(t), f.takeIn(t)
+	oldLoc := segment.Location{Segment: oldSeg, Off: 100, Len: 20}
+	midLoc := segment.Location{Segment: midSeg, Off: 150, Len: 20}
+	newLoc := segment.Location{Segment: newSeg, Off: 200, Len: 20}
+	tr.RegisterReappend(oldLoc, midLoc)
+	tr.RegisterReappend(midLoc, newLoc)
+	tr.AbandonReappend(midLoc)
+	if len(tr.pendingReappends) != 0 {
+		t.Fatalf("pending re-appends = %v, want the whole chain dropped", tr.pendingReappends)
+	}
+	if tr.Held(midSeg) || tr.Held(newSeg) {
+		t.Fatalf("a dropped chain still holds a segment: mid %v new %v", tr.Held(midSeg), tr.Held(newSeg))
+	}
+	tr.RegisterReappend(oldLoc, midLoc)
+	if _, ok := tr.pendingReappends[oldLoc]; ok {
+		t.Fatal("a re-append from a tombstoned place recreated the handoff")
+	}
+}
+
+func TestPendingReappendReplacementKeepsTheDownstreamChain(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	oldSeg, midSeg, newSeg, finalSeg := f.takeIn(t), f.takeIn(t), f.takeIn(t), f.takeIn(t)
+	oldLoc := segment.Location{Segment: oldSeg, Off: 100, Len: 20}
+	midLoc := segment.Location{Segment: midSeg, Off: 150, Len: 20}
+	newLoc := segment.Location{Segment: newSeg, Off: 200, Len: 20}
+	finalLoc := segment.Location{Segment: finalSeg, Off: 250, Len: 20}
+	tr.RegisterReappend(oldLoc, midLoc)
+	tr.RegisterReappend(midLoc, newLoc)
+	tr.RegisterReappend(newLoc, finalLoc)
+	// The original's latest re-append lands directly at newLoc, replacing
+	// the first hop. The chain from newLoc to finalLoc must survive.
+	tr.RegisterReappend(oldLoc, newLoc)
+	rec := Rec{
+		Kind: format.KindUnmark, File: fid(1), Seg: oldSeg,
+		Ext: core.Extent{Off: 0, Len: 4096}, Pair: index.Numbers{Version: ver(1), Seq: 1},
+		Seq: 1, Tag: 1, Loc: oldLoc,
+	}
+	tr.Register(rec)
+	mid := rec
+	mid.Seg, mid.Loc = midSeg, midLoc
+	atNew := rec
+	atNew.Seg, atNew.Loc = newSeg, newLoc
+	final := rec
+	final.Seg, final.Loc = finalSeg, finalLoc
+	if got := tr.recs[rec.File][mid]; got != 0 {
+		t.Fatalf("the superseded intermediate has %d registrations, want 0", got)
+	}
+	if got := tr.recs[rec.File][atNew]; got != 0 {
+		t.Fatalf("the replaced target has %d registrations, want 0", got)
+	}
+	if got := tr.recs[rec.File][final]; got != 1 {
+		t.Fatalf("the final copy has %d registrations, want 1", got)
+	}
+	if tr.Held(midSeg) || tr.Held(newSeg) {
+		t.Fatalf("a superseded handoff still holds a segment: mid %v new %v", tr.Held(midSeg), tr.Held(newSeg))
+	}
+	if !tr.Held(finalSeg) {
+		t.Fatal("the final copy's segment is not held")
+	}
+}
+
+func TestRegisterForgetHandoffMovesTheChain(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	oldSeg, midSeg, newSeg := f.takeIn(t), f.takeIn(t), f.takeIn(t)
+	rec := forgetAt(76)
+	rec.Tag, rec.Seg = 1, oldSeg
+	rec.Loc = segment.Location{Segment: oldSeg, Off: 100, Len: 20}
+	midLoc := segment.Location{Segment: midSeg, Off: 150, Len: 20}
+	newLoc := segment.Location{Segment: newSeg, Off: 200, Len: 20}
+	tr.RegisterReappend(rec.Loc, midLoc)
+	tr.RegisterReappend(midLoc, newLoc)
+	tr.Register(rec)
+	cp := rec
+	cp.Seg, cp.Loc = newSeg, newLoc
+	if got := tr.recs[rec.File][cp]; got != 1 {
+		t.Fatalf("the forget handoff's final copy has %d registrations, want 1", got)
+	}
+	if len(tr.pendingReappends) != 0 {
+		t.Fatalf("pending re-appends = %v, want the chain drained", tr.pendingReappends)
+	}
+	if tr.Held(midSeg) {
+		t.Fatal("the intermediate forget copy's segment is still held")
+	}
+	if !tr.Held(newSeg) {
+		t.Fatal("the final forget copy's segment is not held")
 	}
 }

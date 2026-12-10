@@ -9,6 +9,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
 	"github.com/cubbit/dittofs/pkg/journal/internal/reclaim"
+	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 )
 
 // Forget drops tag whole: it appends one header-only forget record naming
@@ -42,12 +43,21 @@ import (
 // through Account, its tag marks, its drop ranges for the records below the
 // record's sequence number — and the segments the drop emptied are offered
 // to the retirement worker with the forget record as their causality
-// record. The forget record itself registers live against the snapshot of
-// the segments that held the tag's records when the barrier passed: it stays
-// live while any of them remains, so a segment holding only the forgotten
-// tag's records retires only once the record that ends them is durable. The
-// tag leaves the stranded set, and its record-byte figures leave the segment
-// set, so Stats no longer lists a tag whose records still sit on disk.
+// record. The forget record itself registers pending against the snapshot
+// of the segments that held the tag's records when the barrier passed, and
+// stays live while any of them remains, so a segment holding only the
+// forgotten tag's records retires only once the record that ends them is
+// durable. The barrier is not the whole snapshot: a failed window's
+// re-append runs outside the file append domains, so BeginForget arms a
+// per-tag ledger before the snapshot, every content re-append that lands
+// while the forget is in flight records its segment there, and NoteForgotten
+// returns
+// them for CompleteForget to add to every live placement before the tag
+// drops. A failed forget's record is suppressed on the failure path, so the
+// window cannot bind it behind the caller's back; the caller retries the
+// uncertain outcome until one returns nil. The tag leaves the stranded set,
+// and its record-byte figures leave the segment set, so Stats no longer
+// lists a tag whose records still sit on disk.
 func (c *Core) Forget(ctx context.Context, tag core.ShareTag) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -151,12 +161,27 @@ func (c *Core) Forget(ctx context.Context, tag core.ShareTag) error {
 		unlock()
 	}
 
-	// The liveness snapshot, taken after the barrier and before the record
-	// is appended: the segments holding the tag's record bytes now are the
-	// only ones that can hold a record of the tag below the record drawn
-	// next, and the registration re-checks each of them against the set, so
-	// one the worker retires between here and there costs the snapshot
-	// nothing.
+	// The re-append ledger is armed before the snapshot: a failed window's
+	// re-append may run outside any file's append domain, so the barrier
+	// alone cannot place it. BeginForget waits out re-appends already in
+	// their check-and-append section, whose segments the snapshot then
+	// names, and every later one records its segment in the tag's ledger
+	// until NoteForgotten closes the collection.
+	var seq core.Seq
+	c.dur.BeginForget(tag)
+	gateArmed := true
+	defer func() {
+		if gateArmed {
+			c.dur.CancelForget(tag)
+		}
+	}()
+
+	// The liveness snapshot, taken after the barrier and the ledger's arm,
+	// before the record is appended: the segments holding the tag's record
+	// bytes now are the only ones that can hold a record of the tag below
+	// the record drawn next, and the registration re-checks each of them
+	// against the set, so one the worker retires between here and there
+	// costs the snapshot nothing.
 	var below []core.SegmentID
 	for _, row := range c.set.Snapshot() {
 		if row.Tags[tag] > 0 {
@@ -175,7 +200,7 @@ func (c *Core) Forget(ctx context.Context, tag core.ShareTag) error {
 	if !draw.Append {
 		return &core.NoSpaceError{Limit: core.LimitHeadroom, Missing: 1, Unit: core.UnitEntries}
 	}
-	seq, err := c.counters.NextSeq()
+	seq, err = c.counters.NextSeq()
 	if err != nil {
 		c.headroom.Refund(draw)
 		return err
@@ -186,8 +211,17 @@ func (c *Core) Forget(ctx context.Context, tag core.ShareTag) error {
 		Tag:  tag,
 	}, format.RecordBody{})
 	if err != nil {
-		// The record never landed, so the headroom never spent it.
+		// The record may have reached the stream's ledger before the
+		// error, so suppress its re-append rather than leave a record the
+		// caller was told did not land. Nothing was registered yet, so
+		// there is no liveness to abandon, but a re-append that already
+		// raced the failure may have left a handoff to drop.
 		c.headroom.Refund(draw)
+		if pl.Loc != (segment.Location{}) {
+			c.liveness.AbandonReappend(pl.Loc)
+		}
+		c.dur.FailForget(tag, seq)
+		gateArmed = false
 		return err
 	}
 	c.headroom.Drawn(draw, pl.Loc.Segment)
@@ -200,10 +234,12 @@ func (c *Core) Forget(ctx context.Context, tag core.ShareTag) error {
 	// seal, retire as not-held and take with it, a crash handing the
 	// tracker back a durable forget nothing answered for while a below
 	// segment still stands with the tag's records for a rebuild to apply.
-	// The snapshot was taken at the barrier: the record is live while any
-	// segment that held the tag's records below it remains, so no retirement
-	// frees the record's own segment early, and every later error path — a
-	// refused drop, a marks refusal — still finds the record registered.
+	// The snapshot was taken after the barrier with the re-append ledger
+	// armed: the record is live while any segment that held the tag's records
+	// below it remains, so no retirement frees the record's own segment
+	// early, and every later error path — a refused drop, a marks refusal —
+	// still finds the record registered. The pending hold keeps it live even
+	// when its snapshot is empty, until CompleteForget resolves it.
 	forgetRec := reclaim.Rec{
 		Kind: format.KindForget,
 		Seg:  pl.Loc.Segment,
@@ -212,7 +248,7 @@ func (c *Core) Forget(ctx context.Context, tag core.ShareTag) error {
 		Tag:  tag,
 		Loc:  pl.Loc,
 	}
-	c.liveness.RegisterForget(forgetRec, below)
+	c.liveness.RegisterForgetPending(forgetRec, below)
 
 	// decision: nothing is dropped before the record is durable, so a
 	// failed window — the record unsynced, its segment ended — answers the
@@ -222,34 +258,43 @@ func (c *Core) Forget(ctx context.Context, tag core.ShareTag) error {
 	// were. Overturned by the durability layer gaining an undo for an
 	// appended-but-unsynced header-only record, which would allow a drop
 	// beside a failed one and a re-issuable forget in the same window.
-	if err := c.dur.WaitDurable(pl.Loc); err != nil {
-		// The refusal takes the registration back with it: the record drew
-		// live the moment its bytes landed, but a caller answered with a
-		// failure owns nothing it told the tag left whole. What a leaked
-		// registration would cost is its home — the failure ends the
-		// segment, and the read-only fence a persistent failure raises
-		// stops every pass for the journal's life, so a live count nothing
-		// resolves stays held for ever. The failed record answers droppable
-		// once unregistered — its snapshot left with the registration — so
-		// the re-learn a later unit runs keeps it dead, and the home retires
-		// with the record's bytes uncarried once the journal serves again.
-		//
-		// decision: a refused forget unregisters its record, so a caller
-		// told the forget failed owns nothing registered. One channel
-		// stays open: a one-shot sync failure, raising no read-only
-		// fence, lets the window resolution re-append the record durably
-		// behind the error, and it then binds on disk. Close this
-		// channel once the re-append suppresses a record whose forget
-		// answered an error, or an admission-level undo owns it.
-		c.liveness.Unregister(forgetRec)
+	durableLoc, err := c.dur.WaitDurableAt(pl.Loc)
+	if err != nil {
+		// The failure is an uncertain outcome: a one-shot sync failure
+		// leaves the record's bytes in an ended segment with no read-only
+		// fence, and the window may still re-append it. Suppress that
+		// re-append, then take the pending registration back: a caller
+		// answered with a failure owns nothing it told the tag left whole.
+		// The caller retries the forget; the successful retry's
+		// NoteForgotten clears the suppression. Every placement goes,
+		// including a copy a repack carried while the record was pending.
+		c.dur.FailForget(tag, seq)
+		gateArmed = false
+		c.liveness.AbandonForget(forgetRec)
 		return err
 	}
 
 	// From here a failed window's re-append skips the tag's content records
-	// below the forget record's sequence number: a copy of one would sit in a
-	// segment the record's liveness snapshot never named. Header-only records
-	// are not skipped; NoteForgotten says why none needs to be.
-	c.dur.NoteForgotten(tag, seq)
+	// below the forget record's sequence number, and the ledger names every
+	// content re-append that landed while the forget was in flight. Both
+	// join the forget's liveness before the tag drops, so a copy made
+	// outside the barrier cannot outlive the record that ends it. The
+	// placement the wait followed is the identity's durable primary.
+	committed := c.dur.CommitForget(tag, seq, func(raced []core.SegmentID) bool {
+		return c.liveness.CompleteForget(forgetRec, raced, durableLoc)
+	})
+	if !committed {
+		// The wait answered durable, but no registered placement is the
+		// one it followed. Do not acknowledge a forget whose durable copy
+		// liveness cannot name: suppress the failed record and leave the
+		// tag for the caller's retry. CommitForget restored the runtime
+		// mark, the older suppressions and the ledger before returning.
+		c.dur.FailForget(tag, seq)
+		c.liveness.AbandonForget(forgetRec)
+		gateArmed = false
+		return fmt.Errorf("datapath: forget of tag %d has no confirmed durable placement", tag)
+	}
+	gateArmed = false
 
 	// The epoch moves first, before the index's entries drop: a pass
 	// that reads it around its comparison and finds it changed knows a

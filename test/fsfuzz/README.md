@@ -1,0 +1,55 @@
+# fsfuzz — differential file-system fuzzing against a reference server
+
+The tool [DESIGN.md](DESIGN.md) describes. It runs random 12-step plans of file system calls
+as several users, on a reference server's share and on DittoFS's, and compares every errno
+and every output. Each round starts from a tree of directories and files with content,
+listed in the plan's `# tree` lines, and its steps draw their paths from a fixed pool that
+also holds names nothing created yet.
+
+The protocol is separate from the tool. `--proto smb` runs domain users over cifs against a
+Samba reference; `--dut ref` compares that reference against a second reference server, which
+is the fixture's and comparer's control. The DittoFS SMB cell is reported not run until the
+node serves SMB. An NFS reference over knfsd is the next backend.
+
+Linux only, as root, with `docker` (or `podman`), `mount.cifs` and `keyutils`; `kinit` for
+`--auth krb5`.
+
+```sh
+go build -o /var/tmp/fsfuzz-bin ./test/fsfuzz/cmd/fsfuzz   # as yourself, not root
+
+/var/tmp/fsfuzz-bin fixture up --proto smb --dut ref   # DC + Samba member + two cifs mounts
+/var/tmp/fsfuzz-bin plan --proto smb --round 42        # print test 42 without running it
+/var/tmp/fsfuzz-bin run --proto smb --from 1 --count 200           # run tests 1..200
+/var/tmp/fsfuzz-bin run --plan fsfuzz-reports/round-42/minimized.plan
+/var/tmp/fsfuzz-bin fixture down --proto smb
+```
+
+`fixture up --dut dfs` is the DittoFS side. It writes `env.json` with the reason dt reports
+the rounds not run, until the node serves SMB.
+
+Build both as yourself: the rest runs as root, and root running `go build` would leave root's
+files in your Go caches. The workers run the fuzzer under the domain users' uids, so it goes
+where they can run it. `dt`'s `fs-fuzz` suite has `dt` build both into `{bin}` and copies the
+fuzzer out to the same place.
+
+`fixture up` takes `--auth ntlm|krb5` and `--profile sd|posix`; `run` reads them back from
+the fixture's state (`/var/tmp/fsfuzz` unless `--state`). `run --junit FILE` also writes one
+JUnit test case per round, which is how `dt` reports each round (DESIGN.md §12.3).
+
+Test N is always the same plan for a generator version (`--gen`, default the newest). A
+diverging round is replayed three times; a stable one is minimised, and its report —
+original and minimised plan, both sides' trace, the replay command — goes to
+`fsfuzz-reports/round-N/`. An issue for a divergence quotes the report's summary line and
+pastes `minimized.plan` whole: the plan is the reproducer (DESIGN.md §12.4). Exit status: 0 nothing new, 1 a new divergence, 75 rounds not run (a failed probe
+included; `dt` grades 75 as not run), 2 the command could not start.
+
+- `known-smb.yaml` — accepted SMB divergences, one per signature, each with its reason and an
+  issue, or a `spec` citing the rule for a by-design difference (DESIGN.md §12.2).
+- `corpus/` — minimised plans of fixed bugs, replayed with `run --plan`.
+
+| Package | What |
+|---|---|
+| `sd/` | the fuzzer's own security descriptor codec and SDDL with symbolic trustees |
+| `fuzz/` | plans, protocols, domains, generator, worker, runner, comparison, minimiser, reports |
+| `fixture/smb/` | the SMB topology: AD-DC container, Samba member (`ref.sh`), cifs mounts |
+| `cmd/fsfuzz/` | the command |

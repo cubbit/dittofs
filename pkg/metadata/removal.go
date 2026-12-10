@@ -381,10 +381,10 @@ func chargedIn(r kv.Reader, share entity.ShareID, file entity.FileID, f entity.F
 		if err != nil {
 			return 0, false, err
 		}
-		atStart := false // the merged hole's key holds an edge hole already
+		atStart := false // the merged hole's key holds an edge hole it joins
 		for _, h := range edges {
 			n -= h.Intersect(e).Length
-			atStart = atStart || h.Offset <= e.Offset
+			atStart = atStart || !h.Lost && h.Offset <= e.Offset // no hole joins a lost run
 		}
 		if replaces && !atStart {
 			if b, ok, err := get(r, holeKey(share, file, e.Offset)); err != nil {
@@ -422,36 +422,37 @@ func chargedIn(r kv.Reader, share entity.ShareID, file entity.FileID, f entity.F
 // masked piece inside: phase 1 counts that piece's bytes itself, so nothing
 // owes them back later. That is at most two records of each kind, and back
 // is the bytes owed for a masked hole a piece's key replaces. A deallocate
-// joins its edge holes into its merged hole instead.
+// joins its edge holes into its merged hole instead, all but a lost run,
+// which no hole joins, so it narrows those whether or not holes is set.
 func narrowStraddlers(tx kv.Txn, share entity.ShareID, file entity.FileID, f entity.File, ms masks, e entity.Extent, holes bool) (back int64, err error) {
-	if holes {
-		hs, err := edgeHoles(tx, share, file, f, ms, e)
-		if err != nil {
-			return 0, err
+	hs, err := edgeHoles(tx, share, file, f, ms, e)
+	if err != nil {
+		return 0, err
+	}
+	for _, h := range hs {
+		if !holes && !h.Lost || !h.Overlaps(e) {
+			continue // touches e, outside it already
 		}
-		for _, h := range hs {
-			if !h.Overlaps(e) {
-				continue // touches e, outside it already
+		if h.Offset >= e.Offset {
+			if err := tx.Delete(holeKey(share, file, h.Offset)); err != nil {
+				return 0, err
 			}
-			if h.Offset >= e.Offset {
-				if err := tx.Delete(holeKey(share, file, h.Offset)); err != nil {
+		}
+		for _, x := range []entity.Extent{entity.ExtentOf(h.Offset, min(h.End(), e.Offset)), entity.ExtentOf(max(h.Offset, e.End()), h.End())} {
+			if x.Length <= 0 {
+				continue
+			}
+			if x.Offset != h.Offset {
+				b, err := replacedHole(tx, share, file, ms, x.Offset)
+				if err != nil {
 					return 0, err
 				}
+				back += b
 			}
-			for _, x := range []entity.Extent{entity.ExtentOf(h.Offset, min(h.End(), e.Offset)), entity.ExtentOf(max(h.Offset, e.End()), h.End())} {
-				if x.Length <= 0 {
-					continue
-				}
-				if x.Offset != h.Offset {
-					b, err := replacedHole(tx, share, file, ms, x.Offset)
-					if err != nil {
-						return 0, err
-					}
-					back += b
-				}
-				if err := tx.Set(holeKey(share, file, x.Offset), encodeHole(hole{Extent: x, Version: h.Version, Born: h.Born})); err != nil {
-					return 0, err
-				}
+			piece := h
+			piece.Extent = x
+			if err := tx.Set(holeKey(share, file, x.Offset), encodeHole(piece)); err != nil {
+				return 0, err
 			}
 		}
 	}
@@ -501,7 +502,7 @@ func mergedHole(tx kv.Txn, share entity.ShareID, file entity.FileID, f entity.Fi
 	if err != nil {
 		return hole{}, 0, err
 	}
-	joined := slices.DeleteFunc(edges, func(h hole) bool { return !bound.Contains(h.Extent) })
+	joined := slices.DeleteFunc(edges, func(h hole) bool { return h.Lost || !bound.Contains(h.Extent) })
 	for _, h := range joined {
 		m.Extent = entity.ExtentOf(min(m.Offset, h.Offset), max(m.End(), h.End()))
 	}
@@ -840,7 +841,7 @@ func joinCloneEdges(tx kv.Txn, share entity.ShareID, f *entity.File, ms masks, e
 			return 0, err
 		}
 		for _, h := range hs {
-			if done[h.Offset] || !e.Contains(h.Extent) || ms.masked(h.Version, h.Extent) || h.Offset != e.Offset && h.End() != e.End() {
+			if done[h.Offset] || h.Lost || !e.Contains(h.Extent) || ms.masked(h.Version, h.Extent) || h.Offset != e.Offset && h.End() != e.End() {
 				continue
 			}
 			done[h.Offset] = true

@@ -117,6 +117,26 @@ func TestShellVariablesAreNotPlaceholders(t *testing.T) {
 	}
 }
 
+// A suite names a program of the checkout as {bin}/NAME, and only a program
+// BinPackages knows is accepted.
+func TestBinNamedProgram(t *testing.T) {
+	y := "version: 1\ndefaults: { format: exit, tier: merge, timeout: { test: 30m, cell: 60m } }\n" +
+		"suites:\n  a: { cmd: [\"{bin}/fsfuzz run\"] }\n"
+	r, err := Parse(t.TempDir(), []byte(y))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.Units(r.Suites[0])[0].Bins(); len(got) != 1 || got[0] != "fsfuzz" {
+		t.Errorf("bins %q, want only fsfuzz", got)
+	}
+
+	bad := "version: 1\ndefaults: { format: exit, tier: merge, timeout: { test: 30m, cell: 60m } }\n" +
+		"suites:\n  a: { cmd: [\"{bin}/fsfuz run\"] }\n"
+	if _, err := Parse(t.TempDir(), []byte(bad)); err == nil || !strings.Contains(err.Error(), "no such program") {
+		t.Errorf("unknown program: %v, want a refusal", err)
+	}
+}
+
 // A shell's ${tools}/x in an sh command isn't a test tool the suite names.
 func TestShellVariableNamesNoTool(t *testing.T) {
 	y := "version: 1\ndefaults: { format: exit, tier: merge, timeout: { test: 30m, cell: 60m } }\n" +

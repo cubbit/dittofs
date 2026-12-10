@@ -867,6 +867,41 @@ func TestBinOncePerRun(t *testing.T) {
 	}
 }
 
+// A suite that names another program of the checkout as {bin}/NAME gets it
+// built into {bin} as the user, beside dfs and dfsctl, and runs it from there.
+func TestBinNamedProgram(t *testing.T) {
+	fakeSudo(t)
+	mark := filepath.Join(t.TempDir(), "mark")
+	files := withBins(map[string]string{
+		"go.mod": goModule["go.mod"],
+		"test/fsfuzz/cmd/fsfuzz/main.go": `package main
+
+import (
+	"os"
+	"path/filepath"
+)
+
+func main() {
+	dir := filepath.Dir(os.Args[0])
+	for _, n := range []string{"dfs", "dfsctl"} {
+		if _, err := os.Stat(filepath.Join(dir, n)); err != nil {
+			os.Exit(1)
+		}
+	}
+	_ = os.WriteFile(os.Getenv("DT_MARK"), nil, 0o644)
+}
+`,
+	})
+	y := "suites:\n  g: { cmd: [\"{bin}/fsfuzz\"], needs: [root], env: { DT_MARK: \"" + mark + "\" } }\n"
+	o, _, _ := goRun(t, y, files)
+	if o.Result != report.Passed {
+		t.Fatalf("outcome %+v", o)
+	}
+	if _, err := os.Stat(mark); err != nil {
+		t.Errorf("fsfuzz did not run from {bin}: %v", err)
+	}
+}
+
 // When dfs or dfsctl doesn't build, the root cell didn't run, and its log
 // has the build's output.
 func TestBinBuildFailure(t *testing.T) {
@@ -875,7 +910,7 @@ func TestBinBuildFailure(t *testing.T) {
 	files["cmd/dfs/main.go"] = "package main\n\nfunc main() { notDefined() }\n"
 	o, _, dir := goRun(t, "suites:\n  g: { cmd: go test ./..., format: go-json, needs: [root] }\n", files)
 	log, _ := os.ReadFile(filepath.Join(dir, "logs", "g.log"))
-	if o.Result != report.NotRun || !strings.Contains(o.Note, "dfs and dfsctl didn't build") || !strings.Contains(string(log), "notDefined") {
+	if o.Result != report.NotRun || !strings.Contains(o.Note, "{bin} didn't build") || !strings.Contains(string(log), "notDefined") {
 		t.Errorf("outcome %+v\nlog:\n%s", o, log)
 	}
 }

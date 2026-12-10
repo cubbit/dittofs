@@ -2980,7 +2980,7 @@ service, before any wire suite runs:
 | §16.5 a failure an `IOCTL` shares | Mark a file sparse (`FSCTL_SET_SPARSE`) and write two data ranges with a hole between of at least 64 KiB, aligned to 64 KiB, as a Windows reference needs to report a hole. Send `CREATE`, then a related `IOCTL` `FSCTL_QUERY_ALLOCATED_RANGES` over the file with a 16-byte output buffer, then a related `CLOSE`: the `CLOSE` answers the `IOCTL`'s status with no call, and the open stays (a `READ` on its `FileId` succeeds). The file is marked sparse so the row holds against a server that reports a file not marked so as one range, which would fit. | a `NotFailure` row keyed by a sentinel other FSCTLs share, which runs the related members after a failure |
 | §16.5 a copychunk failure in a chain | Open a file and take its resume key (`FSCTL_SRV_REQUEST_RESUME_KEY`). Send `FSCTL_SRV_COPYCHUNK` on that open with a `MaxOutputResponse` of 8 bytes, below the 12-byte `SRV_COPYCHUNK_RESPONSE`, then a related `CLOSE`: the `IOCTL` is a plain `STATUS_INVALID_PARAMETER` failure (MS-SMB2 3.3.5.15.6), the status of copychunk's `NotFailure` pair, and the `CLOSE` answers it with no call, and the open stays. | a `NotFailure` row for copychunk keyed on its status or a shared error rather than its own value, which would run the related members after a plain failure |
 | §16.5 a session in setup | Send a `SESSION_SETUP` for a new session that the server answers `STATUS_MORE_PROCESSING_REQUIRED`, then a related `TREE_CONNECT`: it is refused at `Unwrap` with `STATUS_USER_SESSION_DELETED`, in a record of its own, its response's `SessionId` the new session's, and no tree is connected; a related `CLOSE` in its place is refused, and no open is closed. Then re-authenticate a valid session with a leg answered `STATUS_MORE_PROCESSING_REQUIRED`, followed by a related `TREE_CONNECT`: it runs as the identity the session already holds. Repeat on an expired session: the `TREE_CONNECT` is refused `STATUS_NETWORK_SESSION_EXPIRED`, §4.1's rule. Bind a second connection to a valid session with a leg answered `STATUS_MORE_PROCESSING_REQUIRED`, followed by a related `LOGOFF`: it is refused with `STATUS_USER_SESSION_DELETED`, and the session still serves its first connection. | a related member run on a new session that has not finished its setup, or on a connection not yet bound to its session, or one refused on a valid session mid re-authentication |
-| §16.4 end to end | smbtorture, the Windows Protocol Test Suites, the platform clients and smbfuzz run through `dt` ([RFC 29](rfc-29-test-harness.md)) as the end-to-end layer above the vectors and fuzz targets, green at §18's release goal. | a translation correct in vectors but wrong against a real client |
+| §16.4 end to end | smbtorture, the Windows Protocol Test Suites, the platform clients and fsfuzz run through `dt` ([RFC 29](rfc-29-test-harness.md)) as the end-to-end layer above the vectors and fuzz targets, green at §18's release goal. | a translation correct in vectors but wrong against a real client |
 
 ### 16.7 Monitoring
 
@@ -3122,7 +3122,7 @@ name, a SID, a principal or a client address
 this section's: smbtorture, its `smb2.*` list and its Kerberos option; the
 Windows Protocol Test Suites (WPTS), the file server's MS-SMB2 and MS-FSA
 cases; the platform clients, Linux's at 3.1.1 and at 2.1, macOS's and
-Windows's own, each running its workloads over a mount; and smbfuzz, its rounds
+Windows's own, each running its workloads over a mount; and fsfuzz, its rounds
 compared with a reference server joined to the same domain. Each, and any
 other SMB conformance or interop suite the harness registers, is green when
 this RFC's implementation is done: every test passes except those listed in
@@ -3135,7 +3135,7 @@ against Windows or only against Samba (WPTS
 `BVT_SharePermission_AccessAllow_UserSid`, which needs Netlogon on the computer
 WPTS runs on, stays skipped after the domain join), one that needs a hook only Samba's
 server has (a test-only control code, a file-system module, a clustered
-database), or an smbfuzz divergence where the reference server departs from
+database), or an fsfuzz divergence where the reference server departs from
 MS-SMB2 or MS-FSA. It stays in its suite's known-failure file as `proto`,
 `permanent`, or `env` when only the computer the tool runs on lacks what it
 needs, `wontfix`, with that reason
@@ -3170,7 +3170,7 @@ that starts passing means the decision changed and this list is stale.
 A single-node run also expects Witness's tests to fail, WPTS `BVT_SWN*` and
 `BVT_Witnessr*` and smbtorture `rpc.witness`: Witness is **(cluster)** (§14),
 and one node serves none. A cluster run expects them to pass. No decision above
-fails a platform client's workload, and smbfuzz names rounds, not tests; their
+fails a platform client's workload, and fsfuzz names rounds, not tests; their
 entries, if any, and any other suite's v2 failure the table misses, are filled
 from their first run, each citing the section whose decision fails it.
 
@@ -3207,9 +3207,11 @@ rows reaching one file over SMB and NFS in `e2e/cross-protocol`, those with a
 Linux kernel client in `e2e`, those that need Windows itself in
 `clients/windows`, the platform clients' workloads over a mount in `clients`,
 `clients/smb21` and `clients/macos`, and the hour-long profile-container run
-in `system`. smbfuzz's rounds have no suite yet: its fixture drove v1's API and
-left with it, and it returns, from test/smbfuzz at v0.37.0, once it drives
-this one's. No suite
+in `system`. fsfuzz's SMB rounds are registered as `fs-fuzz` (the tool restored
+from the deleted test/smbfuzz as test/fsfuzz): the DittoFS base cell reports not
+run until the node serves SMB, and the `fs-fuzz/samba` option runs the
+reference control. Once the DittoFS SMB backend is written, the base cell compares
+DittoFS against the Samba reference. No suite
 runs yet the wire tests against a reference or Windows server, or the steps §18
 marks cluster.
 

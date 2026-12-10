@@ -51,17 +51,21 @@ func TestAnUnnamedZeroHeaderSegmentsRecordsAreScanned(t *testing.T) {
 }
 
 // A zero-header segment whose records verify but whose header slot no proof
-// covers is no spare: the records attach, nothing is damaged, and the header is
-// torn, so the segment ends with no tail to cut.
-func TestAnUnnamedZeroHeaderSegmentWithNoProofIsEndedNotSkipped(t *testing.T) {
+// covers is no spare, and no record in it was ever acknowledged: a take's
+// header is written before its first sync. Its records are torn, never
+// attached — one may be a later piece of a split write whose earlier piece
+// its predecessor lost — nothing is damaged, and the segment ends at its
+// first record slot.
+func TestAnUnnamedZeroHeaderSegmentWithNoProofIsEndedWithItsRecordsTorn(t *testing.T) {
 	r := newRig(t)
 	r.writeFormat()
 	r.plantSeg(2, zeroHeader(buildSeg(2, tailRec(200, 0x4100), tailRec(201, 0x8100))))
 	st := runUnchanged(t, r, 2)
-	if got := planted(st); got != 2 {
-		t.Errorf("the index holds %d entries, want 2: the records attach", got)
+	if got := planted(st); got != 0 {
+		t.Errorf("the index holds %d entries, want none: a headerless take's records are torn", got)
 	}
-	wantFate(t, st, 2, fateEnded, 0)
+	noTornReport(t, st)
+	wantFate(t, st, 2, fateEnded, format.SegmentHeaderSize)
 	wantDamaged(t, st)
 }
 
@@ -98,7 +102,7 @@ func TestAZeroHeaderSegmentsTailIsProvenLikeAnyOthers(t *testing.T) {
 		wantFate(t, st, 2, fateEnded, endB)
 		wantDamaged(t, st, 2)
 	})
-	t.Run("a torn tail record drops and the ended fate stands", func(t *testing.T) {
+	t.Run("a torn tail record drops with the unproven one before it", func(t *testing.T) {
 		endA := endAfter(tailRec(200, overwrite))
 		seg := buildSeg(2, tailRec(200, overwrite), tailRec(201, 0x8100))
 		seg[endA+format.RecordHeaderSize+8+2] ^= 0xff // B's payload, torn everywhere
@@ -108,11 +112,11 @@ func TestAZeroHeaderSegmentsTailIsProvenLikeAnyOthers(t *testing.T) {
 		r.plantSeg(2, zeroHeader(seg))
 		st := runUnchanged(t, r, 2)
 
-		if got := planted(st); got != 1 {
-			t.Errorf("the index holds %d entries, want 1: A attaches and the torn B drops as never written", got)
+		if got := planted(st); got != 0 {
+			t.Errorf("the index holds %d entries, want none: nothing proves the headerless take synced, so A drops with the torn B", got)
 		}
 		noTornReport(t, st)
-		wantFate(t, st, 2, fateEnded, endA)
+		wantFate(t, st, 2, fateEnded, format.SegmentHeaderSize)
 		wantDamaged(t, st)
 	})
 }

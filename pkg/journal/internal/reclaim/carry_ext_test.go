@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -871,11 +872,10 @@ func TestCarryBadRecordAbandonsUnit(t *testing.T) {
 	}
 }
 
-// plantForget appends one forget record of tag through the zero file's
-// stream — the stream a record naming no file belongs to — and registers it
-// live with the snapshot the caller names, the way the Forget path's own
-// barrier hands the registration its snapshot.
-func (f *copyFixture) plantForget(t *testing.T, tag core.ShareTag, snap []core.SegmentID) (reclaim.Rec, core.Seq) {
+// appendForget appends one forget record of tag through the zero file's
+// stream — the stream a record naming no file belongs to — and returns it
+// unregistered, for the caller to register durable or pending.
+func (f *copyFixture) appendForget(t *testing.T, tag core.ShareTag) (reclaim.Rec, core.Seq) {
 	t.Helper()
 	zero := core.FileID{}
 	unlock := f.core.Domains().Lock(zero)
@@ -893,11 +893,28 @@ func (f *copyFixture) plantForget(t *testing.T, tag core.ShareTag, snap []core.S
 	if err != nil {
 		t.Fatalf("Append of the forget record: %v", err)
 	}
-	rec := reclaim.Rec{
+	return reclaim.Rec{
 		Kind: format.KindForget, File: zero, Seg: pl.Loc.Segment,
 		Pair: index.Numbers{Seq: seq}, Seq: seq, Tag: tag, Loc: pl.Loc,
-	}
+	}, seq
+}
+
+// plantForget appends one forget record of tag and registers it durable with
+// the snapshot the caller names, the way the Forget path's own barrier hands
+// the registration its snapshot.
+func (f *copyFixture) plantForget(t *testing.T, tag core.ShareTag, snap []core.SegmentID) (reclaim.Rec, core.Seq) {
+	t.Helper()
+	rec, seq := f.appendForget(t, tag)
 	f.tracker.RegisterForget(rec, snap)
+	return rec, seq
+}
+
+// plantForgetPending appends one forget record of tag and registers it
+// pending, as a Forget whose durable return has not arrived does.
+func (f *copyFixture) plantForgetPending(t *testing.T, tag core.ShareTag, snap []core.SegmentID) (reclaim.Rec, core.Seq) {
+	t.Helper()
+	rec, seq := f.appendForget(t, tag)
+	f.tracker.RegisterForgetPending(rec, snap)
 	return rec, seq
 }
 
@@ -1014,7 +1031,12 @@ func TestCarryCarriesForgetRecord(t *testing.T) {
 
 	// A forget record whose tag the forgetting mark names is carried
 	// nothing: the tag's drop is the forget's own, the copy pass sharing
-	// the content half's seam, and its registration left standing.
+	// the content half's seam, and its registration left standing. Seal
+	// the zero file's stream first, so the second forget lands in a fresh
+	// segment and its snapshot names the copy's live segment rather than
+	// its own home.
+	f.sealSource(t, zero)
+	f.waitSpares(t)
 	f.forgetting = func(tag core.ShareTag) bool { return tag == copyTag }
 	frec2, _ := f.plantForget(t, copyTag, []core.SegmentID{cr.To.Segment})
 	if f.tracker.Droppable(frec2) {
@@ -1376,5 +1398,61 @@ func TestCarryDeferredLossSkipsAForgottenTag(t *testing.T) {
 	}
 	if still := dur.DeferredAgainst(sa); len(still) != 2 {
 		t.Fatalf("DeferredAgainst of the source after the carry = %+v, want both entries standing: the skip records nothing and ends nothing, the forget's own path clearing the marked share's", still)
+	}
+}
+
+// TestCarryForgetCarriesPending carries a forget whose Forget call has not
+// returned durable: the copy keeps the pending hold, so the older forget's
+// snapshot keeps the carried home until CompleteForget resolves both
+// placements and the home leaves the older snapshot.
+func TestCarryForgetCarriesPending(t *testing.T) {
+	f := newCopyFixture(t)
+	zero := core.FileID{}
+	fileA := copyFile(3)
+	recA, _, _ := f.plant(t, copyTag, fileA, []byte("records of the forgotten tag"), 0)
+	sa := recA.Segment
+	f.sealSource(t, fileA)
+	f.waitSpares(t)
+
+	src, _ := f.plantForgetPending(t, copyTag, []core.SegmentID{sa})
+	f.sealSource(t, zero)
+	f.waitSpares(t)
+
+	ctx := context.Background()
+	c := f.copier()
+	res, err := c.Copy(ctx, src.Seg)
+	if err != nil {
+		t.Fatalf("Copy of the pending forget's segment: %v", err)
+	}
+	carry, err := c.Carry(ctx, src.Seg, res)
+	if err != nil {
+		t.Fatalf("Carry of the pending forget's segment: %v", err)
+	}
+	if len(carry.Carried) != 1 {
+		t.Fatalf("Carry carried %d records (%+v), want the pending forget", len(carry.Carried), carry.Carried)
+	}
+	cp := carry.Carried[0].Rec
+	if !f.tracker.ForgetPendingOf(cp) {
+		t.Fatal("the carried forget is not pending, want the source's pending hold cloned")
+	}
+
+	older := src
+	older.Seq = src.Seq - 1
+	older.Pair = index.Numbers{Seq: older.Seq}
+	older.Seg = sa
+	older.Loc = segment.Location{}
+	f.tracker.RegisterForget(older, []core.SegmentID{cp.Seg})
+	if snap := f.tracker.ForgetSnapshotOf(older); !slices.Contains(snap, cp.Seg) {
+		t.Fatalf("the older snapshot %v does not name the pending newer forget's home %d, want it held until completion", snap, cp.Seg)
+	}
+
+	if !f.tracker.CompleteForget(src, nil, src.Loc) {
+		t.Fatal("CompleteForget did not confirm the durable placement")
+	}
+	if f.tracker.ForgetPendingOf(cp) {
+		t.Fatal("the carried forget is still pending after CompleteForget")
+	}
+	if snap := f.tracker.ForgetSnapshotOf(older); slices.Contains(snap, cp.Seg) {
+		t.Fatalf("the older snapshot %v still names the completed newer forget's home %d, want it removed", snap, cp.Seg)
 	}
 }

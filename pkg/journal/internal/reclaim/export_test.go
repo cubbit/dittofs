@@ -44,3 +44,9 @@ func (t *Tracker) LivePlacementsOf(rec Rec) int {
 // Retested answers how many registered records the re-test walks have
 // visited since the tracker was built.
 func (t *Tracker) Retested() int64 { return t.retested.Load() }
+
+// ForgetPendingOf reports whether rec's forget is still pending.
+func (t *Tracker) ForgetPendingOf(rec Rec) bool { return t.forgetPendingOf(rec) }
+
+// ForgetSnapshotOf returns a clone of rec's forget snapshot.
+func (t *Tracker) ForgetSnapshotOf(rec Rec) []core.SegmentID { return t.forgetSnapshotOf(rec) }

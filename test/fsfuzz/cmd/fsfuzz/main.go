@@ -1,0 +1,389 @@
+//go:build linux
+
+// Command fsfuzz is the differential file-system fuzzer DESIGN.md describes.
+//
+//	fsfuzz fixture up|down          bring the protocol's reference and mounts up or down
+//	fsfuzz plan --round N           print round N's plan
+//	fsfuzz run --from N --count M   run rounds N..N+M-1
+//	fsfuzz run --plan FILE          run one plan file
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"encoding/xml"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+
+	smbfixture "github.com/cubbit/dittofs/test/fsfuzz/fixture/smb"
+	"github.com/cubbit/dittofs/test/fsfuzz/fuzz"
+	harnessfixture "github.com/cubbit/dittofs/test/harness/fixture"
+	"github.com/cubbit/dittofs/test/harness/registry"
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		usage()
+	}
+	var err error
+	switch os.Args[1] {
+	case "worker":
+		err = worker()
+	case "plan":
+		err = planCmd(os.Args[2:], os.Stdout)
+	case "run":
+		var code int
+		code, err = runCmd(os.Args[2:])
+		if err == nil {
+			os.Exit(code)
+		}
+	case "fixture":
+		err = fixtureCmd(os.Args[2:])
+	default:
+		usage()
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "fsfuzz:", err)
+		os.Exit(2)
+	}
+}
+
+func usage() {
+	fmt.Fprintln(os.Stderr, "usage: fsfuzz fixture up|down [--proto smb] [--dut dfs|ref] | plan --round N [--proto smb] | run (--from N --count M | --plan FILE)")
+	os.Exit(2)
+}
+
+func worker() error {
+	var cfg fuzz.WorkerConfig
+	if err := json.Unmarshal([]byte(os.Getenv(fuzz.WorkerEnv)), &cfg); err != nil {
+		return fmt.Errorf("worker config: %w", err)
+	}
+	return fuzz.RunWorker(cfg, os.Stdin, os.Stdout)
+}
+
+func planCmd(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("plan", flag.ExitOnError)
+	round := fs.Uint64("round", 1, "round number")
+	gen := fs.Int("gen", fuzz.LatestGen, "generator version")
+	proto := fs.String("proto", "smb", "file protocol: smb until the NFS reference lands")
+	_ = fs.Parse(args)
+	p, err := fuzz.Generate(*proto, *gen, *round)
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprint(out, p.Format()); err != nil {
+		return err
+	}
+	return nil
+}
+
+func repoRoot() string {
+	out, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
+	if err != nil {
+		wd, _ := os.Getwd()
+		return wd
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// fixtureFlags are the flags every fixture command shares.
+type fixtureFlags struct {
+	state, auth, profile string
+	proto, dut, vers     string
+}
+
+func fixtureConfig(fs *flag.FlagSet, args []string) (smbfixture.Config, fixtureFlags) {
+	var f fixtureFlags
+	fs.StringVar(&f.state, "state", "/var/tmp/fsfuzz", "fixture state directory")
+	fs.StringVar(&f.auth, "auth", "ntlm", "ntlm or krb5")
+	fs.StringVar(&f.profile, "profile", "sd", "sd or posix")
+	fs.StringVar(&f.proto, "proto", "smb", "file protocol: smb until the NFS reference lands")
+	fs.StringVar(&f.dut, "dut", "dfs", "dfs, or ref for the reference against itself")
+	fs.StringVar(&f.vers, "vers", "", "the NFS version, for an NFS fixture")
+	_ = fs.Parse(args)
+	return smbfixture.Config{State: f.state, Repo: repoRoot(), Auth: f.auth, Profile: f.profile, Dut: f.dut, Log: os.Stderr}, f
+}
+
+// openBackend returns the fixture for proto. A protocol whose own fixture is
+// not written yet names why instead of bringing up the wrong one.
+func openBackend(proto string, c *smbfixture.Config) (fuzz.Backend, error) {
+	switch proto {
+	case "smb":
+		return smbfixture.New(c), nil
+	}
+	return nil, fmt.Errorf("no fixture for protocol %q", proto)
+}
+
+func fixtureCmd(args []string) error {
+	if len(args) < 1 {
+		usage()
+	}
+	fs := flag.NewFlagSet("fixture", flag.ExitOnError)
+	c, f := fixtureConfig(fs, args[1:])
+	if f.dut != "dfs" && f.dut != "ref" {
+		return fmt.Errorf("--dut %q: want dfs or ref", f.dut)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	switch args[0] {
+	case "up":
+		// decision: the SMB fixture refuses --dut dfs until it gains a DittoFS
+		// backend. dt's Unserved keeps the cell not run while the node serves
+		// no SMB; once it does, the cell goes red until that backend lands,
+		// which is the trigger to bring it up.
+		if f.dut != "ref" {
+			fx := &registry.Fixture{Profile: f.profile}
+			if f.proto == "smb" {
+				fx.SMB.Enabled = true
+			} else {
+				fx.NFS.Version = f.vers
+			}
+			why := harnessfixture.Unserved(fx)
+			if why != "" {
+				if err := smbfixture.WriteNotRun(f.state, f.proto, f.dut, why); err != nil {
+					return err
+				}
+				fmt.Printf("NOT RUN: %s\n", why)
+				return nil
+			}
+		}
+		b, err := openBackend(f.proto, &c)
+		if err != nil {
+			return err
+		}
+		env, err := b.Up(ctx)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("fixture up: ref %s, dut %s\n", env.RefRoot, env.DutRoot)
+		return nil
+	case "down":
+		b, err := openBackend(f.proto, &c)
+		if err != nil {
+			return err
+		}
+		return b.Down(ctx)
+	}
+	usage()
+	return nil
+}
+
+func runCmd(args []string) (int, error) {
+	fs := flag.NewFlagSet("run", flag.ExitOnError)
+	from := fs.Uint64("from", 1, "first round")
+	count := fs.Uint64("count", 1, "number of rounds")
+	gen := fs.Int("gen", fuzz.LatestGen, "generator version")
+	planFile := fs.String("plan", "", "run this plan file instead of generated rounds")
+	minimize := fs.Bool("minimise", true, "minimise stable failures")
+	reports := fs.String("reports", "fsfuzz-reports", "where failure reports go")
+	knownFile := fs.String("known", "", "known divergences (default test/fsfuzz/known-<proto>.yaml)")
+	stopFirst := fs.Bool("stop", false, "stop at the first new divergence")
+	noProbe := fs.Bool("no-probe", false, "skip the fixture probes")
+	junitFile := fs.String("junit", "", "also write one JUnit test case per round to this file, as dt reads it")
+	c, f := fixtureConfig(fs, args)
+	b, err := openBackend(f.proto, &c)
+	if err != nil {
+		return 2, err
+	}
+	env, err := b.Load()
+	if err != nil {
+		return 2, err
+	}
+	// Only a --dut the caller asked for is checked: its default is dfs, and
+	// a documented `run` against a ref fixture leaves it out.
+	dutSet := dutWasSet(fs)
+	if env.Proto != f.proto || dutMismatch(dutSet, env.Dut, f.dut) {
+		return 2, fmt.Errorf("fixture is %s/%s, run asks for %s/%s", env.Proto, env.Dut, f.proto, f.dut)
+	}
+	c.Auth, c.Profile = env.Auth, env.Profile
+	if env.NotRun != "" {
+		fmt.Printf("NOT RUN: %s\n", env.NotRun)
+		return exitNotRun, nil
+	}
+	if *knownFile == "" {
+		*knownFile = filepath.Join(c.Repo, "test/fsfuzz/known-"+env.Proto+".yaml")
+	}
+	known, err := fuzz.LoadKnown(*knownFile)
+	if err != nil {
+		return 2, err
+	}
+	r, err := fuzz.NewRunner(*env, b.Hooks(), os.Stderr)
+	if err != nil {
+		return 2, err
+	}
+	defer r.Close()
+	r.SetKnown(known)
+	if !*noProbe {
+		if err := r.Probe(); err != nil {
+			fmt.Printf("NOT RUN: %v\n", err)
+			return exitNotRun, nil
+		}
+	}
+	var plans []*fuzz.Plan
+	if *planFile != "" {
+		f, err := os.Open(*planFile)
+		if err != nil {
+			return 2, err
+		}
+		p, err := fuzz.ParsePlan(f)
+		_ = f.Close() // opened read-only: a failed close loses nothing
+		if err != nil {
+			return 2, err
+		}
+		if p.Proto != env.Proto {
+			return 2, fmt.Errorf("plan is for protocol %s, fixture is %s", p.Proto, env.Proto)
+		}
+		if len(p.MountOptions) > 0 {
+			return 2, fmt.Errorf("plan draws mount options, which the fixture does not apply yet")
+		}
+		plans = append(plans, p)
+	} else {
+		for n := *from; n < *from+*count; n++ {
+			p, err := fuzz.Generate(env.Proto, *gen, n)
+			if err != nil {
+				return 2, err
+			}
+			plans = append(plans, p)
+		}
+	}
+	kernel, _ := exec.Command("uname", "-r").Output()
+	// The commit names what ran only when the tree is clean; "-dirty" says it
+	// was built from uncommitted changes, which no commit reproduces.
+	commit, _ := exec.Command("git", "-C", c.Repo, "describe", "--always", "--abbrev=9", "--dirty", "--exclude=*").Output()
+	var passed, knownN, failed, notRun int
+	var cases []junitCase
+	for _, p := range plans {
+		res := r.Run(p)
+		tc := junitCase{Code: fmt.Sprintf("round-%d", p.Round), Name: fmt.Sprintf("round-%d", p.Round), Classname: "fs-fuzz"}
+		switch {
+		case res.Err != nil:
+			notRun++
+			fmt.Printf("round %d: NOT RUN: %v\n", p.Round, res.Err)
+			tc.Skipped = &junitMessage{Message: "not run: " + res.Err.Error()}
+		case res.Diverge == nil && len(res.Known) > 0:
+			knownN++
+			fmt.Printf("round %d: ok but for known divergences %s\n", p.Round, strings.Join(res.Known, ", "))
+			tc.Out = "known divergences: " + strings.Join(res.Known, ", ")
+		case res.Diverge == nil:
+			passed++
+			fmt.Printf("round %d: ok\n", p.Round)
+		default:
+			failed++
+			fmt.Printf("round %d: DIVERGES at step %s: %s\n", p.Round, res.Diverge.Step, res.Signature())
+			tc.Failure = &junitMessage{Message: fmt.Sprintf("%s at step %s", res.Signature(), res.Diverge.Step)}
+			rp := &fuzz.Report{Round: p.Round, Gen: p.Gen, Profile: env.Profile, Auth: env.Auth,
+				Kernel: strings.TrimSpace(string(kernel)), Commit: strings.TrimSpace(string(commit)), Original: res}
+			stable, sigs := fuzz.Stability(r, res)
+			rp.Stable, rp.Sigs = stable, sigs
+			if stable && *minimize {
+				rp.Minimized = fuzz.Minimize(r, res, os.Stderr)
+			}
+			dir, err := rp.Write(*reports)
+			if err != nil {
+				return 2, err
+			}
+			fmt.Printf("  report: %s\n", dir)
+			tc.Failure.Message += "; report " + dir
+		}
+		// Rewritten after every round, so a run stopped part way still
+		// reports the rounds it finished.
+		cases = append(cases, tc)
+		if *junitFile != "" {
+			if err := writeJUnit(*junitFile, cases); err != nil {
+				return 2, err
+			}
+		}
+		if tc.Failure != nil && *stopFirst {
+			break
+		}
+	}
+	fmt.Printf("\n%d passed, %d known, %d diverged, %d not run\n", passed, knownN, failed, notRun)
+	return exitCode(failed, notRun), nil
+}
+
+// dutMismatch reports a DUT the caller asked for that the fixture is not.
+// A --dut left at its default asserts nothing: the fixture's own DUT rules.
+func dutMismatch(dutSet bool, envDut, flagDut string) bool {
+	return dutSet && envDut != flagDut
+}
+
+// dutWasSet reports whether the caller passed --dut at all, not its default.
+func dutWasSet(fs *flag.FlagSet) bool {
+	set := false
+	fs.Visit(func(fl *flag.Flag) { set = set || fl.Name == "dut" })
+	return set
+}
+
+// junitCase is one round as a JUnit test case. Code is the name dt gives
+// the test, the round within the fs-fuzz suite (DESIGN.md §12.3).
+type junitCase struct {
+	XMLName   xml.Name      `xml:"testcase"`
+	Code      string        `xml:"code,attr"`
+	Name      string        `xml:"name,attr"`
+	Classname string        `xml:"classname,attr"`
+	Failure   *junitMessage `xml:"failure"`
+	Skipped   *junitMessage `xml:"skipped"`
+	Out       string        `xml:"system-out,omitempty"`
+}
+
+type junitMessage struct {
+	Message string `xml:"message,attr"`
+}
+
+// writeJUnit writes the rounds run so far as one JUnit test suite.
+func writeJUnit(path string, cases []junitCase) error {
+	b, err := xml.MarshalIndent(struct {
+		XMLName xml.Name    `xml:"testsuite"`
+		Name    string      `xml:"name,attr"`
+		Tests   int         `xml:"tests,attr"`
+		Cases   []junitCase `xml:"testcase"`
+	}{Name: "fs-fuzz", Tests: len(cases), Cases: cases}, "", "  ")
+	if err != nil {
+		return err
+	}
+	// Write beside and rename: a kill mid-write must not leave invalid XML
+	// that loses every finished round.
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".fsfuzz-junit-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	if _, err := tmp.Write(append([]byte(xml.Header), b...)); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(name)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	if err := os.Chmod(name, 0o644); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	return os.Rename(name, path)
+}
+
+// exitNotRun is the status dt grades as not run rather than failed (RFC 29
+// §4.6): a fixture that failed its own probe, or rounds the run was asked for
+// and did not run.
+const exitNotRun = 75
+
+// exitCode is run's exit status. A new divergence wins over rounds not run:
+// it is a finding, and grading the run not run would hide it.
+func exitCode(failed, notRun int) int {
+	switch {
+	case failed > 0:
+		return 1
+	case notRun > 0:
+		return exitNotRun
+	}
+	return 0
+}

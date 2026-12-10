@@ -308,13 +308,12 @@ func flipKindRecord(t *testing.T, k kindSite, scanned, proven bool, off int) {
 		// decision: a flipped unmark nothing proves synced is an unproven
 		// tail, which RFC 28 section 3.3's torn-tail paragraph treats as never
 		// written: no range, no damage, nothing owed, and the extent reads
-		// offloaded, the durable word of the offloaded record before it. A
-		// synced-then-flipped unmark is indistinguishable from an unsynced one
-		// when no marks reach the open: Unmark returns before its record is
-		// durable (the place appendHeader answers is discarded in
-		// datapath/offload.go), and the acknowledgement comes from the later
-		// Sync's marks. Overturned by a ruling that makes the offload path
-		// durable-before-return.
+		// offloaded, the durable word of the offloaded record before it. Unmark
+		// now waits for its record before returning, but a synced-then-flipped
+		// unmark is still indistinguishable from an unsynced one when no marks
+		// reach the open: the bytes that would name it are gone, and the later
+		// Sync's marks are the only proof. Overturned by a recovery that can
+		// prove the unmark from the record alone.
 		if rec.Owed || counted || damaged {
 			t.Fatalf("after %s the counted ranges are %+v, owed %v, damaged %v, want the unproven tail treated as never written: no range, not Damaged, nothing owed", where, rec.Ranges, rec.Owed, damaged)
 		}

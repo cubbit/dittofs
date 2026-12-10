@@ -753,6 +753,20 @@ func (fs *Filesystem) entryIf(ctx context.Context, a *admitted, dir vfs.Handle, 
 	return &f, nil
 }
 
+// named is entryIf without the traverse decision or dir's read: the file
+// name names in dir, nil where it names nothing, for a caller that looked
+// the name up through entryIf already.
+func (fs *Filesystem) named(ctx context.Context, dir vfs.Handle, name []byte) (*vfs.File, error) {
+	f, found, err := fs.meta.Namespace().Named(ctx, dir, name)
+	switch err = storeErr(err); {
+	case errors.Is(err, vfs.ErrNotFound) || err == nil && !found:
+		return nil, nil
+	case err != nil:
+		return nil, err
+	}
+	return &f, nil
+}
+
 // same refuses h unless it names a file of a's share: CrossShare for another
 // share's or a pseudo directory's, ErrStale for no valid handle.
 func (a *admitted) same(h vfs.Handle) error {

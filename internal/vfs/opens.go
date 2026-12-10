@@ -118,7 +118,7 @@ func (fs *Filesystem) Open(ctx context.Context, c vfs.Call, req vfs.OpenRequest)
 // when looked up, nil for none. It holds the directory's admission lock and
 // seen's, or, to create, the directory's create locks and the admission lock
 // of the ID the new file will take, or of seen for an exclusive create, and
-// looks the name up again under them: again is set when it moved. An
+// reads what the name names again under them: again is set when it moved. An
 // exclusive create, CreateNew with a verifier, of a name already taken is
 // ErrExist before any right is decided where the file's verifier is not the
 // request's, and otherwise still made as a create, so the store answers the
@@ -157,7 +157,18 @@ func (fs *Filesystem) openLocked(ctx context.Context, a *admitted, c vfs.Call, r
 	var undone func()
 	defer func() { runAfter(undone) }() // deferred first, so it runs after unlock
 	defer unlock()
-	f, err := fs.entryIf(ctx, a, req.Dir, req.Name)
+	// decision: under the locks the name is confirmed with one entry read and
+	// the file's, not looked up again: traverse on req.Dir was decided by the
+	// lookup that found seen, and is not decided again here, so a traverse
+	// right withdrawn between that lookup and the locks does not refuse this
+	// open, as a path walk's search checks are not repeated at the open that
+	// follows it. Every right on the file itself is still decided under the
+	// locks, by grant. Nor is req.Dir read: an open that creates nothing,
+	// finding no name before or after req.Dir is removed in between, answers
+	// ErrNotFound where the lookup answered ErrStale. Look the name up again
+	// here if a client is found to rely on a withdrawn traverse right
+	// refusing an open already under way, or on that ErrStale.
+	f, err := fs.named(ctx, req.Dir, req.Name)
 	if err != nil || (f == nil) != (seen == nil) || f != nil && f.ID != seen.ID {
 		return vfs.OpenResult{}, err == nil, err
 	}

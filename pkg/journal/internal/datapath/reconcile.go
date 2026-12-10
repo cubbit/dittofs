@@ -707,6 +707,9 @@ func (c *Core) appendOwnRecord(ctx context.Context, kind format.Kind, seq core.S
 	place, err := c.streams.For(core.FileID{}).Append(h, body)
 	if err != nil {
 		c.headroom.Refund(draw)
+		if place.Loc != (segment.Location{}) {
+			c.liveness.AbandonReappend(place.Loc)
+		}
 		return segment.Location{}, 0, err
 	}
 	c.headroom.Drawn(draw, place.Loc.Segment)

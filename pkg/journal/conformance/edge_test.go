@@ -1070,7 +1070,9 @@ func TestEdge_ReservationExactFitShare(t *testing.T) {
 	}
 
 	// One padded unit over the smallest record-size step is refused at once,
-	// with no call reaching a segment.
+	// with no call reaching a segment, once the seal behind the fills' last
+	// roll has settled.
+	syncNow(t, a, fit)
 	err = refusedAtOnce(t, f, "a reservation over a full share", func() error {
 		_, err := a.Reserve(writeRecordBytes(1)+8, 1)
 		return err
@@ -1085,6 +1087,7 @@ func TestEdge_ReservationExactFitShare(t *testing.T) {
 	fresh := limitedShare(t, f, limitedEdgeB, 4<<20)
 	_, _ = fillShare(t, fresh, []journal.FileID{journaltest.File(30), journaltest.File(31)}, 4096)
 	freshRoom := 4<<20 - f.J.Stats().Shares[limitedEdgeB].UsedBytes
+	syncNow(t, fresh, journaltest.File(30), journaltest.File(31))
 	if err := refusedAtOnce(t, f, "a reservation a byte over a full share", func() error {
 		_, err := fresh.Reserve(freshRoom+1, 1)
 		return err
@@ -1169,6 +1172,7 @@ func TestEdge_ReservationExactFitJournal(t *testing.T) {
 	// journal's limit is the limit that refuses it, never the pool, which
 	// a refusal names only when no other limit would also refuse the ask.
 	maxB := f.J.Stats().MaxBytes
+	syncNow(t, a, id)
 	err := refusedAtOnce(t, f, "a reservation of the journal's whole maximum", func() error {
 		_, err := a.Reserve(maxB, 1)
 		return err
@@ -1239,6 +1243,7 @@ func TestEdge_ReservationExactFitJournal(t *testing.T) {
 	// other limit would also refuse the ask - and the shortfall it counts
 	// is the shortfall in the journal's own unit, bytes or the segments
 	// the record's bytes need, never a negative or zero count.
+	syncNow(t, a, id)
 	err = refusedAtOnce(t, f, "a reservation one record past the journal's maximum", func() error {
 		_, err := a.Reserve(writeRecordBytes(1)+8, 1)
 		return err
@@ -1821,8 +1826,7 @@ func TestEdge_WriteLargerThanSegmentRest(t *testing.T) {
 func TestEdge_WriteLargerThanSegment(t *testing.T) {
 	const size = 5 << 19 // 2.5 MiB, above two 1 MiB caps
 	// Unwatched: the parent's fixture rides its crash cycles alone, and the
-	// subtest below holds its own watch, which a second one here would
-	// answer dishonestly.
+	// subtest below abandons a journal whose goroutines outlive its crash.
 	f := journaltest.NewUnwatched(t)
 
 	for k := range 2 {
@@ -1865,8 +1869,13 @@ func TestEdge_WriteLargerThanSegment(t *testing.T) {
 	// pieces land in the file's own order, one per segment at the cap, so
 	// the piece past the synced one is exactly what the crash takes.
 	// Overturned when a check can name the spare the roll takes beforehand.
+	//
+	// decision: the fixture is unwatched, for the cut abandons the journal
+	// with its roll still parked, as a power loss ends the process: the
+	// abandoned journal's goroutines outlive the dead view, the kill rows'
+	// own rule.
 	t.Run("CrashBetweenPieces", func(t *testing.T) {
-		f := journaltest.New(t)
+		f := journaltest.NewUnwatched(t)
 		h, id := f.Share(0), journaltest.File(0)
 
 		// The spare pool before anything the subtest writes takes from it:
@@ -1954,17 +1963,21 @@ func TestEdge_WriteLargerThanSegment(t *testing.T) {
 			t.Fatalf("sync the first piece's segment through the seam: %v", err)
 		}
 
-		// Every hold is opened before the crash: the fixture's crash waits
-		// for its calls in flight, so a call still parked at either hold
-		// would hang the shutdown. The seam's crash runs first so nothing a
-		// released call does reaches the directory.
-		if err := f.Seam.Crash(); err != nil {
-			t.Fatalf("crash the seam: %v", err)
-		}
-		for _, hold := range append(holds, spareMaking...) {
+		// The power cut lands with the roll still parked, and the journal it
+		// cuts is abandoned, never closed: a dead process runs nothing more.
+		// Released before the cut, the parked roll fails on the dead view -
+		// with the seal behind the roll, that failure fails the window of the
+		// segment the write sat in, which no Sync covered - and records the
+		// first piece on the failed list this process keeps, which a reopen
+		// in the same process withholds (RFC 1 §5.4). Whether it got there
+		// before the reopen read the list was a race with the close; a power
+		// cut leaves no such list. The holds are opened once the reopen has
+		// read it, so the abandoned roll can end.
+		all := append(holds, spareMaking...)
+		f.CrashInFlight()
+		for _, hold := range all {
 			hold.Release()
 		}
-		f.Crash()
 		select {
 		case err := <-wrote:
 			stub(t, "WriteAt", err)

@@ -40,6 +40,19 @@ type Config struct {
 	// share's figure takes its bytes. Nil means none.
 	Landed func(tag core.ShareTag, n int64)
 
+	// ReappendRegister, when set, is told of every header-only record a
+	// failed window re-appends, with its old and new places, so the liveness
+	// tracker can register the copy at its new home. A header-only record
+	// carries no index bytes, so without this the durable copy is the one
+	// copy the tracker does not hold. Nil registers nothing.
+	ReappendRegister func(oldLoc, newLoc segment.Location)
+
+	// ReappendAbandon, when set, is told the place of a header-only record
+	// whose append failed after its bytes reached the stream, so the
+	// tracker can drop a re-append handoff the caller will never register.
+	// Nil abandons nothing.
+	ReappendAbandon func(at segment.Location)
+
 	// Index is the placement index the layer lifts retained content out of
 	// when a sync completes. It is required.
 	Index *index.Index
@@ -248,6 +261,42 @@ type Durability struct {
 	// dropping an entry once no live window can hold a record below its
 	// sequence, when a process forgetting many tags shows up in a heap profile.
 	forgets sync.Map
+
+	// forgetGate orders content re-appends against a forget's snapshot and
+	// durable return. A re-append holds the read side across its forgotten
+	// check and append; BeginForget, NoteForgotten, CancelForget and
+	// FailForget take the write side.
+	//
+	// decision: forgetGate is unranked: it is held across an append, which
+	// takes locks of its own, and no ranked domain orders it.
+	//
+	// ponytail: one gate covers every tag, so a slow re-append of one tag
+	// stalls forgets of the others and, behind a waiting writer, other
+	// re-appends. Shard it per tag if a profile shows cross-tag stalls.
+	forgetGate sync.RWMutex
+	// ledgerMu serializes the per-tag re-append ledger's appends, which the
+	// read side allows concurrently.
+	//
+	// decision: ledgerMu is a leaf: it guards the ledger maps alone and is
+	// taken only with forgetGate already held, never the other way round.
+	ledgerMu sync.Mutex
+	// collect is the set of tags whose content re-appends are being recorded
+	// for a forget in flight. reappendLedger holds those records per tag.
+	collect        map[core.ShareTag]bool
+	reappendLedger map[core.ShareTag][]reappendRecord
+	// suppressedForgets is the failed forgets whose records must not be
+	// re-appended at runtime.
+	//
+	// ponytail: one entry per failed forget for the layer's life, bounded by
+	// failed forgets. Prune it when the failed segment retires if a long-lived
+	// journal shows it in a heap profile.
+	suppressedForgets map[forgetID]struct{}
+	// afterReappend and beforeReappendAppend are test hooks, nil in
+	// production. beforeReappendAppend runs before the gate's read side is
+	// taken; afterReappend runs after the copy's repoint.
+	afterReappend        func(core.ShareTag, core.SegmentID)
+	beforeReappendAppend func(core.ShareTag)
+
 	// undo is Config.Undo: the in-memory undo of a header-only record a
 	// read-only journal fails.
 	undo func(segment.Written) index.HeldDelta
@@ -434,6 +483,10 @@ type Durability struct {
 	resolved func(stream uint32, seg core.SegmentID)
 	// landed is Config.Landed.
 	landed func(tag core.ShareTag, n int64)
+	// reappendRegister is Config.ReappendRegister.
+	reappendRegister func(oldLoc, newLoc segment.Location)
+	// reappendAbandon is Config.ReappendAbandon.
+	reappendAbandon func(at segment.Location)
 
 	// readOnly is the journal's read-only entry, handed the failure that
 	// stopped a stream. New installs Enter; it is replaceable before Start.
@@ -563,18 +616,20 @@ func New(cfg Config) (*Durability, error) {
 		log = slog.New(slog.DiscardHandler)
 	}
 	d := &Durability{
-		reach:    &reach{},
-		clock:    cfg.Clock,
-		domains:  cfg.Domains,
-		tracer:   cfg.Tracer,
-		log:      log,
-		resolved: cfg.Resolved,
-		landed:   cfg.Landed,
-		index:    cfg.Index,
-		undo:     cfg.Undo,
-		made:     map[uint32]*stream{},
-		done:     make(chan struct{}),
-		change:   make(chan struct{}),
+		reach:            &reach{},
+		clock:            cfg.Clock,
+		domains:          cfg.Domains,
+		tracer:           cfg.Tracer,
+		log:              log,
+		resolved:         cfg.Resolved,
+		landed:           cfg.Landed,
+		reappendRegister: cfg.ReappendRegister,
+		reappendAbandon:  cfg.ReappendAbandon,
+		index:            cfg.Index,
+		undo:             cfg.Undo,
+		made:             map[uint32]*stream{},
+		done:             make(chan struct{}),
+		change:           make(chan struct{}),
 
 		check:     cfg.Check,
 		makeSpare: cfg.MakeSpare,
@@ -582,14 +637,17 @@ func New(cfg Config) (*Durability, error) {
 		latest:    cfg.Latest,
 		probeDone: make(chan struct{}),
 
-		dir:            dir,
-		counters:       cfg.Counters,
-		markLoss:       cfg.MarkLoss,
-		account:        cfg.Account,
-		lossRegistered: cfg.LossRegistered,
-		emptied:        cfg.Emptied,
-		endOwed:        cfg.EndOwed,
-		takeEnd:        cfg.TakeEnd,
+		dir:               dir,
+		counters:          cfg.Counters,
+		markLoss:          cfg.MarkLoss,
+		account:           cfg.Account,
+		lossRegistered:    cfg.LossRegistered,
+		emptied:           cfg.Emptied,
+		endOwed:           cfg.EndOwed,
+		takeEnd:           cfg.TakeEnd,
+		collect:           map[core.ShareTag]bool{},
+		reappendLedger:    map[core.ShareTag][]reappendRecord{},
+		suppressedForgets: map[forgetID]struct{}{},
 	}
 	d.refuse = d.Admit
 	d.readOnly = d.Enter
@@ -611,6 +669,20 @@ func (d *Durability) notifyAll() {
 	close(d.change)
 	d.change = make(chan struct{})
 	d.cmu.Unlock()
+}
+
+// reappendRecord is one content re-append's new segment and the sequence
+// number it kept, collected while a forget is between its snapshot and its
+// durable return.
+type reappendRecord struct {
+	seg core.SegmentID
+	seq core.Seq
+}
+
+// forgetID names one forget record by the tag and sequence its header carries.
+type forgetID struct {
+	tag core.ShareTag
+	seq core.Seq
 }
 
 // entry is one unsynced record of a stream's ledger.
@@ -1414,6 +1486,10 @@ type target struct {
 	file core.FileID
 	loc  segment.Location
 	seq  core.Seq
+	// final is the place loc last resolved to in a wait's check, so a
+	// caller that must name the durable placement can read it after the
+	// wait even when the stream has forgotten the move.
+	final segment.Location
 }
 
 // cand is the mark's material for one named file: the newest target taken at
@@ -1745,6 +1821,14 @@ func (d *Durability) marksOf(ws []work) []core.SyncMark {
 // file. A record with no sync running for it gets one, as a Sync would. The
 // caller holds no file's append domain, as for Sync.
 func (d *Durability) WaitDurable(at segment.Location) error {
+	_, err := d.WaitDurableAt(at)
+	return err
+}
+
+// WaitDurableAt is WaitDurable with the place the record ended at: a failed
+// window's re-appends move it, and the caller that must name the durable
+// placement — a forget confirming its primary — needs the last one.
+func (d *Durability) WaitDurableAt(at segment.Location) (segment.Location, error) {
 	var ws []work
 	for _, st := range d.snapshot() {
 		st.mu.Lock()
@@ -1754,7 +1838,26 @@ func (d *Durability) WaitDurable(at segment.Location) error {
 			ws = append(ws, work{st: st, targets: []target{{loc: at}}})
 		}
 	}
-	return d.await(context.Background(), ws, false)
+	err := d.await(context.Background(), ws, false)
+	final := at
+	for _, st := range d.snapshot() {
+		st.mu.Lock()
+		if now := st.followLocked(at); now != at {
+			final = now
+		}
+		st.mu.Unlock()
+	}
+	if final == at {
+		// The move chain is gone (a non-forget record's entries are
+		// dropped at completion): the wait's own last resolution is the
+		// best final place left.
+		for _, w := range ws {
+			if len(w.targets) > 0 && w.targets[0].final != (segment.Location{}) {
+				final = w.targets[0].final
+			}
+		}
+	}
+	return final, err
 }
 
 // WaitCopy waits for one repack copy's place to become durable, as WaitDurable
@@ -2145,9 +2248,11 @@ func (st *stream) check(ids []core.FileID, targets []target, cs []cand, failFast
 			failing = true
 		}
 	}
-	for _, t := range targets {
+	for i := range targets {
+		t := &targets[i]
 		// A record re-appended since the call began is found where it is now.
 		loc := st.followLocked(t.loc)
+		t.final = loc
 		if failLost && loc != t.loc {
 			// A copy wait reads the move as the failure it is: a record moves
 			// only out of a failed window, resolved by its re-append, and the

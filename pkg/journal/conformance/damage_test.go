@@ -426,7 +426,9 @@ func rollParked(t *testing.T, d *driven) (parked, journal.SegmentID) {
 			if w.err != nil {
 				t.Fatalf("write at %d: %v", off, w.err)
 			}
-			return entryAt(t, d.f, id, off).Location.Segment != seg
+			// The write's last byte says whether it rolled: its first piece
+			// may fill the segment while the rest lands in the successor.
+			return entryAt(t, d.f, id, off+size-1).Location.Segment != seg
 		}
 
 		select {
@@ -641,12 +643,23 @@ func trailerAfter(t *testing.T, f *journaltest.Fixture, name string, seg journal
 
 // footerParked drives a fresh journal to a segment sealed full, by a write
 // that rolls, and parks the seal at the sync that makes its trailer durable,
-// returning the parked write and the sealed segment's name.
+// returning the parked seal and the sealed segment's name.
 func footerParked(t *testing.T, d *driven) (parked, string) {
 	t.Helper()
 
 	d.writeSynced(1, 1, 0, 64<<10)
 	p, seg := rollParked(t, d)
+	// The seal runs behind the roll, so the rolling write returns while the
+	// seal is parked: it is joined and told to the model here, and the seal,
+	// with no caller left, is what the syncs below advance.
+	if p.done != nil {
+		if err := <-p.done; err != nil {
+			stub(t, "WriteAt", err)
+			t.Fatalf("the write that rolled: %v", err)
+		}
+		p.mirror()
+		p.done, p.mirror = nil, nil
+	}
 	name := segmentName(seg)
 	trailed := func() bool { return trailerAfter(t, d.f, name, seg, indexedEnd(t, "footer", d.f, seg)) }
 	advanceUntil(t, d, &p, name, trailed, "no trailer behind the seal marker in the live bytes")
@@ -1567,6 +1580,19 @@ func reorderScript(t *testing.T, tb testing.TB, d *driven) (*kit.Hold, []pieced)
 	if len(writes[2].pieces) < 2 {
 		t.Fatalf("precondition: %s: the write of the segment cap's size is placed as %+v, not split into a record per segment", d.label, writes[2].pieces)
 	}
+
+	// The seal of the segment the split write left runs behind the roll:
+	// it is waited out, so the unsynced writes are the same on every pass
+	// rather than whatever part of the seal had landed.
+	left := entryAt(t, d.f, recs[2].id, writes[2].pieces[0].Off).Location.Segment
+	eventually(t, fmt.Sprintf("%s: segment %d sealed behind the roll", d.label, left), func() bool {
+		for _, s := range d.f.J.Inspect().Segments() {
+			if s.ID == left {
+				return s.Sealed
+			}
+		}
+		return false
+	})
 
 	return spares, writes
 }

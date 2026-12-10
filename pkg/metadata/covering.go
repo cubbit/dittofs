@@ -173,6 +173,7 @@ func covering(r kv.Reader, share entity.ShareID, file entity.FileID, want entity
 	if err != nil {
 		return nil, err
 	}
+	holes = dataHoles(holes)
 	refs, err := refsOver(r, share, file, e)
 	if err != nil {
 		return nil, err
@@ -194,7 +195,8 @@ func (ms masks) apply(holes []hole, refs []entity.ChunkRef, ovs []overwrite) ([]
 	var hs []hole
 	for _, h := range holes {
 		for _, x := range ms.visible(h.Version, h.Extent) {
-			hs = append(hs, hole{Extent: x, Version: h.Version, Born: h.Born})
+			h.Extent = x
+			hs = append(hs, h)
 		}
 	}
 	var rs []entity.ChunkRef

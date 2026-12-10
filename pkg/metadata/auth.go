@@ -170,10 +170,6 @@ func (f Files) names(r kv.Reader, dir, file entity.File, name []byte) (bool, err
 // share grant, the flags, the read-only marker and the file's ACL or mode
 // applied as Authorize applies them, delete through via included. It
 // refuses nothing: a right denied is left out.
-//
-// ponytail: decides each right of want on its own, up to 32 decisions over
-// one snapshot, each reading the ACL again. Compute the granted mask in one
-// walk of the grant, flags and ACL when MAXIMAL_ACCESS shows in a profile.
 func (f Files) Granted(ctx context.Context, id entity.Identity, h, via entity.Handle, want entity.AccessMask) (entity.AccessMask, error) {
 	var got entity.AccessMask
 	err := f.s.kv.View(ctx, func(r kv.Reader) error {
@@ -194,20 +190,32 @@ func (f Files) Granted(ctx context.Context, id entity.Identity, h, via entity.Ha
 				got, want = entity.Delete, want&^entity.Delete
 			}
 		}
-		for b := entity.AccessMask(1); b != 0 && b <= want; b <<= 1 {
-			if want&b == 0 {
-				continue
-			}
-			switch err := authorize(r, id, file, b); {
-			case err == nil:
-				got |= b
-			case !merrs.IsAccessDeniedError(err) && !denied(err):
-				return err
-			}
-		}
-		return nil
+		rest, err := granted(r, id, file, want)
+		got |= rest
+		return err
 	})
 	return got, err
+}
+
+// granted is the part of want authorize would allow, each right decided as
+// if asked on its own, from one read of the share grant and at most one of
+// the ACL.
+func granted(r kv.Reader, id entity.Identity, f entity.File, want entity.AccessMask) (entity.AccessMask, error) {
+	if want == 0 {
+		return 0, nil
+	}
+	access, err := grantFor(r, f.Share, id)
+	if err != nil || access == entity.AccessNone {
+		return 0, err
+	}
+	if id.ReadOnly != entity.NotNarrowed || access == entity.AccessRead {
+		want &^= writeRights
+	}
+	want &^= flagsDenied(f)
+	if f.IsReadOnly() && !f.IsDir() {
+		want &^= entity.WriteData | entity.AppendData
+	}
+	return allowed(r, id, f, want, false)
 }
 
 // denied reports a refusal by the flags, which no caller overrides, or by a
@@ -284,21 +292,27 @@ func narrowed(id entity.Identity) error {
 // or not. An append-only file takes appends and no overwrite; an append-only
 // directory takes new entries and loses none.
 func flagsAllow(f entity.File, want entity.AccessMask) error {
-	denied := entity.AccessMask(0)
+	if want&flagsDenied(f) != 0 {
+		return merrs.NewPermissionDeniedError("immutable or append-only " + f.ID.String())
+	}
+	return nil
+}
+
+// flagsDenied is the rights the file's immutable or append-only flag
+// refuses.
+func flagsDenied(f entity.File) entity.AccessMask {
 	switch {
 	case f.IsImmutable():
-		denied = writeRights
+		return writeRights
 	case f.IsAppendOnly():
-		denied = entity.Delete | entity.DeleteChild | entity.WriteAttributes | entity.WriteACL |
+		denied := entity.Delete | entity.DeleteChild | entity.WriteAttributes | entity.WriteACL |
 			entity.WriteOwner | entity.WriteNamedAttrs
 		if !f.IsDir() {
 			denied |= entity.WriteData
 		}
+		return denied
 	}
-	if want&denied != 0 {
-		return merrs.NewPermissionDeniedError("immutable or append-only " + f.ID.String())
-	}
-	return nil
+	return 0
 }
 
 // markerAllows enforces the read-only marker for every caller, privileged
@@ -332,20 +346,35 @@ func markedDelete(f entity.File) error {
 // its ACL, or its mode when no ACL is stored, gives the caller every right in
 // want. System security is given to an administrator alone, never for
 // privilege, ownership or an entry; any other bit outside the entry rights is
-// never given.
-//
-// ponytail: reads the ACL key on each check that read attributes alone does
-// not answer, so a lookup costs one read more than its entry and file. Carry
-// a has-ACL bit in the file record if path walks show it.
+// never given, and a want holding one is refused before the ACL is read.
 func allows(r kv.Reader, id entity.Identity, f entity.File, want entity.AccessMask, opened bool) (bool, error) {
 	if want&^(entity.EntryRights|entity.SystemSecurity) != 0 || want&entity.SystemSecurity != 0 && !id.Admin {
 		return false, nil
 	}
+	got, err := allowed(r, id, f, want, opened)
+	return got == want, err
+}
+
+// allowed is the part of want allows would give, each right decided as if
+// asked on its own, reading the ACL once at most.
+//
+// ponytail: reads the ACL key on each check that read attributes alone does
+// not answer, so a lookup costs one read more than its entry and file. Carry
+// a has-ACL bit in the file record if path walks show it.
+func allowed(r kv.Reader, id entity.Identity, f entity.File, want entity.AccessMask, opened bool) (entity.AccessMask, error) {
+	want &= entity.EntryRights | entity.SystemSecurity
+	if !id.Admin {
+		want &^= entity.SystemSecurity
+	}
+	got := want & entity.SystemSecurity
 	want &^= entity.SystemSecurity
 	if id.Privileged {
 		// Privilege skips the walk but runs nothing that no x bit makes
 		// executable, as root's execute does.
-		return want&entity.Execute == 0 || f.IsDir() || f.Mode&0o111 != 0, nil
+		if !f.IsDir() && f.Mode&0o111 == 0 {
+			want &^= entity.Execute
+		}
+		return got | want, nil
 	}
 	// decision: read attributes is granted to every caller before the ACL is
 	// read, though RFC 19 §3.1's walk decides it under a stored ACL and §4.1
@@ -357,7 +386,9 @@ func allows(r kv.Reader, id entity.Identity, f entity.File, want entity.AccessMa
 	// this grant to every caller is one that ACL does not show. Overturned if
 	// internal/vfs reads the record against the share grant alone and asks
 	// read attributes only for the attributes it returns.
+	got |= want & entity.ReadAttributes
 	want &^= entity.ReadAttributes
+	owner := id.Principal == f.Owner
 	// decision: an access the client checked at its open, which the server
 	// cannot tie to the open, is the owner's still whatever the mode or a
 	// stored ACL says after it, as knfsd's NFSD_MAY_OWNER_OVERRIDE: a chmod
@@ -365,36 +396,36 @@ func allows(r kv.Reader, id entity.Identity, f entity.File, want entity.AccessMa
 	// here; the share, the flags and the read-only marker were judged before
 	// this, as knfsd judges a read-only export and an immutable file before
 	// its owner override.
-	if opened && id.Principal == f.Owner {
-		want &^= entity.ReadData | entity.WriteData | entity.AppendData
+	if opened && owner {
+		data := entity.ReadData | entity.WriteData | entity.AppendData
+		got |= want & data
+		want &^= data
 	}
 	if want == 0 {
-		return true, nil
+		return got, nil
 	}
 	// The owner's implicit rights hold unless the ACL names owner rights,
 	// so they are taken away only once it is read.
-	owner := id.Principal == f.Owner
 	b, ok, err := get(r, aclKey(f.Share, f.ID))
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 	if !ok {
 		if owner {
+			got |= want & ownerImplicit
 			want &^= ownerImplicit
 		}
-		return want&^modeAllows(id, f) == 0, nil
+		return got | want&modeAllows(id, f), nil
 	}
 	acl, err := decodeACL(b)
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 	if owner && !acl.LimitsOwner() {
+		got |= want & ownerImplicit
 		want &^= ownerImplicit
 	}
-	if want == 0 {
-		return true, nil
-	}
-	return aclAllows(id, f, acl, want), nil
+	return got | aclGranted(id, f, acl, want), nil
 }
 
 // aclGrants reports whether the file's stored ACL gives the caller every
@@ -411,14 +442,20 @@ func aclGrants(r kv.Reader, id entity.Identity, f entity.File, want entity.Acces
 	return aclAllows(id, f, acl, want), nil
 }
 
-// aclAllows walks the ACL's effective entries in order: each right is
-// decided by the first entry that names it for the caller, and a right no
-// entry grants is denied.
+// aclAllows reports whether the ACL gives the caller every right in want.
+func aclAllows(id entity.Identity, f entity.File, acl entity.ACL, want entity.AccessMask) bool {
+	return want != 0 && aclGranted(id, f, acl, want) == want
+}
+
+// aclGranted walks the ACL's effective entries in order: each right of want
+// is decided by the first entry that names it for the caller, and a right no
+// entry grants is denied. It returns the rights granted.
 //
 // decision: the evaluation is RFC 8881 §6.2.1's ordered allow and deny walk.
 // The RFC that will own ACL semantics is not written; replace this with its
 // rule once it is.
-func aclAllows(id entity.Identity, f entity.File, acl entity.ACL, want entity.AccessMask) bool {
+func aclGranted(id entity.Identity, f entity.File, acl entity.ACL, want entity.AccessMask) entity.AccessMask {
+	var got entity.AccessMask
 	undecided := want
 	for _, e := range acl.Entries {
 		if !e.Effective() || !applies(id, f, e) {
@@ -428,14 +465,14 @@ func aclAllows(id entity.Identity, f entity.File, acl entity.ACL, want entity.Ac
 		if hit == 0 {
 			continue
 		}
-		if e.Type == entity.ACEDeny {
-			return false
+		if e.Type != entity.ACEDeny {
+			got |= hit
 		}
 		if undecided &^= hit; undecided == 0 {
-			return true
+			break
 		}
 	}
-	return false
+	return got
 }
 
 // applies reports whether entry e names the caller. A principal the caller
