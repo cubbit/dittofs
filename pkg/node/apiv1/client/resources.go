@@ -205,19 +205,19 @@ func (c *Client) SetStoreCredential(ctx context.Context, id string, value []byte
 // the pass, returning the store's passes. A copy that is not that key file
 // is refused 409 not_escrowed. It is sent with no idempotency key, which the
 // server refuses on it.
-func (c *Client) VerifyEscrow(ctx context.Context, id string, copy []byte) (apiv1.VerifyEscrow, error) {
+func (c *Client) VerifyEscrow(ctx context.Context, id string, copy []byte) (apiv1.EscrowPasses, error) {
 	// The body holds the copy, so it is marshalled here and cleared once sent.
-	body, err := json.Marshal(apiv1.VerifyEscrowRequest{Copy: copy})
+	body, err := json.Marshal(apiv1.VerifyEscrow{Copy: copy})
 	if err != nil {
-		return apiv1.VerifyEscrow{}, err
+		return apiv1.EscrowPasses{}, err
 	}
 	defer clear(body)
 	rp, err := c.write(ctx, http.MethodPost, "/api/v1/stores/"+url.PathEscape(id)+":verify-escrow",
 		nil, "", []CallOption{WithoutIdempotencyKey(), func(cl *call) { cl.body = body }})
 	if err != nil {
-		return apiv1.VerifyEscrow{}, err
+		return apiv1.EscrowPasses{}, err
 	}
-	var out apiv1.VerifyEscrow
+	var out apiv1.EscrowPasses
 	return out, json.Unmarshal(rp.body, &out)
 }
 

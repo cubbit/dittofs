@@ -520,7 +520,7 @@ func TestRefusedWriteClearsItsBody(t *testing.T) {
 	var seen []any
 	s.seen = func(v any) { seen = append(seen, v) }
 	copyBody := `{"copy":"` + base64.StdEncoding.EncodeToString(keyFile) + `"}`
-	escrowCopy := func(v any) []byte { return v.(*apiv1.VerifyEscrowRequest).Copy }
+	escrowCopy := func(v any) []byte { return v.(*apiv1.VerifyEscrow).Copy }
 	for _, tc := range []struct {
 		name, method, path, body, header string
 		decoded                          func(any) []byte

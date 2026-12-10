@@ -723,7 +723,7 @@ func TestWiredEveryWriteAudited(t *testing.T) {
 				status: http.StatusBadRequest, code: "required", why: "a remote store section that does not require its credential"},
 			// The sweep's store names a key file that is not on this host,
 			// so the check cannot open it.
-			{wiredWrite: wiredWrite{route: "POST /api/v1/stores/{id}:verify-escrow", path: made + ":verify-escrow", body: apiv1.VerifyEscrowRequest{Copy: []byte(escrowCopy)}, secrets: secretForms(escrowCopy)},
+			{wiredWrite: wiredWrite{route: "POST /api/v1/stores/{id}:verify-escrow", path: made + ":verify-escrow", body: apiv1.VerifyEscrow{Copy: []byte(escrowCopy)}, secrets: secretForms(escrowCopy)},
 				status: http.StatusServiceUnavailable, code: "material_unavailable", why: "the store's key file on this host"},
 			{wiredWrite: wiredWrite{route: "POST /api/v1/installation:leave-domain", path: "/api/v1/installation:leave-domain", secrets: secretForms(joinPassword),
 				body: apiv1.LeaveDomain{Spec: apiv1.LeaveDomainParams{Mode: apiv1.JoinOnline}, Credential: apiv1.JoinCredential{User: "Administrator@AD.EXAMPLE", Password: []byte(joinPassword)}}},

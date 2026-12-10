@@ -29,16 +29,16 @@ type StoreSpec struct {
 	Credential *StoreCredential           `json:"credential,omitempty"`
 }
 
-// VerifyEscrowRequest is POST /stores/{id}:verify-escrow's body: Copy, an
+// VerifyEscrow is POST /stores/{id}:verify-escrow's body: Copy, an
 // off-host copy of the store's key file, base64, which the node checks and
 // never keeps or answers.
-type VerifyEscrowRequest struct {
+type VerifyEscrow struct {
 	Copy []byte `json:"copy"`
 }
 
-// VerifyEscrow is POST /stores/{id}:verify-escrow's answer: the store's
+// EscrowPasses is POST /stores/{id}:verify-escrow's answer: the store's
 // passed escrow checks.
-type VerifyEscrow struct {
+type EscrowPasses struct {
 	Escrowed []EscrowPass `json:"escrowed"`
 }
 
@@ -49,6 +49,6 @@ type EscrowPass struct {
 	Fingerprint string `json:"fingerprint"`
 }
 
-func (VerifyEscrowRequest) LogValue() slog.Value { return redacted }
+func (VerifyEscrow) LogValue() slog.Value { return redacted }
 
-func (v VerifyEscrowRequest) Format(f fmt.State, _ rune) { show(f, v.LogValue()) }
+func (v VerifyEscrow) Format(f fmt.State, _ rune) { show(f, v.LogValue()) }

@@ -17,8 +17,8 @@ import (
 // them, each by its master key's ID and fingerprint, read tracked through
 // tx. The row's encoding is the remote section's; the API reads only these
 // two members of it, and never its proofs.
-func escrowedIn(tx entity.ControlPlaneTx, id [16]byte) (apiv1.VerifyEscrow, error) {
-	doc := apiv1.VerifyEscrow{Escrowed: []apiv1.EscrowPass{}}
+func escrowedIn(tx entity.ControlPlaneTx, id [16]byte) (apiv1.EscrowPasses, error) {
+	doc := apiv1.EscrowPasses{Escrowed: []apiv1.EscrowPass{}}
 	row, ok, err := tx.Setting(storeScope(id), storeEscrowed)
 	if err != nil || !ok {
 		return doc, err
@@ -34,11 +34,11 @@ func escrowedIn(tx entity.ControlPlaneTx, id [16]byte) (apiv1.VerifyEscrow, erro
 // which its audit record names by master key ID and fingerprint. The copy a
 // request carries reaches no record: the route is keyless, so its body is
 // cleared on every path out.
-var escrows = writing[apiv1.VerifyEscrowRequest]{
+var escrows = writing[apiv1.VerifyEscrow]{
 	kind: entity.ResourceRemoteStore, raises: true,
-	read: func(tx entity.ControlPlaneTx, id [16]byte, _ string) (apiv1.VerifyEscrowRequest, uint64, bool, error) {
+	read: func(tx entity.ControlPlaneTx, id [16]byte, _ string) (apiv1.VerifyEscrow, uint64, bool, error) {
 		s, ok, err := tx.Setting(storeScope(id), storeEndpoint)
-		return apiv1.VerifyEscrowRequest{}, s.Generation, ok, err
+		return apiv1.VerifyEscrow{}, s.Generation, ok, err
 	},
 	audited: func(tx entity.ControlPlaneTx, id [16]byte) (any, error) { return escrowedIn(tx, id) },
 }
@@ -52,7 +52,7 @@ type escrowCheck struct{ materials, pass []byte }
 // read. No copy is 400, a store with no endpoint 404, a copy that is not
 // the store's current key file 409 not_escrowed, and a key file the node
 // cannot use for good 400 naming it, each before anything is written.
-func checkEscrow(ctx context.Context, rq request[apiv1.VerifyEscrowRequest]) (escrowCheck, error) {
+func checkEscrow(ctx context.Context, rq request[apiv1.VerifyEscrow]) (escrowCheck, error) {
 	defer clear(rq.Body.Copy)
 	switch {
 	case len(rq.Body.Copy) == 0:
@@ -91,24 +91,24 @@ func checkEscrow(ctx context.Context, rq request[apiv1.VerifyEscrowRequest]) (es
 // type a pass the provider never made, and a provider opens its gate only
 // from the committed row. Withdraw it if RFC 16 gains a record of its own for
 // the pass.
-func recordEscrow(_ context.Context, rq request[apiv1.VerifyEscrowRequest], in escrowCheck, tx entity.ControlPlaneTx) (apiv1.VerifyEscrow, [16]byte, error) {
+func recordEscrow(_ context.Context, rq request[apiv1.VerifyEscrow], in escrowCheck, tx entity.ControlPlaneTx) (apiv1.EscrowPasses, [16]byte, error) {
 	scope := storeScope(rq.ID)
 	if _, ok, err := tx.Setting(scope, storeEndpoint); err != nil || !ok {
 		if err == nil {
 			err = errNotFound
 		}
-		return apiv1.VerifyEscrow{}, rq.ID, err
+		return apiv1.EscrowPasses{}, rq.ID, err
 	}
 	m, _, err := tx.Setting(scope, storeMaterials)
 	if err != nil {
-		return apiv1.VerifyEscrow{}, rq.ID, err
+		return apiv1.EscrowPasses{}, rq.ID, err
 	}
 	if !bytes.Equal(m.Value, in.materials) {
-		return apiv1.VerifyEscrow{}, rq.ID, fmt.Errorf("api: %s changed since the escrow check: %w", storeMaterials, entity.ErrRecordChanged)
+		return apiv1.EscrowPasses{}, rq.ID, fmt.Errorf("api: %s changed since the escrow check: %w", storeMaterials, entity.ErrRecordChanged)
 	}
 	row, ok, err := tx.Setting(scope, storeEscrowed)
 	if err != nil {
-		return apiv1.VerifyEscrow{}, rq.ID, err
+		return apiv1.EscrowPasses{}, rq.ID, err
 	}
 	var old []byte
 	if ok {
@@ -116,11 +116,11 @@ func recordEscrow(_ context.Context, rq request[apiv1.VerifyEscrowRequest], in e
 	}
 	v, err := rq.d.Keys.AppendEscrow(old, in.pass)
 	if err != nil {
-		return apiv1.VerifyEscrow{}, rq.ID, err
+		return apiv1.EscrowPasses{}, rq.ID, err
 	}
 	if !bytes.Equal(v, old) {
 		if _, err := tx.PutSetting(entity.Setting{Scope: scope, Key: storeEscrowed, Value: v}, row.Generation); err != nil {
-			return apiv1.VerifyEscrow{}, rq.ID, err
+			return apiv1.EscrowPasses{}, rq.ID, err
 		}
 	}
 	doc, err := escrowedIn(tx, rq.ID)

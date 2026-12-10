@@ -494,6 +494,20 @@
         ],
         "type": "object"
       },
+      "EscrowPasses": {
+        "properties": {
+          "escrowed": {
+            "items": {
+              "$ref": "#/components/schemas/EscrowPass"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "escrowed"
+        ],
+        "type": "object"
+      },
       "ExportPolicySpec": {
         "properties": {
           "clients": {
@@ -1741,21 +1755,7 @@
         },
         "type": "object"
       },
-      "VerifyEscrow": {
-        "properties": {
-          "escrowed": {
-            "items": {
-              "$ref": "#/components/schemas/EscrowPass"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "escrowed"
-        ],
-        "type": "object"
-      },
-      "VerifyEscrowRequestRequest": {
+      "VerifyEscrowRequest": {
         "additionalProperties": false,
         "properties": {
           "copy": {
@@ -9405,7 +9405,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/VerifyEscrowRequestRequest"
+                "$ref": "#/components/schemas/VerifyEscrowRequest"
               }
             }
           },
@@ -9416,7 +9416,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/VerifyEscrow"
+                  "$ref": "#/components/schemas/EscrowPasses"
                 }
               }
             },

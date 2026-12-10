@@ -111,7 +111,7 @@ func TestVerifyEscrowPassOpensTheGateFromTheCommit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got apiv1.VerifyEscrow
+	var got apiv1.EscrowPasses
 	if err := json.Unmarshal(r.body, &got); err != nil || len(got.Escrowed) != 1 || got.Escrowed[0].MasterKeyID != id || len(got.Escrowed[0].Fingerprint) != 64 {
 		t.Fatalf("verify-escrow's answer %s (%v), want one pass naming master key %s with a 64-digit fingerprint", r.body, err, id)
 	}

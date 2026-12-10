@@ -460,7 +460,8 @@ internal/identity/
 internal/node/api/
   res_settings.go     T9.1  ownKeys rows for remote.materials and remote.escrowed
   problems.go         T9.3  rows for pkg/transform/keys' errors
-  res_stores.go       T9.1  createStore refuses remote.escrowed; T9.3 verify-escrow
+  res_stores.go       T9.1  createStore refuses remote.escrowed
+  res_escrow.go       T9.3  verify-escrow
   res_namespaces.go   T9.2  encrypts checked against the store's chain; T9.4 key creation
                             before the write, the current data key on the read
   res_domain.go       T9.5  action and noneRunning over any target
