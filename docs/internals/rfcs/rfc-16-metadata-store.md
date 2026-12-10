@@ -786,8 +786,13 @@ type SettingKey struct {
 // the record, in the record's own value and transaction, on every kind a file
 // may declare: User, Group, Share, ShareGrant, Quota, Namespace and Setting.
 // The zero value, an empty Source, is a record no file manages. Only a
-// provisioning apply writes it: an API write keeps the value it read, and
-// a record that leaves its file is rewritten with the zero value.
+// provisioning apply writes it: an API write keeps the value it read, a
+// record that leaves its file is rewritten with the zero value, and an import
+// or a move's arrival (RFC 26, RFC 27) writes the zero value, since the
+// source that declared a record at another installation is not this one's.
+// Every managed record also has its PV‖source‖kind‖name row (§4.2), written
+// and deleted with the mark, so an apply finds its source's records in one
+// range read.
 type Managed struct {
 	Source   string
 	Name     []byte   // the declaring name, as Retired's; what an apply finds the record by
@@ -798,8 +803,9 @@ type Managed struct {
 // ProvisionSource is what one provisioning source last applied, one record
 // per source name: the revision and the content hash of that apply, written in
 // its transaction. An apply at a lower revision is refused as stale, and one at
-// the same revision with another hash is refused (RFC 13 §2.4). It is deleted
-// only with the last record its source manages.
+// the same revision with another hash is refused (RFC 13 §2.4). It is never
+// deleted: a source whose file came to declare nothing keeps its revision, so
+// an older copy of the file is still refused as stale.
 type ProvisionSource struct {
 	Name     string
 	Revision uint64
@@ -811,14 +817,16 @@ type ProvisionSource struct {
 // and its shares (RFC 13 §2.4, RFC 27 §2.2) — written in the transaction that
 // deletes the record. It is keyed by the record's kind and the name its file
 // declares it by, not by a minted ID, so a reload that still declares it finds
-// the marker and does not re-create the record. The apply that finds its
-// source no longer declaring the name deletes it.
+// the marker and does not re-create the record. A removal the source's own
+// prune started writes none: the file no longer declares the record. The
+// apply that finds its source no longer declaring the name deletes it; a
+// namespace a move released stays refused after that by RFC 27's released
+// record, which outlives any declaration.
 type Retired struct {
 	Kind      ResourceKind
-	Name      []byte      // the declaring name: a user's, group's or share's name; a grant's share name and principal name; a setting's scope tag, its scope's declaring name and its key; for a namespace or a remote store, which have no name of their own, the name the file gives it
+	Name      []byte      // the declaring name: a user's, group's or share's name; a grant's or a quota's share name and its principal's name, empty for a share's own quota; a setting's scope tag, its scope's declaring name and its key; for a namespace or a remote store, which have no name of their own, the name the file gives it
 	Source    string      // the source that managed the record
-	Operation OperationID // the operation that deleted it; zero when none
-	Time      time.Time   // store time of the deletion
+	Operation OperationID // the operation that deleted it, which the apply's report names; zero when none
 }
 ```
 
@@ -1590,6 +1598,7 @@ type ControlPlane interface {
 // fields RFC 23 §6 lists, and the request's idempotency key and digest, if any.
 type WriteMeta struct {
 	Audit       *AuditRecord       // nil only for a caller that is not the API, and for a sign-in's count
+	More        []AuditRecord      // a provisioning apply's further records, one per record it writes beyond Audit's (RFC 23 §6); empty for every other caller
 	Idempotency *IdempotencyRecord // nil for a call RFC 23 §4.5 exempts
 }
 
@@ -1634,6 +1643,12 @@ type ControlPlaneTx interface {
 	PutNetgroup(n Netgroup, expect uint64) error
 	DeleteNetgroup(name string, expect uint64) error
 	PutSetting(s Setting, expect uint64) error
+	ProvisionSource(name string) (ProvisionSource, bool, error)     // tracked read (RFC 13 §2.4)
+	PutProvisionSource(p ProvisionSource) error
+	ManagedBy(source string) ([]ResourceRef, error)                 // tracked: PV‖source‖ under GuardRange, the records the source manages
+	Retired(kind ResourceKind, name []byte) (Retired, bool, error)  // tracked read
+	PutRetired(r Retired) error                                     // in the transaction that deletes the managed record
+	DeleteRetired(kind ResourceKind, name []byte) error
 	PutOperation(op Operation, expect uint64) error
 	PutSignInFailures(key SignInKey, f SignInFailures) error // its count's row, and its XP row where the count expires
 	SetMachinePassword(ref SecretRef) error                  // Installation.MachinePassword (§2.3), in the Write that seals its version
@@ -2162,8 +2177,9 @@ the bytes §4.2.1 assigns. The layout encodes the boundary
 | | `SLOT` | (cluster) slot table: the fixed slot count and each slot's ordered nodes, primary first, in distinct failure domains, weighted by node capacity; one per installation, changed only by compare-and-swap ([RFC 11 §2.2](rfc-11-ownership.md#2.2%20Automatic%20per-child%20shards)) |
 | | `CFG‖scope‖key` | Setting. A backup location's record ([RFC 13 §2.5](rfc-13-configuration.md#2.5%20A%20backup%20location%20is%20its%20own%20record)) is one, and carries two system fields the control plane writes when it creates the record: the put-integrity outcome, and the **location health object's identity** — the version of `<location>control/health` at an immutable location, the nonce written in it at a mutable one ([RFC 4 §4.7](rfc-4-remote-tier.md#4.7%20Health%20is%20one%20probe%20call)) |
 | | `CFGGEN` | settings generation: one installation-wide counter, raised in the transaction of every `Setting` or `Secret` change and every write of `Installation.Join`; every node point-reads it each second and re-reads the records when it moved ([RFC 13 §5](rfc-13-configuration.md#5.%20Binding%20classes)) |
-| | `PV‖source` | ProvisionSource (§2.3): one per provisioning source name, written in each apply's transaction; read by the next apply to refuse a stale revision or a second content at one revision (RFC 13 §2.4) |
-| | `RT‖kind‖name` | Retired (§2.3): one per managed record the control plane deleted by an allowed operation, keyed by its `ResourceKind` byte and its declaring name, written in the deleting transaction and deleted by the apply that no longer declares it (RFC 13 §2.4) |
+| | `PV‖source` | ProvisionSource (§2.3): one per provisioning source name, written in each apply's transaction and never deleted; read by the next apply to refuse a stale revision or a second content at one revision (RFC 13 §2.4) |
+| | `PV‖source‖kind‖name` | managed index: one empty key per record the source manages, by its `ResourceKind` byte and its declaring name, written and deleted with the record's `Managed` mark, so an apply reads its source's records in one range |
+| | `RT‖kind‖name` | Retired (§2.3): one per managed record the control plane deleted by an allowed operation, keyed by its `ResourceKind` byte and its declaring name, written in the deleting transaction, never for a removal its source's own prune started, and deleted by the apply that no longer declares it (RFC 13 §2.4) |
 | | `SEC‖id‖version` | Secret (§2.3), one key per version, the previous one kept only until every node reports the current one, for a keytab or a machine password until RFC 18 §3.3's retention has passed, or for the management API's signing key until the last access token it signed has expired (RFC 13 §7): envelope-encrypted, never dumped or exported |
 | | `CL‖clientID`, `CL‖clientID‖sh‖shard` | durable Client record. Its fields are **exactly** these, and the store **MUST** write no other: protocol, name, boot, owner principal (zero when the client names a machine or host, or its principal maps to the anonymous one), whether state protection is on (`Protect`), recovery kind (`Recovery`), the `Adapter` bytes — opaque, at most 4 KiB, version first, never read by the store, written in the transaction of the change they belong to ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client)) — and (cluster) lease owner node, back-channel node, back-channel-down flag, session holders and the ended mark ([RFC 14 §8](rfc-14-open-state.md#8.%20What%20is%20durable)). `Client.Expires` **MUST NOT** be written: it is volatile, held by the lease owner, so a renewal writes nothing; written, it would make 10⁵ clients cost 10⁵ writes per lease period. A pending confirmation is never written. The record is rewritten only when one of its fields changes. One key per shard the client holds state in (`Client.Shards`), checked on reclaim, whose value is `Done`: the grace instance the client last finished reclaiming in there, or the shard's instance when it joined, so a client owes a reclaim while it is below the shard's `GraceInstance` and a failover writes no client record ([RFC 14 §4.4](rfc-14-open-state.md#4.4%20Grace%20is%20per%20shard)). An administrator's revoke deletes every such key in its transaction, so a reclaim after a restart finds none ([RFC 14 §5.3](rfc-14-open-state.md#5.3%20A%20recall%20MUST%20end%20within%20a%20bounded%20time)). (cluster) An expired record is kept, marked ended, until every shard it names has released the client's state ([RFC 14 §4.3](rfc-14-open-state.md#4.3%20An%20expired%20lease%20releases%20everything%20it%20held%2C%20everywhere)). A client that recovers by notice keeps where its notice goes in its `Adapter` bytes, so these records are the restart-notice monitor list ([RFC 14 §4.5](rfc-14-open-state.md#4.5%20NLM%20locks%20and%20restart%20notification)) |
 | | `CLO‖protocol‖name` | client name index: the client's own stable name → `ClientID`, unique, so a client naming itself finds its record after any restart ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client)) |
