@@ -335,8 +335,8 @@ bridge_gateway() {
 }
 
 # The host name lands in a sed replacement and a YAML single-quoted scalar.
-# Hostnames are letters, digits, dots and hyphens; refuse anything else rather
-# than let it break out of either quoting.
+# Hostnames are letters, digits, dots, hyphens and underscores; refuse
+# anything else rather than let it break out of either quoting.
 config_hostname() {
     local host
     host="$(uname -n)"
