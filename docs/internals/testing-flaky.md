@@ -54,7 +54,7 @@ same load once fixed (#7803). Use more than plain repeats:
 | R1 repeat | `-count=100` (or `ditto-run ... -- -run TestX -count=100`) | most shapes, given enough runs |
 | R2 order | `-shuffle=on`; reproduce with `-shuffle=<seed>` | S9 shared state |
 | R3 few CPUs | `-cpu 1,4`, then CPU load (`taskset -c 0,1`, one busy loop per CPU) | S5, S6, S7, S20, S23 |
-| R4 slow disk | `fio --name=load --rw=write --bs=1M --size=6G --numjobs=2 --fsync=256 --directory=DIR` beside the run, with DIR on the disk the test's `t.TempDir()` uses (not a tmpfs) | S3, S10, S24 |
+| R4 slow disk | `fio --name=load --rw=write --bs=1M --size=1G --numjobs=2 --time_based --runtime=120 --unlink=1 --fsync=256 --directory=DIR` beside the run, with DIR on the disk the test's `t.TempDir()` uses (not a tmpfs) | S3, S10, S24 |
 | R5 base | the same run on the base branch | tells a new flake from an old one |
 
 - Run `-race` too, and without `-race` for a test that skips under it (allocation counts): a
@@ -85,7 +85,7 @@ test/harness/bin/dt flaky scan pkg/journal    # every test file under a folder
 It finds S1, S2, S3, S7, S8, S9, S11, S19 and S20. It parses the code, so an aliased import does not
 hide a call, and it leaves out the safe forms: a sleep or a wall-clock deadline inside a poll loop
 (a loop around a subtest does not count), a short timer that shows nothing arrives, `t.Setenv` (and
-an `os.Unsetenv` of a name the function gave to `t.Setenv`, or any state put back in a `t.Cleanup`),
+an `os.Unsetenv` of a name the same test or its parent gave to `t.Setenv`, or state put back inside a function literal given to `t.Cleanup`; `t.Cleanup(restore)` and `defer os.Setenv(k, old)` are still reported),
 port 0 and `runtime.Stack`. It takes any loop for a poll loop, so a sleep then a check, or a
 wall-time bound, in a loop over cases is found by reading. So are a port helper that returns a
 number to bind later (S8), a port on every address (`":12049"`, `"0.0.0.0:2049"`), a bare
@@ -314,7 +314,7 @@ addr := ln.Addr().String()
 - **Looks like**: passes alone, fails in the package, with `-shuffle=on` or on the second `-count`.
 - **Example**: Kerberos system files left changed by another e2e test (#3054).
 - **Fix**: `t.Setenv`, `t.TempDir`, `t.Cleanup` that restores, and state passed in instead of
-  global.
+  global. The scan also reports `os.Stdout` or `os.Stderr` reassigned here: inject an `io.Writer`.
 
 ```go
 // flaky: the value stays for every later test in the binary

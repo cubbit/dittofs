@@ -71,10 +71,10 @@ func newFlakyScan() *cobra.Command {
 func testFiles(warn io.Writer, paths []string, base string) ([]string, error) {
 	isTest := func(p string) bool { return strings.HasSuffix(p, "_test.go") }
 	hidden := func(name string) bool { return name == "testdata" || strings.HasPrefix(name, ".") }
-	// regular says whether p, after links, is a file that can be read; a
-	// missing one (a deleted file, a dangling link) has nothing to scan.
+	// regular says whether p is a regular file that can be read, links not
+	// followed; a missing one (a deleted file) has nothing to scan.
 	regular := func(p string) (bool, error) {
-		st, err := os.Stat(p)
+		st, err := os.Lstat(p)
 		if errors.Is(err, fs.ErrNotExist) {
 			return false, nil
 		}
@@ -107,8 +107,26 @@ func testFiles(warn io.Writer, paths []string, base string) ([]string, error) {
 				files = append(files, full)
 			}
 		}
-		if out, err := exec.Command("git", "-C", root, "status", "--porcelain", "--", "*_test.go").Output(); err == nil && len(out) > 0 {
-			_, _ = fmt.Fprintln(warn, "dt: test files with changes that are not committed are not scanned: commit them first")
+		// A deleted file hides no suspect, and a file the scan skips (testdata,
+		// a hidden folder) is not one it would read once committed.
+		if out, err := exec.Command("git", "-C", root, "status", "--porcelain", "--", "*_test.go").Output(); err == nil {
+			var open []string
+			for _, line := range strings.Split(string(out), "\n") {
+				if len(line) < 4 || strings.Contains(line[:2], "D") {
+					continue
+				}
+				p := line[3:]
+				if i := strings.LastIndex(p, " -> "); i >= 0 {
+					p = p[i+len(" -> "):]
+				}
+				dir := strings.Split(filepath.ToSlash(filepath.Dir(p)), "/")
+				if isTest(p) && !slices.ContainsFunc(dir, func(c string) bool { return c != "." && hidden(c) }) {
+					open = append(open, p)
+				}
+			}
+			if len(open) > 0 {
+				_, _ = fmt.Fprintf(warn, "dt: test files with changes that are not committed are not scanned: commit them first: %s\n", strings.Join(open, ", "))
+			}
 		}
 		return files, nil
 	}

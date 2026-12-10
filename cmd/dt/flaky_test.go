@@ -68,7 +68,7 @@ func TestFlakyScanBase(t *testing.T) {
 func TestFlakyScanPathEdges(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "real", "a_test.go"), sleepyTest)
-	writeFile(t, filepath.Join(dir, "real", "b_test.go"), "package p\nfunc {")
+	writeFile(t, filepath.Join(dir, "real", "a_bad_test.go"), "package p\nfunc {")
 	writeFile(t, filepath.Join(dir, "real", "c.go"), "package p\n")
 	if err := os.Symlink(filepath.Join(dir, "real"), filepath.Join(dir, "link")); err != nil {
 		t.Skip("no symlinks here:", err)
@@ -121,7 +121,26 @@ func TestFlakyScanErrorsAndWarning(t *testing.T) {
 	if err := cmd.Execute(); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(errOut.String(), "not committed") {
-		t.Errorf("dt flaky scan with an uncommitted test change, stderr:\n%s\nwant the warning", errOut.String())
+	if !strings.Contains(errOut.String(), "not committed") || !strings.Contains(errOut.String(), "a_test.go") {
+		t.Errorf("dt flaky scan with an uncommitted test change, stderr:\n%s\nwant the warning naming a_test.go", errOut.String())
+	}
+
+	// Files the scan would skip anyway, a deletion, and a clean tree are silent.
+	git("add", ".")
+	git("commit", "-q", "-m", "edit")
+	writeFile(t, filepath.Join(root, "testdata", "t_test.go"), sleepyTest)
+	writeFile(t, filepath.Join(root, ".hid", "h_test.go"), sleepyTest)
+	if err := os.Remove(filepath.Join(root, "a_test.go")); err != nil {
+		t.Fatal(err)
+	}
+	errOut.Reset()
+	cmd = newRoot(&out)
+	cmd.SetErr(&errOut)
+	cmd.SetArgs([]string{"flaky", "scan", "--base", "HEAD"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(errOut.String(), "not committed") {
+		t.Errorf("dt flaky scan with only skipped or deleted test changes, stderr:\n%s\nwant no warning", errOut.String())
 	}
 }

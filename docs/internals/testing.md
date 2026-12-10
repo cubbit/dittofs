@@ -471,7 +471,8 @@ test/harness/bin/dt known grade SUITE TEST MESSAGE    # one failure's grade, as 
    passes by chance, mark the entry `intermittent: true` and say how often it passes.
 6. **"Unexpected skip" (exit 2):** a test skipped that the known file doesn't expect. Either
    something in the environment is missing, or the skip is real and needs an entry with its reason.
-7. **A flaky test:** fix it. Don't add a retry, a sleep or a longer timeout. If the fix has to
+7. **A flaky test:** fix it (the shapes flakes take here and their fixes are in
+   [testing-flaky.md](testing-flaky.md)). Don't add a retry, a sleep or a longer timeout. If the fix has to
    wait, quarantine it with an issue.
 
 To run what CI ran, download the cell's artifact (`dt-run-<cell>-<attempt>`) and run

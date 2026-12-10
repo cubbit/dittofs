@@ -5,6 +5,7 @@
 package flaky
 
 import (
+	"cmp"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -105,7 +106,9 @@ func Scan(name string, src []byte) ([]Hit, error) {
 		return true
 	})
 	ast.Inspect(f, s.visit)
-	slices.SortStableFunc(s.hits, func(a, b Hit) int { return a.Line - b.Line })
+	slices.SortStableFunc(s.hits, func(a, b Hit) int {
+		return cmp.Or(a.Line-b.Line, strings.Compare(a.Scenario, b.Scenario))
+	})
 	// Two calls of one shape on one line, as a nested call, are one suspect.
 	return slices.Compact(s.hits), nil
 }
@@ -240,7 +243,9 @@ func (s *scanner) inCleanup(n ast.Node) bool {
 
 // setByTest says whether the function around the os.Unsetenv call c also
 // calls t.Setenv on the same name before it: the other order loses the
-// variable's first value for the tests that follow.
+// variable's first value for the tests that follow. Only the receivers that
+// are a parameter of type testing.T, B or TB of a function around c count, and
+// a function literal that does not hold c (a sibling subtest) is not read.
 func (s *scanner) setByTest(c *ast.CallExpr) bool {
 	if len(c.Args) != 1 {
 		return false
@@ -251,9 +256,35 @@ func (s *scanner) setByTest(c *ast.CallExpr) bool {
 		if !within(c, d) {
 			continue
 		}
+		tests := map[string]bool{}
 		ast.Inspect(d, func(n ast.Node) bool {
+			var ft *ast.FuncType
+			switch n := n.(type) {
+			case *ast.FuncDecl:
+				ft = n.Type
+			case *ast.FuncLit:
+				if !within(c, n) {
+					return false
+				}
+				ft = n.Type
+			}
+			if ft != nil {
+				for _, f := range ft.Params.List {
+					if strings.Contains(types.ExprString(f.Type), "testing.") {
+						for _, id := range f.Names {
+							tests[id.Name] = true
+						}
+					}
+				}
+			}
 			if call, ok := n.(*ast.CallExpr); ok && len(call.Args) > 0 {
-				if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Setenv" && s.pkgSel(sel) == "" &&
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				recv, isID := ast.Expr(nil), false
+				if ok {
+					recv = sel.X
+					_, isID = recv.(*ast.Ident)
+				}
+				if ok && isID && sel.Sel.Name == "Setenv" && tests[recv.(*ast.Ident).Name] &&
 					types.ExprString(call.Args[0]) == key && call.Pos() < c.Pos() {
 					found = true
 				}
@@ -357,6 +388,9 @@ func (s *scanner) elapsed(e ast.Node) bool {
 	sel, ok := c.Fun.(*ast.SelectorExpr)
 	if !ok {
 		return false
+	}
+	if id, ok := sel.X.(*ast.Ident); ok {
+		return s.isSince(id) // d.Milliseconds() of a d that holds time.Since
 	}
 	return sel.Sel.Name == "Sub" && s.pkgCall(sel.X) == "time.Now" || s.elapsed(sel.X)
 }
