@@ -36,7 +36,6 @@ type rowFixture struct {
 	value    string
 	fragment string
 	field    string // the field the API's refusal names instead of the key
-	recKey   string // the key the refused record names instead of the row's
 	named    string // the text naming the field in the status detail, where it is not the key
 	none     string // why no value of this kind exists, when value is empty
 	applied  bool   // refused by identity's own apply: its kept value is the component's
@@ -110,16 +109,6 @@ func is(value, fragment string) rowFixture {
 	return rowFixture{value: value, fragment: fragment}
 }
 
-// under is a fixture value of a section whose Validate rule opens with no
-// member's name, so it names no row and the reconcile reports its refusal
-// under the prefix instead of the row's key (pkg/settings/read.go, finish;
-// internal/node/identity.go, refusedRows). named is the text that names the
-// field in the detail, which the row requires beside the rule: RFC 13
-// section 6, an error naming the field and the rule.
-func under(prefix, named, value, fragment string) rowFixture {
-	return rowFixture{value: value, fragment: fragment, recKey: prefix, named: named}
-}
-
 // validationRows is the row's table: every key the node's table declares,
 // the ten sections of newTable (internal/node/settings.go), 58 keys. The
 // keytab's out-of-range value is pinned by no fragment: its refusal is the
@@ -185,17 +174,12 @@ var validationRows = []rowValue{
 	},
 	{
 		section: "identity.directory", key: "identity.directory.schema",
-		out:   under("identity.directory", `schema "`, `"notad"`, "is neither"),
+		out:   is(`"notad"`, "is neither"),
 		wrong: is(`7`, "must be a string"),
 	},
 	{
 		section: "identity.directory", key: "identity.directory.address",
-		out: under(
-			"identity.directory",
-			`address "`,
-			`"https://directory.invalid"`,
-			"is not ldaps:// or ldap://",
-		),
+		out:   is(`"https://directory.invalid"`, "is not ldaps:// or ldap://"),
 		wrong: is(`7`, "must be a string"),
 	},
 	{
@@ -221,17 +205,12 @@ var validationRows = []rowValue{
 	},
 	{
 		section: "identity.directory", key: "identity.directory.trust_roots",
-		out: under(
-			"identity.directory",
-			"trust_roots ",
-			`"not-a-pem"`,
-			"is not a list of PEM certificates",
-		),
+		out:   is(`"not-a-pem"`, "not a list of PEM certificates"),
 		wrong: is(`7`, "must be a string"),
 	},
 	{
 		section: "identity.directory", key: "identity.directory.realm",
-		out:   under("identity.directory", "ad realm ", `"realm"`, "holds the lower-case letter"),
+		out:   is(`"realm"`, "holds the lower-case letter"),
 		wrong: is(`7`, "must be a string"),
 	},
 	{
@@ -245,22 +224,12 @@ var validationRows = []rowValue{
 	},
 	{
 		section: "identity.directory", key: "identity.directory.user_name_attr",
-		out: under(
-			"identity.directory",
-			"user_name_attr ",
-			`"bad name!"`,
-			"is neither an attribute name nor a numeric OID",
-		),
+		out:   is(`"bad name!"`, "is neither an attribute name nor a numeric OID"),
 		wrong: is(`7`, "must be a string"),
 	},
 	{
 		section: "identity.directory", key: "identity.directory.group_name_attr",
-		out: under(
-			"identity.directory",
-			"group_name_attr ",
-			`"bad name!"`,
-			"is neither an attribute name nor a numeric OID",
-		),
+		out:   is(`"bad name!"`, "is neither an attribute name nor a numeric OID"),
 		wrong: is(`7`, "must be a string"),
 	},
 	{
@@ -683,17 +652,11 @@ func TestSettingsValidationFixtureRefusedAtReconcile(t *testing.T) {
 
 			caughtUp(t, w.h)
 
-			k := e.key
-
-			if f.recKey != "" {
-				k = f.recKey
-			}
-
-			rec, ok := refusedRecordAt(w.h.Node().Refused(), scope, k)
+			rec, ok := refusedRecordAt(w.h.Node().Refused(), scope, e.key)
 
 			if !ok {
 				t.Errorf("%s %s: no refused record names %s among %s, want one, the "+
-					"reconcile re-checking the stored record", e.key, f.value, k,
+					"reconcile re-checking the stored record", e.key, f.value, e.key,
 					refusedIDs(w.h.Node().Refused()))
 			} else {
 				if rec.Generation != gen {
@@ -731,7 +694,7 @@ func TestSettingsValidationFixtureRefusedAtReconcile(t *testing.T) {
 				// A rule that opens with the member's name names the key and
 				// drops the name; one that opens with none names the section
 				// and holds the field itself.
-				case f.differs == "" && f.recKey == "" &&
+				case f.differs == "" &&
 					!strings.HasSuffix(p.Detail, e.key+": "+api.Rule) &&
 					!strings.HasSuffix(p.Detail, e.section+": "+api.Rule):
 					t.Errorf("%s %s: the refusal's detail %q ends with neither %q nor %q, "+
@@ -799,7 +762,7 @@ func TestSettingsValidationFixtureRefusedAtReconcile(t *testing.T) {
 
 			caughtUp(t, w.h)
 
-			if _, ok := refusedRecordAt(w.h.Node().Refused(), scope, k); ok {
+			if _, ok := refusedRecordAt(w.h.Node().Refused(), scope, e.key); ok {
 				t.Errorf("%s: the refusal stayed after the row was erased and the "+
 					"settings read again, want it gone", e.key)
 			}
@@ -865,17 +828,11 @@ func (w *wired) refused(t *testing.T, e rowValue, f rowFixture) error {
 
 	caughtUp(t, w.h)
 
-	k := e.key
-
-	if f.recKey != "" {
-		k = f.recKey
-	}
-
-	rec, ok := refusedRecordAt(w.h.Node().Refused(), scope, k)
+	rec, ok := refusedRecordAt(w.h.Node().Refused(), scope, e.key)
 
 	if !ok {
 		err := fmt.Errorf("%s %s: the node reported no refusal naming %s among %s",
-			e.key, f.value, k, refusedIDs(w.h.Node().Refused()))
+			e.key, f.value, e.key, refusedIDs(w.h.Node().Refused()))
 
 		erase(t, w.fault, scope, e.key)
 
