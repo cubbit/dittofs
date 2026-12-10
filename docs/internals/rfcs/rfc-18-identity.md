@@ -1385,6 +1385,14 @@ no user, or a guest one, naming the guest account.
   with logon outcome `logon_failure`. Both **MUST** be refused at resolution on
   every call, whatever evidence their connection holds. The second rule is what stops a session or GSS context set
   up before the change, within §7.2's bound.
+  One call is exempt: the return of a grant that covers no open, an NFSv4
+  delegation, made on its holder's own session, runs with the principal
+  unresolved. It only releases, as
+  [RFC 19 §3.1](rfc-19-authorization.md#3.1%20One%20request%2C%20in%20order)
+  classes the return of a grant, and grants nothing; the session proves the
+  client, and another client's return is still refused. Without it, the client
+  of a deleted or disabled account could never give the delegation back, and
+  its client ID could never be destroyed.
 - A directory account is disabled when the directory says so, or when it
   answers "no such entry" for a principal it once minted (§5.1).
 - A disabled user's open handles stay open; every call through them is refused.
