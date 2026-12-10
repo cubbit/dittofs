@@ -70,16 +70,49 @@ empty one. And, behind the `DITTOFS_OTLP_ENDPOINT` environment gate, its
 journals' spans, over OTLP/HTTP: no key in the configuration file turns tracing
 on, the gate is the environment alone, and unset it leaves the node untraced.
 
-Run the Grafana LGTM stack — Loki, Grafana, Tempo and Prometheus in one image,
-Grafana on 3000 and OTLP/HTTP on 4318. Prometheus in the image needs the node
-as a scrape target: the image's own config at `/otel-lgtm/prometheus.yaml`
-carries no scrape (its metrics arrive over OTLP), and a mounted file replaces
-it wholesale, so start from the image's own (`docker/prometheus.yaml` in the
-`grafana/docker-otel-lgtm` repository, whose `otlp` and `storage` sections
-the image's dashboards need) and append, for a node configured with
-`metrics.listen: 127.0.0.1:9100`, the job below
-(`host.docker.internal` reaches the host from Docker Desktop; on Linux pass
-`--add-host=host.docker.internal:host-gateway`):
+On a dev or bench machine, start the local stack
+([contributing.md](contributing.md#local-monitoring-stack)): Loki, Grafana,
+Tempo and Prometheus in one image plus node-exporter, with Grafana on
+`127.0.0.1:3000` and OTLP/HTTP on `127.0.0.1:4318`.
+
+```sh
+scripts/monitoring.sh start
+```
+
+Then start the node with the gate:
+
+```sh
+DITTOFS_OTLP_ENDPOINT=http://127.0.0.1:4318 dfs start
+```
+
+`scripts/monitoring.sh status` prints that endpoint. The export is
+unauthenticated OTLP/HTTP to whatever the variable names, in clear for an `http`
+URL, and every span carries the journal's identity: point it only at a collector
+you trust, on a network you control. The receivers are published on loopback;
+the raw-table rule for runtimes without a loopback guard is in
+[contributing.md](contributing.md#local-monitoring-stack). Traces are stored
+with the rest of the stack's data, in `MONITORING_DATA_DIR` or the default
+volume.
+
+For a run whose numbers you compare, leave `DITTOFS_OTLP_ENDPOINT` unset: with
+it set, every journal sync opens and exports a span.
+
+**Where `monitoring.sh` refuses to run** (non-Linux, Docker Desktop, a rootless
+runtime), hand-start the same image instead. Do not run it beside the stack,
+which already publishes Grafana 3000 and OTLP 4318; publish loopback only:
+
+```sh
+docker run --name otel-lgtm -p 127.0.0.1:3000:3000 -p 127.0.0.1:4318:4318 \
+  -e GF_AUTH_ANONYMOUS_ENABLED=false \
+  -v "$(pwd)/prometheus.yaml:/otel-lgtm/prometheus.yaml:ro" \
+  grafana/otel-lgtm:0.41.1@sha256:1b852b77d7bcadb7699bfe7c78a51d059dff85168de674728cf7abf4474645e5
+```
+
+On Docker Desktop, `host.docker.internal` reaches the host's loopback, so the
+same mount gives you the node's `dittofs_journal_*` series. Start from the
+image's own Prometheus config (`docker/prometheus.yaml` in
+`grafana/docker-otel-lgtm`, whose `otlp` and `storage` sections its dashboards
+need) and append, for a node with `metrics.listen: 127.0.0.1:9100`:
 
 ```yaml
 scrape_configs:
@@ -88,27 +121,13 @@ scrape_configs:
       - targets: ["host.docker.internal:9100"]
 ```
 
-Mount it where the image reads it:
-
-```sh
-docker run --name otel-lgtm -p 3000:3000 -p 4318:4318 \
-  -v "$(pwd)/prometheus.yaml:/otel-lgtm/prometheus.yaml:ro" \
-  grafana/otel-lgtm:latest
-```
-
-Then start the node with the gate:
-
-```sh
-DITTOFS_OTLP_ENDPOINT=http://localhost:4318 dfs start
-```
-
-The export is unauthenticated OTLP/HTTP to whatever the variable names, in
-clear for an `http` URL, and every span carries the journal's identity: point it only at a collector you
-trust, on a network you control.
+The local stack itself does not scrape the node's metrics listener yet; see
+[#7792](https://github.com/cubbit/dittofs/issues/7792).
 
 What to look for, in Grafana's Explore:
 
-- **Series**, from Prometheus: every journal series is prefixed
+- **Series**, from Prometheus, once the node's metrics listener is scraped (the
+  local stack does not do this yet): every journal series is prefixed
   `dittofs_journal_` — `dittofs_journal_syncs_total` over a committed write,
   `dittofs_journal_reservation_refused_total` as a fill reaches the journal's
   limit — each labelled with the `journal` identity it belongs to.
