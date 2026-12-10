@@ -9,7 +9,6 @@ import (
 	"time"
 
 	filesystem "github.com/cubbit/dittofs/internal/vfs"
-	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/vfs"
@@ -48,12 +47,13 @@ func (a *awaiting) over(_ *composition, e filesystem.Content) filesystem.Content
 	return a
 }
 
-// composeAwaiting is the composition over the fake journal, the engine
-// reached through an awaiting wrapper with room for n waits.
+// composeAwaiting is the composition with the engine reached through an
+// awaiting wrapper with room for n waits.
 func composeAwaiting(t *testing.T, n int) (*composition, *awaiting) {
 	t.Helper()
 	a := &awaiting{reached: make(chan entity.FileID, n)}
-	return composeOver(t, a.over, enginetest.WithFakeJournal()), a
+
+	return composeOver(t, a.over), a
 }
 
 // startClone runs a clone of x from src to dst as the administrator, its

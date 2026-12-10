@@ -51,9 +51,7 @@ func copyArgs(src, dst vfs.Handle, xs ...vfs.Extent) vfs.CopyArgs {
 // RFC 17 V22, its copy and clone cases: an unprivileged caller's copy or
 // clone into a setuid or setgid file clears the bits in a committed change
 // before the engine changes the destination.
-func TestV22CopyAndClone(t *testing.T) { overBoth(t, v22CopyAndClone) }
-
-func v22CopyAndClone(t *testing.T, opts ...enginetest.Option) {
+func TestV22CopyAndClone(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		do   func(ctx context.Context, c *composition, call vfs.Call, a vfs.CopyArgs) error
@@ -73,7 +71,7 @@ func v22CopyAndClone(t *testing.T, opts ...enginetest.Option) {
 			// fixture's pool of two can refuse the row's byte write
 			// retry-later whenever its refill lags behind the row's first
 			// writes. Four covers two writes at once and both first rolls.
-			c := compose(t, append(opts, enginetest.WithSpares(2+2))...)
+			c := compose(t, enginetest.WithSpares(2+2))
 			src := c.written(t, "src", c.alice.Principal, 0o644, []byte("copy"))
 			dst := c.written(t, "dst", c.alice.Principal, 0o6777, []byte("data"))
 			ctx, cancel := context.WithTimeout(t.Context(), backstop)
@@ -100,9 +98,7 @@ func v22CopyAndClone(t *testing.T, opts ...enginetest.Option) {
 // the chunk it was in completes past it; a Lost source run is cloned as Lost.
 // An Incomplete source is RFC 12's, which adds that refusal here; a shard
 // crossing and a copy across shards are the cluster's, which adds them here.
-func TestV26(t *testing.T) { overBoth(t, v26) }
-
-func v26(t *testing.T, opts ...enginetest.Option) {
+func TestV26(t *testing.T) {
 	t.Run("a refusal changes nothing", func(t *testing.T) {
 		source, data := []byte("source bytes"), []byte("destination!")
 		for _, tc := range []struct {
@@ -151,7 +147,7 @@ func v26(t *testing.T, opts ...enginetest.Option) {
 			}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				c := compose(t, opts...)
+				c := compose(t)
 				src := c.written(t, "src", c.FS.Admin.Principal, 0o644, source)
 				dst := c.written(t, "dst", c.FS.Admin.Principal, 0o644, data)
 				big, _ := c.owned(t, "big", c.FS.Admin.Principal, 0o644)
@@ -174,7 +170,7 @@ func v26(t *testing.T, opts ...enginetest.Option) {
 	})
 
 	t.Run("a copy past its deadline is short and its running chunk completes", func(t *testing.T) {
-		c := compose(t, opts...)
+		c := compose(t)
 		const size = 200 << 20
 		// Each file holds a marker at the start and the end of each chunk,
 		// and holes between, so the share's small journal holds it.
@@ -269,9 +265,6 @@ func v26(t *testing.T, opts ...enginetest.Option) {
 		}
 	})
 
-	if len(opts) > 0 {
-		return // the loss is a byte flipped in a segment's durable image, which only the journal keeps
-	}
 	t.Run("a clone of a lost run reads lost there", func(t *testing.T) {
 		c := compose(t)
 		const part = 64 << 10
@@ -356,8 +349,7 @@ func loseRun(t *testing.T, c *composition, src vfs.Handle, id entity.FileID, p [
 // setgid are cleared: bob's clone into alice's 06777 file one byte over
 // clone_max_len, from a share bound in another namespace, and between two
 // shares bound as the store makes them, each in a namespace of its own,
-// leaves the mode and the bytes as they were. Over the fake journal alone,
-// as the journal stops at the first write.
+// leaves the mode and the bytes as they were.
 func TestACloneRefusedLeavesSetIDAlone(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -384,7 +376,7 @@ func TestACloneRefusedLeavesSetIDAlone(t *testing.T) {
 		}, vfs.Extent{Len: 4}, crossNamespace},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := compose(t, enginetest.WithFakeJournal())
+			c := compose(t)
 			dst := c.written(t, "dst", c.alice.Principal, 0o6777, []byte("data"))
 			src := tc.src(t, c)
 			ctx, cancel := context.WithTimeout(t.Context(), backstop)
@@ -430,10 +422,9 @@ func crossNamespace(err error) bool {
 // of it by name, a lock and a close, and a lock on the source's extent, each
 // answer at once; a read or a write inside the destination's extent, and a
 // write inside the source's, meet the clone's registrations and answer
-// DelayClone at once, as none carries a hold (WithHold). Over the fake
-// journal alone, as the journal stops at the first write.
+// DelayClone at once, as none carries a hold (WithHold).
 func TestARunningCloneHoldsNoLockOfItsFiles(t *testing.T) {
-	c := compose(t, enginetest.WithFakeJournal())
+	c := compose(t)
 	src := c.written(t, "src", c.FS.Admin.Principal, 0o644, []byte("abcdefgh"))
 	dst := c.written(t, "dst", c.FS.Admin.Principal, 0o644, []byte("01234567"))
 	entered, release := c.HoldNextClone()
@@ -549,7 +540,7 @@ func (b *beforeCopy) over(_ *composition, e filesystem.Content) filesystem.Conte
 // assertion that it does not land: the lock wait runs on real time.
 func TestACopyHoldsTheSourceUntilTheEngineRegisters(t *testing.T) {
 	b := &beforeCopy{}
-	c := composeOver(t, b.over, enginetest.WithFakeJournal())
+	c := composeOver(t, b.over)
 	src := c.written(t, "src", c.FS.Admin.Principal, 0o644, []byte("copy"))
 	dst := c.written(t, "dst", c.FS.Admin.Principal, 0o644, []byte("data"))
 	var truncated error
@@ -577,10 +568,9 @@ func TestACopyHoldsTheSourceUntilTheEngineRegisters(t *testing.T) {
 // rather than waiting it out with both files' admission locks held: a
 // deallocate of dst [4,8) whose phase 1 the store refuses keeps its guard,
 // and a clone of src [0,4) into dst [4,8) is then refused well inside its
-// deadline. Waiting, it would answer only at that deadline. Over the fake
-// journal alone, as the journal stops at the first write.
+// deadline. Waiting, it would answer only at that deadline.
 func TestACloneDoesNotWaitOutARemovalItsLoopRetries(t *testing.T) {
-	c := compose(t, enginetest.WithFakeJournal())
+	c := compose(t)
 	src := c.written(t, "src", c.FS.Admin.Principal, 0o644, []byte("abcd"))
 	dst := c.written(t, "dst", c.FS.Admin.Principal, 0o644, []byte("01234567"))
 	c.FailUpdatesAfter(0)
@@ -603,7 +593,7 @@ func TestACloneDoesNotWaitOutARemovalItsLoopRetries(t *testing.T) {
 // destination's admission lock and answer DelayConflict at its deadline, the
 // assertion here: the lock wait runs on real time.
 func TestACloneInItsStep1HoldsNoLockOfItsFiles(t *testing.T) {
-	c := compose(t, enginetest.WithFakeJournal())
+	c := compose(t)
 	src := c.written(t, "src", c.FS.Admin.Principal, 0o644, []byte("abcdefgh"))
 	dst := c.written(t, "dst", c.FS.Admin.Principal, 0o644, []byte("01234567"))
 	entered, release := c.HoldNextCommit()
