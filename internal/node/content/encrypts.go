@@ -126,10 +126,13 @@ func NewEncrypts(cp NamespaceReader, clock engine.Clock, log *slog.Logger) *Encr
 // decision: a namespace not yet filled is answered as encrypting, so a body
 // without the encrypt stage is refused as malformed until the fill lands,
 // rather than trusted: failing closed costs a read refused that should not
-// have been, failing open admits a planted plaintext body. A failed read is
-// never cached, so the answer is corrected by the next fill that succeeds.
-// Withdraw it only if the chain's decode can wait on a read of the control
-// plane.
+// have been, failing open admits a planted plaintext body. On a store whose
+// chain does not encrypt, Pin refuses the namespace's puts with
+// ErrNoEncryptStage until then too, so the caller that pins retries that
+// refusal for a namespace not yet filled rather than reading it as the
+// configuration's fault. A failed read is never cached, so the answer is
+// corrected by the next fill that succeeds. Withdraw it only if the chain's
+// decode can wait on a read of the control plane.
 func (e *Encrypts) Lookup(ns entity.NamespaceID) bool {
 	if v, ok := (*e.known.Load())[ns]; ok {
 		return v

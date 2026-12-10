@@ -603,3 +603,37 @@ func TestEncryptsChainDecodeReadsNoControlPlane(t *testing.T) {
 		t.Errorf("the fill after its read was released: %v", err)
 	}
 }
+
+// Over a chain with no encrypt stage, Pin of a plain namespace whose fill
+// failed is refused with ErrNoEncryptStage, the lookup answering it as
+// encrypting, and passes once the fill lands.
+func TestPinOfUnfilledPlainNamespace(t *testing.T) {
+	cp, _, _, off, _ := encryptsStore(t)
+	f := &faultyReader{NamespaceReader: cp}
+	e := NewEncrypts(f, sim.NewTestClock(time.Unix(0, 0)), nil)
+	c, err := chain.NewChain(t.Context(), nil, keystest.NewMemory(), chain.Deps{
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Recorder: noRecorder{}, Encrypts: e.Lookup,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.fail.Store(true)
+	if err := e.Fill(t.Context(), off); !errors.Is(err, errRead) {
+		t.Fatalf("Fill under the fault: %v, want %v", err, errRead)
+	}
+	if a, err := c.Pin(t.Context(), off); !errors.Is(err, transform.ErrNoEncryptStage) {
+		t.Errorf("Pin of the plain namespace before its fill: %v, want %v", err, transform.ErrNoEncryptStage)
+		if a != nil {
+			a.Release()
+		}
+	}
+	f.fail.Store(false)
+	if err := e.Fill(t.Context(), off); err != nil {
+		t.Fatal(err)
+	}
+	a, err := c.Pin(t.Context(), off)
+	if err != nil {
+		t.Fatalf("Pin of the plain namespace after its fill: %v, want nil", err)
+	}
+	a.Release()
+}
