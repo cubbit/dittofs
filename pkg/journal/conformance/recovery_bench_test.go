@@ -19,11 +19,11 @@ import (
 // The recovery benches of RFC 1's benchmarks and RFC 28's: J6 reopens a
 // journal over held bytes from catalogs and by scan at three sizes, and J9
 // runs the three workloads of the section's own list over the segments
-// shape. J7, the reseed after a reopen, runs on real marks beside the
-// offload rows (BenchmarkJ7_Reseed). Each is manual-tier by the plan's
-// rule: registered here, recorded with the device's raw figures, the
-// filesystem and mount options and the sync bound (the box jbPrintBox
-// prints), gating nothing.
+// shape. Each is manual-tier by the plan's rule: registered here, recorded
+// with the device's raw figures, the filesystem and mount options and the
+// sync bound (the box jbPrintBox prints), gating nothing. J7, the reseed
+// after a reopen, runs on real marks beside the offload rows
+// (BenchmarkJ7_Reseed).
 
 // benchJ6BytesEnv names the bytes of one J6 journal's held content,
 // overriding the scale's own: "1g", "100g", "1t" or a bare byte count. Unset

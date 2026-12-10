@@ -22,11 +22,10 @@ import (
 // cost beside its 10^6-extent point lookups and the row that measures the pin
 // bounds R18 settles; J5, reclamation under load, release and repack while
 // J1's burst runs; J8, the eviction-heavy cage whose repack write
-// amplification is §7.1's gate; and J7, the reseed on real marks after a
-// reopen, RFC 28 §4.3's row, which epic 7b ran against the stub marks and this
-// epic re-runs now that MarkOffloaded answers. Each is manual-tier, recorded
-// but not gated, its figures read only beside the same device's raw twin and
-// the J1 row of the same shape, never against another host's.
+// amplification is §7.1's gate; and J7, RFC 28 §4.3's row, the reseed on
+// real marks after a reopen. Each is manual-tier, recorded but not gated, its
+// figures read only beside the same device's raw twin and the J1 row of the
+// same shape, never against another host's.
 
 // jbOfferShape is one J4 offer file: extents writes of a block at a stride,
 // which leaves every write its own index piece.
@@ -542,6 +541,9 @@ func BenchmarkJ7_Reseed(b *testing.B) {
 			}
 			if err := sink.h.Close(); err != nil {
 				b.Fatalf("bench: share close: %v", err)
+			}
+			if err := j.Close(); err != nil {
+				b.Fatalf("bench: close before the reopen: %v", err)
 			}
 			j, err := jbReopenReseed(b, dir)
 			if err != nil {
