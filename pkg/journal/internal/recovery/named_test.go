@@ -1,0 +1,193 @@
+package recovery
+
+import (
+	"testing"
+
+	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/format"
+)
+
+// TestRangesNamed pins which corrupt drops carry their whole effect in the
+// loss record the open writes: a write or fill does, so a range it covers is
+// named; every other kind's effect is more than its header, so a range
+// holding one stays unnamed and the metadata reconcile must judge it.
+func TestRangesNamed(t *testing.T) {
+	const seg = core.SegmentID(2)
+	at := int64(format.SegmentHeaderSize)
+
+	for _, tc := range []struct {
+		name  string
+		kind  format.Kind
+		len   int64
+		named bool
+	}{
+		{"a write", format.KindWrite, 128, true},
+		{"a fill", format.KindFill, 128, true},
+		{"a truncate", format.KindTruncate, 0, false},
+		{"a deallocate", format.KindDeallocate, 128, false},
+		{"a delete", format.KindDelete, 0, false},
+		{"a release", format.KindRelease, 128, false},
+		{"a clone target", format.KindCloneTarget, 128, false},
+		{"an offloaded", format.KindOffloaded, 128, false},
+		{"an unmark", format.KindUnmark, 128, false},
+		{"a loss", format.KindLoss, 0, false},
+		{"a hold", format.KindHold, 0, false},
+		{"an unhold", format.KindUnhold, 0, false},
+		{"a stamp", format.KindStamp, 0, false},
+		{"a forget", format.KindForget, 0, false},
+		{"a reconcile", format.KindReconcile, 0, false},
+		{"a reconciled", format.KindReconciled, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := format.RecordHeader{Kind: tc.kind, Segment: seg, Offset: at, Extent: core.Extent{Len: tc.len}}
+			st := State{}
+			st.Tails.Ranges = []core.NamedRange{{Segment: seg, Start: at, End: at + h.Size()}}
+			st.Tails.Corrupt = []corruptRecord{{Segment: seg, Drop: droppedRecord{Header: h}}}
+			if got := st.rangesNamed(); got != tc.named {
+				t.Errorf("RangesNamed() = %v over a %s drop, want %v", got, tc.kind, tc.named)
+			}
+		})
+	}
+
+	t.Run("a write covering only part of the range", func(t *testing.T) {
+		h := format.RecordHeader{Kind: format.KindWrite, Segment: seg, Offset: at, Extent: core.Extent{Len: 128}}
+		st := State{}
+		st.Tails.Ranges = []core.NamedRange{{Segment: seg, Start: at, End: at + h.Size() + 8}}
+		st.Tails.Corrupt = []corruptRecord{{Segment: seg, Drop: droppedRecord{Header: h}}}
+		if st.rangesNamed() {
+			t.Errorf("RangesNamed() = true over a range whose last 8 bytes no header covers, want false")
+		}
+	})
+
+	t.Run("a write and a removal covering the range", func(t *testing.T) {
+		write := format.RecordHeader{Kind: format.KindWrite, Segment: seg, Offset: at, Extent: core.Extent{Len: 128}}
+		trunc := format.RecordHeader{Kind: format.KindTruncate, Segment: seg, Offset: at + write.Size()}
+		st := State{}
+		st.Tails.Ranges = []core.NamedRange{{Segment: seg, Start: at, End: at + write.Size() + trunc.Size()}}
+		st.Tails.Corrupt = []corruptRecord{
+			{Segment: seg, Drop: droppedRecord{Header: write}},
+			{Segment: seg, Drop: droppedRecord{Header: trunc}},
+		}
+		if st.rangesNamed() {
+			t.Errorf("RangesNamed() = true over a range holding a removal, want false")
+		}
+	})
+}
+
+// TestCorruptNamed pins which corrupt drops the open's replacement loss
+// records account for: a write or fill's does, wherever the drop lies; every
+// other kind's does not, so a reconcile that covers one must be judged by
+// metadata.
+func TestCorruptNamed(t *testing.T) {
+	const seg = core.SegmentID(2)
+	at := int64(format.SegmentHeaderSize)
+	drop := func(kind format.Kind, length int64) corruptRecord {
+		return corruptRecord{Segment: seg, Drop: droppedRecord{Header: format.RecordHeader{
+			Kind: kind, Segment: seg, Offset: at, Extent: core.Extent{Len: length},
+		}}}
+	}
+
+	for _, tc := range []struct {
+		name  string
+		drops []corruptRecord
+		named bool
+	}{
+		{"no drops", nil, true},
+		{"a write", []corruptRecord{drop(format.KindWrite, 128)}, true},
+		{"a fill", []corruptRecord{drop(format.KindFill, 128)}, true},
+		{"a loss", []corruptRecord{drop(format.KindLoss, 0)}, false},
+		{"a clone target", []corruptRecord{drop(format.KindCloneTarget, 128)}, false},
+		{"a hold", []corruptRecord{drop(format.KindHold, 0)}, false},
+		{"a write and a loss", []corruptRecord{drop(format.KindWrite, 128), drop(format.KindLoss, 0)}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := State{}
+			st.Tails.Corrupt = tc.drops
+			if got := st.corruptNamed(); got != tc.named {
+				t.Errorf("corruptNamed() = %v over %s, want %v", got, tc.name, tc.named)
+			}
+		})
+	}
+}
+
+// TestUnnamedDebt pins the debt's shape: a lost write whose header names its
+// extent is named, while a corrupt loss record outside any counted range,
+// an uncovered range, or a debt an earlier open left is unnamed.
+func TestUnnamedDebt(t *testing.T) {
+	const seg = core.SegmentID(2)
+	at := int64(format.SegmentHeaderSize)
+	write := format.RecordHeader{Kind: format.KindWrite, Segment: seg, Offset: at, Extent: core.Extent{Len: 128}}
+
+	t.Run("a lost write whose header names its extent", func(t *testing.T) {
+		st := State{}
+		st.Tails.Ranges = []core.NamedRange{{Segment: seg, Start: at, End: at + write.Size()}}
+		st.Tails.Corrupt = []corruptRecord{{Segment: seg, Drop: droppedRecord{Header: write}}}
+		if st.unnamedDebt() {
+			t.Errorf("unnamedDebt() = true over a lost write whose header names its extent, want false")
+		}
+	})
+
+	t.Run("a corrupt loss record outside any counted range", func(t *testing.T) {
+		st := State{}
+		st.Tails.Corrupt = []corruptRecord{{Segment: seg, Drop: droppedRecord{Header: format.RecordHeader{
+			Kind: format.KindLoss, Segment: seg, Offset: at,
+		}}}}
+		if !st.unnamedDebt() {
+			t.Errorf("unnamedDebt() = false over a corrupt loss record, want true: its replacement loss names the loss's own sequence, not the record it dropped")
+		}
+	})
+
+	t.Run("a range no exact loss covers", func(t *testing.T) {
+		st := State{}
+		st.Tails.Ranges = []core.NamedRange{{Segment: seg, Start: at, End: at + write.Size() + 8}}
+		st.Tails.Corrupt = []corruptRecord{{Segment: seg, Drop: droppedRecord{Header: write}}}
+		if !st.unnamedDebt() {
+			t.Errorf("unnamedDebt() = false over a range whose last bytes no header covers, want true")
+		}
+	})
+
+	t.Run("a debt an earlier open left that no per-range record follows", func(t *testing.T) {
+		st := State{}
+		st.Kinds.Owed = true
+		st.Kinds.DebtKept = true
+		if !st.unnamedDebt() {
+			t.Errorf("unnamedDebt() = false over a debt an earlier open left that no per-range record follows, want true")
+		}
+	})
+
+	t.Run("a followed debt an earlier open left", func(t *testing.T) {
+		st := State{}
+		st.Kinds.Owed = true
+		if st.unnamedDebt() {
+			t.Errorf("unnamedDebt() = true over a followed debt whose ranges the open named, want false")
+		}
+	})
+}
+
+// TestACorruptLossRecordOutsideARangeIsUnnamed plants a loss record whose
+// header verifies and whose body does not: the shape a body-checksum failure
+// leaves. No range is counted — the header covers the record's bytes — but
+// the drop's replacement loss names the loss's own sequence, not the record
+// it dropped, so the debt is unnamed and the engine must not settle it.
+func TestACorruptLossRecordOutsideARangeIsUnnamed(t *testing.T) {
+	r := newRig(t)
+	r.writeFormat()
+	id := core.SegmentID(2)
+	file := kindsFile(1)
+	x := seqSyncedRec(199, 0x4100, 0)
+	loss := plantLossRec(file, 199, 200, 199, 0x4100, 16, 1|4<<8)
+	lossAt := endAfter(x)
+	loss.SyncedThrough = uint64(lossAt + int64(len(loss.Bytes())))
+	seg := buildSeg(id, x, loss)
+	seg[lossAt+format.RecordHeaderSize] ^= 0xff // the loss body, rotted
+	r.plantSeg(id, seg)
+
+	st := runWithMarks(t, r, nil)
+
+	if len(st.Tails.Ranges) != 0 {
+		t.Fatalf("counted ranges %+v, want none: the loss record's header covers its bytes", st.Tails.Ranges)
+	}
+	if !st.UnnamedDebt {
+		t.Errorf("UnnamedDebt = false over a corrupt loss record outside a counted range, want true")
+	}
+}

@@ -62,10 +62,7 @@ type corruptRecord struct {
 // at is the offset of the record the drop names: the catalogue entry's where
 // one named it, the scanned header's otherwise.
 func (c corruptRecord) at() int64 {
-	if c.Drop.Entry.RecordOffset != 0 {
-		return c.Drop.Entry.RecordOffset
-	}
-	return c.Drop.Header.Offset
+	return c.header().Offset
 }
 
 // tails is the classing's answer for every own and unverified-header segment.
@@ -244,14 +241,15 @@ func classifyTails(rd *reader, identity core.JournalID, named, unverified map[co
 					// journal rather than refusing it. The reconcile it
 					// owes is recorded on disk (this open's own reconcile
 					// record) and reported in Stats.Recovery.Owed. The
-					// engine serves no share of a journal that owes the
-					// reconcile until it runs one (RFC 8 section 2.5), so
-					// content a stable overwrite the range lost superseded
-					// is not read as current. Withdrawn when the engine runs
-					// the reconcile at start; the ceiling is the open
-					// itself: the range is counted, its segment damaged, the loss
-					// generation raised and the reconcile owed on disk, so
-					// no later open loses the debt —
+					// engine serves no share of a journal whose owed
+					// reconcile is unnamed until it runs one (RFC 8
+					// section 2.5), so content a stable overwrite the
+					// range lost superseded is not read as current.
+					// Withdrawn when the engine runs the reconcile at start;
+					// the ceiling is the open itself: the range is counted,
+					// its segment damaged, the loss generation raised and
+					// the reconcile owed on disk, so no later open loses
+					// the debt —
 					// TestRFC28Reconcile_V6NeverServed pins the row red
 					// over the fail-open.
 					//

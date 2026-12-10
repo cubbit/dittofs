@@ -160,6 +160,14 @@ type State struct {
 	// drops the feed will find. The kinds pass fills it.
 	Kinds kindResults
 
+	// UnnamedDebt says the open's recovery leaves something the metadata
+	// reconcile must judge: a corrupt record whose effect its replacement
+	// loss does not carry, bytes no verifying header covers, or a debt an
+	// earlier open left that no per-range reconciled record follows. The
+	// engine reads it with Owed to decide whether the journal's own
+	// Reconciled can settle the debt before the shares are served.
+	UnnamedDebt bool
+
 	// Tails is the torn-or-corrupt classing of every own and unverified
 	// segment: each one's fate, the damaged set and the corrupt drops.
 	Tails tails
@@ -224,6 +232,14 @@ type Reporting struct {
 	// It stands until the settling record is durable, whatever later opens
 	// find.
 	Owed bool
+
+	// UnnamedDebt says the open's recovery leaves something the metadata
+	// reconcile must judge: a corrupt record whose effect its replacement
+	// loss does not carry, bytes no verifying header covers, or a debt an
+	// earlier open left that no per-range reconciled record follows. The
+	// engine reads it with Owed to decide whether the journal's own
+	// Reconciled can settle the debt before the shares are served.
+	UnnamedDebt bool
 }
 
 // Reporting collects the phases' counting into the figures the opened
@@ -240,6 +256,7 @@ func (st State) Reporting() Reporting {
 		ReappendedBytes:  st.Proof.ReappendedBytes,
 		Ranges:           st.Tails.Ranges,
 		Owed:             st.Kinds.Owed,
+		UnnamedDebt:      st.UnnamedDebt,
 	}
 }
 
@@ -457,6 +474,17 @@ func Run(ctx context.Context, deps Deps, floor core.Version, expect core.Journal
 	if len(ranges) > 0 {
 		return State{}, &core.UnreadableRangesError{Ranges: ranges}
 	}
+	// decision: the debt's shape is read before the open appends this run's
+	// reconcile record. A debt an earlier open left that no per-range
+	// reconciled record follows is unnamed whatever its ranges, for the
+	// reconcile record names none and the segments that would re-derive
+	// them may be gone; a corrupt drop whose effect its replacement loss
+	// does not carry is unnamed wherever it lies; and a range this run
+	// counted is named only where the loss records the open writes cover
+	// it whole. A followed debt is named: the engine, the only production
+	// caller of Reconciled, runs it only over ranges the open named.
+	// Overturned by a reconcile record that carries its ranges' bounds.
+	st.UnnamedDebt = st.unnamedDebt()
 	return st, nil
 }
 

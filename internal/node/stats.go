@@ -529,6 +529,10 @@ var journalExcluded = map[string]exclusion{
 	// same condition: an export that asks to chart the debt.
 	"Recovery.Counted":    {reason: "qualifies the owed flag, which carries no series: whether every range the debt covers has its reconciled record rides those records on disk"},
 	"Recovery.OwedReason": {reason: "qualifies the owed flag, which carries no series: the reason a debt stands is read with the flag, never charted apart from it"},
+	// decision: Unnamed qualifies the owed flag too — whether the debt covers
+	// a range the journal cannot account for — so it carries no series while
+	// the flag carries none, as the journal_unreconciled condition reports it.
+	"Recovery.UnnamedDebt": {reason: "qualifies the owed flag, which carries no series: whether the debt's ranges name no record the journal can account for is read with the flag, never charted apart from it"},
 }
 
 // corruptExtentsName is the one labelled counter's series: extents dropped

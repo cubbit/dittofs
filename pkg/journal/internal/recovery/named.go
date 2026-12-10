@@ -1,0 +1,74 @@
+package recovery
+
+import "github.com/cubbit/dittofs/pkg/journal/internal/format"
+
+// header is the record's header: the catalog entry's where the record was
+// confined by its footer, the scanned header otherwise.
+func (c corruptRecord) header() format.RecordHeader {
+	if c.Drop.Entry.RecordOffset != 0 {
+		return headerFromEntry(c.Segment, c.Drop.Entry)
+	}
+	return c.Drop.Header
+}
+
+// knownLoss reports whether the loss record the open writes for a corrupt
+// drop carries the record's whole effect: a write's or fill's header names
+// the file, extent and version its loss drops, and its body holds only the
+// bytes that are lost. Every other kind's effect is more than its header —
+// a body the loss record does not carry, or a removal it does not replay —
+// so the metadata reconcile must judge it.
+func knownLoss(h format.RecordHeader) bool {
+	return h.Kind == format.KindWrite || h.Kind == format.KindFill
+}
+
+// corruptNamed reports whether every corrupt drop's effect is carried by the
+// loss record the open writes for it. A drop of any other kind — a removal,
+// a loss, a clone, a hold — is unnamed: its replacement loss does not replay
+// its effect, so a reconcile that covers it must be judged by metadata.
+func (st State) corruptNamed() bool {
+	for _, c := range st.Tails.Corrupt {
+		if !knownLoss(c.header()) {
+			return false
+		}
+	}
+	return true
+}
+
+// unnamedDebt reports whether the open's recovery leaves something the
+// metadata reconcile must judge: a debt an earlier open left that no
+// per-range reconciled record follows, a corrupt drop whose effect its
+// replacement loss does not carry, or a counted range no exact loss covers.
+// A followed debt is named: the engine, the only production caller of
+// Reconciled, runs it only over ranges the open named.
+func (st State) unnamedDebt() bool {
+	return st.Kinds.DebtKept || !st.corruptNamed() || !st.rangesNamed()
+}
+
+// rangesNamed reports whether every range this open counted is fully covered
+// by corrupt drops whose loss the open records exactly. A range with a byte
+// no verifying header covers, or one holding a record whose effect its header
+// does not carry, is unnamed: the metadata reconcile must judge what it
+// superseded. It reads the final Corrupt set, which the marks, proof and
+// copy-subtraction passes still change after the classing.
+func (st State) rangesNamed() bool {
+	for _, r := range st.Tails.Ranges {
+		var covered [][2]int64
+		for _, c := range st.Tails.Corrupt {
+			if c.Segment != r.Segment {
+				continue
+			}
+			h := c.header()
+			if !knownLoss(h) {
+				continue
+			}
+			lo, hi := max(r.Start, h.Offset), min(r.End, h.Offset+h.Size())
+			if lo < hi {
+				covered = append(covered, [2]int64{lo, hi})
+			}
+		}
+		if len(uncoveredSpans(r.Start, r.End, covered)) != 0 {
+			return false
+		}
+	}
+	return true
+}
