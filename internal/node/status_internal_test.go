@@ -63,13 +63,15 @@ func TestEncodeConditionsCapsEachName(t *testing.T) {
 		mk = append(mk, health.Condition{Name: "material_unavailable", Subject: health.Subject{Scope: health.ScopeNamespace, ID: fmt.Sprintf("n%03d", i)}})
 	}
 	mk = append(mk, health.Condition{Name: "material_unavailable", Subject: health.Subject{Scope: health.ScopeStore, ID: "store-1"}})
+	// A scope with no name, the zero one, is capped like a namespace.
+	mk = append(mk, health.Condition{Name: "material_unavailable", Subject: health.Subject{ID: "zz-unscoped"}})
 	var mkStored []condition
 	if err := json.Unmarshal(encodeConditions(mk), &mkStored); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.ContainsFunc(mkStored, func(c condition) bool { return c.Scope == "store" }) || len(mkStored) != maxPerName+1 {
-		t.Errorf("stored %d of %d material_unavailable on namespaces and one on store-1, store kept %v; want the first %d namespaces and the store",
-			len(mkStored), maxPerName+2, slices.ContainsFunc(mkStored, func(c condition) bool { return c.Scope == "store" }), maxPerName)
+		t.Errorf("stored %d of %d material_unavailable on namespaces, one unscoped and one on store-1, store kept %v; want the first %d of the others and the store",
+			len(mkStored), maxPerName+3, slices.ContainsFunc(mkStored, func(c condition) bool { return c.Scope == "store" }), maxPerName)
 	}
 	if len(stored) != maxPerName+1 || stored[0].Name != "journal_full" || stored[maxPerName].ID != fmt.Sprintf("s%03d", maxPerName-1) {
 		t.Errorf("stored conditions of %d share_unhealthy and one journal_full: got %d, last %+v; want journal_full and the first %d shares",
