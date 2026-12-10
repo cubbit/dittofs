@@ -137,7 +137,7 @@ Every obligation RFC 13 §2.4, RFC 23 §3.6 and the sections they cite place on 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R7 | At start and on every reload, the node validates the whole file with the API's validator before writing anything | MUST | RFC 13 §2.4, §6 | T9.4b |
-| R40 | The apply resolves every name to its record inside its own transaction; a name that resolves to no record the store holds or the file declares refuses the file, a directory principal not yet resolved among them; a reference to a declared record that is retired is reported with it and the referring item not applied; a reference to a record the file does not declare that an API call has since deleted or renamed refuses the whole file, the start or reload naming the missing record | MUST | RFC 13 §2.4 | T9.4b |
+| R40 | The apply resolves every name to its record inside its own transaction; a name that resolves to no record the store holds or the file declares refuses the file, a directory principal not yet resolved among them; a reference to a declared record that is retired is reported with it and the referring item not applied; a reference to a record the file does not declare that an API call has since deleted or renamed refuses the whole file, the start or reload naming the missing record | MUST | RFC 13 §2.4 | T9.4b, T9.6 |
 | R8 | Each declared record is written as the API would: created if absent, replaced if it differs (a record already in the store under the declaring name included, which the write then marks); records the file does not declare are left alone | MUST | RFC 13 §2.4 | T9.4b |
 | R9 | A file that fails validation, or whose change the API would refuse (a bound setting with content behind it, for one), is refused whole: at start the node refuses to start; on reload the running records stay as they were and the node reports a health condition naming the record and the reason. Nothing is half-applied | MUST | RFC 13 §2.4 | T9.4b, T9.6, T9.7 |
 | R10 | Three cases are reported and the rest applied: a refused prune, a declared record the control plane retired, and a create-only field whose value differs | MUST | RFC 13 §2.4 | T9.4b, T9.5 |
@@ -225,7 +225,8 @@ RFC 12 §3.2 (`shares: photos: namespace: photos`), RFC 26 §4.2 (`locations: sa
 27 §3.2 show; an item's fields the spec the kind's create or `PUT` accepts, and the settings at its
 scope nested under it. One item names another by its declaring name (a share its namespace, a
 namespace its store, a grant or a quota its principal), resolved to the ID inside the apply's
-transaction (RFC 13 §2.4, R40). Prior art: Terraform's state carries a `lineage` and a rising `serial` and refuses
+transaction (RFC 13 §2.4, R40). A grant or a quota names its principal with exactly one of `user:`
+or `group:`, so `group: staff` and `user: staff` are two principals. Prior art: Terraform's state carries a `lineage` and a rising `serial` and refuses
 an older serial (from memory), the model for R3 and R22.
 
 **D4. The content hash is over the canonical form, not the bytes.** SHA-256 of the decoded file
@@ -249,7 +250,7 @@ the node-status record; RFC 13 §8 now carries that name.
 **D7. One condition for every report.** RFC 25 §3.9 lists one, `provisioning_refused`. A refused
 apply and each of R10's reported cases raise it, its detail naming the case, the record and the
 reason; `config_provisioning_refused_total{reason}` counts only refused applies, by a closed set:
-`invalid`, `refused`, `other_source`, `stale`, `same_revision`, `unresolved`, `unavailable` (R41),
+`invalid`, `refused`, `other_source`, `stale`, `same_revision`, `unresolved` (R40), `unavailable` (R41),
 `too_large`. The
 condition clears at the next apply that reports nothing.
 
@@ -457,8 +458,7 @@ internal/node/provision_test.go    RFC 13 §9's rows through the API            
   - with a user and a group both named `staff`, a grant to `group: staff` reaches the group;
   - a share naming a declared namespace that is retired is reported and not created;
   - a grant naming a user the file does not declare, applied, then the user deleted through the
-    API: the unchanged file's reload is refused `unresolved`, naming the user, and a restart over
-    the same store refuses the start naming it;
+    API: the unchanged file's apply is refused `unresolved`, naming the user;
   - a file applied twice writes nothing the second time and raises no generation;
   - a record already in the store under a declared name is replaced and marked;
   - the next revision of the same source replaces the records the last one wrote;
@@ -510,7 +510,7 @@ internal/node/provision_test.go    RFC 13 §9's rows through the API            
 
 - **Track:** B. **Depends on:** T9.4b.
 - **Covers:** R1, R9 (at start), R11, R12 (the report), R14 (the host actor), R22 (at restart),
-  R32, R33, R34, R41.
+  R32, R33, R34, R40 (at restart), R41.
 - **Deliverables:** `provisioning.file` in `pkg/bootstrap`, a clean absolute path, unset by
   default, with its row in RFC 13 Appendix C and `docs/guide/configuration.md`'s key table;
   `internal/node/provision.go`: at the top of start step 4 (`readRecords`), before the counters, the
@@ -522,8 +522,11 @@ internal/node/provision_test.go    RFC 13 §9's rows through the API            
   D7's reason, and raises or clears `provisioning_refused`.
 - **Acceptance criteria:**
   - a node with a refused file does not start, and no record changed;
-  - a file declaring a new user whose Kerberos name the directory must confirm refuses the start
-    with `unavailable`, naming the user and the directory, in `unit`, where no directory runs; the
+  - a restart over a store where a grant's undeclared user was deleted through the API refuses
+    the start `unresolved`, naming the user;
+  - with `identity.directory.realm` recorded, a file declaring a new user whose Kerberos name is in
+    that realm refuses the start with `unavailable`, naming the user and the directory, in `unit`,
+    where no directory runs; the
     same item applied by a reload once the node serves is the integration tier's, against the real
     directory RFC 18's plan's integration tests run (rule 8);
   - a file declaring a new namespace starts, its first claim recorded for the runner;
