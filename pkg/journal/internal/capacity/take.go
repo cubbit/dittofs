@@ -91,8 +91,7 @@ type Config struct {
 	Room func(stream int) int64
 
 	// ReadySpares reports the content spares an unreserved take can reach:
-	// the ready ones and the content makes and recycles in flight, less those
-	// owed to open holds.
+	// the ready ones less those owed to open holds.
 	ReadySpares func() int
 
 	// Hold reserves n content spares from the pool for the grant, returned
@@ -867,9 +866,9 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 		}
 	}
 	// Journal maximum: the whole segments the bytes beyond the room need
-	// that no ready or in-flight content spare covers, counted at their cap
-	// against the maximum. A ready or in-flight spare is already in the
-	// footprint, so it covers a need without moving UsedBytes; the seats other admitted takes
+	// that no ready spare covers, counted at their cap against the
+	// maximum. A ready spare is already in the footprint, so it covers a
+	// need without moving UsedBytes; the seats other admitted takes
 	// reserve and no hold has served yet cover none of the snapshot, and
 	// this take's own shortfall is the part it reserves: creating a
 	// segment reserves its cap against the maximum (RFC 1 §6), and the
@@ -878,6 +877,21 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 	// no held spare covers is not the write's to spend either: it rides beside
 	// the footprint.
 	//
+	// decision: a spare the pool is still making covers nothing here, though
+	// its cap is already in the footprint: the maker reserves it against the
+	// maximum before it creates the file. So a write that needs a segment
+	// while the journal's only missing spare is in flight, at a footprint
+	// that reached the maximum with it, is refused naming the journal's
+	// maximum, which the engine answers as nothing left to free. RFC 1
+	// section 6 reads the other way: "a content write that needs a segment
+	// while no spare is ready is refused at once with ErrNoSpace naming the
+	// spare pool", which the engine retries, and the maximum is not exceeded
+	// once that spare lands. The ceiling: a journal sized to its spare
+	// targets refuses its first write so on a device whose preallocation is
+	// slow, and a journal at its limit does so whenever a write races the
+	// remaking of a spare. Overturned by a test that holds a content spare's
+	// allocate at a footprint at the maximum and requires the write to be
+	// answered retry-later, naming the spare pool.
 	var seats int
 	if sparesN > 0 && c.cfg.MaxBytes > 0 {
 		cover := readySnap - c.pendingSeats

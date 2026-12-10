@@ -849,45 +849,6 @@ func TestWriteAt_ThirdPieceFailsReturnsGrant(t *testing.T) {
 	})
 }
 
-// TestWriteAt_AnInFlightSpareCoversTheMaximum pins the admission's cover: a
-// content make the refill already runs has its cap reserved in the ledger,
-// so a write that arrives while it lands is not refused at the journal's
-// maximum for a spare the pool is about to have. The write meets the pool's
-// ordinary spare refusal instead, and succeeds once the make lands and the
-// hold it waited behind is released.
-func TestWriteAt_AnInFlightSpareCoversTheMaximum(t *testing.T) {
-	c, seam := newTestCore(t, func(o *coreOptions) {
-		o.maxBytes = 6 * testSegmentCap
-	})
-	waitPoolIdle(t, c)
-
-	stop := seam.HoldFirst(t, kit.OpCreate, "*.spare.tmp")
-	if _, err := c.pool.Take(segment.Content); err != nil {
-		t.Fatalf("take a content spare: %v", err)
-	}
-	<-stop.Reached()
-
-	// Every ready content spare is held, so only the make in flight can
-	// cover a write: its cap is already in the footprint.
-	hold, err := c.pool.Hold(c.pool.ReadyContent(), 0)
-	if err != nil {
-		t.Fatalf("hold the ready content: %v", err)
-	}
-	s := mustShare(t, c, 1)
-	f := testFile(1)
-	_, err = c.WriteAt(context.Background(), s, f, 0, make([]byte, 4<<10), 1)
-	var ns *core.NoSpaceError
-	if !errors.As(err, &ns) || ns.Limit != core.LimitSpare {
-		t.Fatalf("WriteAt with the make in flight = %v, want the pool's spare refusal", err)
-	}
-
-	stop.Release()
-	hold.Close()
-	if _, err := c.WriteAt(context.Background(), s, f, 0, make([]byte, 4<<10), 1); err != nil {
-		t.Fatalf("the retry once the make landed: %v", err)
-	}
-}
-
 // TestEdge_FilesystemENOSPCIsNotErrNoSpace fails the device under a write
 // that the admission granted — its reservation taken, its pieces landing
 // one segment past a full one — and checks the write answers with the

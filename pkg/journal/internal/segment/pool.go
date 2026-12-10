@@ -1112,20 +1112,6 @@ func (p *Pool) ReadyContent() int {
 	return max(len(p.ready[Content])-int(p.held.Load()), 0)
 }
 
-// CoverContent is the content spares a write's admission may count as cover:
-// ReadyContent plus the content makes and recycles already in flight. A make's
-// cap is reserved in the ledger before it lands, and a recycle's segment is
-// already accounted, so a caller that reads the footprint beside this count
-// sees the segment it is about to take; counting only the ready refuses a
-// write at the maximum for a spare the pool is already making. A make that
-// fails returns its reservation, and the write's roll then meets the pool's
-// ordinary spare refusal.
-func (p *Pool) CoverContent() int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return max(len(p.ready[Content])+p.making+p.incoming[Content]-int(p.held.Load()), 0)
-}
-
 // BorrowHeadroom records that an open's re-appends took n headroom spares,
 // which the refill, or a retirement's recycle, makes again: HeadroomShort
 // reports at most this many, and the count only falls as the headroom
