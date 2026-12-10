@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -275,5 +276,55 @@ func TestRollAFailureBehindTheRollEndsTheSuccessor(t *testing.T) {
 				t.Fatalf("the segment after the ended successor names predecessor %d, want none", hdr.Predecessor)
 			}
 		})
+	}
+}
+
+// openFail fails every open the seam makes, so a roll's successor cannot be
+// acquired once its spare is taken.
+type openFail struct{ calls atomic.Int64 }
+
+func (f *openFail) At(op string, key []byte) (time.Duration, int, error) {
+	if op == kit.OpOpen {
+		f.calls.Add(1)
+		return 0, 0, syscall.EIO
+	}
+	return 0, 0, nil
+}
+
+// TestRollAFailedSuccessorOpenSealsTheLeftSegmentInPlace covers the unwind
+// after a roll has drained the segment it leaves: the successor's open fails,
+// so the roll finishes the drained segment's seal in place and ends the spare
+// it took, leaving the stream on a sealed segment and the taken spare ended.
+func TestRollAFailedSuccessorOpenSealsTheLeftSegmentInPlace(t *testing.T) {
+	e := rollPin(t, 4096, segment.Targets{Content: 4}, nil).withStream(t, 1)
+	awaitCounters(t, "the content spares ready", e.pool,
+		func(c segment.PoolCounters) bool { return c.Spares >= 2 })
+	first := streamTestBody(1000, 0x11)
+	h1, b1 := streamWriteHeader(streamFileID(1), 0, first, 7, core.Version{Counter: 1})
+	p1 := streamAppendWrite(t, e.stream(t), h1, b1)
+
+	fault := &openFail{}
+	e.seam.SetFault(fault)
+	t.Cleanup(func() { e.seam.SetFault(nil) })
+
+	whole := streamTestBody(3000, 0x22)
+	h2, b2 := streamWriteHeader(streamFileID(2), 0, whole, 7, core.Version{Counter: 2})
+	if _, err := e.s.AppendRoll(h2, b2, segment.Roll{Whole: true}); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("the roll whose successor cannot open = %v, want the open's EIO", err)
+	}
+	if fault.calls.Load() == 0 {
+		t.Fatal("the successor's open was not faulted")
+	}
+	if state, err := e.set.State(p1.Loc.Segment); err != nil || state != segment.Sealed {
+		t.Fatalf("the drained segment's state is %v, %v, want Sealed: the unwind finishes its seal in place", state, err)
+	}
+	var ended []core.SegmentID
+	for _, r := range e.set.Snapshot() {
+		if r.State == segment.Ended {
+			ended = append(ended, r.ID)
+		}
+	}
+	if len(ended) != 1 {
+		t.Fatalf("the ledger holds %v ended, want only the taken spare", ended)
 	}
 }
