@@ -57,7 +57,7 @@ func TestOpenKVPassesTheTLSFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	db, err := openKV(t.Context(), cfg, newSystemClock())
+	db, err := openKV(t.Context(), cfg, newSystemClock(), nil)
 	if err == nil {
 		_ = db.Close()
 		t.Fatalf("openKV(foundationdb, no %s): nil error, want one naming it", tls.KeyFile)
@@ -83,7 +83,7 @@ func TestOpenKVGivesUpOnAnUnreachableCluster(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		db, err := openKV(ctx, foundationDBConfig(cf), newSystemClock())
+		db, err := openKV(ctx, foundationDBConfig(cf), newSystemClock(), nil)
 		done <- result{db, err}
 	}()
 	var r result
@@ -235,7 +235,7 @@ func TestOpenKVOpensFoundationDB(t *testing.T) {
 	// The open writes the node's clock ceiling: the test owns the cluster,
 	// as an installation does, and clears it.
 	cf := ownCluster(t)
-	db, err := openKV(t.Context(), foundationDBConfig(cf), newSystemClock())
+	db, err := openKV(t.Context(), foundationDBConfig(cf), newSystemClock(), nil)
 	if err != nil {
 		t.Fatalf("openKV(foundationdb on %s): %v", cf, err)
 	}

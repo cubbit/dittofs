@@ -16,6 +16,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/internal/backend"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
+	"github.com/cubbit/dittofs/pkg/metrics"
 )
 
 // Options configures a Store.
@@ -45,6 +46,14 @@ type Options struct {
 	// For a test that simulates its crash above the store, whose calls would
 	// otherwise wait on the host's disk; a node never sets it.
 	Unsynced bool
+	// Metrics, when set, receives the store's sync series.
+	Metrics *metrics.Registry
+
+	// badger, when set, adjusts Badger's options before the open; for tests.
+	badger func(badger.Options) badger.Options
+	// reached, when set, is the syncer's: told each file it is about to
+	// sync; for tests.
+	reached func(name string)
 }
 
 // Store is a kv.KV on Badger. Unless Options.Unsynced is set, every commit is
@@ -94,6 +103,9 @@ func Open(opts Options) (*Store, error) {
 	if opts.MemTableSize > 0 {
 		bo = bo.WithMemTableSize(opts.MemTableSize)
 	}
+	if opts.badger != nil {
+		bo = opts.badger(bo)
+	}
 	db, err := badger.Open(bo)
 	if err != nil {
 		return nil, err
@@ -129,7 +141,7 @@ func Open(opts Options) (*Store, error) {
 		}
 		// Unsynced has no syncer, so durable answers at once, as in memory.
 		if !opts.Unsynced {
-			y, err = newSyncer(db, opts.Dir)
+			y, err = newSyncer(db, opts.Dir, newSyncSeries(opts.Metrics), opts.reached)
 		}
 		if err != nil {
 			_ = db.Close() // the open already failed; that error is the one returned

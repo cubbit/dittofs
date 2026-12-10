@@ -82,7 +82,7 @@ func runInit(cmd *cobra.Command, _ []string) (err error) {
 	}
 	clock := newSystemClock()
 	open := func(ctx context.Context) (kv.KV, error) {
-		store, err := openKV(ctx, cfg, clock)
+		store, err := openKV(ctx, cfg, clock, nil)
 		if err != nil {
 			return nil, fmt.Errorf("opening the metadata store: %w", err)
 		}

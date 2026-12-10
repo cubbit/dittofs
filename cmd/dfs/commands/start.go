@@ -170,6 +170,9 @@ func runStart(cmd *cobra.Command, _ []string) error {
 			}
 		}
 	}()
+	// The registry exists before the store opens, so the store registers
+	// its series in the node's.
+	reg := metrics.New(Version, Commit)
 	storeDir := cfg.Metadata.Badger.Path
 	var open func(context.Context) (kv.KV, error)
 	if cfg.Metadata.Backend == "foundationdb" {
@@ -181,7 +184,7 @@ func runStart(cmd *cobra.Command, _ []string) error {
 		open = func(ctx context.Context) (kv.KV, error) {
 			stage(base, stageOpen, ctx)
 			var err error
-			if store, err = openStore(ctx, base, cfg, clock); err == nil {
+			if store, err = openStore(ctx, base, cfg, clock, reg); err == nil {
 				stage(base, stageOpened, ctx)
 			}
 			return store, err
@@ -200,7 +203,7 @@ func runStart(cmd *cobra.Command, _ []string) error {
 				return store, nil
 			}
 
-			return openStore(ctx, base, cfg, clock)
+			return openStore(ctx, base, cfg, clock, reg)
 		}
 		// A failure before the open returns no store: the one the check
 		// opened stays in store, for the return to close.
@@ -248,7 +251,7 @@ func runStart(cmd *cobra.Command, _ []string) error {
 	}
 
 	if store == nil {
-		if store, err = openStore(ctx, base, cfg, clock); err != nil {
+		if store, err = openStore(ctx, base, cfg, clock, reg); err != nil {
 			return err
 		}
 	}
@@ -256,7 +259,7 @@ func runStart(cmd *cobra.Command, _ []string) error {
 		Bootstrap: *cfg,
 		KV:        store,
 		Clock:     clock,
-		Metrics:   metrics.New(Version, Commit),
+		Metrics:   reg,
 		Logger:    slog.Default(),
 		Tracer:    tracer,
 	}
@@ -307,8 +310,8 @@ func emptyDirs(dirs []string) bool {
 // openStore opens the metadata store's KV, answering ctx's error for an open
 // ctx ended, and wraps it in base's kvKey hook, if any, so every reader of
 // the store, the start check included, sees the wrapped KV.
-func openStore(ctx, base context.Context, cfg *bootstrap.Bootstrap, clock systemClock) (kv.KV, error) {
-	store, err := openKV(ctx, cfg, clock)
+func openStore(ctx, base context.Context, cfg *bootstrap.Bootstrap, clock systemClock, reg *metrics.Registry) (kv.KV, error) {
+	store, err := openKV(ctx, cfg, clock, reg)
 	if err != nil {
 		// A backend may report an open its caller canceled as an error of
 		// its own, FoundationDB's as a deadline: the context's error is the

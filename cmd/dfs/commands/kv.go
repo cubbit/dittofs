@@ -7,6 +7,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/bootstrap"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
+	"github.com/cubbit/dittofs/pkg/metrics"
 )
 
 // noFoundationDB refuses metadata.backend foundationdb in a build that leaves
@@ -38,11 +39,12 @@ func checkKV(cfg *bootstrap.Bootstrap) error {
 // directory itself could take, and a FoundationDB cluster, which has no
 // directory, before it, for the check to read. ctx bounds a FoundationDB
 // open, which otherwise waits for an unreachable cluster forever.
-func openKV(ctx context.Context, cfg *bootstrap.Bootstrap, clock systemClock) (kv.KV, error) {
+// A Badger store registers its series in reg, when set.
+func openKV(ctx context.Context, cfg *bootstrap.Bootstrap, clock systemClock, reg *metrics.Registry) (kv.KV, error) {
 	if cfg.Metadata.Backend == "foundationdb" {
 		return openFoundationDB(ctx, cfg, clock)
 	}
-	db, err := badgerkv.Open(badgerkv.Options{Dir: cfg.Metadata.Badger.Path, NodeID: cfg.Node.ID, Clock: clock.Now})
+	db, err := badgerkv.Open(badgerkv.Options{Dir: cfg.Metadata.Badger.Path, NodeID: cfg.Node.ID, Clock: clock.Now, Metrics: reg})
 	if err != nil {
 		return nil, err
 	}
