@@ -404,7 +404,8 @@ so that subtasks and tests can cite them.
 - **D11. `Revoked` ends nothing an NFS client still uses.** NFS holds no request pending on a grant
   or on state an administrator revoked: a recall's slot waits for its own answer, and the session,
   its back channel and the client's slots stay (R27). For `RevokedGrant` and `RevokedByAdmin` the
-  callbacks value therefore does nothing; E8's `Renew` carries the flags and E9's rows the errors. A
+  callbacks value therefore ends no session or back-channel state: it drops the cached `ClientStatus`
+  (D5) so the next renewal reads the flag; E8's `Renew` carries the flags and E9's rows the errors. A
   `decision:` marker at `Revoked`, overturned if NFS ever holds a request on a grant.
 - **D12. The call encoder and reply decoder move into `wire/call.go`** from `nfsclient`, as E3's D11
   foresees, when the back channel sends its first call; `nfsclient` keeps its surface and calls them.
